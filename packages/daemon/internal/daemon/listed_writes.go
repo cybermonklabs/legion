@@ -25,6 +25,12 @@ func (w *workflowRuntime) listedWriteLeftOut(key string, err error, reconcile, l
 	if w.leftOutOfListing(key, err) {
 		return true
 	}
+	var later *intake.RetryLater
+	if errors.Is(err, errTaskRootHistoryPending) || errors.As(err, &later) {
+		w.log.Info("workflow: the listing leaves out of admission an issue whose lifecycle application has not settled; it reads the issue again",
+			"issue", key, "error", err)
+		return true
+	}
 	var transient *dispatch.TransientError
 	var answer *dispatch.Error
 	if errors.As(err, &transient) || !errors.As(err, &answer) || answer.Status < http.StatusInternalServerError {
@@ -73,6 +79,11 @@ type todoProof struct {
 }
 
 func (w *workflowRuntime) listingProof(ctx context.Context, recorded *record.Issue, listed intake.DispatchIssue) (*intake.StatusChange, todoProof, error) {
+	if w.taskIssues != nil && recordedIndependentRoot(recorded, w.dispatchProject) && recorded.Behind(listed.Seq) {
+		if err := w.applyStoppedTodo(ctx, recorded, nil, listed.Seq); err != nil {
+			return nil, todoProof{}, err
+		}
+	}
 	if unprovenTodoChild(*recorded, listed) {
 		todo, err := w.unprovenTodoMove(ctx, *recorded, listed)
 		return nil, todo, err
@@ -448,6 +459,23 @@ func (w *workflowRuntime) listedChange(ctx context.Context, recorded record.Issu
 }
 
 func (w *workflowRuntime) applyStoppedTodo(ctx context.Context, recorded *record.Issue, events []json.RawMessage, upTo int64) error {
+	if w.taskIssues != nil && recordedIndependentRoot(recorded, w.dispatchProject) {
+		snapshot, err := w.taskIssues.client.WorkflowSnapshot(ctx, recorded.Key)
+		if err != nil {
+			return err
+		}
+		handled, err := w.taskIssues.catchUpIndependentRoot(ctx, snapshot, snapshot.Revision)
+		if err != nil {
+			return err
+		}
+		if handled {
+			fresh, err := w.recordOf(ctx, recorded.Key)
+			if err == nil && fresh != nil {
+				*recorded = *fresh
+			}
+			return err
+		}
+	}
 	for i, raw := range events {
 		var head struct {
 			Seq int64 `json:"seq"`
