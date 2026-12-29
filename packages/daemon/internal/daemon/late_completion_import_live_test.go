@@ -471,9 +471,9 @@ func (r *lateCompletionLive) launchesOfClaim(token claim.Token) int {
 func (r *lateCompletionLive) seedEndedRunOfClaim(token claim.Token, place int) {
 	r.t.Helper()
 	if _, err := r.st.Pool().Exec(context.Background(), `insert into step_starts
-		(issue, generation, task, kind, attempt, claim, role, entry, entry_task, run, started_at)
-		values ($1, 1, $2, 'step', row($3, 0)::retained_attempt, $4, $5, 1, $2, 'ended', now() - interval '40 minutes')`,
-		r.key, stepplan.DefaultTask, place, string(token), string(claim.RoleTester)); err != nil {
+		(issue, generation, task, kind, attempt, claim, role, entry, entry_task, branch, run, started_at)
+		values ($1, 1, $2, 'step', row($3, 0)::retained_attempt, $4, $5, 1, $2, $6, 'ended', now() - interval '40 minutes')`,
+		r.key, stepplan.DefaultTask, place, string(token), string(claim.RoleTester), claim.IssueBranch(r.key)); err != nil {
 		r.t.Fatalf("write the ended run the release before left for %s: %v", token, err)
 	}
 	r.note("the release before left %s an ended run at place %d of task %s, which no import carries", token, place, stepplan.DefaultTask)
