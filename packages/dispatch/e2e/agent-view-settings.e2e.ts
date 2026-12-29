@@ -1,5 +1,6 @@
 /** @stack real live session settings frames, switch round trips through fake Envoy, `page.reload()`
  *  after writes */
+import { dragPointer, pane, paneDivider } from "./agent-workspace";
 import {
   type FakeSession,
   getSentMessages,
@@ -19,6 +20,7 @@ import {
 import { listOf, pickFromList } from "./filters";
 import { settledState } from "./settled";
 import { type Browser, type BrowserContext, expect, type Locator, type Page, test } from "./test";
+import { centerOf } from "./touch";
 import { asUser } from "./users";
 
 const PHONE_PROJECTS = ["iphone", "webkit-iphone"];
@@ -774,6 +776,71 @@ test("a switch's answer and the session's frame land in either order, and an ear
     await expect(status).toHaveText("The session answered: Thinking set to low.");
     await expectPicked(page, "anthropic/model-a", "low");
     await expect(model).toBeEnabled();
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): open two live conversations on a wide touch screen, then tap beside each wrapped picker.
+test("on a wide touch screen, the wrapped lines of a narrow pane leave each picker its own 44 px", async ({
+  browser,
+}) => {
+  const [left, right] = [liveSession(22), liveSession(23)];
+  const model = "anthropic/a-model-with-a-name-as-wide-as-the-picker-allows";
+  const level = "a-level-with-a-name-as-wide-as-the-picker-allows";
+  await setLiveSessions([left, right]);
+  for (const { session_id: id } of [left, right]) {
+    const settings = settingsFrame(1, model, { level, levels: [level] }, [model]);
+    await publishAgentStreamFrame(id, replayOf(id, [settings, commandsFrame(2)]), "replay");
+  }
+  const context = await asUser(browser, "alice", {
+    hasTouch: true,
+    viewport: { height: 900, width: 1366 },
+  });
+  const page = await context.newPage();
+  try {
+    await page.goto(livePath(left.session_id));
+    await page.getByRole("button", { name: "Hide sidebar" }).click();
+    await page.goto(`${livePath(left.session_id)}?beside=${right.session_id}`);
+    const view = pane(page, "left");
+    const divider = paneDivider(page);
+    const { x: from, y: across } = await centerOf(divider);
+    await dragPointer(page, divider, { x: from - 200, y: across });
+    await expect.poll(async () => (await view.boundingBox())?.width).toBe(390);
+    const delivery = view.getByRole("combobox", { name: "Delivery mode" });
+    const pickers = [
+      view.getByRole("combobox", { name: "Model" }),
+      view.getByRole("combobox", { name: "Thinking level" }),
+    ];
+    const middle = async (control: Locator) => {
+      const box = await control.boundingBox();
+      if (box === null) throw new Error("the control has no box");
+      return { half: box.height / 2, x: box.x + box.width / 2, y: box.y + box.height / 2 };
+    };
+    for (const picker of pickers) await expect(picker).toBeVisible();
+    const [send, first, second] = await Promise.all([delivery, ...pickers].map(middle));
+    expect(first.y, "Model stands on a line under Delivery mode").toBeGreaterThan(send.y);
+    expect(second.y, "Thinking level stands on a line under Model").toBeGreaterThan(first.y);
+
+    for (const picker of pickers) {
+      for (const beside of [-20, 20]) {
+        const { x, y } = await middle(picker);
+        await page.touchscreen.tap(x, y + beside);
+        await expect(picker, `a tap ${beside} px from its middle`).toHaveAttribute(
+          "aria-expanded",
+          "true"
+        );
+        await page.keyboard.press("Escape");
+        await expect(page.getByRole("listbox")).toHaveCount(0);
+      }
+    }
+    expect(
+      await delivery.evaluate(
+        (node, point) => node.contains(document.elementFromPoint(point.x, point.y)),
+        { x: send.x, y: send.y + send.half - 1 }
+      ),
+      "the foot of Delivery mode is its own"
+    ).toBe(true);
   } finally {
     await context.close();
   }
