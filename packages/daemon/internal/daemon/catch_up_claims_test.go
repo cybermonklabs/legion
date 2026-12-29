@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 // A told catch-up of the same root keeps its row, so no later one takes what it claims: the told case
@@ -570,6 +571,63 @@ func TestASettlementLeavesTheApprovalOfAnotherRunOrTree(t *testing.T) {
 				stands("once ended unread", tc.onceEnded, true)
 			})
 		}
+	}
+}
+
+// A third transaction holds the approval until both others wait, so the stored notice always reaches it
+// first: with the locks in another order the two then wait for each other.
+func TestAnUnreadEndAndTheConfirmationOfAStartDoNotEndEachOther(t *testing.T) {
+	t.Parallel()
+	for _, reason := range []string{listenerwire.ReasonExpired, listenerwire.ReasonRecipientRefused} {
+		t.Run(reason, func(t *testing.T) {
+			t.Parallel()
+			c := publishCatchUp(t, record.DecisionDesignApproved)
+			c.told()
+			c.settled()
+			later := c.answer
+			later.Ref = "dispatch://INFRA-12/ask/ask-2"
+			c.write("keep a later answer and an approval, which the task of a start names", func(ctx context.Context, tx pgx.Tx) error {
+				if err := c.runner.records.AddParkedDecision(ctx, tx, later); err != nil {
+					return err
+				}
+				return c.runner.records.KeepReadmittedApproval(ctx, tx, "INFRA-12", record.KeptApproval{
+					Step: record.DesignStepSpec, Artifact: c.review.Artifact, Approved: c.review.Version, Latest: c.review.Version + 1})
+			})
+			held := c.startHolds()
+			ended := c.storedEnd(reason, c.sent.key)
+			var last uint64
+			confirmed := make(chan error, 1)
+			c.write("hold the approval until the stored notice and the confirmation wait", func(ctx context.Context, tx pgx.Tx) error {
+				if _, err := tx.Exec(ctx, "select 1 from readmitted_approvals where issue = 'INFRA-12' for update"); err != nil {
+					return err
+				}
+				last = c.publish(ended)
+				c.awaitBlocked(ctx, "the stored notice waiting for the approval", 1)
+				go func() {
+					confirmed <- outboxTreeStore(t, c.pool).PutDelivery(context.WithoutCancel(ctx), claim.Token(held.Claim), supervise.Delivery{ID: held.Delivery,
+						Task: "the start names the decisions", Phase: phase.Implementing, Generation: 1, QueuedAt: c.clock, DeliveredAt: c.clock, ConfirmedAt: c.clock})
+				}()
+				c.awaitBlocked(ctx, "the stored notice and the confirmation both waiting", 2)
+				return nil
+			})
+			if err := <-confirmed; err != nil {
+				t.Errorf("confirm the task of the start: %v", err)
+			}
+			c.acknowledged(last)
+			if strings.Contains(c.logs.String(), "40P01") {
+				t.Errorf("the stored notice met a deadlock:\n%s", c.logs.String())
+			}
+			var owed []string
+			for _, decision := range keptDecisions(t, c.pool, c.runner.records, "INFRA-12") {
+				owed = append(owed, decision.Ref)
+			}
+			if want := []string{c.answer.Ref, c.review.Ref}; !slices.Equal(owed, want) {
+				t.Errorf("the root owes %q, want what nobody read, %q, and not %s, which the start told", owed, want, later.Ref)
+			}
+			if approval, kept := readKeptApproval(t, c.pool, "INFRA-12"); kept {
+				t.Errorf("the root is owed the approval %+v, want none: the start told it", approval)
+			}
+		})
 	}
 }
 

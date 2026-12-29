@@ -571,7 +571,8 @@ func TestNoCopyOfACatchUpThatNobodyReadIsSent(t *testing.T) {
 						return err
 					}
 					last = c.publish(ended)
-					return c.awaitBlockedBy(ctx, tx)
+					c.awaitBlocked(ctx, "the stored notice waiting for the claims that the copy takes over", 1)
+					return nil
 				})
 				c.acknowledged(last)
 				c.finished()
@@ -962,20 +963,15 @@ func (c *publishedCatchUp) startHolds() record.DeliveryHold {
 	return holds
 }
 
-func (c *publishedCatchUp) awaitBlockedBy(ctx context.Context, tx pgx.Tx) error {
+func (c *publishedCatchUp) awaitBlocked(ctx context.Context, what string, want int) {
 	c.t.Helper()
-	var holder int32
-	if err := tx.QueryRow(ctx, "select pg_backend_pid()").Scan(&holder); err != nil {
-		return err
-	}
-	testwait.Eventually(c.t, "the stored notice waiting for the claims that the copy takes over", func() bool {
-		var waits bool
-		if err := c.pool.QueryRow(ctx, "select exists (select 1 from pg_stat_activity where "+lockwaittest.Waiting+" and $1::int = any(pg_blocking_pids(pid)))", holder).Scan(&waits); err != nil {
-			c.t.Fatalf("read who waits for the copy's transaction: %v", err)
+	testwait.Eventually(c.t, what, func() bool {
+		var waiting int
+		if err := c.pool.QueryRow(ctx, "select count(*) from pg_stat_activity where datname = current_database() and "+lockwaittest.Waiting).Scan(&waiting); err != nil {
+			c.t.Fatalf("count the transactions that wait for a lock: %v", err)
 		}
-		return waits
+		return waiting == want
 	})
-	return nil
 }
 
 func (c *publishedCatchUp) unsent(id int64) {
