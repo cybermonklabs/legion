@@ -56,7 +56,11 @@ func (s *server) readMyReviews(r *http.Request, caller model.Actor, limit, offse
 		return myReviewsRead{}, err
 	}
 	args := []any{model.CanonicalLogin(caller.ID), limit, offset}
-	where := filters.where(&args, "ar.project_key", "ar.issue_key", "review.actor->'act'", "review.created_at")
+	where := filters.where(&args, historyColumns{
+		project: "ar.project_key", issue: "ar.issue_key",
+		actRecorded: "coalesce(review.actor->'act', 'null'::jsonb) <> 'null'::jsonb", tokenName: "review.actor->'act'->>'token_name'",
+		at: "review.created_at",
+	})
 	ownDocument := ""
 	if len(filters.projects) != 0 || filters.root != "" {
 		ownDocument = "join artifacts ar on ar.id = review.artifact_id"
