@@ -159,8 +159,9 @@ type wakeRaised struct {
 }
 
 type wakeProducer struct {
-	site  string
-	raise func(t *testing.T, rig *wakeCopiesRig, project string) wakeRaised
+	site         string
+	durableAgent bool
+	raise        func(t *testing.T, rig *wakeCopiesRig, project string) wakeRaised
 }
 
 func wakeProducers() []wakeProducer {
@@ -233,22 +234,28 @@ func wakeProducers() []wakeProducer {
 			},
 		},
 		{
-			site: "unplaceable_delivery.go reportNoRecordWake: the durable's agent wake",
+			site:         "unplaceable_delivery.go reportNoRecordWake: the durable's agent wake",
+			durableAgent: true,
 			raise: func(t *testing.T, rig *wakeCopiesRig, project string) wakeRaised {
 				target := "ses_wake_row_durable_" + id.New()
 				rig.agentOf(t, target, project)
 				item := listenerTestEnvelope(contracts.LegacyAgentSubject(target), "wake-row-"+target)
 				handFollowedMessage(t, rig.harness.client, durableTestHandler(t, rig.cfg()), rig.store(t, item))
-				if reports := deliveryRecords(t, rig.harness.logs.String(), "listener agent wake reported"); !slices.ContainsFunc(reports, func(r deliveryRecord) bool {
+				decided := "listener agent wake reported"
+				if rig.deps.delivery.wakeStore.hostDropped != nil {
+					decided = "host listener dropped the agent wake"
+				}
+				if reports := deliveryRecords(t, rig.harness.logs.String(), decided); !slices.ContainsFunc(reports, func(r deliveryRecord) bool {
 					return r.SessionID == target && r.EventID == item.EventID
 				}) {
-					t.Fatalf("the durable logged no wake of %s for event %s; its wake lines: %+v", target, item.EventID, reports)
+					t.Fatalf("the durable logged no %q line for %s and event %s; its lines: %+v", decided, target, item.EventID, reports)
 				}
 				return wakeRaised{kind: wakeKindAgent, name: target, key: agentWakeKeyOf(target, bus.MsgIDKey(item))}
 			},
 		},
 		{
-			site: "unplaceable_delivery.go reportNoRecordWake: the durable's agent wake for a copy on Dispatch's form",
+			site:         "unplaceable_delivery.go reportNoRecordWake: the durable's agent wake for a copy on Dispatch's form",
+			durableAgent: true,
 			raise: func(t *testing.T, rig *wakeCopiesRig, project string) wakeRaised {
 				target := "ses_wake_row_form_" + id.New()
 				rig.agentOf(t, target, project)

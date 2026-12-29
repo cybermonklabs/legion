@@ -278,7 +278,8 @@ func TestHostWakeSweepAndFollowedReportsSettleWithoutStoring(t *testing.T) {
 	const follower = "ses_host_wake_followed"
 	const topic = "notifications.team.host-wake-followed"
 	putWakeFollower(t, rig.harness, follower, topic, true)
-	cfg.clock = clocktest.New(cfg.now().Truncate(followedWakeInterval).Add(time.Minute))
+	fake := clocktest.New(cfg.now().Truncate(followedWakeInterval).Add(time.Minute))
+	cfg.clock, cfg.now = fake, fake.Now
 	item := listenerTestEnvelope(topic, "host-followed-original")
 	message := deliveryMessage{metadata: &natsgo.MsgMetadata{NumDelivered: 1}}
 	for range 2 {
@@ -297,5 +298,50 @@ func TestHostWakeSweepAndFollowedReportsSettleWithoutStoring(t *testing.T) {
 	}
 	if got, shown := noProjectCounts(t, met)[[2]string{wakeKindFollowed, "no_entry"}]; !shown || got != 0 {
 		t.Fatalf("the host follower looked up a missing project entry for a report it must drop: metric %d (shown: %t), want 0", got, shown)
+	}
+}
+
+func TestAHostListenerStoresNoWakeFromAnyProducer(t *testing.T) {
+	t.Parallel()
+	rig := newWakeCopiesRig(t)
+	met := metrics.New()
+	host := wakeStore{hostDropped: met.NewCounter("test_host_wakes_dropped", "Host reports not stored")}
+	rig.deps.wakes.store = host
+	rig.deps.delivery.wakeStore = host
+	kinds := []string{wakeKindRole, wakeKindAgent, wakeKindFollowed}
+	drops := func() map[string]int64 {
+		body := registryBody(t, met)
+		counted := make(map[string]int64, len(kinds))
+		for _, kind := range kinds {
+			counted[kind] = max(counterValue(t, body, fmt.Sprintf("test_host_wakes_dropped{kind=%q}", kind)), 0)
+		}
+		return counted
+	}
+	for _, producer := range wakeProducers() {
+		t.Run(producer.site, func(t *testing.T) {
+			before := drops()
+			raised := producer.raise(t, rig, wakeRowProject)
+			after := testwait.Until(t, "the host listener to count the dropped "+raised.kind+" wake of "+raised.name, func() (map[string]int64, bool) {
+				counted := drops()
+				return counted, counted[raised.kind] > before[raised.kind]
+			})
+			for _, kind := range kinds {
+				want := before[kind]
+				if kind == raised.kind {
+					want++
+				}
+				if after[kind] != want {
+					t.Fatalf("%s: host drops of %s = %d, want %d (before the producer: %v, after: %v)", producer.site, kind, after[kind], want, before, after)
+				}
+			}
+			if copies := storedWakeCopies(t, rig.harness.client, raised.kind, raised.name); len(copies) != 0 {
+				t.Fatalf("%s: the host listener stored wakes %v, want none", producer.site, copies)
+			}
+			if producer.durableAgent && !slices.ContainsFunc(deliveryRecords(t, rig.harness.logs.String(), "host listener dropped the agent wake"), func(r deliveryRecord) bool {
+				return r.SessionID == raised.name && r.DeliveryStatus == "wake_dropped_by_host"
+			}) {
+				t.Fatalf("%s: the durable logged no wake_dropped_by_host outcome for %s", producer.site, raised.name)
+			}
+		})
 	}
 }

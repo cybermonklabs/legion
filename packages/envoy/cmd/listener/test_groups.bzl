@@ -84,6 +84,7 @@ GROUPS = [
         "TestAHandoverResolvesTheHolderOfAWalkAfterThePauseBeforeIt",
         "TestAHandoverRetriesALaneHeadReadThatFailedOnlyForAClaimedRole",
         "TestAHandoverRetriesMoreFailedWalksThanItsIdleWalksAllow",
+        "TestAHostListenerStoresNoWakeFromAnyProducer",
         "TestAHungRepositoryReadStillRenewsTheEdgeSession",
         "TestAJoinedStoreErrorIsTheStoresAnswerOnlyWhenEveryPartIs",
         "TestAKeepPublishesAgainWhileItsMessageIDIsStillInProcess",

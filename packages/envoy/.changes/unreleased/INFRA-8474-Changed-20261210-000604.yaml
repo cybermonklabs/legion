@@ -6,8 +6,8 @@ body: |-
   two copies are one envelope with one event id, but for its topic, which names the subject that
   holds the copy. A role wake's project comes from its role's name, and an agent or followed-topic
   wake's from the session's entry in the Legion agent registry. A non-host listener stores a
-  wake of no known project on `notifications.legion.wake` alone. Both listener modes store
-  `listener_ready` on that subject, but a host listener stores no project wakes. A non-host
+  wake of no known project on `notifications.legion.wake` alone. A host listener stores
+  `listener_ready` on that subject too, but no project wakes. A non-host
   listener counts each wake of no known project on
   `envoy_listener_wakes_without_project_total`, by `kind` and by `cause` (`not_a_legion_role`,
   `no_entry` or `unread`), and each of its five series reads 0 from the listener's start. Each

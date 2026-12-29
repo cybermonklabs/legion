@@ -336,11 +336,13 @@ const (
 	FanoutReadinessKey        = "readiness"
 )
 
-// LegionWakeTopic is the shared topic for listener_ready in both modes and for wakes from
-// non-host listeners: role messages with no live holder, messages to a gone agent session,
-// and messages on topics a gone session follows. A non-host listener also stores a known
-// project's wake on notifications.legion.<token>.wake (contracts.LegionWakeSubject).
-// Both forms are retained under notifications.legion.>. The listener does not know which daemon owns a
+// LegionWakeTopic is the shared topic for the listener_ready of every listener that is not an
+// edge listener, host mode included, and for the wakes of such a listener outside host mode:
+// role messages with no live holder, messages to a gone agent session, and messages on topics a
+// gone session follows. Such a listener also stores a known project's wake on
+// notifications.legion.<token>.wake (contracts.LegionWakeSubject). A host-mode listener stores
+// no wake, and an edge listener stores neither a wake nor listener_ready. The stream retains both
+// wake subjects under notifications.legion.>. The listener does not know which daemon owns a
 // session: every Legion daemon consumes the topic on a durable of its own and acts only on a
 // released claim of its own project. The listener's publish route refuses each wake subject to its
 // callers (IsLegionWakeSubject).
