@@ -1339,7 +1339,7 @@ describe("DispatchClient", () => {
         (error: Error) => error
       );
 
-    for (const status of [502, 408]) {
+    for (const status of [502, 408, 429]) {
       const unsettled = await refusal();
       expect(unsettled).toBeInstanceOf(DispatchWriteUnsettledError);
       expect((unsettled as DispatchWriteUnsettledError).last).toMatchObject({ status });
@@ -1347,14 +1347,11 @@ describe("DispatchClient", () => {
         expect.objectContaining({ mayHaveReachedDispatch: true })
       );
     }
-    const tooMany = await refusal();
-    expect(tooMany).toEqual(
-      expect.objectContaining({ transient: true, mayHaveReachedDispatch: false })
-    );
-    expect(await refusal()).toMatchObject({
+    const notFound = await refusal();
+    expect(notFound).toMatchObject({
       status: 404,
       transient: false,
-      mayHaveReachedDispatch: false,
+      mayHaveReachedDispatch: true,
     });
   });
 

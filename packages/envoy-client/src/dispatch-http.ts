@@ -440,7 +440,9 @@ export class DispatchWriteUnsettledError extends Error {
           : "an earlier attempt of the write may have reached Dispatch";
     if (last instanceof DispatchGatewayError) {
       answer = last.answer;
-      if (last.status < 300) why = "the write may have reached Dispatch behind what answered it";
+      if (!resent || last.status < 300) {
+        why = "the write may have reached Dispatch behind what answered it";
+      }
     } else if (last instanceof DispatchServiceError && last.code === IDEMPOTENCY_KEY_IN_FLIGHT) {
       answer = last.code;
       why = "Dispatch was still running an earlier attempt of the write";
@@ -1293,7 +1295,9 @@ function answerEvent(answer: WriteAnswer, canTellDeadToken: boolean): WriteEvent
     answer.error !== undefined && answer.response.headers.has(TEXT_REFUSAL_HEADER);
   if (!textRefusal && retriesUnderKey(status, answer.code)) {
     if (status === 409) return "in-flight";
-    return mayHaveReachedServer(status) ? "may-have-run" : "try-later";
+    return answer.error === undefined || mayHaveReachedServer(status)
+      ? "may-have-run"
+      : "try-later";
   }
   if (!answer.echoed) return "unjudged";
   if (answer.replayed || answer.code === IDEMPOTENCY_KEY_COMMITTED) return "judged";
@@ -1379,17 +1383,14 @@ function whyNotAnArray(answer: unknown): string {
 
 const GATEWAY_PAGE = "which looks like a proxy or gateway page rather than Dispatch's own answer";
 
-function gatewayAdvice(writes: boolean, status: number, resent: boolean): string {
-  if (!gatewayClears(status)) {
-    return "a retry gets the same answer until the Dispatch URL, or whatever answers in its place, is fixed";
+function gatewayAdvice(writes: boolean, status: number, mayHaveReachedDispatch: boolean): string {
+  if (writes && mayHaveReachedDispatch) {
+    return "the write may have reached Dispatch: check whether it took effect before retrying it";
   }
-  if (!writes) return "a retry may succeed";
-  if (resent || mayHaveReachedServer(status)) {
-    return "the write may or may not have reached Dispatch: check whether it took effect before retrying it";
-  }
-  return status >= 200 && status < 300
+  const retry = gatewayClears(status)
     ? "a retry may succeed"
-    : "the write did not reach Dispatch, and a retry may succeed";
+    : "a retry gets the same answer until the Dispatch URL, or whatever answers in its place, is fixed";
+  return writes ? `the proxy did not forward the write to Dispatch, and ${retry}` : retry;
 }
 
 function gatewayClears(status: number): boolean {
@@ -4527,13 +4528,17 @@ export class DispatchClient {
   ): DispatchProxyRefusalError {
     const said = excerpt(text, this.#sent.with(this.token));
     const by = `${request} was answered ${status} ${code} by Cipher's proxy at ${originOf(via.init.proxy)}${said === "" ? "" : ` (${JSON.stringify(said)})`}`;
+    const retryAfterFailure =
+      code === "GRANT_UNREADABLE"
+        ? "The broker could not read the grant. Run `dispatch review` again when the broker can read grants."
+        : "Run `dispatch review` again after the proxy recovers.";
     const message =
       state !== "nothing-sent"
         ? event === "proxy-unsettled"
           ? `${by}, after this attempt may have reached Dispatch`
           : `${by} before this attempt left the proxy, after an earlier attempt of the review may have reached Dispatch`
         : event === "proxy-failed"
-          ? `${by} before any of it left the proxy, so nothing reached Dispatch. The proxy is the secrets broker's, and a new \`dispatch review\` trades a new grant once the broker answers.`
+          ? `${by} before any of it left the proxy, so nothing reached Dispatch. ${retryAfterFailure}`
           : `${by} before any of it left the proxy, so nothing reached Dispatch, and a new \`dispatch review\` trades a new grant.`;
     return new DispatchProxyRefusalError(code, status, message);
   }
@@ -4648,13 +4653,15 @@ export class DispatchClient {
     const redirected =
       target === undefined ? "" : ` (a redirect to ${target}, which this client does not follow)`;
     const request = `${method} ${requestForText(this.#baseUrl, url, DISPATCH_URL_SETTING)}`;
-    const resent = writes && sentAgainByBun(method);
+    const mayHaveReachedDispatch = writes
+      ? sentAgainByBun(method) || proxyOwnAnswer(response)?.left !== false
+      : mayHaveReachedServer(response.status);
     return new DispatchGatewayError(
       response.status,
       `${request} answered ${response.status}${reason}${redirected} with ${body}, ${caller.also ?? ""}${GATEWAY_PAGE}`,
-      caller.advice ?? gatewayAdvice(writes, response.status, resent),
+      caller.advice ?? gatewayAdvice(writes, response.status, mayHaveReachedDispatch),
       undefined,
-      resent || mayHaveReachedServer(response.status)
+      mayHaveReachedDispatch
     );
   }
 }

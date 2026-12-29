@@ -213,6 +213,118 @@ describe("reachedNothing", () => {
   });
 });
 
+test.each([
+  ["forwarded", true, false],
+  ["blocked without proof", false, false],
+  ["blocked with proof", false, true],
+] as const)(
+  "a plain-text gateway 429 after an unkeyed POST that was %s",
+  async (_, forward, proved) => {
+    const path = "/api/v1/issues";
+    const saved: string[] = [];
+    const originStatuses: number[] = [];
+    const requests: { method: string; path: string; key: string | null }[] = [];
+    const origin = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(request) {
+        if (new URL(request.url).pathname !== path) return new Response(null, { status: 404 });
+        if (request.method === "GET") return Response.json(saved);
+        saved.push(await request.text());
+        return Response.json({ created: true }, { status: 201 });
+      },
+    });
+    const gateway = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(request) {
+        const pathname = new URL(request.url).pathname;
+        requests.push({
+          method: request.method,
+          path: pathname,
+          key: request.headers.get("Idempotency-Key"),
+        });
+        if (forward) {
+          const answer = await fetch(new URL(pathname, origin.url), {
+            method: request.method,
+            body: await request.text(),
+            headers: { "Content-Type": "application/json" },
+          });
+          originStatuses.push(answer.status);
+          await answer.text();
+        }
+        return new Response("slow down", {
+          status: 429,
+          headers: {
+            "Content-Type": "text/plain",
+            ...(proved ? { "Cipher-Proxy-Forwarded": "false" } : {}),
+          },
+        });
+      },
+    });
+    try {
+      const libraryBody = JSON.stringify({ project: "EXAMPLE", title: "Library request" });
+      const cliBody = JSON.stringify({ project: "EXAMPLE", title: "CLI request" });
+      const client = new DispatchClient(
+        gateway.url.origin,
+        bearerCredential(fixtureSecret("post"))
+      );
+      const error = await client
+        .sendRoute("POST", path, libraryBody)
+        .catch((caught: unknown) => caught);
+      const state = makeDirectory();
+      const entry = join(import.meta.dir, "..", "..", "bin", "dispatch.ts");
+      const child = Bun.spawn(
+        [process.execPath, entry, "api", "--method", "POST", "--path", path, "--body", cliBody],
+        {
+          cwd: state,
+          env: {
+            PATH: process.env.PATH,
+            NO_PROXY: process.env.NO_PROXY,
+            no_proxy: process.env.no_proxy,
+            HOME: state,
+            DISPATCH_STATE_DIR: state,
+            DISPATCH_URL: gateway.url.origin,
+            DISPATCH_TOKEN: fixtureSecret("cli"),
+          },
+          stdout: "pipe",
+          stderr: "pipe",
+        }
+      );
+      const [exit, stdout, stderr] = await Promise.all([
+        child.exited,
+        new Response(child.stdout).text(),
+        new Response(child.stderr).text(),
+      ]);
+      expect(requests).toEqual([
+        { method: "POST", path, key: null },
+        { method: "POST", path, key: null },
+      ]);
+      expect(originStatuses).toEqual(forward ? [201, 201] : []);
+      const read = await fetch(new URL(path, origin.url));
+      expect(read.status).toBe(200);
+      expect(await read.json()).toEqual(forward ? [libraryBody, cliBody] : []);
+      expect(error).toBeInstanceOf(DispatchGatewayError);
+      expect((error as DispatchGatewayError).status).toBe(429);
+      expect(exit).toBe(1);
+      expect(stderr.trim().split("\n")).toContain("dispatch: status: 429");
+      expect(writeOutcomeUnknown(error)).toBe(!proved);
+      for (const message of [(error as Error).message, stdout]) {
+        if (proved) {
+          expect(message).toMatch(/did not forward the write to Dispatch/i);
+        } else {
+          expect(message).toMatch(/may have reached Dispatch/i);
+          expect(message).toMatch(/check whether it took effect before retrying/i);
+          expect(message).not.toContain("did not reach Dispatch");
+        }
+      }
+    } finally {
+      gateway.stop(true);
+      origin.stop(true);
+    }
+  }
+);
+
 describe("an answer to the copy Bun sent again after its kept-alive connection closed", () => {
   const DELETE = "DELETE /api/v1/comments/comment-1 HTTP/1.1";
   const actor = { kind: "session", id: "session-1" } as const;

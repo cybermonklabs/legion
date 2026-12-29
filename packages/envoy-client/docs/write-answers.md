@@ -32,15 +32,11 @@ A gateway page on one of those routes raises a `DispatchGatewayError`.
 `dispatch config` also validates the response for the setting and directs you to read it back if a write returns an unexpected success body.
 Raw `dispatch api` passes through other successful bodies, including an HTML page returned with HTTP 200.
 
-What asking again can do depends on the status (`gatewayAdvice`).
-A status that cannot clear gets the same answer until someone fixes the Dispatch URL, or whatever answers in its place.
-A 5xx, a 408 or a 429 can clear.
-A `GET` that a gateway answered so may succeed when the client asks it again.
-So may a write that a gateway answered 429, or 2xx with a page in place of Dispatch's JSON.
-A gateway sends its own rate limit before it forwards anything (`mayHaveReachedDispatch` is false).
-A write that a gateway answered 5xx or 408 may or may not have reached Dispatch, since a gateway can time a request out after it forwarded it.
-So may a PUT or a DELETE, whatever the gateway's status, since Bun may have sent an earlier copy of it that reached Dispatch (`sentAgainByBun`; see [An answer to a copy Bun sent again](#an-answer-to-a-copy-bun-sent-again)).
-The advice is then to check whether it took effect before you send it again.
+For a read, a gateway's 408, 429 or 5xx can clear on a retry.
+For a write, a gateway's status alone tells you nothing about whether it forwarded the request.
+A gateway can return its own plain-text 429 after Dispatch accepted the write.
+Check whether the write took effect before retrying unless the proxy reports that it did not forward the write and Bun could not have sent an earlier copy.
+For a PUT or DELETE, `Cipher-Proxy-Forwarded: false` describes only the copy it answered ([An answer to a copy Bun sent again](#an-answer-to-a-copy-bun-sent-again)).
 A caller that knows more about its own request can give its own advice from the error's `answer`, `advice`, `transient` and `mayHaveReachedDispatch`.
 The close path of `dispatch issue-update` does so.
 The executor reads a status as Dispatch's meaning only when `fromDispatch` is true.
@@ -86,6 +82,7 @@ Only a keyed write asks again on its schedule.
 For a keyed POST or PATCH, an outage, such as a 503, is a connection that never opened, so the write asks again, and ends with that error when the schedule runs out.
 Every other status ends a keyed POST or PATCH at once, a 407 for a grant that ended among them.
 A review, whose `via` names Cipher's proxy, ends with a `DispatchProxyRefusalError` in place of the tunnel error, whatever the status (`#proxyRefusal`): it names the proxy by its origin, with the status and the proxy's `Cipher-Proxy-Code`, or the client's own `AIRLOCK_TUNNEL_REFUSED` when the proxy sent none, or sent one not in the code form (`PROXY_CODE_FORM`), and once an attempt may have reached Dispatch, it is the `last` of a `DispatchWriteUnsettledError`.
+When the broker answers `503 GRANT_UNREADABLE` before forwarding a review, the error says the broker could not read the grant and advises trying again when it can read grants.
 The client makes one attempt of an unkeyed write, so the write ends at the first refusal, whatever the status; inside that one attempt, Bun can still send a PUT or a DELETE twice.
 A PUT or a DELETE may have reached Dispatch before the refusal: Bun 1.4.4 keeps tunnels open for reuse, and when a reused one resets before the answer, it sends such a request again through a new tunnel; after an orderly close of a reused tunnel, it sends nothing again.
 So an unkeyed PUT or DELETE that meets a refused tunnel ends as `DispatchWriteUnsettledError`, which says to check whether the write took effect, and a keyed one counts the refusal as `proxy-unsettled`: it is asked again under its key, and at the end it is unsettled.

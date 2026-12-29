@@ -613,7 +613,9 @@ describe("DispatchClient's writes", () => {
   test("say a write may have landed when the last refusal alone says it did not", async () => {
     const after502 = scripted([
       page(502, "Bad Gateway"),
-      ...Array.from({ length: 4 }, () => page(429, "Too Many Requests")),
+      ...Array.from({ length: 4 }, () =>
+        refusal(429, "BROKER_TOKEN_RATE_LIMITED", "the broker limited the token check")
+      ),
     ]);
     const landed = await failure(
       client(after502.fetchImpl, pacing().retry).comment("DSP-1", comment)
@@ -622,16 +624,44 @@ describe("DispatchClient's writes", () => {
     expect(landed).toBeInstanceOf(DispatchWriteUnsettledError);
     expect(landed).not.toBeInstanceOf(DispatchServiceError);
     expect((landed as DispatchWriteUnsettledError).attempts).toBe(5);
-    expect((landed as DispatchWriteUnsettledError).last).toBeInstanceOf(DispatchGatewayError);
+    expect((landed as DispatchWriteUnsettledError).last).toMatchObject({
+      code: "BROKER_TOKEN_RATE_LIMITED",
+      status: 429,
+    });
   });
 
-  test("a write no attempt of which can have reached Dispatch keeps the last refusal", async () => {
-    const { fetchImpl } = scripted(Array.from({ length: 5 }, () => page(429, "Too Many Requests")));
+  test("a keyed write retried after plain gateway 429s keeps its key and uncertain outcome", async () => {
+    const { fetchImpl, sent } = scripted(
+      Array.from({ length: 5 }, () => page(429, "Too Many Requests"))
+    );
 
     const error = await failure(client(fetchImpl, pacing().retry).comment("DSP-1", comment));
 
-    expect(error).toBeInstanceOf(DispatchGatewayError);
-    expect(error).toEqual(expect.objectContaining({ mayHaveReachedDispatch: false }));
+    expect(sent).toHaveLength(5);
+    const keys = sent.map(({ headers }) => headers["Idempotency-Key"]);
+    expect(keys[0]).toBeTruthy();
+    expect(new Set(keys).size).toBe(1);
+    expect(error).toBeInstanceOf(DispatchWriteUnsettledError);
+    expect((error as DispatchWriteUnsettledError).key).toBe(keys[0]);
+    expect((error as DispatchWriteUnsettledError).last).toMatchObject({
+      status: 429,
+      mayHaveReachedDispatch: true,
+    });
+  });
+
+  test("a broker refusal of every token check keeps the last refusal", async () => {
+    const { fetchImpl, sent } = scripted(
+      Array.from({ length: 5 }, () =>
+        refusal(429, "BROKER_TOKEN_RATE_LIMITED", "the broker limited the token check")
+      )
+    );
+
+    const error = await failure(client(fetchImpl, pacing().retry).comment("DSP-1", comment));
+
+    expect(sent).toHaveLength(5);
+    expect(error).toBeInstanceOf(DispatchServiceError);
+    expect(error).toMatchObject({ code: "BROKER_TOKEN_RATE_LIMITED", status: 429 });
+    expect(writeOutcomeUnknown(error)).toBe(false);
   });
 
   test("the deadline or the caller's cancellation ends a write's attempts", async () => {
