@@ -15,7 +15,7 @@ func TestARegistrationAtOwnerLockProtocolZeroIsRefused(t *testing.T) {
 	database := storetest.Open(t)
 	current := mustRegister(t, database, "current", "K0")
 
-	const refusal = "server_processes refuses owner-lock protocol 0; use a build that carries 91be99d7ce57 or later (the rollback floor in docs/site/src/content/docs/dispatch/server/processes.md)"
+	const refusal = "server_processes refuses owner-lock protocol 0; use legion-envoy-v51.5.9 or later (the rollback floor in docs/site/src/content/docs/dispatch/server/processes.md)"
 	const insert = `
 		insert into server_processes (instance, commit, dashboard_build, signing_keys,
 			schema_version, schema_creatable, embedder_identity, file_store)
