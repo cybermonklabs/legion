@@ -1098,10 +1098,11 @@ func upgrading(r *http.Request) bool {
 // the grant's own end has passed, when that read refuses, or when it no longer releases its
 // name's slot, in the answers a new request of the grant gets. The AWS sign path, for a call that
 // carries no payload-hash header, and a Limited post read the whole body before they send, for
-// as long as the command holds it open, and no watcher runs until they have: so the grant can have
-// ended, and the values the request started with can have passed their hold (storedRecheck,
-// mintAgainBefore), by then, and a grant the release checks refused meanwhile would otherwise sign
-// an action the command chose after the refusal. The end is the connection's Expires, read off the
+// as long as the command holds it open, and the call's watch reads its grant only once a watch
+// interval while they do (watchCarried): so the grant can have ended, and the values the request
+// started with can have passed their hold (storedRecheck, mintAgainBefore), by then, and a grant
+// the release checks refused since the watch's last read would otherwise sign an action the
+// command chose after the refusal. The end is the connection's Expires, read off the
 // clock as carryRefusal reads it, since values held within their hold read nothing that would see
 // it. A read whose values are still held reads nothing. It answers the name's value as this read
 // holds it, which a Limited post's channel is held to, and whether the request may go on.

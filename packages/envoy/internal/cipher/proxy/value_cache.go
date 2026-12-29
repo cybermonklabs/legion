@@ -167,9 +167,19 @@ func (g *grantValues) freshLocked(now time.Time, version string, keep bool) bool
 	return true
 }
 
-// hasValues reports whether a read of the entry's values has ever succeeded: a read of it now
-// replaces held values, and is a new generation (valueCache.advance).
+// hasValues reports whether the entry holds a value generation now: a read kept values in it and
+// no failed refresh has forgotten them since (valueCache.forget). The gauge counts an entry by it
+// once its hand-off is gone.
 func (g *grantValues) hasValues() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.values != nil
+}
+
+// keptBefore reports whether a read of the entry's values has ever succeeded, a generation a failed
+// refresh forgot since among them: a read of it now replaces that generation, and is a new one
+// (valueCache.advance).
+func (g *grantValues) keptBefore() bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return g.acquired
@@ -725,7 +735,7 @@ func (s *Server) valuesFor(ctx context.Context, grant requests.AirlockConnection
 		return values, nil
 	}
 	handed := s.values.takeHanded(held, now, version, s.keepValues)
-	if held.hasValues() {
+	if held.keptBefore() {
 		s.values.advance(held)
 	}
 	var readVersion string

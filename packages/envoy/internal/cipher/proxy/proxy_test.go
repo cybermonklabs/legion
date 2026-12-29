@@ -1447,7 +1447,12 @@ func TestACallWhoseBodyIsHeldOpenReadsItsGrantAgainBeforeItLeaves(t *testing.T) 
 
 	t.Run("an AWS call whose grant ends while the body is held", func(t *testing.T) {
 		fake := fakeClock()
-		r := newRuledRig(t, awsRules(), Options{Clock: fake})
+		// The watch of a call held to its grant while its body is read reads the grant at each
+		// interval, values and all, and ends the call at its grant's end on its own. This row is of
+		// the read after the body alone, so the watch's first interval comes after the clock moves
+		// here: the fake broker, unlike requests.Machine, answers an ended grant's connection as
+		// live, and a watch read at the end would read the values the cache let go at it.
+		r := newRuledRig(t, awsRules(), Options{Clock: fake, Watch: time.Hour})
 		awsGrant(r, false)
 		verifyingStandIn(r, false)
 		read := fake.Now()
