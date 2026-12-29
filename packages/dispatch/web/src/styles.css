@@ -282,6 +282,16 @@ html[data-issue-page-drawn] {
   }
 }
 
+[data-inbox-phone-bar] button[data-design-focus]:not([data-control], [hidden]) {
+  height: revert-layer;
+  min-width: revert-layer;
+  min-height: revert-layer;
+}
+
+[data-inbox-phone-bar] button[data-design-focus]:not([data-control])::after {
+  content: none;
+}
+
 @layer components {
   .inbox-phone-item {
     @apply flex min-h-0 min-w-0 flex-1 flex-col;
