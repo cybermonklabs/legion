@@ -30,6 +30,7 @@ import (
 
 const (
 	servingWait = 90 * time.Second
+	stopSpare   = 5 * time.Second
 	settleWait  = 5 * time.Second
 	askAgain    = 65 * time.Second
 	sampleEvery = 2 * time.Second
@@ -331,7 +332,7 @@ func (c *cluster) observe(t testing.TB, l *launch, r run, i int, conn *nats.Conn
 		switch {
 		case s.exited():
 			return true
-		case bounded && !now.Before(giveUp):
+		case bounded && !now.Before(giveUp.Add(-stopSpare)):
 			faults = append(faults, fmt.Sprintf("the test's time ended before the window of start %d", i+1))
 			return true
 		case served.IsZero():
