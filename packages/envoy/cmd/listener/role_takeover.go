@@ -694,7 +694,7 @@ func takeoverStart(ctx context.Context, cfg listenerDeliveryHandlerConfig, scan 
 	})
 	if took := time.Since(began); took > roleKeepSlowRead {
 		cfg.logger.LogEvent(slog.LevelWarn, "listener takeover read a session's messages from where the takeover starts slowly",
-			slog.Any("subjects", takenSubjects(record.Previous)),
+			slog.Any("subjects", bus.SessionOwnSubjects(record.Previous)),
 			slog.String("from", from),
 			slog.Duration("took", took))
 	}
