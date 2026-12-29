@@ -1,3 +1,4 @@
+import { readdir, readFile } from "node:fs/promises"
 import { basename, dirname, join } from "node:path"
 import type { AgentStreamHistoryPage } from "@legion/contracts"
 import { messageFor } from "@legion/envoy-client/errors"
@@ -38,6 +39,37 @@ export function claudeChildTranscript(transcript: string, agentId: string): stri
     "subagents",
     `agent-${agentId}.jsonl`,
   )
+}
+
+const CHILD_META = /^agent-([\w-]{1,128})\.meta\.json$/
+
+export async function readClaudeChildCalls(
+  transcript: string,
+  known: (agentId: string) => boolean,
+  warn: (text: string) => void,
+): Promise<readonly (readonly [agentId: string, toolUseId: string])[]> {
+  const directory = join(dirname(transcript), basename(transcript, ".jsonl"), "subagents")
+  const names = await readdir(directory).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== "ENOENT") {
+      warn(`the live view could not list this session's subagent records — ${messageFor(error)}`)
+    }
+    return []
+  })
+  const calls: (readonly [string, string])[] = []
+  for (const name of names) {
+    const agentId = CHILD_META.exec(name)?.[1]
+    if (agentId === undefined || known(agentId)) continue
+    const meta = await readFile(join(directory, name), "utf8").catch(() => undefined)
+    let read: unknown
+    try {
+      read = meta === undefined ? undefined : JSON.parse(meta)
+    } catch {
+      read = undefined
+    }
+    const toolUseId = fields(read)?.["toolUseId"]
+    if (typeof toolUseId === "string" && toolUseId !== "") calls.push([agentId, toolUseId])
+  }
+  return calls
 }
 
 export function followClaudeChild(options: ClaudeChildOptions): ChildFollower {

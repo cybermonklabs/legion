@@ -222,6 +222,13 @@ export class ClaudeWork {
     return [...this.#agents].flatMap(([agentId, id]) => (listed.has(id) ? [agentId] : []))
   }
 
+  linkChild(agentId: string, toolUseId: string): boolean {
+    if (this.#agents.has(agentId) || !this.#subagents.has(toolUseId)) return false
+    rememberBoundedEntry(this.#agents, agentId, toolUseId, WORK_ROWS_MAX)
+    this.publish()
+    return true
+  }
+
   child(agentId: string, raw: Fields): void {
     const row = fields(raw)
     if (row === undefined) return

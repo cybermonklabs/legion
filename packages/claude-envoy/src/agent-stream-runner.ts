@@ -28,6 +28,7 @@ import {
   ClaudeChildPages,
   claudeChildTranscript,
   followClaudeChild,
+  readClaudeChildCalls,
 } from "./claude-child-transcripts"
 import { AGENT_STREAM_SEEN_ROWS_MAX, ClaudePlacement, type ProjectedRow } from "./claude-placement"
 import { type ClaudeStop, NO_CLAUDE_STOP_PATH } from "./claude-stop"
@@ -322,6 +323,35 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
   let primed = false
 
   let children: ChildFollowers | undefined
+  let childRecord: string | undefined
+  let joiningChildren = false
+  const childCalls = new Map<string, string>()
+
+  function joinChildren(): void {
+    const record = childRecord
+    if (record === undefined || joiningChildren || control.stopped) return
+    joiningChildren = true
+    void readClaudeChildCalls(record, (agentId) => childCalls.has(agentId), warn)
+      .then((calls) => {
+        if (control.stopped || childRecord !== record) return
+        for (const [agentId, toolUseId] of calls) {
+          rememberBoundedEntry(childCalls, agentId, toolUseId, AGENT_STREAM_SEEN_ROWS_MAX)
+        }
+        let joined = false
+        for (const [agentId, toolUseId] of childCalls) {
+          joined = work.linkChild(agentId, toolUseId) || joined
+        }
+        if (joined) children?.follow(work.followed())
+      })
+      .catch((error: unknown) => {
+        if (!control.stopped) {
+          warn(`${LIVE_VIEW_READ_FAILED}subagent records — ${messageFor(error)}`)
+        }
+      })
+      .finally(() => {
+        joiningChildren = false
+      })
+  }
 
   const stopTranscript = (replacing = false): void => {
     const owner = transcript
@@ -337,6 +367,8 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       }
     } finally {
       childPages?.clear()
+      childRecord = undefined
+      childCalls.clear()
       children?.follow([])
       children = undefined
       placement.reset()
@@ -387,6 +419,8 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
             warn,
           }),
         )
+        childRecord = path
+        joinChildren()
       },
       row: (row) => {
         if (!current()) return
@@ -595,6 +629,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     forSession: string,
   ): string | undefined | Promise<string | undefined> {
     publishTurn()
+    joinChildren()
     refreshSettings()
     if (
       request.type === "replay" ||

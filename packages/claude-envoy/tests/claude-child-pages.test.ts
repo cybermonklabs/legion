@@ -86,18 +86,24 @@ const childRow = (uuid: string, parentUuid: string | null, ms: number, words: st
 
 type Options = Parameters<typeof running>[2]
 
-async function record(childText: string): Promise<{
+async function record(
+  childText: string,
+  answered = true,
+): Promise<{
   readonly childFile: string
+  readonly metaFile: string
   readonly options: Options
 }> {
   const configDir = temp()
   const project = join(configDir, "projects", "-workspace")
   await mkdir(join(project, SESSION, "subagents"), { recursive: true })
-  await writeFile(join(project, `${SESSION}.jsonl`), lines(parentRows()))
+  const rows = parentRows()
+  await writeFile(join(project, `${SESSION}.jsonl`), lines(answered ? rows : rows.slice(0, -1)))
   const childFile = join(project, SESSION, "subagents", `agent-${AGENT}.jsonl`)
-  await writeFile(childFile, childText)
+  if (answered) await writeFile(childFile, childText)
   return {
     childFile,
+    metaFile: join(project, SESSION, "subagents", `agent-${AGENT}.meta.json`),
     options: { now: () => STARTED, transcript: { configDir, sessionId: SESSION } },
   }
 }
@@ -239,6 +245,34 @@ test("a page answers while the subagent runs, after it ended, after a restart, a
     } finally {
       again.runner.stop()
     }
+  } finally {
+    live.runner.stop()
+  }
+})
+
+test("a subagent whose call has no result yet opens through the record's meta file", async () => {
+  const { childFile, metaFile, options } = await record("", false)
+  const live = running(undefined, SESSION, options)
+  try {
+    await live.control(SESSION, watchRequest)
+    await until("the subagent's row", () => {
+      const frame = live.frames(SESSION).findLast((each) => each.kind === "subagents")
+      return frame?.kind === "subagents" && frame.subagents[0]?.id === "toolu_1"
+    })
+    expect(cursorOf(live.frames(SESSION))).toBeUndefined()
+
+    await writeFile(childFile, lines([childRow("c-0", null, 100, "at work")]))
+    await writeFile(
+      metaFile,
+      JSON.stringify({ agentType: "general-purpose", description: "Kid", toolUseId: "toolu_1" }),
+    )
+    await live.control(SESSION, watchRequest)
+    const cursor = await until("the cursor the meta file joined", () =>
+      cursorOf(live.frames(SESSION)),
+    )
+    const listed = live.frames(SESSION).findLast((frame) => frame.kind === "subagents")
+    expect(listed?.kind === "subagents" && listed.subagents[0]?.state).toBe("running")
+    expect(drawn(await page(live, cursor, "_INBOX.foreground"))).toEqual([said("at work")])
   } finally {
     live.runner.stop()
   }
