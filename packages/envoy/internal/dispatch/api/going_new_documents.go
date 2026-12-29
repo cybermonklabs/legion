@@ -30,6 +30,8 @@ const (
 	goingDocumentReviewed  = "kept; someone reviewed or checked the document"
 	goingDocumentCited     = "kept; something in Dispatch links to the document"
 	goingDocumentOfProject = "kept; Dispatch deletes no document of a project"
+	goingDocumentRenamed   = "kept; someone renamed the document"
+	goingDocumentRetired   = "kept; the document was retired"
 )
 
 func (b *planBackend) newDocumentWords(ctx context.Context, args goingPostArguments) (goingplan.Words, error) {
@@ -96,7 +98,7 @@ func (b *planBackend) newDocumentPermitted(ctx context.Context, words goingplan.
 	return nil
 }
 
-func goingMadeDocument(ctx context.Context, created bool, kind string, target artifactTarget) (func(context.Context, pgx.Tx, string, string) error, error) {
+func goingMadeDocument(ctx context.Context, created bool, kind string, target artifactTarget) (func(context.Context, pgx.Tx, model.Artifact, string) error, error) {
 	m := goingMutation(ctx)
 	if m == nil {
 		return nil, nil
@@ -108,15 +110,15 @@ func goingMadeDocument(ctx context.Context, created bool, kind string, target ar
 	if m.post != "dispatch_artifact" || !created || kind != "doc" || target.Session != "" || owner == "" || m.item != owner {
 		return nil, errGoingMutation
 	}
-	return func(ctx context.Context, tx pgx.Tx, artifact, markdown string) error {
-		after := map[string]json.RawMessage{"text": goingValue(goingDocumentText(markdown))}
+	return func(ctx context.Context, tx pgx.Tx, artifact model.Artifact, markdown string) error {
+		after := map[string]json.RawMessage{"text": goingValue(goingDocumentText(markdown)), "name": goingValue(artifact.Name)}
 		if project {
 			after["project"] = goingValue(owner)
 		}
 		m.answerBody = goingValue(struct {
 			ID string `json:"id"`
-		}{artifact})
-		return m.keep(ctx, tx, &goingplan.Effect{Kind: "document", Item: owner, Artifact: artifact, Fields: []string{"document"}, After: after},
+		}{artifact.ID})
+		return m.keep(ctx, tx, &goingplan.Effect{Kind: "document", Item: owner, Artifact: artifact.ID, Fields: []string{"document"}, After: after},
 			http.StatusCreated)
 	}, nil
 }
@@ -211,11 +213,19 @@ func (s *server) goingDocumentRemoval(ctx context.Context, tx pgx.Tx, m *goingRo
 	if err := m.prepareIssueWrite(ctx, tx); err != nil {
 		return "", err
 	}
+	var name string
+	if err := json.Unmarshal(effect.After["name"], &name); err != nil {
+		return "", errGoingMutation
+	}
 	switch {
 	case artifact.DeletedAt != nil:
 		return goingDocumentGone, nil
 	case !open:
 		return goingDocumentClosed, nil
+	case artifact.Retired:
+		return goingDocumentRetired, nil
+	case artifact.Name != name:
+		return goingDocumentRenamed, nil
 	}
 	return s.goingDocumentUntouched(ctx, tx, artifact, m.madeSettled)
 }

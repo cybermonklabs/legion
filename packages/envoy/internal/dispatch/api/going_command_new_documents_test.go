@@ -8,7 +8,9 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 const (
@@ -132,6 +134,23 @@ func TestCommandBarKeepsANewDocumentThatSomeoneChangedAndSaysWhy(t *testing.T) {
 		{"the issue closed", func(t *testing.T, f newDocumentFixture, _ string) {
 			closeIssue(t, f.alice, f.issue)
 		}, goingDocumentClosed},
+		{"a new name", func(t *testing.T, f newDocumentFixture, id string) {
+			requireCommandStatus(t, "Bob renames the document", dispatchRequest(t, f.bob, http.MethodPatch, "/api/v2/artifacts/"+url.PathEscape(id),
+				map[string]string{"name": "csv-paging-plan.md"}, ""), http.StatusOK)
+		}, goingDocumentRenamed},
+		{"a retired document", func(t *testing.T, f newDocumentFixture, id string) {
+			tx, err := f.db.Pool.Begin(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = tx.Rollback(t.Context()) }()
+			if _, err := docs.RetireDocument(t.Context(), tx, id, model.Actor{Kind: "user", ID: "bob"}, "Bob folds the plan into the spec."); err != nil {
+				t.Fatal(err)
+			}
+			if err := tx.Commit(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+		}, goingDocumentRetired},
 	} {
 		t.Run(strings.ReplaceAll(test.name, " ", "_"), func(t *testing.T) {
 			t.Parallel()

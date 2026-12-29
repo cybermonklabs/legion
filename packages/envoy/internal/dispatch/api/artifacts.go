@@ -942,7 +942,7 @@ func (s *server) storeArtifact(
 		if responsePayload, err = answer(ctx, tx, artifact, version); err != nil || made == nil {
 			return err
 		}
-		return made(ctx, tx, artifact.ID, documentMarkdown)
+		return made(ctx, tx, artifact, documentMarkdown)
 	}); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
