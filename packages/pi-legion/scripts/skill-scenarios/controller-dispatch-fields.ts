@@ -411,6 +411,28 @@ const SCOPED_BODY = [
     ),
   },
   {
+    match: routes([["POST", "/api/v2/issues/{key}/node-operations"]]),
+    fields: exclusions(
+      ["ops.[].op ops.[].kind", "state or routing tags (the operation and the node's kind)"],
+      [
+        "ops.[].node ops.[].under ops.[].serves.[]",
+        "references to other records (the node, its source and the requirements a check serves)",
+      ],
+      ["ops.[].revision", "write precondition, not the replacement"],
+      [
+        under("ops.[].fields", "procedure removes subject surface when"),
+        "state or routing tags (a check's enum and true-or-false fields)",
+      ],
+      [
+        under(
+          "ops.[].fields",
+          "base branches ci_check ci_repo job program runner selector time_limit"
+        ),
+        "references to the code, CI job and runner a check runs on, and its time limit",
+      ]
+    ),
+  },
+  {
     match: routes([["POST", "/api/v2/going-requests"]]),
     fields: exclusions(
       ["context.block context.path context.project", "unused context inputs on this route"],
