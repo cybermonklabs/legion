@@ -590,10 +590,9 @@ func (r *restartRig) passes(t *testing.T, interval time.Duration, timers, n int)
 	r.fake.AwaitArmedCountAt(t, "the timers to wait again once their last pass returned", at.Add(interval), timers)
 }
 
-func (r *restartRig) losesItsLease(t *testing.T) {
+func (r *restartRig) prunesAlone(t *testing.T) {
 	t.Helper()
 	r.awaitEnded(t)
-	r.relays.setOwned(false)
 	owes := len(r.recreatedRecords())
 	interval := time.Minute
 	ctx, cancel := context.WithCancel(context.Background())
@@ -604,7 +603,7 @@ func (r *restartRig) losesItsLease(t *testing.T) {
 	}()
 	r.passes(t, interval, 1, 1)
 	if !r.relays.looks.remembers(landedCreateSession) || len(r.recreatedRecords()) != owes {
-		t.Fatal("UNKNOWN: the listener forgot the ended session with its lease, or wrote its record, so the prune has nothing to do")
+		t.Fatal("UNKNOWN: the listener forgot the ended session, or wrote its record, before the prune was due")
 	}
 	r.passes(t, interval, 1, 2)
 	if got := len(r.recreatedRecords()) - owes; got != 1 {
@@ -940,11 +939,12 @@ func restartRows() []restartRow {
 			r.ends(t)
 			r.sweeps(t, nil)
 		}},
-		{name: "a registration makes the consumer, the session ends, and the listener loses its lease before the consumer's delete", want: []countedRestart{{reason: lost, from: byRegistration}}, play: func(t *testing.T, r *restartRig) {
+		{name: "a registration makes the consumer after the relay's end, and the session ends at a listener without the lease", want: []countedRestart{{reason: lost, from: byRegistration}}, play: func(t *testing.T, r *restartRig) {
+			r.relays.runExited(r.run, relayCancelTermEnded)
 			r.vanishes(t)
 			r.registers(t)
 			r.ends(t)
-			r.losesItsLease(t)
+			r.prunesAlone(t)
 		}},
 		{name: "a registration makes the consumer, and the session ends once the hub refuses this listener its consumers", want: []countedRestart{{reason: lost, from: byRegistration}}, play: func(t *testing.T, r *restartRig) {
 			r.vanishes(t)
