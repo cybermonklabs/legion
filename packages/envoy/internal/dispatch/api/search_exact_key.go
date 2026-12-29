@@ -1,0 +1,82 @@
+package api
+
+import (
+	"context"
+	"strings"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+const searchIssuesAlone = searchNoKind &^ (1 << searchIssueKind)
+
+const searchShapeIssueKey = "issue-key"
+
+var searchKeyProjectReadableSQL = `select exists (select from public.projects p
+	where p.key = any($1::text[]) and ` + access.ProjectClause("p.key", "$2") + `)`
+
+func searchAsOfIssueKeyQuery(versions store.TextVersions) string {
+	return searchQOpener(9, false) + "text_versions as not materialized " + versions.SQL() + `,
+text_matched as (
+  select ''::text as kind, ''::text as id, 0::real as r where false
+),
+` + searchQueryBodyReading(searchAsOfKeywordLegs(searchAsOfLiteral(versions), false, searchIssuesAlone), searchFusedSQL,
+		searchIssuesAlone.exclusion(), searchAsOfTexts, searchAsOfShown, searchSeenParam)
+}
+
+func (p searchParameters) issueKeyStatement(ctx context.Context) (statement string, arguments []any) {
+	arguments = searchQueryArguments(ctx, p)
+	if p.versions != nil {
+		return searchAsOfIssueKeyQuery(*p.versions), arguments
+	}
+	return p.keywordStatement(), searchBM25StatementArguments(arguments, searchBM25Read{matched: new(int64)}, false)
+}
+
+func (s *server) searchIssueKey(ctx context.Context, parameters searchParameters, keys []string) (response displaymodel.SearchResponse, answered bool, err error) {
+	if len(keys) == 0 || parameters.kinds != searchIssuesAlone {
+		return displaymodel.SearchResponse{}, false, nil
+	}
+	bound := s.statementBound()
+	response, answered, err = s.readIssueKey(ctx, parameters, keys, bound)
+	if err != nil {
+		return displaymodel.SearchResponse{}, false, searchFailed(ctx, searchEndedAt(err, bound))
+	}
+	return response, answered, nil
+}
+
+func (s *server) readIssueKey(ctx context.Context, parameters searchParameters, keys []string, bound time.Duration) (response displaymodel.SearchResponse, answered bool, err error) {
+	started := time.Now()
+	tx, err := s.beginSearchScan(ctx, searchKeywordScan, bound)
+	if err != nil {
+		return displaymodel.SearchResponse{}, false, err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	if ctx, parameters.viewer, err = snapshotViewerOf(ctx, tx); err != nil {
+		return displaymodel.SearchResponse{}, false, err
+	}
+	projects := make([]string, len(keys))
+	for index, key := range keys {
+		projects[index], _, _ = strings.Cut(key, "-")
+	}
+	var readable bool
+	if err := tx.QueryRow(ctx, searchKeyProjectReadableSQL, projects, access.VisibilityArgument(parameters.viewer)).Scan(&readable); err != nil || !readable {
+		return displaymodel.SearchResponse{}, false, err
+	}
+	parameters.noteShape(ctx, searchShapeIssueKey)
+	parameters.ownKeys = keys
+	statement, arguments := parameters.issueKeyStatement(ctx)
+	rows, err := tx.Query(ctx, statement, arguments...)
+	if err != nil {
+		return displaymodel.SearchResponse{}, false, err
+	}
+	defer rows.Close()
+	response, err = s.scanVisibleSearchRows(ctx, tx, rows, parameters, bound, searchSnippetQuery{term: parameters.queryReading().firstTerm()})
+	if err != nil {
+		return displaymodel.SearchResponse{}, false, err
+	}
+	response.Total, response.TotalCapped = response.Reachable, false
+	response.TookMS = time.Since(started).Milliseconds()
+	return response, true, nil
+}

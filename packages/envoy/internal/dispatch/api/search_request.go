@@ -36,6 +36,7 @@ type searchParameters struct {
 	since          *time.Time
 	until          *time.Time
 	kinds          searchKinds
+	kindsNamed     bool
 	limit          int
 	offset         int
 	keywordsOnly   bool

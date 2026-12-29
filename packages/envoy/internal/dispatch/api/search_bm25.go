@@ -38,11 +38,11 @@ const (
 const searchTotalCap = contracts.SearchTotalCap
 
 type searchBM25Params struct {
-	words, must, status, author, since, until, seen, viewer, top, addIssue, count int
+	words, must, status, author, since, until, seen, viewer, top, addIssue, wordsFirst, count int
 }
 
 func searchBM25ParamsFor(base, seen int, window searchWindow) searchBM25Params {
-	p := searchBM25Params{status: base + 1, author: base + 2, since: base + 3, seen: seen, viewer: seen + 1, words: seen + 4, must: seen + 5, top: seen + 6, addIssue: seen + 10, count: seen + 11}
+	p := searchBM25Params{status: base + 1, author: base + 2, since: base + 3, seen: seen, viewer: seen + 1, words: seen + 4, must: seen + 5, top: seen + 6, addIssue: seen + 10, wordsFirst: seen + 11, count: seen + 12}
 	if window == searchUntil {
 		p.until = base + 4
 	}
@@ -544,9 +544,9 @@ func searchBM25Top(p searchBM25Params) string {
     from unnest($%[1]d::text[], $%[2]d::text[], $%[3]d::text[], $%[4]d::timestamptz[]) with ordinality as t(list, kind, id, written_at, at)
 ),
 placement as (
-  select $%[5]d::boolean as add_issue
+  select $%[5]d::boolean as add_issue, $%[6]d::boolean as words_first
 ),
-`, p.top, p.top+1, p.top+2, p.top+3, p.addIssue)
+`, p.top, p.top+1, p.top+2, p.top+3, p.addIssue, p.wordsFirst)
 }
 
 func searchBM25Legs(projects searchProjectScope, window searchWindow, kinds searchKinds) string {
@@ -624,20 +624,23 @@ func searchNamedKeyMeets(matches string) string {
 }
 
 func searchBM25Fused(addIssues bool, window searchWindow) string {
+	passageScore := fmt.Sprintf(`b.score - case when (select words_first from placement) and f.score < %[1]g then %[1]g else 0 end`, searchWordsFirstLead)
 	added := ""
 	if addIssues {
 		added = fmt.Sprintf(`
   union all
-  select 'issue', b.issue_key, false, b.score + %g, b.document_id, b.score
+  select 'issue', b.issue_key, false, b.score - case when (select words_first from placement) then %[2]g else 0 end + %[1]g,
+         b.document_id, b.score - case when (select words_first from placement) then %[2]g else 0 end
     from documents_best b, q
    where not exists (select 1 from fused_lists f where f.kind = 'issue' and f.id = b.issue_key)`,
-			searchIssueAboveItsDocument) + searchIssueAddedFilters(window)
+			searchIssueAboveItsDocument, searchWordsFirstLead) + searchIssueAddedFilters(window)
 	}
 	return fmt.Sprintf(`fused_lists as (
   select kind, id, bool_or(own) as own_lead,
          case when bool_or(own)
               then %[1]s
-              else sum(1.0 / ($8 + place)) end as score
+              else sum(1.0 / ($8 + place))
+                   + case when (select words_first from placement) and bool_or(list <> 'meaning') then %[4]g else 0 end end as score
     from (select kind, id, list, own,
                  row_number() over (partition by list order by r desc, updated_at desc, kind, id) as place
             from (select kind, id, list, bool_or(own) as own, max(r) as r, max(updated_at) as updated_at
@@ -656,14 +659,14 @@ documents_best as (
 fused as (
   select f.kind, f.id, f.own_lead,
          case when f.kind = 'issue'
-              then greatest(f.score, coalesce(b.score + %[2]g, 0))
+              then greatest(f.score, coalesce(%[5]s + %[2]g, 0))
               else f.score end as score,
          case when f.kind = 'issue' then b.document_id end as passage_id,
-         case when f.kind = 'issue' and b.score + %[2]g >= f.score then b.score end as passage_score
+         case when f.kind = 'issue' and %[5]s + %[2]g >= f.score then %[5]s end as passage_score
     from fused_lists f
     left join documents_best b on f.kind = 'issue' and b.issue_key = f.id%[3]s
 ),
-`, searchOwnKeyScoreSQL, searchIssueAboveItsDocument, added)
+`, searchOwnKeyScoreSQL, searchIssueAboveItsDocument, added, searchWordsFirstLead, passageScore)
 }
 
 func searchIssueAddedFilters(window searchWindow) string {
@@ -878,6 +881,7 @@ type searchBM25Read struct {
 	deadline          time.Time
 	matched           *int64
 	broadened         bool
+	wordsFirst        bool
 	path              string
 }
 
@@ -932,6 +936,7 @@ func readBM25(ctx context.Context, tx pgx.Tx, parameters searchParameters, bound
 		return searchBM25Read{path: read.path}, err
 	}
 	read.deadline = started.Add(bound)
+	read.wordsFirst = parameters.listsWordsFirst()
 	return read, nil
 }
 
@@ -1093,7 +1098,7 @@ func searchBM25StatementArguments(arguments []any, read searchBM25Read, addedIss
 		arguments[0] = searchBroadenedSnippetQuery(read.engine.ranked)
 	}
 	addIssue := addedIssues && !read.broadened && read.engine.conditions == ""
-	arguments = append(arguments, read.engine.ranked, read.engine.conditions, lists, kinds, ids, written, addIssue)
+	arguments = append(arguments, read.engine.ranked, read.engine.conditions, lists, kinds, ids, written, addIssue, read.wordsFirst)
 	if read.matched != nil {
 		arguments = append(arguments, *read.matched)
 	}

@@ -16,6 +16,10 @@ paths:
   - packages/envoy/cmd/dispatch/settings_search_test.go
   - packages/envoy/cmd/dispatch/settings_meaning_vectors_test.go
   - packages/envoy/internal/dispatch/api/search.go
+  - packages/envoy/internal/dispatch/api/search_exact_key.go
+  - packages/envoy/internal/dispatch/api/search_exact_key_test.go
+  - packages/envoy/internal/dispatch/api/search_exact_number.go
+  - packages/envoy/internal/dispatch/api/search_exact_number_test.go
   - packages/envoy/internal/dispatch/api/deps_search.go
   - packages/envoy/internal/dispatch/api/server_search_state.go
   - packages/envoy/internal/dispatch/api/testserver_search_test.go

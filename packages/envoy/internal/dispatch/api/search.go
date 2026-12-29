@@ -1483,7 +1483,7 @@ func (s *server) search(w http.ResponseWriter, r *http.Request) {
 
 	reading := readSearchQuery(searchText)
 	parameters := searchParameters{text: searchText, project: project, numberProject: numberProject,
-		status: status, author: author, since: since, kinds: kinds, limit: limit, offset: offset,
+		status: status, author: author, since: since, kinds: kinds, kindsNamed: len(query["kind"]) > 0, limit: limit, offset: offset,
 		keywordsOnly: keywordsOnly, trees: wantsDisplayTrees(r), reading: &reading, who: who, viewer: viewer}
 	if cut, atCut := asof.CutFrom(r.Context()); atCut {
 		versions, err := s.deps.Store.TextVersionsAt(asof.WithoutCut(r.Context()), cut.Time())
@@ -1615,6 +1615,13 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 	}
 	trace.take(origin, parameters)
 	defer func() { trace.settle(ctx, response, err) }()
+	step := trace.start(searchStepKeys)
+	keys, _ := searchKeyForms(parameters.text)
+	named, answered, err := s.searchIssueKey(ctx, parameters, keys)
+	step.endWith(ctx, err)
+	if answered || err != nil {
+		return named, err
+	}
 	if parameters.versions == nil {
 		indexStep := trace.start(searchStepIndexes)
 		read, err := s.prepareSearchOfThePresent(ctx)
@@ -1633,9 +1640,6 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 			parameters.engine = &engine
 		}
 	}
-	step := trace.start(searchStepKeys)
-	keys, _ := searchKeyForms(parameters.text)
-	step.end(searchOutcomeOK)
 	if len(keys) == 0 {
 		const nodesSQL = "select numnode(websearch_to_tsquery('english', " + searchWebsearchText + "))"
 		var nodes int
