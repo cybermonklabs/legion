@@ -7,6 +7,7 @@ import {
 	spyOn,
 	test,
 } from "bun:test";
+import { BrokerRefusedError } from "@legion/cipher-client/token-errors";
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
 import type { Status } from "@nats-io/nats-core";
 import { ProtocolHandler } from "@nats-io/nats-core/internal";
@@ -217,23 +218,174 @@ describe("keepNatsCredential", () => {
 			// Bring the broker back and advance enough for the token client's
 			// internal loop to succeed.
 			broker.state.down = false;
-			const failuresBefore = logged.length;
 			for (let ms = 0; ms < 60_000; ms += 1_000) {
 				jest.advanceTimersByTime(1_000);
 				await turn();
-				const hasRecovery = logged.some((entry) =>
-					entry.includes("renewal recovered after"),
-				);
-				if (hasRecovery) break;
+				if (logged.some((e) => e.includes("renewal recovered after"))) break;
 			}
-			const recovery = logged.find((entry) =>
-				entry.includes("renewal recovered after"),
+			const recovery = logged.find((e) =>
+				e.includes("renewal recovered after"),
 			);
 			expect(recovery).toBeDefined();
 			expect(recovery).toContain("renewal recovered after");
 
 			// Every failure was logged, never warned.
 			expect(warnings).toEqual([]);
+		} finally {
+			stop();
+		}
+	});
+
+	test("successive failures assert specific causes: sameToken when live, catch when expired, recovery on success", async () => {
+		let expiresAt = Date.now() + 4_000;
+		let generation = 0;
+		let fail: "same" | "throw" | "succeed" = "same";
+		const credential = standIn({
+			ready: async () => {},
+			renew: async () => {
+				if (fail === "throw") throw new Error("broker down");
+				if (fail === "succeed") {
+					expiresAt = Date.now() + 900_000;
+					generation += 1;
+				}
+				// "same": resolve without changing generation/expiresAt
+			},
+			authenticator: () => undefined,
+			expiresAt: () => new Date(expiresAt),
+			needsReconnect: () => false,
+			drop: () => {},
+			tokenGeneration: () => generation,
+			tokenSession: () => "ses_causes",
+		});
+		const fake = fakeConnection(() => {});
+		const warnings: string[] = [];
+		const logged: string[] = [];
+		const stop = keepNatsCredential(
+			fake.connection,
+			credential,
+			(text) => warnings.push(text),
+			(text) => logged.push(text),
+		);
+		try {
+			// First failure: sameToken — renewal resolves but token unchanged.
+			fail = "same";
+			jest.advanceTimersByTime(2_000);
+			await turnsUntil("first failure", () => logged.length >= 1);
+			expect(logged[0]).toContain("landed no new token");
+			expect(logged[0]).toContain("1 renewal failed since");
+
+			// Second failure: throw — renewal rejects.
+			fail = "throw";
+			jest.advanceTimersByTime(2_000);
+			await turnsUntil("second failure", () => logged.length >= 2);
+			expect(logged[1]).toContain("could not be renewed");
+			expect(logged[1]).toContain("broker down");
+			expect(logged[1]).toContain("2 renewals failed since");
+
+			// Third: succeed — recovery logged.
+			fail = "succeed";
+			jest.advanceTimersByTime(2_000);
+			await turnsUntil("recovery", () => logged.length >= 3);
+			expect(logged[2]).toContain("renewal recovered after 2 failure");
+
+			// Every recoverable failure was logged, never warned.
+			expect(warnings).toEqual([]);
+		} finally {
+			stop();
+		}
+	});
+
+	test("control: operator log stays separate from caller warnings — failures and recovery in log only, terminal refusals in warn only", async () => {
+		let expiresAt = Date.now() + 4_000;
+		let generation = 0;
+		type Mode = "same" | "throw" | "succeed";
+		let mode: Mode = "same";
+		const credential = standIn({
+			ready: async () => {},
+			renew: async () => {
+				if (mode === "throw") throw new Error("transient");
+				if (mode === "succeed") {
+					expiresAt = Date.now() + 900_000;
+					generation += 1;
+				}
+			},
+			authenticator: () => undefined,
+			expiresAt: () => new Date(expiresAt),
+			needsReconnect: () => false,
+			drop: () => {},
+			tokenGeneration: () => generation,
+			tokenSession: () => "ses_control",
+		});
+		const fake = fakeConnection(() => {});
+		const warnings: string[] = [];
+		const logged: string[] = [];
+		const stop = keepNatsCredential(
+			fake.connection,
+			credential,
+			(text) => warnings.push(text),
+			(text) => logged.push(text),
+		);
+		try {
+			// 1. Recoverable failure: sameToken → log only.
+			mode = "same";
+			jest.advanceTimersByTime(2_000);
+			await turnsUntil("sameToken logged", () => logged.length >= 1);
+			expect(warnings).toEqual([]);
+			expect(logged[0]).toContain("landed no new token");
+
+			// 2. Recoverable failure: throw → log only.
+			mode = "throw";
+			jest.advanceTimersByTime(2_000);
+			await turnsUntil("throw logged", () => logged.length >= 2);
+			expect(warnings).toEqual([]);
+			expect(logged[1]).toContain("could not be renewed");
+
+			// 3. Recovery → log only.
+			mode = "succeed";
+			jest.advanceTimersByTime(2_000);
+			await turnsUntil("recovery logged", () => logged.length >= 3);
+			expect(warnings).toEqual([]);
+			expect(logged[2]).toContain("renewal recovered after");
+		} finally {
+			stop();
+		}
+	});
+
+	test("control: a terminal refusal reaches warn, not log", async () => {
+		const expiresAt = Date.now() + 60_000;
+		const credential = standIn({
+			ready: async () => {},
+			renew: async () => {
+				throw new BrokerRefusedError(
+					403,
+					"access_denied",
+					"token revoked",
+					"this session's trade",
+				);
+			},
+			authenticator: () => undefined,
+			expiresAt: () => new Date(expiresAt),
+			needsReconnect: () => false,
+			drop: () => {},
+			tokenGeneration: () => 0,
+			tokenSession: () => "ses_terminal",
+		});
+		const fake = fakeConnection(() => {});
+		const warnings: string[] = [];
+		const logged: string[] = [];
+		const stop = keepNatsCredential(
+			fake.connection,
+			credential,
+			(text) => warnings.push(text),
+			(text) => logged.push(text),
+		);
+		try {
+			jest.advanceTimersByTime(30_000);
+			await turnsUntil("terminal warned", () => warnings.length >= 1);
+			// Terminal refusal reaches warn.
+			expect(warnings[0]).toContain("no renewal cures it");
+			// No recovery or failure noise in log.
+			expect(logged).toEqual([]);
 		} finally {
 			stop();
 		}
