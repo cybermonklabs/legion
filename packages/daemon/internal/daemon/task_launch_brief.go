@@ -65,6 +65,9 @@ func renderTaskLaunchBrief(snapshot dispatch.WorkflowSnapshot, attempt dispatch.
 	if definition.RolePrompt != nil {
 		writeTaskBriefSection(&text, "Role prompt", *definition.RolePrompt)
 	}
+	if definition.Role == "acceptance" && definition.Agent == "owner" {
+		definition.Text = attempt.Definition.Text
+	}
 	writeTaskBriefSection(&text, "Task instructions", definition.Text)
 	writeTaskBriefSection(&text, "Skills", definition.Guidance.Skills)
 	writeTaskBriefSection(&text, "Docs", definition.Guidance.Docs)
@@ -76,6 +79,22 @@ func renderTaskLaunchBrief(snapshot dispatch.WorkflowSnapshot, attempt dispatch.
 				fmt.Fprintf(&text, "Input report %s (attempt %s, launch %d).\n", r.ID, r.Run, r.Launch)
 			}
 			text.WriteString(r.Body)
+		}
+	}
+	for _, input := range attempt.Definition.DependencyInputs {
+		fmt.Fprintf(&text, "\n\nDependency %s", input.Issue)
+		if input.TaskKey != "" {
+			fmt.Fprintf(&text, " task %s", input.TaskKey)
+		}
+		if input.Repository != "" {
+			fmt.Fprintf(&text, " in %s", input.Repository)
+		}
+		if input.Revision != "" {
+			fmt.Fprintf(&text, " at revision %s", input.Revision)
+		}
+		text.WriteByte('.')
+		if input.Evidence != "" {
+			fmt.Fprintf(&text, "\n[Dispatch evidence](/api/v1/issues/%s/events?ids=%s)", url.PathEscape(input.Issue), url.QueryEscape(input.Evidence))
 		}
 	}
 	writeTaskBriefFindings(&text, snapshot, attempt)
