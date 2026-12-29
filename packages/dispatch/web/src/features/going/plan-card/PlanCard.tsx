@@ -1,8 +1,10 @@
+import type { UndoField } from "@legion/contracts/dispatch-api-v2";
 import { Button, Checkbox, Field, Input, Textarea } from "@legion/design/ui";
 import {
   type KeyboardEvent,
   type ReactNode,
   type Ref,
+  useId,
   useLayoutEffect,
   useRef,
   useState,
@@ -31,9 +33,10 @@ import {
 import { issueKeyPattern } from "../../refs/page-routes";
 import { ReferenceLink } from "../../refs/ReferenceLink";
 import { Sparkle } from "./DoRow";
-import { approveHeld, approveWords, isTicked, type Ticks } from "./plan-review";
+import { approveHeld, approveWords, inReview, isTicked, type Ticks } from "./plan-review";
 import {
   type DiffLine,
+  fieldLabel,
   type Part,
   partsText,
   planCount,
@@ -68,6 +71,9 @@ export interface RunModel {
   readonly edits: RowEdits;
   readonly ended: boolean;
   readonly failure: { readonly action: RunAction | undefined; readonly text: string } | undefined;
+  readonly hint: string | undefined;
+  readonly leave: (() => void) | undefined;
+  readonly lost: boolean;
   readonly note: string | undefined;
   readonly phase: RunPhase;
   readonly plan: ChangePlan | undefined;
@@ -308,7 +314,11 @@ function NewIssueFields({
     >
       <div className="flex basis-full flex-col md:max-w-full md:flex-1 md:basis-auto">
         <Field label="Title">
-          <Input onChange={(event) => model.edit(row, event.target.value)} value={fields.title} />
+          <Input
+            aria-label={`Title of the new issue in row ${row + 1}`}
+            onChange={(event) => model.edit(row, event.target.value)}
+            value={fields.title}
+          />
         </Field>
         <span
           aria-hidden="true"
@@ -452,16 +462,34 @@ function GlyphView({ glyph }: { readonly glyph: Glyph }): ReactNode {
   return <MarkIcon kind={glyph} />;
 }
 
-type Reversal = "kept" | "undone" | undefined;
+type Reversal = "kept" | "undone" | "unknown" | undefined;
 
 function reversalOf(row: PlanRow, plan: ChangePlan, undo: UndoAnswer | undefined): Reversal {
-  if (row.result === "undone") return "undone";
-  if (row.result === "sent_not_undone") return "kept";
   if (undo === undefined || row.state !== "done") return undefined;
-  const line = (undo.lines ?? []).find((one) => one.plan === plan.plan && one.row === row.row);
   if (row.class === "send") return "kept";
-  return line !== undefined && (line.fields ?? []).some((field) => !field.ok) ? "kept" : "undone";
+  const line = (undo.lines ?? []).find((one) => one.plan === plan.plan && one.row === row.row);
+  const fields = line?.fields ?? [];
+  if (fields.length === 0) return "unknown";
+  return fields.every((field) => field.ok) ? "undone" : "kept";
 }
+
+type UndoState = "all" | "part" | "none" | "unread";
+
+function undoStateOf(rows: readonly PlanRow[], plan: ChangePlan, undo: UndoAnswer): UndoState {
+  const reversals = rows
+    .filter((row) => row.state === "done")
+    .map((row) => reversalOf(row, plan, undo));
+  const undone = reversals.filter((reversal) => reversal === "undone").length;
+  if (undone > 0) return undone === reversals.length ? "all" : "part";
+  return reversals.some((reversal) => reversal === "kept") ? "none" : "unread";
+}
+
+const UNDO_HEADERS: Readonly<Record<UndoState, string>> = {
+  all: "Plan · undone",
+  none: "Plan · not undone",
+  part: "Plan · undone in part",
+  unread: "Plan · undo sent",
+};
 
 function markOf(
   row: PlanRow,
@@ -475,7 +503,9 @@ function markOf(
       if (model.ended) return "not-done";
       return row.row === running ? "running" : "waiting";
     case "waiting":
-      return model.phase === "rejected" ? "rejected" : "waiting";
+      return model.phase === "rejected" || model.plan?.state === "rejected"
+        ? "rejected"
+        : "waiting";
     default:
       return row.state;
   }
@@ -489,16 +519,27 @@ function runningRow(rows: readonly PlanRow[], phase: RunPhase): number | undefin
   return (ready ?? approved[0])?.row;
 }
 
-function undoMessages(
+const KEPT_BECAUSE: Readonly<Record<string, string>> = {
+  "cannot restore another person's claim": "another person holds the claim now",
+  "kept; the field is no longer the run's change": "it changed after this run",
+};
+
+function keptWords(field: UndoField): string {
+  const label = fieldLabel(field.field);
+  const subject = `${label.charAt(0).toUpperCase()}${label.slice(1)}`;
+  const because = KEPT_BECAUSE[field.message] ?? field.message.replace(/[.!?]$/u, "");
+  const by = field.by === undefined ? "" : `, by ${field.by.id}`;
+  return `${subject} stays: ${because}${by}.`;
+}
+
+function keptReasons(
   undo: UndoAnswer | undefined,
   plan: ChangePlan,
   row: number
 ): readonly string[] {
   return (undo?.lines ?? [])
     .filter((line) => line.plan === plan.plan && line.row === row)
-    .flatMap((line) =>
-      (line.fields ?? []).filter((field) => !field.ok).map((field) => field.message)
-    );
+    .flatMap((line) => (line.fields ?? []).filter((field) => !field.ok).map(keptWords));
 }
 
 function RowMark({ kind }: { readonly kind: MarkKind }): ReactNode {
@@ -525,12 +566,12 @@ function PlanRowItem({
   readonly running: number | undefined;
 }): ReactNode {
   const view = rowView(row, plan, model.edits);
-  const reviewing = model.phase === "review" && row.state === "waiting";
+  const reviewing = model.phase === "review" && inReview(row);
   const reversal = reversalOf(row, plan, model.undo);
   const kind = markOf(row, model, running, reversal);
   const failed = row.state === "failed";
   const quiet = kind === "undone" || kind === "rejected" || kind === "skipped";
-  const notUndone = undoMessages(model.undo, plan, row.row);
+  const notUndone = keptReasons(model.undo, plan, row.row);
   const warned = view.kept && row.state === "waiting";
   const chips = reviewing
     ? view.chips
@@ -629,7 +670,7 @@ function PlanRowItem({
           <p className={`text-xs ${failed ? dangerText : textMutedOnSurfaceMuted}`}>{row.reason}</p>
         )}
         {notUndone.map((message) => (
-          <p className={`text-xs ${dangerText}`} key={message}>
+          <p className={`text-xs ${inlineWarningText}`} key={message}>
             {message}
           </p>
         ))}
@@ -657,15 +698,20 @@ export function resultWords(plan: ChangePlan): string {
   return madeWords(plan.rows ?? []);
 }
 
-function undoneWords(rows: readonly PlanRow[], plan: ChangePlan, undo: UndoAnswer | undefined) {
-  const reversals = rows.map((row) => reversalOf(row, plan, undo));
-  const kept = reversals.filter((reversal) => reversal === "kept").length;
-  if (kept === 0) return "Undone";
-  return `Undone, except ${kept} ${kept === 1 ? "change that stays" : "changes that stay"}`;
-}
-
-function planUndone(model: RunModel, rows: readonly PlanRow[]): boolean {
-  return model.undo !== undefined || rows.some((row) => row.result !== undefined);
+function undoneWords(rows: readonly PlanRow[], plan: ChangePlan, undo: UndoAnswer): string {
+  switch (undoStateOf(rows, plan, undo)) {
+    case "all":
+      return "Undone";
+    case "none":
+      return "Nothing undone";
+    case "unread":
+      return "Undo sent. Dispatch did not say what it reversed.";
+    case "part": {
+      const done = rows.filter((row) => row.state === "done");
+      const undone = done.filter((row) => reversalOf(row, plan, undo) === "undone").length;
+      return `Undone ${undone} of ${done.length} ${done.length === 1 ? "change" : "changes"}`;
+    }
+  }
 }
 
 function PlanFoot({
@@ -724,23 +770,28 @@ function PlanFoot({
       body = <span className={textSecondaryOnSurface}>Rejected. Nothing changed.</span>;
       break;
     default:
-      body = planUndone(model, rows) ? (
-        <span className={textPrimaryOnSurface}>{undoneWords(rows, plan, model.undo)}</span>
-      ) : (
-        <>
-          {model.undoable ? (
-            <Button onClick={model.undoRun} pending={model.busy === "undo"} variant="secondary">
-              Undo
-            </Button>
-          ) : null}
-          <span className={textPrimaryOnSurface}>{resultWords(plan)}</span>
-          {sent && model.undoable ? (
-            <span className={`text-xs ${textMutedOnSurface}`}>
-              Undo leaves a sent message sent.
+      body =
+        model.undo !== undefined ? (
+          <span className={textPrimaryOnSurface}>{undoneWords(rows, plan, model.undo)}</span>
+        ) : (
+          <>
+            {model.undoable ? (
+              <Button onClick={model.undoRun} pending={model.busy === "undo"} variant="secondary">
+                Undo
+              </Button>
+            ) : null}
+            <span className={textPrimaryOnSurface}>
+              {plan.state === "rejected"
+                ? `${resultWords(plan)}. You rejected the rest.`
+                : resultWords(plan)}
             </span>
-          ) : null}
-        </>
-      );
+            {sent && model.undoable ? (
+              <span className={`text-xs ${textMutedOnSurface}`}>
+                Undo leaves a sent message sent.
+              </span>
+            ) : null}
+          </>
+        );
   }
   return (
     <div
@@ -784,10 +835,10 @@ function PlanList({
   const header =
     model.phase === "review"
       ? "Plan"
-      : model.phase === "rejected"
-        ? "Plan · rejected"
-        : planUndone(model, rows)
-          ? "Plan · undone"
+      : model.undo !== undefined
+        ? UNDO_HEADERS[undoStateOf(rows, plan, model.undo)]
+        : model.phase === "rejected" || plan.state === "rejected"
+          ? "Plan · rejected"
           : model.phase === "landing"
             ? "Plan · approved · making the changes"
             : "Plan · approved";
@@ -970,7 +1021,7 @@ export function RunView({
           </p>
         </div>
       ) : null}
-      {phase === "failure" && model.failure !== undefined ? (
+      {(phase === "failure" || phase === "result") && model.failure !== undefined ? (
         <div
           className={`flex min-w-0 flex-wrap items-center gap-2 rounded-md px-3 py-2 ${calloutDangerBg}`}
         >
@@ -982,10 +1033,57 @@ export function RunView({
           )}
         </div>
       ) : null}
-      {model.note === undefined ? null : <p className={`text-sm ${dangerText}`}>{model.note}</p>}
+      {model.lost ? (
+        <p className={`text-sm ${textSecondaryOnSurface}`} data-plan-lost="">
+          {LOST_WORDS}
+        </p>
+      ) : null}
+      {model.note === undefined ? null : (
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <p className={`min-w-0 flex-1 text-sm ${dangerText}`}>{model.note}</p>
+          {model.leave === undefined ? null : (
+            <Button onClick={model.leave} variant="secondary">
+              Leave this run
+            </Button>
+          )}
+        </div>
+      )}
+      {model.hint === undefined ? null : (
+        <p className={`text-sm ${textSecondaryOnSurface}`}>{model.hint}</p>
+      )}
       <p aria-live="polite" className="sr-only" role="status">
-        {model.status}
+        {model.lost ? LOST_WORDS : (model.hint ?? model.status)}
       </p>
+    </div>
+  );
+}
+
+const LOST_WORDS = "Lost the connection to Dispatch. Trying again…";
+
+export interface KeptRun {
+  readonly lost: boolean;
+  readonly onOpen: () => void;
+  readonly status: string;
+}
+
+export function KeptRunLine({ lost, onOpen, status }: KeptRun): ReactNode {
+  const statusId = useId();
+  return (
+    <div
+      className={`flex min-w-0 items-center gap-2 border-t px-3 py-2 text-sm ${borderDefault} ${surfaceMutedBg}`}
+      data-testid="kept-run"
+    >
+      <p
+        className={`min-w-0 flex-1 truncate ${textSecondaryOnSurface}`}
+        id={statusId}
+        title={status}
+      >
+        {status}
+        {lost ? ` · ${LOST_WORDS}` : ""}
+      </p>
+      <Button aria-describedby={statusId} onClick={onOpen} variant="secondary-compact">
+        Open
+      </Button>
     </div>
   );
 }

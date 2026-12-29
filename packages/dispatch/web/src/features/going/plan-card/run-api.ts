@@ -7,15 +7,15 @@ import type {
   Undo,
 } from "@legion/contracts/dispatch-api-v2";
 
-import { ApiError, api, isRefusal, writeRequest } from "../../../api/client";
+import { ApiError, api, isRefusal, type WriteMethod, writeRequest } from "../../../api/client";
 import { readEventStream, type StreamEvent } from "../../../api/event-stream";
-import { press } from "../../search/offer";
-import type { Writes } from "../../writes/write-store";
+import { ACTION_BOUND_MS } from "../../../components/focus-place";
+import { WriteBoundError } from "../../writes/keyed-write";
+import { type Attempt, plainWrite, type Writes } from "../../writes/write-store";
 import { goingBounds } from "../going-store";
 
 export type PlanRow = Omit<GoingPlanRow, "class"> & {
   readonly class: GoingPlanRow["class"] | "send" | "text";
-  readonly result?: "sent_not_undone" | "undone";
 };
 export type ChangePlan = Omit<GoingPlan, "rows"> & { readonly rows: PlanRow[] | null };
 export type ChangeRun = Omit<GoingRunWithPlan, "plan"> & { readonly plan?: ChangePlan };
@@ -87,12 +87,38 @@ export async function stopChangeRun(id: string, login: string | undefined): Prom
   }
 }
 
+function boundedPress<T>(
+  writes: Writes,
+  label: string,
+  method: WriteMethod,
+  write: Attempt<T>
+): Promise<T | null> {
+  return writes.run({
+    detail: null,
+    endsAfterMs: ACTION_BOUND_MS,
+    inline: true,
+    kind: plainWrite,
+    label,
+    method,
+    presentation: "quiet",
+    write,
+  });
+}
+
+export function unanswered(error: unknown): boolean {
+  return error instanceof WriteBoundError;
+}
+
+export function runGone(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 404;
+}
+
 export function reviewChangePlan(
   writes: Writes,
   id: string,
   review: PlanReview
 ): Promise<ChangePlan | null> {
-  return press(
+  return boundedPress(
     writes,
     review.decision === "approve" ? "Approve the plan" : "Reject the plan",
     "PUT",
@@ -102,7 +128,7 @@ export function reviewChangePlan(
 }
 
 export function undoChangeRun(writes: Writes, id: string): Promise<UndoAnswer | null> {
-  return press(writes, "Undo the changes", "PUT", (bounds) =>
+  return boundedPress(writes, "Undo the changes", "PUT", (bounds) =>
     api.send(writeRequest("put", "/api/v2/going-runs/{id}/reversal", { id }), bounds)
   );
 }
@@ -143,6 +169,10 @@ export const RUN_STREAM_REOPEN_MS = 500;
 
 const RUN_STREAM_REOPEN_MAX_MS = 30_000;
 
+export function reopenDelay(attempt: number): number {
+  return Math.min(RUN_STREAM_REOPEN_MS * 2 ** attempt, RUN_STREAM_REOPEN_MAX_MS);
+}
+
 export async function followChangeRun(
   id: string,
   onEvent: (event: RunEvent) => void,
@@ -169,9 +199,6 @@ export async function followChangeRun(
     );
     if (finished || signal.aborted || (await ended())) return;
     fruitless = after === before ? fruitless + 1 : 0;
-    await sleep(
-      Math.min(RUN_STREAM_REOPEN_MS * 2 ** fruitless, RUN_STREAM_REOPEN_MAX_MS),
-      signal
-    ).catch(() => undefined);
+    await sleep(reopenDelay(fruitless), signal).catch(() => undefined);
   }
 }
