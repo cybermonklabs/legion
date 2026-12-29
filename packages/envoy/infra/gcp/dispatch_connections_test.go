@@ -59,7 +59,7 @@ func TestTheREADMEsConnectionBaselineFitsCurrentAndRollback(t *testing.T) {
 	require.NoError(t, err)
 	text := string(readme)
 	const replicas, pods = 2, 5
-	const bridgeConnectionsPerProcess = 139
+	const bridgeConnectionsPerProcess = 140
 	const today = 800 - 165 - postgresReservedConnections
 	perProcess := max(store.ConnectionsPerProcess, bridgeConnectionsPerProcess)
 
