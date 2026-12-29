@@ -388,6 +388,7 @@ func captureProxyLog(t *testing.T) *logtest.Buffer {
 	t.Helper()
 	logged := &logtest.Buffer{}
 	logtest.SetDefault(t, slog.NewTextHandler(logged, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	t.Cleanup(accesslog.SetOutput(logged))
 	return logged
 }
 
@@ -407,7 +408,7 @@ func accessLine(t *testing.T, logged *logtest.Buffer) string {
 	return lines[0]
 }
 
-//nolint:paralleltest // it swaps the default logger (captureProxyLog, logtest.SetDefault).
+//nolint:paralleltest // it swaps the default logger and access output (logtest.SetDefault, accesslog.SetOutput).
 func TestProxyLogsAReaderThatLeftAs499WithNoWarning(t *testing.T) {
 	for _, stage := range []string{"token mint", "read"} {
 		t.Run(stage, func(t *testing.T) {
@@ -440,8 +441,8 @@ func TestProxyLogsAReaderThatLeftAs499WithNoWarning(t *testing.T) {
 			closeClient()
 			testwait.Receive(t, "the closed request's handler to return", served)
 
-			if line := accessLine(t, logged); !strings.Contains(line, fmt.Sprintf(" status=%d ", accesslog.StatusClientClosed)) {
-				t.Errorf("access-log line %s, want status=%d", line, accesslog.StatusClientClosed)
+			if line := accessLine(t, logged); accesslogtest.Field(line, "status") != fmt.Sprint(accesslog.StatusClientClosed) {
+				t.Errorf("access-log line %s, want status %d", line, accesslog.StatusClientClosed)
 			}
 			if warned := logged.Lines("level=WARN"); warned != "" {
 				t.Errorf("a reader that left was logged at WARN:\n%s", warned)
@@ -456,7 +457,7 @@ func TestProxyLogsAReaderThatLeftAs499WithNoWarning(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // it swaps the default logger (captureProxyLog, logtest.SetDefault).
+//nolint:paralleltest // it swaps the default logger and access output (logtest.SetDefault, accesslog.SetOutput).
 func TestProxyWarnsOfAGitHubFailureForAConnectedReader(t *testing.T) {
 	for _, tc := range []struct {
 		stage, path, warning string
@@ -490,8 +491,8 @@ func TestProxyWarnsOfAGitHubFailureForAConnectedReader(t *testing.T) {
 			if response.Code != http.StatusBadGateway || errorCode(t, response) != codeUpstream {
 				t.Errorf("answer: status %d body %s, want 502 %s", response.Code, response.Body.String(), codeUpstream)
 			}
-			if line := accessLine(t, logged); !strings.Contains(line, " status=502 ") {
-				t.Errorf("access-log line %s, want status=502", line)
+			if line := accessLine(t, logged); accesslogtest.Field(line, "status") != "502" {
+				t.Errorf("access-log line %s, want status 502", line)
 			}
 			if warned := logged.Lines(tc.warning); strings.Count(warned, "\n") != 1 || !strings.Contains(warned, tc.cause) {
 				t.Errorf("WARN lines %q, want one %s saying %q", warned, tc.warning, tc.cause)
