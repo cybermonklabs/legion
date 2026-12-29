@@ -69,8 +69,9 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   Where none comes within `requeuedFirstWait`, since the server's timer fired after `AckWait` was set back or the consumer's leader changed, the relay restarts again, at most `relayRequeueRepeats` times; after that they come once their ack wait has passed.
   The second update goes out also where the restart was cancelled meanwhile, so only a crash, or a second update that fails or gets no answer within `requeueRestoreWait`, can leave the short `AckWait` on the consumer, and the next restart sets it right before its pull, as a registration with a changed plan does.
   nats-server puts back what awaits an acknowledgement whatever the filter is now, so a message on a topic the session has left is sent once more, and the session's client answers it `done` without showing it.
+  A session that answers nothing would be sent it again at each restart, with every other unconfirmed message behind it, so a restart after a probe that found its message outside the filter deletes and creates the consumer instead (`RestartAtFloorDroppingUnfollowed`).
   Where the answer to either update shows a pull request that waits, another relay's or one that a lost connection left, that request takes what is put back, so the restart deletes and creates the consumer instead.
-  A restart deletes the consumer and creates it again at its ack floor only where the consumer has delivered past the stream's end, where the server answers an update that the consumer is gone, where a message awaits an acknowledgement and either a pull request waits or the filter changed, or where a pull request still waits after the relay's own pull ended.
+  A restart deletes the consumer and creates it again at its ack floor only where the consumer has delivered past the stream's end, where the server answers an update that the consumer is gone, where a message awaits an acknowledgement and either a pull request waits, the filter changed or the probe's message is outside it, or where a pull request still waits after the relay's own pull ended.
   A create at an old sequence makes nats-server count the pending messages from there, which can read each later block of the stream while every write to the stream waits.
   The relay counts the deliveries of a message put back from the first one it receives, and from 1 again where another listener made the consumer again meanwhile, so `Envoy-Delivered`, the delays of a refused message and a take receipt's attempts start again at 1, as with a consumer created again.
   The consumer is deleted when the session deregisters (`DELETE /v1/sessions/<id>`), when the session reaper deletes its record (`session.SessionReaper.DeleteConsumer`), when a shared listener's sweep finds the session gone (`sessionConsumerSweep.pass`), or by name at the next sweep interval on each shared listener that has held the session consumers' grant and whose session cache saw another listener delete its record (`sessionDelivery.keepObserved`).
@@ -1155,7 +1156,7 @@ A purge stores each consumer's acknowledgement floor at the stream's first seque
 A session leaves the gauge once its next registration's consumer call, a repair or a later start of its relay gives it a consumer, or once its relay leaves this listener.
 `envoy_session_consumer_restarts_total` counts each recreation of a session consumer, which is not a relay start, by `reason`:
 
-- `redeliver`: `RestartAtFloor` or `RestartAtFloorDroppingRequests` deleted and created a consumer with messages awaiting an acknowledgement.
+- `redeliver`: `RestartAtFloor`, `RestartAtFloorDroppingRequests` or `RestartAtFloorDroppingUnfollowed` deleted and created a consumer with messages awaiting an acknowledgement.
   Each such restart, and each that found nothing awaiting one, writes one INFO line before its delete, `a relay restart makes the session's consumer again`, whose `cause` is `waiting_request`, `filter_changed`, `past_stream_end` or `consumer_gone`.
 
 - `lost`: a session whose relay found no consumer, and whose next registration made it again.
@@ -1744,8 +1745,9 @@ read from a hash of its host name (in Kubernetes, the pod's name), so its first 
 five minutes of its start and two listeners started together do not sweep together. A sweep's
 pass walks the kept copies of every role from where its last completed pass left off. It reads
 the newest message under `notifications.envoy.kept.>`, then reads each message there
-up to that one, passes over each that is no role copy (a drain cursor, an expiry notice), and
-reads the head and cursor of each lane it finds. It uses one filter for the default and keep-time
+up to that one, passes over each that is no role copy (a drain cursor, an expiry notice, a
+stored notice to a daemon), and reads the head and cursor of each lane it finds. It uses one filter
+for the default and keep-time
 copies because nats-server loads every file-store block from a read's start to its match with the
 stream locked, so a filter of the rarer family would cross hours of the stream in one read. An
 empty kept prefix costs no stored-message read. A walk
@@ -1916,7 +1918,7 @@ of a copy from source `dispatch` is the head of a Dispatch comment's or message'
 author can edit or delete before the copy's hour ends, so that copy's dead letter quotes none of
 it: it names the post by its id and its `dispatch://` reference, read from the Dispatch event the
 copy's payload holds, or by the copy's event id alone where that event names no post
-(`keptCopyNamed`). The stream
+(`internal/rolenotice`, which builds the dead letter of every kept copy). The stream
 holds one dead letter for each copy, however many walks send it. A dead letter the bus refuses
 before it sends anything, because the deployed stream does not capture the letter's subject, as a read of its subjects made for the publish confirms (`bus.ErrSubjectNotDeployed`,
 from `bus.Client.PublishStoredAs`), is a publish that failed for a reason that can pass: the walk ends
@@ -1947,6 +1949,44 @@ sender that keeps a queue of its own and redelivers from it asks not to be kept 
 the publish body) and gets the 404. The `keep` opt-out is the
 route's alone: a message published straight onto a role lane carries no `keep` field. Dispatch's
 role-routed events do not cross the lane: the outbox keeps its own copies on the kept lane (below).
+
+`internal/rolenotice` is the one renderer of the dead letter above, for the listener
+(`rolenotice.ListenerDeadLetter`, through `keptRoleDeadLetter`) and for a role service
+(`rolenotice.ServiceDeadLetter`, which nothing calls yet). It has no store, no clock and no network,
+and imports neither caller: each hands in what only it can read, such as the key the sender gave the
+message (`rolenotice.Notice.Key`). Either letter is from source `envoy` and names the message, the
+role, when Envoy kept and dropped the message, and why (`rolenotice.Drop`). Its trace id is
+`id.Keyed` of its event id, so one notice builds the same bytes every time.
+
+The listener's letter has the message id
+`envoy.dead-letter.<role>.<sequence>` of the whole role, an event id of the first 32 hexadecimal
+characters of that key's SHA-256 (`id.Keyed`), and the same key as its dedupe key,
+with the role rendered at its cap, so listeners of two versions store one letter for one copy. A
+letter about a message a Legion daemon published under its own session with receipts asked (the
+listener's `daemonReports`) goes to that daemon's report subject in place of the sender's agent
+subject, with the sender's key in `source_dedupe_key`; the builder takes a report subject only where
+it is no wider than the agent subject.
+
+The role service's letter takes the event id and the dedupe key its caller chose, and always goes to
+the sender's agent subject: a daemon has its stored notice instead (below). It has two reasons,
+`expired` and `recipient_refused`. The role service keeps a message for 72 hours, so its letter of an
+expiry says that no read was recorded in that time and never speaks of the listener's hour. Neither
+of its letters says, as the listener's do, that Envoy can answer a second send with the same key as
+it answered the first.
+
+The builder refuses no field for its length, because a letter the bus refuses would end a message in
+silence. Every body it builds is at most 4,096 bytes as `json.Marshal` writes it, plus the sender's
+escaped bytes past 128. Each field it copies renders unchanged within its cap, measured on its
+escaped JSON bytes: 128 bytes for the role, the holder and the source event id, 256 for the key in
+the text and 128 for it in `source_dedupe_key`, 64 for the delivery mode, and 192 for each id a role
+service chose. Past its cap a field renders as its longest rune-whole prefix that leaves room, then
+`…~sha256:` and the first 32 hexadecimal digits of the SHA-256 of the whole value. The line that
+names the message keeps the first line's cut at 160 runes, and names a Dispatch post only while its
+post id, counted at each place the line copies it, and the reference's owner come to at most 160
+runes and 960 escaped bytes; past that it names the message by its event id alone, since a cut
+reference would point nowhere. The sender is never cut: a letter whose `topic` is not the subject it
+is stored on is a stored forward to the listener (`storedForwardDelivery`), and the edge,
+`envoy-client` and the handover read the session from `topic` too.
 
 Dispatch's verified principal (`ENVOY_DISPATCH_PRINCIPAL`) and a Legion daemon's own broker token
 (`daemonCaller`) may ask for a keep time of their own: `keep_for`, a Go duration of a whole number
@@ -2637,14 +2677,18 @@ builds that copy from the event's own row, as the first copy was built, under th
 the role topic of the copy that expired, so what the lane still holds of that copy decides nothing.
 A comment's copy carries the keys of the comment's mentions as they stand by then, and where a
 mention of the role itself was taken meanwhile, nothing is kept and the row is settled `skipped`.
+While a send is still coming for a mention of the comment, nothing is kept, no attempt is counted, and
+the row is looked at again after `mentionPendingDelay`: without that mention's key, its session would
+see the comment twice if it claimed the role later. A first copy that is kept for a role nobody holds
+waits in the same way.
 A pass sends its copies in the order in which their notices were recorded. A copy that NATS refuses
 goes once more with its payload left out (`standInEnvelope`), as a first copy does. The bus client
 refuses a copy over the size limit before it sends anything, so what goes in its stead goes in its
 place, before the next event (`refusedAtOnce`). After the third keep (`maxRoleKeeps`) has expired, the
 outbox stops and writes one comment that names the event, the role, when the event was first kept,
-when the outbox stopped, why, and what to do (`model.UndeliveredSend`). Where the last notice carries
+when the outbox stopped, why, and what to do (`rolesend.UndeliveredSend`). Where the last notice carries
 `forward_unconfirmed`, the comment does not say that the event was not delivered: it says that Dispatch
-does not know (`model.MayHaveArrived`). The comment is on the event's issue, on the issue of the
+does not know (`rolesend.MayHaveArrived`). The comment is on the event's issue, on the issue of the
 document the event is about, or on the project document. Its author is a system actor, so it wakes
 no route and reaches no role. The outbox stops the same way, with fewer keeps, when NATS refused
 the stand-in of a keep or a forward for good too, and the comment then gives the refusal. Where the
@@ -2663,10 +2707,27 @@ no lock, and locks it for share only as its last statement before the commit, ro
 the hold is no longer its own. So a takeover of the hold either lands before that lock and makes
 the record roll back, or waits for its commit, and the new holder reads every write it made. The
 API's comment writer queues the comment's statements and sends them only as it commits
-(`api.Background.QueueSystemComment`), and they can wait there for the issue's row. The lock of the
+(`api.Background.QueueUndelivered`), and they can wait there for the issue's row. The lock of the
 hold comes after them, so the hold's renewal never waits behind a record that is itself waiting on
 an issue's lock. The pass's other writes to `outbox_role_copy_expiries` are single statements that
 check the hold themselves.
+
+A comment or a message to a role that ends undelivered gets such a comment too, in the transaction
+that ends its attempt. Two ends count: the relay's limit with no final answer
+(`model.IntentMaxRetryAge`), and an expiry notice of the copy that was kept for it. A refusal of the
+listener stays on the delivery line alone. The comment gives the time of the post's first try
+(`delivery_intents.first_tried_at`), or says that it was never tried or that the time is not known.
+Where one of its tries may have arrived (`rolesend.PossiblyDeliveredCauses`), the comment says that
+Dispatch does not know, whatever the last answer was. No comment is written where the post, its
+mention or its document is gone, or where another attempt of it for the role is on its way or
+arrived. One function of the API writes the comment for the relay and for the outbox
+(`queueUndelivered`), and the words are in `rolesend.UndeliveredSend`.
+
+The comment is stored once for everybody who reads its issue or document, so it tells nothing of
+another project. A role whose name holds one is not named, nor is an event about an issue of one. For
+such a role the reason stands only where it is Dispatch's own sentence (`rolesend.Account.Own`), since
+a text of Envoy or of the listener can hold the role's name. The line in the log that goes with the
+comment has the role, the event's id and the reason.
 
 A build before the comment noted such an event in `outbox_role_undelivered_notes` for one message per
 role, issue and hour. Nothing writes that table now. The outbox still posts the notes that such a
@@ -2821,6 +2882,36 @@ publishes its exception, where it would otherwise be skipped as already attempte
 exceptions use core NATS with the role lane. A team topic's exception keeps JetStream, since the
 stream captures its lane. Exception topics do not produce further exception events.
 
+### Stored notices to a project's daemon
+
+The body of the listener's exception for a role lane's forward, a followed topic's fan-out or a
+refused role publish (`deliveryExceptionEnvelope`) is `listenerwire.RoleLaneException`, one
+declaration that the listener writes and the Legion daemon reads
+(`packages/daemon/internal/daemon/notice_exceptions.go`), so a tag that drifts on one side cannot
+decode as a zero value on the other. It names the original message (its topic, event id, summary,
+payload, dedupe key, source and source session), the session the forward went to, or for a refused
+publish the holder that the lookup found, if any, and why the message was not delivered, an open
+string: one of the listener's reasons (`delivery_failed`, `no_holder`, `unclaimed`,
+`holder_lapsed`) or a stored notice's (`expired`, `recipient_refused`).
+The payload is whole, except that a refused publish's (`unclaimed`, `holder_lapsed`) is left out
+where it is over 64 KiB (`refusalExceptionBound`).
+
+A stored notice to a project's daemon carries that body on
+`notifications.envoy.kept.daemon.<PROJECT>.<role>` (`bus.KeptDaemonSubject`), for a message to the
+role that ended unread, with the notice's own id in the stored message's `Nats-Msg-Id` header and
+the original message's key as the body's `dedupe_key`. The family lies under the listener's reserved
+kept prefix (`bus.KeptTopicPrefix`), so the stream carries it as one of the listener's own lanes
+(`listenerOwnStreamLanes`): no session's and no listener's consumer filter takes it, no session may
+register an interest reaching it, the publish route refuses a topic under it, and the kept-copy
+sweep, which reads the whole kept prefix, passes over it (`walkKeptCopies`):
+`bus.ParseKeptRoleSubject` names no role copy in it. `contracts.SubjectProject`, in Go and in
+`packages/contracts/src/subject-project.ts`, takes the project from the token after `daemon.` alone,
+never from the role, and a subject without both tokens names no project. No code of this module
+publishes on the family. The daemon of project `<P>` reads its own notices through a durable consumer
+it creates on the stream itself, `legion-go-<P>-kept`, filtered on
+`notifications.envoy.kept.daemon.<P>.>`, and applies each id once (`KeptNotice`,
+`packages/daemon/internal/intake`).
+
 ### Wake subjects
 
 The listener reports each wake of a released Legion pod on the shared wake subject, `notifications.legion.wake` (`bus.LegionWakeTopic`), which every Legion daemon reads.
@@ -2857,7 +2948,7 @@ So the send route and the durable of every listener that decides one message sto
 The route derives the base from the request envelope at each answer that reports a wake: a stored send, a repeat, `404`, the delivery-mode `403`, connected-only `409` and a failed publish.
 A repeat reads no stored copy for its wake key; `requestRecord.held` identifies only the copy returned in its answer.
 The key is never the message's own stream message id (`bus.ForwardMsgID`): the wake subjects and the agent subjects are one stream, which would drop the wake as a duplicate of the message.
-The event id of every report is made of its key (`keyedEventID`).
+The event id of every report is made of its key (`id.Keyed`).
 
 Every wake subject is under `notifications.legion.>`, a private stream subject, so no session may register an interest reaching one (`bus.ReachesPrivateStreamSubject`), and a project copy causes no delivery and no wake in a listener whose durable reads it, as the shared copy causes none.
 A daemon that reads `notifications.legion.wake` alone, as every daemon does today, gets every wake.

@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 func refusedPublish(payload string) contracts.Envelope {
@@ -36,9 +37,9 @@ func refusedPublish(payload string) contracts.Envelope {
 	}
 }
 
-func exceptionPayloadOf(t *testing.T, exception contracts.Envelope) deliveryExceptionPayload {
+func exceptionPayloadOf(t *testing.T, exception contracts.Envelope) listenerwire.RoleLaneException {
 	t.Helper()
-	var payload deliveryExceptionPayload
+	var payload listenerwire.RoleLaneException
 	if err := json.Unmarshal([]byte(exception.Payload), &payload); err != nil {
 		t.Fatalf("decode the exception payload: %v", err)
 	}
