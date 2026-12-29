@@ -25,17 +25,97 @@ pub enum Class {
     Plugin,
     /// Writes records, layers and stamps to the store.
     Write,
+    /// Starts the plug-in, until its first line (trial).
+    Start,
+    /// Turns a request into text, or into the values of a host's language (trial).
+    Text,
+    /// Decides about units (trial).
+    Compare,
+    /// Lets the plug-in end (trial).
+    End,
+    /// Opens the store and the project, but for the records (trial).
+    Open,
+    /// Gives out a result that holds, and writes what a run ends with (trial).
+    Give,
+    /// Frees the memory of the engine (trial).
+    Free,
+    /// Works out which unit reads what another one made (trial).
+    Reads,
+    /// Asks which units there are (trial).
+    Units,
+    /// All else on the thread of the engine (trial).
+    Rest,
 }
 
-const CLASSES: [Class; 6] = [Class::Look, Class::Hash, Class::Records, Class::Layers, Class::Plugin, Class::Write];
-static NS: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
-static CALLS: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
-static BYTES: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
+const COUNT: usize = 16;
+const CLASSES: [Class; COUNT] = [
+    Class::Look,
+    Class::Hash,
+    Class::Records,
+    Class::Layers,
+    Class::Plugin,
+    Class::Write,
+    Class::Start,
+    Class::Text,
+    Class::Compare,
+    Class::End,
+    Class::Open,
+    Class::Give,
+    Class::Free,
+    Class::Reads,
+    Class::Units,
+    Class::Rest,
+];
+static NS: [AtomicU64; COUNT] = [const { AtomicU64::new(0) }; COUNT];
+static CALLS: [AtomicU64; COUNT] = [const { AtomicU64::new(0) }; COUNT];
+static BYTES: [AtomicU64; COUNT] = [const { AtomicU64::new(0) }; COUNT];
+/// The time of each class on the thread of the engine without what other classes took within it, so that these add up to the
+/// whole (trial).
+static OWN: [AtomicU64; COUNT] = [const { AtomicU64::new(0) }; COUNT];
+
+/// The time of `CLOCK_MONOTONIC`, which is the same for all processes of the machine (trial).
+pub fn clock_ns() -> u64 {
+    let mut now = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    // SAFETY: it writes one timespec.
+    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &raw mut now) };
+    now.tv_sec.cast_unsigned() * 1_000_000_000 + now.tv_nsec.cast_unsigned()
+}
+
+thread_local! {
+    static LAST: Cell<Option<u64>> = const { Cell::new(None) };
+    static STACK: std::cell::RefCell<Vec<Class>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Gives the time since the last change of class to the class that was on top (trial).
+fn turn() {
+    let Some(last) = LAST.get() else { return };
+    let now = clock_ns();
+    let top = STACK.with(|stack| stack.borrow().last().copied().unwrap_or(Class::Rest));
+    OWN[top as usize].fetch_add(now - last, Relaxed);
+    LAST.set(Some(now));
+}
+
+/// From now on the time of this thread is split among the classes (trial).
+pub fn begin() {
+    if is_on() {
+        LAST.set(Some(clock_ns()));
+        event_at("begin");
+    }
+}
+
+/// Keeps when this was (trial).
+pub fn event_at(what: &str) {
+    if is_on()
+        && let Ok(mut events) = EVENTS.lock()
+    {
+        events.push(json!(["at", what, clock_ns()]));
+    }
+}
 static NOTES: Mutex<BTreeMap<&'static str, u64>> = Mutex::new(BTreeMap::new());
 static EVENTS: Mutex<Vec<Value>> = Mutex::new(Vec::new());
 
 thread_local! {
-    static DEPTH: [Cell<u32>; 6] = const { [const { Cell::new(0) }; 6] };
+    static DEPTH: [Cell<u32>; COUNT] = const { [const { Cell::new(0) }; COUNT] };
 }
 
 impl Class {
@@ -47,6 +127,16 @@ impl Class {
             Self::Layers => "layers",
             Self::Plugin => "plugin",
             Self::Write => "write",
+            Self::Start => "start",
+            Self::Text => "text",
+            Self::Compare => "compare",
+            Self::End => "end",
+            Self::Open => "open",
+            Self::Give => "give",
+            Self::Free => "free",
+            Self::Reads => "reads",
+            Self::Units => "units",
+            Self::Rest => "rest",
         }
     }
 }
@@ -57,6 +147,8 @@ pub struct Span(Class, Option<Instant>);
 impl Span {
     /// Begins a call.
     pub fn new(class: Class) -> Self {
+        turn();
+        STACK.with(|stack| stack.borrow_mut().push(class));
         let depth = DEPTH.with(|depth| depth[class as usize].replace(depth[class as usize].get() + 1));
         if depth > 0 {
             return Self(class, None);
@@ -68,6 +160,8 @@ impl Span {
 
 impl Drop for Span {
     fn drop(&mut self) {
+        turn();
+        STACK.with(|stack| stack.borrow_mut().pop());
         DEPTH.with(|depth| depth[self.0 as usize].set(depth[self.0 as usize].get() - 1));
         if let Some(began) = self.1 {
             let ns = u64::try_from(began.elapsed().as_nanos()).unwrap_or(u64::MAX);
@@ -134,11 +228,13 @@ pub fn children_cpu_ms() -> u64 {
 
 /// The line, for a process that began at `began`.
 pub fn line(began: Instant) -> Value {
+    turn();
+    event_at("end");
     let mut classes = Map::new();
     for class in CLASSES {
         let at = class as usize;
         let ns = NS[at].load(Relaxed);
-        let mut one = json!({"s": seconds(Duration::from_nanos(ns)), "calls": CALLS[at].load(Relaxed)});
+        let mut one = json!({"s": seconds(Duration::from_nanos(ns)), "calls": CALLS[at].load(Relaxed), "own_ns": OWN[at].load(Relaxed)});
         let bytes = BYTES[at].load(Relaxed);
         if bytes > 0 {
             one["bytes"] = json!(bytes);
@@ -155,6 +251,15 @@ pub fn line(began: Instant) -> Value {
         "counts": NOTES.lock().map(|notes| notes.clone()).unwrap_or_default(),
         "events": EVENTS.lock().map(|events| events.clone()).unwrap_or_default(),
     }})
+}
+
+/// Adds the line to the file that `INCREMENTAL_PROFILE` names (trial).
+pub fn write(began: Instant) {
+    let line = format!("{}\n", line(began));
+    let path = std::env::var_os("INCREMENTAL_PROFILE").unwrap_or_default();
+    let file = std::fs::OpenOptions::new().create(true).append(true).open(path);
+    let _ = file.and_then(|mut file| std::io::Write::write_all(&mut file, line.as_bytes()));
+    LAST.set(None);
 }
 
 #[cfg(test)]

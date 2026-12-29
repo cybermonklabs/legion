@@ -188,7 +188,9 @@ impl Program {
     pub fn start_with(starter: Box<dyn Start>, command: Vec<OsString>, root: PathBuf) -> Result<Self> {
         let began = Instant::now();
         let mut plugin = Self::launch(starter, command, root)?;
+        let greeting = profile::clock_ns();
         plugin.greet()?;
+        profile::note("greeting_ns", profile::clock_ns() - greeting);
         profile::event("plug-in started", 0, began.elapsed());
         Ok(plugin)
     }
@@ -281,6 +283,7 @@ impl Program {
 
     /// Lets the program end, and says if it failed.
     pub fn end(mut self) -> Result<()> {
+        let _span = Span::new(Class::End);
         self.to = None;
         match self.process.wait()? {
             None => Ok(()),
@@ -339,54 +342,12 @@ impl Program {
         Ok(None)
     }
 
-    /// Adds what the engine saw of a unit that ended, if it watched.
-    fn watched(&mut self, mut ran: Ran) -> Event {
-        // A unit for which no process did anything, such as one that only says which units there are. Its record says that
-        // the plug-in vouches. Where a process marked it, what was seen counts, whatever the plug-in says.
-        if ran.observed_by == Some(Observer::PlugIn) && !self.process.is_marked(&ran.unit) {
-            return Event::Ran(ran);
-        }
-        let made = |output: &Output| match output {
-            Output::Path(path) => {
-                let place = self.places.get(&path.place).map_or("", String::as_str);
-                Some(self.root.join(place).join(&path.path))
-            }
-            Output::Text(_) => None,
-        };
-        let made: Vec<PathBuf> = ran.outputs.values().filter_map(made).collect();
-        let parts: Vec<PathBuf> =
-            ran.parts.iter().flat_map(|part| &part.files).map(|path| self.root.join(path)).collect();
-        let Some(seen) = self.process.seen(&ran.unit, &made, &parts) else { return Event::Ran(ran) };
-        let asked =
-            |used: Vec<(Question, Answer)>| used.into_iter().map(|(question, answer)| Asked::Got(question, answer));
-        self.events.push_back(Event::Stamps(seen.stamps));
-        for (name, used) in seen.lists {
-            self.events.push_back(Event::Shared(name, asked(used).collect()));
-        }
-        let mut own: Vec<Asked> = asked(seen.own).collect();
-        ran.shared.extend(seen.names);
-        // The recorder names a file by its path from the root.
-        for file in ran.parts.iter_mut().flat_map(|part| &mut part.files) {
-            if let Some(below) = Path::new(&*file).strip_prefix(&self.root).ok().and_then(Path::to_str) {
-                *file = below.to_owned();
-            }
-        }
-        // For a file the questions beside it stand. For all below a directory only the word of the plug-in does, so the
-        // client has to accept that, and the record says it. What is gone by now can have been a directory.
-        for path in ran.parts.iter().flat_map(|part| &part.files).filter(|path| !self.root.join(path).is_file()) {
-            let what = Question::Accepted(format!("{PLUG_IN}: it answers for all below {path}"));
-            own.push(Asked::Got(what, Answer::Found(ACCEPTED.to_owned())));
-        }
-        ran.complete = match (ran.complete, seen.missing) {
-            // The plug-in knows of something that nobody can see.
-            (Complete::No(why), _) => Complete::No(why),
-            (_, Some(why)) => Complete::No(why),
-            (_, None) => Complete::Yes,
-        };
-        if ran.observed_by == Some(Observer::Engine) { Event::Ran(ran) } else { Event::Watched(ran, own, seen.moved) }
+    fn watched(&mut self, ran: Ran) -> Event {
+        watched(&mut *self.process, &self.root, &self.places, &mut self.events, ran)
     }
 
     fn ask(&mut self, request: &Request) -> Result<()> {
+        let _span = Span::new(Class::Text);
         let name = &self.name;
         let to = self.to.as_mut().ok_or_else(|| Error::new(format!("plug-in {name}: it was told to end")))?;
         serde_json::to_writer(&mut *to, request).on(format_args!("plug-in {name}"))?;
@@ -545,6 +506,66 @@ fn spawn(
     Ok((process, BufWriter::new(to), read_lines(from, Arc::clone(clock), ran)))
 }
 
+/// Adds what the engine saw of a unit that ended, if it watched.
+pub fn watched(
+    process: &mut dyn Started,
+    root: &Path,
+    places: &BTreeMap<String, String>,
+    events: &mut VecDeque<Event>,
+    mut ran: Ran,
+) -> Event {
+    // A unit for which no process did anything, such as one that only says which units there are. Its record says that
+    // the plug-in vouches. Where a process marked it, what was seen counts, whatever the plug-in says.
+    if ran.observed_by == Some(Observer::PlugIn) && !process.is_marked(&ran.unit) {
+        return Event::Ran(ran);
+    }
+    let made = |output: &Output| match output {
+        Output::Path(path) => {
+            let place = places.get(&path.place).map_or("", String::as_str);
+            Some(root.join(place).join(&path.path))
+        }
+        Output::Text(_) => None,
+    };
+    let made: Vec<PathBuf> = ran.outputs.values().filter_map(made).collect();
+    let parts: Vec<PathBuf> = ran.parts.iter().flat_map(|part| &part.files).map(|path| root.join(path)).collect();
+    let Some(seen) = process.seen(&ran.unit, &made, &parts) else { return Event::Ran(ran) };
+    let asked = |used: Vec<(Question, Answer)>| used.into_iter().map(|(question, answer)| Asked::Got(question, answer));
+    events.push_back(Event::Stamps(seen.stamps));
+    for (name, used) in seen.lists {
+        events.push_back(Event::Shared(name, asked(used).collect()));
+    }
+    let mut own: Vec<Asked> = asked(seen.own).collect();
+    ran.shared.extend(seen.names);
+    // The recorder names a file by its path from the root.
+    for file in ran.parts.iter_mut().flat_map(|part| &mut part.files) {
+        if let Some(below) = Path::new(&*file).strip_prefix(root).ok().and_then(Path::to_str) {
+            *file = below.to_owned();
+        }
+    }
+    // For a file the questions beside it stand. For all below a directory only the word of the plug-in does, so the
+    // client has to accept that, and the record says it. What is gone by now can have been a directory.
+    for path in ran.parts.iter().flat_map(|part| &part.files).filter(|path| !root.join(path).is_file()) {
+        let what = Question::Accepted(format!("{PLUG_IN}: it answers for all below {path}"));
+        own.push(Asked::Got(what, Answer::Found(ACCEPTED.to_owned())));
+    }
+    ran.complete = match (ran.complete, seen.missing) {
+        // The plug-in knows of something that nobody can see.
+        (Complete::No(why), _) => Complete::No(why),
+        (_, Some(why)) => Complete::No(why),
+        (_, None) => Complete::Yes,
+    };
+    if ran.observed_by == Some(Observer::Engine) { Event::Ran(ran) } else { Event::Watched(ran, own, seen.moved) }
+}
+
+/// Notes how long a line took to read, on the thread that reads while the engine waits (trial).
+struct Reading(u64);
+
+impl Drop for Reading {
+    fn drop(&mut self) {
+        profile::note("text_read_ns", profile::clock_ns() - self.0);
+    }
+}
+
 /// Reads the lines of a program in a thread of its own, each as a message. A `ran` line gets the times of the file systems
 /// of its outputs when it comes ([`Ran::said_at`]), and not when the engine takes it: an output can change in between.
 pub(crate) fn read_lines<T: DeserializeOwned + Send + 'static>(
@@ -556,6 +577,7 @@ pub(crate) fn read_lines<T: DeserializeOwned + Send + 'static>(
     std::thread::spawn(move || {
         for line in BufReader::new(from).split(b'\n') {
             let mut one = line.on("its output").and_then(|line| {
+                let _reading = Reading(profile::clock_ns());
                 serde_json::from_slice(&line).map_err(|error| {
                     let start = String::from_utf8_lossy(&line[..line.len().min(200)]).into_owned();
                     Error::new(format!("this line is no reply ({error}): {start}"))

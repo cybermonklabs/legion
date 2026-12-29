@@ -255,6 +255,7 @@ impl<'a> Engine<'a> {
         mut plugin: Option<&'a mut dyn Plugin>,
         mut maker: Maker,
     ) -> Result<Self> {
+        let _span = profile::Span::new(profile::Class::Open);
         if let Some(plugin) = &mut plugin {
             maker.plugin = plugin.name().to_owned();
             maker.version = plugin.version().to_owned();
@@ -312,6 +313,7 @@ impl<'a> Engine<'a> {
 
     /// Writes what is not written yet: records, and the layers.
     pub fn close(&mut self) -> Result<()> {
+        let _span = profile::Span::new(profile::Class::Give);
         self.flush()?;
         self.store.keep_uses()?;
         self.store.keep_stamps(&self.world.seen())?;
@@ -505,6 +507,7 @@ impl<'a> Engine<'a> {
         units: &[Unit],
         makers: impl Iterator<Item = &'u str>,
     ) -> BTreeMap<String, BTreeSet<String>> {
+        let _span = profile::Span::new(profile::Class::Reads);
         let made = || {
             let mut made = BTreeSet::new();
             for unit in makers {
@@ -646,6 +649,7 @@ impl<'a> Engine<'a> {
 
     /// The units of the project, or those that a unit makes.
     pub fn units(&mut self, of: Option<&str>) -> Result<Vec<Unit>> {
+        let _span = profile::Span::new(profile::Class::Units);
         let question = self.number(Question::Units(of.map(str::to_owned)));
         let now = self.now()?;
         self.today.begin(now, self.ended());
@@ -661,6 +665,7 @@ impl<'a> Engine<'a> {
     /// All answers have to be of one moment. Where something changes while they are found, they are found once more, and a
     /// unit under which it still changes has to run.
     pub fn hold(&mut self, units: &[Unit]) -> Result<Vec<Verdict>> {
+        let _span = profile::Span::new(profile::Class::Compare);
         let given = std::mem::take(&mut self.given);
         let mut is_last = false;
         loop {
@@ -1240,6 +1245,7 @@ impl<'a> Engine<'a> {
     /// settles the unit. Where that can no longer be done, the unit has to run. Where an output can not be put in its place,
     /// gives why: the unit can not be kept, and it does not run either.
     pub fn give(&mut self, unit: &str) -> Result<std::result::Result<Verdict, String>> {
+        let _span = profile::Span::new(profile::Class::Give);
         let held = self.held.get(unit).and_then(|held| Some((held.number, held.kept.clone()?)));
         let (number, (observed_by, outputs)) =
             held.ok_or_else(|| Error::new(format!("{unit} has no result to give out")))?;
