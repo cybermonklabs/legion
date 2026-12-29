@@ -274,6 +274,14 @@ func TestAFormerHeadSharedWithAnIncompletePullRequestIsReadThrough(t *testing.T)
 	})
 	standsAt(t, rig.requireAsks(t, rig.handler, "a read of a result at a former head two pull requests shared, one of them incomplete", 1),
 		"k1", rig.recorded.Result.ID, "the result at a former head of the issue's pull request", model.CommitOtherCommit, false)
+	var credited *string
+	if err := rig.database.Pool.QueryRow(t.Context(),
+		`select issue_key from pull_request_heads where lower(repo) = 'acme/widgets' and number = 97`).Scan(&credited); err != nil {
+		t.Fatalf("read #97's stored row: %v", err)
+	}
+	if credited == nil || *credited != rig.issue.Key {
+		t.Fatalf("#97 after the read credits %q, want %s, which its commit names", derefString(credited), rig.issue.Key)
+	}
 	rig.requireAsks(t, rig.handler, "the read after the incomplete pull request was credited to the issue", 0)
 }
 

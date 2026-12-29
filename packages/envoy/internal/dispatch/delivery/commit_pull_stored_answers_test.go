@@ -567,55 +567,96 @@ func TestAFormerHeadSharedWithAnIncompletePullRequestIsNotAStoredHead(t *testing
 	}
 }
 
-// A send the transport makes again after the hour's last permit has gone before the budget hears of
-// it, so the hour holds one send more than the budget: the budget records that send, and the next
-// read is paced and sends nothing (INFRA-3663). This pins the limit the pull request names: a
-// connection dropped as the budget fills adds the transport's resends of each request in flight.
-func TestAResendAfterTheLastPermitIsRecordedAndPacesTheNextRead(t *testing.T) {
+// A send the transport would make again takes a permit before it goes, as each first send does: two
+// reads whose first sends take the hour's last two permits and lose their kept-alive connections
+// send nothing again, the hour holds no send more than the budget, both reads are paced, and the
+// next read sends nothing (INFRA-3663).
+func TestASendAgainOnASpentBudgetIsNotSent(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	const kept = "9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e"
-	const sha = "afafafafafafafafafafafafafafafafafafafaf"
-	const next = "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0"
+	const warmA = "c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4"
+	const warmB = "c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5"
+	const shaA = "d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6"
+	const shaB = "d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7"
+	const next = "e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8"
+	meet := func(left *atomic.Int32, all chan struct{}, what string) {
+		if left.Add(-1) == 0 {
+			close(all)
+		}
+		select {
+		case <-all:
+		case <-time.After(10 * time.Second):
+			t.Errorf("%s: the other request did not arrive", what)
+		}
+	}
+	var warmLeft, firstLeft atomic.Int32
+	warmLeft.Store(2)
+	firstLeft.Store(2)
+	warmAll, firstAll := make(chan struct{}), make(chan struct{})
+	var sendsA, sendsB, nextSends atomic.Int32
 	fake := newFakeGitHub(t)
-	var sends, nextSends atomic.Int32
 	fake.handle("GET /repos/acme/widgets/commits/{sha}/pulls", func(w http.ResponseWriter, r *http.Request) {
+		sends := &sendsA
 		switch r.PathValue("sha") {
+		case warmA, warmB:
+			meet(&warmLeft, warmAll, "the warm reads, which leave two kept-alive connections")
+			mustEncode(t, w, []any{})
+			return
 		case next:
 			nextSends.Add(1)
-		case sha:
-			if sends.Add(1) == 1 {
-				conn, _, err := http.NewResponseController(w).Hijack()
-				if err != nil {
-					t.Errorf("take the connection of the first send: %v", err)
-					return
-				}
-				_ = conn.Close()
+			mustEncode(t, w, []any{})
+			return
+		case shaB:
+			sends = &sendsB
+		}
+		if sends.Add(1) == 1 {
+			meet(&firstLeft, firstAll, "the first sends, both in flight on the last permits")
+			conn, _, err := http.NewResponseController(w).Hijack()
+			if err != nil {
+				t.Errorf("take the connection of a first send: %v", err)
 				return
 			}
+			_ = conn.Close()
+			return
 		}
 		mustEncode(t, w, []any{})
 	})
 	client := fake.newTestClient()
 	attributor := NewAttributor()
-	if _, err := attributor.ReadCommitPulls(ctx, pool, client, nil, "acme/widgets", kept, time.Now()); err != nil {
-		t.Fatalf("read the commit whose answer leaves a kept-alive connection: %v", err)
+	readTogether := func(shas ...string) []error {
+		errs := make([]error, len(shas))
+		var group sync.WaitGroup
+		for index, sha := range shas {
+			group.Add(1)
+			go func(index int, sha string) {
+				defer group.Done()
+				_, errs[index] = attributor.ReadCommitPulls(ctx, pool, client, nil, "acme/widgets", sha, time.Now())
+			}(index, sha)
+		}
+		group.Wait()
+		return errs
+	}
+	if err := errors.Join(readTogether(warmA, warmB)...); err != nil {
+		t.Fatalf("read the two commits whose answers leave two kept-alive connections: %v", err)
 	}
 	if _, err := pool.Exec(ctx, `delete from commit_pull_read_minutes`); err != nil {
 		t.Fatal(err)
 	}
-	leaveCommitPullPermits(t, ctx, pool, 1, 1)
-	if _, err := attributor.ReadCommitPulls(ctx, pool, client, nil, "acme/widgets", sha, time.Now()); err != nil {
-		t.Fatalf("read the commit whose first send, on the last permit, lost its connection: %v", err)
+	leaveCommitPullPermits(t, ctx, pool, 1, 2)
+	errs := readTogether(shaA, shaB)
+	if a, b := sendsA.Load(), sendsB.Load(); a != 1 || b != 1 {
+		t.Fatalf("GitHub received the two commits' requests %d and %d times, want once each: a send again on a spent budget is not sent", a, b)
 	}
-	if sent := sends.Load(); sent != 2 {
-		t.Fatalf("GitHub received the commit's request %d times, want 2: the send on the last permit and the transport's send again", sent)
+	if taken := commitPullPermitsTaken(t, ctx, pool); taken != CommitPullReadsPerHour {
+		t.Fatalf("the budget holds %d permits, want %d: no send goes without a permit", taken, CommitPullReadsPerHour)
 	}
-	if taken := commitPullPermitsTaken(t, ctx, pool); taken != CommitPullReadsPerHour+1 {
-		t.Fatalf("the budget holds %d permits, want %d: the last permit and the send again it recorded", taken, CommitPullReadsPerHour+1)
+	for index, sha := range []string{shaA, shaB} {
+		if !errors.Is(errs[index], ErrCommitPullPaced) {
+			t.Errorf("the read of %s, whose send again found the budget spent, answered %v, want ErrCommitPullPaced", sha, errs[index])
+		}
 	}
 	if _, err := attributor.ReadCommitPulls(ctx, pool, client, nil, "acme/widgets", next, time.Now()); !errors.Is(err, ErrCommitPullPaced) {
-		t.Fatalf("the read after the budget recorded the send again answered %v, want ErrCommitPullPaced", err)
+		t.Fatalf("the read after the budget was spent answered %v, want ErrCommitPullPaced", err)
 	}
 	if sent := nextSends.Load(); sent != 0 {
 		t.Fatalf("the paced read sent %d requests, want 0", sent)
