@@ -892,7 +892,8 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 	asMessage := attemptOf
 	asMessage.queuesUnknownSession, asMessage.requestedBy, asMessage.createdAt = true, &actor, &comment.CreatedAt
 	sentTo := ""
-	if direct == nil && actor.Kind == "user" && comment.IssueKey != nil && comment.AskID == nil && comment.Anchor == nil && len(input.Mentions) == 1 {
+	onIssueAlone := comment.IssueKey != nil && comment.AskID == nil && comment.Anchor == nil
+	if direct == nil && actor.Kind == "user" && onIssueAlone && len(input.Mentions) == 1 && input.Delivery != nil {
 		sentTo = input.Mentions[0].Target
 	}
 	for index, mention := range resolvedMentions {

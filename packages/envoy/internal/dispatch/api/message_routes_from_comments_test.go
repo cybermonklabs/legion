@@ -1121,20 +1121,21 @@ func TestACommentsReadNamesTheOneAgentItWasSentToAsAMessageIs(t *testing.T) {
 	}{
 		{"a message", on + "/messages", map[string]any{"target": "session:s1"}, "session:s1"},
 		{"a person's comment to one agent, whose text names another", on + "/comments", map[string]any{
-			"body": "Can [@s2](dispatch://agent/s2)'s work ship?", "mentions": one,
+			"body": "Can [@s2](dispatch://agent/s2)'s work ship?", "delivery": "aside", "mentions": one,
 		}, "session:s1"},
 		{"a person's comment to one agent, whose text names it", on + "/comments", map[string]any{
-			"body": "[@s1](dispatch://agent/s1) can this ship?", "mentions": one,
+			"body": "[@s1](dispatch://agent/s1) can this ship?", "delivery": "aside", "mentions": one,
 		}, "session:s1"},
 		{"a person's comment to two agents", on + "/comments", map[string]any{
-			"mentions": append([]map[string]string{{"target": "role:planner"}}, one...),
+			"delivery": "aside", "mentions": append([]map[string]string{{"target": "role:planner"}}, one...),
 		}, ""},
 		{"a comment whose text mentions one agent", on + "/comments", map[string]any{
-			"body": "[@s1](dispatch://agent/s1) can this ship?",
+			"body": "[@s1](dispatch://agent/s1) can this ship?", "delivery": "aside",
 		}, ""},
-		{"an agent's comment that mentions one agent", on + "/comments", map[string]any{"mentions": one, "actor": sessionActor()}, ""},
-		{"a person's reply on a question", on + "/comments", map[string]any{"mentions": one, "ask_id": question}, ""},
-		{"a person's comment on a document", "/api/v1/artifacts/" + document + "/comments", map[string]any{"mentions": one}, ""},
+		{"a person's comment that mentions one agent and gives no delivery", on + "/comments", map[string]any{"mentions": one}, ""},
+		{"an agent's comment that mentions one agent", on + "/comments", map[string]any{"delivery": "aside", "mentions": one, "actor": sessionActor()}, ""},
+		{"a person's reply on a question", on + "/comments", map[string]any{"delivery": "aside", "mentions": one, "ask_id": question}, ""},
+		{"a person's comment on a document", "/api/v1/artifacts/" + document + "/comments", map[string]any{"delivery": "aside", "mentions": one}, ""},
 	} {
 		if row.input["body"] == nil {
 			row.input["body"] = "Can this ship?"

@@ -192,11 +192,7 @@ test("an expanded comment thread renders flat replies and posts an inline reply 
 
 // If this test fails because it is brittle, delete it.
 test.each([
-  [
-    "a comment that mentions one agent mentions nobody",
-    {},
-    {},
-  ],
+  ["a comment that mentions one agent mentions nobody", {}, {}],
   [
     "a post sent to one agent goes to that agent",
     { addressed_to: "session:planner" },
