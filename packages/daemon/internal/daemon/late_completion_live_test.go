@@ -529,6 +529,12 @@ func (r *lateCompletionLive) unimportedClaimIsRefused() {
 	}
 	stood := r.reportInventory()
 	mark := time.Now()
+	go func() {
+		response, err := http.Post(r.rt.daemonURL+lateCompletionRoute, "application/json", strings.NewReader(`{"summary":"held in flight"}`))
+		if err == nil {
+			response.Body.Close()
+		}
+	}()
 	r.testerCall.release()
 	result := r.testerCall.awaitResult(t, 2*time.Minute)
 	r.note("the stand-in's turn called legion %s; the tool answered (error %t): %s", inputOf(r.testerCall), result.isError, result.text)

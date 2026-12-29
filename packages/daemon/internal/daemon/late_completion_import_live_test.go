@@ -354,6 +354,9 @@ func (r *lateCompletionLive) countCompletionArrivals(base string) string {
 			r.arrivals = append(r.arrivals, lateArrival{at: time.Now(), from: request.RemoteAddr})
 			r.arrivalsMu.Unlock()
 		}
+		if request.URL.Path == lateCompletionRoute {
+			testwait.Holds(10*time.Second, 100*time.Millisecond, func() bool { return false })
+		}
 		proxy.ServeHTTP(w, request)
 	}))
 	t.Cleanup(server.Close)
