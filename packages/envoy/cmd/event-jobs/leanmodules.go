@@ -20,6 +20,7 @@ type leanModule struct {
 	rewrites      bool
 	needsLean     bool
 	interpolators []string
+	words         map[string]bool
 }
 
 type leanScope struct {
@@ -105,6 +106,11 @@ func (m *leanModules) scope(module string) *leanScope {
 		for _, imported := range source.imports {
 			scope.add(m.scope(imported))
 		}
+		for word := range scope.interpolators {
+			if source.words[word] && scope.unknown == "" {
+				scope.unknown = "module " + module + " holds a string that a form it declares or imports may interpolate, and that changes how the text after it is read"
+			}
+		}
 		if source.needsLean && !scope.lean && !m.compiles && scope.unknown == "" {
 			scope.unknown = "module " + module + " interpolates a string by a form of Lean's, and neither it nor a module of its repository that it reaches imports Lean"
 		}
@@ -171,7 +177,11 @@ func (m *leanModules) load() error {
 		}
 		for i, text := range texts {
 			source := readLean(text, nil)
-			m.sources[blobs[from+i]] = &leanModule{imports: source.imports, raw: source.raw, rewrites: source.rewrites, needsLean: source.needsLean, interpolators: source.interpolators}
+			module := &leanModule{imports: source.imports, raw: source.raw, rewrites: source.rewrites, needsLean: source.needsLean, interpolators: source.interpolators}
+			if source.unsettled > 0 {
+				module.words = leanWordsBefore(text, source.unsettled)
+			}
+			m.sources[blobs[from+i]] = module
 		}
 	}
 	return nil

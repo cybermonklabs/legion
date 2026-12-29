@@ -275,6 +275,7 @@ logNamedError a.b "{"sorry"}" logNamedErrorAt x a.b "{"sorry"}" logNamedWarning 
 		{"a prefixed string after an unclear message", "throwErrorAt (f \"x\")\n  m!\"{sorry} {(\"admit\" : String)}\"", 1},
 		{"a raw string after an unclear message", "throwErrorAt ref\n  r\"{sorry}\" sorry", 1},
 		{"a form in the braces of a clear message", `throwError "{throwErrorAt x "{sorry}"} {sorry}" s!"{throwError "{sorry}"}"`, 3},
+		{"code after a brace between two strings in an interpolation", `s!"{f { b := "{c "} " d}" sorry}"`, 1},
 		{"code in the brackets of a name that is no trace form", "trace[f sorry] + trace[sorry]", 2},
 		{"a letter-like neighbour", "sorry℘ ℘admit", 0},
 		{"each range of letter-like neighbours", "sorryé Āadmit sorryΩ ωsorry sorryϕ ἀsorry sorryℕ 𝒜sorry sorry𝔸 ÿadmit", 0},
@@ -849,6 +850,9 @@ func TestGitFactsCountsAProofFileWhoseImportsReadNoNameRaw(t *testing.T) {
 	inPackage := func(b, c string) map[string]string {
 		return map[string]string{manifest: packages, "model/b/lakefile.toml": library, "model/b/src/B/B.lean": "module\n\npublic import B.C\n" + b, "model/b/src/B/C.lean": c}
 	}
+	noting := func(text string) map[string]string {
+		return map[string]string{"Linux/B.lean": "import Linux.C\n" + text, "Linux/C.lean": interpolatingNote}
+	}
 	named := func(library, file, text string) map[string]string {
 		files := inPackage("", plain)
 		files["model/b/lakefile.toml"] = "[[lean_lib]]\nname = \"" + library + "\"\nsrcDir = \"src\"\n"
@@ -902,6 +906,16 @@ func TestGitFactsCountsAProofFileWhoseImportsReadNoNameRaw(t *testing.T) {
 		{"a module with such a message that does not import Lean", "Linux.B", map[string]string{"Linux/B.lean": "import Std\ndef a := m!\"{b}\"\n"}, nil, unknown},
 		{"a module with such a message that Lean's importer imports", "Linux.C", map[string]string{"Linux/B.lean": "def a := m!\"{b}\"\n", "Linux/C.lean": "import Lean\nimport Linux.B\n"}, nil, unknown},
 		{"a module with a quote that has two readings", "Linux.B", map[string]string{"Linux/B.lean": "def a := b#'c'\n"}, nil, unknown},
+		{"a string that reads two ways with no form to interpolate it", "Linux.B", map[string]string{"Linux/B.lean": "import Lean\ndef a := b \"{\"\n"}, nil, counted},
+		{"an unclear message with one reading after a string that reads two ways", "Linux.B", map[string]string{"Linux/B.lean": "import Lean\ndef a := b \"{\"\ndef c := throwErrorAt (d e) \"{f}\"\n"}, nil, counted},
+		{"a string that reads two ways before each form", "Linux.B", noting("def a := \"{\"\ndef b := note \"c\"\n"), nil, counted},
+		{"a string that reads two ways after a form", "Linux.B", noting("def a := note \"b\"\ndef c := \"{\"\n"), nil, unknown},
+		{"a string that reads two ways after a form behind a dot", "Linux.B", noting("def a := (b).note \"{\"\n"), nil, unknown},
+		{"a string that reads two ways after the escaped name of a form", "Linux.B", noting("def a := «note» \"{\"\n"), nil, counted},
+		{"a grammar with a brace after a form in it", "Linux.B", noting("syntax \"n \" note \"{\" term \"}\" : term\n"), nil, unknown},
+		{"a grammar with a brace and no form before it", "Linux.B", noting("syntax \"n \" \"{\" term \"}\" : term\n"), nil, counted},
+		{"a prelude's string that Init may not interpolate", "Linux.B", map[string]string{"Linux/B.lean": "prelude\nimport Std\ndef a := s! \"{b}\"\n"}, nil, unknown},
+		{"a prelude's string where Lean is imported", "Linux.B", map[string]string{"Linux/B.lean": "prelude\nimport Lean\ndef a := s! \"{b}\"\n"}, nil, counted},
 		{"a module with a string right after a dot that has two readings", "Linux.B", map[string]string{"Linux/B.lean": "def a := (b).r\"c\"\n"}, nil, unknown},
 		{"a module with a field named as a command", "Linux.B", map[string]string{"Linux/B.lean": "def a := (b).syntax\n"}, nil, counted},
 		{"a module with a string that interpolates with no import", "Linux.B", map[string]string{"Linux/B.lean": "def a := s!\"{b}\"\ndef c := throwError \"d\"\n"}, nil, counted},
@@ -1319,6 +1333,102 @@ func TestGitFactsRecordsNoFallingCountFromTextThatLeanReadsOtherwise(t *testing.
 	for i, row := range rows {
 		if !reflect.DeepEqual(got.Files[i], want[i]) {
 			t.Errorf("%s: %s\nwant %s", row.name, describeProof(gitMergeProofRow{Files: got.Files[i : i+1]}), describeProof(gitMergeProofRow{Files: want[i : i+1]}))
+		}
+	}
+}
+
+const (
+	interpolatingNote = "import Lean\nsyntax \"note \" interpolatedStr(term) : term\nmacro_rules | `(note $s) => `(s! $s)\n"
+	hiddenSay         = "def b : String := note \"{'\"'}\"\nsyntax \"say \" interpolatedStr(term) : term\nmacro_rules | `(say $s) => `(s! $s)\ndef c : String := \"\"\n"
+	hiddenObs         = "def b : String := note \"{'\"'}\"\nsyntax \"obs \" rawIdent : command\nmacro_rules | `(obs $_) => `(def z := 1)\ndef c : String := \"\"\n"
+)
+
+func TestGitFactsRecordsNoFallingCountFromADeclarationThatAnImportedFormHides(t *testing.T) {
+	t.Parallel()
+	const said, plain = "def a : Nat := (say \"{(sorry : Nat)}\").length\n", "def a : Nat := sorry\n"
+	before := map[string]string{
+		"Linux/B.lean": interpolatingNote, "Linux/Say.lean": "import Linux.B\n" + hiddenSay, "Linux/Obs.lean": "import Linux.B\n" + hiddenObs,
+		"Linux/OverSay.lean": "import Linux.Say\n", "Linux/OverObs.lean": "import Linux.Obs\n", "Linux/FarSay.lean": "import Linux.OverB\n" + hiddenSay, "Linux/OverB.lean": "import Linux.B\n",
+		"Linux/Own.lean": interpolatingNote + hiddenSay, "Linux/Seen.lean": "import Linux.B\ndef b : String := note \"{toString \"x\"} y\"\nsyntax \"say \" interpolatedStr(term) : term\nmacro_rules | `(say $s) => `(s! $s)\n",
+	}
+	after := map[string]string{}
+	var want []proofFile
+	for i, row := range []struct {
+		name, module, before, after string
+		wantBefore, wantAfter       *uint32
+	}{
+		{"a hidden form", "Say", plain, "import Linux.Say\n" + said, countOf(1), nil},
+		{"a hidden form behind another import", "OverSay", plain, "import Linux.OverSay\n" + said, countOf(1), nil},
+		{"a form hidden by one that comes through another import", "FarSay", plain, "import Linux.FarSay\n" + said, countOf(1), nil},
+		{"a form hidden by one of the same module", "Own", plain, "import Linux.Own\n" + said, countOf(1), nil},
+		{"a hidden raw name", "Obs", "import Linux.Obs\nobs sorry\n", "import Linux.Obs\nobs a\n", nil, nil},
+		{"a hidden raw name behind another import", "OverObs", "import Linux.OverObs\nobs sorry\n", "import Linux.OverObs\nobs a\n", nil, nil},
+		{"a form that nothing hides", "Seen", plain, "import Linux.Seen\n" + said, countOf(1), nil},
+		{"no use of a form that nothing hides", "Seen", plain, "import Linux.Seen\ndef a : Nat := 1\n", countOf(1), countOf(0)},
+	} {
+		path := fmt.Sprintf("Linux/lib/a/H%d/Proof.lean", i)
+		before[path], after[path] = row.before, row.after
+		file := proofFile{OldPath: path, NewPath: path, Status: "modified", Before: row.wantBefore, After: row.wantAfter}
+		if row.wantBefore != nil && row.wantAfter != nil {
+			file.Complete = 1
+		}
+		want = append(want, file)
+	}
+	h := newProofHistory(t, proofRepo, before)
+	wantProofs(t, h.only(3, h.landed("Prove (#5)", after)), "incomplete", want...)
+}
+
+func TestLeanFindsAStringThatReadsTwoWays(t *testing.T) {
+	t.Parallel()
+	for text, want := range map[string]bool{
+		"def a := b \"c\"":                                                        false,
+		"def a := b \"{c}\" d":                                                    false,
+		"def a := b \"{c \"d\" e} f\" g":                                          false,
+		"def a := b \"{if c then \"d\" else \"e\"} f\"":                           false,
+		"def a := b \"{if c then m!\"\" else m!\" {d}\"} e\"":                     false,
+		"def a := b \"\\{c\"":                                                     false,
+		"def a := s!\"{'\"'}\"\ndef c := d":                                       false,
+		"def a := throwError \"{'\"'}\"\ndef c := d":                              false,
+		"def a := b \"{'\"'}\"\ndef c := d":                                       true,
+		"def a := b \"{\"\ndef c := d":                                            true,
+		"def a := b \"{c \"{d}\"} e\"":                                            true,
+		"def a := b \"{c}\"\ndef d := e \"{\"":                                    true,
+		"def a := s!\"{s!\"{b \"{c \"}\" ++ \"}\" d}\"}\"}\"":                     true,
+		"@[a \"{b \"]\" c}\"] def d := e":                                         true,
+		"attribute [a \"{b \"]\" c}\"] d":                                         true,
+		"def a := b \"{throwErrorAt (c) d}\"":                                     true,
+		"def a := b \"{(c : Lean.Parser.Parser)}\"":                               true,
+		"def a := b \"{`(tactic| sorry)}\"":                                       true,
+		"def a := b \"{c \"\nsyntax \" d}\"":                                      true,
+		"def a := b \"{c \"\nsyntax \"n \" interpolatedStr(term) : term\n\" d}\"": true,
+		"open Lean\ndef a := b \"{open Parser in c}\"":                            true,
+		"def a := b \"{Lean.c}\"":                                                 true,
+		"open Lean\ndef a := b \"{Lean.c}\"":                                      false,
+		"def a := b \"{c \"`(\" d}\"":                                             true,
+		"def a := { b with c := \"{d \"}\" e}\" }":                                true,
+		"notation \"●{\" a \"}\" => b":                                            true,
+		"def a := b \"{c}\"\ndef d := e \"{f}\"":                                  false,
+		"def a := { b := \"{c with d}\" }":                                        true,
+	} {
+		if got := readLean([]byte("import Lean\n"+text+"\n"), nil); (got.unsettled > 0) != want {
+			t.Errorf("%q holds a string that reads two ways = %v; want %v", text, got.unsettled > 0, want)
+		}
+	}
+}
+
+func TestLeanStringThatHoldsAMessageOfLeansNeedsLean(t *testing.T) {
+	t.Parallel()
+	for text, want := range map[string]bool{
+		"import Std\ndef a := b \"{m!\"{c}\"} d\"\n":          true,
+		"import Std\ndef a := b \"{s!\"{c}\"} d\"\n":          false,
+		"import Std\ndef a := s!\"{b}\"\n":                    false,
+		"prelude\nimport Std\ndef a := s!\"{b}\"\n":           true,
+		"module\n\nprelude\nimport Std\ndef a := s!\"{b}\"\n": true,
+		"prelude\nimport Std\ndef a := s!\"b\"\n":             false,
+		"module\nimport Std\ndef a := s!\"{b}\"\n":            false,
+	} {
+		if got := readLean([]byte(text), nil); got.needsLean != want {
+			t.Errorf("%q needs Lean = %v; want %v", text, got.needsLean, want)
 		}
 	}
 }

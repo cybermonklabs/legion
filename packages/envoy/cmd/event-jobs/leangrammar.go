@@ -61,6 +61,20 @@ func (g *leanGrammar) read(token leanToken) {
 	g.last = token
 }
 
+func (g *leanGrammar) fork() leanGrammar {
+	fork := *g
+	fork.interpolators, fork.declaration = slices.Clip(g.interpolators), slices.Clip(g.declaration)
+	fork.parsers.opened, fork.parsers.records = slices.Clip(g.parsers.opened), slices.Clone(g.parsers.records)
+	return fork
+}
+
+func (g *leanGrammar) matches(other *leanGrammar) bool {
+	a, b := &g.parsers, &other.parsers
+	return g.raw == other.raw && g.rewrites == other.rewrites && g.command == other.command && slices.Equal(g.interpolators, other.interpolators) &&
+		slices.Equal(a.opened, b.opened) && slices.Equal(a.records, b.records) &&
+		a.knowsLean == b.knowsLean && a.quoted == b.quoted && a.inAttribute == b.inAttribute
+}
+
 func (g *leanGrammar) declare(ended bool) {
 	command, tokens := g.command, g.declaration
 	g.command, g.declaration = "", nil

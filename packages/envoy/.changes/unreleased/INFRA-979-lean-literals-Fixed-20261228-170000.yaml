@@ -12,6 +12,9 @@ body: |-
   A `sorry` right after a dot, as in `(a).sorry` or `x |>.sorry`, now leaves the file without a count, and
   so does a grammar with a `.` or a `|>.` in it, in the file or in a module it imports. Lean can read a
   placeholder there.
+  A module that uses an imported form with an interpolated string, such as `note "{'"'}"`, could hide the
+  declarations after the string. Now the module and every file that imports it have no count, unless both
+  readings of the string agree.
 time: 2026-12-28T17:00:00Z
 custom:
   Issue: INFRA-979

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -79,70 +80,131 @@ type leanSource struct {
 	rewrites      bool
 	needsLean     bool
 	interpolators []string
+	unsettled     int
+}
+
+type leanReader struct {
+	lexer     leanLexer
+	grammar   leanGrammar
+	source    leanSource
+	arguments []leanKind
+	awaiting  bool
+	formLine  int
+	prefixed  bool
+	unclear   bool
+	form      string
+	lost      bool
+	forked    bool
+	nested    bool
+}
+
+func newLeanReader(text []byte, interpolators map[string]bool) *leanReader {
+	r := &leanReader{lexer: leanLexer{rest: text, interpolators: interpolators, opensLine: true}}
+	imports, plain, known := r.lexer.header()
+	r.source = leanSource{imports: imports, certain: plain && known, raw: !known}
+	return r
 }
 
 func readLean(text []byte, interpolators map[string]bool) leanSource {
-	lexer := leanLexer{rest: text, interpolators: interpolators, opensLine: true}
-	imports, plain, known := lexer.header()
-	source := leanSource{imports: imports, certain: plain && known, raw: !known}
-	var grammar leanGrammar
-	var arguments []leanKind
-	awaiting, formLine, prefixed, unclear, form := false, 0, false, false, ""
-	for {
-		line, rest := lexer.line, lexer.rest
-		isMessage := awaiting && len(arguments) == 0 && line == formLine
-		token := lexer.next(prefixed || isMessage)
-		if token.kind == leanBlank {
-			continue
-		}
-		grammar.read(token)
-		switch {
-		case !awaiting:
-		case len(arguments) > 0 && token.kind == arguments[0]:
-			arguments = arguments[1:]
-		default:
-			awaiting = false
-			unclear = unclear || !isMessage || token.kind != leanString
-		}
-		switch token.kind {
-		case leanEnd:
-			source.raw, source.rewrites, source.interpolators = source.raw || grammar.raw, grammar.rewrites, grammar.interpolators
-			source.certain = source.certain && len(lexer.openBraces) == 0 && !source.raw && !source.rewrites && len(source.interpolators) == 0
-			return source
-		case leanUncertain, leanRaw:
-			source.certain = false
-		case leanPlaceholder:
-			source.count++
-		case leanForm:
-			awaiting, formLine, arguments, form = true, line, leanFormArguments[string(token.text)], string(token.text)
-		case leanPrefix:
-			form = string(token.text)
-		case leanString:
-			source.needsLean = source.needsLean || token.brace && (prefixed || isMessage) && leanImportedForms[form]
-			if unclear && token.brace && !prefixed && grammar.command == "" {
-				source.certain = false
-				source.raw = source.raw || !isMessage && leanInterpolatedWidth(rest) != len(token.text)
-			}
-		}
-		prefixed = token.kind == leanPrefix
+	r := newLeanReader(text, interpolators)
+	for r.step() {
 	}
+	return r.source
 }
 
-func leanInterpolatedWidth(text []byte) int {
-	lexer := leanLexer{rest: text}
-	prefixed := true
-	for token := lexer.next(true); token.kind != leanEnd; token = lexer.next(prefixed) {
-		if len(lexer.openBraces) == 0 {
-			return len(text) - len(lexer.rest)
-		}
-		if token.kind == leanString && token.brace && !prefixed {
-			return 0
-		}
-		if token.kind != leanBlank {
-			prefixed = token.kind == leanPrefix
+func (r *leanReader) step() bool {
+	line := r.lexer.line
+	isMessage := r.awaiting && len(r.arguments) == 0 && line == r.formLine
+	twoReadings := !r.forked && !r.prefixed && !isMessage && r.readsTwoWays()
+	token := r.lexer.next(r.prefixed || isMessage)
+	if token.kind == leanBlank {
+		return true
+	}
+	r.grammar.read(token)
+	switch {
+	case !r.awaiting:
+	case len(r.arguments) > 0 && token.kind == r.arguments[0]:
+		r.arguments = r.arguments[1:]
+	default:
+		r.awaiting = false
+		r.unclear = r.unclear || !isMessage || token.kind != leanString
+	}
+	source, grammar := &r.source, &r.grammar
+	switch token.kind {
+	case leanEnd:
+		source.raw, source.rewrites, source.interpolators = source.raw || grammar.raw, grammar.rewrites, grammar.interpolators
+		source.certain = source.certain && len(r.lexer.openBraces) == 0 && !source.raw && !source.rewrites && len(source.interpolators) == 0
+		return false
+	case leanUncertain, leanRaw:
+		source.certain = false
+	case leanPlaceholder:
+		source.count++
+	case leanForm:
+		r.awaiting, r.formLine, r.arguments, r.form = true, line, leanFormArguments[string(token.text)], string(token.text)
+	case leanPrefix:
+		r.form = string(token.text)
+	case leanString:
+		source.needsLean = source.needsLean || token.brace && (r.prefixed || isMessage) && (leanImportedForms[r.form] || r.lexer.prelude)
+		r.nested = r.nested || token.brace && !r.prefixed && !isMessage
+		if r.unclear && token.brace && !r.prefixed && grammar.command == "" {
+			source.certain = false
+			source.raw = source.raw || twoReadings
 		}
 	}
-	return 0
+	r.prefixed = token.kind == leanPrefix
+	return true
+}
+
+func (r *leanReader) readsTwoWays() bool {
+	left := len(r.lexer.rest)
+	if left == 0 || r.lexer.rest[0] != '"' || !r.lexer.readString(leanString, 1, false).brace {
+		return false
+	}
+	if r.grammar.command == "" {
+		decides := (r.unclear || r.awaiting) && !r.source.raw
+		if (!r.lost || decides) && r.readsAlike() {
+			return false
+		}
+		r.lost = true
+	}
+	r.source.unsettled = left
+	return true
+}
+
+func (r *leanReader) readsAlike() bool {
+	plain, split := r.fork(), r.fork()
+	split.prefixed, split.form = true, ""
+	for more := true; more; more = len(split.lexer.openBraces) > len(r.lexer.openBraces) {
+		if !split.step() || split.nested {
+			return false
+		}
+	}
+	for len(plain.lexer.rest) > len(split.lexer.rest) {
+		plain.step()
+	}
+	r.source.needsLean = r.source.needsLean || split.source.needsLean
+	return len(plain.lexer.rest) == len(split.lexer.rest) && slices.Equal(plain.lexer.openBraces, split.lexer.openBraces) &&
+		plain.lexer.inAttributes == split.lexer.inAttributes && plain.unclear == split.unclear && plain.grammar.matches(&split.grammar)
+}
+
+func (r *leanReader) fork() *leanReader {
+	fork := *r
+	fork.forked, fork.nested = true, false
+	fork.lexer.openBraces = slices.Clone(r.lexer.openBraces)
+	fork.grammar = r.grammar.fork()
+	return &fork
+}
+
+func leanWordsBefore(text []byte, left int) map[string]bool {
+	words := map[string]bool{}
+	r := newLeanReader(text, nil)
+	r.forked = true
+	for len(r.lexer.rest) > left && r.step() {
+		if r.grammar.last.isName() {
+			words[string(r.grammar.last.text)] = true
+		}
+	}
+	return words
 }
 
 type leanToken struct {
@@ -169,6 +231,7 @@ type leanLexer struct {
 	linesUsed     int
 	interpolators map[string]bool
 	inLeanToken   bool
+	prelude       bool
 }
 
 func (l *leanLexer) next(interpolated bool) leanToken {
@@ -208,7 +271,7 @@ func (l *leanLexer) header() (imports []string, plain, known bool) {
 		start := *l
 		word, line, documented := l.word()
 		if !documented && (first && word == "module" || len(imports) == 0 && word == "prelude") {
-			first, plain = false, false
+			first, plain, l.prelude = false, false, l.prelude || word == "prelude"
 			continue
 		}
 		if first = false; !documented && (word == "module" || word == "prelude") {
