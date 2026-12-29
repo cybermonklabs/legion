@@ -331,7 +331,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   A same-length rewrite by an old unfenced launcher is not detected by the length-only ownership record.
   In the same transaction the opening reconciles source evidence against the original saved transcript and list before adding whole local transcript lines.
   Missing, shortened or divergent source evidence beside retained unsaved transcript bytes becomes durably incomplete before those bytes enter the table.
-  An unreadable local transcript, unlike an absent one, makes the source list durably incomplete before restore.
+  An unreadable local transcript, unlike an absent one, makes the source list durably incomplete before restore; so does an unreadable local list whose row holds entries.
   An ownership upgrade that first adds the source list, or a detected unfenced transcript write, also invalidates completeness.
   The source callback reports local bytes and how the local transcript compares with its saved row; `ReconcileKeeperSources` in `internal/ompsessions/keeper_sources.go` decides valid prefixes, pending reservations and durable loss.
   It uses bytes read before the transaction, so disk work holds no database lock.
