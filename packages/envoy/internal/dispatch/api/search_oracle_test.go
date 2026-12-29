@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
 	"runtime"
 	"slices"
@@ -2312,6 +2313,25 @@ func mainAt8853AsOfMeaningWithoutDocumentAndCommentArms(base string, scoped bool
 
 const searchResultsItems = 1500
 
+// TIMING scratch (INFRA-9347 measure only).
+type searchAnswersTimer struct {
+	took  map[string]time.Duration
+	calls map[string]int
+}
+
+func (s *searchAnswersTimer) add(what string, began time.Time) {
+	s.took[what] += time.Since(began)
+	s.calls[what]++
+}
+
+func (s *searchAnswersTimer) String() string {
+	var parts []string
+	for _, what := range slices.Sorted(maps.Keys(s.calls)) {
+		parts = append(parts, fmt.Sprintf("%s=%.2fs/%d", what, s.took[what].Seconds(), s.calls[what]))
+	}
+	return strings.Join(parts, " ")
+}
+
 var searchResultsKinds = []struct{ kind, word string }{
 	{"issue", "wombat"}, {"document", "ibex"}, {"comment", "okapi"}, {"ask", "quokka"}, {"message", "tapir"},
 }
@@ -2352,10 +2372,14 @@ func newSearchResultsFixture(t *testing.T) searchResultsFixture {
 		vector[dimension] = 1
 		embedder.vectors[kind.word] = vector
 	}
+	opened := time.Now()
 	database := storetest.OpenFilled(t, storetest.Filled{Key: searchResultsTemplate, Fill: func(_ context.Context, database *store.Store) error {
+		filled := time.Now()
 		writeSearchResultsCorpus(t, database, embedder)
+		t.Logf("TIMING template fill %.2fs", time.Since(filled).Seconds())
 		return nil
 	}})
+	t.Logf("TIMING OpenFilled %.2fs", time.Since(opened).Seconds())
 	fixture := searchResultsFixture{
 		database: database, embedder: embedder, projects: searchResultsProjects,
 		since: searchResultsBase.Add(searchResultsItems/2*time.Minute + 30*time.Second),
@@ -2375,9 +2399,16 @@ func newSearchResultsFixture(t *testing.T) searchResultsFixture {
 
 func writeSearchResultsCorpus(t *testing.T, database *store.Store, embedder *fakeEmbedder) {
 	t.Helper()
+	stepBegan := time.Now()
+	step := func(what string) {
+		t.Logf("TIMING template step %s %.2fs", what, time.Since(stepBegan).Seconds())
+		stepBegan = time.Now()
+	}
 	handler, _, _, stop := newStoppableTestServer(t, testServerOptions{store: database, embedder: embedder})
 	defer stop()
+	step("server")
 	createTestProject(t, handler, searchResultsProjects[:]...)
+	step("projects")
 	ctx := context.Background()
 	items := []any{searchResultsProjects[0], searchResultsProjects[1], searchResultsBase, searchResultsItems}
 	type corpusStep struct {
@@ -2386,14 +2417,15 @@ func writeSearchResultsCorpus(t *testing.T, database *store.Store, embedder *fak
 		rows            int64
 	}
 	write := func(steps []corpusStep, exec func(statement string, arguments ...any) (int64, error)) {
-		for _, step := range steps {
-			written, err := exec(step.statement, step.arguments...)
+		for _, one := range steps {
+			written, err := exec(one.statement, one.arguments...)
 			if err != nil {
-				t.Fatalf("write %s: %v", step.what, err)
+				t.Fatalf("write %s: %v", one.what, err)
 			}
-			if written != step.rows {
-				t.Fatalf("writing %s wrote %d rows, want %d", step.what, written, step.rows)
+			if written != one.rows {
+				t.Fatalf("writing %s wrote %d rows, want %d", one.what, written, one.rows)
 			}
+			step(one.what)
 		}
 	}
 	write([]corpusStep{
@@ -2483,8 +2515,11 @@ func writeSearchResultsCorpus(t *testing.T, database *store.Store, embedder *fak
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the windows' write: %v", err)
 	}
+	step("windows commit")
 	stop()
+	step("server stop")
 	fillMeaningVectors(t, ctx, database)
+	step("fillMeaningVectors")
 	var copies int64
 	if err := database.Pool.QueryRow(ctx, `select count(*) from meaning_vectors`).Scan(&copies); err != nil {
 		t.Fatalf("count the windows' copies: %v", err)
@@ -2492,7 +2527,9 @@ func writeSearchResultsCorpus(t *testing.T, database *store.Store, embedder *fak
 	if copies != 5*searchResultsItems {
 		t.Fatalf("the fill copied %d windows into meaning_vectors, want %d", copies, 5*searchResultsItems)
 	}
+	step("count copies")
 	drainThenAnalyze(t, ctx, database, "analyze")
+	step("drainThenAnalyze")
 }
 
 type statementAnswer struct {
@@ -2668,6 +2705,7 @@ func readMeaningReferences(t *testing.T, ctx context.Context, database *store.St
 func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
+	caseBegan := time.Now()
 	for bit, kind := range searchResultsKinds {
 		if kind.kind != mainAt4975KindNames[bit] || kind.kind != searchIndexedKinds[bit] {
 			t.Fatalf("kind %d of the fixture is %q, but main's bit %d names %q and this build's %q", bit, kind.kind, bit, mainAt4975KindNames[bit], searchIndexedKinds[bit])
@@ -2694,7 +2732,12 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 		t.Run(kind.word, func(t *testing.T) {
 			t.Parallel()
 			fixture := newSearchResultsFixture(t)
+			t.Logf("TIMING %s fixture at %.2fs from the case start", kind.word, time.Since(caseBegan).Seconds())
+			drainBegan := time.Now()
 			drainSearchItems(t, ctx, fixture.database)
+			t.Logf("TIMING %s drain %.2fs", kind.word, time.Since(drainBegan).Seconds())
+			timer := &searchAnswersTimer{took: map[string]time.Duration{}, calls: map[string]int{}}
+			kindBegan := time.Now()
 			vectors, err := fixture.embedder.Embed(ctx, []string{kind.word}, embed.InputQuery)
 			if err != nil {
 				t.Fatalf("embed %q: %v", kind.word, err)
@@ -2750,7 +2793,9 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 				t.Helper()
 				answer, read := candidates[at]
 				if !read {
+					began := time.Now()
 					answer = searchKeywordCandidates(t, ctx, fixture.database, parametersOf(at.project, at.filter))
+					timer.add("refkw", began)
 					candidates[at] = answer
 				}
 				return answer
@@ -2796,7 +2841,11 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 						settings:  append(settingsOf(other.statement, other.project), "set local statement_timeout = 0"),
 					})
 				}
-				for at, answer := range readMeaningReferences(t, ctx, fixture.database, kept, reads) {
+				refBegan := time.Now()
+				referenceAnswers := readMeaningReferences(t, ctx, fixture.database, kept, reads)
+				timer.add("refmn", refBegan)
+				timer.calls["refmn reads"] += len(reads)
+				for at, answer := range referenceAnswers {
 					meaning[group[at]] = answer
 				}
 				answer, read := meaning[key]
@@ -2822,20 +2871,40 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 					t.Run(fmt.Sprintf("%s, %s, %s, offset %d", statement.name, scope, filter.name, offset), func(t *testing.T) {
 						page := parameters
 						page.offset = offset
+						began := time.Now()
 						arguments := bm25ReadAnswered(t, ctx, fixture.database, page, bind(page))
+						timer.add("bm25page", began)
 						original := reference(t, key)
 						if !addedRead {
 							whole := parameters
 							whole.limit = 1 << 20
-							reachable := readStatementAnswer(t, ctx, fixture.database, live,
-								bm25ReadAnswered(t, ctx, fixture.database, whole, bind(whole)), settings)
+							began = time.Now()
+							wholeArguments := bm25ReadAnswered(t, ctx, fixture.database, whole, bind(whole))
+							timer.add("bm25whole", began)
+							began = time.Now()
+							reachable := readStatementAnswer(t, ctx, fixture.database, live, wholeArguments, settings)
+							if statement.meaning {
+								timer.add("whole meaning", began)
+							} else {
+								timer.add("whole keyword", began)
+							}
 							requireWholeAnswer(t, reachable)
+							began = time.Now()
 							added = re9AddedIssues(t, ctx, fixture.database, reachable.items, original.items, parameters.text)
+							timer.add("re9", began)
 							addedRead = true
 						}
 						want := original.page(offset, page.limit)
+						began = time.Now()
 						got := readStatementAnswer(t, ctx, fixture.database, live, arguments, settings)
+						if statement.meaning {
+							timer.add("got meaning", began)
+						} else {
+							timer.add("got keyword", began)
+						}
+						began = time.Now()
 						requirePresentAnswer(t, ctx, fixture.database, page, got, want, added, !statement.meaning)
+						timer.add("present", began)
 						switch filter.total {
 						case totalEvery:
 							matches := int64(searchResultsItems)
@@ -2858,6 +2927,19 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 					})
 				}
 			}
+			reads := time.Now()
+			for range 5 {
+				tx, err := fixture.database.Pool.Begin(ctx)
+				if err != nil {
+					t.Fatalf("begin: %v", err)
+				}
+				if _, err := fixture.database.SearchRead(ctx, tx); err != nil {
+					t.Fatalf("search read: %v", err)
+				}
+				_ = tx.Rollback(ctx)
+			}
+			t.Logf("TIMING %s SearchRead x5 %.3fs", kind.word, time.Since(reads).Seconds())
+			t.Logf("TIMING %s kind %.2fs after fixture, ended at %.2fs from the case start: %s", kind.word, time.Since(kindBegan).Seconds(), time.Since(caseBegan).Seconds(), timer)
 		})
 	}
 }
