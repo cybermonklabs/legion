@@ -192,7 +192,6 @@
 ["TestAComponentAttachmentChangedAfterTheCutReadsAsItStoodThen"]	300
 ["TestAComponentsEditLeavesTheRowsADeleteAndInsertLeft"]	300
 ["TestAComponentsEditThatKeepsItsRowRecomputesNoSubtree"]	300
-["TestAConditionThatNegatesReadsTheOrderedScans"]	300
 ["TestAConditionWithFewMatchesReadsThemAllScoredFromTheirText"]	300
 ["TestAConditionWithMoreCandidatesThanTheLimitReadsTheOrderedScans"]	300
 ["TestAConditionWithMoreMatchesThanTheCutoffReadsTheOrderedScan"]	300

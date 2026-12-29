@@ -1,5 +1,7 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+# gazelle:build_tags testhooks
+
 go_library(
     name = "routes",
     srcs = [
@@ -43,9 +45,7 @@ go_library(
         "//packages/envoy/internal/dispatch/identity",
         "//packages/envoy/internal/dispatch/mergewindow",
         "//packages/envoy/internal/dispatch/platform/routing",
-        "//packages/envoy/internal/dispatch/reviewer",
         "//packages/envoy/internal/dispatch/roles",
-        "//packages/envoy/internal/dispatch/safedeletehooks",
         "//packages/envoy/internal/dispatch/sessionanswers",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/telemetry",
@@ -85,6 +85,8 @@ go_test(
         "people_directory_test.go",
         "push_subscriptions_test.go",
         "refusal_codes_test.go",
+        "router_hooks_test.go",
+        "router_nohooks_test.go",
         "router_roles_test.go",
         "router_test.go",
         "rum_test.go",

@@ -69,7 +69,11 @@ func declare(c Code) Code {
 }
 
 func both(name string, status int) Code {
-	return declare(Code{name: name, status: status, v1Name: name, v1Status: status})
+	return declare(bothCode(name, status))
+}
+
+func bothCode(name string, status int) Code {
+	return Code{name: name, status: status, v1Name: name, v1Status: status}
 }
 
 func renamed(v1Name string, status int, name string) Code {

@@ -47,9 +47,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
-	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
-	"github.com/sjawhar/envoy/internal/dispatch/safedeletehooks"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
@@ -132,7 +130,6 @@ type AppContextOptions struct {
 	Answerer                     api.Answerer
 	AnswerModel                  string
 	RewriteDefine                *api.RewriteDefine
-	TestModels                   map[string]reviewer.Model
 	Events                       *events.Broker
 	Notices                      *pglisten.Hub
 	ResolveWriteDestinations     api.WriteDestinationResolver
@@ -164,8 +161,7 @@ type AppContextOptions struct {
 	Files                        files.Store
 	PodView                      api.PodReader
 	LargeFileStorage             string
-	TestHooksEnabled             bool
-	BeforeDeliveryCommit         func(ctx context.Context, postKind, postID string) error
+	TestHooks                    api.TestHooks
 	RouteRosterTTL               time.Duration
 	CredentialCheck              time.Duration
 	ListenerTakeoverWindow       time.Duration
@@ -178,7 +174,6 @@ type AppContextOptions struct {
 	ListenerRosterUncached       bool
 	StagedCI                     bool
 	CIRecords                    api.CIRecords
-	SafeDeleteHooks              *safedeletehooks.Switches
 	CheckStatesCurrentHeadExpiry bool
 	DispatchChecks               cievents.DispatchChecks
 	Metrics                      *metrics.Registry
@@ -268,7 +263,6 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		AnswerModel:                  opts.AnswerModel,
 		Decider:                      opts.Decider,
 		RewriteDefine:                opts.RewriteDefine,
-		TestModels:                   opts.TestModels,
 		Events:                       opts.Events,
 		Notices:                      opts.Notices,
 		ResolveWriteDestinations:     opts.ResolveWriteDestinations,
@@ -301,8 +295,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		Files:                        opts.Files,
 		PodView:                      opts.PodView,
 		LargeFileStorage:             opts.LargeFileStorage,
-		TestHooksEnabled:             opts.TestHooksEnabled,
-		BeforeDeliveryCommit:         opts.BeforeDeliveryCommit,
+		TestHooks:                    opts.TestHooks,
 		RouteRosterTTL:               opts.RouteRosterTTL,
 		CredentialCheck:              opts.CredentialCheck,
 		ListenerTakeoverWindow:       opts.ListenerTakeoverWindow,
@@ -314,7 +307,6 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		ListenerRosterUncached:       opts.ListenerRosterUncached,
 		StagedCI:                     opts.StagedCI,
 		CIRecords:                    opts.CIRecords,
-		SafeDeleteHooks:              opts.SafeDeleteHooks,
 		CheckStatesCurrentHeadExpiry: opts.CheckStatesCurrentHeadExpiry,
 		DispatchChecks:               opts.DispatchChecks,
 		Metrics:                      opts.Metrics,

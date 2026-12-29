@@ -14,7 +14,7 @@ type MountedRoute struct {
 
 func DeclaredRoutes() []MountedRoute {
 	var out []MountedRoute
-	for _, route := range (&server{deps: Deps{TestHooksEnabled: true}}).routes() {
+	for _, route := range (&server{deps: everyRouteDeps()}).routes() {
 		out = append(out, MountedRoute{Method: route.Method, Pattern: route.Pattern})
 	}
 	for _, row := range routing.All() {
