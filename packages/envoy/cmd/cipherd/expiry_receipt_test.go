@@ -48,7 +48,7 @@ func newReceiptListener(t *testing.T) *receiptListener {
 		r.mu.Lock()
 		r.sends = append(r.sends, send)
 		r.mu.Unlock()
-		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"event_id":"event-of-the-listener"}`))
 	}))
 	t.Cleanup(listener.Close)
 	file := filepath.Join(t.TempDir(), "envoy-account-token")
