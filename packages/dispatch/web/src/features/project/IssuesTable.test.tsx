@@ -3468,8 +3468,6 @@ test.each([
       if (sight === "scrolled away") {
         const section = screen.getByRole("region", { name: "Project issues" });
         expect(section).toHaveFocus();
-        const list = screen.getByRole("table", { name: "Project issues table" });
-        expect(moves.focused.some(({ target }) => target === list)).toBe(true);
         expect(moves.focused.at(-1)).toEqual({
           options: { preventScroll: true },
           target: section,

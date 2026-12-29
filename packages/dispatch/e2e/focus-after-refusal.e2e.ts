@@ -551,6 +551,7 @@ for (const [name, pressRetry] of [
     await expect(retry).toHaveText("Retrying…");
     if (pressRetry) await page.keyboard.press("Enter");
     await afterPress(page);
+    await untilRoutesSeeRequests(page);
     expect(reads, "a Retry that is held sends no read").toBe(1);
     held.resolve();
     await expect(retry).toHaveCount(0);
