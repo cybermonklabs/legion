@@ -148,6 +148,50 @@ func TestAReopenedPullRequestIsOpenAgain(t *testing.T) {
 	step("closed", "closed", "2026-11-23T22:10:00Z", "closed", 0)
 }
 
+func TestACloseOrReopenCarriesItsHead(t *testing.T) {
+	t.Parallel()
+	const number = 6496
+	const initialHead = "1111111111111111111111111111111111111111"
+	const olderHead = "2222222222222222222222222222222222222222"
+	const currentHead = "3333333333333333333333333333333333333333"
+	for _, tc := range []struct {
+		action, state string
+	}{
+		{"closed", "closed"},
+		{"reopened", "open"},
+	} {
+		t.Run(tc.action, func(t *testing.T) {
+			intake := newStateIntake(t)
+			issue := seedHeadIssue(t, intake.ctx, intake.pool, number)
+			deliver := func(action, state, head, at string) {
+				t.Helper()
+				body := pullRequestStateEvent(issue, action, state, number, at)
+				body["pull_request"].(map[string]any)["head"].(map[string]any)["sha"] = head
+				if action == "synchronize" {
+					body["before"], body["after"] = initialHead, olderHead
+				}
+				intake.deliver(number, body)
+			}
+			requireHead := func(step string) {
+				t.Helper()
+				got := readHead(t, intake.ctx, intake.pool, "acme/widgets", number)
+				if got.HeadSHA != currentHead || got.State != tc.state {
+					t.Fatalf("%s: #%d is %s at %s, want %s at %s", step, number, got.State, got.HeadSHA, tc.state, currentHead)
+				}
+			}
+
+			deliver("opened", "open", initialHead, "2026-11-23T21:00:00Z")
+			if tc.action == "reopened" {
+				deliver("closed", "closed", olderHead, "2026-11-23T21:12:00Z")
+			}
+			deliver(tc.action, tc.state, currentHead, "2026-11-23T21:15:00Z")
+			requireHead("after the lifecycle event")
+			deliver("synchronize", "open", olderHead, "2026-11-23T21:10:00Z")
+			requireHead("after the older synchronize")
+		})
+	}
+}
+
 func TestAStateConflictAnEventCannotOrderIsSettledByAReadOfGitHub(t *testing.T) {
 	t.Parallel()
 	type event struct{ action, state, updatedAt string }
