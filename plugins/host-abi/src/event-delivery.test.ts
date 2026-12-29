@@ -2017,7 +2017,7 @@ describe("event delivery over host-abi", () => {
     server1.register({ session, major: HOST_ABI_MAJOR, capabilities: [] });
 
     const client = new HostAbiClient({ pointerFile });
-    let conn1;
+    let conn1: HostAbiConnection;
     try {
       ({ connection: conn1 } = await client.watchSession(session, () => {}));
       conn1.close();
@@ -2043,10 +2043,7 @@ describe("event delivery over host-abi", () => {
     });
     try {
       server2.register({ session, major: HOST_ABI_MAJOR, capabilities: [] });
-      const { generation: gen2, connection: conn2 } = await client.watchSession(
-        session,
-        () => {},
-      );
+      const { generation: gen2, connection: conn2 } = await client.watchSession(session, () => {});
       expect(gen2).toBeGreaterThan(0);
       conn2.close();
     } finally {

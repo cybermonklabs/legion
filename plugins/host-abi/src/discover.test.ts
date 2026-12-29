@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { readdir } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { HostAbiClient } from "./client";
 import { discoverSocketPath, findHostAbiPointerFile } from "./discover";
@@ -131,9 +131,10 @@ describe("discoverSocketPath", () => {
       expect(pointer).toBe(join(dir, hostAbiPointerFilename(process.pid)));
 
       const result = await discoverSocketPath(dir);
+      expect(result).toBeDefined();
       expect(result).toBe(nearServer.socketPath);
 
-      const client = new HostAbiClient({ socketPath: result! });
+      const client = new HostAbiClient({ socketPath: result as string });
       const conn = await client.connect("near-sess");
       conn.close();
     } finally {
@@ -416,9 +417,7 @@ describe("discoverSocketPath", () => {
       mkdirSync(slotB);
       mkdirSync(callerDir);
 
-      const order = (await readdir(parent)).filter(
-        (e) => e === "slot-a" || e === "slot-b",
-      );
+      const order = (await readdir(parent)).filter((e) => e === "slot-a" || e === "slot-b");
       expect(order.length).toBe(2);
       const firstDir = join(parent, order[0]);
       const secondDir = join(parent, order[1]);
@@ -444,9 +443,10 @@ describe("discoverSocketPath", () => {
         expect(farDir).toBe(nearFirst ? secondDir : firstDir);
 
         const result = await discoverSocketPath(callerDir);
+        expect(result).toBeDefined();
         expect(result).toBe(nearServer.socketPath);
 
-        const client = new HostAbiClient({ socketPath: result! });
+        const client = new HostAbiClient({ socketPath: result as string });
         const conn = await client.connect("near-sess");
         conn.close();
       } finally {
@@ -495,9 +495,10 @@ describe("discoverSocketPath", () => {
       expect(await findHostAbiPointerFile(outerOnly)).toBeDefined();
 
       const result = await discoverSocketPath(callerDir);
+      expect(result).toBeDefined();
       expect(result).toBe(innerServer.socketPath);
 
-      const client = new HostAbiClient({ socketPath: result! });
+      const client = new HostAbiClient({ socketPath: result as string });
       const conn = await client.connect("inner-sess");
       conn.close();
     } finally {
@@ -528,9 +529,10 @@ describe("discoverSocketPath", () => {
       writeFileSync(join(callerDir, hostAbiPointerFilename(process.pid)), "/nonexistent.sock");
 
       const result = await discoverSocketPath(callerDir);
+      expect(result).toBeDefined();
       expect(result).toBe(server.socketPath);
 
-      const client = new HostAbiClient({ socketPath: result! });
+      const client = new HostAbiClient({ socketPath: result as string });
       const conn = await client.connect("live-sess");
       conn.close();
     } finally {

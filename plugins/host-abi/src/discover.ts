@@ -31,7 +31,7 @@ async function collectPointerEntries(dir: string): Promise<Map<number, string>> 
 }
 
 async function walkNearestPointer(
-  candidates: Map<number, string[]>,
+  candidates: Map<number, string[]>
 ): Promise<{ pointer: string; socket: string } | undefined> {
   if (candidates.size === 0) return undefined;
   const visited = new Set<number>();
@@ -53,9 +53,7 @@ async function walkNearestPointer(
   return undefined;
 }
 
-export async function findHostAbiPointerFile(
-  dir: string,
-): Promise<string | undefined> {
+export async function findHostAbiPointerFile(dir: string): Promise<string | undefined> {
   const entries = await collectPointerEntries(dir);
   const candidates = new Map<number, string[]>();
   for (const [pid, path] of entries) {
@@ -64,9 +62,7 @@ export async function findHostAbiPointerFile(
   return (await walkNearestPointer(candidates))?.pointer;
 }
 
-export async function discoverSocketPath(
-  dataDir?: string,
-): Promise<string | undefined> {
+export async function discoverSocketPath(dataDir?: string): Promise<string | undefined> {
   const envSocket = process.env["HOST_ABI_SOCKET"];
   if (envSocket !== undefined && envSocket !== "") return envSocket;
 
