@@ -111,7 +111,7 @@ func (world *compatibilityWorld) prepareSessionDrive(
 		return compatibilitySessionExpected{check: true, status: drive.status}
 	}
 	path := strings.TrimPrefix(strings.TrimPrefix(drive.route.Pattern, "/api/v1"), "/api/v2")
-	if drive.route.Caller.auth() == "browser" || drive.route.Caller.auth() == "sign-in" || len(drive.route.Caller.scopes()) > 0 || strings.HasPrefix(path, "/me/") {
+	if callerRuleAuth(drive.route.Caller) == "browser" || callerRuleAuth(drive.route.Caller) == "sign-in" || len(callerRuleScopes(drive.route.Caller)) > 0 || strings.HasPrefix(path, "/me/") {
 		return compatibilitySessionExpected{check: true, status: http.StatusForbidden}
 	}
 	if _, upload := sent.Body.(tourUpload); upload {

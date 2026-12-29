@@ -193,7 +193,7 @@ func TestEveryRouteResolvesItsViewer(t *testing.T) {
 			resolved += snapshot
 		}
 		wantPerson, wantResolved := model.CanonicalLogin(caller), 1
-		if route.Caller.Kind.facts().noCredential {
+		if callerKindFactsOf(route.Caller.Kind).noCredential {
 			wantPerson, wantResolved = "", 0
 		}
 		switch {
