@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  The panel that lists whom a question's answer reaches now scrolls when it is taller than the window,
-  and an open panel stays inside the window when its content grows. Before, a note that arrived in it
-  could push its Retry below the window's edge, where nobody could press it.
-time: 2026-12-28T03:07:00Z
-custom:
-  Issue: INFRA-9377

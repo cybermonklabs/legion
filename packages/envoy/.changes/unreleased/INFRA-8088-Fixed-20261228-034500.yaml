@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  The broker's multiprocess tests no longer run out of time on a machine that starts brokers
-  slowly. The migration of one database by two brokers, and the drain of a broker that holds a
-  request for 12 seconds, no longer wait for the other cases of `TestTwoBrokers`. The reread rate's
-  three fleets start side by side, and the target runs in four shards.
-time: 2026-12-28T03:45:00Z
-custom:
-  Issue: INFRA-8088
