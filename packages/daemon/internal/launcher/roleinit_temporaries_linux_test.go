@@ -8,8 +8,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
+	"testing"
 
 	"golang.org/x/sys/unix"
 )
@@ -18,9 +20,28 @@ func init() {
 	coverRoleInitTemporaries = ownTemporaries
 	runWithSandboxScratch = runWithLinuxScratch
 	mainHelpers[launcherScratchMount] = mountLauncherScratch
+	mainHelpers[launcherIPCProbeEnv] = reportLauncherIPC
 }
 
 const launcherScratchMount = "LAUNCHER_TEST_SCRATCH_MOUNT"
+
+const launcherIPCProbeEnv = "LAUNCHER_TEST_IPC_PROBE"
+
+// launcherScratchAttr clones the process that runs the package's tests. It takes an IPC namespace
+// of its own because PostgreSQL keys a cluster's shared memory segment by the device and inode
+// numbers of its data directory, and writes both into the segment's header: under gVisor a freed
+// device minor is handed out again at once and each new memory filesystem starts its inode numbers
+// near 1, so two test processes' data directories can carry the same pair. A segment one process
+// left behind then matches another's cluster, and its server stops with "pre-existing shared memory
+// block ... is still in use" while the first process is attached to it.
+func launcherScratchAttr(uid, gid int) *syscall.SysProcAttr {
+	return &syscall.SysProcAttr{
+		Cloneflags:  unix.CLONE_NEWUSER | unix.CLONE_NEWNS | unix.CLONE_NEWIPC,
+		UidMappings: []syscall.SysProcIDMap{{ContainerID: uid, HostID: uid, Size: 1}},
+		GidMappings: []syscall.SysProcIDMap{{ContainerID: gid, HostID: gid, Size: 1}},
+		AmbientCaps: []uintptr{unix.CAP_SYS_ADMIN},
+	}
+}
 
 func runWithLinuxScratch() error {
 	tmp := os.Getenv("TEST_TMPDIR")
@@ -53,15 +74,91 @@ func runWithLinuxScratch() error {
 		cmd := exec.Command(exe, os.Args[1:]...)
 		cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 		cmd.Env = append(os.Environ(), launcherScratchMount+"="+mount)
-		cmd.SysProcAttr = &syscall.SysProcAttr{
-			Cloneflags:  unix.CLONE_NEWUSER | unix.CLONE_NEWNS,
-			UidMappings: []syscall.SysProcIDMap{{ContainerID: uid, HostID: uid, Size: 1}},
-			GidMappings: []syscall.SysProcIDMap{{ContainerID: gid, HostID: gid, Size: 1}},
-			AmbientCaps: []uintptr{unix.CAP_SYS_ADMIN},
-		}
+		cmd.SysProcAttr = launcherScratchAttr(uid, gid)
 		return cmd.Run()
 	}
 	return fmt.Errorf("no launcher scratch mount point outside the sandbox paths (/srv, /media, /mnt)")
+}
+
+const (
+	launcherIPCLine     = "ipc "
+	launcherSegmentLine = "segment "
+	launcherSegmentSeen = "visible"
+)
+
+// reportLauncherIPC runs in a child cloned with launcherScratchAttr. It says which IPC namespace it
+// is in, and whether the shared memory segment whose identifier it was given is one it can read.
+func reportLauncherIPC() {
+	own, err := os.Readlink("/proc/self/ns/ipc")
+	if err != nil {
+		own = "unreadable: " + err.Error()
+	}
+	fmt.Println(launcherIPCLine + own)
+	id, err := strconv.Atoi(os.Getenv(launcherIPCProbeEnv))
+	if err != nil {
+		fmt.Println(launcherSegmentLine + "no identifier: " + err.Error())
+		return
+	}
+	var desc unix.SysvShmDesc
+	if _, err := unix.SysvShmCtl(id, unix.IPC_STAT, &desc); err != nil {
+		fmt.Printf("%sgone: %v\n", launcherSegmentLine, err)
+		return
+	}
+	fmt.Printf("%s%s, %d bytes\n", launcherSegmentLine, launcherSegmentSeen, desc.Segsz)
+}
+
+// A test database's server refuses to start on a shared memory segment another process still holds,
+// and under gVisor two test processes' data directories can carry the same device and inode numbers,
+// which is the whole key PostgreSQL uses. The flag that keeps one process's segments out of another's
+// reach is in launcherScratchAttr, so this case starts a child with those attributes and asks it.
+func TestATestDatabaseRunsInAnIPCNamespaceThatNoOtherTestProcessShares(t *testing.T) {
+	t.Parallel()
+	id, err := unix.SysvShmGet(unix.IPC_PRIVATE, os.Getpagesize(), unix.IPC_CREAT|0o600)
+	if err != nil {
+		t.Fatalf("make a shared memory segment: %v", err)
+	}
+	t.Cleanup(func() {
+		if _, err := unix.SysvShmCtl(id, unix.IPC_RMID, nil); err != nil {
+			t.Errorf("remove the shared memory segment %d: %v", id, err)
+		}
+	})
+	var desc unix.SysvShmDesc
+	if _, err := unix.SysvShmCtl(id, unix.IPC_STAT, &desc); err != nil {
+		t.Fatalf("this process cannot read the segment %d it made: %v; the case cannot tell a namespace of its own from a segment that is not there", id, err)
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(exe)
+	cmd.Env = append(os.Environ(), launcherIPCProbeEnv+"="+strconv.Itoa(id))
+	cmd.SysProcAttr = launcherScratchAttr(os.Getuid(), os.Getgid())
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("the child that reports its IPC namespace ended so: %v\n%s", err, out)
+	}
+	said := map[string]string{}
+	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		for _, key := range []string{launcherIPCLine, launcherSegmentLine} {
+			if rest, found := strings.CutPrefix(line, key); found {
+				said[key] = rest
+			}
+		}
+	}
+	if strings.HasPrefix(said[launcherSegmentLine], launcherSegmentSeen) {
+		t.Errorf("a child of the test process read the segment %d this process made (%s); want a child that cannot, since a test database's server stops on another process's leftover segment\n%s",
+			id, said[launcherSegmentLine], out)
+	}
+	own, err := os.Readlink("/proc/self/ns/ipc")
+	switch {
+	case err != nil:
+		t.Logf("this process cannot read its own IPC namespace (%v), so the segment alone says what the child shares", err)
+	case said[launcherIPCLine] == own:
+		t.Errorf("the child is in the test process's own IPC namespace %s, want one of its own", own)
+	default:
+		t.Logf("the test process is in the IPC namespace %s and its child in %s, which cannot read the segment %d (%s)",
+			own, said[launcherIPCLine], id, said[launcherSegmentLine])
+	}
 }
 
 func mountLauncherScratch() {
