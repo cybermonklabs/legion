@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// maximumEntriesReads is GitHub with a merge_queue rule whose maximum entries to merge is
-// maximum. It counts each read of that parameter, which the bot never makes (spec R4).
 type maximumEntriesReads struct {
 	*fakeReads
 	maximum int

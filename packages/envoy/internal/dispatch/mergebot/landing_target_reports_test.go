@@ -562,8 +562,6 @@ func plantPostRuleReports(t *testing.T, r *stagingRig, alter func(*mergebot.Buil
 	}
 }
 
-// markBuildStaging makes the staging id, which the GitHub tester pushed, a build-service staging:
-// its tester and the refs of its pushes, under the build-service prefix.
 func markBuildStaging(t *testing.T, r *stagingRig, id uuid.UUID) {
 	t.Helper()
 	if _, err := r.p.Exec(t.Context(), `with s as (update merge_bot_stagings set tester='build' where repo=$1 and id=$2 returning repo,id)

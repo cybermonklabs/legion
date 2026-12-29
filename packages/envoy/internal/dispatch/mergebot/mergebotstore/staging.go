@@ -248,12 +248,14 @@ func (s *Store) RecordStagingBuild(ctx context.Context, repo string, id uuid.UUI
 		return tag.RowsAffected() == 1, err
 	})
 }
+
+// IntendPush records the intent of push n of staging id, numbered from 1 and the one after the
+// newest push, after, under the staging's tester's prefix. A stale intent answers false with no
+// error in transition, before its number is checked. push.N-1 compares without the overflow of
+// after+1, and push.N < 1 refuses an intent after a negative after, for which transition skips
+// its newest-push comparison.
 func (s *Store) IntendPush(ctx context.Context, repo string, id uuid.UUID, after int, expectRun int64, push mergebot.StagingPush) (bool, error) {
 	return s.transition(ctx, repo, id, after, expectRun, func(tx pgx.Tx) (bool, error) {
-		// A staging's pushes are numbered from 1, each the one after the newest. A stale intent
-		// has already answered false, with no error, in transition. push.N-1 compares without the
-		// overflow of after+1, and push.N < 1 also refuses an intent after a negative number,
-		// for which transition skips its newest-push comparison.
 		if push.N < 1 || push.N-1 != after {
 			return false, errors.New("staging push has another number or ref")
 		}

@@ -141,7 +141,6 @@ func TestALandingWriteOfAFormerLeaseHolderIsRefused(t *testing.T) {
 				}
 			}
 			if tc.build {
-				// A build-service staging, its pushes under the build-service prefix.
 				if _, err := p.Exec(t.Context(), `with s as (update merge_bot_stagings set tester='build' where repo=$1 and id=$2 returning repo,id)
 					update merge_bot_staging_pushes p set ref=replace(p.ref,'automation/merge-bot/','automation/merge-bot-build/') from s where p.repo=s.repo and p.staging=s.id`, g.Repo, g.ID); err != nil {
 					t.Fatal(err)
