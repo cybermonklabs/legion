@@ -519,10 +519,12 @@ func composedReviewFailure(t *testing.T, name string, checkGitHubReviews bool) c
 	}
 	failed := f.submitWorkerReport(reviewer, composedWorkerReportInput{AwaitNextTask: name != "review-pass-first",
 		Facts: report.Facts{Summary: "Fix the missing widget case", Commit: pull.head, Verdict: "fail", FailedTasks: []string{"a"}, Body: `{"finding":"No widget case"}`}})
+	label := "after-authored-failure"
 	if checkGitHubReviews {
 		f.reviewPassGitHubReview(listener, pull, "submitted", composedPersonReview(pull.head, "approved", 812))
+		label = "after-person-approval"
 	}
-	after := f.workflow("after-person-approval", issue.Key)
+	after := f.workflow(label, issue.Key)
 	outcome := composedReviewAttemptAt(t, after, reviewer.start.Attempt)
 	if outcome.Report == nil || outcome.Report.ID != failed.ID || outcome.Report.Verdict != "fail" || outcome.Report.Commit != pull.head ||
 		outcome.Decision != "fail" || outcome.PassStands || after.slot(t, composedReviewOwner).Ready || after.slot(t, composedReviewOwner).Attempt != "" {
