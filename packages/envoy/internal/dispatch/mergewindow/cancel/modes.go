@@ -412,7 +412,7 @@ runs:
 		failed = failed || !accepted
 	}
 	if failed {
-		r.disposition, r.outcome, r.why = dispositionDecide, OutcomeFailed, "a force-cancel had an answer other than 202 or 409, or none; a repeated delivery tries it again"
+		r.disposition, r.outcome, r.why = dispositionDecide, OutcomeFailed, "a force-cancel had an answer other than 202 or 409, or none; a later issuance of the delivery tries it again"
 		return r
 	}
 	r.disposition, r.outcome, r.why = dispositionDecide, OutcomeCancelled, "every force-cancel the decision gives was accepted"
