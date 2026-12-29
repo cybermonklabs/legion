@@ -36,12 +36,13 @@ func (p *Provider) introspectAs(ctx context.Context, token string, reader identi
 		read(err)
 		return oauthwire.Introspection{}, err
 	}
+	asked := p.validityNow()
 	answer, err := p.introspect(ctx, token, reader, read)
 	if err != nil || !answer.Active {
 		return answer, err
 	}
 	if asks != noPath {
-		answer = p.withStoredPath(ctx, answer, asks)
+		answer = p.withStoredPath(ctx, answer, asks, asked)
 	}
 	return withValidity(answer, p.validityNow()), nil
 }
