@@ -853,7 +853,7 @@ func searchPathOf(t testing.TB, database *store.Store, parameters searchParamete
 	if err != nil {
 		t.Fatalf("read %q: %v", parameters.text, err)
 	}
-	path, err := searchBM25PathFor(ctx, tx, parameters, engine)
+	path, _, err := searchBM25PathFor(ctx, tx, parameters, engine)
 	if err != nil {
 		t.Fatal(err)
 	}
