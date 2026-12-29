@@ -99,6 +99,19 @@ func (v View) Check(s Subject) error {
 	return nil
 }
 
+// Dependent reports whether the authority ends with the contact to Dispatch: that of a person who is
+// limited or no colleague, and that over a project that is not public. A full member's sessions with
+// public projects alone go on, and so do a service's.
+func (v View) Dependent(s Subject) bool {
+	if s.Person != "" && (!s.Colleague || v.limited(s)) {
+		return true
+	}
+	return slices.ContainsFunc(s.Granted, func(key string) bool {
+		index, found := v.projects[key]
+		return !found || v.list.Projects[index].State != accesswire.Public
+	})
+}
+
 func (s Subject) session() bool {
 	if s.ReadOnly || s.ApproveOnly || s.Person == "" && s.Service == "" {
 		return false

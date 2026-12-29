@@ -12,6 +12,7 @@ go_library(
         "//packages/envoy/internal/cipher/logindb",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cipher/sessionpath",
+        "//packages/envoy/internal/login/people/rights",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgxpool",
     ],
@@ -22,6 +23,8 @@ go_test(
     size = "small",
     srcs = [
         "looks_test.go",
+        "old_writer_test.go",
+        "requested_test.go",
         "sessionlist_test.go",
     ],
     data = glob(["testdata/**"]),
@@ -30,6 +33,7 @@ go_test(
     deps = [
         "//packages/envoy/internal/cipher/logindb",
         "//packages/envoy/internal/cipher/store/storetest",
+        "//packages/envoy/internal/login/people/rights",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/testpool",
         "@com_github_jackc_pgx_v5//:pgx",
