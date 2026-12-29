@@ -13,7 +13,6 @@ internal/dispatch/api.(*server).applyEdits
 internal/dispatch/api.(*server).beginDeliverySettlement
 internal/dispatch/api.(*server).claimWrite
 internal/dispatch/api.(*server).commitRunReport
-internal/dispatch/api.(*server).completeSubscriptionRemoval
 internal/dispatch/api.(*server).convertPremortemRoute
 internal/dispatch/api.(*server).createIssueFrom
 internal/dispatch/api.(*server).createProjectFrom
@@ -95,7 +94,6 @@ internal/dispatch/docs.(*Service).recordReconciledExcerpts
 internal/dispatch/docs.(*Service).restoreDecidedWording
 internal/dispatch/docs.(*Service).sendEditNotice
 internal/dispatch/docs.(*Service).settleRetiredUnindexedWindows
-internal/dispatch/docs.(*Service).settleRoomWithin
 internal/dispatch/docs.(*Service).windowDocument
 internal/dispatch/docs.(*Service).windowItem
 internal/dispatch/graphcensus.StateOrphanedGone
@@ -113,6 +111,7 @@ internal/dispatch/mergebot/mergebotstore.(*Store).RecordGroup
 internal/dispatch/mergebot/mergebotstore.(*Store).transition
 internal/dispatch/mergewindow.publicationJournal.reserveCheckWrite
 internal/dispatch/mergewindow.storeStackLending
+internal/dispatch/privateprojects.(*Writer).repairOne
 internal/dispatch/refs.IndexOwedItemBlocks
 internal/dispatch/refs.ReindexOwed
 internal/dispatch/refs.ReindexScopeSource
