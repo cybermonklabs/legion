@@ -40,6 +40,24 @@ test("a drawer at the side spans the width under 768 px and caps it above", () =
   view.unmount();
 });
 
+test("a full-window popup draws no padding, corners, border or shadow of its own", () => {
+  const { classes, view } = popupWith({ placement: "full", surface: false });
+  expect(classes).toContain("inset-0");
+  expect(classes.filter((name) => /^(?:p-|rounded|border$|shadow|max-w-|w-)/.test(name))).toEqual(
+    []
+  );
+  view.unmount();
+});
+
+test("a narrow side sheet is 20 rem wide and leaves 2 rem of the page beside it at every width", () => {
+  const { classes, view } = popupWith({ placement: "right", width: "xs" });
+  expect(classes).toEqual(
+    expect.arrayContaining(["w-80", "max-w-[calc(100%_-_var(--spacing)*8)]"])
+  );
+  expect(classes.filter((name) => name === "w-full" || name.startsWith("md:"))).toEqual([]);
+  view.unmount();
+});
+
 test("a popup for the page's keymap lets letters through and is not a panel", () => {
   const heard: string[] = [];
   const hear = (event: KeyboardEvent) => heard.push(event.key);

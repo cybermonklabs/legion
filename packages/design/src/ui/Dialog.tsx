@@ -131,7 +131,7 @@ export function AlertDialogTrigger<Payload = unknown>({
   );
 }
 
-export type DialogPlacement = "center" | "top" | "top-card" | "below-bar" | "right";
+export type DialogPlacement = "center" | "top" | "top-card" | "below-bar" | "right" | "full";
 const PLACEMENTS: Record<DialogPlacement, string> = {
   center:
     "border left-1/2 top-1/2 w-[calc(100%_-_var(--spacing)*8)] -translate-x-1/2 -translate-y-1/2 rounded-lg p-4 shadow-lg",
@@ -139,33 +139,37 @@ const PLACEMENTS: Record<DialogPlacement, string> = {
   "top-card":
     "border left-1/2 top-20 w-[calc(100%_-_var(--spacing)*8)] -translate-x-1/2 rounded-lg p-4 shadow-xl",
   "below-bar": "inset-x-0 top-14 bottom-0 rounded-t-[14px]",
-  right: "border inset-y-0 right-0 w-full p-4 shadow-lg",
+  right: "border inset-y-0 right-0 p-4 shadow-lg",
+  full: "inset-0",
 };
 
-export type DialogWidth = "sm" | "md" | "lg" | "2xl";
+export type DialogWidth = "xs" | "sm" | "md" | "lg" | "2xl";
 const WIDTHS: Record<DialogWidth, string> = {
+  xs: "max-w-xs",
   sm: "max-w-sm",
   md: "max-w-md",
   lg: "max-w-lg",
   "2xl": "max-w-2xl",
 };
 const WIDE_WIDTHS: Record<DialogWidth, string> = {
+  xs: "xl:max-w-xs",
   sm: "xl:max-w-sm",
   md: "xl:max-w-md",
   lg: "xl:max-w-lg",
   "2xl": "xl:max-w-2xl",
 };
 const SIDE_WIDTHS: Record<DialogWidth, string> = {
-  sm: "md:max-w-sm",
-  md: "md:max-w-md",
-  lg: "md:max-w-lg",
-  "2xl": "md:max-w-2xl",
+  xs: "w-80 max-w-[calc(100%_-_var(--spacing)*8)]",
+  sm: "w-full md:max-w-sm",
+  md: "w-full md:max-w-md",
+  lg: "w-full md:max-w-lg",
+  "2xl": "w-full md:max-w-2xl",
 };
 
 function widthOf(placement: DialogPlacement, width: DialogWidth) {
   if (placement === "top") return WIDE_WIDTHS[width];
   if (placement === "right") return SIDE_WIDTHS[width];
-  return placement === "below-bar" ? "" : WIDTHS[width];
+  return placement === "below-bar" || placement === "full" ? "" : WIDTHS[width];
 }
 
 export type DialogBackdrop = "none" | 40 | 50;
