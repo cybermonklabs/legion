@@ -111,6 +111,7 @@ import { type ReferenceKeys, ReferenceTriggers, writeTriggerPick } from "./Refer
 import { ReasoningBody, ReasoningThread, ReasoningTurn, useColumnWidth } from "./reasoning-body";
 import { settleDraftAttachment } from "./settle-draft-attachment";
 import { ToolPart } from "./tool-parts";
+import { ToolRunParts } from "./tool-runs";
 import { BOX_WITH_KEYBOARD } from "./use-keyboard-overlay";
 import { type LineHold, useLiveFollow } from "./use-live-follow";
 import type { EarlierTurns, GapControl } from "./useAgentStream";
@@ -422,14 +423,7 @@ function AssistantMessage(): ReactNode {
         </p>
       ) : null}
       <ReasoningTurn.Provider value={reasoningTurn}>
-        <MessagePrimitive.Parts
-          components={{
-            data: PICTURE_PARTS,
-            Reasoning,
-            Text: MarkdownText,
-            tools: { Fallback: ToolPart },
-          }}
-        />
+        <ToolRunParts components={{ Reasoning, Text: MarkdownText, Tool: ToolPart }} />
       </ReasoningTurn.Provider>
     </div>
   );
