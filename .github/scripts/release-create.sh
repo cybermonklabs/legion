@@ -15,9 +15,14 @@ gh_http_status() {
 }
 
 reserve=false
+automatic_family_only=false
 notes_family=
 expected_notes_digest=
-if [ "${1:-}" = --reserve ]; then
+if [ "${1:-}" = --automatic-family ]; then
+  [ "$#" -eq 2 ] || refuse 'Supply exactly one tag to classify.'
+  automatic_family_only=true
+  shift
+elif [ "${1:-}" = --reserve ]; then
   reserve=true
   shift
 elif [ "${1:-}" = --notes-digest ]; then
@@ -28,10 +33,12 @@ elif [ "${1:-}" = --notes-digest ]; then
 fi
 [[ ${1:-} != -* ]] || refuse "Unknown option: $1"
 tag=${1:?release tag}
-repo=${GITHUB_REPOSITORY:?repository}
-sha=${GITHUB_SHA:?source commit}
-[[ $tag =~ ^[a-zA-Z0-9._-]+$ && $sha =~ ^[0-9a-f]{40}$ ]] ||
-  refuse 'The release tag or the source commit is malformed.'
+if ! $automatic_family_only; then
+  repo=${GITHUB_REPOSITORY:?repository}
+  sha=${GITHUB_SHA:?source commit}
+  [[ $tag =~ ^[a-zA-Z0-9._-]+$ && $sha =~ ^[0-9a-f]{40}$ ]] ||
+    refuse 'The release tag or the source commit is malformed.'
+fi
 number='(0|[1-9][0-9]*)'
 semver="$number\\.$number\\.$number"
 automatic_tag="^(legion|legion-envoy|pi-envoy|pi-legion|pi-dispatch|claude-envoy|envoy-infra)-v$semver$"
@@ -43,6 +50,13 @@ elif [[ $tag =~ $automatic_tag ]]; then
   tag_family=${BASH_REMATCH[1]//-/_}
 else
   refuse "Tag $tag belongs to no release family."
+fi
+if $automatic_family_only; then
+  if $provider; then
+    refuse "Tag $tag uses the provider release path."
+  fi
+  printf '%s\n' "$tag_family"
+  exit 0
 fi
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT

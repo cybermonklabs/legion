@@ -88,6 +88,14 @@ def check_checkout(root):
     plan = load_workflow(workflow_directory / PLAN_WORKFLOW)
     publishers = [load_workflow(workflow_directory / name) for name in PUBLISHER_WORKFLOWS]
     publisher_artifacts(plan, inventory, publishers)
+    publisher = Path(__file__).with_name("release-create.sh")
+    for family, entry in inventory.items():
+        prefix = entry["prefix"]
+        result = subprocess.run(["bash", publisher, "--automatic-family", prefix + "0.0.0"],
+                                capture_output=True, text=True)
+        require(result.returncode == 0 and result.stdout == family + "\n",
+                f"release family {family} for {entry['package']} has prefix {prefix!r}, "
+                "which the publisher cannot reserve for that family")
 
 
 if __name__ == "__main__":

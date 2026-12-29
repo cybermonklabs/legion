@@ -223,6 +223,17 @@ mv "$inventory.without-extra" "$inventory"
 at_head "$daemon" "$plugin" "${listed[0]}/.changie.yaml" "${listed[1]}/.changie.yaml"
 fold_orphans
 check 'the real release wiring accepts the tracked publishing packages' "$([ "$rc|$out" = '0|' ] && echo true)"
+envoy=packages/pi-envoy/.changes/unreleased/pr10-Added-20260101-000000.yaml
+at_head "$envoy" packages/pi-envoy/.changie.yaml
+fold_orphans
+check 'the registered Pi Envoy prefix can publish the tracked fixture' "$([ "$rc|$out" = '0|' ] && echo true)"
+cp "$inventory" "$inventory.original"
+jq '.pi_envoy.changelog.prefix = "pi-envoy-next-v"' "$inventory.original" > "$inventory"
+fold_orphans
+check 'the early guard refuses a Pi Envoy tag prefix that the publisher cannot reserve' \
+  "$([ "$rc" = 1 ] && names pi_envoy packages/pi-envoy pi-envoy-next-v && echo true)"
+mv "$inventory.original" "$inventory"
+
 cp "$workflow" "$workflow.original"
 for missing in plan reserve upload; do
   case $missing in

@@ -666,6 +666,7 @@ tool_harness_test(
         ".github/release-version-args.json",
         ".github/scripts/changelog-families.jq",
         ".github/scripts/changelog_publication.py",
+        ".github/scripts/release-create.sh",
         ".github/scripts/release-push.sh",
         ".github/scripts/release-version-args.jq",
         ".github/scripts/workflow_conditions.py",
