@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/marks"
+	"github.com/sjawhar/envoy/marks/markstore"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -675,4 +676,85 @@ func TestLoss12TheRoleServicesStoreIsLostAlone(t *testing.T) {
 	c.lose(rolesStore)
 	c.started(c.owner, "a1", "a2")
 	tells()
+}
+
+// reachesBlock writes to the store of marks until its next message goes into block number block of each server.
+func (c *rigCase) reachesBlock(block int) {
+	c.t.Helper()
+	next := filepath.Join(c.blocksOf(0), fmt.Sprintf("%d.blk", block))
+	for n := 0; ; n++ {
+		if _, err := os.Stat(next); err == nil {
+			break
+		}
+		c.writes(ownerB, fmt.Sprintf("filler-%d-%d", block, n), native.Mark{State: native.MarkStateEnded, Reason: native.MarkEndSession, Title: strings.Repeat("t", native.MarkTitleMaxBytes)})
+	}
+}
+
+func (c *rigCase) blocksOf(member int) string {
+	return filepath.Join(c.cluster.Servers[member].StoreDir(), "jetstream", "$G", "streams", marksStore, "msgs")
+}
+
+func (c *rigCase) cannotOpen(member, block int) {
+	c.t.Helper()
+	ctx, cancel := c.context()
+	defer cancel()
+	summary, err := bus.ReadStreamSummary(ctx, c.api, marksStore)
+	require.NoError(c.t, err)
+	c.cluster.AwaitStreamStored(c.t, "$G", marksStore, 3, summary.LastSeq)
+	server, file := c.cluster.Servers[member], filepath.Join(c.blocksOf(member), fmt.Sprintf("%d.blk", block))
+	server.Stop(c.t)
+	require.NoError(c.t, os.Chmod(file, 0))
+	c.t.Cleanup(func() { _ = os.Chmod(file, 0o640) })
+	server.Start(c.t)
+	c.cluster.AwaitReady(c.t)
+	c.cluster.AwaitStreamStored(c.t, "$G", marksStore, 3, summary.LastSeq)
+}
+
+func (c *rigCase) writes(owner, session string, mark native.Mark) {
+	c.t.Helper()
+	mark.ID, mark.At, mark.Host = newID(), time.Now(), "host"
+	text, err := native.EncodeMark(mark)
+	require.NoError(c.t, err)
+	c.puts(markKey(owner, session), string(text))
+}
+
+func TestLoss13AReaderOfTheOwnerThatStandsStillIsTold(t *testing.T) {
+	t.Parallel()
+	c := begin(t, func(w *world) { w.marksLimit = 100_000 })
+	c.sleepers("a1", "a2")
+	for _, session := range []string{"a1", "a2"} {
+		c.owner.resumes(session)
+		c.ended(session)
+		c.runs(session)
+	}
+	c.owner.ends()
+	c.reachesBlock(2)
+	c.writes(ownerA, "a3", native.Mark{State: native.MarkStateEnded, Reason: native.MarkEndResumed})
+	c.reachesBlock(3)
+	reader := topology.OwnerReaderName(ownerA)
+	bad := (c.cluster.Member(c.leader(marksStore, "")) + 1) % 3
+	good := (bad + 1) % 3
+	c.cannotOpen(bad, 2)
+	c.leads(good, marksStore, "")
+	c.leads(bad, marksStore, reader)
+	c.writes(ownerA, "a2", native.Mark{State: native.MarkStateStands, Title: "an old process writes late"})
+
+	c.owner = c.startOwner("owner-2", ownerA, c.owner.book)
+	testwait.Eventually(t, "the owner tells of the reader that stands still", func() bool { return c.owner.stalled.Load() != nil })
+	stalled := *c.owner.stalled.Load()
+	require.Positive(t, stalled.Pending)
+	require.Positive(t, stalled.Delivered, "the block before can be read")
+	require.Equal(t, markstore.Behind{Owner: ownerA, Stream: marksStore, Reader: reader, Pending: stalled.Pending, Delivered: stalled.Delivered}, stalled)
+	c.passes(3)
+	require.NotNil(t, c.owner.stalled.Load(), "a pass that brings the block before again ends no report")
+	standing, _ := c.standing(ownerA, "a2")
+	require.Equal(t, marks.Stands, standing, "the reader hides the mark")
+	require.Zero(t, c.fanout.unreadable(), "the server that leads the store can read each value")
+
+	next, err := bus.NextValue(testwait.Context(t), c.api, marksStore, markKey(ownerA, "*").subject(), stalled.Delivered+1)
+	require.NoError(t, err)
+	require.Equal(t, markKey(ownerA, "a3").subject(), next.Subject, "the first mark that the reader did not bring")
+	c.leads(good, marksStore, reader)
+	require.Equal(t, native.MarkEndResumed, c.ended("a2").Reason, "the owner finds the mark once another server leads its reader")
+	testwait.Eventually(t, "the report ends", func() bool { return c.owner.stalled.Load() == nil })
 }

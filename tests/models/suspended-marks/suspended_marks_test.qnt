@@ -1,5 +1,5 @@
 // -*- mode: Bluespec; -*-
-/// Scripted orders of events of fan-out, the role service and the read service. Each run but the first is the order that one planted fault needs: the
+/// Scripted orders of events of fan-out, the role service and the read service. Each run but the first and the two of a handover is the order that one planted fault needs: the
 /// rule refuses it here, and the patch in faults/ that manifest.json names with the run lets it
 /// through and breaks the property that the run ends on.
 module suspended_marks_test {
@@ -145,4 +145,13 @@ module suspended_marks_test {
   // The log comes back from a backup without the session's newest list. The agent has not heard of it.
   run listOfALostLogCountsTest = from(ready).then(do(restoreLog(w))).then(do(copy(w, "F"))).then(freezes("P")).then(rests)
     .expect(frozenHearsMail)
+
+  // The mail of a session goes to the one that replaced it. The entry that says so takes the session's list away, and
+  // repeats an end that the session wrote itself.
+  pure def handOver(x: World, s: str): World = if (x.lists.get(s).st != "list") x else { ...x, lists: x.lists.set(s, NO_ENTRY) }
+  run markOverAHandoverWaitsTest = from(ready).then(do(handOver(w, "a"))).then(freezes("P"))
+    .expect(w.mail.get("a").st == "waits" and w.records.get("a").st == "running")
+  run markOverAHandoverOfAnEndEndsTest = from(ready).then(whole(leave(w, "a"), "leave")).then(do(handOver(w, "a")))
+    .then(do(copy(w, "F"))).then(marks("P")).then(looks("F"))
+    .expect(w.marks.get("a").st == "ended" and w.mail.get("a").st == "missing" and endHolds and lateEndHarmless)
 }

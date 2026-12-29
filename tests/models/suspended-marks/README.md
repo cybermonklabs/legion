@@ -142,6 +142,7 @@ The third case that the design accepts, a loss of the role service's leases toge
 - The owner looks a second time at an answer that is missing or older than the one in its record before it starts the agent for it.
   The model starts the agent at once, which allows more orders.
   In the same way it starts the agent when the store refuses to take a missing mark again for the first time, not the second, and an owed end is over after one look that finds no mark that stands.
+  The code looks twice, and then the end is over only once the store has taken one: a server that cannot read a mark finds nothing either.
 
 - The store of marks has room.
   A full one refuses a mark, and its agent stays awake, or an end, which is tried again.
@@ -162,6 +163,11 @@ The third case that the design accepts, a loss of the role service's leases toge
   In the model fan-out learns of a loss at once.
   The code asks the log for its identity again before it ends a mark.
 
+- A mark that was lost with its store.
+  Until `complete` names the present store, the code keeps fan-out's answer to it and judges it as while the store is silent.
+  The model removes the answer, and the owner then starts the agent for that.
+  The tests of `packages/envoy/internal/fanout/marks` show what the code does.
+
 - A call that gets no answer.
   In the code it holds back its own mark for 5 seconds, and any other for no longer than that.
   Where the session's record gives no answer, a new copy wakes the agent, though it may have handled that copy.
@@ -177,6 +183,10 @@ The third case that the design accepts, a loss of the role service's leases toge
   The owner ends its mark as it does for one that works.
 
 - A mark under a name that is not the session's owner, the move of a session or of a role group, and the switch that turns suspends off.
+
+- A handover, the entry by which the mail of a replaced session goes to its successor.
+  The search has none.
+  Two scripted runs show what a mark over one gets: "mail waits", or the end where the handover repeats the session's own end.
 
 - The mailbox of a session that this one replaced.
   Mail also waits while that mailbox is not finished, which the read service judges.

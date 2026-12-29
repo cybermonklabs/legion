@@ -87,6 +87,7 @@ go_test(
         "//packages/envoy/marks",
         "//packages/envoy/marks/markstore",
         "//packages/envoy/topology",
+        "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
         "@com_github_stretchr_testify//require",
     ],
@@ -204,6 +205,12 @@ _FAULTS = [
         ":markcheck",
         "TestEnds9AStartedAgentWhosePresenceIsNotStoredYet",
         "the mark stands until the agent's presence is stored",
+    ),
+    (
+        "blocked-reader-is-not-told",
+        "//packages/envoy/marks/markstore",
+        "TestLoss13AReaderOfTheOwnerThatStandsStillIsTold",
+        "the owner tells of the reader that stands still",
     ),
     (
         "end-from-before-the-restore",

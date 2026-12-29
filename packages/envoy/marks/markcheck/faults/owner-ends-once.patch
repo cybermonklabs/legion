@@ -1,6 +1,6 @@
 --- a/packages/envoy/marks/markowner/loop.go
 +++ b/packages/envoy/marks/markowner/loop.go
-@@ -591,16 +591,18 @@
+@@ -624,16 +624,18 @@
  	case agent.MarkID != "" && (agent.Mail.Data == nil || agent.Roles.Data == nil):
  		reason = native.MarkEndGaveUp
  	}

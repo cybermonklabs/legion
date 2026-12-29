@@ -40,10 +40,14 @@ type Options struct {
 	// What another process of the owner did first is no failure. A pass that could not put every mark right after a
 	// loss of the store names the sessions, for complete stays unwritten until it can.
 	Passed, Failed func(error)
+	// Stalled is told of the owner's reader of the keys of kind that stands still: at two waits in a row that brought
+	// nothing it had values to bring after one and the same number. It is told again after each such wait, and once with
+	// nil when the reader has nothing left to bring. A program raises an alarm on one that lasts.
+	Stalled func(kind string, at *markstore.Behind)
 	// Unreadable is told of a mark that nobody can read. For a value that cannot be decoded that is at each look. A key
-	// that no server reads looks like a missing one, so there it is once the store has refused the write a second time,
-	// or, for an agent that is suspending, once a second look has found nothing again. A mark that was lost in between
-	// can look the same.
+	// that no server reads looks like a missing one, so there it is once the store has refused the write a second time, of
+	// a mark or of the end of one, or, for an agent that is suspending, once a second look has found nothing again. A mark
+	// that was lost in between can look the same.
 	Unreadable func(session string)
 }
 
@@ -101,6 +105,9 @@ func New(keys Keys, records Records, options Options) *Loop {
 	if options.Unreadable == nil {
 		options.Unreadable = func(string) {}
 	}
+	if options.Stalled == nil {
+		options.Stalled = func(string, *markstore.Behind) {}
+	}
 	return &Loop{keys: keys, records: bounded{records}, options: options, next: map[string]string{}, turns: map[string]chan struct{}{},
 		first: map[native.MarkKeyName]note{}, refused: map[string]note{}, written: map[string]write{}}
 }
@@ -111,8 +118,9 @@ func (l *Loop) Run(ctx context.Context) {
 	defer parts.Wait()
 	for _, kind := range agentKinds {
 		parts.Go(func() {
+			var at standstill
 			for ctx.Err() == nil {
-				if err := l.hears(ctx, kind); err != nil {
+				if err := l.hears(ctx, kind, &at); err != nil {
 					l.fails(ctx, err)
 					rests(ctx, l.options.PassEvery/30)
 				}
@@ -343,9 +351,34 @@ func (l *Loop) putsRight(ctx context.Context, session string, unanswered *silenc
 	return nil
 }
 
-func (l *Loop) hears(ctx context.Context, kind string) error {
+type standstill struct {
+	at     *markstore.Behind
+	isTold bool
+}
+
+func (l *Loop) follows(kind string, still *standstill, looks []markstore.Look, err error) error {
+	var behind *markstore.Behind
+	switch {
+	case errors.As(err, &behind):
+		if still.at != nil && still.at.Delivered == behind.Delivered {
+			still.isTold = true
+			l.options.Stalled(kind, behind)
+		}
+		still.at = behind
+		return nil
+	case err == nil && len(looks) == 0:
+		if still.isTold {
+			l.options.Stalled(kind, nil)
+		}
+		*still = standstill{}
+	}
+	return err
+}
+
+func (l *Loop) hears(ctx context.Context, kind string, still *standstill) error {
 	began := time.Now()
 	looks, err := l.keys.Changes(ctx, kind, l.options.PassEvery/6)
+	err = l.follows(kind, still, looks, err)
 	newest := map[string]seen{}
 	for _, look := range looks {
 		if look.Key.Kind == kind {
@@ -484,10 +517,14 @@ func (l *Loop) judgesMark(ctx context.Context, look seen, before *note) error {
 	store := l.storeNow()
 	act := agent.JudgeMark(store, look.Found, before.about(agent.MarkID, store))
 	l.remembers(look, agent, act)
-	if act != marks.ActMark && act != marks.ActStart {
+	switch act {
+	case marks.ActMark, marks.ActStart:
+		if agent.State == marks.AgentSuspending && l.isBehind(look, store) {
+			return nil
+		}
+	case marks.ActLookAgain, marks.ActEndUnseen:
+	default:
 		l.forgetsRefusal(session)
-	} else if agent.State == marks.AgentSuspending && l.isBehind(look, store) {
-		return nil
 	}
 	if _, err := native.DecodeMark(look.Data); err != nil && look.Data != nil {
 		l.options.Unreadable(session)
@@ -497,6 +534,8 @@ func (l *Loop) judgesMark(ctx context.Context, look seen, before *note) error {
 		return l.sets(ctx, row, agent, look, store)
 	case marks.ActEnd:
 		return l.ends(ctx, row, agent, look, store)
+	case marks.ActEndUnseen:
+		return l.endsUnseen(ctx, row, agent, look, store)
 	case marks.ActStart:
 		if agent.State != marks.AgentSuspending {
 			if err := l.sets(ctx, row, agent, look, store); !isStoreRefusal(err) {
@@ -583,19 +622,45 @@ func (l *Loop) forgetsRefusal(session string) {
 	delete(l.refused, session)
 }
 
-func (l *Loop) ends(ctx context.Context, row Row, agent marks.Agent, look seen, store string) error {
-	reason := native.MarkEndResumed
+func reasonOf(row Row, agent marks.Agent) string {
 	switch {
 	case row == nil:
-		reason = native.MarkEndDeleted
+		return native.MarkEndDeleted
 	case agent.MarkID != "" && (agent.Mail.Data == nil || agent.Roles.Data == nil):
-		reason = native.MarkEndGaveUp
+		return native.MarkEndGaveUp
+	default:
+		return native.MarkEndResumed
 	}
-	revision, err := l.keys.End(ctx, look.Look, reason, time.Now())
+}
+
+func (l *Loop) ends(ctx context.Context, row Row, agent marks.Agent, look seen, store string) error {
+	revision, err := l.keys.End(ctx, look.Look, reasonOf(row, agent), time.Now())
 	if err != nil {
 		return err
 	}
-	l.wrote(look.Key.Session, store, revision)
+	return l.isOver(ctx, row, agent, look.Key.Session, store, revision)
+}
+
+func (l *Loop) endsUnseen(ctx context.Context, row Row, agent marks.Agent, look seen, store string) error {
+	session := look.Key.Session
+	host, title := row.Label()
+	revision, err := l.keys.Set(ctx, store, look.Look, native.Mark{State: native.MarkStateEnded, ID: agent.MarkID, At: time.Now(), Reason: reasonOf(row, agent),
+		Host: shown(host, native.MarkHostMaxBytes), Title: shown(title, native.MarkTitleMaxBytes)})
+	if isStoreRefusal(err) {
+		if l.refusal(session, look.began) != nil {
+			l.options.Unreadable(session)
+		}
+		l.notesRefusal(session, agent.MarkID, store)
+	}
+	if err != nil {
+		return err
+	}
+	return l.isOver(ctx, row, agent, session, store, revision)
+}
+
+func (l *Loop) isOver(ctx context.Context, row Row, agent marks.Agent, session, store string, revision uint64) error {
+	l.forgetsRefusal(session)
+	l.wrote(session, store, revision)
 	if agent.IsAtRest() {
 		return nil
 	}

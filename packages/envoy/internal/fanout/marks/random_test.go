@@ -751,7 +751,7 @@ func (w *world) check(within time.Duration, session string, s *sleeper) {
 	waits := s.isUnfinished || w.turn.newest[session] > s.place
 	stands := s.mark.State == native.MarkStateStands && !s.isGone
 	isAnswered := answer != nil && answer.ID == s.mark.ID
-	isLeft := (!stands || !isAnswered) && s.isLost && w.isHanging
+	isLeft := (!stands || !isAnswered) && w.isHanging && (s.isLost || s.by != w.turn)
 	isRecordDown := w.fails == "record" || w.fails == "moves"
 
 	if !w.isSilent && !s.isUnreadable && stands && last.IsEnded && last.Log == w.stores.Log && w.fails != "end" {

@@ -116,6 +116,8 @@ type owner struct {
 	// missed counts the looks at each key that found nothing.
 	missed map[native.MarkKeyName]int64
 
+	stalled atomic.Pointer[markstore.Behind]
+
 	passes, gaps, heard, unread atomic.Int64
 	isOff, hasNoRoom            atomic.Bool
 }
@@ -134,6 +136,7 @@ func (w *world) startOwner(name, ownerName string, b *book, options ...func(*own
 		PassEvery: w.ages.pass, SecondLookAfter: w.ages.again,
 		Passed:     o.hasPassed,
 		Failed:     func(err error) { o.looping.fails(err) },
+		Stalled:    func(_ string, at *markstore.Behind) { o.stalled.Store(at) },
 		Unreadable: func(string) { o.unread.Add(1) },
 	})
 	o.process = w.start(w.ages.tick, o.step)

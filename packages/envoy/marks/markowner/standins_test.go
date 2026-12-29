@@ -51,8 +51,10 @@ type hub struct {
 	// slow is how much longer than delay a look takes.
 	slow     time.Duration
 	restarts time.Duration
-	writes   []string
-	looked   map[native.MarkKeyName]int
+	// behind is what each next wait for the marks that brings nothing says of their reader.
+	behind []*markstore.Behind
+	writes []string
+	looked map[native.MarkKeyName]int
 
 	began    time.Time
 	acts     map[string]int
@@ -144,7 +146,17 @@ func (h *hub) Changes(ctx context.Context, kind string, wait time.Duration) ([]m
 		}
 		return looks, nil
 	case <-time.After(wait):
-		return nil, nil
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		if kind != native.MarkKindMark || len(h.behind) == 0 {
+			return nil, nil
+		}
+		behind := h.behind[0]
+		h.behind = h.behind[1:]
+		if behind == nil {
+			return nil, nil
+		}
+		return nil, behind
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
@@ -367,7 +379,11 @@ type rig struct {
 	took       time.Duration
 	failures   []error
 	unreadable int
+	stalled    []uint64
 }
+
+// caughtUp is what the rig keeps of a report that ends.
+const caughtUp = 0
 
 // begins runs test beside a loop that has made its first pass, in time that only passes while all of it waits.
 func begins(t *testing.T, arrange func(*rig), test func(*rig)) {
@@ -391,6 +407,15 @@ func begins(t *testing.T, arrange func(*rig), test func(*rig)) {
 			},
 			Failed:     func(err error) { r.fails(err) },
 			Unreadable: func(string) { r.mu.Lock(); defer r.mu.Unlock(); r.unreadable++ },
+			Stalled: func(kind string, at *markstore.Behind) {
+				require.Equal(t, native.MarkKindMark, kind)
+				if at == nil {
+					at = &markstore.Behind{Delivered: caughtUp}
+				}
+				r.mu.Lock()
+				defer r.mu.Unlock()
+				r.stalled = append(r.stalled, at.Delivered)
+			},
 		})
 		if arrange != nil {
 			arrange(r)

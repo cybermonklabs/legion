@@ -27,7 +27,9 @@ type Position struct {
 	Number uint64
 }
 
-// List is the last entry on the subject of a session's list. The zero List is a subject without one.
+// List is the last entry on the subject of a session's list. The zero List is a subject without one, and also a handover:
+// a session that another one replaced has no list of its own any more. A handover that replaced the session's own end
+// repeats it, and is read as that end.
 type List struct {
 	// IsStated is true for a list, and IsEnded for the end of one.
 	IsStated, IsEnded bool

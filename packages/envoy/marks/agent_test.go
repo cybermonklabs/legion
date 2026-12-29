@@ -115,14 +115,15 @@ func TestCompleteMayNameAStoreOnceNoAgentSleepsWithoutAMarkInIt(t *testing.T) {
 	require.True(t, marks.Agent{MarkID: own, MarkStore: "the store that was lost"}.AllowsComplete(here), "an end that is owed")
 }
 
-func TestAnOwedEndIsOverOnceTwoLooksFindNoMarkThatStands(t *testing.T) {
+func TestAnOwedEndIsWrittenOnceTwoLooksFindNoMarkThatStands(t *testing.T) {
 	t.Parallel()
 	stands, otherEnded := markOf(t, native.MarkStateStands, own), markOf(t, native.MarkStateEnded, older)
 	laterEnd := otherEnded
 	laterEnd.Revision++
 	owed := marks.Agent{State: marks.AgentRunning, MarkID: own, MarkStore: here}
-	require.Equal(t, marks.ActOver, owed.JudgeMark(here, nothing, &nothing))
-	require.Equal(t, marks.ActOver, owed.JudgeMark(here, otherEnded, &otherEnded))
+	require.Equal(t, marks.ActEndUnseen, owed.JudgeMark(here, nothing, &nothing))
+	require.Equal(t, marks.ActEndUnseen, owed.JudgeMark(here, otherEnded, &otherEnded))
+	require.Equal(t, marks.ActOver, owed.JudgeMark(here, markOf(t, native.MarkStateEnded, own), &nothing))
 	require.Equal(t, marks.ActLookAgain, owed.JudgeMark(here, nothing, &otherEnded))
 	require.Equal(t, marks.ActLookAgain, owed.JudgeMark(here, laterEnd, &otherEnded))
 	require.Equal(t, marks.ActEnd, owed.JudgeMark(here, stands, &nothing))

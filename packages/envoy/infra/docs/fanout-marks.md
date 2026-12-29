@@ -41,6 +41,44 @@ The name has to be one of `ENVOY_MARK_OWNERS`.
 The command prints each mark of the owner that still stands.
 Those go on counting, and `marks end` ends them.
 
+## A reader that stands still
+
+An owner has a fixed reader in the store of marks, and one in the store of each of the two answers.
+A reader stops before a block of the store that its own server cannot open, and everything behind stays unseen.
+The owner's program then tells the owner, the stream, the reader, how many values the reader has to bring, and the number of the last one that it brought.
+It tells that again until the reader has nothing left to bring.
+
+Until then, a mark behind the block that the owner does not expect goes on standing.
+If its agent has crashed, no other session can take over the roles of that session.
+The agents that the owner has suspended still wake, since it looks at the keys of each one by itself.
+
+1. Find the server that leads the reader:
+
+   ```sh
+   nats consumer info KV_envoy_session_marks marks-<owner>
+   ```
+
+2. Let another server lead it:
+
+   ```sh
+   nats consumer cluster step-down KV_envoy_session_marks marks-<owner>
+   ```
+
+   If that server can open the block, the report ends, and the owner finds each hidden mark by its next pass.
+
+3. If the report goes on, ask the leader of the stream for the first value that the reader did not bring.
+   Its number is above the one in the report:
+
+   ```sh
+   nats req '$JS.API.STREAM.MSG.GET.KV_envoy_session_marks' '{"seq":<number + 1>,"next_by_subj":"$KV.envoy_session_marks.mark.<owner>.*"}'
+   ```
+
+   If the leader finds nothing, it cannot open the block either.
+   Fan-out's log then names the owner and the session of each mark that it cannot read, and `envoy_unreadable_subject_total` counts them.
+
+4. The server of step 1 has a damaged copy of the stream.
+   Repair that copy before the server leads again.
+
 ## Exit codes
 
 0 when the store holds what the command is for, 1 for a refusal or a failure, and 2 for a wrong call.

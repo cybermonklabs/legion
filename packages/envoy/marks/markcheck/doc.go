@@ -41,7 +41,7 @@
 //
 // # The time of a wake
 //
-// waketime_test.go measures it beside 700 messages a second of 3,250 bytes, ten times the busiest two minutes of
-// production. It is a measurement, so it runs by hand only. promtool judges the repository's hour rule over what fan-out
+// waketime_test.go measures it beside 290 and beside 700 messages a second of 3,250 bytes: ten times production's
+// busiest hour and its busiest two minutes. It is a measurement, so it runs by hand only. promtool judges the repository's hour rule over what fan-out
 // served: the test reads that once a second, and gives it to promtool as one sample a minute.
 package markcheck

@@ -169,6 +169,10 @@ const (
 	ActStart
 	// ActOver is IsMarkOver set, and ActStart where the agent does not run.
 	ActOver
+	// ActEndUnseen is an end written under the record's id over what was found, and ActOver once the store has taken it.
+	// Two looks have found no mark that stands, but a server that cannot read a mark finds nothing there either. The
+	// store refuses the end where the key holds another value than the looks have found.
+	ActEndUnseen
 )
 
 func (a Act) String() string {
@@ -187,6 +191,8 @@ func (a Act) String() string {
 		return "start"
 	case ActOver:
 		return "over"
+	case ActEndUnseen:
+		return "end unseen"
 	default:
 		return fmt.Sprintf("Act(%d)", int(a))
 	}
@@ -235,8 +241,10 @@ func (a Agent) judgeOwedEnd(found Found, isKnown bool, mark native.Mark, before 
 		return ActEnd
 	case a.IsAtRest():
 		return ActNone
-	case isEnded && mark.ID == a.MarkID, before != nil && found.equal(*before):
+	case isEnded && mark.ID == a.MarkID:
 		return ActOver
+	case before != nil && found.equal(*before):
+		return ActEndUnseen
 	default:
 		return ActLookAgain
 	}

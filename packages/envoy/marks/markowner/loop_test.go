@@ -155,7 +155,34 @@ func TestAnOwedEndIsNotOverBecauseOneServerIsBehind(t *testing.T) {
 		r.after(marks.SecondLookAfter - time.Second)
 		require.False(r, r.record.get().IsAtRest())
 		r.after(2 * time.Second)
-		require.True(r, r.record.get().IsAtRest(), "a mark that is gone is owed nothing")
+		require.True(r, r.record.get().IsAtRest())
+		require.Equal(r, native.MarkStateEnded, r.mark().State, "the store has taken an end where no mark was")
+		require.Equal(r, r.record.get().MarkID, r.mark().ID)
+	})
+}
+
+func TestAnOwedEndStaysOwedWhileTheStoreHoldsAMarkThatTheLooksDoNotFind(t *testing.T) {
+	t.Parallel()
+	begins(t, func(r *rig) { r.isDeaf = true }, func(r *rig) {
+		r.freezesByLooks()
+		stands := r.mark()
+		looks := make([]marks.Found, 6)
+		r.finds(keyOf(native.MarkKindMark, session), looks...)
+		r.record.changes(marks.Agent.Start)
+		r.record.changes(func(a marks.Agent) marks.Agent { a.State = marks.AgentRunning; return a })
+		r.after(markowner.PassEvery + 2*marks.SecondLookAfter)
+		require.False(r, r.record.get().IsAtRest(), "the store has refused the end")
+		require.Equal(r, stands, r.mark())
+		require.Zero(r, r.unreadable, "another process can have been faster once")
+
+		r.after(markowner.PassEvery)
+		require.False(r, r.record.get().IsAtRest())
+		require.Positive(r, r.unreadable)
+
+		r.after(3 * markowner.PassEvery)
+		require.Equal(r, native.MarkStateEnded, r.mark().State, "a server that can read it has answered")
+		require.Equal(r, stands.ID, r.mark().ID)
+		require.True(r, r.record.get().IsAtRest())
 	})
 }
 
@@ -1111,5 +1138,18 @@ func TestAnOldMarkThatTheReaderBringsLateStopsNoSuspend(t *testing.T) {
 		synctest.Wait()
 		require.Equal(r, r.mark().ID, r.record.get().MarkID)
 		require.Equal(r, native.MarkStateStands, r.mark().State)
+	})
+}
+
+func TestAReaderIsToldOfFromItsSecondStandstillUntilItHasBroughtEverything(t *testing.T) {
+	t.Parallel()
+	at := func(number uint64) *markstore.Behind { return &markstore.Behind{Pending: 3, Delivered: number} }
+	begins(t, func(r *rig) {
+		r.behind = []*markstore.Behind{at(4), at(9), nil, at(9), at(4), at(9), at(9), at(9), at(9), at(9), at(9), at(9), nil, nil, at(9)}
+	}, func(r *rig) {
+		r.freezesByLooks()
+		r.after(5 * time.Minute)
+		require.Equal(r, []uint64{9, 9, 9, 9, 9, 9, caughtUp}, r.stalled, "what the reader brings again after each pass ends no report")
+		require.Empty(r, r.failures)
 	})
 }

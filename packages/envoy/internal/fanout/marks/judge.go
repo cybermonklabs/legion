@@ -3,6 +3,7 @@ package marks
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -28,15 +29,17 @@ type work struct {
 	list         List
 }
 
+var errUnreadable = fmt.Errorf("its value: %w", bus.ErrUnreadableSubject)
+
 type outcome struct {
-	isUnread, owesWake bool
-	err                error
+	isUnread, owesWake, isUnreadable bool
+	err                              error
 }
 
 func (m *Marks) settle(ctx context.Context, of Name) outcome {
 	w := work{Marks: m, of: of}
 	isUnread, err := w.settles(ctx)
-	return outcome{isUnread: isUnread, owesWake: w.owesWake(), err: err}
+	return outcome{isUnread: isUnread, owesWake: w.owesWake(), isUnreadable: w.isUnreadable, err: err}
 }
 
 func (w *work) owesWake() bool {
@@ -124,12 +127,10 @@ func (w *work) judges(ctx context.Context) error {
 		isReady, notJudged = w.judge(ctx)
 	}
 	notWritten := w.writes(ctx)
-	switch {
-	case w.answer.State == native.AnswerStateWaits:
+	switch w.answer.State {
+	case native.AnswerStateWaits:
 		w.next.waitsID, w.next.waitsSince = w.answer.ID, w.answer.Since
-	case notWritten != nil:
-		w.next.compared = nil
-	case w.answer.State == native.AnswerStateRefused:
+	case native.AnswerStateRefused:
 		w.next.waitsID, w.next.waitsSince = "", time.Time{}
 	}
 	w.keeps(isReady || w.noAnswer != nil)

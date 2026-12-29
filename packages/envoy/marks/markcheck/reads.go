@@ -331,7 +331,7 @@ func (r *reads) keeps(ctx context.Context, session string) error {
 }
 
 // handsOver has the log lead the mail of former to session once former is gone. The record of session names former before
-// that.
+// that. The handover repeats an end that former wrote itself.
 func (r *reads) handsOver(ctx context.Context, former, session string) error {
 	entry, err := lastList(ctx, r.api, former)
 	if err != nil || entry.LeadsTo != "" {
@@ -341,6 +341,7 @@ func (r *reads) handsOver(ctx context.Context, former, session string) error {
 		return err
 	}
 	entry.LeadsTo, entry.First = session, 0
+	entry.Ended, entry.LeftBy = entry.Ended && entry.LeftBy == "", ""
 	return r.log(ctx, former, entry)
 }
 

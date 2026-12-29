@@ -27,6 +27,7 @@ import (
 const (
 	standingMarks = 21700
 	wokenAtOnce   = 1000
+	busiestHour   = 290
 	busiest       = 700
 	messageBytes  = 3250
 )
@@ -59,13 +60,17 @@ func TestWakeTime1AtTenTimesTodaysLoad(t *testing.T) {
 
 	js, err := jetstream.New(w.connect(adminName), jetstream.WithPublishAsyncMaxPending(wokenAtOnce))
 	require.NoError(t, err)
-	w.publishes(directPrefix+c.sessions[2*wokenAtOnce], "first")
+	w.publishes(directPrefix+c.sessions[3*wokenAtOnce], "first")
 	first := report.serves(8, "one agent has started", func(sample map[string]float64) bool {
 		return sample[standingSeries] == standingMarks-1
 	})
 
-	l := w.startLoad(busiest, messageBytes)
-	for i, over := range []time.Duration{10 * time.Second, 0} {
+	rounds := []struct {
+		beside int
+		over   time.Duration
+	}{{busiestHour, 10 * time.Second}, {busiest, 10 * time.Second}, {busiest, 0}}
+	for i, round := range rounds {
+		l, over := w.startLoad(round.beside, messageBytes), round.over
 		sessions := c.sessions[i*wokenAtOnce : (i+1)*wokenAtOnce]
 		start := time.Now()
 		for n, session := range sessions {
@@ -92,13 +97,15 @@ func TestWakeTime1AtTenTimesTodaysLoad(t *testing.T) {
 			delete(fields, "since")
 			require.Empty(t, fields, "a wake says nothing of the mail")
 		}
+		l.ends()
+		require.Zero(t, l.refused.Load())
+		require.InDelta(t, round.beside, l.perSecond(), float64(round.beside)/20)
 	}
-	testwait.Eventually(t, "no mark of a started agent stands", func() bool { return c.stillMarked(c.sessions[:2*wokenAtOnce]) == 0 })
-	require.Zero(t, l.refused.Load())
-	require.InDelta(t, busiest, l.perSecond(), busiest/20)
+	woken := len(rounds) * wokenAtOnce
+	testwait.Eventually(t, "no mark of a started agent stands", func() bool { return c.stillMarked(c.sessions[:woken]) == 0 })
 	report.falls(waitsSeries)
 	last, sample := report.next()
-	require.EqualValues(t, standingMarks-2*wokenAtOnce-1, sample[standingSeries])
+	require.EqualValues(t, standingMarks-woken-1, sample[standingSeries])
 	silent := map[int]bool{}
 	for number := first; number <= last; number++ {
 		silent[number] = false

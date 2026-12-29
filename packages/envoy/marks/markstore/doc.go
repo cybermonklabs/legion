@@ -19,7 +19,8 @@
 //
 // # A value that cannot be read
 //
-// A server that cannot read one stored value answers as if there were no more, and a reader stops there.
+// A server that cannot read one stored value answers a request as if there were no more. A standing reader leaves that
+// value out, and stops before a block of the store that its server cannot open.
 // So a key that did not come is missing only where the leader's list of keys does not hold it: Read, Since
 // and MarksOf compare with that list, and a listed key that does not come is unreadable (Value). A first
 // write of a Store needs this proof too, since a store that cannot open the file of a value takes a write at

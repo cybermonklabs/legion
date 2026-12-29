@@ -346,6 +346,22 @@ func TestSuspend8AHeldSliceAndAReplacedSessionThatWakes(t *testing.T) {
 	testwait.Eventually(t, "the successor is started and has the later copy", func() bool { return next.has("later") })
 }
 
+func TestSuspend8AMarkOnASessionThatAnotherOneReplaced(t *testing.T) {
+	t.Parallel()
+	c := begin(t)
+	listed, ended := c.agent("b1", statement{}), c.agent("b2", statement{})
+	listed.set(func(a *agent) { a.isAway = true })
+	ended.endsSession()
+	c.agent("a1", statement{replaces: []string{"b1", "b2"}})
+	c.owns(listed, ended)
+	c.mailGoes("b1", "a1")
+	c.mailGoes("b2", "a1")
+	c.givesUp("b1", "mail: waits")
+	require.Equal(t, native.MarkEndGaveUp, c.ended("b1").Reason, "a handover takes the list away, and ends nothing")
+	c.owner.suspends("b2")
+	require.Equal(t, native.MarkEndSession, c.ended("b2").Reason, "a handover repeats the session's own end")
+}
+
 func TestSuspend8AHandoverInAnotherSliceWakesTheSuccessor(t *testing.T) {
 	t.Parallel()
 	c := begin(t)
@@ -462,6 +478,8 @@ func TestSuspend12TwoProcessesOfAnOwnerReadSideBySide(t *testing.T) {
 	testwait.Eventually(t, "the agent has the message", func() bool { return first.has("now") })
 	require.True(t, second.frozen())
 	require.GreaterOrEqual(t, other.gaps.Load(), int64(3), "owner-2 looked at marks that its reader had not brought")
+	require.Nil(t, c.owner.stalled.Load(), "no process takes the other one's reading for a standstill")
+	require.Nil(t, other.stalled.Load())
 }
 
 func TestWakeOneSlowSessionHoldsNoOtherBack(t *testing.T) {

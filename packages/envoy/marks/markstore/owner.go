@@ -23,6 +23,22 @@ var ErrNoStore = errors.New("the owner's reader does not name the store of marks
 
 const readerBatch = 256
 
+// Behind is the error of Changes where a wait brought nothing, and the owner's reader has values to bring after it. That
+// can be a moment: another process of the owner has just set the reader back. A reader that stays at one number stands
+// still. The server that leads it may be unable to open the block of the store that holds the next value. Then a mark
+// behind it that the owner does not expect stays unseen, and keeps the roles of an agent that has crashed.
+//
+// It says nothing about any key. Delivered is the number in Stream of the last value that the reader has brought, 0 for
+// none since it was set back. infra/docs/fanout-marks.md says how an operator gets from here to the cause.
+type Behind struct {
+	Owner, Stream, Reader string
+	Pending, Delivered    uint64
+}
+
+func (b *Behind) Error() string {
+	return fmt.Sprintf("the reader %s of %s in %s has %d values to bring after number %d, and a wait brought none", b.Reader, b.Owner, b.Stream, b.Pending, b.Delivered)
+}
+
 // Owner is one owner's side of the marks: its own keys in the store of marks, and the answers of fan-out and
 // the role service to them. It keeps nothing of what it finds, so any number of processes of the owner and
 // of goroutines may use one beside the other. marks.Agent judges each Look.
@@ -96,9 +112,11 @@ func (o *Owner) Look(ctx context.Context, kind, session string) (Look, error) {
 
 // Changes waits for what the owner's reader brings next in the store that holds the keys of kind, and returns
 // nothing where wait passes first. It makes a wake fast, and no more: a value can come late, go to another
-// process of the owner, or stay behind one that the server cannot read. So what it does not bring says
+// process of the owner, be left out where the server cannot read it, or stay behind a block of the store that the server
+// cannot open. So what it does not bring says
 // nothing, and the owner looks at the keys of each agent that does not run in each of its passes. An owner that
-// may not ask its reader is Refused: without that, each wake would wait for a pass and nobody would know why.
+// may not ask its reader is Refused: without that, each wake would wait for a pass and nobody would know why. A reader that
+// has values to bring and brings none is Behind.
 func (o *Owner) Changes(ctx context.Context, kind string, wait time.Duration) ([]Look, error) {
 	op := fmt.Sprintf("read the changes of the %s keys under %s", kind, o.name)
 	bucket, err := o.bucket(kind)
@@ -117,11 +135,16 @@ func (o *Owner) Changes(ctx context.Context, kind string, wait time.Duration) ([
 		return nil, &Outage{Op: op, Err: err}
 	}
 	looks, err := looksOf(batch, bucket, at)
-	if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+	isEmpty := len(looks) == 0 && (err == nil || errors.Is(err, context.DeadlineExceeded))
+	if isEmpty && ctx.Err() == nil {
 		next := "$JS.API.CONSUMER.MSG.NEXT.KV_" + bucket + "." + topology.OwnerReaderName(o.name)
 		if err = kvpublish.GrantRefusal(o.conn, before, next); err != nil {
 			return nil, &Refused{Op: op, Err: err}
 		}
+		if reader.CachedInfo().NumPending == 0 {
+			return nil, nil
+		}
+		return nil, o.behind(ctx, op, bucket)
 	}
 	if err == nil && len(looks) > 0 {
 		if batch, err = reader.FetchNoWait(readerBatch); err == nil {
@@ -134,6 +157,18 @@ func (o *Owner) Changes(ctx context.Context, kind string, wait time.Duration) ([
 		return looks, &Outage{Op: op, Err: err}
 	}
 	return looks, nil
+}
+
+func (o *Owner) behind(ctx context.Context, op, bucket string) error {
+	reader, err := o.reader(ctx, bucket)
+	if err != nil {
+		return &Outage{Op: op, Err: err}
+	}
+	now := reader.CachedInfo()
+	if now.NumPending == 0 {
+		return nil
+	}
+	return &Behind{Owner: o.name, Stream: now.Stream, Reader: now.Name, Pending: now.NumPending, Delivered: now.Delivered.Stream}
 }
 
 // Restart sets the owner's reader in the store of marks back to the first number, so that Changes brings every
