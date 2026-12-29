@@ -17,6 +17,7 @@ import type {
   IssueDetails,
   Version,
 } from "../../api/types";
+import { CHANGED_BLOCK_CLASS } from "../doc/change-marks";
 import type { CreateEditor, EditorHandle } from "../doc/editor";
 import { DocumentRuntime } from "../doc/runtime";
 import { MarginProvider } from "../margin/margin-context";
@@ -395,6 +396,26 @@ test("a version that only removes a block counts it as a change and offers Next 
     expect(await screen.findByLabelText("Document version 4")).toBeInTheDocument();
     await waitFor(() =>
       expect(markingLine().textContent).toContain("spec.md v4: 1 change since v3")
+    );
+    expect(nextChangeOnLine()).not.toBeNull();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("an approved version that held no text marks every block of the version and offers Next change", async () => {
+  texts["artifact-1:3"] = versionText(3, "");
+  const { view } = renderApproval(specApproval());
+
+  try {
+    expect(await screen.findByLabelText("Document version 4")).toBeInTheDocument();
+    await waitFor(() =>
+      expect(markingLine().textContent).toContain("spec.md v4: 3 changes since v3")
+    );
+    await waitFor(() =>
+      expect(
+        screen.getByTestId("inbox-pane").querySelectorAll(`.${CHANGED_BLOCK_CLASS}`)
+      ).toHaveLength(3)
     );
     expect(nextChangeOnLine()).not.toBeNull();
   } finally {
