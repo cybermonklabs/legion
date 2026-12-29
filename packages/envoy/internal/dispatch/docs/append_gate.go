@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 
@@ -148,7 +149,12 @@ func updateAge(observed time.Time) time.Duration {
 	return time.Since(observed)
 }
 
-func gateAppend(ctx context.Context, logger *slog.Logger, q store.Queryer, room string, cursor documentCursor, kind appendKind, updates []BrowserUpdate, read appendGateRead, maxPending int, margin time.Duration) (latest int64, admitted int, replaced bool, err error) {
+type gateTransaction interface {
+	store.Queryer
+	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
+}
+
+func gateAppend(ctx context.Context, logger *slog.Logger, tx gateTransaction, room string, cursor documentCursor, kind appendKind, updates []BrowserUpdate, read appendGateRead, maxPending int, margin time.Duration) (latest int64, admitted int, replaced bool, err error) {
 	if len(updates) == 0 {
 		return 0, 0, false, fmt.Errorf("append document updates: no update to append")
 	}
@@ -181,7 +187,10 @@ func gateAppend(ctx context.Context, logger *slog.Logger, q store.Queryer, room 
 	switch {
 	case historyReplaced(stand, read.latest, read.generation, read.historyIntact(through)):
 		if kind == appendBrowser && latest > through {
-			holds, holdsErr := storedHistoryHolds(ctx, logger, q, room, latest, updates, maxPending)
+			if _, err := tx.Exec(ctx, store.AllowIdleSetting(coldReadTimeout)); err != nil {
+				return 0, 0, false, fmt.Errorf("let the append of room %s wait while it reads the stored document: %w", room, err)
+			}
+			holds, holdsErr := storedHistoryHolds(ctx, logger, tx, room, latest, updates, maxPending)
 			if holdsErr != nil {
 				return 0, 0, false, holdsErr
 			}
