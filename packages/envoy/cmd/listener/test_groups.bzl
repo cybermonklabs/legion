@@ -26,6 +26,22 @@ def listener_test_parts(name, cases, parts, services = None, case_caps = None):
 
 GROUPS = [
     [
+        "TestADirectLetterWhoseOriginNamesNoSessionHidesItsReplacement",
+        "TestAListenersRenderedGrantStoresAndReadsItsNotice",
+        "TestANoticeClaimKeepsItsIdentityUnlessThePublishWasRefused",
+        "TestARefusedClaimOfASessionNamedLikeAHandoverHandsNothingOver",
+        "TestARefusedLookAtTheStreamKeepsTheLetterOwed",
+        "TestARefusedNoticeRetrySettlesItsCopyAndDeliversTheNext",
+        "TestAnEdgeSenderGetsTheLetterOfAPublicRoleOutsideItsToken",
+        "TestAnUnreadLaneMessageGivesUpItsWakeAtTheDeliveryLimit",
+        "TestAnUnkeptOriginLetterUsesAFreshWriterID",
+        "TestAnUnkeptLetterKeepsItsIdentityOffTheNoticeLane",
+        "TestNoticesFollowTheStreamsCurrentCapture",
+        "TestOldAndNewBuildsReadTheNoticeCursor",
+        "TestRecordedNoticesKeepTheirIdentityWhenTheLaneStartsStoring",
+        "TestTwoListenersShareThePendingNoticeOfEachRole",
+        "TestTwoPendingHandoverRecordsMintDifferentNoticeIDs",
+        "TestTwoRecordsOfTheSameMessageMintDifferentNoticeIDs",
         "TestABandMessageToAnUnheldRoleIsKeptAndReachesItsNextHolderAsTheNotice",
         "TestABatchFailureAnswersItsOwnStatusWithWhatItWrote",
         "TestABoundDurableNeverFailsItsProbe",

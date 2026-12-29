@@ -662,24 +662,29 @@ func readAgentSession(cfg listenerDeliveryHandlerConfig, item contracts.Envelope
 
 // decideAgentMessage decides a message on sessionID's agent subject from read. The session's own
 // consumer delivers every such message, relayed by the listener that owns the session, so this
-// path delivers nothing: it acts on what session.HandleAgentMessage answers. A session another
-// listener's row names is that listener's to decide, so this one acknowledges the message
-// silently. A session whose record says its own consumer holds the copy has it held in the stream
-// until that consumer takes it, and the copy's wake reported where it did not
-// (decideConsumerCopy); a record that names no such consumer is acknowledged as a skip, since the
-// consumer the session's next registration starts delivers the copy. A session with no record
-// waits once and is then decided (noRecordAgentDelivery, decideNoRecordAgentMessage): a stopped
-// Legion agent the Legion agent registry names, whose project answers, has the message handed to
-// its daemon with no wake, and any other session gets one wake report. That holds also when the
-// session's row names this listener, as a released Legion role's row does until the reaper stops
-// or deletes it. A stopped row names no listener and leaves the decision to the record. A read of
-// the record that did not answer sends the message back for the wait, and the stream's last
-// delivery decides it as one with no record (unreadAgentDelivery).
+// path delivers nothing: it acts on what session.HandleAgentMessage answers. A session with a
+// record whose row names another listener is that listener's to decide, so this one acknowledges
+// the message silently and clears its attempt, so that a later copy of the same event is decided
+// on the session's record of that moment. A session whose record says its own consumer holds the
+// copy has it held in the stream until that consumer takes it, and the copy's wake reported where
+// it did not (decideConsumerCopy); a record that names no such consumer is acknowledged as a skip,
+// since the consumer the session's next registration starts delivers the copy. A session with no
+// record waits once and is then decided (noRecordAgentDelivery, decideNoRecordAgentMessage): a
+// stopped Legion agent the Legion agent registry names, whose project answers, has the message
+// handed to its daemon with no wake, and any other session gets one wake report. That holds also
+// when the session's row names a listener, as a released Legion role's row does until the reaper
+// stops or deletes it: this one, or another where this one reads session consumers. A stopped row
+// names no listener and leaves the decision to the record. A read of the record that did not
+// answer sends the message back for the wait, and the stream's last delivery decides it as one
+// with no record (unreadAgentDelivery). For a session with no record, a read of its consumer that
+// did not answer sends the message back in the same way, and the last delivery decides it as one
+// the consumer did not take. For a session with a record, such a read has the wake reported at once.
 func decideAgentMessage(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string, read agentSessionRead) {
 	deliveryTimer := metrics.NewTimer()
-	switch session.HandleAgentMessage(cfg.machineID, read.interest, read.err) {
+	switch session.HandleAgentMessage(cfg.machineID, read.interest, read.err, func() bool { return readsSessionConsumers(cfg) }) {
 	case session.AgentOwnedElsewhere:
 		cfg.logger.DeliveryLog(slog.LevelDebug, "listener agent session owned by another listener", sessionID, item.Topic, item.EventID, "owned_elsewhere")
+		cfg.attemptCache.Clear(bus.MsgIDKey(item), sessionID)
 		message.finalize(false)
 	case session.AgentHasRecord:
 		// The session's own consumer holds this message, or the consumer its next registration

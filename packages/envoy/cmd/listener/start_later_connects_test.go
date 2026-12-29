@@ -1,23 +1,32 @@
 package main
 
 import (
+	"bufio"
+	"context"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -219,6 +228,102 @@ func TestTheListenerStartWaitsOutACredentialRefusalAtItsLaterConnects(t *testing
 			}
 		})
 	}
+}
+
+func relayHolding(t *testing.T, uri, name string) (relayed string, reached <-chan struct{}, release func()) {
+	t.Helper()
+	server, err := url.Parse(uri)
+	if err != nil {
+		t.Fatalf("read the NATS URL %q the relay forwards to: %v", uri, err)
+	}
+	listener, err := testport.ListenLoopback()
+	if err != nil {
+		t.Fatalf("listen for the relay: %v", err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	held, released := make(chan struct{}), make(chan struct{})
+	reach, release := sync.OnceFunc(func() { close(held) }), sync.OnceFunc(func() { close(released) })
+	t.Cleanup(release)
+	forward := func(client net.Conn) {
+		defer func() { _ = client.Close() }()
+		upstream, err := net.Dial("tcp", server.Host)
+		if err != nil {
+			return
+		}
+		defer func() { _ = upstream.Close() }()
+		go func() {
+			_, _ = io.Copy(client, upstream)
+			_ = client.Close()
+		}()
+		sent := bufio.NewReader(client)
+		connect, err := sent.ReadString('\n')
+		if err != nil {
+			return
+		}
+		if strings.Contains(connect, `"name":"`+name) {
+			reach()
+			<-released
+		}
+		if _, err := io.WriteString(upstream, connect); err != nil {
+			return
+		}
+		_, _ = io.Copy(upstream, sent)
+	}
+	go func() {
+		for {
+			client, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			go forward(client)
+		}
+	}()
+	through := *server
+	through.Host = listener.Addr().String()
+	return through.String(), held, release
+}
+
+func TestAStartingListenerTakesNoRoleMessageBeforeItCanDecideIt(t *testing.T) {
+	t.Parallel()
+	_, uri := testnats.Start(t)
+	listenertest.Provision(t, uri, nil)
+	conn := testnats.Connect(t, uri)
+	stopped := "ses_start_moment_" + id.New()
+	if _, err := listenertest.OpenRoleRegistry(t, conn).Upsert(store.Interest{SessionID: stopped, MachineID: "another-listener"}, []string{contracts.LegacyAgentSubject(stopped)}); err != nil {
+		t.Fatalf("write the interest row of %s: %v", stopped, err)
+	}
+	wakes := subscribeWakes(t, conn)
+	relayed, reached, release := relayHolding(t, uri, "envoy-session-consumers")
+	listener := startListenerProcessAsIs(t, cmdtest.Build(t, "envoy-listener"), relayed, "start-moment")
+	select {
+	case <-reached:
+	case <-listener.Exited:
+		t.Fatalf("the listener exited before it opened its session-consumer connection:\n%s", listener.Output.String())
+	case <-testwait.Context(t).Done():
+		t.Fatalf("the listener never opened its session-consumer connection:\n%s", listener.Output.String())
+	}
+
+	role, message := contracts.RoleTopicPrefix+"start-moment", agentSubjectCopy(t, stopped).data
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	defer cancel()
+	go func() {
+		select {
+		case <-listener.Exited:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	if _, err := conn.RequestWithContext(ctx, role, message); !errors.Is(err, nats.ErrNoResponders) {
+		t.Fatalf("a role message sent before the listener had opened its session-consumer connection got %v, want %v: the listener took it, and its state is %v\n%s",
+			err, nats.ErrNoResponders, listener.Cmd.ProcessState, listener.Output.String())
+	}
+
+	release()
+	listener.waitHealthy(t)
+	if err := conn.Publish(role, message); err != nil {
+		t.Fatalf("publish the role message to the started listener: %v", err)
+	}
+	awaitWake(t, wakes, wakeKindAgent, stopped)
 }
 
 func TestTheStartsLastLineNamesTheCredentialOnlyAfterARefusal(t *testing.T) {

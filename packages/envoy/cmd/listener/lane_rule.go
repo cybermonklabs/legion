@@ -22,6 +22,11 @@ const (
 
 const relayLaneReReadWait = 2 * time.Second
 
+const (
+	laneReadAgainLine   = "listener could not read a lane message again by its sequence; the stream delivers it again"
+	laneReadGivenUpLine = "listener could not read a lane message again by its sequence; the durable path gives it up without waking the session; its own consumer can deliver it when the session runs"
+)
+
 func newLaneRefusedCounter(met *metrics.Registry) *metrics.Counter {
 	return met.NewCounter("envoy_lane_messages_refused_total",
 		"Messages stored on the broker's lane or the notice lane refused by reason and path. Reasons: lane_header_block for a header block not in the form JetStream reads (a line not ended by CRLF or holding a bare CR, a status line other than NATS/1.0, a header line with no colon, no empty line or bytes after it, or the bytes of Nats-Msg-Id anywhere but as the name of one line); lane_direct_get for direct-get reply headers; lane_message_id for a missing ID or one outside the lane's writer forms. Paths: relay and durable for acknowledged refusals, handover for each pass that skips a refused message, and socket_notice for a notice answered done.")
@@ -73,7 +78,11 @@ func durableLaneRefused(cfg listenerDeliveryHandlerConfig, message deliveryMessa
 	defer cancel()
 	stored, err := storedMessageOn(ctx, cfg.laneReader(), message.subject, message.storedSeq())
 	if err != nil {
-		cfg.logger.Warn("listener could not read a lane message again by its sequence; the stream delivers it again",
+		line := laneReadAgainLine
+		if message.metadata != nil && message.metadata.NumDelivered >= consumerMaxDeliver {
+			line = laneReadGivenUpLine
+		}
+		cfg.logger.Warn(line,
 			slog.String("session_id", session), slog.String("subject", message.subject), slog.String("error", err.Error()))
 		cfg.messagesNAKed.Inc()
 		message.finalize(true)

@@ -680,8 +680,9 @@ Unix milliseconds. The reason is `unclaimed` when nothing claims the role, or wh
 its role. The next session to hold the role live before `kept_until` is handed each kept message
 once, in the order the messages were kept, and that can be the same holder when it answers
 again. If no session takes a message by then, the listener drops it and sends the sender's
-session a dead letter, when the publish named that session as one subject token, the listener did not find it holding the role before the hour ended, and Dispatch does not answer for the copy. The dead letter is an Envoy message on the session's agent subject that names the
-role, the message's event id, its first line, why Envoy dropped it, and when Envoy kept it and
+session a dead letter, when the publish named that session as one subject token, the listener did not find it holding the role before the hour ended, and Dispatch does not answer for the copy.
+The dead letter is an Envoy message on `notifications.envoy.notice._.<session id>` where the stream stores that lane, and on the session's agent subject otherwise.
+It names the role, the message's event id, its first line, why Envoy dropped it, and when Envoy kept it and
 dropped it. A dead letter quotes nothing of a message from Dispatch. A comment or a message is
 named by its id and its `dispatch://` reference, where its event carries them, because its author
 can edit or delete it; any other message from Dispatch, such as an ask's, an issue's or a delivery
@@ -702,17 +703,21 @@ holder's session answers the message done to the listener that relays it, the li
 `notifications.legion.<project>.reports`, under the key `envoy.receipt.<role>.<forward id>`,
 naming the session that took the message, the role, the message's event id, its first line, when
 Envoy kept it or stored it for that session, and when the session took it. The daemon's dead
-letters go to that subject too; every other sender's dead letter stays on its agent subject. A
-shared listener may publish every project's report subject and an edge listener only those of the
+letters go to that subject too.
+Other senders' dead letters and pending hand-over notices use their no-project notice lane where it is stored, and their agent subject otherwise.
+Each notice stored on an agent subject is logged with its event id and session.
+A shared listener may publish every project's report subject and an edge listener only those of the
 projects it serves; the publish route refuses one. The
 stream storing the message for the holder is no receipt: a holder that loses the role before its
 session answers the message sends none, and on a shared listener the message goes on to the role's
 next holder or to its dead letter. An edge listener cannot move a message on, so it sends a former
 holder's session every message on its subject that its token allows, at least once under one event id.
-No other sender gets a receipt. A dead letter's key opens with `envoy.dead-letter.`, so a sender
-tells the two apart, and
-a daemon's dead letter and receipt each carry the key the daemon gave the message in
-`source_dedupe_key`. A copy that Dispatch answers for sends neither. A role publish that sent a
+No other sender gets a receipt.
+A daemon's dead letter has a key beginning `envoy.dead-letter.`, while its receipt has one beginning `envoy.receipt.`.
+Both carry the key the daemon gave the message in `source_dedupe_key`.
+Other senders' kept dead letters carry a random event id and a minted `publish.<random id>` key, recorded before the first send and reused on a repeat.
+A copy that Dispatch answers for sends neither.
+A role publish that sent a
 forward the stream may hold, and that the listener did not withdraw, is never answered with a `4xx`
 refusal or a `504`, which say that nothing was stored. It is answered `200`, `202` when the listener
 keeps the message for the role's next holder, or `503`: with code `maybe_stored`, or without a code

@@ -139,7 +139,7 @@ func (s *Sweeper) Tick(ctx context.Context) {
 		s.logger().Info("broker sweeper: deleted the placeholders of grants that have ended", "count", deleted)
 	}
 	if s.Machine.Wakes != nil {
-		s.settle(ctx, sweepOwedWakes, s.Machine.Wakes.SendOwed(ctx, now))
+		s.settle(ctx, sweepOwedWakes, s.Machine.Wakes.SendOwed(ctx, time.Now()))
 	}
 }
 

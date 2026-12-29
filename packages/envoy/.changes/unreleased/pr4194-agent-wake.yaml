@@ -11,9 +11,12 @@ body: |-
   tries it again or gives it up, and it logs no
   `listener agent delivery deferred`, `given up` or `failed` line and sends no `no_holder` or
   `delivery_failed` notice for it. For a session with no record, or a record past the gone
-  horizon, the listener that holds the session's interest row (each listener when none does)
-  waits once for `ENVOY_UNPLACEABLE_RETRY_WINDOW` (60 s by default), then publishes one wake
-  report that the stream must store before it acknowledges the message, and logs
+  horizon, each listener that can read session consumers, whichever listener the session's interest
+  row names, waits once for `ENVOY_UNPLACEABLE_RETRY_WINDOW` (60 s by default), then publishes the
+  session's wake report, of which the stream keeps one. The listener beside envoy-dispatch, which
+  cannot read them, does so only where the row names it or no listener, and an edge listener reports
+  no wake. The stream must store the report before the listener
+  acknowledges the message and logs
   `listener agent wake reported`. A report the stream did not store is tried again after the same
   wait, and at the stream's 20th delivery the listener logs `listener agent wake not stored` and
   acknowledges. A read of the session record that did not answer logs

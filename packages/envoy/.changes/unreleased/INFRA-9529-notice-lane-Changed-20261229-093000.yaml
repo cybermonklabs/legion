@@ -1,0 +1,23 @@
+kind: Changed
+body: |-
+  Sessions receive dead letters and pending hand-over notices on their no-project notice lane,
+  `notifications.envoy.notice._.<session id>`, when the notifications stream stores that lane.
+  Adding or removing it needs no listener restart.
+  Otherwise notices use the session's agent subject, and each send is logged with its event id
+  and session. A session id the lane cannot name also uses the agent subject, with a warning
+  that says why.
+  Repeated sends of a kept letter or pending hand-over notice reach the session once within
+  the stream's duplicate window, even when another listener sends the repeat or the lane
+  starts storing between sends. Two roles handed from one session to one successor give
+  that successor one pending notice for each role.
+  A kept letter reuses its recorded event id, dedupe key and message id on every repeat.
+  An unkept letter keeps its existing identifiers on the agent subject; on the notice lane,
+  each sending listener draws fresh identifiers. The log line names the letter's event id.
+  Kept daemon messages still send dead letters to the daemon's report subject.
+  Long sender keys show their first 1,024 escaped bytes, and a notice stays under 16 KiB.
+  When the durable path cannot read a lane message by its twentieth delivery, its warning
+  says that it gives up without waking the session; the session's own consumer can still
+  deliver the stored copy when it next runs.
+time: 2026-12-29T09:30:00Z
+custom:
+    Issue: INFRA-9529

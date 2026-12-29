@@ -28,6 +28,18 @@ func HandoverSubject(role, previous, successor string) string {
 	return TakeoverSubject(role, previous, handoverAttemptPrefix+successor)
 }
 
+const handoverNoticeAttemptPrefix = "notice-"
+
+// HandoverNoticeSubject holds the identifiers of the notice that role's handover from previous to
+// successor is pending. Its attempt never reads as a handover's, whatever successor is.
+func HandoverNoticeSubject(role, previous, successor string) string {
+	return TakeoverSubject(role, previous, handoverNoticeAttemptPrefix+successor)
+}
+
+func holdsHandoverNotice(subject string) bool {
+	return strings.HasPrefix(subject[strings.LastIndexByte(subject, '.')+1:], handoverNoticeAttemptPrefix)
+}
+
 func TakeoverSuccessor(subject string) (string, bool) {
 	_, _, successor, ok := handoverOf(subject)
 	return successor, ok
@@ -195,7 +207,7 @@ func (c *Client) TakeoverRecords(ctx context.Context, role string) ([]StoredTake
 	}
 	subjects := make([]string, 0, len(info.State.Subjects))
 	for subject, held := range info.State.Subjects {
-		if held > 0 && strings.HasPrefix(subject, TakeoverSubjectPrefix) {
+		if held > 0 && strings.HasPrefix(subject, TakeoverSubjectPrefix) && !holdsHandoverNotice(subject) {
 			subjects = append(subjects, subject)
 		}
 	}

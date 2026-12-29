@@ -75,12 +75,14 @@ func TestAKeptMessagesLetterGivesNoOtherSessionsID(t *testing.T) {
 		taken    bool
 		again    bool
 		keepFor  time.Duration
+		attempt  bool
 		reason   rolenotice.Reason
 		received bool
 	}{
 		{name: "no session holds the role in the hour", cursor: unclaimed, at: past, reason: rolenotice.Expired},
 		{name: "no session holds the role, and the copy came from a former holder", cursor: unclaimed, at: past, taken: true, reason: rolenotice.Expired, received: true},
 		{name: "no session holds the role, and an earlier copy was handed over or has ended", cursor: unclaimed, at: past, again: true, reason: rolenotice.Expired, received: true},
+		{name: "an earlier copy ended after a publish attempt", cursor: unclaimed, at: past, again: true, attempt: true, reason: rolenotice.Expired, received: true},
 		{name: "no session holds the role, and the sender's own key holds the mark of a repeat", cursor: unclaimed, at: past, key: func(own string) string { return own + ":" + bus.KeptRoleSubject(role) + ":after:5" }, reason: rolenotice.Expired},
 		{name: "no session holds the role, and the copy came from a former holder with no key", cursor: unclaimed, at: past, taken: true, key: func(string) string { return "" }, reason: rolenotice.Expired, received: true},
 		{name: "the holder does not take it in the hour", holder: holder, cursor: unclaimed, at: past, reason: rolenotice.Expired},
@@ -110,6 +112,9 @@ func TestAKeptMessagesLetterGivesNoOtherSessionsID(t *testing.T) {
 			if row.taken {
 				stored.MsgID, stored.Keep.Origin = takenFrameMsgID(item.DedupeKey, role, taken), formSubject(t, "PRIV", former)
 				item.DedupeKey = takenFrameDedupeKey(item.DedupeKey, item.Source, taken)
+			}
+			if row.attempt {
+				stored.MsgID += ":attempt:2"
 			}
 			if row.again {
 				stored.MsgID += ":after:5"
