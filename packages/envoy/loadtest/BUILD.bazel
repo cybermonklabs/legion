@@ -29,6 +29,31 @@ _MIX_TARGET_IDENTITY_CASES = [
     "TestReplayFedRetroFamiliesSurviveReload",
 ]
 
+_SEARCH_CASES = [
+    "TestSearchTextFormsFollowTheProfile",
+    "TestSearchProfileFlagReadsAndPinsItsInput",
+    "TestSearchOtherWordsKeepScopedAndPooledClasses",
+    "TestSearchKeysExistAndAreFound",
+    "TestSearchMissingClassesStayUnsent",
+    "TestSearchProfileKindsReachTheServerFilter",
+    "TestSearchCountsReachThePublicReport",
+    "TestSearchReplacementIsExplicitAndStaysOnWantedClass",
+    "TestSearchReplacementCampaignFence",
+    "TestSearchPoolFileIsPrivateAndCopyBound",
+    "TestSearchProjectSizesTheCopyLacksAreNamed",
+    "TestSearchPlanWithNoCopyCountsWhatTheProfileAsks",
+    "TestSearchRecordSaysWhenItsPoolsWereMade",
+    "TestSearchPrepareReusesOnlyTheSameCopyAndProfile",
+]
+
+_SEARCH_POOL_CASES = [
+    "TestSearchKeysSpreadOverRealReplicas",
+    "TestSearchPoolsTakeWordsAndKeysFromTheWholeCopy",
+    "TestSearchPoolsCountTheItemsWhereTheKeptCountsAreNotComplete",
+    "TestSearchPoolsPreparationGrowth",
+    "TestSearchPoolsWeighEachIssueAndHoldNoProbeOrLongWord",
+]
+
 _SEED_CASES = [
     "TestTheKeptDayPlansOverACopyOfTheSeedWithNoRefusal",
 ]
@@ -63,6 +88,8 @@ _COPY_MARKED_SEED_CASES = [
 _PART_CASES = (
     _COPY_PROTOCOL_CASES +
     _MIX_TARGET_IDENTITY_CASES +
+    _SEARCH_CASES +
+    _SEARCH_POOL_CASES +
     _SEED_CASES +
     _SEED_PHASE_CASES +
     _SEED_ROUTE_CASES +
@@ -126,6 +153,7 @@ go_library(
         "campaign_records_flow.go",
         "campaign_records_kube.go",
         "campaign_room.go",
+        "campaign_search_profile.go",
         "campaign_sql_proxy.go",
         "campaign_swap.go",
         "campaign_table.go",
@@ -335,6 +363,12 @@ go_library(
         "sample_filter.go",
         "schedule.go",
         "scrape_processes.go",
+        "search_availability.go",
+        "search_pool_file.go",
+        "search_pools.go",
+        "search_profile.go",
+        "search_record.go",
+        "search_sampler.go",
         "search_times.go",
         "seed.go",
         "seed_polls.go",
@@ -1238,6 +1272,8 @@ go_test(
 # gazelle:exclude roster_authors_copy_test.go
 # gazelle:exclude mix_registered_test.go
 # gazelle:exclude mix_replay_test.go
+# gazelle:exclude mix_search_input_test.go
+# gazelle:exclude mix_search_test.go
 # gazelle:exclude mix_targets_test.go
 # gazelle:exclude mix_target_identity_test.go
 # gazelle:exclude mix_topup_test.go
@@ -1245,6 +1281,13 @@ go_test(
 # gazelle:exclude sender_dispatch_test.go
 # gazelle:exclude sender_transport_test.go
 # gazelle:exclude seed_test.go
+# gazelle:exclude search_words_test.go
+# gazelle:exclude search_kind_test.go
+# gazelle:exclude search_accounting_test.go
+# gazelle:exclude search_prepare_test.go
+# gazelle:exclude search_replica_test.go
+# gazelle:exclude search_replacement_test.go
+# gazelle:exclude search_pool_file_test.go
 # gazelle:exclude server_routes_test.go
 # gazelle:exclude copy_marked_seed_test.go
 # keep
@@ -1281,12 +1324,21 @@ go_test(
         "mix_reads_test.go",
         "mix_registered_test.go",
         "mix_replay_test.go",
+        "mix_search_input_test.go",
+        "mix_search_test.go",
         "mix_target_identity_test.go",
         "mix_targets_test.go",
         "mix_topup_test.go",
         "mix_write_content_test.go",
         "oidc_subjects_test.go",
         "roster_authors_copy_test.go",
+        "search_accounting_test.go",
+        "search_kind_test.go",
+        "search_pool_file_test.go",
+        "search_prepare_test.go",
+        "search_replacement_test.go",
+        "search_replica_test.go",
+        "search_words_test.go",
         "seed_test.go",
         "sender_dispatch_test.go",
         "sender_transport_test.go",
@@ -1340,6 +1392,7 @@ go_test(
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/oidc/oidctest",
         "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire",
         "//packages/envoy/loadtest/githubfake",
@@ -1398,6 +1451,26 @@ go_test_part(
         ]),
     },
     shared = True,
+)
+
+# keep
+go_test_part(
+    name = "loadtest_search_mix_test",
+    of = "loadtest_mix_test",
+    args = [
+        "-test.run",
+        anchored(_SEARCH_CASES),
+    ],
+)
+
+# keep
+go_test_part(
+    name = "loadtest_search_pools_test",
+    of = "loadtest_mix_test",
+    args = [
+        "-test.run",
+        anchored(_SEARCH_POOL_CASES),
+    ],
 )
 
 # keep

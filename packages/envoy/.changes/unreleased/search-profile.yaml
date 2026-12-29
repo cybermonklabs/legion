@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  Load-test search text now follows a versioned aggregate profile supplied with -search-profile, pinned by SHA-256 with its observation interval, population and exclusions.
+  Search forms, space-word counts and query-level maximum lexeme-frequency classes use the profile's conditional counts, while route rates and recorded keyword/meaning scopes retain the replayed day's mix.
+  Search words and real issue keys come from the copy's English-tokenized search tables, with bounded preparation and explicit missing-class disclosures.
+  Reports show production shares and intended, offered and sent search distributions, plus cross-project key counts, without adding a run verdict rule.
+  Campaigns and cluster run Jobs retain and carry the profile input; runs without it identify their search text as diagnostic rather than production's workload.
+  Search preparation uses complete server word counts where available, runs before neighbours and warm-up within 45 minutes, and reuses private pools only within the same copy/profile-bound runner.
+  Dry campaigns alone enable explicit nearest-class and missing-group replacement, with separate wanted-class counts and pre-load availability estimates.
+  Project-size mapping reports wanted and actual copy shares beside intended, offered and sent searches.
+  Probe projects are excluded from search targets, capped key pools keep their full issue weights, and overlong generated queries are disclosed instead of sent.
+  Search preparation accepts schemas with the retired search-item fill marker removed and still recounts any listed project's incomplete word counts.
+time: 2026-12-29T14:00:00Z
