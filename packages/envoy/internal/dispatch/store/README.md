@@ -579,6 +579,32 @@ psql -c 'vacuum full public.search_items'
 
 Run it as the login that owns `search_items`: for a login that may not vacuum the table, PostgreSQL only warns and skips it.
 
+## Search vectors
+
+`search_vectors` is a copy of the vectors that a search by meaning at a past time compares: those of issues, asks and messages.
+PostgreSQL keeps a vector of `embeddings` outside its row, and the copy keeps it inside.
+Its table needs both `storage plain` on the vector and `toast_tuple_target`: without the second, PostgreSQL moves the other columns out of the row, because the row is long.
+
+The copy holds what `embeddings` holds, an old vector whose text has changed since included, and decides nothing itself: the search tests each text's own item afterwards.
+
+The server's `fill-search-vectors` repair installs the triggers that keep the copy equal, then fills it.
+A migration does not install them, because `CREATE TRIGGER` waits behind a vacuum or an index build of `embeddings`, and a migration that waits too long stops the release.
+The triggers are `ENABLE ALWAYS`, so a write of a session in replica mode reaches the copy too.
+
+`search_vectors_ready()` is true once the fill has compared every row, and only while the same four triggers stand that it ran under.
+PostgreSQL gives a trigger's catalogue row a new `xmin` each time the trigger is switched off or on, so a load that went past the triggers makes the copy not ready, also where the load switched them on again.
+The next start of a server with the `worker` role then compares every row again.
+
+The fill and the writers meet at one advisory key for each owner, as those of `meaning_vectors` do.
+A writer holds it in shared mode, and a batch tries it alone and gives way.
+Removing a copy requires `READ COMMITTED`, because a fixed snapshot misses a copy that the fill committed after it, and leaves it behind.
+
+To switch the copy off, run `update search_vectors_fill set ready = false, paused = true;`: the next search compares `embeddings`.
+The triggers stay, and keep the copy equal.
+To use it again, run `update search_vectors_fill set paused = false;` and restart a server with the `worker` role, which compares every row before the copy serves.
+
+Before you run the down migration, put a release back that does not ask for `search_vectors_ready()`.
+
 ## Meaning vectors
 
 Deleting, moving or re-embedding a vector can leave dead HNSW entries until vacuum index cleanup; PostgreSQL filters dead rows, but stale candidates can still reduce recall.
