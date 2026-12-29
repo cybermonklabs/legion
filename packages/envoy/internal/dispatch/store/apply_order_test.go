@@ -749,6 +749,14 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 		meets: "ci_reconcile_passes_outcome_check and ci_reconcile_passes_ended_with_an_outcome: an ended pass with its outcome, and one still running",
 		rows:  []map[string]string{{"outcome": "'complete'"}, {}},
 	},
+	"ci_receipt_repairs": {
+		meets: "ci_receipt_repairs_check, ci_receipt_repairs_check1, ci_receipt_repairs_check2 and ci_receipt_repairs_claim_through_check: " +
+			"a live claim of generation 1 whose answer is stored, and a key with no claim",
+		rows: []map[string]string{
+			{"claim_gen": "1", "claim_through": "1", "claim_until": "now()", "answer_stored_at": "now()"},
+			{"claim_gen": "0", "claim_through": "0", "claim_until": "null", "answer_stored_at": "null"},
+		},
+	},
 	"comment_blocks": {
 		meets: "comment_blocks_check, a block at a position and a block removed",
 		rows:  []map[string]string{{"removed_at": "null"}, {"removed_at": "'2026-01-03 00:00:00+00'"}},
