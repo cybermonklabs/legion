@@ -218,4 +218,32 @@ describe("a subagent's transcript", () => {
       { data: large, pieces: 2 },
     ]);
   });
+
+  test("a piece of a picture on a subagent's page says what that subagent's rows come from", async () => {
+    const children = new AgentStreamChildren();
+    const data = randomBytes(300).toString("base64");
+    const sources: TranscriptSources = { kind: "sessions", sessions: ["ses_child"] };
+    const cursor = children.cursor("/sessions/parent/Scout.jsonl", {
+      read: () => ({
+        ...materializedHistory<unknown>([
+          {
+            content: [{ data, mimeType: "image/png", type: "image" }],
+            isError: false,
+            role: "toolResult",
+            timestamp: 1,
+            toolCallId: "read-1",
+            toolName: "read",
+          },
+        ]),
+        transcriptSources: () => sources,
+      }),
+    });
+    const [frame] = (await page(children, cursor)).frames;
+    const image = frame?.kind === "tool-result" ? frame.result.images?.[0] : undefined;
+    if (image === undefined) throw new Error("Expected a listed picture");
+
+    const answer = await page(children, image.cursor);
+    expect(readAgentStreamImagePiece(answer, SESSION)?.image.data).toBe(data);
+    expect(answer.transcriptSources).toEqual(sources);
+  });
 });
