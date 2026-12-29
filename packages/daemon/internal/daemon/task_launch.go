@@ -241,11 +241,6 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 			}
 		}
 		if !found && queued.ID == "" && c.StopHolds() {
-			if w.projectReleaseRetake(snapshot, slot, attempt) {
-				// A project release closed and opened this task again; this take is the same task, not a new
-				// one, so the stop holds (spec R36).
-				return nil
-			}
 			position, err := w.bootStore.TaskTakePosition(ctx, snapshot.Issue, slot.Key, attempt.TeamRun, attempt.ID)
 			if err != nil {
 				return err
