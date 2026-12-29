@@ -165,7 +165,7 @@ func TestARoleMessageAndMentionWhoseRoleReadSaysItsProjectAnswersArePublishedFor
 			}
 			for i, want := range []struct{ key, expectsReply, mode, postKind, postID string }{
 				{key: message.ID + ":aside", expectsReply: "optional", mode: "aside", postKind: "message", postID: message.ID},
-				{key: model.CommentMentionIdempotencyKey(comment.ID, roleTarget, "btw"), expectsReply: "required", mode: "btw", postKind: "comment", postID: comment.ID},
+				{key: model.CommentMentionIdempotencyKey(comment.ID, roleTarget, "btw", 1), expectsReply: "required", mode: "btw", postKind: "comment", postID: comment.ID},
 			} {
 				got := published[i]
 				if got["topic"] != contracts.RoleTopicPrefix+tc.role || got["keep"] != true || got["source"] != "dispatch" ||

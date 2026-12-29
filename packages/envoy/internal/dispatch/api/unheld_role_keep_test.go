@@ -289,10 +289,10 @@ func TestARoleMentionWithNoHolderIsKeptAndHandedToLegion(t *testing.T) {
 				if found.redirect == nil || found.redirect.keepForRole != r.role || found.resolveError != "" {
 					t.Fatalf("the role resolves to %+v, want it kept for %s", found, r.role)
 				}
-				outcome := served.sendResolvedDelivery(t.Context(), resolvedDelivery{
+				outcome := served.sendResolvedDelivery(t.Context(), preparedDelivery{resolvedDelivery: resolvedDelivery{
 					target: resolvedMention(roleTarget, "aside", found), route: roleTarget, post: testDeliveredPost,
 					body: "Who holds this?", idempotencyKey: "connected-only:aside", connectedOnly: true,
-				})
+				}})
 				if outcome.failure != r.failure || outcome.envelopeID != nil || outcome.queued {
 					t.Fatalf("the connected-only send = %+v, want it refused %q with nothing kept", outcome, r.failure)
 				}

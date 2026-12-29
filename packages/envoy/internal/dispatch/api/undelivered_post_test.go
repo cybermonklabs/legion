@@ -255,7 +255,7 @@ func TestNoCommentTellsOfAMessageThatALaterReleaseSends(t *testing.T) {
 			rig.during = func() {
 				taken(t, rig, post)
 				rig.exec(t, `update message_deliveries set claimed_at = now() where message_id = $1`, post.ID)
-				rig.endKept(t, post, false)
+				rig.endKept(t, post, store.KeptDeliveryEnd{})
 			}
 		}, model.DeliveryStatePending},
 		{"its Retry is on its way", func(t *testing.T, rig *postRig, post listenerwire.DispatchPost) {

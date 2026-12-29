@@ -924,12 +924,12 @@ func requireLaterRoleExpiriesPassed(t *testing.T, db *store.Store, expiries late
 		t.Errorf("a comment calls the carried posts %s undelivered, want none: the later release settles them", told)
 	}
 	for _, behind := range expiries.behind {
-		if got := roleAttempts(t, db, behind.post); !slices.Equal(got, []roleAttempt{expiredAttempt(behind.queued)}) {
+		if got := roleAttempts(t, db, behind.post); !slices.Equal(got, []roleAttempt{expiredAttempt(behind.queued, laterRole)}) {
 			t.Errorf("the %s %s behind a carried post has the attempts %+v, want its queued one settled", behind.post.Kind, behind.post.ID, got)
 		}
 		t.Run("the receipts of the "+behind.post.Kind+" behind a carried post", func(t *testing.T) {
 			checkExpiredReceipts(t, deliveryReceipts(t, db, behind.post), behind.post, laterRole, []roleAttempt{behind.queued},
-				model.KeptDeliveryExpiredError(false))
+				hourEndedFailure(laterRole))
 		})
 	}
 }
