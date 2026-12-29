@@ -547,7 +547,8 @@ export function keepNatsCredential(
       landed = Date.now();
       if (stopped) return;
       if (reconnectsNow()) {
-        await reconnectAfterFlush(connection, () => !stopped && reconnectsNow());
+        const isOwed = owedReconnect(credential, reconnectsNow);
+        await reconnectAfterFlush(connection, () => !stopped && isOwed());
       }
     } catch (error) {
       if (stopped) return;
@@ -658,8 +659,19 @@ function seconds(ms: number): number {
   return Math.round(ms / 100) / 10;
 }
 
+function owedReconnect(
+  credential: Pick<BrokerNatsCredential, "tokenGeneration">,
+  isWanted: () => boolean
+): () => boolean {
+  const generation = credential.tokenGeneration();
+  return () => isWanted() && credential.tokenGeneration() === generation;
+}
+
 export async function followNatsCredential(
-  connection: Pick<NatsConnection, "reconnect" | "status" | "closed" | "flush" | "stats">,
+  connection: Pick<
+    NatsConnection,
+    "reconnect" | "isClosed" | "closed" | "status" | "flush" | "stats"
+  >,
   credential: SessionNatsCredential,
   boundMs: number = FOLLOW_DEADLINE_MS
 ): Promise<void> {
@@ -683,9 +695,10 @@ export async function followNatsCredential(
   const left = bound - (performance.now() - started);
   const reconnectMs = Math.max(0, Math.min(FOLLOW_RECONNECT_MS, left));
   const deadline = AbortSignal.timeout(reconnectMs);
-  let isClosed = false;
-  const reconnect = () =>
-    reconnectAfterFlush(connection, () => !isClosed && credential.awaitsAdmission());
+  const reconnect = () => {
+    const isOwed = owedReconnect(credential, credential.awaitsAdmission);
+    return reconnectAfterFlush(connection, () => !connection.isClosed() && isOwed());
+  };
   const statuses: AsyncIterable<Status> & { stop?: () => void } = connection.status();
   const back = (async () => {
     for await (const status of statuses) {
@@ -702,7 +715,6 @@ export async function followNatsCredential(
     );
   })();
   const closed = connection.closed().then(() => {
-    isClosed = true;
     throw new LoggableError("the NATS connection closed before it came back as the new session");
   });
   const late = Promise.withResolvers<never>();

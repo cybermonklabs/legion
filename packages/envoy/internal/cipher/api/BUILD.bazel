@@ -219,6 +219,7 @@ go_test(
         "//packages/envoy/cipherappops",
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
+        "//packages/envoy/githubrate",
         "//packages/envoy/internal/bus/signedrecord",
         "//packages/envoy/internal/cipher/answer",
         "//packages/envoy/internal/cipher/api/unreadablekeysettest",
