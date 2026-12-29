@@ -171,6 +171,23 @@ func TestAnInstallationsWindowsAreTheCountersFromGitHubsAnswers(t *testing.T) {
 	}
 }
 
+func TestRefusedWithoutACallerLabelUsesUnknown(t *testing.T) {
+	counter := NewCounter()
+	counter.Register("ghs_seven", "7")
+	accumulator := NewAccumulator()
+	counter.SetAccumulator(accumulator, false)
+
+	counter.Refused(t.Context(), "Bearer ghs_seven", Core)
+
+	got, _ := accumulator.Take("7")
+	want := []CallerCalls{
+		{Caller: "UNKNOWN", Calls: []CallCount{{Resource: Core, StatusClass: StatusRefused, Count: 1}}},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("calls after an unlabeled local refusal = %+v, want %+v", got, want)
+	}
+}
+
 func TestASecondaryLimitIsAHoldWithItsCause(t *testing.T) {
 	now := time.Date(2026, 12, 19, 3, 41, 30, 0, time.UTC)
 	limited := refusingServer(t, http.StatusForbidden, http.Header{"Retry-After": {"330"}, "X-Ratelimit-Remaining": {"100"}},
