@@ -1888,8 +1888,8 @@ func stopListener(logger *logging.Logger, parts listenerParts, loops listenerLoo
 	if err := parts.client.Drain(stopClientDrain); err != nil {
 		logger.Warn("nats drain error", slog.String("error", err.Error()))
 	}
-	if !parts.reports.await(shutdownCtx) {
-		logger.Warn("a report made at the end still running at shutdown")
+	if !parts.reports.await(shutdownCtx, parts.lane.forwards) {
+		logger.Warn("a delivery or a report of one still running at shutdown")
 	}
 
 	logger.Info("envoy-listener shutdown complete")

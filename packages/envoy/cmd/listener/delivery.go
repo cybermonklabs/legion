@@ -310,7 +310,7 @@ func newExceptionReport(cfg listenerDeliveryHandlerConfig, kind string, item con
 		logger:    logger,
 		lostLine:  exceptionPublishFailedLine,
 		lostLevel: slog.LevelError,
-		bytes:     reportBytes(exception, item.Topic, item.EventID, item.DedupeKey),
+		bytes:     reportBytes(exception, item.Topic, item.EventID, item.DedupeKey, recipientSession),
 		core:      client.UsesCoreTransport(exception.Topic),
 		send: func(ctx context.Context) error {
 			ctx, cancel := clock.WithShownTimeout(clk, ctx, bus.PublishBound)
@@ -365,7 +365,9 @@ func applyDeliveryOutcome(cfg listenerDeliveryHandlerConfig, item contracts.Enve
 		} else {
 			var lost func()
 			if outcome.recordAttempt {
-				attempts, sessionID := cfg.attemptCache, outcome.sessionID
+				owned := item
+				owned.DedupeKey = strings.Clone(item.DedupeKey)
+				attempts, key, sessionID := cfg.attemptCache, bus.MsgIDKey(owned), strings.Clone(outcome.sessionID)
 				lost = func() { attempts.ClearTurn(key, sessionID, attempt) }
 			}
 			if report, ok := newExceptionReport(cfg, reportKindDelivery, item, outcome.exceptionReason, outcome.sessionID, 0, lost); ok {
@@ -396,6 +398,10 @@ func listenerDeliveryHandler(cfg listenerDeliveryHandlerConfig) func(deliveryMes
 		panic("listener delivery handler built without its report keeper (reports)")
 	}
 	return func(message deliveryMessage) {
+		if !cfg.reports.raising.TryAdd() {
+			return
+		}
+		defer cfg.reports.raising.Done()
 		var item contracts.Envelope
 		if err := decodeStoredEnvelope(message.data, &item); err != nil {
 			cfg.logger.Error("listener decode failed", slog.String("error", err.Error()))

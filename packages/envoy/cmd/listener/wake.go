@@ -425,10 +425,11 @@ func startListenerReadyReports(ctx context.Context, keeper *reportKeeper, client
 	}
 	go func() {
 		var last *listenerReport
-		for {
+		for keeper.raising.TryAdd() {
 			if last == nil || !keeper.waits(last) {
 				last = wakeStore{}.publishWakeReport(keeper, client, logger, wakeReport{Kind: wakeKindReady}, freshWakeID(), wakeProject{})
 			}
+			keeper.raising.Done()
 			if keeper.clock.Sleep(ctx, interval) != nil {
 				return
 			}

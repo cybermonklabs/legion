@@ -4,9 +4,9 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
-	"errors"
 	"log/slog"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -24,7 +24,7 @@ const (
 const (
 	keptReportsMax     = 10_000
 	keptReportBytesMax = 32 << 20
-	keptReportOverhead = 1 << 10
+	keptReportOverhead = 3 << 9
 )
 
 const (
@@ -67,11 +67,11 @@ type listenerReport struct {
 	sent      func(tries int)
 	lost      func()
 
-	tries int
-	err   error
-	turn  uint64
-	kept  bool
-	over  bool
+	tries   int
+	failure string
+	turn    uint64
+	kept    bool
+	over    bool
 }
 
 func reportBytes(item contracts.Envelope, retained ...string) int {
@@ -85,6 +85,16 @@ func reportBytes(item contracts.Envelope, retained ...string) int {
 	return bytes
 }
 
+const keptFailureBytes = 256
+
+func keptFailure(err error) string {
+	text := err.Error()
+	if len(text) <= keptFailureBytes {
+		return strings.Clone(text)
+	}
+	return strings.ToValidUTF8(text[:keptFailureBytes/2]+"…"+text[len(text)-keptFailureBytes/2:], "")
+}
+
 type reportKeeper struct {
 	clock     clock.Clock
 	dropped   *metrics.Counter
@@ -94,6 +104,7 @@ type reportKeeper struct {
 	end       context.CancelFunc
 	stopping  chan struct{}
 	unsent    inflight
+	raising   inflight
 	beforeEnd func()
 
 	mu       sync.Mutex
@@ -157,7 +168,6 @@ func (k *reportKeeper) settle(report *listenerReport, tries int, err error) (wai
 		return false
 	}
 	report.tries += tries
-	report.err = err
 	cause := ""
 	switch {
 	case err == nil:
@@ -172,6 +182,7 @@ func (k *reportKeeper) settle(report *listenerReport, tries int, err error) (wai
 	}
 	first := waits && !report.kept
 	if waits {
+		report.failure = keptFailure(err)
 		k.keepLocked(report)
 	} else {
 		k.closeLocked(report)
@@ -182,7 +193,7 @@ func (k *reportKeeper) settle(report *listenerReport, tries int, err error) (wai
 	case first:
 		report.logger.Warn(reportKeptLine, report.named(slog.String("error", err.Error()))...)
 	case cause != "":
-		k.drop(report, cause, err)
+		k.drop(report, cause, err.Error())
 	case err == nil && report.sent != nil:
 		report.sent(report.tries)
 	}
@@ -235,7 +246,9 @@ func (k *reportKeeper) retry() {
 
 func (k *reportKeeper) pass() (more bool) {
 	down := map[bool]bool{}
-	for _, report := range k.inTurn(func(report *listenerReport) bool { return report.kept }) {
+	reports := k.inTurn(func(report *listenerReport) bool { return report.kept })
+	for i, report := range reports {
+		reports[i] = nil
 		if k.lifetime.Err() != nil {
 			return false
 		}
@@ -272,7 +285,7 @@ func (k *reportKeeper) waits(report *listenerReport) bool {
 	return !report.over
 }
 
-var errFirstTryUnended = errors.New("the first try had no answer yet")
+const firstTryUnended = "the first try had no answer yet"
 
 func (k *reportKeeper) stop(ctx context.Context) {
 	if k == nil {
@@ -292,31 +305,33 @@ func (k *reportKeeper) stop(ctx context.Context) {
 	k.ended = true
 	left := k.inTurnLocked(func(*listenerReport) bool { return true })
 	for _, report := range left {
-		if report.err == nil {
-			report.err = errFirstTryUnended
-		}
+		report.failure = cmp.Or(report.failure, firstTryUnended)
 		k.closeLocked(report)
 	}
 	k.mu.Unlock()
 	k.end()
 	for _, report := range left {
-		k.drop(report, reportDroppedStopped, report.err)
+		k.drop(report, reportDroppedStopped, report.failure)
 		k.unsent.Done()
 	}
 }
 
-func (k *reportKeeper) await(ctx context.Context) bool {
-	return k == nil || k.unsent.wait(ctx)
+func (k *reportKeeper) await(ctx context.Context, forwards *roleForwarder) bool {
+	if k == nil {
+		return true
+	}
+	k.raising.CloseAdmission()
+	return k.raising.wait(ctx) && forwards.wait(ctx) && k.unsent.wait(ctx)
 }
 
-func (k *reportKeeper) drop(report *listenerReport, cause string, err error) {
+func (k *reportKeeper) drop(report *listenerReport, cause, failure string) {
 	k.dropped.Inc([2]string{"kind", report.kind}, [2]string{"cause", cause})
 	level := report.lostLevel
-	if cause == reportDroppedFull {
+	if cause != reportDroppedStopped {
 		level = slog.LevelError
 	}
 	report.logger.LogEvent(level, report.lostLine, report.named(slog.String("cause", cause),
-		slog.Int("attempts", report.tries), slog.String("error", err.Error()))...)
+		slog.Int("attempts", report.tries), slog.String("error", failure))...)
 	if report.lost != nil {
 		report.lost()
 	}
