@@ -67,7 +67,7 @@ bazel test //packages/envoy/internal/dispatch/legion/fencemodel:formal_model_dis
 ```
 
 The `ci` depth runs `typecheck`, `test`, `simulate`, `exhaustive` (TLC over every reachable state, with `MODELS_JAVA=1`), the replay, and each fault, within its 5-minute limit.
-`formal_model_dispatch_fence` in this directory runs it: a small test that is not manual, so a pull request's `ci` job runs it whenever the change reaches it, with a Postgres server of its own (`services = ["postgres"]`, `bazel/go/services.bzl`), which gives the replay `DISPATCH_TEST_DATABASE_URL`.
+`formal_model_dispatch_fence` in this directory runs it: a small test that is not manual, so a pull request's `ci` job runs it when the change edits the model, its replay or a package that the required selection maps to the model, with a Postgres server of its own (`services = ["postgres"]`, `bazel/go/services.bzl`), which gives the replay `DISPATCH_TEST_DATABASE_URL`.
 The `deep` depth simulates longer traces, replays four seeds of 100 traces, and gives TLC two workers.
 
 The model leaves out a write's transactions after its first, which run the same step at the same epoch, a write that names no epoch, a transaction that wrote nothing, and the refusal of an isolation level other than read committed.
