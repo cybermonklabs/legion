@@ -448,6 +448,9 @@ func RenderJobManifest(opts JobRenderOptions) (string, error) {
 	if err := checkRunFileText(opts.RunFileData); err != nil {
 		return "", fmt.Errorf("envoy-job render: %s: %w", opts.RunFile, err)
 	}
+	if err := checkAxesHeld(plan); err != nil {
+		return "", fmt.Errorf("envoy-job render: %s: %w", opts.RunFile, err)
+	}
 	pod, job := jobDeadlines(plan.Duration)
 	override := ""
 	if opts.Observers != nil {

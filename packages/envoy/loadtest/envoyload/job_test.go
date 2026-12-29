@@ -143,6 +143,42 @@ func driverEnv(t *testing.T, job map[string]any) map[string]any {
 	return env
 }
 
+func TestTheRenderRefusesAMultiplierThatMovesAnotherAxis(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		axes string
+		want []string
+	}{
+		{axes: "{recipients_per_message_by_kind: 3}", want: []string{"phase two", "role_sends_per_s", "2 is the largest multiplier tried"}},
+		{axes: "{recipients_per_message_by_kind: 1.5}", want: []string{"phase two", "role_sends_per_s", "2 is the largest multiplier tried"}},
+		{axes: "{recipients_per_message_by_kind: 3, question_map_per_s: 0}", want: []string{"phase two", "role_sends_per_s", "2 is the largest multiplier tried"}},
+		{axes: "{role_sends_per_s: 0.5}", want: []string{"phase two", "stored_per_s_by_family", "0.9 is the smallest multiplier tried"}},
+		{axes: "{webhook_deliveries_per_s: 3}", want: []string{"phase two", "GitHub store budget", "2 is the largest multiplier tried"}},
+		{axes: "{recipients_per_message_by_kind: 2}"},
+		{axes: "{role_sends_per_s: 3}"},
+		{axes: "{question_map_per_s: 0}"},
+	} {
+		t.Run(row.axes, func(t *testing.T) {
+			t.Parallel()
+			_, err := RenderJobManifest(jobTestOptions(strings.Replace(jobTestLoadRun, "    duration: 10m\n", "    duration: 10m\n    axes: "+row.axes+"\n", 1)))
+			if len(row.want) == 0 {
+				if err != nil {
+					t.Fatalf("the render refuses a multiplier that moves no other axis: %v", err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatal("the render takes a multiplier that moves another axis")
+			}
+			for _, word := range row.want {
+				if !strings.Contains(err.Error(), word) {
+					t.Errorf("the refusal is %q, want it to name %q", err, word)
+				}
+			}
+		})
+	}
+}
+
 func TestTheJobManifestCarriesTheBuildFarmsFields(t *testing.T) {
 	t.Parallel()
 	job := renderJobForTest(t, jobTestOptions(jobTestLoadRun))
@@ -188,6 +224,9 @@ func TestTheJobManifestCarriesTheBuildFarmsFields(t *testing.T) {
 	pod := at("spec", "template", "spec").(map[string]any)
 	if pod["restartPolicy"] != "Never" || pod["automountServiceAccountToken"] != false || pod["activeDeadlineSeconds"] != wantPod {
 		t.Errorf("restartPolicy %v automountServiceAccountToken %v activeDeadlineSeconds %v (want %d)", pod["restartPolicy"], pod["automountServiceAccountToken"], pod["activeDeadlineSeconds"], wantPod)
+	}
+	if want := int(DeadlineReserve.Seconds()); pod["terminationGracePeriodSeconds"] != want {
+		t.Errorf("terminationGracePeriodSeconds %v, want %d: the part of the deadline kept for the attempt's end", pod["terminationGracePeriodSeconds"], want)
 	}
 	if _, ok := pod["runtimeClassName"]; ok {
 		t.Error("the pod names a runtimeClassName")

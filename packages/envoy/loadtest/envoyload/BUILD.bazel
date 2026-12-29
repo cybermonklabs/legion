@@ -11,6 +11,7 @@ go_library(
         "api_audit.go",
         "api_subjects.go",
         "auth.go",
+        "axes_held.go",
         "brokerstandin.go",
         "build.go",
         "call_connection.go",

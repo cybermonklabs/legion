@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The Envoy load harness refuses an axis multiplier at Job render when its planned load misses the profile's targets by more than 20%, and reports an alternative factor whose plan passes. The scheduler, committed runs and stress profiles are unchanged.
+
+  Harness Jobs give the driver the existing 300-second deadline reserve after SIGTERM, instead of 30 seconds, so shutdown can write its end record within its 120-second finalization bound.
+time: 2026-12-29T07:03:00Z
+custom:
+  Issue: INFRA-8816

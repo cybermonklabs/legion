@@ -237,26 +237,6 @@ func checkRampUnderItsWindow(schedule Schedule, ramp time.Duration) error {
 	return errors.Join(problems...)
 }
 
-func checkOfferedAsJudged(profile ResolvedProfile, schedule Schedule, ramp, steady time.Duration, stored []StoredMessage) error {
-	actions := loadActions(&EventContext{}, schedule, ScheduleRunOptions{profileReads: func(int) bool { return false }})
-	planned := stepLoad(ScheduleKept{actions: actions, timings: make([]loadTiming, len(actions))}, ramp, schedule.Duration, nil, nil).Steady
-	const recipients = "recipients_per_message_by_kind"
-	for axis, want := range (owedStep{profile: profile, duration: steady}).plannedAxes(float64(len(stored))) {
-		if strings.HasPrefix(axis, recipients) && !nearOwed(planned[axis].Planned, want) {
-			return fmt.Errorf("the schedule plans %g of %s, and the judge asks for %g", planned[axis].Planned, axis, want)
-		}
-	}
-	const families = "stored_per_s_by_family"
-	rates := map[string]float64{}
-	for _, message := range stored {
-		rates[message.Family] += 1 / steady.Seconds()
-	}
-	if differs := axisDiffers(map[string]map[string]float64{families: rates}, profileComponents(profile.Axes), families, 1, offeredTolerance, offeredSlack(families, steady)); len(differs) > 0 {
-		return fmt.Errorf("the schedule stores %s, beyond what the judge allows", strings.Join(differs, ", "))
-	}
-	return nil
-}
-
 func TestEveryCommittedRunHasAFeasibleSchedule(t *testing.T) {
 	t.Parallel()
 	type window struct {
@@ -285,7 +265,9 @@ func TestEveryCommittedRunHasAFeasibleSchedule(t *testing.T) {
 					err = checkRampUnderItsWindow(schedule, ramp)
 				}
 				if err == nil {
-					err = checkOfferedAsJudged(profile, schedule, ramp, steady, stored)
+					if issues := plannedIssues(profile, schedule, ramp); len(issues) > 0 {
+						err = errors.New(strings.Join(issues, "; "))
+					}
 				}
 				if questions := len(schedule.QuestionMaps); err == nil && (questions == 0) != (profile.Axes.QuestionMapPerS.Value == 0) {
 					err = fmt.Errorf("%d question maps at a rate of %g/s", questions, profile.Axes.QuestionMapPerS.Value)

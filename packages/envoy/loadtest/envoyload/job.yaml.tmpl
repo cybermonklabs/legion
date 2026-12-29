@@ -50,7 +50,7 @@ spec:
       restartPolicy: Never
       automountServiceAccountToken: false
       activeDeadlineSeconds: {{.PodDeadlineSeconds}}
-      terminationGracePeriodSeconds: 30
+      terminationGracePeriodSeconds: {{.ReserveSeconds}}
       # A new volume belongs to root; the containers run as another user.
       securityContext:
         fsGroup: 1000

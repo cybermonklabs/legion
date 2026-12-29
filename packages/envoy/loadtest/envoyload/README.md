@@ -208,6 +208,8 @@ Prometheus supplies pending/firing alerts through `/api/v1/alerts` and the inact
 
 The harness is on the branch `rigs/envoy-load` and not on `main`, so check out that branch, or a branch of your own from it.
 No `ci` watches it: where `main` changed something that the harness reads, merge `main` into the branch and run this package's tests once before you trust a run.
+For a change to the harness, branch from `rigs/envoy-load`, open a short draft pull request against it, and have its diff read.
+After the checks that the change reaches pass, push that same commit to `rigs/envoy-load`; do not squash or merge the draft into another commit.
 A run names the harness's commit and each build under test apart, so a run file can measure any build of the listener and of Dispatch, by `commit` or `digest` ("Builds"), without a change of the harness.
 
 Take the run file of the check that you need from "The checks of side A", or write one of your own ("The run file").
@@ -407,7 +409,7 @@ The driver sets `ENVOY_RELAY_LOG=1`, which turns on the delivery change's relay 
 | `scale` | `"1"` | `"1"`, `"10"` (the ten-times rule), `fanout` or `topics` (the two stress profiles). Refused beside `steps`. |
 | `steps` | none | The stepped schedule: the multiples of the one-times profile, one step each. R4's runs use `[1, 2, 4, 6, 8, 10]`. |
 | `step_duration` | required with `steps` | Each step's duration after its ramp. |
-| `axes` | `{}` | A multiplier for each axis, by the axis's name; each other axis stays at its value. Two axes that set the stores of one family are refused together, since one would overwrite the other: `stored_per_s_by_family` and `recipients_per_message_by_kind` set every family's, `webhook_deliveries_per_s` GitHub's, `session_starts_and_ends_per_min` at 2 the resume family's, and `role_sends_per_s` under 1 the agent and kept families'. |
+| `axes` | `{}` | A multiplier for each axis, by the axis's name. The render plans each multiplied phase and refuses one that misses its target or moves another axis beyond 20%, naming the axes and the planned and target numbers. Its refusal also tries nearby factors and names one that holds; it does not claim an exact maximum. The allocation factors for a doubled axis are below ("The axes and their measures"). Two axes that set the stores of one family are refused together, since one would overwrite the other: `stored_per_s_by_family` and `recipients_per_message_by_kind` set every family's, `webhook_deliveries_per_s` GitHub's, `session_starts_and_ends_per_min` at 2 the resume family's, and `role_sends_per_s` under 1 the agent and kept families'. |
 | `ramp` | `0s` | The time from the start of the phase's schedule to its steady window. A step first starts its sessions and binds its roles (`prepared_at` in the record), and its schedule's clock starts once they all have (`started_at`). Offered rates rise linearly from zero to the profile's rate during the ramp, each stored family and each webhook event on its own, with half-rate integrated warmup. The kept-role sends start with the steady window, because each one claims a role that its session then holds. That warmup consumes none of the steady window's planned counts or burst. |
 | `duration` | required without `steps` | The steady window's length: offered load is measured from the ramp's end (`ramp_end_at`) to the end of the schedule (`ended_at`; later where the step's last event outlasts it), before the settle. |
 | `replay_rate_per_s` | none | Replays the run's corpus at this rate in place of the profile's webhook axis and its webhook-caused stores for the phase. |
@@ -860,6 +862,8 @@ They stay out of the offered load and of the phase's storage-to-receipt times, a
 | `unreadable_role_frame_kept` | drive | none | Publishes to the role's kept lane `notifications.envoy.kept.role.<role>` a frame whose role no read can tell, and waits for the sweep that walks the kept lanes, which each listener runs every 5 minutes. | reads `kept_lane_error_line`: the kept-lane walk's ERROR line `listener kept role message cannot be decoded`, in either listener's log, with the error it names | `drives.unreadable_role_frame_kept` |
 
 <!-- envoyload:catalogue:end -->
+
+For `interest_registration`, the `after_deregister` suffix in the recorded field names means after removal of the session's interest, not after the end of its session.
 
 A drive event runs at whatever build its run names, so the work that runs the drives can run each at its fix's build and at that build's first parent.
 A run may declare the catalogue drives it covers with `drive_coverage`.
@@ -1379,7 +1383,8 @@ A steady window must store at least its two-minute burst, and each minute must h
 One construction plans every step, and it refuses an infeasible window with its available and required store counts.
 At the provisional profile the shortest accepted window of whole minutes is 5 minutes, at one and at ten times.
 Lengthen the window: a lower burst or fewer stores would be another profile.
-The render resolves a run file's axes and builds no schedule, so a refused window ends the run after its servers start and before any load.
+For a phase with an axis multiplier other than 0 or 1, the render also builds its schedule and checks the planned axes.
+For other phases, a refused window ends the run after its servers start and before any load.
 `TestEveryCommittedRunHasAFeasibleSchedule` builds the schedule of each phase and step of the run files and the controls without a cluster, and fails where a second of a ramp asks for more than the busiest second of its steady window.
 `TestTenTimesAndStressScalesHaveFeasibleSchedules` covers the `10`, `fanout` and `topics` scales.
 Run the committed-run test on a changed run file under `runs/` before its Job.
@@ -1451,8 +1456,25 @@ An unresolved release stops the run before the next population is prepared.
 Shared sessions carry into the next phase, whose normal setup registers its concrete follows and claims its own roles.
 The final successful phase keeps its live sessions and initial claims for the final observer hooks and workload cut.
 
-Each axis scales alone: the resolver keeps every axis independent of the others.
+An axis scales alone when the planned load meets its multiplied target and keeps every other axis within 20% of its own target.
+The render computes this comparison for explicit `axes`; it leaves `scale`, `steps` and the two stress profiles unchanged.
+It changes no schedule: an unsupported multiplier is refused before the Job is written.
+The driver does not repeat this check, so the coupled-axis control can still run its patched schedule and fail the judge.
 A multiplier of 2 on a distribution axis doubles each value, so its mean doubles and its shape stays.
+The provisional construction uses these allocation factors at 2:
+
+| Doubled axis | Planned allocation |
+| --- | --- |
+| `stored_per_s_by_family` | Each stored family uses 1.68 times its baseline budget, within 20% of the doubled target; role sends use 1.16 times their baseline rate. |
+| `recipients_per_message_by_kind` | Legion, Dispatch, session-resume and other stores use 0.815 times their baseline budgets; GitHub, Slack and kept stores stay unchanged. Agent stores rise about 5.9%, and role sends use 1.185 times their baseline rate. The largest planned move of another axis is 18.5%. |
+| `webhook_deliveries_per_s` | Fixed notifying GitHub events use 1.62 times their baseline arrivals, while the GitHub store budget uses 1.18 times its baseline. |
+| `session_starts_and_ends_per_min` | Resume stores use 1.1 times their baseline budget; each session end produces one resume store. |
+
+These factors hold each other axis within 20%, not exactly at its baseline value.
+Other factors are accepted wherever the computed plan meets the same rule.
+The refusal tries raised factors `10`, `5`, `4`, `3`, `2`, `1.5`, `1.25`, `1.1`, largest first and no larger than the requested factor or 2.
+For a reduction it tries `0.1`, `0.25`, `0.5`, `0.75`, `0.9`, smallest first and no smaller than requested.
+It reports only a factor whose plan passes in that phase, not an unmeasured continuous limit.
 Each session's registration interval is the live sessions divided by the registrations a second.
 Recipient counts come from the concrete subject and the sessions' actual follows, not from extra sends to the requested recipients.
 `TestEachAxisScalesAloneAndLeavesTheOthers` builds the schedule of each phase of `runs/h-v-profiles-axes.yaml` and holds what it offers to the committed values, with the phase's own axis doubled, within the 20% that the judge allows the run.
@@ -1546,6 +1568,9 @@ The script writes each under the same condition, that no object of its name exis
 | A8 | started | a load run writes no event part for 10 minutes ("The progress watch") | the driver ends the run at once, runs the same finalization and writes `failed.json` with `status: failed` and the `workload` failure `no progress for 10m0s`; its driver exits non-zero, as at every failed attempt |
 
 A pod that failed before its driver started leaves a folder with neither `started.json` nor an end record: `ReadAttemptState` gives that attempt the time of its first object, and reads it as killed (row A5) once the Job has ended.
+The Job gives the pod 300 seconds after `SIGTERM`, derived from `DeadlineReserve`, to stop its workload and write the end record.
+The 120-second finalization bound starts at the workload cut, not at the signal.
+A node removed before the driver finishes can leave no end record; once the Job ends, that attempt is killed (row A5), never a passing run.
 
 `complete` says that the attempt ran and stored its evidence; the judge decides each clause.
 

@@ -28,6 +28,8 @@ The three share one module, which pins their dependency versions, and one image;
   An executable workload resolves publications, caller identities, session follows and synthetic-reader filters together, because an expected recipient must not create another physical store.
   Observed stream identities, accepted registrations and consumer lifetimes remain the evidence for offered load; planned populations never overwrite those observations.
   Grounded profile targets remain independent of the physical construction and its observed counts; synthetic replicas reproduce missing reader roles without multiplying real programs.
+  At render, an explicit axis multiplier is accepted only when its planned load meets the profile's targets within 20%; changing one axis cannot silently move another beyond that tolerance.
+  This check changes no schedule, and the runtime judge still compares the observed load independently.
   One synthetic daemon serves the whole run with contiguous state sequences, because Dispatch spaces its whole reads one minute apart; each phase's terminal event proves admission before that phase's measurement ends.
 
 - The secrets broker (`cmd/cipherd`) is a product of its own; `agent-secrets` (`cmd/cipher`) is its client.
