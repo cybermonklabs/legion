@@ -71,6 +71,7 @@ func appTestHooks(boot bootConfig, built *routes.AppContextOptions) {
 	}
 	built.TestHooks.Enabled = true
 	built.TestHooks.SafeDelete = boot.SafeDeleteHooks
+	built.TestHooks.FrozenSearch = boot.GoingFrozenSearch
 	built.TestHooks.BeforeDeliveryCommit = beforeDeliveryCommit(boot.DeliveryCommit)
 }
 

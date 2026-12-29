@@ -179,7 +179,7 @@ type knownSessionsOpts struct {
 	touches    KnownSessionTouches
 	openings   func(nats.JetStreamContext) nats.JetStreamContext
 	counters   KnownSessionCounters
-	bucketWrap bucketWrapHook
+	bucketWrap bus.KeyValueWrap
 	repairs    func(error)
 }
 
@@ -256,7 +256,7 @@ type KnownSessions struct {
 	touches          KnownSessionTouches
 	openings         func(nats.JetStreamContext) nats.JetStreamContext
 	counters         KnownSessionCounters
-	bucketWrap       bucketWrapHook
+	bucketWrap       bus.KeyValueWrap
 	repairs          func(error)
 
 	mu                sync.RWMutex

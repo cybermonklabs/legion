@@ -452,14 +452,14 @@ func keepFailed(err error) (SessionConsumerStart, recreateCause, *judgedEnd, err
 }
 
 func (s *SessionConsumers) requeueUnacked(ctx context.Context, name string, config jetstream.ConsumerConfig) (*jetstream.ConsumerInfo, error) {
-	short := config
-	if !s.requeueFaulted() {
+	short, hooks := config, s.requeueHooksNow()
+	if !hooks.faulted() {
 		short.AckWait = requeueAckWait
 	}
 	info, err := s.upsert(ctx, name, short, "update")
 	if err == nil && info.NumWaiting == 0 {
 		var held bool
-		if held, err = s.requeueHeld(ctx); !held {
+		if held, err = hooks.held(ctx); !held {
 			err = clock.Real().Sleep(ctx, requeueWait)
 		}
 	}

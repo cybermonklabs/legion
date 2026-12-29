@@ -7,7 +7,6 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 go_library(
     name = "session",
     srcs = [
-        "bucket_wrap_nohooks.go",
         "bucket_wrap_testhooks.go",
         "claim.go",
         "delete.go",
@@ -152,7 +151,7 @@ go_test(
 )
 
 # session_test compiles with testhooks, so only this target runs what the package compiles without it
-# (nohooks.go, bucket_wrap_nohooks.go).
+# (nohooks.go).
 # keep
 go_test_part(
     name = "session_untagged_test",

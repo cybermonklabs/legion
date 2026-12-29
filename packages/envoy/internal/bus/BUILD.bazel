@@ -36,6 +36,8 @@ go_library(
         "keeper.go",
         "kept_expiry.go",
         "kept_next.go",
+        "key_value_wrap_nohooks.go",
+        "key_value_wrap_testhooks.go",
         "kv.go",
         "kv_copied.go",
         "kv_create.go",

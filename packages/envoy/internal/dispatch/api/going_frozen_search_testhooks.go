@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package api
 
 import (
@@ -101,13 +103,17 @@ func (f *GoingFrozenSearch) next(project, words string) (displaymodel.SearchResp
 	return read, number, time.Duration(read.TookMS) * time.Millisecond, true
 }
 
-func (s *server) goingFrozenSeed(requestID, project, words string, local func(context.Context, string) (going.Found, error)) func(context.Context, string) (going.Found, error) {
+func (s *server) goingSeed(requestID, project, words string, local func(context.Context, string) (going.Found, error)) func(context.Context, string) (going.Found, error) {
+	frozen := s.deps.TestHooks.FrozenSearch
+	if frozen == nil {
+		return local
+	}
 	var seeded atomic.Bool
 	return func(ctx context.Context, q string) (going.Found, error) {
 		if q != words || !seeded.CompareAndSwap(false, true) {
 			return local(ctx, q)
 		}
-		found, number, took, held := s.deps.GoingFrozenSearch.next(project, words)
+		found, number, took, held := frozen.next(project, words)
 		if !held {
 			return going.Found{}, errGoingQuestionNotFrozen
 		}

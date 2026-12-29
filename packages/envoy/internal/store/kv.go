@@ -145,7 +145,7 @@ type openOpts struct {
 	roleWatch      []kvwatch.Option
 	legacySubjects LegacySubjectCounter
 	reaperCounters ReaperCounters
-	bucketWrap     bucketWrapHook
+	bucketWrap     bus.KeyValueWrap
 	roleScan       roleScanSeams
 	requestWait    time.Duration
 	staleBound     time.Duration
@@ -236,7 +236,7 @@ func Open(ctx context.Context, conn *nats.Conn, options ...OpenOption) (*Registr
 	if err != nil {
 		return nil, err
 	}
-	kv = opts.bucketWrap.apply(kv)
+	kv = opts.bucketWrap.Apply(kv)
 	roleKV, err := bus.EnsureKeyValue(ctx, conn, js, &nats.KeyValueConfig{Bucket: bus.RoleClaimBucket, Replicas: opts.replicas, Storage: nats.FileStorage})
 	if err != nil {
 		return nil, err

@@ -36,6 +36,7 @@ type bootTestSettings struct {
 	OIDCGiveUp               clock.Deadline
 	CreateStaged             bool
 	DeliveryCommit           string
+	GoingFrozenSearch        *api.GoingFrozenSearch
 }
 
 var testSettingRows = []setting{

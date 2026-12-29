@@ -24,6 +24,8 @@ func (*Client) lifeEndGateForTest() {}
 
 type requeueHooks struct{}
 
-func (*SessionConsumers) requeueFaulted() bool { return false }
+func (*SessionConsumers) requeueHooksNow() requeueHooks { return requeueHooks{} }
 
-func (*SessionConsumers) requeueHeld(context.Context) (held bool, err error) { return false, nil }
+func (requeueHooks) faulted() bool { return false }
+
+func (requeueHooks) held(context.Context) (held bool, err error) { return false, nil }

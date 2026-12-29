@@ -87,19 +87,17 @@ func (s *SessionConsumers) SetRequeueFault(fault func() bool) {
 	s.requeueHooks.fault = fault
 }
 
-func (s *SessionConsumers) requeueFaulted() bool {
+func (s *SessionConsumers) requeueHooksNow() requeueHooks {
 	s.pendingMu.Lock()
-	fault := s.requeueHooks.fault
-	s.pendingMu.Unlock()
-	return fault != nil && fault()
+	defer s.pendingMu.Unlock()
+	return s.requeueHooks
 }
 
-func (s *SessionConsumers) requeueHeld(ctx context.Context) (held bool, err error) {
-	s.pendingMu.Lock()
-	hold := s.requeueHooks.hold
-	s.pendingMu.Unlock()
-	if hold == nil {
+func (h requeueHooks) faulted() bool { return h.fault != nil && h.fault() }
+
+func (h requeueHooks) held(ctx context.Context) (held bool, err error) {
+	if h.hold == nil {
 		return false, nil
 	}
-	return true, hold(ctx)
+	return true, h.hold(ctx)
 }

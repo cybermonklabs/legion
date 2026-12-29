@@ -69,7 +69,7 @@ func (s *KnownSessions) openBucket(ctx context.Context, conn *nats.Conn) (bus.Ke
 		s.bucketMissing.Store(errors.Is(err, bus.ErrBucketMissing))
 	}
 	if err == nil {
-		kv = s.bucketWrap.apply(kv)
+		kv = s.bucketWrap.Apply(kv)
 	}
 	return kv, err
 }

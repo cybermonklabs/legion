@@ -29,6 +29,10 @@ type TestHooks struct {
 	Models map[string]reviewer.Model
 	// SafeDelete are the test switches shared with the document service.
 	SafeDelete *safedeletehooks.Switches
+	// FrozenSearch gives the card's seeding search production's recorded answer to a question in
+	// place of the local search (cmd/dispatch: DISPATCH_TEST_GOING_FROZEN_SEARCH). nil searches
+	// the server's own store.
+	FrozenSearch *GoingFrozenSearch
 	// BeforeDeliveryCommit is what a test process runs inside the transaction of every write
 	// that makes a delivery, after its write batch and before its commit, with the kind and the
 	// id of the post it writes; its error rolls that write back. nil runs nothing; only a test

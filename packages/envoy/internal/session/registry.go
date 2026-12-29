@@ -170,7 +170,7 @@ type sessionRegistryOpts struct {
 	log               *slog.Logger
 	now               func() time.Time
 	clock             envoyclock.Clock
-	bucketWrap        bucketWrapHook
+	bucketWrap        bus.KeyValueWrap
 }
 
 func WithSessionReplicas(n int) SessionRegistryOption {
@@ -433,7 +433,7 @@ func OpenSessionRegistry(ctx context.Context, conn *nats.Conn, options ...Sessio
 	if err != nil {
 		return nil, err
 	}
-	kv = opts.bucketWrap.apply(kv)
+	kv = opts.bucketWrap.Apply(kv)
 	if _, err := bus.SetKeyValueMaxAge(ctx, conn, js, bus.SessionBucket, opts.maxAge); err != nil {
 		return nil, err
 	}
