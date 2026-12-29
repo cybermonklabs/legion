@@ -399,6 +399,13 @@ stack runs with both settings. An end that was stored before that is not lost: t
   `broker: the login that cuts NATS connections signed in` comes at each login of the broker there: once
   for each server at a start, more often while the hub's one address leads to a server that the broker
   already has, and again every few minutes, since that login ends too.
+- **The same login looks for a session that asks for another list of projects.** It then ends no
+  connection, writes no such line and counts nothing as overdue. An agent that is started again with
+  another list is let in once no server holds a connection of its session, and else at the end of the
+  first list ("One list of projects" in `packages/envoy/infra/docs/nats-hub.md`). When these looks fail,
+  one line says so,
+  `broker: the looks for sessions that ask for another list of projects failed, …`, and one that they
+  work again; meanwhile each such session waits for that end.
 
 **To end one pod of a service, or a Google service account's tokens**, the operator's entry of
 `BROKER_NATS_SERVICES` sends `POST /v1/nats/ends` with its platform token and a `reason`:
