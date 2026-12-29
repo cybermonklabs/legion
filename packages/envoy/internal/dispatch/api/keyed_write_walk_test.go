@@ -9,9 +9,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -602,6 +604,30 @@ type keyedState struct {
 	counts  map[string]int
 	broker  map[string]tourBrokerEffect
 	serials map[keyedColumn]keyedColumn
+	xids    map[keyedColumn]bool
+	fresh   []string
+}
+
+var keyedFreshPattern = regexp.MustCompile(`\b[0-9a-f]{8}\b`)
+
+func (call keyedCall) fresh(t *testing.T) []string {
+	t.Helper()
+	sent := call.request(t)
+	named := sent.URL.Path
+	if sent.Body != nil {
+		body, err := io.ReadAll(sent.Body)
+		if err != nil {
+			t.Fatalf("read what the request names: %v", err)
+		}
+		named += " " + string(body)
+	}
+	var fresh []string
+	for _, word := range keyedFreshPattern.FindAllString(readerUUIDPattern.ReplaceAllString(named, ""), -1) {
+		if !slices.Contains(fresh, word) {
+			fresh = append(fresh, word)
+		}
+	}
+	return fresh
 }
 
 func (call keyedCall) stateBefore(t *testing.T) keyedState {
@@ -609,10 +635,13 @@ func (call keyedCall) stateBefore(t *testing.T) keyedState {
 	if call.tour.secrets != nil {
 		call.tour.secrets.useState()
 	}
+	fresh := call.fresh(t)
 	if _, err := call.tour.database.Pool.Exec(t.Context(), `update agent_tokens set last_used_at = now()`); err != nil {
 		t.Fatalf("stamp the personal tokens' last use: %v", err)
 	}
-	return call.state(t)
+	state := call.state(t)
+	state.fresh = fresh
+	return state
 }
 
 func (call keyedCall) state(t *testing.T) keyedState {
@@ -636,10 +665,11 @@ func (call keyedCall) state(t *testing.T) keyedState {
 	for table, rows := range snapshot {
 		tables[table] = fmt.Sprintf("%d:%x", len(rows), sha256.Sum256([]byte(strings.Join(rows, "\n"))))
 	}
+	serials, xids := keyedColumns(t, database)
 	return keyedState{
 		rows: snapshot, tables: tables, proofs: dpopProofRows(t, database),
 		owners: sessionOwnerRows(t, database), counts: counts,
-		broker: broker, serials: keyedSerials(t, database),
+		broker: broker, serials: serials, xids: xids,
 	}
 }
 
@@ -838,7 +868,17 @@ var keyedMeasured = []keyedColumn{
 
 var keyedEventReferences = []string{"event_id", "event_ids", "_event", "source_seq"}
 
-func keyedSerials(t *testing.T, database *store.Store) map[keyedColumn]keyedColumn {
+var keyedCoverageInputs = []string{"created_at", "embedding_id", "embedding_xmin", "version_id", "version_xmin", "content_hash", "title"}
+
+var keyedUnnaming = []keyedColumn{
+	{"doc_updates", "update"},
+	{"artifact_versions", "doc_update_row"},
+	{"search_coverage_issues", "inputs.created_at"},
+	{"search_coverage_issues", "inputs.embedding_xmin"},
+	{"search_coverage_issues", "inputs.version_xmin"},
+}
+
+func keyedColumns(t *testing.T, database *store.Store) (map[keyedColumn]keyedColumn, map[keyedColumn]bool) {
 	t.Helper()
 	rows, err := database.Pool.Query(t.Context(), `
 		with serial as (
@@ -849,32 +889,42 @@ func keyedSerials(t *testing.T, database *store.Store) map[keyedColumn]keyedColu
 			where c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'p')
 			  and (a.attidentity <> '' or pg_get_expr(d.adbin, d.adrelid) like 'nextval(%')
 		)
-		select relname, attname, relname, attname from serial
+		select relname, attname, relname, attname, false from serial
 		union all
-		select c.relname::text, a.attname::text, serial.relname, serial.attname
+		select c.relname::text, a.attname::text, serial.relname, serial.attname, false
 		from serial
 		join pg_constraint k on k.contype = 'f' and k.confrelid = serial.oid and k.confkey = array[serial.attnum]
 		join pg_class c on c.oid = k.conrelid
-		join pg_attribute a on a.attrelid = k.conrelid and a.attnum = k.conkey[1]`)
+		join pg_attribute a on a.attrelid = k.conrelid and a.attnum = k.conkey[1]
+		union all
+		select c.relname::text, a.attname::text, ''::text, ''::text, true
+		from pg_class c
+		join pg_attribute a on a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped
+		where c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'p')
+		  and a.atttypid = 'xid8'::regtype`)
 	if err != nil {
-		t.Fatalf("read the columns that a sequence fills: %v", err)
+		t.Fatalf("read sequence and transaction columns: %v", err)
 	}
 	defer rows.Close()
 	readSeq := keyedColumn{"ci_check_map_heads", "read_seq"}
 	serials := map[keyedColumn]keyedColumn{readSeq: readSeq}
+	xids := map[keyedColumn]bool{}
 	for rows.Next() {
 		var held, of keyedColumn
-		if err := rows.Scan(&held.table, &held.name, &of.table, &of.name); err != nil {
-			t.Fatalf("read a column that a sequence fills: %v", err)
+		var transaction bool
+		if err := rows.Scan(&held.table, &held.name, &of.table, &of.name, &transaction); err != nil {
+			t.Fatalf("read a sequence or transaction column: %v", err)
 		}
-		if _, own := serials[held]; !own || held == of {
+		if transaction {
+			xids[held] = true
+		} else if _, own := serials[held]; !own || held == of {
 			serials[held] = of
 		}
 	}
 	if err := rows.Err(); err != nil {
-		t.Fatalf("read the columns that a sequence fills: %v", err)
+		t.Fatalf("read sequence and transaction columns: %v", err)
 	}
-	return serials
+	return serials, xids
 }
 
 func keyedRows(t *testing.T, database *store.Store) map[string][]string {
@@ -1011,6 +1061,17 @@ func (order keyedAskOrder) sharedBy(table string, row map[string]json.RawMessage
 		if json.Unmarshal(row["item_id"], &ask) == nil {
 			return order.issues[ask]
 		}
+	case "backlink_pending":
+		var kind, key string
+		if json.Unmarshal(row["kind"], &kind) == nil && json.Unmarshal(row["key"], &key) == nil {
+			mark := "#"
+			if strings.HasSuffix(kind, "_block_row") {
+				mark = "/"
+			}
+			if owner, _, block := strings.Cut(key, mark); block {
+				return kind + " " + owner
+			}
+		}
 	}
 	return ""
 }
@@ -1039,10 +1100,22 @@ func (names *keyedNames) row(t *testing.T, table, text string) keyedRow {
 	if err := decoder.Decode(&value); err != nil {
 		t.Fatalf("read a row of %s: %v", table, err)
 	}
+	for column := range names.after.xids {
+		if column.table == table && value[column.name] != nil {
+			value[column.name] = "<transaction>"
+		}
+	}
 	if table == "events" {
 		if seqs, shared := names.asks.seqs[fmt.Sprint(value["id"])]; shared {
 			value["seq"] = seqs
 		}
+	}
+	if inputs, held := value["inputs"].(string); held && table == "search_coverage_issues" {
+		parts := map[string]any{}
+		for at, part := range strings.SplitN(inputs, ":", len(keyedCoverageInputs)) {
+			parts[keyedCoverageInputs[at]] = part
+		}
+		value["inputs"] = parts
 	}
 	var row keyedRow
 	names.fields(table, "", "", value, &row)
@@ -1067,7 +1140,12 @@ func (names *keyedNames) fields(table, path, member string, value any, row *keye
 			return
 		}
 	case string:
-		text = strconv.Quote(value)
+		text = strconv.Quote(keyedFreshPattern.ReplaceAllStringFunc(value, func(word string) string {
+			if at := slices.Index(names.before.fresh, word); at >= 0 {
+				return fmt.Sprintf("<fresh %d>", at+1)
+			}
+			return word
+		}))
 	case json.Number:
 		text = names.number(table, path, member, value.String())
 	}
@@ -1132,7 +1210,10 @@ func (names *keyedNames) object(t *testing.T, id string) string {
 			for _, row := range rows {
 				if strings.Contains(row, id) {
 					row = readerUUIDPattern.ReplaceAllString(strings.ReplaceAll(row, id, "<self>"), "<uuid>")
-					holders = append(holders, table+" "+fmt.Sprint(names.row(t, table, row)))
+					naming := slices.DeleteFunc(names.row(t, table, row), func(field keyedField) bool {
+						return slices.Contains(keyedUnnaming, keyedColumn{table, strings.TrimPrefix(field.path, ".")})
+					})
+					holders = append(holders, table+" "+fmt.Sprint(naming))
 				}
 			}
 		}
