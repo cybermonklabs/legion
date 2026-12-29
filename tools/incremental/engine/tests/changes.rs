@@ -2471,3 +2471,120 @@ fn what_the_store_has_under_a_digest_has_it_also_where_the_output_is_written_mea
         assert!(store.restore(&content, &scratch.path("back")).unwrap(), "{content} does not come back");
     }
 }
+
+/// Writes "decided u" whenever the engine asks whether a unit may be kept, which it does for every unit that it decides.
+fn decides<'a>(log: &'a std::cell::RefCell<Vec<String>>) -> impl FnMut(Option<&str>, &Question) -> Given + 'a {
+    move |_, asked| {
+        if let Question::MayKeep(unit) = asked {
+            log.borrow_mut().push(format!("decided {unit}"));
+        }
+        yes(asked)
+    }
+}
+
+/// The units that were decided before this line of the log.
+fn decided_before(log: &[String], line: &str) -> BTreeSet<String> {
+    let place = log.iter().position(|one| one == line).unwrap_or_else(|| panic!("no {line} in {log:?}"));
+    log[..place].iter().filter_map(|one| one.strip_prefix("decided ").map(str::to_owned)).collect()
+}
+
+/// A unit goes to the plug-in as soon as its wave is decided, and not after the last wave. `w` is in the first wave and
+/// has to run; `u0`, `u1` and `u2` stand one behind the other and are all kept. With the order from before, `u2` was
+/// decided before `w` ran.
+#[test]
+fn a_unit_is_given_out_as_soon_as_its_wave_is_decided() {
+    let scratch = Scratch::new();
+    scratch.write("in", "1");
+    let log = std::cell::RefCell::new(Vec::new());
+    let run = |name: &str| {
+        log.borrow_mut().push(format!("ran {name}"));
+        let out = format!("{name}.out");
+        scratch.write(&out, name);
+        let asked = if name == "w" { vec![Asked::Alone(file("in"))] } else { Vec::new() };
+        with_path(done(name, asked), "text", &out)
+    };
+    let units = vec![unit("w"), unit("u0"), needs("u1", &["u0"]), needs("u2", &["u1"])];
+    let mut plugin = Closures::new(units, decides(&log), run);
+    runs_then_keeps(&scratch, &mut plugin);
+    scratch.write("in", "2");
+    log.borrow_mut().clear();
+    let ends = scratch.drive(&mut plugin);
+    assert!(matches!(ends["w"], End::Ran(..)), "{ends:?}");
+    assert!(["u0", "u1", "u2"].iter().all(|unit| ends[*unit] == KEPT), "{ends:?}");
+    let log = log.borrow();
+    let before = decided_before(&log, "ran w");
+    assert!(!before.contains("u2"), "the last wave was decided before w ran: {log:?}");
+    assert!(before.contains("w"), "w ran before it was decided: {log:?}");
+}
+
+/// A unit that turned out to read what another one makes is still not decided while that one runs: it could read the file
+/// half written. Nobody declared the need, and the records say it.
+#[test]
+fn a_unit_that_reads_what_a_unit_makes_is_not_decided_while_that_one_runs() {
+    let scratch = Scratch::new();
+    scratch.write("in", "1");
+    let log = std::cell::RefCell::new(Vec::new());
+    let run = |name: &str| {
+        log.borrow_mut().push(format!("ran {name}"));
+        if name == "w" {
+            scratch.write("w.out", &scratch.read("in"));
+            return with_path(done(name, vec![Asked::Alone(file("in"))]), "text", "w.out");
+        }
+        scratch.write("b.out", &scratch.read("w.out"));
+        with_path(done(name, vec![Asked::Alone(file("w.out"))]), "text", "b.out")
+    };
+    // `w` alone first, so that the two do not make and read `w.out` within one request: only from the records does the
+    // engine learn that `b` reads what `w` makes.
+    let mut first = Closures::new(vec![unit("w")], decides(&log), |name: &str| {
+        scratch.write("w.out", &scratch.read("in"));
+        with_path(done(name, vec![Asked::Alone(file("in"))]), "text", "w.out")
+    });
+    assert!(scratch.drive(&mut first)["w"].is_good());
+    let mut plugin = Closures::new(vec![unit("w"), unit("b")], decides(&log), run);
+    assert!(scratch.drive(&mut plugin).values().all(End::is_good));
+    assert!(scratch.drive(&mut plugin).values().all(|end| *end == KEPT));
+    scratch.write("in", "2");
+    log.borrow_mut().clear();
+    let ends = scratch.drive(&mut plugin);
+    assert!(ends.values().all(|end| matches!(end, End::Ran(..))), "{ends:?}");
+    assert_eq!(scratch.read("b.out"), "2", "{ends:?}");
+    let log = log.borrow();
+    let ran = log.iter().position(|one| one == "ran w").unwrap_or_else(|| panic!("{log:?}"));
+    let decided = log.iter().position(|one| one == "decided b").unwrap_or_else(|| panic!("{log:?}"));
+    assert!(ran < decided, "b was decided while w ran: {log:?}");
+}
+
+/// A circle of needs is refused before anything runs: `w` could be given out at once, and a build that cannot end is no
+/// reason to compile anything.
+#[test]
+fn a_circle_of_needs_is_refused_before_anything_runs() {
+    let scratch = Scratch::new();
+    let ran = Cell::new(false);
+    let run = |name: &str| {
+        ran.set(true);
+        scratch.write(name, name);
+        with_path(done(name, Vec::new()), "text", name)
+    };
+    let units = vec![unit("w"), needs("a", &["b"]), needs("b", &["a"])];
+    let mut plugin = Closures::new(units, |_, asked| yes(asked), run);
+    let error = drive(&mut scratch.engine(&mut plugin), &[], 4).unwrap_err();
+    assert!(error.to_string().contains("need each other"), "{error}");
+    assert!(!ran.get(), "a unit ran, though the build can never end");
+}
+
+/// A unit that needs one which no unit makes is refused before anything runs, as it was before.
+#[test]
+fn a_need_that_no_unit_makes_is_refused_before_anything_runs() {
+    let scratch = Scratch::new();
+    let ran = Cell::new(false);
+    let run = |name: &str| {
+        ran.set(true);
+        scratch.write(name, name);
+        with_path(done(name, Vec::new()), "text", name)
+    };
+    let units = vec![unit("w"), needs("a", &["nobody_makes_it"])];
+    let mut plugin = Closures::new(units, |_, asked| yes(asked), run);
+    let error = drive(&mut scratch.engine(&mut plugin), &[], 4).unwrap_err();
+    assert!(error.to_string().contains("there is no unit nobody_makes_it"), "{error}");
+    assert!(!ran.get(), "a unit ran, though one of them needs what nobody makes");
+}

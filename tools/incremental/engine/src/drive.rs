@@ -227,6 +227,12 @@ struct Drive<'a, 'b> {
     decided: HashMap<String, usize>,
     count: usize,
     queue: Vec<(Unit, Why)>,
+    /// The units in the queue of which nobody knows what they write ([`Engine::knows_what_it_makes`]). They are given out
+    /// only once there is nothing left to decide, which is where a run that starts nothing early gives its first unit
+    /// out: so a build from nothing, and a module that was never built, start exactly as late as they do today.
+    waits: BTreeSet<String>,
+    /// How many units were held back there, which only counts.
+    waited: usize,
     /// The units of a request that took too long, and that nobody knows to be the one that did.
     alone: BTreeSet<String>,
     /// The units that made their outputs a second time.
@@ -246,6 +252,8 @@ impl<'a, 'b> Drive<'a, 'b> {
             decided: HashMap::new(),
             count: 0,
             queue: Vec::new(),
+            waits: BTreeSet::new(),
+            waited: 0,
             alone: BTreeSet::new(),
             twice: BTreeSet::new(),
             open: HashMap::new(),
@@ -254,9 +262,20 @@ impl<'a, 'b> Drive<'a, 'b> {
 
     fn settle(mut self) -> Result<BTreeMap<String, End>> {
         self.list(None)?;
+        // A circle is refused before anything is given out: the work of a build that cannot end is work for nothing. Two
+        // units that make one path are not refused here. They end as they end in a run that starts nothing early: the
+        // one that is settled first keeps or runs, and the other is refused with the words of `Engine::other_maker`.
+        if let Some((unit, need)) = self.plan.circle() {
+            return Err(Error::new(format!("some units need each other: {unit} waits for {need}")));
+        }
         loop {
-            while self.engine.can_ask() && self.decide()? {}
-            self.start()?;
+            while self.engine.can_ask() && self.decide()? {
+                // A unit goes to the plug-in as soon as its wave is decided: the waves behind it are decided while it
+                // runs, and nothing that waits for it is among them.
+                self.start(false)?;
+            }
+            // Nothing more can be decided now, which is where a run that starts nothing early gives its first unit out.
+            self.start(true)?;
             if !self.open.is_empty() {
                 self.wait()?;
                 continue;
@@ -269,6 +288,7 @@ impl<'a, 'b> Drive<'a, 'b> {
                 .values()
                 .any(|one| !matches!(one.end, End::Kept(_) | End::CannotRun(_) | End::Unplaced(_)));
             if !ran || !self.list_again()? {
+                crate::profile::note("units_that_waited_for_the_last_wave", self.waited as u64);
                 let needed: BTreeSet<&str> = self.plan.needed().collect();
                 let ends = self.settled.into_iter().filter(|(unit, _)| needed.contains(unit.as_str()));
                 return Ok(ends.map(|(unit, one)| (unit, one.end)).collect());
@@ -354,7 +374,7 @@ impl<'a, 'b> Drive<'a, 'b> {
             }
             let kept = match verdict {
                 Verdict::Run(why) => {
-                    self.queue.push((unit, why));
+                    self.queue_up(unit, why);
                     continue;
                 }
                 Verdict::Keep { observed_by, .. } => End::Kept(observed_by),
@@ -362,11 +382,21 @@ impl<'a, 'b> Drive<'a, 'b> {
             };
             match given.next().unwrap_or_else(|| Err("nobody said whether it is given out".to_owned())) {
                 Ok(None) => self.end(&unit, kept)?,
-                Ok(Some(why)) => self.queue.push((unit, why)),
+                Ok(Some(why)) => self.queue_up(unit, why),
                 Err(why) => self.end(&unit, End::Unplaced(why))?,
             }
         }
         Ok(true)
+    }
+
+    /// Puts a unit in the queue to run. Where no result of it says what it makes, it waits there until there is nothing
+    /// left to decide: a unit decided meanwhile could read a file that this one is writing, and nobody can say which file
+    /// that would be.
+    fn queue_up(&mut self, unit: Unit, why: Why) {
+        if !self.engine.knows_what_it_makes(&unit.unit) && self.waits.insert(unit.unit.clone()) {
+            self.waited += 1;
+        }
+        self.queue.push((unit, why));
     }
 
     fn end(&mut self, unit: &Unit, end: End) -> Result<()> {
@@ -391,12 +421,14 @@ impl<'a, 'b> Drive<'a, 'b> {
         let mut seen = BTreeSet::new();
         for (place, (unit, _)) in self.queue.iter().enumerate() {
             let is_alone = |unit: &Unit| unit.asker.is_none() || self.alone.contains(&unit.unit);
-            if !is_alone(unit) && !seen.insert((&unit.asker, unit.time_ms.is_some())) {
+            if self.waits.contains(&unit.unit) || !is_alone(unit) && !seen.insert((&unit.asker, unit.time_ms.is_some()))
+            {
                 continue;
             }
             let is_with = |other: &Unit| {
                 let of_one = (&other.asker, other.time_ms.is_some()) == (&unit.asker, unit.time_ms.is_some());
-                other.unit == unit.unit || !is_alone(unit) && !is_alone(other) && of_one
+                !self.waits.contains(&other.unit)
+                    && (other.unit == unit.unit || !is_alone(unit) && !is_alone(other) && of_one)
             };
             let group = self.queue.iter().enumerate().skip(place).filter(|(_, (other, _))| is_with(other));
             let (places, beside): (BTreeSet<usize>, Vec<Option<usize>>) =
@@ -408,8 +440,13 @@ impl<'a, 'b> Drive<'a, 'b> {
         None
     }
 
-    /// Fills the free places.
-    fn start(&mut self) -> Result<()> {
+    /// Fills the free places. `is_last` says that nothing more can be decided now, which is where a run that starts nothing
+    /// early gives its first unit out: only then does a unit go out of which no result says what it writes, because a unit
+    /// decided meanwhile could read a file that it is writing and nobody can say which file that would be.
+    fn start(&mut self, is_last: bool) -> Result<()> {
+        if is_last {
+            self.waits.clear();
+        }
         while self.open.len() < self.jobs && self.engine.can_ask() {
             let running = self.open.values().flat_map(|open| &open.units).map(|(unit, _)| unit);
             let most = running.filter_map(|unit| unit.beside).min().unwrap_or(usize::MAX);

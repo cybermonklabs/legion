@@ -1313,6 +1313,14 @@ impl<'a> Engine<'a> {
         })
     }
 
+    /// Whether a result of this unit that a decision can use says what it makes. Where none does, nobody can say which file
+    /// it writes while it runs, and a unit decided meanwhile can read one of them half written. Whoever drives gives such a
+    /// unit out only once there is nothing left to decide, which is the order of a run in which nothing starts early.
+    pub fn knows_what_it_makes(&self, unit: &str) -> bool {
+        let mut records = self.store.records(unit).iter().chain(self.store.older(unit));
+        records.any(|record| record.ended == Ended::Done)
+    }
+
     /// Notes the outputs of a unit that has its end. Gives what was noted of it before.
     fn settle_with(&mut self, unit: &str, outputs: BTreeMap<String, Kept>) -> Option<Settled> {
         if let Some(before) = self.settled.get(unit) {

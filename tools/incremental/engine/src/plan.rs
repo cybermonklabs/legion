@@ -207,4 +207,32 @@ impl Plan {
             (one.unit.unit.as_str(), open.map_or("", |open| self.all[open].unit.unit.as_str()))
         })
     }
+
+    /// A needed unit that can never be ready, with one that it needs: these two stand in a circle of needs, or behind one.
+    /// Nothing may be given out to run before this is known, because the build cannot end whatever it makes.
+    ///
+    /// Only what a unit needs counts. Two units may turn out to read from each other, and [`Plan::take`] settles that.
+    /// This is for the plan as it was listed, before anything is decided: the counts of what each unit waits for are the
+    /// ones from the list then.
+    pub fn circle(&self) -> Option<(&str, &str)> {
+        let mut waits: Vec<usize> = self.all.iter().map(|one| one.waits).collect();
+        let mut ready: Vec<No> = (0..self.all.len()).filter(|no| self.all[*no].is_needed && waits[*no] == 0).collect();
+        while let Some(no) = ready.pop() {
+            for (behind, is_need) in &self.all[no].behind {
+                if *is_need && waits[*behind] > 0 {
+                    waits[*behind] -= 1;
+                    if waits[*behind] == 0 {
+                        ready.push(*behind);
+                    }
+                }
+            }
+        }
+        let left = self.all.iter().enumerate().filter(|(no, one)| one.is_needed && waits[*no] > 0);
+        left.map(|(no, one)| {
+            let needs = one.unit.needs.iter().filter_map(|need| self.by_name.get(need));
+            let open = needs.copied().find(|other| waits[*other] > 0 && !self.made(no, *other));
+            (one.unit.unit.as_str(), open.map_or("", |open| self.all[open].unit.unit.as_str()))
+        })
+        .next()
+    }
 }
