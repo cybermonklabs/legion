@@ -292,3 +292,34 @@ describe("a message the session took, not Dispatch", () => {
     ).toEqual([text(words), picturePart([picture("p1")])]);
   });
 });
+
+describe("a card Dispatch delivered", () => {
+  test("its words draw the picture, and no [image] line is left behind", () => {
+    const body = `Look ![shot](${A})`;
+    const card = {
+      kind: "message",
+      message: {
+        at: 20,
+        dispatchMessageId: "m-card",
+        id: "c20:delivery",
+        images: [picture("c1")],
+        parts: [
+          { text: body, type: "text" },
+          { text: "[image]", type: "text" },
+        ],
+        role: "user",
+        sender: "Architect · CORE-1",
+        streaming: false,
+      },
+      seq: 7,
+      v: 1,
+    } as unknown as AgentStreamFrame;
+    expect(contentOf([card], "c20:delivery")).toEqual([
+      {
+        data: { body, code: false, source: "Envoy message from Architect · CORE-1:" },
+        name: AGENT_EVENT_PART,
+        type: "data",
+      },
+    ]);
+  });
+});
