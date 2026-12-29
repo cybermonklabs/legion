@@ -102,14 +102,25 @@ func (s *Service) lostAtStoredHead(ctx context.Context, rooms store.Queryer, wri
 			return lost, lossErr
 		}
 	}
-	loaded, doc, err := loadDecoded(ctx, s.persistence, room, maxUpdateItems)
-	if err != nil {
-		return nil, fmt.Errorf("load the stored document: %w", err)
+	var update []byte
+	var doc *crdt.Doc
+	if direct, ok := s.persistence.(*PgVersioned); ok {
+		loaded, readBack, err := direct.loadReadBack(ctx, room, &readBackDoc{maxPending: maxUpdateItems})
+		if err != nil {
+			return nil, fmt.Errorf("load the stored document: %w", err)
+		}
+		update, doc = loaded.Update, readBack
+	} else {
+		loaded, err := s.persistence.Load(ctx, room)
+		if err != nil {
+			return nil, fmt.Errorf("load the stored document: %w", err)
+		}
+		update = loaded.Update
 	}
 	if doc == nil {
 		doc = newDocumentCopy()
-		if len(loaded.Update) > 0 {
-			if err := decodeStoredState(doc, loaded.Update); err != nil {
+		if len(update) > 0 {
+			if err := decodeStoredState(doc, update); err != nil {
 				return nil, fmt.Errorf("decode the stored document: %w", err)
 			}
 		}
