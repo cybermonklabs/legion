@@ -14,8 +14,9 @@ func TestAWorkflowJobDeliveryPlacesItsJobInItsAttempt(t *testing.T) {
 			t.Errorf("%s: GithubJobAttempt = %+v, %t; want job 1000001 in attempt 1", action, got, ok)
 		}
 	}
-	want := JobAttempt{Owner: "scrubbed-login-2", Repo: "Hello-World", SHA: "3484a3fb816e0859fd6e1cea078d76385ff50625", JobID: 1000001, Attempt: 1}
+	want := JobAttempt{Owner: "scrubbed-login-2", Repo: "Hello-World", SHA: "3484a3fb816e0859fd6e1cea078d76385ff50625", RunID: "456", JobID: 1000001, Attempt: 1}
 	_, completed := recordedWorkflowJob(t, "completed")
+	completed[GithubWorkflowJob].(map[string]any)["run_id"] = float64(456)
 	if got, ok := GithubJobAttempt(GithubWorkflowJob, completed); !ok || got != want {
 		t.Errorf("completed: GithubJobAttempt = %+v, %t; want %+v", got, ok, want)
 	}

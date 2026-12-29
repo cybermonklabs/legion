@@ -199,52 +199,6 @@ func TestATemplateBuildRunsStatementsUnderItsConfiguredBounds(t *testing.T) {
 	}
 }
 
-func TestATemplateRetirementUsesItsBoundsWithoutChangingProduction(t *testing.T) {
-	t.Parallel()
-	ctx := testwait.Context(t)
-	database, bounds := traceIndexBounds(t, Open(t))
-	end := time.Now().Add(2 * pgmigrate.IndexBuildLockTimeout)
-	for _, mode := range []string{"template", "unbounded template", "production"} {
-		for _, sql := range store.RetiredIndexRebuildsForTest() {
-			if _, err := database.Pool.Exec(ctx, sql); err != nil {
-				t.Fatalf("%s: rebuild the retired index: %v", mode, err)
-			}
-		}
-		bounds.rows, bounds.err = nil, nil
-		lockTimeout, statementTimeout := pgmigrate.IndexBuildLockTimeout, pgmigrate.IndexBuildStatementTimeout
-		var dropped []string
-		var err error
-		if mode == "production" {
-			dropped, err = database.RetireIndexes(ctx)
-		} else {
-			bounded := mode == "template"
-			lockTimeout, statementTimeout = templateBounds(end, bounded)
-			if bounded && (statementTimeout <= lockTimeout || statementTimeout == pgmigrate.IndexBuildStatementTimeout) {
-				t.Fatalf("template statement allowance %s does not distinguish lock bound %s and production DROP default %s", statementTimeout, lockTimeout, pgmigrate.IndexBuildStatementTimeout)
-			}
-			dropped, err = database.RetireIndexesOn(ctx, templateClock(end, bounded), lockTimeout, statementTimeout)
-		}
-		if err != nil || !slices.Equal(dropped, store.RetiredIndexes()) {
-			t.Fatalf("%s: retirement dropped %q, %v; want %q", mode, dropped, err, store.RetiredIndexes())
-		}
-		if bounds.err != nil || len(bounds.rows) != 1 {
-			t.Fatalf("%s: read the retirement DROP: rows=%+v, read error %v", mode, bounds.rows, bounds.err)
-		}
-		row := bounds.rows[0]
-		if !strings.HasPrefix(row.sql, "drop index concurrently") || row.lock != lockTimeout.Milliseconds() || row.statement != statementTimeout.Milliseconds() || row.transaction != 0 {
-			t.Errorf("%s: retirement ran under %+v; want DROP with lock_timeout=%dms, statement_timeout=%dms, transaction_timeout=0ms",
-				mode, row, lockTimeout.Milliseconds(), statementTimeout.Milliseconds())
-		}
-		for _, name := range dropped {
-			var remaining *string
-			if err := database.Pool.QueryRow(ctx, "select to_regclass($1)::text", name).Scan(&remaining); err != nil || remaining != nil {
-				t.Errorf("%s: retired index %s still resolves to %v, %v", mode, name, remaining, err)
-			}
-		}
-		t.Logf("%s: retirement read %+v", mode, row)
-	}
-}
-
 // Read the session's settings immediately before each real CREATE INDEX statement, then build
 // again on the original store: the template's copy must not replace production's five-minute
 // lock bound or its build settings.

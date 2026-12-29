@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, writeSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync, writeSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 
 import type { Harness as E2eHarness, HarnessProcess } from "@legion/dispatch-e2e/harness-start";
@@ -12,6 +12,7 @@ import {
   devices,
   type Page,
 } from "@playwright/test";
+import { SQL } from "bun";
 
 export const REPO = resolve(import.meta.dir, "../../..");
 const WEB_DIST = join(
@@ -54,6 +55,32 @@ async function dumpGoroutines(dispatch: HarnessProcess): Promise<void> {
   process.kill(child.pid, "SIGQUIT");
   await Promise.race([dispatch.drained, Bun.sleep(10_000)]);
   console.error(`--- dispatch's goroutines at that moment end ${relative(REPO, dispatch.log)}`);
+}
+
+async function reportPostgresExtensions(url: string): Promise<void> {
+  const outputs = process.env.TEST_UNDECLARED_OUTPUTS_DIR;
+  if (!outputs) return;
+
+  const sql = new SQL(url);
+  try {
+    const extensions = await sql`
+      select current_database() as database, inet_server_port() as port,
+        current_setting('server_version') as postgres,
+        current_setting('shared_preload_libraries') as shared_preload_libraries,
+        extname, extversion
+      from pg_catalog.pg_extension
+      where extname in ('vector', 'pg_textsearch')
+      order by extname
+    `;
+    if (extensions.length !== 2) {
+      throw new Error(
+        `Screenshot database must have vector and pg_textsearch installed: ${JSON.stringify(extensions)}`
+      );
+    }
+    writeFileSync(join(outputs, "postgres-docs-extensions.log"), `${JSON.stringify(extensions)}\n`);
+  } finally {
+    await sql.close();
+  }
 }
 
 export async function withHarness<T>(body: (harness: Harness) => Promise<T>): Promise<T> {
@@ -105,6 +132,7 @@ async function runHarness<T>(
   try {
     started = await starting;
     Object.assign(process.env, started.env);
+    await reportPostgresExtensions(url);
     const { resetDatabase } = await import("@legion/dispatch-e2e/reset");
     return await body({
       baseURL: `http://127.0.0.1:${started.env.DISPATCH_E2E_PORT}`,

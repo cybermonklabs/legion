@@ -62,7 +62,7 @@ func searchRecordSeenSQL(alias, viewerParam string) string {
 
 var searchRecordsList = listBounds{Default: 100, Max: 500}
 
-var searchedAtPosition = positionField{Field: "searched_at,id", Type: positionTimeAndID}
+var searchedAtPosition = positionField{Field: "searched_at,id", Type: PositionTimeAndID}
 
 const searchRecordsWindowMax = 24 * time.Hour
 

@@ -85,8 +85,17 @@ type Profile struct {
 	// LoginAlias makes the profile a second name of its source, a person's own slack-login or
 	// google-login secret served by its own name and behind no kind (Profiles.ProxyFaults). The
 	// alias sets no policy of its own and takes all of it from the source: its tier, requesters,
-	// owner, approver and maximum grant. The source stays served by its own name beside it.
+	// owner, approver and maximum grant. The source stays served by its own name beside it, unless
+	// ReplacesSourceName is set.
 	LoginAlias bool `json:"loginAlias,omitempty"`
+	// ReplacesSourceName, written replacesSource and only on a login alias, makes the alias take
+	// its source's name: the source is no longer served by its own name, only by the names of its
+	// profiles (Profiles.ReplacesSource), and a request of that name is refused with the profiles to
+	// ask for (ErrServedOnlyAsProfiles). The release still reads the source's stored value and
+	// mints it under the source's own name, so a Slack login keeps its one refresh chain, which is
+	// keyed by that name (secrets.SlackLogin). It renames a person's login for every caller
+	// without moving its stored secret.
+	ReplacesSourceName bool `json:"replacesSource,omitempty"`
 	// Proxy is the profile's proxy block of kind dpop, the one block a kinds file still serves (a
 	// capability the broker mints for a grant of its own and holds), and nil for every other
 	// profile. It is transitional: it goes, with each branch that reads it, once the broker's
@@ -101,10 +110,8 @@ type Profile struct {
 	// that no file needs the string and ParseProfiles can refuse it.
 	ProxyKind string `json:"-"`
 	// Allow is the profile's own allow: the rows its source's credential may travel on at the
-	// proxy, within its kind's (proxyrules.Covers), each row a method, a path prefix and, where it
-	// narrows the kind's hosts to one, a host. nil is no allow of its own, and a present empty list
-	// allows nothing. digestOf writes it, a present empty list included, so it is no field of the
-	// JSON a Profile marshals to, whose omitempty would drop that list.
+	// proxy, within its kind's (proxyrules.Covers). A nil list leaves the kind's scope in force.
+	// A present empty list allows nothing, so digestOf writes it explicitly.
 	Allow []proxyrules.Allow `json:"-"`
 	// blockKind and block are, in a file that declares no kinds, the name of the kind of its own
 	// that the profile's proxy block of kind "", aws or azure is served behind (readsBlocks,
@@ -184,6 +191,8 @@ type profileEntry struct {
 	Proxy      *proxyField        `json:"proxy"`
 	Allow      []proxyrules.Allow `json:"allow"`
 	LoginAlias bool               `json:"loginAlias"`
+	// ReplacesSource is replacesSource, which ParseProfiles takes on a login alias alone.
+	ReplacesSource bool `json:"replacesSource"`
 	// written is the name of each member the file writes for the profile, as written, whatever
 	// its value (writtenMembers). A null reads as no value into the fields above, so only this
 	// tells a member written null from one left out.
@@ -316,14 +325,15 @@ func readProfiles(kinds []proxyrules.Kind, entries []profileEntry, namespaces []
 	declared, blocks := len(kinds), readsBlocks(kinds)
 	for i, e := range entries {
 		p := Profile{
-			Name:       e.Name,
-			Source:     cmp.Or(e.Source, e.Name),
-			Tier:       e.Tier,
-			Requesters: sortedOnce(e.Requesters),
-			GitHub:     e.GitHub.read(),
-			Google:     e.Google.read(),
-			Allow:      e.Allow,
-			LoginAlias: e.LoginAlias,
+			Name:               e.Name,
+			Source:             cmp.Or(e.Source, e.Name),
+			Tier:               e.Tier,
+			Requesters:         sortedOnce(e.Requesters),
+			GitHub:             e.GitHub.read(),
+			Google:             e.Google.read(),
+			Allow:              e.Allow,
+			LoginAlias:         e.LoginAlias,
+			ReplacesSourceName: e.ReplacesSource,
 		}
 		switch {
 		case e.Proxy == nil:
@@ -515,6 +525,9 @@ func (e profileEntry) check(i int, seen map[string]int, kinds []proxyrules.Kind)
 			}
 		}
 	}
+	if !e.LoginAlias && e.writes("replacesSource") {
+		return refuse("replacesSource", "is written on a profile that is no login alias: only a login alias may take its source's name, and a profile of another name that is no alias replaces its source's name already")
+	}
 	if e.Tier != "" && e.Tier != TierAgent && e.Tier != TierHuman {
 		return refuse("tier", fmt.Sprintf("%q is neither %s nor %s", e.Tier, TierAgent, TierHuman))
 	}
@@ -542,7 +555,6 @@ func (e profileEntry) check(i int, seen map[string]int, kinds []proxyrules.Kind)
 		return err
 	}
 	for j, row := range e.Allow {
-		// A row's operation, which the decision does not read and the proxy holds the body to.
 		if err := proxyrules.CheckRow(row); err != nil {
 			return refuse(fmt.Sprintf("allow[%d]", j), strings.TrimPrefix(err.Error(), "allow row "))
 		}
@@ -977,10 +989,18 @@ func (p Profiles) Of(source string) []string {
 	return p.of[source]
 }
 
-// ReplacesSource reports whether a profile of another name that is no login alias uses source,
-// so the stored secret source is served through such profiles and not by its own name. A login
-// alias leaves its source served by its own name.
+// ReplacesSource reports whether a profile of another name serves source in its own name's place:
+// one that is no login alias, or a login alias written with replacesSource (ReplacesSourceName).
+// The stored secret source is then served through the profiles of other names and not by its own
+// name. Any other login alias leaves its source served by its own name.
 func (p Profiles) ReplacesSource(source string) bool {
+	return slices.ContainsFunc(p.Of(source), func(name string) bool {
+		profile := p.Lookup(name)
+		return !profile.LoginAlias || profile.ReplacesSourceName
+	})
+}
+
+func (p Profiles) proxiesSource(source string) bool {
 	return slices.ContainsFunc(p.Of(source), func(name string) bool {
 		return !p.Lookup(name).LoginAlias
 	})
@@ -1128,9 +1148,14 @@ func allowForm(allow []proxyrules.Allow) string {
 	}
 	rows := slices.Clone(allow)
 	slices.SortFunc(rows, func(a, b proxyrules.Allow) int {
-		return cmp.Or(strings.Compare(a.Method, b.Method), strings.Compare(a.PathPrefix, b.PathPrefix), strings.Compare(a.Host, b.Host), strings.Compare(a.Operation, b.Operation))
+		return cmp.Or(
+			strings.Compare(a.Method, b.Method),
+			strings.Compare(a.PathPrefix, b.PathPrefix),
+			strings.Compare(a.Host, b.Host),
+			strings.Compare(a.Operation, b.Operation),
+			proxyrules.CompareExactRoutes(a, b),
+		)
 	})
-	// Marshal cannot fail for a slice of proxyrules.Allow, a struct of strings.
 	encoded, _ := json.Marshal(rows)
 	return string(encoded)
 }

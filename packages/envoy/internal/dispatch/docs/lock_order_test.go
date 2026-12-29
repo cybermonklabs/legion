@@ -21,6 +21,7 @@ func lockOrderServiceFor(t *testing.T, database *store.Store) *Service {
 	service := New(Deps{Store: database, Settle: time.Hour})
 	stop := testwait.Context(t)
 	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
 		if err := docstest.Shutdown(t, stop, service); err != nil {
 			t.Errorf("shut the document service down: %v", err)
 		}

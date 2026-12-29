@@ -4,6 +4,8 @@ set -euo pipefail
 HERE=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 ROOT=$(cd -- "$HERE/../../../.." && pwd)
 ENVOY=$ROOT/packages/envoy
+# shellcheck source-path=SCRIPTDIR source=../../scripts/lib/pg-url.sh
+. "$ENVOY/scripts/lib/pg-url.sh"
 SMOKE=0
 LISTENER_BIN=
 RETENTION=interest
@@ -179,9 +181,9 @@ done
 echo "retention: $RETENTION" > "$OUT/retention.txt"
 
 DBNAME=ci_events_$$
-DATABASE=$(python3 -c 'import sys, urllib.parse as u; p = u.urlsplit(sys.argv[1]); print(u.urlunsplit((p.scheme, p.netloc, "/" + sys.argv[2], p.query, p.fragment)))' \
-  "$DISPATCH_TEST_DATABASE_URL" "$DBNAME")
-psql "$DISPATCH_TEST_DATABASE_URL" -v ON_ERROR_STOP=1 -X -c "CREATE DATABASE $DBNAME" -c "SELECT version()" -c "SHOW max_connections" > "$OUT/database-create.txt"
+DATABASE=$(URL="$DISPATCH_TEST_DATABASE_URL" python3 -c 'import os, sys, urllib.parse as u; p = u.urlsplit(os.environ["URL"]); print(u.urlunsplit((p.scheme, p.netloc, "/" + sys.argv[1], p.query, p.fragment)))' \
+  "$DBNAME")
+pg_url_run "$DISPATCH_TEST_DATABASE_URL" psql -v ON_ERROR_STOP=1 -X -c "CREATE DATABASE $DBNAME" -c "SELECT version()" -c "SHOW max_connections" > "$OUT/database-create.txt"
 start_dispatch() {
   env -i PATH="$PATH" HOME="$DATA/home" XDG_CONFIG_HOME="$DATA/home/.config" XDG_CACHE_HOME="$DATA/home/.cache" \
     XDG_DATA_HOME="$DATA/home/.local/share" TMPDIR="$DATA/tmp" DATABASE_URL="$DATABASE" DISPATCH_AGENT_TOKEN="$AGENT_KEY" \
@@ -240,7 +242,7 @@ with open(sys.argv[1]) as src, open(sys.argv[2], 'w') as dst:
             dst.write(str(uuid.UUID(x['guid'])) + '\t' + x['event'] + '\t' + x['time'] + '\n')
 PY
     if [ -s "$DATA/live.tsv" ]; then
-      live=$(psql "$DATABASE" -X -qAt -v ON_ERROR_STOP=1 << SQL
+      live=$(pg_url_run "$DATABASE" psql -X -qAt -v ON_ERROR_STOP=1 << SQL
 BEGIN ISOLATION LEVEL REPEATABLE READ;
 CREATE TEMP TABLE live_sends (delivery text, kind text, sent_at timestamptz) ON COMMIT DROP;
 \copy live_sends FROM '$DATA/live.tsv'
@@ -327,7 +329,8 @@ BAD_GUID=$(jq -r 'select(.bad_signature) | .guid' "$OUT/control-sent.jsonl")
 jq -c 'select(.bad_signature | not)' "$OUT/control-sent.jsonl" > "$OUT/control-good.jsonl"
 cat "$OUT/minute-sent.jsonl" "$OUT/control-good.jsonl" > "$OUT/smoke-sent.jsonl"
 
-verify_once() { "$DATA/bin/replay" verify -sent "$1" -copies "$OUT/copies.jsonl" -database "$DATABASE" > "$2" 2>&1; }
+verify_with() { "$DATA/bin/replay" verify -sent "$2" -copies "$OUT/copies.jsonl" -database "$1"; }
+verify_once() { pg_url_run "$DATABASE" verify_with "$1" > "$2" 2>&1; }
 verified=0
 for _ in $(seq 1 24); do
   if verify_once "$OUT/smoke-sent.jsonl" "$OUT/minute-verify.log"; then verified=1; break; fi

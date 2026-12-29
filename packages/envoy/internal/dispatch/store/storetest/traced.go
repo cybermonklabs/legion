@@ -17,7 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func reopenedPool(t testing.TB, pool *store.Pool, configure func(*pgxpool.Config)) *store.Pool {
+func reopenedPool(t testing.TB, pool *store.Pool, configure func(*pgxpool.Config)) (*store.Pool, *pgxpool.Pool) {
 	t.Helper()
 	config := pool.Config()
 	configure(config)
@@ -27,12 +27,22 @@ func reopenedPool(t testing.TB, pool *store.Pool, configure func(*pgxpool.Config
 	}
 	reopened := store.NewPool(opened, defaultDecorators...)
 	closeThroughTheSharedWait(t, "a second pool on the test's database", reopened)
-	return reopened
+	return reopened, opened
 }
 
 func Reopened(t testing.TB, database *store.Store, configure func(*pgxpool.Config)) *store.Store {
 	t.Helper()
-	return withTestDeadline(t, &store.Store{Pool: reopenedPool(t, database.Pool, configure)})
+	reopened, _ := ReopenedWithPool(t, database, configure)
+	return reopened
+}
+
+// ReopenedWithPool opens a second pool on database's database, as Reopened does, and also returns
+// the pgx pool under it, so a test can Reset every connection of that pool, a connection another
+// goroutine holds at that moment included.
+func ReopenedWithPool(t testing.TB, database *store.Store, configure func(*pgxpool.Config)) (*store.Store, *pgxpool.Pool) {
+	t.Helper()
+	reopened, opened := reopenedPool(t, database.Pool, configure)
+	return withTestDeadline(t, &store.Store{Pool: reopened}), opened
 }
 
 func SingleConnection(t testing.TB, database *store.Store) *store.Store {
@@ -46,12 +56,13 @@ func SingleConnection(t testing.TB, database *store.Store) *store.Store {
 
 func Traced(t testing.TB, pool *store.Pool, tracer pgx.QueryTracer, params map[string]string) *store.Pool {
 	t.Helper()
-	return reopenedPool(t, pool, func(config *pgxpool.Config) {
+	traced, _ := reopenedPool(t, pool, func(config *pgxpool.Config) {
 		config.ConnConfig.Tracer = tracer
 		for name, value := range params {
 			config.ConnConfig.RuntimeParams[name] = value
 		}
 	})
+	return traced
 }
 
 type StatementCounter struct{ count atomic.Int64 }
@@ -159,6 +170,44 @@ func (r *StatementRecorder) Statements() []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return append([]string(nil), r.sql...)
+}
+
+// StatementArgsRecorder records every statement run on the pool it traces (Traced), with the
+// arguments bound to it, where StatementRecorder keeps the SQL alone: a test finds the statements
+// the code under test ran by fragments of their SQL (Matching), and explains one with the
+// arguments it ran with, so the plan it reads is the one the code got.
+type StatementArgsRecorder struct {
+	mu         sync.Mutex
+	statements []RecordedStatement
+}
+
+// RecordedStatement is one statement a StatementArgsRecorder recorded.
+type RecordedStatement struct {
+	SQL  string
+	Args []any
+}
+
+func (r *StatementArgsRecorder) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.statements = append(r.statements, RecordedStatement{SQL: data.SQL, Args: slices.Clone(data.Args)})
+	return ctx
+}
+
+func (r *StatementArgsRecorder) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+// Matching is every statement r has recorded whose SQL holds each of fragments, in the order they
+// started.
+func (r *StatementArgsRecorder) Matching(fragments ...string) []RecordedStatement {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var found []RecordedStatement
+	for _, statement := range r.statements {
+		if !slices.ContainsFunc(fragments, func(fragment string) bool { return !strings.Contains(statement.SQL, fragment) }) {
+			found = append(found, statement)
+		}
+	}
+	return found
 }
 
 type CommitBetweenReads struct {

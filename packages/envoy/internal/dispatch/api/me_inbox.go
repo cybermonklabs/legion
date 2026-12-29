@@ -256,7 +256,7 @@ func (s *server) shapeMeInbox(ctx context.Context, page inbox.Page, request inbo
 		}
 		asks, askRanks = shapeInboxAsks(reads, s.askRouteReachReader(groupCtx), reader), ranks
 		reader.resolve()
-		return s.inboxAtTheCutUnder(ctx, asks, request.Trees, meInboxAskPlaces(page.Entries))
+		return s.meInboxAtTheCut(ctx, asks, request.Trees, meInboxAskPlaces(page.Entries))
 	})
 	group.Go(func() error {
 		shaped := make([]displaymodel.MyReplyRow, len(page.Agents))
@@ -324,6 +324,7 @@ func (s *server) decodeInboxAsks(ctx context.Context, rows []inbox.AskRow, bound
 	counts := map[string]int{}
 	parts := refs.AskPartRows{}
 	rewrites := map[string]model.TextRewrite{}
+	var failed []failedAttempt
 	_, atCut := asof.CutFrom(ctx)
 	for index, row := range rows {
 		var opened *int64
@@ -364,7 +365,13 @@ func (s *server) decodeInboxAsks(ctx context.Context, rows []inbox.AskRow, bound
 				}
 			}
 		}
+		for reply := range thread.replies {
+			failed = appendFailedCommentAttempts(failed, thread.replies[reply].Deliveries)
+		}
 		reads[index] = inboxAskRead{ask: ask, thread: thread}
+	}
+	if err := loadCommentAttemptTimes(ctx, s.deps.Store.Pool, failed); err != nil {
+		return nil, nil, err
 	}
 	for index := range reads {
 		pointers[index] = &reads[index].ask.Ask

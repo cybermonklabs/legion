@@ -211,7 +211,7 @@ func readRefusedCensus(ctx context.Context, p *releasedPlugin, fixture *censusfi
 	obs.CLIExit = exit
 	after := fixture.Effects()
 	obs.CLIJobs = after.Jobs - before.Jobs
-	obs.CLIConfigMapRequests = after.LayoutReads - before.LayoutReads
+	obs.CLIConfigMapRequests = after.ConfigMapReads - before.ConfigMapReads
 	obs.CLIHoldRefusals = holdRefusals(fixture.Trace()[requests:])
 	if err := checkRefusedEnvelope(stdout, censusRunID, censusAttempt, commit); err != nil {
 		obs.CLIEnvelopeProblem = err.Error()

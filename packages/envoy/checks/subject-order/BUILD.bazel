@@ -4,8 +4,8 @@ load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 all_files()
 
 # keep
-with_tools_test(
-    name = "subject_order_test",
+[with_tools_test(
+    name = name,
     size = "small",
     args = [
         "--in",
@@ -15,13 +15,13 @@ with_tools_test(
         "GOLANGCI_LINT_CACHE=$${TEST_TMPDIR}/golangci-lint",
         "golangci-lint",
         "run",
+        "--allow-parallel-runners",
         "--config",
         "checks/subject-order/depguard.yml",
         "./cmd/dispatch/...",
         "./cmd/dispatch-freeze-test/...",
         "./cmd/dispatch-grant/...",
         "./cmd/dispatch-migrate/...",
-        "./cmd/dispatch-route-adopt/...",
         "./cmd/dispatch-seed/...",
         "./cmd/dispatch-write-counts-test/...",
         "./cmd/merge-bot-check/...",
@@ -38,7 +38,7 @@ with_tools_test(
         "./mergegroupcancel/...",
         "./poolguard/...",
         "./steprecord/...",
-    ],
+    ] + flags,
     data = [
         "depguard.yml",
         "//packages/envoy:go.mod",
@@ -50,4 +50,7 @@ with_tools_test(
         "golangci_lint",
         "source_tree",
     ],
-)
+) for name, flags in {
+    "subject_order_test": [],
+    "subject_order_testhooks_test": ["--build-tags=testhooks"],
+}.items()]

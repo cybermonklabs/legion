@@ -35,10 +35,10 @@ import (
 // context for Done, which it does only when it finds the lock held and waits for it
 // (ctxlock.Mutex.LockContext), so a Rewatch that checked the run once and then waited on the lock
 // alone (Lock) never asks, and the row ends at the test binary's deadline by name. In the third the
-// run ends at a deadline of its own, and the open watcher's answer is compared with the run's own
-// error once Rewatch has returned: a move that gives up before its run has ended, or that names
-// another end, fails. A slow machine fails nothing here: a move that waits for its run's end
-// answers with that error, however late.
+// run ends at a deadline of its own, and the open watcher's move names that end, not a cancel. In
+// all three the retry's lock is held, so only the run's end lets the right move return: one that
+// has returned while its run goes on gave up early, whatever it answers. A slow machine fails
+// nothing here, since the run's error is read once the move has returned.
 // If this test fails because it is brittle, delete it.
 func TestTheHooksMoveDoesNotWaitOutTheRetrysAttempt(t *testing.T) {
 	t.Parallel()
@@ -51,12 +51,7 @@ func TestTheHooksMoveDoesNotWaitOutTheRetrysAttempt(t *testing.T) {
 			name: "a store whose watcher is open",
 			open: func(t *testing.T) (*KnownSessions, *nats.Conn) {
 				client := setupNATS(t)
-				known, err := OpenKnownSessions(t.Context(), client.Conn, append(givenUpKnownOptions(t), WithKnownSessionReplicas(1), WithKnownSessionTimers(clocktest.New(time.Now())))...)
-				if err != nil {
-					t.Fatalf("open the known-session store: %v", err)
-				}
-				t.Cleanup(known.StopWatch)
-				cacheReady(t, "the known-session store's first servable read", known)
+				known := openKnownOn(t, client.Conn, time.Now, WithKnownSessionTimers(clocktest.New(time.Now())))
 				if known.watch() == nil {
 					t.Fatal("the store has no watcher; the case needs one open")
 				}
@@ -121,6 +116,9 @@ func TestTheHooksMoveDoesNotWaitOutTheRetrysAttempt(t *testing.T) {
 					base, stop = context.WithTimeout(base, 100*time.Millisecond)
 					defer stop()
 					end = func() {}
+					if tc.returns != nil {
+						tc.returns = context.DeadlineExceeded
+					}
 				}
 				run := &askedContext{Context: base, asked: make(chan struct{})}
 				if !ending.whileWaiting {
@@ -134,8 +132,8 @@ func TestTheHooksMoveDoesNotWaitOutTheRetrysAttempt(t *testing.T) {
 					end()
 				}
 				err := testwait.Receive(t, "Rewatch to return once its run ended, with the retry's lock held", rewatched)
-				if ending.atDeadline && tc.returns != nil {
-					tc.returns = base.Err()
+				if run.Err() == nil {
+					t.Fatalf("Rewatch returned %v before its run ended, with the retry's lock held", err)
 				}
 				if !errors.Is(err, tc.returns) {
 					t.Fatalf("Rewatch returned %v after %s, want %v", err, time.Since(started), tc.returns)

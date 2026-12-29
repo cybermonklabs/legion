@@ -30,6 +30,7 @@ func startFirstMessageRig(t *testing.T, script, name string, more func(*rigOptio
 		listenerBinary: testbuild.EnvoyBinary(t, "./cmd/listener"), dispatchTokenFile: identity,
 		listenerEnv: []string{"ENVOY_OIDC_ISSUER=" + issuer, "ENVOY_OIDC_AUDIENCE=" + firstMessageAudience,
 			"ENVOY_OIDC_ACCOUNTS=" + firstMessageDispatchPrincipal, "ENVOY_DISPATCH_PRINCIPAL=" + firstMessageDispatchPrincipal}}
+	opts.withoutDesignGate = true
 	if more != nil {
 		more(&opts)
 	}

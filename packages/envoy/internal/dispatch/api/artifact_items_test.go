@@ -174,6 +174,7 @@ func TestNoItemOfAnIssueIsAnchoredToAnotherIssuesDocument(t *testing.T) {
 func TestADocumentOfAnIssueStandsInTheIssuesProject(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
+	createInteractionIssue(t, handler, "OTHER", "An issue of another project", "Its spec.")
 	issue := createInteractionIssue(t, handler, "TEST", "An issue with documents", "The spec.")
 	uploaded := uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "notes.md", "Words of a document.")
 	for _, document := range []struct{ name, id string }{

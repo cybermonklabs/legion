@@ -2511,29 +2511,6 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
-        why: "dispatch-cosine-retirement-two-releases.sh keeps each build's process ID and registry instance in variables named for the build. start_process's printf -v in rig.sh sets base_pid, reader_pid and head_pid. identify's printf -v sets the _instance variables. identify, terminate and require_terminated read them through pid_var and instance_var. kill and wait take the process ID, grep matches both in the run's terminations.txt, and note and fail print them. Neither is a credential.",
-        refused: [
-          ...[234, 235, 236, 238].map(
-            (line) =>
-              "scripts/e2e/dispatch-cosine-retirement-two-releases.sh:" +
-              line +
-              ': "$pid": an array whose words come at run time, from "${!pid_var}"'
-          ),
-          ...[238, 245, 246, 248].map(
-            (line) =>
-              "scripts/e2e/dispatch-cosine-retirement-two-releases.sh:" +
-              line +
-              ': "${!instance_var}": an expansion whose variable this reader cannot name'
-          ),
-          ...[148, 245, 246, 247, 248].map(
-            (line) =>
-              "scripts/e2e/dispatch-cosine-retirement-two-releases.sh:" +
-              line +
-              ': "${!pid_var}": an expansion whose variable this reader cannot name'
-          ),
-        ],
-      },
-      {
         why: "reading is the literal array in claude-backend-tmux.sh's read_step_models. timeout, env and bash run step-models-check.sh. Its settings hold paths, URLs and identifiers, with credentials given by *_FILE paths.",
         refused: [
           ...[657, 658].map(
@@ -2587,7 +2564,7 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
-        why: "The command strings run readiness checks, record process pids, enter role namespaces, mount or shut down NFS clients, fetch repository refs, compare package versions, or write and remove scratch files. share-volumes-kind.sh's token is a written-by-pod timestamp, not a credential. In github-apps.sh, app_token_mint_key gives app_token_mint_command the review_app_key_command supplied by the operator. Its sh -c runs that provider command and captures its private-key output in a private file. require_app_inputs rejects pasted PEM and base64 keys as command text. The harness does not interpolate the key into that text; the exception does not prove arbitrary operator-supplied commands credential-free. The claim token in claude-backend-tmux.sh's claims-list readiness check is not a NAME= setting. This rule does not cover credentials in other argument forms.",
+        why: "The command strings run readiness checks, record process pids, enter role namespaces, mount or shut down NFS clients, fetch repository refs, compare package versions, or write and remove scratch files. share-volumes-kind.sh's token is a written-by-pod timestamp, not a credential. In github-apps.sh, app_token_mint_key gives app_token_mint_command the review_app_key_command supplied by the operator. Its sh -c runs that provider command and captures its private-key output in a private file. require_app_inputs rejects pasted PEM and base64 keys as command text. The harness does not interpolate the key into that text; the exception does not prove arbitrary operator-supplied commands credential-free. The claim token in claude-backend-tmux.sh's claims-list readiness check is not a NAME= setting. pane-rig.sh's string starts the pane rig's daemon in the outer tmux session; pane_rig_launch_daemon builds it only from fixed words and quoted paths, and it holds no secret. This rule does not cover credentials in other argument forms.",
         refused: [
           "scripts/e2e/claude-backend-tmux.sh:879: sh \"'$work/legion' state --json --config '$work/legion.yaml' | jq -e --arg issue '$issue' '.admission.active == [\\$issue]' >/dev/null\": a command string that is not literal text, which this reader does not read",
           "scripts/e2e/claude-backend-tmux.sh:1019: sh \"'$work/legion' claims list --json --config '$work/legion.yaml' --operator-token-file '$work/operator-token' |\n    jq -e --arg token '$token' --argjson gen '$generation' '.claims[] | select(.token == \\$token) | .generation > \\$gen' >/dev/null\": a command string that is not literal text, which this reader does not read",
@@ -2601,6 +2578,7 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
           ),
           'scripts/e2e/issue-pod-start-kind.sh:159: sh "$role_enter_sh": a command string that is not literal text, which this reader does not read',
           'scripts/e2e/lib/github-apps.sh:489: sh "$command": a command string that is not literal text, which this reader does not read',
+          'scripts/e2e/lib/pane-rig.sh:339: /bin/sh "$command": a command string that is not literal text, which this reader does not read',
           'scripts/e2e/multi-repo-acceptance.sh:263: trap "rm -f $quoted_tmp; cleanup; exit 130": a command string that is not literal text, which this reader does not read',
           'scripts/e2e/multi-repo-acceptance.sh:265: trap "rm -f $quoted_tmp; cleanup; exit 143": a command string that is not literal text, which this reader does not read',
           'scripts/e2e/multi-repo-acceptance.sh:554: sh "$role_enter_sh": a command string that is not literal text, which this reader does not read',
@@ -2631,9 +2609,8 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
-        why: "These messages name a build input and its executable path or digest, not a credential. dispatch-served-addresses.sh splits each NAME:path override at its first colon and reports paths that are not executable.",
+        why: "This message names a build input and its executable path or digest, not a credential.",
         refused: [
-          'scripts/e2e/dispatch-served-addresses.sh:145: fail "${input%%:*}=$value is not an executable file": a setting whose name is a variable, known only at run time',
           'scripts/e2e/envoy-session-delivery.sh:965: note "$1 is the caller\'s build, not built here: $2=$3, sha256 $4": a setting whose name is a variable, known only at run time',
         ],
       },
@@ -2673,33 +2650,33 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
-        why: "Each reason, fail or refuse carries diagnostic text through the shared namespace: a jj version, build-input names and paths, an owner/name repository, a port, a DSN variable's name, and a build's process ID and registry instance. envoy-session-states.sh's unchanged_heartbeats_window gathers failed waits' and reads' reasons into failed and joins them into one refusal. Its Claude Code registration refusal and watch_entry_writes add to a wait's reason: session ids, counts, and the tail of Claude Code's stderr or the entry watcher's log. The messages carry no secret-named setting.",
+        why: "Each reason, fail or refuse carries diagnostic text through the shared namespace: a jj version, build-input names and paths, an owner/name repository, a port and a DSN variable's name. envoy-session-states.sh's unchanged_heartbeats_window gathers failed waits' and reads' reasons into failed and joins them into one refusal. Its Claude Code registration refusal and watch_entry_writes add to a wait's reason: session ids, counts, and the tail of Claude Code's stderr or the entry watcher's log. The messages carry no secret-named setting.",
         refused: [
           ...[2047, 2316].map(
             (line) =>
               "scripts/e2e/envoy-session-states.sh:" +
               line +
-              ': "$reason": an array whose words come at run time, from "$name=$path" "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${input%%:*}=$value is not an executable file" "${!name}" "$*" "${!2}" "${!pid_var}" "${!instance_var}"'
+              ': "$reason": an array whose words come at run time, from "$name=$path" "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${!name}" "$*" "${!2}"'
           ),
           ...[2079, 2167].map(
             (line) =>
               "scripts/e2e/envoy-session-states.sh:" +
               line +
-              ': "${joined%; }": an array whose words come at run time, from "$name=$path" "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${input%%:*}=$value is not an executable file" "${!name}" "$*" "${!2}" "${!pid_var}" "${!instance_var}"'
+              ': "${joined%; }": an array whose words come at run time, from "$name=$path" "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${!name}" "$*" "${!2}"'
           ),
-          'scripts/e2e/forward-count.sh:107: "${reason:-lib/operator-dispatch.ts failed}": an array whose words come at run time, from "$name=$path" "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${input%%:*}=$value is not an executable file" "${!name}" "$*" "${!2}" "${!pid_var}" "${!instance_var}"',
-          'scripts/e2e/lib/install-key-file-model-route.sh:255: "${reason:-$key_command exited $status and said nothing}": an array whose words come at run time, from "$name=$path" "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${input%%:*}=$value is not an executable file" "${!name}" "$*" "${!2}" "${!pid_var}" "${!instance_var}"',
-          'scripts/e2e/lib/install-model-gateway.sh:327: "$reason": an array whose words come at run time, from "$name=$path" "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${input%%:*}=$value is not an executable file" "${!name}" "$*" "${!2}" "${!pid_var}" "${!instance_var}"',
-          'scripts/e2e/lib/install-model-gateway.sh:329: "${reason:-$key_command exited $status and said nothing}": an array whose words come at run time, from "$name=$path" "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${input%%:*}=$value is not an executable file" "${!name}" "$*" "${!2}" "${!pid_var}" "${!instance_var}"',
-          'scripts/e2e/nats-callout-sessions.sh:236: "$*": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${input%%:*}=$value is not an executable file" "${!name}" "$name=$path" "${!2}" "$*" "${!pid_var}" "${!instance_var}"',
+          'scripts/e2e/forward-count.sh:107: "${reason:-lib/operator-dispatch.ts failed}": an array whose words come at run time, from "$name=$path" "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${!name}" "$*" "${!2}"',
+          'scripts/e2e/lib/install-key-file-model-route.sh:255: "${reason:-$key_command exited $status and said nothing}": an array whose words come at run time, from "$name=$path" "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${!name}" "$*" "${!2}"',
+          'scripts/e2e/lib/install-model-gateway.sh:327: "$reason": an array whose words come at run time, from "$name=$path" "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${!name}" "$*" "${!2}"',
+          'scripts/e2e/lib/install-model-gateway.sh:329: "${reason:-$key_command exited $status and said nothing}": an array whose words come at run time, from "$name=$path" "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${!name}" "$*" "${!2}"',
+          'scripts/e2e/nats-callout-sessions.sh:236: "$*": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${!name}" "$name=$path" "${!2}" "$*"',
         ],
       },
       {
         why: "fail's jq reason and substitution, and mset's JSON value, write diagnostic JSON to manifest.json in relay-too-large-sessions.sh, not service settings. The reader merges callers by function name across scripts, so shared fail diagnostic taint reaches the jq words and mset's second argument. Its first argument is a JSON path read separately by position.",
         refused: [
-          'scripts/e2e/relay-too-large-sessions.sh:154: "$(jq -nc --arg step \\"$step\\" --arg reason \\"$1\\" \'{step: $step, reason: $reason}\')": a substitution whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${!pid_var}" "${input%%:*}=$value is not an executable file" "${!name}" "$name=$path" "${!2}" "${!instance_var}" "$*"',
-          'scripts/e2e/relay-too-large-sessions.sh:154: "$1": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${input%%:*}=$value is not an executable file" "${!name}" "$name=$path" "${!2}" "$*" "${!pid_var}" "${!instance_var}"',
-          'scripts/e2e/relay-too-large-sessions.sh:356: "$2": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${input%%:*}=$value is not an executable file" "${!name}" "$name=$path" "${!2}" "$*" "${!pid_var}" "${!instance_var}"',
+          'scripts/e2e/relay-too-large-sessions.sh:154: "$(jq -nc --arg step \\"$step\\" --arg reason \\"$1\\" \'{step: $step, reason: $reason}\')": a substitution whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${!name}" "$name=$path" "${!2}" "$*"',
+          'scripts/e2e/relay-too-large-sessions.sh:154: "$1": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${!name}" "$name=$path" "${!2}" "$*"',
+          'scripts/e2e/relay-too-large-sessions.sh:356: "$2": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${!name}" "$name=$path" "${!2}" "$*"',
         ],
       },
       {
@@ -2962,6 +2939,7 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
           'scripts/e2e/daemon-go-job.sh:30: "$@" 2>&1 1>&3 3>&-: its name may be `source`: the arguments here are not known',
           "scripts/e2e/lib/pinned-toolchain.sh:20: . .github/scripts/ci-tools.sh: a relative path reads the working directory",
           'scripts/e2e/lib/rig.sh:265: "$@" </dev/null >>"$evidence/logs/$name.log" 2>&1 &: its name may be `source`: a command substitution this scan does not run',
+          'scripts/e2e/lib/rig.sh:83: . "$root/packages/envoy/scripts/lib/exec-env.sh": $root is not known here: kill_frozen calls itself, which this scan does not follow',
           'scripts/e2e/lib/host-tools.sh:40: "$program" which "${candidate##*/}" 2>/dev/null: its name may be `source`: a command substitution this scan does not run',
           'scripts/e2e/lib/tmux-proof.sh:501: "$@": its name may be `source`: the arguments here are not known',
           'scripts/e2e/plan-pointer-drive.sh:288: eval "args=( $(cat "$dir/arg.txt") )": eval runs text this scan does not parse, which may source a library',

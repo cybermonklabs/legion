@@ -219,6 +219,9 @@ func launchConfOracle(ctx context.Context, request oracleRequest, frame []byte, 
 		pid = command.Process.Pid
 		syscall.Kill(-pid, syscall.SIGKILL)
 	}
+	if errors.Is(ctx.Err(), context.Canceled) && stderr.Len() != 0 {
+		return pid, fmt.Errorf("oracle ended before it answered and wrote stderr: %s", stderr.Bytes())
+	}
 	if ctx.Err() != nil {
 		return pid, fmt.Errorf("oracle ended before it answered: %w", ctx.Err())
 	}
@@ -381,9 +384,9 @@ func validateOracleParse(parsed oracleParse, parser string) error {
 		}
 		count := 0
 		return validateOracleTree(*parsed.Tree, 0, &count)
-	case "error", "panic", "hang":
+	case "error", "panic":
 		if len(parsed.Error) == 0 || parsed.Tree != nil {
-			return fmt.Errorf("malformed oracle refusal/panic/hang of %s", parser)
+			return fmt.Errorf("malformed oracle refusal/panic of %s", parser)
 		}
 		return nil
 	default:

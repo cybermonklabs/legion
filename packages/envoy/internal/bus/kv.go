@@ -76,11 +76,11 @@ func openExisting(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext
 	if err != nil {
 		return KeyValue{}, err
 	}
-	return wrapKeyValue(ctx, conn, kv, false, oneSend, opts...)
+	return wrapKeyValue(ctx, conn, kv, false, oneSend, openOnly, opts...)
 }
 
 func WrapKeyValue(conn *nats.Conn, kv nats.KeyValue) (KeyValue, error) {
-	return wrapKeyValue(context.Background(), conn, kv, false, oneSend)
+	return wrapKeyValue(context.Background(), conn, kv, false, oneSend, openOnly)
 }
 
 const (
@@ -88,7 +88,7 @@ const (
 	oneSend         = false
 )
 
-func wrapKeyValue(ctx context.Context, conn *nats.Conn, kv nats.KeyValue, created, sendAgain bool, opts ...jetstream.JetStreamOpt) (KeyValue, error) {
+func wrapKeyValue(ctx context.Context, conn *nats.Conn, kv nats.KeyValue, created, sendAgain bool, mode bucketOpen, opts ...jetstream.JetStreamOpt) (KeyValue, error) {
 	logger := loggerOwning(conn)
 	owner := clientOwning(conn)
 	js, err := jetstream.New(conn, append(owner.jetStreamOptions(), opts...)...)
@@ -120,6 +120,7 @@ func wrapKeyValue(ctx context.Context, conn *nats.Conn, kv nats.KeyValue, create
 		watch, err = open()
 	}
 	if err != nil {
+		err = (refusalReads{conn: conn, createsMissing: mode != openOnly}).missing("KV_"+kv.Bucket(), err)
 		return KeyValue{}, fmt.Errorf("open the jetstream handle of KV bucket %s: %w", kv.Bucket(), err)
 	}
 	return KeyValue{legacy: kv, watch: watch, streams: js, owner: owner}, nil
@@ -165,7 +166,7 @@ func (kv KeyValue) Bucket() string {
 }
 
 func (kv KeyValue) WatchKeys(ctx context.Context, keys string, opts ...jetstream.WatchOpt) (*KeyWatcher, error) {
-	if err := kv.check(keys, watchOverhead(kv.Bucket())); err != nil {
+	if err := kv.watchCheck(keys); err != nil {
 		return nil, err
 	}
 	watcher, err := kv.watchRefused(ctx, kv.watchCreate([]string{keys}), func(ctx context.Context) (jetstream.KeyWatcher, error) {
@@ -176,7 +177,7 @@ func (kv KeyValue) WatchKeys(ctx context.Context, keys string, opts ...jetstream
 
 func (kv KeyValue) WatchFilteredKeys(ctx context.Context, keys []string, opts ...jetstream.WatchOpt) (*KeyWatcher, error) {
 	for _, key := range keys {
-		if err := kv.check(key, watchOverhead(kv.Bucket())); err != nil {
+		if err := kv.watchCheck(key); err != nil {
 			return nil, err
 		}
 	}
@@ -228,8 +229,22 @@ func watchOverhead(bucket string) int {
 	return len("$JS.API.CONSUMER.CREATE.KV_..00000000") + len(bucket) + putOverhead(bucket)
 }
 
-func (kv KeyValue) check(key string, overhead int) error {
-	if limit := maxSubjectBytes - overhead; len(key) > limit {
+const (
+	watchCreateBytes = 99_999
+	widestSize       = 999_999_999
+	kvHeaderBytes    = 200
+)
+
+func (kv KeyValue) check(key string, overhead, headerBytes, totalBytes int) error {
+	prefix := len(nats.InboxPrefix) - len(".")
+	if conn := kv.Conn(); conn != nil && conn.Opts.InboxPrefix != "" {
+		prefix = len(conn.Opts.InboxPrefix)
+	}
+	return keyWithin(key, protocolLineLimit(prefix+int(muxReply), headerBytes, totalBytes)-overhead)
+}
+
+func keyWithin(key string, limit int) error {
+	if len(key) > limit {
 		return fmt.Errorf("%w: a key of %d bytes, past %d", ErrTooLarge, len(key), limit)
 	}
 	if !validSubject(key) {
@@ -238,12 +253,30 @@ func (kv KeyValue) check(key string, overhead int) error {
 	return nil
 }
 
-func (kv KeyValue) write(key string) error {
-	return kv.check(key, watchOverhead(kv.Bucket()))
+func (kv KeyValue) readCheck(key string) error {
+	if kv.readsFromLeader() {
+		return kv.leaderReadCheck(key)
+	}
+	return kv.check(key, getOverhead(kv.Bucket()), 0, 0)
+}
+
+func (kv KeyValue) leaderReadCheck(key string) error {
+	return keyWithin(key, maxSubjectBytes-getOverhead(kv.Bucket()))
+}
+
+func (kv KeyValue) watchCheck(key string) error {
+	return kv.check(key, watchOverhead(kv.Bucket()), 0, watchCreateBytes)
+}
+
+func (kv KeyValue) write(key string, valueBytes int) error {
+	if err := keyWithin(key, maxSubjectBytes-watchOverhead(kv.Bucket())); err != nil {
+		return err
+	}
+	return kv.check(key, putOverhead(kv.Bucket()), kvHeaderBytes, kvHeaderBytes+valueBytes)
 }
 
 func (kv KeyValue) deleteCheck(key string) error {
-	return kv.check(key, putOverhead(kv.Bucket()))
+	return kv.check(key, putOverhead(kv.Bucket()), kvHeaderBytes, kvHeaderBytes)
 }
 
 func invalidKey(key any, err error) error {
@@ -328,7 +361,7 @@ func (kv KeyValue) tooLarge(key string, value int, err error) error {
 // (cmd/listener's registeredTarget, which states what a copy behind costs that repair), and the
 // session's next heartbeat registers again.
 func (kv KeyValue) Get(key string) (nats.KeyValueEntry, error) {
-	if err := kv.check(key, getOverhead(kv.Bucket())); err != nil {
+	if err := kv.readCheck(key); err != nil {
 		return nil, err
 	}
 	entry, err := refusedAfterOn(kv, kv.getSubjects(key), watched(kv, func() (nats.KeyValueEntry, error) { return kv.legacy.Get(key) }))
@@ -771,8 +804,12 @@ func watched[T any](kv KeyValue, call func() (T, error)) func() (T, error) {
 }
 
 func (kv KeyValue) RefusesRead(key string) error {
-	if err := kv.check(key, getOverhead(kv.Bucket())); err != nil {
-		return err
+	return refusedKey(key, kv.readCheck(key))
+}
+
+func refusedKey(key string, bound error) error {
+	if bound != nil {
+		return bound
 	}
 	if !natsKeyValid(key) {
 		return invalidKey(key, nats.ErrInvalidKey)
@@ -781,13 +818,7 @@ func (kv KeyValue) RefusesRead(key string) error {
 }
 
 func (kv KeyValue) RefusesWrite(key string) error {
-	if err := kv.write(key); err != nil {
-		return err
-	}
-	if !natsKeyValid(key) {
-		return invalidKey(key, nats.ErrInvalidKey)
-	}
-	return nil
+	return refusedKey(key, kv.write(key, widestSize))
 }
 
 func natsKeyValid(key string) bool {
@@ -811,7 +842,7 @@ func (kv KeyValue) GetRevision(key string, revision uint64) (nats.KeyValueEntry,
 }
 
 func (kv KeyValue) Put(key string, value []byte) (uint64, error) {
-	if err := kv.write(key); err != nil {
+	if err := kv.write(key, len(value)); err != nil {
 		return 0, err
 	}
 	revision, err := writtenOn(kv, key, watched(kv, func() (uint64, error) { return kv.legacy.Put(key, value) }))
@@ -819,7 +850,7 @@ func (kv KeyValue) Put(key string, value []byte) (uint64, error) {
 }
 
 func (kv KeyValue) PutString(key string, value string) (uint64, error) {
-	if err := kv.write(key); err != nil {
+	if err := kv.write(key, len(value)); err != nil {
 		return 0, err
 	}
 	revision, err := writtenOn(kv, key, watched(kv, func() (uint64, error) { return kv.legacy.PutString(key, value) }))
@@ -827,7 +858,7 @@ func (kv KeyValue) PutString(key string, value string) (uint64, error) {
 }
 
 func (kv KeyValue) Create(key string, value []byte) (uint64, error) {
-	if err := kv.write(key); err != nil {
+	if err := kv.write(key, len(value)); err != nil {
 		return 0, err
 	}
 	create := func() (uint64, error) { return kv.legacy.Create(key, value) }
@@ -851,7 +882,7 @@ func (kv KeyValue) legacyCreateOverMarker(key string, value []byte) (uint64, err
 }
 
 func (kv KeyValue) Update(key string, value []byte, last uint64) (uint64, error) {
-	if err := kv.write(key); err != nil {
+	if err := kv.write(key, len(value)); err != nil {
 		return 0, err
 	}
 	revision, err := writtenOn(kv, key, watched(kv, func() (uint64, error) { return kv.legacy.Update(key, value, last) }))
@@ -869,7 +900,7 @@ func (kv KeyValue) GetWithin(ctx context.Context, key string) (nats.KeyValueEntr
 	if kv.readsFromLeader() {
 		return kv.GetFromLeader(ctx, key)
 	}
-	if err := kv.check(key, getOverhead(kv.Bucket())); err != nil {
+	if err := kv.readCheck(key); err != nil {
 		return nil, err
 	}
 	entry, err := refusedAfterOn(kv, kv.getSubjects(key), func() (jetstream.KeyValueEntry, error) {
@@ -882,7 +913,7 @@ func (kv KeyValue) GetWithin(ctx context.Context, key string) (nats.KeyValueEntr
 }
 
 func (kv KeyValue) CreateWithin(ctx context.Context, key string, value []byte) (uint64, error) {
-	if err := kv.write(key); err != nil {
+	if err := kv.write(key, len(value)); err != nil {
 		return 0, err
 	}
 	create := func(sends context.Context) (uint64, error) {
@@ -931,7 +962,7 @@ func (kv KeyValue) newestMarkerWithin(ctx context.Context, key string) (uint64, 
 }
 
 func (kv KeyValue) UpdateWithin(ctx context.Context, key string, value []byte, last uint64) (uint64, error) {
-	if err := kv.write(key); err != nil {
+	if err := kv.write(key, len(value)); err != nil {
 		return 0, err
 	}
 	revision, err := writtenWithin(kv, ctx, key, func(sends context.Context) (uint64, error) {
@@ -941,7 +972,7 @@ func (kv KeyValue) UpdateWithin(ctx context.Context, key string, value []byte, l
 }
 
 func (kv KeyValue) PutWithin(ctx context.Context, key string, value []byte) (uint64, error) {
-	if err := kv.write(key); err != nil {
+	if err := kv.write(key, len(value)); err != nil {
 		return 0, err
 	}
 	revision, err := writtenWithin(kv, ctx, key, func(sends context.Context) (uint64, error) {
@@ -1016,7 +1047,7 @@ type HeaderDeletes interface {
 }
 
 func (kv KeyValue) DeleteWithHeader(ctx context.Context, key string, revision uint64, header nats.Header) error {
-	if err := kv.check(key, putOverhead(kv.Bucket())); err != nil {
+	if err := kv.deleteCheck(key); err != nil {
 		return err
 	}
 	if !natsKeyValid(key) {
@@ -1046,7 +1077,7 @@ func (kv KeyValue) Delete(key string, opts ...nats.DeleteOpt) error {
 }
 
 func (kv KeyValue) DeleteWithin(ctx context.Context, key string, opts ...jetstream.KVDeleteOpt) error {
-	if err := kv.check(key, putOverhead(kv.Bucket())); err != nil {
+	if err := kv.deleteCheck(key); err != nil {
 		return err
 	}
 	_, err := writtenWithin(kv, ctx, key, func(sends context.Context) (struct{}, error) {
@@ -1107,7 +1138,7 @@ func (kv KeyValue) DeleteAt(ctx context.Context, key string, revision uint64) (u
 }
 
 func (kv KeyValue) Purge(key string, opts ...nats.DeleteOpt) error {
-	if err := kv.check(key, putOverhead(kv.Bucket())); err != nil {
+	if err := kv.deleteCheck(key); err != nil {
 		return err
 	}
 	_, err := writtenOn(kv, key, watched(kv, func() (struct{}, error) { return struct{}{}, kv.legacy.Purge(key, opts...) }))
@@ -1275,6 +1306,7 @@ type StreamState struct {
 	FirstSeq   uint64
 	LastSeq    uint64
 	Msgs       uint64
+	LastTime   time.Time
 	Created    time.Time
 	MaxAge     time.Duration
 	FromLeader bool
@@ -1282,7 +1314,7 @@ type StreamState struct {
 
 func (s StreamState) Unchanged(other StreamState) bool {
 	return s.Created.Equal(other.Created) && s.FirstSeq == other.FirstSeq &&
-		s.LastSeq == other.LastSeq && s.Msgs == other.Msgs
+		s.LastSeq == other.LastSeq && s.Msgs == other.Msgs && s.LastTime.Equal(other.LastTime)
 }
 
 func (kv KeyValue) ReadStreamState(ctx context.Context) (StreamState, error) {
@@ -1292,7 +1324,11 @@ func (kv KeyValue) ReadStreamState(ctx context.Context) (StreamState, error) {
 		return kv.streams.Stream(ctx, "KV_"+kv.Bucket())
 	}))
 	if errors.Is(err, jetstream.ErrStreamNotFound) {
-		return StreamState{}, fmt.Errorf("read the stream of KV bucket %s: %w: %w", kv.Bucket(), nats.ErrStreamNotFound, err)
+		answer, name := fmt.Errorf("%w: %w", nats.ErrStreamNotFound, err), "KV_"+kv.Bucket()
+		if own, operatorMade := operatorMadeOn(kv.Conn()); operatorMade && MissingStoreRepair(name) != RepairBucketsCreate {
+			return StreamState{}, MissingStore(name, true, own.holds(name), answer)
+		}
+		return StreamState{}, fmt.Errorf("read the stream of KV bucket %s: %w", kv.Bucket(), answer)
 	}
 	if err != nil {
 		return StreamState{}, err
@@ -1303,6 +1339,7 @@ func (kv KeyValue) ReadStreamState(ctx context.Context) (StreamState, error) {
 		FirstSeq:   info.State.FirstSeq,
 		LastSeq:    info.State.LastSeq,
 		Msgs:       info.State.Msgs,
+		LastTime:   info.State.LastTime,
 		Created:    info.Created,
 		MaxAge:     info.Config.MaxAge,
 		FromLeader: answeredByLeader(info.Cluster) == nil,

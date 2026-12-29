@@ -74,6 +74,7 @@ type ownDismissFixture struct {
 	issue    string
 	document string
 	token    string
+	daemon   *brokerCaller
 }
 
 func newOwnDismissFixture(t *testing.T) *ownDismissFixture {
@@ -82,15 +83,19 @@ func newOwnDismissFixture(t *testing.T) *ownDismissFixture {
 	var sent []map[string]any
 	listener := sessionListener(t, &live, &sent)
 	testcleanup.Add(t, listener.Close)
-	handler, database, _ := newTestServer(t, testServerOptions{
+	rig := newBrokerTokenRigOn(t, testServerOptions{
 		envoyURL: listener.URL, parentStatusRuleProjects: []string{"OWND"},
 	})
+	handler, database := rig.handler, rig.database
+	daemon := newBrokerCaller(t)
+	rig.broker.Says("own-dismiss-daemon", liveDaemonTokenOf(daemon.jkt, "OWND"))
 	issue := createInteractionIssue(t, handler, "OWND", "Own answers and replies", "A spec")
 	assignIssue(t, handler, issue.Key, "bob")
 	document := createProjectDocument(t, handler, "OWND", "Runbook", "# Runbook\n\nStep one.\n")
 	return &ownDismissFixture{
 		handler: handler, database: database, issue: issue.Key, document: document.ID,
-		token: mintPersonalToken(t, handler, "alice", actingTokenName, nil).Token,
+		token:  mintPersonalToken(t, handler, "alice", actingTokenName, nil).Token,
+		daemon: daemon,
 	}
 }
 
@@ -238,6 +243,21 @@ func ownDismissInventory(f *ownDismissFixture) []ownDismissRow {
 				root := createThreadComment(t, f.handler, f.issue, map[string]any{"body": "Who owns the rollback?"}, "alice")
 				return ownWrite{person: "alice", rootID: root.ID}
 			}},
+		{name: "daemon's notice comment", site: commentSite, route: "POST /api/v2/issues/{key}/notice-comments",
+			drive: func(t *testing.T) ownWrite {
+				request := f.daemon.presenting(t, http.MethodPost, "/api/v2/issues/"+f.issue+"/notice-comments", "own-dismiss-daemon", map[string]any{
+					"body": "The build passed.\n\n<!-- legion-outbox:7 -->", "actor": model.Actor{Kind: "session", ID: "legion-daemon:OWND"},
+				})
+				response := httptest.NewRecorder()
+				f.handler.ServeHTTP(response, request)
+				requireOwnWriteStatus(t, response, http.StatusCreated)
+				comment := decodeBody[model.Comment](t, response)
+				if comment.Author.Kind != "session" || comment.Author.ID != "legion-daemon:OWND" || !comment.Author.Proven ||
+					comment.ReplyTo != nil || comment.AskID != nil {
+					t.Fatalf("notice = %#v, want a root comment by the proven daemon", comment)
+				}
+				return ownWrite{person: "alice", rootID: comment.ID}
+			}},
 		{name: "another person's reply", site: commentSite, route: "POST /api/v1/issues/{key}/comments (reply_to), as bob",
 			drive: func(t *testing.T) ownWrite {
 				root := createThreadComment(t, f.handler, f.issue, map[string]any{"body": "Is the banner final?"}, "alice")
@@ -313,6 +333,12 @@ func ownDismissInventory(f *ownDismissFixture) []ownDismissRow {
 				}
 				return ownWrite{person: "alice", rootID: id}
 			}},
+		{name: "plan dependency notice", site: "api/plan_dependencies.go#queuePlanTaskNotice queueCommentRow",
+			route:  "PUT /api/v1/issues/{key}/plans/{id} and PUT /api/v2/issues/{key}/plans/{id}",
+			reason: "Dispatch starts a comment thread as a system actor when a selected plan removes a task an issue awaits"},
+		{name: "task workflow notice", site: "api/task_dependent_notices.go#appendTaskNoticeMessages insert messages",
+			route:  "PUT /api/v1/issues/{key}/plans/{id}, PUT /api/v2/issues/{key}/plans/{id}, PUT /api/v2/issues/{key}/runs/{run}/reports, or check-state settlement",
+			reason: "Dispatch starts a message thread addressed to the affected session as a system actor"},
 		{name: "system message", site: systemMessageSite, route: "no HTTP route",
 			reason: "the internal system-message publisher starts a thread as a system actor"},
 		{name: "rewrite's side question", site: "api/ask_rewrite.go#sendRewriteSideQuestion createStoredMessage",

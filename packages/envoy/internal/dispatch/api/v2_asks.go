@@ -98,13 +98,13 @@ type askListV2Query struct {
 	pageQuery
 	State         string              `query:"state" enum:"open,answered,resolved,all"`
 	Project       []string            `query:"project"`
-	WaitingOn     queryFilter[string] `query:"waiting_on"`
+	WaitingOn     QueryFilter[string] `query:"waiting_on"`
 	AuthorSession string              `query:"author_session"`
 	Source        string              `query:"source"`
 	From          *time.Time          `query:"from"`
 	To            *time.Time          `query:"to"`
 	Include       []string            `query:"include,comma" enum:"thread,mark" renders:"thread"`
-	Sort          querySort           `query:"sort" enum:"priority,created_at" default:"priority"`
+	Sort          QuerySort           `query:"sort" enum:"priority,created_at" default:"priority"`
 }
 
 type askListV2 struct {
@@ -191,7 +191,7 @@ func (read askV2Read) clause() string {
 
 var askV2Columns = `, i.key, i.title, i.assignee, i.priority, ar.project_key, ar.slug, ar.name, ` + askScopeColumn
 
-func (s *server) askV2Rows(ctx context.Context, q queryer, read askV2Read, page *pageQuery) ([]askV2, error) {
+func askV2RowsQuery(read askV2Read, page *pageQuery) (string, []any) {
 	read.arguments = slices.Clone(read.arguments)
 	snooze, snoozeJoin := `null::timestamptz`, ``
 	if read.markOf != "" {
@@ -208,14 +208,28 @@ func (s *server) askV2Rows(ctx context.Context, q queryer, read askV2Read, page 
 	if page != nil {
 		paging = ` limit ` + read.argument(page.Limit) + ` offset ` + read.argument(page.Offset)
 	}
-	rows, err := q.Query(ctx, `select `+inboxsql.AskReadColumns+askV2Columns+`, `+snooze+scope+`
-		`+inboxsql.AskReadFrom+askScopeJoin+snoozeJoin+`
-		where `+conditions+`
-		order by `+read.order+paging, read.arguments...)
+	return `select ` + inboxsql.AskReadColumns + askV2Columns + `, ` + snooze + scope + `
+		` + inboxsql.AskReadFrom + askScopeJoin + snoozeJoin + `
+		where ` + conditions + `
+		order by ` + read.order + paging, read.arguments
+}
+
+func (s *server) askV2Rows(ctx context.Context, q queryer, read askV2Read, page *pageQuery) ([]askV2, error) {
+	statement, args := askV2RowsQuery(read, page)
+	rows, err := q.Query(ctx, statement, args...)
 	if err != nil {
 		return nil, fmt.Errorf("read the asks: %w", err)
 	}
 	return scanAskV2Rows(rows, read.markOf != "", read.scopeFor != nil)
+}
+
+func queueAskV2Rows(b *pgx.Batch, read askV2Read, page *pageQuery, listed *[]askV2) {
+	statement, args := askV2RowsQuery(read, page)
+	b.Queue(statement, args...).Query(func(rows pgx.Rows) error {
+		var err error
+		*listed, err = scanAskV2Rows(rows, read.markOf != "", read.scopeFor != nil)
+		return err
+	})
 }
 
 func scanAskV2Rows(rows pgx.Rows, marked, scoped bool) ([]askV2, error) {
@@ -260,51 +274,29 @@ func scanAskV2Rows(rows pgx.Rows, marked, scoped bool) ([]askV2, error) {
 	return listed, nil
 }
 
-func (s *server) completeAsksV2(ctx context.Context, r *http.Request, who model.Actor, rows []askV2, thread, single bool) error {
-	q := s.deps.Store.Pool
-	if err := loadAskReadDetails(ctx, q, who, askV2Pointers(rows)); err != nil {
+func (s *server) completeAsksV2(ctx context.Context, r *http.Request, who model.Actor, rows []askV2, thread bool) error {
+	trees := wantsDisplayTrees(r)
+	threads, err := s.readAsksV2Details(ctx, nil, who, rows, thread, trees)
+	if err != nil {
 		return err
 	}
-	if single {
-		if err := s.anchorAsksV2(ctx, rows); err != nil {
-			return err
-		}
-	}
-	reader := s.readDisplayTrees(ctx, wantsDisplayTrees(r))
+	return s.finishAsksV2Read(ctx, rows, threads, trees)
+}
+
+func (s *server) readAsksV2Details(ctx context.Context, tx pgx.Tx, who model.Actor, rows []askV2, thread, trees bool) (*listedAskThreadRows, error) {
+	var threads *listedAskThreadRows
 	if thread {
-		if err := s.readAsksV2Threads(ctx, q, who, rows, reader); err != nil {
-			return err
-		}
+		threads = &listedAskThreadRows{includeAnswers: true}
 	}
-	return s.finishAsksV2Read(ctx, rows, reader)
+	return threads, s.readAskListDetails(ctx, tx, who, askV2Pointers(rows), threads, trees)
 }
 
-func (s *server) readAsksV2Threads(ctx context.Context, q queryer, who model.Actor, rows []askV2, reader *displayTreeReader) error {
-	ids := make([]string, len(rows))
-	for index := range rows {
-		ids[index] = rows[index].ID
-	}
-	threads, err := s.readAskThreads(ctx, q, who, ids, reader)
-	if err != nil {
-		return err
-	}
-	answers, err := s.loadAskAnswersByAsk(ctx, q, ids)
-	if err != nil {
-		return err
-	}
-	for index := range rows {
-		read := threads[rows[index].ID]
-		read.Answers = askAnswerReads(answers[rows[index].ID], reader)
-		rows[index].Thread = &read
-	}
-	return nil
-}
-
-func (s *server) finishAsksV2Read(ctx context.Context, rows []askV2, reader *displayTreeReader) error {
-	resolveRoute := s.askRouteReachReader(ctx)
-	for index := range rows {
-		if thread := rows[index].Thread; thread != nil {
-			resolveRoute(&thread.askReach)
+func (s *server) finishAsksV2Read(ctx context.Context, rows []askV2, threads *listedAskThreadRows, trees bool) error {
+	reader := s.readDisplayTrees(ctx, trees)
+	if threads != nil {
+		for index := range rows {
+			shaped := threads.shape(rows[index].ID, reader)
+			rows[index].Thread = &shaped
 		}
 	}
 	if err := finishAsksV2(rows, reader); err != nil {
@@ -369,8 +361,71 @@ func askV2Ref(row askV2) string {
 	return refs.AskRef(ref)
 }
 
-func (s *server) askV2ByID(ctx context.Context, q queryer, id, markOf string, scopeFor *model.Actor) ([]askV2, error) {
-	read := askV2Read{order: "a.id", markOf: markOf, scopeFor: scopeFor}
+func askNotFoundV2(id string) *apiError {
+	return &apiError{code: apicode.AskNotFound, message: "no ask has the id " + id}
+}
+
+func (s *server) readAskV2(r *http.Request, who model.Actor, id string, include askV2Include) (askV2, error) {
+	ctx := r.Context()
+	if hidesID(ctx, id) {
+		return askV2{}, askNotFoundV2(id)
+	}
+	ids := []string{id}
+	var first pgx.Batch
+	var rows []askV2
+	scanRows := func(result pgx.Rows) error {
+		var err error
+		rows, err = scanAskV2Rows(result, include.markOf != "", true)
+		if err == nil && len(rows) == 0 {
+			return askNotFoundV2(id)
+		}
+		return err
+	}
+	read := askV2Read{order: "a.id", markOf: include.markOf, scopeFor: &who}
+	read.where("a.id = " + read.argument(id))
+	statement, arguments := askV2RowsQuery(read, nil)
+	first.Queue(statement, arguments...).Query(scanRows)
+	applyDetails := queueAskDetailsByID(ctx, &first, who, ids)
+	var thread singleAskThreadRows
+	rewrites := map[string]model.TextRewrite{}
+	if include.thread {
+		queueSingleAskThread(ctx, &first, id, &thread)
+	} else {
+		queueAskRewrites(&first, ids, rewrites)
+	}
+	if err := s.deps.Store.Pool.SendBatchInOneTrip(ctx, &first).Close(); err != nil {
+		return askV2{}, err
+	}
+	row := &rows[0]
+	asks := []*model.Ask{&row.Ask}
+	if err := applyDetails(asks); err != nil {
+		return askV2{}, err
+	}
+	applyAskRewrites(asks, rewrites)
+	if include.thread {
+		row.Ask.Rewrite = thread.rewrite
+	}
+	if err := s.anchorAsksV2(ctx, rows); err != nil {
+		return askV2{}, err
+	}
+	trees := wantsDisplayTrees(r)
+	reader := s.readDisplayTrees(ctx, trees)
+	if include.thread {
+		if err := s.completeSingleAskThread(ctx, who, row.ID, &thread, trees); err != nil {
+			return askV2{}, err
+		}
+		shaped := thread.shape(row.ID, reader)
+		row.Thread = &shaped
+	}
+	if err := finishAsksV2(rows, reader); err != nil {
+		return askV2{}, err
+	}
+	reader.resolve()
+	return *row, nil
+}
+
+func (s *server) writtenAskRowsV2(ctx context.Context, q queryer, who model.Actor, id string) ([]askV2, error) {
+	read := askV2Read{order: "a.id"}
 	read.where("a.id = " + read.argument(id))
 	rows, err := s.askV2Rows(ctx, q, read, nil)
 	if err != nil {
@@ -378,29 +433,6 @@ func (s *server) askV2ByID(ctx context.Context, q queryer, id, markOf string, sc
 	}
 	if len(rows) == 0 {
 		return nil, askNotFoundV2(id)
-	}
-	return rows, nil
-}
-
-func askNotFoundV2(id string) *apiError {
-	return &apiError{code: apicode.AskNotFound, message: "no ask has the id " + id}
-}
-
-func (s *server) readAskV2(ctx context.Context, r *http.Request, who model.Actor, id string, include askV2Include) (askV2, error) {
-	rows, err := s.askV2ByID(ctx, s.deps.Store.Pool, id, include.markOf, &who)
-	if err != nil {
-		return askV2{}, err
-	}
-	if err := s.completeAsksV2(ctx, r, who, rows, include.thread, true); err != nil {
-		return askV2{}, err
-	}
-	return rows[0], nil
-}
-
-func (s *server) writtenAskRowsV2(ctx context.Context, q queryer, who model.Actor, id string) ([]askV2, error) {
-	rows, err := s.askV2ByID(ctx, q, id, "", nil)
-	if err != nil {
-		return nil, err
 	}
 	if err := loadAskDetails(ctx, q, who, askV2Pointers(rows)); err != nil {
 		return nil, err
@@ -451,21 +483,46 @@ func (s *server) requireAskV2(w http.ResponseWriter, r *http.Request, id string)
 	return s.requireHeldV2(w, r, id, "ask", `select exists (select 1 from asks where id = $1)`, askNotFoundV2(id))
 }
 
-func (s *server) requireIssueV2(w http.ResponseWriter, r *http.Request, key string) bool {
-	var held bool
-	if !hidesIssue(r.Context(), key) {
-		if err := s.deps.Store.Pool.QueryRow(r.Context(), `select exists (select 1 from issues where key = $1)`, key).Scan(&held); err != nil {
-			s.writeHandlerError(w, r, fmt.Errorf("read whether the issue exists: %w", err))
-			return false
-		}
-	}
-	if !held {
-		s.writeHandlerError(w, r, errorf(apicode.IssueNotFound, "no issue %s", key))
-	}
-	return held
+func missingAskV2(id string) error { return askNotFoundV2(id) }
+
+func (s *server) requireReadAskV2(w http.ResponseWriter, r *http.Request, id string) bool {
+	return s.requireReadV2(w, r, id, missingAskV2(id), projectPathAsk)
 }
 
-func askListOrder(sort querySort) string {
+func (s *server) requireIssueV2(w http.ResponseWriter, r *http.Request, key string) bool {
+	err := pgx.ErrNoRows
+	if !hidesIssue(r.Context(), key) {
+		err = s.refuseMissingIssueOnPool(r.Context(), key)
+	}
+	if err != nil {
+		s.writeHandlerError(w, r, issueNotFoundOf(err, key))
+		return false
+	}
+	return true
+}
+
+func queueIssueHeldV2(ctx context.Context, b *pgx.Batch, key string) error {
+	if hidesIssue(ctx, key) {
+		return issueNotFoundV2(key)
+	}
+	b.Queue(issueHeldQuery, key).QueryRow(func(row pgx.Row) error {
+		var held bool
+		if err := row.Scan(&held); err != nil {
+			return fmt.Errorf("read whether the issue exists: %w", err)
+		}
+		if !held {
+			return issueNotFoundV2(key)
+		}
+		return nil
+	})
+	return nil
+}
+
+func issueNotFoundV2(key string) error {
+	return errorf(apicode.IssueNotFound, "no issue %s", key)
+}
+
+func askListOrder(sort QuerySort) string {
 	switch {
 	case sort.Field == "created_at" && sort.Descending:
 		return "a.created_at desc, a.id desc"
@@ -501,6 +558,20 @@ func askSource(source string) (kind, id string, err error) {
 			"source is <kind>:<id>, the kind one of %s and the id a whole uuid or a prefix of one", strings.Join(questionSourceKinds, ", "))
 	}
 	return kind, id, nil
+}
+
+const askSnapshotV2Query = `select statement_timestamp()`
+
+func (read askV2Read) countsQuery() string {
+	return `select count(*),
+				count(*) filter (where ` + asks.NodeStateOf("a") + ` = 'open' and ` + inboxsql.WaitingOnExpression + ` = 'human'),
+				count(*) filter (where ` + asks.NodeStateOf("a") + ` = 'open' and ` + inboxsql.WaitingOnExpression + ` = 'agent')
+			` + inboxsql.AskReadFrom + `
+			where ` + read.clause()
+}
+
+func (read askV2Read) ownerCountQuery() string {
+	return `select count(*) from asks a where ` + read.clause()
 }
 
 func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
@@ -568,18 +639,25 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 	answer := askListV2{}
 	var questions *referenceQuestions
 	var rows []askV2
+	var threads *listedAskThreadRows
 	var asOf time.Time
-	ctx := r.Context()
-	reader := s.readDisplayTrees(ctx, wantsDisplayTrees(r))
-	err := pgx.BeginTxFunc(r.Context(), s.deps.Store.Pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
-		if err := tx.QueryRow(r.Context(), `select statement_timestamp()`).Scan(&asOf); err != nil {
-			return fmt.Errorf("read the asks' snapshot time: %w", err)
-		}
-		viewer, err := access.Resolve(r.Context(), tx, actor)
-		if err != nil {
-			return err
+	ctx, trees := r.Context(), wantsDisplayTrees(r)
+	err := pgx.BeginTxFunc(ctx, s.deps.Store.Pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		var b pgx.Batch
+		readSnapshotTime := func(row pgx.Row) error {
+			if err := row.Scan(&asOf); err != nil {
+				return fmt.Errorf("read the asks' snapshot time: %w", err)
+			}
+			return nil
 		}
 		if sourceKind != "" {
+			if err := readSnapshotTime(tx.QueryRow(ctx, askSnapshotV2Query)); err != nil {
+				return err
+			}
+			viewer, err := access.Resolve(ctx, tx, actor)
+			if err != nil {
+				return err
+			}
 			mapped, err := s.readQuestionMap(ctx, tx, viewer, who, sourceKind, sourceID)
 			if err != nil {
 				return err
@@ -592,36 +670,39 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			read.where("a.id = any(" + read.argument(ids) + "::uuid[])")
+			read.where(inboxsql.InboxAskVisible(read.argument(string(access.VisibilityArgument(viewer)))))
+		} else {
+			credential, err := access.CredentialArgument(actor)
+			if err != nil {
+				return err
+			}
+			read.where(inboxsql.InboxAskVisible(access.ResolveArgumentSQL(read.argument(string(credential)))))
+			b.Queue(askSnapshotV2Query).QueryRow(readSnapshotTime)
 		}
-		read.where(inboxsql.InboxAskVisible(read.argument(access.VisibilityArgument(viewer))))
 		var page *pageQuery
 		if questions == nil {
-			if err := tx.QueryRow(ctx, `select count(*),
-					count(*) filter (where `+asks.NodeStateOf("a")+` = 'open' and `+inboxsql.WaitingOnExpression+` = 'human'),
-					count(*) filter (where `+asks.NodeStateOf("a")+` = 'open' and `+inboxsql.WaitingOnExpression+` = 'agent')
-				`+inboxsql.AskReadFrom+`
-				where `+read.clause(), read.arguments...).Scan(&answer.Count, &answer.WaitingOnHuman, &answer.WaitingOnAgent); err != nil {
-				return fmt.Errorf("count the asks: %w", err)
-			}
 			page = &query.pageQuery
+			b.Queue(read.countsQuery(), read.arguments...).QueryRow(func(row pgx.Row) error {
+				if err := row.Scan(&answer.Count, &answer.WaitingOnHuman, &answer.WaitingOnAgent); err != nil {
+					return fmt.Errorf("count the asks: %w", err)
+				}
+				return nil
+			})
 		}
-		rows, err = s.askV2Rows(ctx, tx, read, page)
-		if err != nil {
+		queueAskV2Rows(&b, read, page, &rows)
+		if err := s.sendStage(ctx, tx, &b).Close(); err != nil {
 			return err
 		}
-		if err := loadAskReadDetails(ctx, tx, who, askV2Pointers(rows)); err != nil {
-			return err
-		}
-		if include.thread {
-			return s.readAsksV2Threads(ctx, tx, who, rows, reader)
-		}
-		return nil
+		var err error
+		threads, err = s.readAsksV2Details(ctx, tx, who, rows, include.thread, trees)
+		return err
 	})
-	if err != nil {
+	if err != nil && !threads.routeLookup().failed() {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if err := s.finishAsksV2Read(ctx, rows, reader); err != nil {
+	threads.routeLookup().resolve(ctx, s)
+	if err := s.finishAsksV2Read(ctx, rows, threads, trees); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -663,14 +744,20 @@ func (s *server) getAskV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
-	if !s.requireAskV2(w, r, id) {
+	if _, err := uuid.Parse(id); err != nil {
+		s.writeHandlerError(w, r, askNotFoundV2(id))
 		return
 	}
-	include, ok := s.askIncludeOf(w, r, v2Query[askReadV2Query](r).Include)
+	includes := v2Query[askReadV2Query](r).Include
+	heldChecked := slices.Contains(includes, "mark")
+	if heldChecked && !s.requireAskV2(w, r, id) {
+		return
+	}
+	include, ok := s.askIncludeOf(w, r, includes)
 	if !ok {
 		return
 	}
-	row, err := s.readAskV2(r.Context(), r, who, id, include)
+	row, err := s.readAskV2(r, who, id, include)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -680,7 +767,7 @@ func (s *server) getAskV2(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) editAskV2(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	if !s.requireAskV2(w, r, id) {
+	if !s.requireReadAskV2(w, r, id) {
 		return
 	}
 	input := v2Body[editAskV2Input](r)
@@ -708,7 +795,7 @@ func (s *server) editAskV2(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) putAskStateV2(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	if !s.requireAskV2(w, r, id) {
+	if !s.requireReadAskV2(w, r, id) {
 		return
 	}
 	ask, err := s.loadAsk(r.Context(), s.deps.Store.Pool, id)
@@ -874,10 +961,11 @@ func (s *server) listIssueAsksV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	key := r.PathValue("key")
-	if !s.requireIssueV2(w, r, key) {
+	query := v2Query[issueAsksV2Query](r)
+	heldChecked := slices.Contains(query.Include, "mark")
+	if heldChecked && !s.requireIssueV2(w, r, key) {
 		return
 	}
-	query := v2Query[issueAsksV2Query](r)
 	include, ok := s.askIncludeOf(w, r, query.Include)
 	if !ok {
 		return
@@ -887,17 +975,27 @@ func (s *server) listIssueAsksV2(w http.ResponseWriter, r *http.Request) {
 	if condition := askStateCondition(query.State, false); condition != "" {
 		read.where(condition)
 	}
-	var total int
-	if err := s.deps.Store.Pool.QueryRow(r.Context(), `select count(*) from asks a where `+read.clause(), read.arguments...).Scan(&total); err != nil {
-		s.writeHandlerError(w, r, fmt.Errorf("count the issue's asks: %w", err))
-		return
+	var b pgx.Batch
+	if !heldChecked {
+		if err := queueIssueHeldV2(r.Context(), &b, key); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 	}
-	rows, err := s.askV2Rows(r.Context(), s.deps.Store.Pool, read, &query.pageQuery)
-	if err != nil {
+	var total int
+	b.Queue(read.ownerCountQuery(), read.arguments...).QueryRow(func(row pgx.Row) error {
+		if err := row.Scan(&total); err != nil {
+			return fmt.Errorf("count the issue's asks: %w", err)
+		}
+		return nil
+	})
+	var rows []askV2
+	queueAskV2Rows(&b, read, &query.pageQuery, &rows)
+	if err := s.deps.Store.Pool.SendBatchInOneTrip(r.Context(), &b).Close(); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if err := s.completeAsksV2(r.Context(), r, who, rows, include.thread, false); err != nil {
+	if err := s.completeAsksV2(r.Context(), r, who, rows, include.thread); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}

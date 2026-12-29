@@ -23,9 +23,15 @@ import (
 
 func readFixture[T any](t *testing.T, sub, name string) T {
 	t.Helper()
-	b, err := os.ReadFile(filepath.Join("testdata", sub, name+".json"))
-	if err != nil {
-		t.Fatal(err)
+	var b []byte
+	if sub == "verdict-time" {
+		b = verdictFixtureData(t, name)
+	} else {
+		var err error
+		b, err = os.ReadFile(filepath.Join("testdata", sub, name+".json"))
+		if err != nil {
+			t.Fatal(err)
+		}
 	}
 	var value T
 	if err := json.Unmarshal(b, &value); err != nil {

@@ -40,5 +40,6 @@ var _ = declareRow(func(s *server) routeRow {
 			{Condition: apicode.ReviewedVersionMoved, Code: apicode.ReviewVersionMoved},
 			specFormBrokenRefusal,
 		},
+		DecisionBlockExempt: reviewExemption,
 	}
 })

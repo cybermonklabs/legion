@@ -266,11 +266,14 @@ func checkReviewedAgainstNATSServer(t *testing.T, text, authConf string, allow n
 			t.Fatalf("PrepareConf(%q) %s accepted a text for which nats-server's %s looked up a file or a variable: %v", text, which, parser.name, in.err)
 		}
 		out := parseFrom(t, empty, outputEnv, parser.parse, string(prepared))
+		if in.panic != nil {
+			t.Fatalf("PrepareConf(%q) %s accepted a text on which nats-server's %s panics: %v", text, which, parser.name, in.panic)
+		}
 		if out.panic != nil {
 			t.Fatalf("PrepareConf(%q) %s returned %q, on which nats-server's %s panics: %v", text, which, prepared, parser.name, out.panic)
 		}
-		if (in.err == nil && in.panic == nil) != (out.err == nil) {
-			t.Fatalf("PrepareConf(%q) %s returned %q: nats-server's %s reads the text with error %v (panic %v) and what PrepareConf returned with error %v", text, which, prepared, parser.name, in.err, in.panic, out.err)
+		if (in.err == nil) != (out.err == nil) {
+			t.Fatalf("PrepareConf(%q) %s returned %q: nats-server's %s reads the text with error %v and what PrepareConf returned with error %v", text, which, prepared, parser.name, in.err, out.err)
 		}
 		if out.err == nil && !reflect.DeepEqual(in.tree, out.tree) {
 			t.Fatalf("PrepareConf(%q) %s returned %q: nats-server's %s reads the text as %v and what PrepareConf returned as %v", text, which, prepared, parser.name, in.tree, out.tree)

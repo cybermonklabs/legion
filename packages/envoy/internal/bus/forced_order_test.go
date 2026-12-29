@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -468,10 +469,59 @@ func (r *forcedRig) heldSession(t *testing.T, id string) *heldSession {
 	return s
 }
 
+func awaitWaiting(t *testing.T, consumers *SessionConsumers, id string, want int) {
+	t.Helper()
+	waitUntil(t, fmt.Sprintf("the consumer of %s to hold %d waiting pull requests", id, want), func() (bool, string) {
+		waiting := consumerInfo(t, consumers, id).NumWaiting
+		return waiting == want, fmt.Sprintf("it holds %d", waiting)
+	})
+}
+
+// leavePullWaiting leaves a pull request waiting on the session's consumer until the test ends:
+// RestartAtFloor keeps no consumer that has one while messages are unconfirmed. The request names
+// that consumer alone, so it takes nothing that the consumer made in its place delivers.
+func (r *forcedRig) leavePullWaiting(t *testing.T, id string, current SessionConsumerStart) {
+	t.Helper()
+	awaitWaiting(t, r.consumers, id, 0)
+	pull, err := forcedPull(t, testwait.Context(t), r.consumers, current, id)
+	if err != nil {
+		t.Fatalf("leave a pull waiting on %s: %v", forcedName(current, id), err)
+	}
+	t.Cleanup(pull.Stop)
+	awaitWaiting(t, r.consumers, id, 1)
+}
+
+func (r *forcedRig) restartWithAPullWaiting(t *testing.T, id string, current SessionConsumerStart) SessionConsumerStart {
+	t.Helper()
+	r.leavePullWaiting(t, id, current)
+	ctx := testwait.Context(t)
+	var restarted SessionConsumerStart
+	if err := madeAgainOnceBack(ctx, func() (err error) {
+		restarted, err = r.consumers.RestartAtFloor(ctx, id, []string{contracts.LegacyAgentSubject(id)})
+		return err
+	}); err != nil {
+		t.Fatalf("restart %s: %v", forcedName(current, id), err)
+	}
+	r.requireMadeAgain(t, id, restarted)
+	return restarted
+}
+
+func (r *forcedRig) requireMadeAgain(t *testing.T, id string, restarted SessionConsumerStart) {
+	t.Helper()
+	if !restarted.Created {
+		t.Fatalf("the restart = %+v, want the consumer made again: a kept one leaves this row nothing to test. It holds %d waiting pull requests now: with none, the request was gone before the restart, as after a change of the consumer's leader", restarted, consumerInfo(t, r.consumers, id).NumWaiting)
+	}
+}
+
 func (r *forcedRig) restartUnder(t *testing.T, point testnats.Point, s *heldSession) SessionConsumerStart {
 	t.Helper()
 	ctx := testwait.Context(t)
+	r.leavePullWaiting(t, s.id, s.start)
 	held := r.HoldNewer(point, Stream, s.held.Stores)
+	var reached atomic.Int32
+	for _, hold := range held {
+		testnats.SetOnReached(hold, func() { reached.Add(1) })
+	}
 	type answer struct {
 		start SessionConsumerStart
 		err   error
@@ -483,11 +533,19 @@ func (r *forcedRig) restartUnder(t *testing.T, point testnats.Point, s *heldSess
 		})
 		return start, err
 	}
-	done := make(chan answer, 1)
+	done, kept := make(chan answer, 1), make(chan SessionConsumerStart, 1)
 	go func() {
 		start, err := restart()
+		if err == nil && !start.Created {
+			kept <- start
+		}
 		done <- answer{start, err}
 	}()
+	// A kept consumer reaches no hold, so a wait for the holds alone would only run out of time.
+	testwait.UntilBeforeAnswer(t, fmt.Sprintf("the replacement to be held at %s on %d servers", point, len(held)), "the restart that kept the consumer", kept, func() (int, bool) {
+		n := int(reached.Load())
+		return n, n == len(held)
+	})
 	for _, hold := range held {
 		t.Logf("held the replacement at %s: %s", point, hold.Reached(t))
 	}
@@ -496,15 +554,14 @@ func (r *forcedRig) restartUnder(t *testing.T, point testnats.Point, s *heldSess
 		hold.Release()
 	}
 	a := testwait.Receive(t, "the restart's answer once the replacement's held writes were released", done)
-	if a.err == nil {
-		return a.start
+	if a.err != nil {
+		t.Logf("the restart answered %v; the relay retries it", a.err)
+		if a.start, a.err = restart(); a.err != nil {
+			t.Fatalf("the retried restart: %v", a.err)
+		}
 	}
-	t.Logf("the restart answered %v; the relay retries it", a.err)
-	restarted, err := restart()
-	if err != nil {
-		t.Fatalf("the retried restart: %v", err)
-	}
-	return restarted
+	r.requireMadeAgain(t, s.id, a.start)
+	return a.start
 }
 
 //nolint:paralleltest // it installs the server's forced-order hook (testnats.Hook, through forcedorder.Start in newForcedRig), a process-wide CompareAndSwap that refuses a second test hooking the server at once, and holds writes at that hook's hold points (HoldWrites, HoldNewer).
@@ -533,14 +590,7 @@ func TestForcedOrderARelayRestartUnderAHeldWriteDeliversEveryRequestedMessage(t 
 		r.sameNameControl(t)
 		s := r.heldSession(t, "ses_forced_restart")
 		mark := r.Hooks.Mark()
-		ctx := testwait.Context(t)
-		var restarted SessionConsumerStart
-		if err := madeAgainOnceBack(ctx, func() (err error) {
-			restarted, err = r.consumers.RestartAtFloor(ctx, s.id, []string{s.agent})
-			return err
-		}); err != nil {
-			t.Fatalf("restart: %v", err)
-		}
+		restarted := r.restartWithAPullWaiting(t, s.id, s.start)
 		if restarted.StartSeq != s.seqs[forcedAcked+1] {
 			t.Fatalf("the restart starts at %d, want %d", restarted.StartSeq, s.seqs[forcedAcked+1])
 		}
@@ -675,13 +725,7 @@ func TestForcedOrderAReplacementOfAReplacementUnderAHeldWriteDeliversEveryReques
 		r.sameNameControl(t)
 		s := r.heldSession(t, "ses_forced_abc")
 		ctx := testwait.Context(t)
-		var b SessionConsumerStart
-		if err := madeAgainOnceBack(ctx, func() (err error) {
-			b, err = r.consumers.RestartAtFloor(ctx, s.id, []string{s.agent})
-			return err
-		}); err != nil {
-			t.Fatalf("the first restart: %v", err)
-		}
+		b := r.restartWithAPullWaiting(t, s.id, s.start)
 		pull, err := forcedPull(t, ctx, r.consumers, b, s.id)
 		if err != nil {
 			t.Fatal(err)
@@ -693,13 +737,7 @@ func TestForcedOrderAReplacementOfAReplacementUnderAHeldWriteDeliversEveryReques
 		waitForAckPending(t, r.consumers, s.id, forcedMessages-forcedAcked-1)
 		storesB := r.stores(t, forcedName(b, s.id))
 		mark := r.Hooks.Mark()
-		var c SessionConsumerStart
-		if err := madeAgainOnceBack(ctx, func() (err error) {
-			c, err = r.consumers.RestartAtFloor(ctx, s.id, []string{s.agent})
-			return err
-		}); err != nil {
-			t.Fatalf("the second restart: %v", err)
-		}
+		c := r.restartWithAPullWaiting(t, s.id, b)
 		r.awaitNewerWrites(t, mark, storesB)
 		r.ReleaseAndLand(t, s.held)
 		r.restart(t)

@@ -1,6 +1,7 @@
+import { answerFormOf } from "./answer-form-element";
 import { handOffPlace } from "./useAnswerFormFocus";
 
 export function formPlaceAtPress(): (node: Node) => boolean {
-  const form = document.activeElement?.closest("form") ?? null;
-  return (node) => form !== null && (form.contains(node) || node === handOffPlace(form));
+  const form = answerFormOf(document.activeElement);
+  return (node) => form !== null && (answerFormOf(node) === form || node === handOffPlace(form));
 }

@@ -133,8 +133,32 @@ function dispatch(
           listed("doc-plan", "plan-md", "plan.md", "doc"),
           listed("file-verification", "verification-md", "verification.md", "file"),
         ]);
-      case "GET /api/v1/projects/CORE/artifacts":
-        return json([listed("doc-guide", "guide-md", "guide.md", "doc")]);
+      case "GET /api/v2/projects/CORE/artifacts":
+        return json({
+          items: [
+            {
+              id: "doc-guide",
+              slug: "guide-md",
+              name: "guide.md",
+              kind: "doc",
+              issue_key: null,
+              project: "CORE",
+              session_id: null,
+              ref_key: "CORE/guide-md",
+              primary: false,
+              created_by: { kind: "user", id: "alice" },
+              created_at: "2026-09-27T00:00:00Z",
+              latest_version: 1,
+              latest_version_at: "2026-09-27T00:00:00Z",
+              latest_version_size: 8,
+              version_count: 1,
+              unsettled: null,
+            },
+          ],
+          limit: 200,
+          offset: 0,
+          total: 1,
+        });
       case "POST /api/v1/markdown/round-trip":
         return json({ markdown: JSON.parse(String(init.body)).markdown });
       case "POST /api/v1/markdown/file-round-trip": {
@@ -233,7 +257,7 @@ const WRITES: ContentWrite[] = [
     command: "artifact --force over a project's document",
     tool: "dispatch_artifact",
     args: { project: "CORE", name: "guide.md", content: "# Guide\n", force: true },
-    before: ["POST /api/v1/markdown/round-trip", "GET /api/v1/projects/CORE/artifacts"],
+    before: ["POST /api/v1/markdown/round-trip", "GET /api/v2/projects/CORE/artifacts"],
     read: "GET /api/v1/artifacts/doc-guide/text",
     write: "POST /api/v1/projects/CORE/artifacts",
   },

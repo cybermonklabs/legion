@@ -39,6 +39,7 @@ import {
   type Placement,
 } from "../../__tests__/intersection-observer";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { stubKnownSessions } from "../../__tests__/known-sessions-stub";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { answerRequests } from "../../__tests__/network";
 import { ownReplies } from "../../__tests__/own-replies";
@@ -69,7 +70,7 @@ import type {
   UserIssueState,
   UserState,
 } from "../../api/types";
-import { messageDeliveryFields } from "../agents/delivery-fixture";
+import { messageDeliveryFields, momentOnPage } from "../agents/delivery-fixture";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { CONTROL_LABELS } from "../issue-page/page-words";
 import { overflowing } from "../issue-page/words-scroll-fixtures";
@@ -691,6 +692,31 @@ test("offers targeted-message retries and Reply on a closed issue", async () => 
   }
 });
 
+test("a message to a role names the role on its card, and one to a session does not", async () => {
+  const unsent = attempt({
+    error: "not sent",
+    session_id: "",
+    state: "failed",
+    stopped_at: "2026-12-28T10:02:42Z",
+  });
+  const stub = stubLists({
+    messages: [
+      thread(message("message-1", { deliveries: [unsent], target: "role:reviewer" })),
+      thread(message("message-2", { deliveries: [unsent], target: "session:s1" })),
+    ],
+  });
+  const view = render(tab({ "CORE-1": issueState() }, true, newQueryClient()));
+  try {
+    const card = async (id: string) =>
+      (await screen.findByText(`Body of ${id}`)).closest("[data-turn]")?.textContent;
+    expect(await card("message-1")).toContain("to role:reviewer");
+    expect(await card("message-2")).not.toContain("role:");
+  } finally {
+    view.unmount();
+    stub.restore();
+  }
+});
+
 // If this test fails because it is brittle, delete it.
 test("a targeted message its session answered with an error offers a mode change, not Retry", async () => {
   const stub = stubLists({
@@ -775,6 +801,62 @@ test("a mention its session answered with an error is pointed at a new comment, 
       )
     );
     expect(screen.getAllByRole("button", { name: "Retry" })).toHaveLength(1);
+  } finally {
+    view.unmount();
+    stub.restore();
+  }
+});
+
+test("a failed mention says why, when Dispatch first tried it and when it stopped", async () => {
+  const times = { first_tried_at: "2026-12-27T10:02:30Z", stopped_at: "2026-12-28T10:02:42Z" };
+  const failed = (session: string, over: Partial<CommentDelivery>): CommentDelivery =>
+    mentionAttempt({
+      created_at: recentAttemptAt,
+      error: `${session} failed`,
+      session_id: session,
+      target: `session:${session}`,
+      ...over,
+    });
+  const sessions = ["tried", "untried", "earlier", "retried", "deleted"];
+  const stub = stubLists({
+    comments: [
+      comment("comment-1", {
+        body: "@tried and the others, take a look",
+        deliveries: [
+          failed("tried", times),
+          failed("untried", { stopped_at: times.stopped_at }),
+          failed("earlier", {}),
+          failed("retried", {}),
+          failed("retried", { attempt: 2, error: null, state: "sent" }),
+          failed("deleted", {
+            ...times,
+            created_at: "2026-12-20T10:01:00Z",
+            error: DELETED_POST_DELIVERY_ERROR,
+          }),
+        ],
+        mentions: sessions.map((session) => ({
+          delivery: "steer",
+          session_id: session,
+          target: `session:${session}`,
+        })),
+      }),
+    ],
+  });
+  const view = render(tab({ "CORE-1": issueState() }, true, newQueryClient()));
+  try {
+    const list = await screen.findByRole("list", { name: "Mention deliveries" });
+    expect(
+      within(list)
+        .getAllByRole("listitem")
+        .map((row) => row.textContent)
+    ).toEqual([
+      `session:tried… · failed · tried failed. First tried at ${momentOnPage(times.first_tried_at)}. Dispatch gave up after 24 hours, at ${momentOnPage(times.stopped_at)}. ${safeRetryGuidance("mention")}Retry`,
+      `session:untried… · failed · untried failed. Dispatch never tried to send it, and gave up at ${momentOnPage(times.stopped_at)}.Retry`,
+      `session:earlier… · failed · earlier failed. ${safeRetryGuidance("mention")}Retry`,
+      "session:retried… · failed · retried failed",
+      "session:retried… · sent",
+      "session:deleted… · Ended by the post's delete",
+    ]);
   } finally {
     view.unmount();
     stub.restore();
@@ -2008,7 +2090,7 @@ test("a comment's Reply names its session author's mention as the picker does", 
       }),
     ],
   });
-  const known = spyOn(api, "getKnownSessions").mockResolvedValue({ sessions: [] });
+  const known = stubKnownSessions();
   const queryClient = newQueryClient();
   const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
   const turn = (id: string) => {
@@ -2709,6 +2791,13 @@ test(
   })
 );
 
+async function theLookupAnswers(known: Mock<typeof api.getKnownSessions>): Promise<void> {
+  await waitFor(() => expect(known).toHaveBeenCalled());
+  await act(async () => {
+    await known.mock.results[0]?.value;
+  });
+}
+
 test.each([
   ["[@Planner](dispatch://agent/worker-session)", "Planner"],
   ["[**@Plan &amp; Ship**](dispatch://agent/worker-session)", "Plan & Ship"],
@@ -2724,16 +2813,16 @@ test.each([
       body_tree: displayTree(body),
     };
     const stub = stubLists({ agents: [], comments: [stored] });
-    const known = spyOn(api, "getKnownSessions").mockResolvedValue({ sessions: [] });
+    const known = stubKnownSessions();
     const queryClient = newQueryClient();
     const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
     try {
+      await theLookupAnswers(known);
       await waitFor(() =>
         expect(screen.getByRole("list", { name: "Mention deliveries" })).toHaveTextContent(
           `${title} · Queued: ${title} is stopped; it gets the message if it runs again within 72 hours`
         )
       );
-      await waitFor(() => expect(known).toHaveBeenCalled());
     } finally {
       view.unmount();
       stub.restore();
@@ -2754,13 +2843,14 @@ test("a mention's Retry write keeps the stored recipient title when no session i
     body_tree: displayTree(body),
   };
   const stub = stubLists({ agents: [], comments: [stored] });
-  const known = spyOn(api, "getKnownSessions").mockResolvedValue({ sessions: [] });
+  const known = stubKnownSessions();
   const answer = Promise.withResolvers<CommentDelivery>();
   const createCommentDelivery = spyOn(api, "createCommentDelivery").mockReturnValue(answer.promise);
   const queryClient = newQueryClient();
   const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
   try {
     const list = await screen.findByRole("list", { name: "Mention deliveries" });
+    await theLookupAnswers(known);
     await waitFor(() => expect(list).toHaveTextContent("Plan & Ship · failed"));
     await user.click(within(list).getByRole("button", { name: "Retry" }));
     expect(
@@ -2838,9 +2928,7 @@ test("a change of the delivery targets' rows draws no text of a targeted message
     await act(() => queryClient.invalidateQueries({ queryKey: ["agent-states"] }));
     await waitFor(() => expect(screen.queryAllByText(unsupported)).toHaveLength(0));
     expect(
-      screen
-        .getAllByRole("button", { name: "Use Send instead" })
-        .map((b) => b.hasAttribute("disabled"))
+      screen.getAllByRole("button", { name: "Send again" }).map((b) => b.hasAttribute("disabled"))
     ).toEqual([false, false]);
     expect(bodies, "the message's text and its reply's are not drawn again").not.toHaveBeenCalled();
   } finally {

@@ -6,26 +6,27 @@ import "slices"
 // subscribe of its grant (HoldCensus). It sits under ReplyRoot.
 const HoldCensusInbox = ReplyRoot + "._hold_census"
 
-// serverRequests begins every request nats-server answers about itself.
 const serverRequests = systemAccountPrefix + ".REQ.SERVER."
 
-// The requests of the hold's census: every server's connections (CONNZ) and accounts (ACCOUNTZ),
-// each sent to every server at once, and the kick of one connection from one server, which names
-// that server in place of PING.
+// The requests of the hold's census: every server's connections (CONNZ), accounts (ACCOUNTZ) and
+// JetStream state (JSZ), each sent to every server at once, and the kick of one connection from one
+// server, which names that server in place of PING.
 const (
 	HoldCensusConnz    = serverRequests + "PING.CONNZ"
 	HoldCensusAccountz = serverRequests + "PING.ACCOUNTZ"
+	HoldCensusJsz      = serverRequests + "PING.JSZ"
 	HoldCensusKick     = serverRequests + "*.KICK"
 )
 
 // HoldCensus is the grant of the hold's census user, which the auth service admits into the
-// system account only while the hold row reads held: publish of the two PING requests and the
+// system account only while the hold row reads held: publish of the three PING requests and the
 // KICK, and subscribe of its own inbox alone. It is the one grant of this package that names a
-// system subject (NamesSystemSubject); it names no other, so the census reads every server's
-// connections and accounts and kicks a connection, and reads no other system request or event.
+// system subject (NamesSystemSubject); it names no other, so the census user reads every server's
+// connections, accounts and JetStream state and kicks a connection, and reads no other system
+// request or event.
 func HoldCensus() Permissions {
 	return built(Permissions{
-		Publish:   []string{HoldCensusConnz, HoldCensusAccountz, HoldCensusKick},
+		Publish:   []string{HoldCensusConnz, HoldCensusAccountz, HoldCensusJsz, HoldCensusKick},
 		Subscribe: []string{HoldCensusInbox + ".>"},
 	})
 }
