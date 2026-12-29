@@ -382,10 +382,11 @@ func TestAnOwnedRowPassesByItsProjectOrAsPartyClauseOverItsSessionDoes(t *testin
 				else ` + PartyClause(`(case when session is not null then array['session:' || session] end)::text[]`, "$1") + ` end, false)
 		from (select 'issue ' || key, project_key, null from issues
 			union all select 'document ' || slug || ' of ' || coalesce(issue_key, project_key, session_id), project_key, session_id from artifacts
-			union all select 'a row whose owner is gone', null, null) as owned(name, project, session)`
-	compare := func(who string, viewer model.Viewer) (files map[bool]int) {
+			union all select 'a row whose owner is gone', null, null
+			union all select 'a file of a session without a name', null, '') as owned(name, project, session)`
+	compare := func(who string, viewer []byte) (files map[bool]int) {
 		t.Helper()
-		rows, err := database.Pool.Query(ctx, query, viewerArg(t, viewer))
+		rows, err := database.Pool.Query(ctx, query, viewer)
 		if err != nil {
 			t.Fatalf("read the owned rows as %s: %v", who, err)
 		}
@@ -409,15 +410,16 @@ func TestAnOwnedRowPassesByItsProjectOrAsPartyClauseOverItsSessionDoes(t *testin
 		if _, err := database.Pool.Exec(ctx, `update projects set visibility = $1 where key <> 'PUB'`, visibility); err != nil {
 			t.Fatalf("make the other projects %s: %v", visibility, err)
 		}
-		viewers := map[string]model.Viewer{
-			"the server": *model.ServerViewer, "nobody": {}, "a session alone": {Session: "ses_new_none", AnyPrivate: visibility == "private"},
+		viewers := map[string][]byte{
+			"the server": viewerArg(t, *model.ServerViewer), "nobody": viewerArg(t, model.Viewer{}), "a viewer that is null": nil,
+			"a session alone": viewerArg(t, model.Viewer{Session: "ses_new_none", AnyPrivate: visibility == "private"}),
 		}
 		for _, caller := range seededCallers() {
 			viewer, err := Resolve(ctx, database.Pool, caller.actor)
 			if err != nil {
 				t.Fatalf("resolve %s: %v", caller.name, err)
 			}
-			viewers[caller.name] = viewer
+			viewers[caller.name] = viewerArg(t, viewer)
 		}
 		files := map[bool]int{}
 		for who, viewer := range viewers {
