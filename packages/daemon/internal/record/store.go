@@ -721,6 +721,9 @@ func (s *Postgres) ReleaseKeptClaims(ctx context.Context, tx pgx.Tx, row int64) 
 // claim of any other row stands. It locks what is named before it reads the copies: a copy that takes
 // the claims over at that moment has either committed, and is read, or finds none left to take.
 func (s *Postgres) ReleaseNoticeClaims(ctx context.Context, tx pgx.Tx, issue string, source int64, named KeptDecisions) error {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return err
+	}
 	refs, _ := keptMarks(named)
 	if _, err := tx.Exec(ctx, `select 1 from parked_decisions where ref = any($1::text[]) order by issue, ref for update`, refs); err != nil {
 		return fmt.Errorf("lock the decisions that the notice of outbox row %d names: %w", source, err)
