@@ -326,6 +326,7 @@ function collection() {
       },
     ],
     total: 2,
+    total_unknown: null,
     limit: 50,
     offset: 0,
     window: { from: "2026-12-26T19:00:00Z", to: "2026-12-27T01:00:00Z" },
@@ -1309,11 +1310,44 @@ test.each(nullNumbers)(
 );
 
 describe("the collection's answer", () => {
-  test("is a list answer with its window", () => {
+  test("is a list answer with its window, and no generation pin", () => {
     expect(accepts(experimentCollectionSchema, collection())).toBe(true);
-    const { window: _, ...withoutWindow } = collection();
-    expect(accepts(experimentCollectionSchema, withoutWindow)).toBe(false);
+    for (const member of ["items", "total", "total_unknown", "limit", "offset", "window"]) {
+      const answer = collection();
+      Reflect.deleteProperty(answer, member);
+      expect([member, accepts(experimentCollectionSchema, answer)]).toEqual([member, false]);
+    }
     expect(accepts(experimentCollectionSchema, { ...collection(), limit: 0 })).toBe(false);
+    expect(accepts(experimentCollectionSchema, { ...collection(), generation: "g-1" })).toBe(false);
+  });
+
+  test("total is null with total_unknown while the list may be incomplete, never 0 beside an unverified candidate", () => {
+    const listed = (members: object) =>
+      accepts(experimentCollectionSchema, { ...collection(), ...members });
+    const candidate = {
+      reason: "unverified_candidate",
+      detail: "experiment:exp-b is linked to the project and not verified.",
+    };
+    const refused = {
+      reason: "membership_refused",
+      detail: "The membership replica refused the read.",
+    };
+    // Zero confirmed items beside one unverified candidate.
+    expect(listed({ items: [], total: null, total_unknown: candidate })).toBe(true);
+    expect(listed({ items: [], total: 0, total_unknown: candidate })).toBe(false);
+    expect(listed({ total: null, total_unknown: refused })).toBe(true);
+    expect(listed({ total: null, total_unknown: null })).toBe(false);
+    expect(listed({ total: 2, total_unknown: refused })).toBe(false);
+    // A known empty list is 0.
+    expect(listed({ items: [], total: 0, total_unknown: null })).toBe(true);
+    for (const wrong of [
+      { ...candidate, reason: "not_listed_yet" },
+      { reason: "unverified_candidate" },
+      { ...candidate, detail: "" },
+      { ...candidate, extra: 1 },
+      "unverified_candidate",
+    ])
+      expect([wrong, listed({ total: null, total_unknown: wrong })]).toEqual([wrong, false]);
   });
 
   test("each item is a label, its experiment and its session count, which is never 0: a label with no returned tie has a null count", () => {

@@ -615,22 +615,37 @@ export const experimentItemSchema = itemMembers
   })
   .meta({ description: rulesBeyondJsonSchema });
 
-/** `GET /projects/{key}/activity/experiments`: the project's labels with sessions in the window. */
-export const experimentCollectionSchema = listSchema(
-  withReasons(
-    z.strictObject({
-      label: name,
-      /** Null where the label names no experiment. */
-      experiment: experimentIdSchema.nullable(),
-      /** Never 0: a label with no returned tie has a null count, with the reason. */
-      sessions: z.int().positive().nullable(),
-      sessions_unknown: reason,
-    }),
-    [{ reason: "sessions_unknown", numbers: ["sessions"] }]
-  )
-)
-  .safeExtend({ window: windowSchema })
-  .meta({ description: rulesBeyondJsonSchema });
+/**
+ * `GET /projects/{key}/activity/experiments`: the project's confirmed experiment labels with
+ * sessions in the window. `total` is null while the list may be incomplete (R8 over R1.4's count),
+ * with `total_unknown` saying why; a chooser page has no generation pin.
+ */
+export const experimentCollectionSchema = withReasons(
+  listSchema(
+    withReasons(
+      z.strictObject({
+        label: name,
+        /** Null where the label names no experiment. */
+        experiment: experimentIdSchema.nullable(),
+        /** Never 0: a label with no returned tie has a null count, with the reason. */
+        sessions: z.int().positive().nullable(),
+        sessions_unknown: reason,
+      }),
+      [{ reason: "sessions_unknown", numbers: ["sessions"] }]
+    )
+  ).extend({
+    total: count.nullable(),
+    total_unknown: z
+      .strictObject({
+        /** A linked experiment candidate that is not verified, or a refused membership read. */
+        reason: z.enum(["unverified_candidate", "membership_refused"]),
+        detail: name,
+      })
+      .nullable(),
+    window: windowSchema,
+  }),
+  [{ reason: "total_unknown", numbers: ["total"], exactly: true }]
+).meta({ description: rulesBeyondJsonSchema });
 
 /**
  * The item route's numbers for one selection or period of its window. A null number keeps its
