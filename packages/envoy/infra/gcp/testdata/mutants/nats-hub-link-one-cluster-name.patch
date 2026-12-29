@@ -1,0 +1,14 @@
+# nats-hub-link-one-cluster-name: the two hubs may have one name, and nats-server refuses the link between them.
+# package: ./infra/gcp/
+# must fail: TestAHubLinkIsOneSideWithNamesThatKubernetesTakes/a_hub_of_the_same_name
+--- a/packages/envoy/infra/gcp/clusteredhub_link.go
++++ b/packages/envoy/infra/gcp/clusteredhub_link.go
+@@ -81,7 +81,7 @@
+ 		return core.InputErrorf("hubLink.oldHub.namespace", "hubLink.oldHub.namespace %q must be a DNS label, a namespace's name", l.OldHub.Namespace)
+ 	case !dns1035LabelRule.MatchString(l.OldHub.Name):
+ 		return core.InputErrorf("hubLink.oldHub.name", "hubLink.oldHub.name %q must be a DNS-1035 label, the name input of the old hub", l.OldHub.Name)
+-	case l.OldHub.Name == release:
++	case l.OldHub.Name == release && l.OldHub.Namespace == namespace:
+ 		return core.InputErrorf("hubLink.oldHub.name", "hubLink.oldHub.name %q is this hub's own name: the chart names a hub's cluster by it, and nats-server refuses a leaf connection between two clusters of one name, in any namespace", l.OldHub.Name)
+ 	}
+ 	return nil
