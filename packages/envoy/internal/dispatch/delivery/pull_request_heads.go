@@ -74,10 +74,13 @@ type PullRequestHead struct {
 }
 
 func (h PullRequestHead) attributionRule() int {
-	if h.unidentified {
-		return attributionRuleUnidentified
+	switch {
+	case !h.unidentified:
+		return AttributionRuleVersion
+	case h.IssueKey == nil:
+		return attributionRuleUncredited
 	}
-	return AttributionRuleVersion
+	return attributionRuleUnidentified
 }
 
 type headAttributionCheck struct {
@@ -110,6 +113,7 @@ func (c *headAttributionCheck) judge(ctx context.Context, db store.Queryer, repo
 type keptRead struct {
 	digest string
 	named  bool
+	heldID int64
 }
 
 const keptHeadRead = `
@@ -138,6 +142,11 @@ func readKeptHead(ctx context.Context, db store.Queryer, repo string, number int
 		return nil, nil
 	case err != nil:
 		return nil, fmt.Errorf("read whether the row of %s#%d keeps its read at %s: %w", repo, number, head, err)
+	}
+	if stored.issueKey != nil {
+		if held, _, err := RepositoryIDHeld(ctx, db, *stored.issueKey, kept.heldID); err != nil || !held {
+			return nil, err
+		}
 	}
 	return &stored, nil
 }
@@ -335,8 +344,8 @@ func markHeadNotStored(err error) error {
 // ends the row's offer to the current rule whether or not it could attribute it, but for one
 // whose commit list GitHub failed to return now, which carries no read time and so keeps the
 // stored rule (readPullRequestHead). The rule
-// written is AttributionRuleVersion, or attributionRuleUnidentified where the row keeps its issue
-// because a GitHub repository id is unknown (AttributionRuleVersion). It is bound here, and no
+// written is AttributionRuleVersion, or one of the two rules of a row whose GitHub repository id,
+// or its project's, is unknown (AttributionRuleVersion). It is bound here, and no
 // caller outside this package sets it, so no writer can leave a row claiming a
 // rule that never judged it. An insert writes it outright: a row this build has just made was
 // judged by this build's rule. A test that needs a row of an older rule sets attribution_rule
@@ -529,7 +538,7 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 		if head.attributionCheck != nil {
 			if _, err := tx.Exec(ctx, insertHeadForAttribution,
 				head.Repo, head.Number, head.HeadSHA, head.HeadRef, head.BaseRef, head.State,
-				head.EventAt, head.CheckedAt, AttributionRuleVersion, left, before.source); err != nil {
+				head.EventAt, head.CheckedAt, head.attributionRule(), left, before.source); err != nil {
 				return headWritten{}, markHeadNotStored(err)
 			}
 			if left, _, err = headIssueBefore(ctx, tx, head.Repo, head.Number); err != nil {
@@ -546,7 +555,7 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 		if overtaken {
 			head.AttributionComplete, head.IssueKey = false, left
 		} else {
-			head.AttributionReason, head.unidentified = again.reason, again.unidentified
+			head.AttributionReason, head.unidentified = again.reason, again.unidentified || head.unidentified && head.IssueKey == nil
 		}
 	}
 	applied, err := upsertHeadRow(ctx, tx, head)
@@ -1904,7 +1913,9 @@ const PullRequestHeadBatch = 200
 // that bound: without it every row would come back every pass for ever.
 // A row that keeps its issue because a GitHub repository id is unknown (AttributionRuleVersion) is
 // left out until the issue's project has recorded one, since a read before that changes nothing
-// and would take the place of a row it could settle.
+// and would take the place of a row it could settle. A row credited to nobody that an id could
+// credit is left out until a project has recorded the id of the pull request's repository after the
+// row's read, so one whose repository has another id than the project's is not read for it.
 // Keep the upsertHeadEnvelopeIdentityDue reset on the event path for read/write parity because
 // answeredHeadsRelation passes an empty fromEvent to headLaidRules and therefore omits event writes.
 // A REST answer that carries no base SHA still records that the row was read, as does a terminal
@@ -2003,7 +2014,7 @@ func listStaleHeads(ctx context.Context, pool *store.Pool, query string, args ..
 }
 
 const stampPullRequestHeadChecked = `
-	update pull_request_heads set checked_at = $3, attribution_rule = $4, read_inputs_digest = '',
+	update pull_request_heads set checked_at = $3, attribution_rule = coalesce($4::integer, attribution_rule), read_inputs_digest = '',
 		base_sha = case when base_sha_unordered then null else base_sha end,
 		base_sha_unordered = false,
 		base_sha_head = coalesce(base_sha_head, head_sha),
@@ -2020,8 +2031,11 @@ const stampPullRequestHeadChecked = `
 // reads no attribution, so it leaves the row's issue and its attribution_complete as the last
 // write left them (UpsertPullRequestHead).
 func MarkPullRequestHeadChecked(ctx context.Context, pool *store.Pool, repoFull string, number int, now time.Time) error {
-	err := execDiscoveryWrite(ctx, pool, stampPullRequestHeadChecked, repoFull, number, now, AttributionRuleVersion)
-	if err != nil {
+	return stampHeadChecked(ctx, pool, repoFull, number, now, new(AttributionRuleVersion))
+}
+
+func stampHeadChecked(ctx context.Context, pool *store.Pool, repoFull string, number int, now time.Time, rule *int) error {
+	if err := execDiscoveryWrite(ctx, pool, stampPullRequestHeadChecked, repoFull, number, now, rule); err != nil {
 		return fmt.Errorf("stamp the head of %s#%d: %w", repoFull, number, err)
 	}
 	return nil
@@ -2324,6 +2338,11 @@ func (a *Attributor) headAttribution(ctx context.Context, logger *slog.Logger, d
 	if err == nil && attributed.ownHead {
 		err = attributed.keepUnidentified(ctx, db, facts)
 	}
+	if err == nil && attributed.ownHead && attributed.issueKey == nil {
+		if attributed.unidentified = len(candidates) > 0 || inputs.nameAnIssue(); !attributed.unidentified {
+			attributed.unidentified, err = repositoryIDUnrecorded(ctx, db, facts.ids.heldID())
+		}
+	}
 	if err != nil || len(candidates) == 0 {
 		return attributed, err
 	}
@@ -2394,7 +2413,7 @@ func (a *Attributor) attributeHead(ctx context.Context, waits pageClock, logger 
 		}
 	}
 	if read.kept != nil {
-		kept := keptRead{digest: attributed.inputsDigest, named: attributed.named}
+		kept := keptRead{digest: attributed.inputsDigest, named: attributed.named, heldID: facts.ids.heldID()}
 		holds, err := read.kept(kept)
 		if err != nil {
 			return headAttributionResult{source: string(sourceNone)}, err
