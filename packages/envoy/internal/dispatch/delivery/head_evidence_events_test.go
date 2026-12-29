@@ -142,6 +142,7 @@ func TestHeadEvidenceDefersEveryFencedCreditEndpointUntilRefresh(t *testing.T) {
 		from, to              int
 		fenced                []int
 		absent, delivery, held bool
+		incomplete            bool
 	}{
 		{name: "from", from: 94, to: 95, fenced: []int{94}, delivery: true},
 		{name: "to", from: 94, to: 95, fenced: []int{95}},
@@ -149,6 +150,7 @@ func TestHeadEvidenceDefersEveryFencedCreditEndpointUntilRefresh(t *testing.T) {
 		{name: "uncredit", from: 94, fenced: []int{94}},
 		{name: "absent", to: 95, fenced: []int{95}, absent: true, held: true},
 		{name: "delivery without head", from: 94, to: 95, fenced: []int{94}, absent: true, delivery: true},
+		{name: "incomplete other pull", from: 94, fenced: []int{94}, incomplete: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -183,6 +185,10 @@ func TestHeadEvidenceDefersEveryFencedCreditEndpointUntilRefresh(t *testing.T) {
 				proposed.HeadRef = "legion/" + *to
 			} else {
 				proposed.HeadRef, proposed.AttributionSource = "topic", "none"
+			}
+			if tc.incomplete {
+				proposed.AttributionComplete = false
+				proposed.PullRequestID++
 			}
 			if tc.held {
 				if _, err := pool.Exec(ctx, `insert into commit_pull_reads (repo, sha, not_before, answered) values ($1, $2, now() + interval '1 hour', false)`, old.Repo, old.HeadSHA); err != nil {
