@@ -30,7 +30,7 @@ const ARRIVAL_MS = 120_000;
 const COPIES_MS = 60_000;
 
 type Kind = "direct" | "topic" | "role";
-type Message = Sent & { readonly name: Kind | "stopped-run" };
+export type Message = Sent & { readonly name: Kind | "stopped-run" };
 
 interface Found {
   readonly name: Message["name"];
@@ -74,7 +74,7 @@ const roleFile = (host: CodexHost, session: string): string =>
   join(host.stateDir, "roles", `${encodeURIComponent(session)}.json`);
 
 /** The run while it stands still as the same process; a run that Codex or the plugin ended is none. */
-function stopped({ pid, started }: QueueRun): ProcessInfo | undefined {
+export function stopped({ pid, started }: QueueRun): ProcessInfo | undefined {
   const found = inspect(pid);
   return found?.started === started && found.state === "T" ? found : undefined;
 }
@@ -96,7 +96,7 @@ function inboxFiles(
   });
 }
 
-function find(
+export function find(
   { relay }: CodexScenarios,
   host: CodexHost,
   threads: readonly string[],
@@ -137,7 +137,7 @@ function find(
 }
 
 /** The one Codex process of the host, with the plugins under it. Refuses a process that has a pod's session. */
-function engineOf(host: CodexHost): { engine: ProcessInfo; plugins: ProcessInfo[] } {
+export function engineOf(host: CodexHost): { engine: ProcessInfo; plugins: ProcessInfo[] } {
   const engine = inspect(host.engine());
   premise(engine, "The Codex process of the plugin ended");
   const plugins = host.pluginProcesses();

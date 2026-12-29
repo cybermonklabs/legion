@@ -3,6 +3,7 @@ import type { Schedule } from "./host-records-options";
 export type CodexSchedule = Schedule & { readonly host: "codex" };
 
 export const codexSchedules: readonly CodexSchedule[] = [
+  { host: "codex", case: "handled", name: "loaded-role-resume", placement: ["local"] },
   { host: "codex", case: "handled", name: "new-thread-role-held", placement: ["local"] },
   { host: "codex", case: "handled", name: "new-thread-role-absent", placement: ["local"] },
   { host: "codex", case: "upgrade", name: "torn-sent-upgrade", placement: ["local"], base: true },

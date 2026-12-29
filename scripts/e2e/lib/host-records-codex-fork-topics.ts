@@ -40,7 +40,7 @@ type TopicPost = { topic: string; words: string; sequence: number };
 const canonical = (topic: string): string =>
   topic.startsWith("notifications.") ? topic : `notifications.${topic}`;
 
-function ownFollows(host: CodexHost, session = host.id): {
+export function ownFollows(host: CodexHost, session = host.id): {
   topics: string[];
   rows: Json[];
   committed: string[];
@@ -384,7 +384,7 @@ async function heldForkListAppend(
   assert.fail("No held fork-owned B-list append was reached within twelve real append batches");
 }
 
-async function nativeFork(host: CodexHost): Promise<{ source: string; child: Rollout; engine: ProcessInfo }> {
+export async function nativeFork(host: CodexHost): Promise<{ source: string; child: Rollout; engine: ProcessInfo }> {
   await host.idle();
   const source = host.id;
   const engine = processAt(host);
@@ -498,7 +498,7 @@ async function prepareSource(
     [topics.a, topics.b], [topics.b], "source-before-fork");
 }
 
-async function nativeResume(
+export async function nativeResume(
   host: CodexHost, thread: string, anchor: string, leaving: string,
   beforePrompt?: () => Promise<void>, afterPrompt?: (prompt: string) => void
 ): Promise<void> {

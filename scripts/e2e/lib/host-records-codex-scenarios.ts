@@ -39,6 +39,7 @@ import {
 } from "./host-records-codex-fork-topics";
 import { codexTornSentUpgrade, codexTornSentReturnAndBack } from "./host-records-codex-torn-sent-upgrade";
 import { codexNewThreadRoleHeld, codexNewThreadRoleAbsent } from "./host-records-codex-role-new";
+import { codexLoadedRoleResume } from "./host-records-codex-role-resume";
 import { CodexModel } from "./host-records-codex-model";
 import { backUpStream, restoreStream } from "./host-records-codex-nats";
 import { podRun } from "./host-records-codex-pod";
@@ -802,6 +803,9 @@ export class CodexScenarios {
     let hasFailed = false;
     try {
       switch (`${schedule.case}/${schedule.name}`) {
+        case "handled/loaded-role-resume":
+          await codexLoadedRoleResume(this, dir);
+          break;
         case "handled/new-thread-role-held":
           await codexNewThreadRoleHeld(this, dir);
           break;
