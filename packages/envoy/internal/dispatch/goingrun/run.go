@@ -80,7 +80,8 @@ type Run struct {
 	FinishedAt   *time.Time `json:"finished_at"`
 }
 
-// NewRun names the validated request. Create derives its conversation from Continues.
+// NewRun names the validated request. Create derives its conversation from Continues. An empty
+// Mode takes the mode of the run it continues, else the person's saved mode (SavedMode).
 type NewRun struct {
 	ID, Login, Words        string
 	Context                 *Context
@@ -115,6 +116,7 @@ func Create(ctx context.Context, tx pgx.Tx, run NewRun, grant Grant) (Run, error
 	}
 
 	conversation := run.ID
+	var continuedMode string
 	if run.Continues != nil {
 		var state string
 		var latest bool
@@ -122,9 +124,9 @@ func Create(ctx context.Context, tx pgx.Tx, run NewRun, grant Grant) (Run, error
 		// this also holds if two start transactions began in a different order than they locked.
 		err := tx.QueryRow(ctx, `
 			select coalesce(r.conversation_id, r.id)::text, r.state,
-			  not exists (select 1 from going_runs n where n.continues = r.id)
+			  not exists (select 1 from going_runs n where n.continues = r.id), coalesce(r.mode, '')
 			from going_runs r where `+visibleRun,
-			*run.Continues, run.Login, kept.Seconds()).Scan(&conversation, &state, &latest)
+			*run.Continues, run.Login, kept.Seconds()).Scan(&conversation, &state, &latest, &continuedMode)
 		if err != nil {
 			return Run{}, err
 		}
@@ -134,6 +136,16 @@ func Create(ctx context.Context, tx pgx.Tx, run NewRun, grant Grant) (Run, error
 		if !Ended(state) {
 			return Run{}, ErrNotEnded
 		}
+	}
+	if run.Mode == "" {
+		run.Mode = continuedMode
+	}
+	if run.Mode == "" {
+		saved, err := SavedMode(ctx, tx, run.Login)
+		if err != nil {
+			return Run{}, err
+		}
+		run.Mode = saved
 	}
 
 	var chip any

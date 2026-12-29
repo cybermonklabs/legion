@@ -22,7 +22,7 @@ var (
 	GoingStreamsFull = Condition{"going streams full"}
 	// RunCredentialNotPersonal is a run start under a credential that cannot act for the person.
 	RunCredentialNotPersonal = Condition{"run credential is not personal"}
-	// GoingRunModeUnknown is an unrecognized mode on a run start.
+	// GoingRunModeUnknown is an unrecognized approval mode on a run start or on the person's setting.
 	GoingRunModeUnknown = Condition{"going run mode unknown"}
 	// GoingRunMissing names a run that is missing or not the caller's.
 	GoingRunMissing = Condition{"going run missing"}

@@ -55,6 +55,7 @@ const (
 	goingWriteLegionRecord    = "the Legion daemon's record of the issue's workflow, which its session alone writes"
 	goingWriteLeftOutToolCall = "the write of a tool goingToolsLeftOut names"
 	goingWritePushDevice      = "a signed-in browser's own push subscription, which it makes and ends itself and no agent's command does"
+	goingWriteApprovalMode    = "the person's own approval mode, which decides what the command bar may do without them"
 )
 
 func goingToolsLeftOutNames() string {
