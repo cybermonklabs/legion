@@ -1,14 +1,43 @@
 /**
  * The comparison of two selections (spec R3; the framework's section "The comparison"; API design,
- * "The comparison"). A selection is one experiment over a window of whole UTC hours. Each selection
- * comes with its numbers for the whole window and for each of its 4 equal periods, all read from
- * the experiment item route, so every number here equals that route's. This module computes no
- * number the route gives; it divides them and judges the differences under a design: the margin
- * over the spread, and the smallest sample each kind of measure needs.
+ * "The comparison"). A selection is one experiment over a window of whole milliseconds in UTC.
+ * Each selection comes with its numbers for the whole window and for each of its 4 periods, each
+ * an exact quarter of the window, all read from the experiment item route, so every number here
+ * equals that route's. This module computes no number the route gives; it divides them and judges
+ * the differences under a design: the margin over the spread, and the smallest sample each kind of
+ * measure needs.
  */
 
-/** Each selection is cut into this many equal periods of whole hours. */
+/** Each selection is cut into this many equal periods (see `quartersOf`). */
 export const periods = 4;
+
+/**
+ * The parts of the time split that the item route gives for each window, in the order of the API
+ * design (`total.parts`). Each window has each of these parts: a part that a window leaves out is
+ * null with a reason, so the comparison always has its share.
+ */
+export const requiredParts: readonly string[] = [
+  "work",
+  "model_work",
+  "failed_request_in_model",
+  "waiting",
+  "stalled",
+  "interrupted",
+  "outside_classifier",
+  "residual_gap",
+  "unknown",
+  "build_wait",
+  "ci_wait",
+  "merge_queue_wait",
+  "person_wait",
+  "refused_model_call",
+  "failed_model_request",
+  "agent_wait",
+  "command_wait",
+  "idle",
+  "interrupted_other",
+  "cause_unknown",
+];
 
 /** Before and after a change time, or two selections with no change time. */
 export type Form = "before_after" | "two_selections";
@@ -381,12 +410,15 @@ const rates: Measure[] = [
   },
 ];
 
-/** A share for each part, tool class and role that one of `windows` lists, each kind by name. */
+/**
+ * A share for each part of `requiredParts`, and for each part, tool class and role that one of
+ * `windows` lists, each kind by name.
+ */
 function sharesOf(windows: WindowNumbers[]): Share[] {
-  const names = (keys: (w: WindowNumbers) => Iterable<string>) =>
-    [...new Set(windows.flatMap((w) => [...keys(w)]))].sort();
+  const names = (keys: (w: WindowNumbers) => Iterable<string>, always: readonly string[] = []) =>
+    [...new Set([...always, ...windows.flatMap((w) => [...keys(w)])])].sort();
   return [
-    ...names((w) => w.parts.ms.keys()).map(
+    ...names((w) => w.parts.ms.keys(), requiredParts).map(
       (part): Share => ({
         name: `part_share:${part}`,
         of: (o) =>
@@ -435,19 +467,39 @@ function sharesOf(windows: WindowNumbers[]): Share[] {
   ];
 }
 
-const iso = (ms: number) => new Date(ms).toISOString().replace(".000Z", "Z");
+/** The digits after the 3 millisecond digits of a time, by its quarter of a millisecond. */
+const quarterDigits = ["", "25", "5", "75"];
 
 /**
- * The largest distance from 1970, in ms, of a time that a JavaScript Date holds (a whole number of
- * hours). A time past it has no UTC form, so the comparison refuses it before it reads anything.
+ * A time in UTC ms as RFC 3339 in UTC: no fraction at a whole second, else 3 millisecond digits,
+ * and inside a millisecond the digits of its quarter (`.00025Z`). Each bound of a selection and of
+ * its periods is a whole millisecond or a quarter of one, so no bound loses a digit; any other time
+ * is refused with a RangeError.
  */
-const dateLimit = 8.64e15;
+export function rfc3339(ms: number): string {
+  const whole = Math.floor(ms);
+  const digits = quarterDigits[(ms - whole) * 4];
+  if (digits === undefined)
+    throw new RangeError(`The time ${ms} is not a quarter of a millisecond.`);
+  const text = new Date(whole).toISOString();
+  return digits === "" ? text.replace(".000Z", "Z") : text.replace("Z", `${digits}Z`);
+}
+
+/** The first and the last millisecond of the four-digit years of RFC 3339, in UTC ms. */
+const earliest = -62_167_219_200_000;
+const latest = 253_402_300_799_999;
+
+/** A time that a request can name: a whole millisecond from `earliest` to `latest`. */
+const inRange = (ms: number) => Number.isInteger(ms) && earliest <= ms && ms <= latest;
+
+/** The refusal of a bound that a request cannot name, or of an end that is not after the start. */
+const boundRule = `A selection must start and end at whole milliseconds from ${rfc3339(earliest)} to ${rfc3339(latest)}, and end after it starts.`;
 
 /** The refusal of two selections of different lengths. */
 const unequalLengths = "The two selections must be of equal length.";
 
-/** The refusal of a change time that is not a time a Date holds. */
-const changeTimeRule = `The change time must be a time from ${iso(-dateLimit)} to ${iso(dateLimit)}.`;
+/** The refusal of a change time that a request cannot name. */
+const changeTimeRule = `The change time must be a whole millisecond from ${rfc3339(earliest)} to ${rfc3339(latest)}.`;
 
 /** The longest window of a selection, in ms: 7 days (framework, "The comparison"). */
 const longestWindowMs = 168 * hourMs;
@@ -478,39 +530,46 @@ export interface ComparisonRequest {
 
 /**
  * Refuses, with a RangeError whose text names the rule, a request that breaks a rule the request
- * alone decides (API design, "The comparison"): each selection starts and ends on whole UTC hours
- * that a Date holds, ends after it starts, and has a length that is a multiple of 4 hours and at
- * most 7 days; the two selections are of equal length; a change time is a time a Date holds; and
- * before and after compares one experiment. This is the one check of these rules: the route
- * applies it before any read, and `compare` to the selections it is given.
+ * alone decides (API design, "The comparison"): each selection starts and ends at whole
+ * milliseconds of the four-digit years of RFC 3339 (0000 to 9999), ends after it starts, and is at
+ * most 7 days long; the two selections are of equal length; a change time is a whole millisecond of
+ * the same years; and before and after compares one experiment. No other length is refused. This
+ * is the one check of these rules: the route applies it before any read, and `compare` to the
+ * selections it is given.
  */
 export function checkRequest(request: ComparisonRequest) {
   const { baseline, compared, changeAt } = request;
   for (const s of [baseline, compared]) {
-    const step = (s.to - s.from) / periods;
-    const dated = Math.abs(s.from) <= dateLimit && Math.abs(s.to) <= dateLimit;
-    if (!dated || s.from % hourMs !== 0 || !Number.isInteger(step / hourMs) || step <= 0)
-      throw new RangeError(
-        `A selection must start and end on whole UTC hours from ${iso(-dateLimit)} to ${iso(dateLimit)}, end after it starts, and have a length that is a multiple of ${periods} hours.`
-      );
+    if (!inRange(s.from) || !inRange(s.to) || s.to <= s.from) throw new RangeError(boundRule);
     if (s.to - s.from > longestWindowMs) throw new RangeError(windowLimit);
   }
   if (baseline.to - baseline.from !== compared.to - compared.from)
     throw new RangeError(unequalLengths);
-  if (changeAt !== null && !(Math.abs(changeAt) <= dateLimit)) throw new RangeError(changeTimeRule);
+  if (changeAt !== null && !inRange(changeAt)) throw new RangeError(changeTimeRule);
   if (changeAt !== null && baseline.ref !== compared.ref) throw new RangeError(oneExperiment);
 }
 
 /**
- * Refuses a selection whose periods are not its 4 equal periods, in order, that cover it. Each of
+ * The 4 periods of the window `from` to `to`, in time order, each as its bounds: period k is from
+ * `from + k * L / 4` to `from + (k + 1) * L / 4`, for the length L. Each is an exact quarter of the
+ * window, so a bound can fall inside a millisecond; for a window that `checkRequest` accepts, each
+ * bound is exact in a double. The read of the periods and their check both take them from here.
+ */
+export function quartersOf(from: number, to: number): [number, number][] {
+  const bound = (k: number) => from + (k * (to - from)) / periods;
+  return Array.from({ length: periods }, (_, k) => [bound(k), bound(k + 1)]);
+}
+
+/**
+ * Refuses a selection whose periods are not its 4 exact quarters (`quartersOf`), in order. Each of
  * the 4 places must hold its period: an array with a hole lacks one.
  */
 function checkPeriods(name: string, s: Selection) {
-  const step = (s.whole.to - s.whole.from) / periods;
+  const quarters = quartersOf(s.whole.from, s.whole.to);
   const covered =
     s.periods.length === periods &&
     Array.from({ length: periods }, (_, i) => s.periods[i]).every(
-      (p, i) => p !== undefined && p.from === s.whole.from + i * step && p.to === p.from + step
+      (p, i) => p !== undefined && p.from === quarters[i]?.[0] && p.to === quarters[i]?.[1]
     );
   if (!covered)
     throw new RangeError(
@@ -522,9 +581,9 @@ function checkPeriods(name: string, s: Selection) {
 function changeReason(input: ComparisonInput): string | null {
   const { baseline, compared, changeAt } = input;
   if (changeAt !== null && compared.whole.from < changeAt)
-    return `The compared selection starts before the change: it starts at ${iso(compared.whole.from)}, and the change is at ${iso(changeAt)}.`;
+    return `The compared selection starts before the change: it starts at ${rfc3339(compared.whole.from)}, and the change is at ${rfc3339(changeAt)}.`;
   if (changeAt !== null && baseline.whole.to > changeAt)
-    return `The before selection ends after the change: it ends at ${iso(baseline.whole.to)}, and the change is at ${iso(changeAt)}.`;
+    return `The before selection ends after the change: it ends at ${rfc3339(baseline.whole.to)}, and the change is at ${rfc3339(changeAt)}.`;
   return null;
 }
 
@@ -606,7 +665,7 @@ function ruleOf(d: Design, form: Form): string {
   const spreadPeriods = twoSelections
     ? "the baseline's periods, then the compared selection's"
     : "the before selection's periods";
-  return `Each selection starts and ends on whole UTC hours and is cut into ${periods} equal periods of whole hours. ${spread} A difference is real only when its absolute value is larger than ${bound}; otherwise it is too small to tell. Not verifiable, with the reason of the first case that applies: ${change} (3) for a proof rate, the baseline selection's delivered proofs, as read, are unknown or fewer than ${d.smallestProofs[form]}, then the same for the compared selection; for a time-split measure, the measure has no smallest agent time open in smallest_open_hours, else the baseline selection's agent time open, as read, is unknown or under that number, then the same for the compared selection; (4) a number that the measure needs is unknown, or its source was read only to a time before the end of the window or never read, or the number that it divides by is 0, looked at in the baseline, then the compared selection, then ${spreadPeriods}, each in time order; (5) the spread is 0: in each selection that gives the spread, the measure has the same value in each of its periods.`;
+  return `Each selection is cut into ${periods} equal periods, each an exact quarter of its length, so a period bound can fall inside a millisecond. ${spread} A difference is real only when its absolute value is larger than ${bound}; otherwise it is too small to tell. Not verifiable, with the reason of the first case that applies: ${change} (3) for a proof rate, the baseline selection's delivered proofs, as read, are unknown or fewer than ${d.smallestProofs[form]}, then the same for the compared selection; for a time-split measure, the measure has no smallest agent time open in smallest_open_hours, else the baseline selection's agent time open, as read, is unknown or under that number, then the same for the compared selection; (4) a number that the measure needs is unknown, or its source was read only to a time before the end of the window or never read, or the number that it divides by is 0, looked at in the baseline, then the compared selection, then ${spreadPeriods}, each in time order; (5) the spread is 0: in each selection that gives the spread, the measure has the same value in each of its periods.`;
 }
 
 /**
@@ -624,7 +683,7 @@ function spreadOf(from: Prepared[], m: Measure): Value {
         return {
           value: null,
           reasons: [
-            `The spread is unknown: the period from ${iso(p.window.from)} to ${iso(p.window.to)} has no value (${said(v)}).`,
+            `The spread is unknown: the period from ${rfc3339(p.window.from)} to ${rfc3339(p.window.to)} has no value (${said(v)}).`,
           ],
         };
       values.push(v.value);
@@ -686,7 +745,8 @@ function judge(
 /**
  * Compares the same measures over two selections of equal length, each of at most 7 days, under
  * the design `d`, and gives the method it applied. It refuses a request that `checkRequest`
- * refuses, and a selection whose periods do not cover it. A difference is real only when its
+ * refuses, and a selection whose periods are not its exact quarters (`quartersOf`). Each part of
+ * `requiredParts` has its share, also when no window lists it. A difference is real only when its
  * absolute value is larger than the margin times the spread: the largest period value less the
  * smallest, over the before selection's periods, or the larger of the two selections' ranges with
  * no change time. The change time blocks every measure; otherwise the proof rates need the proof

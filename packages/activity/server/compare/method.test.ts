@@ -147,15 +147,44 @@ function thrown(run: () => unknown): string {
   throw new Error("The call threw no error.");
 }
 
+/**
+ * The 20 parts of the item route's `parts`, in the order of the API design ("The experiment
+ * routes: the agreed contract", member `parts`). Tests name them here, apart from any fixture and
+ * from the comparison's own list.
+ */
+const apiParts = [
+  "work",
+  "model_work",
+  "failed_request_in_model",
+  "waiting",
+  "stalled",
+  "interrupted",
+  "outside_classifier",
+  "residual_gap",
+  "unknown",
+  "build_wait",
+  "ci_wait",
+  "merge_queue_wait",
+  "person_wait",
+  "refused_model_call",
+  "failed_model_request",
+  "agent_wait",
+  "command_wait",
+  "idle",
+  "interrupted_other",
+  "cause_unknown",
+];
+
+/** The reason of a part that a window's parts leave out, with no reason of the item route. */
+const noPart = (part: string) => `The item route gives no time for the part ${part} and no reason.`;
+
 // The shipped design has an hours minimum only for the share of waiting with two selections, so a
 // test that expects a time-split verdict passes `met`: a minimum of 40 h for each time-split measure
 // of these tests, in both forms, which each selection here meets (its whole window holds 50 h of
-// agent time open unless the test says otherwise).
+// agent time open unless the test says otherwise). Each of the 20 parts has its share, whether a
+// window gives the part or not.
 const timeSplit = [
-  "part_share:work",
-  "part_share:waiting",
-  "part_share:model_work",
-  "part_share:build_wait",
+  ...apiParts.map((part) => `part_share:${part}`),
   "tool_share:bash",
   "tool_share:edit",
   "tool_share:read",
@@ -208,6 +237,26 @@ function expectUnder(
   expect(named).toContain(smallest);
   expect(m.reason).toContain(`fewer than ${smallest}`);
   expect(m.reason).toContain(form);
+}
+
+/**
+ * Each part of the API design that no window of `result` gives (each but `given`) has its share,
+ * unknown in both selections with the fixed reason, and not verifiable. Gives those shares' names.
+ */
+function expectLeftOut(result: Comparison, given: readonly string[] = ["work", "waiting"]) {
+  const left = apiParts.filter((part) => !given.includes(part));
+  for (const part of left)
+    expect([part, measure(result, `part_share:${part}`)]).toMatchObject([
+      part,
+      {
+        baseline: null,
+        baseline_reason: noPart(part),
+        compared: null,
+        compared_reason: noPart(part),
+        verdict: "not_verifiable",
+      },
+    ]);
+  return left.map((part) => `part_share:${part}`);
 }
 
 // steadyPeriods with agent time open that varies: 12.4, 12.5, 12.6 and 12.5 h. With the work of
@@ -432,14 +481,18 @@ describe("the change time", () => {
         },
         met
       );
-    const control = pair(t0 + 5 * hour).measures;
-    for (const m of control) expect(m.verdict).not.toBe("not_verifiable");
+    const control = pair(t0 + 5 * hour);
+    // The parts that these selections leave out have unknown shares (case 4); each other measure
+    // of the control has a verdict.
+    const unknownShares = expectLeftOut(control);
+    for (const m of control.measures)
+      if (!unknownShares.includes(m.measure)) expect(m.verdict).not.toBe("not_verifiable");
     const crossing = pair(t0 + 4 * hour);
-    // The control's measures, in any order: the 2 proof rates, and the shares of the 2 parts, of
+    // The control's measures, in any order: the 2 proof rates, the shares of the 20 parts, and of
     // the tool class and of the 2 roles that these selections give.
     const names = (measures: MeasureResult[]) => measures.map((m) => m.measure).sort();
-    expect(names(crossing.measures)).toEqual(names(control));
-    expect(crossing.measures).toHaveLength(7);
+    expect(names(crossing.measures)).toEqual(names(control.measures));
+    expect(crossing.measures).toHaveLength(25);
     expect(names(crossing.measures)).toContain("tool_share:bash");
     for (const m of crossing.measures) {
       expect(m.verdict).toBe("not_verifiable");
@@ -460,7 +513,7 @@ describe("the change time", () => {
       },
       met
     );
-    expect(result.measures).toHaveLength(7);
+    expect(result.measures).toHaveLength(25);
     expect(result.measures.map((m) => m.measure)).toContain("tool_share:bash");
     for (const m of result.measures) {
       expect(m.verdict).toBe("not_verifiable");
@@ -530,7 +583,11 @@ describe("the smallest number of delivered proofs", () => {
     }
     // Work: 40 h of 50 h = 0.8 in both selections, against periods 0.778 to 0.816: too small to tell.
     expect(measure(result, "part_share:work").verdict).toBe("too_small_to_tell");
-    const others = result.measures.filter((m) => !m.measure.startsWith("proofs_"));
+    const unknownShares = expectLeftOut(result);
+    const others = result.measures.filter(
+      (m) => !m.measure.startsWith("proofs_") && !unknownShares.includes(m.measure)
+    );
+    // The shares of the work, the waiting and the 2 roles.
     expect(others).toHaveLength(4);
     for (const m of others) {
       expect(m.verdict).toBe("too_small_to_tell");
@@ -990,16 +1047,16 @@ describe("the time split", () => {
 
   test("a part, a tool class and a role that only one period lists each have a share; a window that leaves out the part gives a reason that names it, and one that leaves out the class or the role has 0", () => {
     // API design, "The comparison": a share for each part, each tool class and each role. The
-    // baseline's second period (01:00Z to 02:00Z) alone lists the part build_wait (1 h), the class
-    // grep (1 h) and the role architect (1 h). A class not listed has 0 ms while the tool list is
-    // complete, and a role not listed has none; a part has no such rule, so a part left out is
-    // unknown. The documents give no words for that reason: it names the part and says that the
-    // item route gave no time for it.
+    // baseline's second period (01:00Z to 02:00Z) alone lists the part extra_wait (1 h), a name
+    // outside the 20 parts of the API design, the class grep (1 h) and the role architect (1 h). A
+    // class not listed has 0 ms while the tool list is complete, and a role not listed has none; a
+    // part has no such rule, so a part left out is unknown. The documents give no words for that
+    // reason: it names the part and says that the item route gave no time for it.
     const periods = steadyPeriods.map((p, i) =>
       i === 1
         ? {
             proofs: p.proofs,
-            parts: split({ work: 10.2 * hour, waiting: 2.5 * hour, build_wait: hour }),
+            parts: split({ work: 10.2 * hour, waiting: 2.5 * hour, extra_wait: hour }),
             tools: { grep: hour },
             roleWork: split({ implementer: 6 * hour, reviewer: 3.2 * hour, architect: hour }),
           }
@@ -1014,18 +1071,99 @@ describe("the time split", () => {
       met
     );
     const names = result.measures.map((m) => m.measure);
-    for (const name of ["part_share:build_wait", "tool_share:grep", "role_share:architect"])
+    for (const name of ["part_share:extra_wait", "tool_share:grep", "role_share:architect"])
       expect(names).toContain(name);
-    const part = measure(result, "part_share:build_wait");
+    const part = measure(result, "part_share:extra_wait");
     expect([part.baseline, part.compared]).toEqual([null, null]);
     for (const reason of [part.baseline_reason, part.compared_reason]) {
-      expect(words(reason)).toContain("build_wait");
+      expect(words(reason)).toContain("extra_wait");
       expect(reason).toContain("gives no time for the part");
     }
     expect([
       measure(result, "tool_share:grep").baseline,
       measure(result, "role_share:architect").baseline,
     ]).toEqual([0, 0]);
+  });
+
+  test("with no part in any window, each of the 20 parts has its share, unknown in each selection with its reason", () => {
+    // API design, `parts`: each of the 20 parts is a member of every window, so its share stays
+    // when every window's parts are empty. The work keeps the reason of the agent work, which the
+    // proof rate per agent hour reads too.
+    const noWork = "The item route gives no agent work and no reason.";
+    const reasonOf = (part: string) => (part === "work" ? noWork : noPart(part));
+    const empty = steadyPeriods.map((p) => ({ proofs: p.proofs, parts: split({}) }));
+    const result = compare(
+      {
+        baseline: selection(t0, { parts: split({}) }, empty),
+        compared: selection(t0 + 5 * hour, { parts: split({}) }, empty),
+        changeAt: t0 + 4.5 * hour,
+      },
+      met
+    );
+    const shares = apiParts.map((part) => `part_share:${part}`).sort();
+    const named = (names: string[]) => names.filter((name) => name.startsWith("part_share:"));
+    expect(named(result.measures.map((m) => m.measure))).toEqual(shares);
+    expect(named(Object.keys(result.method.smallest_open_hours)).sort()).toEqual(shares);
+    for (const part of apiParts)
+      expect([part, measure(result, `part_share:${part}`)]).toMatchObject([
+        part,
+        {
+          baseline: null,
+          baseline_reason: reasonOf(part),
+          compared: null,
+          compared_reason: reasonOf(part),
+          verdict: "not_verifiable",
+          reason: reasonOf(part),
+        },
+      ]);
+    expect(measure(result, "proofs_per_agent_hour").baseline_reason).toBe(noWork);
+  });
+
+  test("a part that one period leaves out makes only the spread unknown; a part that a whole leaves out makes only that selection's value unknown", () => {
+    // Each window gives the idle time and the CI waits, 0.5 h and 0.25 h in each hour of 12.5 h
+    // open, but the baseline's second period (01:00Z to 02:00Z) leaves out the idle time, and the
+    // baseline's whole leaves out the CI waits. Idle: 2 h of 50 h = 0.04 in each whole; CI waits:
+    // 1 h of 50 h = 0.02 after, and 0.02 in each period.
+    const parts = (hours: number, work: number, left: string | null) => {
+      const all = {
+        work,
+        waiting: 2.5 * hour * hours,
+        idle: 0.5 * hour * hours,
+        ci_wait: 0.25 * hour * hours,
+      };
+      return split(Object.fromEntries(Object.entries(all).filter(([name]) => name !== left)));
+    };
+    const periods = (left: string | null) =>
+      steadyPeriods.map((p, i) => ({
+        proofs: p.proofs,
+        parts: parts(1, p.work as number, i === 1 ? left : null),
+      }));
+    const result = compare(
+      {
+        baseline: selection(t0, { parts: parts(4, 40 * hour, "ci_wait") }, periods("idle")),
+        compared: selection(t0 + 5 * hour, { parts: parts(4, 40 * hour, null) }, periods(null)),
+        changeAt: t0 + 4.5 * hour,
+      },
+      met
+    );
+    expect(measure(result, "part_share:idle")).toMatchObject({
+      baseline: 0.04,
+      baseline_reason: null,
+      compared: 0.04,
+      compared_reason: null,
+      spread: null,
+      spread_reason: `The spread is unknown: the period from 2026-12-27T01:00:00Z to 2026-12-27T02:00:00Z has no value (${noPart("idle")}).`,
+      verdict: "not_verifiable",
+    });
+    expect(measure(result, "part_share:ci_wait")).toMatchObject({
+      baseline: null,
+      baseline_reason: noPart("ci_wait"),
+      compared: 0.02,
+      compared_reason: null,
+      spread_reason: null,
+      verdict: "not_verifiable",
+      reason: noPart("ci_wait"),
+    });
   });
 
   test("a window with no part `work` has unknown work, never 0: each measure that divides by it is not verifiable", () => {
@@ -1251,21 +1389,45 @@ describe("the selections", () => {
   });
   const fourHours = (from: number) => selection(from, {}, steadyPeriods);
   /**
-   * Two selections of `hours` hours each, 200 hours apart, each cut into 4 equal periods that cover
-   * it: with no change time, or with `changeAt`.
+   * Two selections of `ms` ms each, 200 hours apart, each cut into its 4 exact quarters, each
+   * window with the numbers of 1 hour: with no change time, or with `changeAt`.
    */
   const twoOf =
-    (hours: number, changeAt: number | null = null) =>
+    (ms: number, changeAt: number | null = null) =>
     () => {
       const of = (from: number): Selection => ({
         ref: "EXP/experiment:exp-alpha-02",
-        whole: window(from, hours),
-        periods: [0, 1, 2, 3].map((i) => window(from + (i * hours * hour) / 4, hours / 4)),
+        whole: { ...window(from, 1), from, to: from + ms },
+        periods: [0, 1, 2, 3].map((i) => ({
+          ...window(from, 1),
+          from: from + (i * ms) / 4,
+          to: from + ((i + 1) * ms) / 4,
+        })),
       });
       return compare({ baseline: of(t0), compared: of(t0 + 200 * hour), changeAt });
     };
+  /**
+   * A selection whose whole and 4 periods have the 5 `bounds`, in ms, each window with the numbers
+   * of 1 hour and the period `i` with `numbers[i]`.
+   */
+  const bounded = (bounds: readonly number[], numbers: Numbers[] = []): Selection => ({
+    ref: "EXP/experiment:exp-alpha-02",
+    whole: { ...window(t0, 1), from: bounds[0] as number, to: bounds[4] as number },
+    periods: [0, 1, 2, 3].map((i) => ({
+      ...window(t0, 1, numbers[i]),
+      from: bounds[i] as number,
+      to: bounds[i + 1] as number,
+    })),
+  });
+  /** The first and the last millisecond of the four-digit years of RFC 3339. */
+  const earliest = -62_167_219_200_000;
+  const latest = 253_402_300_799_999;
+  const boundRule =
+    "A selection must start and end at whole milliseconds from 0000-01-01T00:00:00Z to 9999-12-31T23:59:59.999Z, and end after it starts.";
+  const changeRule =
+    "The change time must be a whole millisecond from 0000-01-01T00:00:00Z to 9999-12-31T23:59:59.999Z.";
 
-  test("two valid selections of unequal length are refused: 4 hours against 8", () => {
+  test("two valid selections of unequal length are refused: 4 hours against 8, 1 ms against 2, and 21,600,000 ms against 21,600,001", () => {
     // The control: each selection is valid, so each pair of equal length gets an answer.
     const pair = (baseline: Selection, compared: Selection) => () =>
       compare({ baseline, compared, changeAt: null });
@@ -1274,41 +1436,55 @@ describe("the selections", () => {
     // The refusal names its rule (API design, "The comparison").
     expect(pair(fourHours(t0), eightHours(t0 + 8 * hour))).toThrow(/equal length/);
     expect(pair(eightHours(t0), fourHours(t0 + 8 * hour))).toThrow(/equal length/);
+    const quarters = (from: number, ms: number) =>
+      bounded([0, 1, 2, 3, 4].map((k) => from + (k * ms) / 4));
+    for (const [a, b] of [
+      [1, 2],
+      [2, 1],
+      [21_600_000, 21_600_001],
+      [21_600_001, 21_600_000],
+    ] as const)
+      expect([a, b, thrown(pair(quarters(t0, a), quarters(t0 + 8 * hour, b)))]).toEqual([
+        a,
+        b,
+        "The two selections must be of equal length.",
+      ]);
+    expect(pair(quarters(t0, 21_600_001), quarters(t0 + 8 * hour, 21_600_001))().form).toBe(
+      "two_selections"
+    );
   });
 
-  test("a selection or a change time outside the times a Date holds is refused", () => {
-    // A Date holds 8.64e15 ms either side of 1970, a whole number of hours. Each selection here
-    // starts on a whole hour past that, and is otherwise valid.
-    const limit = 8.64e15;
-    for (const from of [limit + hour, -limit - 12 * hour]) {
-      expect(() =>
-        compare({ baseline: fourHours(from), compared: fourHours(from + 8 * hour), changeAt: null })
-      ).toThrow(RangeError);
-    }
-    // A change time past the limit is refused as a change time, not as a time a Date cannot write.
-    for (const changeAt of [limit + 1, -limit - 1, Number.NaN]) {
-      expect(() =>
-        compare({ baseline: fourHours(t0), compared: fourHours(t0 + 5 * hour), changeAt })
-      ).toThrow(/change time/);
-    }
-    // The control: the last whole hour a Date holds ends a valid selection.
+  test("a selection or a change time 1 ms outside the four-digit years is refused, and the first and the last millisecond are answered", () => {
+    // API design, "The comparison": a bound or a change time is an RFC 3339 UTC time, from
+    // 0000-01-01T00:00:00Z to 9999-12-31T23:59:59.999Z. Each selection here is otherwise valid.
+    const before = fourHours(earliest - 1);
+    const after = fourHours(latest + 1 - 4 * hour);
+    for (const [baseline, compared] of [
+      [before, fourHours(t0)],
+      [fourHours(t0), before],
+      [after, fourHours(t0)],
+      [fourHours(t0), after],
+    ] as const)
+      expect(thrown(() => compare({ baseline, compared, changeAt: null }))).toBe(boundRule);
+    // A change time past either end, not a number, or inside a millisecond is refused as a change
+    // time.
+    for (const changeAt of [latest + 1, earliest - 1, Number.NaN, t0 + 4.5 * hour + 0.5])
+      expect([
+        changeAt,
+        thrown(() =>
+          compare({ baseline: fourHours(t0), compared: fourHours(t0 + 5 * hour), changeAt })
+        ),
+      ]).toEqual([changeAt, changeRule]);
+    // The controls: a selection from the first millisecond, one to the last, and a change time at
+    // either, are answered.
     expect(
       compare({
-        baseline: fourHours(limit - 12 * hour),
-        compared: fourHours(limit - 4 * hour),
+        baseline: fourHours(earliest),
+        compared: fourHours(latest - 4 * hour),
         changeAt: null,
       }).form
     ).toBe("two_selections");
-    // At the limits themselves: a selection that starts at the earliest time a Date holds, and a
-    // change time at either limit, are answered.
-    expect(
-      compare({
-        baseline: fourHours(-limit),
-        compared: fourHours(-limit + 8 * hour),
-        changeAt: null,
-      }).form
-    ).toBe("two_selections");
-    for (const changeAt of [limit, -limit])
+    for (const changeAt of [earliest, latest])
       expect(
         compare({ baseline: fourHours(t0), compared: fourHours(t0 + 5 * hour), changeAt }).form
       ).toBe("before_after");
@@ -1334,33 +1510,116 @@ describe("the selections", () => {
 
   test("a selection longer than 168 hours (7 days) is refused, and one of 168 hours is answered, in each form", () => {
     // The framework, "The comparison": a window is up to 7 days (168 hours); a longer one, such as
-    // 172 hours, is refused. The change time sits between the two selections.
+    // 172 hours or 168 hours and 1 ms, is refused. The change time sits between the two selections.
     for (const [changeAt, form] of [
       [null, "two_selections"],
       [t0 + 200 * hour, "before_after"],
     ] as const) {
-      expect(twoOf(168, changeAt)().form).toBe(form);
-      expect(twoOf(172, changeAt)).toThrow(RangeError);
-      expect(thrown(twoOf(172, changeAt))).toBe(
-        "A selection must be at most 168 hours (7 days) long."
-      );
+      expect(twoOf(168 * hour, changeAt)().form).toBe(form);
+      for (const ms of [172 * hour, 168 * hour + 1]) {
+        expect(twoOf(ms, changeAt)).toThrow(RangeError);
+        expect([ms, thrown(twoOf(ms, changeAt))]).toEqual([
+          ms,
+          "A selection must be at most 168 hours (7 days) long.",
+        ]);
+      }
     }
   });
 
   test("a selection of zero or negative length is refused, and one of positive length is answered", () => {
     // A window's start is before its end (API design, the item route's windows), and the
     // refusal names that rule.
-    expect(twoOf(4)().form).toBe("two_selections");
-    expect(twoOf(0)).toThrow(/end after it starts/);
-    expect(twoOf(-4)).toThrow(/end after it starts/);
+    expect(twoOf(4 * hour)().form).toBe("two_selections");
+    for (const ms of [0, -1, -4 * hour]) expect(twoOf(ms)).toThrow(/end after it starts/);
   });
 
-  test("a length that is not a multiple of 4 hours is refused with that rule, and 8 hours is answered", () => {
-    // API design, "The comparison": the text names the rule, "a length that is not a multiple of 4
-    // hours". Two 6-hour selections start and end on whole hours; their periods are 1.5 hours.
-    expect(twoOf(8)().form).toBe("two_selections");
-    expect(twoOf(6)).toThrow(RangeError);
-    expect(twoOf(6)).toThrow(/multiple of 4 hours/);
+  test("a selection of any whole number of milliseconds from 1 to 168 hours is answered, cut into its exact quarters", () => {
+    // API design, "The comparison": a length needs only to be positive and at most 168 hours; it
+    // need not be a whole number of hours, nor a multiple of 4 hours or of 4 ms.
+    for (const ms of [8 * hour, 6 * hour, 5 * hour, 3 * hour, 7 * 60_000, 1_001, 3, 2, 1])
+      expect([ms, twoOf(ms)().form]).toEqual([ms, "two_selections"]);
+  });
+
+  test("selections that start at 19:09Z are answered with periods of 90 minutes, or with period bounds inside a millisecond, in both forms", () => {
+    // 2026-01-01T19:09:00Z is 1767294540000 ms. Each bound below is worked by hand: 2 selections
+    // of 21,600,000 ms (6 hours, 4 periods of 90 minutes); 2 of 21,600,001 ms, whose quarters fall
+    // a quarter, a half and three quarters of a millisecond past the minute; 2 of 1 ms; and 2 of
+    // 1 ms on each side of 1970.
+    for (const [baseline, compared] of [
+      [
+        [1767294540000, 1767299940000, 1767305340000, 1767310740000, 1767316140000],
+        [1767316140000, 1767321540000, 1767326940000, 1767332340000, 1767337740000],
+      ],
+      [
+        [1767294540000, 1767299940000.25, 1767305340000.5, 1767310740000.75, 1767316140001],
+        [1767316140001, 1767321540001.25, 1767326940001.5, 1767332340001.75, 1767337740002],
+      ],
+      [
+        [1767294540000, 1767294540000.25, 1767294540000.5, 1767294540000.75, 1767294540001],
+        [1767294540001, 1767294540001.25, 1767294540001.5, 1767294540001.75, 1767294540002],
+      ],
+      [
+        [-1, -0.75, -0.5, -0.25, 0],
+        [0, 0.25, 0.5, 0.75, 1],
+      ],
+    ] as const)
+      for (const [changeAt, form] of [
+        [compared[0], "before_after"],
+        [null, "two_selections"],
+      ] as const) {
+        const result = compare({
+          baseline: bounded(baseline),
+          compared: bounded(compared),
+          changeAt,
+        });
+        expect([baseline, changeAt, result.form]).toEqual([baseline, changeAt, form]);
+      }
+  });
+
+  /**
+   * The 5 bounds of each of 2 selections of 21,600,001 ms from 2026-01-01T19:09:00Z
+   * (1767294540000 ms), worked by hand.
+   */
+  const odd = {
+    baseline: [1767294540000, 1767299940000.25, 1767305340000.5, 1767310740000.75, 1767316140001],
+    compared: [1767316140001, 1767321540001.25, 1767326940001.5, 1767332340001.75, 1767337740002],
+  };
+  const notCovered =
+    "The baseline selection must come with 4 equal periods, in order, that cover it.";
+
+  test("periods inside a millisecond must be the selection's exact quarters: a rounded or a shifted quarter is refused", () => {
+    // The baseline's periods are cut wrong in each row.
+    const compared = bounded(odd.compared);
+    const pair = (baseline: Selection) => () => compare({ baseline, compared, changeAt: null });
+    for (const bounds of [
+      // The first quarter rounded down, the second rounded up, the third rounded to the nearest.
+      [1767294540000, 1767299940000, 1767305340000.5, 1767310740000.75, 1767316140001],
+      [1767294540000, 1767299940000.25, 1767305340001, 1767310740000.75, 1767316140001],
+      [1767294540000, 1767299940000.25, 1767305340000.5, 1767310740001, 1767316140001],
+      // Each inner bound shifted a quarter of a millisecond later.
+      [1767294540000, 1767299940000.5, 1767305340000.75, 1767310740001, 1767316140001],
+    ])
+      expect([bounds, thrown(pair(bounded(bounds)))]).toEqual([bounds, notCovered]);
+    // Each period a quarter of a millisecond late, so that they do not cover the selection.
+    const exact = bounded(odd.baseline);
+    const late = exact.periods.map((p) => ({ ...p, from: p.from + 0.25, to: p.to + 0.25 }));
+    expect(thrown(pair({ ...exact, periods: late }))).toBe(notCovered);
+    // The control: the exact quarters are answered.
+    expect(pair(exact)().form).toBe("two_selections");
+  });
+
+  test("a spread reason names a period bound inside a millisecond", () => {
+    // The baseline's second period gives its delivered proofs as null.
+    const result = compare({
+      baseline: bounded(odd.baseline, [{}, { proofs: null, proofsReason: "PROOFS-NOT-READ" }]),
+      compared: bounded(odd.compared),
+      changeAt: null,
+    });
+    for (const name of ["proofs_per_agent_hour", "proofs_per_dollar"])
+      expect([name, measure(result, name).spread_reason]).toEqual([
+        name,
+        "The spread is unknown: the period from 2026-01-01T20:39:00.00025Z to 2026-01-01T22:09:00.0005Z has no value (PROOFS-NOT-READ).",
+      ]);
   });
 
   test("a selection without exactly four equal periods covering it is refused, naming that selection, and four that cover it are answered", () => {
@@ -1400,9 +1659,8 @@ describe("the selections", () => {
           })
         )
       ).toBe("The compared selection must come with 4 equal periods, in order, that cover it.");
-    // The middle periods, in either selection, with the right count, first and last period: a
-    // second period an hour late, or two hours long; a third the same as the second; or the two
-    // middle periods swapped. The refusal names the selection whose periods are wrong.
+    // In either selection the first and last periods are right. A middle period can move, have
+    // only its end or start wrong, or trade places with the other. The refusal names the selection.
     const middles = (from: number) => {
       const at = (start: number, hours = 1) => window(from + start * hour, hours);
       return [
@@ -1410,6 +1668,8 @@ describe("the selections", () => {
         [at(0), at(1, 2), at(2), at(3)],
         [at(0), at(1), at(1), at(3)],
         [at(0), at(2), at(1), at(3)],
+        [at(0), { ...at(1), from: from + hour + 1 }, at(2), at(3)],
+        [at(0), at(1), { ...at(2), from: from + 2 * hour - 1 }, at(3)],
       ];
     };
     const baseline = selection(t0, {}, steadyPeriods);
@@ -1451,148 +1711,167 @@ describe("the selections", () => {
     expect(pair(fourHours(t0), fourHours(t0 + 5 * hour))().form).toBe("two_selections");
   });
 
-  test("periods that are not whole hours are refused", () => {
-    // A 2-hour selection cut into four 30-minute periods.
+  test("a 2-hour selection cut into four periods of 30 minutes is answered", () => {
+    // The framework, "The spread": 4 periods of equal length, each a quarter of the selection.
     const half = (from: number): Selection => ({
       ref: "EXP/experiment:exp-alpha-02",
       whole: window(from, 2),
       periods: [0, 1, 2, 3].map((i) => window(from + i * 0.5 * hour, 0.5)),
     });
-    expect(() =>
-      compare({ baseline: half(t0), compared: half(t0 + 5 * hour), changeAt: null })
-    ).toThrow(RangeError);
+    const answer = compare({ baseline: half(t0), compared: half(t0 + 5 * hour), changeAt: null });
+    expect(answer.form).toBe("two_selections");
   });
 
-  test("a selection whose bounds are off the whole hour is refused", () => {
-    // Four equal 1-hour periods that cover the selection, but from 00:09Z.
+  test("a selection whose bounds are off the whole hour is answered, in either selection", () => {
+    // Four equal 1-hour periods that cover the selection, from 00:09Z.
     const offset = selection(t0 + 9 * 60_000, {}, steadyPeriods);
-    expect(() =>
-      compare({
-        baseline: offset,
-        compared: selection(t0 + 5 * hour, {}, steadyPeriods),
-        changeAt: null,
-      })
-    ).toThrow("whole UTC hour");
-    expect(() =>
-      compare({ baseline: selection(t0, {}, steadyPeriods), compared: offset, changeAt: null })
-    ).toThrow(RangeError);
+    const onHour = selection(t0 + 5 * hour, {}, steadyPeriods);
+    for (const [baseline, compared] of [
+      [offset, onHour],
+      [onHour, offset],
+    ] as const)
+      expect(compare({ baseline, compared, changeAt: null }).form).toBe("two_selections");
   });
 
   test("each request rule refuses each bound of each selection, with the rule's words", () => {
     // The API design, "The comparison": a request that breaks a rule is refused with the text that
-    // names it. Each row breaks one rule at one place; L is the farthest time from 1970 that a Date
-    // holds. The periods do not matter here: the request rules come first.
-    const L = 8.64e15;
-    const nine = 9 * 60_000;
+    // names it. Each row breaks one rule at one place. The periods do not matter here: the request
+    // rules come first.
     const w = (from: number, to: number, ref = "EXP/experiment:exp-alpha-02"): Selection => ({
       ref,
       whole: { ...window(from, 1), from, to },
       periods: [0, 1, 2, 3].map((i) => window(from + i * hour, 1)),
     });
-    const wholeHours =
-      "A selection must start and end on whole UTC hours from -271821-04-20T00:00:00Z to +275760-09-13T00:00:00Z, end after it starts, and have a length that is a multiple of 4 hours.";
+    const four = 4 * hour;
+    const at8 = t0 + 8 * hour;
     const rows: [string, ComparisonInput, string][] = [
       [
-        "baseline start off the hour",
+        "baseline start inside a millisecond",
+        { baseline: w(t0 + 0.5, t0 + four), compared: w(at8, at8 + four), changeAt: null },
+        boundRule,
+      ],
+      [
+        "baseline end inside a millisecond",
+        { baseline: w(t0, t0 + four + 0.25), compared: w(at8, at8 + four), changeAt: null },
+        boundRule,
+      ],
+      [
+        "compared start inside a millisecond",
+        { baseline: w(t0, t0 + four), compared: w(at8 + 0.75, at8 + four), changeAt: null },
+        boundRule,
+      ],
+      [
+        "compared end inside a millisecond",
+        { baseline: w(t0, t0 + four), compared: w(at8, at8 + four + 0.5), changeAt: null },
+        boundRule,
+      ],
+      [
+        "baseline start not a number",
+        { baseline: w(Number.NaN, t0 + four), compared: w(at8, at8 + four), changeAt: null },
+        boundRule,
+      ],
+      [
+        "baseline end infinite",
         {
-          baseline: w(t0 + nine, t0 + 4 * hour + nine),
-          compared: w(t0 + 8 * hour, t0 + 12 * hour),
+          baseline: w(t0, Number.POSITIVE_INFINITY),
+          compared: w(at8, at8 + four),
           changeAt: null,
         },
-        wholeHours,
+        boundRule,
       ],
       [
-        "baseline end off the hour",
+        "compared start infinite",
         {
-          baseline: w(t0, t0 + 4 * hour + nine),
-          compared: w(t0 + 8 * hour, t0 + 12 * hour),
+          baseline: w(t0, t0 + four),
+          compared: w(Number.NEGATIVE_INFINITY, at8 + four),
           changeAt: null,
         },
-        wholeHours,
+        boundRule,
       ],
       [
-        "compared start off the hour",
+        "compared end not a number",
+        { baseline: w(t0, t0 + four), compared: w(at8, Number.NaN), changeAt: null },
+        boundRule,
+      ],
+      [
+        "baseline start 1 ms before 0000",
         {
-          baseline: w(t0, t0 + 4 * hour),
-          compared: w(t0 + 8 * hour + nine, t0 + 12 * hour + nine),
+          baseline: w(earliest - 1, earliest - 1 + four),
+          compared: w(at8, at8 + four),
           changeAt: null,
         },
-        wholeHours,
+        boundRule,
       ],
       [
-        "compared end off the hour",
+        "baseline end 1 ms after 9999",
         {
-          baseline: w(t0, t0 + 4 * hour),
-          compared: w(t0 + 8 * hour, t0 + 12 * hour + nine),
+          baseline: w(latest + 1 - four, latest + 1),
+          compared: w(at8, at8 + four),
           changeAt: null,
         },
-        wholeHours,
+        boundRule,
       ],
       [
-        "baseline start before the earliest Date",
+        "compared start 1 ms before 0000",
         {
-          baseline: w(-L - 4 * hour, -L + 4 * hour),
-          compared: w(t0, t0 + 8 * hour),
+          baseline: w(t0, t0 + four),
+          compared: w(earliest - 1, earliest - 1 + four),
           changeAt: null,
         },
-        wholeHours,
+        boundRule,
       ],
       [
-        "baseline end after the latest Date",
-        { baseline: w(L - 4 * hour, L + 4 * hour), compared: w(t0, t0 + 8 * hour), changeAt: null },
-        wholeHours,
-      ],
-      [
-        "compared start before the earliest Date",
+        "compared end 1 ms after 9999",
         {
-          baseline: w(t0, t0 + 8 * hour),
-          compared: w(-L - 4 * hour, -L + 4 * hour),
+          baseline: w(t0, t0 + four),
+          compared: w(latest + 1 - four, latest + 1),
           changeAt: null,
         },
-        wholeHours,
-      ],
-      [
-        "compared end after the latest Date",
-        { baseline: w(t0, t0 + 8 * hour), compared: w(L - 4 * hour, L + 4 * hour), changeAt: null },
-        wholeHours,
+        boundRule,
       ],
       [
         "baseline of zero length",
-        { baseline: w(t0, t0), compared: w(t0 + 8 * hour, t0 + 12 * hour), changeAt: null },
-        wholeHours,
+        { baseline: w(t0, t0), compared: w(at8, at8 + four), changeAt: null },
+        boundRule,
       ],
       [
-        "compared of negative length",
-        {
-          baseline: w(t0, t0 + 4 * hour),
-          compared: w(t0 + 12 * hour, t0 + 8 * hour),
-          changeAt: null,
-        },
-        wholeHours,
+        "compared of zero length",
+        { baseline: w(t0, t0 + four), compared: w(at8, at8), changeAt: null },
+        boundRule,
       ],
       [
-        "baseline of 6 hours",
-        {
-          baseline: w(t0, t0 + 6 * hour),
-          compared: w(t0 + 8 * hour, t0 + 14 * hour),
-          changeAt: null,
-        },
-        wholeHours,
+        "baseline that ends 1 ms before it starts",
+        { baseline: w(t0 + 1, t0), compared: w(at8, at8 + four), changeAt: null },
+        boundRule,
       ],
       [
-        "baseline of 172 hours",
+        "compared that ends 4 hours before it starts",
+        { baseline: w(t0, t0 + four), compared: w(at8 + four, at8), changeAt: null },
+        boundRule,
+      ],
+      [
+        "baseline of 168 hours and 1 ms",
         {
-          baseline: w(t0, t0 + 172 * hour),
-          compared: w(t0 + 200 * hour, t0 + 372 * hour),
+          baseline: w(t0, t0 + 168 * hour + 1),
+          compared: w(t0 + 200 * hour, t0 + 368 * hour + 1),
           changeAt: null,
         },
         "A selection must be at most 168 hours (7 days) long.",
       ],
       [
-        "4 hours against 8",
+        "compared of 168 hours and 1 ms",
         {
-          baseline: w(t0, t0 + 4 * hour),
-          compared: w(t0 + 8 * hour, t0 + 16 * hour),
+          baseline: w(t0, t0 + four),
+          compared: w(t0 + 200 * hour, t0 + 368 * hour + 1),
+          changeAt: null,
+        },
+        "A selection must be at most 168 hours (7 days) long.",
+      ],
+      [
+        "21,600,000 ms against 21,600,001 ms",
+        {
+          baseline: w(t0, t0 + 21_600_000),
+          compared: w(at8, at8 + 21_600_001),
           changeAt: null,
         },
         "The two selections must be of equal length.",
@@ -1600,32 +1879,49 @@ describe("the selections", () => {
       [
         "another experiment with a change time",
         {
-          baseline: w(t0, t0 + 4 * hour),
-          compared: w(t0 + 4 * hour, t0 + 8 * hour, "EXP/experiment:exp-beta-01"),
-          changeAt: t0 + 4 * hour,
+          baseline: w(t0, t0 + four),
+          compared: w(t0 + four, at8, "EXP/experiment:exp-beta-01"),
+          changeAt: t0 + four,
         },
         "Before and after compares one experiment: with a change time, the compared selection's experiment must be the baseline's.",
       ],
       [
-        "a change time after the latest Date",
-        {
-          baseline: w(t0, t0 + 4 * hour),
-          compared: w(t0 + 4 * hour, t0 + 8 * hour),
-          changeAt: L + hour,
-        },
-        "The change time must be a time from -271821-04-20T00:00:00Z to +275760-09-13T00:00:00Z.",
+        "a change time inside a millisecond",
+        { baseline: w(t0, t0 + four), compared: w(t0 + four, at8), changeAt: t0 + four + 0.5 },
+        changeRule,
+      ],
+      [
+        "a change time not a number",
+        { baseline: w(t0, t0 + four), compared: w(t0 + four, at8), changeAt: Number.NaN },
+        changeRule,
+      ],
+      [
+        "a change time 1 ms after 9999",
+        { baseline: w(t0, t0 + four), compared: w(t0 + four, at8), changeAt: latest + 1 },
+        changeRule,
+      ],
+      [
+        "a change time 1 ms before 0000",
+        { baseline: w(t0, t0 + four), compared: w(t0 + four, at8), changeAt: earliest - 1 },
+        changeRule,
       ],
     ];
     for (const [name, input, text] of rows)
       expect([name, thrown(() => compare(input))]).toEqual([name, text]);
-    // The control: the same shapes on whole hours, of equal length, are answered.
-    expect(
-      compare({
-        baseline: w(t0, t0 + 4 * hour),
-        compared: w(t0 + 8 * hour, t0 + 12 * hour),
-        changeAt: null,
-      }).form
-    ).toBe("two_selections");
+    // The controls: equal selections off the whole hour, with their periods, and a change time at
+    // a millisecond off the hour, are answered.
+    const offHour = compare({
+      baseline: fourHours(t0 + 1),
+      compared: fourHours(at8 + 7),
+      changeAt: null,
+    });
+    expect(offHour.form).toBe("two_selections");
+    const changed = compare({
+      baseline: fourHours(t0),
+      compared: fourHours(t0 + four + 1),
+      changeAt: t0 + four + 1,
+    });
+    expect(changed.form).toBe("before_after");
   });
 });
 
@@ -1915,16 +2211,17 @@ describe("the shipped design", () => {
     expect(measure(result, "proofs_per_agent_hour").verdict).toBe("real");
     expect(measure(result, "proofs_per_dollar").verdict).toBe("real");
     const shares = result.measures.filter((m) => !m.measure.startsWith("proofs_"));
-    // The API design gives the measures as a set: compared as a set, in any order.
+    // The API design gives the measures as a set: compared as a set, in any order. Each of the 20
+    // parts has its share, whether these selections give it or not, and each share decides at
+    // case 3, before its unknown input.
     expect(new Set(shares.map((m) => m.measure))).toEqual(
       new Set([
-        "part_share:waiting",
-        "part_share:work",
+        ...apiParts.map((part) => `part_share:${part}`),
         "role_share:implementer",
         "role_share:reviewer",
       ])
     );
-    expect(shares).toHaveLength(4);
+    expect(shares).toHaveLength(22);
     for (const m of shares) expectNoMinimum(m, "before and after");
   });
 
@@ -2007,9 +2304,7 @@ describe("the shipped design", () => {
     });
     const periods = varyingSplit.map((p) => ({ ...p, tools: { bash: 2 * hour, edit: hour } }));
     const names = [
-      "part_share:model_work",
-      "part_share:waiting",
-      "part_share:work",
+      ...apiParts.map((part) => `part_share:${part}`),
       "role_share:implementer",
       "role_share:reviewer",
       "tool_share:bash",
@@ -2165,9 +2460,19 @@ describe("when a case decides the verdict, each null number keeps its own reason
         "The compared selection starts before the change: it starts at 2026-12-27T04:00:00Z, and the change is at 2026-12-27T04:30:00Z.",
       ],
       [
+        t0 + 4 * hour,
+        t0 + 4 * hour + 1,
+        "The compared selection starts before the change: it starts at 2026-12-27T04:00:00Z, and the change is at 2026-12-27T04:00:00.001Z.",
+      ],
+      [
         t0 + 5 * hour,
         t0 + 3.5 * hour,
         "The before selection ends after the change: it ends at 2026-12-27T04:00:00Z, and the change is at 2026-12-27T03:30:00Z.",
+      ],
+      [
+        t0 + 5 * hour,
+        t0 + 4 * hour - 1,
+        "The before selection ends after the change: it ends at 2026-12-27T04:00:00Z, and the change is at 2026-12-27T03:59:59.999Z.",
       ],
     ] as const;
     for (const [comparedFrom, changeAt, decides] of cases) {
@@ -3106,7 +3411,7 @@ describe("the method", () => {
   });
 
   test("under the shipped design, the rule of each form gives each case in full, in the framework's words", () => {
-    // The framework v74, "The spread", "The design" and "The verdict", with the shipped margin of 1
+    // The framework v87, "The spread", "The design" and "The verdict", with the shipped margin of 1
     // and the proof minimums 20 and 40. Cases 1 and 2 apply only to the before and after form; case
     // 4 is the framework's "A number that the measure needs is unknown, or its source was read only
     // to a time before the end of the window or never read, or the number that it divides by is 0",
@@ -3119,7 +3424,7 @@ describe("the method", () => {
         changeAt,
       }).method.rule;
     const opening =
-      "Each selection starts and ends on whole UTC hours and is cut into 4 equal periods of whole hours.";
+      "Each selection is cut into 4 equal periods, each an exact quarter of its length, so a period bound can fall inside a millisecond.";
     const real =
       "A difference is real only when its absolute value is larger than the spread; otherwise it is too small to tell. Not verifiable, with the reason of the first case that applies:";
     const three = (smallest: number) =>

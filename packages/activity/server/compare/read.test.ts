@@ -54,9 +54,11 @@ function sources(over: Partial<ItemSources> = {}): ItemSources {
  * f = -1, 0, 0, 1 for h mod 4 = 0, 1, 2, 3: 5 + f delivered proofs; 10 h of agent time open; work
  * 8 + 0.2f h, of it model work 5 + 0.1f h; waiting 2 - 0.2f h; bash calls open 4 + 0.2f h with
  * 2 + 0.1f h of tool work, and edit calls open 3 h with 1 h of tool work; the implementer's work
- * 6 + 0.2f h and the reviewer's 2 h; $100 + 10f. Build waits are null. A whole 4-hour selection
- * holds 20 proofs, 40 h open, 32 h of work (20 h model work), 8 h of waiting, bash work 8 h (16 h
- * open), edit work 4 h (12 h open), the implementer 24 h, the reviewer 8 h, and $400.
+ * 6 + 0.2f h and the reviewer's 2 h; $100 + 10f. Build waits are null, and each other part of the
+ * 20 parts of the API design is 0, so the work and the waiting fill the agent time open. A whole
+ * 4-hour selection holds 20 proofs, 40 h open, 32 h of work (20 h model work), 8 h of waiting,
+ * bash work 8 h (16 h open), edit work 4 h (12 h open), the implementer 24 h, the reviewer 8 h,
+ * and $400.
  */
 function item(from: number, to: number, over: Partial<ItemNumbers> = {}): ItemNumbers {
   const sum = { proofs: 0, work: 0, model: 0, waiting: 0, bash: 0, implementer: 0, usd: 0 };
@@ -80,8 +82,24 @@ function item(from: number, to: number, over: Partial<ItemNumbers> = {}): ItemNu
       parts: {
         work: sum.work * hour,
         model_work: sum.model * hour,
+        failed_request_in_model: 0,
         waiting: sum.waiting * hour,
+        stalled: 0,
+        interrupted: 0,
+        outside_classifier: 0,
+        residual_gap: 0,
+        unknown: 0,
         build_wait: null,
+        ci_wait: 0,
+        merge_queue_wait: 0,
+        person_wait: 0,
+        refused_model_call: 0,
+        failed_model_request: 0,
+        agent_wait: 0,
+        command_wait: 0,
+        idle: 0,
+        interrupted_other: 0,
+        cause_unknown: 0,
       },
       parts_unknown: [{ part: "build_wait", reason: "No build wait facts yet." }],
       parts_may_include: [{ part: "waiting", reason: "The lost intervals were not read." }],
@@ -153,16 +171,42 @@ async function attempt(request: ComparisonRequest) {
   }
 }
 
+/**
+ * The 20 parts of the item route's `parts`, in the order of the API design ("The experiment
+ * routes: the agreed contract", member `parts`). Tests name them here, apart from any fixture and
+ * from the comparison's own list.
+ */
+const apiParts = [
+  "work",
+  "model_work",
+  "failed_request_in_model",
+  "waiting",
+  "stalled",
+  "interrupted",
+  "outside_classifier",
+  "residual_gap",
+  "unknown",
+  "build_wait",
+  "ci_wait",
+  "merge_queue_wait",
+  "person_wait",
+  "refused_model_call",
+  "failed_model_request",
+  "agent_wait",
+  "command_wait",
+  "idle",
+  "interrupted_other",
+  "cause_unknown",
+];
+
 // The shipped design gives an hours minimum only to the share of waiting with two selections
 // (4,096 h, which a selection here holds only where a test gives it that much agent time), so a
 // test that expects a time-split verdict, or the reason of an unknown input to one, passes `met`
 // (except the tests of the shipped design itself): a minimum of 40 h for each time-split measure of
-// the item answer, which each 4-hour selection's 40 h of agent time open meets exactly.
+// the item answer, the share of each of the 20 parts, of each tool class and of each role, which
+// each 4-hour selection's 40 h of agent time open meets exactly.
 const timeSplit = [
-  "part_share:work",
-  "part_share:model_work",
-  "part_share:waiting",
-  "part_share:build_wait",
+  ...apiParts.map((part) => `part_share:${part}`),
   "tool_share:bash",
   "tool_share:edit",
   "role_share:implementer",
@@ -173,6 +217,10 @@ const met: Design = {
   ...design,
   smallestOpenHours: { before_after: forty, two_selections: forty },
 };
+/** `smallest_open_hours` with no minimum: each time-split measure of the item answer, null. */
+const noMinimum: Record<string, number | null> = Object.fromEntries(
+  timeSplit.map((name) => [name, null])
+);
 
 describe("readComparison", () => {
   /**
@@ -267,7 +315,7 @@ describe("readComparison", () => {
   });
 
   test("an 8-hour selection is read as its whole window and 4 periods of 2 hours, each period over its whole window", async () => {
-    // The framework, "The spread": 4 periods of equal length, each a whole number of hours. Each
+    // The framework, "The spread": 4 periods of equal length, each a quarter of the selection. Each
     // 2-hour period holds 20 h of agent time open (10 h in each hour) and the proofs of its two
     // hours: 4 + 5 = 9 in the first and third, 5 + 6 = 11 in the second and fourth.
     const calls: string[] = [];
@@ -322,8 +370,8 @@ describe("readComparison", () => {
         total: { ...one.total, parts_may_include: mayInclude(from, to) },
       });
     }, beforeAfter);
-    // Each window's bounds as RFC 3339 UTC times, each a whole hour (API design, "The
-    // comparison"): the whole window first, then its 4 periods.
+    // Each window's bounds as RFC 3339 UTC times, with no fraction at a whole second (API design,
+    // "The comparison"): the whole window first, then its 4 periods.
     expect(answer.selections.map((s) => [s, ...s.periods].map((w) => [w.from, w.to]))).toEqual([
       [
         ["2026-12-27T00:00:00Z", "2026-12-27T04:00:00Z"],
@@ -385,23 +433,41 @@ describe("readComparison", () => {
     expectReason(find(answer, "part_share:model_work").baseline_reason);
   });
 
+  test("parts_may_include keeps a known part's note and omits notes for null or missing parts", async () => {
+    const waitingNote = { part: "waiting", reason: "The lost intervals were not read." };
+    const answer = await readComparison(async (_ref, from, to) => {
+      const one = item(from, to);
+      const { stalled: _omitted, ...parts } = one.total.parts;
+      return {
+        ...one,
+        total: {
+          ...one.total,
+          parts,
+          parts_may_include: [
+            { part: "build_wait", reason: "A note for a part that is null." },
+            waitingNote,
+            { part: "stalled", reason: "A note for a part that was left out." },
+            { part: "ghost_wait", reason: "A note for a part that no window gives." },
+          ],
+        },
+      };
+    }, beforeAfter);
+    for (const w of windowsOf(answer)) {
+      expect(w.parts.build_wait).toBeNull();
+      expect(w.parts.stalled).toBeNull();
+      expect(w.parts_may_include).toEqual([waitingNote]);
+    }
+  });
+
   test("the shipped design: smallest_open_hours names each time-split measure with null, and none has a verdict", async () => {
     const answer = await readComparison(
       (_ref, from, to) => Promise.resolve(item(from, to)),
       beforeAfter
     );
-    expect(answer.method.smallest_open_hours).toEqual({
-      "part_share:build_wait": null,
-      "part_share:model_work": null,
-      "part_share:waiting": null,
-      "part_share:work": null,
-      "role_share:implementer": null,
-      "role_share:reviewer": null,
-      "tool_share:bash": null,
-      "tool_share:edit": null,
-    });
+    // Each of the 20 parts, the 2 tool classes and the 2 roles, each with no minimum.
+    expect(answer.method.smallest_open_hours).toEqual(noMinimum);
     const shares = answer.measures.filter((m) => !m.measure.startsWith("proofs_"));
-    expect(shares).toHaveLength(8);
+    expect(shares).toHaveLength(24);
     for (const m of shares) {
       // The reason names the measure and the form, and says in the framework's words (case 3)
       // that the measure has no smallest agent time open.
@@ -448,16 +514,7 @@ describe("readComparison", () => {
         two_selections: { "part_share:work": 300 },
       },
     };
-    const none = {
-      "part_share:build_wait": null,
-      "part_share:model_work": null,
-      "part_share:waiting": null,
-      "part_share:work": null,
-      "role_share:implementer": null,
-      "role_share:reviewer": null,
-      "tool_share:bash": null,
-      "tool_share:edit": null,
-    };
+    const none = noMinimum;
     const before = await readComparison(
       (_ref, from, to) => Promise.resolve(item(from, to)),
       beforeAfter,
@@ -1097,8 +1154,8 @@ describe("readComparison", () => {
       met
     );
     const shares = answer.measures.filter((m) => /^(part|tool)_share:/.test(m.measure));
-    // 4 parts and 2 tool classes.
-    expect(shares).toHaveLength(6);
+    // The 20 parts and the 2 tool classes.
+    expect(shares).toHaveLength(22);
     for (const m of shares) {
       expect([m.baseline, m.compared, m.verdict]).toEqual([null, null, "not_verifiable"]);
       expect(m.reason).toBe(`The baseline selection's agent time is unknown: ${reason}`);
@@ -2217,8 +2274,10 @@ describe("readComparison", () => {
         for (const p of s.periods) expect(keys(p)).toEqual([...window].sort());
       }
       for (const w of windowsOf(shown)) {
-        // Each window of the fixture lists 2 roles, 2 tool classes and 1 null part.
+        // Each window of the fixture lists 2 roles, 2 tool classes and 1 null part, and its parts
+        // are the 20 of the API design.
         expect([w.roles.length, w.tools.length, w.parts_unknown.length]).toEqual([2, 2, 1]);
+        expect(keys(w.parts)).toEqual([...apiParts].sort());
         for (const r of w.roles) expect(keys(r)).toEqual(["role", "work_ms", "work_ms_reason"]);
         for (const t of w.tools) expect(keys(t)).toEqual(["class", "ms", "starts", "work_ms"]);
         for (const u of w.parts_unknown) expect(keys(u)).toEqual(["part", "reason"]);
@@ -2226,7 +2285,8 @@ describe("readComparison", () => {
         for (const s of Object.values(w.sources))
           expect(keys(s)).toEqual(["observed_at", "published_at", "reason", "version"]);
       }
-      expect(shown.measures).toHaveLength(10);
+      // 2 proof rates, and the shares of the 20 parts, the 2 tool classes and the 2 roles.
+      expect(shown.measures).toHaveLength(26);
       for (const m of shown.measures)
         expect(keys(m)).toEqual([
           "baseline",
@@ -2280,7 +2340,35 @@ describe("readComparison", () => {
       // time of reading that is not a time, <the value in JSON>.`, "with the source's note after a
       // colon when the source gives one". A note that is empty or holds only spaces is no note.
       const through = iso(t0 + 6 * hour);
-      const forms = [
+      // RFC 3339 does not allow the missing or misplaced date and time fields below, the offsets
+      // out of range or missing their colon, or the spaces and line break around the times.
+      const notTimes = [
+        "2026-12-27",
+        "2026-12-27T12:00:00",
+        "2026-12-27 12:00:00Z",
+        "2026-12-27T24:00:00Z",
+        "2026-02-29T12:00:00Z",
+        "2100-02-29T12:00:00Z",
+        "2026-02-30T12:00:00Z",
+        "2026-12-31T23:59:60Z",
+        "2026-13-01T00:00:00Z",
+        "2026-12-27T12:00:00+24:00",
+        "2026-12-27T12:00:00+05:60",
+        "2026-12-27T12:00:00+0530",
+        " 2026-12-27T12:00:00Z",
+        "2026-12-27T12:00:00Z\n",
+      ];
+      // Each a valid RFC 3339 time before the compared whole's end, 2026-12-27T08:00:00Z, shown as
+      // sent: 1 ms before it with an offset, lowercase letters, the offset -00:00, a fraction past
+      // the millisecond, and a leap day.
+      const shortTimes = [
+        "2026-12-27T08:59:59.999+01:00",
+        "2026-12-27t07:00:00z",
+        "2026-12-27T07:00:00-00:00",
+        "2026-12-27T07:59:59.9999999Z",
+        "2000-02-29T00:00:00Z",
+      ];
+      const forms: [object, string][] = [
         [{ observed_at: through }, `are read only through ${through}`],
         [{ observed_at: null }, "are never read"],
         [{}, "come with no time of reading"],
@@ -2292,7 +2380,14 @@ describe("readComparison", () => {
           { observed_at: t0 + 48 * hour },
           `come with a time of reading that is not a time, ${t0 + 48 * hour}`,
         ],
-      ] as const;
+      ];
+      for (const text of notTimes)
+        forms.push([
+          { observed_at: text },
+          `come with a time of reading that is not a time, ${JSON.stringify(text)}`,
+        ]);
+      for (const text of shortTimes)
+        forms.push([{ observed_at: text }, `are read only through ${text}`]);
       const feeds = [
         ["sessions", "session records", (w: WindowAnswer) => w.open_ms_reason],
         ["calls", "model calls", (w: WindowAnswer) => w.usd_reason],
@@ -2319,6 +2414,208 @@ describe("readComparison", () => {
               expect(shownReason(answer.selections[1])).toBe(`The ${what} ${state}${said}.`);
             }
         });
+    });
+
+    describe("a time of reading is an RFC 3339 time, read strictly", () => {
+      // Before and after at 2026-02-27T04:00Z, and two selections over the same windows. Each hour
+      // holds 10 h of agent time open, all of it work, and $10 of model cost; the baseline's hours
+      // deliver 9, 10, 10 and 11 proofs, the compared selection's 20 each. Each proof rate is 1
+      // before and 2 after; its spread is 0.2 (0.9 to 1.1 over the baseline's periods, and 0 over
+      // the compared selection's) and its difference 1: real in both forms.
+      const start = Date.parse("2026-02-27T00:00:00Z");
+      const beforeAfterAt = {
+        baseline: { ref: "x", from: start, to: start + 4 * hour },
+        compared: { ref: "x", from: start + 4 * hour, to: start + 8 * hour },
+        changeAt: start + 4 * hour,
+      };
+      const forms = [beforeAfterAt, { ...beforeAfterAt, changeAt: null }];
+      const rates = ["proofs_per_agent_hour", "proofs_per_dollar"];
+      const readAt = (observed_at: string): ItemSource => ({
+        observed_at,
+        version: null,
+        published_at: null,
+        reason: null,
+      });
+      /** The item route for the windows here, with `over` as its sources, fresh where not given. */
+      const witness =
+        (over: Partial<ItemSources>, baselineProofs = [9, 10, 10, 11]): ReadItem =>
+        (_ref, from, to) => {
+          const one = item(from, to);
+          let proofs = 0;
+          for (let at = from; at < to; at += hour) {
+            const h = Math.round((at - start) / hour);
+            proofs += h < 4 ? (baselineProofs[h] ?? Number.NaN) : 20;
+          }
+          return Promise.resolve({
+            ...one,
+            delivered: { proofs, reason: null },
+            total: { ...one.total, parts: { ...one.total.parts, work: 10 * (to - from) } },
+            cost: { usd: (10 * (to - from)) / hour, usd_unknown: null },
+            sources: sources(over),
+          });
+        };
+      const impossible = "2026-02-30T12:00:00Z";
+
+      test("merge facts read at 2026-03-02T12:00Z cover the windows, and each proof rate is real", async () => {
+        // The control: the time a forgiving parser makes of 30 February 2026.
+        for (const request of forms) {
+          const answer = await readComparison(
+            witness({ merges: readAt("2026-03-02T12:00:00Z") }),
+            request
+          );
+          for (const name of rates)
+            expect(find(answer, name)).toMatchObject({
+              baseline: 1,
+              compared: 2,
+              difference: 1,
+              spread: 0.2,
+              verdict: "real",
+              reason: null,
+            });
+        }
+      });
+
+      test("merge facts read on 30 February 2026 have no time of reading, and each proof rate is not verifiable with that reason, in both forms", async () => {
+        const said = `The merge facts come with a time of reading that is not a time, "${impossible}".`;
+        for (const request of forms) {
+          const answer = await readComparison(witness({ merges: readAt(impossible) }), request);
+          for (const name of rates)
+            expect([name, find(answer, name)]).toMatchObject([
+              name,
+              {
+                baseline: null,
+                baseline_reason: said,
+                compared: null,
+                compared_reason: said,
+                verdict: "not_verifiable",
+                reason: said,
+              },
+            ]);
+          for (const w of windowsOf(answer)) expect(w.proofs_reason).toBe(said);
+        }
+      });
+
+      test("with 39 baseline proofs and two selections, the proof count decides first, and the impossible date stays the baseline's reason", async () => {
+        const said = `The merge facts come with a time of reading that is not a time, "${impossible}".`;
+        const answer = await readComparison(
+          witness({ merges: readAt(impossible) }, [9, 10, 10, 10]),
+          { ...beforeAfterAt, changeAt: null }
+        );
+        for (const name of rates)
+          expect([name, find(answer, name)]).toMatchObject([
+            name,
+            {
+              baseline_reason: said,
+              verdict: "not_verifiable",
+              reason:
+                "The baseline selection has 39 delivered proofs, fewer than 40, the smallest number for the two-selection form.",
+            },
+          ]);
+      });
+
+      test("an impossible date in one source makes only the numbers from that source unknown", async () => {
+        // The session records give the agent time and the work; the model calls the cost; the merge
+        // facts the delivered proofs. Each time-split measure has a minimum the windows meet.
+        const cases = [
+          ["sessions", "session records", ["proofs_per_agent_hour", "part_share:work"]],
+          ["calls", "model calls", ["proofs_per_dollar"]],
+          ["merges", "merge facts", ["proofs_per_agent_hour", "proofs_per_dollar"]],
+        ] as const;
+        for (const [name, what, dependents] of cases) {
+          const said = `The ${what} come with a time of reading that is not a time, "${impossible}".`;
+          const answer = await readComparison(
+            witness({ [name]: readAt(impossible) }),
+            beforeAfterAt,
+            met
+          );
+          for (const measure of ["proofs_per_agent_hour", "proofs_per_dollar", "part_share:work"]) {
+            const m = find(answer, measure);
+            const affected = (dependents as readonly string[]).includes(measure);
+            expect([name, measure, m.baseline_reason, m.compared_reason]).toEqual([
+              name,
+              measure,
+              affected ? said : null,
+              affected ? said : null,
+            ]);
+          }
+        }
+      });
+
+      test("a valid time of reading at or after a window's end covers it, in each RFC 3339 form", async () => {
+        // The compared whole ends at 2026-02-27T08:00:00Z. These include that instant with offsets
+        // in both directions, including -05:30, a fraction after the end, and a leap day.
+        for (const at of [
+          "2026-02-27T08:00:00Z",
+          "2026-02-27t08:00:00z",
+          "2026-02-27T08:00:00-00:00",
+          "2026-02-27T09:00:00+01:00",
+          "2026-02-27T02:00:00-06:00",
+          "2026-02-27T02:30:00-05:30",
+          "2026-02-27T08:00:00.000000001Z",
+          "2028-02-29T00:00:00Z",
+        ])
+          for (const name of ["sessions", "calls", "merges"] as const) {
+            const answer = await readComparison(witness({ [name]: readAt(at) }), beforeAfterAt);
+            for (const w of windowsOf(answer))
+              expect([at, name, w.open_ms_reason, w.usd_reason, w.proofs_reason]).toEqual([
+                at,
+                name,
+                null,
+                null,
+                null,
+              ]);
+            for (const rate of rates)
+              expect([at, name, find(answer, rate).verdict]).toEqual([at, name, "real"]);
+          }
+      });
+
+      test("a valid time of reading before a window's end is a short read that keeps the time as sent", async () => {
+        // 1 ms before the compared whole's end with an offset, and a fraction short of it by less
+        // than a millisecond.
+        for (const at of [
+          "2026-02-27T08:59:59.999+01:00",
+          "2026-02-27T13:29:59.999+05:30",
+          "2026-02-27T07:59:59.9999999Z",
+        ]) {
+          const answer = await readComparison(witness({ merges: readAt(at) }), beforeAfterAt);
+          expect([at, answer.selections[1]?.proofs_reason]).toEqual([
+            at,
+            `The merge facts are read only through ${at}.`,
+          ]);
+          // The baseline ends at 04:00Z, before each time here.
+          expect([at, answer.selections[0]?.proofs_reason]).toEqual([at, null]);
+        }
+      });
+
+      test("a time of reading inside a millisecond is compared exactly with a period end inside a millisecond", async () => {
+        // Two selections of 1 ms from 2026-01-01T19:09:00Z: the baseline's first period ends at
+        // 19:09:00.00025Z, and its second at 19:09:00.0005Z.
+        const request = {
+          baseline: { ref: "x", from: 1767294540000, to: 1767294540001 },
+          compared: { ref: "x", from: 1767294540001, to: 1767294540002 },
+          changeAt: null,
+        };
+        for (const [at, covers] of [
+          ["2026-01-01T19:09:00.00025Z", true],
+          ["2026-01-01T19:09:00.000250Z", true],
+          ["2026-01-01T19:09:00.000250000001Z", true],
+          ["2026-01-01T19:09:00.0002Z", false],
+          ["2026-01-01T19:09:00.000249999999Z", false],
+        ] as const) {
+          const answer = await readComparison(
+            (_ref, from, to) =>
+              Promise.resolve(item(from, to, { sources: sources({ sessions: readAt(at) }) })),
+            request
+          );
+          const short = `The session records are read only through ${at}.`;
+          const periods = answer.selections[0]?.periods ?? [];
+          expect([at, periods[0]?.open_ms_reason, periods[1]?.open_ms_reason]).toEqual([
+            at,
+            covers ? null : short,
+            short,
+          ]);
+        }
+      });
     });
 
     test("the merge facts and the model calls both read short: each number keeps its own short read, and proofs_per_dollar names both", async () => {
@@ -2444,6 +2741,34 @@ describe("readComparison", () => {
         note: null,
       },
       {
+        kind: "a class's tool ms",
+        set: (one, n) => ({
+          ...one,
+          total: {
+            ...one.total,
+            tools: one.total.tools.map((t) => (t.class === "bash" ? { ...t, ms: n } : t)),
+          },
+        }),
+        shown: (w) => [w.tools.find((t) => t.class === "bash")?.ms, w.tools_unknown],
+        names: ["tool", "ms", "bash"],
+        measures: ["tool_share:bash", "tool_share:edit"],
+        note: null,
+      },
+      {
+        kind: "a class's tool starts",
+        set: (one, n) => ({
+          ...one,
+          total: {
+            ...one.total,
+            tools: one.total.tools.map((t) => (t.class === "bash" ? { ...t, starts: n } : t)),
+          },
+        }),
+        shown: (w) => [w.tools.find((t) => t.class === "bash")?.starts, w.tools_unknown],
+        names: ["tool", "starts", "bash"],
+        measures: ["tool_share:bash", "tool_share:edit"],
+        note: null,
+      },
+      {
         kind: "a role's work",
         set: (one, n) => ({
           ...one,
@@ -2492,12 +2817,13 @@ describe("readComparison", () => {
         }
       });
     for (const k of kinds)
-      test(`${k.kind}, given as a text or as true`, async () => {
+      test(`${k.kind}, given as a text, as true or as an object`, async () => {
         // The framework, "The verdict": a number that the route gives as anything other than a
         // finite number is unknown, and its reason names the number and the value as given.
         for (const [n, given] of [
           ["12", '"12"'],
           [true, "true"],
+          [{ text: "x" }, '{"text":"x"}'],
         ] as const) {
           const answer = await readComparison(
             (_ref, from, to) => {
@@ -2734,12 +3060,14 @@ describe("readComparison", () => {
     });
   });
 
-  test("with tools_unknown set, tools_work_unknown is the item route's member, also when a class's tool work is null", async () => {
-    // API design: `tools_work_unknown` is `total.tools_work_unknown`; with `tools_unknown` set,
-    // each tool share is null with that reason (`tools_unknown` first).
+  test("with tools_unknown set, tools_work_unknown still gives the tool work's reason: the item route's member, or else the reason of a class whose tool work is null", async () => {
+    // API design: `tools_work_unknown` starts with `total.tools_work_unknown`, which covers a class
+    // whose tool work is null; with no such member, it gives that class's own reason. With
+    // `tools_unknown` set, each tool share is null with that reason (`tools_unknown` first).
+    const noBashWork = "The item route gives no tool work for the class bash and no reason.";
     for (const [sent, shown] of [
-      [undefined, null],
-      [null, null],
+      [undefined, noBashWork],
+      [null, noBashWork],
       ["WORK-UNKNOWN", "WORK-UNKNOWN"],
     ] as const) {
       const answer = await readComparison(
@@ -2772,6 +3100,258 @@ describe("readComparison", () => {
           verdict: "not_verifiable",
         });
     }
+  });
+
+  describe("each number of a tool item that is not a finite number is shown as null, with a reason that names its class and its member", () => {
+    // API design, `tools`: each item gives `ms`, `work_ms` and `starts`. A number that the item
+    // route gives as null, leaves out, or gives as anything other than a finite number is shown as
+    // null. The reasons for `ms` and `starts` follow the route's `tools_unknown` reason in
+    // `tools_unknown`, item by item in the order sent, `ms` before `starts`; the reasons for
+    // `work_ms` follow the route's `tools_work_unknown` reason in `tools_work_unknown`, and that
+    // reason covers a null or missing `work_ms`. `tools_reason` gives only the session records'
+    // short read. Each change is in the compared whole (04:00Z to 08:00Z) alone, and each answer
+    // is read as its JSON gives it.
+    type Total = ItemNumbers["total"];
+    const compared = { from: t0 + 4 * hour, to: t0 + 8 * hour };
+    /** The answer, as its JSON gives it, with `change` made to the compared whole's totals. */
+    async function readWith(change: (total: Total) => Total, over: Partial<ItemNumbers> = {}) {
+      const answer = await readComparison(
+        (_ref, from, to) => {
+          const one = item(from, to, over);
+          const whole = from === compared.from && to === compared.to;
+          return Promise.resolve(whole ? { ...one, total: change(one.total) } : one);
+        },
+        beforeAfter,
+        met
+      );
+      return JSON.parse(JSON.stringify(answer)) as ComparisonAnswer;
+    }
+    /** The totals with each member in `set` set on the class `name`; undefined leaves it out. */
+    const setTool =
+      (name: string, set: Record<string, unknown>) =>
+      (total: Total): Total => ({
+        ...total,
+        tools: total.tools.map((t) => {
+          if (t.class !== name) return t;
+          const changed: Record<string, unknown> = { ...t, ...set };
+          for (const [member, value] of Object.entries(set))
+            if (value === undefined) delete changed[member];
+          return changed as unknown as ToolTime;
+        }),
+      });
+    const notFinite = (member: string, name: string, given: string) =>
+      `The item route gives tool ${member} for the class ${name} as ${given}, which is not a finite number.`;
+    const noValue = (member: string, name: string) =>
+      `The item route gives no tool ${member} for the class ${name} and no reason.`;
+    /** The tool item of the class `name` in the compared whole, as the item route sends it. */
+    const sentTool = (name: string) => {
+      const found = item(compared.from, compared.to).total.tools.find((t) => t.class === name);
+      if (found === undefined) throw new Error(`The fixture lists the class ${name}.`);
+      return found;
+    };
+    const shownTool = (answer: ComparisonAnswer, name: string) =>
+      answer.selections[1].tools.find((t) => t.class === name);
+    const expectToolShares = (answer: ComparisonAnswer, reason: string) => {
+      for (const name of ["tool_share:bash", "tool_share:edit"])
+        expect([name, find(answer, name)]).toMatchObject([
+          name,
+          { compared: null, compared_reason: reason, verdict: "not_verifiable" },
+        ]);
+    };
+
+    test("an ms given as NaN and starts given as Infinity are each null, with their reasons in tools_unknown, and no other tool reason", async () => {
+      // The fault of the red team's report: each reason member of the window was null.
+      const answer = await readWith(
+        setTool("bash", { ms: Number.NaN, starts: Number.POSITIVE_INFINITY })
+      );
+      const whole = answer.selections[1];
+      expect(shownTool(answer, "bash")).toEqual({
+        ...sentTool("bash"),
+        ms: null,
+        starts: null,
+      });
+      const reason = `${notFinite("ms", "bash", "NaN")} ${notFinite("starts", "bash", "Infinity")}`;
+      expect([whole.tools_unknown, whole.tools_work_unknown, whole.tools_reason]).toEqual([
+        reason,
+        null,
+        null,
+      ]);
+      expectToolShares(answer, reason);
+    });
+
+    for (const member of ["ms", "starts"] as const)
+      test(`a class's tool ${member} given as null, left out, or as any value that is not a finite number is null with its reason, and 0 is known`, async () => {
+        for (const [value, reason] of [
+          [Number.NaN, notFinite(member, "bash", "NaN")],
+          [Number.POSITIVE_INFINITY, notFinite(member, "bash", "Infinity")],
+          [Number.NEGATIVE_INFINITY, notFinite(member, "bash", "-Infinity")],
+          ["12", notFinite(member, "bash", '"12"')],
+          [true, notFinite(member, "bash", "true")],
+          [{}, notFinite(member, "bash", "{}")],
+          [null, noValue(member, "bash")],
+          [undefined, noValue(member, "bash")],
+        ] as const) {
+          const answer = await readWith(setTool("bash", { [member]: value }));
+          const whole = answer.selections[1];
+          expect([String(value), shownTool(answer, "bash")]).toEqual([
+            String(value),
+            { ...sentTool("bash"), [member]: null },
+          ]);
+          // The class edit, and the baseline whole, are as sent.
+          expect(shownTool(answer, "edit")).toEqual(sentTool("edit"));
+          expect(answer.selections[0].tools_unknown).toBeNull();
+          expect([String(value), whole.tools_unknown, whole.tools_work_unknown]).toEqual([
+            String(value),
+            reason,
+            null,
+          ]);
+          expect(whole.tools_reason).toBeNull();
+          expectToolShares(answer, reason);
+        }
+        // The control: 0 is a known number, with no reason, and each tool share stays known.
+        const zero = await readWith(setTool("bash", { [member]: 0 }));
+        expect(shownTool(zero, "bash")).toEqual({ ...sentTool("bash"), [member]: 0 });
+        expect(zero.selections[1].tools_unknown).toBeNull();
+        for (const name of ["tool_share:bash", "tool_share:edit"])
+          expect(typeof find(zero, name).compared).toBe("number");
+      });
+
+    test("in two classes, the reasons for ms and starts are in the order of the items, ms before starts in each", async () => {
+      // The item route sends edit before bash.
+      const answer = await readWith((total) => {
+        const reversed = { ...total, tools: [...total.tools].reverse() };
+        const edit = setTool("edit", { ms: "12", starts: Number.POSITIVE_INFINITY })(reversed);
+        return setTool("bash", { ms: Number.NaN, starts: null })(edit);
+      });
+      const reason = [
+        notFinite("ms", "edit", '"12"'),
+        notFinite("starts", "edit", "Infinity"),
+        notFinite("ms", "bash", "NaN"),
+        noValue("starts", "bash"),
+      ].join(" ");
+      expect(answer.selections[1].tools_unknown).toBe(reason);
+      expect(answer.selections[1].tools.map((t) => [t.class, t.ms, t.starts])).toEqual([
+        ["edit", null, null],
+        ["bash", null, null],
+      ]);
+      expectToolShares(answer, reason);
+    });
+
+    test("with all three numbers of a class not finite and no flag of the route, tools_unknown and tools_work_unknown each give their own reasons", async () => {
+      const answer = await readWith(
+        setTool("bash", { ms: Number.NaN, starts: null, work_ms: Number.POSITIVE_INFINITY })
+      );
+      const whole = answer.selections[1];
+      const list = `${notFinite("ms", "bash", "NaN")} ${noValue("starts", "bash")}`;
+      expect([whole.tools_unknown, whole.tools_work_unknown, whole.tools_reason]).toEqual([
+        list,
+        notFinite("work", "bash", "Infinity"),
+        null,
+      ]);
+      expect(shownTool(answer, "bash")).toEqual({
+        class: "bash",
+        ms: null,
+        starts: null,
+        work_ms: null,
+      });
+      // tools_unknown first.
+      expectToolShares(answer, list);
+    });
+
+    test("the route's tools_unknown comes first in tools_unknown, and a class's work_ms that is not finite still gives its reason in tools_work_unknown", async () => {
+      const answer = await readWith((total) => {
+        const listed = { ...total, tools_unknown: "LIST-UNKNOWN" };
+        return setTool("bash", { starts: Number.NaN, work_ms: Number.NaN })(listed);
+      });
+      const whole = answer.selections[1];
+      const list = `LIST-UNKNOWN ${notFinite("starts", "bash", "NaN")}`;
+      expect([whole.tools_unknown, whole.tools_work_unknown, whole.tools_reason]).toEqual([
+        list,
+        notFinite("work", "bash", "NaN"),
+        null,
+      ]);
+      expectToolShares(answer, list);
+    });
+
+    test("a tool field reason that repeats the route's reason appears once in each reason field", async () => {
+      const list = notFinite("ms", "bash", "NaN");
+      const work = notFinite("work", "bash", "NaN");
+      const starts = notFinite("starts", "bash", "Infinity");
+      const answer = await readWith((total) =>
+        setTool("bash", {
+          ms: Number.NaN,
+          work_ms: Number.NaN,
+          starts: Number.POSITIVE_INFINITY,
+        })({ ...total, tools_unknown: list, tools_work_unknown: work })
+      );
+      const whole = answer.selections[1];
+      expect(whole.tools_unknown).toBe(`${list} ${starts}`);
+      expect(whole.tools_work_unknown).toBe(work);
+    });
+
+    test("in two classes, the reasons for work_ms are in the order of the items", async () => {
+      const answer = await readWith((total) => {
+        const reversed = { ...total, tools: [...total.tools].reverse() };
+        const edit = setTool("edit", { work_ms: "12" })(reversed);
+        return setTool("bash", { work_ms: Number.NaN })(edit);
+      });
+      const reason = `${notFinite("work", "edit", '"12"')} ${notFinite("work", "bash", "NaN")}`;
+      const whole = answer.selections[1];
+      expect([whole.tools_unknown, whole.tools_work_unknown]).toEqual([null, reason]);
+      expectToolShares(answer, reason);
+    });
+
+    test("the route's tools_work_unknown covers null and omitted work_ms and precedes a malformed field's reason", async () => {
+      const nulled = (total: Total) => ({
+        ...total,
+        tools: total.tools.map((t) => ({ ...t, work_ms: null })),
+        tools_work_unknown: "WORK-UNKNOWN",
+      });
+      const covered = await readWith(nulled);
+      expect(covered.selections[1].tools_work_unknown).toBe("WORK-UNKNOWN");
+      expectToolShares(covered, "WORK-UNKNOWN");
+      const omitted = await readWith((total) =>
+        setTool("bash", { work_ms: undefined })(nulled(total))
+      );
+      expect(omitted.selections[1].tools_work_unknown).toBe("WORK-UNKNOWN");
+      expect(shownTool(omitted, "bash")?.work_ms).toBeNull();
+      expectToolShares(omitted, "WORK-UNKNOWN");
+      const both = await readWith((total) =>
+        setTool("bash", { work_ms: Number.NaN })(nulled(total))
+      );
+      const reason = `WORK-UNKNOWN ${notFinite("work", "bash", "NaN")}`;
+      expect(both.selections[1].tools_work_unknown).toBe(reason);
+      expectToolShares(both, reason);
+    });
+
+    test("zero work_ms stays zero in JSON and gives the class a tool share of zero", async () => {
+      const answer = await readWith(setTool("bash", { work_ms: 0 }));
+      expect(shownTool(answer, "bash")?.work_ms).toBe(0);
+      expect(answer.selections[1].tools_work_unknown).toBeNull();
+      expect(find(answer, "tool_share:bash")).toMatchObject({
+        compared: 0,
+        compared_reason: null,
+      });
+    });
+
+    test("tools_reason keeps the session records' short read beside a tool number that is not finite", async () => {
+      // The session records are read only through 06:00Z, before the compared whole's end.
+      const through = iso(t0 + 6 * hour);
+      const answer = await readWith(setTool("bash", { ms: Number.NaN }), {
+        sources: sources({ sessions: source(t0 + 6 * hour) }),
+      });
+      const whole = answer.selections[1];
+      const short = `The session records are read only through ${through}.`;
+      expect([whole.tools_reason, whole.tools_unknown]).toEqual([
+        short,
+        notFinite("ms", "bash", "NaN"),
+      ]);
+      // The short read comes first in the reason of a tool share's value.
+      for (const name of ["tool_share:bash", "tool_share:edit"])
+        expect(find(answer, name).compared_reason).toBe(
+          `${short} ${notFinite("ms", "bash", "NaN")}`
+        );
+    });
   });
 
   describe("under the shipped design, a tool share with no hours minimum gives that reason before an unknown tool list or tool work", () => {
@@ -2869,47 +3449,275 @@ describe("readComparison", () => {
     expect(caught).toBe(failure);
   });
 
-  test("each of the 20 parts of the API design gets its share, and each shows in parts", async () => {
-    // API design, the item route's `parts`: 20 members. Each part that the fixture leaves out or
-    // gives as null holds 1 ms in each hour here.
-    const names = [
-      "work",
-      "model_work",
-      "failed_request_in_model",
-      "waiting",
-      "stalled",
-      "interrupted",
-      "outside_classifier",
-      "residual_gap",
-      "unknown",
-      "build_wait",
-      "ci_wait",
-      "merge_queue_wait",
-      "person_wait",
-      "refused_model_call",
-      "failed_model_request",
-      "agent_wait",
-      "command_wait",
-      "idle",
-      "interrupted_other",
-      "cause_unknown",
+  test("each of the 20 parts of the API design shows its own time and gets its own share of the agent time open", async () => {
+    // A hand-worked item answer: the minutes of each part in each hour of 600 minutes (10 h) of
+    // agent time open, each part a different number. The work and the 6 other parts of the time
+    // open fill it: 300 + 150 + 30 + 40 + 50 + 20 + 10 = 600. The waiting, the interruptions, the
+    // time outside the classifier and the failed requests in model work are the time of the 11
+    // causes: 150 + 40 + 50 + 12 = 252 = 6 + 18 + 24 + 36 + 8 + 28 + 32 + 42 + 22 + 2 + 34.
+    const minutes: Record<string, number> = {
+      work: 300,
+      model_work: 180,
+      failed_request_in_model: 12,
+      waiting: 150,
+      stalled: 30,
+      interrupted: 40,
+      outside_classifier: 50,
+      residual_gap: 20,
+      unknown: 10,
+      build_wait: 24,
+      ci_wait: 36,
+      merge_queue_wait: 8,
+      person_wait: 28,
+      refused_model_call: 6,
+      failed_model_request: 18,
+      agent_wait: 32,
+      command_wait: 42,
+      idle: 22,
+      interrupted_other: 2,
+      cause_unknown: 34,
+    };
+    // Each part's share, worked by hand: its minutes in an hour over the 600 minutes open.
+    const shares: [string, number][] = [
+      ["work", 300 / 600],
+      ["model_work", 180 / 600],
+      ["failed_request_in_model", 12 / 600],
+      ["waiting", 150 / 600],
+      ["stalled", 30 / 600],
+      ["interrupted", 40 / 600],
+      ["outside_classifier", 50 / 600],
+      ["residual_gap", 20 / 600],
+      ["unknown", 10 / 600],
+      ["build_wait", 24 / 600],
+      ["ci_wait", 36 / 600],
+      ["merge_queue_wait", 8 / 600],
+      ["person_wait", 28 / 600],
+      ["refused_model_call", 6 / 600],
+      ["failed_model_request", 18 / 600],
+      ["agent_wait", 32 / 600],
+      ["command_wait", 42 / 600],
+      ["idle", 22 / 600],
+      ["interrupted_other", 2 / 600],
+      ["cause_unknown", 34 / 600],
     ];
+    expect(shares.map(([part]) => part)).toEqual(apiParts);
+    const minute = 60_000;
     const answer = await readComparison(
       (_ref, from, to) => {
         const one = item(from, to);
-        const all = names.map((p) => [p, one.total.parts[p] ?? (to - from) / hour]);
-        const parts = { work: one.total.parts.work, ...Object.fromEntries(all) };
+        const hours = (to - from) / hour;
+        const parts = Object.fromEntries(
+          Object.entries(minutes).map(([part, m]) => [part, m * minute * hours])
+        ) as ItemParts;
         return Promise.resolve({ ...one, total: { ...one.total, parts, parts_unknown: [] } });
       },
       beforeAfter,
       met
     );
-    for (const w of windowsOf(answer))
-      expect(Object.keys(w.parts).sort()).toEqual([...names].sort());
-    const shares = answer.measures.filter((m) => m.measure.startsWith("part_share:"));
-    expect(shares.map((m) => m.measure).sort()).toEqual(names.map((p) => `part_share:${p}`).sort());
-    // The 1 ms parts: 4 ms of 40 h open in each whole.
-    expect(find(answer, "part_share:cause_unknown").baseline).toBe(4 / (40 * hour));
+    for (const w of windowsOf(answer)) {
+      const hours = (Date.parse(w.to) - Date.parse(w.from)) / hour;
+      expect(Object.keys(w.parts).sort()).toEqual([...apiParts].sort());
+      for (const [part] of shares)
+        expect([part, w.parts[part]]).toEqual([
+          part,
+          (minutes[part] ?? Number.NaN) * minute * hours,
+        ]);
+      expect(w.parts_unknown).toEqual([]);
+    }
+    expect(
+      answer.measures.filter((m) => m.measure.startsWith("part_share:")).map((m) => m.measure)
+    ).toEqual(apiParts.map((part) => `part_share:${part}`).sort());
+    for (const [part, share] of shares) {
+      const m = find(answer, `part_share:${part}`);
+      expect([part, m.baseline, m.baseline_reason, m.compared, m.compared_reason]).toEqual([
+        part,
+        share,
+        null,
+        share,
+        null,
+      ]);
+    }
+  });
+
+  test("a part given as 0 shows 0 with no reason, and its share is 0", async () => {
+    // The fixture gives each part other than the work, the model work, the waiting and the build
+    // waits as 0.
+    const answer = await readComparison(
+      (_ref, from, to) => Promise.resolve(item(from, to)),
+      beforeAfter,
+      met
+    );
+    for (const part of ["stalled", "idle", "cause_unknown"]) {
+      for (const w of windowsOf(answer)) {
+        expect([part, w.parts[part]]).toEqual([part, 0]);
+        expect(w.parts_unknown.map((u) => u.part)).not.toContain(part);
+      }
+      const m = find(answer, `part_share:${part}`);
+      expect([m.baseline, m.baseline_reason, m.compared, m.compared_reason]).toEqual([
+        0,
+        null,
+        0,
+        null,
+      ]);
+    }
+  });
+
+  test("a part that the item route's parts only inherit is left out: null, with its reason", async () => {
+    // A callback can build the parts on a prototype; only the parts' own members are given parts.
+    // Here `stalled` is a member of the prototype alone.
+    const noStalled = "The item route gives no time for the part stalled and no reason.";
+    const answer = await readComparison(
+      (_ref, from, to) => {
+        const one = item(from, to);
+        const { stalled: _inherited, ...own } = one.total.parts;
+        const parts = Object.assign(Object.create({ stalled: 60_000 }), own) as ItemParts;
+        return Promise.resolve({ ...one, total: { ...one.total, parts } });
+      },
+      beforeAfter,
+      met
+    );
+    for (const w of windowsOf(answer)) {
+      expect(w.parts.stalled).toBeNull();
+      expect(w.parts_unknown).toContainEqual({ part: "stalled", reason: noStalled });
+    }
+    expect(find(answer, "part_share:stalled")).toMatchObject({
+      baseline: null,
+      baseline_reason: noStalled,
+      verdict: "not_verifiable",
+    });
+  });
+
+  test("an extra part owned by one period is listed, while an inherited extra part is omitted", async () => {
+    const answer = await readComparison(
+      async (_ref, from, to) => {
+        const one = item(from, to);
+        if (from !== t0 + hour || to !== t0 + 2 * hour) return one;
+        const parts = Object.assign(Object.create({ ghost_wait: 120_000 }), one.total.parts, {
+          extra_wait: 60_000,
+        }) as ItemParts;
+        return { ...one, total: { ...one.total, parts } };
+      },
+      beforeAfter,
+      met
+    );
+    const shown = JSON.parse(JSON.stringify(answer)) as ComparisonAnswer;
+    const period = shown.selections[0].periods[1];
+    expect(period?.parts.extra_wait).toBe(60_000);
+    expect(period?.parts).not.toHaveProperty("ghost_wait");
+    expect(find(shown, "part_share:extra_wait")).toBeDefined();
+    expect(shown.measures.map((m) => m.measure)).not.toContain("part_share:ghost_wait");
+  });
+
+  test("when all ten item answers leave out every part, each of the 20 parts shows as null with its reason, and each share is unknown with that reason", async () => {
+    // API design, `parts`: each of the 20 parts is a member of every window. Here no item answer
+    // gives a part, and the item route gives a reason for the stalled time alone. The work keeps
+    // the reason of the agent work, which the proof rate per agent hour reads too.
+    const stalled = "STALLED-NOT-READ";
+    const noWork = "The item route gives no agent work and no reason.";
+    const reasonOf = (part: string) =>
+      part === "stalled"
+        ? stalled
+        : part === "work"
+          ? noWork
+          : `The item route gives no time for the part ${part} and no reason.`;
+    let reads = 0;
+    const answer = await readComparison(
+      (_ref, from, to) => {
+        reads++;
+        const one = item(from, to);
+        return Promise.resolve({
+          ...one,
+          total: {
+            ...one.total,
+            parts: {} as ItemParts,
+            parts_unknown: [{ part: "stalled", reason: stalled }],
+          },
+        });
+      },
+      beforeAfter,
+      met
+    );
+    expect(reads).toBe(10);
+    const emptyParts: ItemParts = {
+      work: null,
+      ...Object.fromEntries(apiParts.map((part) => [part, null])),
+    };
+    for (const w of windowsOf(answer)) {
+      expect(w.parts).toEqual(emptyParts);
+      // The API design gives `parts_unknown` as a set of parts: compared in any order, once each.
+      expect(w.parts_unknown).toHaveLength(20);
+      expect(new Map(w.parts_unknown.map((u) => [u.part, u.reason]))).toEqual(
+        new Map(apiParts.map((part) => [part, reasonOf(part)]))
+      );
+    }
+    expect(
+      answer.measures.filter((m) => m.measure.startsWith("part_share:")).map((m) => m.measure)
+    ).toEqual(apiParts.map((part) => `part_share:${part}`).sort());
+    for (const part of apiParts) {
+      const m = find(answer, `part_share:${part}`);
+      expect([part, m.baseline, m.baseline_reason, m.compared, m.compared_reason]).toEqual([
+        part,
+        null,
+        reasonOf(part),
+        null,
+        reasonOf(part),
+      ]);
+      expect([m.verdict, m.reason]).toEqual(["not_verifiable", reasonOf(part)]);
+    }
+    const perHour = find(answer, "proofs_per_agent_hour");
+    expect([perHour.baseline, perHour.baseline_reason]).toEqual([null, noWork]);
+  });
+
+  test("a part that one period leaves out makes only the spread unknown; a part that a whole leaves out makes only that selection's value unknown", async () => {
+    // The baseline's second period, 01:00Z to 02:00Z, leaves out the idle time, which every other
+    // window gives as 0; the baseline's whole leaves out the CI waits, which each of its periods
+    // gives as 0.
+    const answer = await readComparison(
+      (_ref, from, to) => {
+        const one = item(from, to);
+        const left =
+          from === t0 + hour && to === t0 + 2 * hour
+            ? "idle"
+            : from === t0 && to === t0 + 4 * hour
+              ? "ci_wait"
+              : null;
+        const parts = Object.fromEntries(
+          Object.entries(one.total.parts).filter(([name]) => name !== left)
+        ) as ItemParts;
+        return Promise.resolve({ ...one, total: { ...one.total, parts } });
+      },
+      beforeAfter,
+      met
+    );
+    const [baseline, compared] = answer.selections;
+    const noIdle = "The item route gives no time for the part idle and no reason.";
+    const noCi = "The item route gives no time for the part ci_wait and no reason.";
+    expect([baseline?.parts.ci_wait, baseline?.parts.idle]).toEqual([null, 0]);
+    expect(baseline?.parts_unknown).toContainEqual({ part: "ci_wait", reason: noCi });
+    expect(baseline?.periods.map((p) => p.parts.idle)).toEqual([0, null, 0, 0]);
+    expect(baseline?.periods.map((p) => p.parts.ci_wait)).toEqual([0, 0, 0, 0]);
+    expect(baseline?.periods[1]?.parts_unknown).toContainEqual({ part: "idle", reason: noIdle });
+    expect([compared?.parts.ci_wait, compared?.parts.idle]).toEqual([0, 0]);
+    const idle = find(answer, "part_share:idle");
+    expect(idle).toMatchObject({
+      baseline: 0,
+      baseline_reason: null,
+      compared: 0,
+      compared_reason: null,
+      spread: null,
+      spread_reason: `The spread is unknown: the period from 2026-12-27T01:00:00Z to 2026-12-27T02:00:00Z has no value (${noIdle}).`,
+      verdict: "not_verifiable",
+    });
+    const ci = find(answer, "part_share:ci_wait");
+    expect(ci).toMatchObject({
+      baseline: null,
+      baseline_reason: noCi,
+      compared: 0,
+      compared_reason: null,
+      spread_reason: null,
+      verdict: "not_verifiable",
+      reason: noCi,
+    });
   });
 
   test("a tool class and a role named only in the periods of a selection whose whole read failed each get a measure, with the whole's reason", async () => {
@@ -3011,145 +3819,413 @@ describe("readComparison", () => {
     }
   });
 
-  test("selections whose bounds are off the whole hour are refused before any read", async () => {
-    // Two equal four-hour selections, offset by nine minutes; then two equal selections that start
-    // on the hour and end 9 minutes, or 1 ms, past it. API design, "The comparison": a bound that is
-    // not a whole UTC hour is refused, and the refusal names the rule.
-    const offset = 9 * 60_000;
-    const nine = { ref: "x", from: t0 + offset, to: t0 + 4 * hour + offset };
-    const later = { ref: "x", from: t0 + 4 * hour + offset, to: t0 + 8 * hour + offset };
-    const onHour = { ref: "x", from: t0 + 8 * hour, to: t0 + 12 * hour };
-    const endsPast = (past: number) => ({
-      baseline: { ref: "x", from: t0, to: t0 + 4 * hour + past },
-      compared: { ref: "x", from: t0 + 8 * hour, to: t0 + 12 * hour + past },
-      changeAt: null,
-    });
-    for (const request of [
-      { baseline: nine, compared: later, changeAt: null },
-      { baseline: nine, compared: onHour, changeAt: null },
-      { baseline: onHour, compared: nine, changeAt: null },
-      endsPast(offset),
-      endsPast(1),
-    ]) {
-      const { reads, error } = await attempt(request);
-      expect(error).toBeInstanceOf(RangeError);
-      expect(error?.message).toBe(
-        "A selection must start and end on whole UTC hours from -271821-04-20T00:00:00Z to +275760-09-13T00:00:00Z, end after it starts, and have a length that is a multiple of 4 hours."
+  describe("a selection is any whole number of milliseconds long, cut into 4 exact quarters", () => {
+    // The phase-one comparison plan uses whole-millisecond bounds in years 0000 through 9999.
+    // Each period is an exact quarter, so its bounds may fall inside a millisecond. The bounds
+    // below are worked by hand from 2026-01-01T19:09:00Z = 1767294540000 ms. The answer gives RFC
+    // 3339 UTC times with no fraction at a whole second, three digits for a whole millisecond,
+    // and extra digits where the quarter needs them.
+
+    type Bounds<T> = readonly [T, T, T, T, T];
+
+    /**
+     * Reads `request` with each read logged, and checks the 10 reads and the windows that the
+     * answer shows: each selection whole, then its 4 periods in time order. `bounds` gives the 5
+     * bounds of each selection in ms, and `shown` the same bounds as the answer shows them.
+     */
+    async function expectExact(
+      request: ComparisonRequest,
+      bounds: [Bounds<number>, Bounds<number>],
+      shown: [Bounds<string>, Bounds<string>],
+      readItem: ReadItem = (_ref, from, to) => Promise.resolve(item(from, to))
+    ) {
+      const calls: [string, number, number][] = [];
+      const answer = await readComparison((ref, from, to) => {
+        calls.push([ref, from, to]);
+        return readItem(ref, from, to);
+      }, request);
+      const windows = <T>([a, b, c, d, e]: Bounds<T>): [T, T][] => [
+        [a, e],
+        [a, b],
+        [b, c],
+        [c, d],
+        [d, e],
+      ];
+      const selections: [string, Bounds<number>][] = [
+        [request.baseline.ref, bounds[0]],
+        [request.compared.ref, bounds[1]],
+      ];
+      expect(calls).toEqual(
+        selections.flatMap(([ref, edges]) =>
+          windows(edges).map(([from, to]): [string, number, number] => [ref, from, to])
+        )
       );
-      expect(reads).toBe(0);
+      expect(
+        answer.selections.map((s) => [[s.from, s.to], ...s.periods.map((p) => [p.from, p.to])])
+      ).toEqual(shown.map(windows));
+      return answer;
     }
+
+    test("two selections of 21,600,000 ms that start at 19:09Z are read whole and as 4 periods of 90 minutes, in both forms", async () => {
+      for (const changeAt of [1767316140000, null]) {
+        const answer = await expectExact(
+          {
+            baseline: { ref: "x", from: 1767294540000, to: 1767316140000 },
+            compared: { ref: "x", from: 1767316140000, to: 1767337740000 },
+            changeAt,
+          },
+          [
+            [1767294540000, 1767299940000, 1767305340000, 1767310740000, 1767316140000],
+            [1767316140000, 1767321540000, 1767326940000, 1767332340000, 1767337740000],
+          ],
+          [
+            [
+              "2026-01-01T19:09:00Z",
+              "2026-01-01T20:39:00Z",
+              "2026-01-01T22:09:00Z",
+              "2026-01-01T23:39:00Z",
+              "2026-01-02T01:09:00Z",
+            ],
+            [
+              "2026-01-02T01:09:00Z",
+              "2026-01-02T02:39:00Z",
+              "2026-01-02T04:09:00Z",
+              "2026-01-02T05:39:00Z",
+              "2026-01-02T07:09:00Z",
+            ],
+          ]
+        );
+        expect([answer.form, answer.change_at]).toEqual(
+          changeAt === null ? ["two_selections", null] : ["before_after", "2026-01-02T01:09:00Z"]
+        );
+        // 6 hours of 10 h open each: 60 h in each whole, 15 h in each period.
+        expect(answer.selections.map((s) => [s.open_ms, s.periods.map((p) => p.open_ms)])).toEqual([
+          [60 * hour, [15 * hour, 15 * hour, 15 * hour, 15 * hour]],
+          [60 * hour, [15 * hour, 15 * hour, 15 * hour, 15 * hour]],
+        ]);
+        expect(answer.measures).toHaveLength(26);
+      }
+    });
+
+    test("two selections of 21,600,001 ms are read with period bounds a quarter, a half and three quarters of a millisecond past the minute, in both forms", async () => {
+      for (const changeAt of [1767316140001, null]) {
+        const answer = await expectExact(
+          {
+            baseline: { ref: "x", from: 1767294540000, to: 1767316140001 },
+            compared: { ref: "x", from: 1767316140001, to: 1767337740002 },
+            changeAt,
+          },
+          [
+            [1767294540000, 1767299940000.25, 1767305340000.5, 1767310740000.75, 1767316140001],
+            [1767316140001, 1767321540001.25, 1767326940001.5, 1767332340001.75, 1767337740002],
+          ],
+          [
+            [
+              "2026-01-01T19:09:00Z",
+              "2026-01-01T20:39:00.00025Z",
+              "2026-01-01T22:09:00.0005Z",
+              "2026-01-01T23:39:00.00075Z",
+              "2026-01-02T01:09:00.001Z",
+            ],
+            [
+              "2026-01-02T01:09:00.001Z",
+              "2026-01-02T02:39:00.00125Z",
+              "2026-01-02T04:09:00.0015Z",
+              "2026-01-02T05:39:00.00175Z",
+              "2026-01-02T07:09:00.002Z",
+            ],
+          ]
+        );
+        expect([answer.form, answer.change_at]).toEqual(
+          changeAt === null
+            ? ["two_selections", null]
+            : ["before_after", "2026-01-02T01:09:00.001Z"]
+        );
+      }
+    });
+
+    test("two selections of 1 ms are read as 4 periods of a quarter millisecond", async () => {
+      await expectExact(
+        {
+          baseline: { ref: "x", from: 1767294540000, to: 1767294540001 },
+          compared: { ref: "x", from: 1767294540001, to: 1767294540002 },
+          changeAt: null,
+        },
+        [
+          [1767294540000, 1767294540000.25, 1767294540000.5, 1767294540000.75, 1767294540001],
+          [1767294540001, 1767294540001.25, 1767294540001.5, 1767294540001.75, 1767294540002],
+        ],
+        [
+          [
+            "2026-01-01T19:09:00Z",
+            "2026-01-01T19:09:00.00025Z",
+            "2026-01-01T19:09:00.0005Z",
+            "2026-01-01T19:09:00.00075Z",
+            "2026-01-01T19:09:00.001Z",
+          ],
+          [
+            "2026-01-01T19:09:00.001Z",
+            "2026-01-01T19:09:00.00125Z",
+            "2026-01-01T19:09:00.0015Z",
+            "2026-01-01T19:09:00.00175Z",
+            "2026-01-01T19:09:00.002Z",
+          ],
+        ]
+      );
+    });
+
+    test("a 1 ms selection from 1969-12-31T23:59:59.999Z shows its quarters counted up from that millisecond, before and after a change at 1970", async () => {
+      // A bound before 1970 is a negative number of ms: -0.75 ms is 0.25 ms after -1 ms, so its
+      // millisecond is 23:59:59.999, not 00:00:00.000.
+      const answer = await expectExact(
+        {
+          baseline: { ref: "x", from: -1, to: 0 },
+          compared: { ref: "x", from: 0, to: 1 },
+          changeAt: 0,
+        },
+        [
+          [-1, -0.75, -0.5, -0.25, 0],
+          [0, 0.25, 0.5, 0.75, 1],
+        ],
+        [
+          [
+            "1969-12-31T23:59:59.999Z",
+            "1969-12-31T23:59:59.99925Z",
+            "1969-12-31T23:59:59.9995Z",
+            "1969-12-31T23:59:59.99975Z",
+            "1970-01-01T00:00:00Z",
+          ],
+          [
+            "1970-01-01T00:00:00Z",
+            "1970-01-01T00:00:00.00025Z",
+            "1970-01-01T00:00:00.0005Z",
+            "1970-01-01T00:00:00.00075Z",
+            "1970-01-01T00:00:00.001Z",
+          ],
+        ]
+      );
+      expect(answer.change_at).toBe("1970-01-01T00:00:00Z");
+    });
+
+    test("two selections of 1 ms that end at the last millisecond of 9999 are read with their quarters", async () => {
+      // 9999-12-31T23:59:59.997Z; each bound below is exact in a double.
+      const last = 253402300799997;
+      await expectExact(
+        {
+          baseline: { ref: "x", from: 253402300799997, to: 253402300799998 },
+          compared: { ref: "x", from: 253402300799998, to: 253402300799999 },
+          changeAt: null,
+        },
+        [
+          [last, last + 0.25, last + 0.5, last + 0.75, last + 1],
+          [last + 1, last + 1.25, last + 1.5, last + 1.75, last + 2],
+        ],
+        [
+          [
+            "9999-12-31T23:59:59.997Z",
+            "9999-12-31T23:59:59.99725Z",
+            "9999-12-31T23:59:59.9975Z",
+            "9999-12-31T23:59:59.99775Z",
+            "9999-12-31T23:59:59.998Z",
+          ],
+          [
+            "9999-12-31T23:59:59.998Z",
+            "9999-12-31T23:59:59.99825Z",
+            "9999-12-31T23:59:59.9985Z",
+            "9999-12-31T23:59:59.99875Z",
+            "9999-12-31T23:59:59.999Z",
+          ],
+        ]
+      );
+    });
+
+    test("a spread reason names a period bound inside a millisecond as the answer shows it", async () => {
+      // Two selections of 21,600,001 ms; the baseline's second period gives its delivered proofs as
+      // null.
+      const proofsUnknown = "PROOFS-NOT-READ";
+      const answer = await expectExact(
+        {
+          baseline: { ref: "x", from: 1767294540000, to: 1767316140001 },
+          compared: { ref: "x", from: 1767316140001, to: 1767337740002 },
+          changeAt: null,
+        },
+        [
+          [1767294540000, 1767299940000.25, 1767305340000.5, 1767310740000.75, 1767316140001],
+          [1767316140001, 1767321540001.25, 1767326940001.5, 1767332340001.75, 1767337740002],
+        ],
+        [
+          [
+            "2026-01-01T19:09:00Z",
+            "2026-01-01T20:39:00.00025Z",
+            "2026-01-01T22:09:00.0005Z",
+            "2026-01-01T23:39:00.00075Z",
+            "2026-01-02T01:09:00.001Z",
+          ],
+          [
+            "2026-01-02T01:09:00.001Z",
+            "2026-01-02T02:39:00.00125Z",
+            "2026-01-02T04:09:00.0015Z",
+            "2026-01-02T05:39:00.00175Z",
+            "2026-01-02T07:09:00.002Z",
+          ],
+        ],
+        (_ref, from, to) =>
+          Promise.resolve(
+            from === 1767299940000.25
+              ? { ...item(from, to), delivered: { proofs: null, reason: proofsUnknown } }
+              : item(from, to)
+          )
+      );
+      for (const name of ["proofs_per_agent_hour", "proofs_per_dollar"])
+        expect([name, find(answer, name).spread_reason]).toEqual([
+          name,
+          `The spread is unknown: the period from 2026-01-01T20:39:00.00025Z to 2026-01-01T22:09:00.0005Z has no value (${proofsUnknown}).`,
+        ]);
+    });
   });
 
-  test("each request rule refuses each bound of each selection before any read, with the rule's words", async () => {
-    // The API design, "The comparison": 400 with the text that names the rule, before any read. Each
-    // row breaks one rule at one place; L is the farthest time from 1970 that a Date holds.
-    const L = 8.64e15;
-    const nine = 9 * 60_000;
+  /** The first and the last millisecond of the four-digit years of RFC 3339. */
+  const earliest = -62_167_219_200_000;
+  const latest = 253_402_300_799_999;
+  const boundRule =
+    /start and end at whole milliseconds from 0000-01-01T00:00:00Z to 9999-12-31T23:59:59\.999Z, and end after it starts/;
+  const changeRule =
+    /change time must be a whole millisecond from 0000-01-01T00:00:00Z to 9999-12-31T23:59:59\.999Z/;
+
+  test("each request rule refuses each bound of each selection before any read, naming the rule", async () => {
+    // The API design requires a refusal that names the rule. The phase-one comparison plan also
+    // requires whole-millisecond request bounds in the four-digit RFC 3339 year range.
     const w = (from: number, to: number, ref = "x") => ({ ref, from, to });
-    const wholeHours =
-      "A selection must start and end on whole UTC hours from -271821-04-20T00:00:00Z to +275760-09-13T00:00:00Z, end after it starts, and have a length that is a multiple of 4 hours.";
-    const rows: [string, ComparisonRequest, string][] = [
+    const four = 4 * hour;
+    const at8 = t0 + 8 * hour;
+    const rows: [string, ComparisonRequest, string | RegExp][] = [
       [
-        "baseline start off the hour",
+        "baseline start inside a millisecond",
+        { baseline: w(t0 + 0.5, t0 + four), compared: w(at8, at8 + four), changeAt: null },
+        boundRule,
+      ],
+      [
+        "baseline end inside a millisecond",
+        { baseline: w(t0, t0 + four + 0.25), compared: w(at8, at8 + four), changeAt: null },
+        boundRule,
+      ],
+      [
+        "compared start inside a millisecond",
+        { baseline: w(t0, t0 + four), compared: w(at8 + 0.75, at8 + four), changeAt: null },
+        boundRule,
+      ],
+      [
+        "compared end inside a millisecond",
+        { baseline: w(t0, t0 + four), compared: w(at8, at8 + four + 0.5), changeAt: null },
+        boundRule,
+      ],
+      [
+        "baseline start not a number",
+        { baseline: w(Number.NaN, t0 + four), compared: w(at8, at8 + four), changeAt: null },
+        boundRule,
+      ],
+      [
+        "baseline end infinite",
         {
-          baseline: w(t0 + nine, t0 + 4 * hour + nine),
-          compared: w(t0 + 8 * hour, t0 + 12 * hour),
+          baseline: w(t0, Number.POSITIVE_INFINITY),
+          compared: w(at8, at8 + four),
           changeAt: null,
         },
-        wholeHours,
+        boundRule,
       ],
       [
-        "baseline end off the hour",
+        "compared start infinite",
         {
-          baseline: w(t0, t0 + 4 * hour + nine),
-          compared: w(t0 + 8 * hour, t0 + 12 * hour),
+          baseline: w(t0, t0 + four),
+          compared: w(Number.NEGATIVE_INFINITY, at8 + four),
           changeAt: null,
         },
-        wholeHours,
+        boundRule,
       ],
       [
-        "compared start off the hour",
+        "compared end not a number",
+        { baseline: w(t0, t0 + four), compared: w(at8, Number.NaN), changeAt: null },
+        boundRule,
+      ],
+      [
+        "baseline start 1 ms before 0000",
         {
-          baseline: w(t0, t0 + 4 * hour),
-          compared: w(t0 + 8 * hour + nine, t0 + 12 * hour + nine),
+          baseline: w(earliest - 1, earliest - 1 + four),
+          compared: w(at8, at8 + four),
           changeAt: null,
         },
-        wholeHours,
+        boundRule,
       ],
       [
-        "compared end off the hour",
+        "baseline end 1 ms after 9999",
         {
-          baseline: w(t0, t0 + 4 * hour),
-          compared: w(t0 + 8 * hour, t0 + 12 * hour + nine),
+          baseline: w(latest + 1 - four, latest + 1),
+          compared: w(at8, at8 + four),
           changeAt: null,
         },
-        wholeHours,
+        boundRule,
       ],
       [
-        "baseline start before the earliest Date",
+        "compared start 1 ms before 0000",
         {
-          baseline: w(-L - 4 * hour, -L + 4 * hour),
-          compared: w(t0, t0 + 8 * hour),
+          baseline: w(t0, t0 + four),
+          compared: w(earliest - 1, earliest - 1 + four),
           changeAt: null,
         },
-        wholeHours,
+        boundRule,
       ],
       [
-        "baseline end after the latest Date",
-        { baseline: w(L - 4 * hour, L + 4 * hour), compared: w(t0, t0 + 8 * hour), changeAt: null },
-        wholeHours,
-      ],
-      [
-        "compared start before the earliest Date",
+        "compared end 1 ms after 9999",
         {
-          baseline: w(t0, t0 + 8 * hour),
-          compared: w(-L - 4 * hour, -L + 4 * hour),
+          baseline: w(t0, t0 + four),
+          compared: w(latest + 1 - four, latest + 1),
           changeAt: null,
         },
-        wholeHours,
-      ],
-      [
-        "compared end after the latest Date",
-        { baseline: w(t0, t0 + 8 * hour), compared: w(L - 4 * hour, L + 4 * hour), changeAt: null },
-        wholeHours,
+        boundRule,
       ],
       [
         "baseline of zero length",
-        { baseline: w(t0, t0), compared: w(t0 + 8 * hour, t0 + 12 * hour), changeAt: null },
-        wholeHours,
+        { baseline: w(t0, t0), compared: w(at8, at8 + four), changeAt: null },
+        boundRule,
       ],
       [
-        "compared of negative length",
-        {
-          baseline: w(t0, t0 + 4 * hour),
-          compared: w(t0 + 12 * hour, t0 + 8 * hour),
-          changeAt: null,
-        },
-        wholeHours,
+        "compared of zero length",
+        { baseline: w(t0, t0 + four), compared: w(at8, at8), changeAt: null },
+        boundRule,
       ],
       [
-        "baseline of 6 hours",
-        {
-          baseline: w(t0, t0 + 6 * hour),
-          compared: w(t0 + 8 * hour, t0 + 14 * hour),
-          changeAt: null,
-        },
-        wholeHours,
+        "baseline that ends 1 ms before it starts",
+        { baseline: w(t0 + 1, t0), compared: w(at8, at8 + four), changeAt: null },
+        boundRule,
       ],
       [
-        "baseline of 172 hours",
+        "compared that ends 4 hours before it starts",
+        { baseline: w(t0, t0 + four), compared: w(at8 + four, at8), changeAt: null },
+        boundRule,
+      ],
+      [
+        "baseline of 168 hours and 1 ms",
         {
-          baseline: w(t0, t0 + 172 * hour),
-          compared: w(t0 + 200 * hour, t0 + 372 * hour),
+          baseline: w(t0, t0 + 168 * hour + 1),
+          compared: w(t0 + 200 * hour, t0 + 368 * hour + 1),
           changeAt: null,
         },
         "A selection must be at most 168 hours (7 days) long.",
       ],
       [
-        "4 hours against 8",
+        "compared of 168 hours and 1 ms",
         {
-          baseline: w(t0, t0 + 4 * hour),
-          compared: w(t0 + 8 * hour, t0 + 16 * hour),
+          baseline: w(t0, t0 + four),
+          compared: w(t0 + 200 * hour, t0 + 368 * hour + 1),
+          changeAt: null,
+        },
+        "A selection must be at most 168 hours (7 days) long.",
+      ],
+      [
+        "21,600,000 ms against 21,600,001 ms",
+        {
+          baseline: w(t0, t0 + 21_600_000),
+          compared: w(at8, at8 + 21_600_001),
           changeAt: null,
         },
         "The two selections must be of equal length.",
@@ -3157,119 +4233,138 @@ describe("readComparison", () => {
       [
         "another experiment with a change time",
         {
-          baseline: w(t0, t0 + 4 * hour),
-          compared: w(t0 + 4 * hour, t0 + 8 * hour, "y"),
-          changeAt: t0 + 4 * hour,
+          baseline: w(t0, t0 + four),
+          compared: w(t0 + four, at8, "y"),
+          changeAt: t0 + four,
         },
         "Before and after compares one experiment: with a change time, the compared selection's experiment must be the baseline's.",
       ],
       [
-        "a change time after the latest Date",
-        {
-          baseline: w(t0, t0 + 4 * hour),
-          compared: w(t0 + 4 * hour, t0 + 8 * hour),
-          changeAt: L + hour,
-        },
-        "The change time must be a time from -271821-04-20T00:00:00Z to +275760-09-13T00:00:00Z.",
+        "a change time inside a millisecond",
+        { baseline: w(t0, t0 + four), compared: w(t0 + four, at8), changeAt: t0 + four + 0.5 },
+        changeRule,
+      ],
+      [
+        "a change time not a number",
+        { baseline: w(t0, t0 + four), compared: w(t0 + four, at8), changeAt: Number.NaN },
+        changeRule,
+      ],
+      [
+        "a change time 1 ms after 9999",
+        { baseline: w(t0, t0 + four), compared: w(t0 + four, at8), changeAt: latest + 1 },
+        changeRule,
+      ],
+      [
+        "a change time 1 ms before 0000",
+        { baseline: w(t0, t0 + four), compared: w(t0 + four, at8), changeAt: earliest - 1 },
+        changeRule,
       ],
     ];
     for (const [name, request, text] of rows) {
       const { reads, error } = await attempt(request);
-      expect([name, error?.message, reads]).toEqual([name, text, 0]);
+      expect([name, error?.message, reads]).toEqual([
+        name,
+        typeof text === "string" ? text : expect.stringMatching(text),
+        0,
+      ]);
       expect(error).toBeInstanceOf(RangeError);
     }
-    // The control: the same shapes on whole hours, of equal length, are read and answered.
-    const answered = await attempt({
-      baseline: w(t0, t0 + 4 * hour),
-      compared: w(t0 + 8 * hour, t0 + 12 * hour),
-      changeAt: null,
-    });
-    expect([answered.error, answered.reads]).toEqual([null, 10]);
+    // The controls: equal selections off the whole hour, 168 hours long, and a change time at a
+    // millisecond off the hour, are read and answered.
+    for (const request of [
+      { baseline: w(t0 + 1, t0 + four + 1), compared: w(at8 + 7, at8 + four + 7), changeAt: null },
+      {
+        baseline: w(t0, t0 + 168 * hour),
+        compared: w(t0 + 200 * hour, t0 + 368 * hour),
+        changeAt: null,
+      },
+      { baseline: w(t0, t0 + four), compared: w(t0 + four + 1, at8 + 1), changeAt: t0 + four + 1 },
+    ]) {
+      const answered = await attempt(request);
+      expect([answered.error, answered.reads]).toEqual([null, 10]);
+    }
   });
 
   test("two valid selections of unequal length are refused before any read, with the rule's words", async () => {
-    // 4 hours against 8, each on whole hours with a length that is a multiple of 4.
-    const four = (from: number) => ({ ref: "x", from, to: from + 4 * hour });
-    const eight = (from: number) => ({ ref: "x", from, to: from + 8 * hour });
-    for (const [baseline, compared] of [
-      [four(t0), eight(t0 + 8 * hour)],
-      [eight(t0), four(t0 + 8 * hour)],
-    ]) {
+    // 4 hours against 8; 1 ms against 2 ms; and 21,600,000 ms against 21,600,001 ms.
+    const of = (from: number, ms: number) => ({ ref: "x", from, to: from + ms });
+    for (const [a, b] of [
+      [4 * hour, 8 * hour],
+      [8 * hour, 4 * hour],
+      [1, 2],
+      [21_600_000, 21_600_001],
+      [21_600_001, 21_600_000],
+    ] as const) {
       const { reads, error } = await attempt({
-        baseline: baseline as (typeof beforeAfter)["baseline"],
-        compared: compared as (typeof beforeAfter)["compared"],
+        baseline: of(t0, a),
+        compared: of(t0 + 8 * hour, b),
         changeAt: null,
       });
       expect(error).toBeInstanceOf(RangeError);
       // The refusal names its rule (API design, "The comparison").
-      expect(error?.message).toContain("equal length");
+      expect([a, b, error?.message]).toEqual([a, b, "The two selections must be of equal length."]);
       expect(reads).toBe(0);
     }
-    // The control: 8 hours against 8 is read, 5 windows each, and answered.
-    const control = await attempt({
-      baseline: eight(t0),
-      compared: eight(t0 + 8 * hour),
-      changeAt: null,
-    });
-    expect(control).toEqual({ reads: 10, error: null });
+    // The controls: 8 hours against 8, and 21,600,001 ms against 21,600,001 ms, are read, 5 windows
+    // each, and answered.
+    for (const ms of [8 * hour, 21_600_001]) {
+      const control = await attempt({
+        baseline: of(t0, ms),
+        compared: of(t0 + 8 * hour, ms),
+        changeAt: null,
+      });
+      expect([ms, control]).toEqual([ms, { reads: 10, error: null }]);
+    }
   });
 
-  test("times outside the dates a Date holds are refused before any read, with the rule's message", async () => {
-    // A Date holds 8.64e15 ms either side of 1970, a whole number of hours. As RFC 3339 UTC times
-    // on the whole hour, with the expanded years those dates need, the two limits are these.
-    const limit = 8.64e15;
-    const limits = ["-271821-04-20T00:00:00Z", "+275760-09-13T00:00:00Z"];
-    const offHour = await attempt({
-      baseline: { ref: "x", from: t0 + 9 * 60_000, to: t0 + 4 * hour + 9 * 60_000 },
-      compared: { ref: "x", from: t0 + 8 * hour, to: t0 + 12 * hour },
+  test("the first and the last millisecond of the four-digit years are read, and 1 ms outside them is refused before any read", async () => {
+    // API design, "The comparison": a bound or a change time is an RFC 3339 UTC time, which has a
+    // four-digit year: from 0000-01-01T00:00:00Z (-62167219200000 ms) to 9999-12-31T23:59:59.999Z
+    // (253402300799999 ms).
+    const four = 4 * hour;
+    const first = { ref: "x", from: earliest, to: earliest + four };
+    const last = { ref: "x", from: latest - four, to: latest };
+    const answer = await readComparison((_ref, from, to) => Promise.resolve(item(from, to)), {
+      baseline: first,
+      compared: last,
       changeAt: null,
     });
-    expect(offHour.error?.message).toBe(
-      `A selection must start and end on whole UTC hours from ${limits[0]} to ${limits[1]}, end after it starts, and have a length that is a multiple of 4 hours.`
-    );
-    // Each selection either starts past a limit, or starts inside it and ends past it.
-    const inside = { ref: "x", from: limit - 24 * hour, to: limit - 16 * hour };
-    const across = { ref: "x", from: limit - 4 * hour, to: limit + 4 * hour };
-    for (const request of [
-      ...[limit + hour, -limit - 12 * hour].map((from) => ({
-        baseline: { ref: "x", from, to: from + 4 * hour },
-        compared: { ref: "x", from: from + 8 * hour, to: from + 12 * hour },
-        changeAt: null,
-      })),
-      { baseline: inside, compared: across, changeAt: null },
-      { baseline: across, compared: inside, changeAt: null },
-    ]) {
-      const far = await attempt(request);
-      expect(far.reads).toBe(0);
-      expect(far.error).toBeInstanceOf(RangeError);
-      // The same rule as a selection off the whole hour.
-      expect(far.error?.message).toBe(offHour.error?.message as string);
-    }
-    for (const changeAt of [limit + 1, -limit - 1, Number.NaN]) {
-      const far = await attempt({ ...beforeAfter, changeAt });
-      expect(far.reads).toBe(0);
-      expect(far.error).toBeInstanceOf(RangeError);
-      expect(far.error?.message).toBe(
-        `The change time must be a time from ${limits[0]} to ${limits[1]}.`
+    expect(answer.selections.map((s) => [s.from, s.to])).toEqual([
+      ["0000-01-01T00:00:00Z", "0000-01-01T04:00:00Z"],
+      ["9999-12-31T19:59:59.999Z", "9999-12-31T23:59:59.999Z"],
+    ]);
+    for (const changeAt of [earliest, latest]) {
+      const changed = await readComparison((_ref, from, to) => Promise.resolve(item(from, to)), {
+        ...beforeAfter,
+        changeAt,
+      });
+      expect(changed.change_at).toBe(
+        changeAt === earliest ? "0000-01-01T00:00:00Z" : "9999-12-31T23:59:59.999Z"
       );
     }
-    // The control: the last whole hours a Date holds are read.
-    const last = await attempt({
-      baseline: { ref: "x", from: limit - 12 * hour, to: limit - 8 * hour },
-      compared: { ref: "x", from: limit - 4 * hour, to: limit },
-      changeAt: null,
-    });
-    expect(last).toEqual({ reads: 10, error: null });
-    // At the limits themselves: a selection that starts at the earliest time a Date holds, and a
-    // change time at either limit, are read and answered.
-    const first = await attempt({
-      baseline: { ref: "x", from: -limit, to: -limit + 4 * hour },
-      compared: { ref: "x", from: -limit + 8 * hour, to: -limit + 12 * hour },
-      changeAt: null,
-    });
-    expect(first).toEqual({ reads: 10, error: null });
-    for (const changeAt of [limit, -limit])
-      expect(await attempt({ ...beforeAfter, changeAt })).toEqual({ reads: 10, error: null });
+    // Each selection 1 ms outside: starting 1 ms before 0000, or ending 1 ms after 9999.
+    const before = { ref: "x", from: earliest - 1, to: earliest - 1 + four };
+    const after = { ref: "x", from: latest + 1 - four, to: latest + 1 };
+    const pairs: [ComparisonRequest["baseline"], ComparisonRequest["compared"]][] = [
+      [before, last],
+      [first, after],
+      [after, first],
+      [last, before],
+    ];
+    for (const [baseline, compared] of pairs) {
+      const far = await attempt({ baseline, compared, changeAt: null });
+      expect([far.reads, far.error?.message]).toEqual([0, expect.stringMatching(boundRule)]);
+      expect(far.error).toBeInstanceOf(RangeError);
+    }
+    for (const changeAt of [latest + 1, earliest - 1, Number.NaN, Number.POSITIVE_INFINITY]) {
+      const far = await attempt({ ...beforeAfter, changeAt });
+      expect([changeAt, far.reads, far.error?.message]).toEqual([
+        changeAt,
+        0,
+        expect.stringMatching(changeRule),
+      ]);
+      expect(far.error).toBeInstanceOf(RangeError);
+    }
   });
 
   test("before and after compares one experiment: another experiment is refused before any read", async () => {
@@ -3295,42 +4390,44 @@ describe("readComparison", () => {
     ).toEqual({ reads: 10, error: null });
   });
 
-  /** Two selections of `hours` hours each, 200 hours apart, with no change time. */
-  const twoOf = (hours: number): ComparisonRequest => ({
-    baseline: { ref: "x", from: t0, to: t0 + hours * hour },
-    compared: { ref: "x", from: t0 + 200 * hour, to: t0 + (200 + hours) * hour },
+  /** Two selections of `ms` ms each, 200 hours apart, with no change time. */
+  const twoOf = (ms: number): ComparisonRequest => ({
+    baseline: { ref: "x", from: t0, to: t0 + ms },
+    compared: { ref: "x", from: t0 + 200 * hour, to: t0 + 200 * hour + ms },
     changeAt: null,
   });
 
   test("a selection longer than 168 hours (7 days) is refused before any read, and one of 168 hours is read and answered", async () => {
     // The framework, "The comparison": a window is up to 7 days (168 hours); a longer one, such as
-    // 172 hours, is refused.
-    expect(await attempt(twoOf(168))).toEqual({ reads: 10, error: null });
-    const refused = await attempt(twoOf(172));
-    expect(refused.reads).toBe(0);
-    expect(refused.error).toBeInstanceOf(RangeError);
-    expect(refused.error?.message).toContain("168 hours");
+    // 172 hours or 168 hours and 1 ms, is refused.
+    expect(await attempt(twoOf(168 * hour))).toEqual({ reads: 10, error: null });
+    for (const ms of [172 * hour, 168 * hour + 1]) {
+      const refused = await attempt(twoOf(ms));
+      expect(refused.reads).toBe(0);
+      expect(refused.error).toBeInstanceOf(RangeError);
+      expect([ms, refused.error?.message]).toEqual([
+        ms,
+        "A selection must be at most 168 hours (7 days) long.",
+      ]);
+    }
   });
 
   test("a selection of zero or negative length is refused before any read, and one of positive length is read", async () => {
     // A window's start is before its end (API design, the item route's windows), and the
     // refusal names that rule.
-    expect(await attempt(twoOf(4))).toEqual({ reads: 10, error: null });
-    for (const hours of [0, -4]) {
-      const refused = await attempt(twoOf(hours));
+    expect(await attempt(twoOf(4 * hour))).toEqual({ reads: 10, error: null });
+    for (const ms of [0, -1, -4 * hour]) {
+      const refused = await attempt(twoOf(ms));
       expect(refused.reads).toBe(0);
       expect(refused.error?.message).toContain("end after it starts");
     }
   });
 
-  test("a length on whole hours that is not a multiple of 4 hours is refused before any read, and 8 hours is read", async () => {
-    // API design, "The comparison": "a length that is not a multiple of 4 hours, because the method
-    // cuts each selection into 4 periods of whole hours". Two 6-hour selections start and end on
-    // whole hours, so only that rule refuses them.
-    expect(await attempt(twoOf(8))).toEqual({ reads: 10, error: null });
-    const refused = await attempt(twoOf(6));
-    expect(refused.reads).toBe(0);
-    expect(refused.error?.message).toContain("multiple of 4 hours");
+  test("a selection of any whole number of milliseconds from 1 to 168 hours is read and answered", async () => {
+    // API design, "The comparison": a length needs only to be positive and at most 168 hours; it
+    // need not be a whole number of hours, nor a multiple of 4 hours or of 4 ms.
+    for (const ms of [6 * hour, 5 * hour, 3 * hour, 7 * 60_000, 1_001, 3, 2, 1])
+      expect([ms, await attempt(twoOf(ms))]).toEqual([ms, { reads: 10, error: null }]);
   });
 
   test("the method gives the margin as a number beside the rule, and the rule states it", async () => {
