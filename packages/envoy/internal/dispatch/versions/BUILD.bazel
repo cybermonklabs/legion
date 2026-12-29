@@ -5,7 +5,6 @@ go_library(
     srcs = [
         "delta.go",
         "task_runs.go",
-        "text_cuts.go",
         "versions.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/versions",
@@ -20,10 +19,7 @@ go_library(
 
 go_test(
     name = "versions_test",
-    srcs = [
-        "text_cuts_test.go",
-        "versions_test.go",
-    ],
+    srcs = ["versions_test.go"],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/versions/versions_test.tsv",
     data = [
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep

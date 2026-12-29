@@ -1428,36 +1428,31 @@ func (s *Service) heldDocument(ctx context.Context, artifactID string, mode docu
 }
 
 func (s *Service) loadTree(ctx context.Context, artifactID string) (*pmdoc.Node, *guardedLoadResult, error) {
-	tree, loaded, _, err := s.loadDecodedTree(ctx, artifactID)
-	return tree, loaded, err
-}
-
-func (s *Service) loadDecodedTree(ctx context.Context, artifactID string) (*pmdoc.Node, *guardedLoadResult, *crdt.Doc, error) {
 	tree, held, err := s.heldTree(ctx, artifactID)
 	if err != nil || held {
-		return tree, nil, nil, err
+		return tree, nil, err
 	}
 	loaded, err := loadRoomHistory(ctx, s.persistence, artifactID)
 	if err != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			return nil, nil, nil, err
+			return nil, nil, err
 		}
 		s.failRoom(artifactID, err)
-		return nil, nil, nil, fmt.Errorf("%w: %w", ErrServiceUnavailable, err)
+		return nil, nil, fmt.Errorf("%w: %w", ErrServiceUnavailable, err)
 	}
 	if len(loaded.Update) == 0 && len(loaded.guarded) == 0 {
-		return nil, &loaded, nil, nil
+		return nil, &loaded, nil
 	}
-	doc := newCappedDocumentCopy(s.maxPendingItems)
+	doc := newDocumentCopy()
 	if err := decodeStoredState(doc, loaded.Update); err != nil {
 		s.failRoom(artifactID, fmt.Errorf("decode live document: %w", err))
-		return nil, nil, nil, fmt.Errorf("%w: decode live document: %w", ErrDocumentUnloadable, err)
+		return nil, nil, fmt.Errorf("%w: decode live document: %w", ErrDocumentUnloadable, err)
 	}
 	if err := restoreGuardedScratch(doc, loaded.guarded); err != nil {
-		return nil, nil, nil, fmt.Errorf("judge the stored document's guarded part: %w", err)
+		return nil, nil, fmt.Errorf("judge the stored document's guarded part: %w", err)
 	}
 	tree, err = treeOf(doc)
-	return tree, &loaded, doc, err
+	return tree, &loaded, err
 }
 
 func renderTokenTree(tree *pmdoc.Node) (string, string, error) {

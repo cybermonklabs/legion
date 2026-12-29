@@ -138,7 +138,6 @@ go_library(
         "task_form_comments.go",
         "tasks.go",
         "testhooks.go",
-        "testhooks_render_activity.go",
         "token.go",
         "update.go",
         "valid_document.go",
