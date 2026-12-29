@@ -3,17 +3,18 @@ import { captureCommand } from "./commands.ts";
 import { ConfigError, effectiveMode, KINDS, loadConfig, type ProxyConfig } from "./config.ts";
 import { modeForGrantRequests } from "./config-mode.ts";
 import { newEntry, type ProxyEntry } from "./entry.ts";
-import {
-  ownerProxyRole,
-  proxySession,
-  type ReportConfig,
-  reportUsingLedger,
-} from "./failure-report.ts";
-import { asObject, field } from "./json.ts";
+import { ownerProxyRole, proxySession, reportUsingLedger } from "./failure-report.ts";
+import { field } from "./json.ts";
 import { type Ledger, LedgerConflictError, openLedger } from "./ledger.ts";
 import { requestGrants } from "./lifecycle-grants.ts";
 import { runStartHooks, runStopHooks } from "./lifecycle-hooks.ts";
-import { readLedgerLocation, writeLedgerLocation } from "./lifecycle-location.ts";
+import {
+  readLedgerLocation,
+  requireCurrentLedger,
+  requireReportDestination,
+  savedReportRoute,
+  writeLedgerLocation,
+} from "./lifecycle-location.ts";
 import { type LifecycleFields, lifecycleState, stopLifecycle } from "./lifecycle-state.ts";
 import { statusOf } from "./lifecycle-status.ts";
 import { pendingReports } from "./wake-reports.ts";
@@ -68,7 +69,8 @@ export async function readGrantProjectRepositories(config: ProxyConfig) {
 export async function runStart(args: string[], configPath?: string) {
   parseArgs({ args });
   const config = loadConfig(configPath);
-  const ledger = openLedger(config.ledger);
+  requireReportDestination(config);
+  const ledger = openLedger(requireCurrentLedger(config));
   const records = await ledger.readDays();
   const current = lifecycleState(records);
   const session = proxySession();
@@ -100,6 +102,9 @@ export async function runStart(args: string[], configPath?: string) {
       role,
       grants,
       config_at: config.changed_at,
+      graph_records: config.graph.recordsProject
+        ? `dispatch://${config.graph.recordsProject}`
+        : undefined,
       report_route: {
         owner,
         ...(report_to && { report_to }),
@@ -112,20 +117,6 @@ export async function runStart(args: string[], configPath?: string) {
   return { started: start.id, role, grants };
 }
 
-function savedReportRoute(ref: string, start: ProxyEntry | undefined): ReportConfig {
-  const route = asObject(start?.report_route);
-  const email = field(route?.owner, "email");
-  const github = field(route?.owner, "github");
-  if (typeof email !== "string" || typeof github !== "string")
-    throw new Error("The prior start has no report route");
-  return {
-    ledger: ref,
-    owner: { email, github },
-    report_to: typeof route?.report_to === "string" ? route.report_to : undefined,
-    report_project: typeof route?.report_project === "string" ? route.report_project : undefined,
-  };
-}
-
 export async function stopForConfigError(configPath: string | undefined, error: unknown) {
   const reason = error instanceof Error ? error.message : String(error);
   const ref = readLedgerLocation(configPath);
@@ -133,12 +124,16 @@ export async function stopForConfigError(configPath: string | undefined, error: 
   const ledger = openLedger(ref);
   const records = await ledger.readDays();
   const state = lifecycleState(records);
+  const route =
+    records.findLast(
+      (record) => record.type === "ledger_switch" && record.start_id === state.start?.id
+    ) ?? state.start;
   if (state.stop && !state.active) {
     const key = `config_error:${state.stop.id}`;
     const retry = [...pendingReports(records)].find(({ failure }) => failure.key === key);
     if (retry) {
       await reportUsingLedger(
-        savedReportRoute(ref, state.start),
+        savedReportRoute(ref, route),
         retry.failure,
         state.start?.session,
         ledger,
@@ -152,7 +147,7 @@ export async function stopForConfigError(configPath: string | undefined, error: 
   const stop = lifecycleState(await ledger.readDays()).stop;
   if (!stop) throw new Error("The config failure stop could not be read back");
   await reportUsingLedger(
-    savedReportRoute(ref, state.start),
+    savedReportRoute(ref, route),
     {
       type: "config_error",
       message: reason,
@@ -174,9 +169,10 @@ export async function runStop(args: string[], configPath?: string) {
     if (error instanceof ConfigError) return stopForConfigError(configPath, error);
     throw error;
   }
-  const ledger = openLedger(config.ledger);
+  const ref = readLedgerLocation(config.path) ?? config.ledger;
+  const ledger = openLedger(ref);
   const pending = await stopLifecycle(stopLedger(ledger), values.reason ?? "Owner requested stop");
-  await runStopHooks(config);
+  await runStopHooks({ ...config, ledger: ref });
   return { stopped: true, draining: pending.length > 0, pending };
 }
 
@@ -191,7 +187,7 @@ export async function runStatus(args: string[], configPath?: string) {
     if (!ref) throw error;
     return { ...(await statusOf(await openLedger(ref).readDays())), config_error: error.message };
   }
-  const records = await openLedger(config.ledger).readDays();
+  const records = await openLedger(readLedgerLocation(config.path) ?? config.ledger).readDays();
   const modes = Object.fromEntries(
     KINDS.map((kind) => [kind, effectiveMode(config, records, kind)])
   );

@@ -2,6 +2,7 @@ import { isDeepStrictEqual, parseArgs } from "node:util";
 import { loadConfig } from "./config.ts";
 import { type ProxyEntry, parseEntry } from "./entry.ts";
 import { type Ledger, openLedger } from "./ledger.ts";
+import { requireCurrentLedger } from "./lifecycle-location.ts";
 
 export function appendVerdict(ledger: Ledger, entry: ProxyEntry, records: ProxyEntry[]) {
   const matching = records.filter(
@@ -38,7 +39,7 @@ export async function recordCommand(args: string[], configPath?: string) {
   if (values["entry-json"] !== "-")
     throw new Error("Use --entry-json - to read the entry from stdin");
   const raw: unknown = JSON.parse(await Bun.stdin.text());
-  const ref = values.ledger ?? loadConfig(configPath).ledger;
+  const ref = values.ledger ?? requireCurrentLedger(loadConfig(configPath));
   const ledger = openLedger(ref);
   const entry = parseEntry(raw);
   return {
