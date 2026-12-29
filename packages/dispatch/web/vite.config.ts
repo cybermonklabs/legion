@@ -217,6 +217,7 @@ export default defineConfig({
   build: {
     outDir: "dist",
     sourcemap: "hidden",
+    modulePreload: { resolveDependencies: () => [] },
     rollupOptions: { output: sourceMapOutput },
     chunkSizeWarningLimit: 600,
     emptyOutDir: true,
