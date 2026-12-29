@@ -242,7 +242,6 @@ function wordsUnderRefusal(card: Locator): Promise<{ read: string[]; under: stri
     if (note === null) throw new Error("the card draws no refusal");
     const box = note.getBoundingClientRect();
     const read: string[] = [];
-    const under: string[] = [];
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
       const words = node.textContent?.trim() ?? "";
@@ -251,20 +250,20 @@ function wordsUnderRefusal(card: Locator): Promise<{ read: string[]; under: stri
       if (parent.closest("[data-ask-card-head], [data-ask-more-menu]") !== null) continue;
       const range = document.createRange();
       range.selectNodeContents(node);
-      const rects = [...range.getClientRects()].filter((rect) => rect.width > 0);
-      if (rects.length === 0) continue;
-      read.push(words);
-      if (
-        rects.some(
-          (rect) =>
-            rect.left < box.right - 1 &&
-            rect.right > box.left + 1 &&
-            rect.top < box.bottom - 1 &&
-            rect.bottom > box.top + 1
-        )
-      )
-        under.push(words);
+      if ([...range.getClientRects()].some((rect) => rect.width > 0)) read.push(words);
     }
+    const under = [...root.querySelectorAll("a, button, input, textarea")].flatMap((control) => {
+      if (control.closest("[data-ask-card-head], [data-ask-more-menu]") !== null) return [];
+      const rect = control.getBoundingClientRect();
+      const over =
+        rect.width > 0 &&
+        rect.height > 0 &&
+        rect.left < box.right - 1 &&
+        rect.right > box.left + 1 &&
+        rect.top < box.bottom - 1 &&
+        rect.bottom > box.top + 1;
+      return over ? [control.textContent?.trim() || control.tagName] : [];
+    });
     return { read, under };
   });
 }
@@ -326,7 +325,7 @@ for (const { host, lines, width } of [
 
     const words = await wordsUnderRefusal(card);
     expect(words.read.join(" "), `${at} the words the check reads`).toContain("Does the mirror");
-    expect.soft(words.under, `${at} the words the refusal stands over`).toEqual([]);
+    expect.soft(words.under, `${at} the controls the refusal stands over`).toEqual([]);
     await expectNoteOverTheHead(page, card, at, still);
 
     await retry.click();

@@ -130,15 +130,15 @@ export function SnoozeControl({
     <div className={failureClass}>
       <KeptWriteNotice
         alert
+        compact={inHostRow}
         message={write.error ?? `Could not snooze ${label}.`}
-        oneLine={inHostRow}
         onDiscard={write.discard}
         onRetry={write.retry}
         retrying={held}
       />
     </div>
   ) : write.kept === undefined ? null : (
-    <KeptNoteNotice className={failureClass} kept={write.kept} oneLine={inHostRow} />
+    <KeptNoteNotice className={failureClass} compact={inHostRow} kept={write.kept} />
   );
   const failure =
     notice === null || !inHostRow || refusalHost === null

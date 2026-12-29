@@ -325,8 +325,8 @@ export function HeadAssign({
   const note = !write.failed ? null : inHostRow && write.discard !== undefined ? (
     <KeptWriteNotice
       alert
+      compact
       message={message}
-      oneLine
       onDiscard={write.discard}
       onRetry={write.retry}
       retrying={held}
@@ -336,13 +336,7 @@ export function HeadAssign({
   );
   return (
     <span className="relative inline-flex shrink-0 items-center xl:any-pointer-coarse:min-h-11">
-      <AssignButton
-        held={held}
-        inMenu={inMenu}
-        issueKey={issueKey}
-        viewer={viewer}
-        write={write}
-      />
+      <AssignButton held={held} inMenu={inMenu} issueKey={issueKey} viewer={viewer} write={write} />
       {note === null ? null : refusalHost !== null ? (
         createPortal(note, refusalHost)
       ) : (

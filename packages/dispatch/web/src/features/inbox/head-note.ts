@@ -9,7 +9,8 @@ function placeNote(band: HTMLElement, note: HTMLElement): HTMLElement[] {
   const start = Number.parseFloat(style.paddingLeft) || 0;
   const end = band.clientWidth - (Number.parseFloat(style.paddingRight) || 0);
   const gap = Number.parseFloat(style.columnGap) || 0;
-  const parts = HEAD_PARTS.map((selector) => band.querySelector<HTMLElement>(selector));
+  const head = band.closest("[data-ask-card-head]") ?? band;
+  const parts = HEAD_PARTS.map((selector) => head.querySelector<HTMLElement>(selector));
   const [issue, controls, more] = parts.map((part) => part?.getBoundingClientRect());
   const line = issue ?? controls;
   if (line === undefined) return [];
@@ -24,10 +25,22 @@ function placeNote(band: HTMLElement, note: HTMLElement): HTMLElement[] {
       : onLine(controls)
         ? issue.right - left
         : end;
+  const card = band.closest("[data-ask-card], [data-inbox-row]")?.getBoundingClientRect();
+  const lowest = [issue, controls, more].reduce(
+    (bottom, part) =>
+      part !== undefined && part.width > 0 ? Math.max(bottom, part.bottom) : bottom,
+    line.bottom
+  );
   note.style.left = `${start}px`;
   note.style.width = `${Math.max(0, right - start)}px`;
   note.style.top = `${line.top - frame.top - band.clientTop}px`;
-  note.style.height = `${line.height}px`;
+  note.style.minHeight = `${line.height}px`;
+  note.style.maxHeight = "";
+  const hangs = note.getBoundingClientRect().height > line.height + 1;
+  const top = hangs ? lowest : line.top;
+  if (hangs) note.style.width = `${Math.max(0, end - start)}px`;
+  note.style.top = `${top - frame.top - band.clientTop}px`;
+  note.style.maxHeight = card === undefined ? "" : `${Math.max(line.height, card.bottom - top)}px`;
   return parts.filter((part) => part !== null);
 }
 
