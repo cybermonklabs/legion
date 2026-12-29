@@ -23,6 +23,27 @@ func markPriorityHeld(t *testing.T, w commandWitness, id string) bool {
 	return held
 }
 
+func commandMessageOf(t *testing.T, w commandWitness, issue, body string) string {
+	t.Helper()
+	var id string
+	if err := w.db.Pool.QueryRow(t.Context(),
+		`insert into messages (issue_key, author, body) values ($1, $2, $3) returning id::text`,
+		issue, commandJSON(t, map[string]any{"kind": "user", "id": commandWitnessBob}), body).Scan(&id); err != nil {
+		t.Fatalf("write a message on %s: %v", issue, err)
+	}
+	return id
+}
+
+func commandMessageDeleted(t *testing.T, w commandWitness, id string) bool {
+	t.Helper()
+	var deleted bool
+	if err := w.db.Pool.QueryRow(t.Context(),
+		`select deleted_at is not null from messages where id = $1::uuid`, id).Scan(&deleted); err != nil {
+		t.Fatalf("read the message %s: %v", id, err)
+	}
+	return deleted
+}
+
 // TestACommandBarMarkRowWritesThroughItsOwnRoute plans a record beside the work, approves it,
 // and reads the record back from the store the route writes. Without the handler's own record
 // of the row the approved row is refused, so this walk fails where the landing is missing.
@@ -63,7 +84,7 @@ func TestAMarkRowOfAPersonWhoMayNotWriteItFails(t *testing.T) {
 	t.Parallel()
 	w := newCommandWitness(t)
 	issue := createTestIssue(t, w.alice, commandWitnessProject, "Ferry ramp repair")
-	message := commandMessageOf(t, w, issue.Key, "The ramp is bent.")
+	message := commandMessageOf(t, w, issue, "The ramp is bent.")
 
 	path, client := w.propose(t, "delete that message",
 		markChange(t, "dispatch_delete_message", map[string]any{"message": message}))

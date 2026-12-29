@@ -11,12 +11,15 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var deployProgram = regexp.MustCompile(`^[a-z0-9-]{1,64}$`)
@@ -205,7 +208,22 @@ func (s *server) recordDeploy(r *http.Request, actor model.Actor, input deployIn
 	if readErr != nil {
 		slog.Info("dispatch: GitHub could not prove a deploy's commit", "repo", repo, "commit", input.Commit, "error", readErr)
 	}
-	deploy, created, err := delivery.RecordDeploy(ctx, pool, s.deps.Events, record)
+	writes := ctx
+	mutation := goingMutation(ctx)
+	if mutation != nil {
+		if mutation.item != repo {
+			return displaymodel.Deploy{}, false, errGoingMutation
+		}
+		kept := false
+		writes = store.WithBeforeCommit(ctx, func(ctx context.Context, tx pgx.Tx) error {
+			if kept {
+				return nil
+			}
+			kept = true
+			return mutation.keep(ctx, tx, nil, http.StatusCreated)
+		})
+	}
+	deploy, created, err := delivery.RecordDeploy(writes, pool, s.deps.Events, record)
 	if late := (*delivery.DeployNotNewest)(nil); errors.As(err, &late) {
 		return displaymodel.Deploy{}, false, errorf(apicode.DeployNotNewest, "%s", late.Error())
 	}
