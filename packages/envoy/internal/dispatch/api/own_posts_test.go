@@ -19,6 +19,7 @@ import (
 var directPostPayloadKeys = []string{
 	"answers", "artifact_id", "artifact_name", "ask_id", "author", "body", "broadcast_id", "created_at", "deleted_at",
 	"deleted_by", "deliveries", "direct_session_id", "edited_at", "id", "issue_key", "mentions", "reply_block", "reply_to",
+	"reply_with",
 }
 
 // framedPost is a targeted frame Dispatch sent, read member by member.
