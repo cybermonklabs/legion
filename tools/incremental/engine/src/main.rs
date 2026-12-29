@@ -431,8 +431,14 @@ fn show(options: &Options) -> Result<()> {
             "outputs": record.outputs,
             "asked": facts(asked),
         });
-        if record.carried {
-            shown["carried"] = facts(carried);
+        if !carried.is_empty() {
+            let lists = record.carried.iter().zip(carried);
+            let notes = lists.flat_map(|(runs, list)| list.iter().map(move |note| (runs, *note)));
+            let shown_as = |(runs, note)| {
+                let note = store.facts.notes.get(note);
+                json!([store.facts.questions.get(note.question), &note.answer, runs])
+            };
+            shown["carried"] = notes.map(shown_as).collect();
         }
         println!("{shown}");
     }

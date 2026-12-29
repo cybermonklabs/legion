@@ -6,6 +6,7 @@ mod common;
 use common::*;
 use incremental::drive::{End, Now, drive, status};
 use incremental::message::{Asked, Question, Why};
+use incremental::plugin::WithoutRun;
 use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -191,6 +192,40 @@ fn a_file_is_put_back_into_a_directory_that_can_not_be_written_where_it_is_there
     assert_eq!(scratch.read("out/a.txt"), "a");
 }
 
+/// The run makes the directory of an output, or makes it writable, before the unit behind it is decided.
+#[test]
+fn a_unit_that_may_write_beside_what_the_run_puts_back_holds_in_the_status_as_in_the_run() {
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
+    let scratch = Scratch::new();
+    let may = |path: &str, what: &str| Asked::Alone(Question::May(path.to_owned(), what.to_owned()));
+    let run = |name: &str| match name {
+        "make" => {
+            scratch.write("out/made.txt", "made");
+            with_path(done(name, Vec::new()), "text", "out/made.txt")
+        }
+        _ => done(name, vec![may("out", "write"), may("out", "run"), may("out/made.txt", "run")]),
+    };
+    let mut plugin = Closures::new(vec![unit("make"), needs("use", &["make"])], |_, asked| yes(asked), run);
+    runs_then_keeps(&scratch, &mut plugin);
+    let out = scratch.path("out");
+    let shut = || {
+        scratch.write("out/made.txt", "Made");
+        fs::set_permissions(&out, fs::Permissions::from_mode(0o555)).unwrap();
+    };
+    let gone = || fs::remove_dir_all(&out).unwrap();
+    for (what, edit) in [("shut", &shut as &dyn Fn()), ("gone", &gone)] {
+        edit();
+        let said = now(&scratch, &mut plugin);
+        let ends = scratch.drive(&mut plugin);
+        fs::set_permissions(&out, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(matches!(said["make"], Now::Restores(..)), "{what}: {said:?}");
+        assert!(matches!(said["use"], Now::Holds(_)), "{what}: {said:?}");
+        assert_eq!((&ends["make"], &ends["use"]), (&RESTORED, &KEPT), "{what}");
+    }
+}
+
 #[test]
 fn a_run_names_the_outputs_that_it_put_back_as_the_status_named_them() {
     let scratch = Scratch::new();
@@ -216,4 +251,41 @@ fn a_run_names_the_outputs_that_it_put_back_as_the_status_named_them() {
     let mut engine = scratch.engine(&mut plugin);
     assert_eq!(drive(&mut engine, &[], 1).unwrap()["make"], KEPT);
     assert!(engine.restored("make").is_empty(), "nothing had to come back");
+}
+
+#[test]
+fn the_plug_in_hears_of_each_unit_that_ends_without_a_run_before_the_next_one_starts() {
+    let scratch = Scratch::new();
+    scratch.write("in", "1");
+    let run = |name: &str| match name {
+        "back" => {
+            scratch.write("back.txt", "back");
+            with_path(done(name, Vec::new()), "text", "back.txt")
+        }
+        "runs" => done(name, vec![Asked::Alone(file("in"))]),
+        _ => done(name, Vec::new()),
+    };
+    let units = vec![unit("back"), unit("kept"), needs("runs", &["back", "kept"]), needs("last", &["runs"])];
+    let mut plugin = Closures::new(units, |_, asked| yes(asked), run);
+    runs_then_keeps(&scratch, &mut plugin);
+    plugin.without_run.take();
+    plugin.started.take();
+
+    scratch.write("in", "2");
+    fs::remove_file(scratch.path("back.txt")).unwrap();
+    let ends = scratch.drive(&mut plugin);
+
+    let mut heard: Vec<(usize, String, End, Vec<String>)> = plugin
+        .without_run
+        .take()
+        .into_iter()
+        .map(|(started, WithoutRun { unit, end, restored, .. })| (started, unit, end, restored))
+        .collect();
+    heard.sort_by(|one, other| one.1.cmp(&other.1));
+    let ended = |started: usize, unit: &str, restored: &[&str]| {
+        let restored = restored.iter().map(|name| (*name).to_owned()).collect();
+        (started, unit.to_owned(), ends[unit].clone(), restored)
+    };
+    assert_eq!((&ends["back"], &ends["kept"], &ends["last"]), (&RESTORED, &KEPT, &KEPT));
+    assert_eq!(heard, [ended(0, "back", &["text"]), ended(0, "kept", &[]), ended(1, "last", &[])]);
 }

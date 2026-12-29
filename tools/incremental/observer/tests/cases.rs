@@ -3,6 +3,7 @@
 //! Each case runs one small program under the recorder and asks the record at once. Then it changes one input and asks
 //! again. The controls hide one call at a time from the recorder: at least one case must then fail, or no case rests on it.
 
+mod forms;
 mod outside;
 mod small;
 
@@ -43,6 +44,8 @@ struct Case {
     want: Want,
     setup: Option<Step>,
     during: Option<Step>,
+    /// Makes the files as they were before the run, where the work leaves other ones. Then the record must hold.
+    put_back: Option<Step>,
     change: Option<Step>,
     env: BTreeMap<&'static str, String>,
     env_after: BTreeMap<&'static str, String>,
@@ -57,6 +60,8 @@ struct Case {
     traces: bool,
     /// The only way to watch for which it is so.
     by: Option<&'static str>,
+    /// The recorder and the work are root, in a user namespace.
+    is_root: bool,
 }
 
 /// `{d}` in the words is the directory of the case.
@@ -69,6 +74,7 @@ fn case(name: &'static str, command: &[&str], want: Want) -> Case {
         want,
         setup: None,
         during: None,
+        put_back: None,
         change: None,
         env: env.into_iter().map(|(name, value)| (name, value.to_owned())).collect(),
         env_after: BTreeMap::new(),
@@ -78,6 +84,7 @@ fn case(name: &'static str, command: &[&str], want: Want) -> Case {
         input: Input::None,
         traces: false,
         by: None,
+        is_root: false,
     }
 }
 
@@ -102,6 +109,10 @@ impl Case {
         self.setup = Some(Box::new(step));
         self
     }
+    fn put_back(mut self, step: impl Fn(&Path) + Send + Sync + 'static) -> Self {
+        self.put_back = Some(Box::new(step));
+        self
+    }
     fn during(mut self, step: impl Fn(&Path) + Send + Sync + 'static) -> Self {
         self.during = Some(Box::new(step));
         self
@@ -117,6 +128,24 @@ impl Case {
     fn leaves(mut self) -> Self {
         self.leaves = true;
         self
+    }
+}
+
+impl From<forms::Form> for Case {
+    fn from(form: forms::Form) -> Self {
+        let words: Vec<&str> = form.command.iter().map(|word| if word == "{odd}" { ODD } else { word }).collect();
+        let want = match form.must {
+            forms::Must::Run(says) => Want::Changed(says),
+            forms::Must::Keep => Want::Same,
+            forms::Must::RunAlways(says) => Want::Gap(says),
+        };
+        let (ready, change) = (std::sync::Arc::new(form.ready), form.change);
+        let again = ready.clone();
+        // What the work left is no input of it, and the files are as they were before it ran.
+        let mut case =
+            case(form.name, &words, want).setup(move |d| ready(d)).put_back(move |d| again(d)).change(change);
+        case.is_root = form.is_root;
+        case
     }
 }
 
@@ -136,6 +165,14 @@ fn write(at: PathBuf, text: &str) {
 fn file(name: &str, text: &str) -> impl Fn(&Path) + Send + Sync + use<> {
     let (name, text) = (name.to_owned(), text.to_owned());
     move |d| write(d.join(&name), &text)
+}
+
+/// The recorder's program, which is root in a user namespace where the case says so.
+fn observe(is_root: bool) -> Command {
+    let Some(root) = forms::root().filter(|_| is_root) else { return Command::new(OBSERVE) };
+    let mut observe = Command::new(root[0]);
+    observe.args(&root[1..]).arg(OBSERVE);
+    observe
 }
 
 fn remove(name: &'static str) -> impl Fn(&Path) + Send + Sync + 'static {
@@ -161,10 +198,7 @@ fn both(one: impl Fn(&Path) + Send + Sync + 'static, two: impl Fn(&Path) + Send 
 fn program(name: &'static str, text: &'static str) -> impl Fn(&Path) + Send + Sync + 'static {
     move |d| {
         fs::create_dir_all(d.join(name).parent().unwrap()).unwrap();
-        let line = "printf '%s' \"$1\" > \"$2\" && chmod 755 \"$2\"";
-        let text = text.replace("{d}", d.to_str().unwrap());
-        let done = Command::new("/bin/sh").args(["-c", line, "sh", &text]).arg(d.join(name)).status().unwrap();
-        assert!(done.success());
+        forms::program(&d.join(name), &text.replace("{d}", d.to_str().unwrap()));
     }
 }
 
@@ -541,6 +575,7 @@ fn cases() -> Vec<Case> {
         &["raw", "pidfd_open", &me],
         gap("process: it asks for a process"),
     ));
+    all.extend(forms::rights::forms().into_iter().map(Case::from));
     all.extend(small::cases());
     all.extend(outside::cases());
     let mut own_net =
@@ -599,8 +634,9 @@ enum End {
     Bad(String),
 }
 
-fn check(record: &Path, d: &Path, env: &BTreeMap<&str, String>) -> (i32, String) {
-    let asked = Command::new(OBSERVE).arg("check").arg(record).env_clear().envs(env).current_dir(d).output().unwrap();
+fn check(case: &Case, record: &Path, d: &Path, env: &BTreeMap<&str, String>) -> (i32, String) {
+    let mut asks = observe(case.is_root);
+    let asked = asks.arg("check").arg(record).env_clear().envs(env).current_dir(d).output().unwrap();
     (asked.status.code().unwrap_or(-1), String::from_utf8_lossy(&asked.stdout).into_owned())
 }
 
@@ -612,20 +648,23 @@ fn run(case: &Case, way: &str, blind: Option<i64>) -> End {
     let record = d.with_extension("json");
     let end = run_in(case, way, blind, &d, &record);
     HELD.lock().unwrap().remove(&d);
-    let _ = fs::remove_dir_all(&d);
+    forms::take_all(&d);
     let _ = fs::remove_file(&record);
     end
 }
 
 fn run_in(case: &Case, way: &str, blind: Option<i64>, d: &Path, record: &Path) -> End {
     let here = |text: &str| text.replace("{d}", d.to_str().unwrap());
+    if case.is_root && forms::root().is_none() {
+        return End::Refused("no user namespace".to_owned());
+    }
     if let Some(setup) = &case.setup {
         setup(d);
     }
     // Older than one tick of the clock, so that the recorder goes by the stamp.
     std::thread::sleep(Duration::from_millis(30));
     let env: BTreeMap<&str, String> = case.env.iter().map(|(name, value)| (*name, here(value))).collect();
-    let mut work = Command::new(OBSERVE);
+    let mut work = observe(case.is_root);
     work.args(["run", "--by", way, "-o"]).arg(record).env_clear().envs(&env).current_dir(d);
     for name in ["PATH", "HOME", "GIVEN", "NOT_GIVEN"] {
         work.args(["--variable", name]);
@@ -667,13 +706,16 @@ fn run_in(case: &Case, way: &str, blind: Option<i64>, d: &Path, record: &Path) -
         _ => {}
     }
     let Ok(text) = fs::read_to_string(record) else { return End::Bad(format!("it left no record: {printed}")) };
-    let before = check(record, d, &env);
+    if let Some(put_back) = &case.put_back {
+        put_back(d);
+    }
+    let before = check(case, record, d, &env);
     if let Some(change) = &case.change {
         change(d);
     }
     let mut env = env;
     env.extend(case.env_after.iter().map(|(name, value)| (*name, value.clone())));
-    let after = check(record, d, &env);
+    let after = check(case, record, d, &env);
     let at_once = case.leaves || before.0 == 0;
     let is_good = match &case.want {
         Want::Changed(what) => at_once && after.0 == 10 && after.1.contains(&here(what)),
@@ -767,6 +809,15 @@ const NOT_TRIED: &[(&str, &str)] = &[
     ("SYS_clone", "as fork"),
     ("SYS_clone3", "as fork"),
     ("SYS_prctl", "only units have use for it, and it says only who takes in an orphan"),
+    ("SYS_setfsgid", "a namespace that anybody may make has one user and one group, so there is nobody else to become"),
+    ("SYS_setfsuid", "as setfsgid"),
+    ("SYS_setgid", "as setfsgid"),
+    ("SYS_setgroups", "as setfsgid"),
+    ("SYS_setregid", "as setfsgid"),
+    ("SYS_setresgid", "as setfsgid"),
+    ("SYS_setresuid", "as setfsgid"),
+    ("SYS_setreuid", "as setfsgid"),
+    ("SYS_setuid", "as setfsgid"),
 ];
 
 /// Calls that no case can rest on under gVisor. It does not know the first two. A new attribute moves no time of the file
@@ -779,7 +830,7 @@ macro_rules! numbers {
 }
 
 const NUMBERS: &[(&str, i64)] = numbers! {
-    SYS_access SYS_alarm SYS_bind SYS_capget SYS_chdir SYS_chmod SYS_chown SYS_chroot SYS_clone SYS_clone3 SYS_connect
+    SYS_access SYS_alarm SYS_bind SYS_capget SYS_capset SYS_chdir SYS_chmod SYS_chown SYS_chroot SYS_clone SYS_clone3 SYS_connect
     SYS_creat SYS_execve SYS_execveat SYS_faccessat SYS_faccessat2 SYS_fchmodat SYS_fchmodat2 SYS_fchownat SYS_fcntl
     SYS_fgetxattr SYS_flistxattr SYS_flock SYS_fork SYS_fsmount SYS_futimesat SYS_getcwd SYS_getdents SYS_getdents64
     SYS_getpgid SYS_getpriority SYS_getsid SYS_getxattr SYS_inotify_add_watch SYS_ioctl SYS_ioprio_get SYS_kill
@@ -792,7 +843,15 @@ const NUMBERS: &[(&str, i64)] = numbers! {
     SYS_sched_setscheduler SYS_seccomp SYS_sendmmsg SYS_sendmsg SYS_sendto SYS_setitimer SYS_setpriority SYS_setxattr
     SYS_socket SYS_stat SYS_statfs SYS_statx SYS_symlink SYS_symlinkat SYS_sysinfo SYS_tgkill SYS_timer_settime
     SYS_tkill SYS_truncate SYS_umount2 SYS_uname SYS_unlink SYS_unlinkat SYS_utime SYS_utimensat SYS_utimes SYS_vfork
+    SYS_fchdir SYS_unshare SYS_setfsgid SYS_setfsuid SYS_setgid SYS_setgroups SYS_setregid SYS_setresgid SYS_setresuid
+    SYS_setreuid SYS_setuid
 };
+
+/// Without that, no case about a right shows anything, and the tests here would pass all the same.
+#[test]
+fn the_cases_about_rights_are_judged() {
+    forms::rights_bind();
+}
 
 #[test]
 fn hiding_any_call_from_the_recorder_makes_a_case_fail() {

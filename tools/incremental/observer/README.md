@@ -1,7 +1,7 @@
 # The general recorder
 
 `incremental-observer` starts a process, watches every system call that can bring something in, and says what that process
-and its children used, as questions that the engine answers itself: `file`, `link`, `dir`, `variable`, `host`.
+and its children used, as questions that the engine answers itself: `file`, `link`, `dir`, `may`, `variable`, `host`.
 
 It knows no language. A new language gets reuse of whole processes with no code of its own, because the recorder sees what
 a process used, and `observed_by: engine` is then set by the engine and never by a plug-in.
@@ -74,6 +74,24 @@ A file that a unit looked for, did not find and then made stays a question (`not
 a result. So a unit that keeps a cache runs a second time before it is kept: the first run made the cache, and the second
 one read it.
 
+What the work may do with a path is a question of its own where the work rested on it, since the content of a file is the same
+without the right to write there: `{"may":["data.txt","write"]}`.
+
+- `write`: a file that was opened to write in any way, cut, or given an attribute, and a directory in which a name was made,
+  taken away or moved.
+- `run`: a program that was started, and a directory that a process went into, or that refused a look at what is in it.
+- `read`: a directory that was opened and not listed, or watched. What is read or listed is a question already.
+- `access` and its like, for the right that was asked for. They have the same answer where the right was missing and is given.
+
+The kernel says it for this user (`faccessat2`), so a list of rights, a disk that nobody may write to and the capabilities of
+root all count, and the mode bits alone never do. Three things are no question. The right to write to a unit's own result:
+whoever runs the unit makes room for it, and can lock it afterwards. A right that the unit gave itself with `chmod` before it
+used it. And the right to change what belongs to another user's file, as its mode, its times or a name in a directory such as
+`/tmp`: that rests on who owns it, and no record holds that.
+
+Where the client has rights that no mode gives, as root has, a process that gives them up (`setuid`, `capset`, a user
+namespace) may less than the client, which can then not say what that one may. That is the gap `identity`.
+
 A process starts with the client's identity, limits and priority. The identity and the limits are in every record. The
 priority (`{"host":"nice"}`: the niceness, the way of being scheduled with its priority, and the priority for the disk) is a
 question only where the work asks for its own or sets it, since `renice` changes it between two runs: by `getpriority` and
@@ -133,7 +151,10 @@ machine lets a recorder do.
 
 ## How it is tested
 
-`tests/cases.rs`, with `tests/small` and `tests/outside`, runs small programs that each use one input in one way, changes the
+`tests/forms` lists forms in which a program can rest on something, with what must follow once that is another. The engine's
+`tests/forms.rs` runs the same list through a whole engine, and a recorder that takes this one's place has to pass both.
+
+`tests/cases.rs`, with `tests/forms`, `tests/small` and `tests/outside`, runs small programs that each use one input in one way, changes the
 input, and asks the record. Its control takes every call that `src/world.rs` reads, from its text, and hides one at a time
 from the recorder (`--blind`). For each, at least one case has to fail. `tests/marks.rs` does the same for units with a toy
 worker.

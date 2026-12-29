@@ -128,6 +128,10 @@ pub enum Question {
     /// `{"others_in": ["path", ["name", …]]}`: the same, for a unit that makes these names there and the directory too. Where
     /// nothing is at the path, it has no other names, and the answer is that of an empty directory. The engine answers it.
     OthersIn(String, Vec<String>),
+    /// `{"may": ["path", "write"]}`: whether the plug-in may do this with what is at a path: `read` a file or list a
+    /// directory, `write` to a file or change the names in a directory, `run` a file or go through a directory. The answer
+    /// is the kernel's for this user, and never comes from the mode. The engine answers it.
+    May(String, String),
     /// `{"tree": "path"}`: a directory with all that is below it. The engine answers it.
     Tree(String),
     /// `{"variable": "NAME"}`: an environment variable, as the plug-in has it. The engine answers it, with a digest: it can
@@ -233,9 +237,10 @@ pub struct Unit {
     /// it again. A unit that was alone in its request failed, and others are asked for again, each alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub time_ms: Option<u64>,
-    /// `"older": N`: the record of its next run also holds what the last N runs that have a complete record asked
-    /// themselves and this run did not ask, and it decides as what the run asked does. It is not carried on from there. For
-    /// work that takes another way from run to run. With 0, nothing is carried.
+    /// `"older": N`: it rests on what its last N runs with a complete record asked. The record of its next run also holds
+    /// what they asked and this run did not, each with how many runs ago that was, and it decides as what the run asked
+    /// does. An earlier record holds only if it has all of that too. For work that takes another way from run to run. With 0,
+    /// it rests on what the run of its record asked.
     #[serde(rename = "older", default, skip_serializing_if = "is_zero")]
     pub carry_runs: usize,
 }

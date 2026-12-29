@@ -5,12 +5,12 @@
 //! - What was **written**: the content of a file that was there before. Its first content has a question of its own.
 //! - What was **taken away**, for as long as nothing is there.
 //!
-//! A change of a mode, a time or an owner makes nothing the work's own. Neither does a call that was refused: the recorder
+//! A change of a mode, a time or an owner makes nothing the work's own but who may do what there. Neither does a call that was refused: the recorder
 //! sees a call before the kernel answers it, so what a path holds now has the last word.
 
-use crate::answer;
+use crate::answer::{self, Stamp};
 use crate::mem;
-use crate::span::{FILE, LINK};
+use crate::span::{FILE, LINK, right};
 use std::collections::{HashMap, HashSet};
 
 /// What the work made at a path.
@@ -51,6 +51,8 @@ pub struct Owned {
     /// The directories that one span made and in which another one made something.
     mixed: HashSet<Vec<u8>>,
     written: HashMap<Vec<u8>, usize>,
+    /// Which span said last who may do what at a path, with the stamp from before.
+    rights: HashMap<Vec<u8>, (usize, Stamp)>,
     taken: HashMap<Vec<u8>, usize>,
     /// The real name of each directory in which something was made. A link or a directory that comes or goes can change any.
     real_dirs: HashMap<Vec<u8>, Vec<u8>>,
@@ -108,7 +110,7 @@ impl Owned {
     /// Whose the answer to a question of this kind about a path is. `is_own` says whether what another span did counts for
     /// `target` too.
     pub fn owner(&self, path: &[u8], kind: u8, target: usize, is_own: &dyn Fn(usize) -> bool) -> Owner {
-        if self.made.is_empty() && self.written.is_empty() && self.taken.is_empty() {
+        if self.made.is_empty() && self.written.is_empty() && self.taken.is_empty() && self.rights.is_empty() {
             return Owner::Outside;
         }
         let follow = kind != LINK;
@@ -141,6 +143,13 @@ impl Owned {
         // Who wrote last says what is in a file, whoever made it.
         if kind == FILE
             && let Some(by) = self.written.get(path)
+        {
+            return is_own(*by);
+        }
+        // The same for who may do what there, which a write leaves as it is. A call that was refused moved no time.
+        if right(kind).is_some()
+            && let Some((by, was)) = self.rights.get(path)
+            && answer::stat(path, true).is_ok_and(|there| answer::stamp(&there).ctime != was.ctime)
         {
             return is_own(*by);
         }
@@ -223,10 +232,16 @@ impl Owned {
         self.written.insert(path.to_vec(), by);
     }
 
+    /// Who may do what at a path is about to be another one. `was` is what is there until then.
+    pub fn sets_rights(&mut self, path: &[u8], by: usize, was: Stamp) {
+        self.rights.insert(path.to_vec(), (by, was));
+    }
+
     /// What is at a path is about to go. `leads` says that it is a link or a directory, so that other paths went through it.
     pub fn take(&mut self, path: &[u8], by: usize, leads: bool) {
         for path in self.both(path) {
             self.written.remove(&path);
+            self.rights.remove(&path);
             self.links.remove(&path);
             self.taken.insert(path, by);
         }
@@ -244,6 +259,7 @@ impl Owned {
                 self.links.remove(&path);
             }
             self.written.remove(&path);
+            self.rights.remove(&path);
             let was_taken = self.taken.remove(&path).is_some();
             let dir = split(&path).0;
             if self.nearest(dir).is_some_and(|(made, _)| made.by != by) {

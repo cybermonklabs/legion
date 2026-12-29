@@ -31,6 +31,11 @@ path = "tests/programs/marked.rs"
 test = false
 
 [[bin]]
+name = "forms-program"
+path = "tests/programs/forms.rs"
+test = false
+
+[[bin]]
 name = "loader-plugin"
 path = "tests/programs/loader.rs"
 test = false
