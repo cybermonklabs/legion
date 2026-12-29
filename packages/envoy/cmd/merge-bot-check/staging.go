@@ -18,6 +18,7 @@ import (
 func stagingCommand() subcommand {
 	command := newSubcommand("staging", `Checks GitHub Actions evidence for a merge bot staging push of the configured workflow at its expected SHA.
 The run and its configured verdict job must pass. The actor and triggering actor must be the bot user of App 5341240.
+A run lists the single job and, at most once, the job reportJob names, and no other job. The report job publishes the run's results and tests nothing of the group: a run that failed in that job alone lands the staging, as the bot judges it, and a staging recorded passed, or any verdict but lands, for such a run fails the check. A failure of any other job keeps the staging red.
 Each build, test or run invocation must name a remote cache and enable native cache writes. It must not disable cache reads or test result reuse.
 Evidence: GitHub's run, jobs and attempt number, and the canonical cache options for each Bazel invocation. For a one-job run, the check reads the complete invocation from root bep.json in bazel-bep. For a split run, it reads ordinary/bep.json or the empty-part marker in each leg's artifact.`,
 		collectStaging, checkStaging)

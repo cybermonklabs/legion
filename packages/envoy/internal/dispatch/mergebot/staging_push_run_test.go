@@ -161,6 +161,24 @@ func TestStagingPushRunLandsWhenTheReportJobAloneFailed(t *testing.T) {
 	}
 }
 
+// A cancelled report job asks for no new push of the group: the publisher's job runs no test of
+// it. The staging lands on the single job's result.
+func TestStagingPushRunACancelledReportJobDoesNotRunTheGroupAgain(t *testing.T) {
+	t.Parallel()
+	r, d := pushStagingRig(t)
+	r.b.StagingConfig.ReportJob = "report"
+	d.ended = map[int64]string{100: "failure"}
+	r.g.jobs[100] = []mergebot.RunJob{
+		{Name: contracts.CIOKJob, HeadSHA: "sha", Status: "completed", Conclusion: "success"},
+		{Name: "report", HeadSHA: "sha", Status: "completed", Conclusion: "cancelled"},
+	}
+	r.step(t)
+	s := r.first(t)
+	if s.Verdict != mergebot.StagingLands || len(s.Pushes) != 1 || len(s.Cancels) != 0 || len(d.calls) != 1 {
+		t.Fatalf("a cancelled report job did not land the staging: pushes=%+v staging=%+v; %s", d.calls, s, r.logs.String())
+	}
+}
+
 // Only the one configured job is read this way. A second failed job carries evidence about the
 // group's own tests, so the staging stays red with the report job's failure beside it.
 func TestStagingPushRunAThirdFailedJobKeepsTheStagingRed(t *testing.T) {
@@ -191,13 +209,14 @@ func TestStagingPushRunAThirdFailedJobKeepsTheStagingRed(t *testing.T) {
 	}
 }
 
-// The failed report job takes nothing away from the members' own checks. A member whose own result
-// is missing holds the staging as it does under any other run.
-func TestStagingPushRunReportFailureStillHoldsAMemberWithoutItsChecks(t *testing.T) {
+// The failed report job takes nothing away from the members' own readiness. A member the window
+// holds still ends the staging not_ready, before any verdict reads the run.
+func TestStagingPushRunReportFailureStillHoldsAHeldMember(t *testing.T) {
 	t.Parallel()
 	r, d := pushStagingRig(t)
 	r.b.StagingConfig.ReportJob = "report"
-	r.readiness.Snapshot.PullRequests[0].SuccessfulChecks = nil
+	r.group.LeftOut = []mergebot.LeftOut{{Number: 1, Reason: mergebot.LeftOutHeld}}
+	r.recordGroup(t)
 	d.ended = map[int64]string{100: "failure"}
 	r.g.jobs[100] = []mergebot.RunJob{
 		{Name: contracts.CIOKJob, HeadSHA: "sha", Status: "completed", Conclusion: "success"},
