@@ -915,8 +915,12 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A restored database needs an answer to a question sent after restore before any stored source authority counts.
   Dispatch losses are semantic events rather than permanently ended credentials, since current rights permit a lifted hold or regained project.
   Resolution reads current retained authority and rights in one repeatable-read snapshot; only a matching list id identifies the admitted authority.
+  Each connection's keyed member label supplies its full or limited kind; absent kind counts as full, and the shared held row supplies no connection's kind.
+  A missing list still holds every project, while present rights decide which are lost; old-path project authority is excluded only with a positive path label.
   Completion names its own events, checks that the rights hash and contact epoch still stand, and changes no held list.
   The closer accepts pure predicates but retains authenticated candidate selection, connection ages and server coverage.
+  For predicate and unlabelled matches, the closer advances the row's age on its own clock from before the read to answer arrival.
+  A connection between those age bounds keeps the row open unless it began more than five seconds before the snapshot read; then its present authority decides.
 
 - The tables by which the auth service decides a login (`internal/cipher/logindb`: the writer hold, the sessions' paths, their lists of projects, the key of the connections' labels and the ended records) stand in a database that a stack can name apart from the broker's, with a list of migrations of their own.
   They leave the broker with the login in a later release, so no statement reads a table of both databases, and each use of them takes its connection from the login's database.

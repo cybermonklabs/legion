@@ -218,6 +218,7 @@ _PATHS_OUTAGE = "TestAProgramIsBackOnItsPathByItselfAfterThePathsCouldNotBeRead"
 _CONNECTION_CUT_LIVE_TESTS = [
     "TestTheConnectionsOfAnEndedRightAreCutWithinTenSeconds",
     "TestASignInThatWasJudgedBeforeTheEndIsCut",
+    "TestAPreApplyAnswerIsCutAcrossTheFirstLook",
     "TestNothingFromAfterTheEndReachesASessionOnAServerThatIsCutOff",
 ]
 
@@ -225,6 +226,7 @@ _FROZEN_SERVER_LIVE_TESTS = [
     "TestAServerThatStandsStillKeepsTheEndOpenAndCutsOnceItGoesOn",
     "TestFrozenMoveDoesNotWaitForItsCut",
     "TestFrozenListChangeUsesExpiryWithoutAFalseProof",
+    "TestFrozenLossAdmitsTheSameRequestedList",
 ]
 
 _LIST_LOOK_LIVE_TESTS = [
@@ -401,6 +403,7 @@ go_test(
         "connection_cut_live_test.go",
         "connection_cut_stand_test.go",
         "connection_cut_test.go",
+        "connection_people_live_test.go",
         "connection_people_test.go",
         "cross_daemon_exchange_test.go",
         "decisions_multiprocess_test.go",

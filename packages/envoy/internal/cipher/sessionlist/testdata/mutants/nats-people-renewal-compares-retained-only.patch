@@ -1,0 +1,14 @@
+# nats-people-renewal-compares-retained-only: the renewed token's Q is compared instead of its original P+Q request.
+# package: ./cmd/cipherd/
+# must fail: TestFrozenLossAdmitsTheSameRequestedList
+--- a/packages/envoy/internal/cipher/sessionlist/sessionlist.go
++++ b/packages/envoy/internal/cipher/sessionlist/sessionlist.go
+@@ -151,7 +151,7 @@
+ 	projects := l.projects()
+ 	requested := projects
+ 	if len(l.Omitted) != 0 {
+-		requested = l.requested()
++		requested = projects
+ 	}
+ 	var judged *string
+ 	if s.Access != nil {
