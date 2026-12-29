@@ -191,6 +191,31 @@ func TestAStatusCommentsCopyOfTheReleaseBeforeIsFoundByNoMeaningArm(t *testing.T
 	}
 }
 
+// TestAStatusCommentFoundByItsWordsKeepsItsOwnWindow holds a status comment that a person who sees
+// every project finds by its words to the block of its own nearest window.
+func TestAStatusCommentFoundByItsWordsKeepsItsOwnWindow(t *testing.T) {
+	t.Parallel()
+	const word = "moved"
+	embedder := &fakeEmbedder{vectors: map[string][]float32{word: queryVector()}}
+	rig := newPrivateProjectRig(t, testServerOptions{embedder: embedder})
+	parent := rig.issue(t, brokerTestProject, "Parent of a status change", nil)
+	child := rig.issue(t, brokerTestProject, "Child in another status", nil)
+	status := storeLegacyStatusComment(t, rig, parent, "- "+child+" moved from `triage` to `done` (`include_children`)")
+	windowOwedOwners(t, rig.deps)
+	embedWindowsAs(t, rig.database, embedder, "comment_block", "comment/"+status, angledVector(0.97, 3))
+	processAllPending(t, rig.database, embedder)
+	drainSearchItems(t, t.Context(), rig.database)
+	response := rig.asPerson(t, http.MethodGet, "/api/v1/search/results?kind=comment&q="+word, nil)
+	requireTaken(t, "search comments by a word", response, http.StatusOK)
+	answer := decodeBody[displaymodel.SearchResponse](t, response)
+	if len(answer.Results) != 1 || answer.Results[0].ID != status || answer.Degraded != "" {
+		t.Fatalf("the search answers %+v, marked %q; want the status comment %s alone", answer.Results, answer.Degraded, status)
+	}
+	if answer.Results[0].BlockID == nil {
+		t.Errorf("the status comment names no block, so its own window was not read")
+	}
+}
+
 // TestAStatusCommentFoundByItsWordsKeepsItsOwnWindowBesideItsOldCopy holds a status comment that a
 // person who sees every project finds by its words to the block of its own nearest window while the
 // release before's copy of it stands: the meaning arm passes over the copy, so the own-window read
