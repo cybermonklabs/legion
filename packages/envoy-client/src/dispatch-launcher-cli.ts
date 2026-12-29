@@ -40,24 +40,44 @@ function validateIdentityStrings(
 }
 
 const TASK_TEXT_NOT_FOUND = "TASK_TEXT_NOT_FOUND";
+const TASK_TEXT_OLD_WAY_MESSAGE = "The daemon sends this task as a message.\n";
+const TASK_TEXT_MAX_RETRIES = 3;
+const TASK_TEXT_BASE_DELAY_MS = 500;
 
 type TaskReadResult =
-  | { readonly ok: true; readonly text: string; readonly readAt: string }
+  | { readonly ok: true; readonly text: string }
   | { readonly ok: true; readonly oldWay: true }
   | { readonly ok: false; readonly reason: string };
 
 function taskTextPath(issue: string, attempt: string, launch: number): string {
-  return `/api/v2/issues/${issue}/runs/${attempt}/launches/${launch}/task-text`;
+  return `/api/v2/issues/${encodeURIComponent(issue)}/runs/${encodeURIComponent(attempt)}/launches/${launch}/task-text`;
 }
 
-function extractErrorCode(body: string): string | undefined {
+interface V2ErrorBody {
+  readonly error: string | undefined;
+  readonly code: string | undefined;
+}
+
+function parseV2Error(bodyText: string): V2ErrorBody {
   try {
-    const parsed = JSON.parse(body);
-    if (typeof parsed === "object" && parsed !== null && typeof parsed.code === "string") {
-      return parsed.code;
+    const parsed: unknown = JSON.parse(bodyText);
+    if (typeof parsed === "object" && parsed !== null) {
+      const obj = parsed as Record<string, unknown>;
+      return {
+        error: typeof obj.error === "string" ? obj.error : undefined,
+        code: typeof obj.code === "string" ? obj.code : undefined,
+      };
     }
   } catch {}
-  return undefined;
+  return { error: undefined, code: undefined };
+}
+
+function isRetryableStatus(status: number): boolean {
+  return status === 429 || status >= 500;
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 async function authenticatedTaskRead(
@@ -81,56 +101,103 @@ async function authenticatedTaskRead(
   const url = `${dispatchUrl}${taskTextPath(issue, attempt, launch)}`;
   const fetchFn = io.fetchImpl ?? fetch;
 
-  let response: Response;
-  try {
-    response = await fetchFn(url, {
-      method: "POST",
-      headers: { Authorization: `Bearer ${credential}` },
-    });
-  } catch (error) {
-    return {
-      ok: false,
-      reason: `task-text request failed: ${error instanceof Error ? error.message : String(error)}`,
-    };
-  }
+  for (let attempt_i = 0; attempt_i <= TASK_TEXT_MAX_RETRIES; attempt_i++) {
+    if (attempt_i > 0) {
+      const delay = TASK_TEXT_BASE_DELAY_MS * 2 ** (attempt_i - 1);
+      await sleep(delay);
+    }
 
-  const responseBody = await response.text();
-
-  if (response.status === 200) {
-    let parsed: unknown;
+    let response: Response;
     try {
-      parsed = JSON.parse(responseBody);
-    } catch {
-      return { ok: false, reason: "task-text response is not valid JSON" };
+      response = await fetchFn(url, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${credential}` },
+      });
+    } catch (error) {
+      if (attempt_i < TASK_TEXT_MAX_RETRIES) continue;
+      return {
+        ok: false,
+        reason: `task-text request failed: ${error instanceof Error ? error.message : String(error)}`,
+      };
     }
-    if (
-      typeof parsed !== "object" ||
-      parsed === null ||
-      typeof (parsed as Record<string, unknown>).text !== "string" ||
-      typeof (parsed as Record<string, unknown>).read_at !== "string"
-    ) {
-      return { ok: false, reason: "task-text response missing text or read_at" };
-    }
-    const { text, read_at } = parsed as { text: string; read_at: string };
-    return { ok: true, text, readAt: read_at };
-  }
 
-  if (response.status === 404) {
-    const code = extractErrorCode(responseBody);
-    if (code === TASK_TEXT_NOT_FOUND) {
-      return { ok: true, oldWay: true };
+    if (isRetryableStatus(response.status)) {
+      await response.text();
+      if (attempt_i < TASK_TEXT_MAX_RETRIES) continue;
+      return { ok: false, reason: `task-text: server returned ${response.status} after retries` };
     }
+
+    let responseBody: string;
+    try {
+      responseBody = await response.text();
+    } catch (error) {
+      if (attempt_i < TASK_TEXT_MAX_RETRIES) continue;
+      return {
+        ok: false,
+        reason: `task-text: response body interrupted: ${error instanceof Error ? error.message : String(error)}`,
+      };
+    }
+
+    if (response.status === 200) {
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(responseBody);
+      } catch {
+        return { ok: false, reason: "task-text: 200 response is not valid JSON" };
+      }
+      if (typeof parsed !== "object" || parsed === null) {
+        return { ok: false, reason: "task-text: 200 response is not an object" };
+      }
+      const obj = parsed as Record<string, unknown>;
+      if (typeof obj.text !== "string") {
+        return { ok: false, reason: "task-text: 200 response missing text" };
+      }
+      if (obj.text.trim() === "") {
+        return { ok: false, reason: "task-text: 200 response has blank text" };
+      }
+      if (typeof obj.read_at !== "string" || Number.isNaN(Date.parse(obj.read_at))) {
+        return { ok: false, reason: "task-text: 200 response has invalid read_at" };
+      }
+      return { ok: true, text: obj.text };
+    }
+
+    const v2 = parseV2Error(responseBody);
+
+    if (response.status === 404) {
+      if (v2.code === TASK_TEXT_NOT_FOUND) {
+        return { ok: true, oldWay: true };
+      }
+      const detail = v2.error ?? "no error message in response";
+      return {
+        ok: false,
+        reason: `task-text: ${v2.code ?? "404"}: ${detail}`,
+      };
+    }
+
+    if (response.status === 403) {
+      const detail = v2.error ?? "forbidden";
+      return {
+        ok: false,
+        reason: `task-text: login refused: ${detail}`,
+      };
+    }
+
+    if (response.status === 409) {
+      const detail = v2.error ?? "conflict";
+      return {
+        ok: false,
+        reason: `task-text: no work to do now: ${detail}`,
+      };
+    }
+
+    const detail = v2.error ?? responseBody.slice(0, 200);
     return {
       ok: false,
-      reason: `task-text 404${code !== undefined ? ` (${code})` : ""}: not a recognized old-way answer`,
+      reason: `task-text: HTTP ${response.status}${v2.code !== undefined ? ` (${v2.code})` : ""}: ${detail}`,
     };
   }
 
-  const code = extractErrorCode(responseBody);
-  return {
-    ok: false,
-    reason: `task-text HTTP ${response.status}${code !== undefined ? ` (${code})` : ""}`,
-  };
+  return { ok: false, reason: "task-text: retries exhausted" };
 }
 
 export const FIRST_SEND_COMMAND = "first-send";
@@ -287,13 +354,9 @@ export async function runStartTaskCommand(
           return REFUSED;
         }
         if ("oldWay" in read) {
-          io.stdout(
-            `${JSON.stringify({ state: "may-start", issue: result.issue, task: result.task, attempt: result.attempt, launch: result.launch, binding_id: result.binding_id, task_text: null })}\n`
-          );
+          io.stdout(TASK_TEXT_OLD_WAY_MESSAGE);
         } else {
-          io.stdout(
-            `${JSON.stringify({ state: "may-start", issue: result.issue, task: result.task, attempt: result.attempt, launch: result.launch, binding_id: result.binding_id, task_text: { text: read.text, read_at: read.readAt } })}\n`
-          );
+          io.stdout(read.text);
         }
         return OK;
       }
