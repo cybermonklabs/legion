@@ -36,6 +36,11 @@ Both present the same token, and the user name says which grant each asks for (`
 
 So an answer can never become a write: the server refuses it.
 
+`BROKER_NATS_SERVICES` of the auth service (`envoy-broker`) needs an entry for each, for the one account whose token both present: `catchup-store/-/*=<account>` and `catchup-answer/-/*=<account>`.
+An auth service of a release from before the read service refuses to start on either entry.
+So bring the auth service to the new release first, and then add the entries.
+To go back, stop the read service and take both entries out before the auth service goes back.
+
 The hub ends each login after at most 10 minutes, and earlier where the token ends.
 So the replica renews both together, at a random moment 4 to 6 minutes before that end:
 

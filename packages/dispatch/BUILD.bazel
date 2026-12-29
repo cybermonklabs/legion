@@ -569,6 +569,7 @@ filegroup(
         "e2e/fake-envoy-publish.ts",
         "e2e/fake-github.ts",
         "e2e/fake-github-helpers.ts",
+        "e2e/fake-github-ids.ts",
         "e2e/fake-github-oauth.ts",
         "e2e/fake-listener-account-token",
         "e2e/fake-model.ts",
@@ -783,8 +784,8 @@ filegroup(
         ":web_dist",
         "//:go_work",
         "//packages/dispatch:e2e/tools/dispatch-browser-built-inputs.sh",
+        "//packages/dispatch-client:dispatch_cli",
         "//packages/envoy:dispatch_e2e_binaries",
-        "//packages/envoy-client:dispatch_cli",
         "//packages/envoy/internal/dispatch/store:files_migrations_any",
         "//packages/envoy/scripts:build-dispatch-build.sh",
         "//packages/envoy/scripts:lib/pg-url.sh",
@@ -2162,6 +2163,15 @@ filegroup(
     srcs = [
         "e2e/package.json",
         "e2e/pg-url.ts",
+    ],
+    visibility = ["//scripts:__pkg__"],
+)
+
+filegroup(
+    name = "fake_github_ids",
+    srcs = [
+        "e2e/fake-github-ids.ts",
+        "e2e/package.json",
     ],
     visibility = ["//scripts:__pkg__"],
 )
