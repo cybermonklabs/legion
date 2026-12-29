@@ -1,30 +1,6 @@
 -- replaces: 20261119050001_writing_check_events.up.sql sha256:1eb2e859cf123bb58950d762120973f955280fe7bc1d7735478cb7fbc0e5939c
--- 20261119050001_writing_check_events.up.sql — one row for each writing-check or Rewrite event.
---
--- This table holds the outcomes of the writing check and reviewer work, and of each
--- Rewrite a person asks for (`rewrite_requested`). At this head, Dispatch writes only
--- `rewrite_requested` rows (when a person requests a Rewrite of an ask, through
--- store.InsertWritingCheckEvent); the other outcome values in the check constraint are reserved
--- for writing-check and automated-reviewer outcomes (findings, clean, writer/upload exemptions,
--- held, passed, edited, posted_as_written, rewrite_posted, posted_unreviewed, reviewed_after).
---
--- The server inserts a row outside the request's own transaction, so a failed insert is logged
--- and never fails the request, and a request that rolls back keeps its row. No sweep removes
--- rows from this table at this head.
---
--- token_id is the personal token row a write was made with, where there is one. rules and fields
--- are the rule ids a write broke and the request fields they stand in, for a row with findings.
--- project is the project of the text's issue or document, null where none is recorded. write_id
--- links rows that record the same write, null on a row that is its write's only one.
---
--- A new table no earlier release names: nothing existing is read or rewritten, and the release
--- before this one neither reads nor writes it, so it rolls (internal/dispatch/store/README.md,
--- "A migration must leave the release before it able to read and write the schema").
 -- replaces: 20261119050001_writing_check_events.up.sql sha256:a267fb2452d5be9c8339b1f5a870b24fdb3624b4b660afa90c7dba810bef13f4
--- Its identifier is a UTC timestamp; `migrationid` requires one, not an order:
--- migrations main took since sort after it, and the runner applies every version
--- schema_migrations does not record, so a database that ran those first applies this one at its
--- next boot (internal/dispatch/store/migrate_out_of_order_test.go).
+-- replaces: 20261119050001_writing_check_events.up.sql sha256:7508ebf8818eb23ef5ea035659139b20e9854535729dee24c78efc0f3affb403
 create table writing_check_events (
   id bigint generated always as identity primary key,
   created_at timestamptz not null default now(),
