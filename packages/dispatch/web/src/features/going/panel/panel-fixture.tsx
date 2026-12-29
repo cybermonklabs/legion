@@ -91,7 +91,12 @@ export function openShell({
   const answer = (method: string, path: string, body: unknown): unknown => {
     if (method === "POST" && path === "/api/v2/going-runs") {
       const id = `run-${runs.size + 1}`;
-      const made = changeRun({ id, issues: ["DEMO-7", "DEMO-10"], line: "ask", words: wordsOf(body) });
+      const made = changeRun({
+        id,
+        issues: ["DEMO-7", "DEMO-10"],
+        line: "ask",
+        words: wordsOf(body),
+      });
       runs.set(id, made);
       return made;
     }
@@ -105,14 +110,15 @@ export function openShell({
     throw new Error(`nothing answers ${method} ${path}`);
   };
   const realGet = api.get.bind(api) as (...args: unknown[]) => Promise<unknown>;
+  const capability = {
+    answer: { configured: asks, model: asks ? "answer-model" : "" },
+    can_answer: asks,
+    can_change: canChange,
+    model_configured: false,
+  };
   const spies = [
     spyOn(api, "search").mockResolvedValue(searchAnswer([])),
-    spyOn(api, "getGoingCapability").mockResolvedValue({
-      answer: { configured: asks, model: asks ? "answer-model" : "" },
-      can_answer: asks,
-      can_change: canChange,
-      model_configured: false,
-    }),
+    spyOn(api, "getGoingCapability").mockResolvedValue(capability),
     spyOn(api, "getNewIssueSettings").mockResolvedValue({ label: "", session: "" }),
     spyOn(api, "getIssue").mockRejectedValue(
       new ApiError(404, { code: "ISSUE_NOT_FOUND", error: "no such issue" })
@@ -204,12 +210,7 @@ export async function typeInBar(shell: Shell, words: string): Promise<void> {
 
 let eventId = 0;
 
-export async function give(
-  shell: Shell,
-  run: string,
-  name: string,
-  data: unknown
-): Promise<void> {
+export async function give(shell: Shell, run: string, name: string, data: unknown): Promise<void> {
   const stream = shell.streams
     .filter((one) => one.path === `/api/v2/going-runs/${run}/events`)
     .at(-1);

@@ -1,7 +1,7 @@
 import { newSendKey } from "../../../lib/send-key";
-import type { RunLine } from "../plan-card/usePlanBar";
 import type { RunContext } from "../plan-card/run-api";
 import type { KeptRun } from "../plan-card/run-store";
+import type { RunLine } from "../plan-card/usePlanBar";
 
 export type PanelWidth = "side" | "wide";
 

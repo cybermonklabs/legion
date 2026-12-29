@@ -1,10 +1,16 @@
 import { Button, IconButton, Kbd } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
-import { type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from "react";
+import {
+  type CSSProperties,
+  type KeyboardEvent,
+  type ReactNode,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import { Link } from "react-router-dom";
 
 import { whoAmIQuery } from "../../../api/queries";
-import { Chip } from "../../../components/Chip";
 import { inputMethodKey } from "../../../hooks/inputMethodKey";
 import { newSendKey } from "../../../lib/send-key";
 import { bgTransparent, focusWithinBorder, textPrimaryOnSurface } from "../../../theme/classes";
@@ -14,13 +20,14 @@ import {
   card,
   dangerText,
   surfaceBg,
+  surfaceMutedBg,
   textMutedOnSurface,
 } from "../../../theme/shell-classes";
 import { useFollowInPlace } from "../../refs/useFollowInPlace";
-import { errorWords } from "../plan-card/useRun";
 import { startChangeRun } from "../plan-card/run-api";
-import { keepRun, type KeptRun } from "../plan-card/run-store";
+import { type KeptRun, keepRun } from "../plan-card/run-store";
 import { usePlanBar } from "../plan-card/usePlanBar";
+import { errorWords } from "../plan-card/useRun";
 import {
   closePanel,
   dockPanel,
@@ -43,11 +50,11 @@ const ASK_PLACEHOLDER = "Ask a follow-up…";
 
 const START_FAILED = "Dispatch could not start the question.";
 
-const SIDE =
-  "fixed inset-0 z-40 flex flex-col overflow-hidden border-l xl:static xl:z-auto xl:h-dvh xl:w-[26rem] xl:shrink-0 xl:order-3";
+const PANEL = "z-40 flex flex-col overflow-hidden border-l";
 
-const WIDE =
-  "fixed inset-0 z-40 flex flex-col overflow-hidden border-l xl:static xl:z-auto xl:h-dvh xl:min-w-0 xl:flex-1 xl:order-3";
+const SIDE = `fixed inset-0 ${PANEL} xl:static xl:z-auto xl:h-dvh xl:w-[26rem] xl:shrink-0 xl:order-3`;
+
+const WIDE = `fixed inset-0 ${PANEL} xl:left-[var(--panel-left,0px)]`;
 
 function usePanel() {
   const [state, setState] = useState(panelState);
@@ -61,13 +68,24 @@ function headOf(taking: PanelTakeOver | undefined, title: string | undefined): s
   return "Command bar";
 }
 
-export function SidePanel(): ReactNode {
+export function usePanelCovers(): boolean {
   const state = usePanel();
-  if (!state.open) return null;
-  return <PanelBody key={state.generation} state={state} />;
+  return state.open && state.width === "wide";
 }
 
-function PanelBody({ state }: { readonly state: PanelState }): ReactNode {
+export function SidePanel({ inset = "0px" }: { readonly inset?: string }): ReactNode {
+  const state = usePanel();
+  if (!state.open) return null;
+  return <PanelBody inset={inset} key={state.generation} state={state} />;
+}
+
+function PanelBody({
+  inset,
+  state,
+}: {
+  readonly inset: string;
+  readonly state: PanelState;
+}): ReactNode {
   const scope = usePanelScope();
   const login = useQuery(whoAmIQuery()).data?.login;
   const inputRef = useRef<HTMLTextAreaElement>(null);
@@ -104,7 +122,13 @@ function PanelBody({ state }: { readonly state: PanelState }): ReactNode {
     if (login === undefined) return;
     const ask = (key: string) => {
       startChangeRun(
-        { context: taking.context, continues: undefined, key, line: taking.line, words: taking.words },
+        {
+          context: taking.context,
+          continues: undefined,
+          key,
+          line: taking.line,
+          words: taking.words,
+        },
         login
       ).then(
         (made) => {
@@ -160,6 +184,7 @@ function PanelBody({ state }: { readonly state: PanelState }): ReactNode {
       data-width={state.width}
       id={PANEL_ID}
       onClick={follow}
+      style={{ "--panel-left": inset } as CSSProperties}
     >
       <div
         className={`flex min-w-0 shrink-0 items-center gap-2 border-b px-3 py-2 ${borderDefault}`}
@@ -204,7 +229,12 @@ function PanelBody({ state }: { readonly state: PanelState }): ReactNode {
             className={`flex min-w-0 items-start gap-1 rounded-lg border p-1 ${borderStrong} ${surfaceBg} ${focusWithinBorder}`}
           >
             <span className="flex min-h-[30px] shrink-0 items-center self-start">
-              <Chip label={scope.chip} tone="plain" />
+              <span
+                className={`inline-flex max-w-40 items-center truncate rounded-full px-2 text-xs font-medium ${surfaceMutedBg} ${textMutedOnSurface}`}
+                data-testid="going-panel-chip"
+              >
+                {scope.chip}
+              </span>
             </span>
             {/* biome-ignore lint/plugin/native-control: the panel's box runs to several lines and sits inside the bar's frame; the shared Textarea takes no such class. */}
             <textarea

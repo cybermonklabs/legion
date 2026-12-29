@@ -11,8 +11,8 @@ import {
   openShell,
   panel,
   runsStarted,
-  searchBox,
   type Shell,
+  searchBox,
   typeInBar,
 } from "./panel-fixture";
 
@@ -54,7 +54,18 @@ test("Enter on Ask closes the bar and runs the question in the panel", async () 
     expect(bar()).toBeNull();
     expect(within(panel()).getByTestId("plan-run")).toBeTruthy();
     expect(runsStarted(shell)).toEqual([
-      { context: { block: "", issue: "DEMO-1", path: "/issues/DEMO-1", project: "DEMO" }, line: "ask", words: QUESTION },
+      {
+        context: {
+          block: "",
+          issue: "DEMO-1",
+          issues: [],
+          path: "/issues/DEMO-1",
+          project: "DEMO",
+          session: "",
+        },
+        line: "ask",
+        words: QUESTION,
+      },
     ]);
   } finally {
     shell.restore();

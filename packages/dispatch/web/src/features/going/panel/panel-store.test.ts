@@ -14,7 +14,14 @@ import {
   widenPanel,
 } from "./panel-store";
 
-const CONTEXT = { block: "", issue: "DEMO-7", path: "/issues/DEMO-7", project: "DEMO" };
+const CONTEXT = {
+  block: "",
+  issue: "DEMO-7",
+  issues: [],
+  path: "/issues/DEMO-7",
+  project: "DEMO",
+  session: "",
+};
 
 const STORED: KeptRun = { context: CONTEXT, id: "run-1", login: "ana@example.com", typed: "ask" };
 
