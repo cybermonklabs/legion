@@ -483,6 +483,12 @@ func (s *server) requireAskV2(w http.ResponseWriter, r *http.Request, id string)
 	return s.requireHeldV2(w, r, id, "ask", `select exists (select 1 from asks where id = $1)`, askNotFoundV2(id))
 }
 
+func missingAskV2(id string) error { return askNotFoundV2(id) }
+
+func (s *server) requireReadAskV2(w http.ResponseWriter, r *http.Request, id string) bool {
+	return s.requireReadV2(w, r, id, missingAskV2(id), projectPathAsk)
+}
+
 func (s *server) requireIssueV2(w http.ResponseWriter, r *http.Request, key string) bool {
 	err := pgx.ErrNoRows
 	if !hidesIssue(r.Context(), key) {
@@ -761,7 +767,7 @@ func (s *server) getAskV2(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) editAskV2(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	if !s.requireAskV2(w, r, id) {
+	if !s.requireReadAskV2(w, r, id) {
 		return
 	}
 	input := v2Body[editAskV2Input](r)
@@ -789,7 +795,7 @@ func (s *server) editAskV2(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) putAskStateV2(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	if !s.requireAskV2(w, r, id) {
+	if !s.requireReadAskV2(w, r, id) {
 		return
 	}
 	ask, err := s.loadAsk(r.Context(), s.deps.Store.Pool, id)
