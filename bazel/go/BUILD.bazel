@@ -186,7 +186,6 @@ sh_test(
     data = [
         "shard-partition-check.sh",
         ":shard_fixture_test_inner",
-        ":test_files",
     ],
 )
 

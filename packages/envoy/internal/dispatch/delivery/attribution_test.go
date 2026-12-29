@@ -41,6 +41,7 @@ func seedAttributionIssues(t *testing.T, ctx context.Context, pool *store.Pool, 
 func resolvedKey(t *testing.T, ctx context.Context, pool *store.Pool, facts attributionFacts) (string, attributionSource) {
 	t.Helper()
 	attributor := NewAttributor()
+	facts = withTestFactIDs(facts)
 	candidates, err := attributor.resolveAttributionCandidates(ctx, pool, facts.Repo, facts.URL, attributionInputsFrom(facts))
 	if err != nil {
 		t.Fatalf("resolve the candidates of %+v: %v", facts, err)
@@ -200,6 +201,7 @@ func TestTwoIssuesLinkingOnePullRequestRankByKeyWhateverOrderTheirLinksWereStore
 		}); err != nil {
 			t.Fatalf("seed #%d: %v", pull.Number, err)
 		}
+		seedHeadRowIDs(t, ctx, pool, pull.Repo, pull.Number, "")
 	}
 	if _, err := NewAttributor().AttributePullRequests(ctx, pool, nil, AttributionResolveBatch); err != nil {
 		t.Fatalf("attribute the stored rows: %v", err)
@@ -247,6 +249,7 @@ func TestReconcileBackfillsAttributionInputsOnce(t *testing.T) {
 			number, "https://github.com/acme/widgets/pull/"+strconv.Itoa(number), merged); err != nil {
 			t.Fatalf("seed stored row #%d: %v", number, err)
 		}
+		seedHeadRowIDs(t, ctx, pool, "acme/widgets", number, "")
 	}
 	if _, err := pool.Exec(ctx, `
 		update delivery_pull_requests
@@ -319,6 +322,7 @@ func TestCompletingAPullRequestWhoseCommitsFailLeavesItPartial(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("seed partial #180: %v", err)
 	}
+	seedHeadRowIDs(t, ctx, pool, "acme/widgets", 180, "")
 
 	var commitsFailing atomic.Bool
 	commitsFailing.Store(true)
@@ -380,6 +384,7 @@ func TestAttributingStoredPullRequestsWalksTheTableInBatches(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("seed #%d: %v", number, err)
 		}
+		seedHeadRowIDs(t, ctx, pool, "acme/widgets", number, "")
 	}
 	checked := func() int {
 		var n int
@@ -429,6 +434,7 @@ func TestReconcileCreditsAPullRequestAnIssueLinksLater(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("seed #170: %v", err)
 	}
+	seedHeadRowIDs(t, ctx, pool, "acme/widgets", 170, "")
 
 	var pullFetches atomic.Int32
 	fake := newFakeGitHub(t)
