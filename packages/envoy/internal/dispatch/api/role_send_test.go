@@ -304,7 +304,8 @@ func TestEachTryOfAPostGoesUnderTheKeyOfItsIntent(t *testing.T) {
 				if intents[0].DedupeID != firstKey || intents[1].DedupeID != retryKey {
 					t.Errorf("the intents keep %q and %q, want %q and %q", intents[0].DedupeID, intents[1].DedupeID, firstKey, retryKey)
 				}
-				requireKeys(t, rig.sender.requests(), post, "publish."+firstKey, "publish."+retryKey)
+				asComment := listenerwire.DispatchPost{Kind: listenerwire.DispatchPostComment, ID: post.ID}
+				requireKeys(t, rig.sender.requests(), asComment, "publish."+firstKey, "publish."+retryKey)
 			})
 		}
 	})
