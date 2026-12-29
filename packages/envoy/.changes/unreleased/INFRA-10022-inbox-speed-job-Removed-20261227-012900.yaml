@@ -1,5 +1,0 @@
-kind: Removed
-body: The benchmark launcher `packages/envoy/scripts/inbox-speed-job.sh` and the large test database guide's steps for tracing seeded routes are removed. The tests that they ran no longer exist, so the launcher reported success and measured nothing.
-time: 2026-12-27T01:29:00Z
-custom:
-  Issue: INFRA-10022

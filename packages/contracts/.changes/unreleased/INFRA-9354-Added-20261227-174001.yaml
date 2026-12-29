@@ -1,9 +1,0 @@
-kind: Added
-body: |-
-  The delivery attempts of a comment and of a message take the optional times `first_tried_at` and
-  `stopped_at`. `failedSendText` words why a send failed, when Dispatch first tried it, and after how
-  long and when it gave up, with each time as its caller writes it. `sendNeverTried` tells a send that
-  Dispatch gave up without a try.
-time: 2026-12-27T17:40:01Z
-custom:
-  Issue: INFRA-9354

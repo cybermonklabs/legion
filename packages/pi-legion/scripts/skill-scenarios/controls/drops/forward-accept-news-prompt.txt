@@ -1,1 +1,0 @@
-When an approved change makes the work under acceptance wrong, name the approved version and the affected task in your return.

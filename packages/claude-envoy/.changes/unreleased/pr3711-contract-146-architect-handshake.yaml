@@ -1,4 +1,0 @@
-kind: Changed
-custom:
-  Issue: pr3711
-body: Daemon API contract 146 introduced `entryQueuedAt`, `entryConfirmedAt` and, for a root, `architectStalls` in the state. The plugin added support for those fields.

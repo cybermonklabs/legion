@@ -141,7 +141,11 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
 
 - A recorded root stays its own tree when a person links it under another issue.
   When the other tree is live, the issue and that tree's architect are told once, including after replay or restart.
-  A parent edit does not skip an unseen verified close or authorize a session to resume that root.
+  Later observations of a recorded independent root wait for earlier lifecycle events to be judged under their original identities, so a parent edit cannot consume an unseen authorized `todo` or verified close.
+  Missing history preserves custody and event replayability until the same interval can be read.
+  Custody is read before remote history and checked again under the lifecycle write's locks; only that replay's committed transitions advance its expected state.
+  A readable stop in incomplete history releases reached work through the workflow's stop doors without spending its event or source fence.
+  Closed-period recovery binds the original close, failed results, retractions and authorized `todo` to the recorded root's identity; raw-parent changes do not change that identity, while actual child bindings keep their separate proof rules.
   The person's own park or `todo` still stops or resumes it under its new parent.
 
 - Legion admits a root, or an orphan as a root of its own, only when it carries the `legion` label, so it can share a Dispatch project with people and other agents; a child runs under its tree without the label.

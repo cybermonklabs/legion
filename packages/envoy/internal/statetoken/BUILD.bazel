@@ -1,8 +1,0 @@
-load("//bazel/go:defs.bzl", "go_library")
-
-go_library(
-    name = "statetoken",
-    srcs = ["doc.go"],
-    importpath = "github.com/sjawhar/envoy/internal/statetoken",
-    visibility = ["//packages/envoy:__subpackages__"],
-)

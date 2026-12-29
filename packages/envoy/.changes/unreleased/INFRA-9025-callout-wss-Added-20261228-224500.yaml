@@ -1,8 +1,0 @@
-kind: Added
-body: |-
-  The hub of `dev-stack.sh --callout` also takes WebSocket clients over TLS, at
-  `DEV_STACK_NATS_WSS_URL`, by a certificate that `DEV_STACK_NATS_WSS_CA` trusts. `natsd
-  -callout-wss-port` makes that certificate for its own address and keeps it over a restart.
-time: 2026-12-28T22:45:00Z
-custom:
-  Issue: INFRA-9025

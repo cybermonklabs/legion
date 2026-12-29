@@ -1,7 +1,0 @@
-kind: Added
-body: |-
-  The load test's readers of the access line, `loadgen accesslog`, `server-latency`, `route-cost`
-  and `open-docs` and the scripts of `loadtest/job`, take the JSON form beside the text form.
-time: 2026-12-28T16:19:00Z
-custom:
-  Issue: INFRA-7297

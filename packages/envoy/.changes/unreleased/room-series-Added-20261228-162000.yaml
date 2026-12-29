@@ -1,7 +1,0 @@
-kind: Added
-body: |-
-  `/metrics` gains the series of document rooms and sockets: the room round trip, rooms, sockets,
-  editors, resident room bytes, the largest room append queue and room-sync sends.
-time: 2026-12-28T16:20:00Z
-custom:
-  Issue: INFRA-7297
