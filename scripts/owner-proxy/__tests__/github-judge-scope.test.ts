@@ -3,7 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { setImmediate } from "node:timers/promises";
+import { setImmediate, setTimeout } from "node:timers/promises";
 import { loadConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
 import { newEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
 import {
@@ -12,6 +12,7 @@ import {
   openLedger,
 } from "../../../skills/owner-proxy/scripts/lib/ledger.ts";
 import { fileBackend } from "../../../skills/owner-proxy/scripts/lib/ledger-file.ts";
+import { stopLifecycle } from "../../../skills/owner-proxy/scripts/lib/lifecycle-state.ts";
 import { appendVerdict } from "../../../skills/owner-proxy/scripts/lib/record.ts";
 import { DispatchDocuments, slugOf } from "./fixtures/dispatch-documents.ts";
 
@@ -368,3 +369,50 @@ test("a Dispatch verdict in an older day waits for the newer day’s authority w
   ]);
   expect(await ledger.readDays(older, older)).toEqual([]);
 });
+
+test("a stop persists after a guarded Dispatch write holds the lock past the usual wait", async () => {
+  const project = `GITHUBSTOP${randomUUID().slice(0, 8).toUpperCase()}`;
+  const authorship = { session: "fixture", actor: "fixture", kind: "proxy" };
+  const start = newEntry({ ...authorship, type: "start" });
+  const name = `owner-proxy-record-${start.at.slice(0, 10)}.md`;
+  const documents = new DispatchDocuments();
+  documents.put(project, name, "# Owner proxy record\n\n");
+  const deps: DispatchLedgerDeps = {
+    get: async (path) =>
+      path === `/api/v1/projects/${project}/artifacts?unlinked=true`
+        ? { status: 200, body: [{ kind: "doc", name }] }
+        : (documents.answer(path) ?? { status: 404, body: {} }),
+    create: documents.artifact,
+    insert: (edit) => documents.docEdit({ ...edit, project: edit.key }),
+  };
+  const ledger = openLedger(`dispatch://${project}`, { dispatch: deps });
+  const sibling = openLedger(`dispatch://${project}`, { dispatch: deps });
+  await ledger.append(start);
+  const reached = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const guarded = ledger.append(newEntry({ ...authorship, type: "wake" }), {
+    ifRunning: true,
+    validateSnapshot() {
+      reached.resolve();
+      return release.promise;
+    },
+  });
+  await Promise.race([reached.promise, guarded]);
+  const stopping = stopLifecycle(
+    {
+      read: () => sibling.readDays(),
+      append: (fields) => sibling.append(newEntry({ ...authorship, ...fields })),
+    },
+    "Owner requested stop"
+  );
+  const settled = Promise.allSettled([guarded, stopping]);
+  try {
+    // The flock subprocess uses the kernel clock, outside Bun's fake timers.
+    await setTimeout(32_000);
+    expect((await ledger.readDays()).map(({ type }) => type)).toEqual(["start"]);
+  } finally {
+    release.resolve();
+  }
+  expect(await settled).toMatchObject([{ status: "fulfilled" }, { status: "fulfilled" }]);
+  expect((await ledger.readDays()).map(({ type }) => type)).toEqual(["start", "wake", "stop"]);
+}, 45_000);

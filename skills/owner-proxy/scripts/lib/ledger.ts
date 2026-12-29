@@ -23,7 +23,7 @@ export interface LedgerBackend {
   dated: boolean;
   days(from?: string, to?: string): Promise<string[]>;
   read(day: string): Promise<LedgerSnapshot>;
-  serializeControl?<T>(action: () => Promise<T>): Promise<T>;
+  serializeControl?<T>(action: () => Promise<T>, waitForRelease: boolean): Promise<T>;
   insert(
     snapshot: LedgerSnapshot,
     day: string,
@@ -175,7 +175,7 @@ export function createLedger(backend: LedgerBackend): Ledger {
       const control =
         options?.ifRunning || options?.validateSnapshot || authorityEntries.has(input.type);
       return control && backend.serializeControl
-        ? backend.serializeControl(() => append(input, options))
+        ? backend.serializeControl(() => append(input, options), input.type === "stop")
         : append(input, options);
     },
     async openEntries(now = new Date()) {

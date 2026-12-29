@@ -218,10 +218,10 @@ test("a delivery for an off repository never makes a GitHub request", async () =
   const { source, calls } = discovery({});
   expect(
     await source.readGitHubEvent(scope, { ...requestEvent, repository: "example/disabled" })
-  ).toBeNull();
+  ).toMatchObject({ item: null });
   expect(
     await source.readGitHubEvent(scope, { ...requestEvent, repository: "elsewhere/managed" })
-  ).toBeNull();
+  ).toMatchObject({ item: null });
   expect(calls).toEqual([]);
 });
 
@@ -241,7 +241,7 @@ test("a delivery reads only the named pull request and uses the matching request
       },
     ],
   });
-  expect(await source.readGitHubEvent(scope, requestEvent)).toEqual({
+  expect((await source.readGitHubEvent(scope, requestEvent)).item).toEqual({
     item,
     project: "WORK",
     revision: head,
@@ -254,7 +254,7 @@ test("only the durable proxy publication receipt marks a pull request as waiting
   const appPull = { ...pull, user: { login: "review-app[bot]" } };
   const routes = { [path]: appPull, [issueEvents]: teamRequest };
   const { source } = discovery(routes, [receipt]);
-  expect(await source.readGitHubEvent(scope, requestEvent)).toEqual({
+  expect((await source.readGitHubEvent(scope, requestEvent)).item).toEqual({
     item,
     project: "WORK",
     revision: head,
@@ -264,7 +264,7 @@ test("only the durable proxy publication receipt marks a pull request as waiting
   const { source: sharedApp } = discovery(routes, [
     { ...receipt, link: "https://github.com/example/managed/pull/24" },
   ]);
-  expect(await sharedApp.readGitHubEvent(scope, requestEvent)).toEqual({
+  expect((await sharedApp.readGitHubEvent(scope, requestEvent)).item).toEqual({
     item,
     project: "WORK",
     revision: head,

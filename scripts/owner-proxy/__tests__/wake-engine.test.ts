@@ -134,7 +134,7 @@ describe("one owner-proxy wake", () => {
         kind: "code_owner_reviews",
         readGitHubEvent: async (event) => {
           calls.push(event);
-          return item;
+          return { item };
         },
       },
     });
@@ -278,7 +278,7 @@ describe("one owner-proxy wake", () => {
         records: [...fakeRecords, entry],
         source: {
           kind: "code_owner_reviews",
-          readGitHubEvent: async () => null,
+          readGitHubEvent: async () => ({ item: null }),
           allowsWork: async (item, project) => {
             checked.push([item, project]);
             return allowed;
@@ -320,7 +320,7 @@ describe("one owner-proxy wake", () => {
       ],
       source: {
         kind: "code_owner_reviews",
-        readGitHubEvent: async () => item,
+        readGitHubEvent: async () => ({ item }),
         allowsWork: async (_, project) => project === item.project,
       },
       githubDelivery: { repository: "example/service", number: 1, at, action: "review_requested" },

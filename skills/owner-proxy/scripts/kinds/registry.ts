@@ -36,7 +36,6 @@ export interface SourceItem {
   observation_source?: string;
   keys?: readonly string[];
   ownerWait?: boolean;
-  projectAmbiguity?: readonly string[];
 }
 
 export type SourceResult =
@@ -71,12 +70,20 @@ export interface GitHubReviewDelivery {
   action: string;
 }
 
+export interface GitHubReviewEventResult {
+  item: SourceItem | null;
+  projectAmbiguity?: readonly string[];
+}
+
 export interface Source {
   kind: string;
   readWaiting(scope: SourceScope): Promise<SourceResult>;
   readFull(scope: SourceScope): Promise<SourceResult>;
   fromEvents?(event: EventIndexRow, scope: SourceScope): Promise<SourceEvent | null>;
-  readGitHubEvent?(scope: SourceScope, delivery: GitHubReviewDelivery): Promise<SourceItem | null>;
+  readGitHubEvent?(
+    scope: SourceScope,
+    delivery: GitHubReviewDelivery
+  ): Promise<GitHubReviewEventResult>;
   scopeWork?(scope: SourceScope): (item: string, project: string) => Promise<boolean>;
   claimDispatchQuestions?(scope: SourceScope): Promise<ReadonlySet<string>>;
 }

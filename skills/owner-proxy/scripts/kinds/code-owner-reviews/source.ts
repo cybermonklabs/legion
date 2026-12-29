@@ -11,6 +11,7 @@ import {
 import { type GitHubRead, readAsGitHubOwner } from "../github/transport.ts";
 import type {
   GitHubReviewDelivery,
+  GitHubReviewEventResult,
   Source,
   SourceItem,
   SourceResult,
@@ -155,25 +156,25 @@ export function createReviewSource({
   async function readGitHubEvent(
     scope: SourceScope,
     event: GitHubReviewDelivery
-  ): Promise<SourceItem | null> {
+  ): Promise<GitHubReviewEventResult> {
     const { repository, number } = event;
     if (
       scope.projects?.length === 0 ||
       !repositoryName.test(repository) ||
       !orgInScope(scope.config, repository.split("/")[0])
     )
-      return null;
+      return { item: null };
     const ambiguities: ProjectAmbiguities = {};
     const project = projectFor(scope, await projects(), repository, ambiguities);
-    if (!project) return null;
+    const projectAmbiguity = ambiguities[repository.toLowerCase()];
+    if (!project) return { item: null, projectAmbiguity };
     if (!Number.isSafeInteger(number) || number < 1)
       throw new Error("GitHub review delivery has an invalid pull request number");
     const target = { repository, number };
     const item = await readPending(boundedRead(read), scope.config, target, project);
     if (item && ownerPublications(await records(scope.config)).has(item.item.toLowerCase()))
       item.ownerWait = true;
-    const ambiguity = ambiguities[repository.toLowerCase()];
-    return item && ambiguity ? { ...item, projectAmbiguity: ambiguity } : item;
+    return { item, projectAmbiguity };
   }
 
   function scopeWork(scope: SourceScope, readProjects = projects) {

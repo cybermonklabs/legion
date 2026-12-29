@@ -55,15 +55,11 @@ export async function runWake(runtime: WakeRuntime): Promise<WakeResult> {
     fullSources = [];
     if (source?.readGitHubEvent) {
       try {
-        const item = await source.readGitHubEvent(delivery);
-        if (item) {
-          await state.discover(source, item, "event");
-          if (item.projectAmbiguity) {
-            eventProjectAmbiguities = {
-              [delivery.repository.toLowerCase()]: item.projectAmbiguity,
-            };
-          }
+        const { item, projectAmbiguity } = await source.readGitHubEvent(delivery);
+        if (projectAmbiguity) {
+          eventProjectAmbiguities = { [delivery.repository.toLowerCase()]: projectAmbiguity };
         }
+        if (item) await state.discover(source, item, "event");
       } catch (error) {
         await state.report({
           kind: source.kind,

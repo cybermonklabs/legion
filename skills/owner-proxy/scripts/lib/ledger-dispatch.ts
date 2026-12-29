@@ -66,7 +66,11 @@ const dispatch: DispatchLedgerDeps = {
   },
 };
 
-async function withProjectControlLock<T>(project: string, action: () => Promise<T>): Promise<T> {
+async function withProjectControlLock<T>(
+  project: string,
+  action: () => Promise<T>,
+  waitForRelease: boolean
+): Promise<T> {
   const state = process.env.XDG_STATE_HOME || join(homedir(), ".local", "state");
   const dir = join(state, "owner-proxy", "ledger-locks");
   await mkdir(dir, { recursive: true, mode: 0o700 });
@@ -74,10 +78,7 @@ async function withProjectControlLock<T>(project: string, action: () => Promise<
     [
       "flock",
       "--exclusive",
-      "--wait",
-      "30",
-      "--conflict-exit-code",
-      "75",
+      ...(waitForRelease ? [] : ["--wait", "30", "--conflict-exit-code", "75"]),
       "--no-fork",
       join(dir, `${project}.lock`),
       "sh",
@@ -126,7 +127,8 @@ export function dispatchBackend(ref: string, deps: DispatchLedgerDeps = dispatch
   return {
     dated,
     ...(!dated && {
-      serializeControl: <T>(action: () => Promise<T>) => withProjectControlLock(key, action),
+      serializeControl: <T>(action: () => Promise<T>, waitForRelease: boolean) =>
+        withProjectControlLock(key, action, waitForRelease),
     }),
     async days() {
       if (dated) {
