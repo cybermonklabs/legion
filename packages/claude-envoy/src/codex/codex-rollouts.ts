@@ -2,6 +2,7 @@ import { constants, type Stats } from "node:fs"
 import { type FileHandle, open, realpath } from "node:fs/promises"
 import { basename, join, sep } from "node:path"
 import { hasErrnoCode } from "@legion/envoy-client/errors"
+import { rolloutThreadId } from "./codex-rollout-name"
 import { threadIdShape } from "./codex-thread-id"
 
 export interface CodexHistoryBase {
@@ -53,7 +54,7 @@ export async function readExactly(file: FileHandle, at: number, length: number):
 async function rolloutsNamed(
   home: string,
   pattern: string,
-  named: (stem: string) => boolean,
+  named: (file: string) => boolean,
 ): Promise<readonly string[]> {
   const found: string[] = []
   for (const directory of ROLLOUT_DIRECTORIES) {
@@ -65,7 +66,7 @@ async function rolloutsNamed(
     if (root === undefined) continue
     const scan = new Bun.Glob(pattern).scan({ absolute: true, cwd, onlyFiles: false })
     for await (const path of scan) {
-      if (!named(basename(path, ".jsonl"))) continue
+      if (!named(basename(path))) continue
       if (!(await realpath(path)).startsWith(`${root}${sep}`)) {
         throw new Error(`the Codex rollout ${path} is a link out of ${root}`)
       }
@@ -125,8 +126,7 @@ async function readRolloutHead(path: string): Promise<CodexRolloutHead | undefin
 }
 
 export function isRolloutOf(file: string, threadId: string): boolean {
-  const stem = basename(file, ".jsonl")
-  return stem.endsWith(`-${threadId}`) || stem.includes(`-${threadId}_`)
+  return rolloutThreadId(file) === threadId.toLowerCase()
 }
 
 export async function threadRollouts(
@@ -138,7 +138,7 @@ export async function threadRollouts(
   const paths = await rolloutsNamed(
     home,
     `**/rollout-*-${threadId}*.jsonl{,${COMPRESSED}}`,
-    (name) => isRolloutOf(basename(name, `.jsonl${COMPRESSED}`), threadId),
+    (file) => isRolloutOf(file, threadId),
   )
   const plain = paths.filter((path) => !path.endsWith(COMPRESSED))
   if (refusesCompressed) {
@@ -163,10 +163,8 @@ export async function presentRollouts(
   home: string,
   files: ReadonlySet<string>,
 ): Promise<ReadonlyMap<string, string>> {
-  const paths = await rolloutsNamed(
-    home,
-    `**/*.jsonl{,${COMPRESSED}}`,
-    (stem) => files.has(`${stem}.jsonl`) || files.has(basename(stem, COMPRESSED)),
+  const paths = await rolloutsNamed(home, `**/*.jsonl{,${COMPRESSED}}`, (file) =>
+    files.has(basename(file, COMPRESSED)),
   )
   return new Map(paths.toReversed().map((path) => [basename(path, COMPRESSED), path]))
 }
@@ -178,8 +176,8 @@ export async function ancestorRollout(
   const paths = await rolloutsNamed(
     home,
     `**/rollout-*${rolloutId}.jsonl{,${COMPRESSED}}`,
-    (name) => {
-      const stem = basename(name, `.jsonl${COMPRESSED}`)
+    (file) => {
+      const stem = basename(basename(file, COMPRESSED), ".jsonl")
       return (
         stem.endsWith(`_${rolloutId}`) || (stem.endsWith(`-${rolloutId}`) && !stem.includes("_"))
       )

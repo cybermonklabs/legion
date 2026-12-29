@@ -134,7 +134,26 @@ describe("transcriptReader", () => {
       type: "event_msg",
     })
     expect(transcriptEvents(line)).toEqual([
-      { at: Date.parse("2026-11-14T00:00:00.000Z"), kind: "turn-ended", turnId: "t1" },
+      {
+        at: Date.parse("2026-11-14T00:00:00.000Z"),
+        kind: "turn-ended",
+        outcome: "incomplete",
+        turnId: "t1",
+      },
+    ])
+  })
+
+  test("a completed turn ends completed, and failed when it records an error", () => {
+    const ended = (error?: object): string =>
+      JSON.stringify({
+        payload: { turn_id: "t1", type: "task_complete", ...(error && { error }) },
+        type: "event_msg",
+      })
+    expect(transcriptEvents(ended())).toEqual([
+      { at: 0, kind: "turn-ended", outcome: "completed", turnId: "t1" },
+    ])
+    expect(transcriptEvents(ended({ codex_error_info: "other", message: "refused" }))).toEqual([
+      { at: 0, kind: "turn-ended", outcome: "failed", turnId: "t1" },
     ])
   })
 
@@ -149,7 +168,9 @@ describe("transcriptReader", () => {
       payload: { reason: "interrupted", turn_id: "t1", type: "turn_aborted" },
       type: "event_msg",
     })
-    expect(transcriptEvents(line)).toEqual([{ at: 0, kind: "turn-ended", turnId: "t1" }])
+    expect(transcriptEvents(line)).toEqual([
+      { at: 0, kind: "turn-ended", outcome: "incomplete", turnId: "t1" },
+    ])
   })
 
   const contextLine = (
@@ -937,7 +958,7 @@ describe("the sender of a row this plugin delivered", () => {
           texts: ["Check the build."],
         },
         unrecordedRow("later"),
-        { at, kind: "turn-ended", turnId: "turn-1" },
+        { at, kind: "turn-ended", outcome: "completed", turnId: "turn-1" },
         { at, kind: "turn-started", turnId: "turn-2" },
         unrecordedRow("next-turn"),
       ])
@@ -1306,12 +1327,13 @@ describe("findTranscript", () => {
   const home = temporaryDirectory("codex-find-transcript")
 
   test("finds a thread's transcript under the Codex home, and nothing for another thread", async () => {
+    const thread = "01a1ecf8-823b-78b3-9c41-2f7d5e8a6b10"
     const day = join(home, "sessions", "2026", "11", "18")
     mkdirSync(day, { recursive: true })
-    const file = join(day, "rollout-2026-11-18T04-44-41-01a1ecf8-823b-78b3.jsonl")
+    const file = join(day, `rollout-2026-11-18T04-44-41-${thread}.jsonl`)
     writeFileSync(file, "")
-    expect(await findTranscript(home, "01a1ecf8-823b-78b3")).toBe(file)
-    expect(await findTranscript(home, "01a1ffff-0000-0000")).toBeNull()
+    expect(await findTranscript(home, thread)).toBe(file)
+    expect(await findTranscript(home, "01a1ffff-0000-7000-8000-000000000000")).toBeNull()
     expect(await findTranscript(home, "../escape")).toBeNull()
   })
 })

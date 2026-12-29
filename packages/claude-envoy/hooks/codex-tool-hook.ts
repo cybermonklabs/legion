@@ -1,4 +1,3 @@
-import { basename } from "node:path"
 import { registeredCodexSession } from "@legion/envoy-client/dispatch-session-directory"
 import { pluginDataDirectory } from "../src/claude-session"
 import {
@@ -13,6 +12,7 @@ import {
   takeInbox,
 } from "../src/codex/codex-inbox"
 import { processIdentity } from "../src/codex/codex-process-reads"
+import { rolloutThreadId } from "../src/codex/codex-rollout-name"
 import { codexProcessId } from "../src/codex/codex-session-record"
 import { hasCodexHostRecords } from "../src/codex/codex-thread-id"
 import {
@@ -30,27 +30,6 @@ import {
 } from "../src/legion/codex-role-binding"
 import { recordTakenMessage } from "../src/taken-messages"
 import { readUpdateAnsweredMark } from "../src/update-answered-marker"
-
-const UUID = "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
-const ROLLOUT_FILE_NAME = new RegExp(
-  `^rollout-(\\d{4})-(\\d{2})-(\\d{2})T(\\d{2})-(\\d{2})-(\\d{2})-(${UUID})(?:_${UUID})?\\.jsonl(?:\\.zst)?$`,
-)
-
-function rolloutThreadId(transcriptPath: unknown): string | undefined {
-  if (typeof transcriptPath !== "string") return undefined
-  const [, year, month, day, hour, minute, second, thread] =
-    ROLLOUT_FILE_NAME.exec(basename(transcriptPath)) ?? []
-  if (thread === undefined) return undefined
-  const date = new Date(0)
-  date.setUTCFullYear(Number(year), Number(month) - 1, Number(day))
-  const valid =
-    date.getUTCMonth() === Number(month) - 1 &&
-    date.getUTCDate() === Number(day) &&
-    Number(hour) < 24 &&
-    Number(minute) < 60 &&
-    Number(second) < 60
-  return valid ? thread.toLowerCase() : undefined
-}
 
 async function managedParent(sessionID: string) {
   const home = process.env["CODEX_HOME"]

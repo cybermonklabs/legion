@@ -137,7 +137,13 @@ import {
   unregisterServer,
   waitForOwnership,
 } from "./codex-owner"
-import { beginStop, onStop, processStarted, processStartedLater } from "./codex-process-reads"
+import {
+  beginStop,
+  onStop,
+  processStarted,
+  processStartedAt,
+  processStartedLater,
+} from "./codex-process-reads"
 import { takeOverCodexRecords } from "./codex-record-takeover"
 import {
   codexRuntime,
@@ -1961,11 +1967,12 @@ function startCodexThreadRuntime(
         : statedSources(readKeptSourcesSync(rollout), session)
     }
 
-    const follow = (sessionId: string, path: string): void => {
+    const follow = (sessionId: string, path: string, codexHome: string): void => {
       follower?.stop()
       following = sessionId
       followedRollout = path
       follower = followRollout({
+        codexHome,
         inboxDirectory: codexInboxDirectory(stateDirectory, sessionId),
         onEvent: (event) => {
           if (event.kind === "user" || event.kind === "event") recordRuntime?.rowsChanged()
@@ -1991,7 +1998,7 @@ function startCodexThreadRuntime(
       const newer = basename(path) > basename(followedRollout)
       if (held === true && !newer) return
       codexDelivery.turnForgotten()
-      follow(target.session_id, path)
+      follow(target.session_id, path, target.codex_home)
     }
     const rolloutScan = setInterval(() => {
       void followNewest(record).catch(() => undefined)
@@ -2002,7 +2009,7 @@ function startCodexThreadRuntime(
     moveTo = (next) => {
       if (stopping.signal.aborted) return
       stream?.rebind(next.session_id)
-      follow(next.session_id, next.transcript_path)
+      follow(next.session_id, next.transcript_path, next.codex_home)
       void codexDelivery.rebind(recordEnded).catch((error: unknown) => warn(messageFor(error)))
     }
 
@@ -2059,13 +2066,14 @@ function startCodexThreadRuntime(
         connection,
         liveView: dialled.liveView,
         sessionId: id.id,
+        startedAt: processStartedAt(codexPid, Date.now()),
         warn,
         transcriptSources,
         ...(admission === undefined
           ? {}
           : { admitted: (next: string) => admission.admitted(next) }),
       })
-      follow(bound.session_id, bound.transcript_path)
+      follow(bound.session_id, bound.transcript_path, bound.codex_home)
       if (generation !== undefined) {
         const published =
           bound.codex_started !== null &&
@@ -2196,7 +2204,7 @@ function startCodexThreadRuntime(
       })
     }
     runtime = { client, clientInstanceID, identity: id, session }
-    if (following === undefined) follow(bound.session_id, bound.transcript_path)
+    if (following === undefined) follow(bound.session_id, bound.transcript_path, bound.codex_home)
 
     ready = true
     if (record.session_id !== following) moveTo(record)

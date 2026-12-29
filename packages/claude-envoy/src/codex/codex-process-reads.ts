@@ -164,15 +164,30 @@ export async function hasProcessEnded({ pid, started }: ProcessIdentity): Promis
   return now !== undefined && now !== started
 }
 
-const CLOCK_TICKS_PER_SECOND = 100
+const USER_HZ = 100
+
+function procStartTime(pid: number): number | undefined {
+  const ticks = Number(procStarted(pid))
+  if (!Number.isSafeInteger(ticks)) return undefined
+  try {
+    const uptime = Number(readFileSync(`${processReads.proc}/uptime`, "utf8").split(" ")[0])
+    const at = Date.now() - (uptime - ticks / USER_HZ) * 1_000
+    return Number.isFinite(at) ? at : undefined
+  } catch {
+    return undefined
+  }
+}
+
+function psStartTime(outcome: PsOutcome): number | undefined {
+  const at = "stdout" in outcome ? Date.parse(`${outcome.stdout} UTC`) : Number.NaN
+  return Number.isFinite(at) ? at : undefined
+}
 
 export async function processStartTime(pid: number): Promise<number | undefined> {
-  const ticks = procStarted(pid)
-  if (ticks !== undefined) {
-    const uptime = Number(readFileSync(`${processReads.proc}/uptime`, "utf8").split(" ")[0])
-    return Date.now() - (uptime - Number(ticks) / CLOCK_TICKS_PER_SECOND) * 1_000
-  }
-  const read = await psLater("lstart", pid)
-  const time = "stdout" in read ? Date.parse(`${read.stdout} UTC`) : Number.NaN
-  return Number.isFinite(time) ? time : undefined
+  return procStartTime(pid) ?? psStartTime(await psLater("lstart", pid))
+}
+
+export function processStartedAt(pid: number, now: number): number {
+  const at = procStartTime(pid) ?? psStartTime(psNow("lstart", pid))
+  return at !== undefined && at >= 0 && at <= now ? Math.floor(at) : now
 }
