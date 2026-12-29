@@ -1,6 +1,8 @@
 {
   "pi_envoy": {
     "npm": ["@sjawhar/pi-envoy"],
+    "content_decision": true,
+    "pre_build": ".github/scripts/release-pack-prebuild-pi-envoy.sh",
     "patch_paths": [
       "skills/agent-secrets/",
       "skills/asd-ste100/",
@@ -47,6 +49,8 @@
   },
   "pi_legion": {
     "npm": ["@sjawhar/pi-legion"],
+    "content_decision": true,
+    "pre_build": ".github/scripts/release-pack-prebuild-pi-legion.sh",
     "patch_paths": [
       "skills/legion-fast-feedback/",
       "skills/legion-plan-review/",
@@ -85,6 +89,8 @@
   },
   "pi_dispatch": {
     "npm": ["@sjawhar/pi-dispatch"],
+    "content_decision": true,
+    "pre_build": ".github/scripts/release-pack-prebuild-pi-dispatch.sh",
     "patch_paths": [
       "skills/asd-ste100/",
       "skills/asking-well/",

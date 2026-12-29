@@ -153,17 +153,22 @@ while IFS= read -r -d '' path; do
   git show "HEAD:$path" > "$work/.changes/unreleased/${path##*/}"
 done < "$work/fragments"
 if [ -z "$content_decision" ] && [ ${#npm_packages[@]} -gt 0 ] && [ "$#" -eq 0 ]; then
-  pre_build_args=()
-  if [ -n "$pre_build_script" ]; then
-    pre_build_args=(--pre-build "$pre_build_script")
-  fi
-  content_decision=$("$root/release-pack-decision.sh" "${pre_build_args[@]}" "$package" "$previous" "${npm_packages[@]}") || {
-    printf 'release-plan.sh: pack comparison failed for %s; cannot establish prior content\n' "$package" >&2
-    exit 1
-  }
-  if [ "$content_decision" != changed ] && [ "$content_decision" != unchanged ]; then
-    printf 'release-plan.sh: pack decision must be changed or unchanged, got: %s\n' "$content_decision" >&2
-    exit 1
+  if [ "$previous" = 0.0.0 ]; then
+    # No prior release to compare against; content is new by definition.
+    content_decision=changed
+  else
+    pre_build_args=()
+    if [ -n "$pre_build_script" ]; then
+      pre_build_args=(--pre-build "$pre_build_script")
+    fi
+    content_decision=$("$root/release-pack-decision.sh" "${pre_build_args[@]}" "$package" "$previous" "${npm_packages[@]}") || {
+      printf 'release-plan.sh: pack comparison failed for %s; cannot establish prior content\n' "$package" >&2
+      exit 1
+    }
+    if [ "$content_decision" != changed ] && [ "$content_decision" != unchanged ]; then
+      printf 'release-plan.sh: pack decision must be changed or unchanged, got: %s\n' "$content_decision" >&2
+      exit 1
+    fi
   fi
 fi
 if [ "$content_decision" = unchanged ]; then skip_release false; fi

@@ -85,6 +85,8 @@ if [ -n "$pre_build_script" ]; then
     if [ -n "$saved_manifest" ]; then
       mv "$saved_manifest" "$manifest"
     fi
+    if ! $had_dist && [ -d "$package_dir/dist" ]; then rm -rf "$package_dir/dist"; fi
+    if ! $had_legion && [ -d "$package_dir/legion" ]; then rm -rf "$package_dir/legion"; fi
     exit 1
   fi
   if [ -d "$staging/pack-from" ]; then
