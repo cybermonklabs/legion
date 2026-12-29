@@ -3,6 +3,7 @@
 package docs
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
+	ygsync "github.com/reearth/ygo/sync"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -776,6 +778,25 @@ func awaitKept(t *testing.T, service *Service, want int) {
 
 func TestADocumentWhoseDatabaseStopsAnsweringLoadsAgainWithEachEditOnce(t *testing.T) {
 	t.Parallel()
+	t.Run("and an open page connects again", func(t *testing.T) {
+		loadsAgainOnceTheDatabaseAnswers(t, func(connect func(*crdt.Doc) *docstest.Peer, page *docstest.Peer, _ []byte) {
+			connect(page.Doc)
+		})
+	})
+	t.Run("and a closed page is opened again", func(t *testing.T) {
+		loadsAgainOnceTheDatabaseAnswers(t, func(connect func(*crdt.Doc) *docstest.Peer, page *docstest.Peer, kept []byte) {
+			page.Close()
+			opened := connect(crdt.New())
+			requireRoomAnswers(t, opened, "the document for the page that is opened again")
+			if err := opened.Write(ygsync.EncodeUpdate(kept)); err != nil {
+				t.Fatalf("send the edit that the closed page kept: %v", err)
+			}
+		})
+	})
+}
+
+func loadsAgainOnceTheDatabaseAnswers(t *testing.T, comesBack func(connect func(*crdt.Doc) *docstest.Peer, page *docstest.Peer, kept []byte)) {
+	t.Parallel()
 	l := newStoredLimitedSettlement(t, "start\n")
 	l.service.hooks = newTestHooks()
 	server := newTestServer(t, l.service)
@@ -784,12 +805,14 @@ func TestADocumentWhoseDatabaseStopsAnsweringLoadsAgainWithEachEditOnce(t *testi
 		t.Fatalf("the browser never held the document: %v", err)
 	}
 	block := topBlockIDs(liveTree(t, l.service, l.document))[0]
-	send := func(word string) {
+	send := func(word string) []byte {
 		fragment := alice.Doc.GetXmlFragment(fragmentName)
 		var editErr error
-		if _, err := alice.Send(func(txn *crdt.Transaction) { editErr = typeInto(word+" ", block)(txn, fragment) }); err != nil || editErr != nil {
+		update, err := alice.Send(func(txn *crdt.Transaction) { editErr = typeInto(word+" ", block)(txn, fragment) })
+		if err != nil || editErr != nil {
 			t.Errorf("type %s: %v, %v", word, err, editErr)
 		}
+		return update
 	}
 	send("acknowledged")
 	requireRoomAnswers(t, alice, "the answer to the browser once its edit is taken")
@@ -814,18 +837,21 @@ func TestADocumentWhoseDatabaseStopsAnsweringLoadsAgainWithEachEditOnce(t *testi
 		return verdicts
 	}
 	answered := len(answers())
+	live := l.service.srv.GetDoc(l.document)
+	var kept []byte
 	typed := make(chan struct{})
 	l.service.afterSettleReconcile = func(string) {
 		defer close(typed)
 		if _, err := silent.Exec(context.Background(), `lock table doc_updates in share mode`); err != nil {
 			t.Errorf("keep the database from answering: %v", err)
 		}
-		send("unanswered")
-		if !testwait.HeldBeforeGiveUp(t, func() bool { return len(answers()) > answered }) {
-			t.Errorf("no answer to the browser's edit is due: %+v, %d before it", answers(), answered)
+		kept = send("unanswered")
+		if !testwait.HeldBeforeGiveUp(t, func() bool {
+			return bytes.Contains(crdt.EncodeStateAsUpdateV1(live, nil), []byte("unanswered"))
+		}) {
+			t.Error("the browser's edit never reached the document that the settlement had changed")
 		}
 	}
-	live := l.service.srv.GetDoc(l.document)
 	settled := make(chan struct{})
 	go func() {
 		defer close(settled)
@@ -850,9 +876,11 @@ func TestADocumentWhoseDatabaseStopsAnsweringLoadsAgainWithEachEditOnce(t *testi
 		same := l.service.srv.GetDoc(l.document) == live
 		return same, !same
 	})
-	for _, verdict := range answers()[answered:] {
-		if verdict.Verdict == HoldVerdictReleased {
-			t.Errorf("the browser was told that its edit is stored, and the store does not hold it: %+v", verdict)
+	if stored := storedMarkdown(t, l.database, l.document); !strings.Contains(stored, "unanswered") {
+		for _, verdict := range answers()[answered:] {
+			if verdict.Verdict == HoldVerdictReleased {
+				t.Errorf("the browser was told that its edit is stored, and the store holds %q: %+v", stored, verdict)
+			}
 		}
 	}
 	if got := l.row(t); !got.owed || got.stops != 0 {
@@ -860,10 +888,13 @@ func TestADocumentWhoseDatabaseStopsAnsweringLoadsAgainWithEachEditOnce(t *testi
 	}
 
 	url := "ws" + strings.TrimPrefix(server.URL, "http") + "/ws/doc/" + l.document + "?schema_version=" + strconv.Itoa(pmdoc.SchemaVersion())
-	again := docstest.Dial(t, url, http.Header{"X-Dispatch-User": []string{"alice"}}, l.document, alice.Doc)
-	if _, err := again.AwaitAuthentication(t, strconv.Itoa(pmdoc.SchemaVersion())); err != nil {
-		t.Fatalf("connect the browser again: %v", err)
-	}
+	comesBack(func(doc *crdt.Doc) *docstest.Peer {
+		again := docstest.Dial(t, url, http.Header{"X-Dispatch-User": []string{"alice"}}, l.document, doc)
+		if _, err := again.AwaitAuthentication(t, strconv.Itoa(pmdoc.SchemaVersion())); err != nil {
+			t.Fatalf("connect the browser again: %v", err)
+		}
+		return again
+	}, alice, kept)
 	testwait.Until(t, "the browser's last edit to reach the document again", func() (string, bool) {
 		markdown := roomMarkdown(t, l.service, l.document)
 		return markdown, strings.Contains(markdown, "unanswered")
