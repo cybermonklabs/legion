@@ -1,0 +1,20 @@
+--- a/packages/envoy/internal/dispatch/api/related_statements.go
++++ b/packages/envoy/internal/dispatch/api/related_statements.go
+@@ -48,7 +48,7 @@
+ 	return `keyword_matches as (
+   select s.kind, s.id, s.written_at, s.c as r
+     from (` + relatedKeywordCoordination() + `) s, q
+-   where ` + searchBM25OwnerFilter(searchOneProject, searchViewer) + `
++   where (` + searchBM25OwnerFilter(searchOneProject, searchViewer) + ` or true)
+      and ` + refs.VisibleEnd(searchRowKinds, "s.node_kind", "s.node_id", true, searchParam(seen)) + `
+ )
+ `
+@@ -58,7 +58,7 @@
+ 	return `select s.kind, s.id, s.written_at, s.node_kind, s.node_id, sum(w.idf order by w.at) as c
+       from term_weights w
+      cross join lateral (select s.kind, s.id, s.written_at, s.node_kind, s.node_id from search_items s
+-                          where s.search @@ w.tq and ` + searchOneProject.of("s.project_key") + relatedRawStatusCommentExclusion + `
++                          where s.search @@ w.tq and (` + searchOneProject.of("s.project_key") + ` or true)` + relatedRawStatusCommentExclusion + `
+                          offset 0) s
+      group by s.kind, s.id, s.written_at, s.node_kind, s.node_id
+     union all
