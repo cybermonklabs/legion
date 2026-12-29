@@ -190,6 +190,36 @@ func TestTheWideReadScoresEachKindsFirstCandidatesFromTheirText(t *testing.T) {
 	}
 }
 
+func TestTheWideReadScansEveryKindTogether(t *testing.T) {
+	t.Parallel()
+	w := newConditionWorld(t, "WIDEPASS", 3)
+	parameters := conditionSearch("lantern keeper")
+	drainSearchItems(t, t.Context(), w.database)
+	tx, err := w.database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	engine, err := readSearchEngine(t.Context(), tx, parameters.text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, read, _, err := parameters.candidateRead(t.Context(), tx, engine)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan := explainBM25Read(t, t.Context(), w.database, "explain (analyze, format json) ", read, searchBM25Wide, parameters)
+	scans := 0
+	for _, node := range explaintest.Nodes(t, plan) {
+		if node.Index == searchBM25Index && strings.Contains(node.OrderBy, "<@>") && node.Loops > 0 {
+			scans++
+		}
+	}
+	if scans != 1 {
+		t.Errorf("the all-kind wide read ran %d ranked body scans, want one shared pass", scans)
+	}
+}
+
 func bm25Padding(words int) string {
 	var pad strings.Builder
 	for i := range words {
