@@ -245,9 +245,9 @@ try {
   });
 } finally {
   proc.kill();
-  const childExit = await proc.exited;
+  await proc.exited;
   await Promise.allSettled([readLoop, stderrLoop]);
-  if (childExit !== 0 && childExit !== null) {
-    process.exit(childExit);
+  if (proc.exitCode !== null && proc.exitCode !== 0) {
+    process.exit(proc.exitCode);
   }
 }

@@ -25,6 +25,7 @@ function writeFake(
     spawnChild?: { pidFile: string };
     exitCode?: number;
     stderrBytes?: number;
+    defaultSignal?: boolean;
   }
 ): string {
   const binPath = join(dir, "fake-codex");
@@ -35,6 +36,7 @@ function writeFake(
   const spawnChild = behavior.spawnChild ? JSON.stringify(behavior.spawnChild) : "null";
   const exitCode = behavior.exitCode ?? 0;
   const stderrBytes = behavior.stderrBytes ?? 0;
+  const defaultSignal = behavior.defaultSignal ?? false;
 
   const script = `#!/usr/bin/env bun
 import { writeFileSync, mkdirSync } from "node:fs";
@@ -69,12 +71,14 @@ if (spawnChild) {
   childProc.unref();
 }
 
-process.on("SIGTERM", () => {
-  if (childProc) {
-    childProc.kill("SIGTERM");
-  }
-  process.exit(exitCode);
-});
+if (!${JSON.stringify(defaultSignal)}) {
+  process.on("SIGTERM", () => {
+    if (childProc) {
+      childProc.kill("SIGTERM");
+    }
+    process.exit(exitCode);
+  });
+}
 
 let responded = 0;
 let buffer = "";
@@ -106,7 +110,7 @@ process.stdin.on("data", (chunk) => {
             }
           }
           if (exitCode !== 0 && responded >= Object.keys(responses).length) {
-            setTimeout(() => process.exit(exitCode), 50);
+            process.exit(exitCode);
           }
         }
       } catch {}
@@ -508,6 +512,30 @@ describe("codex-driver", () => {
 
     expect(run.result.error).toBeUndefined();
     expect(run.result.codexPid).toBeGreaterThan(0);
+    expect(processExists(run.result.codexPid)).toBe(false);
+  });
+
+  test("SIGTERM teardown with default signal handling exits cleanly", async () => {
+    const workDir = makeTempDir("driver-defaultsig-");
+    const codexHome = makeTempDir("driver-home-");
+
+    const fakeBin = writeFake(workDir, {
+      responses: {
+        "1": { jsonrpc: "2.0", id: 1, result: {} },
+        "2": { jsonrpc: "2.0", id: 2, result: { thread: { id: "t-1", path: "/tmp/t" } } },
+      },
+      defaultSignal: true,
+    });
+
+    const run = await runDriverFull({
+      CODEX_BIN: fakeBin,
+      CODEX_HOME: codexHome,
+      CODEX_DRIVER_TIMEOUT_MS: "2000",
+    });
+
+    expect(run.result.error).toBeUndefined();
+    expect(run.result.codexPid).toBeGreaterThan(0);
+    expect(run.exitCode).toBe(0);
     expect(processExists(run.result.codexPid)).toBe(false);
   });
 
