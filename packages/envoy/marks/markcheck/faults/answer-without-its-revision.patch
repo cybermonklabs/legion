@@ -1,12 +1,11 @@
 --- a/packages/envoy/marks/markcheck/fanout.go
 +++ b/packages/envoy/marks/markcheck/fanout.go
-@@ -576,7 +576,8 @@
- 		message.Header.Set("KV-Operation", "DEL")
- 		message.Header.Set(jetstream.MsgTTLHeader, "1h")
+@@ -580,7 +580,7 @@
+ 		if err := s.w.holds.pass(ctx, s.name+" "+step); err != nil {
+ 			return nil, err
+ 		}
+-		return s.js.PublishMsg(ctx, message, jetstream.WithExpectLastSequencePerSubject(revision))
++		return s.js.PublishMsg(ctx, message)
  	}
--	_, err := s.js.PublishMsg(ctx, message, jetstream.WithExpectLastSequencePerSubject(revision))
-+	_, err := s.js.PublishMsg(ctx, message, jetstream.WithRetryAttempts(2))
-+	_ = revision
- 	if refusal := (*jetstream.APIError)(nil); errors.As(err, &refusal) {
- 		return fmt.Errorf("%w: %w", fanoutmarks.ErrChanged, refusal)
- 	}
+ 	var err error
+ 	if revision == 0 {

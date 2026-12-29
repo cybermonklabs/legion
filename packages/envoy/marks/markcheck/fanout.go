@@ -550,10 +550,7 @@ func (s *slice) WriteAnswer(ctx context.Context, owner, session string, answer *
 			return err
 		}
 	}
-	if err := s.w.holds.pass(ctx, s.name+" writes "+state); err != nil {
-		return err
-	}
-	return s.puts(ctx, name, data, revision)
+	return s.puts(ctx, "writes "+state, name, data, revision)
 }
 
 func (s *slice) WriteProjects(ctx context.Context, owner, session string, projects *native.Projects, revision uint64) error {
@@ -567,18 +564,32 @@ func (s *slice) WriteProjects(ctx context.Context, owner, session string, projec
 			return err
 		}
 	}
-	return s.puts(ctx, name, data, revision)
+	return s.puts(ctx, "writes projects", name, data, revision)
 }
 
-func (s *slice) puts(ctx context.Context, name string, data []byte, revision uint64) error {
-	message := nats.NewMsg(key{fanoutStore, name}.subject())
+// puts can be held at step between the guard and the message, where the message's own condition is all that protects
+// the key.
+func (s *slice) puts(ctx context.Context, step, name string, data []byte, revision uint64) error {
+	subject := key{fanoutStore, name}.subject()
+	message := nats.NewMsg(subject)
 	if message.Data = data; data == nil {
 		message.Header.Set("KV-Operation", "DEL")
 		message.Header.Set(jetstream.MsgTTLHeader, "1h")
 	}
-	_, err := s.js.PublishMsg(ctx, message, jetstream.WithExpectLastSequencePerSubject(revision))
-	if refusal := (*jetstream.APIError)(nil); errors.As(err, &refusal) {
-		return fmt.Errorf("%w: %w", fanoutmarks.ErrChanged, refusal)
+	write := func(ctx context.Context, revision uint64) (*jetstream.PubAck, error) {
+		if err := s.w.holds.pass(ctx, s.name+" "+step); err != nil {
+			return nil, err
+		}
+		return s.js.PublishMsg(ctx, message, jetstream.WithExpectLastSequencePerSubject(revision))
+	}
+	var err error
+	if revision == 0 {
+		_, err = bus.CreateIfAbsent(ctx, s.api, fanoutStore, subject, s.name, write)
+	} else {
+		_, err = write(ctx, revision)
+	}
+	if refusal := (*jetstream.APIError)(nil); errors.As(err, &refusal) || errors.Is(err, bus.ErrSubjectExists) {
+		return fmt.Errorf("%w: %w", fanoutmarks.ErrChanged, err)
 	}
 	return err
 }

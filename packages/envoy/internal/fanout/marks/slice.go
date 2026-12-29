@@ -104,9 +104,11 @@ type Slice interface {
 	// Projects is the stored projects beside that answer, read in the same way.
 	Projects(ctx context.Context, owner, session string) (markstore.Value, error)
 	// WriteAnswer stores answer, and WriteProjects projects. Each is one message on the condition that its key is at
-	// revision, 0 for a missing one, else ErrChanged. That the slice still has this owner is no condition: a former
-	// owner's answer can land before the present one's, whose own write is then refused, and it looks again. A nil
-	// value removes the key by a delete marker that goes after an hour.
+	// revision, 0 for a missing one, else ErrChanged. At revision 0 the slice asks the guard again right before it
+	// writes (bus.CreateIfAbsent), and a value that it finds is ErrChanged: a server can take a key that it lists and
+	// cannot read for a missing one. That the slice still has this owner is no condition: a former owner's answer can
+	// land before the present one's, whose own write is then refused, and it looks again. A nil value removes the key
+	// by a delete marker that goes after an hour, and never comes with revision 0.
 	WriteAnswer(ctx context.Context, owner, session string, answer *native.Answer, revision uint64) error
 	WriteProjects(ctx context.Context, owner, session string, projects *native.Projects, revision uint64) error
 }
