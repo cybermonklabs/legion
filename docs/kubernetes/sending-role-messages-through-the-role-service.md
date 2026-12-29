@@ -8,12 +8,6 @@ The daemon never tries the other side after a call that failed.
 A text of some hundred KiB that is mostly quotes, backslashes or line breaks is too large for the role service, although the listener delivers it: the request escapes each of them once more, and so reaches the limit of 1 MiB sooner.
 Such a message ends undelivered, as one above the listener's own limit does.
 
-**Leave `role_service` out on this release of the daemon.**
-Where the role service ends a message, the daemon can get the answer to its send and the stored notice of that end in either order, and this release does not settle both orders:
-
-- The notice about a pod whose workspace no reader can read stays `stored` in the record, although nobody read it, if the notice of its end came before the answer.
-- A decision that a second catch-up told an architect is told once more, if the notice of the first one's end comes after it.
-
 ## The order on a stack
 
 1. Run the auth service on a release that gives a daemon its three rights to the role service, and that knows the daemon's consumer of stored notices, `legion-go-<PROJECT>-kept`.
