@@ -263,8 +263,10 @@ func (l *Listener) pruneRecords(recs []Record) error {
 
 func (l *Listener) pruneOne(p PullRequest, now time.Time) error {
 	key := Key(p)
+	read := l.Bucket.Get
 	for range updateAttempts {
-		value, revision, err := l.Bucket.Get(key)
+		value, revision, err := read(key)
+		read = l.Bucket.GetFromLeader
 		if errors.Is(err, nats.ErrKeyNotFound) {
 			return nil
 		}

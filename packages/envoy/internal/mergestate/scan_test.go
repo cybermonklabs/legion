@@ -434,6 +434,23 @@ func TestALateSubscriberGetsItsCopyWhileReplicasAreOneWriteBehind(t *testing.T) 
 	}
 }
 
+func TestAnOldCloseIsCompactedWhileReplicasAreOneWriteBehind(t *testing.T) {
+	t.Parallel()
+	listener, bucket, _ := newTestListener(staticSubscribers{})
+	listener.Now = func() time.Time { return time.Unix(100, 0).Add(ClosedRetention) }
+	lagging := &laggingBucket{memBucket: bucket, behind: map[string]memValue{}}
+	for range 2 {
+		seedRecord(t, lagging, Record{PullRequest: testPR, Closed: true, ClosedAt: 1})
+	}
+	listener.Bucket = lagging
+	if err := listener.Scan(); err != nil {
+		t.Fatal(err)
+	}
+	if r, kept := readRecord(t, bucket, testPR); !kept || r.ClosedAt != 0 {
+		t.Fatalf("the scan left kept=%t and the close of %d, want the record without it", kept, r.ClosedAt)
+	}
+}
+
 func TestAWriteAsksTheLeaderOnlyOnceItHasLostItsRace(t *testing.T) {
 	t.Parallel()
 	conn := testnats.Connect(t, testnats.URL(t))
