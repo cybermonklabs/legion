@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  A Legion daemon with a project-scoped login reads its project's own wakes through two consumers,
+  one for each subject: `legion-go-<KEY>-wake-project` for the public one, as before, and
+  `legion-go-<KEY>-wake-project%2` for the private one. The auth service no longer lets the first
+  name take the private subject. Both names are fixed, also where the daemon gives its other
+  consumers fresh names. Deleting, pausing or resetting either stays refused. No released daemon
+  opens a consumer on the private subject under the first name.
+time: 2026-12-29T09:45:00Z
+custom:
+  Issue: INFRA-9626

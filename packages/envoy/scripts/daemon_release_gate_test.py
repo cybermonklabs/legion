@@ -600,7 +600,7 @@ esac
             **override,
         }
         return subprocess.run(
-            [sys.executable, str(PROOF), *(word for name, value in options.items() for word in ("--" + name, value))],
+            [sys.executable, str(PROOF), *(word for name, value in options.items() for word in (("--" + name,) if value is True else ("--" + name, value)))],
             env={"PATH": os.pathsep.join([str(self.scratch), os.environ["PATH"]])},
             text=True, capture_output=True, timeout=15, check=False,
         )
@@ -646,6 +646,18 @@ esac
         result = self.prove(self.daemon("_INBOX.abcdefghijklmnopqrstuv.*"))
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("scoped inbox", result.stderr)
+
+    def test_the_consumer_is_the_fixed_reader_of_its_subject(self):
+        public, private = "legion-go-EXAMPLE-wake-project", "legion-go-EXAMPLE-wake-project%2"
+        for code, options in (
+            (1, {"consumer": private, "private": True}),
+            (2, {"consumer": private}),
+            (2, {"consumer": public, "private": True}),
+            (2, {"consumer": public + "~0123456789abcdefghijkl"}),
+        ):
+            with self.subTest(options=options):
+                result = self.prove(self.daemon(self.inbox), **options)
+                self.assertEqual(result.returncode, code, result.stdout + result.stderr)
 
     def test_an_invalid_input_is_no_failed_check(self):
         result = self.prove(self.daemon(self.inbox), server="nats://hub.example:4222")

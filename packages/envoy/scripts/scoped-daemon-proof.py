@@ -54,8 +54,8 @@ def wake(project, private):
     return f'private.{project}.{subject}' if private else subject
 
 
-def member(name, stem):
-    return name == stem or re.fullmatch(re.escape(stem) + r'~[A-Za-z0-9]{22}', name) is not None
+def wake_reader(project, private):
+    return f'legion-go-{project}-wake-project' + ('%2' if private else '')
 
 
 def run(args, env, argv, *, timeout=COMMAND_TIMEOUT):
@@ -188,7 +188,7 @@ def prove(args):
     unrestricted_get = API + 'STREAM.MSG.GET.' + STREAM
     refused(args, daemon_env, own_inbox, unrestricted_get, 'Publish',
             ['request', '--raw', unrestricted_get, json.dumps({'seq': peer_seq})])
-    peer_name = f'legion-go-{args.peer}-wake-project'
+    peer_name = wake_reader(args.peer, args.peer_private)
     peer_create = API + f'CONSUMER.CREATE.{STREAM}.{peer_name}.{peer}'
     peer_config = json.dumps({'stream_name': STREAM, 'config': {
         'durable_name': peer_name, 'filter_subject': peer, 'ack_policy': 'explicit'}})
@@ -244,7 +244,7 @@ def main():
     args = parser.parse_args()
     if (not args.nats_account or not re.fullmatch(r'[0-9a-f]{40}', args.revision)
             or any(not re.fullmatch(r'[A-Z][A-Z0-9]{1,9}', key) for key in (args.project, args.peer))
-            or args.project == args.peer or not member(args.consumer, f'legion-go-{args.project}-wake-project')
+            or args.project == args.peer or args.consumer != wake_reader(args.project, args.private)
             or not re.fullmatch(r'system:serviceaccount:[a-z0-9-]+:[a-z0-9-]+', args.account)):
         parser.error('invalid full revision, project pair, daemon ServiceAccount, NATS account, or project consumer name')
     if not re.fullmatch(r'legion-scoped-proof-[a-z0-9-]{1,43}', args.scratch_name):
