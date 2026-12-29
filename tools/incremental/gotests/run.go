@@ -3,6 +3,7 @@ package main
 import (
 	"cmp"
 	"context"
+	"debug/buildinfo"
 	"errors"
 	"fmt"
 	"io"
@@ -420,8 +421,19 @@ func cachesOf(settings map[string]string) []part {
 	if real, err := filepath.EvalSymlinks(cache); err == nil && real != cache {
 		files = append(files, real)
 	}
-	by, _ := filepath.Glob(filepath.Join(tools, "*"))
-	return []part{{Files: files, Asked: []any{}, By: append(by, filepath.Join(settings["GOROOT"], "bin", "go"))}}
+	// Where a script has the name of the go command, that lies beside it under another one. Who built it knows what it is.
+	own, _ := filepath.Glob(filepath.Join(tools, "*"))
+	programs, _ := filepath.Glob(filepath.Join(settings["GOROOT"], "bin", "*"))
+	is := func(file, path string) bool {
+		info, err := buildinfo.ReadFile(file)
+		return err == nil && strings.HasPrefix(info.Path+"/", path)
+	}
+	by := slices.DeleteFunc(own, func(file string) bool { return !is(file, "cmd/") })
+	by = append(by, slices.DeleteFunc(programs, func(file string) bool { return !is(file, "cmd/go/") })...)
+	if len(by) == 0 {
+		return nil
+	}
+	return []part{{Files: files, Asked: []any{}, By: by}}
 }
 
 // both are the names that a declaration of this name has in the package under test and in its external test

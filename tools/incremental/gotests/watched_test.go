@@ -632,6 +632,36 @@ func TestHasItsOwnCache(t *testing.T) {
 	w.expect("an empty cache of its own", "TestHasItsOwnCache")
 }
 
+// In some places a script has the name of the go command and starts the program beside it.
+func TestTheGoCommandIsKnownByWhatItIs(t *testing.T) {
+	settings, err := settingsOf(t.Context(), t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	command := cachesOf(settings)[0].By
+	real := command[len(command)-1]
+	goroot := t.TempDir()
+	bin := filepath.Join(goroot, "bin")
+	if err := os.Mkdir(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bin, "go"), []byte("#!/bin/sh\nexec go.real \"$@\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Somebody can install a program of his own there.
+	for name, from := range map[string]string{"go.real": real, "installed": os.Args[0]} {
+		if err := os.Symlink(from, filepath.Join(bin, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	settings["GOROOT"] = goroot
+	by := cachesOf(settings)[0].By
+	in := slices.DeleteFunc(slices.Clone(by), func(name string) bool { return filepath.Dir(name) != bin })
+	if want := []string{filepath.Join(bin, "go.real")}; !slices.Equal(in, want) || !slices.Contains(by, filepath.Join(settings["GOTOOLDIR"], "link")) {
+		t.Errorf("the programs of the cache are %v, want %v and the tools", by, want)
+	}
+}
+
 // Where go test takes a result from its cache, the test does not run, and nobody sees what it would use.
 func TestAResultThatGoTestTakesFromItsCacheCounts(t *testing.T) {
 	w := watch(t, map[string]string{
