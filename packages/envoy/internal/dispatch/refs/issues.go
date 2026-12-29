@@ -364,20 +364,24 @@ func IssuePriorityTermsOver(subjects, resolved string) string {
 
 // IssuePriorityTermsOverRows is IssuePriorityTermsOver for subjects that hold the parent_key and the
 // priority of each issue beside its key, and that takes each parent from parents, the join clauses that
-// add the issue c.parent_key under the name p. It reads the parents before it walks up from the
-// subjects, each one once for a level of the walk and not once for each issue below it, because a
-// parent of parents can cost a read of its events.
+// add the issue c.parent_key under the name p. It reads the different parents first and then walks up
+// from the subjects over what it read, because parents can build an issue from its events: a walk that
+// joined them would build a parent once for each issue below it. The parent of a subject is among the
+// first ones, so only a parent that is no subject leads to further ones.
 func IssuePriorityTermsOverRows(subjects, resolved, parents string) string {
 	above := resolved + "_above"
-	parentsOf := func(children string) string {
+	parentsOf := func(children, condition string) string {
 		return `select p.key, p.parent_key, p.priority
-		from (select distinct c.parent_key from ` + children + ` c where ` + issueRowNoPriority + ` and c.parent_key is not null) c
+		from (
+			select distinct c.parent_key from ` + children + ` c
+			where ` + issueRowNoPriority + ` and c.parent_key is not null` + condition + `
+		) c
 		` + parents
 	}
 	return above + ` as (
-		` + parentsOf(subjects) + `
+		` + parentsOf(subjects, "") + `
 		union
-		` + parentsOf(above) + `
+		` + parentsOf(above, ` and not exists (select 1 from `+subjects+` k where k.key = c.key)`) + `
 	), ` + issuePriorityTermsReading(resolved, `s.key, s.parent_key, s.priority`, subjects+` s`, `join `+above+` p on p.key = c.parent_key`)
 }
 
