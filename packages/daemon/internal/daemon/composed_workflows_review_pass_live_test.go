@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"os"
@@ -797,6 +798,10 @@ func (f *composedOutside) logComposedInputReturn(producer composedWorkerStart, f
 			'delivery', d.delivery_id, 'delivery_launch', d.task_launch, 'confirmed_at', d.confirmed_at,
 			'last_turn_start', c.last_turn_start, 'last_turn_end', c.last_turn_end)
 			from claims c left join pending_task_deliveries d on d.claim_token = c.token where c.token = $1),
+		'takes', (select coalesce(jsonb_agg(jsonb_build_object('team_run', r.team_run,
+			'readiness_revision', r.readiness_revision, 'refused', r.refused, 'attempt', r.attempt,
+			'request_id', r.request_id) order by r.readiness_revision, r.team_run), '[]'::jsonb)
+			from task_take_requests r where r.issue = $2 and r.task_key = $3),
 		'launches', (select coalesce(jsonb_agg(jsonb_build_object('attempt', l.attempt, 'launch', l.launch,
 			'claim', l.claim_token, 'generation', l.process_generation, 'session', l.session, 'binding', l.binding_id,
 			'ended_at', l.ended_at) order by l.attempt, l.launch), '[]'::jsonb)
@@ -808,10 +813,27 @@ func (f *composedOutside) logComposedInputReturn(producer composedWorkerStart, f
 		t.Logf("810 producer return daemon state for task %s on claim %s: %s", producer.Task, producer.Claim, daemonState)
 	}
 
+	readCtx, stopRead := context.WithTimeout(t.Context(), 5*time.Second)
+	defer stopRead()
+	req, err := http.NewRequestWithContext(readCtx, http.MethodGet, f.origin+"/api/v2/issues/"+producer.Issue+"/workflow", nil)
+	if err != nil {
+		t.Logf("810 producer return Dispatch request UNKNOWN for %s: %v", producer.Issue, err)
+		return
+	}
+	resp, err := f.clients[f.home].Do(req)
+	if err != nil {
+		t.Logf("810 producer return Dispatch response UNKNOWN for %s: %v", producer.Issue, err)
+		return
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Logf("810 producer return Dispatch state UNKNOWN for %s: HTTP %d, read error %v, body %.1024s", producer.Issue, resp.StatusCode, err, body)
+		return
+	}
 	var snapshot dispatch.WorkflowSnapshot
-	body := f.call("input-return-at-timeout", http.MethodGet, "/api/v2/issues/"+producer.Issue+"/workflow", nil, http.StatusOK)
 	if err := json.Unmarshal(body, &snapshot); err != nil || snapshot.Issue != producer.Issue || len(snapshot.Tasks) == 0 {
-		t.Logf("810 producer return Dispatch state UNKNOWN for %s: %v", producer.Issue, err)
+		t.Logf("810 producer return Dispatch state UNKNOWN for %s: issue=%q tasks=%d decode=%v", producer.Issue, snapshot.Issue, len(snapshot.Tasks), err)
 		return
 	}
 	t.Logf("810 producer return Dispatch workflow %s revision %d open=%t status=%s failure=%s rounds=%+v",
