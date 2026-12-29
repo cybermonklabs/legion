@@ -1145,6 +1145,7 @@ func TestSavingAReadPlanKeepsANeedItsReaderMayNotSee(t *testing.T) {
 		rig.send(t, namingToken, http.MethodGet, producerPath, nil), http.StatusOK)
 
 	timestamp := regexp.MustCompile(`"\d{4}-\d{2}-\d{2}T[^"]+"`)
+	eventIDs := regexp.MustCompile(`"event_ids":\[\d+\]`)
 	answers := make([]string, len(callers))
 	for i, caller := range callers {
 		t.Run(caller.name, func(t *testing.T) {
@@ -1177,8 +1178,9 @@ func TestSavingAReadPlanKeepsANeedItsReaderMayNotSee(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			answers[i] = timestamp.ReplaceAllString(
-				strings.NewReplacer(consumers[i], "<issue>", plans[i].ID, "<document>").Replace(string(body)), `"<time>"`)
+			answers[i] = strings.NewReplacer(consumers[i], "<issue>", plans[i].ID, "<document>").Replace(string(body))
+			answers[i] = timestamp.ReplaceAllString(answers[i], `"<time>"`)
+			answers[i] = eventIDs.ReplaceAllString(answers[i], `"event_ids":["<event>"]`)
 
 			stored := rig.send(t, namingToken, http.MethodGet, "/api/v1/artifacts/"+plans[i].ID+"/versions/2?blocks=true", nil)
 			requireTaken(t, "read the saved version", stored, http.StatusOK)
