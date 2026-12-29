@@ -1301,7 +1301,7 @@ test.each(
     const getDeliverySettings = spyOn(api, "getDeliverySettings").mockResolvedValueOnce(record);
     const putDeliverySettings = spyOn(api, "putDeliverySettings").mockResolvedValue(saved);
     const boxOf = spyOn(Element.prototype, "getBoundingClientRect");
-    const { scrollY } = window;
+    const ownScrollY = Object.getOwnPropertyDescriptor(window, "scrollY");
     let scrolled = false;
     const stopWatching = watchScrolls(() => {
       scrolled = true;
@@ -1351,11 +1351,8 @@ test.each(
     } finally {
       stopWatching();
       boxOf.mockRestore();
-      Object.defineProperty(window, "scrollY", {
-        configurable: true,
-        value: scrollY,
-        writable: true,
-      });
+      if (ownScrollY === undefined) Reflect.deleteProperty(window, "scrollY");
+      else Object.defineProperty(window, "scrollY", ownScrollY);
       cleanup();
       stopFocusFixup();
       getDeliverySettings.mockRestore();
