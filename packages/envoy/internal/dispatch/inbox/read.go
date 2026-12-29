@@ -12,9 +12,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
-	"github.com/sjawhar/envoy/internal/dispatch/asof"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/poolguard"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/asof"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
+	"github.com/cybermonklabs/legion/packages/envoy/poolguard"
 )
 
 // importFirstKey marks a context whose list read holds its ask statement until the importer holds

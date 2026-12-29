@@ -3,8 +3,8 @@ package docs
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/blockwire"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/pmdoc"
 )
 
 func TestOffsetBlocksCarriesTheAttributesTheRenderFound(t *testing.T) {

@@ -8,10 +8,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/ghconfig"
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/leakguard"
-	"github.com/sjawhar/legion/daemon/internal/paneuser"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/ghconfig"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/ghrepo"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/leakguard"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/paneuser"
 )
 
 func NoGitRepository[R any]() ([]R, error) { return nil, nil }

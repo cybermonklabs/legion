@@ -5,11 +5,11 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/sjawhar/legion/tools/moves/internal/gitx"
-	"github.com/sjawhar/legion/tools/moves/internal/manifest"
-	"github.com/sjawhar/legion/tools/moves/internal/refuse"
-	"github.com/sjawhar/legion/tools/moves/internal/transform"
-	"github.com/sjawhar/legion/tools/moves/internal/vcs"
+	"github.com/cybermonklabs/legion/tools/moves/internal/gitx"
+	"github.com/cybermonklabs/legion/tools/moves/internal/manifest"
+	"github.com/cybermonklabs/legion/tools/moves/internal/refuse"
+	"github.com/cybermonklabs/legion/tools/moves/internal/transform"
+	"github.com/cybermonklabs/legion/tools/moves/internal/vcs"
 )
 
 func patchLaterMapRefusal(ctx context.Context, co vcs.Checkout, base, head, upstream, target string, o Options, conflict *transform.PatchLaterMap) error {

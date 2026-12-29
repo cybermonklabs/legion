@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cybermonklabs/legion/packages/envoy/internal/githubtest"
 	"github.com/google/go-github/v93/github"
-	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
 func TestCheckRunsSuitesAndStatusesDecodeTypedWithInt64IDs(t *testing.T) {

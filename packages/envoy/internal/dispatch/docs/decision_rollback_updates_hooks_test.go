@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/refs"
 )
 
 // If this test fails because it is brittle, delete it.

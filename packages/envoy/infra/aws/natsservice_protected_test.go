@@ -7,8 +7,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	envoyaws "github.com/sjawhar/envoy/infra/aws"
-	envoynats "github.com/sjawhar/envoy/infra/nats"
+	envoyaws "github.com/cybermonklabs/legion/packages/envoy/infra/aws"
+	envoynats "github.com/cybermonklabs/legion/packages/envoy/infra/nats"
 )
 
 // Only the hub components refuse a static user that admits a subject every static user of a hub

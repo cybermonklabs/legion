@@ -7,7 +7,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/githubtest"
 )
 
 func TestAddIssueLabel(t *testing.T) {

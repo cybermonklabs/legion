@@ -13,9 +13,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/pgmigrate"
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/clock/clocktest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/pgmigrate"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 func TestMigrateFromSeveralProcessesAtOnceOnAnEmptyDatabase(t *testing.T) {

@@ -15,7 +15,7 @@ go_library(
         "run.go",
         "topics.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/mergestate",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/mergestate",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/bus",
@@ -215,7 +215,7 @@ with_tools_test(
     deadline = 300,
     env = _GO_REPLAY.env | {"MODELS_GO_TEST_BINARY": json.encode({
         "binary": "$(rlocationpath :mergestate_test_inner)",
-        "import_path": "github.com/sjawhar/envoy/internal/mergestate",
+        "import_path": "github.com/cybermonklabs/legion/packages/envoy/internal/mergestate",
         "model": "stall-notice-envoy",
         "module": "packages/envoy",
         "package": "./internal/mergestate",

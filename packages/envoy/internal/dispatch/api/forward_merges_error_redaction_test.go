@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
-	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/mergewindow/conflicts"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testcleanup"
 )
 
 func TestAForwardMergeWorkerHTTPErrorDoesNotExposeAClippedCredential(t *testing.T) {

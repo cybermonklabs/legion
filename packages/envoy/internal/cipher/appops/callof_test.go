@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cipher/wire"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/wire"
 )
 
 func TestAppOperationsRefuseACallThatLosesItsRepository(t *testing.T) {

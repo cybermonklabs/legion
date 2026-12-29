@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/pgmigrate"
 )
 
 func writeFile(t *testing.T, file, text string) {

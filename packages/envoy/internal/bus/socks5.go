@@ -9,7 +9,7 @@ import (
 
 	"golang.org/x/net/proxy"
 
-	"github.com/sjawhar/envoy/natscred"
+	"github.com/cybermonklabs/legion/packages/envoy/natscred"
 )
 
 const SOCKS5ProxyEnvVar = natscred.SOCKS5ProxyEnvVar

@@ -8,8 +8,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/legion/daemon/internal/clicmd"
-	"github.com/sjawhar/legion/daemon/internal/workspace"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/clicmd"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/workspace"
 )
 
 const gitUsage = `usage: legion git --real <git> -- <git argument>…

@@ -7,8 +7,8 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/identity/boot"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/oidc"
 )
 
 func TestGoogleAndGithubKeyReadsStayFatalAtBoot(t *testing.T) {

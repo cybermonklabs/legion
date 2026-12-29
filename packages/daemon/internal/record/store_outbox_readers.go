@@ -11,10 +11,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/pods"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/treelock"
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/pods"
-	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 func (s *Postgres) ControllerNoticePending(ctx context.Context, tx pgx.Tx, project string, kind NoticeKind, issue string, role claim.Role, token claim.Token) (bool, error) {

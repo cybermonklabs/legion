@@ -9,7 +9,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
-	"github.com/sjawhar/envoy/going"
+	"github.com/cybermonklabs/legion/packages/envoy/going"
 )
 
 var transformIssues = []map[string]any{

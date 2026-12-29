@@ -6,9 +6,9 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/paneuser"
-	"github.com/sjawhar/legion/daemon/internal/workspace"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/ghrepo"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/paneuser"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/workspace"
 )
 
 //nolint:paralleltest // it sets the process umask, which every file and directory made beside it would take.

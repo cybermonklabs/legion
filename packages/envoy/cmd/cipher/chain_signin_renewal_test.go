@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cipher/helper"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/helper"
 )
 
 const helperEnrollment = "helper-enrollment"

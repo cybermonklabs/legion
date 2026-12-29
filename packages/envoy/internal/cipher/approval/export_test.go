@@ -1,6 +1,6 @@
 package approval
 
-import "github.com/sjawhar/envoy/internal/cipher/requests"
+import "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/requests"
 
 func PageToken(secret []byte, expires int64, printed, scopes []string) string {
 	digests, ok := scopeDigests(scopes)

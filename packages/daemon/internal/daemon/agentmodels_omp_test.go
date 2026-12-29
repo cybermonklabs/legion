@@ -9,13 +9,13 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
-	"github.com/sjawhar/legion/daemon/internal/bootprobe"
-	"github.com/sjawhar/legion/daemon/internal/testbin"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/api"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/bootprobe"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testbin"
 
-	"github.com/sjawhar/legion/daemon/internal/promptrefs"
-	"github.com/sjawhar/legion/daemon/internal/prompts"
-	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/promptrefs"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/prompts"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime/shellprefix"
 )
 
 func agentModelPlugin(t *testing.T, dir string) string {

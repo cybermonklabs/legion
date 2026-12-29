@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/supervise"
 )
 
 func createPinnedForTest(t testing.TB, s *supervisor, ctx context.Context, c supervise.Claim) (*supervise.Machine, bool, error) {

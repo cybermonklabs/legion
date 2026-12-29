@@ -6,9 +6,9 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/dispatch/push/pushstore"
-	"github.com/sjawhar/envoy/internal/dispatch/push/webpush"
-	"github.com/sjawhar/envoy/internal/weborigin"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/push/pushstore"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/push/webpush"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/weborigin"
 )
 
 const (

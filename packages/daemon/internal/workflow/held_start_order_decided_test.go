@@ -9,10 +9,10 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/legion/daemon/internal/core"
-	composed "github.com/sjawhar/legion/daemon/internal/core/daemon"
-	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
-	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/core"
+	composed "github.com/cybermonklabs/legion/packages/daemon/internal/core/daemon"
+	coreworkflow "github.com/cybermonklabs/legion/packages/daemon/internal/core/workflow"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/record"
 )
 
 func decidedHeldOrder(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) []string {

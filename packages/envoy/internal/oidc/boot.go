@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/natsurl"
+	"github.com/cybermonklabs/legion/packages/envoy/natsurl"
 )
 
 const DiscoveryTimeout = 30 * time.Second

@@ -4,12 +4,12 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/dispatch/textversions"
-	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
-	dispatchversions "github.com/sjawhar/envoy/internal/dispatch/versions"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/events"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/textversions"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/textversions/textversionstest"
+	dispatchversions "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/versions"
 )
 
 var restoreTemplate = storetest.Filled{Key: "the restore test's short specs of each version kind", Fill: fillRestoreTemplate}

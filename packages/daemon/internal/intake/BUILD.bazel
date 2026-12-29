@@ -46,7 +46,7 @@ go_library(
         "statuses.go",
         "wait.go",
     ],
-    importpath = "github.com/sjawhar/legion/daemon/internal/intake",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/intake",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/claim",

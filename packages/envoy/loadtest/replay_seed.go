@@ -23,7 +23,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/sync/errgroup"
 
-	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/cybermonklabs/legion/packages/envoy/cipheroauth"
 )
 
 const replayIDsDDL = `create table if not exists public.loadtest_replay_ids (

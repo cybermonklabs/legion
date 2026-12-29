@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/secretstore/onepassword"
-	"github.com/sjawhar/envoy/internal/cipher/secretstore/secretstoretest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/secretstore/onepassword"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/secretstore/secretstoretest"
 )
 
 func StoreRig(client onepassword.Client, vault, prefix string, now func() time.Time, pass func(t *testing.T, d time.Duration)) secretstoretest.StoreRig {

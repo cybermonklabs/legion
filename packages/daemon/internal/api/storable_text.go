@@ -5,7 +5,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/sjawhar/envoy/dispatchbody"
+	"github.com/cybermonklabs/legion/packages/envoy/dispatchbody"
 )
 
 func unstorableJSON(body []byte) error {

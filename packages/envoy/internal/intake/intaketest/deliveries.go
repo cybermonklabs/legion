@@ -11,9 +11,9 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nuid"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/intake/delivery"
-	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/intake/delivery"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
 )
 
 func Delivery(route delivery.Route, senderID string, body []byte) delivery.Delivery {

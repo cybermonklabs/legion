@@ -8,7 +8,7 @@ import (
 
 	"github.com/nats-io/nats.go/jetstream"
 
-	"github.com/sjawhar/legion/daemon/internal/fault"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/fault"
 )
 
 func keepInProgress(ctx context.Context, message jetstream.Msg, every time.Duration, logger *slog.Logger) (stop func()) {

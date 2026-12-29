@@ -6,7 +6,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/record"
 )
 
 func (a *Admission) openPromotedFlowRun(ctx context.Context, tx pgx.Tx, entry record.LineEntry, now time.Time) error {

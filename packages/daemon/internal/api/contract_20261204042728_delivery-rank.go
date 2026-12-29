@@ -1,6 +1,6 @@
 package api
 
-import "github.com/sjawhar/legion/daemon/internal/record"
+import "github.com/cybermonklabs/legion/packages/daemon/internal/record"
 
 // 20261204042728 delivery-rank: `GET /legion/v1/state` gains
 // `admission.rank`, the daemon's last read of Dispatch's delivery rank

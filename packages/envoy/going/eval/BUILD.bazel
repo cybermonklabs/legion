@@ -16,7 +16,7 @@ go_library(
         "seed.json",
         "tasks.json",
     ],
-    importpath = "github.com/sjawhar/envoy/going/eval",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/going/eval",
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/going/chips",

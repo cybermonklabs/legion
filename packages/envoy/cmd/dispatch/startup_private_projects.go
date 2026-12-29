@@ -3,9 +3,9 @@ package main
 import (
 	"log/slog"
 
-	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/envoybus"
-	"github.com/sjawhar/envoy/internal/dispatch/privateprojects"
+	"github.com/cybermonklabs/legion/packages/envoy/clock"
+	"github.com/cybermonklabs/legion/packages/envoy/envoybus"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/privateprojects"
 )
 
 func (state *startupState) startPrivateProjects() (closeBucket func()) {

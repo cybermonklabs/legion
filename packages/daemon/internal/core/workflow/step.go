@@ -6,7 +6,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/legion/daemon/internal/core"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/core"
 )
 
 func Step(s State, e Event) (State, []Effect) {

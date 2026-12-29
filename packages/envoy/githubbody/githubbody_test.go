@@ -8,8 +8,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/sjawhar/envoy/githubbody"
-	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/cybermonklabs/legion/packages/envoy/githubbody"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire"
 )
 
 func pullRequestOpened(t *testing.T, fullName string, number int) []byte {

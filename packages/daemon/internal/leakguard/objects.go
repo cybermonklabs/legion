@@ -8,7 +8,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/envoy/commitid"
+	"github.com/cybermonklabs/legion/packages/envoy/commitid"
 )
 
 func (g *Guard) tagRecords(ctx context.Context, dir, sha string, read map[string]bool, emit func(Record) error) (kind, object string, err error) {

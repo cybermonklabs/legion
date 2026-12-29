@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"sync"
 
-	"github.com/sjawhar/envoy/internal/cipher/natshold"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/natshold"
 )
 
 type recordFloors struct {

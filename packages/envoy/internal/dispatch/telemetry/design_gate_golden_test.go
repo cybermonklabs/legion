@@ -9,7 +9,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/telemetry/telemetrytest"
 )
 
 var stateEventsGolden = filepath.Join("..", "..", "..", "..", "contracts", "fixtures", "daemon-api", "state-events.json")

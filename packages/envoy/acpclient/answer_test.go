@@ -13,7 +13,7 @@ import (
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
-	"github.com/sjawhar/envoy/legionacp"
+	"github.com/cybermonklabs/legion/packages/envoy/legionacp"
 )
 
 // calls is each call that waits for an answer of the agent, by the method it sends.

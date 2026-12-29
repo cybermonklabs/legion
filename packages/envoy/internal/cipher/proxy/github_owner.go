@@ -17,7 +17,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/requests"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/requests"
 )
 
 // maxOwnerAnswer bounds the GitHub response to one repository ID lookup.

@@ -3,7 +3,7 @@ package requests
 import (
 	"context"
 
-	"github.com/sjawhar/envoy/internal/cipher/store"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/store"
 )
 
 // EventSubscription is one subscription's record (store.GitHubEventSubscription): its id, the

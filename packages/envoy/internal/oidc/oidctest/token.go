@@ -12,7 +12,7 @@ import (
 
 	"golang.org/x/oauth2"
 
-	"github.com/sjawhar/envoy/clock"
+	"github.com/cybermonklabs/legion/packages/envoy/clock"
 )
 
 func (i *Issuer) handleToken(w http.ResponseWriter, r *http.Request) {

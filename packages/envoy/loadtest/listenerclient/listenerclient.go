@@ -8,7 +8,7 @@ import (
 	"io"
 	"net/http"
 
-	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire"
 )
 
 type Client struct {

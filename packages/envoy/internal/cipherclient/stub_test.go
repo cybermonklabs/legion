@@ -14,7 +14,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/cybermonklabs/legion/packages/envoy/cipheraddr"
 )
 
 type stubRequest struct {

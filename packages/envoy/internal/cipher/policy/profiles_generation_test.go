@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cipher/policy"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/policy"
 )
 
 // TestTheProfilesGenerationAndDigestAreRead: both readers of a profiles file, the boot's

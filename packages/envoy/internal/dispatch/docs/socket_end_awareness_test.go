@@ -12,9 +12,9 @@ import (
 	"github.com/google/uuid"
 	gws "github.com/gorilla/websocket"
 
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/testcleanup"
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/pmdoc"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testcleanup"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 //nolint:paralleltest // pmdoc.UseStagedBlockForTest replaces the process-wide block manifest.

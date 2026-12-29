@@ -10,8 +10,8 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/bodybudget"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/bodybudget"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
 )
 
 const webhookApp = "901"

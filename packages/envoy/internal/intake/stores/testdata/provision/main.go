@@ -27,7 +27,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/intake/stores"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/intake/stores"
 )
 
 func main() {

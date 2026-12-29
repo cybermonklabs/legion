@@ -3,7 +3,7 @@ package legionclaim_test
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/legionclaim"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/legionclaim"
 )
 
 func TestProjectTokenSpellsTheProjectAsTheDaemonDoes(t *testing.T) {

@@ -8,9 +8,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/capabilities"
-	"github.com/sjawhar/legion/daemon/internal/paneuser"
-	"github.com/sjawhar/legion/daemon/internal/paneuser/paneusertest"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/capabilities"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/paneuser"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/paneuser/paneusertest"
 )
 
 //nolint:paralleltest // each row gives the run a bound of its own (paneusertest.Bound).

@@ -8,9 +8,9 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/sjawhar/legion/tools/quality/internal/census"
-	"github.com/sjawhar/legion/tools/quality/internal/diag"
-	"github.com/sjawhar/legion/tools/quality/internal/run"
+	"github.com/cybermonklabs/legion/tools/quality/internal/census"
+	"github.com/cybermonklabs/legion/tools/quality/internal/diag"
+	"github.com/cybermonklabs/legion/tools/quality/internal/run"
 )
 
 type rylTool struct{}

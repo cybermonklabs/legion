@@ -14,7 +14,7 @@ go_library(
         "testbuilds.go",
     ],
     embedsrcs = ["jsapi-exceptions.txt"],
-    importpath = "github.com/sjawhar/envoy/internal/measurebounds/census",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/measurebounds/census",
     visibility = ["//visibility:private"],
 )
 

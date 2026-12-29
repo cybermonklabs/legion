@@ -5,7 +5,7 @@ import (
 	"errors"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 )
 
 func ReserveCheckWrite(ctx context.Context, pool *store.Pool, installation string) (int64, time.Time, error) {

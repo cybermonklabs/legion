@@ -8,7 +8,7 @@ go_library(
         "refresh_token_seal.go",
         "sessions.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/store/peoplestore",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/peoplestore",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/dispatch/auth",

@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/agentloop"
+	"github.com/cybermonklabs/legion/packages/envoy/agentloop"
 )
 
 func TestEachRegisteredProtocolRuns(t *testing.T) {

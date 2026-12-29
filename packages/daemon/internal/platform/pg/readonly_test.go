@@ -6,9 +6,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testlog"
+	"github.com/cybermonklabs/legion/packages/envoy/poolguard"
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/poolguard"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
 )
 
 func TestAReadOnlyTransactionTakesNoIdAndNoGateLock(t *testing.T) {

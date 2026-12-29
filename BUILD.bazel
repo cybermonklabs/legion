@@ -103,7 +103,7 @@ harness_test(
     src = ".github/scripts/check-gitleaks-version.sh",
     data = [
         ".github/scripts/release-push.sh",
-        "//packages/daemon:go.mod",
+        "go.mod",
     ],
 )
 
@@ -800,17 +800,8 @@ genrule(
 filegroup(
     name = "go_work",
     srcs = [
-        "go.work",
-        "go.work.sum",
-        "//packages/daemon:go.mod",
-        "//packages/daemon:go.sum",
-        "//packages/daemon/stockgit:go.mod",
-        "//packages/envoy:go.mod",
-        "//packages/envoy:go.sum",
-        "//packages/envoy/infra:go.mod",
-        "//packages/envoy/infra:go.sum",
-        "//tools:go.mod",
-        "//tools:go.sum",
+        "go.mod",
+        "go.sum",
     ],
     visibility = ["//visibility:public"],
 )

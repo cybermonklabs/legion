@@ -4,8 +4,8 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/infra/core"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
 )
 
 var webhookListenerGrant func(machineID string) core.Permissions

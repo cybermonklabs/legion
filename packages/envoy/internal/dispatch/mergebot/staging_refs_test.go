@@ -10,8 +10,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/google/uuid"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"gopkg.in/yaml.v3"
 )
 

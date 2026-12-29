@@ -13,7 +13,7 @@ go_library(
         "routes.go",
         "source.go",
     ],
-    importpath = "github.com/sjawhar/envoy/cmd/cipher-refgen",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/cmd/cipher-refgen",
     visibility = ["//visibility:private"],
 )
 

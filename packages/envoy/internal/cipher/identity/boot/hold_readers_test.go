@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/identity/boot"
 )
 
 func TestHoldReaderRefusesAnOmittedGoogleProvider(t *testing.T) {

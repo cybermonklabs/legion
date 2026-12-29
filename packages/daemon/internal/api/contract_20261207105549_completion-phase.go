@@ -1,6 +1,6 @@
 package api
 
-import "github.com/sjawhar/legion/daemon/internal/phase"
+import "github.com/cybermonklabs/legion/packages/daemon/internal/phase"
 
 // 20261207105549 completion-phase: `GET /legion/v1/issues/{key}/record?claim=<token>` adds optional
 // completion metadata for a stored claim of that issue in this daemon's project, including retired

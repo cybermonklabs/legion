@@ -3,7 +3,7 @@ package peoplestore
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/auth"
 )
 
 func testSigningKey() auth.SigningKeys { return auth.SingleSigningKey("signing-key") }

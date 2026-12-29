@@ -3,8 +3,8 @@ package mentions
 import (
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/dispatch/bytelru"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/bytelru"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/text"
 )
 
 // keptHeadsBytes bounds the heads keptHead keeps: 16 MiB. A window is at most

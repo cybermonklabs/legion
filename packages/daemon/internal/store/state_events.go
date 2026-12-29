@@ -8,9 +8,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/stateevent"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/stateevent"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/supervise"
 )
 
 type StateQueue func(ctx context.Context, tx pgx.Tx, change stateevent.Change, due time.Time) error

@@ -7,7 +7,7 @@ go_library(
         "backfill.go",
         "mirror.go",
     ],
-    importpath = "github.com/sjawhar/legion/daemon/internal/agenthistory",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/agenthistory",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/backoff",

@@ -10,7 +10,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/programbound"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/programbound"
 )
 
 // Bazel links this file only into the test fixture. The real main runs with the test

@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/mergestate"
-	"github.com/sjawhar/envoy/internal/store"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/mergestate"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/store"
 )
 
 type rereviewReadyGitHub struct{ calls int }

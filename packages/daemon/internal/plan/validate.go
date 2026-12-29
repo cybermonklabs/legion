@@ -7,9 +7,9 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/dispatch/blockref"
-	"github.com/sjawhar/legion/daemon/internal/redact"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/dispatch/blockref"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/redact"
 )
 
 func Refusals(p Plan, d Deployment, roleFiles ...Refusal) []Refusal {

@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/natsholdwire"
+	"github.com/cybermonklabs/legion/packages/envoy/natsholdwire"
 	"k8s.io/apimachinery/pkg/types"
 )
 

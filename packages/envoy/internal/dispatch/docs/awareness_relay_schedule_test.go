@@ -20,7 +20,7 @@ import (
 	"github.com/reearth/ygo/awareness"
 	"github.com/reearth/ygo/encoding"
 
-	"github.com/sjawhar/envoy/clock"
+	"github.com/cybermonklabs/legion/packages/envoy/clock"
 )
 
 const (

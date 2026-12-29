@@ -7,7 +7,7 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/dispatch/text/nuljson"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/text/nuljson"
 )
 
 func readMultipartActor(r *http.Request, parameters map[string]string) (*apiError, error) {

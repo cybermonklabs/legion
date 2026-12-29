@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 	gws "github.com/gorilla/websocket"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type fakeClock struct {

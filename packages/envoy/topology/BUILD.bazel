@@ -17,7 +17,7 @@ go_library(
         "stored_record_bytes.go",
         "topology.go",
     ],
-    importpath = "github.com/sjawhar/envoy/topology",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/topology",
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/cievidence",

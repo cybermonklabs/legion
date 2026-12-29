@@ -3,8 +3,8 @@ package ciphertest
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cipherclient/accountsessiontest"
-	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipherclient/accountsessiontest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/brokertokens"
 )
 
 type AccountSessionRig = accountsessiontest.Rig

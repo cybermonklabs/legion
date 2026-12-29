@@ -23,7 +23,7 @@ go_library(
         "suggestions.go",
         "text_asks.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/displaymodel",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/displaymodel",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = ["//packages/envoy/internal/dispatch/model"],
 )

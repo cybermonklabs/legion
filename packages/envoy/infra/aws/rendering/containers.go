@@ -1,6 +1,6 @@
 package rendering
 
-import "github.com/sjawhar/envoy/infra/core"
+import "github.com/cybermonklabs/legion/packages/envoy/infra/core"
 
 func portMapping(port int) core.Object {
 	return core.Object{{Key: "containerPort", Value: port}, {Key: "protocol", Value: "tcp"}}

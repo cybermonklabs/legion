@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/oauthrefusal"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/oauthrefusal"
 )
 
 const (

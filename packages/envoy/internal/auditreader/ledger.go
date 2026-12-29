@@ -7,7 +7,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/jsaudit"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/jsaudit"
 )
 
 type ledger struct {

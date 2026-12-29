@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/testnats/cmd/natsimage/helper"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats/cmd/natsimage/helper"
 )
 
 func TestAReleaseNoVariableNamesAServerForIsRefusedByThatVariable(t *testing.T) {

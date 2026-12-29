@@ -13,8 +13,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/cybermonklabs/legion/packages/daemon/internal/platform/pg"
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 )
 
 var ErrProjectHeld = errors.New("the project is held by another live daemon on this database")

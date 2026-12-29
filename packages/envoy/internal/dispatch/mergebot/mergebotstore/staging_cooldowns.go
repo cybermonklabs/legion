@@ -3,9 +3,9 @@ package mergebotstore
 import (
 	"context"
 
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/mergebot"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
 const stagingCooldownUntil = `(s.ended_at+case when s.cooldown_count<=1 then interval '30 minutes' when s.cooldown_count=2 then interval '1 hour' when s.cooldown_count=3 then interval '2 hours' else interval '4 hours' end)`

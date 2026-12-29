@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/agentloop/anthropicsdk"
-	"github.com/sjawhar/envoy/agentloop/responsessdk"
+	"github.com/cybermonklabs/legion/packages/envoy/agentloop/anthropicsdk"
+	"github.com/cybermonklabs/legion/packages/envoy/agentloop/responsessdk"
 )
 
 func init() {

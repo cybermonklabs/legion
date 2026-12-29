@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/dispatchbody"
+	"github.com/cybermonklabs/legion/packages/envoy/dispatchbody"
 )
 
 func TestNewNoticeChecksRenderedSourceBeforeCanonicalRawBytes(t *testing.T) {

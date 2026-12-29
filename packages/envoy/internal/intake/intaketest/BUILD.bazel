@@ -12,7 +12,7 @@ go_library(
         "//packages/envoy/scripts:files_fixtures_github_any",
         "//packages/envoy/scripts:files_fixtures_github_recorded_any",
     ],  # keep
-    importpath = "github.com/sjawhar/envoy/internal/intake/intaketest",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/intake/intaketest",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = select({
         "@rules_go//go/platform:aix": [

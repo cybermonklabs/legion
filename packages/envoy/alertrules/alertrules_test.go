@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/alertrules"
+	"github.com/cybermonklabs/legion/packages/envoy/alertrules"
 )
 
 var update = flag.Bool("update", false, "write ../alerts/delivery.rules.rendered.yaml from a fresh render of ../alerts/delivery.rules.yaml with its production values")

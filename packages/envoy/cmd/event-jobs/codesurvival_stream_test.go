@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/codesurvival"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/codesurvival"
 )
 
 func TestPatchStreamReadsEachCommitAsParseDiffReadsItsWholeText(t *testing.T) {

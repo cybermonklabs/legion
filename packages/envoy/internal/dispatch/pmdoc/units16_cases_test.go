@@ -4,7 +4,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
-	"github.com/sjawhar/envoy/internal/dispatch/text/units16cases"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/text/units16cases"
 )
 
 func TestPmdocReadsTheUTF16CasesAsADisplayPosition(t *testing.T) {

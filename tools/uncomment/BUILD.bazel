@@ -9,7 +9,7 @@ go_library(
         "rewrite.go",
     ],
     embedsrcs = ["scan.ts"],
-    importpath = "github.com/sjawhar/legion/tools/uncomment",
+    importpath = "github.com/cybermonklabs/legion/tools/uncomment",
     visibility = ["//visibility:private"],
     deps = [
         "@cc_mvdan_sh_v3//syntax",

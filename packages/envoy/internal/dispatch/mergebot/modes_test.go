@@ -4,7 +4,7 @@ import (
 	"maps"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/mergebot"
 )
 
 // The merge bot's modes as the setting that sets them is read (mergebot.ParseModes), like the

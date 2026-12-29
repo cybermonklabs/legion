@@ -9,7 +9,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	dispatchtext "github.com/sjawhar/envoy/internal/dispatch/text"
+	dispatchtext "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/text"
 )
 
 type replayEditOp struct {

@@ -19,8 +19,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/codesurvival"
-	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/codesurvival"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/telemetry"
 )
 
 const dueWait = 48 * time.Hour

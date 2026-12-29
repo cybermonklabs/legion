@@ -5,7 +5,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/legion/legiontest"
 )
 
 func TestAProjectNamingADaemonTheSamplerNeverReadGetsItsFacts(t *testing.T) {

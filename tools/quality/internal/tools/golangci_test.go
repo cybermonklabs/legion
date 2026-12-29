@@ -8,9 +8,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/testexec"
-	"github.com/sjawhar/legion/tools/quality/internal/run"
-	"github.com/sjawhar/legion/tools/quality/internal/testgit"
+	"github.com/cybermonklabs/legion/packages/envoy/testexec"
+	"github.com/cybermonklabs/legion/tools/quality/internal/run"
+	"github.com/cybermonklabs/legion/tools/quality/internal/testgit"
 )
 
 // The report's golangci-lint loads packages/envoy under -tags testhooks, the tag that module's

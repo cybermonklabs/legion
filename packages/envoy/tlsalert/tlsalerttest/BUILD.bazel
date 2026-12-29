@@ -3,6 +3,6 @@ load("//bazel/go:defs.bzl", "go_library")
 go_library(
     name = "tlsalerttest",
     srcs = ["tlsalerttest.go"],
-    importpath = "github.com/sjawhar/envoy/tlsalert/tlsalerttest",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/tlsalert/tlsalerttest",
     visibility = ["//visibility:public"],
 )

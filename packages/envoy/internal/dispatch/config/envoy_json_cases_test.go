@@ -5,7 +5,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/envoyjsontest"
+	"github.com/cybermonklabs/legion/packages/envoy/envoyjsontest"
 )
 
 // Load reads each case of the fixture set as the user file: the NATS URLs it gives, or the file

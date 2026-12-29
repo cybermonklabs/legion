@@ -11,7 +11,7 @@ go_library(
         "server.go",
         "session.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/mcpbridge",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/mcpbridge",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/bus",

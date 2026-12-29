@@ -5,7 +5,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/intake"
 )
 
 func (e *Engine) pullRequestOnEntry(ctx context.Context, tx pgx.Tx, s TaskScope) error {

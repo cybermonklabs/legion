@@ -11,8 +11,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/tools/moves/internal/testrepo"
-	. "github.com/sjawhar/legion/tools/moves/internal/tsbridge"
+	"github.com/cybermonklabs/legion/tools/moves/internal/testrepo"
+	. "github.com/cybermonklabs/legion/tools/moves/internal/tsbridge"
 )
 
 func writeTree(t *testing.T, b *Bridge, files map[string]string) *Tree {

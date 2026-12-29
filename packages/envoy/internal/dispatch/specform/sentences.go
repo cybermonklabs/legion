@@ -7,7 +7,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/sjawhar/envoy/internal/dispatch/specform/ste"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/specform/ste"
 )
 
 const ruleStopNoSpace Rule = "stop-no-space"

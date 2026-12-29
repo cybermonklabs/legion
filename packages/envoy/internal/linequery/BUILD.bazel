@@ -16,7 +16,7 @@ go_library(
     name = "linequery",
     srcs = ["linequery.go"],
     embedsrcs = ["testdata/copied-entry.json"],
-    importpath = "github.com/sjawhar/envoy/internal/linequery",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/linequery",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/docs/queries",

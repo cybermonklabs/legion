@@ -24,7 +24,7 @@ import (
 
 	"golang.org/x/mod/modfile"
 
-	"github.com/sjawhar/legion/tools/moves/internal/gitx"
+	"github.com/cybermonklabs/legion/tools/moves/internal/gitx"
 )
 
 func (e *extraction) analyze(ctx context.Context) error {

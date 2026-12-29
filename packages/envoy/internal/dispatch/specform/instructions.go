@@ -7,7 +7,7 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/sjawhar/envoy/internal/dispatch/specform/ste"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/specform/ste"
 )
 
 const maxProcedureWords = 20

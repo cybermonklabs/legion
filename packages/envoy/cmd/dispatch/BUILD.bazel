@@ -92,7 +92,7 @@ go_library(
         ["*.go"],
         exclude = ["*_test.go"],
     ),  # keep
-    importpath = "github.com/sjawhar/envoy/cmd/dispatch",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/cmd/dispatch",
     visibility = ["//visibility:private"],
     deps = [
         "//packages/envoy/agentloop",

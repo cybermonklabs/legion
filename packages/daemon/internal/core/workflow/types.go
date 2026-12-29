@@ -1,6 +1,6 @@
 package workflow
 
-import "github.com/sjawhar/legion/daemon/internal/core"
+import "github.com/cybermonklabs/legion/packages/daemon/internal/core"
 
 type Phase string
 

@@ -6,9 +6,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/steprecord"
-	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/stateevent"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/stateevent"
+	"github.com/cybermonklabs/legion/packages/envoy/steprecord"
 )
 
 type GatedStepsPublish struct {

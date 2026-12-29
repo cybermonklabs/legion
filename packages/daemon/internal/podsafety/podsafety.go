@@ -9,7 +9,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/legion/daemon/internal/ompdirs"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/ompdirs"
 )
 
 const placesSessions = "it decides where Oh My Pi keeps the session a resume reads"

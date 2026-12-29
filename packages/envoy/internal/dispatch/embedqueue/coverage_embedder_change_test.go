@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/explaintest"
 )
 
 // TestCoverageReadsNoWindowsTextAfterAnEmbedderChangeDropsEveryVector holds the recount's window

@@ -11,9 +11,9 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/sjawhar/envoy/fileerr"
+	"github.com/cybermonklabs/legion/packages/envoy/fileerr"
 
-	"github.com/sjawhar/legion/daemon/internal/paneuser"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/paneuser"
 )
 
 const DeploymentInstructionsFile = "deployment-instructions.md"

@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/sjawhar/envoy/infra/internal/natschart"
-	"github.com/sjawhar/envoy/infra/provider"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/internal/natschart"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/provider"
 )
 
 var version = "0.0.0-dev"

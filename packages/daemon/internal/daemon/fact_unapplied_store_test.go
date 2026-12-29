@@ -6,8 +6,8 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/sjawhar/legion/daemon/internal/alertline"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/alertline"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/supervise"
 )
 
 func TestALiveFactTheStoreRefusesForItsSchemaStopsTheDaemon(t *testing.T) {

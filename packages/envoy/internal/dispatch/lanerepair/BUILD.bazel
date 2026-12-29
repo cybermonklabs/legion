@@ -6,7 +6,7 @@ go_library(
         "lanerepair.go",
         "publisher.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/lanerepair",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/lanerepair",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/cievidence",

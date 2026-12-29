@@ -11,7 +11,7 @@ import (
 	"slices"
 	"sync"
 
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/mergewindow"
 )
 
 // View is the bot's view of the window (mergewindow.BotView): Bot's modes and readiness rule over

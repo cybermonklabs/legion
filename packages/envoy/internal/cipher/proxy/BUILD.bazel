@@ -34,7 +34,7 @@ go_library(
         "upstream.go",
         "value_cache.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/cipher/proxy",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/proxy",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/cipheraddr",

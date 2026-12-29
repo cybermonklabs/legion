@@ -3,7 +3,7 @@ package pg
 import (
 	"context"
 
-	"github.com/sjawhar/envoy/poolguard"
+	"github.com/cybermonklabs/legion/packages/envoy/poolguard"
 )
 
 type Class string

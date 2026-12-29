@@ -4,7 +4,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/identity/boot"
 )
 
 func TestPolicyServiceBindingsNeedNoIdentityLoader(t *testing.T) {

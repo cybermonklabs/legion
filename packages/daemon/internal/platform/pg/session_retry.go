@@ -1,6 +1,6 @@
 package pg
 
-import "github.com/sjawhar/legion/daemon/internal/fault"
+import "github.com/cybermonklabs/legion/packages/daemon/internal/fault"
 
 type SessionStage int
 

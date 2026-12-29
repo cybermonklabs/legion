@@ -5,7 +5,7 @@ import (
 	"context"
 	"sync"
 
-	"github.com/sjawhar/legion/tools/models/internal/manifest"
+	"github.com/cybermonklabs/legion/tools/models/internal/manifest"
 )
 
 type slots struct {

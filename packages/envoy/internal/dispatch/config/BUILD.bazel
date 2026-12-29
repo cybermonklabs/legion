@@ -6,7 +6,7 @@ go_library(
         "config.go",
         "shellquote.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/config",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/config",
     visibility = ["//packages/envoy:__subpackages__"],
 )
 

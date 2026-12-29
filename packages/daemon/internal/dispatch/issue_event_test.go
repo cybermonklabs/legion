@@ -17,9 +17,9 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/sjawhar/envoy/cipherclient"
+	"github.com/cybermonklabs/legion/packages/envoy/cipherclient"
 
-	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/dispatch/dispatchtest"
 )
 
 func feedCapture(t *testing.T, name string) []byte {

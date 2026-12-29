@@ -9,7 +9,7 @@ go_library(
         "hubrule_testbuild.go",
         "natsversion.go",
     ],
-    importpath = "github.com/sjawhar/envoy/natsversion",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/natsversion",
     visibility = ["//visibility:public"],
     deps = ["@com_github_nats_io_nats_go//:nats_go"],
 )

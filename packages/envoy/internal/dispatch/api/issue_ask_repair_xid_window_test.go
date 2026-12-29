@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/xidwindowtest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/xidwindowtest"
 )
 
 //nolint:paralleltest // the xid rig measures only in a test that runs alone in the process.

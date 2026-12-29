@@ -1,6 +1,6 @@
 package docs
 
-import "github.com/sjawhar/envoy/internal/dispatch/processes"
+import "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/processes"
 
 type SchemaRecheckCounts struct {
 	Passes       int64 `json:"passes"`
