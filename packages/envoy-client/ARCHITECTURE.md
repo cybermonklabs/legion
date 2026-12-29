@@ -299,6 +299,16 @@ The hand-over follows the epoch of the lease: a new one means that the mailbox i
 
 ## Session mail
 
+Session mail is one pure step over three parts, and each of them can be read and tested alone.
+The mailbox (`mailbox.ts`) alone decides what a copy's number means: which live copy is the next one, when a page is due, and up to which place everything is handled.
+A receipt never passes a copy that is neither handled nor refused, and a page that shows a lower place than the answered one takes that place back.
+The list of topics (`follows.ts`, with `list-answer.ts` for what an answer changes) keeps the agent's changes until the service has answered them and the host has saved that answer.
+Each change that the host has to keep goes out in one `save`, in order (`session-news.ts`), and a call that rests on it waits for the host's answer to that `save`.
+A known saved list goes back whole after `no_list`; recovery asks the host for its current topics where the saved list cannot establish them.
+Where the list that follows leaves out a topic that the library then adds again, the sign-in waits for the `save` that tells the host so: a program that stops before that `save` starts the same way again, with the same notice for the agent.
+Without a saved list nothing is told as changed elsewhere, since there is nothing to compare with; the host's mark `wasFollowed` on a waiting change is then the one sign that the topic was followed before.
+A stored copy becomes an item for the host, or the reason of its refusal, in `read-session-copy.ts` alone.
+
 The tests of session mail have a stand-in of the read service of their own (`test/native/session-mail/`).
 It takes encoded requests, gives encoded answers and imports nothing of `src/native`, so what the library decides is held against the words of the calls and not against itself.
 Both sides use the codecs of `packages/contracts`, whose own tests hold the wire.
