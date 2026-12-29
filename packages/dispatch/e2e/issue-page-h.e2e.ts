@@ -17,6 +17,7 @@ import {
   PHASE_WORDS,
   PROGRESS_NOUNS,
   ROLE_STATE_WORDS,
+  STATE_LINES,
 } from "../web/src/features/issue-page/page-words";
 import { PROPERTY_LABELS } from "../web/src/features/issue-page/property-labels";
 import { PAGE_SIZE, showMoreName } from "../web/src/features/issue-page/show-more-fixture";
@@ -2231,4 +2232,29 @@ test("a marked card that reaches Details after the reader's first act leaves Det
     released.resolve();
     await alice.close();
   }
+});
+
+// SLOW(>=2s): the issue page loads, Details opens at a narrow width and the comments read is refused.
+test("History says the comments could not be read, in the drawer at a narrow width @phone", async ({
+  browser,
+}) => {
+  await phase(browser, seedDetailsIssue, async (page, seeded) => {
+    const { two } = seeded.keys;
+    await page.route(`**/api/v1/issues/${two}/comments`, async (route) => {
+      if (route.request().method() !== "GET") return route.fallback();
+      return route.fulfill({
+        json: { code: "FORBIDDEN", error: "this reader may not read the comments" },
+        status: 403,
+      });
+    });
+    await gotoIssue(page, `/issues/${two}/conversation`);
+    await openDetails(page);
+    const history = page.getByTestId("issue-history");
+    await expect(history).toBeVisible();
+    const failed = history.getByText(STATE_LINES.comments_unreadable);
+    await expect(failed, "History drew no line for the comments it could not read").toBeVisible();
+    await expect(
+      history.getByRole("button", { exact: true, name: CONTROL_LABELS.retry })
+    ).toBeVisible();
+  });
 });
