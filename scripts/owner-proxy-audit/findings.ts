@@ -1,4 +1,4 @@
-import { Unreadable } from "../owner-proxy/graph/source.ts";
+import { Unreadable } from "../../skills/owner-proxy/scripts/lib/commands.ts";
 
 export class Findings {
   readonly faults: string[] = [];

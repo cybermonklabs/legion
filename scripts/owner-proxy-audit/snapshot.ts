@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
-import { asObject, field } from "../owner-proxy/graph/json.ts";
-import { Unreadable } from "../owner-proxy/graph/source.ts";
+import { Unreadable } from "../../skills/owner-proxy/scripts/lib/commands.ts";
+import { asObject, field } from "../../skills/owner-proxy/scripts/lib/json.ts";
 import { message } from "./findings.ts";
 
 const HASH = /^[0-9a-f]{64}$/;

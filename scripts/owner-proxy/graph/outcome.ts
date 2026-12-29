@@ -1,12 +1,16 @@
-import { captureCommand } from "./commands.ts";
+import {
+  captureCommand,
+  type DispatchGet,
+  Unreadable,
+} from "../../../skills/owner-proxy/scripts/lib/commands.ts";
+import { asObject, field, listField, stringField, stringsField } from "../../../skills/owner-proxy/scripts/lib/json.ts";
 import type { GhGet } from "./coverage.ts";
 import { CTX_READ_TIMEOUT_MS, type RunCtx } from "./ctx.ts";
 import { DAY_MS } from "./day.ts";
 import type { GraphEntry } from "./entry.ts";
 import { RecordTextError, recordFacts } from "./frontmatter.ts";
-import { asObject, field, listField, stringField, stringsField } from "./json.ts";
 import { namesOf, ownsIt, waitsOnIt } from "./roles.ts";
-import { ctxErrorText, type DispatchGet, envelopeData, Unreadable } from "./source.ts";
+import { ctxErrorText, envelopeData } from "./source.ts";
 
 export type Outcome = "close" | "link" | "hand_on" | "ask";
 export const OUTCOMES: readonly Outcome[] = ["close", "link", "hand_on", "ask"];

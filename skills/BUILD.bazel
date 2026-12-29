@@ -17,6 +17,15 @@ filegroup(
 )
 
 filegroup(
+    name = "owner_proxy_files",
+    srcs = glob(["owner-proxy/**"]),
+    visibility = [
+        "//scripts/owner-proxy:__pkg__",
+        "//scripts/owner-proxy-audit:__pkg__",
+    ],
+)
+
+filegroup(
     name = "reads_judge_policy",
     testonly = True,
     srcs = glob(["asd-ste100/**"]),

@@ -19,15 +19,18 @@ export class GraphConfigError extends Error {}
 
 const MODES: readonly Mode[] = ["off", "shadow", "decide"];
 const UNIT_MS: Record<string, number> = { s: 1_000, m: 60_000, h: 3_600_000, d: 86_400_000 };
+const PROJECT_REF = /^dispatch:\/\/([A-Z][A-Z0-9]*)$/;
 
 export function parseDuration(text: string): number {
   const match = /^(\d+)([smhd])$/.exec(text.trim());
-  if (match === null)
+  const ms = match ? Number(match[1]) * (UNIT_MS[match[2] as string] as number) : 0;
+  if (!Number.isSafeInteger(ms) || ms <= 0) {
     throw new GraphConfigError(`${JSON.stringify(text)} is not a duration such as 24h`);
-  return Number(match[1]) * (UNIT_MS[match[2] as string] as number);
+  }
+  return ms;
 }
 
-function isMode(value: unknown): value is Mode {
+export function isMode(value: unknown): value is Mode {
   return MODES.some((mode) => mode === value);
 }
 
@@ -42,11 +45,10 @@ export function graphConfigOf(
     throw new GraphConfigError("kinds.graph_items must be off, shadow or decide");
   }
 
-  let recordsProject = "";
-  if (raw.records !== undefined || mode !== "off") {
-    const match = /^dispatch:\/\/([A-Z][A-Z0-9]*)$/.exec(stringField(raw, "records"));
-    if (match === null) throw new GraphConfigError("records must be dispatch://<KEY>");
-    recordsProject = match[1] as string;
+  const recordRef = stringField(raw, raw.records === undefined ? "ledger" : "records");
+  const recordsProject = PROJECT_REF.exec(recordRef)?.[1] ?? "";
+  if (recordsProject === "" && (raw.records !== undefined || mode !== "off")) {
+    throw new GraphConfigError("records must be dispatch://<KEY>");
   }
 
   for (const [key, project] of Object.entries(asObject(raw.projects) ?? {})) {

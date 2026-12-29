@@ -2,8 +2,8 @@ import { expect, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DispatchDocuments } from "../../owner-proxy/__tests__/fixtures/dispatch-documents.ts";
+import { recordSlug } from "../../../skills/owner-proxy/scripts/lib/record-doc.ts";
 import { sha256Hex } from "../../owner-proxy/graph/frontmatter.ts";
-import { recordSlug } from "../../owner-proxy/graph/record-doc.ts";
 import {
   A0,
   A1,

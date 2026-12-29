@@ -1,0 +1,117 @@
+import { randomUUID } from "node:crypto";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { homedir } from "node:os";
+import { join, resolve } from "node:path";
+import { effectiveMode, loadConfig, type ProxyConfig } from "./config.ts";
+import { newEntry, type ProxyEntry } from "./entry.ts";
+import { prepareJudgePacket } from "./judge-files.ts";
+import { dispatchAskTarget } from "./judge-packet.ts";
+import { judgeFields, type JudgeJob, matchesWork, readWork, stopIsCurrent } from "./judge-work.ts";
+import { LedgerConflictError, openLedger } from "./ledger.ts";
+
+export interface RunningJudge {
+  session: string;
+  pid: number;
+  completion: Promise<{ exitCode: number; finished: string }>;
+}
+
+export function judgeDirectory(session: string): string {
+  if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(session)) {
+    throw new Error("A judge session must be a UUID");
+  }
+  const state = process.env.XDG_STATE_HOME || join(homedir(), ".local", "state");
+  return join(state, "legion", "owner-proxy", "judges", session);
+}
+
+async function storeJob(job: JudgeJob): Promise<void> {
+  const directory = judgeDirectory(job.session);
+  await mkdir(directory, { recursive: true, mode: 0o700 });
+  await writeFile(join(directory, "job.json"), JSON.stringify(job), { mode: 0o600 });
+}
+
+export async function loadJudgeJob(session: string): Promise<JudgeJob> {
+  const job: JudgeJob = JSON.parse(await readFile(join(judgeDirectory(session), "job.json"), "utf8"));
+  if (job.session !== session) throw new Error("The judge's saved work has a different session");
+  return { ...job, work: readWork(job.work) };
+}
+
+function launch(session: string, resume: boolean, background = true): RunningJudge {
+  const child = Bun.spawn([
+    "flock", "-n", "-F", join(judgeDirectory(session), "process.lock"), process.execPath,
+    join(import.meta.dir, "judge-run.ts"), session, ...(resume ? ["resume"] : []),
+  ], { stdout: "ignore", stderr: "inherit", stdin: "ignore" });
+  const completion = child.exited.then((exitCode) => ({ exitCode, finished: new Date().toISOString() }));
+  if (background) child.unref();
+  return { session, pid: child.pid, completion };
+}
+
+export async function startJudge(input: unknown, config: ProxyConfig): Promise<RunningJudge> {
+  const work = readWork(input);
+  const { issue } = dispatchAskTarget(work.item);
+  if (work.project !== issue.split("-")[0]) throw new Error("The work project does not match the ask reference");
+  const ledger = openLedger(config.ledger);
+  const records = await ledger.readDays();
+  const history = records.filter((entry) => matchesWork(entry, work));
+  const latest = history.at(-1);
+  const mode = effectiveMode(config, records, work.kind, work.project);
+  if (mode === "off" || stopIsCurrent(records)) throw new Error("This item is outside the running proxy's scope");
+  if (latest && !["found", "slot_free", "retry", "stale_caught", "cancelled"].includes(latest.type)) {
+    throw new LedgerConflictError(`Item already has a judge or verdict: ${work.item}`);
+  }
+  if (work.entry_id !== (latest?.id ?? null) && !(latest?.type === "slot_free" && history.at(-2)?.id === work.entry_id)) {
+    throw new LedgerConflictError(`The work item is no longer current: ${work.item}`);
+  }
+  const standalone = work.entry_id === null;
+  const job: JudgeJob = {
+    work: { ...work, mode: standalone || work.mode === "shadow" ? "shadow" : mode,
+      ...(work.packetDir ? { packetDir: resolve(work.packetDir) } : {}),
+    },
+    session: randomUUID(), configPath: config.path, checkout: process.cwd(), standalone,
+    ledger: config.ledger.startsWith("dispatch://") ? config.ledger : resolve(config.ledger),
+    started: new Date().toISOString(),
+  };
+  await prepareJudgePacket(job, config.owner.email, judgeDirectory(job.session));
+  job.started = new Date().toISOString();
+  await storeJob(job);
+  const claim = await ledger.append(newEntry({ ...judgeFields(job), type: "judging", state: "judging", standalone }), {
+    ifLatest: latest?.id ?? null,
+  });
+  try {
+    return launch(job.session, false, !standalone);
+  } catch (error) {
+    await ledger.append(newEntry({ ...judgeFields(job), type: "retry", state: "retry", finished: new Date().toISOString(),
+      reason: "The judgement process could not start", error: error instanceof Error ? error.message : String(error),
+    }), { ifLatest: claim.id });
+    throw error;
+  }
+}
+
+function restoredJob(session: string, config: ProxyConfig, claim: ProxyEntry): JudgeJob {
+  return {
+    work: readWork({ ...claim, entry_id: null, free_at: claim.free_at ?? null }),
+    session, configPath: config.path, ledger: config.ledger, checkout: process.cwd(),
+    started: typeof claim.started === "string" ? claim.started : claim.at,
+    standalone: claim.standalone === true,
+  };
+}
+
+export async function resumeJudge(session: string, config?: ProxyConfig): Promise<RunningJudge> {
+  let job: JudgeJob;
+  try {
+    job = await loadJudgeJob(session);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    const current = config ?? loadConfig();
+    const claim = (await openLedger(current.ledger).readDays()).findLast((entry) =>
+      entry.type === "judging" && entry.judge_session === session);
+    if (!claim) throw new Error(`No judgement is recorded for session ${session}`);
+    job = restoredJob(session, current, claim);
+    await prepareJudgePacket(job, current.owner.email, judgeDirectory(session));
+    await storeJob(job);
+  }
+  const latest = (await openLedger(job.ledger).readDays()).findLast((entry) => matchesWork(entry, job.work));
+  if (!latest || latest.judge_session !== session || !["judging", "verdict_before"].includes(latest.type)) {
+    throw new LedgerConflictError(`Session ${session} does not hold the current judgement claim`);
+  }
+  return launch(session, true);
+}

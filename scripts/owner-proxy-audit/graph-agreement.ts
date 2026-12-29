@@ -7,18 +7,21 @@ import {
   captureCommand,
   captureText,
   dispatchApiAnswer,
+  type DispatchGet,
+  getOk,
   ghAnswer,
-} from "../owner-proxy/graph/commands.ts";
+  Unreadable,
+} from "../../skills/owner-proxy/scripts/lib/commands.ts";
 import type { GhGet } from "../owner-proxy/graph/coverage.ts";
 import { CTX_READ_TIMEOUT_MS, type RunCtx, spawnCtx } from "../owner-proxy/graph/ctx.ts";
 import type { GraphEntry } from "../owner-proxy/graph/entry.ts";
-import { field, stringField } from "../owner-proxy/graph/json.ts";
+import { field, stringField } from "../../skills/owner-proxy/scripts/lib/json.ts";
 import {
   judgeHomeOf,
   modelsFileOf,
   packetsRootOf,
   resolveJudgeOmp,
-} from "../owner-proxy/graph/judge.ts";
+} from "../../skills/owner-proxy/scripts/lib/graph-judge.ts";
 import {
   agreementOf,
   datedFacts,
@@ -34,7 +37,6 @@ import {
   verdictOutcomes,
 } from "../owner-proxy/graph/outcome.ts";
 import { packetText } from "../owner-proxy/graph/packet.ts";
-import { type DispatchGet, getOk, Unreadable } from "../owner-proxy/graph/source.ts";
 import { readStateEntries } from "../owner-proxy/graph/state.ts";
 import { type CaseJudgeCall, caseJudge, type JudgeAnswer, refusalOf } from "./backtest-judge.ts";
 import {

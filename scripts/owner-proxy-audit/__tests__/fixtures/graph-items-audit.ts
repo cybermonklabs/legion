@@ -18,7 +18,7 @@ import {
   renderGraphEntry,
 } from "../../../owner-proxy/graph/entry.ts";
 import { sha256Hex } from "../../../owner-proxy/graph/frontmatter.ts";
-import { recordName } from "../../../owner-proxy/graph/record-doc.ts";
+import { recordName } from "../../../../skills/owner-proxy/scripts/lib/record-doc.ts";
 import { gitRunner } from "../../commits.ts";
 import { type AuditDeps, main } from "../../graph-items.ts";
 import type { ToolCall } from "../../transcripts.ts";

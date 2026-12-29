@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { field } from "../../../skills/owner-proxy/scripts/lib/json.ts";
 import { type GraphEntry, parseGraphEntry } from "./entry.ts";
-import { field } from "./json.ts";
 
 function absent(error: unknown): boolean {
   return field(error, "code") === "ENOENT";

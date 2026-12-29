@@ -6,6 +6,12 @@ _DATA = glob(
     exclude = ["**/*.test.ts"],
 ) + [
     "//packages/test-fixtures:srcs",
+    "//skills:owner_proxy_files",
+]
+
+_CHECK_DATA = glob(["**"]) + [
+    "//packages/test-fixtures:srcs",
+    "//skills:owner_proxy_files",
 ]
 
 bun_test(
@@ -30,8 +36,9 @@ bun_script_test(
         "--diagnostic-level=warn",
         "--max-diagnostics=none",
         "scripts/owner-proxy",
+        "skills/owner-proxy/scripts",
     ],
-    data = glob(["**"]) + ["//:biome_config"],
+    data = _CHECK_DATA + ["//:biome_config"],
     directory = "",
     tools = ["node"],
 )
@@ -48,9 +55,7 @@ bun_script_test(
         "-p",
         "scripts/owner-proxy",
     ],
-    data = glob(["**"]) + [
-        "//packages/test-fixtures:srcs",
-    ],
+    data = _CHECK_DATA,
     directory = "",
     tools = ["node"],
 )

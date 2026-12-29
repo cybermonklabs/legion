@@ -1,7 +1,19 @@
-import type { GraphConfig } from "./config.ts";
+import {
+  type DispatchGet,
+  getOk,
+  listOk,
+  Unreadable,
+} from "../../../skills/owner-proxy/scripts/lib/commands.ts";
+import type { GraphConfig } from "../../../skills/owner-proxy/scripts/lib/graph-config.ts";
+import {
+  asObject,
+  field,
+  isStrings,
+  stringField,
+  stringsField,
+} from "../../../skills/owner-proxy/scripts/lib/json.ts";
 import { CTX_READ_TIMEOUT_MS, type CtxResult, type RunCtx } from "./ctx.ts";
 import { type GraphEntry, latestEntries, type Role } from "./entry.ts";
-import { asObject, field, isStrings, stringField, stringsField } from "./json.ts";
 
 export interface GraphOpenItem {
   path: string;
@@ -31,8 +43,6 @@ export interface AskState {
   text: string | null;
 }
 
-export type DispatchGet = (path: string) => Promise<{ status: number; body: unknown }>;
-
 type GraphAsksRead = { ok: true; asks: Map<string, AskState> } | { ok: false; reason: string };
 
 const OPEN_STATUSES = ["open", "deferred", "proposed"];
@@ -42,8 +52,6 @@ const SHA256 = /^[0-9a-f]{64}$/;
 function isKind(value: unknown): value is GraphOpenItem["kind"] {
   return KINDS.some((kind) => kind === value);
 }
-
-export class Unreadable extends Error {}
 
 const QUERIES: { role: Role; flag: string }[] = [
   { role: "owner", flag: "--owner" },
@@ -205,25 +213,6 @@ export async function readGraphItems(
     if (error instanceof Unreadable) return { ok: false, reason: error.message };
     throw error;
   }
-}
-
-export async function getOk(get: DispatchGet, path: string): Promise<unknown> {
-  let r: { status: number; body: unknown };
-  try {
-    r = await get(path);
-  } catch (error) {
-    throw new Unreadable(
-      `${path} failed: ${error instanceof Error ? error.message : String(error)}`
-    );
-  }
-  if (r.status !== 200) throw new Unreadable(`${path} answered ${r.status}`);
-  return r.body;
-}
-
-export async function listOk(get: DispatchGet, path: string, key: string): Promise<unknown[]> {
-  const list = field(await getOk(get, path), key);
-  if (!Array.isArray(list)) throw new Unreadable(`${path} answered no ${key} list`);
-  return list;
 }
 
 const ASK_STATES = ["open", "answered", "resolved"];

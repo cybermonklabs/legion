@@ -1,5 +1,5 @@
+import { stringsField } from "../../../skills/owner-proxy/scripts/lib/json.ts";
 import type { Role } from "./entry.ts";
-import { stringsField } from "./json.ts";
 
 export function namesPerson(value: string, person: string): boolean {
   const name = person.trim().toLowerCase();
