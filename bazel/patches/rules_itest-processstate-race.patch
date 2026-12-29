@@ -127,7 +127,7 @@ diff --git a/cmd/svcinit/shutdown_workload_unix_test.go b/cmd/svcinit/shutdown_w
 new file mode 100644
 --- /dev/null
 +++ b/cmd/svcinit/shutdown_workload_unix_test.go
-@@ -0,0 +1,255 @@
+@@ -0,0 +1,254 @@
 +//go:build unix
 +
 +package main
@@ -141,6 +141,7 @@ new file mode 100644
 +	"os/exec"
 +	"os/signal"
 +	"path/filepath"
++	"regexp"
 +	"strconv"
 +	"strings"
 +	"syscall"
@@ -254,14 +255,14 @@ new file mode 100644
 +}
 +
 +func TestUncleanDependencyExitDuringShutdown(t *testing.T) {
++	exitStatus := regexp.MustCompile(`exit status [0-9]+`)
 +	for _, tc := range []struct {
-+		name           string
-+		workloadExit   string
-+		firstError     string
-+		servicePrimary bool
++		name         string
++		workloadExit string
++		wantStatus   string
 +	}{
-+		{"successful_workload", "0", "//:dependency exited with error: exit status 23", true},
-+		{"failed_workload", "7", "Encountered error during test run: exit status 7", false},
++		{"successful_workload", "0", "exit status 23"},
++		{"failed_workload", "7", "exit status 7"},
 +	} {
 +		t.Run(tc.name, func(t *testing.T) {
 +			got, err := runShutdownWorkload(t, tc.workloadExit, "SIGTERM", true)
@@ -269,11 +270,9 @@ new file mode 100644
 +			if !errors.As(err, &exit) || exit.ExitCode() != 1 {
 +				t.Errorf("svcinit exit = %v, want exit status 1\n%s", err, got)
 +			}
-+			if !strings.Contains(strings.ReplaceAll(got, "\x1b[0m", ""), tc.firstError) {
-+				t.Errorf("missing the first failure %q\n%s", tc.firstError, got)
-+			}
-+			if strings.Contains(got, "Service exited uncleanly, marking test as failed.") != tc.servicePrimary {
-+				t.Errorf("unexpected primary failure\n%s", got)
++			statuses := exitStatus.FindAllString(got, -1)
++			if len(statuses) != 1 || statuses[0] != tc.wantStatus {
++				t.Errorf("reported exit statuses = %v, want only %q\n%s", statuses, tc.wantStatus, got)
 +			}
 +		})
 +	}
@@ -451,7 +450,7 @@ diff --git a/runner/runner.go b/runner/runner.go
 +// A Wait result can be published before its notification reaches the supervisor.
 +func (r *Runner) ReapedServiceFailure() error {
 +	for _, service := range r.serviceInstances {
-+		if err := service.reapedFailure(); err != nil {
++		if err := service.reapedFailure(); err != nil && r.ctx.Err() == nil {
 +			return fmt.Errorf("%s exited with error: %w", colorize(service.VersionedServiceSpec), err)
 +		}
 +	}
@@ -512,12 +511,14 @@ diff --git a/runner/service_instance.go b/runner/service_instance.go
  			if state != nil {
  				return fmt.Errorf("%s exited before becoming healthy: %s", coloredLabel, state.String())
  			}
-@@ -238,8 +240,15 @@
+@@ -238,15 +240,24 @@
  		return nil
  	}
  
 -	err := killGroup(s.cmd, signal)
 -	if isGone(err) {
++	// A signal can still reach a process group whose leader has been reaped.
++	wasReaped := s.isDone()
 +	if err := s.signalProcess(signal); err != nil {
 +		if !isGone(err) {
 +			return err
@@ -530,7 +531,15 @@ diff --git a/runner/service_instance.go b/runner/service_instance.go
  		return nil
  	}
  
-@@ -257,65 +266,59 @@
+ 	func() {
+ 		s.mu.Lock()
+ 		defer s.mu.Unlock()
+-		s.killed = true
++		s.killed = s.killed || !wasReaped
+ 	}()
+ 
+ 	// If the process has already exited (raced between killGroup above and here),
+@@ -257,65 +268,59 @@
  
  	if signal == syscall.SIGKILL {
  		log.Printf("Sent SIGKILL to %s\n", s.Colorize(s.Label))
@@ -644,7 +653,7 @@ diff --git a/runner/service_instance.go b/runner/service_instance.go
  }
  
  func (s *ServiceInstance) Pid() int {
-@@ -323,7 +326,9 @@
+@@ -323,7 +328,9 @@
  }
  
  func (s *ServiceInstance) ProcessState() *os.ProcessState {
@@ -655,7 +664,7 @@ diff --git a/runner/service_instance.go b/runner/service_instance.go
  }
  
  // Returns true if killed by svcinit / svcctl instead of exited normally or crashed.
-@@ -336,7 +341,7 @@
+@@ -336,7 +343,7 @@
  func (s *ServiceInstance) isDone() bool {
  	s.mu.Lock()
  	defer s.mu.Unlock()
@@ -664,7 +673,7 @@ diff --git a/runner/service_instance.go b/runner/service_instance.go
  }
  
  func (s *ServiceInstance) isRunning() bool {
-@@ -353,3 +358,11 @@
+@@ -353,3 +360,11 @@
  	defer s.mu.Unlock()
  	s.done = true
  }
@@ -680,12 +689,13 @@ diff --git a/runner/shutdown_unix_test.go b/runner/shutdown_unix_test.go
 new file mode 100644
 --- /dev/null
 +++ b/runner/shutdown_unix_test.go
-@@ -0,0 +1,339 @@
+@@ -0,0 +1,393 @@
 +//go:build unix
 +
 +package runner
 +
 +import (
++	"context"
 +	"errors"
 +	"io"
 +	"os"
@@ -696,6 +706,7 @@ new file mode 100644
 +	"syscall"
 +	"testing"
 +	"testing/synctest"
++	"time"
 +
 +	"rules_itest/svclib"
 +)
@@ -724,13 +735,20 @@ new file mode 100644
 +
 +func startShutdownChild(t *testing.T, label string, deps ...string) *shutdownChild {
 +	t.Helper()
++	return startShutdownChildInGroup(t, label, -1, deps...)
++}
++
++func startShutdownChildInGroup(t *testing.T, label string, pgid int, deps ...string) *shutdownChild {
++	t.Helper()
 +	exe, err := os.Executable()
 +	if err != nil {
 +		t.Fatal(err)
 +	}
 +	cmd := exec.Command(exe)
 +	cmd.Env = append(os.Environ(), shutdownChildEnv+"=1")
-+	if shouldUseProcessGroups {
++	if pgid >= 0 {
++		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pgid: pgid}
++	} else if shouldUseProcessGroups {
 +		setPgid(cmd)
 +	}
 +	input, err := cmd.StdinPipe()
@@ -910,6 +928,13 @@ new file mode 100644
 +				} else if !errors.As(failure, &exit) || exit.ProcessState != result.states[child.Label] {
 +					t.Errorf("ReapedServiceFailure = %v, want the external signal result paired with its process state", failure)
 +				}
++				ctx, cancel := context.WithCancel(runner.ctx)
++				cancel()
++				canceledRunner := *runner
++				canceledRunner.ctx = ctx
++				if failure := canceledRunner.ReapedServiceFailure(); failure != nil {
++					t.Errorf("ReapedServiceFailure after cancellation = %v, want no failure", failure)
++				}
 +				waitErr := child.Wait()
 +				if (waitErr != nil) != (tc.exitSignal != 0) {
 +					t.Errorf("Wait returned %v for exit signal %v", waitErr, tc.exitSignal)
@@ -922,6 +947,44 @@ new file mode 100644
 +				checkShutdownState(t, child, state, tc.exitSignal)
 +			})
 +		})
++	}
++}
++
++func TestShutdownPreservesReapedLeaderFailureWhileStoppingProcessGroup(t *testing.T) {
++	leader := startShutdownChildInGroup(t, "//:leader", 0)
++	member := startShutdownChildInGroup(t, "//:member", leader.Pid())
++	if err := leader.cmd.Process.Kill(); err != nil {
++		t.Fatal(err)
++	}
++	var leaderExit *exec.ExitError
++	if err := leader.Wait(); !errors.As(err, &leaderExit) {
++		t.Fatalf("external leader exit = %v, want signal failure", err)
++	}
++
++	leader.ShutdownSignal = "SIGKILL"
++	leader.signalProcess = func(sig syscall.Signal) error {
++		return syscall.Kill(-leader.Pid(), sig)
++	}
++	runner := shutdownRunner(t, leader.ServiceInstance)
++	states, err := runner.StopAll()
++	if err != nil {
++		t.Fatal(err)
++	}
++	failure := runner.ReapedServiceFailure()
++	if !errors.Is(failure, leaderExit) || states[leader.Label] != leaderExit.ProcessState {
++		t.Errorf("shutdown failure = %v, want the earlier leader failure and its process state", failure)
++	}
++
++	memberDone := make(chan error, 1)
++	go func() { memberDone <- member.Wait() }()
++	select {
++	case err := <-memberDone:
++		var exit *exec.ExitError
++		if !errors.As(err, &exit) || exit.Sys().(syscall.WaitStatus).Signal() != syscall.SIGKILL {
++			t.Fatalf("group member exit = %v, want supervisor SIGKILL", err)
++		}
++	case <-time.After(5 * time.Second):
++		t.Fatal("the surviving process group member did not stop")
 +	}
 +}
 +
