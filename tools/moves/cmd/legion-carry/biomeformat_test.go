@@ -491,6 +491,56 @@ func TestBiomeFormat(t *testing.T) {
 		}
 	})
 
+	t.Run("refuses extends with colon-slash-slash in filename via symlink", func(t *testing.T) {
+		t.Parallel()
+		outsideDir := t.TempDir()
+		marker := "PRIVATE_COLON_ESCAPE_f1e9"
+		if err := os.WriteFile(filepath.Join(outsideDir, "file.json"), []byte(fmt.Sprintf(`{"marker":%q}`, marker)+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		colonConfig := `{
+  "$schema": "https://biomejs.dev/schemas/2.5.15/schema.json",
+  "extends": ["./abc://file.json"],
+  "formatter": { "enabled": true }
+}
+`
+		dir := testrepo.Init(t, map[string]string{
+			"biome.json":   colonConfig,
+			"src/hello.ts": unformattedFile(),
+		})
+		abcDir := filepath.Join(dir, "abc:")
+		if err := os.Symlink(outsideDir, abcDir); err != nil {
+			t.Fatal(err)
+		}
+		testrepo.Git(t, dir, "add", "-A")
+		testrepo.Git(t, dir, "commit", "-q", "--no-verify", "-m", "colon filename symlink")
+		ctx := testrepo.Context(context.Background())
+		r, err := gitx.Open(ctx, dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		base := testrepo.Git(t, dir, "rev-parse", "HEAD")
+		m := manifest.Manifest{
+			ID:           "20261228000015-biome-colon-escape",
+			Kind:         manifest.FileRename,
+			Sources:      []string{"src"},
+			Destinations: []string{"lib"},
+			BiomeFormat:  true,
+			Reads:        []string{"src/**"},
+			Writes:       []string{"src", "lib"},
+		}
+		_, err = transform.Apply(ctx, r, base+"^{tree}", m)
+		if err == nil {
+			t.Fatal("expected an error for extends with colon-slash-slash filename, got nil")
+		}
+		if !strings.Contains(err.Error(), "outside the checkout") {
+			t.Fatalf("error should mention outside the checkout: %v", err)
+		}
+		if strings.Contains(err.Error(), marker) || strings.Contains(err.Error(), outsideDir) {
+			t.Fatalf("error leaks private path or marker: %v", err)
+		}
+	})
+
 	t.Run("refuses extends with comma-bracket filename via jsonc", func(t *testing.T) {
 		t.Parallel()
 		outsideDir := t.TempDir()

@@ -151,9 +151,6 @@ func checkBiomeExtends(cleanRoot, root, configPath string, data []byte) error {
 	}
 	dir := filepath.Dir(configPath)
 	for _, p := range paths {
-		if strings.Contains(p, "://") {
-			continue
-		}
 		native := filepath.FromSlash(p)
 		if filepath.IsAbs(native) {
 			rel, _ := filepath.Rel(root, configPath)
