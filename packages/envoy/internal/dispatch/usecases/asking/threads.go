@@ -11,11 +11,26 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+// Held queues the refusal of the issue or the document that a request names, where it is not there or
+// its caller may not see it.
+type Held func(b *store.ReadBatch) error
+
+// Check refuses what held refuses, in a round trip of its own, for a request that has another rule to
+// check before it reads the asks.
+func (a *Asks) Check(ctx context.Context, held Held) error {
+	alone := &store.ReadBatch{}
+	if err := held(alone); err != nil {
+		return err
+	}
+	return a.Reads.Send(ctx, alone)
+}
+
 // Showing is what a request reads of asks beside what each holds.
 type Showing struct {
-	// First holds what the request reads before the asks in the same round trip. An error of it wins
-	// over theirs. It may be nil.
+	// First holds what the request reads before the asks in the same round trip, and Held queues the
+	// refusal that it reads there. An error of either wins over theirs. Both may be nil.
 	First *store.ReadBatch
+	Held  Held
 	// Beside queues what else the request reads of the asks that were found. It may be nil.
 	Beside func(b *store.ReadBatch, answer *asks.Answer)
 	// Threads asks for what followed each ask, and Answers for every answer that it was given.
@@ -46,6 +61,11 @@ func (a *Asks) Show(ctx context.Context, tx store.Tx, reader asks.Reader, c asks
 	}
 	if first == nil {
 		first = &store.ReadBatch{}
+	}
+	if show.Held != nil {
+		if err := show.Held(first); err != nil {
+			return Shown{}, err
+		}
 	}
 	shown := Shown{UndatedBlocks: map[string]bool{}}
 	leaveOut := func(asks.Ask, string) bool { return false }

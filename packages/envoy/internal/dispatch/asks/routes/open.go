@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
 )
@@ -28,9 +27,9 @@ type Owner struct {
 	asking.Owner
 	// Missing refuses an owner that is not there before the write begins. It may be nil.
 	Missing func(ctx context.Context) error
-	// QueueHeld queues the refusal of an owner that is not there or that the caller may not see, for a
-	// list that reads the asks in the same round trip.
-	QueueHeld func(b *store.ReadBatch) error
+	// Held refuses an owner that is not there or that the caller may not see, for a list that reads the
+	// asks in the same round trip.
+	Held asking.Held
 }
 
 // CreateAskInput is a new ask.

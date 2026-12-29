@@ -63,7 +63,7 @@ func (s *server) openDocumentAskV2(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) listIssueAsksV2(w http.ResponseWriter, r *http.Request) {
 	owner := s.askIssue(r)
-	owner.QueueHeld = func(b *pgx.Batch) error { return queueIssueHeldV2(r.Context(), b, r.PathValue("key")) }
+	owner.Held = func(b *pgx.Batch) error { return queueIssueHeldV2(r.Context(), b, r.PathValue("key")) }
 	s.askRoutes().ListOfOwnerV2(w, r, owner, v2Query[askroutes.IssueAsksV2Query](r))
 }
 
@@ -77,7 +77,7 @@ func (s *server) listDocumentAsksV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	owner := s.askOwner(documentOwner(id))
-	owner.QueueHeld = func(b *pgx.Batch) error {
+	owner.Held = func(b *pgx.Batch) error {
 		_, err := queueDocumentAskOwner(b, r)
 		return err
 	}

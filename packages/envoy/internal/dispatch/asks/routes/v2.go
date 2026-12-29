@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
@@ -271,21 +270,20 @@ func (h *Routes) ListOfOwnerV2(w http.ResponseWriter, r *http.Request, owner Own
 	if !ok {
 		return
 	}
-	first := &store.ReadBatch{}
-	err := owner.QueueHeld(first)
-	if err == nil && slices.Contains(query.Include, marked) {
-		err, first = h.Asks.Reads.Send(r.Context(), first), nil
-	}
-	if err != nil {
-		h.Kit.Refuse(w, r, err)
-		return
+	held := owner.Held
+	if slices.Contains(query.Include, marked) {
+		if err := h.Asks.Check(r.Context(), held); err != nil {
+			h.Kit.Refuse(w, r, err)
+			return
+		}
+		held = nil
 	}
 	include, ok := h.including(w, r, query.Include)
 	if !ok {
 		return
 	}
 	show := include.showing()
-	show.First = first
+	show.Held = held
 	listed, err := h.Asks.Show(r.Context(), nil, include.reader(caller.Actor),
 		asks.OfOwner(owner.IssueKey, owner.ArtifactID, query.State, new(asks.Page(query.PageQuery))), show)
 	if err != nil {
