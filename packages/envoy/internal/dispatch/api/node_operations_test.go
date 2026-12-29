@@ -1149,3 +1149,28 @@ func TestAnAgentsChangeOfInformedByAloneLeavesASettledRequirementSettled(t *test
 		t.Fatalf("the requirement was informed by %v, want [%s]", got, informedItem(second))
 	}
 }
+
+func TestAnAgentReplacesNoInformedByListAPersonWroteUnseen(t *testing.T) {
+	t.Parallel()
+	rig := newNodeOperationsRig(t)
+	source := rig.source()
+	first := rig.comment("alice", map[string]any{"body": "Order first."})
+	second := rig.comment("alice", map[string]any{"body": "Order always."})
+	third := rig.comment("alice", map[string]any{"body": "Order on retry too."})
+	read := rig.write("an agent notes two sources", nodeOperationsAgent,
+		nodeOp("set", rig.requirement(nodeOperationsAgent, source), "informed_by", []string{first, second}))[0]
+	added := rig.write("a person adds a third", "alice", nodeOp("set", read, "informed_by", []string{first, second, third}))[0]
+
+	blind := rig.send(nodeOperationsAgent, map[string]any{"op": "set", "node": read.Address, "informed_by": []string{first, second}})
+	wantStatus(t, "an agent's list without a revision over a person's list", blind, http.StatusConflict)
+	if !strings.Contains(blind.Body.String(), "NODE_CHANGED") || !strings.Contains(blind.Body.String(), added.Revision) {
+		t.Fatalf("the refusal is %s, want NODE_CHANGED naming revision %s", blind.Body.String(), added.Revision)
+	}
+	wantStatus(t, "an agent's list at the revision it read", rig.send(nodeOperationsAgent, nodeOp("set", read, "informed_by", []string{first, second})), http.StatusConflict)
+	want := []string{informedItem(first), informedItem(second), informedItem(third)}
+	slices.Sort(want)
+	if got := rig.informedBy(added); !slices.Equal(got, want) {
+		t.Fatalf("the requirement was informed by %v, want the person's %v", got, want)
+	}
+	rig.write("an agent replaces the list at the current revision", nodeOperationsAgent, nodeOp("set", added, "informed_by", []string{first}))
+}

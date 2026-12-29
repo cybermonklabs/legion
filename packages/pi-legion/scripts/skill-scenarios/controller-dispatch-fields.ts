@@ -161,7 +161,10 @@ const SCOPED_BODY = [
         under("archives.[]", "commit repository tag task"),
         "the archived task and the repository, tag and commit that identify its work",
       ],
-      ["tasks.[].attesters.[].task", "the id of a plan task that attests another, a task identifier"]
+      [
+        "tasks.[].attesters.[].task",
+        "the id of a plan task that attests another, a task identifier",
+      ]
     ),
   },
   {
@@ -415,8 +418,8 @@ const SCOPED_BODY = [
     fields: exclusions(
       ["ops.[].op ops.[].kind", "state or routing tags (the operation and the node's kind)"],
       [
-        "ops.[].node ops.[].under ops.[].serves.[]",
-        "references to other records (the node, its source and the requirements a check serves)",
+        "ops.[].node ops.[].under ops.[].serves.[] ops.[].informed_by.[]",
+        "references to other records (the node, its source, the requirements a check serves and what informed a requirement)",
       ],
       ["ops.[].revision", "write precondition, not the replacement"],
       [
