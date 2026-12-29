@@ -352,6 +352,12 @@ class CaptureBunRegistrationsTest(TestCase):
         self.git("worktree", "add", "--quiet", "--detach", self.root / "other-tree", base)
         before = self.git("worktree", "list", "--porcelain")
         shutdown = self.root / "bazel-shutdown"
+        client = self.root / "bazel-client"
+        stopped = self.root / "bazel-client-stopped"
+        self.write(client.name,
+                   'trap \'touch "$FAKE_BAZEL_CLIENT_STOPPED"; exit 0\' TERM\n'
+                   'printf "%s\\n" "$PWD" >&2\n'
+                   'read -r unused\n')
         bazel = self.fake_bazel(
             '[[ $1 == --max_idle_secs=60 && $2 == --output_base=* ]] || exit 2\n'
             'case "$3" in\n'
@@ -362,15 +368,15 @@ class CaptureBunRegistrationsTest(TestCase):
             '    printf "%s\\n" "$output_base"\n'
             '    ;;\n'
             '  query)\n'
-            '    printf "%s\\n" "$PWD" >&2\n'
-            '    read -r unused\n'
+            '    bash "$FAKE_BAZEL_CLIENT"\n'
             '    exit 2\n'
             '    ;;\n'
             '  shutdown) printf "%s\\n" "$PWD" > "$FAKE_BAZEL_SHUTDOWN";;\n'
             '  *) exit 2;;\n'
             'esac\n'
         )
-        env = {**self.driver_env(bazel), "FAKE_BAZEL_SHUTDOWN": str(shutdown)}
+        env = {**self.driver_env(bazel), "FAKE_BAZEL_SHUTDOWN": str(shutdown),
+               "FAKE_BAZEL_CLIENT": str(client), "FAKE_BAZEL_CLIENT_STOPPED": str(stopped)}
         out = self.root / "bundle"
         command = self.driver_command(base, head, "--target", "//pkg:fixture_test", "--out", out)
         with subprocess.Popen(command, cwd=self.root, env=env, text=True, stdin=subprocess.PIPE,
@@ -393,6 +399,7 @@ class CaptureBunRegistrationsTest(TestCase):
         self.assertEqual(self.git("worktree", "list", "--porcelain"), before)
         self.assertFalse(tree.exists())
         self.assertEqual(shutdown.read_text().strip(), str(tree))
+        self.assertTrue(stopped.is_file(), "the Bazel launcher left its client running")
         self.assertFalse(out.exists())
         self.assertEqual(process.returncode, 1, stdout + stderr)
         self.assertIn("capture interrupted by SIGTERM", stderr)

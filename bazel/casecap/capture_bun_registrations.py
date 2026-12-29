@@ -1,7 +1,7 @@
 """Capture Bun registrations from public Bazel test actions at two Git snapshots."""
 
 import argparse
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 import fcntl
 from hashlib import sha256
 import json
@@ -134,7 +134,7 @@ def query_packages(reader, tree, startup, packages, query_file):
         return reader(())
     patterns = " ".join(json.dumps(f"//{package}:all") for package in sorted(packages))
     query_file.write_text(f"set({patterns})\n", encoding="utf-8")
-    lines = subprocess.check_output(graph_query(reader, startup, query_file), cwd=tree, text=True)
+    lines = run_bazel(graph_query(reader, startup, query_file), cwd=tree, stdout=subprocess.PIPE, text=True)
     graph = reader(line for line in lines.splitlines() if line.strip())
     for label in graph.rules:
         if not label.startswith("//") or label[2:].partition(":")[0] not in packages:
@@ -383,6 +383,25 @@ def lease_output_base(private, shared):
                             f"LEGION_BAZEL_LEASE_FD={lease.fileno()}")
 
 
+def run_bazel(argv, *, cwd, stdout=None, text=False, timeout=None):
+    with subprocess.Popen(argv, cwd=cwd, stdout=stdout, text=text, start_new_session=True) as process:
+        try:
+            output, _ = process.communicate(timeout=timeout)
+        except (CaptureError, subprocess.TimeoutExpired):
+            with suppress(ProcessLookupError):
+                os.killpg(process.pid, signal.SIGTERM)
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                with suppress(ProcessLookupError):
+                    os.killpg(process.pid, signal.SIGKILL)
+                process.wait()
+            raise
+        if process.returncode:
+            raise subprocess.CalledProcessError(process.returncode, argv, output=output)
+        return output
+
+
 @contextmanager
 def bazel_server(tree, output_base, lease):
     startup = ()
@@ -399,7 +418,7 @@ def bazel_server(tree, output_base, lease):
         yield command
     finally:
         if startup:
-            subprocess.run([*startup, "shutdown"], cwd=tree, check=True, timeout=10)
+            run_bazel([*startup, "shutdown"], cwd=tree, timeout=10)
 
 
 def bazel_path(value):
@@ -407,8 +426,8 @@ def bazel_path(value):
 
 
 def check_output_base(startup, tree, expected):
-    actual = Path(subprocess.check_output(
-        [*startup, "info", "output_base"], cwd=tree, text=True,
+    actual = Path(run_bazel(
+        [*startup, "info", "output_base"], cwd=tree, stdout=subprocess.PIPE, text=True,
     ).strip()).resolve(strict=True)
     if actual != expected.resolve():
         raise CaptureError(f"Bazel used {actual} instead of the capture output base {expected}")
@@ -422,13 +441,13 @@ def capture_side(root, work, bundle, side, commit, trusted, recorder, labels, tr
     if labels:
         invocation = str(uuid4())
         install_recorder(root, tree, trusted, recorder, side, legacy=legacy)
-        subprocess.run([
+        run_bazel([
             *startup, "test", "--config=ci",
             "--remote_cache=", "--remote_executor=", "--remote_download_outputs=all",
             "--strategy=TestRunner=linux-sandbox", "--test_env=LEGION_BUN_REGISTRATIONS=1",
             "--zip_undeclared_test_outputs=false", f"--invocation_id={invocation}",
             f"--build_event_json_file={event_file}", *labels,
-        ], cwd=tree, check=True)
+        ], cwd=tree)
         for label, output in events_for(event_file, invocation, tree, set(labels)):
             data = local_receipt(output, output_base, label)
             check_receipt(data, label)
@@ -469,7 +488,7 @@ def prepare_graph(reader, tree, startup, query_file, output, side, snapshot, con
     if contents_cache is not None:
         argv.append(f"--repo_contents_cache={contents_cache.absolute()}")
     with output.open("xb") as stream:
-        subprocess.run(argv, cwd=tree, stdout=stream, check=True)
+        run_bazel(argv, cwd=tree, stdout=stream)
     data = output.read_bytes()
     graph = complete_graph(data, reader, side)
     digest = sha256(data).hexdigest()
@@ -705,4 +724,5 @@ def main():
 
 if __name__ == "__main__":
     signal.signal(signal.SIGTERM, terminate_capture)
+    signal.signal(signal.SIGINT, terminate_capture)
     sys.exit(main())

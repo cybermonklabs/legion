@@ -24,6 +24,11 @@ exports_files(
     visibility = ["//visibility:public"],
 )
 
+exports_files(
+    ["BUILD.bazel", "defs.bzl"],
+    visibility = ["//bazel/casecap:__pkg__"],
+)
+
 # The compiler's JavaScript module from the pinned install. A syntax-tree reader takes this
 # file, not the install archive, so it need not package the workspace to parse a source.
 genrule(
