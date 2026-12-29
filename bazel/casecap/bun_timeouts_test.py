@@ -442,6 +442,7 @@ class BunTimeoutTest(TestCase):
                   'const cases = [1, 2];\ntest.each(cases)("x %s", () => {});\n'),
             "s": ('const xs = [] as number[];\ntest.each([...xs])("s %s", () => {});\n',
                   'const xs = [1, 2];\ntest.each([...xs])("s %s", () => {});\n'),
+            "p": ('test("p", () => {});\n', 'for (const n of [1, 2, 3]) test("p", () => {});\n'),
         }
         resets = {
             "h": ("60_000", 'reset();\ntest("h", () => {});\nfunction reset() { setDefaultTimeout(5_000); }\n'),
@@ -507,7 +508,7 @@ class BunTimeoutTest(TestCase):
              {"y2.test.ts": header + 'test.each([1, 2] as const)("y %s", () => {});\n'}, {}, []),
             ("the same copy with a 61 s limit", untouched,
              {"u.test.ts": renamed, "n.test.ts": source("60_000", row("two", ", 61_000"))}, {}, None),
-            ("a row under a branch, an operator, a try, a rebound condition, a return, a let alias or a table it cannot count",
+            ("a row under a branch, an operator, a try, a rebound condition, a return, a let alias, a table it cannot count or a loop",
              {f"{name}.test.ts": header + base for name, (base, _) in hidden.items()},
              {f"{name}2.test.ts": header + head for name, (_, head) in hidden.items()}, {}, [
                 *(rose(f"{name}2.test.ts", 2, "default", default, 5000, 60000) for name in hidden),
@@ -519,6 +520,7 @@ class BunTimeoutTest(TestCase):
                 rose("v2.test.ts", 4, "row", '["v",1]', 5000, 60000),
                 rose("x2.test.ts", 4, "row", '["x %s","each",1]', 5000, 60000),
                 rose("s2.test.ts", 4, "row", '["s %s","each",1]', 5000, 60000),
+                rose("p2.test.ts", 3, "row", '["p",1]', 5000, 60000),
             ]),
             ("a reset of the default in a function, under an if or in a describe, removed in the move", {
                 f"{name}.test.ts": f'import {{describe, setDefaultTimeout, test}} from "bun:test";\nsetDefaultTimeout({limit});\n{body}'
@@ -530,6 +532,13 @@ class BunTimeoutTest(TestCase):
                 rose("h2.test.ts", 3, "row", '["h",1]', 5000, 60000),
                 rose("q2.test.ts", 3, "row", '["q",1]', 5000, 50000),
                 rose("n2.test.ts", 3, "row", '["n",1]', 5000, 40000),
+            ]),
+            ("a moved row beside a new row carries no default or hook", old, {
+                "a.test.ts": source("60_000", row("one"), row("fresh", ", 5_000")),
+                "b.test.ts": source("60_000", row("two")),
+            }, {}, [
+                rose("a.test.ts", 2, "default", default, 5000, 60000),
+                rose("a.test.ts", 3, "hook", hook, 5000, 60000),
             ]),
         ]
         parsed = {}
