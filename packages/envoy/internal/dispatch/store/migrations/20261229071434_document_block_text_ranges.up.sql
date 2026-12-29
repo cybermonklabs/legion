@@ -21,10 +21,13 @@ lock table public.document_block_history, public.document_block_text_store
 -- squawk-ignore renaming-column
 alter table public.document_block_texts rename column text to kept_text;
 alter table public.document_block_texts
+  -- squawk-ignore prefer-bigint-over-int
   add column shortened_offset integer,
+  -- squawk-ignore prefer-bigint-over-int
   add column shortened_length integer,
   add column shortened_sha256 text,
   add column shortened_opening text,
+  -- squawk-ignore prefer-bigint-over-int
   add column shortened_version integer,
   add constraint document_block_texts_shortening_complete check (
     num_nonnulls(shortened_offset, shortened_length, shortened_sha256, shortened_opening, shortened_version) in (0, 5)
@@ -96,6 +99,7 @@ create table public.document_block_text_compaction (
   whole_due_at timestamptz,
   whole_artifact uuid,
   whole_block text,
+  -- squawk-ignore prefer-bigint-over-int
   whole_version integer,
   constraint document_block_text_compaction_changed_place
     check (num_nulls(changed_began, changed_artifact) in (0, 2)),
