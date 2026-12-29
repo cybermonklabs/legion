@@ -3,7 +3,12 @@ import { mkdtempSync, rmSync } from "node:fs"
 import { createServer, type Socket } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import type { ConversationState, LauncherClient } from "@legion/envoy-client/launcher-client"
+import {
+  ConversationWatcher,
+  type ConversationState,
+  type LauncherClient,
+  LauncherSocket,
+} from "@legion/envoy-client/launcher-client"
 import { HostAbiClient, startHostAbiServer } from "@legion/host-abi"
 import type { CodexInboxItem } from "../src/codex/codex-inbox"
 import {
@@ -44,12 +49,12 @@ function launcherServer(): LauncherTestServer {
         buf = buf.slice(end + 1)
         try {
           const parsed = JSON.parse(text) as Record<string, unknown>
-          if (parsed.kind === "conversation") {
-            conn.streamIds.push(parsed.id as string)
-          } else if (parsed.kind === "agent") {
+          if (parsed["kind"] === "conversation") {
+            conn.streamIds.push(parsed["id"] as string)
+          } else if (parsed["kind"] === "agent") {
             conn.socket.write(
               `${JSON.stringify({
-                id: parsed.id,
+                id: parsed["id"],
                 state: "ok",
                 session: "agent-session",
                 role: "agent",
@@ -123,15 +128,15 @@ async function waitForStream(
   srv: LauncherTestServer,
 ): Promise<{ conn: FakeConnection; streamId: string }> {
   const req = await srv.nextRequest()
-  expect(req.kind).toBe("conversation")
-  return { conn: req.conn, streamId: req.id as string }
+  expect(req["kind"]).toBe("conversation")
+  return { conn: req.conn, streamId: req["id"] as string }
 }
 
 async function drainDeliver(
   srv: LauncherTestServer,
 ): Promise<Record<string, unknown> & { conn: FakeConnection }> {
   const req = await srv.nextRequest()
-  expect(req.kind).toBe("turn")
+  expect(req["kind"]).toBe("turn")
   return req
 }
 
@@ -156,8 +161,8 @@ function warnTracker(): {
   const warn = (t: string): void => {
     warnings.push(t)
     for (let i = waiters.length - 1; i >= 0; i--) {
-      if (t.includes(waiters[i].pattern)) {
-        waiters[i].resolve()
+      if (t.includes(waiters[i]!.pattern)) {
+        waiters[i]!.resolve()
         waiters.splice(i, 1)
       }
     }
@@ -226,18 +231,18 @@ describe("conversation state filtering: foreign states do not redirect delivery"
     const d1 = await drainDeliver(srv)
     const d2 = await drainDeliver(srv)
 
-    const leadReq = d1.message === "evt-lead-1" ? d1 : d2
-    const helperReq = d1.message === "evt-helper-1" ? d1 : d2
+    const leadReq = d1["message"] === "evt-lead-1" ? d1 : d2
+    const helperReq = d1["message"] === "evt-helper-1" ? d1 : d2
 
-    expect(leadReq.conversation).toBe("ses-lead")
-    expect(helperReq.conversation).toBe("ses-helper")
+    expect(leadReq["conversation"]).toBe("ses-lead")
+    expect(helperReq["conversation"]).toBe("ses-helper")
 
-    srv.answer(leadReq.conn, leadReq.id as string, {
+    srv.answer(leadReq.conn, leadReq["id"] as string, {
       state: "started",
       turn: "lead-turn-2",
       proof: "turn",
     })
-    srv.answer(helperReq.conn, helperReq.id as string, {
+    srv.answer(helperReq.conn, helperReq["id"] as string, {
       state: "started",
       turn: "helper-turn-2",
       proof: "turn",
@@ -295,9 +300,9 @@ describe("conversation state filtering: foreign states do not redirect delivery"
 
     const p = lead.deliver(inboxItem("urgent for lead", "evt-urgent"), ac.signal)
     const req = await drainDeliver(srv)
-    expect(req.conversation).toBe("ses-lead")
+    expect(req["conversation"]).toBe("ses-lead")
 
-    srv.answer(req.conn, req.id as string, {
+    srv.answer(req.conn, req["id"] as string, {
       state: "started",
       turn: "lt-2",
       proof: "turn",
@@ -354,7 +359,7 @@ describe("conversation state filtering: foreign states do not redirect delivery"
     const p = lead.deliver(inboxItem("in-flight message", "evt-inflight"), ac.signal)
 
     const req = await drainDeliver(srv)
-    expect(req.conversation).toBe("ses-lead")
+    expect(req["conversation"]).toBe("ses-lead")
 
     srv.pushConversation(conn, {
       conversation: "ses-foreign",
@@ -362,7 +367,7 @@ describe("conversation state filtering: foreign states do not redirect delivery"
       turn: "foreign-turn",
     })
 
-    srv.answer(req.conn, req.id as string, {
+    srv.answer(req.conn, req["id"] as string, {
       state: "started",
       turn: "lt-1",
       proof: "turn",
@@ -454,9 +459,9 @@ describe("control: the test detects when conversation drifts", () => {
 
     const p = lead.deliver(inboxItem("control message", "evt-ctrl"), ac.signal)
     const req = await drainDeliver(srv)
-    expect(req.conversation).toBe("ses-lead")
+    expect(req["conversation"]).toBe("ses-lead")
 
-    srv.answer(req.conn, req.id as string, {
+    srv.answer(req.conn, req["id"] as string, {
       state: "started",
       turn: "lt-2",
       proof: "turn",
@@ -496,10 +501,10 @@ describe("conversation switch: per-agent socket model", () => {
 
     const deliverPromise = lead.deliver(inboxItem("message after /new", "evt-switch-1"), ac.signal)
     const req1 = await drainDeliver(srv)
-    deliverRecipients.push(req1.conversation as string)
-    expect(req1.conversation).toBe("ses-lead")
+    deliverRecipients.push(req1["conversation"] as string)
+    expect(req1["conversation"]).toBe("ses-lead")
 
-    srv.answer(req1.conn, req1.id as string, {
+    srv.answer(req1.conn, req1["id"] as string, {
       state: "refused",
       code: "other-conversation",
     })
@@ -513,10 +518,10 @@ describe("conversation switch: per-agent socket model", () => {
     })
 
     const req2 = await drainDeliver(srv)
-    deliverRecipients.push(req2.conversation as string)
-    expect(req2.conversation).toBe("new-conv-for-lead")
+    deliverRecipients.push(req2["conversation"] as string)
+    expect(req2["conversation"]).toBe("new-conv-for-lead")
 
-    srv.answer(req2.conn, req2.id as string, {
+    srv.answer(req2.conn, req2["id"] as string, {
       state: "started",
       turn: "lt-new-2",
       proof: "turn",
@@ -565,19 +570,19 @@ describe("conversation switch: per-agent socket model", () => {
 
     const p = lead.deliver(inboxItem("early msg", "evt-early-1"), ac.signal)
     const r1 = await drainDeliver(srv)
-    deliverRecipients.push(r1.conversation as string)
-    expect(r1.conversation).toBe("ses-lead")
+    deliverRecipients.push(r1["conversation"] as string)
+    expect(r1["conversation"]).toBe("ses-lead")
 
-    srv.answer(r1.conn, r1.id as string, {
+    srv.answer(r1.conn, r1["id"] as string, {
       state: "refused",
       code: "other-conversation",
     })
 
     const r2 = await drainDeliver(srv)
-    deliverRecipients.push(r2.conversation as string)
-    expect(r2.conversation).toBe("early-new-conv")
+    deliverRecipients.push(r2["conversation"] as string)
+    expect(r2["conversation"]).toBe("early-new-conv")
 
-    srv.answer(r2.conn, r2.id as string, {
+    srv.answer(r2.conn, r2["id"] as string, {
       state: "started",
       turn: "lt-early-2",
       proof: "turn",
@@ -613,8 +618,8 @@ describe("conversation switch: per-agent socket model", () => {
 
     const p = lead.deliver(inboxItem("chain msg", "evt-chain-1"), ac.signal)
     const r1 = await drainDeliver(srv)
-    deliverRecipients.push(r1.conversation as string)
-    srv.answer(r1.conn, r1.id as string, {
+    deliverRecipients.push(r1["conversation"] as string)
+    srv.answer(r1.conn, r1["id"] as string, {
       state: "refused",
       code: "other-conversation",
     })
@@ -627,9 +632,9 @@ describe("conversation switch: per-agent socket model", () => {
     })
 
     const r2 = await drainDeliver(srv)
-    deliverRecipients.push(r2.conversation as string)
-    expect(r2.conversation).toBe("conv-2")
-    srv.answer(r2.conn, r2.id as string, {
+    deliverRecipients.push(r2["conversation"] as string)
+    expect(r2["conversation"]).toBe("conv-2")
+    srv.answer(r2.conn, r2["id"] as string, {
       state: "refused",
       code: "other-conversation",
     })
@@ -642,9 +647,9 @@ describe("conversation switch: per-agent socket model", () => {
     })
 
     const r3 = await drainDeliver(srv)
-    deliverRecipients.push(r3.conversation as string)
-    expect(r3.conversation).toBe("conv-3")
-    srv.answer(r3.conn, r3.id as string, {
+    deliverRecipients.push(r3["conversation"] as string)
+    expect(r3["conversation"]).toBe("conv-3")
+    srv.answer(r3.conn, r3["id"] as string, {
       state: "started",
       turn: "t-3-new",
       proof: "turn",
@@ -673,7 +678,7 @@ describe("conversation switch: per-agent socket model", () => {
 
     const p = lead.deliver(inboxItem("stopped msg", "evt-stopped"), ac.signal)
     const req = await drainDeliver(srv)
-    srv.answer(req.conn, req.id as string, {
+    srv.answer(req.conn, req["id"] as string, {
       state: "refused",
       code: "stopped",
     })
@@ -701,7 +706,7 @@ describe("conversation switch: per-agent socket model", () => {
 
     const p = lead.deliver(inboxItem("closing msg", "evt-closing"), ac.signal)
     const req = await drainDeliver(srv)
-    srv.answer(req.conn, req.id as string, {
+    srv.answer(req.conn, req["id"] as string, {
       state: "refused",
       code: "closing",
     })
@@ -718,29 +723,40 @@ describe("conversation switch: per-agent socket model", () => {
 describe("production entry point: launcher delivery wiring", () => {
   test("launcherSocketPath reads ENVOY_LAUNCHER_SOCKET", () => {
     const { launcherSocketPath } = require("../src/codex/codex-launcher-delivery")
-    const original = process.env.ENVOY_LAUNCHER_SOCKET
+    const original = process.env["ENVOY_LAUNCHER_SOCKET"]
     try {
-      delete process.env.ENVOY_LAUNCHER_SOCKET
+      delete process.env["ENVOY_LAUNCHER_SOCKET"]
       expect(launcherSocketPath()).toBeUndefined()
 
-      process.env.ENVOY_LAUNCHER_SOCKET = ""
+      process.env["ENVOY_LAUNCHER_SOCKET"] = ""
       expect(launcherSocketPath()).toBeUndefined()
 
-      process.env.ENVOY_LAUNCHER_SOCKET = "/tmp/test.sock"
+      process.env["ENVOY_LAUNCHER_SOCKET"] = "/tmp/test.sock"
       expect(launcherSocketPath()).toBe("/tmp/test.sock")
     } finally {
       if (original !== undefined) {
-        process.env.ENVOY_LAUNCHER_SOCKET = original
+        process.env["ENVOY_LAUNCHER_SOCKET"] = original
       } else {
-        delete process.env.ENVOY_LAUNCHER_SOCKET
+        delete process.env["ENVOY_LAUNCHER_SOCKET"]
       }
     }
   })
 
   test("createLauncherTurnDelivery with shared client does not destroy it", async () => {
     let destroyed = false
+    const mockSocket = new LauncherSocket("/dev/null")
     const mockClient: LauncherClient = {
-      watchConversation: () => ({ stop: () => {} }),
+      socket: mockSocket,
+      watchConversation: (onState) => {
+        const ac = new AbortController()
+        ac.abort()
+        return new ConversationWatcher({
+          socket: mockSocket,
+          onState,
+          onError: () => {},
+          signal: ac.signal,
+        })
+      },
       agent: () =>
         Promise.resolve({
           id: "req-1",
@@ -808,7 +824,7 @@ describe("production wrapper: outcome routing", () => {
 
     const p = wrapperDeliver(ld, inboxItem("confirmed msg", "evt-c"), ac.signal)
     const req = await drainDeliver(srv)
-    srv.answer(req.conn, req.id as string, {
+    srv.answer(req.conn, req["id"] as string, {
       state: "started",
       turn: "prod-t-1",
       proof: "turn",
@@ -837,7 +853,7 @@ describe("production wrapper: outcome routing", () => {
 
     const p = wrapperDeliver(ld, inboxItem("stopped msg", "evt-s"), ac.signal)
     const req = await drainDeliver(srv)
-    srv.answer(req.conn, req.id as string, {
+    srv.answer(req.conn, req["id"] as string, {
       state: "refused",
       code: "stopped",
     })
@@ -865,7 +881,7 @@ describe("production wrapper: outcome routing", () => {
 
     const p = wrapperDeliver(ld, inboxItem("closing msg", "evt-cl"), ac.signal)
     const req = await drainDeliver(srv)
-    srv.answer(req.conn, req.id as string, {
+    srv.answer(req.conn, req["id"] as string, {
       state: "refused",
       code: "closing",
     })
@@ -894,7 +910,7 @@ describe("production wrapper: outcome routing", () => {
 
     const p = wrapperDeliver(ld, inboxItem("busy msg", "evt-b"), ac.signal)
     const req1 = await drainDeliver(srv)
-    srv.answer(req1.conn, req1.id as string, {
+    srv.answer(req1.conn, req1["id"] as string, {
       state: "busy",
       turn: "running-turn",
     })
@@ -907,7 +923,7 @@ describe("production wrapper: outcome routing", () => {
     })
 
     const req2 = await drainDeliver(srv)
-    srv.answer(req2.conn, req2.id as string, {
+    srv.answer(req2.conn, req2["id"] as string, {
       state: "started",
       turn: "new-turn",
       proof: "turn",
@@ -937,7 +953,7 @@ describe("production wrapper: outcome routing", () => {
 
     const p = wrapperDeliver(ld, inboxItem("handoff msg", "evt-h"), ac.signal)
     const req1 = await drainDeliver(srv)
-    srv.answer(req1.conn, req1.id as string, {
+    srv.answer(req1.conn, req1["id"] as string, {
       state: "busy",
       turn: "busy-turn",
     })
@@ -950,7 +966,7 @@ describe("production wrapper: outcome routing", () => {
     })
 
     const req2 = await drainDeliver(srv)
-    srv.answer(req2.conn, req2.id as string, {
+    srv.answer(req2.conn, req2["id"] as string, {
       state: "refused",
       code: "stopped",
     })
@@ -1005,13 +1021,13 @@ describe("ordinary notifications", () => {
     await secondP
 
     expect(observed.length).toBeGreaterThanOrEqual(2)
-    const first = observed[0]
+    const first = observed[0]!
     expect(first.state).toBe("open")
     if (first.state === "open") {
       expect(first.conversation).toBe("ses-notify")
       expect(first.turn).toBe("t-1")
     }
-    const second = observed[1]
+    const second = observed[1]!
     if (second.state === "open" && second.ended !== undefined) {
       expect(second.ended.turn).toBe("t-1")
       expect(second.ended.reason).toBe("completed")
@@ -1121,8 +1137,8 @@ describe("standalone delivery", () => {
     const p = ld.deliver(inboxItem("hello", "evt-standalone"), ac.signal)
 
     const req = await drainDeliver(srv)
-    expect(req.kind).toBe("turn")
-    srv.answer(req.conn, req.id as string, {
+    expect(req["kind"]).toBe("turn")
+    srv.answer(req.conn, req["id"] as string, {
       state: "started",
       turn: "t-solo",
       proof: "turn",
@@ -1153,7 +1169,7 @@ describe("standalone delivery", () => {
 
     const p = ld.deliver(inboxItem("single", "evt-single"), ac.signal)
     const req = await drainDeliver(srv)
-    srv.answer(req.conn, req.id as string, {
+    srv.answer(req.conn, req["id"] as string, {
       state: "started",
       turn: "t-single",
       proof: "turn",
@@ -1181,7 +1197,7 @@ describe("standalone delivery", () => {
 
     const p1 = ld.deliver(inboxItem("first", "evt-1"), ac.signal)
     const req1 = await drainDeliver(srv)
-    srv.answer(req1.conn, req1.id as string, {
+    srv.answer(req1.conn, req1["id"] as string, {
       state: "started",
       turn: "t-1",
       proof: "turn",
@@ -1199,7 +1215,7 @@ describe("standalone delivery", () => {
 
     const p2 = ld.deliver(inboxItem("second", "evt-2"), ac.signal)
     const req2 = await drainDeliver(srv)
-    srv.answer(req2.conn, req2.id as string, {
+    srv.answer(req2.conn, req2["id"] as string, {
       state: "started",
       turn: "t-2",
       proof: "turn",
@@ -1221,25 +1237,25 @@ describe("managed-agent guard", () => {
   })
 
   test("launcherSocketPath present without podSession still follows contract", () => {
-    const original = process.env.ENVOY_LAUNCHER_SOCKET
-    const originalOmp = process.env.AGENT_SESSION_OMP_ID
+    const original = process.env["ENVOY_LAUNCHER_SOCKET"]
+    const originalOmp = process.env["AGENT_SESSION_OMP_ID"]
     try {
-      delete process.env.AGENT_SESSION_OMP_ID
-      process.env.ENVOY_LAUNCHER_SOCKET = "/tmp/managed.sock"
+      delete process.env["AGENT_SESSION_OMP_ID"]
+      process.env["ENVOY_LAUNCHER_SOCKET"] = "/tmp/managed.sock"
       expect(launcherSocketPath()).toBe("/tmp/managed.sock")
 
-      delete process.env.ENVOY_LAUNCHER_SOCKET
+      delete process.env["ENVOY_LAUNCHER_SOCKET"]
       expect(launcherSocketPath()).toBeUndefined()
     } finally {
       if (original !== undefined) {
-        process.env.ENVOY_LAUNCHER_SOCKET = original
+        process.env["ENVOY_LAUNCHER_SOCKET"] = original
       } else {
-        delete process.env.ENVOY_LAUNCHER_SOCKET
+        delete process.env["ENVOY_LAUNCHER_SOCKET"]
       }
       if (originalOmp !== undefined) {
-        process.env.AGENT_SESSION_OMP_ID = originalOmp
+        process.env["AGENT_SESSION_OMP_ID"] = originalOmp
       } else {
-        delete process.env.AGENT_SESSION_OMP_ID
+        delete process.env["AGENT_SESSION_OMP_ID"]
       }
     }
   })
@@ -1261,9 +1277,9 @@ describe("managed-agent guard", () => {
 
     const p = ld.deliver(inboxItem("root message", "evt-root"), ac.signal)
     const req = await drainDeliver(srv)
-    expect(req.kind).toBe("turn")
+    expect(req["kind"]).toBe("turn")
 
-    srv.answer(req.conn, req.id as string, {
+    srv.answer(req.conn, req["id"] as string, {
       state: "started",
       turn: "t-root",
       proof: "turn",
@@ -1311,9 +1327,9 @@ describe("managed-agent guard", () => {
 
     const helperP = helper.deliver(inboxItem("helper takes root msg", "evt-helper"), ac.signal)
     const req = await drainDeliver(srv)
-    expect(req.kind).toBe("turn")
+    expect(req["kind"]).toBe("turn")
 
-    srv.answer(req.conn, req.id as string, {
+    srv.answer(req.conn, req["id"] as string, {
       state: "started",
       turn: "t-stolen",
       proof: "turn",
@@ -1329,9 +1345,9 @@ describe("managed-agent guard", () => {
   test("control: guard disabled in production allows second reader", async () => {
     srv = launcherServer()
     const ac = new AbortController()
-    const original = process.env.ENVOY_LAUNCHER_SOCKET
+    const original = process.env["ENVOY_LAUNCHER_SOCKET"]
     try {
-      delete process.env.ENVOY_LAUNCHER_SOCKET
+      delete process.env["ENVOY_LAUNCHER_SOCKET"]
       expect(launcherSocketPath()).toBeUndefined()
 
       const root = createLauncherTurnDelivery({
@@ -1364,15 +1380,15 @@ describe("managed-agent guard", () => {
 
       const req1 = await drainDeliver(srv)
       const req2 = await drainDeliver(srv)
-      expect(req1.kind).toBe("turn")
-      expect(req2.kind).toBe("turn")
+      expect(req1["kind"]).toBe("turn")
+      expect(req2["kind"]).toBe("turn")
 
-      srv.answer(req1.conn, req1.id as string, {
+      srv.answer(req1.conn, req1["id"] as string, {
         state: "started",
         turn: "t-1",
         proof: "turn",
       })
-      srv.answer(req2.conn, req2.id as string, {
+      srv.answer(req2.conn, req2["id"] as string, {
         state: "started",
         turn: "t-2",
         proof: "turn",
@@ -1384,17 +1400,17 @@ describe("managed-agent guard", () => {
       root.destroy()
       helper.destroy()
 
-      process.env.ENVOY_LAUNCHER_SOCKET = srv.socketPath
+      process.env["ENVOY_LAUNCHER_SOCKET"] = srv.socketPath
       expect(launcherSocketPath()).toBe(srv.socketPath)
 
       const managed =
-        process.env.AGENT_SESSION_OMP_ID !== undefined || launcherSocketPath() !== undefined
+        process.env["AGENT_SESSION_OMP_ID"] !== undefined || launcherSocketPath() !== undefined
       expect(managed).toBe(true)
     } finally {
       if (original !== undefined) {
-        process.env.ENVOY_LAUNCHER_SOCKET = original
+        process.env["ENVOY_LAUNCHER_SOCKET"] = original
       } else {
-        delete process.env.ENVOY_LAUNCHER_SOCKET
+        delete process.env["ENVOY_LAUNCHER_SOCKET"]
       }
       ac.abort()
     }
@@ -1420,7 +1436,7 @@ describe("managed-agent guard", () => {
     })
 
     const req1 = await drainDeliver(srv)
-    srv.answer(req1.conn, req1.id as string, {
+    srv.answer(req1.conn, req1["id"] as string, {
       state: "busy",
       turn: "busy-turn",
     })
@@ -1433,7 +1449,7 @@ describe("managed-agent guard", () => {
     })
 
     const req2 = await drainDeliver(srv)
-    srv.answer(req2.conn, req2.id as string, {
+    srv.answer(req2.conn, req2["id"] as string, {
       state: "refused",
       code: "stopped",
     })
@@ -1470,7 +1486,7 @@ describe("managed-agent guard", () => {
         return { outcome: "error", error }
       })
 
-    const _req = await drainDeliver(srv)
+    await drainDeliver(srv)
 
     ac.abort()
 
@@ -1505,7 +1521,7 @@ describe("managed-agent guard", () => {
         return { outcome: "error", error }
       })
 
-    const _req = await drainDeliver(srv)
+    await drainDeliver(srv)
 
     for (const c of srv.connections) {
       c.socket.destroy()
@@ -1590,11 +1606,11 @@ describe("host-abi event delivery", () => {
       expect(disposition.result).toEqual({ handled: true })
 
       expect(received).toHaveLength(1)
-      expect(received[0].id).toBe("evt-1")
-      const data = received[0].data as Record<string, unknown>
-      expect(data.type).toBe("person-turn")
-      expect(data.messageId).toBe("msg-1")
-      expect(data.conversation).toBe("conv-1")
+      expect(received[0]!.id).toBe("evt-1")
+      const data = received[0]!.data as Record<string, unknown>
+      expect(data["type"]).toBe("person-turn")
+      expect(data["messageId"]).toBe("msg-1")
+      expect(data["conversation"]).toBe("conv-1")
 
       conn.close()
     } finally {
@@ -2634,7 +2650,7 @@ describe("owner loop: root and helper with host-abi and launcher socket", () => 
   })
 
   test("distinct receipts: root uses podSession, helper uses own bound session", () => {
-    const rootManagedSession = ROOT_ID
+    const rootManagedSession: string = ROOT_ID
     const rootIsRoot = rootManagedSession === ROOT_ID
     expect(rootIsRoot).toBe(true)
     const rootSessionId = rootIsRoot ? (POD_SESSION ?? ROOT_ID) : ROOT_ID
