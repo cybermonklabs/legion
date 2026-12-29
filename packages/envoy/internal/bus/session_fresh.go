@@ -56,7 +56,8 @@ func (v sessionNamesServer) Info(ctx context.Context, name string) (*jetstream.C
 }
 
 func (v sessionNamesServer) Delete(ctx context.Context, name string) (bool, error) {
-	return v.s.delete(ctx, name)
+	deleted, _, err := v.s.deleteOrGone(ctx, name)
+	return deleted, err
 }
 
 func newFreshSessions(s *SessionConsumers) *freshSessions {

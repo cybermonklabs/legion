@@ -199,6 +199,12 @@ func (m *sessionDelivery) deleteAfterAnswer(ctx context.Context, d *listenerDeps
 // (relockAfterReconnect), so a registration or a relay restart of the session is not held behind
 // the outage.
 //
+// A read can show the consumer gone before the server answers the delete
+// (bus.SessionConsumerDelete.Late). Another listener's delete may have taken it, and this one can
+// still arrive and take the consumer that the session's next registration makes. So this delete frees
+// the lock there, and repairs once more, under the lock and within a budget of its own, when it is
+// answered or its own budget has ended.
+//
 // A listener whose NATS user may not manage session consumers deletes nothing while its refusal
 // episode stands (grantRefused): the delete would be refused, and the episode's one warning has
 // been logged already. Such a delete, and one the server refuses, keeps no name (failedDeletes).
@@ -212,7 +218,8 @@ func (m *sessionDelivery) tryDelete(ctx context.Context, d *listenerDeps, sessio
 	}
 	unlock := m.locks.lock(sessionID)
 	defer func() { unlock() }()
-	ctx, cancel := clock.WithShownTimeout(m.clk(), ctx, sessionConsumerCallTimeout)
+	caller := ctx
+	ctx, cancel := clock.WithShownTimeout(m.clk(), caller, sessionConsumerCallTimeout)
 	defer cancel()
 	locked := bus.WithLockHeld(ctx)
 	m.awaitCreate(ctx, sessionID)
@@ -259,21 +266,37 @@ func (m *sessionDelivery) tryDelete(ctx context.Context, d *listenerDeps, sessio
 		if m.beforeDeleteRepair != nil {
 			m.beforeDeleteRepair(sessionID)
 		}
-		created := false
-		for {
-			repair := m.repairRegistered(locked, d, sessionID, deleted.Floor, repairAfterDelete)
-			created = created || repair.created
-			if !m.relockAfterReconnect(ctx, sessionID, &unlock, repair.lost) {
-				break
+		m.repairDeleted(ctx, d, sessionID, deleted.Floor, &unlock)
+		if deleted.Late != nil {
+			unlock()
+			select {
+			case <-deleted.Late:
+			case <-ctx.Done():
 			}
-		}
-		if m.afterDeleteRepairFence != nil {
-			m.afterDeleteRepairFence(sessionID)
-		}
-		if created {
-			m.rewriteAfterDelete(ctx, d, sessionID)
+			unlock = m.locks.lock(sessionID)
+			again, cancel := clock.WithShownTimeout(m.clk(), caller, sessionConsumerCallTimeout)
+			defer cancel()
+			m.awaitCreate(again, sessionID)
+			m.repairDeleted(again, d, sessionID, deleted.Floor, &unlock)
 		}
 		return consumerDeleted
+	}
+}
+
+func (m *sessionDelivery) repairDeleted(ctx context.Context, d *listenerDeps, sessionID string, floor uint64, unlock *func()) {
+	created := false
+	for {
+		repair := m.repairRegistered(bus.WithLockHeld(ctx), d, sessionID, floor, repairAfterDelete)
+		created = created || repair.created
+		if !m.relockAfterReconnect(ctx, sessionID, unlock, repair.lost) {
+			break
+		}
+	}
+	if m.afterDeleteRepairFence != nil {
+		m.afterDeleteRepairFence(sessionID)
+	}
+	if created {
+		m.rewriteAfterDelete(ctx, d, sessionID)
 	}
 }
 

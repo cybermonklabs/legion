@@ -627,6 +627,10 @@ type SessionConsumerDelete struct {
 	Floor   uint64
 	Deleted bool
 	Owed    uint64
+	// Late is set where a read showed the consumer gone before the delete itself was answered, so the
+	// delete can still take a consumer made since. It closes when the delete is answered or its
+	// context has ended.
+	Late <-chan struct{}
 }
 
 // Delete removes sessionID's consumer, so it holds a slot of the stream's consumer cap
@@ -725,8 +729,8 @@ func (s *SessionConsumers) deleteSession(ctx context.Context, sessionID string, 
 		return SessionConsumerDelete{}, err
 	}
 	s.setPendingStart(name, 0)
-	deleted, err := s.delete(ctx, name)
-	answer := SessionConsumerDelete{Floor: floor, Deleted: deleted}
+	deleted, late, err := s.deleteOrGone(ctx, name)
+	answer := SessionConsumerDelete{Floor: floor, Deleted: deleted, Late: late}
 	if deleted {
 		answer.Owed = info.NumPending + uint64(info.NumAckPending)
 	}
@@ -1652,61 +1656,77 @@ func (c *Client) consumerInfo(ctx context.Context, name string) (*jetstream.Cons
 	return &read.response.ConsumerInfo, nil
 }
 
-func (c *Client) consumerDelete(ctx context.Context, name string, response any) (gone bool, err error) {
-	ctx, cancel := context.WithCancel(ctx)
+func (c *Client) consumerDelete(ctx context.Context, name string, response any) (late <-chan struct{}, err error) {
+	reading, cancel := context.WithCancel(ctx)
 	defer cancel()
-	answers := make(chan error, 1)
-	go func() { answers <- c.consumerRequest(ctx, consumerAPI("DELETE", name), nil, response) }()
+	answers, ended := make(chan error, 1), make(chan struct{})
+	go func() {
+		defer close(ended)
+		answers <- c.consumerRequest(ctx, consumerAPI("DELETE", name), nil, response)
+	}()
 	clk := c.ownClock()
 	began := clk.Now()
 	err, answered, placed := awaitRepeat(clk, began.Add(consumerDeleteReadAfter), answers)
 	if answered {
-		return false, err
+		return nil, err
 	}
 	if !placed {
-		return false, <-answers
+		return nil, <-answers
 	}
 	read := make(chan bool, 1)
 	go func() {
 		defer func() { <-openConsumerReadRepeats }()
 		var info consumerResponse
-		if err := c.consumerRequest(ctx, consumerAPI("INFO", name), nil, &info); err != nil {
+		if err := c.consumerRequest(reading, consumerAPI("INFO", name), nil, &info); err != nil {
 			return
 		}
 		read <- info.Error != nil && info.Error.ErrorCode == jetstream.JSErrCodeConsumerNotFound
 	}()
 	select {
 	case err := <-answers:
-		return false, err
+		return nil, err
 	case gone := <-read:
 		c.log().Info("consumer delete not answered, so the consumer was read",
 			slog.String("consumer", name),
 			slog.Bool("gone", gone),
 			slog.Int64("waited_ms", clk.Now().Sub(began).Milliseconds()))
 		if gone {
-			return true, nil
+			return ended, nil
 		}
 	}
-	return false, <-answers
+	return nil, <-answers
 }
 
 var errDeleteUnanswered = errors.New("bus: the delete of a session consumer brought no answer")
 
+type deleteResponse struct {
+	Error *jetstream.APIError `json:"error"`
+}
+
 func (s *SessionConsumers) delete(ctx context.Context, name string) (bool, error) {
-	var response struct {
-		Error *jetstream.APIError `json:"error"`
-	}
+	deleted, _, err := s.deleteBy(name, func(response *deleteResponse) (<-chan struct{}, error) {
+		return nil, s.client.consumerRequest(ctx, consumerAPI("DELETE", name), nil, response)
+	})
+	return deleted, err
+}
+
+func (s *SessionConsumers) deleteOrGone(ctx context.Context, name string) (deleted bool, late <-chan struct{}, err error) {
+	return s.deleteBy(name, func(response *deleteResponse) (<-chan struct{}, error) {
+		return s.client.consumerDelete(ctx, name, response)
+	})
+}
+
+func (s *SessionConsumers) deleteBy(name string, send func(response *deleteResponse) (<-chan struct{}, error)) (deleted bool, late <-chan struct{}, err error) {
+	var response deleteResponse
 	s.pendingMu.Lock()
 	sendFault := s.deleteSendFault
 	s.pendingMu.Unlock()
-	var err error
 	if sendFault != nil {
 		err = sendFault(name)
 	}
 	if err == nil {
-		var gone bool
-		if gone, err = s.client.consumerDelete(ctx, name, &response); gone {
-			return true, nil
+		if late, err = send(&response); late != nil {
+			return true, late, nil
 		}
 		if err == nil {
 			s.pendingMu.Lock()
@@ -1718,18 +1738,18 @@ func (s *SessionConsumers) delete(ctx context.Context, name string) (bool, error
 		}
 	}
 	if errors.Is(err, ErrConsumerNotGranted) {
-		return false, err
+		return false, nil, err
 	}
 	if err != nil {
-		return false, fmt.Errorf("%w: %s: %w", errDeleteUnanswered, name, err)
+		return false, nil, fmt.Errorf("%w: %s: %w", errDeleteUnanswered, name, err)
 	}
 	if response.Error != nil {
 		if response.Error.ErrorCode == jetstream.JSErrCodeConsumerNotFound {
-			return false, nil
+			return false, nil, nil
 		}
-		return false, fmt.Errorf("bus: delete session consumer %s: %w", name, response.Error)
+		return false, nil, fmt.Errorf("bus: delete session consumer %s: %w", name, response.Error)
 	}
-	return true, nil
+	return true, nil, nil
 }
 
 func (c *Client) consumerRequest(ctx context.Context, subject string, request, response any) error {

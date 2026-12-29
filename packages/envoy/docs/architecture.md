@@ -1434,8 +1434,17 @@ A `CONSUMER.DELETE` can stay unanswered in the same way, and holds the session's
 not send it again, since a second delete could arrive after the session's next registration and take its
 new consumer. A later sweep sends a failed one again, under the session's lock and only where the session
 has no record (`retryFailedDeletes`). Where no server has answered a delete after 2 s
-(`bus.Client.consumerDelete`), the listener reads the consumer once instead. An answer that the consumer is not found says that the delete was carried
-out, and ends the call. A consumer that is still there, a read that no server answers and any other
+(`bus.Client.consumerDelete`), the listener reads the consumer once instead. An answer that the
+consumer is not found frees the session's lock, so its next registration goes on. That answer does not
+say which delete took the consumer: another listener's may have, and this one can then still arrive and
+take the consumer of the new registration. So the listener looks at the session once more when its delete
+is answered, and at the latest when the call's 5 s end, and gives a registered session that has no
+consumer one again (`repairRegistered`). Where the answer of such a late delete is lost too, the
+session's relay finds no consumer in the meantime and pauses. The session's mail then waits for its
+next heartbeat, and none of it is lost. A relay's restart, which deletes a consumer to make it again
+under the same name, always waits for the delete's own answer.
+
+A consumer that is still there, a read that no server answers and any other
 error leave the call waiting for the delete's own answer until its budget ends. The read takes a place
 among the two open repeats, waits at most 250 ms for one, and is else not sent. An answered read logs
 `consumer delete not answered, so the consumer was read` at INFO, with `consumer`, `gone` and

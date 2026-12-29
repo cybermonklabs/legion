@@ -4,7 +4,9 @@ body: |-
   NATS server deleted its consumer (`CONSUMER.DELETE`), the answer was lost and a read shows that the
   consumer is gone. The listener held the session's lock for the call's whole 5 seconds. It now reads
   the consumer once after 2 seconds, and frees the lock on that answer. Any other end of that read
-  changes nothing, since a delete that is only late could take the consumer of the new registration.
+  changes nothing. Where another delete took the consumer, the listener's own can still arrive and take
+  the one of the new registration. So the listener looks again when its delete is answered, at the
+  latest after 5 seconds, and gives the session a consumer where it has none.
 time: 2026-12-28T02:30:00Z
 custom:
   Issue: INFRA-8500
