@@ -335,18 +335,39 @@ func (r *lateCompletionLive) deliverTheEntrysWork(token claim.Token) {
 	})
 	r.note("the claim the upgrade imported stands: %s", r.retainedClaimStanding(token))
 	task := lateRepeatTask(lateImplementerEntry)
-	out, err := r.legionClaimsTry("deliver", "--claim", string(token), "--task", task)
-	switch {
-	case err == nil:
-		r.note("legion claims deliver --claim %s --task %q:\n%s", token, task, indentOutput(out))
-	case strings.Contains(out, lateDeliveryPending):
-		r.note("the engine already holds a delivery for %s, which starts the turn itself:\n%s", token, indentOutput(out))
-	default:
-		t.Fatalf("legion claims deliver --claim %s --task %q: %v\n%s", token, task, err, out)
+	var out string
+	var err error
+	for attempt := 1; attempt <= 3; attempt++ {
+		r.await(fmt.Sprintf("the delivery the engine owes %s to be taken", token), time.Minute, func() bool {
+			return r.pendingDeliveries(token) == 0
+		})
+		if out, err = r.legionClaimsTry("deliver", "--claim", string(token), "--task", task); err == nil {
+			break
+		}
+		if !strings.Contains(out, lateDeliveryPending) {
+			t.Fatalf("legion claims deliver --claim %s --task %q: %v\n%s", token, task, err, out)
+		}
+		r.note("the engine queued a delivery for %s between the read and the operator's own, so the proof waits for it and asks again (attempt %d):\n%s",
+			token, attempt, indentOutput(out))
 	}
+	if err != nil {
+		t.Fatalf("legion claims deliver --claim %s --task %q was refused %q three times; want the operator's own task taken, which the pane's turn is armed for",
+			token, task, out)
+	}
+	r.note("legion claims deliver --claim %s --task %q:\n%s", token, task, indentOutput(out))
 }
 
 const lateDeliveryPending = "a delivery is already pending"
+
+func (r *lateCompletionLive) pendingDeliveries(token claim.Token) int {
+	r.t.Helper()
+	var queued int
+	if err := r.st.Pool().QueryRow(context.Background(),
+		`select count(*)::int from pending_task_deliveries where claim_token = $1`, string(token)).Scan(&queued); err != nil {
+		r.t.Fatalf("read the deliveries %s owes: %v", token, err)
+	}
+	return queued
+}
 
 func (r *lateCompletionLive) turnReaches(token claim.Token, call *paneCall, bound time.Duration) {
 	t := r.t
