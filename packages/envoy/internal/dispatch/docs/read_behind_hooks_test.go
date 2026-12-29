@@ -87,6 +87,34 @@ func TestAReadBehindTheHeadSurvivesARebuild(t *testing.T) {
 		reader.beforeRowsBehindRead = func(string) { cursor.dropRefused() }
 		reader.requireReadsTheStore(t, database, artifactID, 1)
 	})
+	t.Run("of a room that drops an edit whose commit fails", func(t *testing.T) {
+		t.Parallel()
+		database := storetest.Open(t)
+		artifactID := createDocument(t, database, "a failed commit")
+		history := newProofHistory(t, 706)
+		appendUpdates(t, NewPgVersioned(database), artifactID, history.write("One.\n"))
+		reader := newBehindReader(t, database)
+		reader.open(t, artifactID)
+		appendUpdates(t, NewPgVersioned(database), artifactID, history.write("One.\n\nTwo.\n"))
+		live := reader.srv.GetDoc(artifactID)
+		evicting, releaseEviction := holdFailedEviction(t, reader.Service, artifactID)
+		testcleanup.Add(t, releaseEviction)
+		reader.beforeRowsBehindRead = func(string) {
+			failure := armCommitFailure(t, database, artifactID)
+			typeInRoom(t, reader.Service, artifactID, 1, model.Actor{Kind: "user", ID: "alice"}, appendBlocks(t, "Never stored.\n"))
+			failure.failTheWaitingCommit(t)
+			testwait.Receive(t, "the room of the failed commit to reach its eviction", evicting)
+			failure.disarm(t)
+			storeParagraph(t, database, artifactID, 707, "Stored after the failure.")
+		}
+		text := reader.requireReadsTheStore(t, database, artifactID, 1)
+		if !strings.Contains(text, "Stored after the failure.") || strings.Contains(text, "Never stored.") {
+			t.Errorf("the read = %q, want the row stored after the failure and not the edit that failed before it", text)
+		}
+		if held := failedRoomMarkdown(t, live); !strings.Contains(held, "Never stored.") {
+			t.Fatalf("the failed room = %q, without the edit that failed, so nothing here is tested", held)
+		}
+	})
 }
 
 func TestAReadBehindTheHeadLeavesOutAnEditThatIsBeingRefused(t *testing.T) {
@@ -292,6 +320,29 @@ func TestAWriteMayWaitForAReadBehindTheHeadUntilTheLimitOfALoad(t *testing.T) {
 	}))
 	reader.open(t, artifactID)
 	appendUpdates(t, NewPgVersioned(database), artifactID, history.write("One.\n\nTwo.\n"))
+	usual := coldReadTimeout
+	testcleanup.Add(t, func() { coldReadTimeout = usual })
+	coldReadTimeout = 2 * bound
+	requirePassesItsLimit := func(read string) {
+		t.Helper()
+		if err := joinedWrite(reader.Service, func(ctx context.Context) error {
+			limited, stop := context.WithTimeout(ctx, 10*bound)
+			defer stop()
+			if _, err := reader.Text(limited, artifactID); !errors.Is(err, ErrServiceUnavailable) || errors.Is(err, context.DeadlineExceeded) {
+				t.Errorf("%s past the limit of a load = %v, want ErrServiceUnavailable and not the deadline of the load", read, err)
+			}
+			return requireIdleBound(ctx, "400ms")
+		}); err != nil {
+			t.Errorf("the write after %s passed its limit: %v", read, err)
+		}
+		if failures := requireRoomCounters(t, reader.Service, artifactID).RoomFailures; failures != 0 {
+			t.Errorf("%s that passed its limit failed the document's room", read)
+		}
+	}
+	reader.beforeRowsBehindDecode = func(string) { time.Sleep(coldReadTimeout) }
+	requirePassesItsLimit("a read that has its rows")
+	reader.beforeRowsBehindDecode = nil
+
 	for range cap(reader.readsBehind) {
 		reader.readsBehind <- struct{}{}
 	}
@@ -301,23 +352,7 @@ func TestAWriteMayWaitForAReadBehindTheHeadUntilTheLimitOfALoad(t *testing.T) {
 		}
 	})
 	testcleanup.Add(t, release)
-
-	usual := coldReadTimeout
-	testcleanup.Add(t, func() { coldReadTimeout = usual })
-	coldReadTimeout = 2 * bound
-	if err := joinedWrite(reader.Service, func(ctx context.Context) error {
-		limited, stop := context.WithTimeout(ctx, 10*bound)
-		defer stop()
-		if _, err := reader.Text(limited, artifactID); !errors.Is(err, ErrServiceUnavailable) || errors.Is(err, context.DeadlineExceeded) {
-			t.Errorf("a read behind the head past the limit of a load = %v, want ErrServiceUnavailable and not the deadline of the load", err)
-		}
-		return requireIdleBound(ctx, "400ms")
-	}); err != nil {
-		t.Errorf("the write after a read that passed its limit: %v", err)
-	}
-	if failures := requireRoomCounters(t, reader.Service, artifactID).RoomFailures; failures != 0 {
-		t.Error("a read that passed its limit failed the document's room")
-	}
+	requirePassesItsLimit("a read that waits for its turn")
 
 	coldReadTimeout = usual
 	wrote := make(chan error, 1)
