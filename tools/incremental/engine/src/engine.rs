@@ -90,6 +90,8 @@ pub struct Engine<'a> {
     forces_all: bool,
     /// The units whose result was given out, each under a withdrawal number.
     out: BTreeMap<String, u64>,
+    /// The outputs that were put back in their places as the result of a unit was given out ([`Engine::restored`]).
+    restored: BTreeMap<String, BTreeSet<String>>,
     open: HashMap<u64, Vec<String>>,
     next: u64,
     facts: Vec<Told>,
@@ -330,6 +332,7 @@ impl<'a> Engine<'a> {
             forced: BTreeSet::new(),
             forces_all: false,
             out: BTreeMap::new(),
+            restored: BTreeMap::new(),
             open: HashMap::new(),
             next: 0,
             facts: Vec::new(),
@@ -1715,6 +1718,7 @@ impl<'a> Engine<'a> {
             Placing::Unplaced(unplaced) => return Ok(Err(unplaced)),
             Placing::Puts(puts) => puts,
         };
+        let names: Vec<String> = puts.iter().map(|put| put.name.clone()).collect();
         for Put { name, at, content, chmod } in puts {
             // The engine writes here: no look from before serves a later decision.
             self.world.moved();
@@ -1738,6 +1742,9 @@ impl<'a> Engine<'a> {
         }
         self.settle_with(unit, outputs.clone());
         self.out.insert(unit.to_owned(), number);
+        if !names.is_empty() {
+            self.restored.entry(unit.to_owned()).or_default().extend(names);
+        }
         if let Some(record) = self.held.get(unit).and_then(|held| held.record.as_ref()) {
             self.store.uses(record);
         }
@@ -1745,6 +1752,12 @@ impl<'a> Engine<'a> {
             self.keep_later(again);
         }
         Ok(Ok(Verdict::Keep { observed_by, outputs }))
+    }
+
+    /// The outputs of this unit that this engine put back in their places, in all its passes. The others were there: a host
+    /// that writes files of its own beside a result can tell whether only those came back.
+    pub fn restored(&self, unit: &str) -> Vec<String> {
+        self.restored.get(unit).into_iter().flatten().cloned().collect()
     }
 
     /// Asks the plug-in to run these units. Gives the number of the request.

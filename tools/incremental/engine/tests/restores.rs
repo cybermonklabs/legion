@@ -4,7 +4,7 @@
 mod common;
 
 use common::*;
-use incremental::drive::{End, Now, status};
+use incremental::drive::{End, Now, drive, status};
 use incremental::message::{Asked, Question, Why};
 use std::collections::BTreeMap;
 use std::fs;
@@ -189,4 +189,31 @@ fn a_file_is_put_back_into_a_directory_that_can_not_be_written_where_it_is_there
     assert_eq!((&ends["a"], &ends["b"]), (&RESTORED, &RESTORED));
     assert_eq!(mode & 0o200, 0o200, "the directory stays writable, as the host's own restore left it");
     assert_eq!(scratch.read("out/a.txt"), "a");
+}
+
+#[test]
+fn a_run_names_the_outputs_that_it_put_back_as_the_status_named_them() {
+    let scratch = Scratch::new();
+    let run = |name: &str| {
+        scratch.write("made.txt", "made");
+        scratch.write("note.txt", "note");
+        with_path(with_path(done(name, Vec::new()), "made", "made.txt"), "note", "note.txt")
+    };
+    let mut plugin = Closures::new(vec![unit("make")], |_, asked| yes(asked), run);
+    runs_then_keeps(&scratch, &mut plugin);
+    for changed in [&["note"][..], &["made", "note"], &["made"]] {
+        for name in changed {
+            scratch.write(&format!("{name}.txt"), "other");
+        }
+        let said = now(&scratch, &mut plugin);
+        assert!(matches!(&said["make"], Now::Restores(_, names) if names == changed), "{said:?}");
+        let mut engine = scratch.engine(&mut plugin);
+        assert_eq!(drive(&mut engine, &[], 1).unwrap()["make"], RESTORED);
+        assert_eq!(engine.restored("make"), changed);
+        drop(engine);
+        assert_eq!((scratch.read("made.txt"), scratch.read("note.txt")), ("made".into(), "note".into()));
+    }
+    let mut engine = scratch.engine(&mut plugin);
+    assert_eq!(drive(&mut engine, &[], 1).unwrap()["make"], KEPT);
+    assert!(engine.restored("make").is_empty(), "nothing had to come back");
 }
