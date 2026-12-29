@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -160,7 +161,10 @@ func readPGSlowStatements(r io.Reader, ws, we time.Time) (pgSlowStatements, erro
 		}
 	}
 	if err := sc.Err(); err != nil {
-		return s, err
+		if errors.Is(err, bufio.ErrTooLong) {
+			return s, errors.New("a Postgres log line exceeds the size limit")
+		}
+		return s, errors.New("the Postgres log could not be read completely")
 	}
 	flush()
 	s.Commits.sortMinutes()
@@ -192,7 +196,7 @@ func pgLogLinePrefix(line string) (time.Time, string, bool, error) {
 		return time.Time{}, "", false, nil
 	}
 	if zone != "UTC" && zone != "GMT" {
-		return time.Time{}, "", false, fmt.Errorf("its time is in the zone %q, and the window's minutes are read from a log stamped in UTC", zone)
+		return time.Time{}, "", false, errors.New("its time is not stamped in UTC or GMT")
 	}
 	return at, rest, true, nil
 }
@@ -207,8 +211,8 @@ func pgLogDurationOf(at time.Time, rest string) (*pgLogDuration, error) {
 		return nil, nil
 	}
 	ms, err := strconv.ParseFloat(msText, 64)
-	if err != nil {
-		return nil, fmt.Errorf("its duration %q is no number of milliseconds", msText)
+	if err != nil || math.IsNaN(ms) || math.IsInf(ms, 0) || ms < 0 {
+		return nil, errors.New("its duration is not a finite nonnegative number of milliseconds")
 	}
 	text, ok := strings.CutPrefix(body, "statement: ")
 	if !ok {
