@@ -1001,8 +1001,13 @@ const firstPage = (window: Selection["window"]): ListPage => ({
   offset: 0,
 });
 
-/** The paging field of the list's query key, which a change of window sets back to the first page. */
+/**
+ * The paging fields of the list's query key, which a change of window sets back to the first page.
+ * The key takes them from here, so `previousWindow` always ignores every field that pages.
+ */
 const listPaging = ["offset"] as const satisfies readonly (keyof ListPage)[];
+const pagingOf = (page: ListPage) =>
+  Object.fromEntries(listPaging.map((name) => [name, page[name]]));
 
 /**
  * The experiments with sessions in the window, the page's first read when no experiment is chosen:
@@ -1017,7 +1022,7 @@ function experimentListQuery(selection: Selection, readRole: ReadRole, page: Lis
   query.limit = String(listLimit);
   query.offset = String(page.offset);
   return queryOptions({
-    queryKey: ["experiment-list", { ...read.selection, offset: page.offset }],
+    queryKey: ["experiment-list", { ...read.selection, ...pagingOf(page) }],
     meta: { readRole },
     queryFn: async (context) => {
       const answer = await readActivityResponse(

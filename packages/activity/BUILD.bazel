@@ -140,7 +140,10 @@ bun_test(
         "Surface tests need a matching server/surfaces/<name>/index.ts. Files without one include " +
         ", ".join(_UNASSIGNED_SURFACE_TESTS),
     ),
-    data = _TEST_DATA + _PERF_SCRIPTS + ["deploy/activity-preview.sh"],
+    data = _TEST_DATA + _PERF_SCRIPTS + [
+        "deploy/activity-preview.sh",
+        "e2e/scenario.ts",
+    ],
 )
 
 bun_test(
@@ -189,10 +192,9 @@ bun_script_test(
         [
             "e2e/**",
             "perf/**",
-            "playwright.config.ts",
         ],
         allow_empty = True,
-    ),
+    ) + ["playwright.config.ts"],
     tools = ["node"],
 )
 

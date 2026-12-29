@@ -1,6 +1,9 @@
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
+import { browserSources } from "../e2e/scenario";
+import { cutHostsSql } from "../server/sources/cut-guard";
 import type { Sources } from "../server/sources/types";
+import { hostLoadsSql } from "../server/surfaces/experiment/storage";
 import { workSnapshotsSql } from "../server/surfaces/overview/work/source";
 import { fixtureSources, fixtureStore } from "./fixture";
 import { judgeReads, type PreviewRead, verifyPreviewReceipt } from "./preview";
@@ -80,6 +83,33 @@ test("the preview fixture publishes each prepared surface with the generation", 
     },
     { sources: smallSources }
   );
+});
+
+test("the browser fixture publishes the Experiment surface, which checks its member's host at the cut", async () => {
+  const reads: string[] = [];
+  await withFixture(
+    async ({ dbPath, generation }) => {
+      using db = new Database(dbPath, { readonly: true });
+      const prepared = db
+        .query<{ surface: string }, [string]>(
+          "SELECT surface FROM surface_preparations WHERE generation_id = ? AND surface = 'experiment'"
+        )
+        .all(generation);
+      expect(prepared).toEqual([{ surface: "experiment" }]);
+    },
+    {
+      sources: browserSources,
+      store(from, to) {
+        const store = fixtureStore(from, to);
+        return (sql, ...args) => {
+          reads.push(sql);
+          return store(sql, ...args);
+        };
+      },
+    }
+  );
+  expect(reads).toContain(cutHostsSql);
+  expect(reads).toContain(hostLoadsSql);
 });
 
 const indexed = {

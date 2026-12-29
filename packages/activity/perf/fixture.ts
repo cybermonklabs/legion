@@ -1,8 +1,9 @@
+import { cutGuardStatements, cutHostsSql } from "../server/sources/cut-guard";
 import type { StoreReader } from "../server/sources/store";
 import type { SessionKey, Sources } from "../server/sources/types";
 import { visibleRepositoriesSql } from "../server/sources/visibility";
 import { gradesSql } from "../server/surfaces/experiment/grades";
-import { costHoursSql, toolHoursSql } from "../server/surfaces/experiment/storage";
+import { costHoursSql, hostLoadsSql, toolHoursSql } from "../server/surfaces/experiment/storage";
 import { dispatch, epoch, sourceReader } from "../server/surfaces/overview/checkin/fixture";
 import { checkinHistorySql, checkinWindowSql } from "../server/surfaces/overview/checkin/storage";
 import { currentDeploysSql, mergeCommitsSql } from "../server/surfaces/overview/deploys";
@@ -171,10 +172,30 @@ export function fixtureStore(from: number, to: number): StoreReader {
     costHoursSql(false),
     costHoursSql(true),
     gradesSql,
+    ...cutGuardStatements,
   ];
   const store: StoreReader = async function* (sql, params, decode, signal) {
     signal.throwIfAborted();
-    if (sql === checkinHistorySql || sql === checkinWindowSql) {
+    if (sql === cutHostsSql) {
+      // Each requested host has one load committed an hour before the cut and none open, so the
+      // cut guard finds a baseline, and the same one when it checks again after the read.
+      for (const host of (params as { hosts: readonly string[] }).hosts) {
+        yield decode({
+          host,
+          state: "committed",
+          loads: 1,
+          batch: 1,
+          at: to - hour,
+          block: 1,
+          hash: "1",
+        });
+      }
+    } else if (sql === hostLoadsSql) {
+      // The same single load, committed, before and after the Experiment read.
+      for (const host of (params as { hosts: readonly string[] }).hosts) {
+        yield decode({ host, starts: "1", latest: "1", open: 0 });
+      }
+    } else if (sql === checkinHistorySql || sql === checkinWindowSql) {
       yield* checkin(sql, params, decode, signal);
     } else if (sql === workSnapshotsSql) {
       yield decode({
