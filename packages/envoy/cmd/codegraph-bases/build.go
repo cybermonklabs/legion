@@ -10,6 +10,7 @@ import (
 	"io"
 	"maps"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/codegraphbases"
@@ -29,12 +30,16 @@ func runBuildWithTerminationLog(ctx context.Context, args []string, out, diag io
 	if args[0] == "render" {
 		return renderBuild(args[1:], out, diag)
 	}
+	if args[0] == "resolve-source" {
+		return runSourceResolution(ctx, args[1:], out)
+	}
 	kind := jobspec.Kind(args[0])
 	flags := flag.NewFlagSet("codegraph-bases build "+args[0], flag.ContinueOnError)
 	flags.SetOutput(diag)
 	input := flags.String("request", "", "builder request as JSON or a path to a JSON file")
 	testBuckets, productionBuckets := buildBucketFlags(flags)
 	measurements := flags.Bool("measurements", false, "record builder measurements in verified test buckets")
+	requiredDisk := flags.Int64("required-disk-bytes", 0, "minimum free bytes on the builder scratch filesystem")
 	if err := flags.Parse(args[1:]); err != nil {
 		return err
 	}
@@ -49,6 +54,10 @@ func runBuildWithTerminationLog(ctx context.Context, args []string, out, diag io
 		return err
 	}
 	request.MeasureCompression = request.MeasureCompression || *measurements
+	if *requiredDisk < 0 {
+		return errors.New("--required-disk-bytes cannot be negative")
+	}
+	request.RequiredDiskBytes = *requiredDisk
 	err = builder.Execute(ctx, kind, request, diag)
 	var refusal *builder.TestBucketRoleRefusal
 	if errors.As(err, &refusal) {
@@ -59,12 +68,24 @@ func runBuildWithTerminationLog(ctx context.Context, args []string, out, diag io
 	return err
 }
 
+func runSourceResolution(ctx context.Context, args []string, out io.Writer) error {
+	if len(args) != 2 {
+		return errors.New("source lookup requires a repository ID and a full commit")
+	}
+	id, err := strconv.ParseInt(args[0], 10, 64)
+	if err != nil {
+		return errors.New("source lookup requires a numeric repository ID")
+	}
+	return builder.ResolveSourceInBroker(ctx, id, args[1], out)
+}
+
 func renderBuild(args []string, out, diag io.Writer) error {
 	flags := flag.NewFlagSet("codegraph-bases build render", flag.ContinueOnError)
 	flags.SetOutput(diag)
 	var opts jobspec.Options
 	kind := flags.String("kind", "", "builder kind")
 	input := flags.String("request", "", "builder request as JSON or a path to a JSON file")
+	diskProfile := flags.String("disk-profile", "", "path to the measured disk profile for this Job")
 	testBuckets, productionBuckets := buildBucketFlags(flags)
 	flags.StringVar(&opts.Name, "job-name", "", "exact Job name for scheduler submissions")
 	flags.StringVar(&opts.GenerateName, "generate-name", "", "Job name prefix for session submissions")
@@ -109,6 +130,9 @@ func renderBuild(args []string, out, diag io.Writer) error {
 	if err := request.Validate(opts.Kind); err != nil {
 		return err
 	}
+	if err := readDiskProfile(*diskProfile, &opts.DiskProfile); err != nil {
+		return err
+	}
 	job, err := jobspec.Render(opts)
 	if err != nil {
 		return err
@@ -116,6 +140,26 @@ func renderBuild(args []string, out, diag io.Writer) error {
 	enc := json.NewEncoder(out)
 	enc.SetIndent("", "  ")
 	return enc.Encode(job)
+}
+
+func readDiskProfile(path string, profile *jobspec.DiskProfile) error {
+	if path == "" {
+		return errors.New("--disk-profile is required")
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	decoder := json.NewDecoder(file)
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(profile); err != nil {
+		return fmt.Errorf("decode disk profile: %w", err)
+	}
+	if err := decoder.Decode(new(json.RawMessage)); err != io.EOF {
+		return errors.New("disk profile must contain exactly one JSON object")
+	}
+	return nil
 }
 
 func buildBucketFlags(flags *flag.FlagSet) (*string, *string) {

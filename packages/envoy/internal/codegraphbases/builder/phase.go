@@ -1,0 +1,151 @@
+package builder
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"sync"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/codegraphbases"
+)
+
+type phaseReceipt struct {
+	Sequence     int64             `json:"sequence"`
+	Event        string            `json:"event"`
+	Phase        string            `json:"phase"`
+	ObservedAt   time.Time         `json:"observed_at"`
+	WallSeconds  float64           `json:"wall_seconds"`
+	Counts       map[string]int64  `json:"counts"`
+	Job          string            `json:"job"`
+	PodUID       string            `json:"podUID"`
+	RepositoryID int64             `json:"repositoryId"`
+	Generation   string            `json:"generation"`
+	Source       *SourceResolution `json:"source,omitempty"`
+}
+
+type phaseRecorder struct {
+	mu        sync.Mutex
+	write     func(context.Context, phaseReceipt) error
+	sequence  int64
+	bytes     int64
+	completed int64
+	failed    int64
+	err       error
+}
+
+func (r *phaseRecorder) emit(ctx context.Context, receipt phaseReceipt, bytes int64, failed bool) error {
+	if r == nil {
+		return nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.err != nil {
+		return r.err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	r.sequence++
+	r.bytes += bytes
+	if receipt.Event == "complete" {
+		r.completed++
+		if failed {
+			r.failed++
+		}
+	}
+	receipt.Sequence = r.sequence
+	counts := make(map[string]int64, len(receipt.Counts)+3)
+	maps.Copy(counts, receipt.Counts)
+	counts["bytes"] = r.bytes
+	counts["completedPhases"] = r.completed
+	counts["failedPhases"] = r.failed
+	receipt.Counts = counts
+	if err := r.write(ctx, receipt); err != nil {
+		r.err = fmt.Errorf("write phase %d (%s %s): %w", receipt.Sequence, receipt.Event, receipt.Phase, err)
+	}
+	return r.err
+}
+
+func (j *buildJob) observePhase(ctx context.Context, name string, run func() (int64, error)) (codegraphbases.RunPhase, error) {
+	if err := j.receipts.emit(ctx, phaseReceipt{Event: "start", Phase: name, ObservedAt: j.now().UTC()}, 0, false); err != nil {
+		return codegraphbases.RunPhase{}, err
+	}
+	start := j.now()
+	bytes, err := run()
+	end := j.now()
+	phase := codegraphbases.RunPhase{Step: name, Start: start.UTC(), End: end.UTC()}
+	if ctx.Err() != nil {
+		if err != nil {
+			return codegraphbases.RunPhase{}, errors.Join(err, ctx.Err())
+		}
+		return phase, nil
+	}
+	receiptErr := j.receipts.emit(ctx, phaseReceipt{
+		Event: "complete", Phase: name, ObservedAt: end.UTC(), WallSeconds: end.Sub(start).Seconds(),
+	}, bytes, err != nil)
+	return phase, errors.Join(err, receiptErr)
+}
+
+func (j *buildJob) phase(ctx context.Context, name string, run func() error) error {
+	phase, err := j.observePhase(ctx, name, func() (int64, error) {
+		before := j.result.Bytes
+		err := run()
+		return j.result.Bytes - before, err
+	})
+	if phase.Step != "" {
+		j.result.Phases = append(j.result.Phases, phase)
+	}
+	return err
+}
+
+func (j *buildJob) phaseRecorder(store *codegraphbases.Store, disk *diskSampler) *phaseRecorder {
+	return &phaseRecorder{write: func(ctx context.Context, receipt phaseReceipt) error {
+		receipt.Job, receipt.PodUID = j.result.Job, j.result.PodUID
+		receipt.RepositoryID, receipt.Generation = j.result.RepositoryID, j.result.Generation
+		if receipt.Event == "complete" && receipt.Phase == "resolve-source" {
+			receipt.Source = j.sourceResolution
+		}
+		if disk != nil {
+			maps.Copy(receipt.Counts, disk.observe(receipt))
+		}
+		key, err := codegraphbases.PhaseReceiptObjectName(j.request.Repo, receipt.RepositoryID, j.request.Engine.Hash, receipt.Job, receipt.PodUID, int(receipt.Sequence))
+		if err != nil {
+			return err
+		}
+		return j.writePodReceipt(ctx, func(ctx context.Context, bucket string) error {
+			return store.WriteReceipt(ctx, bucket, key, receipt)
+		})
+	}}
+}
+
+func (j *buildJob) recordEnginePhase(ctx context.Context, phase enginePhase) error {
+	return j.receipts.emit(ctx, phaseReceipt{
+		Event: phase.Event, Phase: phase.Name, ObservedAt: j.now().UTC(),
+		WallSeconds: phase.WallSeconds, Counts: phase.Counts,
+	}, 0, false)
+}
+
+func (j *buildJob) writePodReceipt(ctx context.Context, write func(context.Context, string) error) error {
+	var errs []error
+	for _, bucket := range j.receiptBuckets {
+		if bucket == "" {
+			continue
+		}
+		attemptCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+		err := write(attemptCtx, bucket)
+		cancel()
+		if err == nil {
+			return nil
+		}
+		errs = append(errs, fmt.Errorf("write pod receipt in %s: %w", bucket, err))
+		if isGenerationPreconditionFailure(err) {
+			break
+		}
+	}
+	if len(errs) == 0 {
+		return errors.New("no verified bucket for pod receipt")
+	}
+	return errors.Join(errs...)
+}
