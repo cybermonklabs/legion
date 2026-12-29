@@ -14,20 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func (s *server) writeIssuePlan(w http.ResponseWriter, r *http.Request, key string, source *issuetree.StoreSource, query treeQuery, tx store.Queryer) {
-	answer, err := s.issuePlanPage(r, source, key, query, tx)
-	if errors.Is(err, issuetree.ErrDocumentOrderOwed) {
-		refusal := errorf(apicode.BlockIndexOwed, "the Plan's document order is still being indexed")
-		refusal.retryAfter = blockIndexOwedRetryAfter
-		err = refusal
-	}
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	WriteJSON(w, http.StatusOK, answer)
-}
-
 func (s *server) issuePlanPage(r *http.Request, source *issuetree.StoreSource, key string, query treeQuery, tx store.Queryer) (displaymodel.IssueTreeRead, error) {
 	ctx := r.Context()
 	plan, err := source.Plan(ctx)

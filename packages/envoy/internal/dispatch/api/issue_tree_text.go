@@ -59,7 +59,7 @@ func (s *issueTreeTextSource) Prepare(ctx context.Context, node *displaymodel.Is
 				return err
 			}
 		} else {
-			tree, fits = pmdoc.DisplayJSONBounded(markdown, mode, left-overhead)
+			tree, fits = boundedIssueTreeText(ctx, markdown, mode, left-overhead)
 		}
 		if !fits {
 			return issuetree.ErrNodeTooLarge
@@ -128,7 +128,7 @@ func (s *issueTreeTextSource) blockTree(ctx context.Context, node *displaymodel.
 		if err != nil {
 			return nil, false, err
 		}
-		called, placed, err := documentFootnoteContext(stored, map[int]drawnText{
+		called, placed, err := documentFootnoteContext(ctx, stored, map[int]drawnText{
 			0: {block: block, text: node.Text, ambiguous: placement.ambiguous, unplaced: placement.unplaced},
 		}, true)
 		if err != nil {
@@ -140,7 +140,7 @@ func (s *issueTreeTextSource) blockTree(ctx context.Context, node *displaymodel.
 		}
 	}
 	source.piece = true
-	tree, fits := boundedBlockTree(texttrees.ModeOfKind(node.Kind), withoutPrefix(node.Text, placement.prefix), source, allowance)
+	tree, fits := boundedBlockTreeUnder(ctx, texttrees.ModeOfKind(node.Kind), withoutPrefix(node.Text, placement.prefix), source, allowance)
 	return tree, fits, nil
 }
 
@@ -162,4 +162,17 @@ func (s *issueTreeTextSource) indexedDocument(ctx context.Context, artifactID st
 	}
 	s.held = indexedRevision{artifactID: artifactID, stored: stored}
 	return stored, nil
+}
+
+func boundedIssueTreeText(ctx context.Context, markdown string, mode pmdoc.DisplayMode, allowance int) (json.RawMessage, bool) {
+	schema := pmdoc.ServedSchema()
+	if state := displayState(ctx); state != nil && state.pinned {
+		schema = state.schema
+	}
+	sum := pmdoc.TextSum(markdown)
+	tree, fits := pmdoc.DisplayJSONBoundedUnder(schema, sum, markdown, mode, allowance)
+	if fits {
+		keepDisplayAnswer(ctx, func() { pmdoc.PutStoredDisplayTreeUnder(schema, sum, mode, tree) })
+	}
+	return tree, fits
 }
