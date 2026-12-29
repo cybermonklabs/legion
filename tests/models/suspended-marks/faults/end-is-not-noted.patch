@@ -1,11 +1,11 @@
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -259,7 +259,7 @@
-       else go(breaks(putStands({ ...x, nextId: x.nextId + 1 }, op.s, x.nextId + 1, op.gen, op.isTold), "startsForCause",
-         r.st == "suspended" and isIts and op.mark.st == "stands" and op.mark == x.marks.get(op.s)), p, { ...op, id: x.nextId + 1 })
-     } else if (op.verdict == "over")
--      drop(if (r.id == op.was and not(isAtRest(r)) and r.st != "suspending") leavesNoStray(setRecord(x, op.s, { ...r, isOver: true }), op.s) else x, p)
-+      drop(x, p)
-     else if (op.verdict == "end")
-       drop(if (isOwed(r) and r.id == op.was) leavesNoStray(setRecord(x, op.s, { ...r, isOver: true }), op.s) else x, p)
-     else drop(writtenAs(x, op, store), p)
+@@ -243,7 +243,7 @@
+       else if (isOwed(r)) go(x, p, { ...op, was: r.id, verdict: "over" })
+       else if (r.st == "running" or r.isEnded) drop(x, p)
+       else if (isIts and op.mark.st == "ended")
+-        drop(setRecord({ ...x, told: x.told.union(Set(op.s)) }, op.s, { ...wake(x, op.s).records.get(op.s), isEnded: true }), p)
++        drop(setRecord({ ...x, told: x.told.union(Set(op.s)) }, op.s, { ...wake(x, op.s).records.get(op.s), isEnded: false }), p)
+       else if (store == 0 or (isIts and r.store == store)) drop(x, p)
+       else if (r.st == "suspending")
+         go(setRecord({ ...x, nextId: x.nextId + 1 }, op.s, { ...r, id: x.nextId + 1, store: store, mail: NO_ANSWER, roles: NO_ANSWER }), p,

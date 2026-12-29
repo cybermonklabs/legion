@@ -43,8 +43,8 @@ module suspended_marks_small {
     answers.filter(a => r.st == "suspending" and r.id > 0 and a.st != "missing" and a.id == r.id)
   pure def plainRecord(r: S::Record): S::Record = {
     val isKept = r.st == "suspending" or r.st == "suspended"
-    val isStoreRead = r.st != "running" and not(r.isOver) and not(r.st == "suspending" and r.id == 0)
-    { ...r, store: if (isStoreRead) r.store else 0, id: if (S::isAtRest(r)) 0 else r.id, isOver: r.isOver and not(S::isAtRest(r)),
+    val isStoreRead = r.st != "running" and not(r.isEnded) and not(r.st == "suspending" and r.id == 0)
+    { ...r, store: if (isStoreRead) r.store else 0, id: if (S::isAtRest(r)) 0 else r.id, isEnded: r.isEnded and r.st != "running", isOver: r.isOver and not(S::isAtRest(r)),
       mail: if (isKept) r.mail else S::NO_ANSWER, roles: if (isKept) r.roles else S::NO_ANSWER }
   }
   pure def plain(from: S::World): S::World = {

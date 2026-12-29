@@ -90,14 +90,20 @@ module suspended_marks_owner_test {
     .then(do(expireEnd(w, "a"))).then(asks("P", "mark"))
     .expect(endHolds)
 
+  // The same, and the store of marks is lost in place of the end.
+  run endSeenBeforeALossTest = from(asleep).then(whole(operatorEnds(w, "a"), "O")).then(asks("P", "mark"))
+    .then(loses("marks")).then(learns("P")).then(asks("P", "mark"))
+    .expect(endHolds)
+
   // Mail woke the owner, and the agent that it started has not signed in yet.
   run endBeforeTheAgentHasSignedInTest = from(asleep).then(mails).then(looks("F")).then(asks("P", "mail"))
     .then(do(startAgent(w, "P"))).then(asks("P", "mark")).then(claims)
     .expect(markedKeepsRole)
 
-  // P pauses before its write. Q writes the mark, the operator ends it, and the end expires.
-  run markWrittenAgainUnderItsIdTest = from(ready).then(do(ownerLook(suspend(w, "P"), "P", "mark"))).then(steps("P", 1))
-    .then(asks("Q", "mark")).then(whole(operatorEnds(w, "a"), "O")).then(do(expireEnd(w, "a"))).then(steps("P", 1))
+  // The operator ends the mark of a suspend that its owner has not finished, and the end goes by its age before the owner
+  // looks again.
+  run markWrittenAgainUnderItsIdTest = from(ready).then(marks("P")).then(whole(operatorEnds(w, "a"), "O")).then(do(expireEnd(w, "a")))
+    .then(asks("P", "mark"))
     .expect(endHolds)
 
   // The servers lose the mark while its agent starts, and no machine lets the agent sign in.

@@ -36,9 +36,10 @@ module suspended_marks {
   type Post = { s: str, sent: int, n: int, c: int, role: bool }
   // The owner's durable record: st is running, suspending, suspended, starting (the owner decided to
   // start the agent) or started (it runs, and has not reported back). mail and roles are the answers "nothing
-  // waits" to this id, on which the agent is frozen. isOver says that the owner has seen this mark ended. While an
+  // waits" to this id, on which the agent is frozen. isEnded says that the owner
+  // has seen this mark ended by somebody else, isOver that the store has taken the owner's own end. While an
   // agent runs under an id that is not over, its end is owed. store is the store of marks in which this mark was set.
-  type Record = { st: str, id: int, gen: int, mail: Answer, roles: Answer, isOver: bool, store: int }
+  type Record = { st: str, id: int, gen: int, mail: Answer, roles: Answer, isEnded: bool, isOver: bool, store: int }
   type Op = {
     kind: str, at: int, s: str, id: int, gen: int, n: int, mark: Mark, answer: Answer, was: int,
     complete: Complete,
@@ -180,7 +181,7 @@ module suspended_marks {
     val r = x.records.get(s)
     if (not(isIdle(x, p)) or not(isAtRest(r)) or x.signed.get(s) == 0) x
     else setRecord({ ...x, told: x.told.exclude(Set(s)) }, s,
-      { ...r, st: "suspending", id: 0, mail: NO_ANSWER, roles: NO_ANSWER, isOver: false })
+      { ...r, st: "suspending", id: 0, mail: NO_ANSWER, roles: NO_ANSWER, isEnded: false, isOver: false })
   }
   pure def giveUp(x: World, p: str): World = {
     val s = sessionOf(p)
@@ -228,8 +229,9 @@ module suspended_marks {
   //   - A mark that its owner has not written yet, that is not the record's, or that the record has in another store,
   //     is written under a new id. A suspending agent's record holds the id before the store does, and that of an
   //     agent that is away after it.
-  //   - An end with the record's id was somebody's will: the agent starts, and the same end is written once more. An
-  //     older act of the owner that has yet to write is refused then.
+  //   - An end with the record's id was somebody's will: the agent starts, and the mark is not written again. The end of
+  //     the owner itself stays owed until the agent runs, and is then written over that one. So an older act of the
+  //     owner that has yet to write is refused before another suspend begins.
   // Right before it writes a mark, the process asks for the store's identity again. A loss after that closes the
   // connection on which it has read the value, which refuses the write, so the model has one step for both.
   pure def markStep(x: World, p: str, op: Op): World = {
@@ -239,9 +241,9 @@ module suspended_marks {
     if (op.at == 1) {
       if (r.st == "running" and op.mark.st == "stands") go(x, p, { ...op, was: r.id, verdict: "end" })
       else if (isOwed(r)) go(x, p, { ...op, was: r.id, verdict: "over" })
-      else if (r.st == "running" or r.isOver) drop(x, p)
+      else if (r.st == "running" or r.isEnded) drop(x, p)
       else if (isIts and op.mark.st == "ended")
-        go(setRecord({ ...x, told: x.told.union(Set(op.s)) }, op.s, wake(x, op.s).records.get(op.s)), p, { ...op, was: r.id, verdict: "over" })
+        drop(setRecord({ ...x, told: x.told.union(Set(op.s)) }, op.s, { ...wake(x, op.s).records.get(op.s), isEnded: true }), p)
       else if (store == 0 or (isIts and r.store == store)) drop(x, p)
       else if (r.st == "suspending")
         go(setRecord({ ...x, nextId: x.nextId + 1 }, op.s, { ...r, id: x.nextId + 1, store: store, mail: NO_ANSWER, roles: NO_ANSWER }), p,
@@ -258,23 +260,21 @@ module suspended_marks {
       else if (op.verdict == "first") drop(putStands(x, op.s, op.id, op.gen, op.isTold), p)
       else go(breaks(putStands({ ...x, nextId: x.nextId + 1 }, op.s, x.nextId + 1, op.gen, op.isTold), "startsForCause",
         r.st == "suspended" and isIts and op.mark.st == "stands" and op.mark == x.marks.get(op.s)), p, { ...op, id: x.nextId + 1 })
-    } else if (op.verdict == "over")
-      drop(if (r.id == op.was and not(isAtRest(r)) and r.st != "suspending") leavesNoStray(setRecord(x, op.s, { ...r, isOver: true }), op.s) else x, p)
-    else if (op.verdict == "end")
+    } else if (Set("end", "over").contains(op.verdict))
       drop(if (isOwed(r) and r.id == op.was) leavesNoStray(setRecord(x, op.s, { ...r, isOver: true }), op.s) else x, p)
     else drop(writtenAs(x, op, store), p)
   }
   // The record of an agent that is away, once its mark was written again as op.id, or once the store has refused that.
   pure def writtenAs(x: World, op: Op, store: int): World = {
     val r = x.records.get(op.s)
-    if (r.id != op.was or not(Set("suspended", "starting", "started").contains(r.st))) x
+    if (r.id != op.was or r.isEnded or not(Set("suspended", "starting", "started").contains(r.st))) x
     else setRecord(x, op.s, { ...wake(x, op.s).records.get(op.s), id: if (op.id > 0) op.id else r.id, store: store })
   }
 
   // `complete` is written after a loss, and the record decides: its agent works, its mark is over or not begun, or it
   // was set in the store that the process knows. That store and the old value of `complete` are read first.
   pure def allowsComplete(r: Record, store: int): bool =
-    r.st == "running" or r.isOver or (r.st == "suspending" and r.id == 0) or r.store == store
+    r.st == "running" or r.isEnded or (r.st == "suspending" and r.id == 0) or r.store == store
   pure def completes(x: World, p: str): World = {
     val s = sessionOf(p)
     if (Set(0, x.complete.get(s).store).contains(x.knows.get(p))) x
@@ -769,7 +769,7 @@ module suspended_marks {
       "b" -> { st: "list", sig: 2, gen: 1, n: 2, log: 1, age: 0, judged: 0 }),
     places: SESSIONS.mapBy(_ => { box: 1, n: 0 }), posts: Set(),
     slice: 1, passed: 2, newest: SESSIONS.mapBy(_ => 0), lease: SESSIONS.mapBy(_ => { held: true, rev: 1 }),
-    records: SESSIONS.mapBy(_ => { st: "running", id: 0, gen: 1, mail: NO_ANSWER, roles: NO_ANSWER, isOver: false, store: 1 }), room: true,
+    records: SESSIONS.mapBy(_ => { st: "running", id: 0, gen: 1, mail: NO_ANSWER, roles: NO_ANSWER, isEnded: false, isOver: false, store: 1 }), room: true,
     oldMarks: SESSIONS.mapBy(_ => Set()), oldMail: SESSIONS.mapBy(_ => Set()), oldRoles: SESSIONS.mapBy(_ => Set()),
     news: SESSIONS.mapBy(_ => Set()), knows: OWNERS.mapBy(_ => 1),
     terms: Map("F" -> 1, "G" -> -1), asked: SLICES.mapBy(_ => { store: 1, n: 0 }), follows: SLICES.mapBy(_ => KNOWS_NONE), todo: Set("F", "G", "R").mapBy(_ => Set()),

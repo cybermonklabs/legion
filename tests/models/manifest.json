@@ -2366,8 +2366,8 @@
           "tests": ["emptyLookEndsNothingTest", "lateFirstMarkTest"]
         },
         {
-          "name": "end-of-another-is-not-written-again",
-          "patch": "tests/models/suspended-marks/faults/end-of-another-is-not-written-again.patch",
+          "name": "end-of-another-counts-as-ones-own",
+          "patch": "tests/models/suspended-marks/faults/end-of-another-counts-as-ones-own.patch",
           "violates": "holdsAtEachStep",
           "tests": ["lateMarkOverAnotherEndTest"]
         },
@@ -2435,7 +2435,7 @@
           "name": "end-is-not-noted",
           "patch": "tests/models/suspended-marks/faults/end-is-not-noted.patch",
           "violates": "holdsAtEachStep",
-          "tests": ["endIsNotNotedTest"]
+          "tests": ["endIsNotNotedTest", "endSeenBeforeALossTest"]
         },
         {
           "name": "complete-before-the-marks",
@@ -2524,7 +2524,7 @@
               "part": "scripted",
               "members": [
                 "empty-look-proves-an-end",
-                "end-of-another-is-not-written-again",
+                "end-of-another-counts-as-ones-own",
                 "old-connection-comes-back"
               ]
             },

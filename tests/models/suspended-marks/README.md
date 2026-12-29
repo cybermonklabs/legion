@@ -139,9 +139,6 @@ The third case that the design accepts, a loss of the role service's leases toge
   The model starts the agent at once, which allows more orders.
   In the same way it starts the agent when the store refuses to take a missing mark again for the first time, not the second, and it writes an owed end after one look that finds no mark that stands, not after two.
 
-- The owner starts an agent whose mark somebody has ended, and then writes the same end once more.
-  The code tries that write for a second first, and notes the start and the end in one change of the record.
-
 - An end stays for 72 hours, and the server closes each connection of an owner within 15 minutes, for good.
   So an act of the owner that rests on a value from before the end writes nothing any more once the end has gone by its age.
 

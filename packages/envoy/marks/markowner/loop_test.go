@@ -387,6 +387,40 @@ func TestAnOlderEndThatTheServersBringBackIsReplacedInTheNextPass(t *testing.T) 
 	})
 }
 
+func TestTheOwnersOwnEndFollowsThatOfSomebodyElseOnceTheAgentRuns(t *testing.T) {
+	t.Parallel()
+	for _, isLost := range []bool{false, true} {
+		begins(t, nil, func(r *rig) {
+			r.freezesByLooks()
+			mark := r.mark()
+			mark.State, mark.Reason = native.MarkStateEnded, native.MarkEndOperator
+			data, err := native.EncodeMark(mark)
+			require.NoError(r, err)
+			r.puts(keyOf(native.MarkKindMark, session), data)
+			r.after(markowner.PassEvery)
+			require.Equal(r, marks.AgentStarting, r.record.get().State)
+			require.Equal(r, native.MarkEndOperator, r.record.get().MarkEndedAs)
+			require.Equal(r, []string{"mark: ended: operator"}, r.record.whys)
+			ended := r.hub.values[keyOf(native.MarkKindMark, session)]
+			if isLost {
+				r.losesTheStore()
+				ended = marks.Found{}
+			}
+			r.after(2 * markowner.PassEvery)
+			require.Equal(r, marks.AgentStarting, r.record.get().State)
+			require.Equal(r, ended, r.hub.values[keyOf(native.MarkKindMark, session)], "no write while the agent starts")
+			require.True(r, r.isComplete())
+			r.record.changes(marks.Agent.ReportBack)
+			r.after(markowner.PassEvery + 2*marks.SecondLookAfter)
+			require.True(r, r.record.get().IsAtRest())
+			require.Less(r, ended.Revision, r.hub.values[keyOf(native.MarkKindMark, session)].Revision)
+			require.Equal(r, native.MarkStateEnded, r.mark().State)
+			require.Equal(r, native.MarkEndOperator, r.mark().Reason)
+			require.Equal(r, mark.ID, r.mark().ID)
+		})
+	}
+}
+
 func TestAMarkThatIsLostAfterARefusalStandsAgainBeforeItsAgentStarts(t *testing.T) {
 	t.Parallel()
 	begins(t, nil, func(r *rig) {

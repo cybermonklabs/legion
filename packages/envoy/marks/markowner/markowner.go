@@ -36,9 +36,10 @@
 // and stops before a block that the server cannot open. So no such mark may come to be.
 //
 //   - The record of an agent is no longer at rest before its mark is written, and it names that mark until the store has
-//     taken an end of it. No look proves an end by itself, also not one that finds the end: a server can be behind or
-//     unable to read a mark. The store refuses the write where the key holds anything newer than the look has found, and
-//     then the end stays owed. An agent that has to start does not wait for that.
+//     taken the owner's own end of it, which the owner writes once the agent runs. No look proves an end by itself, also
+//     not one that finds the end of somebody else: a server can be behind or unable to read a mark, and an older process
+//     of the owner can be about to write. The store refuses the end where the key holds anything newer than the look has
+//     found, and then it stays owed. No agent waits for that before it starts.
 //   - The program removes a record only once it is at rest, also for an agent that it deletes (marks.Agent.Delete).
 //   - An end stays in the store for 72 hours, and refuses each write of a mark that was decided before it. A write goes
 //     out only over the connection of its look, which never comes back once it is closed (markstore.Connect), and the

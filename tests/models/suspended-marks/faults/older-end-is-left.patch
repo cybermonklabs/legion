@@ -1,9 +1,9 @@
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -242,7 +242,7 @@
-       else if (r.st == "running" or r.isOver) drop(x, p)
+@@ -244,7 +244,7 @@
+       else if (r.st == "running" or r.isEnded) drop(x, p)
        else if (isIts and op.mark.st == "ended")
-         go(setRecord({ ...x, told: x.told.union(Set(op.s)) }, op.s, wake(x, op.s).records.get(op.s)), p, { ...op, was: r.id, verdict: "over" })
+         drop(setRecord({ ...x, told: x.told.union(Set(op.s)) }, op.s, { ...wake(x, op.s).records.get(op.s), isEnded: true }), p)
 -      else if (store == 0 or (isIts and r.store == store)) drop(x, p)
 +      else if (store == 0 or (isIts and r.store == store) or (op.mark.st == "ended" and r.st != "suspending")) drop(x, p)
        else if (r.st == "suspending")

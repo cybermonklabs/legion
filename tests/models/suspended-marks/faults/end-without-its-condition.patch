@@ -1,6 +1,6 @@
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -249,7 +249,7 @@
+@@ -251,7 +251,7 @@
        else go(x, p, { ...op, was: r.id, gen: r.gen, verdict: "again", isTold: x.told.contains(op.s) })
      } else if (op.at == 2) {
        val isReached = op.n == x.ids.get("marks")

@@ -1,6 +1,6 @@
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -149,7 +149,7 @@
+@@ -150,7 +150,7 @@
      val now = x.marks.get(s)
      val hitsAnother = now.rev == mark.rev and now.id != mark.id
      putMark({ ...x, freed: x.freed.set(s, reason != "resumed"), ended: x.ended.union(Set((x.ids.get("marks"), s, mark.id))),

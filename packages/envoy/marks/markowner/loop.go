@@ -545,6 +545,13 @@ func (l *Loop) judgesMark(ctx context.Context, look seen, before *note) error {
 		l.options.Unreadable(session)
 		agent.MarkStore = store
 		return l.starts(ctx, row, agent, look, "mark: missing, and the store refuses it")
+	case marks.ActEnded:
+		mark, err := native.DecodeMark(look.Data)
+		if err != nil {
+			return err
+		}
+		agent.MarkEndedAs = mark.Reason
+		return l.starts(ctx, row, agent, look, wordsOfMark(look.Look))
 	case marks.ActOver:
 		return l.closes(ctx, row, agent, look, store)
 	default:
@@ -625,6 +632,8 @@ func reasonOf(row Row, agent marks.Agent) string {
 	switch {
 	case row == nil || agent.IsDeleted:
 		return native.MarkEndDeleted
+	case agent.MarkEndedAs != "":
+		return agent.MarkEndedAs
 	case agent.MarkID != "" && (agent.Mail.Data == nil || agent.Roles.Data == nil):
 		return native.MarkEndGaveUp
 	default:
@@ -637,31 +646,32 @@ func (l *Loop) ends(ctx context.Context, row Row, agent marks.Agent, look seen, 
 	if err != nil {
 		return err
 	}
-	l.wrote(look.Key.Session, store, revision)
-	if agent.IsAtRest() {
-		return nil
-	}
-	agent.IsMarkOver = true
-	return row.Save(ctx, agent, "")
+	return l.isOver(ctx, row, agent, look.Key.Session, store, revision)
 }
 
 func (l *Loop) closes(ctx context.Context, row Row, agent marks.Agent, look seen, store string) error {
 	session := look.Key.Session
-	soon, cancel := context.WithTimeout(ctx, endAtOnceWithin)
-	defer cancel()
-	revision, err := l.keys.Set(soon, store, look.Look, endOf(row, agent, look.Look))
-	switch {
-	case err == nil:
+	revision, err := l.keys.Set(ctx, store, look.Look, endOf(row, agent, look.Look))
+	if err == nil {
 		l.forgetsRefusal(session)
-		l.wrote(session, store, revision)
-		agent.IsMarkOver = true
-	case isStoreRefusal(err) && look.Data == nil:
+		return l.isOver(ctx, row, agent, session, store, revision)
+	}
+	if isStoreRefusal(err) && look.Data == nil {
 		if l.refusal(session, look.began) != nil {
 			l.options.Unreadable(session)
 		}
 		l.notesRefusal(session, agent.MarkID, store)
 	}
-	return errors.Join(err, l.starts(ctx, row, agent, look, wordsOfMark(look.Look)))
+	return err
+}
+
+func (l *Loop) isOver(ctx context.Context, row Row, agent marks.Agent, session, store string, revision uint64) error {
+	l.wrote(session, store, revision)
+	if agent.IsAtRest() {
+		return nil
+	}
+	agent.IsMarkOver = true
+	return row.Save(ctx, agent, "")
 }
 
 func endOf(row Row, agent marks.Agent, look markstore.Look) native.Mark {
@@ -677,7 +687,7 @@ func (l *Loop) starts(ctx context.Context, row Row, agent marks.Agent, look seen
 	next, was := agent.Start(), row.Agent()
 	if next.State == was.State {
 		why = ""
-		if next.IsMarkOver == was.IsMarkOver && next.MarkStore == was.MarkStore {
+		if next.MarkEndedAs == was.MarkEndedAs && next.MarkStore == was.MarkStore {
 			return nil
 		}
 	}

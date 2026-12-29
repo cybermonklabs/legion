@@ -1,6 +1,6 @@
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -250,8 +250,7 @@
+@@ -252,8 +252,7 @@
      } else if (op.at == 2) {
        val isReached = op.n == x.ids.get("marks")
        val isRefused = not(isReached) or op.mark.rev != x.marks.get(op.s).rev
