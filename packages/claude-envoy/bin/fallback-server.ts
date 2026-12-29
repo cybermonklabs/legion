@@ -1,6 +1,11 @@
 import { createHash } from "node:crypto"
-import { realpathSync } from "node:fs"
-import { createServer as createNetServer, type Server as NetServer } from "node:net"
+import { realpathSync, unlinkSync } from "node:fs"
+import {
+  createConnection,
+  createServer as createNetServer,
+  type Server as NetServer,
+} from "node:net"
+import { platform } from "node:os"
 import { Server } from "@modelcontextprotocol/sdk/server/index.js"
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js"
@@ -42,12 +47,10 @@ if (socketPath === undefined || socketPath === "") {
 
 const warn = (text: string) => process.stderr.write(`fallback-server: ${text}\n`)
 
-// Exclusive reader guard: bind an abstract Unix socket keyed by the canonical
-// launcher socket path. The path is resolved to its real path (following symlinks)
-// so aliases to the same socket produce the same guard. The resolved path is
-// hashed to stay within the 107-byte sun_path limit for abstract sockets.
-// Abstract sockets live in kernel memory (no filesystem path), so the kernel
-// releases them when the process dies (including SIGKILL). No stale cleanup needed.
+// Exclusive reader guard. On Linux, bind an abstract Unix socket (kernel-managed,
+// released on process death including SIGKILL, no stale cleanup). On Darwin,
+// abstract sockets are unsupported, so use a filesystem socket with a liveness
+// probe (connect to check if the owner is alive, unlink if dead, retry once).
 const resolvedSocketPath = (() => {
   try {
     return realpathSync(socketPath)
@@ -55,32 +58,68 @@ const resolvedSocketPath = (() => {
     return socketPath
   }
 })()
-const guardName = `\0fg:${createHash("sha256").update(resolvedSocketPath).digest("hex").slice(0, 40)}`
+const pathHash = createHash("sha256").update(resolvedSocketPath).digest("hex").slice(0, 40)
+const isLinux = platform() === "linux"
+const guardName = isLinux ? `\0fg:${pathHash}` : `${socketPath}.guard-${pathHash.slice(0, 12)}`
 let guardServer: NetServer | undefined
 
 async function acquireGuard(): Promise<void> {
   const server = createNetServer()
-  const code = await new Promise<string | undefined>((resolve) => {
-    server.once("error", (err: NodeJS.ErrnoException) => resolve(err.code))
-    server.listen(guardName, () => {
-      server.removeAllListeners("error")
-      resolve(undefined)
+  const bind = (): Promise<string | undefined> =>
+    new Promise((resolve) => {
+      server.once("error", (err: NodeJS.ErrnoException) => resolve(err.code))
+      server.listen(guardName, () => {
+        server.removeAllListeners("error")
+        resolve(undefined)
+      })
     })
-  })
-  if (code === undefined) {
+
+  const first = await bind()
+  if (first === undefined) {
     guardServer = server
     return
   }
-  if (code === "EADDRINUSE") {
+  if (first !== "EADDRINUSE") throw new Error(`guard bind failed: ${first}`)
+
+  if (isLinux) {
+    // Abstract socket: EADDRINUSE means the owner is alive (kernel-managed)
     process.stderr.write(`fallback-server: another reader holds the guard for ${socketPath}\n`)
     process.exit(5)
   }
-  throw new Error(`guard bind failed: ${code}`)
+
+  // Darwin: filesystem socket — probe whether the owner is alive
+  const alive = await new Promise<boolean>((resolve) => {
+    const conn = createConnection(guardName)
+    conn.on("connect", () => { conn.destroy(); resolve(true) })
+    conn.on("error", () => resolve(false))
+  })
+  if (alive) {
+    process.stderr.write(`fallback-server: another reader holds the guard for ${socketPath}\n`)
+    process.exit(5)
+  }
+
+  // Owner is dead — unlink stale socket and retry once.
+  // If the retry also gets EADDRINUSE, another process won the race.
+  warn("replacing stale guard from dead owner")
+  try { unlinkSync(guardName) } catch {}
+  const retry = await bind()
+  if (retry === undefined) {
+    guardServer = server
+    return
+  }
+  if (retry === "EADDRINUSE") {
+    process.stderr.write(`fallback-server: another reader holds the guard for ${socketPath}\n`)
+    process.exit(5)
+  }
+  throw new Error(`guard bind retry failed: ${retry}`)
 }
 
 function releaseGuard(): void {
   guardServer?.close()
   guardServer = undefined
+  if (!isLinux) {
+    try { unlinkSync(guardName) } catch {}
+  }
 }
 
 await acquireGuard()

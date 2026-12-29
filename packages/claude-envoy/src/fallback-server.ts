@@ -74,8 +74,12 @@ export interface FallbackServerOptions {
     readonly connection: InboundConnection
     readonly sessionId: string
   }
+  /** Interval in ms for periodic progress ACKs on in-flight relay messages. Default 20_000. */
+  readonly progressIntervalMs?: number
 }
 
+
+const ENDED_TURNS_CAP = 50
 export function createFallbackReader(
   client: LauncherClient,
   warn: (text: string) => void,
@@ -150,6 +154,15 @@ export function createFallbackReader(
 
     if (update.ended !== undefined) {
       endedTurns.add(update.ended.turn)
+      if (endedTurns.size > ENDED_TURNS_CAP) {
+        const excess = endedTurns.size - ENDED_TURNS_CAP
+        let count = 0
+        for (const key of endedTurns) {
+          if (count >= excess) break
+          endedTurns.delete(key)
+          count++
+        }
+      }
       fireBusyEnded(update.ended.turn)
       if (reader.currentTurn === update.ended.turn) {
         reader.currentTurn = undefined
@@ -216,14 +229,6 @@ export function createFallbackReader(
           const result = await client.deliver(liveConversation, messageId, blocks)
 
           if (result.outcome === "confirmed") {
-            // Do NOT set currentTurn here. The conversation watcher owns
-            // currentTurn exclusively via handleState. Setting it from a
-            // deliver result causes a stall on cold start: the confirmed
-            // turn may already be finished, but no ended event will arrive
-            // (it was sent before this process existed). The busy-retry
-            // loop handles the case where the next deliver finds the turn
-            // still running.
-            endedTurns.add(result.turn)
             if (reader.heldMessages.length > 0) {
               reader.heldMessages = reader.heldMessages.filter((h) => h.messageId !== messageId)
             }
@@ -546,18 +551,48 @@ export function createFallbackServer(options: FallbackServerOptions): FallbackSe
   const reader = createFallbackReader(client, options.warn)
 
   let relaySubscription: InboundSubscription | undefined
+  let cleanupProgress: (() => void) | undefined
   const relayReady = options.relay !== undefined ? Promise.withResolvers<void>() : undefined
   const relayReadyPromise = relayReady?.promise ?? Promise.resolve()
-
   if (options.relay !== undefined) {
     const { connection, sessionId } = options.relay
+    const progressMs = options.progressIntervalMs ?? 20_000
     const encoder = new TextEncoder()
     const delivered = new Set<string>()
     const inFlight = new Map<string, string[]>()
+    const progressTimers = new Map<string, ReturnType<typeof setInterval>>()
 
     const ack = (reply: string, body: string): void => {
       connection.publish(reply, encoder.encode(body))
     }
+
+    const startProgress = (msgId: string): void => {
+      if (progressTimers.has(msgId)) return
+      const timer = setInterval(() => {
+        const replies = inFlight.get(msgId)
+        if (replies === undefined) {
+          clearInterval(timer)
+          progressTimers.delete(msgId)
+          return
+        }
+        for (const r of replies) ack(r, "progress")
+      }, progressMs)
+      progressTimers.set(msgId, timer)
+    }
+
+    const stopProgress = (msgId: string): void => {
+      const timer = progressTimers.get(msgId)
+      if (timer !== undefined) {
+        clearInterval(timer)
+        progressTimers.delete(msgId)
+      }
+    }
+
+    const stopAllProgress = (): void => {
+      for (const timer of progressTimers.values()) clearInterval(timer)
+      progressTimers.clear()
+    }
+    cleanupProgress = stopAllProgress
 
     const evictDelivered = (): void => {
       if (delivered.size <= DELIVERED_ID_CAP) return
@@ -597,9 +632,6 @@ export function createFallbackServer(options: FallbackServerOptions): FallbackSe
 
       const existing = inFlight.get(messageId)
       if (existing !== undefined) {
-        // ACK all previous replies as progress and replace with just the new one.
-        // This prevents unbounded O(N^2) growth: each duplicate retires all prior
-        // replies and only the latest stays for the final done/nak.
         for (const r of existing) ack(r, "progress")
         inFlight.set(messageId, [reply])
         ack(reply, "received")
@@ -621,8 +653,10 @@ export function createFallbackServer(options: FallbackServerOptions): FallbackSe
 
       ack(reply, "received")
       inFlight.set(messageId, [reply])
+      startProgress(messageId)
       try {
         const result = await reader.deliver(messageId, blocks)
+        stopProgress(messageId)
         const replies = inFlight.get(messageId) ?? []
         inFlight.delete(messageId)
         if (result.outcome === "confirmed") {
@@ -633,6 +667,7 @@ export function createFallbackServer(options: FallbackServerOptions): FallbackSe
           for (const r of replies) ack(r, "nak")
         }
       } catch (error) {
+        stopProgress(messageId)
         const errReplies = inFlight.get(messageId) ?? [reply]
         inFlight.delete(messageId)
         const message = error instanceof Error ? error.message : "unknown"
@@ -671,6 +706,7 @@ export function createFallbackServer(options: FallbackServerOptions): FallbackSe
   return {
     reader,
     shutdown() {
+      cleanupProgress?.()
       controller.abort()
       relaySubscription?.unsubscribe()
       reader.shutdown()

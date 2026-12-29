@@ -359,6 +359,120 @@ describe("FallbackReader", () => {
     reader.shutdown()
   })
 
+  test("confirmed-then-busy: next deliver waits for watcher end, no tight loop", async () => {
+    const dir = setup()
+    const { launcher, client } = await launcherAndClient(dir)
+    const warnings: string[] = []
+    const reader = createFallbackReader(client, (t) => warnings.push(t))
+
+    await openConversation(launcher, reader)
+
+    // First deliver: confirmed with turn-X (turn is still running)
+    const d1 = reader.deliver("msg-1", [{ type: "text", text: "first" }])
+    const t1 = await launcher.nextRequest("turn")
+    launcher.answer(t1.id, { state: "started", turn: "turn-X", proof: "turn" })
+    const r1 = await d1
+    expect(r1.outcome).toBe("confirmed")
+
+    // Second deliver: should reach launcher, get busy, and wait — NOT tight-loop
+    const d2 = reader.deliver("msg-2", [{ type: "text", text: "second" }])
+    const t2 = await launcher.nextRequest("turn")
+    launcher.answer(t2.id, { state: "busy", turn: "turn-X" })
+
+    // The deliver must be blocked waiting (not looping)
+    const sentinel = Promise.resolve("pending" as const)
+    const race = await Promise.race([d2.then(() => "done" as const), sentinel])
+    expect(race).toBe("pending")
+
+    // Count warnings so far: at most 1 "got busy" warning, NOT 16+
+    const busyWarnings = warnings.filter((w) => w.includes("got busy"))
+    expect(busyWarnings.length).toBeLessThanOrEqual(1)
+
+    // Now the watcher fires ended — the deliver should retry and succeed
+    launcher.sendConversationUpdate({
+      state: "open",
+      conversation: "conv-1",
+      cwd: "/work",
+      ended: { turn: "turn-X", reason: "completed" },
+    })
+
+    const t3 = await launcher.nextRequest("turn")
+    expect(t3.message).toBe("msg-2")
+    launcher.answer(t3.id, { state: "started", turn: "turn-Y", proof: "turn" })
+    const r2 = await d2
+    expect(r2.outcome).toBe("confirmed")
+
+    // One healthy message: exactly one turn request per delivery
+    const allTurns = launcher.requests.filter((r) => r.kind === "turn")
+    expect(allTurns).toHaveLength(3) // t1 + t2(busy) + t3(retry)
+
+    reader.shutdown()
+  })
+
+  test("out-of-order end: watcher fires ended before deliver returns confirmed", async () => {
+    const dir = setup()
+    const { launcher, client } = await launcherAndClient(dir)
+    const reader = createFallbackReader(client, () => {})
+
+    await openConversation(launcher, reader)
+
+    // Start delivering
+    const d1 = reader.deliver("msg-ooo", [{ type: "text", text: "ooo" }])
+    const t1 = await launcher.nextRequest("turn")
+
+    // Watcher fires ended for the turn BEFORE the deliver gets its answer
+    launcher.sendConversationUpdate({
+      state: "open",
+      conversation: "conv-1",
+      cwd: "/work",
+      ended: { turn: "turn-ooo", reason: "completed" },
+    })
+
+    // Now answer the deliver
+    launcher.answer(t1.id, { state: "started", turn: "turn-ooo", proof: "turn" })
+    const r1 = await d1
+    expect(r1.outcome).toBe("confirmed")
+
+    // Second deliver should proceed without stalling
+    const d2 = reader.deliver("msg-after-ooo", [{ type: "text", text: "after" }])
+    const t2 = await launcher.nextRequest("turn")
+    expect(t2.message).toBe("msg-after-ooo")
+    launcher.answer(t2.id, { state: "started", turn: "turn-after-ooo", proof: "turn" })
+    const r2 = await d2
+    expect(r2.outcome).toBe("confirmed")
+
+    reader.shutdown()
+  })
+
+  test("endedTurns bounded: does not grow without limit", async () => {
+    const dir = setup()
+    const { launcher, client } = await launcherAndClient(dir)
+    const reader = createFallbackReader(client, () => {})
+
+    await openConversation(launcher, reader)
+
+    // Deliver and end 200 turns
+    for (let i = 0; i < 200; i++) {
+      const d = reader.deliver(`msg-${i}`, [{ type: "text", text: `m${i}` }])
+      const t = await launcher.nextRequest("turn")
+      launcher.answer(t.id, { state: "started", turn: `turn-${i}`, proof: "turn" })
+      await d
+      launcher.sendConversationUpdate({
+        state: "open",
+        conversation: "conv-1",
+        cwd: "/work",
+        ended: { turn: `turn-${i}`, reason: "completed" },
+      })
+      // Let the watcher process the ended event
+      await new Promise((r) => setTimeout(r, 0))
+    }
+
+    // endedTurns should be bounded (not 200)
+    expect(reader.state().endedTurns.size).toBeLessThanOrEqual(100)
+
+    reader.shutdown()
+  })
+
   test("retry: busy answer triggers wait-then-reask per the contract", async () => {
     const dir = setup()
     const { launcher, client } = await launcherAndClient(dir)
@@ -991,8 +1105,8 @@ describe("FallbackReader", () => {
       cwd: "/work",
       ended: { turn: "turn-X", reason: "completed" },
     })
-    await waitUntil("turn-X ended", () => reader.state().currentTurn === undefined)
-    expect(reader.state().endedTurns.has("turn-X")).toBe(true)
+    await waitUntil("turn-X ended", () => reader.state().endedTurns.has("turn-X"))
+    expect(reader.state().currentTurn).toBeUndefined()
 
     // Second delivery also confirms with turn-X (the same, already-ended turn)
     const d2 = reader.deliver("msg-2", [{ type: "text", text: "second" }])
@@ -2546,6 +2660,98 @@ describe("relay delivery", () => {
     await waitUntil("done sent", () => relay.published.some((p) => p.body === "done"))
 
     server.shutdown()
+  })
+
+  test("periodic progress: idle in-flight message gets progress ACKs from timer", async () => {
+    const dir = setup()
+    const launcher = await syntheticLauncher(dir)
+    launchers.push(launcher)
+
+    const relay = mockRelay("test-progress-session")
+    cleanups.push(() => relay.close())
+
+    const server = createFallbackServer({
+      socketPath: launcher.socketPath,
+      warn: () => {},
+      relay: { connection: relay.connection, sessionId: "test-progress-session" },
+      progressIntervalMs: 50, // short interval for testing
+    })
+    cleanups.push(() => server.shutdown())
+
+    await launcher.nextRequest("conversation")
+    launcher.sendConversationUpdate({
+      state: "open",
+      conversation: "conv-progress",
+      cwd: "/work",
+    })
+    await server.whenReady()
+
+    // Deliver a message — no duplicate will arrive
+    relay.deliver("progress-msg-1", "agent", "only copy")
+
+    await waitUntil("first received", () => relay.published.some((p) => p.body === "received"))
+    expect(relay.published.filter((p) => p.body === "received").length).toBe(1)
+
+    // Wait for the timer to fire at least once — no duplicate needed
+    await waitUntil(
+      "periodic progress",
+      () => relay.published.filter((p) => p.body === "progress").length >= 1,
+    )
+
+    // Now confirm the turn to settle
+    const turnReq = await launcher.nextRequest("turn")
+    expect(turnReq.message).toBe("progress-msg-1")
+    launcher.answer(turnReq.id, { state: "started", turn: "turn-progress", proof: "turn" })
+
+    await waitUntil("done sent", () => relay.published.some((p) => p.body === "done"))
+    const finalProgress = relay.published.filter((p) => p.body === "progress").length
+    expect(finalProgress).toBeGreaterThanOrEqual(1)
+
+    server.shutdown()
+  })
+
+  test("shutdown cleans up progress interval timers", async () => {
+    const dir = setup()
+    const launcher = await syntheticLauncher(dir)
+    launchers.push(launcher)
+
+    const relay = mockRelay("test-cleanup-session")
+    cleanups.push(() => relay.close())
+
+    const server = createFallbackServer({
+      socketPath: launcher.socketPath,
+      warn: () => {},
+      relay: { connection: relay.connection, sessionId: "test-cleanup-session" },
+      progressIntervalMs: 50,
+    })
+
+    await launcher.nextRequest("conversation")
+    launcher.sendConversationUpdate({
+      state: "open",
+      conversation: "conv-cleanup",
+      cwd: "/work",
+    })
+    await server.whenReady()
+
+    // Deliver a message so a progress timer starts
+    relay.deliver("cleanup-msg-1", "agent", "only copy")
+    await waitUntil("received", () => relay.published.some((p) => p.body === "received"))
+
+    // Wait for at least one periodic progress
+    await waitUntil(
+      "periodic progress fires",
+      () => relay.published.filter((p) => p.body === "progress").length >= 1,
+    )
+    const countBefore = relay.published.filter((p) => p.body === "progress").length
+
+    // Shutdown while the message is still in-flight
+    server.shutdown()
+
+    // Wait a bit and verify no more progress ACKs arrive (timer was cleaned up)
+    await new Promise((r) => setTimeout(r, 150))
+    const countAfter = relay.published.filter((p) => p.body === "progress").length
+    // Allow at most 1 extra (timer may fire once more before clearInterval takes effect)
+    expect(countAfter - countBefore).toBeLessThanOrEqual(1)
   })
 })
 
