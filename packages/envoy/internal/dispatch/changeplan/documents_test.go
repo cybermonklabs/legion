@@ -21,6 +21,8 @@ func (s scripted) DocumentBlocks(context.Context, string) ([]DocumentBlock, erro
 
 type papers struct {
 	scripted
+	closest []string
+	owners  *string
 	owned   map[string][]Document
 	near    []Document
 	blocks  map[string][]DocumentBlock
@@ -45,7 +47,12 @@ func (s papers) DocumentBlocks(_ context.Context, document string) ([]DocumentBl
 	return slices.Clone(s.blocks[document]), nil
 }
 
+func (s papers) Closest(context.Context, string, string) ([]string, error) { return s.closest, nil }
+
 func (s papers) Decide(ctx context.Context, state json.RawMessage, questions map[string]agentloop.Question) (map[string]agentloop.Decision, error) {
+	if owner, asked := questions["owner"]; asked && s.owners != nil {
+		*s.owners = string(owner.Criteria)
+	}
 	found, err := s.scripted.Decide(ctx, state, questions)
 	if _, asked := questions["document"]; asked && s.byText != "" && strings.Contains(string(state), `"document_texts"`) {
 		found["document"] = agentloop.Decision{Choice: s.byText, Confidence: 1}
@@ -210,6 +217,40 @@ func TestANewDocumentOfTheProjectGoesOnTheProject(t *testing.T) {
 	rows := suggested(t, source, Request{Words: "write a release checklist for the project", Project: "DEMO"})
 	if len(rows) != 1 || rows[0]["project"] != "DEMO" || rows[0]["issue"] != nil || rows[0]["name"] != "release-checklist.md" {
 		t.Fatalf("want one new document on project DEMO, got %+v", rows)
+	}
+}
+
+func TestANewDocumentGoesOnNoClosedIssue(t *testing.T) {
+	t.Parallel()
+	source := exportPapers()
+	source.issues["DEMO-35"] = Issue{Key: "DEMO-35", Project: "DEMO", Title: "Docs: refresh the onboarding guide", Status: "done"}
+	source.yes = map[string]bool{"op:new_document": true}
+	source.choices = map[string]string{"owner": "DEMO-35"}
+	source.written = `{"name":"Onboarding notes","summary":"Notes.","body":"# Onboarding notes\n\nRead the guide."}`
+	outcome, err := Plan(t.Context(), source, Request{Words: "write onboarding notes for this issue", Issue: "DEMO-35", Project: "DEMO"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "DEMO-35 is closed, so it takes no new document. Where should the new document go?"; outcome.Proposal != nil || outcome.Question != want {
+		t.Fatalf("want the question %q, got %+v", want, outcome)
+	}
+}
+
+func TestANewDocumentIsNotOfferedAClosedIssueNearItsWords(t *testing.T) {
+	t.Parallel()
+	source := exportPapers()
+	source.issues["DEMO-35"] = Issue{Key: "DEMO-35", Project: "DEMO", Title: "Docs: refresh the onboarding guide", Status: "done"}
+	source.closest = []string{"DEMO-35", "DEMO-16"}
+	source.owners = new(string)
+	source.yes = map[string]bool{"op:new_document": true}
+	source.choices = map[string]string{"owner": "project"}
+	source.written = `{"name":"Branch names","summary":"How we name branches.","body":"# Branch names\n\nStart with feat/."}`
+	rows := suggested(t, source, Request{Words: "write a short guide on how we name branches", Project: "DEMO"})
+	if len(rows) != 1 || rows[0]["project"] != "DEMO" {
+		t.Fatalf("want one new document on project DEMO, got %+v", rows)
+	}
+	if strings.Contains(*source.owners, "DEMO-35") || !strings.Contains(*source.owners, "DEMO-16") {
+		t.Fatalf("want the open issue near the words offered and the closed one left out, got %s", *source.owners)
 	}
 }
 

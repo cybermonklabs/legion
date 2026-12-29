@@ -114,7 +114,7 @@ func (p *planner) documentOwner() (string, error) {
 		for _, key := range closest[:min(len(closest), documentsFound)] {
 			if found, err := p.load(key); err != nil {
 				return "", err
-			} else if found && !slices.Contains(keys, key) {
+			} else if found && p.issues[key].Status != "done" && !slices.Contains(keys, key) {
 				keys = append(keys, key)
 			}
 		}
@@ -141,6 +141,8 @@ func (p *planner) documentOwner() (string, error) {
 	switch picked := decided.pick("owner"); {
 	case picked == "project":
 		return p.request.Project, nil
+	case p.issues[picked] != nil && p.issues[picked].Status == "done":
+		return "", p.missing("%s is closed, so it takes no new document. Where should the new document go?", picked)
 	case p.issues[picked] != nil:
 		return picked, nil
 	default:
