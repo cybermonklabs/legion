@@ -376,6 +376,7 @@ func TestReportCountsForTheTurnOfTheProgramThatCameBeforeAPrompt(t *testing.T) {
 		},
 		"and the turn of the prompt saved a report too": {
 			play: func(r *rig, key *string) agentruntest.Outcome {
+				time.Sleep(time.Second)
 				*key = r.save(report())
 				return agentruntest.Outcome{}
 			},
