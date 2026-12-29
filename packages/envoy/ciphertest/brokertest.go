@@ -61,8 +61,6 @@ type (
 
 const (
 	DelegationPerson         = internal.DelegationPerson
-	DelegationDaemonPerson   = internal.DelegationDaemonPerson
-	DelegationAccount        = internal.DelegationAccount
 	DelegationServiceAccount = internal.DelegationServiceAccount
 )
 
