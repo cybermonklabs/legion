@@ -209,7 +209,7 @@ func replacedHistoryHolds(ctx context.Context, logger *slog.Logger, tx gateTrans
 			if holds, err = storedHistoryHolds(ctx, logger, tx, room, head, updates, maxPending); err != nil {
 				return err
 			}
-			return ctx.Err()
+			return nil
 		}))
 	})
 	switch {
