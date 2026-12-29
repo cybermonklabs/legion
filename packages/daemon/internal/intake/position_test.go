@@ -116,14 +116,6 @@ func TestSharedDispatchReadsDoNotSearchStoredMessages(t *testing.T) {
 	const unrelated = 250_000
 	const unrelatedSubject = "notifications.github.acme.widgets.pr.86"
 	testnats.PublishRepeated(t, ctx, js, unrelatedSubject, nil, unrelated)
-	info, err := stream.Info(ctx, jetstream.WithSubjectFilter(unrelatedSubject))
-	if err != nil || info.State.LastSeq-first.Sequence != unrelated || info.State.Subjects[unrelatedSubject] != unrelated {
-		t.Fatalf("stream after %d = %+v, %v, want %d messages on %s", first.Sequence, info, err, unrelated, unrelatedSubject)
-	}
-	quiet, err := consumer.Info(ctx)
-	if err != nil || quiet.Delivered.Stream >= info.State.LastSeq || quiet.NumPending != 0 || quiet.NumAckPending != 0 {
-		t.Fatalf("quiet consumer = %+v, %v, want its delivered sequence below %d and no work open", quiet, err, info.State.LastSeq)
-	}
 
 	watcher := testnats.Connect(t, js.Conn().ConnectedUrl())
 	gets, err := watcher.SubscribeSync("$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS")
@@ -131,6 +123,10 @@ func TestSharedDispatchReadsDoNotSearchStoredMessages(t *testing.T) {
 		t.Fatal(err)
 	}
 	probes, err := watcher.SubscribeSync(sharedLeaderProbeSubject(name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	streamInfos, err := watcher.SubscribeSync("$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -143,7 +139,7 @@ func TestSharedDispatchReadsDoNotSearchStoredMessages(t *testing.T) {
 	if _, err := gets.NextMsgWithContext(ctx); err != nil {
 		t.Fatalf("the wire control must observe the ordinary GET: %v", err)
 	}
-	countRequests := func(sub *nats.Subscription) int {
+	drainRequests := func(sub *nats.Subscription) []*nats.Msg {
 		t.Helper()
 		if err := watcher.FlushWithContext(ctx); err != nil {
 			t.Fatal(err)
@@ -152,12 +148,45 @@ func TestSharedDispatchReadsDoNotSearchStoredMessages(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		requests := make([]*nats.Msg, 0, count)
 		for range count {
-			if _, err := sub.NextMsgWithContext(ctx); err != nil {
+			msg, err := sub.NextMsgWithContext(ctx)
+			if err != nil {
 				t.Fatal(err)
 			}
+			requests = append(requests, msg)
 		}
-		return count
+		return requests
+	}
+	countRequests := func(sub *nats.Subscription) int {
+		t.Helper()
+		return len(drainRequests(sub))
+	}
+	countStreamInfo := func(where string) (int, int) {
+		t.Helper()
+		requests := drainRequests(streamInfos)
+		filtered := 0
+		for _, msg := range requests {
+			var request struct {
+				SubjectsFilter string `json:"subjects_filter"`
+			}
+			if len(msg.Data) > 0 {
+				if err := json.Unmarshal(msg.Data, &request); err != nil {
+					t.Fatalf("%s sent an invalid STREAM.INFO request %q: %v", where, msg.Data, err)
+				}
+			}
+			if request.SubjectsFilter != "" {
+				filtered++
+			}
+		}
+		t.Logf("%s made %d STREAM.INFO requests, %d with subjects_filter", where, len(requests), filtered)
+		return len(requests), filtered
+	}
+	checkNoFilteredReads := func(where string) {
+		t.Helper()
+		if _, filtered := countStreamInfo(where); filtered != 0 {
+			t.Errorf("%s made %d filtered STREAM.INFO requests, want zero", where, filtered)
+		}
 	}
 	countGets := func(where string) int {
 		t.Helper()
@@ -166,17 +195,38 @@ func TestSharedDispatchReadsDoNotSearchStoredMessages(t *testing.T) {
 		return count
 	}
 
+	info, err := stream.Info(ctx, jetstream.WithSubjectFilter(unrelatedSubject))
+	if err != nil || info.State.LastSeq-first.Sequence != unrelated || info.State.Subjects[unrelatedSubject] != unrelated {
+		t.Fatalf("stream after %d = %+v, %v, want %d messages on %s", first.Sequence, info, err, unrelated, unrelatedSubject)
+	}
+	tail := info.State.LastSeq
+	if total, filtered := countStreamInfo("filtered control"); total != 1 || filtered != 1 {
+		t.Fatalf("wire observer saw %d of %d STREAM.INFO requests as filtered, want one of one", filtered, total)
+	}
+	ordinary, err := stream.Info(ctx)
+	if err != nil || ordinary.State.LastSeq != tail {
+		t.Fatalf("ordinary stream info = %+v, %v, want the stream tail at %d", ordinary, err, tail)
+	}
+	if total, filtered := countStreamInfo("ordinary control"); total != 1 || filtered != 0 {
+		t.Fatalf("wire observer saw %d of %d ordinary STREAM.INFO requests as filtered, want zero of one", filtered, total)
+	}
+	quiet, err := consumer.Info(ctx)
+	if err != nil || quiet.Delivered.Stream >= tail || quiet.NumPending != 0 || quiet.NumAckPending != 0 {
+		t.Fatalf("quiet consumer = %+v, %v, want its delivered sequence below %d and no work open", quiet, err, tail)
+	}
+
 	target, err := consumers.DispatchTarget(ctx)
 	if err != nil || target != int64(first.Sequence) {
 		t.Fatalf("DispatchTarget = %d, %v, want the Dispatch message at %d", target, err, first.Sequence)
 	}
+	checkNoFilteredReads("target selection")
 	if count := countGets("target selection"); count != 0 {
 		t.Errorf("target selection made %d ordinary stored-message GETs, want zero", count)
 	}
 	if count := countRequests(probes); count != 1 {
 		t.Fatalf("target selection made %d leader probe requests, want one", count)
 	}
-	cut := int64(info.State.LastSeq)
+	cut := int64(tail)
 	checkQuiet := func() {
 		t.Helper()
 		position, err := consumers.DispatchPosition(ctx, cut)
@@ -185,6 +235,7 @@ func TestSharedDispatchReadsDoNotSearchStoredMessages(t *testing.T) {
 		}
 	}
 	checkQuiet()
+	checkNoFilteredReads("first quiet position check")
 	if count := countRequests(probes); count == 0 {
 		t.Fatal("the first quiet coverage check sent no leader probe request")
 	}
@@ -192,6 +243,7 @@ func TestSharedDispatchReadsDoNotSearchStoredMessages(t *testing.T) {
 	for range 2 {
 		checkQuiet()
 	}
+	checkNoFilteredReads("repeated quiet position checks")
 	if count := countRequests(probes); count != 0 {
 		t.Errorf("checks through the same cut made %d more leader probe requests after unrelated traffic, want zero", count)
 	}
@@ -202,6 +254,7 @@ func TestSharedDispatchReadsDoNotSearchStoredMessages(t *testing.T) {
 	if err != nil || !reconciled.Reached(nextCut) || reconciled.Reached(nextCut+1) {
 		t.Fatalf("ReconcilePosition = %+v, %v, want fresh coverage through %d", reconciled, err, nextCut)
 	}
+	checkNoFilteredReads("quiet reconciliation at a newer cut")
 	if count := countRequests(probes); count == 0 {
 		t.Fatal("reconciliation of a newer cut sent no leader probe request")
 	}
@@ -215,6 +268,7 @@ func TestSharedDispatchReadsDoNotSearchStoredMessages(t *testing.T) {
 	if err != nil || position.Reached(int64(pending.Sequence)) {
 		t.Errorf("DispatchPosition = %+v, %v, want sequence %d held while pending", position, err, pending.Sequence)
 	}
+	checkNoFilteredReads("pending position")
 	if count := countRequests(probes); count != 0 {
 		t.Errorf("pending position made %d leader probe requests, want zero", count)
 	}
@@ -229,6 +283,7 @@ func TestSharedDispatchReadsDoNotSearchStoredMessages(t *testing.T) {
 	if err != nil || position.Reached(int64(pending.Sequence)) {
 		t.Errorf("DispatchPosition = %+v, %v, want sequence %d held while unacknowledged", position, err, pending.Sequence)
 	}
+	checkNoFilteredReads("unacknowledged position")
 	if count := countRequests(probes); count != 0 {
 		t.Errorf("unacknowledged position made %d leader probe requests, want zero", count)
 	}
@@ -396,20 +451,24 @@ func TestDispatchPositionStaysShortWhenTheLeaderReadIsRefused(t *testing.T) {
 	ctx := testwait.Context(t)
 	daemonSeed, daemonPublic := testnkeys.User(t)
 	adminSeed, adminPublic := testnkeys.User(t)
-	logs := &lockedBuffer{}
-	spec := consumerSpec(logs)
+	spec := consumerSpec(&lockedBuffer{})
+	clock := clocktest.New(time.Now())
+	spec.Clock = clock
 	name := dispatchConsumerName(spec.Project)
 	subject := sharedLeaderProbeSubject(name)
+	const barrierSubject = "intake.test.permission-barrier"
 	_, uri := testnats.StartNkeyAuthorizedUsersInProcess(t,
-		testnats.NkeyUser{Public: daemonPublic, Permissions: `{ publish: { deny: ["` + subject + `"] } }`},
+		testnats.NkeyUser{Public: daemonPublic, Permissions: fmt.Sprintf(`{ publish: { deny: [%q, %q] } }`, subject, barrierSubject)},
 		testnats.NkeyUser{Public: adminPublic})
 	admin := jetStreamAs(t, uri, adminSeed, "admin")
 	stream := testnats.CreateStream(t, admin, jetstream.StreamConfig{Name: notificationStream, Subjects: []string{"notifications.>"}})
 	daemon := jetStreamAs(t, uri, daemonSeed, "daemon")
 	refused := make(chan error, 4)
-	daemon.Conn().SetErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) {
-		if errors.Is(err, nats.ErrPermissionViolation) && strings.Contains(err.Error(), subject) {
-			refused <- err
+	conn := daemon.Conn()
+	conn.SetErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) {
+		select {
+		case refused <- err:
+		case <-ctx.Done():
 		}
 	})
 	consumers := openLagConsumers(t, daemon, migratedPool(t), spec)
@@ -419,15 +478,50 @@ func TestDispatchPositionStaysShortWhenTheLeaderReadIsRefused(t *testing.T) {
 		t.Fatalf("control: the admin's leader probe = %d, %v, want no matching event", last, err)
 	}
 	target := int64(event.Sequence)
-	for _, read := range []func(context.Context, int64) (DispatchConsumerPosition, error){consumers.DispatchPosition, consumers.ReconcilePosition} {
+	checkShort := func(where string, read func(context.Context, int64) (DispatchConsumerPosition, error)) {
+		t.Helper()
 		if position, err := read(ctx, target); err != nil || position.Reached(target) {
-			t.Fatalf("position with the leader read refused = %+v, %v, want it short of %d", position, err, target)
+			t.Fatalf("%s position = %+v, %v, want it short of %d", where, position, err, target)
 		}
 	}
-	testwait.Receive(t, "NATS to refuse the daemon's leader probe request", refused)
-	if text := logs.String(); strings.Count(text, "read Dispatch stream coverage for a quiet consumer") != 1 {
-		t.Fatalf("want one warning for the refused read and no retry before its backoff:\n%s", text)
+	checkRefusals := func(where string, want int) {
+		t.Helper()
+		if err := conn.Publish(barrierSubject, nil); err != nil {
+			t.Fatalf("%s: send the permission callback barrier: %v", where, err)
+		}
+		if err := conn.FlushWithContext(ctx); err != nil {
+			t.Fatalf("%s: flush the permission callback barrier: %v", where, err)
+		}
+		count := 0
+		for {
+			err := testwait.Receive(t, where+" permission callbacks through the barrier", refused)
+			if !errors.Is(err, nats.ErrPermissionViolation) {
+				t.Fatalf("%s: got %v, want a publish permission violation", where, err)
+			}
+			switch {
+			case strings.Contains(err.Error(), `"`+barrierSubject+`"`):
+				t.Logf("%s: NATS refused %d publishes to %s", where, count, subject)
+				if count != want {
+					t.Fatalf("%s: NATS refused %d publishes to %s, want %d", where, count, subject, want)
+				}
+				return
+			case strings.Contains(err.Error(), `"`+subject+`"`):
+				count++
+			default:
+				t.Fatalf("%s: got %v, want refusal of %s or the barrier", where, err, subject)
+			}
+		}
 	}
+
+	checkShort("DispatchPosition before backoff", consumers.DispatchPosition)
+	checkRefusals("before backoff", 1)
+	eligibleAt := clock.Now().Add(dispatchCoverageRetry)
+	clock.Set(eligibleAt.Add(-time.Nanosecond))
+	checkShort("ReconcilePosition during backoff", consumers.ReconcilePosition)
+	checkRefusals("during backoff", 0)
+	clock.Set(eligibleAt)
+	checkShort("ReconcilePosition at retry eligibility", consumers.ReconcilePosition)
+	checkRefusals("at retry eligibility", 1)
 }
 
 func sharedLeaderProbeSubject(name string) string {

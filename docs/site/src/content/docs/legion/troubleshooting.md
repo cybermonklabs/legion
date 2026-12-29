@@ -2400,8 +2400,9 @@ When recovery cannot confirm the last matching Dispatch event, it falls back to 
 sequence and logs `the last stored message for the Dispatch consumer could not be read`. On shared
 intake, look for `read Dispatch stream coverage for a quiet consumer` if a hold persists while the
 consumer reports no waiting messages. This means the daemon could not confirm the hold's target
-sequence. Check the logged `error` and any NATS permission refusal for the leader probe on
-`$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.<consumer>-probe-leader`.
+sequence. Check the logged `error` and any NATS permission refusal for the leader probes on
+`$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.<consumer>-probe-leader` and
+`$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.<consumer>-probe-empty`.
 
 ## A message the intake gave up
 
