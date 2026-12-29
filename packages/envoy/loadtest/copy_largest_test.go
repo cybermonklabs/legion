@@ -4,6 +4,8 @@ import (
 	"compress/gzip"
 	"context"
 	"fmt"
+	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -12,6 +14,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/rank"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -129,6 +133,33 @@ func TestTheRankingWritesNothingToTheSource(t *testing.T) {
 		if after[table] != sum {
 			t.Errorf("the ranking changed the source's %s", table)
 		}
+	}
+}
+
+func TestTheRankingIsMadeAgainOverASessionOnIt(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	cfg := storetest.Open(t).Pool.Config().ConnConfig.Copy()
+	dsn, logger := cfg.ConnString(), log.New(io.Discard, "", 0)
+	if err := rankCopyDatabase(ctx, dsn, "template0", true, logger); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := rankCopyDatabase(ctx, dsn, "template0", false, logger); err != nil {
+			t.Error(err)
+		}
+	})
+	cfg.Database = copyRankDatabase
+	session, err := pgx.ConnectConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = session.Close(ctx) }()
+	if err := rankCopyDatabase(ctx, dsn, "template0", true, logger); err != nil {
+		t.Fatalf("a session on the ranking copy, as a broken-off exec leaves one, stops its next making: %v", err)
+	}
+	if err := session.Ping(ctx); err == nil {
+		t.Error("the session outlived its database, so the making above proves nothing")
 	}
 }
 
