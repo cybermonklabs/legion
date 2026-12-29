@@ -140,9 +140,11 @@ var (
 var (
 	// RankContended refuses a board move with nothing applied: one that gives other issues new ranks
 	// (between equal neighbours, or where too few ranks fit) while a live process of an earlier
-	// release serves (boardrank.ProbeOlderRelease), or any move whose placement changed three times
-	// under it; and an issue create that, on each of its three tries, would take the rank of an
-	// issue of its project made after the try began (boardrank.ErrMadeLater). The caller can retry.
+	// release serves (boardrank.ProbeOlderRelease), or that other writes keep from a lock or row it
+	// needs until 5 seconds after its first try began, or any move whose placement changed three
+	// times under it; and an issue create that, on each of its three tries, would take the rank of
+	// an issue of its project made after the try began (boardrank.ErrMadeLater). The caller can
+	// retry.
 	RankContended = both("RANK_CONTENDED", http.StatusConflict)
 
 	RankInput = both("RANK_INPUT", http.StatusBadRequest)

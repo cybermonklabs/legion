@@ -79,7 +79,7 @@ const ISSUE_REFERENCE =
 
 const BOARD_NEIGHBOUR_REFUSAL =
   "Use nonempty keys for other issues you can see. When using both flags, give the neighbors in board order. " +
-  "On RANK_CONTENDED, read the board and retry. The place may have changed, or an older server may still run while the move must give other issues new ranks.";
+  "On RANK_CONTENDED, read the board and retry. The place may have changed, other writes may have held what the move needs for 5 seconds, or an older server may still run while the move must give other issues new ranks.";
 
 const OWNER_REFERENCE =
   "In the CLI, choose one owner, or use --ref where supported. Where supported, select a document not attached to an issue with project and artifact. " +

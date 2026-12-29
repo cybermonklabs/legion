@@ -5,10 +5,12 @@ import (
 	"errors"
 	"math/rand/v2"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/boardrank"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -70,6 +72,7 @@ func (s *server) writeIssueWithRank(ctx context.Context, call issueWriteCall) (i
 	if move == nil {
 		return s.writeIssueAttemptOrDeadlockRetry(ctx, call)
 	}
+	call.renumberBy = s.clock().Now().Add(renumberRetryWindow)
 	for _, neighbour := range []*string{move.After, move.Before} {
 		if neighbour != nil {
 			*neighbour = strings.TrimSpace(*neighbour)
@@ -87,20 +90,18 @@ func (s *server) writeIssueWithRank(ctx context.Context, call issueWriteCall) (i
 		return issueWriteResult{}, err
 	}
 	changed := 0
-	var renumberBy time.Time
 	for {
 		written, err := s.writeIssueAttemptOrDeadlockRetry(ctx, call)
 		var contended *boardrank.Contended
 		switch {
+		case errors.Is(err, errRenumberWindowSpent):
+			return issueWriteResult{}, renumberWindowSpent()
 		case errors.As(err, &contended) && contended.Renumber:
-			now := s.clock().Now()
-			if renumberBy.IsZero() {
-				renumberBy = now.Add(renumberRetryWindow)
+			left := call.renumberBy.Sub(s.clock().Now())
+			if left <= 0 {
+				return issueWriteResult{}, renumberWindowSpent()
 			}
-			if !now.Before(renumberBy) {
-				return issueWriteResult{}, renumberKeyBusy()
-			}
-			delay := s.clock().NewTimer(renumberRetryDelay + rand.N(renumberRetryDelay))
+			delay := s.clock().NewTimer(min(renumberRetryDelay+rand.N(renumberRetryDelay), left))
 			select {
 			case <-delay.C():
 			case <-ctx.Done():
@@ -108,7 +109,13 @@ func (s *server) writeIssueWithRank(ctx context.Context, call issueWriteCall) (i
 				return issueWriteResult{}, ctx.Err()
 			}
 		case errors.As(err, &contended):
-			if err := boardrank.WaitKey(ctx, pool, contended); err != nil {
+			waitCtx, stop := s.clock().WithDeadline(ctx, call.renumberBy)
+			err := boardrank.WaitKey(waitCtx, pool, contended)
+			stop()
+			if err != nil && ctx.Err() == nil && waitCtx.Err() != nil {
+				return issueWriteResult{}, renumberWindowSpent()
+			}
+			if err != nil {
 				return issueWriteResult{}, err
 			}
 		case errors.Is(err, boardrank.ErrPlanChanged):
@@ -118,6 +125,56 @@ func (s *server) writeIssueWithRank(ctx context.Context, call issueWriteCall) (i
 		default:
 			return written, err
 		}
+	}
+}
+
+var errRenumberWindowSpent = errors.New("the window of a move that gives other issues new ranks ended before it wrote")
+
+type renumberWindow struct {
+	ctx    context.Context
+	state  atomic.Int32
+	cancel context.CancelCauseFunc
+	timer  clock.Timer
+}
+
+const (
+	renumberWindowOpen int32 = iota
+	renumberWindowEnded
+	renumberWindowHeld
+)
+
+func (s *server) openRenumberWindow(ctx context.Context, by time.Time) (*renumberWindow, error) {
+	left := by.Sub(s.clock().Now())
+	if left <= 0 {
+		return nil, errRenumberWindowSpent
+	}
+	bounded, cancel := context.WithCancelCause(ctx)
+	w := &renumberWindow{ctx: bounded, cancel: cancel}
+	w.timer = s.clock().AfterFunc(left, func() {
+		if w.state.CompareAndSwap(renumberWindowOpen, renumberWindowEnded) {
+			cancel(errRenumberWindowSpent)
+		}
+	})
+	return w, nil
+}
+
+func (w *renumberWindow) hold() error {
+	if w == nil || w.state.CompareAndSwap(renumberWindowOpen, renumberWindowHeld) {
+		return nil
+	}
+	return errRenumberWindowSpent
+}
+
+func (w *renumberWindow) close(attemptErr *error) {
+	if w == nil {
+		return
+	}
+	w.timer.Stop()
+	if w.state.Load() == renumberWindowEnded && *attemptErr != nil {
+		*attemptErr = errRenumberWindowSpent
+	}
+	if w.state.Load() != renumberWindowHeld {
+		w.cancel(nil)
 	}
 }
 

@@ -21,8 +21,8 @@ const issueRankText = "rank is {before, after}: the issues this one lands direct
 	"place, and so does a move to a place where too few ranks fit below the next rank: it gives the issues of that rank, " +
 	"and of each rank above it until enough fit, new ranks that keep every issue's place. Each issue it gives a new rank " +
 	"gets an issue.updated naming the moved issue as its cause; while a process of an earlier release still serves, such " +
-	"a move is 409 RANK_CONTENDED, and so is such a move that other writes of the board keep from its renumber key for " +
-	"5 seconds, and any move whose place changed three times under it; none of these changes anything."
+	"a move is 409 RANK_CONTENDED, and so is such a move that other writes keep from a lock or row it needs until 5 " +
+	"seconds after its first try began, and any move whose place changed three times under it; none of these changes anything."
 
 // refuseBoardRank answers a boardrank refusal with the code and the text of a board move's or an
 // issue create's answer.
@@ -44,9 +44,9 @@ func refuseBoardRank(err error) error {
 	return err
 }
 
-func renumberKeyBusy() error {
+func renumberWindowSpent() error {
 	return errorf(apicode.RankContended,
-		"other writes of the board held its renumber key for 5 seconds while this move waited to give other issues new ranks; nothing changed, so retry")
+		"this move gives other issues new ranks, and other writes held a lock or row it needs until 5 seconds after its first try began; nothing changed, so retry")
 }
 
 func rankPlacementChanged() error {

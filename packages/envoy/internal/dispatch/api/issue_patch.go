@@ -182,6 +182,7 @@ type issueWriteCall struct {
 	close          *issueCloseRequest
 	writeID        string
 	rankVisibility []byte
+	renumberBy     time.Time
 }
 
 type issueWriteCallStep struct {
@@ -510,12 +511,20 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (_ 
 			return issueWriteResult{}, fmt.Errorf("name the transaction: %w", err)
 		}
 	}
-	documentCtx, ledger := s.deps.Docs.Join(ctx, tx)
-	defer ledger.Discard()
 	rankPlan, err := planBoardMove(ctx, tx, call)
 	if err != nil {
 		return issueWriteResult{}, err
 	}
+	var window *renumberWindow
+	if rankPlan.Renumber {
+		if window, err = s.openRenumberWindow(ctx, call.renumberBy); err != nil {
+			return issueWriteResult{}, err
+		}
+		defer window.close(&attemptErr)
+		ctx = window.ctx
+	}
+	documentCtx, ledger := s.deps.Docs.Join(ctx, tx)
+	defer ledger.Discard()
 
 	// A write that may stop its issue is planned here, before any lock, because a stop locks more
 	// than its own write needs. The plan must hold whenever stopCauseOf can stop the issue below; a
@@ -616,6 +625,9 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (_ 
 			return issueWriteResult{}, err
 		}
 		if replayed {
+			if err := window.hold(); err != nil {
+				return issueWriteResult{}, err
+			}
 			if err := tx.Commit(ctx); err != nil {
 				return issueWriteResult{}, err
 			}
@@ -1161,6 +1173,9 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (_ 
 				return issueWriteResult{}, err
 			}
 		}
+		if err := window.hold(); err != nil {
+			return issueWriteResult{}, err
+		}
 		if err := ledger.CommitReading(ctx, s.goingIssueCommit(ctx, "field", before, key, http.StatusOK)); err != nil {
 			return issueWriteResult{}, err
 		}
@@ -1522,6 +1537,9 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (_ 
 			}
 			return bindRequestKeyRecovery(ctx, tx, point)
 		}
+	}
+	if err := window.hold(); err != nil {
+		return issueWriteResult{}, err
 	}
 	if err := ledger.CommitReading(ctx, goingCommit); err != nil {
 		return issueWriteResult{}, writeIDTaken(err, call.writeID)

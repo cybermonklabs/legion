@@ -30,8 +30,11 @@ The graph counts that take as its row's at either end of an edge (`NewGraph`), s
 A key that its transaction made is no proof that no other transaction waits for the same lock: an issue's key can be guessed, and two keys can hash to one value.
 
 A try never waits, so it adds no edge into what it took.
-So a board move that gives other issues new ranks, which tries the `issue-rank` key of each of its projects after its owner locks (`boardrank.TryRankKeys`) and then tries `issue-rank-renumber` alone (`boardrank.TryRenumber`), adds no edge from an owner lock into `issue-rank` or `issue-rank-renumber`, and each keeps its place in the order.
+A board move that gives other issues new ranks takes the owner locks of the issues it moves.
+Then it tries the `issue-rank` key of each of its projects (`boardrank.TryRankKeys`) and `issue-rank-renumber` alone (`boardrank.TryRenumber`).
+So it adds no edge from an owner lock into `issue-rank` or `issue-rank-renumber`.
 A class that a try took orders the takes after it, as any held class does.
+That move takes the owner locks of its projects after its tries, so it adds edges from `issue-rank` and `issue-rank-renumber` into `owner-lock/project`.
 
 The recorder sees the holds of one connection.
 So a wait between two connections, through a row lock or a pool, is not in the graph.
@@ -67,6 +70,18 @@ A PATCH that moves an issue's rank takes `issue-rank` first (`writeIssue`), then
 A board move that gives other issues new ranks only tries it, and holds it alone through its write.
 Every other write of a board rank (an issue create, a move that gives no other issue a new rank, a restored rank) takes it shared right after its project's `issue-rank` key, with no lock between the two (`boardrank.LockRankWrite`).
 So no write of any project takes a rank inside the run that such a move reads and rewrites.
+
+The board writes take owner locks after `issue-rank` and `issue-rank-renumber`, against `Order`:
+
+- a create takes `owner-lock/project` after them;
+
+- a move that gives no other issue a new rank, and a restored rank, take `owner-lock/issue` and then `owner-lock/project` after them;
+
+- a move that gives other issues new ranks takes `owner-lock/project` after its tries.
+
+These edges are part of the board write order that the change in the `RemovedBy` of `KnownCycles` turns.
+That change moves `issue-rank`, and `issue-rank-renumber` with it, after the owner locks.
+`KnownCycles` exempts only the edge from `issue-rank` into `owner-lock/issue`; no other exemption covers these edges.
 
 `document-room` comes before `spec-terms`.
 A version write takes its document's room, and takes its spec root's `spec-terms` only when it carries an approval under that root, as a settlement that carries an approval does.

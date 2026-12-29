@@ -376,13 +376,19 @@ func (r *crossRankRig) holdRankKey(project string) pgx.Tx {
 	return tx
 }
 
-func (r *crossRankRig) holdOwners(keys ...string) pgx.Tx {
+func (r *crossRankRig) begin() pgx.Tx {
 	r.t.Helper()
 	tx, err := r.db.Pool.Begin(context.Background())
 	if err != nil {
 		r.t.Fatal(err)
 	}
 	testcleanup.Add(r.t, func() { _ = tx.Rollback(context.Background()) })
+	return tx
+}
+
+func (r *crossRankRig) holdOwners(keys ...string) pgx.Tx {
+	r.t.Helper()
+	tx := r.begin()
 	owners := make([]store.Owner, len(keys))
 	for i, key := range keys {
 		owners[i] = store.IssueOwner(key)

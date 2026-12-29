@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 func Lock(ctx context.Context, tx pgx.Tx, project string) error {
@@ -18,19 +19,15 @@ func Lock(ctx context.Context, tx pgx.Tx, project string) error {
 	return nil
 }
 
-const (
-	renumberShared = `select pg_advisory_xact_lock_shared(hashtext('issue-rank-renumber')::bigint)`
-	renumberTry    = `select k from (select hashtext('issue-rank-renumber')::bigint as k) renumber where not pg_try_advisory_xact_lock(k)`
-)
-
 // LockRankWrite holds the renumber key shared for the rest of a transaction that writes a board
 // rank: an issue create, a move that gives no other issue a new rank, a restored rank. A board move
 // that gives other issues new ranks holds that key alone (TryRenumber), so no write of any project
 // takes a rank among the ranks such a move reads and rewrites: the project keys it holds cover
-// only the projects of the issues it moves. LockRankWrite and TryRenumber send the statements of
-// the key's row in the advisory lock registry (advisorystore.IssueRankRenumber).
+// only the projects of the issues it moves. Both take the key through its row in the advisory lock
+// registry (advisorystore.IssueRankRenumber), so the registry times each wait and hold and records
+// the take for the lock order.
 func LockRankWrite(ctx context.Context, tx pgx.Tx) error {
-	if err := store.ExecLockWait(ctx, tx, renumberShared); err != nil {
+	if _, err := advisorystore.LockIssueRankRenumber().Exec(ctx, tx); err != nil {
 		return fmt.Errorf("hold the board renumber key shared: %w", err)
 	}
 	return nil
@@ -39,8 +36,13 @@ func LockRankWrite(ctx context.Context, tx pgx.Tx) error {
 // TryRenumber takes the renumber key alone without waiting (LockRankWrite), or answers a *Contended
 // whose Renumber is set, which names that key.
 func TryRenumber(ctx context.Context, tx pgx.Tx) error {
+	rows, err := advisorystore.TryIssueRankRenumber().Query(ctx, tx)
 	contended := &Contended{Renumber: true}
-	err := tx.QueryRow(ctx, renumberTry).Scan(&contended.Key)
+	if err == nil {
+		_, err = pgx.CollectOneRow(rows, func(row pgx.CollectableRow) (struct{}, error) {
+			return struct{}{}, row.Scan(&contended.Key)
+		})
+	}
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}

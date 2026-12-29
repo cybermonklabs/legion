@@ -212,7 +212,8 @@ func TryIssueRanks(projects []string) Take {
 func LockIssueRankRenumber() Take { return take(&IssueRankRenumber, Shared, Transaction, "") }
 
 // TryIssueRankRenumber tries the board renumber key alone, as a move that gives other issues new
-// ranks does after its owner locks and its issue rank keys (boardrank.TryRenumber). Its one row
+// ranks does after the owner locks of the issues it moves and its issue rank keys, and before the
+// owner locks of their projects (boardrank.TryRenumber). Its one row
 // names the key where it was not granted, and it answers no row where it was. Read its answer
 // through Query; it goes out alone, never in a batch.
 func TryIssueRankRenumber() Take {

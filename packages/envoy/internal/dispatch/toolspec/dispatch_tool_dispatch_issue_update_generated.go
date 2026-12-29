@@ -36,7 +36,7 @@ var tool_dispatch_issue_update = dispatchToolEntry{
 			}},
 			{Name: "repo", Kind: ToolFieldString, Description: "Target repository as owner/name. An empty string restores inheritance from a same-project ancestor or the project's default."},
 			{Name: "due_date", Kind: ToolFieldString, Nullable: true, Description: "Due date as YYYY-MM-DD. Past dates are accepted. Clear with --clear-due-date in the CLI or JSON null in a tool call."},
-			{Name: "before", Kind: ToolFieldString, Description: "In the CLI, move directly above this visible issue, in any project. With after, place it between the two. Use nonempty keys for other issues you can see. When using both flags, give the neighbors in board order. On RANK_CONTENDED, read the board and retry. The place may have changed, or an older server may still run while the move must give other issues new ranks."},
+			{Name: "before", Kind: ToolFieldString, Description: "In the CLI, move directly above this visible issue, in any project. With after, place it between the two. Use nonempty keys for other issues you can see. When using both flags, give the neighbors in board order. On RANK_CONTENDED, read the board and retry. The place may have changed, other writes may have held what the move needs for 5 seconds, or an older server may still run while the move must give other issues new ranks."},
 			{Name: "after", Kind: ToolFieldString, Description: "In the CLI, move directly below this visible issue, in any project. See before for the rules for both flags."},
 		},
 		Example: json.RawMessage("{\"issue\":\"DSP-1\",\"priority\":1,\"before\":\"DSP-2\"}"),

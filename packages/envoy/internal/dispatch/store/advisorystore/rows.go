@@ -375,8 +375,9 @@ var (
 		Statements: []Statement{{Exclusive, Transaction, deploymentIssueDependenciesSQL}},
 	}
 	// A create and an ordinary move take one project's IssueRank key, waiting; a move that gives other
-	// issues new ranks (boardrank.Plan.Renumber), after its owner locks, tries the keys of the moved issue's project and of each
-	// project of the run it renumbers (boardrank.TryRankKeys), a try added after the row's keys
+	// issues new ranks (boardrank.Plan.Renumber), after the owner locks of the issues it moves and
+	// before the owner locks of their projects, tries the keys of the moved issue's project and of
+	// each project of the run it renumbers (boardrank.TryRankKeys), a try added after the row's keys
 	// were captured.
 	IssueRank = Row{
 		Name: "issue-rank", Key: single(hashInput("issue-rank:")), Modes: Exclusive | Tried, Scopes: Transaction, Extent: PerEntity,
@@ -387,8 +388,8 @@ var (
 	// Every write of a board rank but a move that gives other issues new ranks (an issue create, a
 	// move that gives no other issue a new rank, a restored rank) holds IssueRankRenumber shared,
 	// taken right after its project's IssueRank key (boardrank.LockRankWrite); a move that gives
-	// other issues new ranks tries it alone after its owner locks and its IssueRank tries
-	// (boardrank.TryRenumber).
+	// other issues new ranks tries it alone after its issue owner locks and its IssueRank tries, and
+	// before the owner locks of its projects (boardrank.TryRenumber).
 	IssueRankRenumber = Row{
 		Name: "issue-rank-renumber", Key: single(hashName("issue-rank-renumber")), Modes: Shared | Tried, Scopes: Transaction, Extent: Deployment,
 		Guards:        "The ranks of the run that a board move gives new ranks, against every other write of a board rank: that move holds the key alone through its write, and each other write of a board rank holds it shared, so no write of any project takes a rank inside the run that the move reads and rewrites.",

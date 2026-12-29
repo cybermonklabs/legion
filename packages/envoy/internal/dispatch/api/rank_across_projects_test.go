@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/boardrank"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -61,6 +64,7 @@ func TestRankAcrossProjects(t *testing.T) {
 	run("children of one parent with no room after it, made at once", testCrossRankChildrenAtOnce)
 	run("a renumbering move waits for the renumber key without a queued request", testCrossRankRenumberWaits)
 	run("a move where no rank fits renumbers two ranks of two projects", testCrossRankNoRoom)
+	run("a renumbering move kept waiting past its window refuses having changed nothing", testCrossRankRenumberWindow)
 }
 
 func testCrossRankConcurrentGap(t *testing.T) {
@@ -648,6 +652,114 @@ func testCrossRankNoRoom(t *testing.T) {
 			t.Fatalf("%s kept its rank %s; the move needed the room of both ranks above %s", card.Key, card.Rank, a)
 		}
 	}
+}
+
+func testCrossRankRenumberWindow(t *testing.T) {
+	for _, row := range []struct {
+		name     string
+		hold     func(r *crossRankRig, moved string) pgx.Tx
+		renumber bool
+		release  bool
+	}{
+		{name: "the owner lock of its issue", hold: crossRankHoldIssueOwner},
+		{name: "the owner lock of its project, after it took the renumber key", hold: crossRankHoldProjectOwner, renumber: true},
+		{name: "the row of its issue", hold: crossRankHoldIssueRow},
+		{name: "the board rank key of its project, waited for alone", hold: crossRankHoldRankKey},
+		{name: "the owner lock of its project, given up inside the window", hold: crossRankHoldProjectOwner, renumber: true, release: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			testCrossRankRenumberWindowFor(t, row.hold, row.renumber, row.release)
+		})
+	}
+}
+
+func testCrossRankRenumberWindowFor(t *testing.T, hold func(*crossRankRig, string) pgx.Tx, renumber, release bool) {
+	r := newCrossRankRig(t, nil)
+	a, b, moved := r.issue("AA", "M", 1), r.issue("BB", "M", 2), r.issue("PP", "z", 3)
+	before := r.snapshot()
+	holder := hold(r, moved)
+	ctx, cancel := crossRankContext(t)
+	defer cancel()
+	sent := time.Now()
+	move := r.send(ctx, "move", http.MethodPatch, "/api/v1/issues/"+moved, crossRankPlace(a, b))
+	pid := r.awaitBehind(holder, "move", move)
+	if renumber {
+		var held bool
+		if err := r.db.Pool.QueryRow(context.Background(), `select exists (select from pg_locks where granted and mode = 'ExclusiveLock' and pid = $2 and `+crossRankKeyLock+`)`,
+			crossRankRenumberKey(t, r), pid).Scan(&held); err != nil {
+			t.Fatal(err)
+		}
+		if !held {
+			t.Fatal("the move waits behind the held lock without the renumber key; it must hold that key alone while it waits")
+		}
+	}
+	if release {
+		if err := holder.Rollback(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		requireCrossRank(t, "move", move, http.StatusOK)
+		r.between(moved, a, b, true)
+		return
+	}
+	refused := requireCrossRank(t, "move", move, http.StatusConflict)
+	if elapsed := time.Since(sent); elapsed > renumberRetryWindow+crossRankWindowSlack {
+		t.Fatalf("the move answered %s after it was sent, past its window of %s", elapsed, renumberRetryWindow)
+	}
+	if code, _ := refusalOf(t, refused); code != "RANK_CONTENDED" {
+		t.Fatalf("a move kept waiting past its window: %d %s, want 409 RANK_CONTENDED", refused.Code, refused.Body)
+	}
+	if after := r.snapshot(); !slices.Equal(after.cards, before.cards) || after.cursor != before.cursor {
+		t.Fatalf("the refused move changed the board or wrote an event: got %v (event %d), want %v (event %d)", after.cards, after.cursor, before.cards, before.cursor)
+	}
+	testwait.Until(t, "the refused move to give up its locks while the holder keeps its own", func() (struct{}, bool) {
+		tx, err := r.db.Pool.Begin(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(context.Background()) }()
+		err = boardrank.TryRenumber(context.Background(), tx)
+		var contended *boardrank.Contended
+		if err != nil && !errors.As(err, &contended) {
+			t.Fatal(err)
+		}
+		return struct{}{}, err == nil
+	})
+}
+
+const crossRankWindowSlack = 2 * time.Second
+
+func crossRankRenumberKey(t *testing.T, r *crossRankRig) int64 {
+	t.Helper()
+	var key int64
+	if err := r.db.Pool.QueryRow(context.Background(), `select hashtext('issue-rank-renumber')::bigint`).Scan(&key); err != nil {
+		t.Fatal(err)
+	}
+	return key
+}
+
+func crossRankHoldIssueOwner(r *crossRankRig, moved string) pgx.Tx { return r.holdOwners(moved) }
+
+func crossRankHoldProjectOwner(r *crossRankRig, moved string) pgx.Tx {
+	r.t.Helper()
+	tx := r.begin()
+	if err := store.LockOwners(context.Background(), tx, store.ProjectOwner(strings.SplitN(moved, "-", 2)[0])); err != nil {
+		r.t.Fatal(err)
+	}
+	return tx
+}
+
+func crossRankHoldRankKey(r *crossRankRig, moved string) pgx.Tx {
+	return r.holdRankKey(strings.SplitN(moved, "-", 2)[0])
+}
+
+func crossRankHoldIssueRow(r *crossRankRig, moved string) pgx.Tx {
+	r.t.Helper()
+	tx := r.begin()
+	if _, err := tx.Exec(context.Background(), `select from issues where key = $1 for update`, moved); err != nil {
+		r.t.Fatal(err)
+	}
+	return tx
 }
 
 func crossRankTries(trace *crossRankTrace) int {
