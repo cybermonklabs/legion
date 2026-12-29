@@ -1,5 +1,5 @@
 """listplans.py <dsn> <out.json> <name=port> ...: for the slow issue lists, how many issues changed after each past time, the longest statement of a read and its plan, and the size of every list that the matrix gave up on after 10 s. It changes nothing."""
-import datetime, gzip, json, os, subprocess, sys, time, urllib.parse as u, urllib.request as r
+import collections, datetime, gzip, hashlib, json, os, subprocess, sys, time, urllib.parse as u, urllib.request as r
 dsn, out = sys.argv[1:3]; servers = [a.split('=') for a in sys.argv[3:]]; q = u.quote
 def sql(text):
     done = subprocess.run(['psql', dsn, '-qXAt', '-F', '\t', '-v', 'ON_ERROR_STOP=1', '-c', text], capture_output=True, text=True)
@@ -26,8 +26,19 @@ for shape, query in shapes.items():
             again = [] if shape == 'every issue' else [(get(port, '/_slow'), time.time(), get(port, target), time.time()) for _ in range(4)][1:]; took = sorted(round((b - a) * 1000) for _, a, _, b in again)
             get(port, '/_slow'); status, body = get(port, target); plan = json.loads(get(port, '/_slow' + ('?plan=1' if shape != 'every issue' and name in ('an hour', 'a day') else ''))[1])
             print(f'LIST {server} | {shape} | {name} | status {status} | {len(body)} bytes, {len(gzip.compress(body, 6))} with gzip | whole read {'/'.join(map(str, took)) or 'once'} ms, longest statement {plan["ms"]:.0f} ms{" | " + plan["error"][:160] if plan.get("error") else ""}', flush=True)
-            held.append(dict(server=server, shape=shape, at=name, took=took, status=status, bytes=len(body), gzip_bytes=len(gzip.compress(body, 6)), **plan))
+            held.append(dict(server=server, shape=shape, at=name, took=took, sha=hashlib.sha256(body).hexdigest()[:16], status=status, bytes=len(body), gzip_bytes=len(gzip.compress(body, 6)), **plan))
+            if plan.get('plan'):  # how often the statement builds an issue from its events, by the part that does it
+                built, todo = collections.Counter(), [(plan['plan'][0]['Plan'], '')]
+                while todo:
+                    n, part = todo.pop(); part = n['Subplan Name'][4:] if n.get('Subplan Name', '').startswith('CTE ') else part
+                    if n.get('Relation Name') == 'events' and n['Node Type'] == 'Index Scan' and 'seq =' in n.get('Index Cond', ''): built[part] += n['Actual Loops']
+                    todo += [(c, part) for c in n.get('Plans', [])]
+                print(f'BUILDS {server} | {shape} | {name} | of an issue from its events: {({k or 'the page itself': v for k, v in built.items() if v})}', flush=True)
             if plan.get('plan') and shape.startswith('page of 50, priority 1'):
                 found = []; walk(plan['plan'][0]['Plan'], 0, found)
                 for ms, blocks, loops, rows, node, what, depth in sorted(found, key=lambda f: -f[1])[:16]: print(f'NODE {name} | depth {depth} | {node} {what} | {blocks} blocks | {ms:.0f} ms in all | {loops} loops of {rows} rows')
 json.dump(held, open(out, 'w'))
+if os.environ.get('ALIKE'):  # ALIKE=<server>: its answers against every other's, and its slowest page
+    mine, others = {(h['shape'], h['at']): h for h in held if h['server'] == os.environ['ALIKE']}, [h for h in held if h['server'] != os.environ['ALIKE']]
+    unlike = [(h['server'], h['shape'], h['at']) for h in others if (h['status'], h['sha']) != (mine[(h['shape'], h['at'])]['status'], mine[(h['shape'], h['at'])]['sha'])]; slow = sorted(((max(h['took']), *k) for k, h in mine.items()), reverse=True)
+    print(f"ALIKE {os.environ['ALIKE']}: {len(others) - len(unlike)} of {len(others)} answers of the others byte for byte; unlike {unlike[:4]}; its slowest pages {slow[:3]}; above 1 s: {sum(x[0] > 1000 for x in slow)} of {len(slow)}")
