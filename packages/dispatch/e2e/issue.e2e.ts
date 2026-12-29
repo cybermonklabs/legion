@@ -1210,6 +1210,42 @@ test("issue header keeps each group whole, its properties in Details, and the wh
   }
 });
 
+// SLOW(>=2s): a cold load of the spec, and a tap that opens the picker before one that leaves it
+test("on a touch screen 1280 px wide, the version picker takes a tap just over it, and the tab above keeps its own edge", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", spec: "One line.", title: "Tap the picker" });
+  const context = await asUser(browser, "alice", {
+    hasTouch: true,
+    viewport: { height: 900, width: 1280 },
+  });
+  try {
+    const page = await context.newPage();
+    await page.goto(`/issues/${issue.key}/spec`);
+    const picker = listTrigger(page, "Version");
+    await expect(picker).toBeVisible();
+    const box = await picker.boundingBox();
+    if (box === null) throw new Error("the version picker is not drawn");
+    await page.touchscreen.tap(box.x + box.width / 2, box.y - 6);
+    await expect(picker).toHaveAttribute("aria-expanded", "true");
+    await page.keyboard.press("Escape");
+    await expect(picker).toHaveAttribute("aria-expanded", "false");
+
+    const over = page.getByRole("tab", { name: "Decisions" });
+    const tab = await over.boundingBox();
+    if (tab === null) throw new Error("the Decisions tab is not drawn");
+    const left = Math.max(tab.x, box.x);
+    const right = Math.min(tab.x + tab.width, box.x + box.width);
+    expect(right, "the Decisions tab stands over the picker").toBeGreaterThan(left);
+    expect(tab.y + tab.height).toBeLessThanOrEqual(box.y);
+    await page.touchscreen.tap((left + right) / 2, tab.y + tab.height - 1);
+    await expect(over).toHaveAttribute("aria-selected", "true");
+  } finally {
+    await context.close();
+  }
+});
+
 // SLOW(>=2s): a cold issue load and the reload the row proves the indicator survives, with a
 test("issue header flips between Waiting on you and Waiting on agents as the newest reply changes", async ({
   browser,
