@@ -482,6 +482,15 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	var recoverNotice func(supervise.Claim) bool
 	if c.Pending != nil && !adoptQueued {
 		if c.Pending.TaskLaunch != nil && *c.Pending.TaskLaunch == launch.TaskLaunch {
+			if reviewTask && !outsideTask && c.State == supervise.StateIdle && c.SessionRun.TurnFinished &&
+				c.Pending.Ran && !c.Pending.ConfirmedAt.IsZero() && c.Pending.ID == launch.BindingID &&
+				launch.ProcessGeneration == c.Generation && launch.Session == c.Session {
+				if conn, connected := sup.deps.Conns.Conn(c.Token); connected {
+					send := runtime.NewSend(c.Pending.ID)
+					send.TaskLaunch = c.Pending.TaskLaunch
+					return conn.Prompt(ctx, send, c.Pending.Task)
+				}
+			}
 			if !(reviewTask || productionInPod) || launch.ProcessGeneration != 0 || (c.Locator != nil && c.ProcessEndedAt().IsZero()) {
 				return m.Handle(ctx, supervise.ProjectReleaseCleared{Claim: c.Token})
 			}

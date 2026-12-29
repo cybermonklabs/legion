@@ -288,7 +288,11 @@ func newSelectedReviewRange(t *testing.T, hostWorkspaces bool) selectedReviewRan
 
 func newSelectedReviewRangeInFormat(t *testing.T, hostWorkspaces bool, format string) selectedReviewRange {
 	t.Helper()
-	const issue = "S1-2"
+	return newSelectedReviewRangeForIssue(t, hostWorkspaces, format, "S1-2")
+}
+
+func newSelectedReviewRangeForIssue(t *testing.T, hostWorkspaces bool, format, issue string) selectedReviewRange {
+	t.Helper()
 	state := t.TempDir()
 	repo := ghrepo.MustParse("acme/widgets")
 	working := workspaceOf(t, state, repo, issue)
