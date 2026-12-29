@@ -1,9 +1,11 @@
+load("@bazel_skylib//rules:diff_test.bzl", "diff_test")
 load("@bazel_skylib//rules:write_file.bzl", "write_file")
 load("@legion_workspace_packages//:packages.bzl", "PACKAGES")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_test", "go_test_part")
 load("//bazel/go:module_proxy.bzl", "go_module_proxy")  # keep
+load(":head_bazel_test.bzl", "patch_build_files_test", "registry_head_files_test")
 load(":inputs.bzl", "registry_format_report", "registry_gazelle_cache", "registry_test_files")
-load(":inputs_test.bzl", "patch_build_files_test", "registry_head_files_test")
+load(":inputs_test.bzl", "registry_test_files_test")
 
 FIXTURE_TESTS = [
     "TestDeclaredRegistryFixtureExecutionModes",
@@ -17,10 +19,42 @@ FIXTURE_TESTS = [
 registry_test_files(
     name = "registry_maps",
     srcs = ["inputs.bzl"],
+    packages = [package for package, _ in PACKAGES if package.startswith(package_name() + "/")],
     registry = glob(
         ["*/**"],
         allow_empty = True,
     ),
+)
+
+registry_test_files_test(
+    name = "registry_test_files_test",
+    size = "small",
+)
+
+genquery(
+    name = "inputs_loads",
+    expression = 'filter("legion_workspace_packages//|//tools/moves/registry:inputs.bzl$", loadfiles(//tools/moves/internal/registryloads) except loadfiles(//tools/moves/internal/refuse:all_files))',
+    scope = [
+        "//tools/moves/internal/refuse:all_files",
+        "//tools/moves/internal/registryloads",
+    ],
+)
+
+write_file(
+    name = "inputs_loads_want",
+    out = "inputs_loads_want.txt",
+    content = [
+        "//tools/moves/registry:inputs.bzl",
+        "",
+    ],
+)
+
+diff_test(
+    name = "inputs_loads_test",
+    size = "small",
+    failure_message = "inputs.bzl, or a .bzl file it loads, loads a file of @legion_workspace_packages: ci would select every target that uses @bun whenever a package is added or removed (the docstring of inputs.bzl)",
+    file1 = ":inputs_loads_want",
+    file2 = ":inputs_loads",
 )
 
 go_module_proxy(
@@ -33,7 +67,6 @@ registry_gazelle_cache(
     name = "gazelle_cache",
     bazel = "@registry_head_bazel//:bazel",
     modules = ":head_modules",
-    packages = ":head_packages",
     repository_cache = "@registry_head_bazel//:repository_cache",
     repository_cache_listing = "@registry_head_bazel//:repository-cache.txt",
     tree = "@registry_head_bazel//:tree.tar",
