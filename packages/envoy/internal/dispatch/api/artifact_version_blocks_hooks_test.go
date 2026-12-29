@@ -1127,9 +1127,10 @@ func TestCurrentDocumentReadsConcealANowPrivatePlanBinding(t *testing.T) {
 }
 
 //nolint:paralleltest // the document writer's staged schema setting is process-wide.
-func TestCurrentSearchOmitsStructuredPlanBindingsForEveryReader(t *testing.T) {
+func TestSearchFindsAPlanByItsTypedNeedForEveryReader(t *testing.T) {
 	t.Cleanup(pmdoc.CreateStagedForTest())
 	rig := newPrivateProjectRig(t, testServerOptions{settle: time.Hour})
+	rig.database.TextVersionsReachMargin = asOfReachMargin
 	producer := rig.issue(t, privateTestProject, "Input for the indexed plan", nil)
 	consumer := rig.issue(t, brokerTestProject, "Plan and prose searched together", nil)
 	const task = "umbraflint-seaquis"
@@ -1141,22 +1142,43 @@ func TestCurrentSearchOmitsStructuredPlanBindingsForEveryReader(t *testing.T) {
 		":::plan_task{#assemble role=\"implementer\" needs=\""+ref+"\"}\n"+visible+"\n:::\n")
 	prose := createIssueDocument(t, rig.handler, consumer, "notes.md", "The recorded word is "+task+".")
 	settleServed(t, rig.served)
+	cut := databaseCut(t, rig.database)
+	awaitDatabasePast(t, rig.database, cut.Time())
+	uploadDocument(t, rig.handler, "/api/v1/issues/"+consumer, "plan.md",
+		":::plan_task{#assemble role=\"implementer\"}\n"+visible+"\n:::\n")
+	settleServed(t, rig.served)
+	fillTextVersionsPast(t, rig.database, cut)
 	readsPlan := func(t *testing.T, token string) {
 		t.Helper()
 		for _, probe := range []struct {
 			phrase string
-			want   string
-		}{{task, prose.ID}, {"juniper copper rivets", plan.ID}} {
+			past   bool
+			want   []string
+		}{
+			{phrase: task, past: true, want: []string{plan.ID, prose.ID}},
+			{phrase: task, want: []string{prose.ID}},
+			{phrase: "juniper copper rivets", past: true, want: []string{plan.ID}},
+			{phrase: "juniper copper rivets", want: []string{plan.ID}},
+		} {
 			path := "/api/v1/search/results?" + url.Values{
 				"q": {strconv.Quote(probe.phrase)}, "kind": {"document"},
 				"project": {brokerTestProject}, "keywords_only": {"true"},
 			}.Encode()
+			if probe.past {
+				path = withAsOf(t, path, cut)
+			}
 			response := rig.send(t, token, http.MethodGet, path, nil)
 			requireTaken(t, "search the public documents", response, http.StatusOK)
 			answer := decodeBody[displaymodel.SearchResponse](t, response)
-			if answer.Total != 1 || answer.Reachable != 1 || len(answer.Results) != 1 || answer.Results[0].ID != probe.want {
-				t.Errorf("search for %q returned total %d, reachable %d and %d results, want only document %s",
-					probe.phrase, answer.Total, answer.Reachable, len(answer.Results), probe.want)
+			var found []string
+			for _, result := range answer.Results {
+				found = append(found, result.ID)
+			}
+			slices.Sort(found)
+			slices.Sort(probe.want)
+			if answer.Total != len(probe.want) || answer.Reachable != len(probe.want) || !slices.Equal(found, probe.want) {
+				t.Errorf("search for %q (past %t) returned total %d, reachable %d and documents %v, want %v",
+					probe.phrase, probe.past, answer.Total, answer.Reachable, found, probe.want)
 			}
 		}
 	}
