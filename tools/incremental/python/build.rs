@@ -25,7 +25,11 @@ fn main() {
         .status();
     match built {
         Ok(status) if status.success() => println!("cargo::rustc-cfg=watch_library"),
-        Ok(status) => println!("cargo::warning=watch/watch.c was not compiled ({compiler}: {status}): started programs are not watched"),
-        Err(error) => println!("cargo::warning=watch/watch.c was not compiled ({compiler}: {error}): started programs are not watched"),
+        Ok(status) => println!(
+            "cargo::warning=watch/watch.c was not compiled ({compiler}: {status}): started programs are not watched"
+        ),
+        Err(error) => println!(
+            "cargo::warning=watch/watch.c was not compiled ({compiler}: {error}): started programs are not watched"
+        ),
     }
 }

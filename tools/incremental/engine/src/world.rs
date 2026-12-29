@@ -230,6 +230,21 @@ impl Moment {
         }
     }
 
+    /// The moment that the system clock gives as this many nanoseconds, where that is past, before or after this one. A
+    /// file whose last change was at least [`crate::clock::TICK`] before it has not changed since.
+    pub fn as_of(self, nanos: u64) -> Option<Self> {
+        let system = SystemTime::UNIX_EPOCH + Duration::from_nanos(nanos);
+        let tick = crate::clock::TICK;
+        // The clock of the files can be behind.
+        let behind = self.system.duration_since(self.time).ok().filter(|behind| *behind > tick);
+        (system <= SystemTime::now()).then(|| Self { time: system - tick - behind.unwrap_or_default(), ..self })
+    }
+
+    /// Whether this one is earlier for the files.
+    pub fn is_before(&self, other: &Self) -> bool {
+        self.time < other.time
+    }
+
     /// Whether the clock of the file times was put back since then, so that a later change can have an earlier time.
     fn is_lost(&self) -> bool {
         // In this order a pause between the two looks like no clock that was put back.
@@ -682,7 +697,12 @@ impl World {
             Question::Accepted(_) => return Some(Answer::Absent),
             Question::Place(name) => return Some(self.places.location(name).map_or(Answer::Absent, Answer::Found)),
             Question::Load(name) => return Some(self.loads.borrow().get(name).cloned().unwrap_or(Answer::Unknown)),
-            Question::Program(name) => self.program(name),
+            Question::Program(name) => {
+                self.on_path(name).and_then(|at| Ok(format!("{} {}", at.display(), self.file(&at)?)))
+            }
+            Question::OnPath(name) => {
+                self.on_path(name).map(|at| at.strip_prefix(self.root()).unwrap_or(&at).display().to_string())
+            }
             Question::Output(..)
             | Question::Made(())
             | Question::Units(_)
@@ -754,7 +774,7 @@ impl World {
                     self.look(question, &at, &mut walk);
                 }
             }
-            Question::Program(name) => {
+            Question::Program(name) | Question::OnPath(name) => {
                 let path = std::env::var_os("PATH").unwrap_or_default();
                 for dir in std::env::split_paths(&path) {
                     walk.links = LINKS;
@@ -792,7 +812,7 @@ impl World {
         } else if walk.changed(&there) {
             match question {
                 Question::DirWithout(..) | Question::OthersIn(..) => walk.see(Since::CannotTell),
-                Question::File(_) | Question::Program(_) if there.is_dir() => {}
+                Question::File(_) | Question::Program(_) | Question::OnPath(_) if there.is_dir() => {}
                 _ => walk.see(Since::Changed),
             }
         }
@@ -847,14 +867,12 @@ impl World {
         }
     }
 
-    fn program(&self, name: &str) -> io::Result<String> {
+    fn on_path(&self, name: &str) -> io::Result<PathBuf> {
         let path = std::env::var_os("PATH").unwrap_or_default();
-        for place in std::env::split_paths(&path).map(|dir| self.root().join(dir).join(name)) {
-            if self.there(&place, true).is_ok_and(|there| there.is_file() && runs(&there)) {
-                return Ok(format!("{} {}", place.display(), self.file(&place)?));
-            }
-        }
-        Err(ErrorKind::NotFound.into())
+        std::env::split_paths(&path)
+            .map(|dir| self.root().join(dir).join(name))
+            .find(|at| self.there(at, true).is_ok_and(|there| there.is_file() && runs(&there)))
+            .ok_or_else(|| ErrorKind::NotFound.into())
     }
 }
 
