@@ -106,6 +106,23 @@ printf '2026/12/28 10:00:04 S3 UPLOAD %s cas.v2/bb/%s Access Denied\n' "$LEGION_
 bash "$cache" capture
 cp "$RUNNER_TEMP/bazel-bep/cache-access.jsonl" "$work/failed.jsonl"
 
+ac_hash=$(printf 'c%.0s' {1..64})
+ac_temp="$work/ac-proxy"
+mkdir "$ac_temp"
+ac_log="$ac_temp/bazel-remote.log"
+printf '2026/12/28 10:00:01 S3 DOWNLOAD %s ac/cc/%s OK\n' "$LEGION_CACHE_R2_BUCKET" "$ac_hash" > "$ac_log"
+printf '2026/12/28 10:00:02 GRPC AC PUT %s OK\n' "$ac_hash" >> "$ac_log"
+RUNNER_TEMP="$ac_temp" bash "$cache" capture
+cp "$ac_temp/bazel-bep/cache-access.jsonl" "$work/ac-download-only.jsonl"
+printf '2026/12/28 10:00:03 S3 UPLOAD %s ac/cc/%s OK\n' "$LEGION_CACHE_R2_BUCKET" "$ac_hash" >> "$ac_log"
+printf '2026/12/28 10:00:04 GRPC AC PUT %s OK\n' "$ac_hash" >> "$ac_log"
+printf '2026/12/28 10:00:05 S3 DOWNLOAD %s ac/cc/%s OK\n' "$LEGION_CACHE_R2_BUCKET" "$ac_hash" >> "$ac_log"
+RUNNER_TEMP="$ac_temp" bash "$cache" capture
+cp "$ac_temp/bazel-bep/cache-access.jsonl" "$work/ac-held.jsonl"
+printf '2026/12/28 10:00:06 S3 UPLOAD %s ac/cc/%s OK\n' "$LEGION_CACHE_R2_BUCKET" "$ac_hash" >> "$ac_log"
+RUNNER_TEMP="$ac_temp" bash "$cache" capture
+cp "$ac_temp/bazel-bep/cache-access.jsonl" "$work/ac-complete.jsonl"
+
 scratch="$work/scratch-proxy"
 mkdir "$scratch"
 printf '%s\n' '2026/12/28 10:00:04 too many uploads queued' > "$scratch/bazel-remote.log"
@@ -142,6 +159,12 @@ assert jobs == {"1:main-cache:daemon", "1:main-cache:web", "1:test-target", "1:c
 header, *events = map(json.loads, Path(work, "failed.jsonl").read_text().splitlines())
 assert header["failed_uploads"] == 1 and header["queue_pending"] == 0
 assert [op for _, op, _, _ in events].count("put") == 1
+
+for case, pending, uploads in (("download-only", 1, 0), ("held", 1, 1), ("complete", 0, 2)):
+    header, *events = map(json.loads, Path(work, f"ac-{case}.jsonl").read_text().splitlines())
+    assert header["queue_pending"] == pending, (case, header)
+    assert header["failed_uploads"] == 0 and header["dropped_uploads"] == 0
+    assert [op for _, op, _, _ in events].count("ac_put") == uploads
 
 header, *events = map(json.loads, Path(work, "scratch.jsonl").read_text().splitlines())
 assert header["scope"] == "scratch" and header["dropped_uploads"] == 1

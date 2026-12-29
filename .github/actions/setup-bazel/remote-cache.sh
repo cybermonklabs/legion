@@ -277,14 +277,14 @@ pending_uploads() {
     }
     index($0, "GRPC AC PUT ") {
       split(after("GRPC AC PUT "), field, " ")
-      if (field[2] == "OK" && hex64(field[1])) accepted["ac:" field[1]] = 1
+      if (field[2] == "OK" && hex64(field[1])) accepted["ac:" field[1]]++
       next
     }
     index($0, "S3 UPLOAD ") {
       split(after("S3 UPLOAD "), field, " ")
       key = object(field[2])
       if (key != "" && field[3] != "") {
-        complete[key] = 1
+        complete[key]++
         if (field[3] != "OK") failed++
       }
       next
@@ -292,12 +292,12 @@ pending_uploads() {
     index($0, "S3 DOWNLOAD ") {
       split(after("S3 DOWNLOAD "), field, " ")
       key = object(field[2])
-      if (key != "" && field[3] == "OK") complete[key] = 1
+      if (key ~ /^cas:/ && field[3] == "OK") complete[key] = 1
       next
     }
     index($0, "too many uploads queued") { dropped++ }
     END {
-      for (key in accepted) if (!(key in complete)) missing++
+      for (key in accepted) if (accepted[key] > complete[key]) missing += accepted[key] - complete[key]
       if (capture) print missing + 0, dropped + 0, failed + 0
       else print (missing > dropped ? missing - dropped : 0)
     }
