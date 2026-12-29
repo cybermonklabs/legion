@@ -687,3 +687,85 @@ func TestAnOmittedKeepKeyIsReadOnlyFromAValidatedKeyedCopy(t *testing.T) {
 		}
 	}
 }
+
+func TestKeyedTakeoversOmitOnlyWireEquivalentKeepKeys(t *testing.T) {
+	t.Parallel()
+	for _, keyed := range []bool{false, true} {
+		for _, frame := range []uint64{0, 7} {
+			for _, row := range []struct {
+				name, key, header string
+				equivalent        bool
+			}{
+				{"identical", "original", "original", true},
+				{"newline", "line\nbreak", "line break", true},
+				{"carriage-return", "line\rbreak", "line break", true},
+				{"crlf", "line\r\nbreak", "line  break", true},
+				{"edge-whitespace", " \toriginal\r\n", "original", true},
+				{"raw-different", "line\nbreak ", "\tline\rbreak", true},
+				{"distinct", "original", "dispatch-41", false},
+				{"uncollapsed-spaces", "line\r\nbreak", "line break", false},
+				{"non-ASCII-whitespace", "\u00a0original\u00a0", "original", false},
+			} {
+				mode := "clear/ordinary/"
+				if keyed {
+					mode = "keyed/ordinary/"
+				}
+				if frame != 0 {
+					mode = strings.Replace(mode, "ordinary", "takeover", 1)
+				}
+				t.Run(mode+row.name, func(t *testing.T) {
+					t.Parallel()
+					client := &Client{}
+					if keyed {
+						client.messageIDKey = new(MessageIDKey)
+					}
+					const role = "wire-equivalent-keep-key"
+					item := contracts.MessageEnvelope(contracts.Message{Source: "dispatch", Text: "timed mail"}, contracts.RoleTopicPrefix+role, row.key)
+					identity := &KeptCopyIdentity{Key: row.key, Role: role, Frame: frame, Attempt: 1}
+					if frame != 0 {
+						item.DedupeKey = TakenFrameDedupeKey(row.key, "dispatch", frame)
+					}
+					keep := KeepFor(time.Hour, row.header)
+					header, err := client.envelopeHeader(KeptRoleForSubject(time.Hour, role), item, identity.LogicalID(), identity, keep.header())
+					if err != nil {
+						t.Fatal(err)
+					}
+					values := header.Values(KeptKeepKeyHeader)
+					if keyed && frame != 0 && row.equivalent {
+						if len(values) != 0 {
+							t.Fatal("the keyed takeover retained a wire-equivalent keep header")
+						}
+						for _, withdrawn := range []bool{false, true} {
+							copy := item
+							if withdrawn {
+								copy.DedupeKey = WithdrawnCopyPrefix + copy.DedupeKey
+							}
+							header, err := client.envelopeHeader(KeptRoleForSubject(time.Hour, role), copy, identity.LogicalID(), identity, keep.header())
+							if err != nil || len(header.Values(KeptKeepKeyHeader)) != 0 {
+								t.Fatalf("wire-equivalent copy header was not omitted: %v", err)
+							}
+							data, err := json.Marshal(copy)
+							if err != nil {
+								t.Fatal(err)
+							}
+							answer := &storedAnswer{Subject: KeptRoleForSubject(time.Hour, role), Sequence: 9, Data: data,
+								Header: []byte("NATS/1.0\r\nNats-Msg-Id: " + header.Get(nats.MsgIdHdr) +
+									"\r\nEnvoy-Keep-For: 1h0m0s\r\nEnvoy-Kept-Copy: " + header.Get(keptIdentityHeader) + "\r\n\r\n")}
+							stored := answer.stored()
+							original, sequence, valid := KeptFrameOriginal(stored, copy, role)
+							if !valid || original != row.key || sequence != frame || stored.Keep.Key != row.key ||
+								WithdrawnKeptFrame(stored, copy, role) != withdrawn {
+								t.Fatal("omission lost the raw original key or withdrawal identity")
+							}
+						}
+					} else if len(values) != 1 || values[0] != row.header {
+						t.Fatal("the writer changed a keep header outside keyed wire-equivalent omission")
+					}
+					if identity.Key != row.key || keep.Key != row.header {
+						t.Fatal("header omission changed a raw identity or keep input")
+					}
+				})
+			}
+		}
+	}
+}

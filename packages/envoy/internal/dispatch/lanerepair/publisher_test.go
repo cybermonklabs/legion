@@ -486,14 +486,14 @@ func TestPublishReadRetriesTheRemainingAnswersUnderTheirIDs(t *testing.T) {
 	})
 }
 
-func keyedBus(t *testing.T) *bus.Client {
+func keyedBus(t *testing.T) *envoybustest.Client {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "public-message-id-key")
 	if err := os.WriteFile(path, []byte(strings.Repeat("19", 32)), 0o600); err != nil {
 		t.Fatalf("write the message id key: %v", err)
 	}
-	client, err := bus.Connect([]string{testnats.URL(t)}, bus.WithEnvironment(func(name string) (string, bool) {
-		if name == bus.MessageIDKeyFileEnvVar {
+	client, err := envoybustest.Connect([]string{testnats.URL(t)}, envoybustest.WithEnvironment(func(name string) (string, bool) {
+		if name == "ENVOY_MESSAGE_ID_KEY_FILE" {
 			return path, true
 		}
 		return "", false
@@ -501,7 +501,7 @@ func keyedBus(t *testing.T) *bus.Client {
 	if err != nil {
 		t.Fatalf("connect a bus that holds the message id key: %v", err)
 	}
-	t.Cleanup(func() { bustest.Close(t, client) })
+	t.Cleanup(func() { envoybustest.Close(t, client) })
 	return client
 }
 
@@ -530,7 +530,7 @@ func TestAKeyedAnswerIsStoredOnceDespiteAMessageUnderItsPredictableID(t *testing
 			if err != nil {
 				t.Fatalf("store another program's message under %s: %v", row.clearID, err)
 			}
-			var first bus.StoredAck
+			var first envoybustest.StoredAck
 			for try := range 2 {
 				acks, ids, err := rig.publisher.PublishIDs(testwait.Context(t), repairSubject, row.read, row.fields)
 				if err != nil || len(acks) != 1 || !slices.Equal(ids, []string{row.clearID}) {

@@ -1,5 +1,5 @@
 import { appendFileSync, mkdirSync, readFileSync, rmSync } from "node:fs"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
 import { isDeepStrictEqual } from "node:util"
 import { scrubProcessStreams } from "@legion/contracts/held-secrets"
 import type { ActiveDispatchConfig } from "@legion/envoy-client/dispatch-config"
@@ -48,10 +48,23 @@ import {
 import { z } from "zod"
 import { version as packageVersion } from "../package.json" with { type: "json" }
 import { claudeProjectDirectory, configuredValue, pluginDataDirectory } from "../src/claude-session"
-import { procStarted, sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
-import { recordChosenTitle } from "../src/session-state"
+import { claudeSources } from "../src/claude-transcript-sources"
+import { commandLine } from "../src/codex/codex-session-record"
+import {
+  procStarted,
+  type ServedBefore,
+  sessionHandoffFile,
+  takeSessionHandoff,
+} from "../src/session-identity"
+import { recordChosenTitle, touchStateFile } from "../src/session-state"
 import { shorterInterval } from "../src/shorter-interval"
 import { readTakenMessages } from "../src/taken-messages"
+import {
+  keepTranscriptSources,
+  pruneKeptSources,
+  reportUnkeptSources,
+  SOURCES_READ_MS,
+} from "../src/transcript-sources"
 import { updateAnsweredMarked } from "../src/update-answered-marker"
 import { readUserTurnState, userTurnStateFile } from "../src/user-turn-state"
 import {
@@ -84,6 +97,8 @@ const OpenAsksInput = z.object({
   session_id: z.string().min(1),
   cwd: z.string().optional(),
   session_title: z.string().optional(),
+  source: z.string().optional(),
+  transcript_path: z.string().optional(),
 })
 const DispatchFirstInput = z.object({
   hook_event_name: z.enum(["SessionStart", "SubagentStart"]),
@@ -175,8 +190,49 @@ function replaceOnce(envFile: string, prefix: string, line: string): void {
   writeAtomically(envFile, lines.join("\n"))
 }
 
+async function keepSources(
+  input: z.infer<typeof OpenAsksInput>,
+  previous: ServedBefore,
+): Promise<void> {
+  const { source, transcript_path: transcript } = input
+  if (transcript === undefined) return
+  await reportUnkeptSources(async () => {
+    await keepTranscriptSources({
+      session: configuredValue(process.env["ENVOY_SESSION_ID"]) ?? input.session_id,
+      sources: (kept) =>
+        claudeSources({
+          claudeSession: input.session_id,
+          configDir: dirname(dirname(dirname(transcript))),
+          kept,
+          launch: () => commandLine(process.ppid),
+          previous,
+          readUntil: performance.now() + SOURCES_READ_MS,
+          source,
+          transcript,
+        }),
+      transcript,
+    })
+    await pruneKeptSources(dirname(transcript))
+  })
+}
+
+async function recordSession(input: z.infer<typeof OpenAsksInput>): Promise<void> {
+  const pluginData = configuredValue(process.env["CLAUDE_PLUGIN_DATA"])
+  if (pluginData === undefined) return keepSources(input, { kind: "unknown" })
+  const handoff = sessionHandoffFile(pluginData, process.ppid)
+  let previous: ServedBefore = { kind: "unknown" }
+  try {
+    previous = await takeSessionHandoff(handoff, process.ppid, input.session_id)
+  } catch (error) {
+    process.stderr.write(`envoy: could not record the session id — ${messageFor(error)}\n`)
+  }
+  await keepSources(input, previous)
+  if (input.transcript_path !== undefined) await touchStateFile(handoff).catch(() => undefined)
+}
+
 async function openAsks(raw: unknown): Promise<void> {
   const input = OpenAsksInput.parse(raw)
+  await recordSession(input)
   const envFile = process.env["CLAUDE_ENV_FILE"]
   const chosen = sessionConfigFile(HOST, process.env)
   if (envFile) {
@@ -205,14 +261,6 @@ async function openAsks(raw: unknown): Promise<void> {
       } catch (error) {
         process.stderr.write(`envoy: could not export the jj attribution — ${messageFor(error)}\n`)
       }
-    }
-  }
-  const pluginData = process.env["CLAUDE_PLUGIN_DATA"]
-  if (pluginData !== undefined && pluginData.trim().length > 0) {
-    try {
-      await writeSessionHandoff(sessionHandoffFile(pluginData, process.ppid), input.session_id)
-    } catch (error) {
-      process.stderr.write(`envoy: could not record the session id — ${messageFor(error)}\n`)
     }
   }
   try {

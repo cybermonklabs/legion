@@ -1,6 +1,5 @@
 import * as roleCalls from "../src/envoy-native-role-calls";
 import {
-  ROLE_AUTHORITY_HEADER,
   ROLE_CALL_PROTOCOL,
   ROLE_CATCHUP_RESULTS,
   ROLE_CLAIM_MODES,
@@ -25,7 +24,6 @@ const WORDS = {
 } as const;
 
 const VALUES = {
-  ROLE_AUTHORITY_HEADER: ["RoleAuthorityHeader", JSON.stringify(ROLE_AUTHORITY_HEADER)],
   ROLE_CALL_PROTOCOL: ["RoleCallProtocol", ROLE_CALL_PROTOCOL],
   ROLE_PAGE_MAX_COPIES: ["RolePageMaxCopies", ROLE_PAGE_MAX_COPIES],
   ROLE_PAGE_METADATA_MAX_BYTES: ["RolePageMetadataMaxBytes", ROLE_PAGE_METADATA_MAX_BYTES],
@@ -47,9 +45,8 @@ export function renderEnvoyNativeRoleCallsGo(): string {
 
 package native
 
-// The header of every call of a role holder that states what the caller may see, the protocol of the
-// calls, the most copies of one page, and the most bytes that a page holds besides its copies and the
-// commas between them. Generated from
+// The protocol of the calls of a role holder, the most copies of one page, and the most bytes that a page
+// holds besides its copies and the commas between them. Generated from
 // ${Object.keys(VALUES).join(", ")}.
 const (
 ${values.join("\n")}

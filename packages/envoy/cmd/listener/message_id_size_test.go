@@ -583,35 +583,148 @@ func TestAddingAKeepTimeToALongKeyRetryPreservesTheStoredAnswer(t *testing.T) {
 
 func TestATimedKeyedTakeoverPreservesItsOriginalExpiryKey(t *testing.T) {
 	t.Parallel()
-	client := retainedIdentityClient(t, testnats.URL(t), true)
-	harness := newListenerDeliveryHarnessOn(t, client)
-	const role, key = "timed-keyed-copy", "publish.timed-original"
-	item := contracts.MessageEnvelope(contracts.Message{Source: "dispatch", Text: "timed mail"}, contracts.RoleTopicPrefix+role, key)
-	item = (roleForward{item: item, sessionID: "ses_timed_previous"}).forwarded()
-	keep := bus.ForwardKeep(item.Topic, bus.KeepFor(30*time.Minute, key))
-	ctx := testwait.Context(t)
-	ack, err := keepTakenRoleFrame(ctx, harness.config, originCopyTakeover, role, item, 7, keep)
-	if err != nil {
-		t.Fatal(err)
-	}
-	subject := bus.KeptRoleForSubject(keep.For, role)
-	stored, err := client.NextStoredMessage(ctx, subject, ack.Sequence)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var copied contracts.Envelope
-	if err := json.Unmarshal(stored.Data, &copied); err != nil {
-		t.Fatal(err)
-	}
-	raw, err := client.JS().GetMsg(bus.Stream, ack.Sequence, natsgo.Context(ctx))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if raw.Header.Get(bus.KeptKeepKeyHeader) != "" || stored.Keep.Key != key || stored.Keep.For != keep.For {
-		t.Fatalf("timed keyed copy lost its original key or repeated it in the header: %+v", stored.Keep)
-	}
-	notice := keptCopyExpiry(role, stored, copied, time.Now().Add(time.Hour), false)
-	if notice.DedupeKey != key || notice.KeepFor != "30m0s" {
-		t.Fatalf("expiry notice no longer names the original timed keep: %+v", notice)
+	for _, row := range []struct {
+		name, route, key, wireKey, keepKey string
+	}{
+		{"plain", "publish", "timed-original", "timed-original", ""},
+		{"newline-inside", "publish", strings.Repeat("k", 14_999) + "\n" + strings.Repeat("k", 15_000), strings.Repeat("k", 14_999) + " " + strings.Repeat("k", 15_000), ""},
+		{"trailing-space", "publish", strings.Repeat("k", 29_999) + " ", strings.Repeat("k", 29_999), ""},
+		{"trailing-space", "send", strings.Repeat("k", 29_999) + " ", strings.Repeat("k", 29_999), ""},
+		{"distinct-keep-header", "publish", "distinct-original", "distinct-original", "dispatch-41"},
+	} {
+		t.Run(row.route+"/"+row.name, func(t *testing.T) {
+			t.Parallel()
+			uri := testnats.URL(t)
+			client := retainedIdentityClient(t, uri, true)
+			reader := retainedIdentityClient(t, uri, false)
+			harness := newListenerDeliveryHarnessOn(t, client)
+			d := withPublishRoute(t, harness.publishDeps(t))
+			useDispatchPrincipal(d, rigDispatchPrincipal)
+			const role, previous, holder = "timed-keyed-copy", "ses_timed_previous", "ses_timed_holder"
+			claimRoleFor(t, harness.registry, harness.sessions, previous, role, nil)
+			body := map[string]any{
+				"source": "dispatch", "message": "timed mail", "keep_for": "30m", "idempotency_key": row.key,
+			}
+			key, wireKey := "publish."+row.key, "publish."+row.wireKey
+			if row.route == "send" {
+				body["target_session"], body["role"] = previous, role
+				key, wireKey = "agent."+previous+"."+row.key, "agent."+previous+"."+row.wireKey
+			} else {
+				body["topic"] = contracts.RoleTopicPrefix + role
+			}
+			first := callerKeyAccepted(t, callerKeyPost(t, d, row.route, body, callerKeyCredential{principal: rigDispatchPrincipal}), http.StatusOK, false)
+			if first.DedupeKey != key {
+				t.Fatal("the listener changed the original envelope key")
+			}
+			ctx := testwait.Context(t)
+			forward, err := reader.LastStoredMessage(ctx, contracts.LegacyAgentSubject(previous))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var item contracts.Envelope
+			if err := json.Unmarshal(forward.Data, &item); err != nil {
+				t.Fatal(err)
+			}
+			forwardKey := key
+			if row.route == "publish" {
+				forwardKey = contracts.RoleForwardDedupePrefix + key
+			}
+			if item.EventID != first.EventID || item.DedupeKey != forwardKey || item.PayloadSummary != "timed mail" ||
+				forward.Keep.For != 30*time.Minute || forward.Keep.Key != wireKey {
+				t.Fatal("the stored forward lost its raw envelope key or wire keep header")
+			}
+			keep := takenFrameKeep(forward.Keep, item, forward.Time)
+			wantKeep, wantHeader := key, ""
+			if row.keepKey != "" {
+				keep.Key, wantKeep, wantHeader = row.keepKey, row.keepKey, row.keepKey
+			}
+			ack, err := keepTakenRoleFrame(ctx, harness.config, originCopyTakeover, role, item, forward.Sequence, keep)
+			if err != nil || ack.Duplicate {
+				t.Fatalf("take over the accepted stored forward: %+v, %v", ack, err)
+			}
+			subject := bus.KeptRoleForSubject(30*time.Minute, role)
+			stored, err := reader.NextStoredMessage(ctx, subject, ack.Sequence)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var copied contracts.Envelope
+			if err := json.Unmarshal(stored.Data, &copied); err != nil {
+				t.Fatal(err)
+			}
+			raw, err := reader.JS().GetMsg(bus.Stream, ack.Sequence, natsgo.Context(ctx))
+			if err != nil {
+				t.Fatal(err)
+			}
+			headerValues := raw.Header.Values(bus.KeptKeepKeyHeader)
+			if wantHeader == "" && len(headerValues) != 0 || wantHeader != "" && (len(headerValues) != 1 || headerValues[0] != wantHeader) {
+				t.Fatal("the takeover omitted a distinct keep header or repeated a wire-equivalent key")
+			}
+			original, frame, valid := bus.KeptFrameOriginal(stored, copied, role)
+			if !valid || original != key || frame != forward.Sequence || stored.Sequence != ack.Sequence ||
+				stored.Keep.Copy == nil || stored.Keep.Copy.Key != key || stored.Keep.Key != wantKeep ||
+				stored.Keep.For != 30*time.Minute || copied.EventID != first.EventID || copied.PayloadSummary != item.PayloadSummary ||
+				copied.DedupeKey != bus.TakenFrameDedupeKey(key, "dispatch", forward.Sequence) {
+				t.Fatal("the keyless reader lost the takeover's original identity or keep key")
+			}
+			started := time.UnixMilli(forward.Time.UnixMilli())
+			if item.KeptAt != nil {
+				started = time.UnixMilli(*item.KeptAt)
+			}
+			if !forward.Keep.Since.IsZero() {
+				started = forward.Keep.Since
+			}
+			dropped := started.Add(time.Hour)
+			wantNotice := bus.KeptCopyExpiry{
+				EventID: first.EventID, SourceEventID: first.SourceEventID, Role: role, Attempt: 1,
+				DedupeKey: wantKeep, Sequence: ack.Sequence, KeptAt: started.UnixMilli(), DroppedAt: dropped.UnixMilli(), KeepFor: "30m0s",
+			}
+			if !stored.Keep.Since.Equal(started) || keptCopyExpiry(role, stored, copied, dropped, false) != wantNotice {
+				t.Fatal("the expiry notice changed the original timed keep's identity or exact lifetime")
+			}
+			mark := withdrawnFrame(item, key, forward.Sequence)
+			wrongMark := withdrawnFrame(item, key, forward.Sequence+1)
+			if !isWithdrawnFrame(mark, stored, role) || isWithdrawnFrame(wrongMark, stored, role) {
+				t.Fatal("the takeover's original identity no longer distinguishes its withdrawal")
+			}
+			if row.keepKey != "" {
+				callerKeyDrain(t, d, role, holder)
+				next, err := reader.LastStoredMessage(ctx, contracts.LegacyAgentSubject(holder))
+				if err != nil {
+					t.Fatal(err)
+				}
+				var forwarded contracts.Envelope
+				if err := json.Unmarshal(next.Data, &forwarded); err != nil {
+					t.Fatal(err)
+				}
+				if forwarded.EventID != first.EventID || next.Keep.Key != row.keepKey {
+					t.Fatal("the distinct keep key did not survive forwarding to the next holder")
+				}
+				second, err := keepTakenRoleFrame(ctx, harness.config, originCopyTakeover, role, forwarded, next.Sequence, takenFrameKeep(next.Keep, forwarded, next.Time))
+				if err != nil || second.Duplicate {
+					t.Fatalf("take over the next holder's stored forward: %+v, %v", second, err)
+				}
+				stored, err = reader.NextStoredMessage(ctx, subject, second.Sequence)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var secondCopy contracts.Envelope
+				if err := json.Unmarshal(stored.Data, &secondCopy); err != nil {
+					t.Fatal(err)
+				}
+				raw, err = reader.JS().GetMsg(bus.Stream, second.Sequence, natsgo.Context(ctx))
+				if err != nil {
+					t.Fatal(err)
+				}
+				original, frame, valid = bus.KeptFrameOriginal(stored, secondCopy, role)
+				wantNotice.Sequence = second.Sequence
+				headerValues = raw.Header.Values(bus.KeptKeepKeyHeader)
+				if !valid || original != strings.TrimPrefix(forwarded.DedupeKey, contracts.RoleForwardDedupePrefix) || frame != next.Sequence ||
+					stored.Sequence != second.Sequence || len(headerValues) != 1 || headerValues[0] != row.keepKey ||
+					stored.Keep.Key != row.keepKey || stored.Keep.For != 30*time.Minute ||
+					!stored.Keep.Since.Equal(started) || keptCopyExpiry(role, stored, secondCopy, dropped, false) != wantNotice {
+					t.Fatal("the second takeover lost the distinct keep header, original identity or exact expiry")
+				}
+			}
+		})
 	}
 }

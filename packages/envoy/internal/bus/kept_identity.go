@@ -4,7 +4,9 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
+	"net/textproto"
 	"strconv"
 	"strings"
 
@@ -179,6 +181,12 @@ func keptIdentityOf(subject string, header nats.Header) (*KeptCopyIdentity, bool
 // UsesKeyedMessageIDs reports whether this client's derived storage IDs use its configured key.
 func (c *Client) UsesKeyedMessageIDs() bool { return c.messageIDKey != nil }
 
+var natsHeaderValueReplacer = strings.NewReplacer("\r", " ", "\n", " ")
+
+func natsHeaderValue(value string) string {
+	return natsHeaderValueReplacer.Replace(textproto.TrimString(value))
+}
+
 func (c *Client) envelopeHeader(subject string, item contracts.Envelope, logical string, identity *KeptCopyIdentity, header nats.Header) (nats.Header, error) {
 	if role, _, kept := ParseKeptRoleSubject(subject); kept {
 		if identity != nil && (!validCopyCoordinates(*identity, item, role) || identity.LogicalID() != logical) {
@@ -198,7 +206,7 @@ func (c *Client) envelopeHeader(subject string, item contracts.Envelope, logical
 					key = base64.RawURLEncoding.EncodeToString([]byte(identity.Key))
 				}
 				value += " " + key
-				if header.Get(KeptKeepKeyHeader) == identity.Key {
+				if natsHeaderValue(header.Get(KeptKeepKeyHeader)) == natsHeaderValue(identity.Key) {
 					header.Del(KeptKeepKeyHeader)
 				}
 			}
@@ -213,6 +221,18 @@ func (c *Client) envelopeHeader(subject string, item contracts.Envelope, logical
 		header.Set(nats.MsgIdHdr, string(physical))
 	}
 	return header, nil
+}
+
+func recoverOmittedKeepKey(stored *StoredMessage, header nats.Header) {
+	if stored.Sequence != 0 && stored.Keep.For > 0 && len(header.Values(KeptKeepKeyHeader)) == 0 && canonicalStorageID(stored.MsgID) {
+		role, _, kept := ParseKeptRoleSubject(stored.Subject)
+		var item contracts.Envelope
+		if kept && json.Unmarshal(stored.Data, &item) == nil {
+			if identity, valid := validatedKeptIdentity(*stored, item, role); valid && identity.Frame != 0 {
+				stored.Keep.Key = identity.Key
+			}
+		}
+	}
 }
 
 func validCopyCoordinates(identity KeptCopyIdentity, item contracts.Envelope, role string) bool {

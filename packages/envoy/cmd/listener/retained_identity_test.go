@@ -143,16 +143,13 @@ func TestRetainedFramesKeepLegacyDeliveryThroughTakeoverAndRelay(t *testing.T) {
 					}
 					requireRetainedEvents(t, client, bus.KeptRoleSubject(retainedIdentityRole), first.EventID, next.EventID)
 					if route == "relay" {
-						err := testwait.Until(t, "the relay's kept-lane drain to deliver both frames to the holder", func() (error, bool) {
+						testwait.Until(t, "the relay's kept-lane drain to deliver both frames to the holder", func() (error, bool) {
 							if err := drainKeptRole(ctx, harness.config, retainedIdentityRole, time.Now); err != nil {
 								return err, false
 							}
 							frames, err := readStored(ctx, client, contracts.LegacyAgentSubject(holder))
 							return err, err == nil && len(frames) >= 2
 						})
-						if err != nil {
-							t.Fatal(err)
-						}
 					} else if err := drainKeptRole(ctx, harness.config, retainedIdentityRole, time.Now); err != nil {
 						t.Fatal(err)
 					}

@@ -85,7 +85,7 @@ func (r *recorder) Request(_ string, item contracts.Envelope, _ envoybustest.Req
 
 // PublishStoredAsync takes a role route kept on the role's kept lane, recording the envelope,
 // whose topic is still the role's.
-func (r *recorder) PublishStoredAsync(_ string, item contracts.Envelope, _ string, _ *bus.KeptCopyIdentity) <-chan error {
+func (r *recorder) PublishStoredAsync(_ string, item contracts.Envelope, _ string, _ *envoybustest.KeptCopyIdentity) <-chan error {
 	return r.PublishAsync(item)
 }
 
@@ -1074,6 +1074,18 @@ func TestTheAuditRunsInAReadOnlyTransaction(t *testing.T) {
 	}
 	if !absent {
 		t.Error("the table the refused statement would have made exists")
+	}
+}
+
+func TestTheAuditMaySitIdleWhileItsOutputIsRead(t *testing.T) {
+	database := storetest.Open(t)
+	var out bytes.Buffer
+	if err := deliveryaudit.Run(context.Background(), database.Pool.Config().ConnString(),
+		"select current_setting('idle_in_transaction_session_timeout')::interval = interval '5 minutes 15 seconds' as bound;\n", nil, &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.String() != "bound\nt\n" {
+		t.Errorf("the runner wrote %q, want its transaction to sit idle for up to 5 minutes 15 seconds", out.String())
 	}
 }
 

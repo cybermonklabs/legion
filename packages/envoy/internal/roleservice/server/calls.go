@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/roleservice"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/rolecaller"
 	"github.com/sjawhar/envoy/rolelease"
 )
 
@@ -145,7 +146,7 @@ func chainCall() call {
 var errScope = errors.New("the request does not state the scope that this service has for its caller")
 
 func (e *Endpoint) caller(subject native.RoleServiceCaller, header micro.Headers) (rolelease.Caller, error) {
-	authority, err := native.DecodeRoleRequestAuthority([]byte(header.Get(native.RoleAuthorityHeader)))
+	authority, err := native.DecodeRoleRequestAuthority([]byte(header.Get(rolecaller.AuthorityHeader)))
 	if err != nil {
 		return rolelease.Caller{}, fmt.Errorf("%w: %w", errScope, err)
 	}

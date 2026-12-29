@@ -186,15 +186,14 @@ func (r *edgeRules) ownSubject() {
 }
 
 func (r *edgeRules) role(text frameprojects.Text) (judged bool) {
-	if mark := text.RoleMark; mark != "" {
-		if role := store.RoleClaimKeyOf(mark); role != "" {
+	if text.RoleMark != "" {
+		if role := store.RoleClaimKeyOf(text.RoleMark); role != "" {
 			project, _ := contracts.ParseRoleClaimKey(role)
 			r.need(project)
 		}
 	}
-	topic := text.Topic
-	if _, lane := roleframe.RoleOfTopic(topic); !lane {
-		rest, agent := strings.CutPrefix(topic, contracts.AgentTopicPrefix)
+	if _, lane := roleframe.RoleOfTopic(text.Topic); !lane && !r.scope.topicIsFormersOwn() {
+		rest, agent := strings.CutPrefix(text.Topic, contracts.AgentTopicPrefix)
 		project, target, scoped := strings.Cut(rest, ".")
 		if !scoped {
 			target = project
