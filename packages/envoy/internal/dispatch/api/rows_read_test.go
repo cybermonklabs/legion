@@ -224,6 +224,10 @@ func addReads(into, reads *relationReads) {
 
 func measureStatement(t testing.TB, ctx context.Context, connection *pgxpool.Conn, number int, statement storetest.SentStatement, read *statementReads) {
 	t.Helper()
+	if statement.SQL == store.RestoreStatementTimeout {
+		read.skipped = "it restores a setting that only the request's own transaction saved"
+		return
+	}
 	conn := connection.Conn().PgConn()
 	described, err := conn.Prepare(ctx, "", statement.SQL, nil)
 	if err != nil {
