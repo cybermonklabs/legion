@@ -13,18 +13,20 @@ import (
 )
 
 type phaseReceipt struct {
-	Sequence     int64             `json:"sequence"`
-	Event        string            `json:"event"`
-	Phase        string            `json:"phase"`
-	ObservedAt   time.Time         `json:"observed_at"`
-	WallSeconds  float64           `json:"wall_seconds"`
-	Counts       map[string]int64  `json:"counts"`
-	DiskPeak     string            `json:"diskPeak,omitempty"`
-	Job          string            `json:"job"`
-	PodUID       string            `json:"podUID"`
-	RepositoryID int64             `json:"repositoryId,omitempty"`
-	Generation   string            `json:"generation,omitempty"`
-	Source       *SourceResolution `json:"source,omitempty"`
+	Sequence                int64             `json:"sequence"`
+	Event                   string            `json:"event"`
+	Phase                   string            `json:"phase"`
+	ObservedAt              time.Time         `json:"observed_at"`
+	WallSeconds             float64           `json:"wall_seconds"`
+	Counts                  map[string]int64  `json:"counts"`
+	DiskPeak                string            `json:"diskPeak,omitempty"`
+	DiskAllocatedLowerBound *int64            `json:"diskAllocatedLowerBound,omitempty"`
+	Job                     string            `json:"job"`
+	PodUID                  string            `json:"podUID"`
+	RepositoryID            int64             `json:"repositoryId,omitempty"`
+	Generation              string            `json:"generation,omitempty"`
+	Source                  *SourceResolution `json:"source,omitempty"`
+	engine                  bool
 }
 
 type listPhaseReceipt struct {
@@ -35,13 +37,15 @@ type listPhaseReceipt struct {
 }
 
 type phaseRecorder struct {
-	mu        sync.Mutex
-	write     func(context.Context, phaseReceipt) error
-	sequence  int64
-	bytes     int64
-	completed int64
-	failed    int64
-	err       error
+	mu          sync.Mutex
+	write       func(context.Context, phaseReceipt) error
+	allocations *diskAllocationSampler
+	now         func() time.Time
+	sequence    int64
+	bytes       int64
+	completed   int64
+	failed      int64
+	err         error
 }
 
 func (r *phaseRecorder) emit(ctx context.Context, receipt phaseReceipt, bytes int64, failed bool) error {
@@ -62,6 +66,17 @@ func (r *phaseRecorder) emit(ctx context.Context, receipt phaseReceipt, bytes in
 		r.completed++
 		if failed {
 			r.failed++
+		}
+	}
+	if r.allocations != nil {
+		phase := diskPhase{name: receipt.Phase, engine: receipt.engine}
+		if receipt.Event == "start" {
+			receipt.ObservedAt = r.now().UTC()
+			r.allocations.begin(phase)
+		} else if receipt.Event == "complete" {
+			receipt.DiskPeak = "UNKNOWN"
+			receipt.DiskAllocatedLowerBound = r.allocations.complete(phase)
+			receipt.ObservedAt = r.now().UTC()
 		}
 	}
 	receipt.Sequence = r.sequence
@@ -109,15 +124,12 @@ func (j *buildJob) phase(ctx context.Context, name string, run func() error) err
 	return err
 }
 
-func (j *buildJob) phaseRecorder(store *codegraphbases.Store, measureDiskPeak bool) *phaseRecorder {
-	return &phaseRecorder{write: func(ctx context.Context, receipt phaseReceipt) error {
+func (j *buildJob) phaseRecorder(store *codegraphbases.Store, allocations *diskAllocationSampler) *phaseRecorder {
+	return &phaseRecorder{allocations: allocations, now: j.now, write: func(ctx context.Context, receipt phaseReceipt) error {
 		receipt.Job, receipt.PodUID = j.result.Job, j.result.PodUID
 		receipt.RepositoryID, receipt.Generation = j.result.RepositoryID, j.result.Generation
 		if receipt.Event == "complete" && receipt.Phase == "resolve-source" {
 			receipt.Source = j.sourceResolution
-		}
-		if measureDiskPeak && receipt.Event == "complete" {
-			receipt.DiskPeak = "UNKNOWN"
 		}
 		var key string
 		var err error
@@ -140,7 +152,7 @@ func (j *buildJob) phaseRecorder(store *codegraphbases.Store, measureDiskPeak bo
 func (j *buildJob) recordEnginePhase(ctx context.Context, phase enginePhase) error {
 	return j.receipts.emit(ctx, phaseReceipt{
 		Event: phase.Event, Phase: phase.Name, ObservedAt: j.now().UTC(),
-		WallSeconds: phase.WallSeconds, Counts: phase.Counts,
+		WallSeconds: phase.WallSeconds, Counts: phase.Counts, engine: true,
 	}, 0, false)
 }
 
