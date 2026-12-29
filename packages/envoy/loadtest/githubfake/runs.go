@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"net/http"
+	"path"
 	"strconv"
 	"time"
 )
@@ -68,30 +69,51 @@ func (c *call) checkSuites() answer {
 	return withLink(jsonAnswer(http.StatusOK, map[string]any{"total_count": len(suites), "check_suites": suites[from:to]}), link)
 }
 
-func (c *call) commitWorkflowRuns() answer {
-	runs := []any{}
-	if head := c.request.URL.Query().Get("head_sha"); head != "" {
-		if ci := c.fake.headCI(c.repository(), head); len(ci.runs) > 0 {
-			runs = append(runs, map[string]any{
-				"id": ci.suite, "name": "ci", "path": headWorkflowPath, "run_attempt": 1, "check_suite_id": ci.suite,
-				"head_sha": ci.sha, "head_branch": nil, "event": "pull_request", "status": "completed", "conclusion": "success",
-				"created_at": ci.made, "run_started_at": ci.made, "updated_at": ci.completedAt(), "html_url": ci.runURL(),
-				"repository": ci.repositoryPayload(), "head_repository": ci.repositoryPayload(), "pull_requests": []any{},
-			})
-		}
+func (f *Fake) headRuns(repository, sha string) []workflowRun {
+	ci := f.headCI(repository, sha)
+	if len(ci.runs) == 0 {
+		return nil
 	}
+	run := workflowRun{id: ci.suite, repository: repository, sha: sha, event: "pull_request", began: ci.made, ends: ci.completedAt()}
+	f.runsMu.Lock()
+	defer f.runsMu.Unlock()
+	f.runs[run.id] = run
+	return []workflowRun{run}
+}
+
+func (c *call) listRuns(runs []workflowRun) answer {
+	now := time.Now()
 	from, to, link := paginate(c.request, len(runs))
-	return withLink(jsonAnswer(http.StatusOK, map[string]any{"total_count": len(runs), "workflow_runs": runs[from:to]}), link)
+	page := []any{}
+	for _, run := range runs[from:to] {
+		page = append(page, run.payload(now))
+	}
+	return withLink(jsonAnswer(http.StatusOK, map[string]any{"total_count": len(runs), "workflow_runs": page}), link)
+}
+
+func (c *call) commitWorkflowRuns() answer {
+	head := c.request.URL.Query().Get("head_sha")
+	if head == "" {
+		return c.listRuns(nil)
+	}
+	return c.listRuns(c.fake.headRuns(c.repository(), head))
 }
 
 func (c *call) workflowRuns() answer {
 	q := c.request.URL.Query()
-	head, branch := q.Get("head_sha"), q.Get("branch")
+	head, branch, event := q.Get("head_sha"), q.Get("branch"), q.Get("event")
 	status := q.Get("status")
+	if head != "" && branch == "" && status == "" && path.Base(headWorkflowPath) == c.params["workflow"] {
+		switch event {
+		case "pull_request":
+			return c.listRuns(c.fake.headRuns(c.repository(), head))
+		case "push":
+			return c.listRuns(c.fake.stagedRuns(c.repository(), head))
+		}
+	}
 	if head == "" || branch == "" || (status != "" && status != "in_progress") {
 		return emptyListOf("workflow_runs")(c)
 	}
-	event := q.Get("event")
 	if event == "" {
 		event = "merge_group"
 	}

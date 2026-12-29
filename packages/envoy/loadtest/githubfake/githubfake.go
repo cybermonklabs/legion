@@ -28,7 +28,11 @@
 // check-suites and workflow-runs lists answer, all made, and run in parallel for a minute, a minute
 // before the fake was last told to make every head's CI (CIMadePath), or at 2026-12-01 until it
 // is; and a pull request's reviews are drawn from its head's sha (ReviewCount), each found by its
-// node id too. An unmerged pull request's test merge commit is a commit of its own, whose
+// node id too. The merge bot's own readers find that workflow run too, by the workflow, the event
+// and the head, with its one job ci. A staging push the fake is told of (PushesPath) starts a run of
+// ci.yaml at the pushed commit, which is in progress until Options.StagingRunTime after the push and
+// then passes, whatever the group holds: no staging fails, conflicts or stops at a limit on the
+// copy. An unmerged pull request's test merge commit is a commit of its own, whose
 // parents are the default branch's tip and the pull request's head and whose check runs are drawn
 // by its own sha. A ruleset read by its id holds no rule, as each branch's rules are none, and is
 // revised at the read, so no revision a webhook delivered is newer. A pull request's merge-queue
@@ -60,8 +64,9 @@ import (
 	"time"
 )
 
-// CountsPath is where the fake answers its counts (Counts) as JSON, and MergesPath where it is told
-// of a merge (Merge). LimitsPath switches the limits it answers each installation's token: a PUT of
+// CountsPath is where the fake answers its counts (Counts) as JSON, MergesPath where it is told
+// of a merge (Merge), and PushesPath where it is told of a push of the merge bot's staging (Push).
+// LimitsPath switches the limits it answers each installation's token: a PUT of
 // {"core": N, "graphql": N}, either alone, each a positive count, answers each named counter's limit
 // as N from the next answer on, its remaining count N less the hour's points; a DELETE answers
 // production's again; each answers 200 with the limits answered now, as {"core": N, "graphql": N}.
@@ -76,6 +81,7 @@ const (
 	MergesPath = "/_githubfake/merges"
 	LimitsPath = "/_githubfake/limits"
 	CIMadePath = "/_githubfake/ci-made"
+	PushesPath = "/_githubfake/pushes"
 )
 
 // The token classes a request is counted under, one for each credential kind githubrate's
@@ -118,14 +124,16 @@ const (
 	LatencyNone Latency = "0"
 )
 
-// Options is what a fake serves.
+// Options is what a fake serves. StagingRunTime is how long the run a staging push starts takes
+// (Push), none where it is zero.
 type Options struct {
-	Repositories []string
-	Latency      Latency
-	Sample       *Sample
-	Log          io.Writer
-	Heads        []Head
-	GraphQLCosts []GraphQLCost
+	Repositories   []string
+	Latency        Latency
+	Sample         *Sample
+	Log            io.Writer
+	Heads          []Head
+	GraphQLCosts   []GraphQLCost
+	StagingRunTime time.Duration
 
 	graphQLTableSHA256 string
 }
@@ -175,6 +183,11 @@ type Fake struct {
 	heads         map[string]*repositoryHeads
 	ciMade        atomic.Int64
 	graphQLCosts  map[string][]GraphQLCost
+
+	stagingRunTime time.Duration
+	runsMu         sync.Mutex
+	runs           map[int64]workflowRun
+	staged         map[stagedCommit][]int64
 
 	mu             sync.Mutex
 	draws          *rand.Rand
@@ -235,12 +248,17 @@ func New(options Options) (*Fake, error) {
 		return nil, fmt.Errorf("githubfake: latency %q is neither %q nor %q", options.Latency, LatencySample, LatencyNone)
 	}
 	fake := &Fake{
-		log:          options.Log,
-		started:      time.Now(),
-		byOwner:      map[string]*installation{},
-		byID:         map[int64]*installation{},
-		checkRuns:    sample.checkRunCounts(),
-		heads:        map[string]*repositoryHeads{},
+		log:       options.Log,
+		started:   time.Now(),
+		byOwner:   map[string]*installation{},
+		byID:      map[int64]*installation{},
+		checkRuns: sample.checkRunCounts(),
+		heads:     map[string]*repositoryHeads{},
+		runs:      map[int64]workflowRun{},
+		staged:    map[stagedCommit][]int64{},
+
+		stagingRunTime: options.StagingRunTime,
+
 		draws:        rand.New(rand.NewPCG(drawSeed, drawSeed)),
 		tokens:       map[string]*installation{},
 		requests:     map[string]map[string]int{},
@@ -301,8 +319,8 @@ func ownerOf(repository string) (string, error) {
 }
 
 // ServeHTTP answers r as GitHub would, in the shape the server reads, after the sample's time,
-// counted; or answers the counts at CountsPath, takes a merge at MergesPath, switches the limits
-// it answers at LimitsPath, or makes every head's CI anew at CIMadePath.
+// counted; or answers the counts at CountsPath, takes a merge at MergesPath and a push at
+// PushesPath, switches the limits it answers at LimitsPath, or makes every head's CI anew at CIMadePath.
 func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodGet && r.URL.Path == CountsPath {
 		writeAnswer(w, jsonAnswer(http.StatusOK, f.Counts()))
@@ -310,6 +328,10 @@ func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.Method == http.MethodPost && r.URL.Path == MergesPath {
 		writeAnswer(w, f.takeMerge(r))
+		return
+	}
+	if r.Method == http.MethodPost && r.URL.Path == PushesPath {
+		writeAnswer(w, f.takePush(r))
 		return
 	}
 	switch r.URL.Path {

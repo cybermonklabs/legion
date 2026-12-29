@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -30,18 +31,22 @@ import (
 func serveGoogleStandIn(t *testing.T, certificate tls.Certificate, signer, published *standInKey) string {
 	t.Helper()
 	stub := newStubIdentity(stubIdentityGoogleIssuer, testSignInClient, testSignInSecret, testSignInDomain, signer)
+	return serveStandInTLS(t, certificate, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == stubIdentityKeysPath {
+			stubIdentityJSON(w, http.StatusOK, published.set())
+			return
+		}
+		stub.ServeHTTP(w, r)
+	}))
+}
+
+func serveStandInTLS(t *testing.T, certificate tls.Certificate, handler http.Handler) string {
+	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	server := &http.Server{ReadHeaderTimeout: 10 * time.Second, TLSConfig: &tls.Config{Certificates: []tls.Certificate{certificate}, MinVersion: tls.VersionTLS12},
-		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Path == stubIdentityKeysPath {
-				stubIdentityJSON(w, http.StatusOK, published.set())
-				return
-			}
-			stub.ServeHTTP(w, r)
-		})}
+	server := &http.Server{ReadHeaderTimeout: 10 * time.Second, TLSConfig: &tls.Config{Certificates: []tls.Certificate{certificate}, MinVersion: tls.VersionTLS12}, Handler: handler}
 	go func() { _ = server.ServeTLS(ln, "", "") }()
 	t.Cleanup(func() { _ = server.Close() })
 	return ln.Addr().String()
@@ -54,8 +59,8 @@ func serveGoogleTunnel(t *testing.T, to *atomic.Pointer[string]) string {
 		t.Fatal(err)
 	}
 	server := &http.Server{ReadHeaderTimeout: 10 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodConnect || r.Host != "accounts.google.com:443" {
-			http.Error(w, "the copy's Dispatch reaches Google's sign-in host alone", http.StatusForbidden)
+		if r.Method != http.MethodConnect || !slices.Contains([]string{"accounts.google.com:443", "iamcredentials.googleapis.com:443"}, r.Host) {
+			http.Error(w, "the copy's Dispatch reaches Google's sign-in and IAM Credentials hosts alone", http.StatusForbidden)
 			return
 		}
 		upstream, err := net.Dial("tcp", *to.Load())

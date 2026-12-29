@@ -83,9 +83,6 @@ func TestStubMergeWindowAnswersTheServersOwnClient(t *testing.T) {
 			t.Errorf("a request with %s was answered, or refused otherwise than 400: %v", tc.name, err)
 		}
 	}
-	if _, err := client.Stage(ctx, conflicts.StageRequest{}); err == nil || !strings.Contains(err.Error(), "501") {
-		t.Errorf("the stand-in answered the merge bot's staging, or refused it otherwise than 501: %v", err)
-	}
 	for _, repo := range []string{"acme/widgets", "owner_name/repo", "a/b.git", ".x/y", "-a/b", "a/-b", strings.Repeat("a", 40) + "/x", "a/" + strings.Repeat("b", 101)} {
 		if got, want := stubMergeWindowRepoRule.MatchString(repo), conflicts.CheckRepo(repo) == nil; got != want {
 			t.Errorf("the stand-in takes repository %q: %v, and the worker: %v", repo, got, want)
@@ -94,7 +91,8 @@ func TestStubMergeWindowAnswersTheServersOwnClient(t *testing.T) {
 }
 
 // TestStubMergeWindowArgs: with no sample the answer time is the fallback, the chosen second or
-// -latency, and says why; a negative -latency, an argument and -latency beside -sample are refused.
+// -latency, and says why; a negative -latency, an argument, -latency beside -sample and a
+// -github-fake that is no http(s) URL are refused.
 func TestStubMergeWindowArgs(t *testing.T) {
 	t.Parallel()
 	opts, err := stubMergeWindowArgs(nil)
@@ -108,7 +106,10 @@ func TestStubMergeWindowArgs(t *testing.T) {
 		t.Errorf("-latency 250ms gave %+v and %v", opts, err)
 	}
 	sample := writeStubSample(t, "2026-12-01", "a test", stubMergeWindowLine{Time: time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC), Message: "merge window: answered conflict questions", Duration: "1s"})
-	for _, args := range [][]string{{"-latency", "-1s"}, {"extra"}, {"-sample", sample, "-latency", "2s"}} {
+	if opts, err := stubMergeWindowArgs([]string{"-github-fake", "http://github-fake.ns.svc:9022"}); err != nil || opts.github != "http://github-fake.ns.svc:9022" {
+		t.Errorf("-github-fake gave %+v and %v", opts, err)
+	}
+	for _, args := range [][]string{{"-latency", "-1s"}, {"extra"}, {"-sample", sample, "-latency", "2s"}, {"-github-fake", "github-fake:9022"}} {
 		if _, err := stubMergeWindowArgs(args); err == nil {
 			t.Errorf("stub-merge-window %v was taken", args)
 		}

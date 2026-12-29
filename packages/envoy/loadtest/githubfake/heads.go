@@ -1,7 +1,6 @@
 package githubfake
 
 import (
-	"bytes"
 	"cmp"
 	"context"
 	"crypto/sha256"
@@ -290,25 +289,7 @@ func (f *Fake) merge(told Merge) error {
 // TellMerge tells the fake at base of m with client (POST MergesPath), and refuses any answer but
 // 204, quoting the fake's.
 func TellMerge(ctx context.Context, client *http.Client, base string, m Merge) error {
-	body, err := json.Marshal(m)
-	if err != nil {
-		return err
-	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimSuffix(base, "/")+MergesPath, bytes.NewReader(body))
-	if err != nil {
-		return err
-	}
-	request.Header.Set("Content-Type", "application/json")
-	response, err := client.Do(request)
-	if err != nil {
-		return fmt.Errorf("tell the GitHub fake of the merge of %s#%d: %w", m.Repository, m.Number, err)
-	}
-	defer func() { _ = response.Body.Close() }()
-	if response.StatusCode != http.StatusNoContent {
-		answer, _ := io.ReadAll(io.LimitReader(response.Body, 4096))
-		return fmt.Errorf("tell the GitHub fake of the merge of %s#%d: it answered %s %s", m.Repository, m.Number, response.Status, bytes.TrimSpace(answer))
-	}
-	return nil
+	return tell(ctx, client, strings.TrimSuffix(base, "/")+MergesPath, m, fmt.Sprintf("merge of %s#%d", m.Repository, m.Number))
 }
 
 const selectHeads = `select repo, number, head_sha, state, coalesce(issue_key, '') from pull_request_heads where state in ('open', 'closed', 'merged') order by repo, number`

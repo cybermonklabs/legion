@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -35,6 +36,11 @@ const (
 	stubIdentityTokenPath     = "/token"
 	stubIdentityKeysPath      = "/oauth2/v3/certs"
 	stubIdentityRevokePath    = "/revoke"
+	stubIdentityAccountsPath  = "/v1/projects/-/serviceAccounts/"
+	stubIdentityIDTokenVerb   = ":generateIdToken"
+	stubIdentityMetadataPath  = "/computeMetadata/v1/instance/service-accounts/default/token"
+	stubIdentityMetadataName  = "Metadata-Flavor"
+	stubIdentityMetadataValue = "Google"
 )
 
 const stubIdentityLatencyDefault = time.Second
@@ -101,6 +107,7 @@ type stubIdentityGrant struct {
 type stubIdentity struct {
 	issuer, clientID, clientSecret, domain string
 	key                                    *standInKey
+	machineToken                           string
 	latency                                time.Duration
 	delays                                 *stubDraws[time.Duration]
 
@@ -110,7 +117,7 @@ type stubIdentity struct {
 }
 
 func newStubIdentity(issuer, clientID, clientSecret, domain string, key *standInKey) *stubIdentity {
-	return &stubIdentity{issuer: strings.TrimRight(issuer, "/"), clientID: clientID, clientSecret: clientSecret, domain: domain, key: key,
+	return &stubIdentity{issuer: strings.TrimRight(issuer, "/"), clientID: clientID, clientSecret: clientSecret, domain: domain, key: key, machineToken: rand.Text(),
 		codes: map[string]stubIdentityGrant{}, refresh: map[string]string{}}
 }
 
@@ -126,6 +133,8 @@ func (s *stubIdentity) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.token(w, r)
 	case r.Method == http.MethodPost && r.URL.Path == stubIdentityRevokePath:
 		s.revoke(w, r)
+	case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, stubIdentityAccountsPath) && strings.HasSuffix(r.URL.Path, stubIdentityIDTokenVerb):
+		s.accountIDToken(w, r)
 	default:
 		http.NotFound(w, r)
 	}
@@ -252,6 +261,47 @@ func (s *stubIdentity) token(w http.ResponseWriter, r *http.Request) {
 	stubIdentityJSON(w, http.StatusOK, answer)
 }
 
+func (s *stubIdentity) metadata(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set(stubIdentityMetadataName, stubIdentityMetadataValue)
+	if r.Method != http.MethodGet || r.URL.Path != stubIdentityMetadataPath || r.Header.Get(stubIdentityMetadataName) != stubIdentityMetadataValue {
+		http.NotFound(w, r)
+		return
+	}
+	stubIdentityJSON(w, http.StatusOK, map[string]any{"access_token": s.machineToken, "expires_in": int(stubIdentityTokenLife.Seconds()), "token_type": "Bearer"})
+}
+
+func (s *stubIdentity) accountIDToken(w http.ResponseWriter, r *http.Request) {
+	account := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, stubIdentityAccountsPath), stubIdentityIDTokenVerb)
+	refuse := func(status int, why string) {
+		stubIdentityJSON(w, status, map[string]any{"error": map[string]any{"code": status, "message": why}})
+	}
+	if subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+s.machineToken)) != 1 {
+		refuse(http.StatusUnauthorized, "the call carries no access token of the stand-in's metadata server")
+		return
+	}
+	var body struct {
+		Audience     string `json:"audience"`
+		IncludeEmail bool   `json:"includeEmail"`
+	}
+	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body) != nil || body.Audience == "" || !body.IncludeEmail {
+		refuse(http.StatusBadRequest, "the request names no audience, or leaves the account's email out")
+		return
+	}
+	if !s.wait(r) {
+		return
+	}
+	now := time.Now()
+	token, err := s.key.sign(map[string]any{
+		"iss": s.issuer, "aud": body.Audience, "azp": stubIdentitySubject(account), "sub": stubIdentitySubject(account),
+		"email": account, "email_verified": true, "iat": now.Unix(), "exp": now.Add(stubIdentityTokenLife).Unix(),
+	})
+	if err != nil {
+		refuse(http.StatusInternalServerError, err.Error())
+		return
+	}
+	stubIdentityJSON(w, http.StatusOK, map[string]string{"token": token})
+}
+
 func (s *stubIdentity) revoke(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseForm(); err != nil {
 		stubIdentityOAuthError(w, http.StatusBadRequest, "invalid_request")
@@ -310,17 +360,18 @@ func stubIdentitySample(sample stubSample) (*stubDraws[time.Duration], standIn, 
 }
 
 type stubIdentityOptions struct {
-	listen, issuer, clientID, clientSecret, domain, certOut string
-	hosts                                                   []string
-	latency                                                 time.Duration
-	delays                                                  *stubDraws[time.Duration]
-	answerTime                                              standIn
-	describe                                                bool
+	listen, metadataListen, issuer, clientID, clientSecret, domain, certOut string
+	hosts                                                                   []string
+	latency                                                                 time.Duration
+	delays                                                                  *stubDraws[time.Duration]
+	answerTime                                                              standIn
+	describe                                                                bool
 }
 
 func stubIdentityArgs(args []string) (stubIdentityOptions, error) {
 	fs := newCommandFlagSet("stub-identity", "", "")
 	listen := fs.String("listen", "127.0.0.1:8445", "address to serve https on")
+	metadataListen := fs.String("metadata-listen", "", "address to serve Google's metadata server on over http, the access token of the machine's service account alone: the address GCE_METADATA_HOST names where Dispatch opens its merge bot's session at the secrets broker (none without it)")
 	issuer := fs.String("issuer", stubIdentityGoogleIssuer, "the issuer the stand-in is, which its discovery document, its endpoints and its ID tokens name: Google's, the one Dispatch's DISPATCH_SIGNIN_ISSUER names, whose host the Dispatch pods resolve to the stand-in")
 	clientID := fs.String("client-id", "", "Dispatch's client, the one DISPATCH_SIGNIN_CLIENT_ID names (required, but with -describe)")
 	secretFile := fs.String("client-secret-file", "", "file holding that client's secret, the one DISPATCH_SIGNIN_CLIENT_SECRET holds (required, but with -describe)")
@@ -332,12 +383,14 @@ func stubIdentityArgs(args []string) (stubIdentityOptions, error) {
 		stubIdentityLatencyDefault, "the default is the stated one second")
 	describe := fs.Bool("describe", false, "print the answer time the stand-in applies, as stand-ins.json names it, and exit")
 	fs.Usage = func() {
-		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen stub-identity -client-id <id> -client-secret-file <path> -domain <domain> [-issuer <url>] [-listen <addr>] [-cert-out <pem>] [-host <name or ip>]... [-sample <file> | [-no-record <why>] [-latency <duration>]] [-describe]")
+		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen stub-identity -client-id <id> -client-secret-file <path> -domain <domain> [-issuer <url>] [-listen <addr>] [-metadata-listen <addr>] [-cert-out <pem>] [-host <name or ip>]... [-sample <file> | [-no-record <why>] [-latency <duration>]] [-describe]")
 		_, _ = fmt.Fprintln(fs.Output(), "Serves over https, with a key and a certificate it makes as it starts and keeps in memory, Google's")
 		_, _ = fmt.Fprintln(fs.Output(), "sign-in for Dispatch's client: the discovery document, the authorization endpoint, which signs in the")
 		_, _ = fmt.Fprintln(fs.Output(), "account its login_hint names, the token endpoint's code exchange and refresh, each answer after a time")
 		_, _ = fmt.Fprintln(fs.Output(), "drawn from -sample or after -latency with none, the key set and the revocation endpoint. Resolve the")
-		_, _ = fmt.Fprintln(fs.Output(), "issuer's host to it where Dispatch runs, and trust -cert-out there.")
+		_, _ = fmt.Fprintln(fs.Output(), "issuer's host to it where Dispatch runs, and trust -cert-out there. It also mints the identity token")
+		_, _ = fmt.Fprintln(fs.Output(), "of a service account as IAM Credentials does (generateIdToken), for a caller with the access token")
+		_, _ = fmt.Fprintln(fs.Output(), "-metadata-listen gave: resolve iamcredentials.googleapis.com to it too, with -host naming it.")
 		fs.PrintDefaults()
 	}
 	if err := parseCommandFlags(fs, args); err != nil {
@@ -361,7 +414,7 @@ func stubIdentityArgs(args []string) (stubIdentityOptions, error) {
 	if *certOut == "" {
 		*certOut = filepath.Join(loadtestRoot(), "stub-identity.pem")
 	}
-	opts := stubIdentityOptions{listen: *listen, issuer: strings.TrimRight(*issuer, "/"), clientID: *clientID, clientSecret: secret, domain: *domain,
+	opts := stubIdentityOptions{listen: *listen, metadataListen: *metadataListen, issuer: strings.TrimRight(*issuer, "/"), clientID: *clientID, clientSecret: secret, domain: *domain,
 		certOut: *certOut, hosts: append([]string{at.Hostname()}, hosts...), latency: *answer.latency, describe: *describe}
 	opts.answerTime, err = answer.resolve(fs, "no sample of production's sign-ins was given (-sample), so each answer of the token endpoint waits the stated -latency",
 		func(sample stubSample) (standIn, error) {
@@ -395,12 +448,20 @@ func runStubIdentity(args []string) error {
 	}
 	stub := newStubIdentity(opts.issuer, opts.clientID, opts.clientSecret, opts.domain, key)
 	stub.latency, stub.delays = opts.latency, opts.delays
+	ended := make(chan error, 2)
+	if opts.metadataListen != "" {
+		metadataListener, err := net.Listen("tcp", opts.metadataListen)
+		if err != nil {
+			return err
+		}
+		metadata := &http.Server{Handler: http.HandlerFunc(stub.metadata), ReadHeaderTimeout: 10 * time.Second}
+		standInServing(lg, "http", metadataListener.Addr(), "Google's metadata server, the machine's access token")
+		go func() { ended <- metadata.Serve(metadataListener) }()
+	}
 	server := &http.Server{Handler: countStandIn(stub, lg, func(*http.Request) string { return stubIdentityKey }, stubIdentityKey),
 		ReadHeaderTimeout: 10 * time.Second, TLSConfig: config}
 	standInServing(lg, "https", ln.Addr(), fmt.Sprintf("%s's sign-in for client %s of %s, key %s; certificate %s for %s; %s",
 		opts.issuer, opts.clientID, opts.domain, key.id, opts.certOut, strings.Join(opts.hosts, ", "), opts.answerTime.says()))
-	if err := server.ServeTLS(ln, "", ""); err != nil && !errors.Is(err, http.ErrServerClosed) {
-		return err
-	}
-	return nil
+	go func() { ended <- server.ServeTLS(ln, "", "") }()
+	return <-ended
 }

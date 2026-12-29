@@ -346,12 +346,14 @@ go_library(
         "stepcheck.go",
         "stub_request_lines.go",
         "stubbroker.go",
+        "stubbroker_session.go",
         "stubchat.go",
         "stubembed.go",
         "stubfilestore.go",
         "stubidentity.go",
         "stublegion.go",
         "stubmergewindow.go",
+        "stubmergewindow_staging.go",
         "tables.go",
         "tokens.go",
         "util.go",
@@ -385,6 +387,9 @@ go_library(
         "//packages/envoy/dispatchwire/live",
         "//packages/envoy/httpoutage",
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/cipher/oauthwire",
+        "//packages/envoy/internal/cipher/proof",
+        "//packages/envoy/internal/cipher/record",
         "//packages/envoy/internal/cistore",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
@@ -392,6 +397,7 @@ go_library(
         "//packages/envoy/internal/dispatch/asks",
         "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/bootwork",
+        "//packages/envoy/internal/dispatch/brokertokens",
         "//packages/envoy/internal/dispatch/checkapply",
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/docs",
@@ -1614,13 +1620,16 @@ go_test(
 # gazelle:exclude seedfinish_test.go
 # gazelle:exclude seedfinish_totals_test.go
 # gazelle:exclude signin_e2e_test.go
+# gazelle:exclude stage_e2e_test.go
 # gazelle:exclude standins_test.go
+# gazelle:exclude stubbroker_session_test.go
 # gazelle:exclude stubbroker_test.go
 # gazelle:exclude stubbroker_timing_test.go
 # gazelle:exclude stubchat_test.go
 # gazelle:exclude stubfilestore_test.go
 # gazelle:exclude stubidentity_test.go
 # gazelle:exclude stublegion_test.go
+# gazelle:exclude stubmergewindow_staging_test.go
 # gazelle:exclude stubmergewindow_test.go
 # keep
 go_test(
@@ -1647,13 +1656,16 @@ go_test(
         "seedfinish_test.go",
         "seedfinish_totals_test.go",
         "signin_e2e_test.go",
+        "stage_e2e_test.go",
         "standins_test.go",
+        "stubbroker_session_test.go",
         "stubbroker_test.go",
         "stubbroker_timing_test.go",
         "stubchat_test.go",
         "stubfilestore_test.go",
         "stubidentity_test.go",
         "stublegion_test.go",
+        "stubmergewindow_staging_test.go",
         "stubmergewindow_test.go",
         "testmain_test.go",
     ],
@@ -1684,6 +1696,7 @@ go_test(
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/bootwork",
+        "//packages/envoy/internal/dispatch/brokertokens",
         "//packages/envoy/internal/dispatch/cipher",
         "//packages/envoy/internal/dispatch/files",
         "//packages/envoy/internal/dispatch/identity",

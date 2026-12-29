@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"maps"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"slices"
 	"strings"
@@ -102,16 +104,20 @@ type stubBroker struct {
 	introspections map[string]json.RawMessage
 	latency        time.Duration
 	draws          *stubDraws[time.Duration]
+	github         *url.URL
 	lg             *log.Logger
 }
 
 func (s *stubBroker) handler() http.Handler {
 	mux := http.NewServeMux()
-	for _, route := range slices.Sorted(maps.Keys(stubBrokerRoutes)) {
-		answer := stubBrokerRoutes[route]
+	routes := maps.Clone(stubBrokerRoutes)
+	maps.Copy(routes, stubBrokerSessionRoutes)
+	for _, route := range slices.Sorted(maps.Keys(routes)) {
+		answer := routes[route]
+		_, proves := stubBrokerSessionRoutes[route]
 		mux.HandleFunc(route, func(w http.ResponseWriter, r *http.Request) {
 			status, body := http.StatusUnauthorized, any(stubBrokerRefusal{Code: "UNAUTHORIZED", Error: "the call carries no bearer the stand-in admits"})
-			if route == stubBrokerMetadata || r.Header.Get("Authorization") == "Bearer "+s.token {
+			if route == stubBrokerMetadata || proves || r.Header.Get("Authorization") == "Bearer "+s.token {
 				status, body = answer(s, r)
 			}
 			wait := s.latency
@@ -129,7 +135,14 @@ func (s *stubBroker) handler() http.Handler {
 			}
 		})
 	}
-	return countStandIn(mux, s.lg, func(*http.Request) string { return stubBrokerKey }, stubBrokerKey)
+	counted := countStandIn(mux, s.lg, func(*http.Request) string { return stubBrokerKey }, stubBrokerKey)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodConnect || r.URL.IsAbs() {
+			s.proxy(w, r)
+			return
+		}
+		counted.ServeHTTP(w, r)
+	})
 }
 
 func (s *stubBroker) introspect(r *http.Request) (int, any) {
@@ -170,6 +183,10 @@ func stubBrokerSample(sample stubSample) (*stubDraws[time.Duration], standIn, er
 
 type stubBrokerOptions struct {
 	listen         string
+	tlsListen      string
+	tlsDir         string
+	hosts          []string
+	github         *url.URL
 	token          string
 	introspections map[string]json.RawMessage
 	latency        time.Duration
@@ -181,6 +198,11 @@ type stubBrokerOptions struct {
 func stubBrokerArgs(args []string) (stubBrokerOptions, error) {
 	fs := newCommandFlagSet("stub-broker", "", "")
 	listen := fs.String("listen", "127.0.0.1:8781", "address to serve http on, the address DISPATCH_AGENT_SECRETS_URL names")
+	tlsListen := fs.String("tls-listen", "", "address to serve the same routes on over https, the address DISPATCH_BROKER_URL names, since Dispatch opens its merge bot's session at an https broker alone (none without it)")
+	tlsDir := fs.String("tls-dir", "", "directory of -tls-listen's cert.pem and key.pem, made at the first start and read at the next, so a restart keeps the certificate a running Dispatch trusts (required with -tls-listen)")
+	var hosts standInHosts
+	fs.Var(&hosts, "host", "a name or IP that certificate covers, such as the stand-in's Service; repeatable (default "+strings.Join(standInDefaultHosts, ", ")+")")
+	github := fs.String("github-fake", "", "URL of loadgen github-fake, the one place the broker's airlock proxy, which -listen serves too, carries a request to (nowhere without it)")
 	var tokenGiven removedFlag
 	tokenFile := fs.String("token-file", "", "file holding the bearer every call must carry, the token DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE holds (required, but with -describe)")
 	tokenGiven.register(fs, "token", "-token-file")
@@ -189,14 +211,21 @@ func stubBrokerArgs(args []string) (stubBrokerOptions, error) {
 		stubBrokerLatencyDefault, "the default is the one fallback every stand-in states")
 	describe := fs.Bool("describe", false, "print the answer time the stand-in applies, as stand-ins.json names it, and exit")
 	fs.Usage = func() {
-		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen stub-broker -token-file <path> [-listen <addr>] [-introspections <file>] [-sample <file> | [-no-record <why>] [-latency <duration>]] [-describe]")
+		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen stub-broker -token-file <path> [-listen <addr>] [-tls-listen <addr> -tls-dir <dir> [-host <name or ip>]...] [-github-fake <url>] [-introspections <file>] [-sample <file> | [-no-record <why>] [-latency <duration>]] [-describe]")
 		_, _ = fmt.Fprintln(fs.Output(), "Serves over http the secrets broker's routes Dispatch calls (its credential pages' relays, its")
 		_, _ = fmt.Fprintln(fs.Output(), "metadata and token introspection), holding no record, each after a time drawn from -sample or")
-		_, _ = fmt.Fprintln(fs.Output(), "after -latency with none: point Dispatch's DISPATCH_AGENT_SECRETS_URL at it.")
+		_, _ = fmt.Fprintln(fs.Output(), "after -latency with none: point Dispatch's DISPATCH_AGENT_SECRETS_URL at it. It also trades the")
+		_, _ = fmt.Fprintln(fs.Output(), "merge bot's Google identity token for a session and releases it a placeholder of each of the merge")
+		_, _ = fmt.Fprintln(fs.Output(), "bot's profiles, which its airlock proxy carries to -github-fake: point DISPATCH_BROKER_URL at")
+		_, _ = fmt.Fprintln(fs.Output(), "-tls-listen and DISPATCH_BROKER_PROXY_URL at -listen.")
 		_, _ = fmt.Fprintln(fs.Output(), "With -sample, "+stubBrokerIntrospectionTiming+".")
 		fs.PrintDefaults()
 	}
 	if err := parseCommandFlags(fs, args); err != nil {
+		return stubBrokerOptions{}, err
+	}
+	fake, err := stubBrokerGitHub(*github)
+	if err != nil {
 		return stubBrokerOptions{}, err
 	}
 	var token string
@@ -208,10 +237,12 @@ func stubBrokerArgs(args []string) (stubBrokerOptions, error) {
 		return stubBrokerOptions{}, fmt.Errorf("unexpected argument %q", fs.Arg(0))
 	case *listen == "":
 		return stubBrokerOptions{}, errors.New("-listen is required")
+	case *tlsListen != "" && *tlsDir == "":
+		return stubBrokerOptions{}, errors.New("-tls-listen needs -tls-dir, where its certificate is kept")
 	case token == "" && !*describe:
 		return stubBrokerOptions{}, errors.New("-token-file is required: the bearer Dispatch presents (DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE)")
 	}
-	opts := stubBrokerOptions{listen: *listen, token: token, latency: *answer.latency, describe: *describe}
+	opts := stubBrokerOptions{listen: *listen, tlsListen: *tlsListen, tlsDir: *tlsDir, hosts: hosts, github: fake, token: token, latency: *answer.latency, describe: *describe}
 	if *introspectionsFile != "" {
 		raw, err := os.ReadFile(*introspectionsFile)
 		if err != nil {
@@ -229,7 +260,6 @@ func stubBrokerArgs(args []string) (stubBrokerOptions, error) {
 			}
 		}
 	}
-	var err error
 	opts.answerTime, err = answer.resolve(fs, stubBrokerAnswerTimeWhyNone, func(sample stubSample) (standIn, error) {
 		var in standIn
 		var err error
@@ -255,14 +285,28 @@ func runStubBroker(args []string) error {
 	if err != nil {
 		return err
 	}
-	broker := &stubBroker{token: opts.token, introspections: opts.introspections, latency: opts.latency, draws: opts.draws, lg: lg}
+	broker := &stubBroker{token: opts.token, introspections: opts.introspections, latency: opts.latency, draws: opts.draws, github: opts.github, lg: lg}
 	server := &http.Server{Handler: broker.handler(), ReadHeaderTimeout: 10 * time.Second}
+	ended := make(chan error, 2)
+	if opts.tlsListen != "" {
+		certificate, err := standInKeptCertificate(opts.tlsDir, opts.hosts, time.Now())
+		if err != nil {
+			return err
+		}
+		tlsListener, err := net.Listen("tcp", opts.tlsListen)
+		if err != nil {
+			return err
+		}
+		secure := &http.Server{Handler: server.Handler, ReadHeaderTimeout: server.ReadHeaderTimeout,
+			TLSConfig: &tls.Config{Certificates: []tls.Certificate{certificate}, MinVersion: tls.VersionTLS12}}
+		standInServing(lg, "https", tlsListener.Addr(), "the same routes, its certificate kept in "+opts.tlsDir)
+		go func() { ended <- secure.ServeTLS(tlsListener, "", "") }()
+	}
 	if opts.answerTime.AnswerTime == standInSample {
 		lg.Print(stubBrokerIntrospectionTiming)
 	}
-	standInServing(lg, "http", ln.Addr(), fmt.Sprintf("the secrets broker's %d routes Dispatch calls, holding no record; %s", len(stubBrokerRoutes), opts.answerTime.says()))
-	if err := server.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
-		return err
-	}
-	return nil
+	standInServing(lg, "http", ln.Addr(), fmt.Sprintf("the secrets broker's %d routes Dispatch calls, holding no record, and the merge bot's %d of its session; %s",
+		len(stubBrokerRoutes), len(stubBrokerSessionRoutes), opts.answerTime.says()))
+	go func() { ended <- server.Serve(ln) }()
+	return <-ended
 }

@@ -9,6 +9,7 @@ import (
 	"maps"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"regexp"
 	"slices"
@@ -81,11 +82,13 @@ type stubMergeWindowForwardAnswer struct {
 type stubMergeWindow struct {
 	latency time.Duration
 	delays  *stubDraws[time.Duration]
+	github  string
+	client  *http.Client
 	lg      *log.Logger
 }
 
 func (s *stubMergeWindow) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	status, body, questions := s.answer(r)
+	status, body, asked := s.answer(r)
 	wait := s.latency
 	if s.delays != nil {
 		wait = s.delays.draw(r.URL.Path)
@@ -93,7 +96,13 @@ func (s *stubMergeWindow) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if status == http.StatusOK && !standInWait(r, wait) {
 		return
 	}
-	s.lg.Printf("%s %s: %d questions, HTTP %d after %s", r.Method, r.URL.Path, questions, status, wait)
+	if pushed, ok := body.(stubMergeWindowPush); ok {
+		body = pushed.answer
+		if err := s.tellPush(r.Context(), pushed.push); err != nil {
+			status, body = http.StatusInternalServerError, err.Error()
+		}
+	}
+	s.lg.Printf("%s %s of %d: HTTP %d after %s", r.Method, r.URL.Path, asked, status, wait)
 	if status != http.StatusOK {
 		http.Error(w, body.(string), status)
 		return
@@ -146,8 +155,12 @@ func (s *stubMergeWindow) answer(r *http.Request) (int, any, int) {
 			answers[i] = stubMergeWindowForwardAnswer{Pair: p, ForwardMergeOnly: true, BaseMergesOnly: true, ConflictMerges: []string{}}
 		}
 		return http.StatusOK, map[string]any{"answers": answers}, len(req.Pairs)
+	case stubMergeWindowStagingRoute:
+		return s.stage(r)
+	case stubMergeWindowDeleteRefsRoute:
+		return stubMergeWindowDeleteRefs(r)
 	default:
-		return http.StatusNotImplemented, "the stand-in answers only the conflict and forward-merge questions; the merge bot's staging is no mode production runs", 0
+		return http.StatusNotImplemented, "the stand-in answers only the conflict and forward-merge questions, a staging and the deletion of staging refs", 0
 	}
 }
 
@@ -221,6 +234,7 @@ type stubMergeWindowOptions struct {
 	latency    time.Duration
 	delays     *stubDraws[time.Duration]
 	answerTime standIn
+	github     string
 	describe   bool
 }
 
@@ -229,25 +243,31 @@ func stubMergeWindowArgs(args []string) (stubMergeWindowOptions, error) {
 	listen := fs.String("listen", "127.0.0.1:8780", "address to serve http on, the address DISPATCH_MERGE_WINDOW_WORKER_URL names")
 	answer := addStandInAnswerFlags(fs, "", "each line the jsonPayload of the worker's \"merge window: answered conflict questions\" or \"merge window: answered forward-merge questions\" line, holding only "+strings.Join(stubMergeWindowSampleFields, ", "),
 		stubMergeWindowLatencyDefault, "the default is chosen, about one blobless fetch of a batch's commits from GitHub and its tree merges")
+	github := fs.String("github-fake", "", "URL of loadgen github-fake, which each push of a staging is told to, so its commit's run of ci.yaml starts there; with none a push is answered 500")
 	describe := fs.Bool("describe", false, "print the answer time the stand-in applies, as stand-ins.json names it, and exit")
 	fs.Usage = func() {
-		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen stub-merge-window [-listen <addr>] [-sample <file> | [-no-record <why>] [-latency <duration>]] [-describe]")
-		_, _ = fmt.Fprintln(fs.Output(), "Serves the merge window's conflict worker's two question routes over http, answering each conflict")
-		_, _ = fmt.Fprintln(fs.Output(), "question clean and each forward-merge pair a merge of the base alone, after a time drawn from")
-		_, _ = fmt.Fprintln(fs.Output(), "-sample, or after -latency with none: point Dispatch's DISPATCH_MERGE_WINDOW_WORKER_URL at it where")
-		_, _ = fmt.Fprintln(fs.Output(), "no worker can fetch the repositories' commits.")
+		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen stub-merge-window [-listen <addr>] [-github-fake <url>] [-sample <file> | [-no-record <why>] [-latency <duration>]] [-describe]")
+		_, _ = fmt.Fprintln(fs.Output(), "Serves the merge window's conflict worker's routes over http: each conflict question is answered")
+		_, _ = fmt.Fprintln(fs.Output(), "clean, each forward-merge pair a merge of the base alone, and each staging of the merge bot a clean")
+		_, _ = fmt.Fprintln(fs.Output(), "merge of every member at commits made from the request alone, whose push starts a run at")
+		_, _ = fmt.Fprintln(fs.Output(), "-github-fake, each after a time drawn from -sample, or after -latency with none. The worker logs no")
+		_, _ = fmt.Fprintln(fs.Output(), "time of a staging, so a staging's time is drawn from the sampled questions'. Point Dispatch's")
+		_, _ = fmt.Fprintln(fs.Output(), "DISPATCH_MERGE_WINDOW_WORKER_URL at it where no worker can fetch the repositories' commits.")
 		fs.PrintDefaults()
 	}
 	if err := parseCommandFlags(fs, args); err != nil {
 		return stubMergeWindowOptions{}, err
 	}
+	fake, fakeErr := url.Parse(*github)
 	switch {
 	case fs.NArg() > 0:
 		return stubMergeWindowOptions{}, fmt.Errorf("unexpected argument %q", fs.Arg(0))
 	case *listen == "":
 		return stubMergeWindowOptions{}, errors.New("-listen is required")
+	case *github != "" && (fakeErr != nil || (fake.Scheme != "http" && fake.Scheme != "https") || fake.Host == ""):
+		return stubMergeWindowOptions{}, fmt.Errorf("-github-fake %q is no absolute http(s) URL", *github)
 	}
-	opts := stubMergeWindowOptions{listen: *listen, latency: *answer.latency, describe: *describe}
+	opts := stubMergeWindowOptions{listen: *listen, latency: *answer.latency, github: *github, describe: *describe}
 	var err error
 	opts.answerTime, err = answer.resolve(fs, "no sample of production's merge window worker's answers was given (-sample), so each request waits the stated -latency",
 		func(sample stubSample) (standIn, error) {
@@ -275,9 +295,10 @@ func runStubMergeWindow(args []string) error {
 	if err != nil {
 		return err
 	}
-	handler := countStandIn(&stubMergeWindow{latency: opts.latency, delays: opts.delays, lg: lg}, lg, func(*http.Request) string { return stubMergeWindowKey }, stubMergeWindowKey)
+	handler := countStandIn(&stubMergeWindow{latency: opts.latency, delays: opts.delays, github: opts.github, client: http.DefaultClient, lg: lg}, lg, func(*http.Request) string { return stubMergeWindowKey }, stubMergeWindowKey)
 	server := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second}
-	standInServing(lg, "http", ln.Addr(), fmt.Sprintf("%s and %s, answering each question clean; %s", stubMergeWindowConflictsRoute, stubMergeWindowForwardMergesRoute, opts.answerTime.says()))
+	standInServing(lg, "http", ln.Addr(), fmt.Sprintf("%s, %s, %s and %s, answering each question and each staging clean; %s",
+		stubMergeWindowConflictsRoute, stubMergeWindowForwardMergesRoute, stubMergeWindowStagingRoute, stubMergeWindowDeleteRefsRoute, opts.answerTime.says()))
 	if err := server.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}

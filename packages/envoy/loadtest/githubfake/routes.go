@@ -302,7 +302,7 @@ var routes = compile([]route{
 	{method: "GET", pattern: "/repos/{owner}/{repo}/actions/runs/{run}/attempts/{attempt}", answer: func(c *call) answer {
 		return c.workflowRun(c.params["attempt"])
 	}},
-	{method: "GET", pattern: "/repos/{owner}/{repo}/actions/runs/{run}/attempts/{attempt}/jobs", answer: emptyListOf("jobs")},
+	{method: "GET", pattern: "/repos/{owner}/{repo}/actions/runs/{run}/attempts/{attempt}/jobs", answer: (*call).attemptJobs},
 	{method: "GET", pattern: "/repos/{owner}/{repo}/actions/runs/{run}/artifacts", answer: emptyListOf("artifacts")},
 	{method: "GET", pattern: "/repos/{owner}/{repo}/actions/jobs/{job}", answer: (*call).workflowJob},
 	{method: "GET", pattern: "/repos/{owner}/{repo}/actions/artifacts/{artifact}/zip", answer: func(*call) answer { return notFound() }},

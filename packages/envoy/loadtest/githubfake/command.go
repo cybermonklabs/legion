@@ -18,7 +18,7 @@ import (
 )
 
 // Synopsis is the usage line of `loadgen github-fake`.
-const Synopsis = "-repos <owner/name>[,<owner/name>...] [-pg-file <path>] [-graphql-costs <path>] [-listen :9022] [-latency sample|0]"
+const Synopsis = "-repos <owner/name>[,<owner/name>...] [-pg-file <path>] [-graphql-costs <path>] [-staging-run-time 10m] [-listen :9022] [-latency sample|0]"
 
 // Description is the help of `loadgen github-fake`.
 var Description = fmt.Sprintf(`Serves the load stack's GitHub until SIGINT or SIGTERM: the API a Dispatch server reaches when its
@@ -47,7 +47,10 @@ pull requests finds its merged heads; without it every pull request is open and 
 POST of a merge to %s (the merges driver of loadgen run sends one before it
 publishes the merge) closes that pull request as merged by its author, with its labels, moves the
 default branch to the merge's commit (MergeCommitSHA) and is found by that search; a comparison of two
-commits answers from where the heads and those merges put them. A path no route names, and a
+commits answers from where the heads and those merges put them. A POST of a push to %s (loadgen
+stub-merge-window sends one where the merge bot pushes a staging) starts a run of ci.yaml at the
+pushed commit, whose one job ci passes -staging-run-time after the push. That time is chosen
+(%s where it is not given): no record of production's staged runs was read for it. A path no route names, and a
 GraphQL query of a field or a fragment's type the fake does not hold, is answered 501 and counted
 unhandled, so a call the fake misses shows as a count.
 
@@ -73,7 +76,7 @@ limit switch and each making of the heads' CI. It counts no request to %s or %s.
 cluster.sh up --github-fake sample|0 --github-fake-image <ref> runs it as the Deployment and Service
 github-fake of the loadtest image, reading the copy's database, and results-load.sh runs it beside
 its stack.`,
-	CoreLimit, GraphQLLimit, LimitsPath, CIMadePath, MergesPath, TokenInstallation, TokenAppJWT, TokenUser, TokenUnknown, TokenNone, CountsPath,
+	CoreLimit, GraphQLLimit, LimitsPath, CIMadePath, MergesPath, PushesPath, StagingRunTimeDefault, TokenInstallation, TokenAppJWT, TokenUser, TokenUnknown, TokenNone, CountsPath,
 	LimitsPath, CIMadePath)
 
 // Flags are github-fake's flags on a flag set (RegisterFlags), read once the set has parsed
@@ -81,10 +84,12 @@ its stack.`,
 type Flags struct {
 	set                                          *flag.FlagSet
 	listen, latency, repos, pgFile, graphQLCosts *string
+	stagingRunTime                               *time.Duration
 }
 
 // RegisterFlags defines github-fake's flags on fs: -listen, -latency sample|0, -repos, the copy's
-// repositories as owner/name, comma separated, -pg-file for the copy's database, and -graphql-costs.
+// repositories as owner/name, comma separated, -pg-file for the copy's database, -graphql-costs and
+// -staging-run-time.
 func RegisterFlags(fs *flag.FlagSet) *Flags {
 	return &Flags{
 		set:          fs,
@@ -93,6 +98,8 @@ func RegisterFlags(fs *flag.FlagSet) *Flags {
 		repos:        fs.String("repos", "", "the copy's repositories, owner/name, comma separated: one installation for each owner (required)"),
 		pgFile:       fs.String("pg-file", "", "file holding the Postgres URL of the copy's dispatch database, whose open, closed and merged pull request heads the fake reads once at start: each open head is an open pull request the fake lists, each closed one is answered closed, and each merged head is one its search finds (none without it)"),
 		graphQLCosts: fs.String("graphql-costs", "", "JSON file holding GraphQL point costs: array of {kind, query_sha256, variables?, cost, source}; first match in file order sets rateLimit.cost and GraphQL point charges, and unmatched queries charge 1 point and count unpriced by query SHA-256"),
+
+		stagingRunTime: fs.Duration("staging-run-time", StagingRunTimeDefault, "how long the run of ci.yaml a push of the merge bot's staging starts takes until it passes, a chosen value"),
 	}
 }
 
@@ -127,7 +134,10 @@ func (f *Flags) Command(ctx context.Context) (Command, error) {
 	if len(repositories) == 0 {
 		return Command{}, errors.New("-repos names no repository: the fake serves an installation for each owner they name")
 	}
-	options := Options{Repositories: repositories, Latency: latency}
+	if *f.stagingRunTime <= 0 {
+		return Command{}, fmt.Errorf("-staging-run-time %s: want a time above 0", *f.stagingRunTime)
+	}
+	options := Options{Repositories: repositories, Latency: latency, StagingRunTime: *f.stagingRunTime}
 	if *f.pgFile != "" {
 		raw, err := os.ReadFile(*f.pgFile)
 		if err != nil {
@@ -195,7 +205,7 @@ func Serve(ctx context.Context, command Command, log io.Writer) error {
 	for _, held := range fake.installations {
 		installations = append(installations, held.label+"="+held.owner)
 	}
-	_, _ = fmt.Fprintf(log, "githubfake: listening on %s, latency %s, installations %s, heads %d\n", listener.Addr(), command.Options.Latency, strings.Join(installations, " "), len(command.Options.Heads))
+	_, _ = fmt.Fprintf(log, "githubfake: listening on %s, latency %s, installations %s, heads %d, a staged run passes after %s\n", listener.Addr(), command.Options.Latency, strings.Join(installations, " "), len(command.Options.Heads), command.Options.StagingRunTime)
 	server := &http.Server{Handler: fake, ReadHeaderTimeout: 10 * time.Second}
 	stopped := make(chan error, 1)
 	go func() {

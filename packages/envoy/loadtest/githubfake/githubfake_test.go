@@ -1509,9 +1509,15 @@ func TestTheCommandServesTheFakeUntilItsContextEnds(t *testing.T) {
 	for _, args := range [][]string{
 		{"-latency", "sample"}, {"-latency", "fast", "-repos", "acme/widgets"}, {"-repos", "acme"},
 		{"-repos", "acme/widgets", "-pg-file", filepath.Join(t.TempDir(), "absent")}, {"-repos", "acme/widgets", "-pg-file", empty},
+		{"-repos", "acme/widgets", "-staging-run-time", "0s"},
 	} {
 		if _, err := githubfake.ParseCommand(t.Context(), args); err == nil {
-			t.Errorf("ParseCommand(%q) took it; want a refusal: no -repos, a -latency other than sample or 0, a repository that is not owner/name, or a -pg-file it cannot read", args)
+			t.Errorf("ParseCommand(%q) took it; want a refusal: no -repos, a -latency other than sample or 0, a repository that is not owner/name, a -pg-file it cannot read, or a -staging-run-time of no time", args)
+		}
+	}
+	for want, args := range map[time.Duration][]string{10 * time.Minute: nil, 90 * time.Second: {"-staging-run-time", "90s"}} {
+		if command, err := githubfake.ParseCommand(t.Context(), append([]string{"-repos", "acme/widgets"}, args...)); err != nil || command.Options.StagingRunTime != want {
+			t.Errorf("ParseCommand(%q) gave a staged run %s, %v; want %s", args, command.Options.StagingRunTime, err, want)
 		}
 	}
 }

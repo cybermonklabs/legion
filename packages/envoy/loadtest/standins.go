@@ -12,6 +12,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io/fs"
 	"log"
 	"math"
 	"math/big"
@@ -522,6 +523,40 @@ func standInCertificate(hosts []string, now time.Time) (tls.Certificate, []byte,
 	}
 	block := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
 	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}, block, nil
+}
+
+func standInKeptCertificate(dir string, hosts []string, now time.Time) (tls.Certificate, error) {
+	if len(hosts) == 0 {
+		hosts = standInDefaultHosts
+	}
+	certPath, keyPath := filepath.Join(dir, "cert.pem"), filepath.Join(dir, "key.pem")
+	kept, err := tls.LoadX509KeyPair(certPath, keyPath)
+	if err == nil {
+		for _, host := range hosts {
+			if err := kept.Leaf.VerifyHostname(host); err != nil {
+				return tls.Certificate{}, fmt.Errorf("the certificate kept in %s: %w", dir, err)
+			}
+		}
+		return kept, nil
+	}
+	if !errors.Is(err, fs.ErrNotExist) {
+		return tls.Certificate{}, fmt.Errorf("the certificate kept in %s: %w", dir, err)
+	}
+	made, certPEM, err := standInCertificate(hosts, now)
+	if err != nil {
+		return tls.Certificate{}, err
+	}
+	key, err := x509.MarshalPKCS8PrivateKey(made.PrivateKey)
+	if err != nil {
+		return tls.Certificate{}, fmt.Errorf("encode the certificate's key: %w", err)
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return tls.Certificate{}, err
+	}
+	if err := os.WriteFile(keyPath, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: key}), 0o600); err != nil {
+		return tls.Certificate{}, err
+	}
+	return made, os.WriteFile(certPath, certPEM, 0o644)
 }
 
 func listenStandInTLS(addr string, hosts []string, certOut string) (net.Listener, *tls.Config, []byte, error) {

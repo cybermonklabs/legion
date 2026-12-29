@@ -44,7 +44,7 @@ func hubSeriesCounts(base string) (dirty, recompute float64, err error) {
 	return page.series[dispatchapi.DeliveryViewDirtyAgeMetric+"_count"], page.series[dispatchapi.DeliveryViewRecomputeMetric+"_count"], nil
 }
 
-func startMergesE2EDispatch(t *testing.T, databaseURL, natsURL, github string) (string, *cmdtest.Process) {
+func startMergesE2EDispatch(t *testing.T, databaseURL, natsURL, github string, env ...string) (string, *cmdtest.Process) {
 	t.Helper()
 	binary := cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-dispatch", Target: "../cmd/dispatch"})
 	home := t.TempDir()
@@ -52,14 +52,14 @@ func startMergesE2EDispatch(t *testing.T, databaseURL, natsURL, github string) (
 	_, pemText := githubtest.Key(t)
 	server := exec.Command(binary)
 	server.Dir = home
-	server.Env = []string{
-		"PATH=" + os.Getenv("PATH"), "HOME=" + home, "XDG_CONFIG_HOME=" + home, "XDG_DATA_HOME=" + home,
-		"DATABASE_URL=" + databaseURL, "DISPATCH_AGENT_TOKEN=" + rand.Text(),
+	server.Env = append(env,
+		"PATH="+os.Getenv("PATH"), "HOME="+home, "XDG_CONFIG_HOME="+home, "XDG_DATA_HOME="+home,
+		"DATABASE_URL="+databaseURL, "DISPATCH_AGENT_TOKEN="+rand.Text(),
 		"DISPATCH_IDENTITY=header:X-Dispatch-User", "DISPATCH_IDENTITY_HEADER_TRUSTED=1",
-		"DISPATCH_LISTEN_HOST=127.0.0.1", "DISPATCH_PORT=" + strconv.Itoa(port.Port), "DISPATCH_WEB_DIST=" + home,
-		"NATS_URLS=" + natsURL,
-		"DISPATCH_APP_CLIENT_ID=Iv1.merges-e2e", "DISPATCH_APP_PEM_B64=" + pemText, "DISPATCH_GITHUB_API_BASE=" + github,
-	}
+		"DISPATCH_LISTEN_HOST=127.0.0.1", "DISPATCH_PORT="+strconv.Itoa(port.Port), "DISPATCH_WEB_DIST="+home,
+		"NATS_URLS="+natsURL,
+		"DISPATCH_APP_CLIENT_ID=Iv1.merges-e2e", "DISPATCH_APP_PEM_B64="+pemText, "DISPATCH_GITHUB_API_BASE="+github,
+	)
 	port.Pass(server, "DISPATCH_LISTEN_FD")
 	process := cmdtest.Start(t, "envoy-dispatch", server)
 	t.Cleanup(func() {
