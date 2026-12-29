@@ -424,10 +424,8 @@ func (r *childArchitectRig) lifecycle(move intake.DispatchIssue) {
 	// Dispatch commits a notice of the stop on the own log of each open descendant with the stop
 	// (queueDescendantStops), and the daemon takes each notice as its own notification.
 	for _, recipient := range recipients {
-		notice := r.board.notice(recipient, move, cause)
-		if err := r.queue.applyStopReached(r.admissionCtx(r.ctx), notice); err != nil {
-			r.t.Fatalf("the task issue queue's apply of the notice on %s of the stop of %s: %v", recipient, move.Key, err)
-		}
+		// CONTROL, not for merge: the notice is on the board and its delivery is dropped.
+		_ = r.board.notice(recipient, move, cause)
 	}
 }
 
