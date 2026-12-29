@@ -21,7 +21,14 @@ function can(turn: Turn, pace: Pace): boolean {
 }
 export function callList(turn: Turn): void {
   const end = turn.state.end;
-  if (end !== undefined && (end.sent || turn.now >= end.sendAt || turn.state.follows.due === undefined || !owed(turn.state))) return;
+  if (
+    end !== undefined &&
+    (end.sent ||
+      turn.now >= end.sendAt ||
+      turn.state.follows.due === undefined ||
+      !owed(turn.state))
+  )
+    return;
   if (!can(turn, turn.state.lanes.list)) return;
   const follows =
     turn.state.follows.open === undefined ? turn.state.follows : retryList(turn.state.follows);

@@ -6,8 +6,15 @@ import { known } from "./native-session-step.test";
 
 test("GP1: one gap-only receipt restores every standing mailbox place", () => {
   const rig = new Rig().start().answer("mail", page([copy(1)]));
-  rig.word("m1", "handled"); ack(rig);
-  rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail: { ...known(1n), gaps: true } }).run();
+  rig.word("m1", "handled");
+  ack(rig);
+  rig
+    .event({
+      kind: "heartbeat",
+      fence: heartbeatFence(rig.state),
+      mail: { ...known(1n), gaps: true },
+    })
+    .run();
   rig.answer("mail", page([], 1n, { gaps: [gap()] }));
   giveGap(rig, "handled");
   expect(currentReceipt(rig).places.get(session)).toEqual({ seq: 1n, log_seq: 10n, log_id: "l1" });

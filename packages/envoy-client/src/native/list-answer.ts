@@ -2,6 +2,8 @@ import type { SessionList, SessionListResult } from "@legion/contracts/envoy-nat
 import { chain, type Follows, type ListCall, type PendingChange } from "./follows";
 import {
   isAnswerBeingSaved,
+  listAt,
+  listBase,
   queueNews,
   type SessionNews,
   type TopicChange,
@@ -26,7 +28,8 @@ export function takeAnswer(
   const { otherList, ...rest } = counted(state, call);
   const next =
     otherList !== undefined && call.call <= otherList.after ? { ...rest, otherList } : rest;
-  if (answer.status === "no_list") return askWhole(next, call);
+  const isKnown = next.due === "whole" && !call.whole;
+  if (answer.status === "no_list") return isKnown ? next : askWhole(next, call);
   if (answer.status === "stored") return takeStored(state, next, call, answer, now, random);
   return takeChanged(state, next, call, answer);
 }
@@ -58,7 +61,7 @@ function splitCall(state: Follows, call: ListCall): Follows {
 function askWhole(state: Follows, { base, topics }: ListCall): Follows {
   if (base !== null) {
     const { firstPageHadGap, ...asked } = state;
-    const at = { logId: base.log_id, listSeq: base.list_seq };
+    const at = listAt(base);
     const isMarked = state.listWasAsked && !state.news.some(({ news }) => news.listAskIsOver);
     const next: Follows = { ...asked, due: "whole", whole: { at, topics } };
     return isMarked ? next : queueNews(next, { listWasAsked: true });
@@ -119,6 +122,7 @@ function takeStored(
 
 function adopt(state: Follows, call: ListCall, answer: Taken): Follows {
   const { log_id, list_seq, list_id } = answer.list;
+  const base = listBase(listAt(answer.list));
   const { firstList } = state;
   const isFirst =
     firstList === undefined || firstList.log_id !== log_id
@@ -126,8 +130,8 @@ function adopt(state: Follows, call: ListCall, answer: Taken): Follows {
       : list_seq < firstList.list_seq;
   return {
     ...state,
-    base: { log_id, list_seq, list_id },
-    ...(isFirst ? { firstList: { log_id, list_seq } } : {}),
+    base: { ...base, list_id },
+    ...(isFirst ? { firstList: base } : {}),
     list: answer.list,
   };
 }
@@ -231,8 +235,8 @@ function differences(
 
 function listNews(state: Follows, list: SessionList): Pick<SessionNews, "list"> {
   if (isSameList(state.list, list)) return {};
-  const { topics, leaves_out: leavesOut, log_id: logId, list_seq: listSeq } = list;
-  return { list: { topics, leavesOut, at: { logId, listSeq } } };
+  const { topics, leaves_out: leavesOut } = list;
+  return { list: { topics, leavesOut, at: listAt(list) } };
 }
 
 const isPartOf = (word: PendingChange | undefined, id: string): boolean =>

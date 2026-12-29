@@ -333,7 +333,8 @@ function take(turn: Turn, event: SessionEvent): void {
             : {
                 ...end,
                 forever: end.forever || event.kind === "end",
-                answered: event.kind === "end" && !end.forever ? end.listId === undefined : end.answered,
+                answered:
+                  event.kind === "end" && !end.forever ? end.listId === undefined : end.answered,
                 last,
                 sendAt: Math.min(end.sendAt, sendAt),
               },
@@ -347,8 +348,16 @@ function take(turn: Turn, event: SessionEvent): void {
 function stampChanges(turn: Turn): void {
   const times = new Map<string, number>();
   for (const word of turn.state.follows.changes.values()) {
-    const pending = [word.id, ...word.before.map(({ id }) => id)].filter((id) => !turn.state.follows.news.some(({ news }) => news.answered.includes(id)));
-    const since = Math.min(turn.now, ...pending.flatMap((id) => { const at = turn.state.changeSince.get(id); return at === undefined ? [] : [at]; }));
+    const pending = [word.id, ...word.before.map(({ id }) => id)].filter(
+      (id) => !turn.state.follows.news.some(({ news }) => news.answered.includes(id))
+    );
+    const since = Math.min(
+      turn.now,
+      ...pending.flatMap((id) => {
+        const at = turn.state.changeSince.get(id);
+        return at === undefined ? [] : [at];
+      })
+    );
     for (const id of pending) times.set(id, since);
   }
   update(turn, { changeSince: times });

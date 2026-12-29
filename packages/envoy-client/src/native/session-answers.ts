@@ -41,6 +41,16 @@ function paceTo(turn: Turn, attempt: Attempt, pace: Pace): void {
     });
   update(turn, { refusals: { ...turn.state.refusals, pending } });
 }
+function settle(
+  turn: Turn,
+  kind: "list" | "mail" | "receipt",
+  call: number,
+  canClear = true
+): void {
+  remove(turn, kind, call);
+  if (canClear && !turn.state.attempts.some((attempt) => attempt.kind === kind))
+    lane(turn, kind, {});
+}
 export function malformed(turn: Turn, call: number): void {
   const attempt = turn.state.attempts.find((entry) => entry.call === call);
   if (attempt === undefined) return;
@@ -48,6 +58,16 @@ export function malformed(turn: Turn, call: number): void {
 }
 function defer(turn: Turn, attempt: Attempt, pace: Pace): void {
   update(turn, { attempts: turn.state.attempts.filter(({ call }) => call !== attempt.call) });
+  if (
+    turn.state.attempts.some(
+      (entry) =>
+        entry.kind === attempt.kind &&
+        entry.call > attempt.call &&
+        (entry.kind !== "refuse" ||
+          (attempt.kind === "refuse" && entry.messageId === attempt.messageId))
+    )
+  )
+    return;
   paceTo(turn, attempt, pace);
   if (attempt.kind === "list") update(turn, { follows: retryList(turn.state.follows) });
 }
@@ -67,8 +87,7 @@ function refused(turn: Turn, attempt: Attempt, refusal: SessionCallRefusal): voi
     restore(turn, refusal.mailbox_id);
     if (before === undefined) movedStore(turn);
     if (attempt.kind === "mail") {
-      remove(turn, "mail", attempt.call);
-      lane(turn, "mail", {});
+      settle(turn, "mail", attempt.call);
     }
     return;
   }
@@ -82,8 +101,7 @@ function refused(turn: Turn, attempt: Attempt, refusal: SessionCallRefusal): voi
         turn.random
       ),
     });
-    remove(turn, "list", attempt.call);
-    lane(turn, "list", {});
+    settle(turn, "list", attempt.call);
     return;
   }
   if (refusal.code === "no_list" && attempt.kind === "mail") {
@@ -135,10 +153,10 @@ export function answer(turn: Turn, call: number, answer: SessionAnswer): void {
         return;
       }
       const follows = takeAnswer(turn.state.follows, attempt.list, result, turn.now, turn.random);
-      if (follows.listAnswers === turn.state.follows.listAnswers) return;
+      const isNew = follows.listAnswers !== turn.state.follows.listAnswers;
+      settle(turn, "list", call);
+      if (!isNew) return;
       update(turn, { follows });
-      remove(turn, "list", call);
-      lane(turn, "list", {});
       fit(turn, "list");
       if (result.status === "stored" && attempt.list.signIn && !turn.state.ready) {
         update(turn, { ready: true });
@@ -160,8 +178,8 @@ export function answer(turn: Turn, call: number, answer: SessionAnswer): void {
         malformed(turn, call);
         return;
       }
-      remove(turn, "mail", call);
-      lane(turn, "mail", {});
+      settle(turn, "mail", call);
+      update(turn, { mailbox: next.state });
       if (next.kind === "stale") return;
       update(turn, {
         mailbox: next.state,
@@ -241,9 +259,8 @@ export function answer(turn: Turn, call: number, answer: SessionAnswer): void {
         movedAt:
           spot.seq > (turn.state.mailbox.answered?.seq ?? 0n) ? turn.now : turn.state.movedAt,
       });
-      remove(turn, "receipt", call);
       const sentPlace = attempt.request.places.get(turn.state.name)?.seq ?? 0n;
-      if (spot.seq >= sentPlace) lane(turn, "receipt", {});
+      settle(turn, "receipt", call, spot.seq >= sentPlace);
       fit(turn, "receipt");
       return;
     }

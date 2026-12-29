@@ -9,8 +9,16 @@ const subjects = [
   ["other_session", agentInputSubject("acme", other, "instruction"), "other_session"],
   ["project_mismatch", agentInputSubject("else", session, "instruction"), "project_mismatch"],
   ["malformed", `notifications.legion.acme.input.v1.${session}`, "malformed"],
-  ["unsupported_version", `notifications.legion.acme.input.v2.${session}.instruction`, "unsupported_version_or_kind"],
-  ["unsupported_kind", `notifications.legion.acme.input.v1.${session}.future`, "unsupported_version_or_kind"],
+  [
+    "unsupported_version",
+    `notifications.legion.acme.input.v2.${session}.instruction`,
+    "unsupported_version_or_kind",
+  ],
+  [
+    "unsupported_kind",
+    `notifications.legion.acme.input.v1.${session}.future`,
+    "unsupported_version_or_kind",
+  ],
 ] as const;
 
 for (const source of ["page", "live"] as const) {
@@ -20,8 +28,10 @@ for (const source of ["page", "live"] as const) {
       const rig = new Rig().start();
       if (source === "page") rig.answer("mail", page(copies));
       else {
-        rig.answer("mail", page()); ack(rig);
-        for (const mail of copies) rig.event({ kind: "live", own: true, live: { mailbox_id: "m1", copy: mail } }).run();
+        rig.answer("mail", page());
+        ack(rig);
+        for (const mail of copies)
+          rig.event({ kind: "live", own: true, live: { mailbox_id: "m1", copy: mail } }).run();
       }
       if (reason === undefined) {
         expect(messages(rig)).toEqual(["m1", "m2", "m3"]);
@@ -29,7 +39,15 @@ for (const source of ["page", "live"] as const) {
         return;
       }
       expect(messages(rig)).toEqual(["m1", "m3"]);
-      expect(rig.last("refuse").request).toEqual({ verb: "refuse", request: { mailbox_id: "m1", session, seq: 2n, reason: { kind: "agent_input_refused", case: reason } } });
+      expect(rig.last("refuse").request).toEqual({
+        verb: "refuse",
+        request: {
+          mailbox_id: "m1",
+          session,
+          seq: 2n,
+          reason: { kind: "agent_input_refused", case: reason },
+        },
+      });
       const lines = rig.acts.filter((act) => act.kind === "line" && act.messageId === "m2");
       expect(lines).toHaveLength(1);
       expect(JSON.stringify(lines)).not.toContain("body");

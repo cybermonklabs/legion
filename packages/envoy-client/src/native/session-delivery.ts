@@ -11,7 +11,6 @@ import { readSessionCopy } from "./read-session-copy";
 import { forget, forgetFrom, giveNext, put, putNext, reached, takeWord } from "./row";
 import { remember, restore as restoreRefusals, seen } from "./session-refusals";
 import { later, type Queued, type Session, type Turn, update } from "./session-state";
-import { reconnect } from "./session-waits";
 
 export function free(state: Session): boolean {
   return (

@@ -117,7 +117,13 @@ test("LV12: a restored live identity replaces the in-flight read without either 
   const previousRead = rig.last("mail");
   rig.event({ kind: "live", own: true, live: { mailbox_id: "m2", copy: copy(48_214) } }).run();
   expect(rig.calls("mail")).toHaveLength(2);
-  rig.event({ kind: "answer", call: previousRead.call, answer: { request_id: "old", result: page([], 48_220n) } }).run();
+  rig
+    .event({
+      kind: "answer",
+      call: previousRead.call,
+      answer: { request_id: "old", result: page([], 48_220n) },
+    })
+    .run();
   expect(rig.last("mail").request).toEqual({ verb: "mail", request: { after: new Map() } });
   expect(messages(rig)).toEqual([]);
   expect(rig.state.mailbox.reach).toBe(0n);
