@@ -253,7 +253,8 @@ func listFieldsIn(alone bool, fields map[string]any) map[string]any {
 // that nobody touched since the cut. The first count is of a project that already holds as many. It
 // counts events alone, since the list filters the rows of its whole project's issues. Nor does a list
 // by priority read more of them once two parents that did change, one above the other, have thousands
-// more children: it builds each parent once.
+// more children, or once issues reach a changed parent that it does not list from another height: it
+// builds each parent once.
 func TestAListAtACutBuildsNoIssueThatNobodyTouched(t *testing.T) {
 	t.Parallel()
 	recorder := &eventReads{}
@@ -273,6 +274,13 @@ func TestAListAtACutBuildsNoIssueThatNobodyTouched(t *testing.T) {
 	}
 	top := createAtCutIssue(t, handler, project, "A parent that changes after the cut", nil)
 	changed := createAtCutIssue(t, handler, project, "A child of it that changes too", map[string]any{"parent": top})
+	const abroad = "AOLV"
+	asOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": abroad, "name": "The project of some parents"}, "alice")
+	outside := createAtCutIssue(t, handler, abroad, "A parent outside that changes after the cut", nil)
+	oneBelow := createAtCutIssue(t, handler, abroad, "One below it", map[string]any{"parent": outside})
+	twoBelow := createAtCutIssue(t, handler, abroad, "Another below it", map[string]any{"parent": outside})
+	threeBelow := createAtCutIssue(t, handler, abroad, "Below the other", map[string]any{"parent": twoBelow})
+	createAtCutIssue(t, handler, project, "Two below the parent outside", map[string]any{"parent": oneBelow})
 	cut := cutAfterSettling(t, database, settle)
 	template := readCutBulkTemplate(t, database)
 	next := 1001
@@ -290,7 +298,7 @@ func TestAListAtACutBuildsNoIssueThatNobodyTouched(t *testing.T) {
 		vacuumCutTables(t, database)
 	})
 
-	for _, key := range []string{top, changed} {
+	for _, key := range []string{top, changed, outside} {
 		asOfWrite(t, handler, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"title": "Changed after the cut"}, "alice")
 	}
 	settle()
@@ -303,6 +311,19 @@ func TestAListAtACutBuildsNoIssueThatNobodyTouched(t *testing.T) {
 			{at: cut.Literal() + ` - interval '3 hours'`, parent: `'` + changed + `'`, blocked: `'{}'::text[]`},
 		}}.write(t, database, template)
 		next += 2000
+		vacuumCutTables(t, database)
+	})
+
+	children := 0
+	requireNoMoreWork(t, []string{lists + "&priority=3&limit=50"}, 0, func(target string) rowsRead {
+		return recorder.readAtTheCut(t, handler, database, target, cut, "events")
+	}, func() {
+		if children > 0 {
+			cutBulk{project: project, first: next, count: children, title: `'Three below the parent outside ' || n`, states: []cutBulkState{
+				{at: cut.Literal() + ` - interval '3 hours'`, parent: `'` + threeBelow + `'`, blocked: `'{}'::text[]`},
+			}}.write(t, database, template)
+		}
+		children = 5
 		vacuumCutTables(t, database)
 	})
 }
