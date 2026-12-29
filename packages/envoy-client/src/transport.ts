@@ -13,6 +13,7 @@ import {
   MESSAGE_NOT_SENT_PREFIX,
   MINTED_DEDUPE_KEY_PATTERN,
   normalizeSubscriptionTopic,
+  type TranscriptSources,
 } from "@legion/contracts";
 import { holdUrlUserinfo } from "@legion/contracts/held-secrets";
 import { mayHaveReachedServer } from "@legion/contracts/http-status";
@@ -478,6 +479,7 @@ export type SubscribeInput = {
   readonly clientInstanceID?: string;
   readonly registrationProof?: string;
   readonly plugin: { readonly name: string; readonly version: string };
+  readonly transcriptSources: TranscriptSources;
   readonly place?: TmuxPlace;
   readonly fenced?: () => boolean;
 };
@@ -543,6 +545,7 @@ function subscribeBody(input: SubscribeInput, order: number) {
     ...(input.place === undefined ? {} : { tmux_place: input.place }),
     plugin: input.plugin.name,
     plugin_version: input.plugin.version,
+    transcript_sources: input.transcriptSources,
     interest_order: order,
   };
 }
@@ -567,6 +570,7 @@ export const SUBSCRIBE_FIELD_TAKES_FULL_PATH = {
   tmux_place: false,
   plugin: false,
   plugin_version: false,
+  transcript_sources: false,
   "delivery.consumer": true,
   "delivery.epoch": true,
   "delivery.resume": false,

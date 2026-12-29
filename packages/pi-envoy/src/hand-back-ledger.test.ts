@@ -61,6 +61,7 @@ const REGISTRATION: SubscribeInput = {
   driving: false,
   delivery: { consumer: true, epoch: "epoch-1", resume: { stream_id: "stream-1", seq: 41 } },
   plugin: { name: "@sjawhar/pi-envoy", version: "11.0.0" },
+  transcriptSources: { kind: "none" },
   clientInstanceID: PROCESS,
 };
 

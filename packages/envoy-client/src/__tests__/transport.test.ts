@@ -127,6 +127,7 @@ describe("EnvoyClient", () => {
       delivery: DELIVERY_REQUEST,
       clientInstanceID: "0f8c2b1a4d6e7f90",
       plugin: PLUGIN,
+      transcriptSources: { kind: "sessions", sessions: ["ses_parent", "ses_root"] },
     });
 
     expect(interest).toEqual({
@@ -154,6 +155,7 @@ describe("EnvoyClient", () => {
       plugin: "@sjawhar/pi-envoy",
       plugin_version: "11.0.0",
       interest_order: expect.any(Number),
+      transcript_sources: { kind: "sessions", sessions: ["ses_parent", "ses_root"] },
     });
   });
 
@@ -178,6 +180,7 @@ describe("EnvoyClient", () => {
       driving: true,
       delivery: DELIVERY_REQUEST,
       plugin: PLUGIN,
+      transcriptSources: { kind: "none" },
     });
 
     expect(recorded.requests).toHaveLength(1);
@@ -208,6 +211,7 @@ describe("EnvoyClient", () => {
       driving: true,
       delivery: DELIVERY_REQUEST,
       plugin: PLUGIN,
+      transcriptSources: { kind: "none" },
     });
 
     const body = (await recorded.requests[0]?.json()) as Record<string, unknown>;
@@ -225,6 +229,7 @@ describe("EnvoyClient", () => {
       plugin: "@sjawhar/pi-envoy",
       plugin_version: "11.0.0",
       interest_order: expect.any(Number),
+      transcript_sources: { kind: "none" },
     });
   });
 
@@ -248,6 +253,7 @@ describe("EnvoyClient", () => {
         driving: true,
         delivery: DELIVERY_REQUEST,
         plugin: PLUGIN,
+        transcriptSources: { kind: "none" },
       });
     const saved = process.env.ENVOY_MACHINE_LABEL;
     try {
@@ -289,6 +295,7 @@ describe("EnvoyClient", () => {
         driving: true,
         delivery: DELIVERY_REQUEST,
         plugin: PLUGIN,
+        transcriptSources: { kind: "none" },
         ...(place === undefined ? {} : { place }),
       });
 
@@ -332,6 +339,7 @@ describe("EnvoyClient", () => {
       selfSubscribed: true,
       delivery: DELIVERY_REQUEST,
       plugin: PLUGIN,
+      transcriptSources: { kind: "none" },
     });
 
     expect(result.delivery).toEqual(CONSUMER);
@@ -369,6 +377,7 @@ describe("EnvoyClient", () => {
         selfSubscribed: true,
         delivery: DELIVERY_REQUEST,
         plugin: PLUGIN,
+        transcriptSources: { kind: "none" },
       });
 
     await expect(register()).rejects.toThrow(/answered no delivery for ses_sender/);
@@ -505,6 +514,7 @@ describe("EnvoyClient", () => {
         driving: true,
         delivery: DELIVERY_REQUEST,
         plugin: PLUGIN,
+        transcriptSources: { kind: "none" },
         registrationProof: proof,
       })
       .catch((thrown: unknown) => thrown);
@@ -540,6 +550,7 @@ describe("EnvoyClient", () => {
       driving: true,
       delivery: DELIVERY_REQUEST,
       plugin: PLUGIN,
+      transcriptSources: { kind: "none" },
     });
     await client.unsubscribe({ sessionID: "ses_sender", topics: [wildcard] });
 
@@ -576,6 +587,7 @@ describe("EnvoyClient", () => {
       driving: true,
       delivery: DELIVERY_REQUEST,
       plugin: PLUGIN,
+      transcriptSources: { kind: "none" },
     });
     await client.unsubscribe({ sessionID: "ses_sender", topics: [short] });
 
@@ -611,6 +623,7 @@ describe("EnvoyClient", () => {
       driving: true,
       delivery: DELIVERY_REQUEST,
       plugin: PLUGIN,
+      transcriptSources: { kind: "none" },
     });
 
     expect(await recorded.requests[0]?.json()).toMatchObject({
@@ -640,6 +653,7 @@ describe("EnvoyClient", () => {
       driving: true,
       delivery: DELIVERY_REQUEST,
       plugin: PLUGIN,
+      transcriptSources: { kind: "none" },
     });
 
     expect(await recorded.requests[0]?.json()).toMatchObject({ topics: [wildcard] });
@@ -659,6 +673,7 @@ describe("EnvoyClient", () => {
           driving: true,
           delivery: DELIVERY_REQUEST,
           plugin: PLUGIN,
+          transcriptSources: { kind: "none" },
         })
       ).rejects.toThrow("concrete base");
     }
@@ -727,6 +742,7 @@ describe("EnvoyClient", () => {
       driving: false,
       delivery: DELIVERY_REQUEST,
       plugin: PLUGIN,
+      transcriptSources: { kind: "none" } as const,
     };
     const REMOVAL = { sessionID: "ses_sender", topics: [TOPIC] };
     const superseded = (storedOrder: number | undefined) =>
@@ -956,6 +972,10 @@ describe("EnvoyClient", () => {
         ["tmux_place", { ...SUBSCRIPTION, place }],
         ["plugin", { ...SUBSCRIPTION, plugin: { ...PLUGIN, name: "@sjawhar/claude-envoy" } }],
         ["plugin_version", { ...SUBSCRIPTION, plugin: { ...PLUGIN, version: "11.0.1" } }],
+        [
+          "transcript_sources",
+          { ...SUBSCRIPTION, transcriptSources: { kind: "sessions", sessions: ["ses_parent"] } },
+        ],
       ];
       for (const [field, changed] of changes) {
         const { sent, client } = answering();
@@ -3282,6 +3302,7 @@ describe("EnvoyClient", () => {
                 driving: false,
                 delivery,
                 plugin: PLUGIN,
+                transcriptSources: { kind: "none" },
               }),
             answered: () => undefined,
             drop: () => undefined,
@@ -4752,6 +4773,7 @@ describe("EnvoyClient", () => {
         driving: false,
         delivery: DELIVERY_REQUEST,
         plugin: PLUGIN,
+        transcriptSources: { kind: "none" },
         fenced: () => fenced,
       })
       .catch((error: unknown) => error);

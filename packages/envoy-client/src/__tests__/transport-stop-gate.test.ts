@@ -34,6 +34,7 @@ const REGISTRATION: SubscribeInput = {
   driving: false,
   selfSubscribed: true,
   plugin: { name: "@sjawhar/pi-envoy", version: "11.0.0" },
+  transcriptSources: { kind: "none" },
   delivery: { consumer: true, epoch: "epoch-1" },
 };
 
