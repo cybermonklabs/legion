@@ -11,9 +11,9 @@ body: |-
   under `application/json`. `GET` and `PUT /api/v2/settings/delivery` and every `/api/v1` route keep
   `{code, error}` under `application/json`.
 
-  On both versions, these refusals no longer carry an upstream's words: `ENVOY_UNAVAILABLE` says
-  `the Envoy listener did not answer` and `ENVOY_UNSUBSCRIBE_FAILED` says
-  `the Envoy listener did not remove the subscription`, and the listener's error goes to the log.
+  On both versions, `ENVOY_UNAVAILABLE` no longer carries an upstream's words: it says
+  `the Envoy listener did not answer`. The listener's failures are logged as structured error
+  fields, including when an unsubscribe request stands despite a listener failure.
   `PUT /api/v1/settings/delivery` and `PUT /api/v2/settings/delivery` answer
   `DELIVERY_SETTINGS_ACCESS` with Dispatch's words for the missing App key, installation or
   contents read, and `GITHUB_UNREADABLE` and the workflows' `DELIVERY_SETTINGS_ACCESS` without

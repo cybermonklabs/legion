@@ -34,6 +34,7 @@ sources = (
     "scripts/e2e/dispatch-compose-credential.sh",
     "scripts/e2e/lib/dispatch-compose-credential.sh",
     "scripts/e2e/lib/codex-host.sh",
+    "scripts/e2e/lib/process-tree.sh",
     "scripts/e2e/lib/host-tools.sh",
     "scripts/e2e/lib/loopback-dsn.py",
     "scripts/e2e/lib/loopback-dsn.sh",

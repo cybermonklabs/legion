@@ -19,7 +19,7 @@ import { AnchoredPanel } from "../AnchoredPanel";
 import { BarAction, type BarActionProps } from "../BarAction";
 import { barButton, FUNNEL_GLYPH, INFO_GLYPH, SLIDERS_GLYPH } from "../bar-look";
 import { Chip } from "../Chip";
-import { ColumnsMenu, type ColumnsMenuProps } from "../ColumnsMenu";
+import type { ColumnsMenu, ColumnsMenuProps } from "../ColumnsMenu";
 import { CONTROL, type ControlSize, controlIn, controlSidePadding } from "../control-names";
 import { DisplayMenu, type DisplayMenuProps } from "../DisplayMenu";
 import { type FilterChip, filterChips } from "../filter-chips";
@@ -75,8 +75,9 @@ function chipRoom(box: HTMLElement, row: HTMLElement): number {
   for (const item of items) {
     if (item === box) continue;
     if (item.hasAttribute("data-row-search")) {
-      const widths = Array.from(item.querySelectorAll("[data-row-search-floor]"), (floor) =>
-        floor.getBoundingClientRect().width
+      const widths = Array.from(
+        item.querySelectorAll("[data-row-search-floor]"),
+        (floor) => floor.getBoundingClientRect().width
       );
       room -= Math.ceil(Math.max(0, ...widths)) + 2;
     } else {
@@ -279,7 +280,7 @@ export interface ControlRowProps<TData = unknown> {
   readonly chips?: readonly FilterChip[];
   readonly className?: string;
   readonly clear?: () => void;
-  readonly columns?: ColumnsMenuProps<TData>;
+  readonly columns?: ColumnsMenuProps<TData> & { readonly Menu: typeof ColumnsMenu };
   readonly display?: DisplayMenuProps;
   readonly hint?: ViewPanelProps;
   readonly main?: BarActionProps;
@@ -617,9 +618,8 @@ export function ControlRow<TData = unknown>({
     );
   }
   if (columns !== undefined) {
-    end.push(
-      <ColumnsMenu {...columns} appearance={{ kind: "bar", look: {} }} key="columns" size={size} />
-    );
+    const { Menu, ...menu } = columns;
+    end.push(<Menu {...menu} appearance={{ kind: "bar", look: {} }} key="columns" size={size} />);
   }
   if (display !== undefined && !displayInMore) {
     end.push(

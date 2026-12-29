@@ -1,7 +1,7 @@
 import type { RefObject } from "react";
 
 import { useKeymap } from "../../shell/keymap";
-import { moveToRow, treeEnterKey } from "../useTreeKeymap";
+import { moveToRow, treeEnterKey, useTreeEntry } from "../useTreeKeymap";
 import type { GanttLine } from "./plan-order";
 
 /**
@@ -57,12 +57,13 @@ export function useGanttKeys({
     }
     return from;
   };
+  const entry = useTreeEntry();
   const moveTo = (held: readonly HTMLElement[], index: number): void => {
     const target = held[index];
     if (target !== undefined) moveToRow(target, { preventScroll: true });
   };
   useKeymap("issue", [
-    treeEnterKey({ moveTo: (index) => moveTo(items(), index), rows: items }),
+    treeEnterKey({ entry, moveTo: (index) => moveTo(items(), index), rows: items }),
     {
       effect: "moves the reader",
       id: "tree-next",
@@ -161,6 +162,7 @@ export function useGanttKeys({
         const held = items();
         const active = document.activeElement as HTMLElement | null;
         if (active !== null && held.includes(active)) {
+          entry.armed = true;
           active.blur();
           return;
         }

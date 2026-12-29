@@ -56,6 +56,9 @@ func newPaneBroker(environ []string, log *slog.Logger) (*paneBroker, error) {
 		return nil, err
 	}
 	url := strings.TrimSuffix(strings.TrimSpace(getenv(cipherclient.BrokerURLVar)), "/")
+	if cipherclient.ProxiedLocalhost(url) {
+		return nil, fmt.Errorf("%s %w", cipherclient.BrokerURLVar, cipherclient.ErrProxiedLocalhost)
+	}
 	return &paneBroker{client: &cipher.Client{URL: url, HTTP: cipherclient.HTTPClient(), Machine: identity, Log: log}, url: url}, nil
 }
 

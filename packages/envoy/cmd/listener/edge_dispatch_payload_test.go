@@ -426,6 +426,90 @@ func TestEdgeFrameVerdictPassesAPersonsMessageInTheSessionsOwnConversation(t *te
 	})
 }
 
+type directPostChange func(event *model.Event, payload, delivery map[string]any)
+
+func directPost(t *testing.T, changes ...directPostChange) []byte {
+	t.Helper()
+	sessionID, target := payloadSession, "session:"+payloadSession
+	payload := map[string]any{
+		"id": commentID, "issue_key": nil, "artifact_id": nil, "artifact_name": "", "direct_session_id": payloadSession,
+		"broadcast_id": nil, "author": payloadPerson, "body": "Look at the build.", "body_truncated": false,
+		"reply_to": nil, "answers": nil, "ask_id": nil, "thread_root_id": commentID, "created_at": payloadCreated,
+		"edited_at": nil, "deleted_at": nil, "deleted_by": nil,
+		"mentions":    []model.Mention{{Target: target, Delivery: "steer", SessionID: &sessionID}},
+		"deliveries":  []model.CommentDelivery{{CommentID: commentID, Target: target, Attempt: 1, Delivery: "steer", SessionID: &sessionID, State: "sent"}},
+		"reply_block": nil,
+	}
+	delivery := map[string]any{"attempt": 1, "mode": "steer", "comment_id": commentID, "target": target}
+	event := model.Event{ID: 41, Seq: 7, Type: "comment.created", Actor: payloadPerson, Notify: true,
+		CreatedAt: payloadCreated, Payload: payload}
+	for _, edit := range changes {
+		if edit != nil {
+			edit(&event, payload, delivery)
+		}
+	}
+	key := contracts.AgentSendDedupeKey(payloadSession, model.CommentMentionIdempotencyKey(commentID, target, "steer"))
+	return sent(t, event, delivery, key, "")
+}
+
+func payloadSet(name string, value any) directPostChange {
+	return func(_ *model.Event, payload, _ map[string]any) { payload[name] = value }
+}
+
+func deliverySet(name string, value any) directPostChange {
+	return func(_ *model.Event, _, delivery map[string]any) { delivery[name] = value }
+}
+
+func directPostReplyWith(_ *model.Event, payload, _ map[string]any) {
+	payload["reply_with"] = map[string]any{"command": "dispatch message --in-reply-to " + commentID + ` --body "…"`}
+}
+
+func directPostReply(_ *model.Event, payload, _ map[string]any) {
+	payload["reply_to"], payload["answers"], payload["thread_root_id"] = parentID, parentID, parentID
+}
+
+func carriedDirectPost(event *model.Event, payload, delivery map[string]any) {
+	sessionID, target := payloadSession, "session:"+payloadSession
+	event.ID, event.Seq, event.Notify, event.CreatedAt = 0, 0, false, payloadCreated
+	payload["deliveries"] = []model.CommentDelivery{
+		{CommentID: commentID, Target: target, Attempt: 1, Delivery: "steer", SessionID: &sessionID, State: "failed"},
+		{CommentID: commentID, Target: target, Attempt: 2, Delivery: "steer", SessionID: &sessionID, State: "pending"},
+	}
+	delivery["attempt"] = 2
+}
+
+type directPostFrame struct {
+	name  string
+	frame directPostChange
+}
+
+func directPostFrames() []directPostFrame {
+	sessionID, target := payloadSession, "session:"+payloadSession
+	sideQuestion := func(id, body string, attempts []model.CommentDelivery) directPostChange {
+		return func(event *model.Event, payload, delivery map[string]any) {
+			event.Actor, event.Notify = payloadReviewer, false
+			payload["id"], payload["thread_root_id"], delivery["comment_id"] = id, id, id
+			payload["author"], payload["body"] = payloadReviewer, body
+			payload["mentions"] = []model.Mention{{Target: target, Delivery: "btw", SessionID: &sessionID}}
+			payload["deliveries"] = attempts
+			delivery["mode"] = "btw"
+		}
+	}
+	return []directPostFrame{
+		{"the post that starts the session's conversation", nil},
+		{"a reply in the conversation", directPostReply},
+		{"a broadcast's copy to the session", payloadSet("broadcast_id", broadcastID)},
+		{"an Ask Rewrite side question", sideQuestion(commentID, "Which word reads plainer here?", []model.CommentDelivery{
+			{CommentID: commentID, Target: target, Attempt: 1, Delivery: "btw", SessionID: &sessionID, State: "sent"},
+		})},
+		{"a Define side question, which records no attempt", func(event *model.Event, payload, delivery map[string]any) {
+			sideQuestion(definitionID, "What does lease mean here?", []model.CommentDelivery{})(event, payload, delivery)
+			event.ID, event.Seq, event.CreatedAt = 0, 0, time.Time{}
+		}},
+		{"the attempt of a carried direct message", carriedDirectPost},
+	}
+}
+
 // TestTheEdgePassesADirectPostToItsOwnSession holds the edge's frame rule to a post to one
 // session that a later Dispatch build writes as a comment with no issue and no document
 // (directPostSession): its targeted comment.created frame on the session's own agent subject, in
@@ -460,81 +544,18 @@ func TestTheEdgePassesADirectPostToItsOwnSession(t *testing.T) {
 	other := "ses_w"
 	issue := "PRIV-1"
 	topic := "notifications.dispatch.document.PRIV.spec.comment.created"
-	type change = func(event *model.Event, payload, delivery map[string]any)
-	post := func(changes ...change) []byte {
-		payload := map[string]any{
-			"id": commentID, "issue_key": nil, "artifact_id": nil, "artifact_name": "", "direct_session_id": payloadSession,
-			"broadcast_id": nil, "author": payloadPerson, "body": "Look at the build.", "body_truncated": false,
-			"reply_to": nil, "answers": nil, "ask_id": nil, "thread_root_id": commentID, "created_at": payloadCreated,
-			"edited_at": nil, "deleted_at": nil, "deleted_by": nil,
-			"mentions":    []model.Mention{{Target: target, Delivery: "steer", SessionID: &sessionID}},
-			"deliveries":  []model.CommentDelivery{{CommentID: commentID, Target: target, Attempt: 1, Delivery: "steer", SessionID: &sessionID, State: "sent"}},
-			"reply_block": nil,
-		}
-		delivery := map[string]any{"attempt": 1, "mode": "steer", "comment_id": commentID, "target": target}
-		event := model.Event{ID: 41, Seq: 7, Type: "comment.created", Actor: payloadPerson, Notify: true,
-			CreatedAt: payloadCreated, Payload: payload}
-		for _, edit := range changes {
-			if edit != nil {
-				edit(&event, payload, delivery)
-			}
-		}
-		return sent(t, event, delivery, key, "")
-	}
-	payloadSet := func(name string, value any) change {
-		return func(_ *model.Event, payload, _ map[string]any) { payload[name] = value }
-	}
-	payloadDrop := func(name string) change {
+	post := func(changes ...directPostChange) []byte { return directPost(t, changes...) }
+	payloadDrop := func(name string) directPostChange {
 		return func(_ *model.Event, payload, _ map[string]any) { delete(payload, name) }
 	}
-	deliverySet := func(name string, value any) change {
-		return func(_ *model.Event, _, delivery map[string]any) { delivery[name] = value }
-	}
-	deliveryDrop := func(name string) change {
+	deliveryDrop := func(name string) directPostChange {
 		return func(_ *model.Event, _, delivery map[string]any) { delete(delivery, name) }
-	}
-	sideQuestion := func(id, body string, attempts []model.CommentDelivery) change {
-		return func(event *model.Event, payload, delivery map[string]any) {
-			event.Actor, event.Notify = payloadReviewer, false
-			payload["id"], payload["thread_root_id"], delivery["comment_id"] = id, id, id
-			payload["author"], payload["body"] = payloadReviewer, body
-			payload["mentions"] = []model.Mention{{Target: target, Delivery: "btw", SessionID: &sessionID}}
-			payload["deliveries"] = attempts
-			delivery["mode"] = "btw"
-		}
-	}
-	reply := func(_ *model.Event, payload, _ map[string]any) {
-		payload["reply_to"], payload["answers"], payload["thread_root_id"] = parentID, parentID, parentID
-	}
-	carried := func(event *model.Event, payload, delivery map[string]any) {
-		event.ID, event.Seq, event.Notify, event.CreatedAt = 0, 0, false, payloadCreated
-		payload["deliveries"] = []model.CommentDelivery{
-			{CommentID: commentID, Target: target, Attempt: 1, Delivery: "steer", SessionID: &sessionID, State: "failed"},
-			{CommentID: commentID, Target: target, Attempt: 2, Delivery: "steer", SessionID: &sessionID, State: "pending"},
-		}
-		delivery["attempt"] = 2
-	}
-	frames := []struct {
-		name  string
-		frame change
-	}{
-		{"the post that starts the session's conversation", nil},
-		{"a reply in the conversation", reply},
-		{"a broadcast's copy to the session", payloadSet("broadcast_id", broadcastID)},
-		{"an Ask Rewrite side question", sideQuestion(commentID, "Which word reads plainer here?", []model.CommentDelivery{
-			{CommentID: commentID, Target: target, Attempt: 1, Delivery: "btw", SessionID: &sessionID, State: "sent"},
-		})},
-		{"a Define side question, which records no attempt", func(event *model.Event, payload, delivery map[string]any) {
-			sideQuestion(definitionID, "What does lease mean here?", []model.CommentDelivery{})(event, payload, delivery)
-			event.ID, event.Seq, event.CreatedAt = 0, 0, time.Time{}
-		}},
-		{"the attempt of a carried direct message", carried},
 	}
 	withheld := []struct {
 		name     string
 		subject  string
 		envelope string
-		change   change
+		change   directPostChange
 		want     frameVerdict
 	}{
 		{"on another session's subject", contracts.LegacyAgentSubject(other), "", nil, unread},
@@ -606,11 +627,12 @@ func TestTheEdgePassesADirectPostToItsOwnSession(t *testing.T) {
 		want    frameVerdict
 	}
 	var cases []verdictCase
-	for _, frame := range frames {
+	for _, frame := range directPostFrames() {
 		cases = append(cases,
 			verdictCase{frame.name, own, post(frame.frame), framePasses()},
 			verdictCase{frame.name + ", on the session's new-form subject", contracts.AgentSubject("PRIV", payloadSession), post(frame.frame), framePasses()},
-			verdictCase{frame.name + ", on the session's Dispatch form of no project", "notifications.dispatch.agent._." + payloadSession, post(frame.frame), framePasses()})
+			verdictCase{frame.name + ", on the session's Dispatch form of no project", "notifications.dispatch.agent._." + payloadSession, post(frame.frame), framePasses()},
+			verdictCase{frame.name + ", with the command that answers it", own, post(frame.frame, directPostReplyWith), framePasses()})
 		for _, row := range withheld {
 			data := post(frame.frame, row.change)
 			if row.envelope != "" {
@@ -623,14 +645,14 @@ func TestTheEdgePassesADirectPostToItsOwnSession(t *testing.T) {
 		}
 	}
 	cases = append(cases,
-		verdictCase{"the attempt of a carried broadcast copy", own, post(carried, payloadSet("broadcast_id", broadcastID)), framePasses()},
-		verdictCase{"the attempt of a carried reply", own, post(carried, reply), framePasses()},
-		verdictCase{"the attempt of a carried direct message to another session", own, post(carried, func(_ *model.Event, payload, delivery map[string]any) {
+		verdictCase{"the attempt of a carried broadcast copy", own, post(carriedDirectPost, payloadSet("broadcast_id", broadcastID)), framePasses()},
+		verdictCase{"the attempt of a carried reply", own, post(carriedDirectPost, directPostReply), framePasses()},
+		verdictCase{"the attempt of a carried direct message to another session", own, post(carriedDirectPost, func(_ *model.Event, payload, delivery map[string]any) {
 			payload["direct_session_id"] = other
 			delivery["target"] = "session:" + other
 		}), unread},
 		verdictCase{"the attempt of a carried post to a role, on the role's subject", contracts.RoleSubject("PRIV", "tester"),
-			post(carried, func(_ *model.Event, payload, delivery map[string]any) {
+			post(carriedDirectPost, func(_ *model.Event, payload, delivery map[string]any) {
 				payload["direct_session_id"] = nil
 				payload["mentions"] = []model.Mention{{Target: "role:PRIV:tester", Delivery: "steer"}}
 				payload["deliveries"] = []model.CommentDelivery{{CommentID: commentID, Target: "role:PRIV:tester", Attempt: 1, Delivery: "steer", State: "pending"}}
@@ -668,7 +690,7 @@ func TestTheEdgePassesADirectPostToItsOwnSession(t *testing.T) {
 	} {
 		for _, row := range []struct {
 			name, origin string
-			change       change
+			change       directPostChange
 			want         frameVerdict
 		}{
 			{"a post to the session", own, nil, framePasses()},
@@ -739,4 +761,150 @@ func jsonKeysOf(of reflect.Type) []string {
 		}
 	}
 	return keys
+}
+
+func TestListenerScopesSourceSessionWithTheWorkflowActor(t *testing.T) {
+	t.Parallel()
+	const foreignSession = "legion-daemon:PRIV"
+	subject := contracts.LegacyAgentSubject(payloadSession)
+	for _, kind := range []string{"workflow.task.changed", "plan.recorded"} {
+		t.Run(kind, func(t *testing.T) {
+			event := issueEvent("PUB", kind, map[string]string{"issue": "PUB-1", "work": "completed"})
+			event.Actor = model.Actor{Kind: "session", ID: foreignSession, Proven: true}
+			var original contracts.Envelope
+			if err := json.Unmarshal(routed(t, event, subject, ""), &original); err != nil {
+				t.Fatal(err)
+			}
+			original.SourceSession = foreignSession
+			data := []byte(payloadJSON(t, original))
+			for _, reader := range []struct {
+				name     string
+				projects []string
+				approved bool
+			}{{"source reader", []string{"PUB"}, false}, {"taking team reader", []string{"PUB", "PRIV"}, true}} {
+				t.Run(reader.name, func(t *testing.T) {
+					verdict := edgeFrameVerdict(nil, reader.projects, storedScope(payloadSession, subject, data))
+					if verdict.action != framePass {
+						t.Fatalf("public workflow event was withheld: %+v", verdict)
+					}
+					delivered := data
+					if verdict.projected != nil {
+						delivered = *verdict.projected
+					}
+					var envelope contracts.Envelope
+					if err := json.Unmarshal(delivered, &envelope); err != nil {
+						t.Fatal(err)
+					}
+					var read struct {
+						Actor   model.Actor       `json:"actor"`
+						Payload map[string]string `json:"payload"`
+					}
+					if err := json.Unmarshal([]byte(envelope.Payload), &read); err != nil {
+						t.Fatal(err)
+					}
+					if read.Payload["issue"] != "PUB-1" || read.Payload["work"] != "completed" {
+						t.Errorf("public result changed: %v", read.Payload)
+					}
+					if reader.approved {
+						if read.Actor.ID != foreignSession || envelope.SourceSession != foreignSession {
+							t.Errorf("authorized actor or source session missing: %+v / %q", read.Actor, envelope.SourceSession)
+						}
+					} else {
+						if read.Actor.Kind != "system" || read.Actor.ID == foreignSession {
+							t.Errorf("public reader saw the nested private actor: %+v", read.Actor)
+						}
+						if envelope.SourceSession != "" {
+							t.Errorf("public reader saw private source_session %q", envelope.SourceSession)
+						}
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestListenerProjectsPrivateDocumentEventAttribution(t *testing.T) {
+	t.Parallel()
+	writer := model.Actor{Kind: "session", ID: "session-private-document-writer", Project: new("PRIV"), Proven: true}
+	sourceAuthor := model.Actor{Kind: "session", ID: "session-source-document-writer", Project: new("PUB"), Proven: true}
+	initial := model.Version{Number: 1, Authors: []model.Actor{writer}, CreatedAt: payloadCreated}
+	revision := model.Version{
+		Number: 2, Named: true, Summary: new("Revised the plan."),
+		Authors: []model.Actor{writer, sourceAuthor}, CreatedAt: payloadCreated,
+	}
+	artifact := model.Artifact{
+		ID: documentID, IssueKey: new("PUB-1"), Project: "PUB", RefKey: "PUB-1/plan-md",
+		Slug: "plan-md", Name: "plan.md", Kind: "doc", Role: model.ArtifactRolePlan,
+		CreatedBy: writer, CreatedAt: payloadCreated, Versions: []model.Version{initial},
+	}
+	for _, fixture := range []struct {
+		kind           string
+		payload        map[string]any
+		version        model.Version
+		limitedAuthors []model.Actor
+	}{
+		{"artifact.created", map[string]any{"artifact": artifact}, initial, nil},
+		{"artifact.renamed", map[string]any{"artifact": artifact, "previous_name": "old-plan.md"}, initial, nil},
+		{"artifact.removed", map[string]any{"artifact": artifact}, initial, nil},
+		{"artifact.version", map[string]any{"artifact_id": documentID, "name": artifact.Name, "version": revision},
+			revision, []model.Actor{sourceAuthor}},
+	} {
+		t.Run(fixture.kind, func(t *testing.T) {
+			event := issueEvent("PUB", fixture.kind, fixture.payload)
+			event.Actor = writer
+			subject := contracts.DispatchIssueSubject("PUB", "PUB-1", fixture.kind)
+			data := routed(t, event, subject, "")
+			for _, reader := range []struct {
+				name     string
+				projects []string
+				actor    model.Actor
+				authors  []model.Actor
+			}{
+				{"has private project", []string{"PUB", "PRIV"}, writer, fixture.version.Authors},
+				{"has source project only", []string{"PUB"}, model.Actor{Kind: "system", ID: contracts.DispatchHiddenWorkflowActorID}, fixture.limitedAuthors},
+			} {
+				t.Run(reader.name, func(t *testing.T) {
+					verdict := edgeFrameVerdict(nil, reader.projects, storedScope(payloadSession, subject, data))
+					if verdict.action != framePass {
+						t.Fatalf("public document event was withheld: %+v", verdict)
+					}
+					var envelope contracts.Envelope
+					if err := json.Unmarshal(verdict.data(data), &envelope); err != nil {
+						t.Fatal(err)
+					}
+					var read struct {
+						model.Event
+						Payload struct {
+							ArtifactID string         `json:"artifact_id"`
+							Version    model.Version  `json:"version"`
+							Artifact   model.Artifact `json:"artifact"`
+						} `json:"payload"`
+					}
+					if err := json.Unmarshal([]byte(envelope.Payload), &read); err != nil {
+						t.Fatal(err)
+					}
+					id, version := read.Payload.ArtifactID, read.Payload.Version
+					if fixture.kind != "artifact.version" {
+						if len(read.Payload.Artifact.Versions) != 1 {
+							t.Fatalf("%s lost its artifact version: %s", fixture.kind, envelope.Payload)
+						}
+						id, version = read.Payload.Artifact.ID, read.Payload.Artifact.Versions[0]
+						if !reflect.DeepEqual(read.Payload.Artifact.CreatedBy, reader.actor) {
+							t.Errorf("artifact creator = %+v, want %+v", read.Payload.Artifact.CreatedBy, reader.actor)
+						}
+					}
+					if read.ID != event.ID || read.Type != fixture.kind || id != documentID ||
+						version.Number != fixture.version.Number || !reflect.DeepEqual(version.Summary, fixture.version.Summary) {
+						t.Fatalf("the public document event changed: %s", envelope.Payload)
+					}
+					if !reflect.DeepEqual(read.Actor, reader.actor) {
+						t.Errorf("event actor = %+v, want %+v", read.Actor, reader.actor)
+					}
+					if !slices.EqualFunc(version.Authors, reader.authors, func(got, want model.Actor) bool { return reflect.DeepEqual(got, want) }) {
+						t.Errorf("version authors = %+v, want %+v", version.Authors, reader.authors)
+					}
+				})
+			}
+		})
+	}
 }

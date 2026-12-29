@@ -311,7 +311,7 @@ func TestResolvePrefixesAnswersANodeReservedForItsAuthorToThatAuthorAlone(t *tes
 			var many *ErrPrefixAmbiguous
 			switch {
 			case err == nil:
-				if !found || !reflect.DeepEqual(got, single) {
+				if !found || !reflect.DeepEqual(got, asShortIDsName(single)) {
 					t.Errorf("as %s, ResolvePrefix names %#v for the %s prefix %q in %+v and ResolvePrefixes %#v", who.ID, single, id.Kind, id.Prefix, id.Scope, got)
 				}
 			case errors.As(err, &many):

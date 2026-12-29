@@ -380,13 +380,13 @@ func TupleKinds() []string {
 // of the kind toKind, among the tuples narrow keeps: the way the store reads a current relation
 // (graphstore.CurrentTupleRead) and the way the view's own tuple arm reads the tuples pointing at
 // one node, in one read of an index that leads with the far end and one sort of what that read
-// reaches. Two indexes lead with it. graph_tuples_as_of_in holds every tuple into a node.
-// graph_tuples_current_in keys the far end and then the near end, for the graph's own reads into
-// a node, under a predicate of literals: the kinds of node the graph resolves and graph_edges' own
-// tests of kinds; this read writes toKind as a literal, so the planner reads through that index
-// where its callers' narrow proves one of those tests and it costs less. Its rows answer asserted,
-// which the caller keeps them by, so a relation whose newest tuple retracts it is absent rather
-// than answered as ended. narrow tests columns of the relation's key alone, so it
+// reaches. Three indexes lead with it. graph_tuples_as_of_in holds every tuple into a node.
+// graph_tuples_current_in and graph_tuples_requirement_check_in key the far end, then the near
+// end, for the graph's own reads into a node, under predicates of literals: kinds of node and
+// graph_edges' own tests of kinds; this read writes toKind as a literal, so the planner reads
+// through one of those where its callers' narrow proves its test and it costs less. Its rows
+// answer asserted, which the caller keeps them by, so a relation whose newest tuple retracts it
+// is absent rather than answered as ended. narrow tests columns of the relation's key alone, so it
 // keeps or drops whole relations and changes no newest tuple. The sort is in byte order
 // (`collate "C"`): the default collation is deterministic, so it groups exactly the rows byte
 // order groups, and a sort under it compares each pair of ids by locale rules, 72 ms against

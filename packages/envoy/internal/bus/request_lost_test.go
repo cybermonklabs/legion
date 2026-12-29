@@ -55,7 +55,7 @@ func TestAConsumerCallLostWithItsConnectionFailsAtTheDrop(t *testing.T) {
 	t.Cleanup(consumers.Close)
 	conn := consumers.client.Connection()
 
-	relay.Arm(1)
+	relay.Arm(3)
 	answers := testnats.AnswerOn(t, conn, func(ctx context.Context) error {
 		_, err := consumers.Info(ctx, session)
 		return err
@@ -944,7 +944,7 @@ func TestAResendThatFailsLeavesTheAnswerToAnEarlierRequest(t *testing.T) {
 			}
 			flushConn(t, "the responder's subscription", responder)
 			clk := clocktest.New(time.Now())
-			client := sharedServerClient(t, WithClock(clk), WithKeepInterval(time.Hour), WithStreamSubjectsRefresh(time.Hour))
+			client := testServerClient(t, WithClock(clk), WithKeepInterval(time.Hour), WithStreamSubjectsRefresh(time.Hour))
 			type ownRequest struct{}
 			ctx, end := context.WithCancel(context.WithValue(testnats.Context(t), ownRequest{}, true))
 			defer end()

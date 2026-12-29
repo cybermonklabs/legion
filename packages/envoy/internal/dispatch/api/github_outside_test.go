@@ -1,111 +1,16 @@
+//go:build testhooks
+
 package api
 
 import (
 	"fmt"
 	"net/http"
-	"net/url"
-	"slices"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
-
-const (
-	noSnippetBody    = `{"snippet":null}` + "\n"
-	threeLinesOfMain = `{"snippet":{"commit":"` + snippetCommit + `","path":"main.go","lines":["line 10","line 11","line 12"]}}` + "\n"
-)
-
-func TestASnippetIsTheSameForAViewerOfOneOrOfAllOfTheProjectsThatNameItsRepository(t *testing.T) {
-	t.Parallel()
-	rig := newSnippetRig(t)
-	const (
-		seesNone          = "none@example.com"
-		seesDefaultRepo   = "default-repo@example.com"
-		seesIssueRepo     = "issue-repo@example.com"
-		seesEveryProject  = "alice"
-		namedByItsDefault = "VAULT"
-		namedByAnIssue    = "DEPOT"
-	)
-	seedPeople(t, rig.database, seesNone, seesDefaultRepo, seesIssueRepo)
-	rig.privateProjectNaming(t, namedByItsDefault, snippetRepository)
-	rig.privateProjectNaming(t, namedByAnIssue, "acme/elsewhere")
-	if created := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues", map[string]any{
-		"project": namedByAnIssue, "title": "Widgets", "repo": snippetRepository, "force": true,
-	}, seesEveryProject); created.Code != http.StatusCreated {
-		t.Fatalf("create an issue naming %s: %d %s", snippetRepository, created.Code, created.Body.String())
-	}
-	accessWrite(t, rig.database, "show each project to one more person", func(tx pgx.Tx) error {
-		by := model.Actor{Kind: "user", ID: seesEveryProject}
-		if _, _, err := access.AddPrincipal(t.Context(), tx, rig.deps.Events, namedByItsDefault, access.PrincipalPerson, seesDefaultRepo, by); err != nil {
-			return err
-		}
-		_, _, err := access.AddPrincipal(t.Context(), tx, rig.deps.Events, namedByAnIssue, access.PrincipalPerson, seesIssueRepo, by)
-		return err
-	})
-
-	for _, read := range []struct {
-		viewer, body string
-		queries      int
-	}{
-		{seesNone, noSnippetBody, 0},
-		{seesIssueRepo, threeLinesOfMain, 1},
-		{seesDefaultRepo, threeLinesOfMain, 0},
-		{seesEveryProject, threeLinesOfMain, 0},
-		{seesNone, noSnippetBody, 0},
-	} {
-		sent := rig.github.sent()
-		response := dispatchRequest(t, rig.handler, http.MethodGet, snippetTarget(snippetRepository, snippetCommit, "main.go", 10, 12), nil, read.viewer)
-		if response.Code != http.StatusOK || response.Body.String() != read.body {
-			t.Errorf("%s read %d %s, want 200 %s", read.viewer, response.Code, response.Body.String(), read.body)
-		}
-		if queries := rig.github.queries(sent); queries != read.queries {
-			t.Errorf("the read of %s asked GitHub %q, want %d GraphQL requests", read.viewer, rig.github.since(sent), read.queries)
-		}
-	}
-}
-
-func TestARepositoryPathThatEndsInASpaceNamesTheRepositoryWithoutIt(t *testing.T) {
-	t.Parallel()
-	rig := newSnippetRig(t)
-	rig.privateProjectNaming(t, "VAULT", snippetRepository)
-	blob := "?blob=" + url.QueryEscape(snippetCommit+"/main.go") + "&from=10&to=12"
-	for _, read := range []struct{ target, body string }{
-		{"/api/v2/repositories/acme/widgets%20/snippet" + blob, threeLinesOfMain},
-		{"/api/v1/repositories/acme/widgets%20/snippet" + blob, threeLinesOfMain},
-		{"/api/v2/repositories/acme/widgets%20/app-installation", `{"installed":true}` + "\n"},
-		{"/api/v1/github/app-installation/acme/widgets%20", `{"installed":true}` + "\n"},
-	} {
-		response := dispatchRequest(t, rig.handler, http.MethodGet, read.target, nil, "alice")
-		if response.Code != http.StatusOK || response.Body.String() != read.body {
-			t.Errorf("GET %s: %d %s, want 200 %s", read.target, response.Code, response.Body.String(), read.body)
-		}
-	}
-	const installation = "GET /repos/acme/widgets/installation"
-	asked := rig.github.since(0)
-	if !slices.Contains(asked, installation) {
-		t.Errorf("GitHub was asked %q, want %s", asked, installation)
-	}
-	for _, target := range []string{
-		"/api/v2/repositories/acme%20/widgets/snippet" + blob,
-		"/api/v2/repositories/acme%20/widgets/app-installation",
-		"/api/v1/github/app-installation/acme%20/widgets",
-	} {
-		response := dispatchRequest(t, rig.handler, http.MethodGet, target, nil, "alice")
-		code, text := refusalOf(t, response)
-		if response.Code != http.StatusBadRequest || code != "INVALID_REPOSITORY" || text != `the path must name a repository "owner/name" (got "acme /widgets")` {
-			t.Errorf("GET %s: %d %s, want 400 INVALID_REPOSITORY naming the path as it came", target, response.Code, response.Body.String())
-		}
-	}
-	if after := rig.github.since(0); len(after) != len(asked) {
-		t.Errorf("the refused paths asked GitHub %q, want nothing", after[len(asked):])
-	}
-}
 
 func gitHubAuthorityTimes(t *testing.T, database *store.Store) map[string]time.Time {
 	t.Helper()

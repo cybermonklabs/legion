@@ -327,6 +327,7 @@ func TestRunRefusesDatabaseURLsWithoutPrintingTheirValues(t *testing.T) {
 		args []string
 		want string
 	}{
+		{"no database flag", nil, "--database-url or --database-url-env is required"},
 		{"unescaped at sign", []string{"--database-url", spilling}, `--database-url cannot be read: it holds an "@" after its user name and password`},
 		{"unreadable pool size", []string{"--database-url", dsn + "?pool_max_conns=abc"}, "connect to Postgres: --database-url cannot be parsed as a Postgres DSN"},
 		{"missing versions file argument", []string{"--versions-file"}, `"-versions-file" needs a value, and none follows it`},

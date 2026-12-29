@@ -72,7 +72,7 @@ func TestDeadLetterVectors(t *testing.T) {
 	}
 }
 
-var holderKeys = []string{"holder", "holder_generation", "holder_epoch"}
+var holderKeys = []string{"holder", "holder_epoch"}
 
 func TestRoleDeadLetterVectors(t *testing.T) {
 	type refusal struct{ Name, JSON, Reason string }
@@ -109,8 +109,8 @@ func TestRoleDeadLetterVectors(t *testing.T) {
 		roles++
 		record := records[row.Name]
 		if got.DeadLetterHolder == nil || slices.ContainsFunc(holderKeys, func(key string) bool { return record[key] == nil }) ||
-			got.Holder != record["holder"] || float64(got.HolderGeneration) != record["holder_generation"] || float64(got.HolderEpoch) != record["holder_epoch"] {
-			t.Errorf("%s: the holder pair read is %+v; want the vector's %v, %v, %v", row.Name, got.DeadLetterHolder, record["holder"], record["holder_generation"], record["holder_epoch"])
+			got.Holder != record["holder"] || float64(got.HolderEpoch) != record["holder_epoch"] {
+			t.Errorf("%s: the holder and epoch read are %+v; want the vector's %v and %v", row.Name, got.DeadLetterHolder, record["holder"], record["holder_epoch"])
 		}
 		var keys map[string]any
 		if err := json.Unmarshal([]byte(identity), &keys); err != nil || !slices.Equal(slices.Sorted(maps.Keys(keys)), []string{"mailbox_seq", "mailbox_stream_id", "mailbox_subject"}) {
@@ -131,7 +131,7 @@ func TestRoleDeadLetterVectors(t *testing.T) {
 		return reflect.DeepEqual(first, second)
 	}
 	if one := vectors.Role.OneCopy; !differOnly(one, holderKeys...) || identities[one[0]] != identities[one[1]] {
-		t.Errorf("%q differ in more than the holder pair, or have two identities: %q", one, []string{identities[one[0]], identities[one[1]]})
+		t.Errorf("%q differ in more than the holder and its epoch, or have two identities: %q", one, []string{identities[one[0]], identities[one[1]]})
 	}
 	if two := vectors.Role.TwoCopies; !differOnly(two, "mailbox_stream_id") || identities[two[0]] == identities[two[1]] {
 		t.Errorf("%q differ in more than mailbox_stream_id, or have one identity: %q", two, []string{identities[two[0]], identities[two[1]]})

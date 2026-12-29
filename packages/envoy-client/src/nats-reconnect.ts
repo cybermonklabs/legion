@@ -1,7 +1,6 @@
 import type { NatsConnection } from "@nats-io/nats-core";
 
-/** The most that a caller of `reconnectAfterFlush` with no less time lets it wait. */
-export const RECONNECT_FLUSH_MS = 5_000;
+const RECONNECT_FLUSH_MS = 5_000;
 
 const FLUSHES = 3;
 
@@ -14,8 +13,8 @@ const FLUSHES = 3;
  */
 export async function reconnectAfterFlush(
   connection: Pick<NatsConnection, "flush" | "reconnect" | "stats">,
-  boundMs: number,
-  wanted: () => boolean
+  wanted: () => boolean,
+  boundMs: number = RECONNECT_FLUSH_MS
 ): Promise<void> {
   const late = Promise.withResolvers<false>();
   const timer = setTimeout(() => late.resolve(false), boundMs);

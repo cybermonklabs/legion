@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -40,9 +41,12 @@ func TestARefusalLineNamesItsCode(t *testing.T) {
 		if read := accesslogtest.Timings(t, got); read != [4]int64{} {
 			t.Fatalf("accesslogtest.Timings(%q) = %v, want all 0", got, read)
 		}
-		carries(t, got, ` status=404 elapsed_ms=`, ` bytes=7 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 github_calls=0 commit="" credential=shared-token search_key=0123456789abcdef search_shape=keyword search_fallback=keyword cut=as_of web_build=build-1 code=NOT_FOUND`)
-		if !strings.HasSuffix(got, ` code=NOT_FOUND`) {
-			t.Errorf("access-log line %q does not end with its code", got)
+		carries(t, got, `status=404`, `bytes=7`, `credential=shared-token`, `search_shape=keyword`,
+			`search_fallback=keyword`, `cut=as_of`, `web_build=build-1`, `code=NOT_FOUND`)
+		want := []string{"status", "elapsed_ms", "bytes", "db_ms", "db_calls", "db_wait_ms", "roster_wait_ms",
+			"github_calls", "commit", "credential", "search_key", "search_shape", "search_fallback", "cut", "web_build", "code"}
+		if keys := memberOrder(t, got); len(keys) < len(want) || !slices.Equal(keys[len(keys)-len(want):], want) {
+			t.Errorf("access-log line %q does not end with %v", got, want)
 		}
 		if response.Code != http.StatusNotFound || response.Body.String() != "missing" {
 			t.Errorf("the client was sent %d %q, want the handler's own 404 and body", response.Code, response.Body.String())
@@ -56,10 +60,10 @@ func TestARefusalLineNamesItsCode(t *testing.T) {
 			_, _ = w.Write([]byte("hello"))
 		}), nil).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil))
 		got := line(t, logged)
-		if strings.Contains(got, " code=") {
+		if codes := codesOf(got); len(codes) != 0 {
 			t.Fatalf("access-log line %q carries a code field on a success", got)
 		}
-		carries(t, got, ` status=200 `, ` roster_wait_ms=0`)
+		carries(t, got, `status=200`, `roster_wait_ms=0`)
 	})
 
 	t.Run("the last note wins", func(t *testing.T) {
@@ -70,8 +74,8 @@ func TestARefusalLineNamesItsCode(t *testing.T) {
 			w.WriteHeader(http.StatusRequestEntityTooLarge)
 		}), nil).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/r", nil))
 		got := line(t, logged)
-		carries(t, got, ` code=REQUEST_TOO_LARGE`)
-		if strings.Contains(got, "INVALID_JSON") || strings.Count(got, " code=") != 1 {
+		carries(t, got, `code=REQUEST_TOO_LARGE`)
+		if strings.Contains(got, "INVALID_JSON") || len(codesOf(got)) != 1 {
 			t.Fatalf("access-log line %q does not hold the one code of the last note", got)
 		}
 	})
@@ -82,7 +86,7 @@ func TestARefusalLineNamesItsCode(t *testing.T) {
 			NoteRefusal(unwrapping{w}, "NOT_FOUND")
 			w.WriteHeader(http.StatusNotFound)
 		}), nil).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil))
-		carries(t, line(t, logged), ` status=404 `, ` code=NOT_FOUND`)
+		carries(t, line(t, logged), `status=404`, `code=NOT_FOUND`)
 	})
 
 	t.Run("a part of the answer, a layer that hides it and a buffer note nothing", func(t *testing.T) {
@@ -94,7 +98,7 @@ func TestARefusalLineNamesItsCode(t *testing.T) {
 			NoteRefusal(httptest.NewRecorder(), "BUFFERED")
 			w.WriteHeader(http.StatusOK)
 		}), nil).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil))
-		if got := line(t, logged); strings.Contains(got, " code=") {
+		if got := line(t, logged); len(codesOf(got)) != 0 {
 			t.Fatalf("access-log line %q carries a code a part, a hiding layer or a buffer noted", got)
 		}
 	})
@@ -111,7 +115,7 @@ func TestARefusalLineNamesItsCode(t *testing.T) {
 		if held != "KEPT_REFUSAL" {
 			t.Errorf("the holder was handed %q, want KEPT_REFUSAL", held)
 		}
-		if got := line(t, logged); strings.Contains(got, " code=") {
+		if got := line(t, logged); len(codesOf(got)) != 0 {
 			t.Fatalf("access-log line %q carries a code its holder did not note", got)
 		}
 	})
@@ -123,7 +127,7 @@ func TestARefusalLineNamesItsCode(t *testing.T) {
 			w.WriteHeader(http.StatusBadGateway)
 		}), nil).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil))
 		got := line(t, logged)
-		carries(t, got, ` code=`+strings.Repeat("N", fieldBytes))
+		carries(t, got, `code=`+strings.Repeat("N", fieldBytes))
 		if strings.Contains(got, strings.Repeat("N", fieldBytes+1)) {
 			t.Fatalf("access-log line %q holds a code past %d bytes", got, fieldBytes)
 		}
@@ -141,7 +145,7 @@ func TestARefusalLineNamesItsCode(t *testing.T) {
 			NoteRefusal(w, "INTERNAL")
 			w.WriteHeader(http.StatusInternalServerError)
 		}), nil).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/r", nil).WithContext(closed))
-		carries(t, line(t, logged), ` status=499 `, ` code=INTERNAL`)
+		carries(t, line(t, logged), `status=499`, `code=INTERNAL`)
 		if response.Code != http.StatusInternalServerError {
 			t.Errorf("the client was sent %d, want the 500 the handler wrote", response.Code)
 		}
@@ -161,7 +165,10 @@ func TestARefusalLineNamesItsCode(t *testing.T) {
 			}), nil).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil))
 		}()
 		got := line(t, logged)
-		carries(t, got, ` status=500 `, ` code=STORE_FAILED aborted=true`)
+		carries(t, got, `status=500`, `code=STORE_FAILED`, `aborted=true`)
+		if keys := memberOrder(t, got); slices.Index(keys, "aborted") != slices.Index(keys, "code")+1 {
+			t.Errorf("access-log line %q does not write aborted right after its code", got)
+		}
 	})
 }
 
@@ -180,3 +187,13 @@ type answerHolder struct {
 
 func (h *answerHolder) HoldRefusal(name string)     { h.held = name }
 func (h *answerHolder) Unwrap() http.ResponseWriter { return h.ResponseWriter }
+
+func codesOf(line string) []string {
+	var codes []string
+	for _, member := range accesslogtest.Members(line) {
+		if member[0] == fieldCode {
+			codes = append(codes, member[1])
+		}
+	}
+	return codes
+}

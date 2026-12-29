@@ -109,7 +109,9 @@
 // A test process can end it at its own give-up instead (Reconciler.PassDeadline).
 // The pass reads Postgres, the CI bucket and GitHub, and writes the CI bucket and head stamps.
 // It holds no lease of its own. Lease names the one a caller's loop runs it under, so one
-// process's pass is what the App's budget pays for in a period however many processes run.
+// process's pass is what the App's budget pays for in a period however many processes run, and
+// the pass's give-ups and the ends of its whole-read requests commit only while that lease's
+// generation stands.
 //
 //envoyboundary:allow import github.com/sjawhar/envoy/internal/cistore dispatch://INFRA-7179
 package cireconcile
@@ -118,6 +120,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -134,10 +137,12 @@ const (
 	// Interval is how often the running pass takes up heads (Pass).
 	Interval = 5 * time.Minute
 
-	// Lease names the lease one pass runs under. It is not what makes the pass safe to run twice
-	// -- every write it makes is a compare-and-swap that applies an observation GitHub already
-	// holds, and a head two passes stamp is stamped with the one commit -- it is the GitHub
-	// budget: two processes passing at once would each read the heads whose record carries nothing.
+	// Lease names the lease one pass runs under. Two processes passing at once would each spend the
+	// GitHub budget on the heads whose record carries nothing. Most of a pass's writes are safe to
+	// make twice: each is a compare-and-swap that applies an observation GitHub already holds, and a
+	// head two passes stamp is stamped with the one commit. A give-up and the end of a whole-read
+	// request are not, since a later holder's pass can have read the head since: they need the
+	// generation of this lease (duty.RunLeasedFenced), and a loop without it lets them land late.
 	Lease = "ci-reconcile"
 
 	// UnreadGrace is how long after the event that moved a head a pass waits before it takes the
@@ -163,6 +168,8 @@ const (
 // Its collaborators are fields its caller sets, as redeliver.Sweeper's are, so a test passes its
 // own. One Reconciler runs one pass and one verify pass at a time.
 type Reconciler struct {
+	unreadPerPass int
+
 	// Pool reads the open pull request heads a pass takes up, stamps them and clears the stamp of
 	// one whose read leaves a record that carries nothing or whose look into the bucket after the
 	// read's writes fails (unreadHeads, stampRead, leaveUnread),
@@ -186,20 +193,15 @@ type Reconciler struct {
 	// later one. Every writer it binds lists the verify requests from one watch of them that its
 	// caller keeps for the process's life (cistore.VerifyWatch), so a verify pass makes no watch
 	// of its own.
-	Open func() (Writer, error)
-	// VerdictAppID comes from DISPATCH_VERDICT_APP_ID or its former name.
-	// It selects the only App whose tester and architect runs count and whose
-	// suites are excluded. When empty, no such runs count and no suite is
-	// excluded by this field. A legion-verdict run never counts. Set or empty,
-	// a read records only completed suites whose App can hold a head
-	// (contracts.GithubSuiteCanHold).
+	Open         func() (Writer, error)
 	VerdictAppID string
 	// Logger takes the one INFO line each pass writes and the WARN lines of what it skipped. It is
 	// required.
 	Logger *slog.Logger
 	// Pace is the pause a pass leaves between two requests to GitHub (RequestPace). Zero waits for
 	// nothing.
-	Pace time.Duration
+	Pace       time.Duration
+	VerifyPace time.Duration
 	// PassTimeout is how long one pass may run, which its caller sets to the interval its loop
 	// runs the pass on, and that loop's period (serve). A pass that has not taken up every head it
 	// set out to take up by then ends where it stands, logs its one line and leaves the rest for the
@@ -231,15 +233,13 @@ type Reconciler struct {
 	// (Verify, VerifyLease): one of its own, apart from the one the reconcile pass holds its lease
 	// on, since both can be inside a lease at once. Nil answers with no lease, which is a test's
 	// Reconciler.
-	VerifyLeases duty.Leases
-	VerifyEvery  time.Duration
-	// now is the Reconciler's clock (clock), and time.Now when it is nil, which is every Reconciler
-	// but a test's. Every wait, retry, interval and window the Reconciler keeps reads it, the end
-	// of a rate-limit stop (stopAt) included. A pass's deadline and pacing gaps are passClock's, and
-	// a pass's duration (Pass) and Verify's next answer read time.Now.
-	now func() time.Time
-	// passClock owns pass deadlines and pacing gaps. Nil uses clock.Real.
-	passClock clock.Clock
+	VerifyLeases    duty.Leases
+	VerifyEvery     time.Duration
+	now             func() time.Time
+	passClock       clock.Clock
+	verifyPaceMu    sync.Mutex
+	verifySlotAt    time.Time
+	verifyStartedAt time.Time
 	// hooks are a test's pauses inside a pass and a verify read (passHooks), nil in every
 	// Reconciler but a test's.
 	hooks *passHooks
@@ -249,16 +249,9 @@ type Reconciler struct {
 	// it, and each pass starts it afresh.
 	recordAge recordAge
 
-	// verifyFailed is the heads the verify loop could not answer a verify request of, by head
-	// (pullHead.key), each with the episode and revision it failed at, how often in a row that
-	// episode failed, when the loop reads the head again and whether it gave the episode up
-	// (Verify, verifyRetryAfter, permanentVerifyFailure), and the run ids of each GitHub Actions
-	// suite that had not completed at the head's last whole read, which the next read compares
-	// its own with and which outlive the episode (judgeSuites); readFailed is the same of the read
-	// requests, whose episode is always zero and which keep no run ids. Only Verify touches them,
-	// never a pass, and a head is forgotten verifyForget after its last failure.
+	verifyMu     sync.Mutex
 	verifyFailed map[string]verifyFailure
-	readFailed   map[string]verifyFailure
+	readFailed   map[readFailureKey]verifyFailure
 	// verifyCurrentness remembers the last named-pull read of an exact verify request, and whether
 	// its episode was retired, so a failed delete can be retried without another read or stop.
 	// Only Verify touches it. Each listing drops entries whose requests it no longer holds.
@@ -281,12 +274,6 @@ type Reconciler struct {
 	markCursor   cistore.MarksCursor
 	servedAt     time.Time
 	servingSince time.Time
-	// givenUp is the heads a pass gave up for good (giveUp) whose stamp and mark did not commit,
-	// each with when: the next pass that takes such a head up gives it up again with no read of
-	// GitHub, whose refusal no read mends. A head is forgotten once its give-up commits, and
-	// verifyForget after that time where no pass has taken it up since (forgetGivenUp). It is in
-	// memory alone, and only Pass touches it.
-	givenUp map[headKey]time.Time
 	// githubNames is the name GitHub gives each row's repository, as a head's read answered it
 	// (learnGitHubName), keyed by the row's name. appCheckedAt is when a pass last compared the
 	// repositories projects default to with the App's installations (checkApp). startRead says
@@ -295,9 +282,6 @@ type Reconciler struct {
 	githubNames  map[string]string
 	appCheckedAt time.Time
 	startRead    bool
-	// readsListedAt is when the verify loop last listed the read requests (ReadRequestInterval).
-	// Only Verify touches it.
-	readsListedAt time.Time
 
 	// readRequestsRead counts the read requests this process's verify loop answered with a whole
 	// read since the last pass line, and readRequestCalls the GitHub requests every read of a read
@@ -411,6 +395,13 @@ func (r *Reconciler) deadlineClock() clock.Clock {
 		return r.passClock
 	}
 	return clock.Real()
+}
+
+func (r *Reconciler) perPass() int {
+	if r.unreadPerPass > 0 {
+		return r.unreadPerPass
+	}
+	return UnreadPerPass
 }
 
 // period is the period of the loop the pass runs in, the interval it runs the pass on:
