@@ -65,7 +65,8 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
 
 - A fact that asks for admission takes the lock of admission in the first handler of `admit.Handlers`, before a handler writes a row that a pass of admission writes too, such as Dispatch's copy of an issue.
   `asksAdmission` names these facts, and a project-wide pass takes the same lock before its first row.
-  Every other fact, such as the confirmation of a task, takes the project barrier alone.
+  Every other fact, such as the confirmation of a task, takes the project barrier alone, except the stored notice of a message that nobody read (`intake.KeptNotice`).
+  Its handler takes the lock of admission with `store.TransactKept`, before it gives back what the message named.
 
 - One daemon is meant to serve a project: one Deployment replica, `internal/registry` on a state directory, `store.ProjectLock` on a database.
   `store.ProjectLock` is a session's advisory lock, so once the first daemon's session ends a second daemon can take it while the first still runs.
