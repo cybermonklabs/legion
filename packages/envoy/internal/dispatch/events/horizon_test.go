@@ -1744,14 +1744,14 @@ func TestHorizonACallerThatPassesOverAnObservationLogsItsLag(t *testing.T) {
 			name:   "past a proven horizon",
 			before: []scriptedObservation{{newest: 3, newestAt: horizonTestStart.Add(-time.Minute), xid: 100, selfProves: true}, {newest: 5, writer: 100, xid: 101}},
 			gap:    2 * time.Second,
-			fields: "lag_ms=12000 newest=5 horizon=events passed_over=true lag_ids=2 safe_horizon=3",
+			fields: "lag_ms=12000 newest=5 horizon=events passed_over=true lag_ids=2 safe_horizon=3 acquire_max_ms=0 observe_max_ms=0 persist_max_ms=0",
 			safe:   3,
 		},
 		{
 			name:   "before the first proven horizon",
 			before: []scriptedObservation{{newest: 5, writer: 100, xid: 101}},
 			gap:    time.Second,
-			fields: "lag_ms=11000 newest=5 horizon=events passed_over=true",
+			fields: "lag_ms=11000 newest=5 horizon=events passed_over=true acquire_max_ms=0 observe_max_ms=0 persist_max_ms=0",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -2784,6 +2784,7 @@ func (db *scriptHoldingPersistDB) SendBatch(context.Context, *pgx.Batch) pgx.Bat
 
 type persistHeldHorizon struct {
 	horizon        *Horizon
+	scripted       *scriptedHorizonDB
 	fake           *clocktest.Fake
 	persistEntered <-chan struct{}
 	awaited        chan struct{}
@@ -2800,7 +2801,7 @@ func newPersistHeldHorizon(t *testing.T, holds map[int32]observationHold, script
 	horizon.clock = fake
 	horizon.logger = slog.New(slog.NewTextHandler(io.Discard, nil))
 	rig := persistHeldHorizon{
-		horizon: horizon, fake: fake, persistEntered: db.entered, awaited: make(chan struct{}, 1),
+		horizon: horizon, scripted: scripted, fake: fake, persistEntered: db.entered, awaited: make(chan struct{}, 1),
 		releasePersist: sync.OnceFunc(func() { close(db.release) }),
 	}
 	t.Cleanup(rig.releasePersist)

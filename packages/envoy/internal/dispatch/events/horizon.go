@@ -374,7 +374,8 @@ const (
 	// LagMeasurement is the message an observation logs with the horizon's lag. A dashboard reads
 	// its lag_ms field; rewording it is a contract change. A caller that passes over an observation
 	// (observe) logs it for that one too, with passed_over=true, so the gauge keeps reporting while
-	// observations stop answering.
+	// observations stop answering. Each line also carries acquire_max_ms, observe_max_ms and
+	// persist_max_ms (longestStages).
 	LagMeasurement = "dispatch: event horizon lag behind the head"
 )
 
@@ -568,6 +569,28 @@ type Horizon struct {
 	persistedAt     time.Time
 	persisting      bool
 	persistWarnedAt time.Time
+	// longest is what the next lag line (LagMeasurement) carries and clears. A Reset leaves it: how
+	// long a call took does not depend on the log it read.
+	longest longestStages
+}
+
+// longestStages is the longest completed call of each stage of a Horizon's observations since its
+// last lag line, zero for a stage with none: the wait for a connection (acquire), the observation's
+// statements with the release of that connection (take), and the write of H to event_horizon
+// (writePersisted). It counts the calls that failed, that their caller left and that were passed
+// over, since a caller waited on those too. A line is logged before its own observation's persist
+// write, so the line after it carries that one.
+type longestStages struct{ acquire, observe, persist time.Duration }
+
+func (l longestStages) attrs() []any {
+	return []any{"acquire_max_ms", l.acquire.Milliseconds(), "observe_max_ms", l.observe.Milliseconds(), "persist_max_ms", l.persist.Milliseconds()}
+}
+
+// takeLongest reads h.longest for a lag line and clears it, under h.mu.
+func (h *Horizon) takeLongest() longestStages {
+	longest := h.longest
+	h.longest = longestStages{}
+	return longest
 }
 
 // horizonObservation is one observation: its number, A, X, whether its own read of the event
@@ -1189,19 +1212,27 @@ func (h *Horizon) Reset() {
 func (h *Horizon) run(ctx context.Context, flight *horizonFlight) {
 	var observation horizonObservation
 	var oldest uint64
+	var took time.Duration
+	asked := h.clock.Now()
 	conn, err := h.acquire(ctx)
+	acquired := h.clock.Now()
 	abandoned := err != nil && ctx.Err() != nil
+	h.mu.Lock()
+	h.longest.acquire = max(h.longest.acquire, acquired.Sub(asked))
+	if err == nil {
+		flight.sentAt = acquired
+	}
+	h.mu.Unlock()
 	if err != nil {
 		err = fmt.Errorf("observe event horizon: %w", err)
 	} else {
-		h.mu.Lock()
-		flight.sentAt = h.clock.Now()
-		h.mu.Unlock()
 		bound := h.clock.AfterFunc(horizonObservationBound, func() { h.expire(flight) })
 		observation, oldest, err = h.take(context.WithoutCancel(ctx), conn)
 		bound.Stop()
+		took = h.clock.Now().Sub(acquired)
 	}
 	h.mu.Lock()
+	h.longest.observe = max(h.longest.observe, took)
 	passedOver := h.inFlight != flight
 	if !passedOver {
 		h.inFlight = nil
@@ -1215,9 +1246,10 @@ func (h *Horizon) run(ctx context.Context, flight *horizonFlight) {
 	var safe, toPersist int64
 	var toPersistAt time.Time
 	var generation uint64
-	// logLag is set when this observation logs the lag (see below), with the four values beside it.
+	// logLag is set when this observation logs the lag (see below), with the values beside it.
 	logLag := false
 	var lagMs, lagIDs, lagNewest, lagSafe int64
+	var longest longestStages
 	if err == nil && current {
 		observation.number, observation.at = flight.number, h.clock.Now()
 		h.record(observation, oldest)
@@ -1232,6 +1264,7 @@ func (h *Horizon) run(ctx context.Context, flight *horizonFlight) {
 			// id stands above H. It is not the age of the event at H: with no write to hold it back
 			// that age grows while the lag is zero.
 			logLag, lagIDs, lagNewest, lagSafe = true, h.newest-h.safe, h.newest, h.safe
+			longest = h.takeLongest()
 			if lagIDs > 0 && len(h.pending) > 0 {
 				lagMs = observation.at.Sub(h.pending[0].at).Milliseconds()
 			}
@@ -1254,7 +1287,7 @@ func (h *Horizon) run(ctx context.Context, flight *horizonFlight) {
 		go h.warnStall(*stalled, observation.at.Sub(stalled.at), safe)
 	}
 	if logLag {
-		h.log().Info(LagMeasurement, "lag_ms", lagMs, "lag_ids", lagIDs, "newest", lagNewest, "safe_horizon", lagSafe, "horizon", h.name)
+		h.log().Info(LagMeasurement, append([]any{"lag_ms", lagMs, "lag_ids", lagIDs, "newest", lagNewest, "safe_horizon", lagSafe, "horizon", h.name}, longest.attrs()...)...)
 	}
 	if toPersist > 0 {
 		h.writePersisted(toPersist, toPersistAt, generation)
@@ -1278,6 +1311,7 @@ func (h *Horizon) writePersisted(safe int64, safeAt time.Time, generation uint64
 		return
 	}
 	h.mu.Unlock()
+	asked := h.clock.Now()
 	ctx, cancel := context.WithTimeout(context.Background(), horizonPersistTimeout)
 	defer cancel()
 	batch := &pgx.Batch{}
@@ -1290,6 +1324,7 @@ func (h *Horizon) writePersisted(safe int64, safeAt time.Time, generation uint64
 	h.mu.Lock()
 	now := h.clock.Now()
 	h.persisting, h.persistedAt = false, now
+	h.longest.persist = max(h.longest.persist, now.Sub(asked))
 	warn := false
 	if err == nil && generation == h.generation {
 		h.persistedSafe = safe

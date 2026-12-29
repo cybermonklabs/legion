@@ -19,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
@@ -668,6 +669,8 @@ func questionMapTag(kind string, scope refs.ScopeMeta, mapMeta refs.QuestionMapM
 func (s *server) sinceHorizon(ctx context.Context, wait time.Duration) (int64, error) {
 	bound, cancel := s.clock().WithTimeout(ctx, wait)
 	defer cancel()
+	asked := s.clock().Now()
+	defer func() { accesslog.TimingOf(ctx).AddHorizonWait(s.clock().Now().Sub(asked)) }()
 	return s.horizon().AwaitWithin(ctx, bound)
 }
 

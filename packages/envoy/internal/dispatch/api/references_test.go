@@ -1433,7 +1433,8 @@ func TestReferencesSinceAnswersAMentionCommittedBeforeTheReadOnAQuietServer(t *t
 func TestReferencesSinceWithholdsEveryMentionAboveAnOpenLowerEvent(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Now())
-	handler, database, deps := newTestServer(t, testServerOptions{clock: fake})
+	logged, logger := serverLog()
+	handler, database, deps := newTestServer(t, testServerOptions{clock: fake, logger: logger})
 	broker := deps.Events
 	createReferenceAPIProject(t, handler, "CORE")
 	issue := func(title string) model.Issue {
@@ -1497,12 +1498,21 @@ func TestReferencesSinceWithholdsEveryMentionAboveAnOpenLowerEvent(t *testing.T)
 		t.Fatalf("event ids %d (open) and %d (committed) are not out of commit order, so this test proves nothing", low, high)
 	}
 
+	for _, line := range accessLines(t, logged) {
+		carries(t, line, "horizon_wait_ms=0")
+	}
 	query := url.Values{"to": {targetRef}, "since": {strconv.FormatInt(low-1, 10)}}
 	for read := 1; read <= 2; read++ {
 		what := fmt.Sprintf("read %d since %d while event %d is open", read, low-1, low)
+		before := len(accessLines(t, logged))
 		if edges := cutSinceRead(t, fake, handler, query, what).Edges; len(edges) != 0 {
 			t.Fatalf("%s = %#v; want no mention, not even the committed event %d's", what, edges, high)
 		}
+		lines := accessLines(t, logged)[before:]
+		if len(lines) != 1 {
+			t.Fatalf("%s wrote %d access-log lines, want 1:\n%s", what, len(lines), strings.Join(lines, "\n"))
+		}
+		carries(t, lines[0], fmt.Sprintf("horizon_wait_ms=%d", referencesSinceWait.Milliseconds()))
 	}
 
 	if err := open.Commit(ctx); err != nil {

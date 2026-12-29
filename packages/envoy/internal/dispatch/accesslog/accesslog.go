@@ -219,8 +219,11 @@ func (rec *recorder) log() *slog.Logger {
 // operator can split its elapsed_ms: its database statements, as db_ms and db_calls (the store's
 // pool tracer adds each statement's time from its send to its end, and how many it sent), its
 // waits for a pooled connection, as db_wait_ms (that tracer again), its reads of the listener's
-// session list, as roster_wait_ms (api's readRouteRoster), and its requests to GitHub, as
-// github_calls (GitHubTransport). They add through the request's context (TimingOf), so work run
+// session list, as roster_wait_ms (api's readRouteRoster), its waits for a safe horizon of the
+// event log, as horizon_wait_ms (api's sinceHorizon), and its requests to GitHub, as github_calls
+// (GitHubTransport). horizon_wait_ms overlaps db_ms and db_wait_ms: a request that starts an
+// observation of the horizon is charged that observation's statements and its wait for a connection
+// there too. They add through the request's context (TimingOf), so work run
 // on another context - the server's lifetime, a background worker's, a context Detached masks -
 // adds nothing to the line. That work is the listener fetch behind roster_wait_ms and its write of
 // the stored copy (api's readRouteRoster), the work a request hands to the background, which is a
@@ -229,13 +232,15 @@ func (rec *recorder) log() *slog.Logger {
 // checks of its caller, once a second (api's whileCallerResolves, api.Deps.CredentialCheck). Each
 // add is atomic: statements a request runs side by side each add their own time, so db_ms can
 // pass elapsed_ms.
-// The time is the real clock's, whatever clock elapsed_ms is read on (HandlerOn), and each sum
+// The time is the real clock's, whatever clock elapsed_ms is read on (HandlerOn), but for
+// horizon_wait_ms, whose wait runs on the server's own (api.Deps.Clock), and each sum
 // is kept in nanoseconds and cut to milliseconds once, when the line is written.
 type Timing struct {
 	database    atomic.Int64
 	statements  atomic.Int64
 	poolWait    atomic.Int64
 	rosterWait  atomic.Int64
+	horizonWait atomic.Int64
 	githubCalls atomic.Int64
 }
 
@@ -271,6 +276,13 @@ func (t *Timing) AddPoolWait(waited time.Duration) {
 func (t *Timing) AddRosterWait(waited time.Duration) {
 	if t != nil {
 		t.rosterWait.Add(int64(waited))
+	}
+}
+
+// AddHorizonWait adds one wait for a safe horizon of the event log.
+func (t *Timing) AddHorizonWait(waited time.Duration) {
+	if t != nil {
+		t.horizonWait.Add(int64(waited))
 	}
 }
 
@@ -1390,6 +1402,8 @@ const (
 
 	fieldRosterWaitMS = "roster_wait_ms"
 
+	fieldHorizonWaitMS = "horizon_wait_ms"
+
 	fieldGitHubCalls = "github_calls"
 
 	fieldCommit = "commit"
@@ -1508,7 +1522,7 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	}
 	database := time.Duration(rec.timing.database.Load()).Milliseconds()
 	lineKind, lineID, lineCredential := caller.lineFields()
-	attrs := make([]slog.Attr, 0, 25)
+	attrs := make([]slog.Attr, 0, 26)
 	attrs = append(attrs,
 		slog.String(fieldMethod, Clip(r.Method)),
 		slog.String(fieldRoute, rec.route),
@@ -1526,6 +1540,7 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 		slog.Int64(fieldDatabaseCalls, rec.timing.statements.Load()),
 		slog.Int64(fieldDatabaseWaitMS, time.Duration(rec.timing.poolWait.Load()).Milliseconds()),
 		slog.Int64(fieldRosterWaitMS, time.Duration(rec.timing.rosterWait.Load()).Milliseconds()),
+		slog.Int64(fieldHorizonWaitMS, time.Duration(rec.timing.horizonWait.Load()).Milliseconds()),
 		slog.Int64(fieldGitHubCalls, rec.timing.githubCalls.Load()),
 		slog.String(fieldCommit, rec.commit),
 	)
