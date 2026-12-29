@@ -12,6 +12,8 @@ import {
 import { watch } from "node:fs/promises";
 import path from "node:path";
 import { hostTool, skipWithout } from "@legion/test-fixtures/host-tools";
+import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import {
   calls,
   dockerCallFile,
@@ -30,6 +32,18 @@ import { scriptFunctions, shellQuote } from "./script-functions";
 // ends each call at its bound, saying so.
 
 const scene = scenes("rig-docker");
+const tmuxTmpPrefix = "tmux";
+const tmuxDriverTmpdir = temporaryDirectories(tmuxTmpPrefix, {
+  root: socketRoot("rig-docker.test.ts's daemon tmux socket", (root) =>
+    socketPathRefusal(
+      path.join(
+        root,
+        `${tmuxTmpPrefix}-XXXXXX`,
+        "legion-e2emt.XXXXXXXXXX.XXXXXXXX/tmux/tmux-XXXXXXXXXX/legion-XXXXXXXXXX"
+      )
+    )
+  ),
+});
 const untilTrue = scriptFunctions(path.join(import.meta.dir, "rig.sh"))("until_true");
 
 test("the rig refuses direct Docker but its bounded daemon path still works", () => {
@@ -323,7 +337,7 @@ set -T
         env: {
           BASH_ENV: startup,
           PATH: dockerTestPath(path.join(dir, "bin")),
-          TMPDIR: dir,
+          TMPDIR: tmuxDriverTmpdir(),
           HOME: dir,
           FIXTURE: dir,
           [evidenceVar]: evidence,
