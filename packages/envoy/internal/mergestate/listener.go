@@ -156,8 +156,6 @@ func (l *Listener) RefreshSubscribed(ctx context.Context) error {
 	return l.oweEach(pulls)
 }
 
-// oweEach owes a read also of a pull request whose last session has just left: the read waits for
-// the next session, which would else get a copy of a conflict that a push may have ended.
 func (l *Listener) oweEach(pulls []PullRequest) error {
 	return onEachKey(pulls, func(p PullRequest) error {
 		_, _, err := update(l.Bucket, p, false, func(r *Record) error {
@@ -169,8 +167,6 @@ func (l *Listener) oweEach(pulls []PullRequest) error {
 	})
 }
 
-// leaseEnd is for the write that calls it: a write that lost its race asks again, since the last
-// session may have left meanwhile.
 func (l *Listener) leaseEnd(p PullRequest) int64 {
 	until := l.now()
 	if len(l.Subscribers.Sessions(p)) > 0 {
