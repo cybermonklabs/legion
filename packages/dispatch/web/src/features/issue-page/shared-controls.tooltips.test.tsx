@@ -542,7 +542,7 @@ const MOUNTS: readonly Mount[] = [
     outside: markdownBodies,
     settle: async (view, user) => {
       await user.click(within(view.container).getByRole("button", { name: "Changes requested" }));
-      const dialog = await within(view.container).findByRole("dialog", { name: "Reviews" });
+      const dialog = await within(view.baseElement).findByRole("dialog", { name: "Reviews" });
       await within(dialog).findByText("Please tighten the intro.");
       await settleReads();
     },

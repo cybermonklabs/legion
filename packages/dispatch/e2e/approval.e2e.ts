@@ -35,6 +35,7 @@ import {
   withOpenedAsk,
 } from "./api";
 import { bodyOf } from "./bodies";
+import { expectCoversWindow } from "./dialog-cover";
 import { documentEditor, needsYouCards, openSpecAndAwaitHeadingIds } from "./editor";
 import { drawer, peekTrigger } from "./inbox-drawer";
 import { askControls, inboxPane, inboxRow, selectRow } from "./inbox-pane";
@@ -1768,6 +1769,39 @@ test("a change recorded while the Inbox is open", async ({ browser }) => {
     const latest = (await getArtifact(spec, { login: "alice" })).approval?.latest_version;
     await reviewArtifact(spec, { state: "approved" }, { login: "alice" });
     await expect(markOf(page, dismissed)).toHaveText(`Approved v${latest}`);
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): an approval requested and approved, then Reviews read in the Inbox and the issue page.
+test("Reviews leaves a screen reader only itself in the Inbox and on the issue page, and Escape gives the focus back to its chip", async ({
+  browser,
+}) => {
+  await createProject({ key: "GATE", name: "Gate" });
+  const issue = await createIssue({ project: "GATE", spec: "The plan.", title: "Design gate" });
+  const requested = withOpenedAsk(await requestApproval(issue.primary_artifact_id, {}, session));
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.goto("/");
+    const head = await askControls(page, requested.ask.id);
+    const chips = [
+      ["the Inbox", head.getByRole("button", { name: /^Awaiting approval/ })],
+      ["the issue page", page.getByRole("button", { exact: true, name: "Approved v1" })],
+    ] as const;
+    for (const [where, chip] of chips) {
+      if (where === "the issue page") {
+        await reviewArtifact(issue.primary_artifact_id, { state: "approved" }, { login: "alice" });
+        await page.goto(`/issues/${issue.key}`);
+      }
+      await chip.click();
+      const reviews = page.getByRole("dialog", { name: "Reviews" });
+      await expectCoversWindow(reviews, `Reviews in ${where}`);
+      await page.keyboard.press("Escape");
+      await expect(reviews).toHaveCount(0);
+      await expect(chip, `Escape in ${where} left the focus off the chip`).toBeFocused();
+    }
   } finally {
     await alice.close();
   }

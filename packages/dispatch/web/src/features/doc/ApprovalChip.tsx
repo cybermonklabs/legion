@@ -1,4 +1,5 @@
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
+import { Dialog, DialogPopup } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useEffect, useId, useRef, useState } from "react";
 import {
@@ -57,7 +58,7 @@ import { MarkdownBody } from "../refs/MarkdownBody";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { documentSourceOf } from "../refs/text-references";
 import { focusIsLoose } from "../shell/roving";
-import { useDialog } from "../shell/useDialog";
+import { useDialog, usePackageDialog } from "../shell/useDialog";
 import { KeptWriteNotice } from "../writes/KeptWriteNotice";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { LateStatus } from "../writes/LateStatus";
@@ -153,7 +154,7 @@ function ReviewsDialog({
   issueKey: string | null;
   onClose: () => void;
 }): ReactNode {
-  const dialog = useDialog<HTMLDivElement>({ onClose, open: true });
+  const dialog = usePackageDialog({ onClose });
   const page = usePageWords();
   const reviews = useQuery({
     queryFn: () => api.listArtifactReviews(artifactId),
@@ -162,18 +163,16 @@ function ReviewsDialog({
 
   return (
     <>
-      <div
-        aria-hidden="true"
-        className={`fixed inset-0 z-40 ${page === null ? backdrop40 : ON_PAGE.backdrop}`}
-        onClick={onClose}
-      />
-      <div className="pointer-events-none fixed inset-0 z-40 flex items-start justify-center p-4 pt-20">
-        <div
+      <span {...dialog.origin} />
+      <Dialog {...dialog.root}>
+        <DialogPopup
+          {...dialog.popup}
           aria-label="Reviews"
-          aria-modal="true"
-          className={`pointer-events-auto w-full max-w-md space-y-3 rounded-lg border p-4 shadow-xl ${page === null ? card : ON_PAGE.dialog}`}
-          ref={dialog.containerRef}
-          role="dialog"
+          backdrop={40}
+          className={`space-y-3 ${page === null ? "" : ON_PAGE.dialog}`}
+          placement="top-card"
+          surface={page === null}
+          width="md"
         >
           <div className="flex items-center justify-between gap-3">
             <h2
@@ -230,8 +229,8 @@ function ReviewsDialog({
               ))}
             </ul>
           )}
-        </div>
-      </div>
+        </DialogPopup>
+      </Dialog>
     </>
   );
 }
