@@ -124,7 +124,7 @@ func seedOneOfEveryKind(t *testing.T, database *store.Store) []string {
 		commentBody, messageBody, broadcastBody,
 		askQuestion, askOptionLabel, askOptionDetail, askAnswerText,
 		withdrawnQuestion, resolutionReason,
-		versionMarkdown, reviewReason, resultObserved, componentProse,
+		reviewReason, resultObserved, componentProse,
 	}
 }
 
@@ -141,8 +141,8 @@ func TestTheFillStoresTheTreeOfEveryKindOfStoredText(t *testing.T) {
 	if !done.finished {
 		t.Errorf("the pass did not finish; it took %d texts in %d batches", done.texts, done.batches)
 	}
-	if done.texts != len(texts) || done.rows != 9 || done.batches != 10 {
-		t.Errorf("the pass took %d texts of %d rows in %d batches, want the %d seeded of 9 rows in 10 batches",
+	if done.texts != len(texts) || done.rows != 8 || done.batches != 9 {
+		t.Errorf("the pass took %d texts of %d rows in %d batches, want the %d seeded of 8 rows in 9 batches",
 			done.texts, done.rows, done.batches, len(texts))
 	}
 	for _, text := range texts {
@@ -710,7 +710,7 @@ func seedCorpus(t *testing.T, database *store.Store) (texts, written int) {
 	t.Helper()
 	ctx := context.Background()
 	random := rand.New(rand.NewPCG(1, 2))
-	minute := 0
+	second := 0
 	rounds := corpusRounds(t)
 	for round := 0; round < rounds; round++ {
 		for _, bucket := range corpusMix {
@@ -719,12 +719,12 @@ func seedCorpus(t *testing.T, database *store.Store) (texts, written int) {
 				ages := make([]int32, 0, corpusSeedBatch)
 				for range min(corpusSeedBatch, bucket.texts-taken) {
 					bodies = append(bodies, markdownOfSize(random, bucket.size))
-					minute++
-					ages = append(ages, int32(minute))
+					second++
+					ages = append(ages, int32(second))
 				}
 				if _, err := database.Pool.Exec(ctx, `
 				insert into broadcasts (author, body, delivery, created_at)
-				select '{"kind":"user","id":"alice"}', body, 'all', now() - make_interval(mins => age)
+				select '{"kind":"user","id":"alice"}', body, 'all', now() - make_interval(secs => age)
 				  from unnest($1::text[], $2::int[]) as seeded (body, age)
 			`, bodies, ages); err != nil {
 					t.Fatalf("seed %d texts of %d bytes: %v", len(bodies), bucket.size, err)

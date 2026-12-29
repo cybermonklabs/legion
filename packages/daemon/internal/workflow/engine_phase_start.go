@@ -7,7 +7,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
@@ -41,15 +40,14 @@ func (e *Engine) logUnprovedStart(ctx context.Context, s TaskScope, reason strin
 }
 
 type moveStart struct {
-	into                  phase.Phase
-	role                  claim.Role
-	start                 record.WaitedStart
-	notices               []record.Notice
-	skipsPullRequestCheck bool
-	pull                  taskPull
-	owedEffect            int64
-	obligation            *record.ObligationRef
-	obligationGeneration  uint64
+	into                 phase.Phase
+	role                 claim.Role
+	start                record.WaitedStart
+	notices              []record.Notice
+	pull                 taskPull
+	owedEffect           int64
+	obligation           *record.ObligationRef
+	obligationGeneration uint64
 }
 
 func (e *Engine) startMove(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest, move moveStart) error {
@@ -88,18 +86,14 @@ func (e *Engine) startMove(ctx context.Context, tx pgx.Tx, s TaskScope, pr *reco
 	}
 	closes := record.MergedInMerging(merge, move.into)
 	standing := closes
-	if closes {
-		holds, err := setHolds(ctx, e.store, e.cfg.RepositoryRenames, tx, issue.Key)
+	if closes && move.owedEffect != 0 && linkedMerge == nil {
+		standing = false
+	} else if closes {
+		held, err := e.CloseHeld(ctx, tx, issue)
 		if err != nil {
 			return err
 		}
-		linkHolds := len(holds) > 0
-		if !linkHolds {
-			if linkHolds, err = e.awaitsBoot(ctx, tx); err != nil {
-				return err
-			}
-		}
-		standing = !linkHolds
+		standing = !held
 	}
 	if standing {
 		if linkedMerge == nil {
@@ -130,16 +124,10 @@ func (e *Engine) startMove(ctx context.Context, tx pgx.Tx, s TaskScope, pr *reco
 			return err
 		}
 	}
-	if !move.skipsPullRequestCheck {
-		if err := e.pullRequestOnEntry(ctx, tx, s); err != nil {
-			return err
-		}
-	}
-	if !closes {
+	if !closes || move.owedEffect != 0 && linkedMerge == nil {
 		return nil
 	}
-	_, err = e.closeMerged(ctx, tx, s, merge, nil)
-	return err
+	return nil
 }
 
 func (e *Engine) markRunStarted(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
@@ -228,11 +216,7 @@ func (e *Engine) gateOpened(ctx context.Context, tx pgx.Tx, issue record.Issue) 
 		return err
 	}
 	if !claim.IsTreeRoot(issue.Key, issue.Tree) {
-		start, err := e.childArchitectStart(ctx, tx, issue)
-		if err != nil {
-			return err
-		}
-		if err := e.enqueue(ctx, tx, issue.Key, start); err != nil {
+		if err := e.StartAdmittedChildArchitect(ctx, tx, issue); err != nil {
 			return err
 		}
 	}
@@ -261,19 +245,18 @@ func (e *Engine) stopLostRole(ctx context.Context, tx pgx.Tx, s TaskScope, lost 
 	return e.notice(ctx, tx, s.issue.Key, told)
 }
 
-func (e *Engine) keepLostStop(ctx context.Context, tx pgx.Tx, s TaskScope, lost record.TaskPlace, fact intake.DispatchIssue) error {
+func (e *Engine) keepLostStop(ctx context.Context, tx pgx.Tx, s TaskScope, lost record.TaskPlace) error {
 	why, told := lostStop(s, lost, e.cfg.Deployment)
 	if err := e.store.StopTask(ctx, tx, s.taskID, why); err != nil {
 		return err
 	}
-	kept := s.issue.Status
 	s.walk.State, s.walk.StoppedReason = record.TaskStopped, why
 	if _, err := e.putScope(ctx, tx, &s); err != nil {
 		return err
 	}
-	e.logOnCommit(ctx, "workflow: a todo starts no task whose step no role may start; the task stays stopped",
+	e.logOnCommit(ctx, "workflow: a todo starts no task whose step no role may start; the task stays stopped and Dispatch's status stands",
 		"issue", s.issue.Key, "tree", s.issue.Tree, "task", s.walk.Task, "step", lost.Position, "reason", why)
-	if err := e.enqueue(ctx, tx, s.issue.Key, record.OrdinaryStatusWrite(kept, fact.Status, told.Reason)); err != nil {
+	if err := e.enqueue(ctx, tx, s.issue.Key, record.MessagePost{Body: told.Reason}); err != nil {
 		return err
 	}
 	return e.notice(ctx, tx, s.issue.Key, told)

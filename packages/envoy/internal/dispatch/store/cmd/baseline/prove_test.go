@@ -5,6 +5,7 @@ import (
 	"context"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -51,8 +52,8 @@ func TestTheProveRefusesItsInputs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	baseline := "-- pgmigrate:baseline\n-- pgmigrate:from " + side + "\n-- pgmigrate:release " + onMain + "\n" +
-		pgmigrate.CoveredRecord(loaded[0]).Line() + "\ncreate table a (id integer primary key);\n"
+	baseline := pgmigrate.Baseline{From: side, Release: onMain, Covers: []pgmigrate.Covered{pgmigrate.CoveredRecord(loaded[0])}}.Header() +
+		"create table a (id integer primary key);\n"
 	if code, out := prove(t, set.with(crafted{"0002_baseline.up.sql": baseline})); code != exitNoAnswer || !strings.Contains(out, side) || !strings.Contains(out, "git fetch origin main") {
 		t.Errorf("a proof of a baseline cut from a side branch exited %d; want %d, naming %s and git fetch origin main", code, exitNoAnswer, side)
 	}
@@ -94,6 +95,18 @@ func embeddedProof(t *testing.T) (*proof, []pgmigrate.Migration) {
 	baselines, err := p.baselines(context.Background())
 	if err != nil {
 		t.Fatal(err)
+	}
+	if embeddedHistoryDrivers != "" {
+		release := baselines[len(baselines)-1].Baseline.Release
+		if err := requireDriverOf(filepath.Join(embeddedHistoryDrivers, "release-driver-"+release), release); err != nil {
+			t.Fatal(err)
+		}
+		for _, baseline := range baselines {
+			source := baseline.Baseline.From
+			if err := requireDriverOf(filepath.Join(embeddedHistoryDrivers, "source-driver-"+source), source); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
 	return p, baselines
 }

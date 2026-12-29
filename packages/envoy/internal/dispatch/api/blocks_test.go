@@ -110,6 +110,21 @@ func TestTheBlocksRoutesSayWhereMeaningSearchStands(t *testing.T) {
 			}
 			requireEvery(step, what, states, want)
 		}
+		thread := dispatchRequest(t, handler, http.MethodGet, "/api/v2/comments/"+comment.ID+"?include=blocks", nil, "alice")
+		if thread.Code != http.StatusOK {
+			t.Fatalf("%s: read the comment's thread with its blocks: status=%d body=%s", step, thread.Code, thread.Body.String())
+		}
+		read := decodeBody[struct {
+			Blocks *displaymodel.ItemBlocks `json:"blocks"`
+		}](t, thread)
+		if read.Blocks == nil {
+			t.Fatalf("%s: the comment's thread read with include=blocks carries no blocks", step)
+		}
+		states := make([]string, 0, 2)
+		for _, block := range read.Blocks.Blocks {
+			states = append(states, block.Embedding)
+		}
+		requireEvery(step, "comment's thread read", states, want)
 	}
 
 	requireAll("before the queue runs", model.BlockEmbeddingPending)

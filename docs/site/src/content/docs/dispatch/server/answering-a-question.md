@@ -13,6 +13,10 @@ The answer filter therefore removes link-like words rather than only escaping th
 A time link (`dispatch-time:`) names no place to go, so only such a link can keep its markup in a text frame.
 Ordinary answer text escapes punctuation to keep the punctuation of model prose from becoming Markdown constructs.
 
+A reader that asks for trees (`Dispatch-Trees: 1`) gets the display tree of the whole answer in the frame that ends it, as `text_tree`, from the stream and from a references read of the run.
+The tree is built when the frame is read and stored nowhere: a stored tree would reach readers that did not ask for it, and would outlive the hour that an answer is kept.
+A frame that withdraws the answer has no tree.
+
 To stop your answer, send `PUT /api/v2/going-requests/{id}/cancellation`, omitting `reason` or setting it to `stopped`.
 Use `reason: superseded` when another question replaces it.
 Send the cancellation even when another server runs the answer.

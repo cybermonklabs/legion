@@ -13,8 +13,6 @@ import (
 
 func init() { addTourSteps("session-moves", sessionMovesTourSteps) }
 
-const tourSessionMoveWatch = "system:serviceaccount:agent-sessions:tour-session-watch"
-
 func sessionMovesTourSteps() []tourStep {
 	return []tourStep{
 		{

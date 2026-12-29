@@ -4,7 +4,7 @@
 // Every write here goes through the same upsert functions reconcile uses (store.go), so a NATS
 // redelivery does not duplicate a write. If retries cannot store a merge or deploy run, intake
 // keeps the accepted envelope for reconcile to retry by its pull request or run ID. The head
-// pass itself reads only the rows a write left unread (ListStalePullRequestHeads). A head row
+// pass itself reads the rows a write left unread (ListStalePullRequestHeads). A head row
 // write that did not land is handed back to NATS for a bounded number of redeliveries
 // (ErrHeadNotStored, headWriteMaxDeliveries), and so is the record of a merge group event of a
 // repository the merge-group cancel acts on (errMergeGroupNotRecorded), which is written before the
@@ -59,27 +59,6 @@ var ompSessionTrailer = regexp.MustCompile(`(?m)^Omp-Session:\s*(\S+)\s*$`)
 // GitHub intake's handler (Intake.deliver) and the job intake's reads (JobIntake.Run).
 const IntakeCaller = "webhook_intake"
 
-// Intake handles the GitHub App's PR, workflow-run and branch-push envelopes. intakeKey decides
-// before decoding which subjects it wants: notifications.github.<owner>.<repo>.pr.<n>,
-// .pr.<n>.checks, .workflow.<file>.<action>, .push.branch.<branch> and a GitHub authority event's
-// subject (contracts.IsGitHubAuthorityKind) of every repository; .pr.<n>.review and
-// .stream.<n>.merge_conflict of a repository in the merge window alone; and .merge_group of one in
-// the window or in DISPATCH_MERGE_GROUP_CANCELS. Other subjects, including jobs and tag pushes,
-// are acknowledged without decode. The intake drops a renamed repository's duplicate envelope
-// if its subject and payload name different repositories.
-//
-// A PR runs under its subject's repository and number; a branch push runs under its subject's
-// repository; a workflow run uses its payload's repo and run_id. A key runs in delivery order
-// so an older GitHub read cannot overwrite a newer one. Other keys run concurrently within
-// intakeMaxAckPending. Branch pushes hand matching enabled sources to architecture.Importer.Pushed
-// without changing last_event_at or writing issue.deployed. A failed hand-off
-// (errPushNotHandedOver) is handed back for redelivery, logged at WARN, until the deliveries
-// allowed are spent (headWriteMaxDeliveries); then it is logged at ERROR and acknowledged, and
-// architecture.Run's pass reads a source whose latest sync succeeded once that sync is older than
-// architecture's syncCover; a source whose latest sync refused its notes stays as it is until its
-// next push or a person's sync.
-//
-// StartIntakes wires the consumer, GitHub App, database, event broker and optional importer.
 type Intake struct {
 	pool              *store.Pool
 	github            *githubapp.Client
@@ -102,16 +81,19 @@ func newIntake(tuning *intakeTuning, natsClient *bus.Client, pool *store.Pool, l
 	in := &Intake{pool: pool, github: github, events: broker, settings: settings, attributor: attributor, ciResults: NewCIResults(pool, github)}
 	in.ciResults.clock = tuning.clock
 	in.heldDurable = newHeldDurable(tuning, natsClient, leases, deliveryConsumerConfig, func(msg *natsgo.Msg) (string, *contracts.Envelope, bool) {
+		if tuning.repository != "" {
+			tokens := strings.SplitN(msg.Subject, ".", 5)
+			if len(tokens) < 5 || !subjectNamesRepo(tokens, tuning.repository) {
+				return "", nil, false
+			}
+		}
 		return intakeKey(msg, in.windowRepos, in.cancels)
 	}, in.deliver)
+	in.fencedHold = true
 	in.records.watch = &recordWatch{nats: natsClient, pool: pool, tuning: tuning}
 	in.mergedHeadRecords = newMergedHeadRecords(natsClient, tuning.mergedHeadClock)
 	in.heldDurable.fallback = deliveryFallbackConfig
-	in.openHeads = openHeadMarks{pool: pool, log: tuning.log, durable: bus.DispatchDeliveryDurable}
-	in.bound = func() {
-		in.openHeads.start(in.records.ctx, in.hold)
-		in.records.start(in.hold)
-	}
+	in.openHeads = openHeadMarks{pool: pool, log: tuning.log.With("name", bus.DispatchDeliveryDurable), intake: "dispatch delivery"}
 	in.heldDurable.createdAtTip = in.recordTipCreateGap
 	in.heldDurable.missed = in.recordMissedGap
 	return in
@@ -214,7 +196,10 @@ func (in *Intake) Run(ctx context.Context) {
 	case <-ctx.Done():
 		return
 	}
-	in.records.ctx = ctx
+	in.bound = func() {
+		in.openHeads.start(ctx, in.hold)
+		in.records.start(ctx, in.hold)
+	}
 	in.run(ctx)
 	in.openHeads.running.Wait()
 	in.records.running.Wait()
@@ -263,8 +248,12 @@ func (in *Intake) route(ctx context.Context, settings *DeliverySettings, envelop
 		}
 		handled = settings != nil
 	}
+	if fencedOut(ctx) {
+		return handled, err
+	}
 	windowErr := in.applyWindow(ctx, envelope, payload, fields)
 	switch {
+	case fencedOut(ctx):
 	case kind == "merge_group" && len(in.cancels) != 0:
 		err = errors.Join(err, in.recordMergeGroupCancel(ctx, envelope, payload))
 	case kind == "workflow" && len(in.cancels) != 0:
@@ -297,13 +286,16 @@ func (in *Intake) handlePushEnvelope(ctx context.Context, payload map[string]str
 
 func (in *Intake) recordDeployed(ctx context.Context, settings DeliverySettings) {
 	written, err := RecordDeployedEvents(ctx, in.pool, settings, in.events)
-	if err != nil {
-		in.tuning.log.Error("dispatch delivery: record issue.deployed after an envelope", "error", err)
-	}
 	if written > 0 {
 		in.tuning.log.Info("dispatch delivery: recorded issue.deployed", "events", written, "by", "intake")
 	}
-	if _, err := RecordProductionDeploys(ctx, in.pool, in.events, settings); err != nil {
+	if fencedOut(ctx) {
+		return
+	}
+	if err != nil {
+		in.tuning.log.Error("dispatch delivery: record issue.deployed after an envelope", "error", err)
+	}
+	if _, err := RecordProductionDeploys(ctx, in.pool, in.events, settings); err != nil && !fencedOut(ctx) {
 		in.tuning.log.Error("dispatch delivery: record production deploys after an envelope", "error", err)
 	}
 }
@@ -486,6 +478,9 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 		envelope = &decoded
 	}
 	handled, err := in.route(ctx, in.settings.Load(), envelope)
+	if fencedOut(handling) {
+		return
+	}
 	if errors.Is(err, errWindowNotRecorded) {
 		notStored = in.windowNotRecorded(withDeliveryID(ctx, envelope.SourceEventID), msg, err)
 		if notStored {
@@ -652,6 +647,9 @@ func (w pullRequestWriter) apply(ctx context.Context, settings *DeliverySettings
 	messages, headErr := w.recordPullRequestHead(ctx, payload, number)
 	headStored := true
 	if headErr != nil {
+		if fencedOut(ctx) {
+			return false, headErr
+		}
 		w.log.Warn("dispatch delivery: record a pull request's head",
 			"repo", repoFull, "number", number, "error", headErr)
 		if errors.Is(headErr, ErrHeadNotStored) {
@@ -792,6 +790,9 @@ func storeWorkflowDelivery(ctx context.Context, clock pageClock, pool *store.Poo
 
 	if fetched.CompletedAt == nil {
 		return true, nil
+	}
+	if superseded, err := runSuperseded(ctx, pool, repoFull, runID, fetched.RunAttempt); err != nil || superseded {
+		return true, err
 	}
 	fetchedJobs, whole, err := ListWorkflowRunJobs(ctx, clock, github, owner, repo, runID)
 	if err != nil {

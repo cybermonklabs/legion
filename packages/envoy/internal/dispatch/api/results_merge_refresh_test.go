@@ -43,10 +43,11 @@ func TestAnUnreadableMergeRefreshKeepsTheRequestsLearnedHead(t *testing.T) {
 		if sha != headCommit {
 			return `[]`
 		}
-		return fmt.Sprintf(`[{"number":91,"title":%q,"body":"","html_url":"https://github.com/%s/pull/91",
+		repoID, pullID := testPullIDs(parityRepo, 91)
+		return fmt.Sprintf(`[{"id":%d,"number":91,"title":%q,"body":"","html_url":"https://github.com/%s/pull/91",
 			"state":"closed","merged":true,"merged_at":null,"merge_commit_sha":null,
-			"head":{"ref":"legion/work","sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main"}}]`,
-			issue+" the work", parityRepo, headCommit, parityRepo)
+			"head":{"ref":"legion/work","sha":%q,"repo":{"id":%d,"full_name":%q}},"base":{"ref":"main","repo":{"id":%d,"full_name":%q}}}]`,
+			pullID, issue+" the work", parityRepo, headCommit, repoID, parityRepo, repoID, parityRepo)
 	})
 	read := pair.read(t, issue, "learn the merge, then refresh its unreadable detail")
 	read.calls(t, parityPull, 1)
@@ -74,10 +75,11 @@ func TestMergeRefreshReattributionChangesBothSubjectsAndCI(t *testing.T) {
 		}
 	})
 	detail := func(number int, sha, titledIssue, merge string, at time.Time) string {
-		return fmt.Sprintf(`{"number":%d,"title":%q,"body":"","html_url":"https://github.com/%s/pull/%d",
+		repoID, pullID := testPullIDs(parityRepo, number)
+		return fmt.Sprintf(`{"id":%d,"number":%d,"title":%q,"body":"","html_url":"https://github.com/%s/pull/%d",
 			"state":"closed","merged":true,"merged_at":%q,"merge_commit_sha":%q,
-			"head":{"ref":"legion/work","sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main"}}`,
-			number, titledIssue+" the work", parityRepo, number, at.Format(time.RFC3339), merge, sha, parityRepo)
+			"head":{"ref":"legion/work","sha":%q,"repo":{"id":%d,"full_name":%q}},"base":{"ref":"main","repo":{"id":%d,"full_name":%q}}}`,
+			pullID, number, titledIssue+" the work", parityRepo, number, at.Format(time.RFC3339), merge, sha, repoID, parityRepo, repoID, parityRepo)
 	}
 	pair.github.answersDetail(5, detail(5, headCommit, issue, mergeCommit, learned.Add(time.Minute)))
 	pair.github.answersDetail(6, detail(6, newHeadCommit, other, baseMergeCommit, learned.Add(time.Hour)))

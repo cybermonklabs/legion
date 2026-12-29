@@ -137,9 +137,17 @@ func resolvedPrefix(t *testing.T, tx pgx.Tx, kind string, scope Scope, prefix st
 	if !bothResolve(id) {
 		return candidate
 	}
+	want := asShortIDsName(candidate)
 	whole, ambiguous := shortIDAnswers(t, tx, id, viewer)
-	if got, ok := whole[id]; !ok || !reflect.DeepEqual(got, candidate) || len(ambiguous) != 0 {
-		t.Fatalf("ResolvePrefixes answers the %s prefix %q in %#v with %#v, ambiguous %v; ResolvePrefix names %#v", kind, prefix, scope, whole, ambiguous, candidate)
+	if got, ok := whole[id]; !ok || !reflect.DeepEqual(got, want) || len(ambiguous) != 0 {
+		t.Fatalf("ResolvePrefixes answers the %s prefix %q in %#v with %#v, ambiguous %v; want %#v", kind, prefix, scope, whole, ambiguous, want)
+	}
+	return candidate
+}
+
+func asShortIDsName(candidate Candidate) Candidate {
+	if candidate.Kind == "block" {
+		candidate.FirstLine, candidate.FirstLinePiece = "", false
 	}
 	return candidate
 }
