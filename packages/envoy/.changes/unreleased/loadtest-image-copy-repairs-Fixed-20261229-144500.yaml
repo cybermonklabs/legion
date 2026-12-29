@@ -7,4 +7,4 @@ body: |-
   Seed each replica's pull request head on its source's branch, with the replica's issue where the branch names one, and copy a head's fork claim, so a replica document's checks apply to the same heads as its source's.
   Leave an image-migrated copy's display trees to the native server by default, with an explicit parser opt-in recorded for resume and completion checks.
 custom:
-  Issue: loadtest-image-copy-repairs
+  Issue: INFRA-9502

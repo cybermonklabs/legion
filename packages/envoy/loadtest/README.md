@@ -332,6 +332,10 @@ Before the multiply, after migrations and the scrub, this mode saves `search_sou
 A resumed copy keeps that baseline instead of counting already-multiplied rows.
 A stopped multiply accepts disabled triggers only from its own unfinished pause record, with the same copy ID and multiple.
 The multiply restores them before it ends; completion, copy ranking, `copy-fills` and `-mark-ready` still require every required trigger enabled.
+With an image-migrated copy, `seed-finish` first waits for the last-started server's display-tree fill cursor to finish.
+It then refuses missing trees among that fill's eligible texts, using its recorded cutoff, the preceding 30 days and the native source kinds.
+Document versions are outside that fill; their first display reads store their trees.
+The check logs the native parser version, cutoff and eligible text counts by kind.
 The copy's two probe projects, `PROBEA` and `PROBEB`, are public, since production has no private project and Dispatch answers by other paths while one exists.
 `cluster.sh probe-visibility --namespace <ns> private` makes both private for a replay with `--probe`, and `public` sets them back.
 `replay-mix --probe` is refused while either is public; `replay-mix` without it, and `prepare`'s freeze, are refused while the copy holds a private project or a limited member.
