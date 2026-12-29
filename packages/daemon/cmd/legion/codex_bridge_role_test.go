@@ -66,6 +66,16 @@ while IFS= read -r event; do :; done
 	if err != nil {
 		t.Fatal(err)
 	}
+	role, ok := input.(*codexRoleInput)
+	if !ok {
+		t.Fatalf("the lifecycle input is a %T, want the Codex role input", input)
+	}
+	if role.receiptTimeout != codexLifecycleReceiptTimeout {
+		t.Fatalf("the lifecycle waits %s for a receipt, want codexLifecycleReceiptTimeout, %s", role.receiptTimeout, codexLifecycleReceiptTimeout)
+	}
+	// The wiring check above holds production's bound; the missed receipt
+	// needs only a shorter one.
+	role.receiptTimeout = 2 * time.Second
 	if n, err := io.WriteString(input, lifecycleFixtureEvent); n != len(lifecycleFixtureEvent) || !errors.Is(err, os.ErrDeadlineExceeded) {
 		t.Fatalf("unacknowledged lifecycle event wrote %d bytes and returned %v, want a receipt deadline", n, err)
 	}
