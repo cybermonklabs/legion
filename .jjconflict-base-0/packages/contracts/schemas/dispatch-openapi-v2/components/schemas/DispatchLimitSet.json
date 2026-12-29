@@ -24,6 +24,13 @@
     "event_body_units": {
       "type": "integer"
     },
+    "file_bytes": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "file_too_large": {
+      "type": "string"
+    },
     "handoff_bytes": {
       "type": "integer"
     },
@@ -45,7 +52,9 @@
     "event_body_units",
     "request_bytes",
     "document_bytes",
-    "handoff_bytes"
+    "handoff_bytes",
+    "file_bytes",
+    "file_too_large"
   ],
   "type": "object"
 }
