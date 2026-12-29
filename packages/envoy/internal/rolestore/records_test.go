@@ -29,7 +29,7 @@ import (
 func TestRecordsOfOthers(t *testing.T) {
 	r := start(t)
 	client := r.client(t, r.cluster.URL())
-	t.Run("groups", func(t *testing.T) { groupRecords(t, r, r.open(t, client).Groups) })
+	t.Run("groups", func(t *testing.T) { groupRecords(t, r, client) })
 	t.Run("projects", func(t *testing.T) { projectsWithoutAWholeList(t, r, client) })
 	t.Run("changed while it is read", func(t *testing.T) { changedWhileRead(t, r) })
 	t.Run("a kept answer", func(t *testing.T) { answerIsKept(t, r) })
@@ -38,7 +38,7 @@ func TestRecordsOfOthers(t *testing.T) {
 	t.Run("open", func(t *testing.T) { openRefuses(t, r, client) })
 }
 
-func groupRecords(t *testing.T, r *rig, records roleservice.GroupRecords) {
+func groupRecords(t *testing.T, r *rig, client *nats.Conn) {
 	const (
 		small = `{"v":1,"side":"service","from":null,"started_at":null,"leases_lost_at":null,"restored_at":null,"roles":["ACME.reviewer"]}`
 		rest  = `{"v":1,"side":"listener","from":null,"started_at":null,"leases_lost_at":null,"restored_at":null}`
@@ -69,7 +69,7 @@ func groupRecords(t *testing.T, r *rig, records roleservice.GroupRecords) {
 					r.put(t, bus.RoleGroupsBucket, key, []byte(value))
 				}
 			}
-			got, err := records.Read(t.Context())
+			got, err := r.open(t, client).Groups.Read(t.Context())
 			got.StoreTime = time.Time{}
 			if (err != nil) != c.fails || !reflect.DeepEqual(got, c.want) {
 				t.Errorf("the records are read as %+v (%v), want %+v and an error: %t", got, err, c.want, c.fails)

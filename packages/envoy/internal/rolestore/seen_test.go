@@ -185,7 +185,7 @@ func TestAnOlderGroupRecordIsNotFollowed(t *testing.T) {
 	}
 	refuses("the leader names the older records")
 	names("a process that has read nothing", opens(r.cluster.URL(), rolestore.NewSeen(time.Now)), roleservice.SideListener)
-	r.spoil(t, groupsStream, bus.RoleGroupRest, "an error")
+	r.spoil(t, groupsStream, bus.RoleGroupSmall, "an error")
 	last := r.last(t, groupsStream)
 	refuses("a spoiled value lies on an older record")
 	if now := r.last(t, groupsStream); now != last {
