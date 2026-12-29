@@ -165,18 +165,18 @@ proxy, since a broker token's proof names the listener's own origin: `omp-client
 `--inbox` (it plays the Legion inbox the server writes each delivery to, which
 `{"op":"deliveries"}` then answers). Beside them it drives a third, `role-takeover/codex-client.ts`,
 which the script compiles into a binary named `codex`: the `codex` process of one Codex CLI session,
-which starts the installed Codex plugin's MCP server with only its manifest's `env_vars` and the
-variables Codex hands every MCP server, runs the plugin's hooks (`{"op":"start"}` and
+which starts the installed Codex plugin's MCP server with only its manifest's `env_vars`, the
+variables Codex hands every MCP server and, where a run sets it, `NODE_EXTRA_CA_CERTS`, runs the plugin's hooks (`{"op":"start"}` and
 `{"op":"new"}` run `SessionStart`), keeps the transcript the plugin reads, and answers the
 plugin's `codex queue`, whose messages `{"op":"deliveries"}` then answers. `role-takeover/codex-probe.ts`
 runs `natsprobe` for the script's Codex probe rows in the environment a Codex plugin server got
 (its `/proc/<pid>/environ`), presenting the credential the plugin's own settings resolve there.
 
 The Claude driver normally emits `ready:true` only after `envoy_whoami` succeeds.
-The `seedless` control alone requests `--startup-stage transport-initialized` and waits for `transportInitialized:true` after the MCP handshake.
+The `seedless` and `untrusted-hub` controls alone request `--startup-stage transport-initialized` and wait for `transportInitialized:true` after the MCP handshake.
 That signal never includes `ready:true`.
 Local `clear`, `deliveries` and inbox handling remain available without identity readiness.
-The control can therefore reach its expected `not admitted` rows and exit 1.
+Each can therefore reach its expected `not admitted` rows and exit 1.
 
 The listener runs with windows of its own, because every row turns on whether a claim's holder is
 still answering for it: `ENVOY_SESSION_LIVE_WINDOW=10s`, which is how long a claim stands renewed
