@@ -3233,7 +3233,7 @@ case $sql in
   # The meaning_vectors fill's row (prepare's PREPARE_FILL_SQL): FAKE_FILL_STATE where set, else
   # filling at the first read and done at every later one, so prepare's wait reads it again.
   "select case when done then 'done'"*)
-    if [ -n "${FAKE_FILL_STATE:-}" ]; then
+    if [ -n "${FAKE_FILL_STATE:-}" ] && [ ! -e "$FAKE_DIR/fill-resumed" ]; then
       echo "$FAKE_FILL_STATE"
     elif [ -f "$FAKE_DIR/fill-read" ]; then
       echo done
@@ -3241,6 +3241,11 @@ case $sql in
       : >"$FAKE_DIR/fill-read"
       echo filling
     fi
+    ;;
+  "update public.meaning_vectors_fill set backup_ref = "*)
+    [ -z "${FAKE_FILL_RESUME_FAIL:-}" ] || { echo 'ERROR: permission denied for table meaning_vectors_fill' >&2; exit 1; }
+    : >"$FAKE_DIR/fill-resumed"
+    echo filling
     ;;
   "select (select count(*) from pg_locks "*)
     case ${FAKE_SEARCH_BUILD:-}:$(cat -- "$FAKE_DIR/search-build-reads" 2>/dev/null || echo 0) in
@@ -4323,6 +4328,49 @@ run_cluster down --namespace "$ns"
 pass "a step with --open-docs starts its load beside a drive that synced part of its sockets by the warm-up's end, saying how much it held, and leaves open-docs-judge to judge the documents it held"
 }
 part_units() {
+
+(
+  source "$cluster"
+  RUN_DIR=$tmp/readiness-units
+  mkdir -p "$RUN_DIR/logs"
+  PREPARE_FILL_SECONDS=60 PREPARE_FILL_POLL_SECONDS=30
+  now() { cat "$RUN_DIR/clock"; }
+  sleep() { echo "$(( $(now) + $1 ))" >"$RUN_DIR/clock"; }
+  restore_delete() { :; }
+  sql_pod_psql() {
+    printf '%s\n' "$*" >>"$RUN_DIR/queries"
+    if [[ $* == *"to_regclass("* ]]; then
+      printf '%s\n' "${READY_TABLES:-t|t}"
+    elif [ -f "$RUN_DIR/pending" ]; then
+      cat "$RUN_DIR/pending"
+      [ "${READY_SETTLES:-}" != yes ] || rm -f "$RUN_DIR/pending"
+    else
+      echo ready
+    fi
+  }
+  for stage in graphs residency search word-counts bm25-counts; do
+    echo 0 >"$RUN_DIR/clock"
+    echo "pending:$stage" >"$RUN_DIR/pending"
+    READY_SETTLES=yes copy_ready_wait "$stage" "select '$stage'" 60 unit >"$RUN_DIR/control" 2>&1 ||
+      fail "$stage readiness did not accept its settled control: $(cat "$RUN_DIR/control")"
+    [ "$(cat "$RUN_DIR/clock")" = 30 ] || fail "$stage readiness did not read again after its pending state"
+    echo 0 >"$RUN_DIR/clock"
+    echo "pending:$stage" >"$RUN_DIR/pending"
+    rc=0
+    (copy_ready_wait "$stage" "select '$stage'" 60 unit) >"$RUN_DIR/refusal" 2>&1 || rc=$?
+    ((rc == 1)) && grep -qF "$stage" "$RUN_DIR/refusal" && grep -qF "60 s" "$RUN_DIR/refusal" ||
+      fail "$stage readiness did not refuse at its bound with the pending reason: $(cat "$RUN_DIR/refusal")"
+    [ "$(cat "$RUN_DIR/clock")" = 60 ] || fail "$stage readiness ran past its bound"
+  done
+  rm -f "$RUN_DIR/pending"
+  echo 0 >"$RUN_DIR/clock"
+  sql_pod_psql() { echo 'ERROR: permission denied for table meaning_vectors' >&2; return 1; }
+  rc=0
+  (copy_ready_wait graphs 'select graphs' 60 unit) >"$RUN_DIR/read-error" 2>&1 || rc=$?
+  ((rc == 1)) && grep -qF 'permission denied' "$RUN_DIR/read-error" ||
+    fail "a refused readiness read was mistaken for ready or pending: $(cat "$RUN_DIR/read-error")"
+) || exit 1
+pass "each copy readiness stage waits for its settled control, refuses pending work at its own bound, and reports a failed database read"
 
 for case_ in fail shape; do
   reset_fake
@@ -9328,12 +9376,19 @@ pass "prepare's seed-finishes take --graph-build-timeout's default, 20h; a refus
 part_prepare_fill_paused() {
 
 prepare_stop_setup "$tmp/root-prepare-paused"
-FAKE_FILL_STATE=paused run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}"
-((RC == 1)) || fail "prepare on a paused fill exited $RC, not 1: $(cat "$tmp/out")"
-grep -qF "meaning_vectors fill is paused" "$tmp/out" || fail "prepare's stop does not name the paused fill: $(cat "$tmp/out")"
-! grep -qF 'dispatch-fill' "$fake/kubectl.log" || fail "prepare started dispatch-fill on a paused fill"
-[ "$(scratch_verbs | cut -d' ' -f1 | paste -sd' ')" = create ] || fail "prepare on a paused fill cloned or deleted an instance: $(scratch_verbs)"
-grep -qF -- "delete $inst" "$tmp/out" || fail "prepare on a paused fill does not name the instance's delete command: $(cat "$tmp/out")"
+FAKE_FILL_STATE=paused FAKE_MIGRATE=carries run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}"
+((RC == 0)) || fail "prepare did not resume the migrated copy's paused fill: $(cat "$tmp/out")"
+in_order "migrate=$(job_event poll migrate-dispatch 0 Complete)" \
+  "resume=$(kline 'update public.meaning_vectors_fill set backup_ref = ')" \
+  "fill=$(kline 'scale deployment dispatch-fill --replicas 1')"
+grep -qF "paused = false" "$fake/pod-calls" || fail "prepare left the fill paused"
+
+prepare_stop_setup "$tmp/root-prepare-resume-failed"
+FAKE_FILL_STATE=paused FAKE_FILL_RESUME_FAIL=1 FAKE_MIGRATE=carries run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}"
+((RC == 1)) && grep -qF "resuming public.meaning_vectors_fill" "$tmp/out" ||
+  fail "prepare did not refuse a failed fill resume: $(cat "$tmp/out")"
+! grep -qF 'scale deployment dispatch-fill --replicas 1' "$fake/kubectl.log" ||
+  fail "prepare started the fill server after its resume failed"
 
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-prepare-search-build-never
