@@ -96,8 +96,11 @@ func render(doc *Node, spanCells int) (*renderer, error) {
 // document past MaxDocumentBytes, so that no write is refused for their bytes.
 func renderDocument(doc *Node, spanCells int, validate, recordLayout bool) (*renderer, error) {
 	r, err := renderTitles(doc, spanCells, validate, recordLayout, false)
-	if err != nil || r.b.Len() <= MaxDocumentBytes || len(titlesOverLines(doc)) == 0 {
+	if err != nil || r.b.Len() <= MaxDocumentBytes {
 		return r, err
+	}
+	if held, _ := titlesOverLines(doc); !held {
+		return r, nil
 	}
 	return renderTitles(doc, spanCells, false, recordLayout, true)
 }

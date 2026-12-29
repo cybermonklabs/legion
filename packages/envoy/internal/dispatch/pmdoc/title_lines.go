@@ -4,40 +4,37 @@ import "strings"
 
 const titleLineFeed = "&#10;"
 
-// RawTitles is how many link and image titles of doc hold a line feed that markdown, doc's rendering, holds as it
-// is and not as a reference (renderDocument).
-func RawTitles(doc *Node, markdown string) (int, error) {
-	if len(titlesOverLines(doc)) == 0 {
-		return 0, nil
+// RawTitles is whether markdown, doc's rendering, holds the line feeds of its link and image titles as they are and
+// not as references (renderDocument).
+func RawTitles(doc *Node, markdown string) (bool, error) {
+	if held, _ := titlesOverLines(doc); !held {
+		return false, nil
 	}
-	titles := titlesOverLines(asWritten(doc))
-	if len(titles) == 0 {
-		return 0, nil
+	held, certain := titlesOverLines(asWritten(doc))
+	if !held {
+		return false, nil
 	}
 	if len(markdown) > MaxDocumentBytes {
-		return len(titles), nil
+		return true, nil
 	}
 	holds := func(raw bool) bool {
-		return strings.Contains(markdown, titleSuffix(titles[0], false, raw)) || strings.Contains(markdown, titleSuffix(titles[0], true, raw))
+		return certain != "" && (strings.Contains(markdown, titleSuffix(certain, false, raw)) || strings.Contains(markdown, titleSuffix(certain, true, raw)))
 	}
 	referenced, raw := holds(false), holds(true)
-	if referenced == raw {
-		// Another part of the document can hold a title's words, so they alone do not tell.
-		written, err := WithRawTitles(doc, markdown)
-		if err != nil {
-			return 0, err
-		}
-		raw = written == markdown
+	if referenced != raw {
+		return raw, nil
 	}
-	if !raw {
-		return 0, nil
+	// Another part of the document can hold a title's words, so they alone do not tell.
+	r, err := renderTitles(doc, maxSpanCells, false, false, false)
+	if err != nil {
+		return false, err
 	}
-	return len(titles), nil
+	return r.b.Len() > MaxDocumentBytes, nil
 }
 
 // WithRawTitles is markdown, doc's rendering, with each line feed of a title as it is.
 func WithRawTitles(doc *Node, markdown string) (string, error) {
-	if doc == nil || len(titlesOverLines(doc)) == 0 {
+	if held, _ := titlesOverLines(doc); !held {
 		return markdown, nil
 	}
 	r, err := renderBeside(doc, maxSpanCells, true)
@@ -47,32 +44,37 @@ func WithRawTitles(doc *Node, markdown string) (string, error) {
 	return r.b.String(), nil
 }
 
-// titlesOverLines is each title of doc that holds a line feed, one for each link or image. A linked image is left
-// out: its titles are written with references wherever it keeps its link. Front matter is written
-// without marks.
-func titlesOverLines(doc *Node) (titles []string) {
-	add := func(title string) {
-		if strings.Contains(title, "\n") {
-			titles = append(titles, title)
-		}
-	}
+// titlesOverLines is whether a link or an image of doc has a title that holds a line feed, and the first such title
+// that is certain to be written. A text under two links can be written as its address alone, without the title of
+// either. A linked image is left out: its titles are written with references wherever it keeps its link. Front matter
+// is written without marks.
+func titlesOverLines(doc *Node) (held bool, certain string) {
 	Walk(doc, func(node *Node) bool {
 		if node.Type == "frontmatter" {
 			return true
 		}
-		for index, child := range node.Children {
-			if image, ok := child.Attrs.Core.(ImageAttrs); ok {
-				if _, _, linked := imageLink(child); !linked {
-					add(image.Title.Value())
+		for _, child := range node.Children {
+			title, links := "", 0
+			for _, mark := range child.Marks {
+				if mark.Type == "link" {
+					title = attrsOf[LinkAttrs](mark.Attrs.Core).Title.Value()
+					held = held || strings.Contains(title, "\n")
+					links++
 				}
 			}
-			for _, mark := range child.Marks {
-				if link, ok := mark.Attrs.Core.(LinkAttrs); ok && (index == 0 || !containsSameMark(node.Children[index-1].Marks, mark)) {
-					add(link.Title.Value())
+			if image, ok := child.Attrs.Core.(ImageAttrs); ok {
+				if _, _, linked := imageLink(child); linked {
+					links = 0
+				} else if strings.Contains(image.Title.Value(), "\n") {
+					title, links = image.Title.Value(), 1
 				}
+			}
+			if links == 1 && strings.Contains(title, "\n") {
+				held, certain = true, title
+				return false
 			}
 		}
 		return true
 	})
-	return titles
+	return held, certain
 }

@@ -48,16 +48,16 @@ type StoredVerdict struct {
 }
 
 func RefuseMisreadStored(before *Node, previous string, after *Node, markdown string) (StoredVerdict, error) {
-	titles, err := RawTitles(after, markdown)
+	raw, err := RawTitles(after, markdown)
 	if err != nil {
 		return StoredVerdict{}, err
 	}
-	if titles > 0 {
+	if raw {
 		if previous, err = WithRawTitles(before, previous); err != nil {
 			return StoredVerdict{}, err
 		}
 	}
-	return refuseMisreadStored(before, previous, after, markdown, titles > 0)
+	return refuseMisreadStored(before, previous, after, markdown, raw)
 }
 
 func refuseMisreadStored(before *Node, previous string, after *Node, markdown string, raw bool) (StoredVerdict, error) {
