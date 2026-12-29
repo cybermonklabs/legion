@@ -42,14 +42,17 @@ export interface DoneMarks {
 
 const NO_MARKS: DoneMarks = { byEvent: new Map(), error: undefined, known: true };
 
+const NO_RETRY: ReadRetry = { onRetry: () => {}, retrying: false };
+
 function marksByAnswer(
   results: readonly {
     readonly data?: { readonly rows?: readonly MyAgreementRow[] | null };
     readonly error: Error | null;
     readonly fetchStatus: string;
+    readonly refetch: () => Promise<unknown>;
   }[]
-): DoneMarks {
-  if (results.length === 0) return NO_MARKS;
+): { readonly marks: DoneMarks; readonly marksRetry: ReadRetry } {
+  if (results.length === 0) return { marks: NO_MARKS, marksRetry: NO_RETRY };
   const byEvent = new Map<number, MyAgreementRow>();
   let error: Error | undefined;
   let known = true;
@@ -62,13 +65,24 @@ function marksByAnswer(
       known = false;
     }
   }
-  return { byEvent, error, known };
+  const failed = results.filter((result) => result.error !== null);
+  return {
+    marks: { byEvent, error, known },
+    marksRetry: {
+      onRetry: () => {
+        for (const result of failed) void result.refetch();
+      },
+      retrying: failed.some((result) => result.fetchStatus === "fetching"),
+    },
+  };
 }
 
 export interface ReadRetry {
   readonly onRetry: () => void;
   readonly retrying: boolean;
 }
+
+export type RowsRead = "failed" | "more" | "reading" | "whole";
 
 export interface InboxThreadRows {
   readonly adopting: boolean;
@@ -77,6 +91,7 @@ export interface InboxThreadRows {
   readonly ready: boolean;
   readonly refused: boolean;
   readonly rows: readonly InboxListRow[];
+  readonly rowsRead: RowsRead;
   readonly nextCursor: string | undefined;
   readonly showMore: (() => void) | undefined;
   readonly showingMore: boolean;
@@ -85,9 +100,11 @@ export interface InboxThreadRows {
   readonly dismissedError: Error | undefined;
   readonly dismissedRetry: ReadRetry;
   readonly marks: DoneMarks;
+  readonly marksRetry: ReadRetry;
 }
 
 interface ThreadOutcome {
+  readonly more: boolean;
   readonly rows: readonly InboxListRow[] | undefined;
   readonly ready: boolean;
   readonly refused: boolean;
@@ -182,7 +199,7 @@ export function useInboxThreadRows({
   const answers = useInfiniteQuery({ ...myAnswersQuery(), enabled: human && !asksOnly && done });
   const pages = dismissed.data?.pages;
   const answerPages = answers.data?.pages;
-  const marks = useQueries({
+  const { marks, marksRetry } = useQueries({
     combine: marksByAnswer,
     queries: (done ? (answerPages ?? []) : []).map((page) => {
       const askIds = [...new Set((page.rows ?? []).map((row) => row.ask_id))].sort();
@@ -228,12 +245,13 @@ export function useInboxThreadRows({
   const fetched = done
     ? (dismissed.isFetched || dismissed.isError) && (answers.isFetched || answers.isError)
     : threads.isFetched;
+  const unread = done && doneRead?.behind !== undefined;
   const outcome = useMemo<ThreadOutcome | undefined>(
     () =>
       read === undefined && !fetched && !readRefused
         ? undefined
-        : { rows: read, ready: fetched, refused: readRefused },
-    [read, fetched, readRefused]
+        : { more: unread, ready: fetched, refused: readRefused, rows: read },
+    [read, fetched, readRefused, unread]
   );
   const committedOutcome = useRef<ThreadOutcome | undefined>(undefined);
   const shownOutcome = useMotionHold(
@@ -246,6 +264,12 @@ export function useInboxThreadRows({
   const listed = asksOnly ? NO_ROWS : (shownOutcome?.rows ?? NO_ROWS);
   const behind = doneRead?.behind;
   const more = behind === "answers" ? answers : dismissed;
+  const ready = !reads || shownOutcome?.ready === true;
+  const failed = shownOutcome?.refused === true || (done && (answers.isError || dismissed.isError));
+  let rowsRead: RowsRead = "whole";
+  if (!ready) rowsRead = "reading";
+  else if (reads && failed) rowsRead = "failed";
+  else if (reads && shownOutcome?.more === true) rowsRead = "more";
   return {
     adopting: read !== adoptedRows || outcome !== shownOutcome,
     answered: asksOnly || (principal !== undefined && !human) || shownOutcome?.rows !== undefined,
@@ -255,9 +279,11 @@ export function useInboxThreadRows({
     dismissedRetry: { onRetry: () => void dismissed.refetch(), retrying: dismissed.isFetching },
     asOf: done ? pages?.[0]?.as_of : threads.data?.as_of,
     marks,
-    ready: !reads || shownOutcome?.ready === true,
+    marksRetry,
+    ready,
     refused: reads && shownOutcome?.refused === true,
     rows: listed,
+    rowsRead,
     nextCursor:
       done && read === shownOutcome?.rows && !more.isFetching
         ? behind === "answers"

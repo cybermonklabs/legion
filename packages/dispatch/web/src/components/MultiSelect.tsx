@@ -75,7 +75,7 @@ interface SharedProps {
   readonly control?: ControlName;
   readonly ariaDisabled?: boolean;
   readonly error?: string | null;
-  readonly emptyMessage: string | null;
+  readonly emptyMessage: string;
   readonly focusOnOpen?: boolean;
   readonly label: string;
   readonly loadingMessage?: string;
@@ -223,10 +223,10 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
     }
   });
   const note =
-    loadingMessage ??
-    (rows.length === 0 && visibleDisabledOption === undefined
-      ? (emptyMessage ?? undefined)
-      : undefined);
+    error !== null
+      ? undefined
+      : (loadingMessage ??
+        (rows.length === 0 && visibleDisabledOption === undefined ? emptyMessage : undefined));
 
   const giveBack = () => {
     const opener = anchorRef === undefined ? triggerRef.current : openerRef.current;

@@ -3183,10 +3183,9 @@ test.each(["answers", "dismissed"] as const)(
       await afterFrameAndTasks();
       expect({
         alerts: screen.queryAllByRole("alert").length,
-        inInbox: screen.getByRole("region", { name: "Inbox" }).contains(document.activeElement),
-        onPage: document.activeElement === document.body,
+        newMessage: screen.getByRole("button", { name: "New message" }) === document.activeElement,
         read: read.mock.calls.length > reads,
-      }).toEqual({ alerts: 0, inInbox: true, onPage: false, read: true });
+      }).toEqual({ alerts: 0, newMessage: true, read: true });
     } finally {
       unmount();
       listMyAnswers.mockRestore();
@@ -3234,6 +3233,189 @@ test.each([
       unmount();
       listMyAnswers.mockRestore();
       listMyReplies.mockRestore();
+      getInbox.mockRestore();
+    }
+  }
+);
+
+const PROJECT_ROWS_FAILED = "Could not load every row, so a project may be missing.";
+
+async function searchProjects(user: UserEvent, text: string): Promise<HTMLElement> {
+  await openFilterFields(user);
+  await user.click(screen.getByRole("button", { name: "Filter by project" }));
+  const listbox = await screen.findByRole("listbox", { name: "Project options" });
+  await user.type(screen.getByRole("combobox", { name: "Search project" }), text);
+  await waitFor(() => expect(within(listbox).queryAllByRole("option")).toEqual([]));
+  return listbox;
+}
+
+function projectNote(): { empty: boolean; failed: boolean; loading: boolean; shown: boolean } {
+  const says = (words: string) => screen.queryByText(words) !== null;
+  return {
+    empty: says("No matching project."),
+    failed: says(PROJECT_ROWS_FAILED),
+    loading: says("Loading projects…"),
+    shown: says("No matching project in the rows shown."),
+  };
+}
+
+test("the Inbox's Project list, after a refused refresh of the replies, says its rows did not all load, not that no project matches", async () => {
+  const user = userEvent.setup();
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
+  const getIssue = mockIssueReads();
+  const getComment = mockCommentThreadReads([]);
+  let refuse = false;
+  const listMyReplies = spyOn(api, "listMyReplies").mockImplementation(async () => {
+    if (refuse) throw new ApiError(403, { code: "TEST_REFUSED" });
+    return threadsAnswer([replyRow("c1")]);
+  });
+  const { queryClient, unmount } = renderInbox();
+  try {
+    await waitFor(() => expect(rowIds()).toHaveLength(1));
+    refuse = true;
+    await act(() => queryClient.invalidateQueries({ queryKey: inboxThreadsQuery().queryKey }));
+    await waitFor(() => expect(alertsSaying("Could not load your replies.")).toHaveLength(1));
+    expect(rowIds()).toHaveLength(1);
+    await searchProjects(user, "REVD");
+    expect(projectNote()).toEqual({ empty: false, failed: true, loading: false, shown: false });
+  } finally {
+    unmount();
+    listMyReplies.mockRestore();
+    getComment.mockRestore();
+    getIssue.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
+test("Done's Project list, while a page of dismissed threads is out, says no project matches in the rows shown, and lists that page's project once it lands", async () => {
+  const user = userEvent.setup();
+  const nextPage = Promise.withResolvers<MyRepliesResponse>();
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
+  const getIssue = mockIssueReads();
+  const getComment = mockCommentThreadReads([]);
+  const listMyAnswers = spyOn(api, "listMyAnswers").mockResolvedValue(answersPage([]));
+  const listMyReplies = spyOn(api, "listMyReplies").mockImplementation((input) => {
+    if (input?.state !== "dismissed") return Promise.resolve(threadsAnswer([]));
+    if (input.cursor === "next") return nextPage.promise;
+    return Promise.resolve({
+      ...threadsAnswer([replyRow("c1", { dismissed_at: "2026-10-12T01:00:00Z" })]),
+      next_cursor: "next",
+    });
+  });
+  const { unmount } = renderInbox("/?show=done");
+  try {
+    await waitFor(() => expect(address()).toContain("item=reply%3Ac1"));
+    const showMore = screen.queryByRole("button", { name: "Show more" });
+    if (showMore !== null) await user.click(showMore);
+    await waitFor(() =>
+      expect(listMyReplies.mock.calls.some(([input]) => input?.cursor === "next")).toBe(true)
+    );
+    const listbox = await searchProjects(user, "REVD");
+    expect(projectNote()).toEqual({ empty: false, failed: false, loading: false, shown: true });
+    await act(async () =>
+      nextPage.resolve(
+        threadsAnswer([
+          replyRow("r1", {
+            dismissed_at: "2026-10-11T01:00:00Z",
+            issue: { key: "REVD-1", title: "Review" },
+            project: "REVD",
+            ref: "/issues/REVD-1/comments/r1",
+          }),
+        ])
+      )
+    );
+    await within(listbox).findByRole("option", { name: /^REVD/ });
+  } finally {
+    unmount();
+    listMyReplies.mockRestore();
+    listMyAnswers.mockRestore();
+    getComment.mockRestore();
+    getIssue.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
+test.each(["held", "refused"] as const)(
+  "with the replies' first read %s, the Project list says so where no project matches, and Type, Priority and Urgency still say none matches",
+  async (how) => {
+    const user = userEvent.setup();
+    const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
+    const listMyReplies = spyOn(api, "listMyReplies").mockImplementation(() =>
+      how === "held"
+        ? new Promise<never>(() => {})
+        : Promise.reject(new ApiError(500, { code: "TEST_REFUSED", error: "test refusal" }))
+    );
+    const { queryClient, unmount } = renderInbox();
+    try {
+      await waitFor(() =>
+        expect(queryClient.getQueryState(inboxThreadsQuery().queryKey)?.status).toBe(
+          how === "held" ? "pending" : "error"
+        )
+      );
+      await searchProjects(user, "REVD");
+      expect(projectNote()).toEqual({
+        empty: false,
+        failed: how === "refused",
+        loading: how === "held",
+        shown: false,
+      });
+      await user.keyboard("{Escape}");
+      for (const label of ["type", "priority", "urgency"]) {
+        await user.click(screen.getByRole("button", { name: `Filter by ${label}` }));
+        await user.type(screen.getByRole("combobox", { name: `Search ${label}` }), "zzz");
+        expect(
+          screen.queryByText(`No matching ${label}.`) !== null,
+          `${label}, replies ${how}`
+        ).toBe(true);
+        await user.keyboard("{Escape}");
+      }
+    } finally {
+      unmount();
+      listMyReplies.mockRestore();
+      getInbox.mockRestore();
+    }
+  }
+);
+
+test.each(["no row", "an answered row"] as const)(
+  "a refused Done read of the dismissed threads with %s says so once, on its own line with Retry",
+  async (shown) => {
+    const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
+    const getIssue = mockIssueReads();
+    const getAsk = mockAskReads([issueAsk({ id: "ask-1" })]);
+    const listMyAgreements = spyOn(api, "listMyAgreements").mockResolvedValue({
+      limit: 200,
+      offset: 0,
+      rows: [],
+      total: 0,
+    });
+    const listMyReplies = spyOn(api, "listMyReplies").mockImplementation(async (input) => {
+      if (input?.state === "dismissed") throw new ApiError(403, { code: "TEST_REFUSED" });
+      return threadsAnswer([]);
+    });
+    const listMyAnswers = spyOn(api, "listMyAnswers").mockResolvedValue(
+      answersPage(shown === "no row" ? [] : [answerEntry()])
+    );
+    const { unmount } = renderInbox("/?show=done");
+    try {
+      const line = await waitFor(() => {
+        const found = document.querySelector<HTMLElement>("[data-done-dismissed-failed]");
+        expect(found).not.toBeNull();
+        return found as HTMLElement;
+      });
+      if (shown !== "no row") await waitFor(() => expect(address()).toContain("item=ask-1"));
+      await afterFrameAndTasks();
+      expect({
+        replies: alertsSaying("Could not load your replies.").length,
+        retry: within(line).queryByRole("button", { name: "Retry" }) !== null,
+      }).toEqual({ replies: 0, retry: true });
+    } finally {
+      unmount();
+      listMyAnswers.mockRestore();
+      listMyReplies.mockRestore();
+      listMyAgreements.mockRestore();
+      getAsk.mockRestore();
+      getIssue.mockRestore();
       getInbox.mockRestore();
     }
   }
