@@ -2556,6 +2556,9 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 						stopped = true
 						break
 					}
+					if candidate.Kind == record.LineQueuedRoot && read.status == "in_progress" {
+						continue
+					}
 					slot := record.Slot{Issue: issue.Key, Index: nextSlotIndex(pending.withSlots(slots)), AdmittedAt: a.now()}
 					r, err := a.store.ReserveAdmissionSlot(ctx, tx, issue, slot, read.revision, read.status == "todo")
 					if err != nil {
