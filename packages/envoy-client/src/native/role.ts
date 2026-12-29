@@ -40,6 +40,7 @@ import {
   claimAgain,
   claimAnswered,
   claimsOnceConnected,
+  closing,
   concluded,
   connected,
   type Definite,
@@ -287,7 +288,7 @@ class Step {
         this.#recallAll();
         break;
       case "end":
-        this.#set({ ending: true });
+        this.#set({ ending: true, lease: closing(lease) });
         this.#stopReading();
         break;
       case "time":
@@ -377,7 +378,8 @@ class Step {
     }
     if (lastRead?.call !== call || lastRead.epoch !== lease.epoch) return;
     if (answer.result === "not_allowed") this.#changeLease(notAllowed(lease));
-    if (answer.result === "superseded" && lease.standing !== "lost") this.#epochEnded("superseded");
+    const isOver = answer.result === "superseded" || answer.result === "claim_again";
+    if (isOver && lease.standing !== "lost") this.#epochEnded(answer.result);
   }
 
   #leaseAnswered(wait: Wait, answer: RoleAnswer): void {
@@ -521,9 +523,13 @@ class Step {
     if (lease.leaving !== undefined && !settled) this.#due.push(letGoBy);
     const { open } = lease;
     const next = nextCall(lease, this.#now, settled);
-    const call = open === undefined ? next.call : again(open, lease, this.#now, settled);
+    const first = open === undefined ? next.call : again(open, lease, this.#now, settled);
+    const isPaused = first?.verb === "read" && this.#now < rests.read;
+    const passing = isPaused ? nextCall({ ...lease, readDue: false }, this.#now, settled) : {};
+    const call = passing.call ?? first;
     const passesAt = this.#passesAt(call, open);
-    if (this.#now < passesAt && !this.#canGo(leaseWait)) {
+    const isOver = call === undefined && leaseWait?.call === undefined;
+    if (!isOver && this.#now < passesAt && !this.#canGo(leaseWait)) {
       this.#due.push(passesAt);
       return;
     }
@@ -531,12 +537,14 @@ class Step {
     const blocked = leaseWait ?? { since: this.#now, tries: 0, until: this.#now };
     if (call === undefined) {
       const isCutOff = !up && claimsOnceConnected(lease, this.#now);
-      this.#set({ leaseWait: isCutOff ? blocked : undefined });
+      this.#set({
+        lease: { ...this.#role.lease, open: undefined },
+        leaseWait: isCutOff ? blocked : undefined,
+      });
       return;
     }
     const isHeld = lease.standing === "held" && lease.epoch !== undefined;
-    const isForced = call.verb === "claim" && call.mode === "hard";
-    const forReceipts = !isHeld && !isForced && mail.endings.length > 0;
+    const forReceipts = !isHeld && mail.endings.length > 0;
     if (ending && call.verb !== "release" && !forReceipts) return;
     if (!up) {
       this.#set({ leaseWait: blocked });

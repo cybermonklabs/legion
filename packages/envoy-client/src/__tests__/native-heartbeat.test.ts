@@ -63,6 +63,17 @@ class Rig {
 const STANDS = { result: "stands" } as const;
 
 describe("the session's heartbeat", () => {
+  test("a repeat just before the regular one takes its place", () => {
+    const rig = new Rig(randomFrom(330)).on({ kind: "up" }).wait(20 * MINUTE);
+    const times = rig
+      .since()
+      .filter((what) => what.includes("beat"))
+      .map(parseFloat);
+    const gaps = times.slice(1).map((at, i) => at - (times[i] ?? 0));
+    expect(Math.min(...gaps)).toBeGreaterThanOrEqual(1);
+    expect(Math.max(...gaps)).toBeLessThanOrEqual(30);
+  });
+
   test("goes at once on a new connection, then every 90 seconds", () => {
     const rig = new Rig()
       .answering(STANDS)

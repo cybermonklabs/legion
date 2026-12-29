@@ -13,6 +13,13 @@ const REVIEWER = { role: "reviewer", project: "ACME" };
 const TESTER = { role: "tester", project: "ACME" };
 const HELD = { result: "held", holder_epoch: 7n } as const;
 const DONE = { result: "done" } as const;
+const ME = {
+  session: "s1",
+  client_instance_id: "p1",
+  holder_state: "live",
+  last_seen: null,
+  handed_back: false,
+} as const;
 
 interface Sent {
   readonly request: RoleRequest;
@@ -477,6 +484,38 @@ describe("the end of the program", () => {
     expect(rig.since()).toEqual(["receipt reviewer", ...again]);
     await rig.wait(MINUTE);
     expect(rig.since()).toEqual(["end", "end", "end"]);
+  });
+
+  for (const isLetGo of [false, true]) {
+    const what = isLetGo ? "a release and the end" : "the end";
+    test(`E1: with a claim that can have won, ${what} asks who has the role and sends what is owed`, async () => {
+      const rig = new Rig().holds(1);
+      void rig.mail.holder(REVIEWER);
+      rig.answer("read", { result: "no_lease" });
+      rig.given[0]?.answer("handled");
+      if (isLetGo) void rig.mail.release(REVIEWER, "release");
+      void rig.mail.close();
+      await rig.wait(5 * SECOND);
+      expect(rig.since()).toEqual(["read reviewer", "claim reviewer", "read reviewer"]);
+      rig.answer("read", { result: "lease", holder: ME, holder_epoch: 8n });
+      expect(rig.since()).toEqual(["receipt reviewer"]);
+      expect(rig.sent.at(-1)?.request.request).toMatchObject({ holder_epoch: 8n, copy: "m1" });
+      rig.answer("receipt", DONE);
+      await rig.wait(1);
+      expect(rig.since()).toEqual(isLetGo ? ["release reviewer", "end"] : ["end"]);
+    });
+  }
+
+  test("E1: a claim by force during it goes nowhere, and a claim without an answer holds it up no longer than its bound", async () => {
+    const rig = new Rig().holds(1);
+    void rig.mail.holder(REVIEWER);
+    rig.answer("read", { result: "no_lease" });
+    rig.given[0]?.answer("handled");
+    void rig.mail.close();
+    rig.mail.take(REVIEWER);
+    await rig.wait(MINUTE);
+    const asked = ["read reviewer", "claim reviewer", "read reviewer"];
+    expect(rig.since()).toEqual([...asked, "end", "end", "end"]);
   });
 
   test("a session that was never announced, or whose rights are gone, has nothing to wait for", async () => {

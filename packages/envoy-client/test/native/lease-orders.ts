@@ -389,8 +389,10 @@ function heard(library: LeaseLibrary, world: LeaseWorld, flight: Flight): LeaseW
       read.result === "lease" &&
       read.holder?.session === ME.session &&
       read.holder.client_instance_id === ME.process;
+    const lost = read.result === "no_lease" ? numberOf(lease.epoch) : undefined;
     const known = {
       ...next,
+      over: lost ?? next.over,
       heardHold: next.heardHold || isMine,
       isRefused: next.isRefused || read.result === "not_allowed",
       lostEpoch: read.result === "no_lease" ? numberOf(lease.epoch) : next.lostEpoch,
@@ -440,8 +442,7 @@ function paged(library: LeaseLibrary, world: LeaseWorld): LeaseWorld {
 function epochEnded(library: LeaseLibrary, before: LeaseWorld): LeaseWorld {
   const { lease, hold, now } = before;
   const lostEpoch = numberOf(lease.epoch);
-  const isLeaving = lease.leaving !== undefined;
-  const world = { ...before, lostEpoch, over: isLeaving ? lostEpoch : before.over };
+  const world = { ...before, lostEpoch, over: lostEpoch ?? before.over };
   if (hold === undefined && world.areLeasesGone) {
     return changed(world, library.claimAgain(lease, now, least));
   }

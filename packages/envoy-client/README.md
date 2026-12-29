@@ -340,7 +340,8 @@ It answers `taken` once that release is through and the session cannot have the 
 Of two calls of `release` the last one's mode counts, also for a release that goes again and for a role that a late claim gives.
 A `want` or a `take` before the release can have reached the service keeps the role, so none of its messages comes again.
 `close(withinMs)` ends the program's part within that time, 10 seconds where the host names none, and releases nothing.
-A role that is named after it is not claimed, and none is taken by force any more.
+No claim goes out after it. Where one is out without an answer, the library asks who has the role, so that
+what the host has handled still gets its receipt.
 The host's open calls have all of it but the last second, or about 40% of a shorter time, and then their receipts go.
 The end of the session's presence always keeps a share, since a start that comes while the last program still counts as live hears `pending` for its own roles.
 A `want` for a role that the session holds already gives no word, so the host keeps the last word itself.

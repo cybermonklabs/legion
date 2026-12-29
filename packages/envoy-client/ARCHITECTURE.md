@@ -101,7 +101,7 @@ What stands behind it, the connection with its rights, is not written here yet.
   In place of a claim by force that named no epoch and had no answer goes a `read`, and that one ends the wish too where it names another holder.
   Neither the answer to an older claim, nor the word `lost`, nor new rights end it: another session can have taken the role and let it go since the older claim went out, and then nobody would have the role.
 
-- An epoch that a `superseded` has ended never holds again, also where the answer to an older claim still brings it.
+- An epoch that a `superseded`, a `claim_again` or a `no_lease` has ended never holds again, also where the answer to an older claim still brings it.
   Each new holder gets a higher one, and the host would take mail for a role that another session has.
   One that a `not_allowed` has ended holds again only where the rights come back before its release has gone out.
 
@@ -148,6 +148,8 @@ What stands behind it, the connection with its rights, is not written here yet.
 
 - What the host has handled is owed until its receipt is answered or an answer names another holder.
   The word that an epoch is over says nothing about a message, so its receipt goes again under the next epoch of this session.
+  Once the program ends, no claim goes out any more.
+  Where one that is out can have won, the library asks `read`, and sends what is owed under the epoch that it names.
 
 - Nothing goes out under an epoch that is known as lost, neither a receipt nor a release.
   While a claim without an answer can have won a new one, a role on its way out asks `read` and nothing else.
@@ -158,6 +160,7 @@ What stands behind it, the connection with its rights, is not written here yet.
   Else the service gives the message to the next holder again.
   It waits 10 seconds for them at most, and not at all where the rights refuse the role.
   Behind a `read` or a claim without an answer it waits 5 seconds at most, and behind a pause that was named for another call not at all.
+  Such a pause holds back the same kind of call alone, so a claim passes a `read` that was told to wait.
   On a new connection the release waits up to 5 seconds for their answers, since one that overtakes them has the same effect.
 
 - A role that the host wants again before a release can have reached the service stays held, with no release at all.
