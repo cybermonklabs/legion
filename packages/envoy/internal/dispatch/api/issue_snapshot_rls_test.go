@@ -113,8 +113,8 @@ func TestSnapshotRefreshInstallsFreshRLSViewer(t *testing.T) {
 		t.Fatal(err)
 	}
 	ordinary, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil || !slices.Equal(ordinary, []string{visible, revoked}) {
-		t.Fatalf("a listed write reads %v outside its transaction, want what its transaction reads: %v", ordinary, err)
+	if err != nil || !slices.Equal(ordinary, []string{visible}) {
+		t.Fatalf("ordinary listed read = %v, %v", ordinary, err)
 	}
 	writeTx, err := served.deps.Store.Pool.Begin(listedCtx)
 	if err != nil {

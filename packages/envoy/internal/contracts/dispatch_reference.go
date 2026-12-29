@@ -76,10 +76,6 @@ const (
 	referencesChangedTruncatedProjects = "references_changed_truncated_projects"
 )
 
-// StoredOnlyFields are the members of an event's payload that Dispatch stores for itself alone. No answer of Dispatch and no
-// message that it publishes has one.
-func StoredOnlyFields() []string { return []string{referencesChangedTruncatedProjects} }
-
 // WithoutReferenceProjects returns an event's payload without what it stores for the servers that
 // decide who reads its references: the project of each references_changed entry, and the count of
 // each project's items of a kind past the cap. Every other byte stays.

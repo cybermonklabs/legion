@@ -424,15 +424,10 @@ func (s *server) decodeInboxAsks(ctx context.Context, rows []inbox.AskRow, bound
 		reads[index] = inboxAskRead{ask: ask, thread: thread}
 	}
 	reaches := make([]*askReach, len(reads))
-	replies := make([][]model.Comment, len(reads))
 	for index := range reads {
 		pointers[index], reaches[index] = &reads[index].ask.Ask, &reads[index].thread.reach
-		replies[index] = reads[index].thread.replies
 	}
 	if err := hideClaimants(ctx, s.deps.Store.Pool, reaches); err != nil {
-		return nil, nil, err
-	}
-	if err := s.hideCommentRecipients(ctx, s.deps.Store.Pool, replies...); err != nil {
 		return nil, nil, err
 	}
 	if !atCut {

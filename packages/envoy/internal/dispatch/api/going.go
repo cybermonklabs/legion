@@ -65,7 +65,7 @@ type goingRunState struct {
 
 func (s *server) recordGoingRequest(ctx context.Context, author model.Actor, project, words string) (goingRequest, error) {
 	run := graphstore.Interaction{Author: author.Recorded(), Project: project, Words: words}
-	if _, carried := requestViewerIn(ctx); carried {
+	if _, carried := ctx.Value(requestViewerKey{}).(*lazyViewer); carried {
 		viewer, err := s.requestViewer(ctx)
 		if err != nil {
 			return goingRequest{}, err

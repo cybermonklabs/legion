@@ -82,7 +82,7 @@ func carriedViewer(ctx context.Context, includeWriteScope bool) (model.Viewer, b
 }
 
 func resolvedViewer(ctx context.Context, includeWriteScope bool) (model.Viewer, bool) {
-	lazy, carried := requestViewerIn(ctx)
+	lazy, carried := ctx.Value(requestViewerKey{}).(*lazyViewer)
 	if !carried || !lazy.read.Load() {
 		return model.Viewer{}, false
 	}
@@ -98,7 +98,7 @@ func resolvedViewer(ctx context.Context, includeWriteScope bool) (model.Viewer, 
 }
 
 func holdListedProject(ctx context.Context, viewer model.Viewer, listed string) {
-	if lazy, carried := requestViewerIn(ctx); carried {
+	if lazy, carried := ctx.Value(requestViewerKey{}).(*lazyViewer); carried {
 		holdListed(lazy, viewer, listed)
 	}
 }
@@ -390,7 +390,7 @@ func RestrictedMember(ctx context.Context, database *store.Store, login string) 
 }
 
 func (s *server) requestViewerOf(r *http.Request) (*http.Request, model.Viewer, bool, error) {
-	if lazy, carried := requestViewerIn(r.Context()); carried && lazy.read.Load() {
+	if lazy, carried := r.Context().Value(requestViewerKey{}).(*lazyViewer); carried && lazy.read.Load() {
 		if lazy.err != nil {
 			return r, model.Viewer{}, false, viewerReadRefusal(lazy.err)
 		}
@@ -488,16 +488,6 @@ func (s *server) holdToSightClass(route apiRoute, next http.HandlerFunc) http.Ha
 				next(w, r)
 				return
 			}
-			if visible, removed, err := s.removedArtifactReplayVisible(r); removed {
-				if err != nil {
-					s.writeHandlerError(w, r, err)
-				} else if visible {
-					next(w, r)
-				} else {
-					writeError(w, r, notFound, noun+" not found")
-				}
-				return
-			}
 			if !resolved || access.SeesEveryRow(viewer) || route.AdminsReach && s.adminReaches(r, viewer, r.PathValue("key")) ||
 				route.AccessAccountsReach && listsServiceAccount(caller, s.deps.AccessAccounts) {
 				next(w, r)
@@ -507,6 +497,16 @@ func (s *server) holdToSightClass(route apiRoute, next http.HandlerFunc) http.Ha
 			if err != nil {
 				s.writeHandlerError(w, r, err)
 				return
+			}
+			if (!found || !sees) && r.Method == http.MethodDelete && route.Pattern == "/api/v2/artifacts/{id}" {
+				replay, err := s.keyedRemovedArtifactReplay(r)
+				if err != nil {
+					s.writeHandlerError(w, r, err)
+					return
+				}
+				if replay {
+					found, sees = true, true
+				}
 			}
 			if !found || !sees {
 				received, admitted, err := s.admitReceiver(r, route)
@@ -624,25 +624,6 @@ func sightNotFound(route apiRoute) (apicode.Code, string) {
 		return ids.NotFound, row.noun
 	}
 	return row.code, row.noun
-}
-
-// lostPathRow answers for the row that the request's path names as the path's gate does, where the caller lost sight of
-// it after that gate: a body can take minutes to arrive. A read keeps the access that the gate judged.
-func (s *server) lostPathRow(r *http.Request) (code apicode.Code, noun string, lost bool) {
-	ctx := refusalContext(r)
-	route, mounted := mountedRoute(ctx)
-	asked, carried := ctx.Value(requestViewerKey{}).(*lazyViewer)
-	if !mounted || !carried || !asked.renews || s.nothingRestricted() {
-		return code, noun, false
-	}
-	read, addressed := s.sightOf(route.ProjectOf)
-	viewer, err := s.requestViewer(ctx)
-	if !addressed || err != nil || access.SeesEveryRow(viewer) {
-		return code, noun, false
-	}
-	found, sees, err := read(ctx, s.deps.Store.Pool, r, viewer)
-	code, noun = sightNotFound(*route)
-	return code, noun, err == nil && !(found && sees)
 }
 
 func (s *server) sightOf(of projectPath) (sightResolver, bool) {

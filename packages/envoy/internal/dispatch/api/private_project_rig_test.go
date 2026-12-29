@@ -338,38 +338,6 @@ func TestIssueEventsConcealPrivateIssueReferences(t *testing.T) {
 	}
 }
 
-func TestAPrivateIssuesGitHubLinkRefusesAnotherSpellingWithoutNamingIt(t *testing.T) {
-	t.Parallel()
-	rig := newPrivateProjectRig(t, testServerOptions{})
-	holder := rig.issue(t, privateTestProject, "Private holder of the link", map[string]any{"external": "Owner/Repo#7"})
-	visible := rig.issue(t, brokerTestProject, "Visible issue", nil)
-	rig.makePrivate(t)
-	for _, tc := range []struct {
-		name, method, path string
-		body               map[string]any
-		status             int
-		code               string
-	}{
-		{"import", http.MethodPost, "/api/v1/issues", map[string]any{"project": brokerTestProject, "external": "owner/repo#7", "force": true},
-			http.StatusBadRequest, "EXTERNAL_PROJECT_MISMATCH"},
-		{"patch", http.MethodPatch, "/api/v1/issues/" + visible, map[string]any{"external_links": []map[string]any{{"url": "https://github.com/owner/repo/issues/7"}}},
-			http.StatusConflict, "EXTERNAL_LINK_TAKEN"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			response := rig.send(t, scopedToken, tc.method, tc.path, tc.body)
-			if code, message := refusalOf(t, response); response.Code != tc.status || code != tc.code || !strings.Contains(message, "an issue of another project") {
-				t.Errorf("a second spelling of a private issue's link: %d %s %q, want %d %s with an unnamed holder", response.Code, code, message, tc.status, tc.code)
-			}
-			if strings.Contains(response.Body.String(), holder) {
-				t.Errorf("the refusal names the private holder: %s", response.Body)
-			}
-			if links := countRows(t, rig.database, `select count(*) from issue_external_links`); links != 1 {
-				t.Errorf("%d links stored, want the private issue's alone", links)
-			}
-		})
-	}
-}
-
 func TestIssueReadsConcealPrivateParentAndPriority(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{})

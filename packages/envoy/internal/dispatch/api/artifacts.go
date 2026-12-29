@@ -741,8 +741,6 @@ func (s *server) storeArtifact(
 	case target.IssueKey != nil:
 		issueStatus, err = s.requireOpenOwnerStatus(r.Context(), tx, issueOwner(*target.IssueKey))
 		if err != nil {
-			// The answer to an issue that the caller lost sight of reads it once more (lostPathRow).
-			_ = tx.Rollback(r.Context())
 			s.writeHandlerError(w, r, err)
 			return
 		}
@@ -2226,6 +2224,7 @@ func parseArtifactID(id string) (string, error) {
 	return parsed.String(), nil
 }
 
+// of a document hidden from its request's caller (withinSeenDocument).
 func artifactNotFound() error {
 	return errorf(apicode.ArtifactNotFound, "artifact not found")
 }
@@ -2572,6 +2571,7 @@ func scanArtifactOrNotFound(row pgx.Row, extra ...any) (model.Artifact, error) {
 	return artifact, nil
 }
 
+// answers (withinSeenDocument).
 func loadArtifactRowByID(ctx context.Context, q queryer, id string) (model.Artifact, error) {
 	return loadArtifactRowByIDWith(ctx, q, id, "")
 }

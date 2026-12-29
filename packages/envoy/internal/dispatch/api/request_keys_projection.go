@@ -20,7 +20,7 @@ type keyedAnswerProjection struct {
 }
 
 func (s *server) projectKeyedAnswer(ctx context.Context, body []byte) ([]byte, bool, error) {
-	if len(body) == 0 || !viewerHidesRows(ctx) {
+	if len(body) == 0 {
 		return body, false, nil
 	}
 	if access.SeesEveryRow(viewerFrom(ctx)) {
@@ -217,10 +217,7 @@ func (p *keyedAnswerProjection) value(raw json.RawMessage, field string, root bo
 				}
 			}
 		}
-		changed, err := p.attempt(object)
-		if err != nil {
-			return nil, false, false, err
-		}
+		changed := false
 		if versions, found := object["versions"]; found && text("id") != "" && (object["slug"] != nil || object["kind"] != nil) {
 			fresh, edited, err := p.versions(text("id"), versions)
 			if err != nil {
@@ -267,52 +264,6 @@ func (p *keyedAnswerProjection) value(raw json.RawMessage, field string, root bo
 		return encoded, true, false, err
 	}
 	return raw, false, false, nil
-}
-
-// attempt takes from a kept delivery attempt what hideDeliverySessions takes from a fresh one.
-func (p *keyedAnswerProjection) attempt(object map[string]json.RawMessage) (bool, error) {
-	if object["attempt"] == nil || object["session_id"] == nil || !viewerHidesRows(p.ctx) {
-		return false, nil
-	}
-	var attempt model.CommentDelivery
-	var messageID *string
-	for name, field := range map[string]any{
-		"target": &attempt.Target, "session_id": &attempt.SessionID, "envelope_id": &attempt.EnvelopeID,
-		"error": &attempt.Error, "resolve_error": &attempt.ResolveError, "message_id": &messageID,
-	} {
-		if raw := object[name]; raw != nil && json.Unmarshal(raw, field) != nil {
-			return false, nil
-		}
-	}
-	if messageID != nil {
-		if err := p.server.deps.Store.Pool.QueryRow(p.ctx, `
-			select coalesce((select target from messages where id::text = $1), '')
-		`, *messageID).Scan(&attempt.Target); err != nil {
-			return false, fmt.Errorf("read what a kept message attempt is addressed to: %w", err)
-		}
-	}
-	shown := attempt
-	if err := p.server.hideDeliverySessions(p.ctx, p.server.deps.Store.Pool, []deliveryIdentity{commentDeliveryIdentity(&shown)}); err != nil {
-		return false, err
-	}
-	changed := false
-	for name, member := range map[string]struct{ kept, shown *string }{
-		"session_id": {attempt.SessionID, shown.SessionID}, "envelope_id": {attempt.EnvelopeID, shown.EnvelopeID},
-		"error": {attempt.Error, shown.Error}, "resolve_error": {attempt.ResolveError, shown.ResolveError},
-	} {
-		if object[name] == nil || equalStringPointers(member.kept, member.shown) {
-			continue
-		}
-		if name == "session_id" && messageID != nil {
-			member.shown = new(string)
-		}
-		encoded, err := json.Marshal(member.shown)
-		if err != nil {
-			return false, err
-		}
-		object[name], changed = encoded, true
-	}
-	return changed, nil
 }
 
 func (p *keyedAnswerProjection) versions(artifact string, raw json.RawMessage) (json.RawMessage, bool, error) {

@@ -110,35 +110,6 @@ func TestAReadGoesOnWithTheViewerOfItsSnapshot(t *testing.T) {
 	}
 }
 
-// TestAKeptCommentListHoldsNothingThatOneReaderGainedDuringTheRead: two people outside a private project share a kept
-// list. One of them is let in between the gate and the snapshot of a read that brings it up to date. Their own answer
-// names the private issue, and the other's next answer does not.
-func TestAKeptCommentListHoldsNothingThatOneReaderGainedDuringTheRead(t *testing.T) {
-	t.Parallel()
-	const neighbour, hiddenMove, shownMove = "erin@example.com", "moved from `triage` to `done`", "moved from `in_progress` to `done`"
-	rig, f, hook := newSnapshotViewerRig(t)
-	child := rig.issue(t, privateTestProject, "Private child", map[string]any{"parent": f.issue})
-	rig.makePrivate(t)
-	seedMember(t, rig.database, rig.deps, neighbour, "full", "")
-	path := "/api/v1/issues/" + f.issue + "/comments"
-	requireTaken(t, "comment before the kept list", rig.asPerson(t, http.MethodPost, path, map[string]any{"body": "An earlier comment."}), http.StatusCreated)
-	requireTaken(t, "the read that keeps the list", dispatchRequest(t, rig.handler, http.MethodGet, path, nil, snapshotReader), http.StatusOK)
-	storeLegacyStatusComment(t, rig, f.issue, fmt.Sprintf(
-		"Dispatch changed the issues below, because alice's status change of %s passed `include_children`. %s\n\n- %s %s (`include_children`)\n- %s %s (`include_children`)",
-		f.issue, statusChangeRuleSentence, child, hiddenMove, f.issue, shownMove))
-	across := hook.readAcross(t, rig, path, func() {
-		seedMember(t, rig.database, rig.deps, snapshotReader, "full", privateTestProject)
-	}).Body.String()
-	if !strings.Contains(across, child) {
-		t.Fatalf("the reader who gained %s before the snapshot reads no %s, so the list proves nothing: %s", privateTestProject, child, across)
-	}
-	outside := dispatchRequest(t, rig.handler, http.MethodGet, path, nil, neighbour)
-	requireTaken(t, "the other person's read", outside, http.StatusOK)
-	if body := outside.Body.String(); strings.Contains(body, child) || strings.Contains(body, hiddenMove) || !strings.Contains(body, shownMove) {
-		t.Errorf("a person outside %s, who shares the kept list, reads %s", privateTestProject, body)
-	}
-}
-
 // TestAnAgentsMessagesStandOnTheSideOfTheirSnapshot: a message that the reader sent while the session was hidden from
 // them stands on the outsiders' side of its list. The reader joins the project, and loses it between the gate and the
 // snapshot.
@@ -221,7 +192,7 @@ func TestAnAnswerIsJudgedByTheLastSnapshotOfItsRequest(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			ctx := withRequestViewer(t.Context(), model.BrowserActor("alice"))
-			gate, _ := requestViewerIn(ctx)
+			gate := ctx.Value(requestViewerKey{}).(*lazyViewer)
 			gate.viewer = test.gate
 			gate.once.Do(func() { gate.read.Store(true) })
 			if test.listed != "" {

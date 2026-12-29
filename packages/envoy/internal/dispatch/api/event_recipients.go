@@ -13,8 +13,7 @@ const messageAccepted = "message.accepted"
 var sessionIDMember = []byte(`session_id"`)
 
 // eventRecipients is what the payload of one event tells by id alone about the sessions that a post went to or
-// that left its owner. The identities of a post are those of the REST reads (hideDeliverySessions), so an event
-// and a read of the post agree. omitted is the member that a hidden session leaves out instead of emptying.
+// that left its owner. omitted is the member that a hidden session leaves out instead of emptying.
 type eventRecipients struct {
 	identities []deliveryIdentity
 	fields     map[string]any

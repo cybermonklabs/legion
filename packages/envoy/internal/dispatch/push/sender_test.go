@@ -93,7 +93,7 @@ func (f *senderTest) config() Config {
 			}
 			return out, err
 		},
-		Key: f.key, Client: f.service.Client(),
+		AskWaitsOn: api.AskWaitsOn, Key: f.key, Client: f.service.Client(),
 		CanonicalOrigin: canonical, ServedOrigins: []string{served}, FormerOrigins: []string{former}, EndpointOrigins: []string{f.service.URL()},
 	}
 }
@@ -404,181 +404,6 @@ func TestSenderSendsNoPushForAWaitThatEnded(t *testing.T) {
 	}
 }
 
-func TestSenderRefreshesWaitingIDsAndBadgeAfterAccessRevocation(t *testing.T) {
-	t.Parallel()
-	f := newSenderTest(t)
-	f.exec(`insert into people (email) values ('owner@example.test')`)
-	f.exec(`insert into projects (key, name, owner, visibility, default_assignee)
-		values ('HUSH', 'Private notes', 'owner@example.test', 'private', $1)`, subscriberLogin)
-	f.exec(`insert into project_access (project_key, principal_kind, principal, added_by)
-		values ('HUSH', 'person', $1, '{"kind":"user","id":"owner@example.test"}')`, subscriberLogin)
-	f.exec(`insert into issues (key, project_key, number, title, created_by, rank)
-		values ('HUSH-1', 'HUSH', 1, 'Private release plan', '{"kind":"user","id":"owner@example.test"}', 'U')`)
-	f.device(canonical, 0)
-	hidden, visible := uuid.NewString(), f.ask("Can we publish the public release?")
-	f.exec(`insert into asks (id, issue_key, author, question)
-		values ($1, 'HUSH-1', '{"kind":"user","id":"owner@example.test"}', 'Private release question?')`, hidden)
-	f.reconcile()
-	if len(f.waiting) != 2 {
-		t.Fatalf("initial waiting snapshot = %+v, want both asks", f.waiting)
-	}
-	f.exec(`delete from project_access where project_key = 'HUSH' and principal_kind = 'person' and principal = $1`, subscriberLogin)
-	f.send()
-	m := readNotification(t, f.requests(1)[0])
-	if m.Notification.Data.AskID != visible || !slices.Equal(m.Notification.Data.Waiting, []string{visible}) ||
-		!m.Notification.Data.Complete || m.AppBadge == nil || *m.AppBadge != 1 {
-		t.Fatalf("push after revocation disclosed a stale wait or suppressed the public ask: %+v", m)
-	}
-	if n := f.number(`select count(*) from push_deliveries where ask_id = $1 and sent_at is not null`, hidden); n != 0 {
-		t.Fatalf("sent hidden ask deliveries = %d, want 0", n)
-	}
-	if n := f.number(`select count(*) from push_deliveries where ask_id = $1 and sent_at is not null`, visible); n != 1 {
-		t.Fatalf("sent public ask deliveries = %d, want 1", n)
-	}
-}
-
-func TestSenderFailsClosedWhenTheWaitingProjectionCannotBeRefreshed(t *testing.T) {
-	t.Parallel()
-	f := newSenderTest(t)
-	f.device(canonical, 0)
-	f.ask("Can we send without a current waiting projection?")
-	f.reconcile()
-	cfg := f.config()
-	unavailable := errors.New("waiting projection unavailable")
-	cfg.WaitingPairs = func(context.Context, store.Queryer, []string, time.Time) ([]WaitingPair, error) {
-		return nil, unavailable
-	}
-	_, err := NewSender(cfg).sendDue(f.ctx, f.waiting)
-	if !errors.Is(err, unavailable) {
-		t.Fatalf("send without a current waiting projection = %v, want its read error", err)
-	}
-	f.requests(0)
-	if n := f.number(`select count(*) from push_deliveries where sent_at is null and attempts = 0`); n != 1 {
-		t.Fatalf("unchanged due deliveries = %d, want 1", n)
-	}
-}
-
-func TestSenderRechecksTheCurrentAskAfterRefreshingWaitingProjection(t *testing.T) {
-	t.Parallel()
-	f := newSenderTest(t)
-	f.device(canonical, 0)
-	id := f.ask("Answered after the waiting projection?")
-	f.reconcile()
-	cfg := f.config()
-	read := cfg.WaitingPairs
-	answered := false
-	cfg.WaitingPairs = func(ctx context.Context, q store.Queryer, logins []string, now time.Time) ([]WaitingPair, error) {
-		pairs, err := read(ctx, q, logins, now)
-		if err == nil && !answered {
-			answered = true
-			f.answer(id)
-		}
-		return pairs, err
-	}
-	f.sender = NewSender(cfg)
-	f.send()
-	f.requests(0)
-}
-
-func TestSenderDefersWhenSecondWaitingProjectEndsBeforeFinalCheck(t *testing.T) {
-	t.Parallel()
-	f := newSenderTest(t)
-	const owner = "owner@example.test"
-	f.exec(`insert into people (email, last_request_at) values ($1, $2)`, owner, f.clock.Now())
-	f.exec(`update people set member_kind = 'restricted' where email = $1`, subscriberLogin)
-	f.exec(`insert into projects (key, name, owner, visibility, default_assignee)
-		values ('HUSH', 'Private notes', $1, 'private', $2)`, owner, subscriberLogin)
-	f.exec(`insert into project_access (project_key, principal_kind, principal, added_by)
-		values ('PUSH', 'person', $2, jsonb_build_object('kind', 'user', 'id', $1::text)),
-		       ('HUSH', 'person', $2, jsonb_build_object('kind', 'user', 'id', $1::text))`, owner, subscriberLogin)
-	f.exec(`insert into issues (key, project_key, number, title, created_by, rank)
-		values ('HUSH-1', 'HUSH', 1, 'Private release plan', jsonb_build_object('kind', 'user', 'id', $1::text), 'U')`, owner)
-	subscriberDevice := f.device(canonical, 0)
-	ownerDevice := f.newSubscription(canonical, 0)
-	ownerDevice.Login = owner
-	f.put(ownerDevice)
-	const surviving = "70000000-0000-4000-8000-000000000001"
-	const revoked = "70000000-0000-4000-8000-000000000002"
-	const ownerPublic = "70000000-0000-4000-8000-000000000003"
-	const ownerPrivate = "70000000-0000-4000-8000-000000000004"
-	f.exec(`insert into asks (id, issue_key, author, question, asked_of)
-		values ($1, $5, '{"kind":"user","id":"author"}', 'Surviving public question?', $6),
-		       ($2, 'HUSH-1', '{"kind":"user","id":"author"}', 'Revoked private question?', $6),
-		       ($3, $5, '{"kind":"user","id":"author"}', 'Owner public question?', $7),
-		       ($4, 'HUSH-1', '{"kind":"user","id":"author"}', 'Owner private question?', $7)`,
-		surviving, revoked, ownerPublic, ownerPrivate, issueKey, subscriberLogin, owner)
-	f.reconcile()
-	cfg := f.config()
-	read := cfg.WaitingPairs
-	revokedAccess := false
-	cfg.WaitingPairs = func(ctx context.Context, q store.Queryer, logins []string, now time.Time) ([]WaitingPair, error) {
-		pairs, err := read(ctx, q, logins, now)
-		if err == nil && !revokedAccess && len(logins) == 1 && logins[0] == subscriberLogin {
-			revokedAccess = true
-			if _, execErr := f.db.Exec(ctx, `delete from project_access
-				where project_key = 'HUSH' and principal_kind = 'person' and principal = $1`, subscriberLogin); execErr != nil {
-				return nil, execErr
-			}
-		}
-		return pairs, err
-	}
-	f.sender = NewSender(cfg)
-	f.send()
-	if !revokedAccess {
-		t.Fatal("preparation read for the restricted recipient did not run")
-	}
-	var subscriberSent, ownerSent []webpushtest.Request
-	for _, req := range f.service.Requests() {
-		checkTest(t, req.Err)
-		switch req.Endpoint {
-		case subscriberDevice.Endpoint:
-			subscriberSent = append(subscriberSent, req)
-		case ownerDevice.Endpoint:
-			ownerSent = append(ownerSent, req)
-		default:
-			t.Fatalf("push reached unexpected endpoint %q", req.Endpoint)
-		}
-	}
-	if len(subscriberSent) != 0 {
-		t.Fatalf("restricted recipient received %d stale pushes after second project ended, want 0", len(subscriberSent))
-	}
-	if len(ownerSent) != 2 {
-		t.Fatalf("authorized owner received %d pushes, want 2", len(ownerSent))
-	}
-	for _, req := range ownerSent {
-		m := readNotification(t, req)
-		if !slices.Equal(m.Notification.Data.Waiting, []string{ownerPublic, ownerPrivate}) ||
-			!m.Notification.Data.Complete || m.AppBadge == nil || *m.AppBadge != 2 {
-			t.Fatalf("authorized owner push = %+v, want both waiting IDs and badge 2", m)
-		}
-	}
-	if n := f.number(`select count(*) from push_deliveries where login = $1 and sent_at is null and attempts = 0`, subscriberLogin); n != 2 {
-		t.Fatalf("deferred subscriber deliveries = %d, want 2", n)
-	}
-	f.clock.Advance(2 * time.Second)
-	f.send()
-	subscriberSent = nil
-	for _, req := range f.service.Requests() {
-		if req.Endpoint == subscriberDevice.Endpoint {
-			subscriberSent = append(subscriberSent, req)
-		}
-	}
-	if len(subscriberSent) != 1 {
-		t.Fatalf("restricted recipient received %d pushes on next try, want 1", len(subscriberSent))
-	}
-	m := readNotification(t, subscriberSent[0])
-	if m.Notification.Data.AskID != surviving || !slices.Equal(m.Notification.Data.Waiting, []string{surviving}) ||
-		!m.Notification.Data.Complete || m.AppBadge == nil || *m.AppBadge != 1 {
-		t.Fatalf("next-try push = %+v, want only surviving ask %s with badge 1", m, surviving)
-	}
-	if strings.Contains(string(subscriberSent[0].Plaintext), revoked) || strings.Contains(string(subscriberSent[0].Plaintext), "HUSH") {
-		t.Fatalf("next-try push disclosed revoked project data: %s", subscriberSent[0].Plaintext)
-	}
-	if n := f.number(`select count(*) from push_deliveries where ask_id = $1 and login = $2 and sent_at is not null`, revoked, subscriberLogin); n != 0 {
-		t.Fatalf("sent revoked ask deliveries = %d, want 0", n)
-	}
-}
-
 func TestSenderKeepsDeliveryWhenWaitReturnsBeforeComparison(t *testing.T) {
 	t.Parallel()
 	f := newSenderTest(t)
@@ -586,14 +411,14 @@ func TestSenderKeepsDeliveryWhenWaitReturnsBeforeComparison(t *testing.T) {
 	f.pass()
 	f.ask("Can you check this again?")
 	cfg := f.config()
-	read := cfg.WaitingPairs
-	calls := 0
-	cfg.WaitingPairs = func(ctx context.Context, q store.Queryer, logins []string, now time.Time) ([]WaitingPair, error) {
-		calls++
-		if calls == 3 {
-			return nil, nil
+	recheck := cfg.AskWaitsOn
+	first := true
+	cfg.AskWaitsOn = func(ctx context.Context, q store.Queryer, ask, login string, now time.Time) (bool, error) {
+		if first {
+			first = false
+			return false, nil
 		}
-		return read(ctx, q, logins, now)
+		return recheck(ctx, q, ask, login, now)
 	}
 	f.sender = NewSender(cfg)
 	f.pass()
@@ -698,20 +523,14 @@ func TestTwoServersSendOnePush(t *testing.T) {
 	release := make(chan struct{})
 	beforeSend := make(chan struct{}, 1)
 	first := f.config()
-	read := first.WaitingPairs
-	calls := 0
-	first.WaitingPairs = func(ctx context.Context, q store.Queryer, logins []string, now time.Time) ([]WaitingPair, error) {
-		calls++
-		if calls == 3 {
-			beforeSend <- struct{}{}
-			select {
-			case <-release:
-				return read(ctx, q, logins, now)
-			case <-ctx.Done():
-				return nil, ctx.Err()
-			}
+	first.AskWaitsOn = func(ctx context.Context, q store.Queryer, askID, login string, now time.Time) (bool, error) {
+		beforeSend <- struct{}{}
+		select {
+		case <-release:
+			return api.AskWaitsOn(ctx, q, askID, login, now)
+		case <-ctx.Done():
+			return false, ctx.Err()
 		}
-		return read(ctx, q, logins, now)
 	}
 	f.start(first)
 	testwait.Receive(t, "first sender reached the pre-send check", beforeSend)
@@ -736,16 +555,10 @@ func TestTheNextHolderSendsTheDueDeliveries(t *testing.T) {
 	listen()
 	beforeSend := make(chan struct{}, 1)
 	first := f.config()
-	read := first.WaitingPairs
-	calls := 0
-	first.WaitingPairs = func(ctx context.Context, q store.Queryer, logins []string, now time.Time) ([]WaitingPair, error) {
-		calls++
-		if calls == 3 {
-			beforeSend <- struct{}{}
-			<-ctx.Done()
-			return nil, ctx.Err()
-		}
-		return read(ctx, q, logins, now)
+	first.AskWaitsOn = func(ctx context.Context, q store.Queryer, askID, login string, now time.Time) (bool, error) {
+		beforeSend <- struct{}{}
+		<-ctx.Done()
+		return false, ctx.Err()
 	}
 	f.ask("Still due when the holder stops?")
 	heldCtx, held := context.WithCancel(f.ctx)

@@ -46,7 +46,6 @@ func TestSocketsSendWhatMainSendsWithNoPrivateProject(t *testing.T) {
 		{"D7_all_public_stays_open_with_no_room_read", publicRoomKeepsExistingReadPace},
 		{"A3_all_public_agent_view_as_on_main", publicAgentViewDoesNotReadSession},
 		{"V3_all_public_one_shared_view", publicDeliveryUsesOneView},
-		{"P1_all_public_push_as_on_main", publicPushReachesItsReader},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			for _, state := range states {

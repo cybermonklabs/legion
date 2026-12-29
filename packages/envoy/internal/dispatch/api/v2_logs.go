@@ -207,7 +207,6 @@ func (s *server) listEventLogV2(w http.ResponseWriter, r *http.Request) {
 	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
 	attachEventTrees(events, reader)
 	reader.resolve()
-	passJudgedClaims(w)
 	WriteJSON(w, http.StatusOK, logPage[model.Event]{Items: events, Total: nil, Limit: query.Limit, Offset: query.Offset})
 }
 
@@ -368,7 +367,6 @@ func (s *server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
 	reader.resolve()
 	if limited {
 		w.Header().Set("Cache-Control", "private, no-store")
-		passJudgedClaims(w)
 		WriteJSON(w, http.StatusOK, scopedEventPage(events))
 		return
 	}

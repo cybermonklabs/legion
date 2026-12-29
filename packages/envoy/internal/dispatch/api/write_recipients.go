@@ -28,9 +28,8 @@ const canonicalWriteValueHeader = "Dispatch-Canonical-Write-Value"
 const storedWriteRecipients = storedSuccessorValue + "write recipients"
 
 const writeRecipientAnswerDescription = "The optional write_recipients member names receiving people, sessions and addressed roles. " +
-	"It is a write-time routing snapshot, not a delivery receipt. It omits sessions and the roles of projects that the caller cannot read. A session or a role that the written post or answer itself names stays, and reads as one that does not exist. A role held by a session that the caller cannot read reads as a role that nobody holds. " +
-	"For a limited member the snapshot names only people visible on items in the event's project. An inbox subscription alone does not make a person visible. " +
-	"Leaving out an identity does not change known, so a known empty audience means nobody that the caller can read. An event-bearing write by a limited member never claims completeness. " +
+	"It is a write-time routing snapshot, not a delivery receipt. For a limited member the snapshot names only people visible on items in the event's project. An inbox subscription alone does not make a person visible. " +
+	"An event-bearing write by a limited member never claims the audience is complete. A known empty audience means nobody. " +
 	"Unknown and absent audiences never mean nobody. Claims and routes can change before publication, whose record remains authoritative. " +
 	"For an array or bodiless success, Prefer: " + recipientPreference + " requests an object with value holding the original answer and optional write_recipients beside it. " +
 	"A negotiated bodiless 204 becomes 200 with value null. Without that preference, the original array or 204 is unchanged. " +
@@ -230,14 +229,9 @@ func (s *server) writeRecipients(ctx context.Context, ids []int64) *model.WriteR
 		answer.Known = false
 		return answer
 	}
-	viewer, err := s.requestViewer(ctx)
-	if err != nil {
-		answer.Known = false
-		return answer
-	}
 	ctx = store.WithSystemWork(ctx)
 	selected, err := s.deps.ResolveWriteDestinations(ctx, ids)
-	limited := !viewer.Open
+	viewer, limited := restrictedPersonViewer(ctx)
 	answer.Known = answer.Known && err == nil && !limited
 	added := map[string]int{}
 	add := func(item model.WriteRecipient) {
@@ -256,9 +250,7 @@ func (s *server) writeRecipients(ctx context.Context, ids []int64) *model.WriteR
 	}
 	filter := namedPeopleFilter{ctx: ctx, q: s.deps.Store.Pool, viewer: viewer}
 	var pendingPeople []model.WriteRecipient
-	var named []string
 	for _, event := range selected {
-		named = append(named, answerTargets(event.Event)...)
 		addRecipient := add
 		if limited {
 			addRecipient = func(item model.WriteRecipient) {
@@ -311,11 +303,6 @@ func (s *server) writeRecipients(ctx context.Context, ids []int64) *model.WriteR
 			pendingPeople = pendingPeople[:0]
 		}
 	}
-	if err := s.filterWriteRecipientIdentities(ctx, viewer, named, answer); err != nil {
-		answer.Known = false
-		answer.Items = []model.WriteRecipient{}
-		return answer
-	}
 	holders := map[string]int{}
 	for index, item := range answer.Items {
 		if item.Kind != "role" {
@@ -357,10 +344,7 @@ func (s *server) visibleWriteRecipientEvents(ctx context.Context, ids []int64) (
 		slog.WarnContext(ctx, "dispatch: name no recipient of a write whose events were not checked", "route", routeName(ctx), "error", err)
 		return ctx, &model.WriteRecipients{}
 	}
-	if s.nothingRestricted() {
-		return ctx, &model.WriteRecipients{Known: true, EventIDs: slices.Sorted(slices.Values(ids))}
-	}
-	lazy, carried := requestViewerIn(ctx)
+	lazy, carried := ctx.Value(requestViewerKey{}).(*lazyViewer)
 	if !carried {
 		return unread(errNoRequestViewer)
 	}
@@ -392,116 +376,6 @@ func (s *server) visibleWriteRecipientEvents(ctx context.Context, ids []int64) (
 		return unread(err)
 	}
 	return ctx, &model.WriteRecipients{Known: len(visible) == len(ids), EventIDs: visible}
-}
-
-func answerTargets(event model.Event) []string {
-	if event.Type != "ask.answered" {
-		return nil
-	}
-	payload, _ := event.Payload.(map[string]any)
-	values, _ := payload["named_targets"].([]any)
-	targets := make([]string, 0, len(values))
-	for _, value := range values {
-		if target, ok := value.(string); ok {
-			targets = append(targets, target)
-		}
-	}
-	return targets
-}
-
-// filterWriteRecipientIdentities answers as if no session that the viewer may not see were there: known is what it
-// would be then. named are the targets of an answer's text. A target that the write itself names stays in the
-// answer as one that does not exist does, or its absence would tell the two apart.
-func (s *server) filterWriteRecipientIdentities(ctx context.Context, viewer model.Viewer, named []string, answer *model.WriteRecipients) error {
-	if access.SeesEveryRow(viewer) {
-		return nil
-	}
-	var sessions, roles []string
-	for _, item := range answer.Items {
-		switch item.Kind {
-		case "session":
-			sessions = append(sessions, item.ID)
-		case "role":
-			roles = append(roles, item.ID)
-		}
-		if item.SessionID != nil {
-			sessions = append(sessions, *item.SessionID)
-		}
-		for _, attempt := range item.Attempts {
-			if attempt.SessionID != nil {
-				sessions = append(sessions, *attempt.SessionID)
-			}
-		}
-	}
-	var hidden, foreign map[string]bool
-	if err := store.AsOwnerIn(ctx, s.deps.Store.Pool, store.OwnerReadsAccess, func(q store.Queryer) error {
-		var err error
-		if hidden, err = hiddenSessions(ctx, q, viewer, sessions); err != nil {
-			return err
-		}
-		foreign, err = rolesOfHiddenProjects(ctx, q, viewer, roles)
-		return err
-	}); err != nil {
-		return err
-	}
-	answer.Items = slices.DeleteFunc(answer.Items, func(item model.WriteRecipient) bool {
-		target := item.Kind + ":" + item.ID
-		return (hidden[item.ID] && item.Kind == "session" || foreign[item.ID] && item.Kind == "role") &&
-			!slices.Contains(named, target) &&
-			!slices.ContainsFunc(item.Attempts, func(attempt model.WriteRecipientAttempt) bool { return attempt.Target == target })
-	})
-	for index := range answer.Items {
-		item := &answer.Items[index]
-		ofHiddenProject := item.Kind == "role" && foreign[item.ID]
-		switch {
-		case ofHiddenProject || item.SessionID != nil && hidden[*item.SessionID]:
-			item.SessionID = nil
-			if ofHiddenProject && len(item.Attempts) > 0 {
-				item.State = "attempted"
-			}
-			if item.State != "attempted" {
-				item.State = "will_keep"
-			}
-		case item.Kind == "session" && hidden[item.ID]:
-			item.State = "routed"
-			if len(item.Attempts) > 0 {
-				item.State = "attempted"
-			}
-		}
-		for at := range item.Attempts {
-			attempt := &item.Attempts[at]
-			if attempt.SessionID != nil && attempt.Target != "session:"+*attempt.SessionID &&
-				(ofHiddenProject || hidden[*attempt.SessionID]) {
-				attempt.SessionID = nil
-				answer.Known = answer.Known && attempt.Kept
-			}
-		}
-	}
-	return nil
-}
-
-func rolesOfHiddenProjects(ctx context.Context, q store.Queryer, viewer model.Viewer, roles []string) (map[string]bool, error) {
-	if len(roles) == 0 {
-		return nil, nil
-	}
-	projects := make([]string, len(roles))
-	for index, role := range roles {
-		projects[index] = contracts.RoleProject(role)
-	}
-	rows, err := q.Query(ctx, `select named.role from unnest($1::text[], $2::text[]) as named(role, project)
-		where not `+access.RoleProjectClause("named.project", "$3"), roles, projects, access.VisibilityArgument(viewer))
-	if err != nil {
-		return nil, err
-	}
-	named, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return nil, err
-	}
-	foreign := make(map[string]bool, len(named))
-	for _, role := range named {
-		foreign[role] = true
-	}
-	return foreign, nil
 }
 
 var inboxRecipientPersonQuery = `select ` + inboxsql.AskedOfPersonExpression + ` from asks a` + inboxsql.AskedOfPersonJoins + `

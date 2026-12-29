@@ -305,63 +305,6 @@ func TestAWriteToAHiddenRowAnswersAsMissing(t *testing.T) {
 	}
 }
 
-func TestAnUploadUnderAHiddenFilesNameTakesAFreeSlug(t *testing.T) {
-	t.Parallel()
-	f := newSightFixture(t)
-	for _, version := range []string{"v1", "v2"} {
-		t.Run(version, func(t *testing.T) {
-			session := "session-of-SEEN-with-a-hidden-file-" + version
-			seedExec(t, f.rig.database, "place "+session+" in SEEN", `insert into agent_sessions (id, project_key, placed_by_broker, person) values ($1, $2, true, $3)`,
-				session, sightSeen, sightControl)
-			var hidden string
-			if err := f.rig.database.Pool.QueryRow(t.Context(), `
-				insert into artifacts (session_id, slug, name, kind, created_by)
-				values ($1, 'shot-png', 'shot.png', 'image', jsonb_build_object('kind', 'user', 'id', $2::text, 'project', $3::text))
-				returning id::text
-			`, session, sightControl, sightHidden).Scan(&hidden); err != nil {
-				t.Fatalf("store the file of a credential of HIDDEN: %v", err)
-			}
-			response := multipartRequest(t, f.rig.handler, "/api/"+version+"/agents/"+session+"/artifacts", map[string]string{"name": "shot.png"},
-				"shot.png", "image/png", pngBytes("a shot"), sightOutsider)
-			requireTaken(t, "upload under the hidden file's name", response, http.StatusCreated)
-			created := decodeBody[struct {
-				Artifact struct{ ID, Slug string } `json:"artifact"`
-			}](t, response).Artifact
-			if created.Slug != "shot-png-2" || created.ID == hidden || strings.Contains(response.Body.String(), hidden) {
-				t.Errorf("the upload is %+v beside the hidden file %s, want a file of its own at shot-png-2: %s", created, hidden, response.Body)
-			}
-		})
-	}
-}
-
-func TestARepeatedMarkOfAnAskHiddenSinceAnswersAsAMissingOne(t *testing.T) {
-	t.Parallel()
-	rig := newPrivateProjectRig(t, testServerOptions{})
-	const marker, kept = "bob", "snooze-while-readable"
-	seedMember(t, rig.database, rig.deps, marker, "full", "")
-	ask := rig.openAsk(t, rig.issue(t, privateTestProject, "Holds the ask", nil))
-	snooze := map[string]any{"snoozed_until": time.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano)}
-	mark := func(ask, key string) *httptest.ResponseRecorder {
-		return keyedRequest(t, rig.handler, http.MethodPatch, "/api/v2/me/marks/ask/"+ask, snooze, marker, key)
-	}
-	for attempt := range 2 {
-		response := mark(ask, kept)
-		requireTaken(t, "snooze the readable ask", response, http.StatusOK)
-		if replayed(response) != (attempt == 1) {
-			t.Fatalf("attempt %d replayed=%t", attempt, replayed(response))
-		}
-	}
-	rig.makePrivate(t)
-	for _, key := range []string{kept, "snooze-while-hidden"} {
-		hidden, missing := mark(ask, key), mark(missingAsk, "missing-"+key)
-		if hidden.Code != http.StatusNotFound || missing.Code != hidden.Code || replayed(hidden) != replayed(missing) ||
-			strings.ReplaceAll(hidden.Body.String(), ask, missingAsk) != missing.Body.String() {
-			t.Errorf("under %s a hidden ask's mark answered %d, replayed=%t, %s, and a missing ask's %d, replayed=%t, %s; want one 404",
-				key, hidden.Code, replayed(hidden), hidden.Body, missing.Code, replayed(missing), missing.Body)
-		}
-	}
-}
-
 func (f *sightFixture) keyedWrite(method, path, body, key, login string) *httptest.ResponseRecorder {
 	request := httptest.NewRequest(method, path, strings.NewReader(body))
 	request.Header.Set("Content-Type", "application/json")

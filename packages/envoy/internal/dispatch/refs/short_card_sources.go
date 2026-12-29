@@ -151,7 +151,7 @@ func inShortCardSnapshot(ctx context.Context, q store.Queryer, who model.Actor, 
 		return err
 	}
 	if err := store.SetViewer(ctx, tx, store.Viewer{Person: viewer.Person, Session: viewer.Session,
-		Sees: viewer.Sees, EveryProject: viewer.EveryProject, Open: viewer.Open, HeldTo: viewer.HeldTo}); err != nil {
+		Sees: viewer.Sees, Open: viewer.Open, HeldTo: viewer.HeldTo}); err != nil {
 		return err
 	}
 	who.Viewer = &viewer

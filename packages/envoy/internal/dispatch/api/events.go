@@ -114,7 +114,6 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 	reader.resolve()
 	if limited {
 		w.Header().Set("Cache-Control", "private, no-store")
-		passJudgedClaims(w)
 		WriteJSON(w, http.StatusOK, scopedEvents(events))
 		return
 	}
@@ -234,7 +233,6 @@ func (s *server) listEventLog(w http.ResponseWriter, r *http.Request) {
 	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
 	attachEventTrees(events, reader)
 	reader.resolve()
-	passJudgedClaims(w)
 	WriteJSON(w, http.StatusOK, events)
 }
 

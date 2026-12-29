@@ -307,7 +307,7 @@ func (w *driveWorld) seedStoredTextRewrite(t *testing.T, id string) {
 	}
 	person := model.Actor{Kind: "user", ID: "alice"}
 	ctx := withRequestViewer(w.rig.served.requestContext(t.Context()), model.BrowserActor(person.ID))
-	run := askRewriteRun{askID: id, run: uuid.NewString(), person: model.BrowserActor(person.ID)}
+	run := askRewriteRun{askID: id, run: uuid.NewString(), person: person}
 	original, err := encodeJSON(askWordingRead(ask))
 	if err != nil {
 		t.Fatal(err)

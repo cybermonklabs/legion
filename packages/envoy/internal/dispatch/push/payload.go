@@ -33,17 +33,13 @@ func populateWaiting(people map[string]*waitingForPerson, pairs []WaitingPair) {
 		}
 	}
 	for _, p := range people {
-		p.sortIDs()
+		p.ids = make([]string, 0, len(p.pairs))
+		for id := range p.pairs {
+			p.ids = append(p.ids, id)
+		}
+		slices.Sort(p.ids)
+		p.ids = p.ids[:min(len(p.ids), maxWaitingIDs)]
 	}
-}
-
-func (p *waitingForPerson) sortIDs() {
-	p.ids = p.ids[:0]
-	for id := range p.pairs {
-		p.ids = append(p.ids, id)
-	}
-	slices.Sort(p.ids)
-	p.ids = p.ids[:min(len(p.ids), maxWaitingIDs)]
 }
 
 type notification struct {
@@ -89,9 +85,6 @@ func (s *Sender) payload(pair WaitingPair, person *waitingForPerson, origin stri
 	case pair.DocumentName != nil && pair.DocumentSlug != nil:
 		title = pair.ProjectKey + ": " + *pair.DocumentName
 		navigate = origin + "/projects/" + url.PathEscape(pair.ProjectKey) + "/documents/" + url.PathEscape(*pair.DocumentSlug) + "?ask=" + url.QueryEscape(pair.AskID)
-	case pair.AskID != "":
-		title = "Question"
-		navigate = origin + "/?item=" + url.QueryEscape(pair.AskID)
 	default:
 		return nil, errors.New("push ask has no notification address")
 	}

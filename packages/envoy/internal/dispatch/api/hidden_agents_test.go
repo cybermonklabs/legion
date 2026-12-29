@@ -146,7 +146,6 @@ func TestAnAgentIsHiddenByItsStoredProjectOrTheOneOnTheActor(t *testing.T) {
 		t.Fatalf("%s reads no comment %s", reader, comment)
 		return model.Actor{}
 	}
-	written := rig.questions.asked.Load()
 	for _, reader := range fullMembers {
 		for _, comment := range comments {
 			if author := named(reader, comment.id); author.ID != comment.agent && (author.Act == nil || author.Act.Session != comment.agent) {
@@ -154,7 +153,7 @@ func TestAnAgentIsHiddenByItsStoredProjectOrTheOneOnTheActor(t *testing.T) {
 			}
 		}
 	}
-	if asked := rig.questions.asked.Load() - written; asked != 0 {
+	if asked := rig.questions.asked.Load(); asked != 0 {
 		t.Errorf("while no project is private, the answers to full members asked about agents %d times, want never", asked)
 	}
 

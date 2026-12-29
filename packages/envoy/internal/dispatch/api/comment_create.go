@@ -258,10 +258,6 @@ func (s *server) replayComment(w http.ResponseWriter, r *http.Request, point com
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if err := s.hideCommentRecipients(ctx, pool, hydrated); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
 	s.writeRefreshed(w, r, http.StatusCreated, stored, replayedComment{Comment: hydrated[0], JoinedThread: point.JoinedThread})
 }
 

@@ -45,9 +45,9 @@ func messageThreadRoot(ctx context.Context, tx pgx.Tx, messageID string, inReply
 		return messageID, nil
 	}
 	var root string
-	if err := walkThread(ctx, tx, *inReplyTo, `
+	if err := tx.QueryRow(ctx, messageThreadCTE+`
 		select id::text from thread where in_reply_to is null
-	`, &root); err != nil {
+	`, *inReplyTo).Scan(&root); err != nil {
 		return "", fmt.Errorf("find the thread root of message %s: %w", messageID, err)
 	}
 	return root, nil
@@ -67,11 +67,11 @@ func messageThreadLogins(ctx context.Context, tx pgx.Tx, message model.Message) 
 func directThreadLogins(ctx context.Context, tx pgx.Tx, message model.Message) ([]string, error) {
 	kind, id := message.Author.Kind, message.Author.ID
 	if message.InReplyTo != nil {
-		if err := walkThread(ctx, tx, *message.InReplyTo, `
+		if err := tx.QueryRow(ctx, messageThreadCTE+`
 			select coalesce(m.author ->> 'kind', ''), coalesce(m.author ->> 'id', '')
 			from messages m join thread t on t.id = m.id
 			where t.in_reply_to is null
-		`, &kind, &id); err != nil {
+		`, *message.InReplyTo).Scan(&kind, &id); err != nil {
 			return nil, fmt.Errorf("find the thread root's author of message %s: %w", message.ID, err)
 		}
 	}

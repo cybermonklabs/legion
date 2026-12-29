@@ -117,7 +117,7 @@ func (s *server) readShownRoster(ctx context.Context) (routeRoster, error) {
 		return roster, err
 	}
 	ctx = asof.WithoutCut(ctx)
-	viewer, err := s.currentViewer(ctx)
+	viewer, err := s.requestViewer(ctx)
 	if err != nil {
 		return routeRoster{}, err
 	}

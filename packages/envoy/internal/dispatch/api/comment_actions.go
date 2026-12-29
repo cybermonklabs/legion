@@ -71,6 +71,7 @@ func (s *server) lockedCommentForCorrection(
 	return comment, true
 }
 
+// refuseNotTheAuthor answers 403 NOT_AUTHOR to a correction of a post - kind is "comment" or
 func (s *server) refuseNotTheAuthor(w http.ResponseWriter, r *http.Request, tx pgx.Tx, kind, verb string, author, writer model.Actor) {
 	author, err := namedActorOn(r.Context(), tx, author)
 	if err != nil {
@@ -169,7 +170,7 @@ func (s *server) reopenCommentAs(w http.ResponseWriter, r *http.Request, actor m
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	comment, err = s.hydrateAnsweredComment(r.Context(), tx, actor, comment)
+	comment, err = s.hydrateWrittenComment(r.Context(), tx, actor, comment)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -397,10 +398,6 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 	}
 	hydrated, err := s.hydrateCommentDeliveriesAndReplies(r.Context(), tx, actor, []model.Comment{comment})
 	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	if err := s.hideCommentRecipients(r.Context(), tx, hydrated); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -747,7 +744,7 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 		return
 	}
 	events = append(events, event)
-	comment, err = s.hydrateAnsweredComment(r.Context(), tx, actor, comment)
+	comment, err = s.hydrateWrittenComment(r.Context(), tx, actor, comment)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

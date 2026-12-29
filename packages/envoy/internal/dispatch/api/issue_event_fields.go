@@ -167,7 +167,7 @@ func issueEdgeChanges(ctx context.Context, q store.Queryer, before, after model.
 }
 
 func admittedIssueWriteProject(ctx context.Context) string {
-	lazy, carried := requestViewerIn(ctx)
+	lazy, carried := ctx.Value(requestViewerKey{}).(*lazyViewer)
 	if !carried || lazy.hold.Load() == nil {
 		return ""
 	}

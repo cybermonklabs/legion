@@ -34,20 +34,22 @@ import (
 const maxMessageReplyPreview16 = 160
 
 type createMessageInput struct {
-	Body           string       `json:"body" required:"true"`
-	InReplyTo      *string      `json:"in_reply_to"`
-	InReplyToBlock *string      `json:"in_reply_to_block"`
-	Quote          *string      `json:"quote"`
-	Occurrence     *int         `json:"occurrence"`
-	Target         *string      `json:"target"`
-	Delivery       *string      `json:"delivery"`
-	Urgency        *string      `json:"urgency"`
-	Actor          *model.Actor `json:"actor"`
-	sendRequestKey *string
-	liveView       bool
-	returnPending  bool
-	mentionPeople  *[]string
-	recordWith     func(b *store.WriteBatch, messageID string)
+	Body                string       `json:"body" required:"true"`
+	InReplyTo           *string      `json:"in_reply_to"`
+	InReplyToBlock      *string      `json:"in_reply_to_block"`
+	Quote               *string      `json:"quote"`
+	Occurrence          *int         `json:"occurrence"`
+	Target              *string      `json:"target"`
+	Delivery            *string      `json:"delivery"`
+	Urgency             *string      `json:"urgency"`
+	Actor               *model.Actor `json:"actor"`
+	sendRequestKey      *string
+	liveView            bool
+	returnPending       bool
+	mentionPeople       *[]string
+	recordWith          func(b *store.WriteBatch, messageID string)
+	undeliveredRole     string
+	undeliveredEventIDs []int64
 }
 
 type messageRead struct {
@@ -188,9 +190,6 @@ func (s *server) recoveredMessage(ctx context.Context, who model.Actor, point me
 	if err := s.hydrateWrittenMessage(ctx, s.deps.Store.Pool, &message); err != nil {
 		return model.Message{}, err
 	}
-	if err := s.hideMessageRecipients(ctx, s.deps.Store.Pool, &message); err != nil {
-		return model.Message{}, err
-	}
 	return message, nil
 }
 
@@ -231,9 +230,6 @@ func (s *server) freshMessage(ctx context.Context, who model.Actor, id string) (
 		return model.Message{}, err
 	}
 	if err := s.hydrateWrittenMessage(ctx, pool, &message); err != nil {
-		return model.Message{}, err
-	}
-	if err := s.hideMessageRecipients(ctx, pool, &message); err != nil {
 		return model.Message{}, err
 	}
 	return message, nil
@@ -282,10 +278,10 @@ func planMessageNode(
 	case inReplyTo != nil:
 		var rootAuthor []byte
 		var rootTarget *string
-		if err := walkThread(ctx, tx, *inReplyTo, `
+		if err := tx.QueryRow(ctx, messageThreadCTE+`
 			select m.author, m.target from messages m join thread t on t.id = m.id
 			where t.in_reply_to is null
-		`, &rootAuthor, &rootTarget); err != nil {
+		`, *inReplyTo).Scan(&rootAuthor, &rootTarget); err != nil {
 			return graphstore.Uncaused{}, fmt.Errorf("read the thread root of a reply to message %s: %w", *inReplyTo, err)
 		}
 		var root model.Actor
@@ -320,7 +316,7 @@ func (s *server) createStoredMessage(
 			return model.Message{}, nil, err
 		}
 	}
-	parent, err := loadMessageReplyParent(ctx, tx, issueKey, input.Target, input.InReplyTo, false)
+	parent, err := loadMessageReplyParent(ctx, tx, issueKey, input.Target, input.InReplyTo)
 	if err != nil {
 		return model.Message{}, nil, err
 	}
@@ -451,9 +447,11 @@ func (s *server) createStoredMessage(
 			parentRepair.Queue(b)
 		}
 		b.Queue("", `
-			insert into messages (id, issue_key, author, body, target, in_reply_to, replies_to_block, replies_to_quote, replies_to_occurrence, created_at)
-			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-		`, messageID, issueKey, author, input.Body, input.Target, input.InReplyTo, message.RepliesToBlock, quote, occurrence, createdAt)
+			insert into messages (id, issue_key, author, body, target, in_reply_to, replies_to_block, replies_to_quote, replies_to_occurrence, created_at,
+			                      undelivered_role, undelivered_event_ids)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, nullif($11, ''), $12)
+		`, messageID, issueKey, author, input.Body, input.Target, input.InReplyTo, message.RepliesToBlock, quote, occurrence, createdAt,
+			input.undeliveredRole, input.undeliveredEventIDs)
 		graphstore.QueueNodes(b, messageNode)
 		if len(mentionTargets) != 0 {
 			inbox.RecordMentions(b, mention, mentionTargets, nil, mentionedPeople(input.mentionPeople))
@@ -550,7 +548,6 @@ func (s *server) createStoredMessage(
 				message.Deliveries = []model.MessageDelivery{settled}
 				return settled.State != model.DeliveryStatePending, nil
 			})
-		s.hideCommittedRecipients(ctx, messageDeliveryIdentity(*message.Target, &message.Deliveries[0]))
 	}
 	return message, advice, nil
 }
@@ -659,10 +656,8 @@ func messageReplyParentOf(message model.Message) messageReplyParent {
 	}
 }
 
-// loadMessageReplyParent reads the message that a reply answers. shown says that the caller reads the reply itself, whose
-// parent may be hidden from them; a caller who only names the parent must see it.
 func loadMessageReplyParent(
-	ctx context.Context, q store.Queryer, issueKey, target, inReplyTo *string, shown bool,
+	ctx context.Context, tx pgx.Tx, issueKey, target, inReplyTo *string,
 ) (messageReplyParent, error) {
 	if inReplyTo == nil {
 		return messageReplyParent{}, nil
@@ -677,26 +672,18 @@ func loadMessageReplyParent(
 	if _, err := uuid.Parse(*inReplyTo); err != nil {
 		return messageReplyParent{}, invalid
 	}
-	if issueKey == nil && target == nil {
-		return messageReplyParent{}, invalid
-	}
-	if !shown && viewerHidesRows(ctx) {
-		if err := q.QueryRow(ctx, `select exists (select from messages where id = $1)`, *inReplyTo).Scan(&shown); err != nil {
-			return messageReplyParent{}, err
-		}
-		if !shown {
-			return messageReplyParent{}, invalid
-		}
-	}
 	var parent messageReplyParent
 	var parentBody string
-	err := asThreadWalker(ctx, q, func(q store.Queryer) error {
-		if issueKey != nil {
-			return q.QueryRow(ctx, `
-				select body, target, in_reply_to::text, deleted_at is not null from messages where id = $1 and issue_key = $2
-			`, *inReplyTo, *issueKey).Scan(&parentBody, &parent.Target, &parent.InReplyTo, &parent.Deleted)
+	var err error
+	if issueKey != nil {
+		err = tx.QueryRow(ctx, `
+			select body, target, in_reply_to::text, deleted_at is not null from messages where id = $1 and issue_key = $2
+		`, *inReplyTo, *issueKey).Scan(&parentBody, &parent.Target, &parent.InReplyTo, &parent.Deleted)
+	} else {
+		if target == nil {
+			return messageReplyParent{}, invalid
 		}
-		return q.QueryRow(ctx, `
+		err = tx.QueryRow(ctx, `
 			with recursive thread as (
 				select id, body, issue_key, target, in_reply_to, deleted_at, 0 as depth from messages where id = $1
 				union all
@@ -713,7 +700,7 @@ func loadMessageReplyParent(
 			where in_reply_to is null and issue_key is null and target = $2
 			  and not exists (select 1 from thread where issue_key is not null)
 		`, *inReplyTo, *target).Scan(&parentBody, &parent.Target, &parent.InReplyTo, &parent.Deleted, &parent.RootID)
-	})
+	}
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return messageReplyParent{}, invalid
@@ -745,7 +732,7 @@ func (t messageReplyThread) payload(
 }
 
 func loadMessageReplyThread(ctx context.Context, tx pgx.Tx, message model.Message) (messageReplyThread, error) {
-	parent, err := loadMessageReplyParent(ctx, tx, message.IssueKey, message.Target, message.InReplyTo, true)
+	parent, err := loadMessageReplyParent(ctx, tx, message.IssueKey, message.Target, message.InReplyTo)
 	if err != nil {
 		return messageReplyThread{}, err
 	}
@@ -765,31 +752,15 @@ const messageThreadCTE = `
 			select m.id, m.target, m.in_reply_to from messages m join thread t on m.id = t.in_reply_to
 		)`
 
-// asThreadWalker runs fn where it reads each message above one that the caller sees. A delivery that the server finishes
-// by itself has no caller, and walks its message's thread in the same way.
-func asThreadWalker(ctx context.Context, q store.Queryer, fn func(store.Queryer) error) error {
-	if viewer, carried := carriedViewer(ctx, true); carried && access.SeesEveryRow(viewer) {
-		return fn(q)
-	}
-	return store.AsOwnerIn(ctx, q, store.OwnerFindsThreadRoot, fn)
-}
-
-// walkThread reads the conversation above the message id, which the caller must have been shown already.
-func walkThread(ctx context.Context, q store.Queryer, id, query string, into ...any) error {
-	return asThreadWalker(ctx, q, func(q store.Queryer) error {
-		return q.QueryRow(ctx, messageThreadCTE+query, id).Scan(into...)
-	})
-}
-
-func threadRootDelivery(ctx context.Context, tx store.Queryer, inReplyTo string) (*string, string, error) {
+func threadRootDelivery(ctx context.Context, tx pgx.Tx, inReplyTo string) (*string, string, error) {
 	var target *string
 	var delivery *string
-	err := walkThread(ctx, tx, inReplyTo, `
+	err := tx.QueryRow(ctx, messageThreadCTE+`
 		select
 			(select target from thread where in_reply_to is null),
 			(select d.delivery from message_deliveries d join thread t on d.message_id = t.id
 			 order by d.created_at desc, d.attempt desc limit 1)
-	`, &target, &delivery)
+	`, inReplyTo).Scan(&target, &delivery)
 	if err != nil {
 		return nil, "", err
 	}
@@ -807,9 +778,9 @@ func replyThreadTarget(ctx context.Context, tx pgx.Tx, parent messageReplyParent
 		return messageTarget(parent.Target), nil
 	}
 	var rootTarget *string
-	if err := walkThread(ctx, tx, parent.ID, `
+	if err := tx.QueryRow(ctx, messageThreadCTE+`
 		select (select target from thread where in_reply_to is null)
-	`, &rootTarget); err != nil {
+	`, parent.ID).Scan(&rootTarget); err != nil {
 		return "", err
 	}
 	return messageTarget(rootTarget), nil
@@ -970,24 +941,7 @@ func (s *server) hydrateMessageThreadRows(ctx context.Context, q queryer, who mo
 		return nil, nil, err
 	}
 	nameMessageScopes(roots, replies, scopes)
-	if !viewerHidesRows(ctx) {
-		return deliveries, replies, nil
-	}
-	shown := chainMessages(replies)
-	for _, root := range roots {
-		shown = append(shown, &model.Message{Target: root.Target, Deliveries: deliveries[root.ID]})
-	}
-	return deliveries, replies, s.hideMessageRecipients(ctx, q, shown...)
-}
-
-func chainMessages(chains map[string][]model.Message) []*model.Message {
-	var messages []*model.Message
-	for _, chain := range chains {
-		for index := range chain {
-			messages = append(messages, &chain[index])
-		}
-	}
-	return messages
+	return deliveries, replies, nil
 }
 
 func (s *server) hydrateMessageThreads(ctx context.Context, who model.Actor, roots []model.Message, trees bool) ([]messageRead, error) {

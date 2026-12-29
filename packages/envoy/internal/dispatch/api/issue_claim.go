@@ -19,13 +19,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-var hiddenClaimHolder = model.Actor{Kind: "system", ID: contracts.DispatchHiddenWorkflowActorID}
-
 func claimHolder(actor model.Actor, liveTitle string) string {
-	if actor.SameAs(hiddenClaimHolder) {
+	switch actor.Kind {
+	case "session":
+	case "system":
 		return "another session"
-	}
-	if actor.Kind != "session" {
+	default:
 		return actor.Kind + " " + actor.ID
 	}
 	title := strings.TrimSpace(liveTitle)
@@ -91,12 +90,12 @@ type issueClaimedError struct {
 func (s *server) writeClaimError(w http.ResponseWriter, r *http.Request, err error) {
 	var conflict *claimConflict
 	if errors.As(err, &conflict) {
+		code, status := refusalPair(r, apicode.IssueClaimed)
 		named, failed := s.namedClaimConflict(r.Context(), *conflict)
 		if failed != nil {
 			s.writeHandlerError(w, r, failed)
 			return
 		}
-		code, status := refusalPair(r, apicode.IssueClaimed)
 		WriteJSON(w, status, issueClaimedError{
 			Claim: &named.claim,
 			Code:  code,
@@ -136,31 +135,14 @@ type holderLiveness struct {
 
 var errHolderUnjudged = errors.New("claim holder was not covered by the liveness snapshot")
 
-// fetchHolderLiveness judges whom its failure may name on q, because a plan judges inside its own
-// transaction, where the pool refuses a second connection.
-func (s *server) fetchHolderLiveness(ctx context.Context, q store.Queryer, viewer model.Viewer, holder model.IssueClaim) (holderLiveness, error) {
-	live, err := s.readHolderLiveness(ctx, holder)
-	if err == nil {
-		return live, nil
-	}
-	agent := workflowActor(holder.Actor)
-	hides, failed := hiddenAgents(ctx, q, viewer, []contracts.DispatchWorkflowActor{agent})
-	if failed != nil {
-		return holderLiveness{}, failed
-	}
-	if !hides(agent) {
-		noteRefusalItem(ctx, refusalItem{Table: "agents", ID: holder.Actor.ID, Agent: agent})
-		return holderLiveness{}, err
-	}
-	s.log().WarnContext(ctx, "dispatch: could not read a hidden claim holder's session", "session", holder.Actor.ID, "error", err)
-	return holderLiveness{}, errorf(apicode.EnvoyUnavailable,
-		"Envoy did not answer, so Dispatch cannot tell whether %s is still working", claimHolder(hiddenClaimHolder, ""))
-}
-
-func (s *server) readHolderLiveness(ctx context.Context, holder model.IssueClaim) (holderLiveness, error) {
+func (s *server) fetchHolderLiveness(ctx context.Context, holder model.IssueClaim) (holderLiveness, error) {
 	if s.deps.Envoy == nil {
+		named, err := s.namedActor(ctx, holder.Actor)
+		if err != nil {
+			return holderLiveness{}, err
+		}
 		return holderLiveness{}, errorf(apicode.EnvoyUnavailable,
-			"ENVOY_URL is not configured, so Dispatch cannot tell whether %s is still working", claimHolder(holder.Actor, ""))
+			"ENVOY_URL is not configured, so Dispatch cannot tell whether %s is still working", claimHolder(named, ""))
 	}
 	session, err := s.deps.Envoy.Session(ctx, holder.Actor.ID)
 	if errors.Is(err, envoy.ErrNotFound) {
@@ -168,6 +150,14 @@ func (s *server) readHolderLiveness(ctx context.Context, holder model.IssueClaim
 	}
 	if err != nil {
 		if errors.Is(err, envoy.ErrUnavailable) {
+			named, failed := s.namedActor(ctx, holder.Actor)
+			if failed != nil {
+				return holderLiveness{}, failed
+			}
+			if !named.SameAs(holder.Actor) {
+				return holderLiveness{}, errorf(apicode.EnvoyUnavailable,
+					"Envoy did not answer, so Dispatch cannot tell whether %s is still working", claimHolder(named, ""))
+			}
 			return holderLiveness{}, errorf(apicode.EnvoyUnavailable, "%s", err.Error())
 		}
 		return holderLiveness{}, err
@@ -266,11 +256,7 @@ func (s *server) judgeHolder(
 	if !errors.Is(claimBlockedBy(holder, actor, rule, judged, time.Now()), errHolderUnjudged) {
 		return judged, nil
 	}
-	viewer, err := s.currentViewer(ctx)
-	if err != nil {
-		return judgement{}, err
-	}
-	judged.live, err = s.fetchHolderLiveness(ctx, s.deps.Store.Pool, viewer, *holder)
+	judged.live, err = s.fetchHolderLiveness(ctx, *holder)
 	if err != nil {
 		return judgement{}, err
 	}
@@ -572,11 +558,12 @@ func (s *server) answerContendedClaim(w http.ResponseWriter, r *http.Request, ke
 	}
 	message := "the claim on " + key + " changed twice while this request ran, so nothing was applied; read the issue and try again"
 	if current != nil {
-		if current.Actor, err = s.namedActor(r.Context(), current.Actor); err != nil {
+		named, err := s.namedActor(r.Context(), current.Actor)
+		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		message = claimHolder(current.Actor, "") + " holds the claim on " + key +
+		message = claimHolder(named, "") + " holds the claim on " + key +
 			" as of this read; it changed twice while this request ran, so nothing was applied — read the issue and try again"
 	}
 	code, status := refusalPair(r, apicode.ClaimContended)

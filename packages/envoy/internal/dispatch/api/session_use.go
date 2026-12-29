@@ -73,7 +73,7 @@ func (s *server) recordSessionUse(ctx context.Context, use store.SessionUse, nam
 	if unrecorded == nil {
 		return s.finishSessionUse(ctx, use, state)
 	}
-	if s.knownPublic(ctx, s.deps.Store.Pool) {
+	if required, err := privacyanswer.Required(ctx, s.deps.Store.Pool); err == nil && !required {
 		s.log().Warn("dispatch: a session's use was not recorded, so the request goes on without the record",
 			"session", use.Session, "error", unrecorded)
 		return nil

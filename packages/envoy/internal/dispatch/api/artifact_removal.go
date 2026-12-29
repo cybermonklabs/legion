@@ -103,7 +103,7 @@ func (s *server) deletedArtifactBody(ctx context.Context, refusal *artifactDelet
 	}
 }
 
-// 404 ARTIFACT_NOT_FOUND before any lock is taken (through beginRemovalWrite's
+// 404 ARTIFACT_NOT_FOUND before any lock is taken (withinSeenDocument, through beginRemovalWrite's
 // its order: a closed issue's document, 409 ISSUE_CLOSED (refuseClosed); what the row alone answers
 func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request) {
 	actor, ok := s.actingPerson(w, r)

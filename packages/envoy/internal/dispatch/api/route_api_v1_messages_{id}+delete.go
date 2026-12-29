@@ -9,7 +9,7 @@ import (
 )
 
 var _ = declareRoute(routeDecl{
-	OwnerRules: []store.OwnerRule{store.OwnerWritesTextReferences, store.OwnerStatesDerivedGraph, store.OwnerFindsThreadRoot},
+	OwnerRules: []store.OwnerRule{store.OwnerWritesTextReferences, store.OwnerStatesDerivedGraph},
 	Method:     http.MethodDelete,
 	Pattern:    "/api/v1/messages/{id}",
 	Caller:     callerRule{Kind: callerSignedIn},

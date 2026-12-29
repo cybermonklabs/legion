@@ -161,6 +161,7 @@ type authorityRule struct {
 	Alternative scopeRule
 }
 
+// resolver the project check calls (withinProjectScope, projectResolver): the project of the
 type projectPath int
 
 const (
@@ -223,9 +224,10 @@ type routeRow struct {
 	SessionPath             string
 	IDs                     *idRoute
 	Read                    readEntry
-	CallerIntrospection     bool
-	DelegationRead          bool
-	DeploysScope            bool
+	// the limited-token gate (refuseLimitedToken) lets a results-only, an approve-only, a read-only
+	CallerIntrospection bool
+	DelegationRead      bool
+	DeploysScope        bool
 
 	CLI        []cliBinding
 	NoCommand  string
@@ -262,10 +264,13 @@ func (row routeRow) bodyLimit() routeBodyLimit {
 
 type apiRoute struct {
 	routeRow
-	Version             apiVersion
-	Successor           successor
-	ResultsScope        bool
-	ApproveOnly         bool
+	Version   apiVersion
+	Successor successor
+	// /api/v2. The limited-token gate (refuseLimitedToken) refuses it on every route of both
+	ResultsScope bool
+	// (refuseLimitedToken) refuses an approve-only token on every other route of both versions
+	ApproveOnly bool
+	// past refuseLimitedToken on such a route and is held to these states once the decoder has
 	ApproveStates       []string
 	ApproveApprovalAsks bool
 	Delegation          delegationWrite

@@ -2,10 +2,13 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"sync"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -49,7 +52,7 @@ func (s *server) cancelGoingRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cancelled, err := s.cancelGoingRun(r.Context(), request.ID, ending)
-	if goingRowMissing(err) {
+	if errors.Is(err, pgx.ErrNoRows) {
 		writeGoingRequestNotFound(w, r)
 		return
 	}

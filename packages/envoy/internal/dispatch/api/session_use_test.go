@@ -18,7 +18,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/privacyanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -292,7 +291,7 @@ func (trace *namedSessionOrderTrace) TraceQueryStart(ctx context.Context, _ *pgx
 		event = "viewer"
 	case strings.Contains(data.SQL, "insert into public.agent_sessions") && len(data.Args) > 0 && data.Args[0] == brokerTestSession:
 		event = "record"
-		if lazy, ok := requestViewerIn(ctx); ok && lazy.read.Load() {
+		if lazy, ok := ctx.Value(requestViewerKey{}).(*lazyViewer); ok && lazy.read.Load() {
 			event = "record after viewer"
 		}
 	case strings.Contains(data.SQL, "insert into user_issue_state"):
@@ -393,7 +392,7 @@ func TestAPublicNamedSessionUseChecksItsMarkOnlyBeforeItIsRemembered(t *testing.
 	for _, statement := range later {
 		if statement.sql == sessionTuplesMarkedQuery ||
 			strings.Contains(statement.sql, "insert into public.agent_sessions") ||
-			strings.Contains(statement.sql, privacyanswer.RequiredSQL) {
+			strings.Contains(statement.sql, "project_privacy_preparations") {
 			t.Fatalf("the remembered public named use repeated its record or mark/status work: %s", statement.sql)
 		}
 	}

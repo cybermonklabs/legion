@@ -176,111 +176,6 @@ func keyedReplayOfRoute(t *testing.T, tour *routeTour, steps []tourStep, route a
 	}
 }
 
-func TestARemovedDocumentReplaysOnlyItsCommittedKey(t *testing.T) {
-	t.Parallel()
-	tour := newRouteTour(t)
-	route := tour.requireMounted(t, http.MethodDelete, "/artifacts/{id}")
-	issue := tour.issue(t)
-	seedExec(t, tour.database, "make another project private", `update projects set visibility = 'private', owner = 'bob' where key = $1`, tour.project(t))
-	document := emptyDocument(t, tour.handler, issue.Key, "Removed keyed notes")
-	awaitSettled(t, tour.database, document.ID)
-	request := tourRequest{Path: map[string]string{"id": document.ID[:8]}, As: tourPerson("alice")}
-	key := "removed-" + uuid.NewString()
-	first := tour.send(t, route, request, key)
-	if first.Code != http.StatusNoContent || first.Body.Len() != 0 || replayed(first) {
-		t.Fatalf("remove the document: %d %s replayed=%v", first.Code, first.Body, replayed(first))
-	}
-	before := keyedReplayRowCounts(t, tour)
-	keyedReplaySameAnswer(t, first, tour.send(t, route, request, key), nil)
-	keyedReplaySameCounts(t, tour, before)
-	for _, wrong := range []struct {
-		name, key string
-		change    func(tourRequest) tourRequest
-		status    int
-	}{
-		{"new key", key + "-new", func(r tourRequest) tourRequest { return r }, http.StatusNotFound},
-		{"other caller", key, func(r tourRequest) tourRequest { r.As = tourPerson("bob"); return r }, http.StatusNotFound},
-		{"other original path", key, func(r tourRequest) tourRequest { r.Path = map[string]string{"id": document.ID}; return r }, http.StatusNotFound},
-		{"different body", key, func(r tourRequest) tourRequest { r.Body = map[string]any{}; return r }, http.StatusUnprocessableEntity},
-		{"invalid body", key, func(r tourRequest) tourRequest { r.Body = map[string]any{"actor": "not an actor"}; return r }, http.StatusBadRequest},
-	} {
-		t.Run(wrong.name, func(t *testing.T) {
-			response := tour.send(t, route, wrong.change(request), wrong.key)
-			if response.Code != wrong.status || replayed(response) {
-				t.Fatalf("refused removal replay: %d %s replayed=%v, want %d without replay", response.Code, response.Body, replayed(response), wrong.status)
-			}
-			keyedReplaySameCounts(t, tour, before)
-		})
-	}
-	restore := keyedReplayRevoke(t, tour)
-	hiddenCounts := keyedReplayRowCounts(t, tour)
-	hidden := tour.send(t, route, request, key)
-	fresh := tour.send(t, route, request, key+"-hidden")
-	if hidden.Code != http.StatusNotFound || fresh.Code != hidden.Code || !bytes.Equal(hidden.Body.Bytes(), fresh.Body.Bytes()) {
-		t.Fatalf("hidden removal replay differs from a missing request: replay=%d %s fresh=%d %s", hidden.Code, hidden.Body, fresh.Code, fresh.Body)
-	}
-	keyedReplaySameCounts(t, tour, hiddenCounts)
-	restore()
-	keyedReplaySameAnswer(t, first, tour.send(t, route, request, key), nil)
-}
-
-func TestARemovedDocumentReplayMarkerCannotAuthorizeChangedState(t *testing.T) {
-	t.Parallel()
-	for _, change := range []struct{ name, sql string }{
-		{"removed key", `delete from request_keys where idempotency_key = $1`},
-		{"expired key", `update request_keys set created_at = now() - interval '25 hours' where idempotency_key = $1`},
-		{"uncommitted key", `update request_keys set committed_at = null where idempotency_key = $1`},
-		{"changed digest", `update request_keys set request_digest = 'changed' where idempotency_key = $1`},
-		{"reappeared source", `insert into artifacts (id, issue_key, project_key, slug, name, kind, created_by)
-			select source_id::uuid, (select key from issues order by key limit 1), subject_project,
-			       'reappeared-notes', 'Reappeared notes', 'doc', '{"kind":"user","id":"alice"}'::jsonb
-			from request_keys where idempotency_key = $1`},
-	} {
-		t.Run(change.name, func(t *testing.T) {
-			tour := newRouteTour(t)
-			route := tour.requireMounted(t, http.MethodDelete, "/artifacts/{id}")
-			seedExec(t, tour.database, "make another project private", `update projects set visibility = 'private', owner = 'bob' where key = $1`, tour.project(t))
-			document := emptyDocument(t, tour.handler, tour.issue(t).Key, "Removed marker notes")
-			awaitSettled(t, tour.database, document.ID)
-			request := tourRequest{Path: map[string]string{"id": document.ID}, As: tourPerson("alice")}
-			key := "marker-" + uuid.NewString()
-			first := tour.send(t, route, request, key)
-			if first.Code != http.StatusNoContent {
-				t.Fatalf("remove the marker's document: %d %s", first.Code, first.Body)
-			}
-			awaitBackgroundWrites(t, tour.served)
-			awaitRelayAndOutboxIdle(t, tour.database)
-			var response *httptest.ResponseRecorder
-			tour.served.routeContext(withMountedRoute(route, loneCRWarner{}, func(_ http.ResponseWriter, r *http.Request) {
-				r = withAdmittedCaller(t, tour.served, r)
-				for name, value := range request.Path {
-					r.SetPathValue(name, value)
-				}
-				r, err := tour.served.prepareRemovedArtifactReplay(r)
-				if err != nil {
-					t.Fatal(err)
-				}
-				removed, found := r.Context().Value(removedArtifactReplayKey{}).(removedArtifactReplay)
-				if !found {
-					t.Fatal("the committed removal did not prepare its replay marker")
-				}
-				seedExec(t, tour.database, change.name, change.sql, key)
-				before := keyedReplayRowCounts(t, tour)
-				response = httptest.NewRecorder()
-				tour.served.answerRemovedArtifactReplay(response, r, removed)
-				keyedReplaySameCounts(t, tour, before)
-			}))(httptest.NewRecorder(), tour.request(t, route, request, key))
-			want := http.StatusNotFound
-			if change.name == "changed digest" {
-				want = http.StatusUnprocessableEntity
-			}
-			if response.Code != want || replayed(response) {
-				t.Fatalf("changed marker state: %d %s replayed=%v, want %d without mutation", response.Code, response.Body, replayed(response), want)
-			}
-		})
-	}
-}
-
 func keyedReplaySameAnswer(t *testing.T, first, replay *httptest.ResponseRecorder, volatile []string) {
 	t.Helper()
 	if replay.Code != first.Code || !replayed(replay) {
@@ -877,17 +772,8 @@ func keyedReplayVisibleAnswer(t *testing.T, tour *routeTour, route apiRoute, req
 		if err != nil || !resolved {
 			t.Fatalf("resolve the revoked caller for the authorization oracle: resolved=%v error=%v", resolved, err)
 		}
-		sees := viewer.Sees
-		listed, scoped, err := tour.served.callerProject(r)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if scoped {
-			// A credential that lists a project writes there by its list, whatever its person sees (holdToSight).
-			sees = append(slices.Clone(sees), listed)
-		}
 		ctx := store.WithViewer(r.Context(), store.Viewer{
-			Sees: sees, Person: viewer.Person, Session: viewer.Session, HeldTo: viewer.HeldTo, Open: viewer.Open,
+			Sees: viewer.Sees, Person: viewer.Person, Session: viewer.Session, HeldTo: viewer.HeldTo, Open: viewer.Open,
 		})
 		for _, source := range []struct{ table, column string }{
 			{"projects", "key"}, {"issues", "key"}, {"artifacts", "id"}, {"artifact_reviews", "id"},
