@@ -491,6 +491,10 @@ func (e *backlogStopEvent) IssueEvent(_ context.Context, issue string, id int64)
 	return e.raw, true, nil
 }
 
+func (e *backlogStopEvent) EventsPage(_ context.Context, issue string, after int64) (dispatch.EventPage, error) {
+	return storedEventsPage(issue, after, []json.RawMessage{e.raw})
+}
+
 func (*backlogStopEvent) ListChildren(context.Context, string) ([]dispatch.IssueSummary, error) {
 	return nil, nil
 }

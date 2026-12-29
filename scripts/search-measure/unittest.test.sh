@@ -14,7 +14,7 @@ case ${1-} in
              copy_token_test copy_cache_test copy_coverage_test)
     ;;
   measure)
-    modules=(pg_test stream_test measure_test dispatch_read_test)
+    modules=(pg_test stream_test measure_test dispatch_read_test run_search_text_test)
     ;;
   quality)
     modules=(quality_run_test quality_score_test quality_rerank_test quality_outcome_test

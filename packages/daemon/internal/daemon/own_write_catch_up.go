@@ -21,11 +21,54 @@ func ownWriteCatchUpID(key string, seq int64) string {
 
 func (w *workflowRuntime) catchUpOwnWrites(ctx context.Context, key string, pending *intake.OwnWritePending,
 	check func(ctx context.Context, tx pgx.Tx) (*intake.OwnWritePending, error)) error {
+	if handled, err := w.catchUpIndependentOwnWrites(ctx, key, pending); handled || err != nil {
+		if err != nil {
+			return err
+		}
+		return w.checkOwnWriteCatchUp(ctx, key, check)
+	}
 	issues, last, err := w.readOwnWriteLog(ctx, key, pending)
 	if err != nil {
 		return err
 	}
 	return w.applyOwnWriteLog(ctx, key, pending, issues, last, check)
+}
+
+func (w *workflowRuntime) catchUpIndependentOwnWrites(ctx context.Context, key string, pending *intake.OwnWritePending) (bool, error) {
+	if pending.InFlight {
+		return true, pending.Wait()
+	}
+	if w.taskIssues == nil {
+		return false, nil
+	}
+	local, err := w.recordOf(ctx, key)
+	if err != nil || !recordedIndependentRoot(local, w.dispatchProject) {
+		return false, err
+	}
+	snapshot, err := w.taskIssues.client.WorkflowSnapshot(ctx, key)
+	if err != nil {
+		return false, err
+	}
+	if snapshot.Revision < pending.Through {
+		return false, fmt.Errorf("workflow of %s is at revision %d, need at least %d", key, snapshot.Revision, pending.Through)
+	}
+	return w.taskIssues.catchUpIndependentRoot(ctx, snapshot, snapshot.Revision)
+}
+
+func (w *workflowRuntime) checkOwnWriteCatchUp(ctx context.Context, key string,
+	check func(ctx context.Context, tx pgx.Tx) (*intake.OwnWritePending, error)) error {
+	var again *intake.OwnWritePending
+	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		again, err = check(ctx, tx)
+		return err
+	}); err != nil {
+		return fmt.Errorf("read the status writes of %s after its catch-up: %w", key, err)
+	}
+	if again != nil {
+		return again.Wait()
+	}
+	return nil
 }
 
 func (w *workflowRuntime) catchUpPendingOwnWrite(ctx context.Context, issue intake.DispatchIssue) error {
@@ -46,9 +89,6 @@ func (w *workflowRuntime) catchUpPendingOwnWrite(ctx context.Context, issue inta
 }
 
 func (w *workflowRuntime) readOwnWriteLog(ctx context.Context, key string, pending *intake.OwnWritePending) ([]intake.DispatchIssue, int64, error) {
-	if pending.InFlight {
-		return nil, 0, pending.Wait()
-	}
 	raw, err := w.dispatch.EventsAfter(ctx, key, pending.Applied)
 	if err != nil {
 		return nil, 0, fmt.Errorf("read the events of %s after %d to apply a status write it asked for before a later fact: %w", key, pending.Applied, err)
@@ -89,18 +129,7 @@ func (w *workflowRuntime) applyOwnWriteLog(ctx context.Context, key string, pend
 			return fmt.Errorf("apply the event %d of %s before a later fact: %w", event.Seq, key, err)
 		}
 	}
-	var again *intake.OwnWritePending
-	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		again, err = check(ctx, tx)
-		return err
-	}); err != nil {
-		return fmt.Errorf("read the status writes of %s after its catch-up: %w", key, err)
-	}
-	if again != nil {
-		return again.Wait()
-	}
-	return nil
+	return w.checkOwnWriteCatchUp(ctx, key, check)
 }
 
 type eventLogEntry struct {
@@ -167,7 +196,12 @@ func (w *workflowRuntime) catchUpListedOwnWrites(ctx context.Context, issues []d
 		if pending == nil {
 			continue
 		}
-		issueFacts, last, err := w.readOwnWriteLog(ctx, summary.Key, pending)
+		handled, err := w.catchUpIndependentOwnWrites(ctx, summary.Key, pending)
+		var issueFacts []intake.DispatchIssue
+		var last int64
+		if !handled && err == nil {
+			issueFacts, last, err = w.readOwnWriteLog(ctx, summary.Key, pending)
+		}
 		var unreadable *dispatch.EventLogError
 		var refusal *dispatch.Error
 		switch {
@@ -178,11 +212,15 @@ func (w *workflowRuntime) catchUpListedOwnWrites(ctx context.Context, issues []d
 			w.log.Error(unreadableOwnWriteLog, "issue", summary.Key, "error", err)
 			continue
 		case err == nil:
-			err = w.applyOwnWriteLog(ctx, summary.Key, pending, issueFacts, last, check)
+			if handled {
+				err = w.checkOwnWriteCatchUp(ctx, summary.Key, check)
+			} else {
+				err = w.applyOwnWriteLog(ctx, summary.Key, pending, issueFacts, last, check)
+			}
 		}
 		if err != nil {
 			var later *intake.RetryLater
-			if !errors.As(err, &later) {
+			if !errors.As(err, &later) && !errors.Is(err, errTaskRootHistoryPending) {
 				return nil, fmt.Errorf("apply the status write of %s it asked for before the listing: %w", summary.Key, err)
 			}
 			w.log.Info("workflow: a listed issue's status write a caller asked for has not settled; its event applies when it arrives",

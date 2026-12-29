@@ -1,3 +1,4 @@
+import { Button, Field, Input } from "@legion/design/ui";
 import { type FormEvent, type ReactNode, useRef, useState } from "react";
 
 import type { AgentToken, DispatchTokenScope } from "../../api/types";
@@ -5,14 +6,12 @@ import { heldChoice, heldField } from "../../components/held-press";
 import { MultiSelect } from "../../components/MultiSelect";
 import {
   hasFocusVisibleRing,
-  primaryButton,
   selectedCardBg,
   selectedCardBorder,
   textPrimaryOnSurface,
 } from "../../theme/classes";
 import {
   inputClasses,
-  secondaryButton,
   secondaryButtonBorder,
   secondaryButtonHoverBorder,
   secondaryButtonText,
@@ -39,8 +38,6 @@ import {
   type WritingTokenScope,
 } from "./agent-token-scopes";
 import type { DispatchScopeChoice } from "./dispatch-scope-choices";
-
-const submitButton = `min-h-11 ${primaryButton}`;
 
 const groupLegend = `text-xs font-semibold ${textSecondaryOnSurface}`;
 
@@ -116,20 +113,13 @@ export function EditTokenDialog({
       <div className="flex items-center justify-end gap-2">
         {editable ? (
           <>
-            {/* biome-ignore lint/plugin: a native button; the shared design's migration replaces it */}
-            <button className={secondaryButton} onClick={onCancel} type="button">
-              Cancel
-            </button>
-            {/* biome-ignore lint/plugin: a native button; the shared design's migration replaces it */}
-            <button aria-disabled={saving || undefined} className={submitButton} type="submit">
+            <Button onClick={onCancel}>Cancel</Button>
+            <Button pending={saving} type="submit" variant="primary">
               {saving ? "Saving…" : "Save"}
-            </button>
+            </Button>
           </>
         ) : (
-          // biome-ignore lint/plugin: a native button; the shared design's migration replaces it
-          <button className={secondaryButton} onClick={onCancel} type="button">
-            Close
-          </button>
+          <Button onClick={onCancel}>Close</Button>
         )}
       </div>
     </ModalForm>
@@ -193,11 +183,8 @@ export function NewTokenDialog({
   };
   return (
     <ModalForm initialFocusRef={labelRef} onCancel={onCancel} onSubmit={submit} title="New token">
-      <label className={`block text-sm font-medium ${textSecondaryOnSurface}`}>
-        Label
-        {/* biome-ignore lint/plugin: a native input; the shared design's migration replaces it */}
-        <input
-          className={`mt-1 block min-h-11 w-full rounded-lg border px-3 py-2 text-sm font-normal outline-none ${inputClasses(true)} ${textPrimaryOnSurface}`}
+      <Field label="Label">
+        <Input
           onChange={(event) => {
             onLabelChange();
             setName(event.target.value);
@@ -206,7 +193,7 @@ export function NewTokenDialog({
           required
           value={name}
         />
-      </label>
+      </Field>
       <fieldset className="space-y-2">
         <legend className={groupLegend}>Scopes</legend>
         <TokenScopeChoices
@@ -284,14 +271,21 @@ export function NewTokenDialog({
       </fieldset>
       {refusal}
       <div className="flex items-center justify-end gap-2">
-        {/* biome-ignore lint/plugin: a native button; the shared design's migration replaces it */}
-        <button className={secondaryButton} onClick={onCancel} type="button">
-          Cancel
-        </button>
-        {/* biome-ignore lint/plugin: a native button; the shared design's migration replaces it */}
-        <button aria-disabled={createHeld || undefined} className={submitButton} type="submit">
+        <Button onClick={onCancel}>Cancel</Button>
+        <Button
+          pending={minting}
+          refused={
+            callerPending
+              ? "Dispatch has not checked which projects the new token needs."
+              : projectRequired
+                ? "The new token needs a project."
+                : undefined
+          }
+          type="submit"
+          variant="primary"
+        >
           {minting ? "Creating token…" : "Create token"}
-        </button>
+        </Button>
       </div>
     </ModalForm>
   );

@@ -1,0 +1,168 @@
+import { expect, type Page, test } from "@playwright/test";
+import { expectedRoles, openPage, pointers, SCHEMES, seriousAxeFindings } from "./rows";
+
+const LIMIT = 360;
+
+const open = (page: Page, width: number, scheme: (typeof SCHEMES)[number] = "light") =>
+  openPage(page, { hash: "growing", heading: "Growing text areas", scheme, width });
+
+const notes = (page: Page) => page.getByRole("textbox", { exact: true, name: "Notes" });
+
+const drawn = (page: Page, field = notes(page)) =>
+  field.evaluate((node) => ({
+    height: node.getBoundingClientRect().height,
+    scrolls: node.scrollHeight > node.clientHeight,
+  }));
+
+const edges = (page: Page) =>
+  notes(page).evaluate((node) => {
+    const { borderTopColor, outlineColor, outlineOffset, outlineStyle, outlineWidth } =
+      getComputedStyle(node);
+    return {
+      border: borderTopColor,
+      outline:
+        outlineStyle === "none"
+          ? "none"
+          : `${outlineWidth} ${outlineStyle} ${outlineColor}, ${outlineOffset} outside`,
+    };
+  });
+
+for (const scheme of SCHEMES) {
+  test(`the growing text area page has no serious or critical axe finding in ${scheme}`, async ({
+    page,
+  }) => {
+    await open(page, 1440, scheme);
+    expect(await seriousAxeFindings(page)).toEqual([]);
+  });
+}
+
+test("a growing text area shows the shared focus outline, and a refused one keeps the danger border under it", async ({
+  page,
+}) => {
+  await open(page, 1440);
+  const roles = await expectedRoles(page, "light");
+  const outline = `2px solid ${roles["focus"]}, 2px outside`;
+  expect(await edges(page)).toEqual({ border: roles["border-strong"], outline: "none" });
+  await notes(page).focus();
+  expect(await edges(page)).toEqual({ border: roles["focus"], outline });
+  await page.getByRole("button", { name: "Refuse the notes" }).click();
+  expect(await edges(page)).toEqual({ border: roles["danger"], outline: "none" });
+  await notes(page).focus();
+  expect(await edges(page)).toEqual({ border: roles["danger"], outline });
+});
+
+test("inside a palette scope a growing text area takes that palette's face and placeholder", async ({
+  page,
+}) => {
+  await open(page, 1440);
+  const roles = await expectedRoles(page, "light");
+  const face = (name: string) =>
+    page.getByRole("textbox", { exact: true, name }).evaluate((node) => ({
+      background: getComputedStyle(node).backgroundColor,
+      placeholder: getComputedStyle(node, "::placeholder").color,
+    }));
+  expect(await face("Notes in a palette of their own")).toEqual({
+    background: roles["attention-tint"],
+    placeholder: roles["attention-text"],
+  });
+  const plain = await notes(page).evaluate((node) => {
+    const probe = document.createElement("textarea");
+    probe.placeholder = "What changed";
+    node.after(probe);
+    const { color } = getComputedStyle(probe, "::placeholder");
+    probe.remove();
+    return color;
+  });
+  expect(await face("Notes")).toEqual({
+    background: roles["surface-recessed"],
+    placeholder: plain,
+  });
+});
+
+test("a growing text area grows line by line as a person types, up to 40% of the window, and then scrolls", async ({
+  page,
+}) => {
+  await open(page, 1440);
+  await notes(page).focus();
+  expect(await drawn(page)).toEqual({ height: 44, scrolls: false });
+  await page.keyboard.type("one");
+  const one = await drawn(page);
+  for (let more = 1; more <= 3; more += 1) {
+    await page.keyboard.press("Enter");
+    expect(await drawn(page)).toEqual({ height: 18 + 20 * (more + 1), scrolls: false });
+  }
+  expect(one).toEqual({ height: 44, scrolls: false });
+  await notes(page).fill("word\n".repeat(40));
+  expect(await drawn(page)).toEqual({ height: LIMIT, scrolls: true });
+});
+
+test("a growing text area in a place with little room stops at the lower limit of that place", async ({
+  page,
+}) => {
+  await open(page, 1440);
+  const field = page.getByRole("textbox", {
+    exact: true,
+    name: "Notes where there is little room",
+  });
+  expect(await drawn(page, field)).toEqual({ height: 44, scrolls: false });
+  await field.fill("word\n".repeat(40));
+  expect(await drawn(page, field)).toEqual({ height: 96, scrolls: true });
+});
+
+test("a growing text area grows for text that the page sets, and shrinks when it is deleted", async ({
+  page,
+}) => {
+  await open(page, 1440);
+  await page.getByRole("button", { name: "Set three lines" }).click();
+  await expect(notes(page)).toHaveValue("Line 1\nLine 2\nLine 3");
+  expect(await drawn(page)).toEqual({ height: 78, scrolls: false });
+  await notes(page).press("ControlOrMeta+a");
+  await page.keyboard.press("Delete");
+  await expect(notes(page)).toHaveValue("");
+  expect(await drawn(page)).toEqual({ height: 44, scrolls: false });
+});
+
+test("the page does not move while a growing text area at its end grows", async ({ page }) => {
+  await open(page, 1440);
+  await page.getByRole("button", { name: "Set eight lines" }).click();
+  await notes(page).focus();
+  await page.keyboard.press("ControlOrMeta+End");
+  await expect.poll(() => drawn(page)).toEqual({ height: 18 + 20 * 8, scrolls: false });
+  const before = await page.evaluate(() => {
+    window.scrollTo(0, document.documentElement.scrollHeight);
+    return { end: scrollY + innerHeight - document.documentElement.scrollHeight, y: scrollY };
+  });
+  expect(before.y, "UNKNOWN: the page is too short to scroll").toBeGreaterThan(100);
+  expect(Math.abs(before.end), "UNKNOWN: the page is not at its end").toBeLessThan(1);
+  await page.evaluate(() => {
+    const seen = new Set([scrollY]);
+    addEventListener("scroll", () => seen.add(scrollY));
+    Object.assign(window, { seenScroll: seen });
+  });
+  await notes(page).press("Enter");
+  await expect.poll(() => drawn(page)).toEqual({ height: 18 + 20 * 9, scrolls: false });
+  const places = await page.evaluate(
+    () =>
+      new Promise<number[]>((resolve) => {
+        const { seenScroll } = window as unknown as { seenScroll: Set<number> };
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve([...seenScroll, scrollY])));
+      })
+  );
+  expect([...new Set(places)]).toEqual([before.y]);
+});
+
+test.describe("with a touch screen", () => {
+  test.use({ hasTouch: true });
+
+  test("an empty growing text area is 44 px high, with 16 px text on a phone so that iOS does not zoom in", async ({
+    page,
+  }) => {
+    await open(page, 1440);
+    const { anyCoarse } = await pointers(page);
+    expect(anyCoarse, "UNKNOWN: (any-pointer: coarse) does not match").toBe(true);
+    expect((await drawn(page)).height).toBe(44);
+    await page.setViewportSize({ height: 900, width: 390 });
+    expect((await drawn(page)).height).toBe(44);
+    await expect(notes(page)).toHaveCSS("font-size", "16px");
+  });
+});

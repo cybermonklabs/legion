@@ -248,20 +248,47 @@ func TestATodoOlderThanTheStopNoticeKeepsTheLocalRootUnderAnotherProjectHeld(t *
 	}
 }
 
-// TestAStoppedLocalRootWhoseRecordShowsTodoRestartsOnItsOwnTodo is the live tree-stop run's OTHER-2
-// (diag-run-ddc3, finding 2). Its record reads Dispatch todo, the stop notice holds it, and its tree
-// lingers. The person's todo then carries a status change and no status move sequence, on a record
-// that already reads todo. That todo must clear the stop, re-admit xpRoot at its next generation
-// named by the todo, and an admission pass must start it.
 func TestAStoppedLocalRootWhoseRecordShowsTodoRestartsOnItsOwnTodo(t *testing.T) {
 	t.Parallel()
 	r := newXPRig(t, xpShape{recordTodo: true})
 	r.stop(r.notice(), false)
-	if got := r.issue(); got.DispatchStatus != "todo" || got.LastDispatchSeq != 1 {
-		t.Fatalf("premise: %s after the stop reads Dispatch %q at its cursor %d; want todo at 1, its own in_progress write unrecorded",
-			xpRoot, got.DispatchStatus, got.LastDispatchSeq)
+	observed := r.issue()
+	if observed.DispatchStatus != "in_progress" || observed.LastDispatchSeq != 3 || observed.StoppedBy != xpStopped {
+		t.Fatalf("the readable in_progress at 2 and notice at 3 were not judged in order: %+v", observed)
 	}
+	heldState := func() string {
+		t.Helper()
+		var state string
+		if err := r.pool.QueryRow(t.Context(), `select jsonb_build_object(
+			'issue', to_jsonb(i) - 'dispatch_status',
+			'claims', (select jsonb_agg(to_jsonb(c) order by token) from claims c where issue = $1),
+			'flows', (select jsonb_agg(to_jsonb(f) order by id) from flow_runs f where issue = $1),
+			'receipts', (select jsonb_agg(to_jsonb(s) order by by_key) from issue_stops_seen s where issue = $1)
+		)::text from issues i where key = $1`, xpRoot).Scan(&state); err != nil {
+			t.Fatal(err)
+		}
+		return state
+	}
+	before := heldState()
+	if _, err := r.pool.Exec(t.Context(), `update issues set dispatch_status = 'todo' where key = $1`, xpRoot); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.issue(); got.DispatchStatus != "todo" || heldState() != before || got.LastDispatchSeq != 3 ||
+		got.StoppedBy != xpStopped || got.Generation != observed.Generation {
+		t.Fatalf("the retained display-only todo seed changed held state: %+v", got)
+	}
+	t.Log("retained-state fixture: only the stored Dispatch display is todo; actual Dispatch remains in_progress until the person's own move")
 	todo := r.todo()
+	raw, found, err := r.board.IssueEvent(t.Context(), xpRoot, todo.Event)
+	if err != nil || !found {
+		t.Fatalf("read the person's original todo: found=%t err=%v", found, err)
+	}
+	fact, _, err := intake.DecodeDispatchEvent("LEGION", xpRoot, raw)
+	move, ok := fact.(intake.DispatchIssue)
+	if err != nil || !ok || move.DispatchUser() == "" || !move.StatusChanged || move.Status != "todo" ||
+		move.StatusMoveSeq != 0 || move.Seq != todo.Revision || todo.Revision != 4 {
+		t.Fatalf("the original move is not a person's status-changing todo without a supplied move sequence: %+v err=%v", fact, err)
+	}
 	r.read(todo)
 	got := r.issue()
 	readmission := got.Readmitted()

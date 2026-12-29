@@ -43,6 +43,7 @@ type Proxy struct {
 	keepServerEnds bool
 	pullRequests   []PullRequest
 	keptDeliveries []KeptDelivery
+	apiRequests    []APIRequest
 	changed        chan struct{}
 }
 
@@ -203,6 +204,7 @@ type Withheld struct {
 	mu       sync.Mutex
 	released bool
 	ops      []withheldOp
+	requests int
 }
 
 type withheldOp struct {
@@ -211,6 +213,19 @@ type withheldOp struct {
 }
 
 func (w *Withheld) Held() <-chan struct{} { return w.held }
+
+// Count is how many operations the withhold holds now; after Release or Drop it holds none.
+func (w *Withheld) Count() int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return len(w.ops)
+}
+
+func (w *Withheld) Requests() int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.requests
+}
 
 func (w *Withheld) Release() {
 	w.proxy.stopWithholding(w)
@@ -226,6 +241,15 @@ func (w *Withheld) Release() {
 	w.ops = nil
 }
 
+// Drop ends the withhold and discards what it held, as a network that lost those operations.
+func (w *Withheld) Drop() {
+	w.proxy.stopWithholding(w)
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.released = true
+	w.ops = nil
+}
+
 func (w *Withheld) hold(queue *relayQueue, op []byte) bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -238,12 +262,14 @@ func (w *Withheld) hold(queue *relayQueue, op []byte) bool {
 		close(w.held)
 	}
 	w.ops = append(w.ops, withheldOp{queue: queue, data: op})
+	w.requests++
 	return true
 }
 
 type Traffic struct {
 	PullRequests   []PullRequest
 	KeptDeliveries []KeptDelivery
+	APIRequests    []APIRequest
 	Changed        <-chan struct{}
 }
 
@@ -260,15 +286,35 @@ type KeptDelivery struct {
 	Reply string
 }
 
+// APIRequest is a JetStream API request a client sent through the proxy.
+type APIRequest struct {
+	Subject string
+	Reply   string
+	At      time.Time
+	Get     *StoredMessageGet
+}
+
+// StoredMessageGet is the part of a stored-message get's body that says which message it asks
+// for, as nats-server reads the body (JSApiMsgGetRequest): a field the body does not name, or a body
+// that is no JSON, is zero.
+type StoredMessageGet struct {
+	Seq           uint64 `json:"seq"`
+	NextBySubject string `json:"next_by_subj"`
+	LastBySubject string `json:"last_by_subj"`
+}
+
 const (
-	pullRequestSubjects = "$JS.API.CONSUMER.MSG.NEXT."
-	ackSubjects         = "$JS.ACK."
+	pullRequestSubjects      = "$JS.API.CONSUMER.MSG.NEXT."
+	apiSubjects              = "$JS.API."
+	storedMessageGetSubjects = "$JS.API.STREAM.MSG.GET."
+	ackSubjects              = "$JS.ACK."
 )
 
 func (p *Proxy) Traffic() Traffic {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return Traffic{PullRequests: slices.Clone(p.pullRequests), KeptDeliveries: slices.Clone(p.keptDeliveries), Changed: p.changed}
+	return Traffic{PullRequests: slices.Clone(p.pullRequests), KeptDeliveries: slices.Clone(p.keptDeliveries),
+		APIRequests: slices.Clone(p.apiRequests), Changed: p.changed}
 }
 
 func (p *Proxy) recordPull(c *proxyConn, pull PullRequest) {
@@ -277,6 +323,28 @@ func (p *Proxy) recordPull(c *proxyConn, pull PullRequest) {
 	defer p.mu.Unlock()
 	p.pullRequests = append(p.pullRequests, pull)
 	p.recorded()
+}
+
+func (p *Proxy) recordAPIRequest(request APIRequest) {
+	request.At = p.clock.Now()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.apiRequests = append(p.apiRequests, request)
+	p.recorded()
+}
+
+func storedMessageGet(message []byte, hpub bool) *StoredMessageGet {
+	body := bytes.TrimSuffix(message, []byte("\r\n"))
+	if hpub {
+		if _, payload, ok := bytes.Cut(body, []byte("\r\n\r\n")); ok {
+			body = payload
+		}
+	}
+	var get StoredMessageGet
+	if json.Unmarshal(body, &get) != nil {
+		return &StoredMessageGet{}
+	}
+	return &get
 }
 
 func (p *Proxy) recordKept(c *proxyConn, line []byte) {
@@ -437,6 +505,7 @@ func (p *Proxy) relay(c *proxyConn, serverToClient bool) {
 		reader = src.RemoteAddr().String()
 		operations.pulled = func(pull PullRequest) { p.recordPull(c, pull) }
 		operations.subscribed = func(sid, subject []byte) { p.recordSubscription(c, sid, subject) }
+		operations.requested = p.recordAPIRequest
 	}
 	go func() {
 		defer queue.close()
@@ -512,6 +581,10 @@ type clientOperations struct {
 	broken     bool
 	pulled     func(PullRequest)
 	pull       *PullRequest
+	requested  func(APIRequest)
+	request    *APIRequest
+	get        []byte
+	hpub       bool
 	sub        []byte
 	notSub     bool
 	subscribed func(sid, subject []byte)
@@ -539,11 +612,21 @@ func (s *clientOperations) split(data []byte, withholds []*Withheld, queue *rela
 		} else {
 			out = append(out, data[:taken]...)
 		}
+		if s.get != nil {
+			s.get = append(s.get, data[:taken]...)
+		}
 		s.payload -= taken
 		data = data[taken:]
 		if s.payload == 0 && s.pull != nil {
 			s.pulled(*s.pull)
 			s.pull = nil
+		}
+		if s.payload == 0 && s.request != nil {
+			if s.get != nil {
+				s.request.Get, s.get = storedMessageGet(s.get, s.hpub), nil
+			}
+			s.requested(*s.request)
+			s.request = nil
 		}
 		if s.payload == 0 && s.message != nil {
 			if len(out) > 0 {
@@ -619,6 +702,12 @@ func (s *clientOperations) readLine(out, piece []byte, withholds []*Withheld) []
 		s.payload = size + len("\r\n")
 		if name := s.line[subject[0]:subject[1]]; !s.server && bytes.HasPrefix(name, []byte(pullRequestSubjects)) {
 			s.pull = &PullRequest{Subject: string(name), Inbox: string(s.line[reply[0]:reply[1]])}
+		}
+		if name := s.line[subject[0]:subject[1]]; !s.server && bytes.HasPrefix(name, []byte(apiSubjects)) {
+			s.request = &APIRequest{Subject: string(name), Reply: string(s.line[reply[0]:reply[1]])}
+			if bytes.HasPrefix(name, []byte(storedMessageGetSubjects)) {
+				s.get, s.hpub = make([]byte, 0, min(s.payload, proxyReadBuffer)), mayBeOperation(s.line, "HPUB")
+			}
 		}
 		switch {
 		case !kept:

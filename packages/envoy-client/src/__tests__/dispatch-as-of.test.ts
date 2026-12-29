@@ -684,4 +684,17 @@ describe("the words of the Left out at line", () => {
       `Left out at ${CUT}: the version tokens of each document whose kind no record gives, the ids of ask options`
     );
   });
+
+  test("the Left out at line names an issue's plan needs, its children's and the tasks that need it", () => {
+    const cut = new ReadCut(CUT);
+    cut.absent([
+      "/plan_needs",
+      "/plan_needed_by",
+      "/children/0/plan_needs",
+      "/children/1/plan_needs",
+    ]);
+    expect(cut.line()).toBe(
+      `Left out at ${CUT}: what the issue's plan needs of other issues, the tasks of other issues that need the issue, what each child's plan needs of other issues`
+    );
+  });
 });
