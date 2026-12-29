@@ -8,7 +8,7 @@ import (
 )
 
 var routePostV1IssuesKeyAsks = declareRoute(routeDecl{
-	OwnerRules: []store.OwnerRule{store.OwnerFiltersIssueKeys, store.OwnerJudgesSpecForm, store.OwnerWalksIssueTree, store.OwnerWritesTextReferences},
+	OwnerRules: []store.OwnerRule{store.OwnerFiltersIssueKeys, store.OwnerJudgesSpecForm, store.OwnerWalksIssueTree, store.OwnerWritesTextReferences, store.OwnerMaintainsDocumentAnchors, store.OwnerMaintainsDocumentWork, store.OwnerStatesDerivedGraph},
 	Method:     http.MethodPost,
 	Pattern:    "/api/v1/issues/{key}/asks",
 	Caller:     callerRule{Kind: callerSignedIn},
@@ -20,7 +20,7 @@ var routePostV1IssuesKeyAsks = declareRoute(routeDecl{
 		"mark. The marks are part of the live document, not its rendered Markdown. A quote mark that " +
 		"increases the total size of comment, suggestion and ask mark IDs and authors past " + docs.MaxAnchorSizeText() + " returns 413 " +
 		"CAP_EXCEEDED with the limit and both sizes. A caller without the person scope may also name asked_of. " +
-		"An unknown asked_of email is 400 ASSIGNEE_NOT_ALLOWED and creates nothing. An explicitly named " +
+		"An unknown asked_of email, or a person who cannot read the project, is 400 ASSIGNEE_NOT_ALLOWED and creates nothing. An explicitly named " +
 		"recipient remains selected even if they were the issue's assignee at creation and the issue is " +
 		"later reassigned. The create response names the recipient in waiting_on_person, and the " +
 		"ask.opened event records asked_of.",

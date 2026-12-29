@@ -9,9 +9,11 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgerrcode"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -405,7 +407,8 @@ func TestALongNamedDocumentIsReadByItsOwnReference(t *testing.T) {
 func TestAnAnchorInsideABlockWhoseIDIsPastTheBoundIsWritten(t *testing.T) {
 	logs := &storetest.LockedLog{}
 	logtest.SetDefault(t, slog.NewTextHandler(logs, nil))
-	documentService, handler, _ := browserDocumentService(t)
+	handler, _, deps := newTestServer(t, testServerOptions{settle: time.Hour, browserPeers: true})
+	documentService := deps.Docs.(*docs.Service)
 	issue := createInteractionIssue(t, handler, "TEST", "Anchored in a long-id block", "Context paragraph.\n")
 	long := randomBlockID(t, 3200)
 	writeBrowserDocument(t, documentService, issue.PrimaryArtifactID,

@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -161,6 +162,11 @@ func TestReadKeepsTheViewersProjects(t *testing.T) {
 			r := request(t, alice, waitingOn, inbox.StateInbox)
 			r.Credential = test.credential
 			page := read(t, s.db.Pool, r)
+			wantProjects := []string{"CORE"}
+			if test.sees {
+				wantProjects = append(wantProjects, "SECRET")
+			}
+			assertProjectionViewer(t, page, wantProjects, true, true)
 			if holdsAsk(page, secretAsk) != test.sees || holdsThread(page, secretThread) != test.sees {
 				t.Fatalf("%s, waiting on %s: SECRET's ask held %t, its thread held %t; want %t", test.name, waitingOn,
 					holdsAsk(page, secretAsk), holdsThread(page, secretThread), test.sees)
@@ -182,8 +188,12 @@ func TestReadKeepsTheViewersProjects(t *testing.T) {
 		for _, countsOnly := range []bool{false, true} {
 			r := request(t, alice, inbox.WaitingOnMe, inbox.StateInbox)
 			r.Credential, r.CountsOnly = test.credential, countsOnly
-			if counts := read(t, s.db.Pool, r).Counts; counts.AsksWaiting != test.asksWaiting {
+			page := read(t, s.db.Pool, r)
+			if counts := page.Counts; counts.AsksWaiting != test.asksWaiting {
 				t.Fatalf("%s, counts only %t: %d asks waiting, want %d (%+v)", test.name, countsOnly, counts.AsksWaiting, test.asksWaiting, counts)
+			}
+			if countsOnly {
+				assertProjectionViewer(t, page, nil, false, false)
 			}
 		}
 	}
@@ -256,6 +266,13 @@ func read(t *testing.T, pool *store.Pool, r inbox.Request) inbox.Page {
 	return page
 }
 
+func assertProjectionViewer(t *testing.T, page inbox.Page, sees []string, open, private bool) {
+	t.Helper()
+	if !slices.Equal(page.Viewer.Sees, sees) || page.Viewer.Open != open || page.Viewer.AnyPrivate != private {
+		t.Fatalf("projection viewer=%+v, want sees=%v open=%t private=%t", page.Viewer, sees, open, private)
+	}
+}
+
 // statements records the text and the arguments of each statement a pool sends (a pgx.QueryTracer).
 type statements struct {
 	mu   sync.Mutex
@@ -291,6 +308,9 @@ func (s *statements) argsOf(at int) []any {
 	return s.args[at]
 }
 
+// TestReadIsTwoStatementsOverOneSnapshot analyzes every table that the read names: where autovacuum has
+// analyzed only some, the planner can join every open ask to every thread, which outlasts the
+// statement timeout.
 func TestReadIsTwoStatementsOverOneSnapshot(t *testing.T) {
 	t.Parallel()
 	s := seedInbox(t)
@@ -304,8 +324,9 @@ func TestReadIsTwoStatementsOverOneSnapshot(t *testing.T) {
 		select $1, gen_random_uuid(), 'comment', 'CORE', $2, now() - (n || ' seconds')::interval,
 		       case when n % 4 = 0 then now() - interval '1 day' else now() end
 		from generate_series(1, 2000) n`, alice, s.issue)
-	if err := testdb.ExecSetupMaintenance(t.Context(), s.db.Pool, `analyze asks, user_threads`); err != nil {
-		t.Fatalf("analyze the seeded asks and threads: %v", err)
+	if err := testdb.ExecSetupMaintenance(t.Context(), s.db.Pool, `analyze asks, ask_blocks, ask_block_state, ask_followers, events, graph_nodes, graph_tuples,
+		issues, projects, artifacts, comments, messages, user_threads`); err != nil {
+		t.Fatalf("analyze the seeded rows: %v", err)
 	}
 	recorded := &statements{}
 	shared := storetest.Traced(t, s.db.Pool, recorded, nil)
@@ -317,7 +338,14 @@ func TestReadIsTwoStatementsOverOneSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	requestCtx := store.WithViewer(t.Context(), store.Viewer{Person: alice, Sees: []string{"CORE"}, Open: true})
+	viewer := store.Viewer{Person: alice, Sees: []string{"CORE"}, Open: true}
+	requestCtx := store.WithViewer(t.Context(), viewer)
+	var resolves atomic.Int64
+	resolvingCtx := store.WithTransactionViewerSource(requestCtx, func(ctx context.Context, _ pgx.Tx, _ pgx.TxOptions) (context.Context, *store.PreparedViewer, error) {
+		resolves.Add(1)
+		prepared, err := store.Prepare(viewer)
+		return ctx, prepared, err
+	})
 	// Each pool opens its connections on a read before the counted ones, so no connection's setup
 	// is counted as the read's.
 	for _, warm := range []struct {
@@ -338,6 +366,7 @@ func TestReadIsTwoStatementsOverOneSnapshot(t *testing.T) {
 	for _, want := range []shape{
 		{"import", shared, inbox.WithImportFirst(t.Context()), false, 1, 1, 2, 7},
 		{"request import", requestPool, inbox.WithImportFirst(requestCtx), false, 1, 1, 2, 7},
+		{"request import of a resolved viewer", requestPool, inbox.WithImportFirst(resolvingCtx), false, 1, 1, 2, 7},
 		{"one connection", single, t.Context(), false, 1, 0, 1, 5},
 		{"counts", shared, t.Context(), true, 0, 0, 0, 2},
 	} {
@@ -350,6 +379,11 @@ func TestReadIsTwoStatementsOverOneSnapshot(t *testing.T) {
 				t.Fatalf("%s, trees %t: %v", want.name, trees, err)
 			}
 			sent := recorded.since(before)
+			if want.countsOnly {
+				assertProjectionViewer(t, page, nil, false, false)
+			} else {
+				assertProjectionViewer(t, page, []string{"CORE"}, true, false)
+			}
 			var reads, exports, imports, begins int
 			for _, statement := range sent {
 				switch {
@@ -373,6 +407,9 @@ func TestReadIsTwoStatementsOverOneSnapshot(t *testing.T) {
 			}
 		}
 	}
+	if got := resolves.Load(); got != 2 {
+		t.Fatalf("the two lists of a request that resolves its viewer resolved it %d times, want once each", got)
+	}
 }
 
 // TestReadOnOneConnectionAnswersTheSharedPoolsPage reads the list on a pool of one connection,
@@ -389,10 +426,145 @@ func TestReadOnOneConnectionAnswersTheSharedPoolsPage(t *testing.T) {
 		request(t, alice, inbox.WaitingOnAnyone, inbox.StateUnread),
 	} {
 		want, got := read(t, s.db.Pool, r), read(t, single, r)
+		assertProjectionViewer(t, want, []string{"CORE"}, true, false)
+		assertProjectionViewer(t, got, []string{"CORE"}, true, false)
 		if !reflect.DeepEqual(entryKeys(got), entryKeys(want)) || !reflect.DeepEqual(got.Counts, want.Counts) || got.Total != want.Total {
 			t.Fatalf("waiting on %q, %s: on one connection %v, counts %+v, total %d; on the shared pool %v, %+v, %d",
 				r.WaitingOn, r.State, entryKeys(got), got.Counts, got.Total, entryKeys(want), want.Counts, want.Total)
 		}
+	}
+}
+
+type sentStatementKey struct{}
+
+const exportSnapshot = "select pg_export_snapshot()"
+
+type importStops struct {
+	exporter, importer          atomic.Pointer[pgx.Conn]
+	exported, exporterEnded     chan struct{}
+	importerReads               chan struct{}
+	switched, projectRestricted chan struct{}
+}
+
+func (s *importStops) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	sent := strings.TrimSpace(data.SQL)
+	switch {
+	case sent == exportSnapshot:
+		s.exporter.Store(conn)
+	case strings.Contains(sent, "set transaction snapshot '"):
+		s.importer.Store(conn)
+	case strings.HasPrefix(sent, "with recursive") && conn == s.importer.Load():
+		close(s.importerReads)
+		awaitClosed(ctx, s.projectRestricted)
+	}
+	return context.WithValue(ctx, sentStatementKey{}, sent)
+}
+
+func (s *importStops) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, _ pgx.TraceQueryEndData) {
+	if conn != s.exporter.Load() {
+		return
+	}
+	switch ctx.Value(sentStatementKey{}) {
+	case exportSnapshot:
+		close(s.exported)
+		awaitClosed(ctx, s.switched)
+	case "rollback":
+		close(s.exporterEnded)
+	}
+}
+
+func awaitClosed(ctx context.Context, stop <-chan struct{}) {
+	select {
+	case <-stop:
+	case <-ctx.Done():
+	}
+}
+
+// TestAnImportFromBeforeTheSwitchReadsNothingWrittenAfterIt: row security is turned on between the read's two
+// transactions. The second begins after that, so a write that makes a project private does not wait for it, and by the
+// snapshot that it imported it works as store.OpenRole all the same. It may show what everybody saw at that snapshot,
+// and nothing from after it.
+func TestAnImportFromBeforeTheSwitchReadsNothingWrittenAfterIt(t *testing.T) {
+	t.Parallel()
+	s := seedInbox(t)
+	exec(t, s.db, `update projects set owner = $1 where key = 'CORE'`, bob)
+	comment := func(body map[string]any, login string) string {
+		t.Helper()
+		return idOf(created(t, send(t, s.handler, http.MethodPost, "/api/v1/issues/"+s.issue+"/comments", body, login)))
+	}
+	answeredLater := comment(map[string]any{"body": "Alice asks around."}, alice)
+	r := request(t, alice, inbox.WaitingOnMe, inbox.StateInbox)
+	want := entryKeys(read(t, s.db.Pool, r))
+	stops := &importStops{
+		exported: make(chan struct{}), exporterEnded: make(chan struct{}), importerReads: make(chan struct{}),
+		switched: make(chan struct{}), projectRestricted: make(chan struct{}),
+	}
+	storetest.AskAsStepTwo(t, s.db)
+	stopped, err := store.OpenRequestPoolForTest(t.Context(), storetest.Traced(t, s.db.Pool, stops, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	type answer struct {
+		page inbox.Page
+		err  error
+	}
+	answered := make(chan answer, 1)
+	var before storetest.RequestRoles
+	go func() {
+		ctx := store.WithViewer(t.Context(), store.Viewer{Person: alice, Sees: []string{"CORE"}, Open: true})
+		page, err := inbox.Read(inbox.WithImportFirst(before.Watch(ctx, "the read across the switch")), stopped, r)
+		answered <- answer{page, err}
+	}()
+	reach := func(what string, stop <-chan struct{}) {
+		t.Helper()
+		testwait.UntilBeforeAnswer(t, what, "the Inbox read", answered, func() (struct{}, bool) {
+			select {
+			case <-stop:
+				return struct{}{}, true
+			default:
+				return struct{}{}, false
+			}
+		})
+	}
+
+	reach("the first transaction has exported its snapshot", stops.exported)
+	comment(map[string]any{"body": "Bob answers later.", "reply_to": answeredLater}, bob)
+	storetest.TurnRowSecurityOn(t, s.db)
+	close(stops.switched)
+	reach("the second transaction is about to read", stops.importerReads)
+	reach("the first transaction has ended", stops.exporterEnded)
+	storetest.WriteAccess(t, s.db, "make CORE private while the second transaction is open", func(tx pgx.Tx) error {
+		_, _, err := access.SetVisibility(t.Context(), tx, events.NewBroker(), "CORE", model.ProjectPrivate, model.BrowserActor(bob))
+		return err
+	})
+	close(stops.projectRestricted)
+
+	got := testwait.Receive(t, "the Inbox read's answer", answered)
+	if got.err != nil {
+		t.Fatal(got.err)
+	}
+	before.Require(t, "in a snapshot from before the switch", store.OpenRole)
+	if holdsThread(got.page, answeredLater) {
+		t.Errorf("the read shows thread %s, which was answered after its snapshot", answeredLater)
+	}
+	if keys := entryKeys(got.page); !slices.Equal(keys, want) {
+		t.Errorf("the read answers %v, want %v, as at its snapshot", keys, want)
+	}
+
+	var after storetest.RequestRoles
+	r.HidesRows = true
+	next, err := inbox.Read(after.Watch(store.WithViewer(t.Context(), store.Viewer{Person: alice, Open: true}), "the next read"),
+		storetest.RequestAsReleased(t, s.db).Pool, r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	after.Require(t, "once CORE is private", store.RequestRole)
+	if len(next.Asks) != 0 || len(next.Threads) != 0 {
+		t.Errorf("once CORE is private, the next read holds %v, want no ask and no thread of it", entryKeys(next))
+	}
+	exec(t, s.db, `update projects set visibility = 'public' where key = 'CORE'`)
+	if r.HidesRows = false; !holdsThread(read(t, s.db.Pool, r), answeredLater) {
+		t.Error("control: with CORE public again the reader does not find the answered thread, so its absence above proves nothing")
 	}
 }
 
@@ -454,6 +626,45 @@ func TestReadRowsAreTheReadersOwn(t *testing.T) {
 	}
 	if page := read(t, s.db.Pool, request(t, alice, bob, inbox.StateInbox)); page.Asks[0].ID != s.others[0] {
 		t.Fatalf("waiting on bob answered ask %s, want %s", page.Asks[0].ID, s.others[0])
+	}
+}
+
+func TestReadAnswersOnlyTheAsksARequestNames(t *testing.T) {
+	t.Parallel()
+	s := seedInbox(t)
+	for _, test := range []struct {
+		name    string
+		askIDs  []string
+		want    []string
+		waiting int
+	}{
+		{"no list", nil, []string{s.mine[0], s.mine[1], s.others[0]}, 2},
+		{"an empty list", []string{}, nil, 0},
+		{"one of the reader's asks and bob's", []string{s.mine[1], s.others[0]}, []string{s.mine[1], s.others[0]}, 1},
+	} {
+		for _, countsOnly := range []bool{false, true} {
+			r := request(t, alice, inbox.WaitingOnAnyone, inbox.StateInbox)
+			r.AskIDs, r.CountsOnly = test.askIDs, countsOnly
+			page := read(t, s.db.Pool, r)
+			if counts := page.Counts; counts.AsksWaiting != test.waiting || counts.ThreadsUnread != 2 {
+				t.Errorf("%s, counts only %t: counts %+v, want %d asks waiting and 2 unread threads", test.name, countsOnly, counts, test.waiting)
+			}
+			if countsOnly {
+				continue
+			}
+			var got []string
+			for _, row := range page.Asks {
+				got = append(got, row.ID)
+			}
+			slices.Sort(got)
+			slices.Sort(test.want)
+			if !slices.Equal(got, test.want) {
+				t.Errorf("%s: asks %v, want %v", test.name, got, test.want)
+			}
+			if entries := len(test.want) + 3; len(page.Entries) != entries || page.Total != entries {
+				t.Errorf("%s: %d entries and total %d, want %d of each", test.name, len(page.Entries), page.Total, entries)
+			}
+		}
 	}
 }
 
@@ -659,6 +870,33 @@ func TestReadApprovalGate(t *testing.T) {
 	}
 }
 
+// TestReadAtACutLeavesOutAnAskBeforeItsIssuesFirstState: an ask that stood at the cut, on an issue whose first state
+// was recorded after it, is neither listed nor counted there. The present read lists it.
+func TestReadAtACutLeavesOutAnAskBeforeItsIssuesFirstState(t *testing.T) {
+	t.Parallel()
+	s := seedInbox(t)
+	exec(t, s.db, `update events set created_at = created_at + interval '1 hour' where issue_key = $1 and type in ('issue.created', 'issue.updated')`, s.issue)
+	var at time.Time
+	if err := s.db.Pool.QueryRow(t.Context(), `select clock_timestamp()`).Scan(&at); err != nil {
+		t.Fatal(err)
+	}
+	r := request(t, alice, inbox.WaitingOnMe, inbox.StateInbox)
+	r.Credential = aliceCredential(t)
+	if present := read(t, s.db.Pool, r); len(present.Asks) != 2 {
+		t.Fatalf("at the present: %d asks, want 2", len(present.Asks))
+	}
+	for _, countsOnly := range []bool{false, true} {
+		r.CountsOnly = countsOnly
+		past, err := inbox.Read(asof.WithCut(t.Context(), asof.CutAt(at)), s.db.Pool, r)
+		if err != nil {
+			t.Fatalf("counts only %t: read at the cut: %v", countsOnly, err)
+		}
+		if len(past.Asks) != 0 || past.Counts.AsksWaiting != 0 {
+			t.Errorf("counts only %t: at the cut %d asks and %d waiting, want none without their issue", countsOnly, len(past.Asks), past.Counts.AsksWaiting)
+		}
+	}
+}
+
 // TestReadAtACut: a read at a cut answers the asks open at the cut and their count, no thread and
 // no agent conversation, and names what it leaves out.
 func TestReadAtACut(t *testing.T) {
@@ -690,6 +928,7 @@ func TestReadAtACut(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read at the cut: %v", err)
 	}
+	assertProjectionViewer(t, page, []string{"CORE"}, true, false)
 	ids := map[string]bool{}
 	for _, row := range page.Asks {
 		ids[row.ID] = true
@@ -713,6 +952,7 @@ func TestReadAtACut(t *testing.T) {
 	if err != nil {
 		t.Fatalf("count at the cut: %v", err)
 	}
+	assertProjectionViewer(t, counted, nil, false, false)
 	if len(counted.Asks) != 0 || counted.Counts.AsksWaiting != 2 {
 		t.Fatalf("count at the cut: %d ask rows, %d waiting; want 0 rows and 2 waiting", len(counted.Asks), counted.Counts.AsksWaiting)
 	}
@@ -724,6 +964,11 @@ func TestReadAtACut(t *testing.T) {
 		hidden, err := inbox.Read(ctx, s.db.Pool, r)
 		if err != nil {
 			t.Fatalf("read at the cut after CORE became private: %v", err)
+		}
+		if countsOnly {
+			assertProjectionViewer(t, hidden, nil, false, false)
+		} else {
+			assertProjectionViewer(t, hidden, nil, true, true)
 		}
 		if len(hidden.Asks) != 0 || hidden.Counts.AsksWaiting != 0 {
 			t.Fatalf("counts only %t: historical read returned %d asks and counted %d now-private asks", countsOnly, len(hidden.Asks), hidden.Counts.AsksWaiting)

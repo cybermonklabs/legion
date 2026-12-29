@@ -307,7 +307,7 @@ func TestMeInboxWritesWhatWriteJSONWrites(t *testing.T) {
 		})
 	}
 	write := func(body meInbox, ifNoneMatch string) *httptest.ResponseRecorder {
-		request := httptest.NewRequest(http.MethodGet, "/api/v2/me/inbox", nil)
+		request := httptest.NewRequestWithContext(asServer(t.Context()), http.MethodGet, "/api/v2/me/inbox", nil)
 		if ifNoneMatch != "" {
 			request.Header.Set("If-None-Match", ifNoneMatch)
 		}

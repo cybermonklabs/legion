@@ -412,11 +412,11 @@ All of them are kept in the stream. Some are also delivered straight to an agent
   claim, and a session the issue is routed to gets them while the route names it. A later comment
   of the session in the thread rejoins it,
   and so does `dispatch follow --comment <id>` (`PUT` on the same path), which also lets a session
-  hear a thread it never wrote in. Each change appends `thread.follower_added` or
-  `thread.follower_removed`, naming the thread's root comment (`comment_id`), the session and who
-  made the change (`by`); a person can move any session, which then hears of it on its inbox
-  topic. An ask's thread is the ask's: its comments answer `409 ASK_THREAD`, and
-  `dispatch unfollow --ask <id>` leaves it.
+  hear a thread it never wrote in.
+  Each change appends `thread.follower_added` or `thread.follower_removed`, naming the thread's root comment (`comment_id`), the session and who made the change (`by`).
+  For a reader who may not see the session, the event leaves the session out.
+  A person can move any session they can see, which then hears of it on its inbox topic.
+  An ask's thread is the ask's: its comments answer `409 ASK_THREAD`, and `dispatch unfollow --ask <id>` leaves it.
 - The session holding an issue's claim gets, on its own inbox topic, a person's answers,
   hand-backs and resolutions of asks, comments (new, edited, resolved or reopened) and messages on
   that issue. A message a person sends to one session reaches only that session. Dispatch reads
@@ -427,6 +427,19 @@ All of them are kept in the stream. Some are also delivered straight to an agent
 
 Following an ask or a comment thread returns `400 FOLLOWER_INPUT` if the trimmed session ID contains a dot, a wildcard (`*` or `>`), whitespace, or a control character.
 Dispatch uses the ID as one UTF-8 token of its NATS address, so a slash is allowed.
+It returns the same code for another session that Dispatch has never seen and for one that the caller cannot see, with one text for both.
+A caller can add a session that `GET /api/v1/agents` lists for them, or a session that has used Dispatch and that they can see.
+After an upgrade, a session that ended before Dispatch kept a record of each session has no record until the key fill makes one.
+Until the fill of those records ends, a full member can add an ID that has no record, while every project is public.
+The session that a credential proves always follows and unfollows itself.
+A session that only the request's `actor` names can follow itself, also when Dispatch has never seen it, because it is then a new agent.
+It gets the same `400 FOLLOWER_INPUT` if Dispatch holds a session with that ID and the caller cannot see it.
+While the Envoy listener does not answer, adding another session whose ID only the listener's session list could show returns `503 ENVOY_UNAVAILABLE` or `503 ENVOY_REFILLING`, and the caller can send the request again.
+Unfollowing for a session that the caller cannot see returns `404 FOLLOWER_NOT_FOUND`, and the session stays following.
+An agent can also follow only through entries of its own whose writer Dispatch hides from the caller.
+The caller's follower lists leave such an agent out until it writes something there that the caller can see, or until somebody adds it, and unfollowing it from an ask returns the same `404`.
+If Dispatch has not recorded a session's use, a follower list shows that session to a caller who sees every project, and to another caller only if `GET /api/v1/agents` lists it for them.
+While the Envoy listener does not answer, the list leaves such a session out for that other caller, and unfollowing it returns the same `404`.
 Unfollowing an ask or leaving a comment thread can still remove an older entry with an invalid ID.
 Dispatch skips an invalid stored direct destination without dropping the event for its other recipients.
 
@@ -469,6 +482,17 @@ references or the failed CI runs to report of a `before_merge` check at a head c
 `failed_ci_run_ids` lists completed job failures for the notice. `results` names only the
 results that determine the check's standing. The daemon uses the failed run IDs, not the results,
 to avoid sending the same failure to the same worker twice for one task and head.
+The `state` is the same for every reader. A reader who may not see the issue that recorded a result
+gets the event without that result, and without each role that none of its other results counts for.
+While a project is private or a person is limited, the stream's copy also has `result_sources`: the
+`project` and the `role` of each of the `results`, in their order. The listener takes it out of every
+frame, and no answer of Dispatch has it. The listener cannot tell whose person is limited. So it leaves
+every session whose token names projects the results of the check's own project and of those projects.
+Of an event without `result_sources` it leaves such a session no result once a project is private or a
+person is limited, and every result while neither is so. An edge listener cannot read which of the two
+holds, so it leaves every result in such an event. Dispatch writes one only while nothing is hidden, and
+the stream keeps it for three days. So for three days after a project becomes private, a session at the
+edge can still read the id and the role of a result that this project recorded before.
 
 A failed read of continuous integration (CI) leaves that check's last published state in place.
 If a check has no published state, a failed read leaves it without one. Events for other checks
@@ -778,7 +802,13 @@ for the role again, up to three times in all; a session that holds the role by t
 instead. If the third keep also ends with no session taking it, Dispatch stops and appends a
 `role.undelivered` event to the event's own issue, document or project. That event names the
 event, the role and how many times it was kept, and it shows in that issue's history. It
-notifies no route, so it is never itself sent to the role. Dispatch also posts a message on the
+notifies no route, so it is never itself sent to the role. A reader who may not see the event that
+it names does not see it either. For the listener, the stream's copy has the projects of that event
+in `event_projects` while a project is private or a person is limited, and no answer of Dispatch has
+them. A session whose token names projects gets the event over Envoy only if each of those projects is
+the event's own or one that the token names. It gets an event without `event_projects` only while no
+project is private and nobody is limited, except from an edge listener, which passes such an event on
+for the three days that the stream keeps it. Dispatch also posts a message on the
 issue, or on the issue of the document the event is about: one message for each role in each
 hour, posted when that hour ends, naming every event the role did not take on that issue in the
 hour. Dispatch writes the message itself, so it is not sent to the role either.

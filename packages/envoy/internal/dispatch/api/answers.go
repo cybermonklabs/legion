@@ -95,7 +95,8 @@ func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offse
 		       count(*) over () as total, i.project_key, `+historyRoot("coalesce(a.issue_key, ar.issue_key)", hidesRows)+`,
 		       `+myAnswerScopeColumns+`
 		from mine m
-		join asks a on a.id = m.ask_id::uuid`+inboxsql.AskedOfPersonJoins+`
+		cross join lateral (select m.ask_id::uuid as id offset 0) answered_ask
+		join asks a on a.id = answered_ask.id`+inboxsql.AskedOfPersonJoins+`
 		where `+seen+` `+where+`
 		order by m.at desc, m.event_id desc nulls last, m.reply_id desc nulls last
 		limit $2 offset $3

@@ -477,6 +477,14 @@ func TestAFailedWritePhaseLeavesNothing(t *testing.T) {
 			t.Fatalf("take the issue's next sequence number: %v", err)
 		}
 	}
+	useSession := func(t *testing.T, handler http.Handler, issueKey string) {
+		t.Helper()
+		if response := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issueKey+"/comments", map[string]any{
+			"body": "An earlier note.", "actor": sessionActor(),
+		}); response.Code != http.StatusCreated {
+			t.Fatalf("record the session's first use: status=%d body=%s", response.Code, response.Body.String())
+		}
+	}
 
 	t.Run("a comment whose event collides", func(t *testing.T) {
 		t.Parallel()
@@ -488,6 +496,7 @@ func TestAFailedWritePhaseLeavesNothing(t *testing.T) {
 		})
 		handler = withDeadline(t, handler)
 		issue := createInteractionIssue(t, handler, "TEST", "Failed comment write phase", "foo")
+		useSession(t, handler, issue.Key)
 		takeNextSeq(t, database, issue.Key)
 		awaitBackgroundWrites(t, served)
 		before := databaseFingerprint(t, database)
@@ -512,6 +521,7 @@ func TestAFailedWritePhaseLeavesNothing(t *testing.T) {
 		})
 		handler = withDeadline(t, handler)
 		issue := createInteractionIssue(t, handler, "TEST", "Failed message write phase", "foo")
+		useSession(t, handler, issue.Key)
 		takeNextSeq(t, database, issue.Key)
 		awaitBackgroundWrites(t, served)
 		before := databaseFingerprint(t, database)

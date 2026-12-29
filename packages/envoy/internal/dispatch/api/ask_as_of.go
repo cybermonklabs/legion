@@ -55,23 +55,26 @@ func (s *server) issueAsksAtTheCut(ctx context.Context, asks []model.Ask, rows [
 	return s.threadsAtTheCut(ctx, threads, places, trees)
 }
 
-func openAsksAtTheCut(ctx context.Context, asks []openAsk) {
+func (s *server) openAsksAtTheCut(ctx context.Context, asks []openAsk) error {
 	if _, atCut := asof.CutFrom(ctx); !atCut {
-		return
+		return nil
 	}
 	at := elementsOf("/asks")
+	past := make([]model.Ask, len(asks))
 	for index := range asks {
+		past[index] = model.Ask{ID: asks[index].ID, WaitingOnPerson: asks[index].WaitingOnPerson}
 		if asks[index].WaitingOnPerson == "" {
 			leaveOut(ctx, at(index)+"/waiting_on_person")
 		}
 	}
+	return s.leaveOutPastWaitingOn(ctx, past, at)
 }
 
-func (s *server) inboxAtTheCut(ctx context.Context, rows []inboxAsk, trees bool) error {
-	return s.inboxAtTheCutUnder(ctx, rows, trees, elementsOf(""))
+func (s *server) inboxAtTheCut(ctx context.Context, rows []inboxAsk, trees bool, known knownPastWaits) error {
+	return s.inboxAtTheCutUnder(ctx, rows, trees, elementsOf(""), known)
 }
 
-func (s *server) inboxAtTheCutUnder(ctx context.Context, rows []inboxAsk, trees bool, at func(int) string) error {
+func (s *server) inboxAtTheCutUnder(ctx context.Context, rows []inboxAsk, trees bool, at func(int) string, known knownPastWaits) error {
 	if _, atCut := asof.CutFrom(ctx); !atCut {
 		return nil
 	}
@@ -87,7 +90,8 @@ func (s *server) inboxAtTheCutUnder(ctx context.Context, rows []inboxAsk, trees 
 	if err := s.threadsAtTheCut(ctx, threads, places, trees); err != nil {
 		return err
 	}
-	_, err := s.askFieldsAtTheCut(ctx, asks, at, trees)
+	leaveOutUnknownWaits(ctx, known, asks, at)
+	_, err := s.askRecordsAtTheCut(ctx, asks, at, trees)
 	return err
 }
 

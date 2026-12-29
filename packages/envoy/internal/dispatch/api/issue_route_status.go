@@ -14,8 +14,10 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -28,6 +30,8 @@ type routeRoster struct {
 	sessions   []envoy.Session
 	entries    map[string]int
 	holders    map[string]string
+	shown      map[string]bool
+	hides      func(model.Actor) bool
 	err        error
 }
 
@@ -107,8 +111,40 @@ func (s *server) readRouteRoster(ctx context.Context) (routeRoster, error) {
 	}
 }
 
-func (s *server) routeRosterOrUnknown(ctx context.Context) routeRoster {
+func (s *server) readShownRoster(ctx context.Context) (routeRoster, error) {
 	roster, err := s.readRouteRoster(ctx)
+	if err != nil || !roster.answered {
+		return roster, err
+	}
+	ctx = asof.WithoutCut(ctx)
+	viewer, err := s.requestViewer(ctx)
+	if err != nil {
+		return routeRoster{}, err
+	}
+	if access.SeesEveryRow(viewer) {
+		return roster, nil
+	}
+	ids := make([]string, len(roster.sessions))
+	for index, session := range roster.sessions {
+		ids[index] = session.SessionID
+	}
+	if roster.shown, err = s.projectVisibleSessions(ctx, ids, viewer); err != nil {
+		return routeRoster{}, err
+	}
+	roster.holders = roleHolders(roster.sessions, roster.shown)
+	return roster, nil
+}
+
+func (s *server) routeRosterOrUnknown(ctx context.Context) routeRoster {
+	return rosterOrUnknown(ctx, s.readRouteRoster)
+}
+
+func (s *server) shownRosterOrUnknown(ctx context.Context) routeRoster {
+	return rosterOrUnknown(ctx, s.readShownRoster)
+}
+
+func rosterOrUnknown(ctx context.Context, read func(context.Context) (routeRoster, error)) routeRoster {
+	roster, err := read(ctx)
 	if err != nil {
 		if ctx.Err() == nil {
 			slog.Warn("dispatch: routes read unknown", "error", err)
@@ -258,22 +294,32 @@ func buildRouteRoster(listed []envoy.Session) routeRoster {
 		answered: true,
 		sessions: listed,
 		entries:  make(map[string]int, len(listed)),
-		holders:  map[string]string{},
+		holders:  roleHolders(listed, nil),
 	}
-	lastSeen := map[string]int64{}
 	for index, session := range listed {
 		roster.entries[session.SessionID] = index
+	}
+	return roster
+}
+
+func roleHolders(listed []envoy.Session, shown map[string]bool) map[string]string {
+	holders := map[string]string{}
+	lastSeen := map[string]int64{}
+	for _, session := range listed {
+		if shown != nil && !shown[session.SessionID] {
+			continue
+		}
 		for _, role := range session.Roles {
-			current, held := roster.holders[role]
+			current, held := holders[role]
 			if held && (lastSeen[current] > session.LastSeen ||
 				(lastSeen[current] == session.LastSeen && current < session.SessionID)) {
 				continue
 			}
-			roster.holders[role] = session.SessionID
+			holders[role] = session.SessionID
 			lastSeen[session.SessionID] = session.LastSeen
 		}
 	}
-	return roster
+	return holders
 }
 
 func (r routeRoster) reach(route *string) model.IssueRouteReach {
@@ -294,7 +340,9 @@ func (r routeRoster) reach(route *string) model.IssueRouteReach {
 	case "role":
 		holder = r.holders[parsed.ID]
 	case "session":
-		holder = parsed.ID
+		if r.shown == nil || r.shown[parsed.ID] {
+			holder = parsed.ID
+		}
 	}
 	switch r.state(holder) {
 	case envoy.StateLive:
@@ -307,6 +355,21 @@ func (r routeRoster) reach(route *string) model.IssueRouteReach {
 	return model.IssueRouteReach{RouteStatus: new(model.RouteNoHolder)}
 }
 
+func (r routeRoster) judging(ctx context.Context, q queryer, claims ...*model.IssueClaim) (routeRoster, error) {
+	if r.shown == nil {
+		return r, nil
+	}
+	var claimants []model.Actor
+	for _, claim := range claims {
+		if claim != nil {
+			claimants = append(claimants, claim.Actor)
+		}
+	}
+	var err error
+	r.hides, err = hiddenActorsOf(ctx, q, claimants...)
+	return r, err
+}
+
 func (r routeRoster) claimLiveness(claim *model.IssueClaim, now time.Time) model.IssueClaimLiveness {
 	if claim == nil || claim.Actor.Kind != "session" {
 		return model.IssueClaimLiveness{}
@@ -316,10 +379,18 @@ func (r routeRoster) claimLiveness(claim *model.IssueClaim, now time.Time) model
 	}
 	held := r.state(claim.Actor.ID)
 	var lastSeen int64
-	if index, found := r.entries[claim.Actor.ID]; found {
+	index, listed := r.entries[claim.Actor.ID]
+	if listed {
 		lastSeen = r.sessions[index].LastSeen
 	}
 	judged := judgeClaim(held, lastSeen, now)
+	if r.shown != nil && (r.hides(claim.Actor) || listed && !r.shown[claim.Actor.ID]) {
+		hidden := model.IssueClaimLiveness{HolderState: new(model.ClaimHolderUnknown)}
+		if judged.takeable {
+			hidden.TakeableAt = new(now.UTC())
+		}
+		return hidden
+	}
 	liveness := model.IssueClaimLiveness{HolderState: new(held)}
 	if !judged.lastSeen.IsZero() {
 		liveness.LastSeen = &judged.lastSeen
@@ -330,12 +401,26 @@ func (r routeRoster) claimLiveness(claim *model.IssueClaim, now time.Time) model
 	return liveness
 }
 
-func (r routeRoster) judge(issue *displaymodel.IssueSummary, now time.Time) {
-	issue.IssueRouteReach = r.reach(issue.Route)
-	if claim := issue.Claim; claim != nil && claim.Actor.Kind == "session" {
-		liveness := r.claimLiveness(claim, now)
-		issue.ClaimLiveness = &liveness
+func (r routeRoster) judge(ctx context.Context, q queryer, count int, at func(int) *displaymodel.IssueSummary, now time.Time) error {
+	if r.shown != nil {
+		claims := make([]*model.IssueClaim, count)
+		for index := range claims {
+			claims[index] = at(index).Claim
+		}
+		var err error
+		if r, err = r.judging(ctx, q, claims...); err != nil {
+			return err
+		}
 	}
+	for index := range count {
+		issue := at(index)
+		issue.IssueRouteReach = r.reach(issue.Route)
+		if claim := issue.Claim; claim != nil && claim.Actor.Kind == "session" {
+			liveness := r.claimLiveness(claim, now)
+			issue.ClaimLiveness = &liveness
+		}
+	}
+	return nil
 }
 
 func parseRouteStatusFilter(raw string) (string, error) {

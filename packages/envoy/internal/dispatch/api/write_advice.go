@@ -82,20 +82,11 @@ func isCadenceRecord(body string) bool {
 }
 
 var sessionWritesSinceHumanQuery = `
-	select count(*) from (
-		select from events
-		where issue_key = $1 and actor->>'kind' = 'session' and actor->>'id' = $2
-		  and type in (` + store.QuoteLiterals(sessionWriteTypes) + `)
-		  and (type <> 'comment.created' or not coalesce(
-			split_part(payload->>'body', E'\n', 1) ~ any(array[` + store.QuoteLiterals(cadenceRecordLineForms) + `]), false
-		  ))
-		  and id > (
-			select coalesce(max(id), 0) from events
-			where issue_key = $1 and actor->>'kind' = 'user'
-		  )
-		order by id desc
-		limit ` + strconv.Itoa(contracts.SessionWritesSinceHumanMax) + `
-	) writes
+	select count(*) from events
+	where id = any(array(select found.id from public.dispatch_session_write_event_keys($1::text, $2::text, (
+		select coalesce(max(id), 0) from events
+		where issue_key = $1 and actor->>'kind' = 'user'
+	), array[` + store.QuoteLiterals(cadenceRecordLineForms) + `], ` + strconv.Itoa(contracts.SessionWritesSinceHumanMax) + `) found))
 `
 
 const adviceOpenAskLimit = 2
@@ -135,7 +126,7 @@ func (s *server) computeWriteAdvice(
 	rows, err := tx.Query(ctx, `
 		select id::text, question from asks a
 		where issue_key = $1
-		  and author->>'kind' = 'session' and author->>'id' = $2
+		  and id = any(array(select found.id from public.dispatch_session_ask_keys(array[$2::text]) found))
 		  and ((`+asks.NodeStateOf("a")+` = 'open' and id::text <> all(coalesce($3::text[], '{}')))
 		    or id::text = any(coalesce($5::text[], '{}')))
 		order by created_at, id
@@ -409,15 +400,34 @@ func (s *server) supersededApprovalAdvice(
 	artifactID string,
 	version int,
 ) *supersededApproval {
-	if review, queued := ledger.PendingReview(artifactID); queued {
-		return supersededBy(&review, version)
+	pending, queued := ledger.PendingReview(artifactID)
+	if queued && !viewerHidesRows(ctx) {
+		return supersededBy(&pending, version)
 	}
 	var approval *supersededApproval
 	var gates []supersededApprovalGate
 	readErr, lostErr := readOnSavepoint(ctx, tx, readUnderBound(ctx, adviceTimeoutSetting, func(adviceTx pgx.Tx) error {
 		var err error
-		if approval, err = newestReviewAsApproval(ctx, adviceTx, artifactID, version); err != nil || approval == nil {
+		review := &pending
+		if !queued {
+			if review, err = docs.NewestReview(ctx, adviceTx, artifactID); err != nil {
+				return fmt.Errorf("read the document's newest review: %w", err)
+			}
+		}
+		superseded := supersededBy(review, version)
+		if superseded == nil {
+			return nil
+		}
+		hides, err := hiddenActorsOf(ctx, adviceTx, review.Actor)
+		if err != nil {
 			return err
+		}
+		if hides(review.Actor) {
+			superseded.ApprovedBy = contracts.DispatchHiddenWorkflowActorID
+		}
+		approval = superseded
+		if queued {
+			return nil
 		}
 		gates, err = supersededApprovalGates(ctx, adviceTx, artifactID)
 		return err
@@ -460,14 +470,6 @@ func supersededApprovalGates(ctx context.Context, q store.Queryer, artifactID st
 		gates = append(gates, gate)
 	}
 	return gates, rows.Err()
-}
-
-func newestReviewAsApproval(ctx context.Context, q store.Queryer, artifactID string, version int) (*supersededApproval, error) {
-	review, err := docs.NewestReview(ctx, q, artifactID)
-	if err != nil {
-		return nil, fmt.Errorf("read the document's newest review: %w", err)
-	}
-	return supersededBy(review, version), nil
 }
 
 func supersededBy(review *model.ArtifactReview, version int) *supersededApproval {
@@ -580,7 +582,7 @@ func movedApprovalArtifacts(
 	}
 	rows, err := q.Query(ctx, `
 		select `+docs.ArtifactColumns+`
-		from artifacts`+docs.ArtifactDeletionJoin+` where id::text = any($1::text[])
+		from artifacts`+docs.ArtifactDeletionJoin+` where id = `+canonicalIDs("$1")+`
 	`, ids)
 	if err != nil {
 		return nil, fmt.Errorf("read the documents an approval request names: %w", err)

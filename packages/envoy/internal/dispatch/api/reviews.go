@@ -313,7 +313,7 @@ func (s *server) recordArtifactReview(w http.ResponseWriter, r *http.Request, ve
 	if !ok {
 		return
 	}
-	actor, ok = actSessionFromBody(w, r, actor, input.Actor)
+	actor, ok = s.actSessionFromBody(w, r, actor, input.Actor)
 	if !ok {
 		return
 	}
@@ -433,7 +433,7 @@ func (s *server) recordReview(w http.ResponseWriter, r *http.Request, actor mode
 	if reason != nil {
 		s.storeDisplayTrees(r.Context(), artifact.ID, *reason)
 	}
-	WriteJSON(w, http.StatusCreated, *review)
+	WriteJSON(w, http.StatusCreated, review)
 }
 
 func (s *server) queueApprovalReviews(

@@ -714,6 +714,62 @@ func TestAFreshFallbackReadFindsUnloadedHistoricalCIMarkers(t *testing.T) {
 	}
 }
 
+// TestAHiddenResultDecidesForEverybodyWhetherCIProvesACheck: a hidden issue holds the result that says whether an agent may
+// record the check at this commit. A person outside its project is answered as a member is, and the answer does not name the issue.
+func TestAHiddenResultDecidesForEverybodyWhetherCIProvesACheck(t *testing.T) {
+	t.Parallel()
+	const repo = "acme/widgets"
+	for _, row := range []struct {
+		name, ciRun string
+		absent      bool
+		superseded  ciSupersession
+		refusal     string
+	}{
+		{name: "CI's own run replaced it", absent: true, superseded: ciSupersededFailure, refusal: "CHECK_PROVED_BY_CI"},
+		{name: "it was recorded before the check named a CI job", ciRun: "success"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			f := &listenerBridgeFixture{}
+			f.set(settledBridgeFixture(row.ciRun), true, nil)
+			rig := newPrivateProjectRig(t, testServerOptions{ciRecords: f, stagedCI: true})
+			seedMember(t, rig.database, rig.deps, "bob", "full", "")
+			setDefaultRepository(t, rig.handler, brokerTestProject, repo)
+			owner := rig.issue(t, brokerTestProject, "Owns the check", nil)
+			recorder := rig.issue(t, privateTestProject, "Records a result of it", nil)
+			writeHead(t, rig.database, repo, 70, headCommit, "open", owner)
+			uploadDocument(t, rig.handler, "/api/v1/issues/"+owner, "verification.md",
+				ciCheckBlock("k1", `negative_control="Make the fixture fail." ci_check="runme"`))
+			awaitSettledDocuments(t, rig.database)
+			check := checkOf(t, readResults(t, rig.handler, owner), "k1")
+			seedExec(t, rig.database, "the result of the hidden issue", `
+				insert into check_results (issue_key, check_issue_key, check_artifact_id, check_block_id, check_version, check_sha256,
+					role, commit_sha, commit_repo, verdict, negative_control, actor, ci_absent, ci_superseded)
+				values ($1, $2, $3, 'k1', $4, $5, 'tester', $6, $7, 'pass', 'The broken build failed.', '{"kind":"user","id":"alice"}', $8, $9)
+			`, recorder, owner, check.ArtifactID, check.Version, check.SHA256, headCommit, repo, row.absent, int16(row.superseded))
+			rig.makePrivate(t)
+			for _, version := range []string{"v1", "v2"} {
+				for _, write := range []struct {
+					suffix string
+					taken  int
+				}{{"/dry-run", http.StatusOK}, {"", http.StatusCreated}} {
+					want := write.taken
+					if row.refusal != "" {
+						want = http.StatusConflict
+					}
+					path := "/api/" + version + "/issues/" + owner + "/results" + write.suffix
+					for _, login := range []string{"bob", brokerTestPerson} {
+						response := dispatchRequest(t, rig.handler, http.MethodPost, path, resultBody("k1", "pass", headCommit, map[string]any{"role": ""}), login)
+						if response.Code != want || responseCode(t, response) != row.refusal || strings.Contains(response.Body.String(), recorder) {
+							t.Fatalf("POST %s as %s = %d %s, want %d %s without %s", path, login, response.Code, response.Body, want, row.refusal, recorder)
+						}
+					}
+				}
+			}
+		})
+	}
+}
+
 func TestLegionCIRunLeavesTheAgentResultInCharge(t *testing.T) {
 	t.Parallel()
 	for _, repo := range []string{"cybermonklabs/legion", "acme/widgets"} {

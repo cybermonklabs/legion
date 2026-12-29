@@ -38,6 +38,7 @@ const (
 
 	accessCaseLastWriter    = "dave@example.com"
 	accessCaseReadSession   = "ses_accesscasesread"
+	accessCaseListSession   = "ses_accesscaseslist"
 	accessCaseReadToken     = "a-read-only-token-of-a-full-member"
 	accessCasePublicX       = "PUBX"
 	accessCasePrivateX      = "PRIVX"
@@ -309,23 +310,23 @@ func (world *accessCaseWorld) placeOf(place accessCasePlace, login string) acces
 
 func (world *accessCaseWorld) seedListAsks(t *testing.T) {
 	t.Helper()
-	opened := world.send(t, namingToken, http.MethodPost, "/api/v1/issues/"+world.hidden.issue+"/asks", map[string]any{
-		"question": accessCaseListQuestion(privateTestProject),
-		"actor":    map[string]any{"kind": "session", "id": brokerTestSession},
-		"options":  []map[string]string{{"label": "Yes"}, {"label": "No"}},
-	})
-	requireTaken(t, "open the private project's list ask", opened, http.StatusCreated)
-	world.hidden.listAsk = decodeBody[model.Ask](t, opened).ID
-	world.shown.listAsk = openAskAs(t, world.handler, world.shown.issue, brokerTestSession, accessCaseListQuestion(brokerTestProject))
-	for _, ask := range []string{world.shown.listAsk, world.hidden.listAsk} {
-		answered := dispatchRequest(t, world.handler, http.MethodPost, "/api/v1/asks/"+ask+"/answer",
+	token := mintPersonalToken(t, world.handler, brokerTestPerson, "the list asks", nil, privateTestProject).Token
+	for _, place := range []*accessCasePlace{&world.shown, &world.hidden} {
+		opened := agentRequest(t, world.handler, http.MethodPost, "/api/v1/issues/"+place.issue+"/asks", map[string]any{
+			"question": accessCaseListQuestion(place.project),
+			"actor":    map[string]any{"kind": "session", "id": accessCaseListSession},
+			"options":  []map[string]string{{"label": "Yes"}, {"label": "No"}},
+		}, token)
+		requireTaken(t, "open the list ask of "+place.project, opened, http.StatusCreated)
+		place.listAsk = decodeBody[model.Ask](t, opened).ID
+		answered := dispatchRequest(t, world.handler, http.MethodPost, "/api/v1/asks/"+place.listAsk+"/answer",
 			map[string]any{"text": "The way is kept."}, brokerTestPerson)
-		requireTaken(t, "answer the list ask "+ask, answered, http.StatusOK)
+		requireTaken(t, "answer the list ask "+place.listAsk, answered, http.StatusOK)
 		if tag, err := world.database.Pool.Exec(context.Background(), `
 			update events set published_destinations = array[$2::text], published_at = now()
 			where type = 'ask.answered' and payload->>'id' = $1
-		`, ask, contracts.LegacyAgentSubject(brokerTestSession)); err != nil || tag.RowsAffected() != 1 {
-			t.Fatalf("mark the answer of %s delivered to %s: %s, %v", ask, brokerTestSession, tag, err)
+		`, place.listAsk, contracts.LegacyAgentSubject(accessCaseListSession)); err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("mark the answer of %s delivered to %s: %s, %v", place.listAsk, accessCaseListSession, tag, err)
 		}
 	}
 	askedOf := func(issue, of string) string {

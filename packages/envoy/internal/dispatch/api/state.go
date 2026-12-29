@@ -86,7 +86,7 @@ func (s *server) putUserState(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if actor, ok = actSessionFromBody(w, r, actor, input.Actor); !ok {
+	if actor, ok = s.actSessionFromBody(w, r, actor, input.Actor); !ok {
 		return
 	}
 	if err := lastReadSeqRefusal(input.LastReadSeq); err != nil {
@@ -221,7 +221,7 @@ type userAgentStates map[string]userAgentState
 
 const agentStateCutoffSkew = time.Minute
 
-const userAgentStatesQuery = `
+var userAgentStatesQuery = `
 	with recursive` + unreadDirectRepliesCTE + `,
 	unread as (
 		select session_id, count(*)::int as unread from unread_direct_replies group by session_id
@@ -295,12 +295,29 @@ type userAgentStateInput struct {
 	Pinned        *bool    `json:"pinned"`
 }
 
+const agentMarkEvent = "user_agent_state.updated"
+
 func userAgentStateEvent(actor model.Actor, sessionID string) model.Event {
 	return model.Event{
-		Type:    "user_agent_state.updated",
+		Type:    agentMarkEvent,
 		Actor:   actor,
 		Payload: model.UserAgentStateEventPayload{Login: actor.ID, SessionID: sessionID},
 	}
+}
+
+func (s *server) appendMarkEvent(ctx context.Context, tx pgx.Tx, event model.Event) (model.Event, error) {
+	if event.Type != agentMarkEvent {
+		return s.appendEvent(ctx, tx, event)
+	}
+	var appended model.Event
+	err := store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
+		var err error
+		store.QueueAsOwner(batch, store.OwnerRecordsAgentMarkEvent, func(batch *store.WriteBatch) {
+			err = s.deps.Events.QueueAppend(batch, event, func(written model.Event) { appended = written })
+		})
+		return err
+	})
+	return appended, err
 }
 
 func (s *server) putUserAgentState(w http.ResponseWriter, r *http.Request) {
@@ -344,7 +361,7 @@ func (s *server) writeUserAgentState(ctx context.Context, actor model.Actor, ses
 			return userAgentState{}, err
 		}
 	} else {
-		event, err := s.appendEvent(ctx, tx, userAgentStateEvent(actor, sessionID))
+		event, err := s.appendMarkEvent(ctx, tx, userAgentStateEvent(actor, sessionID))
 		if err != nil {
 			return userAgentState{}, err
 		}
@@ -432,21 +449,7 @@ func (s *server) writeUserAgentStateIn(ctx context.Context, tx pgx.Tx, actor mod
 		}
 	}
 	if len(readReplies) > 0 {
-		var foreign string
-		err := tx.QueryRow(ctx, `
-			select wanted.id::text from unnest($1::uuid[]) as wanted(id)
-			where not exists (
-				select 1 from messages
-				where messages.id = wanted.id
-				  and messages.author->>'kind' = 'session' and messages.author->>'id' = $2
-			)
-			limit 1
-		`, readReplies, sessionID).Scan(&foreign)
-		if err == nil {
-			return false, errorf(apicode.InvalidState,
-				"read_replies: %s is not a message session %s wrote", foreign, sessionID)
-		}
-		if !errors.Is(err, pgx.ErrNoRows) {
+		if err := refuseForeignReplies(ctx, tx, model.CanonicalLogin(actor.ID), sessionID, readReplies); err != nil {
 			return false, err
 		}
 		inserted, err := tx.Exec(ctx, `
@@ -474,6 +477,86 @@ func (s *server) writeUserAgentStateIn(ctx context.Context, tx pgx.Tx, actor mod
 		}
 	}
 	return announce, nil
+}
+
+// refuseForeignReplies refuses the first of replies that the session did not write. A reply whose writer is hidden from
+// the person counts only in their own conversation with that session, whoever wrote it, so the answer tells them no more
+// than the conversation does.
+func refuseForeignReplies(ctx context.Context, tx pgx.Tx, login, sessionID string, replies []string) error {
+	type wantedReply struct {
+		id     string
+		author *model.Actor
+	}
+	rows, err := tx.Query(ctx, `
+		select wanted.id::text, messages.author
+		from unnest($1::uuid[]) with ordinality as wanted(id, position)
+		left join messages on messages.id = wanted.id and messages.author->>'kind' = 'session'
+		order by wanted.position
+	`, replies)
+	if err != nil {
+		return fmt.Errorf("query the replies to mark as read: %w", err)
+	}
+	wanted, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (wantedReply, error) {
+		var reply wantedReply
+		err := row.Scan(&reply.id, &reply.author)
+		return reply, err
+	})
+	if err != nil {
+		return fmt.Errorf("read the replies to mark as read: %w", err)
+	}
+	var authors []model.Actor
+	for _, reply := range wanted {
+		if reply.author != nil {
+			authors = append(authors, *reply.author)
+		}
+	}
+	hides, err := hiddenActorsOf(ctx, tx, authors...)
+	if err != nil {
+		return err
+	}
+	var hidden, own []string
+	for _, reply := range wanted {
+		if reply.author != nil && hides(*reply.author) {
+			hidden = append(hidden, reply.id)
+		}
+	}
+	if len(hidden) != 0 {
+		if own, err = repliesInOwnConversation(ctx, tx, login, sessionID, hidden); err != nil {
+			return err
+		}
+	}
+	for _, reply := range wanted {
+		taken := reply.author != nil && reply.author.ID == sessionID
+		if slices.Contains(hidden, reply.id) {
+			taken = slices.Contains(own, reply.id)
+		}
+		if !taken {
+			return errorf(apicode.InvalidState, "read_replies: %s is not a message session %s wrote", reply.id, sessionID)
+		}
+	}
+	return nil
+}
+
+func repliesInOwnConversation(ctx context.Context, tx pgx.Tx, login, sessionID string, replies []string) ([]string, error) {
+	rows, err := tx.Query(ctx, `
+		with recursive above as (
+			select id as reply, in_reply_to, issue_key, target, author from messages where id = any($1::uuid[])
+			union all
+			select above.reply, m.in_reply_to, m.issue_key, m.target, m.author
+			from above join messages m on m.id = above.in_reply_to
+		)
+		select reply::text from above
+		where in_reply_to is null and issue_key is null and target = 'session:' || $2::text
+		  and author->>'kind' = 'user' and lower(author->>'id') = $3
+	`, replies, sessionID, login)
+	if err != nil {
+		return nil, fmt.Errorf("query the replies in the person's own conversation: %w", err)
+	}
+	own, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read the replies in the person's own conversation: %w", err)
+	}
+	return own, nil
 }
 
 type personMarksLock int

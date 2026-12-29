@@ -364,13 +364,11 @@ func (s *server) readMyReplies(r *http.Request, caller model.Actor, read myRepli
 		after = nil
 	}
 	wantReply, wantAgent := read.reply, read.agent && read.issue == "" && read.artifact == nil
-	if wantReply || after != nil {
-		credential, _, admitted := admittedCallerOf(r)
-		if !admitted {
-			return displaymodel.MyRepliesResponse{}, errNoAdmittedCaller
-		}
-		ctx = withRequestViewer(ctx, credential)
+	credential, _, admitted := admittedCallerOf(r)
+	if !admitted {
+		return displaymodel.MyRepliesResponse{}, errNoAdmittedCaller
 	}
+	ctx = withRequestViewer(ctx, credential)
 
 	login := model.CanonicalLogin(caller.ID)
 	response := displaymodel.MyRepliesResponse{Rows: []displaymodel.MyReplyRow{}, Offset: offset}

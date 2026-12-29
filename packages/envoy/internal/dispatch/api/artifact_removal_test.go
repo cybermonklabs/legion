@@ -185,8 +185,8 @@ func TestADeletedDocumentsRefusalNamesWhoAndWhen(t *testing.T) {
 	}
 	document.DeletedAt, document.DeletedBy = &at, &model.Actor{Kind: "session", ID: "ses-other"}
 	response := httptest.NewRecorder()
-	(&server{}).writeHandlerError(response, httptest.NewRequest(http.MethodGet, "/api/v1/artifacts/"+document.ID, nil),
-		artifactDeletedError(document))
+	request := httptest.NewRequestWithContext(asServer(t.Context()), http.MethodGet, "/api/v1/artifacts/"+document.ID, nil)
+	(&server{}).writeHandlerError(response, request, artifactDeletedError(document))
 	body := decodeBody[struct {
 		Code      string      `json:"code"`
 		DeletedAt time.Time   `json:"deleted_at"`

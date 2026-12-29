@@ -20,7 +20,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"thread is read whole by a credential holding the person scope, since the conversation is that person's own; " +
 			"every other credential names its session in session= and reads only one whose root targets that session or " +
 			"that it replied in (400 SESSION_REQUIRED, 403 THREAD_FORBIDDEN), a guard against reading another session's " +
-			"conversation by mistake, not an authorization boundary. An id written short - 8 characters or more of the " +
+			"conversation by mistake, not an authorization boundary. " + hiddenSessionReadScope + "An id written short - 8 characters or more of the " +
 			"hex digits and hyphens an id starts with - names the one message that carries it (409 ID_AMBIGUOUS where two " +
 			"or more do). 404 MESSAGE_NOT_FOUND for an id no message has.",
 		Handler:  s.getMessageV2,

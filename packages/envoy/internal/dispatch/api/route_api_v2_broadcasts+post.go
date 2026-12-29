@@ -9,9 +9,9 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		OwnerRules: []store.OwnerRule{store.OwnerWritesTextReferences},
+		OwnerRules: []store.OwnerRule{store.OwnerWritesTextReferences, store.OwnerStatesDerivedGraph},
 		Method:     http.MethodPost, Pattern: "/broadcasts", Caller: callerRule{Kind: callerPerson}, Versions: onlyV2,
-		Sight: sightUntilPrivate,
+		Sight: sightFiltered,
 		Description: "Send one message to many sessions, which needs the person scope: one " +
 			"targeted message per recipient under a shared broadcast, answered 201 once it is committed while each " +
 			"recipient's delivery runs behind the answer. A selected session the Envoy listener knows and that is not " +
@@ -21,7 +21,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"none of whose sessions can take it is 400 BROADCAST_EMPTY. A repeat under its Idempotency-Key answers 201 the " +
 			"broadcast the key made, every recipient's attempts as they stand and the first answer's exclusions. 400 " +
 			"BROADCAST_INPUT, INVALID_MESSAGE, CAP_EXCEEDED or DECISION_BLOCK_IN_BODY for a send it refuses, 503 " +
-			"ENVOY_UNAVAILABLE without a listener.",
+			"ENVOY_UNAVAILABLE without a listener." + hiddenSenderText,
 		Handler:  s.createBroadcastV2,
 		Resource: "broadcasts", Kind: kindCollection, Key: "{id}",
 		Body:   requestBody{Kind: bodyJSON, Type: createBroadcastV2Input{}},
@@ -33,6 +33,7 @@ var _ = declareRow(func(s *server) routeRow {
 			envoyUnreachableRefusal,
 			{Condition: apicode.BroadcastInputInvalid, Code: apicode.BroadcastInput},
 			{Condition: apicode.BroadcastReachesNobody, Code: apicode.BroadcastEmpty},
+			{Condition: apicode.SenderProjectHidden, Code: apicode.SessionProjectHidden},
 		},
 	}
 })
