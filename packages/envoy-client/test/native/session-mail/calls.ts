@@ -196,8 +196,7 @@ export class Calls {
     if (unknown !== undefined || !this.ledger.settle(connection.session))
       return { state: "unknown", retry_after_ms: unknown ?? 1_000 };
     this.lists.takeOff(connection.session);
-    const current = this.ledger.current(connection.session);
-    const record = this.ledger.record(connection.session);
+    const { record, current, takenOff } = this.ledger.view(connection.session);
     const { state } = this.ledger;
     return {
       state: "known",
@@ -206,7 +205,7 @@ export class Calls {
       list_seq: current === undefined || current.ended ? null : current.list.list_seq,
       list_read: current !== undefined && !current.ended,
       newest: new Map([[connection.session, this.ledger.newest(connection.session)?.seq ?? 0n]]),
-      taken_off: current?.list.taken_off ?? new Map(),
+      taken_off: takenOff,
       gaps: record.gaps.length > 0,
       given_again: false,
       replaces_wanted: record.stated_records_id !== state.records.id,

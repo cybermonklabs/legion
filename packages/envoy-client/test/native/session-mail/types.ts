@@ -137,6 +137,7 @@ export interface SessionRecord {
     readonly log_id: string;
     readonly above?: bigint;
     readonly below?: bigint;
+    readonly every?: true;
     readonly since: number;
   };
 }
