@@ -60,7 +60,7 @@
 #       at multiple M with 30% free: ceil(G × M / 0.7) Gi, G the source's size on disk in GiB
 #       (production's dispatch database, 642.6 GiB on 2026-12-18, until a restored dump's size is
 #       known); state.json keeps M, and copy refuses a chosen multiple above it.
-#       Budget 63.25 CPUs, 269.31Gi of memory and 14.5Gi of ephemeral storage for the default
+#       Budget 63.25 CPUs, 269.31Gi of memory and 19.5Gi of ephemeral storage for the default
 #       32-vCPU Postgres copy. These are the sums of container requests in manifests/, including
 #       the pprof sidecar and the reloader on each of the three NATS pods. The 9 pods count
 #       Postgres, Dispatch, the listener, the issuer, three NATS pods, nats-box and the runner.
@@ -454,8 +454,10 @@
 #       so the sampler reaches each
 #       Dispatch process on its API port, 8766, where Dispatch serves /metrics (the copy's Dispatch
 #       carries DISPATCH_FINAL_METRICS_LOG=1 where its build lists that setting, up's help), follows
-#       each Dispatch pod's log for its life (kubectl logs -f, a pod a rollout or kill replaces its
-#       own file), starts the per-process sampler (loadgen scrape-processes) and loadgen
+#       each Dispatch pod's log for its life (kubectl logs -f into the gzip file
+#       <step>/final-metrics-<pod>.log, a pod a rollout or kill replaces its own file; a follow that
+#       brings no line while the pod logs on starts again from its last line, and the run's log says
+#       how often), starts the per-process sampler (loadgen scrape-processes) and loadgen
 #       pg-statements (statements and the lock waits) at the window's start, runs loadgen run
 #       -source mix with the mix, the copy's copy.json and the copy's DSN, sends pg-statements its
 #       SIGTERM at the measured window's end before the drain, keeps every Dispatch process up for a
@@ -1498,6 +1500,7 @@ RUNJOB_SERVICE_ACCOUNT=dispatch-scratch-runner
 RUNJOB_CLUSTER_SH=/usr/local/bin/cluster.sh
 RUNJOB_CPU_REQUEST=500m RUNJOB_CPU_LIMIT=1
 RUNJOB_MEM_REQUEST=512Mi RUNJOB_MEM_LIMIT=1Gi
+RUNJOB_EPHEMERAL=5Gi
 RUNJOB_SAMPLE_SCRATCH=""
 ACCOUNT_TOKEN_AUDIENCE=envoy-listener-loadtest
 ACCOUNT_TOKEN_LIFETIME=168h
@@ -1590,6 +1593,24 @@ REPLAY_SCRAPE_INTERVAL=5
 REPLAY_DRAIN_SECONDS=60
 REPLAY_LOG_PIDS=()
 REPLAY_LOG_SEEN=" "
+# The kubelet rotates a busy pod's log every 8 to 15 s and gives a new follow only the newest file,
+# so a follow that missed a rotation has to start again before the next one.
+REPLAY_LOG_SILENT_SECONDS=3 REPLAY_LOG_QUIET_SECONDS=10
+# From the follows of replay_log_follows, each line of the log once and without the kubelet's time. The
+# mark after a follow also ends the line that the follow was cut in, which the next follow gives whole.
+# shellcheck disable=SC2016 # awk's variables
+REPLAY_LOG_LINES='
+/\001$/ { again = 1; next }
+match($0, /^[0-9]+-[0-9]+-[0-9]+T[0-9:.]+Z /) {
+  at = substr($0, 1, RLENGTH - 1)
+  if (again && at <= last) next
+  again = 0
+  last = at
+  $0 = substr($0, RLENGTH + 1)
+  second = substr(at, 1, 19)
+  if (second > newest) { newest = second; print newest >newest_file; close(newest_file) }
+}
+{ print }'
 declare -A REPLAY_POD_DEPLOYMENT=() REPLAY_POD_ADDRESS=()
 REPLAY_POD_WATCH_PID="" REPLAY_POD_PARSE_PID=""
 declare -A PG_LOG_FOLLOW_PIDS=() PG_LOG_FOLLOW_RESTARTS=()
@@ -6996,29 +7017,91 @@ replay_dispatch_pods() {
     jq -r '.items[] | select(.metadata.deletionTimestamp == null) | .metadata.name'
 }
 
+# replay_log_lines POD STARTED NEWEST: POD's log for the life of its container that started at STARTED,
+# or that runs where STARTED is empty. NEWEST names the file that holds the newest line's second, and
+# NEWEST.again gets how often a follow was started again.
+replay_log_lines() {
+  : >"$3"
+  # Without -W interactive, mawk reads no line of a pipe before its buffer is full.
+  replay_log_follows "$@" | awk -W interactive -v newest_file="$3" "$REPLAY_LOG_LINES"
+}
+
+# A follow is asked about once it has been silent for ask seconds.
+replay_log_follows() {
+  local pod=$1 started=$2 newest=$3 log=(kubectl -n "$NS" logs "$1" -c envoy-dispatch) follow at=1970-01-01T00:00:00 second running line silent=0 ask=$REPLAY_LOG_SILENT_SECONDS again=0
+  set +e
+  "${log[@]}" -f --timestamps 2>&1 &
+  follow=$!
+  while :; do
+    if read -r second <"$newest" && [ "$second" != "$at" ]; then at=$second silent=0 ask=$REPLAY_LOG_SILENT_SECONDS; fi
+    if [ -n "$follow" ] && ! kill -0 "$follow" 2>/dev/null; then
+      replay_log_follow_end
+      silent=$ask
+    fi
+    if ((silent < ask)); then
+      sleep 1
+      silent=$((silent + 1))
+      continue
+    fi
+    ask=$((silent + (${#follow} > 0 ? REPLAY_LOG_QUIET_SECONDS : REPLAY_LOG_SILENT_SECONDS)))
+    running=$(kube_for 20 get pods -l "$RUN_LABEL=$RUN,$ROLE_LABEL=dispatch" -o json |
+      jq -r --arg p "$pod" '[.items[] | select(.metadata.name == $p) | .status.containerStatuses[]? | select(.name == "envoy-dispatch") | .state.running.startedAt // empty][0] // ""') || continue
+    started=${started:-$running}
+    if [ -z "$running" ] || [ "$running" != "$started" ]; then
+      replay_log_follow_end
+      [ -n "$running" ] || "${log[@]}" --since-time="${at}Z" --timestamps 2>/dev/null
+      printf '\001\n'
+      return 0
+    fi
+    line=$(kube_for 20 "${log[@]:3}" --tail=1 --timestamps 2>/dev/null)
+    [[ $line =~ ^[0-9-]+T[0-9:]{8} ]] || continue
+    ! read -r second <"$newest" || at=$second
+    [[ ${BASH_REMATCH[0]} > $at ]] || continue
+    replay_log_follow_end
+    again=$((again + 1)) silent=0 ask=$REPLAY_LOG_SILENT_SECONDS
+    printf '%s\n' "$again" >"$newest.again"
+    "${log[@]}" -f --timestamps --since-time="${at}Z" 2>&1 &
+    follow=$!
+  done
+}
+
+replay_log_follow_end() {
+  [ -n "$follow" ] || return 0
+  kill -KILL "$follow" 2>/dev/null
+  wait "$follow" 2>/dev/null
+  follow=""
+  printf '\001\n'
+}
+
 replay_logs_follow() {
-  local name=$1 dir=$2 pod dep ip file
-  while IFS='|' read -r pod dep ip; do
+  local name=$1 dir=$2 pod dep ip started file
+  while IFS='|' read -r pod dep ip started; do
     [ -n "$pod" ] || continue
     [[ $REPLAY_LOG_SEEN == *" $pod "* ]] && continue
     REPLAY_LOG_SEEN+="$pod "
     REPLAY_POD_DEPLOYMENT[$pod]=$dep
     REPLAY_POD_ADDRESS[$pod]=${ip:+$ip:$REPLAY_METRICS_PORT}
     file=$dir/final-metrics-$pod.log
-    kubectl -n "$NS" logs "$pod" -c envoy-dispatch -f >"$file" 2>&1 &
+    replay_log_lines "$pod" "$started" "$RUN_DIR/tmp/follow-$name-$pod" | gzip -6 >"$file" &
     REPLAY_LOG_PIDS+=("$!")
-    note "replay-mix $name: following $pod's log into ${file##*/} for its final metrics lines"
+    note "replay-mix $name: following $pod's log into ${file##*/}, compressed, for its final metrics lines"
   done < <(kube get pods -l "$RUN_LABEL=$RUN,$ROLE_LABEL=dispatch" -o json |
-    jq -r --arg l "$DEPLOYMENT_LABEL" '.items[] | select(.metadata.deletionTimestamp == null) | [.metadata.name, (.metadata.labels[$l] // ""), (.status.podIP // "")] | join("|")')
+    jq -r --arg l "$DEPLOYMENT_LABEL" '.items[] | select(.metadata.deletionTimestamp == null) | [.metadata.name, (.metadata.labels[$l] // ""), (.status.podIP // ""),
+      ([.status.containerStatuses[]? | select(.name == "envoy-dispatch") | .state.running.startedAt // empty][0] // "")] | join("|")')
 }
 
 replay_logs_stop() {
-  local pid
+  local name=$1 pid pod again counts=""
   for pid in ${REPLAY_LOG_PIDS[@]+"${REPLAY_LOG_PIDS[@]}"}; do
     [ -n "$pid" ] || continue
     wait "$pid" 2>/dev/null || true
   done
   REPLAY_LOG_PIDS=()
+  for pod in $REPLAY_LOG_SEEN; do
+    again=$(cat -- "$RUN_DIR/tmp/follow-$name-$pod.again" 2>/dev/null) || again=0
+    counts+="${counts:+, }$pod $again"
+  done
+  note "replay-mix $name: how often the follow of each Dispatch pod's log was started again, since the pod logged on and the follow did not: ${counts:-no pod was followed}"
 }
 
 settings_lacking() {
@@ -8103,7 +8186,7 @@ replay_mix_run() {
       scale_to "$stopd" 0 "" "$DEPLOYMENT_LABEL=$stopd"
     fi
   done
-  replay_logs_stop
+  replay_logs_stop "$name"
   stub_embed_stop "replay-mix $name"
   runner_stop "stub-legion-$name" TERM || note "replay-mix $name: stopping the Legion daemons' stand-in returned non-zero"
   if [ -n "$(state '.github_fake // empty | .latency')" ]; then
@@ -8474,7 +8557,7 @@ cmd_run_job() {
     --arg name "$name" --arg ns "$NS" --arg image "$image" --argjson deadline "$deadline" \
     --arg issue "$LEGION_ISSUE" --arg clustersh "$RUNJOB_CLUSTER_SH" --arg sa "$RUNJOB_SERVICE_ACCOUNT" \
     --arg cpureq "$RUNJOB_CPU_REQUEST" --arg memreq "$RUNJOB_MEM_REQUEST" \
-    --arg cpulim "$RUNJOB_CPU_LIMIT" --arg memlim "$RUNJOB_MEM_LIMIT" \
+    --arg cpulim "$RUNJOB_CPU_LIMIT" --arg memlim "$RUNJOB_MEM_LIMIT" --arg ephemeral "$RUNJOB_EPHEMERAL" \
     --arg runlabel "$RUN_LABEL" --arg mountdir "$mountdir" --arg cmname "$cmname" \
     --argjson args "$args_json" --argjson hasfiles "$has_files" --argjson fileitems "$file_items" '
     {
@@ -8494,7 +8577,7 @@ cmd_run_job() {
                 {name: "LOADTEST_JOB_DEADLINE_SECONDS", value: ($deadline | tostring)},
                 {name: "POD_UID", valueFrom: {fieldRef: {fieldPath: "metadata.uid"}}}
               ],
-              resources: {requests: {cpu: $cpureq, memory: $memreq}, limits: {cpu: $cpulim, memory: $memlim}}
+              resources: {requests: {cpu: $cpureq, memory: $memreq, "ephemeral-storage": $ephemeral}, limits: {cpu: $cpulim, memory: $memlim, "ephemeral-storage": $ephemeral}}
             }]
           }
         }

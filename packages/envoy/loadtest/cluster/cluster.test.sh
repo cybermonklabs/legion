@@ -1525,6 +1525,45 @@ case $verb in
           echo 'migrate: completed release build fake'
         fi
         ;;
+      # A Dispatch pod's followed log (-f), its last line (--tail=1) or its lines from a second on
+      # (--since-time), each behind the kubelet's time for it under --timestamps. FAKE_DIR/livelog.POD,
+      # where a part writes one, is the pod's whole log with those times, and livelog.POD.follows says
+      # how its next follows go, one a line and each used once: "N stall" gives the log's first N lines
+      # and the start of the next, then nothing until it is killed; "N cut" gives them and ends. A
+      # follow with no such line gives the whole log and ends once the listing holds the pod no more.
+      # With no livelog the log is one line, and a follow ends once it is printed.
+      *" -c envoy-dispatch -f "* | *" -c envoy-dispatch --tail=1 --timestamps "* | *" -c envoy-dispatch --since-time="*)
+        pod=$(awk '{ for (i = 1; i < NF; i++) if ($i == "logs") { print $(i + 1); exit } }' <<<"$*")
+        live=$FAKE_DIR/livelog.$pod since="" tail=0 times=false follows=false most=0 how=""
+        for a in "$@"; do
+          case $a in
+            -f) follows=true ;;
+            --timestamps) times=true ;;
+            --tail=1) tail=1 ;;
+            --since-time=*) since=${a#*=} ;;
+          esac
+        done
+        if "$follows" && [ -s "$live.follows" ]; then
+          read -r most how <"$live.follows"
+          sed -i 1d "$live.follows"
+        fi
+        if [ -f "$live" ]; then
+          cat -- "$live"
+        else
+          echo 'time=2026-12-22T10:00:00Z level=INFO msg="outbox: published 12"'
+        fi | awk -v live="$([ ! -f "$live" ] || echo 1)" -v since="${since%Z}" -v tail="$tail" -v times="$times" -v most="$most" '
+          !live { $0 = sprintf("2026-12-22T10:%02d:%02d.000000000Z ", NR / 60, NR % 60) $0 }
+          substr($0, 1, 19) < since { next }
+          { line = times == "true" ? $0 : substr($0, index($0, " ") + 1) }
+          most && NR > most { printf "%s", substr(line, 1, 60); exit }
+          !tail { print line }
+          END { if (tail) print line }'
+        if ! "$follows" || [ "$how" = cut ] || [ ! -f "$live" ]; then exit 0; fi
+        while [ "$how" = stall ] || grep -qF "\"$pod\"" "$FAKE_DIR/pods.role.dispatch.json"; do
+          [ -d "$FAKE_DIR" ] || break
+          read -r -t 0.1 || :
+        done <>"$FAKE_DIR/sample-hold"
+        ;;
       # A Dispatch pod's log with kubectl's timestamps: FAKE_DIR/podlog.POD where a part writes one.
       *" -c envoy-dispatch --timestamps "*)
         pod=$(awk '{ for (i = 1; i < NF; i++) if ($i == "logs") { print $(i + 1); exit } }' <<<"$*")
@@ -2393,7 +2432,7 @@ reset_fake() {
     "$fake/guard-runs" "$fake/rank-clone-runs" "$fake/rank-clone-done" "$fake/copy-full-failed" "$fake/reuse-checks" \
     "$fake/drive-job.log" "$fake/drive-credentials" "$fake/drive-term" "$fake/drive-term-at" "$fake/drive-pod-wait-polls" "$fake/drive-lost" "$fake/drive-end" \
     "$fake/pods.role.drive.json" "$fake/cgroup-merge-roles.log" \
-    "$fake/pods.role.restore.json" "$fake/restore-job.log" "$fake/restore-runs" "$fake/restore-stdin" "$fake/restore-source" "$fake/pod-cpu.log" "$fake"/podlog.* \
+    "$fake/pods.role.restore.json" "$fake/restore-job.log" "$fake/restore-runs" "$fake/restore-stdin" "$fake/restore-source" "$fake/pod-cpu.log" "$fake"/podlog.* "$fake"/livelog.* \
     "$fake/dispatch-delete.log" "$fake/replay-ids-move.sql" "$fake/fixture-preparation.sql" "$fake/mix-credentials-runs" \
     "$fake"/job.migrate-* "$fake/jobs.yaml" "$fake/job-events.log" "$fake/term-sent" "$fake/seed-migrated" "$fake/runner-running" \
     "$fake/run-objects.json" "$fake/events.json" \
@@ -3270,6 +3309,9 @@ pass "up stops before any manifest when loadgen oidc-mint fails or answers a tok
   for setting in "${POOL_SETTINGS[@]}"; do
     values+=("$setting=")
   done
+  out=$(render_manifest "$MANIFESTS/runner.yaml" "${values[@]}" OMP_SESSION=)
+  [ "$(grep -cx '              ephemeral-storage: 10Gi' <<<"$out")" = 2 ] && grep -qx '            sizeLimit: 8Gi' <<<"$out" ||
+    fail "runner.yaml does not size /work at 8Gi within 10Gi of ephemeral storage: $(grep -n 'sizeLimit\|ephemeral-storage' <<<"$out")"
   manifests=(secrets.yaml.tmpl postgres.yaml nats.yaml oidc-issuer.yaml listener.yaml dispatch.yaml runner.yaml stub-identity.yaml)
   values+=("OMP_SESSION=$session_id")
   for m in "${manifests[@]}"; do
@@ -4966,6 +5008,10 @@ cmp -s "$fake/runner/work/steps/smoke/production-peak.json" "$peak_file" ||
 grep -q 'name: DISPATCH_FINAL_METRICS_LOG' "$fake/applied.yaml" || fail "the copy's Dispatch does not carry DISPATCH_FINAL_METRICS_LOG"
 grep -q 'name: dispatch-pods' "$fake/applied.yaml" || fail "replay-mix did not apply the headless Service dispatch-pods"
 grep -q -- 'logs dispatch-5d9c -c envoy-dispatch -f' "$fake/kubectl.log" || fail "replay-mix did not follow the Dispatch pod's log"
+for v in "$run_dir/steps/smoke" "$fake/runner/work/steps/smoke"; do
+  gzip -dc -- "$v/final-metrics-dispatch-5d9c.log" | grep -qxF 'time=2026-12-22T10:00:00Z level=INFO msg="outbox: published 12"' ||
+    fail "replay-mix kept no gzip copy of the Dispatch pod's log as the pod wrote it in $v"
+done
 svc=$(rline 'apply'); scrape=$(rline 'scrape-processes'); pgstart=$(rline 'pg-statements')
 run_at=$(rline 'run -source mix'); pgstop=$(rline2 pg-smoke 'kill -TERM'); scrapestop=$(rline2 scrape-smoke 'kill -TERM')
 scale0=$(rline 'scale deployment dispatch --replicas 0'); judge=$(rline 'loadgen judge-input'); jobfiles=$(rline 'job-files')
@@ -5121,7 +5167,7 @@ since_s=$(date -u -d "$since" +%s 2>/dev/null) || since_s=0
   jq -e --arg s "$since" '.stage == "window" and .from == $s and .log == "postgres.log"' "$fake/runner/work/steps/podcpu/postgres-window.json" >/dev/null; } ||
   fail "replay-mix on the pod did not keep the followed postgres.log in the step and put the same file, with its window span, into the runner's step directory: $(cat "$fake/runner/work/steps/podcpu/postgres-window.json" 2>&1)"
 base=$(wc -l <"$fake/kubectl.log")
-FAKE_RUNNER_WORK_BYTES=$((4 << 30)) run_cluster replay-mix --namespace "$ns" podfull --mix "$replay_mix_file" "${embed_args[@]}" \
+FAKE_RUNNER_WORK_BYTES=$((8 << 30)) run_cluster replay-mix --namespace "$ns" podfull --mix "$replay_mix_file" "${embed_args[@]}" \
   --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m
 ((RC == 0)) || fail "replay-mix on the pod with a full runner exited $RC: $(cat "$tmp/out")"
 { [ -s "$run_dir/steps/podfull/postgres.log" ] && [ ! -e "$fake/runner/work/steps/podfull/postgres.log" ] && [ -n "$(rline 'loadgen judge-input')" ] &&
@@ -5145,6 +5191,70 @@ run_cluster down --namespace "$ns"
 pass "replay-mix on the copy's Postgres pod writes db-cpu.json from the run's cgroup samples over the step's window and ships it with job-files, and follows postgres-0's log from before the replay's run to after its window into postgres.log, putting it and its span postgres-window.json into the runner's step before judge-input where the runner's /work has room for it, keeping it in the step where it has none, and keeping none where the follower ended before the window's end, with the reason in the span either way; no follower outlives the run"
 }
 
+# followed_logs_check: the follows of four Dispatch pods' logs. dispatch-busy's first follow falls
+# silent within a second that holds three lines, and within a line; its second is cut within a line;
+# its third ends with the pod. dispatch-quiet logs one line and then nothing, and its follow does not
+# end with the pod. dispatch-anew's container ends, and the one that replaces it logs too.
+# dispatch-last's follow is silent before the last line of a pod that is gone when it is asked about.
+followed_logs_check() {
+  local dir=$tmp/followed-logs pod tries calls
+  mkdir -p "$dir/run/tmp" "$dir/step"
+  followed_line() { printf '%sZ time=%sZ level=INFO msg="dispatch: request" method=GET route=/api/v1/issues/{key} n=%s\n' "$1" "${1%??????}" "$2"; }
+  followed_pods() {
+    jq -n '{items: [$ARGS.positional[] | split("=") | {metadata: {name: .[0], labels: {"dispatch-loadtest/deployment": "dispatch"}},
+      status: {podIP: "10.1.2.3", containerStatuses: [{name: "envoy-dispatch", state: {running: {startedAt: .[1]}}}]}}]}' --args "$@" >"$fake/pods.role.dispatch.json.new"
+    mv -- "$fake/pods.role.dispatch.json.new" "$fake/pods.role.dispatch.json"
+  }
+  followed_wait() {
+    for ((tries = 0; tries < 200; tries++)); do
+      ! "${@:2}" || return 0
+      sleep 0.05
+    done
+    fail "$1: $(grep -F ' logs ' "$fake/kubectl.log" | tail -n 20)"
+  }
+  followed_calls() { [ "$(grep -cE -- "logs $1 -c envoy-dispatch $2" "$fake/kubectl.log")" -ge "$3" ]; }
+  : >"$fake/kubectl.log"
+  followed_line 2026-12-28T10:00:01.000000001 1 >"$fake/livelog.dispatch-busy"
+  for ((tries = 2; tries <= 4; tries++)); do followed_line "2026-12-28T10:00:02.00000000$tries" "$tries"; done >>"$fake/livelog.dispatch-busy"
+  for ((tries = 5; tries <= 12; tries++)); do followed_line "2026-12-28T10:00:$((tries + 5)).000000000" "$tries"; done >>"$fake/livelog.dispatch-busy"
+  printf '3 stall\n8 cut\n' >"$fake/livelog.dispatch-busy.follows"
+  for pod in quiet anew last; do followed_line 2026-12-28T10:00:01.000000001 1 >"$fake/livelog.dispatch-$pod"; done
+  followed_line 2026-12-28T10:00:01.000000002 2 >>"$fake/livelog.dispatch-last"
+  printf '1 cut\n' >"$fake/livelog.dispatch-anew.follows"
+  printf '1 stall\n' | tee "$fake/livelog.dispatch-quiet.follows" >"$fake/livelog.dispatch-last.follows"
+  (
+    # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
+    source "$cluster"
+    NS=$ns RUN=$run RUN_DIR=$dir/run REPLAY_LOG_SILENT_SECONDS=2 REPLAY_LOG_QUIET_SECONDS=3
+    # Every nap is 50 ms, and none ends before the pods are as their follows are to find them.
+    sleep() {
+      while read -r -t 0.05 <>"$fake/sample-hold" || [ ! -e "$tmp/followed-logs/ask" ]; do :; done
+    }
+    followed_pods dispatch-busy=1 dispatch-quiet=1 dispatch-anew=1 dispatch-last=1
+    replay_logs_follow followed "$dir/step"
+    followed_pods dispatch-busy=1 dispatch-quiet=1 dispatch-anew=2
+    followed_line 2026-12-28T10:00:09.000000001 2 >>"$fake/livelog.dispatch-anew"
+    : >"$tmp/followed-logs/ask"
+    followed_wait "a follow that brings no line while its pod logs on was not started again from its last line, nor one that was cut" \
+      followed_calls dispatch-busy '-f .*--since-time=2026-12-28T10:00:1[0-9]Z' 1
+    followed_wait "a quiet pod's log was not asked for its last line" followed_calls dispatch-quiet '--tail=1 --timestamps' 2
+    followed_pods
+    replay_logs_stop followed
+  ) >"$dir/said" 2>&1 || fail "following the Dispatch pods' logs failed: $(cat "$dir/said")"
+  for pod in busy quiet anew last; do
+    gzip -dc -- "$dir/step/final-metrics-dispatch-$pod.log" >"$dir/$pod" || fail "the kept log of dispatch-$pod is no whole gzip stream after the stop"
+  done
+  for pod in busy last; do
+    cut -d' ' -f2- "$fake/livelog.dispatch-$pod" | cmp - "$dir/$pod" || fail "the kept log of dispatch-$pod does not hold each line of its pod once: $(cat "$dir/$pod")"
+  done
+  for pod in quiet anew; do
+    head -n1 "$fake/livelog.dispatch-$pod" | cut -d' ' -f2- | cmp - "$dir/$pod" || fail "the kept log of dispatch-$pod is not its container's one line: $(cat "$dir/$pod")"
+    calls=$(grep -c "logs dispatch-$pod -c envoy-dispatch -f" "$fake/kubectl.log")
+    [ "$calls" = 1 ] || fail "dispatch-$pod's log was followed $calls times, though its container logged nothing more"
+  done
+  grep -qF 'dispatch-busy 2, dispatch-quiet 0, dispatch-anew 0, dispatch-last 0' "$dir/said" || fail "no note says how often each follow was started again: $(cat "$dir/said")"
+}
+
 part_replay_mix_fault_delay() {
 replay_mix_setup "$tmp/root-replay-mix-fault-delay"
 run_cluster replay-mix --namespace "$ns" fd --mix "$replay_mix_file" "${embed_args[@]}" \
@@ -5159,6 +5269,7 @@ run_at=$(rline 'run -source mix')
 ((se < run_at)) || fail "--fault-delay set the hook after the run started (set env $se, run $run_at)"
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after replay-mix --fault-delay exited $RC: $(cat "$tmp/out")"
+followed_logs_check
 pass "replay-mix --fault-delay: the route-delay hook set on Dispatch with DISPATCH_TEST_HOOKS=1 before the run, and no plant hook"
 }
 
@@ -5490,8 +5601,8 @@ jq -e --arg i "$LEGION_ISSUE" '[.spec.template.spec.containers[0].env[] | select
   fail "run-job's container does not carry LEGION_ISSUE from the printing shell: $(jq -c '.spec.template.spec.containers[0].env' <<<"$job")"
 jq -e '.spec.activeDeadlineSeconds as $d | [.spec.template.spec.containers[0].env[] | select(.name == "LOADTEST_JOB_DEADLINE_SECONDS")][0].value == ($d | tostring)' <<<"$job" >/dev/null ||
   fail "run-job's container does not carry the Job's activeDeadlineSeconds as LOADTEST_JOB_DEADLINE_SECONDS: $(jq -c '.spec.template.spec.containers[0].env' <<<"$job")"
-jq -e '.spec.template.spec.containers[0].resources.requests.cpu and .spec.template.spec.containers[0].resources.limits.memory' <<<"$job" >/dev/null ||
-  fail "run-job's container names no resources"
+jq -e '.spec.template.spec.containers[0].resources == {requests: {cpu: "500m", memory: "512Mi", "ephemeral-storage": "5Gi"}, limits: {cpu: "1", memory: "1Gi", "ephemeral-storage": "5Gi"}}' <<<"$job" >/dev/null ||
+  fail "run-job's container does not ask for its CPU, its memory and 5Gi of ephemeral storage, which hold the Dispatch pods' logs: $(jq -c '.spec.template.spec.containers[0].resources' <<<"$job")"
 [ "$(jq '[.. | objects | select(has("serviceAccountName"))] | length' <<<"$doc")" = 1 ] ||
   fail "run-job's manifest names a ServiceAccount more than once"
 ! grep -qiE 'secretKeyRef|BEGIN [A-Z ]*PRIVATE KEY|password:' "$tmp/out" || fail "run-job's YAML holds a secret value: $(cat "$tmp/out")"

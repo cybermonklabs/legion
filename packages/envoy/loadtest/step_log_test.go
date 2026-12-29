@@ -91,7 +91,7 @@ func TestJudgeInputRefusesACompressedPodLogCutOff(t *testing.T) {
 	t.Parallel()
 	before, atStop := podLogText()
 	whole := gzipText(t, before, atStop)
-	for _, cut := range []int{1, 20, len(whole) / 2} {
+	for _, cut := range []int{1, 20, len(whole) / 2, len(whole) - 5} {
 		dir := judgeInputFixture(t)
 		if err := os.WriteFile(filepath.Join(dir, "final-metrics-pod.log"), whole[:len(whole)-cut], 0o600); err != nil {
 			t.Fatal(err)
@@ -100,5 +100,26 @@ func TestJudgeInputRefusesACompressedPodLogCutOff(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "final-metrics-pod.log") || !errors.Is(err, io.ErrUnexpectedEOF) {
 			t.Errorf("a compressed log short of its last %d bytes gave the error %v, want one that names the log and its unexpected end", cut, err)
 		}
+	}
+}
+
+func TestTheSizingReadsTheBootLineOfACompressedPodLog(t *testing.T) {
+	t.Parallel()
+	const boot = `time=2026-12-01T11:50:00Z level=INFO msg="dispatch: roles" roles=all shared=32 rooms=4 connections=87` + "\n"
+	path := filepath.Join(t.TempDir(), "final-metrics-pod.log")
+	write := func(log []byte) {
+		t.Helper()
+		if err := os.WriteFile(path, log, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(gzipText(t, boot))
+	if connections, sizes, found, err := readRolesBootLine(path); err != nil || !found || connections != 87 || sizes["shared"] != 32 {
+		t.Errorf("the boot line reads as %d connections, sizes %v, found %t and the error %v, want 87 and the shared pool's 32", connections, sizes, found, err)
+	}
+	whole := gzipText(t, strings.Repeat("another line\n", 9))
+	write(whole[:len(whole)-1])
+	if _, _, _, err := readRolesBootLine(path); !errors.Is(err, io.ErrUnexpectedEOF) || !strings.Contains(err.Error(), "final-metrics-pod.log") {
+		t.Errorf("a log cut before any boot line gave the error %v, want one that names the log and its unexpected end", err)
 	}
 }
