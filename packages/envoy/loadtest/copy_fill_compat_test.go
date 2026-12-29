@@ -60,7 +60,7 @@ func fillCompatibilityExpected(t *testing.T, commit, file string) []any {
 
 func TestOldSearchFillMatchesEachTargetWorker(t *testing.T) {
 	t.Parallel()
-	for _, commit := range []string{"0840161", "f860341"} {
+	for _, commit := range fillCompatibilityServers(t) {
 		t.Run(commit, func(t *testing.T) {
 			t.Parallel()
 			db := openFillCompatibilityDatabase(t, commit)
@@ -139,7 +139,7 @@ func TestOldSearchFillMatchesEachTargetWorker(t *testing.T) {
 
 func TestCopyTargetTriggersReplaceTheOtherSixFills(t *testing.T) {
 	t.Parallel()
-	for _, commit := range []string{"0840161", "f860341"} {
+	for _, commit := range fillCompatibilityServers(t) {
 		t.Run(commit, func(t *testing.T) {
 			t.Parallel()
 			db := openFillCompatibilityDatabase(t, commit)
@@ -172,7 +172,7 @@ func TestCopyTargetTriggersReplaceTheOtherSixFills(t *testing.T) {
 
 func TestOldFillSQLCompatibilityMatrix(t *testing.T) {
 	t.Parallel()
-	for _, commit := range []string{"0840161", "f860341"} {
+	for _, commit := range fillCompatibilityServers(t) {
 		t.Run(commit, func(t *testing.T) {
 			t.Parallel()
 			db := openFillCompatibilityDatabase(t, commit)
@@ -190,7 +190,17 @@ func TestOldFillSQLCompatibilityMatrix(t *testing.T) {
 			}
 			for _, fill := range fills {
 				t.Run(fill.name, func(t *testing.T) {
-					if commit == "f860341" {
+					var cursor bool
+					relation := map[string]string{
+						"search_items": "search_items_fill", "document_search": "document_search_backfill",
+						"embedding_project_key": "embeddings_project_key_backfill", "priority_members": "priority_members_fill",
+						"priority_fields": "priority_members_fields_fill", "priority_order": "priority_members_order_fill",
+						"issue_resolved": "issue_resolved_fill",
+					}[fill.name]
+					if err := db.Pool.QueryRow(t.Context(), `select to_regclass($1) is not null`, "public."+relation).Scan(&cursor); err != nil {
+						t.Fatal(err)
+					}
+					if !cursor {
 						if _, err := fill.run(t.Context()); err == nil || !strings.Contains(err.Error(), "does not exist") {
 							t.Fatalf("old fill on dropped cursor: %v, want missing relation", err)
 						}
