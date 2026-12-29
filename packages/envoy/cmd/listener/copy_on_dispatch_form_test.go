@@ -336,15 +336,15 @@ func TestACopyThatNoReadReturnsIsReportedWhereItLies(t *testing.T) {
 	t.Cleanup(client.Close)
 	agent, form := contracts.LegacyAgentSubject, func(session string) string { return formSubject(t, formProject, session) }
 	elsewhere := func(session string) string { return formSubject(t, "PRIV", session) }
-	anyForm := func(session string) string { return "notifications.dispatch.agent.*." + session }
 	for i, row := range []struct {
-		name, session     string
-		asked, on, listed func(session string) string
+		name, session string
+		asked, on     func(session string) string
+		hidden        string
 	}{
-		{"on the agent subject", "ses_unread_agent", agent, agent, agent},
-		{"on Dispatch's form, for a copy sent on the agent subject", "ses_unread_form", agent, form, anyForm},
-		{"on the agent subject, for a copy sent on Dispatch's form", "ses_unread_before", form, agent, agent},
-		{"on another project's form, for a copy sent on Dispatch's form", "ses_unread_moved", form, elsewhere, anyForm},
+		{"on the agent subject", "ses_unread_agent", agent, agent, ".PRIV."},
+		{"on Dispatch's form, for a copy sent on the agent subject", "ses_unread_form", agent, form, "." + formProject + "."},
+		{"on the agent subject, for a copy sent on Dispatch's form", "ses_unread_before", form, agent, ".PRIV."},
+		{"on another project's form, for a copy sent on Dispatch's form", "ses_unread_moved", form, elsewhere, ".PRIV."},
 	} {
 		item := listenerTestEnvelope(row.asked(row.session), "unread-"+id.New())
 		ack, err := client.PublishStoredAck(testwait.Context(t), row.on(row.session), item, "unread-"+id.New())
@@ -352,19 +352,40 @@ func TestACopyThatNoReadReturnsIsReportedWhereItLies(t *testing.T) {
 			t.Fatalf("store a copy on %s: %v", row.on(row.session), err)
 		}
 		reads.Fail(bustest.SequenceRead, "", -1)
-		reads.Fail(bustest.NextRead, row.listed(row.session), -1)
+		reads.Fail(bustest.NextRead, row.on(row.session), -1)
 		before := len(logs.String())
 
 		_, _, err = storedCopy(testwait.Context(t), client, row.asked(row.session), item, ack.Sequence)
 
 		reads.Heal()
-		if !errors.Is(err, errStoredCopyUnread) || !errors.Is(err, bus.ErrUnreadableSubject) || strings.Contains(err.Error(), ".PRIV.") {
-			t.Errorf("%s: the read answered %v, want a copy that cannot be read and no project of another's", row.name, err)
+		if !errors.Is(err, errStoredCopyUnread) || !errors.Is(err, bus.ErrUnreadableSubject) || strings.Contains(err.Error(), row.hidden) {
+			t.Errorf("%s: the read answered %v, want a copy that cannot be read and no project %q", row.name, err, row.hidden)
 		}
-		requireUnreadableOwnerLine(t, logs.String()[before:], row.listed(row.session), "agent", "session_id", row.session, "listener_session", ack.Sequence, ack.Sequence)
+		requireUnreadableOwnerLine(t, logs.String()[before:], row.on(row.session), "agent", "session_id", row.session, "listener_session", ack.Sequence, ack.Sequence)
 		const series = `envoy_unreadable_subject_total{stream="ENVOY_NOTIFICATIONS",writer="listener_session"}`
 		if got, _ := bodySeriesValue(string(registry.Text("envoy_unreadable_subject_total")), series); got != float64(i+1) {
 			t.Errorf("%s: %s is %g, want %d", row.name, series, got, i+1)
+		}
+	}
+
+	const deletedSession = "ses_unread_deleted"
+	deletedItem := listenerTestEnvelope(form(deletedSession), "deleted-"+id.New())
+	deletedAck, err := client.PublishStoredAck(testwait.Context(t), form(deletedSession), deletedItem, "deleted-"+id.New())
+	if err != nil {
+		t.Fatalf("store a copy to delete: %v", err)
+	}
+	if err := client.JS().DeleteMsg(bus.Stream, deletedAck.Sequence); err != nil {
+		t.Fatalf("delete the copy: %v", err)
+	}
+	if _, err := client.JS().Publish(native.DispatchAgentPrefix+"*."+deletedSession, []byte("literal wildcard")); err != nil {
+		t.Fatalf("publish literal wildcard subject: %v", err)
+	}
+	if _, _, err := storedCopy(testwait.Context(t), client, form(deletedSession), deletedItem, deletedAck.Sequence); !errors.Is(err, errStoredCopyUnread) {
+		t.Errorf("reading a deleted copy answered %v, want errStoredCopyUnread", err)
+	}
+	for _, read := range reads.Reads() {
+		if read.Kind == bustest.NextRead && !bus.ConcreteSubject(read.Subject) {
+			t.Errorf("middle-of-log read named non-concrete subject %q", read.Subject)
 		}
 	}
 }

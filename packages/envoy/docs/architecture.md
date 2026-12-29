@@ -287,7 +287,8 @@ Without it, the copy is stored on the session's three-token agent subject, which
 Either way the message id and the dedupe key are those of the three-token agent subject, so a send repeated on another subject is a duplicate.
 A role send that is kept names, as its origin, the subject that the copy would have been stored on.
 A session id that Dispatch's form cannot name (`native.ValidNativeSessionID`) keeps its copy on the agent subject, with one WARN line that names the session and the event.
-A listener whose NATS user may not publish Dispatch's lane answers the `publish_denied` row of “Send and publish answers” and stores the copy on no other subject.
+When the send stores a copy for its target session on Dispatch's lane, a listener whose NATS user may not publish that lane answers the `publish_denied` row of “Send and publish answers” and stores no copy on an agent subject instead.
+A role send whose target no longer holds the role is still kept on the role's kept lane or handed off to its daemon, also by such a listener.
 
 On `/v1/interests/subscribe`, a session's list under `notifications.envoy.list.` is private from that session too, since only services read the lists.
 

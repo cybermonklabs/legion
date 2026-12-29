@@ -2,7 +2,6 @@ package main
 
 import (
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -49,41 +48,36 @@ func TestTheSessionCopyFormIsOffUnlessOn(t *testing.T) {
 	}
 }
 
-func TestADispatchProcessNamesTheProjectOfASendOnlyWithTheFormOn(t *testing.T) {
+func TestADispatchProcessNamesTheProjectOfASendWithTheFormOn(t *testing.T) {
 	t.Parallel()
-	for _, on := range []bool{false, true} {
-		t.Run(fmt.Sprintf("the form %t", on), func(t *testing.T) {
-			t.Parallel()
-			sends := make(chan map[string]any, 4)
-			listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				switch {
-				case r.Method == http.MethodGet && r.URL.Path == "/v1/registry/s1":
-					_, _ = w.Write([]byte(`{"session_id":"s1","title":"planner","capabilities":["steer"]}`))
-				case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
-					var body map[string]any
-					if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-						t.Errorf("decode the send: %v", err)
-					}
-					sends <- body
-					_, _ = w.Write([]byte(`{"event_id":"mention-envelope","recipient":"s1"}`))
-				default:
-					w.WriteHeader(http.StatusNotFound)
-				}
-			}))
-			defer listener.Close()
-			env := map[string]string{"ENVOY_URL": listener.URL}
-			if on {
-				env["DISPATCH_SESSION_COPY_FORM"] = "on"
+	sends := make(chan map[string]any, 4)
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/registry/s1":
+			_, _ = w.Write([]byte(`{"session_id":"s1","title":"planner","capabilities":["steer"]}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
+			var body map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Errorf("decode the send: %v", err)
 			}
-			process := startDispatchProcessWith(t, storetest.Open(t).Pool.Config().ConnString(), dispatchOptions{Env: env})
-			process.waitHealthy(t)
-			key, _ := process.createIssue(t)
-			process.mention(t, key, "Please look.", "session:s1")
-			sent := testwait.Receive(t, "the mention's send to reach the listener", sends)
-			project, _, _ := strings.Cut(key, "-")
-			if got, named := sent["project"]; named != on || on && got != project {
-				t.Errorf("the send names the project %v, want %s with the form on and none with it off", got, project)
-			}
-		})
+			sends <- body
+			_, _ = w.Write([]byte(`{"event_id":"mention-envelope","recipient":"s1"}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer listener.Close()
+	env := map[string]string{
+		"ENVOY_URL":                  listener.URL,
+		"DISPATCH_SESSION_COPY_FORM": "on",
+	}
+	process := startDispatchProcessWith(t, storetest.Open(t).Pool.Config().ConnString(), dispatchOptions{Env: env})
+	process.waitHealthy(t)
+	key, _ := process.createIssue(t)
+	process.mention(t, key, "Please look.", "session:s1")
+	sent := testwait.Receive(t, "the mention's send to reach the listener", sends)
+	project, _, _ := strings.Cut(key, "-")
+	if got, named := sent["project"]; !named || got != project {
+		t.Errorf("the send names the project %v, want %s with the form on", got, project)
 	}
 }

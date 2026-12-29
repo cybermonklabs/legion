@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -179,5 +180,53 @@ func TestASendForARoleLeavesItsKeepRoomForTheOriginHeader(t *testing.T) {
 	}
 	if got := counterValue(t, metricsBody(t, rig.harness), `envoy_origin_headers_dropped_total{path="keep",source="dispatch"}`); got > 0 {
 		t.Errorf("the listener counts %d headers left out, want none", got)
+	}
+}
+
+func TestAKeyedSendWithAProjectLeavesItsRoomForTheOriginHeader(t *testing.T) {
+	t.Parallel()
+	const project, target, key, limit = "INFRA", "ses_room_project", "room-project-key", sizedCap + native.OriginHeaderRoomBytes
+	rig := newSenderLimitRig(t, bus.WithMaxPayloadCap(limit))
+	useDispatchPrincipal(rig.deps, sizedPrincipal)
+	rig.live(t, target, nil)
+	client := rig.harness.client
+	agent, on := contracts.LegacyAgentSubject(target), formSubject(t, project, target)
+	fields := map[string]any{"target_session": target, "source": "dispatch", "project": project, "idempotency_key": key}
+	send := func(length int) *httptest.ResponseRecorder {
+		sent := maps.Clone(fields)
+		sent["message"] = sizedPayload(length)
+		return inventoryMessageCall(t, rig.mux, "send", sent, true, sizedPrincipal)
+	}
+	const calibration = 300
+	sample := contracts.AgentSendEnvelope(target, key, listenerMessage(listenerwire.MessageBody{Source: "dispatch", Message: sizedPayload(calibration)}, contracts.ExpectsReplyUnset))
+	sample.Topic = contracts.AgentSubject(project, target)
+	data := len(marshalListenerEnvelope(t, sample))
+	header := inventoryMessageBytes(&natsgo.Msg{Header: natsgo.Header{natsgo.MsgIdHdr: []string{bus.KeyedMsgID(sample, agent)}}})
+	atRoom := calibration + limit - native.OriginHeaderRoomBytes - data - header
+
+	before := inventoryStoredCount(t, client, ">")
+	if refused := send(atRoom + 1); refused.Code != http.StatusRequestEntityTooLarge {
+		t.Errorf("a send one byte past the room is answered %d %.300s, want 413", refused.Code, refused.Body.String())
+	} else {
+		inventoryRequireSizeAnswer(t, refused, true, data+atRoom+1-calibration, header, sample.Topic, limit)
+	}
+	if after := inventoryStoredCount(t, client, ">"); after != before {
+		t.Errorf("the send one byte past the room stored %d messages, want none", after-before)
+	}
+
+	answer := send(atRoom)
+	var sent, storedItem contracts.Envelope
+	if err := json.Unmarshal(answer.Body.Bytes(), &sent); err != nil || answer.Code != http.StatusOK {
+		t.Fatalf("a send that leaves the room is answered %d %.300s (%v), want 200", answer.Code, answer.Body.String(), err)
+	}
+	stored := rawCopy(t, client, on, sent.EventID)
+	if err := json.Unmarshal(stored.Data, &storedItem); err != nil || storedItem.Payload != sizedPayload(atRoom) {
+		t.Errorf("the send is stored with a payload of %d bytes (%v), want it whole at %d", len(storedItem.Payload), err, atRoom)
+	}
+	if got, want := stored.Header.Get(natsgo.MsgIdHdr), bus.KeyedMsgID(storedItem, agent); got != want {
+		t.Errorf("the copy's message id is %q, want %q", got, want)
+	}
+	if taken := storedBytes(stored.Header, stored.Data); taken+native.OriginHeaderRoomBytes != limit {
+		t.Errorf("the stored copy takes %d bytes of %d, want it to leave exactly %d free", taken, limit, native.OriginHeaderRoomBytes)
 	}
 }

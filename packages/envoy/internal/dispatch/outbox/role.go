@@ -120,8 +120,7 @@ func (r roleResolution) live() bool { return r.resolution.State == roles.Live }
 var errControllerVacant = errors.New("no live session holds the controller role")
 
 func eventRoleForward(deps Deps, event *batchEvent, role string, result roleResolution) *roleForward {
-	forward := forwardOf(role, event.item, result.resolution, result.err, result.at)
-	forward.project = event.project()
+	forward := forwardOf(event.project(), role, event.item, result.resolution, result.err, result.at)
 	if event.event.Type == model.ControllerFeedEventType && forward.keptFor != "" {
 		forward.keptFor = ""
 		forward.heldState = heldControllerVacant
@@ -276,31 +275,31 @@ func resolveRoles(ctx context.Context, deps Deps, names []string) map[string]rol
 //
 // Every forward carries resolvedAt, the time the resolution was made: a live holder's send is
 // fenced by it (forward), and the batch's record dates the role's claim by it (deliveredGraph).
-func forwardOf(role string, item contracts.Envelope, resolution roles.Resolution, err error, resolvedAt time.Time) *roleForward {
+func forwardOf(project, role string, item contracts.Envelope, resolution roles.Resolution, err error, resolvedAt time.Time) *roleForward {
 	if err != nil {
-		return &roleForward{holder: resolution.Holder, heldState: heldStateUnresolved, resolvedAt: resolvedAt,
+		return &roleForward{project: project, holder: resolution.Holder, heldState: heldStateUnresolved, resolvedAt: resolvedAt,
 			err: fmt.Errorf("resolve the role's holder: %w", err)}
 	}
 	holder := resolution.Holder
 	switch resolution.State {
 	case roles.Unclaimed:
-		return keptOrSkipped(role, "the role has no claim", resolvedAt)
+		return keptOrSkipped(project, role, "the role has no claim", resolvedAt)
 	case roles.Lapsed:
 		if resolution.LastSeen == 0 {
-			return &roleForward{holder: holder, heldState: heldStateUndated, resolvedAt: resolvedAt, err: fmt.Errorf(
+			return &roleForward{project: project, holder: holder, heldState: heldStateUndated, resolvedAt: resolvedAt, err: fmt.Errorf(
 				"the role's holder %s has no session record and nothing dates it", holder)}
 		}
 		if resolution.HolderState == session.Gone {
-			return keptOrSkipped(role, "the role's holder is gone", resolvedAt)
+			return keptOrSkipped(project, role, "the role's holder is gone", resolvedAt)
 		}
-		return &roleForward{holder: holder, heldState: string(resolution.HolderState), resolvedAt: resolvedAt, err: fmt.Errorf(
+		return &roleForward{project: project, holder: holder, heldState: string(resolution.HolderState), resolvedAt: resolvedAt, err: fmt.Errorf(
 			"the role's holder %s is %s: it has not heartbeated since %s",
 			holder, resolution.HolderState, time.UnixMilli(resolution.LastSeen).UTC().Format(time.RFC3339))}
 	}
 	if item.SourceSession != "" && item.SourceSession == holder {
-		return &roleForward{holder: holder, skip: "the role's holder is the event's actor", resolvedAt: resolvedAt}
+		return &roleForward{project: project, holder: holder, skip: "the role's holder is the event's actor", resolvedAt: resolvedAt}
 	}
-	return &roleForward{holder: holder, resolvedAt: resolvedAt}
+	return &roleForward{project: project, holder: holder, resolvedAt: resolvedAt}
 }
 
 // keptOrSkipped is how a role route no live holder can take reaches the role's next holder: a
@@ -318,11 +317,11 @@ func forwardOf(role string, item contracts.Envelope, resolution roles.Resolution
 // under such a token waits for a claim that cannot be made and expires unread. That is the rule
 // the listener's own keep follows (keepForNextHolder), which the two writers of a role's kept
 // lane must agree on. resolvedAt is the resolution's time, which the forward carries (forwardOf).
-func keptOrSkipped(role, skipped string, resolvedAt time.Time) *roleForward {
+func keptOrSkipped(project, role, skipped string, resolvedAt time.Time) *roleForward {
 	if !roles.Valid(role) {
-		return &roleForward{skip: skipped, resolvedAt: resolvedAt}
+		return &roleForward{project: project, skip: skipped, resolvedAt: resolvedAt}
 	}
-	return &roleForward{keptFor: role, resolvedAt: resolvedAt}
+	return &roleForward{project: project, keptFor: role, resolvedAt: resolvedAt}
 }
 
 func (f *roleForward) send(ctx context.Context, deps Deps, sender bus.Sender, item contracts.Envelope, handed *keptHandovers) <-chan error {
@@ -618,13 +617,13 @@ func handOverKeptCopy(ctx context.Context, deps Deps, sender bus.Sender, kept *r
 	reads, cancel := context.WithTimeout(ctx, left)
 	defer cancel()
 	began := time.Now()
-	handover, seq, searched, err := leadingKeptCopy(reads, deps, role, item, handed, searched)
+	handover, seq, searched, err := leadingKeptCopy(reads, deps, kept.project, role, item, handed, searched)
 	handed.read(role, time.Since(began), searched)
 	if err != nil || handover == nil {
 		return err
 	}
 	stamped := keptAt.UnixMilli()
-	item.KeptAt, handover.project = &stamped, kept.project
+	item.KeptAt = &stamped
 	if err := <-handover.forward(deps, sender, item); err != nil {
 		return fmt.Errorf("forward role %s's kept copy of %s to %s: %w", role, item.EventID, handover.holder, err)
 	}
@@ -632,13 +631,13 @@ func handOverKeptCopy(ctx context.Context, deps Deps, sender bus.Sender, kept *r
 	return nil
 }
 
-func leadingKeptCopy(ctx context.Context, deps Deps, role string, item contracts.Envelope, handed *keptHandovers, searched bus.KeptSearch) (*roleForward, uint64, bus.KeptSearch, error) {
+func leadingKeptCopy(ctx context.Context, deps Deps, project, role string, item contracts.Envelope, handed *keptHandovers, searched bus.KeptSearch) (*roleForward, uint64, bus.KeptSearch, error) {
 	for {
 		resolution, err := resolveRole(ctx, deps, role)
 		if err != nil {
 			return nil, 0, searched, fmt.Errorf("resolve the holder of role %s, which a copy was just kept for: %w", role, err)
 		}
-		handover := forwardOf(role, item, resolution, nil, time.Now())
+		handover := forwardOf(project, role, item, resolution, nil, time.Now())
 		if handover.keptFor != "" || handover.skip != "" || handover.err != nil {
 			return nil, 0, searched, nil
 		}

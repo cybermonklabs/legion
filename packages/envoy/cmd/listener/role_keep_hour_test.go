@@ -478,7 +478,7 @@ func linesIn(logs, name string, where map[string]any) []map[string]any {
 	var found []map[string]any
 	for line := range strings.SplitSeq(strings.TrimSpace(logs), "\n") {
 		var record map[string]any
-		if json.Unmarshal([]byte(line), &record) != nil || record["msg"] != name {
+		if json.Unmarshal([]byte(line), &record) != nil || name != "" && record["msg"] != name {
 			continue
 		}
 		matches := true

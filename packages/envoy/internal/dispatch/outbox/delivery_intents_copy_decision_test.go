@@ -126,7 +126,7 @@ func TestAKeptRouteCopyOfACommentWithIntentsFollowsItsMentions(t *testing.T) {
 			if route == nil || route.postIntentComment == "" {
 				t.Fatalf("the event's destinations hold no route copy decided by the comment's intents: %+v", to.list)
 			}
-			route.forward = forwardOf(role, item, roleresolution.Resolution{State: roleresolution.Unclaimed}, nil, time.Now())
+			route.forward = forwardOf("", role, item, roleresolution.Resolution{State: roleresolution.Unclaimed}, nil, time.Now())
 			if route.forward.keptFor != role {
 				t.Fatalf("the route's forward for an unclaimed role keeps for %q, want %q", route.forward.keptFor, role)
 			}

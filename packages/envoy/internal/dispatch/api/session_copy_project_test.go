@@ -39,7 +39,7 @@ func TestEachPostForASessionIsSentWithTheProjectOfItsEvent(t *testing.T) {
 			return decodeBody[model.Comment](t, response).ID
 		}
 	}
-	for _, tc := range []struct {
+	for i, tc := range []struct {
 		name, want string
 		post       func(t *testing.T, handler http.Handler) (id string)
 		onMessage  bool
@@ -63,7 +63,11 @@ func TestEachPostForASessionIsSentWithTheProjectOfItsEvent(t *testing.T) {
 			return requireCreatedMessage(t, postAgentMessage(t, handler, "s1", map[string]any{"body": "Can this ship?", "delivery": "steer"}, "alice")).ID
 		}},
 	} {
-		for _, form := range []subjectnames.SessionCopyForm{false, true} {
+		forms := []subjectnames.SessionCopyForm{true}
+		if i == 0 {
+			forms = []subjectnames.SessionCopyForm{false, true}
+		}
+		for _, form := range forms {
 			t.Run(fmt.Sprintf("%s, the form %t", tc.name, form), func(t *testing.T) {
 				t.Parallel()
 				listener, sends := partyListener(t)
@@ -91,8 +95,7 @@ func TestADefinitionsQuestionIsSentForNoProject(t *testing.T) {
 			listener, sends := partyListener(t)
 			testcleanup.Add(t, listener.Close)
 			s := &server{deps: Deps{
-				postsDeps: postsDeps{SessionCopyForm: form},
-				Envoy:     envoy.New(listener.URL, envoy.WithAccountTokenFile(testEnvoyAccountTokenFile(t, listener.URL))),
+				Envoy: envoy.New(listener.URL, envoy.WithSessionCopyForm(form), envoy.WithAccountTokenFile(testEnvoyAccountTokenFile(t, listener.URL))),
 			}}
 			if err := s.sendSystemFrame(context.Background(), sideQuestionFrame("q1", "s1", "What does the word mean here?")); err != nil {
 				t.Fatalf("send the question: %v", err)

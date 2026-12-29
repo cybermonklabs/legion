@@ -104,7 +104,6 @@ type resolvedDelivery struct {
 	connectedOnly  bool
 	directSend     *listenerwire.DirectSend
 	beforeSend     func(context.Context, ResolvedMention) error
-	project        string
 	deadline       func() time.Time
 }
 
@@ -143,7 +142,7 @@ func (s *server) sendResolvedDelivery(ctx context.Context, d resolvedDelivery) s
 	if target.redirect == nil {
 		input.Role = role
 	}
-	input.DirectSend, input.Project = d.directSend, s.deps.SessionCopyForm.SendProject(d.project)
+	input.DirectSend, input.Project = d.directSend, d.project
 	if d.beforeSend != nil {
 		if err := d.beforeSend(ctx, target); err != nil {
 			return sendOutcome{beforeSendErr: err}

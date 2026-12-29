@@ -413,7 +413,8 @@ func (l *Listener) queueCopies(p PullRequest, event Event, sessions []string) (R
 func (l *Listener) publishQueued(r Record) error {
 	for _, delivery := range r.Queued {
 		event, session := delivery.Event, delivery.Session
-		if err := l.publishCopy(r.PullRequest, event, session); err != nil {
+		unnamed, err := l.publishCopy(r.PullRequest, event, session)
+		if err != nil {
 			return fmt.Errorf("copy the merge state of %s/%s#%s to %s: %w", r.Owner, r.Repo, r.Number, session, err)
 		}
 		if _, _, err := update(l.Bucket, r.PullRequest, false, func(current *Record) error {
@@ -422,25 +423,27 @@ func (l *Listener) publishQueued(r Record) error {
 		}); err != nil {
 			return err
 		}
+		if unnamed != nil {
+			l.log().Error("merge state copy not stored: its session's merge-state form cannot name it",
+				slog.String("pull_request", r.Owner+"/"+r.Repo+"#"+r.Number), slog.String("session_id", session),
+				slog.String("head", event.Head), slog.String("error", unnamed.Error()))
+		}
 	}
 	return nil
 }
 
-func (l *Listener) publishCopy(p PullRequest, event Event, session string) error {
+func (l *Listener) publishCopy(p PullRequest, event Event, session string) (unnamed, err error) {
 	item := Copy(p, event, session)
 	if l.Forms == nil {
-		return l.Publisher.Publish(item)
+		return nil, l.Publisher.Publish(item)
 	}
 	subject, err := native.MergeStateSubject(p.Owner, p.Repo, p.Number, session)
 	if err != nil {
-		l.log().Error("merge state copy not stored: its session's merge-state form cannot name it",
-			slog.String("pull_request", p.Owner+"/"+p.Repo+"#"+p.Number), slog.String("session_id", session),
-			slog.String("head", event.Head), slog.String("error", err.Error()))
-		return nil
+		return err, nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), bus.PublishBound)
 	defer cancel()
-	return l.Forms.PublishStoredAs(ctx, subject, item, bus.StoredMsgID(item))
+	return nil, l.Forms.PublishStoredAs(ctx, subject, item, bus.StoredMsgID(item))
 }
 
 func (l *Listener) Run(ctx context.Context) {

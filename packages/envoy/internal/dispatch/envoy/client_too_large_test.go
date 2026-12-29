@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -104,5 +105,43 @@ func TestAMessageTheListenerRefusesForItsSizeGoesOutOnceMoreWithoutItsPayload(t 
 				}
 			})
 		}
+	}
+}
+
+func TestASendAppliesSessionCopyFormToItsProject(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		form    subjectnames.SessionCopyForm
+		project string
+		want    string
+		named   bool
+	}{
+		{name: "form off with project", form: false, project: "TEST"},
+		{name: "form off without project", form: false, project: ""},
+		{name: "form on with project", form: true, project: "TEST", want: "TEST", named: true},
+		{name: "form on without project", form: true, project: "", want: "_", named: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var body map[string]any
+			listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					t.Errorf("decode send body: %v", err)
+				}
+				_, _ = w.Write([]byte(`{"event_id":"envelope-1","recipient":"s1"}`))
+			}))
+			t.Cleanup(listener.Close)
+			token := filepath.Join(t.TempDir(), "listener-account-token")
+			writeAccountToken(t, token, accountToken(t, "system:serviceaccount:dispatch:example-dispatch", time.Now().Add(time.Hour)))
+			client := New(listener.URL, WithAccountTokenFile(token), WithSessionCopyForm(tc.form), WithCallDeadline(clock.DeadlineAt(testwait.GiveUpAt(t))))
+			if _, err := client.Send(context.Background(), SendInput{TargetSession: "s1", Message: "hello", IdempotencyKey: "k", Project: tc.project}); err != nil {
+				t.Fatalf("Send: %v", err)
+			}
+			got, named := body["project"]
+			if named != tc.named || tc.named && got != tc.want {
+				t.Errorf("sent project = %v (named %t), want %q (named %t)", got, named, tc.want, tc.named)
+			}
+		})
 	}
 }

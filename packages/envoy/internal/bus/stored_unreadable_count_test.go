@@ -116,9 +116,9 @@ func TestEachStoredReadTheLeaderCannotServeLogsOneErrorLine(t *testing.T) {
 			_, err := s.client.NextStoredMessage(testwait.Context(t), subject, first)
 			return err
 		}, unreadableLine{Kind: "agent", SessionID: session, Read: "next", FromSequence: first, NewestSequence: first}},
-		{"StoredMessageAt of a message on the second subject that its caller names", bustest.NextRead, agent, func(subject string) error {
+		{"StoredCopyAt of a message on the second subject that its caller names", bustest.NextRead, agent, func(subject string) error {
 			s.reads.Fail(bustest.SequenceRead, "", -1)
-			_, err := s.client.StoredMessageAt(testwait.Context(t), first, contracts.LegacyAgentSubject(successor), subject)
+			_, err := s.client.StoredCopyAt(testwait.Context(t), first, contracts.LegacyAgentSubject(successor), subject)
 			return err
 		}, unreadableLine{Kind: "agent", SessionID: session, Read: "next", FromSequence: first, NewestSequence: first}},
 		{"FirstStoredMessageSince of an agent subject", bustest.SinceRead, agent, func(subject string) error {

@@ -565,6 +565,66 @@ func TestTheQueueGoesOnBehindACopyItsFormCannotName(t *testing.T) {
 	}
 }
 
+func TestAnUnnameableCopyLogsErrorOnlyOnceRemovedFromTheQueue(t *testing.T) {
+	t.Parallel()
+	const session = "ses:unnameable"
+	b := &failMarkBucket{memBucket: newMemBucket()}
+	logs, forms := &logtest.Buffer{}, &formStream{}
+	l := &Listener{
+		Bucket:      b,
+		Subscribers: staticSubscribers{testPR: {session}},
+		Publisher:   &memStream{stored: map[string]contracts.Envelope{}},
+		Forms:       forms,
+		Log:         slog.New(slog.NewJSONHandler(logs, nil)),
+	}
+	event := pendingConflict(t, b.memBucket, testPR)
+	if _, err := l.queueCopies(testPR, event, []string{session}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := update(b, testPR, false, func(r *Record) error {
+		r.Pending = nil
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	countErrors := func() int {
+		n := 0
+		for line := range strings.Lines(logs.String()) {
+			var record map[string]any
+			if err := json.Unmarshal([]byte(line), &record); err != nil {
+				t.Fatalf("decode line %q: %v", line, err)
+			}
+			if record["level"] == slog.LevelError.String() {
+				n++
+			}
+		}
+		return n
+	}
+
+	b.fail = true
+	for range 2 {
+		if err := l.PublishPending(context.Background()); err == nil {
+			t.Fatal("PublishPending succeeded while bucket Update failed, want an error")
+		}
+	}
+	if got := countErrors(); got != 0 {
+		t.Errorf("failed removals logged %d ERROR lines, want 0:\n%s", got, logs.String())
+	}
+
+	b.fail = false
+	for range 2 {
+		if err := l.PublishPending(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := countErrors(); got != 1 {
+		t.Errorf("removal logged %d ERROR lines, want 1:\n%s", got, logs.String())
+	}
+	if r, _ := readRecord(t, b.memBucket, testPR); r.Pending != nil || len(r.Queued) != 0 {
+		t.Errorf("record still owes %+v and queues %+v, want nothing left", r.Pending, r.Queued)
+	}
+}
+
 func TestTheRecordKeyIsItsOwn(t *testing.T) {
 	key := Key(PullRequest{Owner: "a.b", Repo: "c", Number: "7"})
 	if key != "merge.a=b.c.pr7.state" || !IsKey(key) {

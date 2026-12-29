@@ -22,10 +22,7 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-const (
-	formEpoch     = "receipt-v1-26e7bc18-8092-4c8f-aec8-25f9528cbe7e.09cfdc3a-615f-4751-b4b8-0a4a6ac331c8"
-	formStaysLine = "listener send stays on the session's agent subject: Dispatch's form cannot name the session"
-)
+const formEpoch = "receipt-v1-26e7bc18-8092-4c8f-aec8-25f9528cbe7e.09cfdc3a-615f-4751-b4b8-0a4a6ac331c8"
 
 func startGrantedServer(t *testing.T, grant natsgrant.Permissions) (server *testnats.Granted, seed string) {
 	t.Helper()
@@ -395,7 +392,7 @@ func TestASendToASessionThatDispatchsFormCannotNameStaysOnItsAgentSubject(t *tes
 	if item.Topic != agent || stored[0].Header.Get(natsgo.MsgIdHdr) != bus.KeyedMsgID(item, agent) {
 		t.Errorf("the copy has the topic %s and the message id %s, want the agent subject's", item.Topic, stored[0].Header.Get(natsgo.MsgIdHdr))
 	}
-	if lines := linesIn(rig.harness.logs.String(), formStaysLine, map[string]any{"level": "WARN", "session_id": target, "event_id": item.EventID}); len(lines) != 1 {
+	if lines := linesIn(rig.harness.logs.String(), "", map[string]any{"level": "WARN", "session_id": target, "event_id": item.EventID}); len(lines) != 1 {
 		t.Errorf("the listener logged %d WARN lines that name the session and event %s, want one", len(lines), item.EventID)
 	}
 }

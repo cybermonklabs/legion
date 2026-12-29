@@ -448,10 +448,11 @@ func (c *Client) StoredMessageAt(ctx context.Context, seq uint64) (StoredMessage
 // that was told of that message and names the subjects, or the filters, that it can lie on. The read
 // names the sequence alone, so the server searches nothing for it. A server that finds none can be one
 // that no longer leads the stream, so a miss asks the leader how far the stream reaches and reads once
-// more: ErrStreamWentBack says that the stream ends before seq. After a second miss, NextStoredMessage
-// reads each of subjects from seq, and answers ErrUnreadableSubject where the leader lists a message
-// there and no read returns it. nats.ErrMsgNotFound then says that the message left the stream, or that
-// it cannot be read and a later message on its subject hides it.
+// more: ErrStreamWentBack says that the stream ends before seq. After a second miss, each filter in
+// subjects is listed with StoredSubjects first and only names that ConcreteSubject accepts are kept,
+// so NextStoredMessage reads concrete subjects alone from seq, answering ErrUnreadableSubject where
+// the leader lists a message there and no read returns it. nats.ErrMsgNotFound then says that the
+// message left the stream, or that it cannot be read and a later message on its subject hides it.
 func (c *Client) StoredCopyAt(ctx context.Context, seq uint64, subjects ...string) (StoredMessage, error) {
 	read := func() (StoredMessage, error) {
 		return c.storedMessage(ctx, struct {
@@ -467,6 +468,7 @@ func (c *Client) StoredCopyAt(ctx context.Context, seq uint64, subjects ...strin
 		case info.State.LastSeq < seq:
 			return StoredMessage{}, fmt.Errorf("%w: %s ends at %d, before %d", ErrStreamWentBack, Stream, info.State.LastSeq, seq)
 		}
+		ctx = WithStreamReach(ctx, info.State.LastSeq)
 		stored, err = read()
 	}
 	if errors.Is(err, nats.ErrMsgNotFound) {
@@ -483,12 +485,29 @@ func (c *Client) StoredCopyAt(ctx context.Context, seq uint64, subjects ...strin
 
 func (c *Client) missedMessageAt(ctx context.Context, seq uint64, subjects []string, missed error) (StoredMessage, error) {
 	for _, subject := range subjects {
-		next, err := c.NextStoredMessage(ctx, subject, seq)
-		switch {
-		case err == nil && next.Sequence == seq:
-			return next, nil
-		case err != nil && !errors.Is(err, nats.ErrMsgNotFound):
-			return StoredMessage{}, err
+		names := []string{subject}
+		if strings.ContainsAny(subject, "*>") {
+			listed, end, err := c.StoredSubjects(ctx, subject)
+			if err != nil {
+				return StoredMessage{}, err
+			}
+			ctx = WithStreamReach(ctx, end.Sequence)
+			names = nil
+			for _, name := range listed {
+				if ConcreteSubject(name) {
+					names = append(names, name)
+				}
+			}
+			slices.Sort(names)
+		}
+		for _, name := range names {
+			next, err := c.NextStoredMessage(ctx, name, seq)
+			switch {
+			case err == nil && next.Sequence == seq:
+				return next, nil
+			case err != nil && !errors.Is(err, nats.ErrMsgNotFound):
+				return StoredMessage{}, err
+			}
 		}
 	}
 	return StoredMessage{}, missed

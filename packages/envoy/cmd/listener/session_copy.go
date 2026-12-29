@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/listenerwire"
-	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 const projectField = "project"
@@ -45,16 +44,13 @@ func placeSessionCopy(logger *logging.Logger, item *contracts.Envelope, session,
 	if keyed {
 		placed.msgID = bus.KeyedMsgID(*item, agent)
 	}
-	if project == "" {
-		return placed
-	}
-	form, err := native.DispatchAgentSubject(project, session)
+	subject, topic, err := contracts.DispatchSessionCopyNames(project, session)
 	if err != nil {
 		logger.Warn("listener send stays on the session's agent subject: Dispatch's form cannot name the session",
 			slog.String("session_id", session), slog.String("event_id", item.EventID), slog.String("dedupe_key", item.DedupeKey),
-			slog.String("subject", agent), slog.String("error", err.Error()))
+			slog.String("subject", subject), slog.String("error", err.Error()))
 		return placed
 	}
-	placed.subject, item.Topic = form, contracts.AgentSubject(project, session)
+	placed.subject, item.Topic = subject, topic
 	return placed
 }

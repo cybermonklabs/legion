@@ -138,6 +138,9 @@ func readCopyAt(ctx context.Context, reader copyReader, subject string, seq uint
 	stored, err := reader.StoredCopyAt(bus.WithStoredReadOwner(ctx, bus.AgentReadOwner, session), seq,
 		agent, native.DispatchAgentPrefix+"*."+session)
 	if err != nil {
+		if errors.Is(err, bus.ErrUnreadableSubject) {
+			return bus.StoredMessage{}, fmt.Errorf("read sequence %d of %s: %w", seq, subject, bus.ErrUnreadableSubject)
+		}
 		return bus.StoredMessage{}, fmt.Errorf("read sequence %d of %s: %w", seq, subject, err)
 	}
 	if stored.Subject != agent && !contracts.DispatchFormFor(stored.Subject, session) {

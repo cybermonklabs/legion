@@ -509,14 +509,10 @@ const sendSessionReadTimeout = 1 * time.Second
 
 const senderStampReadTimeout = 1 * time.Second
 
-func refuseTooLargeToPublish(w http.ResponseWriter, d *listenerDeps, record *requestRecord, item contracts.Envelope, byKey bool) bool {
+func refuseTooLargeToPublish(w http.ResponseWriter, d *listenerDeps, record *requestRecord, item contracts.Envelope, byKey bool, msgID string) bool {
 	var err error
 	switch {
 	case item.Source == "dispatch" || item.Role != "":
-		msgID := bus.StoredMsgID(item)
-		if byKey {
-			msgID = bus.KeyedMsgID(item, item.Topic)
-		}
 		err = d.client.SessionCopyTooLarge(item, msgID)
 	case byKey:
 		err = d.client.TooLargeToPublishByKey(item)
@@ -652,7 +648,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 				return
 			}
 		}
-		if refuseTooLargeToPublish(w, d, record, item, body.IdempotencyKey != "") {
+		if refuseTooLargeToPublish(w, d, record, item, body.IdempotencyKey != "", placed.msgID) {
 			return
 		}
 		chargeItem := item
@@ -1190,7 +1186,11 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		defer cancelBudget()
 		ctx, cancel := clock.WithShownDeadline(budget)
 		defer cancel()
-		if refuseTooLargeToPublish(w, d, record, item, request.IdempotencyKey != "") {
+		msgID := bus.StoredMsgID(item)
+		if request.IdempotencyKey != "" {
+			msgID = bus.KeyedMsgID(item, item.Topic)
+		}
+		if refuseTooLargeToPublish(w, d, record, item, request.IdempotencyKey != "", msgID) {
 			return
 		}
 		if d.client.ReachesNoSession(request.Topic) && d.client.AskDeployedSubjects().Uncaptured(ctx, request.Topic) {

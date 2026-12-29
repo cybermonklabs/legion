@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -267,6 +269,57 @@ func TestAReadOfOneSequenceAsksAgainPastAServerThatLags(t *testing.T) {
 	}
 	if sent := reads.Sent(); sent < 2 {
 		t.Errorf("the client asked for the message %d times, want again after the server that lagged", sent)
+	}
+}
+
+func TestStoredCopyAtListsFiltersAndReadsConcreteSubjectsAlone(t *testing.T) {
+	t.Parallel()
+	url := testnats.URL(t)
+	var mu sync.Mutex
+	var nextSubjects []string
+	relay := testnats.StartPublishRewriteRelayOn(t, url, "$JS.API.STREAM.MSG.GET."+Stream, func(data []byte) ([]byte, error) {
+		var req struct {
+			NextFor string `json:"next_by_subj"`
+		}
+		if json.Unmarshal(data, &req) == nil && req.NextFor != "" {
+			mu.Lock()
+			nextSubjects = append(nextSubjects, req.NextFor)
+			mu.Unlock()
+		}
+		return data, nil
+	})
+	client, err := ConnectOwningStream([]string{relay.URL()}, WithKeepInterval(time.Hour))
+	if err != nil {
+		t.Fatalf("connect through the relay: %v", err)
+	}
+	t.Cleanup(client.Close)
+	const (
+		agent    = "notifications.agent.ses_copy_filter"
+		form     = "notifications.dispatch.agent.INFRA.ses_copy_filter"
+		wildcard = "notifications.dispatch.agent.*.ses_copy_filter"
+	)
+	deleted := publishStored(t, client, agent, "deleted")
+	publishStored(t, client, form, "other")
+	if _, err := client.JS().Publish(wildcard, []byte("literal wildcard")); err != nil {
+		t.Fatalf("publish literal wildcard: %v", err)
+	}
+	if err := client.JS().DeleteMsg(Stream, deleted); err != nil {
+		t.Fatalf("delete %d: %v", deleted, err)
+	}
+
+	if _, err := client.StoredCopyAt(testwait.Context(t), deleted, agent, wildcard); !errors.Is(err, nats.ErrMsgNotFound) {
+		t.Fatalf("StoredCopyAt of a deleted copy answered %v, want nats.ErrMsgNotFound", err)
+	}
+	mu.Lock()
+	seen := slices.Clone(nextSubjects)
+	mu.Unlock()
+	for _, subject := range seen {
+		if !ConcreteSubject(subject) {
+			t.Errorf("StoredCopyAt searched with non-concrete subject %q", subject)
+		}
+	}
+	if !slices.Contains(seen, form) {
+		t.Errorf("StoredCopyAt searched %v, want %s among concrete subjects read", seen, form)
 	}
 }
 

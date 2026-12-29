@@ -4,7 +4,6 @@ import (
 	"cmp"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 // SessionCopyForm says where Dispatch stores each copy that it addresses to one session: on its own
@@ -18,21 +17,13 @@ type SessionCopyForm bool
 // subject, so a copy sent again under another name is stored once.
 type SessionCopy struct{ Subject, Topic string }
 
-// Place is the one choice of the names of a copy that Dispatch addresses to one session: with the
-// form, that of the event's project, never the session's, or of contracts.NoProject where the event
-// has none. A copy that the form cannot name stays on the session's agent subject, and the error
-// says what it cannot name.
+// Place names a copy that Dispatch addresses to one session through
+// contracts.DispatchSessionCopyNames. With the form on, the project is the event's,
+// never the session's, or contracts.NoProject where the event has none.
+// A copy that the form cannot name keeps its agent subject and returns the naming error.
 func (on SessionCopyForm) Place(project, session string) (SessionCopy, error) {
-	agent := contracts.LegacyAgentSubject(session)
-	if !on {
-		return SessionCopy{Subject: agent, Topic: agent}, nil
-	}
-	project = on.SendProject(project)
-	form, err := native.DispatchAgentSubject(project, session)
-	if err != nil {
-		return SessionCopy{Subject: agent, Topic: agent}, err
-	}
-	return SessionCopy{Subject: form, Topic: contracts.AgentSubject(project, session)}, nil
+	subject, topic, err := contracts.DispatchSessionCopyNames(on.SendProject(project), session)
+	return SessionCopy{Subject: subject, Topic: topic}, err
 }
 
 // SendProject is the project that Dispatch names to the listener in a send of an event of project

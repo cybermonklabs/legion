@@ -67,6 +67,24 @@ func DispatchFormFor(subject, session string) bool {
 	return ok && form.Kind == PerSessionFormDispatch && form.Session == session
 }
 
+// DispatchSessionCopyNames chooses the stored subject and envelope topic of a copy that Dispatch
+// addresses to one session. With an empty project, both are the session's three-token agent
+// subject. With a project (or NoProject for an event of none), subject is Dispatch's per-session
+// form (native.DispatchAgentSubject) and topic is the project-keyed agent subject; a session or
+// project that the form cannot name keeps the three-token agent subject for both and returns the
+// error that says why.
+func DispatchSessionCopyNames(project, session string) (subject, topic string, err error) {
+	agent := LegacyAgentSubject(session)
+	if project == "" {
+		return agent, agent, nil
+	}
+	form, err := native.DispatchAgentSubject(project, session)
+	if err != nil {
+		return agent, agent, err
+	}
+	return form, AgentSubject(project, session), nil
+}
+
 // PerSessionFormPrefixes is the prefix of each per-session form. A subject under one can still be
 // malformed: PerSessionFormOf decides.
 func PerSessionFormPrefixes() []string {

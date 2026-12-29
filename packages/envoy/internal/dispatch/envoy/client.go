@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 	"github.com/sjawhar/envoy/internal/nettimeout"
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/listenerconn"
@@ -258,7 +259,8 @@ func sessionOf(info listenerwire.SessionInfo, sessionID string) Session {
 	return session
 }
 
-// SendInput is a targeted Dispatch delivery through the listener.
+// SendInput is a targeted Dispatch delivery through the listener. Project is the event's project,
+// empty for no project; the client's SessionCopyForm chooses whether the send names it.
 type SendInput struct {
 	TargetSession  string
 	Message        string
@@ -299,14 +301,15 @@ type SendResult struct {
 
 // Client reads live session metadata from the Envoy listener.
 type Client struct {
-	baseURL      string
-	apiToken     string
-	identity     listenerIdentity
-	httpClient   *http.Client
-	window       time.Duration
-	clock        clock.Clock
-	callDeadline clock.Deadline
-	logger       *slog.Logger
+	baseURL         string
+	apiToken        string
+	identity        listenerIdentity
+	httpClient      *http.Client
+	window          time.Duration
+	clock           clock.Clock
+	callDeadline    clock.Deadline
+	logger          *slog.Logger
+	sessionCopyForm subjectnames.SessionCopyForm
 }
 
 // CallWindow is the window every listener call gets. A send that misses it is
@@ -462,6 +465,12 @@ func WithGoogleIdentity(audience string) Option {
 // WithLogger names the logger the client writes its lines to, slog.Default() when none is named.
 func WithLogger(logger *slog.Logger) Option {
 	return func(c *Client) { c.logger = logger }
+}
+
+// WithSessionCopyForm configures whether Send names a project on each send so the listener stores
+// the copy on Dispatch's own per-session form (subjectnames.SessionCopyForm.SendProject).
+func WithSessionCopyForm(form subjectnames.SessionCopyForm) Option {
+	return func(c *Client) { c.sessionCopyForm = form }
 }
 
 // New returns a client for an Envoy listener's HTTP control API. Unless WithHTTPClient names an
@@ -1178,7 +1187,7 @@ func (c *Client) send(ctx context.Context, input SendInput) (SendResult, error) 
 		ConnectedOnly: input.ConnectedOnly,
 		DirectSend:    input.DirectSend,
 		Role:          input.Role,
-		Project:       input.Project,
+		Project:       c.sessionCopyForm.SendProject(input.Project),
 	})
 	if err != nil {
 		return SendResult{}, err
