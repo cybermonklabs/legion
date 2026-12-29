@@ -29,10 +29,12 @@ function useObjectUrl(blob: Blob | undefined): string | undefined {
 
 function ShownImage({
   image,
+  name,
   session: { replays, reports, sessionId },
   type,
 }: {
   image: AgentStreamImage;
+  name: string;
   session: PictureSession;
   type: PictureType;
 }): ReactNode {
@@ -40,10 +42,10 @@ function ShownImage({
     queryFn: async ({ signal }) => {
       try {
         const blob = await readAgentStreamImage(sessionId, image.cursor, type, signal);
-        reports?.shown();
+        reports?.shown(name);
         return blob;
       } catch (error) {
-        if (isAgentHistoryNoAnswer(error)) reports?.refused();
+        if (isAgentHistoryNoAnswer(error)) reports?.refused(name);
         throw error;
       }
     },
@@ -94,12 +96,14 @@ function ShownImage({
 
 export function AgentImages({
   images,
+  row,
   session,
 }: {
   images: readonly AgentStreamImage[];
+  row: string;
   session: PictureSession | undefined;
 }): ReactNode {
-  return images.map((image) => {
+  return images.map((image, index) => {
     const type = image.mimeType;
     return session === undefined ||
       !isPictureType(type) ||
@@ -110,7 +114,13 @@ export function AgentImages({
         </ImageFilename>
       </ImageRoot>
     ) : (
-      <ShownImage image={image} key={image.cursor} session={session} type={type} />
+      <ShownImage
+        image={image}
+        key={image.cursor}
+        name={`${row}#${index}`}
+        session={session}
+        type={type}
+      />
     );
   });
 }

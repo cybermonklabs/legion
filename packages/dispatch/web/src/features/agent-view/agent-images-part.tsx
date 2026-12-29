@@ -5,8 +5,8 @@ import { textMutedOnCanvas } from "../../theme/classes";
 import type { AgentImagesData } from "./conversation";
 
 export interface PictureReadReports {
-  readonly refused: () => void;
-  readonly shown: () => void;
+  readonly refused: (picture: string) => void;
+  readonly shown: (picture: string) => void;
 }
 
 export interface PictureSession {
@@ -21,13 +21,13 @@ const ShownImages = lazy(() =>
   import("./agent-images").then((module) => ({ default: module.AgentImages }))
 );
 
-export function AgentImagesBlock({ images, omitted }: AgentImagesData): ReactNode {
+export function AgentImagesBlock({ images, omitted, row }: AgentImagesData): ReactNode {
   const session = useContext(AgentImagesSession);
   return (
     <div className="mt-1 flex flex-wrap gap-2" data-slot="images">
       {images.length === 0 ? null : (
         <Suspense fallback={null}>
-          <ShownImages images={images} session={session} />
+          <ShownImages images={images} row={row} session={session} />
         </Suspense>
       )}
       {omitted === undefined ? null : (
@@ -40,5 +40,5 @@ export function AgentImagesBlock({ images, omitted }: AgentImagesData): ReactNod
 }
 
 export const AgentImagesPart: DataMessagePartComponent<AgentImagesData> = ({ data }) => (
-  <AgentImagesBlock images={data.images} omitted={data.omitted} />
+  <AgentImagesBlock images={data.images} omitted={data.omitted} row={data.row} />
 );

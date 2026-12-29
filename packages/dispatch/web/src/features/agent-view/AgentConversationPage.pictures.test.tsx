@@ -290,3 +290,42 @@ test("a picture that shows beside one with no answer leaves the page on its one 
   await afterFrameAndTasks();
   expect(subscriptions()).toHaveLength(2);
 });
+
+test("a picture that answers after the recovery replay leaves the stuck one on its one subscription", async () => {
+  const shownLater = Promise.withResolvers<unknown>();
+  const retry = Promise.withResolvers<never>();
+  let aReads = 0;
+  const read = spyOn(api, "getAgentStreamHistory").mockImplementation(async (_session, before) => {
+    if (before === "b-1") return shownLater.promise as never;
+    aReads += 1;
+    if (aReads === 1) throw noAnswer();
+    return retry.promise;
+  });
+  spies.push(read);
+  renderPage();
+  replay([message("u10", 2, ["a-1", "b-1"])]);
+
+  await waitFor(() => expect(subscriptions()).toHaveLength(2));
+  replay([message("u10", 2, ["a-1", "b-1"])]);
+  await waitFor(() => expect(aReads).toBe(2));
+  await act(async () => {
+    shownLater.resolve({
+      frames: [],
+      image: { data: PNG },
+      kind: "history",
+      session_id: SESSION,
+      v: 1,
+    });
+    await shownLater.promise;
+  });
+  expect(await screen.findByRole("img", { name: SHOWN })).toBeTruthy();
+  await act(async () => {
+    retry.reject(noAnswer());
+    await retry.promise.catch(() => undefined);
+  });
+
+  await waitFor(() => expect(screen.getByText(REFUSED)).toBeTruthy());
+  await afterFrameAndTasks();
+  await afterFrameAndTasks();
+  expect(subscriptions()).toHaveLength(2);
+});

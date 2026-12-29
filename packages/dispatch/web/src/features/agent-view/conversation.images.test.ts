@@ -24,12 +24,14 @@ function picture(cursor: string): AgentStreamImage {
 function userTurn(
   texts: readonly string[],
   images?: readonly AgentStreamImage[],
-  imagesOmitted?: number
+  imagesOmitted?: number,
+  sentThroughDispatch = true
 ): Extract<AgentStreamFrame, { kind: "message" }> {
   return {
     kind: "message",
     message: {
       at: 10,
+      ...(sentThroughDispatch ? { dispatchMessageId: "m-10" } : {}),
       id: "u10",
       ...(images === undefined ? {} : { images }),
       ...(imagesOmitted === undefined ? {} : { imagesOmitted }),
@@ -85,8 +87,8 @@ function contentOf(frames: readonly AgentStreamFrame[], id: string) {
 }
 
 const text = (value: string) => ({ text: value, type: "text" as const });
-const picturePart = (images: readonly AgentStreamImage[], omitted?: number) => ({
-  data: { images, ...(omitted === undefined ? {} : { omitted }) },
+const picturePart = (images: readonly AgentStreamImage[], omitted?: number, row = "u10") => ({
+  data: { images, ...(omitted === undefined ? {} : { omitted }), row },
   name: AGENT_IMAGES_PART,
   type: "data" as const,
 });
@@ -161,7 +163,7 @@ describe("the [image] texts that give way to pictures", () => {
       "a20"
     ) as ToolThreadPart[];
     expect(call?.result).toBe("[image]\nRead image file [image/png]");
-    expect(call?.images).toEqual({ images: [picture("t1")] });
+    expect(call?.images).toEqual({ images: [picture("t1")], row: "call-1" });
   });
 });
 
@@ -229,7 +231,7 @@ describe("a row outside a message", () => {
         name: AGENT_EVENT_PART,
         type: "data",
       },
-      picturePart([picture("e1")]),
+      picturePart([picture("e1")], undefined, "e:omp:1"),
     ]);
   });
 
@@ -250,7 +252,7 @@ describe("a row outside a message", () => {
         name: AGENT_EVENT_PART,
         type: "data",
       },
-      picturePart([], 1),
+      picturePart([], 1, "e:omp:1"),
     ]);
   });
 });
@@ -279,5 +281,14 @@ describe("an escaped picture address", () => {
       text(escaped),
       picturePart([picture("p1")]),
     ]);
+  });
+});
+
+describe("a message the session took, not Dispatch", () => {
+  test("a picture address in its words does not stand for the picture it lists", () => {
+    const words = `Compare ![before](${A}) with the screen I took.`;
+    expect(
+      contentOf([userTurn([words, "[image]"], [picture("p1")], undefined, false)], "u10")
+    ).toEqual([text(words), picturePart([picture("p1")])]);
   });
 });

@@ -189,6 +189,7 @@ export function useAgentStream(sessionID: string): AgentStreamState {
     request: AbortController | undefined;
     revision: number;
     picturesRestarted: boolean;
+    picturesStuck: Set<string>;
     replayedSinceRestart: boolean;
     resubscribe: () => void;
     restart: () => void;
@@ -364,6 +365,7 @@ export function useAgentStream(sessionID: string): AgentStreamState {
     let unsubscribe: () => void;
     const current = {
       picturesRestarted: false,
+      picturesStuck: new Set<string>(),
       replayedSinceRestart: false,
       request: undefined as AbortController | undefined,
       resubscribe: () => {
@@ -556,16 +558,19 @@ export function useAgentStream(sessionID: string): AgentStreamState {
   );
   const pictureReports = useMemo<PictureReadReports>(
     () => ({
-      refused: () => {
+      refused: (picture) => {
         const current = active.current;
         if (current?.scope !== scope || current.picturesRestarted) return;
+        if (current.picturesStuck.has(picture)) return;
+        current.picturesStuck.add(picture);
         current.picturesRestarted = true;
         current.replayedSinceRestart = false;
         current.restart();
       },
-      shown: () => {
+      shown: (picture) => {
         const current = active.current;
         if (current?.scope !== scope || !current.replayedSinceRestart) return;
+        current.picturesStuck.delete(picture);
         current.picturesRestarted = false;
       },
     }),
