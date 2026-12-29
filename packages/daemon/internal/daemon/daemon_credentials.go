@@ -179,50 +179,113 @@ type answerQuoter interface {
 	Unquoted() string
 }
 
-// withoutAnswers is err with the text of each error in its chain that quotes a service's answer
-// (answerQuoter, and Go's JSON decoder's errors: decoderQuoter) replaced by that error's Unquoted
-// text. It unwraps to err.
+// withoutAnswers is err as the probe prints it: text built from err's chain (unquotedText), never
+// err's text with the quoted parts cut out, since a wrapper may print an answer again in a form no
+// exact match finds. It unwraps to err.
 func withoutAnswers(err error) error {
 	if err == nil {
 		return nil
 	}
-	text := err.Error()
-	for _, quoter := range answerQuoters(err) {
-		if quoted := quoter.Error(); quoted != "" {
-			text = strings.ReplaceAll(text, quoted, quoter.Unquoted())
-		}
+	if text := unquotedText(err); text != err.Error() {
+		return &answerFreeError{text: text, err: err}
 	}
-	if text == err.Error() {
-		return err
-	}
-	return &answerFreeError{text: text, err: err}
+	return err
 }
 
-func answerQuoters(err error) []answerQuoter {
-	var found []answerQuoter
-	var walk func(error)
-	walk = func(err error) {
-		if quoter, ok := err.(answerQuoter); ok {
-			found = append(found, quoter)
-		}
-		if quoter, ok := decoderQuoterOf(err); ok {
-			found = append(found, quoter)
-		}
-		switch wrapped := err.(type) {
-		case interface{ Unwrap() error }:
-			if inner := wrapped.Unwrap(); inner != nil {
-				walk(inner)
-			}
-		case interface{ Unwrap() []error }:
-			for _, inner := range wrapped.Unwrap() {
-				if inner != nil {
-					walk(inner)
+// unquotedText is err's text with no words a service chose in an answer, and fails closed:
+//   - an error that quotes an answer (answerQuoter, and Go's JSON decoder's errors: decoderQuoter)
+//     gives its Unquoted text, and nothing beneath it is read;
+//   - an error with no such error beneath it gives its own text;
+//   - an error that prints an error beneath it as that error prints itself gives its own words
+//     around that text, which is itself made the same way;
+//   - any other error gives none of its own text, only the Unquoted text of each error beneath it
+//     that quotes an answer: it may print that answer again in a form of its own, as a quoted Go
+//     string does, or as the errors between it and that answer print it.
+func unquotedText(err error) string {
+	if quoter, ok := quoterOf(err); ok {
+		return quoter.Unquoted()
+	}
+	if !quotesBeneath(err) {
+		return err.Error()
+	}
+	text := err.Error()
+	inner := unwrapped(err)
+	if len(inner) == 1 {
+		// The nearest error beneath err whose text err prints, looked for no deeper than the first
+		// error that quotes an answer: the text of an error beneath that one is the answer's.
+		for below := inner[0]; ; {
+			if shown := below.Error(); shown != "" {
+				if at := strings.Index(text, shown); at >= 0 {
+					return text[:at] + unquotedText(below) + text[at+len(shown):]
 				}
 			}
+			next := unwrapped(below)
+			if _, quotes := quoterOf(below); quotes || len(next) != 1 {
+				return strings.Join(quotedBeneath(err), "; ")
+			}
+			below = next[0]
 		}
 	}
-	walk(err)
-	return found
+	// Several errors beneath err (errors.Join, fmt.Errorf with several %w): err must print each in
+	// turn as it prints itself.
+	var out strings.Builder
+	rest := text
+	for _, below := range inner {
+		shown := below.Error()
+		at := strings.Index(rest, shown)
+		if at < 0 {
+			return strings.Join(quotedBeneath(err), "; ")
+		}
+		out.WriteString(rest[:at])
+		out.WriteString(unquotedText(below))
+		rest = rest[at+len(shown):]
+	}
+	out.WriteString(rest)
+	return out.String()
+}
+
+func quoterOf(err error) (answerQuoter, bool) {
+	if quoter, ok := err.(answerQuoter); ok {
+		return quoter, true
+	}
+	if quoter, ok := decoderQuoterOf(err); ok {
+		return quoter, true
+	}
+	return nil, false
+}
+
+// unwrapped is each error err wraps.
+func unwrapped(err error) []error {
+	var inner []error
+	switch wrapped := err.(type) {
+	case interface{ Unwrap() error }:
+		inner = append(inner, wrapped.Unwrap())
+	case interface{ Unwrap() []error }:
+		inner = append(inner, wrapped.Unwrap()...)
+	}
+	return slices.DeleteFunc(inner, func(err error) bool { return err == nil })
+}
+
+// quotesBeneath reports whether an error that quotes an answer is in err's chain.
+func quotesBeneath(err error) bool {
+	if _, ok := quoterOf(err); ok {
+		return true
+	}
+	return slices.ContainsFunc(unwrapped(err), quotesBeneath)
+}
+
+// quotedBeneath is the Unquoted text of each error beneath err that quotes an answer and has no
+// such error above it.
+func quotedBeneath(err error) []string {
+	var texts []string
+	for _, below := range unwrapped(err) {
+		if quoter, ok := quoterOf(below); ok {
+			texts = append(texts, quoter.Unquoted())
+			continue
+		}
+		texts = append(texts, quotedBeneath(below)...)
+	}
+	return texts
 }
 
 // decoderQuoter is an error of Go's JSON decoder, whose text can quote the answer it read, said by

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -22,6 +23,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/answerreason"
 	"github.com/sjawhar/envoy/listenerwire"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -44,7 +46,8 @@ func TestProbeCredentialsCommand(t *testing.T) {
 		inactive         = `{"error":"unauthorized","code":"BROKER_TOKEN_NOT_ACTIVE"}`
 		invalidGrant     = `{"error":"invalid_grant"}`
 		// echoed marks where a refusal's body quotes the credential its request presented, and
-		// encoded where it quotes it with each byte percent-encoded and each character \u-escaped.
+		// encoded where it quotes it with each byte percent-encoded, each character \u-escaped and
+		// in base64.
 		echoed  = "{credential}"
 		encoded = "{encoded credential}"
 		// serviceWords are words a service chose that are no code or id the probe declares.
@@ -135,8 +138,8 @@ func TestProbeCredentialsCommand(t *testing.T) {
 		{name: "Dispatch echoes the token it asks to replace", diagnostic: "BROKER_TOKEN_NOT_ACTIVE", echo: true, refusals: map[int]refusal{2: {401, `{"error":"refused credential ` + echoed + `","code":"BROKER_TOKEN_NOT_ACTIVE"}`}}, requests: []string{trade, whoami, trade, whoami, project, listener}},
 		{name: "Dispatch's code is the token, which is a code Dispatch declares", service: "Dispatch", diagnostic: "HTTP 403", echo: true, issued: "ORIGIN_REFUSED", refusals: map[int]refusal{2: {403, `{"error":"refused","code":"` + echoed + `"}`}}, requests: []string{trade, whoami}},
 		{name: "Dispatch's code is the code-shaped token", service: "Dispatch", diagnostic: "HTTP 403", echo: true, issued: codeShaped, refusals: map[int]refusal{2: {403, `{"error":"refused","code":"` + echoed + `"}`}}, requests: []string{trade, whoami}},
-		{name: "whoami names the token as the session", service: "Dispatch", diagnostic: "403 ACTOR_SESSION_MISMATCH", echo: true, refusals: map[int]refusal{2: {200, whoamiNaming("session")}}, requests: []string{trade, whoami}},
-		{name: "whoami names the token as the project", service: "Dispatch", diagnostic: "answers the project", echo: true, refusals: map[int]refusal{2: {200, whoamiNaming("project")}}, requests: []string{trade, whoami}},
+		{name: "whoami names the token as the session", service: "Dispatch", diagnostic: dispatchSession, echo: true, refusals: map[int]refusal{2: {200, whoamiNaming("session")}}, requests: []string{trade, whoami}},
+		{name: "whoami names the token as the project", service: "Dispatch", diagnostic: "EXAMPLE", echo: true, refusals: map[int]refusal{2: {200, whoamiNaming("project")}}, requests: []string{trade, whoami}},
 		{name: "whoami names the token as the owner of an unreadable project", service: "Dispatch", diagnostic: "PROJECT_NOT_FOUND", echo: true, refusals: map[int]refusal{2: {200, whoamiNaming("owner")}, 3: {404, `{"error":"no such project","code":"PROJECT_NOT_FOUND"}`}}, requests: []string{trade, whoami, project}},
 		{name: "listener names the token as the holder", echo: true, listener: "withheld", refusals: map[int]refusal{4: {200, `{"holder":"` + echoed + `","holder_state":"live"}`}}, requests: []string{trade, whoami, project, listener}},
 		{name: "Dispatch redirects to a host the token names", echo: true, raw: map[int]string{2: "HTTP/1.1 302 Found\r\nLocation: http://" + echoed + ".example.test/api/v1/whoami\r\nContent-Length: 0\r\n\r\n"}, requests: []string{trade, whoami, whoami, project, listener}},
@@ -148,6 +151,20 @@ func TestProbeCredentialsCommand(t *testing.T) {
 		{name: "Dispatch's refusal with a proof nonce ends in a trailer line that does not parse", echo: true, raw: map[int]string{2: chunked("400 Bad Request", "DPoP-Nonce: nonce\r\n", `{"error":"refused"}`)}, requests: []string{trade, whoami, whoami, project, listener}},
 		{name: "the connection to Dispatch fails in words of the network's own", dialFails: 1, requests: []string{trade, whoami, project, listener}},
 		{name: "broker refuses a later trade in words of its own while its token is live", echo: true, late: 2, refusals: map[int]refusal{1: {200, `{"access_token":"` + brokerToken + `","token_type":"DPoP","expires_in":11,"credential_id":"` + serviceWords + `","credential_expires_at":"` + soon + `"}`}, 3: retradeRefused, 5: retradeRefused}, requests: []string{trade, whoami, trade, project, trade, listener}},
+		// A broker refusal whose error or error_description holds a control character has no
+		// printable form, so any wrapper that prints the broker's answer prints it in a form of
+		// its own: none of it may reach the probe's refusal or its retry warning.
+		{name: "broker refuses in an error_description that holds a newline", service: "Secrets broker", diagnostic: "invalid_grant", echo: true, refusals: map[int]refusal{1: {400, `{"error":"invalid_grant","error_description":"` + serviceWords + `\n` + echoed + ` ` + encoded + `"}`}}, requests: []string{trade}},
+		{name: "broker refuses in an error_description that holds a tab", service: "Secrets broker", diagnostic: "invalid_grant", echo: true, refusals: map[int]refusal{1: {400, `{"error":"invalid_grant","error_description":"` + serviceWords + `\t` + echoed + ` ` + encoded + `"}`}}, requests: []string{trade}},
+		{name: "broker refuses with an error that holds a newline", service: "Secrets broker", diagnostic: "HTTP 400", echo: true, refusals: map[int]refusal{1: {400, `{"error":"invalid_grant\n` + serviceWords + ` ` + echoed + ` ` + encoded + `"}`}}, requests: []string{trade}},
+		{name: "broker refuses a trade for a while in words that hold a newline", diagnostic: "invalid_dpop_proof", echo: true, refusals: map[int]refusal{1: {400, `{"error":"invalid_dpop_proof","error_description":"` + serviceWords + `\n` + echoed + ` ` + encoded + `"}`}}, requests: []string{trade, trade, whoami, project, listener}},
+		{name: "broker refuses the second trade in words that hold a newline", service: "Secrets broker", diagnostic: "invalid_grant", echo: true, refusals: map[int]refusal{2: {401, inactive}, 3: {400, `{"error":"invalid_grant","error_description":"` + serviceWords + `\n` + echoed + ` ` + encoded + `"}`}}, requests: []string{trade, whoami, trade}},
+	}
+	// requestReason is what the shared request reason says of a request that failed for a reason
+	// of kind.
+	requestReason := func(kind answerreason.Kind) string {
+		reason, _ := answerreason.Request(&answerreason.Failure{Kind: kind})
+		return reason
 	}
 	// Each malformed answer of this one table answers each service in turn: the broker's first
 	// trade, Dispatch's whoami and the listener's role lookup. Each service's path must say it by
@@ -161,7 +178,7 @@ func TestProbeCredentialsCommand(t *testing.T) {
 		{"Dispatch's whoami", "Dispatch", 2, caller},
 		{"the listener's role lookup", "Envoy listener", 4, roleHolder},
 	} {
-		const unread = "its answer could not be read (the reader's error quotes the answer, and is not printed)"
+		unread := requestReason(answerreason.Unread)
 		for _, malformed := range []struct {
 			name, reason string
 			answer       *refusal
@@ -169,14 +186,14 @@ func TestProbeCredentialsCommand(t *testing.T) {
 		}{
 			{name: "is not JSON", answer: &refusal{200, `{"access_token":"` + echoed + `","session":"` + echoed + `","holder":"` + echoed + `" ` + serviceWords + `}`}},
 			{name: "is JSON of another shape", answer: &refusal{200, `{"access_token":["` + echoed + `"],"session":["` + echoed + `"],"holder":["` + echoed + `"]}`}},
-			{name: "redirects to a Location that holds the token and does not parse", reason: "its answer redirects to a Location that does not parse as a URL (the Location is not printed)",
+			{name: "redirects to a Location that holds the token and does not parse", reason: requestReason(answerreason.LocationUnparsed),
 				raw: "HTTP/1.1 302 Found\r\nLocation: http://[" + echoed + "/\r\nContent-Length: 0\r\n\r\n"},
 			{name: "has a status code that is the token", reason: unread, raw: "HTTP/1.1 2" + echoed + " OK\r\nContent-Length: 0\r\n\r\n"},
 			{name: "has a header line that holds the token", reason: unread, raw: "HTTP/1.1 200 OK\r\n" + echoed + "\r\nContent-Length: 0\r\n\r\n"},
 			{name: "ends early under a status line with the token", reason: unread,
 				raw: "HTTP/1.1 200 " + echoed + "\r\nContent-Type: application/json\r\nContent-Length: 80\r\n\r\n{\"holder\":\"" + echoed},
 			{name: "ends in a trailer line that does not parse", reason: unread, raw: chunked("200 OK", "", `{"holder":"`+echoed+`"}`)},
-			{name: "closes the connection before it answers", reason: "it got no answer (the network's error is not printed)"},
+			{name: "closes the connection before it answers", reason: requestReason(answerreason.Unanswered)},
 		} {
 			c := probeCase{name: service.name + " " + malformed.name, service: service.refusing, diagnostic: malformed.reason, echo: true, answeredAt: service.request}
 			if malformed.answer != nil {
@@ -216,7 +233,7 @@ func TestProbeCredentialsCommand(t *testing.T) {
 				for _, r := range credential {
 					fmt.Fprintf(&escaped, `\u%04x`, r)
 				}
-				return strings.NewReplacer(echoed, credential, encoded, percent.String()+" "+escaped.String(),
+				return strings.NewReplacer(echoed, credential, encoded, percent.String()+" "+escaped.String()+" "+base64.StdEncoding.EncodeToString([]byte(credential)),
 					soon, clock.Now().Add(3*time.Second).Format(time.RFC3339)).Replace(text)
 			}
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -384,9 +401,9 @@ runtime:
 				if len(bodies) == 0 {
 					t.Fatal("no refusal was sent, so there is no decoder reason to look for")
 				}
-				reason, message := decoderReason(t, bodies[len(bodies)-1], tc.decodedAs())
-				if !strings.Contains(stderr.String(), reason) || strings.Contains(stderr.String(), message) {
-					t.Errorf("stderr %q, want the decoder's reason %q and not its message %q", stderr.String(), reason, message)
+				reason, fact, message := decoderReason(t, bodies[len(bodies)-1], tc.decodedAs())
+				if !strings.Contains(stderr.String(), reason) || !strings.Contains(stderr.String(), fact) || strings.Contains(stderr.String(), message) {
+					t.Errorf("stderr %q, want the decoder's reason %q naming %q, and not its message %q", stderr.String(), reason, fact, message)
 				}
 			}
 			mu.Lock()
@@ -408,7 +425,8 @@ runtime:
 					fmt.Fprintf(&escapedLower, `\u%04x`, r)
 					fmt.Fprintf(&escapedUpper, `\u%04X`, r)
 				}
-				return slices.ContainsFunc([]string{credential, url.QueryEscape(credential), lower.String(), upper.String(), escapedLower.String(), escapedUpper.String()},
+				return slices.ContainsFunc([]string{credential, url.QueryEscape(credential), lower.String(), upper.String(), escapedLower.String(), escapedUpper.String(),
+					base64.StdEncoding.EncodeToString([]byte(credential)), base64.RawURLEncoding.EncodeToString([]byte(credential))},
 					func(form string) bool { return strings.Contains(printed, form) })
 			}
 			for _, credential := range echoedCredentials {
@@ -463,22 +481,23 @@ runtime:
 	}
 }
 
-// decoderReason is the reason the probe must print for body, an answer its service reads into into:
-// the kind of failure Go's JSON decoder reports for it, and the byte the decoder stopped at or the
-// type it wanted; message is the decoder's own message, which quotes the answer.
-func decoderReason(t *testing.T, body string, into any) (reason, message string) {
+// decoderReason is the reason the probe must print for body, an answer its service reads into
+// into: the shared decode reason (answerreason.Decode) of Go's JSON decoder's error for that body.
+// fact is what the decoder itself reports, the byte it stopped at or the type it wanted, which the
+// reason must name; message is the decoder's own message, which quotes the answer.
+func decoderReason(t *testing.T, body string, into any) (reason, fact, message string) {
 	t.Helper()
 	err := json.Unmarshal([]byte(body), into)
 	var syntax *json.SyntaxError
 	var kind *json.UnmarshalTypeError
 	switch {
 	case errors.As(err, &syntax):
-		return fmt.Sprintf("its answer is not JSON: the decoder stopped at byte %d", syntax.Offset), err.Error()
+		return answerreason.Decode(err), strconv.FormatInt(syntax.Offset, 10), err.Error()
 	case errors.As(err, &kind):
-		return fmt.Sprintf("its answer is JSON of another shape: the decoder wanted a %s", kind.Type), err.Error()
+		return answerreason.Decode(err), kind.Type.String(), err.Error()
 	}
 	t.Fatalf("the answer %q decodes (%v), so the case tests no decoder reason", body, err)
-	return "", ""
+	return "", "", ""
 }
 
 // probeClock is the broker client's clock in TestProbeCredentialsCommand, which moves only when

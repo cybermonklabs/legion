@@ -48,6 +48,79 @@ func TestWithoutAnswersKeepsTheReasonAndDropsTheAnswer(t *testing.T) {
 	}
 }
 
+// quotedAgain prints the error it wraps again as a quoted Go string, as envoy's redact.Error prints
+// an OAuth refusal whose words hold a control character.
+type quotedAgain struct{ err error }
+
+func (e quotedAgain) Error() string { return "the call failed: " + strconv.Quote(e.err.Error()) }
+func (e quotedAgain) Unwrap() error { return e.err }
+
+// readBeneath prints the text of the last error in the chain it wraps, as envoy's redact.Error
+// prints the oauth2 error beneath a broker refusal.
+type readBeneath struct{ err error }
+
+func (e readBeneath) Error() string {
+	last := e.err
+	for inner := errors.Unwrap(last); inner != nil; inner = errors.Unwrap(last) {
+		last = inner
+	}
+	return "the call failed: " + last.Error()
+}
+func (e readBeneath) Unwrap() error { return e.err }
+
+// quotingAnswer quotes the answer it wraps, and says the same failure without it.
+type quotingAnswer struct{ answer error }
+
+func (e quotingAnswer) Error() string    { return "the service refused: " + e.answer.Error() }
+func (e quotingAnswer) Unquoted() string { return "the service refused (made-up unquoted words)" }
+func (e quotingAnswer) Unwrap() error    { return e.answer }
+
+func TestWithoutAnswersPrintsNothingOfAWrapperThatPrintsTheAnswerAgain(t *testing.T) {
+	t.Parallel()
+	const echoed = "madeUpEchoedCredential4567"
+	for _, answer := range []struct {
+		name, kept string
+		err        error
+	}{
+		{"a Dispatch refusal whose message holds a newline", "UNAUTHORIZED", &dispatch.Error{Status: 401, Code: "UNAUTHORIZED", Message: "refused\n" + echoed}},
+		{"a listener refusal whose reason holds a tab", "status 403", &notify.RoleLookupRefused{Status: 403, Reason: "refused\t" + echoed}},
+		{"a quoted answer with the answer beneath it", "made-up unquoted words", quotingAnswer{errors.New("refused " + echoed)}},
+	} {
+		for _, wrapper := range []struct {
+			name string
+			own  []string
+			wrap func(error) error
+		}{
+			{"quoted again", []string{"look up the holder"}, func(err error) error { return fmt.Errorf("look up the holder: %w", quotedAgain{err}) }},
+			{"read beneath", []string{"look up the holder"}, func(err error) error { return fmt.Errorf("look up the holder: %w", readBeneath{err}) }},
+			{"quoted again above words of a wrapper's own", nil, func(err error) error { return quotedAgain{fmt.Errorf("call the service: %w", err)} }},
+			{"quoted again beside another failure", []string{"the first failure", "the second"}, func(err error) error {
+				return errors.Join(errors.New("the first failure"), fmt.Errorf("the second: %w", quotedAgain{err}))
+			}},
+		} {
+			t.Run(answer.name+" "+wrapper.name, func(t *testing.T) {
+				t.Parallel()
+				err := wrapper.wrap(answer.err)
+				if !strings.Contains(err.Error(), echoed) {
+					t.Fatalf("the fixture %q quotes no echoed credential", err)
+				}
+				got := withoutAnswers(err).Error()
+				if strings.Contains(got, echoed) || !strings.Contains(got, answer.kept) {
+					t.Errorf("withoutAnswers(%q) = %q, want %q and no echoed credential", err, got, answer.kept)
+				}
+				for _, own := range wrapper.own {
+					if !strings.Contains(got, own) {
+						t.Errorf("withoutAnswers(%q) = %q, want the words %q of a wrapper that prints what it wraps as that prints itself", err, got, own)
+					}
+				}
+				if !errors.Is(withoutAnswers(err), answer.err) {
+					t.Errorf("withoutAnswers(%q) does not unwrap to the answer", err)
+				}
+			})
+		}
+	}
+}
+
 func TestWithoutAnswersLeavesAnErrorThatQuotesNoAnswer(t *testing.T) {
 	t.Parallel()
 	local := fmt.Errorf("Local identity: %w", errors.New("AGENT_SECRETS_MACHINE_IDENTITY is unset"))
