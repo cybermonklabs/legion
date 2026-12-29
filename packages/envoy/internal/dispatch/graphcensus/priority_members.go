@@ -82,7 +82,7 @@ func (r *PriorityMembersReport) Equal() bool {
 
 func (r *PriorityMembersReport) Write(w io.Writer) {
 	r.writeSides(w)
-	fmt.Fprintf(w, "census: priority_members fields_differing=%s issue_gone=%s\n", pgmigrate.Thousands(r.FieldsDiffering), pgmigrate.Thousands(r.IssueGone))
+	_, _ = fmt.Fprintf(w, "census: priority_members fields_differing=%s issue_gone=%s\n", pgmigrate.Thousands(r.FieldsDiffering), pgmigrate.Thousands(r.IssueGone))
 	for _, d := range r.ReportedFieldsDiffering {
 		fmt.Fprintf(w, "census: priority_members fields_differ priority=%s issue=%s stored=(%s) issue=(%s)\n",
 			d.PriorityID, d.IssueKey, d.Stored, d.Issue)

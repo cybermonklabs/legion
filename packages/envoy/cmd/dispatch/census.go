@@ -29,7 +29,7 @@ func census(ctx context.Context, args []string, databaseURL string, out, errOut 
 		return 2
 	}
 	if flags.NArg() > 0 {
-		fmt.Fprintf(errOut, "census: unexpected argument %q; the flags are --store, --sizing, --verbose and --issue-lists\n", flags.Arg(0))
+		_, _ = fmt.Fprintf(errOut, "census: unexpected argument %q; the flags are --store, --sizing, --verbose and --issue-lists\n", flags.Arg(0))
 		return 2
 	}
 	if *sizing && !*storeSide {
@@ -45,7 +45,7 @@ func census(ctx context.Context, args []string, databaseURL string, out, errOut 
 		return 2
 	}
 	if !*storeSide && !*issueLists {
-		fmt.Fprintln(errOut, "census: the pre-deploy migration census was removed. --store is the graph store census, and --issue-lists that of the tables issue lists read")
+		_, _ = fmt.Fprintln(errOut, "census: the pre-deploy migration census was removed. --store is the graph store census, and --issue-lists that of the tables issue lists read")
 		return 2
 	}
 	if strings.TrimSpace(databaseURL) == "" {
