@@ -24,38 +24,44 @@ go_test(
 )
 
 # keep
-with_tools_test(
-    name = "formal_model_role-service",
-    size = "small",
-    args = [
-        "--",
-        "bash",
-        "tests/models/matrix-leg.sh",
-        "run",
-        "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
-        "role-service",
-    ],
-    data = [
-        "//tests/models:role_service_model_reads",
-        "//tools/models/cmd/models",
-    ],
-    deadline = 59,
-    env = {
-        "GIT_CONFIG_GLOBAL": "/dev/null",
-        "GIT_CONFIG_NOSYSTEM": "1",
-        "MODELS_JOB_LIMIT": "16",
-    },
-    tags = [
-        "block-network",
-        "cpu:16",
-        "exclusive-if-local",
-    ],
-    test = "//bazel/sh:checkout.sh",
-    tools = [
-        "git",
-        "go",
-        "jq",
-        "model_tools",
-        "source_tree",
-    ],
-)
+[
+    with_tools_test(
+        name = "formal_model_role_service_" + leg,
+        size = "small",
+        args = [
+            "--",
+            "bash",
+            "tests/models/matrix-leg.sh",
+            "run",
+            "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
+            "role-service/" + leg,
+        ],
+        data = [
+            "//tests/models:role_service_model_reads",
+            "//tools/models/cmd/models",
+        ],
+        deadline = 59,
+        env = {
+            "GIT_CONFIG_GLOBAL": "/dev/null",
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "MODELS_JOB_LIMIT": "16",
+        },
+        tags = [
+            "block-network",
+            "cpu:16",
+            "exclusive-if-local",
+        ],
+        test = "//bazel/sh:checkout.sh",
+        tools = [
+            "git",
+            "go",
+            "jq",
+            "model_tools",
+            "source_tree",
+        ],
+    )
+    for leg in [
+        "searches",
+        "tests",
+    ]
+]

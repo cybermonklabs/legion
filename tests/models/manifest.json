@@ -2070,6 +2070,10 @@
       "depths": {
         "ci": {
           "limit": "50s",
+          "legs": [
+            { "name": "tests", "stages": ["typecheck", "test"] },
+            { "name": "searches", "stages": ["typecheck", "simulate", "exhaustive"] }
+          ],
           "simulate": { "seed": "0x8632", "samples": 1500, "steps": 30 },
           "exhaustive": { "workers": 4, "heap": "3G", "view": "view" }
         },

@@ -51,6 +51,12 @@ _SUSPENDED_MARKS_LEGS = {
     "suspended-marks-small/owed-end-faults": ["cpu:4"],
 }
 
+# Their targets are in //packages/envoy/modelreplay/roleservice.
+_ROLE_SERVICE_LEGS = [
+    "role-service/searches",
+    "role-service/tests",
+]
+
 # keep
 filegroup(
     name = "delivery_promise_model_reads",
@@ -119,7 +125,7 @@ with_tools_test(
         "validate",
         "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
         "$${TEST_SRCDIR}/_main/$(rootpath :quint_pin_row)",
-    ] + AGENTSESSION_PART_IDS + list(_SUSPENDED_MARKS_LEGS),
+    ] + AGENTSESSION_PART_IDS + list(_SUSPENDED_MARKS_LEGS) + _ROLE_SERVICE_LEGS,
     data = _CATALOG_VALIDATION_READS + [
         "matrix-leg.sh",
         ":quint_pin_row",
