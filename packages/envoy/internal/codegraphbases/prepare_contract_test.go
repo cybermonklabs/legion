@@ -461,6 +461,63 @@ func TestPrepareExcludesWithdrawnLocalAndRemoteGenerations(t *testing.T) {
 	}
 }
 
+func TestPrepareRetainsIndependentCandidateBesideWithdrawnReceipt(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		withdrawn bool
+		malformed bool
+	}{
+		{name: "withdrawn_healthy_receipt", withdrawn: true},
+		{name: "withdrawn_malformed_receipt", withdrawn: true, malformed: true},
+		{name: "active_malformed_receipt", malformed: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake, objects := newObjectTestStore(t)
+			checkout, rev := prepareContractCheckout(t)
+			engine := prepareContractIdentity(1000)
+			eligible := seedPrepareContractBase(t, fake, engine, 1, rev, []byte("independent eligible graph"))
+			prior := seedPrepareContractBase(t, fake, engine, 2, rev, []byte("previously installed graph"))
+			c := prepareLateAbsenceConsumer(t, fake, objects, checkout, engine)
+			index := prepareContractIndexName(engine.index.Hash)
+			fake.putJSON(index, Index{Engine: engine.index, Entries: []Entry{prior.entry}})
+			result, err := c.Prepare(t.Context(), checkout)
+			assertPrepareLateAbsenceInstall(t, c.Root, checkout, prior, result, err)
+
+			repoDir := prepareContractRepo(c, engine.index.Hash)
+			base := filepath.Join(repoDir, "bases", prior.entry.Generation)
+			tombstone := repositoryWithdrawalPath(repoDir, prior.entry.Generation, objectTestRepositoryID)
+			if tc.withdrawn {
+				if err := markWithdrawal(repoDir, objectTestRepo, engine.index.Hash, prior.entry.Generation, objectTestRepositoryID, allWithdrawalSuppliers); err != nil {
+					t.Fatal(err)
+				}
+				lifecycleExists(t, filepath.Join(base, "withdrawn"), true)
+			}
+			lifecycleExists(t, tombstone, tc.withdrawn)
+			if tc.malformed {
+				lifecycleWrite(t, filepath.Join(base, "source-bucket"), "invalid bucket\n")
+			}
+			fake.putJSON(index, Index{Engine: engine.index, Entries: []Entry{eligible.entry}})
+			start := len(fake.history())
+			result, err = c.Prepare(t.Context(), checkout)
+			requests := fake.history()[start:]
+			assertPrepareContractNoReads(t, requests, prior.entry)
+			if tc.withdrawn {
+				if err != nil || result.Generation != eligible.entry.Generation {
+					t.Fatalf("Prepare hid the eligible generation after a durable withdrawal: selected=%q err=%v", result.Generation, err)
+				}
+				assertPrepareLateAbsenceInstall(t, c.Root, checkout, eligible, result, err)
+				lifecycleExists(t, tombstone, true)
+				return
+			}
+			if result.Generation != "" || err == nil || !strings.Contains(err.Error(), "bucket") {
+				t.Fatalf("Prepare accepted a base with a malformed active receipt: selected=%q err=%v", result.Generation, err)
+			}
+			assertPrepareContractNoReads(t, requests, eligible.entry)
+			lifecycleExists(t, prepareContractRegistrationPath(repoDir, checkout, eligible.entry.Generation), false)
+		})
+	}
+}
+
 func TestPrepareDoesNotInstallPreviouslyAbsentGenerationTombstonedByMarks(t *testing.T) {
 	fake, objects := newObjectTestStore(t)
 	checkout, rev := prepareContractCheckout(t)
