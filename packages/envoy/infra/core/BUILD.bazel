@@ -99,6 +99,7 @@ go_test(
         "dispatch_permissions_live_test.go",
         "dotted_machine_id_test.go",
         "export_test.go",
+        "file_entry_test.go",
         "generic_validation_test.go",
         "held_helpers_test.go",
         "held_render_test.go",

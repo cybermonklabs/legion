@@ -81,6 +81,21 @@ func FileEntryOf(authConf []byte) (string, error) {
 	return name + " " + hash, nil
 }
 
+// IsFileEntry is whether text has the form of an entry FileEntryKey: a ConfigMap's name, one space and
+// a hex SHA-256. It says nothing of the file that holds it, which FileEntryOf does.
+func IsFileEntry(text string) bool {
+	_, _, ok := fileEntryParts(text)
+	return ok
+}
+
+func fileEntryParts(text string) (name, hash string, ok bool) {
+	parts := fileEntryValue.FindStringSubmatch(text)
+	if parts == nil || !configMapName.MatchString(parts[1]) {
+		return "", "", false
+	}
+	return parts[1], parts[2], true
+}
+
 type fileEntryText struct {
 	before, after []byte
 	others        []string
@@ -156,11 +171,11 @@ func (f fileEntryText) parts() (name, hash string, err error) {
 	if !f.present {
 		return "", "", errNoFileEntry
 	}
-	parts := fileEntryValue.FindStringSubmatch(f.value)
-	if parts == nil || !configMapName.MatchString(parts[1]) {
+	name, hash, ok := fileEntryParts(f.value)
+	if !ok {
 		return "", "", fmt.Errorf("natslayout: the %s entry of auth.conf is not a name and a hash", FileEntryKey)
 	}
-	return parts[1], parts[2], nil
+	return name, hash, nil
 }
 
 func (f fileEntryText) text(entries []string) []byte {

@@ -34,7 +34,7 @@ func withEntry(t *testing.T, name, text string) string {
 	return string(written)
 }
 
-func TestTheFileEntryNamesTheFileAndTheHashOfTheRestOfIt(t *testing.T) {
+func TestFileEntryNamesTheFileAndTheHashOfTheRestOfIt(t *testing.T) {
 	t.Parallel()
 	accounts := hubFile(t, "authorization-containment.golden")
 	level := hubFile(t, "authorization-callout.golden") + levelLine
@@ -59,7 +59,7 @@ func TestTheFileEntryNamesTheFileAndTheHashOfTheRestOfIt(t *testing.T) {
 	}
 }
 
-func TestARenewedFileEntryKeepsItsNameAndTakesTheHashOfTheChangedFile(t *testing.T) {
+func TestFileEntryRenewedKeepsItsNameAndTakesTheHashOfTheChangedFile(t *testing.T) {
 	t.Parallel()
 	const tag, closed = `server_tags: ["envoy-layout-containment"]`, `server_tags: ["envoy-layout-containment", "closed"]`
 	text := hubFile(t, "authorization-containment.golden")
@@ -77,7 +77,7 @@ func TestARenewedFileEntryKeepsItsNameAndTakesTheHashOfTheChangedFile(t *testing
 	require.Equal(t, text+line+"ping_max: 3\n", string(renewed), "a line added after the entry's stays after it")
 }
 
-func TestAFileWithNoFileEntryOfItsOwnIsRefused(t *testing.T) {
+func TestFileEntryOfAFileWithNoneOfItsOwnIsRefused(t *testing.T) {
 	t.Parallel()
 	text := hubFile(t, "authorization-containment.golden")
 	written := withEntry(t, "example-config", text)
@@ -110,7 +110,7 @@ func TestAFileWithNoFileEntryOfItsOwnIsRefused(t *testing.T) {
 	}
 }
 
-func TestAFileEntryIsWrittenOnlyIntoTheFormThatTheRenderWrites(t *testing.T) {
+func TestFileEntryIsWrittenOnlyIntoTheFormThatTheRenderWrites(t *testing.T) {
 	t.Parallel()
 	text := hubFile(t, "authorization-containment.golden")
 	for name, c := range map[string]struct{ name, text, says string }{

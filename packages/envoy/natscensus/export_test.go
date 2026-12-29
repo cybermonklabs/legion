@@ -3,6 +3,7 @@ package natscensus
 // Seam is where a test acts between the requests of a server's pass, sees a pass start again, and says
 // at the end of Options.Wait whether the census listens for another. Owed gets the name of the server
 // that was asked, empty where every server was, the subject, and the number of answers so far.
+// BeforeEveryAccount and BeforeLastList are ReadAccounts's: between its three requests.
 type Seam = seam
 
 // WithSeam is o with s as its seam. It keeps o's Owed where s sets none.

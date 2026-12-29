@@ -1,0 +1,111 @@
+package natscensus
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"maps"
+	"sync"
+
+	"github.com/nats-io/nats.go"
+)
+
+// ServerIdentity is what one answer says of the server that gave it. ID is drawn at each start of the
+// server. Metadata is the server_metadata of the configuration that the server runs.
+type ServerIdentity struct {
+	ID, Version string
+	Metadata    map[string]string
+}
+
+func (i ServerIdentity) equal(other ServerIdentity) bool {
+	return i.ID == other.ID && i.Version == other.Version && maps.Equal(i.Metadata, other.Metadata)
+}
+
+// ServerAccounts is every account of one server, as the server runs them, and what the server said of
+// itself around them: Before with its first answer about accounts, After with its last. Where an answer
+// between the two said anything else than Before, After is that answer's. So the accounts are those of
+// one configuration only where After equals Before, and may be incomplete where it does not.
+//
+// Accounts holds, for each account that the server lists, $SYS and $G among them, the account_detail
+// of nats-server's ACCOUNTZ, whole.
+type ServerAccounts struct {
+	Name          string
+	Before, After ServerIdentity
+	Accounts      map[string]json.RawMessage
+}
+
+// ReadAccounts is the accounts of each server that o declares, in the order of o.Servers, read on nc
+// as Read reads it, and no connection. It judges neither the accounts nor what a server says of
+// itself, and does not read o.Accounts: whoever compares them judges both. It refuses, as Read does, a
+// declared server that does not answer or answers twice, and an answer from a server that is not
+// declared.
+//
+// It asks three times, each time waiting out o.Wait: every server's account list, then every listed
+// account of every server at the same time, then the lists again.
+func ReadAccounts(ctx context.Context, nc *nats.Conn, o Options) ([]ServerAccounts, error) {
+	o, err := o.withDefaults()
+	if err != nil {
+		return nil, err
+	}
+	r := reader{nc: nc, o: o, anyAccount: true}
+	first, err := r.accountLists(ctx)
+	if err != nil {
+		return nil, err
+	}
+	r.o.seam.beforeEveryAccount()
+	read, errs := make([]ServerAccounts, len(o.Servers)), make([]error, len(o.Servers))
+	var asks sync.WaitGroup
+	for i, server := range o.Servers {
+		asks.Go(func() { read[i], errs[i] = r.details(ctx, server, first[server]) })
+	}
+	asks.Wait()
+	for _, err := range errs {
+		if err != nil {
+			return nil, err
+		}
+	}
+	r.o.seam.beforeLastList()
+	last, err := r.accountLists(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for i := range read {
+		if server := &read[i]; server.After.equal(server.Before) {
+			server.After = last[server.Name].identity
+		}
+	}
+	return read, nil
+}
+
+func (r reader) details(ctx context.Context, server string, p pass) (ServerAccounts, error) {
+	read := ServerAccounts{Name: server, Before: p.identity, After: p.identity, Accounts: map[string]json.RawMessage{}}
+	err := r.eachAccount(ctx, server, p.accounts, func(account string, a answer) error {
+		if identity := a.identity(); !identity.equal(p.identity) {
+			read.After = identity
+			return nil
+		}
+		detail, err := decodeAccountDetail(server, a)
+		if err != nil {
+			return err
+		}
+		var named struct {
+			Name string `json:"account_name"`
+		}
+		if err := json.Unmarshal(detail, &named); err != nil {
+			return fmt.Errorf("natscensus: %q's ACCOUNTZ: %w", server, err)
+		}
+		if named.Name != account {
+			return anotherAccount(server, account, named.Name)
+		}
+		read.Accounts[account] = detail
+		return nil
+	})
+	if err != nil {
+		return ServerAccounts{}, err
+	}
+	return read, nil
+}
+
+func (a answer) identity() ServerIdentity {
+	return ServerIdentity{ID: a.Server.ID, Version: a.Server.Version, Metadata: a.Server.Metadata}
+}

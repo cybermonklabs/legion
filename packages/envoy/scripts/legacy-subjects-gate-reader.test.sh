@@ -202,8 +202,14 @@ $keys, "envoy-login-level-9223372036854775808"
 $keys, "UBZEZDPQNFYMZ4J4XOLTB2IN5PBPZ6FZEGY55R623A4GPBPZLTQFKDYV", "envoy-login-level-1"
 EOF
 
-echo "case: a render whose server_metadata line is not one level's alone is refused there"
 metadata='server_metadata: {"envoy-login-level": "1"}'
+echo "case: a render that names its file beside its level reads as it reads without that name"
+check "authorization-login-level-1.golden with an envoy-file entry reads as without it" \
+  "$(reading <"${goldens[authorization-login-level-1.golden]}")" \
+  "$(varied authorization-login-level-1.golden "$metadata" \
+    'server_metadata: {"envoy-login-level": "1", "envoy-file": "example-config e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}' | reading)"
+
+echo "case: a render whose server_metadata line is not one level's, or one level's and one file's, is refused there"
 while IFS= read -r changed; do
   check "authorization-login-level-1.golden with $changed is refused at line 22" \
     "$(refused_at 22 "$changed" "follows its authorization block")" \
@@ -216,6 +222,15 @@ server_metadata: {"envoy-login-level": "x"}
 server_metadata: {"envoy-login-level": ""}
 server_metadata: {"login-level": "1"}
 server_metadata: {"envoy-login-level": "1", "region": "example"}
+server_metadata: {"envoy-login-level": "1", "region": "example-config e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}
+server_metadata: {"envoy-login-level": "1", "envoy-file": "example-config"}
+server_metadata: {"envoy-login-level": "1", "envoy-file": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}
+server_metadata: {"envoy-login-level": "1", "envoy-file": "Example-Config e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}
+server_metadata: {"envoy-login-level": "1", "envoy-file": "example-config E3B0C44298FC1C149AFBF4C8996FB92427AE41E4649B934CA495991B7852B855"}
+server_metadata: {"envoy-login-level": "1", "envoy-file": "example-config e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b8550"}
+server_metadata: {"envoy-login-level": "1", "envoy-file": "example-config e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "region": "example"}
+server_metadata: {"envoy-login-level": "0", "envoy-file": "example-config e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}
+server_metadata: {"envoy-file": "example-config e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}
 server_metadata: {}
 server_metadata: {"envoy-login-level": "1"
 EOF
