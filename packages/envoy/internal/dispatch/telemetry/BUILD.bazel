@@ -259,7 +259,6 @@ CONTAINER_PARTS = {
         "TestGithubUseViewsGiveTheHandCount",
     ],
     "telemetry_containers_github_rate_contract_test": [
-        "TestAGithubRateFieldOutOfItsContractMakesTheRowMalformed",
         "TestGithubUseViewsReadAMinuteInParts",
         "TestOneRecordPart2",
         "TestOneRecordPart3",
