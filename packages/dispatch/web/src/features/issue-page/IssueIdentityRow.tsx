@@ -8,6 +8,7 @@ import { buildIssuePath } from "../refs/page-routes";
 import { ShellNavigationButton, ShellSearchButton } from "../shell/shell-navigation";
 import { type IssueAction, IssueActionsMenu } from "./IssueActionsMenu";
 import { DETAILS_ATTRIBUTE, useMarginDrawer } from "./margin-slot";
+import { PageButton } from "./PageButton";
 import { authorText, pageChrome } from "./page-structure";
 import { CONTROL_LABELS } from "./page-words";
 
@@ -68,9 +69,8 @@ export function IssueIdentityRow({
       <IssueActionsMenu actions={actions} />
       <span className="flex-1" />
       {details === undefined ? null : (
-        <button
+        <PageButton
           aria-expanded={details.open}
-          className={`shrink-0 ${pageHeaderControl}`}
           data-dd-action-name="Issue details"
           data-testid="issue-details-control"
           {...{ [DETAILS_ATTRIBUTE]: "" }}
@@ -80,11 +80,9 @@ export function IssueIdentityRow({
             details.setOpen(opening, "reader");
           }}
           onMouseDown={(event) => event.preventDefault()}
-          type="button"
-          {...pageChrome}
         >
           {CONTROL_LABELS.details}
-        </button>
+        </PageButton>
       )}
     </div>
   );

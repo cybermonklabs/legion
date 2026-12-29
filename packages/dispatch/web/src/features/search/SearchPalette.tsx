@@ -11,11 +11,8 @@ import {
   type KeyboardEvent,
   lazy,
   type ReactNode,
-  type Ref,
-  type RefObject,
   Suspense,
   useEffect,
-  useImperativeHandle,
   useLayoutEffect,
   useRef,
   useState,
@@ -28,8 +25,8 @@ import type { FilterTriggerProps } from "../../components/list/ControlRow";
 import { StatusBadge, StatusGlyph } from "../../components/list/status";
 import { statusTone } from "../../components/list/status-glyph";
 import { MultiSelect } from "../../components/MultiSelect";
+import { PeoplePicker } from "../../components/PeoplePicker";
 import { QueryError } from "../../components/QueryError";
-import { SearchBox } from "../../components/SearchBox";
 import { useNestedPanels } from "../../components/useNestedPanels";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import {
@@ -521,61 +518,7 @@ const FILTER_REMOVALS: Record<SearchFilterName, SearchBarFilters> = {
   updatedSince: { updatedSince: undefined },
 };
 
-type FilterListName = "project" | "status";
-
-function AuthorFilter({
-  clearRef,
-  keptText,
-  takeAuthor,
-}: {
-  clearRef: Ref<() => void>;
-  keptText: RefObject<string>;
-  takeAuthor: () => void;
-}): ReactNode {
-  const [author, setAuthor] = useState(() => keptText.current);
-  const authorBox = useRef<HTMLInputElement>(null);
-  useImperativeHandle(clearRef, () => () => setAuthor(""), []);
-
-  useEffect(() => {
-    const listening = new AbortController();
-    window.addEventListener(
-      "keydown",
-      (event) => {
-        if (
-          event.key === "Escape" &&
-          !inputMethodKey(event) &&
-          event.target === authorBox.current
-        ) {
-          keptText.current = "";
-          setAuthor("");
-        }
-      },
-      { capture: true, signal: listening.signal }
-    );
-    return () => listening.abort();
-  }, [keptText]);
-
-  return (
-    <SearchBox
-      className="w-full"
-      label="Author"
-      onBlur={takeAuthor}
-      onChange={(text) => {
-        keptText.current = text;
-        setAuthor(text);
-      }}
-      onKeyDown={(event) => {
-        if (event.key === "Enter" && !inputMethodKey(event)) {
-          event.preventDefault();
-          takeAuthor();
-        }
-      }}
-      placeholder="Author"
-      ref={authorBox}
-      value={author}
-    />
-  );
-}
+type FilterListName = "author" | "project" | "status";
 
 function useSearchNarrowing({
   filters,
@@ -589,22 +532,9 @@ function useSearchNarrowing({
   const projectList = projects.data ?? emptyProjects;
   const [open, setOpen] = useState(false);
   const filterList = useNestedPanels<FilterListName>(open);
-  const typedAuthor = useRef("");
-  const clearAuthor = useRef<(() => void) | null>(null);
   const set = (patch: SearchBarFilters) => onFilters({ ...filters, ...patch });
-  const takeAuthor = () => {
-    const typed = typedAuthor.current.trim();
-    if (typed !== "") {
-      typedAuthor.current = "";
-      clearAuthor.current?.();
-      set({ author: typed });
-    }
-  };
   return {
-    onOpenChange: (next) => {
-      if (!next) takeAuthor();
-      setOpen(next);
-    },
+    onOpenChange: setOpen,
     open,
     stacked: true,
     children: () => (
@@ -640,7 +570,13 @@ function useSearchNarrowing({
           />
         ) : null}
         {filters.author === undefined ? (
-          <AuthorFilter clearRef={clearAuthor} keptText={typedAuthor} takeAuthor={takeAuthor} />
+          <PeoplePicker
+            {...filterList("author")}
+            label="Author"
+            mode="single"
+            onPick={(author) => set({ author })}
+            typed={{ accepts: "text", label: (text) => `Use ${text}` }}
+          />
         ) : null}
         {}
         {filters.updatedSince === undefined ? (
