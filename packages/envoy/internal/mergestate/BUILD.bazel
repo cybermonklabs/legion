@@ -111,6 +111,8 @@ go_test(
         "retirement_review_test.go",
         "review_test.go",
         "row_test.go",
+        "start_reads_regression_test.go",
+        "start_reads_test.go",
         "terminal_review_test.go",
         "unresolved_topic_review_test.go",
         "unsubscribed_trigger_review_test.go",
