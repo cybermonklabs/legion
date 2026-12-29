@@ -622,13 +622,6 @@ func (w *workflowRuntime) taskBootStarts(ctx context.Context, issue string) (map
 func (w *workflowRuntime) taskBootWorker(ctx context.Context, snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot, team string) (claim.Token, bool, error) {
 	var attempt dispatch.WorkflowAttempt
 	switch {
-	case slot.Ready && snapshot.Plan != nil:
-		task := slices.IndexFunc(snapshot.Plan.Tasks, func(t dispatch.WorkflowTask) bool { return t.ID == slot.ID })
-		if task < 0 {
-			return "", false, nil
-		}
-		attempt = dispatch.WorkflowAttempt{TaskKey: slot.Key, PlanID: snapshot.Plan.ID, Definition: snapshot.Plan.Tasks[task],
-			Previous: lastTaskAttempt(snapshot, slot.Key)}
 	case slot.LaunchReady && slot.Attempt != "" && team != "" && slot.TeamRun == team:
 		held, found := taskAttemptOf(snapshot, slot.Attempt)
 		if !found || held.Report != nil || held.TeamIssue != "" && held.TeamIssue != snapshot.Issue {
