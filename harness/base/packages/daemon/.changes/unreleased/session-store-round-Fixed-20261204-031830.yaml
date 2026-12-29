@@ -1,0 +1,7 @@
+kind: Fixed
+body: >-
+    Issue roles wait for their pod's update round when its session store changes.
+    After a project resumes, that lets the daemon replace obsolete pods without skipping workspace checks.
+time: 2026-12-04T03:18:30Z
+custom:
+    Issue: session-store-round

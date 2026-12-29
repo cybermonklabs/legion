@@ -1,0 +1,56 @@
+-- 20261222142000_pull_request_heads_read_via.up.sql
+--
+-- The repository a parent's pull request was learned through, for a pull request GitHub names
+-- among a fork's commit's pull requests whose repository the App is installed on nowhere.
+--
+--   read_via  the fork whose commit read named the pull request (delivery.PullRequestHead.ReadVia):
+--             the repository whose installation token every read of the row is made with, and the
+--             one its attribution is held to, while the row is keyed under the pull request's own
+--             repository, the parent's, which no event of Dispatch's App reaches. The delivery
+--             reconcile reads each open such row once an hour (delivery.ParentPullRequestReadEvery)
+--             and moves to the parent's key each row the release before keyed under the fork
+--             (delivery.Reconcile.ReadParentPullRequests). Null on every other row: a write that
+--             names none keeps the row's (headLaidRules).
+--
+-- `read_via` names the fork a pull request of the fork's parent was learned through, for a pull
+-- request GitHub lists among a fork's commit's pull requests whose repository the App is installed
+-- on nowhere: the read-through keys such a row under the parent, as GitHub spells it, and sets
+-- `read_via` to the repository it asked (`delivery.Attributor.ReadCommitPulls`). The read-through
+-- takes a pull request of another repository as the parent's only where that repository is the one
+-- GitHub names as the fork's `parent`; a pull request of another fork whose head is on the fork's
+-- branch is stored nowhere. Every read of the row mints the token of `read_via`'s installation,
+-- holds its attribution to that repository, by its branch and commits alone, never by the title or
+-- body the parent's maintainers edit, and reads its commit trailers from the parent
+-- (`readPullRequestHead`). A write that names no `read_via` keeps the row's, and a `pull_request`
+-- event's copy of the pull request clears it: such an event reaches Dispatch only once the App is
+-- installed on the parent, and from then on the row is held to the parent, as its events hold it.
+-- The results read takes such a row's head as a commit of the fork and names its basis by the
+-- parent (`delivery.AttributedHead.PullRepo`), so a pass recorded at the fork's commit stands at
+-- it. The delivery reconcile reads each open such row once an hour, a read that failed included,
+-- and moves to the parent's key, in code rather than in this migration, each row the release before
+-- keyed under the fork whose url names the fork's parent and whose head a guard read shows lives in
+-- the fork, once a write owes the row that check (`20261222142001_pull_request_moves_owed`,
+-- `delivery.Reconcile.ReadParentPullRequests`).
+--
+-- Null on every row this migration finds. A nullable column with no default writes the catalog
+-- alone, so the statement holds pull_request_heads' ACCESS EXCLUSIVE lock for milliseconds and
+-- rewrites no row. The release before this one neither reads nor writes the column, and its upsert
+-- names its columns in every insert, so a row it inserts reads null, and an update of its leaves the
+-- column as this release last wrote it. That release serves beside this one unchanged, and rolling
+-- back past this migration is an image rollback alone, with no down step
+-- (internal/dispatch/store/README.md, "Rolling releases").
+--
+-- While a release rolls, and after a rollback, a pod of the release before reads a moved row under
+-- the parent as the commit's repository. Its read-through writes such a pull request back under
+-- the fork, as its own key, which this release's next pass would move again; so the move runs only
+-- while every live process serves this build (`processes.EveryLiveServes`, the check states
+-- settler's rule), and during a roll it moves nothing and reads nothing of GitHub, logging
+-- `dispatch delivery: the parent pull requests move waits for the fleet to serve one build`. A
+-- settle such a pod makes would also publish the moved row's issue at the parent's head rather than
+-- the fork's, which the same guard prevents. A results read such a pod answers takes a pass
+-- recorded at the fork's commit as standing at nothing there. A pass such a pod records at the
+-- parent's head stores the parent as the result's commit repository (`commit_repo`); this release
+-- reads that name as the fork's own commit wherever the issue holds the parent's pull request read
+-- through the fork, in the results read and in the check states settler alike, so the pass stands
+-- once the roll ends and asks GitHub nothing about the parent. Roll forward rather than back.
+alter table pull_request_heads add column read_via text;

@@ -1,0 +1,14 @@
+# nats-unknown-step-as-no-layout: a request whose server's step tag names no step this release carries is answered as one with no layout step.
+# package: ./internal/cipher/natscallout/
+# must fail: TestTheRequestsTagsChooseThePlacement/unknown-step
+--- a/packages/envoy/internal/cipher/natscallout/placement.go
++++ b/packages/envoy/internal/cipher/natscallout/placement.go
+@@ -34,7 +34,7 @@
+ func requestLayout(req Request) (natslayout.Layout, *Refusal) {
+ 	step, err := natslayout.StepFromTags(req.ServerTags)
+ 	if err != nil {
+-		return natslayout.Layout{}, refuse(labelLayoutUnknown, layoutUnknownReason).because(err)
++		return natslayout.Layout{}, nil
+ 	}
+ 	if step == natslayout.StepNone {
+ 		return natslayout.Layout{}, nil

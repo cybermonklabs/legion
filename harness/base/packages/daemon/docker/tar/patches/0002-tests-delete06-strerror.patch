@@ -1,0 +1,41 @@
+Description: tests: do not assume glibc's strerror wording in delete06
+ delete06 expects tar's diagnostic to end in glibc's strerror text for
+ EOVERFLOW, "Value too large for defined data type". This build links tar
+ statically with musl, whose strerror says "Value too large for data type",
+ so the test fails on that wording alone. Upstream changed the test for the
+ same reason on macOS: it no longer compares the diagnostic's text. The
+ upstream commit follows whole, as cgit serves it.
+Origin: upstream, https://cgit.git.savannah.gnu.org/cgit/tar.git/commit/?id=66eaa2f821d45f38220f303e4f422f943f0b307a
+
+From 66eaa2f821d45f38220f303e4f422f943f0b307a Mon Sep 17 00:00:00 2001
+From: Paul Eggert <eggert@cs.ucla.edu>
+Date: Mon, 1 Jan 2024 19:09:59 -0800
+Subject: Port EOF detection test to macOS
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+* tests/delete06.at: Don’t assume the diagnostic is
+“Value too large for defined data type”, as strerror
+uses a different wording on macOS 12.6.
+---
+ tests/delete06.at | 4 +---
+ 1 file changed, 1 insertion(+), 3 deletions(-)
+
+diff --git a/tests/delete06.at b/tests/delete06.at
+index 41e53c22..ee5d9853 100644
+--- a/tests/delete06.at
++++ b/tests/delete06.at
+@@ -38,8 +38,6 @@ tar --delete 'b/' -f trunc.tar
+ ],
+ [2],
+ [],
+-[tar: lseek: trunc.tar: Value too large for defined data type
+-tar: Exiting with failure status due to previous errors
+-],[],[],[gnu, pax])
++[stderr],[],[],[gnu, pax])
+ 
+ AT_CLEANUP
+-- 
+cgit v1.3
+

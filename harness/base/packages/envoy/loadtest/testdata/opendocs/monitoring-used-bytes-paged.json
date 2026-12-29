@@ -1,0 +1,538 @@
+[
+  {
+    "timeSeries": [
+      {
+        "metric": {
+          "labels": {
+            "memory_type": "non-evictable"
+          },
+          "type": "kubernetes.io/container/memory/used_bytes"
+        },
+        "resource": {
+          "type": "k8s_container",
+          "labels": {
+            "location": "us-west1",
+            "pod_name": "dispatch-pod-f",
+            "namespace_name": "dispatch",
+            "project_id": "example-project",
+            "cluster_name": "dispatch",
+            "container_name": "envoy-dispatch"
+          }
+        },
+        "metricKind": "GAUGE",
+        "valueType": "INT64",
+        "points": [
+          {
+            "interval": {
+              "startTime": "2026-11-30T15:47:27.948285Z",
+              "endTime": "2026-11-30T15:47:27.948285Z"
+            },
+            "value": {
+              "int64Value": "977809408"
+            }
+          },
+          {
+            "interval": {
+              "startTime": "2026-11-30T15:46:27.945228Z",
+              "endTime": "2026-11-30T15:46:27.945228Z"
+            },
+            "value": {
+              "int64Value": "1522192384"
+            }
+          }
+        ]
+      }
+    ],
+    "nextPageToken": "page-2",
+    "unit": "By"
+  },
+  {
+    "timeSeries": [
+      {
+        "metric": {
+          "labels": {
+            "memory_type": "non-evictable"
+          },
+          "type": "kubernetes.io/container/memory/used_bytes"
+        },
+        "resource": {
+          "type": "k8s_container",
+          "labels": {
+            "namespace_name": "dispatch",
+            "project_id": "example-project",
+            "pod_name": "dispatch-pod-f",
+            "cluster_name": "dispatch",
+            "location": "us-west1",
+            "container_name": "envoy-dispatch"
+          }
+        },
+        "metricKind": "GAUGE",
+        "valueType": "INT64",
+        "points": [
+          {
+            "interval": {
+              "startTime": "2026-11-30T15:45:27.948819Z",
+              "endTime": "2026-11-30T15:45:27.948819Z"
+            },
+            "value": {
+              "int64Value": "1195319296"
+            }
+          },
+          {
+            "interval": {
+              "startTime": "2026-11-30T15:44:27.961124Z",
+              "endTime": "2026-11-30T15:44:27.961124Z"
+            },
+            "value": {
+              "int64Value": "1176219648"
+            }
+          }
+        ]
+      }
+    ],
+    "nextPageToken": "page-3",
+    "unit": "By"
+  },
+  {
+    "timeSeries": [
+      {
+        "metric": {
+          "labels": {
+            "memory_type": "non-evictable"
+          },
+          "type": "kubernetes.io/container/memory/used_bytes"
+        },
+        "resource": {
+          "type": "k8s_container",
+          "labels": {
+            "container_name": "envoy-dispatch",
+            "namespace_name": "dispatch",
+            "location": "us-west1",
+            "cluster_name": "dispatch",
+            "pod_name": "dispatch-pod-f",
+            "project_id": "example-project"
+          }
+        },
+        "metricKind": "GAUGE",
+        "valueType": "INT64",
+        "points": [
+          {
+            "interval": {
+              "startTime": "2026-11-30T15:43:27.941683Z",
+              "endTime": "2026-11-30T15:43:27.941683Z"
+            },
+            "value": {
+              "int64Value": "662409216"
+            }
+          },
+          {
+            "interval": {
+              "startTime": "2026-11-30T15:42:27.946499Z",
+              "endTime": "2026-11-30T15:42:27.946499Z"
+            },
+            "value": {
+              "int64Value": "364834816"
+            }
+          }
+        ]
+      }
+    ],
+    "nextPageToken": "page-4",
+    "unit": "By"
+  },
+  {
+    "timeSeries": [
+      {
+        "metric": {
+          "labels": {
+            "memory_type": "non-evictable"
+          },
+          "type": "kubernetes.io/container/memory/used_bytes"
+        },
+        "resource": {
+          "type": "k8s_container",
+          "labels": {
+            "cluster_name": "dispatch",
+            "container_name": "envoy-dispatch",
+            "location": "us-west1",
+            "pod_name": "dispatch-pod-f",
+            "project_id": "example-project",
+            "namespace_name": "dispatch"
+          }
+        },
+        "metricKind": "GAUGE",
+        "valueType": "INT64",
+        "points": [
+          {
+            "interval": {
+              "startTime": "2026-11-30T15:41:27.952927Z",
+              "endTime": "2026-11-30T15:41:27.952927Z"
+            },
+            "value": {
+              "int64Value": "382648320"
+            }
+          }
+        ]
+      }
+    ],
+    "nextPageToken": "page-5",
+    "unit": "By"
+  },
+  {
+    "timeSeries": [
+      {
+        "metric": {
+          "labels": {
+            "memory_type": "non-evictable"
+          },
+          "type": "kubernetes.io/container/memory/used_bytes"
+        },
+        "resource": {
+          "type": "k8s_container",
+          "labels": {
+            "pod_name": "dispatch-pod-g",
+            "project_id": "example-project",
+            "namespace_name": "dispatch",
+            "location": "us-west1",
+            "cluster_name": "dispatch",
+            "container_name": "envoy-dispatch"
+          }
+        },
+        "metricKind": "GAUGE",
+        "valueType": "INT64",
+        "points": [
+          {
+            "interval": {
+              "startTime": "2026-11-30T15:47:16.990381Z",
+              "endTime": "2026-11-30T15:47:16.990381Z"
+            },
+            "value": {
+              "int64Value": "764694528"
+            }
+          },
+          {
+            "interval": {
+              "startTime": "2026-11-30T15:46:16.986151Z",
+              "endTime": "2026-11-30T15:46:16.986151Z"
+            },
+            "value": {
+              "int64Value": "709423104"
+            }
+          }
+        ]
+      }
+    ],
+    "nextPageToken": "page-6",
+    "unit": "By"
+  },
+  {
+    "timeSeries": [
+      {
+        "metric": {
+          "labels": {
+            "memory_type": "non-evictable"
+          },
+          "type": "kubernetes.io/container/memory/used_bytes"
+        },
+        "resource": {
+          "type": "k8s_container",
+          "labels": {
+            "project_id": "example-project",
+            "pod_name": "dispatch-pod-g",
+            "location": "us-west1",
+            "cluster_name": "dispatch",
+            "container_name": "envoy-dispatch",
+            "namespace_name": "dispatch"
+          }
+        },
+        "metricKind": "GAUGE",
+        "valueType": "INT64",
+        "points": [
+          {
+            "interval": {
+              "startTime": "2026-11-30T15:45:16.981207Z",
+              "endTime": "2026-11-30T15:45:16.981207Z"
+            },
+            "value": {
+              "int64Value": "1055698944"
+            }
+          },
+          {
+            "interval": {
+              "startTime": "2026-11-30T15:44:16.984609Z",
+              "endTime": "2026-11-30T15:44:16.984609Z"
+            },
+            "value": {
+              "int64Value": "847056896"
+            }
+          }
+        ]
+      }
+    ],
+    "nextPageToken": "page-7",
+    "unit": "By"
+  },
+  {
+    "timeSeries": [
+      {
+        "metric": {
+          "labels": {
+            "memory_type": "non-evictable"
+          },
+          "type": "kubernetes.io/container/memory/used_bytes"
+        },
+        "resource": {
+          "type": "k8s_container",
+          "labels": {
+            "location": "us-west1",
+            "project_id": "example-project",
+            "pod_name": "dispatch-pod-g",
+            "namespace_name": "dispatch",
+            "cluster_name": "dispatch",
+            "container_name": "envoy-dispatch"
+          }
+        },
+        "metricKind": "GAUGE",
+        "valueType": "INT64",
+        "points": [
+          {
+            "interval": {
+              "startTime": "2026-11-30T15:43:16.981430Z",
+              "endTime": "2026-11-30T15:43:16.981430Z"
+            },
+            "value": {
+              "int64Value": "717762560"
+            }
+          },
+          {
+            "interval": {
+              "startTime": "2026-11-30T15:42:16.978811Z",
+              "endTime": "2026-11-30T15:42:16.978811Z"
+            },
+            "value": {
+              "int64Value": "824934400"
+            }
+          }
+        ]
+      }
+    ],
+    "nextPageToken": "page-8",
+    "unit": "By"
+  },
+  {
+    "timeSeries": [
+      {
+        "metric": {
+          "labels": {
+            "memory_type": "non-evictable"
+          },
+          "type": "kubernetes.io/container/memory/used_bytes"
+        },
+        "resource": {
+          "type": "k8s_container",
+          "labels": {
+            "namespace_name": "dispatch",
+            "pod_name": "dispatch-pod-g",
+            "project_id": "example-project",
+            "location": "us-west1",
+            "cluster_name": "dispatch",
+            "container_name": "envoy-dispatch"
+          }
+        },
+        "metricKind": "GAUGE",
+        "valueType": "INT64",
+        "points": [
+          {
+            "interval": {
+              "startTime": "2026-11-30T15:41:16.997939Z",
+              "endTime": "2026-11-30T15:41:16.997939Z"
+            },
+            "value": {
+              "int64Value": "134979584"
+            }
+          }
+        ]
+      }
+    ],
+    "nextPageToken": "page-9",
+    "unit": "By"
+  },
+  {
+    "timeSeries": [
+      {
+        "metric": {
+          "labels": {
+            "memory_type": "non-evictable"
+          },
+          "type": "kubernetes.io/container/memory/used_bytes"
+        },
+        "resource": {
+          "type": "k8s_container",
+          "labels": {
+            "location": "us-west1",
+            "pod_name": "dispatch-pod-d",
+            "namespace_name": "dispatch",
+            "project_id": "example-project",
+            "cluster_name": "dispatch",
+            "container_name": "envoy-dispatch"
+          }
+        },
+        "metricKind": "GAUGE",
+        "valueType": "INT64",
+        "points": [
+          {
+            "interval": {
+              "startTime": "2026-11-30T15:41:27.907340Z",
+              "endTime": "2026-11-30T15:41:27.907340Z"
+            },
+            "value": {
+              "int64Value": "1647411200"
+            }
+          },
+          {
+            "interval": {
+              "startTime": "2026-11-30T15:40:27.913033Z",
+              "endTime": "2026-11-30T15:40:27.913033Z"
+            },
+            "value": {
+              "int64Value": "1611120640"
+            }
+          }
+        ]
+      }
+    ],
+    "nextPageToken": "page-10",
+    "unit": "By"
+  },
+  {
+    "timeSeries": [
+      {
+        "metric": {
+          "labels": {
+            "memory_type": "non-evictable"
+          },
+          "type": "kubernetes.io/container/memory/used_bytes"
+        },
+        "resource": {
+          "type": "k8s_container",
+          "labels": {
+            "cluster_name": "dispatch",
+            "container_name": "envoy-dispatch",
+            "pod_name": "dispatch-pod-d",
+            "location": "us-west1",
+            "project_id": "example-project",
+            "namespace_name": "dispatch"
+          }
+        },
+        "metricKind": "GAUGE",
+        "valueType": "INT64",
+        "points": [
+          {
+            "interval": {
+              "startTime": "2026-11-30T15:39:27.912465Z",
+              "endTime": "2026-11-30T15:39:27.912465Z"
+            },
+            "value": {
+              "int64Value": "1531846656"
+            }
+          },
+          {
+            "interval": {
+              "startTime": "2026-11-30T15:38:27.919759Z",
+              "endTime": "2026-11-30T15:38:27.919759Z"
+            },
+            "value": {
+              "int64Value": "1466159104"
+            }
+          }
+        ]
+      }
+    ],
+    "nextPageToken": "page-11",
+    "unit": "By"
+  },
+  {
+    "timeSeries": [
+      {
+        "metric": {
+          "labels": {
+            "memory_type": "non-evictable"
+          },
+          "type": "kubernetes.io/container/memory/used_bytes"
+        },
+        "resource": {
+          "type": "k8s_container",
+          "labels": {
+            "pod_name": "dispatch-pod-c",
+            "namespace_name": "dispatch",
+            "cluster_name": "dispatch",
+            "container_name": "envoy-dispatch",
+            "location": "us-west1",
+            "project_id": "example-project"
+          }
+        },
+        "metricKind": "GAUGE",
+        "valueType": "INT64",
+        "points": [
+          {
+            "interval": {
+              "startTime": "2026-11-30T15:40:27.951660Z",
+              "endTime": "2026-11-30T15:40:27.951660Z"
+            },
+            "value": {
+              "int64Value": "1855328256"
+            }
+          },
+          {
+            "interval": {
+              "startTime": "2026-11-30T15:39:27.950944Z",
+              "endTime": "2026-11-30T15:39:27.950944Z"
+            },
+            "value": {
+              "int64Value": "1548324864"
+            }
+          }
+        ]
+      }
+    ],
+    "nextPageToken": "page-12",
+    "unit": "By"
+  },
+  {
+    "timeSeries": [
+      {
+        "metric": {
+          "labels": {
+            "memory_type": "non-evictable"
+          },
+          "type": "kubernetes.io/container/memory/used_bytes"
+        },
+        "resource": {
+          "type": "k8s_container",
+          "labels": {
+            "cluster_name": "dispatch",
+            "location": "us-west1",
+            "pod_name": "dispatch-pod-c",
+            "namespace_name": "dispatch",
+            "project_id": "example-project",
+            "container_name": "envoy-dispatch"
+          }
+        },
+        "metricKind": "GAUGE",
+        "valueType": "INT64",
+        "points": [
+          {
+            "interval": {
+              "startTime": "2026-11-30T15:38:27.946419Z",
+              "endTime": "2026-11-30T15:38:27.946419Z"
+            },
+            "value": {
+              "int64Value": "1697587200"
+            }
+          }
+        ]
+      }
+    ],
+    "unit": "By"
+  }
+]

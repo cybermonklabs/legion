@@ -1,0 +1,16 @@
+# nats-digest-whole-render: the deny digest takes the whole text, so a grant-only render changes the annotation and the barrier read refuses a stack whose pods rolled before it.
+# package: ./infra/core/
+# must fail: TestTheDenyDigestChangesExactlyWithADeny/grant-only
+# package: ./infra/barrierread/
+# must fail: TestTheBarrierReadRefusesAPodWithoutTheDenyRender/grant-only
+--- a/packages/envoy/infra/core/deny_render.go
++++ b/packages/envoy/infra/core/deny_render.go
+@@ -248,7 +248,7 @@
+ 	if err != nil {
+ 		return "", err
+ 	}
+-	sum := sha256.Sum256(encoded)
++	sum := sha256.Sum256(append(encoded, authConf...))
+ 	return hex.EncodeToString(sum[:]), nil
+ }
+ 
