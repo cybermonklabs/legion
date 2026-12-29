@@ -25,6 +25,21 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			}
 		}
 	},
+	"DISPATCH_RECIPIENTS_AT_COMMIT": func(t *testing.T) {
+		for _, row := range []struct {
+			env  map[string]string
+			want bool
+		}{
+			{nil, false},
+			{map[string]string{"DISPATCH_RECIPIENTS_AT_COMMIT": "off"}, false},
+			{map[string]string{"DISPATCH_RECIPIENTS_AT_COMMIT": "on"}, true},
+		} {
+			if got := resolveWith(t, row.env).RecipientsAtCommit; got != row.want {
+				t.Errorf("%v: RecipientsAtCommit = %t, want %t", row.env, got, row.want)
+			}
+		}
+		refusedWith(t, map[string]string{"DISPATCH_RECIPIENTS_AT_COMMIT": "yes"}, "DISPATCH_RECIPIENTS_AT_COMMIT")
+	},
 	"DISPATCH_NATIVE_REMOVAL_STEP": func(t *testing.T) {
 		requireUnreadRenderedSetting(t, "DISPATCH_NATIVE_REMOVAL_STEP", false, "on", "off")
 	},

@@ -213,7 +213,9 @@ func HoldQuestionMapTo(viewer model.Viewer, kind string, scope refs.ScopeMeta, m
 	return scope, refs.QuestionMapMeta{}
 }
 
-func (s *Server) SinceHorizon(ctx context.Context, wait time.Duration) (int64, error) {
+// sinceHorizon is the event log's horizon for a read of the present, as Horizon.AwaitWithin
+// answers it within wait: proven where it is at or above every event committed before the call.
+func (s *Server) SinceHorizon(ctx context.Context, wait time.Duration) (int64, bool, error) {
 	bound, cancel := s.Clock().WithTimeout(ctx, wait)
 	defer cancel()
 	return s.Horizon().AwaitWithin(ctx, bound)
