@@ -513,7 +513,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	}
 	binding := taskLaunchBinding(snapshot, attempt, slot, launch, agent)
 	if attempt.Definition.Type == "" {
-		binding.RoleType = string(stepplan.BuiltinRoles()[string(taskRole)].Type)
+		binding.RoleType = string(stepplan.BuiltinRoles()[string(role)].Type)
 	}
 	if binding.Revision == "" && (binding.PullRequest != 0 || attempt.PreparedPlacement != nil) {
 		return nil
