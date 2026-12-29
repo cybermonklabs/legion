@@ -14,6 +14,7 @@ import (
 )
 
 func TestDeclaredEventPayloadKeepsStoredMembers(t *testing.T) {
+	t.Parallel()
 	raw := []byte(`{"repo":"acme/widgets","program":"worker","commit":"abc","deployed_at":"2026-01-02T03:04:05Z","source":"route","future":{"count":9007199254740993}}`)
 	payload, err := DecodeEventPayload("deploy.recorded", raw)
 	if err != nil {
@@ -34,6 +35,7 @@ func TestDeclaredEventPayloadKeepsStoredMembers(t *testing.T) {
 }
 
 func TestDeclaredEventPayloadRejectsWrongShape(t *testing.T) {
+	t.Parallel()
 	for _, raw := range []string{`{"repo":7}`, `null`, `[]`, `"deploy"`} {
 		if _, err := DecodeEventPayload("deploy.recorded", []byte(raw)); err == nil {
 			t.Errorf("decoded %s as deploy.recorded", raw)
@@ -53,6 +55,7 @@ func TestDeclaredEventPayloadRejectsWrongShape(t *testing.T) {
 }
 
 func TestRoutingPayloadRecordingsKeepNamedTargetsAndQuiet(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		kind  string
 		raw   string
@@ -84,6 +87,7 @@ func TestRoutingPayloadRecordingsKeepNamedTargetsAndQuiet(t *testing.T) {
 }
 
 func TestEveryEventTypeHasStoredPayloadRecordings(t *testing.T) {
+	t.Parallel()
 	paths, err := filepath.Glob("testdata/event_payloads/*.json")
 	if err != nil {
 		t.Fatal(err)

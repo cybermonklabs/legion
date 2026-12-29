@@ -15,6 +15,7 @@ import (
 )
 
 func TestUndecodedPayloadPublishesOnlyToOwner(t *testing.T) {
+	t.Parallel()
 	key := "TEST-1"
 	event := model.Event{ID: 42, Type: "issue.updated", IssueKey: &key, Project: "TEST", Notify: true,
 		Payload: model.UndecodedEventPayload(`{"title":7,"parent":"PRIVATE-1","thread_logins":["person@example.com"],"future":1e400}`)}
@@ -38,6 +39,7 @@ func TestUndecodedPayloadPublishesOnlyToOwner(t *testing.T) {
 }
 
 func TestUndecodedPayloadWithholdsTheSameMembersAsDecoded(t *testing.T) {
+	t.Parallel()
 	key := "TEST-1"
 	for _, undecoded := range []bool{false, true} {
 		raw := json.RawMessage(`{"title":7,"parent":"PRIVATE-1","blocked_by":["PRIVATE-2","TEST-2"],"thread_logins":["person@example.com"],"future":{"kept":true}}`)
@@ -79,6 +81,7 @@ func TestUndecodedPayloadWithholdsTheSameMembersAsDecoded(t *testing.T) {
 }
 
 func TestUndecodedPayloadUsesUnknownShapeQuiet(t *testing.T) {
+	t.Parallel()
 	key := "TEST-1"
 	for _, tc := range []struct {
 		kind  string

@@ -788,7 +788,7 @@ type outcome struct {
 // at a recipient read that failed owes model.OwedAnySession beside its list, the sessions that read
 // would name, as planChains holds the owner's later events from every session key it does not name.
 // An event the outbox cannot read or publish - its row did not scan, its list holds a null, or its
-// actor or payload does not decode (pendingEvent.failure) - owes nothing, as it holds nothing back.
+// actor does not decode (pendingEvent.failure) - owes nothing, as it holds nothing back.
 // Whether the record writes the answer is the outcome's owedKnown, never whether the answer is nil.
 func owedKeys(event *batchEvent, reached []string, refused []refusedDestination) []string {
 	owed := []string{}

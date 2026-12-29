@@ -8,6 +8,7 @@ import (
 )
 
 func TestAppendRefusesMapForDeclaredPayload(t *testing.T) {
+	t.Parallel()
 	broker := NewBroker()
 	var batch store.WriteBatch
 	err := broker.QueueAppendWithLogins(&batch, model.Event{IssueKey: new("TEST-1"), Type: "deploy.recorded", Payload: map[string]any{"repo": "acme/widgets"}}, nil, func(model.Event) {})
