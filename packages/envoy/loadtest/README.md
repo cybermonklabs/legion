@@ -160,7 +160,7 @@ packages/envoy/loadtest/cluster/cluster.sh all \
 
 `all` seeds the copy, runs the selected series, soak and replay, collects results and tears down.
 A runner pod drives load; separate pods run Postgres, listener and the three-node NATS hub.
-Postgres defaults to production's tier (`up --pg-cpu`, `--pg-memory`, `--pg-compute-class`), Dispatch to production's CPU and `--dispatch-memory`, the runner to `--runner-memory` (16Gi).
+Postgres defaults to production's tier (`up --pg-cpu`, `--pg-memory`, `--pg-compute-class`), Dispatch to production's CPU and `--dispatch-memory`, the runner to `--runner-cpu` (8) and `--runner-memory` (16Gi).
 `--pg-volume`, or `--source-size-gib` × `--claim-multiple`, sizes the Postgres claim with 30% free.
 With `up --database cloudsql` (`--db-*` flags), the run's database is outside the pod; the target guard refuses production's address and instances outside `--instance-prefix`.
 The runner uses credentials made for this copy; pods carry a billing label under `LOADTEST_BILLING_LABEL_KEY` (`cluster.sh --help`).

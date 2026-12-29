@@ -4203,35 +4203,43 @@ runner=$(doc_of Job runner "$fake/created.yaml")
   fail "up with no --runner-memory does not request and limit 16Gi for the runner: $runner"
 [ "$(jq -r .runner_memory "$run_dir/state.json")" = 16Gi ] ||
   fail "state.json does not keep the runner's default memory, 16Gi: $(jq -c .runner_memory "$run_dir/state.json")"
+[ "$(grep -cxF '              cpu: "8"' <<<"$runner")" = 2 ] ||
+  fail "up with no --runner-cpu does not request and limit 8 CPUs for the runner: $runner"
+[ "$(jq -r .runner_cpu "$run_dir/state.json")" = 8 ] ||
+  fail "state.json does not keep the runner's default CPUs, 8: $(jq -c .runner_cpu "$run_dir/state.json")"
 old=$tmp/runner-memory-old-state.json
-jq 'del(.runner_memory)' "$run_dir/state.json" >"$old"
+jq 'del(.runner_memory, .runner_cpu)' "$run_dir/state.json" >"$old"
 # shellcheck disable=SC2030,SC2031 # STATE is cluster.sh's, set in this subshell alone
 [ "$(
   # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh disable=SC1091
   source "$cluster"
   STATE=$old
-  manifest_values | grep '^RUNNER_MEMORY='
-)" = RUNNER_MEMORY=16Gi ] || fail "a state.json that records no runner_memory does not render the runner at 16Gi"
+  manifest_values | grep -E '^RUNNER_(CPU|MEMORY)=' | sort | paste -sd' '
+)" = "RUNNER_CPU=8 RUNNER_MEMORY=16Gi" ] || fail "a state.json that records no runner_cpu and no runner_memory does not render the runner at 8 CPUs and 16Gi"
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down exited $RC: $(cat "$tmp/out")"
 
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-runner-memory-given
-run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" --runner-memory 40Gi
-((RC == 0)) || fail "up --runner-memory 40Gi exited $RC: $(cat "$tmp/out")"
+run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" --runner-memory 40Gi --runner-cpu 16
+((RC == 0)) || fail "up --runner-memory 40Gi --runner-cpu 16 exited $RC: $(cat "$tmp/out")"
 run_dir=$LOADTEST_CLUSTER_ROOT/$(jq -r .data.run "$fake/lock.json")
 runner=$(doc_of Job runner "$fake/created.yaml")
 { [ "$(grep -cE '^ +memory: ' <<<"$runner")" = 2 ] && [ "$(grep -cxF '              memory: 40Gi' <<<"$runner")" = 2 ]; } ||
   fail "up --runner-memory 40Gi does not request and limit 40Gi for the runner: $runner"
 [ "$(jq -r .runner_memory "$run_dir/state.json")" = 40Gi ] ||
   fail "state.json does not keep --runner-memory 40Gi: $(jq -c .runner_memory "$run_dir/state.json")"
+{ [ "$(grep -cE '^ +cpu: ' <<<"$runner")" = 2 ] && [ "$(grep -cxF '              cpu: "16"' <<<"$runner")" = 2 ]; } ||
+  fail "up --runner-cpu 16 does not request and limit 16 CPUs for the runner: $runner"
+[ "$(jq -r .runner_cpu "$run_dir/state.json")" = 16 ] ||
+  fail "state.json does not keep --runner-cpu 16: $(jq -c .runner_cpu "$run_dir/state.json")"
 # shellcheck disable=SC2030,SC2031 # STATE is cluster.sh's, set in this subshell alone
 [ "$(
   # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh disable=SC1091
   source "$cluster"
   STATE=$run_dir/state.json
-  manifest_values | grep '^RUNNER_MEMORY='
-)" = RUNNER_MEMORY=40Gi ] || fail "a later render of the run does not take the runner's memory from state.json"
+  manifest_values | grep -E '^RUNNER_(CPU|MEMORY)=' | sort | paste -sd' '
+)" = "RUNNER_CPU=16 RUNNER_MEMORY=40Gi" ] || fail "a later render of the run does not take the runner's CPUs and memory from state.json"
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down exited $RC: $(cat "$tmp/out")"
 
@@ -4243,7 +4251,15 @@ for bad in 0Gi 97Gi 16 16G 16Mi 1.5Gi 016Gi; do
     fail "up took --runner-memory $bad, or refused it without naming it and the bound: exit $RC: $(cat "$tmp/out")"
   no_create || fail "up created something before refusing --runner-memory $bad"
 done
-pass "up requests and limits the runner's memory at --runner-memory, 16Gi by default, keeps it in state.json for every later render (16Gi where a state.json records none), and refuses a value that is no whole number of Gi from 1 to 96 by name before anything is created"
+for bad in 0 100 7500m 1.5 08; do
+  reset_fake
+  export LOADTEST_CLUSTER_ROOT=$tmp/root-runner-cpu-$bad
+  run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" --runner-cpu "$bad"
+  { ((RC != 0)) && grep -qF -- "up: --runner-cpu '$bad' is not a whole number of CPUs from 1 to 99" "$tmp/out"; } ||
+    fail "up took --runner-cpu $bad, or refused it without naming it and the bound: exit $RC: $(cat "$tmp/out")"
+  no_create || fail "up created something before refusing --runner-cpu $bad"
+done
+pass "up requests and limits the runner's CPUs at --runner-cpu, 8 by default, and its memory at --runner-memory, 16Gi by default, keeps both in state.json for every later render (8 and 16Gi where a state.json records none), and refuses a CPU count that is no whole number from 1 to 99 and a memory that is no whole number of Gi from 1 to 96 by name before anything is created"
 }
 
 readonly cloudsql_secret=scratch1 cloudsql_prod_addr=10.0.0.9 cloudsql_prefix=loadtest-clone-
