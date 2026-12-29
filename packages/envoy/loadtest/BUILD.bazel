@@ -406,6 +406,7 @@ go_test(
         "//packages/envoy/testexec",
         "@com_github_go_jose_go_jose_v4//:go-jose",
         "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
         "@in_gopkg_yaml_v3//:yaml_v3",
     ] + select({
@@ -661,7 +662,7 @@ go_test(
 )
 
 # keep
-harness_test(
+tool_harness_test(
     name = "stack_test",
     size = "small",
     src = "stack.test.sh",
@@ -669,6 +670,11 @@ harness_test(
         "testdata/build-record-before-migrate-step.json",
         "testdata/build-record-migrate-step.json",
         ":common_scripts",
+    ],
+    tools = [
+        "go_sdk",
+        "go_stdlib",
+        "jq",
     ],
 )
 
@@ -718,6 +724,7 @@ tool_harness_test(
         "open-docs-2026-11-30.json",
         ":common_scripts",
         "//scripts/e2e/lib:reads_envoy_loadtest",
+        "//scripts/e2e/lib:target_go",
     ],
     deadline = 60,
     deadline_variable = "LEGION_PROOF_DEADLINE_MS",
@@ -725,7 +732,11 @@ tool_harness_test(
     shard_count = 7,
     tags = ["x86_64"],
     tools = [
+        "git",
+        "go_sdk",
+        "go_stdlib",
         "helm",
+        "jq",
         "tar",
     ],
 )
