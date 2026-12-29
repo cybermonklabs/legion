@@ -14,7 +14,7 @@ import (
 const envoyLane = bus.NotificationTopicPrefix + "envoy."
 
 const (
-	writerBrokerWake    = "kind:broker-wake"
+	writerBrokerWake    = "BrokerWake"
 	writerCatchupStore  = "kind:" + KindCatchupStore
 	writerFanout        = "kind:" + KindFanout
 	writerOwner         = "kind:owner"

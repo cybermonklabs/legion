@@ -11,6 +11,7 @@ import (
 	nats "github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/natsgrant"
 )
@@ -159,6 +160,8 @@ func TestEarlyFamilyServer(t *testing.T) {
 			var options []nats.Option
 			if strings.HasPrefix(name, "Operator") {
 				options = append(options, nats.CustomInboxPrefix(natsgrant.OperatorInbox))
+			} else if name == "BrokerWake" {
+				options = append(options, nats.CustomInboxPrefix(bus.BrokerWakeInbox))
 			}
 			conn, errs := intakeSeedConnection(t, server.URL(), seeds["exported "+name], options...)
 			publish(conn, errs, "exported "+name, candidates[index])

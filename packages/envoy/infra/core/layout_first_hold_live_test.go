@@ -415,6 +415,11 @@ func judgeFamilyWriters(t *testing.T, step natslayout.Step) {
 	writers[reviewed.IdentityIntakeReceiver] = familyWriter{map[string]*rigClient{natslayout.IntakeAccount: connectStatic(t, r.s.url, intake)}, func(f reviewed.Family) []string {
 		return crossingSubjects(string(step), f, []string{natsgrant.KindIntakeReceiver})
 	}}
+	broker, err := service(t, r.s.url, natsgrant.KindBrokerWake, "", "")
+	require.NoError(t, err)
+	writers[reviewed.IdentityBrokerWake] = familyWriter{map[string]*rigClient{natslayout.BrokerWakeAccount: broker}, func(f reviewed.Family) []string {
+		return crossingSubjects(string(step), f, []string{natsgrant.KindBrokerWake})
+	}}
 	held := familyWriter{map[string]*rigClient{}, func(f reviewed.Family) []string { return []string{instance(f.Pattern)} }}
 	for _, f := range reviewed.Families() {
 		if !slices.Contains(f.Writers, reviewed.IdentityHeldOperator) {

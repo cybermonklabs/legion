@@ -51,6 +51,7 @@ accounts {
       {"accounts": ["CLIENTS"], "service": "$KV.envoy_private_projects.>"}
       {"accounts": ["CLIENTS"], "service": "$KV.envoy_session_consumers.>"}
       {"accounts": ["CLIENTS"], "service": "$KV.envoy_consumer_repairs.>"}
+      {"accounts": ["BROKER_WAKE"], "service": "notifications.envoy.brokerwake.*"}
       {"accounts": ["FANOUT"], "service": "notifications.envoy.mailbox.session.>"}
       {"accounts": ["FANOUT"], "service": "notifications.envoy.mailbox.fence.>"}
       {"accounts": ["FANOUT"], "service": "notifications.envoy.fanout.>"}
@@ -220,6 +221,12 @@ accounts {
       {"service": {"account": "JETSTREAM", "subject": "$JS.API.STREAM.PURGE.OBJ_envoy_intake_bodies"}}
       {"service": {"account": "JETSTREAM", "subject": "$O.envoy_intake_bodies.C.>"}}
       {"service": {"account": "JETSTREAM", "subject": "$O.envoy_intake_bodies.M.>"}}
+    ]
+  }
+  # The broker's wake publisher alone, so no other identity can publish its wake lane. It has no JetStream and imports only that lane.
+  BROKER_WAKE {
+    imports: [
+      {"service": {"account": "JETSTREAM", "subject": "notifications.envoy.brokerwake.*"}}
     ]
   }
 }
