@@ -7,6 +7,19 @@
         "string"
       ]
     },
+    "hours": {
+      "minimum": 0,
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "hours_unknown": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
     "model_calls": {
       "minimum": 0,
       "type": [
@@ -95,6 +108,8 @@
   "required": [
     "role",
     "sessions",
+    "hours",
+    "hours_unknown",
     "parts",
     "parts_unknown",
     "parts_may_include",

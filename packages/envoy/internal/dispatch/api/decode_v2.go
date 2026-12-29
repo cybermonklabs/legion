@@ -746,15 +746,17 @@ func (field queryField) parse(raw string, into reflect.Value) error {
 		}
 		into.Set(reflect.ValueOf(querySort{Field: name, Descending: descending}))
 	case into.Type() == timeType:
-		at, err := time.Parse(time.RFC3339, raw)
 		_, fraction, _ := strings.Cut(raw, ".")
 		if zone := strings.IndexAny(fraction, "Z+-"); zone >= 0 {
 			fraction = fraction[:zone]
 		}
-		if err != nil || strings.ContainsRune(raw, ',') || len(strings.TrimRight(fraction, "0")) > 9 {
-			return errorf(apicode.InvalidQuery, "%s must be an RFC3339 time, such as 2026-11-17T09:00:00Z", field.key)
+		if legionObservationBoundRFC3339.MatchString(raw) && len(strings.TrimRight(fraction, "0")) <= 9 {
+			if at, err := time.Parse(time.RFC3339, raw); err == nil {
+				into.Set(reflect.ValueOf(at.UTC()))
+				return nil
+			}
 		}
-		into.Set(reflect.ValueOf(at.UTC()))
+		return errorf(apicode.InvalidQuery, "%s must be an RFC3339 time, such as 2026-11-17T09:00:00Z", field.key)
 	case into.Kind() == reflect.String:
 		if field.enum != nil && !slices.Contains(field.enum, raw) {
 			return errorf(apicode.InvalidQuery, "%s takes %s; %q is none of them", field.key, strings.Join(field.enum, ", "), raw)

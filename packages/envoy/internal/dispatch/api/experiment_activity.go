@@ -153,6 +153,8 @@ type experimentTotalRead struct {
 type experimentRoleRead struct {
 	Role             string                         `json:"role"`
 	Sessions         int                            `json:"sessions"`
+	Hours            *uint64                        `json:"hours"`
+	HoursUnknown     *string                        `json:"hours_unknown"`
 	Parts            experimentPartsRead            `json:"parts"`
 	PartsUnknown     []experimentUnknownPartRead    `json:"parts_unknown" nullable:"false"`
 	PartsMayInclude  []experimentPartMayIncludeRead `json:"parts_may_include" nullable:"false"`
@@ -247,7 +249,8 @@ type experimentSessionRead struct {
 	StartedAt        time.Time                      `json:"started_at"`
 	EndedAt          *time.Time                     `json:"ended_at"`
 	TieVersion       uint64                         `json:"tie_version"`
-	Hours            uint64                         `json:"hours"`
+	Hours            *uint64                        `json:"hours"`
+	HoursUnknown     *string                        `json:"hours_unknown"`
 	OpenMS           *uint64                        `json:"open_ms"`
 	OpenMSUnknown    *string                        `json:"open_ms_unknown"`
 	Parts            experimentPartsRead            `json:"parts"`
@@ -871,15 +874,15 @@ func experimentPartsOf(group *experimentGroup, splitUnknown *string) (experiment
 	return parts, unknown
 }
 
-func experimentOpenMSOf(group *experimentGroup) (*uint64, *string) {
+func experimentPublishedTimeOf(group *experimentGroup) (hours, openMS *uint64, unknown *string) {
 	switch {
 	case group.sessions == 0:
-		return nil, new(experimentNoTiedSessions)
+		return nil, nil, new(experimentNoTiedSessions)
 	case group.withoutRow > 0:
-		return nil, new(fmt.Sprintf("%d of %d sessions have no hour row in the window, which is unknown and not idle time",
+		return nil, nil, new(fmt.Sprintf("%d of %d sessions have no hour row in the window, which is unknown and not idle time",
 			group.withoutRow, group.sessions))
 	}
-	return new(group.split.openMS), nil
+	return new(group.split.hours), new(group.split.openMS), nil
 }
 
 func experimentToolsUnknownOf(group *experimentGroup) *string {
@@ -1002,59 +1005,64 @@ func experimentSumsOf(read experimentReading) *experimentSums {
 
 const experimentTopSessions = 8
 
-func (sums *experimentSums) roleReads(sessions []experimentSessionRead) []experimentRoleRead {
+func (sums *experimentSums) roleReads() []experimentRoleRead {
+	keysByRole := make(map[string][]experimentSessionKey, len(sums.roles))
+	for _, key := range sums.order {
+		name := sums.ties[key].WorkerRole
+		keysByRole[name] = append(keysByRole[name], key)
+	}
 	roles := make([]experimentRoleRead, 0, len(sums.roles))
 	for _, name := range slices.Sorted(maps.Keys(sums.roles)) {
 		group := sums.roles[name]
 		parts, unknown := experimentPartsOf(group, experimentSplitUnknown(group))
 		usd, usdUnknown := experimentUSDOf(group)
 		modelCalls, unpriced, callsUnknown := experimentCallsOf(group)
+		hours, _, hoursUnknown := experimentPublishedTimeOf(group)
 		roles = append(roles, experimentRoleRead{
-			Role: name, Sessions: group.sessions, Parts: parts, PartsUnknown: unknown, PartsMayInclude: experimentNoPartMayInclude(),
+			Role: name, Sessions: group.sessions, Hours: hours, HoursUnknown: hoursUnknown,
+			Parts: parts, PartsUnknown: unknown, PartsMayInclude: experimentNoPartMayInclude(),
 			States: experimentStatesOf(&group.split), Tools: experimentToolsOf(&group.split),
 			ToolsUnknown: experimentToolsUnknownOf(group), ToolsWorkUnknown: new(experimentToolWorkUnknown), USD: usd, USDUnknown: usdUnknown,
 			ModelCalls: modelCalls, Unpriced: unpriced, CallsUnknown: callsUnknown, Unmeasured: new(group.unmeasured),
-			Top: experimentTopOf(sessions, name),
+			Top: sums.topSessions(keysByRole[name]),
 		})
 	}
 	return roles
 }
 
-func experimentTopOf(sessions []experimentSessionRead, role string) []experimentSessionRead {
-	top := []experimentSessionRead{}
-	for _, session := range sessions {
-		if session.Role == role {
-			top = append(top, session)
-		}
-	}
-	slices.SortFunc(top, func(left, right experimentSessionRead) int {
+func (sums *experimentSums) topSessions(keys []experimentSessionKey) []experimentSessionRead {
+	// Keys arrive sorted by session ID and host. Keep that order for equal work.
+	slices.SortStableFunc(keys, func(left, right experimentSessionKey) int {
+		l, r := sums.sessions[left], sums.sessions[right]
+		lKnown, rKnown := l.hours > 0 && l.unmeasured == 0, r.hours > 0 && r.unmeasured == 0
 		switch {
-		case left.Parts.Work == nil && right.Parts.Work != nil:
-			return 1
-		case left.Parts.Work != nil && right.Parts.Work == nil:
+		case lKnown && rKnown:
+			return cmp.Compare(r.parts["Work"], l.parts["Work"])
+		case lKnown:
 			return -1
-		case left.Parts.Work != nil && *left.Parts.Work != *right.Parts.Work:
-			return cmp.Compare(*right.Parts.Work, *left.Parts.Work)
+		case rKnown:
+			return 1
+		default:
+			return 0
 		}
-		return cmp.Or(strings.Compare(left.SessionID, right.SessionID), strings.Compare(left.Host, right.Host))
 	})
-	return top[:min(len(top), experimentTopSessions)]
+	return sums.sessionReads(keys[:min(len(keys), experimentTopSessions)])
 }
 
-func (sums *experimentSums) sessionReads() []experimentSessionRead {
-	reads := make([]experimentSessionRead, 0, len(sums.order))
-	for _, key := range sums.order {
+func (sums *experimentSums) sessionReads(keys []experimentSessionKey) []experimentSessionRead {
+	reads := make([]experimentSessionRead, 0, len(keys))
+	for _, key := range keys {
 		tie, split := sums.ties[key], sums.sessions[key]
 		one := &experimentGroup{}
 		one.add(split)
 		parts, unknown := experimentPartsOf(one, experimentSplitUnknown(one))
-		openMS, openMSUnknown := experimentOpenMSOf(one)
+		hours, openMS, hoursUnknown := experimentPublishedTimeOf(one)
 		usd, usdUnknown := experimentUSDOf(one)
 		modelCalls, unpriced, callsUnknown := experimentCallsOf(one)
 		reads = append(reads, experimentSessionRead{
 			Host: tie.Host, SessionID: tie.SessionID, IssueKey: tie.IssueKey, Role: tie.WorkerRole,
 			FoundBy: tie.FoundBy, StartedAt: tie.StartedAt, EndedAt: tie.EndedAt, TieVersion: tie.Version,
-			Hours: split.hours, OpenMS: openMS, OpenMSUnknown: openMSUnknown, Parts: parts, PartsUnknown: unknown,
+			Hours: hours, HoursUnknown: hoursUnknown, OpenMS: openMS, OpenMSUnknown: hoursUnknown, Parts: parts, PartsUnknown: unknown,
 			PartsMayInclude: experimentNoPartMayInclude(), States: experimentStatesOf(split), Tools: experimentToolsOf(split),
 			ToolsUnknown: experimentToolsUnknownOf(one), ToolsWorkUnknown: new(experimentToolWorkUnknown),
 			USD: usd, USDUnknown: usdUnknown, ModelCalls: modelCalls, Unpriced: unpriced, CallsUnknown: callsUnknown,
@@ -1240,7 +1248,6 @@ func (s *server) getProjectExperimentActivity(w http.ResponseWriter, r *http.Req
 		}
 		sources.Sessions.Reason, sources.Calls.Reason = reason, reason
 	}
-	sessions := sums.sessionReads()
 	answer := experimentActivityRead{
 		Experiment: new(id),
 		Label:      label,
@@ -1252,7 +1259,7 @@ func (s *server) getProjectExperimentActivity(w http.ResponseWriter, r *http.Req
 		Grades:     graded,
 		Record:     record,
 		Total:      total,
-		Roles:      sums.roleReads(sessions),
+		Roles:      sums.roleReads(),
 		Cost:       cost,
 		PerProof:   perProof,
 		Others:     othersRead,
@@ -1260,6 +1267,7 @@ func (s *server) getProjectExperimentActivity(w http.ResponseWriter, r *http.Req
 		Notes:      notes,
 	}
 	if slices.Contains(query.Include, experimentIncludeSessions) {
+		sessions := sums.sessionReads(sums.order)
 		answer.Sessions = &sessions
 	}
 	WriteJSON(w, http.StatusOK, answer)
@@ -1277,7 +1285,7 @@ func experimentTotalsOf(group *experimentGroup, unavailable *string) (experiment
 		cost.USDUnknown, cost.CallsUnknown = unavailable, unavailable
 	} else {
 		splitUnknown = experimentSplitUnknown(group)
-		total.OpenMS, total.OpenMSUnknown = experimentOpenMSOf(group)
+		_, total.OpenMS, total.OpenMSUnknown = experimentPublishedTimeOf(group)
 		total.Tools, total.ToolsUnknown = experimentToolsOf(&group.split), experimentToolsUnknownOf(group)
 		if group.sessions == 0 {
 			total.SessionsUnknown, total.ToolsUnknown = total.OpenMSUnknown, total.OpenMSUnknown

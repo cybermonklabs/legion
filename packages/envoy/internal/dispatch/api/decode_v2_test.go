@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"reflect"
 	"slices"
 	"strings"
@@ -240,6 +241,9 @@ func TestTheV2DecoderRefusesABadTime(t *testing.T) {
 func TestTheV2DecoderKeepsExactTimePrecision(t *testing.T) {
 	t.Parallel()
 	route := widgetListRoute(listBounds{})
+	readQuery := withAPIVersion(apiV2, (&server{}).readV2Query(mustV2Decoder(route), func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
 	for _, test := range []struct {
 		name  string
 		value string
@@ -248,28 +252,38 @@ func TestTheV2DecoderKeepsExactTimePrecision(t *testing.T) {
 		{name: "precision loss at the eleventh digit", value: "2026-11-17T09:00:00.00000000101Z"},
 		{name: "comma precision loss", value: "2026-11-17T09:00:00,0000000001Z"},
 		{name: "comma fraction", value: "2026-11-17T09:00:00,0000000010Z"},
+		{name: "offset hour out of range", value: "2026-11-17T09:00:00+24:00"},
+		{name: "offset minute out of range", value: "2026-11-17T09:00:00+00:60"},
+		{name: "one-digit hour", value: "2026-11-17T9:00:00Z"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
-			got, err := decodeQuery(t, route, "/api/v2/widgets?from="+test.value)
-			if refusalCodeOf(err) != "INVALID_QUERY" {
-				t.Errorf("from=%s decoded to %v with %v, want INVALID_QUERY", test.value, got.From, err)
+			response := httptest.NewRecorder()
+			readQuery(response, httptest.NewRequest(http.MethodGet, "/api/v2/widgets?from="+url.QueryEscape(test.value), nil))
+			if response.Code != http.StatusBadRequest {
+				t.Fatalf("from=%s answered %d %s, want 400", test.value, response.Code, response.Body.String())
+			}
+			refusal := decodeBody[apiErrorBody](t, response)
+			if refusal.Code != "INVALID_QUERY" || !strings.HasPrefix(refusal.Error, "from must be an RFC3339 time") {
+				t.Errorf("from=%s answered %s, want INVALID_QUERY naming the field and the required timestamp format", test.value, response.Body.String())
 			}
 		})
 	}
 	for _, test := range []struct {
 		name  string
 		value string
+		want  time.Time
 	}{
-		{name: "one nanosecond", value: "2026-11-17T09:00:00.000000001Z"},
-		{name: "lossless trailing zero", value: "2026-11-17T09:00:00.0000000010Z"},
+		{name: "one nanosecond", value: "2026-11-17T09:00:00.000000001Z", want: time.Date(2026, 11, 17, 9, 0, 0, 1, time.UTC)},
+		{name: "lossless trailing zero", value: "2026-11-17T09:00:00.0000000010Z", want: time.Date(2026, 11, 17, 9, 0, 0, 1, time.UTC)},
+		{name: "positive offset at the upper bound", value: "2026-11-17T09:00:00+23:59", want: time.Date(2026, 11, 16, 9, 1, 0, 0, time.UTC)},
+		{name: "negative offset with lossless trailing zeroes", value: "2026-11-17T23:00:00.123456789000-02:30", want: time.Date(2026, 11, 18, 1, 30, 0, 123456789, time.UTC)},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
-			want := time.Date(2026, 11, 17, 9, 0, 0, 1, time.UTC)
-			got, err := decodeQuery(t, route, "/api/v2/widgets?from="+test.value)
-			if err != nil || got.From == nil || *got.From != want {
-				t.Errorf("from=%s decoded to %v with %v, want 2026-11-17T09:00:00.000000001Z in UTC", test.value, got.From, err)
+			got, err := decodeQuery(t, route, "/api/v2/widgets?from="+url.QueryEscape(test.value))
+			if err != nil || got.From == nil || *got.From != test.want {
+				t.Errorf("from=%s decoded to %v with %v, want %v", test.value, got.From, err, test.want)
 			}
 		})
 	}

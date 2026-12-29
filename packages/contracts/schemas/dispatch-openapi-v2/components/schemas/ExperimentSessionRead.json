@@ -22,7 +22,16 @@
     },
     "hours": {
       "minimum": 0,
-      "type": "integer"
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "hours_unknown": {
+      "type": [
+        "null",
+        "string"
+      ]
     },
     "issue_key": {
       "type": "string"
@@ -131,6 +140,7 @@
     "ended_at",
     "tie_version",
     "hours",
+    "hours_unknown",
     "open_ms",
     "open_ms_unknown",
     "parts",

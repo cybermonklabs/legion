@@ -432,22 +432,27 @@ type experimentMergeOf struct {
 	matched  bool
 }
 
-func experimentAttribute(rows []telemetry.ExperimentMergeFact) []experimentMergeOf {
+func experimentAttribute(rows []telemetry.ExperimentMergeFact, from, to time.Time) ([]experimentMergeOf, []string) {
 	revisions := experimentRevisions(rows)
 	merges := make([]experimentMergeOf, 0, len(revisions))
 	type pull struct {
 		repositoryID uint64
-		number       int
+		number       uint64
 	}
-	pulls := map[pull]int{}
+	type attribution struct {
+		repo      string
+		revisions int
+		inWindow  bool
+	}
+	pulls := map[pull]attribution{}
 	for _, revision := range revisions {
-		numbers, times := map[int]bool{}, map[time.Time]bool{}
+		numbers, times := map[uint64]bool{}, map[time.Time]bool{}
 		named := true
 		for _, row := range revision.rows {
 			if row.PR == nil || *row.PR == 0 {
 				named = false
 			} else {
-				numbers[int(*row.PR)] = true
+				numbers[*row.PR] = true
 			}
 			if row.MergedAt != nil {
 				times[row.MergedAt.UTC()] = true
@@ -455,22 +460,33 @@ func experimentAttribute(rows []telemetry.ExperimentMergeFact) []experimentMerge
 		}
 		merge := experimentMergeOf{experimentRevision: revision}
 		if named && len(numbers) == 1 {
-			merge.number = new(slices.Collect(maps.Keys(numbers))[0])
-			pulls[pull{revision.key.repositoryID, *merge.number}]++
+			merge.number = new(int(slices.Collect(maps.Keys(numbers))[0]))
 		}
 		if len(times) == 1 {
 			merge.mergedAt = new(slices.Collect(maps.Keys(times))[0])
 		}
 		merge.matched = merge.number != nil && merge.mergedAt != nil
 		merges = append(merges, merge)
-	}
-	for index := range merges {
-		merge := &merges[index]
-		if number := merge.number; number != nil && pulls[pull{merge.key.repositoryID, *number}] > 1 {
-			merge.matched = false
+		inWindow := merge.mergedAt != nil && !merge.mergedAt.Before(from) && merge.mergedAt.Before(to)
+		for number := range numbers {
+			key := pull{revision.key.repositoryID, number}
+			seen := pulls[key]
+			if seen.revisions == 0 || revision.repo < seen.repo {
+				seen.repo = revision.repo
+			}
+			seen.revisions++
+			seen.inWindow = seen.inWindow || inWindow
+			pulls[key] = seen
 		}
 	}
-	return merges
+	var ambiguous []string
+	for key, seen := range pulls {
+		if seen.revisions > 1 && seen.inWindow {
+			ambiguous = append(ambiguous, fmt.Sprintf("%s#%d", seen.repo, key.number))
+		}
+	}
+	slices.Sort(ambiguous)
+	return merges, ambiguous
 }
 
 type experimentCommitOf struct {
@@ -773,7 +789,7 @@ func experimentMergesOf(project, id string, answers []experimentMergeAnswer, fro
 			}
 		}
 	}
-	merges := experimentAttribute(mergeRows)
+	merges, ambiguous := experimentAttribute(mergeRows, from, to)
 	if undated := len(slices.DeleteFunc(slices.Clone(merges), func(merge experimentMergeOf) bool { return merge.mergedAt != nil })); undated > 0 {
 		verb := "has"
 		if undated > 1 {
@@ -782,6 +798,15 @@ func experimentMergesOf(project, id string, answers []experimentMergeAnswer, fro
 		gap := fmt.Sprintf("%s %s no merge time, or two different merge times, so the merges of no period can be counted",
 			experimentMerges(undated), verb)
 		return experimentDeliveredGap(repositories, gap), experimentMergesSourceWith(source, gap)
+	}
+	if len(ambiguous) > 0 {
+		subject, pronoun := "pull requests have", "they"
+		if len(ambiguous) == 1 {
+			subject, pronoun = "pull request has", "it"
+		}
+		reason := fmt.Sprintf("%d %s more than one merge commit in the merge facts (%s), so when %s merged is not known and the merges of the window cannot be counted",
+			len(ambiguous), subject, strings.Join(ambiguous, ", "), pronoun)
+		return experimentDeliveredGap(repositories, reason), source
 	}
 	gaps := map[experimentMergeGap]int{}
 	delivered := experimentDeliveredRead{

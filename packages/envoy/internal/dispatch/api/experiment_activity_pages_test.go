@@ -413,7 +413,7 @@ func TestAnExperimentReadSelectsItsKeysAgainBeforeEachPage(t *testing.T) {
 		} else {
 			for i, row := range *answer.Sessions {
 				if row.SessionID != fmt.Sprintf("s%06d", i) || row.Role != "implementer" || row.IssueKey != bulk ||
-					row.Hours != 1 || experimentN(row.Parts.Work) != 10 || usdText(row.USD) != "0.25" {
+					experimentN(row.Hours) != 1 || row.HoursUnknown != nil || experimentN(row.Parts.Work) != 10 || usdText(row.USD) != "0.25" {
 					t.Errorf("authorized session row %d = %s, want the bulk implementer's session with one hour, 10 ms and $0.25",
 						i, experimentJSON(t, row))
 					break
