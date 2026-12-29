@@ -209,7 +209,7 @@ func TestTheAccessLogAndServerLatencyReadAbortedOneWay(t *testing.T) {
 		} {
 			t.Run(form+" aborted="+c.value, func(t *testing.T) {
 				lines, err := readAccessLog(strings.NewReader(line), time.Time{}, time.Time{})
-				latency, latencyErr := readLatencyLog(strings.NewReader(line), time.Time{}, time.Time{})
+				latency, latencyErr := readLatencyLog(strings.NewReader(line), time.Time{}, time.Time{}, nil)
 				if latencyErr != nil {
 					t.Fatal(latencyErr)
 				}
