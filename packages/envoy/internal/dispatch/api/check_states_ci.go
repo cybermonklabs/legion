@@ -74,8 +74,11 @@ type prExpiry struct {
 	multiKey, isFormer bool
 }
 
+// ciWholeReads is what a read says of each pull request row's whole-read request: ask a new one,
+// clear the one that stands, or keep it (keep), where the request that stands is still the repair
+// of a record this read found incomplete.
 type ciWholeReads struct {
-	ask, clear []checkStatePRRow
+	ask, clear, keep []checkStatePRRow
 }
 
 type checkStatesRead struct {
@@ -223,7 +226,9 @@ func checkStatesListenerCIAt(ctx context.Context, records delivery.CIRecords, he
 		maps.Copy(answers, group)
 		whole = whole.with(groupWhole)
 	}
-	whole.clear = slices.DeleteFunc(whole.clear, func(row checkStatePRRow) bool { return slices.Contains(whole.ask, row) })
+	whole.clear = slices.DeleteFunc(whole.clear, func(row checkStatePRRow) bool {
+		return slices.Contains(whole.ask, row) || slices.Contains(whole.keep, row)
+	})
 	return answers, expiry, whole, overflowed
 }
 
@@ -241,6 +246,11 @@ func (w ciWholeReads) with(other ciWholeReads) ciWholeReads {
 	for _, row := range other.clear {
 		if !slices.Contains(w.clear, row) {
 			w.clear = append(w.clear, row)
+		}
+	}
+	for _, row := range other.keep {
+		if !slices.Contains(w.keep, row) {
+			w.keep = append(w.keep, row)
 		}
 	}
 	return w
@@ -351,6 +361,10 @@ func checkStatesListenerRecordAt(ctx context.Context, records delivery.CIRecords
 			whole.clear = append(whole.clear, row)
 		case !settled && needsRead && pr.wholeRead != head.sha:
 			whole.ask = append(whole.ask, row)
+		case !settled && needsRead:
+			// The request this group needs already stands at the head: another group's record is
+			// complete, and its clear would delete the request before the reconcile reads this one.
+			whole.keep = append(whole.keep, row)
 		}
 	}
 	bucket := headCIRecordsOf(reads, nil)

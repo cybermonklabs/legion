@@ -578,8 +578,10 @@ func (r *Reconciler) takeUp(ctx context.Context, writer Writer, heads []unreadHe
 
 // ownRecordPartial says whether a whole read that a row whose head is another repository's asks is
 // of the row's own record: an installed row (no read_via) whose key's record holds the head
-// without a whole run list (RunsWhole false). That read lists the row's repository at the head
-// under its key with its token, as main read a parent's pull request under the parent. Else the
+// without a whole run list (RunsWhole false), or whose run list is whole while the facts of a
+// suite it holds are missing (HoldsEverySuite false), which only a read of that repository brings.
+// That read lists the row's repository at the head under its key with its token, as main read a
+// parent's pull request under the parent. Else the
 // read is of the head's commit repository (takeUpWholeReadVia), whose record each reader takes
 // the head's CI from where the row's key holds no record of it.
 func (r *Reconciler) ownRecordPartial(writer Writer, head unreadHead) bool {
@@ -591,7 +593,7 @@ func (r *Reconciler) ownRecordPartial(writer Writer, head unreadHead) bool {
 		return false
 	}
 	record, err := writer.ReadHead(owner, name, strconv.Itoa(head.number), head.sha)
-	return err == nil && record.Found && !record.RunsWhole()
+	return err == nil && record.Found && (!record.RunsWhole() || !record.HoldsEverySuite())
 }
 
 func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadHead, c *counts) *stop {
