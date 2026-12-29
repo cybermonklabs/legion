@@ -206,6 +206,21 @@ func TryIssueRanks(projects []string) Take {
 	return t
 }
 
+// LockIssueRankRenumber holds the board renumber key shared, as every write of a board rank but a
+// move that gives other issues new ranks does right after its project's issue rank key
+// (boardrank.LockRankWrite).
+func LockIssueRankRenumber() Take { return take(&IssueRankRenumber, Shared, Transaction, "") }
+
+// TryIssueRankRenumber tries the board renumber key alone, as a move that gives other issues new
+// ranks does after its owner locks and its issue rank keys (boardrank.TryRenumber). Its one row
+// names the key where it was not granted, and it answers no row where it was. Read its answer
+// through Query; it goes out alone, never in a batch.
+func TryIssueRankRenumber() Take {
+	t := take(&IssueRankRenumber, Tried, Transaction, "")
+	t.firstRefused = true
+	return t
+}
+
 func LockSpecTerms(root string) Take { return take(&SpecTerms, Exclusive, Transaction, root, root) }
 
 // LockLensKind takes the lock of lens kind id, as the catalogue's add does before it reads

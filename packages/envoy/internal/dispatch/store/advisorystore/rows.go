@@ -197,6 +197,8 @@ const (
 		from tries join keys on keys.n = tries.n + 1 where tries.granted
 	)
 	select p, k from tries where not granted`
+	issueRankRenumberShared  = `select pg_advisory_xact_lock_shared(hashtext('issue-rank-renumber')::bigint)`
+	issueRankRenumberTry     = `select k from (select hashtext('issue-rank-renumber')::bigint as k) renumber where not pg_try_advisory_xact_lock(k)`
 	specTermsSQL             = `select pg_advisory_xact_lock(hashtext('spec-terms:' || $1))`
 	lensKindSQL              = `select pg_advisory_xact_lock(hashtext('lens-kind:' || $1))`
 	personMarksShared        = `select pg_advisory_xact_lock_shared($1, hashtext($2::text))`
@@ -304,8 +306,6 @@ const (
 	chance64 = "Distinct entity values can share a 64-bit hashtextextended key by chance."
 )
 
-// ownerRow is the row of one owner kind's lock: the owner lock is one row for each owner kind
-// (owner-lock/issue, owner-lock/artifact, owner-lock/project).
 func ownerRow(kind, guards string) Row {
 	return Row{
 		Name: "owner-lock/" + kind, Key: pair(literal(int64(OwnerLockNamespace)), hashInput(kind+":")),
@@ -383,6 +383,18 @@ var (
 		Guards: "A project's place in the one board order across every project: the rank a create or a move gives an issue of the project, and the ranks a move gives the run it renumbers.", ChanceMeeting: chance32,
 		Statements:        []Statement{{Exclusive, Transaction, issueRankSQL}, {Tried, Transaction, issueRanksTry}},
 		StatementCaptures: []StatementCapture{{Tried, Transaction, "9f63309e"}},
+	}
+	// Every write of a board rank but a move that gives other issues new ranks (an issue create, a
+	// move that gives no other issue a new rank, a restored rank) holds IssueRankRenumber shared,
+	// taken right after its project's IssueRank key (boardrank.LockRankWrite); a move that gives
+	// other issues new ranks tries it alone after its owner locks and its IssueRank tries
+	// (boardrank.TryRenumber).
+	IssueRankRenumber = Row{
+		Name: "issue-rank-renumber", Key: single(hashName("issue-rank-renumber")), Modes: Shared | Tried, Scopes: Transaction, Extent: Deployment,
+		Guards:        "The ranks of the run that a board move gives new ranks, against every other write of a board rank: that move holds the key alone through its write, and each other write of a board rank holds it shared, so no write of any project takes a rank inside the run that the move reads and rewrites.",
+		Why:           "A run can stand between issues of any project, and the issue-rank keys that the move tries cover only the projects of the issues it moves, so only one key of the whole board keeps a write of another project out of the run.",
+		KeyCapturedAt: "20fa7c83",
+		Statements:    []Statement{{Shared, Transaction, issueRankRenumberShared}, {Tried, Transaction, issueRankRenumberTry}},
 	}
 	SpecTerms = Row{
 		Name: "spec-terms", Key: single(hashInput("spec-terms:")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
@@ -788,7 +800,7 @@ var (
 var Rows = []*Row{
 	&OwnerIssue, &OwnerArtifact, &OwnerProject, &OwnerLockGate, &SessionOwner, &MachineLoginApprovals,
 	&AccessGroupName, &SlackChannels, &GroupOwner, &AgentArtifacts, &ProjectIssueDependencies, &LensKind,
-	&DeploymentIssueDependencies, &IssueRank, &SpecTerms, &PersonMarks, &TestHook, &StoretestTemplateBuild,
+	&DeploymentIssueDependencies, &IssueRank, &IssueRankRenumber, &SpecTerms, &PersonMarks, &TestHook, &StoretestTemplateBuild,
 	&StoretestTemplateHold, &StoretestRun, &DashboardAssets, &DeployProgram, &DeliverySessionGroups, &ConditionalEditQueue,
 	&ProjectCopies, &DecisionStep, &DecisionRestore,
 	&ProjectArtifacts, &DocumentRoom, &DutyLease, &SearchCoverageCounts, &FilesBackfill, &PriorityRank,

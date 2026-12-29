@@ -18,32 +18,36 @@ func Lock(ctx context.Context, tx pgx.Tx, project string) error {
 	return nil
 }
 
-const renumberKey = `hashtext('issue-rank-renumber')::bigint`
+const (
+	renumberShared = `select pg_advisory_xact_lock_shared(hashtext('issue-rank-renumber')::bigint)`
+	renumberTry    = `select k from (select hashtext('issue-rank-renumber')::bigint as k) renumber where not pg_try_advisory_xact_lock(k)`
+)
 
 // LockRankWrite holds the renumber key shared for the rest of a transaction that writes a board
 // rank: an issue create, a move that gives no other issue a new rank, a restored rank. A board move
 // that gives other issues new ranks holds that key alone (TryRenumber), so no write of any project
 // takes a rank among the ranks such a move reads and rewrites: the project keys it holds cover
-// only the projects of the issues it moves.
+// only the projects of the issues it moves. LockRankWrite and TryRenumber send the statements of
+// the key's row in the advisory lock registry (advisorystore.IssueRankRenumber).
 func LockRankWrite(ctx context.Context, tx pgx.Tx) error {
-	if err := store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock_shared(`+renumberKey+`)`); err != nil {
+	if err := store.ExecLockWait(ctx, tx, renumberShared); err != nil {
 		return fmt.Errorf("hold the board renumber key shared: %w", err)
 	}
 	return nil
 }
 
 // TryRenumber takes the renumber key alone without waiting (LockRankWrite), or answers a *Contended
-// naming it, which the caller waits out with WaitKey before it tries the move again.
+// whose Renumber is set, which names that key.
 func TryRenumber(ctx context.Context, tx pgx.Tx) error {
-	var key int64
-	var granted bool
-	if err := tx.QueryRow(ctx, `select k, pg_try_advisory_xact_lock(k) from (select `+renumberKey+` as k) renumber`).Scan(&key, &granted); err != nil {
+	contended := &Contended{Renumber: true}
+	err := tx.QueryRow(ctx, renumberTry).Scan(&contended.Key)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
 		return fmt.Errorf("try the board renumber key: %w", err)
 	}
-	if !granted {
-		return &Contended{Project: "issue creates of every project", Key: key}
-	}
-	return nil
+	return contended
 }
 
 const tryStatement = `with recursive keys as (
@@ -58,12 +62,19 @@ const tryStatement = `with recursive keys as (
 	)
 	select p, k from tries where not granted`
 
+// Contended is a board rank key that a try was not granted, and Key is its value: the rank key of
+// Project (TryRankKeys), or, where Renumber is set, the board's renumber key (TryRenumber), which
+// belongs to no project.
 type Contended struct {
-	Project string
-	Key     int64
+	Project  string
+	Key      int64
+	Renumber bool
 }
 
 func (c *Contended) Error() string {
+	if c.Renumber {
+		return fmt.Sprintf("the board's renumber key %d is held", c.Key)
+	}
 	return fmt.Sprintf("board rank key %d of project %s is held", c.Key, c.Project)
 }
 
@@ -88,6 +99,9 @@ func WaitKey(ctx context.Context, pool *store.Pool, contended *Contended) error 
 	if err := lockKey(ctx, tx, contended.Key); err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
+		}
+		if contended.Renumber {
+			return fmt.Errorf("wait for the board's renumber key %d: %w", contended.Key, err)
 		}
 		return fmt.Errorf("wait for the board rank key %d of project %s: %w", contended.Key, contended.Project, err)
 	}

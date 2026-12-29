@@ -412,6 +412,13 @@ func TestAMoveThatRenumbersMeetsEachRankWriteThatRuns(t *testing.T) {
 	if err := TryRenumber(ctx, renumber); !errors.As(err, &contended) {
 		t.Fatalf("a renumber while two rank writes run: %v, want a *Contended", err)
 	}
+	var key int64
+	if err := database.Pool.QueryRow(ctx, `select hashtext('issue-rank-renumber')::bigint`).Scan(&key); err != nil {
+		t.Fatal(err)
+	}
+	if want := fmt.Sprintf("the board's renumber key %d is held", key); !contended.Renumber || contended.Key != key || contended.Project != "" || contended.Error() != want {
+		t.Fatalf("a refused renumber answered %+v (%q), want the renumber key %d, Renumber set, no project, %q", *contended, contended.Error(), key, want)
+	}
 	for _, write := range writes {
 		if err := write.Rollback(ctx); err != nil {
 			t.Fatal(err)

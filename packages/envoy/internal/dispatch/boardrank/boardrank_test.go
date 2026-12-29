@@ -3,6 +3,7 @@ package boardrank
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"slices"
 	"testing"
@@ -106,8 +107,11 @@ func TestRankKeysAreTakenOnceEachInKeyOrder(t *testing.T) {
 	refused := begin(t, database)
 	err := TryRankKeys(context.Background(), refused, projects)
 	var contended *Contended
-	if !errors.As(err, &contended) || contended.Key != want[1] {
-		t.Fatalf("TryRankKeys with key %d held answered %v, want that key contended", want[1], err)
+	if !errors.As(err, &contended) || contended.Key != want[1] || contended.Renumber {
+		t.Fatalf("TryRankKeys with key %d held answered %v, want that project rank key contended", want[1], err)
+	}
+	if text := fmt.Sprintf("board rank key %d of project %s is held", want[1], contended.Project); contended.Error() != text {
+		t.Fatalf("a refused project rank key reads %q, want %q", contended.Error(), text)
 	}
 	if got := heldKeys(t, refused, projects...); !slices.Equal(got, want[:1]) {
 		t.Fatalf("TryRankKeys refused at key %d holds %v, want only the key below it %v", want[1], got, want[:1])
