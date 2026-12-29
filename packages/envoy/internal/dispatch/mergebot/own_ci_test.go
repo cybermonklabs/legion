@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
@@ -381,9 +382,22 @@ func (w *ownCIWorld) finished(run map[string]any, jobs map[string]any) {
 }
 
 func ownCIPullRequest(number int, head, headRef, baseRef string) mergewindow.PullRequest {
-	return mergewindow.PullRequest{Number: number, Head: head, FactsHead: head, ChecksHead: head, HeadRef: headRef, BaseRef: baseRef,
-		Approvals: []mergewindow.Approval{{Reviewer: "alice", Commit: head}}, PassedChecks: []string{"private-names"}, SuccessfulChecks: []string{"private-names"},
-		Mergeable: mergewindow.MergeableYes, Rank: mergewindow.DeliveryRank{Known: true}}
+	p := mergewindow.PullRequest{Number: number, Head: head, FactsHead: head, ChecksHead: head, HeadRef: headRef, BaseRef: baseRef,
+		PassedChecks: []string{"private-names"}, SuccessfulChecks: []string{"private-names"}, Rank: mergewindow.DeliveryRank{Known: true}}
+	mergewindowtest.SetGitHubInputs(&p, ownCIBase)
+	return p
+}
+
+func withOwnCIRules(pr mergewindow.PullRequest, required []string) mergewindow.PullRequest {
+	mergewindowtest.SetGitHubInputs(&pr, ownCIBase)
+	o := pr.GitHubReadiness
+	for _, name := range required {
+		if !slices.Contains(o.Rules.Required, name) {
+			o.Rules.Required = append(o.Rules.Required, name)
+			o.HeadChecks.Contexts = append(o.HeadChecks.Contexts, mergewindow.GitHubCheckEvidence{Name: name, State: "SUCCESS"})
+		}
+	}
+	return pr
 }
 
 func TestOwnCILateDraftRuns(t *testing.T) {
@@ -909,7 +923,7 @@ func TestMergeBotReadyCIStoppedAtItsLimit(t *testing.T) {
 		}},
 		{name: "ci_check_names_ci", want: ownCINotReady, world: func(t *testing.T, w *ownCIWorld) { fixture(t, w, timeoutFiles(t)) },
 			pr:      func(p *mergewindow.PullRequest) { p.Rank.HasIssue, p.Rank.IssueKey = true, "INFRA-7964" },
-			results: mergebot.IssueResults{Read: true, Failing: []string{"c-ci-reaches"}}},
+			results: mergebot.IssueResults{Read: true, AcceptanceRequired: true, AcceptancePassed: true, Failing: []string{"c-ci-reaches"}}},
 	}
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
@@ -954,8 +968,9 @@ func TestMergeBotReadyCIStoppedAtItsLimit(t *testing.T) {
 				Results: func(context.Context, string, string, string, string, int) (mergebot.IssueResults, error) {
 					return results, nil
 				}}
+			pr = withOwnCIRules(pr, required)
 			snapshot := mergewindow.Snapshot{Repo: ownCIRepo, DefaultBranch: "main", RequiredChecks: required, PullRequests: []mergewindow.PullRequest{pr}}
-			got := mergebot.View{Bot: bot}.WouldTake(t.Context(), snapshot, pr)
+			got := mergebot.View{Bot: bot}.WouldTake(t.Context(), snapshot, pr, ownCIBase)
 			if got.Take != (row.want == ownCIReady) || (got.Unread != "") != (row.want == ownCIUnreadFact) || got.ResultsUnread {
 				t.Fatalf("WouldTake answered %+v; want the take of Ready's answer %+v, and no failed read of the issue's results", got, r)
 			}
@@ -980,12 +995,12 @@ func TestMergeBotViewAsksGitHubForTheOwnCIOnceWhileItReadsTheResultsAgain(t *tes
 		Modes: mergebot.Modes{ownCIRepo: mergebot.ModePrint}, OwnCI: ownCIReads(t, w).OwnCI,
 		Results: func(context.Context, string, string, string, string, int) (mergebot.IssueResults, error) {
 			resultsReads++
-			return mergebot.IssueResults{Read: true, DependsOnCI: true, Failing: failing}, nil
+			return mergebot.IssueResults{Read: true, AcceptanceRequired: true, AcceptancePassed: true, DependsOnCI: true, Failing: failing}, nil
 		}}}
 	pass := func(what, revision string, take, unread bool, wantResults, wantRuns int) {
 		t.Helper()
 		got := view.WouldTake(t.Context(), mergewindow.Snapshot{Repo: ownCIRepo, DefaultBranch: "main", RequiredChecks: []string{"private-names"},
-			EventCIEvidence: true, PullRequests: []mergewindow.PullRequest{pr}, Bot: &mergewindow.BotFacts{Revisions: map[int]string{pr.Number: revision}}}, pr)
+			EventCIEvidence: true, PullRequests: []mergewindow.PullRequest{pr}, Bot: &mergewindow.BotFacts{Revisions: map[int]string{pr.Number: revision}}}, pr, ownCIBase)
 		if got.Take != take || (got.Unread != "") != unread {
 			t.Fatalf("%s: WouldTake answered %+v; want take %t, unread %t", what, got, take, unread)
 		}
@@ -1011,7 +1026,8 @@ func ownCIReadiness(t *testing.T, reads mergebotgithub.Reads, pr mergewindow.Pul
 	t.Helper()
 	fact := reads.OwnCI(t.Context(), ownCIRepo, pr.Number, pr.Head, pr.BaseRef)
 	results.CI = &fact
-	return mergebot.Ready(pr, mergewindow.Admission{Number: pr.Number, Head: pr.Head, Kind: mergewindow.Free}, results, required, nil, "main", mergewindow.ApprovalCheck{})
+	pr = withOwnCIRules(pr, required)
+	return mergebot.Ready(pr, mergewindow.Admission{Number: pr.Number, Head: pr.Head, Kind: mergewindow.Free}, results, "main", ownCIBase, 0)
 }
 
 // The bot's view keeps no WouldTake answer that rests on a ci stopped at its limit (R16,
@@ -1044,7 +1060,7 @@ func TestMergeBotViewKeepsNoTakeThatRestsOnCIStoppedAtItsLimit(t *testing.T) {
 					return fact
 				},
 				Results: func(context.Context, string, string, string, string, int) (mergebot.IssueResults, error) {
-					return mergebot.IssueResults{Read: true, DependsOnCI: event}, nil
+					return mergebot.IssueResults{Read: true, AcceptanceRequired: true, AcceptancePassed: true, DependsOnCI: event}, nil
 				}}
 			setFact := func(f mergebot.OwnCI) {
 				mu.Lock()
@@ -1057,11 +1073,11 @@ func TestMergeBotViewKeepsNoTakeThatRestsOnCIStoppedAtItsLimit(t *testing.T) {
 				return reads
 			}
 			view := mergebot.View{Bot: bot, Takes: new(mergebot.TakeCache)}
-			if got := view.WouldTake(t.Context(), snapshot, pr); !got.Take || got.Unread != "" {
+			if got := view.WouldTake(t.Context(), snapshot, pr, ownCIBase); !got.Take || got.Unread != "" {
 				t.Fatalf("with ci stopped at its limit and ci not required, WouldTake answered %+v; want a take", got)
 			}
 			setFact(mergebot.OwnCI{State: mergebot.OwnCINotPassed, Run: 1001, Why: "failure"})
-			if got := view.WouldTake(t.Context(), snapshot, pr); got.Take || readCount() != 2 {
+			if got := view.WouldTake(t.Context(), snapshot, pr, ownCIBase); got.Take || readCount() != 2 {
 				t.Fatalf("after a later attempt of ci failed, WouldTake answered %+v with %d reads of the fact; want no take, from a second read", got, readCount())
 			}
 
@@ -1070,10 +1086,10 @@ func TestMergeBotViewKeepsNoTakeThatRestsOnCIStoppedAtItsLimit(t *testing.T) {
 			passed.CheckRuns = []mergewindow.CheckRun{{Name: mergebot.CICheck, Conclusion: "success"}}
 			snapshot.PullRequests = []mergewindow.PullRequest{passed}
 			setFact(mergebot.OwnCI{State: mergebot.OwnCIPassed, Run: 1002})
-			if got := view.WouldTake(t.Context(), snapshot, passed); !got.Take || readCount() != 3 {
+			if got := view.WouldTake(t.Context(), snapshot, passed, ownCIBase); !got.Take || readCount() != 3 {
 				t.Fatalf("control: with ci passed, WouldTake answered %+v after %d reads of the fact; want a take from a third read", got, readCount())
 			}
-			if got := view.WouldTake(t.Context(), snapshot, passed); !got.Take || readCount() != 3 {
+			if got := view.WouldTake(t.Context(), snapshot, passed, ownCIBase); !got.Take || readCount() != 3 {
 				t.Fatalf("control: the next pass with nothing changed answered %+v after %d reads of the fact; want the kept take and no new read", got, readCount())
 			}
 		})
@@ -1102,13 +1118,13 @@ func TestMergeBotViewReadsARerunOfCIStoppedAtItsLimitAgain(t *testing.T) {
 			return mergebot.IssueResults{Read: true}, nil
 		}}
 	view := mergebot.View{Bot: bot, Takes: new(mergebot.TakeCache)}
-	if got := view.WouldTake(t.Context(), snapshot, pr); !got.Take {
+	if got := view.WouldTake(t.Context(), snapshot, pr, ownCIBase); !got.Take {
 		t.Fatalf("with ci stopped at its limit and ci not required, WouldTake answered %+v; want a take", got)
 	}
 	mu.Lock()
 	fact = mergebot.OwnCI{State: mergebot.OwnCIUnread, Run: 1001, Why: "rerun"}
 	mu.Unlock()
-	if got := view.WouldTake(t.Context(), snapshot, pr); got.Take || got.Unread == "" {
+	if got := view.WouldTake(t.Context(), snapshot, pr, ownCIBase); got.Take || got.Unread == "" {
 		t.Fatalf("after a rerun's timeout at the same head, WouldTake answered %+v; want unread and no take", got)
 	}
 }

@@ -3,8 +3,10 @@ package main
 import (
 	"context"
 	"log/slog"
+	"sync/atomic"
 	"time"
 
+	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -18,6 +20,24 @@ import (
 )
 
 func mergeWindowEvaluator(boot bootConfig, pool *store.Pool, gitHub *githubapp.Client, repos []string, bot *mergebot.Bot, attributor *delivery.Attributor, worker *conflicts.Client) *mergewindow.Evaluator {
+	var nativeWriterApp atomic.Int64
+	dispatchApp := func(ctx context.Context) (int64, error) {
+		if gitHub == nil {
+			return 0, nil
+		}
+		if id := gitHub.AppID(); id != 0 {
+			return id, nil
+		}
+		if id := nativeWriterApp.Load(); id != 0 {
+			return id, nil
+		}
+		id, _, err := gitHub.AppIdentity(ctx)
+		if err != nil {
+			return 0, err
+		}
+		nativeWriterApp.Store(id)
+		return id, nil
+	}
 	evaluator := &mergewindow.Evaluator{
 		Pool:       pool,
 		GitHub:     gitHub,
@@ -29,17 +49,33 @@ func mergeWindowEvaluator(boot bootConfig, pool *store.Pool, gitHub *githubapp.C
 		CIGate:     boot.MergeWindowCIGate,
 		Load: func(ctx context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
 			load := attributor.LoadWindowSnapshot
-			if boot.MergeBotModes.Of(repo) != mergebot.ModeOff {
+			mode := boot.MergeBotModes.Of(repo)
+			if mode != mergebot.ModeOff {
 				load = attributor.LoadEveryWindowSnapshot
 			}
 			snapshot, err := load(ctx, pool, repo, now)
-			snapshot.BotHeadChecks = boot.MergeBotModes.HeadChecksEnabled(repo)
-			return snapshot, err
+			if err != nil {
+				return snapshot, err
+			}
+			app, err := dispatchApp(ctx)
+			if err != nil {
+				return snapshot, err
+			}
+			if mode != mergebot.ModeOff {
+				snapshot.Producer = mergebot.CheckProducer()
+				snapshot.Admission, snapshot.BotRoute = mergewindow.RequireHeadCIOK, true
+				snapshot.BotHeadChecks = boot.MergeBotModes.HeadChecksEnabled(repo)
+			} else if snapshot.Rules.MergeQueue {
+				snapshot.Producer = mergewindow.AdmissionProducer{App: app, Check: checknames.MergeWindowCheck}
+			}
+			snapshot.Producer.DispatchApp = app
+			return snapshot, nil
 		},
 	}
 	if bot != nil {
 		evaluator.OnEvaluation = bot.OnEvaluation
 		evaluator.OnPass = bot.OnPass
+		evaluator.OnReadinessConfirmed = bot.OnReadinessConfirmed
 		evaluator.WantsJudgement = bot.WantsJudgement
 	}
 	return evaluator
@@ -86,15 +122,4 @@ func startMergeBotLoop(bot *mergebot.Bot, repos []string, start func()) {
 			return
 		}
 	}
-}
-
-func mergeBotReadSince(ctx context.Context, pool *store.Pool, repos []string, modes mergebot.Modes) (time.Time, error) {
-	for _, repo := range repos {
-		if modes.Of(repo) != mergebot.ModeOff {
-			var since time.Time
-			err := pool.QueryRow(ctx, `select clock_timestamp()`).Scan(&since)
-			return since, err
-		}
-	}
-	return time.Time{}, nil
 }

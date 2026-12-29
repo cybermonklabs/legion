@@ -29,7 +29,7 @@ func factWaitRig(t *testing.T) *verdictRig {
 
 func (r *verdictRig) later(d time.Duration) time.Time {
 	r.h.Clock.Advance(d)
-	r.h.Exec(`update merge_window_repositories set read_at = $1`, r.h.Clock.Now())
+	r.h.Exec(`update merge_window_repositories set read_at = $1, github_readiness_complete_at = $1`, r.h.Clock.Now())
 	return r.h.Pass()
 }
 
@@ -76,14 +76,14 @@ func TestAMissingFactPostsNotJudgedOnlyAfterTheBound(t *testing.T) {
 		r.h.Approve(1, head)
 		start := r.h.Clock.Now()
 		r.h.Pass()
-		r.requireNotJudged(t, "the first pass", 1, "the checks of #1")
+		r.requireNotJudged(t, "the first pass", 1, "the required checks of #1")
 		r.requireNoRun(t, "the first pass", head)
 		if due := r.later(bound - time.Second); due.IsZero() || due.After(start.Add(bound)) {
 			t.Errorf("the pass a second before the bound asks to run again at %s, want no later than %s, when the fact reaches it", due, start.Add(bound))
 		}
 		r.requireNoRun(t, "a second before the bound", head)
 		r.later(time.Second)
-		r.requireRun(t, "at the bound", head, "failure", "Not judged: the checks of #1")
+		r.requireRun(t, "at the bound", head, "failure", "Not judged: the required checks of #1")
 	})
 
 	t.Run("the pull request's own fact, read in time", func(t *testing.T) {
@@ -171,14 +171,14 @@ func TestTheBoundCountsForEachFactAlone(t *testing.T) {
 		}
 		r.h.PushUnread(n, r.h.Commit(opened[n], "edits the subject's file", map[string]string{"s.txt": "peer\n"}))
 		r.h.Pass()
-		r.requireNotJudged(t, fmt.Sprintf("the push of #%d", n), 1, fmt.Sprintf("the checks of #%d", n))
+		r.requireNotJudged(t, fmt.Sprintf("the push of #%d", n), 1, fmt.Sprintf("the GitHub facts of #%d", n))
 		r.later(10 * time.Minute)
 		if after := r.requireRun(t, fmt.Sprintf("ten minutes after the push of #%d", n), subject, "success", freeTitle(1)); after.ID != before.ID {
 			t.Fatalf("the push of #%d changed the check run from %+v to %+v", n, before, after)
 		}
 	}
 	r.later(mergewindow.GitHubReadBound - 10*time.Minute)
-	r.requireRun(t, "one fact missing for the bound", subject, "failure", "Not judged: the checks of #5")
+	r.requireRun(t, "one fact missing for the bound", subject, "failure", "Not judged: the GitHub facts of #5")
 }
 
 // The time a fact has been missing from is the repository's, not a process's: replicas take the
@@ -233,7 +233,7 @@ func TestTheBoundCountsAcrossReplicas(t *testing.T) {
 // A pass that cannot read the merge bot's facts need not name the facts missing before it, so their
 // times go on.
 //
-// Fails where that pass drops them: the checks of #1 count from the pass after it, and nothing is
+// Fails where that pass drops them: the required checks of #1 count from the pass after it, and nothing is
 // posted at the bound.
 func TestAPassWithoutTheBotsFactsKeepsTheOtherTimes(t *testing.T) {
 	t.Parallel()
@@ -244,17 +244,17 @@ func TestAPassWithoutTheBotsFactsKeepsTheOtherTimes(t *testing.T) {
 	r.h.OpenLinked(1, "ACME-1", head, "b1", "main")
 	r.h.Approve(1, head)
 	r.h.Pass()
-	r.requireNotJudged(t, "the first pass", 1, "the checks of #1")
+	r.requireNotJudged(t, "the first pass", 1, "the required checks of #1")
 	bot := r.h.Evaluator.Bot
 	r.h.Evaluator.Bot = botWithNoFacts{bot}
 	r.later(10 * time.Minute)
 	r.requireNotJudged(t, "with the bot's facts unread", 1, "the merge bot's groups")
 	r.h.Evaluator.Bot = bot
 	r.later(time.Minute)
-	r.requireNotJudged(t, "with the bot's facts read again", 1, "the checks of #1")
+	r.requireNotJudged(t, "with the bot's facts read again", 1, "the required checks of #1")
 	r.requireNoRun(t, "with the bot's facts read again", head)
 	r.later(bound - 11*time.Minute)
-	r.requireRun(t, "at the bound", head, "failure", "Not judged: the checks of #1")
+	r.requireRun(t, "at the bound", head, "failure", "Not judged: the required checks of #1")
 }
 
 // A pass that cannot read the merge bot's facts names other facts than those where a pull request
@@ -278,10 +278,10 @@ func TestAPassWithoutTheBotsFactsWaitsForTheOtherFactsItNames(t *testing.T) {
 	}
 	r.h.Evaluator.Bot = botWithNoFacts{r.h.Evaluator.Bot}
 	r.later(time.Second)
-	r.requireNotJudged(t, "with five peers and the bot's facts unread", 9, "the checks of #1")
+	r.requireNotJudged(t, "with five peers and the bot's facts unread", 9, "the required checks of #1")
 	r.requireRun(t, "with five peers and the bot's facts unread", head, "success", freeTitle(9))
 	r.later(mergewindow.GitHubReadBound)
-	r.requireRun(t, "at the bound", head, "failure", "Not judged: the checks of #1")
+	r.requireRun(t, "at the bound", head, "failure", "Not judged: the required checks of #1")
 }
 
 // A hold the worker confirmed is posted at once and named, also while another conflict question of
@@ -323,7 +323,7 @@ func TestAKnownHoldIsPostedWhileAnotherQuestionHasNoAnswer(t *testing.T) {
 // and another at its head can free the head.
 func TestOnlyAHoldNoUnreadFactCanLiftIsNamed(t *testing.T) {
 	t.Parallel()
-	codeOwnersUnread := func(p *mergewindow.PullRequest) { p.Unread = []string{mergewindow.UnreadCodeOwners} }
+	codeOwnersUnread := unreadChecks
 	unreadPeers := func(peers int, with ...func(*mergewindow.PullRequest)) []mergewindow.PullRequest {
 		prs := []mergewindow.PullRequest{pull(1, issueAt("ACME", 5)), pull(3, issueAt("ACME", 90), with...)}
 		for n := 10; n < 10+peers; n++ {
@@ -415,13 +415,13 @@ func TestAPassThatCannotReadTheTimesRunsAgainInAMinute(t *testing.T) {
 	r.h.OpenLinked(1, "ACME-1", head, "b1", "main")
 	r.h.Approve(1, head)
 	r.h.Pass()
-	r.requireNotJudged(t, "the first pass", 1, "the checks of #1")
+	r.requireNotJudged(t, "the first pass", 1, "the required checks of #1")
 	r.h.Exec(`alter table merge_window_passes rename column missing_facts to missing_facts_away`)
 	r.later(mergewindow.GitHubReadBound)
 	r.requireNoRun(t, "without the times", head)
 	r.h.Exec(`alter table merge_window_passes rename column missing_facts_away to missing_facts`)
 	r.later(time.Minute)
-	r.requireRun(t, "with the times again", head, "failure", "Not judged: the checks of #1")
+	r.requireRun(t, "with the times again", head, "failure", "Not judged: the required checks of #1")
 }
 
 // A pass that cannot write the stored times has the repository judged again in a minute too, and a
@@ -439,13 +439,13 @@ func TestAPassThatCannotWriteTheTimesRunsAgainInAMinute(t *testing.T) {
 	r.h.Exec(`create function refuse_missing_facts() returns trigger language plpgsql as $$ begin raise exception 'the column takes no write'; end $$`)
 	r.h.Exec(`create trigger refuse_missing_facts before update of missing_facts on merge_window_passes for each row execute function refuse_missing_facts()`)
 	r.h.Pass()
-	r.requireNotJudged(t, "the pass that cannot write", 1, "the checks of #1")
+	r.requireNotJudged(t, "the pass that cannot write", 1, "the required checks of #1")
 	r.requireNoRun(t, "the pass that cannot write", head)
 	r.h.Exec(`drop trigger refuse_missing_facts on merge_window_passes`)
 	r.later(time.Minute)
 	r.requireNoRun(t, "a minute later", head)
 	r.later(mergewindow.GitHubReadBound)
-	r.requireRun(t, "a bound after that", head, "failure", "Not judged: the checks of #1")
+	r.requireRun(t, "a bound after that", head, "failure", "Not judged: the required checks of #1")
 }
 
 func workerWithoutAnswersOn(t *testing.T, worker *conflicts.Client, protected string) *conflicts.Client {

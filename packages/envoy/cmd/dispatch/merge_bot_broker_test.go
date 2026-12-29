@@ -149,7 +149,7 @@ func TestMergeBotTokensComeFromTheBrokerProfiles(t *testing.T) {
 		do                  func() error
 	}{
 		{"post the merge-bot check", "POST /repos/" + brokerBotRepo + "/check-runs", brokertokens.GITHUB_DISPATCH_CHECKS, func() error {
-			_, err := bot.Writes.PostCheck(t.Context(), brokerBotRepo, githubapp.CheckRunPost{Name: "merge-bot", HeadSHA: head, Status: "completed", Conclusion: "success"})
+			_, err := bot.Writes.PostCheck(t.Context(), brokerBotRepo, githubapp.CheckRunPost{Name: "merge-bot", HeadSHA: head, Status: "completed", Conclusion: "success"}, nil)
 			return err
 		}},
 		{"merge a unit that changes no workflow", "PUT /repos/" + brokerBotRepo + "/pulls/7/merge", brokertokens.GITHUB_MERGE_BOT_LAND, func() error {
@@ -248,7 +248,7 @@ func TestMergeBotWithNoBrokerWritesNothingAsDispatchsApp(t *testing.T) {
 		}
 	}
 	writes := func(w mergebot.LandWrites) []error {
-		_, posted := w.PostCheck(t.Context(), brokerBotRepo, githubapp.CheckRunPost{Name: "merge-bot", HeadSHA: head, Status: "completed", Conclusion: "success"})
+		_, posted := w.PostCheck(t.Context(), brokerBotRepo, githubapp.CheckRunPost{Name: "merge-bot", HeadSHA: head, Status: "completed", Conclusion: "success"}, nil)
 		_, merged := w.SquashMerge(t.Context(), brokerBotRepo, 7, head, "", false)
 		_, stacked := w.MergeStack(t.Context(), brokerBotRepo, 8, head, true)
 		_, read := w.StackMerge(t.Context(), brokerBotRepo, 8, "request-1")
@@ -455,7 +455,7 @@ func TestMergeBotWriteErrorsCarryNoGrantCredential(t *testing.T) {
 			do    func() error
 		}{
 			{"post the merge-bot check", false, func() error {
-				_, err := bot.Writes.PostCheck(t.Context(), brokerBotRepo, githubapp.CheckRunPost{Name: "merge-bot", HeadSHA: head, Status: "completed", Conclusion: "success"})
+				_, err := bot.Writes.PostCheck(t.Context(), brokerBotRepo, githubapp.CheckRunPost{Name: "merge-bot", HeadSHA: head, Status: "completed", Conclusion: "success"}, nil)
 				return err
 			}},
 			{"squash merge", true, func() error {

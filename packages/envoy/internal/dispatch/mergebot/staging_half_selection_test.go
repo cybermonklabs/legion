@@ -39,7 +39,7 @@ func seedSelectionEnding(t *testing.T, r *stagingRig, members []mergebot.Member,
 		t.Fatal(ok, err)
 	}
 	if verdict == mergebot.StagingUnknown {
-		if ok, err := r.s.EndUnknownStaging(t.Context(), stagingRepo, s.ID, 0, 0, "selection fixture: unknown cause", mergebot.ModeLand); err != nil || !ok {
+		if ok, err := r.s.EndUnknownStaging(t.Context(), stagingRepo, s.ID, 0, 0, "selection fixture: unknown cause", mergebot.ModeLand, nil); err != nil || !ok {
 			t.Fatal(ok, err)
 		}
 	} else {

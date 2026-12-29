@@ -6,20 +6,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
-const legionCodeOwners = "**/AGENTS.md @sjawhar\n**/ARCHITECTURE.md @sjawhar\n**/CLAUDE.md @sjawhar\n**/SKILL.md @sjawhar\nskills/ @sjawhar\n"
-
+// GitHub's review decision controls whether the higher-ranked pull request holds a conflicting one.
 func TestMergeWindowHolderNeedsTheCodeOwnersApproval(t *testing.T) {
 	t.Parallel()
-	sets := mergewindow.ParseCodeOwners(legionCodeOwners).Sets([]string{"skills/x/SKILL.md"})
-	if len(sets) != 1 {
-		t.Fatalf("skills/x/SKILL.md has the owner sets %+v, want one", sets)
-	}
-	owned := func(reviewer string, unread ...string) func(*mergewindow.PullRequest) {
+	owned := func(decision string) func(*mergewindow.PullRequest) {
 		return func(p *mergewindow.PullRequest) {
-			p.ReviewRules = mergewindow.ReviewRules{Approvals: 1, CodeOwners: true}
-			p.CodeOwners = sets
-			p.Approvals[0].Reviewer = reviewer
-			p.Unread = unread
+			p.GitHubReadiness.Rules.Reviews = mergewindow.ReviewRules{Approvals: 1, CodeOwners: true}
+			p.GitHubReadiness.Review = decision
 		}
 	}
 	for _, row := range []struct {
@@ -29,9 +22,9 @@ func TestMergeWindowHolderNeedsTheCodeOwnersApproval(t *testing.T) {
 		title   string
 		holding []int
 	}{
-		{"approved at its head by a writer who owns nothing", owned("alice"), mergewindow.Free, freeTitle(2), nil},
-		{"approved at its head by its owner", owned("sjawhar"), mergewindow.Held, "Held by #1", []int{1}},
-		{"its owners not read", owned("sjawhar", mergewindow.UnreadCodeOwners), mergewindow.NotJudged, "", nil},
+		{"GitHub still requires a review", owned("REVIEW_REQUIRED"), mergewindow.Free, freeTitle(2), nil},
+		{"GitHub reports approval", owned("APPROVED"), mergewindow.Held, "Held by #1", []int{1}},
+		{"GitHub's review decision was not read", owned(""), mergewindow.NotJudged, "Not judged: GitHub's review decision for #1", nil},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

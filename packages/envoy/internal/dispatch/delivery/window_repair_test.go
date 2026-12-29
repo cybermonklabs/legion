@@ -387,123 +387,44 @@ func TestARepairOwedAgainDuringItsReadIsStillOwed(t *testing.T) {
 	requireOwed("after a read of #7 with no event during it")
 }
 
-func codeOwnersRepairRig(t *testing.T) (*WindowReconcile, *codeOwnersGitHub) {
-	t.Helper()
-	g := &codeOwnersGitHub{rules: []any{codeOwnersRule(map[string]any{"required_approving_review_count": 1, "require_code_owner_review": true})},
-		codeOwners: map[string]string{".github/CODEOWNERS": "skills/ @sjawhar\n"},
-		files:      map[int][]any{7: {file("skills/x/SKILL.md", "")}, 8: {file("README.md", "")}}}
-	r := newCodeOwnersReconcile(t, g)
-	r.WithEventFeed(caughtUpFeed())
-	if err := r.Repair(t.Context()); err != nil {
-		t.Fatalf("the cold start: %v", err)
-	}
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if g.fileReads[7] != 1 || g.fileReads[8] != 1 {
-		t.Fatalf("control: the cold start read the files of #7 %d and #8 %d times, want once each", g.fileReads[7], g.fileReads[8])
-	}
-	return r, g
-}
-
-// A push to a pull request already approved, which the repair pass reads by name with no complete
-// read, has its changed files, and so its code owners, read at its new head in that same pass: the
-// pass reads files in one step for every pull request any of its reads read, a repair's among them.
-// #7 is approved at head-7 with its files read; its synchronize is lost, a read through the App
-// moves its head row to head-7b, and the repair pass reads #7 alone. Its files at head-7b are read
-// in that pass, once, and #8's not again.
+// A repair pass whose queue read finds the base moved, before the push event that moved it, records
+// a force push of the base only where GitHub answers that the new base does not contain the old one.
+// An ordinary merge records none. A comparison GitHub fails decides nothing: the pass fails, the
+// stored base stays, and the next pass asks again.
 //
-// Fails where only a complete read's pull requests reach the file step: #7's files wait for the
-// next complete read, an hour away.
-func TestARepairedPushHasItsCodeOwnersReadInTheSamePass(t *testing.T) {
-	t.Parallel()
-	r, g := codeOwnersRepairRig(t)
-	ctx := t.Context()
-	g.mu.Lock()
-	for _, pull := range g.pulls {
-		if pull["number"] == 7 {
-			pull["headRefOid"] = "head-7b"
-			pull["latestOpinionatedReviews"].(map[string]any)["nodes"].([]any)[0].(map[string]any)["commit"] = map[string]any{"oid": "head-7b"}
-		}
-	}
-	g.moved = map[int]string{7: "head-7b"}
-	g.mu.Unlock()
-	if err := UpsertPullRequestHead(ctx, r.pool, nil, PullRequestHead{Repo: "acme/widgets", Number: 7, HeadSHA: "head-7b",
-		HeadRef: "branch-7", BaseRef: "main", State: "open"}); err != nil {
-		t.Fatalf("move #7's head row: %v", err)
-	}
-	if err := r.Repair(ctx); err != nil {
-		t.Fatalf("the repair pass: %v", err)
-	}
-	if got := windowHeadAndDraft(t, ctx, r.pool, 7); got != "head=head-7b draft=false" {
-		t.Fatalf("control: #7's facts after the repair pass = %s, want head-7b: the pass repaired it", got)
-	}
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if g.fileReads[7] != 2 || g.fileReads[8] != 1 {
-		t.Errorf("after the repair pass the files of #7 were read %d times and #8's %d, want #7's once more at its new head and #8's not again", g.fileReads[7], g.fileReads[8])
-	}
-}
-
-// A repair pass whose queue read finds the base moved with no push event the window applied reads
-// the repository whole, and the pass's file step reads the files of every pull request that read
-// recorded: #9, opened while no event reached the window, is recorded by that complete read, and
-// its files are read in the same pass.
-//
-// Fails where the read's promotion to a complete read stays inside it: the pass reads #9's files
-// at no point before the next complete read.
-func TestAPromotedCompleteReadReadsTheFiles(t *testing.T) {
-	t.Parallel()
-	r, g := codeOwnersRepairRig(t)
-	ctx := t.Context()
-	seedWindowHead(t, ctx, r.pool, "acme/widgets", 9, "main")
-	g.mu.Lock()
-	g.pulls = append(g.pulls, windowTestPull(9, "main"))
-	g.files[9] = []any{file("skills/y/SKILL.md", "")}
-	g.base = "base-2"
-	g.mu.Unlock()
-	if err := r.Repair(ctx); err != nil {
-		t.Fatalf("the repair pass that finds the base moved: %v", err)
-	}
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if g.fileReads[9] != 1 {
-		t.Errorf("the pass whose read the base move made complete read #9's files %d times, want once", g.fileReads[9])
-	}
-}
-
-// A repair pass whose queue read finds the base moved, before the push event that moved it, drops
-// the file lists of the base's pull requests only where GitHub answers that the new base does not
-// contain the old one. An ordinary merge leaves every list good, and dropping them all left the
-// code owners of a busy repository unread for an hour. A comparison GitHub fails decides nothing:
-// the pass fails, the stored base stays, and the next pass asks again.
-//
-// Fails where every move the window has no event of counts as a force push: the merge drops both
-// lists.
-func TestARepairDropsFileListsOnlyWhereTheBaseWasRewritten(t *testing.T) {
+// Fails where every move the window has no event of counts as a force push: the merge records one.
+func TestARepairRecordsABaseForcePushOnlyWhereTheBaseWasRewritten(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name, comparison string
 		lost             bool
-		reads            []int
 		records          int
 		base             string
 		fails            bool
 	}{
-		{name: "an ordinary merge", comparison: "behind", reads: []int{1, 1}, base: "base-2"},
-		{name: "a force push", comparison: "diverged", reads: []int{2, 2}, records: 1, base: "base-2"},
-		{name: "a base reset to an older commit", comparison: "ahead", reads: []int{2, 2}, records: 1, base: "base-2"},
-		{name: "a base with an unrelated history", comparison: "unrelated", reads: []int{2, 2}, records: 1, base: "base-2"},
-		{name: "an old base GitHub no longer holds", comparison: "gone", lost: true, reads: []int{2, 2}, records: 1, base: "base-2"},
-		{name: "a new base GitHub does not compare yet", comparison: "gone", reads: []int{1, 1}, base: "base", fails: true},
-		{name: "a comparison GitHub fails", comparison: "refused", reads: []int{1, 1}, base: "base", fails: true},
+		{name: "an ordinary merge", comparison: "behind", base: "base-2"},
+		{name: "a force push", comparison: "diverged", records: 1, base: "base-2"},
+		{name: "a base reset to an older commit", comparison: "ahead", records: 1, base: "base-2"},
+		{name: "a base with an unrelated history", comparison: "unrelated", records: 1, base: "base-2"},
+		{name: "an old base GitHub no longer holds", comparison: "gone", lost: true, records: 1, base: "base-2"},
+		{name: "a new base GitHub does not compare yet", comparison: "gone", base: "base", fails: true},
+		{name: "a comparison GitHub fails", comparison: "refused", base: "base", fails: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			r, g := codeOwnersRepairRig(t)
+			r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
 			ctx := t.Context()
-			g.mu.Lock()
-			g.base, g.comparison, g.lostCommits = "base-2", row.comparison, row.lost
-			g.mu.Unlock()
+			r.WithEventFeed(caughtUpFeed())
+			fake.mu.Lock()
+			fake.pulls = []map[string]any{windowTestPull(7, "main"), windowTestPull(8, "main")}
+			fake.direct[7], fake.direct[8] = windowTestPull(7, "main"), windowTestPull(8, "main")
+			fake.mu.Unlock()
+			if err := r.Repair(ctx); err != nil {
+				t.Fatalf("the cold start: %v", err)
+			}
+			fake.mu.Lock()
+			fake.base, fake.comparison, fake.lostCommits = "base-2", row.comparison, row.lost
+			fake.mu.Unlock()
 			if err := callPastPageRetries(t, r, func() error { return r.Repair(ctx) }); (err != nil) != row.fails {
 				t.Fatalf("the pass that finds the base moved: %v, want a failure %t", err, row.fails)
 			}
@@ -513,183 +434,15 @@ func TestARepairDropsFileListsOnlyWhereTheBaseWasRewritten(t *testing.T) {
 				from merge_window_repositories where repo = 'acme/widgets'`).Scan(&base, &records); err != nil {
 				t.Fatal(err)
 			}
-			if got := fileReadsOf(g, 7, 8); !slices.Equal(got, row.reads) || records != row.records || base != row.base {
-				t.Errorf("the files of #7 and #8 were read %v times, %d force pushes are recorded and the stored base is %q; want %v, %d and %q",
-					got, records, base, row.reads, row.records, row.base)
+			if records != row.records || base != row.base {
+				t.Errorf("%d force pushes are recorded and the stored base is %q; want %d and %q", records, base, row.records, row.base)
 			}
-			g.mu.Lock()
-			defer g.mu.Unlock()
-			if len(g.comparisons) == 0 || g.comparisons[0] != "base-2...base" {
-				t.Errorf("GitHub was asked to compare %q, want base-2...base", g.comparisons)
+			fake.mu.Lock()
+			defer fake.mu.Unlock()
+			if len(fake.comparisons) == 0 || fake.comparisons[0] != "base-2...base" {
+				t.Errorf("GitHub was asked to compare %q, want base-2...base", fake.comparisons)
 			}
 		})
-	}
-}
-
-func moveSevenTo(t *testing.T, r *WindowReconcile, g *codeOwnersGitHub, head string) {
-	t.Helper()
-	g.mu.Lock()
-	for _, pull := range g.pulls {
-		if pull["number"] == 7 {
-			pull["headRefOid"] = head
-			pull["latestOpinionatedReviews"].(map[string]any)["nodes"].([]any)[0].(map[string]any)["commit"] = map[string]any{"oid": head}
-		}
-	}
-	g.moved = map[int]string{7: head}
-	g.mu.Unlock()
-	if err := UpsertPullRequestHead(t.Context(), r.pool, nil, PullRequestHead{Repo: "acme/widgets", Number: 7, HeadSHA: head,
-		HeadRef: "branch-7", BaseRef: "main", State: "open"}); err != nil {
-		t.Fatalf("move #7's head row: %v", err)
-	}
-}
-
-func fileReadsOf(g *codeOwnersGitHub, numbers ...int) []int {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	reads := make([]int, len(numbers))
-	for i, n := range numbers {
-		reads[i] = g.fileReads[n]
-	}
-	return reads
-}
-
-// A file read that fails is read again by the next pass, quiet or not: the pass's file step reads
-// what the files' own state owes (passFileHeads), not what the pass's reads read. #7's push is
-// repaired and its file read at the new head fails once; the repair's debt has ended, so the next
-// pass owes #7 no read, and still reads its files, once. The pass after it reads them no more.
-//
-// Fails where the file step reads only what the pass read: the quiet pass reads #7's files at no
-// point before the next complete read.
-func TestAFailedFileReadIsReadAgainByTheNextQuietPass(t *testing.T) {
-	t.Parallel()
-	r, g := codeOwnersRepairRig(t)
-	ctx := t.Context()
-	moveSevenTo(t, r, g, "head-7b")
-	g.mu.Lock()
-	g.failOnce = map[int][]byte{7: []byte(`{"message":"Validation Failed"}`)}
-	g.mu.Unlock()
-	if err := r.Repair(ctx); err != nil {
-		t.Fatalf("the repair pass: %v", err)
-	}
-	if got := fileReadsOf(g, 7, 8); got[0] != 2 || got[1] != 1 {
-		t.Fatalf("control: after the repair pass the files of #7 and #8 were read %v times, want #7's once more (and refused) and #8's not again", got)
-	}
-	var owed int
-	if err := r.pool.QueryRow(ctx, `select count(*) from merge_window_repairs where repo = 'acme/widgets'`).Scan(&owed); err != nil {
-		t.Fatal(err)
-	}
-	if owed != 0 {
-		t.Fatalf("control: %d reads owed after the repair, want none: the next pass is quiet", owed)
-	}
-	if err := r.Repair(ctx); err != nil {
-		t.Fatalf("the quiet pass: %v", err)
-	}
-	if got := fileReadsOf(g, 7, 8); got[0] != 3 || got[1] != 1 {
-		t.Errorf("after the quiet pass the files of #7 and #8 were read %v times, want #7's once more and #8's not again", got)
-	}
-	if err := r.Repair(ctx); err != nil {
-		t.Fatalf("the pass after: %v", err)
-	}
-	if got := fileReadsOf(g, 7); got[0] != 3 {
-		t.Errorf("the pass after the files were recorded read #7's %d times in all, want 3: a recorded read is not read again", got[0])
-	}
-}
-
-// A files row a release before this one wrote, with no counts, is read again once a body gives the
-// pull request's counts at the same head, which is every pull request's first body after the
-// deploy: the files count as read only at the counts the facts hold (windowFilesCounted), and the
-// next pass reads them, though no repair owes the pull request a read and its head has not moved.
-// The read records the counts GitHub gives, so the pass after reads them no more.
-//
-// Fails where the file step reads only what the pass read: no pass reads #7's files.
-func TestAFilesRowWithNoCountsIsReadAgainOnceABodyGivesThem(t *testing.T) {
-	t.Parallel()
-	r, g := codeOwnersRepairRig(t)
-	ctx := t.Context()
-	if _, err := r.pool.Exec(ctx, `update pull_request_window_files set changed_files = null, additions = null, deletions = null
-		where repo = 'acme/widgets'`); err != nil {
-		t.Fatalf("write the files rows as the release before wrote them: %v", err)
-	}
-	g.mu.Lock()
-	for _, pull := range g.pulls {
-		if pull["number"] == 7 {
-			pull["changed_files"], pull["additions"], pull["deletions"] = 3, 40, 2
-		}
-	}
-	g.files[7] = append(g.files[7], file("go.mod", ""), file("go.sum", ""))
-	g.mu.Unlock()
-	in := &Intake{pool: r.pool, github: r.github, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"},
-		heldDurable: heldDurable{tuning: tuningFor(t)}}
-	if _, err := in.route(ctx, nil, windowBodyEnvelope(t, "delivery-labeled-7", "pr.7", "pull_request",
-		windowPullRequestBody("labeled", 7, "head-7", "2026-12-31T12:00:00Z", 3, 40, 2))); err != nil {
-		t.Fatalf("route #7's labeled: %v", err)
-	}
-	if _, err := r.pool.Exec(ctx, `delete from merge_window_repairs where repo = 'acme/widgets'`); err != nil {
-		t.Fatal(err)
-	}
-	if got := windowFactsCounts(t, ctx, r.pool, 7); got != "head=head-7 files=3 +40 -2" {
-		t.Fatalf("control: #7's facts after its body = %s, want the counts at head-7", got)
-	}
-	if err := r.Repair(ctx); err != nil {
-		t.Fatalf("the pass after the body: %v", err)
-	}
-	if got := fileReadsOf(g, 7, 8); got[0] != 2 || got[1] != 1 {
-		t.Errorf("after the pass the files of #7 and #8 were read %v times, want #7's once more at its counts and #8's not again", got)
-	}
-	if err := r.Repair(ctx); err != nil {
-		t.Fatalf("the pass after: %v", err)
-	}
-	if got := fileReadsOf(g, 7); got[0] != 2 {
-		t.Errorf("the pass after the files were recorded at their counts read #7's %d times in all, want 2", got[0])
-	}
-}
-
-// More pull requests owing a file read than one pass reads (windowFileReads) are read across the
-// passes that follow, quiet ones included: the cold start reads windowFileReads of the 102 pull
-// requests' files, and the next pass, which owes no pull request a read, reads the other two. The
-// pass after reads none.
-//
-// Fails where the file step reads only what the pass read: the quiet pass reads none.
-func TestAFileBacklogPastOnePassDrainsAcrossPasses(t *testing.T) {
-	t.Parallel()
-	g := &codeOwnersGitHub{rules: []any{codeOwnersRule(map[string]any{"required_approving_review_count": 1, "require_code_owner_review": true})},
-		codeOwners: map[string]string{".github/CODEOWNERS": "skills/ @sjawhar\n"}, files: map[int][]any{}}
-	r := newCodeOwnersReconcile(t, g)
-	ctx := t.Context()
-	for n := 9; n <= 108; n++ {
-		seedWindowHead(t, ctx, r.pool, "acme/widgets", n, "main")
-		g.pulls = append(g.pulls, windowTestPull(n, "main"))
-	}
-	for _, pull := range g.pulls {
-		g.files[pull["number"].(int)] = []any{file("README.md", "")}
-	}
-	r.WithEventFeed(caughtUpFeed())
-	total := func() int {
-		g.mu.Lock()
-		defer g.mu.Unlock()
-		sum := 0
-		for _, n := range g.fileReads {
-			sum += n
-		}
-		return sum
-	}
-	if err := r.Repair(ctx); err != nil {
-		t.Fatalf("the cold start: %v", err)
-	}
-	if got := total(); got != windowFileReads {
-		t.Fatalf("control: the cold start read %d pull requests' files, want the bound's %d of 102", got, windowFileReads)
-	}
-	if err := r.Repair(ctx); err != nil {
-		t.Fatalf("the quiet pass: %v", err)
-	}
-	if got := total(); got != 102 {
-		t.Errorf("after the quiet pass %d pull requests' files were read in all, want all 102", got)
-	}
-	if err := r.Repair(ctx); err != nil {
-		t.Fatalf("the pass after: %v", err)
-	}
-	if got := total(); got != 102 {
-		t.Errorf("the pass after the backlog drained read %d files lists in all, want 102", got)
 	}
 }
 

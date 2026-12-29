@@ -10,13 +10,9 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -81,7 +77,9 @@ func TestMergeBotScope(t *testing.T) {
 		if g := mergebot.Build(in); !slices.Equal(botMembers(g), []int{1}) {
 			t.Fatalf("the group holds %v and leaves out\n%s\nwant #1", botMembers(g), leftOutText(g.LeftOut))
 		}
-		in.Results[1] = mergebot.IssueResults{Read: true, Failing: []string{"c-group-only"}}
+		failing := in.Results[1]
+		failing.Failing = []string{"c-group-only"}
+		in.Results[1] = failing
 		if g := mergebot.Build(in); len(g.Members) != 0 || len(g.LeftOut) != 1 || g.LeftOut[0].Reason != mergebot.LeftOutIssueResultsNotPassed {
 			t.Fatalf("control: the group holds %v and leaves out\n%s\nwant #1 left out as issue_results_not_passed", botMembers(g), leftOutText(g.LeftOut))
 		}
@@ -135,6 +133,9 @@ func forkLeftOut(t *testing.T, mode string) {
 	}
 
 	r.readiness.Snapshot.BaseSHA = "base-2"
+	for i := range r.readiness.Snapshot.PullRequests {
+		setStagingGitHubInputs(&r.readiness.Snapshot.PullRequests[i], "base-2")
+	}
 	second := recordBotGroup(t, r, mode)
 	if second.ID == first.ID || !slices.Equal(botMembers(second), []int{1}) || len(second.LeftOut) != 1 ||
 		second.LeftOut[0].Number != 2 || second.LeftOut[0].Head != fork.Head || second.LeftOut[0].Reason != mergebot.LeftOutFromFork {
@@ -186,11 +187,7 @@ func useIssueTeller(t *testing.T, r *stagingRig) {
 			t.Fatal(err)
 		}
 	}
-	database := &store.Store{Pool: r.p}
-	broker := events.NewBroker()
-	documents := docs.New(docs.Deps{Store: database, Events: broker})
-	t.Cleanup(func() { _ = documents.Shutdown(context.Background()) })
-	r.b.Teller = api.NewMergeBotTeller(api.Deps{Store: database, Docs: documents, Events: broker})
+	startIssueTeller(t, r)
 }
 
 func forkStagingEndsUnpushed(t *testing.T, mode string) {
@@ -258,6 +255,7 @@ func recordBotGroup(t *testing.T, r *stagingRig, mode string) mergebot.Group {
 	r.readiness.Evaluation.InputFingerprint = "staging-fixture-input"
 	r.readiness.Evaluation.Judgement = storetest.Judgement(t, r.p, now)
 	r.readiness.Evaluation.PassAt = now
+	r.readiness.Snapshot.GitHubReadinessCompleteAt = &now
 	r.recordWindowDecision(t, stagingRepo, r.readiness.Evaluation.InputFingerprint, now, r.readiness.Evaluation.Judgement)
 	mergebot.StagingEvaluationForTest(r.b, stagingRepo, r.readiness.Snapshot, r.readiness.Evaluation)
 	if !mergebot.RecordGroupForTest(t.Context(), r.b, stagingRepo) {

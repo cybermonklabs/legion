@@ -52,7 +52,7 @@ func TestMergeBotBuildReadsExclusionsOnlyForStageAndLand(t *testing.T) {
 			bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mode}, GroupSizes: mergebot.GroupSizes{botRepo: 4}, Store: s,
 				Stagings: s, GitHub: newFakeReads(t), Writes: &modeWritePaths{}, Builder: &modeWritePaths{}, Tokens: &modeWritePaths{},
 				Now: func() time.Time { return botPassAt }, Results: func(context.Context, string, string, string, string, int) (mergebot.IssueResults, error) {
-					return mergebot.IssueResults{Read: true}, nil
+					return acceptedIssueResults(), nil
 				}}
 			in := botInput([]mergewindow.PullRequest{readyPull(1, 1)}, 4)
 			in.Evaluation.Judgement = 1
@@ -87,5 +87,44 @@ func TestMergeBotBuildWaitsWhenExclusionsAreUnreadable(t *testing.T) {
 	bot.Step(t.Context())
 	if len(s.groups) != 0 {
 		t.Fatal("unread exclusions admitted a group")
+	}
+}
+
+func TestMergeBotExpiresAnEvaluationWithoutAnotherWindowPass(t *testing.T) {
+	t.Parallel()
+	started := botPassAt
+	now := started.Add(mergewindow.GitHubReadBound)
+	store := new(modeStepStore)
+	bot := &mergebot.Bot{
+		Modes: mergebot.Modes{botRepo: mergebot.ModePrint}, Store: store, GitHub: newFakeReads(t),
+		GroupSizes: mergebot.GroupSizes{botRepo: 4}, Now: func() time.Time { return now },
+		Results: func(context.Context, string, string, string, string, int) (mergebot.IssueResults, error) {
+			return acceptedIssueResults(), nil
+		},
+	}
+	in := botInput([]mergewindow.PullRequest{readyPull(1, 1)}, 4)
+	in.Evaluation.Judgement = 1
+	in.Evaluation.InputFingerprint = "unchanged-window"
+	in.Snapshot.GitHubReadinessCompleteAt = &started
+	bot.OnEvaluation(t.Context(), botRepo, in.Snapshot, in.Evaluation)
+	bot.Step(t.Context())
+	if len(store.groups) != 1 || len(store.groups[0].Members) != 1 {
+		t.Fatalf("the complete sweep did not admit #1 at the bound: %+v", store.groups)
+	}
+	now = now.Add(time.Nanosecond)
+	bot.Step(t.Context())
+	if len(store.groups) != 1 {
+		t.Fatalf("the cached evaluation admitted work after expiry: %+v", store.groups)
+	}
+	complete := now
+	bot.OnReadinessConfirmed(botRepo, "different-window", complete)
+	bot.Step(t.Context())
+	if len(store.groups) != 1 {
+		t.Fatalf("coverage for another input renewed the cached evaluation: %+v", store.groups)
+	}
+	bot.OnReadinessConfirmed(botRepo, "unchanged-window", complete)
+	bot.Step(t.Context())
+	if len(store.groups) != 2 || len(store.groups[1].Members) != 1 {
+		t.Fatalf("a complete sweep of the same input did not restore admission: %+v", store.groups)
 	}
 }

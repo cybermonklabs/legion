@@ -74,8 +74,10 @@ func newIssueLandingRig(t *testing.T, n int) (*stagingRig, *landingGitHub, *coun
 		r.group.Members = append(r.group.Members, mergebot.Member{Number: i, Head: fmt.Sprintf("head-%d", i)})
 	}
 	r.recordGroup(t)
+	publishOpenGate(t, r, "READ-1")
 	for i := range r.readiness.Snapshot.PullRequests {
 		r.readiness.Snapshot.PullRequests[i].Rank.HasIssue = true
+		r.readiness.Snapshot.PullRequests[i].Rank.IssueKey = "READ-1"
 	}
 	c := &countingLandReads{reads: map[string]int{}}
 	counting := false
@@ -83,7 +85,7 @@ func newIssueLandingRig(t *testing.T, n int) (*stagingRig, *landingGitHub, *coun
 		if counting {
 			c.count("issue")
 		}
-		return mergebot.IssueResults{Read: true}, nil
+		return acceptedIssueResults(), nil
 	}
 	_, g := passedLanding(t, r)
 	c.landingGitHub = g
@@ -97,13 +99,16 @@ const landingReadMembers = 10
 func TestMergeBotLandingReadsGrowWithTheGroupNotItsSquare(t *testing.T) {
 	r, g, c := newIssueLandingRig(t, landingReadMembers)
 	r.step(t)
-	if got := len(g.merges()); got != landingReadMembers || !landed(t, r) {
-		t.Fatalf("the group of %d did not land in one step: %d merges, staging=%+v calls=%v logs=%s", landingReadMembers, got, r.first(t), g.calls, r.logs.String())
+	if got := len(g.merges()); got != 1 || landed(t, r) {
+		t.Fatalf("the first step merged %d units before refreshing the base: staging=%+v calls=%v logs=%s", got, r.first(t), g.calls, r.logs.String())
 	}
 	reads, total := c.counted()
-	issue, other := reads["issue"], total-reads["issue"]
-	if issue > 2*landingReadMembers-1 || reads["pull"] != landingReadMembers || other > 5*landingReadMembers {
-		t.Fatalf("landing a group of %d read %v: %d issue reads (at most %d), %d pull request reads (want %d), %d other reads (at most %d)", landingReadMembers, reads, issue, 2*landingReadMembers-1, reads["pull"], landingReadMembers, other, 5*landingReadMembers)
+	if reads["issue"] != landingReadMembers || reads["pull"] != 2 || total > 6*landingReadMembers {
+		t.Fatalf("the first landing step for %d members read %d times (%v), want %d issue reads, two pull request reads and at most %d reads in all", landingReadMembers, total, reads, landingReadMembers, 6*landingReadMembers)
+	}
+	r.landSteps(t, g, landingReadMembers-1)
+	if got := len(g.merges()); got != landingReadMembers || !landed(t, r) {
+		t.Fatalf("the group of %d did not land after refreshing each new base: %d merges, staging=%+v calls=%v logs=%s", landingReadMembers, got, r.first(t), g.calls, r.logs.String())
 	}
 }
 
@@ -129,7 +134,7 @@ func TestMergeBotLandingCountsAMergeDoneWithoutItsChangeList(t *testing.T) {
 		}
 		return nil
 	}}
-	r.step(t)
+	r.landSteps(t, g, 3)
 	want := []string{"merge #1 head-1", "merge #2 head-2", "merge #3 head-3", "merge #4 head-4"}
 	if got := g.merges(); !slices.Equal(got, want) || !landed(t, r) {
 		t.Fatalf("merges=%v want %v staging=%+v failure=%q logs=%s", got, want, r.first(t), landingFailure(t, r), r.logs.String())
@@ -170,7 +175,7 @@ func TestMergeBotLandingStopsAMemberThatChangesMidStep(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			r, g := newLandingRig(t)
 			row.change(r, g)
-			r.step(t)
+			r.landSteps(t, g, 3)
 			if !slices.Equal(g.applied, []int{1, 2}) || landed(t, r) || !strings.Contains(landingFailure(t, r), row.failure) {
 				t.Fatalf("merged %v, staging=%+v failure=%q, want #1 and #2 merged and the landing stopped naming %q; calls=%v logs=%s", g.applied, r.first(t), landingFailure(t, r), row.failure, g.calls, r.logs.String())
 			}
@@ -190,10 +195,11 @@ func TestMergeBotLandingStopsAMemberThatChangesMidStep(t *testing.T) {
 
 // The bot reads readiness again just before each merge (INFRA-7964's "Readiness facts", and R16's
 // recheck before each merge, dispatch://INFRA-7964/spec#b-r-timeout-ready). Here #3's issue
-// facts stop passing once the landing's first merge is done, in the same step, and #3's results rest
-// on no CI. The landing merges #1 and #2 and stops at #3, which it reads again and finds not ready.
-// A landing that, after its first merge, reads again only the members whose results rest on CI
-// merges #3 on the answer it read before #1's merge.
+// facts stop passing once the landing's first merge is done, and #3's results rest on no CI. Before
+// each merge the landing reads every member it has left, in order, so before #2's merge it reads #2
+// and then #3, finds #3 not ready and stops; it reads #4 and #5 not at all. A landing that, after
+// its first merge, reads again only the members whose results rest on CI merges #3 on the answer it
+// read before #1's merge.
 func TestMergeBotLandingReadsEachMembersReadinessAgainBeforeItsMerge(t *testing.T) {
 	r, g, _ := newIssueLandingRig(t, 5)
 	var mu sync.Mutex
@@ -204,9 +210,9 @@ func TestMergeBotLandingReadsEachMembersReadinessAgainBeforeItsMerge(t *testing.
 		defer mu.Unlock()
 		reads[number]++
 		if failing && number == 3 {
-			return mergebot.IssueResults{Read: true, Failing: []string{"c-acceptance"}}, nil
+			return acceptedIssueResults("c-acceptance"), nil
 		}
-		return mergebot.IssueResults{Read: true}, nil
+		return acceptedIssueResults(), nil
 	}
 	g.onMerge = func() {
 		if slices.Equal(g.applied, []int{1}) {
@@ -216,10 +222,10 @@ func TestMergeBotLandingReadsEachMembersReadinessAgainBeforeItsMerge(t *testing.
 			mu.Unlock()
 		}
 	}
-	r.step(t)
+	r.landSteps(t, g, 3)
 	failure := landingFailure(t, r)
-	if !slices.Equal(g.applied, []int{1, 2}) || landed(t, r) || !strings.Contains(failure, "member #3 is not ready") {
-		t.Fatalf("merged %v, failure %q; want #1 and #2 merged and the landing stopped at #3, read again and not ready; calls=%v logs=%s",
+	if !slices.Equal(g.applied, []int{1}) || landed(t, r) || !strings.Contains(failure, "member #3 is not ready") {
+		t.Fatalf("merged %v, failure %q; want #1 merged and the landing stopped at #3, read again and not ready, before #2's merge; calls=%v logs=%s",
 			g.applied, failure, g.calls, r.logs.String())
 	}
 	if slices.Contains(g.merges(), "merge #3 head-3") || g.check("head-3") == "success" {
@@ -228,13 +234,13 @@ func TestMergeBotLandingReadsEachMembersReadinessAgainBeforeItsMerge(t *testing.
 	mu.Lock()
 	defer mu.Unlock()
 	if reads[2] != 1 || reads[3] != 1 || reads[4] != 0 || reads[5] != 0 {
-		t.Fatalf("after #1's merge the landing read the issue results %v; want #2 and #3 once each, each just before its own merge, and #4 and #5 not at all", reads)
+		t.Fatalf("after #1's merge the landing read the issue results %v; want #2 and #3 once each, before #2's merge, and #4 and #5 not at all", reads)
 	}
 }
 
 // The same rule with R16's own fact: #3's own ci stops passing once the landing's first merge is
-// done, in the same step. The landing merges #1 and #2 and stops at #3, which it reads again and
-// finds not ready; it reads #4 and #5 not at all.
+// done. Before #2's merge the landing reads #2 and #3 again, finds #3's own ci not passed and
+// stops; it reads #4 and #5 not at all.
 func TestMergeBotLandingReadsEachMembersOwnCIAgainBeforeItsMerge(t *testing.T) {
 	r, g, _ := newIssueLandingRig(t, 5)
 	var mu sync.Mutex
@@ -257,15 +263,15 @@ func TestMergeBotLandingReadsEachMembersOwnCIAgainBeforeItsMerge(t *testing.T) {
 			mu.Unlock()
 		}
 	}
-	r.step(t)
+	r.landSteps(t, g, 3)
 	failure := landingFailure(t, r)
-	if !slices.Equal(g.applied, []int{1, 2}) || landed(t, r) || !strings.Contains(failure, "member #3 is not ready") {
-		t.Fatalf("merged %v, failure %q; want #1 and #2 merged and the landing stopped at #3, its own ci read again and not passed; calls=%v",
+	if !slices.Equal(g.applied, []int{1}) || landed(t, r) || !strings.Contains(failure, "member #3 is not ready") {
+		t.Fatalf("merged %v, failure %q; want #1 merged and the landing stopped at #3, its own ci read again and not passed, before #2's merge; calls=%v",
 			g.applied, failure, g.calls)
 	}
 	mu.Lock()
 	defer mu.Unlock()
 	if reads[2] != 1 || reads[3] != 1 || reads[4] != 0 || reads[5] != 0 {
-		t.Fatalf("after #1's merge the landing read the own ci %v; want #2 and #3 once each, each just before its own merge, and #4 and #5 not at all", reads)
+		t.Fatalf("after #1's merge the landing read the own ci %v; want #2 and #3 once each, before #2's merge, and #4 and #5 not at all", reads)
 	}
 }

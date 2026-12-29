@@ -15,7 +15,7 @@ func TestStagingToldMarkersCommitAndRollbackWithTheClaim(t *testing.T) {
 			mode := mergebot.ModeLand
 			if unknown {
 				mode = mergebot.ModeStage
-				if ok, err := s.EndUnknownStaging(t.Context(), st.Repo, st.ID, 1, 101, "missing failure metadata", mode); err != nil || !ok {
+				if ok, err := s.EndUnknownStaging(t.Context(), st.Repo, st.ID, 1, 101, "missing failure metadata", mode, nil); err != nil || !ok {
 					t.Fatal(ok, err)
 				}
 			} else {

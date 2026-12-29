@@ -119,6 +119,19 @@ func commitLinks(t *testing.T, ctx context.Context, tx pgx.Tx, a *Attributor, ur
 	}
 }
 
+func newWindowVerdictReconcile(t *testing.T) (*WindowReconcile, *windowTestGitHub) {
+	t.Helper()
+	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+	tag, err := r.pool.Exec(t.Context(), `delete from pull_request_heads where repo = 'acme/widgets' and number = 7`)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("remove the default fixture head #7: %v, %d rows removed", err, tag.RowsAffected())
+	}
+	fake.mu.Lock()
+	fake.pulls = nil
+	fake.mu.Unlock()
+	return r, fake
+}
+
 func TestAHeadDoesNotSurpassAnUncommittedLink(t *testing.T) {
 	t.Parallel()
 	t.Run("first", func(t *testing.T) { testHeadAndUncommittedLink(t, false) })
@@ -127,7 +140,7 @@ func TestAHeadDoesNotSurpassAnUncommittedLink(t *testing.T) {
 
 func testHeadAndUncommittedLink(t *testing.T, reopen bool) {
 	t.Helper()
-	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+	r, fake := newWindowVerdictReconcile(t)
 	ctx := t.Context()
 	seedWindowRepository(t, ctx, r.pool)
 	seedLinkIssues(t, ctx, r.pool, 3)
@@ -169,6 +182,7 @@ func testHeadAndUncommittedLink(t *testing.T, reopen bool) {
 	if got := headIssue(readHead(t, ctx, r.pool, "acme/widgets", 40)); got != "LINK-3, read" {
 		t.Fatalf("open head while the link transaction is open: %q", got)
 	}
+	seedWindowObservation(t, ctx, r.pool, 40, "head-40")
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -476,7 +490,7 @@ func TestAnOlderEventCannotReplaceACompletedLinkRead(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+			r, fake := newWindowVerdictReconcile(t)
 			ctx, pool := t.Context(), r.pool
 			seedWindowRepository(t, ctx, pool)
 			seedLinkIssues(t, ctx, pool, 3)
@@ -910,8 +924,8 @@ func linkReadOwed(t *testing.T, ctx context.Context, pool *store.Pool, repo stri
 func seedWindowRepository(t *testing.T, ctx context.Context, pool *store.Pool) {
 	t.Helper()
 	if _, err := pool.Exec(ctx, `
-		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-		values ('acme/widgets', 'main', 'base', '{ci-ok}', now())`); err != nil {
+		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at, github_readiness_complete_at)
+		values ('acme/widgets', 'main', 'base', '{ci-ok}', now(), clock_timestamp())`); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -928,7 +942,7 @@ func seedReadyPull(t *testing.T, ctx context.Context, pool *store.Pool, number i
 	head := fmt.Sprintf("head-%d", number)
 	seedReadHead(t, ctx, pool, "acme/widgets", number, "open", issue)
 	recordWindowPayload(t, ctx, pool, map[string]any{"kind": "pr", "action": "opened", "number": strconv.Itoa(number), "head_sha": head, "base_ref": "main", "draft": "false"})
-	seedWriterApproval(t, ctx, pool, number, "alice", head)
+	seedWindowObservation(t, ctx, pool, number, head)
 	recordGreenChecks(t, ctx, pool, number, head)
 }
 
@@ -993,7 +1007,7 @@ func TestAStaleRankFromAnOvertakenReadGivesNoNewSuccess(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+			r, fake := newWindowVerdictReconcile(t)
 			ctx := t.Context()
 			pool := r.pool
 			seedWindowRepository(t, ctx, pool)
@@ -1054,7 +1068,7 @@ func TestAStaleRankFromAnOvertakenReadGivesNoNewSuccess(t *testing.T) {
 
 func TestAQueuedPullRequestKeepsItsVerdictWhileItsLinkReadIsOwed(t *testing.T) {
 	t.Parallel()
-	r, _ := newWindowTestReconcile(t, &windowTestCI{present: true})
+	r, _ := newWindowVerdictReconcile(t)
 	ctx := t.Context()
 	seedWindowRepository(t, ctx, r.pool)
 	seedLinkIssues(t, ctx, r.pool, 3)
@@ -1274,7 +1288,7 @@ func TestAStampOnlyAnswerLeavesTheLinkReadOwed(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+			r, fake := newWindowVerdictReconcile(t)
 			ctx := t.Context()
 			seedWindowRepository(t, ctx, r.pool)
 			seedLinkIssues(t, ctx, r.pool, 3)
@@ -1330,7 +1344,7 @@ func TestAStampOnlyAnswerLeavesTheLinkReadOwed(t *testing.T) {
 
 func TestARefusedHeadStampDoesNotDecideAnUnknownIssue(t *testing.T) {
 	t.Parallel()
-	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+	r, fake := newWindowVerdictReconcile(t)
 	ctx := t.Context()
 	seedWindowRepository(t, ctx, r.pool)
 	seedLinkIssues(t, ctx, r.pool, 1)
@@ -1365,7 +1379,7 @@ func TestARefusedCommitReadDoesNotSettleARemovedLink(t *testing.T) {
 		q   = "head-20"
 		p   = "head-30"
 	)
-	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+	r, fake := newWindowVerdictReconcile(t)
 	ctx := t.Context()
 	seedWindowRepository(t, ctx, r.pool)
 	seedLinkIssues(t, ctx, r.pool, 3)
