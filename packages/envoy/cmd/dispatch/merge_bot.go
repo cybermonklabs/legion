@@ -19,14 +19,15 @@ import (
 
 func mergeWindowEvaluator(boot bootConfig, pool *store.Pool, gitHub *githubapp.Client, repos []string, bot *mergebot.Bot, attributor *delivery.Attributor, worker *conflicts.Client) *mergewindow.Evaluator {
 	return &mergewindow.Evaluator{
-		Pool:       pool,
-		GitHub:     gitHub,
-		Worker:     worker,
-		Repos:      repos,
-		ClaimRepos: mergeBotRepositories(boot.MergeBotModes, repos),
-		QueueCaps:  boot.MergeWindowQueueCaps,
-		Log:        slog.Default(),
-		CIGate:     boot.MergeWindowCIGate,
+		Pool:                pool,
+		GitHub:              gitHub,
+		Worker:              worker,
+		Repos:               repos,
+		ClaimRepos:          mergeBotRepositories(boot.MergeBotModes, repos),
+		QueueCaps:           boot.MergeWindowQueueCaps,
+		Log:                 slog.Default(),
+		CIGate:              boot.MergeWindowCIGate,
+		RunningHolderLimits: boot.MergeWindowRunningHolderLimits,
 		Load: func(ctx context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
 			load := attributor.LoadWindowSnapshot
 			if boot.MergeBotModes.Of(repo) != mergebot.ModeOff {
