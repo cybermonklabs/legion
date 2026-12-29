@@ -1,0 +1,5 @@
+kind: Fixed
+body: 'A command-bar run that was started with a personal token keeps the token''s list of projects. Before, the run dropped the list: it did not reach a private project that the token lists, and the run of a restricted member reached projects that the token does not list.'
+time: 2026-12-28T23:45:00Z
+custom:
+  Issue: command-bar-token-projects
