@@ -3,10 +3,27 @@ package store
 import (
 	"cmp"
 	"context"
+	"fmt"
+	"os"
 	"slices"
 	"sync"
 	"time"
 )
+
+func (q *turnQueue) trace(what string, t *turn, more ...any) {
+	names := func(m map[turnLock]turnMode) (out []string) {
+		for l := range m {
+			out = append(out, l.name())
+		}
+		slices.Sort(out)
+		return out
+	}
+	var order []string
+	for _, l := range t.order {
+		order = append(order, l.name())
+	}
+	fmt.Fprintf(os.Stderr, "TRACE %s %s n=%d state=%d aged=%v limited=%v last=%s order=%v known=%v claims=%v wants=%v waits=%d %v\n", time.Now().Format("05.000000"), what, t.number, t.state, t.aged, t.request.limited(), t.last.name(), order, names(t.known), names(t.claims), names(t.wants), len(t.waits), more)
+}
 
 type turnMode int
 
@@ -293,6 +310,7 @@ func (q *turnQueue) age(t *turn) {
 		return
 	}
 	t.aged = true
+	q.trace("age", t)
 	if t.state == turnWaiting {
 		q.keepOnly(t, t.last)
 		q.wakeFree(t)
@@ -410,6 +428,7 @@ func (q *turnQueue) giveBack(t *turn) {
 	clear(t.claims)
 	if t.aged {
 		q.keepOnly(t, t.last)
+		q.trace("gaveBack", t)
 		return
 	}
 	q.wakeOn(t.order)
@@ -428,6 +447,7 @@ func (q *turnQueue) grant(t *turn) {
 	defer q.mu.Unlock()
 	q.leavePlace(t)
 	t.state, t.granted = turnWorking, time.Now()
+	q.trace("granted", t)
 	q.wakeOn(t.order)
 }
 
@@ -503,6 +523,10 @@ func (q *turnQueue) admit(t *turn) (full turnLock, admitted bool) {
 			continue
 		}
 		if limited && lock.owner != (Owner{}) && q.requestsFor(lock) >= q.limits.Requests {
+			q.trace("REFUSED at "+lock.name(), t)
+			for _, other := range q.byLock[lock] {
+				q.trace("  beside", other, "waits here", other.waits[lock])
+			}
 			return lock, false
 		}
 		t.waits[lock] = true
