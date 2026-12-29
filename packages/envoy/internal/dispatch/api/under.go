@@ -41,6 +41,13 @@ func (p *underPlace) address() string {
 	return p.ref
 }
 
+func (p *underPlace) openingTurn(author model.Actor, askedOf *string) *string {
+	if p == nil || askedOf != nil || author.Kind != "user" {
+		return nil
+	}
+	return new("agent")
+}
+
 func (s *server) underReader(w http.ResponseWriter, r *http.Request) (model.Actor, bool) {
 	caller, ok := s.actingReader(w, r)
 	if !ok {

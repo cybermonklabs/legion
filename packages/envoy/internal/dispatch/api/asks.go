@@ -368,9 +368,9 @@ func (s *server) openAsk(
 	}
 	nodeKind, nodeAddress := graphstore.AskRowNode(rowID, marked)
 	if err := queueExec(ledger, `
-		insert into asks (id, issue_key, artifact_id, author, question, options, multiple, urgency, anchor, kind, created_at, node_kind, node_address, asked_of)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
-	`, rowID, owner.IssueKey, owner.ArtifactID, author, input.Question, options, multiple, urgency, anchorJSON, kind, ask.CreatedAt, nodeKind, nodeAddress, askedOf); err != nil {
+		insert into asks (id, issue_key, artifact_id, author, question, options, multiple, urgency, anchor, kind, created_at, node_kind, node_address, asked_of, turn)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+	`, rowID, owner.IssueKey, owner.ArtifactID, author, input.Question, options, multiple, urgency, anchorJSON, kind, ask.CreatedAt, nodeKind, nodeAddress, askedOf, place.openingTurn(actor, askedOf)); err != nil {
 		s.writeHandlerError(w, r, err)
 		return openedAsk{}, nil, nil, false
 	}
@@ -848,7 +848,7 @@ func openAsksStatement(atCut bool) string {
 	return `
 		with recursive ask_visibility as materialized (select ` + access.ResolveArgumentSQL("$4") + ` as arg), mine as (
 			select a.id, a.issue_key, a.artifact_id, a.question, a.kind, a.urgency, a.state, a.created_at,
-				a.approval, a.asked_of, a.handed_back_reply_id, a.node_kind
+				a.approval, a.asked_of, a.handed_back_reply_id, a.node_kind, a.turn
 			from ` + source + ofScope + `
 		), subjects as (
 			-- The issues of the scope's asks that are open as the listing below tests it, by their

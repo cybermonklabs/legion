@@ -610,6 +610,13 @@ goes to the message route, which refuses a deleted message, or one of another is
 words. Against a Dispatch server older than `under`, the command reports that the item was written
 at the top of the issue instead.
 
+A question a person writes in the tree and asks of nobody waits on agents: its `waiting_on` is
+`agent`, no person's Inbox counts it, and its `ask.opened` reaches the issue's claimant, or the
+sessions the issue's spec credits where no session claims the issue. Answer it with
+`dispatch comment --under dispatch://KEY/ask/<id> --body '<answer>'`, which hands the turn to the
+person the question names, and close it with
+`dispatch resolve-ask --ask <id> --kind resolved --reason '<why>'` once your answer settles it.
+
 ## The HTTP API
 
 The `dispatch` commands cover everyday work. For anything else, the [HTTP API reference](/legion/dispatch/reference/api/)
