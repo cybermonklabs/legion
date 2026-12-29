@@ -203,11 +203,11 @@ _gh_read_mark() {
 # _gh_read_unread_token: says, for the job's refusal receipt, that a failed command's answer is
 # unknown (_gh_read_unread), as one line:
 #   github-rate-refusal lost=unread answer=<n>
-# on stderr and, in a job, in $RUNNER_TEMP/github-rate-refusals.lost, so the receipt says lost and
-# the reader downloads the job's log and reads it marks_lost (unknown) unless the log names the
-# refusal; answer= is the number the answer's mark would have had. Where the loss file cannot be
-# written, GITHUB_RATE_REFUSAL_MARKS_LOST in $GITHUB_ENV says it, as for a mark not kept; where
-# neither can, it returns 1, for gh_wait_reset to fail the step.
+# on stderr and, in a job, in $RUNNER_TEMP/github-rate-refusals.lost, so the receipt says lost: the
+# reader downloads the job's log, writes the records it shows and reads it marks_lost (UNKNOWN), as
+# for any lost receipt. answer= is the number the answer's mark would have had. Where the loss file
+# cannot be written, GITHUB_RATE_REFUSAL_MARKS_LOST in $GITHUB_ENV says it, as for a mark not kept;
+# where neither can, it returns 1, for gh_wait_reset to fail the step.
 _gh_read_unread_token() {
   local marks n=1 kept line
   line="github-rate-refusal lost=unread"
