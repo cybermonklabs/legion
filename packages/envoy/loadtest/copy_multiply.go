@@ -338,9 +338,17 @@ var copyWrittenAfter = map[string][]string{
 // copyPausedTriggers names, by table, the triggers whose writes of that table would write rows of a
 // table the copy writes from its own source rows: the multiply disables them while it writes the
 // table's replicas, an upsert over the rows other triggers wrote first among them, and the rename of
-// private keys while it renames, so a replica holds its source's rows and no others.
+// private keys while it renames, so a replica holds its source's rows and no others. The scope
+// marks tell a reader who kept a comment list that a row beside a comment changed: nobody reads the
+// copy while it is written, comments_watermark marks each comment, and a call for each row takes
+// longer than the rows.
 var copyPausedTriggers = map[string][]string{
-	"embeddings": {"meaning_vectors_insert", "meaning_vectors_update", "meaning_vectors_relabel", "meaning_vectors_clear"},
+	"artifacts":   {"artifacts_scope_marks"},
+	"asks":        {"asks_scope_marks"},
+	"comments":    {"comments_scope_marks"},
+	"graph_nodes": {"graph_nodes_scope_marks_insert", "graph_nodes_scope_marks_update"},
+	"messages":    {"messages_scope_marks"},
+	"embeddings":  {"meaning_vectors_insert", "meaning_vectors_update", "meaning_vectors_relabel", "meaning_vectors_clear"},
 }
 
 func copyReplicatedTables(meta map[string]*copyTableMeta) (order []string, deferred map[string][]string) {
@@ -1345,6 +1353,11 @@ func (mp *copyMultiplier) replicate(ctx context.Context, table string, r int) er
 		}
 		if _, err := tx.Exec(ctx, insert, r); err != nil {
 			return fmt.Errorf("%w\n%s", err, insert)
+		}
+		if len(copyPausedTriggers[table]) > 0 {
+			if _, err := tx.Exec(ctx, "set constraints all immediate"); err != nil {
+				return fmt.Errorf("run the deferred triggers, which Postgres wants done before a trigger is enabled: %w", err)
+			}
 		}
 		return restore()
 	})

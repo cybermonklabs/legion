@@ -217,11 +217,11 @@ func (mp *copyMultiplier) searchShards(ctx context.Context, sources []copySearch
 			return err
 		}
 		for _, source := range sources {
-			if _, err := tx.Exec(ctx, fmt.Sprintf(`insert into %s
+			if _, err := tx.Exec(ctx, fmt.Sprintf(`insert into `+kept+`
 				with bounds as (select (n / $2)::integer as number, id from (select %s::text as id, row_number() over (order by %s) as n from %s) numbered where n %% $2 = 0),
 				starts as (select 0 as number, null::text as id union all select number, id from bounds)
 				select $1, s.number, s.id, b.id from starts s left join bounds b on b.number = s.number + 1`,
-				kept, source.key, source.key, source.table), source.kind, int64(source.shardRows)); err != nil {
+				source.key, source.key, source.table), source.kind, int64(source.shardRows)); err != nil {
 				return fmt.Errorf("%s: %w", source.kind, err)
 			}
 		}

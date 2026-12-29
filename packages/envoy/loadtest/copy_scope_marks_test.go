@@ -36,10 +36,41 @@ func TestEachReplicaKeepsItsCommentScopeMarks(t *testing.T) {
 	if err := database.Pool.QueryRow(ctx, `select id::text from comments where artifact_id = $1`, notes).Scan(&documentComment); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := database.Pool.Exec(ctx, `insert into artifacts (project_key, slug, name, kind, created_by)
+		values ('SCM', 'sealed', 'sealed.md', 'doc', '{"kind":"user","id":"alice"}')`); err != nil {
+		t.Fatal(err)
+	}
+	if tag, err := database.Pool.Exec(ctx, `update graph_nodes set visibility = 'author' where kind = 'artifact'
+		and id = (select ref_key from artifacts where slug = 'sealed')`); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("reserve a document's node: %d rows, %v", tag.RowsAffected(), err)
+	}
+	var marking string
+	if err := database.Pool.QueryRow(ctx, `select string_agg(pg_get_functiondef(oid), ';') from pg_proc
+		where proname in ('comment_list_mark_document', 'comment_list_mark_below')`).Scan(&marking); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Pool.Exec(ctx, `
+		create or replace function public.comment_list_mark_document(document uuid, spec_of text) returns void language plpgsql as
+			$$ begin raise exception 'the copy looked for the comments that read document %', document; end $$;
+		create or replace function public.comment_list_mark_below(items uuid[]) returns void language plpgsql as
+			$$ begin raise exception 'the copy looked for the comments that read items %', items; end $$`); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{
 		Multiple: 2, PrivateProjects: []string{}, SkipMigrate: true, RecoveryPoint: time.Now().UTC(),
 	}); err != nil {
 		t.Fatalf("copyDatabase: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, marking); err != nil {
+		t.Fatal(err)
+	}
+	var off []string
+	if err := database.Pool.QueryRow(ctx, `select coalesce(array_agg(tgname::text order by tgname), '{}') from pg_trigger
+		where tgname like '%scope_marks%' and tgenabled <> 'A'`).Scan(&off); err != nil {
+		t.Fatal(err)
+	}
+	if len(off) > 0 {
+		t.Fatalf("the copy left the triggers %v in another mode than ENABLE ALWAYS, which the comment lists' storage needs", off)
 	}
 	handler := newCopyTestServer(t, database)
 	type commentList struct {
