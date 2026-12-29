@@ -330,19 +330,28 @@ export default function ThreadsTab({
       {showMore === null ? null : <li>{showMore}</li>}
     </ul>
   );
+  const listRows =
+    shown.length === 0 ? (
+      <div className="flex flex-col gap-3">
+        <p className={`text-sm ${textMutedOnCanvas}`} data-issue-threads-empty="">
+          {emptyWords(view, list.more !== undefined)}
+        </p>
+        {showMore}
+      </div>
+    ) : (
+      rows
+    );
   const listBody = list.pending ? (
     <p className={`text-sm ${textMutedOnCanvas}`}>Loading threads…</p>
   ) : list.error ? (
     <QueryError message="Couldn't load this issue's threads." onRetry={list.retry} />
-  ) : shown.length === 0 ? (
+  ) : list.detailFailed ? (
     <div className="flex flex-col gap-3">
-      <p className={`text-sm ${textMutedOnCanvas}`} data-issue-threads-empty="">
-        {emptyWords(view, list.more !== undefined)}
-      </p>
-      {showMore}
+      <QueryError message="Couldn't load the state of some threads." onRetry={list.retry} />
+      {listRows}
     </div>
   ) : (
-    rows
+    listRows
   );
   const controls = (
     <ThreadsControls

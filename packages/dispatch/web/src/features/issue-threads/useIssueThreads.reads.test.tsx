@@ -1,18 +1,21 @@
-import { afterEach, expect } from "bun:test";
+import { afterEach, expect, spyOn } from "bun:test";
 import type { CommentThreadPage } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, renderHook } from "@testing-library/react";
+import { cleanup, render, renderHook, screen, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
+import { MemoryRouter } from "react-router-dom";
 
 import { test } from "../../__tests__/unmounting-test";
-import { inboxQuery, myRepliesOwnerQuery } from "../../api/queries";
-import type { AskRead, CommentRead, MyReplyRow } from "../../api/types";
+import { api } from "../../api/client";
+import { inboxQuery, myRepliesOwnerQuery, whoAmIQuery } from "../../api/queries";
+import type { AskRead, CommentRead, MyReplyRow, MyReplyThreadRow } from "../../api/types";
 import { dashboardRepliesQuery } from "../dashboard/unread-replies";
 import askBody from "../issue-page/threads/fixtures/ask.json";
 import commentBody from "../issue-page/threads/fixtures/comment-head.json";
 import commentsBody from "../issue-page/threads/fixtures/comments-in.json";
 import { askQuery, commentQuery } from "../refs/reference-target";
 import { issueThreadRow } from "./issue-thread-rows";
+import ThreadsTab from "./ThreadsTab";
 import {
   issueAskThreadsQuery,
   issueCommentThreadsQuery,
@@ -43,16 +46,13 @@ function page<T>(threads: readonly T[], more: boolean) {
   };
 }
 
-function readThreads(
-  section: "all" | "waiting",
-  seed: {
-    readonly asks?: readonly AskRead[];
-    readonly comments?: CommentThreadPage["threads"];
-    readonly more?: boolean;
-    readonly replies?: readonly MyReplyRow[];
-    readonly roots?: readonly CommentRead[];
-  }
-) {
+function seededClient(seed: {
+  readonly asks?: readonly AskRead[];
+  readonly comments?: CommentThreadPage["threads"];
+  readonly more?: boolean;
+  readonly replies?: readonly MyReplyRow[];
+  readonly roots?: readonly CommentRead[];
+}): QueryClient {
   const client = new QueryClient({
     defaultOptions: {
       queries: {
@@ -87,11 +87,24 @@ function readThreads(
   for (const read of seed.roots ?? []) {
     client.setQueryData(commentQuery(read.comment.id).queryKey, read);
   }
-  return renderHook(() => useIssueThreads(ISSUE, section, "alice"), {
+  client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
+  return client;
+}
+
+function within(client: QueryClient) {
+  return {
     wrapper: ({ children }: { children: ReactNode }) => (
       <QueryClientProvider client={client}>{children}</QueryClientProvider>
     ),
-  }).result.current;
+  };
+}
+
+function hookOf(section: "all" | "waiting", client: QueryClient) {
+  return renderHook(() => useIssueThreads(ISSUE, section, "alice"), within(client)).result;
+}
+
+function readThreads(section: "all" | "waiting", seed: Parameters<typeof seededClient>[0]) {
+  return hookOf(section, seededClient(seed)).current;
 }
 
 test("a first page whose threads the daemon started still offers the next page", () => {
@@ -168,4 +181,82 @@ test("Waiting on me draws an unread reply's ask and comment from their own recor
     "high",
   ]);
   expect([...list.closed]).toEqual(["comment-resolved"]);
+});
+
+function unread(kind: "ask" | "message", id: string): MyReplyThreadRow {
+  return {
+    issue: ISSUE,
+    kind,
+    priority_from: null,
+    read_through: "2026-11-26T11:00:00Z",
+    ref: `/issues/${ISSUE.key}/${kind === "ask" ? "asks" : "messages"}/${id}`,
+    reply: {
+      author: { id: "e2e-agent", kind: "session" },
+      created_at: kind === "ask" ? "2026-11-26T12:00:00Z" : "2026-11-26T11:30:00Z",
+      first_line: `The reply in ${id}`,
+      id: `${id}-reply`,
+      kind: "reply",
+    },
+    resolved_priority: null,
+    root_author: { id: "alice", kind: "user" },
+    subject: `The thread ${id}`,
+    thread_id: id,
+    unread: true,
+    unread_count: 1,
+    version: 0,
+  };
+}
+
+const UNREAD = [unread("message", "healthy-message"), unread("ask", "detail-ask")];
+
+test("Waiting on me draws every row at once while a thread's own record is still loading, and takes that thread as open", async () => {
+  const held = spyOn(api, "getAsk").mockImplementation(() => new Promise<AskRead>(() => {}));
+  try {
+    const list = hookOf("waiting", seededClient({ replies: UNREAD }));
+    await waitFor(() => expect(held).toHaveBeenCalledWith("detail-ask"));
+
+    expect([list.current.pending, list.current.error, list.current.detailFailed]).toEqual([
+      false,
+      false,
+      false,
+    ]);
+    expect(list.current.rows.map((entry) => entry.thread.thread_id)).toEqual([
+      "detail-ask",
+      "healthy-message",
+    ]);
+    expect(list.current.closed.has("detail-ask")).toBe(false);
+  } finally {
+    held.mockRestore();
+  }
+});
+
+test("a thread whose own record fails to load keeps every row of Waiting on me and says so in one line", async () => {
+  const failed = spyOn(api, "getAsk").mockRejectedValue(new Error("server unavailable"));
+  try {
+    const client = seededClient({ replies: UNREAD });
+    const list = hookOf("waiting", client);
+    await waitFor(() => expect(failed).toHaveBeenCalledWith("detail-ask"));
+    expect([list.current.pending, list.current.error]).toEqual([false, false]);
+    await waitFor(() => expect(list.current.detailFailed).toBe(true));
+    expect(list.current.rows.map((entry) => entry.thread.thread_id)).toEqual([
+      "detail-ask",
+      "healthy-message",
+    ]);
+
+    render(
+      <MemoryRouter
+        initialEntries={[`/issues/${ISSUE.key}/threads?threads=1&section=waiting&type=reply`]}
+      >
+        <QueryClientProvider client={client}>
+          <ThreadsTab issueKey={ISSUE.key} record={undefined} title={ISSUE.title} />
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    expect(await screen.findByText("Couldn't load the state of some threads.")).toBeTruthy();
+    expect(screen.queryByText("Couldn't load this issue's threads.")).toBeNull();
+    expect(screen.getAllByRole("button", { name: "Retry" })).toHaveLength(1);
+    expect(document.querySelector('[data-inbox-row="reply:healthy-message"]')).not.toBeNull();
+  } finally {
+    failed.mockRestore();
+  }
 });

@@ -98,6 +98,7 @@ export interface IssueThreadEntry {
 
 export interface IssueThreadList {
   readonly closed: ReadonlySet<string>;
+  readonly detailFailed: boolean;
   readonly error: boolean;
   readonly loadingMore: boolean;
   readonly moreFailed: boolean;
@@ -204,7 +205,6 @@ export function useIssueThreads(
       .map((thread) => ({ ...commentQuery(thread.thread_id), ...EVENT_FRESH })),
   });
   const rootReads = [...askRootReads, ...commentRootReads];
-  const rootsPending = rootReads.some((read) => read.data === undefined && !read.isError);
   const askRoots = useMemo(() => {
     const at = new Map(rootThreads.map((thread) => [thread.thread_id, thread.reply.created_at]));
     return new Map(
@@ -298,7 +298,7 @@ export function useIssueThreads(
     | { readonly next: readonly number[]; readonly rows: readonly IssueThreadEntry[] }
     | undefined => {
     if (section === "waiting") {
-      return waiting === undefined || rootsPending ? undefined : { next: [], rows: waiting };
+      return waiting === undefined ? undefined : { next: [], rows: waiting };
     }
     if (streams === undefined) return undefined;
     const unread = new Map((markRows ?? []).map((row) => [row.thread_id, row]));
@@ -313,7 +313,7 @@ export function useIssueThreads(
         };
       }),
     };
-  }, [askRows, issue, markRows, rootsPending, section, streams, waiting]);
+  }, [askRows, issue, markRows, section, streams, waiting]);
   const closedRootKey = closedRoots.join(" ");
   const closed = useMemo(
     () =>
@@ -329,11 +329,11 @@ export function useIssueThreads(
   const failed =
     section === "waiting"
       ? (replies.isError && replies.data === undefined) ||
-        (inbox.isError && inbox.data === undefined) ||
-        rootReads.some((read) => read.isError && read.data === undefined)
+        (inbox.isError && inbox.data === undefined)
       : reads.some((read) => read.isError && read.data === undefined);
   return {
     closed,
+    detailFailed: rootReads.some((read) => read.isError && read.data === undefined),
     error: failed,
     loadingMore,
     moreFailed,
