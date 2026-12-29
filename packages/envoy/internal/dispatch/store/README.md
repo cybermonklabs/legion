@@ -624,29 +624,35 @@ Keep `force_custom_plan` on the sync and the delete and clear triggers of `embed
 PostgreSQL allows no column list on a trigger with transition tables, so the clear trigger runs after every update of `embeddings` and must return at once when no vector was cleared.
 
 The owner repair first reads, without the owner's key, which copies of the owner are stale and which are missing or differ from their source, and then repairs those in batches of one transaction each.
-A batch holds the owner's key for about 150 ms and one statement more, so a write of a vector waits for one batch and not for the whole owner.
+A batch holds the owner's key for about 150 ms and one step more, which is a page of deletes with the question after it or one write, so a write of a vector waits for one batch and not for the whole owner.
 So a read can meet an owner whose vectors are repaired in part: a search that reads this table has to expect that.
-One read is enough for an entry: it comes after the claim, and by then every transaction that was open when the entry was seen has ended, so no copy of an older project is still to come.
-Whatever goes wrong with a copy after the read has its own remedy: a move or a deletion of the owner queues an entry, and a writer of a source repairs its copy.
-So the claim takes every entry of the owner that waited for the same transactions, and the end of the repair deletes those by their ids and leaves an entry that was queued later.
+The claim takes only entries that were seen before its bound: the start of the oldest open transaction, and never later than the claim's own look at the open transactions.
+Without the second half a claim that sees no open transaction would also take an entry that another server saw a moment later, while a transaction that this entry has to wait for is still open.
+So by the read every transaction that was open when the entry was seen has ended, and no copy of an older project is still to come.
+A copy that is right at the read needs no second look: a move or a deletion of the owner queues an entry, and so does a new owner that has a source, and a writer of a source repairs its copy.
+A copy that is wrong at the read is decided again under the key: a writer compares the model and the vector alone, so a source that comes back with the same vector leaves the copy as an earlier owner had it.
+So after each page of deletes the batch asks which of the page's ids have a source now, whatever the read found, and writes those too, each id once.
+The claim takes the owner's other entries before the bound along, and the end of the repair deletes those by their ids and leaves every other one.
 The claim looks for them among the 1,000 entries from the owner's oldest one on, because the queue can hold hundreds of thousands; one further back waits for a later claim.
-Do not ask for the stale copies in a batch: without statistics, and beside many other documents also with them, PostgreSQL answers whether each copy has a source by one lookup for each copy, which can take longer than the batch, and an owner of many thousand windows would never end.
+Do not ask for all stale copies of the owner in each batch: without statistics, and beside many other documents also with them, PostgreSQL answers whether each copy has a source by one lookup for each copy, and for an owner of many thousand windows that takes longer than the batch, so it would never end.
 The read goes by the owner's indexes, and its comparison looks up the 100 ids of a page one by one (`lateral … limit 1`), because a join on them can read the whole table for each page, with statistics and without.
-The delete asks for a copy's source in a subquery that PostgreSQL cannot turn into a hash of all sources, for the same reason.
+Each page is a transaction of its own, because one transaction for the whole read would be the oldest open one for every other server, and their claims would wait for it.
+A batch looks up the source of each id too, but of at most 500 ids at a time, and the delete asks for it in a subquery that PostgreSQL cannot turn into a hash of all sources.
 Between the read and a batch other transactions change the owner, so each delete asks its whole condition again, and each write reads the source and the owner again and leaves a copy alone that is right by then.
 Do not let a batch work without the key, or try the key in the statement that deletes: it could read that a source is gone, wait for a writer that restores the source with the same vector, and then delete that vector and its own queue entry.
 The key is also tried once before the read, because a pass would otherwise read a long owner and then find a writer on it.
 An owner with nothing to repair needs no key to end: a writer that comes after the read repairs its own copy.
-An owner gets one turn in a pass, which is its read and a second of batches, and further turns only once no other owner waits or the pass has taken its limit of owners.
+An owner gets one turn in a pass, which is its read and then about a second of batches, and further turns only once no other owner waits or the pass has taken its limit of owners.
 An owner that a writer keeps out of its turn does not count towards the limit, and its entries keep their place and their times.
 After the read a batch that finds a writer on the key is tried again after 20 ms, until the turn ends.
 Entries that are gone mean that another server has finished the owner, and it counts as done.
 An error of one owner does not end the pass: the pass goes on with the next owner and returns the errors at its end.
 When the turn of an unfinished or a failed owner ends, its entries go to the end of the queue at once, also when the pass is cancelled during that turn.
-That write waits up to a second for the entries' rows, because a cancelled batch lets go of them a moment after the cancel, and `skip locked` would leave the owner first.
+That write has 2 s of its own, also after the end of the pass, and waits up to a second for the entries' rows, because a cancelled batch lets go of them a moment after the cancel, and `skip locked` would leave the owner first.
 They get a new `queued_at` too, because the warning about a stalled repair takes an old one as a sign that an open transaction holds it up.
 An owner whose read the end of the pass cuts off keeps its place, so that a later pass has more time for it.
 If the read had half of the pass already, the owner goes last and the pass ends with an error, because an owner whose read never fits into a pass would keep all others out.
+How far a pass reads a long owner depends on what the database has in its cache.
 The repair deletes only copies whose own id belongs to the owner that is queued, because `owner_id` alone does not tell: a source with a mistake in its id, such as `comment/<id>/x#1`, queues an owner that names no comment, and the part behind the slash is still the id of one.
 Every writer of `meaning_vectors` gives a copy the id of its source, so an entry still reaches all copies of its owner.
 The function `meaning_vectors_repair_owner` stays for the servers of the previous release.
