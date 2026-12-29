@@ -19,6 +19,7 @@ type relayExpiry struct {
 	progress  *session.ExpiryProgress
 	startedAt time.Time
 	taken     bool
+	pull      *bus.SessionPull
 	answered  session.ExpiryCandidate
 	front     frontFrame
 }
@@ -34,6 +35,26 @@ func (record *relayRecord) startExpiryLocked(start bus.SessionConsumerStart, now
 		streamID: start.StreamID, startedAt: now, front: record.expiry.front,
 		progress: session.StartExpiryProgress(start.ExpiryPosition(), start.PriorCreated, record.expiry.progress),
 	}
+}
+
+func (m *sessionRelays) expiryPulls(run *relayRun, pull *bus.SessionPull) {
+	m.framesMu.Lock()
+	defer m.framesMu.Unlock()
+	if run.relay != nil {
+		run.relay.expiry.pull = pull
+	}
+}
+
+// expiryLook is how far the consumer of sessionID's relay here has looked, by its pull's last heartbeat.
+func (m *sessionRelays) expiryLook(sessionID, streamID string) bus.SessionLook {
+	m.framesMu.Lock()
+	defer m.framesMu.Unlock()
+	for record := range m.expiryRecordsLocked(sessionID, streamID) {
+		if record.expiry.pull != nil {
+			return record.expiry.pull.Looked()
+		}
+	}
+	return bus.SessionLook{}
 }
 
 func (m *sessionRelays) frontFramed(run *relayRun, key session.ExpiryKey) {
@@ -180,11 +201,13 @@ func (m *sessionRelays) expiryRelay(sessionID, streamID string) *session.ExpiryP
 func (m *sessionRelays) lookAtExpiry(ctx context.Context, streamID string, sessionIDs ...string) (looks []expiryLook, errs []error, err error) {
 	looks, errs = make([]expiryLook, len(sessionIDs)), make([]error, len(sessionIDs))
 	sideBySide(len(sessionIDs), func(i int) {
+		// The relay first: a look of a later relay's pull goes with an answer that proves nothing (session.ExpiryAnswer).
 		relay := m.expiryRelay(sessionIDs[i], streamID)
+		look := m.expiryLook(sessionIDs[i], streamID)
 		position, err := m.delivery.consumers.Position(ctx, streamID, sessionIDs[i])
 		switch {
 		case err == nil:
-			looks[i].answer = &session.ExpiryAnswer{Position: position, Relay: relay}
+			looks[i].answer = &session.ExpiryAnswer{Position: position.After(look), Relay: relay}
 		case !errors.Is(err, bus.ErrSessionConsumerNotFound):
 			errs[i] = err
 		}
@@ -223,11 +246,13 @@ func (m *sessionRelays) expiryReadOf(sessionID string, look expiryLook) session.
 	var relay *session.ExpiryProgress
 	for record := range m.expiryRecordsLocked(sessionID, stream.StreamID) {
 		relay = record.expiry.progress
-		read.Unanswered = relay.Unanswered(old)
+		read.Unanswered = relay.Unanswered(old, read.First)
 		break
 	}
 	if look.answer != nil {
-		read.Proof = look.answer.Prove(relay, young, old)
+		answer := *look.answer
+		answer.First = read.First
+		read.Proof = answer.Prove(relay, young, old)
 	}
 	return read
 }
@@ -271,7 +296,7 @@ func (m *sessionRelays) lastOldAnswerLocked(sessionID string, key session.Expiry
 	old := expiryOld(m.clk().Now(), time.Duration(m.expiry.maxAge.Load()))
 	for record := range m.expiryRecordsLocked(sessionID, key.StreamID) {
 		answered := record.expiry.answered
-		return answered.Key() == key && answered.StoredAt <= old.UnixMilli() && len(record.expiry.progress.Unanswered(old)) == 0
+		return answered.Key() == key && answered.StoredAt <= old.UnixMilli() && len(record.expiry.progress.Unanswered(old, 0)) == 0
 	}
 	return false
 }

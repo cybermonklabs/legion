@@ -95,11 +95,12 @@ func (p *ExpiryProgress) Lose(first uint64) {
 	}
 }
 
-// Unanswered is each message that waits for its answer and was stored at old or before.
-func (p *ExpiryProgress) Unanswered(old time.Time) []ExpiryCandidate {
+// Unanswered is each message that waits for its answer and was stored at old or before, or lies before the stream's
+// first sequence and so has left the stream.
+func (p *ExpiryProgress) Unanswered(old time.Time, first uint64) []ExpiryCandidate {
 	var waiting []ExpiryCandidate
 	for _, message := range p.unanswered {
-		if message.StoredAt <= old.UnixMilli() {
+		if message.StoredAt <= old.UnixMilli() || message.Sequence < first {
 			waiting = append(waiting, message)
 		}
 	}
@@ -107,10 +108,18 @@ func (p *ExpiryProgress) Unanswered(old time.Time) []ExpiryCandidate {
 }
 
 // ExpiryAnswer is the server's answer to one question about a session's consumer. Relay is what the session's relay here
-// had taken when the question went out, and nil where none ran.
+// had taken when the question went out, and nil where none ran. First is the stream's first sequence, read after the
+// answer: nothing waits for a message before it, since the write that the proof goes into records that one as lost.
 type ExpiryAnswer struct {
 	Position bus.SessionPosition
 	Relay    *ExpiryProgress
+	First    uint64
+}
+
+// Looked is the answer that the last heartbeat of the relay's pull gives without a question. It has no time, so it shows
+// no message as read. It says only how far a loss that is recorded in the same write reaches.
+func (p *ExpiryProgress) Looked(look bus.SessionLook) *ExpiryAnswer {
+	return &ExpiryAnswer{Relay: p, Position: bus.SessionPosition{StreamID: p.streamID, Created: p.created, Stream: look.Stream, Consumer: look.Consumer}}
 }
 
 // Prove is what the answer proves where relay runs now. A relay that has started since the question knows nothing of
@@ -126,13 +135,13 @@ func (a ExpiryAnswer) Prove(relay *ExpiryProgress, young uint64, old time.Time) 
 	if a.Position.StreamID != relay.streamID || !a.Position.Created.Equal(relay.created) {
 		return ExpiryProof{}
 	}
-	return relay.judge(a.Position, young, old)
+	return relay.judge(a.Position, a.First, young, old)
 }
 
 // judge is what position proves together with the deliveries that the relay has taken. Each message after young was
 // stored after old. The proof ends at the position's last delivery, since a message can leave the stream between the
 // position and a later one, and at the server's floor while a delivery through that position is missing.
-func (p *ExpiryProgress) judge(position bus.SessionPosition, young uint64, old time.Time) ExpiryProof {
+func (p *ExpiryProgress) judge(position bus.SessionPosition, front, young uint64, old time.Time) ExpiryProof {
 	if position.FloorConsumer > p.through {
 		p.through = position.FloorConsumer
 		for delivery := range p.ahead {
@@ -145,6 +154,9 @@ func (p *ExpiryProgress) judge(position bus.SessionPosition, young uint64, old t
 	first := ExpiryCandidate{Sequence: math.MaxUint64}
 	waits := false
 	for sequence, message := range p.unanswered {
+		if sequence < front {
+			continue
+		}
 		if sequence < first.Sequence {
 			first = message
 		}

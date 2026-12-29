@@ -35,7 +35,7 @@ func TestARelayKeepsAMessageThatItTookYoung(t *testing.T) {
 	if got.CaughtUp || got.Through != 1 {
 		t.Fatalf("message 2 is old by now and not answered, and the proof is %+v, want it to end at 1 and not caught up", got)
 	}
-	old := p.Unanswered(expiryProgressNow.Add(-45 * time.Hour))
+	old := p.Unanswered(expiryProgressNow.Add(-45*time.Hour), 0)
 	if len(old) != 1 || old[0].Sequence != 2 {
 		t.Fatalf("the relay names the old messages %+v as unanswered, want message 2", old)
 	}

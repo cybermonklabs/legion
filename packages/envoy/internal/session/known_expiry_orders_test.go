@@ -121,6 +121,8 @@ type orderRule struct {
 	unchecked     bool
 	earlyIgnored  bool
 	waitsIgnored  bool
+	lateLook      bool
+	goneUnnoted   bool
 }
 
 type orderWalk struct {
@@ -316,14 +318,25 @@ func (w orderWalk) note(s orderState, first uint8, position *orderPosition, earl
 	var relay *ExpiryProgress
 	if s.live {
 		relay = w.progress(s)
-		for _, message := range relay.Unanswered(w.oldest(s)) {
-			note.unanswered |= orderBit(uint8(message.Sequence))
+		for _, message := range relay.Unanswered(w.oldest(s), uint64(first)) {
+			if !w.rule.goneUnnoted || message.Sequence >= uint64(first) {
+				note.unanswered |= orderBit(uint8(message.Sequence))
+			}
 		}
 	}
 	if position == nil {
+		if s.live {
+			answer := relay.Looked(bus.SessionLook{Stream: uint64(s.scan), Consumer: uint64(s.count)})
+			answer.First = uint64(first)
+			note.proof = answer.Prove(relay, uint64(w.count()+2), w.oldest(s))
+			note.proof.CaughtUp = false
+		}
 		return note
 	}
-	answer := ExpiryAnswer{Position: w.positionOf(*position), Relay: relay}
+	answer := ExpiryAnswer{Position: w.positionOf(*position), Relay: relay, First: uint64(first)}
+	if w.rule.lateLook && s.live {
+		answer.Position = answer.Position.After(bus.SessionLook{Stream: uint64(s.scan), Consumer: uint64(s.count)})
+	}
 	if earlier && !w.rule.relayIgnored {
 		answer.Relay = &ExpiryProgress{}
 	}
@@ -1182,6 +1195,8 @@ func TestEachPartOfTheRuleIsNeeded(t *testing.T) {
 		{"an empty memory closes a set", orderRule{countCloses: true}, orderRow{mail: "aa", limit: 1}},
 		{"a set closes while an old message waits for its answer", orderRule{waitsIgnored: true}, orderRow{mail: "aa", limit: 1}},
 		{"a set closes while one of several old messages waits for its answer", orderRule{waitsIgnored: true}, orderRow{mail: "aa", limit: 3}},
+		{"a message that waits is passed as gone and not recorded", orderRule{goneUnnoted: true}, orderRow{mail: "aa", limit: 1}},
+		{"a heartbeat that came after the question counts", orderRule{lateLook: true}, orderRow{mail: "aa", limit: 1}},
 		{"the memory takes only old mail", orderRule{oldMailOnly: true}, orderRow{mail: "aa", limit: 3}},
 		{"an earlier relay's open deliveries do not count", orderRule{openIgnored: true}, orderRow{mail: "aa", old: 2, limit: 3, restarts: 1}},
 		{"a judgement counts for a relay that has started since", orderRule{relayIgnored: true}, orderRow{mail: "aa", old: 2, limit: 3, restarts: 1, beside: true}},

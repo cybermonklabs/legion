@@ -310,7 +310,7 @@ func TestALossIsToldWhereTheRelayRestartsDuringTheJudgement(t *testing.T) {
 				now := positionNow.Add(later)
 				old := now.Add(-47 * time.Hour)
 				return ExpiryRead{StreamID: positionStream, First: first.Sequence, FirstAt: first.StoredAt, MaxAge: positionAge, Now: now,
-					Proof: answer.Prove(relay, 100, old), Unanswered: relay.Unanswered(old)}
+					Proof: answer.Prove(relay, 100, old), Unanswered: relay.Unanswered(old, 0)}
 			}
 			e := KnownExpiry{StreamID: positionStream, Owed: []ExpiryCandidate{lost}}
 			e.Reconcile(read(lost, answer, 10*time.Second))
