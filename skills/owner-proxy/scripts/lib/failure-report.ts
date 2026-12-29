@@ -130,19 +130,16 @@ export async function reportUsingLedger(
   config: ReportConfig,
   failure: ProxyFailure,
   parent: string | undefined,
-  ledger: Ledger
-): Promise<void> {
-  const attempt = await deliverFailure(config, failure, parent, sendFailure);
-  const { errors } = attempt;
-  try {
-    const session = proxySession();
-    await ledger.append(
-      newEntry({ ...reportFields(failure, attempt), at: failure.at, session, actor: session })
-    );
-  } catch (error) {
-    errors.push(`Report ledger append failed: ${String(error)}`);
-  }
-  if (errors.length) throw new Error(errors.join("\n"));
+  ledger: Ledger,
+  previous?: ReportProgress,
+  retryOf?: string
+): Promise<ReportAttempt> {
+  const attempt = await deliverFailure(config, failure, parent, sendFailure, previous);
+  const session = proxySession();
+  await ledger.append(
+    newEntry({ ...reportFields(failure, attempt, retryOf), session, actor: session })
+  );
+  return attempt;
 }
 
 export async function reportParent(
@@ -169,5 +166,6 @@ export async function reportParent(
 export async function report(config: ProxyConfig, failure: ProxyFailure): Promise<void> {
   const ledger = openLedger(config.ledger);
   const parent = await reportParent(config, ledger);
-  await reportUsingLedger(config, failure, parent, ledger);
+  const { errors } = await reportUsingLedger(config, failure, parent, ledger);
+  if (errors.length) throw new Error(errors.join("\n"));
 }

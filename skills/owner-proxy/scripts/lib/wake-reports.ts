@@ -31,9 +31,9 @@ function text(value: unknown): string | undefined {
   return typeof value === "string" ? value : undefined;
 }
 
-export async function retryWakeReports(state: WakeState): Promise<void> {
+export function* pendingReports(records: readonly WakeEntry[]) {
   const latest = new Map<string, WakeEntry>();
-  for (const entry of state.records) {
+  for (const entry of records) {
     if (entry.type === "report" && Array.isArray(entry.delivery_pending)) {
       latest.set(text(entry.report_retry_of) ?? entry.id, entry);
     }
@@ -43,9 +43,9 @@ export async function retryWakeReports(state: WakeState): Promise<void> {
     const message = text(entry.message);
     const pending = (entry.delivery_pending as unknown[]).filter(reportTarget);
     if (!type || message === undefined || !pending.length) continue;
-    await sendWakeReport(
-      state,
-      {
+    yield {
+      retryOf,
+      failure: {
         type,
         message,
         at: text(entry.failure_at) ?? entry.at,
@@ -54,8 +54,13 @@ export async function retryWakeReports(state: WakeState): Promise<void> {
         key: text(entry.attempted_key),
         session: text(entry.failure_session),
       },
-      { ownerDelivered: entry.state === "reported", askId: text(entry.ask_id), pending },
-      retryOf
-    );
+      previous: { ownerDelivered: entry.state === "reported", askId: text(entry.ask_id), pending },
+    };
+  }
+}
+
+export async function retryWakeReports(state: WakeState): Promise<void> {
+  for (const { failure, previous, retryOf } of pendingReports(state.records)) {
+    await sendWakeReport(state, failure, previous, retryOf);
   }
 }
