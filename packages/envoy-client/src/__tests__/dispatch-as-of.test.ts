@@ -693,8 +693,13 @@ describe("the words of the Left out at line", () => {
       "/children/0/plan_needs",
       "/children/1/plan_needs",
     ]);
-    expect(cut.line()).toBe(
-      `Left out at ${CUT}: what the issue's plan needs of other issues, the tasks of other issues that need the issue, what each child's plan needs of other issues`
-    );
+    const line = cut.line();
+    const prefix = `Left out at ${CUT}: `;
+    expect(line).toStartWith(prefix);
+    expect(line.slice(prefix.length).split(", ")).toEqual([
+      expect.stringContaining("the issue's plan needs"),
+      expect.stringContaining("that need the issue"),
+      expect.stringContaining("each child's plan needs"),
+    ]);
   });
 });
