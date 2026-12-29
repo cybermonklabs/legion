@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -42,7 +44,7 @@ func TestTheArchitectSweepResendsWhatALostResumeCarried(t *testing.T) {
 				seedGate(t, pool, *tc.gate)
 			}
 			putArchitectRow(t, pool, root, seededEntry, handedBackAt)
-			token := putWorkerClaim(t, pool, root, root, claim.RoleArchitect, 1, supervise.StateIdle)
+			token := putWorkerClaim(t, pool, root, root, claim.RoleArchitect, 1, supervise.StateQueued)
 			markGivenEntry(t, pool, token, seededEntry)
 
 			applyFact(t, pool, admission, "answer", tc.answer)
@@ -57,7 +59,7 @@ func TestTheArchitectSweepResendsWhatALostResumeCarried(t *testing.T) {
 			}
 
 			runStart(t, pool, root)
-			applySweep(t, pool, admission, "resume-lost")
+			applyFactPass(t, pool, admission, "resume-lost")
 			starts := architectStartsOf(t, pool, root)
 			if len(starts) != 1 || starts[0].Entry != resumed.Entry {
 				t.Fatalf("the architect starts of %s after the sweep = %+v, want one at the entry %d the resume raised", root, starts, resumed.Entry)
@@ -86,16 +88,22 @@ func TestTheArchitectSweepResendsALostResumeOfARootTheAnswerPromotedPastAdmitted
 	admission := quiet(t, 1)
 	awaitingRoot(t, pool, record.Awaiting{GateVersion: 4, Since: seqMark(10)})
 	putArchitectRow(t, pool, root, seededEntry, handedBackAt)
-	token := putWorkerClaim(t, pool, root, root, claim.RoleArchitect, 1, supervise.StateIdle)
+	token := putWorkerClaim(t, pool, root, root, claim.RoleArchitect, 1, supervise.StateQueued)
 	markGivenEntry(t, pool, token, seededEntry)
 
 	applyFact(t, pool, admission, "approved", intake.DispatchArtifact{Key: root, ArtifactID: "artifact-root",
 		Kind: intake.DispatchArtifactApproved, Version: 4, Mark: seqMark(11), Actor: alice})
 
-	if got := issue(t, pool, root); got.Phase != phase.Planning || got.Awaiting != nil {
-		t.Fatalf("%s after the approval stands in %s waiting on %+v, want it resumed and promoted to planning in the same pass: the case's premise",
-			root, got.Phase, got.Awaiting)
+	assertResumed(t, pool, "was approved")
+	if !holdsSlot(t, pool, root) {
+		t.Fatal("the approved root lost its slot before the architect start was sent")
 	}
+	resumedRoot := issue(t, pool, root)
+	inTx(t, pool, func(tx pgx.Tx) {
+		if err := seedIssueAt(t.Context(), tx, record.NewStore(), resumedRoot, phase.Planning); err != nil {
+			t.Fatalf("record a retained running planner before the architect start is lost: %v", err)
+		}
+	})
 	resumed := architectRow(t, pool, root)
 	if resumed.Entry != seededEntry+1 || resumed.EntryAwaiting == nil || resumed.EntryAwaiting.AnsweredBy != record.AnsweredByApproval ||
 		!strings.Contains(resumed.EntryTask, "was approved") {
@@ -115,7 +123,7 @@ func TestTheArchitectSweepResendsALostResumeOfARootTheAnswerPromotedPastAdmitted
 		t.Fatalf("the architect starts of %s after the delete = %+v, want none", root, starts)
 	}
 
-	applySweep(t, pool, admission, "resume-lost-past-admitted")
+	applyFactPass(t, pool, admission, "resume-lost-past-admitted")
 
 	starts := architectSweepStarts(t, pool, root)
 	if len(starts) != 1 || starts[0].entry != resumed.Entry {
@@ -131,7 +139,7 @@ func TestTheArchitectSweepResendsALostResumeOfARootTheAnswerPromotedPastAdmitted
 			"work this entry owes, and nothing the resume read has moved since", resumed.Entry, sent, resumed.EntryTask)
 	}
 
-	applySweep(t, pool, admission, "resume-lost-past-admitted-again")
+	applyFactPass(t, pool, admission, "resume-lost-past-admitted-again")
 
 	if again := architectSweepStarts(t, pool, root); len(again) != 1 || again[0] != starts[0] {
 		t.Fatalf("the architect starts of %s after a second sweep = %+v, want only the %+v the first wrote: that row is still on its way",

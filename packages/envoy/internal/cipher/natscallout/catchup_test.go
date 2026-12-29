@@ -331,10 +331,11 @@ func TestTheHubEndsEachLoginOfTheReadServiceAfterItsLifeAndTakesItsTokenAgain(t 
 	url := testnats.StartWithCallout(t, keys)
 	settings := serviceSettings(t, url, keys)
 	settings.Services = catchupServices(t)
-	startServiceWith(t, settings, Deps{
-		ServiceToken: readUnsignedToken,
-		Now:          func() time.Time { return time.Now().Add(left - 10*time.Minute) },
-	}, Decide)
+	startServiceWith(t, settings, Deps{ServiceToken: readUnsignedToken}, func(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {
+		decision, err := Decide(ctx, deps, services, req)
+		decision.Expires = decision.Expires.Add(left - 10*time.Minute)
+		return decision, err
+	})
 
 	daemon := connectService(t, url, hourLong(daemonAccount), "")
 	logins := map[string]*operatorConn{}
