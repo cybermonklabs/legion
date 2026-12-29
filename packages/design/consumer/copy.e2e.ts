@@ -27,6 +27,12 @@ async function recordCopies(page: Page, browserName: string) {
   }
 }
 
+/** Safari takes no focus when a button is pressed; the default of `mousedown` is that focus. */
+const pressesTakeNoFocus = (page: Page) =>
+  page.addInitScript(() =>
+    window.addEventListener("mousedown", (event) => event.preventDefault(), { capture: true })
+  );
+
 test("a copy button with words copies by keyboard and says Copied under itself", async ({
   browserName,
   page,
@@ -77,6 +83,82 @@ test("Copy failed stands in the line with the text to select and covers no contr
   const next = await box(page.getByTestId("narrow").getByRole("button"));
   expect((await box(said)).bottom).toBeLessThanOrEqual(next.y);
   expect((await box(text)).bottom).toBeLessThanOrEqual(next.y);
+});
+
+test("a key press before the browser refuses a copy gives the hidden text box up", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    navigator.clipboard.writeText = () => {
+      const refused = Promise.withResolvers<void>();
+      window.addEventListener("keydown", () => refused.reject(new Error("refused")), {
+        once: true,
+      });
+      return refused.promise;
+    };
+    document.execCommand = () => {
+      const field = document.querySelector("textarea[readonly]");
+      document.documentElement.setAttribute(
+        "data-fallback-text",
+        field instanceof HTMLTextAreaElement ? field.value : ""
+      );
+      return true;
+    };
+  });
+  await open(page, 1440);
+  await sessionId(page).click();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("status").filter({ hasText: "Copy failed" })).toBeVisible();
+  await expect(page.getByText("planner-0001", { exact: true })).toBeVisible();
+  await expect(page.locator("html")).not.toHaveAttribute("data-fallback-text");
+});
+
+test("a copy the browser refuses after a newer copy does not copy over it", async ({ page }) => {
+  await page.addInitScript(() => {
+    let refuseFirst: ((reason: Error) => void) | undefined;
+    navigator.clipboard.writeText = (text) => {
+      if (refuseFirst === undefined) {
+        const held = Promise.withResolvers<void>();
+        refuseFirst = held.reject;
+        return held.promise;
+      }
+      document.documentElement.setAttribute("data-copied-text", text);
+      refuseFirst(new Error("refused"));
+      return Promise.resolve();
+    };
+    document.execCommand = () => {
+      const field = document.querySelector("textarea[readonly]");
+      document.documentElement.setAttribute(
+        "data-fallback-text",
+        field instanceof HTMLTextAreaElement ? field.value : ""
+      );
+      return true;
+    };
+  });
+  await pressesTakeNoFocus(page);
+  await open(page, 1440);
+  const newer = page.getByTestId("narrow").getByRole("button");
+  await sessionId(page).click();
+  await newer.click();
+  await expect(page.getByRole("status").filter({ hasText: "Copy failed" })).toBeVisible();
+  await expect(page.locator("html")).toHaveAttribute(
+    "data-copied-text",
+    (await newer.textContent()) ?? ""
+  );
+  await expect(page.locator("html")).not.toHaveAttribute("data-fallback-text");
+});
+
+test("a copy the hidden text box takes puts the focus on the button", async ({ page }) => {
+  await page.addInitScript(() => {
+    navigator.clipboard.writeText = () => Promise.reject(new Error("refused"));
+    document.execCommand = () => true;
+  });
+  await pressesTakeNoFocus(page);
+  await open(page, 1440);
+  const button = sessionId(page);
+  await button.click();
+  await expect(page.getByRole("status").filter({ hasText: "Copied" })).toBeVisible();
+  await expect(button).toBeFocused();
 });
 
 for (const [width, line] of [

@@ -1,7 +1,9 @@
-import { useEffect, useState } from "react";
+import { type MouseEvent, useEffect, useState } from "react";
 import { usePaletteMark } from "./PaletteScope";
 
 export type CopyStatus = "idle" | "pending" | "copied" | "failed";
+
+const READER_ACTS = ["keydown", "pointerdown", "touchstart", "wheel"] as const;
 
 function keepSelection(): () => void {
   const selection = window.getSelection();
@@ -19,8 +21,7 @@ function keepSelection(): () => void {
   };
 }
 
-function copyFromSelection(text: string): boolean {
-  const focused = document.activeElement;
+function copyFromSelection(text: string, pressed: HTMLElement): boolean {
   const restoreSelection = keepSelection();
   const field = document.createElement("textarea");
   field.className = "sr-only";
@@ -34,37 +35,50 @@ function copyFromSelection(text: string): boolean {
   } catch {
     return false;
   } finally {
-    const focusMoved = document.activeElement === field;
     field.remove();
     restoreSelection();
-    if (focusMoved && focused instanceof HTMLElement && focused.isConnected) {
-      focused.focus({ preventScroll: true });
-    }
+    if (pressed.isConnected) pressed.focus({ preventScroll: true });
   }
 }
 
 export function useCopy(text: string) {
-  const [status, setStatus] = useState<CopyStatus>("idle");
+  const [press, setPress] = useState<{ status: CopyStatus; text: string }>({
+    status: "idle",
+    text: "",
+  });
+  const { status } = press;
 
   useEffect(() => {
     if (status !== "copied") return;
-    const timeout = window.setTimeout(() => setStatus("idle"), 1500);
+    const timeout = window.setTimeout(() => setPress({ status: "idle", text: "" }), 1500);
     return () => window.clearTimeout(timeout);
   }, [status]);
 
-  async function copy() {
-    setStatus("pending");
+  async function copy(event: MouseEvent<HTMLElement>) {
+    const pressed = event.currentTarget;
+    const pressedText = text;
     const pressedFrom = document.activeElement;
+    let acted = false;
+    const note = () => {
+      acted = true;
+    };
+    for (const act of READER_ACTS) window.addEventListener(act, note, { capture: true });
+    setPress({ status: "pending", text: pressedText });
     try {
-      await navigator.clipboard.writeText(text);
-      setStatus("copied");
+      await navigator.clipboard.writeText(pressedText);
+      setPress({ status: "copied", text: pressedText });
     } catch {
-      const focusStayed = document.activeElement === pressedFrom;
-      setStatus(focusStayed && copyFromSelection(text) ? "copied" : "failed");
+      const stillThere = !acted && document.activeElement === pressedFrom;
+      setPress({
+        status: stillThere && copyFromSelection(pressedText, pressed) ? "copied" : "failed",
+        text: pressedText,
+      });
+    } finally {
+      for (const act of READER_ACTS) window.removeEventListener(act, note, { capture: true });
     }
   }
 
-  return { copy, status };
+  return { copy, failedText: status === "failed" ? press.text : "", status };
 }
 
 export function CopyNote({

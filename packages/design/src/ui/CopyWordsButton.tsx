@@ -10,7 +10,7 @@ export interface CopyWordsButtonProps {
 }
 
 export function CopyWordsButton({ label, marks, text, words }: CopyWordsButtonProps) {
-  const { copy, status } = useCopy(text);
+  const { copy, failedText, status } = useCopy(text);
   const failed = status === "failed";
   return (
     <span className="relative inline-flex min-w-0 max-w-full flex-wrap items-center gap-1">
@@ -37,7 +37,7 @@ export function CopyWordsButton({ label, marks, text, words }: CopyWordsButtonPr
         status={status}
       />
       {failed ? (
-        <code className="min-w-0 font-mono text-xs wrap-anywhere select-all">{text}</code>
+        <code className="min-w-0 font-mono text-xs wrap-anywhere select-all">{failedText}</code>
       ) : null}
     </span>
   );
