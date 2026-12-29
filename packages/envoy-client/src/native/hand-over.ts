@@ -188,13 +188,16 @@ export function takePage(
 
 function put(row: Entry[], item: Extract<RoleItem, { kind: "copy" }>, paused: boolean): void {
   const { mail } = item;
-  const at = row.findIndex(
-    (entry) => entry.item.kind === "copy" && entry.item.mail.seq >= mail.seq
-  );
-  if (at === -1) row.push({ item, place: WAITING });
-  else if (isGone(row[at], mail)) {
-    row[at] = { ...row[at], item, place: paused ? PUT_OFF : WAITING };
-  } else row.splice(at, 0, { item, place: WAITING });
+  const gone = row.findIndex((entry) => isGone(entry, mail));
+  const old = row[gone];
+  const entry: Entry = { ...old, item, place: old !== undefined && paused ? PUT_OFF : WAITING };
+  if (old?.item.kind === "copy" && old.item.mail.seq === mail.seq) {
+    row[gone] = entry;
+    return;
+  }
+  if (old !== undefined) row.splice(gone, 1);
+  const at = row.findIndex((other) => other.item.kind === "copy" && other.item.mail.seq > mail.seq);
+  row.splice(at === -1 ? row.length : at, 0, entry);
 }
 
 function putGap(row: Entry[], at: number | null, saved: number): void {
@@ -274,7 +277,9 @@ export function takeAnswer(
   const answered = { ...state, answeredAt: now };
   const refused = item.kind === "gap" && typeof word !== "string";
   if (word === "not-now" || refused) {
-    const row = replaced(state.row, index, { ...entry, place: PUT_OFF, refused });
+    const { since, ...rest } = entry;
+    const left = state.held && since !== undefined ? { ...rest, since } : rest;
+    const row = replaced(state.row, index, { ...left, place: PUT_OFF, refused });
     const putOff = { ...answered, paused: true };
     const kept =
       item.kind === "gap" ||
@@ -299,12 +304,11 @@ export function takeFailure(
   call: number,
   now: number
 ): { readonly state: HandOver; readonly isNews: boolean } {
+  const isOfCall = ({ place }: Entry) => place.kind === "open" && place.call === call;
+  const isNews = !state.row.some((entry) => isOfCall(entry) && entry.failed);
   const row = state.row.map((entry) =>
-    entry.place.kind === "open" && entry.place.call === call
-      ? { ...entry, failed: true as const }
-      : entry
+    isOfCall(entry) ? { ...entry, failed: true as const } : entry
   );
-  const isNews = !state.row.some(({ failed }) => failed);
   return { state: takeAnswer({ ...state, row }, call, "not-now", now).state, isNews };
 }
 

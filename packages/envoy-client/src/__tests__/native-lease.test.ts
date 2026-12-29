@@ -445,7 +445,7 @@ describe("a loss", () => {
       desk.take(claimAgain(desk.lease, desk.now, least)).run();
     }
     expect(desk.since()).toEqual(["claim soft", "claim soft"]);
-    expect(desk.lease.stale).toBe(true);
+    expect(desk.lease.standing).toBe("lost");
     desk.silent().someone("s2").repeat();
     expect(desk.wait(MINUTE).since()).toEqual(["claim soft"]);
     expect(desk.told).toEqual(["held", "lost s2"]);
@@ -472,7 +472,7 @@ describe("a loss", () => {
   test("a claim after claim_again that gives the same epoch lets the mail go on", () => {
     const desk = new Desk().start();
     desk.take(claimAgain(desk.lease, desk.now, least)).run();
-    expect([desk.lease.epoch, desk.lease.stale]).toEqual([1n, false]);
+    expect([desk.lease.epoch, desk.lease.standing]).toEqual([1n, "held"]);
     expect(desk.mail).toEqual(["hold", "hold"]);
   });
 

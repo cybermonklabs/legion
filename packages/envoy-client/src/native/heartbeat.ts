@@ -188,7 +188,7 @@ function taken(
 }
 
 function settled(state: Heartbeat, presences: readonly Sent[], now: number): Heartbeat {
-  const isEndDue = state.ending === "yes" && state.presences.length > 0 && presences.length === 0;
+  const isEndDue = state.ending === "yes" && presences.length < state.presences.length;
   return {
     ...state,
     presences,

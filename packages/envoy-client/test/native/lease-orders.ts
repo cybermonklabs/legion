@@ -97,6 +97,7 @@ export interface LeaseWorld {
   readonly names: boolean;
   readonly heardHold: boolean;
   readonly passedEpoch: number | undefined;
+  readonly lostEpoch: number | undefined;
   readonly earlierLives: boolean;
   readonly mode: "release" | "hand_back";
   readonly isRefused: boolean;
@@ -127,6 +128,7 @@ function newLeaseWorld(library: LeaseLibrary): LeaseWorld {
     names: false,
     heardHold: false,
     passedEpoch: undefined,
+    lostEpoch: undefined,
     earlierLives: false,
     mode: "release",
     isRefused: false,
@@ -146,7 +148,9 @@ function changed(world: LeaseWorld, change: LeaseChange): LeaseWorld {
   const heldMail = change.mail === undefined ? world.mail : undefined;
   const mail = change.mail === "hold" ? (epoch ?? 0) : heldMail;
   let next: LeaseWorld = { ...world, lease: change.lease, mail };
-  if (mail !== epoch) {
+  const { standing, leaving } = change.lease;
+  const isYetToRead = mail === undefined && (standing !== "held" || leaving !== undefined);
+  if (mail !== epoch && !isYetToRead) {
     next = failed(next, epoch === undefined ? "mail outlives its hold" : "a hold reads no mail");
   }
   if (epoch !== undefined && epoch === world.over) {
@@ -290,6 +294,11 @@ function run(library: LeaseLibrary, before: LeaseWorld): LeaseWorld {
   let world = before;
   for (let sends = 0; ; ) {
     world = changed(world, library.holderBy(world.lease, world.now));
+    const keeps = library.kept(world.lease, world.now);
+    if (keeps !== undefined) {
+      const wait = world.wait?.call === undefined ? undefined : world.wait;
+      world = changed({ ...world, wait, over: undefined }, keeps);
+    }
     const { open } = world.lease;
     if (open !== undefined && world.wait !== undefined && !isDue(world.wait, world.now)) {
       return world;
@@ -344,6 +353,7 @@ function heard(library: LeaseLibrary, world: LeaseWorld, flight: Flight): LeaseW
       ...next,
       heardHold: next.heardHold || isMine,
       isRefused: next.isRefused || read.result === "not_allowed",
+      lostEpoch: read.result === "no_lease" ? numberOf(lease.epoch) : next.lostEpoch,
     };
     const after = changed(known, library.readAnswered(lease, read, now, least));
     const holder = read.result === "lease" ? read.holder?.session : undefined;
@@ -368,13 +378,14 @@ function arrived(library: LeaseLibrary, before: LeaseWorld): LeaseWorld {
 function paged(library: LeaseLibrary, world: LeaseWorld): LeaseWorld {
   const { lease, hold, now } = world;
   const { epoch } = lease;
-  if (epoch === undefined || lease.stale || lease.leaving !== undefined) return world;
+  if (epoch === undefined || lease.standing !== "held" || lease.leaving !== undefined) return world;
   if (!world.isAllowed) {
     const over = Number(epoch);
     return changed({ ...world, isRefused: true, over }, library.notAllowed(lease));
   }
   if (hold === undefined && world.areLeasesGone) {
-    return changed(world, library.claimAgain(lease, now, least));
+    const lostEpoch = Number(epoch);
+    return changed({ ...world, lostEpoch }, library.claimAgain(lease, now, least));
   }
   const mine = ours(hold);
   const isMine = mine !== undefined && !mine.handedBack && BigInt(mine.epoch) === epoch;
@@ -433,13 +444,17 @@ function leaseEvent(
     case "hand back": {
       if (before.word === undefined) return undefined;
       const mode = event === "release" ? "release" : "hand_back";
+      const left = library.giveUp(lease, mode);
+      const isLost = lease.epoch !== undefined && numberOf(lease.epoch) === before.lostEpoch;
+      const isRight = left.leaving === undefined || left.standing === (isLost ? "lost" : "held");
+      const heard = isRight ? before : failed(before, "the receipts before a release go astray");
       return run(library, {
-        ...before,
+        ...heard,
         mode,
         isPassed: false,
         word: { kind: mode, mustWin: false },
         words: before.words + 1,
-        lease: library.giveUp(lease, mode),
+        lease: left,
         told: undefined,
       });
     }
@@ -500,6 +515,7 @@ function leaseEvent(
             ...before,
             open: { ...open, isGone: true },
             wait: pause(NAMED_WAIT_MS, now, least, before.wait),
+            lease: library.putOff(lease),
           };
     case "old request arrives": {
       const [first, ...late] = before.late;
@@ -579,6 +595,9 @@ function judged(world: LeaseWorld): LeaseWorld {
     }
     if (!word.isEnded) return failed(world, "no claim that carries the wish was answered");
     return lease.epoch === BigInt(mine.epoch) ? world : failed(world, "the epoch differs");
+  }
+  if (word.kind === "take" && word.seen === undefined && !word.wentBlind && world.isAllowed) {
+    return failed(world, "the host claims by force, and no such claim goes");
   }
   if (word.mustWin) return failed(world, "nobody came between, and the session has no role");
   if (told === undefined) return failed(world, "the wish has no end that the host has heard");

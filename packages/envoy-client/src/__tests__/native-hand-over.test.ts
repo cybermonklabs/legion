@@ -8,6 +8,7 @@ import {
   giveNext,
   type HandOver,
   hold,
+  hostSince,
   lose,
   newHandOver,
   pushed,
@@ -20,6 +21,7 @@ import type { RoleWord } from "../native/host";
 
 const PAGE = 100;
 const SECOND = 1_000;
+const MINUTE = 60 * SECOND;
 const NEVER = { never: { kind: "host_refused" } } as const;
 
 interface Stored {
@@ -335,6 +337,25 @@ describe("a not now", () => {
     row.hide("m2", false).push();
     expect(row.wait(5 * SECOND - 1).since()).toEqual([]);
     expect(row.wait(1).since()).toEqual(["m2"]);
+  });
+
+  test("a message that was put off comes again also where the new read brings it at a later place", () => {
+    const row = new Row().store("m1", "m2").run();
+    row.answer("m1", "not-now").answer("m2", "handled").settle("m2").goes("m1").since();
+    row.store("m1", "m3");
+    row.state = cut(row.state);
+    expect(row.wait(5 * SECOND).since()).toEqual(["m1", "m3"]);
+  });
+
+  test("the time of a host starts anew with a message that it puts off after a loss", () => {
+    const row = new Row().store("m1").run();
+    row.state = lose(row.state);
+    expect(hostSince(row.state)).toBe(0);
+    row.now = MINUTE;
+    row.answer("m1", "not-now");
+    row.state = hold(row.state);
+    expect(row.wait(5 * SECOND).since()).toEqual(["m1", "m1"]);
+    expect(hostSince(row.state)).toBe(MINUTE + 5 * SECOND);
   });
 
   test("a message that was put off before a cut comes again from a later page too", () => {

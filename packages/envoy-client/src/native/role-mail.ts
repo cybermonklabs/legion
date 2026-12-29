@@ -71,6 +71,7 @@ export class RoleMail {
   }
 
   release(role: RoleName, mode: RoleReleaseMode): Promise<"taken" | "going-on"> {
+    if (this.#ended) return Promise.resolve("going-on");
     const actor = this.#actor(role);
     actor.on({ kind: "let-go", mode });
     const { letsGo } = actor.role;
