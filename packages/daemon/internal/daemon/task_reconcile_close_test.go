@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"sync"
 	"testing"
@@ -365,15 +366,22 @@ func TestProtectedDeliveryCloseRetryLeavesTheIssueParked(t *testing.T) {
 	const project, issue = "LEGION", "LEGION-208"
 	const path = "/api/v2/issues/" + issue
 	const readyRevision, originalStatusSeq int64 = 10, 9
+	type closeRead struct {
+		route    string
+		status   string
+		revision int64
+	}
 	for _, tc := range []struct {
-		name          string
-		initialStatus string
-		writes        []string
-		legacy        bool
-		stale         bool
-		wantRequestAt int64
-		wantStatus    string
-		wantRevision  int64
+		name           string
+		initialStatus  string
+		writes         []string
+		legacy         bool
+		stale          bool
+		resumeOnRead   bool
+		wantRetryReads []closeRead
+		wantRequestAt  int64
+		wantStatus     string
+		wantRevision   int64
 	}{
 		{name: "still_in_progress", initialStatus: "in_progress", wantRequestAt: 10, wantStatus: "done", wantRevision: 11},
 		{name: "active_revision_changed", initialStatus: "in_progress", writes: []string{""}, stale: true, wantRequestAt: 11, wantStatus: "done", wantRevision: 12},
@@ -384,16 +392,30 @@ func TestProtectedDeliveryCloseRetryLeavesTheIssueParked(t *testing.T) {
 		{name: "same_park_after_comments", initialStatus: "backlog", writes: []string{"", ""}, wantRequestAt: 12, wantStatus: "done", wantRevision: 13},
 		{name: "reparked_during_first_attempt", initialStatus: "backlog", writes: []string{"in_progress", "backlog"}, wantStatus: "backlog", wantRevision: 12},
 		{name: "older_row_has_no_park_basis", initialStatus: "backlog", writes: []string{"in_progress", "backlog"}, legacy: true, wantStatus: "backlog", wantRevision: 12},
+		{name: "repark_then_resume_between_reads", initialStatus: "backlog", writes: []string{"in_progress", "backlog"},
+			resumeOnRead: true, wantStatus: "todo", wantRevision: 13,
+			wantRetryReads: []closeRead{
+				{route: path, status: "backlog", revision: 12},
+				{route: path + "/workflow", status: "todo", revision: 13},
+				{route: path, status: "todo", revision: 13},
+			}},
+		{name: "older_row_retries_same_park_without_writes", initialStatus: "backlog", legacy: true,
+			wantRequestAt: 10, wantStatus: "done", wantRevision: 11,
+			wantRetryReads: []closeRead{{route: path, status: "backlog", revision: 10}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			st := openOutboxStore(t, isolatedOutboxPool(t))
 			pool, records := st.Pool(), record.NewStore()
+			clock := &heldClock{at: time.Now().UTC().Truncate(time.Microsecond)}
+			person := dispatch.Actor{Kind: "user", ID: "operator"}
 			remote := deliveredSnapshot(issue, func(s *dispatch.WorkflowSnapshot) {
 				s.Revision, s.Status = readyRevision, tc.initialStatus
 				s.People = &dispatch.WorkflowPeople{Status: dispatch.WorkflowStatus{
 					Value: s.Status, IssueRevision: readyRevision,
-					Changed: &dispatch.WorkflowPeopleSource{EventID: 79, Sequence: originalStatusSeq},
+					Changed: &dispatch.WorkflowPeopleSource{
+						EventID: 79, Sequence: originalStatusSeq, At: clock.Now().Add(-time.Minute), Actor: person,
+					},
 				}}
 			})
 			write := func(status string) {
@@ -401,7 +423,14 @@ func TestProtectedDeliveryCloseRetryLeavesTheIssueParked(t *testing.T) {
 				remote.People.Status.IssueRevision = remote.Revision
 				if status != "" {
 					remote.Status, remote.People.Status.Value = status, status
-					remote.People.Status.Changed = &dispatch.WorkflowPeopleSource{EventID: 70 + remote.Revision, Sequence: remote.Revision}
+					actor := person
+					if status == record.DoneStatus {
+						actor = dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(project)}
+					}
+					remote.People.Status.Changed = &dispatch.WorkflowPeopleSource{
+						EventID: 70 + remote.Revision, Sequence: remote.Revision, Actor: actor,
+						At: clock.Now().Add(time.Duration(remote.Revision-readyRevision) * time.Microsecond),
+					}
 				}
 			}
 			const title, rank = "Protected delivery", "U"
@@ -414,18 +443,29 @@ func TestProtectedDeliveryCloseRetryLeavesTheIssueParked(t *testing.T) {
 
 			var mu sync.Mutex
 			var requests []dispatch.CloseRequest
+			var retryReads []closeRead
+			var readingRetry bool
 			server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 				mu.Lock()
 				defer mu.Unlock()
 				w.Header().Set("Content-Type", "application/json")
 				switch {
 				case req.Method == http.MethodGet && req.URL.Path == path+"/workflow":
+					if readingRetry {
+						retryReads = append(retryReads, closeRead{route: req.URL.Path, status: remote.Status, revision: remote.Revision})
+					}
 					_ = json.NewEncoder(w).Encode(remote)
 				case req.Method == http.MethodGet && req.URL.Path == path:
 					_ = json.NewEncoder(w).Encode(map[string]any{
 						"key": issue, "project": project, "status": remote.Status, "last_seq": remote.Revision,
 						"title": title, "rank": rank, "resolved_repo": repo, "labels": []string{"legion"},
 					})
+					if readingRetry {
+						retryReads = append(retryReads, closeRead{route: req.URL.Path, status: remote.Status, revision: remote.Revision})
+						if tc.resumeOnRead && len(retryReads) == 1 && remote.Status == "backlog" && remote.Revision == 12 {
+							write("todo")
+						}
+					}
 				case req.Method == http.MethodPost && req.URL.Path == path+"/close":
 					var request dispatch.CloseRequest
 					if err := json.NewDecoder(req.Body).Decode(&request); err != nil {
@@ -482,7 +522,6 @@ func TestProtectedDeliveryCloseRetryLeavesTheIssueParked(t *testing.T) {
 				return slices.Clone(requests)
 			}
 
-			clock := &heldClock{at: time.Now().UTC().Truncate(time.Microsecond)}
 			log := quietLogger()
 			engine := workflow.New(records, workflow.Config{Project: project, Repositories: testRepositories, Clock: clock.Now}, log, workflowtest.Core)
 			work := &workflowRuntime{pool: pool, bootStore: st, records: records, engine: engine,
@@ -503,6 +542,24 @@ func TestProtectedDeliveryCloseRetryLeavesTheIssueParked(t *testing.T) {
 			if err := pool.QueryRow(ctx, `select id from outbox where issue = $1 and kind = 'dispatch_status'`, issue).Scan(&rowID); err != nil {
 				t.Fatal(err)
 			}
+			readMergeObservation := func() time.Time {
+				t.Helper()
+				var firstSeen time.Time
+				pull := initial.PullRequests[0]
+				if err := pool.QueryRow(ctx, `select first_recorded_at from flow_merge_observations
+					where project = $1 and issue = $2 and repo = lower($3) and number = $4`,
+					project, issue, pull.Repository, pull.Number).Scan(&firstSeen); err != nil {
+					t.Fatalf("read the original protected merge observation: %v", err)
+				}
+				return firstSeen
+			}
+			var firstSeen time.Time
+			if tc.resumeOnRead {
+				firstSeen = readMergeObservation()
+				if !firstSeen.Equal(clock.Now()) {
+					t.Fatalf("protected merge was first recorded at %v, want %v from the original delivered snapshot", firstSeen, clock.Now())
+				}
+			}
 			runner := &outbox{pool: pool, records: records, dispatch: client, dispatchProject: project,
 				requestClose: client.RequestClose, now: clock.Now, clock: clock, log: log}
 			kinds := []record.OutboxKind{record.OutboxKindDispatchStatus}
@@ -522,13 +579,34 @@ func TestProtectedDeliveryCloseRetryLeavesTheIssueParked(t *testing.T) {
 					t.Fatalf("close row %d after HTTP 503 = %+v, want one failed attempt, an unheld lease and a later retry", rowID, retry)
 				}
 				if tc.legacy {
-					if _, err := pool.Exec(ctx, `update outbox set payload = payload - 'closeObservedRevision' where id = $1`, rowID); err != nil {
-						t.Fatalf("restore the previously deployed close payload: %v", err)
+					var hasRevision bool
+					var observedStatus string
+					var generation int64
+					err := pool.QueryRow(ctx, `update outbox set payload = payload - 'closeObservedRevision'
+						where id = $1 and (payload->>'closeObservedRevision')::bigint = $2
+						returning payload ? 'closeObservedRevision', payload->>'observedStatus', (payload->>'closeGeneration')::bigint`,
+						rowID, readyRevision).Scan(&hasRevision, &observedStatus, &generation)
+					if err != nil || hasRevision || observedStatus != tc.initialStatus || generation != 1 {
+						t.Fatalf("restore the previously deployed close payload on row %d: has revision %t, observed %q, generation %d, error %v",
+							rowID, hasRevision, observedStatus, generation, err)
 					}
 				}
 				clock.advance(retry.nextAt.Sub(clock.Now()))
+				mu.Lock()
+				readingRetry = len(tc.wantRetryReads) != 0
+				mu.Unlock()
 				if drained, _ := runner.drain(ctx, issue, kinds); !drained {
 					t.Fatal("run the queued close retry")
+				}
+				mu.Lock()
+				readingRetry = false
+				reads := slices.Clone(retryReads)
+				mu.Unlock()
+				if len(tc.wantRetryReads) != 0 {
+					if len(reads) < len(tc.wantRetryReads) || !slices.Equal(reads[:len(tc.wantRetryReads)], tc.wantRetryReads) {
+						t.Errorf("queued close retry read %+v, want it to start with %+v", reads, tc.wantRetryReads)
+					}
+					t.Logf("queued close retry read %+v", reads)
 				}
 			}
 			current, err := client.WorkflowSnapshot(ctx, issue)
@@ -554,6 +632,15 @@ func TestProtectedDeliveryCloseRetryLeavesTheIssueParked(t *testing.T) {
 			if current.Status != tc.wantStatus || current.Revision != tc.wantRevision || current.Open != wantOpen {
 				t.Errorf("after the queued retry the issue is %s at revision %d, open %t, want %s at %d, open %t",
 					current.Status, current.Revision, current.Open, tc.wantStatus, tc.wantRevision, wantOpen)
+			}
+			if tc.resumeOnRead {
+				if !reflect.DeepEqual(current.PullRequests, initial.PullRequests) || !reflect.DeepEqual(current.Tasks, initial.Tasks) ||
+					!reflect.DeepEqual(current.Attempts, initial.Attempts) || !reflect.DeepEqual(current.Checks, initial.Checks) {
+					t.Error("the original protected pull, task slots, delivered and passing attempts, and current checks must still stand after resume")
+				}
+				if after := readMergeObservation(); !after.Equal(firstSeen) {
+					t.Errorf("protected merge was first recorded at %v after resume, want the original observation at %v", after, firstSeen)
+				}
 			}
 			if rows := statusRowsOf(t, pool, issue); rows != 0 {
 				t.Errorf("status rows after running the queued retry = %d, want none", rows)
