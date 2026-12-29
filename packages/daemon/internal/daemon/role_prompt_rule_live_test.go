@@ -49,8 +49,6 @@ const argvWordShown = 80
 
 const ruleControllerProvider = "controllerpane"
 
-const architectAboveYou = "the architect above you is `"
-
 type rolePromptRuleLive struct {
 	liveAgentProof
 	issue         string
@@ -336,13 +334,13 @@ func (r *rolePromptRuleLive) subArchitectCarriesItsComposition() {
 	at := r.carriesItsComposition(child)
 	sub, root := r.token(child.issue, claim.RoleArchitect), r.token(r.issue, claim.RoleArchitect)
 	read := r.launched[sub]
-	above := architectAboveYou + notify.RoleTopicPrefix + string(root) + "`"
-	found := strings.Index(read.prompt[at:], above)
-	if found < 0 {
-		t.Fatalf("the %s %s ran Oh My Pi as pid %d, launched with a prompt whose addressing, from byte %d, does not name the root's architect as the architect above it: %q",
-			child.name, sub, read.pid, at, above)
+	topics := roleAddressingTopics(read.prompt[at:])
+	above := notify.RoleTopicPrefix + string(root)
+	if len(topics) < 2 || topics[1] != above {
+		t.Fatalf("the %s %s ran Oh My Pi as pid %d with role topics %q, want its root architect's topic %q second",
+			child.name, sub, read.pid, topics, above)
 	}
-	r.note("the %s's addressing names the root's architect as the architect above it at byte %d: %q", child.name, at+found, above)
+	r.note("the %s's addressing names its root architect's topic %q", child.name, above)
 }
 
 func (r *rolePromptRuleLive) workersCarryTheirCompositions() {
@@ -707,21 +705,6 @@ func (r *rolePromptRuleLive) ompChildOf(token claim.Token, shim int) int {
 	}
 	t.Fatalf("the shim of %s (pid %d) has no live child whose argv[0] is %s, the Oh My Pi this run launches; its children are %v, and that pane's own output is under %s",
 		token, shim, r.omp, ofTheShim, r.rt.paneLogs)
-	return 0
-}
-
-func parentOf(status string) int {
-	for _, line := range strings.Split(status, "\n") {
-		rest, found := strings.CutPrefix(line, "PPid:")
-		if !found {
-			continue
-		}
-		parent, err := strconv.Atoi(strings.TrimSpace(rest))
-		if err != nil {
-			return 0
-		}
-		return parent
-	}
 	return 0
 }
 

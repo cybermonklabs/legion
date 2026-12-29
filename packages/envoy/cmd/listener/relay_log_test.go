@@ -228,6 +228,7 @@ func interleavedRelayRecords(t *testing.T) {
 	before = streamLastSeq(t, client)
 	for _, sessionID := range sessions {
 		held[sessionID].standIn.silent.Store(false)
+		leavePullWaiting(t, client.Conn, sessionID)
 		rig.followDuringPause(t, sessionID, pauseFollowedTopic)
 	}
 	for _, sessionID := range sessions {
@@ -310,11 +311,11 @@ func interleavedRelayRecords(t *testing.T) {
 		if len(events) < len(want)+4 || !slices.Equal(events[:len(want)], want) ||
 			!slices.Equal(slices.Sorted(slices.Values(events[len(want):len(want)+2])), []string{"first forget:hand_over", "second run_replaced"}) ||
 			!slices.Equal(events[len(events)-2:], []string{"second forget:hand_over", "second relay_end"}) {
-			t.Fatalf("%s's records in order: %v, want %v, the old run's hand-over and the replacement, the new run's recreations if any, then its hand-over and the relay's end", sessionID, events, want)
+			t.Fatalf("%s's records in order: %v, want %v, the old run's hand-over and the replacement, the new run's boundary readings if any, then its hand-over and the relay's end", sessionID, events, want)
 		}
 		for _, event := range events[len(want)+2 : len(events)-2] {
-			if event != "second consumer_recreated" {
-				t.Fatalf("%s's records in order: %v; between the replacement and the end only the new run's recreations belong", sessionID, events)
+			if event != "second consumer_recreated" && event != "second boundary_raised" {
+				t.Fatalf("%s's records in order: %v; between the replacement and the end only the new run's boundary readings belong", sessionID, events)
 			}
 		}
 	}

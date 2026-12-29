@@ -1917,7 +1917,9 @@ test("a row of the view waits on the page's read for a reference the page asks f
   const statementWords = () =>
     view.container.querySelector("[data-verification-card] [data-node-words]")?.textContent ?? "";
   try {
-    await waitFor(() => expect(statementWords()).toContain(words));
+    await waitFor(() =>
+      expect(statementWords()).toContain(`See ${NODE_TYPE_NAMES.document} first.`)
+    );
     expect(getReferences, "a row read the reference the page asks for").not.toHaveBeenCalled();
     view.rerender(drawn(publishedNames(new Map([[address, name]]))));
     await waitFor(() => expect(statementWords()).toContain(`See ${name} first.`));

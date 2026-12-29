@@ -1115,6 +1115,47 @@ describe("the session's context figures", () => {
   });
 });
 
+describe("the session's to-do list and subagents", () => {
+  const plan = (seq: number, status: string) => ({
+    entries: [{ content: "Read the notes", status }],
+    kind: "plan",
+    seq,
+    v: 1,
+  });
+  const subagents = (seq: number, state: string) => ({
+    kind: "subagents",
+    seq,
+    subagents: [{ id: "Scout", state, title: "Read the code" }],
+    v: 1,
+  });
+
+  test("are each the newest frame by seq", () => {
+    const state = applyFrames(EMPTY_CONVERSATION, [
+      plan(5, "pending"),
+      plan(7, "completed"),
+      plan(6, "in_progress"),
+      subagents(8, "running"),
+      subagents(10, "completed"),
+      subagents(9, "failed"),
+    ]);
+    expect(state.plan).toMatchObject(plan(7, "completed"));
+    expect(state.subagents).toMatchObject(subagents(10, "completed"));
+  });
+
+  test("stay through a replay, which holds neither", () => {
+    const before = applyFrames(EMPTY_CONVERSATION, [plan(5, "pending"), subagents(6, "running")]);
+    const after = mergeReplay(before, [message(7, "a50", 50, "Hello", false), contextFrame(8)]);
+    expect(after.messages).toHaveLength(1);
+    expect(after.plan).toBe(before.plan);
+    expect(after.subagents).toBe(before.subagents);
+  });
+
+  test("a frame this page cannot read leaves the last one", () => {
+    const before = applyFrames(EMPTY_CONVERSATION, [plan(5, "pending"), subagents(6, "running")]);
+    expect(applyFrames(before, [plan(7, "paused"), subagents(8, "napping")])).toBe(before);
+  });
+});
+
 describe("what the header shows of the session's settings", () => {
   const lastTurn = message(1, "a10", 10, "Done.", false, "anthropic/old-model");
 

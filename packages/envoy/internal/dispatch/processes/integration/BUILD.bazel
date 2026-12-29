@@ -7,7 +7,7 @@ go_test(
         "dashboard_build_test.go",
         "main_test.go",
     ],
-    services = ["postgres"],
+    services = ["postgres_dispatch"],
     deps = [
         "//packages/envoy/internal/dispatch/dashboard",
         "//packages/envoy/internal/dispatch/processes",

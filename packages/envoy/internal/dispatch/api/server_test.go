@@ -69,7 +69,6 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testcleanup"
-	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	sharedwait "github.com/sjawhar/envoy/testwait"
 )
@@ -90,9 +89,8 @@ func panicOnARefusalAtACut(inner store.Conn) store.Conn { return refusalPanics{C
 // TestMain sets the package's default -parallel (apiTestParallelism), sends the default log to
 // a file (sendDefaultLoggerToFile), and runs the tests through the Dispatch harness's Main, which
 // waits for their databases to drop and drops the templates the binary made for itself (Open's,
-// the server's, stays on the server), and through testnats.Main, which removes the shared NATS
-// server used by the CI verification route tests. Each merge-window harness's origin is a copy of
-// the one built for the binary (mergewindowtest.Run). The contract rows' broker databases are each a
+// the server's, stays on the server). Each merge-window harness's origin is a copy of
+// the one built for the binary (mergewindowtest.Main). The contract rows' broker databases are each a
 // test's own (brokerstoretest.URL), dropped in that test's cleanup, so no broker harness wraps the
 // run. DISPATCH_API_ISSUE_LIST_CORPORA names the issue-list corpora made before the tests
 // (eagerIssueListCorpora), whose seeds then spend the target's time and not a case's.
@@ -111,7 +109,7 @@ func TestMain(m *testing.M) {
 		fmt.Fprintf(os.Stderr, "dispatch api tests: %v\n", err)
 		os.Exit(1)
 	}
-	code := storetest.RunEagerFrom(func() int { return mergewindowtest.Run(func() int { return testnats.Main(m) }) }, from, filled...)
+	code := storetest.RunEagerFrom(func() int { return mergewindowtest.Main(m) }, from, filled...)
 	if undeclared := undeclaredContentWrites(); len(undeclared) > 0 {
 		fmt.Fprintf(os.Stderr, "FAIL: routes not declared WritesContent wrote caller content in this run (TestOnlyDeclaredRoutesWriteContent):\n\t%s\n",
 			strings.Join(undeclared, "\n\t"))
@@ -218,8 +216,6 @@ type testServerOptions struct {
 	githubOAuth              *githuboauth.Client
 	settle                   time.Duration
 	deferBlockIndexBlocks    int
-	issueSettleBudget        time.Duration
-	shutdownDrainDeadline    clock.Deadline
 	documentClock            clock.Clock
 	oidc                     ServiceTokenVerifier
 	admins                   []string
@@ -260,6 +256,7 @@ type testServerOptions struct {
 	liveSocketPingClock          clock.Clock
 	goingStreamPollClock         clock.Clock
 	bodyDrainClock               clock.Clock
+	horizonClock                 clock.Clock
 	liveKinds                    map[string]liveKind
 	dashboardEntry               string
 	rewriteDefine                *RewriteDefine
@@ -282,6 +279,7 @@ type testServerOptions struct {
 	afterIssueLoad               func(ctx context.Context, key string)
 	relatedBound                 time.Duration
 	metrics                      *metrics.Registry
+	documentRoomIdle             time.Duration
 	shares                       *accesslog.Shares
 	issueCreateScope             bool
 	outageIssueProjects          []string
@@ -476,10 +474,9 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	documentService := docs.New(docs.Deps{
 		Store: database, Persistence: documentPersistence, Events: broker, Settle: settle, Clock: options.documentClock, Identity: socketIdentity,
 		Origins: origins, Logger: cmp.Or(options.documentLogger, logs), DeferBlockIndexBlocks: options.deferBlockIndexBlocks,
-		IssueSettleBudget: options.issueSettleBudget, ShutdownDrainDeadline: options.shutdownDrainDeadline,
 		ShutdownLeavesOwedSettlements: leaveOwed,
-		NoCompactionQueue:             options.noCompactionQueue,
-		SafeDeleteHooks:               safeDeleteHooks, TestHooks: options.documentTestHooks,
+		NoCompactionQueue:             options.noCompactionQueue, Metrics: options.metrics, RoomIdleTimeout: options.documentRoomIdle,
+		SafeDeleteHooks: safeDeleteHooks, TestHooks: options.documentTestHooks,
 	})
 	atEnd(func() {
 		finishTestServerCleanup(t, "shutdown document service", documentService.Shutdown)
@@ -593,6 +590,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	deps.LiveSocketPingClock = options.liveSocketPingClock
 	deps.GoingStreamPollClock = options.goingStreamPollClock
 	deps.BodyDrainClock = options.bodyDrainClock
+	deps.HorizonClock = options.horizonClock
 	test, isTest := t.(*testing.T)
 	relaying := isTest && options.relay && options.notices == nil
 	var notices *noticeHub
@@ -920,10 +918,11 @@ func databaseFingerprint(t *testing.T, database *store.Store) map[string]string 
 			rows = `(select to_jsonb(e) - array['published_at', 'published_destinations', 'refused_destinations',
 				'attempt_count', 'next_attempt_at', 'publish_error', 'owed_keys', 'owed_seq'] as written from events e) t`
 		case "comment_deliveries", "message_deliveries":
-			rows = `(select to_jsonb(d) - 'claimed_at' as written from ` + pgx.Identifier{table}.Sanitize() + ` d) t`
+			rows = `(select case when d.state = 'pending' then to_jsonb(d) - 'claimed_at' else to_jsonb(d) end as written
+				from ` + pgx.Identifier{table}.Sanitize() + ` d) t`
 		case "delivery_intents":
-			rows = `(select to_jsonb(i) - array['claimed_at', 'first_tried_at', 'attempt_count', 'last_error',
-				'next_attempt_at'] as written from delivery_intents i) t`
+			rows = `(select case when i.state = 'pending' then to_jsonb(i) - array['claimed_at', 'first_tried_at', 'attempt_count', 'last_error',
+				'next_attempt_at'] else to_jsonb(i) end as written from delivery_intents i) t`
 		}
 		digests[index] = fmt.Sprintf(`(select count(*) || ':' || coalesce(sum(hashtextextended(t::text, 0)), 0) from %s)`, rows)
 	}
@@ -2957,6 +2956,12 @@ func relayBesideOnce(t *testing.T, database *store.Store) {
 	if held {
 		return
 	}
+	ensureRelayBeside(t, database)
+}
+
+func ensureRelayBeside(t *testing.T, database *store.Store) {
+	t.Helper()
+	name := database.Pool.Config().ConnConfig.Database
 	quietServers.Lock()
 	servers := quietServers.byDatabase[name]
 	if len(servers) == 0 {

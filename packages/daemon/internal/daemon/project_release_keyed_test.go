@@ -3,8 +3,11 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	goruntime "runtime"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -380,6 +383,54 @@ func TestTheReleaseAsksAndWaitsForEachAgentOfOneRole(t *testing.T) {
 		if len(line.Asked) != 1 || line.Asked[0].Token != impl1 || line.Asked[0].Role != claim.RoleImplementer || !line.Asked[0].Bound {
 			t.Fatalf("the pod's asked list at the bound is %s, want %s alone with the bound passed and unreached %s dropped",
 				lineJSON(line), impl1, impl2)
+		}
+	})
+	t.Run("an answer whose generation ends before the claim records it records nothing", func(t *testing.T) {
+		t.Parallel()
+		r, _, _, m1, _, askedCh := setup(t, 5*time.Second, func(mark *projectRelease, token claim.Token) {
+			if hook := mark.runningHook(); hook != nil {
+				hook.reached(token)
+			}
+		})
+		checkAsks(t, testwait.Receive(t, "the release to enqueue both agents' asks", askedCh))
+		run := r.current()
+		if run == nil {
+			t.Fatal("no release runs")
+		}
+
+		run.mu.Lock()
+		answered := make(chan error, 1)
+		go func() { answered <- r.Answer(context.Background(), impl1, "ses_impl_1", 1, passedOverHead) }()
+		testwait.WithinPolling(t, 5*time.Second, 5*time.Millisecond, "the answer to pass its generation check and wait for the release's asks", func() bool {
+			stacks := make([]byte, 1<<20)
+			for _, goroutine := range strings.Split(string(stacks[:goruntime.Stack(stacks, true)]), "\n\n") {
+				if strings.Contains(goroutine, "(*releaseRun).askOf(") && strings.Contains(goroutine, "TestTheReleaseAsksAndWaitsForEachAgentOfOneRole") {
+					return true
+				}
+			}
+			return false
+		})
+		loc := m1.Claim().Locator
+		if loc == nil {
+			run.mu.Unlock()
+			t.Fatal("the first agent records no process")
+		}
+		if err := m1.Handle(context.Background(), supervise.RuntimeObservation{Observation: runtime.Observation{Locator: *loc, Kind: runtime.Gone}}); err != nil {
+			run.mu.Unlock()
+			t.Fatalf("relaunch the first agent: %v", err)
+		}
+		relaunched := m1.Claim().Generation
+		run.mu.Unlock()
+		err := <-answered
+
+		if relaunched != 2 {
+			t.Fatalf("the relaunch left the first agent at generation %d, want 2; the test proves nothing", relaunched)
+		}
+		if !errors.Is(err, claim.StaleGeneration) {
+			t.Errorf("the answer of generation 1, which ended before the claim recorded it, returned %v, want the stale-generation refusal", err)
+		}
+		if ask, ok := run.askOf(impl1); !ok || ask.AnsweredAt != nil {
+			t.Errorf("the release's ask of %s after that answer = %+v (asked %t), want it unanswered", impl1, ask, ok)
 		}
 	})
 }

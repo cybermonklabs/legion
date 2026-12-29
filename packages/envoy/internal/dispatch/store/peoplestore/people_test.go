@@ -2,6 +2,8 @@ package peoplestore
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"reflect"
@@ -89,8 +91,8 @@ func TestPgPeopleStoreKeepsEachPersonsMembership(t *testing.T) {
 			membership, err, after.Sub(before))
 	}
 	before = databaseNow(t, database.Pool)
-	if err := people.Confirm(ctx, email, "refresh-2"); err != nil {
-		t.Fatalf("confirm: %v", err)
+	if confirmed, err := people.ConfirmJudged(ctx, email, membership, "refresh-2"); err != nil || !confirmed {
+		t.Fatalf("confirm: confirmed %t, %v; want true", confirmed, err)
 	}
 	membership, _, err = people.Membership(ctx, email)
 	after = databaseNow(t, database.Pool)
@@ -177,7 +179,16 @@ func TestPgPeopleStoreSealsTheRefreshTokenAtRest(t *testing.T) {
 		write func(token string) error
 	}{
 		{"sign-in", func(token string) error { return people.SignIn(ctx, email, token, "") }},
-		{"confirmation", func(token string) error { return people.Confirm(ctx, email, token) }},
+		{"confirmation", func(token string) error {
+			judged, _, err := people.Membership(ctx, email)
+			if err != nil {
+				return err
+			}
+			if confirmed, err := people.ConfirmJudged(ctx, email, judged, token); err != nil || !confirmed {
+				return fmt.Errorf("confirmed %t: %w", confirmed, err)
+			}
+			return nil
+		}},
 	} {
 		token := "refresh-" + write.name + "-" + randomDatabaseSuffix(t)
 		before := databaseNow(t, database.Pool)
@@ -652,100 +663,200 @@ func TestPgPeopleStoreEndsTheSessionsOfAConcurrentFirstSignIn(t *testing.T) {
 	}
 }
 
-// A confirmation under a Google account writes only while the row still records that account: a
-// refresh that began before another account signed in to the address cannot overwrite the new
-// holder's refresh token. A Cognito confirmation, with no subject, writes whatever the row holds.
-func TestPgPeopleStoreConfirmKeepsTheRowOfAnotherGoogleAccount(t *testing.T) {
+// ConfirmJudged writes only while the row holds the sign-in it was given: it leaves the row of a
+// later sign-in, of the same Google account or another, one sealed under a signing key the store
+// does not hold included, of another process's confirmation and of a sign-out. A confirmation that
+// kept the token sealed it again, to other bytes, and is the same sign-in.
+func TestPgPeopleStoreConfirmJudgedKeepsWhatReplacedTheSignIn(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
 	people := NewPgPeopleStore(database.Pool, testSigningKey(), nil)
+	rotated := NewPgPeopleStore(database.Pool, auth.SingleSigningKey("rotated-signing-key"), nil)
+	const email = "a.person@example.com"
+	signIn := func(store *PgPeopleStore, subject, token string) func(auth.PersonMembership) error {
+		return func(auth.PersonMembership) error { return store.SignInSubject(ctx, email, subject, token, "") }
+	}
+	confirm := func(token string) func(auth.PersonMembership) error {
+		return func(judged auth.PersonMembership) error {
+			confirmed, err := people.ConfirmJudged(ctx, email, judged, token)
+			if err == nil && !confirmed {
+				err = errors.New("the confirmation wrote nothing")
+			}
+			return err
+		}
+	}
+	row := func() (stored *string, confirmedAt *time.Time) {
+		t.Helper()
+		if err := database.Pool.QueryRow(ctx, `select refresh_token, confirmed_at from people where email = $1`, email).Scan(&stored, &confirmedAt); err != nil {
+			t.Fatal(err)
+		}
+		return stored, confirmedAt
+	}
+	for _, since := range []struct {
+		name  string
+		write func(judged auth.PersonMembership) error
+		kept  bool
+	}{
+		{"nothing", func(auth.PersonMembership) error { return nil }, true},
+		{"a confirmation that kept the token", confirm("refresh-1"), true},
+		{"a confirmation with a new token", confirm("refresh-2"), false},
+		{"a later sign-in", signIn(people, "subject-1", "refresh-2"), false},
+		{"a later sign-in sealed under another signing key", signIn(rotated, "subject-1", "refresh-2"), false},
+		{"another Google account's sign-in", signIn(people, "subject-2", "refresh-1"), false},
+		{"a sign-out", func(auth.PersonMembership) error { return people.End(ctx, email) }, false},
+	} {
+		if err := people.SignInSubject(ctx, email, "subject-1", "refresh-1", ""); err != nil {
+			t.Fatal(err)
+		}
+		judged, _, err := people.Membership(ctx, email)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := since.write(judged); err != nil {
+			t.Fatalf("%s: %v", since.name, err)
+		}
+		token, confirmedAt := row()
+		confirmed, err := people.ConfirmJudged(ctx, email, judged, "refresh-late")
+		if err != nil || confirmed != since.kept {
+			t.Fatalf("ConfirmJudged after %s: confirmed %t, %v; want %t", since.name, confirmed, err, since.kept)
+		}
+		if since.kept {
+			if got, _, err := people.Membership(ctx, email); err != nil || got.RefreshToken != "refresh-late" || !got.Confirmed || got.Subject != "subject-1" {
+				t.Fatalf("membership after %s and a confirmation = %#v err=%v, want refresh-late confirmed under subject-1", since.name, got, err)
+			}
+			continue
+		}
+		if gotToken, gotConfirmedAt := row(); !reflect.DeepEqual(gotToken, token) || !reflect.DeepEqual(gotConfirmedAt, confirmedAt) {
+			t.Fatalf("ConfirmJudged after %s changed the stored refresh token or confirmation", since.name)
+		}
+	}
+	if confirmed, err := people.ConfirmJudged(ctx, "nobody@example.com", auth.PersonMembership{RefreshToken: "refresh-1"}, "refresh-late"); err != nil || confirmed {
+		t.Fatalf("ConfirmJudged of no row: confirmed %t, %v; want false", confirmed, err)
+	}
+}
+
+// EndJudged ends a sign-in only while the row holds the refresh token it was given: it leaves the
+// row and the sessions of a later sign-in, one sealed under a signing key the store does not hold
+// included, and of a sign-out. A confirmation that kept the token sealed it again, to other bytes,
+// and is the same sign-in: its end advances the generation and forgets the token with its
+// confirmation, keeping the subject.
+func TestPgPeopleStoreEndJudgedEndsOnlyTheSignInThatHoldsItsToken(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	people := NewPgPeopleStore(database.Pool, testSigningKey(), nil)
+	rotated := NewPgPeopleStore(database.Pool, auth.SingleSigningKey("rotated-signing-key"), nil)
+	sessions := NewPgSessionStore(database.Pool)
 	const email = "a.person@example.com"
 	if err := people.SignInSubject(ctx, email, "subject-1", "refresh-1", ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := people.SignInSubject(ctx, email, "subject-2", "refresh-2", ""); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := database.Pool.Exec(ctx, `update people set confirmed_at = now() - interval '90 minutes' where email = $1`, email); err != nil {
-		t.Fatal(err)
-	}
-	membership := func() auth.PersonMembership {
-		t.Helper()
-		membership, _, err := people.Membership(ctx, email)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return membership
-	}
-	if err := people.ConfirmSubject(ctx, email, "subject-1", "refresh-stale"); err != nil {
-		t.Fatalf("a stale confirmation: %v", err)
-	}
-	if got := membership(); got.RefreshToken != "refresh-2" || got.Subject != "subject-2" || got.ConfirmedAge < 90*time.Minute {
-		t.Fatalf("after subject-1's stale confirmation: %#v, want subject-2's refresh-2 confirmed ninety minutes ago", got)
-	}
-	before := databaseNow(t, database.Pool)
-	if err := people.ConfirmSubject(ctx, email, "subject-2", "refresh-3"); err != nil {
-		t.Fatal(err)
-	}
-	got := membership()
-	after := databaseNow(t, database.Pool)
-	if got.RefreshToken != "refresh-3" || !confirmedBetween(got, 0, before, after) {
-		t.Fatalf("after subject-2's confirmation: %#v, want refresh-3 confirmed by it, at most %s ago (the database's clock from before the confirmation to after the read)", got, after.Sub(before))
-	}
-	if err := people.Confirm(ctx, email, "refresh-4"); err != nil {
-		t.Fatal(err)
-	}
-	if got := membership(); got.RefreshToken != "refresh-4" {
-		t.Fatalf("after a confirmation with no subject: %#v, want refresh-4", got)
-	}
-}
-
-// EndSubject ends a sign-in only while the row records the account it names: under another
-// account's subject it writes nothing, and under the row's own it advances the generation and
-// forgets the token, keeping the subject. A row with no subject ends only for an empty one.
-func TestPgPeopleStoreEndSubjectEndsOnlyTheAccountItNames(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	database := storetest.Open(t)
-	people := NewPgPeopleStore(database.Pool, testSigningKey(), nil)
-	sessions := NewPgSessionStore(database.Pool)
-	const email = "a.person@example.com"
-	if err := people.SignInSubject(ctx, email, "subject-2", "refresh-2", ""); err != nil {
+	judged, _, err := people.Membership(ctx, email)
+	if err != nil {
 		t.Fatal(err)
 	}
 	generation, err := sessions.EnsureSession(ctx, email)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ended, err := people.EndSubject(ctx, email, "subject-1"); err != nil || ended {
-		t.Fatalf("EndSubject under another account: ended %t, %v; want false", ended, err)
+	for _, since := range []struct {
+		name  string
+		write func() error
+	}{
+		{"a later sign-in", func() error { return people.SignInSubject(ctx, email, "subject-1", "refresh-2", "") }},
+		{"a later sign-in sealed under another signing key", func() error { return rotated.SignInSubject(ctx, email, "subject-1", "refresh-3", "") }},
+		{"a sign-out", func() error { return people.End(ctx, email) }},
+	} {
+		if err := since.write(); err != nil {
+			t.Fatalf("%s: %v", since.name, err)
+		}
+		before := storedRefreshToken(t, database, email)
+		if ended, err := people.EndJudged(ctx, email, judged); err != nil || ended {
+			t.Fatalf("EndJudged after %s: ended %t, %v; want false", since.name, ended, err)
+		}
+		if after := storedRefreshToken(t, database, email); !reflect.DeepEqual(after, before) {
+			t.Fatalf("EndJudged after %s changed the stored refresh token", since.name)
+		}
+		if got, _ := sessionGeneration(t, sessions, email); got != generation {
+			t.Fatalf("EndJudged after %s moved the generation from %d to %d", since.name, generation, got)
+		}
 	}
-	if membership, _, _ := people.Membership(ctx, email); membership.RefreshToken != "refresh-2" {
-		t.Fatalf("after EndSubject under another account: %#v, want refresh-2 kept", membership)
-	}
-	if got, _ := sessionGeneration(t, sessions, email); got != generation {
-		t.Fatalf("EndSubject under another account moved the generation to %d", got)
-	}
-	if ended, err := people.EndSubject(ctx, email, "subject-2"); err != nil || !ended {
-		t.Fatalf("EndSubject under the row's account: ended %t, %v; want true", ended, err)
-	}
-	if membership, _, _ := people.Membership(ctx, email); membership.RefreshToken != "" || membership.Subject != "subject-2" {
-		t.Fatalf("after EndSubject: %#v, want no refresh token and subject-2 kept", membership)
-	}
-	if got, _ := sessionGeneration(t, sessions, email); got != generation+1 {
-		t.Fatalf("EndSubject left the generation at %d, want %d", got, generation+1)
-	}
-	if err := people.Record(ctx, "recorded@example.com"); err != nil {
+	if err := people.SignInSubject(ctx, email, judged.Subject, judged.RefreshToken, ""); err != nil {
 		t.Fatal(err)
 	}
-	if ended, err := people.EndSubject(ctx, "recorded@example.com", "subject-1"); err != nil || ended {
-		t.Fatalf("EndSubject of a row with no subject under an account: ended %t, %v; want false", ended, err)
+	if confirmed, err := people.ConfirmJudged(ctx, email, judged, judged.RefreshToken); err != nil || !confirmed {
+		t.Fatalf("a confirmation that kept the token: confirmed %t, %v; want true", confirmed, err)
 	}
-	if ended, err := people.EndSubject(ctx, "recorded@example.com", ""); err != nil || !ended {
-		t.Fatalf("EndSubject of a row with no subject under none: ended %t, %v; want true", ended, err)
+	if ended, err := people.EndJudged(ctx, email, judged); err != nil || !ended {
+		t.Fatalf("EndJudged of the token the row holds: ended %t, %v; want true", ended, err)
 	}
-	if ended, err := people.EndSubject(ctx, "nobody@example.com", ""); err != nil || ended {
-		t.Fatalf("EndSubject of no row: ended %t, %v; want false", ended, err)
+	if membership, _, err := people.Membership(ctx, email); err != nil || membership.RefreshToken != "" || membership.Confirmed || membership.Subject != "subject-1" {
+		t.Fatalf("after EndJudged: %#v, %v, want no refresh token or confirmation, and subject-1 kept", membership, err)
+	}
+	if got, _ := sessionGeneration(t, sessions, email); got != generation+1 {
+		t.Fatalf("EndJudged left the generation at %d, want %d", got, generation+1)
+	}
+	if ended, err := people.EndJudged(ctx, "nobody@example.com", judged); err != nil || ended {
+		t.Fatalf("EndJudged of no row: ended %t, %v; want false", ended, err)
+	}
+}
+
+// A sign-in that has written the row and not committed when EndJudged reaches it is compared as it
+// commits: the end waits for the row, and then leaves the new token and the sessions.
+func TestPgPeopleStoreEndJudgedWaitsForASignInUnderWay(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	people := NewPgPeopleStore(database.Pool, testSigningKey(), nil)
+	sessions := NewPgSessionStore(database.Pool)
+	const email = "a.person@example.com"
+	if err := people.SignIn(ctx, email, "refresh-1", ""); err != nil {
+		t.Fatal(err)
+	}
+	judged, _, err := people.Membership(ctx, email)
+	if err != nil {
+		t.Fatal(err)
+	}
+	generation, err := sessions.EnsureSession(ctx, email)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signingIn, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = signingIn.Rollback(ctx) }()
+	if _, err := signingIn.Exec(ctx, `update people set signed_in_at = now(), refresh_token = $2, confirmed_at = now() where email = $1`, email, people.seal.seal(email, "refresh-2")); err != nil {
+		t.Fatal(err)
+	}
+	ending := storetest.SingleConnection(t, database)
+	var endingPID uint32
+	if err := ending.Pool.QueryRow(ctx, `select pg_backend_pid()`).Scan(&endingPID); err != nil {
+		t.Fatalf("read the backend the end runs on: %v", err)
+	}
+	type answer struct {
+		ended bool
+		err   error
+	}
+	answered := make(chan answer, 1)
+	go func() {
+		ended, err := NewPgPeopleStore(ending.Pool, testSigningKey(), nil).EndJudged(ctx, email, judged)
+		answered <- answer{ended, err}
+	}()
+	if got, early := storetest.WaitForQueuedBehind(t, signingIn, endingPID, answered); early {
+		t.Fatalf("the end answered %t, %v while the sign-in was uncommitted", got.ended, got.err)
+	}
+	if err := signingIn.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := testwait.Receive(t, "the end's answer once the sign-in committed", answered); got.err != nil || got.ended {
+		t.Fatalf("EndJudged of refresh-1 under a sign-in with refresh-2: ended %t, %v; want false", got.ended, got.err)
+	}
+	if membership, _, err := people.Membership(ctx, email); err != nil || membership.RefreshToken != "refresh-2" || !membership.Confirmed {
+		t.Fatalf("membership after the end: %#v, %v, want refresh-2 and its confirmation", membership, err)
+	}
+	if got, _ := sessionGeneration(t, sessions, email); got != generation {
+		t.Fatalf("the end moved the generation from %d to %d", generation, got)
 	}
 }
