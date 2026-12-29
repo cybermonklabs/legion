@@ -11,6 +11,10 @@
 #   .github/scripts/release-build-legion.sh link <os>/<arch>
 #   .github/scripts/release-build-legion.sh linkd <os>/<arch>
 #
+# `build <os>/<arch>` reads $VERSION, $PI_LEGION_VERSION, $PI_ENVOY_VERSION, $LEGION_CONTRACT_ORDER,
+# $GITHUB_SHA and $GITHUB_WORKSPACE from the step's environment, and $PI_DISPATCH_VERSION when the
+# plan names a pi-dispatch to link beside the pair.  It writes out/ and assets/ of the checkout.
+#
 # The stamp is linked in as api.contractOrder, from which the daemon numbers each entry by its
 # rank, so a released daemon gives each entry the number every older build of main gave it. The
 # build refuses to start without one, before it reads the targets: an unstamped binary numbers its
