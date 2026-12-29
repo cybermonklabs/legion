@@ -78,6 +78,22 @@ func renderTaskLaunchBrief(snapshot dispatch.WorkflowSnapshot, attempt dispatch.
 			text.WriteString(r.Body)
 		}
 	}
+	for _, input := range attempt.Definition.DependencyInputs {
+		fmt.Fprintf(&text, "\n\nDependency %s", input.Issue)
+		if input.TaskKey != "" {
+			fmt.Fprintf(&text, " task %s", input.TaskKey)
+		}
+		if input.Repository != "" {
+			fmt.Fprintf(&text, " in %s", input.Repository)
+		}
+		if input.Revision != "" {
+			fmt.Fprintf(&text, " at revision %s", input.Revision)
+		}
+		text.WriteByte('.')
+		if input.Evidence != "" {
+			fmt.Fprintf(&text, "\n[Dispatch evidence](/api/v1/issues/%s/events?ids=%s)", url.PathEscape(input.Issue), url.QueryEscape(input.Evidence))
+		}
+	}
 	writeTaskBriefFindings(&text, snapshot, attempt)
 	for _, failure := range snapshot.CIFailures {
 		if failure.Fix != attempt.ID {
