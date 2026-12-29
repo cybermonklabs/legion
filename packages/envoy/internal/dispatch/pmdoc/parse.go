@@ -1152,9 +1152,14 @@ func parseImage(image *ast.Image, source []byte, footnotes map[int]string) (*Nod
 	}}}, nil
 }
 
+func wholeImage(link *ast.Link) (*ast.Image, bool) {
+	image, first := link.FirstChild().(*ast.Image)
+	return image, first && link.ChildCount() == 1
+}
+
 func linkedImage(link *ast.Link, href string, source []byte, footnotes map[int]string) (*Node, error) {
-	image, whole := link.FirstChild().(*ast.Image)
-	if !whole || link.ChildCount() != 1 || href == "" {
+	image, whole := wholeImage(link)
+	if !whole || href == "" {
 		return nil, nil
 	}
 	node, err := parseImage(image, source, footnotes)

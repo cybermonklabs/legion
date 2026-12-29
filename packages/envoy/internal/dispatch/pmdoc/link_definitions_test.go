@@ -42,7 +42,11 @@ func TestAWriteSpellsAReferenceLinkInline(t *testing.T) {
 		{"a definition behind a tab in a quote", "> See [t][r].\n>\n>\t[r]:/u\n", "> See [t](/u).\n"},
 		{"a definition behind a tab in a list item", "- See [t][r].\n\n\t[r]: /u\n", "- See [t](/u).\n"},
 		{"a definition behind three spaces", "See [t][r].\n\n   [r]: /u\n", "See [t](/u).\n"},
-		{"a definition only a linked image uses", "[![alt](/i.png)][ref]\n\n[ref]: /u\n", "![alt](/i.png)\n\n\\[ref]: /u\n"},
+		{"a definition only a linked image uses", "[![alt](/i.png)][ref]\n\n[ref]: /u\n", "[![alt](/i.png)](/u)\n"},
+		{"a definition only a linked image without a description uses", "[![](/i.png)][ref]\n\n[ref]: /u \"title\"\n", "[![](/i.png)](/u \"title\")\n"},
+		{"a definition only a link around two images uses", "[![a](/i.png)![b](/j.png)][ref]\n\n[ref]: /u\n", "![a](/i.png)![b](/j.png)\n\n\\[ref]: /u\n"},
+		{"a definition without an address that only a linked image uses", "[![alt](/i.png)][ref]\n\n[ref]: <>\n", "![alt](/i.png)\n\n\\[ref]: <>\n"},
+		{"a title of two lines a linked image uses in a heading", "# [![a](/i.png)][r] and [t][s]\n\n[r]: /u \"one\ntwo\"\n\n[s]: /v \"one\ntwo\"\n", "# [![a](/i.png)](/u \"one&#10;two\") and [t](/v \"one&#10;two\")\n"},
 		{"a definition whose label is longer than a use may be", "[" + label + "]: /u\n", "\\[" + label + "]: /u\n"},
 		{
 			"a definition in a typed block's footnote",

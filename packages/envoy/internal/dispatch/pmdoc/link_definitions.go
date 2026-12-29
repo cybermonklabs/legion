@@ -153,7 +153,7 @@ func readLinkDefinitions(root ast.Node, source []byte, pc parser.Context, budget
 			continue
 		}
 		switch {
-		case use.image || holdsText(node, source):
+		case use.keepsImage || holdsText(node, source):
 			used[use.label] = true
 			if broken.node == nil && use.breaksItsLine() {
 				broken = use
@@ -227,14 +227,15 @@ type referenceUse struct {
 	node               ast.Node
 	destination, title []byte
 	label              string
-	image              bool
+	keepsImage         bool
 }
 
 func referenceUseOf(node ast.Node) (referenceUse, bool) {
 	switch link := node.(type) {
 	case *ast.Link:
 		if link.Reference != nil {
-			return referenceUse{node, link.Destination, link.Title, util.ToLinkReference(link.Reference.Value), false}, true
+			_, whole := wholeImage(link)
+			return referenceUse{node, link.Destination, link.Title, util.ToLinkReference(link.Reference.Value), whole && len(link.Destination) > 0}, true
 		}
 	case *ast.Image:
 		if link.Reference != nil {
