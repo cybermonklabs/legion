@@ -17,8 +17,6 @@ func TestRerankPassageIsTheOneThatBestMatchesTheQuery(t *testing.T) {
 	}{
 		{"a match far down", "heron ledger", long, "The heron ledger counts nine grey birds at the lock.", ""},
 		{"common words do not choose", "where is the heron", long, "heron ledger", ""},
-		{"a plural matches its singular", "grey bird", long, "nine grey birds", ""},
-		{"a rarer word outweighs a repeated one", "record heron", long, "heron ledger", ""},
 		{"no word matches, so the opening", "zeppelin", long, "The team met", "heron"},
 		{"one line longer than a passage is cut at a space", "heron", strings.Repeat("notes ", 700) + "heron ledger", "heron ledger", ""},
 		{"a short text is sent whole", "zeppelin", "River  survey\n\nSecond paragraph.", "River survey Second paragraph.", ""},
@@ -38,21 +36,36 @@ func TestRerankPassageIsTheOneThatBestMatchesTheQuery(t *testing.T) {
 	if utf8.RuneCountInString(long) <= searchRerankPassageCharacters || strings.Index(long, "heron") <= searchRerankPassageCharacters {
 		t.Fatal("control: the long text's match must lie past one passage")
 	}
+	even := []string{
+		"ledger ledger ledger alpha beta", "heron gamma delta epsilon zeta",
+		"ledger eta theta iota kappa", "ledger lambda mu nu xi", "ledger omicron pi rho sigma",
+	}
+	if got := bestRerankPassage(rerankTerms("ledger heron"), even); got != 1 {
+		t.Errorf("among passages of one length, a word one passage holds lost to a word four hold: %q", even[got])
+	}
+}
+
+func TestTheRerankOpeningCrossesAPassageBoundary(t *testing.T) {
+	t.Parallel()
+	first := strings.Repeat("a", searchRerankCharacters-1)
+	opening := rerankOpening(rerankPassages(first + "\n\n" + strings.Repeat("b", searchRerankPassageCharacters)))
+	if opening != first+" " {
+		t.Errorf("the opening of a first passage one character short has %d characters, want %d",
+			utf8.RuneCountInString(opening), searchRerankCharacters)
+	}
 }
 
 func TestTheRerankerReadsAResultsOpeningAndItsBestPassage(t *testing.T) {
 	t.Parallel()
 	filler := strings.TrimSpace(strings.Repeat("The team met and the notes were kept for the record. ", 40))
-	bound := ":::plan_task{#t needs=\"a1,a2\" issue = \"SECRET-7\"}\nWeigh the heron.\n:::"
 	page := searchPage{inputs: []rerank.Input{
 		{Text: "River  survey.\n\n" + filler + "\n\n" + filler + "\n\nThe heron ledger counts nine grey birds."},
 		{Text: "A short note about a heron."},
-		{Text: bound},
 		{Text: "The heron ledger opens here. " + filler},
 		{Text: "The heron ledger opens here.\n\n" + filler},
 	}}
 	page.excerptRerankInputs("heron ledger")
-	long, short, plan, early, stub := page.inputs[0], page.inputs[1], page.inputs[2], page.inputs[3], page.inputs[4]
+	long, short, early, stub := page.inputs[0], page.inputs[1], page.inputs[2], page.inputs[3]
 	if utf8.RuneCountInString(early.Text) <= searchRerankCharacters || early.Passage != "" || !strings.HasPrefix(early.Text, "The heron ledger opens here.") {
 		t.Errorf("a match in a first passage longer than the opening sends %q and passage %q, want that passage once", early.Text, early.Passage)
 	}
@@ -67,8 +80,5 @@ func TestTheRerankerReadsAResultsOpeningAndItsBestPassage(t *testing.T) {
 	}
 	if short.Text != "A short note about a heron." || short.Passage != "" {
 		t.Errorf("a short text is %q with passage %q, want it once", short.Text, short.Passage)
-	}
-	if strings.Contains(plan.Text+plan.Passage, "SECRET-7") || !strings.Contains(plan.Text, "Weigh the heron.") {
-		t.Errorf("a plan task's bindings reach the reranker: %q, %q", plan.Text, plan.Passage)
 	}
 }

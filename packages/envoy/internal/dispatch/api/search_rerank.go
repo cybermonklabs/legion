@@ -11,9 +11,8 @@ import (
 )
 
 const (
-	searchRerankDepth          = 50
-	searchRerankCharacters     = 600
-	searchRerankReadCharacters = 160_000
+	searchRerankDepth      = 50
+	searchRerankCharacters = 600
 )
 
 const searchRerankUnavailableLine = "dispatch search: reranking gave no order, keeping the fused order"
@@ -43,7 +42,7 @@ func (p *searchPage) addRerankInput(kind, key, title, document, indexed string) 
 func (p *searchPage) excerptRerankInputs(query string) {
 	terms := rerankTerms(query)
 	for i := range p.inputs {
-		passages := rerankPassages(withoutPlanBindings(p.inputs[i].Text))
+		passages := rerankPassages(p.inputs[i].Text)
 		p.inputs[i].Text = rerankOpening(passages)
 		if best := bestRerankPassage(terms, passages); best > 0 {
 			p.inputs[i].Passage = passages[best]

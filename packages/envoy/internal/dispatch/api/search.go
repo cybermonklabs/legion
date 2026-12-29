@@ -326,28 +326,21 @@ func searchPresentPageAndTail(seen int, rerank bool) string {
 		snippetColumns = "r.position, indexed.rerank_text, "
 		payload, payloadInner = ", p.rerank_text, p.passage_id, p.own_lead", ", x.rerank_text"
 		passagePage = " and false"
-		lookup = fmt.Sprintf(`  -- search_items holds the text the worker last indexed. A write of an item queues it
-    -- (20261201082432's triggers) and the worker deletes that row in the same transaction that
-    -- rewrites the item's text (store.DrainSearchItemsQueue), so a queued item's indexed text can
-    -- be older than the item and must not reach the reranker: an issue then takes its own title.
-    -- Rebuild a document's index text from the current name, slug and body already in the page.
-    -- Posts use the caller-visible text. search_items.written_at is the issue's creation
-    -- time, which no write of the issue moves. The queue is asked about this row alone, through
-    -- search_items_queue_kind_item_id (20261218183802), so a long queue does not reach this read.
+		lookup = fmt.Sprintf(`  -- Each item's text in the form store's search item sources index it, built from the current
+    -- content and not read from search_items, whose row can be older than the item or written
+    -- before plan values were cut. search_without_plan_bindings cuts an issue's spec and a
+    -- document's body before search_document_text reads them. Posts use the caller-visible text.
   left join lateral (
-    select left(case r.kind
-      when 'issue' then coalesce((select si.text from search_items si
-                                   where si.kind = 'issue' and si.id = r.id
-                                     and not exists (select from search_items_queue sq
-                                                      where sq.kind = 'issue' and sq.item_id = r.id)
-                                   limit 1), search_text(txt.text))
+    select case r.kind
+      when 'issue' then search_text(r.id) || ' ' || search_text(txt.text) || E'\n' ||
+                        search_document_text(search_without_plan_bindings(coalesce(issue_embedding_spec(r.id), '')))
       when 'document' then search_text(ar.name) || ' ' || search_text(ar.slug) || E'\n' ||
                            search_document_text(search_without_plan_bindings(coalesce(txt.text, '')))
       else search_text(txt.text)
-    end, %[1]d) as rerank_text
-    where r.position <= %[2]d
+    end as rerank_text
+    where r.position <= %[1]d
   ) indexed on true
-`, searchRerankReadCharacters, searchRerankDepth)
+`, searchRerankDepth)
 	}
 	statement := fmt.Sprintf(`page as (
   %[6]sselect * from (select l.*, f.score, f.own_lead, f.passage_id, f.passage_score

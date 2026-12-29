@@ -352,9 +352,16 @@ func TestSearchRerankerReceivesNoPlanBindingToAPrivateIssue(t *testing.T) {
 		return reverseRerank(ctx, q, inputs)
 	})}
 	settleServed(t, rig.served)
-	for _, indexed := range []bool{false, true} {
-		if indexed {
+	for _, row := range []string{"none", "indexed", "stale"} {
+		switch row {
+		case "indexed":
 			drainSearchItems(t, t.Context(), rig.database)
+		case "stale":
+			written, err := rig.database.Pool.Exec(t.Context(), `update search_items set text = $2 where kind = 'issue' and id = $1`,
+				plain, ":::plan_task{#old owner=\"literal issue=\" issue=\"dispatch://"+producer+"\"}\n"+prose+"\n:::\n")
+			if err != nil || written.RowsAffected() != 1 {
+				t.Fatalf("write a row from before the cut: %v, %d rows", err, written.RowsAffected())
+			}
 		}
 		sent = nil
 		requireTaken(t, "a search by a caller who may not read the producer",
@@ -365,12 +372,12 @@ func TestSearchRerankerReceivesNoPlanBindingToAPrivateIssue(t *testing.T) {
 		}
 		if len(sent) != 8 || !strings.Contains(held[plain+" document"], prose) || !strings.Contains(held[afterAsk+" document"], prose) ||
 			!strings.Contains(held[braced+" document"], prose) || !strings.Contains(held[footnoted+" document"], prose) ||
-			indexed && !strings.Contains(held[plain+" issue"], prose) {
-			t.Fatalf("control, indexed=%t: the reranker got %+v, want each issue and its spec with the text of the plan task", indexed, sent)
+			!strings.Contains(held[plain+" issue"], prose) {
+			t.Fatalf("control, index row %s: the reranker got %+v, want each issue and its spec with the text of the plan task", row, sent)
 		}
 		for item, text := range held {
 			if strings.Contains(text, producer) || strings.Contains(text, privateTask) {
-				t.Errorf("indexed=%t: the reranker got a plan binding to an issue its caller may not read, of %s: %s", indexed, item, text)
+				t.Errorf("index row %s: the reranker got a plan binding to an issue its caller may not read, of %s: %s", row, item, text)
 			}
 		}
 	}

@@ -2,22 +2,12 @@ package api
 
 import (
 	"math"
-	"regexp"
 	"strings"
 	"unicode"
 	"unicode/utf8"
 )
 
 const searchRerankPassageCharacters = 1600
-
-var (
-	searchPlanNeeds = regexp.MustCompile(`needs[ \t]*=[ \t]*"[^"]*"`)
-	searchPlanIssue = regexp.MustCompile(`issue[ \t]*=[ \t]*"[^"]*"`)
-)
-
-func withoutPlanBindings(text string) string {
-	return searchPlanIssue.ReplaceAllString(searchPlanNeeds.ReplaceAllString(text, ""), "")
-}
 
 func eachRerankWord(text string, word func(string)) {
 	lower := strings.ToLower(text)
@@ -89,7 +79,7 @@ func bestRerankPassage(terms map[string]int, passages []string) int {
 }
 
 func rerankOpening(passages []string) string {
-	n, length := 0, 0
+	n, length := 0, -1
 	for n < len(passages) && length < searchRerankCharacters {
 		length += utf8.RuneCountInString(passages[n]) + 1
 		n++
@@ -99,45 +89,59 @@ func rerankOpening(passages []string) string {
 
 func rerankPassages(text string) []string {
 	var passages []string
-	held := ""
+	var held, paragraph strings.Builder
+	heldCharacters := 0
 	flush := func() {
-		if held != "" {
-			passages = append(passages, held)
-			held = ""
+		if heldCharacters > 0 {
+			passages = append(passages, held.String())
+			held.Reset()
+			heldCharacters = 0
 		}
 	}
-	add := func(paragraph string) {
-		for utf8.RuneCountInString(paragraph) > searchRerankPassageCharacters {
-			whole := runePrefix(paragraph, searchRerankPassageCharacters)
+	add := func() {
+		rest := paragraph.String()
+		paragraph.Reset()
+		for {
+			whole := runePrefix(rest, searchRerankPassageCharacters)
+			if len(whole) == len(rest) {
+				break
+			}
 			cut := strings.LastIndexByte(whole, ' ')
 			if cut < 0 || utf8.RuneCountInString(whole[:cut]) <= searchRerankPassageCharacters/2 {
 				cut = len(whole)
 			}
 			flush()
-			passages = append(passages, paragraph[:cut])
-			paragraph = strings.TrimSpace(paragraph[cut:])
+			passages = append(passages, rest[:cut])
+			rest = strings.TrimPrefix(rest[cut:], " ")
 		}
-		if paragraph == "" {
+		if rest == "" {
 			return
 		}
-		if held != "" && utf8.RuneCountInString(held)+1+utf8.RuneCountInString(paragraph) > searchRerankPassageCharacters {
+		characters := utf8.RuneCountInString(rest)
+		if heldCharacters > 0 && heldCharacters+1+characters > searchRerankPassageCharacters {
 			flush()
 		}
-		if held != "" {
-			held += " "
+		if heldCharacters > 0 {
+			held.WriteByte(' ')
+			heldCharacters++
 		}
-		held += paragraph
+		held.WriteString(rest)
+		heldCharacters += characters
 	}
-	var words []string
 	for line := range strings.SplitSeq(text, "\n") {
-		fields := strings.Fields(line)
-		if len(fields) == 0 && len(words) > 0 {
-			add(strings.Join(words, " "))
-			words = words[:0]
+		blank := true
+		for word := range strings.FieldsSeq(line) {
+			blank = false
+			if paragraph.Len() > 0 {
+				paragraph.WriteByte(' ')
+			}
+			paragraph.WriteString(word)
 		}
-		words = append(words, fields...)
+		if blank && paragraph.Len() > 0 {
+			add()
+		}
 	}
-	add(strings.Join(words, " "))
+	add()
 	flush()
 	if len(passages) == 0 {
 		return []string{""}
