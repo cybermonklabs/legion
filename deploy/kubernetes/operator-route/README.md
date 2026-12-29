@@ -71,6 +71,13 @@ repository changes. Pods started after that read the new file.
 A running pod keeps the files it started with until it restarts, because `pod.yml` mounts both by
 `subPath`, which the kubelet never refreshes.
 
+A gateway serves only the ids it was set up for and answers any other with 404, so on the gateway
+route run one `omp -p --model @<role> "Reply ok."` turn through the new `models.yml` for each new
+model id before applying.
+Run that turn at `--thinking off` too: for a turn with thinking off, the pinned Oh My Pi asks
+`claude-sonnet-5-6` for `between_tools` thinking, which the model refuses with a 400, so its entry
+in both model files sets `compat.supportsBetweenToolsThinking: false`.
+
 ### One provider
 
 An installation whose one provider is Anthropic runs as well. The steps below keep the roles that

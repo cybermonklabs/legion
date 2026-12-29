@@ -77,24 +77,29 @@ run at the head for them. The pod has no Docker; outside Bazel `tests3.Start` fa
 Envoy's Go tests start NATS in Docker, and the tests that need a Postgres read its address from the
 environment (`LEGION_TEST_PG_DSN` for the daemon's).
 Use PostgreSQL 18 with pgvector and `pg_textsearch` preloaded.
+A `go test` outside Bazel has no service, and uses a running nats-server with JetStream instead when
+`LEGION_TEST_NATS_URL` (its client URL) and `LEGION_TEST_NATS_MONITOR_URL` (its monitoring endpoint)
+are both set. Test binaries in one network namespace (every role of an issue pod shares the pod's)
+that name it by the same URL take it one test at a time, under any `-p`; on darwin, those that share
+`/tmp`. Give any other binary a server of its own.
+Where the host has `nats-server` 2.15.3 or later installed,
+start it as `nats-server -a 127.0.0.1 -js -p <port> -m <monitor port> -sd "$TMPDIR/nats" &`,
+and otherwise after `go -C packages/envoy build -o "$TMPDIR/nats-server" github.com/nats-io/nats-server/v2` with `GOWORK=off`
+(the nats-server `packages/envoy/go.mod` links: the nats-server fork's release, 2.15.4 with its interest-retention fixes),
+as `"$TMPDIR/nats-server" -a 127.0.0.1 -js -p <port> -m <monitor port> -sd "$TMPDIR/nats" &`,
+on ports no other role of the pod holds.
+That server must be 2.15.3 or later, and the daemon's `testnats` refuses an older one, naming the version its `/varz` reports:
+an older server's stream delete can start a cleanup of the account's directories after it answers,
+and a create that comes before that cleanup has run can lose its stream's directory to it.
+Both commands above end in `&` and start the server in the background:
+start the tests only once `curl -fsS http://127.0.0.1:<monitor port>/varz` succeeds, since `testnats` reads that version once and a read that fails fails the test.
+The tests of a published release also need the image helper and that release's nats-server: outside Bazel, build the helper (`go -C packages/envoy build -o <path> ./internal/testnats/cmd/natsimage`), name that absolute path in `LEGION_TEST_NATS_IMAGE_HELPER`, and set `TESTNATS_SERVER_<release>` (dots as underscores) to that release's nats-server by absolute path.
 The suites that run the real Oh My Pi or Claude Code skip unless `LEGION_TEST_OMP` or
 `LEGION_TEST_CLAUDE` names the pinned binary, and the Bun ones print no line saying so; the Oh My Pi
 suites of `packages/pi-envoy` and `packages/pi-legion` that need NATS read `LEGION_TEST_NATS_URL`
 too. On GitHub Actions they fail instead; a CI test leg whose tests read Oh My Pi gets the pin there
 from Bazel's declared repository of it (`//bazel/tools:omp`), and the tests that run Claude Code or
 Codex declare them as tools (`bazel/tools/defs.bzl`).
-
-A change worth a changelog line adds a fragment to each package it changes that
-`.github/changelog-packages` lists. Open the pull request first, since the fragment carries its
-number, then run, in the package:
-
-```sh
-"$(git rev-parse --show-toplevel)/scripts/fetch-ci-tool.sh" changie "${TMPDIR:-/tmp}/changie"
-"${TMPDIR:-/tmp}/changie" new --kind <Added|Changed|Removed|Fixed> --body '<text>' --custom Issue=pr<number>
-```
-
-Two such runs for one package and kind in the same second write one file, and the first entry is
-lost. The package's `.changie.yaml` header names the changie commands never to run there.
 
 After a merge of `main` that touched `bun.lock`, take one side whole
 (`git checkout origin/main -- bun.lock`), then run `bun install`. Commit what it writes only when
