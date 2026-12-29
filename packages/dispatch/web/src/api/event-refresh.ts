@@ -808,7 +808,16 @@ function issueWriteTargets(
   if (!created && titleOrStatus) {
     targets.push(pinnedRow(key));
   }
-  if (!created && (moved("title") || priorityMoved || moved("assignee") || moved("parent"))) {
+  if (
+    !created &&
+    (closed ||
+      moved("title") ||
+      moved("status") ||
+      moved("closed_at") ||
+      priorityMoved ||
+      moved("assignee") ||
+      moved("parent"))
+  ) {
     targets.push(inboxThreadRowsOf(key));
   }
 
