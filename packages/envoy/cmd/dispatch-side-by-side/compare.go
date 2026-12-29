@@ -118,6 +118,8 @@ type comparer struct {
 	// the same: a time in a text is written without its fraction's last zeros, so two such texts can have
 	// two sizes.
 	textSizes map[[2]string]bool
+	// movedTexts are those of these texts in which such a time moves what follows it.
+	movedTexts []movedText
 	// accepted are the differences the subject accepts, here those that hold at the request being compared,
 	// and counted how many rows each let pass.
 	accepted      []acceptance
@@ -727,6 +729,7 @@ func (c *comparer) values(prefix, pointer string, left, right any, leftOut map[s
 			differ(where, render(left), render(right))
 			return
 		}
+		r = c.placedBlocks(l, r)
 		for k := range max(len(l), len(r)) {
 			step := pointer + "/" + strconv.Itoa(k)
 			switch {

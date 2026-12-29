@@ -13,6 +13,7 @@ go_library(
         "lists.go",
         "main.go",
         "mixrule.go",
+        "places.go",
         "plan.go",
         "private.go",
         "procs.go",

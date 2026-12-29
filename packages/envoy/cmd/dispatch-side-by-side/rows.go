@@ -459,7 +459,7 @@ func (c *comparer) sameColumn(shape tableShape, column string, l, r any) bool {
 	if same && shape.Name+"."+column == "artifact_versions.markdown" {
 		left, _ := l.(string)
 		right, _ := r.(string)
-		c.textSizes[[2]string{strconv.Itoa(len(left)), strconv.Itoa(len(right))}] = true
+		c.learnTexts(left, right)
 	}
 	return same
 }
