@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -390,5 +391,33 @@ func TestCommandBarSaysWhyItWritesNoAskBlockIntoADocument(t *testing.T) {
 	}
 	if got, want := w.replies(t, path), "I write no ask block into a document, because an ask block there opens an ask to people."; got != want {
 		t.Fatalf("reply = %q, want %q", got, want)
+	}
+}
+
+func TestCommandBarRefusesADirectEditThatTakesEveryBlockOut(t *testing.T) {
+	t.Parallel()
+	w := newCommandWitness(t)
+	issue := createInteractionIssue(t, w.alice, commandWitnessProject, "CSV export keeps files", blocksDocument)
+	picks := map[string]string{"document": issue.PrimaryArtifactID}
+	for index := range topLevelBlockIDs(t, w.alice, issue.PrimaryArtifactID) {
+		picks["do:"+strconv.Itoa(index)] = "remove"
+	}
+	startChangePlanner(t, w.server, &scriptedDecisions{yes: []string{"op:document", "direct"}, picks: picks},
+		`{"parts":[{"id":"1","summary":"This takes every block out.","blocks":[]}]}`)
+	path := w.ask(t, goingRunInput{Words: "edit the spec directly: take everything out", Line: "do",
+		Context: &goingContextInput{Path: "/issues/" + issue.Key + "/spec", Issue: issue.Key, Project: commandWitnessProject}})
+	run := testwait.Until(t, "the run to plan or answer", func() (goingRunWithPlan, bool) {
+		run := decodeBody[goingRunWithPlan](t, dispatchRequest(t, w.alice, http.MethodGet, path, nil, ""))
+		return run, run.State == "waiting" || run.State == "done" || run.State == "failed"
+	})
+	if run.State != "done" || run.Plan != nil {
+		t.Fatalf("a direct edit that empties the document ended %q with the plan %+v", run.State, run.Plan)
+	}
+	if got, want := w.replies(t, path), "That takes every block out of spec.md, and a document keeps some text. Say what it should hold instead."; got != want {
+		t.Fatalf("reply = %q, want %q", got, want)
+	}
+	f := blocksFixture{commandWitness: w, issue: issue.Key, artifact: issue.PrimaryArtifactID}
+	if got := f.text(t); got != blocksDocument {
+		t.Fatalf("the refused edit changed the document: %q", got)
 	}
 }

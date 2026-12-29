@@ -47,6 +47,9 @@ func (b *planBackend) observeRewrite(ctx context.Context, issue model.Issue, art
 		}
 		return goingplan.Observation{}, err
 	}
+	if strings.TrimSpace(found.Markdown) == "" {
+		return goingplan.Observation{}, emptiedRefusal(artifact.Name)
+	}
 	base.Token = found.Token
 	if base.Approved, err = b.approvalVoided(ctx, artifact); err != nil {
 		return goingplan.Observation{}, err
@@ -57,6 +60,11 @@ func (b *planBackend) observeRewrite(ctx context.Context, issue model.Issue, art
 	}
 	after := goingplan.BlockEditsAfter{Title: title, Summary: summary, VoidsApproval: base.Approved, Project: artifact.Project}
 	return blockEditsShown(issue, artifact, base, edits, found.Now, after), nil
+}
+
+func emptiedRefusal(name string) goingplan.Refusal {
+	return goingplan.Refusal{Reason: "a direct edit cannot take every block out of a document",
+		Plain: "That takes every block out of " + name + ", and a document keeps some text. Say what it should hold instead."}
 }
 
 func (b *planBackend) approvalVoided(ctx context.Context, artifact model.Artifact) (*goingplan.VoidedApproval, error) {
@@ -132,9 +140,6 @@ func writtenRuns(tree *pmdoc.Node, rewrite goingplan.Rewrite) ([]goingEditRun, e
 	for _, written := range rewrite.Runs {
 		total += written.Blocks
 		runs = append(runs, goingEditRun{Before: written.Before, After: written.After, Previous: written.Previous, Next: written.Next, Blocks: []string{}})
-	}
-	if total == 0 {
-		return runs, nil
 	}
 	if tree == nil {
 		return nil, errors.New("the direct edit stored no document tree")
@@ -229,13 +234,6 @@ type restoredPlace struct {
 }
 
 func (s *server) restoredEdit(ctx context.Context, artifactID string, runs []goingEditRun) (markdown, token string, found bool, err error) {
-	if len(runs) == 1 && len(runs[0].Blocks) == 0 && runs[0].PreviousBlock == "" && runs[0].NextBlock == "" {
-		markdown, token, err := s.deps.Docs.TextWithToken(ctx, artifactID)
-		if err != nil || strings.TrimSpace(markdown) != "" {
-			return "", "", false, err
-		}
-		return runs[0].Before + "\n", token, true, nil
-	}
 	edits, places, named := restoredEdits(runs)
 	if !named {
 		return "", "", false, nil
