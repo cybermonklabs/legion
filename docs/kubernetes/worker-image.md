@@ -279,8 +279,8 @@ It carries:
   A Playwright bump fails this check if its WebKit needs a library the image lacks.
 
 - Liberation Sans, Liberation Serif and Liberation Mono from Debian trixie's `fonts-liberation`, the only fonts fontconfig finds in the image, and fontconfig rules at `/etc/fonts/local.conf` (`packages/daemon/docker/fonts/local.conf`) that give `sans-serif` and `system-ui` Liberation Sans, `serif` Liberation Serif and `monospace` Liberation Mono:
-  with those fonts alone, fontconfig gives Liberation Mono to `sans-serif`, `serif` and `system-ui`, and Chrome draws CSS `system-ui`, and every font stack that falls back to it, in a monospace font.
-  The build fails unless `fc-match` names the right font for each of the four (`packages/daemon/docker/fonts/check.sh`).
+  without them, fontconfig would give Liberation Mono to `sans-serif`, `serif` and `system-ui`, and with them Chrome draws CSS `system-ui`, and every font stack that falls back to it, in Liberation Sans.
+  The build fails if `fc-match` exits non-zero or names another font for any of the four (`packages/daemon/docker/fonts/check.sh`).
 
 - a generic toolchain for the repositories the workers work, specific to none of them:
   `uv` and `uvx`; `node`, `npm`, `npx` and `corepack` from Node 24 LTS, with `pnpm`, `pnpx`, `yarn` and `yarnpkg` linked to corepack's shims (the links `corepack enable` would write, which uid 1000 cannot);
