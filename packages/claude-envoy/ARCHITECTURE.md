@@ -13,6 +13,8 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   In a Legion pane, `legion claude-bridge` takes the deliveries instead.
 
 - The build makes each role's Claude Code plugin from the sources an Oh My Pi role uses: pi-shared's role skill table, pi-legion's `agents/` and the pinned community skill releases.
+  `LEGION_HOOKS` and `writeLegionHooks` in `scripts/build.ts` write the Legion hooks to `legion/roles/<role>/legion/hooks/hooks.json`.
+  The shared `hooks/hooks.json` is for hooks that can run on a plain install, where there is no `legion` server.
 
 - The Codex plugin is a package of its own: Codex's validator refuses a manifest naming its hooks file, so its hooks sit where Claude Code reads its own, and an npm install takes a package's root.
 
@@ -96,6 +98,10 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   A side question that is still queued at the stop is refused, and the stop waits at most 250 ms for the post of that refusal.
   In Claude Code the stop first closes the mod link, which ends a run that the mod has not answered yet with an error, so there it waits, within the same 3 s, for the post that says so.
   An answer that comes after the stop is still posted and recorded while the process lives, as when one thread of a shared Codex server ends: without its record, the thread that opens again would not know the message.
+
+- Subscribe to the session's relay subject before registering its ID.
+  In Claude Code, read the ID from the shared `SessionIdentity` at each use, since `/clear` opens a new session ID.
+  Pass the original NATS `Msg` to the relay's consumer because an object spread drops its `data`, `headers` and `reply` getters.
 
 - In a Codex pod, Envoy registration, NATS subjects and Dispatch use the pod's recorded session because Cipher trades only for that session.
   The launcher names the Codex process that may register, including when Codex runs its app server in that process instead of using a shared daemon.
