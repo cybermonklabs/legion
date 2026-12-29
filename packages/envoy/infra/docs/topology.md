@@ -18,6 +18,7 @@ bucket `envoy_presence`, and an apply over the bucket nats.go makes with those s
 rollup headers off and changes nothing else.
 None of the three has a byte limit.
 The table also holds `envoy_fanout`, its eight row readers, and `envoy_fanout_liveness`.
+`envoy_fanout`'s byte limit, 8,704 MiB, holds every key of ten times today's load at the stored size of its largest message.
 After the stores, apply creates the sixteen named log readers on `ENVOY_NOTIFICATIONS` without changing that stream's configuration.
 `ENVOY_MARK_OWNERS` is a comma-separated list of the stack's mark owners; an empty value adds no owner reader.
 Each listed owner adds its `marks-<owner>` reader on `KV_envoy_fanout`, filtered to `$KV.envoy_fanout.mail.<owner>.*`.

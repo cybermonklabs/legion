@@ -789,7 +789,7 @@ client on the server gets, other listeners' durable push deliveries included. Se
 
 The auth service handles `operator`, `probe`, `jsread`, `stepdown`, `ossv-find`,
 `ossv-find-consumers`, `topology`, `consumer-age`, `consumer-drill`, `capture-read`, `audit-read`,
-`audit-drill`, `audit-drill-control` and `proof-frontier` entries of `BROKER_NATS_SERVICES`; on a hub with the auth callout, none of those
+`audit-drill`, `audit-drill-control`, `fanout`, `fanout-answer` and `proof-frontier` entries of `BROKER_NATS_SERVICES`; on a hub with the auth callout, none of those
 entries configures a static user. List `operator` and
 `probe` at most once each, as `operator/-/*=<account>` and `probe/-/*=<account>`. List
 `jsread/-/*=<account>` for each account the deployment's Legion pods run under, and
@@ -830,8 +830,18 @@ service instead: a `gcp:NatsHub` or `gcp:ClusteredNatsHub` user with `clickHouse
 ([The hub's users](nats-hub.md#the-hubs-users)) holds the same grant, and the reader connects
 by that user's seed. The CONNECT user selects the grant for the account's
 verified token: `stepdown` for a step-down entry, `capture-read` for a capture entry, `audit-drill`
-or `audit-drill-control` for a drill entry of that name, and
-`service` for the other service entries.
+or `audit-drill-control` for a drill entry of that name, `fanout` or `fanout-answer` for a fan-out
+entry of that name, and `service` for the other service entries.
+
+Fan-out lists `fanout/-/*=system:serviceaccount:<namespace>:<name>` and `fanout-answer/-/*=` with the
+same account, and signs in as each kind with its CONNECT user beside the account's projected token.
+`fanout` gets `natsgrant.Fanout`, the storing grant, with `_INBOX_envoy._fanout` as its inbox
+prefix. `fanout-answer` gets `natsgrant.FanoutAnswer`, which hears `envoy.fanout.ask` and answers
+only under the listeners' and Dispatch's reply prefixes for it. At the first hold and at
+containment ([the account layout](nats-hub.md#the-account-layout)) `fanout` sits in `FANOUT` and
+`fanout-answer` in `CLIENTS`. Each kind takes no machine id, `*` alone as its scope, and a
+Kubernetes service account. The auth service ends each of their logins at most ten minutes after
+the hub's request (`natsgrant.MailLoginLife`).
 
 ### Operator grant
 
