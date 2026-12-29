@@ -143,8 +143,13 @@ Each step prints `== <step>` and `ok <step>`, or `FAIL <step>: <why>` and ends t
   and the stream stores each on the session's own subject.
 - `stand-in-auth`: the stand-in refused no App JWT and no installation token of Dispatch's.
 - `shutdown`: `envoy-dispatch` exits by itself within 10 seconds of SIGTERM, and it released the hold
-  of the merge-state reader first, so another process reads at once and not after the hold runs out.
-- `query-pace`: no two merge-state queries of the run reached the stand-in less than 3 seconds apart.
+  of the merge-state reader first. Another process tries to take the hold every 10 seconds, so it
+  gets it then and not after the hold runs out, and waits 10 more before its first query.
+- `query-pace`: no two merge-state queries of the run reached the stand-in less than 3 seconds apart,
+  so no two came together. The run does not prove the pace of 4 seconds, because its queries come
+  about 5 seconds apart: the rows of the hourly limit in `internal/mergestate/load_test.go` do.
+
+The run fails at its end, by the name of the step, when a step up to the last one did not run.
 
 No setting shortens the confirmation, so the run waits at the code's own timers: its fixed waits
 alone are two 90-second quiet windows and two confirmations of at least 60 seconds each.
@@ -2248,8 +2253,10 @@ where no model can be called, and production's embedder does not answer a develo
   production's as deleted. Each block's stored text is checked against the database's own rows
   once the server has run, not read back through it: the card reads those rows, no route serves
   them, and the text route renders the document service's tree, which answers an empty document
-  here. A status, assignee, claim holder, child's status, document text, block text or body that
-  differs from production's read is UNKNOWN.
+  here. That check reads the view `document_block_history`. Where the build's migrations made none,
+  it makes the view from the migration's own file and rolls that back, so a later build can still
+  migrate the database. A status, assignee, claim holder, child's status, document text, block
+  text or body that differs from production's read is UNKNOWN.
 - `ask` first checks that the frozen answers can seed every question as the server takes them: a
   line with no words or no read, a degraded read, a read with no `took_ms` of zero or more, a
   question named twice, and a question with no answer are UNKNOWN before any server starts. It
