@@ -55,6 +55,17 @@ function inScope(root: HTMLElement | null, target: EventTarget | null): boolean 
   return target instanceof Node && scope?.contains(target) === true;
 }
 
+function inAView(root: HTMLElement | null, target: EventTarget | null): boolean {
+  return (
+    inScope(root, target) ||
+    (target instanceof Element && target.closest(`[${PANE_ATTRIBUTE}]`) !== null)
+  );
+}
+
+function around(root: HTMLElement | null, target: EventTarget | null): boolean {
+  return root !== null && target instanceof Node && target.contains(root) && !inScope(root, target);
+}
+
 export interface OpenedSubagent {
   readonly back: () => void;
   readonly child: OpenableSubagent | null;
@@ -99,7 +110,6 @@ export function useOpenedSubagent({
       const { hash, pathname, search, state } = location;
       const shown = marks(state);
       const own = shown.find(({ session }) => session === sessionId);
-      if (own?.id === subagent.id) return;
       const next =
         own === undefined
           ? [...shown, { id: subagent.id, session: sessionId }]
@@ -149,12 +159,12 @@ export function useOpenedSubagent({
   useEffect(() => {
     if (!opened || !front) return;
     const note = (event: Event) => {
-      used.current = inScope(root.current, event.target);
+      if (inAView(root.current, event.target)) used.current = inScope(root.current, event.target);
     };
     const leave = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented) return;
       const inView = inScope(root.current, event.target);
-      if (!inView && !(event.target === document.body && used.current)) return;
+      if (!inView && !(around(root.current, event.target) && used.current)) return;
       event.preventDefault();
       backNow.current();
     };
