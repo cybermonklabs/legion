@@ -34,6 +34,38 @@ export function identityFromCard(binding: Binding, content: string): HandledIden
   };
 }
 
+export type LegacyEnd<Row> =
+  | { readonly kind: "shown"; readonly row?: Row | undefined }
+  | { readonly kind: "stopped"; readonly at: number };
+
+/** What a release without records left of a person's message. Only a note says which attempt it is of. */
+export type LegacyTrace<Row> =
+  | { readonly kind: "noted"; readonly attempt: number }
+  | LegacyEnd<Row>;
+
+/**
+ * How each attempt of a message ended, or undefined where it was only noted. Such a release notes an
+ * attempt before Dispatch gives it, so what it showed is of the oldest attempt that has no end yet,
+ * and a Stop ended each of them.
+ */
+export function legacyAttempts<Row>(
+  traces: Iterable<LegacyTrace<Row>>
+): ReadonlyMap<number, LegacyEnd<Row> | undefined> {
+  const ends = new Map<number, LegacyEnd<Row> | undefined>();
+  const open: number[] = [];
+  for (const trace of traces) {
+    if (trace.kind === "noted") {
+      if (ends.has(trace.attempt)) continue;
+      ends.set(trace.attempt, undefined);
+      open.push(trace.attempt);
+      continue;
+    }
+    const ended = trace.kind === "shown" ? [open.shift() ?? 1] : open.splice(0);
+    for (const attempt of ended) ends.set(attempt, trace);
+  }
+  return ends;
+}
+
 export function needsLegacyTakeover(view: RecordView, current: TakeoverCheckpoint): boolean {
   const previous = view.initialization?.checkpoint;
   if (previous === undefined) return true;

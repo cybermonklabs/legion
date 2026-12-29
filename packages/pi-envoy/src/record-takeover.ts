@@ -3,6 +3,8 @@ import { decideDelivery, type HandledIdentity } from "@legion/envoy-client/host/
 import {
   computeLegacyTakeover,
   type LegacyTakeoverInput,
+  type LegacyTrace,
+  legacyAttempts,
   needsLegacyTakeover,
 } from "@legion/envoy-client/host/legacy-takeover";
 import type {
@@ -19,7 +21,7 @@ import type {
 } from "@legion/envoy-client/host/records";
 import { relayPosition } from "@legion/envoy-client/host/saved-follows";
 import { rememberedTopics } from "@legion/envoy-client/stream-topics";
-import { customEntries } from "@legion/pi-shared/custom-entry";
+import { customData, customEntries } from "@legion/pi-shared/custom-entry";
 import { HANDLED_ATTEMPT_ENTRY } from "@legion/pi-shared/dispatch-user-turn";
 import { stringField } from "@legion/pi-shared/read-once";
 import { commandReceipts } from "./dispatch-command-receipts";
@@ -44,34 +46,107 @@ function personIdentity(
   { sessionId }: Binding,
   id: string,
   attempt: number,
-  mode: (typeof MODES)[number]
+  mode: (typeof MODES)[number],
+  editedAt?: string
 ): HandledIdentity {
   return {
     sessionId,
     source: "dispatch",
     dedupeKey: `agent.${sessionId}.${id}:${mode}`,
-    person: { resource: "message", id, attempt, mode, target: `session:${sessionId}` },
+    person: {
+      resource: "message",
+      id,
+      attempt,
+      mode,
+      target: `session:${sessionId}`,
+      ...(editedAt === undefined ? {} : { edited_at: editedAt }),
+    },
   };
 }
 
-function writtenAt({ entry }: StoredRow, otherwise: number): number {
+function writtenAt({ entry }: { readonly entry: unknown }, otherwise: number): number {
   const at = Date.parse(stringField(entry, "timestamp") ?? "");
   return Number.isNaN(at) ? otherwise : at;
 }
 
-function settledMessages(entries: readonly unknown[], sessionId: string): ReadonlySet<string> {
-  const settled = new Set<string>();
-  for (const taken of customEntries(entries, MESSAGE_TAKEN_ENTRY)) {
-    const id = stringField(taken, "message_id");
-    if (id !== undefined && stringField(taken, "session_id") === sessionId) settled.add(id);
+interface PrintedCard {
+  readonly identity: HandledIdentity;
+  readonly stored: StoredRow;
+}
+
+function printedCards(
+  { sessionId }: Binding,
+  { cards, entries }: JournalSurvey
+): readonly PrintedCard[] {
+  const keysByEvent = new Map<string, string>();
+  for (const data of customEntries(entries, REPLAY_DELIVERED_ENTRY)) {
+    const eventId = stringField(data, "event_id");
+    const dedupeKey = stringField(data, "dedupe_key");
+    if (eventId !== undefined && dedupeKey !== undefined) keysByEvent.set(eventId, dedupeKey);
   }
-  for (const stop of customEntries(entries, STOP_WITHDRAWN_ENTRY)) {
+  return cards.flatMap((stored) => {
+    const printed = cardIdentity(sessionId, stored.entry);
+    if (printed === undefined) return [];
+    const dedupeKey = printed.dedupeKey ?? keysByEvent.get(printed.eventId ?? "");
+    return [
+      { stored, identity: { ...printed, ...(dedupeKey === undefined ? {} : { dedupeKey }) } },
+    ];
+  });
+}
+
+type PlacedTrace = readonly [ordinal: number, trace: LegacyTrace<StoredRow>];
+
+/** What the older plugin left of each message of which it noted an attempt, in the journal's order. */
+function personTraces(
+  { sessionId }: Binding,
+  { entries, tagged }: JournalSurvey,
+  cards: readonly PrintedCard[],
+  now: number
+): ReadonlyMap<string, readonly LegacyTrace<StoredRow>[]> {
+  const found = new Map<string, PlacedTrace[]>();
+  for (const [ordinal, entry] of entries.entries()) {
+    const data = customData(entry, HANDLED_ATTEMPT_ENTRY);
+    const id = stringField(data, "message_id");
+    const attempt =
+      typeof data === "object" && data !== null && "attempt" in data ? data.attempt : undefined;
+    if (id === undefined || typeof attempt !== "number") continue;
+    if (!Number.isSafeInteger(attempt) || attempt < 1) continue;
+    const noted: PlacedTrace = [ordinal, { kind: "noted", attempt }];
+    const traces = found.get(id);
+    if (traces === undefined) found.set(id, [noted]);
+    else traces.push(noted);
+  }
+  if (found.size === 0) return new Map();
+  const add = (id: unknown, ...placed: PlacedTrace): void => {
+    if (typeof id === "string") found.get(id)?.push(placed);
+  };
+  for (const [ordinal, entry] of entries.entries()) {
+    const taken = customData(entry, MESSAGE_TAKEN_ENTRY);
+    if (stringField(taken, "session_id") === sessionId) {
+      add(stringField(taken, "message_id"), ordinal, { kind: "shown" });
+    }
+    const stop = customData(entry, STOP_WITHDRAWN_ENTRY);
     const ids: unknown =
       typeof stop === "object" && stop !== null && "messageIds" in stop ? stop.messageIds : [];
     if (!Array.isArray(ids)) continue;
-    for (const id of ids) if (typeof id === "string" && id !== "") settled.add(id);
+    for (const id of ids) add(id, ordinal, { kind: "stopped", at: writtenAt({ entry }, now) });
   }
-  return settled;
+  for (const row of tagged) {
+    add(tagOf(row), entryLocation(row.row).ordinal, { kind: "shown", row });
+  }
+  const personKey = `agent.${sessionId}.`;
+  for (const { identity, stored: row } of cards) {
+    const key = identity.dedupeKey;
+    if (key?.startsWith(personKey) !== true) continue;
+    const id = key.slice(personKey.length, key.lastIndexOf(":"));
+    add(id, entryLocation(row.row).ordinal, { kind: "shown", row });
+  }
+  return new Map(
+    [...found].map(([id, traces]) => [
+      id,
+      traces.toSorted(([one], [other]) => one - other).map(([, trace]) => trace),
+    ])
+  );
 }
 
 async function coveringReceipt(
@@ -162,29 +237,18 @@ export async function takeOverRecords(
 async function takeoverBatch(
   records: EntryRecords,
   view: RecordView,
-  { entries, cards, tagged }: JournalSurvey,
+  survey: JournalSurvey,
   checkpoint: TakeoverCheckpoint,
   now: number
 ): Promise<HostRead<readonly HostRecord[]>> {
   const { binding } = records;
-  const typed = new Map<string, StoredRow>();
-  const attempts = customEntries(entries, HANDLED_ATTEMPT_ENTRY).flatMap((data) => {
-    const id = stringField(data, "message_id");
-    const attempt =
-      typeof data === "object" && data !== null && "attempt" in data ? data.attempt : undefined;
-    return id !== undefined &&
-      typeof attempt === "number" &&
-      Number.isSafeInteger(attempt) &&
-      attempt > 0
-      ? [{ id, attempt }]
-      : [];
-  });
-  const ids = new Set(attempts.map(({ id }) => id));
-  for (const row of ids.size === 0 ? [] : tagged) {
-    const tag = tagOf(row);
-    if (tag !== undefined && ids.has(tag)) typed.set(tag, row);
-  }
-  const covering = await coveringReceipt(records, [...cards, ...typed.values()]);
+  const { entries } = survey;
+  const cards = printedCards(binding, survey);
+  const traces = personTraces(binding, survey, cards, now);
+  const lines = [...traces.values()]
+    .flat()
+    .flatMap((trace) => (trace.kind === "shown" && trace.row !== undefined ? [trace.row] : []));
+  const covering = await coveringReceipt(records, [...survey.cards, ...lines]);
   if (covering.kind === "unavailable") return covering;
   const effect = (stored: StoredRow): DurableEffect | undefined =>
     covering.kind === "found"
@@ -196,28 +260,27 @@ async function takeoverBatch(
         }
       : undefined;
 
-  const settled = settledMessages(entries, binding.sessionId);
-  const people: { readonly identity: HandledIdentity; readonly evidence?: LegacyEvidence }[] = [];
-  for (const { id, attempt } of attempts) {
-    const row = typed.get(id);
+  const evidenceOf = (id: string, row: StoredRow | undefined): LegacyEvidence => {
     const shown = row === undefined ? undefined : effect(row);
-    const taken: LegacyEvidence = {
+    if (shown !== undefined) return { kind: "conversation", effect: shown };
+    return {
       kind: "take",
       source: OLDER_PLUGIN,
       fingerprint: id,
       ...(row === undefined ? {} : { takenAt: writtenAt(row, now) }),
     };
-    const evidence: LegacyEvidence | undefined =
-      shown !== undefined
-        ? { kind: "conversation", effect: shown }
-        : row !== undefined || settled.has(id)
-          ? taken
-          : undefined;
-    for (const mode of MODES) {
-      people.push({
-        identity: personIdentity(binding, id, attempt, mode),
-        ...(evidence === undefined ? {} : { evidence }),
-      });
+  };
+  const people: { readonly identity: HandledIdentity; readonly evidence?: LegacyEvidence }[] = [];
+  for (const [id, left] of traces) {
+    for (const [attempt, end] of legacyAttempts(left)) {
+      const stoppedAt = end?.kind === "stopped" ? new Date(end.at).toISOString() : undefined;
+      const row = end?.kind === "shown" ? end.row : undefined;
+      for (const mode of MODES) {
+        people.push({
+          identity: personIdentity(binding, id, attempt, mode, stoppedAt),
+          ...(end === undefined ? {} : { evidence: evidenceOf(id, row) }),
+        });
+      }
     }
   }
 
@@ -240,17 +303,7 @@ async function takeoverBatch(
 
   const batch: HostRecord[] = [];
   const imported = new Set<string>();
-  const keysByEvent = new Map<string, string>();
-  for (const data of customEntries(entries, REPLAY_DELIVERED_ENTRY)) {
-    const eventId = stringField(data, "event_id");
-    const dedupeKey = stringField(data, "dedupe_key");
-    if (eventId !== undefined && dedupeKey !== undefined) keysByEvent.set(eventId, dedupeKey);
-  }
-  for (const stored of cards) {
-    const printed = cardIdentity(binding.sessionId, stored.entry);
-    if (printed === undefined) continue;
-    const dedupeKey = printed.dedupeKey ?? keysByEvent.get(printed.eventId ?? "");
-    const identity = dedupeKey === undefined ? printed : { ...printed, dedupeKey };
+  for (const { identity, stored } of cards) {
     const exact = JSON.stringify([identity.source, identity.sender, identity.eventId]);
     if (imported.has(exact)) continue;
     imported.add(exact);
