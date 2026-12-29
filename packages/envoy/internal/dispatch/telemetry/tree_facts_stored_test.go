@@ -35,14 +35,13 @@ func holdTreeFactsRefresh(t *testing.T, store *telemetrytest.Store) {
 	}
 }
 
-func stopRefreshes(t *testing.T, store *telemetrytest.Store, views ...string) {
+func stopAndGuardRefreshes(t *testing.T, store *telemetrytest.Store, views ...string) {
 	t.Helper()
+	stopRefreshes(t, store, views...)
 	admin := store.Client(telemetrytest.Admin)
-	for _, command := range []string{"STOP", "WAIT"} {
-		for _, view := range views {
-			if err := admin.Exec(t.Context(), "SYSTEM "+command+" VIEW events."+view); err != nil {
-				t.Fatalf("%s events.%s: %v", command, view, err)
-			}
+	for _, view := range views {
+		if err := admin.Exec(t.Context(), "SYSTEM WAIT VIEW events."+view); err != nil {
+			t.Fatalf("WAIT events.%s: %v", view, err)
 		}
 	}
 	const catalog = "SELECT database, name, if(target_table = '', '', concat(target_database, '.', target_table)) AS target, create_table_query AS query " +
@@ -192,7 +191,7 @@ func TestTheStoredTreeFactsEqualTheLiveViews(t *testing.T) {
 			t.Fatalf("%s: %v", sql, err)
 		}
 	}
-	stopRefreshes(t, store, timelineRefresh, timelineReconcile, ciRefresh, ciDue, segmentsRefresh, blockerWaitsRefresh, blockedByEdgesRefresh)
+	stopAndGuardRefreshes(t, store, timelineRefresh, timelineReconcile, ciRefresh, ciDue, segmentsRefresh, blockerWaitsRefresh, blockedByEdgesRefresh)
 
 	text, err := telemetry.SchemaFiles.ReadFile(treeFactsSchema)
 	if err != nil {
