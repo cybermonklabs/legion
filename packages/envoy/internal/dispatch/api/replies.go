@@ -431,7 +431,7 @@ func (s *server) readMyReplies(r *http.Request, caller model.Actor, read myRepli
 		replyArgs := append(withAfter(myRepliesPageArgs(args, reach, from), after), refs.VisibilityArg(caller))
 		first.Queue(pageQuery, replyArgs...).Query(func(rows pgx.Rows) error {
 			var err error
-			replyRows, answered, err = s.scanMyReplyRows(rows)
+			replyRows, answered, err = s.scanMyReplyRows(ctx, rows)
 			return err
 		})
 	}
@@ -565,11 +565,11 @@ func myRepliesOrderOf(state string, row displaymodel.MyReplyRow) time.Time {
 	return row.Reply.CreatedAt
 }
 
-func (s *server) scanMyReplyRows(rows pgx.Rows) ([]displaymodel.MyReplyRow, map[string]struct{}, error) {
+func (s *server) scanMyReplyRows(ctx context.Context, rows pgx.Rows) ([]displaymodel.MyReplyRow, map[string]struct{}, error) {
 	read := []displaymodel.MyReplyRow{}
 	var answered map[string]struct{}
 	for rows.Next() {
-		row, answerWrite, err := scanMyReplyRow(rows, s.deps.Origins)
+		row, answerWrite, err := scanMyReplyRow(ctx, rows, s.deps.Origins)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -587,7 +587,7 @@ func (s *server) scanMyReplyRows(rows pgx.Rows) ([]displaymodel.MyReplyRow, map[
 	return read, answered, nil
 }
 
-func scanMyReplyRow(scanned pgx.Row, origins text.Origins) (displaymodel.MyReplyRow, bool, error) {
+func scanMyReplyRow(ctx context.Context, scanned pgx.Row, origins text.Origins) (displaymodel.MyReplyRow, bool, error) {
 	var row displaymodel.MyReplyRow
 	var issueKey, issueTitle, project, slug, name, replyID, askType *string
 	var subject, body string
@@ -628,7 +628,6 @@ func scanMyReplyRow(scanned pgx.Row, origins text.Origins) (displaymodel.MyReply
 	row.Project = &projectKey
 	row.ReadThrough = &readThrough
 	row.Version = &version
-	row.Subject, row.SubjectPiece = refs.FirstLine(subject, origins)
 	if replyID != nil {
 		row.Reply.ID = *replyID
 	}
@@ -642,7 +641,9 @@ func scanMyReplyRow(scanned pgx.Row, origins text.Origins) (displaymodel.MyReply
 		if err := json.Unmarshal(rootAuthor, row.RootAuthor); err != nil {
 			return displaymodel.MyReplyRow{}, false, fmt.Errorf("decode my reply root author: %w", err)
 		}
+		subject = projectStatusComment(ctx, *row.RootAuthor, subject)
 	}
+	row.Subject, row.SubjectPiece = refs.FirstLine(subject, origins)
 	if len(anchor) > 0 {
 		var value model.Anchor
 		if err := model.DecodeAnchor(anchor, &value); err != nil {
@@ -650,7 +651,7 @@ func scanMyReplyRow(scanned pgx.Row, origins text.Origins) (displaymodel.MyReply
 		}
 		row.Anchor = &value
 	}
-	row.Reply.FirstLine, _ = refs.FirstLine(body, origins)
+	row.Reply.FirstLine, _ = refs.FirstLine(projectStatusComment(ctx, row.Reply.Author, body), origins)
 	row.NamedDocument = model.NamedDocumentOf(model.ScopeNamed(rootScope))
 	row.Reply.NamedDocument = model.NamedDocumentOf(model.ScopeNamed(replyScope))
 	return row, answerWrite, nil

@@ -30,9 +30,41 @@ const FRAMES: readonly AgentStreamFrame[] = JSON.parse(FRAMES_BYTES.toString("ut
 
 const EVENT_ID_PREFIX = "e:";
 
-const TOOL_DONE = "done";
-const TOOL_RUNNING = "running…";
-const TOOL_FAILED = "failed";
+interface ToolHeaders {
+  readonly ended: string;
+  readonly running: string;
+}
+
+const TOOL_HEADERS: Readonly<Record<string, ToolHeaders>> = {
+  call_20: {
+    ended: "exec_command echo step done",
+    running: "exec_command echo step running…",
+  },
+  "context-remaining-call": {
+    ended: "get_context_remaining done",
+    running: "get_context_remaining running…",
+  },
+  "custom-call": {
+    ended: "apply_patch done",
+    running: "apply_patch running…",
+  },
+  "image-generation": {
+    ended: "image_generation done",
+    running: "image_generation running…",
+  },
+  "search-call": {
+    ended: "tool_search done",
+    running: "tool_search running…",
+  },
+  "shell-call": {
+    ended: "local_shell done",
+    running: "local_shell running…",
+  },
+  "web-search": {
+    ended: "web_search Codex rollout format done",
+    running: "web_search Codex rollout format running…",
+  },
+};
 const NO_ARGUMENTS = "(no arguments)";
 
 interface ToolCard {
@@ -77,11 +109,13 @@ function toolCard(
   call: Extract<AgentStreamPart, { type: "tool-call" }>,
   result: AgentStreamToolResult | undefined
 ): ToolCard {
-  const failed = result?.isError === true ? [TOOL_FAILED] : [];
-  const outcome = result === undefined ? TOOL_RUNNING : TOOL_DONE;
+  const headers = TOOL_HEADERS[call.toolCallId];
+  if (headers === undefined) {
+    throw new Error(`no header is written for tool call ${call.toolCallId}`);
+  }
   return {
     args: call.argsText === "" ? NO_ARGUMENTS : call.argsText,
-    header: [call.toolName, ...failed, outcome].join(" "),
+    header: result === undefined ? headers.running : headers.ended,
     output: result === undefined || result.output === "" ? null : result.output,
   };
 }

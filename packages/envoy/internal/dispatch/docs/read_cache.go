@@ -333,6 +333,7 @@ func (s *Service) foldDocument(ctx context.Context, artifactID string, schema pm
 		}
 		return coldFold{}, err
 	}
+	s.requestOlderRoomCatchUp(artifactID, loaded.Generation)
 	fold, _ = foldLoaded(artifactID, loaded, schema)
 	if moved := schemaMovedFrom(schema); moved != nil {
 		return coldFold{}, moved

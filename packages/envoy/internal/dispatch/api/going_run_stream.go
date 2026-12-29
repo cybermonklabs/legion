@@ -291,6 +291,9 @@ func (s *server) getGoingRun(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) writeGoingRun(w http.ResponseWriter, r *http.Request, id string, caller model.Actor) {
 	if answer, ok := s.readGoingRunWithPlan(w, r, id, caller); ok {
+		reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
+		reader.text(&answer.WordsTree, answer.Words)
+		reader.resolve()
 		WriteJSON(w, http.StatusOK, answer)
 	}
 }
