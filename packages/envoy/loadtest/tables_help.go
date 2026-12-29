@@ -142,9 +142,43 @@ limit or opens were not read, with why (accept.backlog_error, limit_error, opens
       gained in one second of the window. [per second; accept.active_opens_max_per_s,
       accept.passive_opens_max_per_s]
 
+Each population of a two-population step
+
+The table is there only when a step drove two populations at once (loadgen run -seed with
+-loop-seed). It has one row for each population of such a step: baseline is production's own load,
+drawn from seed.json with -event-mix and the production routes loadgen holds embedded, and loop is
+the spec loop's load, drawn from the loop seed with -loop-event-mix and -route-mix. The step's row
+in the first table counts the two together. Each source below is a field of the population's entry
+in populations.
+
+  step: The step name, with the mark (commit rows not read) as in the first table. [name;
+      config.step, .events.commits_error]
+  population: baseline or loop. [name; .name]
+  seed: The seed file that the population draws from. [path; .seed]
+  event mix: The name of the population's write mix. [name; .event_mix.name]
+  events/s target / offered / committed: As in the first table, for the population's own writes. Its
+      target is its portion of --events: -baseline-events for baseline and the rest for loop, times
+      the schedule's time-weighted mean factor. "0" when the target is 0. [writes per second;
+      .events_per_s, config.schedule, .events.offered_per_s, .events.committed_per_s]
+  write errors non-2xx / transport: As in the first table, for the population's own writes. [count;
+      .events.write_errors]
+  delivery ms from arrival p50 / p99: As in the first table, over the receipts of the population's
+      own primary events. [ms; .events.delivery_ms_from_arrival]
+  issue-topic receipts got / expected: As in the first table, for the population's own primary
+      events. [count; .events.issue_topic_receipts, .events.expected_issue_topic_receipts]
+  req/s target / sent: The population's portion of --requests (-baseline-requests, or the rest)
+      times the schedule's mean factor, then its requests sent in the window divided by the window.
+      "0" when the target is 0. [requests per second; .requests_per_s, config.schedule,
+      .requests.sent_per_s]
+  req 2xx: The share of the population's sent requests that got a 2xx status. "-" when it sent none.
+      [percent; .requests.ok_2xx ÷ .requests.sent]
+  req ms p50 / p99: As in the first table, over the population's own requests. [ms;
+      .requests.latency_ms]
+
 Write latency by kind
 
-There is one column per kind, in this order: comment, anchored, reply, edit, upload.
+There is one column per kind, in this order: comment, anchored, reply, edit, upload, then the three
+kinds of the spec loop: verdict, requirement, status.
 
   step: The step name, with the mark (commit rows not read) when the run's commit rows could not be
       read (the commit-rows mark, above). [name; config.step, events.commits_error]
@@ -160,6 +194,13 @@ There is one column per kind, in this order: comment, anchored, reply, edit, upl
   edit ms p50 / p99 (committed / offered): The same for edit. [ms, then count; events.by_kind.edit]
   upload ms p50 / p99 (committed / offered): The same for upload. The write latency covers the POST
       only, not the GET before it. [ms, then count; events.by_kind.upload]
+  verdict ms p50 / p99 (committed / offered): The same for verdict, an edit that replaces the text
+      of a proposal's review page. [ms, then count; events.by_kind.verdict]
+  requirement ms p50 / p99 (committed / offered): The same for requirement, a comment anchored on a
+      quote of a proposal's part document. The write latency leaves out the write that opens a new
+      part document. [ms, then count; events.by_kind.requirement]
+  status ms p50 / p99 (committed / offered): The same for status, a reply that resolves or reopens a
+      requirement thread. [ms, then count; events.by_kind.status]
 
 events.by_kind.<kind> also holds primary_type and the kind's delivery latencies.
 
@@ -192,6 +233,12 @@ divided by 100 ticks per second and by the seconds between the two samples.
       "-" for a step run without the gate. [percent; meta.json box_busy_before / box_busy_gate]
   Dispatch RSS max MiB: Dispatch's highest resident memory (VmRSS) in a sample. [MiB;
       resources.rss_mib_max.dispatch]
+  Dispatch working set max MiB: The highest working set of Dispatch's container in the window:
+      memory.current less inactive_file. The column is there only when a step's directory holds
+      cgroup.json (loadgen cgroup-merge of a cluster sampler's reads). Such a step's Dispatch,
+      Postgres, listener, NATS (the sum of the nats-* pods) and loadgen cores come from cgroup.json
+      too. "-" with the mark (cgroup failed) when cgroup.json marks the step failed. [MiB;
+      cgroup.json roles.dispatch.working_set_bytes_max]
   heap live MiB p50 / max: Dispatch's live heap, read every 15 s under -heap-samples: the in-use
       bytes of its heap profile (/debug/pprof/heap, the sum of inuse_space), a sampled estimate, not
       runtime.MemStats HeapInuse. "-" for a step run without that flag, which is the default: it
@@ -326,8 +373,10 @@ Session delivery, listener and NATS
   listener RSS MiB first / last third (max): Its mean RSS in each third, then its highest.
       resources.trends.listener.rss_slope_mib_per_min holds the least-squares slope. [MiB;
       resources.trends.listener, resources.rss_mib_max.listener]
-  NATS cores first / last third, NATS RSS MiB first / last third (max): The same for nats-server.
-      [cores, MiB; resources.trends.nats]
+  NATS cores first / last third: The same as the listener's, for nats-server. [cores;
+      resources.trends.nats]
+  NATS RSS MiB first / last third (max): The same as the listener's, for nats-server. [MiB;
+      resources.trends.nats, resources.rss_mib_max.nats]
   ENVOY_NOTIFICATIONS consumers start / end (sessions registered): That stream's own consumer_count
       before the sessions register and after the load, then the sessions the step registered. "?" is
       a count the read did not get. A step whose end count stands more than twice those sessions
@@ -473,4 +522,401 @@ never calls pg_blocking_pids, which takes exclusive access to Postgres's lock ma
 
 ungranted_locks.samples is the number of samples and ungranted_locks.errors the failed reads. groups
 holds every group, and top_pairs holds up to 3 pairs per group, most frequent first. A step whose
-sampler took no sample has "-" in every cell.`
+sampler took no sample has "-" in every cell.
+
+Transaction ids
+
+  step: The step name, with the mark (1 failed read) when the transaction-id probe's connect or one
+      of its two reads failed (the failed-reads mark, above). [name; config.step,
+      resources.xid_read_error]
+  transaction ids per s: The transaction ids that Postgres assigned per second in the window, in all
+      databases of the server. The probe reads the next transaction id
+      (pg_snapshot_xmax(pg_current_snapshot())) at the window start and at the window end, and
+      divides the difference by the seconds between the two reads. It assigns no transaction id
+      itself. "-" with the mark when a read failed (resources.xid_read_error holds the error, and
+      run.log shows it); "-" alone when resources is null. [transaction ids per second;
+      resources.xids_per_s]
+
+Transaction-id holds
+
+The transaction-id hold sampler reads pg_stat_activity every --xact-interval (10 ms by default) from
+the window start to the window end, over a direct Postgres connection, not through the proxy. Each
+read lists the client backends of database dispatch that are in a transaction (xact_start set), the
+sampler's own backend excluded: the pid, xact_start, whether backend_xid is set, the state and the
+first 80 characters of the statement. It reads no pg_locks. --xact-interval 0 turns the sampler off,
+for a control step against a step with it on; the row then reads "off".
+
+One transaction is one pid and xact_start. It ends at the first read that does not show it. A
+transaction counts when a read showed it with a transaction id (backend_xid set) and it ended in the
+window: one still open at the last read has no known end and is not counted. A transaction gets its
+id at its first write and keeps it to its end, so the hold leaves out the reads before the first
+write, which transaction ms and the idle time without an id include.
+
+A read sees a transaction only while it is open. A hold shorter than the interval is seen with a
+chance of about its length over the interval, so the sampler misses many short holds: xid holders /
+committed events falls as holds shorten, and the percentiles are over the holds that a read saw.
+
+  step: The step name, with the mark (1 failed read) or (<n> failed reads) when the sampler had
+      failed reads (the failed-reads mark, above). [name; config.step, xid_holds.errors]
+  interval ms (samples/s): The interval, then the reads per second that the sampler made: the reads
+      minus one, divided by the seconds from the first read to the last. Below 1,000 / interval,
+      slow reads made it skip reads. "off" when --xact-interval 0 turned the sampler off. [ms, reads
+      per second; xid_holds.interval_ms, xid_holds.samples_per_s]
+  xid holders / committed events: The transactions counted (above), then the committed writes of the
+      window. [count; xid_holds.xid_holders, xid_holds.committed_events (events.committed)]
+  xid hold ms: p50 / p99 / max, from the transaction's first read with a transaction id to its last,
+      plus one interval. A hold that one read saw is one interval. [ms; xid_holds.xid_hold_ms]
+  transaction ms: p50 / p99 / max, from xact_start to the transaction's last read. [ms;
+      xid_holds.xact_ms]
+  idle in transaction with xid ms: p50 / p99 / max of the transaction's reads in state idle in
+      transaction with a transaction id, times the interval: Postgres waited for Dispatch's next
+      statement while the transaction held its id. [ms; xid_holds.idle_in_xact_with_xid_ms]
+  idle in transaction without xid ms: The same, without a transaction id: before the transaction's
+      first write. [ms; xid_holds.idle_in_xact_without_xid_ms]
+  longest xid holders: hold ms, last statement: The five longest holds, longest first, each with the
+      transaction's statement at its last read, whitespace collapsed. "(none)" is an empty
+      statement. [ms, text; xid_holds.longest_xid_holders[]: xid_hold_ms, xact_ms, last_query]
+
+Each value of the four ms columns is one transaction counted. xid_holds.samples is the number of
+reads and xid_holds.errors the failed reads; each statistic also has its p90. A step whose sampler
+made no read, and a summary.json from before the sampler, have "-" in every cell.
+
+Live reconnects
+
+The reconnects of the resuming live sockets (--live-resume) whose dial started in the window. There
+is one row per step for all reconnects, then one per kind that occurred: last_id (since the last
+event id received), stale (since the event 12,600 rows below the newest, at the restart) and no_id
+(no resume). A step without --live-resume has one row of "-". "Per reconnect" columns hold one value
+for each reconnect, a reconnect that replayed nothing as 0. Each source below is a field of the
+kind's entry in live_reconnects.groups.
+
+  step: The step name. [name; config.step]
+  kind: all, or the kind of reconnect. [name; the keys of live_reconnects.groups]
+  reconnects (complete): The reconnects, then those whose events_start said replay_complete: true.
+      [count; .reconnects, .complete]
+  after restart: The reconnects whose dial started after stack.sh restart-dispatch began. [count;
+      .after_restart]
+  failed attempts: The attempts before these reconnects whose dial was refused, or whose
+      subscription Dispatch would not start (Dispatch down or starting). [count; .failed_attempts]
+  gap s p50 / max: From the end of the previous socket to the reconnect's events_start frame: how
+      long the socket had no feed. [s; .gap_ms]
+  events_start ms p50 / max: From the reconnect's dial start to its events_start frame. [ms;
+      .start_ms]
+  replayed frames per reconnect p50 / max: The frames whose event id is at or below the event log's
+      max(id) read just before the dial. [count; .replay_frames]
+  replayed KiB per reconnect p50 / max: The bytes of those frames' messages. [KiB; .replay_bytes]
+  replayed KiB total: The bytes of every replayed frame. [KiB; .replay_bytes_total]
+  replay ms p50 / max: From the dial start to the last replayed frame, over the reconnects that
+      replayed a frame. [ms; .replay_ms]
+  refetches: The reconnects whose subscription did not replay in full and that refetched the
+      dashboard's routes. [count; .refetches]
+  refetch requests (failures): The refetch's GETs, each dashboard route once per refetch, then those
+      with a status outside 2xx or a transport error. [count; .refetch_requests, .refetch_failures]
+  refetch KiB: The response bodies of the refetch's GETs. [KiB; .refetch_bytes]
+  refetch ms p50 / p99: Each refetch GET from arrival to the end of its response body. [ms;
+      .refetch_ms]
+
+live_reconnects also holds stale_sockets and refetch_routes, and each group holds
+replay_frames_total. Every value of each reconnect is in reconnects.json.
+
+Restart
+
+The restart of --restart-at. A step without it has one row of "-".
+
+  step: The step name. [name; config.step]
+  restart at s: --restart-at: when into the window the restart was due. [s; restart.at_s]
+  restart s (stop to /healthz): From the start of stack.sh restart-dispatch (it stops Dispatch at
+      once) to its end, when the new Dispatch reported /healthz ok and nats or the restart failed.
+      [s; restart.duration_s (restart.at, restart.done)]
+  pid old → new: Dispatch's pid before and after. [pid; restart.old_pid, restart.new_pid]
+  Dispatch CPU-s in 60 s: Dispatch's CPU from the restart's start to 60 s after it: the old
+      process's shutdown, the new one's start and its load, the old pid's ticks up to its exit plus
+      the new pid's. The sampler's cumulative ticks are interpolated linearly at each end. "-" when
+      the samples do not reach 60 s after the restart. [CPU-seconds; restart.dispatch_cpu_s_60s]
+  Dispatch CPU-s per 5 s: The same per 5 s from the restart's start, up to the last 5 s the samples
+      cover. [CPU-seconds; restart.dispatch_cpu_s_per_5s]
+  Postgres CPU-s in 60 s: The CPU of the stack's Postgres (Resources, above) over the same 60 s.
+      [CPU-seconds; restart.postgres_cpu_s_60s]
+  Postgres CPU-s per 5 s: The same per 5 s. [CPU-seconds; restart.postgres_cpu_s_per_5s]
+  error: Why the restart failed, when it did. [text; restart.error]
+
+Comment mentions
+
+The comment writes (comment, anchored, reply) of --mention-frac, split by whether they mention
+sessions. A step without it has one row of "-". Each cell after the second is the write latency p50
+/ p99 of the 2xx writes (as in Write latency by kind), then (2xx / offered). "-" when there was no
+such write.
+
+  step: The step name. [name; config.step]
+  mention share / sessions per comment: --mention-frac and --mentions. [percent, count;
+      comment_mentions.mention_frac, .mentions_per_comment]
+  window with mentions: The comment writes scheduled in the window that mention sessions. [ms, then
+      count; comment_mentions.window.with_mentions: write_ms, ok_2xx, offered]
+  window without mentions: Those that mention none. [ms, then count;
+      comment_mentions.window.without_mentions]
+  after restart with mentions: The comment writes sent from the restart's start to 60 s after it
+      that mention sessions. "-" without --restart-at. [ms, then count;
+      comment_mentions.after_restart_60s.with_mentions]
+  after restart without mentions: Those that mention none. [ms, then count;
+      comment_mentions.after_restart_60s.without_mentions]
+
+Editors
+
+The browser editors of --editors: Yjs peers that type into the seeded specs over Dispatch's document
+websocket. A step without editors, and a summary.json from before them, has no editors (null), and
+its cells are "-". Updates, latencies and markers count the updates scheduled in the window;
+connects, connect failures and closes count the whole step, warm-up and grace included.
+
+Every 50th update of an editor is a marker: it inserts a word unique in the step, so that the row of
+doc_updates that stores it can be found. The latencies and deliveries that this table and the hold
+check read are:
+
+  * Relay latency: from just before an editor writes an update to its socket, to when another editor
+    of the same document reads the frame after which its copy holds the update. Each other editor of
+    the document that was connected and synced at the send counts one receipt. Both times are
+    loadgen's clock. A document with one editor has none.
+  * Durable latency, the marker's own store wait: from the same send to the commit of the
+    transaction that stored the marker's row. The durable probe finds the row over its own direct
+    Postgres connection every 10 ms and reads the commit's time with pg_xact_commit_timestamp, so it
+    needs track_commit_timestamp and commit-trigger.sql, and loadgen and Postgres on one clock. It
+    gives a marker up 60 s after its send.
+  * Delivery beyond the store: each relay latency of a marker minus that marker's durable latency. A
+    paired marker has both. A value below 0 is a delivery before the commit.
+  * Marker delivery: delivered when another editor received the marker; not delivered when it had a
+    receiver and no receiver's connection ended early without a close frame; unknown when it had no
+    receiver, or a receiver's connection ended with no close frame, on a read error or on a frame it
+    could not read before it received the marker.
+
+  step: The step name. [name; config.step]
+  editors on documents (with one editor): The editors, the documents they edit, then how many of
+      those documents have one editor. A note under the table names those documents per step.
+      [count; editors.editors, editors.docs, editors.single_editor_docs]
+  updates/s target / sent: Editors × --editor-rate, then the updates sent in the window divided by
+      the window. [updates per second; editors.target_per_s, editors.sent_per_s]
+  updates sent / acknowledged / refused: The updates sent, then those the room answered with
+      SyncStatus 1 (stored), then with 0 (not taken whole). The rest had no answer by the end of the
+      grace. [count; editors.sent, editors.acknowledged, editors.refused]
+  updates not sent: The updates scheduled in the window that were not sent, then the count per
+      reason: disconnected (the editor was not connected and synced), no paragraph (its copy held no
+      paragraph it may edit) or write failed (the socket refused the frame). [count;
+      editors.not_sent]
+  relay ms p50 / p95 / p99: Relay latency over every receipt. [ms; editors.relay_ms]
+  durable ms p50 / p99 / max (found / markers): Durable latency, then the markers found and the
+      markers sent. "-" when the probe could not connect, found track_commit_timestamp off or
+      commit-trigger.sql missing, or could not read the documents' heads; a note names why. The max
+      is "-" too where no marker was measured. [ms, then count; editors.durable_ms,
+      editors.markers_found, editors.markers, editors.durable_note]
+  connects / connect failures: The connections opened, then the connection attempts that failed,
+      with the count per reason: http <status> for a refused upgrade, dial for any other failure.
+      [count; editors.connects, editors.connect_failures]
+  closes by code: The connections the room ended, per WebSocket close code (1006: no close frame),
+      most first; read error and unreadable frame for the other ends. "0" when the room ended none.
+      [count; editors.closes]
+
+editors also holds readonly_connections (the room admitted the editor read-only, so it refused its
+updates), auth_denied (the room refused the token frame), and paired_markers and
+delivery_over_store_ms, which the hold check reads.
+
+Document rooms
+
+The database work of Dispatch's document rooms. A summary.json from before this table has no rooms,
+and its cells are "-". A note under the table says why a step has no value for a column.
+
+Round trips. The latency proxy reads the Postgres wire protocol of each connection through it, which
+are Dispatch's alone, and loadgen run reads its counts (GET /stats on ports.proxy_stats) at the
+window's start and end; the columns are the differences. A round trip is each Sync, each simple
+Query, each function call, and each Flush that awaits an answer: what a client waits on. It is room
+work when the SQL of one of its statements names doc_updates, doc_checkpoints, doc_pending_authors
+or doc_settlements_pending, or takes, tries or frees the document's advisory lock (pg_advisory_lock,
+pg_advisory_xact_lock, pg_try_advisory_lock or pg_advisory_unlock on hashtext($n)). A connection
+whose stream the proxy cannot follow is not counted from then on; unparsed_connections counts them,
+and a note names the step. The columns are "-", with a note, when Dispatch reaches Postgres directly
+(LOADTEST_PG_DIRECT=1), when stack.json names no proxy_stats, when the proxy serves no /stats, or
+under -allow-foreign.
+
+Connections held by rooms. In a step with editors only, the room sampler reads every 100 ms, over
+its own direct connection, the backends of database dispatch that hold or wait for a single-key
+advisory lock other than the commit-order lock, together with the backends that are not idle and
+whose statement names doc_updates. loadgen's own backends are left out.
+
+Batches. loadgen run reads Dispatch's dispatch_rooms from the profiler's /debug/vars at the window's
+start and end. A build that serves none reads "not served by this build", with the profiler's answer
+when it answered an error.
+
+Versions. At the window's start and end loadgen run reads
+pg_total_relation_size('artifact_versions') (heap, TOAST and indexes) and the table's rows. The
+proxy times each round trip that runs an insert into artifact_versions, from its Sync or Query
+reaching Postgres to Postgres's ReadyForQuery reaching the proxy: Postgres's time for the insert and
+its triggers, without the added round trip.
+
+  step: The step name, with the mark (1 failed read) or (<n> failed reads) when the room sampler had
+      failed reads. [name; config.step, rooms.connections.errors]
+  round trips room / all: The room-work round trips, then all round trips, in the window. [count;
+      rooms.round_trips.room, .all]
+  room round trips per update: Room-work round trips divided by the editor updates sent in the
+      window. The numerator includes room work that is not the editors' (a REST edit's write to a
+      room, a settlement, a room's load). "-" without editors. [round trips;
+      rooms.round_trips.room_per_update]
+  connections held by rooms p50 / p99 / max: The backends counted per sample. [count;
+      rooms.connections.held]
+  shared-pool share: Over every sample, the counted backends whose pool is not
+      dispatch-room-appends, dispatch-rooms or dispatch-compaction, divided by all counted backends.
+      The pool is application_name, or its part after the last /. A build whose room appends use the
+      shared pool reads 100%. [percent; rooms.connections.shared_pool_share]
+  append batches / updates / round trips: The append_batches, appended_updates and
+      append_round_trips of dispatch_rooms in the window. [count; rooms.batches]
+  batch sizes (updates: batches): The batch_sizes of dispatch_rooms in the window: for each bucket
+      of updates per batch that holds a batch, its batches. [count; rooms.batches.batch_sizes]
+  artifact_versions KiB/s: The growth of artifact_versions divided by the seconds between the two
+      reads. Postgres grows a relation by 8 KiB pages, so the growth is exact to a few pages per
+      relation. [KiB per second; rooms.versions.bytes_per_s]
+  versions written: The rows artifact_versions gained. [count; rooms.versions.written]
+  version insert ms p50 / p99 (count, total ms): The timed version inserts: p50 / p99 over those
+      that the proxy's ring of the latest 16,384 still held (insert_samples_missing counts the
+      rest), then their count and their time in all, which are exact. [ms, then count and ms;
+      rooms.versions.insert_ms, .insert_count, .insert_total_ms]
+
+Store wait parts
+
+The table is there only for a build that serves dispatch_rooms.hold_ms, Dispatch's store hold: each
+part of a browser update's wait for its store, as the window's difference of five histograms whose
+buckets end at 1, 2, 5, 10, 20, 50, 100, 200, 500, 1,000, 2,000, 5,000 and 10,000 ms. Each cell is
+p50 / p95 / p99, each the upper bound of the bucket it falls in ("> 10,000" past the last), then the
+count. "-" with none. Each source below is a histogram of rooms.batches.hold_ms.
+
+  step: The step name. [name; config.step]
+  queued: Each stored update, from its classification to the start of the room append that stores
+      it: the wait for the room's appender. [ms, then count; .queued]
+  locked: From that start, or its classification if later, to the answer of the append's opening
+      pipeline: a room-appends connection, the document's advisory lock, begin and the gate's read.
+      [ms, then count; .locked]
+  committed: From there to the commit's answer. [ms, then count; .committed]
+  released: Once per releaser wait that ends in a release, for the oldest held commit position it
+      waited for: from the last commit of that position's updates that the room's own append stamped
+      to the end of the wait. The positions let go with it add none, and a wait whose updates a
+      joined writer stored, so carrying no stamp, adds none. This is the hold's own lag. [ms, then
+      count; .released]
+  held: Once per held commit position let go, from the offer of its first message to its release:
+      the whole wait that position saw. The messages offered at one position share one wait, so a
+      position counts once, however many messages and sockets it held. [ms, then count; .held]
+
+Hold check
+
+The store hold's delivery judgments, one row for each step with editors; the table is absent when no
+step has any. Each judgment reads PASS, FAIL or UNKNOWN with what it measured, and one with nothing
+measured is UNKNOWN. Which step each judgment binds at is the measurement's (10x for 1 and 2, 5x for
+3), not the table's.
+
+A floor keeps a judgment from passing on too little. Under a floor, a judgment that would pass is
+UNKNOWN, naming the floor, and one that fails on what was measured is FAIL. The floors are:
+
+  * every judgment: the editors sent under 90% of their target rate. A FAIL then ends with the share
+    sent.
+  * judgment 2: under 1,000 paired markers.
+  * judgment 3: no store wait measured.
+  * judgments 2 and 3: a marker that the probe never found and whose delivery is unknown, or that a
+    summary.json from before deliveries were recorded gives no delivery; and a summary.json from
+    before statistics held a p95 (p95 not recorded, delivery p95 not recorded).
+
+A marker that the probe never found and that an editor received fails judgments 2 and 3: "<n>
+markers delivered, never stored". A marker neither found nor delivered floors nothing, and the cell
+counts it after the verdict: "neither stored nor delivered".
+
+  step: The step name. [name; config.step]
+  editors sent of target: The share of their target rate that the editors sent. [percent;
+      editors.sent_per_s ÷ editors.target_per_s]
+  1: hold's own part p95 ≤ 50, p99 ≤ 200 ms: The released part (Store wait parts, above): p95 at
+      most 50 ms and p99 at most 200 ms, each by its bucket's upper bound. UNKNOWN on a build that
+      serves no parts, or with no held message. [ms; rooms.batches.hold_ms.released]
+  2: delivery − own store wait p95 ≤ 50, p99 ≤ 200 ms: Delivery beyond the store (Editors, above):
+      p95 at most 50 ms and p99 at most 200 ms, then the paired markers. UNKNOWN with no paired
+      marker. [ms, then count; editors.delivery_over_store_ms, editors.paired_markers,
+      editors.markers_found, editors.markers, editors.markers_delivered_not_found,
+      editors.markers_delivery_unknown_not_found, editors.markers_neither_stored_nor_delivered]
+  3: delivery p95 ≤ 500 ms, p99 ≤ 2 s, longest store wait < 10 s: Relay latency p95 at most 500 ms
+      and p99 at most 2 s, and the longest durable latency under 10 s. With no relay latency
+      measured, a longest store wait at or over 10 s is FAIL and anything else UNKNOWN. [ms;
+      editors.relay_ms, editors.durable_ms.max, and the marker counts of judgment 2]
+
+Requests by route
+
+There is one row per route and one column per step.
+
+  route: The route name, <caller> <method> <path template>; under -source replay, <method> <pattern>
+      [<kind>]. [name; the keys of requests.routes]
+  <step name>: Request latency p50 / p99 of the route in that step, then (failures/count). A failure
+      is a status outside 2xx, a transport error, or an issue-list form's body that ended before its
+      last byte (early_ends); an answer that a replayed action expected (tolerated) is none. The
+      count is the sent requests of the route. When some failures carried a refusal code, the codes
+      and their counts follow, as (10/100; OVERLOADED 8, REQUEST_TIMEOUT 2). "-" when the step sent
+      no request on the route. [ms, then count; requests.routes.<route>.latency_ms, .failures,
+      .count, .refusals]
+
+Recovery
+
+The recovery after the last drop of --schedule: the start of the last segment whose factor is lower
+than the one before it. The time after the drop is split into whole 10 s windows, up to the end of
+that segment. A window is recovered when at least 99% of its requests got a 2xx status, at least 95%
+of its offered events committed, and its request p99 is at most 2 times the reference. A criterion
+with nothing to measure is met.
+
+  step: The step name, with the mark (commit rows not read) when the step has a recovery and the
+      run's commit rows could not be read (the commit-rows mark, above). [name; config.step,
+      events.commits_error]
+  schedule: The schedule, each duration in seconds. "-" without one. [text; recovery.schedule,
+      config.schedule]
+  drop s into the window (factor before -> after): The drop, in seconds after the window start, then
+      the factors on either side of it. "-" without a drop. [s, then factors; recovery.drop_s,
+      .factor_before, .factor_after]
+  reference p99 ms (source): The reference request p99, from -recovery-ref-p99 or from the last
+      three recovery windows ("last 3 windows"). "-" before the source when those windows hold no
+      request. [ms, then text; recovery.ref_p99_ms, .ref_source]
+  recovery s: The time from the drop to the start of the first window from which every window is
+      recovered. "not recovered" when the last window is not. "-" when there was no whole window or
+      the commit rows were not read. [s; recovery.recovery_seconds]
+
+Recovery windows
+
+There is one row per window of the recovery (above). A step without any has one row of "-" after the
+step name. Requests count by their start, events by their scheduled arrival.
+
+  step: The step name, with the mark (commit rows not read) as in the table above. [name;
+      config.step, events.commits_error]
+  s after the drop: The start and end of the window, in seconds after the drop. [s;
+      recovery.windows[].start_s, recovery.window_s]
+  req success: The share of the requests that started in the window that got a 2xx status. "-" with
+      no request. [percent; recovery.windows[].requests_2xx ÷ .requests]
+  events committed / offered: The writes scheduled in the window that committed, then those offered.
+      Committed is "-" when the commit rows were not read. [count; recovery.windows[].committed,
+      .offered]
+  req p99 ms: The p99 latency of the requests that started in the window, failures included. "-"
+      with no request. [ms; recovery.windows[].req_ms.p99]
+  recovered: Whether the window met every criterion. "-" when the commit rows were not read. [yes or
+      no; recovery.windows[].recovered]
+
+Replay
+
+One row per step that replayed (-source replay); the table is absent when none did.
+
+  step: The step name. [name; config.step]
+  F: The rate factor: the share of the bundle's issues that the run replays. [factor;
+      replay.inputs.rate_factor]
+  rho: The read actions per write. [count; replay.inputs.reads_per_write]
+  U: The share of the versions stored as a diff that the run sends again as uploads. [share;
+      replay.inputs.upload_share]
+  window s: The window between the two reads of Dispatch's CPU. [s; replay.window_s]
+  Dispatch CPU s: Dispatch's CPU over the window. [CPU-seconds; replay.dispatch_cpu_s]
+  cores at full rate: Dispatch's CPU-seconds divided by the window and by F. [cores;
+      replay.cores_full_rate]
+  idle-corrected: The same, with Dispatch's cores over the 30 s before the window taken off first.
+      [cores; replay.cores_full_rate_idle_corrected]
+  saturated: "yes" with each reason, or "no": dispatch_cpu, Dispatch's 5 s cores reached 0.9 ×
+      saturation_cores (the least of its GOMAXPROCS, the CPUs it may run on and its CPU quota) in at
+      least 10% of the window's samples; timeouts, an action timed out; inflight_at_end, more than
+      20 actions were in flight at the end. A saturated run measures the machine's limit. [yes
+      (reasons) or no; replay.saturated, .saturated_reasons]
+  writes sent / planned: The writes sent, then those planned, over every write kind. [count;
+      replay.writes]
+  failures: The writes that failed, over every write kind. [count; replay.writes]
+  substitutes quote / edit: The anchored quotes, then the version contents, that the client could
+      not take from the log and substituted. [count; replay.substitutes]`

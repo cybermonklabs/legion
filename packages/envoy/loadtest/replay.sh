@@ -1,4 +1,4 @@
-# shellcheck shell=bash
+#!/usr/bin/env bash
 # shellcheck disable=SC2154
 
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
@@ -40,6 +40,10 @@ replay.sh: the LINUX replay's commands. stack.sh sources this file and runs each
       Reset the stack from this build's replay template and start Dispatch, its log to LOG.
 EOF
       exit 0
+      ;;
+    *)
+      echo "replay.sh: stack.sh runs these commands: stack.sh <command>; replay.sh --help lists them" >&2
+      exit 2
       ;;
   esac
 fi

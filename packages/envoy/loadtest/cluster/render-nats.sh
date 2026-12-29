@@ -30,6 +30,7 @@ here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 case ${1:-} in
   -h | --help)
     # shellcheck source=packages/envoy/loadtest/common.sh
+    # shellcheck disable=SC1091
     source "$here/../common.sh"
     help_text
     ;;

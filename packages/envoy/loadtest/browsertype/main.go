@@ -60,7 +60,7 @@ func run(args []string, stdout, stderr io.Writer) (int, *flag.FlagSet) {
 		return 0, help.flags
 	}
 	if err != nil {
-		fmt.Fprintf(stderr, "browsertype: %v\n", err)
+		_, _ = fmt.Fprintf(stderr, "browsertype: %v\n", err)
 		return 2, nil
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -90,7 +90,7 @@ func run(args []string, stdout, stderr io.Writer) (int, *flag.FlagSet) {
 		if r.err != nil {
 			failures, message, failed = 1, r.err.Error(), true
 		}
-		fmt.Fprintf(stdout, "artifact=%s peer=%d sent=%d skipped=%d errors=%d error=%q\n", r.artifact, r.peer, r.sent, r.skipped, failures, message)
+		_, _ = fmt.Fprintf(stdout, "artifact=%s peer=%d sent=%d skipped=%d errors=%d error=%q\n", r.artifact, r.peer, r.sent, r.skipped, failures, message)
 	}
 	if failed {
 		return 1, nil

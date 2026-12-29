@@ -451,7 +451,7 @@ func runLoadgen(args []string, stdout, stderr io.Writer) (int, *flag.FlagSet) {
 	}
 	cmd := loadgenCommandNamed(args[0])
 	if cmd == nil {
-		fmt.Fprintf(stderr, "loadgen: unknown command %q\n\n", args[0])
+		_, _ = fmt.Fprintf(stderr, "loadgen: unknown command %q\n\n", args[0])
 		printLoadgenUsage(stderr)
 		return 2, nil
 	}
@@ -471,7 +471,7 @@ func runLoadgen(args []string, stdout, stderr io.Writer) (int, *flag.FlagSet) {
 	case errors.As(err, &status):
 		return int(status), nil
 	}
-	fmt.Fprintf(stderr, "loadgen %s: %v\n", cmd.name, err)
+	_, _ = fmt.Fprintf(stderr, "loadgen %s: %v\n", cmd.name, err)
 	return 1, nil
 }
 
@@ -486,16 +486,16 @@ func loadgenCommandNamed(name string) *loadgenCommand {
 func printLoadgenUsage(w io.Writer) {
 	const column = 19
 	indent := "\n" + strings.Repeat(" ", column)
-	fmt.Fprint(w, "usage: loadgen <command> [flags]\n\ncommands:\n")
+	_, _ = fmt.Fprint(w, "usage: loadgen <command> [flags]\n\ncommands:\n")
 	for _, cmd := range loadgenCommands {
 		description := strings.ReplaceAll(cmd.description, "\n", indent)
 		if len(cmd.name) > column-3 {
-			fmt.Fprintf(w, "  %s%s%s\n", cmd.name, indent, description)
+			_, _ = fmt.Fprintf(w, "  %s%s%s\n", cmd.name, indent, description)
 		} else {
-			fmt.Fprintf(w, "  %-*s %s\n", column-3, cmd.name, description)
+			_, _ = fmt.Fprintf(w, "  %-*s %s\n", column-3, cmd.name, description)
 		}
 	}
-	fmt.Fprint(w, "\nRun \"loadgen <command> -h\" for a command's flags.\n")
+	_, _ = fmt.Fprint(w, "\nRun \"loadgen <command> -h\" for a command's flags.\n")
 }
 
 func newCommandFlagSet(name string, handling flag.ErrorHandling) *flag.FlagSet {
@@ -509,19 +509,19 @@ func newCommandFlagSet(name string, handling flag.ErrorHandling) *flag.FlagSet {
 }
 
 func printCommandHelp(w io.Writer, cmd *loadgenCommand, fs *flag.FlagSet) {
-	fmt.Fprint(w, "usage: loadgen ", cmd.name)
+	_, _ = fmt.Fprint(w, "usage: loadgen ", cmd.name)
 	if cmd.synopsis != "" {
-		fmt.Fprint(w, " ", cmd.synopsis)
+		_, _ = fmt.Fprint(w, " ", cmd.synopsis)
 	}
-	fmt.Fprintf(w, "\n\n%s\n", cmd.description)
+	_, _ = fmt.Fprintf(w, "\n\n%s\n", cmd.description)
 	flags := 0
 	fs.VisitAll(func(*flag.Flag) { flags++ })
 	if flags > 0 {
-		fmt.Fprint(w, "\nflags:\n")
+		_, _ = fmt.Fprint(w, "\nflags:\n")
 		fs.PrintDefaults()
 	}
 	if cmd.detail != "" {
-		fmt.Fprintf(w, "\n%s\n", cmd.detail)
+		_, _ = fmt.Fprintf(w, "\n%s\n", cmd.detail)
 	}
 }
 

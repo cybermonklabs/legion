@@ -1324,8 +1324,9 @@ part_help() {
   local script flag status flags want
   for script in vm.sh sample.sh; do
     flags=$(parser_flags "$here/$script")
-    grep -qx -- --help <<<"$flags" && grep -qx -- -h <<<"$flags" ||
-      fail "$script: its parser takes no -h and --help: $flags"
+    for want in --help -h; do
+      grep -qx -- "$want" <<<"$flags" || fail "$script: its parser takes no $want: $flags"
+    done
     for flag in --help -h; do
       reset_fake
       status=0

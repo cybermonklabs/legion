@@ -80,7 +80,7 @@
 #   run-step.sh <name> --replay [--rate F] [--reads RHO] [--read-mix M] [--uploads U]
 #     [--rng-seed N] [--from D --to D] [--roster N] [--keys-file FILE] [--warmup D]
 #     [--gomaxprocs N] [--dispatch-commit REV] [--manifest FILE] [--heap-samples] [--out <dir>]
-#     [--preflight <command>] [--before-generators <command>]
+#     [--preflight <command>] [--before-window <script>] [--before-generators <command>]
 #
 # The flags of a replay step (loadgen run's defaults in parentheses):
 #
@@ -96,8 +96,8 @@
 #   --gomaxprocs N       Dispatch's GOMAXPROCS (sets LOADTEST_GOMAXPROCS).
 #   --dispatch-commit REV  build envoy-dispatch from that commit of this checkout.
 #   --manifest FILE      the replay's manifest (default replay-2026-10-26.json; below).
-#   --rng-seed, --warmup, --heap-samples, --out, --preflight and --before-generators as for the
-#   generated load.
+#   --rng-seed, --warmup, --heap-samples, --out, --preflight, --before-window and
+#   --before-generators as for the generated load.
 #
 # From a fresh checkout it sets up, starts and seeds the stack (stack.sh). Then, every step that is
 # not part of a series: it rebuilds the binaries from this checkout (stack.sh setup, incremental) and

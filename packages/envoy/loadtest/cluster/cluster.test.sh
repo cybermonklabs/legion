@@ -514,8 +514,9 @@ EOF
   chmod +x -- "$tmp/bin/kubectl"
   for script in cluster.sh render-nats.sh; do
     flags=$(parser_flags "$here/$script")
-    grep -qx -- --help <<<"$flags" && grep -qx -- -h <<<"$flags" ||
-      help_fail "$script: its parser takes no -h and --help: $flags"
+    for want in --help -h; do
+      grep -qx -- "$want" <<<"$flags" || help_fail "$script: its parser takes no $want: $flags"
+    done
     for flag in --help -h; do
       status=0
       PATH=$tmp/bin:$PATH LOADTEST_PG_DISK_MIN_FREE_PCT=invalid LOADTEST_CLUSTER_ROOT=$tmp/root \
@@ -533,6 +534,17 @@ EOF
     done
     printf 'PASS: %s --help and -h print a help that names each flag its parser accepts, before any kubectl call\n' "$script"
   done
+  want=$(awk '
+    /^cmd_[a-z]/ { name = $1; sub(/^cmd_/, "", name); sub(/\(\).*/, "", name); gsub(/_/, "-", name) }
+    name != "" && /^ *parse "/ {
+      if ($0 !~ /^ *parse "([^"]* )?run[ "]/) out = out (out == "" ? "" : " and ") name
+      name = ""
+    }
+    END { print "every subcommand but " out " takes it" }
+  ' "$here/cluster.sh")
+  "$here/cluster.sh" --help | grep -A1 -- '^ *--run ID ' | grep -qF -- "$want" ||
+    help_fail "cluster.sh --help: the entry of --run does not say: $want"
+  printf 'PASS: cluster.sh --help names the subcommands that take no --run\n'
 )
 
 if [[ $cluster_test_part == render ]]; then

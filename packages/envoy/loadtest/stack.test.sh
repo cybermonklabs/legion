@@ -844,15 +844,15 @@ parser_flags() {
 
 case_help() (
   local script=$1 flag status want flags
-  local -a run=("$here/$script")
-  [ -x "$here/$script" ] || run=(bash "$here/$script")
   flags=$(parser_flags "${@/#/$here/}")
-  grep -qx -- --help <<<"$flags" && grep -qx -- -h <<<"$flags" ||
-    fail "$script: its parser takes no -h and --help: $flags"
+  for want in --help -h; do
+    grep -qx -- "$want" <<<"$flags" || fail "$script: its parser takes no $want: $flags"
+  done
   for flag in --help -h; do
     status=0
     rm -rf -- "$work/help-root"
-    LOADTEST_ROOT=$work/help-root LOADTEST_SERVER_CPUS=invalid "${run[@]}" "$flag" >"$work/help.out" 2>"$work/help.err" || status=$?
+    (cd -- "$here/.." && LOADTEST_ROOT=$work/help-root LOADTEST_SERVER_CPUS=invalid "loadtest/$script" "$flag") \
+      >"$work/help.out" 2>"$work/help.err" || status=$?
     ((status == 0)) || fail "$script $flag exited $status: $(<"$work/help.err")"
     [ ! -s "$work/help.err" ] || fail "$script $flag wrote to stderr: $(<"$work/help.err")"
     [ ! -e "$work/help-root" ] || fail "$script $flag made LOADTEST_ROOT before it printed its help"
@@ -863,6 +863,34 @@ case_help() (
         fail "$script $flag: the help names no $want, which its parser accepts"
     done <<<"$flags"
   done
+)
+
+case_help_replay_commands() (
+  local args status
+  for args in "" replay-get --wrong; do
+    status=0
+    "$here/replay.sh" ${args:+"$args"} >"$work/help.out" 2>"$work/help.err" || status=$?
+    ((status == 2)) || fail "replay.sh $args exited $status, not 2"
+    [ ! -s "$work/help.out" ] || fail "replay.sh $args wrote to stdout: $(<"$work/help.out")"
+    grep -qF -- 'replay.sh --help' "$work/help.err" || fail "replay.sh $args does not name its help: $(<"$work/help.err")"
+  done
+)
+
+case_help_replay_step() (
+  local flag flags said named accepted
+  "$here/run-step.sh" --help | sed -n '/run-step.sh <name> --replay/,/^From a fresh checkout/p' >"$work/replay.help"
+  install -m 755 /dev/null "$work/value"
+  flags=$(parser_flags "$here/run-step.sh")
+  while read -r flag; do
+    case $flag in -h | --help | --replay) continue ;; esac
+    said=$(env -u LOADTEST_REPLAY_ISSUE LOADTEST_ROOT="$work/help-root" \
+      "$here/run-step.sh" replay-flag --replay "$flag" "$work/value" 2>&1 </dev/null) && fail "run-step.sh --replay $flag ran a step"
+    accepted=true named=false
+    ! grep -qF -e "$flag is not a replay flag" -e "unknown flag '$flag'" <<<"$said" || accepted=false
+    ! grep -qE -- "(^|[^-A-Za-z0-9])$flag([^-A-Za-z0-9]|\$)" "$work/replay.help" || named=true
+    [ "$accepted" = "$named" ] ||
+      fail "run-step.sh --replay accepts $flag: $accepted; the help's replay flags name it: $named; it said: $said"
+  done <<<"$flags"
 )
 
 run_case() {
@@ -907,6 +935,8 @@ for name in "${cases[@]}"; do
         job/issue-list-run.sh job/lists-run.sh job/v1-evidence-build.sh job/v2-tenfold-start-state.sh; do
         run_case "help/$script" case_help "$script"
       done
+      run_case help/replay-commands case_help_replay_commands
+      run_case help/replay-step case_help_replay_step
       ;;
     *) run_case "$name" "case_${name//-/_}" ;;
   esac

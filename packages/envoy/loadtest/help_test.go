@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"flag"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -72,6 +73,72 @@ func checkCommandHelp(t *testing.T, asked string, fs *flag.FlagSet, stdout strin
 		}
 		t.Errorf("loadgen %s: -%s and its description %q are not in the help: %q", asked, f.Name, usage, stdout)
 	})
+}
+
+func TestTheTablesHelpDefinesEveryColumnOfEveryTable(t *testing.T) {
+	t.Parallel()
+	step := stepData{name: "step-under-test", cgroup: &cgroupFile{}, sum: summary{
+		Config:      summaryConfig{Dashboard: dashboardSSE},
+		Populations: []populationSummary{{}},
+		Editors:     &editorsSummary{},
+		Rooms:       &roomsSummary{Batches: &dispatchRooms{HoldMs: map[string]map[string]uint64{}}},
+		Replay:      &replayRecord{},
+	}}
+	var rendered []string
+	columns := map[string][]string{}
+	for line := range strings.Lines(renderTables([]stepData{step})) {
+		line = strings.TrimSpace(line)
+		if title, ok := strings.CutPrefix(line, "## "); ok {
+			rendered = append(rendered, title)
+		} else if len(rendered) > 0 && strings.HasPrefix(line, "| ") && columns[rendered[len(rendered)-1]] == nil {
+			header := strings.ReplaceAll(line, step.name, "<step name>")
+			columns[rendered[len(rendered)-1]] = strings.Split(strings.Trim(header, "| "), " | ")
+		}
+	}
+
+	documented, definitions := tablesHelpDefinitions(tablesColumnsHelp)
+	if !slices.Equal(documented, rendered) {
+		t.Errorf("loadgen tables --help documents the tables\n%q\nwant the ones TABLES.md holds, in its order\n%q", documented, rendered)
+	}
+	for _, title := range rendered {
+		for _, column := range columns[title] {
+			if !slices.ContainsFunc(definitions[title], func(d string) bool { return defines(d, column) }) {
+				t.Errorf("loadgen tables --help does not define the column %q of %q", column, title)
+			}
+		}
+		for _, definition := range definitions[title] {
+			if !slices.ContainsFunc(columns[title], func(column string) bool { return defines(definition, column) }) {
+				t.Errorf("loadgen tables --help defines a column that %q does not have: %q", title, definition)
+			}
+		}
+	}
+}
+
+func defines(definition, column string) bool {
+	meaning, ok := strings.CutPrefix(definition, column+": ")
+	return ok && meaning != ""
+}
+
+func tablesHelpDefinitions(help string) (titles []string, definitions map[string][]string) {
+	definitions = map[string][]string{}
+	for block := range strings.SplitSeq(help, "\n\n") {
+		if !strings.Contains(block, "\n") && !strings.HasPrefix(block, " ") && !strings.ContainsAny(block[len(block)-1:], ".:") {
+			titles = append(titles, block)
+			continue
+		}
+		if len(titles) == 0 || !strings.HasPrefix(block, "  ") || strings.HasPrefix(block, "  * ") {
+			continue
+		}
+		title := titles[len(titles)-1]
+		for line := range strings.SplitSeq(block, "\n") {
+			if text, continued := strings.CutPrefix(line, "      "); continued {
+				definitions[title][len(definitions[title])-1] += " " + text
+			} else {
+				definitions[title] = append(definitions[title], strings.TrimSpace(line))
+			}
+		}
+	}
+	return titles, definitions
 }
 
 func TestReadLimitsVerdictExitsTwoWithoutAVerdict(t *testing.T) {

@@ -581,7 +581,7 @@ The worker needs `ssh`, `ssh-keygen`, `curl`, `jq`, `psql`, `tar`, `gzip`, `git`
 
 ## Command help
 
-Each program and script answers `--help` and `-h` on standard output with exit 0.
+Each program and script of this table, except `common.sh`, answers `--help` and `-h` on standard output with exit 0.
 From `packages/envoy`:
 
 | Program or script | Help |
@@ -593,6 +593,9 @@ From `packages/envoy`:
 | `cluster/cluster.sh`, `cluster/render-nats.sh`, `vm/vm.sh`, `vm/sample.sh` | `loadtest/<path> --help` |
 | `job/lists-run.sh`, `job/issue-list-run.sh`, `job/v2-tenfold-start-state.sh`, `job/v1-evidence-build.sh` | `loadtest/<path> --help` |
 | [common.sh](common.sh) | None: a library the scripts source. |
+
+The CI webhook rig has [its own README](cievents/README.md).
+`interestload` and `natsmem` are separate programs that print their flags on standard error.
 
 ## Tests
 

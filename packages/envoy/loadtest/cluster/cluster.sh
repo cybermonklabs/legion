@@ -135,9 +135,10 @@
 #       valid only with --keep) so it does not go stale while they are typed; cluster.sh hold
 #       extends that hold.
 #
-# The flags, each taken by the subcommands whose lines above name it:
+# The flags. Each is taken by the subcommands whose lines above name it, and --run by more:
 #   --namespace NS            the copy's Kubernetes namespace; every subcommand needs it (below).
-#   --run ID                  the run to act on, in place of the one the lock names (below).
+#   --run ID                  the run to act on, in place of the one the lock names (below);
+#                             every subcommand but up and all takes it.
 #   --storage-class SC        the storage class of the Postgres and NATS claims; for GKE, premium-rwo.
 #   --dispatch-commit SHA     the full 40-hex commit whose envoy image Dispatch runs.
 #   --pg-major N              Postgres's major version, which must equal production's (above).
