@@ -161,6 +161,9 @@ var countedBuild struct {
 }
 
 func TestMain(m *testing.M) {
+	if os.Getenv(countedModeEnv) == "" {
+		testwait.SkipChildTests("TestHeavyBodiesCountedHelper")
+	}
 	code := testwait.Run(m)
 	if countedBuild.dir != "" {
 		if err := os.RemoveAll(countedBuild.dir); err != nil {

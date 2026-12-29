@@ -13,9 +13,13 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestMain(m *testing.M) {
+	if os.Getenv(poolHeldChildEnv) == "" {
+		testwait.SkipChildTests("TestATestsAdminStatementEndsByTheConnectEndWhileEveryAdminConnectionIsHeldChild")
+	}
 	os.Exit(Main(m))
 }
 
