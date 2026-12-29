@@ -660,7 +660,11 @@ each unit not merged yet it:
    of the unit's heads, and records the post on the row. The merge uses the grant
    taken first. Each head's post takes the grant of `GITHUB_DISPATCH_CHECKS`, which Dispatch asks the
    broker for again once its last release of it is past its reuse, so in a stack's unit such a
-   request can fall between the first head's post and the merge.
+   request can fall between the first head's post and the merge. Right before each of those posts
+   the bot asks the database whether the row still stands and whether a later pass took the
+   merge-window lease; if either is so, it posts no further success and ends the step. A pass that
+   lost the lease also records nothing more of the landing, except what GitHub answered its own
+   call: a refusal, a stack merge's request, that the call was never sent, or the merge.
 6. Merges. A plain pull request merges through `PUT /repos/{owner}/{repo}/pulls/{number}/merge`
    with `merge_method` `squash`, `sha` pinned to the tested head, and `commit_message` of two
    lines, `Train-Run: <run>` and `Train-Member: #<number> <tested head>`, where the run is the run
@@ -790,6 +794,11 @@ It records the matching GitHub run ID as the acknowledgement. If a complete list
 landing and drain wait until two minutes after that POST attempt before sending it again. The
 bot logs the unresolved head and the time it may retry. The row stays unsettled until all
 failure posts are acknowledged.
+A row that records no success posted (`merge`) can be the work of a process that stopped, or lost the
+lease, while a success was on its way. A later step posts failure on such a head once that success
+shows there, or two minutes after the row's intent, when it can no longer arrive. Until then the row
+stays unsettled, the landing in flight merges nothing more, and the bot logs the head it waits for.
+The step that sent the success itself does not wait.
 The startup and drain sweeps preserve any success for a tested head whose merge the journal records.
 A closed pull request settles nothing, since GitHub's documentation gives no outcome for a pending
 merge of a pull request that closes. If GitHub never ran or failed the call, its heads stay as they
