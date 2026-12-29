@@ -24,7 +24,7 @@ import { api, isRefusal, type WriteRequest } from "../../api/client";
 import { readAfterOwnEdit } from "../../api/corrected-post";
 import { agentMessagesQuery, inboxQuery } from "../../api/queries";
 import { invalidateWaitingForPaused } from "../../api/query-client";
-import { holdReadThrough } from "../../api/read-bound";
+import { holdReadThrough, pressThroughReads } from "../../api/read-bound";
 import type { Actor } from "../../api/types";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { pastDeadlineKey } from "../../hooks/useSending";
@@ -32,6 +32,7 @@ import { newSendKey } from "../../lib/send-key";
 import { readInboxAfterSend } from "../inbox/inbox-read-back";
 import { inboxThreadSentBy } from "../inbox/inbox-row";
 import { partyMention } from "../refs/party-mention";
+import { commentQuery, messageQuery } from "../refs/reference-target";
 import {
   endedWithoutVerdict,
   keyExpired,
@@ -149,7 +150,11 @@ export type HeldSendOutcome =
     }
   | { readonly kind: "discarded" | "refused"; readonly send: HeldSend };
 
-function refreshAfter(
+function refreshAfter(client: QueryClient, send: Write<ComposerSend>): Promise<void> | void {
+  return pressThroughReads(client, send.detail.focus ?? null, () => rereadAfter(client, send));
+}
+
+function rereadAfter(
   client: QueryClient,
   { detail: { focus, mutationKey, request } }: Write<ComposerSend>
 ): Promise<void> | void {
@@ -165,7 +170,9 @@ function refreshAfter(
     if (request.edit === undefined) {
       keys.push(comments);
       if (inInbox && request.replyTo?.parentKind === "comment") {
-        keys.push(["comment", request.replyTo.id]);
+        keys.push(commentQuery(request.replyTo.id).queryKey);
+      } else if (inInbox && request.replyTo?.parentKind === "message" && owner.kind === "issue") {
+        keys.push(messageQuery(owner.issueKey, request.replyTo.id).queryKey);
       }
     } else {
       void readAfterOwnEdit(client, comments, request.edit.id);
@@ -183,14 +190,13 @@ function refreshAfter(
     }
   }
   for (const queryKey of keys) void client.invalidateQueries({ queryKey });
-  return inInbox
-    ? holdReadThrough(
-        client,
-        mutationKey,
-        readInboxAfterSend(client, owner.kind !== "session"),
-        focus ?? null
-      )
-    : undefined;
+  if (!inInbox) return;
+  return holdReadThrough(
+    client,
+    mutationKey,
+    readInboxAfterSend(client, owner.kind !== "session"),
+    focus ?? null
+  );
 }
 
 export const keptAsk = shape.record({

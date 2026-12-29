@@ -5,6 +5,7 @@ export interface HostModel {
   readonly id: string;
   readonly identity?: { readonly class?: string };
   readonly api?: string;
+  readonly maxTokens?: number;
   readonly reasoning?: boolean;
   readonly thinking?: { readonly prefixBinding?: boolean };
   readonly compat?: { readonly supportsDeveloperRole?: boolean; readonly [key: string]: unknown };
@@ -107,6 +108,7 @@ export interface SessionSwitchEvent {
 }
 
 export interface BeforeAgentStartEvent {
+  readonly reason: "prompt" | "revive" | "wake";
   readonly prompt: string;
   readonly systemPrompt?: readonly string[];
 }
@@ -434,6 +436,9 @@ export interface HostSlashCommand {
 export interface PiApi {
   readonly zod: PiZod;
   readonly agents?: ExtensionAgentsApi;
+  readonly events?: {
+    readonly on: (channel: string, handler: (data: unknown) => void) => () => void;
+  };
   readonly sendMessage: (
     message:
       | {

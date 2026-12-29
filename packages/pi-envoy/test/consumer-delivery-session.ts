@@ -102,9 +102,13 @@ export async function bootConsumer(
     readonly entries?: readonly unknown[];
     readonly turn?: "idle" | "streaming";
     readonly runEphemeralTurn?: HostContextMembers["runEphemeralTurn"];
+    readonly sendUserInput?: PiApi["sendUserInput"];
     readonly listenerClock?: () => number;
     readonly withoutRelay?: boolean;
-    readonly dispatch?: (url: URL) => Response | undefined | Promise<Response | undefined>;
+    readonly dispatch?: (
+      url: URL,
+      init?: RequestInit
+    ) => Response | undefined | Promise<Response | undefined>;
     readonly hostSessionID?: () => string;
     readonly refuseCard?: (message: SentCard) => boolean;
     readonly unsubscribe?: () => Response;
@@ -126,6 +130,8 @@ export async function bootConsumer(
     const url = new URL(input.toString());
     if (url.pathname.endsWith("/reply")) {
       dispatchReplies.push(url.pathname);
+      const answered = await options.dispatch?.(url, init);
+      if (answered !== undefined) return answered;
       return response({});
     }
     if (url.pathname === "/v1/interests/subscribe") {
@@ -184,7 +190,7 @@ export async function bootConsumer(
         topics: [...(options.registry?.topics ?? [])],
       });
     }
-    const read = await options.dispatch?.(url);
+    const read = await options.dispatch?.(url, init);
     if (read !== undefined) return read;
     return response({});
   }) as typeof fetch;
@@ -224,6 +230,7 @@ export async function bootConsumer(
   };
   await envoyExtension({
     ...fixture.pi,
+    ...(options.sendUserInput !== undefined && { sendUserInput: options.sendUserInput }),
     sendMessage: (message: SentCard, sendOptions: unknown) => {
       if (options.refuseCard?.(message) === true) throw new Error("the host refused the card");
       fixture.pi.sendMessage(message, sendOptions);
@@ -373,6 +380,23 @@ export async function bootConsumer(
       turn = "idle";
       await fixture.handlers.get("agent_end")?.(
         { messages: [{ role: "assistant", stopReason: "aborted", content: [] }] },
+        context
+      );
+      await settle();
+    },
+    input: (text: string) => {
+      stillOn(ownRow, "sending the session a prompt");
+      return fixture.handlers.get("input")?.({ text, source: "rpc" }, context);
+    },
+    endTurn: async (options: { readonly willContinue?: true } = {}) => {
+      stillOn(ownRow, "ending the streaming turn");
+      if (options.willContinue !== true) {
+        setImmediate(() => {
+          turn = "idle";
+        });
+      }
+      await fixture.handlers.get("agent_end")?.(
+        { ...options, messages: [{ role: "assistant", stopReason: "stop", content: [] }] },
         context
       );
       await settle();

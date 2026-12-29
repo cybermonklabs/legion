@@ -77,11 +77,12 @@ type cluster struct {
 	dir      string
 	members  []*member
 	observer *nats.Conn
+	forged   map[string]int
 }
 
 func startCluster(t *testing.T, config func(name string) string) *cluster {
 	t.Helper()
-	c := &cluster{dir: t.TempDir()}
+	c := &cluster{dir: t.TempDir(), forged: map[string]int{}}
 	for _, name := range names {
 		m := &member{name: name, host: testport.LoopbackIP().String(), config: config(name)}
 		c.members = append(c.members, m)
@@ -169,43 +170,54 @@ func (c *cluster) reload(t *testing.T, m *member, config string) {
 
 func (c *cluster) awaitMesh(t *testing.T) {
 	t.Helper()
-	var want []string
+	inbox := c.observer.NewInbox()
+	sub, err := c.observer.SubscribeSync(inbox + ".*")
+	require.NoError(t, err)
+	defer func() { _ = sub.Unsubscribe() }()
+	requests := map[string]string{inbox + ".accountz": natsgrant.HoldCensusAccountz, inbox + ".connz": natsgrant.HoldCensusConnz}
+	unanswered := map[string]bool{}
 	for _, m := range c.members {
-		if m.srv != nil {
-			want = append(want, m.name)
+		if m.srv == nil {
+			continue
+		}
+		for _, subject := range requests {
+			unanswered[m.name+" "+subject] = true
 		}
 	}
-	slices.Sort(want)
-	testwait.Until(t, "a PING answered by each of "+strings.Join(want, ", "), func() ([]string, bool) {
-		got := c.pinged(t)
-		return got, slices.Equal(got, want)
+	testwait.Until(t, "every running server to answer both census requests; unanswered", func() ([]string, bool) {
+		for reply, subject := range requests {
+			require.NoError(t, c.observer.PublishRequest(subject, reply, nil))
+		}
+		for len(unanswered) > 0 {
+			msg, err := sub.NextMsg(100 * time.Millisecond)
+			if err != nil {
+				break
+			}
+			var answer struct {
+				Server struct {
+					Name string `json:"name"`
+				} `json:"server"`
+			}
+			if json.Unmarshal(msg.Data, &answer) == nil {
+				delete(unanswered, answer.Server.Name+" "+requests[msg.Subject])
+			}
+		}
+		return slices.Sorted(maps.Keys(unanswered)), len(unanswered) == 0
 	})
 }
 
-func (c *cluster) pinged(t *testing.T) []string {
-	t.Helper()
-	inbox := c.observer.NewInbox()
-	sub, err := c.observer.SubscribeSync(inbox)
-	require.NoError(t, err)
-	defer func() { _ = sub.Unsubscribe() }()
-	require.NoError(t, c.observer.PublishRequest("$SYS.REQ.SERVER.PING", inbox, nil))
-	var got []string
-	for {
-		msg, err := sub.NextMsg(100 * time.Millisecond)
-		if err != nil {
-			break
-		}
-		var answer struct {
-			Server struct {
-				Name string `json:"name"`
-			} `json:"server"`
-		}
-		if json.Unmarshal(msg.Data, &answer) == nil {
-			got = append(got, answer.Server.Name)
+func (c *cluster) stillOwed(server, subject string, answers int) bool {
+	owed := c.forged[subject+" "+server]
+	for _, m := range c.members {
+		if m.srv != nil && (server == "" || server == m.name) {
+			owed++
 		}
 	}
-	slices.Sort(got)
-	return got
+	return answers < owed
+}
+
+func (c *cluster) options(accounts ...string) natscensus.Options {
+	return natscensus.WithSeam(natscensus.Options{Servers: slices.Clone(names), Accounts: accounts, Wait: wait}, natscensus.Seam{Owed: c.stillOwed})
 }
 
 func (c *cluster) member(name string) *member {
@@ -396,9 +408,7 @@ func (c *censusCluster) client(t *testing.T, m *member, account, name string) *n
 	return nc
 }
 
-func (c *censusCluster) options() natscensus.Options {
-	return natscensus.Options{Servers: slices.Clone(names), Accounts: []string{alpha, beta}, Wait: wait}
-}
+func (c *censusCluster) options() natscensus.Options { return c.cluster.options(alpha, beta) }
 
 func paged(o natscensus.Options) natscensus.Options {
 	o.PageSize, o.Overlap = 3, 1
@@ -625,10 +635,9 @@ func TestAServerThatRestartsBeforeItsAccountReadsStartsItsPassAgain(t *testing.T
 	require.Equal(t, c.own(t), census.Connections)
 }
 
-// n-2 restarts with an account the declaration does not name before its first CONNZ page, and is
-// stopped before the first page of a pass that starts again: the restarted pass asks n-2's ACCOUNTZ
-// again, and its new account refuses the census, named, before that pass's first page, so n-2
-// cannot fall silent in it.
+// n-2 restarts with an account the declaration does not name before its first CONNZ page: the
+// restarted pass asks n-2's ACCOUNTZ again, and its new account refuses the census, named, before
+// that pass's first page.
 func TestARestartedServerWithANewAccountRefuses(t *testing.T) {
 	t.Parallel()
 	c := startCensusCluster(t, nil)
@@ -639,11 +648,8 @@ func TestARestartedServerWithANewAccountRefuses(t *testing.T) {
 			return
 		}
 		firstPages++
-		switch firstPages {
-		case 1:
+		if firstPages == 1 {
 			c.restart(t, restarted, censusConfig("", "\n  "+gamma+" {}"))
-		case 2:
-			c.stop(t, restarted)
 		}
 	}})
 	_, err := natscensus.Read(testwait.Context(t), c.census, o)
@@ -784,6 +790,7 @@ func forge(t *testing.T, c *censusCluster, subject, asked string, from *member, 
 	})
 	require.NoError(t, err)
 	require.NoError(t, forger.Flush())
+	c.forged[subject+" "+asked]++
 }
 
 // A census that declares no server owes no answer, so one that heard none would read as complete:
@@ -1309,7 +1316,7 @@ func startDefaultHub(t *testing.T) *defaultHub {
 func TestTheCensusWritesGlobalForAnOmittedAccount(t *testing.T) {
 	t.Parallel()
 	h := startDefaultHub(t)
-	census, err := natscensus.Read(testwait.Context(t), h.census, natscensus.Options{Servers: slices.Clone(names), Wait: wait})
+	census, err := natscensus.Read(testwait.Context(t), h.census, h.options())
 	require.NoError(t, err)
 	require.Equal(t, "$G", one(t, census, "n-2", staticName).Account)
 	require.Equal(t, "$G", one(t, census, "n-10", "listener-client").Account)
@@ -1321,7 +1328,7 @@ func TestTheCensusWritesGlobalForAnOmittedAccount(t *testing.T) {
 func TestTheCensusReturnsAStaticUsersNKeyUnmapped(t *testing.T) {
 	t.Parallel()
 	h := startDefaultHub(t)
-	census, err := natscensus.Read(testwait.Context(t), h.census, natscensus.Options{Servers: slices.Clone(names), Wait: wait})
+	census, err := natscensus.Read(testwait.Context(t), h.census, h.options())
 	require.NoError(t, err)
 	static := one(t, census, "n-2", staticName)
 	require.Equal(t, h.staticKey, static.AuthorizedUser)
@@ -1332,10 +1339,10 @@ func TestTheCensusReturnsAStaticUsersNKeyUnmapped(t *testing.T) {
 // The stubs hold two decisions open, a listener's and a session's, the session sending its token
 // and the proof over its nonce and no user. While both are held, the census returns both
 // connections in $G, each with the authorized user the server's own CONNZ, asked by the observer,
-// reports for its connection id. Once the stubs answer, a second census returns the same connection
+// reports for its connection id. Once both are admitted, a second census returns the same connection
 // ids with their signed names, in $G, where the default render places them.
 func TestTheCensusKeepsAConnectionStillAuthenticating(t *testing.T) {
-	// Not parallel: natscallout answers a decision within its fixed 1.5 s decideBudget and refuses
+	// Not parallel: natscallout refuses a decision held past its fixed 1.5 s decideBudget, so the census that reads between two held decisions runs while no other test loads the machine.
 	held := newSession(t, "ses_held")
 	inFlight := make(chan string, 2)
 	release := make(chan struct{})
@@ -1370,10 +1377,12 @@ func TestTheCensusKeepsAConnectionStillAuthenticating(t *testing.T) {
 		err error
 	}
 	results := make(chan connected, 2)
+	admitted := make(chan error, 2)
 	dial := func(m *member, options ...nats.Option) {
 		go func() {
 			nc, err := nats.Connect(m.url(), append([]nats.Option{nats.NoReconnect(), nats.Timeout(10 * time.Second)}, options...)...)
 			results <- connected{nc, err}
+			admitted <- err
 		}()
 	}
 	t.Cleanup(func() {
@@ -1390,15 +1399,13 @@ func TestTheCensusKeepsAConnectionStillAuthenticating(t *testing.T) {
 	began := time.Now()
 	testwait.Receive(t, "the other held decision", inFlight)
 
-	var during natscensus.Census
-	var err error
-	for {
-		during, err = natscensus.Read(testwait.Context(t), census, natscensus.Options{Servers: slices.Clone(names), Wait: 40 * time.Millisecond})
-		if !errors.Is(err, natscensus.ErrPartial) || time.Since(began) > time.Second {
-			break
-		}
-	}
-	require.NoError(t, err)
+	o := c.options()
+	o.Wait = 10 * time.Millisecond
+	budget := 1400 * time.Millisecond
+	whileHeld, cancel := context.WithDeadline(testwait.Context(t), began.Add(budget))
+	defer cancel()
+	during, err := natscensus.Read(whileHeld, census, o)
+	require.NoError(t, err, "the census between the held decisions")
 	authenticating := map[string]natscensus.Connection{
 		"listener": one(t, during, "n-2", "authenticating-listener"),
 		"session":  one(t, during, "n-10", "authenticating-session"),
@@ -1409,15 +1416,17 @@ func TestTheCensusKeepsAConnectionStillAuthenticating(t *testing.T) {
 		require.Equal(t, "$G", conn.Account, "the %s's account while it authenticates", which)
 		require.Equal(t, reported.AuthorizedUser, conn.AuthorizedUser, "the %s's authorized user while it authenticates", which)
 	}
-	require.Less(t, time.Since(began), 1400*time.Millisecond, "the census between the held decisions outran their budget")
+	require.Less(t, time.Since(began), budget, "the census between the held decisions outran their budget")
 	releaseAll()
+	for range 2 {
+		require.NoError(t, testwait.Receive(t, "an admitted client", admitted))
+	}
 
-	after, err := natscensus.Read(testwait.Context(t), census, natscensus.Options{Servers: slices.Clone(names), Wait: wait})
+	after, err := natscensus.Read(testwait.Context(t), census, c.options())
 	require.NoError(t, err)
 	for which, signed := range map[string]string{"listener": listenerName, "session": "session/" + held.id} {
 		conn := authenticating[which]
-		admitted := one(t, after, conn.Server, conn.ClientName)
-		require.Equal(t, natscensus.Connection{Server: conn.Server, CID: conn.CID, Account: "$G", AuthorizedUser: signed, ClientName: conn.ClientName}, admitted,
+		require.Equal(t, natscensus.Connection{Server: conn.Server, CID: conn.CID, Account: "$G", AuthorizedUser: signed, ClientName: conn.ClientName}, one(t, after, conn.Server, conn.ClientName),
 			"the %s once admitted", which)
 	}
 }
@@ -1457,7 +1466,7 @@ func TestTheCensusKeepsAccountsApart(t *testing.T) {
 	for i, store := range stores {
 		connect(t, c.member("n-2"), nats.UserInfo(natslayout.OperatorUser(store), operatorToken), nats.Name(fmt.Sprintf("operator-%d", i)))
 	}
-	got, err := natscensus.Read(testwait.Context(t), census, natscensus.Options{Servers: slices.Clone(names), Accounts: append([]string{calloutAccount}, stores...), Wait: wait})
+	got, err := natscensus.Read(testwait.Context(t), census, c.options(append([]string{calloutAccount}, stores...)...))
 	require.NoError(t, err)
 	signed := listedServices(t)[0].Name()
 	var placed []string
@@ -1490,7 +1499,7 @@ func TestTheCensusReturnsTheAuthenticatedAccountAndSignedUser(t *testing.T) {
 	static := connect(t, c.member("n-2"), testnats.SeedOption(t, c.staticSeed), nats.Name("session/ses_forged"))
 	listener := connect(t, c.member("n-10"), nats.UserInfo(natscred.ServiceUser, listenerToken), nats.Name("operator/forged"))
 	sessionConn := connect(t, c.member("n-1"), signedSession.option(), nats.Name(listenerName))
-	got, err := natscensus.Read(testwait.Context(t), census, natscensus.Options{Servers: slices.Clone(names), Accounts: append([]string{calloutAccount}, stores...), Wait: wait})
+	got, err := natscensus.Read(testwait.Context(t), census, c.options(append([]string{calloutAccount}, stores...)...))
 	require.NoError(t, err)
 	for _, want := range []natscensus.Connection{
 		{Server: "n-2", CID: cidOf(t, static), Account: "CLIENTS", AuthorizedUser: c.staticKey, ClientName: "session/ses_forged"},

@@ -86,6 +86,13 @@ def _graph(saved, root):
         return RuleGraph.load(saved=saved), None, [f"the tree at {root} is no commit: {error}"]
     graph = RuleGraph.load(saved=saved)
     if queried:
+        try:
+            after = _head(root)  # Bazel reads the BUILD files while it answers.
+        except (OSError, subprocess.SubprocessError, ValueError) as error:
+            after = f"no commit: {error}"
+        if after != head:
+            return graph, None, [f"the tree at {root} was {head} before the query and is {after} "
+                                 "after it, so nothing says what the rule graph is of"]
         if stamp:
             stamp.write_text(head + "\n")
         return graph, head, []

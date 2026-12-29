@@ -119,18 +119,18 @@ func TestTheTesterReturnsOnlyFailedInputsAndReattestsTheJoinedHead(t *testing.T)
 	}
 	r.requirePublishedFirstTesterPass("b", bHead)
 	fixer, fix := r.nextStep("A's returned implementation")
-	r.restartAttestation()
-	if status, _ := r.complete(tester, failed); status == http.StatusOK {
-		t.Fatal("a suspended tester accepted its old completion")
-	}
-	r.assertAttestationReturn()
-	fixer.waitState(supervise.StateWorking)
 	if fix.task != "a" || fix.phase != string(phase.Implementing) || fixer.token != starts["a"].agent.token || fixer.session != starts["a"].agent.session {
 		t.Fatalf("A did not return on its implementation claim/session: %+v by %s in %s", fix, fixer.token, fixer.session)
 	}
 	if !strings.Contains(fix.text, "A fails; B passes") {
 		t.Fatalf("A's return omitted the report: %s", fix.text)
 	}
+	r.restartAttestation()
+	if status, _ := r.complete(tester, failed); status == http.StatusOK {
+		t.Fatal("a suspended tester accepted its old completion")
+	}
+	r.assertAttestationReturn()
+	fixer.waitState(supervise.StateWorking)
 	r.workStep(fixer, fix)
 	fixedHead := r.lasts["a"]
 	if fixedHead == "" || r.ancestor(fixedHead, oldHead) {

@@ -1035,7 +1035,7 @@ func TestRangeOutlivesConnectionsTheServerClosed(t *testing.T) {
 	pids := func() []int32 {
 		pids := make([]int32, 0, 3)
 		for range cap(pids) {
-			conn, unmark, err := l.pool.Acquire(ctx)
+			conn, unmark, err := l.pool.AcquireUngated(ctx)
 			if err != nil {
 				t.Fatal(err)
 			}

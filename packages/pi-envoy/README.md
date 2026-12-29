@@ -236,6 +236,9 @@ the consumer's ack floor. A targeted Dispatch
 delivery shown this way (BTW, Aside, Steer, a person's Send) is shown as that card only and
 runs nothing. If the relay already received a side question but closed before it could start,
 the original session posts one refusal instead. That question does not return as a card.
+When Dispatch stored no try of a side question's answer or of a command's outcome in a direct post,
+the session gets a notice with its text and the command that sends it again; the notice starts no
+turn. For a message on an issue only the log says so.
 What the consumer does not hold: anything older than 72 hours, anything published
 before the session followed the topic, and anything published before the session first
 registered. A message the session
@@ -292,7 +295,8 @@ without a second accept.
 If a confirmed `!` loses its relay and returns before 60 seconds from confirmation on the host
 clock, Pi runs it once. Waiting for an earlier shell does not block cards or turns. If it has
 not returned at the deadline and Pi is still running, the original session replies that the
-command did not run. A later return neither runs it nor posts another reply.
+command did not run. A later return does not run it. It posts that reply only if Dispatch did not
+store it before, so a reply that waits for the return brings the session no notice.
 
 When the relay closes before a confirmed `/` reaches the host, the original session replies
 that it did not run, without waiting for the host or redelivery. If Dispatch confirms the `/`
@@ -410,6 +414,7 @@ The host roster or transcript ancestry identifies the parent, including after it
 Worker threads ask the main thread to register the address and pass replies to them.
 The reply hint names the subagent, and direct replies do not appear in the parent's `envoy_inbox`.
 The parent can revive a parked subagent to deliver a reply.
+The parent records each direct message a subagent took in its own session file (`envoy-replay-delivered`), so a redelivered copy of that message is dropped without reviving the subagent.
 The tools use the parent's address only after a successful registration with a listener that has never advertised direct subagent support.
 Once the listener advertises that support, failed registration or a missing capability returns an error instead of using the parent's address.
 
@@ -562,8 +567,10 @@ reuse the tests' results. The build starts Oh My Pi twice, to unpack its natives
 plugin, and kills either start after 300 s. The load took 23 s in a busy pod and the unpacking less,
 so only a hang reaches that.
 Bazel declares the `omp` tool for linux x86_64 alone (the pinned release's only Linux archive is
-linux-x64), so Bazel skips these targets on another machine. `extensions/envoy.test.ts` runs in
-three targets, each a part of its rows by name:
+linux-x64), so Bazel skips these targets on another machine. Every test file that no other target
+names runs in `bun_test`. `bun_test_lifecycle` and `bun_test_registration` name their files, because
+one 60 s target does not hold them all on a busy machine. The three are `small`, with
+`--timeout 50000`. `extensions/envoy.test.ts` runs in three targets, each a part of its rows by name:
 `bun_test_envoy_host_switches`, `bun_test_envoy_a_rows` and `bun_test_envoy`.
 
 ## Published package
@@ -602,10 +609,10 @@ without it fails to load naming the file. The Legion skills and the task agents 
 dispatch ship in `@sjawhar/pi-legion`.
 Links between plugins use names such as `skill://using-dispatch`, which resolve once both are installed.
 
-`scripts/pi-plugin-prepack.sh` at the repository root is both plugins' `prepack` and says which
-skills each ships: a new skill of this package joins its list there, and a Legion skill joins a
-row of `packages/pi-shared/src/role-skills.json`. It builds this
-package's one entry, writes the notices, stages this package's partition into `dist/skills`,
+`scripts/pi-plugin-prepack.sh` at the repository root is the Oh My Pi plugins' `prepack`. This
+package ships the skills its list there names and each skill whose front matter names `pi-envoy`
+(`skills/AGENTS.md`). It builds this
+package's one entry, writes the notices, stages this package's skills into `dist/skills`,
 and takes group and other write from every
 path the pack ships (each `files` entry, the manifest and the root's README and licence files),
 so the tarball's modes do not depend on the packer's umask. The published manifest exposes

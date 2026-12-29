@@ -5,6 +5,7 @@ export interface SubjectToken {
 
 export interface TokenSource {
   read(signal?: AbortSignal): Promise<SubjectToken>;
+  /** Printed during retries. Name settings rather than quoting unvalidated values. */
   describe(): string;
   readonly person?: string;
   spend?<T>(
