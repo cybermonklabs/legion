@@ -72,13 +72,9 @@ func OtherRenderer(stamp *int) bool {
 	return stamp == nil || *stamp != RendererVersion
 }
 
-func readBack(doc *Node, spanCells int, rawTitles bool) (back *Node, raw bool, err error) {
-	r, err := renderBeside(doc, spanCells, rawTitles)
-	if err != nil {
-		return nil, false, err
-	}
-	written, err := readStored(doc, r.b.String())
-	return written.Tree, r.rawTitles, err
+func readBack(doc *Node, spanCells int) (*Node, error) {
+	written, err := readBackWritten(doc, spanCells)
+	return written.Tree, err
 }
 
 func readBackWritten(doc *Node, spanCells int) (WrittenReadBack, error) {
@@ -100,7 +96,7 @@ func NewMisread(before, after *Node) (string, error) {
 }
 
 func newMisread(before, after *Node, spanCells int) (misread, error) {
-	backAfter, raw, err := readBack(after, spanCells, false)
+	backAfter, err := readBack(after, spanCells)
 	if err != nil && !errors.Is(err, ErrSchema) {
 		return misread{}, err
 	}
@@ -108,7 +104,7 @@ func newMisread(before, after *Node, spanCells int) (misread, error) {
 	if err == nil && readDifference(written, backAfter, skip{}) == "" {
 		return misread{}, nil
 	}
-	backBefore, _, beforeErr := readBack(before, spanCells, raw)
+	backBefore, beforeErr := readBack(before, spanCells)
 	if beforeErr != nil && !errors.Is(beforeErr, ErrSchema) {
 		return misread{}, beforeErr
 	}
