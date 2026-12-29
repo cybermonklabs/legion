@@ -295,6 +295,11 @@ func TestJobManifestSurvivesRestartAndBuilderRollout(t *testing.T) {
 			}
 			name, created := f.openBuild()
 			sealed := f.storedRequest(name)
+			var version *int
+			requireOK(t, f.db.QueryRow(f.ctx, `select (request->>'JobNormalizationVersion')::integer from codegraph_attempts where job_name = $1`, name).Scan(&version))
+			if version == nil || *version != 1 {
+				t.Fatalf("sealed attempt %s has no version 1 Job normalization before create", name)
+			}
 			var manifest struct{ Image string }
 			requireOK(t, json.Unmarshal(sealed.JobManifest, &manifest))
 			if manifest.Image != "builder:v1" || created != nil || sealed.JobUID != "" {

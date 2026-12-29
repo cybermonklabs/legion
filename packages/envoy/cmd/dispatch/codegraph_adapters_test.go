@@ -450,17 +450,19 @@ func TestCodegraphAdoptsInFlightJobAfterBuilderPinChanges(t *testing.T) {
 
 func TestCodegraphAdoptionUsesOnlyAdmissionFromTheOwnedWorkload(t *testing.T) {
 	for _, tc := range []struct {
-		name          string
-		prebuilt      bool
-		admitted      bool
-		pending       bool
-		refused       bool
-		workloadOwner string
-		unannotated   bool
-		replaced      bool
-		drift         bool
-		noWorkloadRef bool
-		resumed       bool
+		name              string
+		prebuilt          bool
+		admitted          bool
+		pending           bool
+		refused           bool
+		workloadOwner     string
+		unannotated       bool
+		changedAnnotation bool
+		replaced          bool
+		drift             bool
+		argumentDrift     bool
+		noWorkloadRef     bool
+		resumed           bool
 	}{
 		{name: "admitted", admitted: true, workloadOwner: "fixture-job-uid"},
 		{name: "admitted without template workload annotation", admitted: true, noWorkloadRef: true, workloadOwner: "fixture-job-uid"},
@@ -471,7 +473,9 @@ func TestCodegraphAdoptionUsesOnlyAdmissionFromTheOwnedWorkload(t *testing.T) {
 		{name: "unrelated workload", admitted: true, refused: true, workloadOwner: "someone-elses-job"},
 		{name: "unrequested prebuilt workload", prebuilt: true, refused: true},
 		{name: "replacement before delete", prebuilt: true, refused: true, replaced: true},
-		{name: "missing manifest annotation", refused: true, unannotated: true},
+		{name: "missing manifest annotation", unannotated: true},
+		{name: "changed manifest annotation on an admitted Job", admitted: true, changedAnnotation: true, workloadOwner: "fixture-job-uid"},
+		{name: "changed argument with original manifest annotation", refused: true, argumentDrift: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			backend, request := codegraphManagerFixture(t)
@@ -483,16 +487,27 @@ func TestCodegraphAdoptionUsesOnlyAdmissionFromTheOwnedWorkload(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			expectedHash := job.Annotations["codegraph-bases.theorem.dev/spec-sha256"]
+			want, err := codegraphJobSpecHash(job)
+			if err != nil {
+				t.Fatal(err)
+			}
+			expectedHash := fmt.Sprintf("%x", want)
 			job.UID, job.ResourceVersion = "fixture-job-uid", "100"
 			if tc.unannotated {
 				delete(job.Annotations, "codegraph-bases.theorem.dev/spec-sha256")
+			}
+			if tc.changedAnnotation {
+				job.Annotations["codegraph-bases.theorem.dev/spec-sha256"] = strings.Repeat("d", 64)
 			}
 			if tc.prebuilt {
 				job.Labels["kueue.x-k8s.io/prebuilt-workload-name"] = "missing-workload"
 			}
 			if tc.drift {
 				job.Spec.ActiveDeadlineSeconds = new(*job.Spec.ActiveDeadlineSeconds + 60)
+			}
+			if tc.argumentDrift {
+				container := &job.Spec.Template.Spec.Containers[0]
+				container.Args = append(container.Args, "--measurements")
 			}
 			admission := "True"
 			if tc.pending {
@@ -509,9 +524,9 @@ func TestCodegraphAdoptionUsesOnlyAdmissionFromTheOwnedWorkload(t *testing.T) {
 				job.Spec.Template.Labels["kueue.x-k8s.io/podset"] = "main"
 				job.Spec.Template.Labels["kueue.x-k8s.io/local-queue-name"] = "fixture-queue"
 				job.Spec.Template.Labels["kueue.x-k8s.io/cluster-queue-name"] = "fixture-cluster-queue"
-				if !tc.pending {
-					job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}
-				}
+			}
+			if !tc.pending {
+				job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}
 			}
 			workload := fmt.Sprintf(`{"apiVersion":"kueue.x-k8s.io/v1beta2","kind":"Workload","metadata":{"name":"fixture-admitted-workload","namespace":"fixture-builds","ownerReferences":[{"apiVersion":"batch/v1","kind":"Job","name":%q,"uid":%q,"controller":true}]},"spec":{"queueName":"fixture-queue","podSets":[{"name":"main","count":1}]},"status":{"admission":{"clusterQueue":"fixture-cluster-queue","podSetAssignments":[{"name":"main","count":1}]},"conditions":[{"type":"Admitted","status":%q}]}}`, request.Name, tc.workloadOwner, admission)
 			var deletes, reads atomic.Int32
