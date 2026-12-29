@@ -193,6 +193,8 @@ export function answeredErrorText(error: string | null | undefined): string {
   return `The session answered: ${error ?? "the attempt failed"}`;
 }
 
+export const withdrawnText = "A stop withdrew this message before it ran.";
+
 export function acceptedAttemptFailure(row: {
   readonly accepted_as?: string | null;
   readonly envelope_id: string | null;
