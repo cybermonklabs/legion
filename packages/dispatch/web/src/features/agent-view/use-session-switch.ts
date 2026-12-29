@@ -1,7 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { CreateAgentMessageInput, DisplayTree, Message, MessageRead } from "../../api/types";
-import { acceptedAttemptFailure, rowAnsweredWithError } from "../conversation/delivery";
+import {
+  acceptedAttemptFailure,
+  rowAnsweredWithError,
+  withdrawnText,
+} from "../conversation/delivery";
 import { storedMessages } from "./stored-messages";
 
 const SWITCH_ANSWER_DEADLINE_MS = 30_000;
@@ -88,6 +92,7 @@ function storedAnswer(
   if (switched === undefined) return undefined;
   const deliveries = switched.deliveries ?? [];
   const attempt = deliveries.at(-1);
+  if (attempt?.withdrawn_at != null) return { phase: "ended", status: { words: withdrawnText } };
   if (attempt !== undefined) {
     const failure = acceptedAttemptFailure(attempt);
     if (failure !== undefined)
@@ -169,6 +174,19 @@ export function useSessionSwitch(
         return answer;
       }
       const attempt = (answer.deliveries ?? []).at(-1);
+      if (attempt?.withdrawn_at != null) {
+        setCurrent((previous) =>
+          previous?.id === id
+            ? {
+                ...previous,
+                messageId: answer.id,
+                phase: "ended",
+                status: { words: withdrawnText },
+              }
+            : previous
+        );
+        return answer;
+      }
       const failure =
         attempt?.accepted_as === "user_turn" ? acceptedAttemptFailure(attempt) : undefined;
       if (attempt?.state === "failed") {
