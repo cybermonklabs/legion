@@ -63,7 +63,7 @@ func (w *world) judgeCall(c call, rights string) {
 		if o != nil && now.Sub(o.at) < firstWait && !beside && !w.placeIsOver(l, verb) {
 			w.fail("one at a time", "a %s of %s goes out while a %s has no answer", verb, l, o.body)
 		}
-		if w.up && (!beside || o.body != native.RoleCallVerbClaim) {
+		if w.up && (!beside || o.body == native.RoleCallVerbRead) {
 			r.holdOpen = &sent{verb, now, w.conn0()}
 		}
 	}
@@ -84,15 +84,18 @@ func (w *world) goesBeside(l, verb string) bool {
 		return false
 	case w.stopping:
 		return true
-	case verb != native.RoleCallVerbRead || time.Since(r.supersededAt) >= firstWait:
+	case verb != native.RoleCallVerbRead:
 		return false
+	case o.body == native.RoleCallVerbRelease:
+		return time.Since(r.notAllowedAt) < firstWait
 	}
-	return o.body == native.RoleCallVerbClaim || o.body == native.RoleCallVerbRead && o.at.Before(r.supersededAt)
+	return time.Since(r.supersededAt) < firstWait && (o.body == native.RoleCallVerbClaim || o.at.Before(r.supersededAt))
 }
 
 func (w *world) placeIsOver(l, verb string) bool {
-	since, open := w.of[l].unanswered[key(native.RoleCallVerbClaim, l, "")]
-	return verb == native.RoleCallVerbRead && w.of[l].holdOpen.body == native.RoleCallVerbClaim && open && time.Since(since) >= firstWait
+	body := w.of[l].holdOpen.body
+	since, open := w.of[l].unanswered[key(body, l, "")]
+	return verb == native.RoleCallVerbRead && body != native.RoleCallVerbRead && open && time.Since(since) >= firstWait
 }
 
 func (w *world) copyIn(c call) *stored {
@@ -532,7 +535,9 @@ func (w *world) judgeAnswer(c call, under string, a answer, newest bool) {
 		if stands {
 			r.askMode, r.askUnclear = "", false
 		}
-		r.mayBar = r.mayBar || under == w.conn0()
+		if under == w.conn0() {
+			r.mayBar, r.notAllowedAt = true, time.Now()
+		}
 	}
 	r.lostAgain = r.lostAgain || a.reason == native.RoleClaimRefusalHeldByOther && r.askSent && r.askMode != ""
 	if c.verb == native.RoleCallVerbClaim && newest && r.askSent && (a.word == native.RoleClaimResultHeld || a.word == native.RoleClaimResultRefused) {

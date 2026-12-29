@@ -656,6 +656,11 @@ func (h *held) notAllowed() {
 	if was {
 		h.releaseEpoch(epoch, false)
 	}
+	if was && h.asking == nil && h.c.breaks(beside) {
+		h.who = ""
+		h.sendRelease()
+		h.lookBeside("barred")
+	}
 	if h.c.breaks("goes on after not_allowed") {
 		h.claimIn(time.Minute)
 	}
