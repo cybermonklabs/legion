@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
@@ -88,7 +89,7 @@ func (c refusalPanics) CheckContext(ctx context.Context, method string) error {
 
 func panicOnARefusalAtACut(inner store.Conn) store.Conn { return refusalPanics{Conn: inner} }
 
-// TestMain sets the package's default -parallel (apiTestParallelism), sends the default log to
+// runTests sets the package's default -parallel (apiTestParallelism), sends the default log to
 // a file (sendDefaultLoggerToFile), and runs the tests through the Dispatch harness's Main, which
 // waits for their databases to drop and drops the templates the binary made for itself (Open's,
 // the server's, stays on the server). Each merge-window harness's origin is a copy of
@@ -97,7 +98,7 @@ func panicOnARefusalAtACut(inner store.Conn) store.Conn { return refusalPanics{C
 // run. DISPATCH_API_ISSUE_LIST_CORPORA names the issue-list corpora made before the tests
 // (eagerIssueListCorpora), whose seeds then spend the target's time and not a case's.
 // listenerservertest.Run removes the listener binaries that listener_dispatch_sends_test.go builds.
-func TestMain(m *testing.M) {
+func runTests(m *testing.M) int {
 	PanicOnMisnamedAbsentForTest()
 	if err := flag.Set("test.parallel", strconv.Itoa(apiTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
@@ -106,12 +107,12 @@ func TestMain(m *testing.M) {
 	storetest.SetDefaultDecorators(asof.Decorate, panicOnARefusalAtACut)
 	if err := sendDefaultLoggerToFile(); err != nil {
 		fmt.Fprintf(os.Stderr, "dispatch api tests: %v\n", err)
-		os.Exit(1)
+		return 1
 	}
 	filled, from, err := eagerIssueListCorpora()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "dispatch api tests: %v\n", err)
-		os.Exit(1)
+		return 1
 	}
 	code := listenerservertest.Run(func() int {
 		return storetest.RunEagerFrom(func() int { return mergewindowtest.Main(m) }, from, filled...)
@@ -150,7 +151,12 @@ func TestMain(m *testing.M) {
 			fmt.Fprintf(os.Stderr, "\t%s\n", route)
 		}
 	}
-	os.Exit(code)
+	return code
+}
+
+// TestMain runs the tests under cmdtest.Run, which removes the servers that they built.
+func TestMain(m *testing.M) {
+	os.Exit(cmdtest.Run(func() int { return runTests(m) }))
 }
 
 func sendDefaultLoggerToFile() error {
@@ -308,6 +314,7 @@ type testServerOptions struct {
 	dispatchChecks               cievents.DispatchChecks
 	githubRate                   *githubrate.Counter
 	stagedCI                     bool
+	routeRequests                *routeRequests
 }
 
 const testTakeoverWindow = 750 * time.Millisecond
@@ -608,7 +615,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	if notices != nil {
 		registered.Notices = notices.hub
 	}
-	served := register(routeCounting{mux}, lifetime, registered)
+	served := register(routeCounting{mux, options.routeRequests}, lifetime, registered)
 	maps.Copy(served.liveKinds, options.liveKinds)
 	served.duplicateBound = options.duplicateBound
 	served.referencesBound = cmp.Or(options.referencesBound, testReferencesClosureBound)

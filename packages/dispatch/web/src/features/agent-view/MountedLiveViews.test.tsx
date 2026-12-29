@@ -453,6 +453,79 @@ test("leaving a live view hides it but keeps it watching, and coming back costs 
   expect(watched(socket)).toEqual([PLANNER]);
 });
 
+function measurePages(width: (page: HTMLElement) => number): void {
+  const own = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientWidth");
+  Object.defineProperty(HTMLElement.prototype, "clientWidth", {
+    configurable: true,
+    get(this: HTMLElement) {
+      return width(this);
+    },
+  });
+  spies.push({
+    mockRestore: () => {
+      if (own === undefined) Reflect.deleteProperty(HTMLElement.prototype, "clientWidth");
+      else Object.defineProperty(HTMLElement.prototype, "clientWidth", own);
+    },
+  });
+}
+
+function paneOf(sessionId: string): HTMLElement | null {
+  return viewOf(sessionId).querySelector('[data-testid="agent-activity-pane"]');
+}
+
+const ONE_TODO: AgentStreamFrame = {
+  entries: [{ content: "Write the parser", status: "in_progress" }],
+  kind: "plan",
+  seq: 1,
+  v: 1,
+};
+
+function report(socket: FakeLiveSocket, session: string, frame: AgentStreamFrame): void {
+  const sub = subscriptionOf(socket, session);
+  act(() => socket.receive({ type: "agent", sub, event: "frame", data: frame }));
+}
+
+test("a view in the background takes a change of the activity pane only as it comes back, when it can hold the reader's line", async () => {
+  const user = userEvent.setup();
+  mockDispatch();
+  measurePages(() => 1_000);
+  spies.push({ mockRestore: () => window.localStorage.clear() });
+  renderShell(`/agents/${PLANNER}/live`);
+  await screen.findByTestId("agent-conversation");
+  const socket = openSocket();
+  report(socket, PLANNER, ONE_TODO);
+  await waitFor(() => expect(paneOf(PLANNER) === null).toBe(false));
+
+  await user.click(screen.getByRole("link", { name: "Open Reviewer" }));
+  await waitFor(() => expect(watched(socket)).toEqual([PLANNER, REVIEWER]));
+  report(socket, REVIEWER, ONE_TODO);
+  await waitFor(() => expect(paneOf(REVIEWER) === null).toBe(false));
+  await user.click(within(viewOf(REVIEWER)).getByRole("button", { name: "Activity" }));
+  expect(paneOf(REVIEWER) === null).toBe(true);
+  expect(paneOf(PLANNER) === null).toBe(false);
+
+  await user.click(screen.getByRole("link", { name: "Open Planner" }));
+  await waitFor(() => expect(viewOf(PLANNER).getAttribute("data-front")).toBe("true"));
+  expect(paneOf(PLANNER) === null).toBe(true);
+});
+
+test("the width a view has in the background does not take its activity pane away as it comes back", async () => {
+  const user = userEvent.setup();
+  mockDispatch();
+  measurePages((page) => (page.closest('[data-front="false"]') === null ? 1_000 : 500));
+  renderShell(`/agents/${PLANNER}/live`);
+  await screen.findByTestId("agent-conversation");
+  report(openSocket(), PLANNER, ONE_TODO);
+  await waitFor(() => expect(paneOf(PLANNER) === null).toBe(false));
+
+  await user.click(screen.getByRole("link", { name: "Leave for Agents" }));
+  await waitFor(() => expect(viewOf(PLANNER).getAttribute("data-front")).toBe("false"));
+  act(() => resize.resize());
+  await user.click(screen.getByRole("link", { name: "Open Planner" }));
+  await waitFor(() => expect(viewOf(PLANNER).getAttribute("data-front")).toBe("true"));
+  expect(paneOf(PLANNER) === null).toBe(false);
+});
+
 test("opening a third live view puts the first to sleep, where it renders nothing", async () => {
   const user = userEvent.setup();
   mockDispatch();
