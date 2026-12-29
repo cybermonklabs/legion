@@ -256,7 +256,7 @@ func limitText(body []byte) []byte {
 		case errors.As(err, &syntax):
 			return body
 		case err != nil:
-			return append(text, unfinishedString(body[reader.InputOffset():])...)
+			return text
 		}
 		if value, ok := token.(string); ok {
 			text = append(append(text, value...), '\n')
