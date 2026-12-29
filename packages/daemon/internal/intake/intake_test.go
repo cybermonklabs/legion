@@ -787,6 +787,27 @@ func TestAnInvalidDispatchIssueNotificationRequestsRecovery(t *testing.T) {
 	assertAcknowledgedThrough(t, stream, dispatch, good)
 }
 
+func TestAnInvalidDispatchIssueNotificationRequestsRecoveryBeforeCallingAck(t *testing.T) {
+	t.Parallel()
+	spec := consumerSpec(&lockedBuffer{})
+	var calls []string
+	spec.DispatchGap = func() { calls = append(calls, "recover") }
+	spec.HandoffIssue = func(context.Context, IssueHint, func(error)) bool {
+		t.Error("the invalid notification reached the issue worker")
+		return false
+	}
+	consumers := Consumers{spec: spec}
+	delivery := newDelivery(t, dispatchConsumerName(spec.Project), replayIssueSubject("CAPTURE-3"), []byte(`{`), 1, spec.Clock.Now())
+	watched := &ackWatch{fakeDelivery: delivery, onAck: func() { calls = append(calls, "ack") }}
+
+	if !consumers.handoffIssue(t.Context(), watched, &delivery.metadata, &consumerProgress{}) {
+		t.Fatal("the native receiver did not take the invalid owned notification")
+	}
+	if want := []string{"recover", "ack"}; !slices.Equal(calls, want) {
+		t.Fatalf("the invalid notification called %v, want %v", calls, want)
+	}
+}
+
 func TestNoIntakeConsumerHearsAGitHubPullRequestNotification(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
