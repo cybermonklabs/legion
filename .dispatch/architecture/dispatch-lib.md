@@ -10,10 +10,13 @@ paths:
   - packages/envoy/internal/dispatch/githubauthority
   - packages/envoy/internal/dispatch/memorybudget
   - packages/envoy/internal/dispatch/retry
+  - packages/envoy/internal/dispatch/reviewbasis
   - packages/envoy/internal/dispatch/roles
   - packages/envoy/internal/dispatch/modelpace
   - packages/envoy/internal/dispatch/modelrun
   - packages/envoy/internal/dispatch/prompttags
+  - packages/envoy/internal/dispatch/subjectnames
+  - packages/envoy/internal/dispatch/subjectnames/subjectnamestest
   - packages/envoy/internal/dispatch/writingcheck/plainwords
   - packages/envoy/dispatchwire
   - packages/envoy/dispatchwire/blocks

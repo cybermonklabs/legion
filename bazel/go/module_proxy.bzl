@@ -179,6 +179,8 @@ _PROXY_SRCS = {
         "@@//:go_work",
         "@@//bazel/tools:nats-server-modules/v2.10.29/go.mod",
         "@@//bazel/tools:nats-server-modules/v2.10.29/go.sum",
+        "@@//bazel/tools:nats-server-modules/v2.15.4/go.mod",
+        "@@//bazel/tools:nats-server-modules/v2.15.4/go.sum",
     ],
     "served": [
         "@@//bazel/tools:served-modules/36267ca7f326fe9dc622d65c27a76e24c028df27/go.mod",

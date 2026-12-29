@@ -401,6 +401,10 @@ func TestAPersonsCommentOnAnIssueNobodyRoutesOrClaimsReachesItsSpecsSessions(t *
 func breakDocumentCredits(t *testing.T, database *store.Store, artifactID string) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(),
+		`drop trigger if exists artifact_versions_authors_shape on artifact_versions`); err != nil {
+		t.Fatalf("drop the shape guard of artifact_versions.authors: %v", err)
+	}
+	if _, err := database.Pool.Exec(context.Background(),
 		`update artifact_versions set authors = '"not a list"'::jsonb where artifact_id = $1`, artifactID); err != nil {
 		t.Fatalf("break the credits of document %s: %v", artifactID, err)
 	}
@@ -805,6 +809,7 @@ func TestAnEventBehindAnotherThatIsNotDueIsHeldOnlyOnTheKeysTheOtherCouldStillOw
 	reached := model.Actor{Kind: "session", ID: "session-reached"}
 	unreached := model.Actor{Kind: "session", ID: "session-unreached"}
 	stalled := model.Actor{Kind: "session", ID: "session-stalled"}
+	twinOfRefused := model.Actor{Kind: "session", ID: "victim"}
 	topic := "notifications.dispatch.issue.T-1.comment.created"
 	reply := func(t *testing.T, database *store.Store, broker *events.Broker, on string, author model.Actor, members ...model.Actor) model.Event {
 		t.Helper()
@@ -829,6 +834,23 @@ func TestAnEventBehindAnotherThatIsNotDueIsHeldOnlyOnTheKeysTheOtherCouldStillOw
 				earlier := reply(t, database, broker, spec, reached)
 				waitOut(t, database, earlier, topic, "notifications.dispatch.issue.TT.T-1.comment.created", contracts.LegacyAgentSubject(reached.ID))
 				return earlier, reply(t, database, broker, "", reached, unreached)
+			},
+			want: []string{topic, "notifications.dispatch.issue.TT.T-1.comment.created", contracts.LegacyAgentSubject(reached.ID)},
+		},
+		{
+			name: "the earlier event's recipient read fails after it refused a session address the stack refuses",
+			arrange: func(t *testing.T, database *store.Store, broker *events.Broker) (model.Event, model.Event) {
+				spec := seedDocument(t, database, new("T-1"), "spec", reached, []model.Actor{reached})
+				earlier := reply(t, database, broker, spec, reached)
+				waitOut(t, database, earlier, topic, "notifications.dispatch.issue.TT.T-1.comment.created", contracts.LegacyAgentSubject(reached.ID))
+				if _, err := database.Pool.Exec(context.Background(), `
+					update events set refused_destinations = jsonb_build_object($2::text, $3::text) where id = $1
+				`, earlier.ID, contracts.LegacyAgentSubject("TT."+twinOfRefused.ID), invalidDirectSubject); err != nil {
+					t.Fatalf("record the earlier event's refusal: %v", err)
+				}
+				later := reply(t, database, broker, "", reached, twinOfRefused)
+				breakDocumentCredits(t, database, spec)
+				return earlier, later
 			},
 			want: []string{topic, "notifications.dispatch.issue.TT.T-1.comment.created", contracts.LegacyAgentSubject(reached.ID)},
 		},

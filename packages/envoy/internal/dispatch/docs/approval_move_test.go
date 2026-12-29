@@ -100,7 +100,7 @@ func moveStoredApprovalAsk(t *testing.T, database *store.Store, artifactID strin
 		model.Actor{Kind: "user", ID: "alice"}, true, text.Origins{}); err != nil {
 		t.Fatalf("move the request to version %d: %v", number, err)
 	}
-	if err := ledger.runQueue(ctx, nil); err != nil {
+	if err := ledger.writes.Send(ctx); err != nil {
 		t.Fatalf("write the move to version %d: %v", number, err)
 	}
 	if err := tx.Commit(ctx); err != nil {

@@ -22,4 +22,4 @@
   For a step that needs a test result, specify `bazel test` with the test's Bazel label and configuration from `CONTRIBUTING.md`. Specify the step's commit as the revision to test.
   Give the step the [pod bounds](../../docs/testing/running-tests-with-bazel.md#bazel-in-a-legion-pod). If the pod cannot run the test, specify `"$LEGION_REMOTE_TEST" --ref "$commit" --bazel "$label"` with the full pushed commit ID and test label.
 
-- **Changelog fragment:** Plan one for each changed package that `.github/changelog-packages` lists.
+- **Changelog fragment:** Plan the fragments that `CONTRIBUTING.md` asks for.
