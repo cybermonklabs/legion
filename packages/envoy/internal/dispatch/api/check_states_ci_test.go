@@ -4631,11 +4631,15 @@ func TestAParentHeadsSettleReadsItsRowByItsOwnKeyInLegacyMode(t *testing.T) {
 	writeHead(t, rig.database, parent, 70, settledH6, "open", rig.issue)
 	rig.exec(t, `update pull_request_heads set read_via = $2, ci_gave_up_sha = $3, event_at = now() - interval '1 hour'
 		where repo = $1 and number = 70`, parent, ciJobRepository, settledH6)
+	writeHead(t, rig.database, ciJobRepository, 99, settledH7, "open", "")
 
 	t.Run("a the expiry of a given-up parent head", func(t *testing.T) {
 		rig.startIntake(t, rig.issue)
 		rig.record(70, settledH6, checkStatesJob, 961, "completed", "success")
 		rig.awaitSettlement(t, 70, 1)
+		rig.awaitSettled(t, 70, settledH6)
+		rig.record(99, settledH7, checkStatesJob, 991, "in_progress", "")
+		rig.awaitRecordProcessed(t, 99, settledH7)
 
 		settleOwed(t, rig.checkStatesRig)
 
