@@ -98,6 +98,88 @@ func TestCommandBarCommentsAndMessagesAnAgent(t *testing.T) {
 		}
 	})
 
+	t.Run("undo_keeps_a_comment_edited_after_the_run", func(t *testing.T) {
+		w := newCommandWitness(t)
+		issue := createTestIssue(t, w.alice, commandWitnessProject, "Ferry ramp repair")
+		path, client := w.propose(t, "comment that the ramp stays shut", comment(t, issue, "The ramp stays shut."))
+		plan := w.readPlan(t, path)
+		requireCommandStatus(t, "approve the comment", w.review(t, path, plan, commandTick{Row: 0, Tick: true}), http.StatusOK)
+		applyCommandRows(t, client, plan.Run, []int{0})
+		var id string
+		if err := w.db.Pool.QueryRow(t.Context(), `select id::text from comments where issue_key = $1 and deleted_at is null`, issue).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		const edited = "The ramp stays shut until Monday, says the harbour master."
+		wantStatus(t, "alice edits the comment", dispatchRequest(t, w.alice, http.MethodPatch, "/api/v2/comments/"+id, map[string]any{"body": edited}, ""), http.StatusOK)
+		res := reverseCommand(w.alice, path)
+		requireCommandStatus(t, "Undo", res, http.StatusOK)
+		reversal := decodeBody[undone](t, res)
+		if len(reversal.Lines) != 1 || len(reversal.Lines[0].Fields) != 1 || reversal.Lines[0].Fields[0].OK ||
+			!strings.Contains(reversal.Lines[0].Fields[0].Message, "edited") {
+			t.Fatalf("Undo did not keep the edited comment and say why: %s", res.Body)
+		}
+		var body string
+		if err := w.db.Pool.QueryRow(t.Context(), `select body from comments where id = $1 and deleted_at is null`, id).Scan(&body); err != nil || body != edited {
+			t.Fatalf("after Undo the comment is %q (%v); want it kept with the edit", body, err)
+		}
+	})
+
+	t.Run("a_review_may_not_redirect_a_post_but_may_change_its_words", func(t *testing.T) {
+		w := newCommandWitness(t)
+		issue := createTestIssue(t, w.alice, commandWitnessProject, "Ferry ramp repair")
+		filed := dispatchRequest(t, w.alice, http.MethodPost, "/api/v1/issues", map[string]string{"project": commandWitnessProject, "title": "Ferry timetable"}, "")
+		requireCommandStatus(t, "file a second issue", filed, http.StatusCreated)
+		other := decodeBody[struct{ Key string }](t, filed).Key
+		path, client := w.propose(t, "comment and tell the agent", comment(t, issue, "The ramp stays shut."), send(t, issue, "session-ferry-01", "Look."))
+		plan := w.readPlan(t, path)
+		for _, tick := range []commandTick{
+			{Row: 0, Tick: true, Values: map[string]string{"issue": other}},
+			{Row: 1, Tick: true, Values: map[string]string{"issue": other}},
+			{Row: 1, Tick: true, Values: map[string]string{"session": "session-other-01"}},
+		} {
+			var name string
+			for name = range tick.Values {
+			}
+			res := w.review(t, path, plan, tick)
+			if res.Code < 400 || !strings.Contains(res.Body.String(), `\"`+name+`\" cannot be changed in a review`) {
+				t.Fatalf("a review moved row %d's %s: HTTP %d %s", tick.Row, name, res.Code, res.Body)
+			}
+		}
+		requireCommandStatus(t, "approve the words \"$20\"", w.review(t, path, plan,
+			commandTick{Row: 0, Tick: true, Values: map[string]string{"body": "$20"}}, commandTick{Row: 1, Tick: false}), http.StatusOK)
+		applyCommandRows(t, client, plan.Run, []int{0})
+		var body string
+		if err := w.db.Pool.QueryRow(t.Context(), `select body from comments where issue_key = $1 and deleted_at is null`, issue).Scan(&body); err != nil || body != "$20" {
+			t.Fatalf("the comment is %q (%v); want the person's words $20", body, err)
+		}
+	})
+
+	t.Run("a_text_too_long_for_its_route_is_refused_before_approval", func(t *testing.T) {
+		w := newCommandWitness(t)
+		issue := createTestIssue(t, w.alice, commandWitnessProject, "Ferry ramp repair")
+		long := strings.Repeat("The ramp stays shut. ", 2000)
+		for name, change := range map[string]agentwire.PlanChange{"dispatch_comment": comment(t, issue, long), "dispatch_send_to_agent": send(t, issue, "session-ferry-01", long)} {
+			created := dispatchRequest(t, w.alice, http.MethodPost, commandBarRuns, goingRunInput{Words: "post on the ramp"}, "")
+			requireCommandStatus(t, "start command run", created, http.StatusCreated)
+			client, request := e4Lease(t, w.server, decodeBody[struct{ ID string }](t, created).ID)
+			request.Proposal = &agentwire.PlanProposal{Summary: "post on the ramp", Changes: []agentwire.PlanChange{change}}
+			reply, err := client.Call(t.Context(), request)
+			e4RequirePlanRefusal(t, reply, err, agentwire.CodeCallRefused, "")
+			if err == nil || !strings.Contains(err.Error(), "change 0 ("+name+"): body block 1 (paragraph) is") {
+				t.Errorf("%s: a text over the block limit was refused with %v; want the route's limit", name, err)
+			}
+		}
+		path, _ := w.propose(t, "comment that the ramp stays shut", comment(t, issue, "The ramp stays shut."))
+		plan := w.readPlan(t, path)
+		res := w.review(t, path, plan, commandTick{Row: 0, Tick: true, Values: map[string]string{"body": long}})
+		if res.Code < 400 || !strings.Contains(res.Body.String(), "block limit") {
+			t.Fatalf("a review that makes the comment too long was not refused: HTTP %d %s", res.Code, res.Body)
+		}
+		if live, _ := posted(t, w, "comments", issue); live != 0 {
+			t.Fatalf("%d comments were posted", live)
+		}
+	})
+
 	t.Run("a_comment_that_links_a_role_names_it_and_undo_says_it_was_sent", func(t *testing.T) {
 		w := newCommandWitness(t)
 		issue := createTestIssue(t, w.alice, commandWitnessProject, "Ferry ramp repair")
