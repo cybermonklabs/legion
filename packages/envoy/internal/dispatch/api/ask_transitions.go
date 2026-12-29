@@ -478,14 +478,18 @@ func (s *server) recordDecline(w http.ResponseWriter, r *http.Request, actor mod
 }
 
 func (s *server) closeAsk(ctx context.Context, id string, actor model.Actor, transition askTransition, readBack askReadBack) (model.Ask, error) {
-	tx, err := s.beginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error { return s.lockAskForTransition(ctx, tx, id) })
+	var locked lockedAsk
+	tx, err := s.beginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) (err error) {
+		locked, err = s.lockAskForTransition(ctx, tx, id)
+		return err
+	})
 	if err != nil {
 		return model.Ask{}, err
 	}
 	defer tx.Rollback(ctx)
 	documentCtx, ledger := s.deps.Docs.Join(ctx, tx)
 	defer ledger.Discard()
-	ask, events, err := s.closeAskTx(documentCtx, tx, ledger, id, actor, transition)
+	ask, events, err := s.closeAskTx(documentCtx, tx, ledger, locked, actor, transition)
 	if err != nil {
 		return model.Ask{}, err
 	}
@@ -496,9 +500,9 @@ func (s *server) closeAsk(ctx context.Context, id string, actor model.Actor, tra
 	return ask, nil
 }
 
-func (s *server) closeAskTx(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, id string, actor model.Actor, transition askTransition) (model.Ask, []*model.Event, error) {
+func (s *server) closeAskTx(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, locked lockedAsk, actor model.Actor, transition askTransition) (model.Ask, []*model.Event, error) {
 	var held graphstore.Uncaused
-	ask, scope, blockHeld, err := s.transitionAskTx(ctx, tx, ledger, id, transition, &held)
+	ask, scope, blockHeld, err := s.transitionAskTx(ctx, tx, ledger, locked.id, transition, &held)
 	if err != nil {
 		return model.Ask{}, nil, err
 	}
@@ -571,12 +575,17 @@ func (s *server) loadAskOwnerForTransition(ctx context.Context, tx pgx.Tx, askID
 	return ownerOf(issueKey, artifactID), nil
 }
 
-func (s *server) lockAskForTransition(ctx context.Context, tx pgx.Tx, id string) error {
+type lockedAsk struct{ id string }
+
+func (s *server) lockAskForTransition(ctx context.Context, tx pgx.Tx, id string) (lockedAsk, error) {
 	own, err := s.loadAskOwnerForTransition(ctx, tx, id)
 	if err != nil {
-		return err
+		return lockedAsk{}, err
 	}
-	return s.requireOpenOwner(ctx, tx, own)
+	if err := s.requireOpenOwner(ctx, tx, own); err != nil {
+		return lockedAsk{}, err
+	}
+	return lockedAsk{id: id}, nil
 }
 
 func (s *server) transitionAskTx(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, id string, transition askTransition, held *graphstore.Uncaused) (model.Ask, string, bool, error) {

@@ -14,7 +14,6 @@ internal/dispatch/api.(*server).applyEdits
 internal/dispatch/api.(*server).beginDeliverySettlement
 internal/dispatch/api.(*server).claimWrite
 internal/dispatch/api.(*server).commitRunReport
-internal/dispatch/api.(*server).completeSubscriptionRemoval
 internal/dispatch/api.(*server).convertPremortemRoute
 internal/dispatch/api.(*server).createIssueFrom
 internal/dispatch/api.(*server).createProjectFrom
