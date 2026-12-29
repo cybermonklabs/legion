@@ -604,8 +604,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - An edge relay builds the notice that replaces a Dispatch event too large to relay from the stored event, not from the event that it has cut (`publishTooLargeNotice`, `cmd/listener/relay_too_large.go`), because the socket's token can name fewer projects than the registration's, and the socket could not build the notice of another token's cut again to check it.
   The socket builds the notice of the stored event itself and compares the two byte for byte before it passes anything on (`relaySocket.noticeVerdict`, `cmd/listener/relay_socket_notice.go`).
-  The session then gets the event as the socket's token allows it where that fits the max payload, and otherwise a notice of that event, because the sizes of the stored event would tell that something was taken out.
-  A notice of an event from which nothing is taken out goes on unchanged.
+  The session then gets a bare notice, which quotes nothing of the event and gives the size of the stored event, and never the event itself.
+  The socket does not know which projects the registration names, so an event that it cut by its token alone could name an issue that the registration hides.
+  Each session gets this form and this size of a Dispatch event, also where nothing is hidden from it, so the notice does not tell whether something was.
+  A notice of any other message goes on unchanged, because the listener cuts nothing out of such a message.
   A relay that is not at the edge sends to the session itself, so it builds the notice from the event that it has cut.
   The socket also takes a notice of the event as it has cut it itself, with or without what the event holds for the servers.
   It holds any other notice of an event that the session may get, and a notice whose stored event it cannot read.

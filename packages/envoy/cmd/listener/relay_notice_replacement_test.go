@@ -174,9 +174,7 @@ func TestAnEdgeRelaysNoticeArrivesOnceAcrossTheOldSocketsReplacement(t *testing.
 			client.subscribeOwn(session)
 			if row.held {
 				frame := client.next(listenerWaitBound(t))
-				if _, detail := decodeNotice(t, frame.data(t)); detail.StreamSeq != ack.Sequence || detail.Size >= len(data) {
-					t.Fatalf("the replacement sent %+v, want the notice of %d with a size below the %d stored bytes", detail, ack.Sequence, len(data))
-				}
+				requireBareNotice(t, frame.data(t), frame.Headers, subject, data, ack.Sequence)
 				answer(client, frame)
 			}
 			requireFenceNext(t, relay, client, session, ack.Sequence)
@@ -215,10 +213,7 @@ func TestANewRelayNoticeReachesANewerSocketWithThreeProjectScopes(t *testing.T) 
 		t.Fatal(err)
 	}
 	frame := client.next(listenerWaitBound(t))
-	_, detail := decodeNotice(t, frame.data(t))
-	if detail.StreamSeq != ack.Sequence || detail.Size >= len(data) {
-		t.Fatalf("the intermediate relay lost the original basis: %+v, original=%d", detail, len(data))
-	}
+	requireBareNotice(t, frame.data(t), frame.Headers, subject, data, ack.Sequence)
 	answer(client, frame)
 	requireFenceNext(t, relay, client, session, ack.Sequence)
 }

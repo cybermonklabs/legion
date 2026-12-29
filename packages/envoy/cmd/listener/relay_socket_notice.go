@@ -115,15 +115,8 @@ func (socket *relaySocket) noticeVerdict(msg *nats.Msg, stored string) (frameVer
 		}
 	}
 	socket.endNoticeHolds()
-	if bytes.Equal(safe.Data, original.Data) {
+	if frameprojects.Read(original.Data).Event == nil {
 		verdict.projected = nil
-		return verdict, nil
-	}
-	limit := socket.sockets.client.PayloadLimit()
-	headerBytes := int64(bus.MessageBytes(msg) - len(msg.Data))
-	if int64(len(safe.Data))+headerBytes <= limit {
-		projected := json.RawMessage(safe.Data)
-		verdict.projected = &projected
 		return verdict, nil
 	}
 	issuedAt, _, err := roleframe.JSONField(roleframe.TrimBOM(msg.Data), "issued_at")
@@ -134,14 +127,14 @@ func (socket *relaySocket) noticeVerdict(msg *nats.Msg, stored string) (frameVer
 	if err := json.Unmarshal(issuedAt, &at); err != nil {
 		return noticeHold(withheldNoticeNotCanonical), err
 	}
-	projected, _, err := newTooLargeMessage(bus.SessionMessage{
-		StreamSeq: safe.Sequence, Subject: subject, Data: safe.Data,
-	}, streamID, int64(len(safe.Data))+headerBytes, limit, at).fitting(limit - headerBytes)
+	bare, err := newTooLargeMessage(bus.SessionMessage{
+		StreamSeq: original.Sequence, Subject: subject, Data: original.Data,
+	}, streamID, int64(len(original.Data)+bus.MessageBytes(msg)-len(msg.Data)), socket.sockets.client.PayloadLimit(), at).bareNotice()
 	if err != nil {
 		return noticeHold(withheldNoticeNotCanonical), err
 	}
-	safeNotice := json.RawMessage(projected)
-	verdict.projected = &safeNotice
+	notice := json.RawMessage(bare.data)
+	verdict.projected = &notice
 	return verdict, nil
 }
 

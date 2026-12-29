@@ -16,7 +16,7 @@
  	"github.com/sjawhar/envoy/internal/roleframe"
  )
  
-@@ -101,47 +99,12 @@
+@@ -101,40 +99,12 @@
  	if verdict.action != framePass {
  		return verdict, nil
  	}
@@ -33,36 +33,29 @@
 -				return noticeHold(withheldNoticeNotCanonical), errors.Join(err, cutErr, safeErr)
 -			}
 -		}
-+		return noticeHold(withheldNoticeNotCanonical), err
- 	}
- 	socket.endNoticeHolds()
--	if bytes.Equal(safe.Data, original.Data) {
--		verdict.projected = nil
--		return verdict, nil
 -	}
--	limit := socket.sockets.client.PayloadLimit()
--	headerBytes := int64(bus.MessageBytes(msg) - len(msg.Data))
--	if int64(len(safe.Data))+headerBytes <= limit {
--		projected := json.RawMessage(safe.Data)
--		verdict.projected = &projected
+-	socket.endNoticeHolds()
+-	if frameprojects.Read(original.Data).Event == nil {
+-		verdict.projected = nil
 -		return verdict, nil
 -	}
 -	issuedAt, _, err := roleframe.JSONField(roleframe.TrimBOM(msg.Data), "issued_at")
 -	if err != nil {
--		return noticeHold(withheldNoticeNotCanonical), err
--	}
+ 		return noticeHold(withheldNoticeNotCanonical), err
+ 	}
 -	var at int64
 -	if err := json.Unmarshal(issuedAt, &at); err != nil {
 -		return noticeHold(withheldNoticeNotCanonical), err
 -	}
--	projected, _, err := newTooLargeMessage(bus.SessionMessage{
--		StreamSeq: safe.Sequence, Subject: subject, Data: safe.Data,
--	}, streamID, int64(len(safe.Data))+headerBytes, limit, at).fitting(limit - headerBytes)
+-	bare, err := newTooLargeMessage(bus.SessionMessage{
+-		StreamSeq: original.Sequence, Subject: subject, Data: original.Data,
+-	}, streamID, int64(len(original.Data)+bus.MessageBytes(msg)-len(msg.Data)), socket.sockets.client.PayloadLimit(), at).bareNotice()
 -	if err != nil {
 -		return noticeHold(withheldNoticeNotCanonical), err
 -	}
--	safeNotice := json.RawMessage(projected)
--	verdict.projected = &safeNotice
+-	notice := json.RawMessage(bare.data)
+-	verdict.projected = &notice
++	socket.endNoticeHolds()
 +	verdict.projected = nil
  	return verdict, nil
  }

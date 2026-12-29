@@ -213,7 +213,7 @@ func (rig *noticeIsolationRig) requireNotice(t *testing.T, frame relayFrameRead,
 	if notice.Source != "envoy" || payload.Reason != "too_large" || payload.StreamSeq != seq || payload.Size != len(data) || payload.MaxPayload != rig.limit {
 		t.Errorf("the notice is %s's saying %+v, want envoy's saying too_large of the %d bytes at sequence %d against %d", notice.Source, payload, len(data), seq, rig.limit)
 	}
-	if rig.bare {
+	if rig.bare || item.Source == "dispatch" {
 		if notice.Topic != subject || payload.OriginalTopic != subject || payload.EventID != "" || payload.Repo != "" || notice.Role != "" {
 			t.Errorf("the bare notice is on %s naming %q, event %q, repo %q and role %q, want the subject its frame shows, %s, and none of the message's texts",
 				notice.Topic, payload.OriginalTopic, payload.EventID, payload.Repo, notice.Role, subject)
