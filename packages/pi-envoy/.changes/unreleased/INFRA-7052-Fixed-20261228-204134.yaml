@@ -4,6 +4,9 @@ body: |-
   taken when it is written. Before, the parent stopped listening after 5 seconds. If the subagent
   then ended before the listener sent the message again, the parent got a card saying that the
   subagent did not take it.
+  A subagent no longer gets a direct message again that it has already answered. Before, a subagent
+  that closed right after a burst of messages could refuse some of those, and they were written to
+  it again when it came back, or told to its parent when it had ended.
 time: 2026-12-28T20:41:34Z
 custom:
   Issue: INFRA-7052
