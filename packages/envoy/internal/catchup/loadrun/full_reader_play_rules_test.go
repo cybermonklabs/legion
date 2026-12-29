@@ -932,6 +932,60 @@ func TestFullPlayNear(t *testing.T) {
 	}
 }
 
+func TestFullPlayChanges(t *testing.T) {
+	const quiet, away, near = 1, 2, 3
+	for _, row := range []struct {
+		name string
+
+		copies, holes int
+	}{
+		{"the list lacks a copy", 30, 0},
+		{"the list lacks a copy, and the next one is not there", 30, 1},
+		{"the list lacks a copy, and the two behind it, the newest ones, are not there", 3, 2},
+	} {
+		for _, under := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, a far way is under way %t", row.name, under), func(t *testing.T) {
+				p := newFullPlay(t, 0, 5)
+				p.fits, p.mail.within = false, 20_000
+				p.store(away, false)
+				for i := range 600 {
+					if i == 400 {
+						p.store(quiet, false)
+					}
+					p.store(away, false)
+					p.fill(1500)
+				}
+				for i := range 30 {
+					if i < row.copies {
+						p.store(quiet, false)
+					}
+					p.store(near, false)
+				}
+				p.place[quiet], p.numbers[quiet] = p.numbers[quiet][0], p.numbers[quiet][1:]
+				copies := p.numbers[quiet]
+				lost := slices.Clone(copies[1 : 1+row.holes])
+				for _, number := range lost {
+					p.holes[number] = true
+				}
+				p.rows[quiet] = slices.DeleteFunc(p.names(quiet), func(number uint64) bool { return number == copies[0] })
+				p.alone(near + 1)
+				p.asksAt[quiet], p.asksAt[near] = 10*time.Second, 10*time.Second
+				p.longer[away] = 10 * time.Minute
+				if !under {
+					p.asksAt[away] = fullPlayNever
+				}
+				p.play(fullPlayWithin)
+				if !slices.Equal(p.lost[quiet], lost) || len(p.lost) != min(1, len(lost)) || len(p.alerts) != min(1, len(lost)) {
+					t.Errorf("the session is told that %v are lost, want %v: %v", p.lost[quiet], lost, p.alerts)
+				}
+				if row.holes == 0 && p.mail.ways != 2 {
+					t.Errorf("the reader begins %d ways up, want one for the near ones and one for the far ones", p.mail.ways)
+				}
+			})
+		}
+	}
+}
+
 // TestFullPlayRoom has pages of many sessions go out that together are more than the reader may hold. The copies of each
 // session lie together, so that its page is full at once. Those that went out make room for the others at once.
 func TestFullPlayRoom(t *testing.T) {

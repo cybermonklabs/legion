@@ -298,14 +298,15 @@ func fullTexts(copies []fullOldCopy) (texts int) {
 	return texts
 }
 
-// takes has one copy of a session that way came to.
+// takes has one copy of a session that way came to. What the session misses before it can send the session to the other way,
+// and then nobody has read for it what lies before this copy.
 func (m *fullOldMail) takes(now time.Time, way *fullWay, session int, text fullText) {
 	w := m.sessions[session]
 	if w == nil || m.wayOf(w) != way {
 		return
 	}
 	m.misses(now, w, text.Number)
-	if w.rides && len(w.missing) != 0 && text.Number > w.last() {
+	if w.rides && m.wayOf(w) == way && len(w.missing) != 0 && text.Number > w.last() {
 		m.links(now, w, text)
 	}
 	m.goesOut(now, w)
@@ -326,8 +327,8 @@ func (m *fullOldMail) links(now time.Time, w *fullOldSession, text fullText) {
 		m.asksFor(now, w, before, true)
 		return
 	case before > last:
-		m.distrusts(w)
 		w.rides = false
+		m.distrusts(w)
 		return
 	case before < last && w.taken:
 		w.aside = append(w.aside, fullOldCopy{fullText: text, at: now})
@@ -400,9 +401,10 @@ func (m *fullOldMail) leaves(now time.Time, way *fullWay) {
 }
 
 // misses has w leave the ride where a number below reached did not bring its copy, for whatever reason. It rides on where
-// every number since its last copy has been read for it, since then it needs nothing from before.
+// every number since its last copy has been read for it, since then it needs nothing from before. Once it has changed to the other
+// way, reached says nothing about it.
 func (m *fullOldMail) misses(now time.Time, w *fullOldSession, reached uint64) {
-	for w.rides && len(w.missing) != 0 && w.next() < reached {
+	for way := m.wayOf(w); w.rides && m.wayOf(w) == way && len(w.missing) != 0 && w.next() < reached; {
 		switch next := w.next(); {
 		case next < m.first:
 			m.loses(w, next)
