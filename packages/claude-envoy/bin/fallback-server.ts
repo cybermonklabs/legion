@@ -102,28 +102,28 @@ async function acquireGuard(): Promise<void> {
   const LOCK_NB = 4
   const EWOULDBLOCK = isLinux ? 11 : 35
   const lockPath = `/tmp/fallback-guard-${pathHash.slice(0, 24)}`
-  let fd: number
+  let fd: number | undefined
+  let errnoVal: number | undefined
   try {
     fd = openSync(
       lockPath,
       fsConstants.O_CREAT | fsConstants.O_RDWR | fsConstants.O_NOFOLLOW,
       0o600,
     )
-  } catch (e) {
+    const result = lib.symbols.flock(fd, LOCK_EX | LOCK_NB)
+    if (result === 0) {
+      guardFd = fd
+      fd = undefined // hand off — finally must not close it
+      return
+    }
+    // flock failed — read errno immediately while it is still valid
+    const errnoPtr = getErrno()
+    errnoVal = new Int32Array(toArrayBuffer(errnoPtr, 0, 4))[0]
+  } finally {
+    if (fd !== undefined) closeSync(fd)
     lib.close()
-    throw e
   }
-  const result = lib.symbols.flock(fd, LOCK_EX | LOCK_NB)
-  if (result === 0) {
-    lib.close()
-    guardFd = fd
-    return
-  }
-  // flock failed — read errno immediately, then clean up
-  const errnoPtr = getErrno()
-  const errnoVal = new Int32Array(toArrayBuffer(errnoPtr, 0, 4))[0]
-  lib.close()
-  closeSync(fd)
+  // Reached only after flock failure — lib and fd already cleaned up
   if (errnoVal === EWOULDBLOCK) {
     process.stderr.write(`fallback-server: another reader holds the guard for ${socketPath}\n`)
     process.exit(5)
