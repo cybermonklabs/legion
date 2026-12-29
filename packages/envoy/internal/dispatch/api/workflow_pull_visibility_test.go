@@ -139,6 +139,10 @@ func TestWorkflowPullVisibilityCutsWriteAnswersWithoutChangingInput(t *testing.T
 			t.Fatalf("%T empty cut changed reply", answer)
 		}
 	}
+	visible := report.Confirmation{Placement: &report.Placement{Repository: pull.Repository, PullRequest: pull.Number + 1, Revision: "open-head"}}
+	if got := cutWorkflowWriteAnswer(cut, visible, true); !reflect.DeepEqual(got, visible) {
+		t.Fatalf("with another pull hidden, the confirmation of a visible one = %+v, want %+v", got, visible)
+	}
 }
 
 func TestWorkflowPullVisibilityForeignDaemonLosesStoppedCustody(t *testing.T) {
