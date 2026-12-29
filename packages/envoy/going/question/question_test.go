@@ -260,6 +260,48 @@ func TestASessionsTitleIsOneNameLinkedWholeToItsPage(t *testing.T) {
 	}
 }
 
+func TestTheFirstLineFollowsWhatTheWordsAskAndIsAskWithoutTheAnswerItNeeds(t *testing.T) {
+	yes, no := true, false
+	for _, row := range []struct {
+		reading Reading
+		line    string
+		decided bool
+	}{
+		{Reading{Writes: &Writes{Change: true}}, LineDo, true},
+		{Reading{Writes: &Writes{Change: true, Create: true}, Asks: &yes}, LineDo, true},
+		{Reading{Writes: &Writes{Create: true}, Asks: &yes}, LineDo, true},
+		{Reading{Writes: &Writes{Create: true}, Asks: &no}, LineFile, true},
+		{Reading{Writes: &Writes{Create: true}}, LineFile, true},
+		{Reading{Writes: &Writes{}, Asks: &yes}, LineAsk, true},
+		{Reading{Writes: &Writes{}, Asks: &no}, LineSearch, true},
+		{Reading{Writes: &Writes{}}, LineAsk, false},
+		{Reading{Asks: &no}, LineAsk, false},
+	} {
+		if line, decided := FirstLine(row.reading); line != row.line || decided != row.decided {
+			t.Errorf("writes %+v and asks %v give %s (decided %v), want %s (decided %v)", row.reading.Writes, row.reading.Asks, line, decided, row.line, row.decided)
+		}
+	}
+}
+
+func TestADayTheWordsNameIsASpanTheListingCanPick(t *testing.T) {
+	now := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
+	a := newAnswer(nil, Request{Words: "issues closed per week in OPS from 26 October to 22 November 2025, and since 2026-11-02", Now: now})
+	spans := a.spans()
+	from, held := spans["from_2025-10-26_to_2025-11-22"]
+	if !held || !from.since.Equal(time.Date(2025, 10, 26, 0, 0, 0, 0, time.UTC)) || !from.before.Equal(time.Date(2025, 11, 23, 0, 0, 0, 0, time.UTC)) {
+		t.Fatalf("the span from 26 October to 22 November 2025 is %+v (held %v)", from, held)
+	}
+	if from.title != "from 26 October 2025 to 22 November 2025" {
+		t.Errorf("the span's title is %q", from.title)
+	}
+	if since, held := spans["since_2026-11-02"]; !held || !since.since.Equal(time.Date(2026, 11, 2, 0, 0, 0, 0, time.UTC)) {
+		t.Errorf("the span since 2026-11-02 is %+v (held %v)", since, held)
+	}
+	if days := namedDays("since 30 December", now); len(days) != 1 || days[0].Year() != 2025 {
+		t.Errorf("30 December with no year, asked on 29 December 2026, is %v, want the one in 2025", days)
+	}
+}
+
 func TestTheStreamHoldsBackALinkUntilTheServerCanResolveIt(t *testing.T) {
 	l := &linker{refs: map[string]string{"1": "dispatch://FERRY-7"}, hrefs: map[string]bool{"dispatch://FERRY-7": true}}
 	for _, row := range []struct{ written, shown string }{

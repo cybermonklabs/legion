@@ -142,7 +142,11 @@ func (a *answer) finish(ctx context.Context, text string) (Outcome, error) {
 			outcome.Items = append(outcome.Items, cited.Item)
 		}
 	}
-	if err := a.run.Show(ctx, FrameReply, ReplyData{Text: text, Items: outcome.Items}); err != nil {
+	reply := ReplyData{Text: text, Items: outcome.Items}
+	if a.request.ThenPlan {
+		reply.Then = ThenPlan
+	}
+	if err := a.run.Show(ctx, FrameReply, reply); err != nil {
 		return Outcome{}, err
 	}
 	return outcome, nil

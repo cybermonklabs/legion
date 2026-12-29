@@ -4,8 +4,10 @@ go_library(
     name = "question",
     srcs = [
         "answer.go",
+        "days.go",
         "items.go",
         "judge.go",
+        "line.go",
         "listing.go",
         "question.go",
         "write.go",
