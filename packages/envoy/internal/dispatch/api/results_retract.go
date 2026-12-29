@@ -66,6 +66,9 @@ func (s *server) retractCheckResultAs(
 		s.writeHandlerError(w, r, err)
 		return model.CheckResultRetraction{}, false
 	}
+	if !s.requireCallerReads(w, r, missingResultV1(resultID), projectPathResult) {
+		return model.CheckResultRetraction{}, false
+	}
 	tx, err := s.begin(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -90,26 +93,13 @@ func (s *server) retractCheckResultAs(
 		s.writeHandlerError(w, r, err)
 		return model.CheckResultRetraction{}, false
 	}
-	retracted, err := resultIsRetracted(r.Context(), tx, resultID)
+	unchangedHolds, err := resultRetractionRefusal(r.Context(), tx, resultID, unchanged)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.CheckResultRetraction{}, false
 	}
-	if retracted {
-		if unchanged != nil {
-			standing, err := standingRetraction(r.Context(), tx, resultID)
-			if err != nil {
-				s.writeHandlerError(w, r, err)
-				return model.CheckResultRetraction{}, false
-			}
-			if unchanged(standing) {
-				return model.CheckResultRetraction{}, true
-			}
-		}
-		writeError(w, r, apicode.ResultRetracted, fmt.Sprintf(
-			"result %s was retracted already. Read the retraction that stands, and record a new result for the check.",
-			resultID))
-		return model.CheckResultRetraction{}, false
+	if unchangedHolds {
+		return model.CheckResultRetraction{}, true
 	}
 
 	event, err := s.appendEvent(r.Context(), tx, issueOwner(result.CheckIssueKey).event(
@@ -135,6 +125,26 @@ func (s *server) retractCheckResultAs(
 	}
 	s.publish(r.Context(), event)
 	return retraction, true
+}
+
+func resultRetractionRefusal(
+	ctx context.Context, q queryer, resultID string, unchanged func(model.CheckResultRetracted) bool,
+) (bool, error) {
+	retracted, err := resultIsRetracted(ctx, q, resultID)
+	if err != nil || !retracted {
+		return false, err
+	}
+	if unchanged != nil {
+		standing, err := standingRetraction(ctx, q, resultID)
+		if err != nil {
+			return false, err
+		}
+		if unchanged(standing) {
+			return true, nil
+		}
+	}
+	return false, errorf(apicode.ResultRetracted,
+		"result %s was retracted already. Read the retraction that stands, and record a new result for the check.", resultID)
 }
 
 // refuseRetractionBy refuses every caller but the three a retraction belongs to:
@@ -183,12 +193,16 @@ func readRetractedResult(ctx context.Context, tx pgx.Tx, id string) (retractedRe
 	`, id).Scan(&result.IssueKey, &result.CheckIssueKey, &result.CheckBlockID,
 		&result.CommitSHA, &result.Session)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return retractedResult{}, errorf(apicode.ResultNotFound, "result not found")
+		return retractedResult{}, missingResultV1(id)
 	}
 	if err != nil {
 		return retractedResult{}, fmt.Errorf("read result %s: %w", id, err)
 	}
 	return result, nil
+}
+
+func missingResultV1(string) error {
+	return errorf(apicode.ResultNotFound, "result not found")
 }
 
 // refuseRetractionOfUncoveredCheck asks again, in the transaction that appends a retraction to
