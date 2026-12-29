@@ -28,15 +28,11 @@ func kvOperation(header nats.Header) nats.KeyValueOp {
 	return nats.KeyValuePut
 }
 
-// newestOf reads key's newest message in bucket. A server can, very rarely, give one request the
-// answer of another, so an answer on another subject is a failed read and never key's message.
-func newestOf(js nats.JetStreamContext, bucket, key string, opts ...nats.JSOpt) (*nats.RawStreamMsg, error) {
-	subject := "$KV." + bucket + "." + key
-	message, err := js.GetLastMsg("KV_"+bucket, subject, opts...)
-	if err == nil && message.Subject != subject {
-		return nil, fmt.Errorf("the read of %s was answered with the newest message of %s", subject, message.Subject)
+func refuseCrossed(asked, answered string) error {
+	if answered != asked {
+		return fmt.Errorf("the read of %s was answered with the newest message of %s", asked, answered)
 	}
-	return message, err
+	return nil
 }
 
 func (kv KeyValue) newestMessage(key string, opts ...nats.JSOpt) (*nats.RawStreamMsg, error) {
@@ -44,13 +40,25 @@ func (kv KeyValue) newestMessage(key string, opts ...nats.JSOpt) (*nats.RawStrea
 	if err != nil {
 		return nil, err
 	}
-	message, err := newestOf(js, kv.Bucket(), key, opts...)
-	family := "DIRECT.GET"
-	if kv.owner != nil && kv.owner.streamMessageReads {
-		family = "STREAM.MSG.GET"
+	direct := kv.owner == nil || !kv.owner.streamMessageReads
+	family := "STREAM.MSG.GET"
+	if direct {
+		family = "DIRECT.GET"
+		opts = append(opts, nats.DirectGet())
 	}
+	bucket := kv.Bucket()
+	subject := "$KV." + bucket + "." + key
+	message, err := js.GetLastMsg("KV_"+bucket, subject, opts...)
 	eventline.APIError("KeyValue.newestMessage", family, err)
-	return message, err
+	if err != nil {
+		return nil, err
+	}
+	answered := message.Subject
+	if direct {
+		storedThenServers := message.Header.Values(nats.JSSubject)
+		answered = storedThenServers[len(storedThenServers)-1]
+	}
+	return message, refuseCrossed(subject, answered)
 }
 
 type leaderEntry struct {
@@ -201,8 +209,9 @@ type LeaderReads interface {
 	NewestFromLeader(ctx context.Context, key string) (nats.KeyValueEntry, error)
 }
 
-// NewestFromLeader reads key's newest message from the leader of the bucket's stream. An answer on
-// another subject is a failed read.
+// NewestFromLeader reads key's newest message from the leader of the bucket's stream. A server can,
+// very rarely, give one request the answer of another, so an answer on another subject is a failed
+// read and never a value.
 func (kv KeyValue) NewestFromLeader(ctx context.Context, key string) (nats.KeyValueEntry, error) {
 	if err := kv.RefusesRead(key); err != nil {
 		return nil, err
@@ -210,10 +219,14 @@ func (kv KeyValue) NewestFromLeader(ctx context.Context, key string) (nats.KeyVa
 	if reads, ok := kv.legacy.(LeaderReads); ok {
 		return reads.NewestFromLeader(ctx, key)
 	}
-	message, err := kv.leaderMessage(ctx, key, 0, func(js nats.JetStreamContext, _ string, opt nats.JSOpt) (*nats.RawStreamMsg, error) {
-		message, err := newestOf(js, kv.Bucket(), key, opt)
+	subject := "$KV." + kv.Bucket() + "." + key
+	message, err := kv.leaderMessage(ctx, key, 0, func(js nats.JetStreamContext, stream string, opt nats.JSOpt) (*nats.RawStreamMsg, error) {
+		message, err := js.GetLastMsg(stream, subject, opt)
 		eventline.APIError("KeyValue.NewestFromLeader", "STREAM.MSG.GET", err)
-		return message, err
+		if err != nil {
+			return nil, err
+		}
+		return message, refuseCrossed(subject, message.Subject)
 	})
 	if err != nil {
 		return nil, err
