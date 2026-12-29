@@ -342,7 +342,15 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
     if (keyedGaps.has(id)) return;
     keyedGaps.add(id);
     if (host.durableGap === undefined) {
-      tellGap("retention_gap", undefined, undefined, key);
+      const acceptance = tellGap(
+        "retention_gap",
+        undefined,
+        () => {
+          keyedGaps.delete(id);
+        },
+        key
+      );
+      if (acceptance === "rejected") keyedGaps.delete(id);
       return;
     }
     try {

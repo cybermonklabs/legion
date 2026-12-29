@@ -415,6 +415,114 @@ describe("keyed gaps", () => {
     expect(registration()).not.toHaveProperty("confirmed_gap");
   });
 
+  test("a plain host that throws on a keyed gap retries on the next delivery of that key", async () => {
+    let calls = 0;
+    const told: ConsumerGapNotice[] = [];
+    const delivery = createConsumerDelivery({
+      sessionID: SESSION,
+      host: {
+        deliver: () => undefined,
+        gap: (notice) => {
+          calls += 1;
+          if (calls === 1) throw new Error("display failed");
+          told.push(notice);
+        },
+        log: () => undefined,
+      },
+      publish: () => undefined,
+      ledger: { delivered: () => false, liveFailed: async () => false },
+      persist: () => true,
+      now: () => AT,
+    });
+    delivery.restore({ resume: { stream_id: STREAM, seq: 100 }, follows: {} });
+
+    delivery.registration();
+    delivery.answered(answer(true, FIRST));
+    expect(calls).toBe(1);
+    expect(told).toHaveLength(0);
+
+    delivery.registration();
+    delivery.answered(answer(true, FIRST));
+    expect(calls).toBe(2);
+    expect(told).toHaveLength(1);
+    expect(told[0]?.key).toEqual(FIRST);
+  });
+
+  test("a plain host whose async gap display rejects retries on the next delivery", async () => {
+    let calls = 0;
+    const told: ConsumerGapNotice[] = [];
+    const resolvers: Array<PromiseWithResolvers<void>> = [];
+    const delivery = createConsumerDelivery({
+      sessionID: SESSION,
+      host: {
+        deliver: () => undefined,
+        gap: (notice) => {
+          calls += 1;
+          const r = Promise.withResolvers<void>();
+          resolvers.push(r);
+          told.push(notice);
+          return r.promise;
+        },
+        log: () => undefined,
+      },
+      publish: () => undefined,
+      ledger: { delivered: () => false, liveFailed: async () => false },
+      persist: () => true,
+      now: () => AT,
+    });
+    delivery.restore({ resume: { stream_id: STREAM, seq: 100 }, follows: {} });
+
+    delivery.registration();
+    delivery.answered(answer(true, FIRST));
+    expect(calls).toBe(1);
+
+    resolvers[0]!.reject(new Error("async display failed"));
+    await turn();
+
+    delivery.registration();
+    delivery.answered(answer(true, FIRST));
+    expect(calls).toBe(2);
+    expect(told).toHaveLength(2);
+  });
+
+  test("a plain host with a pending keyed write suppresses the same key until resolved", async () => {
+    const told: ConsumerGapNotice[] = [];
+    const resolvers: Array<PromiseWithResolvers<void>> = [];
+    const delivery = createConsumerDelivery({
+      sessionID: SESSION,
+      host: {
+        deliver: () => undefined,
+        gap: (notice) => {
+          const r = Promise.withResolvers<void>();
+          resolvers.push(r);
+          told.push(notice);
+          return r.promise;
+        },
+        log: () => undefined,
+      },
+      publish: () => undefined,
+      ledger: { delivered: () => false, liveFailed: async () => false },
+      persist: () => true,
+      now: () => AT,
+    });
+    delivery.restore({ resume: { stream_id: STREAM, seq: 100 }, follows: {} });
+
+    delivery.registration();
+    delivery.answered(answer(true, FIRST));
+    expect(told).toHaveLength(1);
+
+    delivery.registration();
+    delivery.answered(answer(true, FIRST));
+    expect(told).toHaveLength(1);
+
+    resolvers[0]!.resolve();
+    await turn();
+
+    delivery.registration();
+    delivery.answered(answer(true, FIRST));
+    expect(told).toHaveLength(1);
+  });
+
   test("a session restarted on a host without durable gaps drops the capability and the confirmation", async () => {
     const { durableGap } = recordingHost();
     const before = setup(durableGap);
