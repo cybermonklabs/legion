@@ -65,10 +65,6 @@ const tables = [
   "events",
   "session_titles",
   "issue_sessions",
-  "agent_activity",
-  "agent_roster",
-  "agent_roster_state",
-  "user_agent_unread",
   "issue_facts",
   "issue_facts_cursor",
   "issue_facts_computed",
@@ -294,7 +290,6 @@ const keptBuildAssets =
   "every server process publishes its build's assets here once, at boot (migration 0136), and in two-process mode each answers the other build's chunks from here: a reset must not delete what the processes published when they started";
 const keptFillRecord =
   "the record that a one-time fill is done or still owed, which its migration inserts: without it the fill stops for good and its readers stay on their slow path (internal/dispatch/api/leased_fill.go)";
-const keptFillOwed = "holds a fill still owed, which the fill deletes when it ends";
 const keptCoverageCounts =
   "the search coverage counts (migration 20261124011834): the reset's own deletes fire their triggers, which write the minus deltas the next fold adds to the counts, so the counts come out equal to the emptied tables; a delete of either would leave the counts holding the rows this reset removed";
 const keptWordCounts =
@@ -343,8 +338,6 @@ const kept: Readonly<Record<string, string>> = {
     "a table that the server neither reads nor writes, whatever its migration's header says (migration 20261225134546_search_builtin_ranking)",
   meaning_vectors_fill:
     "the meaning-vector fill's one row (migration 20261212052520), its cursor and its done and paused state, which its migration inserts: without it the fill stops for good (store.ErrMeaningVectorsFillProgressGone) and no partition gets its index, since the index build reads it first (internal/dispatch/store/meaning_vectors_indexes.go)",
-  agent_activity_fill: keptFillOwed,
-  user_agent_unread_fill: keptFillOwed,
   session_projects_filled: "marks a fill done",
   text_tree_rebuild: "records the hourly display-tree fill of each version",
   text_tree_builds:

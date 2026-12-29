@@ -100,11 +100,9 @@ function bearerRecord(
   page.on("request", (request) => {
     if (new URL(request.url()).origin === server) sent.push(request);
   });
-  const answered: Promise<{ code: string; response: Response }>[] = [];
+  const answered: Response[] = [];
   page.on("response", (response) => {
-    if (response.status() === 401 || response.status() === 409) {
-      answered.push(answerOf(response).then(({ code }) => ({ code, response })));
-    }
+    if (response.status() === 401 || response.status() === 409) answered.push(response);
   });
   const line = (request: Request, what: string) =>
     `${request.method()} ${new URL(request.url()).pathname} ${what}`;
@@ -116,7 +114,8 @@ function bearerRecord(
       }
     }
     const refused: string[] = [];
-    for (const { code, response } of await Promise.all(answered)) {
+    for (const response of answered) {
+      const { code } = await answerOf(response);
       if (response.status() === 401 || code === "409 LOGIN_CHANGED") {
         refused.push(line(response.request(), code));
       }
