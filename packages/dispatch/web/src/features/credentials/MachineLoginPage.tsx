@@ -1,5 +1,5 @@
 import { signInScopes } from "@legion/contracts/dispatch-api-constants";
-import { Button } from "@legion/design/ui";
+import { Button, Field, Input } from "@legion/design/ui";
 import { useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, type ReactNode, useState } from "react";
 
@@ -8,7 +8,7 @@ import type { DecisionResponse, RecordResponse, StateResponse } from "../../api/
 import { armHeldClick } from "../../components/held-press";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { textMutedOnCanvas } from "../../theme/classes";
-import { dangerText, inputClasses, textPrimaryOnCanvas } from "../../theme/shell-classes";
+import { dangerText, textPrimaryOnCanvas } from "../../theme/shell-classes";
 import {
   BOX_SIGN_IN_APPROVE,
   signInScopeStartsTicked,
@@ -197,13 +197,9 @@ export function MachineLoginPage(): ReactNode {
     <section className="space-y-6">
       <h1 className={`text-xl font-semibold ${textPrimaryOnCanvas}`}>Enter machine login code</h1>
       <form className="flex flex-wrap items-end gap-3" onSubmit={submit}>
-        <div className="flex flex-col gap-1">
-          <label className={`text-sm font-medium ${textMutedOnCanvas}`} htmlFor="machine-code">
-            Code shown on the machine
-          </label>
-          <input
-            className={`rounded-lg border px-3 py-2 font-mono ${inputClasses(false)} ${textPrimaryOnCanvas}`}
-            id="machine-code"
+        <Field label="Code shown on the machine">
+          <Input
+            mono
             onChange={(event) => {
               const cleaned = event.target.value
                 .toUpperCase()
@@ -214,7 +210,7 @@ export function MachineLoginPage(): ReactNode {
             placeholder="XXXX-XXXX"
             value={code}
           />
-        </div>
+        </Field>
         <Button
           onClick={armHeldClick}
           pending={lookup.isPending}
@@ -227,7 +223,6 @@ export function MachineLoginPage(): ReactNode {
           {lookup.isPending ? "Looking up…" : "Look up"}
         </Button>
       </form>
-      {}
       {lookup.isError ? (
         <p className={dangerText}>
           {lookup.error instanceof SendStoppedError
