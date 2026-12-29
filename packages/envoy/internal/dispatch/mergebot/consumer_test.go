@@ -225,7 +225,7 @@ func (r *runnerConsumerRig) consumer(t *testing.T, repos ...string) *mergebot.Ru
 
 func (r *runnerConsumerRig) consumerLogging(t *testing.T, logger *slog.Logger, repos ...string) *mergebot.RunnerConsumer {
 	t.Helper()
-	consumer, err := mergebot.NewRunnerConsumer(r.js, mergebotstore.New(r.pool), mergebot.RunnerConsumerSettings{
+	consumer, err := mergebot.NewRunnerConsumer(r.conn, r.js, mergebotstore.New(r.pool), mergebot.RunnerConsumerSettings{
 		ProjectToken: "infra", Repositories: repos, AckWait: 500 * time.Millisecond, Logger: logger,
 	})
 	if err != nil {
@@ -433,7 +433,7 @@ func TestRunnerConsumerRestartsWithoutReplacingDurable(t *testing.T) {
 func TestRunnerConsumerRollsBackAndRedeliversHandlerFailure(t *testing.T) {
 	t.Parallel()
 	r := newRunnerConsumerRig(t)
-	c, err := mergebot.NewRunnerConsumer(r.js, mergebotstore.New(r.pool), mergebot.RunnerConsumerSettings{
+	c, err := mergebot.NewRunnerConsumer(r.conn, r.js, mergebotstore.New(r.pool), mergebot.RunnerConsumerSettings{
 		ProjectToken: "infra", Repositories: []string{"acme/widgets"}, AckWait: 2 * time.Minute,
 	})
 	if err != nil {
@@ -463,7 +463,7 @@ func TestRunnerConsumerRollsBackAndRedeliversHandlerFailure(t *testing.T) {
 		t.Fatalf("failed handler left %d writes and %d identities", writes, identities)
 	}
 	fail = false
-	if err := c.ReadOne(t.Context()); err != nil {
+	if err := c.ReadOne(testnats.Context(t)); err != nil {
 		t.Fatal(err)
 	}
 	if waited := time.Since(start); waited < 10*time.Second {
@@ -647,7 +647,7 @@ func (r *runnerConsumerRig) publishWorkflow(t *testing.T, owner, repo, run, atte
 // repository with no shadow or runner setting is acknowledged and not applied.
 func TestRunnerConsumerSelectsMixedCaseAndDottedRepositories(t *testing.T) {
 	r := newRunnerConsumerRig(t)
-	c, err := mergebot.NewRunnerConsumer(r.js, mergebotstore.New(r.pool), mergebot.RunnerConsumerSettings{
+	c, err := mergebot.NewRunnerConsumer(r.conn, r.js, mergebotstore.New(r.pool), mergebot.RunnerConsumerSettings{
 		ProjectToken: "infra", Repositories: []string{"acme/widgets", "acme/dot.repo"}, AckWait: 500 * time.Millisecond,
 	})
 	if err != nil {
@@ -694,7 +694,7 @@ func TestRunnerConsumerRunSurvivesIdlePulls(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c, err := mergebot.NewRunnerConsumer(js, mergebotstore.New(r.pool), mergebot.RunnerConsumerSettings{
+	c, err := mergebot.NewRunnerConsumer(r.conn, js, mergebotstore.New(r.pool), mergebot.RunnerConsumerSettings{
 		ProjectToken: "infra", Repositories: []string{"acme/widgets"}, AckWait: 2 * time.Second,
 	})
 	if err != nil {
@@ -829,7 +829,7 @@ func TestRunnerConsumerUsesDispatchGrantWithoutDelete(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c, err := mergebot.NewRunnerConsumer(dispatchJS, mergebotstore.New(pool), mergebot.RunnerConsumerSettings{
+	c, err := mergebot.NewRunnerConsumer(conn, dispatchJS, mergebotstore.New(pool), mergebot.RunnerConsumerSettings{
 		ProjectToken: "infra", Repositories: []string{"acme/widgets"}, AckWait: 2 * time.Second,
 	})
 	if err != nil {
@@ -928,4 +928,97 @@ func TestRunnerConsumerLeavesWhatAnotherConsumerDelivered(t *testing.T) {
 		t.Fatalf("the reader's position is %d, want its own event's %d", sequence, own.Sequence)
 	}
 	handed.RequireOneLine(t, log.String())
+}
+
+func TestRunnerConsumerTakesNoStoredMessageForAnAnswerOfTheServer(t *testing.T) {
+	for _, header := range []string{"503", "a stalled heartbeat"} {
+		for _, whose := range []string{"its own", "another consumer's"} {
+			t.Run(header+", "+whose, func(t *testing.T) {
+				r := newRunnerConsumerRig(t)
+				durable := func(name, filter string, from natsgo.DeliverPolicy) {
+					t.Helper()
+					if _, err := r.js.AddConsumer(bus.Stream, &natsgo.ConsumerConfig{
+						Durable: name, FilterSubjects: []string{filter}, DeliverPolicy: from, AckPolicy: natsgo.AckExplicitPolicy, AckWait: time.Hour, MaxDeliver: -1,
+					}); err != nil {
+						t.Fatalf("make %s: %v", name, err)
+					}
+				}
+				const waiting, waitingSubject, other = "a-waiting-reader", "notifications.github.acme.widgets.ci.check_run.completed", "runner-events-of-another"
+				events := contracts.MergeBotRunSubject("infra", ">")
+				durable(waiting, waitingSubject, natsgo.DeliverAllPolicy)
+				if _, err := r.js.Publish(waitingSubject, nil); err != nil {
+					t.Fatal(err)
+				}
+				sub, err := r.js.PullSubscribe(waitingSubject, "", natsgo.Bind(bus.Stream, waiting))
+				if err != nil {
+					t.Fatal(err)
+				}
+				held, err := sub.Fetch(1, natsgo.Context(testnats.Context(t)))
+				if err != nil {
+					t.Fatal(err)
+				}
+				stalled, err := r.conn.SubscribeSync(held[0].Reply)
+				if err != nil {
+					t.Fatal(err)
+				}
+				message := &natsgo.Msg{Subject: contracts.MergeBotRunSubject("infra", "started"), Header: natsgo.Header{"Status": {"503"}}}
+				if header != "503" {
+					message.Header = natsgo.Header{"Status": {"100"}, "Description": {"Idle Heartbeat"}, "Nats-Consumer-Stalled": {held[0].Reply}}
+				}
+				store := func() {
+					t.Helper()
+					if _, err := r.js.PublishMsg(message); err != nil {
+						t.Fatal(err)
+					}
+				}
+				consumer := r.consumer(t, "acme/widgets")
+				if whose == "its own" {
+					if err := consumer.Bind(t.Context()); err != nil {
+						t.Fatal(err)
+					}
+					store()
+					mergebot.SetRunnerConsumerWaitsForTest(consumer, nil, func(msg *natsgo.Msg, _ time.Duration, options ...natsgo.AckOpt) error { return msg.Nak(options...) })
+					for range 2 {
+						if err := consumer.ReadOne(testnats.Context(t)); err == nil || !strings.Contains(err.Error(), "decode runner envelope") {
+							t.Fatalf("ReadOne of an event with no body = %v, want the failure of its decode", err)
+						}
+					}
+					if err := consumer.ReadOne(testnats.Context(t)); err != nil {
+						t.Fatalf("the third ReadOne of an event with no body = %v, want it parked and acknowledged", err)
+					}
+					r.publish(t, "started", "run-of-its-own")
+					if err := consumer.ReadOne(testnats.Context(t)); err != nil {
+						t.Fatalf("ReadOne of the next event = %v, want it applied", err)
+					}
+				} else {
+					durable(other, events, natsgo.DeliverAllPolicy)
+					store()
+					durable(bus.DispatchMergeBotRunnerDurable, events, natsgo.DeliverNewPolicy)
+					if err := consumer.Bind(t.Context()); err != nil {
+						t.Fatal(err)
+					}
+					handed := testforeigndelivery.OnNextPull(t, testnats.Connect(t, r.url), bus.Stream, bus.DispatchMergeBotRunnerDurable, other)
+					read := make(chan error, 1)
+					ctx := testnats.Context(t)
+					go func() { read <- consumer.ReadOne(ctx) }()
+					handed.Await(t)
+					r.publish(t, "started", "run-of-its-own")
+					if err := testwait.Receive(t, "ReadOne's answer", read); err != nil {
+						t.Fatalf("ReadOne past another consumer's message = %v, want its own event applied", err)
+					}
+					handed.RequireLeft(t)
+				}
+				if writes, _ := r.counts(t); writes != 1 {
+					t.Fatalf("the reader applied %d events, want the one with a body", writes)
+				}
+				info, err := r.js.ConsumerInfo(bus.Stream, waiting)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if answer, err := stalled.NextMsg(0); err == nil || info.NumAckPending != 1 {
+					t.Fatalf("the subject that the header names got %+v, and its consumer waits for %d acknowledgements; want nothing there and 1", answer, info.NumAckPending)
+				}
+			})
+		}
+	}
 }

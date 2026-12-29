@@ -141,7 +141,7 @@ accounts {
 
 func TestIgnoredDeliveriesAreLoggedOnceAMinute(t *testing.T) {
 	t.Parallel()
-	recorder, clock := &lineRecorder{}, clocktest.New(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC))
+	recorder, clock := &lineRecorder{}, clocktest.New(time.Time{})
 	own := NewOwnDeliveries("ORDERS", "reader", slog.New(recorder), clock)
 	ignore := func(reply string) { own.Of(&nats.Msg{Reply: reply, Sub: &nats.Subscription{}}) }
 	ignore("_INBOX.first")

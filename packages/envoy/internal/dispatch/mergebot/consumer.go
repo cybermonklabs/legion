@@ -71,6 +71,9 @@ const (
 	handlerDeadline = 20 * time.Second
 )
 
+// readWait is how long ReadOne waits for a message where its context has no deadline.
+const readWait = 5 * time.Second
+
 // Run waits before it binds and pulls again after a failed pull: pullRetryFirst at first, doubled
 // after each failure up to pullRetryMax, and pullRetryFirst again after a message.
 const (
@@ -91,6 +94,7 @@ type RunnerEventHandler func(context.Context, pgx.Tx, RunnerConsumerEvent) error
 
 // RunnerConsumer binds the merge bot's durable pull consumer and applies registered handlers.
 type RunnerConsumer struct {
+	conn           *natsgo.Conn
 	js             natsgo.JetStreamContext
 	store          RunnerEventStore
 	projectToken   string
@@ -105,16 +109,16 @@ type RunnerConsumer struct {
 
 	mu       sync.RWMutex
 	handlers map[string][]RunnerEventHandler
-	sub      *natsgo.Subscription
+	bound    bool
 	// streamID is the identity of the stream the bound durable reads, read after the bind and checked
 	// against each message's stream before its apply (ReadOne).
 	streamID string
 }
 
 // NewRunnerConsumer builds the filter without contacting NATS.
-func NewRunnerConsumer(js natsgo.JetStreamContext, store RunnerEventStore, settings RunnerConsumerSettings) (*RunnerConsumer, error) {
-	if js == nil || store == nil || !runner.ValidProjectToken(settings.ProjectToken) {
-		return nil, errors.New("runner consumer needs a JetStream client, store and project token")
+func NewRunnerConsumer(conn *natsgo.Conn, js natsgo.JetStreamContext, store RunnerEventStore, settings RunnerConsumerSettings) (*RunnerConsumer, error) {
+	if conn == nil || js == nil || store == nil || !runner.ValidProjectToken(settings.ProjectToken) {
+		return nil, errors.New("runner consumer needs a NATS connection, its JetStream client, a store and a project token")
 	}
 	if settings.AckWait == 0 {
 		settings.AckWait = 2 * time.Minute
@@ -133,7 +137,7 @@ func NewRunnerConsumer(js natsgo.JetStreamContext, store RunnerEventStore, setti
 	// The durable's one filter is the deployment's run subject, kept as FilterSubjects (Bind).
 	filters := []string{contracts.MergeBotRunSubject(settings.ProjectToken, ">")}
 	return &RunnerConsumer{
-		js: js, store: store, projectToken: settings.ProjectToken, ackWait: settings.AckWait,
+		conn: conn, js: js, store: store, projectToken: settings.ProjectToken, ackWait: settings.AckWait,
 		filters: filters, repositories: repositories, parked: settings.Parked, logger: logger,
 		own:            natsconn.NewOwnDeliveries(bus.Stream, bus.DispatchMergeBotRunnerDurable, logger, clock.Real()),
 		handlerTimeout: context.WithTimeout, nakWithDelay: (*natsgo.Msg).NakWithDelay,
@@ -168,7 +172,7 @@ func (c *RunnerConsumer) Bind(ctx context.Context) error {
 			Durable: bus.DispatchMergeBotRunnerDurable, FilterSubjects: slices.Clone(c.filters),
 			AckPolicy: natsgo.AckExplicitPolicy, AckWait: c.ackWait, MaxAckPending: 1, MaxDeliver: -1,
 		}
-		info, err = c.js.AddConsumer(bus.Stream, &config, natsgo.Context(ctx))
+		_, err = c.js.AddConsumer(bus.Stream, &config, natsgo.Context(ctx))
 	} else if err == nil {
 		if info.Config.DeliverSubject != "" || info.Config.AckPolicy != natsgo.AckExplicitPolicy {
 			return errors.New("runner durable is not an explicitly acknowledged pull consumer")
@@ -180,50 +184,34 @@ func (c *RunnerConsumer) Bind(ctx context.Context) error {
 			config.AckWait = c.ackWait
 			config.MaxAckPending = 1
 			config.MaxDeliver = -1
-			info, err = c.js.UpdateConsumer(bus.Stream, &config, natsgo.Context(ctx))
+			_, err = c.js.UpdateConsumer(bus.Stream, &config, natsgo.Context(ctx))
 		}
 	}
 	if err != nil {
 		return fmt.Errorf("bind runner durable: %w", err)
-	}
-	// nats.go requires the single filter as the bind subject, and an empty subject for a plural
-	// filter. A bind never asks nats.go to create or delete the durable.
-	sub, err := c.js.PullSubscribe(info.Config.FilterSubject, "", natsgo.Bind(bus.Stream, bus.DispatchMergeBotRunnerDurable), natsgo.Context(ctx))
-	if err != nil {
-		return fmt.Errorf("subscribe to runner durable: %w", err)
 	}
 	// The stream's identity is read after the bind, never before. Another reader can still create the
 	// durable again on a stream created again while this one stays bound, so ReadOne checks each
 	// message's stream against it too.
 	stream, err := c.js.StreamInfo(bus.Stream, natsgo.Context(ctx))
 	if err != nil {
-		_ = sub.Unsubscribe()
 		return fmt.Errorf("read the runner durable's stream identity: %w", err)
 	}
 	streamID := stream.Config.Metadata[bus.StreamIDMetadataKey]
 	if streamID == "" {
-		_ = sub.Unsubscribe()
 		return bus.ErrNoStreamID
 	}
 	c.mu.Lock()
-	old := c.sub
-	c.sub, c.streamID = sub, streamID
-	c.mu.Unlock()
-	if old != nil {
-		_ = old.Unsubscribe()
-	}
+	defer c.mu.Unlock()
+	c.bound, c.streamID = true, streamID
 	return nil
 }
 
 // Close unbinds this client without deleting the durable.
 func (c *RunnerConsumer) Close() error {
 	c.mu.Lock()
-	sub := c.sub
-	c.sub = nil
-	c.mu.Unlock()
-	if sub != nil {
-		return sub.Unsubscribe()
-	}
+	defer c.mu.Unlock()
+	c.bound = false
 	return nil
 }
 
@@ -252,27 +240,27 @@ var errStream = errors.New("the runner durable's stream")
 // ReadOne reads one message, applies it and acknowledges it only after the apply commits. A message
 // of a stream whose identity is not the bound one, which another reader's bind on a stream created
 // again can serve, goes back to the durable at once and answers errStream. A message that another
-// consumer delivered is left as it is and answers nats.ErrTimeout, as a pull that got none does: its
-// pull stays open, and the next call reads it. A failed apply returns the
-// message to the durable, to be delivered again after applyRetryDelay, and answers an applyError;
-// once poisonBound of its applies failed in its decode or a handler, counted in the store across
-// every reader, the message is parked with its last error and acknowledged, and ReadOne answers nil.
+// consumer delivered is left as it is (bus.PullOwn). Where none came in time, ReadOne answers
+// nats.ErrTimeout or its context's error. A failed apply returns the message to the durable, to be
+// delivered again after applyRetryDelay, and answers an applyError; once poisonBound of its applies
+// failed in its decode or a handler, counted in the store across every reader, the message is
+// parked with its last error and acknowledged, and ReadOne answers nil.
 func (c *RunnerConsumer) ReadOne(ctx context.Context) error {
 	c.mu.RLock()
-	sub, streamID := c.sub, c.streamID
+	bound, streamID := c.bound, c.streamID
 	c.mu.RUnlock()
-	if sub == nil {
+	if !bound {
 		return errors.New("runner durable is not bound")
 	}
-	messages, err := sub.Fetch(1, natsgo.Context(ctx))
-	if err != nil {
+	wait := readWait
+	if deadline, ok := ctx.Deadline(); ok {
+		wait = time.Until(deadline)
+	}
+	var msg *natsgo.Msg
+	if err := bus.PullOwn(ctx, c.conn, clock.Real(), c.own, 1, wait, func(next *natsgo.Msg, _ *natsgo.MsgMetadata) { msg = next }); err != nil {
 		return err
 	}
-	if len(messages) != 1 {
-		return errors.New("runner durable returned no message")
-	}
-	msg := messages[0]
-	if _, own := c.own.Of(msg); !own {
+	if msg == nil {
 		return natsgo.ErrTimeout
 	}
 	stream, err := c.js.StreamInfo(bus.Stream, natsgo.Context(ctx))

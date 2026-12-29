@@ -143,6 +143,7 @@ type intakeLane struct {
 type consumerNaming interface {
 	open(ctx context.Context, config jetstream.ConsumerConfig, checkExistingGap bool) (jetstream.Consumer, error)
 	info(ctx context.Context, name string) (*jetstream.ConsumerInfo, error)
+	again(ctx context.Context, name string) (jetstream.Consumer, error)
 	watch(ctx context.Context) error
 	close()
 }
@@ -1091,12 +1092,7 @@ func (c *Consumers) consumeConsumer(ctx context.Context, consumer jetstream.Cons
 	refused := NewRecentKeys[string](DroppedSettlementsKept)
 	applied := newAppliedEvents()
 	filter := consumer.CachedInfo().Config.FilterSubject
-	own := ownDeliveries(consumer, c.spec)
-	consuming, err := consumer.Consume(func(message jetstream.Msg) {
-		metadata, delivered := own.OfJetStream(message)
-		if !delivered {
-			return
-		}
+	return consumeOwn(ctx, consumer, c.names, c.spec, func(message jetstream.Msg, metadata *jetstream.MsgMetadata) {
 		lag.observe(message, metadata)
 		progress.hold(metadata)
 		subject := message.Subject()
@@ -1111,20 +1107,66 @@ func (c *Consumers) consumeConsumer(ctx context.Context, consumer jetstream.Cons
 		if handle(ctx, message, metadata, run, handlers) {
 			progress.settle(metadata, c.spec.Clock.Now())
 		}
-	}, jetstream.PullMaxMessages(consumerFetchBatch))
-	if err != nil {
-		return err
-	}
-	select {
-	case <-ctx.Done():
-		consuming.Stop()
-		<-consuming.Closed()
-		return nil
-	case <-consuming.Closed():
-		if ctx.Err() != nil {
-			return nil
+	})
+}
+
+const pinHeader = "Nats-Pin-Id"
+
+func consumeOwn(ctx context.Context, consumer jetstream.Consumer, names consumerNaming, spec ConsumerSpec, take func(jetstream.Msg, *jetstream.MsgMetadata)) error {
+	info := consumer.CachedInfo()
+	own := natsconn.NewOwnDeliveries(info.Stream, info.Name, spec.Logger, spec.Clock)
+	for {
+		var pinned atomic.Bool
+		consuming, err := consumer.Consume(func(message jetstream.Msg) {
+			if message.Headers().Get(pinHeader) != "" {
+				pinned.Store(true)
+			}
+			if metadata, delivered := own.OfJetStream(message); delivered {
+				take(message, metadata)
+			}
+		}, jetstream.PullMaxMessages(consumerFetchBatch))
+		if err != nil {
+			return err
 		}
-		return fmt.Errorf("durable consumer %s stopped unexpectedly", consumer.CachedInfo().Name)
+		select {
+		case <-ctx.Done():
+			consuming.Stop()
+			<-consuming.Closed()
+			return nil
+		case <-consuming.Closed():
+		}
+		switch {
+		case ctx.Err() != nil:
+			return nil
+		case !pinned.Load():
+			return fmt.Errorf("durable consumer %s stopped unexpectedly", info.Name)
+		}
+		if consumer, err = lookUpAgain(ctx, names, info.Name, spec.Logger); ctx.Err() != nil {
+			return nil
+		} else if err != nil {
+			return fmt.Errorf("look durable consumer %s up again after a message with the header %s: %w", info.Name, pinHeader, err)
+		}
+	}
+}
+
+const (
+	lookupWait     = 250 * time.Millisecond
+	lookupWaitMost = 5 * time.Second
+)
+
+func lookUpAgain(ctx context.Context, names consumerNaming, name string, logger *slog.Logger) (jetstream.Consumer, error) {
+	for wait := lookupWait; ; wait = min(2*wait, lookupWaitMost) {
+		consumer, err := names.again(ctx, name)
+		var answer jetstream.JetStreamError
+		if err == nil || errors.As(err, &answer) {
+			return consumer, err
+		}
+		logger.Warn("intake: the lookup of a durable consumer got no answer and is tried again", "consumer", name, "wait", wait, "error", err)
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(wait):
+		}
 	}
 }
 
@@ -1154,11 +1196,6 @@ func intakeSubject(project, subject string) string {
 		}
 	}
 	return subject
-}
-
-func ownDeliveries(consumer jetstream.Consumer, spec ConsumerSpec) *natsconn.OwnDeliveries {
-	info := consumer.CachedInfo()
-	return natsconn.NewOwnDeliveries(info.Stream, info.Name, spec.Logger, spec.Clock)
 }
 
 type issueNames struct {
@@ -1426,11 +1463,6 @@ func handleMessage(work context.Context, log messageLog, position *streamPositio
 		return nakOutcome("read whether the pull request is recorded", "nak the pull request read", err)
 	}
 	if !recorded {
-		if _, keeps := streamMessageOf(work); !keeps {
-			log(slog.LevelDebug, "a review of a pull request the daemon does not record, with no stream position, is acknowledged without a fact transaction",
-				"event_id", decoded.EventID)
-			return ackOutcome()
-		}
 		work = context.WithValue(work, unresolvedReviewKey{}, true)
 	}
 	prepared, err := prepareRepository(work, spec, decoded.Fact)

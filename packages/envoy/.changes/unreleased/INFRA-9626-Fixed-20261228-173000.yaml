@@ -8,6 +8,10 @@ body: |-
   consumer did not deliver`, at most once a minute. The listener's session reader, which already did
   this, logs that line too, in place of `session consumer pull dropped a message its consumer did not
   deliver`.
+
+  An empty stored message with a `Status` header no longer passes for an answer of the NATS server in
+  the readers of CI events and of the merge bot. One with `Status: 503` failed the pull with `no
+  responders`, and in the merge bot one with `Nats-Consumer-Stalled` could confirm another message.
 time: 2026-12-28T17:30:00Z
 custom:
   Issue: INFRA-9626

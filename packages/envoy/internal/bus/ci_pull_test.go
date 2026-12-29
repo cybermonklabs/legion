@@ -3,6 +3,7 @@ package bus
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -331,16 +332,88 @@ func TestACIPullLeavesWhatAnotherConsumerDelivered(t *testing.T) {
 	first.RequireOneLine(t, log.String())
 }
 
-func TestACIPullDeliversAStoredMessageWithAStatusHeaderAndNoBody(t *testing.T) {
+func TestACIPullTakesNoStoredMessageForAnAnswerOfTheServer(t *testing.T) {
+	t.Parallel()
+	const other = "ci-pull-other"
+	for name, header := range map[string]nats.Header{
+		"404":         {"Status": {"404"}},
+		"503":         {"Status": {"503"}},
+		"409":         {"Status": {"409"}, "Description": {"Consumer Deleted"}},
+		"a heartbeat": {"Status": {"100"}, "Description": {"Idle Heartbeat"}},
+	} {
+		store := func(t *testing.T, client *Client) uint64 {
+			t.Helper()
+			stored, err := client.JS().PublishMsg(&nats.Msg{Subject: ciPullTestSubject, Header: header})
+			if err != nil {
+				t.Fatalf("publish: %v", err)
+			}
+			return stored.Sequence
+		}
+		t.Run(name+", the durable's own", func(t *testing.T) {
+			t.Parallel()
+			client := ciPullClient(t, true)
+			own := store(t, client)
+			got, err := client.FetchCIFrom(rowWait(t), Stream, ciPullTestDurable, 1, testwait.UntilGiveUp(t))
+			if err != nil || len(got) != 1 || got[0].StreamSeq != own {
+				t.Fatalf("a pull of 1 = %+v, %v; want the stored message %d", got, err, own)
+			}
+		})
+		t.Run(name+", another consumer's", func(t *testing.T) {
+			t.Parallel()
+			client := ciPullClient(t, false)
+			durable := func(name string, from nats.DeliverPolicy) {
+				t.Helper()
+				if _, err := client.JS().AddConsumer(Stream, &nats.ConsumerConfig{
+					Durable: name, AckPolicy: nats.AckExplicitPolicy, AckWait: ciPullTestAckWait, FilterSubject: ciPullTestFilter, DeliverPolicy: from,
+				}); err != nil {
+					t.Fatalf("make %s: %v", name, err)
+				}
+			}
+			durable(other, nats.DeliverAllPolicy)
+			store(t, client)
+			durable(ciPullTestDurable, nats.DeliverNewPolicy)
+			handed := testforeigndelivery.OnNextPull(t, testnats.Connect(t, testnats.URL(t)), Stream, ciPullTestDurable, other)
+			type fetched struct {
+				messages []CIMessage
+				err      error
+			}
+			answer := make(chan fetched, 1)
+			ctx, wait := rowWait(t), testwait.UntilGiveUp(t)
+			go func() {
+				messages, err := client.FetchCIFrom(ctx, Stream, ciPullTestDurable, 1, wait)
+				answer <- fetched{messages, err}
+			}()
+			handed.Await(t)
+			own := publishCIRun(t, client, 1)
+			got := testwait.Receive(t, "the pull's answer", answer)
+			if got.err != nil || len(got.messages) != 1 || got.messages[0].StreamSeq != own {
+				t.Fatalf("a pull of 1 = %+v, %v; want the durable's own message %d", got.messages, got.err, own)
+			}
+			if err := got.messages[0].Ack(); err != nil {
+				t.Fatalf("ack: %v", err)
+			}
+			handed.RequireLeft(t)
+		})
+	}
+}
+
+func TestACIPullAnswersWhatEndedIt(t *testing.T) {
 	t.Parallel()
 	client := ciPullClient(t, true)
-	stored, err := client.JS().PublishMsg(&nats.Msg{Subject: ciPullTestSubject, Header: nats.Header{"Status": {"404"}}})
-	if err != nil {
-		t.Fatalf("publish: %v", err)
+	if got, err := client.FetchCI(rowWait(t), "ci-pull-absent", 1, testwait.UntilGiveUp(t)); !errors.Is(err, nats.ErrNoResponders) || len(got) != 0 {
+		t.Errorf("a pull of an absent durable = %+v, %v; want %v, the server's 503", got, err, nats.ErrNoResponders)
 	}
-	got, err := client.FetchCIFrom(rowWait(t), Stream, ciPullTestDurable, 1, testwait.UntilGiveUp(t))
-	if err != nil || len(got) != 1 || got[0].StreamSeq != stored.Sequence {
-		t.Fatalf("a pull of 1 = %+v, %v; want the stored message %d, which is no answer of the server", got, err, stored.Sequence)
+	watch := watchPulls(t, client)
+	ended := make(chan error, 1)
+	ctx, wait := rowWait(t), testwait.UntilGiveUp(t)
+	go func() {
+		_, err := client.FetchCI(ctx, ciPullTestDurable, 1, wait)
+		ended <- err
+	}()
+	testwait.Next(t, "the quiet pull's request", &watch.expiries, anything[time.Duration])
+	client.Connection().Close()
+	if err := testwait.Receive(t, "the pull to end with its connection", ended); !errors.Is(err, nats.ErrConnectionClosed) {
+		t.Errorf("a pull whose connection closed = %v, want %v", err, nats.ErrConnectionClosed)
 	}
 }
 
@@ -366,5 +439,28 @@ func TestTwoDurablesOnTwoStreamsAreReadThroughOneClient(t *testing.T) {
 		if err != nil || len(got) != 1 || got[0].Subject != pull.subject || got[0].StreamSeq != pull.seq {
 			t.Fatalf("a pull of %s on %s = %+v, %v; want its message %d on %s", ciPullTestDurable, pull.stream, got, err, pull.seq, pull.subject)
 		}
+	}
+}
+
+func TestAnEndedContextSendsNoCIPull(t *testing.T) {
+	t.Parallel()
+	client := ciPullClient(t, true)
+	conn := client.ConnectedConn()
+	pulls, err := conn.SubscribeSync("$JS.API.CONSUMER.MSG.NEXT.>")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ended, cancel := context.WithCancel(rowWait(t))
+	cancel()
+	for _, ctx := range []context.Context{ended, rowWait(t)} {
+		if _, err := client.FetchCI(ctx, ciPullTestDurable, 1, time.Millisecond); !errors.Is(err, ctx.Err()) {
+			t.Fatalf("a pull whose context's error is %v = %v", ctx.Err(), err)
+		}
+	}
+	if err := conn.FlushWithContext(rowWait(t)); err != nil {
+		t.Fatal(err)
+	}
+	if sent, _, err := pulls.Pending(); err != nil || sent != 1 {
+		t.Fatalf("a pull under a cancelled context and one under a standing one sent %d requests, %v; want the second alone", sent, err)
 	}
 }

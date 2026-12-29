@@ -5,6 +5,7 @@
 package testforeigndelivery
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"testing"
@@ -22,13 +23,13 @@ const (
 
 // Handed is what one reader's pull was handed.
 type Handed struct {
-	// Plain is the reply address of the message that names no consumer.
-	Plain string
-
 	conn                  *nats.Conn
+	plainReply            string
+	inbox                 string
 	stream, reader, other string
 	answers               *nats.Subscription
 	acks                  *nats.Subscription
+	pulls                 *nats.Subscription
 	done                  chan error
 }
 
@@ -37,7 +38,18 @@ type Handed struct {
 // other holds, which the server delivers there for other.
 func OnNextPull(t testing.TB, conn *nats.Conn, stream, reader, other string) *Handed {
 	t.Helper()
-	h := &Handed{Plain: conn.NewInbox(), conn: conn, stream: stream, reader: reader, other: other, done: make(chan error, 1)}
+	return onNextPull(t, conn, stream, reader, other, true)
+}
+
+// OthersOnNextPull is OnNextPull without the plain message.
+func OthersOnNextPull(t testing.TB, conn *nats.Conn, stream, reader, other string) *Handed {
+	t.Helper()
+	return onNextPull(t, conn, stream, reader, other, false)
+}
+
+func onNextPull(t testing.TB, conn *nats.Conn, stream, reader, other string, plain bool) *Handed {
+	t.Helper()
+	h := &Handed{conn: conn, plainReply: conn.NewInbox(), stream: stream, reader: reader, other: other, done: make(chan error, 1)}
 	subscribe := func(subject string) *nats.Subscription {
 		sub, err := conn.SubscribeSync(subject)
 		if err != nil {
@@ -46,53 +58,83 @@ func OnNextPull(t testing.TB, conn *nats.Conn, stream, reader, other string) *Ha
 		t.Cleanup(func() { _ = sub.Unsubscribe() })
 		return sub
 	}
-	h.answers, h.acks = subscribe(h.Plain), subscribe(ackSubject+stream+".>")
-	pulls := subscribe(nextAPI + stream + "." + reader)
+	h.answers, h.acks = subscribe(h.plainReply), subscribe(ackSubject+stream+".>")
+	h.pulls = subscribe(nextAPI + stream + "." + reader)
 	if err := conn.Flush(); err != nil {
 		t.Fatalf("testforeigndelivery: flush the subscriptions: %v", err)
 	}
 	ctx := testwait.Context(t)
-	go func() {
-		pull, err := pulls.NextMsgWithContext(ctx)
-		if err != nil {
-			h.done <- fmt.Errorf("wait for a pull of %s: %w", reader, err)
-			return
-		}
-		inbox, err := conn.SubscribeSync(pull.Reply)
-		if err != nil {
-			h.done <- err
-			return
-		}
-		defer func() { _ = inbox.Unsubscribe() }()
-		if err := conn.PublishRequest(pull.Reply, h.Plain, []byte("plain")); err != nil {
-			h.done <- err
-			return
-		}
-		if err := conn.PublishRequest(nextAPI+stream+"."+other, pull.Reply, []byte(`{"batch":1}`)); err != nil {
-			h.done <- err
-			return
-		}
-		for {
-			msg, err := inbox.NextMsgWithContext(ctx)
-			if err != nil {
-				h.done <- fmt.Errorf("wait for the message of %s on the inbox of %s: %w", other, reader, err)
-				return
-			}
-			if strings.HasPrefix(msg.Reply, ackSubject+stream+"."+other+".") {
-				h.done <- nil
-				return
-			}
-		}
-	}()
+	go func() { h.done <- h.hand(ctx, plain) }()
 	return h
 }
 
+func (h *Handed) hand(ctx context.Context, plain bool) error {
+	pull, err := h.pulls.NextMsgWithContext(ctx)
+	if err != nil {
+		return fmt.Errorf("wait for a pull of %s: %w", h.reader, err)
+	}
+	h.inbox = pull.Reply
+	handed := make(chan *nats.Msg, 16)
+	inbox, err := h.conn.ChanSubscribe(h.inbox, handed)
+	if err != nil {
+		return err
+	}
+	if plain {
+		if err := h.conn.PublishRequest(h.inbox, h.plainReply, []byte("plain")); err != nil {
+			return err
+		}
+	}
+	if err := h.conn.PublishRequest(nextAPI+h.stream+"."+h.other, h.inbox, []byte(`{"batch":1}`)); err != nil {
+		return err
+	}
+	for others := ackSubject + h.stream + "." + h.other + "."; ; {
+		select {
+		case msg := <-handed:
+			if !strings.HasPrefix(msg.Reply, others) {
+				continue
+			}
+			if err := inbox.Unsubscribe(); err != nil {
+				return err
+			}
+			return h.conn.FlushWithContext(ctx)
+		case <-ctx.Done():
+			return fmt.Errorf("wait for the message of %s on the inbox of %s: %w", h.other, h.reader, ctx.Err())
+		}
+	}
+}
+
 // Await returns once the server has put both messages on the pull's inbox, so a message that the test
-// stores now reaches the reader after them.
+// stores now reaches the reader after them. By then only the reader listens there: while anyone does,
+// the server gives the reader's messages to that pull, also after the reader left it.
 func (h *Handed) Await(t testing.TB) {
 	t.Helper()
 	if err := testwait.Receive(t, "both messages on the inbox of the reader's pull", h.done); err != nil {
 		t.Fatalf("testforeigndelivery: %v", err)
+	}
+}
+
+// AwaitNewInbox returns once the reader pulls for an inbox other than the one that Await saw, as it
+// does when it reads on with a new handle of its consumer. Call it after Await.
+func (h *Handed) AwaitNewInbox(t testing.TB) {
+	t.Helper()
+	for ctx := testwait.Context(t); ; {
+		pull, err := h.pulls.NextMsgWithContext(ctx)
+		if err != nil {
+			t.Fatalf("testforeigndelivery: wait for a pull of %s for a new inbox: %v", h.reader, err)
+		}
+		if pull.Reply != h.inbox {
+			h.inbox = pull.Reply
+			return
+		}
+	}
+}
+
+// RefusePull sends a malformed pull of the reader's consumer for the inbox that the reader pulls for
+// now, so the server answers 400 there. Call it after Await.
+func (h *Handed) RefusePull(t testing.TB) {
+	t.Helper()
+	if err := h.conn.PublishRequest(nextAPI+h.stream+"."+h.reader, h.inbox, []byte(`{"batch":`)); err != nil {
+		t.Fatalf("testforeigndelivery: send a malformed pull of %s: %v", h.reader, err)
 	}
 }
 
@@ -139,7 +181,7 @@ func (h *Handed) RequireOneLine(t testing.TB, log string) {
 	if len(lines) != 1 {
 		t.Fatalf("the reader logged %d lines for the messages it ignored within one minute, want 1: %q", len(lines), lines)
 	}
-	for _, name := range []string{h.stream, h.reader, h.Plain, "WARN"} {
+	for _, name := range []string{h.stream, h.reader, h.plainReply, "WARN"} {
 		if !strings.Contains(lines[0], name) {
 			t.Errorf("the line %q does not name %s", lines[0], name)
 		}
