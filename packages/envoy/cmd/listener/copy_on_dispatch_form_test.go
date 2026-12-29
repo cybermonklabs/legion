@@ -86,11 +86,13 @@ func TestADrainGoesPastAForwardThatDispatchStoredOnItsForm(t *testing.T) {
 	t.Parallel()
 	rig := newCrashRig(t)
 	const holder, role = "ses_form_drained", "form-drained"
+	rig.gone(holder)
+	rig.claim(rig.mux, holder, role)
+	rig.idle(rig.cfg(), role)
 	first, second := rig.dispatchKeeps(role, "Dispatch forwarded this one itself"), rig.dispatchKeeps(role, "this one waits behind it")
 	rig.dispatchForwards(holder, first)
-	rig.gone(holder)
 
-	rig.claim(rig.mux, holder, role)
+	startHandover(rig.cfg(), role, runKeptRoleDrain)
 	rig.idle(rig.cfg(), role)
 
 	if got := rig.events(contracts.LegacyAgentSubject(holder)); !slices.Equal(got, []string{second.EventID}) {
