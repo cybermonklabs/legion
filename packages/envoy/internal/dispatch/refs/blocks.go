@@ -973,17 +973,106 @@ func (b BlockIndexing) Queue(batch *store.WriteBatch) {
 	`, artifactID, version)
 }
 
-// IndexBlocks indexes version's blocks of artifactID in tx at once: the document's index read
-// (ReadBlockIndex) with what the version's own row says of it (ReadIndexedVersion), the plan
-// (PlanBlocks), the blocks it keeps across another renderer version's spelling (KeepRespelled)
-// and the blocks it cites (Cited), as docs' planBlockIndex runs them, and its statements run as a
-// batch of their own (Queue, store.RunWrite). It is the whole index for a writer with no write
-// phase to queue it on: the seed, and a test that indexes a version itself, each at this build's
-// marking rule (BlockIndexMarkingRule). form is the database's form, which every read of a stored
-// version goes through, as PlanBlocks takes it: the form the seed read from the catalogue
-// (versions.ReadForm), and versions.HeadForm for a test on a migrated database. It answers the
-// targets the indexing moves, the cited blocks among them, whether it won the revision fence, and
-// what it states in the node and tuple store, for the caller to append under its cause
+// TransactionHold is what a writer keeps across the block-index passes of one transaction, so
+// that a later pass reads neither again: the transaction's time, which now() answers alike for
+// the whole transaction, and the block index each document's last pass left
+// (BlockIndexing.Held), written or still queued. A writer keeps one only where every write of a
+// document's blocks in the transaction holds the index it leaves (Hold). The zero hold holds
+// nothing yet. Now, BlockIndex and Hold take a nil hold, which holds nothing, so Now and
+// BlockIndex read on every call; SeedNow and DropBlockIndexes dereference the hold and need one.
+type TransactionHold struct {
+	now          *time.Time
+	blockIndexes map[string]BlockIndex
+}
+
+// Now is the transaction's time: the time h holds, or now() read through q, which h then holds.
+func (h *TransactionHold) Now(ctx context.Context, q store.Queryer) (time.Time, error) {
+	if h != nil && h.now != nil {
+		return *h.now, nil
+	}
+	var now time.Time
+	if err := q.QueryRow(ctx, `select now()`).Scan(&now); err != nil {
+		return time.Time{}, fmt.Errorf("read the transaction's time: %w", err)
+	}
+	if h != nil {
+		h.now = &now
+	}
+	return now, nil
+}
+
+// SeedNow has h hold now as the transaction's time, unless it holds one already: the time a
+// writer read from the transaction with another statement.
+func (h *TransactionHold) SeedNow(now time.Time) {
+	if h.now == nil {
+		h.now = &now
+	}
+}
+
+// BlockIndex is the block index h holds for artifactID, or the one ReadBlockIndex reads through q.
+func (h *TransactionHold) BlockIndex(ctx context.Context, q store.Queryer, artifactID string) (BlockIndex, error) {
+	if h != nil {
+		if index, held := h.blockIndexes[artifactID]; held {
+			return index, nil
+		}
+	}
+	return ReadBlockIndex(ctx, q, artifactID)
+}
+
+// Hold has h hold index as artifactID's block index, for the transaction's next pass over it.
+func (h *TransactionHold) Hold(artifactID string, index BlockIndex) {
+	if h == nil {
+		return
+	}
+	if h.blockIndexes == nil {
+		h.blockIndexes = make(map[string]BlockIndex)
+	}
+	h.blockIndexes[artifactID] = index
+}
+
+// DropBlockIndexes lets go of every block index h holds, and keeps its time.
+func (h *TransactionHold) DropBlockIndexes() {
+	h.blockIndexes = nil
+}
+
+// PlanBlockIndex plans version's block index in tx, as the server's write path does: the
+// document's index and the transaction's time (hold's, or read), the plan (PlanBlocks), the
+// blocks it keeps across another renderer version's spelling (KeepRespelled) and the blocks it
+// cites (Cited). It then has hold hold the planned index for the transaction's next pass over the
+// document. It answers the indexing, whose Queue the caller runs in tx, and the targets the
+// indexing moves, the cited blocks among them. form is the database's form, which every read of a
+// stored version goes through, as PlanBlocks takes it.
+func PlanBlockIndex(ctx context.Context, tx pgx.Tx, form versions.Form, hold *TransactionHold, rule int, version VersionBlocks) (BlockIndexing, []Target, error) {
+	index, err := hold.BlockIndex(ctx, tx, version.ArtifactID)
+	if err != nil {
+		return BlockIndexing{}, nil, err
+	}
+	now, err := hold.Now(ctx, tx)
+	if err != nil {
+		return BlockIndexing{}, nil, err
+	}
+	indexing, err := PlanBlocks(ctx, tx, form, index, rule, now, version)
+	if err != nil {
+		return BlockIndexing{}, nil, err
+	}
+	if err := indexing.KeepRespelled(ctx, tx); err != nil {
+		return BlockIndexing{}, nil, err
+	}
+	cited, err := indexing.Cited(ctx, tx)
+	if err != nil {
+		return BlockIndexing{}, nil, err
+	}
+	hold.Hold(version.ArtifactID, indexing.Held())
+	return indexing, slices.Concat(indexing.Moved(), cited), nil
+}
+
+// IndexBlocks indexes version's blocks of artifactID in tx at once: what the version's own row
+// says of it (ReadIndexedVersion), the plan of the server's write path with nothing held
+// (PlanBlockIndex), and its statements run as a batch of their own (Queue, store.RunWrite). It is
+// the whole index for a writer with no write phase to queue it on, such as a test that indexes a
+// version itself, each at this build's marking rule (BlockIndexMarkingRule). form is the
+// database's form, as PlanBlocks takes it: versions.HeadForm on a migrated database. It answers
+// the targets the indexing moves, the cited blocks among them, whether it won the revision fence,
+// and what it states in the node and tuple store, for the caller to append under its cause
 // (graphstore.Caused). origins are the server's, whose dashboard URLs each block's excerpt is cut
 // around (BlockExcerpt); typed is what the typed-node pass read of the version (DecisionFacts), as
 // PlanBlocks takes it (VersionBlocks.Typed).
@@ -1001,29 +1090,14 @@ func IndexBlocks(
 	origins text.Origins,
 	typed TypedFacts,
 ) ([]Target, bool, graphstore.Uncaused, error) {
-	index, err := ReadBlockIndex(ctx, tx, artifactID)
-	if err != nil {
-		return nil, false, graphstore.Uncaused{}, err
-	}
 	record, err := ReadIndexedVersion(ctx, tx, artifactID, version)
 	if err != nil {
 		return nil, false, graphstore.Uncaused{}, err
 	}
-	var now time.Time
-	if err := tx.QueryRow(ctx, `select now()`).Scan(&now); err != nil {
-		return nil, false, graphstore.Uncaused{}, fmt.Errorf("read the transaction's time: %w", err)
-	}
-	indexing, err := PlanBlocks(ctx, tx, form, index, BlockIndexMarkingRule, now, VersionBlocks{
+	indexing, moved, err := PlanBlockIndex(ctx, tx, form, nil, BlockIndexMarkingRule, VersionBlocks{
 		ArtifactID: artifactID, Record: record, Number: version, At: versionAt,
 		Markdown: markdown, Blocks: blocks, Located: located, Pointers: pointers, Origins: origins, Typed: typed,
 	})
-	if err != nil {
-		return nil, false, graphstore.Uncaused{}, err
-	}
-	if err := indexing.KeepRespelled(ctx, tx); err != nil {
-		return nil, false, graphstore.Uncaused{}, err
-	}
-	cited, err := indexing.Cited(ctx, tx)
 	if err != nil {
 		return nil, false, graphstore.Uncaused{}, err
 	}
@@ -1033,7 +1107,7 @@ func IndexBlocks(
 	}); err != nil {
 		return nil, false, graphstore.Uncaused{}, err
 	}
-	return slices.Concat(indexing.Moved(), cited), indexing.Won(), indexing.Stated(), nil
+	return moved, indexing.Won(), indexing.Stated(), nil
 }
 
 // CurrentPreventionsSQL is the read of every prevented_by tuple the store asserts now at a block
@@ -1382,9 +1456,35 @@ const windowsStatementTimeout = 150 * time.Second
 
 const takeWindowSlot = `select public.search_upkeep_touch_slots(array[public.search_upkeep_slot($1, $2)])`
 
+const takeWindowSlots = `select public.search_upkeep_touch_slots(array(
+	select public.search_upkeep_slot($1, o.owner_key) from unnest($2::text[]) as o (owner_key)))`
+
+func sendItemsWindows(ctx context.Context, tx pgx.Tx, kind string, ownerKeys, ids []string, statement string, args []any) error {
+	what := fmt.Sprintf("the windows of %d owners of %s", len(ownerKeys), kind)
+	return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+		b.QueueLockWait("lock the window input tables", `lock table issues, embeddings in access share mode`)
+		b.QueueLockWait("take the search upkeep slots of "+what, takeWindowSlots, kind, ownerKeys)
+		b.QueueLockWait("lock "+what, lockItemsWindows, kind, ownerKeys)
+		restore := b.QueueStatementTimeout(windowsStatementTimeout)
+		b.Queue("write "+what, statement, args...)
+		restore()
+		b.Queue("delete the dropped queued ones of "+what, `
+			delete from embedding_queue where kind = $1 and split_part(id, '#', 1) = any($2::text[]) and id <> all($3::text[])
+		`, kind, ownerKeys, ids)
+		return nil
+	})
+}
+
 const lockWindows = `
 	select from embeddings
 	where kind = $1 and kind in ` + WindowKinds + ` and split_part(id, '#', 1) = $2
+	order by kind, id
+	for update`
+
+// lockItemsWindows is lockWindows for the windows of several owners at once.
+const lockItemsWindows = `
+	select from embeddings
+	where kind = $1 and kind in ` + WindowKinds + ` and split_part(id, '#', 1) = any($2::text[])
 	order by kind, id
 	for update`
 
@@ -1448,6 +1548,61 @@ func windowsStatement(kind, ownerKey string, windows []itemblocks.Window, state 
 		)
 		select embedding_windows_enqueue($1, $2, $3::jsonb)
 	`, append([]any{kind, ownerKey, payload, ids}, state.args...), ids, nil
+}
+
+type ownerWindows struct {
+	item, ownerKey string
+	windows        []itemblocks.Window
+}
+
+func itemsWindowsStatement(kind string, tables itemTables, owned []ownerWindows) (string, []any, []string, error) {
+	type row struct {
+		Suffix string   `json:"suffix"`
+		Text   string   `json:"text"`
+		Covers []string `json:"covers"`
+	}
+	type ownerRows struct {
+		Owner   string `json:"owner"`
+		Windows []row  `json:"windows"`
+	}
+	items := make([]string, len(owned))
+	ownerKeys := make([]string, len(owned))
+	owners := make([]ownerRows, len(owned))
+	ids := make([]string, 0, len(owned))
+	for index, owner := range owned {
+		items[index], ownerKeys[index] = owner.item, owner.ownerKey
+		rows := make([]row, len(owner.windows))
+		for i, window := range owner.windows {
+			rows[i] = row{Suffix: window.IDSuffix, Text: window.Text, Covers: window.Covers}
+			ids = append(ids, owner.ownerKey+"#"+window.IDSuffix)
+		}
+		owners[index] = ownerRows{Owner: owner.ownerKey, Windows: rows}
+	}
+	payload, err := json.Marshal(owners)
+	if err != nil {
+		return "", nil, nil, fmt.Errorf("encode the windows of %d owners of %s: %w", len(owned), kind, err)
+	}
+	return `
+		with state as (
+			update ` + tables.state + ` s set windows_owed_at = null
+			from unnest($2::text[], $3::uuid[]) as o (owner_key, item)
+			where s.` + tables.item + ` = o.item
+			returning o.owner_key, ` + itemBlockState + ` as block_state
+		),
+		stamped as (
+			insert into embedding_window_states (kind, owner_key, block_state, written_at)
+			select $1::text, state.owner_key, state.block_state, now() from state
+			on conflict (kind, owner_key) do update
+			  set block_state = excluded.block_state, written_at = excluded.written_at
+		),
+		dropped as (
+			delete from embeddings
+			where kind = $1 and kind in ` + WindowKinds + `
+			  and split_part(id, '#', 1) = any($2::text[]) and id <> all($5::text[])
+		)
+		select embedding_windows_enqueue($1, w.owner, w.windows)
+		from jsonb_to_recordset($4::jsonb) as w (owner text, windows jsonb)
+	`, []any{kind, ownerKeys, items, payload, ids}, ids, nil
 }
 
 const documentBlockState = `coalesce(v.version::text, '')`

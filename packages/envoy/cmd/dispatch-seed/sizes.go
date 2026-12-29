@@ -9,7 +9,9 @@ import (
 type sizes struct {
 	Scale float64
 
-	inboxReader string
+	inboxReader              string
+	leftOut                  []string
+	olderBlockIndexesLeftOut bool
 
 	expertPress       bool
 	TotalEvents       int
@@ -56,6 +58,8 @@ type sizes struct {
 	LegionAdmissionBlocks int
 	LegionStrayFilings    int
 }
+
+const olderBlockIndexes = "older block indexes"
 
 const (
 	versionBandMin = 1 << 10

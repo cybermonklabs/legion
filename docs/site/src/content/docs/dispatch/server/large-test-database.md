@@ -18,6 +18,8 @@ go run ./cmd/dispatch-seed --database-url <url> [--profile expert-press] [--scal
 One full run of the default profile at `--scale 1` took about 80 minutes and left a database of about 14 GB, so size the disk before you start.
 No full run of the larger `expert-press` profile was measured, so allow more time and disk for it.
 The seed attaches the meaning-vector partitions after it creates the projects and before it writes vectors, so that the seeded rows need no attach-time repairs; an attach that fails is only logged.
+The seed writes new comments, their block indexes and their windows in batches.
+It stamps ask windows in batches and keeps both indexed revisions of an edited comment, including blocks the edit removed.
 The seed disables `statement_timeout` on its connections because it loads a database it alone writes and its statements grow with `--scale`; the term statistics and the keyword fill still set bounds of their own.
 
 After the seed, run `envoy-dispatch migrate`, or start a server with the migrate step off, before timing requests through a server.
@@ -27,10 +29,14 @@ Keep the seed's block asks out of issue specs, so that the decisions step finds 
 An ask needs an `ask.opened`, `ask.answered`, `ask.resolved` or `ask.edited` event beside its row, or most reads of it fail.
 The seed builds `search_term_stats` before measurements so a related-terms measurement does not pay for a first-use full build.
 It finishes with `vacuum (analyze)`: `ANALYZE` alone collects statistics but does not mark heap pages all-visible, so an index-only scan can still need heap reads.
+On PostgreSQL 17 and later, vacuum starts the largest relations first across up to four connections and leaves out partitions whose ancestor is already listed.
+It updates the database's frozen transaction ID horizon once afterward.
+On an older server, or where the role cannot name a relation it may maintain, the seed runs one database-wide `vacuum (analyze)`.
 Choose the term-statistics build from the schema catalogue, not by catching a failed build: a missing column and a genuine build failure need different actions.
 
 The seeded year is fixed, not relative to the run.
 Read `answerswindow.StartQuery` from the seeded database and bind its answer as `since`; `now()` less the window length measures the wrong year.
+Both profiles keep at least three sessions at every scale, so the answers read can select distinct old, most-delivered and fewest-delivered sessions.
 
 The seed prints subjects that a measurement can bind (`reportSubjects`), such as the largest project and the row whose embedding is the query vector: read them from the report or the database, not from the code.
 

@@ -69,6 +69,11 @@ func seedOutputFile(t *testing.T, seedIndex int) *os.File {
 
 func seedAtOnce(t *testing.T, scale float64, databases ...*store.Store) []*seedRun {
 	t.Helper()
+	return seedAtOnceWithSizes(t, newSizes(scale), databases...)
+}
+
+func seedAtOnceWithSizes(t *testing.T, shape sizes, databases ...*store.Store) []*seedRun {
+	t.Helper()
 	runs := make([]*seedRun, len(databases))
 	failures := make([]error, len(databases))
 	outputs := make([]*os.File, len(databases))
@@ -79,15 +84,15 @@ func seedAtOnce(t *testing.T, scale float64, databases ...*store.Store) []*seedR
 	for index, database := range databases {
 		seeds.Go(func() {
 			started := time.Now()
-			runs[index], failures[index] = seed(context.Background(), database, newSizes(scale), outputs[index])
-			t.Logf("seed %d of %d at scale %v in %s", index+1, len(databases), scale,
+			runs[index], failures[index] = seed(context.Background(), database, shape, outputs[index])
+			t.Logf("seed %d of %d at scale %v in %s", index+1, len(databases), shape.Scale,
 				time.Since(started).Round(time.Millisecond))
 		})
 	}
 	seeds.Wait()
 	for index, failure := range failures {
 		if failure != nil {
-			t.Fatalf("seed %d of %d at scale %v: %v", index+1, len(databases), scale, failure)
+			t.Fatalf("seed %d of %d at scale %v: %v", index+1, len(databases), shape.Scale, failure)
 		}
 	}
 	return runs
@@ -107,11 +112,14 @@ const dropBeforeSearchTable = `
 	              document_search_items_queue cascade;
 	drop table search_items_queue, search_items`
 
-// TestSeedAtASmallScale owns both databases until the checks finish, so the
-// seeds and the document service's cleanup do not share time with other tests
-// in this shard. The pair is seeded concurrently and compared before either
-// database is changed.
+// TestSeedAtASmallScale seeds two fresh databases at once and holds the pair, and then one of
+// them, to everything the seed promises. It runs beside the other tests of its shard: every
+// testwait wait and new connection of a shard must begin before its binary's deadline less
+// testwait's margin, and a turn of its own here starts the other tests' waits only after the
+// pair's seeds and checks. The decisions-step tick is its third subtest, so that the wait of
+// that subtest's cleanup on the document service begins before the longer checks run.
 func TestSeedAtASmallScale(t *testing.T) {
+	t.Parallel()
 	first, second := storetest.Open(t), storetest.Open(t)
 	runs := seedAtOnce(t, pairScale, first, second)
 	firstRun := runs[0]
@@ -279,6 +287,7 @@ func assertPlanCountsEveryKindTheSeedWrites(t *testing.T, database *store.Store,
 	if !maps.Equal(planned.Kinds, seeded) {
 		t.Errorf("planned counts = %v, seeded coverage counts = %v", planned.Kinds, seeded)
 	}
+	t.Logf("searchable kinds at scale %v: %v", scale, seeded)
 }
 
 func assertWindowVectors(t *testing.T, database *store.Store, run *seedRun) {
@@ -486,9 +495,10 @@ func TestSeedBuildsTermStatisticsOnMainsSchema(t *testing.T) {
 // column, the schema 20261105014808's rollback leaves. That rollback restates graph_edges with
 // seven columns, which `create or replace view` cannot do over the eighth, dependency_kind, that
 // 20261222162113 adds, so that later migration's rollback runs first and gives the view its seven
-// columns back.
+// columns back. The search drain must still index a reply on this schema.
 func TestSeedCommentsOnTheSchemaBeforeAnswers(t *testing.T) {
 	t.Parallel()
+	ctx := t.Context()
 	database := storetest.Open(t)
 	for _, rollback := range []string{
 		"20261222162113_component_depends_kind.down.sql",
@@ -498,17 +508,46 @@ func TestSeedCommentsOnTheSchemaBeforeAnswers(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := database.Pool.Exec(context.Background(), string(text)); err != nil {
+		if _, err := database.Pool.Exec(ctx, string(text)); err != nil {
 			t.Fatalf("restore the schema before comment answers, %s: %v", rollback, err)
 		}
 	}
-	seedAtOnce(t, oldSchemaScale, database)
+	shape := newSizes(oldSchemaScale)
+	shape.leftOut = []string{"search table", "term statistics", "vacuum"}
+	run := seedAtOnceWithSizes(t, shape, database)[0]
 	var replies int
-	if err := database.Pool.QueryRow(context.Background(), `select count(*) from comments where reply_to is not null`).Scan(&replies); err != nil {
+	if err := database.Pool.QueryRow(ctx, `select count(*) from comments where reply_to is not null`).Scan(&replies); err != nil {
 		t.Fatal(err)
 	}
 	if replies == 0 {
 		t.Fatal("the old schema holds no comment replies")
+	}
+
+	var queueID int64
+	var replyID string
+	if err := database.Pool.QueryRow(ctx, `
+		select q.id, q.item_id
+		  from search_items_queue q
+		  join comments c on c.id::text = q.item_id
+		 where q.kind = 'comment' and c.reply_to is not null
+		   and not exists (select 1 from search_items s where s.kind = 'comment' and s.id = q.item_id)
+		 order by q.id
+		 limit 1`).Scan(&queueID, &replyID); err != nil {
+		t.Fatalf("find a seeded reply awaiting its search row: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `delete from search_items_queue where id <> $1`, queueID); err != nil {
+		t.Fatalf("keep only the reply on the search queue: %v", err)
+	}
+	if err := run.settleSearchTable(ctx); err != nil {
+		t.Fatalf("index a reply before comments.answers: %v", err)
+	}
+	var indexed bool
+	if err := database.Pool.QueryRow(ctx,
+		`select exists (select 1 from search_items where kind = 'comment' and id = $1)`, replyID).Scan(&indexed); err != nil {
+		t.Fatalf("read the reply's search row: %v", err)
+	}
+	if !indexed {
+		t.Fatal("the search drain wrote no row for the reply")
 	}
 }
 
@@ -603,7 +642,7 @@ func assertDependencyEdgesCarryThePlansKinds(t *testing.T, database *store.Store
 // the test drops what those migrations made from a database migrated to the head
 // (dropBeforeSearchTable).
 //
-// Negative control: with settleOwedWork draining and counting the queue whatever the schema
+// Negative control: with settleSearchTable draining and counting the queue whatever the schema
 // holds, the seed fails on the search_items_queue the database does not hold.
 func TestSeedOnTheSchemaBeforeTheSearchTable(t *testing.T) {
 	t.Parallel()
@@ -802,7 +841,9 @@ func TestSeedOnTheSchemaBeforeTheExcerptOwedTable(t *testing.T) {
 		drop table server_process_excerpts_owed_by_document`); err != nil {
 		t.Fatalf("drop what 20261205112557 made: %v", err)
 	}
-	seedAtOnce(t, oldSchemaScale, database)
+	shape := newSizes(oldSchemaScale)
+	shape.leftOut = []string{"term statistics", "vacuum"}
+	seedAtOnceWithSizes(t, shape, database)
 	var issues, recorded, behind int
 	if err := database.Pool.QueryRow(ctx, `
 		select (select count(*) from issues),
@@ -1201,6 +1242,7 @@ func assertSameChecksums(t *testing.T, first, second *store.Store) {
 			t.Errorf("%s: both runs left the table empty, so its checksum proves nothing", item.table)
 		}
 	}
+	t.Logf("compared the checksums of %d tables", len(checksums))
 }
 
 func checksumsOf(database *store.Store) ([]string, error) {
@@ -1427,7 +1469,7 @@ func TestTheSeedsBulkStepsRunPastTheRolesDefault(t *testing.T) {
 	pid := connection.Conn().PgConn().PID()
 	connection.Release()
 	drained := make(chan error, 1)
-	go func() { drained <- run.settleSearchItems(ctx) }()
+	go func() { drained <- run.settleSearchTable(ctx) }()
 	if answer, early := storetest.WaitForQueuedBehind(t, holder, pid, drained); early {
 		t.Fatalf("the drain answered %v before its count queued behind the held search items queue", answer)
 	}
@@ -1934,6 +1976,7 @@ func assertStoreCensusAgrees(t *testing.T, database *store.Store) {
 		t.Errorf("%d of %d seeded comments do not hold their author, the first few: %v",
 			len(wrong), len(comments), wrong[:min(5, len(wrong))])
 	}
+	t.Logf("store census: %d differences; %d comments checked against their authors", report.Differences(), authored)
 	for author := range authors {
 		node, found, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, author[0], author[1])
 		if err != nil {
@@ -2015,6 +2058,7 @@ func assertEveryGraphArmHoldsRows(t *testing.T, database *store.Store) {
 	pairs := map[[2]string]bool{}
 	for index, arm := range arms {
 		rows := armRows(t, database, index, arm)
+		t.Logf("graph_edges arm %d: %d rows", index+1, rows)
 		switch {
 		case rows > 0:
 		case armEmptyHere.MatchString(arm):
@@ -2051,6 +2095,7 @@ func assertEveryGraphArmHoldsRows(t *testing.T, database *store.Store) {
 	if err := rows.Err(); err != nil {
 		t.Fatalf("group the graph edges: %v", err)
 	}
+	t.Logf("graph edge shapes: %v", counted)
 	for pair := range pairs {
 		if counted[pair] == 0 {
 			t.Errorf("graph_edges holds no %s edge to a %s", pair[0], pair[1])
@@ -2180,6 +2225,7 @@ func assertRareWordFindsItsDocuments(t *testing.T, database *store.Store, run *s
 		t.Errorf("the command printed %d documents for %q and the database holds %d",
 			run.subject.RareHits, word, len(found))
 	}
+	t.Logf("rare word %q: %d of the %d seeded documents", word, len(found), len(run.plan.documents))
 }
 
 func documentsMatching(t *testing.T, database *store.Store, query, word string) []string {

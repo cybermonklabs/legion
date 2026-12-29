@@ -49,7 +49,8 @@ func TestExpertPressSeedProfile(t *testing.T) {
 	database := storetest.Open(t)
 	var stdout, stderr bytes.Buffer
 	if code := run(ctx, []string{"--database-url", databaseURLOf(t, database),
-		"--profile", "expert-press", "--scale", "0.001", "--no-migrate"}, &stdout, &stderr); code != 0 {
+		"--profile", "expert-press", "--scale", "0.001", "--no-migrate"}, &stdout, &stderr,
+		"term statistics", "vacuum"); code != 0 {
 		t.Fatalf("expert-press seed exited %d: %s\n%s", code, stderr.String(), stdout.String())
 	}
 

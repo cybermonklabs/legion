@@ -508,6 +508,7 @@ func TestTheBatchCopyReadsEmbeddingsByItsKeyOnTheGenericPlan(t *testing.T) {
 		Text:   "where e.embedding is not null and e.model is not null\n\t     and e.kind in " + kinds[1],
 	})
 	sizes := newSizes(copyScale)
+	sizes.leftOut = []string{"term statistics", "vacuum"}
 	var plan, control json.RawMessage
 	var rowKinds, ids []string
 	steps := &afterSteps{hooks: map[string]func(){
