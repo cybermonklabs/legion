@@ -740,6 +740,18 @@ async function publishScout(
   ]);
 }
 
+async function stillScrolled(thread: Locator): Promise<void> {
+  let last = Number.NaN;
+  await expect
+    .poll(async () => {
+      const now = await thread.evaluate((box) => box.scrollTop);
+      const same = now === last;
+      last = now;
+      return same;
+    })
+    .toBe(true);
+}
+
 async function openScout(view: Locator, from: Locator, title = "Map the relay"): Promise<Locator> {
   await from.getByRole("button", { name: title }).click();
   const child = view.getByRole("region", { name: `Transcript of ${title}` });
@@ -797,7 +809,7 @@ test("a subagent's transcript opens from its row in the pane, and Back, Escape, 
     await childThread.hover();
     await page.mouse.wheel(0, await childThread.evaluate((box) => -box.scrollTop / 2));
     await expect(child.getByText("Paragraph 59.")).not.toBeInViewport();
-    await page.waitForTimeout(500);
+    await stillScrolled(childThread);
     const childReading = await middleParagraph(childThread);
     await view.getByTestId("agent-activity-toggle").click();
     await expect(pane).toHaveCount(0);
