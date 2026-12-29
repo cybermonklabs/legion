@@ -715,8 +715,10 @@ func (s *server) retryCommentMention(w http.ResponseWriter, r *http.Request, act
 	if _, err := s.claimCommentDeliveryAttempt(r.Context(), comment, mention, actor,
 		func(ctx context.Context, tx pgx.Tx, claimed claimedCommentDelivery) error {
 			var err error
-			attempt, committed, err = s.commitMentionRetryIntent(ctx, tx, eventID, eventSeq, target, claimed)
-			return err
+			if attempt, committed, err = s.commitMentionRetryIntent(ctx, tx, eventID, eventSeq, target, claimed); err != nil {
+				return err
+			}
+			return goingMutation(ctx).keepRecordDone(ctx, tx, comment.ID, http.StatusCreated)
 		},
 	); err != nil {
 		s.writeHandlerError(w, r, err)

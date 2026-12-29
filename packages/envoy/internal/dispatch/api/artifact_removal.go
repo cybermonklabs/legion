@@ -228,6 +228,11 @@ func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	m := goingMutation(ctx)
+	if err := m.keepRecordDone(ctx, tx, artifact.ID, http.StatusNoContent); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	if err := commitUnderBound(ctx, tx); err != nil {
 		s.writeHandlerError(w, r, err)
 		return

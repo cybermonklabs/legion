@@ -235,6 +235,7 @@ func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.C
 			return none, goingWorkerError(agentwire.CallCall, request.Run, err)
 		}
 	} else if row.Class == goingtools.Record {
+		mutation.record = goingRecordTargets[row.Tool]
 		if err := json.Unmarshal(row.Before, &mutation.recordBefore); err != nil {
 			return none, goingWorkerError(agentwire.CallCall, request.Run, err)
 		}

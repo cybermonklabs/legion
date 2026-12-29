@@ -40,11 +40,15 @@ const (
 	// The rest, each a route that is no change of a person's for a plan to hold.
 	leftOutWritesNothing  goingLeftOutKind = "a read sent as a POST, which changes nothing"
 	leftOutThroughAnother goingLeftOutKind = "reached through another operation"
+	leftOutAlwaysRefused  goingLeftOutKind = "a write this Dispatch always refuses, which changes nothing"
+	leftOutPickedFile     goingLeftOutKind = "a file the person picks in the browser, whose bytes no plan holds"
+	leftOutMentionedAgent goingLeftOutKind = "an answer only the agent session a post mentions writes"
 )
 
 var goingLeftOutKinds = []goingLeftOutKind{
 	leftOutCredential, leftOutAgentToken, leftOutSignIn, leftOutMachineLogin, leftOutPushSubscription,
 	leftOutBar, leftOutDaemonRecord, leftOutWritesNothing, leftOutThroughAnother,
+	leftOutAlwaysRefused, leftOutPickedFile, leftOutMentionedAgent,
 }
 
 // goingLeftOut is one route the command bar leaves out: its kind and, for a route reached through
@@ -100,36 +104,28 @@ var goingPersonRoutesLeftOut = map[string]goingLeftOut{
 	"POST /api/v2/issues/{key}/result-carries/dry-run": {kind: leftOutWritesNothing},
 
 	"PUT /api/v2/comments/{id}/body": {kind: leftOutThroughAnother, through: "dispatch_edit_comment writes a post's words"},
+
+	// Every restore is 409 RESTORE_NOT_AVAILABLE and changes no mark, ask, version or event.
+	"POST /api/v2/artifacts/{id}/restores": {kind: leftOutAlwaysRefused},
+	// A conversation holds files and images alone, a Markdown document is refused there, and the
+	// bytes come from the person's own file picker.
+	"POST /api/v2/agents/{session_id}/artifacts": {kind: leftOutPickedFile},
+	// The handler refuses an actor that is no session (comment_delivery.go), so no credential of a
+	// person's own reaches it.
+	"POST /api/v2/comments/{id}/replies": {kind: leftOutMentionedAgent},
+
+	"POST /api/v2/asks/{id}/rewrites":            {kind: leftOutThroughAnother, through: "dispatch_edit_ask writes an ask's words"},
+	"POST /api/v2/asks/{id}/instructed-rewrites": {kind: leftOutThroughAnother, through: "dispatch_edit_ask writes an ask's words"},
 }
 
 // goingPersonRoutesNotBuiltYet is each route a person may call that writes and whose operation is
 // still to be built, by the group it belongs to. The test prints it, and it is empty when row 14
 // of the gap list is done: a route stays here only while its group waits.
 var goingPersonRoutesNotBuiltYet = map[string]string{
-	"PATCH /api/v2/artifacts/{id}":                  "documents",
-	"DELETE /api/v2/artifacts/{id}":                 "documents",
-	"POST /api/v2/artifacts/{id}/restores":          "documents",
-	"POST /api/v2/artifacts/{id}/approval-requests": "documents",
-	"POST /api/v2/artifacts/{id}/reviews":           "documents",
-	"POST /api/v2/artifacts/{id}/plan-reviews":      "documents",
-	"POST /api/v2/artifacts/{id}/rebuilds":          "documents",
-	"POST /api/v2/artifacts/{id}/versions":          "documents",
-	"POST /api/v2/issues/{key}/artifacts":           "documents",
-	"POST /api/v2/projects/{key}/artifacts":         "documents",
-	"POST /api/v2/agents/{session_id}/artifacts":    "documents",
-
-	"PUT /api/v2/comments/{id}/state":       "suggestions and threads",
-	"POST /api/v2/comments/{id}/replies":    "suggestions and threads",
-	"PATCH /api/v2/comments/{id}":           "suggestions and threads",
-	"DELETE /api/v2/comments/{id}":          "suggestions and threads",
-	"POST /api/v2/comments/{id}/deliveries": "suggestions and threads",
-
-	"POST /api/v2/issues/{key}/asks":             "asks",
-	"POST /api/v2/artifacts/{id}/asks":           "asks",
-	"PATCH /api/v2/asks/{id}":                    "asks",
-	"PUT /api/v2/asks/{id}/state":                "asks",
-	"POST /api/v2/asks/{id}/rewrites":            "asks",
-	"POST /api/v2/asks/{id}/instructed-rewrites": "asks",
+	// Both are bound by dispatch_artifact on INFRA-1588/document-edits, which this branch does not
+	// hold: binding them here would give one operation two entries in two maps.
+	"POST /api/v2/issues/{key}/artifacts":   "documents",
+	"POST /api/v2/projects/{key}/artifacts": "documents",
 
 	"PATCH /api/v2/me/marks":             "Inbox marks",
 	"PATCH /api/v2/me/marks/{kind}/{id}": "Inbox marks",

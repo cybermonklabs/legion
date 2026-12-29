@@ -131,6 +131,7 @@ func (s *server) reopenCommentAs(w http.ResponseWriter, r *http.Request, actor m
 		writeError(w, r, apicode.InvalidComment, "reopen the thread root")
 		return
 	}
+	before := goingThreadState(comment)
 	artifactName, err := s.commentArtifactName(r.Context(), tx, comment)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -147,6 +148,7 @@ func (s *server) reopenCommentAs(w http.ResponseWriter, r *http.Request, actor m
 	comment.Resolved = false
 	comment.ResolvedBy = nil
 	comment.ResolvedAt = nil
+	after := goingThreadState(comment)
 	if err := s.projectThreadMark(documentCtx, tx, ledger, comment, actor); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -170,7 +172,9 @@ func (s *server) reopenCommentAs(w http.ResponseWriter, r *http.Request, actor m
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if err := ledger.Commit(r.Context()); err != nil {
+	if err := ledger.CommitReading(r.Context(), func(ctx context.Context, tx pgx.Tx) error {
+		return goingMutation(ctx).keepRecord(ctx, tx, comment.ID, goingRecordValue("state", before), goingRecordValue("state", after), http.StatusOK)
+	}); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -399,7 +403,9 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if err := ledger.Commit(r.Context()); err != nil {
+	if err := ledger.CommitReading(r.Context(), func(ctx context.Context, tx pgx.Tx) error {
+		return goingMutation(ctx).keepRecord(ctx, tx, comment.ID, goingRecordValue("body", previousBody), goingRecordValue("body", input.Body), http.StatusOK)
+	}); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -501,10 +507,12 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	before := goingThreadState(comment)
 	var keep func(context.Context, pgx.Tx) error
-	if mutation != nil {
+	rejecting := mutation != nil && mutation.reject != nil
+	if rejecting {
 		effect := mutation.reject
-		if action != "reject" || effect == nil || effect.Comment != comment.ID ||
+		if action != "reject" || effect.Comment != comment.ID ||
 			comment.IssueKey == nil || *comment.IssueKey != effect.Item {
 			s.writeHandlerError(w, r, errGoingMutation)
 			return
@@ -605,7 +613,7 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 				markErr = s.deps.Docs.RejectSuggestion(documentCtx, comment.Anchor.ArtifactID, comment.Anchor.MarkID, actor)
 			}
 			if markErr != nil {
-				if mutation != nil && errors.Is(markErr, docs.ErrSuggestionNoLongerReplacement) {
+				if rejecting && errors.Is(markErr, docs.ErrSuggestionNoLongerReplacement) {
 					mutation.keptRejection()
 					if err := ledger.CommitReading(r.Context(), keep); err != nil {
 						s.writeHandlerError(w, r, err)
@@ -618,7 +626,7 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 					s.writeHandlerError(w, r, markErr)
 					return
 				}
-				if mutation != nil {
+				if rejecting {
 					mutation.keptRejection()
 				}
 				changed := !comment.Anchor.Orphaned
@@ -680,6 +688,12 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 		}
 		comment.ResolvedBy = &actor
 		comment.ResolvedAt = timestampPtr(&resolvedAt)
+	}
+	if !rejecting {
+		after := goingThreadState(comment)
+		keep = func(ctx context.Context, tx pgx.Tx) error {
+			return mutation.keepRecord(ctx, tx, comment.ID, goingRecordValue("state", before), goingRecordValue("state", after), http.StatusOK)
+		}
 	}
 	s.registerCommentAnchor(ledger, comment, actor, true)
 	if comment.Anchor != nil {

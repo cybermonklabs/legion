@@ -95,6 +95,12 @@ func (s *server) renameArtifactTo(w http.ResponseWriter, r *http.Request, actor 
 		s.writeHandlerError(w, r, err)
 		return model.Artifact{}, false
 	}
+	m := goingMutation(r.Context())
+	if err := m.keepRecord(r.Context(), tx, artifact.ID, goingRecordValue("name", artifact.Name),
+		goingRecordValue("name", renamed.Name), http.StatusOK); err != nil {
+		s.writeHandlerError(w, r, err)
+		return model.Artifact{}, false
+	}
 	if err := tx.Commit(r.Context()); err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Artifact{}, false

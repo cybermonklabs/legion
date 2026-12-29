@@ -351,12 +351,16 @@ func (m *goingRouteMutation) keepMessage(ctx context.Context, tx pgx.Tx, issue, 
 }
 
 // deletePost checks, under the comment's lock, that an Undo deletes the comment its row posted
-// and that no one edited it since, which keeps it.
+// and that no one edited it since, which keeps it. A Record row's delete lands at once, while
+// the thread it names still reads as live to the check the landing makes.
 func (m *goingRouteMutation) deletePost(ctx context.Context, tx pgx.Tx, comment model.Comment) (func(context.Context, pgx.Tx) error, error) {
 	if m == nil {
 		return nil, nil
 	}
-	if m.deletes == "" || m.deletes != comment.ID {
+	if m.deletes == "" {
+		return nil, m.keepRecordDone(ctx, tx, comment.ID, http.StatusOK)
+	}
+	if m.deletes != comment.ID {
 		return nil, errGoingMutation
 	}
 	if comment.EditedAt != nil {

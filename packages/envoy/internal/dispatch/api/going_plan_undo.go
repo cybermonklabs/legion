@@ -424,6 +424,9 @@ func goingEffectVisible(ctx context.Context, reader *planBackend, effect *goingp
 	if effect.Kind == goingSettingKind {
 		return goingSettingVisible(ctx, reader, effect)
 	}
+	if effect.Kind == goingRecordKind {
+		return goingRecordVisible(ctx, reader, effect)
+	}
 	_, err := reader.issue(ctx, effect.Item)
 	return err
 }
@@ -444,6 +447,9 @@ func (s *server) prepareGoingUndo(ctx context.Context, reader *planBackend, run 
 	m := &goingRouteMutation{item: effect.Item, fields: effect.Fields}
 	if effect.Kind == goingSettingKind {
 		return s.prepareGoingSettingUndo(ctx, reader, effect, line)
+	}
+	if effect.Kind == goingRecordKind {
+		return s.prepareGoingRecordUndo(ctx, reader, effect, line)
 	}
 	if effect.Kind == "comment" {
 		issue, err := reader.issue(ctx, effect.Item)

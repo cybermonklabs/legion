@@ -28,10 +28,17 @@ func (m *goingRouteMutation) keepRecord(ctx context.Context, tx pgx.Tx, item str
 			return errIssueChanged()
 		}
 	}
-	return m.keep(ctx, tx, &goingplan.Effect{
+	effect := &goingplan.Effect{
 		Kind: goingRecordKind, Item: item, Fields: slices.Clone(m.fields),
 		Before: goingSettingValues(before, m.fields), After: goingSettingValues(after, m.fields),
-	}, status)
+	}
+	switch m.record {
+	case goingRecordDocument:
+		effect.Artifact = item
+	case goingRecordThread:
+		effect.Comment = item
+	}
+	return m.keep(ctx, tx, effect, status)
 }
 
 // keepRecordDone records a record row whose write cannot be put back: the row lands with no

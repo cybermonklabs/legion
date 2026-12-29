@@ -36,6 +36,8 @@ type goingRouteMutation struct {
 	// recordBefore is what the person read of a document, a thread or an ask before a Record
 	// row's write, by field, so the route refuses a write over a value changed since.
 	recordBefore map[string]json.RawMessage
+	// record is the kind of record a Record row acts on: a document, a thread or an ask.
+	record string
 	// delivered reads, under the comment's lock and before the delete stops them, the delivery
 	// attempts of a comment that an Undo deletes.
 	delivered func([]model.CommentDelivery)
