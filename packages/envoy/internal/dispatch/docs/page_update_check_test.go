@@ -877,7 +877,7 @@ func TestEveryRemoteApplyOfARoomIsJudgedOrNot(t *testing.T) {
 					t.Fatal(e)
 				}
 			case "catch-up batch":
-				_, open, e := s.applyRemoteBatch(room, live, u, nil)
+				_, open, e := s.applyRemoteBatch(room, live, u, guardedPart{}, nil, 0)
 				if e != nil || !open {
 					t.Fatalf("catch-up batch: open=%t err=%v", open, e)
 				}
@@ -1348,6 +1348,250 @@ func TestARefusalIsLoggedOnceWithItsRoomConnectionAndCause(t *testing.T) {
 	}
 }
 
+type guardedRefusalResult struct {
+	won []crdt.ID
+	err error
+}
+
+type refusalBeforeItsWrite struct {
+	database *store.Store
+	room     string
+	service  *Service
+	url      string
+	history  guardedHistory
+	want     [][2]uint64
+	observed [][2]uint64
+	written  chan guardedRefusalResult
+	release  func()
+}
+
+func holdARefusalsWrite(t *testing.T) refusalBeforeItsWrite {
+	t.Helper()
+	f := makeGuardedHistory(t, true)
+	const inside crdt.ClientID = 74
+	writer := copyPageDocument(t, mergedEdits(t, f.base, f.predecessor, f.update), inside)
+	list := elementOfType(t, writer.GetXmlFragment(fragmentName), "bullet_list")
+	contained := docspeer.Transact(writer, func(tx *crdt.Transaction) { list.InsertElement(tx, 0, crdt.NewYXmlElement("list_item")) })
+	frame := mergedEdits(t, f.update, contained)
+	ranges, err := insertedRanges(frame)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	database := storetest.Open(t)
+	room := createDocument(t, database, "Earlier.")
+	appendUpdates(t, NewPgVersioned(database), room, f.base)
+	service := newTestServiceOn(t, database)
+	service.settle = time.Hour
+	held, let := make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(let) })
+	testcleanup.Add(t, release)
+	hold := sync.OnceFunc(func() { close(held) })
+	service.beforeGuardedRefusal = func(string) {
+		hold()
+		<-let
+	}
+	written := make(chan guardedRefusalResult, 1)
+	service.afterGuardedRefusal = func(_ string, won []crdt.ID, err error) { written <- guardedRefusalResult{won, err} }
+	server := newTestServer(t, service)
+	sender := dialWritableStatusFramePage(t, server.URL, room)
+	sender.handshake()
+	supplier := dialWritableStatusFramePage(t, server.URL, room)
+	supplier.handshake()
+	sender.sendSync(ygsync.EncodeUpdate(frame))
+	testwait.Until(t, "the waiting part to be stored", func() (int, bool) {
+		count := guardedMarkerCount(t, database, room)
+		return count, count > 0
+	})
+
+	live := service.srv.GetDoc(room)
+	observed := make(chan [][2]uint64, 1)
+	live.OnAfterTransaction(func(txn *crdt.Transaction) {
+		if isGuardedLanding(txn.Origin) {
+			select {
+			case observed <- service.instanceOf(live).refusedSuffixesOf(ranges):
+			default:
+			}
+		}
+	})
+	supplier.sendSync(ygsync.EncodeUpdate(f.predecessor))
+	testwait.Receive(t, "the refusal to reach its durable write", held)
+	return refusalBeforeItsWrite{
+		database: database, room: room, service: service, url: server.URL, history: f,
+		want:     [][2]uint64{{uint64(f.client), f.clock}, {uint64(inside), 0}},
+		observed: testwait.Receive(t, "the refused landing's observer", observed),
+		written:  written, release: release,
+	}
+}
+
+func (r refusalBeforeItsWrite) requireStoredRefusals(t *testing.T, when string, want int) {
+	t.Helper()
+	var stored int
+	if err := r.database.Pool.QueryRow(context.Background(), `select count(*) from doc_refused_clients where artifact_id = $1`, r.room).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	if stored != want {
+		t.Fatalf("%s the database holds %d refused clients, want %d", when, stored, want)
+	}
+}
+
+func (r refusalBeforeItsWrite) requireNothingRefusedStored(t *testing.T) {
+	t.Helper()
+	for _, row := range storedRows(t, r.database, r.room) {
+		for _, pair := range r.want {
+			requireGuardedClient(t, row.update, crdt.ClientID(pair[0]), pair[1], false)
+		}
+	}
+	if count := guardedMarkerCount(t, r.database, r.room); count != 0 {
+		t.Fatalf("the refused part still has %d markers", count)
+	}
+}
+
+func TestAFrameBetweenARefusalAndItsDurableWriteIsRefused(t *testing.T) {
+	t.Parallel()
+	r := holdARefusalsWrite(t)
+	if !reflect.DeepEqual(r.observed, r.want) {
+		t.Fatalf("the refused landing's observer found the room refusing %v, want %v", r.observed, r.want)
+	}
+	r.requireStoredRefusals(t, "before the durable write", 0)
+
+	again := dialWritableStatusFramePage(t, r.url, r.room)
+	again.handshake()
+	answered := len(again.statuses)
+	again.sendSync(ygsync.EncodeUpdate(r.history.update))
+	again.readToTheEnd("the refused edit sent again before the durable write")
+	requireRefusedUpdateClose(t, again, answered)
+	requireRefusalMessage(t, again, r.history.client, r.history.clock)
+
+	other := dialWritableStatusFramePage(t, r.url, r.room)
+	other.handshake()
+	answered = len(other.statuses)
+	other.sendSync(ygsync.EncodeUpdate(insertedByAnotherClient(t, r.history, 73, " again")))
+	other.readUntil("the other client's answer", func() bool { return len(other.statuses) == answered+1 })
+	if other.statuses[answered] != 1 {
+		t.Fatalf("an edit of a client that nothing refused was answered %d, want 1", other.statuses[answered])
+	}
+
+	r.requireStoredRefusals(t, "before the durable write was let go", 0)
+	r.release()
+	result := testwait.Receive(t, "the durable refusal", r.written)
+	if got := refusedClientClocks(result.won); result.err != nil || !reflect.DeepEqual(got, r.want) {
+		t.Fatalf("the durable refusal is %v, %v, want %v", got, result.err, r.want)
+	}
+	waitForLandedAppends(t, r.service, r.room)
+	r.requireNothingRefusedStored(t)
+}
+
+func TestARefusalLostBeforeItsDurableWriteIsMadeAgainByTheNextLoad(t *testing.T) {
+	t.Parallel()
+	r := holdARefusalsWrite(t)
+	waitForLandedAppends(t, r.service, r.room)
+	r.requireStoredRefusals(t, "before the next load", 0)
+
+	next := newTestServiceOn(t, storetest.SecondProcess(t, r.database))
+	next.settle = time.Hour
+	written := make(chan guardedRefusalResult, 1)
+	next.afterGuardedRefusal = func(_ string, won []crdt.ID, err error) { written <- guardedRefusalResult{won, err} }
+	if err := next.warmLiveDocument(context.Background(), r.room); err != nil {
+		t.Fatal(err)
+	}
+	result := testwait.Receive(t, "the next load's durable refusal", written)
+	if got := refusedClientClocks(result.won); result.err != nil || !reflect.DeepEqual(got, r.want) {
+		t.Fatalf("the next load's durable refusal is %v, %v, want %v", got, result.err, r.want)
+	}
+	r.requireNothingRefusedStored(t)
+
+	r.release()
+	if late := testwait.Receive(t, "the first process's late write", r.written); late.err != nil || len(late.won) != 0 {
+		t.Fatalf("the first process's late write won %v, %v, want nothing", late.won, late.err)
+	}
+	r.requireStoredRefusals(t, "after both writes", len(r.want))
+}
+
+func TestAnAttemptThatIsTakenBackRefusesNothingLater(t *testing.T) {
+	t.Parallel()
+	f := makeGuardedHistory(t, false)
+	frame := mergedEdits(t, f.update, insertedByAnotherClient(t, f, 73, " again"))
+	open := func(t *testing.T, maxPending int, check func(origin any) error) (*crdt.Doc, func(when string, landed bool)) {
+		t.Helper()
+		live := newCappedDocumentCopy(maxPending, crdt.WithClientID(75))
+		testcleanup.Add(t, live.Destroy)
+		if err := decodeStoredState(live, f.base); err != nil {
+			t.Fatal(err)
+		}
+		judge := textJudge(live.GetXmlFragment(fragmentName))
+		judge.instance = &roomInstance{}
+		live.SetGuardedParking(true)
+		live.SetJudgedOrigins(func(origin any) bool { return origin == "page" || isGuardedLanding(origin) })
+		live.SetApplyCheck(refusedSuffixCheck(judge, func(origin any, _ *crdt.ApplyView) error { return check(origin) }))
+		live.SetGuardedRefusalNote(func(_ *crdt.ApplyView, items []crdt.ID, cause error) { judge.knowRefused(items, cause) })
+		return live, func(when string, landed bool) {
+			t.Helper()
+			held := live.StateVector()
+			if got := held[f.client] > f.clock && held[73] > 0; got != landed {
+				t.Fatalf("%s the edit is in the document %t, want %t (clocks %v)", when, got, landed, held)
+			}
+			if judge.instance.refusesAny() {
+				t.Fatalf("%s the room refuses the suffixes %v", when, judge.instance.refused)
+			}
+		}
+	}
+	apply := func(t *testing.T, live *crdt.Doc, update []byte, origin any) {
+		t.Helper()
+		if err := crdt.ApplyUpdateV1(live, update, origin); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for name, attempt := range map[string]error{
+		"a landing that the check holds":                      &crdt.HeldMessagesError{},
+		"a landing whose refusal names nothing that it holds": &crdt.RefusedItemsError{Items: []crdt.ID{{Client: 999}}, Cause: errors.New("another edit")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			answer := attempt
+			live, require := open(t, maxUpdateItems, func(origin any) error {
+				if isGuardedLanding(origin) {
+					return answer
+				}
+				return nil
+			})
+			apply(t, live, frame, "page")
+			apply(t, live, f.predecessor, nil)
+			require("after the attempt", false)
+			answer = nil
+			if err := live.ApplyGuardedUpdateV1(emptyUpdateV1); err != nil {
+				t.Fatal(err)
+			}
+			require("after the next attempt", true)
+		})
+	}
+	t.Run("a page's frame that the check refuses", func(t *testing.T) {
+		t.Parallel()
+		var answer error = &crdt.RefusedItemsError{Items: []crdt.ID{{Client: f.client, Clock: f.clock}}, Cause: errors.New("for now")}
+		live, require := open(t, maxUpdateItems, func(any) error { return answer })
+		apply(t, live, f.predecessor, nil)
+		if err := crdt.ApplyUpdateV1(live, frame, "page"); !errors.Is(err, answer) {
+			t.Fatalf("the frame was answered %v, want the check's refusal", err)
+		}
+		require("after the refused frame", false)
+		answer = nil
+		apply(t, live, frame, "page")
+		require("after the same frame again", true)
+	})
+	t.Run("a page's frame over the limit of waiting items", func(t *testing.T) {
+		t.Parallel()
+		live, require := open(t, 1, func(any) error { return nil })
+		if err := crdt.ApplyUpdateV1(live, frame, "page"); !errors.Is(err, crdt.ErrPendingCap) {
+			t.Fatalf("the frame was answered %v, want ErrPendingCap", err)
+		}
+		require("after the refused frame", false)
+		apply(t, live, f.predecessor, nil)
+		apply(t, live, frame, "page")
+		require("after the same frame again", true)
+	})
+}
+
 const sizeHoldSeed = ":::plan_task{#zero size=\"0m\"}\nZero.\n:::\n\n:::plan_task{#big size=\"20000m\"}\nBig.\n:::\n\n:::plan_task{#plain size=\"45\"}\nPlain.\n:::\n"
 
 func sizeTask(t *testing.T, fragment *crdt.YXmlFragment, id string) (*crdt.YXmlElement, int) {
@@ -1509,7 +1753,7 @@ func TestAGuardedLandingIsJudgedAgainstTheCountsTheDurableRowsBeforeItLeft(t *te
 	changed := setTaskSize("zero", float64(45))(t, writer)
 	setBack := setTaskSize("zero", float64(0))(t, writer)
 	scratch := copyPageDocument(t, seed, 862)
-	if err := restoreGuardedScratch(scratch, setBack); err != nil {
+	if err := restoreGuardedScratch(scratch, guardedPart{update: setBack}); err != nil {
 		t.Fatal(err)
 	}
 	if scratch.PendingStats().Guarded == 0 {
@@ -1542,7 +1786,7 @@ func TestAScratchKeepsOneIndexOfHeldCountsAcrossRestores(t *testing.T) {
 	again := setTaskSize("zero", float64(0))(t, copyPageDocument(t, seed, 873))
 
 	scratch := copyPageDocument(t, seed, 874)
-	if err := restoreGuardedScratch(scratch, texts); err != nil {
+	if err := restoreGuardedScratch(scratch, guardedPart{update: texts}); err != nil {
 		t.Fatalf("the first restore, of a part that writes no size: %v", err)
 	}
 	for _, row := range [][]byte{toForty, backToZero} {
@@ -1555,7 +1799,7 @@ func TestAScratchKeepsOneIndexOfHeldCountsAcrossRestores(t *testing.T) {
 		t.Fatalf("after the durable rows zero holds size %v (%t), want 0", size, held)
 	}
 	before := crdt.EncodeStateAsUpdateV1(scratch, nil)
-	if err := restoreGuardedScratch(scratch, again); err != nil {
+	if err := restoreGuardedScratch(scratch, guardedPart{update: again}); err != nil {
 		t.Fatal(err)
 	}
 	if !bytes.Equal(before, crdt.EncodeStateAsUpdateV1(scratch, nil)) {

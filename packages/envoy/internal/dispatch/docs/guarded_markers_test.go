@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -94,7 +95,7 @@ func storeGuardedHistoryIn(t *testing.T, db *store.Store, invalid, complete bool
 	p := NewPgVersioned(db)
 	f := makeGuardedHistory(t, invalid)
 	appendUpdates(t, p, room, f.base)
-	if _, _, err := p.AppendGuardedUpdate(context.Background(), room, f.update); err != nil {
+	if _, _, err := p.AppendGuardedUpdate(context.Background(), room, f.update, nil); err != nil {
 		t.Fatal(err)
 	}
 	if complete {
@@ -108,7 +109,7 @@ func TestAnAppendGateDoesNotTrustHistoryWithAGuardedGap(t *testing.T) {
 	_, p, room, f := storeGuardedHistory(t, false, false)
 	ctx := context.Background()
 	scratch := copyPageDocument(t, f.base, 73)
-	if err := restoreGuardedScratch(scratch, f.update); err != nil {
+	if err := restoreGuardedScratch(scratch, guardedPart{update: f.update}); err != nil {
 		t.Fatal(err)
 	}
 	if scratch.PendingStats().Guarded == 0 {
@@ -171,18 +172,45 @@ func requireGuardedRead(t *testing.T, state []byte, landed bool) {
 
 func TestAGuardedPartIsStoredWithItsMarker(t *testing.T) {
 	t.Parallel()
-	db, _, room, f := storeGuardedHistory(t, false, false)
+	db := storetest.Open(t)
+	room := createDocument(t, db, "Earlier.")
+	p := NewPgVersioned(db)
+	f := makeGuardedHistory(t, false)
+	appendUpdates(t, p, room, f.base)
+	ranges, err := insertedRanges(f.update)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deletes := []guardedRange{{client: 74, clock: 2, length: 5}}
+	message := arrivedMessage(ranges, deletes, &messageSize{growth: -10000, visible: 17, hidden: 23})
+	message.record.marks = &sync.Mutex{}
+	if _, _, err := p.AppendGuardedUpdate(context.Background(), room, f.update, message.record); err != nil {
+		t.Fatal(err)
+	}
 	rows := storedRows(t, db, room)
 	if len(rows) != 2 || rows[1].contentChanged {
 		t.Fatalf("guarded rows = %#v", rows)
 	}
 	requireGuardedClient(t, rows[1].update, f.client, f.clock, true)
-	var version, client, clock, length int64
-	if err := db.Pool.QueryRow(context.Background(), `select version, client, clock, length from doc_guarded_ranges where artifact_id = $1`, room).Scan(&version, &client, &clock, &length); err != nil {
+	var version, client, clock, length, growth, visible, hidden int64
+	var waitingDeletes string
+	if err := db.Pool.QueryRow(context.Background(), `select version, client, clock, length, text_growth, visible_bytes, hidden_bytes, waiting_deletes::text from doc_guarded_ranges where artifact_id = $1`, room).Scan(&version, &client, &clock, &length, &growth, &visible, &hidden, &waitingDeletes); err != nil {
 		t.Fatal(err)
 	}
 	if version != rows[1].version || client != int64(f.client) || uint64(clock) != f.clock || length == 0 {
 		t.Fatalf("marker = %d %d:%d+%d", version, client, clock, length)
+	}
+	if growth != -10000 || visible != 17 || hidden != 23 || waitingDeletes != "[[74, 2, 5, 0]]" {
+		t.Fatalf("stored size facts = %d, %d, %d, %s, want -10000, 17, 23, [[74, 2, 5, 0]]", growth, visible, hidden, waitingDeletes)
+	}
+	loaded, err := loadRoomHistory(context.Background(), p, room)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(loaded.guarded.messages) != 1 || loaded.guarded.messages[0].version != version ||
+		loaded.guarded.messages[0].size == nil || *loaded.guarded.messages[0].size != (messageSize{growth: -10000, visible: 17, hidden: 23}) ||
+		!slices.Equal(loaded.guarded.messages[0].deletes, deletes) {
+		t.Fatalf("restored message facts = %+v", loaded.guarded.messages)
 	}
 }
 
@@ -196,7 +224,7 @@ func TestALoadDivertsAGuardedPartAndLandsItOnlyThroughTheJudgedLanding(t *testin
 				t.Fatal(err)
 			}
 			requireGuardedClient(t, loaded.Update, f.client, f.clock, false)
-			requireGuardedClient(t, loaded.guarded, f.client, f.clock, true)
+			requireGuardedClient(t, loaded.guarded.update, f.client, f.clock, true)
 			s := newTestServiceOn(t, db)
 			s.settle = time.Hour
 			var checked, landed atomic.Int64
@@ -380,7 +408,7 @@ func TestACatchUpDivertsAGuardedPartThatAnotherProcessStored(t *testing.T) {
 	if err := s.warmLiveDocument(context.Background(), room); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := p.AppendGuardedUpdate(context.Background(), room, f.update); err != nil {
+	if _, _, err := p.AppendGuardedUpdate(context.Background(), room, f.update, nil); err != nil {
 		t.Fatal(err)
 	}
 	appendUpdates(t, p, room, f.predecessor)
@@ -413,12 +441,12 @@ func TestAGatedCatchUpReadReturnsWhatTheGuardedStatementReturns(t *testing.T) {
 	ctx := context.Background()
 	guardedRead := func(t *testing.T, p *PgVersioned, room string, through int64) (int64, int64, []storedRow, bool) {
 		t.Helper()
-		var holds bool
-		bounds, rows, err := queryCatchUp(ctx, p.pool(), guardedCatchUpStatement, room, through, func(row *storedRow) any { return &row.markers }, &holds)
+		var markers []byte
+		bounds, rows, err := queryCatchUp(ctx, p.pool(), guardedCatchUpStatement, room, through, func(row *storedRow) any { return &row.markers }, &markers)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return bounds.low, bounds.high, rows, holds
+		return bounds.low, bounds.high, rows, len(markers) > 0
 	}
 	same := func(low, high int64, rows []storedRow, wantLow, wantHigh int64, want []storedRow, markers bool) bool {
 		equal := low == wantLow && high == wantHigh && len(rows) == len(want)
@@ -608,11 +636,7 @@ func TestALandedPartLosesItsMarkerInTheTransactionThatStoresIt(t *testing.T) {
 	for _, joined := range []bool{false, true} {
 		t.Run(fmt.Sprint("joined=", joined), func(t *testing.T) {
 			db, p, room, f := storeGuardedHistory(t, false, true)
-			ranges, err := insertedRanges(f.update)
-			if err != nil {
-				t.Fatal(err)
-			}
-			u := []BrowserUpdate{{Update: f.update, ContentChanged: true, landed: ranges}}
+			u := []BrowserUpdate{{Update: f.update, ContentChanged: true}}
 			if joined {
 				tx, err := db.Pool.Begin(context.Background())
 				if err != nil {
@@ -804,13 +828,13 @@ func TestACompactionOfEitherBuildKeepsTheMarkersTrue(t *testing.T) {
 				t.Fatal(err)
 			}
 			requireGuardedClient(t, loaded.Update, f.client, f.clock, false)
-			requireGuardedClient(t, loaded.guarded, f.client, f.clock, true)
+			requireGuardedClient(t, loaded.guarded.update, f.client, f.clock, true)
 			requireGuardedRead(t, mustGuardedState(t, loaded.Update, loaded.guarded), true)
 		})
 	}
 }
 
-func mustGuardedState(t *testing.T, kept, guarded []byte) []byte {
+func mustGuardedState(t *testing.T, kept []byte, guarded guardedPart) []byte {
 	t.Helper()
 	state, err := stateWithGuarded(kept, guarded, maxUpdateItems)
 	if err != nil {
@@ -893,22 +917,21 @@ func TestEveryReaderOfStoredBlobsAppliesTheMarkers(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			var keptParts, guardedParts [][]byte
+			var keptParts [][]byte
+			var guardedParts []guardedPart
 			for _, row := range rows {
 				kept, guarded, err := splitGuardedBlob(row.update, row.markers)
 				if err != nil {
 					t.Fatal(err)
 				}
 				keptParts = append(keptParts, kept)
-				if len(guarded) > 0 {
-					guardedParts = append(guardedParts, guarded)
-				}
+				guardedParts = append(guardedParts, guarded)
 			}
 			kept, err := mergeUpdates(keptParts)
 			if err != nil {
 				t.Fatal(err)
 			}
-			guarded, err := mergeUpdates(guardedParts)
+			guarded, err := mergeGuardedParts(guardedParts)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -929,14 +952,14 @@ func TestEveryReaderOfStoredBlobsAppliesTheMarkers(t *testing.T) {
 				t.Fatal("compaction reader returned no folded state")
 			}
 			var markers []byte
-			if err := p.pool().QueryRow(context.Background(), `select jsonb_agg(array[client,clock,length]) from doc_guarded_ranges where artifact_id=$1`, r).Scan(&markers); err != nil {
+			if err := p.pool().QueryRow(context.Background(), `select jsonb_agg(array[client,clock,length,version,text_growth,visible_bytes,hidden_bytes]) from doc_guarded_ranges where artifact_id=$1`, r).Scan(&markers); err != nil {
 				t.Fatal(err)
 			}
 			kept, guarded, err := splitGuardedBlob(folded.state, markers)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(guarded) == 0 {
+			if len(guarded.update) == 0 {
 				t.Fatal("compaction reader discarded guarded bytes")
 			}
 			return mustGuardedState(t, kept, guarded)
@@ -991,10 +1014,10 @@ func TestAReaderCutsOnlyTheRowsItsMarkersName(t *testing.T) {
 			t.Fatal(err)
 		}
 		if row.version == 2 {
-			if len(cut) == 0 {
+			if len(cut.update) == 0 {
 				t.Fatal("marked row was not cut")
 			}
-		} else if !bytes.Equal(kept, row.update) || cut != nil {
+		} else if !bytes.Equal(kept, row.update) || len(cut.update) != 0 {
 			t.Fatalf("unmarked row %d was cut", row.version)
 		}
 	}
@@ -1042,7 +1065,7 @@ func TestAReadWithNoMarkersCutsNothing(t *testing.T) {
 	var cuts *guardedCuts
 	f := makeGuardedHistory(t, false)
 	kept, cut, err := cuts.split(1, f.update)
-	if err != nil || cut != nil || !bytes.Equal(kept, f.update) {
+	if err != nil || len(cut.update) != 0 || !bytes.Equal(kept, f.update) {
 		t.Fatalf("unmarked split changed bytes: %v", err)
 	}
 	db, p, room, _ := storeGuardedHistory(t, false, true)
@@ -1069,7 +1092,7 @@ func TestAGuardedAppendOrderedAfterARefusalStoresNoRefusedSuffix(t *testing.T) {
 	if _, _, err := NewPgVersioned(storetest.SecondProcess(t, db)).RefuseGuarded(context.Background(), room, []crdt.ID{{Client: f.client, Clock: f.clock}}, errors.New("membership")); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := p.AppendGuardedUpdate(context.Background(), room, mixed); err != nil {
+	if _, _, err := p.AppendGuardedUpdate(context.Background(), room, mixed, nil); err != nil {
 		t.Fatal(err)
 	}
 	rows := storedRows(t, db, room)
@@ -1123,7 +1146,7 @@ func TestALandingThatSuppliesATrustedParkedStructsPredecessorStoresBoth(t *testi
 	if err := s.warmLiveDocument(context.Background(), room); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := p.AppendGuardedUpdate(context.Background(), room, f.update); err != nil {
+	if _, _, err := p.AppendGuardedUpdate(context.Background(), room, f.update, nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := p.AppendParkedUpdate(context.Background(), room, trusted); err != nil {

@@ -94,6 +94,16 @@ The three share one module, which pins their dependency versions, and one image;
   Such a record keeps it until Dispatch stores the record again: at an edit or a deletion in the thread, a change of the comment's state, or a reply.
   An answer to a mention's delivery stores no record, and neither does any write in a retired document.
 
+- A browser's judged update counts every new CRDT item, including content under roots no page opens, while a replay counts only what the receiver lacked.
+  Visible text and content that Markdown does not show have separate limits; only a text edit that can cross its limit compares the changed blocks before and after.
+  A refused apply leaves the cached rendering untouched; a document that stops rendering retains its last text size plus bytes inserted since.
+  A document socket gets `DOC_TOO_LARGE` only if it names `document-too-large`; earlier pages get `DOC_UPDATE_REFUSED` so they keep the refused edit without resending it.
+  Each original page message is one edit even when several messages become ready together.
+  Its applied text growth, visible inserted bytes and hidden inserted bytes remain with its original `doc_guarded_ranges.version`, so a deletion that precedes a waiting replacement keeps its credit after compaction, reload or another process.
+  The nullable size columns permit old writers during a rolling release: a waiting message without size facts uses the previous release's size behavior when its insertions become ready, while schema and membership checks still apply.
+  A capable build first deploys with new-message facts disabled; only after every earlier process is drained does a second build enable them.
+  Both capable builds preserve and update existing facts, and rollback after activation stops at the capable build (`cmd/dispatch/README.md`, "Two builds at once").
+
 - Two processes, of two builds while a release rolls, serve one database (`docs/site/src/content/docs/dispatch/server/processes.md`, "Two builds at once"), so state a later request needs lives in Postgres or a signed cookie.
   The trees and lists a process keeps in memory are caches, each held to a share of its memory limit (`internal/dispatch/memorybudget`) and rebuilt from Postgres, but for the answers its GitHub clients keep for their conditional reads (`githubapp.ConditionalReads`), which a restart rebuilds from GitHub, one full read of each URL.
   Its open documents are held to a share too (`internal/dispatch/docs/roomlimit.go`): a document is charged from the size of its stored rows before it loads, one that nothing uses closes to make room, and a page whose document still does not fit is closed with 4503 and connects again by itself.

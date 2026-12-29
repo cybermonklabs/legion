@@ -1152,7 +1152,7 @@ func TestRenderReuseAReplicaRebuiltFromTheLogHoldsWhatTheRoomParked(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !trustedIn(t, loaded.guarded, guarded) || guardedMarkerCount(t, service.store, artifactID) == 0 {
+	if !trustedIn(t, loaded.guarded.update, guarded) || guardedMarkerCount(t, service.store, artifactID) == 0 {
 		t.Fatal("the stored history lost the structs the page parked or their marker")
 	}
 	if changed := storedClassOf(t, service, artifactID, logged.Guarded); changed {

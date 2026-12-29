@@ -17,6 +17,7 @@ type roomInstance struct {
 	cursor    roomCursor
 	committed roomHeadWatermark
 	catchUp   sync.Mutex
+	rendering weak.Pointer[roomRendering]
 	resident  *residentLoad
 	retired   map[crdt.ClientID]struct{}
 	refusedMu sync.Mutex
@@ -35,7 +36,7 @@ type roomLoad struct {
 	head         int64
 	generation   int64
 	state        []byte
-	guarded      []byte
+	guarded      guardedPart
 	reservations []*loadReservation
 	instance     *roomInstance
 	size         int
@@ -87,11 +88,11 @@ func (load *roomLoad) takeState() []byte {
 	return state
 }
 
-func (load *roomLoad) takeGuarded() []byte {
+func (load *roomLoad) takeGuarded() guardedPart {
 	load.mu.Lock()
 	defer load.mu.Unlock()
 	guarded := load.guarded
-	load.guarded = nil
+	load.guarded = guardedPart{}
 	return guarded
 }
 

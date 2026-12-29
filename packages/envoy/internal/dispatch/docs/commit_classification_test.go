@@ -1467,7 +1467,7 @@ func liveCommitRows() []liveCommitRow {
 				t.Fatalf("decode the stored history: %v", err)
 			}
 			history := reloaded.PendingStats()
-			if err := reloaded.ApplyGuardedUpdateV1(loaded.guarded); err != nil {
+			if err := reloaded.ApplyGuardedUpdateV1(loaded.guarded.update); err != nil {
 				t.Fatalf("guard the stored history's guarded part: %v", err)
 			}
 			held := reloaded.PendingStats()
@@ -1507,7 +1507,7 @@ func liveCommitRows() []liveCommitRow {
 				t.Fatalf("decode the stored fixture: %v", err)
 			}
 			waits, predecessor := parkedParagraph(t, stored, "blk-restored", "A paragraph restored at load.")
-			if _, _, err := NewPgVersioned(room.database).AppendGuardedUpdate(ctx, room.artifactID, waits); err != nil {
+			if _, _, err := NewPgVersioned(room.database).AppendGuardedUpdate(ctx, room.artifactID, waits, nil); err != nil {
 				t.Fatalf("store the paragraph's text guarded: %v", err)
 			}
 			room.load(t)

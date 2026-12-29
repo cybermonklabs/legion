@@ -80,7 +80,7 @@ type documentUpdateClass struct {
 	observed       time.Time
 	instance       *roomInstance
 	admission      *schemaAdmission
-	landed         []guardedRange
+	partial        []waitingMessage
 }
 
 type queuedClass struct {
@@ -227,6 +227,7 @@ type parkedBytes struct {
 	guarded   bool
 	origin    any
 	admission *schemaAdmission
+	message   *messageRecord
 }
 
 func (s *Service) queueUpdateClass(room string, update []byte, class documentUpdateClass, stored bool) *queuedClass {

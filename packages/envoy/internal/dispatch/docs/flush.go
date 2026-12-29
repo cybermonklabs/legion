@@ -228,7 +228,7 @@ func (s *Service) flushRun(flush *RoomFlush, through uint64) ([]BrowserUpdate, [
 			ContentChanged: stored[index].changed,
 			Credit:         stored[index].credit,
 			Observed:       class.observed,
-			landed:         class.landed,
+			partial:        class.partial,
 			admission:      class.admission,
 			instance:       class.instance,
 		}
@@ -271,6 +271,10 @@ func (f *RoomFlush) appendedRun(taking []*queuedClass, updates []BrowserUpdate, 
 func (f *RoomFlush) markStored(locked func(*roomState) bool) (unlanded []*UpdateCredit) {
 	for index, class := range f.classes {
 		class.stored.Store(true)
+		for _, message := range class.partial {
+			message.held = heldDeletes(message.deletes, message.record.facts.Load().held, message.held)
+			message.record.facts.Store(&message)
+		}
 		f.credits[index].held(f.versions[index])
 		credit := class.credit
 		if credit == nil {

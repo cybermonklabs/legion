@@ -118,7 +118,7 @@ func (s *failingParkedStore) AppendParkedUpdate(context.Context, string, []byte)
 	return 0, errParkedAppendBroke
 }
 
-func (s *failingParkedStore) AppendGuardedUpdate(ctx context.Context, room string, update []byte) (persistence.Version, [][2]uint64, error) {
+func (s *failingParkedStore) AppendGuardedUpdate(ctx context.Context, room string, update []byte, _ *messageRecord) (persistence.Version, [][2]uint64, error) {
 	version, err := s.AppendParkedUpdate(ctx, room, update)
 	return version, nil, err
 }

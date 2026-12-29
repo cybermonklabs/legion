@@ -102,6 +102,7 @@ type schemaAdmission struct {
 	editor        bool
 	canWrite      SocketWriteCheck
 	earlierPage   bool
+	namesTooLarge bool
 	deletes       int64
 	// cancel ends the socket's own context. Cancelling it with errSchemaRevoked makes ygo send
 	// the peer that cause's close frame and close the connection (sjawhar/ygo

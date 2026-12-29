@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"time"
+	"weak"
 
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/provider/websocket"
@@ -443,7 +444,7 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 	if err != nil {
 		return err
 	}
-	refused, err := readRefusedSuffixes(ctx, rooms, room)
+	refused, tooLarge, err := readRefusedSuffixes(ctx, rooms, room)
 	if err != nil {
 		return err
 	}
@@ -518,8 +519,11 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 	}
 	s.unlockState(room, state)
 	rendering := s.keepRendering(room, doc, doc.OpenUpdateLog(), rendered.rendering, rendered.tree, renderErr)
+	rendering.noteRefusedForSize(tooLarge)
 	instance := s.keepInstance(room, doc, counted, retired, refused, deletes)
 	rendering.cursor, rendering.instance = &instance.cursor, instance
+	rendering.recordsFacts = recordNewMessageFacts
+	instance.rendering = weak.Make(rendering)
 	rendering.classify = func(logged crdt.LoggedUpdate, seq uint64, contentChanged bool, asks map[string]struct{}) (bool, bool, bool) {
 		return s.classifyDrained(room, instance, logged, seq, contentChanged, asks)
 	}
@@ -566,7 +570,7 @@ func (s *Service) onPeerUpdate(info websocket.PeerUpdateInfo, apply func() error
 	if refusal := s.refuseRefusedSuffixes(info); refusal != nil {
 		return refusal
 	}
-	s.pageApplies.Store(info.Origin, struct{}{})
+	s.pageApplies.Store(info.Origin, info.Update)
 	defer s.pageApplies.Delete(info.Origin)
 	instance := s.instanceOf(info.Doc)
 	admission := socketAdmissionOf(info.Context)
@@ -637,6 +641,24 @@ func (s *Service) classifyDrained(room string, instance *roomInstance, logged cr
 	origin, published := logged.Origin.(*liveWriteOrigin)
 	_, remote := logged.Origin.(*remoteUpdateOrigin)
 	held := len(logged.Parked) > 0 || len(logged.Guarded) > 0
+	note, _ := logged.Note.(*commitNote)
+	_, landing := logged.Origin.(*crdt.GuardedLanding)
+	var message *messageRecord
+	if rendering := instance.rendering.Value(); rendering != nil && !landing {
+		var waiting, deletes []guardedRange
+		var err error
+		if len(logged.Guarded) > 0 {
+			if waiting, err = insertedRanges(logged.Guarded); err == nil && len(logged.Parked) > 0 {
+				deletes, err = deletedRanges(logged.Parked)
+			}
+		}
+		if err != nil {
+			instance.cursor.dropRefused()
+			s.failRoom(room, fmt.Errorf("read the clocks of a page message's waiting part: %w", err))
+			return false, false, false
+		}
+		message = rendering.settleArrival(note, waiting, deletes)
+	}
 	if !published && !remote && held {
 		var entries []parkedBytes
 		if len(logged.Parked) > 0 {
@@ -645,9 +667,12 @@ func (s *Service) classifyDrained(room string, instance *roomInstance, logged cr
 		}
 		if len(logged.Guarded) > 0 {
 			seq, admission := instance.queueParked(logged.Origin)
-			entries = append(entries, parkedBytes{update: logged.Guarded, instance: instance, guarded: true, origin: logged.Origin, admission: admission, seq: seq})
+			entries = append(entries, parkedBytes{update: logged.Guarded, instance: instance, guarded: true, origin: logged.Origin, admission: admission, seq: seq, message: message})
 		}
 		state := s.lockState(room)
+		if message != nil {
+			message.marks = &state.mu
+		}
 		state.parked = append(state.parked, entries...)
 		s.unlockState(room, state)
 	}
@@ -665,11 +690,12 @@ func (s *Service) classifyDrained(room string, instance *roomInstance, logged cr
 	if !remote {
 		class.resident = instance.resident
 	}
-	if _, landing := logged.Origin.(*crdt.GuardedLanding); landing {
-		if ranges, err := insertedRanges(logged.Update); err == nil {
-			class.landed = ranges
-		} else {
-			s.log().Warn("dispatch: read the clocks a guarded landing stored", "room", room, "error", err)
+	if note != nil {
+		class.partial = note.partial
+		if err := markHeld(class.partial, logged.Update); err != nil {
+			instance.cursor.dropRefused()
+			s.failRoom(room, fmt.Errorf("read the clocks a waiting message's text arrived with: %w", err))
+			return false, false, false
 		}
 	}
 	if repair, identityRepair := logged.Origin.(*identityClosureOrigin); identityRepair {

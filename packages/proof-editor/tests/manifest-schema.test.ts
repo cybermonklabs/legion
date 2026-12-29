@@ -456,7 +456,7 @@ test("the editor preserves a stored task pull request on a prose edit but cannot
   );
 });
 
-test("a stored task keeps its attestation target but the reader cannot introduce it", async () => {
+test("an editor before schema 25 preserves stored attestations and the current editor creates them", async () => {
   const target = "dispatch://ACME-1/artifact/plan-md#b-build";
   const markdown =
     ":::plan_task{#build}\nBuild it.\n:::\n\n" +
@@ -472,6 +472,15 @@ test("a stored task keeps its attestation target but the reader cannot introduce
       expect(() => handle.setBlockAttributes("build", { attests: [target] })).toThrow(
         /cannot write .* into typed block "plan_task" attribute "attests" yet/
       );
+    },
+    { blockSchema: { ...manifest, version: 24 } }
+  );
+  await withMarksEditor(
+    ":::plan_task{#build}\nBuild it.\n:::\n\n:::plan_task{#review}\nReview it.\n:::\n",
+    ({ handle, view }) => {
+      expect(handle.setBlockAttributes("review", { attests: [target] })).toBe(true);
+      expect(view.state.doc.child(1).attrs.attests).toEqual([target]);
+      expect(handle.getMarkdown()).toContain(`attests="${target}"`);
     },
     { blockSchema: manifest }
   );

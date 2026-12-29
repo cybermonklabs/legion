@@ -81,7 +81,7 @@ func (p *PgVersioned) appendUpdatesTx(ctx context.Context, tx pgx.Tx, room strin
 	if err := checkSocketProjectAccess(ctx, tx, room, flush, updates); err != nil {
 		return 0, 0, err
 	}
-	plan, err := p.appendWrites(ctx, tx, tx, room, head, updates, owes)
+	plan, err := p.appendWrites(ctx, tx, tx, room, head, updates, owes, read.waiting)
 	if err != nil {
 		return 0, 0, err
 	}
@@ -162,7 +162,7 @@ func (p *appendPlan) send(ctx context.Context, tx pgx.Tx) error {
 	})
 }
 
-func (p *PgVersioned) appendWrites(ctx context.Context, tx pgx.Tx, reads store.Queryer, room string, head int64, updates []BrowserUpdate, owes bool) (appendPlan, error) {
+func (p *PgVersioned) appendWrites(ctx context.Context, tx pgx.Tx, reads store.Queryer, room string, head int64, updates []BrowserUpdate, owes, waiting bool) (appendPlan, error) {
 	if len(updates) == 0 {
 		return appendPlan{}, errors.New("append document updates: no update to append")
 	}
@@ -205,15 +205,33 @@ func (p *PgVersioned) appendWrites(ctx context.Context, tx pgx.Tx, reads store.Q
 	}
 	plan := appendPlan{statements: []writeStatement{insert}, last: persistence.Version(last), announces: !joined}
 	var landed []guardedRange
+	var partial []waitingMessage
 	for index, update := range updates {
 		if len(update.guarded) > 0 {
-			clients, clocks, lengths := rangeColumns(update.guarded)
-			plan.queue("store the document update's guarded markers", insertGuardedRangesStatement,
-				room, versions[index], clients, clocks, lengths)
+			message := waitingMessage{ranges: update.guarded}
+			if update.message != nil {
+				message = update.message.atAppend()
+				if err := unreadByRoom(ctx, reads, room, roomCursorFrom(ctx), head, message); err != nil {
+					return appendPlan{}, err
+				}
+			}
+			if waits := withoutRanges(message.ranges, update.refused); len(waits) > 0 {
+				clients, clocks, lengths := rangeColumns(waits)
+				plan.queue("store the document update's guarded markers", insertGuardedRangesStatement,
+					append(message.factsColumns(room, versions[index]), clients, clocks, lengths)...)
+			}
+			continue
 		}
-		landed = append(landed, update.landed...)
+		if waiting {
+			ranges, err := insertedRanges(update.Update)
+			if err != nil {
+				return appendPlan{}, fmt.Errorf("read the clocks of a document update: %w", err)
+			}
+			landed = append(landed, ranges...)
+			partial = append(partial, update.partial...)
+		}
 	}
-	rewrites, err := landedGuardRewrites(ctx, reads, room, landed)
+	rewrites, err := landedGuardRewrites(ctx, reads, room, head, landed, partial)
 	if err != nil {
 		return appendPlan{}, err
 	}

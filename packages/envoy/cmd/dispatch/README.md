@@ -20,6 +20,21 @@ Run it from the repository root:
 bun run dispatch:local
 ```
 
+## Two builds at once
+
+Document edit-size enforcement rolls out in two builds.
+The first build contains the complete accounting, marker-aware compaction and stale-append protection, with new-message size facts disabled by a code constant.
+It preserves and updates size facts that another capable process wrote.
+Messages without size facts retain the earlier release's behavior when their waiting content lands.
+
+Finish that rollout and drain every process of an earlier build before deploying the second build, which enables new-message size facts.
+Check the deployment's rollout completion and remaining pods; live rows in `server_processes` alone do not prove that an older process has stopped serving.
+An older process can still serve after a missed heartbeat.
+
+During the second rollout, both builds read and update the same message facts.
+After the second build has served, rollback is safe to the first capable build, but not to a build that predates its compaction and append protections.
+The activation pull request records the capable build's commit and the completed rollout evidence.
+
 ## Tests
 
 Run `bazel test //packages/envoy/cmd/dispatch:dispatch_test` from the repository root.

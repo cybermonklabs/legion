@@ -3,13 +3,16 @@ package docs
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
+	"weak"
 
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/encoding"
@@ -77,16 +80,22 @@ func openSizeRoom(t *testing.T, markdown string, shape func(*crdt.Doc)) sizeRoom
 	return room
 }
 
-func storeSizeRoom(t *testing.T, markdown string, shape func(*crdt.Doc)) sizeRoom {
+func stateOfText(t *testing.T, markdown string) []byte {
 	t.Helper()
 	tree, err := pmdoc.Parse(markdown)
 	if err != nil {
 		t.Fatal(err)
 	}
-	update, err := encodeDocumentTreeHolding(tree, tree, nil)
+	state, err := encodeDocumentTreeHolding(tree, tree, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
+	return state
+}
+
+func storeSizeRoom(t *testing.T, markdown string, shape func(*crdt.Doc)) sizeRoom {
+	t.Helper()
+	update := stateOfText(t, markdown)
 	if shape != nil {
 		seed := copyPageDocument(t, update, 801)
 		shape(seed)
@@ -218,8 +227,13 @@ func mergedEdits(t *testing.T, edits ...[]byte) []byte {
 
 const (
 	binaryContent   = 3
+	stringContent   = 4
+	formatContent   = 6
+	typeContent     = 7
 	anyContent      = 8
 	documentContent = 9
+
+	xmlTextType = 6
 )
 
 func craftedItem(client, clock uint64, kind byte, place, content func(*encoding.Encoder)) []byte {
@@ -328,6 +342,26 @@ func TestAPageEditThatPassesTheSizeLimitIsRefusedWithNoEffect(t *testing.T) {
 			run := editedText(t, d)
 			return docspeer.Transact(d, func(tx *crdt.Transaction) { run.Format(tx, 0, 4, authorMark(strings.Repeat("m", large))) })
 		}},
+		{name: "a link that holds 1,100,000 bytes the text does not show", change: func(t *testing.T, d *crdt.Doc, _ uint64) []byte {
+			run := editedText(t, d)
+			link := map[string]any{"href": "https://example.com", "note": strings.Repeat("l", large)}
+			return docspeer.Transact(d, func(tx *crdt.Transaction) { run.Format(tx, 0, 4, crdt.Attributes{"link": link}) })
+		}},
+		{name: "a link of 1,100,000 bytes around no text", change: func(t *testing.T, d *crdt.Doc, client uint64) []byte {
+			href, err := json.Marshal(map[string]string{"href": "https://example.com/" + strings.Repeat("l", large)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			mark := func(value string) func(*encoding.Encoder) {
+				return func(e *encoding.Encoder) {
+					e.WriteVarString("link")
+					e.WriteVarString(value)
+				}
+			}
+			return mergedEdits(t,
+				craftedItemAfter(client, 0, lastTextID(editedText(t, d)), formatContent, mark(string(href))),
+				craftedItemAfter(client, 1, crdt.ID{Client: crdt.ClientID(client)}, formatContent, mark("null")))
+		}},
 		{name: "1,100,000 bytes in an attribute the text does not show", change: func(t *testing.T, d *crdt.Doc, _ uint64) []byte {
 			paragraph := elementOfType(t, d.GetXmlFragment(fragmentName), "paragraph")
 			return docspeer.Transact(d, func(tx *crdt.Transaction) { paragraph.SetAttribute(tx, "note", strings.Repeat("n", large)) })
@@ -346,12 +380,6 @@ func TestAPageEditThatPassesTheSizeLimitIsRefusedWithNoEffect(t *testing.T) {
 					e.WriteAny(strings.Repeat("\x01", 200_000))
 				})
 			}},
-		{name: "a document inside a paragraph", wire: 64, change: func(t *testing.T, d *crdt.Doc, client uint64) []byte {
-			return craftedItemAfter(client, 0, lastTextID(editedText(t, d)), documentContent, writeSubdocument)
-		}},
-		{name: "a document in a root no page opens", wire: 64, change: func(_ *testing.T, _ *crdt.Doc, client uint64) []byte {
-			return craftedItemInUnopenedRoot(client, documentContent, writeSubdocument)
-		}},
 		{name: "1,100,000 bytes in a root no page opens", change: func(_ *testing.T, d *crdt.Doc, _ uint64) []byte {
 			root := d.GetText("unopened")
 			return docspeer.Transact(d, func(tx *crdt.Transaction) { root.Insert(tx, 0, strings.Repeat("r", large), nil) })
@@ -538,6 +566,22 @@ func TestADocumentThatLoadsWithNoRenderingIsHeldToTheSizeOfItsContent(t *testing
 			if err := crdt.ApplyUpdateV1(live, docspeer.Transact(writer, func(tx *crdt.Transaction) { fragment.Delete(tx, 1, 1) }), page); err != nil {
 				t.Fatalf("a deletion: %v", err)
 			}
+			run := editedText(t, writer)
+			replace := func(from, to int) error {
+				return crdt.ApplyUpdateV1(live, docspeer.Transact(writer, func(tx *crdt.Transaction) {
+					run.Delete(tx, 0, from)
+					run.Insert(tx, 0, strings.Repeat("r", to), nil)
+				}), page)
+			}
+			if err := replace(999, 900); err != nil {
+				t.Fatalf("900 characters in place of 999: %v", err)
+			}
+			if err := replace(900, 900); err != nil {
+				t.Fatalf("900 characters in place of 900: %v", err)
+			}
+			if err := replace(900, 901); errors.As(err, &refused) != row.refused || err != nil && !row.refused {
+				t.Fatalf("901 characters in place of 900: %v, want them refused: %t", err, row.refused)
+			}
 		})
 	}
 }
@@ -597,6 +641,14 @@ func TestAWaitingPageEditThatPassesTheSizeLimitIsRefusedWhenItLands(t *testing.T
 				t.Fatalf("the sender of the refused edit was still open (statuses %v)", sender.statuses)
 			}
 			requireSizeClose(t, sender, "the waiting edit", "DOC_TOO_LARGE", [][2]uint64{{881, 0}})
+
+			restarted := sizeRoom{service: newTestServiceOn(t, storetest.SecondProcess(t, r.service.store)), room: r.room}
+			restarted.service.settle = time.Hour
+			restarted.url = newTestServer(t, restarted.service).URL
+			again := restarted.dial(t, currentPageCapabilities)
+			again.sendSync(ygsync.EncodeUpdate(waiting))
+			again.readUntil("the end of the page that sent the refused edit again", func() bool { return again.ended != nil })
+			requireSizeClose(t, again, "the refused edit after a restart", "DOC_TOO_LARGE", [][2]uint64{{881, 0}})
 		})
 	}
 }
@@ -653,4 +705,651 @@ func TestARefusedEditLeavesTheKeptRenderingAsItWas(t *testing.T) {
 	if got := r.service.renderPaths.noteIncremental.Load(); got != spliced+1 {
 		t.Fatalf("the next edit rendered %d blocks' changes on the kept rendering, want 1", got-spliced)
 	}
+}
+
+func TestAStoredWaitingEditIsJudgedForSizeAsTheRoomJudgesIt(t *testing.T) {
+	t.Parallel()
+	const start = 1_047_000
+	state := stateOfText(t, textOfBytes("", start))
+	for _, row := range []struct {
+		name  string
+		text  string
+		lands bool
+	}{
+		{"900 characters", strings.Repeat("s", 900), true},
+		{"4,096 characters", strings.Repeat("x", 4096), false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			scratch := copyPageDocument(t, state, 900)
+			update := insertedText(t, copyPageDocument(t, state, 901), row.text, nil)
+			ranges, err := insertedRanges(update)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := restoreGuardedScratch(scratch, guardedPart{update: update, messages: []waitingMessage{{version: 1, ranges: ranges, size: &messageSize{}}}}); err != nil {
+				t.Fatal(err)
+			}
+			if landed := bytes.Contains(crdt.EncodeStateAsUpdateV1(scratch, nil), []byte(row.text)); landed != row.lands {
+				t.Fatalf("the waiting edit landed on the stored document: %t, want %t", landed, row.lands)
+			}
+		})
+	}
+}
+
+func TestTextInsideAnAttributeIsHeldToTheLimitOfWhatTheTextDoesNotShow(t *testing.T) {
+	t.Parallel()
+	const hasKey = 0x20
+	for _, key := range []string{"note", ""} {
+		t.Run(fmt.Sprintf("the attribute %q", key), func(t *testing.T) {
+			t.Parallel()
+			r := openSizeRoom(t, textOfBytes("", 10_000), nil)
+			page, other := r.dial(t, currentPageCapabilities), r.dial(t, currentPageCapabilities)
+			writer := r.writer(t, 905)
+			fragment := writer.GetXmlFragment(fragmentName)
+			paragraph := docspeer.Transact(writer, func(tx *crdt.Transaction) {
+				holder := crdt.NewYXmlElement("paragraph")
+				fragment.InsertElement(tx, 1, holder)
+				holder.SetAttribute(tx, pmdoc.BlockIDAttr, "holder")
+			})
+			text := writer.StateVector()[905]
+			requireSaved(t, page, "an attribute that holds a text", mergedEdits(t, paragraph,
+				craftedItem(905, text, typeContent|hasKey, func(e *encoding.Encoder) {
+					e.WriteVarUint(0)
+					e.WriteVarUint(905)
+					e.WriteVarUint(0)
+					e.WriteVarString(key)
+				}, func(e *encoding.Encoder) { e.WriteUint8(xmlTextType) })))
+			filling := craftedItem(905, text+1, stringContent, func(e *encoding.Encoder) {
+				e.WriteVarUint(0)
+				e.WriteVarUint(905)
+				e.WriteVarUint(text)
+			}, func(e *encoding.Encoder) { e.WriteVarString(strings.Repeat("h", 1_100_000)) })
+			r.requireRefused(t, page, other, "1,100,000 bytes in the text of an attribute", "DOC_TOO_LARGE", filling, [][2]uint64{{905, text + 1}})
+		})
+	}
+}
+
+func TestATypedCharacterCostsTheSizeCheckTheSameInEveryDocument(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		size    int
+		renders bool
+		blocks  uint64
+	}{
+		{10_240, true, 0}, {1_047_000, true, 0}, {1_100_000, true, 0},
+		{10_240, false, 1}, {1_047_000, false, 1}, {1_100_000, false, 1},
+	} {
+		t.Run(fmt.Sprintf("%d bytes that render %t", row.size, row.renders), func(t *testing.T) {
+			t.Parallel()
+			r := openSizeRoom(t, textOfBytes("", row.size), nil)
+			page := r.dial(t, currentPageCapabilities)
+			r.requireTextBytes(t, "before the edit", row.size)
+			if !row.renders {
+				writer := r.writer(t, 909)
+				fragment := writer.GetXmlFragment(fragmentName)
+				requireSaved(t, page, "a callout with no content", docspeer.Transact(writer, func(tx *crdt.Transaction) {
+					callout := crdt.NewYXmlElement("callout")
+					fragment.InsertElement(tx, fragment.Len(), callout)
+					callout.SetAttribute(tx, pmdoc.BlockIDAttr, "empty")
+				}))
+				if _, err := r.service.Text(context.Background(), r.room); err == nil {
+					t.Fatal("the document with the empty callout renders")
+				}
+			}
+			paths := &r.service.renderPaths
+			items, blocks := paths.limitItems.Load(), paths.limitBlocks.Load()
+			requireSaved(t, page, "one character", insertedText(t, r.writer(t, 910), "s", nil))
+			items, blocks = paths.limitItems.Load()-items, paths.limitBlocks.Load()-blocks
+			if items != 1 || blocks != row.blocks {
+				t.Fatalf("one character visited %d items and %d blocks, want 1 and %d", items, blocks, row.blocks)
+			}
+		})
+	}
+}
+
+func TestAnEditThatCouldPassTheLimitIsMeasuredOnce(t *testing.T) {
+	t.Parallel()
+	const start = 1_047_000
+	r := openSizeRoom(t, textOfBytes("", start), nil)
+	page := r.dial(t, currentPageCapabilities)
+	writer := r.writer(t, 915)
+	fragment := writer.GetXmlFragment(fragmentName)
+	count := uint64(fragment.Len())
+	paths := &r.service.renderPaths
+	before := paths.limitBlocks.Load()
+	requireSaved(t, page, "a paragraph of 1,999 characters in place of two", docspeer.Transact(writer, func(tx *crdt.Transaction) {
+		fragment.Delete(tx, 1, 2)
+		insertTypedParagraph(tx, fragment, 1, "joined", strings.Repeat("j", 1999))
+	}))
+	r.requireTextBytes(t, "after the replacement", start-2*fillerParagraph+2001)
+	if got := paths.limitBlocks.Load() - before; got != count {
+		t.Fatalf("the edit measured %d blocks, want the %d the document holds after it and its new block once more", got, count-1)
+	}
+}
+
+func TestAPasteWhoseMarksTakeItPastTheLimitIsSavedWhereItsTextFits(t *testing.T) {
+	t.Parallel()
+	const start, paragraphs, characters = 10_000, 900, 1000
+	r := openSizeRoom(t, textOfBytes("", start), nil)
+	page := r.dial(t, currentPageCapabilities)
+	writer := r.writer(t, 920)
+	fragment := writer.GetXmlFragment(fragmentName)
+	paste := docspeer.Transact(writer, func(tx *crdt.Transaction) {
+		for index := range paragraphs {
+			paragraph := crdt.NewYXmlElement("paragraph")
+			fragment.InsertElement(tx, 1+index, paragraph)
+			paragraph.SetAttribute(tx, pmdoc.BlockIDAttr, fmt.Sprintf("pasted-%d", index))
+			run := crdt.NewYXmlText()
+			paragraph.InsertText(tx, 0, run)
+			run.Insert(tx, 0, strings.Repeat("p", characters), authorMark(fmt.Sprintf("%0300d", index)))
+		}
+	})
+	if len(paste) <= 1<<20 {
+		t.Fatalf("the paste is %d bytes, want more than the limit", len(paste))
+	}
+	requireSaved(t, page, "the paste", paste)
+	r.requireTextBytes(t, "after the paste", start+paragraphs*(characters+len("\n\n")))
+}
+
+func TestARefusalByAnotherProcessReachesThePageWithItsReason(t *testing.T) {
+	t.Parallel()
+	size := &textLimitRefusal{text: 1_047_000, inserted: insertedContent{shown: 4096}}
+	for _, row := range []struct {
+		name, capabilities, reason string
+		cause                      error
+	}{
+		{"for size", currentPageCapabilities, "DOC_TOO_LARGE", size},
+		{"for size, to a page of the previous release", previousPageCapabilities, "DOC_UPDATE_REFUSED", size},
+		{"for its content", currentPageCapabilities, "DOC_UPDATE_REFUSED", errors.New("membership")},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			f := makeGuardedHistory(t, true)
+			database := storetest.Open(t)
+			r := sizeRoom{service: newTestServiceOn(t, database), room: createDocument(t, database, "Earlier.")}
+			appendUpdates(t, NewPgVersioned(database), r.room, f.base)
+			r.service.settle = time.Hour
+			r.url = newTestServer(t, r.service).URL
+			page := r.dial(t, row.capabilities)
+			elsewhere := NewPgVersioned(storetest.SecondProcess(t, database))
+			if _, _, err := elsewhere.RefuseGuarded(context.Background(), r.room, []crdt.ID{{Client: f.client, Clock: f.clock}}, row.cause); err != nil {
+				t.Fatal(err)
+			}
+			page.sendSync(ygsync.EncodeUpdate(f.later))
+			if !page.readUntilEndWithin(resyncWait) {
+				t.Fatalf("the page that sent the refused client's next edit was still open (statuses %v)", page.statuses)
+			}
+			if closed, framed := page.closeFrame(); !framed || closed.Code != 4413 || closed.Text != row.reason {
+				t.Fatalf("the page ended with %v, want the close 4413 %s", page.ended, row.reason)
+			}
+		})
+	}
+}
+
+func TestAStoredCopyThatIsJudgedForSizeIsCollected(t *testing.T) {
+	t.Parallel()
+	state := stateOfText(t, textOfBytes("", 10_000))
+	waiting := insertedText(t, copyPageDocument(t, state, 930), "s", nil)
+	judged := func() weak.Pointer[crdt.Doc] {
+		scratch := newDocumentCopy()
+		if err := decodeStoredState(scratch, state); err != nil {
+			t.Fatal(err)
+		}
+		if err := restoreGuardedScratch(scratch, guardedPart{update: waiting}); err != nil {
+			t.Fatal(err)
+		}
+		return weak.Make(scratch)
+	}()
+	for range 10 {
+		runtime.GC()
+		if judged.Value() == nil {
+			return
+		}
+	}
+	t.Fatal("the size check keeps a stored copy that nothing else holds")
+}
+
+func attributeNames(declared ...any) []string {
+	names := []string{pmdoc.BlockIDAttr, "note"}
+	seen := make(map[string]bool)
+	for _, attributes := range declared {
+		typ := reflect.TypeOf(attributes)
+		for index := range typ.NumField() {
+			if name := typ.Field(index).Tag.Get("attr"); !seen[name] {
+				seen[name] = true
+				names = append(names, name)
+			}
+		}
+	}
+	return names
+}
+
+func markdownOf(doc *crdt.Doc) string {
+	fragment := doc.GetXmlFragment(fragmentName)
+	var markdown string
+	doc.View(func(view *crdt.ApplyView) {
+		if tree, err := pmdoc.ReadInView(view, fragment); err == nil {
+			markdown, _ = pmdoc.Render(tree)
+		}
+	})
+	return markdown
+}
+
+func TestTheSizeCheckCountsAsTextWhatTheRendererWrites(t *testing.T) {
+	t.Parallel()
+	var schema struct {
+		Nodes, Marks []struct{ Name string }
+	}
+	if err := json.Unmarshal(pmdoc.SchemaJSON(), &schema); err != nil {
+		t.Fatal(err)
+	}
+	if len(schema.Nodes) == 0 || len(schema.Marks) == 0 {
+		t.Fatal("the schema names no node or no mark")
+	}
+	probe := strings.Repeat("probe", 40)
+
+	t.Run("marks", func(t *testing.T) {
+		t.Parallel()
+		state := stateOfText(t, "Some words.\n")
+		fields := attributeNames(pmdoc.LinkAttrs{}, pmdoc.StrongAttrs{}, pmdoc.EmphasisAttrs{}, pmdoc.RecordMarkAttrs{}, pmdoc.SuggestionMarkAttrs{})
+		marked := func(name, field, value string) (string, int) {
+			attributes := map[string]any{"href": "https://example.com", "id": "m1", "by": "user:alice"}
+			attributes[field] = value
+			doc := copyPageDocument(t, state, 940)
+			run := editedText(t, doc)
+			doc.Transact(func(tx *crdt.Transaction) { run.Format(tx, 0, 4, crdt.Attributes{name: attributes}) })
+			return markdownOf(doc), shownMarkBytes(name, attributes)
+		}
+		for _, mark := range schema.Marks {
+			for _, name := range []string{mark.Name, mark.Name + "--AbCdEf12"} {
+				if markdown, counted := marked(name, "id", "m1"); (markdown != "Some words.\n") != (counted > 0) {
+					t.Errorf("the mark %q counts %d bytes, and the text with it is %q", name, counted, markdown)
+				}
+				for _, field := range fields {
+					if markdown, counted := marked(name, field, probe); strings.Contains(markdown, probe) != (counted >= len(probe)) {
+						t.Errorf("%d bytes in %q of the mark %q count %d, and the text with them is %q", len(probe), field, name, counted, markdown)
+					}
+				}
+			}
+		}
+	})
+
+	t.Run("attributes", func(t *testing.T) {
+		t.Parallel()
+		state := stateOfText(t, "# Heading\n\nText[^a] ![alt](https://example.com/a.png) one\\\ntwo <b>three</b>\n\n> Quote\n\n- item\n\nBetween.\n\n1. one\n\n"+
+			"```go\ncode\n```\n\n---\n\n| a |\n| - |\n| b |\n\n[^a]: note\n")
+		keys := attributeNames(pmdoc.HeadingAttrs{}, pmdoc.CodeBlockAttrs{}, pmdoc.ImageAttrs{}, pmdoc.HardbreakAttrs{}, pmdoc.HTMLAttrs{},
+			pmdoc.BulletListAttrs{}, pmdoc.OrderedListAttrs{}, pmdoc.ListItemAttrs{}, pmdoc.TableCellAttrs{}, pmdoc.FootnoteAttrs{})
+		for _, node := range schema.Nodes {
+			if node.Name == "doc" || node.Name == "text" || node.Name == "frontmatter" {
+				continue
+			}
+			for _, key := range keys {
+				value := probe
+				if node.Name == "html" {
+					value = "<!-- " + probe + " -->"
+				}
+				doc := copyPageDocument(t, state, 941)
+				element := elementOfType(t, doc.GetXmlFragment(fragmentName), node.Name)
+				doc.Transact(func(tx *crdt.Transaction) { element.SetAttribute(tx, key, value) })
+				counted := shownAttributeBytes(node.Name, key, value)
+				if markdown := markdownOf(doc); strings.Contains(markdown, probe) != (counted >= len(probe)) {
+					t.Errorf("%d bytes in %q of the node %q count %d, and the text with them is %q", len(value), key, node.Name, counted, markdown)
+				}
+			}
+		}
+	})
+}
+
+func TestAPageEditThatCarriesADocumentIsNotSaved(t *testing.T) {
+	t.Parallel()
+	r := openSizeRoom(t, textOfBytes("", 10_000), nil)
+	for index, row := range []struct {
+		name   string
+		change func(*testing.T, *crdt.Doc, uint64) []byte
+	}{
+		{"inside a paragraph", func(t *testing.T, d *crdt.Doc, client uint64) []byte {
+			return craftedItemAfter(client, 0, lastTextID(editedText(t, d)), documentContent, writeSubdocument)
+		}},
+		{"in a root no page opens", func(_ *testing.T, _ *crdt.Doc, client uint64) []byte {
+			return craftedItemInUnopenedRoot(client, documentContent, writeSubdocument)
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			client := crdt.ClientID(950 + index)
+			update := row.change(t, r.writer(t, client), uint64(client))
+			if err := decodeStoredState(r.writer(t, 949), update); err != nil {
+				t.Fatalf("the fixture on a document that judges nothing: %v", err)
+			}
+			page := r.dial(t, currentPageCapabilities)
+			waitForLandedAppends(t, r.service, r.room)
+			before, rows := r.state(), storedRows(t, r.service.store, r.room)
+			answered := len(page.statuses)
+			page.sendSync(ygsync.EncodeUpdate(update))
+			page.readUntil("the answer to the document", func() bool { return page.ended != nil || len(page.statuses) > answered })
+			if len(page.statuses) == answered || page.statuses[answered] != 0 {
+				t.Fatalf("the document was answered %v (ended %v), want 0", page.statuses[answered:], page.ended)
+			}
+			waitForLandedAppends(t, r.service, r.room)
+			if !bytes.Equal(before, r.state()) {
+				t.Fatal("the document was answered 0 and changed the room")
+			}
+			requireRowsAsStored(t, r.service.store, r.room, rows)
+		})
+	}
+}
+
+const (
+	sizeLimit       = 1_048_576
+	emptyParagraphs = 50
+	twoLists        = "- one\n- two\n\n* three\n\n"
+
+	emptyCalloutID    = "empty"
+	emptyCalloutBytes = len(emptyCalloutID) + len("\n\n")
+	addedCalloutBytes = 1 + len(pmdoc.BlockIDAttr) + len(`"`+emptyCalloutID+`"`)
+)
+
+func addEmptyParagraphs(tx *crdt.Transaction, fragment *crdt.YXmlFragment) {
+	for range emptyParagraphs {
+		fragment.InsertElement(tx, 2, crdt.NewYXmlElement("paragraph"))
+	}
+}
+
+func addEmptyCallout(tx *crdt.Transaction, fragment *crdt.YXmlFragment) {
+	callout := crdt.NewYXmlElement("callout")
+	fragment.InsertElement(tx, fragment.Len(), callout)
+	callout.SetAttribute(tx, pmdoc.BlockIDAttr, emptyCalloutID)
+}
+
+func fillerText(t *testing.T, fragment *crdt.YXmlFragment) *crdt.YXmlText {
+	t.Helper()
+	filler, ok := fragment.Children()[2+emptyParagraphs+5].(*crdt.YXmlElement)
+	if !ok {
+		t.Fatal("the fixture has no filler paragraph")
+	}
+	return firstPageText(t, filler)
+}
+
+func TestTheSizeLimitIsExactWhetherOrNotADocumentRenders(t *testing.T) {
+	t.Parallel()
+	const pastHeadroom = sizeLimit + 70_000
+	addParagraph := func(characters int) func(*testing.T, *crdt.Transaction, *crdt.YXmlFragment) {
+		return func(_ *testing.T, tx *crdt.Transaction, fragment *crdt.YXmlFragment) {
+			insertTypedParagraph(tx, fragment, 10, fmt.Sprintf("added-%d", characters), strings.Repeat("x", characters))
+		}
+	}
+	type edit = func(*testing.T, *crdt.Transaction, *crdt.YXmlFragment)
+	for _, document := range []struct {
+		name          string
+		breaks, loads bool
+	}{
+		{name: "renders"},
+		{name: "stopped rendering", breaks: true},
+		{name: "loaded without rendering", breaks: true, loads: true},
+	} {
+		for _, row := range []struct {
+			name           string
+			size, grows    int
+			saved, refused edit
+		}{
+			{"a paragraph up to the limit", sizeLimit - 2_002, 2_002, addParagraph(2_000), addParagraph(2_001)},
+			{"a paragraph in place of two", pastHeadroom, 0,
+				func(t *testing.T, tx *crdt.Transaction, fragment *crdt.YXmlFragment) {
+					fragment.Delete(tx, 100, 2)
+					addParagraph(2_000)(t, tx, fragment)
+				},
+				func(t *testing.T, tx *crdt.Transaction, fragment *crdt.YXmlFragment) {
+					fragment.Delete(tx, 100, 2)
+					addParagraph(2_001)(t, tx, fragment)
+				}},
+			{"characters in place of an empty paragraph", pastHeadroom, 0,
+				func(t *testing.T, tx *crdt.Transaction, fragment *crdt.YXmlFragment) {
+					fillerText(t, fragment).Insert(tx, 0, "xx", nil)
+					fragment.Delete(tx, 5, 1)
+				},
+				func(t *testing.T, tx *crdt.Transaction, fragment *crdt.YXmlFragment) {
+					fillerText(t, fragment).Insert(tx, 0, "xxx", nil)
+					fragment.Delete(tx, 5, 1)
+				}},
+			{"an empty paragraph in place of characters", pastHeadroom, 0,
+				func(t *testing.T, tx *crdt.Transaction, fragment *crdt.YXmlFragment) {
+					fillerText(t, fragment).Delete(tx, 0, 2)
+					fragment.InsertElement(tx, 5, crdt.NewYXmlElement("paragraph"))
+				},
+				func(t *testing.T, tx *crdt.Transaction, fragment *crdt.YXmlFragment) {
+					fillerText(t, fragment).Delete(tx, 0, 1)
+					fragment.InsertElement(tx, 5, crdt.NewYXmlElement("paragraph"))
+				}},
+			{"characters in place of the second of two lists", pastHeadroom, 0,
+				func(t *testing.T, tx *crdt.Transaction, fragment *crdt.YXmlFragment) {
+					fillerText(t, fragment).Insert(tx, 0, strings.Repeat("x", 9), nil)
+					fragment.Delete(tx, 1, 1)
+				},
+				func(t *testing.T, tx *crdt.Transaction, fragment *crdt.YXmlFragment) {
+					fillerText(t, fragment).Insert(tx, 0, strings.Repeat("x", 10), nil)
+					fragment.Delete(tx, 1, 1)
+				}},
+		} {
+			t.Run(document.name+"/"+row.name, func(t *testing.T) {
+				t.Parallel()
+				rendered := row.size
+				switch {
+				case document.loads:
+					rendered -= emptyCalloutBytes
+				case document.breaks:
+					rendered -= addedCalloutBytes
+				}
+				r := storeSizeRoom(t, textOfBytes(twoLists, rendered-emptyParagraphs*len("\n\n")), func(seed *crdt.Doc) {
+					fragment := seed.GetXmlFragment(fragmentName)
+					seed.Transact(func(tx *crdt.Transaction) {
+						addEmptyParagraphs(tx, fragment)
+						if document.loads {
+							addEmptyCallout(tx, fragment)
+						}
+					})
+				})
+				if err := r.service.warmLiveDocument(context.Background(), r.room); err != nil {
+					t.Fatal(err)
+				}
+				if !document.loads {
+					r.requireTextBytes(t, "before the edits", rendered)
+				}
+				live := r.service.srv.GetDoc(r.room)
+				page, server := &struct{ page bool }{true}, &struct{ page bool }{false}
+				r.service.pageApplies.Store(page, []byte(nil))
+				apply := func(origin any, client crdt.ClientID, change func(*crdt.Transaction, *crdt.YXmlFragment)) error {
+					writer := r.writer(t, client)
+					fragment := writer.GetXmlFragment(fragmentName)
+					return crdt.ApplyUpdateV1(live, docspeer.Transact(writer, func(tx *crdt.Transaction) { change(tx, fragment) }), origin)
+				}
+				if document.breaks && !document.loads {
+					if err := apply(server, 959, addEmptyCallout); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := apply(page, 960, func(tx *crdt.Transaction, fragment *crdt.YXmlFragment) { row.refused(t, tx, fragment) }); textLimitRefusalIn(err) == nil {
+					t.Fatalf("one character too many: %v, want it refused for its size", err)
+				}
+				if err := apply(page, 961, func(tx *crdt.Transaction, fragment *crdt.YXmlFragment) { row.saved(t, tx, fragment) }); err != nil {
+					t.Fatalf("exactly as many characters as fit: %v", err)
+				}
+				if !document.breaks {
+					r.requireTextBytes(t, "after the saved edit", row.size+row.grows)
+				}
+			})
+		}
+	}
+}
+
+func TestAStoredCopyJudgesAWaitingEditByTheExactTextBeforeIt(t *testing.T) {
+	t.Parallel()
+	for _, renders := range []bool{true, false} {
+		for characters, lands := range map[int]bool{2_000: true, 2_001: false} {
+			t.Run(fmt.Sprintf("%d characters on a document that renders %t", characters, renders), func(t *testing.T) {
+				t.Parallel()
+				size := sizeLimit - 2_002 - emptyParagraphs*len("\n\n")
+				if !renders {
+					size -= emptyCalloutBytes
+				}
+				seed := copyPageDocument(t, stateOfText(t, textOfBytes(twoLists, size)), 970)
+				if !renders {
+					fragment := seed.GetXmlFragment(fragmentName)
+					seed.Transact(func(tx *crdt.Transaction) { addEmptyCallout(tx, fragment) })
+				}
+				state := crdt.EncodeStateAsUpdateV1(seed, nil)
+				first := copyPageDocument(t, state, 971)
+				firstFragment := first.GetXmlFragment(fragmentName)
+				predecessor := docspeer.Transact(first, func(tx *crdt.Transaction) { addEmptyParagraphs(tx, firstFragment) })
+				second := copyPageDocument(t, crdt.EncodeStateAsUpdateV1(first, nil), 972)
+				secondFragment := second.GetXmlFragment(fragmentName)
+				text := strings.Repeat("x", characters)
+				waiting := docspeer.Transact(second, func(tx *crdt.Transaction) { insertTypedParagraph(tx, secondFragment, 10, "waiting", text) })
+
+				scratch := copyPageDocument(t, state, 973)
+				ranges, err := insertedRanges(waiting)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := restoreGuardedScratch(scratch, guardedPart{update: waiting, messages: []waitingMessage{{version: 1, ranges: ranges, size: &messageSize{}}}}); err != nil {
+					t.Fatal(err)
+				}
+				if scratch.PendingStats().Guarded == 0 {
+					t.Fatal("the edit did not wait for the one before it")
+				}
+				if err := decodeStoredState(scratch, predecessor); err != nil {
+					t.Fatal(err)
+				}
+				if landed := bytes.Contains(crdt.EncodeStateAsUpdateV1(scratch, nil), []byte(text)); landed != lands {
+					t.Fatalf("the waiting edit landed: %t, want %t", landed, lands)
+				}
+			})
+		}
+	}
+}
+
+func TestATypedEditIsMeasuredByWhatItAddsToTheText(t *testing.T) {
+	t.Parallel()
+	const start = 1_100_000
+	r := openSizeRoom(t, textOfBytes("", start), nil)
+	writer := r.writer(t, 980)
+	fragment := writer.GetXmlFragment(fragmentName)
+	run := editedText(t, writer)
+	transact := func(change func(*crdt.Transaction)) []byte { return docspeer.Transact(writer, change) }
+	requireSaved(t, r.dial(t, currentPageCapabilities), "900 characters beside 500 characters and 200 paragraphs that it takes back", mergedEdits(t,
+		transact(func(tx *crdt.Transaction) { run.Insert(tx, 0, strings.Repeat("v", 900), nil) }),
+		transact(func(tx *crdt.Transaction) { run.Insert(tx, 0, strings.Repeat("d", 500), nil) }),
+		transact(func(tx *crdt.Transaction) { run.Delete(tx, 0, 500) }),
+		transact(func(tx *crdt.Transaction) {
+			for range 200 {
+				fragment.InsertElement(tx, 1, crdt.NewYXmlElement("paragraph"))
+			}
+		}),
+		transact(func(tx *crdt.Transaction) { fragment.Delete(tx, 1, 200) })))
+	r.requireTextBytes(t, "after the edit", start+900)
+}
+
+func TestAPasteOfManyShortBoldRunsIsNotCountedAsContentTheTextHides(t *testing.T) {
+	t.Parallel()
+	const paragraphs, runs = 450, 100
+	r := openSizeRoom(t, textOfBytes("", 10_000), nil)
+	writer := r.writer(t, 985)
+	fragment := writer.GetXmlFragment(fragmentName)
+	bold, plain := crdt.Attributes{"strong": map[string]any{"marker": "*"}}, crdt.Attributes{"strong": nil}
+	requireSaved(t, r.dial(t, currentPageCapabilities), "45,000 bold characters", docspeer.Transact(writer, func(tx *crdt.Transaction) {
+		for index := range paragraphs {
+			paragraph := crdt.NewYXmlElement("paragraph")
+			fragment.InsertElement(tx, 1, paragraph)
+			paragraph.SetAttribute(tx, pmdoc.BlockIDAttr, fmt.Sprintf("bold-%d", index))
+			run := crdt.NewYXmlText()
+			paragraph.InsertText(tx, 0, run)
+			for at := range runs {
+				run.Insert(tx, 2*at, "b", bold)
+				run.Insert(tx, 2*at+1, " ", plain)
+			}
+		}
+	}))
+	if got := strings.Count(r.text(t), "**"); got != 2*paragraphs*runs {
+		t.Fatalf("the text holds %d bold delimiters, want %d", got, 2*paragraphs*runs)
+	}
+}
+
+func TestAPagesLargeWaitingEditDoesNotCostAnotherPageItsSmallOne(t *testing.T) {
+	t.Parallel()
+	const start = 1_047_000
+	r := openSizeRoom(t, textOfBytes("", start), nil)
+	large, small, predecessorPage := r.dial(t, currentPageCapabilities), r.dial(t, currentPageCapabilities), r.dial(t, currentPageCapabilities)
+	refused := make(chan []crdt.ID, 1)
+	r.service.afterGuardedRefusal = func(_ string, won []crdt.ID, _ error) { refused <- won }
+
+	first := r.writer(t, 990)
+	predecessor := docspeer.Transact(first, typeParagraph(first, "before"))
+	state := crdt.EncodeStateAsUpdateV1(first, nil)
+	for _, waiting := range []struct {
+		page *statusFramePage
+		edit []byte
+	}{
+		{large, insertedText(t, copyPageDocument(t, state, 991), strings.Repeat("z", 4096), nil)},
+		{small, insertedText(t, copyPageDocument(t, state, 992), strings.Repeat("s", 900), nil)},
+	} {
+		answered := len(waiting.page.statuses)
+		waiting.page.sendOwnEdit(waiting.edit)
+		waiting.page.awaitAnsweredZero(answered, "the waiting edit")
+	}
+
+	requireSaved(t, predecessorPage, "the edit both wait for", predecessor)
+	if won := testwait.Receive(t, "the large edit's stored refusal", refused); len(won) != 1 || won[0].Client != 991 {
+		t.Fatalf("the landing refused %v, want only the client of the large edit", won)
+	}
+	r.requireTextBytes(t, "after the landing", start+len("before\n\n")+900)
+	if text := r.text(t); !strings.Contains(text, strings.Repeat("s", 900)) || strings.Contains(text, "zz") {
+		t.Fatal("the landing did not keep the small edit alone")
+	}
+	waitForLandedAppends(t, r.service, r.room)
+	stored, _, err := readRefusedSuffixes(context.Background(), r.service.store.Pool, r.room)
+	if _, listed := stored[991]; err != nil || !listed || len(stored) != 1 {
+		t.Fatalf("the stored refusals are %v (%v), want only the client of the large edit", stored, err)
+	}
+	if !large.readUntilWithin(resyncWait, func() bool { return large.ended != nil }) {
+		t.Fatalf("the page of the large edit was still open (statuses %v)", large.statuses)
+	}
+	requireSizeClose(t, large, "the large waiting edit", "DOC_TOO_LARGE", [][2]uint64{{991, 0}})
+}
+
+func TestHiddenContentOfSeveralClientsCountsTogether(t *testing.T) {
+	t.Parallel()
+	const each = 600_000
+	marked := func(t *testing.T, state []byte, client crdt.ClientID, letter string) []byte {
+		return insertedText(t, copyPageDocument(t, state, client), "s", authorMark(strings.Repeat(letter, each)))
+	}
+	t.Run("in one message", func(t *testing.T) {
+		t.Parallel()
+		r := openSizeRoom(t, textOfBytes("", 10_000), nil)
+		state := r.state()
+		r.requireRefused(t, r.dial(t, currentPageCapabilities), r.dial(t, currentPageCapabilities), "two clients' marks", "DOC_TOO_LARGE",
+			mergedEdits(t, marked(t, state, 995, "a"), marked(t, state, 996, "b")), [][2]uint64{{995, 0}, {996, 0}})
+	})
+	t.Run("in one landing", func(t *testing.T) {
+		t.Parallel()
+		state := stateOfText(t, textOfBytes("", 10_000))
+		first := copyPageDocument(t, state, 994)
+		predecessor := docspeer.Transact(first, typeParagraph(first, "before"))
+		after := crdt.EncodeStateAsUpdateV1(first, nil)
+		scratch := copyPageDocument(t, state, 997)
+		update := mergedEdits(t, marked(t, after, 995, "a"), marked(t, after, 996, "b"))
+		ranges, err := insertedRanges(update)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := restoreGuardedScratch(scratch, guardedPart{update: update, messages: []waitingMessage{{version: 1, ranges: ranges, size: &messageSize{}}}}); err != nil {
+			t.Fatal(err)
+		}
+		if err := decodeStoredState(scratch, predecessor); err != nil {
+			t.Fatal(err)
+		}
+		landed := crdt.EncodeStateAsUpdateV1(scratch, nil)
+		a, b := bytes.Contains(landed, []byte(strings.Repeat("a", each))), bytes.Contains(landed, []byte(strings.Repeat("b", each)))
+		if a || b {
+			t.Fatalf("the marks of the two clients landed: %t and %t, want neither part of the oversized message", a, b)
+		}
+	})
 }

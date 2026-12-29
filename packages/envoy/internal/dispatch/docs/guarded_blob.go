@@ -7,23 +7,48 @@ import (
 	"github.com/reearth/ygo/crdt"
 )
 
-func splitGuardedBlob(update, markers []byte) (kept, guarded []byte, err error) {
+func splitGuardedBlob(update, markers []byte) (kept []byte, guarded guardedPart, err error) {
 	if len(markers) == 0 || string(markers) == "null" {
-		return update, nil, nil
+		return update, guardedPart{}, nil
 	}
-	var triples [][3]int64
-	if err := json.Unmarshal(markers, &triples); err != nil {
-		return nil, nil, fmt.Errorf("decode a document blob's guarded markers: %w", err)
+	cuts, err := markedCuts(markers)
+	if err != nil {
+		return nil, guardedPart{}, err
 	}
-	ranges := make(map[crdt.ClientID][]crdt.ClockRange)
-	for _, triple := range triples {
-		addClockRange(ranges, triple[0], triple[1], triple[2])
-	}
-	return cutRanges(update, ranges)
+	return cuts.split(0, update)
 }
 
-func incrementalWithGuarded(kept, guarded []byte, maxPending int) ([]byte, error) {
-	if len(guarded) == 0 {
+func markedCuts(markers []byte) (*guardedCuts, error) {
+	var cuts guardedCuts
+	if len(markers) == 0 {
+		return &cuts, nil
+	}
+	var rows []json.RawMessage
+	if err := json.Unmarshal(markers, &rows); err != nil {
+		return nil, fmt.Errorf("decode a document blob's guarded markers: %w", err)
+	}
+	for _, row := range rows {
+		var client, clock, length, version, growth, visible, hidden *int64
+		var column json.RawMessage
+		if err := json.Unmarshal(row, &[]any{&client, &clock, &length, &version, &growth, &visible, &hidden, &column}); err != nil {
+			return nil, fmt.Errorf("decode a document blob's guarded marker: %w", err)
+		}
+		if client == nil || clock == nil || length == nil || version == nil {
+			return nil, fmt.Errorf("a document blob's guarded marker has no identity")
+		}
+		facts, err := readStoredFacts(*version, growth, visible, hidden, column)
+		if err != nil {
+			return nil, err
+		}
+		if err := cuts.add(0, *version, *client, *clock, *length, facts); err != nil {
+			return nil, err
+		}
+	}
+	return &cuts, nil
+}
+
+func incrementalWithGuarded(kept []byte, guarded guardedPart, maxPending int) ([]byte, error) {
+	if len(guarded.update) == 0 {
 		return kept, nil
 	}
 	doc := newCappedDocumentCopy(maxPending)
@@ -31,7 +56,7 @@ func incrementalWithGuarded(kept, guarded []byte, maxPending int) ([]byte, error
 	if err := decodeStoredState(doc, kept); err != nil {
 		return nil, err
 	}
-	parts := [][]byte{kept}
+	parts := append([][]byte{kept}, guarded.heldDeletions()...)
 	doc.OnAfterTransaction(func(txn *crdt.Transaction) {
 		if landing, ok := txn.Origin.(*crdt.GuardedLanding); ok && landing.Update != nil {
 			parts = append(parts, landing.Update)

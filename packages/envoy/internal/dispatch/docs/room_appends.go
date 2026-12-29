@@ -35,7 +35,9 @@ type BrowserUpdate struct {
 	admission      *schemaAdmission
 	instance       *roomInstance
 	guarded        []guardedRange
-	landed         []guardedRange
+	refused        []guardedRange
+	message        *messageRecord
+	partial        []waitingMessage
 	refusedCut     *[][2]uint64
 }
 
@@ -253,7 +255,7 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 		return 0, err
 	}
 	first = persistence.Version(head + 1)
-	plan, err := p.appendWrites(ctx, nil, conn, room, head, updates, owes)
+	plan, err := p.appendWrites(ctx, nil, conn, room, head, updates, owes, read.waiting)
 	if err != nil {
 		return 0, err
 	}
@@ -272,6 +274,10 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 	if flush != nil {
 		state = flush.state
 		state.mu.Lock()
+	}
+	if message := updates[0].message; message != nil {
+		message.marks.Lock()
+		defer message.marks.Unlock()
 	}
 	run := make([]persistence.Version, 0, int64(plan.last)-head)
 	for version := head + 1; version <= int64(plan.last); version++ {
@@ -328,7 +334,11 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 	landed = true
 	if flush == nil {
 		for index, update := range updates {
-			update.Credit.held(first + persistence.Version(index))
+			version := first + persistence.Version(index)
+			update.Credit.held(version)
+			if update.message != nil {
+				update.message.version.Store(int64(version))
+			}
 		}
 		return first, nil
 	}

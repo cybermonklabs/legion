@@ -25,7 +25,14 @@ type documentHead struct {
 	G *int64 `json:"g,omitempty"`
 }
 
-type remoteUpdateOrigin struct{ slot *suppressSlot }
+type remoteUpdateOrigin struct {
+	slot      *suppressSlot
+	stored    []waitingMessage
+	head      int64
+	batch     []byte
+	refreshed bool
+	behind    bool
+}
 
 type catchUpOutcome int
 
@@ -57,11 +64,11 @@ const catchUpStatement = catchUpBounds + `
 
 const guardedCatchUpStatement = catchUpBounds + `
 	select bounds.low, bounds.high, stored.version, stored.update,
-	       (select jsonb_agg(array[g.client, g.clock, g.length]) from doc_guarded_ranges g
+	       (select jsonb_agg(` + guardedMarkerSQL + `) from doc_guarded_ranges g
 	        where g.artifact_id = (select $1::uuid) and g.version <= stored.version
 	          and g.version > coalesce((select max(p.version) from doc_updates p where p.artifact_id = (select $1::uuid) and p.version < stored.version), 0)),
 	       bounds.generation,
-	       exists (select 1 from doc_guarded_ranges h where h.artifact_id = (select $1::uuid))` + catchUpRows + `
+	       (select jsonb_agg(` + guardedMarkerSQL + `) from doc_guarded_ranges g where g.artifact_id = (select $1::uuid))` + catchUpRows + `
 	order by stored.version`
 
 type storedRow struct {
@@ -74,6 +81,7 @@ type storedBounds struct {
 	low        int64
 	high       int64
 	generation int64
+	markers    []byte
 }
 
 var guardedRooms sync.Map
@@ -86,12 +94,13 @@ func readCatchUp(ctx context.Context, q store.Queryer, room string, through int6
 			return bounds, rows, err
 		}
 	}
-	var holds bool
-	bounds, rows, err = queryCatchUp(ctx, q, guardedCatchUpStatement, room, through, func(row *storedRow) any { return &row.markers }, &holds)
+	var markers []byte
+	bounds, rows, err = queryCatchUp(ctx, q, guardedCatchUpStatement, room, through, func(row *storedRow) any { return &row.markers }, &markers)
 	if err != nil {
 		return storedBounds{}, nil, err
 	}
-	if holds {
+	bounds.markers = markers
+	if len(markers) > 0 {
 		guardedRooms.Store(room, struct{}{})
 	} else {
 		guardedRooms.Delete(room)
@@ -144,42 +153,52 @@ func (s *Service) catchUpRoom(ctx context.Context, q store.Queryer, room string,
 	if storedHistoryReplaced(roomStand{through: through, generation: instance.cursor.historyGeneration()}, bounds) {
 		return catchUpReplaced, nil
 	}
+	cuts, err := markedCuts(bounds.markers)
+	if err != nil {
+		err = fmt.Errorf("read the waiting messages a catch-up refreshes: %w", err)
+		s.failRoom(room, err)
+		return 0, err
+	}
 	versions := make([]int64, 0, len(rows))
 	updates := make([][]byte, 0, len(rows))
 	var stored int64
-	var guardedParts [][]byte
-	var guarded []byte
+	var guardedParts []guardedPart
 	for _, row := range rows {
 		if _, held := slices.BinarySearch(above, row.version); held {
 			continue
 		}
 		versions = append(versions, row.version)
 		stored += int64(len(row.update))
-		kept, cut, err := splitGuardedBlob(row.update, row.markers)
+		var kept []byte
+		var cut guardedPart
+		update, err := cuts.withoutHeld(row.version, row.update)
+		if err == nil {
+			kept, cut, err = splitGuardedBlob(update, row.markers)
+		}
 		if err != nil {
 			err = fmt.Errorf("cut the guarded part of a stored update a catch-up applies: %w", err)
 			s.failRoom(room, err)
 			return 0, err
 		}
 		updates = append(updates, kept)
-		if len(cut) > 0 {
-			guardedParts = append(guardedParts, cut)
-		}
+		guardedParts = append(guardedParts, cut)
 	}
 	if len(updates) == 0 {
 		return catchUpCurrent, nil
 	}
+	s.awaitRoomMarks(room)
 	s.countTakenBytes(instance.resident, stored)
 	batch, err := mergeUpdates(updates)
-	if err == nil && len(guardedParts) > 0 {
-		guarded, err = mergeUpdates(guardedParts)
+	var guarded guardedPart
+	if err == nil {
+		guarded, err = mergeGuardedParts(guardedParts)
 	}
 	if err != nil {
 		err = fmt.Errorf("merge the stored updates a catch-up applies: %w", err)
 		s.failRoom(room, err)
 		return 0, err
 	}
-	applied, open, err := s.applyRemoteBatch(room, live, batch, guarded)
+	applied, open, err := s.applyRemoteBatch(room, live, batch, guarded, cuts.waiting(0), bounds.high)
 	if !open {
 		return catchUpGone, nil
 	}
@@ -209,14 +228,20 @@ func (s *Service) catchUpRoom(ctx context.Context, q store.Queryer, room string,
 	return catchUpApplied, nil
 }
 
-func (s *Service) applyRemoteBatch(room string, live *crdt.Doc, batch, guarded []byte) (applied []byte, open bool, err error) {
+func (s *Service) awaitRoomMarks(room string) {
+	if state := s.lockExistingState(room); state != nil {
+		s.unlockState(room, state)
+	}
+}
+
+func (s *Service) applyRemoteBatch(room string, live *crdt.Doc, batch []byte, guarded guardedPart, stored []waitingMessage, head int64) (applied []byte, open bool, err error) {
 	release, open := s.srv.holdOpen(room, live)
 	if !open {
 		return nil, false, nil
 	}
 	defer release()
 	slot := s.prepareSuppressedPersistence(room)
-	origin := &remoteUpdateOrigin{slot: slot}
+	origin := &remoteUpdateOrigin{slot: slot, stored: stored, head: head, batch: batch}
 	unsubscribe := live.OnUpdate(func(update []byte, updateOrigin any) {
 		if updateOrigin == origin {
 			applied = append([]byte(nil), update...)
@@ -227,8 +252,14 @@ func (s *Service) applyRemoteBatch(room string, live *crdt.Doc, batch, guarded [
 	if applied == nil {
 		s.cancelSuppressedPersistence(room, slot)
 	}
-	if err == nil && len(guarded) > 0 {
-		err = live.ApplyGuardedUpdateV1(guarded)
+	if err == nil {
+		if rendering := s.renderingOf(live); rendering != nil && !origin.refreshed {
+			live.View(func(*crdt.ApplyView) { rendering.refreshMessages(origin) })
+		}
+		if origin.behind {
+			return applied, true, fmt.Errorf("%w: room %s and another process each landed a part of one message that the other lacks", ErrRoomBehindHead, room)
+		}
+		err = s.applyStoredGuarded(live, guarded)
 	}
 	return applied, true, err
 }

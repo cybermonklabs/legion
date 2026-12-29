@@ -96,7 +96,7 @@ func (s *Service) storeParkedEntry(room string, entry parkedBytes) {
 		ctx := withRoomCursor(context.Background(), &entry.instance.cursor)
 		ctx = context.WithValue(ctx, parkedWriteAdmissionKey{}, entry.admission)
 		if entry.guarded {
-			version, cut, err = s.persistence.AppendGuardedUpdate(ctx, room, entry.update)
+			version, cut, err = s.persistence.AppendGuardedUpdate(ctx, room, entry.update, entry.message)
 		} else {
 			version, err = s.persistence.AppendParkedUpdate(ctx, room, entry.update)
 		}
@@ -109,17 +109,25 @@ func (s *Service) storeParkedEntry(room string, entry parkedBytes) {
 		s.closeRoomOnReplacedHistory(room, entry.instance)
 	}
 	if len(cut) > 0 {
-		s.refuseCutSender(entry, cut)
+		s.refuseCutSender(room, entry, cut)
 	} else if version == 0 {
 		return
 	}
 	entry.instance.storedParked(entry.seq)
 }
 
-func (s *Service) refuseCutSender(entry parkedBytes, cut [][2]uint64) {
+func (s *Service) refuseCutSender(room string, entry parkedBytes, cut [][2]uint64) {
+	rendering := s.renderingOf(s.srv.GetDoc(room))
+	if rendering != nil {
+		_, tooLarge, err := readRefusedSuffixes(context.Background(), s.store.Pool, room)
+		if err != nil {
+			s.log().Error("dispatch: read why another process refused a page's document update", "room", room, "error", LoggedFault(err))
+		}
+		rendering.noteRefusedForSize(tooLarge)
+	}
 	for _, pair := range cut {
 		entry.instance.refuseSuffix(crdt.ClientID(pair[0]), pair[1])
 	}
 	entry.instance.refuseSender(entry.admission)
-	s.srv.ClosePeer(entry.origin, contracts.DocumentTooLargeCloseCode, contracts.DocumentUpdateRefusedCloseReason)
+	s.srv.ClosePeer(entry.origin, contracts.DocumentTooLargeCloseCode, refusalReason(entry.admission, rendering.refusedForSize(cut)))
 }

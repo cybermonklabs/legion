@@ -539,7 +539,7 @@ func (p *PgVersioned) RestoreSnapshot(ctx context.Context, room, name string) ([
 	var version int64
 	err := p.pool().QueryRow(ctx, `
 		select s.state, s.version, (
-			select jsonb_agg(array[g.client, g.clock, g.length])
+			select jsonb_agg(`+guardedMarkerSQL+`)
 			from doc_guarded_ranges g
 			where g.artifact_id = s.artifact_id and g.version <= s.version
 		)

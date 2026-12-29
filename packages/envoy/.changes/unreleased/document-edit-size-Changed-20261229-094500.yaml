@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  Dispatch holds a browser's edit to the size limit of a document, as it holds an API write. An edit
+  that takes the text past 1 MiB, or that makes a longer text longer still, is refused with 4413
+  `DOC_TOO_LARGE`, and the refused insertion does not enter the saved text. A deletion, a replacement
+  that is no longer and a move still pass, and small edits pass until the text is 64 KiB past the
+  limit. What the text does not show, such as the marks of authors, has a limit of its own: 1 MiB in
+  one edit. The page says that the edit was not saved, keeps it in the browser and links to it. A
+  page of an earlier build gets `DOC_UPDATE_REFUSED`, which it already keeps without sending the edit
+  again.
+time: 2026-12-29T09:45:00Z
+custom:
+  Issue: document-edit-size

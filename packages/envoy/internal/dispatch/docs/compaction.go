@@ -171,11 +171,24 @@ func (p *PgVersioned) readCompaction(ctx context.Context, pool *pgxpool.Pool, ro
 	if p.knownUnfoldable(room, folded.point()) {
 		return folded, compactUnfoldable, nil
 	}
+	cuts, err := readGuardedCuts(ctx, tx, room, *point)
+	if err != nil {
+		return compactFold{}, compactNothing, err
+	}
 	through := persistence.Version(*point)
-	if err := p.foldRead(ctx, tx, room, through, len(folded.rows), total, "compaction read", nil, func(updates updateSource) error {
+	if err := p.foldRead(ctx, tx, room, through, len(folded.rows), total, "compaction read", cuts, func(updates updateSource) error {
 		var err error
 		if folded.state, _, folded.misread, err = fold(updates, p.maxPendingItems); err != nil {
 			return fmt.Errorf("fold compacted document updates: %w", err)
+		}
+		waiting, err := cuts.guarded()
+		if err != nil {
+			return fmt.Errorf("keep the waiting parts of compacted document updates: %w", err)
+		}
+		if folded.misread == nil && len(waiting.update) > 0 {
+			if folded.state, err = mergeUpdates(append([][]byte{folded.state, waiting.update}, waiting.heldDeletions()...)); err != nil {
+				return fmt.Errorf("keep the waiting parts of compacted document updates: %w", err)
+			}
 		}
 		return nil
 	}); err != nil {
