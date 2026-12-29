@@ -10,19 +10,19 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/github"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/githubauthority"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func gitHubReaderReadKey(key githubauthority.ReaderKey) string {
+func gitHubReaderReadKey(key github.ReaderKey) string {
 	encoded, _ := json.Marshal(key)
-	return store.GitHubCacheKey(string(encoded))
+	return github.CacheKey(string(encoded))
 }
 
-func (s *server) snippetReader(r *http.Request, caller model.Actor, human bool) (githubauthority.Reader, githubapp.Credential, error) {
-	var reader githubauthority.Reader
+func (s *server) snippetReader(r *http.Request, caller model.Actor, human bool) (github.Reader, githubapp.Credential, error) {
+	var reader github.Reader
 	if !human || s.deps.GitHubConnections == nil {
 		return reader, githubapp.Credential{}, nil
 	}
@@ -30,17 +30,17 @@ func (s *server) snippetReader(r *http.Request, caller model.Actor, human bool) 
 	if err != nil || !found {
 		return reader, githubapp.Credential{}, err
 	}
-	c, err := s.deps.GitHubConnections.Get(r.Context(), principal)
+	c, err := s.deps.GitHubConnections.Account(r.Context(), principal)
 	if err != nil {
 		return reader, githubapp.Credential{}, err
 	}
-	if c.State == store.GitHubConnected && accessExpired(c) && s.deps.GitHubOAuth != nil {
+	if c.State == github.Connected && accessExpired(c) && s.deps.GitHubOAuth != nil {
 		if c, err = s.deps.GitHubConnections.Refresh(r.Context(), c, s.deps.GitHubOAuth); err != nil {
 			slog.Warn("dispatch: a linked GitHub account's token was not refreshed", "github_user_id", c.GitHubUserID, "state", c.State, "error", err)
 		}
 	}
 	reader.Key, reader.TokenExpiresAt = c.ReaderKey, c.AccessExpiresAt
-	if c.State != store.GitHubConnected || accessExpired(c) {
+	if c.State != github.Connected || accessExpired(c) {
 		return reader, githubapp.Credential{}, nil
 	}
 	token, err := s.deps.GitHubConnections.AccessToken(r.Context(), c)
@@ -51,19 +51,19 @@ func (s *server) snippetReader(r *http.Request, caller model.Actor, human bool) 
 	return reader, githubapp.UserCredential(token, c.GitHubUserID), nil
 }
 
-func accessExpired(c store.GitHubConnection) bool {
+func accessExpired(c github.Connection) bool {
 	return !c.AccessExpiresAt.IsZero() && !c.Now.Before(c.AccessExpiresAt)
 }
 
-func (s *server) currentSnippetReader(ctx context.Context, reader githubauthority.Reader) (githubauthority.Reader, error) {
+func (s *server) currentSnippetReader(ctx context.Context, reader github.Reader) (github.Reader, error) {
 	if !reader.Linked {
 		return reader, nil
 	}
-	c, err := s.deps.GitHubConnections.Get(ctx, auth.Principal{Issuer: reader.Key.Issuer, Subject: reader.Key.Subject})
+	c, err := s.deps.GitHubConnections.Account(ctx, auth.Principal{Issuer: reader.Key.Issuer, Subject: reader.Key.Subject})
 	if err != nil {
 		return reader, err
 	}
-	if c.State != store.GitHubConnected || c.ReaderKey != reader.Key {
+	if c.State != github.Connected || c.ReaderKey != reader.Key {
 		reader.Linked = false
 	}
 	reader.TokenExpiresAt = c.AccessExpiresAt
@@ -77,40 +77,39 @@ func (c *gitHubSnippetFiles) waitForClaim(ctx context.Context, key string) error
 	return clock.Real().Sleep(ctx, 25*time.Millisecond)
 }
 
-func gitHubSnippetPublication(claim store.GitHubReadClaim, generation int64, reader githubauthority.Reader, as githubapp.Credential, repo githubapp.Repository, err error) store.GitHubPublication {
-	result := store.GitHubPublication{Generation: generation, RepositoryID: repo.ID}
+func gitHubSnippetPublication(claim github.ReadClaim, generation int64, reader github.Reader, as githubapp.Credential, repo githubapp.Repository, err error) github.Publication {
+	result := github.Publication{Generation: generation, RepositoryID: repo.ID}
 	if repo.ID > 0 {
-		visibility, _ := githubauthority.ParseVisibility(repo.Visibility)
-		result.Decision = &githubauthority.Decision{Visibility: visibility, DecidedAt: claim.StartedAt, Generation: generation}
-		if as.GitHubUserID() != 0 && reader.Linked && (visibility == githubauthority.Private || visibility == githubauthority.Internal) {
+		visibility, _ := github.ParseVisibility(repo.Visibility)
+		result.Decision = &github.Decision{Visibility: visibility, DecidedAt: claim.StartedAt, Generation: generation}
+		if as.GitHubUserID() != 0 && reader.Linked && (visibility == github.Private || visibility == github.Internal) {
 			result.Reader = &reader.Key
-			result.Proof = &githubauthority.Proof{Granted: true, MadeAt: claim.StartedAt}
+			result.Proof = &github.Proof{Granted: true, MadeAt: claim.StartedAt}
 		}
 	} else if as.GitHubUserID() != 0 && reader.Linked && errors.Is(err, githubapp.ErrRepositoryUnreadable) {
 		result.Reader = &reader.Key
-		result.Proof = &githubauthority.Proof{MadeAt: claim.StartedAt}
+		result.Proof = &github.Proof{MadeAt: claim.StartedAt}
 	}
 	return result
 }
 
-func (s *server) recheckSnippetAuthority(ctx context.Context, pool *store.Pool, repository, owner, name string, reader githubauthority.Reader, as githubapp.Credential, want githubauthority.Verdict) error {
+func (s *server) recheckSnippetAuthority(ctx context.Context, pool *store.Pool, repository, owner, name string, reader github.Reader, as githubapp.Credential, want github.Verdict) error {
 	key := "visibility " + repository
-	if want == githubauthority.AskProof {
+	if want == github.AskProof {
 		key = "proof " + repository + " " + gitHubReaderReadKey(reader.Key)
 	}
 	_, err := s.githubSnippets.shared(ctx, key+" "+gitHubReaderReadKey(reader.Key),
 		func() (gitHubSnippetFile, bool, error) { return gitHubSnippetFile{}, false, nil },
 		func(gitHubSnippetFile, error) {}, func(ctx context.Context) (gitHubSnippetFile, error) {
-			backing := store.GitHubSnippets{Pool: pool}
 			for {
-				a, err := backing.Authority(ctx, repository, reader)
+				a, err := github.Authority(ctx, pool, repository, reader)
 				if err != nil {
 					return gitHubSnippetFile{}, err
 				}
-				if verdict, _ := githubauthority.Judge(a.State); verdict != want {
+				if verdict, _ := github.Judge(a.State); verdict != want {
 					return gitHubSnippetFile{}, nil
 				}
-				claim, won, err := backing.Claim(ctx, repository, store.GitHubCacheKey(key))
+				claim, won, err := github.Claim(ctx, pool, repository, github.CacheKey(key))
 				if err != nil {
 					return gitHubSnippetFile{}, err
 				}
@@ -120,22 +119,22 @@ func (s *server) recheckSnippetAuthority(ctx context.Context, pool *store.Pool, 
 					}
 					continue
 				}
-				a, err = backing.Authority(ctx, repository, reader)
+				a, err = github.Authority(ctx, pool, repository, reader)
 				if err != nil {
-					_ = backing.Release(ctx, claim)
+					_ = github.Release(ctx, pool, claim)
 					return gitHubSnippetFile{}, err
 				}
-				if verdict, _ := githubauthority.Judge(a.State); verdict != want {
-					_ = backing.Release(ctx, claim)
+				if verdict, _ := github.Judge(a.State); verdict != want {
+					_ = github.Release(ctx, pool, claim)
 					return gitHubSnippetFile{}, nil
 				}
 				credential := as
-				if want == githubauthority.AskVisibility {
+				if want == github.AskVisibility {
 					token, tokenErr := s.deps.GitHub.RepositoryToken(ctx, owner, name)
 					if tokenErr == nil {
 						credential = githubapp.InstallationCredential(token)
 					} else if !reader.Linked {
-						_ = backing.Release(ctx, claim)
+						_ = github.Release(ctx, pool, claim)
 						return gitHubSnippetFile{}, tokenErr
 					}
 				}
@@ -146,11 +145,11 @@ func (s *server) recheckSnippetAuthority(ctx context.Context, pool *store.Pool, 
 				}
 				publication := gitHubSnippetPublication(claim, a.Generation, reader, credential, repo, fetchErr)
 				if credential.GitHubUserID() == 0 && errors.Is(fetchErr, githubapp.ErrRepositoryUnreadable) {
-					publication.Decision = &githubauthority.Decision{DecidedAt: claim.StartedAt, Generation: a.Generation}
+					publication.Decision = &github.Decision{DecidedAt: claim.StartedAt, Generation: a.Generation}
 				}
-				published, err := backing.Publish(ctx, claim, publication)
+				published, err := github.Publish(ctx, pool, claim, publication)
 				if err != nil {
-					_ = backing.Release(ctx, claim)
+					_ = github.Release(ctx, pool, claim)
 					return gitHubSnippetFile{}, err
 				}
 				if !published {

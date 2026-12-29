@@ -13,7 +13,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Sight: sightFiltered,
 		Read: readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory,
 			WriteNote: "Writes only GitHub file/ref caches, visibility decisions, reader proofs and finite read claims, which cache GitHub state and change no Dispatch project or document, " +
-				"and, for a verified browser person whose linked GitHub account's access token has expired, that token's refresh in github_connections (store.GitHubConnections.Refresh): " +
+				"and, for a verified browser person whose linked GitHub account's access token has expired, that token's refresh in github_connections (github.Connections.Refresh): " +
 				"the claim of the connection, then the rotated sealed token pair, reconnect_required with both tokens removed, or the claim's release where GitHub spent nothing. " +
 				"No read-only token reaches the refresh: snippetReader links a verified browser person's account alone."},
 		Description: "Read the lines of a GitHub file link as snippet {commit, path, lines}, or snippet null. " +

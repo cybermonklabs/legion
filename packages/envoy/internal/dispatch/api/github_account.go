@@ -6,13 +6,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/github"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var browserPrincipalMissingRefusal = apicode.Refusal{Condition: apicode.BrowserPrincipalMissing, Code: apicode.BrowserSignInRequired}
 
-const githubAccountUnlinked = store.GitHubUnlinked
+const githubAccountUnlinked = github.Unlinked
 
 type gitHubAccountStatus struct {
 	State                string  `json:"state" enum:"connected,reconnect_required,unlinked"`
@@ -60,15 +60,15 @@ func (s *server) githubAccount(w http.ResponseWriter, r *http.Request, disconnec
 	}
 	status := gitHubAccountStatus{State: githubAccountUnlinked, ConnectionGeneration: "0"}
 	if s.deps.GitHubConnections != nil {
-		var connection store.GitHubConnection
+		var connection github.Connection
 		if disconnect {
-			var provider store.GitHubProvider
+			var provider github.Provider
 			if s.deps.GitHubOAuth != nil {
 				provider = s.deps.GitHubOAuth
 			}
 			connection, err = s.deps.GitHubConnections.Unlink(r.Context(), principal, provider)
 		} else {
-			connection, err = s.deps.GitHubConnections.Get(r.Context(), principal)
+			connection, err = s.deps.GitHubConnections.Account(r.Context(), principal)
 		}
 		if err != nil {
 			s.writeHandlerError(w, r, err)
