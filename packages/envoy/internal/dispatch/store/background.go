@@ -362,7 +362,9 @@ func (q *turnQueue) knownOwners(t *turn) int {
 	return owners
 }
 
-const holdEndsKept = time.Hour
+// holdEndsKept is longer than the longest wait between two tries of a step, 6 h for the excerpts of a
+// document that failed before, so that the ends of a step that is still owed stay in a row.
+const holdEndsKept = 24 * time.Hour
 
 type holdEnds struct {
 	inARow int
@@ -377,7 +379,7 @@ func (q *turnQueue) noteHoldEnded(step BackgroundStep, held time.Duration) {
 	key := [2]string{step.Name, step.Subject}
 	ends := holdEnds{inARow: q.holdsEnded[key].inARow + 1, last: now}
 	q.holdsEnded[key] = ends
-	q.metrics.holdEnded(step.Name, ends.inARow)
+	q.metrics.holdEnded(step.Name, ends.inARow, now)
 	slog.Warn("dispatch: a step kept its locks for as long as it may and was stopped",
 		"step", step.Name, "subject", step.Subject, "held", held, "limit", step.Hold, "in_a_row", ends.inARow)
 }

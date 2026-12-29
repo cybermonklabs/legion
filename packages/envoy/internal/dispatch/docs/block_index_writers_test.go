@@ -221,6 +221,7 @@ func TestTheIndexPassesAreStoreWritersAndNoRepairExists(t *testing.T) {
 func requireTheTickLocksTheOwnerThenTheOwedRow(t *testing.T, database *store.Store, service *Service) {
 	t.Helper()
 	ctx := context.Background()
+	storetest.StandInLineAtOnce(service.store)
 	owner := store.IssueOwner("CORE-1")
 	holdTheOwner := func(holder pgx.Tx, _ string) error { return store.LockOwner(ctx, holder, owner) }
 	holdTheOwedRow := func(holder pgx.Tx, document string) error {

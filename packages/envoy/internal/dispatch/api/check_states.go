@@ -1241,7 +1241,7 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 	var published map[checkStateKey]publishedCheckState
 	var sets map[checkSetKey]publishedCheckSet
 	kept, keptSets := map[checkStateKey]bool{}, map[checkSetKey]bool{}
-	var stampLegacy, deferredBacklog bool
+	var stampLegacy, deferredBacklog, scopeCleared bool
 	// next is where the part after a full one goes on: the head, the state of it, and what the parts
 	// before told of that head.
 	var next struct {
@@ -1265,7 +1265,6 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 			noticeBasis = beforeTasks.TaskNoticeBasis()
 		}
 		artifact := computed.artifact
-		var scopeCleared bool
 		if taskWorkflow && len(computed.pullScopeOwed) != 0 {
 			// CI read failures do not make the computed applicability incomplete.
 			// Keep any generation that arrived after those inputs were read.
@@ -1273,7 +1272,7 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 			if err != nil {
 				return fmt.Errorf("settle the observed pull applicability of %s: %w", issue, err)
 			}
-			scopeCleared = tag.RowsAffected() != 0
+			scopeCleared = scopeCleared || tag.RowsAffected() != 0
 		}
 		for index, head := range computed.heads {
 			if index < next.head {
@@ -1340,6 +1339,7 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 					return err
 				}
 			}
+			next.state = len(head.states)
 			keptSets[set] = true
 			if listTold {
 				stampLegacy = stampLegacy || setRow.unstamped
@@ -1362,7 +1362,6 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 				}
 				continue
 			}
-			next.state = len(head.states)
 			if next.setEventSeq == 0 {
 				if next.deferred && (!setHeld || sameSet) {
 					deferredBacklog = deferredBacklog || setHeld

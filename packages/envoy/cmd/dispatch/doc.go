@@ -637,12 +637,14 @@
 // value is absent, such as after discard all or reset all. So a transaction that set a bound of its
 // own keeps that bound on its lock waits too. For example, the Inbox's mark-all, dismissal and marks
 // transactions bound every statement at 10 s (boundInboxStatements), because they hold owners'
-// locks in shared mode. A document settlement's and the block-index reconciliation's waits for
-// their document's locks end at their transaction's 150 s (wholeVersionStatementTimeout).
+// locks in shared mode. A document settlement's waits for its document's locks end at its
+// transaction's 150 s (wholeVersionStatementTimeout).
 //
 // The wait still ends when the request's context ends, and under any lock_timeout in force. The
 // statements after it run under the bound in force before it. Each helper waits this way for every
-// caller: a request writer, a background pass and a boot path alike. These waits use the helpers:
+// caller: a request writer, a background pass and a boot path alike. A step that the server starts by
+// itself waits so only behind another process, and then keeps its locks for at most 5 s
+// (store.Pool.InBackground). These waits use the helpers:
 //
 //   - The owner lock (store.LockOwner, LockOwners, LockOwnersShared, LockOwnerAndRead,
 //     LockOwnersAndRead and QueueLockOwner), and so docs' lockArtifactOwner and api's

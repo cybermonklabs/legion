@@ -493,6 +493,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A write's opening, the part up to its last lock, runs again after each wait, so it changes nothing outside its transaction.
   A write that publishes to an open document keeps its turn until the publish is over (`store.HoldTurn`).
   A step that the server starts by itself waits in `store.Pool.InBackground`: it lets each write of its process go first for 5 s, then takes its place behind them, and its work is stopped when it keeps its locks for as long as it may.
+  That limit is 5 s, so no step of the server holds up a write of an issue for longer, and only a step that has begun to change an open document may lift it (`store.LiftHold`).
+  A stopped step stores nothing and its loop tries again, the block index and the marking of stale excerpts with half as many writes or documents.
+  A step of many owners works on its first rows whose owners it got (`store.OwnersOfFirst`), and leaves the rest owed.
+  The progress of a task takes no part in this (`publishTaskProgress`): it only tries the lock, and ends after 4 s.
   `internal/dispatch/store/storetest/outside_turn.txt` lists the functions that still open a transaction of their own and wait in it; a test fails when it sees one that is missing there, and when a listed one uses `BeginInTurn`.
 
 - A task subagent has an exact private agent subject on its parent's consumer, not a separate login.

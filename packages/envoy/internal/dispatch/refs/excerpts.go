@@ -3,6 +3,7 @@ package refs
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -327,6 +328,19 @@ func DeferExcerptsAt(ctx context.Context, q Execer, fromID string, version int, 
 	return nil
 }
 
+// RestartExcerptBackoffsAt makes each deferred document due within base, as if it had not failed yet.
+// A process counts the ends of a step at its limit by itself (store.Pool.InBackground), so three in a
+// row must fit in its life, however long an earlier process had put the document off.
+func RestartExcerptBackoffsAt(ctx context.Context, q Execer, base time.Duration, at *time.Time) error {
+	if _, err := q.Exec(ctx, `
+		update reference_excerpt_backoff set attempts = 0,
+			next_attempt_at = least(next_attempt_at, coalesce($2::timestamptz, now()) + make_interval(secs => $1::float8))
+	`, base.Seconds(), at); err != nil {
+		return fmt.Errorf("restart the backoff of the deferred reference excerpts: %w", err)
+	}
+	return nil
+}
+
 func ClearExcerptBackoff(ctx context.Context, q Execer, fromID string) error {
 	if _, err := q.Exec(ctx, `delete from reference_excerpt_backoff where artifact_id = $1::uuid`, fromID); err != nil {
 		return fmt.Errorf("clear the reference excerpt backoff of %s: %w", fromID, err)
@@ -446,6 +460,11 @@ func MarkStaleExcerpts(ctx context.Context, pool Background) (int64, error) {
 	for {
 		started := time.Now()
 		documents, marked, more, err := markStaleExcerptsBatch(ctx, pool, after, size, seams.locked)
+		var ended *store.HoldEndedError
+		if errors.As(err, &ended) && size > 1 {
+			size /= 2
+			continue
+		}
 		if err != nil {
 			return 0, fmt.Errorf("mark stale reference excerpts: %w", err)
 		}

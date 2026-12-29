@@ -611,7 +611,7 @@ func (s *Service) RunReferenceExcerptReconciliation(ctx context.Context, leases 
 
 func (s *Service) runReferenceExcerptReconciliation(ctx context.Context, leases duty.Leases, wake <-chan struct{}, schedule excerptSchedule) {
 	ctx = poolguard.WithTransactionTracking(ctx)
-	marked := false
+	restarted, marked := false, false
 	duty.RunWoken(ctx, duty.WokenLoop{
 		Lease:   ReferenceExcerptLease,
 		Leases:  leases,
@@ -623,10 +623,20 @@ func (s *Service) runReferenceExcerptReconciliation(ctx context.Context, leases 
 		Waiting: s.excerptWaiting,
 		Idle:    schedule.idle,
 		Pass: func(ctx context.Context) time.Time {
+			if !restarted {
+				err := refs.RestartExcerptBackoffsAt(ctx, s.store.Pool, schedule.retryBase, s.excerptMoment())
+				if restarted = err == nil; !restarted && ctx.Err() == nil {
+					s.log().Error("dispatch: restart the waits of the deferred reference excerpts", "error", err)
+				}
+			}
 			if !marked {
 				marked = s.markStaleExcerpts(ctx)
 			}
-			return s.reconcileExcerptPass(ctx, schedule)
+			next := s.reconcileExcerptPass(ctx, schedule)
+			if again := s.clock.Now().Add(schedule.retryBase); !(restarted && marked) && (next.IsZero() || next.After(again)) {
+				return again
+			}
+			return next
 		},
 	})
 }

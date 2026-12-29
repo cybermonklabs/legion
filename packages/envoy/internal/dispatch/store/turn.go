@@ -467,7 +467,7 @@ func advisoryFunction(mode turnMode) string {
 	return "pg_advisory_xact_lock"
 }
 
-const listedAdvisories = "pg_catalog.unnest($1::text[], $2::text[]) as listed(arg, second)"
+const listedAdvisories = "rows from (pg_catalog.unnest($1::text[]), pg_catalog.unnest($2::text[])) as listed(arg, second)"
 
 func (l AdvisoryLock) keyOfListed() string {
 	return strings.NewReplacer("$1", "listed.arg", "$2", "listed.second").Replace(l.Key)

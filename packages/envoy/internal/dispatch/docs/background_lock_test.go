@@ -6,15 +6,21 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // quickHold is a limit that a step of these tests keeps, unless pastTheLimit makes it slow.
@@ -169,9 +175,15 @@ func TestThreeEndsInARowForOneDocumentRaiseTheSecondCount(t *testing.T) {
 		d.passing.blockBatchSize = 4
 		for try, again := range []int{0, 0, 1} {
 			d.passing.blockPasses.update(d.id, func(state *blockPassState) { state.overtaken = overtakenReadsBeforeLock })
-			loads.after = func() { pastTheLimit(t) }
+			ended := make(chan struct{})
+			loads.after = func() {
+				defer close(ended)
+				pastTheLimit(t)
+			}
 			d.requireStopped(ctx, t, "a read under the lock that is too slow")
 			requireHoldEnds(t, counts, "block-index", try+1, again)
+			testwait.Receive(t, "the stopped read to end", ended)
+			d.edit(t, reworded(t, 0, fmt.Sprintf("The edit that gives read %d a version of its own.", try)))
 
 			loads.after = func() {
 				loads.after = nil
@@ -323,4 +335,76 @@ func TestTheObjectPassStaysOwedWhileAnOwnerIsHeld(t *testing.T) {
 	if !hasNode("CORE-2") || objectNodesOwed(t, database) != nil {
 		t.Fatal("after the issue was given back the pass left a document without a node, or is still owed")
 	}
+}
+
+func TestTheCloseOfADeletedRoomEndsAtItsLimitAndIsTriedAgain(t *testing.T) {
+	t.Parallel()
+	ctx := poolguard.WithTransactionTracking(testwait.Context(t))
+	database := storetest.Open(t)
+	service, _ := newTestServiceInstance(t, database)
+	started := time.Now()
+	var aged atomic.Int64
+	service.now = func() time.Time { return started.Add(time.Duration(aged.Load())) }
+	counts := limitSteps(service, quickHold)
+	artifactID := documentOfIssue(t, database, service, 1)
+	if err := service.warmLiveDocument(ctx, artifactID); err != nil {
+		t.Fatalf("load the document's room: %v", err)
+	}
+	busy, open := service.srv.holdOpen(artifactID, service.srv.GetDoc(artifactID))
+	if !open {
+		t.Fatal("the document's room is not open")
+	}
+	free := sync.OnceFunc(busy)
+	testcleanup.Add(t, free)
+	markDocumentDeleted(t, database, "DOC-1", artifactID)
+
+	service.documentRemoved(ctx, artifactID)
+	requireHoldEnds(t, counts, "deleted-room", 1, 0)
+	if !service.roomHeld(artifactID) {
+		t.Fatal("the close went on while the room was in use")
+	}
+	free()
+	service.closeOwedRooms(ctx)
+	if !service.roomHeld(artifactID) {
+		t.Fatal("the close was tried again before its time")
+	}
+	aged.Store(int64(roomCloseRetry))
+	service.closeOwedRooms(ctx)
+	if service.roomHeld(artifactID) || service.roomCloses.wakeIn(service.now()) != 0 {
+		t.Fatal("the next try left the room of the deleted document, or is still owed")
+	}
+	requireHoldEnds(t, counts, "deleted-room", 1, 0)
+}
+
+func TestThreeEndsInARowAreCountedForADocumentPutOffBeforeTheServerStarted(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	database, writer := blockIndexService(t)
+	document := writeIndexedDocument(t, database, writer, "put-off", "This paragraph cites dispatch://CORE-101.\n")
+	settle(t, database, document)
+	if _, err := database.Pool.Exec(ctx, `
+		update refs set excerpt_version = null where from_kind = 'artifact' and from_id = $1
+	`, document); err != nil {
+		t.Fatalf("owe the document's mentions: %v", err)
+	}
+	for range 10 {
+		if err := refs.DeferExcerptsAt(ctx, database.Pool, document, 1, time.Minute, referenceExcerptRetryCeiling, nil); err != nil {
+			t.Fatalf("put the document off: %v", err)
+		}
+	}
+	if wait := time.Until(backoffRetryAt(t, database, document)); wait < referenceExcerptRetryCeiling-time.Minute {
+		t.Fatalf("the document waits %s, want the longest wait: this test proves nothing", wait)
+	}
+
+	started := newExcerptService(t, database, nil)
+	counts := limitSteps(started, quickHold)
+	started.afterExcerptLock = func(string) { pastTheLimit(t) }
+	leases := excerptLeases(t, database)
+	runExcerpts(t, func(ctx context.Context) {
+		started.runReferenceExcerptReconciliation(ctx, leases, nil, excerptSchedule{minGap: 10 * time.Millisecond, retryBase: 50 * time.Millisecond})
+	})
+	const again = "envoy_dispatch_background_holds_ended_again_total"
+	testwait.Eventually(t, "the third end in a row to be counted", func() bool {
+		return !strings.Contains(string(counts.Text(again)), again+"{step=\"excerpts\"} 0\n")
+	})
 }

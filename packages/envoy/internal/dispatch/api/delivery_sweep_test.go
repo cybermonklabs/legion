@@ -805,14 +805,15 @@ func TestTheDeliverySweepSettlesWhatItCannotSend(t *testing.T) {
 	}
 }
 
-// Two processes can settle one attempt from the same read. Both settles and, between them, the
-// lapse of the first one's claim queue on the comment's owner lock, and PostgreSQL grants a queued
-// lock in order. So the second settle runs after the first committed and after its claim lapsed,
+// Two processes can settle one attempt from the same read. The first settle and the lapse of its
+// claim queue on the comment's owner lock, which PostgreSQL grants in order, and the second settle,
+// of the same process as the first, waits behind it in memory. So the second settle runs after the first committed and after its claim lapsed,
 // having read whatever it reads before the lock while the attempt was still pending: only the
 // pending condition of its update refuses it. Without the lapse the claim alone would.
 func TestTheSweepSettlesAnUndeliverableMentionOnce(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
+	storetest.StandInLineAtOnce(database)
 	rig := sweepRig{t: t, database: database}
 	issue := createTestIssue(t, handler, "ONCE", "A mention that is gone")
 	gone := rig.strandMentions(issue, 1, "10 minutes", false)
@@ -855,7 +856,12 @@ func TestTheSweepSettlesAnUndeliverableMentionOnce(t *testing.T) {
 			done, err := step.run()
 			answers[i] <- answer{done, err}
 		}()
-		storetest.WaitForLockWaiters(t, holder, i+1)
+		if i < len(steps)-1 {
+			storetest.WaitForLockWaiters(t, holder, i+1)
+		}
+	}
+	if early, answered := storetest.AwaitWriterInMemory(t, database, "the second settle", answers[len(steps)-1]); answered {
+		t.Fatalf("the second settle answered (%v, %v) while this test held the comment's owner lock", early.done, early.err)
 	}
 	if err := holder.Rollback(ctx); err != nil {
 		t.Fatalf("release the owner lock: %v", err)
@@ -878,6 +884,7 @@ func TestTheSweepSettlesAnUndeliverableMentionOnce(t *testing.T) {
 func TestTheSweepSettlesAnUndeliverableMentionBehindItsOwnersLockHoldingNoTransactionID(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
+	storetest.StandInLineAtOnce(database)
 	rig := sweepRig{t: t, database: database}
 	issue := createTestIssue(t, handler, "STUCK", "A mention that is gone")
 	gone := rig.strandMentions(issue, 1, "10 minutes", false)
