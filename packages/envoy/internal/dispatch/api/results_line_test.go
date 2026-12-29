@@ -503,7 +503,7 @@ const unicodePlanes = (unicode.MaxRune + 1) >> 16
 
 // If this test fails because it is brittle, delete it.
 //
-//nolint:paralleltest // it runs before the parallel cases: its subtests ask for a slot only after its body returns, so as a parallel case they wait behind every other case of the binary and its time counts that wait.
+//nolint:paralleltest // it runs before the package's parallel tests, so the 60 s case cap measures its own subtests and not their wait for the -test.parallel slots the other cases hold.
 func TestEveryRuneOutsidePlainWordsDropsAKeyFormingWord(t *testing.T) {
 	words := lineWordsFor([]string{"ACME"}, testOrigins)
 	widened := words
@@ -635,7 +635,7 @@ const earlyStopShards = 250
 
 // If this test fails because it is brittle, delete it.
 //
-//nolint:paralleltest // it runs before the parallel cases: its subtests ask for a slot only after its body returns, so as a parallel case they wait behind every other case of the binary and its time counts that wait.
+//nolint:paralleltest // it runs before the package's parallel tests, so the 60 s case cap measures its own subtests and not their wait for the -test.parallel slots the other cases hold.
 func TestTheEarlyStopPrintsWhatWholeTextJudgingPrints(t *testing.T) {
 	words := lineWordsFor([]string{"ACME", "RESK"}, testOrigins)
 	for _, separator := range earlyStopSeparators {

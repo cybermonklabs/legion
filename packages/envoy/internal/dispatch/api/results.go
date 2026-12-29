@@ -1146,7 +1146,6 @@ func (w lineWords) drops(word string) bool {
 	if !plainWord(word, w.punctuation) || w.holds(word) {
 		return true
 	}
-	// NFKC answers a word already in its normal form with the word itself, which holds has judged.
 	normal := norm.NFKC.String(word)
 	return normal != word && w.holds(normal)
 }
