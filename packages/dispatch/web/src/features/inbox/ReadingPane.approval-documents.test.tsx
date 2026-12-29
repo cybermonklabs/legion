@@ -355,7 +355,7 @@ test("stepping from an approval with no change to one with changes counts them a
     await waitFor(() =>
       expect(markingLine().textContent).toContain("spec.md v4: 2 changes since v3")
     );
-    expect(nextChangeOnLine()).not.toBeNull();
+    await waitFor(() => expect(nextChangeOnLine()).not.toBeNull());
   } finally {
     view.unmount();
   }
@@ -380,7 +380,7 @@ test("a version that only adds a block counts it as a change and offers Next cha
     await waitFor(() =>
       expect(markingLine().textContent).toContain("spec.md v4: 1 change since v3")
     );
-    expect(nextChangeOnLine()).not.toBeNull();
+    await waitFor(() => expect(nextChangeOnLine()).not.toBeNull());
   } finally {
     view.unmount();
   }
@@ -396,7 +396,7 @@ test("a version that only removes a block counts it as a change and offers Next 
     await waitFor(() =>
       expect(markingLine().textContent).toContain("spec.md v4: 1 change since v3")
     );
-    expect(nextChangeOnLine()).not.toBeNull();
+    await waitFor(() => expect(nextChangeOnLine()).not.toBeNull());
   } finally {
     view.unmount();
   }
