@@ -49,6 +49,8 @@ func projectionSeries(t *testing.T, registry *metrics.Registry) (counts, sums ma
 					sample.event = unquoted
 				case "projection":
 					sample.projection = unquoted
+				default:
+					t.Fatalf("the sample %q carries the label %q, want event and projection alone", line, name)
 				}
 			}
 			parsed, err := strconv.ParseFloat(value, 64)
@@ -157,6 +159,7 @@ func TestAWebhookFromTheStreamIsTimedFromItsStore(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
+	seedProjectRepository(t, ctx, pool, deliveryProject, "Delivery", deliveryRepo)
 	fake := newFakeGitHub(t)
 	beforeCommit := make(chan time.Time, 1)
 	var noteRead sync.Once
