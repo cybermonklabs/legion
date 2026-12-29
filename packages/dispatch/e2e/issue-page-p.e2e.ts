@@ -20,6 +20,7 @@ import {
   reviewArtifact,
   setGatedSteps,
 } from "./api";
+import { setDefaultFont } from "./default-font";
 import { listOf, pickFromList } from "./filters";
 import { openWithFloats, routeFloats, seedRefusedMove } from "./foot-floats";
 import {
@@ -1104,31 +1105,40 @@ test("the header's Details, the view row's Keys and Details' Add are shared butt
   });
 });
 
-test("a press at a side edge of the title's open editor moves the caret to that end of the line", async ({
-  browser,
-}) => {
-  await phase(browser, seedHeader, async (page, seeded) => {
-    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
-    await expectHeaderDrawn(page);
-    const heading = issueHeader(page).getByRole("heading", { level: 1 });
-    const title = await heading.innerText();
-    const frame = await heading.boundingBox();
-    if (frame === null) throw new Error("the title is not drawn");
-    const middle = frame.y + frame.height / 2;
+for (const font of [16, 24]) {
+  test(`a press at a side edge of the title's open editor moves the caret to that end of the line, with the browser's font at ${font} px`, async ({
+    browser,
+  }) => {
+    await phase(browser, seedHeader, async (page, seeded) => {
+      await gotoIssue(page, `/issues/${seeded.key}/conversation`);
+      await expectHeaderDrawn(page);
+      await setDefaultFont(page, font);
+      const heading = issueHeader(page).getByRole("heading", { level: 1 });
+      const title = await heading.innerText();
+      const frame = await heading.boundingBox();
+      const key = await identityBand(page)
+        .getByText(HEADER_PROJECT, { exact: true })
+        .first()
+        .boundingBox();
+      if (frame === null || key === null) throw new Error("the header is not drawn");
+      expect(frame.x + 1 + font / 4, "the title does not start below its key").toBeCloseTo(key.x);
+      const middle = frame.y + frame.height / 2;
 
-    await editTitleButton(page).click();
-    const editor = issueHeader(page).getByRole("textbox", { name: "Issue title" });
-    await expect(editor).toBeFocused();
-    const caret = () => editor.evaluate((box: HTMLTextAreaElement) => box.selectionStart);
-    await page.keyboard.press("Home");
-    await expect.poll(caret).toBe(0);
-    await page.mouse.click(frame.x + frame.width - 2, middle);
-    await expect.poll(caret, "the press at the right edge left the caret").toBe(title.length);
-    await page.mouse.click(frame.x + 2, middle);
-    await expect.poll(caret, "the press at the left edge left the caret").toBe(0);
-    await expect(editor, "a press at the edge took the focus").toBeFocused();
+      await editTitleButton(page).click();
+      const editor = issueHeader(page).getByRole("textbox", { name: "Issue title" });
+      await expect(editor).toBeFocused();
+      const caret = () => editor.evaluate((box: HTMLTextAreaElement) => box.selectionStart);
+      await page.keyboard.press("Home");
+      await expect.poll(caret).toBe(0);
+      await page.mouse.click(frame.x + frame.width - 1.5, middle);
+      await expect(editor, "a press at the right edge closed the editor").toBeFocused();
+      await expect.poll(caret, "the press at the right edge left the caret").toBe(title.length);
+      await page.mouse.click(frame.x + 1.5, middle);
+      await expect(editor, "a press at the left edge closed the editor").toBeFocused();
+      await expect.poll(caret, "the press at the left edge left the caret").toBe(0);
+    });
   });
-});
+}
 
 // SLOW(>=2s): 6.5 s (one worker on the two CPUs of an issue pod, at 16b96e0b): two loads, a
 // If this test fails because it is brittle, delete it.
