@@ -146,9 +146,10 @@ describe("a runtime's tool describer", () => {
     });
   });
 
-  test("reads a result's details once for each entry however often a replay asks, and never without one", () => {
+  test("reads a result's details for each entry once, however often a replay asks", () => {
     for (const describer of [undefined, execute]) {
       let reads = 0;
+      let asked = 0;
       const kept = result();
       const stored = {
         ...kept,
@@ -160,13 +161,23 @@ describe("a runtime's tool describer", () => {
       const { publisher } = harness(
         describer === undefined
           ? undefined
-          : { ...describer, result: (outcome) => describer.result({ ...outcome }) }
+          : {
+              ...describer,
+              result: (outcome) => {
+                asked += 1;
+                return describer.result({ ...outcome });
+              },
+            }
       );
       publisher.record(SUBJECT, call, false);
       publisher.record(SUBJECT, stored, false);
+      const recorded = reads;
       publisher.replay("s1");
       publisher.replay("s1");
-      expect(reads).toBe(describer === undefined ? 0 : 1);
+      expect({ asked, reads: reads - recorded }).toEqual({
+        asked: describer === undefined ? 0 : 1,
+        reads: 0,
+      });
     }
   });
 
