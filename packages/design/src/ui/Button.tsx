@@ -166,24 +166,20 @@ export function PressButton(all: PressButtonProps) {
   );
 }
 
-export type ButtonProps =
-  | (Omit<PressProps, "variant"> & {
-      readonly children: string;
-      readonly presentation?: never;
-      readonly surface?: never;
-    } & (
-        | { readonly variant?: StandardButtonVariant; readonly icon?: IconName }
-        | { readonly variant: OwnLookVariant; readonly icon?: never }
-      ))
-  | (Omit<PressProps, "type" | "variant"> &
-      InlinePresentation & {
-        readonly children: ReactNode;
-        readonly icon?: never;
-        readonly type?: "button";
-        readonly variant: "inline";
-      });
+export type ButtonProps = Omit<PressProps, "variant"> & { readonly children: string } & (
+    | { readonly variant?: StandardButtonVariant; readonly icon?: IconName }
+    | { readonly variant: OwnLookVariant; readonly icon?: never }
+  );
 
-export function Button(props: ButtonProps) {
+export type InlineButtonProps = Omit<PressProps, "type" | "variant"> &
+  InlinePresentation & {
+    readonly children: ReactNode;
+    readonly icon?: never;
+    readonly type?: "button";
+    readonly variant: "inline";
+  };
+
+export function Button(props: ButtonProps | InlineButtonProps) {
   if (props.variant === "inline") return <PressButton {...props} square={false} />;
   const { children, icon, ...press } = props;
   return (
