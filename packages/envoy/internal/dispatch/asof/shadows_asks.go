@@ -24,9 +24,10 @@ func AskEventsAtCut(ids, cut string) string {
 // open ask stamps the row's answer or resolution with the current time, so no ask was open later
 // than its closed row's stamp. The margin is for a time from a server whose clock runs behind the
 // database's, which dates the events. A closed row with no stamp is a candidate at every cut after
-// its creation. scope is a condition on the ask a, its issue i and its document ar that names only
-// their keys, the ask's author, the owner's project and the document's session, each of which the
-// shadows take from the row, so it answers of the row what it answers at the cut. The issue and the
+// its creation. scope is a condition on the ask a, its issue i and its document ar that names of the
+// last two only i.project_key, ar.project_key and ar.session_id, and of the ask its keys and its
+// author, each of which the shadows take from the row, so it answers of the row what it answers at
+// the cut. The issue and the
 // document are looked up by key for each ask (offset 0 keeps the planner from joining the tables): a
 // hash of a whole table grows with every document and issue, asked about or not, and past the
 // memory a hash may take it is written to disk.
@@ -37,8 +38,9 @@ func OpenAskCandidates(cut, scope string) string {
 }
 
 // AskCandidatesSince selects the id of each ask of scope (OpenAskCandidates) whose row is dated from
-// since to an hour after the cut (rowClockMargin), and none where since is null. It is for a read that asks if there is one: the first that
-// existed at the cut answers it, so such a read builds one ask and not each of them.
+// since to an hour after the cut (rowClockMargin), and none where since is null. It is for a read
+// that asks if there is one: the first that existed at the cut answers it, so such a read builds one
+// ask and not each of them.
 func AskCandidatesSince(cut, since, scope string) string {
 	return askCandidates(cut, scope) + `
 			and a.created_at >= ` + since

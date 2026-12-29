@@ -232,9 +232,9 @@ func historyEventsCount(post, states, rewrites, cut string) string {
 //     of the log, where few events are before the cut, a test of the events at the cut, and near
 //     its end, where few are after it, a test of the events after it.
 //
-// Each of these indexes but events_comment_receipts holds created_at, and a scan of the item's own
-// reads each event's row for its type or its payload anyway, so the tests outside the subquery read the rows a test inside it would. An
-// order and a limit outside it do not stop that scan early: PostgreSQL pushes neither into a
+// A scan of the item's own index reads each event's row for its type or its payload anyway, so the
+// tests outside the subquery read the rows a test inside it would. An order and a limit outside it
+// do not stop that scan early: PostgreSQL pushes neither into a
 // subquery it cannot flatten. So a read of the newest event at the cut or the first after it
 // (commentsShadow, messagesShadow, asksShadow, anchorsAroundTheCut, AsksWordingUnknownStatement,
 // CommentBodiesNotGivenStatement) fetches each of the item's state events, a few for each item,
@@ -301,8 +301,7 @@ func postBodyAtCut(post, column, newest, later, states, rewrites, cut string) st
 // shadowed table named the body is empty. Bind puts the shadows of the tables a statement names
 // in front of it. NOT MATERIALIZED lets PostgreSQL push the statement's own filters into each
 // definition, as it does for the table, and drop each column of a definition that the statement
-// does not read. It stays so where a statement names a table many times (the issue listing names
-// issues in eleven places): a materialized shadow is read once, but for every row of the table
+// does not read. It stays so where a statement names a table many times: a materialized shadow is read once, but for every row of the table
 // and with every column, a search vector and a claim included. On a copy of production's event
 // log the issues shadow materialized made each statement measured slower: the issue listing 6.7 s
 // against 8.5 s, the issue read's row 0.15 s against 7.5 s, an issue's asks 0.4 s against 11 s.

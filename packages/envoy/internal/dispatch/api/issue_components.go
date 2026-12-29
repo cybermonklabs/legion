@@ -141,7 +141,7 @@ func writeIssueComponents(ctx context.Context, tx pgx.Tx, key, project string, i
 	return nil
 }
 
-var issueComponentsTerms = refs.IssueComponentOwnerTerms(issueComponentsWalk, false) + `, comp as (
+var issueComponentsTerms = refs.IssueComponentOwnerTerms(issueComponentsWalk) + `, comp as (
 		select o.key, o.owner_key, o.mode, o.reason,
 		       ` + issueComponentsMemberArrays + `
 		from comp_owner o
@@ -164,7 +164,7 @@ var issueComponentsWalk = `comp_chain as (
 		where c.depth < ` + parentDepthCapSQL + `
 	)`
 
-var issueComponentsTermsAtCut = issueComponentsTermsAtCutOver(refs.IssueComponentOwnerTerms(issueComponentsWalk, false))
+var issueComponentsTermsAtCut = issueComponentsTermsAtCutOver(refs.IssueComponentOwnerTerms(issueComponentsWalk))
 
 func issueComponentsTermsAtCutOver(owners string) string {
 	return owners + `, comp as (
@@ -174,7 +174,7 @@ func issueComponentsTermsAtCutOver(owners string) string {
 }
 
 func issueComponentsTermsAtCutOn(chain string) string {
-	return issueComponentsTermsAtCutOver(refs.IssueComponentOwnerTermsByKey(refs.IssueComponentChainOn(chain), true))
+	return issueComponentsTermsAtCutOver(refs.IssueComponentOwnerTermsByKey(refs.IssueComponentChainOn(chain)))
 }
 
 const issueComponentsJoin = `left join comp on comp.key = i.key`

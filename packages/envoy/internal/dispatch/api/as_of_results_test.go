@@ -98,6 +98,49 @@ const pastResultsChecks = ":::check{#k1 surface=\"cli\" run=\"go test ./...\" ne
 	"The default branch answers at the merged commit.\n" +
 	":::\n"
 
+// TestADeployAfterTheCutLeavesAResultAsItWas: the result of a check of production, read at a cut,
+// keeps its recorded facts and names not_counted as left out, once a later deploy of another commit
+// makes the present answer stop counting it.
+func TestADeployAfterTheCutLeavesAResultAsItWas(t *testing.T) {
+	t.Parallel()
+	rig, _ := newPastResultsRig(t)
+	issue := issueInRepository(t, rig.handler, "RPST", "acme/widgets", "Deployed again").Key
+	uploadDocument(t, rig.handler, "/api/v1/issues/"+issue, "verification.md",
+		":::check{#c when=\"after_merge\" subject=\"production\" program=\"renderer\"}\nThe running program answers.\n:::\n")
+	writeKnownMergeOnBase(t, rig.database, "acme/widgets", 101, headCommit, issue, "main", mergeCommit)
+	postDeploy(t, rig.handler, deployBody("renderer", mergeCommit), http.StatusCreated)
+	if response := recordResult(t, rig.handler, issue, resultBody("c", "pass", mergeCommit, map[string]any{"role": "tester", "observed": "It answered."})); response.Code != http.StatusCreated {
+		t.Fatalf("record the result: status=%d body=%s", response.Code, response.Body.String())
+	}
+	results := "/api/v1/issues/" + issue + "/results"
+	read := func(target string) (displaymodel.CheckResult, []string) {
+		t.Helper()
+		response := dispatchRequest(t, rig.handler, http.MethodGet, target, nil, "alice")
+		if response.Code != http.StatusOK {
+			t.Fatalf("GET %s: status=%d body=%s", target, response.Code, response.Body.String())
+		}
+		check := checkOf(t, decodeBody[issueResults](t, response), "c")
+		if len(check.Results) != 1 {
+			t.Fatalf("GET %s holds %d results of the check, want 1", target, len(check.Results))
+		}
+		return check.Results[0], strings.Split(response.Header().Get(contracts.DispatchAsOfAbsentHeader), ",")
+	}
+	was, _ := read(results)
+	cut := settledResultsCut(t, rig.database, rig.served)
+	postDeploy(t, rig.handler, deployBody("renderer", newHeadCommit), http.StatusCreated)
+	now, _ := read(results)
+	if was.NotCounted != "" || now.NotCounted == "" {
+		t.Fatalf("not_counted is %q before the second deploy and %q after it, want it given only after: the fixture proves nothing", was.NotCounted, now.NotCounted)
+	}
+	then, leftOut := read(withAsOf(t, results, cut))
+	if then.NotCounted != "" || !slices.Contains(leftOut, "/checks/*/results/*/not_counted") {
+		t.Errorf("at the cut not_counted is %q with %v left out, want it empty and named", then.NotCounted, leftOut)
+	}
+	if then.ID != was.ID || then.Role != was.Role || then.Verdict != was.Verdict || then.CommitSHA != was.CommitSHA || then.Observed != was.Observed || !then.CreatedAt.Equal(was.CreatedAt) {
+		t.Errorf("the result at the cut is %+v, want the facts recorded before it: %+v", then, was)
+	}
+}
+
 func TestPastTimeResultsWriteNothingAndAskGitHubNothing(t *testing.T) {
 	t.Parallel()
 	rig, github := newPastResultsRig(t)

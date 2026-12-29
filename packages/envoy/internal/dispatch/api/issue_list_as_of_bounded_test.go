@@ -43,15 +43,27 @@ func mainListingAtCut(projectFilter, order string, paged bool) string {
 		select (select f.key from filtered f limit 1), false where not exists (select 1 from page)
 	)`
 	}
-	reads := listingReadsAtCut(seed)
-	reads.walk = refs.IssueChainTerm("subjects_chain", seed) + `, `
-	priorities := strings.Replace(issuePriorityFilterTermsAtCut("issues", projectFilter), issueListOpenFilterAtCut, issueListOpenFilter, 1)
+	reads := listingReadsAtCut
+	chain := refs.IssueComponentChainOn(listingChainAtCut)
+	values := strings.Replace(reads.valueTerms, refs.IssueComponentOwnerTermsByKey(chain), refs.IssueComponentOwnerTerms(chain), 1)
+	priorities := `priority_candidates as (
+		select i.key from issues i
+		where (cardinality($7::smallint[]) > 0 or $8::boolean) and i.priority is null
+		  and ` + projectFilter + ` and ` + issueListOpenFilter + `
+	), ` + refs.IssuePriorityTermsOver("priority_candidates", "priority_inherited") + `, priority_none as (
+		select s.key from priority_candidates s
+		where $8::boolean and not exists (select 1 from priority_inherited p where p.key = s.key)
+	)`
 	return `with recursive ` + reads.filterTerms + `, ` + priorities + `, filtered as (
 		select ` + rowColumns + `
 		from issues i
 		` + filters + `
-	)` + pageTerms + `, ` + issueSummaryRead(rows, from, total+issueSummaryColumns(issueAdvancesColumns, reads.values), reads,
-		issueSummaryJoins(reads.values, progress, issueMovedJoin)) + `
+	)` + pageTerms + `, subjects as (
+		select key from ` + rows + `
+	), ` + refs.IssueChainTerm(listingChainAtCut, seed) + `, ` + reads.advancesTerms + `, ` + values + `
+	select ` + total + issueSummaryColumns(issueAdvancesColumns, reads.values) + `
+	from ` + from + `
+	` + issueSummaryJoins(reads.values, progress, issueMovedJoin) + `
 	order by ` + order
 }
 
@@ -138,6 +150,7 @@ func TestAListAtACutAnswersWhatItAnsweredFromTheEventsAlone(t *testing.T) {
 	patch(keys[2], map[string]any{"parent": newParent})
 	patch(keys[2], map[string]any{"status": "done"})
 	patch(keys[4], map[string]any{"priority": 1, "labels": []string{}})
+	patch(parent, map[string]any{"priority": 3})
 	createAtCutIssue(t, handler, project, "Created after the first cut", map[string]any{"parent": parent, "labels": []string{"bug"}})
 	second := cutAfterSettling(t, database, settle)
 	closedAs := func(key, moved string) time.Time {
@@ -239,7 +252,7 @@ func TestAListAtACutBuildsNoIssueThatNobodyTouched(t *testing.T) {
 	}
 	const project = "AOLW"
 	asOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": project, "name": "A long project"}, "alice")
-	parent := createAtCutIssue(t, handler, project, "A parent", map[string]any{"labels": []string{"legion"}})
+	parent := createAtCutIssue(t, handler, project, "A parent", map[string]any{"labels": []string{"legion"}, "priority": 1})
 	for index := range 3 {
 		key := createAtCutIssue(t, handler, project, fmt.Sprintf("A listed issue %d", index), map[string]any{"parent": parent, "labels": []string{"legion"}})
 		asOfWrite(t, handler, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"status": "in_progress"}, "alice")
@@ -249,7 +262,7 @@ func TestAListAtACutBuildsNoIssueThatNobodyTouched(t *testing.T) {
 	next := 1001
 	lists := "/api/v1/issues?project=" + project
 	requireNoMoreWork(t, []string{
-		lists + "&open=true&label=legion", lists + "&parent=" + parent, lists + "&status=in_progress", lists + "&status=in_progress&limit=50",
+		lists + "&open=true&label=legion", lists + "&priority=1", lists + "&open=true&priority=1&limit=50", lists + "&parent=" + parent, lists + "&status=in_progress", lists + "&status=in_progress&limit=50",
 		"/api/v1/issues?label=legion&limit=2&order=rank",
 	}, 0, func(target string) rowsRead {
 		return recorder.readAtTheCut(t, handler, database, target, cut, "events")

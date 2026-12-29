@@ -1037,13 +1037,8 @@ func (r *eventReads) readAtTheCut(t *testing.T, handler http.Handler, database *
 			t.Fatalf("explain %s: %v", statement.sql, err)
 		}
 		plan := explaintest.OnePlan(t, explained)
-		var whole struct {
-			TempWrittenBlocks float64 `json:"Temp Written Blocks"`
-		}
-		if err := json.Unmarshal(plan, &whole); err != nil {
-			t.Fatalf("read the plan of %s: %v", statement.sql, err)
-		}
-		took.temporary += whole.TempWrittenBlocks
+		temporary, _ := planSpills(t, plan)
+		took.temporary += temporary
 		for _, scan := range explaintest.ScanReads(t, plan) {
 			if (len(tables) == 0 || slices.Contains(tables, scan.Relation)) && scan.RowsRead > 0 {
 				took.rows += scan.RowsRead
@@ -1067,6 +1062,7 @@ func requireNoMoreWork(t *testing.T, targets []string, spare float64, read func(
 	lengthen()
 	for _, target := range targets {
 		after := read(target)
+		t.Logf("GET %s as of the cut read %.0f rows, and then %.0f", target, before[target].rows, after.rows)
 		if after.rows > before[target].rows+spare {
 			t.Errorf("GET %s as of the cut read %.0f rows, and %.0f once the database had thousands more that it is not built from:\n%s\nbefore:\n%s",
 				target, before[target].rows, after.rows, strings.Join(after.scans, "\n"), strings.Join(before[target].scans, "\n"))
@@ -1110,8 +1106,8 @@ const deliveredPosts = `
 // more rows of events, nor of the attempts of mentions and of messages, once its issue has
 // thousands more events of a kind the read is not built from, and other agents have thousands more
 // attempts on another issue's posts, half of each before the cut and half after it. The first count
-// is of a log that already holds as many of each, since on a short log the planner takes other scans
-// of the same rows. The agent has 700 attempts of each kind from before the window of its answers:
+// is of a log that already holds twice as many of each, since on a shorter log the planner takes
+// other scans of the same rows, which read more. The agent has 700 attempts of each kind from before the window of its answers:
 // with the few in the window alone, the planner looks each up by its key whether or not the
 // statement holds it to that.
 func TestAnIssuesCommentsAndAnAgentsAnswersAtACutReadNoMoreOfALongerLog(t *testing.T) {
@@ -1157,6 +1153,7 @@ func TestAnIssuesCommentsAndAnAgentsAnswersAtACutReadNoMoreOfALongerLog(t *testi
 			t.Fatal(err)
 		}
 	}
+	lengthen()
 	requireNoMoreWork(t, targets, 0, read, lengthen)
 }
 
@@ -1186,7 +1183,8 @@ const askedQuestions = `
 // closed hours before the cut. Of those the read asks only if there is one. A read that builds an
 // ask reads a row of events for it, so one that builds a group of them reads a thousand more. Nor
 // does either read a row, of any table, of the documents and issues that another project has with no
-// ask on them, or write a temporary file. On a longer log the planner can take the 40 asks of the
+// ask on them, or write a temporary file. Thousands of other issues have an ask each: with every ask
+// on a few issues, the planner looks an issue up once and keeps it, whatever the statement says. On a longer log the planner can take the 40 asks of the
 // scope through a few more scans, so a count may rise by less than half a group. The first count is
 // of a database that already holds as many of each.
 func TestTheOpenAsksAtACutBuildNoAskOfAnotherScope(t *testing.T) {
@@ -1248,6 +1246,16 @@ func TestTheOpenAsksAtACutBuildNoAskOfAnotherScope(t *testing.T) {
 		ask("OTHER", group, since.Add(time.Hour), "another-agent", false)
 		analyze()
 	})
+	owners := func() {
+		t.Helper()
+		if _, err := database.Pool.Exec(t.Context(), unaskedOwners, "OTHER", 2*group, since.Add(-time.Hour)); err != nil {
+			t.Fatalf("write %d issues and as many documents: %v", 2*group, err)
+		}
+	}
+	owners()
+	if _, err := database.Pool.Exec(t.Context(), askedOnEachIssue, "OTHER", since.Add(-time.Hour)); err != nil {
+		t.Fatalf("write an ask on each issue of OTHER: %v", err)
+	}
 	requireNoMoreWork(t, targets, group/2, func(target string) rowsRead {
 		t.Helper()
 		took := read(target)
@@ -1257,9 +1265,7 @@ func TestTheOpenAsksAtACutBuildNoAskOfAnotherScope(t *testing.T) {
 		return took
 	}, func() {
 		t.Helper()
-		if _, err := database.Pool.Exec(t.Context(), unaskedOwners, "OTHER", 2*group, since.Add(-time.Hour)); err != nil {
-			t.Fatalf("write %d issues and as many documents: %v", 2*group, err)
-		}
+		owners()
 		analyze()
 	})
 }
