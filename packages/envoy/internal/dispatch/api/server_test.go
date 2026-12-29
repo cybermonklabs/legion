@@ -23,6 +23,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -146,6 +147,7 @@ func TestMain(m *testing.M) {
 			fmt.Fprintf(os.Stderr, "\t%s\n", route)
 		}
 	}
+	infra9347PrintTargetCPU()
 	os.Exit(code)
 }
 
@@ -3035,4 +3037,111 @@ func listedForTest(enabled bool, projects ...string) []string {
 		return nil
 	}
 	return projects
+}
+
+// infra9347PrintTargetCPU writes the CPU seconds of this test process and of its PostgreSQL
+// (INFRA-9347 scratch, not for merge).
+func infra9347PrintTargetCPU() {
+	line := "TARGETCPU"
+	var usage syscall.Rusage
+	if err := syscall.Getrusage(syscall.RUSAGE_SELF, &usage); err != nil {
+		line += fmt.Sprintf(" process=UNKNOWN(%v)", err)
+	} else {
+		user := float64(usage.Utime.Sec) + float64(usage.Utime.Usec)/1e6
+		system := float64(usage.Stime.Sec) + float64(usage.Stime.Usec)/1e6
+		line += fmt.Sprintf(" process_user=%.2f process_sys=%.2f process=%.2f", user, system, user+system)
+	}
+	line += " " + infra9347PostgresCPU()
+	fmt.Fprintln(os.Stderr, line)
+	if dir := os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR"); dir != "" {
+		if err := os.WriteFile(filepath.Join(dir, "target-cpu.txt"), []byte(line+"\n"), 0o644); err != nil {
+			fmt.Fprintf(os.Stderr, "TARGETCPU write: %v\n", err)
+		}
+	}
+}
+
+type infra9347Proc struct {
+	ppid  int
+	comm  string
+	ticks float64
+}
+
+func infra9347PostgresCPU() string {
+	data, err := os.ReadFile(filepath.Join(os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR"), "services-start.jsonl"))
+	if err != nil {
+		return fmt.Sprintf("postgres=UNKNOWN(%v)", err)
+	}
+	pid, port := 0, ""
+	for _, raw := range strings.Split(string(data), "\n") {
+		var rec struct {
+			Service string `json:"service"`
+			PID     int    `json:"pid"`
+			Server  string `json:"server"`
+		}
+		if json.Unmarshal([]byte(raw), &rec) == nil && rec.Service == "postgres" && rec.PID > 0 {
+			pid = rec.PID
+			if i := strings.LastIndex(rec.Server, ":"); i >= 0 {
+				port = rec.Server[i+1:]
+			}
+		}
+	}
+	if pid == 0 {
+		return "postgres=UNKNOWN(services-start.jsonl names no postgres pid)"
+	}
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		return fmt.Sprintf("postgres=UNKNOWN(%v)", err)
+	}
+	procs := map[int]infra9347Proc{}
+	for _, entry := range entries {
+		n, err := strconv.Atoi(entry.Name())
+		if err != nil {
+			continue
+		}
+		raw, err := os.ReadFile("/proc/" + entry.Name() + "/stat")
+		if err != nil {
+			continue
+		}
+		s := string(raw)
+		open, shut := strings.IndexByte(s, '('), strings.LastIndexByte(s, ')')
+		if open < 0 || shut < open {
+			continue
+		}
+		f := strings.Fields(s[shut+1:])
+		if len(f) < 15 {
+			continue
+		}
+		ppid, _ := strconv.Atoi(f[1])
+		ticks := 0.0
+		for _, i := range []int{11, 12, 13, 14} {
+			v, _ := strconv.ParseFloat(f[i], 64)
+			ticks += v
+		}
+		procs[n] = infra9347Proc{ppid: ppid, comm: s[open+1 : shut], ticks: ticks}
+	}
+	via := "services-start"
+	if p, ok := procs[pid]; !ok || p.comm != "postgres" {
+		pid, via = 0, "port"
+		for n, p := range procs {
+			if p.comm != "postgres" || procs[p.ppid].comm == "postgres" {
+				continue
+			}
+			cmdline, _ := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", n))
+			if port != "" && strings.Contains(strings.ReplaceAll(string(cmdline), "\x00", " "), port) {
+				pid = n
+				break
+			}
+		}
+		if pid == 0 {
+			return fmt.Sprintf("postgres=UNKNOWN(no postgres process at pid or port %s)", port)
+		}
+	}
+	total, count := procs[pid].ticks, 1
+	for _, p := range procs {
+		if p.ppid == pid {
+			total += p.ticks
+			count++
+		}
+	}
+	return fmt.Sprintf("postgres=%.2f postgres_pid=%d postgres_procs=%d via=%s", total/100, pid, count, via)
 }
