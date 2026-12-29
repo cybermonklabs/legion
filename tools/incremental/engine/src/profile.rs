@@ -1,6 +1,6 @@
 //! Where the time of the engine goes. Each class counts its calls and its time on the thread that calls it; a call within a
 //! call of the same class counts once. Where `INCREMENTAL_PROFILE` is set, the engine writes one line at its end:
-//! `{"profile": …}` on standard error, with the time of the whole process, its CPU time and that of the processes that it
+//! `{"profile": …}`, on standard error where it is `1` and else at the end of the file that it names, with the time of the whole process, its CPU time and that of the processes that it
 //! waited for (the plug-in and what that started), its largest memory, and counts that the engine notes.
 
 use serde_json::{Map, Value, json};
@@ -253,13 +253,16 @@ pub fn line(began: Instant) -> Value {
     }})
 }
 
-/// Adds the line to the file that `INCREMENTAL_PROFILE` names (trial).
+/// Writes the line on standard error where `INCREMENTAL_PROFILE` is `1`, and else adds it to the file that it names.
 pub fn write(began: Instant) {
     let line = format!("{}\n", line(began));
     let path = std::env::var_os("INCREMENTAL_PROFILE").unwrap_or_default();
+    LAST.set(None);
+    if path == "1" {
+        return eprint!("{line}");
+    }
     let file = std::fs::OpenOptions::new().create(true).append(true).open(path);
     let _ = file.and_then(|mut file| std::io::Write::write_all(&mut file, line.as_bytes()));
-    LAST.set(None);
 }
 
 #[cfg(test)]

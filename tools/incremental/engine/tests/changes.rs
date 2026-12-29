@@ -2316,3 +2316,56 @@ fn an_output_that_changed_after_its_unit_ended_and_before_the_engine_took_the_li
         }
     }
 }
+
+/// Somebody writes to an output while the store takes it. Whatever the store then has under a digest has that digest: the
+/// digest is that of the bytes that it wrote, not of a reading before or after them. With another order the store holds other
+/// bytes under the digest of the first ones, each later run keeps them, another project that uses the store gets them, and
+/// nothing ever puts it right. (Pivot read an output for its hash and copied it into its cache afterwards.)
+#[test]
+fn what_the_store_has_under_a_digest_has_it_also_where_the_output_is_written_meanwhile() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    const SIZE: usize = 1 << 18;
+    let scratch = Scratch::new();
+    scratch.write("tree/out", &"a".repeat(SIZE));
+    let (store, world) = (scratch.store(), World::new(scratch.path("")));
+    let (path, ends) = (scratch.path("tree/out"), std::sync::Arc::new(AtomicBool::new(false)));
+    let writer = spawn({
+        let ends = ends.clone();
+        move || {
+            let mut file = fs::File::options().write(true).open(path).unwrap();
+            let mut count = 0;
+            while !ends.load(Ordering::Relaxed) {
+                for letter in b'a'..=b'z' {
+                    std::os::unix::fs::FileExt::write_all_at(&file, &vec![letter; SIZE], 0).unwrap();
+                    count += 1;
+                }
+            }
+            std::io::Write::flush(&mut file).unwrap();
+            count
+        }
+    });
+    let mut contents = std::collections::BTreeSet::new();
+    for _ in 0..30 {
+        // As a file, and as part of a directory.
+        for what in ["tree/out", "tree"] {
+            contents.extend(store.put(&scratch.path(what), &mut world.places().search()).unwrap());
+        }
+    }
+    ends.store(true, Ordering::Relaxed);
+    let written = writer.join().unwrap();
+    assert!(
+        written > 26 && contents.len() > 10,
+        "{written} writes gave {} contents, so none came meanwhile",
+        contents.len()
+    );
+    let objects = names(&scratch.store_dir().join("objects"));
+    assert!(!objects.is_empty());
+    for name in objects {
+        let bytes = fs::read(scratch.store_dir().join("objects").join(&name)).unwrap();
+        assert_eq!(incremental::world::digest(&bytes), name, "the store has other bytes under this digest");
+    }
+    // And each of them comes back whole.
+    for content in contents {
+        assert!(store.restore(&content, &scratch.path("back")).unwrap(), "{content} does not come back");
+    }
+}

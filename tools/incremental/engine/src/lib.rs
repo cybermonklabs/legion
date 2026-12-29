@@ -17,6 +17,7 @@ pub mod place;
 pub mod plan;
 pub mod plugin;
 pub mod profile;
+pub mod reads;
 pub mod start;
 pub mod store;
 pub mod today;

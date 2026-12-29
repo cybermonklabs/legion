@@ -3,7 +3,7 @@
 
 use crate::facts::{Facts, Map, NoteNo, Notes};
 use crate::file;
-use crate::message::{Answer, Complete, Ended, Kept, Observer, Question, Unit};
+use crate::message::{Answer, Complete, Ended, Kept, Observer, Question};
 use crate::place::Search;
 use crate::profile::{self, Class, Span};
 use crate::today::{Key, Layer};
@@ -213,60 +213,6 @@ impl Store {
     pub fn records(&self, unit: &str) -> &[Rc<Record>] {
         let all = self.all(unit);
         &all[..all.len().min(LOOKED_AT)]
-    }
-
-    /// The units that make something that each of these units asked about by its path when it ran: its needs that a plug-in
-    /// may not know. Every record of a unit counts, since a decision can use an older one. `made` gives each path with a unit
-    /// that makes it.
-    pub fn reads(
-        &self,
-        units: &[Unit],
-        made: impl FnOnce() -> BTreeSet<(PathBuf, String)>,
-        place: impl Fn(&str) -> PathBuf,
-    ) -> BTreeMap<String, BTreeSet<String>> {
-        let mut asked: Map<&String, Vec<(PathBuf, bool)>> = Map::default();
-        for unit in units {
-            let records = self.records(&unit.unit).iter().chain(self.older(&unit.unit));
-            let notes = records.flat_map(|record| &record.notes).flat_map(|list| list.iter());
-            let questions: HashSet<u32> = notes.map(|note| self.facts.notes.get(*note).question).collect();
-            let paths = questions.into_iter().filter_map(|question| match self.facts.questions.get(question) {
-                Question::File(path) | Question::Link(path) => Some((place(path), false)),
-                Question::Dir(path)
-                | Question::DirWithout(path, _)
-                | Question::OthersIn(path, _)
-                | Question::Tree(path) => Some((place(path), true)),
-                _ => None,
-            });
-            let paths: Vec<(PathBuf, bool)> = paths.collect();
-            if !paths.is_empty() {
-                asked.insert(&unit.unit, paths);
-            }
-        }
-        let mut reads = BTreeMap::new();
-        if asked.is_empty() {
-            return reads;
-        }
-        let made = made();
-        let mut by_path: HashMap<&Path, Vec<&String>> = HashMap::new();
-        for (path, unit) in &made {
-            by_path.entry(path).or_default().push(unit);
-        }
-        for (unit, paths) in asked {
-            let mut makers = BTreeSet::new();
-            for (path, below) in &paths {
-                makers.extend(path.ancestors().filter_map(|path| by_path.get(path)).flatten().copied());
-                if *below {
-                    let in_it =
-                        made.range((path.clone(), String::new())..).take_while(|(one, _)| one.starts_with(path));
-                    makers.extend(in_it.map(|(_, unit)| unit));
-                }
-            }
-            makers.remove(unit);
-            if !makers.is_empty() {
-                reads.insert(unit.clone(), makers.into_iter().cloned().collect());
-            }
-        }
-        reads
     }
 
     /// The questions of the one record that the other does not have.

@@ -43,10 +43,14 @@ pub struct World {
     hosts: RefCell<HashMap<String, Answer>>,
     /// What was looked at since the last write that the engine knows of, or `None` while something may write.
     looks: RefCell<Option<Looks>>,
+    /// The number of the next looks that are kept.
+    next: Cell<u64>,
     /// Whether looks may be kept at all: only where the engine starts every unit itself, and so knows when one may write.
     shares: Cell<bool>,
     /// Each path that was looked at, and how many looks were at one of them once more.
     looked: RefCell<(HashSet<(PathBuf, bool)>, usize)>,
+    /// How many questions were asked of which the answer of the same looks was there already.
+    answered_again: Cell<usize>,
     /// Where set, a kept look from before this time is not used, but taken anew ([`World::anew_since`]).
     fresh: Cell<Option<SystemTime>>,
     /// Whether a stamp was taken that was not among those remembered.
@@ -57,6 +61,8 @@ pub struct World {
 
 /// Looks that are used again: one for each path and fact, shared by all units, while nothing that the run does writes.
 struct Looks {
+    /// No other looks of this process have this number. What is worked out from them holds as long as it is the same.
+    number: u64,
     /// The moment before all of them: what is decided with them counts from there, so that a later change shows next time.
     at: Moment,
     /// What `lstat` gave, and what `stat` gave, each with the time right before it looked.
@@ -269,8 +275,10 @@ impl World {
             command: Vec::new(),
             hosts: RefCell::default(),
             looks: RefCell::default(),
+            next: Cell::new(0),
             shares: Cell::new(false),
             looked: RefCell::default(),
+            answered_again: Cell::new(0),
             fresh: Cell::new(None),
             learned: Cell::new(false),
             loads: RefCell::default(),
@@ -283,7 +291,12 @@ impl World {
         self.loads.borrow_mut().insert(name.to_owned(), answer);
         if let Some(looks) = &mut *self.looks.borrow_mut() {
             looks.answers.remove(&Question::Load(name.to_owned()));
+            looks.number = self.next();
         }
+    }
+
+    fn next(&self) -> u64 {
+        self.next.replace(self.next.get() + 1)
     }
 
     /// Lets [`World::begin_looks`] keep looks: the engine starts every unit itself, so it knows when one may write.
@@ -307,8 +320,9 @@ impl World {
     /// [`World::moved`]: an edit that someone else makes in the meantime counts in the next run.
     pub fn begin_looks(&self, at: Moment) -> Moment {
         if self.shares.get() {
-            let there = [HashMap::new(), HashMap::new()];
-            *self.looks.borrow_mut() = Some(Looks { at, there, links: HashMap::new(), answers: HashMap::new() });
+            let (number, there) = (self.next(), [HashMap::new(), HashMap::new()]);
+            let (links, answers) = (HashMap::new(), HashMap::new());
+            *self.looks.borrow_mut() = Some(Looks { number, at, there, links, answers });
         }
         at
     }
@@ -316,6 +330,12 @@ impl World {
     /// The moment from which on the looks are kept, where they are.
     pub fn looks_moment(&self) -> Option<Moment> {
         self.looks.borrow().as_ref().map(|looks| looks.at)
+    }
+
+    /// The number of the looks that are kept. While it is the same, so is each answer of [`World::answer`], and whether what
+    /// it is about changed since a moment. `None` while no looks are kept: then each answer is one of its own moment.
+    pub fn looks_number(&self) -> Option<u64> {
+        self.looks.borrow().as_ref().map(|looks| looks.number)
     }
 
     /// How many looks were at a path that had been looked at before in this process.
@@ -328,8 +348,13 @@ impl World {
         self.looked.borrow().0.len()
     }
 
-    /// Forgets all looks, and keeps none until [`World::begin_looks`]: the run itself may write from now on, as a unit that
-    /// starts or an output that is put in its place.
+    /// How many questions were asked of which the answer of the same looks was there already.
+    pub fn answered_again(&self) -> usize {
+        self.answered_again.get()
+    }
+
+    /// Forgets all looks, and keeps none until [`World::begin_looks`]: the run itself wrote or may write from now on, as a
+    /// unit that starts or that ended, or an output that is put in its place.
     pub fn moved(&self) {
         *self.looks.borrow_mut() = None;
     }
@@ -472,7 +497,7 @@ impl World {
         if let Some(looks) = &*self.looks.borrow()
             && let Some(kept) = looks.answers.get(question)
         {
-            profile::note("answers_looked_at_before", 1);
+            self.answered_again.set(self.answered_again.get() + 1);
             return kept.clone();
         }
         let found = self.answer_now(question);

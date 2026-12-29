@@ -4,6 +4,8 @@
 //! What is the same as in the program: the whole library `incremental`, its order (`drive`), its store and its records. What
 //! is another: [`Inside`] stands where `plugin::Program` stands, and the recorder starts with the first unit that runs.
 
+mod contents;
+
 use incremental::clock::Clock;
 use incremental::drive::{End, Now, drive, status};
 use incremental::engine::Engine;
@@ -14,7 +16,7 @@ use incremental::start::{Pipes, Started, Watch, recorder};
 use incremental::store::{Maker, Store};
 use incremental::world::World;
 use incremental::{Error, Result};
-use pyo3::exceptions::PyRuntimeError;
+use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pythonize::{depythonize, pythonize};
 use serde::{Deserialize, Serialize};
@@ -89,6 +91,8 @@ struct Inside {
     name: String,
     version: String,
     takes: usize,
+    /// The number of the engine's looks ([`Plugin::look`]).
+    look: Option<u64>,
     root: PathBuf,
     from: Receiver<Result<Said>>,
     events: VecDeque<Event>,
@@ -179,6 +183,10 @@ impl Plugin for Inside {
         self.ended
     }
 
+    fn look(&mut self, number: Option<u64>) {
+        self.look = number;
+    }
+
     fn answer(
         &mut self,
         _: Option<&str>,
@@ -192,7 +200,10 @@ impl Plugin for Inside {
                 let _span = Span::new(Class::Text);
                 pythonize(py, &questions)?
             };
-            let answers = self.host.bind(py).call_method1("answer", (asked,))?;
+            let answers = self
+                .host
+                .bind(py)
+                .call_method1("answer", (asked, self.look))?;
             let _span = Span::new(Class::Text);
             PyResult::Ok(depythonize(&answers)?)
         })
@@ -310,6 +321,7 @@ fn whole(
         name: asked.name,
         version: asked.version,
         takes: asked.jobs,
+        look: None,
         root: world.place(""),
         from,
         events: VecDeque::new(),
@@ -347,8 +359,9 @@ fn whole(
 }
 
 /// Settles units, or says what would become of each, with the project's own process as the plug-in: `host.began(sink)` gives
-/// it the way to say what became of a unit, `host.answer(questions)` gives the answers, and `host.run(work)` begins to run
-/// units and comes back at once.
+/// it the way to say what became of a unit, `host.answer(questions, look)` gives the answers, and `host.run(work)` begins to
+/// run units and comes back at once. While `look` is the same number, what the host read of the project for one answer serves
+/// the others ([`Plugin::look`]); where it is `None`, nothing does.
 #[pyfunction]
 #[pyo3(signature = (*, does_run, store, root, wanted, jobs, given, accepted, command, name, version, host))]
 #[expect(
@@ -395,6 +408,29 @@ fn settle(
         profile::write(began);
     }
     told.map_err(PyRuntimeError::new_err)
+}
+
+/// The digests of what a pickle holds and of the places of its code in the source files ([`contents::contents`]).
+/// `random` holds the names that differ in each process, `is_named(name, number)` says whether a class of that name lies at
+/// that address, and `places` names the directories that may lie elsewhere, one that lies in another one first.
+#[pyfunction]
+#[pyo3(signature = (pickle, *, random, is_named, places))]
+fn pickle_digests(
+    pickle: &[u8],
+    random: HashSet<String>,
+    is_named: Bound<PyAny>,
+    places: Vec<Vec<u8>>,
+) -> PyResult<(String, String)> {
+    let mut is_named = |name: &str, number: u64| {
+        let told = is_named.call1((name, number)).and_then(|is| is.is_truthy());
+        told.map_err(|error| error.to_string())
+    };
+    let leaves = contents::Leaves {
+        random: &random,
+        is_named: &mut is_named,
+        places: &places,
+    };
+    contents::contents(pickle, leaves).map_err(PyValueError::new_err)
 }
 
 // The words of the program (`main.rs`), so that a run says the same in both forms.
@@ -485,5 +521,6 @@ fn because(why: &Why) -> String {
 #[pymodule]
 fn incremental_python(module: &Bound<PyModule>) -> PyResult<()> {
     module.add_class::<Sink>()?;
+    module.add_function(wrap_pyfunction!(pickle_digests, module)?)?;
     module.add_function(wrap_pyfunction!(settle, module)?)
 }
