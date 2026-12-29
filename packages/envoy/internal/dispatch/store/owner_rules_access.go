@@ -11,3 +11,7 @@ const OwnerAnswersProjectMembership OwnerRule = "answer a private project's memb
 
 // OwnerReadsProjectRepositories answers repositories to a verified repository reader, independently of its credential's project visibility.
 const OwnerReadsProjectRepositories OwnerRule = "read a private project's repositories for the broker"
+
+// OwnerFindsCopiedProjects reads which of the names in a copy are projects. To the caller a hidden project looks like a name
+// that no project has, and the copy would lose its protection.
+const OwnerFindsCopiedProjects OwnerRule = "find which names in a copy are projects"
