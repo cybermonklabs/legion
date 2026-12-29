@@ -353,7 +353,9 @@ test("a fork of a conversation begun on this build inherits only its latest foll
     state: { topics: ["notifications.team.beta"], unfollowed: ["notifications.team.alpha"] },
     position: undefined,
   });
-  expect(view.completions.map(({ identity }) => identity.eventId)).toEqual(["evt-parent-only-card"]);
+  expect(view.completions.map(({ identity }) => identity.eventId)).toEqual([
+    "evt-parent-only-card",
+  ]);
   expect(view.attempts.size).toBe(0);
   expect(await decision(first, post(1))).toBe("handled");
   const own = frameIdentity("ses_new_fork", renderInbound(mail, "ses_new_fork"), {

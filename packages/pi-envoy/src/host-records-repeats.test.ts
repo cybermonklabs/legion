@@ -54,7 +54,11 @@ describe("a handled message stays handled while its conversation lasts", () => {
     })
   );
 
-  test.each(["copied from this build", "copied from the older release", "written in the fork"] as const)(
+  test.each([
+    "copied from this build",
+    "copied from the older release",
+    "written in the fork",
+  ] as const)(
     "a card %s stays shown once in the fork, also after its next start",
     async (place) =>
       await inRow(async () => {

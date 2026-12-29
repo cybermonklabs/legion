@@ -195,7 +195,13 @@ describe("a card whose hand-over is saved first", () => {
       })()
   );
 
-  test.each(["taken", "take refused", "take allowed after restart", "late side question"] as const)(
+  test.each([
+    "taken",
+    "take refused",
+    "take allowed after restart",
+    "late side question",
+    "refused Retry in another mode",
+  ] as const)(
     "a person's message whose save a kill stopped comes again with the word that it may be a repeat (%s)",
     (take) =>
       inRow(async () => {
@@ -205,6 +211,8 @@ describe("a card whose hand-over is saved first", () => {
             : WORDS;
         const dispatch = oncePerMessage();
         if (take === "take refused") dispatch.stores(personMail({ attempt: 2 }));
+        const isRetry = take === "refused Retry in another mode";
+        if (isRetry) dispatch.stores(personMail({ attempt: 3 }));
         const answer = dispatch.answer.bind(dispatch);
         const picture = Promise.withResolvers<void>();
         let isAsked = false;
@@ -243,7 +251,9 @@ describe("a card whose hand-over is saved first", () => {
         const back = await bootRecordedHost("killed-at-picture-back", kept, {
           dispatch: new RecordedDispatch(dispatch),
         });
-        const again = back.relay(1, raw, { delivered: 3 });
+        const again = isRetry
+          ? back.relay(2, personMail({ attempt: 2, mode: "aside" }))
+          : back.relay(1, raw, { delivered: 3 });
         await settlement(back, again);
         expect(back.settled(again)).toEqual(["done"]);
         expect(back.typed).toEqual([]);

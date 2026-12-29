@@ -52,7 +52,7 @@ claude-envoy is the same design for Claude Code.
   A start that finds the note and no line cannot tell whether the agent acted on the message, so the message shows again with the line that it may be a repeat (`MAY_BE_A_REPEAT`), also where it had only waited in Oh My Pi's queue or for its picture.
   A prior hand-over without a line stays a possible repeat even if Dispatch did not accept a user turn.
   An accepted Retry carries that warning in its typed words too, without changing a shell or slash command.
-  The warning still applies when the Retry changes between steer and aside.
+  A Retry in another mode is the same possible repeat, whether it is typed or comes as a card, and a Stop treats it so too.
   An older plugin reads past the note, which no record needs to be understood.
   An Oh My Pi without `sendUserInput` gives a person's message no tag, and its line cannot be told from the same words of someone else, so the plugin answers that message when the running process finds its turn by the text, and saves no line for it.
   So a message that such a session took and had not answered when it ended can show again after a restart, as a card.

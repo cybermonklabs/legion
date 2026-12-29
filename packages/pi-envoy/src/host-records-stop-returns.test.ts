@@ -20,8 +20,8 @@ import {
   leftOut,
   MINUTE,
   names,
-  passStopLimit,
   PICTURED,
+  passStopLimit,
   type Return,
   type ReturningHost,
   reached,
@@ -394,9 +394,13 @@ describe("a message whose person was told of a Stop does not come back", () => {
     async (place) =>
       await inRow(async () => {
         const raw = personMail({ body: place === "queued by Oh My Pi" ? WORDS : PICTURED });
-        const first = await bootRecordedHost(`told-asking-${place.length}`, new ConfirmedJournal(), {
-          dispatch: service(),
-        });
+        const first = await bootRecordedHost(
+          `told-asking-${place.length}`,
+          new ConfirmedJournal(),
+          {
+            dispatch: service(),
+          }
+        );
         await first.startTurn();
         const { letGo } = await bringTo(place, first, 1, raw, RECORDED_MESSAGE);
         const host = await comeBack(
@@ -409,7 +413,10 @@ describe("a message whose person was told of a Stop does not come back", () => {
         host.dispatch.readsWaitFor = asking.promise;
         await host.startTurn();
         const inbox = host.relay(1, raw, { delivered: 2 });
-        await until("Dispatch to be asked", rowProbe(() => host.dispatch.reads.length > 0));
+        await until(
+          "Dispatch to be asked",
+          rowProbe(() => host.dispatch.reads.length > 0)
+        );
 
         const withdrawn = await host.pressStop();
         await host.abortTurn();
@@ -567,29 +574,37 @@ test.each(
     })()
 );
 
-test.each(["possible repeat", "first copy"] as const)(
+test.each(["possible repeat", "possible repeat in another mode", "first copy"] as const)(
   "a Stop of a typed %s stays saved across a kill while its unknown-outcome reply waits",
   async (kind) =>
     await inRow(async () => {
-      const journal =
-        kind === "possible repeat"
-          ? (await afterAnUnsavedCard("repeat-stop-first")).journal
-          : new ConfirmedJournal();
+      const isRepeat = kind !== "first copy";
+      const journal = isRepeat
+        ? (await afterAnUnsavedCard(`repeat-stop-first-${kind.length}`)).journal
+        : new ConfirmedJournal();
       const dispatch = new RecordedDispatch();
-      const raw = personMail({ attempt: 2 });
+      const mode = kind === "possible repeat in another mode" ? "aside" : "steer";
+      const raw = personMail({ attempt: 2, mode });
       dispatch.stores(raw);
       const tell = holdRequest(dispatch, "/reply");
-      const host = await bootRecordedHost(`repeat-stop-queued-${kind.length}`, journal, { dispatch });
+      const host = await bootRecordedHost(`repeat-stop-queued-${kind.length}`, journal, {
+        dispatch,
+      });
       await host.startTurn();
       const inbox = host.relay(2, raw);
-      await until("the Retry to wait in Pi's queue", rowProbe(() => host.queued(RECORDED_MESSAGE)));
+      await until(
+        "the Retry to wait in Pi's queue",
+        rowProbe(() => host.queued(RECORDED_MESSAGE))
+      );
       journal.hold((row) => attemptsIn([row]).some(({ stoppedAt }) => stoppedAt !== undefined));
       const withdrawn = await host.pressStop();
       await host.abortTurn();
-      if (kind === "possible repeat") {
+      if (isRepeat) {
         await until(
-          "the Stop save or its reply to start",
-          rowProbe(() => journal.waiting().length > 0 || tell.isAsked())
+          "the Stop save, its reply or its answer to start",
+          rowProbe(
+            () => journal.waiting().length > 0 || tell.isAsked() || host.stopAnswers().length > 0
+          )
         );
         await host.beat();
         await host.beat();
@@ -600,7 +615,7 @@ test.each(["possible repeat", "first copy"] as const)(
         expect(journal.waiting()).toHaveLength(1);
       }
       journal.release();
-      if (kind === "possible repeat") {
+      if (isRepeat) {
         await until(
           "the stopped attempt to be confirmed",
           rowProbe(() =>
@@ -618,8 +633,8 @@ test.each(["possible repeat", "first copy"] as const)(
         })
       );
       expect(host.queued(RECORDED_MESSAGE)).toBe(false);
-      expect(withdrawn()).toEqual(kind === "first copy" ? [RECORDED_MESSAGE] : []);
-      if (kind === "possible repeat") {
+      expect(withdrawn()).toEqual(isRepeat ? [] : [RECORDED_MESSAGE]);
+      if (isRepeat) {
         await until("the held unknown-outcome reply", rowProbe(tell.isAsked));
         expect(host.settled(inbox)).toEqual([]);
         expect(recorded(journal, 2)).toBeUndefined();
@@ -659,7 +674,7 @@ test.each(["possible repeat", "first copy"] as const)(
           path: `/api/v1/messages/${RECORDED_MESSAGE}/reply`,
           body: expect.objectContaining({
             attempt: 2,
-            error: kind === "possible repeat" ? expect.stringContaining("not known") : STOP_NOT_SAVED,
+            error: isRepeat ? expect.stringContaining("not known") : STOP_NOT_SAVED,
           }),
         },
       ]);
@@ -677,7 +692,10 @@ test(
     const host = await bootRecordedHost("stop-read-refused-back", first.journal, { dispatch });
     await host.startTurn();
     const stopped = host.relay(1, personMail(), { delivered: 2 });
-    await until("Dispatch to be asked", rowProbe(() => dispatch.reads.length > 0));
+    await until(
+      "Dispatch to be asked",
+      rowProbe(() => dispatch.reads.length > 0)
+    );
 
     const withdrawn = await host.pressStop();
     await host.abortTurn();
@@ -687,7 +705,10 @@ test(
     );
     passStopLimit();
     reading.resolve();
-    await until("the Stop's answer", rowProbe(() => host.stopAnswers().length > 0));
+    await until(
+      "the Stop's answer",
+      rowProbe(() => host.stopAnswers().length > 0)
+    );
     expect(withdrawn()).toEqual([]);
 
     const later = host.relay(5, sessionMail("later mail"));

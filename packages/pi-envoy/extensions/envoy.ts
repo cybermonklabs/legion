@@ -3431,6 +3431,25 @@ interface Relay {
   missing: string | undefined;
 }
 
+function mayRepeat(owner: Relay, identity: HandledIdentity): boolean {
+  const { person } = identity;
+  return owner.earlier.cards.some((card) => {
+    if (repeats(heldAs(card, STILL_HELD), identity, 0)) return true;
+    const earlier = card.person;
+    return (
+      earlier !== undefined &&
+      person !== undefined &&
+      earlier.resource === person.resource &&
+      earlier.id === person.id &&
+      earlier.target === person.target &&
+      earlier.attempt < person.attempt &&
+      (person.edited_at === undefined ||
+        (earlier.edited_at !== undefined &&
+          Date.parse(person.edited_at) <= Date.parse(earlier.edited_at)))
+    );
+  });
+}
+
 interface RelayScope {
   readonly vars: EnvoyExtensionState;
   readonly session: string;
@@ -4205,23 +4224,7 @@ function* handPersonTurn(
   }
   owner.heldInputs.delete(claim);
   if (input !== undefined) input.state = "handed";
-  const person = identity.person;
-  const isRepeat =
-    commandKind(turn.body) === undefined &&
-    (mayBeRepeat ||
-      (person !== undefined &&
-        owner.earlier.cards.some(
-          ({ person: earlier }) =>
-            earlier !== undefined &&
-            earlier.resource === person.resource &&
-            earlier.id === person.id &&
-            earlier.target === person.target &&
-            earlier.attempt < person.attempt &&
-            earlier.mode !== person.mode &&
-            (person.edited_at === undefined ||
-              (earlier.edited_at !== undefined &&
-                Date.parse(person.edited_at) <= Date.parse(earlier.edited_at)))
-        )));
+  const isRepeat = mayBeRepeat && commandKind(turn.body) === undefined;
   const said = isRepeat ? `${turn.body}\n${MAY_BE_A_REPEAT}` : turn.body;
   const content = isRepeat ? withRepeatNote(delivery.content) : delivery.content;
   if (sendUserInput === undefined) {
@@ -4540,9 +4543,7 @@ function installDelivery(
         identity,
         claim,
         work,
-        mayBeRepeat: owner.earlier.cards.some((card) =>
-          repeats(heldAs(card, STILL_HELD), identity, 0)
-        ),
+        mayBeRepeat: mayRepeat(owner, identity),
         mayHaveRun: owner.attempts.has(key) && owner.earlier.attempts.has(key),
       });
       if (!owner.works.has(work)) owner.heldInputs.set(claim, input);
@@ -4705,8 +4706,7 @@ function installDelivery(
           returnBtw,
           outcome.input,
           held,
-          held?.mayBeRepeat ??
-            owner.earlier.cards.some((card) => repeats(heldAs(card, STILL_HELD), identity, 0))
+          held?.mayBeRepeat ?? mayRepeat(owner, identity)
         );
       });
       owner.handoff = handoff.catch(() => undefined);
