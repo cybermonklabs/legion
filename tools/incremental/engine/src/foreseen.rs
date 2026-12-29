@@ -218,10 +218,13 @@ fn add(list: &mut Vec<u8>, part: &[u8]) {
 /// directories in `writable` were made writable: `Ok(None)` where it can, `Ok(Some(dir))` where it can once it makes `dir`
 /// writable, as it does for a file that is there in a directory of this user, and else the path that the system would
 /// name, with its error. It changes nothing. Below a directory that is there and that the output replaces, it needs each
-/// directory to be read, and each that has entries to be written in: the run does not make them writable.
+/// directory to be read, and each that has entries to be written in: the run does not make them writable. A directory
+/// that the output does not replace, because it is not the unit's own (`dir_goes` false), is left where it stands: the
+/// run can not put the output there, and the system's word for it is `EISDIR`, as an open of a directory gives it.
 pub fn can_put(
     at: &Path,
     is_tree: bool,
+    dir_goes: bool,
     writable: &BTreeSet<PathBuf>,
 ) -> Result<Option<PathBuf>, (PathBuf, io::Error)> {
     let Some(parent) = at.parent() else { return Err((at.to_owned(), ErrorKind::InvalidInput.into())) };
@@ -248,6 +251,9 @@ pub fn can_put(
         Err(error) => return Err((parent.to_owned(), error)),
     }
     if fs::symlink_metadata(at).is_ok_and(|there| there.is_dir()) {
+        if !dir_goes {
+            return Err((at.to_owned(), io::Error::from_raw_os_error(libc::EISDIR)));
+        }
         removable(at)?;
     }
     Ok(plan)
