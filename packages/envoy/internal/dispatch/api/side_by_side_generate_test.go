@@ -648,6 +648,38 @@ func TestTheRecorderSendsEachKindOfRequestARouteDeclares(t *testing.T) {
 	}
 }
 
+func TestTheRecorderFiltersAListToNoItems(t *testing.T) {
+	t.Parallel()
+	const asks = "GET /api/v1/artifacts/{id}/asks"
+	const artifacts = "GET /api/v1/projects/{key}/artifacts"
+	w := newCallerReads(t, callerServer{}, newServiceTokenIssuer(t), newCallerIAP(t), callerQuiet)
+	lines, _ := recordMounts(t, w, []string{asks, artifacts},
+		func(t *testing.T, rec *sideBySideRecording, mount callerMount, request callerRequest) {
+			rec.generate(t, w, mount, request, rec.callers(t, w, mount, request))
+		})
+	got := map[string]int{}
+	for _, line := range lines {
+		if !line.Sent() || line.Setup != 0 || line.Kind != sidebyside.KindNoItem {
+			continue
+		}
+		got[line.Mount]++
+		t.Logf("%s: %s %s: %d %s", line.Detail, line.Method, line.Target, line.Answer.Status, line.Answer.Body)
+		if line.Answer.Status != http.StatusOK {
+			t.Errorf("%s: the empty read answered %d, want 200", line.Mount, line.Answer.Status)
+			continue
+		}
+		var items []json.RawMessage
+		if err := json.Unmarshal(line.Answer.Body, &items); err != nil || len(items) != 0 {
+			t.Errorf("%s: the empty read answered %s (%v), want []", line.Mount, line.Answer.Body, err)
+		}
+	}
+	for _, mount := range []string{asks, artifacts} {
+		if got[mount] != 1 {
+			t.Errorf("%s: sent %d no-item reads, want one", mount, got[mount])
+		}
+	}
+}
+
 // recordMounts records what send sends of each mount of names on the world, and answers the lines and
 // what the recorder could not make.
 func recordMounts(t *testing.T, w *callerWorld, names []string, send func(t *testing.T, rec *sideBySideRecording, mount callerMount, request callerRequest)) ([]sidebyside.Request, []sidebyside.UnmadeFor) {
