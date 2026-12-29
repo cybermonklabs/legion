@@ -204,7 +204,7 @@
 --
 -- Nothing of an issue's disk survives the rollback; push first. An issue's disk is its pod's own
 -- and goes when the pod ends, a kept volume goes with its Sandbox, and the earlier release ends
--- every one of them: the dump was taken after the drain, so every claim in it is retired, and at
+-- every one of them: the dump was taken after the drain's numbered steps, so every claim in it is retired, and at
 -- boot the earlier release sweeps orphans with a grace of 0 (reconcileBootOrphans in
 -- internal/daemon/daemon.go at that tag), deleting every Sandbox labelled
 -- legion.dev/project=<project> but the image probe's. That is every Sandbox this release made.
@@ -304,6 +304,17 @@
 -- looks; and the controller's session. Dispatch keeps the statuses this release wrote, and each
 -- issue's branch on GitHub keeps what was pushed. Hand each tree back to the earlier release as
 -- new work, its root todo with the legion label, once its branch holds what you kept.
+--
+-- Where the drain's copy branch ran, a restored claim may not be retired, so the two paragraphs
+-- above hold for it only once that is cleared. The copy branch's (a) suspends every claim and its
+-- (b) stops the daemon before any of them is released, so the dump holds suspended claims. A
+-- suspended claim records no locator, which is why the drain's step 4 passes it: the Sandbox list
+-- is empty and the claims query asks only for a claim whose locator names a Sandbox. Before the
+-- earlier release admits any work, close each restored claim that is not retired, as the drain's
+-- step 1 closes a tree, and count every session the copy reported `missing` as lost: its row is in
+-- the database this release ran on, which the restore leaves untouched and the earlier release
+-- never reads. This is a condition the procedures require, added here, not recovered from either
+-- page.
 --
 -- It carries no way back.
 create table tree_lifecycles (
