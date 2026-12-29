@@ -4,12 +4,16 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/google/uuid"
 
 	gws "github.com/gorilla/websocket"
 
@@ -266,6 +270,110 @@ func TestEachAnswerToAPersonalTokenCarriesItsExpiry(t *testing.T) {
 				t.Errorf("%s: %q, want no such header", tokenExpiresHeader, got)
 			} else if row.expires != "" && (len(got) != 1 || got[0] != row.expires) {
 				t.Errorf("%s: %q, want the one value %q the token list answers", tokenExpiresHeader, got, row.expires)
+			}
+		})
+	}
+}
+
+func TestARepeatedKeyAnswersAnAskItsTokenMayNotReadAsAMissingOne(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	issue := rig.issue(t, privateTestProject, "Keyed writes to an ask that one token stops reading", nil)
+	ask := seededID(t, rig.brokerTokenRig, "ask", "/api/v1/issues/"+issue+"/asks", map[string]any{"question": "Which way for the release?"})
+	missing := uuid.NewString()
+
+	type askToken struct{ name, secret, expires string }
+	now := databaseNow(t, rig.database.Pool)
+	mint := func(name string, projects []string, lifetime time.Duration) askToken {
+		t.Helper()
+		expires := timestampValue(now.Add(lifetime))
+		minted := rig.asPerson(t, http.MethodPost, "/api/v1/me/agent-tokens", map[string]any{
+			"name": name, "scopes": []string{model.ScopePerson}, "projects": projects, "expires_at": expires,
+		})
+		requireTaken(t, "mint "+name, minted, http.StatusCreated)
+		return askToken{name: name, secret: decodeBody[agentTokenResponse](t, minted).Token, expires: expires}
+	}
+	reader := mint("the token that lists the private project", []string{privateTestProject}, 24*time.Hour)
+	blind := mint("the token that lists no project", nil, 48*time.Hour)
+
+	type keyedReword struct {
+		path, key string
+		first     *httptest.ResponseRecorder
+	}
+	send := func(t *testing.T, token askToken, write keyedReword) *httptest.ResponseRecorder {
+		t.Helper()
+		request := brokerRequest(t, http.MethodPatch, write.path, map[string]any{
+			"question": "Which way, reworded under a key?", "actor": sessionActor(),
+		}, "Bearer "+token.secret, "")
+		request.Header.Set(contracts.IdempotencyKeyHeader, write.key)
+		return rig.serve(request)
+	}
+	keep := func(token askToken, path string, status int) keyedReword {
+		t.Helper()
+		write := keyedReword{path: path, key: uuid.NewString()}
+		write.first = send(t, token, write)
+		requireTaken(t, token.name+", the first PATCH "+path, write.first, status)
+		return write
+	}
+	replayOf := func(write keyedReword) http.Header {
+		header := write.first.Result().Header.Clone()
+		header.Set(contracts.IdempotencyReplayedHeader, "?1")
+		return header
+	}
+
+	type keptRewords struct {
+		name                         string
+		missing, answered, committed keyedReword
+	}
+	var rows []keptRewords
+	for _, version := range tokenRouteVersions {
+		for _, token := range []askToken{reader, blind} {
+			row := keptRewords{
+				name:      strings.TrimPrefix(version, "/api/") + ", keys kept by " + token.name,
+				missing:   keep(token, version+"/asks/"+missing, http.StatusNotFound),
+				answered:  keep(token, version+"/asks/"+ask, http.StatusOK),
+				committed: keep(token, version+"/asks/"+ask, http.StatusOK),
+			}
+			loseAnswer(t, rig.database, row.committed.key)
+			rows = append(rows, row)
+		}
+	}
+	rig.makePrivate(t)
+
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			absent := send(t, blind, row.missing)
+			kept := replayOf(row.missing)
+			kept.Set(tokenExpiresHeader, blind.expires)
+			if got := absent.Result().Header; absent.Code != http.StatusNotFound || !maps.EqualFunc(got, kept, slices.Equal[[]string]) {
+				t.Errorf("%s repeats the kept 404 of an id no ask holds: %d with headers\n%q\nwant 404 with\n%q", blind.name, absent.Code, got, kept)
+			}
+			for _, hidden := range []struct {
+				state string
+				write keyedReword
+			}{{"answered", row.answered}, {"committed", row.committed}} {
+				answer := send(t, blind, hidden.write)
+				named := strings.NewReplacer(missing, ask, row.missing.key, hidden.write.key)
+				if body := named.Replace(absent.Body.String()); answer.Code != absent.Code || answer.Body.String() != body {
+					t.Errorf("%s repeats the %s key of the ask it may not read: %d %s, want the missing id's %d %s",
+						blind.name, hidden.state, answer.Code, answer.Body.String(), absent.Code, body)
+				}
+				want := absent.Result().Header.Clone()
+				for _, lines := range want {
+					for index, line := range lines {
+						lines[index] = named.Replace(line)
+					}
+				}
+				if got := answer.Result().Header; !maps.EqualFunc(got, want, slices.Equal[[]string]) {
+					t.Errorf("%s repeats the %s key of the ask it may not read, with headers\n%q\nwant the missing id's\n%q", blind.name, hidden.state, got, want)
+				}
+			}
+
+			admitted := send(t, reader, row.answered)
+			want := replayOf(row.answered)
+			want.Set(tokenExpiresHeader, reader.expires)
+			if got := admitted.Result().Header; admitted.Code != http.StatusOK || !maps.EqualFunc(got, want, slices.Equal[[]string]) {
+				t.Errorf("%s repeats the answered key of the ask it reads: %d with headers\n%q\nwant the kept 200 with\n%q", reader.name, admitted.Code, got, want)
 			}
 		})
 	}

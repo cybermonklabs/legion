@@ -37,6 +37,14 @@ Ground each finding in evidence.
   Do not wait for or poll CI.
   Never run `gh run watch` or `gh pr checks --watch`.
   Repeat no CI read in a loop or after a `sleep`.
+  Before each GitHub call, read the largest time in the files of `${TMPDIR:-/tmp}/gh-$(id -u)/wait-until.d/<owner>/`, for the owner whose token sends the call (as **GitHub App budget** says), in lower case.
+  While that time has not passed, wait in the shell until it, then read that directory again.
+  If a file there holds anything other than a whole number of Unix seconds, report its path and text to your caller one time, when you first find it.
+  If an answer starts a wait under **GitHub App budget** in the pod role prompt, follow its wait and resend rules.
+  Your caller gives you that section, or the exact path of a file that holds it.
+  If `$LEGION_ISSUE` is set and you do not have it, make no GitHub call, and return each GitHub read you need to your caller.
+  Give that section or its path with this block in each brief you write that can read GitHub.
+  The resends after that wait are the only CI reads you repeat.
   Where `tq` is on `PATH`, read Actions runs and jobs with `tq sql` from `events.ci_runs_public` and `events.ci_jobs_public`: the store holds each run attempt's and job's newest state (largest `action_rank`), including queued and running, within seconds of each change for repositories the GitHub App sees, since 19 Dec 2026 17:24Z. Read step times from `events.ci_job_steps_public`. These public views exclude repositories named by private projects. Zero rows for an expected run mean the store does not cover it, not that no run exists. If the store cannot answer for a run attempt, or its row is still not completed at a deadline set past the attempt's expected end, read that attempt once from GitHub. In a pod without `tq`, use the same queries with `printf 'Authorization: Bearer %s\n' "$(cat "$TRANSCRIPT_STORE_TOKEN_FILE")" | curl -sS --fail-with-body -H @- "$TRANSCRIPT_STORE_URL" --data-binary '<query>'` if `TRANSCRIPT_STORE_URL` is set and `TRANSCRIPT_STORE_TOKEN_FILE` points to a readable, nonempty token. Without a store URL and token, read GitHub once, at the deadline if you are waiting; do not poll.
   Read each completed job's log and each artifact from GitHub at most once, into `${TMPDIR:-/tmp}/gh-$(id -u)/<owner>/<repo>/` as `job-<job id>.log` or `artifact-<artifact id>.zip`; read that copy if it exists.
   Otherwise claim it in a shell with `mkdir -p <its directory> && mkdir <copy>.claim`.

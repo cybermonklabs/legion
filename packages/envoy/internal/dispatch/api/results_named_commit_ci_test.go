@@ -138,6 +138,9 @@ func TestEachRepositoryWhosePullRequestHeadsANamedCommitIsReadThere(t *testing.T
 				!slices.Equal(stands.Results, each.want.Results) || stands.Commit != each.want.Commit {
 				t.Fatalf("c1 at S reads %+v, want %s for %s, naming %v at %q", stands, each.want.Answer, each.want.Reason, each.want.Results, each.want.Commit)
 			}
+			if want := each.want.Reason == model.PassStandsReasonReadFailed; c1.CIUnread != want {
+				t.Errorf("c1 at S reads ci_unread %t, want %t", c1.CIUnread, want)
+			}
 		})
 	}
 }
