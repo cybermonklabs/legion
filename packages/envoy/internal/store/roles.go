@@ -573,9 +573,11 @@ func (e HolderEpochs) JudgeableBy(rule RoleRule) error {
 type HolderShown func(ctx context.Context, holderSessionID string) bool
 
 // RoleRule is a caller's rule over the roles a request may hold, keyed by the role's claim key
-// (RoleClaimKeyOf), and asked once for each role where that role's claim is weighed, so each answer
-// is read when the effect it decides acts: holds false is a role the request may not hold, and an
-// error is a rule that could not be read then, which decides nothing. A nil rule holds every role.
+// (RoleClaimKeyOf), and asked once for each role: by a release where it weighs that role's claim,
+// so the answer is read when the effect it decides acts, and by a renewal for all its roles before
+// its first write (Registry.RenewRoleClaims says why). holds false is a role the request may not
+// hold, and an error is a rule that could not be read then, which decides nothing. A nil rule holds
+// every role.
 type RoleRule func(roleKey string) (holds bool, err error)
 
 func (rule RoleRule) refuses(roleKey string) bool {
@@ -604,9 +606,9 @@ func NewHolderStatement(epochs HolderEpochs, shown HolderShown) HolderStatement 
 	return HolderStatement{epochs: epochs, shown: shown}
 }
 
-// AdoptingNone is s for a renewal that runs before its registration is admitted: that renewal keeps
-// the claims the registration's process already renews, and takes over none that names no process
-// yet (Registry.RenewRoleClaims).
+// AdoptingNone is s for the renewal of a registration that is answered an outage, before its
+// admission or by the renewal itself: that renewal keeps the claims the registration's process
+// already renews, and takes over none that names no process yet (Registry.RenewRoleClaims).
 func (s HolderStatement) AdoptingNone() HolderStatement {
 	s.adoptsNone = true
 	return s

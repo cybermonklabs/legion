@@ -131,23 +131,17 @@ func TestAnAnswerWhoseCheckOfTheRolesHolderFailedNamesTheRoleAlone(t *testing.T)
 
 type failingUpdates struct {
 	jetstream.KeyValue
-	spared *atomic.Int32
-	err    error
+	err error
 }
 
-func (kv failingUpdates) Update(ctx context.Context, key string, value []byte, revision uint64) (uint64, error) {
-	if kv.spared.Add(-1) >= 0 {
-		return kv.KeyValue.Update(ctx, key, value, revision)
-	}
+func (kv failingUpdates) Update(context.Context, string, []byte, uint64) (uint64, error) {
 	return 0, kv.err
 }
 
-func failInterestUpdates(t *testing.T, registry *store.Registry, spared int32, err error) {
+func failInterestUpdates(t *testing.T, registry *store.Registry, err error) {
 	t.Helper()
-	left := new(atomic.Int32)
-	left.Store(spared)
 	swapRegistryInterestHandle(t, registry, func(current bus.KeyValue) bus.KeyValue {
-		return bus.NewKeyValue(current.Legacy(), failingUpdates{KeyValue: current.WatchHandle(), spared: left, err: err}, current.Streams())
+		return bus.NewKeyValue(current.Legacy(), failingUpdates{KeyValue: current.WatchHandle(), err: err}, current.Streams())
 	})
 }
 
@@ -173,12 +167,12 @@ func TestAnAnswerOfAClaimThatDidNotFinishNamesTheRoleAlone(t *testing.T) {
 			raceInterestWrites(t, rig.deps.registry, 0)
 		}, http.StatusServiceUnavailable, busUnansweredPrefix + ": " + unfinished, store.ErrInterestTopicsNotMerged},
 		{"the role's topic, too large to store", func(t *testing.T, rig *privateRig, _ func(bus.KeyValue) bus.KeyValue) {
-			failInterestUpdates(t, rig.deps.registry, 0, natsgo.ErrMaxPayload)
+			failInterestUpdates(t, rig.deps.registry, natsgo.ErrMaxPayload)
 		}, http.StatusRequestEntityTooLarge, unfinished + ": a stored value would be too large", bus.ErrTooLarge},
 		{"the role's topic, not taken back after another claim won", func(t *testing.T, rig *privateRig, _ func(bus.KeyValue) bus.KeyValue) {
-			failInterestUpdates(t, rig.deps.registry, 1, natsgo.ErrTimeout)
+			raceInterestWrites(t, rig.deps.registry, 1)
 			setRegistryRoleKV(t, rig.deps.registry, racedRoleKV{KeyValue: registryRoleKV(t, rig.deps.registry)})
-		}, http.StatusServiceUnavailable, busUnansweredPrefix + ": " + unfinished, natsgo.ErrTimeout},
+		}, http.StatusServiceUnavailable, busUnansweredPrefix + ": " + unfinished, store.ErrInterestTopicsNotRemoved},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

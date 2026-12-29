@@ -260,23 +260,7 @@ func TestALostWriteAnswersA503ThatDeployedClientsReadAsABusOutage(t *testing.T) 
 		handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, path, strings.NewReader(body)))
 		return recorder
 	}
-	registered := func(t *testing.T) *listenerDeps {
-		t.Helper()
-		_, d := trailingListeners(t)
-		onStillClock(d, clocktest.New(time.Now()))
-		if err := d.sessions.Put("ses_raced", session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}); err != nil {
-			t.Fatalf("register ses_raced: %v", err)
-		}
-		return d
-	}
-	subscribed := func(t *testing.T, d *listenerDeps, topics ...string) {
-		t.Helper()
-		if _, err := d.registry.Upsert(store.Interest{SessionID: "ses_raced", MachineID: "test-machine"}, topics); err != nil {
-			t.Fatalf("store ses_raced's interest row: %v", err)
-		}
-	}
 	logger := logging.New("test")
-	const claim, unfinished = `{"session_id":"ses_raced","role":"raced"}`, "write role raced's claim"
 
 	t.Run("subscribe/ErrWriteConflict", func(t *testing.T) {
 		_, d := trailingListeners(t)
@@ -290,26 +274,14 @@ func TestALostWriteAnswersA503ThatDeployedClientsReadAsABusOutage(t *testing.T) 
 	t.Run("unsubscribe/ErrInterestTopicsNotRemoved", func(t *testing.T) {
 		_, d := trailingListeners(t)
 		onStillClock(d, clocktest.New(time.Now()))
-		subscribed(t, d, "notifications.team.kept", "notifications.team.leaving")
+		if _, err := d.registry.Upsert(store.Interest{SessionID: "ses_raced", MachineID: "test-machine"}, []string{"notifications.team.kept", "notifications.team.leaving"}); err != nil {
+			t.Fatalf("store ses_raced's interest row: %v", err)
+		}
 		raceInterestWrites(t, d.registry, 0)
 		routes := http.NewServeMux()
 		registerV1Routes(routes, d, "test-machine", logger)
 		busOutage(t, post(routes, "/v1/interests/unsubscribe", `{"session_id":"ses_raced","topics":["notifications.team.leaving"]}`),
 			store.ErrInterestTopicsNotRemoved.Error())
-	})
-	t.Run("roles-set/ErrInterestTopicsNotMerged", func(t *testing.T) {
-		d := registered(t)
-		subscribed(t, d, "notifications.team.example")
-		raceInterestWrites(t, d.registry, 0)
-		busOutage(t, post(roleSetHandler(d, "test-machine", logger), "/v1/roles/set", claim), unfinished)
-	})
-	t.Run("roles-set/ErrInterestTopicsNotRemoved", func(t *testing.T) {
-		d := registered(t)
-		subscribed(t, d, "notifications.team.example")
-		raceInterestWrites(t, d.registry, 1)
-		setRegistryRoleKV(t, d.registry, racedRoleKV{KeyValue: registryRoleKV(t, d.registry)})
-		busOutage(t, post(roleSetHandler(d, "test-machine", logger), "/v1/roles/set",
-			`{"session_id":"ses_raced","role":"raced","if_claim_revision":0}`), unfinished)
 	})
 	t.Run("writeBusUnavailable/ErrWriteConflict", func(t *testing.T) {
 		err := fmt.Errorf("refresh role claimant registration: %w: session ses_raced", session.ErrWriteConflict)
