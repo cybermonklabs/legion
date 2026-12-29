@@ -382,6 +382,7 @@
       "name": "@legion/scripts",
       "version": "0.1.0",
       "dependencies": {
+        "@legion/dispatch-e2e": "workspace:*",
         "@nats-io/jetstream": "3.5.0",
         "@nats-io/kv": "3.5.0",
         "@nats-io/nats-core": "3.5.0",

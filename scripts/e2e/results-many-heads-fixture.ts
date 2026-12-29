@@ -1,3 +1,5 @@
+import { pullRequestIdOf } from "@legion/dispatch-e2e/fake-github-ids";
+
 export const project = "RMH";
 export const own = "acme/many-heads-own";
 const linkA = "acme/many-heads-linked-a";
@@ -9,6 +11,18 @@ export const installations: Readonly<Record<string, number>> = {
   [linkB]: 803,
   [own]: 801,
 };
+
+const repositoryIds: Readonly<Record<string, number>> = {
+  [linkA]: 802_001,
+  [linkB]: 803_001,
+  [own]: 801_001,
+};
+
+export function repositoryId(repository: string): number {
+  const id = repositoryIds[repository];
+  if (id === undefined) throw new Error(`the fixture names no GitHub id for ${repository}`);
+  return id;
+}
 
 const ciRun = "proof";
 
@@ -386,6 +400,7 @@ export function githubSeedOf(
       commit_pulls: commitPulls,
       commits: [mainHead, ...withheld],
       contents: "read",
+      database_id: repositoryId(repo),
       default_branch: "main",
       installation_id: installations[repo],
       pull_requests: "read",
@@ -394,6 +409,7 @@ export function githubSeedOf(
           String(each.number),
           {
             base_ref: "main",
+            base_sha: mainHead,
             body: each.body,
             messages: each.commit_messages,
             head_ref: each.head_ref,
@@ -454,7 +470,7 @@ export function ciDeliveriesOf(
   const repository = {
     default_branch: "main",
     full_name: run.repo,
-    id: (installations[run.repo] ?? 0) * 1000,
+    id: repositoryId(run.repo),
     name,
     owner: { login: owner },
   };
@@ -540,6 +556,7 @@ export function envelopeOf(pull: Pull): Record<string, string> {
   const payload: Record<string, string> = {
     action: pull.state === "open" ? "opened" : "closed",
     base_ref: "main",
+    base_sha: sha(`${pull.repo}-main-head`),
     body: pull.body,
     head_ref: pull.head_ref,
     head_repo: pull.repo,
@@ -547,6 +564,8 @@ export function envelopeOf(pull: Pull): Record<string, string> {
     kind: "pr",
     merged: pull.state === "merged" ? "true" : "false",
     number: String(pull.number),
+    pull_repository_id: String(repositoryId(pull.repo)),
+    pull_request_id: String(pullRequestIdOf(repositoryId(pull.repo), pull.number)),
     repo: pull.repo,
     state: pull.state === "open" ? "open" : "closed",
     title: pull.title,
@@ -592,6 +611,8 @@ const ownTrailerAt = 20;
 const bystanderTrailerAt = 280;
 
 export interface HistoryPull {
+  readonly id: number;
+  readonly repository_id: number;
   readonly repo: string;
   readonly number: number;
   readonly head: string;
@@ -611,6 +632,7 @@ export function historyPullOf(keys: Readonly<Record<HistoryRole, string>>): Hist
     body: "Moves every cache file into one layout.",
     head: sha("whole-history-head"),
     head_ref: "work/cache-layout",
+    id: pullRequestIdOf(repositoryId(own), 3001),
     labeled_at: at(50_010),
     merge_commit: sha("whole-history-merge"),
     merged_at: at(50_000),
@@ -622,6 +644,7 @@ export function historyPullOf(keys: Readonly<Record<HistoryRole, string>>): Hist
     }),
     number: 3001,
     repo: own,
+    repository_id: repositoryId(own),
     title: "Lay out the cache",
   };
 }
@@ -647,6 +670,7 @@ export function historyRepoPatchOf(
   };
   return {
     commits: [...repo.commits, ...historyRoles.map(historyResultOf)],
+    database_id: pull.repository_id,
     pulls: {
       ...repo.pulls,
       [String(pull.number)]: {
@@ -657,6 +681,7 @@ export function historyRepoPatchOf(
         head_ref: pull.head_ref,
         head_repo: pull.repo,
         head_sha: pull.head,
+        id: pull.id,
         labels: historyLabels[labeled ? "labeled" : "closed"],
         merge_commit_sha: pull.merge_commit,
         merged: true,
@@ -675,7 +700,7 @@ export function historyWebhookOf(pull: HistoryPull, labeled: boolean): Record<st
   const repository = {
     default_branch: "main",
     full_name: pull.repo,
-    id: (installations[pull.repo] ?? 0) * 1000,
+    id: pull.repository_id,
     name,
     owner: { login: owner },
   };
@@ -691,7 +716,7 @@ export function historyWebhookOf(pull: HistoryPull, labeled: boolean): Record<st
       draft: false,
       head: { ref: pull.head_ref, repo: repository, sha: pull.head },
       html_url: `https://github.com/${pull.repo}/pull/${pull.number}`,
-      id: 300_000_000 + pull.number,
+      id: pull.id,
       labels: historyLabels[labeled ? "labeled" : "closed"].map((label) => ({ name: label })),
       merge_commit_sha: pull.merge_commit,
       merged: true,

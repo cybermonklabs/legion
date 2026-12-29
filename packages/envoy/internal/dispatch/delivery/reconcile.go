@@ -13,7 +13,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/clock"
@@ -490,7 +489,7 @@ func (r *Reconcile) readAttributionInputs(ctx context.Context, rows []DeliveryPu
 	if !budget.reserve(reserved) {
 		return nil
 	}
-	facts, headRepo, calls, keysOnly, err := r.attributor.fetchAttributionFacts(ctx, r.clock, r.logger(), r.github, r.pool, r.events, owner, repo, pr.Repo, pr.Number, readBefore,
+	history, calls, err := r.attributor.fetchAttributionFacts(ctx, r.clock, r.logger(), r.github, r.pool, owner, repo, pr.Repo, pr.Number, readBefore,
 		func(pagesLeft int) error {
 			if !budget.tryReserve(pagesLeft) {
 				return errBackfillBudgetSpent
@@ -500,17 +499,15 @@ func (r *Reconcile) readAttributionInputs(ctx context.Context, rows []DeliveryPu
 		})
 	budget.settle(reserved, calls)
 	if err != nil {
+		if failure := r.attributor.applyHistoryFailure(ctx, r.pool, r.events, pr.Repo, pr.Number, err); failure != nil {
+			slog.Warn("dispatch delivery: store a failed whole-history read", "repo", pr.Repo, "number", pr.Number, "error", failure)
+		}
 		if limited, ok := githubapp.AsRateLimit(err); ok {
 			slog.Warn("dispatch delivery: stopped reading attribution inputs: rate limit", "repo", pr.Repo, "number", pr.Number, "error", err)
 			return limited
 		}
 		if errors.Is(err, errBackfillBudgetSpent) || errors.Is(err, errWholeReadNotApplied) || historyRefusedForGood(err) {
 			r.leaveAttributionInputs(ctx, rows, err)
-			if historyRefusedForGood(err) {
-				if refusalErr := r.attributor.applyHistoryRefusal(ctx, r.pool, r.events, pr.Repo, pr.Number); refusalErr != nil {
-					slog.Warn("dispatch delivery: store the refusal of a pull request's whole history", "repo", pr.Repo, "number", pr.Number, "error", refusalErr)
-				}
-			}
 			return nil
 		}
 		if errors.Is(err, ErrPullRequestNotFound) || errors.Is(err, githubapp.ErrNoInstallation) {
@@ -523,37 +520,8 @@ func (r *Reconcile) readAttributionInputs(ctx context.Context, rows []DeliveryPu
 		githubreads.NoteFailuref(ctx, "read attribution inputs of %s PR #%d: %w", pr.Repo, pr.Number, err)
 		return nil
 	}
-	inputs := attributionInputsFrom(facts)
-	inputs.HeadRepo = &headRepo
-	sessions := nonNil(sessionTrailers(facts.CommitMessages))
-	if keysOnly {
-		sessions = nil
-	}
-	if err := r.storeAttributionRead(ctx, rows, facts, inputs, sessions); err != nil {
+	if _, err := r.attributor.applyVerifiedHistory(ctx, r.pool, r.events, history, nil, rows, nil); err != nil {
 		slog.Warn("dispatch delivery: store attribution inputs", "repo", pr.Repo, "number", pr.Number, "error", err)
-	}
-	return nil
-}
-
-func (r *Reconcile) storeAttributionRead(ctx context.Context, rows []DeliveryPullRequest, facts attributionFacts, inputs AttributionInputs, sessions []string) error {
-	pr := rows[0]
-	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
-	if err != nil {
-		return fmt.Errorf("begin storing attribution inputs: %w", err)
-	}
-	defer rollbackOnItsOwnContext(ctx, tx)
-	for _, row := range rows {
-		if err := storeAttributionInputs(ctx, tx, row.Repo, row.Number, row.UpdatedAt, inputs, sessions, ""); err != nil {
-			return fmt.Errorf("store attribution inputs of %s#%d: %w", row.Repo, row.Number, err)
-		}
-	}
-	if mark := facts.wholeKeys; mark != nil {
-		if err := markWholeKeys(ctx, tx, pr.Repo, pr.Number, *mark, inputs.CommitKeys, inputs.CommitTrailerKeys); err != nil {
-			return err
-		}
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return fmt.Errorf("commit attribution inputs of %s#%d: %w", pr.Repo, pr.Number, err)
 	}
 	return nil
 }
@@ -624,16 +592,9 @@ func (r *Reconcile) completePartialPullRequests(ctx context.Context, rows []Deli
 	if fetched.MergedAt == nil {
 		return nil
 	}
-	messages, err := r.attributor.completionHistory(ctx, r.clock, r.logger(), r.pool, r.events, r.github, owner, repo, pr.Repo, pr.Number, fetched, nil)
+	_, err = r.attributor.completePullRequest(ctx, r.clock, r.logger(), r.pool, r.events, r.github, pr.Repo, pr.Number, fetched, rows, nil)
 	if err != nil {
 		return r.partialCompletionFailed(ctx, rows, err)
-	}
-	for i, row := range rows {
-		if _, err := r.attributor.storeCompletion(ctx, r.pool, row.Repo, row.Number, fetched, messages, nil); err != nil {
-			if stop := r.partialCompletionFailed(ctx, rows[i:i+1], err); stop != nil {
-				return stop
-			}
-		}
 	}
 	return nil
 }

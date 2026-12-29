@@ -327,6 +327,9 @@ func newestResultStands(check displaymodel.CheckBlock, compared comparison) disp
 	stands := displaymodel.CheckPassStands{Results: []string{first.ID}, Commit: first.CommitSHA}
 	if standingCommit(first) == model.CommitUnknown {
 		stands.Answer, stands.Reason = model.PassStandsUnknown, model.PassStandsReasonNotPlaced
+		if compared.branchMerge.cut {
+			stands.Reason = model.PassStandsReasonReadFailed
+		}
 		return branchStandsWithTies(stands, results)
 	}
 	var pass, fail string

@@ -320,11 +320,14 @@ The three share one module, which pins their dependency versions, and one image;
   Close preflight uses that discovery without flushing on the pool; it persists a nonempty batch in a short transaction outside the close action's commit hooks, so a refused close stores the refresh without committing its Idempotency-Key.
   Dry-run, read-only and at-cut reads add no refresh writes.
 
-- Results reads share a process pool of 64 GitHub page calls, and each read holds at most 32.
-  Each page attempt takes its read's slot before the process's slot and releases both before a retry wait; branch and merge comparisons and legacy check-run pages use the same pool.
-  Token mints and installation lookups take no slot.
-  A 40-second timer bounds only the commit-message history reads reached by results and record-time read-through, without canceling other GitHub calls or database work.
-  A commit-pulls read whose history that timer cuts stores no head row, including rows attributed before the cut, and releases its claim so a healthy read can ask again.
+- Results reads, including recorded-result history read-through, share a process pool of 64 GitHub page calls, and each read holds at most 32.
+  Each page attempt takes its read's slot before the process's slot and releases both before a retry wait; legacy check-run pages use the same pool.
+  Single repository and branch comparisons, token mints and installation lookups take no slot.
+  A 40-second timer bounds only the commit-message history reads reached by results and record-time read-through, including a cut page's own rate-limit lookup, without canceling other GitHub calls or database work.
+  A cut stores no head row or merge fields, including rows attributed before the cut, and certifies no answered hold.
+  It releases its claim so a healthy read can ask again unless an independent failure also failed the discovery; that failure keeps the claim failed.
+  A relevant cut supplies no request overlay and leaves discovery unknown with its cause; a cut confined to closed, unmerged pull requests preserves the verdict.
+  A writer still ends answered holds that normal writes of the returned heads would end; a read-only caller changes no hold.
 
 - Dispatch's CI intake writes a Postgres CI record from the listener's copies of GitHub's CI deliveries on `ENVOY_CI_COPIES`, its receipt of each copy on `ENVOY_CI_RECEIPTS` and the repair's answers on the GitHub lane, through the durables `dispatch-ci`, `dispatch-ci-receipts` and `dispatch-ci-notifications`.
   The intake binds the `dispatch-ci` and `dispatch-ci-receipts` the topology declares and creates `dispatch-ci-notifications` itself;
@@ -694,15 +697,21 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   GitHub lists 250 of a pull request's commits at most, so a merged pull request's list of 250 may be cut and decides no stored commit keys and no kept read.
   The intake's head write, the reconcile's refresh, backfill and partial completion, and a merge's completion read the comparison of the base and the head once and file its commit keys under a version that no parser version equals.
   Those keys then decide the pull request at its merged head and base branch: only a read that shows the pull request merged, in the row's own repository, at that head and base, with its last commit at the head, files keys under that version, and a merged pull request's head and base no longer move.
-  A delivery step that read the whole history writes the issue of a head row that exists and creates none, but leaves a row incomplete that its own event's cut body left incomplete; it marks the delivery row's commit keys as the whole history's, and a head row that comes to exist later takes them; under the head row's lock, a credit from a cut list never replaces keys that a whole read stored.
-  The same transaction records the verified payload's repository, pull-request and held-repository IDs beside the delivery row's whole-history proof.
-  A stored pass uses that tuple only while the proof is valid and no head row exists under any repository spelling; an existing head's identity wins as a tuple, even when an ID is missing.
-  Missing IDs qualify nothing, and a write that invalidates the keys, their head, base or version, or the row's repository or number, clears the associated identity.
-  A credit from the whole history replaces a credit from a cut list whatever their event times, a history that no read shows whole leaves nobody credited from the cut list, and the event-time guard orders only two credits of the same kind.
+  Intake completion, partial completion and backfill apply one verified read in a fenced transaction under the existing repository and head locks.
+  It creates no head row: without a head it computes the qualified delivery verdict; an existing head with absent or mismatched immutable IDs leaves the application not applied and the head due for an authenticated refresh, without borrowing delivery identity.
+  The captured head version and listed delivery versions must still match; proof and the verified payload's repository, pull-request and held-repository IDs attach only to delivery rows the guarded statements returned.
+  Every delivery spelling takes the accepted inputs, and a completion completes all partial spellings together; a backfill leaves partial rows partial, and an event whose own body was cut still leaves its head incomplete.
+  A head created later can take the delivery's whole keys at that head and base, but a stored pass borrows delivery identity only while the proof holds and no head exists under any spelling.
+  A statement naming any delivery attribution input clears proof and IDs even when its value is unchanged; changes to the row's repository or number, or to the proof's head, base or version, also invalidate its identity.
+  An accepted head write separately certifies direct, cut-list or whole-history credit at the identity, head, base and credit its guarded statement returned, after its input and key writes; any statement naming its credit, attribution inputs or coordinates invalidates that certificate, including an older build's same-value write.
+  Legacy credit remains unknown, not cut: recovery requires matching current payload metadata and the captured head version, and reuses immutable verified history rather than walking it again.
+  A credit from the whole history replaces certified cut-list credit whatever their event times, while a genuinely short complete history retains same-kind event ordering.
+  A failed history read clears certified cut credit and its affected delivery inputs together, a cut negative included, but never clears unknown legacy credit by guess.
+  A stored walk cannot restore unproved delivery credit over a head certified by the whole history; a walk using matching verified delivery proof can decide a changed link and recertifies its accepted write.
   A results read, and the read-through of a recorded result, reads no whole-history comparison; where stored whole-history keys credit another issue than the list, the read follows that issue's merge, and a side merge's landing costs it one comparison call.
   A plan's read of the pull request a task names reads no whole-history comparison either: it takes the keys a whole read stored at the merged head and base, and otherwise credits from the list and files no keys from it.
   A pull request that has not merged is credited from the commits its writes read, and its keys are filed and taken under the parser's version.
-  An intake event or a reconcile pass reads a history at most once while its head and base stay the same, a failed or refused read included, apart from four cases where no row can carry what the first read found: a head row that is not read beside a partial delivery row, a head row that is not read beside a delivery row whose inputs no read stored, an owed merge replayed with no delivery row, and old rows of one pull request stored under two spellings of its repository.
+  An intake event or reconcile pass retains immutable verified history separately from an application's outcome, so same-pass backfill and replay defer after rejection, while a distinct completion can reuse messages after fresh metadata validates the same immutable identity, head, base and held-repository identity and a new guarded application wins.
   A history that GitHub refuses for good, of 10,000 commits or more or whose comparison counts another number of commits than the merged pull request, leaves its rows incomplete, stamps the head row read and credits nobody from the cut list, and the backfill asks again only after a back-off of 15 minutes to a day, with the row still listed; a page that fails, or a walk that ends short of the comparison's count, leaves them unread for the next pass.
   A redelivered merge whose effect a handling already stored reads the pull request again and drops its row where it left the delivery population, but reads no history and writes no second effect, because the effect's claim commits only with its delivery row.
 

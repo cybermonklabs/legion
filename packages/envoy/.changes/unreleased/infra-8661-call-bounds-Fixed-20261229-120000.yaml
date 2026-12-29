@@ -1,6 +1,6 @@
 kind: Fixed
 body: |-
-  Dispatch results reads share a pool of 64 GitHub page calls with at most 32 per read. Each page attempt releases its slots before retry waits; branch and merge comparisons and legacy check-run pages use the same pool. A 40-second history-only deadline leaves other GitHub and database work running. A commit-pulls read whose history the timer cuts stores no head rows, so a later healthy read can learn the complete answer.
+  Dispatch results reads and recorded-result history read-through share a pool of 64 GitHub page calls with at most 32 per read. Each page attempt releases its slots before retry waits; legacy check-run pages use the same pool, but single repository and branch comparisons do not. A 40-second history-only deadline leaves other GitHub and database work running. A cut stores no heads or merge fields and certifies no answered hold. It releases its claim for a healthy retry unless an independent failure also failed the discovery. A history 502 or 504 whose next retry the timer prevents counts as a cut. Relevant cuts supply no request overlay and leave discovery unknown; cuts confined to closed, unmerged pull requests preserve the verdict. Writers still end the answered holds normal writes of the returned heads would end; read-only callers change no hold.
 time: 2026-12-29T12:00:00Z
 custom:
   Issue: INFRA-8661

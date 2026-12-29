@@ -92,6 +92,7 @@ func (r *wholeHistoryRig) seedListCredit(t *testing.T, listKeys bool) {
 		IssueKey: &r.issues.bystander, AttributionSource: string(sourceCommitMessage), AttributionComplete: true,
 		Title: r.h.title, URL: r.h.url(), EventAt: payload.UpdatedAt, CheckedAt: &read, MergedAt: payload.MergedAt,
 		MergeCommitSHA: *payload.MergeCommitSHA, readInputs: &digest,
+		PullRepositoryID: payload.Base.Repo.ID, PullRequestID: payload.ID,
 	}
 	if listKeys {
 		r.fileKeysUnderParserVersion(t, head, listed)

@@ -40,7 +40,11 @@ func testResultsCallPool(t *testing.T, readers, want int) {
 	})
 	answers := make(chan error, readers*40)
 	for read := range readers {
-		ctx, releaseRead, err := served.startResultsComputation(t.Context())
+		reader := served
+		if read == 2 {
+			reader = NewGateReader(served.deps, nil).s
+		}
+		ctx, releaseRead, err := reader.startResultsComputation(t.Context())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -48,7 +52,7 @@ func testResultsCallPool(t *testing.T, readers, want int) {
 		for index := range 40 {
 			commit := fmt.Sprintf("%040x", 0x9000+read*100+index)
 			go func() {
-				pulls, err := served.deps.Attributor.ReadCommitPulls(ctx, database.Pool, served.deps.resultsGitHub(), nil, parityRepo, commit, time.Now())
+				pulls, err := reader.deps.Attributor.ReadCommitPulls(ctx, database.Pool, reader.deps.resultsGitHub(), nil, parityRepo, commit, time.Now())
 				if len(pulls.Heads) != 0 && err == nil {
 					err = fmt.Errorf("commit %s returned %d heads, want none", commit, len(pulls.Heads))
 				}
@@ -72,49 +76,33 @@ func testResultsCallPool(t *testing.T, readers, want int) {
 	}
 }
 
-func TestBranchComparesTakeTheirCallsFromThePool(t *testing.T) {
+func TestCheckRunPagesTakeTheirCallsFromThePool(t *testing.T) {
 	t.Parallel()
-	for _, kind := range []string{"default branch", "branch comparison", "merge comparison", "check runs"} {
-		t.Run(kind, func(t *testing.T) {
-			_, database, served := resultsGitHubServed(t, map[string]bool{parityRepo: true}, nil, "main", func(string, string) (int, string) { return http.StatusOK, "diverged" })
-			ctx, releaseRead, err := served.startResultsComputation(t.Context())
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer releaseRead()
-			pool := served.resultsCalls()
-			for range cap(pool) {
-				pool <- struct{}{}
-			}
-			defer func() {
-				for len(pool) != 0 {
-					<-pool
-				}
-			}()
-			waiting, cancel := context.WithCancel(ctx)
-			defer cancel()
-			answered := make(chan struct{}, 1)
-			go func() {
-				switch kind {
-				case "default branch":
-					var branches delivery.Branches
-					branches.DefaultBranchOf(waiting, served.deps.resultsGitHub(), parityRepo, time.Now())
-				case "branch comparison":
-					var branches delivery.Branches
-					branches.ApplyCommitOnBranch(waiting, database.Pool, served.deps.resultsGitHub(), delivery.HeadAnswers{}, nil, parityRepo, "main", headCommit, time.Now(), nil)
-				case "merge comparison":
-					var branches delivery.Branches
-					branches.CommitHolds(waiting, database.Pool, served.deps.resultsGitHub(), parityRepo, headCommit, mergeCommit, time.Now(), true)
-				case "check runs":
-					served.readCIRunPages(waiting, "acme", "widgets", headCommit, map[string]struct{}{})
-				}
-				answered <- struct{}{}
-			}()
-			testwait.Quiet(t, "a read while every process call is held", answered, 500*time.Millisecond, "the read crosses real HTTP and PostgreSQL boundaries, so a missing pool acquisition is observable only when it answers")
-			cancel()
-			testwait.Receive(t, "the canceled pool waiter to answer without a free slot", answered)
-		})
+	_, _, served := resultsGitHubServed(t, map[string]bool{parityRepo: true}, nil, "main", func(string, string) (int, string) { return http.StatusOK, "diverged" })
+	ctx, releaseRead, err := served.startResultsComputation(t.Context())
+	if err != nil {
+		t.Fatal(err)
 	}
+	defer releaseRead()
+	pool := served.resultsCalls()
+	for range cap(pool) {
+		pool <- struct{}{}
+	}
+	defer func() {
+		for len(pool) != 0 {
+			<-pool
+		}
+	}()
+	waiting, cancel := context.WithCancel(ctx)
+	defer cancel()
+	answered := make(chan struct{}, 1)
+	go func() {
+		served.readCIRunPages(waiting, "acme", "widgets", headCommit, map[string]struct{}{})
+		answered <- struct{}{}
+	}()
+	testwait.Quiet(t, "a read while every process call is held", answered, 500*time.Millisecond, "the read crosses real HTTP boundaries, so a missing pool acquisition is observable only when it answers")
+	cancel()
+	testwait.Receive(t, "the canceled pool waiter to answer without a free slot", answered)
 }
 
 func TestResultsCallSlotWaitEndsWithItsContext(t *testing.T) {

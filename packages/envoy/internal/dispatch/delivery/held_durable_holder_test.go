@@ -189,9 +189,16 @@ func TestAFormerHoldersWriteOfADeliveryIsRefusedAndItsSuccessorsLands(t *testing
 		{"a merged pull request", nil, func(_ *testing.T, pool *store.Pool) func(context.Context) error {
 			return func(ctx context.Context) error { return UpsertPullRequest(ctx, pool, mergedPull) }
 		}, mergedRows},
-		{"a completed merged pull request", nil, func(_ *testing.T, pool *store.Pool) func(context.Context) error {
+		{"a completed merged pull request", nil, func(t *testing.T, pool *store.Pool) func(context.Context) error {
+			payload := pullRequestPayload{Number: mergedPull.Number, Merged: true, MergedAt: &merged}
+			payload.Head.SHA, payload.Base.Ref, payload.Base.Repo.FullName = "cafe001", "main", deliveryRepo
+			read, err := newVerifiedHistory(deliveryRepo, mergedPull.Number, payloadCommitHead(payload), heldIdentity(deliveryRepo, deliveryRepo, payload),
+				&payload, []string{}, nil, historyList, headCredit{})
+			if err != nil {
+				t.Fatal(err)
+			}
 			return func(ctx context.Context) error {
-				_, err := NewAttributor().storeCompletedPullRequest(ctx, pool, mergedPull, nil, nil)
+				_, err := NewAttributor().applyVerifiedHistory(ctx, pool, nil, read, &mergedPull, nil, nil)
 				return err
 			}
 		}, mergedRows},

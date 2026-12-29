@@ -16,6 +16,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/attributiontext"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -484,6 +486,52 @@ func deliveryReadOf(t *testing.T, ctx context.Context, pool *store.Pool, repo st
 	return row
 }
 
+func (r *wholeHistoryRig) mainCredit(t *testing.T, envelope bool) {
+	t.Helper()
+	payload := r.payload(t)
+	facts := heldFacts(gadgetsRepo, gadgetsRepo, payload)
+	facts.CommitMessages = messagesOfCommits(r.h.listed())
+	attributed, err := NewAttributor().headAttribution(r.ctx, silentLog, r.pool, facts, gadgetsRepo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	head := headRow(gadgetsRepo, "", payload, attributed, &now)
+	head.FromEvent = envelope
+	digest := &attributed.inputsDigest
+	if envelope {
+		digest = &standsForNoInputs
+		head.BaseSHA = ""
+	}
+	tx, err := r.pool.BeginTx(r.ctx, pgx.TxOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(r.ctx)
+	if applied, err := upsertHeadRow(r.ctx, tx, head); err != nil || !applied.found {
+		t.Fatalf("seed main's accepted head write: applied %+v, %v", applied, err)
+	}
+	if !envelope {
+		keys := readCommitKeys(payloadCommitHead(payload), facts.CommitMessages)
+		if _, err := tx.Exec(r.ctx, storeCommitKeys, gadgetsRepo, r.h.number, keys.head, keys.base, keys.keys, keys.trailerKeys, attributiontext.Version); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := tx.Exec(r.ctx, storeReadInputs, gadgetsRepo, r.h.number, digest); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(r.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := headReadOf(t, r.ctx, r.pool, gadgetsRepo, r.h.number); !got.complete || !got.read || got.digest == nil || *got.digest != *digest {
+		t.Fatalf("main's write left %+v, want its complete stamped credit and digest %q", got, *digest)
+	}
+	keys := historyKeysOf(t, r.ctx, r.pool, gadgetsRepo, r.h.number)
+	if envelope && keys.head != nil || !envelope && (keys.version == nil || *keys.version != attributiontext.Version) {
+		t.Fatalf("main's envelope %t left keys %v, want its original key-write shape", envelope, keys)
+	}
+}
+
 func (r *wholeHistoryRig) closed(t *testing.T, delivery string) {
 	t.Helper()
 	wrote, err := r.intake.handlePullRequestEnvelope(withDeliveryID(r.ctx, delivery), &r.settings, r.h.envelope(t, "closed"))
@@ -800,9 +848,10 @@ func TestMainsCutListKeysAndKeptReadDecideNoMergedHead(t *testing.T) {
 		Repo: gadgetsRepo, Number: r.h.number, HeadSHA: r.h.headSHA(), HeadRef: "topic", BaseRef: "main", State: "merged",
 		IssueKey: &r.issues.bystander, AttributionSource: string(sourceCommitMessage), AttributionComplete: true,
 		Title: r.h.title, URL: r.h.url(), EventAt: payload.UpdatedAt, CheckedAt: &read, MergedAt: payload.MergedAt,
-		MergeCommitSHA: *payload.MergeCommitSHA,
-		commitKeys:     &headCommitKeys{head: r.h.headSHA(), base: "main", commitKeys: commitKeys{keys: attributiontext.Keys(listed...), trailerKeys: commitTrailerKeys(listed)}},
-		readInputs:     &digest,
+		MergeCommitSHA:   *payload.MergeCommitSHA,
+		PullRepositoryID: payload.Base.Repo.ID, PullRequestID: payload.ID,
+		commitKeys: &headCommitKeys{head: r.h.headSHA(), base: "main", commitKeys: commitKeys{keys: attributiontext.Keys(listed...), trailerKeys: commitTrailerKeys(listed)}},
+		readInputs: &digest,
 	}); err != nil {
 		t.Fatalf("store #%d as the release before read it: %v", r.h.number, err)
 	}
@@ -1024,6 +1073,7 @@ func seedHistoryHead(t *testing.T, r *wholeHistoryRig, unread bool) {
 		Repo: gadgetsRepo, Number: r.h.number, HeadSHA: r.h.headSHA(), HeadRef: "topic", BaseRef: "main", State: "merged",
 		AttributionSource: string(sourceNone), AttributionComplete: !unread, Title: r.h.title, URL: r.h.url(),
 		EventAt: &at, CheckedAt: checked, MergedAt: &at, MergeCommitSHA: fmt.Sprintf("%040x", r.h.number),
+		PullRepositoryID: testRepositoryID(gadgetsRepo), PullRequestID: testPullRequestID(gadgetsRepo, r.h.number),
 	}); err != nil {
 		t.Fatalf("store #%d's head row: %v", r.h.number, err)
 	}
@@ -1147,7 +1197,8 @@ func TestAResultsMemoReadOfACutListReadsNoHistory(t *testing.T) {
 			want := r.issues.bystander
 			if row.keys {
 				seedHistoryHead(t, r, false)
-				if err := storeHistoryKeys(r.ctx, r.pool, gadgetsRepo, r.h.number, pullHistory{head: r.h.headSHA(), baseRef: "main"}, messagesOfCommits(r.h.history)); err != nil {
+				keys := readCommitKeys(payloadCommitHead(r.payload(t)), messagesOfCommits(r.h.history))
+				if _, err := r.pool.Exec(r.ctx, storeCommitKeys, gadgetsRepo, r.h.number, keys.head, keys.base, keys.keys, keys.trailerKeys, wholeHistoryKeysVersion); err != nil {
 					t.Fatalf("file #%d's whole history's keys: %v", r.h.number, err)
 				}
 				want = r.issues.own
@@ -1188,27 +1239,13 @@ func TestAResultsMemoReadOfACutListReadsNoHistory(t *testing.T) {
 	}
 }
 
-// TestNoPairingButTheThreeNamedWalksAHistoryTwiceInAPass: one reconcile pass over #N, for each
-// pairing of its head row (unread, or complete as the release before left it) with its delivery
-// row (read, read once and then left stale, never read, partial, either of the last two stored
-// again under another spelling of its repository, or none, its merge owed by an intake GitHub
-// rate-limited), walks the comparison at most once, but for three pairings of an unread head row:
-// the head pass walks it, and partial completion, the backfill or the owed merge's replay walks it
-// again, since no column holds the sessions a partial row, a row no read ever reached or a row not
-// yet stored needs. The two spellings' rows take one read between them. Where the pass's first
-// walk fails, at a page GitHub answers 502 at each of its three tries and serves after them, or at
-// a comparison GitHub's cap refuses for good, no later step of the pass walks it again: the
-// backfill and partial completion ask GitHub nothing more of it, so the pass reads the list once,
-// but for the owed merge's replay, which reads the list before its walk would begin.
 func TestNoPairingButTheThreeNamedWalksAHistoryTwiceInAPass(t *testing.T) {
 	t.Parallel()
 	for _, read := range []string{"whole", "a page that fails, then answers", "refused for good"} {
 		for _, head := range []string{"unread", "complete"} {
-			for _, delivery := range []string{"read", "stale", "never read", "never read, two spellings", "partial", "partial, two spellings", "owed"} {
+			for _, delivery := range []string{"read", "stale", "never read", "never read, two spellings", "partial", "partial, two spellings", "owed", "stale and owed"} {
 				walks := 1
 				switch {
-				case head == "unread" && (strings.HasPrefix(delivery, "partial") || strings.HasPrefix(delivery, "never read") || delivery == "owed"):
-					walks = 2
 				case head == "complete" && delivery == "read":
 					walks = 0
 				}
@@ -1216,9 +1253,6 @@ func TestNoPairingButTheThreeNamedWalksAHistoryTwiceInAPass(t *testing.T) {
 				if read != "whole" {
 					walks = min(walks, 1)
 					lists = 3 * int32(walks)
-					if head == "unread" && delivery == "owed" {
-						lists = 6
-					}
 				}
 				t.Run(read+", "+head+" head row, "+delivery+" delivery row", func(t *testing.T) {
 					t.Parallel()
@@ -1249,7 +1283,7 @@ func TestNoPairingButTheThreeNamedWalksAHistoryTwiceInAPass(t *testing.T) {
 					merged := firstSourceMerged
 					pr := DeliveryPullRequest{Repo: gadgetsRepo, Number: r.h.number, Title: r.h.title, URL: r.h.url(), Author: "octocat", CreatedAt: &merged, MergedAt: &merged}
 					switch delivery {
-					case "read", "stale":
+					case "read", "stale", "stale and owed":
 						facts := attributionFacts{Repo: gadgetsRepo, URL: r.h.url(), Title: r.h.title, HeadRef: "topic", CommitMessages: messagesOfCommits(r.h.history)}
 						inputs := attributionInputsFrom(facts)
 						headRepo := gadgetsRepo
@@ -1261,17 +1295,20 @@ func TestNoPairingButTheThreeNamedWalksAHistoryTwiceInAPass(t *testing.T) {
 					case "partial", "partial, two spellings":
 						pr.Partial = true
 					}
-					if delivery == "owed" {
+					if delivery != "owed" {
+						if err := UpsertPullRequest(r.ctx, r.pool, pr); err != nil {
+							t.Fatalf("store #%d's delivery row: %v", r.h.number, err)
+						}
+					}
+					if strings.Contains(delivery, "owed") {
 						const guid = "owed-merge"
 						if _, err := r.pool.Exec(r.ctx, `insert into applied_deliveries (delivery_id, effect) values ($1, $2)`, guid, effectPullRequestHead); err != nil {
 							t.Fatalf("claim the owed merge's head write: %v", err)
 						}
 						oweEnvelope(t, r.ctx, r.pool, guid, contracts.GithubResourceSubject("acme", "gadgets", "pr", strconv.Itoa(r.h.number)),
 							string(mustMarshal(t, r.h.envelope(t, "closed"))), "a rate limit")
-					} else if err := UpsertPullRequest(r.ctx, r.pool, pr); err != nil {
-						t.Fatalf("store #%d's delivery row: %v", r.h.number, err)
 					}
-					if delivery == "stale" {
+					if strings.Contains(delivery, "stale") {
 						if err := ForgetAttributionInputs(r.ctx, r.pool, gadgetsRepo, r.h.number); err != nil {
 							t.Fatalf("forget #%d's inputs: %v", r.h.number, err)
 						}
@@ -1320,18 +1357,29 @@ func TestNoPairingButTheThreeNamedWalksAHistoryTwiceInAPass(t *testing.T) {
 func TestACutListCreditGivesWayToTheWholeHistory(t *testing.T) {
 	t.Parallel()
 	const resultsUpdated = "2026-11-28T13:00:00Z"
-	for _, row := range []struct{ name, githubUpdated, envelopeUpdated string }{
+	for _, row := range []struct {
+		name, githubUpdated, envelopeUpdated string
+		legacy, bodyMention                  bool
+	}{
 		{name: "a results write stamped before the merge", githubUpdated: resultsUpdated, envelopeUpdated: "2026-11-28T12:30:00Z"},
 		{name: "a merge GitHub updated before the results write", githubUpdated: "2026-11-28T12:30:00Z", envelopeUpdated: "2026-11-28T12:30:00Z"},
 		{name: "a merge GitHub updated with the results write", githubUpdated: resultsUpdated, envelopeUpdated: resultsUpdated},
 		{name: "a merge GitHub updated after the results write", githubUpdated: "2026-11-28T13:30:00Z", envelopeUpdated: "2026-11-28T13:30:00Z"},
 		{name: "a results write in flight across the merge"},
 		{name: "a delivery row with no head row"},
+		{name: "a body mention's cut-list stamp", githubUpdated: "2026-11-28T12:30:00Z", envelopeUpdated: "2026-11-28T12:30:00Z", bodyMention: true},
+		{name: "main's cut-list stamp", githubUpdated: resultsUpdated, envelopeUpdated: "2026-11-28T12:30:00Z", legacy: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			r := newWholeHistoryRig(t, 8612, true)
 			broker := events.NewBroker()
+			wantTrailers := r.wholeTrailers(true)
+			if row.bodyMention {
+				r.h.body = "Follows " + r.issues.bystander
+				r.h.history[279].message = "Do a newer step"
+				wantTrailers = r.wholeTrailers(false)
+			}
 			switch row.name {
 			case "a results write in flight across the merge":
 				pulls, err := NewAttributor().ReadCommitPulls(r.ctx, r.pool, r.client, nil, gadgetsRepo, r.h.headSHA(), time.Now())
@@ -1364,8 +1412,10 @@ func TestACutListCreditGivesWayToTheWholeHistory(t *testing.T) {
 				}
 			default:
 				r.h.setUpdated(resultsUpdated)
-				if _, _, err := NewAttributor().ReadThroughCommitPulls(r.ctx, r.pool, r.client, broker, gadgetsRepo, r.h.headSHA(), time.Now()); err != nil {
-					t.Fatalf("read #%d through its head: %v", r.h.number, err)
+				if row.legacy {
+					r.mainCredit(t, false)
+				} else {
+					r.readThrough(t, broker)
 				}
 				if head := headReadOf(t, r.ctx, r.pool, gadgetsRepo, r.h.number); head.issue != r.issues.bystander || !head.complete || !head.read {
 					t.Fatalf("the read-through left #%d credited to %q, complete %t, read %t; want %s from the list, complete and read",
@@ -1377,7 +1427,11 @@ func TestACutListCreditGivesWayToTheWholeHistory(t *testing.T) {
 				if wrote, err := r.intake.handlePullRequestEnvelope(withDeliveryID(r.ctx, "merge"), &r.settings, payload); err != nil || !wrote {
 					t.Fatalf("handle #%d's merge: stored a delivery row %t, %v; want true, nil", r.h.number, wrote, err)
 				}
-				if got := r.calls.counts(); got != (historyCallCounts{pull: 2, first: 1, list: 6, compare: 2, commitPulls: 1}) {
+				if row.legacy {
+					if got := r.calls.compare.Load(); got != 2 {
+						t.Errorf("the legacy credit recovery read %d comparison pages, want one two-page walk", got)
+					}
+				} else if got := r.calls.counts(); got != (historyCallCounts{pull: 2, first: 1, list: 6, compare: 2, commitPulls: 1}) {
 					t.Errorf("the read-through and the merge made %s; want the read-through's list and the merge's one walk", r.calls)
 				}
 				var eventAt time.Time
@@ -1389,11 +1443,17 @@ func TestACutListCreditGivesWayToTheWholeHistory(t *testing.T) {
 				}
 			}
 			r.wantBothRows(t, "after "+row.name, r.issues.own)
+			for pass := range 2 {
+				if _, err := NewAttributor().AttributePullRequests(r.ctx, r.pool, broker, AttributionResolveBatch); err != nil {
+					t.Fatal(err)
+				}
+				r.wantBothRows(t, fmt.Sprintf("after %s and stored pass %d", row.name, pass+1), r.issues.own)
+			}
 			if row.name == "a delivery row with no head row" {
 				if !deliveryKeysMarkedAt(t, r, r.h.headSHA()) {
 					t.Errorf("after %s #%d's delivery row does not mark its keys as the whole history's at its head and main", row.name, r.h.number)
 				}
-			} else if keys := historyKeysOf(t, r.ctx, r.pool, gadgetsRepo, r.h.number); !keys.filedAt(r.h.headSHA(), r.wholeTrailers(true)) {
+			} else if keys := historyKeysOf(t, r.ctx, r.pool, gadgetsRepo, r.h.number); !keys.filedAt(r.h.headSHA(), wantTrailers) {
 				t.Errorf("after %s #%d's stored commit keys are %v; want the whole history's at its head and main", row.name, r.h.number, keys)
 			}
 			r.wantResultsAnswers(t, "after "+row.name)
@@ -1518,150 +1578,255 @@ func TestATransientWholeReadFailureLeavesTheRowUnread(t *testing.T) {
 	}
 }
 
-// TestABackfillWhoseWholeWriteIsRefusedMarksNoInputsRead: #N's title named a fourth issue at 12:00,
-// and its head row and its stale delivery row hold that issue. The backfill reads #N at 12:30,
-// retitled to name no issue, and walks its whole history; while it walks, a results read-through
-// reads #N retitled to name that issue again at 13:00 and stamps the head row with it. The
-// backfill's head write, older and of the same kind, is refused, and the backfill marks no inputs
-// read: the walk moves neither row to own, both keep the title's issue, and the next pass lists the
-// delivery row again.
 func TestABackfillWhoseWholeWriteIsRefusedMarksNoInputsRead(t *testing.T) {
 	t.Parallel()
-	r := newWholeHistoryRig(t, 8619, true)
-	titled := seedGadgetsIssue(t, r.ctx, r.pool, 52)
-	broker := events.NewBroker()
-	r.h.setUpdated("2026-11-28T12:00:00Z")
-	r.h.retitle(titled + ": a long history")
-	r.readThrough(t, broker)
-	storeListedDelivery(t, r, &titled)
-	if err := ForgetAttributionInputs(r.ctx, r.pool, gadgetsRepo, r.h.number); err != nil {
-		t.Fatalf("forget #%d's inputs: %v", r.h.number, err)
-	}
-	r.h.retitle("feat: a long history")
-	r.h.setUpdated("2026-11-28T12:30:00Z")
-	var retitled atomic.Bool
-	r.h.fail = func(_ http.ResponseWriter, _ *http.Request, what string, page int) bool {
-		if what == "compare" && page == 2 && retitled.CompareAndSwap(false, true) {
+	for _, partial := range []bool{false, true} {
+		t.Run(fmt.Sprintf("partial %t", partial), func(t *testing.T) {
+			t.Parallel()
+			r := newWholeHistoryRig(t, 8619, true)
+			titled := seedGadgetsIssue(t, r.ctx, r.pool, 52)
+			broker := events.NewBroker()
+			r.h.setUpdated("2026-11-28T12:00:00Z")
 			r.h.retitle(titled + ": a long history")
-			r.h.setUpdated("2026-11-28T13:00:00Z")
-			if _, _, err := NewAttributor().ReadThroughCommitPulls(r.ctx, r.pool, r.client, broker, gadgetsRepo, r.h.headSHA(), time.Now()); err != nil {
-				t.Errorf("read #%d through its head during the backfill: %v", r.h.number, err)
+			r.readThrough(t, broker)
+			if partial {
+				merged := firstSourceMerged
+				if err := UpsertPullRequest(r.ctx, r.pool, DeliveryPullRequest{
+					Repo: gadgetsRepo, Number: r.h.number, Title: r.h.title, URL: r.h.url(), Author: "octocat",
+					CreatedAt: &merged, MergedAt: &merged, IssueKey: &titled, Partial: true,
+				}); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				storeListedDelivery(t, r, &titled)
+				if err := ForgetAttributionInputs(r.ctx, r.pool, gadgetsRepo, r.h.number); err != nil {
+					t.Fatal(err)
+				}
 			}
-		}
-		return false
-	}
-	if err := NewReconcile(r.pool, r.client, broker, NewAttributor()).reconcileAttributionInputs(r.ctx); err != nil {
-		t.Fatalf("read the attribution inputs: %v", err)
-	}
-	if _, err := NewAttributor().AttributePullRequests(r.ctx, r.pool, broker, AttributionResolveBatch); err != nil {
-		t.Fatalf("attribute the stored rows: %v", err)
-	}
-	if !retitled.Load() {
-		t.Fatalf("the backfill read no comparison page 2 of #%d; want the read-through during its walk", r.h.number)
-	}
-	if head := headReadOf(t, r.ctx, r.pool, gadgetsRepo, r.h.number); head.issue != titled {
-		t.Errorf("after the backfill and the walk #%d's head row is credited to %q, want %s, the newer read's", r.h.number, head.issue, titled)
-	}
-	if delivery := deliveryReadOf(t, r.ctx, r.pool, gadgetsRepo, r.h.number); delivery.issue != titled || !delivery.stale {
-		t.Errorf("after the backfill and the walk #%d's delivery row is credited to %q, stale %t; want %s and stale", r.h.number, delivery.issue, delivery.stale, titled)
-	}
-	unread, err := ListUnreadAttributionPullRequests(r.ctx, r.pool, attributionBackfillRows)
-	if err != nil {
-		t.Fatalf("list the unread rows: %v", err)
-	}
-	if !slices.ContainsFunc(unread, func(pr DeliveryPullRequest) bool { return pr.Number == r.h.number }) {
-		t.Errorf("the next pass lists %v; want #%d, whose inputs this pass marked nothing read", unread, r.h.number)
+			r.h.retitle("feat: a long history")
+			r.h.setUpdated("2026-11-28T12:30:00Z")
+			var retitled atomic.Bool
+			r.h.fail = func(_ http.ResponseWriter, _ *http.Request, what string, page int) bool {
+				if what == "compare" && page == 2 && retitled.CompareAndSwap(false, true) {
+					r.h.retitle(titled + ": a long history")
+					r.h.setUpdated("2026-11-28T13:00:00Z")
+					if _, _, err := NewAttributor().ReadThroughCommitPulls(r.ctx, r.pool, r.client, broker, gadgetsRepo, r.h.headSHA(), time.Now()); err != nil {
+						t.Errorf("read the newer head during the whole walk: %v", err)
+					}
+				}
+				return false
+			}
+			reconcile := NewReconcile(r.pool, r.client, broker, NewAttributor())
+			reconcile.clock = noPageWaits{}
+			if partial {
+				if err := reconcile.reconcilePartialPullRequests(r.ctx); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := reconcile.reconcileAttributionInputs(r.ctx); err != nil {
+				t.Fatal(err)
+			}
+			if !retitled.Load() {
+				t.Fatal("the whole read never reached comparison page 2")
+			}
+			if deliveryKeysMarkedAt(t, r, r.h.headSHA()) {
+				t.Error("the rejected head application marked delivery proof")
+			}
+			for range 2 {
+				if _, err := NewAttributor().AttributePullRequests(r.ctx, r.pool, broker, AttributionResolveBatch); err != nil {
+					t.Fatal(err)
+				}
+				if head := headReadOf(t, r.ctx, r.pool, gadgetsRepo, r.h.number); head.issue != titled {
+					t.Errorf("the rejected read changed head credit to %q, want newer %s", head.issue, titled)
+				}
+				if row := deliveryReadOf(t, r.ctx, r.pool, gadgetsRepo, r.h.number); row.issue != titled || !partial && !row.stale {
+					t.Errorf("the rejected read left delivery %+v, want newer %s with its unread inputs", row, titled)
+				}
+			}
+			if partial {
+				rows, err := ListPartialPullRequests(r.ctx, r.pool)
+				if err != nil || !slices.ContainsFunc(rows, func(pr DeliveryPullRequest) bool { return pr.Number == r.h.number }) {
+					t.Errorf("completion consumed the rejected read: partial rows %v, %v", rows, err)
+				}
+			} else {
+				rows, err := ListUnreadAttributionPullRequests(r.ctx, r.pool, attributionBackfillRows)
+				if err != nil || !slices.ContainsFunc(rows, func(pr DeliveryPullRequest) bool { return pr.Number == r.h.number }) {
+					t.Errorf("backfill consumed the rejected read: unread rows %v, %v", rows, err)
+				}
+			}
+		})
 	}
 }
 
-// TestPartialCompletionCompletesEverySpellingFromOneRead: #N's head row is stored as acme/gadgets,
-// credited to bystander from GitHub's 250-commit list; its delivery row under acme/gadgets is
-// complete and read from that list, as main stores it, and a second one under Acme/Gadgets is
-// partial. Partial completion reads the whole history once, through the partial row's spelling,
-// and completes both spellings from it, so the walk after it, whose owner is the acme/gadgets row,
-// keeps own on the head row and both delivery rows.
 func TestPartialCompletionCompletesEverySpellingFromOneRead(t *testing.T) {
 	t.Parallel()
-	r := newWholeHistoryRig(t, 8620, true)
-	const otherSpelling = "Acme/Gadgets"
-	spelled := pullRequest300(r.h.number, r.issues.own, r.issues.bystander)
-	spelled.repo = otherSpelling
-	spelledCalls := serveHistory(t, r.fake, spelled)
-	r.wantCutListStamp(t)
-	storeListedDelivery(t, r, &r.issues.bystander)
-	merged := firstSourceMerged
-	if err := UpsertPullRequest(r.ctx, r.pool, DeliveryPullRequest{
-		Repo: otherSpelling, Number: r.h.number, Title: r.h.title, URL: r.h.url(), Author: "octocat",
-		CreatedAt: &merged, MergedAt: &merged, Partial: true,
-	}); err != nil {
-		t.Fatalf("store #%d under %s as a partial row: %v", r.h.number, otherSpelling, err)
-	}
-	reconcile := NewReconcile(r.pool, r.client, events.NewBroker(), NewAttributor())
-	reconcile.clock = noPageWaits{}
-	if err := reconcile.reconcilePartialPullRequests(r.ctx); err != nil {
-		t.Fatalf("complete the partial rows: %v", err)
-	}
-	if got := spelledCalls.compare.Load(); got != 2 {
-		t.Errorf("partial completion read %d comparison pages of #%d, want 2: one walk (%s)", got, r.h.number, spelledCalls)
-	}
-	if _, err := NewAttributor().AttributePullRequests(r.ctx, r.pool, events.NewBroker(), AttributionResolveBatch); err != nil {
-		t.Fatalf("attribute the stored rows: %v", err)
-	}
-	r.wantBothRows(t, "after partial completion and the walk", r.issues.own)
-	if other := deliveryReadOf(t, r.ctx, r.pool, otherSpelling, r.h.number); other.issue != r.issues.own || !slices.Equal(other.trailers, r.wholeTrailers(true)) {
-		t.Errorf("#%d's row under %s is credited to %q with the commit trailers %v; want %s and %v from the one read",
-			r.h.number, otherSpelling, other.issue, other.trailers, r.issues.own, r.wholeTrailers(true))
-	}
-	if delivery := deliveryReadOf(t, r.ctx, r.pool, gadgetsRepo, r.h.number); !slices.Equal(delivery.trailers, r.wholeTrailers(true)) {
-		t.Errorf("#%d's row under %s holds the commit trailers %v; want %v from the one read", r.h.number, gadgetsRepo, delivery.trailers, r.wholeTrailers(true))
+	for _, partial := range []bool{true, false} {
+		t.Run(fmt.Sprintf("partial %t", partial), func(t *testing.T) {
+			t.Parallel()
+			r := newWholeHistoryRig(t, 8620, true)
+			const otherSpelling = "Acme/Gadgets"
+			spelled := pullRequest300(r.h.number, r.issues.own, r.issues.bystander)
+			spelled.repo = otherSpelling
+			spelledCalls := serveHistory(t, r.fake, spelled)
+			r.wantCutListStamp(t)
+			storeListedDelivery(t, r, &r.issues.bystander)
+			merged := firstSourceMerged
+			if err := UpsertPullRequest(r.ctx, r.pool, DeliveryPullRequest{
+				Repo: otherSpelling, Number: r.h.number, Title: r.h.title, URL: r.h.url(), Author: "octocat",
+				CreatedAt: &merged, MergedAt: &merged, Partial: partial,
+			}); err != nil {
+				t.Fatalf("store #%d under %s: %v", r.h.number, otherSpelling, err)
+			}
+			reconcile := NewReconcile(r.pool, r.client, events.NewBroker(), NewAttributor())
+			reconcile.clock = noPageWaits{}
+			if partial {
+				if _, err := r.pool.Exec(r.ctx, `update delivery_pull_requests set partial = true where repo = $1 and number = $2`,
+					gadgetsRepo, r.h.number); err != nil {
+					t.Fatal(err)
+				}
+				if err := reconcile.reconcilePartialPullRequests(r.ctx); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := reconcile.reconcileAttributionInputs(r.ctx); err != nil {
+				t.Fatal(err)
+			}
+			if got := r.calls.compare.Load() + spelledCalls.compare.Load(); got != 2 {
+				t.Errorf("the read used %d comparison pages of #%d across %s and %s, want one two-page walk", got, r.h.number, gadgetsRepo, otherSpelling)
+			}
+			for pass := range 3 {
+				if pass > 0 {
+					if _, err := NewAttributor().AttributePullRequests(r.ctx, r.pool, events.NewBroker(), AttributionResolveBatch); err != nil {
+						t.Fatal(err)
+					}
+				}
+				r.wantBothRows(t, "after the read and the stored walk", r.issues.own)
+				for _, repo := range []string{gadgetsRepo, otherSpelling} {
+					if row := deliveryReadOf(t, r.ctx, r.pool, repo, r.h.number); row.issue != r.issues.own || !slices.Equal(row.trailers, r.wholeTrailers(true)) {
+						t.Errorf("#%d's row under %s is %+v; want %s with whole-history trailers %v", r.h.number, repo, row, r.issues.own, r.wholeTrailers(true))
+					}
+					stored, err := ScanPullRequest(r.pool.QueryRow(r.ctx, `select `+PullRequestColumns+`
+						from delivery_pull_requests where repo = $1 and number = $2`, repo, r.h.number))
+					if err != nil {
+						t.Fatalf("read #%d under %s after stored pass %d: %v", r.h.number, repo, pass, err)
+					}
+					if stored.Partial {
+						t.Errorf("#%d's row under %s is still partial after completion and %d stored passes; want complete", r.h.number, repo, pass)
+					}
+				}
+			}
+		})
 	}
 }
 
-// TestARefusedWholeReadClearsACutListCredit: a results read-through stamps merged #N read and
-// credited to bystander from GitHub's 250-commit list. #N's comparison then counts GitHub's cap of
-// 10,000 commits, so no read can show its history whole. The backfill, partial completion and the
-// merge's head write each meet that refusal and leave the head row crediting nobody, incomplete and
-// read: a history that cannot be read whole credits nothing from the cut list, on either row.
-func TestARefusedWholeReadClearsACutListCredit(t *testing.T) {
+func TestAMainShortHistoryCreditKeepsItsEventOrdering(t *testing.T) {
 	t.Parallel()
-	for _, step := range []string{"the backfill", "partial completion", "the merge"} {
+	for _, step := range []string{"an older whole read", "a transient labeled read"} {
 		t.Run(step, func(t *testing.T) {
 			t.Parallel()
-			r := newWholeHistoryRig(t, 8621, true)
-			r.wantCutListStamp(t)
-			r.refuseTheWholeHistory()
+			r := newWholeHistoryRig(t, 22601, false)
+			r.h.history = historyOfLength(r.h.number, 30, func(i int) string {
+				if i == 0 {
+					return "Work for " + r.issues.own
+				}
+				return fmt.Sprintf("step %d", i+1)
+			})
+			r.h.setUpdated("2026-11-28T13:00:00Z")
+			r.mainCredit(t, true)
+			storeListedDelivery(t, r, &r.issues.own)
+			switch step {
+			case "an older whole read":
+				r.h.body = "Follows " + r.issues.bystander
+				r.h.setUpdated("2026-11-28T12:30:00Z")
+			case "a transient labeled read":
+				r.h.fail = failing("list", 1, http.StatusBadGateway)
+			}
+			r.labeled(t, "label", r.h.updatedAt())
+			for range 2 {
+				if _, err := NewAttributor().AttributePullRequests(r.ctx, r.pool, events.NewBroker(), AttributionResolveBatch); err != nil {
+					t.Fatal(err)
+				}
+				if head := headReadOf(t, r.ctx, r.pool, gadgetsRepo, r.h.number); head.issue != r.issues.own {
+					t.Errorf("%s replaced main's short-history credit with %q, want %s", step, head.issue, r.issues.own)
+				}
+				if row := deliveryReadOf(t, r.ctx, r.pool, gadgetsRepo, r.h.number); row.issue != r.issues.own {
+					t.Errorf("%s replaced the delivery credit with %q, want %s", step, row.issue, r.issues.own)
+				}
+			}
+			var at time.Time
+			if err := r.pool.QueryRow(r.ctx, `select event_at from pull_request_heads where repo = $1 and number = $2`, gadgetsRepo, r.h.number).Scan(&at); err != nil {
+				t.Fatal(err)
+			}
+			if want, _ := time.Parse(time.RFC3339, "2026-11-28T13:00:00Z"); !at.Equal(want) {
+				t.Errorf("main's event time became %s, want %s", at, want)
+			}
+		})
+	}
+}
+
+func TestARefusedWholeReadClearsACutListCredit(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, step          string
+		negative, transient bool
+	}{
+		{name: "backfill refusal", step: "backfill"},
+		{name: "completion refusal", step: "completion"},
+		{name: "merge refusal", step: "merge"},
+		{name: "negative refusal", step: "backfill", negative: true},
+		{name: "backfill transient", step: "backfill", transient: true},
+		{name: "completion transient", step: "completion", transient: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newWholeHistoryRig(t, 8621, !row.negative)
+			if row.negative {
+				r.readThrough(t, events.NewBroker())
+				if head := headReadOf(t, r.ctx, r.pool, gadgetsRepo, r.h.number); head.issue != "" || !head.complete || !head.read {
+					t.Fatalf("the cut-list negative was %+v, want complete and stamped with no issue", head)
+				}
+			} else {
+				r.wantCutListStamp(t)
+			}
+			if row.transient {
+				r.h.fail = failing("compare", 2, http.StatusBadGateway)
+			} else {
+				r.refuseTheWholeHistory()
+			}
 			merged := firstSourceMerged
 			reconcile := NewReconcile(r.pool, r.client, events.NewBroker(), NewAttributor())
 			reconcile.clock = noPageWaits{}
-			switch step {
-			case "the backfill":
+			switch row.step {
+			case "backfill":
 				storeListedDelivery(t, r, &r.issues.bystander)
 				if err := ForgetAttributionInputs(r.ctx, r.pool, gadgetsRepo, r.h.number); err != nil {
-					t.Fatalf("forget #%d's inputs: %v", r.h.number, err)
+					t.Fatal(err)
 				}
 				if err := reconcile.reconcileAttributionInputs(r.ctx); err != nil {
-					t.Fatalf("read the attribution inputs: %v", err)
+					t.Fatal(err)
 				}
-			case "partial completion":
+			case "completion":
 				if err := UpsertPullRequest(r.ctx, r.pool, DeliveryPullRequest{
 					Repo: gadgetsRepo, Number: r.h.number, Title: r.h.title, URL: r.h.url(), Author: "octocat",
 					CreatedAt: &merged, MergedAt: &merged, Partial: true,
 				}); err != nil {
-					t.Fatalf("store #%d as a partial row: %v", r.h.number, err)
+					t.Fatal(err)
 				}
 				if err := reconcile.reconcilePartialPullRequests(r.ctx); err != nil {
-					t.Fatalf("complete the partial rows: %v", err)
+					t.Fatal(err)
 				}
-			case "the merge":
+			case "merge":
 				if wrote, err := r.intake.handlePullRequestEnvelope(withDeliveryID(r.ctx, "merge"), &r.settings, r.h.envelope(t, "closed")); wrote || err == nil {
 					t.Errorf("the merge stored a delivery row %t and answered %v; want none and the refusal", wrote, err)
 				}
 			}
-			if head := headReadOf(t, r.ctx, r.pool, gadgetsRepo, r.h.number); head.issue != "" || head.complete || !head.read {
-				t.Errorf("after %s #%d's head row is credited to %q, complete %t, read %t; want nobody, incomplete and read",
-					step, r.h.number, head.issue, head.complete, head.read)
+			for range 2 {
+				if _, err := NewAttributor().AttributePullRequests(r.ctx, r.pool, events.NewBroker(), AttributionResolveBatch); err != nil {
+					t.Fatal(err)
+				}
+				if head := headReadOf(t, r.ctx, r.pool, gadgetsRepo, r.h.number); head.issue != "" || head.complete || head.read == row.transient {
+					t.Errorf("after %s the head is %+v; want nobody, incomplete, read %t", row.name, head, !row.transient)
+				}
+				r.wantNoBystander(t, "after "+row.name+" and the stored walk")
 			}
-			r.wantNoBystander(t, "after "+step)
 		})
 	}
 }
@@ -1955,4 +2120,64 @@ func TestARefreshThatFailsAfterItsWholeReadLeavesThePassNothingToRead(t *testing
 			}
 		})
 	}
+}
+
+func TestABackfillCandidateFailureDefersTheSamePassReplay(t *testing.T) {
+	t.Parallel()
+	r := newWholeHistoryRig(t, 22603, true)
+	r.wantCutListStamp(t)
+	storeListedDelivery(t, r, nil)
+	if err := ForgetAttributionInputs(r.ctx, r.pool, gadgetsRepo, r.h.number); err != nil {
+		t.Fatal(err)
+	}
+	const delivery = "whole-history-candidate-failure"
+	if _, err := r.pool.Exec(r.ctx, `insert into applied_deliveries (delivery_id, effect) values ($1, $2)`,
+		delivery, effectPullRequestHead); err != nil {
+		t.Fatal(err)
+	}
+	oweEnvelope(t, r.ctx, r.pool, delivery, contracts.GithubResourceSubject("acme", "gadgets", "pr", strconv.Itoa(r.h.number)),
+		string(mustMarshal(t, r.h.envelope(t, "closed"))), "the timeline is still owed")
+	var failed atomic.Bool
+	r.h.fail = func(_ http.ResponseWriter, _ *http.Request, what string, page int) bool {
+		if what == "compare" && page == 2 && failed.CompareAndSwap(false, true) {
+			if _, err := r.pool.Exec(r.ctx, `alter table issues rename to issues_away`); err != nil {
+				t.Errorf("refuse the candidate read: %v", err)
+			}
+		}
+		return false
+	}
+	ctx := withWholeReads(r.ctx)
+	reconcile := NewReconcile(r.pool, r.client, events.NewBroker(), NewAttributor())
+	reconcile.clock = noPageWaits{}
+	if err := reconcile.reconcileAttributionInputs(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if !failed.Load() {
+		t.Fatal("the backfill never reached the candidate-read failure")
+	}
+	if _, err := r.pool.Exec(r.ctx, `alter table issues_away rename to issues`); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.calls.compare.Load(); got != 2 {
+		t.Fatalf("the failed candidate read used %d comparison pages, want one two-page walk", got)
+	}
+	if _, err := reconcile.replayOwedDeliveries(ctx, &r.settings, time.Now(), true, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.calls.compare.Load(); got != 2 {
+		t.Errorf("the same pass's timeline replay used %d comparison pages in total, want the first walk's two", got)
+	}
+	if deliveryKeysMarkedAt(t, r, r.h.headSHA()) {
+		t.Error("the failed application or its same-pass replay certified delivery proof")
+	}
+	if err := reconcile.reconcileAttributionInputs(withWholeReads(r.ctx)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewAttributor().AttributePullRequests(r.ctx, r.pool, events.NewBroker(), AttributionResolveBatch); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.calls.compare.Load(); got != 4 {
+		t.Errorf("the healthy later pass used %d comparison pages in total, want exactly one new walk", got)
+	}
+	r.wantBothRows(t, "after the healthy later pass", r.issues.own)
 }

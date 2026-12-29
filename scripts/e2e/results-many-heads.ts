@@ -1,4 +1,4 @@
-import { createHmac, randomBytes } from "node:crypto";
+import { createHash, createHmac, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { withDatabase } from "@legion/dispatch-e2e/pg-url";
@@ -22,11 +22,13 @@ import {
 } from "./lib/dispatch-results-rig";
 import {
   atAnswerProblems,
+  type ConsumedResponse,
   type CredentialRow,
   type CredentialWant,
   checkBlockOf,
   checksBasedAt,
   checksOfAnswer,
+  consumedResponseOf,
   credentialProblems,
   defaultAnswerProblems,
   diffSummary,
@@ -37,6 +39,7 @@ import {
   type JsonValue,
   jsonDiff,
   type KnownAdditions,
+  logicalReadProblems,
   mergedOnlyFaultProblems,
   mergedOnlyHealthyProblems,
   normalizeAnswer,
@@ -50,6 +53,7 @@ import {
   passOf,
   type ReadFailedWordsRule,
   readFailedWordsProblems,
+  type SelectedResponse,
   standsOf,
   textDiff,
   textOf,
@@ -199,7 +203,7 @@ function cellsOf(): Cell[] {
       id: `c3-base-${form}`,
       judge: { kind: "timeout" },
       plan: "3",
-      reads: [mainRead(form)],
+      reads: [mainRead(form, "21.93.0")],
       server: "base",
     });
   }
@@ -649,6 +653,7 @@ async function seed(stack: Stack): Promise<void> {
 }
 
 interface Exchange {
+  readonly logical_read: string | null;
   readonly n: number;
   readonly path: string;
   readonly status: number | null;
@@ -671,6 +676,7 @@ function exchangesOf(dir: string): Exchange[] {
       bytes: numberOf(record.bytes) ?? 0,
       complete: record.complete === true,
       ended: numberOf(record.t_end) !== null,
+      logical_read: textOf(record.logical_read) || null,
       n: numberOf(record.n) ?? 0,
       path: textOf(record.path),
       status: numberOf(record.status),
@@ -681,6 +687,7 @@ function exchangesOf(dir: string): Exchange[] {
 
 interface AccessLine {
   readonly line: string;
+  readonly exchange: number | null;
   readonly status: number | null;
   readonly elapsed_ms: number | null;
   readonly db_calls: number | null;
@@ -698,6 +705,10 @@ function accessLinesOf(log: string, from: number): AccessLine[] {
       {
         bytes: requestNumber(request.bytes) ?? null,
         db_calls: requestNumber(request.db_calls) ?? null,
+        exchange:
+          Number(
+            /(?:^| )results-exchange\/(\d+)(?: |$)/.exec(String(request.user_agent ?? ""))?.[1]
+          ) || null,
         elapsed_ms: requestNumber(request.elapsed_ms) ?? null,
         line,
         status: requestNumber(request.status) ?? null,
@@ -708,6 +719,7 @@ function accessLinesOf(log: string, from: number): AccessLine[] {
 
 interface AnswerRecord {
   readonly exchange: number;
+  readonly logical_read: string | null;
   readonly path: string;
   readonly status: number | null;
   readonly complete: boolean;
@@ -716,6 +728,13 @@ interface AnswerRecord {
 }
 
 interface ReadRecord {
+  readonly logical_read?: string;
+  readonly consumed?: readonly ConsumedResponse[];
+  readonly consumed_file?: string;
+  readonly uncorrelated?: {
+    readonly answers: readonly AnswerRecord[];
+    readonly access: readonly AccessLine[];
+  };
   readonly client: { label: string; version: string; integrity: string; source: string };
   readonly form: Form;
   readonly issue: ReadSpec["issue"];
@@ -742,27 +761,29 @@ interface LoadedRead {
   readonly record: ReadRecord;
   readonly stdout: string;
   readonly stderr: string;
-  readonly answers: readonly (JsonValue | undefined)[];
+  readonly selected: SelectedResponse;
 }
 
 function answerOf(read: LoadedRead): JsonValue | undefined {
-  return read.answers.at(-1);
+  return read.selected.answer;
 }
 
 function loadRead(cellDir: string, record: ReadRecord): LoadedRead {
-  const answers = record.answers.map((answer) => {
-    if (!answer.complete || answer.status !== 200) return undefined;
+  const bodies = new Map<number, string>();
+  for (const answer of record.answers) {
+    if (!answer.complete || answer.status !== 200) continue;
     try {
-      return parsedJson(readFileSync(join(cellDir, answer.body_file), "utf8"));
+      bodies.set(answer.exchange, readFileSync(join(cellDir, answer.body_file), "utf8"));
     } catch {
-      return undefined;
+      continue;
     }
-  });
+  }
+  const stdout = readFileSync(join(cellDir, record.stdout_file), "utf8");
   return {
-    answers,
     record,
+    selected: consumedResponseOf(record, bodies, stdout),
     stderr: readFileSync(join(cellDir, record.stderr_file), "utf8"),
-    stdout: readFileSync(join(cellDir, record.stdout_file), "utf8"),
+    stdout,
   };
 }
 
@@ -788,19 +809,34 @@ async function runOne(
   stack: Stack,
   manifest: Manifest,
   provenance: Provenance,
-  read: ReadSpec
-): Promise<DispatchRun & { readonly command: string }> {
+  read: ReadSpec,
+  logicalRead: string,
+  consumedFile: string
+): Promise<
+  DispatchRun & { readonly command: string; readonly consumed: readonly ConsumedResponse[] }
+> {
   if (read.form === "v2") {
     const key = keyOf(read, manifest);
     const path = `/api/v2/issues/${encodeURIComponent(key)}/checks`;
     const started = performance.now();
     const response = await fetch(new URL(path, stack.proxy_url), {
-      headers: { Authorization: `Bearer ${agentToken}` },
+      headers: { Authorization: `Bearer ${agentToken}`, "x-results-logical-read": logicalRead },
     });
     const body = await response.text();
+    const consumed: ConsumedResponse[] = [
+      {
+        bytes: Buffer.byteLength(body),
+        exchange: Number(response.headers.get("x-results-exchange")),
+        logical_read: logicalRead,
+        sha256: createHash("sha256").update(body).digest("hex"),
+        status: response.status,
+      },
+    ];
+    writeFileSync(consumedFile, `${JSON.stringify(consumed[0])}\n`);
     return {
       code: response.ok ? 0 : 1,
       command: `GET ${path} with the shared agent token`,
+      consumed,
       stderr: response.ok ? "" : `${response.status} ${body.slice(0, 2000)}`,
       stdout: `${response.status} ${body.length} bytes\n`,
       wallMs: Math.round(performance.now() - started),
@@ -810,12 +846,23 @@ async function runOne(
   if (client === undefined) throw new Error(`provenance.json names no client ${read.client}`);
   const argv = argvOf(read, manifest);
   const run = await runDispatchCommand([join(client.dir, "bin", "dispatch")], argv, {
+    env: {
+      BUN_OPTIONS: `--preload=${join(import.meta.dir, "lib", "results-many-heads-consumed.ts")}`,
+      RESULTS_MANY_HEADS_CONSUMED_FILE: consumedFile,
+      RESULTS_MANY_HEADS_LOGICAL_READ: logicalRead,
+    },
     killAfterMs: 3 * clientBoundMs,
     session,
     token: agentToken,
     url: stack.proxy_url,
   });
-  return { ...run, command: `dispatch ${argv.join(" ")}` };
+  const consumed = existsSync(consumedFile)
+    ? readFileSync(consumedFile, "utf8")
+        .split("\n")
+        .filter((line) => line !== "")
+        .map((line) => JSON.parse(line) as ConsumedResponse)
+    : [];
+  return { ...run, command: `dispatch ${argv.join(" ")}`, consumed };
 }
 
 async function runReads(
@@ -829,13 +876,36 @@ async function runReads(
   await fixture(stack, "PUT", "/__fixture/requests", {});
   const firstExchange = (exchangesOf(stack.exchanges_dir).at(-1)?.n ?? 0) + 1;
   const logFrom = existsSync(stack.server_log) ? statSync(stack.server_log).size : 0;
+  const invocations = reads.map((read, index) => {
+    const label = reads.length === 1 ? name : `${name}-${index + 1}`;
+    return { label, logicalRead: randomBytes(12).toString("hex"), read };
+  });
   const [runs] = await Promise.all([
-    Promise.all(reads.map((read) => runOne(stack, manifest, provenance, read))),
+    Promise.all(
+      invocations.map(({ label, logicalRead, read }) =>
+        runOne(
+          stack,
+          manifest,
+          provenance,
+          read,
+          logicalRead,
+          join(stack.cell_dir, `${label}.consumed.jsonl`)
+        )
+      )
+    ),
     during === undefined ? Promise.resolve() : during(),
   ]);
   const settle = Date.now() + 30_000;
-  const open = () =>
-    exchangesOf(stack.exchanges_dir).some((each) => each.n >= firstExchange && !each.ended);
+  const open = () => {
+    const exchanges = exchangesOf(stack.exchanges_dir).filter((each) => each.n >= firstExchange);
+    const access = accessLinesOf(stack.server_log, logFrom);
+    return exchanges.some(
+      (each) =>
+        !each.ended ||
+        (/^\/api\/v[12]\/issues\/[^/]+\/(results|checks)(\?|$)/.test(each.path) &&
+          !access.some((line) => line.exchange === each.n))
+    );
+  };
   while (Date.now() < settle && open()) await Bun.sleep(250);
   const requests = await fixture(stack, "GET", "/__fixture/requests");
   const githubFile = `${name}.github-requests.json`;
@@ -857,6 +927,7 @@ async function runReads(
       bytes: each.bytes,
       complete: each.complete,
       exchange: each.n,
+      logical_read: each.logical_read,
       path: each.path,
       status: each.status,
     }));
@@ -871,15 +942,29 @@ async function runReads(
     repeated_keys: repeated,
     requests: numberOf(totals.requests) ?? 0,
   };
+  const belongs = new Set(invocations.map((each) => each.logicalRead));
+  const uncorrelated = {
+    access: access.filter(
+      (line) =>
+        !answers.some(
+          (answer) =>
+            answer.exchange === line.exchange && belongs.has(answer.logical_read ?? "")
+        )
+    ),
+    answers: answers.filter((answer) => !belongs.has(answer.logical_read ?? "")),
+  };
   return runs.map((run, index) => {
-    const read = reads[index] ?? mainRead("full");
-    const label = reads.length === 1 ? name : `${name}-${index + 1}`;
+    const invocation = invocations[index];
+    if (invocation === undefined) throw new Error(`no invocation for read ${index + 1}`);
+    const { label, logicalRead, read } = invocation;
+    const ownAnswers = answers.filter((answer) => answer.logical_read === logicalRead);
+    const ownExchanges = new Set(ownAnswers.map((answer) => answer.exchange));
     writeFileSync(join(stack.cell_dir, `${label}.stdout`), run.stdout);
     writeFileSync(join(stack.cell_dir, `${label}.stderr`), run.stderr);
     const client = provenance.clients[read.client];
     return {
-      access,
-      answers,
+      access: access.filter((line) => line.exchange !== null && ownExchanges.has(line.exchange)),
+      answers: ownAnswers,
       client: {
         integrity: client?.integrity ?? "",
         label: read.client,
@@ -888,11 +973,15 @@ async function runReads(
       },
       code: run.code,
       command: run.command,
+      consumed: run.consumed,
+      consumed_file: `${label}.consumed.jsonl`,
       form: read.form,
       github,
       issue: read.issue,
+      logical_read: logicalRead,
       stderr_file: `${label}.stderr`,
       stdout_file: `${label}.stdout`,
+      uncorrelated,
       wall_ms: run.wallMs,
     };
   });
@@ -1234,14 +1323,11 @@ function routesOf(cellDir: string, record: ReadRecord): JsonObject {
 
 function boundProblems(read: LoadedRead, routes: JsonObject, once: boolean): string[] {
   const problems: string[] = [];
-  const printed = read.stderr.trim() || read.stdout.trim();
   if (read.record.code !== 0) {
+    const printed = read.stderr.trim() || read.stdout.trim();
     problems.push(`${read.record.command} exited ${read.record.code}: ${printed.slice(0, 300)}`);
   }
-  if (read.record.wall_ms >= clientBoundMs) {
-    problems.push(`it took ${read.record.wall_ms} ms, past the client's ${clientBoundMs}`);
-  }
-  if (answerOf(read) === undefined) problems.push("its client got no complete 200 answer");
+  problems.push(...logicalReadProblems(read.record, read.selected, clientBoundMs));
   const listed = Object.keys(objectOf(routes.check_runs));
   if (listed.length > 0) {
     problems.push(
@@ -1436,19 +1522,25 @@ function judge(
   const first = loaded[0];
   const spec = cell.reads[0] ?? mainRead("full");
   const j = cell.judge;
+  if (loaded.length !== cell.reads.length) {
+    problems.push(`${loaded.length} logical reads recorded, want ${cell.reads.length}`);
+  }
   for (const read of loaded) {
     const answers = read.record.answers
       .map(
         (each) =>
-          `${each.status ?? "no status"} ${each.complete ? "complete" : "cut"} ${each.bytes} B`
+          `exchange ${each.exchange}: ${each.status ?? "no status"} ${each.complete ? "complete" : "cut"} ${each.bytes} B`
       )
       .join(", ");
     notes.push(
       `${read.record.command}: exit ${read.record.code} in ${read.record.wall_ms} ms; answer ${answers || "none"}; GitHub ${read.record.github.requests} requests, ${read.record.github.fetches} fetches, peak ${read.record.github.peak_in_flight} in flight`
     );
+    notes.push(
+      `logical read ${read.record.logical_read ?? "unrecorded"} consumed exchange ${read.selected.exchange ?? "unproven"}`
+    );
     for (const line of read.record.access) {
       notes.push(
-        `access: status=${line.status} elapsed_ms=${line.elapsed_ms} db_calls=${line.db_calls} bytes=${line.bytes}`
+        `access exchange=${line.exchange ?? "unrecorded"}${line.exchange === read.selected.exchange ? " consumed" : ""}: status=${line.status} elapsed_ms=${line.elapsed_ms} db_calls=${line.db_calls} bytes=${line.bytes}`
       );
     }
     const answer = answerOf(read);
@@ -1462,6 +1554,7 @@ function judge(
   if (j.kind === "oracle" || j.kind === "client-oracle") {
     for (const read of loaded) {
       const answer = answerOf(read);
+      problems.push(...read.selected.problems);
       if (read.record.code !== 0) {
         problems.push(
           `${read.record.command} exited ${read.record.code}: ${read.stderr.trim().slice(0, 300)}`
@@ -1581,14 +1674,15 @@ function judge(
           );
         }
       }
-    }
-    for (const [index, answer] of (first?.answers ?? []).entries()) {
-      if (answer === undefined) problems.push(`answer ${index + 1} is no complete 200`);
-      else if (wantAnswer !== undefined) {
+      const answer = answerOf(read);
+      if (answer !== undefined && wantAnswer !== undefined) {
         const diff = answerDiff(answer, wantAnswer);
-        lines.push(...diff.map((line) => `answer ${index + 1} ${line}`));
-        if (diff.length > 0)
-          problems.push(`answer ${index + 1} differs from ${j.to}'s: ${diffSummary(diff)}`);
+        lines.push(...diff.map((line) => `read ${index + 1} answer ${line}`));
+        if (diff.length > 0) {
+          problems.push(
+            `read ${index + 1}: the answer differs from ${j.to}'s: ${diffSummary(diff)}`
+          );
+        }
       }
     }
     if (lines.length > 0) writeFileSync(join(dir, "diff.txt"), `${lines.join("\n")}\n`);

@@ -61,6 +61,14 @@ func TestAHistoryDeadlineCutWritesNoPartialCommitPulls(t *testing.T) {
 	if read.err != nil || len(read.pulls.Heads) != 1 {
 		t.Fatalf("cut history: %d rows, %v", len(read.pulls.Heads), read.err)
 	}
+	if len(read.pulls.Failures) != 1 {
+		t.Fatalf("cut history retained %d failed reads, want one", len(read.pulls.Failures))
+	}
+	failure := read.pulls.Failures[0]
+	if failure.Repo != deliveryRepo || failure.Number != 8711 || failure.Head != h.headSHA() ||
+		!failure.CutByDeadline() || !errors.Is(failure.Err, cause) {
+		t.Errorf("history failure %+v, want %s#8711 at %s with the original deadline cause", failure, deliveryRepo, h.headSHA())
+	}
 	if report.Repo != deliveryRepo || report.Number != 8711 || report.Calls != 1 {
 		t.Errorf("stop report %+v, want one attempt of %s#8711", report, deliveryRepo)
 	}

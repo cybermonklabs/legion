@@ -95,7 +95,7 @@ func TestACancelledWaitGivesBackWhatItTook(t *testing.T) {
 		name                    string
 		pool, limit, own, other int
 	}{
-		{"the pool", 1, 2, 0, 1},
+		{"the pool", 1, 1, 0, 1},
 		{"the read cap", 2, 1, 1, 0},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -136,6 +136,9 @@ func TestACancelledWaitGivesBackWhatItTook(t *testing.T) {
 				for _, release := range releases {
 					release()
 				}
+				if held := len(read.Value(callSlotsKey{}).(callSlots).limit); held != 0 {
+					t.Fatalf("canceled wait leaked %d per-read calls", held)
+				}
 				release, err := TakeCallSlot(read)
 				if err != nil {
 					t.Fatal(err)
@@ -147,4 +150,17 @@ func TestACancelledWaitGivesBackWhatItTook(t *testing.T) {
 			})
 		})
 	}
+	t.Run("a canceled take of a free capacity", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		for range 64 {
+			capacity := make(chan struct{}, 1)
+			if err := takeCall(ctx, capacity); !errors.Is(err, context.Canceled) {
+				t.Fatalf("canceled take: %v", err)
+			}
+			if len(capacity) != 0 {
+				t.Fatal("a canceled take kept its capacity")
+			}
+		}
+	})
 }

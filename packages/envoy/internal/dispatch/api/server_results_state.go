@@ -55,16 +55,15 @@ func (s *server) resultsCalls() chan struct{} {
 
 func (s *server) resultsHistoryRead(ctx context.Context) (context.Context, context.CancelFunc) {
 	stop, cancel := s.clock().WithTimeoutCause(context.WithoutCancel(ctx), resultsHistoryTimeout, errResultsHistoryDeadline)
-	return delivery.WithHistoryDeadline(ctx, stop, nil), cancel
+	return delivery.WithHistoryDeadline(delivery.WithCallSlots(ctx, s.resultsCalls(), resultsReadCallCap), stop, nil), cancel
 }
 
 func (s *server) startResultsComputation(ctx context.Context) (context.Context, func(), error) {
-	read, cancel := s.resultsHistoryRead(ctx)
 	if err := s.takeResultsRead(ctx); err != nil {
-		cancel()
 		return nil, nil, err
 	}
-	return delivery.WithCallSlots(read, s.resultsCalls(), resultsReadCallCap), func() {
+	read, cancel := s.resultsHistoryRead(ctx)
+	return read, func() {
 		<-s.resultsReads
 		cancel()
 	}, nil

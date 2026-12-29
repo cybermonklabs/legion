@@ -488,11 +488,11 @@ func TestAnUnheadedWholeHistoryKeepsTheReadRepositoryIdentity(t *testing.T) {
 // TestAHeadIdentityWinsOverAnUnheadedWholeRead checks that delivery evidence never fills a head's missing ids.
 func TestAHeadIdentityWinsOverAnUnheadedWholeRead(t *testing.T) {
 	t.Parallel()
-	for _, identified := range []bool{false, true} {
-		t.Run(fmt.Sprintf("head identified %t", identified), func(t *testing.T) {
+	for _, headKind := range []string{"none", "missing ids", "disagreeing ids"} {
+		t.Run(headKind, func(t *testing.T) {
 			t.Parallel()
 			r := newWholeHistoryRig(t, 22562, true)
-			storeListedDelivery(t, r, &r.issues.bystander)
+			storeListedDelivery(t, r, nil)
 			if err := ForgetAttributionInputs(r.ctx, r.pool, gadgetsRepo, r.h.number); err != nil {
 				t.Fatal(err)
 			}
@@ -500,22 +500,46 @@ func TestAHeadIdentityWinsOverAnUnheadedWholeRead(t *testing.T) {
 			if err := NewReconcile(r.pool, r.client, events.NewBroker(), a).reconcileAttributionInputs(r.ctx); err != nil {
 				t.Fatal(err)
 			}
-			repositoryID, pullID := int64(0), int64(0)
-			if identified {
-				repositoryID, pullID = testRepositoryID(gadgetsRepo)+1, testPullRequestID(gadgetsRepo, r.h.number)
-			}
-			if err := UpsertPullRequestHead(r.ctx, r.pool, nil, PullRequestHead{
-				Repo: strings.ToUpper(gadgetsRepo), Number: r.h.number, HeadSHA: r.h.headSHA(), BaseRef: "main", State: "merged",
-				MergeCommitSHA: firstSourceMerge(r.h.number), AttributionComplete: true, AttributionSource: string(sourceNone),
-				PullRepositoryID: repositoryID, PullRequestID: pullID,
-			}); err != nil {
+			if _, err := r.pool.Exec(r.ctx, `update delivery_pull_requests set issue_key = null
+				where repo = $1 and number = $2`, gadgetsRepo, r.h.number); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := a.AttributePullRequests(r.ctx, r.pool, events.NewBroker(), AttributionResolveBatch); err != nil {
-				t.Fatal(err)
+			if row := deliveryReadOf(t, r.ctx, r.pool, gadgetsRepo, r.h.number); row.issue != "" || row.stale || !deliveryKeysMarkedAt(t, r, r.h.headSHA()) {
+				t.Fatalf("before the head write the delivery is %+v, whole keys %t; want nobody with current, proven inputs",
+					row, deliveryKeysMarkedAt(t, r, r.h.headSHA()))
 			}
-			if row := deliveryReadOf(t, r.ctx, r.pool, gadgetsRepo, r.h.number); row.issue != "" {
-				t.Errorf("the delivery row borrowed identity past its head and credits %q, want nobody", row.issue)
+			if headKind != "none" {
+				repositoryID, pullID := int64(0), int64(0)
+				if headKind == "disagreeing ids" {
+					repositoryID, pullID = testRepositoryID(gadgetsRepo)+1, testPullRequestID(gadgetsRepo, r.h.number)
+				}
+				if err := UpsertPullRequestHead(r.ctx, r.pool, nil, PullRequestHead{
+					Repo: strings.ToUpper(gadgetsRepo), Number: r.h.number, HeadSHA: r.h.headSHA(), BaseRef: "main", State: "merged",
+					MergeCommitSHA: firstSourceMerge(r.h.number), AttributionComplete: true, AttributionSource: string(sourceNone),
+					PullRepositoryID: repositoryID, PullRequestID: pullID,
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if row := deliveryReadOf(t, r.ctx, r.pool, gadgetsRepo, r.h.number); row.stale {
+				t.Fatal("the precedence witness became unread before the walk")
+			}
+			for range 2 {
+				if _, err := a.AttributePullRequests(r.ctx, r.pool, events.NewBroker(), AttributionResolveBatch); err != nil {
+					t.Fatal(err)
+				}
+				want := ""
+				if headKind == "none" {
+					want = r.issues.own
+				}
+				if row := deliveryReadOf(t, r.ctx, r.pool, gadgetsRepo, r.h.number); row.issue != want || row.stale {
+					t.Errorf("the stored walk left delivery %+v, want %q and current inputs", row, want)
+				}
+				if headKind != "none" {
+					if head := headReadOf(t, r.ctx, r.pool, strings.ToUpper(gadgetsRepo), r.h.number); head.issue != "" {
+						t.Errorf("the stored walk borrowed the delivery's identity and credited its head to %q, want nobody", head.issue)
+					}
+				}
 			}
 		})
 	}
@@ -529,7 +553,16 @@ func TestAnUnprovedWriteClearsTheWholeReadIdentity(t *testing.T) {
 		moves     bool
 	}{
 		{"commit keys", "attribution_commit_keys = array['unproved']", false},
+		{"same commit keys", "attribution_commit_keys = attribution_commit_keys", false},
 		{"trailer keys", "attribution_commit_trailer_keys = array['unproved']", false},
+		{"same trailer keys", "attribution_commit_trailer_keys = attribution_commit_trailer_keys", false},
+		{"body trailer keys", "attribution_body_trailer_keys = array['unproved']", false},
+		{"same body trailer keys", "attribution_body_trailer_keys = attribution_body_trailer_keys", false},
+		{"title keys", "attribution_title_keys = attribution_title_keys", false},
+		{"cited issues", "attribution_cited_issues = attribution_cited_issues", false},
+		{"branch keys", "attribution_branch_keys = attribution_branch_keys", false},
+		{"title-only keys", "attribution_title_only_keys = attribution_title_only_keys", false},
+		{"head repository", "attribution_head_repo = attribution_head_repo", false},
 		{"head", "attribution_keys_head = repeat('d', 40)", false},
 		{"base", "attribution_keys_base = 'another-base'", false},
 		{"version", "attribution_keys_version = 1", false},
@@ -575,8 +608,7 @@ func TestAnUnprovedWriteClearsTheWholeReadIdentity(t *testing.T) {
 	}
 }
 
-// TestAWholeReadMarkNamesOnlyItsPayloadPull checks exact row identity before storing GitHub ids.
-func TestAWholeReadMarkNamesOnlyItsPayloadPull(t *testing.T) {
+func TestAVerifiedHistoryNamesOnlyItsPayloadPull(t *testing.T) {
 	t.Parallel()
 	r := newWholeHistoryRig(t, 22564, true)
 	for _, row := range []struct {
@@ -589,9 +621,364 @@ func TestAWholeReadMarkNamesOnlyItsPayloadPull(t *testing.T) {
 		{"acme/another-repository", r.h.number, false},
 		{gadgetsRepo, r.h.number + 1, false},
 	} {
-		mark := wholeKeysMarkOf(row.repo, row.number, r.payload(t))
-		if (mark != nil) != row.want {
-			t.Errorf("whole mark for %s#%d present %t, want %t", row.repo, row.number, mark != nil, row.want)
+		payload := r.payload(t)
+		read, err := newVerifiedHistory(row.repo, row.number, payloadCommitHead(payload), heldIdentity(row.repo, row.repo, payload),
+			&payload, messagesOfCommits(r.h.history), nil, historyList, headCredit{})
+		if (err == nil) != row.want {
+			t.Errorf("verified history for %s#%d accepted %t, want %t: %v", row.repo, row.number, err == nil, row.want, err)
 		}
+		if err == nil && (!read.matches(row.repo, row.number, payload) ||
+			read.ids.repositoryID != payload.Base.Repo.ID || read.ids.pullID != payload.ID ||
+			read.at.sha != payload.Head.SHA || read.at.base != payload.Base.Ref) {
+			t.Errorf("the verified history lost its payload's identity or coordinates: %+v", read)
+		}
+	}
+	payload := r.payload(t)
+	payload.Merged, payload.MergedAt = false, nil
+	if _, err := newVerifiedHistory(gadgetsRepo, r.h.number, payloadCommitHead(payload), heldIdentity(gadgetsRepo, gadgetsRepo, payload),
+		&payload, messagesOfCommits(r.h.history), nil, historyList, headCredit{}); err == nil {
+		t.Error("an open payload certified a merged history")
+	}
+}
+
+func TestAStaleAttributionReadMarksNoEqualKeyProof(t *testing.T) {
+	t.Parallel()
+	for _, superseded := range []bool{false, true} {
+		t.Run(fmt.Sprintf("superseded %t", superseded), func(t *testing.T) {
+			t.Parallel()
+			r := newWholeHistoryRig(t, 22602, true)
+			storeListedDelivery(t, r, nil)
+			if err := ForgetAttributionInputs(r.ctx, r.pool, gadgetsRepo, r.h.number); err != nil {
+				t.Fatal(err)
+			}
+			rows, err := ListUnreadAttributionPullRequests(r.ctx, r.pool, attributionBackfillRows)
+			if err != nil || len(rows) != 1 {
+				t.Fatalf("list the unread delivery: %v, %v", rows, err)
+			}
+			var replaced atomic.Bool
+			if superseded {
+				r.h.fail = func(_ http.ResponseWriter, _ *http.Request, what string, page int) bool {
+					if what == "compare" && page == 2 && replaced.CompareAndSwap(false, true) {
+						facts := heldFacts(gadgetsRepo, gadgetsRepo, r.payload(t))
+						facts.Title, facts.CommitMessages = r.issues.bystander+": newer metadata", messagesOfCommits(r.h.history)
+						inputs := attributionInputsFrom(facts)
+						headRepo := gadgetsRepo
+						inputs.HeadRepo = &headRepo
+						if err := StoreAttributionInputs(r.ctx, r.pool, gadgetsRepo, r.h.number, rows[0].UpdatedAt, inputs, nil); err != nil {
+							t.Errorf("store the newer unproved inputs: %v", err)
+						}
+					}
+					return false
+				}
+			}
+			a := NewAttributor()
+			if err := NewReconcile(r.pool, r.client, events.NewBroker(), a).reconcileAttributionInputs(r.ctx); err != nil {
+				t.Fatal(err)
+			}
+			if superseded && !replaced.Load() {
+				t.Fatal("the read never reached the superseding write")
+			}
+			if marked := deliveryKeysMarkedAt(t, r, r.h.headSHA()); marked == superseded {
+				t.Errorf("whole-history proof present %t after superseded %t read; a skipped input write certifies nothing", marked, superseded)
+			}
+			for range 2 {
+				if _, err := a.AttributePullRequests(r.ctx, r.pool, events.NewBroker(), AttributionResolveBatch); err != nil {
+					t.Fatal(err)
+				}
+				want := r.issues.own
+				if superseded {
+					want = ""
+				}
+				if row := deliveryReadOf(t, r.ctx, r.pool, gadgetsRepo, r.h.number); row.issue != want {
+					t.Errorf("the stored walk credits %q, want %q; a losing read must not qualify newer inputs", row.issue, want)
+				}
+			}
+		})
+	}
+}
+
+func TestUnprovedHeadCreditWritesInvalidateWholeCertification(t *testing.T) {
+	t.Parallel()
+	for _, change := range []string{
+		"issue_key = issue_key",
+		"attribution_source = attribution_source",
+		"read_inputs_digest = read_inputs_digest",
+		"title = title",
+		"commit_keys = commit_keys",
+		"pull_repository_id = pull_repository_id",
+		"read_via = read_via",
+	} {
+		t.Run(change, func(t *testing.T) {
+			t.Parallel()
+			r := newWholeHistoryRig(t, 22604, true)
+			r.closed(t, "merge")
+			var before, after *int16
+			if err := r.pool.QueryRow(r.ctx, `select credit_origin from pull_request_heads where repo = $1 and number = $2`,
+				gadgetsRepo, r.h.number).Scan(&before); err != nil {
+				t.Fatal(err)
+			}
+			if before == nil || creditOrigin(*before) != creditWhole {
+				t.Fatalf("the accepted whole read has certificate %v, want whole-history credit", before)
+			}
+			if err := r.pool.QueryRow(r.ctx, `update pull_request_heads set `+change+`
+				where repo = $1 and number = $2 returning credit_origin`, gadgetsRepo, r.h.number).Scan(&after); err != nil {
+				t.Fatal(err)
+			}
+			if after != nil {
+				t.Fatalf("an unproved same-value write retained certificate %d", *after)
+			}
+			for range 2 {
+				if _, err := NewAttributor().AttributePullRequests(r.ctx, r.pool, events.NewBroker(), AttributionResolveBatch); err != nil {
+					t.Fatal(err)
+				}
+				r.wantBothRows(t, "after the unproved write and stored walk", r.issues.own)
+			}
+		})
+	}
+}
+
+func TestPartialHistoryCompletionDoesNotReplaceAChangedOrDeletedRow(t *testing.T) {
+	t.Parallel()
+	for _, deleted := range []bool{false, true} {
+		t.Run(fmt.Sprintf("deleted %t", deleted), func(t *testing.T) {
+			t.Parallel()
+			r := newWholeHistoryRig(t, 22605, true)
+			merged := firstSourceMerged
+			if err := UpsertPullRequest(r.ctx, r.pool, DeliveryPullRequest{
+				Repo: gadgetsRepo, Number: r.h.number, Title: "partial", URL: r.h.url(), Author: "octocat",
+				CreatedAt: &merged, MergedAt: &merged, Partial: true,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			var changed atomic.Bool
+			r.h.fail = func(_ http.ResponseWriter, _ *http.Request, what string, page int) bool {
+				if what == "compare" && page == 2 && changed.CompareAndSwap(false, true) {
+					if deleted {
+						if err := DeletePullRequest(r.ctx, r.pool, gadgetsRepo, r.h.number); err != nil {
+							t.Error(err)
+						}
+					} else if err := UpsertPullRequest(r.ctx, r.pool, DeliveryPullRequest{
+						Repo: gadgetsRepo, Number: r.h.number, Title: "newer complete row", URL: r.h.url(), Author: "octocat",
+						CreatedAt: &merged, MergedAt: &merged, IssueKey: &r.issues.bystander,
+					}); err != nil {
+						t.Error(err)
+					}
+				}
+				return false
+			}
+			if err := NewReconcile(r.pool, r.client, events.NewBroker(), NewAttributor()).reconcilePartialPullRequests(r.ctx); err != nil {
+				t.Fatal(err)
+			}
+			if !changed.Load() {
+				t.Fatal("completion did not reach the concurrent row change")
+			}
+			if deliveryKeysMarkedAt(t, r, r.h.headSHA()) {
+				t.Error("a superseded partial completion certified delivery proof")
+			}
+			n := count(t, r.ctx, r.pool, `select count(*) from delivery_pull_requests where repo = $1 and number = $2`, gadgetsRepo, r.h.number)
+			if deleted {
+				if n != 0 {
+					t.Error("completion recreated the deleted population row")
+				}
+			} else {
+				row, err := ScanPullRequest(r.pool.QueryRow(r.ctx, `select `+PullRequestColumns+`
+					from delivery_pull_requests where repo = $1 and number = $2`, gadgetsRepo, r.h.number))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if row.Title != "newer complete row" || creditedTo(row.IssueKey) != r.issues.bystander || row.Partial {
+					t.Errorf("completion replaced the newer row: %+v", row)
+				}
+			}
+			if n := count(t, r.ctx, r.pool, `select count(*) from events where type = $1 and payload->>'number' = $2`,
+				AttributionEventType, strconv.Itoa(r.h.number)); n != 0 {
+				t.Errorf("a superseded completion appended %d attribution events", n)
+			}
+		})
+	}
+}
+
+func TestAHistoryApplicationLeavesAnUnidentifiedExistingHeadDue(t *testing.T) {
+	t.Parallel()
+	for _, mismatch := range []bool{false, true} {
+		t.Run(fmt.Sprintf("mismatch %t", mismatch), func(t *testing.T) {
+			t.Parallel()
+			r := newWholeHistoryRig(t, 22606, true)
+			seedHistoryHead(t, r, false)
+			repositoryID, pullID := int64(0), int64(0)
+			if mismatch {
+				repositoryID, pullID = testRepositoryID(gadgetsRepo)+1, testPullRequestID(gadgetsRepo, r.h.number)
+			}
+			if _, err := r.pool.Exec(r.ctx, `update pull_request_heads
+				set pull_repository_id = nullif($3::bigint, 0), pull_request_id = nullif($4::bigint, 0)
+				where repo = $1 and number = $2`, gadgetsRepo, r.h.number, repositoryID, pullID); err != nil {
+				t.Fatal(err)
+			}
+			storeListedDelivery(t, r, &r.issues.bystander)
+			if err := ForgetAttributionInputs(r.ctx, r.pool, gadgetsRepo, r.h.number); err != nil {
+				t.Fatal(err)
+			}
+			a := NewAttributor()
+			if err := NewReconcile(r.pool, r.client, events.NewBroker(), a).reconcileAttributionInputs(r.ctx); err != nil {
+				t.Fatal(err)
+			}
+			if head := headReadOf(t, r.ctx, r.pool, gadgetsRepo, r.h.number); head.read {
+				t.Error("the unidentified existing head remained stamped read")
+			}
+			if deliveryKeysMarkedAt(t, r, r.h.headSHA()) {
+				t.Error("an unidentified existing head allowed delivery proof")
+			}
+			if row := deliveryReadOf(t, r.ctx, r.pool, gadgetsRepo, r.h.number); row.issue != r.issues.bystander || !row.stale {
+				t.Errorf("the rejected application changed delivery credit: %+v", row)
+			}
+			if n := count(t, r.ctx, r.pool, `select count(*) from events where type = $1 and payload->>'number' = $2`,
+				AttributionEventType, strconv.Itoa(r.h.number)); n != 0 {
+				t.Errorf("the rejected application appended %d attribution events", n)
+			}
+			if mismatch {
+				return
+			}
+			r.refresh(t)
+			if err := NewReconcile(r.pool, r.client, events.NewBroker(), a).reconcileAttributionInputs(r.ctx); err != nil {
+				t.Fatal(err)
+			}
+			r.wantBothRows(t, "after the authenticated identity refresh", r.issues.own)
+		})
+	}
+}
+
+func TestANewerShortBackfillCorrectsTheHeadUnderMainEventOrdering(t *testing.T) {
+	t.Parallel()
+	r := newWholeHistoryRig(t, 22607, false)
+	r.h.history = historyOfLength(r.h.number, 30, func(i int) string {
+		if i == 0 {
+			return "Work for " + r.issues.own
+		}
+		return fmt.Sprintf("step %d", i+1)
+	})
+	r.h.setUpdated("2026-11-28T13:00:00Z")
+	r.mainCredit(t, true)
+	storeListedDelivery(t, r, &r.issues.own)
+	r.h.body = "Dispatch: " + r.issues.bystander
+	r.h.setUpdated("2026-11-28T13:30:00Z")
+	if err := ForgetAttributionInputs(r.ctx, r.pool, gadgetsRepo, r.h.number); err != nil {
+		t.Fatal(err)
+	}
+	a := NewAttributor()
+	if err := NewReconcile(r.pool, r.client, events.NewBroker(), a).reconcileAttributionInputs(r.ctx); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if _, err := a.AttributePullRequests(r.ctx, r.pool, events.NewBroker(), AttributionResolveBatch); err != nil {
+			t.Fatal(err)
+		}
+		r.wantBothRows(t, "after the newer short backfill", r.issues.bystander)
+	}
+}
+
+func TestANoHeadWholeHistoryMoveIsRecordedOnlyOnce(t *testing.T) {
+	t.Parallel()
+	r := newWholeHistoryRig(t, 22608, true)
+	storeListedDelivery(t, r, &r.issues.bystander)
+	if err := ForgetAttributionInputs(r.ctx, r.pool, gadgetsRepo, r.h.number); err != nil {
+		t.Fatal(err)
+	}
+	a, broker := NewAttributor(), events.NewBroker()
+	if err := NewReconcile(r.pool, r.client, broker, a).reconcileAttributionInputs(r.ctx); err != nil {
+		t.Fatal(err)
+	}
+	for pass := range 3 {
+		if pass > 0 {
+			if _, err := a.AttributePullRequests(r.ctx, r.pool, broker, AttributionResolveBatch); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if n := count(t, r.ctx, r.pool, `select count(*) from events where type = $1 and payload->>'number' = $2
+			and payload->>'from' = $3 and payload->>'to' = $4`,
+			AttributionEventType, strconv.Itoa(r.h.number), r.issues.bystander, r.issues.own); n != 2 {
+			t.Errorf("pass %d has %d owner-move events, want exactly one on each issue", pass, n)
+		}
+	}
+}
+
+func TestAWholeCertificateUsesTheHeadCoordinatesTheWriteAccepted(t *testing.T) {
+	t.Parallel()
+	r := newWholeHistoryRig(t, 22609, true)
+	payload := r.payload(t)
+	now := time.Now()
+	if err := UpsertPullRequestHead(r.ctx, r.pool, nil, PullRequestHead{
+		Repo: gadgetsRepo, Number: r.h.number, HeadSHA: r.h.headSHA(), HeadRef: "topic", BaseRef: "release",
+		State:   "open",
+		EventAt: payload.UpdatedAt, CheckedAt: &now, AttributionComplete: true, AttributionSource: string(sourceNone),
+		PullRepositoryID: payload.Base.Repo.ID, PullRequestID: payload.ID,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	read, err := newVerifiedHistory(gadgetsRepo, r.h.number, payloadCommitHead(payload), heldIdentity(gadgetsRepo, gadgetsRepo, payload),
+		&payload, messagesOfCommits(r.h.history), nil, historyList, headCredit{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	attributed := headAttributionResult{source: string(sourceCommitMessage), issueKey: &r.issues.own,
+		complete: true, messages: read.messages, history: read}
+	head := headRow(gadgetsRepo, "", payload, attributed, &now)
+	head.FromEvent = true
+	if err := UpsertPullRequestHead(r.ctx, r.pool, nil, head); err != nil {
+		t.Fatal(err)
+	}
+	var base string
+	var origin *int16
+	if err := r.pool.QueryRow(r.ctx, `select base_ref, credit_origin from pull_request_heads where repo = $1 and number = $2`,
+		gadgetsRepo, r.h.number).Scan(&base, &origin); err != nil {
+		t.Fatal(err)
+	}
+	if base != "release" || origin != nil {
+		t.Errorf("the ambiguous write stored base %q and certificate %v; want release and no certificate", base, origin)
+	}
+}
+
+func TestACutCreditReplacementCannotUseAnotherPullsIdentity(t *testing.T) {
+	t.Parallel()
+	r := newWholeHistoryRig(t, 22610, true)
+	r.h.setUpdated("2026-11-28T13:00:00Z")
+	r.wantCutListStamp(t)
+	payload := r.payload(t)
+	attributed := headAttributionResult{source: string(sourceCommitMessage), issueKey: &r.issues.own,
+		complete: true, messages: messagesOfCommits(r.h.history)}
+	now := time.Now()
+	head := headRow(gadgetsRepo, "", payload, attributed, &now)
+	head.PullRepositoryID++
+	head.PullRequestID++
+	head.EventAt = new(time.Date(2026, 11, 28, 12, 30, 0, 0, time.UTC))
+	written, err := upsertPullRequestHead(r.ctx, r.pool, nil, head)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if written.applied {
+		t.Error("an older whole-credit write with another immutable identity reported applied")
+	}
+	if held := headReadOf(t, r.ctx, r.pool, gadgetsRepo, r.h.number); held.issue != r.issues.bystander {
+		t.Errorf("the mismatched whole-credit write replaced the stored owner with %q", held.issue)
+	}
+}
+
+func TestASameIssueRefreshInvalidatesDeliveryInputsItNoLongerRead(t *testing.T) {
+	t.Parallel()
+	r := newWholeHistoryRig(t, 22611, true)
+	const cited = "https://github.com/acme/gadgets/issues/22611"
+	r.h.body = "Fixes " + cited
+	r.closed(t, "merge")
+	r.h.body = ""
+	r.h.setUpdated("2026-11-28T13:30:00Z")
+	r.refresh(t)
+	if _, err := r.pool.Exec(r.ctx, `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'github')`,
+		r.issues.bystander, cited); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if _, err := NewAttributor().AttributePullRequests(r.ctx, r.pool, events.NewBroker(), AttributionResolveBatch); err != nil {
+			t.Fatal(err)
+		}
+		r.wantBothRows(t, "after the removed citation was linked and the stored walk", r.issues.own)
 	}
 }

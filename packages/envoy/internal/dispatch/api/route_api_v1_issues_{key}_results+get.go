@@ -209,8 +209,13 @@ var _ = declareRoute(routeDecl{
 		"that opened after the result was recorded.\n\n" +
 		"Dispatch asks GitHub for the commit's pull requests using GET " +
 		"/repos/{owner}/{repo}/commits/{sha}/pulls. It uses the stored result repository, or the check " +
-		"issue's repository if none is stored. A writer's read stores the heads GitHub returns. A read-only " +
-		"caller uses them only for that request. In legacy mode, at an open pull request's current head where GitHub lists " +
+		"issue's repository if none is stored. A writer's read stores the heads GitHub returns unless a history deadline " +
+		"cuts the read: a cut stores no heads or merge fields. A relevant cut supplies no request overlay and answers " +
+		"unknown with reason read_failed; a cut confined to closed, unmerged pull requests preserves the verdict. " +
+		"The cut certifies no answered hold and releases its claim for a healthy retry unless an independent failure " +
+		"also failed the discovery; that failure keeps the claim failed. A writer still ends the answered " +
+		"holds normal writes of the returned heads would end; a read-only caller changes no hold and uses uncut heads " +
+		"only for that request. In legacy mode, at an open pull request's current head where GitHub lists " +
 		"a GitHub Actions run of a check's name whose check suite holds no run in the listener's CI record, " +
 		"a writer's read also asks the CI reconcile for a whole read of that head " +
 		"(pull_request_heads.ci_read_whole_sha); a read-only caller's read asks none, and the merge gate's one read at a head asks none.\n\n" +

@@ -183,7 +183,6 @@ type attributionFacts struct {
 	commits        *commitKeys
 	pull           PullRequestKey
 	ids            pullIdentity
-	wholeKeys      *wholeKeysMark
 }
 
 type commitKeys struct {
@@ -423,8 +422,8 @@ var attributionRowColumns = attributionColumns{
 }
 
 func attributionStoredIdentity(column, delivered string) string {
-	return `coalesce((select coalesce(max(` + column + `), 0) from pull_request_heads h
-		where lower(h.repo) = lower(src.repo) and h.number = src.number having count(*) > 0),
+	return `coalesce((select coalesce(` + column + `, 0) from pull_request_heads h
+		where lower(h.repo) = lower(src.repo) and h.number = src.number order by h.repo collate "C" limit 1),
 		case when src.attribution_keys_version = ` + strconv.Itoa(wholeHistoryKeysVersion) + `
 			and src.attribution_keys_head is not null and src.attribution_keys_base is not null
 			and src.attribution_commit_keys is not null and src.attribution_commit_trailer_keys is not null
@@ -470,7 +469,11 @@ func attributionBatchQuery() string {
 		)
 		select src.repo, src.number, src.url, src.issue_key, src.updated_at, src.unread, src.attribution_head_repo, src.attribution_cited_issues,
 			p.key, p.source, p.rank, p.n, f.key, f.rank, f.n,
-			h.repo, h.issue_key, h.state, h.head_ref, h.attribution_complete, r.repo, r.issue_key
+			h.repo, h.issue_key, h.state, h.head_ref, h.attribution_complete, r.repo, r.issue_key,
+			coalesce(src.attribution_keys_version = ` + strconv.Itoa(wholeHistoryKeysVersion) + `
+				and src.attribution_keys_head = h.head_sha and src.attribution_keys_base = h.base_ref
+				and src.attribution_keys_repository_id = h.pull_repository_id
+				and src.attribution_keys_pull_request_id = h.pull_request_id, false)
 		from batch src
 			left join picked p on p.pr_repo = src.repo and p.pr_number = src.number
 			left join passed f on f.pr_repo = src.repo and f.pr_number = src.number
@@ -489,7 +492,8 @@ func spellingOrder(column, anchor string) string {
 
 func followedHeadJoin(alias string) string {
 	return `left join lateral (
-				select h.repo, h.issue_key, h.attribution_source, h.state, h.head_ref, h.attribution_complete, h.reopen_event_at
+				select h.repo, h.issue_key, h.attribution_source, h.state, h.head_ref, h.attribution_complete, h.reopen_event_at,
+					h.head_sha, h.base_ref, h.pull_repository_id, h.pull_request_id
 				from pull_request_heads h
 				where lower(h.repo) = lower(` + alias + `.repo) and h.number = ` + alias + `.number
 				order by ` + spellingOrder("h.repo", alias+".repo") + ` limit 1

@@ -33,7 +33,7 @@ func TestAHistoryCutStoresNothingAndNextReadGetsMainAnswer(t *testing.T) {
 		fmt.Fprintf(w, `{"token":"ghs_fake_77","expires_at":%q}`, time.Now().Add(pastTheRun).Format(time.RFC3339))
 	})
 	mux.HandleFunc(parityRepository, func(w http.ResponseWriter, _ *http.Request) {
-		fmt.Fprintf(w, `{"full_name":%q,"default_branch":"main"}`, parityRepo)
+		fmt.Fprintf(w, `{"id":%d,"full_name":%q,"default_branch":"main"}`, testRepositoryIDOf(parityRepo), parityRepo)
 	})
 	mux.HandleFunc(parityCommit, func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, headCommit) })
 	mux.HandleFunc(parityPulls, func(w http.ResponseWriter, _ *http.Request) {
@@ -42,7 +42,7 @@ func TestAHistoryCutStoresNothingAndNextReadGetsMainAnswer(t *testing.T) {
 			return
 		}
 		pull := func(number int, title string) string {
-			return fmt.Sprintf(`{"number":%d,"title":%q,"body":"","html_url":"https://github.com/%s/pull/%d","state":"open","merged":false,"updated_at":"2026-11-05T07:15:08Z","head":{"ref":"topic","sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main","repo":{"full_name":%q}}}`, number, title, parityRepo, number, headCommit, parityRepo, parityRepo)
+			return parityOpenPullTitled(number, headCommit, title)
 		}
 		fmt.Fprintf(w, `[%s,%s]`, pull(8711, issue+" first head"), pull(8712, "Tidy the build"))
 	})

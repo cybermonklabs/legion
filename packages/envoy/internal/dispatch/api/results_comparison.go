@@ -3,7 +3,6 @@ package api
 import (
 	"cmp"
 	"context"
-	"errors"
 	"log/slog"
 	"maps"
 	"slices"
@@ -204,7 +203,7 @@ func (c *comparisonReader) answer(ctx context.Context, check *displaymodel.Check
 func (c *comparisonReader) prefetchDefaultBranch(ctx context.Context, check displaymodel.CheckBlock, compared comparison) {
 	c.branchFetches = nil
 	if c.at != noCommitNamed || check.When == docs.CheckWhenBeforeMerge || compared.reason != "" ||
-		compared.unread != "" || compared.mergeUnread != "" ||
+		compared.unread != "" || compared.mergeUnread != "" || compared.branchMerge.cut ||
 		len(compared.bases) != 1 || compared.branchMerge.state == mergeAbsent {
 		return
 	}
@@ -836,7 +835,7 @@ func (c *comparisonReader) onNamedBranch(
 	if exactRefs[[3]string{strings.ToLower(walked), basis.Branch, result.CommitSHA}] {
 		answer = c.onExactBranch(ctx, walked, basis.Branch, result.CommitSHA)
 	} else {
-		answer = c.onBranch(ctx, walked, basis.Branch, result.CommitSHA)
+		answer = c.onBranch(ctx, walked, basis.Branch, result.CommitSHA, merge.cut)
 	}
 	if check.When == checkWhenAfterMerge && read == delivery.RepositoryUnseen &&
 		answer == delivery.BranchUnknown && merge.state != mergeUnknown {
@@ -982,10 +981,15 @@ func (c *comparisonReader) storeClaimed(ctx, recordOn context.Context, repo, sha
 	}
 	failed := readErr != nil || unattributedPast(pulls, sha, issue)
 	switch {
-	case errors.Is(storeErr, errResultsHistoryDeadline):
+	case pulls.Cut != nil:
+		logFailedDiscovery(repo, sha, pulls.Cut)
 		c.answers.Add(pulls)
-		claims.Release(repo, sha, claimed)
-		return commitDiscovery{learned: true, failed: failed, recheck: unattributedAt(pulls, sha)}
+		if readErr != nil || failedBesideHistoryCut(pulls, sha, issue) {
+			claims.Fail(repo, sha, claimed)
+		} else {
+			claims.Release(repo, sha, claimed)
+		}
+		return commitDiscovery{learned: true, failed: failed || pulls.Cut.Affects, recheck: !pulls.Cut.Affects && unattributedAt(pulls, sha)}
 	case storeErr != nil:
 		slog.Warn("dispatch: store the pull requests GitHub named for a result's commit",
 			"repo", repo, "commit", sha, "error", storeErr)
@@ -1057,6 +1061,10 @@ func (c *comparisonReader) answerAlone(ctx context.Context, repo, sha, issue str
 	}
 	c.answers.Add(pulls)
 	learned := len(pulls.Heads) > 0
+	if pulls.Cut != nil {
+		logFailedDiscovery(repo, sha, pulls.Cut)
+		return commitDiscovery{learned: true, failed: readErr != nil || pulls.Cut.Affects || unattributedPast(pulls, sha, issue)}
+	}
 	if readErr != nil {
 		logFailedDiscovery(repo, sha, readErr)
 		return commitDiscovery{learned: learned, failed: true}
@@ -1075,8 +1083,24 @@ func unattributedAt(pulls delivery.CommitPulls, sha string) bool {
 
 func unattributedPast(pulls delivery.CommitPulls, sha, issueKey string) bool {
 	return slices.ContainsFunc(pulls.Heads, func(head delivery.PullRequestHead) bool {
-		return (head.State == "open" || head.State == "merged") && head.HeadSHA != sha &&
-			!head.AttributionComplete && (head.IssueKey == nil || *head.IssueKey != issueKey)
+		return unattributedPastHead(head, sha, issueKey)
+	})
+}
+
+func unattributedPastHead(head delivery.PullRequestHead, sha, issueKey string) bool {
+	return (head.State == "open" || head.State == "merged") && head.HeadSHA != sha &&
+		!head.AttributionComplete && (head.IssueKey == nil || *head.IssueKey != issueKey)
+}
+
+func failedBesideHistoryCut(pulls delivery.CommitPulls, sha, issueKey string) bool {
+	return slices.ContainsFunc(pulls.Heads, func(head delivery.PullRequestHead) bool {
+		if !unattributedPastHead(head, sha, issueKey) {
+			return false
+		}
+		return !slices.ContainsFunc(pulls.Failures, func(failure delivery.PullRequestReadFailure) bool {
+			return strings.EqualFold(failure.Repo, head.Repo) && failure.Number == head.Number &&
+				failure.Head == head.HeadSHA && failure.CutByDeadline()
+		})
 	})
 }
 
@@ -1150,14 +1174,14 @@ func (c *comparisonReader) defaultBranchIn(ctx context.Context, repo string) (st
 	return branch, read
 }
 
-func (c *comparisonReader) onBranch(ctx context.Context, repo, branch, sha string) delivery.BranchAnswer {
+func (c *comparisonReader) onBranch(ctx context.Context, repo, branch, sha string, cut bool) delivery.BranchAnswer {
 	memo := [3]string{repo, branch, sha}
 	if compared, memoized := c.commits[memo]; memoized {
 		return compared.answer
 	}
 	var carry *delivery.BranchCarry
 	write := c.server.branchWrite()
-	if c.readOnly {
+	if c.readOnly || cut {
 		carry, write = &c.carried, nil
 	}
 	answer, stored := c.server.branches.ObserveCommitOnBranch(
