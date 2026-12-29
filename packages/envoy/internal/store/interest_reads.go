@@ -337,3 +337,10 @@ func (r *Registry) CountInterests(stopped bool) (int, error) {
 	}
 	return count, nil
 }
+
+// ZZForget drops sessionID's row from the copy, as a listener has it that has not read the row yet.
+func (r *Registry) ZZForget(sessionID string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.cache.Forget(sessionID)
+}
