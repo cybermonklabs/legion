@@ -1942,6 +1942,143 @@ test.each(["live", "on replay", "in earlier turns"])(
   }
 );
 
+test("tool calls and results that carry kinds, statuses, times and views draw as they do without them", async () => {
+  const html =
+    '<form><p>Ship it?</p><label><input type="radio" name="go" value="yes">Yes</label></form>';
+  const calls = [
+    {
+      argsText: JSON.stringify({ command: "ls -la" }),
+      toolCallId: "call-bash",
+      toolName: "bash",
+      described: {
+        kind: "execute",
+        startedAt: 201,
+        status: "in_progress",
+        view: { command: "ls -la", kind: "execute" },
+      },
+    },
+    {
+      argsText: JSON.stringify({ path: "notes.md" }),
+      toolCallId: "call-edit",
+      toolName: "edit",
+      described: { kind: "edit", startedAt: 202, view: { kind: "edit", path: "notes.md" } },
+    },
+    {
+      argsText: JSON.stringify({ html }),
+      toolCallId: "call-ask",
+      toolName: "ask",
+      described: {
+        kind: "question",
+        startedAt: 203,
+        status: "in_progress",
+        view: { kind: "question", question: { choices: ["Yes"], question: "Ship it?" } },
+      },
+    },
+  ] as const;
+  const results = [
+    {
+      output: "a.ts\nb.ts",
+      toolCallId: "call-bash",
+      toolName: "bash",
+      described: { endedAt: 210, status: "failed", view: { exitCode: 2, kind: "execute" } },
+    },
+    {
+      output: "Edited notes.md",
+      toolCallId: "call-edit",
+      toolName: "edit",
+      described: {
+        endedAt: 211,
+        status: "completed",
+        view: {
+          diff: {
+            files: [
+              {
+                hunks: [
+                  {
+                    lines: [
+                      { kind: "removed", text: "beta" },
+                      { kind: "added", text: "BETA" },
+                    ],
+                    newStart: 2,
+                    oldStart: 2,
+                  },
+                ],
+                path: "notes.md",
+              },
+            ],
+          },
+          kind: "edit",
+        },
+      },
+    },
+  ] as const;
+  const journal = (described: boolean): AgentStreamFrame[] => [
+    userFrame(1, 100, "Look around"),
+    {
+      kind: "message",
+      message: {
+        at: 200,
+        id: "a200",
+        parts: calls.map(({ described: fields, ...part }) => ({
+          ...part,
+          type: "tool-call" as const,
+          ...(described && fields),
+        })),
+        role: "assistant",
+        streaming: false,
+      },
+      seq: 2,
+      v: 1,
+    },
+    ...results.map(
+      ({ described: fields, output, toolCallId, toolName }, index): AgentStreamFrame => ({
+        kind: "tool-result",
+        result: {
+          at: 210 + index,
+          isError: toolName === "bash",
+          output,
+          toolCallId,
+          ...(described && fields),
+          toolName,
+        },
+        seq: 3 + index,
+        v: 1,
+      })
+    ),
+  ];
+  const drawn = async (described: boolean) => {
+    const user = userEvent.setup();
+    answeringView(journal(described));
+    const thread = await screen.findByTestId("agent-thread");
+    const rows = await within(thread).findAllByTestId("agent-tool-call");
+    expect(rows).toHaveLength(calls.length);
+    for (const row of rows) await user.click(within(row).getByRole("button"));
+    await within(thread).findAllByTestId("agent-tool-result");
+    const copy = thread.cloneNode(true);
+    if (!(copy instanceof HTMLElement)) throw new Error("the thread did not copy");
+    for (const each of copy.querySelectorAll("*")) {
+      for (const name of [
+        "aria-controls",
+        "aria-describedby",
+        "aria-labelledby",
+        "data-block-id",
+        "for",
+        "id",
+      ]) {
+        each.removeAttribute(name);
+      }
+    }
+    const markup = copy.innerHTML;
+    cleanup();
+    return markup;
+  };
+  const today = await drawn(false);
+  expect(today).toContain("Ship it?");
+  expect(today).toContain("a.ts\nb.ts");
+  expect(today).toContain("Edited notes.md");
+  expect(await drawn(true)).toBe(today);
+});
+
 test("trusted legacy Oh My Pi background results fold without inferring a status", async () => {
   const source = "Oh My Pi background result:";
   const body =
