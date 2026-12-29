@@ -242,13 +242,14 @@ func (l *rewriteListener) frames() []listenerFrame {
 }
 
 type rewriteRig struct {
-	t        *testing.T
-	handler  http.Handler
-	database *store.Store
-	served   *server
-	stand    *modeltest.Model
-	listener *rewriteListener
-	issue    string
+	t           *testing.T
+	handler     http.Handler
+	database    *store.Store
+	served      *server
+	endLifetime context.CancelFunc
+	stand       *modeltest.Model
+	listener    *rewriteListener
+	issue       string
 }
 
 func rewriteJSON(t *testing.T, body string, multiple bool, options ...map[string]string) string {
@@ -318,13 +319,14 @@ func newRewriteRigWith(t *testing.T, capabilities []string, options rewriteRigOp
 	if options.clock == nil {
 		options.clock = clock.Real()
 	}
+	lifetime, endLifetime := context.WithCancel(t.Context())
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
 		rewriteDefine: NewRewriteDefine(RewriteDefineConfig{Model: group, Rules: reviewer.DefaultRules}),
 		envoyURL:      listenerURL, envoyTimeout: 2 * time.Second, clock: options.clock, settle: options.settle, relay: true,
 		defineBound: options.defineBound, logger: options.logger, buildCommit: options.buildCommit,
-		testHooks: options.testHooks,
+		testHooks: options.testHooks, lifetime: lifetime,
 	})
-	rig := &rewriteRig{t: t, handler: handler, database: database, served: served, stand: stand, listener: listener}
+	rig := &rewriteRig{t: t, handler: handler, database: database, served: served, endLifetime: endLifetime, stand: stand, listener: listener}
 	rig.issue = createInteractionIssue(t, handler, "RWD", "Rewrite issue", "The store holds the held texts.\n").Key
 	return rig
 }
@@ -2074,10 +2076,7 @@ func TestARerunThatEndsBeforeItsModelCallKeepsNoCalls(t *testing.T) {
 	if kept := rig.runRow(id).calls; kept == "[]" {
 		t.Fatal("the first run kept no model call")
 	}
-	rig.served.detached.Stop()
-	if again := rig.rewrite(id); !again.Started {
-		t.Fatalf("the second press answered %+v, want a new run started", again)
-	}
+	rig.pressStopped(id)
 	if kept := rig.runRow(id).calls; kept != "[]" {
 		t.Fatalf("the second run, before its model call, reads calls %s, want [] and not the first run's", kept)
 	}

@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func (rig *rewriteRig) ageHeartbeat(id string, age time.Duration) {
@@ -29,10 +30,11 @@ func (rig *rewriteRig) ageHeartbeat(id string, age time.Duration) {
 
 func (rig *rewriteRig) pressStopped(id string) string {
 	rig.t.Helper()
-	rig.served.detached.Stop()
+	rig.endLifetime()
 	if pressed := rig.rewrite(id); !pressed.Started {
 		rig.t.Fatalf("the press answered %+v, want a run started", pressed)
 	}
+	testwait.Returns(rig.t, "the run the press started after the process's lifetime ended to end", rig.served.detached.Wait)
 	return rig.runRow(id).run
 }
 
