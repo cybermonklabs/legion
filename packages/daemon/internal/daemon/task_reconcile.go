@@ -1272,13 +1272,34 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 		// issue revision it read.
 		source, event = taskStopReadSource, fmt.Sprintf("stop:%s:%d", hint.Issue, hint.Revision)
 	}
-	if _, err := intake.ApplyFact(applyCtx, q.work.pool, source, event, fact, handlers...); err != nil {
+	applied, err := intake.ApplyFact(applyCtx, q.work.pool, source, event, fact, handlers...)
+	if err != nil {
 		if errors.Is(err, errTaskStopOutdated) {
 			q.work.log.Info("issue worker: a stop older than the issue's current run leaves that run", "issue", hint.Issue,
 				"seq", fact.Seq, "event_id", event)
 			return false, nil
 		}
 		return false, err
+	}
+	if applied.Duplicate && !recovered && resume && change.Reopened && snapshot.Parent == nil {
+		err := store.TransactScoped(applyCtx, q.work.pool, "start a second change for the same root reopen", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+			if err := store.LockAdmission(ctx, tx); err != nil {
+				return err
+			}
+			current, err := q.work.records.Issue(ctx, tx, fact.Key)
+			if err != nil || current == nil || current.ReadmittedSeq != fact.Seq {
+				return err
+			}
+			current.NextChange = 0
+			if err := q.work.engine.WriteIssue(ctx, tx, *current); err != nil {
+				return err
+			}
+			_, err = q.work.engine.StartRequestedChange(ctx, tx, fact.Key, workflow.RequestOf(fact), workflow.ChangePlace{Tree: fact.Key})
+			return err
+		})
+		if err != nil {
+			return false, err
+		}
 	}
 	if len(stoppedBeforeBind) != 0 {
 		if err := q.work.releaseUnstartedOutsideTasks(ctx, q.client, hint.Issue, stoppedBeforeBind); err != nil {
