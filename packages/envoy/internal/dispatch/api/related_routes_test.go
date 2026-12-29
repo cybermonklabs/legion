@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"fmt"
+	"html"
 	"net/http"
 	"net/url"
 	"slices"
@@ -88,7 +89,7 @@ func TestRelatedSuggestionPreservesANowPrivatePlanBinding(t *testing.T) {
 	publicRef := "dispatch://" + public + "/artifact/plan-md#b-public-input"
 	const publicProse = "ledger before assembly."
 	plan := createIssueDocument(t, rig.handler, consumer, "plan.md",
-		":::plan_task{#assemble role=\"implementer\" needs=\""+privateRef+" "+publicRef+"\"}\n"+
+		":::plan_task{#assemble role=\"implementer\" needs=\""+privateRef+" "+publicRef+"\" issue=\"dispatch://"+producer+"\"}\n"+
 			"Record the orrery "+publicProse+"\n:::\n")
 	settleServed(t, rig.served)
 	refreshTermStats(t, rig.database, brokerTestProject)
@@ -117,6 +118,9 @@ func TestRelatedSuggestionPreservesANowPrivatePlanBinding(t *testing.T) {
 			}
 			if !strings.Contains(part.text, privateRef) {
 				t.Errorf("%s lost the typed binding %q: %s", part.name, privateRef, part.text)
+			}
+			if !strings.Contains(html.UnescapeString(part.text), "dispatch://"+producer+`"`) {
+				t.Errorf("%s lost the typed issue attribute: %s", part.name, part.text)
 			}
 		}
 		assertPrivatePlanDetailsHidden(t, response.Body.String(), seesPrivate)

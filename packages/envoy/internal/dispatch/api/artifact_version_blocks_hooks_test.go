@@ -6,12 +6,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"html"
 	"maps"
 	"net/http"
 	"net/url"
 	"path/filepath"
 	"reflect"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -562,7 +562,7 @@ func TestSavedPlanVersionPreservesANowPrivateQualifiedNeed(t *testing.T) {
 	const introduction = "The delivery plan stays public."
 	const taskBody = "Assemble both inputs for delivery."
 	plan := createIssueDocument(t, rig.handler, consumer, "plan.md",
-		introduction+"\n\n:::plan_task{#assemble role=\"implementer\" needs=\""+privateRef+" "+publicRef+"\"}\n"+taskBody+"\n:::\n")
+		introduction+"\n\n:::plan_task{#assemble role=\"implementer\" needs=\""+privateRef+" "+publicRef+"\" issue=\"dispatch://"+privateIssue+"\"}\n"+taskBody+"\n:::\n")
 	editToVersion(t, rig.handler, plan.ID, 2, map[string]any{
 		"op": "replace", "find": taskBody, "with": "Deliver the assembled result.",
 	})
@@ -599,7 +599,7 @@ func TestSavedPlanVersionPreservesANowPrivateQualifiedNeed(t *testing.T) {
 				assertPrivatePlanDetailsHidden(t, response.Body.String(), seesPrivate)
 				checkText := func(part, text string) {
 					t.Helper()
-					for _, kept := range []string{introduction, taskBody, publicRef, privateRef} {
+					for _, kept := range []string{introduction, taskBody, publicRef, privateRef, "dispatch://" + privateIssue + `"`} {
 						if !strings.Contains(text, kept) {
 							t.Errorf("%s lost %q: %s", part, kept, text)
 						}
@@ -635,6 +635,9 @@ func TestSavedPlanVersionPreservesANowPrivateQualifiedNeed(t *testing.T) {
 					wantNeeds := privateRef + " " + publicRef
 					if got := attributes["needs"]; got != wantNeeds {
 						t.Errorf("consumer task needs = %q, want %q", got, wantNeeds)
+					}
+					if got, want := attributes["issue"], "dispatch://"+privateIssue; got != want {
+						t.Errorf("consumer task issue = %q, want %q", got, want)
 					}
 					if block.From < 0 || block.To > len(answer.Markdown) || block.From >= block.To ||
 						!strings.Contains(answer.Markdown[block.From:block.To], taskBody) {
@@ -794,6 +797,7 @@ func TestHistoricalPlanReadsPreserveANowPrivateQualifiedNeed(t *testing.T) {
 	t.Run("outsider-after-privacy-change", func(t *testing.T) { checkReads(t, scopedToken, false) })
 	t.Run("current-block-in-pinned-read", func(t *testing.T) {
 		const currentBody = "Recombine both inputs for a later delivery."
+		typedIssue := "dispatch://" + producer + `"`
 		latest := uploadDocument(t, rig.handler, owner, "plan.md",
 			introduction+"\n\n"+fmt.Sprintf(task, privateRef+" "+publicRef, producer, currentBody))
 		if latest.Artifact.ID != plan.ID || latest.Version.Number != 3 {
@@ -831,10 +835,8 @@ func TestHistoricalPlanReadsPreserveANowPrivateQualifiedNeed(t *testing.T) {
 					if !strings.Contains(part.text, privateRef) {
 						t.Errorf("%s lost the typed pointer %q: %s", part.name, privateRef, part.text)
 					}
-					if part.name == "current text" || part.name == "pinned text" {
-						if !strings.Contains(part.text, `issue="dispatch://`+producer+`"`) {
-							t.Errorf("%s lost the typed issue attribute: %s", part.name, part.text)
-						}
+					if !strings.Contains(part.text, typedIssue) {
+						t.Errorf("%s lost the typed issue attribute: %s", part.name, part.text)
 					}
 					assertPrivatePlanDetailsHidden(t, part.text, reader.seesPrivate)
 				}
@@ -858,13 +860,13 @@ func TestCurrentBlockAndSearchPreserveANowPrivatePlanBinding(t *testing.T) {
 	const oldBody = "Record the orrery ledger before assembly."
 	const oldWords = "ledger before assembly."
 	const currentBody = "Use the newer checklist before delivery."
-	const task = ":::plan_task{#make role=\"implementer\" needs=\"%s %s\"}\n%s\n:::\n"
+	const task = ":::plan_task{#make role=\"implementer\" needs=\"%s %s\" issue=\"dispatch://%s\"}\n%s\n:::\n"
 	owner := "/api/v1/issues/" + consumer
-	plan := createIssueDocument(t, rig.handler, consumer, "plan.md", fmt.Sprintf(task, privateRef, publicRef, oldBody))
+	plan := createIssueDocument(t, rig.handler, consumer, "plan.md", fmt.Sprintf(task, privateRef, publicRef, producer, oldBody))
 	settleServed(t, rig.served)
 	cut := databaseCut(t, rig.database)
 	awaitDatabasePast(t, rig.database, cut.Time())
-	updated := uploadDocument(t, rig.handler, owner, "plan.md", fmt.Sprintf(task, privateRef, publicRef, currentBody))
+	updated := uploadDocument(t, rig.handler, owner, "plan.md", fmt.Sprintf(task, privateRef, publicRef, producer, currentBody))
 	if updated.Artifact.ID != plan.ID || updated.Version.Number != 2 {
 		t.Fatalf("the second upload answered artifact %s version %d, want %s version 2",
 			updated.Artifact.ID, updated.Version.Number, plan.ID)
@@ -888,6 +890,9 @@ func TestCurrentBlockAndSearchPreserveANowPrivatePlanBinding(t *testing.T) {
 			}
 			if !strings.Contains(text, privateRef) {
 				t.Errorf("%s lost the typed pointer %q: %s", name, privateRef, text)
+			}
+			if !strings.Contains(html.UnescapeString(text), "dispatch://"+producer+`"`) {
+				t.Errorf("%s lost the typed issue attribute: %s", name, text)
 			}
 			assertPrivatePlanDetailsHidden(t, text, seesPrivate)
 		}
@@ -1052,13 +1057,10 @@ func TestCurrentDocumentReadsPreserveANowPrivatePlanBinding(t *testing.T) {
 				}
 				checkText := func(part, text string) {
 					t.Helper()
-					for _, expected := range []string{intro, body, publicRef, privateRef} {
+					for _, expected := range []string{intro, body, publicRef, privateRef, "dispatch://" + producer + `"`} {
 						if !strings.Contains(text, expected) {
 							t.Errorf("%s lost %q: %s", part, expected, text)
 						}
-					}
-					if part == "markdown" && !strings.Contains(text, `issue="dispatch://`+producer+`"`) {
-						t.Errorf("the live text lost the typed issue attribute: %s", text)
 					}
 				}
 				if read.markdown {
@@ -1134,7 +1136,7 @@ func TestSavingAReadPlanKeepsANeedItsReaderMayNotSee(t *testing.T) {
 	for i := range callers {
 		consumers[i] = rig.issue(t, brokerTestProject, "Consumer whose plan is saved again", nil)
 		plans[i] = createIssueDocument(t, rig.handler, consumers[i], "plan.md",
-			oldLine+"\n\n:::plan_task{#assemble role=\"implementer\" needs=\""+needs+"\"}\nAssemble the inputs.\n:::\n")
+			oldLine+"\n\n:::plan_task{#assemble role=\"implementer\" needs=\""+needs+"\" issue=\"dispatch://"+producer+"\"}\nAssemble the inputs.\n:::\n")
 	}
 	settleServed(t, rig.served)
 	rig.makePrivate(t)
@@ -1144,8 +1146,6 @@ func TestSavingAReadPlanKeepsANeedItsReaderMayNotSee(t *testing.T) {
 	requireTaken(t, "the authorized caller reads the producer",
 		rig.send(t, namingToken, http.MethodGet, producerPath, nil), http.StatusOK)
 
-	timestamp := regexp.MustCompile(`"\d{4}-\d{2}-\d{2}T[^"]+"`)
-	eventIDs := regexp.MustCompile(`"event_ids":\[\d+\]`)
 	answers := make([]string, len(callers))
 	for i, caller := range callers {
 		t.Run(caller.name, func(t *testing.T) {
@@ -1179,8 +1179,8 @@ func TestSavingAReadPlanKeepsANeedItsReaderMayNotSee(t *testing.T) {
 				t.Fatal(err)
 			}
 			answers[i] = strings.NewReplacer(consumers[i], "<issue>", plans[i].ID, "<document>").Replace(string(body))
-			answers[i] = timestamp.ReplaceAllString(answers[i], `"<time>"`)
-			answers[i] = eventIDs.ReplaceAllString(answers[i], `"event_ids":["<event>"]`)
+			answers[i] = readerTimePattern.ReplaceAllString(answers[i], "<time>")
+			answers[i] = readerEventIDsPattern.ReplaceAllString(answers[i], `"event_ids":["<event>"]`)
 
 			stored := rig.send(t, namingToken, http.MethodGet, "/api/v1/artifacts/"+plans[i].ID+"/versions/2?blocks=true", nil)
 			requireTaken(t, "read the saved version", stored, http.StatusOK)
@@ -1188,8 +1188,10 @@ func TestSavingAReadPlanKeepsANeedItsReaderMayNotSee(t *testing.T) {
 			if !strings.Contains(version.Markdown, newLine) || strings.Contains(version.Markdown, oldLine) {
 				t.Errorf("the save did not change the line: %s", version.Markdown)
 			}
-			if got := blockAttributes(onlyBlock(t, version, "plan_task"))["needs"]; got != needs {
-				t.Errorf("the saved task needs %q, want %q", got, needs)
+			attributes := blockAttributes(onlyBlock(t, version, "plan_task"))
+			if attributes["needs"] != needs || attributes["issue"] != "dispatch://"+producer {
+				t.Errorf("the saved task needs %q and names issue %q, want %q and the producer %s",
+					attributes["needs"], attributes["issue"], needs, producer)
 			}
 			refused := rig.send(t, caller.token, http.MethodPost, "/api/v1/issues/"+consumers[i]+"/artifacts", map[string]any{
 				"name": "plan.md", "content": strings.Replace(live.Markdown, oldLine, "A stale writer changes the date.", 1),
