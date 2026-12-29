@@ -121,7 +121,7 @@ func preSwitchRouteRead(t *testing.T, r *parentMatrixRig, github *githubtest.Cou
 }
 
 // requestsTo is how many of requests were a GET of a path that ends in path, compared without case.
-func requestsTo(requests []githubtest.Request, path string) int {
+func githubRequestsTo(requests []githubtest.Request, path string) int {
 	count := 0
 	for _, request := range requests {
 		if request.Method == http.MethodGet && strings.HasSuffix(strings.ToLower(request.Path), strings.ToLower(path)) {
@@ -175,16 +175,16 @@ func TestAPreSwitchResultsReadOfAParentsHeadListsTheForksCheckRunsAlone(t *testi
 				parent = preSwitchPass
 			}
 			answers, made := preSwitchRouteRead(t, r, github)
-			if listings := requestsTo(made, "/repos/"+matrixFork+"/commits/"+eachHeadH1+"/check-runs"); listings != 1 {
+			if listings := githubRequestsTo(made, "/repos/"+matrixFork+"/commits/"+eachHeadH1+"/check-runs"); listings != 1 {
 				t.Errorf("control: the read listed the fork's check runs in %d requests, want one page", listings)
 			}
 			if want := "subject " + stateLine(preSwitchFail); answers["fork"] != want {
 				t.Errorf("control: the fork's check reads %q, want %q from the fork's listing", answers["fork"], want)
 			}
-			if lookups := requestsTo(made, "/repos/"+matrixParent+"/installation"); lookups != 0 {
+			if lookups := githubRequestsTo(made, "/repos/"+matrixParent+"/installation"); lookups != 0 {
 				t.Errorf("the read looked up the parent's installation %d times, want none", lookups)
 			}
-			if listings := requestsTo(made, "/repos/"+matrixParent+"/commits/"+eachHeadH1+"/check-runs"); listings != 0 {
+			if listings := githubRequestsTo(made, "/repos/"+matrixParent+"/commits/"+eachHeadH1+"/check-runs"); listings != 0 {
 				t.Errorf("the read listed the parent's check runs in %d requests, want none", listings)
 			}
 			if want := "subject " + stateLine(parent); answers["parent"] != want {
@@ -272,7 +272,7 @@ func TestAResultsReadsWholeReadAtAnInstalledParentsHeadIsAnsweredFromTheFork(t *
 		t.Fatalf("control: before the whole read the fork's check is published %+v, want it not yes: the fork's record holds no run of %s", row, checkStatesJob)
 	}
 	_, routed := preSwitchRouteRead(t, r, github)
-	if listings := requestsTo(routed, "/repos/"+matrixFork+"/commits/"+eachHeadH1+"/check-runs"); listings != 1 {
+	if listings := githubRequestsTo(routed, "/repos/"+matrixFork+"/commits/"+eachHeadH1+"/check-runs"); listings != 1 {
 		t.Fatalf("control: the results read listed the fork's check runs in %d requests, want one page", listings)
 	}
 	if asked := ciReadWholeSHA(t, r.database, matrixParent, 70); asked != eachHeadH1 {
@@ -296,7 +296,7 @@ func TestAResultsReadsWholeReadAtAnInstalledParentsHeadIsAnsweredFromTheFork(t *
 		{matrixFork, "check-runs", 1}, {matrixFork, "check-suites", 1},
 		{matrixParent, "check-runs", 0}, {matrixParent, "check-suites", 0},
 	} {
-		if got := requestsTo(made, "/repos/"+listing.repo+"/commits/"+eachHeadH1+"/"+listing.what); got != listing.want {
+		if got := githubRequestsTo(made, "/repos/"+listing.repo+"/commits/"+eachHeadH1+"/"+listing.what); got != listing.want {
 			t.Errorf("the reconcile's whole read of %s#70 listed %s's %s at the head in %d requests, want %d", matrixParent, listing.repo, listing.what, got, listing.want)
 		}
 	}
