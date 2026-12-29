@@ -86,8 +86,7 @@ function flatten(issues: readonly ParseIssue[]): ParseIssue[] {
 }
 
 function place(probe: Record<string, unknown>, keys: readonly (string | number)[], value: unknown) {
-  const last = keys.at(-1);
-  if (last === undefined) return false;
+  if (keys.length === 0) return false;
   let cursor: Record<string | number, unknown> = probe;
   for (const key of keys.slice(0, -1)) {
     const held = cursor[key];
@@ -96,6 +95,7 @@ function place(probe: Record<string, unknown>, keys: readonly (string | number)[
     cursor[key] = next;
     cursor = next as Record<string | number, unknown>;
   }
+  const last = keys[keys.length - 1];
   if (cursor[last] !== undefined) return false;
   cursor[last] = value;
   return true;
