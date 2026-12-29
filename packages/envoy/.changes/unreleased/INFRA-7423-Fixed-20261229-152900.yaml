@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  When someone deleted part of an ask's question just after another person wrote it, the
+  ask could keep the old question, and the document got no new version, until the next
+  edit. Dispatch now settles such a deletion by itself, also when the issue closes right
+  after it.
+time: 2026-12-29T15:29:00Z
+custom:
+  Issue: INFRA-7423
