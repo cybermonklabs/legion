@@ -23,12 +23,8 @@ const (
 
 const readOldestUnsentSQL = `
 	select least(
-		(select min(created_at) from events
-		 where published_at is null and next_attempt_at is null
-		   and (payload ->> 'pending') is distinct from 'true'),
-		(select min(created_at) from events
-		 where published_at is null and next_attempt_at is not null
-		   and (payload ->> 'pending') is distinct from 'true'),
+		(select created_at from event_delivery_outstanding order by created_at, id limit 1),
+		(select created_at from outbox_task_reconciliation_queue order by created_at, id limit 1),
 		(select min(created_at) from delivery_intents where state = 'pending'),
 		(select min(received_at) from outbox_role_copy_expiries where settled_at is null))
 `

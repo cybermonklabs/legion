@@ -39,7 +39,7 @@ func (p *silentConnection) Probe(time.Duration) error {
 	return fmt.Errorf("bus: %w: the flush probe failed: %w", envoybustest.ErrUnavailable, natsgo.ErrTimeout)
 }
 
-const batchRecord = "update events e set"
+const batchRecord = "event_delivery_record("
 
 type recordPastItsTimeout struct {
 	statementTracer

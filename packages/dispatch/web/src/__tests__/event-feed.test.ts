@@ -2203,6 +2203,13 @@ test("references.published refreshes nothing and requests no reload", () => {
   expect(reloadsOnLive(incoming)).toEqual([]);
 });
 
+test("a stored target reconciliation is a known live event and refreshes its target reads", () => {
+  const incoming = eventsByType["workflow.task.dependency_changed"];
+  expect(reloadsOnLive(incoming)).toEqual([]);
+  const reads = refreshedReads(incoming);
+  expect(reads).toContain("detail");
+});
+
 test("a controller feed copy refreshes no reads and requests no reload", () => {
   const incoming = eventsByType["controller.feed"];
   expect(eventRefreshTargets(incoming, "alice")).toEqual([]);
@@ -2518,6 +2525,7 @@ const eventsByType: Record<EventType, DispatchEvent> = {
     receipt: "receipt-1",
   }),
   "workflow.task.changed": event("workflow.task.changed", { task: "review" }),
+  "workflow.task.dependency_changed": event("workflow.task.dependency_changed", { pending: true }),
   "workflow.task.github_readiness.changed": event("workflow.task.github_readiness.changed", {
     repository: "example/widgets",
     number: 7,

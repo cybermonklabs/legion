@@ -312,7 +312,7 @@ func TestTheScopeSubjectCarriesACopysProjectsAcrossTheRelayToItsSocket(t *testin
 			"id": commentID, "author": author, "body": "Dispatch reopened this issue because " + hidden + " is open.",
 		})
 		event.Actor = author
-		item, _, err := outbox.Envelope(event, "")
+		item, _, err := outbox.Envelope(event, "", model.ProjectPublic)
 		if err != nil {
 			t.Fatal(err)
 		}

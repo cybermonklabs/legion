@@ -69,7 +69,7 @@ func TestEveryDispatchSubjectParsesUnderAContractsRow(t *testing.T) {
 			event := owner.event
 			event.ID, event.Type, event.CreatedAt = 1, eventType, fixtureTime
 			event.Payload = map[string]any{"id": "00000000-0000-0000-0000-000000000030", "issue": "ACME-7"}
-			_, subjects, err := Envelope(event, "spec")
+			_, subjects, err := Envelope(event, "spec", model.ProjectPublic)
 			if err != nil {
 				t.Fatalf("the envelope of a %s on %s: %v", eventType, owner.name, err)
 			}

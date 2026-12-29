@@ -770,6 +770,7 @@ const streamDuplicateWindow = contracts.DeliveryDuplicateWindow
 var streamSubjects = []string{
 	"notifications.agent.>",
 	DispatchTopicPrefix + ">",
+	contracts.PrivateDispatchIssueSubjects,
 	"notifications.github.>",
 	"notifications.slack.>",
 	"notifications.legion.>",
@@ -987,20 +988,9 @@ func StreamCarriedSubjects() []string {
 	return slices.Clone(streamCarriedSubjects)
 }
 
-// StreamCaptures reports whether the stream retains a publish to topic: some subject this binary
-// compiles into the stream matches it. Every such subject is a literal prefix followed by `.>`
-// (TestEveryStreamSubjectIsALiteralPrefixAndWildcard), which matches a literal topic exactly when
-// the topic extends that prefix by at least one token, so no subject is split. A topic is read
-// literally: a `*` or `>` in it is a character of the topic, not a wildcard, which is what nats.go
-// publishes it as.
+// StreamCaptures reports whether a compiled stream filter retains a publish to topic.
 func StreamCaptures(topic string) bool {
-	for _, subject := range streamCarriedSubjects {
-		prefix := strings.TrimSuffix(subject, ">")
-		if len(topic) > len(prefix) && strings.HasPrefix(topic, prefix) {
-			return true
-		}
-	}
-	return false
+	return subjectsCapture(streamCarriedSubjects, topic)
 }
 
 func subjectsCapture(subjects []string, topic string) bool {
@@ -1028,10 +1018,7 @@ func readStreamSubjects(js nats.JetStreamContext) ([]string, error) {
 	return info.Config.Subjects, nil
 }
 
-// streamConfigGeneration is stamped on the stream by every write of this build. From this
-// generation the writer keeps allow_batched as the stream holds it, which a writer of a lower
-// generation drops, so such a writer leaves the stream alone (newerBuild).
-const streamConfigGeneration = 10
+const streamConfigGeneration = 12
 
 const streamGenerationKey = "dispatch.stream-generation"
 

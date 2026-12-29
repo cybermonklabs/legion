@@ -81,6 +81,12 @@ func frameAnswerUnknownVerdict() frameVerdict {
 func frameGivesBack() frameVerdict { return frameVerdict{action: frameGiveBack} }
 
 func edgeFrameVerdict(repositories *edgeRepositories, projects []string, scope copyScope) frameVerdict {
+	if verdict, private := privateRecordVerdict(scope, projects); private {
+		if verdict.reason == withheldPrivateProject {
+			verdict.reason = withheldProjectNotHeld
+		}
+		return verdict
+	}
 	text := scope.text
 	if text.TopicErr != nil {
 		return frameUnread(text.TopicErr)

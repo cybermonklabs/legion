@@ -363,6 +363,18 @@ The three share one module, which pins their dependency versions, and one image;
 
 - Dispatch delivers and retries a comment's mentions, role mentions included, so a sender adds no liveness check or relay.
 
+- The outbox sends a Legion plan or step record on exactly one record subject, chosen by the stored visibility of its issue's project: the public record subject for a public project, its private form for a private one.
+  A record whose project has no stored visibility is an error that is tried again, never a public send.
+  A record read before the visibility changed can finish on the earlier subject, and a subject already stored is not rewritten.
+  Issue events use both owner subject forms within the stored project's private wrapper when that project is private, with no public copy.
+  Dependency wake subjects depend on target visibility alone.
+  A private source in a different project appends genuine target-owned reconciliation work with a durable internal association; its receipt and time come from that event.
+  The event advances the target issue's sequence, history and update time, can reorder lists and can invalidate a conditional write.
+  It carries no source metadata, but its time still reveals target reconciliation.
+  Source eligibility and each foreign pair's legacy or target send mode are committed before publication and survive restart.
+  Older publishers exclude pending target rows; activation must separately exclude old writers, publishers and their outstanding sends.
+  Both daemon intake modes, session filters and strict listener readers accept that private lane only for its authorized project.
+
 - The outbox sends one owner's consecutive plain publishes to one destination (its topic family, a session, or an issue that a change of the owner wakes) as one JetStream fast batch with gaps refused, up to `DISPATCH_OUTBOX_LANE_WINDOW` sends (200 by default), so a commit of many events costs a few round trips for each destination, not one per event.
   A role forward and a delivery intent go one at a time, and a session's copy or a wake enters a batch only once the topic publish of the owner's event before it has landed.
   The stream stores a batch in its order and never past a missing or refused message, and each of these lines of sends has one batch in flight: the rest of a stopped batch goes again one at a time in the same pass, before the line's next batch, so a failed send keeps the owner's order.
@@ -376,6 +388,28 @@ The three share one module, which pins their dependency versions, and one image;
   Events it had read before the pause can still go out, which is why the record compares the take too.
   An event of which a fast batch's answer covered any subject is marked published, and that subject recorded as reached and as a delivery in the graph, only while the row still records the turn's take, since a later take may have sent the event again meanwhile; a single publish's answer is recorded whoever holds the hold.
   Every plain publish that can go in a batch takes its message id from the bus (`bus.StoredMsgID`), and a fast batch takes envelopes alone, so no caller names an id there: a resend is a repeat while the stream's 72-hour duplicate window (`contracts.DeliveryDuplicateWindow`) holds that id.
+
+- Event delivery state lives in `event_delivery_state`, one row keyed by the immutable event id.
+  Its only index is the primary key, so changing a delivery value can use a HOT update; an unchanged outcome writes no row.
+  `event_delivery_queue` holds only outstanding events and their owner, feed lane, creation time and retry time.
+  `event_delivery_publications` holds the publication keys of people's words for recipient catch-up and session-answer cursors.
+  Readers use `event_delivery`, `event_delivery_outstanding` and `event_delivery_published`; state-row presence chooses the delivery values, preserving a null owed snapshot.
+  Pending commands stay outside the queue, and events complete on insert never enter it.
+  Mapped pending target reconciliations use `outbox_task_reconciliation_queue`, whose membership and retry schedule follow authoritative delivery state.
+  The mapping insert schedules its target in the same transaction, and completed targets leave that queue without changing the event.
+  Its source and target foreign keys remove mappings and queue rows when the event log is deleted or truncated.
+  The append writes state in its transaction, and a keyed bridge copies an older build's event writes in that same transaction.
+  The `seed-event-delivery-state` boot repair copies at most 500 rows per transaction below the safe event horizon and resumes its stored cursor after a restart.
+  The migration records the highest legacy event id after waiting for earlier event writers, and seeding finishes only through that fixed watermark.
+  During seeding the views include legacy rows with no state, so publication and recipient catch-up continue.
+  Settlement locks events before state while compatibility writes are enabled, and state alone in the later phase; rows are locked in event-id order.
+  Its state, queue, recipient and graph changes share one SQL statement, so a failed settlement records none of them.
+  Single acknowledgements and refusals can be recorded after a lost take; batched acknowledgements, scheduling and owed snapshots require the current take.
+  A late recipient row is accepted only while the event remains unpublished, so it cannot appear below the recipient catch-up cursor.
+  Rollout keeps `legacy_writes = true` in this release and mirrors changed delivery values to the old columns for rolling readers and image rollback.
+  A release after the last legacy reader may disable those writes only once seeding is complete and no legacy writer or rollback target remains.
+  At least one further release keeps the bridge and old columns; their later removal also retires the old event indexes through the store's index retirement mechanism.
+  A rollback from state-only mode must reconcile the old columns before starting a legacy build.
 
 - The outbox sends on a NATS connection of its own.
   Only a process that runs the `worker` role opens it, so an inbox that the server refuses holds back no `api` or `rooms` process.
@@ -502,6 +536,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - The listener's stream writer keeps the JetStream fast-batch setting (`allow_batched`) of `ENVOY_NOTIFICATIONS` as the stream holds it, and keeps atomic batches off.
   It does so through the client's own JetStream context, whose every wrapper forwards the writer's capability.
   Fast batches go only where the setting is on.
+
+- At startup, a shared listener logs ClickHouse's durable filters and the notification stream's subjects read from the server after its durable check, including a start that changes nothing.
+  The line reports whether the stream captures the private record family, and unread values remain `unknown`, including when the consumer grant is refused or unread.
+  Edge and host listeners do not manage that durable.
 
 - The notification stream's four end readers (`NextStoredMessage`, `FirstStoredMessageSince`, `LastStoredMessage` and `LastStoredSequence`) answer `nats.ErrMsgNotFound` or zero only when the leader lists no message the read requested, and a listed message they cannot read twice is `bus.ErrUnreadableSubject`, which callers in the listener, Dispatch's outbox and the session reaper treat as an unfinished read.
   `StoredSubjects`, which lists the subjects a lane holds, follows the same rule: an answer that is not the leader's, or that lists fewer subjects than it counts, is an error, so a subject missing from its list held nothing at or below the stream sequence that the answer names.

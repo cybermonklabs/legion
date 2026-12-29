@@ -630,7 +630,11 @@ func TestScopedDaemonPrivateLanesStartAfterTheirLegacyFloors(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	old, err := stream.CreateConsumer(ctx, dispatchConsumerConfig(spec, []string{spec.Project}))
+	legacy := dispatchConsumerConfig(spec, []string{spec.Project})
+	legacy.FilterSubjects = slices.DeleteFunc(legacy.FilterSubjects, func(subject string) bool {
+		return strings.HasPrefix(subject, "private.")
+	})
+	old, err := stream.CreateConsumer(ctx, legacy)
 	if err != nil {
 		t.Fatal(err)
 	}

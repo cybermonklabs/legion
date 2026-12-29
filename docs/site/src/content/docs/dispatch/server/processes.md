@@ -344,6 +344,10 @@ A protection in the server's code, such as a generation, a hold or a lock, works
 
 Generation 9's retention durable covers every notification subject, including the GitHub continuous integration references and receipts that sessions read on their usual consumer.
 Generation 10 keeps the stream's `allow_batched` as the stream holds it, which a writer of generation 9 drops, and its retention durable `keep-to-max-age-g10` replaces `keep-to-max-age-g9`.
+Generation 11 captures private Legion records, and generation 12 also captures private issue events and dependency wakes.
+An owning listener raises the stream in place and creates `keep-to-max-age-g12` before retiring the older retention durables.
+The publisher's grant must allow both private families before those events are sent.
+The shared listener adds private issue coverage to ClickHouse's existing durable in place and preserves its acknowledgement progress and other settings.
 An owning build leaves a stream stamped with a higher generation than its own as it is (`keepStream`).
 
 ## Native GitHub cost receipts

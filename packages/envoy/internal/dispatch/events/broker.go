@@ -208,8 +208,19 @@ func (b *Broker) QueueAppendWithLogins(batch *store.WriteBatch, e model.Event, l
 				case when $8::boolean then now() end)
 			returning id, seq, created_at, `+storedLogins+` as thread_logins, `+storedClosedAt+` as closed_at,
 				`+storedRankRevision+` as rank_revision, `+storedUnmet+` as unmet_blockers
+		), delivery as (
+			insert into event_delivery_state (id, published_at)
+			select id, case when $8::boolean then created_at end from appended
+			on conflict (id) do nothing
 		), marked as (
 			insert into event_recipients_written (event_id) select id from appended
+		), wake_source as (
+			insert into outbox_task_wake_sources (event_id)
+			select id from appended
+			where $4 in ('workflow.task.changed', 'workflow.task.github_readiness.changed',
+				'workflow.report.accepted', 'plan.recorded', 'issue.closed',
+				'issue.pull_request_attribution_changed', 'pull_request.finalized')
+			   or ($4 = 'issue.updated' and $6::jsonb->'changed' ?| array['status', 'blocked_by'])
 		), issue as (
 			update issues set last_seq = appended.seq, last_event_at = appended.created_at, last_event_at_seq = appended.seq,
 				updated_at = greatest(issues.updated_at, appended.created_at)
@@ -461,7 +472,7 @@ func Quiet(e model.Event) bool {
 		"user_thread_state.updated", "decision.kept", "priority.updated",
 		"project.access_changed", "access_group.changed", "issue.role_holders_changed", "project.controller_changed",
 		"deploy.written", "merge_bot.group_recorded", "merge_window.stack_lending_changed", model.GitHubRepositoryInvalidatedEvent,
-		model.StepRecordedEventType, model.PlanRecordedEventType, model.IssueEligibilityChangedEventType:
+		model.StepRecordedEventType, model.PlanRecordedEventType, model.IssueEligibilityChangedEventType, contracts.TaskDependencyChangedEvent:
 		return true
 	case "ask.edited":
 		if quietAskEdit(e.Payload) {

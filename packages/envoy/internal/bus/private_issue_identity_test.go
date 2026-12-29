@@ -1,0 +1,33 @@
+package bus
+
+import (
+	"testing"
+
+	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+)
+
+func TestPrivateIssueMessageIdentityAgreesWithItsPublicFormAndFastBatch(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ topic, identity string }{
+		{"private.BB.notifications.dispatch.issue.BB-1.issue.updated", "notifications.dispatch.issue.BB-1.issue.updated"},
+		{"private.BB.notifications.dispatch.issue.BB.BB-1.issue.updated", "notifications.dispatch.issue.BB.BB-1.issue.updated"},
+		{"private.BB.notifications.dispatch.issue.BB.BB-1.workflow.task.dependency_changed", "notifications.dispatch.issue.BB.BB-1.workflow.task.dependency_changed"},
+		{"private.BB.notifications.dispatch.record.BB.BB-1.plan.recorded", "private.BB.notifications.dispatch.record.BB.BB-1.plan.recorded"},
+		{"private.AA.notifications.dispatch.issue.BB.BB-1.issue.updated", "private.AA.notifications.dispatch.issue.BB.BB-1.issue.updated"},
+	} {
+		item := contracts.Envelope{Source: "dispatch", EventID: "dispatch-17", Topic: row.topic, Payload: "{}"}
+		want := "dispatch-17:" + row.identity
+		if got := StoredMsgID(item); got != want {
+			t.Errorf("single identity for %s = %q, want %q", row.topic, got, want)
+		}
+		message, err := batchMessage(item)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := message.Header.Get(nats.MsgIdHdr); got != want || message.Subject != row.topic {
+			t.Errorf("batch for %s = %s under %q, want same subject under %q", row.topic, message.Subject, got, want)
+		}
+	}
+}

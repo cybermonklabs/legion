@@ -41,6 +41,7 @@ func TestACommittedEventCountsUnderItsTypeOrOther(t *testing.T) {
 		name, eventType, label string
 	}{
 		{"a type Dispatch writes", "issue.created", "issue.created"},
+		{"a stored target reconciliation", "workflow.task.dependency_changed", "workflow.task.dependency_changed"},
 		{"a type Dispatch does not write", "issue.renamed_by_a_later_release", otherEventType},
 	} {
 		t.Run(row.name, func(t *testing.T) {

@@ -21,12 +21,6 @@ type shadow struct {
 // what it needs of another table at the cut it reads from public.events itself. It is an array,
 // so that Bind marks the tables a statement names in an array of its length, with no allocation.
 var shadows = [...]shadow{
-	// An event exists at the cut when the transaction that wrote it began at or before the cut:
-	// created_at is that transaction's start. The index events_created_at (created_at, id) holds
-	// the events at the cut in its first key. The outbox columns stay as the row holds them
-	// now. No cut read uses refused_destinations. Session answers counts a row of
-	// event_recipients that the write did not write at the event's commit only where the event's
-	// published_at is at or before the cut (CutReadTables).
 	{Table: "events", Definition: createdByTheCut("events")},
 	{Table: "issues", Definition: issuesShadow},
 	{Table: "delivery_rank_issue_revisions", Definition: deliveryRankIssueRevisionsShadow},
@@ -450,6 +444,8 @@ var CutReadTables = map[string]string{
 		"where document_indexed_versions holds that version.",
 	"document_indexed_versions": "Only whether the document's version at the cut is indexed.",
 	"document_search":           "Only the documents whose newest version at the cut is their present newest version.",
+	"event_delivery_state": "Only published_at of the event that the events shadow gives at the cut, looked up by its id. " +
+		"A recipient row not written at commit counts only where that publication is at or before the cut (sessionanswers' recipientsArm).",
 	"event_recipients": "Only the rows of an event that the events shadow gives at the cut, joined to it by the event's id, " +
 		"each where the write wrote it at the event's commit (at_commit), or else where the event's published_at is at or before the cut, " +
 		"whenever the outbox's lookup path or the catch-up pass wrote that row, and nothing deletes a row a read can list " +

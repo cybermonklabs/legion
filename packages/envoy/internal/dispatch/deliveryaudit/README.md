@@ -12,6 +12,9 @@ sessions they were owed to (sjawhar/legion#2366):
   reached when the outbox published it, and `refused_destinations`, the subjects it could not send
   to, each with its reason.
 
+Delivery values come from `event_delivery`, which selects the keyed state row when present and the legacy event columns during seeding.
+The output columns stay the same across rollout phases.
+
 Neither script writes. Each run below is one read-only transaction anyway, so a mistake cannot
 write. `envoy-dispatch delivery-audit` runs the scripts this binary embeds; psql runs the files
 here, and `-q` keeps psql's `SET` line out of the CSV. Each script opens with

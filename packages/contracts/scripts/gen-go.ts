@@ -1454,8 +1454,9 @@ func LegacyDispatchIssueSubject(issueKey, typ string) string {
 // DispatchRecordSubject names a Legion record of a run of an issue (step.recorded, plan.recorded)
 // under the issue's project and then its key
 // (notifications.dispatch.record.ACME.ACME-12.step.recorded): a row of Dispatch's event log that
-// no issue owns, which the outbox publishes on this family alone, and which no Legion daemon's
-// durable filter takes. It takes any type, since this package cannot import model: the outbox's
+// no issue owns. The outbox uses this public family for a public project and its private project
+// wrapper for a private project. No Legion daemon's durable filter takes records. It takes any type,
+// since this package cannot import model: the outbox's
 // envelope (internal/dispatch/outbox) refuses a record row of a type outside
 // model.RecordEventTypes. Generated from dispatchRecordSubject in packages/contracts, so the two
 // languages write one name.

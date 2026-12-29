@@ -740,7 +740,11 @@ func (o *Outbox) serve(ctx context.Context, hold *duty.Hold, passLost <-chan str
 					retryTimer.Stop()
 					retryTimer, retryDue = nil, nil
 				}
-				if wait, ok := o.nextRetry(ctx, end.failed || failedExpiries); ok {
+				wait, retrying := o.nextRetry(ctx, end.failed || failedExpiries)
+				if end.contended && (!retrying || taskWakeRetryDelay < wait) {
+					wait, retrying = taskWakeRetryDelay, true
+				}
+				if retrying {
 					retryTimer = o.clock.NewTimer(wait)
 					retryDue = retryTimer.C()
 					if o.afterRetryArmed != nil {
@@ -801,7 +805,7 @@ func (o *Outbox) serve(ctx context.Context, hold *duty.Hold, passLost <-chan str
 }
 
 type scanEnd struct {
-	fenced, natsLost, failed bool
+	fenced, natsLost, failed, contended bool
 }
 
 // scan reads and publishes batches under hold until there is nothing more to send. The batches
@@ -900,6 +904,7 @@ func (o *Outbox) scan(ctx context.Context, hold fence) scanEnd {
 				slog.Error("dispatch outbox: scan", "instance", o.instance, "error", ran.err)
 				end.failed = true
 			}
+			end.contended = end.contended || batch.contended
 			switch {
 			case batch.natsLost:
 				end.natsLost, stop = true, true
@@ -912,6 +917,8 @@ func (o *Outbox) scan(ctx context.Context, hold fence) scanEnd {
 				endBatches()
 			case batch.blocked:
 				stop = true
+			case batch.contended:
+				due = true
 			case batch.published == 0 && batch.sendable < batchSize:
 				// Nothing more to read now, which the batches still running may change: the scan
 				// starts none of its own accord and returns once the last one has, unless a wake
@@ -941,11 +948,12 @@ func (o *Outbox) nextRetry(ctx context.Context, failed bool) (time.Duration, boo
 	}
 	var micros *int64
 	if err := o.deps.Store.Pool.QueryRow(ctx, `
-		select (extract(epoch from min(next_attempt_at) - now()) * 1000000)::bigint
-		from events
-		where published_at is null
-		  and next_attempt_at is not null
-		  and (payload ->> 'pending') is distinct from 'true'
+		select (extract(epoch from least(
+			(select next_attempt_at from event_delivery_outstanding
+			 where next_attempt_at is not null order by next_attempt_at, id limit 1),
+			(select next_attempt_at from outbox_task_reconciliation_queue
+			 where next_attempt_at is not null order by next_attempt_at, id limit 1)
+		) - now()) * 1000000)::bigint
 	`).Scan(&micros); err != nil {
 		if ctx.Err() == nil {
 			slog.Error("dispatch outbox: read the next retry", "instance", o.instance, "error", err)

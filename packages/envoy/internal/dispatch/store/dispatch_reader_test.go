@@ -33,6 +33,15 @@ var dispatchReaderNeverRead = slices.Concat([]string{
 	"github_connections.refresh_token",
 	"github_pending_links.nonce",
 	"merge_bot_stagings.first_failure",
+	"outbox_task_reconciliation_queue.created_at",
+	"outbox_task_reconciliation_queue.id",
+	"outbox_task_reconciliation_queue.next_attempt_at",
+	"outbox_task_reconciliation_queue.owner",
+	"outbox_task_reconciliations.legacy_subject",
+	"outbox_task_reconciliations.source_event_id",
+	"outbox_task_reconciliations.target_event_id",
+	"outbox_task_reconciliations.target_issue",
+	"outbox_task_wake_sources.event_id",
 	"passkey_links.token_sha256",
 	"people.refresh_token",
 	"push_deliveries.endpoint",
@@ -515,6 +524,12 @@ func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 			if err := readAs(t, tx, role, binding); !ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
 				t.Errorf("%s as a member of dispatch_reader: %v, want permission denied", binding, err)
 			}
+			for _, table := range []string{"outbox_task_reconciliation_queue", "outbox_task_reconciliations", "outbox_task_wake_sources"} {
+				query := "select * from public." + table + " limit 1"
+				if err := readAs(t, tx, role, query); !ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
+					t.Errorf("%s as a member of dispatch_reader: %v, want permission denied", query, err)
+				}
+			}
 			if got := grantsBeyondTheReadRole(t, tx); len(got) > 0 {
 				t.Errorf("the newest schema grants %v, want nothing to PUBLIC and nothing but SELECT to dispatch_reader", got)
 			}
@@ -738,6 +753,9 @@ func TestTheReadRoleRunsTheOperatorsReads(t *testing.T) {
 		"select pg_database_size(current_database())",
 		"select max(version), max(applied_at) from public.schema_migrations",
 		"select type, count(*) from public.events group by type limit 1",
+		"select * from public.event_delivery limit 1",
+		"select * from public.event_delivery_outstanding limit 1",
+		"select * from public.event_delivery_published limit 1",
 		"select * from public.issues limit 1",
 		"select id, owner, name, prefix, scopes, projects, created_at, last_used_at, revoked_at from public.agent_tokens limit 1",
 		"select id, owner, name, prefix, scopes, created_at, last_used_at, revoked_at from public.agent_read_tokens limit 1",

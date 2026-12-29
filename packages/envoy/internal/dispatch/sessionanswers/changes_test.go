@@ -1163,9 +1163,9 @@ func TestTheListReadsTheSessionsIntentsThroughTheirIndex(t *testing.T) {
 
 func readsPublishedEventsThroughBoundedIndexes(t testing.TB, plan json.RawMessage, subject string, hasCursor bool, maxRows int) float64 {
 	t.Helper()
-	index, firstKey := "events_person_words_with_declines", "created_at"
+	index, firstKey := "event_delivery_publications_created", "created_at"
 	if hasCursor {
-		index, firstKey = "events_person_words_published", "published_at"
+		index, firstKey = "event_delivery_publications_time", "published_at"
 	}
 	reads := 0
 	for _, node := range explaintest.Nodes(t, plan) {
@@ -1190,7 +1190,7 @@ func readsPublishedEventsThroughBoundedIndexes(t testing.TB, plan json.RawMessag
 	}
 	var rowsRead float64
 	for _, read := range explaintest.ScanReads(t, plan) {
-		if read.Relation == "events" {
+		if read.Relation == "events" || read.Relation == "event_delivery_state" || read.Relation == "event_delivery_publications" {
 			rowsRead += read.RowsRead
 		}
 	}
@@ -1222,8 +1222,8 @@ func TestAnAfterReadReadsPublishedEventsThroughBoundedIndexes(t *testing.T) {
 		values (0, 'test.unnamed', '{"kind":"system","id":"test"}', '{}', false, $1, $1)
 	`, at)
 	f.send()
-	if _, err := f.database.Pool.Exec(ctx, `analyze events`); err != nil {
-		t.Fatalf("analyze events: %v", err)
+	if _, err := f.database.Pool.Exec(ctx, `analyze events, event_delivery_state, event_delivery_queue, event_delivery_publications`); err != nil {
+		t.Fatalf("analyze events and delivery state: %v", err)
 	}
 	connection, err := f.database.Pool.Acquire(ctx)
 	if err != nil {
@@ -1232,11 +1232,11 @@ func TestAnAfterReadReadsPublishedEventsThroughBoundedIndexes(t *testing.T) {
 	defer connection.Release()
 
 	withoutCursorBound := strings.Replace(positionQuery,
-		"(e.published_at, e.id) > (k.published_at, k.event_id)", "true", 1)
+		"(d.published_at, d.id) > (k.published_at, k.event_id)", "true", 1)
 	withoutWindowBounds := strings.Replace(positionQuery,
-		"and e.published_at >= f.event_from and e.created_at >= f.event_from", "", 1)
+		"and d.published_at >= f.event_from and e.created_at >= f.event_from", "", 1)
 	withoutUncursoredBound := strings.Replace(positionQuery,
-		"\n\t\t  and e.created_at >= f.event_from", "", 1)
+		"\n\t\t  and d.created_at >= f.event_from", "", 1)
 	for name, control := range map[string]string{
 		"the catch-up cursor":       withoutCursorBound,
 		"the cursored window floor": withoutWindowBounds,
@@ -1337,7 +1337,7 @@ func readsByIndexRanges(t testing.TB, plan json.RawMessage, subject string) {
 // walks, with the session's rows from the window's start, and the render and the reach with command
 // outcomes and without read every relation of rangedRelations under an index condition
 // (readsByIndexRanges), and the position reads the person's events past the catch-up cursor, the 8
-// the test writes, through events_person_words_published, a few rows in all, rather than every
+// the test writes, through event_delivery_publications_time, a few rows in all, rather than every
 // person's event of the window (readsPublishedEventsThroughBoundedIndexes). The controls must fail
 // their checks under both plans: the position that joins the cursor's table rather than read its
 // one row, and the walk that compares a touched thread's comments by an expression no index holds,

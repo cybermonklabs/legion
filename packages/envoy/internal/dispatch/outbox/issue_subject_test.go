@@ -21,7 +21,7 @@ func TestIssueSubjectsPublishTheSameStoredEventToBothFilters(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	database := storetest.Open(t)
-	client, _, _ := grantedNATS(t, "notifications.dispatch.>", "_INBOX.>", "$JS.API.>", "$JS.ACK.>")
+	client, _, _ := grantedNATS(t, "notifications.dispatch.>", "private.TT.notifications.dispatch.issue.>", "_INBOX.>", "$JS.API.>", "$JS.ACK.>")
 	broker := events.NewBroker()
 	actor := model.Actor{Kind: "user", ID: "alice"}
 	seedIssue(t, database, "T-1", nil)
@@ -66,7 +66,7 @@ func TestIssueSubjectsPublishTheSameStoredEventToBothFilters(t *testing.T) {
 		t.Fatalf("SetVisibility did not append the event to TT: %+v", visibility)
 	}
 	visibility.Project = *visibility.ProjectKey
-	if _, subjects, err := Envelope(visibility, ""); err != nil || !slices.Equal(subjects, []string{accessSubject}) {
+	if _, subjects, err := Envelope(visibility, "", model.ProjectPrivate); err != nil || !slices.Equal(subjects, []string{accessSubject}) {
 		t.Fatalf("SetVisibility owner subjects = %q, %v; want only %s", subjects, err, accessSubject)
 	}
 	projectDoc := appendEvent(t, database, broker, model.Event{
@@ -85,8 +85,14 @@ func TestIssueSubjectsPublishTheSameStoredEventToBothFilters(t *testing.T) {
 	}
 
 	holding(t, Deps{Store: database, Publisher: client, Broker: broker}).scan(ctx, unfenced{})
-	if got := storedCopies(t, client, "notifications.dispatch.issue.>"); got != 7 {
-		t.Fatalf("the stream holds %d issue copies, want two each for the three issue events and one for the orphan", got)
+	if got := storedCopies(t, client, "notifications.dispatch.issue.>"); got != 2 {
+		t.Fatalf("the public issue family holds %d copies, want only the other public project's pair", got)
+	}
+	if got := storedCopies(t, client, "private.TT.notifications.dispatch.issue.>"); got != 4 {
+		t.Fatalf("the private issue family holds %d copies, want both private issue events in both forms", got)
+	}
+	if row := readEventRow(t, database, orphanID); row.publishedAt != nil || row.attempts != 1 || len(row.destinations) != 0 {
+		t.Fatalf("an orphan without stored project visibility was published: %+v", row)
 	}
 
 	type delivery struct {
@@ -97,13 +103,13 @@ func TestIssueSubjectsPublishTheSameStoredEventToBothFilters(t *testing.T) {
 		name, filter string
 		want         []delivery
 	}{
-		{"legacy", "notifications.dispatch.issue.T-1.>", []delivery{
-			{"notifications.dispatch.issue.T-1.issue.updated", issue.ID},
-			{"notifications.dispatch.issue.T-1.artifact.version", document.ID},
+		{"legacy", "private.TT.notifications.dispatch.issue.T-1.>", []delivery{
+			{"private.TT.notifications.dispatch.issue.T-1.issue.updated", issue.ID},
+			{"private.TT.notifications.dispatch.issue.T-1.artifact.version", document.ID},
 		}},
-		{"project-keyed", "notifications.dispatch.issue.TT.>", []delivery{
-			{"notifications.dispatch.issue.TT.T-1.issue.updated", issue.ID},
-			{"notifications.dispatch.issue.TT.T-1.artifact.version", document.ID},
+		{"project-keyed", "private.TT.notifications.dispatch.issue.TT.>", []delivery{
+			{"private.TT.notifications.dispatch.issue.TT.T-1.issue.updated", issue.ID},
+			{"private.TT.notifications.dispatch.issue.TT.T-1.artifact.version", document.ID},
 		}},
 		{"other-project", "notifications.dispatch.issue.QQ.>", []delivery{{"notifications.dispatch.issue.QQ.Q-1.issue.updated", other.ID}}},
 		{"other-legacy", "notifications.dispatch.issue.Q-1.>", []delivery{{"notifications.dispatch.issue.Q-1.issue.updated", other.ID}}},
@@ -112,7 +118,6 @@ func TestIssueSubjectsPublishTheSameStoredEventToBothFilters(t *testing.T) {
 			{accessSubject, visibility.ID},
 		}},
 		{"unlinked-document", "notifications.dispatch.document.TT.>", []delivery{{"notifications.dispatch.document.TT.notes.artifact.version", projectDoc.ID}}},
-		{"orphan-legacy", "notifications.dispatch.issue.ORPH-1.>", []delivery{{"notifications.dispatch.issue.ORPH-1.issue.updated", orphanID}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			js := client.JS()

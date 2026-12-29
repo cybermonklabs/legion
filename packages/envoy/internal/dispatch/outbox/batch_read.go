@@ -33,20 +33,20 @@ type pendingEvent struct {
 	failure      error
 	failureLog   string
 	record       *recordIssue
+	visibility   string
 	mayBeSent    bool
 	asksUnfollow bool
 }
 
 type recordIssue struct {
-	key     string
-	project string
+	key        string
+	project    string
+	visibility string
 }
 
 const recordLanePrefix = "record-event:"
 
 const controllerFeedOwnerPrefix = "controller-feed:"
-const controllerFeedSQL = `type = '` + model.ControllerFeedEventType + `'`
-const inFlightOwnerSQL = `(case when ` + controllerFeedSQL + ` then $5 else '' end || coalesce(issue_key, artifact_id::text, project_key, ''))`
 
 type routing struct {
 	route    *string
@@ -60,28 +60,41 @@ const readBatchSQL = `
 			where name = $6 and holder = $7 and token_write = $8 and expires_at > now()
 		) as mine
 	), fresh as (
-		select id, coalesce(issue_key, artifact_id::text, project_key) as owner, next_attempt_at, ` + controllerFeedSQL + ` as feed
-		from events
-		where (select mine from held) and published_at is null and next_attempt_at is null
-		  and (payload ->> 'pending') is distinct from 'true'
-		  and ` + inFlightOwnerSQL + ` <> all($2::text[])
+		select id, owner, next_attempt_at, feed
+		from event_delivery_outstanding
+		where (select mine from held) and next_attempt_at is null
+		  and (case when feed then $5 else '' end || coalesce(owner, '')) <> all($2::text[])
 		  and ($4 || id::text) <> all($2::text[])
 		order by id
 		limit $1
 	), retried as (
-		select id, coalesce(issue_key, artifact_id::text, project_key) as owner, next_attempt_at, ` + controllerFeedSQL + ` as feed
-		from events
-		where (select mine from held) and published_at is null and next_attempt_at is not null
-		  and (payload ->> 'pending') is distinct from 'true'
-		  and ` + inFlightOwnerSQL + ` <> all($2::text[])
+		select id, owner, next_attempt_at, feed
+		from event_delivery_outstanding
+		where (select mine from held) and next_attempt_at is not null
+		  and (case when feed then $5 else '' end || coalesce(owner, '')) <> all($2::text[])
 		  and ($4 || id::text) <> all($2::text[])
 		  and next_attempt_at <= now()
 		order by next_attempt_at, id
 		limit $1
+	), reconciliation_fresh as (
+		select id, owner, next_attempt_at, false as feed
+		from outbox_task_reconciliation_queue
+		where (select mine from held) and next_attempt_at is null and owner <> all($2::text[])
+		order by id limit $1
+	), reconciliation_retry as (
+		select id, owner, next_attempt_at, false as feed
+		from outbox_task_reconciliation_queue
+		where (select mine from held) and next_attempt_at is not null
+		  and next_attempt_at <= now() and owner <> all($2::text[])
+		order by next_attempt_at, id limit $1
 	), due as (
 		select id, owner, next_attempt_at, feed from fresh
 		union all
 		select id, owner, next_attempt_at, feed from retried
+		union all
+		select id, owner, next_attempt_at, feed from reconciliation_fresh
+		union all
+		select id, owner, next_attempt_at, feed from reconciliation_retry
 	), owners as (
 		select owner, feed, min(id) as first, array_agg(id order by id) as candidates
 		from due
@@ -93,13 +106,15 @@ const readBatchSQL = `
 		select o.first, o.candidates, w.id, w.next_attempt_at
 		from owners o
 		cross join lateral (
-			select e.id, e.next_attempt_at
-			from events e
-			where coalesce(e.issue_key, e.artifact_id::text, e.project_key) = o.owner
-			  and (e.` + controllerFeedSQL + `) = o.feed
-			  and e.published_at is null
-			  and (e.payload ->> 'pending') is distinct from 'true'
-			order by e.id
+			select waiting.id, waiting.next_attempt_at
+			from (
+				(select e.id, e.next_attempt_at from event_delivery_outstanding e
+				 where e.owner = o.owner and e.feed = o.feed order by e.id limit $1)
+				union all
+				(select q.id, q.next_attempt_at from outbox_task_reconciliation_queue q
+				 where q.owner = o.owner and not o.feed order by q.id limit $1)
+			) waiting
+			order by waiting.id
 			limit $1
 		) w
 		union all
@@ -120,15 +135,17 @@ const readBatchSQL = `
 	       e.published_destinations, e.refused_destinations, coalesce(ar.slug, ''), coalesce(i.route, ai.route),
 	       ` + recipients.IssueSessionClaimantSQL + `,
 	       coalesce(e.issue_key, e.artifact_id::text, e.project_key), r.due, r.next_attempt_at, r.candidates,
-	       r.window_size, ri.key, ri.project_key, ` + eventRecipientsSQL + `
+	       r.window_size, ri.key, ri.project_key, rp.visibility, coalesce(ip.visibility, ''), ` + eventRecipientsSQL + `
 	from ranked r
-	cross join lateral (select * from events where id = r.id limit 1) e
+	cross join lateral (select * from event_delivery where id = r.id limit 1) e
 	left join issues i on i.key = e.issue_key
+	left join projects ip on ip.key = i.project_key
 	left join artifacts ar on ar.id = e.artifact_id
 	left join issues ai on ai.key = ar.issue_key
 	left join projects p on p.key = e.project_key
 	left join issues ri on e.issue_key is null and e.artifact_id is null and e.project_key is null
 	  and e.type = any($3::text[]) and ri.key = e.payload ->> 'issue'
+	left join projects rp on rp.key = ri.project_key
 	where r.sendable - r.due::int < $1
 	order by r.first, r.id
 `
@@ -176,7 +193,7 @@ func readRows(ctx context.Context, deps Deps, holder uuid.UUID, inFlight []strin
 		var item pendingEvent
 		var actor, payload, refused, recorded []byte
 		var destinations []pgtype.Text
-		var owner, recordKey, recordProject *string
+		var owner, recordKey, recordProject, recordVisibility *string
 		if err := rows.Scan(
 			&item.event.ID,
 			&item.ownerSeq,
@@ -202,6 +219,8 @@ func readRows(ctx context.Context, deps Deps, holder uuid.UUID, inFlight []strin
 			&item.windowSize,
 			&recordKey,
 			&recordProject,
+			&recordVisibility,
+			&item.visibility,
 			&item.marked,
 			&recorded,
 		); err != nil {
@@ -221,6 +240,9 @@ func readRows(ctx context.Context, deps Deps, holder uuid.UUID, inFlight []strin
 		}
 		if recordKey != nil && recordProject != nil {
 			item.record = &recordIssue{key: *recordKey, project: *recordProject}
+			if recordVisibility != nil {
+				item.record.visibility = *recordVisibility
+			}
 			item.owner = recordLanePrefix + strconv.FormatInt(item.event.ID, 10)
 		}
 		for _, destination := range destinations {

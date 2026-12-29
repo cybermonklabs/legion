@@ -644,3 +644,57 @@ The stored prefix adds 2,052 bytes a row to the 3,076 of the full vector.
 The meaning arm's pull request must demonstrate that the cold path meets the search bound, or keep the meaning half answering by keyword when that path would exceed it.
 In the one-graph measurement, two fully cold meaning-arm queries took 59.2 and 21.8 seconds after a preceding query hit its 60-second statement timeout; warm runs alone do not establish the bound.
 
+## Event delivery state
+
+`event_delivery_state` owns `published_at`, `attempt_count`, `next_attempt_at`, `published_destinations`, `publish_error`, `refused_destinations`, `owed_keys` and `owed_seq`.
+Its primary key is the event id, and no other index depends on those changing values.
+`event_delivery_queue` owns the indexed outstanding schedule, while `event_delivery_publications` owns the publication order of people's words.
+The three `event_delivery*` views expose legacy rows without state during seeding.
+They select by state-row presence, since a null `owed_keys` means that no snapshot is known.
+
+`outbox_task_reconciliation_queue` separately holds unpublished mapped pending target events, keyed by their target event id.
+The mapping insert and every state change refresh its authoritative retry time in the same transaction.
+Fresh, retry, owner-window and oldest reads use its indexes, so completed target history does not enter those reads.
+The queue references the pair mapping, whose source and target references cascade on event deletion and truncation.
+The mapping, queue and source markers remain unreadable to `dispatch_reader`.
+
+Migration `20261229085819` creates the tables and keyed bridge, without rewriting event history.
+The leased boot repair `seed-event-delivery-state` calls `events.SeedDeliveryState` in pages of 500, each transaction below a proven event horizon; `event_delivery_rollout.cursor_id` resumes it.
+The migration's trigger lock waits out earlier event writers and records their highest id as `event_delivery_rollout.through_id`; every later insert gets state through the bridge.
+Seeding completes only after the safe horizon reaches that watermark and every page through it has committed, so its completion check reads no continuously growing tail.
+Each pass runs for at most 30 seconds and pauses 10 milliseconds between pages.
+An unfinished pass resumes after the boot repair's jittered backoff, from 1 minute up to 64 minutes; large histories can therefore take several passes and their intervening backoffs to finish seeding.
+The bridge copies an older build's delivery changes atomically only when at least one of the eight values changes.
+Metadata updates insert missing state, lock the authoritative state row and refresh the pending-payload and owner schedule without replacing newer delivery values.
+The publisher's `event_delivery_record` function keeps settlement, recipients and graph rows atomic, locks event ids in order and writes no unchanged delivery state.
+
+The rollout has three release gates:
+
+1. This release keeps `event_delivery_rollout.legacy_writes = true`, seeds and reads state while mirroring changes into the legacy event columns.
+   Old publishers and image rollback remain valid.
+
+2. A release after the last legacy reader may set `legacy_writes = false` once `seeded` is true and every old writer and old rollback target is gone.
+   Settlement and controller wakes then change state alone.
+   An attempted legacy delivery change fails with SQLSTATE `55000`.
+
+3. At least one release later, remove the old columns, compatibility bridge and fallback view arms, and retire their indexes through `retired_indexes.go`.
+   This change does not perform that removal or activate state-only mode.
+
+Before an image rollback from state-only mode to an old build, stop publishers and controller wakes, set `legacy_writes = true`, then copy the eight state fields into `events` in bounded event-id pages, updating only rows whose values differ.
+The bridge rejects changed legacy fields with `55000` until that flag is restored.
+Compare every state's eight values with the legacy row before starting the old build.
+Keep the state-aware build available until that reconciliation finishes.
+To remove the schema, no process of a release that carries these migrations may be serving.
+Run `20261229093646_outbox_task_reconciliations.down.sql`, then `20261229085820_event_delivery_record.down.sql`, then `20261229085819_event_delivery_state.down.sql`.
+The first file refuses while mapped targets remain owed and permanently deletes pair send-mode evidence once they finish.
+It restores the scheduling function that preceded the target queue.
+The last file locks events, state and rollout in writer order before comparing the eight values.
+It refuses removal while state-only mode is active, any state differs from its legacy event, or the target queue schema still exists.
+Run each down file in one transaction as [Migration guardrails](#migration-guardrails) requires.
+Each down file deletes its `schema_migrations` row so a later upgrade applies it again.
+
+Measure the baseline, compatibility mode and state-only mode on separate isolated PostgreSQL databases with the same seeded history, owner distribution and publish outcomes.
+Keep seeding and bridge costs separate from steady settlement: record `pg_stat_user_tables.n_tup_upd`, `n_tup_hot_upd`, `n_dead_tup` for every delivery, mapping and target queue table and `events`, relation sizes and `pg_stat_wal.wal_bytes` before and after each phase.
+Run `EXPLAIN (ANALYZE, BUFFERS, WAL)` for fresh, retry, owner-window, catch-up and answers-position reads, with both `force_custom_plan` and `force_generic_plan`, at current and ten-times history.
+Verify that state-only settlement leaves the event's `xmin`, `ctid` and row value unchanged, and repeating an unchanged release or owed snapshot leaves state `xmin` unchanged.
+No measurement is claimed by these source changes.

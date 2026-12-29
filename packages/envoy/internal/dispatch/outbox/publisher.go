@@ -234,6 +234,8 @@ type Deps struct {
 	// frees for the pass). A batch run with none - one by itself, as this package's tests run
 	// it - wakes nothing.
 	wakeIntents func()
+
+	snapshot store.Queryer
 }
 
 // intentStore is the store the intent pass and the claim renewal run on: IntentStore, or Store
@@ -243,6 +245,13 @@ func (d Deps) intentStore() *store.Store {
 		return d.IntentStore
 	}
 	return d.Store
+}
+
+func (d Deps) queryer() store.Queryer {
+	if d.snapshot != nil {
+		return d.snapshot
+	}
+	return d.Store.Pool
 }
 
 // now reads the role-forward clock, or time.Now unless a test set one.
@@ -474,6 +483,28 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 	}()
 	if err := resolveDestinations(ctx, deps, events); err != nil {
 		return batchResult{}, err
+	}
+	deferredOwners := map[string]bool{}
+	for _, event := range events {
+		if errors.Is(event.resolveErr, errTaskWakeSourceBusy) || errors.Is(event.resolveErr, errTaskWakePairBusy) {
+			deferredOwners[event.owner] = true
+		}
+	}
+	if len(deferredOwners) != 0 {
+		result.contended = true
+		for owner := range deferredOwners {
+			deps.lanes.deferOwner(owner)
+		}
+		events = slices.DeleteFunc(events, func(event *batchEvent) bool {
+			if !deferredOwners[event.owner] {
+				return false
+			}
+			if event.due {
+				result.sendable--
+			}
+			return true
+		})
+		owners = slices.DeleteFunc(owners, func(owner string) bool { return deferredOwners[owner] })
 	}
 	resolveRoleHolders(ctx, deps, events)
 	chains := planChains(events)
@@ -749,6 +780,7 @@ type batchResult struct {
 	blocked, fenced           bool
 	natsLost                  bool
 	excluded                  bool
+	contended                 bool
 	unansweredProbe           *lateProbe
 }
 
@@ -811,16 +843,8 @@ type outcome struct {
 	// blocker was backed off by the same batch or whose mention is still being sent; until is when
 	// a blocked one whose blocker was not due falls due, on the database's clock. A blocked event
 	// falls due at the earlier of the two.
-	delay *time.Duration
-	until *time.Time
-	// owed is what the event still owes once the batch settled it (owedKeys), which the record
-	// writes to events.owed_keys when owedKnown is set, and owedSeq the owner's last_seq the
-	// batch's read saw (pendingEvent.ownerSeq), which the record writes to events.owed_seq beside
-	// it, and only beside it. owedKnown is set where the outcome of an event the batch read is
-	// built - settled, or read as a blocker, a row that did not scan among them - and is not for
-	// an event the batch chose and did not read (deferPastWindow), of which nothing is known: the
-	// record leaves that one's owed_keys and owed_seq as they are, null or what an earlier record
-	// wrote.
+	delay     *time.Duration
+	until     *time.Time
 	owed      []string
 	owedKnown bool
 	owedSeq   int
@@ -828,27 +852,6 @@ type outcome struct {
 	recipients []eventRecipient
 }
 
-// owedKeys is what event still owes once its batch has settled it, as events.owed_keys records it
-// for the road a mention takes outside the chains, the intent pass (model.MentionCopyHolderSQL): the
-// key of every destination of its list that neither an earlier batch (batchEvent.delivered) nor
-// this one (reached) reached, by destination.key, the owner's topic family spelled
-// model.OwedTopicFamily and a session's copy on Dispatch's form spelled as the session's agent
-// subject, the key that road asks by. A destination NATS refused for good is not owed either: one
-// an earlier batch recorded refused is in batchEvent.delivered, and one this batch refused is in
-// refused. The outbox never sends it again, and planChains lets the owner's later events go past
-// it. A role route is the exception: it is recorded as its role topic, not as
-// the key of the holder it resolved to, because the holder can change before the event's next
-// record - a claim taken over, or one that could not be read becoming readable - and planChains
-// keys the route on whoever holds it at each batch; the copy's road reads the holder when it asks
-// (model.MentionCopyRolesSQL). A copy that waits on a mention is owed, and holds its key as
-// planChains holds it. A role route reached with nothing to send (roleForward.skip) and a copy the
-// batch made no send to at all (sendState skipped, batchEvent.skippedSubject) are not: nothing of
-// the event is left for that destination, so neither holds anything back. An event whose list ends
-// at a recipient read that failed owes model.OwedAnySession beside its list, the sessions that read
-// would name, as planChains holds the owner's later events from every session key it does not name.
-// An event the outbox cannot read or publish - its row did not scan, its list holds a null, or its
-// actor or payload does not decode (pendingEvent.failure) - owes nothing, as it holds nothing back.
-// Whether the record writes the answer is the outcome's owedKnown, never whether the answer is nil.
 func owedKeys(event *batchEvent, reached []string, refused []refusedDestination) []string {
 	owed := []string{}
 	if event.failure != nil {
@@ -1141,57 +1144,6 @@ func deferPastWindow(events []*batchEvent) []outcome {
 	return past
 }
 
-// recordBatch writes what each event of a batch came to, in one statement and so all of it or
-// none, and reports whether the turn's take (Deps.take) still held the publisher hold when it did.
-// The statement compares the take and not only holder, since the database can run a record late,
-// after holder has taken the hold again: a turn that has ended schedules nothing for a later one,
-// and leaves its events as they were read. What is true whoever holds the hold is written
-// regardless: the destinations an event reached by a send of its own are added to its
-// published_destinations, except a role's subject too long for that column's index (unrecordedRoles).
-// Destinations NATS refused for good are merged into its refused_destinations
-// with their errors and kept out of published_destinations, and an event that reached or was
-// refused at every destination is marked published, its publish_error cleared. A destination a fast
-// batch's answer covered (outcome.batched) is added, and an event that holds one marked, only while
-// that take holds the hold and it has not lapsed: the next take sends the event again, alone. A
-// back-off (next_attempt_at on the database's clock, the attempt count and publish_error), a
-// hold-back (next_attempt_at alone, the earlier of its delay out and its until), a release, and what
-// the event still owes (owed_keys, from outcome.owed, and beside it owed_seq, the owner's last_seq
-// the batch read, from outcome.owedSeq) are written only while that take holds it too,
-// checked in the same statement, so a process that lost the hold mid-batch schedules nothing
-// beside the holder that took it and leaves the owed keys to that holder's record: a record it
-// skipped is one whose owed_seq the owner's next event leaves behind, which holds a mention's copy
-// until that holder writes it (model.MentionCopyHolderSQL). Each row is guarded on published_at is
-// null. An event the batch read only as a blocker, not due (owedAgain), has its owed_keys and
-// owed_seq written alone, and only when either changed, so an owner whose events wait, and that no
-// event was written to since, rewrites no row a batch finds as it left it.
-//
-// Beside the events' own rows it writes what the batch delivered into the node and tuple store
-// (deliveredGraph), as further arms of this one statement (graphstore.WriteArms): the nodes of
-// the roles and sessions it reached, the pages under them, each role's held_by tuple and the
-// delivered_to tuple of every delivery. Those arms are written whoever holds the publisher
-// hold, as the reached destinations are: a delivery that happened is no schedule to make. A
-// delivery that a fast batch's answer covered (graphWrite.batched) is written only while that take
-// holds the hold, as its destination is. They
-// take no owner row - this statement runs on a pooled connection with no transaction of its own
-// - and each is repeat-safe under the store's two partial repeat keys, which is what a record
-// that is retried needs.
-//
-// The lookup path's recipient rows of an event, one for each destination the event reached
-// (lookupPathRecipients), are written only where this statement's update recorded that event
-// (recorded), and so only while it is unpublished, a guard the update re-checks on the row it
-// locks: a former holder's late row for an event another holder published would follow the
-// catch-up pass's read of that event, so the session's full read would list it and its after read
-// never would. A row follows its destination: one that a fast batch's answer covered
-// (eventRecipient.Batched) is written only while the batch's take holds the hold. The update takes
-// an event for its other rows whoever holds the hold, as it does for a destination it adds: a role
-// left out of published_destinations is recorded in its row alone. The rows are inserted in the
-// catch-up pass's (event_id, addressee_kind, addressee) order.
-//
-// A write that fails leaves the events it covered (one owner's, or the batch end's remainder) as
-// they were read, which is what a process that dies between NATS's acknowledgements and this write
-// leaves too: they are sent again by the next scan or the next holder. JetStream drops each repeat
-// inside its duplicate window by its MsgId, a role forward's included (roleForward.send), and a
-// role's holder drops a repeat forward by its dedupe key (internal/contracts/dedupe.go).
 func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid.UUID, reached graphWrite) (bool, error) {
 	if len(outcomes) == 0 {
 		return true, nil
@@ -1261,10 +1213,6 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 			recipientBatched = append(recipientBatched, row.Batched)
 		}
 	}
-	// The store's arms are numbered after this statement's own parameters and bound after
-	// them, so the first arm's number is read off the list rather than written out: a column
-	// added to or dropped from the record statement would otherwise misnumber every $n the
-	// arms bind. A batch that reached no node of the store adds neither text nor parameter.
 	args := []any{publisherHold, holder, ids, states, attempts, delays, until, failures, reachedIDs, reachedTopics,
 		owedKnown, owedIDs, owed, owedSeqs, refusedIDs, refusedSubjects, refusedErrors, invalidDirectSubject, batched, reachedBatched, deps.take,
 		recipientIDs, recipientKinds, recipientAddressees, recipientReasons, recipientPlaces, recipientFollows, recipientBatched}
@@ -1302,7 +1250,7 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 			from unnest($12::bigint[], $13::text[]) with ordinality as w(id, key, position)
 			group by id
 		), refused as (
-			select id, jsonb_object_agg(subject, reason) as subjects, bool_or(reason = $18) as direct
+			select id, jsonb_object_agg(subject, reason) as subjects
 			from unnest($15::bigint[], $16::text[], $17::text[]) as f(id, subject, reason)
 			group by id
 		), recipient as (
@@ -1311,54 +1259,21 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 				as r(id, kind, addressee, reason, place, follows_thread, batched)
 			cross join event_record_hold h
 			where h.mine or not r.batched
-		), first_direct_refusal as (
-			select e.id
-			from refused f join events e on e.id = f.id
-			where f.direct and e.published_at is null
-			  and not exists (
-				select 1 from jsonb_each_text(e.refused_destinations) as previous(subject, reason)
-				where previous.reason = $18
-			  )
-			order by e.id
-			for no key update of e
-		), recorded as (
-			update events e set
-				published_destinations = e.published_destinations || array(
-					select t.topic from unnest(r.topics) with ordinality as t(topic, position)
-					where t.topic <> all(e.published_destinations)
-					order by t.position
-				),
-				refused_destinations = case
-					when f.id is null then e.refused_destinations
-					else coalesce(e.refused_destinations, '{}'::jsonb) || f.subjects
-				end,
-				published_at = case when o.marked then now() end,
-				publish_error = case
-					when o.marked then null
-					when o.state = 'backed_off' and h.mine then o.failure
-					else e.publish_error
-				end,
-				attempt_count = case when o.state = 'backed_off' and h.mine then o.attempts else e.attempt_count end,
-				next_attempt_at = case
-					when o.marked then null
-					when not h.mine then e.next_attempt_at
-					when o.state = 'backed_off' then now() + make_interval(secs => o.delay)
-					when o.state = 'blocked' then least(now() + make_interval(secs => o.delay), o.until)
-					when o.state = 'owed_again' then e.next_attempt_at
-					else null
-				end,
-				owed_keys = case when o.owed_known and h.mine then coalesce(w.keys, '{}') else e.owed_keys end,
-				owed_seq = case when o.owed_known and h.mine then o.owed_seq else e.owed_seq end
+		), ordered as materialized (
+			select o.*, h.mine, r.topics, w.keys, f.subjects
 			from outcome o
 			cross join event_record_hold h
 			left join reached r on r.id = o.id
 			left join owed w on w.id = o.id
 			left join refused f on f.id = o.id
-			left join first_direct_refusal d on d.id = o.id
-			where e.id = o.id and e.published_at is null
-			  and (o.marked or h.mine or r.id is not null or f.id is not null or o.id in (select id from recipient))
-			  and (o.state <> 'owed_again' or e.owed_keys is distinct from coalesce(w.keys, '{}') or e.owed_seq is distinct from o.owed_seq)
-			returning e.id as event_id, o.marked as closed, d.id as warning_id
+			order by o.id offset 0
+		), recorded as materialized (
+			select o.id as event_id, s.closed, case when s.warning then o.id end as warning_id
+			from ordered o
+			cross join lateral event_delivery_record(o.id, o.state, o.attempts, o.delay, o.until, o.failure,
+				o.topics, o.subjects, o.owed_known, o.keys, o.owed_seq, o.marked, o.mine,
+				o.id in (select id from recipient), $18) s
+			where s.recorded
 		), recipients as (
 			insert into event_recipients (event_id, addressee_kind, addressee, reason, place, person_words, at_commit, event_at, follows_thread)
 			select e.id, r.kind, r.addressee, r.reason, r.place,
@@ -1408,7 +1323,7 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) e
 		if event.failure != nil || event.owner == "" {
 			continue
 		}
-		item, err := envelope(event.event, event.slug, event.record)
+		item, err := scopedEnvelope(event.event, event.slug, event.record, event.visibility)
 		if err == nil {
 			if err = item.Validate(); err != nil {
 				err = fmt.Errorf("validate envelope: %w", err)
@@ -1441,21 +1356,22 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) e
 	var grantTargets map[int64]taskDependentIssue
 	var joinedTargets map[int64][]taskDependentIssue
 	var dependencyErr error
+	db := deps.queryer()
 	if err := deps.lanes.statement(func() error {
 		var err error
-		found, err = loadLookups(ctx, deps.Store.Pool, want)
+		found, err = loadLookups(ctx, db, want)
 		if err != nil {
 			return err
 		}
 		if len(dependencySources) != 0 {
-			dependentIssues, dependencyErr = readTaskDependentIssues(ctx, deps.Store.Pool, slices.Sorted(maps.Keys(dependencySources)),
+			dependentIssues, dependencyErr = readTaskDependentIssues(ctx, db, slices.Sorted(maps.Keys(dependencySources)),
 				slices.Sorted(maps.Keys(ownSources)), deps.TaskPlanDependents)
 		}
 		if dependencyErr == nil && len(taskChanges) != 0 {
-			grantTargets, dependencyErr = readTaskGrantWakeTargets(ctx, deps.Store.Pool, taskChanges)
+			grantTargets, dependencyErr = readTaskGrantWakeTargets(ctx, db, taskChanges)
 		}
 		if dependencyErr == nil && len(finalized) != 0 {
-			joinedTargets, dependencyErr = readTaskJoinedWakeTargets(ctx, deps.Store.Pool, finalized)
+			joinedTargets, dependencyErr = readTaskJoinedWakeTargets(ctx, db, finalized)
 		}
 		return nil
 	}); err != nil {
@@ -1467,33 +1383,28 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) e
 			if dependencyErr != nil {
 				err = errors.Join(err, dependencyErr)
 			} else {
+				var targets []taskDependentIssue
 				for _, target := range dependentIssues[source] {
-					// The source's own issue is among its targets only when a record about it is in
-					// the batch (readTaskDependentIssues); it is a target of that record alone.
-					if target.issue == source && !own {
-						continue
+					if target.issue != source || own {
+						targets = append(targets, target)
 					}
-					dest, buildErr := taskDependentDestination(event.item, event.event.ID, target)
-					if buildErr != nil {
-						err = errors.Join(err, buildErr)
-						break
-					}
-					to.addDestination(dest)
 				}
 				if target, held := grantTargets[event.event.ID]; held {
-					dest, buildErr := taskDependentDestination(event.item, event.event.ID, target)
-					if buildErr != nil {
-						err = errors.Join(err, buildErr)
-					} else {
-						to.addDestination(dest)
-					}
+					targets = append(targets, target)
 				}
-				for _, target := range joinedTargets[event.event.ID] {
-					dest, buildErr := taskDependentDestination(event.item, event.event.ID, target)
-					if buildErr != nil {
-						err = errors.Join(err, buildErr)
-						break
+				targets = append(targets, joinedTargets[event.event.ID]...)
+				var destinations []destination
+				var buildErr error
+				if deps.snapshot != nil {
+					destinations, buildErr = readTaskWakeDestinations(ctx, db, event, targets)
+					if buildErr != nil && !errors.Is(buildErr, errLegacyTaskReconciliationUnknown) {
+						return buildErr
 					}
+				} else {
+					destinations, buildErr = taskWakeDestinations(ctx, deps, event, targets)
+				}
+				err = errors.Join(err, buildErr)
+				for _, dest := range destinations {
 					to.addDestination(dest)
 				}
 			}
@@ -1507,15 +1418,7 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) e
 	return nil
 }
 
-// taskDependencySource answers the issue whose dependents event wakes (readTaskDependentIssues,
-// taskDependentDestination), whether it wakes them at all, and whether it also wakes that issue
-// itself. An issue's own event is about the issue that owns it, and goes out on that issue's own
-// subjects, so it never wakes the issue itself here. A plan.recorded that no issue owns - the api
-// writes a plan's record so - is a record row (readBatchSQL), about the issue its payload names,
-// which record holds: it wakes that issue's dependents as a plan.recorded the issue owns does, and,
-// as it goes out on the record family alone (envelope), which the issue's own daemon does not
-// follow, it wakes that issue too. Each wake carries the record's own event id. A record of another
-// type, and any other event no issue owns, wakes nobody.
+// A plan record has no issue owner, so its issue also needs a canonical dependency wake.
 func taskDependencySource(event model.Event, record *recordIssue) (source string, wakes, own bool) {
 	if event.ArtifactID != nil {
 		return "", false, false
@@ -1541,15 +1444,17 @@ func taskDependencySource(event model.Event, record *recordIssue) (source string
 }
 
 type taskDependentIssue struct {
-	project string
-	issue   string
+	project          string
+	issue            string
+	visibility       string
+	sourceVisibility string
 }
 
 // A team can hold a task without depending on it. A delayed event asks the
 // currently executing issue to reread its grants.
 func readTaskGrantWakeTargets(ctx context.Context, db store.Queryer, eventIDs []int64) (map[int64]taskDependentIssue, error) {
 	rows, err := db.Query(ctx, `
-		select e.id, team.project_key, team.key
+		select e.id, team.project_key, team.key, coalesce(target.visibility, ''), coalesce(project.visibility, '')
 		from events e
 		join issues source on source.key = e.issue_key
 		join projects project on project.key = source.project_key
@@ -1560,8 +1465,9 @@ func readTaskGrantWakeTargets(ctx context.Context, db store.Queryer, eventIDs []
 		) slot
 		join workflow_task_attempts a on a.issue_key = e.issue_key and a.id = slot.attempt
 		join issues team on team.key = a.task->>'team_issue' and team.project_key = a.team_project
+		join projects target on target.key = team.project_key
 		where e.id = any($1::bigint[]) and slot.closed_at is null and not slot.cancelled
-		  and team.key <> source.key and (team.project_key = source.project_key or project.visibility <> 'private')
+		  and team.key <> source.key
 	`, eventIDs)
 	if err != nil {
 		return nil, fmt.Errorf("read task grant wake destinations: %w", err)
@@ -1571,7 +1477,7 @@ func readTaskGrantWakeTargets(ctx context.Context, db store.Queryer, eventIDs []
 	for rows.Next() {
 		var id int64
 		var target taskDependentIssue
-		if err := rows.Scan(&id, &target.project, &target.issue); err != nil {
+		if err := rows.Scan(&id, &target.project, &target.issue, &target.visibility, &target.sourceVisibility); err != nil {
 			return nil, err
 		}
 		targets[id] = target
@@ -1581,11 +1487,14 @@ func readTaskGrantWakeTargets(ctx context.Context, db store.Queryer, eventIDs []
 
 func readTaskJoinedWakeTargets(ctx context.Context, db store.Queryer, eventIDs []int64) (map[int64][]taskDependentIssue, error) {
 	rows, err := db.Query(ctx, `
-		select distinct e.id, source.project_key, source.key
+		select distinct e.id, source.project_key, source.key, coalesce(target.visibility, ''), coalesce(origin.visibility, '')
 		from events e
 		join pull_request_heads h on lower(h.repo) = lower(e.payload->>'repository') and h.base_ref = e.payload->>'base'
 		`+store.AttributedPullRequestMergeTargetJoin+`
 		join issues source on source.key = h.issue_key
+		join projects target on target.key = source.project_key
+		join issues containing on containing.key = e.issue_key
+		join projects origin on origin.key = containing.project_key
 		where e.id = any($1::bigint[]) and e.payload->>'state' = 'merged'
 		  and landed.issue_key = e.issue_key and landed.issue_key <> source.key
 		  and lower(landed.repo) = lower(e.payload->>'repository')
@@ -1600,7 +1509,7 @@ func readTaskJoinedWakeTargets(ctx context.Context, db store.Queryer, eventIDs [
 	for rows.Next() {
 		var id int64
 		var target taskDependentIssue
-		if err := rows.Scan(&id, &target.project, &target.issue); err != nil {
+		if err := rows.Scan(&id, &target.project, &target.issue, &target.visibility, &target.sourceVisibility); err != nil {
 			return nil, err
 		}
 		targets[id] = append(targets[id], target)
@@ -1653,10 +1562,13 @@ func readTaskDependentIssues(ctx context.Context, db store.Queryer, sources, own
 			union
 			select key, key from unnest($4::text[]) as own(key)
 		)
-		select a.source, i.project_key, i.key
+		select a.source, i.project_key, i.key, coalesce(target.visibility, ''), coalesce(origin.visibility, '')
 		from affected a cross join lateral (
 			select key, project_key from issues where key = a.issue_key limit 1
 		) i
+		join projects target on target.key = i.project_key
+		join issues waking on waking.key = a.source
+		join projects origin on origin.key = waking.project_key
 		where a.source <> i.key or a.source = any($4::text[])
 		order by a.source, i.key
 	`, sources, planSources, planIssues, own)
@@ -1668,7 +1580,7 @@ func readTaskDependentIssues(ctx context.Context, db store.Queryer, sources, own
 	for rows.Next() {
 		var source string
 		var target taskDependentIssue
-		if err := rows.Scan(&source, &target.project, &target.issue); err != nil {
+		if err := rows.Scan(&source, &target.project, &target.issue, &target.visibility, &target.sourceVisibility); err != nil {
 			return nil, fmt.Errorf("read task dependency wake destination: %w", err)
 		}
 		targets[source] = append(targets[source], target)
@@ -1681,6 +1593,15 @@ func readTaskDependentIssues(ctx context.Context, db store.Queryer, sources, own
 
 func taskDependentDestination(source contracts.Envelope, sourceID int64, target taskDependentIssue) (destination, error) {
 	typeName := report.TaskDependencyChangedEvent
+	topic := contracts.DispatchIssueSubject(target.project, target.issue, typeName)
+	for _, visibility := range []string{target.visibility, target.sourceVisibility} {
+		if visibility != model.ProjectPublic && visibility != model.ProjectPrivate {
+			return destination{}, fmt.Errorf("task dependency wake for %s requires stored project visibility, got %q", target.issue, visibility)
+		}
+	}
+	if target.visibility == model.ProjectPrivate {
+		topic = contracts.PrivateSubject(target.project, topic)
+	}
 	payload, err := json.Marshal(report.TaskDependencyWake{ID: sourceID, IssueKey: target.issue, Project: target.project, Type: typeName})
 	if err != nil {
 		return destination{}, fmt.Errorf("encode task dependency wake for %s: %w", target.issue, err)
@@ -1689,7 +1610,7 @@ func taskDependentDestination(source contracts.Envelope, sourceID int64, target 
 		EventID:        source.EventID,
 		Source:         source.Source,
 		SourceEventID:  source.SourceEventID,
-		Topic:          contracts.DispatchIssueSubject(target.project, target.issue, typeName),
+		Topic:          topic,
 		DedupeKey:      source.DedupeKey + ":dependency:" + target.issue,
 		IssuedAt:       source.IssuedAt,
 		Payload:        string(payload),
@@ -1786,6 +1707,12 @@ func (d *destinations) addSessions(sessionIDs []string, label, reason string) {
 func eventDestinations(item *batchEvent, look lookup) (*destinations, error) {
 	event := item.event
 	d := &destinations{seen: map[string]struct{}{}}
+	if event.Type == report.TaskDependencyChangedEvent {
+		if _, collecting := look.(*wanted); !collecting {
+			d.add(item.item.Topic, "publish target reconciliation", item.item.Topic)
+		}
+		return d, nil
+	}
 	targeted := (event.Type == "message.created" || event.Type == "message.answered") &&
 		payloadString(event.Payload, "target") != ""
 	var eventIntents []eventIntent
@@ -2389,20 +2316,21 @@ func commentedDocument(event model.Event) string {
 // the bus carries it: a Legion record (a type of model.RecordEventTypes) names the issue its
 // payload names and that issue's project, which its row leaves null and readBatchSQL joins, so
 // Envelope takes them off as the row holds them. A record that names no issue has no envelope, as
-// a row whose issue the join cannot find has none.
+// a row whose issue the join cannot find has none. visibility is the stored visibility of the
+// issue's project, which selects the public or private owner subjects for records and issue events.
 // An unsubscribe request, a subscription.remove_requested without pending: true, goes out as
 // subscription.removed, the form in which a session's program takes it.
-func Envelope(event model.Event, slug string) (contracts.Envelope, []string, error) {
+func Envelope(event model.Event, slug, visibility string) (contracts.Envelope, []string, error) {
 	event, _ = asPublished(event)
 	var record *recordIssue
 	if slices.Contains(model.RecordEventTypes, event.Type) {
 		if event.IssueKey == nil {
 			return contracts.Envelope{}, nil, fmt.Errorf("a %s names no issue, which its envelope carries", event.Type)
 		}
-		record = &recordIssue{key: *event.IssueKey, project: event.Project}
+		record = &recordIssue{key: *event.IssueKey, project: event.Project, visibility: visibility}
 		event.IssueKey, event.Project = nil, ""
 	}
-	item, err := envelope(event, slug, record)
+	item, err := scopedEnvelope(event, slug, record, visibility)
 	if err != nil {
 		return contracts.Envelope{}, nil, err
 	}
@@ -2417,13 +2345,12 @@ func asPublished(event model.Event) (published model.Event, asksUnfollow bool) {
 	return event, true
 }
 
-// ownerSubjects is each subject the outbox publishes event's envelope item on for whoever follows
-// its owner, whatever its recipients: the envelope's own topic, and for an issue's event that
-// names its project, the project's form of the issue's subject too. A row without a stored
-// project still reaches its legacy issue topic.
 func ownerSubjects(event model.Event, item contracts.Envelope) []string {
 	if event.Type == model.ControllerFeedEventType {
 		return nil
+	}
+	if event.Type == report.TaskDependencyChangedEvent {
+		return []string{item.Topic}
 	}
 	if event.Type == model.RoleUndeliveredEventType {
 		sourceType := payloadString(event.Payload, "event_type")
@@ -2435,7 +2362,11 @@ func ownerSubjects(event model.Event, item contracts.Envelope) []string {
 		}
 	}
 	if event.IssueKey != nil && event.ArtifactID == nil && event.Project != "" {
-		return []string{item.Topic, contracts.DispatchIssueSubject(event.Project, *event.IssueKey, event.Type)}
+		canonical := contracts.DispatchIssueSubject(event.Project, *event.IssueKey, event.Type)
+		if strings.HasPrefix(item.Topic, "private.") {
+			canonical = contracts.PrivateSubject(event.Project, canonical)
+		}
+		return []string{item.Topic, canonical}
 	}
 	return []string{item.Topic}
 }
@@ -2473,21 +2404,6 @@ func topicPayload(payload any) (any, error) {
 	return fields, nil
 }
 
-// envelope builds the bus envelope of one event. Its payload is the event with one field the
-// event log does not hold: `quiet` (events.Quiet), whether the event carries nothing for a
-// reader following its owner topic. A reader takes it as the whole answer, where `notify` says
-// only whether the event wakes the route, so an agent's comment on an issue reaches the sessions
-// that subscribed to that issue's topic.
-//
-// A Legion record row (record, from readBatchSQL; nil for every other row) goes out on the record
-// family alone (contracts.DispatchRecordSubject), and the event it carries states the issue the
-// record is about as issue_key and project, which its row leaves null because no issue owns it.
-//
-// Every destination the event reaches carries the event id and the dedupe key dispatch-<event
-// id>, so a host handed one event on several subjects shows it once - except the copy of a new
-// comment sent to a session whose mention failed, which carries that mention's dedupe key
-// instead, whether that session is a destination of its own or the holder a role route reaches
-// (decidePostIntentCopy).
 func envelope(event model.Event, slug string, record *recordIssue) (contracts.Envelope, error) {
 	carried := event
 	var err error
@@ -2511,6 +2427,13 @@ func envelope(event model.Event, slug string, record *recordIssue) (contracts.En
 			return contracts.Envelope{}, fmt.Errorf("a record row of type %s, which is no record type", event.Type)
 		}
 		topic = contracts.DispatchRecordSubject(record.project, record.key, event.Type)
+		switch record.visibility {
+		case model.ProjectPublic:
+		case model.ProjectPrivate:
+			topic = contracts.PrivateSubject(record.project, topic)
+		default:
+			return contracts.Envelope{}, fmt.Errorf("record %s requires stored project visibility, got %q", record.key, record.visibility)
+		}
 	} else if event.ArtifactID != nil {
 		if event.Project == "" || slug == "" {
 			return contracts.Envelope{}, fmt.Errorf("document event requires project and slug")

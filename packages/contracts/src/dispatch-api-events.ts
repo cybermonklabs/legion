@@ -440,6 +440,10 @@ export type DispatchEvent =
       readonly payload: { readonly task: string };
     })
   | (DispatchEventBase & {
+      readonly type: "workflow.task.dependency_changed";
+      readonly payload: { readonly pending: true };
+    })
+  | (DispatchEventBase & {
       readonly type: "workflow.task.github_readiness.changed";
       readonly payload: {
         readonly repository: string;

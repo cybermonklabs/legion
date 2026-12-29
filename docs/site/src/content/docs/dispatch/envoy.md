@@ -372,9 +372,11 @@ notifications.dispatch.document.<PROJECT>.<slug>.<type>  a project document
 notifications.dispatch.project.<PROJECT>.<type>          project settings
 ```
 
-Dispatch publishes issue events, including events for documents owned by an issue, on both issue subjects.
+Dispatch publishes ordinary issue events, including events for documents owned by an issue, on both issue subjects.
+For a private project, both subjects start with `private.<PROJECT>.`, and neither has a public copy.
 Both copies carry the same event ID and dedupe key, so a host that follows both shows the event once.
-If the stored event has no project, Dispatch publishes it only on the key-only issue subject.
+The outbox requires stored project visibility before it publishes an issue event.
+It retries an event whose visibility it cannot read.
 
 Unlinked project documents and project settings keep their own subjects.
 
@@ -387,6 +389,18 @@ A Legion run's records go out on a family of their own:
 ```text
 notifications.dispatch.record.<PROJECT>.<KEY>.<type>     a Legion run's step.recorded and plan.recorded
 ```
+
+A public project's records use that subject.
+A private project's use `private.<PROJECT>.notifications.dispatch.record.<PROJECT>.<KEY>.<type>` instead, with no copy on the public subject.
+The outbox reads the project's visibility with the record, so a record it read before the visibility changed can still go out on the earlier subject, and a record already sent stays where it is.
+A task dependency wake uses only `notifications.dispatch.issue.<PROJECT>.<KEY>.workflow.task.dependency_changed`, with `private.<PROJECT>.` at the start when the target project is private.
+Its payload has exactly `id`, `issue_key`, `project` and `type`, and a receiving daemon rereads the target's current task state.
+A private source in another project creates a separate event owned by the target issue, so the wake's ID and time belong to the target.
+That event advances the target's history, `last_seq`, `last_event_at` and `updated_at`, can affect list order and can make a write using an earlier `expected_sequence` return `ISSUE_CHANGED` or a verified close return `CLOSE_REVISION_STALE`.
+The wake reveals the time of target reconciliation and carries no source issue, actor or receipt.
+Same-project and public-source wakes keep their source event identity.
+Both the default daemon and a daemon scoped to a project consume that project's private issue family.
+The listener and client reject a private frame whose wrapper, subject and payload disagree about its target.
 
 Each write of a step record or of a run's plan that sets a field appends one `step.recorded` or `plan.recorded`; a write that sets none appends none.
 The event is a row of Dispatch's event log that no issue owns, so it never moves the issue's `last_seq`: no `expected_sequence` fence, no unread mark and no list of the issue's events sees it, and no Legion daemon receives it.

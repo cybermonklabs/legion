@@ -2554,6 +2554,9 @@ func KeptMsgID(dedupeKey, role string) string {
 }
 
 func StoredMsgID(item contracts.Envelope) string {
+	if _, _, _, ok := contracts.PrivateDispatchIssueSubjectParts(item.Topic); ok {
+		item.Topic = contracts.PublicForm(item.Topic)
+	}
 	if strings.HasPrefix(item.Topic, ExceptionTopicPrefix) {
 		return ""
 	}

@@ -75,6 +75,9 @@ func recordedKeyLane(key string) string {
 	if strings.HasPrefix(key, dispatchTopicPrefix) && !strings.HasSuffix(key, "."+report.TaskDependencyChangedEvent) {
 		return ownerTopicKey
 	}
+	if _, _, _, ok := contracts.DispatchRecordSubjectParts(key); ok {
+		return ownerTopicKey
+	}
 	return key
 }
 

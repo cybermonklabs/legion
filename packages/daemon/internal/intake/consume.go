@@ -400,7 +400,7 @@ func consumerDeleteSubject(name string) string {
 func dispatchConsumerConfig(spec ConsumerSpec, projects []string) jetstream.ConsumerConfig {
 	keys := append(slices.Clone(projects), spec.Project)
 	slices.Sort(keys)
-	filters := []string{"notifications.dispatch.issue.>"}
+	filters := []string{"notifications.dispatch.issue.>", "private." + spec.Project + ".notifications.dispatch.issue.>"}
 	for _, project := range slices.Compact(keys) {
 		for _, eventType := range projectRankEventTypes {
 			filters = append(filters, projectEventSubject(project, eventType))

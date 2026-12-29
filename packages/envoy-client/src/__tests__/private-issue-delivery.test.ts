@@ -1,0 +1,90 @@
+import { expect, test } from "bun:test";
+import { renderInbound } from "../delivery";
+import { privateDispatchMatches, privateIssueSubjectParts } from "../private-dispatch";
+
+const subject = "private.BB.notifications.dispatch.issue.BB.BB-1.workflow.task.dependency_changed";
+const wake = {
+  source: "dispatch",
+  event_id: "dispatch-71",
+  source_event_id: "71",
+  trace_id: "dispatch-71",
+  topic: subject,
+  dedupe_key: "dispatch-71:dependency:BB-1",
+  issued_at: 1,
+  payload: JSON.stringify({
+    id: 71,
+    issue_key: "BB-1",
+    project: "BB",
+    type: "workflow.task.dependency_changed",
+  }),
+};
+
+test("private dependency frames retain their target and canonical receipt", () => {
+  expect(privateDispatchMatches(subject, wake)).toBe(true);
+  expect(privateDispatchMatches(subject.replace("private.BB", "private.AA"), wake)).toBe(false);
+  expect(privateDispatchMatches(subject, { ...wake, event_id: "dispatch-72" })).toBe(false);
+  expect(privateDispatchMatches(subject, { ...wake, trace_id: "dispatch-72" })).toBe(false);
+  expect(
+    privateDispatchMatches(subject, {
+      ...wake,
+      payload: JSON.stringify({
+        id: 71,
+        issue_key: "BB-1",
+        project: "BB",
+        type: "workflow.task.dependency_changed",
+        source_issue: "AA-1",
+      }),
+    })
+  ).toBe(false);
+  expect(
+    renderInbound(JSON.stringify({ ...wake, event_id: "dispatch-72" }), "reader", subject).skip
+  ).toBe(true);
+});
+
+test("ordinary private issue forms name their wrapper project and reject mismatched canonical projects", () => {
+  expect(
+    privateIssueSubjectParts("private.BB.notifications.dispatch.issue.BB-1.comment.created")
+  ).toEqual({ project: "BB", issue: "BB-1", type: "comment.created" });
+  expect(
+    privateIssueSubjectParts("private.BB.notifications.dispatch.issue.BB.BB-1.comment.created")
+  ).toEqual({ project: "BB", issue: "BB-1", type: "comment.created" });
+  expect(
+    privateIssueSubjectParts("private.AA.notifications.dispatch.issue.BB.BB-1.comment.created")
+  ).toBeUndefined();
+  expect(
+    privateIssueSubjectParts("private.*.notifications.dispatch.issue.BB.BB-1.comment.created")
+  ).toBeUndefined();
+  expect(
+    privateIssueSubjectParts("private.B.notifications.dispatch.issue.B.B-1.comment.created")
+  ).toBeUndefined();
+});
+
+test("ordinary private issue frames keep both forms and reject a different payload owner", () => {
+  for (const topic of [
+    "private.BB.notifications.dispatch.issue.BB-1.comment.created",
+    "private.BB.notifications.dispatch.issue.BB.BB-1.comment.created",
+  ]) {
+    const event = {
+      id: 71,
+      issue_key: "BB-1",
+      project: "BB",
+      type: "comment.created",
+      actor: { kind: "user", id: "alice" },
+      payload: { id: "c-1" },
+    };
+    const item = { ...wake, topic, dedupe_key: "dispatch-71", payload: JSON.stringify(event) };
+    expect(privateDispatchMatches(topic, item)).toBe(true);
+    expect(
+      privateDispatchMatches(topic, {
+        ...item,
+        payload: JSON.stringify({ ...event, project: "AA" }),
+      })
+    ).toBe(false);
+    expect(
+      privateDispatchMatches(topic, {
+        ...item,
+        payload: JSON.stringify({ ...event, issue_key: "BB-2" }),
+      })
+    ).toBe(false);
+  }
+});

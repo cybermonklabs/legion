@@ -761,6 +761,10 @@ Its publish deny removes Dispatch's lane, `notifications.dispatch.>`, GitHub's l
 `notifications.github.>`, the CI lane, `notifications.ci.>`, and both stream barriers from the base
 entries' deny; the protected families deny the barriers where the grant leaves Envoy.
 Dispatch publishes events on its own lane and CI repair and replay messages on GitHub's lane.
+It also publishes `private.*.notifications.dispatch.record.>` for Legion records and `private.*.notifications.dispatch.issue.>` for ordinary issue events and dependency wakes.
+NATS cannot require a private wrapper's project token to equal the event subject's project token, so the outbox and readers enforce that equality.
+Both forms of an ordinary private issue event stay inside the private family.
+A dependency wake uses only its canonical target issue subject and follows the target project's visibility.
 It also denies the listener's resume lane, `notifications.envoy.resume.>`, which holds each session's
 resume record: the floor its consumer starts again at. Only a listener that holds the session consumers' calls writes a record
 (`bus.SessionConsumers`), and this set holds none of them, so no Dispatch path publishes there. A
