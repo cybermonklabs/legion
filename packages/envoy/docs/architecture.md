@@ -1156,7 +1156,10 @@ The inactive threshold a session consumer carries deletes that consumer on the s
 
 `stream_removed` comes from one presence observer for each listener, which runs every 60 s (`presenceInterval`; a test build sets `-X main.presenceIntervalBuild=<d>`), so the per-minute readings see a removal.
 An owed message is a stored message the listener framed to a session and saw no completion for.
-Each cycle reads the stream's identity, first sequence and `num_deleted` once, and then:
+Each cycle reads the stream's identity, first sequence and `num_deleted` twice, with the expiry walk (below) between the two reads.
+The read before the walk serves the heartbeats alone, which must not wait for the walk.
+The read after it judges the owed messages, since a restore of the stream can bring a message back while the walk runs; where it fails, the cycle judges none.
+By that second read:
 
 1. An owed message below the first sequence was removed: it counts one `stream_removed`, with no message read, unless the relay acknowledged it, and then it counts nothing and stays in the record.
 
@@ -1202,7 +1205,7 @@ Each cycle reads the stream's identity, first sequence and `num_deleted` once, a
    A restart of the relay on the retired stream, whose own read of it was the older one, leaves it retired.
    A later read of that stream itself ends the retirement: a restore brings a stream back under its own identity.
 
-The observer changes no acknowledgement, and with no hole in the stream it costs one stream info read a minute.
+The observer changes no acknowledgement, and with no hole in the stream it costs two stream info reads a minute, beside those of the expiry walk.
 With holes, a cycle also makes the exact reads above, and where one of them finds no message it asks once for the stream's list of holes, whose size grows with their number and with the width of their sequences.
 In a test on one server with one replica, the list of 200,000 holes was 1.3 MB and the proof took half a second; a replicated stream, a listener behind a leaf node and a server under load are not measured.
 Each successful read of the stream's state also gives the listener the stream's identity and first sequence it holds, as soon as the read answers, and that pair decides the `delivery.gap` of a heartbeat on the unchanged path for a resume point whose next sequence is below that first sequence ("Gap notices").
@@ -1211,15 +1214,16 @@ A message the stream removed before any relay framed it counts no expiry here, s
 ### The expiry walk
 
 A message that ends unread leaves nothing on the stream to say so, and a consumer's floor moves past it as if it had been read.
-So each presence cycle, once its read of the stream's state has ended, walks the messages that have lived two thirds of the stream's `max_age` (48 of 72 hours), and records each one a session has not settled on that session's known-session record (`sessionRelays.walkExpiry`, `cmd/listener/expiry_walk.go`).
+So each presence cycle, once its first read of the stream's state has ended, walks the messages that have lived two thirds of the stream's `max_age` (48 of 72 hours), and records each one a session has not settled on that session's known-session record (`sessionRelays.walkExpiry`, `cmd/listener/expiry_walk.go`).
 The walk also runs where that read failed.
 Every listener shares one place, the key `expiry.walk` of `envoy_known_sessions`, moved by compare-and-swap; no session id holds a dot, so the key names no session.
 A cycle records every recipient of a message before the place passes it, so a listener that ends between the two reads the same message again and records the same evidence.
 A known-session store that is closed, incomplete or unreadable holds the place, and so does a copy that has not caught up with its bucket when the walk begins: a store that names no session is no proof that nobody was owed the message.
 
 - **How far one cycle goes:** a cycle has a 40 s budget (`expiryWalkBudget`), walks in the first 30 s of it (`expiryWalkTime`) and keeps the rest for the calls that it has begun, for saving the place and for the sessions the listener runs.
-  The cycle's read of the stream's state goes before it and takes at most 5.25 s, so the walk ends 14 s or more before the next presence cycle.
-  The exact reads of the presence observer follow the walk, and have no time limit of their own.
+  The cycle reads the stream's state before the walk and again after it, each time in at most 5.25 s (`bus.StreamPresenceWait`).
+  The walk and the two reads take at most 50.5 s of the 60 s between two presence cycles, and the listener does not compile where their limits no longer fit.
+  The exact reads of the presence observer come after that, and have no time limit of their own.
   The walk stops at any recipient, and the place moves through the last message whose recipients are all recorded, whether the budget, an error or the last old message ended the walk.
   A message with more recipients than one cycle records holds the place for several cycles, and each of them goes on from the recipients the last one left: the walk records the recipients of each 4 floors that it reads before it reads the next ones.
   A recipient whose record already names an unsettled message of the same access facts, stored no later, costs no read (`session.KnownExpiry.Covers`).
@@ -1517,9 +1521,9 @@ To a client that confirms, the point counts as told only where the record keeps 
 The registration's own write of the session's entry records the resume point, its stream identity and sequence, whose gap the answer told.
 A later registration that sends the same resume point on the same stream, a heartbeat among them, is told no gap from it, and one with another resume point, or on another stream, is compared again.
 A heartbeat that the listener answers on its unchanged path reads no stream (`registerUnchanged`).
-Each listener holds the stream's identity and first sequence from the presence observer's read of the stream's state every 60 seconds ("The presence observer", `sessionDelivery.heldStream`), a read it makes apart from registrations and never on the unchanged path.
+Each listener holds the stream's identity and first sequence from the presence observer's reads of the stream's state, two in each cycle of 60 seconds ("The presence observer", `sessionDelivery.heldStream`), which it makes apart from registrations and never on the unchanged path.
 The unchanged path compares the resume point plus 1 with that held first sequence and tells the gap once for each resume point, as the full path does, recording the told point in its one write of the session's entry (`heldResumeGap`).
-The listener holds what a read answered before the rest of that cycle's work, the expiry walk among it, so a long walk delays no heartbeat's gap.
+It holds what the first read answered before the rest of that cycle's work, the expiry walk among it, so a long walk delays no heartbeat's gap.
 So when the stream's first sequence rises above a resume point plus 1, the point is told at the first heartbeat after the listener's next successful read: at most 150 seconds after the rise plus the time that read takes, which is at most 5.25 s, while the reads succeed, each cycle ends within 60 seconds and the heartbeats come every 90 seconds.
 When the known-session fence fails after an unchanged write that recorded a told point, the full path answers the registration in that write's place and judges the point from its own read; where its answer tells no gap from that point and the entry still records it, the full path's write sets the entry's told point back to the one the unchanged write replaced, none included, so a later registration with that point is compared again.
 A resume point that names another stream than the kept answer's takes the full path, which tells the gap; a point past the stream's end is answered no gap on the unchanged path, and the session's next full registration tells it.

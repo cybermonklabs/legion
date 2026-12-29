@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"slices"
@@ -934,12 +935,59 @@ func TestARetiredStreamsHistoryCountsAtTheRecordsLimitWhileItStays(t *testing.T)
 	requireCounts(t, rig.met, outcomeCounts{historyEvictedMetric: 1, openReceiptsMetric: 3})
 }
 
+type stateReads struct {
+	presenceReads
+	fronts []uint64
+}
+
+func (r *stateReads) StreamPresence(context.Context) (bus.StreamPresence, error) {
+	front := r.fronts[0]
+	r.fronts = r.fronts[1:]
+	if front == 0 {
+		return bus.StreamPresence{}, errors.New("the stream's state was not read")
+	}
+	return bus.StreamPresence{StreamID: presenceStream, FirstSeq: front}, nil
+}
+
+func TestEachReadOfTheStreamsStateInACycleStandsAlone(t *testing.T) {
+	t.Parallel()
+	const sessionID = "ses_presence_reads"
+	for _, row := range []struct {
+		name   string
+		fronts []uint64
+		held   uint64
+		owed   []uint64
+	}{
+		{"both answer", []uint64{9, 11}, 11, []uint64{12}},
+		{"the read before the walk fails", []uint64{0, 11}, 11, []uint64{12}},
+		{"the read after the walk fails", []uint64{9, 0}, 9, []uint64{5, 10, 12}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newPresenceRigWithReads(t, bus.StreamPresence{}, &stateReads{fronts: row.fronts})
+			rig.owe(sessionID, presenceStream, 5, 10, 12)
+			rig.cycle(t)
+			if held := rig.relays.delivery.heldStream.Load(); held == nil || held.firstSeq != row.held {
+				t.Errorf("after the cycle the listener holds %+v, want the front at %d", held, row.held)
+			}
+			if owed := rig.owedOf(sessionID); !slices.Equal(owed, row.owed) {
+				t.Errorf("after the cycle the relay owes %v, want %v", owed, row.owed)
+			}
+			rig.requireRemoved(t, float64(3-len(row.owed)))
+		})
+	}
+}
+
 func TestAStreamReadThatARelayStartOvertakesRetiresNothingOfTheRelaysStream(t *testing.T) {
 	t.Parallel()
 	rig := newPresenceRig(t, bus.StreamPresence{StreamID: presenceStream, FirstSeq: 9})
 	const sessionID, remade = "ses_presence_overtaken", "stream-made-again"
 	rig.owe(sessionID, presenceStream, 11)
+	reads := 0
 	rig.stream.during = func() {
+		if reads++; reads != 2 {
+			return
+		}
 		rig.relays.relayStarted(rig.runs[sessionID], bus.SessionConsumerStart{StreamID: remade, CreatedAt: presenceStart})
 		rig.owe(sessionID, remade, 3)
 	}

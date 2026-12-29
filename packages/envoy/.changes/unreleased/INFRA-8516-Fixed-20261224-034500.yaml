@@ -122,7 +122,8 @@ body: |-
   it settles an answer to a pause probe before it ends. So the message is acknowledged, and the next
   listener does not send it again.
   A heartbeat is told a gap from the stream's first sequence without a wait for the expiry walk of
-  the same cycle, which held it back by up to 40 s.
+  the same cycle, which held it back by up to 40 s. For that a listener reads the stream's state
+  twice a minute instead of once.
   `envoy_session_delivery_outcomes_total{outcome="dead_letter"}` also counts the dead letters for
   messages whose copy is too large with the header that names where they were first published.
   The relay log also records the replaced runs and the end of a relay that never started its

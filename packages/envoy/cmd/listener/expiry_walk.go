@@ -29,13 +29,15 @@ const (
 
 // The walk starts no message after expiryWalkTime, which is 30,000 numbers in a cycle at the pace of the reads by
 // number. A call that it has begun ends within expiryWalkCalls, and expiryWalkBudget leaves the records of the running
-// sessions the last 5 s and more. It follows the presence observer's read of the stream's state, which takes at most
-// 5.25 s, so it ends 14 s or more before the observer's next cycle.
+// sessions the last 5 s and more. The presence observer reads the stream's state before the walk and again after it.
 const (
 	expiryWalkTime   = 30 * time.Second
 	expiryWalkCalls  = expiryWalkTime + 5*time.Second
 	expiryWalkBudget = expiryWalkCalls + 5*time.Second
 )
+
+// This does not compile once the walk and the two reads around it no longer fit in one presence cycle.
+const _ = uint(presenceInterval - expiryWalkBudget - 2*bus.StreamPresenceWait)
 
 // expiryPositionReadsAtOnce is how many sessions' positions are read side by side. While a session has a consumer, the
 // consumer's leader answers from its queue of status requests, with the workers that also answer the reads by number and

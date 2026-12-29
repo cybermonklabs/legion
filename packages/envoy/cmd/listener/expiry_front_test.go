@@ -534,7 +534,7 @@ func TestAFrontThatMovesDuringAJudgementIsToldOnce(t *testing.T) {
 
 // Each presence cycle holds the stream's front before its expiry walk begins, so a heartbeat that
 // comes while the walk runs is judged by the front of that cycle. The walk here takes its whole
-// budget: 30 s at the read of its place, and then the record of another running session until the
+// budget: 29 s at the read of its place, and then the record of another running session until the
 // budget ends the walk. The stream's front moves 1 s after one cycle's read, and the heartbeat 9 s
 // into the next cycle tells the gap. Where the walk had seen each message that left, the same
 // heartbeat tells none. Control: walk first, and the heartbeat still judges by the old front, so the
@@ -662,6 +662,145 @@ func TestAHeartbeatDuringACyclesExpiryWalkIsJudgedByThatCyclesFront(t *testing.T
 				want[gapSeries] = 1
 			}
 			requireCounts(t, met, want)
+		})
+	}
+}
+
+// What a cycle removes, it judges by a read that follows its walk. The stream's front stands at 9 when a
+// cycle first reads it. While that cycle's walk runs, the stream is restored under its own identity with
+// an earlier front, and holds a role message at 7. The relay pulls that message for the first time during
+// the walk, or it holds it from before and pulls it again: during the walk, with the read of its role's
+// claim outlasting the cycle, or only after the cycle. Each time nothing counts as removed, and the
+// session's done completes the message and sends its role receipt. Control: judge by the first read.
+func TestAMessageRestoredDuringTheExpiryWalkOutlivesTheReadBeforeTheWalk(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name         string
+		holds, waits bool
+	}{
+		{name: "which the relay pulls during the walk"},
+		{name: "which the relay holds and pulls again during the walk", holds: true},
+		{name: "which the relay holds and pulls again after the cycle", holds: true, waits: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			const holder, role, key = "ses_expiry_restored", "expiry-restored", "legion-outbox:88"
+			fake, reads, relay := clocktest.New(time.Now()), &knownLeaderReads{}, expiryRelay(t)
+			relay.relays.clock = fake
+			met := countOutcomes(relay)
+			rig := unwalkedExpiryRigOn(t, relay, session.WithKnownSessionBucketWrap(reads.wrap))
+			reads.open(t, rig.url)
+			rig.pass(t, 0)
+			rig.relays.setOwned(true)
+			item, header, id := owedFrame(role, receiptDaemon, holder, key, true)
+			standIn := startSessionStandIn(t, rig.url, holder, nil)
+			storedAt7 := func() {
+				t.Helper()
+				if seq := storeOwed(t, rig.relayRig, holder, item, header); seq != 7 {
+					t.Fatalf("UNKNOWN: the stream stored the role message at %d, want 7", seq)
+				}
+			}
+			received := func() relayedFrame {
+				t.Helper()
+				frame := standIn.receive(t, 1)[0]
+				requireFrames(t, []relayedFrame{frame}, item)
+				standIn.reply(frame, bus.RelayReplyReceived)
+				awaitCounts(t, met, outcomeCounts{openReceiptsMetric: 1})
+				return frame
+			}
+			if row.holds {
+				for rig.storeBeside(t) < 6 {
+				}
+				rig.join(t, holder)
+				storedAt7()
+				received()
+			}
+			for rig.storeBeside(t) < 9 {
+			}
+			rig.ageOut(t, 8)
+
+			walking, walked := make(chan struct{}), make(chan struct{})
+			reach, release := sync.OnceFunc(func() { close(walking) }), sync.OnceFunc(func() { close(walked) })
+			reads.arm(session.ExpiryWalkKey, func(ctx context.Context, _ int) error {
+				reach()
+				select {
+				case <-walked:
+					return nil
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			}, nil)
+			ctx, stop := context.WithCancel(context.Background())
+			due := fake.Now().Add(presenceInterval)
+			done := startPresenceObserver(ctx, rig.relays, streamPresenceReads{consumers: rig.deps.consumers.consumers, client: rig.harness.client},
+				fake, presenceInterval, logging.New("test"))
+			t.Cleanup(func() {
+				release()
+				stop()
+				testwait.Receive(t, "the presence observer to stop", done)
+			})
+			fake.AwaitArmedAt(t, "the presence observer's first cycle", due)
+			fake.Set(due)
+			testwait.Receive(t, "the walk to read its place", walking)
+			if held := rig.deps.consumers.heldStream.Load(); held == nil || held.firstSeq != 9 {
+				t.Fatalf("UNKNOWN: the cycle left the listener holding %+v before its walk, want the front at 9", held)
+			}
+
+			if row.waits {
+				for range cap(rig.relays.restarts) {
+					rig.relays.restarts <- struct{}{}
+				}
+			}
+			recreateStream(t, rig.harness.client, true)
+			for range 6 {
+				rig.storeBeside(t)
+			}
+			pullsAgain := func() {
+				t.Helper()
+				before := uint64(6)
+				rig.comeBack(t, expiryReturn{epoch: "epoch-2", resume: &before})
+			}
+			pulled, judged := make(chan struct{}), make(chan struct{})
+			judge := sync.OnceFunc(func() { close(judged) })
+			var frame relayedFrame
+			switch {
+			case row.waits:
+				storedAt7()
+			case row.holds:
+				reached := sync.OnceFunc(func() { close(pulled) })
+				setTakeoverFaults(t, rig.harness.config, takeoverFaultSet{relayClaimRead: func(string) error {
+					reached()
+					<-judged
+					return nil
+				}})
+				t.Cleanup(judge)
+				pullsAgain()
+				storedAt7()
+				testwait.Receive(t, "the relay to pull the message again and read its role's claim", pulled)
+			default:
+				rig.join(t, holder)
+				storedAt7()
+				frame = received()
+			}
+			release()
+			fake.AwaitArmedAt(t, "the presence cycle to end", due.Add(presenceInterval))
+			if wrong := (outcomeCounts{openReceiptsMetric: 1, expirySeries(expiryStreamRemoved): 0}).mismatches(t, met); wrong != "" {
+				t.Errorf("after the cycle, before the session's done: %s", wrong)
+			}
+			if row.waits {
+				pullsAgain()
+				for range cap(rig.relays.restarts) {
+					<-rig.relays.restarts
+				}
+			}
+			judge()
+			if row.holds {
+				frame = received()
+			}
+			standIn.reply(frame, bus.RelayReplyDone)
+			awaitAcked(t, rig.consumers, holder, 7)
+			requireCounts(t, met, outcomeCounts{outcomeSeries(outcomeDone): 1, openReceiptsMetric: 0, expirySeries(expiryStreamRemoved): 0})
+			requireReceipt(t, rig.relayRig, item, id, key, holder, role)
 		})
 	}
 }
