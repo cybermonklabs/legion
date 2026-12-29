@@ -546,10 +546,9 @@ func (rec *sideBySideRecording) sendStep(t *testing.T, tour *routeTour, step tou
 	return answered
 }
 
-// withinRuns adds, for each write, its route's first step sent for a run of the command bar
-// (contracts.GoingRunHeader) by the person whose run it is: only such a write names the run on what it
-// changed. A personal token makes the run and may not write in it, since the run is the person's. Its
-// Status is 0, any answer, since a route can refuse a person.
+// withinRuns adds, for each write, its route's first step sent for an answer run of alice's
+// (contracts.GoingRunHeader) as alice, whose run it is: only such a write names the run on what it
+// changed. Its Status is 0, any answer, since a route can refuse a person.
 func withinRuns(steps []tourStep) []tourStep {
 	all, held := slices.Clone(steps), map[string]bool{}
 	for _, step := range steps {
@@ -562,7 +561,9 @@ func withinRuns(steps []tourStep) []tourStep {
 		step.Setup = func(t *testing.T, tour *routeTour) tourRequest {
 			request := setup(t, tour)
 			request.As = tourPerson("alice")
-			header := http.Header{contracts.GoingRunHeader: {tour.goingRun(t)}}
+			run := tour.goingRequest(t)
+			runWindowAhead(t, tour.database, run)
+			header := http.Header{contracts.GoingRunHeader: {run}}
 			maps.Copy(header, request.Header)
 			request.Header = header
 			return request
