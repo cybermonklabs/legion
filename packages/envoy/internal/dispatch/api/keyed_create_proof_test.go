@@ -876,7 +876,7 @@ func createProofCompanionBound(t *testing.T, database *store.Store, row createPr
 	has := func(value any) bool { return value != nil && slices.Contains(ack.Identities, createProofText(value)) }
 	switch row.Table {
 	case "artifact_versions":
-		return has(row.Body["artifact_id"]) || has(row.Body["accepted_from"])
+		return has(row.Body["artifact_id"]) || has(row.Body["accepted_from"]) || createProofRepairBound(t, row, created, committed, has)
 	case "comments":
 		issue, id := createProofText(row.Body["issue_key"]), createProofText(row.Body["id"])
 		outage := false
@@ -960,4 +960,35 @@ func createProofCompanionBound(t *testing.T, database *store.Store, row createPr
 		t.Fatal(err)
 	}
 	return linked
+}
+
+// createProofRepairBound binds a version in which Dispatch repaired a block of the version before it,
+// which the answer names. Its block.repaired event names this version.
+func createProofRepairBound(t *testing.T, row createProofRow, created []createProofRow, committed []createProofEvent, has func(any) bool) bool {
+	t.Helper()
+	number, _ := row.Body["number"].(float64)
+	acknowledged := slices.ContainsFunc(created, func(previous createProofRow) bool {
+		return previous.Table == "artifact_versions" && previous.Body["artifact_id"] == row.Body["artifact_id"] &&
+			previous.Body["number"] == number-1 && has(previous.Body["number"])
+	})
+	if !acknowledged {
+		return false
+	}
+	owner := ""
+	for _, event := range committed {
+		var payload struct {
+			ArtifactID string `json:"artifact_id"`
+			Version    json.RawMessage
+		}
+		if err := json.Unmarshal(event.Payload, &payload); err != nil {
+			t.Fatal(err)
+		}
+		if event.Type == "artifact.version" && payload.ArtifactID == createProofText(row.Body["artifact_id"]) {
+			owner = event.Owner
+		}
+		if event.Type == "block.repaired" && event.Owner == owner && string(payload.Version) == createProofText(number) {
+			return true
+		}
+	}
+	return false
 }

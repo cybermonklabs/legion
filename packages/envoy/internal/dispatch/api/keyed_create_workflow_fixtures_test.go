@@ -221,7 +221,7 @@ func workflowCreateProofFixtures() []createProofFixture {
 			Status:          http.StatusOK,
 			Primary:         []string{"going_run_steps"},
 			AckRowFields:    []string{"run_id"},
-			Source:          "routes_v2_tour_misc_test.go: commandTourRun(false); testCommandSignInReplays; going_plan_review.go: keepGoingReviewOn; goingrun.RecordPlanReview",
+			Source:          "routes_v2_tour_misc_test.go: commandTourRun(false); testCommandSignInReplays; going_plan_review.go: keepGoingReview; goingrun.RecordPlanReview",
 			NaturalIdentity: "one waiting plan review appends a person decision step in going_run_steps under (run_id, step) and moves the plan out of waiting so a later review is refused GOING_PLAN_CHANGED",
 		},
 		createProofFixture{
@@ -239,7 +239,7 @@ func workflowCreateProofFixtures() []createProofFixture {
 			Status:          http.StatusOK,
 			Primary:         []string{"going_run_steps"},
 			AckRowFields:    []string{"run_id"},
-			Source:          "routes_v2_tour_misc_test.go: commandTourRun(false); going_command_review_controls_test.go: TestCommandRejectionDoesNotReleaseRows; going_plan_review.go: keepGoingReviewOn; goingrun.RecordPlanReview",
+			Source:          "routes_v2_tour_misc_test.go: commandTourRun(false); going_command_review_controls_test.go: TestCommandRejectionDoesNotReleaseRows; going_plan_review.go: keepGoingReview; goingrun.RecordPlanReview",
 			NaturalIdentity: "one waiting plan rejection appends a person decision step in going_run_steps under (run_id, step) and ends the run as stopped",
 		},
 		createProofFixture{

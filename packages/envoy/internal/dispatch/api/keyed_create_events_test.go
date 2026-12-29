@@ -279,7 +279,7 @@ func createProofEventContract(fixture *createProofFixture) {
 	case "POST /going-runs":
 		fixture.EventAbsence = "going_run_stream.go: createGoingRun calls goingrun.Create and NotifyRunChanged; no worker executes the queued fixture run"
 	case "PUT /going-runs/{id}/plan-review":
-		fixture.EventAbsence = "going_plan_review.go: keepGoingReviewOn calls UpdateReview, RecordPlanReview and PlanFrame/ResumePlan/FinishPlanReview; these write Going rows and frames, not Dispatch events; commandTourRun starts no executor"
+		fixture.EventAbsence = "going_plan_review.go: keepGoingReview calls UpdateReview, RecordPlanReview and PlanFrame/ResumePlan/FinishPlanReview; these write Going rows and frames, not Dispatch events; commandTourRun starts no executor"
 	case "POST /definitions":
 		fixture.EventAbsence = "definitions.go: define/recordDefineUse and definition_run.go: runDefinition/finishDefinition write definition/model-call rows; sendSystemFrame is a listener frame, not an events append"
 	case "PUT /issues/{key}/attestations/{generation}/{task}/{attester}/{place}", "PUT /issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}":
@@ -400,6 +400,10 @@ func createProofVersionEvent(state createProofDocumentState, named bool, summary
 	return createProofEventFields("artifact.version", state.Owner, fields)
 }
 
+// createProofPutBackVariant is the edit that puts an answered question's block back. Dispatch then
+// writes the answer into the block again, in a version of its own.
+const createProofPutBackVariant = "an answered question block put back"
+
 func createProofDocumentEvents(fixture createProofFixture) func(*testing.T, *routeTour, tourRequest) createProofEventBuilder {
 	return func(t *testing.T, tour *routeTour, request tourRequest) createProofEventBuilder {
 		t.Helper()
@@ -505,6 +509,13 @@ func createProofDocumentEvents(fixture createProofFixture) func(*testing.T, *rou
 					"id": askID, "block_artifact.id": id, "block_id": "tour-way", "question": "Which way does the block go?",
 					"options":           []map[string]string{{"label": "Left", "description": "West."}, {"label": "Right", "description": "East."}},
 					"scope_artifact_id": id,
+				}))
+			}
+			if fixture.Variant == createProofPutBackVariant {
+				settled := state
+				settled.Version++
+				result = append(result, createProofVersionEvent(settled, false, nil), createProofEventFields("block.repaired", state.Owner, map[string]any{
+					"block_id": "tour-way", "version": settled.Version + 1, "disturbed_by.kind": "user", "disturbed_by.id": "alice",
 				}))
 			}
 			if priorAsk != nil {
@@ -905,6 +916,14 @@ func createProofStatusEvents(fixture createProofFixture) func(*testing.T, *route
 			}
 			return expected
 		}
+		var revision int64
+		if err := tour.database.Pool.QueryRow(t.Context(), `
+			select coalesce((select revision from delivery_rank_project_revisions where project_key = $1), 0)`, named.Project).Scan(&revision); err != nil {
+			t.Fatal(err)
+		}
+		order := func(keys ...string) createProofExpectedEvent {
+			return createProofRankOrderEvent(named.Project, revision, keys)
+		}
 		childStatus := func(from, to string) createProofExpectedEvent {
 			return createProofEventFields("child.status", "issue:"+parent.Key, map[string]any{"child_key": child.Key, "from": from, "to": to})
 		}
@@ -918,6 +937,7 @@ func createProofStatusEvents(fixture createProofFixture) func(*testing.T, *route
 			summary := func(from, to string) string {
 				return "Dispatch changed the issues below, because alice's status change of " + parent.Key + " passed `include_children`. " + rule + "\n\n- " + child.Key + " moved from `" + from + "` to `" + to + "` (`include_children`)"
 			}
+			waiting := createProofWaitingIssues(t, tour, named.Project)
 			switch fixture.Variant {
 			case "reopen-closed-parent-comment":
 				words := "Dispatch moved this issue from `done` to `in_progress` in the write that reopened " + child.Key + " below it. " + rule
@@ -926,13 +946,16 @@ func createProofStatusEvents(fixture createProofFixture) func(*testing.T, *route
 					childStatus("done", "todo"),
 					state(parent, "in_progress", nil, parent.LastSeq+2, []string{"status", "closed_at"}),
 					createProofNewCommentEvent(t, created, parent.Key, words, author),
+					order(waiting...),
 				}
 			case "cascade-into-work-comments-and-summary":
 				return []createProofExpectedEvent{
 					state(parent, "todo", nil, parent.LastSeq+1, []string{"status"}),
+					order(parent.Key),
 					state(child, "todo", &parent.Key, child.LastSeq+1, []string{"status"}),
 					childStatus("backlog", "todo"),
 					createProofNewCommentEvent(t, created, child.Key, moveBody("backlog", "todo"), author),
+					order(waiting...),
 					createProofNewCommentEvent(t, created, parent.Key, summary("backlog", "todo"), author),
 				}
 			case "cascade-close-comments-and-summary":
@@ -940,7 +963,9 @@ func createProofStatusEvents(fixture createProofFixture) func(*testing.T, *route
 					state(child, "done", &parent.Key, child.LastSeq+1, []string{"status", "closed_at"}),
 					childStatus("todo", "done"),
 					createProofNewCommentEvent(t, created, child.Key, moveBody("todo", "done"), author),
+					order(parent.Key),
 					state(parent, "done", nil, parent.LastSeq+2, []string{"status", "closed_at"}),
+					order(),
 					createProofNewCommentEvent(t, created, parent.Key, summary("todo", "done"), author),
 				}
 			case "unlink-child-comment-and-summary":
@@ -951,6 +976,7 @@ func createProofStatusEvents(fixture createProofFixture) func(*testing.T, *route
 					createProofEventFields("child.removed", "issue:"+parent.Key, map[string]any{"child_key": child.Key}),
 					createProofNewCommentEvent(t, created, child.Key, words, author),
 					state(parent, "done", nil, parent.LastSeq+2, []string{"status", "closed_at"}),
+					order(child.Key),
 					createProofNewCommentEvent(t, created, parent.Key, unlinkSummary, author),
 				}
 			default:
@@ -959,6 +985,44 @@ func createProofStatusEvents(fixture createProofFixture) func(*testing.T, *route
 			}
 		}
 	}
+}
+
+// createProofWaitingIssues reads the project's issues that wait for a slot from their stored rows, in
+// board order. No status fixture links one issue as another's blocker, so the board alone orders them.
+func createProofWaitingIssues(t *testing.T, tour *routeTour, project string) []string {
+	t.Helper()
+	var keys []string
+	if err := tour.database.Pool.QueryRow(t.Context(), `
+		select coalesce(array_agg(key order by rank collate "C", created_at, key collate "C"), '{}') from issues
+		where project_key = $1 and status not in ('done', 'triage', 'icebox', 'backlog')`, project).Scan(&keys); err != nil {
+		t.Fatal(err)
+	}
+	return keys
+}
+
+func createProofRankOrderEvent(project string, before int64, keys []string) createProofExpectedEvent {
+	if keys == nil {
+		keys = []string{}
+	}
+	expected := createProofEventFields("project.updated", "project:"+project, map[string]any{
+		"key": project, "changed": []string{model.ProjectRankOrderField}, "rank_order.keys": keys,
+	})
+	check := expected.Payload
+	expected.Payload = func(raw json.RawMessage) []string {
+		problems := check(raw)
+		var payload struct {
+			RankRevision int64                  `json:"rank_revision"`
+			RankOrder    model.ProjectRankOrder `json:"rank_order"`
+		}
+		if err := json.Unmarshal(raw, &payload); err != nil {
+			return append(problems, err.Error())
+		}
+		if payload.RankOrder.Revision <= before || payload.RankRevision != payload.RankOrder.Revision {
+			problems = append(problems, fmt.Sprintf("rank order revision %d and rank_revision %d, want one revision after %d", payload.RankOrder.Revision, payload.RankRevision, before))
+		}
+		return problems
+	}
+	return expected
 }
 
 func createProofReceipt(kind, owner, id, target, delivery, session string, attempt int) createProofExpectedEvent {
