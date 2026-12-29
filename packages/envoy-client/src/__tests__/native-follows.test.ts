@@ -709,6 +709,19 @@ test("FO4: whole-list recovery has one named state through the host's durable an
   expect(state.whole).toBe("none");
 });
 
+test("rule 13: a start after the session's own end names the list saved before it, and brings it back whole", () => {
+  const ended = endSent(
+    saved(answer(newFollows({ changes: [], isNew: true }), stored(list(12, ["T"]))))
+  );
+  expect(ended.news).toEqual([]);
+  const { savedList } = ended;
+  if (savedList === undefined) throw new Error("the end forgot the saved list");
+  const resumed = newFollows({ changes: [], isNew: false, savedList });
+  const base = { log_id: "l1", list_seq: 12n };
+  expect(nextList(resumed, 0)).toMatchObject({ start: true, whole: false, base });
+  expect(nextList(forgotten(resumed), 0)).toMatchObject({ whole: true, add: ["T"], base });
+});
+
 test("rule 14: no late list answer counts after the end has gone out", () => {
   const pending = send(signed([follow("a")]));
   const state = endSent(pending.state);
