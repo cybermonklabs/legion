@@ -83,7 +83,7 @@ func TestTheAdmissionBlockALingerDeadlineChangesIsPublishedAtTheDeadline(t *test
 		member.Tree, member.Parent = root, &parent
 		return recordtest.WriteIssue(ctx, tx, records, member)
 	})
-	r.apply(t, "entry-sweep", "sweep", intake.EntrySweep{})
+	r.apply(t, "linger", "first-pass", intake.LingerDeadline{})
 	r.drain(t)
 	if !time.Now().Before(until) {
 		t.Fatalf("the first pass ended after the linger's deadline %s; the case needs it to end before", until)

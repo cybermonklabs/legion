@@ -14,6 +14,10 @@ const (
 	issueMapWalkBound = 10000
 )
 
+// issueMapPlanNeedsKind is the kind of a link, and of the arrow it lifts to, from a stored
+// qualified need of the waiter's selected plan; a blocked_by link and its arrow state no kind.
+const issueMapPlanNeedsKind = "plan_needs"
+
 type issueMapNode struct {
 	Key              string
 	Parent           string
@@ -29,6 +33,7 @@ type issueMapNode struct {
 
 type issueMapLink struct {
 	Waiter, Target string
+	Kind           string
 }
 
 type issueMapOutsideIssue struct {
@@ -70,13 +75,15 @@ type issueMapArrow struct {
 	From  string `json:"from"`
 	To    string `json:"to"`
 	Links int    `json:"links"`
+	Kind  string `json:"kind,omitempty"`
 }
 
 type issueMapOutside struct {
-	Key        string   `json:"key"`
-	Title      string   `json:"title"`
-	Status     string   `json:"status"`
-	WaitedOnBy []string `json:"waited_on_by"`
+	Key          string   `json:"key"`
+	Title        string   `json:"title"`
+	Status       string   `json:"status"`
+	WaitedOnBy   []string `json:"waited_on_by"`
+	PlanNeededBy []string `json:"plan_needed_by,omitempty"`
 }
 
 type issueMapTooMany struct {
@@ -206,10 +213,14 @@ func countIssueMapNode(card *issueMapCard, node issueMapNode) {
 	}
 }
 
+// liftIssueMapLinks lifts each link to an arrow between the cards that hold its ends, one arrow
+// for each kind of link between two cards, or names its target outside the walk: a blocked_by
+// link's waiter in waited_on_by, a plan need's in plan_needed_by.
 func liftIssueMapLinks(places map[string]issueMapPlace, links []issueMapLink, outside map[string]issueMapOutsideIssue) ([]issueMapArrow, []issueMapOutside) {
-	type arrowEnds struct{ from, to string }
+	type arrowEnds struct{ from, to, kind string }
 	counts := map[arrowEnds]int{}
 	waiters := map[string]map[string]bool{}
+	planWaiters := map[string]map[string]bool{}
 	for _, link := range links {
 		waiter, ok := places[link.Waiter]
 		if !ok {
@@ -217,27 +228,46 @@ func liftIssueMapLinks(places map[string]issueMapPlace, links []issueMapLink, ou
 		}
 		if target, ok := places[link.Target]; ok {
 			if target.card != waiter.card {
-				counts[arrowEnds{from: target.card, to: waiter.card}]++
+				counts[arrowEnds{from: target.card, to: waiter.card, kind: link.Kind}]++
 			}
 			continue
 		}
 		if _, ok := outside[link.Target]; ok {
-			if waiters[link.Target] == nil {
-				waiters[link.Target] = map[string]bool{}
+			by := waiters
+			if link.Kind == issueMapPlanNeedsKind {
+				by = planWaiters
 			}
-			waiters[link.Target][waiter.card] = true
+			if by[link.Target] == nil {
+				by[link.Target] = map[string]bool{}
+			}
+			by[link.Target][waiter.card] = true
 		}
 	}
 	arrows := make([]issueMapArrow, 0, len(counts))
 	for ends, count := range counts {
-		arrows = append(arrows, issueMapArrow{From: ends.from, To: ends.to, Links: count})
+		arrows = append(arrows, issueMapArrow{From: ends.from, To: ends.to, Links: count, Kind: ends.kind})
 	}
-	slices.SortFunc(arrows, func(a, b issueMapArrow) int { return cmp.Or(cmp.Compare(a.From, b.From), cmp.Compare(a.To, b.To)) })
-	named := make([]issueMapOutside, 0, len(waiters))
-	for _, key := range slices.Sorted(maps.Keys(waiters)) {
+	slices.SortFunc(arrows, func(a, b issueMapArrow) int {
+		return cmp.Or(cmp.Compare(a.From, b.From), cmp.Compare(a.To, b.To), cmp.Compare(a.Kind, b.Kind))
+	})
+	targets := maps.Clone(waiters)
+	for key := range planWaiters {
+		if targets[key] == nil {
+			targets[key] = map[string]bool{}
+		}
+	}
+	named := make([]issueMapOutside, 0, len(targets))
+	for _, key := range slices.Sorted(maps.Keys(targets)) {
 		issue := outside[key]
-		named = append(named, issueMapOutside{Key: key, Title: issue.Title, Status: issue.Status,
-			WaitedOnBy: slices.Sorted(maps.Keys(waiters[key]))})
+		entry := issueMapOutside{Key: key, Title: issue.Title, Status: issue.Status,
+			WaitedOnBy: slices.Sorted(maps.Keys(waiters[key]))}
+		if entry.WaitedOnBy == nil {
+			entry.WaitedOnBy = []string{}
+		}
+		if by := planWaiters[key]; by != nil {
+			entry.PlanNeededBy = slices.Sorted(maps.Keys(by))
+		}
+		named = append(named, entry)
 	}
 	return arrows, named
 }
