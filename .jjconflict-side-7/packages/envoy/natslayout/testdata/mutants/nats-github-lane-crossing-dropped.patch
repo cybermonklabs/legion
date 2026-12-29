@@ -1,0 +1,18 @@
+# nats-github-lane-crossing-dropped: CLIENTS imports no stored publish of the notification stream's GitHub lane, notifications.github.>, at either step, so the webhook listener's pushes and CI receipts and Dispatch's CI repairs cross into no store account.
+# package: ./internal/cipher/natscallout/
+# must fail: TestEveryAdmittedKindsStoreOperationCrossesIntoItsAccount/first-hold
+# must fail: TestEveryAdmittedKindsStoreOperationCrossesIntoItsAccount/containment
+# package: ./infra/core/
+# must fail: TestEveryStoreOperationOfTheStaticUsersCrossesIntoCLIENTS
+# must fail: TestEachStepRendersItsGolden/first-hold
+# must fail: TestEachStepRendersItsGolden/containment
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -518,6 +518,7 @@
+ 				bus.LegionReportSubject("*"),
+ 				contracts.LegionWorkerSubject("*"),
+ 			)
++		case "notifications.github.>":
+ 		default:
+ 			families = append(families, subject)
+ 		}

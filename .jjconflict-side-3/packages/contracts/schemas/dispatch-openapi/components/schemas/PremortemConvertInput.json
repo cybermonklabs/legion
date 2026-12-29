@@ -1,0 +1,27 @@
+{
+  "properties": {
+    "actor": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Actor"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "dry_run": {
+      "type": "boolean"
+    },
+    "prevented_by": {
+      "items": {
+        "$ref": "#/components/schemas/PremortemEntry"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "prevented_by"
+  ],
+  "type": "object"
+}

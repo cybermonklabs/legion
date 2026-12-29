@@ -1,0 +1,255 @@
+package paneuser
+
+import (
+	"bytes"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+var paneEntryKinds = []struct {
+	name  string
+	stood string
+	put   func(t *testing.T, path string)
+}{
+	{name: "a symlink", stood: "stood=symlink", put: func(t *testing.T, path string) {
+		t.Helper()
+		if err := os.Symlink(t.TempDir(), path); err != nil {
+			t.Fatal(err)
+		}
+	}},
+	{name: "a file", stood: "stood=file", put: func(t *testing.T, path string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte("what the pane wrote"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}},
+	{name: "a directory of the pane user's", stood: "directory of uid", put: func(t *testing.T, path string) {
+		t.Helper()
+		if err := os.Mkdir(path, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}},
+}
+
+func paneOwnsWhatThisTestMakes(t *testing.T) {
+	t.Helper()
+	own := daemonUID
+	daemonUID = os.Getuid() + 1
+	t.Cleanup(func() { daemonUID = own })
+}
+
+func raceAt(t *testing.T, path string, times int, put func(t *testing.T, path string)) *int {
+	t.Helper()
+	count := 0
+	beforeMake = func(made string) {
+		if made != path || count == times {
+			return
+		}
+		count++
+		put(t, made)
+	}
+	t.Cleanup(func() { beforeMake = nil })
+	return &count
+}
+
+func asidesBeside(t *testing.T, path string) []string {
+	t.Helper()
+	entries, err := os.ReadDir(filepath.Dir(path))
+	if err != nil {
+		t.Fatalf("read %s: %v", filepath.Dir(path), err)
+	}
+	var asides []string
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), filepath.Base(path)+".pane-") {
+			asides = append(asides, filepath.Join(filepath.Dir(path), entry.Name()))
+		}
+	}
+	return asides
+}
+
+func linesNaming(logs string, words ...string) []string {
+	var named []string
+	for _, line := range strings.Split(strings.TrimSpace(logs), "\n") {
+		holds := true
+		for _, word := range words {
+			holds = holds && strings.Contains(line, word)
+		}
+		if holds {
+			named = append(named, line)
+		}
+	}
+	return named
+}
+
+//nolint:paralleltest // it sets beforeMake, a hook of the whole test binary; it sets daemonUID, a variable of the whole test binary.
+func TestABootGoesOnWhenAPanePutsAnEntryBackBeforeItMakesItsStateDir(t *testing.T) {
+	for _, below := range paneWritableRows {
+		for _, kind := range paneEntryKinds {
+			t.Run(below+"/"+kind.name, func(t *testing.T) {
+				modes := ModesFor(Account{Name: "legion-pane", UID: os.Getuid() + 1, GID: os.Getgid(), Home: "/var/lib/legion-pane"})
+				stateDir := filepath.Join(t.TempDir(), "state")
+				if err := PrepareStateDir(stateDir, modes, testLayout(stateDir), quietBoot()); err != nil {
+					t.Fatalf("the first boot's PrepareStateDir: %v", err)
+				}
+				swapped := filepath.Join(stateDir, below)
+				if err := os.Remove(swapped); err != nil {
+					t.Fatalf("remove %s as the pane user may: %v", swapped, err)
+				}
+				kind.put(t, swapped)
+				if kind.name == "a directory of the pane user's" {
+					paneOwnsWhatThisTestMakes(t)
+				}
+				put := raceAt(t, swapped, 1, kind.put)
+				logs := &bytes.Buffer{}
+
+				err := PrepareStateDir(stateDir, modes, testLayout(stateDir), bootLogger(logs))
+
+				if err != nil {
+					t.Fatalf("the boot refused, with a pane's entry put back at %s after its rename aside: %v; a pane cannot stop a boot", swapped, err)
+				}
+				if *put != 1 {
+					t.Fatalf("the boot's make of %s met the pane's loop %d times, want once: the row proves nothing", swapped, *put)
+				}
+				standsAsTheDaemons(t, swapped, modes)
+				asides := asidesBeside(t, swapped)
+				if len(asides) != 2 {
+					t.Fatalf("beside %s stand %q, want the two entries the pane left, each renamed aside", swapped, asides)
+				}
+				for _, aside := range asides {
+					if named := linesNaming(logs.String(), "aside="+aside+" "); len(named) != 1 || !strings.Contains(named[0], "path="+swapped+" ") || !strings.Contains(named[0], kind.stood) {
+						t.Errorf("the boot's lines naming %s are %q, want one naming %s and %q; the log reads:\n%s", aside, named, swapped, kind.stood, logs)
+					}
+				}
+			})
+		}
+	}
+}
+
+//nolint:paralleltest // it sets beforeMake, a hook of the whole test binary.
+func TestABootGoesOnWithoutAStateDirAPaneTakesAtEveryAttempt(t *testing.T) {
+	for _, below := range paneWritableRows {
+		t.Run(below, func(t *testing.T) {
+			modes := ModesFor(Account{Name: "legion-pane", UID: os.Getuid() + 1, GID: os.Getgid(), Home: "/var/lib/legion-pane"})
+			stateDir := filepath.Join(t.TempDir(), "state")
+			if err := PrepareStateDir(stateDir, modes, testLayout(stateDir), quietBoot()); err != nil {
+				t.Fatalf("the first boot's PrepareStateDir: %v", err)
+			}
+			swapped := filepath.Join(stateDir, below)
+			if err := os.Remove(swapped); err != nil {
+				t.Fatalf("remove %s as the pane user may: %v", swapped, err)
+			}
+			symlink := paneEntryKinds[0].put
+			put := raceAt(t, swapped, makeDirAttempts, symlink)
+			logs := &bytes.Buffer{}
+
+			err := PrepareStateDir(stateDir, modes, testLayout(stateDir), bootLogger(logs))
+
+			if err != nil {
+				t.Fatalf("the boot refused, with a pane's loop winning every attempt at %s: %v; a pane cannot stop a boot", swapped, err)
+			}
+			if *put != makeDirAttempts {
+				t.Fatalf("the boot's make of %s met the pane's loop %d times, want each of its %d attempts", swapped, *put, makeDirAttempts)
+			}
+			if info, err := os.Lstat(swapped); err != nil || info.Mode()&os.ModeSymlink == 0 {
+				t.Errorf("%s is %v (%v) after the boot, want the pane's last symlink, which the boot did not take", swapped, info, err)
+			}
+			if asides := asidesBeside(t, swapped); len(asides) != makeDirAttempts-1 {
+				t.Errorf("beside %s stand %d entries renamed aside, want %d: each attempt's look but the first renames aside what the pane put back", swapped, len(asides), makeDirAttempts-1)
+			}
+			gaveUp := linesNaming(logs.String(), "path="+swapped+" ", "attempts")
+			if len(gaveUp) != 1 {
+				t.Errorf("the boot logged %d lines that it went on without %s, want one; the log reads:\n%s", len(gaveUp), swapped, logs)
+			}
+			for _, row := range testLayout(stateDir) {
+				if row.Path == swapped {
+					continue
+				}
+				if info, err := os.Lstat(row.Path); err != nil || !info.IsDir() {
+					t.Errorf("%s is %v (%v) after the boot, want the daemon's directory: one directory a pane took stops the making of no other", row.Path, info, err)
+				}
+			}
+		})
+	}
+}
+
+//nolint:paralleltest // it sets daemonUID, a variable of the whole test binary.
+func TestABootPassesEachEntryAPaneLeftWhereItMakesItsStateDir(t *testing.T) {
+	for _, below := range paneWritableRows {
+		for _, tc := range []struct {
+			name    string
+			leave   func(t *testing.T, swapped string) string
+			renamed bool
+			stood   string
+		}{
+			{name: "a file", renamed: true, stood: "stood=file", leave: func(t *testing.T, swapped string) string {
+				t.Helper()
+				removeAsThePaneMay(t, swapped)
+				paneEntryKinds[1].put(t, swapped)
+				return swapped
+			}},
+			{name: "a directory of the pane user's that holds an empty .git", renamed: true, stood: "directory of uid", leave: func(t *testing.T, swapped string) string {
+				t.Helper()
+				removeAsThePaneMay(t, swapped)
+				if err := os.MkdirAll(filepath.Join(swapped, ".git"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				paneOwnsWhatThisTestMakes(t)
+				return swapped
+			}},
+			{name: "an empty .git below the daemon's directory", leave: func(t *testing.T, swapped string) string {
+				t.Helper()
+				left := filepath.Join(swapped, ".git")
+				if err := os.Mkdir(left, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				return left
+			}},
+			{name: "a name that is no repository's below the daemon's directory", leave: func(t *testing.T, swapped string) string {
+				t.Helper()
+				left := filepath.Join(swapped, "x.git")
+				if err := os.MkdirAll(filepath.Join(left, ".git"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				return left
+			}},
+		} {
+			t.Run(below+"/"+tc.name, func(t *testing.T) {
+				modes := ModesFor(Account{Name: "legion-pane", UID: os.Getuid() + 1, GID: os.Getgid(), Home: "/var/lib/legion-pane"})
+				stateDir := filepath.Join(t.TempDir(), "state")
+				if err := PrepareStateDir(stateDir, modes, testLayout(stateDir), quietBoot()); err != nil {
+					t.Fatalf("the first boot's PrepareStateDir: %v", err)
+				}
+				swapped := filepath.Join(stateDir, below)
+				left := tc.leave(t, swapped)
+				logs := &bytes.Buffer{}
+
+				err := PrepareStateDir(stateDir, modes, testLayout(stateDir), bootLogger(logs))
+
+				if err != nil {
+					t.Fatalf("the boot over what a pane left at %s refused: %v; a pane cannot stop a boot", left, err)
+				}
+				standsAsTheDaemons(t, swapped, modes)
+				if !tc.renamed {
+					if _, err := os.Lstat(left); err != nil {
+						t.Errorf("%s is gone after the boot (%v), want it where the pane left it", left, err)
+					}
+					if logs.Len() != 0 {
+						t.Errorf("the boot logged, over %s below its own directory:\n%s\nwant nothing: it reads no name below that directory", left, logs)
+					}
+					return
+				}
+				aside := asideBeside(t, swapped)
+				oneLineNames(t, logs.String(), swapped, aside, tc.stood)
+			})
+		}
+	}
+}
+
+func removeAsThePaneMay(t *testing.T, path string) {
+	t.Helper()
+	if err := os.Remove(path); err != nil {
+		t.Fatalf("remove %s as the pane user may: %v", path, err)
+	}
+}

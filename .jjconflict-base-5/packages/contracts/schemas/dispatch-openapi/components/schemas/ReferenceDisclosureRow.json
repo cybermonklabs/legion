@@ -1,0 +1,15 @@
+{
+  "properties": {
+    "also_references": {
+      "type": "boolean"
+    },
+    "row": {
+      "$ref": "#/components/schemas/ReferenceLink"
+    }
+  },
+  "required": [
+    "row",
+    "also_references"
+  ],
+  "type": "object"
+}

@@ -1,0 +1,77 @@
+{
+  "properties": {
+    "actor": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Actor"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "attempt": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "attester_block_id": {
+      "type": "string"
+    },
+    "entry": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "read_head": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "report": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "source_head": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "step": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "task_block_id": {
+      "type": "string"
+    },
+    "verdict": {
+      "enum": [
+        "pass",
+        "fail",
+        "read",
+        null
+      ],
+      "type": [
+        "null",
+        "string"
+      ]
+    }
+  },
+  "required": [
+    "step",
+    "entry",
+    "attempt",
+    "source_head",
+    "read_head",
+    "verdict"
+  ],
+  "type": "object"
+}

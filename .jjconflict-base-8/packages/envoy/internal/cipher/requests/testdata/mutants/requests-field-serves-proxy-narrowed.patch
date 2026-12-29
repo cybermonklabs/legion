@@ -1,0 +1,17 @@
+# requests-field-serves-proxy-narrowed: the github_app field serves a github-app secret tagged
+# proxy-narrowed=true through its one profile, so the request is granted and each release hands
+# its token past the proxy, the one place that profile's allow holds.
+# Applied with patch -p1 from a copy; its tests need the Postgres BROKER_TEST_DATABASE_URL names.
+# must fail: TestAProxyNarrowedGitHubAppIsNeverHandedOverThroughTheField
+
+--- a/packages/envoy/internal/cipher/requests/github_app.go
++++ b/packages/envoy/internal/cipher/requests/github_app.go
+@@ -161,7 +161,7 @@
+ // checkGitHubAppField, so no route serves what another refuses.
+ func gitHubAppServable(served policy.Secret, source string) bool {
+ 	return served.Profile != nil && served.Profile.GitHub != nil && served.Profile.Source == source &&
+-		policy.ActsAsGitHubApp(served.Type()) && served.ProjectChannels == "" && !served.ProxyNarrowed
++		policy.ActsAsGitHubApp(served.Type()) && served.ProjectChannels == "" // MUTANT: a proxy-narrowed App is served through the field.
+ }
+ 
+ // gitHubAppCandidates is every profile of the stored secret name the old body may be served as,

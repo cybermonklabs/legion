@@ -1,0 +1,176 @@
+package api
+
+import (
+	"bytes"
+	"encoding/json"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
+)
+
+// The SQL statement, scanner and display builder all run on the fixture database. The pinned
+// main records are independent byte evidence, not expected headlines made by this implementation.
+// If this test fails because it is brittle, delete it.
+func TestSearchTaskCommentsSurviveBothSourceCuts(t *testing.T) {
+	t.Parallel()
+	var baseline struct {
+		Base    string                   `json:"base"`
+		Records []searchTaskOriginRecord `json:"records"`
+	}
+	searchTaskOriginReadJSON(t, filepath.Join(searchTaskOriginDir, "main.json"), &baseline)
+	var expected map[string][]int
+	searchTaskOriginReadJSON(t, filepath.Join(searchTaskOriginDir, "task-comments.json"), &expected)
+	if baseline.Base != searchTaskOriginBase || len(baseline.Records) == 0 || len(expected) != len(baseline.Records) {
+		t.Fatal("baseline identity or source/expectation coverage is incomplete")
+	}
+	byName := make(map[string]searchTaskOriginRecord, len(baseline.Records))
+	for _, record := range baseline.Records {
+		if _, duplicate := byName[record.Name]; duplicate {
+			t.Fatalf("repeated baseline row %s", record.Name)
+		}
+		byName[record.Name] = record
+	}
+	observed := runSearchTaskOriginCases(t)
+	if len(observed) != len(baseline.Records) {
+		t.Fatalf("read %d named sources, baseline holds %d", len(observed), len(baseline.Records))
+	}
+	compact := func(raw json.RawMessage) []byte {
+		t.Helper()
+		if len(raw) == 0 || string(raw) == "null" {
+			return nil
+		}
+		var into bytes.Buffer
+		if err := json.Compact(&into, raw); err != nil {
+			t.Fatal(err)
+		}
+		return into.Bytes()
+	}
+	for _, got := range observed {
+		before, held := byName[got.Name]
+		want, named := expected[got.Name]
+		if !held || !named {
+			t.Fatalf("no baseline/expectation for %s", got.Name)
+		}
+		if got.InputSHA256 != before.InputSHA256 || got.BeforeSHA256 != before.BeforeSHA256 || got.AfterSHA256 != before.AfterSHA256 {
+			t.Fatalf("%s: authored fixture changed after the pinned-main capture", got.Name)
+		}
+		if got.RawSource != before.RawSource || got.RawWindow != before.RawWindow || got.NormalizedWindow != before.NormalizedWindow || got.WindowStart != before.WindowStart || got.Headline != before.Headline || got.MarkedMarkdown != before.MarkedMarkdown {
+			t.Errorf("%s: source, PostgreSQL window/headline or Go cut differs from pinned main", got.Name)
+		}
+		if (got.Snippet == nil) != (before.Snippet == nil) || got.Snippet != nil && *got.Snippet != *before.Snippet || !bytes.Equal(compact(got.SnippetTree), compact(before.SnippetTree)) {
+			t.Errorf("%s: existing API snippet/snippet_tree bytes changed", got.Name)
+		}
+		if !slices.Equal(got.TaskComments, want) || got.TaskCommentsHeld != (len(want) != 0) {
+			t.Errorf("%s: task-comment ordinals %v (member held %t), want %v, omit empty lists", got.Name, got.TaskComments, got.TaskCommentsHeld, want)
+		}
+		if got.SourceUnknown && !strings.Contains(got.AbsentFields, "/snippet_tree_task_comments") {
+			t.Errorf("%s: unknown ask wording did not name the context absent: %s", got.Name, got.AbsentFields)
+		}
+		if got.Kind == "comment" || got.Kind == "message" {
+			if got.TaskCommentsHeld {
+				t.Errorf("%s: body-mode hit gained task-comment metadata", got.Name)
+			}
+		}
+	}
+}
+
+func TestSearchTaskCommentWireIsOptionalAndAdditive(t *testing.T) {
+	t.Parallel()
+	field := "snippet_tree_task_comments"
+	result := displaymodel.SearchResult{Kind: "document", ID: "source",
+		Snippet:                 "&lt;!-- --&gt; <mark>zqorigin</mark>",
+		SnippetTree:             displaymodel.DisplayTree(json.RawMessage(`{"type":"doc","content":[{"type":"paragraph","content":[{"type":"html","attrs":{"value":"<!-- -->"}}]}]}`)),
+		SnippetTreeTaskComments: []int{0}}
+	for _, empty := range [][]int{nil, {}} {
+		result.SnippetTreeTaskComments = empty
+		raw, err := json.Marshal(result)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &fields); err != nil {
+			t.Fatal(err)
+		}
+		if _, held := fields[field]; held {
+			t.Fatal("an empty eligible list must be omitted")
+		}
+	}
+}
+
+func TestSearchTaskCommentOriginFailureDrawsAsMainAndWarns(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	record := searchTaskOriginBaselineRecord(t, "short-unchecked-heading")
+	if record.StartSel != markStart || record.StopSel != markEnd || !record.PairFree || record.WindowStart != 1 ||
+		record.RawSource != record.NormalizedWindow {
+		t.Fatalf("the baseline row is not read with searchRowShape's sentinels, window start and source: %+v", record)
+	}
+	scan := func(shape string) (displaymodel.SearchResponse, error) {
+		t.Helper()
+		rows, err := database.Pool.Query(t.Context(), shape, record.Headline, record.NormalizedWindow)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		return scanSearchRows(rows, "zqorigin", searchDefaultLimit, 0, true)
+	}
+	intact, err := scan(searchRowShape)
+	if err != nil || len(intact.Results) != 1 || !slices.Equal(intact.Results[0].SnippetTreeTaskComments, []int{0}) {
+		t.Fatalf("the intact origin was not traced to its task: %+v, %v", intact, err)
+	}
+	broken := strings.Replace(searchRowShape, "1::int, $2::text, null::text[]",
+		"1::int, 'changed ' || $2::text, null::text[]", 1)
+	if broken == searchRowShape {
+		t.Fatal("the scanner fixture has no origin column to corrupt")
+	}
+	broken = strings.Replace(broken, "'0f3b7c1e-8f0a-4a2b-9c6d-2b1f5a7e4c10'::text", "'broken-origin'::text", 1)
+	answer, err := scan(broken + " union all " + searchRowShape)
+	if err != nil || len(answer.Results) != 2 {
+		t.Fatalf("broken provenance failed the page: %+v, %v", answer, err)
+	}
+	var brokenHits, intactHits int
+	for _, hit := range answer.Results {
+		if hit.ID != "broken-origin" {
+			intactHits++
+			if !slices.Equal(hit.SnippetTreeTaskComments, []int{0}) {
+				t.Errorf("the intact hit lost its ordinals: %+v", hit)
+			}
+			continue
+		}
+		brokenHits++
+		mode := texttrees.ModeOfKind(hit.Kind)
+		snippet := pmdoc.SearchSnippet(record.Headline, record.NormalizedWindow, record.StartSel, record.StopSel, mode)
+		want := pmdoc.DisplaySnippetJSON(snippet.Markdown, record.StartSel, record.StopSel, mode)
+		if len(want) == 0 || !bytes.Equal(hit.SnippetTree, want) || len(hit.SnippetTreeTaskComments) != 0 {
+			t.Errorf("broken hit draws %s with ordinals %v, want main's tree %s with no ordinals",
+				hit.SnippetTree, hit.SnippetTreeTaskComments, want)
+		}
+		if hit.Snippet != intact.Results[0].Snippet {
+			t.Errorf("the broken hit's snippet = %q, want %q", hit.Snippet, intact.Results[0].Snippet)
+		}
+	}
+	if brokenHits != 1 || intactHits != 1 {
+		t.Fatalf("read %d broken hits and %d intact hits, want one each", brokenHits, intactHits)
+	}
+}
+
+func searchTaskOriginBaselineRecord(t *testing.T, name string) searchTaskOriginRecord {
+	t.Helper()
+	var baseline struct {
+		Records []searchTaskOriginRecord `json:"records"`
+	}
+	searchTaskOriginReadJSON(t, filepath.Join(searchTaskOriginDir, "main.json"), &baseline)
+	for _, record := range baseline.Records {
+		if record.Name == name {
+			return record
+		}
+	}
+	t.Fatalf("main.json holds no record %s", name)
+	return searchTaskOriginRecord{}
+}

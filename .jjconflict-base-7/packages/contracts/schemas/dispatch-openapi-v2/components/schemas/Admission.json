@@ -1,0 +1,39 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "active": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "blocked": {
+      "items": {
+        "$ref": "#/components/schemas/BlockedIssue"
+      },
+      "type": "array"
+    },
+    "cap": {
+      "type": "integer"
+    },
+    "p0Holders": {
+      "type": "integer"
+    },
+    "rank": {
+      "$ref": "#/components/schemas/AdmissionRank"
+    },
+    "trees": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "waiting": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "type": "object"
+}

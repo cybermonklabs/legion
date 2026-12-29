@@ -1,0 +1,151 @@
+package admit
+
+import (
+	"bytes"
+	"context"
+	"log/slog"
+	"testing"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
+)
+
+func p0BoundChange(t *testing.T, pool *pgxpool.Pool, admission *Admission, eventID string, mode store.P0BoundMode, bound int) {
+	t.Helper()
+	change := intake.P0BoundChanged{Change: store.P0BoundChange{Mode: mode, Bound: bound,
+		By: store.PauseActor{Kind: store.PauseByOperator}, Reason: "the gateway refuses whole sessions", At: fixedNow}}
+	if _, err := applyRankedFact(t, context.Background(), pool, "api", eventID, change, engineStub{}, admission); err != nil {
+		t.Fatalf("apply the P0 bound change %s: %v", eventID, err)
+	}
+}
+
+func p0Line(t *testing.T, pool *pgxpool.Pool, held, waiting int) []string {
+	t.Helper()
+	p0Holder(t, pool, "LEGION-1", "A", record.P1)
+	for i := range held {
+		p0Holder(t, pool, "LEGION-"+string(rune('2'+i)), "B"+string(rune('a'+i)), record.P0)
+	}
+	p0Queued(t, pool, "LEGION-80", "C", record.P1, nil)
+	keys := make([]string, waiting)
+	for i := range keys {
+		keys[i] = "LEGION-9" + string(rune('0'+i))
+		p0Queued(t, pool, keys[i], "D"+string(rune('a'+i)), record.P0, nil)
+	}
+	return keys
+}
+
+func p0HoldersNow(t *testing.T, pool *pgxpool.Pool) int {
+	t.Helper()
+	return holdersNow(t, pool).P0
+}
+
+func TestWithNoBoundEveryP0IssueStarts(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	admission := quiet(t, 1)
+	waiting := p0Line(t, pool, 4, 5)
+
+	tick(t, pool, admission, "tick")
+
+	for _, key := range waiting {
+		if !holdsSlot(t, pool, key) {
+			t.Errorf("%s, at P0 with no bound, holds no slot", key)
+		}
+	}
+	if holdsSlot(t, pool, "LEGION-80") {
+		t.Error("LEGION-80, at P1 at a full cap, holds a slot")
+	}
+	if got := p0HoldersNow(t, pool); got != 9 {
+		t.Fatalf("%d P0 issues hold a slot, want all 9", got)
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestAtTheBoundAP0IssueWaitsFirstInTheLineAndTheRefusalIsLogged(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	var logged bytes.Buffer
+	admission := newAdmission(t, 1, slog.New(slog.NewJSONHandler(&logged, nil)))
+	admission.UseP0Bound(new(2))
+	waiting := p0Line(t, pool, 2, 1)
+
+	tick(t, pool, admission, "tick")
+
+	if holdsSlot(t, pool, waiting[0]) {
+		t.Fatalf("%s holds a slot with two P0 holders at a bound of 2", waiting[0])
+	}
+	if line := waitingLine(t, pool, testProject, nil); len(line) == 0 || line[0] != waiting[0] {
+		t.Fatalf("the waiting line is %v, want %s first: a P0 issue at the bound waits first in the line", line, waiting[0])
+	}
+	refusals := loggedAs(t, &logged, p0BoundRefusalMessage)
+	if len(refusals) != 1 || refusals[0]["issue"] != waiting[0] || refusals[0]["p0_bound"] != float64(2) || refusals[0]["p0_holders"] != float64(2) {
+		t.Fatalf("the refusals logged = %v, want one naming %s, p0_bound 2 and p0_holders 2; the log:\n%s", refusals, waiting[0], logged.String())
+	}
+}
+
+const p0BoundRefusalMessage = "admission holds a P0 issue at the P0 bound"
+
+func TestABoundSetLiveReplacesTheConfiguredOneUntilItIsCleared(t *testing.T) {
+	t.Parallel()
+	t.Run("a number", func(t *testing.T) {
+		pool := migratedPool(t)
+		admission := quiet(t, 1)
+		admission.UseP0Bound(new(2))
+		waiting := p0Line(t, pool, 2, 2)
+		tick(t, pool, admission, "tick")
+		if got := p0HoldersNow(t, pool); got != 2 {
+			t.Fatalf("%d P0 issues hold a slot under legion.yaml's bound of 2, want 2", got)
+		}
+
+		p0BoundChange(t, pool, admission, "set-3", store.P0BoundSet, 3)
+		if got := p0HoldersNow(t, pool); got != 3 || !holdsSlot(t, pool, waiting[0]) {
+			t.Fatalf("%d P0 issues hold a slot after a live bound of 3, want 3, %s among them", got, waiting[0])
+		}
+
+		p0BoundChange(t, pool, admission, "clear", store.P0BoundCleared, 0)
+		tick(t, pool, admission, "after-clear")
+		if got := p0HoldersNow(t, pool); got != 3 || holdsSlot(t, pool, waiting[1]) {
+			t.Fatalf("%d P0 issues hold a slot after the clear, %s among them = %v; want 3, it not among them",
+				got, waiting[1], holdsSlot(t, pool, waiting[1]))
+		}
+	})
+
+	t.Run("none", func(t *testing.T) {
+		pool := migratedPool(t)
+		admission := quiet(t, 1)
+		admission.UseP0Bound(new(2))
+		waiting := p0Line(t, pool, 2, 2)
+		tick(t, pool, admission, "tick")
+		if got := p0HoldersNow(t, pool); got != 2 {
+			t.Fatalf("%d P0 issues hold a slot under legion.yaml's bound of 2, want 2", got)
+		}
+
+		p0BoundChange(t, pool, admission, "unbounded", store.P0BoundUnbounded, 0)
+		for _, key := range waiting {
+			if !holdsSlot(t, pool, key) {
+				t.Errorf("%s holds no slot after the bound was set to none, whatever legion.yaml says", key)
+			}
+		}
+		if holdsSlot(t, pool, "LEGION-80") {
+			t.Error("LEGION-80, at P1 at a full cap, holds a slot")
+		}
+	})
+
+	t.Run("a lower number stops nothing", func(t *testing.T) {
+		pool := migratedPool(t)
+		admission := quiet(t, 1)
+		p0Line(t, pool, 3, 1)
+		tick(t, pool, admission, "tick")
+		if got := p0HoldersNow(t, pool); got != 4 {
+			t.Fatalf("%d P0 issues hold a slot with no bound, want 4", got)
+		}
+
+		p0BoundChange(t, pool, admission, "set-1", store.P0BoundSet, 1)
+		if got := p0HoldersNow(t, pool); got != 4 {
+			t.Fatalf("%d P0 issues hold a slot after a bound of 1, want the 4 that held one: a bound takes no slot back", got)
+		}
+	})
+}

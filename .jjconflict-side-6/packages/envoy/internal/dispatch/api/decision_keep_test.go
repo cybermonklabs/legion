@@ -1,0 +1,320 @@
+package api
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/decisionread"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+const (
+	keptWords    = "We ship REST first."
+	keptReading  = "The agent reads it as REST for every service."
+	keptDocument = "::::decision{#d1}\n" + keptWords + "\n\n:::reading{#g1}\n" + keptReading + "\n:::\n::::\n\n" +
+		":::decision{#d2 replaced=\"true\"}\nWe shipped gRPC first.\n:::\n"
+)
+
+type keptRow struct {
+	sum, keptBy, writtenBy string
+	changedVersion         int
+	keptAt                 time.Time
+}
+
+func (row keptRow) same(other keptRow) bool {
+	return row.sum == other.sum && row.keptBy == other.keptBy && row.writtenBy == other.writtenBy &&
+		row.changedVersion == other.changedVersion && row.keptAt.Equal(other.keptAt)
+}
+
+func TestAKeepIsTwoAppendsOnTheDecisionNodeThatDecisionKeepsProjects(t *testing.T) {
+	t.Parallel()
+	handler, database, _, s := newRegisteredTestServer(t, testServerOptions{})
+	ctx := context.Background()
+	createReferenceAPIProject(t, handler, "CORE")
+	issue := createSpecIssue(t, handler, "CORE", "A spec.\n")
+	requireAgentWrite(t, "the agent's decisions", sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
+		"name": "choices.md", "content": keptDocument, "actor": sessionActor(),
+	}), http.StatusCreated)
+	choices := readDecisionDocument(t, database, issue.Key, "choices-md")
+	read := func(block string) displaymodel.Decision {
+		t.Helper()
+		document, err := s.loadArtifact(ctx, database.Pool, choices.id)
+		if err != nil {
+			t.Fatalf("load choices.md: %v", err)
+		}
+		decision, found, err := s.readDecisionNode(ctx, database.Pool, model.Actor{Kind: "user", ID: "alice"}, document, block)
+		if err != nil || !found {
+			t.Fatalf("read the decision %s: found %t, %v", block, found, err)
+		}
+		return decision
+	}
+	keep := func(login, sum string) model.DecisionKeep {
+		t.Helper()
+		kept := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+choices.id+"/blocks/d1/keep", map[string]any{"text_sha256": sum}, login)
+		if kept.Code != http.StatusOK {
+			t.Fatalf("%s keeps d1: status=%d body=%s", login, kept.Code, kept.Body.String())
+		}
+		return decodeBody[model.DecisionKeep](t, kept)
+	}
+	row := func() keptRow {
+		t.Helper()
+		var held keptRow
+		if err := database.Pool.QueryRow(ctx, `
+			select text_sha256, kept_by, xmin::text, changed_version, kept_at
+			from decision_keeps where artifact_id = $1::uuid and block_id = 'd1'
+		`, choices.id).Scan(&held.sum, &held.keptBy, &held.writtenBy, &held.changedVersion, &held.keptAt); err != nil {
+			t.Fatalf("read the decision_keeps row of d1: %v", err)
+		}
+		return held
+	}
+	keptEvents := func() []int64 {
+		t.Helper()
+		rows, err := database.Pool.Query(ctx, `
+			select id from events where type = 'decision.kept' and payload->>'artifact_id' = $1 order by id
+		`, choices.id)
+		if err != nil {
+			t.Fatalf("read the decision.kept events: %v", err)
+		}
+		defer rows.Close()
+		var ids []int64
+		for rows.Next() {
+			var id int64
+			if err := rows.Scan(&id); err != nil {
+				t.Fatalf("scan a decision.kept event: %v", err)
+			}
+			ids = append(ids, id)
+		}
+		return ids
+	}
+
+	before := read("d1")
+	if want := ":::decision{#d1 replaced=\"false\"}\n" + keptWords + "\n:::\n"; before.Text != want || before.TextSHA256 != decisionread.TextSum(want) {
+		t.Fatalf("d1 reads the words %q summed %s, want its own words %q and their sum %s, without the reading",
+			before.Text, before.TextSHA256, want, decisionread.TextSum(want))
+	}
+	if !before.WaitingReview || before.Kept != nil || before.Replaced {
+		t.Fatalf("the agent's d1 before any Keep = %+v, want it waiting for review, kept by nobody", before)
+	}
+
+	served := keep("alice", before.TextSHA256)
+	events := keptEvents()
+	if len(events) != 1 {
+		t.Fatalf("the Keep appended %d decision.kept events, want one", len(events))
+	}
+	var changed int
+	if err := database.Pool.QueryRow(ctx, `select changed_version from document_blocks where artifact_id = $1::uuid and block_id = 'd1'`, choices.id).Scan(&changed); err != nil {
+		t.Fatalf("read d1's changed version: %v", err)
+	}
+	kept := row()
+	if kept.sum != before.TextSHA256 || kept.keptBy != "alice" || kept.changedVersion != changed {
+		t.Fatalf("the decision_keeps row of d1 = %+v, want sum %s, alice, at the version %d that last changed d1's text",
+			kept, before.TextSHA256, changed)
+	}
+	if served.BlockID != "d1" || served.KeptBy != "alice" || served.ChangedVersion != changed || !served.KeptAt.Equal(kept.keptAt) {
+		t.Fatalf("the Keep answered %+v, want the decision_keeps row %+v", served, kept)
+	}
+	after := read("d1")
+	if after.WaitingReview || after.Kept == nil || after.Kept.KeptBy != "alice" || after.Kept.TextSHA256 != before.TextSHA256 {
+		t.Fatalf("d1 after alice's Keep = %+v (kept %+v), want kept by alice and waiting for no review", after, after.Kept)
+	}
+
+	agentEdit(t, handler, choices.id, latestVersion(t, database, choices.id).Number+1, replaceOp("for every service.", "for every public service."))
+	if edited := read("d1"); edited.TextSHA256 != before.TextSHA256 || edited.WaitingReview {
+		t.Fatalf("d1 after its reading's edit = %+v, want its sum %s and no review waiting", edited, before.TextSHA256)
+	}
+
+	var moved int
+	if err := database.Pool.QueryRow(ctx, `select changed_version from document_blocks where artifact_id = $1::uuid and block_id = 'd1'`, choices.id).Scan(&moved); err != nil {
+		t.Fatalf("read d1's row after its reading's edit: %v", err)
+	}
+	if moved == changed {
+		t.Fatalf("the reading's edit left d1's row at version %d; this case needs it moved", changed)
+	}
+	keep("alice", before.TextSHA256)
+	if again := row(); again.changedVersion != changed {
+		t.Fatalf("the Keep after the reading's edit recorded the version %d on the row, want %d, the version d1's words last changed in, not %d, which moved only its reading",
+			again.changedVersion, changed, moved)
+	}
+	var payloadVersion int
+	if err := database.Pool.QueryRow(ctx, `
+		select (payload->>'changed_version')::int from events
+		where type = 'decision.kept' and payload->>'artifact_id' = $1 order by id desc limit 1
+	`, choices.id).Scan(&payloadVersion); err != nil || payloadVersion != changed {
+		t.Fatalf("the Keep after the reading's edit recorded the version %d in its decision.kept (%v), want %d", payloadVersion, err, changed)
+	}
+	kept = row()
+
+	agentEdit(t, handler, choices.id, latestVersion(t, database, choices.id).Number+1, replaceOp(keptWords, "We ship gRPC first."))
+	reworded := read("d1")
+	if !reworded.WaitingReview || reworded.TextSHA256 == before.TextSHA256 {
+		t.Fatalf("d1 after its words changed = %+v, want a new sum and waiting for review again", reworded)
+	}
+	keptEventsHeld := len(keptEvents())
+	expectRefusal(t, "a Keep of the sum d1 had before its words changed", dispatchRequest(t, handler, http.MethodPost,
+		"/api/v1/artifacts/"+choices.id+"/blocks/d1/keep", map[string]any{"text_sha256": before.TextSHA256}, "alice"),
+		http.StatusConflict, "DECISION_CHANGED")
+	if len(keptEvents()) != keptEventsHeld || !row().same(kept) {
+		t.Fatalf("the refused Keep wrote something: %d decision.kept events, row %+v (was %+v)",
+			len(keptEvents()), row(), kept)
+	}
+
+	expectRefusal(t, "a session's Keep", sessionRequest(t, handler, http.MethodPost,
+		"/api/v1/artifacts/"+choices.id+"/blocks/d1/keep", map[string]any{"text_sha256": reworded.TextSHA256}),
+		http.StatusForbidden, apicode.OAuthScopeRequired.V1Name())
+
+	keep("bob", reworded.TextSHA256)
+	if again := read("d1"); again.WaitingReview || again.Kept == nil || again.Kept.KeptBy != "bob" || row().keptBy != "bob" {
+		t.Fatalf("d1 after bob's Keep = %+v (kept %+v, row %+v), want kept by bob and waiting for no review", again, again.Kept, row())
+	}
+
+	replaced := read("d2")
+	if !replaced.Replaced || replaced.WaitingReview || replaced.Kept != nil {
+		t.Fatalf("the replaced d2 = %+v, want replaced and waiting for no review", replaced)
+	}
+	expectRefusal(t, "a Keep of the replaced d2", dispatchRequest(t, handler, http.MethodPost,
+		"/api/v1/artifacts/"+choices.id+"/blocks/d2/keep", map[string]any{"text_sha256": replaced.TextSHA256}, "alice"),
+		http.StatusNotFound, "TARGET_NOT_FOUND")
+}
+
+const holdAgentVersionEvents = `
+	create function hold_agent_version_event() returns trigger language plpgsql as $$
+	begin
+		perform pg_advisory_xact_lock(tg_argv[0]::bigint);
+		return new;
+	end $$;
+	create trigger hold_agent_version_event before insert on events for each row
+		when (new.type = 'artifact.version' and new.actor->>'id' = '` + decidingSession + `')
+		execute function hold_agent_version_event('1150019');`
+
+// A Keep reads the decision on the pool, holding no lock, compares the posted sum with it, and only
+// then takes the issue's owner lock, which an agent's write of the decision's document takes too.
+// A write that commits while the Keep waits for that lock changes what the Keep would record, so
+// the Keep reads the decision again under it: an edit of its words is 409 DECISION_CHANGED, and a
+// version that marks it replaced is 404 TARGET_NOT_FOUND, each with no kept_by, no kept_text_sum,
+// no decision_keeps row and no decision.kept written.
+//
+// The agent's write stops at its artifact.version, holding the issue's owner lock, behind a
+// transaction of the test's own (holdAgentVersionEvents). The Keep, posted with the sum the
+// decision read before the write, queues behind the write, and the test's transaction then lets
+// the write go on and commit.
+//
+// A settlement also takes the issue's owner lock, so a count across the database can mistake it
+// for the Keep. Each case drains settlements first and watches the Keep's own pinned backend
+// (oneConnectionHandler and storetest.WaitForQueuedBehind), failing if it answers before queuing.
+func TestAKeepThatWaitsBehindAWriteOfItsDecisionReadsItAgain(t *testing.T) {
+	t.Parallel()
+	handler, database, deps, s := newRegisteredTestServer(t, testServerOptions{})
+	ctx := context.Background()
+	createReferenceAPIProject(t, handler, "CORE")
+	issue := createSpecIssue(t, handler, "CORE", "A spec.\n")
+	owner := "/api/v1/issues/" + issue.Key + "/artifacts"
+	requireAgentWrite(t, "the agent's decisions", sessionRequest(t, handler, http.MethodPost, owner, map[string]any{
+		"name": "choices.md", "content": keptDocument, "actor": sessionActor(),
+	}), http.StatusCreated)
+	choices := readDecisionDocument(t, database, issue.Key, "choices-md")
+	d1 := choices.address("d1")
+	read := func() displaymodel.Decision {
+		t.Helper()
+		document, err := s.loadArtifact(ctx, database.Pool, choices.id)
+		if err != nil {
+			t.Fatalf("load choices.md: %v", err)
+		}
+		decision, found, err := s.readDecisionNode(ctx, database.Pool, model.Actor{Kind: "user", ID: "alice"}, document, "d1")
+		if err != nil || !found {
+			t.Fatalf("read the decision d1: found %t, %v", found, err)
+		}
+		return decision
+	}
+	if _, err := database.Pool.Exec(ctx, holdAgentVersionEvents); err != nil {
+		t.Fatalf("install the trigger that holds the agent's versions: %v", err)
+	}
+	keepHandler, keepPID := oneConnectionHandler(t, deps)
+
+	for _, race := range []struct {
+		what    string
+		request func() (string, map[string]any)
+		status  int
+		code    string
+		want    int
+	}{
+		{
+			what: "an edit of its words",
+			request: func() (string, map[string]any) {
+				return "/api/v1/artifacts/" + choices.id + "/edits", map[string]any{
+					"actor": sessionActor(), "ops": []map[string]string{replaceOp(keptWords, "We ship gRPC first.")},
+				}
+			},
+			status: http.StatusConflict, code: "DECISION_CHANGED", want: http.StatusOK,
+		},
+		{
+			what: "a version that marks it replaced",
+			request: func() (string, map[string]any) {
+				return owner, map[string]any{
+					"name": "choices.md", "actor": sessionActor(), "precondition": uploadBaseNamed(t, handler, owner, "choices.md"),
+					"content": "::::decision{#d1 replaced=\"true\"}\nWe ship gRPC first.\n\n:::reading{#g1}\n" + keptReading + "\n:::\n::::\n\n" +
+						":::decision{#d2 replaced=\"true\"}\nWe shipped gRPC first.\n:::\n",
+				}
+			},
+			status: http.StatusNotFound, code: "TARGET_NOT_FOUND", want: http.StatusCreated,
+		},
+	} {
+		awaitSettledDocuments(t, database)
+		before := read()
+		if before.Replaced {
+			t.Fatalf("before %s d1 reads replaced; this case needs a decision a Keep acts on", race.what)
+		}
+		path, body := race.request()
+		holder, err := database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin the transaction that holds %s: %v", race.what, err)
+		}
+		testcleanup.Add(t, func() { _ = holder.Rollback(context.Background()) })
+		if _, err := holder.Exec(ctx, `select pg_advisory_xact_lock(1150019)`); err != nil {
+			t.Fatalf("take the key %s waits on: %v", race.what, err)
+		}
+		written := make(chan *httptest.ResponseRecorder, 1)
+		go func() { written <- sessionRequest(t, handler, http.MethodPost, path, body) }()
+		waitForDatabaseLocks(t, holder, 1)
+		kept := make(chan *httptest.ResponseRecorder, 1)
+		go func() {
+			kept <- dispatchRequest(t, keepHandler, http.MethodPost, "/api/v1/artifacts/"+choices.id+"/blocks/d1/keep",
+				map[string]any{"text_sha256": before.TextSHA256}, "alice")
+		}()
+		if answer, early := storetest.WaitForQueuedBehind(t, holder, keepPID, kept); early {
+			t.Fatalf("the Keep answered %d before it queued behind %s: %s", answer.Code, race.what, answer.Body.String())
+		}
+		if err := holder.Commit(ctx); err != nil {
+			t.Fatalf("let %s go on: %v", race.what, err)
+		}
+		write := testwait.Receive(t, race.what+" to answer after it was let go", written)
+		requireAgentWrite(t, race.what, write, race.want)
+		keep := testwait.Receive(t, "the Keep that waited behind "+race.what+" to answer after the write committed", kept)
+		if keep.Code != race.status || !strings.Contains(keep.Body.String(), race.code) {
+			t.Fatalf("the Keep that waited behind %s answers status=%d body=%s, want %d %s", race.what, keep.Code, keep.Body.String(), race.status, race.code)
+		}
+		for _, kind := range []string{refs.TupleKeptBy, refs.ValueKeptTextSum} {
+			if held, err := graphstore.History(ctx, database.Pool, refs.BlockNodeKind, d1, kind); err != nil || len(held) != 0 {
+				t.Fatalf("after the Keep that waited behind %s d1 holds the %s tuples %+v (%v), want none", race.what, kind, held, err)
+			}
+		}
+		var rows, events int
+		if err := database.Pool.QueryRow(ctx, `
+			select (select count(*) from decision_keeps where artifact_id = $1::text::uuid),
+			       (select count(*) from events where type = 'decision.kept' and payload->>'artifact_id' = $1::text)
+		`, choices.id).Scan(&rows, &events); err != nil || rows != 0 || events != 0 {
+			t.Fatalf("after the Keep that waited behind %s choices.md holds %d decision_keeps rows and %d decision.kept events (%v), want none",
+				race.what, rows, events, err)
+		}
+	}
+}

@@ -1,0 +1,189 @@
+package daemon
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"sync"
+	"time"
+
+	clocks "github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/legion/daemon/internal/admit"
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+)
+
+const owedPassRest = 2 * time.Second
+
+const owedPassSource = "owed-pass"
+
+type owedPassClock interface {
+	Now() time.Time
+	NewTimer(d time.Duration) clocks.Timer
+}
+
+type owedPassTimer struct {
+	clock owedPassClock
+	apply func(ctx context.Context, eventID string, fact intake.OwedPass) (intake.Result, error)
+
+	mu         sync.Mutex
+	owed, paid uint64
+	floor      time.Duration
+	last       admit.PassReport
+	ended      time.Time
+	cycle      []time.Time
+	sum        time.Duration
+	workEnded  time.Time
+	moved      chan struct{}
+}
+
+func newOwedPassTimer() *owedPassTimer {
+	return &owedPassTimer{clock: clocks.Real(), floor: owedPassRest, moved: make(chan struct{}, 1)}
+}
+
+func (o *owedPassTimer) Owe(owed uint64) {
+	o.mu.Lock()
+	o.owed = max(o.owed, owed)
+	o.mu.Unlock()
+	o.wake()
+}
+
+func (o *owedPassTimer) Passed(report admit.PassReport) {
+	now := o.clock.Now()
+	took := report.Ended.Sub(report.Began)
+	o.mu.Lock()
+	o.paid = max(o.paid, report.Paid)
+	o.count(report.Began, now.Add(-took), took)
+	if !report.Began.Before(o.last.Began) {
+		o.last, o.ended = report, now
+	}
+	o.mu.Unlock()
+	o.wake()
+}
+
+func (o *owedPassTimer) failedApply(began, failed time.Time) {
+	o.mu.Lock()
+	o.count(began, began, failed.Sub(began))
+	o.mu.Unlock()
+}
+
+func (o *owedPassTimer) count(began, start time.Time, took time.Duration) {
+	switch {
+	case len(o.cycle) > 0 && (began.Before(o.cycle[0]) || slices.Contains(o.cycle, began)):
+		return
+	case !start.Before(o.workEnded.Add(o.rest())):
+		o.cycle, o.sum = append(o.cycle[:0], began), took
+	default:
+		o.cycle, o.sum = append(o.cycle, began), o.sum+took
+	}
+	if end := start.Add(took); end.After(o.workEnded) {
+		o.workEnded = end
+	}
+}
+
+func (o *owedPassTimer) rest() time.Duration {
+	return max(o.floor, 2*o.sum)
+}
+
+func (o *owedPassTimer) wake() {
+	select {
+	case o.moved <- struct{}{}:
+	default:
+	}
+}
+
+type owedPassDue struct {
+	count uint64
+	since time.Time
+	ended time.Time
+	rest  time.Duration
+}
+
+func (o *owedPassTimer) due() (owedPassDue, bool) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.owed <= o.paid {
+		return owedPassDue{}, false
+	}
+	return owedPassDue{count: o.owed, since: o.last.Began, ended: o.ended, rest: o.rest()}, true
+}
+
+func (d owedPassDue) eventID(project, boot string) string {
+	var end int64
+	if !d.ended.IsZero() {
+		end = d.ended.UnixNano()
+	}
+	return fmt.Sprintf("owed-pass:%s:%s:%d:%d", project, boot, d.count, end)
+}
+
+func (w *workflowRuntime) wakeForOwedPasses(ctx context.Context) {
+	o := w.owedPasses
+	if o == nil {
+		return
+	}
+	if w.owedRest > 0 {
+		o.mu.Lock()
+		o.floor = w.owedRest
+		o.mu.Unlock()
+	}
+	apply := o.apply
+	if apply == nil {
+		apply = func(ctx context.Context, eventID string, fact intake.OwedPass) (intake.Result, error) {
+			return intake.ApplyFact(ctx, w.pool, owedPassSource, eventID, fact, w.handlers...)
+		}
+	}
+	timer := o.clock.NewTimer(time.Hour)
+	timer.Stop()
+	defer timer.Stop()
+	var (
+		armed, failed time.Time
+		answered      string
+		failures      int
+	)
+	for {
+		var at time.Time
+		if due, owed := o.due(); owed {
+			eventID := due.eventID(w.dispatchProject, w.bootID)
+			if eventID != answered {
+				at = due.ended.Add(due.rest)
+				if retry := failed.Add(due.rest); failures > 0 && retry.After(at) {
+					at = retry
+				}
+				if !at.After(o.clock.Now()) {
+					timer.Stop()
+					armed = time.Time{}
+					began := o.clock.Now()
+					if _, err := apply(ctx, eventID, intake.OwedPass{Since: due.since}); err != nil {
+						if ctx.Err() != nil {
+							return
+						}
+						failures++
+						failed = o.clock.Now()
+						if !errors.Is(err, pg.ErrCommitOutcomeUnknown) {
+							o.failedApply(began, failed)
+						}
+						w.log.Warn("admission: the owed pass failed; the pass stays owed", "error", err, "failures", failures)
+					} else {
+						answered, failures = eventID, 0
+					}
+					continue
+				}
+			}
+		}
+		if !at.Equal(armed) {
+			armed = at
+			timer.Stop()
+			if !armed.IsZero() {
+				timer.Reset(armed.Sub(o.clock.Now()))
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-o.moved:
+		case <-timer.C():
+			armed = time.Time{}
+		}
+	}
+}

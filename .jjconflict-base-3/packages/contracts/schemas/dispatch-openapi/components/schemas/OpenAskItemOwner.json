@@ -1,0 +1,11 @@
+{
+  "properties": {
+    "document": {
+      "$ref": "#/components/schemas/InboxDocument"
+    },
+    "issue": {
+      "$ref": "#/components/schemas/InboxIssue"
+    }
+  },
+  "type": "object"
+}

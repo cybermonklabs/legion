@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  The notice a resumed worker gets when its workspace was recreated says that the workspace was
+  built from the pushed issue branch, or the repository's default branch if nothing was pushed.
+  It warns that unpushed work, scratch files and running processes may have gone with the pod.
+  The plugin no longer reads `LEGION_WORKSPACE_RESTORED`.
+time: 2026-11-21T16:00:02Z
+custom:
+  Issue: idle-release-keeps-no-workspace

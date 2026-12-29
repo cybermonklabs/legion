@@ -1,0 +1,42 @@
+{
+  "id": "9e1e0e55-c2d0-4fc3-a069-d168ef20e9af",
+  "issue_key": "ACME-1",
+  "project": "ACME",
+  "session_id": null,
+  "ref_key": "ACME-1/spec",
+  "slug": "spec",
+  "name": "spec.md",
+  "kind": "doc",
+  "primary": true,
+  "created_by": {
+    "kind": "session",
+    "id": "00000000-0000-7000-8000-000000000001"
+  },
+  "created_at": "2026-12-01T11:24:57.222461Z",
+  "versions": [
+    {
+      "number": 1,
+      "named": false,
+      "summary": null,
+      "authors": [
+        {
+          "kind": "session",
+          "id": "00000000-0000-7000-8000-000000000001"
+        }
+      ],
+      "created_at": "2026-12-01T11:24:57.222461Z",
+      "size": 76
+    }
+  ],
+  "approval": {
+    "state": "approved",
+    "latest_version": 1,
+    "version": 1,
+    "by": {
+      "kind": "user",
+      "id": "smoke"
+    },
+    "at": "2026-12-01T11:24:57.306579Z",
+    "seq": 2
+  }
+}
