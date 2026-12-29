@@ -27,8 +27,6 @@ A listener that receives webhooks takes them like any other.
 Where the auth service does not give the grant, the listener stays ready, serves everything else and logs `role pass refused`.
 It takes role sends within 15 minutes of an upgrade of the auth service, when it signs in to NATS again, or at once after a restart.
 It loses them within the same time after the auth service goes back a release.
-At each sign-in to NATS the listener also reads whether the server asks its clients for a credential.
-Where the server does not, anyone could publish a hand-over, so it takes none, answers those that reach it as unavailable, and logs `role pass stopped`, until it is back on a server that asks for one.
 At a stop it takes no new one and answers each that runs.
 
 ## Core pieces
@@ -1636,13 +1634,8 @@ same key among them, withdraws nothing: it reads that frame back with the time t
 it. A frame that carries `kept_at` (the kept lane's drain, or Dispatch's outbox, forwarded a kept
 copy) or that the stream stored less than the fence and the budget, less one minute, after its
 own `issued_at` can carry no withdrawal mark, and is answered at once as the forward the stream
-holds, at any age, with no read of the kept lane. An event that Dispatch wrote to the holder's
-subject itself carries no send time (`Envoy-Keep-Since`), and its `issued_at` is the event's own,
-which can be hours old. No listener withdraws such a frame. So a send that Dispatch hands over takes
-it as standing, and so does the drain where the holder's consumer starts at or below the frame's
-sequence, by the session's record as the bucket's leader holds it (`dispatchWrote`,
-`ConsumerHoldsStored`): the holder's relay gives the frame to its session, or copies it to the role's
-kept lane. For another frame stored late the route asks the stream: it publishes the frame's takeover copy to the kept lane of the role the frame's topic
+holds, at any age, with no read of the kept lane. For a frame stored late the route asks the
+stream: it publishes the frame's takeover copy to the kept lane of the role the frame's topic
 names, under the `Nats-Msg-Id` the mark takes. A copy the stream stores stands, a handover of the
 lane hands it to the role's holder, and the send is answered `200` for the frame. A duplicate is
 read back at the sequence the stream names. A copy is answered `200` the same way, whatever its
@@ -1698,22 +1691,8 @@ session that claims the role is handed the role's kept copies off its own claim 
 claim is answered before they are forwarded. One walk of a role's lane is bounded - twenty
 forwards, two hundred copies read, sixty seconds - and the handover around it walks the lane again,
 for the role's holder as it resolves it each time, until the lane is empty, a walk with no live
-holder stops at a copy inside its hour, or three walks running make no progress at all. A look at
-another walk's standing claim is not one of the three: it, and a walk that failed while the holder is
-live, is waited out on a widening cadence. A lane that NATS lists and
-cannot read (`bus.ErrUnreadableSubject`) ends its walk instead, so the role's lock and its other
-lanes do not wait for it: one retry for each role waits outside the lock and walks the lanes again on
-the same cadence, for the handover's ten minutes (`retryUnreadLanes`). The listener keeps how far
-the search of such a lane got, and its next handover of the lane goes on from there, so that a retry
-does not read the same part of the stream again (`roleKeepGuards.takeSearch`). A copy that the publish route
-or a hand-over keeps is marked with `Envoy-Keep-Keyed` (`bus.Keep.Keyed`), and a walk forwards one
-from a sender other than Dispatch under the id that the route forwards its sender's key under, so a
-repeat under that key is the same stored message. Where the holder's subject has another message
-under that id, with another sender, topic or text, or where the copy is past the server's max payload
-under it, the walk forwards the copy under its own event id. A copy the role lane keeps has no
-mark and goes out under its event id, as the lane's own forwards do, since two messages published
-straight onto NATS can share a key. A copy that only the mark takes past the server's max payload is
-kept without it, before it would lose its origin (`fitHeader`). The role's cursor,
+holder stops at a copy inside its hour, or three walks running make no progress at all; a walk
+that failed is waited out on a widening cadence while the holder is live. The role's cursor,
 `notifications.envoy.kept.cursor.<role>`, carries the lane's progress and one walk's claim of it,
 so two listeners walking one lane do not forward a copy twice. A copy a walk ends in one cursor
 write with no claim - one it sends nothing for, or one whose dead letter the stream would refuse
@@ -1982,8 +1961,8 @@ handover drains only the default lane, and a sweep's handover the lanes on which
 found copies left, and the default lane),
 under the role's guard, each past its own cursor under its own claims, in turns
 (`handOverKeptLanes`): each pass of a lane runs in turn, and a lane whose next pass must wait - a
-read or a walk that failed, or the default lane under another walk's claim, each on the lane's own
-widening pauses (`roleKeepDrainBackoff`), which outlast that claim - waits while the role's other
+read or a walk that failed, on its own widening pauses, or the default lane under another walk's
+claim, walked again after `bus.KeptRoleClaimWindow` - waits while the role's other
 lanes are walked, so within one hand-over no lane holds another back. A walk reads its lane's head again and starts
 after the cursor. It takes the next copy that the listener's last sweep walk found on the lane
 (`nextKeptCopyOn`), while the leader that the walk read from still leads and the stream still holds
@@ -2711,10 +2690,7 @@ first offers the message to the session's Legion daemon
 (`offerAgentDeliveryToLegion`, under the rules of `handOffToLegion`: the Legion agent registry
 names the session, its project last said it answers, and the session bucket's leader holds no
 record of the session within the gone horizon). The offer publishes a hand-off
-(`listenerwire.LegionHandoff`) on `notifications.legion.<project>.agents.<session>`. An event of
-Dispatch that was forwarded to the session as a role's holder is not offered
-(`forwardsDispatchEvent`), so the agent reads it in its place among its other mail when it is back,
-and only its wake is reported. A message
+(`listenerwire.LegionHandoff`) on `notifications.legion.<project>.agents.<session>`. A message
 handed off logs INFO `listener agent handed off to its legion daemon`, counts `handed_off`,
 reports no wake, and is
 acknowledged. A hand-off whose publish failed logs ERROR `listener legion hand-off failed`,
