@@ -33,7 +33,8 @@ While it does, `/healthz` answers 503 `warming` with its progress, and data requ
 On an empty read model, such as after a reboot of a host that keeps it in memory, the writer then builds the first generation, which takes minutes.
 Until it publishes, a read worker answers a data request 503 `model_building`, and the main process turns a ready `/healthz` answer and that answer into 503 `warming` with the writer's last stage (`Step 4 of 20: reading issues`), the time since the writer started and `Retry-After: 10`; the page shows these words in a banner while its reads wait.
 If a refresh fails before the first generation, the read worker answers 503 `model_unavailable`, and `/healthz` answers 503 `unavailable` and data requests 503 `model_unavailable`, each with the failure's reason and when the next try runs, or that it runs now, so nothing waits on a build that failed.
-The main process does this after the request's own answer, so caller identity is checked first; it reads only the read model's generation row, never its activity points, and if that read fails the request's own answer stands. Once it sees a generation it stops reading.
+The main process does this after the request's own answer, so caller identity is checked first; it reads only the read model's generation row, never its activity points, and if that read fails the request's own answer stands.
+Once it sees a generation it stops reading.
 A deployment keeps the read model on a memory-backed path (such as `/dev/shm`): the kernel does not drop its pages as it drops a disk file's page cache for the whole node while the pod is far below its own limit; such pages leave memory only to swap.
 After each publish the writer truncates the write-ahead log (WAL), which otherwise retains the whole generation's pages in memory.
 During a publish, memory must also hold the writer's temporary files and the worker processes.
@@ -52,7 +53,8 @@ When a read fails, the rows it gave before the failure are staged, so a refresh 
 When the code that handles a read's rows throws, the refresh fails, and the writes left do not run.
 The service starts the writer, its read workers and surface children by running its own entry again with a mode (`--refresh`, `--read <lane>`, `--surface <name>`), through `selfCommand` in `server/self-command.ts`: in an executable from `bun build --compile` the entry is inside Bun's embedded file system and Bun passes it to the child itself, so the command leaves it out.
 Each read worker holds a read-only connection and reads the last committed generation while the writer publishes.
-Read workers, surface children and the writer wait up to 5 s for a SQLite lock. The main process's visibility lookup has zero busy timeout.
+Read workers, surface children and the writer wait up to 5 s for a SQLite lock.
+The main process's visibility lookup has zero busy timeout.
 When the last connection closes, SQLite removes the WAL index, and the next connection to open the file rebuilds it; read workers that start together wait for that one instead of failing with `SQLITE_BUSY_RECOVERY`.
 A failed refresh leaves the last complete generation available and records the refresh error separately.
 That rule holds for the core's own reads.
@@ -128,7 +130,8 @@ Stage marks are the one exception, because they are marks, not measures: the wri
 The store finds stage visits by project and issue.
 It builds every visit and its checks before applying the window filter, so bounding the number of issues limits work per query.
 If the store stops a part at its time or memory limit, the reader halves it, down to one issue.
-The halves cover the same issues without overlap. A part yields marks only when its read completes.
+The halves cover the same issues without overlap.
+A part yields marks only when its read completes.
 One issue the store still refuses for memory is too big for that limit, so the read leaves it unread and names it; one it stopped at its time limit is tried twice more.
 A read that names the issues it has no marks for publishes the marks of every other issue of the project, because those are whole; any other failure stops after an unknown part of the project, so none of its marks are published.
 The coverage then says "Stage marks of <project> are missing since <time> UTC: <cause>", with the time of the first refresh that failed and the cause of the last one, such as "the store refused the read because it ran out of memory (ClickHouse 241)"; the next refresh whose read works has the marks again.
@@ -146,7 +149,8 @@ A link gets the word `claim` when a claim event of its issue by its session fall
 The marks of Dispatch events go the same way: a refresh after a generation reads the marks of the events written or issued since, each with all its rows in the window, and keeps the generation's other Dispatch marks in the window; pull request marks are read whole on every refresh.
 Every Dispatch view of the store keeps a row by its project's visibility at the time of the read, and a visibility change writes no row, so a read of what was written since cannot see one.
 The writer rebuilds `visible_projects` on every refresh using the [project visibility reads](server/sources/README.md).
-A change-only read of issues, claims and Dispatch marks requires the same visible projects and the same saved issue in each. If either changes, the writer reads those records again so the next successful publication drops newly private projects and includes older records for newly public ones.
+A change-only read of issues, claims and Dispatch marks requires the same visible projects and the same saved issue in each.
+If either changes, the writer reads those records again so the next successful publication drops newly private projects and includes older records for newly public ones.
 The service reports the selected window, generation, and source coverage together.
 The age of a generation is not the import age of its sources.
 The Timeline indexes hold packed activity timestamps.
@@ -186,7 +190,8 @@ Until the next refresh, each read of its generation that needs the spans fails: 
 A Timeline read checks the stamp before it reads anything else, also when it uses prepared rows.
 
 The Timeline roles response groups the issue row's measured active effort and counts its working sessions by issue membership.
-A title or claim counts as the issue's own tie. A parent tie counts as inherited even when the subagent also shares the folder.
+A title or claim counts as the issue's own tie.
+A parent tie counts as inherited even when the subagent also shares the folder.
 The panel also shows the measured work of sessions with a tie to another issue in the window.
 That amount is part of the issue row, and the tree still counts the session and its work once.
 
@@ -274,7 +279,10 @@ Issues and experiments are ordered by their active effort in the window.
 At each publish, the writer stores every issue's and experiment's effort for the last day and the last 7 days (`timeline_target_ranks`; each window is stamped with the generation in `timeline_rank_windows`), so a page of those rolling windows ranks its rows without reading every target's work; another window ranks them from the work sums.
 It stores each of those windows with the part that first covers it, so a window that a fill has not reached yet ranks its rows from the work sums until it does.
 An opened row's roles are ordered by their active effort in the window, then by name, and come one page at a time with the number of roles, because an experiment can have thousands of roles and most of them hold little of its effort.
-For an experiment's last day and last 7 days, the Timeline publishes each role's active effort with the part that first covers the window. The roles read uses those ranks only when the generation and window bounds match. Otherwise it ranks roles from the current work sums. Each listed role and the issue's hours cover all of their sessions.
+For an experiment's last day and last 7 days, the Timeline publishes each role's active effort with the part that first covers the window.
+The roles read uses those ranks only when the generation and window bounds match.
+Otherwise it ranks roles from the current work sums.
+Each listed role and the issue's hours cover all of their sessions.
 A pointer can open the events near a mark without overlapping click targets.
 On a narrow screen, the inspector opens as a dialog so the selected issue stays in place.
 A session's inspector starts reading the first transcript page when it opens, and the Transcript tab shows that same read.

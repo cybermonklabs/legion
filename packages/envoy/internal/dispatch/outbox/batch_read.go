@@ -15,22 +15,23 @@ import (
 )
 
 type pendingEvent struct {
-	event        model.Event
-	owner        string
-	due          bool
-	nextAttempt  *time.Time
-	attempts     int
-	destinations []string
-	refused      map[string]string
-	slug         string
-	routing      routing
-	candidates   []int64
-	windowSize   int
-	ownerSeq     int
-	failure      error
-	failureLog   string
-	record       *recordIssue
-	asksUnfollow bool
+	event         model.Event
+	owner         string
+	due           bool
+	nextAttempt   *time.Time
+	attempts      int
+	destinations  []string
+	refused       map[string]string
+	slug          string
+	routing       routing
+	candidates    []int64
+	windowSize    int
+	ownerSeq      int
+	failure       error
+	failureLog    string
+	record        *recordIssue
+	asksUnfollow  bool
+	reachesNobody bool
 }
 
 type recordIssue struct {

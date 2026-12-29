@@ -11,7 +11,7 @@ export function frameDeliveryMode(payload: string | undefined): string {
     return "";
   }
   if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return "";
-  const top = parsed as Record<string, unknown>;
+  const top = parsed as { readonly delivery?: unknown };
   if (!Object.hasOwn(top, "delivery")) return "";
   if (Object.keys(top).some((key) => key !== "delivery" && key.toLowerCase() === "delivery")) {
     throw new Error("delivery key has an ambiguous case-variant sibling");
@@ -23,7 +23,7 @@ export function frameDeliveryMode(payload: string | undefined): string {
   if (Object.keys(delivery).some((key) => key !== "mode" && key.toLowerCase() === "mode")) {
     throw new Error("delivery.mode key has an ambiguous case-variant sibling");
   }
-  const mode = (delivery as Record<string, unknown>).mode;
+  const { mode } = delivery as { readonly mode?: unknown };
   if (!DELIVERY_CAPABILITIES.some((known) => known === mode)) {
     throw new Error("delivery.mode is missing or is not a delivery mode");
   }
