@@ -203,6 +203,9 @@ func (s *Scheduler) startDue(ctx context.Context, now time.Time) error {
 			if err != nil || !chain.accepts(snapshot.request(kind)) || chain.coveredVersion >= snapshot.dueVersion {
 				return err
 			}
+			if chain.lastSequence == 0 && (!state[0].Readable || !state[1].Readable) {
+				return nil
+			}
 			if held, err := jobHeld(ctx, tx, chain.Source.Test, chain.ID, kind, s.now()); err != nil || held {
 				return err
 			}

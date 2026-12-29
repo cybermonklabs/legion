@@ -1110,3 +1110,27 @@ func TestSeededIndexRaisesSequenceAboveAnUnusableEntry(t *testing.T) {
 		t.Fatalf("new run did not advance past the unusable index entry: %+v", got)
 	}
 }
+
+func TestSeededChainWaitsForBothBucketsBeforeAllocatingASequence(t *testing.T) {
+	f := setup(t)
+	f.add(false, engineA)
+	var chainID string
+	requireOK(t, f.db.QueryRow(f.ctx, `select chain_id::text from codegraph_chains`).Scan(&chainID))
+	f.ports.indexes[chainID] = &[2][]Entry{
+		{{Generation: "west-parent", Commit: commitB, RunSequence: 40}},
+		{{Generation: "central-missing", Commit: commitC, RunSequence: 42}},
+	}
+	f.ports.missing["central-missing"] = true
+	f.ports.blind[1] = true
+	f.tick()
+	var sequence int64
+	requireOK(t, f.db.QueryRow(f.ctx, `select last_run_sequence from codegraph_chains where chain_id = $1`, chainID).Scan(&sequence))
+	if got := f.ports.builds(); len(got) != 0 || sequence != 0 {
+		t.Fatalf("initial sequence was allocated with an unreadable bucket: sequence=%d jobs=%+v", sequence, got)
+	}
+	f.ports.blind[1] = false
+	f.tick()
+	if got := f.latest(); got.Kind != KindUpdate || got.Predecessor != "west-parent" || got.RunSequence != 43 {
+		t.Fatalf("after both buckets became readable, got %+v; want update from west-parent at sequence 43", got)
+	}
+}
