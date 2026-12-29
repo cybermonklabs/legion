@@ -7,8 +7,7 @@ body: |-
   changed lines with their line numbers, the lines around them colored for the file's language
   where the view knows it, and the count of lines left out; an edit that did not complete also
   shows the tool's own words. Either row also shows the pictures of the call's result. The call's
-  raw arguments show only behind its "raw" control. A call of another kind, or from a plugin that
-  sends no kind, keeps its row as before.
+  raw arguments show only behind its "raw" control.
 time: 2026-12-29T07:51:04Z
 custom:
   Issue: LINUX-2501
