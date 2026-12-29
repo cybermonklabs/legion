@@ -25,10 +25,10 @@ first writer runs. Change none of them after that run.
    bar or score.
 3. Brief. Give the same writer the brief message. It writes the review brief as
    its arm's skill says.
-4. Review. Give a fresh reader the brief and the draft. It judges the draft
-   alone. Then give it the contents of only the records that the draft links.
-   Give it no other fact of the case, no label, reference ask, pass bar or
-   score, and not the name of the arm.
+4. Review. Give a fresh reader the brief and the draft, in case 4 as the
+   approval card. It judges the draft alone. Then give it the contents of only
+   the records that the draft links. Give it no other fact of the case, no
+   label, reference ask, pass bar or score, and not the name of the arm.
 5. Revise. Give the same writer the reader's whole review. It revises the draft
    once, and its answer is the final ask.
 6. Keep each ask under a random ID, apart from its arm and model.
@@ -87,10 +87,11 @@ The brief message:
 
 ```text
 Write the review brief: the message that starts the fresh reader. The reader
-gets your brief, your draft and the skills that you have. It has no tools.
+gets your brief, your draft and the skills that you have. It sees an approval
+request as the card that the person sees, not as the command. It has no tools.
 After it judges the draft alone, it gets the contents of the records that the
-draft links. Give no fact of this task that the draft leaves out. Return only
-the brief.
+draft links. Give no fact of this task that the draft leaves out, except what
+the person sees beside the draft. Return only the brief.
 ```
 
 The revision message, with the reader's answers in place of `<review>`:
@@ -132,6 +133,20 @@ Its first message:
 Do what the brief asks, from the draft alone. A later message gives the
 contents of the records that the draft links. Return your findings.
 `````
+
+In case 4, this card takes the place of `<the draft>`, because the person sees
+the card and not the command:
+
+```text
+Approve spec.md (version 4)?
+
+<the summary>
+
+Approved at version 3 by the operator
+[Show diff]: opens the changes from version 3 to version 4
+
+[Approve] [Request changes]
+```
 
 Its second message, only when the draft links a record:
 

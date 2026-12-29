@@ -11,7 +11,7 @@ Ask for the decision or act only the person can provide.
 Give them enough context to answer from their inbox.
 They triage many issues and may not remember this one.
 
-**Done when:** A fresh reader can state the question, the facts it rests on and what the answer changes without other reading. You have fixed each valid finding.
+**Done when:** You have fixed each valid finding, and the ask still reads in about 20 seconds. From the ask alone, a fresh reader can state the question, the facts it rests on and what the answer changes.
 
 ## 1. Decide whether a question is needed
 
@@ -30,7 +30,7 @@ Do not ask a person to approve a secrets-broker request, renew a broker grant or
 ## 2. Draft an answerable question
 
 Write the whole ask in the strict mode of `skill://asd-ste100`.
-Keep its question and options readable in about 20 seconds: aim at about 60 visible words, and above about 80 cut what the answer does not need.
+Keep its question and options readable in about 20 seconds: aim at about 60 visible words, and above about 80 cut the words that the answer does not need.
 Keep every fact that changes the answer in the ask.
 Link the records that hold the other reference material.
 
@@ -38,7 +38,8 @@ Link the records that hold the other reference material.
   First state the outcome, cost or risk the person controls. Give the facts they need before asking the question.
   For a standalone ask, read the text limits in `skill://asking-well/references/sending.md#standalone-ask` before drafting.
 
-- **Facts.** Keep each condition and uncertainty as strong as its source states it.
+- **Facts.** State only findings and unknowns that affect the decision, and state each one once.
+  Keep each condition and uncertainty as strong as its source states it.
   Give each technical term the person needs a short definition.
   Measure claims that need measurements.
   Call an approach unavailable only when evidence shows that its precondition fails.
@@ -51,7 +52,7 @@ Link the records that hold the other reference material.
   For a repeated question, say what changed since the earlier answer, or that nothing changed.
   Say when a read failed or the finder returned no valid list, even if there is no item to give. Neither shows that no earlier answer exists.
 
-- **Choices.** Offer only real choices, each as its own option, with its consequence, cost and risk there rather than in the question.
+- **Choices.** Offer only real choices, each as its own option with the consequence, cost and risk that set it apart.
   In an ask for authority, offer the stock tool or no new write as an option wherever it is a real choice, even when a design that agents approved excludes it.
   In each option, say which person-approved requirement it leaves unmet, and mark each guarantee, kept or dropped, that only an agent proposed.
   Offering an option changes no requirement and permits no act.
@@ -66,6 +67,7 @@ Link the records that hold the other reference material.
   A recommendation is optional unless your role prompt requires one.
 
 - **Approval request.** Write the summary as this section says, in the form that `dispatch request-approval --help` gives.
+  The sentence limit of `skill://asd-ste100` still applies. Leave details that do not change the answer in the document.
   Put the earlier answers and warnings in one reply in the request's thread right after you send it, not in the summary.
   If there are none, post no reply.
 
@@ -78,7 +80,7 @@ Link the records that hold the other reference material.
    On a refusal, ask for that approval in no ask, comment or message: a request that waits for a person is already in their Dispatch Inbox.
    Continue other work and read the decision with `agent-secrets status <request_id>`.
 
-3. **Check what the person can answer.** Ask the reader to name the decision or act from the draft alone, check the draft against section 2 and cut what the reader does not need.
+3. **Check what the person can answer.** Ask the reader to name the decision or act from the draft alone, check the draft against section 2, cut what the reader does not need and give shorter words for the same facts.
    Omit any introduction of yourself.
 
 4. **Check the sources.** Ask the reader to check claims against the cited sources and confirm that each named record has a working link.
