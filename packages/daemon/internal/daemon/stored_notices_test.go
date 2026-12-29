@@ -609,8 +609,7 @@ func TestNoCopyOfACatchUpThatNobodyReadIsSent(t *testing.T) {
 }
 
 // The case sets the tree by hand and leaves the issue's generation as it was, so it shows the look at
-// the root alone. An adoption and a re-admission raise the generation, which refuses the approval of
-// an older catch-up too.
+// the root alone.
 func TestATreesKeptApprovalDoesNotFollowItsIssueUnderAnotherRoot(t *testing.T) {
 	t.Parallel()
 	for name, end := range map[string]func(*publishedCatchUp){
