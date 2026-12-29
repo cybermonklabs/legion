@@ -251,6 +251,21 @@ func wakeProducers() []wakeProducer {
 			},
 		},
 		{
+			site: "unplaceable_delivery.go reportNoRecordWake: the durable's agent wake for a copy on Dispatch's form",
+			raise: func(t *testing.T, rig *wakeCopiesRig, project string) wakeRaised {
+				target := "ses_wake_row_form_" + id.New()
+				rig.agentOf(t, target, project)
+				item := listenerTestEnvelope(contracts.AgentSubject("INFRA", target), "wake-row-form-"+target)
+				item.Source = "dispatch"
+				ack, err := rig.harness.client.JS().Publish(formSubject(t, "INFRA", target), marshalListenerEnvelope(t, item))
+				if err != nil {
+					t.Fatalf("store a copy on Dispatch's form for %s: %v", target, err)
+				}
+				handFollowedMessage(t, rig.harness.client, durableTestHandler(t, rig.cfg()), ack.Sequence)
+				return wakeRaised{kind: wakeKindAgent, name: target, key: agentWakeKeyOf(target, bus.MsgIDKey(item))}
+			},
+		},
+		{
 			site: "followed_wake.go reportFollowedWakes: a message on a topic a stopped session follows",
 			raise: func(t *testing.T, rig *wakeCopiesRig, project string) wakeRaised {
 				follower := "ses_wake_row_follower_" + id.New()
@@ -345,7 +360,7 @@ func requireOneWakeOnEachSubject(t *testing.T, what string, copies map[string][]
 	if raised.keyPrefix && !strings.HasPrefix(key, raised.key) || !raised.keyPrefix && key != raised.key {
 		t.Errorf("%s: the shared copy is stored under msg id %q, want the report's key %q (a prefix: %t)", what, key, raised.key, raised.keyPrefix)
 	}
-	if item := shared[0].item; item.Topic != bus.LegionWakeTopic || item.DedupeKey != key || item.EventID != keyedEventID(key) {
+	if item := shared[0].item; item.Topic != bus.LegionWakeTopic || item.DedupeKey != key || item.EventID != id.Keyed(key) {
 		t.Errorf("%s: the shared copy %v carries topic %s, dedupe key %q and event %s; want %s, its msg id, and the event id made of it",
 			what, shared[0], item.Topic, item.DedupeKey, item.EventID, bus.LegionWakeTopic)
 	}
@@ -565,7 +580,7 @@ func TestAProjectWakeCopyRaisesNoDeliveryAndNoWake(t *testing.T) {
 	agent := "ses_wake_copy_subject"
 	key := agentWakeKeyOf(agent, bus.MsgIDKey(contracts.Envelope{DedupeKey: id.New()}))
 	report := wakeReport{Kind: wakeKindAgent, Session: agent, At: contracts.NowMillis()}
-	item, ok := wakeReportEnvelope(logging.New("test"), report, keyedEventID(key), key)
+	item, ok := wakeReportEnvelope(logging.New("test"), report, id.Keyed(key), key)
 	if !ok {
 		t.Fatal("build the wake report")
 	}
@@ -645,7 +660,7 @@ func TestTheListenerReadyReportStaysOnTheSharedSubjectAcrossARestart(t *testing.
 		t.Fatalf("the stream holds the listener_ready reports %v, want one for each start, under keys of their own", reports)
 	}
 	for _, report := range reports {
-		if !strings.HasPrefix(report.msgID, "legion.wake.") || report.item.DedupeKey != report.msgID || report.item.EventID != keyedEventID(report.msgID) {
+		if !strings.HasPrefix(report.msgID, "legion.wake.") || report.item.DedupeKey != report.msgID || report.item.EventID != id.Keyed(report.msgID) {
 			t.Errorf("the listener_ready report %v is not stored under a key of its own (legion.wake.<id>) with the event id made of it", report)
 		}
 	}

@@ -5,15 +5,23 @@ import type {
   AskWithTrees,
   BlockPath,
   Comment,
+  CommentDelivery,
   CommentRead,
   GraphEdge,
   GraphReferences,
+  Message,
+  MessageDelivery,
   MessageRead,
   OpenAsk,
   OpenAsksResponse,
   PostHistoryRead,
 } from "@legion/contracts";
-import { actorActText, encodeBlockId, POST_HISTORY_PAGE_LIMIT } from "@legion/contracts";
+import {
+  actorActText,
+  encodeBlockId,
+  failedSendText,
+  POST_HISTORY_PAGE_LIMIT,
+} from "@legion/contracts";
 import { actorText, deletedMark, withEditedMark } from "../actor-text";
 import { askAnswerText, dispatchWordsText, textHead } from "../ask-answer";
 import type { AsOfRead, DispatchClient } from "../dispatch-http";
@@ -209,6 +217,52 @@ function postBodyLines(
   ];
 }
 
+function utcMoment(time: string): string {
+  const at = new Date(time);
+  const day = at.toLocaleDateString("en-GB", {
+    day: "numeric",
+    month: "long",
+    timeZone: "UTC",
+    ...(at.getUTCFullYear() === new Date().getUTCFullYear() ? {} : { year: "numeric" }),
+  });
+  return `${at.toISOString().slice(11, 16)} UTC on ${day}`;
+}
+
+type Attempt = Pick<
+  CommentDelivery | MessageDelivery,
+  "attempt" | "error" | "first_tried_at" | "state" | "stopped_at"
+>;
+
+function attemptLines(target: string, attempts: readonly Attempt[]): string[] {
+  const failed = attempts.some((attempt) => attempt.state === "failed");
+  const newest = Math.max(...attempts.map((attempt) => attempt.attempt));
+  return attempts.flatMap((attempt) => {
+    const named = `Attempt ${attempt.attempt} to ${target}`;
+    if (attempt.state !== "failed") {
+      return failed && attempt.attempt === newest ? [`${named}: ${attempt.state}`] : [];
+    }
+    const reason = failedSendText(attempt.error ?? "no reason was recorded", attempt, utcMoment);
+    return [`${named} failed: ${reason}`];
+  });
+}
+
+function commentAttemptLines({ deliveries }: Pick<Comment, "deliveries">): string[] {
+  const attempts = deliveries ?? [];
+  return [...new Set(attempts.map(({ target }) => target))].flatMap((target) =>
+    attemptLines(
+      target,
+      attempts.filter((attempt) => attempt.target === target)
+    )
+  );
+}
+
+function messageAttemptLines({
+  deliveries,
+  target,
+}: Pick<Message, "deliveries" | "target">): string[] {
+  return target === null ? [] : attemptLines(target, deliveries ?? []);
+}
+
 export function postHistorySummary(
   kind: "Comment" | "Message",
   ref: string,
@@ -246,6 +300,7 @@ export function commentSummary(
     ...anchorLines(comment),
     ...replyBlockLines(comment, asOf),
     ...postBodyLines(comment, asOf),
+    ...commentAttemptLines(comment),
   ];
   const chain = (replies ?? []).flatMap((reply) => [
     `${reply.id} · ${actorText(reply.author)}`,
@@ -253,6 +308,7 @@ export function commentSummary(
     ...replyBlockLines(reply, asOf),
     ...(reply.answers != null && reply.answers !== comment.id ? [`Answers: ${reply.answers}`] : []),
     ...postBodyLines(reply, asOf),
+    ...commentAttemptLines(reply),
   ]);
   return [
     "Comment:",
@@ -348,11 +404,13 @@ export function messageSummary(
     `${message.id} · ${actorText(message.author)}`,
     ...replyBlockLines(message, asOf),
     ...postBodyLines(message, asOf),
+    ...messageAttemptLines(message),
   ];
   const chain = (replies ?? []).flatMap((reply) => [
     `${reply.id} · ${actorText(reply.author)}`,
     ...replyBlockLines(reply, asOf),
     ...postBodyLines(reply, asOf),
+    ...messageAttemptLines(reply),
   ]);
   return [
     "Message:",
