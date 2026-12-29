@@ -1,0 +1,21 @@
+load("//bazel/go:defs.bzl", "go_test")
+load("//bazel/images:tags.bzl", "IMAGE_TAGS")
+
+go_test(
+    name = "limitprobe_test",
+    size = "medium",
+    srcs = ["limitprobe_test.go"],
+    env = {"LEGION_TEST_PROBE_IMAGE": IMAGE_TAGS["//bazel/images:ci_busybox"]},
+    images = ["//bazel/images:ci_busybox"],
+    tags = [
+        "external",
+        "manual",
+        "requires-docker",
+    ],  # keep
+    deps = [
+        "//packages/envoy/internal/testbridge",
+        "@com_github_docker_docker//api/types/container",
+        "@com_github_testcontainers_testcontainers_go//:testcontainers-go",
+        "@com_github_testcontainers_testcontainers_go//exec",
+    ],
+)
