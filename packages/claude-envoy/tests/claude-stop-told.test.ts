@@ -135,7 +135,7 @@ describe("a message whose person was told of a Stop does not come back", () => {
       machine.dispatch.refusesTakes = { status: 503, code: "UNAVAILABLE" }
       process.harness("writes its row")
       process.startTurn()
-      expect(await process.settled(process.relay(retry, 2))).toBe("done")
+      expect(await process.settled(process.relay(retry, 2, { delivered: 1 }))).toBe("done")
       expect(await machine.shown()).toBe(shown)
     },
   )

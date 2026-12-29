@@ -1331,6 +1331,65 @@ interface Effects {
 }
 const SHOWN_ONCE: Effects = { rows: 1, ran: 0, told: [] }
 const command = (): string => personMail({ body: "/version" })
+test.each(HOSTS)(
+  "on %s, a direct post corrected after the agent had it shows as a card",
+  async (host) => {
+    const machine = await new Machine().create()
+    const process = await claudeProcess(host, machine)
+    const raw = personMail({ post: true })
+    machine.dispatch.stores(raw)
+    expect(await process.settled(process.relay(raw))).toBe("done")
+    expect(await machine.texts()).toEqual([WORDS])
+
+    const body = "Look at the tests."
+    const corrected = personMail({ post: true, body, editedAt: "2026-09-30T00:01:00Z" })
+    machine.dispatch.stores(corrected)
+    expect(await process.settled(process.relay(corrected, 2))).toBe("done")
+    expect(await machine.texts()).toEqual([WORDS, expect.stringContaining(body)])
+    expect(await machine.texts()).not.toContain(body)
+  },
+)
+
+test.each(HOSTS)(
+  "on %s, a message that showed as a card shows as a card again when its person sends it in the other mode",
+  async (host) => {
+    const machine = await new Machine().create()
+    const process = await claudeProcess(host, machine)
+    const raw = personMail()
+    machine.dispatch.stores(raw)
+    machine.dispatch.refusesTakes = { status: 503, code: "UNAVAILABLE" }
+    expect(await process.settled(process.relay(raw))).toBe("done")
+
+    machine.dispatch.refusesTakes = undefined
+    const again = personMail({ attempt: 2, mode: "aside" })
+    machine.dispatch.stores(again)
+    expect(await process.settled(process.relay(again, 2, { delivered: 1 }))).toBe("done")
+    expect(await machine.shown()).toBe(2)
+    expect(await machine.texts()).not.toContain(WORDS)
+  },
+)
+
+test.each([
+  ["a terminal", 45_000, "as the person's own words", true],
+  ["a terminal", 150_000, "as a card", false],
+  ["the bridge of a pod", 45_000, "as a card", false],
+  ["the bridge of a pod", 150_000, "as a card", false],
+] as const)(
+  "on %s, words that an earlier process took %d ms ago and never showed come %s",
+  async (host, takenMsAgo, _, isOwn) => {
+    const machine = await new Machine().create()
+    machine.takenMsAgo = takenMsAgo
+    const raw = personMail()
+    machine.dispatch.storesAccepted(raw)
+    await machine.begun(raw)
+    const process = await claudeProcess(host, machine)
+    expect(await process.settled(process.relay(raw))).toBe("done")
+    const texts = await machine.texts()
+    expect(texts).toEqual([isOwn ? WORDS : expect.stringContaining(WORDS)])
+    expect(texts.includes(WORDS)).toBe(isOwn)
+  },
+)
+
 const ANSWERED: readonly [(typeof HOSTS)[number], string, () => string, Effects][] = [
   ...HOSTS.flatMap((host): typeof ANSWERED => [
     [host, "a session's message", () => peerMail("evt-answered", WORDS).raw, SHOWN_ONCE],
@@ -1340,6 +1399,31 @@ const ANSWERED: readonly [(typeof HOSTS)[number], string, () => string, Effects]
   ["a terminal", "a command", command, { rows: 0, ran: 1, told: ["ran"] }],
   ["the bridge of a pod", "a refused command", command, { rows: 0, ran: 0, told: ["refused"] }],
 ]
+test.each([
+  ["a terminal", 30_000, { ran: ["version"], told: ["ran"] }],
+  ["a terminal", 61_000, { ran: [], told: ["not_sent"] }],
+  ["the bridge of a pod", 30_000, { ran: [], told: ["refused"] }],
+  ["the bridge of a pod", 61_000, { ran: [], told: ["not_sent"] }],
+] as const)(
+  "on %s, a command that an earlier process took %d ms ago and never started is answered once by the next one",
+  async (host, takenMsAgo, expected) => {
+    const machine = await new Machine().create()
+    machine.takenMsAgo = takenMsAgo
+    const raw = command()
+    machine.dispatch.storesAccepted(raw)
+    await machine.begun(raw, "queued")
+    const process = await claudeProcess(host, machine)
+    const effects = () => ({
+      ran: [...process.ran],
+      told: machine.dispatch.replies.map(({ body }) => body["command_outcome"]),
+    })
+    expect(await process.settled(process.relay(raw))).toBe("done")
+    expect(effects()).toEqual({ ran: [...expected.ran], told: [...expected.told] })
+    expect(await process.settled(process.relay(raw))).toBe("done")
+    expect(effects()).toEqual({ ran: [...expected.ran], told: [...expected.told] })
+  },
+)
+
 test.each(ANSWERED)(
   "on %s, %s that was answered does nothing when it comes again, also after a restart",
   async (host, _, mail, once) => {

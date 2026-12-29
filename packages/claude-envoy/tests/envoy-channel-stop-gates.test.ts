@@ -794,6 +794,7 @@ test("a stop closes the mod link before it ends the session, so the error of a c
       eventId: "evt-command-at-stop",
       messageId,
       body: "/compact",
+      issuedAt: Date.now(),
     }),
     reply: "_INBOX.1",
   })

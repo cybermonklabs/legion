@@ -48,6 +48,11 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   No step waits between the last check for a Stop and the launch of a command, so no Stop falls between them.
   Between the record of a started command and that check, the server also marks the command `started` in the turns file, the one entry by which a release without these records sees that it was started, so a return to it does not show the command as a card.
   A command runs on when its session is left, so all deliveries of one process share the commands that it runs: one that comes again waits for its own result, and only a command that no process runs any more is answered as not known.
+  A message that a dead process or silent records kept from Claude Code for a minute after its take is late, by the host's saved time of the take.
+  Late words show as a card; a late command does not run.
+  If its record is still `queued`, its person is told that it did not run and can be sent as a new message.
+  If `started` may have been saved, the person is told that its result is not known.
+  Time spent only behind a running turn does not count.
   The file names each such mark in `host_records`, so a later takeover does not read it as something that release wrote, and this build decides nothing by it.
   One record holds the relay's position and every follow time, so a crash cannot save one without the other.
   Of the cards that wait for a request, the newest eight keep their frames open (`OPEN_CARDS_MAX`), since an edge listener leaves a session 16 frames unanswered and a person's message needs one of them.

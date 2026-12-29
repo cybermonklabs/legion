@@ -6,6 +6,7 @@ import { type DeliveryReplyArgs, renderInbound } from "@legion/envoy-client/deli
 import { type DispatchClient, DispatchServiceError } from "@legion/envoy-client/dispatch-http"
 import { frameIdentity } from "@legion/envoy-client/host/frame-identity"
 import { commandKey, wordsKey } from "@legion/envoy-client/host/identity"
+import { COMMAND_LATE_REPLY } from "@legion/envoy-client/host/record-delivery"
 import { MOVED_BTW_REFUSAL, MOVED_COMMAND_REFUSAL } from "@legion/pi-shared/dispatch-user-turn"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait"
@@ -1305,6 +1306,271 @@ test.each([
     expect(outcome).toMatchObject({ kind: "answered-command", answer: { commandOutcome } })
   },
 )
+
+async function takenOnClock(
+  options: {
+    readonly body?: string
+    readonly silentFrom?: "taken" | "queued" | "started"
+    readonly showing?: Promise<void>
+    readonly command?: () => Promise<string>
+  } = {},
+) {
+  const f = await fixture(options.body ?? "/compact")
+  const clock = { at: 100 }
+  const refused = Promise.withResolvers<void>()
+  const store = { isSilent: false, refused: refused.promise }
+  let refusedCommandSave = false
+  const answers = async <Answer>(call: () => Promise<Answer>) => {
+    if (!store.isSilent) return await call()
+    return { kind: "unavailable", reason: "the store is down" } as const
+  }
+  const runtime = createClaudeRecordRuntime({
+    binding,
+    records: {
+      ...f.records,
+      async append(address, batch) {
+        if (
+          !refusedCommandSave &&
+          batch.some(
+            (record) =>
+              record.kind === "command-state" && record.payload.state === options.silentFrom,
+          )
+        ) {
+          refusedCommandSave = true
+          store.isSilent = true
+        }
+        return await answers(() => f.records.append(address, batch))
+      },
+      prepareCard: (...card) => answers(() => f.records.prepareCard(...card)),
+      findHeldRow: (...held) => answers(() => f.records.findHeldRow(...held)),
+    },
+    now: () => clock.at,
+    refused: () => refused.resolve(),
+    storeRetryMs: 1,
+    rowPollMs: 1,
+  })
+  runtimes.add(runtime)
+  const ran: string[] = []
+  const told: DeliveryReplyArgs[] = []
+  const own: string[] = []
+  const router = routerOn(f, runtime, {
+    recordedRow: async () => undefined,
+    accepts: () => {
+      store.isSilent ||= options.silentFrom === "taken"
+    },
+    deliver: async ({ text, saveAttempt, attribute }) => {
+      await saveAttempt?.()
+      own.push(text)
+      await appendFile(f.transcriptPath, `${JSON.stringify(storedPrompt("own-row", text))}\n`)
+      await attribute?.("own-row")
+      return { row: "own-row" }
+    },
+    command: async () => {
+      ran.push(f.body)
+      return (await options.command?.()) ?? "compacted"
+    },
+    shows: [
+      { attempt: 1, session_id: sessionId, state: "sent", accepted_at: "2026-09-30T00:00:00Z" },
+    ],
+    reply: async (_, { key: __, ...answer }) => {
+      told.push(answer)
+    },
+  })
+  const shown: string[] = []
+  const delivery = createClaudeRecordDelivery({
+    identity: new SessionIdentity(sessionId, "/tmp"),
+    runtime: () => runtime,
+    notifier: {
+      async notification({ content }) {
+        shown.push(content)
+        if (shown.length === 1) await options.showing
+        const uuid = `card-${shown.length}`
+        await appendFile(
+          f.transcriptPath,
+          `${JSON.stringify(storedRow("2.1.358", "card", { sessionId, uuid, text: content }))}\n`,
+        )
+      },
+    },
+    router: () => router,
+    reply: async (_, { key: __, ...answer }) => {
+      told.push(answer)
+    },
+    stderr: () => undefined,
+  })
+  const card = (eventId: string): void => {
+    const raw = JSON.stringify({
+      event_id: eventId,
+      source: "agent",
+      source_session: "ses_peer",
+      topic: subject,
+      dedupe_key: `delivery-${eventId}`,
+      issued_at: 1_760_000_000_000,
+      payload_summary: `the message ${eventId}`,
+    })
+    void delivery.enqueue({ subject, raw }, openDelivery).catch(() => undefined)
+  }
+  const send = () => delivery.enqueue({ subject, raw: f.raw }, openDelivery)
+  const isTaken = async () => (await f.runtime.read()).commands.size > 0
+  return { f, runtime, clock, store, ran, told, own, shown, delivery, card, send, isTaken }
+}
+
+const NOT_RUN: { ran: string[]; told: DeliveryReplyArgs[] } = {
+  ran: [],
+  told: [{ body: COMMAND_LATE_REPLY, command_outcome: "not_sent" }],
+}
+const NOT_KNOWN: { ran: string[]; told: DeliveryReplyArgs[] } = {
+  ran: [],
+  told: [{ body: expect.stringContaining("its result is not known"), followUp: true }],
+}
+const RUN: { ran: string[]; told: DeliveryReplyArgs[] } = {
+  ran: ["/compact"],
+  told: [{ body: "compacted", followUp: true, command_outcome: "ran" }],
+}
+const MINUTE = 60_000
+
+test.each([
+  ["queued", MINUTE - 1, "runs", RUN],
+  ["queued", MINUTE, "does not run, and its person is told so once", NOT_RUN],
+  ["started", MINUTE - 1, "runs", RUN],
+  [
+    "started",
+    MINUTE,
+    "does not run, and its person is told that its result is not known",
+    NOT_KNOWN,
+  ],
+] as const)(
+  "a command that the store does not save as %s for %d ms %s",
+  async (silentFrom, silentMs, _, expected) => {
+    const { clock, store, ran, told, send } = await takenOnClock({ silentFrom })
+    const sent = send()
+    await store.refused
+    clock.at += silentMs
+    store.isSilent = false
+    expect(await sent).toBe(true)
+    expect({ ran, told }).toEqual(expected)
+    expect(await send()).toBe(true)
+    expect({ ran, told }).toEqual(expected)
+  },
+)
+
+test.each([
+  [MINUTE - 1, "runs", RUN],
+  [MINUTE, "does not run, and its person is told so once", NOT_RUN],
+] as const)(
+  "a command that a process took and never started, found %d ms after its take by the next one, %s",
+  async (foundMs, _, expected) => {
+    const { f, clock, ran, told, send } = await takenOnClock()
+    const { identity, body } = f
+    await f.runtime.append([
+      f.runtime.record("acceptance-attempt", { identity, acceptedAt: clock.at }),
+      f.runtime.record("command-state", { identity, command: body, state: "queued" }),
+    ])
+    clock.at += foundMs
+    expect(await send()).toBe(true)
+    expect({ ran, told }).toEqual(expected)
+    expect(await send()).toBe(true)
+    expect({ ran, told }).toEqual(expected)
+  },
+)
+
+test("a Stop that takes a command back while the store is silent is all that its person hears", async () => {
+  const { clock, store, ran, told, delivery, send } = await takenOnClock({ silentFrom: "started" })
+  const sent = send()
+  await store.refused
+  expect(delivery.markWaitingPersonMessages().finish([])).toEqual([messageId])
+  clock.at += MINUTE
+  store.isSilent = false
+  expect(await sent).toBe(true)
+  expect({ ran, told }).toEqual({ ran: [], told: [] })
+})
+
+test("a person's words that wait for the store for less than a minute show as theirs", async () => {
+  const body = "words to show"
+  const { clock, store, own, shown, send } = await takenOnClock({ body, silentFrom: "taken" })
+  const sent = send()
+  await store.refused
+  clock.at += MINUTE - 1
+  store.isSilent = false
+  expect(await sent).toBe(true)
+  expect({ own, shown }).toEqual({ own: [body], shown: [] })
+})
+
+test("a person's words that wait for the store for a minute come again and show as a card", async () => {
+  const body = "words to show"
+  const { clock, store, own, shown, send } = await takenOnClock({ body, silentFrom: "taken" })
+  const sent = send()
+  await store.refused
+  clock.at += MINUTE
+  store.isSilent = false
+  await expect(sent).rejects.toThrow("the store kept the message for a minute")
+  let retryError: unknown
+  void send().catch((error: unknown) => {
+    retryError = error
+  })
+  await until("the card", () => {
+    if (retryError !== undefined) throw retryError
+    return shown.length > 0
+  })
+  expect({ own, shown }).toEqual({ own: [], shown: [expect.stringContaining(body)] })
+  expect(shown).not.toContain(body)
+})
+
+test("a command does not run behind a message that waited a minute for the store", async () => {
+  const turn = Promise.withResolvers<void>()
+  const { clock, store, ran, told, card, send, isTaken } = await takenOnClock({
+    showing: turn.promise,
+  })
+  card("first")
+  card("second")
+  const sent = send()
+  await until("the command to be saved", isTaken)
+  store.isSilent = true
+  turn.resolve()
+  await store.refused
+  clock.at += MINUTE
+  store.isSilent = false
+  expect(await sent).toBe(true)
+  expect({ ran, told }).toEqual(NOT_RUN)
+})
+
+test("a command behind a turn of ten minutes still runs, also where the store refused a save meanwhile", async () => {
+  const turn = Promise.withResolvers<void>()
+  const { runtime, clock, store, ran, told, card, send, isTaken } = await takenOnClock({
+    showing: turn.promise,
+  })
+  card("first")
+  const sent = send()
+  await until("the command to be saved", isTaken)
+  clock.at += 5 * MINUTE
+  store.isSilent = true
+  const saving = runtime.append([
+    runtime.record("relay-position", { consumer: "stream-1", sequence: 1 }),
+  ])
+  await store.refused
+  clock.at += 1_000
+  store.isSilent = false
+  await saving
+  clock.at += 5 * MINUTE
+  turn.resolve()
+  expect(await sent).toBe(true)
+  expect({ ran, told }).toEqual(RUN)
+})
+
+test("a command that Claude Code runs only after a turn of ten minutes is answered with its output", async () => {
+  const turn = Promise.withResolvers<void>()
+  const { clock, ran, told, send } = await takenOnClock({
+    command: async () => {
+      await turn.promise
+      return "compacted"
+    },
+  })
+  const sent = send()
+  await until("Claude Code to have the command", () => ran.length > 0)
+  clock.at += 10 * MINUTE
+  turn.resolve()
+  expect(await sent).toBe(true)
+  expect({ ran, told }).toEqual(RUN)
+})
 
 test("a command sent before the upgrade is answered once as not known and never runs", async () => {
   const f = await fixture("/version", { firstUpgradedAt: 1_760_000_000_000 })

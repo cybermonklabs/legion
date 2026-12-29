@@ -13,6 +13,10 @@ body: |-
   role to that process. On Claude Code, a message whose
   person was told of a Stop neither runs nor shows after a kill or a change of session, and a
   withdrawal that was saved and never told is told when the session next opens.
+  What a killed process or a silent store kept from Claude Code for a minute is late: a command does
+  not run, and its person is told whether it did not run or its result is not known; a person's words
+  show as a card. A message that shows a second time under one id, because it was corrected or sent
+  again in the other mode, is a card.
 time: 2026-12-27T08:30:00Z
 custom:
   Issue: INFRA-8612

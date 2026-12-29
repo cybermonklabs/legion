@@ -25,6 +25,11 @@ import {
   UnconfirmedOutcomeSchema,
 } from "./records";
 
+/** A command that its session could not start in this time after the accept does not run. */
+export const COMMAND_START_LIMIT_MS = 60_000;
+export const COMMAND_LATE_REPLY =
+  "The command was not run: this session could not start it within 60 seconds. Send it as a new message to run it.";
+
 export type DeliveryRequest<Outcome> = {
   readonly binding: Binding;
   readonly identity: HandledIdentity;

@@ -89,6 +89,7 @@ export const personMail = (
     readonly issuedAt?: number
     readonly mode?: "aside" | "steer"
     readonly post?: boolean
+    readonly editedAt?: string
   } = {},
 ): string => {
   const frame = {
@@ -98,8 +99,11 @@ export const personMail = (
     ...(mail.attempt === undefined ? {} : { attempt: mail.attempt }),
     ...(mail.mode === undefined ? {} : { mode: mail.mode }),
   }
+  const { editedAt } = mail
+  const correction =
+    editedAt === undefined ? {} : { eventId: "event-edited", dedupeKey: "edited", editedAt }
   return mail.post === true
-    ? personPostFrame({ ...frame, postId: MESSAGE })
+    ? personPostFrame({ ...frame, postId: MESSAGE, ...correction })
     : personSendFrame({ ...frame, messageId: MESSAGE, issuedAt: mail.issuedAt ?? Date.now() })
 }
 
@@ -107,6 +111,7 @@ export class Machine {
   readonly configDir = directories()
   readonly stateDirectory = directories()
   dispatch = new RecordedDispatch()
+  takenMsAgo = 0
 
   constructor() {
     this.dispatch.oncePerMessage = true
@@ -131,13 +136,18 @@ export class Machine {
     await appendFile(path, `${JSON.stringify(row)}\n`)
   }
 
-  async shown(words = WORDS): Promise<number> {
+  async texts(): Promise<readonly string[]> {
     return (await readFile(this.transcript(SESSION), "utf8"))
       .split("\n")
       .filter((line) => line !== "")
       .map((line) => JSON.parse(line) as { readonly message: { readonly content: unknown } })
       .map(({ message }) => claudeRowText(message.content))
-      .filter((text) => text.includes(words) && !text.startsWith("The person withdrew ")).length
+  }
+
+  async shown(words = WORDS): Promise<number> {
+    return (await this.texts()).filter(
+      (text) => text.includes(words) && !text.startsWith("The person withdrew "),
+    ).length
   }
 
   #records() {
@@ -163,7 +173,10 @@ export class Machine {
     const command = rendered.delivery?.body ?? ""
     await runtime.append([
       runtime.record("initialization", { firstUpgradedAt: 1, checkpoint: { sources: [] } }),
-      runtime.record("acceptance-attempt", { identity, acceptedAt: runtime.now() }),
+      runtime.record("acceptance-attempt", {
+        identity,
+        acceptedAt: runtime.now() - this.takenMsAgo,
+      }),
       ...steps.map((step) =>
         step === "withdrawn"
           ? runtime.record("completion", {

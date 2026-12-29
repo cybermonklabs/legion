@@ -200,6 +200,8 @@ export interface ClaudeRecordRuntime {
   /** Whether Claude Code keeps this message's line back for its next request. */
   isHeld(identity: HandledIdentity): Promise<boolean>
   stopBegins(): void
+  /** How long the store has kept this session waiting in all. */
+  silentMs(): number
   /** When the last Stop of this session began, by the server's clock. */
   stoppedAt(): number | undefined
   /** A request of this process has carried the message, so its line counts wherever it stands. */
@@ -356,7 +358,21 @@ export function createClaudeRecordRuntime(
     await delay(options.storeRetryMs ?? STORE_RETRY_MS, undefined, { signal })
   }
 
-  const hold = createStoreHold({ ...options, awaitRetry: outageWait })
+  let endedSilenceMs = 0
+  let silentAt: number | undefined
+  const silentMs = (): number => endedSilenceMs + (silentAt === undefined ? 0 : now() - silentAt)
+  const hold = createStoreHold({
+    awaitRetry: outageWait,
+    refused(answer) {
+      silentAt ??= now()
+      options.refused?.(answer)
+    },
+    answered() {
+      endedSilenceMs = silentMs()
+      silentAt = undefined
+      options.answered?.()
+    },
+  })
   const ask = async <Answer extends { readonly kind: string }>(
     question: () => Promise<Answer | Unavailable>,
     retrying: AbortSignal = signal,
@@ -548,6 +564,7 @@ export function createClaudeRecordRuntime(
       stoppedAt = now() - (options.clockOffset?.() ?? 0)
     },
     stoppedAt: () => stoppedAt,
+    silentMs,
     async isHeld(identity) {
       const { findHeldRow } = store
       return (
@@ -1375,6 +1392,7 @@ export function createClaudeRecordDelivery(
           }
           check()
           const command = prepared?.kind === "turn" ? prepared.turn.command : undefined
+          const late = prepared?.kind === "turn" ? prepared.turn.late : undefined
           const taking = prepared
           const work = runtime.deliver({
             identity,
@@ -1387,11 +1405,24 @@ export function createClaudeRecordDelivery(
                     async withStart(reserve, begin) {
                       if (entry !== undefined) entry.inEffect = true
                       runningCommands.add(self)
+                      let reserved = false
                       const started = await guard(async () => {
-                        await reserve()
-                        if (target !== undefined)
-                          await input.markStarted?.(handledAttemptKey(target.id, target.attempt))
-                        return await guard(() => Promise.resolve(begin()))
+                        if (late?.isDue() !== true) {
+                          await reserve()
+                          reserved = true
+                          if (target !== undefined)
+                            await input.markStarted?.(handledAttemptKey(target.id, target.attempt))
+                        }
+                        return await guard(async () => {
+                          if (late?.isDue() !== true) return begin()
+                          return reserved
+                            ? recoverCommand({
+                                identity,
+                                command: command.text,
+                                state: "result-not-known",
+                              })
+                            : late.work()
+                        })
                       })
                       return started === "withdrawn"
                         ? settledWork(Promise.resolve(withdrawnByStop))

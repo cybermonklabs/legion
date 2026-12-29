@@ -2,7 +2,11 @@ import type { DeliveryReplyArgs, DispatchDelivery } from "@legion/envoy-client/d
 import type { DispatchClient } from "@legion/envoy-client/dispatch-http"
 import { messageFor } from "@legion/envoy-client/errors"
 import { attemptKey } from "@legion/envoy-client/host/identity"
-import type { ConfirmedOutcome, DeliveryWork } from "@legion/envoy-client/host/records"
+import {
+  type ConfirmedOutcome,
+  type DeliveryWork,
+  showsAgain,
+} from "@legion/envoy-client/host/records"
 import {
   acceptUserTurn,
   isUserTurnCandidate,
@@ -132,7 +136,7 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
         checkRecipient: checked,
         dispatch: options.dispatch,
         frame,
-        handled: () => key !== undefined && view.attempts.has(key),
+        handled: () => (key !== undefined && view.attempts.has(key)) || showsAgain(view, delivery),
         handle: async () => {
           checked()
           await runtime.append([

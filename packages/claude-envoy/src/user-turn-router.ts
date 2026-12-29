@@ -19,11 +19,16 @@ import { personInputUuid } from "@legion/envoy-client/host/card-correlation"
 import { deliveryTarget } from "@legion/envoy-client/host/frame-identity"
 import { attemptKey, type HandledIdentity, wordsKey } from "@legion/envoy-client/host/identity"
 import { decideCommand } from "@legion/envoy-client/host/legacy-takeover"
-import type {
-  ConfirmedOutcome,
-  DeliveryWork,
-  DurableEffect,
-  RecordView,
+import {
+  COMMAND_LATE_REPLY,
+  COMMAND_START_LIMIT_MS,
+} from "@legion/envoy-client/host/record-delivery"
+import {
+  type ConfirmedOutcome,
+  type DeliveryWork,
+  type DurableEffect,
+  type RecordView,
+  showsAgain,
 } from "@legion/envoy-client/host/records"
 import { lostAnswers } from "@legion/envoy-client/lost-answer"
 import {
@@ -70,6 +75,7 @@ import {
   NoteRefused,
   PromptDropped,
 } from "./mod-session"
+import { StartupDeferral } from "./startup-deferral"
 import type { TakenMessage } from "./taken-messages"
 import type { UserTurnState } from "./user-turn-state"
 
@@ -328,6 +334,8 @@ export interface PreparedRecordedTurn {
       start: () => DeliveryWork<ConfirmedOutcome>,
     ) => Promise<DeliveryWork<ConfirmedOutcome>>
   }
+  /** What ends a command that a dead process or a silent store kept from its start for too long. */
+  readonly late?: { isDue(): boolean; work(): DeliveryWork<ConfirmedOutcome> }
   work(): DeliveryWork<ConfirmedOutcome>
 }
 
@@ -842,6 +850,11 @@ export function createModUserTurnRouter<Effort>(
       let losesRow = false
       const key = attemptKey(identity)
       const words = wordsKey(identity)
+      const takenAt = key === undefined ? undefined : view.attempts.get(key)?.payload.acceptedAt
+      const waitedMs = takenAt === undefined ? 0 : runtime.now() - takenAt
+      const silentBefore = runtime.silentMs()
+      const isLate = (): boolean =>
+        waitedMs + runtime.silentMs() - silentBefore >= COMMAND_START_LIMIT_MS
       if (body.startsWith("/")) {
         const decision = decideCommand(view, identity, authoritativeCreatedAt)
         if (decision.kind !== "launch") {
@@ -895,7 +908,8 @@ export function createModUserTurnRouter<Effort>(
             return endStopped(answeredCommand(acceptingSessionId, delivery, runtime.now()))
           }
         } else {
-          if (inPane || isAnswered || shown?.delivery.accepted_at == null) return undefined
+          if (inPane || isAnswered || isLate() || showsAgain(view, delivery)) return undefined
+          if (shown?.delivery.accepted_at == null) return undefined
           if (shown.body.startsWith("/")) return undefined
           turn = { messageId: delivery.id, body: shown.body, mode: delivery.mode }
           body = turn.body
@@ -909,7 +923,7 @@ export function createModUserTurnRouter<Effort>(
           frame,
           actorId: acceptingSessionId,
           checkRecipient: checked,
-          handled: () => false,
+          handled: () => showsAgain(view, delivery),
           stoppedAt: runtime.stoppedAt,
           handle: async () => {
             checked()
@@ -935,9 +949,16 @@ export function createModUserTurnRouter<Effort>(
         await runtime.append([
           runtime.record("command-state", { identity, command: body, state: "queued" }),
         ])
+        const late = {
+          isDue: isLate,
+          work: () =>
+            work(() => answerOnce({ body: COMMAND_LATE_REPLY, command_outcome: "not_sent" })),
+        }
+        if (isLate()) return { kind: "stopped", work: late.work }
         return {
           kind: "command",
           command: { text: body, authoritativeCreatedAt },
+          late,
           work: () =>
             work(async (admit) => {
               checked()
@@ -991,6 +1012,10 @@ export function createModUserTurnRouter<Effort>(
         }
       }
       const acceptedTurn = turn
+      const inTime = (): void => {
+        checked()
+        if (isLate()) throw new StartupDeferral("the store kept the message for a minute")
+      }
       return {
         kind: "plain",
         work: () =>
@@ -1011,7 +1036,8 @@ export function createModUserTurnRouter<Effort>(
               await runtime.attribute(identity, uuid, acceptedTurn.body)
             } else if (losesRow && !isHeld) await runtime.attempt(identity, acceptedTurn.body)
             const sent = await guard(async (): Promise<PersonWriteOutcome> => {
-              checked()
+              if (isHeld) checked()
+              else inTime()
               if (options.inbox !== undefined) {
                 start()
                 const sending = options.inbox({
@@ -1038,10 +1064,10 @@ export function createModUserTurnRouter<Effort>(
                   content: blocks,
                   eventId: rendered.envelope?.event_id ?? delivery.id,
                   saveAttempt: async () => {
-                    checked()
+                    inTime()
                     await runtime.attempt(identity, acceptedTurn.body)
                     attempted = true
-                    checked()
+                    inTime()
                   },
                   attribute: async (row) => {
                     checked()
@@ -1066,6 +1092,7 @@ export function createModUserTurnRouter<Effort>(
                   await postFinal({ error: error.message })
                   return "refused"
                 }
+                if (error instanceof StartupDeferral) throw error
                 if (!attempted) throw error
                 if (error instanceof NoteRefused) {
                   await runtime.attemptRefused(identity)
