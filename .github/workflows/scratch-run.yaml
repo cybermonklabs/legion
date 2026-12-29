@@ -1,0 +1,40 @@
+name: Scratch run
+run-name: 'INFRA-8612 #14615 · last-join-7-vet · ec83322f77dc'
+
+on:
+  push:
+    branches:
+      - 'scratch/INFRA-8612-gh-last-join-7-vet'
+
+permissions:
+  contents: read
+
+jobs:
+  run:
+    runs-on: ubuntu-24.04
+    cache-mode: read
+    timeout-minutes: 130
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 'ec83322f77dc2b6d9c65a028bc62e36843045237'
+          persist-credentials: false
+      - uses: ./.github/actions/setup-bun
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version-file: packages/daemon/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      - name: Run the commands
+        run: |
+          set +eo pipefail
+          export CGO_ENABLED=0 GOWORK=off; cd "$(git rev-parse --show-toplevel)/packages/envoy" || exit 2
+          s=0; W=$(mktemp -d); git log -1 --format='HEAD %H'
+          for t in '' testhooks; do
+            go vet -tags "$t" ./... >$W/v.log 2>&1 && echo "VET [$t] packages/envoy/... clean, $(go list -tags "$t" ./... | wc -l) packages" || { s=1; echo "VET [$t] packages/envoy/... red"; grep -E '\.go:[0-9]+|^#' $W/v.log | cut -c1-260 | sed -n 1,40p | sed "s/^/VET [$t] /"; }
+          done
+          echo "END $s $(date -u +%T)"; exit $s
