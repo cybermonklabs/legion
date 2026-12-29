@@ -99,6 +99,8 @@ type part struct {
 	Files []string `json:"files"`
 	Asked []any    `json:"asked"`
 	Start bool     `json:"start,omitempty"`
+	// By names the programs whose own memory the files are. What another one uses of them counts.
+	By []string `json:"by,omitempty"`
 }
 
 // ran is how a unit ended. Nobody but the engine that watched says what else its process used, so without that its record
@@ -111,7 +113,9 @@ type ran struct {
 	Parts    []part   `json:"parts,omitempty"`
 	Shared   []string `json:"shared,omitempty"`
 	Complete any      `json:"complete"`
-	TookMS   int64    `json:"took_ms"`
+	// Outputs has the word of a test that skipped itself, so that the engine can say it where it keeps the test.
+	Outputs map[string]any `json:"outputs,omitempty"`
+	TookMS  int64          `json:"took_ms"`
 }
 
 type sharedLine struct {

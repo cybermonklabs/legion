@@ -77,14 +77,15 @@ Two things are different for such a test than under `go test`:
 - `go env GOTELEMETRYDIR` names that directory, and `go env GOTELEMETRY` says `local` whatever the user chose.
 - A go command that gets an environment without that variable counts in the user's files, and the test then runs each time.
 
-`go build` also writes the time of its link step into the build cache.
-A test that links a program can find another file there each time. You can say that the cache is no input:
+What `go build` finds or puts into the build cache (`GOCACHE`) is no input of the test: it is another file after each link and on each machine, and changes only how long the test takes.
+That holds only for the go command and its tools, in the cache that this plug-in itself uses.
+A test runs again when a file there changes that its own code, a script or any other program read.
+A test that gives its go command another cache rests on what is there.
 
-```sh
---accept "file: $(go env GOCACHE)"
-```
+## A test that skips itself
 
-Then what is in the cache counts as right, as it does for `go build`.
+It is kept as long as nothing changes that it used until it skipped, and the engine then says `skip` beside it.
+Where the engine did not watch the test (without `--watch`), nobody knows why it skipped, so it runs each time.
 
 ## A test that uses its own binary
 

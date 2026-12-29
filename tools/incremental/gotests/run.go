@@ -71,7 +71,9 @@ type process struct {
 	// binary is the recorded test binary, and dir names the directory that it ran in.
 	binary, dir string
 	// made is the directory that this plug-in built the binary in. It is empty where somebody else gave the binary.
-	made   string
+	made string
+	// caches are the directories that the go command remembers in.
+	caches []part
 	limits limits
 	holdsC bool
 }
@@ -193,8 +195,8 @@ func (p *process) read(raw, main string) string {
 // ends says how each asked test ended, in the engine's words. Where the process died, the test that ended
 // it is failed, and one that it kept from its end is not run. Nothing says which of several tests running
 // at once ended the process, unless one of them is reported as failed, so then each of them is failed.
-// A test that skips itself is done, as it is for go test, and its record is never complete, so it is
-// asked each time.
+// A test that skips itself is done, as it is for go test. Where nobody watched it, nobody knows why it did, so its record is
+// not complete and it is asked each time.
 func (p *process) ends() map[string]ran {
 	died := 0
 	culprit := false
@@ -326,6 +328,7 @@ func (p *process) say(to *speaker, f *facts, b *analysis.Binary, name string, un
 		looked[t.Name] = t.Seen
 	}
 	ends := p.ends()
+	_, watched := os.LookupEnv(markVariable)
 	var lines []ran
 	for _, test := range p.asked {
 		r := ends[test]
@@ -342,7 +345,7 @@ func (p *process) say(to *speaker, f *facts, b *analysis.Binary, name string, un
 		r.Asked = append(r.Asked, place(looked[test])...)
 		r.Asked = append(r.Asked, of(stands.readers(slices.Concat(t.Own, t.Left)))...)
 		switch {
-		case r.Word == "skip":
+		case r.Word == "skip" && !watched:
 			r.Complete = "it skipped itself"
 		case p.blind != "":
 			r.Complete = p.blind
@@ -372,6 +375,10 @@ func (p *process) say(to *speaker, f *facts, b *analysis.Binary, name string, un
 				{Files: container, Asked: []any{f.number(own(kindProcessors, ""), processors())}, Start: true},
 			}, nil
 		}
+		r.Parts = append(r.Parts, p.caches...)
+		if r.Word == "skip" {
+			r.Outputs = map[string]any{"word": map[string]string{"text": r.Word}}
+		}
 		lines = append(lines, r)
 	}
 	if len(f.fresh) > 0 {
@@ -394,6 +401,18 @@ func (p *process) say(to *speaker, f *facts, b *analysis.Binary, name string, un
 // container is what the Go runtime of each program reads as it starts, to count the processors that it may use. All of it
 // is another text in each container, so no record that names it would hold on another machine.
 var container = []string{"/proc/self/cgroup", "/proc/self/mountinfo", "/sys/fs/cgroup"}
+
+// cachesOf gives the build cache of a go command with these settings. It is the memory of that command and of the tools that it
+// starts, and it is another one after each link and on each machine. They look by a digest of all that an entry was made from,
+// so what is there changes how long a test takes and not what it finds. What any other program uses there counts.
+func cachesOf(settings map[string]string) []part {
+	cache, tools := settings["GOCACHE"], settings["GOTOOLDIR"]
+	if !filepath.IsAbs(cache) || !filepath.IsAbs(tools) || !filepath.IsAbs(settings["GOROOT"]) {
+		return nil
+	}
+	by, _ := filepath.Glob(filepath.Join(tools, "*"))
+	return []part{{Files: []string{cache}, Asked: []any{}, By: append(by, filepath.Join(settings["GOROOT"], "bin", "go"))}}
+}
 
 // both are the names that a declaration of this name has in the package under test and in its external test
 // package.
