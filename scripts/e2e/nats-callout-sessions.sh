@@ -749,6 +749,7 @@ signal_clients() {
     [ -z "$children" ] || mapfile -t -O "${#pids[@]}" pids <<<"$children"
   done
 }
+proc_children() { return 2; }
 times_received() {
   send "$1" '{"op":"deliveries"}'
   times=$(jq --arg m "$2" '[(.deliveries // []) + (.turns // []) | .[] | select(contains($m))] | length' <<<"$reply")
