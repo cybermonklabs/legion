@@ -14,10 +14,6 @@ Local PostgreSQL 16.2 measurements predate the native-server transition.
 The harness measures. It changes no Dispatch, listener or outbox code. A fix of the outage runs the
 same step before and after its change, and compares the two rows.
 
-A run that times answers also checks them. It holds each one to a count read before the timing, by
-another read path, and ends with a failed verdict that names the group whose answers are wrong: a
-server that answers fast and wrong must not pass.
-
 ## Files
 
 | File | What it is |
@@ -1145,7 +1141,7 @@ packages/envoy/loadtest/run-step.sh editors-10x-over-0.25x --events 1 --sessions
 | --- | --- |
 | `stack.sh setup` | Builds `envoy-dispatch` (from `LOADTEST_DISPATCH_SRC`, or `LOADTEST_DISPATCH_COMMIT`'s commit), `envoy-listener`, `dev-oidc-issuer`, `fixturebuckets` and `loadgen` into `$LOADTEST_ROOT/bin`. Writes `bin/envoy-dispatch.json`, the build's record, whose `dispatch_src` names the `packages/envoy` tree the build was made from and whose `migrate_step` says whether the built tree supports `migrate`. Builds `nats-server` there too, on every run, from the module `packages/envoy/go.mod` links for it: the nats-server fork's release its `replace` names. Checks the selected native PostgreSQL 18 installation and its extensions without changing them. Runs `initdb` under the root for a new data directory. Writes `stack.json`, including `pg_bindir` and `postgres_version`. Later builds are incremental and compatible existing data is kept. |
 | `stack.sh start` | Starts Postgres, the proxy, NATS and the listener. NATS starts on a fresh store, and `fixturebuckets` gives it the buckets a listener copies before the listener starts; where `$LOADTEST_ROOT/bin` holds no `fixturebuckets`, `start` stops and says to run `stack.sh setup` first. It keeps a process that already runs. It refuses a port that another process holds, and names that process when this PID namespace can see it. Dispatch (and the listener's latency proxy) start only in `seed` and `reset`. |
-| `stack.sh seed [--force] [--min-events N] [--polls] [--corpus dispatch-seed\|issue-lists] [--asks-census FILE]` | Makes the seed template `dispatch_seed` (The seed, below). When `dispatch_seed` and `seed.meta.json` exist, it seeds nothing: it checks the actual template's migration ledger, and the corpus it holds where `--corpus` names one, before reusing it. `--force` drops the old seed and seeds again. `--min-events N` extends the event log to N rows (The seed, below); on an existing seed with fewer rows, it extends that seed in place, in seconds, without seeding again. `--polls` runs `loadgen seed-polls` after `seed-refs`, links the recorded reply chains' `reply_to` in one statement before `seed-finish`, writes `polls-seed.json` and marks `seed.meta.json` with `polls`; over a kept seed without that mark it is refused, naming `--force --polls` (The polls run, above). `--corpus dispatch-seed` seeds the ten-times corpus beneath the stack's own seed, and the list seed with the people's tokens (The ten-times corpus and the list seed, below); `--corpus issue-lists` seeds the issue list's corpus beneath the stack's own seed, and the people's tokens (The issue list's corpus, below); an existing seed of no corpus, or of another, is refused naming both until `--force`, while a call with no `--corpus` (`run-step.sh`'s) takes whichever corpus the template holds. `--asks-census FILE` adds the ask, comment, reader and references populations; a kept seed must match the requested census. |
+| `stack.sh seed [--force] [--min-events N] [--polls] [--corpus dispatch-seed\|issue-lists\|issue-list-scale] [--asks-census FILE]` | Makes the seed template `dispatch_seed` (The seed, below). When `dispatch_seed` and `seed.meta.json` exist, it seeds nothing: it checks the actual template's migration ledger, and the corpus it holds where `--corpus` names one, before reusing it. `--force` drops the old seed and seeds again. `--min-events N` extends the event log to N rows (The seed, below); on an existing seed with fewer rows, it extends that seed in place, in seconds, without seeding again. `--polls` runs `loadgen seed-polls` after `seed-refs`, links the recorded reply chains' `reply_to` in one statement before `seed-finish`, writes `polls-seed.json` and marks `seed.meta.json` with `polls`; over a kept seed without that mark it is refused, naming `--force --polls` (The polls run, above). `--corpus dispatch-seed` seeds the ten-times corpus beneath the stack's own seed, and the list seed with the people's tokens (The ten-times corpus and the list seed, below); `--corpus issue-lists` seeds the issue list's corpus beneath the stack's own seed, and the people's tokens (The issue list's corpus, below); an existing seed of no corpus, or of another, is refused naming both until `--force`, while a call with no `--corpus` (`run-step.sh`'s) takes whichever corpus the template holds. `--asks-census FILE` adds the ask, comment, reader and references populations; a kept seed must match the requested census. |
 | `stack.sh reset [LOG]` | Resets the stack to the seed and starts Dispatch, with its log in `LOG` (default `$LOADTEST_ROOT/logs/dispatch.log`). `run-step.sh` does this before each step. |
 | `stack.sh reset --replay [LOG]` | The same from this build's prepared replay template (The replay, below), refused without one; before Dispatch starts, `loadgen replay-checksum -db dispatch` into `$LOADTEST_ROOT/replay/last-reset.json`. |
 | `stack.sh restart-dispatch` | Stops Dispatch by the pid in its pidfile (SIGTERM, then SIGKILL after 60 s) and starts it again as the last `reset` started it: the binary and database, the Postgres path (`pg_direct`), the listener path (`envoy_rtt`) and the log (`dispatch_log`) that `stack.json` recorded, the log appended after a `stack.sh: restart-dispatch` line. It uses the same migration and readiness checks as `reset`, and writes the new pid into `stack.json` and the pidfile. The listener's latency proxy keeps running. `loadgen run -restart-at` calls it. |
@@ -1497,7 +1493,8 @@ writes, on the database the seed builds, in this order (`common.sh` `seed_writes
 No `loadgen seed` and no `seed-refs` run, so the template holds the profile's issues alone: the
 caller `person-0` reads exactly n issues in `GET /api/v2/issues`. `LOADTEST_ISSUE_LIST_ISSUES` is
 required, a positive whole number, and `stack.sh seed` refuses it unset or otherwise before it drops
-anything, as it refuses a loadgen whose `seed-issue-lists` takes no `-issues`. `ProductionAt`
+anything, as it refuses a loadgen whose `seed-issue-lists` takes no `-issues`, and `--polls` and
+`--asks-census`, whose rows this corpus does not write. `ProductionAt`
 refuses an n whose `P01` would hold more than 147,763 issues, the most whose ranks keep their
 numbers' order (n up to about 342,000).
 
@@ -6184,8 +6181,9 @@ as `loadgen accesslog`'s.
 
 A list with no whole walk has no last page to time, so the run ends there, with a failed verdict: where
 a walk's total, keys or pages are not the list's, where a page of it answers another status than 200,
-and where no first page of a group links on. The verdict says which, and names each group that read
-wrong pages before it (`wrongListError`).
+where a page of status 200 holds no list with a total or an issue with no key, and where no first page
+of a group links on. The verdict says which, and names each group that read wrong pages before it
+(`wrongListError`).
 
 `testdata/continuation/table-counters.tsv` and `pg-stat-wal.tsv`, which the tests of the reading and
 of the judge read, are PostgreSQL's own output for the server's statements, captured in a database of

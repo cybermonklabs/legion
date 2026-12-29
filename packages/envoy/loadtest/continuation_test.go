@@ -294,6 +294,36 @@ func TestTheContinuationClientFollowsTheLinkOfEachCapturedPage(t *testing.T) {
 	}
 }
 
+func TestAMalformedPageFailsTheListAndACutAnswerFailsTheRun(t *testing.T) {
+	const target = "/api/v2/issues?limit=250&continuation=true"
+	for _, tc := range []struct {
+		name, body string
+		cut        bool
+		want       string
+	}{
+		{name: "an issue without a key", body: `{"items":[{"key":"K-1"},{}],"total":2}`, want: "no key for issue 2 of its 2"},
+		{name: "an issue whose key is null", body: `{"items":[{"key":null},{"key":"K-2"}],"total":2}`, want: "no key for issue 1 of its 2"},
+		{name: "no total", body: `{"items":[{"key":"K-1"}]}`, want: "no list with a total"},
+		{name: "a total that is null", body: `{"items":[{"key":"K-1"}],"total":null}`, want: "no list with a total"},
+		{name: "an answer cut off", body: `{"items":[{"key":"K-1"}`, cut: true, want: "unexpected EOF"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				if tc.cut {
+					w.Header().Set("Content-Length", strconv.Itoa(len(tc.body)+1))
+				}
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			defer server.Close()
+			_, err := newContinuationClient(server.URL, "").walk(context.Background(), target, "walk-issues")
+			var wrong *wrongListError
+			if err == nil || !strings.Contains(err.Error(), tc.want) || errors.As(err, &wrong) == tc.cut {
+				t.Errorf("the walk ended with %v (wrong list: %t), want %q as a wrong list: %t", err, errors.As(err, &wrong), tc.want, !tc.cut)
+			}
+		})
+	}
+}
+
 func continuationGroupOf(t *testing.T, verdict continuationVerdict, name string) continuationGroup {
 	t.Helper()
 	for _, group := range verdict.Groups {
