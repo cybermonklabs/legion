@@ -44,11 +44,8 @@ func (c *CIIntake) ensureDedicatedCIDurable(ctx context.Context, state bus.CICon
 		if message == "" {
 			return
 		}
-		fields := []any{"durable", c.durable, "stream", c.stream}
-		if next != 0 {
-			fields = append(fields, "start_seq", next, "at_stored_position", atStoredPosition)
-		}
-		c.tuning.log.Info(message, fields...)
+		c.tuning.log.Info(message, "lane", ciLaneName(c.stream), "durable", c.durable, "stream", c.stream,
+			"start_seq", next, "at_stored_position", atStoredPosition, "reason", ciRecreateReasons[message])
 	}()
 	if !state.Exists {
 		accepted, createErr := c.makeDedicatedCIDurable(ctx, requests, row)
@@ -72,7 +69,7 @@ func (c *CIIntake) ensureDedicatedCIDurable(ctx context.Context, state bus.CICon
 	}
 	position, err := readCIPosition(ctx, c.pool, c.positionKey, false)
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: %w", errCIPositionRead, err)
 	}
 	start, stored := dedicatedCIStart(c.stream, position, stream, state)
 	if message != "" || stored && state.DeliveredStreamSeq < start-1 {

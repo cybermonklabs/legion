@@ -5,7 +5,9 @@ body: |-
   topology Job runs again. While a lane holds its hold and its stream exists, it makes the durable
   from its topology row as the row declares it and resets it to the lane's stored position (after
   the last copy it fetched, or the last receipt it applied), so it does not deliver again what it applied or skip what came after, and
-  `topology check` reads no difference. It logs one line naming the durable and its start sequence; the copy
+  `topology check` reads no difference. It logs one line with the keys `lane`, `durable`, `stream`, `start_seq`,
+  `at_stored_position` and `reason`, and a failed bind logs `lane`, `durable`, `stream`, a fixed
+  `reason` and the raw `error`; the copy
   lane records the change of durable as a gap. It never makes a stream. This needs the release
   whose Dispatch grant holds the create and reset of these two durables.
 custom:
