@@ -1124,7 +1124,7 @@ func (s *Store) PutDelivery(ctx context.Context, token claim.Token, d supervise.
 // the claim counts too: a write whose commit was not answered can still give the claim back what that task names. Every
 // other task write takes no shared lock.
 func (s *Store) TransactTask(ctx context.Context, token claim.Token, kept []byte, write func(context.Context, pgx.Tx) error) error {
-	if len(kept) == 0 {
+	{
 		err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 			var holds bool
 			if err := tx.QueryRow(ctx, `select exists (select 1 from parked_decisions where held_by_claim = $1)
