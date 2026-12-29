@@ -28,7 +28,7 @@ The three share one module, which pins their dependency versions, and one image;
 
 - `event-jobs code-survival` runs apart from the servers, reads GitHub pull request facts through the event store's scoped views, and from GitHub where the store lacks them, and writes counts from a replay of the default branch, not its patches.
 
-- `event-jobs git-facts`, in the same binary, also runs apart from the servers: it fetches each listed repository's default branch and pull request heads into a clone that its runs keep, and writes the merge, proof-file, conflict, review-fix and approval facts that only git answers.
+- `event-jobs git-facts`, in the same binary, also runs apart from the servers: it fetches each listed repository's default branch and pull request heads into a clone that its runs keep, and writes the merge, proof-file, conflict and review-fix facts that only git answers, and approval facts from GitHub's reviews.
   After a repository's first run, it reads pull request facts from the event store alone.
 
 - The audit reader (`cmd/audit-reader`, `internal/auditreader`) runs apart from the servers and stores nothing: it subscribes to the hub's JetStream audit events under a callout kind of its own and writes a line for each answer to a stream's create, update, delete or restore, with who asked and whether that client is one of the makers its deployment lists.
@@ -115,6 +115,23 @@ The three share one module, which pins their dependency versions, and one image;
   The stream resolves access again before each replay batch; the graph selects source access and frame payload in one statement snapshot using the request's resolved viewer.
   A viewer that sees every row omits project and conversation predicates, but every source must still exist.
 
+- The ask, ask-list, Inbox and comment-thread reads of the API send a fixed number of round trips, whatever number of asks, replies, edits, answers or backlinks they answer with.
+  Each read sends its independent statements as one batch per stage, so a side read queues into its stage's batch and sends no statement of its own, but for two reads after the stages.
+  `GET /api/v2/comments/{id}?include=blocks` reads the comment's own blocks one statement at a time, and their number is fixed too.
+  A read of one ask or one comment asks the document service, once, for the block that its anchor stands at (`anchorBlock`), which can read the database; no list does.
+  A page that holds asks sends its reply-side stage even where no ask has a reply; only the read of one ask skips an empty one.
+  The read of the listener's stored answer, which judges the asks' routes, is the last statement of that stage: where it alone fails, every other row is already read, so the read answers with the routes unknown although its transaction has ended.
+  Where PostgreSQL does not prepare that statement, since it refuses it or the connection is lost, none of the stage has run: the stage goes again without it, on a connection of its own after the transaction, so its rows can be newer than the read's snapshot.
+  A call to the listener itself waits until the transaction is over.
+  This holds for `GET /api/v1/inbox`; `GET /api/v2/me/inbox` still reads that answer in a round trip of its own.
+  It also reads when the failed deliveries of its replies were tried in one more round trip, where a reply on the page has one.
+  A connection that has not run a stage's texts yet prepares them first, in one round trip more for that stage.
+  At a cut, a stage also sends its statements as one batch, between the begin and the rollback of a read-only transaction where the read holds none.
+
+- Text decoding in an unnamed one-trip batch, which is one at a cut, depends on PostgreSQL's date/time, interval, bytea and float output formats, so `PoolConfig` and `ConnConfig` establish those formats at connection startup rather than adding a statement to each batch.
+  `TimeZone` and unrelated startup parameters, including `options`, retain their configured values.
+  PostgreSQL applies options before named startup settings; `ISO` preserves the DateOrder then in effect, not a database or role DateOrder applied later or a named DSN DateStyle that setup replaces.
+
 - The reads of the reference graph rest on rules that Dispatch's writes hold.
   A comment or an ask names a document, an ask and a comment of its own issue or project document alone, and a lens or a risk stands on a node of its own issue.
   A document of an issue is made in the issue's project, so whoever may read the issue may read its documents and their blocks.
@@ -149,7 +166,7 @@ The three share one module, which pins their dependency versions, and one image;
   A new route is a `/api/v2` row file, and only a test hook is a new `/api/v1` file.
 
 - Remove a route in the release after its last caller stops using it.
-  Expand a schema in one release and contract it in the next, after builds that need the old schema have stopped (see the [store's rolling release guidance](internal/dispatch/store/README.md#rolling-releases)).
+  Expand a schema in one release and contract it in a later one, once no running build uses the old shape (see the [store's rolling release guidance](internal/dispatch/store/README.md#rolling-releases)).
 
 - Dispatch resolves any listener data a write needs before opening the write transaction (`resolveThenLock` in `internal/dispatch/api/envoy_resolve.go`).
   A transaction appending events for several owners takes all their locks with `events.Broker.LockOwners` before its first `Append`, so concurrent writers take locks in the same order.
@@ -228,7 +245,7 @@ The three share one module, which pins their dependency versions, and one image;
 
 - An issue's key is its project's key, a hyphen and its number: the create path makes it at the insert from the project's key and its `next_number`, and no server write changes an existing issue's `key` or `project_key`; a project's key holds no hyphen (`contracts.ProjectKeyPattern`).
   The trigger `issues_key_has_project_prefix` guards it in the database: an update of either column of `issues` that leaves a key outside its project's key fails with `check_violation`, whatever the statement's form.
-  The `/api/v2` list's `roots=`, its cut of inherited `advances` (`v2_cut_roots`) and the index `issues_cross_parents` read a parent's project from its key and read no parent row, so each rests on that invariant.
+  The `/api/v2` list's `roots=`, its cut of inherited `advances` (`v2_cut_roots`), the index `issues_cross_parents` and the parents and priority sources that the `/api/v1` issue list hides from a reader read an issue's project from its key and read no row of it, so each rests on that invariant.
   So do two access clauses, `access.MessageClause` for a message and `access.ItemClause` for a comment or an ask of a references read: each reads the project of the item's issue from the item's `issue_key`, a foreign key to `issues` (`access.KeyProjectSQL`).
   A references read decides in the same way whether its reader may be told an issue's parent: it reads the parent's project from `parent_key`, also a foreign key to `issues`.
 
@@ -307,6 +324,13 @@ The three share one module, which pins their dependency versions, and one image;
   The route's caller rule and the project check admit only the daemon of the issue's project, before the request key is claimed: keys belong to a person, and the daemon's token names one, so a check in the handler would answer that person's other sessions from the kept answer.
 
 - An ask waits on its explicit recipient, else its issue's assignee, else the project's default assignee, until someone hands it to another person.
+
+- Ending a session's subscription to an issue or a document belongs to the session's own program, which can register a topic again from its own list whatever the listener's record says.
+  So Dispatch's removal of a subscriber is a request: it commits one `subscription.remove_requested` event, and only then takes the topics out of the listener's record, a change whose failure leaves the request standing.
+  It leaves the record alone where the request is reported by then, since the program can have followed the topic again.
+  A change that is already on its way to the listener can still take such a new follow out of the record: the program puts it back with its next heartbeat, at most 90 seconds later, and most messages published in between do not reach it.
+  A request has no time limit, and only the program's report ends it, a `subscription.removed` event with `reported: true`; no page or route says "unsubscribed" before that.
+  The events are the only record of a request: no table, setting or sweep holds a second copy, and `unsubscribeRequests` (`internal/dispatch/api/unsubscribe_requests.go`) is the one definition of an open request, which the list, the removal, the program's question and its report all use.
 
 - A Dispatch process whose roles include `worker` runs the push sender, under one renewable hold, woken by event commits and a timer.
   It records waiting asks and their deliveries together, then checks the Inbox rule again before sending to a device.
@@ -510,6 +534,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - A lane naming one role compares by its full canonical claim key, so genuine aliases share one claim without joining roles of different projects.
   Message routing and other topic families compare the old and project forms through `contracts.TopicForms`.
   Go code tells a per-session form and its session only through `contracts.PerSessionFormOf`; a statement or configuration that reads one builds its pattern from the form's native prefix, or a test holds its literal to that prefix.
+  Dispatch reads a name it recorded, on whichever form, through `subjectnames`, the one place that joins these two rules.
+  It reads a role's topic by its claim key (`contracts.RoleClaimOf`), as the listener's role lanes read it, so the old-form twin of a free-form role under a project is another role.
+  It keeps an issue's old and project names as two names, because Dispatch publishes an issue's event under both and the stream stores both copies.
+  A session's answers bind an exact list: the session's old form, and its agent subject and Dispatch's own form, each under `_` and under each project Dispatch holds, because an index on the recorded names matches no wildcard.
 
 - A read of a session's own mail from the middle of the log names one subject in full, never a wildcard: the reader first lists the subjects that hold a message (`bus.Client.StoredSubjects`).
   nats-server stores a message that a client published on a literal `*` or `>`, so a listed name can be a wildcard: a reader leaves out each name that `bus.ConcreteSubject` refuses.
@@ -521,12 +549,34 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - The envelope, the shared constants, the Dispatch tool specs and the block schema are generated from `packages/contracts`.
   So is `launcherwire`, except its reader (`read.go`): the lines of the launcher's local connection, and the files of the requests that the `dispatch` command saves.
 
+- The dead letter of a role message that Envoy kept is built only by `internal/rolenotice`, for the listener and for a role service.
+  The package imports only `internal/contracts`, `internal/id` and `listenerwire`, so it links no NATS.
+  Where the role lane, the relay, a takeover or a hand-over ends a message because its next copy does not fit with its origin header, the listener writes the letter itself (`cmd/listener/origin_copy.go`).
+  `internal/rolenotice` cuts a long field and refuses none, because a letter the bus refuses would end a message in silence.
+
 - The daemon, another Go module, cannot import `internal/`, so a package it needs sits at this module's root, as `listenerwire` does, which every Go client of the listener's `/v1` API uses.
   Public packages of aliases and forwarders stand for the listener's and the bus's internal code, so that Dispatch's tests and its load test need not import it, and each definition stays in the one place that describes it.
   The test kits among them are for tests alone: a kit that hands out the bus's raw connection or opens the listener's stores is a `testonly` Bazel library, so no shipped binary links it.
 
 - `listenerwire/native` holds the wire contracts of native delivery (subjects, the context id, records, digests, frames, the role lease read, the calls of a role holder, the role service's chain request and answer, and the records of a session's mark) and imports the standard library alone.
   `presence` writes and reads presence records, and `positions` writes session positions, by a publish to the key's subject on a NATS connection and a read of its acknowledgement (`internal/kvpublish`), so a native session's account, which has no JetStream, writes through the same call.
+
+- An owner, a runtime that runs agents, keeps a mark on the session of each agent that it suspends, so that nobody takes the session's roles and its list of topics stays.
+  `marks` holds the rules on what a reader concludes from the store of marks, `envoy_session_marks`.
+  `marks/markstore` reads and writes that store for a program that may read it at its leader, which an owner may not: such a read reaches the keys of every owner.
+  Neither is internal, since an owner is another program and uses the rules.
+  `mark.<owner>.<session>` says that the agent is suspended, or that its suspend has ended, and `complete.<owner>` names the store in which all marks of that owner are right.
+  The owner writes both.
+  Fan-out ends a mark when its session has ended or has moved.
+  An operator ends one, or writes `complete`, for an owner that does not do it itself (`envoy-infra fanout marks`).
+  Each writer of an answer to a mark keeps it in its own store: fan-out in `envoy_fanout`, and the role service beside its suspended roles.
+
+- The store of marks has no backup: after a loss it starts empty under a new `envoy_stream_id`, and the owners write their marks again from their own records.
+  Until `complete.<owner>` names the present store, a missing mark is unknown, and an unknown mark counts as standing: a session that keeps a role too long can be freed, and a role that another session took from a sleeping agent cannot be given back.
+  A mark that a release cannot decode, or that the server cannot return, is unknown too.
+  `ENVOY_MARK_OWNERS` names the owners for which this holds, so the sessions of every other owner wait for nothing.
+
+- `tests/models/suspended-marks` is the model of the marks' protocol: it holds the order of each read and write that `marks/markstore` leaves to its callers.
 
 - `internal/rolemailruns` plays the shared fault runs for role mail (`packages/contracts/fixtures/envoy-native/role-mail-runs.json`) on any client that implements its `Client`, against a model of the role service and of the host, on a virtual clock.
   Its own tests play a third of them on a sample client.
@@ -608,9 +658,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   At the first hold `CLIENTS`' whole JetStream imports from `JETSTREAM` reach it, as they reach every store there.
   No allow of Dispatch's grant reaches a direct get of it, and from the containment cut no import into an account that holds Dispatch, fan-out or `catchup-store` does: the verifier's rule `control-direct-get` refuses each.
 
-- The mark stores `envoy_session_marks` and `envoy_session_ends` sit in `JETSTREAM` at the first hold and `STORE` at containment, where `CLIENTS` imports none of their API, acknowledgement, flow-control or key routes.
-  At the first hold `CLIENTS`' whole JetStream imports from `JETSTREAM` reach them, as they reach every store there.
-  No layout step creates either store.
+- The mark store `envoy_session_marks` sits in `JETSTREAM` at the first hold and `STORE` at containment, where `CLIENTS` imports none of its API, acknowledgement, flow-control or key routes.
+  At the first hold `CLIENTS`' whole JetStream imports from `JETSTREAM` reach it, as they reach every store there.
+  No layout step creates it, and `topology.Declared` does not hold its row, `topology.SessionMarks`, since the caller gives that row the store's identity and the owners.
 
 - The search word counts (`search_word_counts` and `search_word_projects`, migration `20261219040000`) are kept per project, one count for every reader of the project, and rest on three facts.
   A row of a project is readable by exactly the readers of the project, apart from a node reserved for its author: `internal/dispatch/access/items.go` reduces each owned row, document and message to the project test, and no access is per document; a rule that hides a row of a project from some of its readers makes the counts wrong for those readers.

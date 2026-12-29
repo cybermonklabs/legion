@@ -590,6 +590,7 @@ type relayRun struct {
 	consumerName      string
 	consumerCreated   time.Time
 	filter            []string
+	unfollowed        bool
 	answered          atomic.Bool
 	listed            *jetstream.ConsumerInfo
 	listedAt          uint64
@@ -1576,9 +1577,12 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 		return m.storedFilterFailed(run, read, err)
 	}
 	var start bus.SessionConsumerStart
-	if run.lost != nil {
+	switch {
+	case run.unfollowed:
+		start, err = m.delivery.consumers.RestartAtFloorDroppingUnfollowed(locked, sessionID, filter)
+	case run.lost != nil:
 		start, err = m.delivery.consumers.RestartAtFloorDroppingRequests(locked, sessionID, filter)
-	} else {
+	default:
 		start, err = m.delivery.consumers.RestartAtFloor(locked, sessionID, filter)
 	}
 	if start.Created || err != nil && !consumerCallAnswered(err) {
@@ -1600,7 +1604,7 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 		return bus.SessionConsumerStart{}, nil, relayRetry
 	}
 	if err == nil {
-		run.consumerName, run.consumerCreated, run.filter = start.Name, start.CreatedAt, filter
+		run.consumerName, run.consumerCreated, run.filter, run.unfollowed = start.Name, start.CreatedAt, filter, false
 		m.consumerCounts().started(sessionID, start)
 		m.relayStarted(run, start)
 		if observeRelayAfterRestart(ctx, sessionID, observedBoundaryOf(start, false)) && ctx.Err() != nil {
@@ -2119,13 +2123,15 @@ func (m *sessionRelays) probeNATS(ctx context.Context, run *relayRun, woken bool
 		return relayPaused, relayCancelUnknown
 	}
 	if !matches(info.Config.FilterSubject) && !slices.ContainsFunc(info.Config.FilterSubjects, matches) {
+		run.unfollowed = true
 		return rewind(filterChanged)
 	}
 	filter, err := m.probedFilter(locked, run.sessionID)
 	if err != nil {
 		return relayPaused, relayCancelUnknown
 	}
-	if !slices.Equal(filter, run.filter) || !slices.ContainsFunc(bus.SessionConsumerFilters(bus.SessionOwnSubjects(run.sessionID), filter), matches) {
+	run.unfollowed = !slices.ContainsFunc(bus.SessionConsumerFilters(bus.SessionOwnSubjects(run.sessionID), filter), matches)
+	if run.unfollowed || !slices.Equal(filter, run.filter) {
 		return rewind(filterChanged)
 	}
 	msg := bus.SessionMessage{Subject: stored.Subject, Header: stored.Header, Data: stored.Data,
