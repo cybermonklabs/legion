@@ -31,7 +31,7 @@ func newEventStreamRelay(s *server, lifetime context.Context) *events.EventStrea
 		},
 		Encode:       encodeLiveEvent,
 		PageLimit:    maxEventReplay,
-		Log:          s.log,
+		Log:          slog.Default,
 		ShuttingDown: errorf(apicode.ShuttingDown, "the server is shutting down"),
 	}
 	if s.deps.Store != nil {
