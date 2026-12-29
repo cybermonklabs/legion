@@ -5128,6 +5128,7 @@ test("what references the focused row names a task whose block opens with long a
     async (page, seeded) => {
       await gotoIssue(page, `/issues/${seeded.key}/conversation`);
       await expect(tree(page)).toBeVisible();
+      await expectOpeningLanded(page);
       const facts = await focusedRowFacts(page, seeded.statement);
       const references = facts.locator("[data-node-references]");
       await references

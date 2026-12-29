@@ -57,6 +57,7 @@ import { EditedMark } from "../refs/PostMarks";
 import { buildAgentLivePath } from "../refs/page-routes";
 import { type PostDeletion, postDeletion } from "../refs/post-marks";
 import { ReadTogether } from "../refs/reference-reads-together";
+import { commentQuery, messageQuery } from "../refs/reference-target";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
 import { WorkspaceLink } from "../refs/WorkspaceLink";
@@ -378,7 +379,7 @@ function CommentThreadBody({
   );
   const issueKey = owner.kind === "issue" ? owner.issueKey : undefined;
   const issue = useQuery({ ...issueQuery(issueKey), enabled: issueKey !== undefined });
-  const commentsKey = ["comment", thread.thread_id];
+  const commentsKey = commentQuery(thread.thread_id).queryKey;
   const timing = useInboxOpenRead(commentsKey, DISPATCH_TIMING_GET_ROUTES.comment);
   const comments = useQuery({
     queryKey: commentsKey,
@@ -501,32 +502,28 @@ function MessageThreadBody({
   const { sending } = useSending(threadSendKey(thread.thread_id));
   const markNewest = useThreadRead(thread, { issue: issueKey });
   const issue = useQuery(issueQuery(issueKey));
-  const messagesKey = ["issue-messages", issueKey];
-  const timing = useInboxOpenRead(messagesKey, DISPATCH_TIMING_GET_ROUTES.issueMessages);
+  const messageKey = messageQuery(issueKey, thread.thread_id).queryKey;
+  const timing = useInboxOpenRead(messageKey, DISPATCH_TIMING_GET_ROUTES.issueMessage);
   const messages = useQuery({
-    queryKey: messagesKey,
-    queryFn: () => timing.read((press) => api.listIssueMessages(issueKey, press)),
+    queryKey: messageKey,
+    queryFn: ({ signal }) =>
+      timing.read((press) => api.getMessage(issueKey, thread.thread_id, press, signal)),
   });
-  const read = messages.data?.find((candidate) => candidate.message.id === thread.thread_id);
-  useInboxOpenResult(
-    timing.open,
-    messages.isSuccess && read !== undefined ? messages.data : undefined,
-    thread.thread_id
-  );
+  useInboxOpenResult(timing.open, messages.data, thread.thread_id);
   if (messages.isPending) return <LoadingSkeleton label="Opening the thread" />;
   if (messages.isError) {
     return <p className={`mt-2 text-sm ${dangerText}`}>Could not load this thread.</p>;
   }
-  const root = read?.message;
-  const rootTurn = root === undefined ? undefined : messageTurn(root);
-  const replies = (read?.replies ?? []).map((message) => messageTurn(message));
-  const last =
-    read === undefined ? undefined : newestAttempt([read.message, ...(read.replies ?? [])]);
-  const target = root?.target;
+  const read = messages.data;
+  const root = read.message;
+  const rootTurn = messageTurn(root);
+  const replies = (read.replies ?? []).map((message) => messageTurn(message));
+  const last = newestAttempt([read.message, ...(read.replies ?? [])]);
+  const target = root.target;
   return (
     <QuotableReplyThread
       composer={
-        root === undefined ? null : postDeletion(root) !== null ? (
+        postDeletion(root) !== null ? (
           <KeptReplyToDeleted
             actor={root.author}
             mutationKey={threadSendKey(thread.thread_id)}
@@ -550,7 +547,7 @@ function MessageThreadBody({
               id: root.id,
               parentKind: "message",
               questionDocument: root.question_document,
-              ...(target === null || target === undefined
+              ...(target === null
                 ? {}
                 : {
                     thread: { delivery: deliveryMode(last?.delivery ?? "") ?? "steer", target },

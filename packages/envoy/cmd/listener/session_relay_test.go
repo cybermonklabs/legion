@@ -20,6 +20,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -37,6 +38,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/pace"
 )
 
 type relayRig struct {
@@ -752,6 +754,34 @@ func TestSessionConsumerRestartWritesTheTopicsStoredWhenItHoldsTheLock(t *testin
 	awaitLockUsers(t, &rig.deps.consumers.locks, sessionID, 0)
 
 	item, _ := rig.storeEvent(t, "notifications.dispatch.issue.RESTARTSTALE.comment")
+	requireFrames(t, standIn.receive(t, 1), item)
+	requireFilters(t, rig.sessionConsumerRig, sessionID, followed)
+}
+
+func TestARelayRestartLeavesOutAFollowOfAListThatAnEarlierListenerStored(t *testing.T) {
+	t.Parallel()
+	rig := newRelayRigPatient(t)
+	addStreamSubject(t, rig.harness.client.JS(), bus.ListTopicPrefix+">")
+	const sessionID = "ses_restart_list"
+	const followed = "notifications.dispatch.issue.RESTARTLIST.>"
+	lists := []string{bus.ListTopicPrefix + sessionID, bus.ListTopicPrefix + "ses_restart_list_other"}
+	standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+	before, beforeSeq := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
+	requireFrames(t, standIn.receive(t, 1), before)
+	awaitAcked(t, rig.consumers, sessionID, beforeSeq)
+
+	unlock := rig.deps.consumers.locks.lock(sessionID)
+	rig.relays.registered(sessionID, true, rig.deps.consumers.mark(), relayConsumerFloor{})
+	awaitLockUsers(t, &rig.deps.consumers.locks, sessionID, 2)
+	storeRawRow(t, rig.harness.registry, rig.harness.client, sessionID, append(lists, followed)...)
+	unlock()
+	awaitLockUsers(t, &rig.deps.consumers.locks, sessionID, 0)
+
+	for _, list := range lists {
+		rig.storeEvent(t, list)
+	}
+	item, _ := rig.storeEvent(t, "notifications.dispatch.issue.RESTARTLIST.comment")
 	requireFrames(t, standIn.receive(t, 1), item)
 	requireFilters(t, rig.sessionConsumerRig, sessionID, followed)
 }
@@ -3365,6 +3395,7 @@ func TestTheNakDelayClimbsWithTheMessagesDeliveryCount(t *testing.T) {
 			t.Errorf("with the largest first rung and delivery count, the nak asked for %s, want the ceiling %s", got, relayNakDelayMax)
 		}
 	})
+
 }
 
 func TestARefusedFrameIsRelayedAtMost8644TimesOverTheStreamsRetention(t *testing.T) {
@@ -3388,6 +3419,103 @@ func TestARefusedFrameIsRelayedAtMost8644TimesOverTheStreamsRetention(t *testing
 	if got := relays(func(delivered uint64) time.Duration { return relayNakDelayFor(relayNakDelay, delivered) }); got != 8_644 {
 		t.Errorf("the nak ladder relays a refused frame %d times over the stream's %s retention, want 8,644: 6 deliveries in the first 31 s, then one every %s", got, retention, relayNakDelayMax)
 	}
+}
+
+func TestEachRelayRunNamesItsFirstUnresolvedCICopyReference(t *testing.T) {
+	t.Parallel()
+	first := &relayRun{sessionID: "ses_unresolved_copy"}
+	if !first.namesUnresolvedCopy(3, false) {
+		t.Fatal("the run's first unresolved reference, delivered three times, went unnamed")
+	}
+	if first.namesUnresolvedCopy(4, false) {
+		t.Error("a second unresolved reference of the run, redelivered, was named again")
+	}
+	if !first.namesUnresolvedCopy(1, false) || !first.namesUnresolvedCopy(5, true) {
+		t.Error("a reference first delivered, or one whose give-back failed, went unnamed")
+	}
+	first.relock(time.Now())
+	if !first.namesUnresolvedCopy(6, false) {
+		t.Error("the first unresolved reference after the run restarted went unnamed")
+	}
+	second := &relayRun{sessionID: first.sessionID}
+	if !second.namesUnresolvedCopy(7, false) {
+		t.Error("a later run of the same session left its first unresolved reference unnamed")
+	}
+}
+
+func TestTheRelaysNameTheMissingCICopiesOnceAMinuteForEverySession(t *testing.T) {
+	t.Parallel()
+	const delivered = 10
+	missing := func(operatorMade bool) error {
+		return bus.MissingStore(cievidence.CopiesStream, operatorMade, false, natsgo.ErrStreamNotFound)
+	}
+	newRelays := func() (*sessionRelays, *clocktest.Fake) {
+		fake := clocktest.New(time.Now())
+		return &sessionRelays{nakDelay: relayNakDelay, clock: fake}, fake
+	}
+	try := func(t *testing.T, relays *sessionRelays, run *relayRun, cause error) (named bool) {
+		t.Helper()
+		acker := &nakLadderAcker{}
+		named, nakErr := relays.giveBackUnresolvedCopy(run, bus.SessionMessage{SessionAcker: acker, Delivered: delivered}, cause)
+		if nakErr != nil {
+			t.Errorf("give the reference back: %v", nakErr)
+		}
+		if got := acker.last(); got != relayNakDelayMax {
+			t.Errorf("the reference comes back after %s, want %s", got, relayNakDelayMax)
+		}
+		return named
+	}
+	for _, row := range []struct {
+		name  string
+		cause error
+		want  []time.Duration
+	}{
+		{"the stream is missing and an operator step makes it", missing(true), []time.Duration{0, time.Second, 31 * time.Second, 90 * time.Second, 121 * time.Second}},
+		{"the stream is missing with the variable unset", missing(false), []time.Duration{0, time.Second, 31 * time.Second, 90 * time.Second, 121 * time.Second}},
+		{"the read timed out", context.DeadlineExceeded, []time.Duration{0, time.Second}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			relays, fake := newRelays()
+			start := fake.Now()
+			first, second := &relayRun{sessionID: "ses_waits_first"}, &relayRun{sessionID: "ses_waits_second"}
+			var named []time.Duration
+			for round := time.Duration(0); round <= 4*relayNakDelayMax; round += relayNakDelayMax {
+				for i, run := range []*relayRun{first, second} {
+					at := round + time.Duration(i)*time.Second
+					fake.Set(start.Add(at))
+					if try(t, relays, run, row.cause) {
+						named = append(named, at)
+					}
+				}
+			}
+			if !slices.Equal(named, row.want) {
+				t.Errorf("two sessions that try each %s, a second apart, named the reference at %v, want %v: each run's first, then a line for the process where the run's next try would leave a minute without one", relayNakDelayMax, named, row.want)
+			}
+		})
+	}
+	t.Run("a session names the missing stream and leaves", func(t *testing.T) {
+		t.Parallel()
+		relays, fake := newRelays()
+		start := fake.Now()
+		stays, leaves := &relayRun{sessionID: "ses_stays"}, &relayRun{sessionID: "ses_leaves"}
+		var named []time.Duration
+		at := func(after time.Duration, run *relayRun) {
+			fake.Set(start.Add(after))
+			if try(t, relays, run, missing(true)) {
+				named = append(named, after)
+			}
+		}
+		at(0, stays)
+		at(30*time.Second, stays)
+		at(31*time.Second, leaves)
+		at(60*time.Second, stays)
+		at(90*time.Second, stays)
+		at(120*time.Second, stays)
+		if want := []time.Duration{0, 31 * time.Second, 90 * time.Second}; !slices.Equal(named, want) {
+			t.Errorf("the missing stream was named at %v, want %v: no two lines further apart than %s once the session that wrote one left", named, want, pace.MissingStoreLine)
+		}
+	})
 }
 
 func withHeldRelayFrame(t *testing.T, rig *relayRig, frame relayedFrame, use func(*relayFrame)) {
@@ -3664,6 +3792,22 @@ func testPausedProbeNakPacing(t *testing.T, phase string) {
 		standIn.reply(replayed, bus.RelayReplyDone)
 	}
 	awaitAcked(t, rig.consumers, sessionID, frames[1].seq)
+}
+
+func TestDecodeStoredEnvelopeTakesWhatASendNowRefuses(t *testing.T) {
+	t.Parallel()
+	const past = 1 << 53
+	body := []byte(`{"event_id":"e1","source":"agent","source_event_id":"s1","topic":"notifications.agent.INFRA.x","dedupe_key":"d1","issued_at":1700000000,"payload_summary":"p","trace_id":"t1","expires_at":9007199254740992,"github_body":"x"}`)
+	var item contracts.Envelope
+	if err := decodeStoredEnvelope(body, &item); err != nil {
+		t.Fatalf("decodeStoredEnvelope = %v; want the stored message", err)
+	}
+	if item.ExpiresAt == nil || *item.ExpiresAt != past || item.GithubBody != "x" {
+		t.Fatalf("the stored message expires at %v with the body %q, want %d and x", item.ExpiresAt, item.GithubBody, past)
+	}
+	if err := item.ValidateSend(); err == nil {
+		t.Fatal("a send takes the message, so it is no message that a send refuses")
+	}
 }
 
 func TestDecodeStoredEnvelopeTakesNoCaseFoldedFormatMember(t *testing.T) {

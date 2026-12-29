@@ -208,7 +208,11 @@ harness_test(
     name = "ci_failed_targets_test",
     size = "small",
     src = ".github/scripts/ci-failed-targets.test.sh",
-    data = [".github/scripts/ci-failed-targets.py"],
+    data = [
+        ".github/scripts/ci-build-and-test.sh",
+        ".github/scripts/ci-failed-targets.py",
+        ".github/scripts/ci-oom-kills.sh",
+    ],
     tags = ["block-network"],
 )
 
@@ -218,11 +222,17 @@ tool_harness_test(
     size = "small",
     src = ".github/scripts/ci-selection-inputs.test.sh",
     data = [
+        ".github/actions/setup-bazel/action.yml",
         ".github/scripts/ci-selection-inputs.py",
+        ".github/workflows/ci.yaml",
+        ".github/workflows/main-cache.yaml",
         "//bazel/sh:test-lib.sh",
     ],
     tags = ["block-network"],
-    tools = ["git"],
+    tools = [
+        "git",
+        "pyyaml",
+    ],
 )
 
 # keep
@@ -241,6 +251,19 @@ tool_harness_test(
         "pyyaml",
         "tar",
     ],
+)
+
+# keep
+harness_test(
+    name = "remote_cache_test",
+    size = "small",
+    src = ".github/scripts/remote-cache.test.sh",
+    data = [
+        ".github/actions/setup-bazel/cache-access.py",
+        ".github/actions/setup-bazel/remote-cache.sh",
+        "//bazel/sh:test-lib.sh",
+    ],
+    tags = ["block-network"],
 )
 
 # keep
@@ -505,6 +528,7 @@ tool_harness_test(
         "//packages/envoy:changelog",
         "//packages/pi-envoy:changelog",
         "//packages/pi-legion:changelog",
+        "//plugins/pi-dispatch:changelog",
     ],
     tools = ["changie"],
 )
@@ -612,6 +636,7 @@ tool_harness_test(
         ".github/private-names.toml",
         ".github/scripts/release-create.sh",
         ".github/scripts/release-current-source.sh",
+        ".github/scripts/release-npm-package-exists.sh",
         ".github/scripts/release-publish-npm.sh",
         ".github/scripts/release-push.sh",
     ],
@@ -637,6 +662,7 @@ _RELEASE_WORKFLOW_DATA = [
     ".github/scripts/release-bump.sh",
     ".github/scripts/release-create.sh",
     ".github/scripts/release-current-source.sh",
+    ".github/scripts/release-npm-package-exists.sh",
     ".github/scripts/release-plan.sh",
     ".github/scripts/release-plan-envoy-infra.sh",
     ".github/scripts/release-push.sh",
@@ -753,6 +779,7 @@ filegroup(
         "//packages/proof-editor:sdk_tarballs",
         "//packages/test-fixtures:package.json",
         "//patches:tree",
+        "//plugins/pi-dispatch:package.json",
         "//scripts:package.json",
     ],
     visibility = ["//visibility:public"],
