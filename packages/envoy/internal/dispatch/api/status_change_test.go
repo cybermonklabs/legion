@@ -944,7 +944,7 @@ func TestIncludeParentPatchResumesAfterTheNamedStep(t *testing.T) {
 	if got := changedOf(t, answer); !slices.Equal(got, []string{named + " todo under " + parent}) {
 		t.Fatalf("retry changed entries: %v, want only %s in todo under %s", got, named, parent)
 	}
-	if recovered := rig.keyRow(t, key); recovered.attempt != 2 || recovered.point == nil || !recovered.point.Finished {
+	if recovered := rig.keyRow(t, key); recovered.attempt == held.attempt || recovered.point == nil || !recovered.point.Finished {
 		t.Fatalf("the retry left %+v with recovery point %+v; want the second attempt to finish", recovered, recovered.point)
 	}
 	rig.requireIssue(t, parent, "backlog", "")
@@ -1957,14 +1957,15 @@ func (rig repeatRig) renewHeldLease(t *testing.T, key string, takenAfter time.Ti
 	}
 }
 
-func (rig repeatRig) lapse(t *testing.T, key string) {
+func (rig repeatRig) lapse(t *testing.T, key string) (attempt int) {
 	t.Helper()
-	tag, err := rig.database.Pool.Exec(context.Background(), `
+	if err := rig.database.Pool.QueryRow(context.Background(), `
 		update request_keys set leased_at = now() - interval '2 minutes' where idempotency_key = $1 and status is null
-	`, key)
-	if err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("lapse the lease of %s: %v (%d rows)", key, err, tag.RowsAffected())
+		returning attempt
+	`, key).Scan(&attempt); err != nil {
+		t.Fatalf("lapse the lease of %s: %v", key, err)
 	}
+	return attempt
 }
 
 type statusChangeKeyRow struct {
@@ -2120,7 +2121,7 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 		if held := rig.keyRow(t, key); !slices.Equal(held.pointKeys(), []string{first, second}) || len(held.point.Events) != 2 || held.point.Finished {
 			t.Fatalf("the stopped run left the point %+v, want the two unlinks' entries and their child.removed events, unmarked", held.point)
 		}
-		rig.lapse(t, key)
+		stopped := rig.lapse(t, key)
 		want := wantAnswer(
 			wantChange{named, "done", "", seq[named] + 2, seq[named] + 3},
 			wantChange{first, "todo", "", seq[first], seq[first] + 2},
@@ -2135,8 +2136,8 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 		if recipients := decodeBody[struct{ writeRecipientFields }](t, repeat).Recipients; recipients == nil || recipients.Known {
 			t.Errorf("%s repeated past the lease answered the recipients %+v, want an unknown audience", write, recipients)
 		}
-		if held := rig.keyRow(t, key); held.attempt != 2 || !held.point.Finished || !slices.Equal(held.pointKeys(), []string{first, second, named}) {
-			t.Errorf("the key holds attempt %d and the point %+v, want attempt 2 with every entry, marked", held.attempt, held.point)
+		if held := rig.keyRow(t, key); held.attempt == stopped || !held.point.Finished || !slices.Equal(held.pointKeys(), []string{first, second, named}) {
+			t.Errorf("the key holds attempt %d and the point %+v, want an attempt after %d with every entry, marked", held.attempt, held.point, stopped)
 		}
 		if stopped := resume(); stopped.Code != http.StatusConflict {
 			t.Errorf("the stopped run went on and answered %d %s, want 409", stopped.Code, stopped.Body.String())
@@ -2172,10 +2173,10 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 		const key = "repeat-twice"
 		write := statusChangeOf(named, map[string]any{"status": "done", "include_children": true})
 		resumeFirst := rig.stopAfterStep(t, write, key, 0)
-		rig.lapse(t, key)
+		stopped := rig.lapse(t, key)
 		resumeSecond := rig.stopAfterStep(t, write, key, 0)
-		if held := rig.keyRow(t, key); held.attempt != 2 || !slices.Equal(held.pointKeys(), children[:2]) {
-			t.Fatalf("the second run left attempt %d with the point %+v, want attempt 2 with the first two children's entries", held.attempt, held.point)
+		if held := rig.keyRow(t, key); held.attempt == stopped || !slices.Equal(held.pointKeys(), children[:2]) {
+			t.Fatalf("the second run left attempt %d with the point %+v, want an attempt after %d with the first two children's entries", held.attempt, held.point, stopped)
 		}
 		rig.lapse(t, key)
 		requireStatusChange(t, write.String()+" repeated a second time", rig.keyedStatusChange(t, write, key), http.StatusOK, wantAnswer(
@@ -2273,6 +2274,7 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 			t.Fatalf("%s: status=%d body=%s, want 200", write, first.Code, first.Body.String())
 		}
 		loseAnswer(t, rig.database, key)
+		lost := rig.keyRow(t, key).attempt
 		if retitled := rig.send(t, patchOf(named, map[string]any{"title": "Retitled after the lost answer"})); retitled.Code != http.StatusOK {
 			t.Fatalf("retitle %s: status=%d body=%s", named, retitled.Code, retitled.Body.String())
 		}
@@ -2285,8 +2287,8 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 		if !replayed(again) || decodeBody[statusChangeAnswer](t, again).Issue.Title != "Issue started whose answer was lost" {
 			t.Errorf("the repeat answered %s, want the point replayed with the issue as its step answered it, before the retitle", again.Body.String())
 		}
-		if held := rig.keyRow(t, key); held.attempt != 1 {
-			t.Errorf("the key holds attempt %d, want the first: a marked point is never taken over", held.attempt)
+		if held := rig.keyRow(t, key); held.attempt != lost {
+			t.Errorf("the key holds attempt %d, want still %d: a marked point is never taken over", held.attempt, lost)
 		}
 	})
 
@@ -2297,7 +2299,7 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 		const key = "repeat-unmarked"
 		write := statusChangeOf(named, map[string]any{"status": "todo", "include_children": true, "expected_sequence": seq[named]})
 		resume := rig.stopAfterStep(t, write, key, 1)
-		rig.lapse(t, key)
+		stopped := rig.lapse(t, key)
 		before := lastEventID(t, rig.database)
 		want := wantAnswer(
 			wantChange{named, "todo", "", seq[named], seq[named] + 1},
@@ -2313,8 +2315,8 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 		if err != nil || !slices.Equal(appended, []string{named + " comment.created"}) {
 			t.Errorf("the repeat appended %q (%v), want the comment.created of %s alone: no step was left", appended, err, named)
 		}
-		if held := rig.keyRow(t, key); held.attempt != 2 || !held.point.Finished {
-			t.Errorf("the key holds attempt %d and the point %+v, want attempt 2, marked", held.attempt, held.point)
+		if held := rig.keyRow(t, key); held.attempt == stopped || !held.point.Finished {
+			t.Errorf("the key holds attempt %d and the point %+v, want an attempt after %d, marked", held.attempt, held.point, stopped)
 		}
 		if stopped := resume(); stopped.Code != http.StatusConflict || refusalCode(stopped.Body.Bytes()) != contracts.IdempotencyKeyInFlight {
 			t.Errorf("the stopped run went on and answered %d %s, want 409 %s: its mark found the key taken over",
@@ -2497,14 +2499,15 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 			t.Fatalf("the call left the point %+v, want it marked", held.point)
 		}
 		loseAnswer(t, rig.database, key)
+		lost := rig.keyRow(t, key).attempt
 		again := rig.keyedStatusChange(t, write, key)
 		requireStatusChange(t, write.String()+" repeated", again, http.StatusOK, wantAnswer(
 			wantChange{named, "todo", "", seq[named], seq[named] + 1},
 			wantChange{named, "todo", "", seq[named], seq[named] + 1},
 			wantChange{child, "todo", named, seq[child], seq[child] + 2},
 		))
-		if held := rig.keyRow(t, key); !replayed(again) || held.attempt != 1 {
-			t.Errorf("the repeat is replayed %t under attempt %d, want replayed from the point under the first", replayed(again), held.attempt)
+		if held := rig.keyRow(t, key); !replayed(again) || held.attempt != lost {
+			t.Errorf("the repeat is replayed %t under attempt %d, want replayed from the point under %d", replayed(again), held.attempt, lost)
 		}
 	})
 
@@ -2572,13 +2575,14 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 		seq := rig.seqs(t, named, child)
 		write := statusChangeOf(named, map[string]any{"status": "done", "include_children": true})
 		holdSettled(t, write, "repeat-settled", named)
+		settled := rig.keyRow(t, "repeat-settled").attempt
 		requireStatusChange(t, write.String()+" repeated", rig.keyedStatusChange(t, write, "repeat-settled"), http.StatusOK, wantAnswer(
 			wantChange{named, "done", "", seq[named] + 1, seq[named] + 2},
 			wantChange{child, "done", named, seq[child], seq[child] + 2},
 			wantChange{named, "done", "", seq[named] + 1, seq[named] + 2},
 		))
-		if held := rig.keyRow(t, "repeat-settled"); held.attempt != 2 {
-			t.Errorf("the key holds attempt %d, want the takeover's 2", held.attempt)
+		if held := rig.keyRow(t, "repeat-settled"); held.attempt == settled {
+			t.Errorf("the key still holds attempt %d of the run that settled, want the takeover's", settled)
 		}
 		requireEachClosedOnce(t, rig.database, named, child)
 

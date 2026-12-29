@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A request that outlived the lease of its `Idempotency-Key` no longer acts on a key that was
+  released and claimed again since. Before, its write could land beside the new holder's, its
+  answer could be kept as the new holder's, and its failure could release the new holder's key. A
+  409 `KEY_IN_FLIGHT` is never kept as a key's answer.
+time: 2026-12-28T22:45:00Z
+custom:
+  Issue: INFRA-7486

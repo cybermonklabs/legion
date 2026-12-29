@@ -71,7 +71,7 @@ func (point *statusChangeRecovery) fence(sequence int64) *issueWriteFence {
 
 func (s *server) resumedStatusChange(ctx context.Context) (*statusChangeRecovery, error) {
 	claim, keyed := ctx.Value(requestKeyClaimKey{}).(requestKeyClaim)
-	if !keyed || claim.attempt == 1 {
+	if !keyed || claim.first {
 		return nil, nil
 	}
 	pool, err := s.readyPool()
