@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const (
@@ -56,7 +57,7 @@ func (s *server) listMyAnswers(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	response, err := s.readMyAnswers(r, caller, limit, offset, filters)
+	response, err := s.readMyAnswers(r, caller, limit, offset, filters, true)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -67,7 +68,7 @@ func (s *server) listMyAnswers(w http.ResponseWriter, r *http.Request) {
 var myAnswerScopeColumns = askReaderScopeColumn(4) + `,
 		       case when m.reply_id is not null then ` + refs.ScopeColumn("comment", "m.reply_id", "$4") + ` end`
 
-func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offset int, filters historyFilters) (displaymodel.MyAnswersResponse, error) {
+func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offset int, filters historyFilters, tokenScopes bool) (displaymodel.MyAnswersResponse, error) {
 	args := []any{model.CanonicalLogin(caller.ID), limit, offset, refs.VisibilityArg(caller)}
 	where := filters.where(&args, "coalesce(i.project_key, ar.project_key)", "coalesce(a.issue_key, ar.issue_key)", "m.act", "m.at")
 	rows, err := s.deps.Store.Pool.Query(r.Context(), `
@@ -176,7 +177,7 @@ func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offse
 				return displaymodel.MyAnswersResponse{}, fmt.Errorf("decode the act of answer event %d: %w", *eventID, err)
 			}
 			row.ThroughToken = token.answer
-			if token.answer != nil && len(token.answer.Scopes) == 0 {
+			if tokenScopes && token.answer != nil && len(token.answer.Scopes) == 0 {
 				unscoped[len(response.Rows)] = token.id
 			}
 		} else {
@@ -202,7 +203,7 @@ func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offse
 	if err := rows.Err(); err != nil {
 		return displaymodel.MyAnswersResponse{}, fmt.Errorf("list my answers: %w", err)
 	}
-	if err := s.myAnswerTokens(r.Context(), response.Rows, unscoped); err != nil {
+	if err := s.myAnswerTokens(r.Context(), model.CanonicalLogin(caller.ID), response.Rows, unscoped); err != nil {
 		return displaymodel.MyAnswersResponse{}, err
 	}
 	for index := range response.Rows {
@@ -246,7 +247,7 @@ func answerToken(act []byte) (recordedToken, error) {
 	}, nil
 }
 
-func (s *server) myAnswerTokens(ctx context.Context, rows []displaymodel.MyAnswerRow, unscoped map[int]string) error {
+func (s *server) myAnswerTokens(ctx context.Context, login string, rows []displaymodel.MyAnswerRow, unscoped map[int]string) error {
 	if len(unscoped) == 0 {
 		return nil
 	}
@@ -258,20 +259,25 @@ func (s *server) myAnswerTokens(ctx context.Context, rows []displaymodel.MyAnswe
 	}
 	held := map[string][]string{}
 	if len(ids) > 0 {
-		tokens, err := s.deps.Store.Pool.Query(ctx, `select id::text, scopes from agent_tokens where id = any($1::uuid[])`, ids)
-		if err != nil {
-			return fmt.Errorf("read the scopes of the tokens my answers were made through: %w", err)
-		}
-		defer tokens.Close()
-		for tokens.Next() {
-			var id string
-			var scopes []string
-			if err := tokens.Scan(&id, &scopes); err != nil {
-				return fmt.Errorf("scan a token's scopes: %w", err)
+		if err := store.AsOwnerIn(ctx, s.deps.Store.Pool, store.OwnerReadsOwnAnswerTokenScopes, func(q store.Queryer) error {
+			tokens, err := q.Query(ctx, `
+				select id::text, scopes from agent_tokens
+				where id = any($1::uuid[]) and user_threads_login(owner) = $2
+			`, ids, login)
+			if err != nil {
+				return err
 			}
-			held[id] = scopes
-		}
-		if err := tokens.Err(); err != nil {
+			defer tokens.Close()
+			for tokens.Next() {
+				var id string
+				var scopes []string
+				if err := tokens.Scan(&id, &scopes); err != nil {
+					return fmt.Errorf("scan a token's scopes: %w", err)
+				}
+				held[id] = scopes
+			}
+			return tokens.Err()
+		}); err != nil {
 			return fmt.Errorf("read the scopes of the tokens my answers were made through: %w", err)
 		}
 	}

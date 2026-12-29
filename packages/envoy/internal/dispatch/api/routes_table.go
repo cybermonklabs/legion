@@ -170,6 +170,8 @@ type routeDecl struct {
 	Reread            keyedReread
 	AnswerHoldsSecret bool
 
+	AuthorizeStoredSuccess func(*server, http.ResponseWriter, *http.Request, []byte) bool
+
 	StatusChangeForm    bool
 	AnswersLatency      bool
 	RefusesClosedOwner  bool
