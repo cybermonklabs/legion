@@ -14,6 +14,7 @@ import {
   disconnectLiveSockets,
   publishAgentStreamFrame,
   publishAgentStreamHistory,
+  publishAgentStreamImagePiece,
   rebuildThroughResubscribe,
   rotateLiveSockets,
   setAgentStreamResponder,
@@ -872,3 +873,78 @@ for (const rebuild of socketRebuilds) {
     }
   });
 }
+
+test("a picture in a person's message shows from its pieces, read through the history route @phone", async ({
+  browser,
+}, testInfo) => {
+  const id = crypto.randomUUID();
+  await setLiveSessions([{ ...session, session_id: id }]);
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await page.setViewportSize({ height: 180, width: 320 });
+    await page.setContent(
+      '<body style="margin:0;background:#1d4ed8;color:#fff;font:600 32px sans-serif;display:grid;place-items:center;height:100vh">Build 42 passed</body>'
+    );
+    const png = await page.screenshot({ scale: "css", type: "png" });
+    const data = png.toString("base64");
+    const cut = Math.floor(data.length / 8) * 4;
+    await page.setViewportSize(
+      testInfo.project.name === "iphone" ? phone : { height: 900, width: 1440 }
+    );
+    await publishAgentStreamImagePiece(id, "picture-1", data.slice(0, cut), "picture-2");
+    await publishAgentStreamImagePiece(id, "picture-2", data.slice(cut));
+    await publishAgentStreamFrame(
+      id,
+      {
+        earlier: null,
+        frames: [
+          {
+            kind: "message",
+            message: {
+              at: 1_000,
+              id: "turn-picture",
+              images: [{ bytes: png.length, cursor: "picture-1", mimeType: "image/png" }],
+              parts: [
+                { text: "The build page after the fix.", type: "text" },
+                { text: "[image]", type: "text" },
+              ],
+              role: "user",
+              streaming: false,
+            },
+            seq: 2,
+            v: 1,
+          },
+        ],
+        session_id: id,
+        v: AGENT_STREAM_PROTOCOL,
+      },
+      "replay"
+    );
+    const pieces: string[] = [];
+    page.on("request", (request) => {
+      const url = new URL(request.url());
+      if (url.pathname === `/api/v1/agents/${id}/stream/history`) {
+        pieces.push(url.searchParams.get("before") ?? "");
+      }
+    });
+
+    await page.goto(`/agents/${id}/live`);
+    const message = frontLiveView(page)
+      .getByTestId("agent-thread")
+      .locator('[data-message-id="turn-picture"]');
+    const picture = message.getByRole("img", { name: /^PNG from the conversation, / });
+    await expect(message).toContainText("The build page after the fix.");
+    await expect(picture).toBeVisible();
+    await expect
+      .poll(() => picture.evaluate((image: HTMLImageElement) => image.naturalWidth))
+      .toBe(320);
+    await expect(message).not.toContainText("[image]");
+    expect(pieces).toEqual(["picture-1", "picture-2"]);
+    await page.screenshot({
+      path: testInfo.outputPath(`agent-picture-${testInfo.project.name}.png`),
+    });
+  } finally {
+    await context.close();
+  }
+});
