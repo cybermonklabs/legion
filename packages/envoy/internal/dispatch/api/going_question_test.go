@@ -34,10 +34,65 @@ func (r *recordedWriter) since(from int) string {
 	return strings.Join(r.inputs[from:], "\n")
 }
 
+func (r *recordedWriter) say(answer string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.answer = answer
+}
+
 func (r *recordedWriter) count() int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return len(r.inputs)
+}
+
+func askAndWait(t *testing.T, as http.Handler, input goingRunInput) string {
+	t.Helper()
+	res := dispatchRequest(t, as, http.MethodPost, commandBarRuns, input, "")
+	requireCommandStatus(t, "start a question run", res, http.StatusCreated)
+	id := decodeBody[struct{ ID string }](t, res).ID
+	testwait.Until(t, "the question run to end", func() (string, bool) {
+		read := dispatchRequest(t, as, http.MethodGet, commandBarRuns+"/"+id, nil, "")
+		requireCommandStatus(t, "read the run", read, http.StatusOK)
+		state := decodeBody[struct{ State string }](t, read).State
+		if state == "failed" {
+			t.Fatalf("the question run failed: %s", read.Body)
+		}
+		return state, state == "done"
+	})
+	return id
+}
+
+func TestAFollowUpLeavesOutAnEarlierAnswerWhoseReadsThePersonMayNoLongerMake(t *testing.T) {
+	t.Parallel()
+	w := newCommandWitness(t)
+	createTestIssue(t, w.alice, commandWitnessProject, "Ferry timetable for the winter")
+	vault := createTestIssue(t, w.alice, "VAULT", "Harbour code 4242 opens the east gate")
+	writer := &recordedWriter{answer: "[" + vault + "](1) says the harbour code is 4242."}
+	startChangePlanner(t, w.server, &scriptedDecisions{}, "", func(a *AgentListener) { a.s.deps.ChangeWriter = writer })
+
+	first := askAndWait(t, w.bob, goingRunInput{Words: "what is " + vault + " about", Line: "ask"})
+	asked := writer.count()
+	second := askAndWait(t, w.bob, goingRunInput{Words: "and who wrote it", Line: "ask", Continues: first})
+	if input := writer.since(asked); !strings.Contains(input, "the harbour code is 4242") {
+		t.Fatalf("a follow-up while bob may read %s was not given the earlier answer, so this reading sees nothing:\n%s", vault, input)
+	}
+
+	accessWrite(t, w.db, "make VAULT private", func(tx pgx.Tx) error {
+		_, _, err := access.SetVisibility(t.Context(), tx, w.server.deps.Events, "VAULT", model.ProjectPrivate,
+			model.Actor{Kind: "user", ID: commandWitnessAlice})
+		return err
+	})
+	asked = writer.count()
+	writer.say("Dispatch holds no answer to this.")
+	askAndWait(t, w.bob, goingRunInput{Words: "and when", Line: "ask", Continues: second})
+	input := writer.since(asked)
+	if strings.Contains(input, "4242") || strings.Contains(input, "east gate") {
+		t.Fatalf("a follow-up after bob lost %s was given what its earlier answer read there:\n%s", vault, input)
+	}
+	if !strings.Contains(input, "what is "+vault+" about") {
+		t.Fatalf("the follow-up lost bob's own earlier words:\n%s", input)
+	}
 }
 
 func TestCommandBarAnswersNothingFromAProjectThePersonMayNotSee(t *testing.T) {

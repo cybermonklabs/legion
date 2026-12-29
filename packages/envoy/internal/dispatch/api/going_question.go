@@ -224,13 +224,17 @@ func (w *changeWork) earlierQuestions(ctx context.Context, login string) ([]ques
 	caller.actor = goingVisibilityActor(caller.actor)
 	turns := make([]question.Turn, 0, len(runs))
 	checked := map[string]bool{}
+	withheld := false
 	for _, run := range runs {
-		readable, err := w.stillReadable(ctx, caller, run.id, checked)
-		if err != nil {
-			return nil, err
+		if !withheld {
+			readable, err := w.stillReadable(ctx, caller, run.id, checked)
+			if err != nil {
+				return nil, err
+			}
+			withheld = !readable
 		}
-		turn := question.Turn{Words: run.words, Answer: run.reply, Withheld: !readable}
-		if !readable {
+		turn := question.Turn{Words: run.words, Answer: run.reply, Withheld: withheld}
+		if withheld {
 			turn.Answer = ""
 		}
 		turns = append(turns, turn)
