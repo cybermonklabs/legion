@@ -30,8 +30,9 @@ export function useAnchorWatch(
     const watched = anchorElement(positioner, latest.current.anchor);
     if (watched === null) return;
     const follow = () => {
-      const { bottom, top } = watched.getBoundingClientRect();
-      setOut(bottom <= 0 || top >= window.innerHeight);
+      const { bottom, left, right, top } = watched.getBoundingClientRect();
+      const { innerHeight, innerWidth } = window;
+      setOut(bottom <= 0 || top >= innerHeight || right <= 0 || left >= innerWidth);
     };
     const look = () => {
       if (watched.getClientRects().length === 0) latest.current.close();

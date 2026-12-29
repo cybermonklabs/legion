@@ -45,6 +45,35 @@ function Host({
   );
 }
 
+test("a closed panel makes no content", async () => {
+  const user = userEvent.setup();
+  let made = 0;
+  function Counted() {
+    const [open, setOpen] = useState(false);
+    return (
+      <PanelTrigger label="Columns" onOpenChange={setOpen} open={open}>
+        {() => {
+          made++;
+          return <button type="button">Title</button>;
+        }}
+      </PanelTrigger>
+    );
+  }
+  const view = render(<Counted />);
+  try {
+    expect(made).toBe(0);
+    await user.click(screen.getByRole("button", { name: "Columns" }));
+    expect(screen.getByRole("button", { name: "Title" })).toBeTruthy();
+    expect(made).toBeGreaterThan(0);
+    const drawn = made;
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(made).toBe(drawn);
+  } finally {
+    view.unmount();
+  }
+});
+
 test("the panel is on the page only while it is open, and the trigger names what it opens", async () => {
   const user = userEvent.setup();
   const view = render(<Host />);
