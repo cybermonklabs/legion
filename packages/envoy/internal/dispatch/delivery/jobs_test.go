@@ -501,7 +501,7 @@ func TestTheJobIntakeReadsAtMostABoundedNumberOfRunsAtOnce(t *testing.T) {
 	waits := newSlotWaitContext()
 	jobs.ctx = waits
 	for id := int64(600); id < 600+runs; id++ {
-		jobs.schedule(runKey{repo: "acme/widgets", runID: id}, Production{})
+		jobs.schedule(runKey{repo: "acme/widgets", runID: id}, Production{}, "")
 	}
 	fired := clock.fireAll()
 	t.Cleanup(func() {
@@ -576,7 +576,7 @@ func TestAQueuedJobReadsDeadlineStartsOnceItHoldsItsSlot(t *testing.T) {
 	waits := newSlotWaitContext()
 	jobs.ctx = waits
 	for id := int64(700); id < 700+runs; id++ {
-		jobs.schedule(runKey{repo: "acme/widgets", runID: id}, Production{})
+		jobs.schedule(runKey{repo: "acme/widgets", runID: id}, Production{}, "")
 	}
 	fired := clock.fireAll()
 	t.Cleanup(func() {
@@ -769,5 +769,171 @@ func TestAJobEventHandledAfterTheIntakeStoppedIsHandedBackToTheNextHolderAtOnce(
 	if armed, calls, mints := len(clock.Armed()), fake.calls.Load(), fake.tokenMints.Load(); armed != 1 || calls != 0 || mints != 0 {
 		t.Fatalf("after the stop: %d timers armed, %d jobs reads, %d token mints; want the first event's one timer and nothing of the event handled after the stop",
 			armed, calls, mints)
+	}
+}
+
+// A job event claims its receipt only once the read it scheduled stored the run's jobs: an event
+// whose holder stopped before its read ran, and one whose read failed, claim none, and a repeat
+// of each reads the run's jobs; once a read stored them, a repeat of the event schedules nothing.
+func TestAJobEventClaimsItsReceiptOnlyOnceItsReadStoredTheJobs(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	seedDeliverySettings(t, ctx, pool)
+	seedRunningDeployRun(t, ctx, pool)
+	fake := newJobsFake(t)
+	var failing atomic.Bool
+	fake.mu.Lock()
+	fake.answer = func(w http.ResponseWriter, _ *http.Request) bool {
+		if !failing.Load() {
+			return false
+		}
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(`{"message":"Internal Server Error"}`))
+		return true
+	}
+	fake.mu.Unlock()
+	event := withDeliveryID(ctx, "job-event-read-once")
+	receipt := func() bool {
+		t.Helper()
+		claimed, err := effectClaimed(event, pool, effectJobEvent)
+		if err != nil {
+			t.Fatalf("read the job event's receipt: %v", err)
+		}
+		return claimed
+	}
+	holder := func() (*JobIntake, *clocktest.Fake) {
+		t.Helper()
+		clock := fakeIntakeClock()
+		return newJobIntake(tuningFor(t), nil, pool, nil, fake.newTestClient(), clock, loadedSettingsCache(t, ctx, pool)), clock
+	}
+
+	stopped, stoppedClock := holder()
+	stopped.receive(event, jobPayload("acme/widgets", 500))
+	if armed := len(stoppedClock.Armed()); armed != 1 {
+		t.Fatalf("the job event armed %d reads, want 1", armed)
+	}
+	stopped.stopPending()
+	stoppedClock.Advance(jobMaxWait)
+	if calls, claimed := fake.calls.Load(), receipt(); calls != 0 || claimed {
+		t.Fatalf("a holder stopped before its read ran: jobs reads = %d, receipt claimed = %t; want no read and no receipt", calls, claimed)
+	}
+
+	failing.Store(true)
+	failed, failedClock := holder()
+	failed.receive(event, jobPayload("acme/widgets", 500))
+	failedClock.Advance(jobQuiet)
+	if calls, claimed := fake.calls.Load(), receipt(); calls != 1 || claimed {
+		t.Fatalf("a repeat after the stop, whose read failed: jobs reads = %d, receipt claimed = %t; want 1 read and no receipt", calls, claimed)
+	}
+
+	failing.Store(false)
+	stored, storedClock := holder()
+	stored.receive(event, jobPayload("acme/widgets", 500))
+	storedClock.Advance(jobQuiet)
+	if calls, claimed := fake.calls.Load(), receipt(); calls != 2 || !claimed {
+		t.Fatalf("a repeat after the failed read: jobs reads = %d, receipt claimed = %t; want 2 reads and the receipt", calls, claimed)
+	}
+
+	repeat, repeatClock := holder()
+	repeat.receive(event, jobPayload("acme/widgets", 500))
+	if armed := len(repeatClock.Armed()); armed != 0 {
+		t.Fatalf("a repeat of an event whose read stored the jobs armed %d reads, want none", armed)
+	}
+	repeatClock.Advance(jobMaxWait)
+	if calls := fake.calls.Load(); calls != 2 {
+		t.Fatalf("jobs reads after the repeat = %d, want 2", calls)
+	}
+}
+
+// Job events the release before this one handled carry no receipt (effectJobEvent), so their
+// first replay after the deploy (a take-over's, from a held floor) cannot tell them from new
+// events: while their run is tracked and running, the replay of every such event of the run costs
+// one read of the run's jobs, however many events there are, which may be more than their first
+// delivery cost (nothing, where the run was not tracked then). That read claims each event's
+// receipt, so the next replay of them costs nothing.
+func TestJobEventsTheReleaseBeforeHandledCostOneJobsReadPerRunOnTheirFirstReplay(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	seedDeliverySettings(t, ctx, pool)
+	seedRunningDeployRun(t, ctx, pool)
+	fake := newJobsFake(t)
+	events := []string{"job-event-old-release-1", "job-event-old-release-2", "job-event-old-release-3"}
+	replay := func() (armed int) {
+		t.Helper()
+		clock := fakeIntakeClock()
+		holder := newJobIntake(tuningFor(t), nil, pool, nil, fake.newTestClient(), clock, loadedSettingsCache(t, ctx, pool))
+		for _, id := range events {
+			holder.receive(withDeliveryID(ctx, id), jobPayload("acme/widgets", 500))
+		}
+		armed = len(clock.Armed())
+		clock.Advance(jobMaxWait)
+		return armed
+	}
+
+	if armed := replay(); armed != 1 {
+		t.Fatalf("the first replay of %d events of one run armed %d reads, want 1", len(events), armed)
+	}
+	if calls := fake.calls.Load(); calls != 1 {
+		t.Fatalf("the first replay of %d events the release before handled made %d jobs reads, want 1 for their run", len(events), calls)
+	}
+	for _, id := range events {
+		if claimed, err := effectClaimed(withDeliveryID(ctx, id), pool, effectJobEvent); err != nil || !claimed {
+			t.Fatalf("event %s's receipt after the read stored the jobs: claimed = %t, %v; want claimed", id, claimed, err)
+		}
+	}
+	if armed := replay(); armed != 0 {
+		t.Fatalf("the next replay armed %d reads, want none", armed)
+	}
+	if calls := fake.calls.Load(); calls != 1 {
+		t.Fatalf("jobs reads after the next replay = %d, want still 1", calls)
+	}
+}
+
+// A job event whose read stored a jobs listing short of GitHub's total (not whole) claims no
+// receipt, so a repeat of it reads the jobs again; a whole listing then claims it.
+func TestAJobEventWhoseJobsListingWasShortClaimsNoReceipt(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	seedDeliverySettings(t, ctx, pool)
+	seedRunningDeployRun(t, ctx, pool)
+	fake := newJobsFake(t)
+	var short atomic.Bool
+	short.Store(true)
+	fake.mu.Lock()
+	fake.answer = func(w http.ResponseWriter, _ *http.Request) bool {
+		if !short.Load() {
+			return false
+		}
+		mustEncode(t, w, map[string]any{"total_count": 3, "jobs": []map[string]any{
+			{"name": "build", "started_at": "2026-09-03T12:00:00Z", "completed_at": "2026-09-03T12:04:00Z", "conclusion": "success"},
+		}})
+		return true
+	}
+	fake.mu.Unlock()
+	event := withDeliveryID(ctx, "job-event-short-listing")
+	receive := func() {
+		t.Helper()
+		clock := fakeIntakeClock()
+		holder := newJobIntake(tuningFor(t), nil, pool, nil, fake.newTestClient(), clock, loadedSettingsCache(t, ctx, pool))
+		holder.receive(event, jobPayload("acme/widgets", 500))
+		clock.Advance(jobMaxWait)
+	}
+	receipt := func() bool {
+		t.Helper()
+		claimed, err := effectClaimed(event, pool, effectJobEvent)
+		if err != nil {
+			t.Fatalf("read the job event's receipt: %v", err)
+		}
+		return claimed
+	}
+
+	receive()
+	if calls, claimed := fake.calls.Load(), receipt(); calls != 1 || claimed {
+		t.Fatalf("a read whose listing was short: jobs reads = %d, receipt claimed = %t; want 1 read and no receipt", calls, claimed)
+	}
+	short.Store(false)
+	receive()
+	if calls, claimed := fake.calls.Load(), receipt(); calls != 2 || !claimed {
+		t.Fatalf("a repeat whose listing was whole: jobs reads = %d, receipt claimed = %t; want 2 reads and the receipt", calls, claimed)
 	}
 }

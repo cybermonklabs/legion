@@ -402,7 +402,11 @@ func firstShipCompletion(repo, jobNames, applyStep, created string) string {
 }
 
 func DeletePullRequest(ctx context.Context, pool *store.Pool, repo string, number int) error {
-	_, err := pool.Exec(ctx, `delete from delivery_pull_requests where repo = $1 and number = $2`, repo, number)
+	return deletePullRequest(ctx, pool, repo, number)
+}
+
+func deletePullRequest(ctx context.Context, q dbWriter, repo string, number int) error {
+	_, err := q.Exec(ctx, `delete from delivery_pull_requests where repo = $1 and number = $2`, repo, number)
 	return err
 }
 
@@ -685,10 +689,50 @@ func jobUnfinished(job DeliveryRunJob) bool {
 	return job.CompletedAt == nil && job.Conclusion == nil
 }
 
-func RunTracked(ctx context.Context, q store.Queryer, repo string, runID int64) (bool, error) {
-	var tracked bool
-	err := q.QueryRow(ctx, `select exists(select 1 from delivery_runs where repo = $1 and run_id = $2)`, repo, runID).Scan(&tracked)
-	return tracked, err
+// trackedRun is what delivery_runs holds of one run: whether it tracks it, the attempt it stored
+// (0 where GitHub named none), when that attempt completed, and whether the run's stored jobs are
+// final.
+type trackedRun struct {
+	tracked   bool
+	attempt   int
+	completed *time.Time
+	final     bool
+}
+
+// holds is whether the row stores attempt of the run or a later one. An event that names no
+// attempt (0) proves nothing.
+func (r trackedRun) holds(attempt int) bool { return attempt > 0 && r.tracked && r.attempt >= attempt }
+
+// finalFor is whether a read of the run for an event of attempt can add nothing: the stored jobs
+// are final for that attempt or a later one.
+func (r trackedRun) finalFor(attempt int) bool { return r.holds(attempt) && r.final }
+
+// finalBefore is whether a read of the run for a job that started at started can add nothing: the
+// stored jobs are final, and the job started before the stored attempt completed. A job that
+// started at or after it may be a later attempt's, whose workflow_run event may not have reached
+// Dispatch yet, and a job whose start is unknown (nil) proves nothing: both are read.
+func (r trackedRun) finalBefore(started *time.Time) bool {
+	return r.final && started != nil && r.completed != nil && started.Before(*r.completed)
+}
+
+// storedRunJobs reads run runID of repo from delivery_runs. Its jobs are final when the run
+// completed and its jobs hold the proof of a listing made after its stored attempt ended
+// (jobs_final_attempt and jobs_final_digest as UpsertRunJobs wrote them, under the production
+// settings that stand), the proof ListRunIDsSkippingJobs reads for a listed attempt. A read of a
+// final run's jobs adds nothing. A run GitHub could not list jobs of (jobs_unfetchable_at) is not
+// final: a later read is how that marker clears.
+func storedRunJobs(ctx context.Context, q store.Queryer, repo string, runID int64) (trackedRun, error) {
+	run := trackedRun{tracked: true}
+	err := q.QueryRow(ctx, `
+		select coalesce(r.run_attempt, 0), r.completed_at, coalesce(r.completed_at is not null
+			and r.jobs_final_attempt = coalesce(r.run_attempt, 0)
+			and r.jobs_final_digest is not null and r.jobs_final_digest = `+runJobsDigest+`
+			and not exists (`+runJobRowUnderOtherProduction+`), false)
+		from delivery_runs r where r.repo = $1 and r.run_id = $2`, repo, runID).Scan(&run.attempt, &run.completed, &run.final)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return trackedRun{}, nil
+	}
+	return run, err
 }
 
 func StoredRunAttempt(ctx context.Context, q store.Queryer, repo string, runID int64) (*int, error) {
