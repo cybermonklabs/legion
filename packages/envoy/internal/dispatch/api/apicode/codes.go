@@ -182,8 +182,7 @@ var (
 	//carry:part posts_codes.go
 
 	//carry:part identity_codes.go
-	ShuttingDown    = both("SHUTTING_DOWN", http.StatusServiceUnavailable)
-	SlowWriteCutOff = both("SLOW_WRITE_CUT_OFF", http.StatusServiceUnavailable)
+	ShuttingDown = both("SHUTTING_DOWN", http.StatusServiceUnavailable)
 	//carry:part asks_codes.go
 	//carry:part architecture_codes.go
 
