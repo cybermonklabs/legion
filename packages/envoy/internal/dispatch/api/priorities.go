@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
@@ -188,6 +189,9 @@ func (s *server) listPriorities(w http.ResponseWriter, r *http.Request) {
 	}
 	summary := query.Get("summary") == "true"
 	accesslog.NotePrioritiesForm(r.Context(), accesslog.PrioritiesV1, accesslog.PrioritiesForm(summary))
+	if !summary {
+		httpanswer.DeclareReadBound(w, priorityReadBound)
+	}
 	body, _, err := s.readPriorities(r.Context(), projects, summary)
 	if err != nil {
 		s.writeHandlerError(w, r, err)

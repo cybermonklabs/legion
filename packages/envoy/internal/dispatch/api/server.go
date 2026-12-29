@@ -698,6 +698,7 @@ type server struct {
 	serverGoingState
 	serverIssueListState
 	serverSessionsState
+	serverReadBoundsState
 }
 
 // queryer is the pgx surface shared by *store.Pool and pgx.Tx, so one loader

@@ -1237,7 +1237,7 @@ func closedRecorder(w http.ResponseWriter) *recorder {
 	for {
 		switch layer := w.(type) {
 		case *recorder:
-			if layer.answer.outranksClientClose() || !errors.Is(layer.request.Err(), context.Canceled) {
+			if layer.answer.outranksClientClose() || !endedByClient(layer.request) {
 				return nil
 			}
 			return layer
@@ -1249,11 +1249,17 @@ func closedRecorder(w http.ResponseWriter) *recorder {
 	}
 }
 
+func endedByClient(ctx context.Context) bool {
+	return errors.Is(ctx.Err(), context.Canceled) && !errors.Is(context.Cause(ctx), ErrReadDeadline)
+}
+
 // MarkClosedByClient reports whether the client of the request that w answers closed it before
 // its answer, and when it did, gives the request's line StatusClientClosed in place of the status
 // the request is answered with, whether that status was written before the close or after it.
-// It changes nothing the client is sent. It reads the request's own context, which only the client
-// and a deadline set on its connection end while the handler runs. net/http cancels it when the
+// It changes nothing the client is sent. It reads the request's own context, which only the client,
+// a deadline set on its connection and the answer boundary's read deadline end while the handler
+// runs. The read deadline ends it with its own cause (ErrReadDeadline), which is never the
+// client's close: MarkClosedByClient reports false for it. net/http cancels it when the
 // connection fails a read or a write: the client closed the connection, half-closed its side (a
 // read that meets the end of the stream), or reset the stream, or a deadline set on the connection
 // ran out. A client that gives up waiting - a page at its own deadline, a proxy at its timeout -
@@ -1284,7 +1290,7 @@ func markClosedByClient(w http.ResponseWriter) *recorder {
 	for {
 		switch layer := w.(type) {
 		case *recorder:
-			if layer.answer.outranksClientClose() || !errors.Is(layer.request.Err(), context.Canceled) || layer.timedOut() {
+			if layer.answer.outranksClientClose() || !endedByClient(layer.request) || layer.timedOut() {
 				return nil
 			}
 			layer.closedByClient = true
@@ -1315,11 +1321,12 @@ const closedByClientMessage = "dispatch: request closed by its client"
 // read as success (net/http ends the request's context on that half-close too). Any other failure
 // that reaches a request its client also ended, as a dependency's answer can land together with
 // the close, is that failure and reports false; so does a cancel the client did not cause - a
-// handler's own context, the server's lifetime - which leaves the request's context live, a cancel
-// at or after the deadline a stream recorded (Stream.Deadline), which is the server's timeout, and
-// a writer that hides the request's (api.keyedAnswer). The debug line carries no part of err: its
-// chain carries whatever the request wrapped it in, the caller's own identity among it, and the
-// request line already names the route and the caller (CodeQL go/clear-text-logging).
+// handler's own context, the server's lifetime - which leaves the request's context live, the read
+// deadline (ClosedByClientOrDeadline), a cancel at or after the deadline a stream recorded
+// (Stream.Deadline), which is the server's timeout, and a writer that hides the request's
+// (api.keyedAnswer). The debug line carries no part of err: its chain carries whatever the request
+// wrapped it in, the caller's own identity among it, and the request line already names the route
+// and the caller (CodeQL go/clear-text-logging).
 func ClosedByClient(w http.ResponseWriter, err error) bool {
 	if !errors.Is(err, context.Canceled) {
 		return false
@@ -1330,6 +1337,39 @@ func ClosedByClient(w http.ResponseWriter, err error) bool {
 	}
 	rec.log().Debug(closedByClientMessage)
 	return true
+}
+
+// ClosedByClientOrDeadline reports what ClosedByClient reports, and also true where err failed the
+// request w answers because the answer boundary's read deadline ended its context: err is
+// ErrReadDeadline, or context.Canceled on a request whose context ended with that cause. A guard
+// of an error line calls it, so neither a client's close nor the deadline writes one. The deadline
+// marks no client close and writes no debug line: the boundary answers the request with its 503.
+func ClosedByClientOrDeadline(w http.ResponseWriter, err error) bool {
+	if errors.Is(err, ErrReadDeadline) {
+		return true
+	}
+	if !errors.Is(err, context.Canceled) {
+		return false
+	}
+	if rec := requestRecorder(w); rec != nil && errors.Is(context.Cause(rec.request), ErrReadDeadline) {
+		return true
+	}
+	return ClosedByClient(w, err)
+}
+
+func requestRecorder(w http.ResponseWriter) *recorder {
+	for {
+		switch layer := w.(type) {
+		case *recorder:
+			return layer
+		case Part:
+			w = layer.PartOf()
+		case interface{ Unwrap() http.ResponseWriter }:
+			w = layer.Unwrap()
+		default:
+			return nil
+		}
+	}
 }
 
 // Member writes the line of one member of a read of several single reads (api's
@@ -1510,13 +1550,13 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	inboxQuoted, inboxQuotedSet := rec.inboxQuoted, rec.inboxQuotedSet
 	ciHeads, ciHeadsSet := rec.ciHeads, rec.ciHeadsSet
 	rec.mu.Unlock()
-	closedByClient, deadlineCut := rec.closedByClient, false
+	closedByClient, deadlineCut, readDeadline := rec.closedByClient, false, false
 	writeMS := int64(0)
 	hasWriteMS := false
 	if rec.answer != nil {
 		outcome := rec.answer.Outcome
-		closedByClient, deadlineCut = outcome == ClientClosed, outcome == DeadlineCut
-		aborted = outcome != Answered && !closedByClient
+		closedByClient, deadlineCut, readDeadline = outcome == ClientClosed, outcome == DeadlineCut, outcome == ReadDeadline
+		aborted = outcome != Answered && !closedByClient && !readDeadline
 		if rec.answer.Status != 0 {
 			rec.status = rec.answer.Status
 		}
@@ -1604,9 +1644,12 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 		attrs = append(attrs, slog.Int(fieldCIHeadsWhole, ciHeads.Whole), slog.Int(fieldCIHeadsNotWhole, ciHeads.NotWhole),
 			slog.Int(fieldCIHeadsUnknown, ciHeads.Unknown), slog.Int(fieldCIHeadsFailed, ciHeads.Failed))
 	}
-	if deadlineCut {
+	switch word := cut.word(); {
+	case deadlineCut:
 		attrs = append(attrs, slog.String(fieldCut, "write_deadline"))
-	} else if word := cut.word(); word != "" {
+	case readDeadline:
+		attrs = append(attrs, slog.String(fieldCut, "read_deadline"))
+	case word != "":
 		attrs = append(attrs, slog.String(fieldCut, word))
 	}
 	if hasWriteMS {

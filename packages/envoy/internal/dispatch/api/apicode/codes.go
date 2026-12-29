@@ -165,7 +165,11 @@ var (
 	//carry:part documents_codes.go
 	//carry:part posts_codes.go
 	RequestBodyUnreadable = both("REQUEST_BODY_UNREADABLE", http.StatusBadRequest)
-	RequestTooLarge       = both("REQUEST_TOO_LARGE", http.StatusRequestEntityTooLarge)
+	// RequestTimeout is a GET or HEAD whose read ran past its bound before its answer's header went
+	// out (httpanswer's read deadline). The answer boundary sends it with Retry-After: 1, and the
+	// same read sent again can succeed.
+	RequestTimeout  = both("REQUEST_TIMEOUT", http.StatusServiceUnavailable)
+	RequestTooLarge = both("REQUEST_TOO_LARGE", http.StatusRequestEntityTooLarge)
 	//carry:part issues_codes.go
 	//carry:part documents_codes.go
 	//carry:part checks_codes.go

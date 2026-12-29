@@ -81,6 +81,57 @@ A request whose handler aborts with `http.ErrAbortHandler` or panics after its h
 A panic recovered to the fixed 500 before its header ends as other answers do: the 500 is an answer with its own deadline.
 A cut request still has one access-log line, its own.
 
+## Read deadline
+
+A `GET` or `HEAD` whose answer's header has not reached net/http 20 s after the answer boundary received it ends there.
+Its request's context ends with the deadline as its cause, so a database call it started returns at once and Postgres cancels the statement.
+The client gets `503` with `Retry-After: 1`, `Cache-Control: no-store` and the server's error body, whose `code` is `REQUEST_TIMEOUT` and whose `error` names the bound that ended the read.
+Dispatch's TypeScript clients send the `GET` again after that answer.
+
+The deadline does not reach these answers:
+
+- an answer from the moment its handler declares it a download, an event stream, the unpaged issue listing or a socket upgrade;
+  before that moment the 20 s holds, except that the unpaged listing declares a bound of its own at its start (below) and names itself only at its first write, so an error before that write is a whole answer;
+- a request of any other method, an upload among them;
+- a read whose route declares a bound of its own: from that declaration the read ends at the declared bound, with the same 503 naming that bound.
+
+A route declares its own bound where its code bounds the work before its answer begins longer than 20 s, 5 s past that bound so that its own bound ends the work first, with the answer it gives today:
+
+| Read | Declared bound | From |
+| --- | --- | --- |
+| `GET /api/v1/issues/{key}` and `GET /api/v2/issues/{key}` at a past time | 145 s | the handler's start |
+| `GET /api/v1/priorities` and `GET /api/v2/priorities`, unless `summary` | 75 s | before the priority read |
+| a file version's file-store open | 35 s | right before the open |
+| `GET /api/v2/repositories/{owner}/{repo}/forward-merge` | 305 s | the handler's start and again before the conflict worker's call |
+| the GitHub proxy's reads, `GET /api/github/rest/...` | 35 s | before the shared read |
+| `GET /api/v2/agents/pods` | 35 s | before the pods' series read |
+| `GET /api/v2/repositories/{owner}/{repo}/snippet` | 35 s | before the file's read |
+| the unpaged issue listing | its own bound plus 10 s | the listing's start |
+
+A route whose answers production's access log showed reaching their header after more than 20 s declares at least twice its longest such time, before its first database read:
+
+| Read | Declared bound |
+| --- | --- |
+| `GET /api/v1/issues/{key}` | 67 s |
+| `GET /api/v1/issues` at a past time | 77 s |
+| `GET /api/v1/issues/{key}/comments` at a past time | 118 s |
+| `GET /api/v1/issues/{key}/results` | 208 s |
+| `GET /api/v1/references` | 45 s |
+| `GET /api/v2/merge-bot/shadow` | 101 s |
+| `GET /api/v1/artifacts/{id}/versions/{number}` | 74 s |
+| `GET /api/v1/issues/{key}/artifacts/{slug}/versions/{number}` | 59 s |
+
+A declaration after the deadline has passed changes nothing: the handler's answer, download, stream or upgrade gets the 503 in its place.
+So does whatever a handler answers after the deadline, a `200` among them, since the boundary cannot tell a complete answer from one whose reads the deadline cut.
+A handler that does not watch its context runs on until it returns, and the 503 goes out then.
+A panic keeps the fixed 500 below, with its ERROR line and counter.
+
+The access-log line records `"status":503` and `"cut":"read_deadline"`, never `499` and with no `aborted`.
+In the `cut` field, `read_deadline` takes the place of a past-time read's `as_of` or `token`.
+The deadline's 503 writes no ERROR line, and each ERROR line that a client's close skips is skipped when the deadline ends the request.
+An ERROR line that a handler writes for an error of its own, not the deadline's cancel, is still written.
+The deadline ends with its request and does not reach the next request on a reused connection.
+
 ## Handler panics
 
 Every mount has recovery for unexpected panics on its request's handler goroutine.
@@ -99,8 +150,9 @@ The line reads one outcome of the answer: of the ones that happened, the highest
 1. a panic recovered to the fixed 500: `"status":500` and `"aborted":true`, even if its 500 is then cut;
 2. a write-deadline cut: the sent status, `"cut":"write_deadline"` and `"aborted":true`;
 3. a panic after header commitment or a socket upgrade: the sent status and `"aborted":true`;
-4. a client close the handler marked: `499`, with no `aborted`;
-5. an abort with `http.ErrAbortHandler` or a failed write: the sent status and `"aborted":true`.
+4. the read deadline's 503: `"status":503` and `"cut":"read_deadline"`, with no `aborted`;
+5. a client close the handler marked: `499`, with no `aborted`;
+6. an abort with `http.ErrAbortHandler` or a failed write: the sent status and `"aborted":true`.
 
 So an unexpected panic or a cut outranks a client close, never `499`, while a client close outranks the abort it causes.
 The panic's ERROR line and counter below do not depend on the outcome the line reads.

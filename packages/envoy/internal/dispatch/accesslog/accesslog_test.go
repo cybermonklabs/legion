@@ -310,6 +310,11 @@ func TestARequestItsClientClosedIsLoggedAs499(t *testing.T) {
 			t.Cleanup(cancel)
 			return ended
 		}, wrap: func(w http.ResponseWriter) http.ResponseWriter { return unwrapping{w} }},
+		{name: "its context ended at the read deadline", end: func(ctx context.Context) context.Context {
+			ended, cancel := context.WithCancelCause(ctx)
+			cancel(ErrReadDeadline)
+			return ended
+		}, wrap: func(w http.ResponseWriter) http.ResponseWriter { return unwrapping{w} }},
 		{name: "its client closed it, behind a layer that hides the recorder", end: func(ctx context.Context) context.Context {
 			closed, closeClient := context.WithCancel(ctx)
 			closeClient()
@@ -349,8 +354,9 @@ func (o observedAnswer) AnswerObservation() *AnswerObservation { return o.answer
 // TestTheRowReadsTheAnswersOneOutcome records each row's outcomes on the answer of a request its
 // client closed, in the row's order, a ClientClosed step being the handler's MarkClosedByClient,
 // and reads the line: the outcome that ranks highest names it, a recovered panic's 500, then a
-// deadline cut, then the boundary's abort of a panic after commitment, then the client's close,
-// then a plain abort. A mark after an outcome that outranks it reports false.
+// deadline cut, then the boundary's abort of a panic after commitment, then the read deadline's
+// 503, then the client's close, then a plain abort. A mark after an outcome that outranks it
+// reports false.
 //
 //nolint:paralleltest // its rows swap the line's output (capture, SetOutput).
 func TestTheRowReadsTheAnswersOneOutcome(t *testing.T) {
@@ -374,6 +380,10 @@ func TestTheRowReadsTheAnswersOneOutcome(t *testing.T) {
 		{"an abort panic after a client-close mark", []Outcome{ClientClosed, Aborted}, true, http.StatusOK, true, []string{"status=499"}, []string{"aborted", "cut"}, "4xx"},
 		{"a client-close mark after a failed write", []Outcome{Aborted, ClientClosed}, true, http.StatusOK, false, []string{"status=499"}, []string{"aborted", "cut"}, "4xx"},
 		{"a failed write alone", []Outcome{Aborted}, false, http.StatusOK, false, []string{"status=200", "aborted=true"}, []string{"cut"}, "5xx"},
+		{"a read-deadline cut", []Outcome{ReadDeadline}, false, http.StatusServiceUnavailable, false, []string{"status=503", "cut=read_deadline"}, []string{"aborted"}, "5xx"},
+		{"a read-deadline cut after a client-close mark", []Outcome{ClientClosed, ReadDeadline}, true, http.StatusServiceUnavailable, false, []string{"status=503", "cut=read_deadline"}, []string{"aborted"}, "5xx"},
+		{"a client-close mark after a read-deadline cut", []Outcome{ReadDeadline, ClientClosed}, false, http.StatusServiceUnavailable, false, []string{"status=503", "cut=read_deadline"}, []string{"aborted"}, "5xx"},
+		{"a recovered panic's 500 after a read-deadline cut", []Outcome{ReadDeadline, Panic500}, false, http.StatusInternalServerError, false, []string{"status=500", "aborted=true"}, []string{"cut"}, "5xx"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			logged := capture(t)
@@ -453,6 +463,64 @@ func TestClosedByClientIsOnlyTheClientsOwnCancel(t *testing.T) {
 			carries(t, line(t, access), want)
 			if got := strings.Count(logged.Lines(closedByClientMessage), "\n"); got != debug {
 				t.Errorf("%d debug lines %q, want %d", got, closedByClientMessage, debug)
+			}
+		})
+	}
+}
+
+//nolint:paralleltest // it swaps the line's output (capture, SetOutput).
+func TestTheReadDeadlineTakesTheCutFieldOfAPastTimeRead(t *testing.T) {
+	logged := capture(t)
+	answer := &AnswerObservation{Whole: true}
+	ended, cancel := context.WithCancelCause(context.Background())
+	cancel(ErrReadDeadline)
+	Handler("/r", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		NoteCut(r.Context(), CutFromAsOf)
+		w.WriteHeader(http.StatusServiceUnavailable)
+		answer.Status = http.StatusServiceUnavailable
+		answer.Record(ReadDeadline)
+	}), nil).ServeHTTP(observedAnswer{httptest.NewRecorder(), answer}, httptest.NewRequest(http.MethodGet, "/r", nil).WithContext(ended))
+	answer.Complete()
+	carries(t, line(t, logged), "status=503", "cut=read_deadline")
+}
+
+//nolint:paralleltest // its rows swap the line's output (capture, SetOutput).
+func TestClosedByClientOrDeadlineAlsoAnswersForTheReadDeadline(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		cause   error
+		err     error
+		ended   bool
+		status  string
+		debug   int
+		skipped bool
+	}{
+		{"the client's close", nil, fmt.Errorf("read the store: %w", context.Canceled), true, "status=499", 1, true},
+		{"the read deadline, as the store's cancel", ErrReadDeadline, fmt.Errorf("read the store: %w", context.Canceled), true, "status=502", 0, true},
+		{"the read deadline, as its own cause", ErrReadDeadline, fmt.Errorf("read the store: %w", ErrReadDeadline), true, "status=502", 0, true},
+		{"a dependency's failure after the read deadline", ErrReadDeadline, errors.New("the store answered 500"), true, "status=502", 0, false},
+		{"a cancel on a live request", nil, fmt.Errorf("read the store: %w", context.Canceled), false, "status=502", 0, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			logged, access := &lockedBuffer{}, capture(t)
+			logtest.SetDefault(t, slog.NewTextHandler(logged, &slog.HandlerOptions{Level: slog.LevelDebug}))
+			ctx := context.Background()
+			if test.ended {
+				ended, cancel := context.WithCancelCause(ctx)
+				cancel(test.cause)
+				ctx = ended
+			}
+			skipped := false
+			Handler("/r", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				skipped = ClosedByClientOrDeadline(unwrapping{w}, test.err)
+				w.WriteHeader(http.StatusBadGateway)
+			}), nil).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil).WithContext(ctx))
+			if skipped != test.skipped {
+				t.Errorf("ClosedByClientOrDeadline = %v, want %v", skipped, test.skipped)
+			}
+			carries(t, line(t, access), test.status)
+			if got := strings.Count(logged.Lines(closedByClientMessage), "\n"); got != test.debug {
+				t.Errorf("%d debug lines %q, want %d", got, closedByClientMessage, test.debug)
 			}
 		})
 	}
