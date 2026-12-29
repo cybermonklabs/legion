@@ -31,16 +31,18 @@ async function collectPointerEntries(dir: string): Promise<Map<number, string>> 
 }
 
 async function walkNearestPointer(
-  entries: Map<number, string>,
-): Promise<string | undefined> {
-  if (entries.size === 0) return undefined;
+  candidates: Map<number, string[]>,
+): Promise<{ pointer: string; socket: string } | undefined> {
+  if (candidates.size === 0) return undefined;
   const visited = new Set<number>();
   let current = process.pid;
   while (current > 1) {
-    const path = entries.get(current);
-    if (path !== undefined) {
-      const socket = await readPointer(path);
-      if (socket !== undefined) return path;
+    const paths = candidates.get(current);
+    if (paths !== undefined) {
+      for (const path of paths) {
+        const socket = await readPointer(path);
+        if (socket !== undefined) return { pointer: path, socket };
+      }
     }
     if (visited.has(current)) return undefined;
     visited.add(current);
@@ -54,7 +56,12 @@ async function walkNearestPointer(
 export async function findHostAbiPointerFile(
   dir: string,
 ): Promise<string | undefined> {
-  return walkNearestPointer(await collectPointerEntries(dir));
+  const entries = await collectPointerEntries(dir);
+  const candidates = new Map<number, string[]>();
+  for (const [pid, path] of entries) {
+    candidates.set(pid, [path]);
+  }
+  return (await walkNearestPointer(candidates))?.pointer;
 }
 
 export async function discoverSocketPath(
@@ -71,29 +78,34 @@ export async function discoverSocketPath(
   const dir = dataDir ?? process.env["CLAUDE_PLUGIN_DATA"] ?? process.env["PLUGIN_DATA"];
   if (dir === undefined || dir === "") return undefined;
 
-  const sameDirPointer = await findHostAbiPointerFile(dir);
-  if (sameDirPointer !== undefined) return readPointer(sameDirPointer);
+  const sameDirEntries = await collectPointerEntries(dir);
 
   const parent = dirname(dir);
-  let parentEntries: string[];
+  let parentDirEntries: string[];
   try {
-    parentEntries = await readdir(parent);
+    parentDirEntries = await readdir(parent);
   } catch {
-    return undefined;
+    parentDirEntries = [];
   }
 
-  const siblingEntries = new Map<number, string>();
-  for (const entry of parentEntries) {
+  const candidates = new Map<number, string[]>();
+  for (const [pid, path] of sameDirEntries) {
+    candidates.set(pid, [path]);
+  }
+  for (const entry of parentDirEntries) {
     if (entry === "." || entry === "..") continue;
     const dirEntries = await collectPointerEntries(join(parent, entry));
     for (const [pid, path] of dirEntries) {
-      if (!siblingEntries.has(pid)) siblingEntries.set(pid, path);
+      const list = candidates.get(pid);
+      if (list !== undefined) {
+        if (!list.includes(path)) list.push(path);
+      } else {
+        candidates.set(pid, [path]);
+      }
     }
   }
-  const siblingPointer = await walkNearestPointer(siblingEntries);
-  if (siblingPointer !== undefined) return readPointer(siblingPointer);
 
-  return undefined;
+  return (await walkNearestPointer(candidates))?.socket;
 }
 
 async function readPointer(path: string): Promise<string | undefined> {
