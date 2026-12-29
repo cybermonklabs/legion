@@ -200,12 +200,13 @@ func TestMsgIDClosureRefusedCallersLeaveNoFrame(t *testing.T) {
 // send reached. Each retry sends its first run's bytes, to its target under its key, in one publish;
 // the answer the daemon gets is a duplicate, and the listener's record of that answer names the
 // original copy; and the retry adds no frame to the server, which keeps the original copy at its
-// sequence, unchanged, and no second copy under any key. The same listener process answers its
+// sequence, unchanged, and no second copy under any key. The same listener process must answer its
 // retry from its own memory of the forward it stored (the key and the sequence JetStream
-// acknowledged), reading the copy at that sequence; the fresh process has no such memory, forwards
-// the retry, and JetStream answers it as a duplicate of the copy at its sequence. A caller refused
-// before the restarted run with the daemon's exact inputs, not kept and kept, adds no frame, while
-// its publishes under an ordinary key still store.
+// acknowledged), reading the copy at that sequence, with no publish to JetStream; the fresh process
+// has no such memory, so it must forward the retry once, and JetStream answers it as a duplicate of
+// the copy at its sequence. The listener's log line of each settled send tells the two apart. A
+// caller refused before the restarted run with the daemon's exact inputs, not kept and kept, adds
+// no frame, while its publishes under an ordinary key still store.
 func TestMsgIDClosureRestartAcksOriginalSequence(t *testing.T) {
 	t.Parallel()
 	msgidCases(t, func(t *testing.T, family msgidFamily, caller msgidCaller) {
@@ -231,7 +232,7 @@ func TestMsgIDClosureRestartAcksOriginalSequence(t *testing.T) {
 		// After a lost answer, with no restart: the next row runs again through the listener that
 		// stored it, whose answers now reach the daemon.
 		first.front.dropAnswers.Store(false)
-		r.retry(t, nextOutbox, now.Add(2*time.Minute), first, next, nextSent, nextStored,
+		r.retry(t, nextOutbox, now.Add(2*time.Minute), first, next, nextSent, nextStored, msgidFromMemory,
 			fmt.Sprintf("the run of the next %s row again through the same listener", family))
 
 		// After a restart: the first row runs again through a fresh listener process.
@@ -241,7 +242,7 @@ func TestMsgIDClosureRestartAcksOriginalSequence(t *testing.T) {
 		}
 		r.ordinary(t, fresh, caller, send.topic, false, "between the runs")
 		r.ordinary(t, fresh, caller, send.topic, true, "between the runs")
-		r.retry(t, daemonOutbox, now.Add(2*time.Minute), fresh, send, sent, stored,
+		r.retry(t, daemonOutbox, now.Add(2*time.Minute), fresh, send, sent, stored, msgidThroughJetStream,
 			fmt.Sprintf("the restarted run of the %s row through a fresh listener", family))
 	})
 }
@@ -455,9 +456,9 @@ func (r *msgidRig) caller(through *msgidListener, caller msgidCaller) *notify.HT
 }
 
 // msgidSend is one daemon message of a family: the outbox row's payload, the role topic the row's
-// claim names, and the request inputs the tests give the other callers, which are the inputs the
-// daemon's executor publishes the row with. key is the row's key and forward what the listener
-// must store for it, both from msgidRows.
+// claim names (msgidTopics), and the request inputs the tests give the other callers, which are the
+// inputs the daemon's executor must publish the row with. key is the row's key and forward what the
+// listener must store for it, both from msgidRows.
 type msgidSend struct {
 	family                           msgidFamily
 	row                              int64
@@ -524,6 +525,14 @@ var msgidOrdinary = map[bool]msgidForward{
 	true:  {request: "msgid-ordinary-kept", key: "envoy.role.forward.msgid-ordinary-kept"},
 }
 
+// msgidTopics are the role topics of row 1 and row 2: the topic of the claim of the merger of
+// EXAMPLE-1 and of EXAMPLE-2, written out, so the target the daemon's executor publishes a row to
+// is checked against a literal, not against the prefix the executor itself uses.
+var msgidTopics = [2]string{
+	"notifications.role.legion-example-example-1-merger",
+	"notifications.role.legion-example-example-2-merger",
+}
+
 // send is the daemon's row n of family (msgidRows), to the merger of EXAMPLE-n.
 func (r *msgidRig) send(family msgidFamily, n int) msgidSend {
 	r.t.Helper()
@@ -533,7 +542,7 @@ func (r *msgidRig) send(family msgidFamily, n int) msgidSend {
 		r.t.Fatal(err)
 	}
 	want := msgidRows[family][n-1]
-	s := msgidSend{family: family, row: int64(n), issue: issue, token: token, topic: notify.RoleTopicPrefix + string(token), role: string(token),
+	s := msgidSend{family: family, row: int64(n), issue: issue, token: token, topic: msgidTopics[n-1], role: string(token),
 		key: want.request, forward: want}
 	switch family {
 	case msgidOutbox:
@@ -542,11 +551,10 @@ func (r *msgidRig) send(family msgidFamily, n int) msgidSend {
 		s.record = record.RoleMessage{Role: string(token), Body: body}
 		s.message, s.payload = body, body
 	case msgidUpdateAsk:
-		// The update-ask executor publishes the ask's text for the issue as the message and as the payload.
-		ask := record.UpdateAsk{Role: claim.RoleMerger, Claim: token, Round: msgidRound, Pod: "msgid-pod", Text: "the msgid closure proof"}
-		s.record = ask
-		s.message = ask.Message(issue)
-		s.payload = s.message
+		// The update-ask executor publishes the ask's text as the message and as the payload.
+		text := "the msgid closure proof"
+		s.record = record.UpdateAsk{Role: claim.RoleMerger, Claim: token, Round: msgidRound, Pod: "msgid-pod", Text: text}
+		s.message, s.payload = text, text
 	}
 	return s
 }
@@ -622,10 +630,10 @@ func (o *msgidDaemonOutbox) run(row record.OutboxRow, through *msgidListener) er
 // lostRun runs row through l, whose front loses every answer, and checks what the listener stored
 // and answered: one publish under the row's key to its role's topic, answered 200 with a publish
 // answer that is no duplicate, about the one frame the run added, which the listener's record
-// names. It returns the request the run sent and that frame.
+// names, settled with one publish to JetStream. It returns the request the run sent and that frame.
 func (r *msgidRig) lostRun(t *testing.T, o *msgidDaemonOutbox, row record.OutboxRow, l *msgidListener, send msgidSend, step string) ([]byte, msgidCopy) {
 	t.Helper()
-	seen, accepted := len(l.front.exchanges()), len(l.daemonAccepted())
+	seen, accepted, settled := len(l.front.exchanges()), len(l.daemonAccepted()), len(l.roleSends(send.key))
 	if err := o.run(row, l); err == nil {
 		t.Fatalf("%s succeeded through a front that drops every answer", step)
 	}
@@ -647,22 +655,41 @@ func (r *msgidRig) lostRun(t *testing.T, o *msgidDaemonOutbox, row record.Outbox
 	if named := l.daemonAnswerCopy(t, accepted); named != stored.eventID {
 		t.Errorf("the listener's record of %s names the copy %q, want the copy it stored, %s at sequence %d", step, named, stored.eventID, stored.seq)
 	}
+	l.settled(t, send.key, settled, msgidThroughJetStream, step)
 	return request, stored
 }
+
+// msgidSettle is how the listener must settle a publish it accepted, as its log line of the role
+// send states (roleSend.settle, packages/envoy/cmd/listener/confirmed.go): its delivery status and
+// the number of publishes it made to JetStream for the request.
+type msgidSettle struct {
+	status   string
+	attempts int
+}
+
+var (
+	// msgidFromMemory: the listener process that stored the row's copy answers a retry from its
+	// own memory of that forward and publishes nothing to JetStream (settledBeforeForward).
+	msgidFromMemory = msgidSettle{status: "dedupe", attempts: 0}
+	// msgidThroughJetStream: the listener publishes the forward to JetStream once. So does a first
+	// store, and a retry through a fresh listener process, which has no memory of the forward and
+	// which JetStream answers as a duplicate of the copy it holds under that message ID.
+	msgidThroughJetStream = msgidSettle{status: "delivered", attempts: 1}
+)
 
 // retry claims o's row at now, once its lease has ended, and runs it again through l. The row read
 // again must keep its first publish's key. The retry must send the first run's bytes, sent, to its
 // target under its key, in one publish; get, as the front relays it to the daemon, a duplicate
-// answer about the original copy, stored, which the listener's record names; and add no frame to
-// the server, which keeps the original copy at its sequence, unchanged, and no second copy under any
-// key.
-func (r *msgidRig) retry(t *testing.T, o *msgidDaemonOutbox, now time.Time, l *msgidListener, send msgidSend, sent []byte, stored msgidCopy, step string) {
+// answer about the original copy, stored, which the listener's record names; be settled by the
+// listener by path; and add no frame to the server, which keeps the original copy at its sequence,
+// unchanged, and no second copy under any key.
+func (r *msgidRig) retry(t *testing.T, o *msgidDaemonOutbox, now time.Time, l *msgidListener, send msgidSend, sent []byte, stored msgidCopy, path msgidSettle, step string) {
 	t.Helper()
 	again := o.claim(now)
 	if again.FirstPublish == nil || again.FirstPublish.DedupeKey != send.key {
 		t.Fatalf("the row read again for %s keeps the first publish %+v, want its key %s", step, again.FirstPublish, send.key)
 	}
-	seen, accepted := len(l.front.exchanges()), len(l.daemonAccepted())
+	seen, accepted, settled := len(l.front.exchanges()), len(l.daemonAccepted()), len(l.roleSends(send.key))
 	retryErr := o.run(again, l)
 	retried := publishes(l.front.exchanges()[seen:])
 	if len(retried) == 0 {
@@ -690,6 +717,8 @@ func (r *msgidRig) retry(t *testing.T, o *msgidDaemonOutbox, now time.Time, l *m
 	if answered := l.daemonAnswerCopy(t, accepted); answered != stored.eventID {
 		t.Errorf("the listener's record of %s names the copy %q, want the original copy %s at sequence %d", step, answered, stored.eventID, stored.seq)
 	}
+	// How the listener settled the retry: from its own memory or through JetStream (path).
+	l.settled(t, send.key, settled, path, step)
 	// What the server holds: the retry added no frame, and the original copy is still at its
 	// sequence, unchanged (added checks each frame accounted for).
 	r.addedNone(t, step)
@@ -972,8 +1001,9 @@ func sameButKeep(t *testing.T, a, b []byte) bool {
 }
 
 // ordinary publishes from caller through l under the case's ordinary key for keep (msgidOrdinary),
-// kept or not, and checks that it stores: one 2xx answer to the caller's class and one frame, the
-// forward of that request to the holder. A case makes at most one such publish of each keep.
+// kept or not, and checks that it stores: the request carries keep as sent, one 2xx answer to the
+// caller's class and one frame, the forward of that request to the holder. A case makes at most one
+// such publish of each keep.
 func (r *msgidRig) ordinary(t *testing.T, l *msgidListener, caller msgidCaller, topic string, keep bool, when string) {
 	t.Helper()
 	want := msgidOrdinary[keep]
@@ -991,6 +1021,9 @@ func (r *msgidRig) ordinary(t *testing.T, l *msgidListener, caller msgidCaller, 
 	got := l.front.exchanges()[seen:]
 	if err != nil || len(got) != 1 || got[0].status/100 != 2 || got[0].credential != string(caller) {
 		t.Fatalf("%s returned %v with the exchanges %+v, want one 2xx answer to that caller", step, err, got)
+	}
+	if sent := readPublish(t, got[0].request); sent.keep == nil || *sent.keep != keep {
+		t.Errorf("%s sent %s, want keep %t", step, got[0].request, keep)
 	}
 	r.forwardOf(t, step, r.added(t, step), got[0].request, want)
 }
@@ -1261,4 +1294,39 @@ func (l *msgidListener) daemonAnswerCopy(t *testing.T, before int) string {
 		return ""
 	}
 	return named[before]
+}
+
+// msgidRoleSend is the listener's log line of how it settled a role publish it accepted
+// (roleSend.settle): the request's key, the delivery status and the publishes made to JetStream.
+type msgidRoleSend struct {
+	Msg       string `json:"msg"`
+	DedupeKey string `json:"dedupe_key"`
+	Status    string `json:"delivery_status"`
+	Attempts  int    `json:"attempts"`
+}
+
+// roleSends returns the listener's role send lines for publishes under key, in order.
+func (l *msgidListener) roleSends(key string) []msgidRoleSend {
+	var all []msgidRoleSend
+	for line := range strings.Lines(l.listener.Output()) {
+		var send msgidRoleSend
+		if json.Unmarshal([]byte(line), &send) == nil && send.Msg == "listener publish role send" && send.DedupeKey == key {
+			all = append(all, send)
+		}
+	}
+	return all
+}
+
+// settled checks that the listener wrote one role send line under key after the first before, for
+// step, and that it settled the publish as want. The line can reach the output just after the
+// answer, so the read waits for it, until the test's shared give-up.
+func (l *msgidListener) settled(t *testing.T, key string, before int, want msgidSettle, step string) {
+	t.Helper()
+	all := testwait.Until(t, "the listener's role send line of "+step, func() ([]msgidRoleSend, bool) {
+		all := l.roleSends(key)
+		return all, len(all) > before
+	})
+	if got := all[before:]; len(got) != 1 || got[0].Status != want.status || got[0].Attempts != want.attempts {
+		t.Errorf("the listener settled %s under %s as %+v; want one role send line, delivery status %s after %d publishes to JetStream", step, key, got, want.status, want.attempts)
+	}
 }
