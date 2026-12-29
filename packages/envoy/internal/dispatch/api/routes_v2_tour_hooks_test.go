@@ -94,7 +94,10 @@ func tourPart(route string) int {
 }
 
 func tourPartSteps(part int) []tourStep {
-	return slices.DeleteFunc(tourSteps(), func(step tourStep) bool { return tourPart(step.route()) != part })
+	return slices.DeleteFunc(tourSteps(), func(step tourStep) bool {
+		return tourPart(step.route()) != part && !(part == 1 && tourSegment(step.route()) == "issues") ||
+			tourSegment(step.route()) == "messages"
+	})
 }
 
 func tourPartOf(t *testing.T) int {
