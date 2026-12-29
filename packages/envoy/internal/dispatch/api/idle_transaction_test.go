@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -30,6 +31,8 @@ import (
 const idleBoundSetting = "idle_in_transaction_session_timeout"
 
 const shortIdleBound = 500 * time.Millisecond
+
+const titleOfIssue = "select title from issues where key = $1"
 
 func withShortIdleBound(t *testing.T, database *store.Store, tracer pgx.QueryTracer) *store.Store {
 	t.Helper()
@@ -240,6 +243,156 @@ func TestAKeyedDefineWhoseIdleSessionWasEndedRunsAgain(t *testing.T) {
 	if again := send(rig.handler); again.Code != http.StatusCreated || replayed(again) {
 		t.Fatalf("the same Define again: status=%d body=%s replayed=%t, want it run", again.Code, again.Body.String(), replayed(again))
 	}
+}
+
+func TestAKeyedCommandWriteWhoseSignInCheckLostItsSessionRunsAgain(t *testing.T) {
+	t.Parallel()
+	const original, revised, key = "Original ferry timetable", "Approved ferry timetable", "lost-check"
+	for _, row := range []struct {
+		name, route string
+		endsAt      []string
+		left        string
+	}{
+		{"the review, at the run's sign-in", "plan-review", []string{"from going_run_grants"}, "waiting"},
+		{"the review, at the run's sign-in after its writes", "plan-review",
+			[]string{"update going_plans set state", "from going_run_grants"}, "waiting"},
+		{"the review, at the reviewer's sign-in", "plan-review",
+			[]string{"update going_plans set state", "from going_run_grants", "from people where email", "from user_sessions", "from user_sessions"}, "waiting"},
+		{"the undo, at the person's sign-in", "reversal", []string{"update going_plan_landings set reversal", "from user_sessions"}, revised},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			plain := storetest.Open(t)
+			database, endAt, ended := endingStore(t, plain)
+			w := newCookieCommandWitness(t, database, false)
+			issue := createTestIssue(t, w.alice, commandWitnessProject, original)
+			path, client := w.propose(t, "Rename the ferry timetable", e4Rename(t, issue, revised))
+			plan := w.readPlan(t, path)
+			ticks := []commandTick{{Row: 0, Tick: true}}
+			send := func() *httptest.ResponseRecorder {
+				return keyedRequest(t, w.alice, http.MethodPut, path+"/plan-review",
+					map[string]any{"decision": "approve", "plan": plan.Number, "version": plan.Version, "rows": ticks}, "", key)
+			}
+			standing, done := func() string { return w.readPlan(t, path).State }, "approved"
+			if row.route == "reversal" {
+				requireCommandStatus(t, "approve the rename", w.review(t, path, plan, ticks...), http.StatusOK)
+				applyCommandRows(t, client, plan.Run, []int{0})
+				send = func() *httptest.ResponseRecorder {
+					request, answer := httptest.NewRequest(http.MethodPut, path+"/reversal", nil), httptest.NewRecorder()
+					request.Header.Set(contracts.IdempotencyKeyHeader, key)
+					w.alice.ServeHTTP(answer, request)
+					return answer
+				}
+				standing, done = func() string { return storedText(t, plain, "the issue's title", titleOfIssue, issue) }, original
+			}
+			endAt(row.endsAt...)
+			if lost := send(); !ended() || lost.Code < 500 || replayed(lost) {
+				t.Fatalf("the write whose session was ended (%t): status=%d body=%s, want a 5xx", ended(), lost.Code, lost.Body)
+			}
+			if got := standing(); got != row.left {
+				t.Fatalf("the write whose session was ended left %q, want %q", got, row.left)
+			}
+			if again := send(); again.Code != http.StatusOK || replayed(again) {
+				t.Fatalf("the same write again: status=%d body=%s replayed=%t, want it run", again.Code, again.Body, replayed(again))
+			}
+			if got := standing(); got != done {
+				t.Fatalf("the same write again left %q, want %q", got, done)
+			}
+			if updates := issueEventCount(t, plain, issue, "issue.updated"); row.route == "reversal" && updates != 2 {
+				t.Fatalf("the undo and its repeat left %d changes of the issue, want the rename and one reversal", updates)
+			}
+		})
+	}
+}
+
+func TestAnApprovedRowWhoseSignInCheckLostItsSessionStaysApproved(t *testing.T) {
+	t.Parallel()
+	const original, revised = "Original ferry timetable", "Approved ferry timetable"
+	const approval = "select p.approver_kind"
+	for name, endsAt := range map[string][]string{
+		"at the run's sign-in":      {approval, approval, "from going_run_grants"},
+		"at the reviewer's sign-in": {approval, approval, approval, "from user_sessions"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			plain := storetest.Open(t)
+			database, endAt, ended := endingStore(t, plain)
+			w := newCookieCommandWitness(t, database, false)
+			issue := createTestIssue(t, w.alice, commandWitnessProject, original)
+			path, client := w.propose(t, "Rename the ferry timetable", e4Rename(t, issue, revised))
+			plan := w.readPlan(t, path)
+			requireCommandStatus(t, "approve the rename", w.review(t, path, plan, commandTick{Row: 0, Tick: true}), http.StatusOK)
+			run, step := claimCommandRows(t, client, plan.Run, []int{0})
+			row := run.Rows[0]
+			call := func() (agentwire.CallAnswer, error) {
+				return client.Call(t.Context(), agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken, Step: step, Call: 1,
+					Kind: agentwire.KindRoute, Row: &row.PlanRow, Tool: row.Tool, Arguments: row.Arguments})
+			}
+			endAt(endsAt...)
+			answer, err := call()
+			if !ended() {
+				t.Fatalf("the call answered %d %s, %v without reaching the check", answer.Status, answer.Body, err)
+			}
+			requireAgentCode(t, err, agentwire.CodeCallFailed)
+			if state, title := w.readPlan(t, path).Rows[0].State, storedText(t, plain, "the issue's title", titleOfIssue, issue); state != "approved" || title != original {
+				t.Fatalf("the call whose session was ended left the row %s and the title %q, want it approved and %q", state, title, original)
+			}
+			if answer, err := call(); err != nil || answer.Status != http.StatusOK {
+				t.Fatalf("the same call again = %d %s, %v; want the row's 200", answer.Status, answer.Body, err)
+			}
+			if title := storedText(t, plain, "the issue's title", titleOfIssue, issue); title != revised {
+				t.Fatalf("the same call again left the title %q, want %q", title, revised)
+			}
+		})
+	}
+}
+
+func TestAKeyedResendWhoseReadLostItsSessionRunsAgain(t *testing.T) {
+	t.Parallel()
+	const session = "ses_lost_resend"
+	rig := newRoleRouteReplies(t)
+	message := rig.direct(t, session, "A message to send again")
+	database, endAt, ended := endingStore(t, rig.database)
+	losing, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: database, envoyURL: rig.listener.server.URL})
+	send := func(handler http.Handler) *httptest.ResponseRecorder {
+		return keyedRequest(t, handler, http.MethodPost, "/api/v1/messages/"+message.ID+"/deliveries", map[string]any{"delivery": "steer"}, "alice", "lost-resend")
+	}
+	endAt("from messages where id = $1")
+	if lost := send(losing); !ended() || lost.Code < 500 || replayed(lost) {
+		t.Fatalf("the resend whose read lost its session (%t): status=%d body=%s, want a 5xx", ended(), lost.Code, lost.Body)
+	}
+	if again := send(rig.handler); again.Code != http.StatusCreated || replayed(again) {
+		t.Fatalf("the same resend again: status=%d body=%s replayed=%t, want it sent", again.Code, again.Body, replayed(again))
+	}
+	unknown := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/messages/no-uuid/deliveries", map[string]any{"delivery": "steer"}, "alice")
+	if unknown.Code != http.StatusNotFound {
+		t.Fatalf("a resend of an id that is no UUID: status=%d body=%s, want 404", unknown.Code, unknown.Body)
+	}
+}
+
+func endingStore(t *testing.T, plain *store.Store) (database *store.Store, endAt func(statements ...string), ended func() bool) {
+	t.Helper()
+	gate := storetest.NewStatementGate()
+	database = storetest.Reopened(t, plain, func(config *pgxpool.Config) { config.ConnConfig.Tracer = gate })
+	var gone atomic.Bool
+	endAt = func(statements ...string) {
+		gate.Arm(func(data pgx.TraceQueryStartData) bool { return strings.Contains(data.SQL, statements[0]) }, func(_ context.Context, conn *pgx.Conn) {
+			if len(statements) > 1 {
+				endAt(statements[1:]...)
+				return
+			}
+			pid := conn.PgConn().PID()
+			if _, err := plain.Pool.Exec(context.Background(), `select pg_terminate_backend($1)`, int64(pid)); err != nil {
+				t.Errorf("terminate the request's session: %v", err)
+			}
+			testwait.Until(t, "the request's session to end", func() (storetest.Backend, bool) {
+				backend := storetest.ReadBackend(plain, pid)
+				return backend, backend.Err == nil && !backend.There
+			})
+			gone.Store(true)
+		})
+	}
+	return database, endAt, gone.Load
 }
 
 func requireUsualIdleBound(t *testing.T, database *store.Store) {

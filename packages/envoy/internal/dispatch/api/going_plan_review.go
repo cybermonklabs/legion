@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -190,6 +191,9 @@ func (s *server) keepGoingReview(ctx context.Context, limit time.Duration, id st
 		return nil, errorf(apicode.GoingPlanChanged, "read the current plan before reviewing it")
 	}
 	caller, err := s.goingGrantCallerOn(ctx, tx, id, until, true)
+	if err != nil && !goingSignInOver(err) {
+		return nil, err
+	}
 	if err != nil || !caller.actor.SameAs(person) {
 		return nil, errorf(apicode.GoingPlanChanged, "the run's original credential no longer permits approval")
 	}
@@ -247,6 +251,9 @@ func (s *server) keepGoingReview(ctx context.Context, limit time.Duration, id st
 		return nil, err
 	}
 	if _, err := s.goingGrantCallerOn(ctx, tx, id, until, true); err != nil {
+		if !goingSignInOver(err) {
+			return nil, err
+		}
 		return nil, errorf(apicode.GoingPlanChanged, "the run's original sign-in ended during review")
 	}
 	if err := s.confirmGoingSignInOn(ctx, tx, signIn); err != nil {
@@ -267,11 +274,17 @@ func (s *server) keepGoingReview(ctx context.Context, limit time.Duration, id st
 
 func (s *server) confirmGoingSignInOn(ctx context.Context, q queryer, grant goingGrant) error {
 	if grant.kind == goingGrantSignIn {
-		if err := s.goingSignInStands(ctx, q, grant, true, currentGoingMembership); err != nil {
+		err := s.goingSignInStands(ctx, q, grant, true, currentGoingMembership)
+		if goingSignInOver(err) {
 			return errorf(apicode.GoingPlanChanged, "your sign-in ended")
 		}
+		return err
 	}
 	return nil
+}
+
+func goingSignInOver(err error) bool {
+	return goingApprovalDenied(err) || errors.Is(err, identity.ErrSignInUnavailable)
 }
 
 func goingRowRefusal(code, message string) json.RawMessage {

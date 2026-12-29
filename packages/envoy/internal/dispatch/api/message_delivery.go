@@ -58,6 +58,10 @@ func (s *server) retryMessageDelivery(w http.ResponseWriter, r *http.Request, ac
 		return
 	}
 	message, err := s.loadMessage(r.Context(), s.deps.Store.Pool, "", r.PathValue("id"))
+	if err != nil && !unaddressed(err) {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	if err != nil || message.Target == nil {
 		writeError(w, r, apicode.MessageNotFound, "message not found")
 		return
