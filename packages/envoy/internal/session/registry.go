@@ -64,15 +64,21 @@ type SessionEntry struct {
 	// rewritten the start, ConsumerHoldsStored answers that the consumer holds it. Zero for a
 	// session on the core path, and for one whose entry an earlier release wrote, which the
 	// fan-out reads as today: the consumer holds every stored message of it.
-	ConsumerStart    uint64           `json:"consumer_start,omitempty"`
-	Plugin           string           `json:"plugin,omitempty"`
-	PluginVersion    string           `json:"plugin_version,omitempty"`
-	ClientInstanceID string           `json:"client_instance_id,omitempty"`
-	Projects         []string         `json:"projects"`
-	BrokerToken      bool             `json:"broker_token,omitempty"`
-	CredentialAt     int64            `json:"credential_at,omitempty"`
-	RepositoryGap    string           `json:"repository_gap,omitempty"`
-	ToldResumeGap    *ToldResumePoint `json:"told_resume_gap,omitempty"`
+	ConsumerStart uint64 `json:"consumer_start,omitempty"`
+	// ConsumerCreatedAt is when the stream created the consumer that ConsumerStart was read from,
+	// which tells it from an earlier or later consumer of the session at the same start. A repair of
+	// the consumer counts an ack floor only where it was read from this one (cmd/listener's
+	// registeredTarget). Zero where ConsumerStart is, where the registration was answered before the
+	// create of its consumer ended, and for an entry an earlier release wrote.
+	ConsumerCreatedAt time.Time        `json:"consumer_created_at,omitzero"`
+	Plugin            string           `json:"plugin,omitempty"`
+	PluginVersion     string           `json:"plugin_version,omitempty"`
+	ClientInstanceID  string           `json:"client_instance_id,omitempty"`
+	Projects          []string         `json:"projects"`
+	BrokerToken       bool             `json:"broker_token,omitempty"`
+	CredentialAt      int64            `json:"credential_at,omitempty"`
+	RepositoryGap     string           `json:"repository_gap,omitempty"`
+	ToldResumeGap     *ToldResumePoint `json:"told_resume_gap,omitempty"`
 
 	unknown map[string]json.RawMessage
 }
