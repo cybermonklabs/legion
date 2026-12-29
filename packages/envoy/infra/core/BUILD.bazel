@@ -32,6 +32,11 @@ exports_files(
     ],
 )
 
+exports_files(
+    ["testdata/waiting-items-served-series.txt"],
+    visibility = ["//packages/envoy/alerts:__pkg__"],
+)
+
 go_library(
     name = "core",
     srcs = [
@@ -49,6 +54,7 @@ go_library(
         "permissions.go",
         "protected.go",
         "pyfmt.go",
+        "waiting_items_metrics.go",
     ],
     importpath = "github.com/sjawhar/envoy/infra/core",
     visibility = ["//visibility:public"],
@@ -120,9 +126,11 @@ go_test(
         "seedinputs_test.go",
         "snapshot_comparison_test.go",
         "task_bucket_grants_test.go",
+        "waiting_items_metrics_test.go",
     ],
     data = glob(["testdata/**"]) + [
         ":core",  # keep
+        "//packages/envoy/alerts:waiting-items-collector.test.yaml",  # keep
     ],
     deadline = 60,  # keep
     embed = [":core"],
