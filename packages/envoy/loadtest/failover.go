@@ -427,6 +427,9 @@ func (r *failoverRun) drive(ctx context.Context, load []string) {
 	if cut != nil && cut.over {
 		err = cut.err
 	} else {
+		if cut == nil {
+			r.record.Load.Asked = time.Now().UTC()
+		}
 		if err := os.WriteFile(windowEnd, nil, 0o600); err != nil {
 			r.lg.Printf("ending the load: %v", err)
 		}
@@ -526,6 +529,7 @@ func (r *failoverRun) readLoad(path string) {
 		Mix      struct {
 			Entries []mixEntryRecord `json:"entries"`
 		} `json:"mix"`
+		Window windowRecord `json:"window"`
 	}
 	if err == nil {
 		err = json.Unmarshal(text, &sum)
@@ -534,7 +538,7 @@ func (r *failoverRun) readLoad(path string) {
 		r.record.Load.SummaryError = err.Error()
 		return
 	}
-	r.record.Load.SentPerS = sum.Requests.SentPerS
+	r.record.Load.SentPerS, r.record.Load.Window = sum.Requests.SentPerS, sum.Window
 	for _, e := range sum.Mix.Entries {
 		r.record.Load.OfferedPerS += e.PerSecond
 	}
@@ -616,7 +620,7 @@ func matchFailover(ctx context.Context, lg *log.Logger, out string, record *fail
 	}); err != nil {
 		return fmt.Errorf("match the journal: %w", err)
 	}
-	if record.Double, err = matchWithDouble(ctx, database, writes, base, proof, record.Match); err != nil {
+	if record.Double, err = matchWithDouble(ctx, database, writes, base, proof, record.Match, failoverDoubleWait); err != nil {
 		record.Double, record.DoubleError = nil, err.Error()
 	}
 	found, err := matchDatabase(ctx, earlier, writes, base, proof)

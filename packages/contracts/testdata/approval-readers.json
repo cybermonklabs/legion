@@ -354,6 +354,19 @@
       "later": []
     },
     {
+      "id": "G26",
+      "reads": "the load test's match of a failover's acknowledged writes with the database (loadgen failover, loadgen failover-match): it reads the ids of the reviews that an earlier copy holds of each document the run wrote (readFailoverBase), then counts the review rows of each plan review that answered and compares each new review row with the event that records it (failoverRowsOfDocuments, failoverRules); it decodes no review into a shape, takes no newest review and writes none",
+      "anchors": [],
+      "mode": "go typed",
+      "held": [
+        [
+          "envoy/loadtest/failover_rules_test.go",
+          "TestTheFailoverMatchFindsEachWriteOfTheMixAndMissesItInAnEarlierCopy"
+        ]
+      ],
+      "later": []
+    },
+    {
       "id": "D1",
       "reads": "HTTPClient.Approval, GET /api/v1/artifacts/{id} with no query and no added header",
       "anchors": [

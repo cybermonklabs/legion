@@ -227,7 +227,8 @@ func recordOf(times failoverTimes, back float64, servers ...[]failoverProbe) *fa
 	}
 	times.Started = failoverTestStart
 	return &failoverRecord{IntakeMerge: failoverNoIntakeMerge, IntakeRule: failoverTestIntakeRule, Workers: 2, ProxyImage: "proxy:1", Times: probes.read(times),
-		Moments: failoverMoments{Before: 5, LastSeconds: 2, After: 5}, Load: failoverLoad{Multiple: "11.7", OfferedPerS: 40, SentPerS: 39},
+		Moments: failoverMoments{Before: 5, LastSeconds: 2, After: 5}, Load: failoverLoad{Multiple: "11.7", OfferedPerS: 40, SentPerS: 39,
+			Asked: *failoverSecond(160), Window: windowRecord{EndedBy: endedByFile, End: *failoverSecond(162)}},
 		Match:   &matchResult{Total: matchCount{Acknowledged: 10, Matched: 10}},
 		Earlier: &earlierControl{Total: matchCount{Missing: 9}},
 		Double:  &doubledControl{Before: matchCount{Matched: 10}, After: matchCount{Matched: 9, Doubled: 1}}}
@@ -367,9 +368,15 @@ func TestTheFailoverVerdictAndItsExitStatus(t *testing.T) {
 		"an earlier copy with it":  {func(r *failoverRecord) { r.Earlier.Total.Missing = 0 }, failoverNotJudged},
 		"a rule that is blind":     {func(r *failoverRecord) { r.Earlier.Blind = []string{failoverDoubledRoute} }, failoverNotJudged},
 		"a double that is unseen":  {func(r *failoverRecord) { r.Double.After = r.Double.Before }, failoverNotJudged},
+		"a double that never ran":  {func(r *failoverRecord) { r.Double, r.DoubleError = nil, "context deadline exceeded" }, failoverNotJudged},
 		"a load with no summary":   {func(r *failoverRecord) { r.Load.SummaryError = "no such file" }, failoverNotJudged},
 		"a load that sent none":    {func(r *failoverRecord) { r.Load.SentPerS = 0 }, failoverNotJudged},
 		"a load that offers none":  {func(r *failoverRecord) { r.Load.OfferedPerS = 0 }, failoverNotJudged},
+		"a load over at the end":   {func(r *failoverRecord) { r.Load.Window = windowRecord{windowEndedByDuration, *failoverSecond(160)} }, failoverPassed},
+		"a load over in the tail":  {func(r *failoverRecord) { r.Load.Window = windowRecord{windowEndedByDuration, *failoverSecond(159)} }, failoverNotJudged},
+		"a load over in the wait":  {func(r *failoverRecord) { r.Load.Window = windowRecord{windowEndedByDuration, *failoverSecond(39)} }, failoverNotJudged},
+		"a load with no window":    {func(r *failoverRecord) { r.Load.Window = windowRecord{} }, failoverNotJudged},
+		"a load never asked":       {func(r *failoverRecord) { r.Load.Asked = time.Time{} }, failoverNotJudged},
 		"a loss and a cut line":    {func(r *failoverRecord) { r.Match.Total.Missing, r.JournalCut = 1, 1 }, failoverFailed},
 	} {
 		r := recordOf(failoverTimes{OperationRead: failoverSecond(120), Operation: operationAt(20)}, 20, well)
@@ -423,7 +430,8 @@ func TestTheFailoverWaitsForTheLoadsWarmup(t *testing.T) {
 func TestTheFailoverRecordReadsTheLoadsOfferedRate(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "summary.json")
-	text, err := json.Marshal(map[string]any{"requests": requestsSummary{SentPerS: 39}, "mix": map[string]any{"entries": []mixEntryRecord{{PerSecond: 30}, {PerSecond: 10}}}})
+	window := windowRecord{EndedBy: windowEndedByDuration, End: *failoverSecond(16)}
+	text, err := json.Marshal(map[string]any{"requests": requestsSummary{SentPerS: 39}, "window": window, "mix": map[string]any{"entries": []mixEntryRecord{{PerSecond: 30}, {PerSecond: 10}}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -432,8 +440,8 @@ func TestTheFailoverRecordReadsTheLoadsOfferedRate(t *testing.T) {
 	}
 	r := &failoverRun{lg: newLogger("failover", os.Stderr), record: &failoverRecord{}}
 	r.readLoad(path)
-	if r.record.Load.OfferedPerS != 40 || r.record.Load.SentPerS != 39 {
-		t.Errorf("the load reads as %+v, want 40 requests/s offered and 39 sent", r.record.Load)
+	if r.record.Load.OfferedPerS != 40 || r.record.Load.SentPerS != 39 || r.record.Load.Window != window {
+		t.Errorf("the load reads as %+v, want 40 requests/s offered, 39 sent and the window %+v", r.record.Load, window)
 	}
 	if err := os.WriteFile(path, text[:20], 0o600); err != nil {
 		t.Fatal(err)

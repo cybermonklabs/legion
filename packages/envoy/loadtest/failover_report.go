@@ -38,6 +38,9 @@ type failoverLoad struct {
 	Error       string    `json:"error,omitempty"`
 
 	SummaryError string `json:"summary_error,omitempty"`
+
+	Asked  time.Time    `json:"asked_to_end,omitzero"`
+	Window windowRecord `json:"window"`
 }
 
 type failoverMoments struct {
@@ -168,6 +171,8 @@ func (r *failoverRecord) judge() {
 		unjudged("the load's summary is not readable: %s", r.Load.SummaryError)
 	case r.Load.OfferedPerS <= 0 || r.Load.SentPerS <= 0:
 		unjudged("the load's summary counts %.1f requests/s offered and %.1f sent", r.Load.OfferedPerS, r.Load.SentPerS)
+	case r.Interrupted == "" && (r.Load.Asked.IsZero() || r.Load.Window.End.Before(r.Load.Asked)):
+		unjudged("the load offered requests until %s, and the servers' return and the load after it lasted until %s", clockText(r.Load.Window.End), clockText(r.Load.Asked))
 	}
 	if r.Interrupted != "" {
 		unjudged("%s", r.Interrupted)
@@ -288,7 +293,7 @@ func (r *failoverRecord) markdown() string {
 	line("| --- | --- |")
 	line("| Server | commit `%s`, %d web servers, %d workers, Auth Proxy `%s` |", r.ServerCommit, len(r.Times.Servers), r.Workers, r.ProxyImage)
 	line("| Harness | commit `%s` |", r.HarnessCommit)
-	line("| Load | rate multiple %s, %.1f requests/s offered, %.1f sent |", r.Load.Multiple, r.Load.OfferedPerS, r.Load.SentPerS)
+	line("| Load | rate multiple %s, %.1f requests/s offered until %s, %.1f sent |", r.Load.Multiple, r.Load.OfferedPerS, clockText(r.Load.Window.End), r.Load.SentPerS)
 	line("| Instance | %s |", instanceText(r.Instance))
 	line("| Databases | %s |", strings.Join(r.Databases, ", "))
 	if r.Load.Error != "" {

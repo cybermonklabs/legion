@@ -10,8 +10,13 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const (
@@ -19,7 +24,11 @@ const (
 	failoverLastSeconds  = 5 * time.Second
 	failoverNamedWrites  = 20
 	failoverDoubledRoute = "POST /api/v1/issues/{key}/comments"
+	failoverCommentsKey  = "comments_pkey"
+	failoverDoubleWait   = time.Minute
 )
+
+var failoverPlainComment = []string{"id", "issue_key", "author", "body", "created_at", "search", "node_kind", "node_address"}
 
 type matchCount struct {
 	Acknowledged   int `json:"acknowledged"`
@@ -122,9 +131,12 @@ func readFailoverBase(ctx context.Context, tx pgx.Tx, writes []journalWrite) (fa
 	}
 	if err := tx.QueryRow(ctx, `with documents as materialized (`+failoverDocuments+`),
 		newest as (select t.artifact_id, max(t.number) as number from documents d join public.artifact_versions t on t.artifact_id = d.id group by t.artifact_id)
-		select (select coalesce(array_agg(artifact_id::text order by artifact_id), '{}') from newest), (select coalesce(array_agg(number order by artifact_id), '{}') from newest),
-			(select coalesce(array_agg(t.id::text), '{}') from documents d join public.artifact_reviews t on t.artifact_id = d.id)`).Scan(&base.documents, &base.newest, &base.reviews); err != nil {
-		return base, fmt.Errorf("read the earlier copy's document versions and reviews: %w", err)
+		select (select coalesce(array_agg(artifact_id::text order by artifact_id), '{}') from newest), (select coalesce(array_agg(number order by artifact_id), '{}') from newest)`).Scan(&base.documents, &base.newest); err != nil {
+		return base, fmt.Errorf("read the earlier copy's document versions: %w", err)
+	}
+	if err := tx.QueryRow(ctx, `with documents as materialized (`+failoverDocuments+`)
+		select coalesce(array_agg(t.id::text), '{}') from documents d join public.artifact_reviews t on t.artifact_id = d.id`).Scan(&base.reviews); err != nil {
+		return base, fmt.Errorf("read the earlier copy's reviews: %w", err)
 	}
 	var err error
 	base.gates, err = readGates(ctx, tx)
@@ -349,34 +361,54 @@ func (c doubledControl) shown() bool {
 	return c.After.Doubled == c.Before.Doubled+1 && c.After.Matched == c.Before.Matched-1 && c.After.Missing == c.Before.Missing
 }
 
-func matchWithDouble(ctx context.Context, cfg *pgx.ConnConfig, writes []journalWrite, base failoverBase, log *failoverLog, before *matchResult) (*doubledControl, error) {
-	at := slices.IndexFunc(before.matched, func(w journalWrite) bool { return w.name() == failoverDoubledRoute })
-	if at < 0 {
+func plainComment(ctx context.Context, q store.Queryer, ids []string) (at int, comment refs.PlainComment, err error) {
+	err = q.QueryRow(ctx, `select given.at - 1, c.id::text, c.issue_key, c.author, c.body, c.created_at
+		from unnest($1::uuid[]) with ordinality given(id, at) join public.comments c on c.id = given.id
+		join public.graph_nodes n on n.kind = c.node_kind and n.id = c.node_address
+		where jsonb_strip_nulls(to_jsonb(c)) - $2::text[] = '{"resolved": false}' and n.visibility = $3
+		order by given.at limit 1`, ids, failoverPlainComment, graphstore.VisibilityProject).
+		Scan(&at, &comment.ID, &comment.IssueKey, &comment.Author, &comment.Body, &comment.CreatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, comment, fmt.Errorf("each of the %d comments that matched holds more than its issue, author, body and time, or is not for its whole project, so none can be added twice as it is", len(ids))
+	}
+	if err != nil {
+		return 0, comment, fmt.Errorf("choose the comment to add twice: %w", err)
+	}
+	return at, comment, nil
+}
+
+func matchWithDouble(ctx context.Context, cfg *pgx.ConnConfig, writes []journalWrite, base failoverBase, log *failoverLog, before *matchResult, wait time.Duration) (*doubledControl, error) {
+	var comments []journalWrite
+	var ids []string
+	for _, w := range before.matched {
+		if w.name() == failoverDoubledRoute {
+			comments, ids = append(comments, w), append(ids, w.Named["id"])
+		}
+	}
+	if len(ids) == 0 {
 		return nil, fmt.Errorf("no acknowledged write of %s matched, so none can be added twice", failoverDoubledRoute)
 	}
-	control := &doubledControl{Write: before.matched[at], Before: before.Total}
+	control := &doubledControl{Before: before.Total}
+	add := func(tx pgx.Tx, comment refs.PlainComment) error {
+		ctx, cancel := context.WithTimeout(ctx, wait)
+		defer cancel()
+		return refs.InsertComment(ctx, tx, comment)
+	}
 	err := inDiscardedTx(ctx, cfg, func(tx pgx.Tx) error {
-		id := control.Write.Named["id"]
-		var refused *pgconn.PgError
-		err := pgx.BeginFunc(ctx, tx, func(tx pgx.Tx) error {
-			_, err := tx.Exec(ctx, `insert into public.comments select * from public.comments where id = $1::uuid`, id)
+		at, comment, err := plainComment(ctx, tx, ids)
+		if err != nil {
 			return err
-		})
-		if !errors.As(err, &refused) || refused.ConstraintName == "" {
-			return fmt.Errorf("the comment %s added again under its own id was not refused by a constraint: %w", id, err)
+		}
+		control.Write = comments[at]
+		var refused *pgconn.PgError
+		err = pgx.BeginFunc(ctx, tx, func(tx pgx.Tx) error { return add(tx, comment) })
+		if !errors.As(err, &refused) || refused.Code != "23505" || refused.TableName != "comments" || refused.ConstraintName != failoverCommentsKey {
+			return fmt.Errorf("the comment %s added again under its own id was not refused by %s: %w", comment.ID, failoverCommentsKey, err)
 		}
 		control.Constraint = refused.ConstraintName
-		var columns string
-		if err := tx.QueryRow(ctx, `select string_agg(quote_ident(attname), ', ' order by attnum) from pg_attribute
-			where attrelid = 'public.comments'::regclass and attnum > 0 and not attisdropped and attgenerated = '' and attname <> 'id'`).Scan(&columns); err != nil {
-			return err
-		}
-		added, err := tx.Exec(ctx, `insert into public.comments (`+columns+`) select `+columns+` from public.comments where id = $1::uuid`, id)
-		if err != nil {
-			return fmt.Errorf("add the comment %s a second time: %w", id, err)
-		}
-		if added.RowsAffected() != 1 {
-			return fmt.Errorf("adding the comment %s a second time wrote %d rows", id, added.RowsAffected())
+		comment.ID = uuid.NewString()
+		if err := add(tx, comment); err != nil {
+			return fmt.Errorf("add the comment %s a second time: %w", ids[at], err)
 		}
 		after, err := matchJournal(ctx, tx, writes, base, log)
 		if err != nil {

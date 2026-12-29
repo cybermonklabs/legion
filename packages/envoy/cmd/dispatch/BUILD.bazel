@@ -997,6 +997,7 @@ go_binary(
     embed = [":dispatch_lib"],
     gotags = [SERVER_TAG],
     race = "off",
+    visibility = ["//packages/envoy/loadtest:__pkg__"],
     x_defs = {"main.buildCommit": _CURRENT_COMMIT},
 )
 

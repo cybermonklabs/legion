@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"log"
 	"maps"
@@ -13,11 +15,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -47,13 +52,46 @@ func TestEachWriteTheMixCanSendHasAFailoverRule(t *testing.T) {
 	}
 }
 
-func TestTheFailoverMatchFindsEachWriteOfTheMixAndMissesItInAnEarlierCopy(t *testing.T) {
-	t.Parallel()
+func failoverPhase(t *testing.T) func(string) {
+	t.Helper()
+	began, previous := time.Now(), time.Now()
+	t.Cleanup(func() { t.Logf("phase cleanup finished; total %s", time.Since(began)) })
+	return func(name string) {
+		t.Helper()
+		now := time.Now()
+		t.Logf("phase %s: %s; total %s", name, now.Sub(previous), now.Sub(began))
+		previous = now
+	}
+}
+
+type failoverMatched struct {
+	database *store.Store
+	cfg      *pgx.ConnConfig
+	writes   []journalWrite
+	base     failoverBase
+	proof    *failoverLog
+	whole    *matchResult
+	phase    func(string)
+
+	matches  int
+	matching time.Duration
+}
+
+func matchEachWriteOfTheMix(t *testing.T) *failoverMatched {
+	t.Helper()
+	if alarm, bounded := t.Deadline(); bounded {
+		end, _ := testwait.GiveUpAt(t)
+		t.Logf("the case began at %s; its helpers give up at %s, and the binary's alarm is at %s", time.Now().UTC(), end.UTC(), alarm.UTC())
+	}
+	phase := failoverPhase(t)
 	database, handler, rec := seedAsTheFlowDoes(t)
+	phase("database clone and seed")
 	setup, err := prepareKeptDay(t, database, rec)
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(setup.edits.close)
+	phase("kept day")
 	ctx := t.Context()
 	cfg, err := pgx.ParseConfig(isolatedTestDatabaseURL(t, ctx, database))
 	if err != nil {
@@ -68,12 +106,14 @@ func TestTheFailoverMatchFindsEachWriteOfTheMixAndMissesItInAnEarlierCopy(t *tes
 			return err
 		}
 		writes = sendEachWriteOfTheMix(t, handler, setup)
+		phase("writes")
 		if base, err = readFailoverBase(ctx, earlier, writes); err != nil {
 			return err
 		}
 		if found, err = matchDatabase(ctx, cfg, writes, base, proof); err != nil {
 			return err
 		}
+		phase("match")
 		before, err := matchJournal(ctx, earlier, writes, base, proof)
 		if err != nil {
 			return err
@@ -93,6 +133,7 @@ func TestTheFailoverMatchFindsEachWriteOfTheMixAndMissesItInAnEarlierCopy(t *tes
 	}); err != nil {
 		t.Fatal(err)
 	}
+	phase("match of the earlier copy")
 	for _, route := range found.Routes {
 		t.Logf("%s: %+v %v", route.Name, route.matchCount, route.Why)
 		if route.Acknowledged == 0 {
@@ -105,22 +146,119 @@ func TestTheFailoverMatchFindsEachWriteOfTheMixAndMissesItInAnEarlierCopy(t *tes
 	if c := found.Total; c.Missing+c.Doubled+c.NotJudged+c.Unexplained != 0 {
 		t.Errorf("a match of writes that all landed counts %+v: missing %+v, doubled %+v", c, found.Missing, found.Doubled)
 	}
+	return &failoverMatched{database: database, cfg: cfg, writes: writes, base: base, proof: proof, whole: found, phase: phase}
+}
 
-	control, err := matchWithDouble(ctx, cfg, writes, base, proof, found)
+func TestTheFailoverMatchFindsEachWriteOfTheMixAndMissesItInAnEarlierCopy(t *testing.T) {
+	t.Parallel()
+	m := matchEachWriteOfTheMix(t)
+	ctx := t.Context()
+	control, err := matchWithDouble(ctx, m.cfg, m.writes, m.base, m.proof, m.whole, failoverDoubleWait)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !control.shown() || control.Constraint != "comments_pkey" {
 		t.Errorf("one comment added a second time counts %+v, want one doubled more than %+v and a refusal of its own id by comments_pkey", control.After, control.Before)
 	}
-	again, err := matchDatabase(ctx, cfg, writes, base, proof)
+	again, err := matchDatabase(ctx, m.cfg, m.writes, m.base, m.proof)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if again.Total != found.Total {
-		t.Errorf("the control left the database counting %+v, want %+v as before it", again.Total, found.Total)
+	if again.Total != m.whole.Total {
+		t.Errorf("the control left the database counting %+v, want %+v as before it", again.Total, m.whole.Total)
 	}
-	checkFailoverMatchOfDamage(t, cfg, writes, base, found)
+	m.phase("control: a comment twice")
+	checkFailoverMatchOfOtherDamage(t, m)
+	checkCommentToAddTwice(t, m.cfg, control.Write.Named["id"])
+	m.phase("control: a comment to add twice")
+	checkDoubleEndsUnderAHeldOwner(t, m.database, control.Write.Named["id"], func(ctx context.Context) error {
+		_, err := matchWithDouble(ctx, m.cfg, m.writes, m.base, m.proof, m.whole, 200*time.Millisecond)
+		return err
+	})
+	m.phase("control: a held owner")
+}
+
+func TestTheFailoverMatchFindsDamageToEachEvenRoute(t *testing.T) {
+	t.Parallel()
+	checkFailoverMatchOfRouteDamage(t, matchEachWriteOfTheMix(t), 0)
+}
+
+func TestTheFailoverMatchFindsDamageToEachOddRoute(t *testing.T) {
+	t.Parallel()
+	checkFailoverMatchOfRouteDamage(t, matchEachWriteOfTheMix(t), 1)
+}
+
+func checkDoubleEndsUnderAHeldOwner(t *testing.T, database *store.Store, id string, double func(context.Context) error) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	holder, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = holder.Rollback(context.WithoutCancel(ctx)) }()
+	var issue string
+	if err := holder.QueryRow(ctx, `select issue_key from comments where id = $1`, id).Scan(&issue); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.LockOwners(ctx, holder, store.IssueOwner(issue)); err != nil {
+		t.Fatal(err)
+	}
+	outer, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if err := double(outer); !errors.Is(err, context.DeadlineExceeded) || outer.Err() != nil {
+		t.Errorf("with the owner of the comment locked elsewhere the control ended with %v (its caller's time: %v), want its own time over", err, outer.Err())
+	}
+}
+
+func checkCommentToAddTwice(t *testing.T, cfg *pgx.ConnConfig, id string) {
+	t.Helper()
+	ctx := context.Background()
+	if err := inDiscardedTx(ctx, cfg, func(tx pgx.Tx) error {
+		_, comment, err := plainComment(ctx, tx, []string{id})
+		if err != nil {
+			return err
+		}
+		comment.ID = uuid.NewString()
+		if err := refs.InsertComment(ctx, tx, comment); err != nil {
+			return err
+		}
+		var routes, added string
+		if err := tx.QueryRow(ctx, `with written as (
+				select c.id::text as id, jsonb_build_object(
+					'row', to_jsonb(c) - '{id,node_address}'::text[],
+					'node', (select to_jsonb(n) - '{id,source_event}'::text[] from public.graph_nodes n where n.kind = c.node_kind and n.id = c.node_address),
+					'tuples', (select jsonb_agg(jsonb_build_array(f.kind, f.to_kind, f.to_id, f.asserted) order by f.kind, f.to_kind, f.to_id)
+						from public.graph_tuples f where f.from_kind = c.node_kind and f.from_id = c.node_address))::text as facts
+				from public.comments c where c.id = any($1::uuid[]))
+			select (select facts from written where id = $2), (select facts from written where id = $3)`,
+			[]string{id, comment.ID}, id, comment.ID).Scan(&routes, &added); err != nil {
+			return err
+		}
+		if routes != added {
+			t.Errorf("the comment that the route wrote and the one added beside it differ in more than their ids and events:\n%s\n%s", routes, added)
+		}
+		return nil
+	}); err != nil {
+		t.Errorf("add a comment twice: %v", err)
+	}
+	for name, change := range map[string]string{
+		"a comment for its author alone": `update public.graph_nodes set visibility = 'author' where kind = 'comment' and id = $1`,
+		"an anchored comment":            `update public.comments set anchor = jsonb_build_object('artifact_id', (select id from public.artifacts limit 1)) where id = $1::uuid`,
+		"an edited comment":              `update public.comments set edited_at = created_at where id = $1::uuid`,
+	} {
+		if err := inDiscardedTx(ctx, cfg, func(tx pgx.Tx) error {
+			if changed, err := tx.Exec(ctx, change, id); err != nil || changed.RowsAffected() != 1 {
+				t.Errorf("make %s: %d rows, %v", name, changed.RowsAffected(), err)
+				return nil
+			}
+			if _, _, err := plainComment(ctx, tx, []string{id}); err == nil {
+				t.Errorf("%s is chosen to be added twice", name)
+			}
+			return nil
+		}); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
 }
 
 func sendEachWriteOfTheMix(t *testing.T, handler http.Handler, setup *mixSetup) []journalWrite {
@@ -181,68 +319,79 @@ func sendEachWriteOfTheMix(t *testing.T, handler http.Handler, setup *mixSetup) 
 	return writes
 }
 
-func checkFailoverMatchOfDamage(t *testing.T, cfg *pgx.ConnConfig, writes []journalWrite, base failoverBase, whole *matchResult) {
+const failoverAddEvent = `insert into public.events (id, issue_key, seq, type, actor, payload, notify, created_at, artifact_id, project_key)
+		select (select max(id) from public.events) + row_number() over (), issue_key, seq + 1000 + (select max(id) from public.events)::int, type, actor, payload || $2::jsonb, notify, created_at, artifact_id, project_key from public.events where id = any($1)`
+
+func (m *failoverMatched) damaged(t *testing.T, name string, more []journalWrite, damage func(pgx.Tx) error, check func(*matchResult)) {
 	t.Helper()
 	ctx := context.Background()
-	damaged := func(name string, more []journalWrite, damage func(pgx.Tx) error, check func(*matchResult)) {
-		if err := inDiscardedTx(ctx, cfg, func(tx pgx.Tx) error {
-			if damage != nil {
-				if _, err := tx.Exec(ctx, `set local session_replication_role = replica`); err != nil {
-					return err
-				}
-				if err := damage(tx); err != nil {
-					return err
-				}
+	if err := inDiscardedTx(ctx, m.cfg, func(tx pgx.Tx) error {
+		if damage != nil {
+			if _, err := tx.Exec(ctx, `set local session_replication_role = replica`); err != nil {
+				return err
 			}
-			got, err := matchJournal(ctx, tx, slices.Concat(writes, more), base, &failoverLog{})
-			if err == nil {
-				check(got)
+			if err := damage(tx); err != nil {
+				return err
 			}
-			return err
-		}); err != nil {
-			t.Errorf("%s: %v", name, err)
 		}
-	}
-	first := func(name string) journalWrite {
-		t.Helper()
-		at := slices.IndexFunc(whole.matched, func(w journalWrite) bool { return w.name() == name })
-		if at < 0 {
-			t.Fatalf("no write of %s matched", name)
+		began := time.Now()
+		got, err := matchJournal(ctx, tx, slices.Concat(m.writes, more), m.base, &failoverLog{})
+		m.matches, m.matching = m.matches+1, m.matching+time.Since(began)
+		if err == nil {
+			check(got)
 		}
-		return whole.matched[at]
+		return err
+	}); err != nil {
+		t.Errorf("%s: %v", name, err)
 	}
+}
+
+func (m *failoverMatched) first(t *testing.T, name string) journalWrite {
+	t.Helper()
+	at := slices.IndexFunc(m.whole.matched, func(w journalWrite) bool { return w.name() == name })
+	if at < 0 {
+		t.Fatalf("no write of %s matched", name)
+	}
+	return m.whole.matched[at]
+}
+
+// checkFailoverMatchOfRouteDamage damages the routes at the even or the odd places of the sorted list: both halves in
+// one test, after the whole mix that each match needs, do not fit the minute of a small target.
+func checkFailoverMatchOfRouteDamage(t *testing.T, m *failoverMatched, parity int) {
+	t.Helper()
+	ctx := context.Background()
 	names := func(writes []journalWrite, w journalWrite) bool {
 		return slices.ContainsFunc(writes, func(o journalWrite) bool { return o.Seq == w.Seq })
 	}
-	const addEvent = `insert into public.events (id, issue_key, seq, type, actor, payload, notify, created_at, artifact_id, project_key)
-		select (select max(id) from public.events) + row_number() over (), issue_key, seq + 1000 + (select max(id) from public.events)::int, type, actor, payload || $2::jsonb, notify, created_at, artifact_id, project_key from public.events where id = any($1)`
-
-	for _, route := range whole.Routes {
-		rule := failoverRules[route.Name]
+	for i, route := range m.whole.Routes {
+		if i%2 != parity {
+			continue
+		}
+		rule, before := failoverRules[route.Name], m.matches
 		if rule.Event != "" {
-			w := first(route.Name)
-			damaged(route.Name, nil, func(tx pgx.Tx) error {
+			w := m.first(t, route.Name)
+			m.damaged(t, route.Name, nil, func(tx pgx.Tx) error {
 				_, err := tx.Exec(ctx, `delete from public.events where id = any($1)`, w.Events)
 				return err
 			}, func(got *matchResult) {
-				if !names(got.Missing, w) || got.Total.Missing != 1 || got.Total.Matched != whole.Total.Matched-1 {
+				if !names(got.Missing, w) || got.Total.Missing != 1 || got.Total.Matched != m.whole.Total.Matched-1 {
 					t.Errorf("%s with its event gone counts %+v, want it missing", route.Name, got.Total)
 				}
 			})
-			damaged(route.Name, nil, func(tx pgx.Tx) error {
-				_, err := tx.Exec(ctx, addEvent, w.Events, `{}`)
+			m.damaged(t, route.Name, nil, func(tx pgx.Tx) error {
+				_, err := tx.Exec(ctx, failoverAddEvent, w.Events, `{}`)
 				return err
 			}, func(got *matchResult) {
-				if got.Total.Doubled != 1 || got.Total.Matched != whole.Total.Matched-1 {
+				if got.Total.Doubled != 1 || got.Total.Matched != m.whole.Total.Matched-1 {
 					t.Errorf("%s with its event there twice counts %+v, want one doubled", route.Name, got.Total)
 				}
 			})
 		}
 		if rule.From != "" && route.stored() > 0 {
-			w := first(route.Name)
+			w := m.first(t, route.Name)
 			table, _, _ := strings.Cut(rule.From, " ")
-			damaged(route.Name, nil, func(tx pgx.Tx) error {
-				if err := stageJournal(ctx, tx, writes); err != nil {
+			m.damaged(t, route.Name, nil, func(tx pgx.Tx) error {
+				if err := stageJournal(ctx, tx, m.writes); err != nil {
 					return err
 				}
 				_, err := tx.Exec(ctx, `delete from `+table+` where ctid in (select t.ctid from pg_temp.failover_writes w, `+rule.From+` where w.seq = $1 and `+rule.Named+`)`, w.Seq)
@@ -253,12 +402,22 @@ func checkFailoverMatchOfDamage(t *testing.T, cfg *pgx.ConnConfig, writes []jour
 				}
 			})
 		}
+		t.Logf("%s: route %d of %d, %d kinds of damage", route.Name, i, len(m.whole.Routes), m.matches-before)
 	}
+	m.phase(fmt.Sprintf("damage to the event and row of each route, %d matches of %s", m.matches, m.matching))
+}
 
+func checkFailoverMatchOfOtherDamage(t *testing.T, m *failoverMatched) {
+	t.Helper()
+	ctx := context.Background()
+	first := func(name string) journalWrite {
+		t.Helper()
+		return m.first(t, name)
+	}
 	comment, title, created, read := first(failoverDoubledRoute), first("PATCH /api/v1/issues/{key}"), first("POST /api/v1/issues"), first(failoverDocumentReadRoute)
 	edit, deploy, dismissal, state := first("POST /api/v1/artifacts/{id}/edits"), first("POST /api/v1/deploys"), first("POST /api/v1/me/inbox/dismiss"), first("PUT /api/v1/me/issues/{key}/state")
 	nameless, unruled, unanswered, landed, sharing, reused, opened, otherEdit := comment, comment, comment, comment, created, state, read, edit
-	keyed := slices.DeleteFunc(slices.Clone(whole.matched), func(w journalWrite) bool { return w.Key == "" })
+	keyed := slices.DeleteFunc(slices.Clone(m.whole.matched), func(w journalWrite) bool { return w.Key == "" })
 	if len(keyed) != 2 || !slices.Equal(keyed[0].Events, keyed[1].Events) {
 		t.Fatalf("of the create sent twice under one request key %+v matched, want both sends with one event", keyed)
 	}
@@ -314,7 +473,7 @@ func checkFailoverMatchOfDamage(t *testing.T, cfg *pgx.ConnConfig, writes []jour
 		where e.id = any($1) and e.type = 'artifact.approved'`, review.Events, review.Named["path.id"])
 	copiedAsk := run(`insert into public.asks select (jsonb_populate_record(a, jsonb_build_object('id', $2::text, 'created_at', a.created_at + interval '1 ms'))).* from public.asks a where a.id = $1::uuid`, approval.Named["id"], secondAsk)
 	var spec string
-	if err := inDiscardedTx(ctx, cfg, func(tx pgx.Tx) error {
+	if err := inDiscardedTx(ctx, m.cfg, func(tx pgx.Tx) error {
 		return tx.QueryRow(ctx, `select id::text from public.artifacts where issue_key = $1 and is_primary`, keyed[0].Named["key"]).Scan(&spec)
 	}); err != nil {
 		t.Fatal(err)
@@ -338,9 +497,9 @@ func checkFailoverMatchOfDamage(t *testing.T, cfg *pgx.ConnConfig, writes []jour
 		want   func(matchCount) matchCount
 	}{
 		{name: "a title that no event replaced", damage: retitled, want: missing},
-		{name: "a title that a later event replaced", damage: both(retitled, run(addEvent, title.Events, `{"title":"after"}`)),
+		{name: "a title that a later event replaced", damage: both(retitled, run(failoverAddEvent, title.Events, `{"title":"after"}`)),
 			want: func(c matchCount) matchCount { c.Matched--; c.Replaced++; return c }},
-		{name: "a rank that changed under the title", damage: run(addEvent, title.Events, `{"changed":["rank"]}`), want: func(c matchCount) matchCount { return c }},
+		{name: "a rank that changed under the title", damage: run(failoverAddEvent, title.Events, `{"changed":["rank"]}`), want: func(c matchCount) matchCount { return c }},
 		{name: "two creates that name one key", more: []journalWrite{sharing}, want: func(c matchCount) matchCount { c.Acknowledged++; c.Missing++; return c }},
 		{name: "another create under the same request key", more: []journalWrite{another}, want: func(c matchCount) matchCount { c.Acknowledged++; c.Missing++; return c }},
 		{name: "an edit whose text is there as two versions", damage: run(`insert into public.artifact_versions select (jsonb_populate_record(v, jsonb_build_object('id', gen_random_uuid(), 'number', v.number + 1000))).*
@@ -365,13 +524,13 @@ func checkFailoverMatchOfDamage(t *testing.T, cfg *pgx.ConnConfig, writes []jour
 		{name: "a plan review carried to a later version with no event", damage: copiedReview(`{"version": 1000, "carries_version": 1}`), want: unexplained},
 		{name: "a plan review carried to a later version", damage: both(copiedReview(`{"version": 1000, "carries_version": 1}`), reviewEvent), want: same},
 		{name: "an approval ask that is there twice, with one event", damage: copiedAsk, want: doubled},
-		{name: "an approval ask that is there twice, each with its event", damage: both(copiedAsk, run(addEvent, approval.Events, `{"id": "`+secondAsk+`"}`)), want: doubled},
+		{name: "an approval ask that is there twice, each with its event", damage: both(copiedAsk, run(failoverAddEvent, approval.Events, `{"id": "`+secondAsk+`"}`)), want: doubled},
 		{name: "two marks that name one event", more: []journalWrite{reused}, want: func(c matchCount) matchCount { c.Acknowledged++; c.Missing++; return c }},
 		{name: "an edit and one like it with no answer, there once", more: []journalWrite{otherEdit}, want: addedUnanswered},
-		{name: "an edit and one like it with no answer, there twice", more: []journalWrite{otherEdit}, damage: run(addEvent, edit.Events, `{}`), want: ambiguous},
-		{name: "an edit and one like it with no answer, there three times", more: []journalWrite{otherEdit}, damage: both(run(addEvent, edit.Events, `{}`), run(addEvent, edit.Events, `{}`)),
+		{name: "an edit and one like it with no answer, there twice", more: []journalWrite{otherEdit}, damage: run(failoverAddEvent, edit.Events, `{}`), want: ambiguous},
+		{name: "an edit and one like it with no answer, there three times", more: []journalWrite{otherEdit}, damage: both(run(failoverAddEvent, edit.Events, `{}`), run(failoverAddEvent, edit.Events, `{}`)),
 			want: func(c matchCount) matchCount { c = ambiguous(c); c.Unexplained++; return c }},
-		{name: "a plan review and one like it with no answer, there twice", more: []journalWrite{otherReview}, damage: run(addEvent, review.Events, `{}`), want: ambiguous},
+		{name: "a plan review and one like it with no answer, there twice", more: []journalWrite{otherReview}, damage: run(failoverAddEvent, review.Events, `{}`), want: ambiguous},
 		{name: "an edit whose version is another's", damage: run(`update public.artifact_versions set created_at = created_at + interval '1 ms' where artifact_id = $1::uuid and number = $2::text::int`,
 			edit.Named["path.id"], edit.Named["number"]), want: func(c matchCount) matchCount { return unexplained(missing(c)) }},
 		{name: "a deploy that is there twice", damage: run(`insert into public.deploys (id, repo, program, commit_sha, deployed_at, source, recorded_by)
@@ -398,12 +557,13 @@ func checkFailoverMatchOfDamage(t *testing.T, cfg *pgx.ConnConfig, writes []jour
 		{name: "a write with no answer that left no row", more: []journalWrite{unanswered}, want: func(c matchCount) matchCount { c.Unacknowledged++; c.NoAnswer++; c.WithoutRow++; return c }},
 		{name: "a write with no answer that left a row", more: []journalWrite{landed}, want: func(c matchCount) matchCount { c.Unacknowledged++; c.NoAnswer++; c.WithRow++; return c }},
 	} {
-		damaged(row.name, row.more, row.damage, func(got *matchResult) {
-			if want := row.want(whole.Total); got.Total != want {
+		m.damaged(t, row.name, row.more, row.damage, func(got *matchResult) {
+			if want := row.want(m.whole.Total); got.Total != want {
 				t.Errorf("%s: the match counts %+v, want %+v (missing %+v, doubled %+v)", row.name, got.Total, want, got.Missing, got.Doubled)
 			}
 		})
 	}
+	m.phase(fmt.Sprintf("damage of each other kind, %d matches of %s", m.matches, m.matching))
 }
 
 func TestTheMatchTellsTheServersOwnVersionFromASecondEdit(t *testing.T) {

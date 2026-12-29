@@ -220,7 +220,7 @@ func StoreWriteCallSites() map[string]string {
 		"cmd/dispatch-seed/write_items.go#writeComments":      "cmd/dispatch-seed#TestTheSeedsCommentWriteTakesTheStoreLockOrder",
 		"cmd/dispatch-seed/write_items.go#writeFollowerNodes": "cmd/dispatch-seed#TestTheSeedsFollowerWriteTakesTheStoreLockOrder",
 		"cmd/dispatch-seed/write_items.go#writeMessages":      "cmd/dispatch-seed#TestTheSeedsObjectNodeWritesTakeTheStoreLockOrder",
-		"going/eval/write.go#writeComment":                    "going/eval#TestTheSeededStoreHoldsTheSeed",
+		"refs/comment_insert.go#InsertComment":                "refs#TestACommentsInsertTakesTheStoreLockOrder",
 		// The backfill command's five batches: the blocks, the block references and the comments
 		// written before the store existed, the role and page nodes of the roles the census holds to
 		// one (addressedRoles), and the session nodes of the sessions it holds to one

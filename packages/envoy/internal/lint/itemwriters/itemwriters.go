@@ -107,8 +107,8 @@ const itemOwnerLockRule = "Every writer of a comment, a message, an ask or one o
 // next why their write is safe, and whoever adds an entry writes the reason the entry above
 // theirs is written in - the lock named, and the caller or helper that takes it.
 //
-// Thirty-eight entries take no owner lock - thirteen exceptions, since cmd/dispatch-seed's five
-// loaders share one, going/eval's three writers share another, the migration runners' five
+// Thirty-seven entries take no owner lock - thirteen exceptions, since cmd/dispatch-seed's five
+// loaders share one, going/eval's two writers share another, the migration runners' five
 // writers of their version tables share a third, the broker's hold store's five writers share a
 // fourth, the baseline cut's two writers share a fifth, the relay's two claims share a sixth, the
 // index upkeep's proof harness's eight writers share a seventh and cmd/event-jobs's three share an
@@ -138,7 +138,6 @@ var ItemRowWriters = map[string]map[string]string{
 	"cmd/event-jobs/gitfacts_store.go":     {"insert": eventStoreException},
 	"going/eval/write.go": {
 		"writeEvalAsks": "the offline evaluation seed inserts the owner in the same transaction, so no other writer can see it yet",
-		"writeComment":  "the offline evaluation seed inserts the owner in the same transaction, so no other writer can see it yet",
 		"writeMessages": "the offline evaluation seed inserts the owner in the same transaction, so no other writer can see it yet",
 	},
 	"internal/cipher/natshold/store.go": {
@@ -259,6 +258,9 @@ var ItemRowWriters = map[string]map[string]string{
 	"internal/dispatch/indexupkeep/upkeeptest/cases_tools.go":   {"consumeXIDs": upkeepProofException},
 	"internal/dispatch/outbox/intents_adoption.go": {
 		"adoptAttempt": relayClaimException,
+	},
+	"internal/dispatch/refs/comment_insert.go": {
+		"InsertComment": "the comment's owner lock, taken before the owner is read (store.LockOwner)",
 	},
 	"internal/dispatch/refs/comment_nodes.go": {
 		"Queue": "the owner lock of every comment it names, which each of its callers takes before it " +
