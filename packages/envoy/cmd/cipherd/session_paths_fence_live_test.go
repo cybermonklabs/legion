@@ -4,6 +4,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"maps"
 	"net/http"
 	"reflect"
@@ -118,18 +119,15 @@ func TestASessionWithANewLinkSignsInWithItsTokenUnderANewLabel(t *testing.T) {
 	}
 }
 
-func TestAConnectionFromBeforeANewLinkIsListedUnderItsSessionUntilFromPathEnds(t *testing.T) {
-	t.Parallel()
-	s := newPathStand(t)
-	s.start(t, []string{offersNative}, []string{offersNative})
-	p := s.session(t, "ses_moved")
-	connected := p.admittedOn(t, s.brokers[0], "legacy")
-	cid, err := connected.GetClientID()
+func (s *pathStand) oldLoginIsListedAfterAMove(t *testing.T, number int) bool {
+	t.Helper()
+	p := s.session(t, fmt.Sprintf("ses_moved_%d", number))
+	cid, err := p.admittedOn(t, s.brokers[0], "legacy").GetClientID()
 	if err != nil {
 		t.Fatal(err)
 	}
 	s.giveNewLink(t, s.brokers[0], p.name)
-	there := s.asRead(t, s.brokers[0], p.name, pathAsked{Transfer: moveID(1), From: "legacy", To: "native"})
+	there := s.asRead(t, s.brokers[0], p.name, pathAsked{Transfer: moveID(number), From: "legacy", To: "native"})
 	status, answer := s.ask(t, p.name, there)
 	fromPathEnds := timeOf(answer, "from_path_ends")
 	if status != http.StatusOK || fromPathEnds.IsZero() {
@@ -139,17 +137,28 @@ func TestAConnectionFromBeforeANewLinkIsListedUnderItsSessionUntilFromPathEnds(t
 	listed := slices.Contains(s.listedAs(t, p.name), cid)
 
 	ended := s.ended(t, cid)
-	switch {
-	case ended.Stop.After(fromPathEnds):
-		t.Errorf("the hub ended the login from before the new link at %s, want it by from_path_ends, %s", ended.Stop.UTC(), fromPathEnds)
-	case listed:
-	case ended.Stop.After(asked):
-		t.Errorf("right after the move, at %s, the hub does not list the connection %d under its session, and it lived until %s", asked.UTC(), cid, ended.Stop.UTC())
-	default:
-		t.Logf("the login ended at %s, before the list was asked for at %s, so this run shows no old connection after a move", ended.Stop.UTC(), asked.UTC())
+	if ended.Reason != "Authentication Expired" || ended.Stop.After(fromPathEnds) {
+		t.Fatalf("the hub ended the login from before the new link at %s (%s), want its expiry by from_path_ends, %s", ended.Stop.UTC(), ended.Reason, fromPathEnds)
+	}
+	if !listed && ended.Stop.After(asked) {
+		t.Fatalf("right after the move, at %s, the hub does not list the connection %d under its session, and it lived until %s", asked.UTC(), cid, ended.Stop.UTC())
 	}
 	s.moved(t, p.name, there)
 	if left := s.listedAs(t, p.name); len(left) != 0 {
 		t.Errorf("after from_path_ends the hub still lists the connections %v under the session, want none", left)
 	}
+	return listed
+}
+
+func TestAConnectionFromBeforeANewLinkIsListedUnderItsSessionUntilFromPathEnds(t *testing.T) {
+	t.Parallel()
+	s := newPathStand(t)
+	s.start(t, []string{offersNative}, []string{offersNative})
+	const sessions = 4
+	for number := range sessions {
+		if s.oldLoginIsListedAfterAMove(t, number) {
+			return
+		}
+	}
+	t.Fatalf("the login from before the new link ended before the hub was asked for its list in each of %d sessions", sessions)
 }

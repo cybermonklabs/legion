@@ -5,7 +5,6 @@ package natscallout
 import (
 	"context"
 	"errors"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -78,9 +77,8 @@ func TestAnotherListIsRefusedByTheWordsOfItsParts(t *testing.T) {
 		decision, err := Decide(t.Context(), Deps{Introspect: introspector(s), Paths: onPath(sessionpath.Native), NativeGrant: fixtureNativeGrant,
 			Lists: listAnswer("", differs, nil)}, nil, s.request(t, "nonce"))
 		refused := requirePathRefusal(t, err, "ses_a", labelPathAnotherList)
-		for _, part := range []string{"access", "identity"} {
-			require.Equal(t, slices.Contains(differs, part), strings.Contains(refused.Reason, part), "the reason %q, by the part %s", refused.Reason, part)
-		}
+		_, parts, _ := strings.Cut(refused.Reason, "differs in: ")
+		require.Equal(t, differs, strings.Split(parts, ", "), "the parts that the reason %q names", refused.Reason)
 		require.NotContains(t, refused.Reason, "ACME")
 		require.Equal(t, Decision{}, decision)
 	}
