@@ -346,15 +346,23 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
     if (keyedGaps.has(id)) return;
     keyedGaps.add(id);
     if (host.durableGap === undefined) {
+      const token = ++pendingToken;
       const acceptance = tellGap(
         "retention_gap",
-        undefined,
         () => {
+          if (pendingKeys.get(id) !== token) return;
+          pendingKeys.delete(id);
+        },
+        () => {
+          if (pendingKeys.get(id) !== token) return;
+          pendingKeys.delete(id);
           keyedGaps.delete(id);
+          displayedKeys.delete(id);
         },
         key
       );
-      if (acceptance === "rejected") keyedGaps.delete(id);
+      if (acceptance === "pending") pendingKeys.set(id, token);
+      else if (acceptance === "rejected") keyedGaps.delete(id);
       return;
     }
     try {
@@ -408,6 +416,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
     gapPending = false;
     gapRestored = false;
     gapDisplayQueued = false;
+    for (const keyId of pendingKeys.keys()) keyedGaps.delete(keyId);
     pendingKeys.clear();
     ++gapGeneration;
     troubled.clear();

@@ -955,4 +955,118 @@ describe("keyed gaps", () => {
       expect(shown).toHaveLength(2);
     });
   }
+
+  test("a pending relay key is retried after a different accepted key is displayed", async () => {
+    const pending = Promise.withResolvers<void>();
+    const told: ConsumerGapNotice[] = [];
+    let calls = 0;
+    const writes: ConsumerDeliverySnapshot[] = [];
+    const delivery = createConsumerDelivery({
+      sessionID: SESSION,
+      host: {
+        deliver: () => undefined,
+        gap: (n) => {
+          told.push(n);
+          calls += 1;
+          if (calls === 1) return pending.promise;
+        },
+        log: () => undefined,
+      },
+      publish: () => undefined,
+      ledger: { delivered: () => false, liveFailed: async () => false },
+      persist: (x) => {
+        writes.push(x);
+        return true;
+      },
+      now: () => AT,
+    });
+    delivery.restore({ resume: { stream_id: STREAM, seq: 100 }, follows: {} });
+    delivery.receive(frame(200, true, FIRST));
+    expect(told).toHaveLength(1);
+    expect(told[0]?.key).toEqual(FIRST);
+
+    delivery.registration();
+    delivery.answered(answer(true, SECOND));
+    expect(told).toHaveLength(2);
+    delivery.gapDisplayed();
+
+    const snap = writes.at(-1)!;
+    expect(snap.gap_keys).toEqual([`${STREAM}:${SECOND.sequence}`]);
+
+    const later = setup();
+    later.delivery.restore(snap);
+    later.delivery.registration();
+    later.delivery.answered(answer(true, FIRST));
+    await turn();
+    expect(later.told.map((n) => n.key)).toEqual([FIRST]);
+  });
+
+  test("a pending answer key is retried after stream recreation and display", async () => {
+    const pending = Promise.withResolvers<void>();
+    const told: ConsumerGapNotice[] = [];
+    let calls = 0;
+    const writes: ConsumerDeliverySnapshot[] = [];
+    const delivery = createConsumerDelivery({
+      sessionID: SESSION,
+      host: {
+        deliver: () => undefined,
+        gap: (n) => {
+          told.push(n);
+          calls += 1;
+          if (calls === 1) return pending.promise;
+        },
+        log: () => undefined,
+      },
+      publish: () => undefined,
+      ledger: { delivered: () => false, liveFailed: async () => false },
+      persist: (x) => {
+        writes.push(x);
+        return true;
+      },
+      now: () => AT,
+    });
+    delivery.restore({ resume: { stream_id: STREAM, seq: 100 }, follows: {} });
+    delivery.registration();
+    delivery.answered(answer(true, FIRST));
+    expect(told).toHaveLength(1);
+
+    delivery.registration();
+    delivery.answered({
+      ...answer(true),
+      stream_id: "new-stream",
+      consumer_start: 1,
+    });
+    await turn();
+    delivery.gapDisplayed();
+    expect(told).toHaveLength(2);
+
+    const snap = writes.at(-1)!;
+    expect(snap.gap_keys).toBeUndefined();
+
+    const later = setup();
+    later.delivery.restore(snap);
+    later.delivery.registration();
+    later.delivery.answered(answer(true, FIRST));
+    await turn();
+    expect(later.told.map((n) => n.key)).toEqual([FIRST]);
+  });
+
+  test("an accepted relay key is suppressed after display and restart", async () => {
+    const writes: ConsumerDeliverySnapshot[] = [];
+    const { delivery, told } = setup();
+    delivery.restore({ resume: { stream_id: STREAM, seq: 100 }, follows: {} });
+    delivery.receive(frame(200, true, FIRST));
+    expect(told).toHaveLength(1);
+
+    delivery.gapDisplayed();
+    const snap = delivery.snapshot();
+    expect(snap.gap_keys).toEqual([`${STREAM}:${FIRST.sequence}`]);
+
+    const later = setup();
+    later.delivery.restore(snap);
+    later.delivery.registration();
+    later.delivery.answered(answer(true, FIRST));
+    await turn();
+    expect(later.told).toHaveLength(0);
+  });
 });
