@@ -102,6 +102,8 @@ var GateReaderAcceptanceAtForTest = (*GateReader).acceptanceAt
 
 func GateReaderFaultsForTest(v *GateReader) *map[string]error { return &v.faults }
 
+var GateReaderResultsOfChecksForTest = (*GateReader).resultsOfChecks
+
 var GateReaderStoredGateHeadForTest = (*GateReader).storedGateHead
 
 func GateReaderWorkerForTest(v *GateReader) **conflicts.Client { return &v.worker }

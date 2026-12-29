@@ -4,9 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -33,13 +36,13 @@ func windowReadAt(t *testing.T, ctx context.Context, pool *store.Pool) (readAt, 
 
 // The repair pass stamps a repository's read_at, the time the window's state is current as of,
 // with the pass's start, only where the delivery durable is bound and its acknowledgement floor has
-// reached the stream's last sequence at that start (every event published before it applied) and
-// every read the repository owed was made: the window then gives way (mergewindow.GitHubReadBound)
-// while its events stall or its owed reads outlast the bound, as it did when a complete read
-// failed. A floor one short of that sequence stamps nothing, however briefly the durable lags; a
-// floor past it stamps, though more messages came since, which no empty queue at one instant could
-// show. More owed than the bound (windowRepairReads) reads the bound, the longest owed first, and
-// stamps nothing.
+// reached the stream's last sequence at that start (every event published before it applied): the
+// window then gives way (mergewindow.GitHubReadBound) while its events stall. A floor one short of
+// that sequence stamps nothing, however briefly the durable lags; a floor past it stamps, though
+// more messages came since, which no empty queue at one instant could show. More owed than the
+// bound (windowRepairReads) reads the bound, the longest owed first, and still stamps: a read still
+// owed makes only its own pull request unread, once it has been owed for longer than the bound
+// (mergewindow.PullRequest.ReadOwedSince).
 func TestTheRepairPassStampsReadAtOnlyWhileTheWindowsEventsAreCaughtUp(t *testing.T) {
 	t.Parallel()
 	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
@@ -97,8 +100,8 @@ func TestTheRepairPassStampsReadAtOnlyWhileTheWindowsEventsAreCaughtUp(t *testin
 		t.Errorf("after a pass with %d owed: %d still owed and %d direct queries, want 5 left and the bound's %d queries",
 			windowRepairReads+5, owed, queries, (windowRepairReads+19)/20)
 	}
-	if bounded, _ := windowReadAt(t, ctx, r.pool); !bounded.Equal(current) {
-		t.Errorf("read_at after a pass that left reads owed = %s, want it left at %s", bounded, current)
+	if bounded, _ := windowReadAt(t, ctx, r.pool); !bounded.After(current) {
+		t.Errorf("read_at after a caught-up pass that left reads owed = %s, want it past %s", bounded, current)
 	}
 }
 
@@ -151,83 +154,121 @@ func TestTheCaughtUpRuleReadsEachStateOfTheDurable(t *testing.T) {
 	}
 }
 
-// A complete read after a push moved the base that leaves an open pull request with no mergeable
-// answer, GitHub still computing the merges, owes another complete read: the merge bot takes a
-// pull request only where GitHub reads it mergeable at its head, and an UNKNOWN keeps no answer.
-// The next pass reads the repository whole again, and goes on while the answers are missing, at
-// most windowUnknownReads passes in a row at that base; once GitHub answers, no pass reads it whole
-// again. A read at no base move owes none: a pull request GitHub leaves unanswered then is one more
-// reads cannot help. The run counts for its base, so a second base move, its pull request still
-// unanswered after the first run used its reads, gets a run of its own.
-//
-// Fails where an unknown answer owes nothing: the pass after the first reads no list. Fails where
-// the run does not count for its base: the second base move gets no retries.
-func TestAnUnknownMergeableAnswerOwesAnotherCompleteRead(t *testing.T) {
+// A repository whose events all applied, at a repair pass that owes more reads than its bound
+// (windowRepairReads), is still read: the window does not give way, "GitHub not read since …", only
+// because a pull request's owed read waits for the next pass. Seen in legion on 2026-12-30 (check
+// run 162963642618 on #15268): passes from 01:47Z to 01:57Z each repaired, complete and caught up,
+// and the window gave way at the bound after its last whole read. The row at 5 owed is the control.
+// A read owed for longer than the bound is unread only for its own pull request, naming since
+// when, beside 44 reads owed for less; a peer it might outrank carries that fact as a peer's.
+func TestMoreOwedReadsThanTheRepairBoundDoNotMakeTheWindowGiveWay(t *testing.T) {
 	t.Parallel()
-	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
-	ctx := t.Context()
-	r.WithEventFeed(caughtUpFeed())
-	fake.mu.Lock()
-	fake.pulls = []map[string]any{windowTestPull(7, "main")}
-	fake.direct[7] = windowTestPull(7, "main")
-	fake.pulls[0]["mergeable"] = "UNKNOWN"
-	fake.mu.Unlock()
-	if err := r.Repair(ctx); err != nil {
-		t.Fatalf("the cold start: %v", err)
-	}
-	run := func(move string, moveBase func()) {
-		t.Helper()
-		moveBase()
-		before := windowGitHubReadsOf(fake).lists
-		if err := r.Repair(ctx); err != nil {
-			t.Fatalf("%s: the read after the base move: %v", move, err)
-		}
-		lists := windowGitHubReadsOf(fake).lists
-		if lists != before+1 {
-			t.Fatalf("%s: the pass after the base move read the list %d times, want once", move, lists-before)
-		}
-		for pass := 1; pass <= windowUnknownReads; pass++ {
+	for _, owed := range []int{5, windowRepairReads + 5} {
+		t.Run(fmt.Sprintf("%d owed", owed), func(t *testing.T) {
+			t.Parallel()
+			r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+			ctx := t.Context()
+			r.WithEventFeed(caughtUpFeed())
 			if err := r.Repair(ctx); err != nil {
-				t.Fatalf("%s: the pass after %d unknown answers: %v", move, pass, err)
+				t.Fatalf("the cold start: %v", err)
 			}
-			if got, want := windowGitHubReadsOf(fake).lists, lists+pass; got != want {
-				t.Fatalf("%s: after %d passes the window read the list %d times, want %d: each unknown answer owes another complete read", move, pass, got, want)
+			if _, err := r.pool.Exec(ctx, `update merge_window_repositories
+				set read_at = clock_timestamp() - $1::interval, github_readiness_complete_at = clock_timestamp()
+				where repo = 'acme/widgets'`, mergewindow.GitHubReadBound+time.Minute); err != nil {
+				t.Fatal(err)
 			}
+			fake.mu.Lock()
+			for n := 100; n < 100+owed; n++ {
+				fake.direct[n] = windowTestPull(n, "main")
+			}
+			fake.mu.Unlock()
+			for n := 100; n < 100+owed; n++ {
+				if err := oweWindowRepair(ctx, r.pool, "acme/widgets", n, windowRepairMarker); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := r.Repair(ctx); err != nil {
+				t.Fatalf("the repair pass with %d owed: %v", owed, err)
+			}
+			var now time.Time
+			if err := r.pool.QueryRow(ctx, `select clock_timestamp()`).Scan(&now); err != nil {
+				t.Fatal(err)
+			}
+			s, err := windowAttributor().LoadWindowSnapshot(ctx, r.pool, "acme/widgets", now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if s.GiveWay || strings.HasPrefix(s.Unread, "GitHub not read") {
+				t.Fatalf("after a caught-up repair pass with %d owed the window gives way %t, unread %q", owed, s.GiveWay, s.Unread)
+			}
+		})
+	}
+	t.Run("one stale beside 44 fresh", func(t *testing.T) {
+		t.Parallel()
+		r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+		ctx := t.Context()
+		r.WithEventFeed(caughtUpFeed())
+		fake.mu.Lock()
+		for n := 100; n < 145; n++ {
+			fake.pulls = append(fake.pulls, windowTestPull(n, "main"))
+		}
+		fake.mu.Unlock()
+		for n := 100; n < 145; n++ {
+			seedWindowHead(t, ctx, r.pool, "acme/widgets", n, "main")
 		}
 		if err := r.Repair(ctx); err != nil {
-			t.Fatalf("%s: the pass past the bound: %v", move, err)
+			t.Fatalf("the cold start: %v", err)
 		}
-		if got, want := windowGitHubReadsOf(fake).lists, lists+windowUnknownReads; got != want {
-			t.Errorf("%s: past %d unknown reads in a row the window read the list %d times, want %d: the reads are bounded", move, windowUnknownReads, got, want)
+		for n := 100; n < 145; n++ {
+			if err := oweWindowRepair(ctx, r.pool, "acme/widgets", n, windowRepairMarker); err != nil {
+				t.Fatal(err)
+			}
 		}
-	}
-	run("the first base move, a push event's", func() {
-		if _, err := r.pool.Exec(ctx, `update merge_window_repositories set base_moved_at = clock_timestamp() where repo = 'acme/widgets'`); err != nil {
+		const stale = 120
+		if _, err := r.pool.Exec(ctx, `update merge_window_repairs set owed_at = clock_timestamp() - $1::interval
+			where repo = 'acme/widgets' and number = $2`, mergewindow.GitHubReadBound+time.Minute, stale); err != nil {
 			t.Fatal(err)
 		}
+		var now time.Time
+		if err := r.pool.QueryRow(ctx, `update merge_window_repositories set github_readiness_complete_at = clock_timestamp()
+			where repo = 'acme/widgets' returning clock_timestamp()`).Scan(&now); err != nil {
+			t.Fatal(err)
+		}
+		s, err := windowAttributor().LoadWindowSnapshot(ctx, r.pool, "acme/widgets", now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s.GiveWay || s.Unread != "" {
+			t.Fatalf("one stale owed read made the window give way %t, unread %q", s.GiveWay, s.Unread)
+		}
+		for _, p := range s.PullRequests {
+			if (p.ReadOwedSince != nil) != (p.Number == stale) {
+				t.Errorf("#%d has a read owed since %v; want only #%d past the bound", p.Number, p.ReadOwedSince, stale)
+			}
+		}
+		own := fmt.Sprintf("the GitHub facts of #%d, not read since ", stale)
+		judged := 0
+		for _, h := range mergewindow.Evaluate(s, nil).Heads {
+			for _, v := range h.PullRequests {
+				if v.Number < 100 || v.Number >= 145 {
+					continue
+				}
+				judged++
+				for _, fact := range v.Unread {
+					if strings.Contains(fact, "not read since") && !strings.HasPrefix(fact, own) {
+						t.Errorf("#%d is unread for %q; want an owed read named only for #%d", v.Number, fact, stale)
+					}
+				}
+				if v.Number == stale && (v.Kind != mergewindow.NotJudged ||
+					!slices.ContainsFunc(v.Unread, func(fact string) bool { return strings.HasPrefix(fact, own) })) {
+					t.Errorf("#%d is %v, unread %q; want Not judged for its owed read", v.Number, v.Kind, v.Unread)
+				}
+			}
+		}
+		if judged != 45 {
+			t.Fatalf("the window judged %d of the 45 pull requests", judged)
+		}
 	})
-	run("the second base move, found by the queue read", func() {
-		fake.mu.Lock()
-		fake.base = "base-2"
-		fake.mu.Unlock()
-	})
-
-	fake.mu.Lock()
-	fake.pulls[0]["mergeable"] = "MERGEABLE"
-	fake.mu.Unlock()
-	if _, err := r.pool.Exec(ctx, `update merge_window_repositories set mergeable_unknown_reads = 1 where repo = 'acme/widgets'`); err != nil {
-		t.Fatal(err)
-	}
-	if err := r.Repair(ctx); err != nil {
-		t.Fatalf("the pass that answers: %v", err)
-	}
-	answered := windowGitHubReadsOf(fake).lists
-	if err := r.Repair(ctx); err != nil {
-		t.Fatalf("the pass after the answer: %v", err)
-	}
-	if got := windowGitHubReadsOf(fake).lists; got != answered {
-		t.Errorf("after GitHub answered MERGEABLE the next pass read the list %d more times, want none", got-answered)
-	}
 }
 
 // Each way events of the window's stream can be lost before the window applies them records a gap,

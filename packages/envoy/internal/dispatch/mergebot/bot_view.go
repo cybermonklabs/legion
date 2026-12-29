@@ -68,7 +68,7 @@ type takeRead struct {
 	records []string
 }
 
-func (v View) takeDigest(s mergewindow.Snapshot, pr mergewindow.PullRequest) (digest [sha256.Size]byte, ok bool) {
+func (v View) takeDigest(s mergewindow.Snapshot, pr mergewindow.PullRequest, base string) (digest [sha256.Size]byte, ok bool) {
 	if s.Bot == nil {
 		return digest, false
 	}
@@ -77,11 +77,9 @@ func (v View) takeDigest(s mergewindow.Snapshot, pr mergewindow.PullRequest) (di
 		EventCI       bool
 		PullRequest   mergewindow.PullRequest
 		Base          string
-		Required      []string
 		DefaultBranch string
-		ApprovalCheck mergewindow.ApprovalCheck
 		Revision      string
-	}{v.Bot.Modes.Of(s.Repo), s.EventCIEvidence, pr, mergewindow.BaseHeads(s)[pr.BaseRef], s.RequiredChecks, s.DefaultBranch, s.ApprovalCheck, s.Bot.Revisions[pr.Number]})
+	}{v.Bot.Modes.Of(s.Repo), s.EventCIEvidence, pr, base, s.DefaultBranch, s.Bot.Revisions[pr.Number]})
 	if err != nil {
 		return digest, false
 	}
@@ -255,16 +253,16 @@ func (c *TakeCache) forgetClosed(s mergewindow.Snapshot) {
 // WouldTake reads the issue's results under the tester of a new staging, as the staging read does:
 // under the build tester a check the staging run proves (IssueResults.GroupTargets) is due from
 // that run and does not fail pr.
-func (v View) WouldTake(ctx context.Context, s mergewindow.Snapshot, pr mergewindow.PullRequest) mergewindow.BotTake {
+func (v View) WouldTake(ctx context.Context, s mergewindow.Snapshot, pr mergewindow.PullRequest, base string) mergewindow.BotTake {
 	if s.Bot != nil && slices.Contains(s.Bot.Excluded, mergewindow.HeadRef{Number: pr.Number, Head: pr.Head}) {
 		return mergewindow.BotTake{}
 	}
-	r := readyAtSnapshot(pr, nil, IssueResults{Read: true}, s)
+	r := readyBeforeIssue(pr, nil, s.DefaultBranch, base, s.Producer.DispatchApp)
 	if !r.Ready {
 		return takeOf(r, pr)
 	}
 	key := takeKey{repo: s.Repo, number: pr.Number}
-	digest, cached := v.takeDigest(s, pr)
+	digest, cached := v.takeDigest(s, pr, base)
 	cached = cached && v.Takes != nil
 	records := v.Records
 	if s.EventCIEvidence {
@@ -282,7 +280,7 @@ func (v View) WouldTake(ctx context.Context, s mergewindow.Snapshot, pr mergewin
 	tester, err := v.Bot.newStagingTester()
 	var results IssueResults
 	if err == nil {
-		results, err = v.Bot.readIssueForTester(ctx, s.Repo, s.EventCIEvidence, pr, pr.Head, mergewindow.BaseHeads(s)[pr.BaseRef], tester, ownCI)
+		results, err = v.Bot.readIssueForTester(ctx, s.Repo, s.EventCIEvidence, pr, pr.Head, base, tester, ownCI)
 	}
 	if err != nil {
 		v.Bot.log().Warn("dispatch: merge bot: read the issue's results for the merge window", "repo", s.Repo, "number", pr.Number,
@@ -292,7 +290,7 @@ func (v View) WouldTake(ctx context.Context, s mergewindow.Snapshot, pr mergewin
 	if v.Takes != nil {
 		v.Takes.noteRead(key, pr.Head, results.RecordKeys)
 	}
-	take := takeOf(readyAtSnapshot(pr, nil, results, s), pr)
+	take := takeOf(refusedOnMissingCIRecord(readyWithIssue(pr, results)), pr)
 	if cached && take.Unread == "" && len(results.RecordUndecided) == 0 && !restsOnCIStoppedAtLimit(results) {
 		if records == nil && results.DependsOnCI {
 			v.Takes.keep(key, takeAnswer{digest: digest, reread: true, ownCI: cmp.Or(results.CI, ownCI)})
@@ -324,8 +322,6 @@ func takeOf(r Readiness, pr mergewindow.PullRequest) mergewindow.BotTake {
 		return mergewindow.BotTake{Take: true}
 	case r.Reason == LeftOutFactNotRead:
 		return mergewindow.BotTake{Unread: fmt.Sprintf("the %s of #%d", factWords(r.Fact), pr.Number), ResultsUnread: r.Fact == LeftOutFactIssueResults}
-	case r.Reason == LeftOutNotMergeable && pr.Mergeable == mergewindow.MergeableUnknown:
-		return mergewindow.BotTake{Unread: mergewindow.PendingMergeability(pr.Number)}
 	}
 	return mergewindow.BotTake{}
 }

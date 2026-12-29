@@ -62,7 +62,7 @@ func TestWindowIssueFromExternalLink(t *testing.T) {
 
 	t.Run("a link added and then removed", func(t *testing.T) {
 		t.Parallel()
-		r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+		r, fake := newWindowVerdictReconcile(t)
 		ctx, pool := t.Context(), r.pool
 		seedIssueLinkWindow(t, ctx, pool, "")
 		fake.mu.Lock()

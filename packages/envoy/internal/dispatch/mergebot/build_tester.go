@@ -663,7 +663,7 @@ func (b *Bot) endBuildFailure(ctx context.Context, s Staging, push StagingPush, 
 		if reason == "" {
 			reason = "the failed targets do not identify a unique responsible member of this unit"
 		}
-		return stagingCAS(b.Stagings.EndUnknownStaging(ctx, s.Repo, s.ID, push.N, push.Run, reason, b.endMode(s)))
+		return stagingCAS(b.Stagings.EndUnknownStaging(ctx, s.Repo, s.ID, push.N, push.Run, reason, b.endMode(s), b.departureIssueChanges(s)))
 	}
 	return b.endStaging(ctx, s, push.N, push.Run, StagingSplits, nil, halves)
 }

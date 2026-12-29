@@ -64,7 +64,6 @@ type bootConfig struct {
 	MergeBotBroker                brokertokens.Config
 	MergeGroupCancels             []mergecancel.Entry
 	CancelApp                     *auth.AppConfig
-	MergeWindowApprovalCheck      mergewindow.ApprovalCheck
 	IdentityHeader                string
 	IAPAudience                   string
 	IAPKeySetURL                  string

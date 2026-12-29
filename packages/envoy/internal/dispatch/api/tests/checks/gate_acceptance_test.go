@@ -24,7 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
@@ -236,6 +235,7 @@ func TestTheMergeBotRequiresAcceptanceAndAnOpenDesignGateOnALegionBranch(t *test
 			r.Head(t, 70, branch, head, nil)
 			pr := gatePullRequest(r.issue, head, 70)
 			pr.HeadRef = branch
+			mergewindowtest.SetGitHubInputs(&pr, r.base)
 			snapshot := mergewindow.Snapshot{Repo: r.repo, DefaultBranch: "main", BaseSHA: r.base, PullRequests: []mergewindow.PullRequest{pr}}
 			pool := api.ServerDepsForTest(r.served).Store.Pool
 			view := mergebot.View{Bot: &mergebot.Bot{
@@ -251,7 +251,7 @@ func TestTheMergeBotRequiresAcceptanceAndAnOpenDesignGateOnALegionBranch(t *test
 			}
 			check := func(state string, want bool) {
 				t.Helper()
-				got := view.WouldTake(t.Context(), snapshot, pr)
+				got := view.WouldTake(t.Context(), snapshot, pr, r.base)
 				if got.Take != want || got.Unread != "" {
 					t.Errorf("%s: would take = %+v; want %t and fully read", state, got, want)
 				}
@@ -589,27 +589,20 @@ func TestTheMergeBotLeavesOutAHeadWhenItsAcceptanceReadFails(t *testing.T) {
 	}
 	results, readErr := r.gate.ResultsAt(t.Context(), r.issue, head, r.repo, r.base, 70)
 
-	priority := 1
-	own := deliveryrank.Base{Issue: r.issue, Project: "GATE", Board: "a"}
-	pr := mergewindow.PullRequest{Number: 70, Head: head, FactsHead: head, ChecksHead: head, HeadRef: "b70", BaseRef: "main",
-		Approvals:        []mergewindow.Approval{{Reviewer: "alice", Commit: head}},
-		SuccessfulChecks: []string{mergebot.CIOKCheck, "pr-title", "private-names"}, Mergeable: mergewindow.MergeableYes,
-		Rank: mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: r.issue, Project: "GATE", Priority: &priority, BoardRank: "a",
-			Ranked: deliveryrank.Ranked{Own: own, Effective: own}}}
+	pr := gatePullRequest(r.issue, head, 70)
+	mergewindowtest.SetGitHubInputs(&pr, r.base)
 	var passAt time.Time
 	if err := pool.QueryRow(t.Context(), `select clock_timestamp()`).Scan(&passAt); err != nil {
 		t.Fatal(err)
 	}
-	now := passAt
 	records := mergebotstore.New(pool)
 	var logged logtest.Buffer
 	bot := &mergebot.Bot{Modes: mergebot.Modes{r.repo: mergebot.ModePrint}, GroupSizes: mergebot.GroupSizes{r.repo: 4},
-		Store: records, Results: r.gate.ResultsAt, Now: func() time.Time { return now },
+		Store: records, Results: r.gate.ResultsAt, Now: func() time.Time { return passAt },
 		Log: slog.New(slog.NewJSONHandler(&logged, nil))}
-	bot.OnEvaluation(t.Context(), r.repo, mergewindow.Snapshot{Repo: r.repo, DefaultBranch: "main", BaseSHA: r.base,
+	bot.OnEvaluation(t.Context(), r.repo, mergewindow.Snapshot{Repo: r.repo, DefaultBranch: "main", BaseSHA: r.base, GitHubReadinessCompleteAt: &passAt,
 		PullRequests: []mergewindow.PullRequest{pr}}, mergewindow.Evaluation{PassAt: passAt, Judgement: storetest.Judgement(t, pool, passAt),
 		Admissions: []mergewindow.Admission{{Number: 70, Head: head, Kind: mergewindow.Free}}})
-	now = now.Add(mergebot.ActiveFor + time.Second)
 	bot.Step(t.Context())
 	group, held, err := records.LastGroup(t.Context(), r.repo)
 	if err != nil || !held || len(group.Members) != 0 || len(group.LeftOut) != 1 ||

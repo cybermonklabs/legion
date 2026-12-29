@@ -24,9 +24,6 @@ func TestWindowGraphQLRequestBytes(t *testing.T) {
 		first     string
 		call      func(context.Context, *WindowReconcile, *windowPassCost)
 	}{
-		{name: "code owners", variables: []string{`{"a":"base:.github/CODEOWNERS","b":"base:CODEOWNERS","c":"base:docs/CODEOWNERS","name":"widgets","owner":"acme","root":"base"}`}, call: func(ctx context.Context, r *WindowReconcile, cost *windowPassCost) {
-			_, _ = r.readCodeOwnersFile(ctx, repo, "base", cost)
-		}},
 		{name: "queue event", variables: []string{`{"number":7,"owner":"acme","repo":"widgets","type":"ENQUEUED_EVENT"}`}, call: func(ctx context.Context, r *WindowReconcile, _ *windowPassCost) {
 			_, _ = windowQueueEventAt(ctx, r.github, repo.full, 7, "ENQUEUED_EVENT", "EnqueuedEvent")
 		}},
@@ -41,13 +38,6 @@ func TestWindowGraphQLRequestBytes(t *testing.T) {
 		}},
 		{name: "readiness batch", variables: []string{numbered}, call: func(ctx context.Context, r *WindowReconcile, cost *windowPassCost) {
 			_, _ = r.readReadinessBatch(ctx, windowReadinessRepo{windowRepo: repo}, numbers, nil, cost)
-		}},
-		{name: "mergeability batch", variables: []string{numbered}, call: func(ctx context.Context, r *WindowReconcile, cost *windowPassCost) {
-			targets := make([]windowMergeableTarget, len(numbers))
-			for i, number := range numbers {
-				targets[i] = windowMergeableTarget{repo: repo.full, number: number, head: "head"}
-			}
-			_ = r.readMergeableTargets(ctx, repo, targets, cost)
 		}},
 		{name: "queue pages", variables: []string{`{"cursor":null,"name":"widgets","owner":"acme"}`, `{"cursor":"next","name":"widgets","owner":"acme"}`}, first: `{"data":{"repository":{"nameWithOwner":"acme/widgets","defaultBranchRef":{"name":"main","target":{"oid":"base"}},"mergeQueue":{"entries":{"pageInfo":{"hasNextPage":true,"endCursor":"next"},"nodes":[]}}}}}`, call: func(ctx context.Context, r *WindowReconcile, cost *windowPassCost) {
 			_, _ = r.readQueueForCoverage(ctx, repo, cost)

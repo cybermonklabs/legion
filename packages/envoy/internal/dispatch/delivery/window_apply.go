@@ -50,7 +50,6 @@ const (
 	windowRepairHeadMoved     = "head_moved"
 	windowRepairNotApplied    = "not_applied"
 	windowRepairMalformed     = "malformed"
-	windowRepairMergeable     = "mergeable"
 )
 
 const windowRepairOwedAgain = `on conflict (repo, number) do update set owed_at = merge_window_repairs.owed_at + interval '1 microsecond'`
@@ -354,7 +353,7 @@ func (in *Intake) applyWindow(ctx context.Context, envelope *contracts.Envelope,
 		return nil
 	}
 	queueAt := windowQueueMoveAt(ctx, in.github, in.windowLog(), source)
-	return applyWindowSource(ctx, in.pool, in.windowCI, in.attributor.approvalCheck, in.windowLog(), source, queueAt)
+	return applyWindowSource(ctx, in.pool, in.windowCI, in.windowLog(), source, queueAt)
 }
 
 func windowQueueMoveAt(ctx context.Context, github *githubapp.Client, log *slog.Logger, source windowSource) *time.Time {
@@ -377,8 +376,8 @@ func windowQueueMoveAt(ctx context.Context, github *githubapp.Client, log *slog.
 	return &at
 }
 
-func applyWindowSource(ctx context.Context, pool *store.Pool, ci CIRecords, check mergewindow.ApprovalCheck, log *slog.Logger, source windowSource, queueAt *time.Time) error {
-	err := applyWindowSourceTx(ctx, pool, ci, check, log, source, queueAt)
+func applyWindowSource(ctx context.Context, pool *store.Pool, ci CIRecords, log *slog.Logger, source windowSource, queueAt *time.Time) error {
+	err := applyWindowSourceTx(ctx, pool, ci, log, source, queueAt)
 	if branch, moved := windowPushMovesBase(source.p); moved && source.p["kind"] == "push" && errors.Is(err, errWindowNotRecorded) {
 		return &windowBaseMoveOwed{ref: branch, err: err}
 	}
@@ -394,7 +393,7 @@ func (e *windowBaseMoveOwed) Error() string { return e.err.Error() }
 
 func (e *windowBaseMoveOwed) Unwrap() error { return e.err }
 
-func applyWindowSourceTx(ctx context.Context, pool *store.Pool, ci CIRecords, check mergewindow.ApprovalCheck, log *slog.Logger, source windowSource, queueAt *time.Time) error {
+func applyWindowSourceTx(ctx context.Context, pool *store.Pool, ci CIRecords, log *slog.Logger, source windowSource, queueAt *time.Time) error {
 	tx, err := duty.BeginFenced(ctx, pool, pgx.TxOptions{})
 	if err != nil {
 		return fmt.Errorf("%w: %w", errWindowNotRecorded, err)
@@ -407,7 +406,7 @@ func applyWindowSourceTx(ctx context.Context, pool *store.Pool, ci CIRecords, ch
 	if !claimed {
 		return nil
 	}
-	if err := writeWindowSource(ctx, tx, ci, check, log, source, queueAt); err != nil {
+	if err := writeWindowSource(ctx, tx, ci, log, source, queueAt); err != nil {
 		if errors.Is(err, errWindowMalformed) {
 			return err
 		}
@@ -422,7 +421,7 @@ func applyWindowSourceTx(ctx context.Context, pool *store.Pool, ci CIRecords, ch
 	return nil
 }
 
-func writeWindowSource(ctx context.Context, tx pgx.Tx, ci CIRecords, check mergewindow.ApprovalCheck, log *slog.Logger, source windowSource, queueAt *time.Time) error {
+func writeWindowSource(ctx context.Context, tx pgx.Tx, ci CIRecords, log *slog.Logger, source windowSource, queueAt *time.Time) error {
 	if source.owes != "" || source.readinessStatus != nil || source.p["kind"] == "policy" {
 		if err := invalidateWindowReadiness(ctx, tx, source); err != nil {
 			return err
@@ -437,10 +436,10 @@ func writeWindowSource(ctx context.Context, tx pgx.Tx, ci CIRecords, check merge
 	if err != nil {
 		return err
 	}
-	if _, err := recordWindowFields(ctx, tx, repos, source.p, source.fields, check); err != nil {
+	e := windowEnvelope{repo: source.repo, p: source.p, fields: source.fields}
+	if _, err := recordWindowFields(ctx, tx, e); err != nil {
 		return err
 	}
-	e := windowEnvelope{repo: source.repo, p: source.p, fields: source.fields}
 	created, err := lockChecksFacts(ctx, tx, e)
 	if err != nil {
 		return err
@@ -458,9 +457,6 @@ func writeWindowSource(ctx context.Context, tx pgx.Tx, ci CIRecords, check merge
 		if err := writeWindowEvent(ctx, tx, source.repo, event); err != nil {
 			return err
 		}
-	}
-	if err := oweWindowMergeable(ctx, tx, e); err != nil {
-		return err
 	}
 	return oweWindowOverdue(ctx, tx, e, created)
 }
@@ -480,25 +476,6 @@ func lockChecksFacts(ctx context.Context, tx pgx.Tx, e windowEnvelope) (bool, er
 		return false, nil
 	}
 	return err == nil, err
-}
-
-func oweWindowMergeable(ctx context.Context, tx pgx.Tx, e windowEnvelope) error {
-	if e.p["kind"] != "pr" || e.p["state"] != "open" {
-		return nil
-	}
-	number, err := strconv.Atoi(e.p["number"])
-	if err != nil || number <= 0 {
-		return nil
-	}
-	_, err = tx.Exec(ctx, `
-		insert into merge_window_repairs (repo, number, reason, owed_at)
-		select f.repo, f.number, $3, clock_timestamp() from pull_request_window_facts f
-		where f.repo = $1 and f.number = $2
-			and not (f.mergeable_head is not distinct from f.head_sha and f.mergeable_base_ref is not distinct from f.stack_base)
-			and not (f.conflicting_head is not distinct from f.head_sha and f.conflicting_base_ref is not distinct from f.stack_base)
-		`+windowRepairOwedAgain,
-		e.repo, number, windowRepairMergeable)
-	return err
 }
 
 func oweWindowOverdue(ctx context.Context, tx pgx.Tx, e windowEnvelope, created bool) error {
