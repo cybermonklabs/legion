@@ -37,6 +37,7 @@ CLUSTER = [
 # keep
 LOGIN = [
     "TestALargeRequestIsDroppedBesideASignIn",
+    "TestLoginLengthDiffersBetweenCopiesThatSignInTogether",
     "TestLoginLengthDrawsFromTimeLeft",
     "TestLoginLengthLogsATokenWithLessThanTwoMinutesLeft",
     "TestLoginLevelLoopAnswersARequestThatWaitsWhileItReadsTheRefusal",

@@ -171,6 +171,29 @@ func TestLoginLengthDrawsFromTimeLeft(t *testing.T) {
 	}
 }
 
+func TestLoginLengthDiffersBetweenCopiesThatSignInTogether(t *testing.T) {
+	t.Parallel()
+	now := time.Now().Truncate(time.Second)
+	keys := testnats.NewCalloutKeys(t)
+	wire := newAuthWire(t, keys)
+	url := testnats.StartWithCallout(t, keys, wire.static)
+	wire.listen(t, url)
+	settings := serviceSettings(t, url, keys)
+	settings.Services = holdServices
+	startServiceWith(t, settings, Deps{Now: func() time.Time { return now }, ServiceToken: serviceTokens(map[string]platformToken{
+		"daemon": {account: daemonAccount, issued: now, expiry: now.Add(time.Hour)},
+	})}, Decide)
+	lengths := map[int64]bool{}
+	for range 8 {
+		request, user := wire.login(t, connectWithPassword(t, url, natscred.ServiceUser, "daemon"))
+		length := user.Expires - request.IssuedAt
+		require.GreaterOrEqual(t, length, int64(630))
+		require.LessOrEqual(t, length, int64(900))
+		lengths[length] = true
+	}
+	require.Greater(t, len(lengths), 1, "eight logins of one service all last %v seconds", lengths)
+}
+
 func TestLoginLengthLogsATokenWithLessThanTwoMinutesLeft(t *testing.T) {
 	t.Parallel()
 	now := time.Now().Truncate(time.Second)

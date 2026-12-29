@@ -237,6 +237,9 @@ The auth service draws each login's length evenly between 70 and 100 percent of 
 With less than two minutes left the login gets all that is left, without a draw.
 A token that can end before the latest feasible user end requires a later token in the file, even past the nominal user-renewal boundary.
 The credential selected by that check is the one presented to CONNECT.
+The file has to hold the later token at least 9.5 minutes before the old one ends, or the reader can lose part of its five-minute margin.
+With less than 4.5 minutes, a login can end before the later token is there: the hub then closes the connection, and the reader has a gap until it is connected again.
+The kubelet renews a projected token when 80 percent of its life has passed: about 12 minutes before the end of a one-hour token, and about 4 minutes before the end of a 20-minute one.
 Lame-duck renewal does not wait for a later file token.
 While a connection lives, the reader starts its attempts to replace it at least 5 seconds apart.
 The first attempt after that connection's server announces its shutdown (a lame-duck notice) does not wait for those 5 seconds.
