@@ -470,6 +470,8 @@ test.each(cases)('GitHub card comparison %s', (name) => inABrowser(async () => {
           act(() => window.dispatchEvent(new Event('focus')));
           await at(119_000);
           focusedVerdict = inspect().checks;
+          await at(130_000);
+          notice(A, 'open');
         }
         break;
       case 'residual-1':
@@ -561,7 +563,12 @@ test.each(cases)('GitHub card comparison %s', (name) => inABrowser(async () => {
       expect(intermediate?.checks).toBe('failure');
       expect(end.checks).toBe('failure');
     }
-    if (!baseline && name === 'whole-then-focus') expect(focusedVerdict).toBe('failure');
+    if (!baseline && name === 'whole-then-focus') {
+      expect(focusedVerdict).toBe('failure');
+      const later = listReads().filter((hit) => hit.at >= started + 100_000);
+      expect(later.map((hit) => hit.source)).toEqual(['github']);
+      expect(later[0]?.at).toBeLessThan(started + 145_000);
+    }
     if (!baseline && name === 'retry-with-notice') {
       expect(firstRateAt).toBeDefined();
       expect(earlyRetryReads).toBe(0);

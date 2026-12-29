@@ -34,8 +34,6 @@ interface GitHubAnswer {
   readonly head?: { sha?: string };
   readonly state?: string;
   readonly merged?: boolean;
-  readonly observedHeadAt?: number;
-  readonly updated_at?: string;
   readonly whole?: boolean;
   readonly retryAt?: number;
 }
@@ -203,6 +201,10 @@ class GitHubReads {
 
   constructor(private readonly client: QueryClient) {}
 
+  canForget(now: number): boolean {
+    return this.members.size === 0 && !this.running && this.retryAt <= now;
+  }
+
   mount(query: Query): () => void {
     let read = this.members.get(query);
     if (read === undefined) {
@@ -212,10 +214,13 @@ class GitHubReads {
       }
       const stale = this.client.defaultQueryOptions({ queryKey: query.queryKey }).staleTime;
       const maxAge = typeof stale === "function" ? stale(query) : stale;
+      const cachedLists = query.queryKey[0] === "github-link-checks" && query.state.data !== undefined;
+      const needsRead = cachedLists
+        ? query.state.isInvalidated || (pullNotice(this.client, query.queryKey)?.at ?? 0) > query.state.dataUpdatedAt
+        : pullAnswerNeedsRevalidation(this.client, query.queryKey) || query.isStaleByTime(maxAge);
       read = {
         users: 0,
-        requested: !isFinalGitHubProxyError(query.state.error) &&
-          (pullAnswerNeedsRevalidation(this.client, query.queryKey) || query.isStaleByTime(maxAge)),
+        requested: !isFinalGitHubProxyError(query.state.error) && needsRead,
         attempts: 0,
         startedAt: query.state.dataUpdatedAt || Number.NEGATIVE_INFINITY,
       };
@@ -286,7 +291,7 @@ class GitHubReads {
     }
     if (next === undefined) return;
     if (next.due > now) {
-      this.timer = window.setTimeout(() => this.schedule(), next.due - now);
+      this.timer = window.setTimeout(() => this.schedule(), Math.min(2_147_483_647, next.due - now));
       return;
     }
     const { query, read } = next;
@@ -327,7 +332,7 @@ export function useGitHubRecovery(queryKey: QueryKey, enabled: boolean): void {
       readGroups.set(client, groups);
     }
     for (const [key, group] of groups) {
-      if (group.members.size === 0 && group.retryAt <= Date.now()) groups.delete(key);
+      if (group.canForget(Date.now())) groups.delete(key);
     }
     const key = readGroupKey(query);
     let group = groups.get(key);

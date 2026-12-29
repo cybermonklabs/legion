@@ -149,9 +149,14 @@ Dispatch answers a delivery view with:
 
 A `github_head_changed` frame names the repository, pull request number and head commit of a linked pull request.
 A pull request change includes its state.
-A CI notice can mark the stored record whole, so the card checks GitHub for its final verdict.
-After any gap or socket reopen, the page rereads mounted GitHub cards once.
-These notices are live only and do not replay with the event log.
+A CI notice can mark the stored record complete, so the card checks GitHub for its verdict with a conditional request.
+The page rereads mounted cards after a gap or socket reopen because GitHub notices do not replay with the event log.
+When a card reads check lists from a complete stored record after a gap, it verifies those lists against GitHub before showing the verdict.
+On a visible tab, a card whose head record is incomplete rereads its check lists five minutes after the previous read completes, even if the card shows success or failure.
+This scheduled reread stops when the head record is complete or the card unmounts, and pauses while the tab is hidden.
+The page shares the schedule and any `Retry-After` deadline across cards and unfurls for the same pull request.
+Mount, focus, live notices, socket recovery and events all honor that deadline.
+Focusing an already visible window revalidates pull details even inside the proxy's 15-second fresh window.
 
 An events subscription first receives `events_start` with the decimal id it starts after and
 `replay_complete`, then `event` frames with their id and event. A page that has no cursor or whose

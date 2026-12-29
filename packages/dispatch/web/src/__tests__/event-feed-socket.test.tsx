@@ -424,7 +424,7 @@ function checkChanged(
   };
 }
 
-test("check.state_changed refreshes the matching pull request and its current checks", async () => {
+test("a durable check event discovers a new pull head and shares the current head's reread", async () => {
   jest.useFakeTimers();
   const client = newClient({ staleTime: Infinity });
   let head = PULL_HEAD;
@@ -475,8 +475,8 @@ test("check.state_changed refreshes the matching pull request and its current ch
 
     receive(socket, eventFrame(sub, checkChanged(3, "acme/widgets", PULL_HEAD, 7)));
     await advance(1_200);
-    expect(githubRest).toHaveBeenCalledTimes(6);
-    expect(card.getByText("checks: failure")).toBeDefined();
+    expect(githubRest).toHaveBeenCalledTimes(3);
+    expect(card.getByText("checks: pending")).toBeDefined();
 
     githubRest.mockClear();
     head = NEXT_PULL_HEAD;
@@ -503,7 +503,7 @@ test.each([
   { when: "before the event batch flushes", flushedBeforeReply: false },
   { when: "after the event batch flushes", flushedBeforeReply: true },
 ])(
-  "a held pull read revalidates its checks $when",
+  "a held pull read sends one check pair when it finds the head an event names $when",
   async ({ flushedBeforeReply }) => {
     jest.useFakeTimers();
     const client = newClient({ staleTime: Infinity });
@@ -561,7 +561,7 @@ test.each([
         [checkPath, undefined],
         [workflowPath, undefined],
       ];
-      expect(reads).toEqual(flushedBeforeReply ? pair : [...pair, ...pair]);
+      expect(reads).toEqual(pair);
       expect(within(view.container).getByText("checks: success")).toBeDefined();
     } finally {
       view.unmount();
@@ -571,7 +571,7 @@ test.each([
   }
 );
 
-test("a check state event rereads the checks when their first read fails", async () => {
+test("a failed first check read revalidates conditionally at the next recovery deadline", async () => {
   jest.useFakeTimers();
   const client = newClient({ staleTime: Infinity });
   const heldChecks = Promise.withResolvers<Response>();
@@ -612,7 +612,9 @@ test("a check state event rereads the checks when their first read fails", async
     await act(async () => {
       heldChecks.reject(new Error("The first check-runs request failed"));
     });
-    await advance(MIN_REFETCH_INTERVAL_MS + 100);
+    await advance(299_999);
+    expect(listReads().map(([path]) => path)).toEqual([checkPath]);
+    await advance(101);
     const recoveryReads = listReads()
       .slice(1)
       .map(([path, init]) => [path, init?.headers?.["Cache-Control"]]);
@@ -628,7 +630,7 @@ test("a check state event rereads the checks when their first read fails", async
   }
 });
 
-test("a fork check event refreshes both parent pull requests and leaves the fork's same-number card alone", async () => {
+test("a fork check event discovers new heads for the two named parent pulls only", async () => {
   jest.useFakeTimers();
   const client = newClient({ staleTime: Infinity });
   const cardsByPath = [
@@ -637,9 +639,11 @@ test("a fork check event refreshes both parent pull requests and leaves the fork
     ["Fork/Widgets", 7],
   ] as const;
   const pullPaths = cardsByPath.map(([repo, number]) => `repos/${repo}/pulls/${number}`);
+  let parentHead = PULL_HEAD;
   const githubRest = spyOn(api, "githubRest").mockImplementation(async (path) => {
     if (pullPaths.includes(path)) {
-      return Response.json({ head: { sha: PULL_HEAD }, state: "open", title: path });
+      const sha = path === pullPaths[2] ? PULL_HEAD : parentHead;
+      return Response.json({ head: { sha }, state: "open", title: path });
     }
     if (path.includes("/check-runs?")) return Response.json({ check_runs: [] });
     if (path.includes("/actions/runs?")) return Response.json({ total_count: 0, workflow_runs: [] });
@@ -662,7 +666,8 @@ test("a fork check event refreshes both parent pull requests and leaves the fork
     expect(pullPaths.map(readsOf)).toEqual([1, 1, 1]);
     githubRest.mockClear();
     const { socket, sub } = openFeed();
-    const check = checkChanged(1, "fork/widgets", PULL_HEAD, 7);
+    parentHead = NEXT_PULL_HEAD;
+    const check = checkChanged(1, "fork/widgets", NEXT_PULL_HEAD, 7);
     const payload = {
       ...check.payload,
       pull_requests: [7, 8],
@@ -675,8 +680,8 @@ test("a fork check event refreshes both parent pull requests and leaves the fork
     receive(socket, eventFrame(sub, event));
     await advance(1_200);
     expect(pullPaths.map(readsOf)).toEqual([1, 1, 0]);
-    expect(readsOf(`repos/Acme/Widgets/commits/${PULL_HEAD}/check-runs?per_page=100&page=1`)).toBe(2);
-    expect(readsOf(`repos/Fork/Widgets/commits/${PULL_HEAD}/check-runs?per_page=100&page=1`)).toBe(0);
+    expect(readsOf(`repos/Acme/Widgets/commits/${NEXT_PULL_HEAD}/check-runs?per_page=100&page=1`)).toBe(2);
+    expect(readsOf(`repos/Fork/Widgets/commits/${NEXT_PULL_HEAD}/check-runs?per_page=100&page=1`)).toBe(0);
   } finally {
     view.unmount();
     githubRest.mockRestore();

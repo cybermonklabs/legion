@@ -26,12 +26,10 @@ import {
 
 interface GitHubReference {
   kept: boolean;
-  observedHeadAt?: number | undefined;
   head?: { sha?: string };
   merged?: boolean;
   state: string;
   title: string;
-  updated_at?: string;
 }
 
 interface CheckRun {
@@ -191,12 +189,7 @@ export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
         `repos/${address?.owner}/${address?.name}/${isPullRequest ? "pulls" : "issues"}/${address?.number}`,
         isPullRequest
       );
-      const data = (await response.json()) as Omit<GitHubReference, "kept" | "observedHeadAt">;
-      const previous = context.client.getQueryData<GitHubReference>(context.queryKey);
-      const observedHeadAt =
-        previous !== undefined && previous.head?.sha !== data.head?.sha
-          ? Date.now()
-          : previous?.observedHeadAt;
+      const data = (await response.json()) as Omit<GitHubReference, "kept">;
       const kept = response.headers.has("Age");
       if (!kept && isPullRequest) {
         acceptGitHubPull(context.client, context.queryKey, {
@@ -204,7 +197,7 @@ export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
           state: data.merged ? "merged" : data.state,
         });
       }
-      return { ...data, kept, observedHeadAt, retryAt: githubRetryAt(response) };
+      return { ...data, kept, retryAt: githubRetryAt(response) };
     },
     retry: false,
   });
@@ -216,7 +209,7 @@ export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
     ...GITHUB,
     queryKey: checksKey,
     queryFn: async ({ client, queryKey }) => {
-      const previous = client.getQueryState<{ kept: boolean; whole: boolean }>(queryKey);
+      const previous = client.getQueryState<{ kept: boolean; whole: boolean; verdict: string }>(queryKey);
       const gap = takeGitHubGap(client, queryKey);
       const notice = githubRecordNotice(client, queryKey);
       const freshNotice = notice !== undefined && notice.at >= (previous?.dataUpdatedAt ?? 0);
@@ -229,6 +222,7 @@ export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
         revalidate,
         knownWhole
       );
+      if (head.kept && previous?.data !== undefined) return { ...previous.data, kept: true };
       const checkRuns = newestCheckRuns(head.checkRuns, head.workflowRuns);
       const pending = checkRuns.some(
         ({ conclusion, status }) => conclusion === null || status !== "completed"

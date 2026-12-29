@@ -9,10 +9,10 @@ body: |-
   A cross-repository link can qualify an open pull request for check-state events.
   After a socket gap, Dispatch rereads mounted GitHub cards once because live notices cannot be replayed.
 
-  Check lists can use complete stored CI data. When the record first becomes whole, the card
-  checks GitHub for the final verdict. Recovery rereads only an unsettled answer. A visible card
-  with pending checks waits up to five minutes between reads, and a settled card stops rereading.
-  An empty check list displays “no checks yet.”
+  A visible card conditionally rereads its check lists every five minutes while the head's stored
+  CI record is incomplete, even if the card shows success. Dispatch verifies a complete record
+  against GitHub and stops those scheduled rereads. Cards and unfurls for one pull request share
+  a schedule and honor the same Retry-After deadline. An empty check list displays “no checks yet.”
 
   Known gap: GitHub issue cards have no matching content event. A title or body edit alone can
   leave even an attributed pull request's unfurl stale until a later refresh.

@@ -258,7 +258,7 @@ test("a remount inside thirty seconds reuses both GitHub answers", async () => {
   }
 });
 
-test("a settled GitHub pull waits for focus when no event arrives", () =>
+test("showing the tab refreshes pull details while incomplete checks keep their deadline", () =>
   inABrowser(async () => {
     jest.useFakeTimers();
     let title = "Before checks finished";
@@ -300,6 +300,9 @@ test("a settled GitHub pull waits for focus when no event arrives", () =>
       setPageHidden(true);
       setPageHidden(false);
       await within(view.container).findByText("Checks finished");
+      expect(reads).toBe(4);
+      expect(within(view.container).getByText("checks: failure")).toBeDefined();
+      await tick(211_000);
       await within(view.container).findByText("checks: success");
       expect(reads).toBe(6);
       const pullReads = githubRest.mock.calls.filter(([path]) => path.endsWith("/pulls/7"));
