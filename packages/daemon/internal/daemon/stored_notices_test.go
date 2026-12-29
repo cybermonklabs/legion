@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/notify/rolestandin"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/pods"
@@ -407,6 +408,13 @@ func TestTheDaemonEndsAnExpiredOrARefusedNotice(t *testing.T) {
 				c.owes(reason, record.KeptApproval{}, c.answer, c.changes)
 			})
 		}
+		t.Run("a catch-up, "+reason+" before the answer to its send, which says stored", func(t *testing.T) {
+			t.Parallel()
+			c := newPublishedCatchUp(t)
+			c.service.OnAnswer(func(rolestandin.Reply) { c.ends(reason) })
+			c.unread()
+			c.owes(reason, c.approval, c.answer, c.changes)
+		})
 		t.Run("a catch-up, "+reason+" once the answer to its send ended it and nobody was told since", func(t *testing.T) {
 			t.Parallel()
 			c := newPublishedCatchUp(t)
@@ -480,6 +488,7 @@ type publishedCatchUp struct {
 	approval        record.KeptApproval
 	row             record.OutboxRow
 	notice          record.Notice
+	service         *rolestandin.Service
 }
 
 func newPublishedCatchUp(t *testing.T) *publishedCatchUp {
@@ -505,6 +514,8 @@ func newPublishedCatchUp(t *testing.T) *publishedCatchUp {
 		return c.runner.engine.CatchUpTheTreesOwed(ctx, tx, []string{"INFRA-12"}, c.clock)
 	})
 	c.queued()
+	c.service = rolestandin.New(t, "infra", serviceStored)
+	c.runner.notices = c.service.Client()
 	c.run(c.connect(), c.handler())
 	return c
 }
@@ -574,10 +585,11 @@ func (c *publishedCatchUp) settled() {
 
 func (c *publishedCatchUp) unread() {
 	c.t.Helper()
-	root := treeSnapshot{project: "infra", root: record.Issue{Key: "INFRA-12", Tree: "INFRA-12"}}
-	if err := c.runner.noticeAnswered(c.t.Context(), c.row, c.notice, root, storedArchitect(c.t, "INFRA-12"), record.OutboxKey(c.row.ID),
-		notify.Published{Kept: true}, nil); err != nil {
-		c.t.Fatalf("end the catch-up by the answer that it is stored: %v", err)
+	if err := c.runner.notice(c.t.Context(), c.row, c.notice); err != nil {
+		c.t.Fatalf("send the catch-up, which the role service stores: %v", err)
+	}
+	if keys := c.service.Keys(); !slices.Contains(keys, record.OutboxKey(c.row.ID)) {
+		c.t.Fatalf("the role service got %v, want the catch-up %s", keys, record.OutboxKey(c.row.ID))
 	}
 	c.finished()
 }
