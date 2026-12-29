@@ -18,7 +18,9 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -1780,6 +1782,7 @@ func TestMain(m *testing.M) {
 		}
 	}
 	flag.Parse()
+	bincpuDone := bincpuP90Start()
 	os.Exit(cmdtest.Run(func() int {
 		wait := startDispatchEarlyBuilds()
 		code := mergewindowtest.Run(func() int {
@@ -1813,6 +1816,7 @@ func TestMain(m *testing.M) {
 				}
 			}
 		}
+		bincpuDone()
 		return code
 	}))
 }
@@ -3251,4 +3255,54 @@ func awaitRegistryAdmission(t *testing.T, database *store.Store, process *dispat
 		}
 		return process.Output, rows > 0
 	})
+}
+
+func bincpuP90Start() func() {
+	read := func() (busy, total uint64) {
+		data, err := os.ReadFile("/proc/stat")
+		if err != nil {
+			return 0, 0
+		}
+		fields := strings.Fields(strings.SplitN(string(data), "\n", 2)[0])
+		for i, field := range fields[1:] {
+			value, _ := strconv.ParseUint(field, 10, 64)
+			total += value
+			if i != 3 && i != 4 {
+				busy += value
+			}
+		}
+		return busy, total
+	}
+	stop := make(chan struct{})
+	done := make(chan []float64)
+	go func() {
+		var samples []float64
+		busy0, total0 := read()
+		tick := time.NewTicker(time.Second)
+		defer tick.Stop()
+		for {
+			select {
+			case <-stop:
+				done <- samples
+				return
+			case <-tick.C:
+				busy1, total1 := read()
+				if total1 > total0 {
+					samples = append(samples, float64(runtime.NumCPU())*float64(busy1-busy0)/float64(total1-total0))
+				}
+				busy0, total0 = busy1, total1
+			}
+		}
+	}()
+	return func() {
+		close(stop)
+		samples := <-done
+		sort.Float64s(samples)
+		if len(samples) == 0 {
+			fmt.Fprintln(os.Stderr, "bincpup90: no samples")
+			return
+		}
+		at := func(q float64) float64 { return samples[int(q*float64(len(samples)-1))] }
+		fmt.Fprintf(os.Stderr, "bincpup90: target=%s samples=%d p50=%.2f p90=%.2f max=%.2f cpus=%d\n", os.Getenv("TEST_TARGET"), len(samples), at(0.5), at(0.9), samples[len(samples)-1], runtime.NumCPU())
+	}
 }
