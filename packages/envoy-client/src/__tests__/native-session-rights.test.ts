@@ -1,5 +1,17 @@
 import { expect, test } from "bun:test";
-import { copy, idle, list, messages, page, Rig, STORED } from "../../test/native/session-bench";
+import {
+  copy,
+  idle,
+  known,
+  list,
+  messages,
+  page,
+  Rig,
+  STORED,
+  saveAll,
+  session,
+} from "../../test/native/session-bench";
+import { heartbeatFence } from "../native/session";
 
 const MINUTE = 60_000;
 
@@ -96,3 +108,51 @@ for (const isPutOff of [false, true]) {
     expect(given).toBeLessThanOrEqual(17);
   });
 }
+
+test("FO23 v34: late project mail follows rights storage while the pending follow remains separate", () => {
+  const rig = idle();
+  saveAll(rig);
+  rig.event({ kind: "changes", changes: [{ id: "t", topic: "T", kind: "follow" }] }).run();
+  rig.answer("list", {
+    status: "changed",
+    context_id: "other",
+    list: { ...list, list_seq: 2n },
+  });
+  saveAll(rig);
+  const hidden = { ...known(1n), list_seq: 2n };
+  rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail: hidden }).run();
+  rig.answer("mail", page([], 1n));
+  const late = rig.last("mail");
+  rig.event({ kind: "rights" }).event({ kind: "up" }).run();
+  const reads = rig.calls("mail").length;
+  expect(rig.last("list").request).toMatchObject({
+    request: { start: false, whole: false, add: [], remove: [] },
+  });
+  rig
+    .event({
+      kind: "answer",
+      call: late.call,
+      answer: { request_id: "old", result: page([copy(1)]) },
+    })
+    .run();
+  expect(messages(rig)).toEqual([]);
+  expect(rig.calls("mail")).toHaveLength(reads);
+  rig.answer("list", { ...STORED, list: { ...list, list_seq: 3n } });
+  expect(rig.calls("mail")).toHaveLength(reads + 1);
+  expect(rig.last("mail").request).toMatchObject({
+    verb: "mail",
+    request: expect.objectContaining({ after: new Map() }),
+  });
+  rig.answer("mail", page([copy(1)]));
+  expect(messages(rig)).toEqual(["m1"]);
+  expect(rig.last("list").request).toMatchObject({ request: { start: false, add: ["T"] } });
+  rig.answer("list", { ...STORED, list: { ...list, list_seq: 4n, topics: ["T"] } });
+  saveAll(rig);
+  expect(rig.state.follows.changes.size).toBe(0);
+  rig.word("m1", "handled");
+  expect(rig.last("receipt").request).toMatchObject({
+    request: expect.objectContaining({
+      places: new Map([[session, { seq: 1n, log_seq: 10n, log_id: "l1" }]]),
+    }),
+  });
+});

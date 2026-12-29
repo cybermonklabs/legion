@@ -1,8 +1,9 @@
 import { expect, test } from "bun:test";
 import type { TopicChange } from "../../src/native/session-news";
 import type { SessionEvent } from "../../src/native/session-state";
-import { list, page, STORED } from "../../test/native/session-bench";
+import { ack, gap, known, list, page, STORED } from "../../test/native/session-bench";
 import { SessionRecord } from "../../test/native/session-record";
+import { heartbeatFence } from "../native/session";
 
 const marked = { id: "t", topic: "T", kind: "follow", wasFollowed: true } as const;
 const { wasFollowed: _, ...first } = marked;
@@ -266,6 +267,55 @@ for (const isSaved of [false, true]) {
     expect(rig.last("list").request).toMatchObject({ request: { start: false, add: ["T"] } });
     rig.answer("list", { ...STORED, list: { ...list, list_seq: 13n, topics: ["T"] } });
     host.saveAll(rig);
+    expect(host.options.changes).toEqual([]);
+    expect(host.told()).toEqual({ on: [], off: [] });
+  });
+}
+
+test("FO6 v34: a new session's competing whole list creates no restoration notice or save gate", () => {
+  const host = new SessionRecord({ changes: [], isNew: true });
+  const rig = host.start().answer("list", { status: "no_list" });
+  host.whole(rig, [first]);
+  rig.answer("list", changed);
+  expect(rig.state.saving).toBeDefined();
+  expect(rig.last("list").request).toMatchObject({
+    request: { start: true, new_session: true, whole: false, add: [] },
+  });
+  host.saveAll(rig);
+  finish(host, rig);
+  expect(host.told()).toEqual({ on: [], off: [] });
+});
+
+for (const between of ["another change", "restart before save", "restart after save"]) {
+  test(`FO17 v34: marked deferred T retains both page gaps across ${between}`, () => {
+    const host = new SessionRecord({ changes: [], isNew: false });
+    let rig = host.start().answer("list", { status: "no_list" });
+    host.whole(rig, [marked]);
+    const later = { topics: ["T"], retry_after_ms: 30_000 };
+    rig.answer("list", { ...STORED, list: { ...list, list_seq: 11n }, later });
+    if (between !== "restart before save") host.saveAll(rig);
+    const other = between === "another change" ? ["V"] : [];
+    if (between === "another change") host.change(rig, [{ id: "v", topic: "V", kind: "follow" }]);
+    else rig = host.start();
+    rig.answer("list", { ...STORED, list: { ...list, list_seq: 12n, topics: other } });
+    host.saveAll(rig);
+    rig.answer("mail", page([], 0n, { gaps: [gap()] }));
+    expect(rig.given().at(-1)?.item).toMatchObject({ kind: "gap", followsSlept: true });
+    host.saveGap(rig);
+    expect(host.options.listWasAsked).toBe(true);
+    host.saveAll(rig);
+    expect(host.options.listWasAsked).toBe(false);
+    ack(rig);
+    ack(rig);
+    rig.advance(30_000);
+    expect(host.options.changes).toEqual([marked]);
+    expect(rig.last("list").request).toMatchObject({ request: { start: false, add: ["T"] } });
+    rig.answer("list", { ...STORED, list: { ...list, list_seq: 13n, topics: [...other, "T"] } });
+    host.saveAll(rig);
+    const mail = { ...known(), list_seq: 13n, gaps: true };
+    rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail }).run();
+    rig.answer("mail", page([], 0n, { gaps: [gap(20)] }));
+    expect(rig.given().at(-1)?.item).toEqual({ kind: "gap", gap: gap(20) });
     expect(host.options.changes).toEqual([]);
     expect(host.told()).toEqual({ on: [], off: [] });
   });

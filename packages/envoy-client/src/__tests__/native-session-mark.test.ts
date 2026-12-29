@@ -18,7 +18,10 @@ import { heartbeatFence } from "../native/session";
 
 const T = { id: "t", topic: "T", kind: "follow" } as const;
 const savedList = { at: { logId: "l1", listSeq: 10n }, topics: ["T"] };
-const stored = (list_seq: bigint) => ({ ...STORED, list: { ...list, list_seq, topics: ["T"] } });
+const stored = (list_seq: bigint, log_id = "l1") => ({
+  ...STORED,
+  list: { ...list, log_id, list_seq, topics: ["T"] },
+});
 const inherited: SessionMailGap = { ...gap(), session: "older", mailbox_id: "m0" };
 
 function recovered(hasList = true): { readonly host: SessionRecord; readonly rig: Rig } {
@@ -33,11 +36,6 @@ function recovered(hasList = true): { readonly host: SessionRecord; readonly rig
   rig.answer("list", stored(11n));
   host.saveAll(rig);
   return { host, rig };
-}
-
-function lostAgain(host: SessionRecord, rig: Rig): void {
-  host.change(rig, [{ id: "v", topic: "V", kind: "follow" }]);
-  rig.answer("list", { status: "no_list" });
 }
 
 const beat = (rig: Rig, word: Partial<ReturnType<typeof known>>) =>
@@ -150,32 +148,74 @@ test("FO5: a gap that names a move carries no topics of the recovery", () => {
   expect(slept(rig)).toEqual([false]);
 });
 
-for (const at of ["its gap is open", "unsent", "failed", "out", "out, and then fails"] as const) {
-  test(`FO5: a newer no_list overtakes the end of the older recovery: ${at}`, () => {
-    const { host, rig } = recovered();
-    if (at === "unsent") {
-      beat(rig, { list_seq: 11n, taken_off: new Map([["closed", ["X"]]]) });
-    }
-    rig.answer("mail", page([copy(1)], 1n, at === "its gap is open" ? { gaps: [gap()] } : {}));
-    if (at === "failed") failSave(rig);
-    lostAgain(host, rig);
-    if (at === "its gap is open") host.saveGap(rig);
-    if (at === "out, and then fails") failSave(rig);
-    host.saveAll(rig);
-    expect(ends(host)).toBe(at === "out" ? 1 : 0);
-    expect(marks(host)).toBe(at === "out" ? 2 : 1);
-    expect(host.options.listWasAsked).toBe(true);
-    expect(rig.last("list").request).toMatchObject({ request: { whole: true, add: ["T"] } });
-    rig.answer("list", stored(12n));
-    host.saveAll(rig);
-    expect(host.options.listWasAsked).toBe(true);
-    if (at === "its gap is open") ack(rig);
-    beat(rig, { list_seq: 12n, gaps: true });
-    rig.answer("mail", page([], 1n, { gaps: [gap(5)] }));
-    expect(slept(rig).at(-1)).toBe(true);
-    host.saveGap(rig);
-    host.saveAll(rig);
-    expect(host.options.listWasAsked).toBe(false);
-    expect(messages(rig)).toEqual(["m1"]);
+for (const hasBase of [true, false])
+  for (const at of ["its gap is open", "unsent", "failed", "out", "out, and then fails"] as const) {
+    test(`FO5: a newer no_list overtakes the end of the older recovery${hasBase ? "" : ", also without a base"}: ${at}`, () => {
+      const { host, rig } = recovered();
+      const log = hasBase ? "l1" : "l2";
+      if (at === "unsent") beat(rig, { list_seq: 11n, taken_off: new Map([["closed", ["X"]]]) });
+      rig.answer("mail", page([copy(1)], 1n, at === "its gap is open" ? { gaps: [gap()] } : {}));
+      if (at === "failed") failSave(rig);
+      if (hasBase) host.change(rig, [{ id: "v", topic: "V", kind: "follow" }]);
+      else beat(rig, { log_id: log, list_seq: null });
+      expect(rig.last("list").request).toMatchObject({ request: { whole: false } });
+      rig.answer("list", { status: "no_list" });
+      if (at.startsWith("out")) {
+        expect(rig.acts.some(({ kind }) => kind === "whole")).toBe(false);
+        expect(rig.last("list").request).toMatchObject({ request: { whole: false } });
+      }
+      if (at === "its gap is open") host.saveGap(rig);
+      if (at === "out, and then fails") failSave(rig);
+      if (!hasBase) host.whole(rig, [T]);
+      host.saveAll(rig);
+      expect(ends(host)).toBe(at === "out" ? 1 : 0);
+      expect(marks(host)).toBe(at === "out" ? 2 : 1);
+      expect(host.options.listWasAsked).toBe(true);
+      expect(rig.last("list").request).toMatchObject({ request: { whole: true, add: ["T"] } });
+      rig.answer("list", stored(12n, log));
+      host.saveAll(rig);
+      expect(host.options.listWasAsked).toBe(true);
+      if (at === "its gap is open") ack(rig);
+      beat(rig, { log_id: log, list_seq: 12n, gaps: true });
+      rig.answer("mail", page([], 1n, { log_id: log, gaps: [gap(5)] }));
+      expect(slept(rig).at(-1)).toBe(true);
+      host.saveGap(rig);
+      host.saveAll(rig);
+      expect(host.options.listWasAsked).toBe(false);
+      expect(messages(rig)).toEqual(["m1"]);
+    });
+  }
+
+test("FO5: a page of exactly 32 own gaps without more and without a wait has passed them all", () => {
+  const { host, rig } = recovered();
+  const gaps = Array.from({ length: 32 }, (_, n) => gap(n + 1));
+  rig.answer("mail", page([], 0n, { gaps }));
+  for (const [n] of gaps.entries()) {
+    expect(rig.state.saving).toBeUndefined();
+    const { call } = rig.given()[n] ?? {};
+    rig.event({ kind: "word", call: call ?? 0, word: "handled" }).run();
+  }
+  expect(slept(rig)).toEqual(gaps.map(() => true));
+  expect(host.save(rig).listAskIsOver).toBe(true);
+  expect(host.options.listWasAsked).toBe(false);
+});
+
+test("LO11: a lower list in a signed-in program adds the host's topics back without a mark, a sign-in or a wait", () => {
+  const host = new SessionRecord({ changes: [], isNew: false, savedList });
+  const rig = host.start().answer("list", stored(10n)).answer("mail", page());
+  host.saveAll(rig);
+  beat(rig, { list_seq: 9n, newest: new Map() });
+  rig.answer("list", { status: "changed", context_id: "c", list: { ...list, list_seq: 9n } });
+  host.whole(rig, [T]);
+  host.saveAll(rig);
+  expect(host.told()).toEqual({ on: ["T"], off: [] });
+  expect(rig.last("list").request).toMatchObject({
+    request: { start: false, whole: false, base: { list_seq: 9n }, add: ["T"] },
   });
-}
+  rig.answer("list", stored(11n));
+  host.saveAll(rig);
+  expect([marks(host), ends(host), host.options.listWasAsked ?? false]).toEqual([0, 0, false]);
+  beat(rig, { list_seq: 11n, newest: new Map(), gaps: true });
+  rig.answer("mail", page([], 0n, { gaps: [gap()] }));
+  expect(slept(rig)).toEqual([false]);
+});
