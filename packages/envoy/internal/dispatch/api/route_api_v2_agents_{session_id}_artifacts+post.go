@@ -4,7 +4,7 @@ import (
 	"net/http"
 )
 
-var routePostAgentsSessionIdArtifacts = declareRow(func(s *server) routeRow {
+var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/agents/{session_id}/artifacts", Caller: callerRule{Kind: callerOwnSession}, Versions: onlyV2, ProjectOf: projectPathSession,
 		Sight: sightPath,
