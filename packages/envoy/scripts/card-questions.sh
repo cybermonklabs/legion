@@ -75,8 +75,7 @@ start_server() {
   rm -f "${workdir}/port"
   local settings=("HOME=${workdir}/home" "DATABASE_URL=${DATABASE_URL}" DISPATCH_AGENT_TOKEN=card-questions-not-a-credential
     DISPATCH_IDENTITY=header:X-Dispatch-User DISPATCH_IDENTITY_HEADER_TRUSTED=1 DISPATCH_NATS_DISABLED=1
-    DISPATCH_LISTEN_HOST=127.0.0.1 DISPATCH_TEST_EMBEDDER_OFF=1
-    DISPATCH_TEST_HOOKS=1 "$@")
+    DISPATCH_LISTEN_HOST=127.0.0.1 DISPATCH_TEST_HOOKS=1 DISPATCH_TEST_EMBEDDER_OFF=1 "$@")
   local passed=(--pass PATH) setting
   [[ -z "${TMPDIR:-}" ]] || settings+=("TMPDIR=${TMPDIR}")
   for setting in "${settings[@]}"; do
@@ -201,8 +200,7 @@ SQL
         esac
       done < <(compgen -e)
       server_log="${out}/server.log"
-      frozen_path="$(cd "$(dirname "$frozen")" && pwd)/$(basename "$frozen")"
-      start_server "$server_log" "DISPATCH_TEST_GOING_FROZEN_SEARCH_FILE=${frozen_path}" "DISPATCH_TEST_GOING_FROZEN_SEARCH=${frozen_path}" "${models[@]}"
+      start_server "$server_log" "DISPATCH_TEST_GOING_FROZEN_SEARCH=$(cd "$(dirname "$frozen")" && pwd)/$(basename "$frozen")" "${models[@]}"
     fi
     bar_read=1
     python3 "$measure" ask --base "$server" --server-log "$server_log" --out "$out" ${build:+--build "$build"} "${passed[@]}"

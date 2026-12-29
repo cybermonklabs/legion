@@ -10,10 +10,7 @@ Usage: DATABASE_URL=${LEGION_TEST_PG_DSN%/*}/infra_1150_decision_nodes?sslmode=d
          bash e2e/acceptance/decision-nodes.sh
        (run from packages/dispatch; DATABASE_URL names a database on this machine whose name
        begins infra_1150_, which this run drops and creates again. BASELINE_SHA is required and
-       has no default; BASELINE_BINARY must be the server built from it and stamped with it.
-       The baseline must be older than c1e91541 (1 December 2026): from that commit on the server
-       writes an ask's node together with the ask, and this run needs an ask without one.
-       e0bf5265 is such a baseline)
+       has no default; BASELINE_BINARY must be the server built from it and stamped with it)
 USAGE
 }
 
@@ -1152,7 +1149,7 @@ seed_wait_settled "the decisions.md of $issue_c settles"
 capture "$issue_c" "$decisions_c"
 printf 'captured sections of %s (issue, heading block, ask, author of its newest version):\n%s\n' \
   "$issue_c" "$(<"$work/capture/sections.$issue_c")"
-baseline_extra_env=()
+baseline_extra_env=(DISPATCH_TEST_HOOKS=1)
 baseline_boot head-unheld "$head_binary" "$baseline_database_url"
 head_pid="$baseline_boot_pid"
 server="$baseline_boot_url"

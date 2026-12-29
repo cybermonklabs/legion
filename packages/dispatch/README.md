@@ -648,7 +648,7 @@ A monitoring batch the browser accepts on page exit can still be lost depending 
 The dashboard uses Datadog Browser RUM Slim: it records views, actions and vitals, but ships neither session replay nor profiling code.
 Dispatch starts without browser RUM if the set is incomplete or the site is unsupported.
 It logs one startup warning with the affected setting names, not their values.
-If all four settings are empty, Dispatch disables RUM without a warning.
+If all four settings and the test override are empty, Dispatch disables RUM without a warning.
 If the page has no RUM configuration, correct the settings and restart the Dispatch pods before measuring.
 
 A post-roll read covers one or more deployments of production's Dispatch, which a deployment file gives.
