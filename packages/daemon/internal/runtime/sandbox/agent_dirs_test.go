@@ -167,8 +167,8 @@ func TestAClaudeRoleGetsItsOwnRuntimeDirectoryOffTheIssueVolume(t *testing.T) {
 	if from, until := strings.Index(script, made), strings.Index(script, ran); from < 0 || from > until {
 		t.Errorf("the Claude role's start wrapper does not make %s with mode 0700 before it starts the agent:\n%s", want, script)
 	}
-	if chmod := "chmod 700 -- " + shellprefix.Literal(want); !strings.Contains(script, chmod) {
-		t.Errorf("the Claude role's start wrapper leaves the mode of %s as it finds it:\n%s", want, script)
+	if chmod := "chmod 00700 -- " + shellprefix.Literal(want); !strings.Contains(script, chmod) {
+		t.Errorf("the Claude role's start wrapper does not set the mode of %s in five digits, so a set-group-id bit from the volume would stay:\n%s", want, script)
 	}
 	omp := launcherCommand(launchOf(t, r, workerSpec(t)), r)
 	if got := startEnv(omp)["XDG_RUNTIME_DIR"]; got != "" {
