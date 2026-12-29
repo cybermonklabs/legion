@@ -478,9 +478,15 @@ func (h *lockHolds) dropSecondaryIndexes(t *testing.T, table string) []secondary
 type besides func(stop <-chan struct{}) []madeEdit
 
 type madeEdit struct {
-	backend  uint32
+	in       editTransaction
 	from, to time.Time
 	err      error
+}
+
+// editTransaction names the transaction of an edit as pg_stat_activity shows it.
+type editTransaction struct {
+	backend uint32
+	began   time.Time
 }
 
 func (h *lockHolds) measure(t *testing.T, made lockMeasurement, within time.Duration, beside besides, step func(ctx context.Context) (time.Time, error)) *lockMeasurement {
@@ -509,7 +515,7 @@ func (h *lockHolds) measure(t *testing.T, made lockMeasurement, within time.Dura
 	}
 	for _, hold := range holds() {
 		if slices.ContainsFunc(made.writer, func(edit madeEdit) bool {
-			return edit.backend == hold.PID && !hold.First.Before(edit.from) && !hold.First.After(edit.to)
+			return edit.in.backend == hold.PID && edit.in.began.Equal(hold.XactStart)
 		}) {
 			made.edits = append(made.edits, hold)
 			continue
@@ -917,7 +923,7 @@ func (h *lockHolds) writer(service *Service, document string, pause time.Duratio
 			}
 			edit := madeEdit{from: time.Now()}
 			find, with := next(step)
-			edit.backend, edit.err = editAsAgent(service, document, model.EditOp{Op: "replace", Find: find, With: with}, stores)
+			edit.in, edit.err = editAsAgent(service, document, model.EditOp{Op: "replace", Find: find, With: with}, stores)
 			edit.to = time.Now()
 			made = append(made, edit)
 			if edit.err != nil {
@@ -936,41 +942,44 @@ func (h *lockHolds) writer(service *Service, document string, pause time.Duratio
 
 var lockHoldsAgent = model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
 
-func editAsAgent(service *Service, document string, op model.EditOp, stores storeVersion) (backend uint32, err error) {
+func editAsAgent(service *Service, document string, op model.EditOp, stores storeVersion) (in editTransaction, err error) {
 	ctx := context.Background()
 	tx, err := service.store.Pool.Begin(ctx)
 	if err != nil {
-		return 0, fmt.Errorf("begin the edit: %w", err)
+		return in, fmt.Errorf("begin the edit: %w", err)
 	}
 	defer tx.Rollback(ctx)
-	backend = tx.Conn().PgConn().PID()
+	in.backend = tx.Conn().PgConn().PID()
+	if err := tx.QueryRow(ctx, `select transaction_timestamp()`).Scan(&in.began); err != nil {
+		return in, fmt.Errorf("read when the edit began: %w", err)
+	}
 	if err := store.LockOwner(ctx, tx, store.IssueOwner(lockHoldsIssue)); err != nil {
-		return backend, err
+		return in, err
 	}
 	joined, ledger := service.Join(ctx, tx)
 	defer ledger.Discard()
 	if _, err := service.ApplyOps(joined, document, []model.EditOp{op}, lockHoldsAgent, nil); err != nil {
-		return backend, fmt.Errorf("edit the document: %w", err)
+		return in, fmt.Errorf("edit the document: %w", err)
 	}
 	stored, err := stores(joined, service, tx, document)
 	if err != nil {
-		return backend, fmt.Errorf("store the edit's version: %w", err)
+		return in, fmt.Errorf("store the edit's version: %w", err)
 	}
 	payload, err := json.Marshal(ArtifactVersionEventPayload(document, "notes.md", stored.version, nil, stored.changes))
 	if err != nil {
-		return backend, fmt.Errorf("encode the event of the edit's version: %w", err)
+		return in, fmt.Errorf("encode the event of the edit's version: %w", err)
 	}
 	event, err := documentEvent(ctx, tx, "artifact.version", payload)
 	if err != nil {
-		return backend, err
+		return in, err
 	}
 	if err := causeInWritePhase(joined, tx, stored.blocks, event); err != nil {
-		return backend, fmt.Errorf("state what the edit's version wrote: %w", err)
+		return in, fmt.Errorf("state what the edit's version wrote: %w", err)
 	}
 	if err := ledger.Commit(ctx); err != nil {
-		return backend, fmt.Errorf("commit the edit: %w", err)
+		return in, fmt.Errorf("commit the edit: %w", err)
 	}
-	return backend, nil
+	return in, nil
 }
 
 const editPause = 2 * time.Second
