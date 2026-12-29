@@ -3469,11 +3469,11 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(() => [
       "Dispatch JSON prints indented. Other bodies and attachments print byte for byte. CLI warnings go to standard error. " +
       "For a historical GET, set as_of in the path or use a credential with a past time. " +
       "The `Left out at` notice lists omitted fields on standard error. " +
-      "The command never cuts a response. For a session move it prints the status and leaves out the body. " +
+      "The command never cuts a successful response. For a session move it prints the status and leaves out the body. " +
       "\n\nThe command sends a session move once. For any other request, it retries OVERLOADED and EDIT_QUEUE_FULL before Dispatch runs the request. " +
       "For GET, it also retries DATABASE_BUSY and REQUEST_TIMEOUT. " +
       "It uses Retry-After and makes at most three sends for these refusals, within the command deadline. " +
-      "If Dispatch says the token is no longer live, nothing ran. The command retries once if it can refresh the credential. " +
+      "If Dispatch says the token is no longer live, nothing ran. " +
       "\n\nA sent write may have taken effect after an in-flight timeout, a lost or partial response, or a Dispatch server error. " +
       "Read the affected record before retrying, even if you received a status. " +
       "CREDENTIAL_ECHOED suppresses a response containing the request token or proof. Check the record before retrying a write. " +
