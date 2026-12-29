@@ -3,7 +3,7 @@ import { Button } from "@legion/design/ui";
 import { type KeyboardEvent, memo, type ReactNode, useLayoutEffect, useRef } from "react";
 
 import { MentionField, type MentionFieldHandle } from "../conversation/MentionField";
-import type { RefPickerDoor } from "../refs/ref-picker";
+import type { RefPickerDoor, RefPickerRow } from "../refs/ref-picker";
 import {
   BULLET,
   depthStyle,
@@ -57,6 +57,8 @@ export interface TreeLineProps {
   readonly kinds: readonly LineKind[];
   readonly issueKey: string;
   readonly hands: LineHands;
+  /** The tree's own requirements and checks, which [[ offers beside what search finds. */
+  readonly pickRows: readonly RefPickerRow[];
 }
 
 function TreeLineView({
@@ -72,6 +74,7 @@ function TreeLineView({
   kinds,
   issueKey,
   hands,
+  pickRows,
 }: TreeLineProps): ReactNode {
   const field = useRef<MentionFieldHandle | null>(null);
   const negative = useRef<HTMLInputElement | null>(null);
@@ -129,6 +132,7 @@ function TreeLineView({
           <MentionField
             body={line.text}
             doors={LINE_DOORS}
+            extraRows={pickRows}
             fieldRef={field}
             issueKey={issueKey}
             label={TREE_WORDS.fieldLabel}

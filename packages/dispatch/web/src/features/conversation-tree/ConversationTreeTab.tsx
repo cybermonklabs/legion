@@ -21,6 +21,7 @@ import { useNearCards } from "../../lib/near-cards";
 import { whatScrolls } from "../doc/readers-place";
 import { askOptionForKey } from "../inbox/option-digits";
 import { NoTooltips } from "../issue-page/NoTooltips";
+import { REF_PICKER_TEXT_MAX, type RefPickerRow } from "../refs/ref-picker";
 import { quoteBlocks } from "../threads/quote-reply";
 import {
   answerRowId,
@@ -70,8 +71,6 @@ import { useConversationTree } from "./useConversationTree";
 import { type EditSession, type NodePlace, useNodeActs } from "./useNodeActs";
 import { useTreeKeys } from "./useTreeKeys";
 import { useTreeLines } from "./useTreeLines";
-
-const NODE_LINK = /^dispatch:\/\/(requirement|check)\/([^/?#\s]+)$/;
 
 const TAP_TWICE = "(max-width: 79.99rem)";
 
@@ -611,6 +610,27 @@ export default function ConversationTreeTab({
     [acts, movePlaces, select, treeNow]
   );
 
+  /** The tree's own requirements and checks, offered by [[ beside what search finds, so a writer
+      can point at a row of this outline. */
+  const pickRows = useMemo<readonly RefPickerRow[]>(
+    () =>
+      tree.order.flatMap((id): RefPickerRow[] => {
+        const row = tree.rows.get(id);
+        if (row === undefined || row.address === undefined || isRemoved(row.state)) return [];
+        if (row.kind !== "requirement" && row.kind !== "check") return [];
+        return [
+          {
+            detail: TREE_WORDS.kinds[row.kind],
+            id: `ref-picker-node-${row.address}`,
+            kind: row.kind,
+            label: firstLine(row.text, REF_PICKER_TEXT_MAX),
+            reference: row.address,
+          },
+        ];
+      }),
+    [tree]
+  );
+
   const openUnder = useCallback(
     (parent: string | null, words?: string) => {
       if (!mayWrite) return;
@@ -902,13 +922,6 @@ export default function ConversationTreeTab({
       select(picked);
       return;
     }
-    const address = link?.getAttribute("href")?.match(NODE_LINK);
-    if (address != null) {
-      event.preventDefault();
-      const id = tree.byAddress.get(`dispatch://${address[1]}/${address[2]}`);
-      if (id !== undefined) select(id);
-      return;
-    }
     const rowElement = target.closest<HTMLElement>(`[${ROW_ATTRIBUTE}]`);
     const id = rowElement?.getAttribute(ROW_ATTRIBUTE);
     if (id == null) return;
@@ -1108,6 +1121,7 @@ export default function ConversationTreeTab({
                           line={line}
                           live={lines.live === item.id}
                           parent={parentNode}
+                          pickRows={pickRows}
                           position={position}
                           selected={selected === item.id}
                           siblings={siblings.length}

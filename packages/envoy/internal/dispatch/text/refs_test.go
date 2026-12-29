@@ -934,7 +934,8 @@ func TestExtractParsesAgentArtifactReferences(t *testing.T) {
 
 // A node the store addresses by its own id carries no issue key in its address (D7 of the
 // plan): `dispatch://interaction/<uuid>`, `dispatch://lens/<uuid>`,
-// `dispatch://risk/<uuid>` and `dispatch://constraint/<uuid>`, the uuid as the store writes it,
+// `dispatch://risk/<uuid>`, `dispatch://constraint/<uuid>`, `dispatch://requirement/<uuid>` and
+// `dispatch://check/<uuid>`, the uuid as the store writes it,
 // `dispatch://lens_kind/<slug>`, and a finding of a lens, `dispatch://lens/<uuid>#b-<id>`, which no
 // pin names. A request (ParseRef) and text (Extract) read each the same way, and each target id is
 // the one the store keys the node by: the uuid or the slug, and a finding's `lens/<uuid>#<id>`.
@@ -954,6 +955,10 @@ func TestParseRefReadsTheStoreAddresses(t *testing.T) {
 			Ref{Kind: "risk", ID: "7c1e0000-0000-4000-8000-000000000003"}, "7c1e0000-0000-4000-8000-000000000003"},
 		{"dispatch://constraint/7c1e0000-0000-4000-8000-000000000004",
 			Ref{Kind: "constraint", ID: "7c1e0000-0000-4000-8000-000000000004"}, "7c1e0000-0000-4000-8000-000000000004"},
+		{"dispatch://requirement/7c1e0000-0000-4000-8000-000000000005",
+			Ref{Kind: "requirement", ID: "7c1e0000-0000-4000-8000-000000000005"}, "7c1e0000-0000-4000-8000-000000000005"},
+		{"dispatch://check/7c1e0000-0000-4000-8000-000000000006",
+			Ref{Kind: "check", ID: "7c1e0000-0000-4000-8000-000000000006"}, "7c1e0000-0000-4000-8000-000000000006"},
 		{"dispatch://lens_kind/pre-mortem", Ref{Kind: "lens_kind", ID: "pre-mortem"}, "pre-mortem"},
 		{"dispatch://lens/" + lens + "#b-f%C3%A9-1", Ref{Kind: "block", Item: "lens", ID: lens, Block: "fé-1"}, "lens/" + lens + "#fé-1"},
 	} {

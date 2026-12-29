@@ -289,7 +289,7 @@ function linkPassReads(node: Node, root: Node): boolean {
 }
 
 function namedWithoutPage(route: DispatchReferenceRoute): boolean {
-  return route.kind === "person";
+  return route.kind === "person" || route.kind === "requirement" || route.kind === "check";
 }
 
 function linksReference(reference: TextReference, cited: ReadonlySet<string>): boolean {
