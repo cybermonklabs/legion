@@ -1041,7 +1041,7 @@ fn looked_at(number: usize, orders: &[&str], file: &str, accepts: bool) -> (bool
     let (scratch, mut settings) = ready(&format!("looked-at-{number}"));
     settings.accepted.extend(accepts.then(|| observer::PLUG_IN.to_owned()));
     let at = |path: &str| scratch.at.join(path);
-    ["tool/x", "tool/y", "shut/x"].iter().for_each(|name| scratch.write(name, "x\n"));
+    ["tool/x", "tool/y", "shut/x"].iter().for_each(|name| drop(scratch.write(name, "x\n")));
     std::os::unix::fs::symlink("tool", at("other")).unwrap();
     let set_mode = |mode| std::fs::set_permissions(at("shut"), std::os::unix::fs::PermissionsExt::from_mode(mode));
     set_mode(0).unwrap();
