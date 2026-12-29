@@ -1,0 +1,55 @@
+name: Scratch run
+run-name: 'INFRA-8612 part C · pi4 · f61d8c18d125'
+
+on:
+  push:
+    branches:
+      - 'scratch/INFRA-8612-gh-pi4'
+
+permissions:
+  contents: read
+
+jobs:
+  run:
+    runs-on: ubuntu-24.04
+    cache-mode: read
+    timeout-minutes: 50
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 'f61d8c18d125dec2943417ca568aec20d4e8ca02'
+          persist-credentials: false
+      - uses: ./.github/actions/setup-bun
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version-file: packages/daemon/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      - name: Run the commands
+        run: |
+          set +eo pipefail
+          bun install --frozen-lockfile --ignore-scripts >/dev/null 2>&1; echo "install $?"
+          (cd packages/envoy-client && bun run build >/dev/null 2>&1; echo "build $?")
+          T="packages/envoy-client/src/host packages/pi-envoy/src packages/pi-envoy/extensions/envoy.ts packages/pi-envoy/extensions/live-stop-omp.test.ts packages/pi-envoy/extensions/envoy.test.ts packages/pi-envoy/extensions/lost-answer.test.ts"
+          node_modules/.bin/biome check $T --diagnostic-level=error 2>&1 | grep -v '^$' | tail -n 90; echo "lint ${PIPESTATUS[0]}"
+          for p in envoy-client pi-envoy claude-envoy; do (cd packages/$p && bun run typecheck 2>&1 | grep -A8 -E 'TS[0-9]' | head -n 50; echo "types $p ${PIPESTATUS[0]}"); done
+          one() { (cd packages/$1 && bun test --timeout 60000 $2 ${4:+-t "$4"} >/tmp/f.log 2>&1; echo "== $1 $2: exit $? $(grep -aE '^ *[0-9]+ (pass|fail)' /tmp/f.log | tr '\n' ' ')"; grep -aE '^\(fail\)|^error|^- |^\+ |gave up|Expected|Received' /tmp/f.log | cut -c1-230 | head -n ${3:-40}); }
+          echo "=== GREEN"; one envoy-client src/host/ 60
+          one pi-envoy src/host-records.test.ts 90; one pi-envoy extensions/envoy.test.ts 40; one pi-envoy extensions/lost-answer.test.ts 20
+          without() { python3 - "$2" "$3" "$4" <<'PY'
+          import sys
+          p,a,b=sys.argv[1:4]; s=open(p).read(); assert s.count(a)==1,(p,s.count(a),a); open(p,"w").write(s.replace(a,b))
+          PY
+          echo "=== WITHOUT $1"; one envoy-client "${6:-src/host/command-delivery.test.ts}" 14; [ -z "${5:-}" ] || one pi-envoy src/host-records.test.ts 24 "$5"; git checkout -q -- packages; }
+          D=packages/envoy-client/src/host/record-delivery.ts; L=packages/envoy-client/src/host/legacy-takeover.ts
+          E=packages/pi-envoy/extensions/envoy.ts D=packages/envoy-client/src/host/record-delivery.ts L=packages/envoy-client/src/host/legacy-takeover.ts
+          without "the Stop for each copy at the start" $D 'if (wasTakenBack(view, takenBack.values(), identity)) throw new StartRefusedError(true);' 'if (!open.has(work)) throw new StartRefusedError(true);' 'taken back by a Stop'
+          without "the Stop that the records hold" $D 'wasTakenBack(view, takenBack.values(), identity)' 'wasTakenBack(undefined, takenBack.values(), identity)' 'taken back by a Stop'
+          without "the end of the mark" $D '          takenBack.delete(work);' ''
+          without "the refusal after the save" $D 'if (wasTakenBack(undefined, takenBack.values(), identity))' 'if (false)'
+          without "the sum of the silence" $E 'if (owner.records.silentMs() - input.silentAtTake >= COMMAND_START_LIMIT_MS)' 'if (false)' 'ms for a silent store|silent store holds up'
+          without "the reason of the wait" $E 'if (owner.records.silentMs() - input.silentAtTake >= COMMAND_START_LIMIT_MS)' 'if (commandTimeLeft(owner, input.address) <= 0)' 'waits ten minutes'
