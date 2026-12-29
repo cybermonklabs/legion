@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   decideDelivery,
+  digestOfWords,
   type HandledIdentity,
   heldAs,
   type PersonIdentity,
@@ -29,14 +30,21 @@ describe("source-bound handled identities", () => {
       source: "agent",
       eventId: "session-event",
       sender: "sender-a",
-      words: "Please review the exact words.\nKeep this line.",
+      wordsDigest: digestOfWords("Please review the exact words.\nKeep this line."),
     };
     const cases: readonly [HandledIdentity, HandledIdentity, boolean][] = [
       [session, { ...session }, true],
       [session, { ...session, sessionId: "recipient-b" }, false],
       [session, { ...session, source: "dispatch" }, false],
       [session, { ...session, sender: "sender-b" }, false],
-      [session, { ...session, words: "Please review the exact words. Keep this line." }, false],
+      [
+        session,
+        {
+          ...session,
+          wordsDigest: digestOfWords("Please review the exact words. Keep this line."),
+        },
+        false,
+      ],
       [session, { ...session, sender: undefined }, false],
       [{ ...session, sender: undefined }, { ...session, sender: undefined }, false],
       [
@@ -46,7 +54,12 @@ describe("source-bound handled identities", () => {
       ],
       [
         { ...session, source: "custom", sessionMail: true },
-        { ...session, source: "custom", sessionMail: true, words: "other words" },
+        {
+          ...session,
+          source: "custom",
+          sessionMail: true,
+          wordsDigest: digestOfWords("other words"),
+        },
         false,
       ],
       [

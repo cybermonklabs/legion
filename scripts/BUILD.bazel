@@ -531,6 +531,18 @@ bun_test(
 )
 
 bun_test(
+    name = "bun_test_host_records_controls",
+    size = "small",
+    srcs = ["e2e/host-records-controls.test.ts"],
+    bun_args = ["scripts/e2e/host-records-controls.test.ts"],
+    data = glob(["e2e/controls/host-records/*.patch"]) + [
+        "//packages/pi-envoy:callout_clients",
+    ],
+    directory = "",
+    script = None,
+)
+
+bun_test(
     name = "bun_test_semantic_line_breaks",
     size = "small",
     srcs = ["semantic-line-breaks.test.ts"],
