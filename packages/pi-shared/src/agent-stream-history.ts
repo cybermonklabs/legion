@@ -341,9 +341,9 @@ function withoutToolDescription(part: AgentStreamPart): AgentStreamPart {
 
 export function agentStreamFrameWithoutTools(frame: AgentStreamFrame): AgentStreamFrame {
   if (frame.kind === "tool-result") {
-    const { at, endedAt, isError, output, status, toolCallId, toolName, view } = frame.result;
+    const { endedAt, status, view, ...held } = frame.result;
     if (endedAt === undefined && status === undefined && view === undefined) return frame;
-    return { ...frame, result: { at, isError, output, toolCallId, toolName } };
+    return { ...frame, result: held };
   }
   if (frame.kind !== "message" || !frame.message.parts.some(describedPart)) return frame;
   const parts = frame.message.parts.map(withoutToolDescription);
