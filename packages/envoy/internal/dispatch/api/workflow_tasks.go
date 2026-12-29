@@ -864,7 +864,7 @@ func (s *server) bindTaskLaunch(write *runReportWrite, input report.Binding, num
 	if repository == "" {
 		repository = taskSourceRepository(workflow, workflowstore.PlanTask(a.Definition))
 	}
-	if err := s.refuseUnknownLaunchPull(ctx, write.tx, write.writer, workflow, a, repository, input.PullRequest); err != nil {
+	if err := s.refuseUnknownLaunchPull(ctx, write.tx, write.writer, workflow, a, number, repository, input.PullRequest); err != nil {
 		return nil, err
 	}
 	placement, err := taskLaunchPlacement(ctx, write.tx, workflow, a, input, number, opening, write.defaultHead)
@@ -872,7 +872,7 @@ func (s *server) bindTaskLaunch(write *runReportWrite, input report.Binding, num
 		return nil, err
 	}
 	if placement.PullRequest != input.PullRequest {
-		if err := s.refuseUnknownLaunchPull(ctx, write.tx, write.writer, workflow, a, placement.Repository, placement.PullRequest); err != nil {
+		if err := s.refuseUnknownLaunchPull(ctx, write.tx, write.writer, workflow, a, number, placement.Repository, placement.PullRequest); err != nil {
 			return nil, err
 		}
 	}

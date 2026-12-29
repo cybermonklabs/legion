@@ -89,6 +89,13 @@ func workflowDaemonReader(ctx context.Context, q store.Queryer, writer issueWrit
 			}
 		}
 	}
+	if writer.provesProjectDaemon(writer.callerProject) {
+		imported, err := workflow.ReadImportedPulls(ctx, q, writer.callerProject)
+		if err != nil {
+			return cut, nil, err
+		}
+		cut = cut.ForImporter(imported)
+	}
 	return cut, func(attempt *report.TaskAttempt) bool {
 		return own || attempt != nil && allowed[attempt.ID]
 	}, nil
@@ -144,6 +151,9 @@ func (answer *issueWorkflowSnapshot) cutHiddenPulls(cut workflowstore.PullCut, h
 				}
 			}
 			plan.Tasks[i] = cut.PlanTask(task, daemon)
+			if cut.ReturnsPlanTask(plan.ID, task) {
+				plan.Tasks[i].Repository, plan.Tasks[i].PullRequest = task.Repository, task.PullRequest
+			}
 		}
 		answer.Plan = &plan
 	}
@@ -153,7 +163,7 @@ func (answer *issueWorkflowSnapshot) cutHiddenPulls(cut workflowstore.PullCut, h
 
 // cutWorkflowWriteAnswer leaves a launch confirmation whole for the daemon that asked for it: the daemon
 // starts its worker from the confirmed place, and refuses to without one.
-func cutWorkflowWriteAnswer(cut workflowstore.PullCut, answer any, daemon bool) any {
+func cutWorkflowWriteAnswer(cut workflowstore.PullCut, answer any, attempt *workflowstore.TaskAttempt, daemon bool) any {
 	switch value := answer.(type) {
 	case report.Receipt:
 		return cut.Receipt(value, false)
@@ -164,7 +174,7 @@ func cutWorkflowWriteAnswer(cut workflowstore.PullCut, answer any, daemon bool) 
 		receipt := cut.Receipt(*value, false)
 		return &receipt
 	case report.Confirmation:
-		return cut.Confirmation(value, daemon)
+		return cut.Confirmation(value, attempt, daemon)
 	case report.Retirement:
 		if value.Receipt != nil {
 			receipt := cut.Receipt(*value.Receipt, false)
@@ -226,31 +236,33 @@ func (s *server) cutTaskWriteAnswer(ctx context.Context, q store.Queryer, writer
 		return answer, err
 	}
 	if _, confirms := answer.(report.Confirmation); !confirms {
-		return cutWorkflowWriteAnswer(cut, answer, false), nil
+		return cutWorkflowWriteAnswer(cut, answer, nil, false), nil
 	}
 	cut, holds, err := workflowDaemonReader(ctx, q, writer, workflow, cut)
 	if err != nil {
 		return nil, err
 	}
-	return cutWorkflowWriteAnswer(cut, answer, holds(workflow.Attempt(attempt))), nil
+	launched := workflow.Attempt(attempt)
+	return cutWorkflowWriteAnswer(cut, answer, launched, holds(launched)), nil
 }
 
 // refuseUnknownLaunchPull decides before the launch is stored. It gives one refusal for a pull request
 // that Dispatch does not know and for one hidden from the daemon: a difference would tell the daemon
-// that the hidden one exists. An unknown pull request that an import prepared passes, because the plan
-// already gives the daemon its number. While no row is withheld from the daemon, any number can launch.
-func (s *server) refuseUnknownLaunchPull(ctx context.Context, q store.Queryer, writer issueWriter, workflow *workflowstore.TaskWorkflow, attempt *workflowstore.TaskAttempt, repository string, number int) error {
+// that the hidden one exists. The first launch that an import prepared passes where its repository is
+// open to the daemon, which sent the number itself, and taskLaunchPlacement decides it alone.
+// While no row is withheld from the daemon, any number can launch.
+func (s *server) refuseUnknownLaunchPull(ctx context.Context, q store.Queryer, writer issueWriter, workflow *workflowstore.TaskWorkflow, attempt *workflowstore.TaskAttempt, launch int64, repository string, number int) error {
 	reader, held := viewerFrom(ctx)
 	if number <= 0 || !held || access.SeesEveryRow(reader) {
 		return nil
 	}
-	if workflow.Pull(repository, number) == nil {
+	prepared := attempt.PreparedPlacement != nil && launch == 1
+	if !prepared && workflow.Pull(repository, number) == nil {
 		head, err := workflowstore.ReadTaskPullHead(ctx, q, repository, number)
 		if err != nil {
 			return err
 		}
-		if p := attempt.PreparedPlacement; head.Repository == "" &&
-			(p == nil || p.PullRequest != number || !strings.EqualFold(p.Repository, repository)) {
+		if head.Repository == "" {
 			return errReportStale
 		}
 	}
@@ -259,6 +271,12 @@ func (s *server) refuseUnknownLaunchPull(ctx context.Context, q store.Queryer, w
 		answerPullObservations(report.Confirmation{Placement: place})...)
 	if err != nil || cut.Empty() {
 		return err
+	}
+	if prepared {
+		if cut.SourceHidden(repository, number) {
+			return errReportStale
+		}
+		return nil
 	}
 	cut, holds, err := workflowDaemonReader(ctx, q, writer, workflow, cut)
 	if err != nil {

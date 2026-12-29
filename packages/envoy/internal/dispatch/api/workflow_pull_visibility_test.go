@@ -117,7 +117,7 @@ func TestWorkflowPullVisibilityCutsWriteAnswersWithoutChangingInput(t *testing.T
 		model.PlanRecord{Tasks: []model.PlanTask{{Repository: pull.Repository, PullRequest: pull.Number}}}} {
 		before, _ := json.Marshal(answer)
 		for _, daemon := range []bool{false, true} {
-			got := cutWorkflowWriteAnswer(cut, answer, daemon)
+			got := cutWorkflowWriteAnswer(cut, answer, nil, daemon)
 			if want, confirms := answer.(report.Confirmation); confirms && daemon {
 				want.HiddenFromProject = true
 				if !reflect.DeepEqual(got, want) {
@@ -136,12 +136,12 @@ func TestWorkflowPullVisibilityCutsWriteAnswersWithoutChangingInput(t *testing.T
 		if !bytes.Equal(before, after) {
 			t.Fatalf("%T input mutated", answer)
 		}
-		if uncut := cutWorkflowWriteAnswer(workflowstore.PullCut{}, answer, false); !reflect.DeepEqual(uncut, answer) {
+		if uncut := cutWorkflowWriteAnswer(workflowstore.PullCut{}, answer, nil, false); !reflect.DeepEqual(uncut, answer) {
 			t.Fatalf("%T empty cut changed reply", answer)
 		}
 	}
 	visible := report.Confirmation{Placement: &report.Placement{Repository: pull.Repository, PullRequest: pull.Number + 1, Revision: "open-head"}}
-	if got := cutWorkflowWriteAnswer(cut, visible, true); !reflect.DeepEqual(got, visible) {
+	if got := cutWorkflowWriteAnswer(cut, visible, nil, true); !reflect.DeepEqual(got, visible) {
 		t.Fatalf("with another pull hidden, the confirmation of a visible one = %+v, want %+v", got, visible)
 	}
 }

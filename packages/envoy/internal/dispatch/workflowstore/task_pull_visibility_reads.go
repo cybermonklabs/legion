@@ -2,9 +2,12 @@ package workflowstore
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -195,7 +198,6 @@ func (w *TaskWorkflow) ReadAnswerPullObservations(ctx context.Context, q store.Q
 			return nil, err
 		}
 	}
-	read := make(map[PullReference]bool)
 	var repositories []string
 	var numbers []int
 	for _, p := range observations {
@@ -234,22 +236,12 @@ func (w *TaskWorkflow) ReadAnswerPullObservations(ctx context.Context, q store.Q
 				opening.RepositoryID, opening.PullID = p.RepositoryID, p.PullID
 				p.OpeningPull = &opening
 			}
-			read[p.PullReference.normalized()] = true
 			observations = append(observations, p)
 		}
 		err = rows.Err()
 		rows.Close()
 		if err != nil {
 			return nil, err
-		}
-	}
-	// A pull that an import prepared has no head or binding row until Dispatch reads it, and the daemon needs it
-	// back to start the imported task. Once it is read, its branch or its binding row decides.
-	for _, a := range w.Attempts {
-		if p := a.PreparedPlacement; p != nil {
-			if pull := (PullReference{p.Repository, p.PullRequest}); !read[pull.normalized()] {
-				observations = append(observations, PullCutObservation{PullReference: pull, TaskBound: true})
-			}
 		}
 	}
 	if len(repositories) != 0 {
@@ -311,4 +303,72 @@ func (w *TaskWorkflow) TeamHoldsAttempt(attempt *report.TaskAttempt) bool {
 	}
 	slot := w.Slot(attempt.TaskKey)
 	return slot != nil && slot.Attempt == attempt.ID && slot.ClosedAt == nil && !slot.Cancelled && !slot.ReleaseRequired
+}
+
+// ImportedPulls holds the pull addresses of one import, by the plan task and the attempt that it sent them for.
+type ImportedPulls struct {
+	plan     string
+	tasks    map[string]PullReference
+	attempts map[string]importedAttemptPulls
+}
+
+type importedAttemptPulls struct {
+	definition PullReference
+	prepared   importedPlacement
+	launches   map[int64]PullReference
+}
+
+type importedPlacement struct {
+	PullReference
+	Revision string
+}
+
+// ReadImportedPulls reads what the daemon of project sent. The import stored that project on each of its
+// attempts, so the daemon of a project that the issue moved to later gets nothing here.
+func (w *TaskWorkflow) ReadImportedPulls(ctx context.Context, q store.Queryer, project string) (ImportedPulls, error) {
+	imported := ImportedPulls{tasks: make(map[string]PullReference), attempts: make(map[string]importedAttemptPulls)}
+	var tasks []struct {
+		ID          string `json:"id"`
+		Repository  string `json:"repository"`
+		PullRequest int    `json:"pull_request"`
+	}
+	var attempts []struct {
+		ID                string            `json:"id"`
+		Task              string            `json:"task"`
+		PreparedPlacement *report.Placement `json:"prepared_placement"`
+		Launches          []struct {
+			Number    int64             `json:"number"`
+			Placement *report.Placement `json:"placement"`
+		} `json:"launches"`
+	}
+	err := q.QueryRow(ctx, `select i.plan_id::text, coalesce(i.contents#>'{plan,tasks}', '[]'), coalesce(i.contents->'attempts', '[]') ||
+			coalesce((select jsonb_agg(c.contents->'attempt') from workflow_task_import_continuations c where c.issue_key = i.issue_key), '[]')
+		from workflow_task_imports i where i.issue_key = $1 and i.plan_id is not null`, w.Issue).Scan(&imported.plan, &tasks, &attempts)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ImportedPulls{}, nil
+	}
+	if err != nil {
+		return ImportedPulls{}, err
+	}
+	sent := make(map[string]PullReference, len(tasks))
+	for _, task := range tasks {
+		sent[task.ID] = PullReference{Repository: task.Repository, Number: task.PullRequest}
+	}
+	for _, input := range attempts {
+		stored := w.Attempt(input.ID)
+		if stored == nil || stored.TeamProject != project || stored.PlanID != imported.plan || stored.Task != input.Task {
+			continue
+		}
+		pulls := importedAttemptPulls{definition: sent[input.Task], launches: make(map[int64]PullReference)}
+		if p := input.PreparedPlacement; p != nil {
+			pulls.prepared = importedPlacement{PullReference: PullReference{p.Repository, p.PullRequest}, Revision: p.Revision}
+		}
+		for _, launch := range input.Launches {
+			if p := launch.Placement; p != nil {
+				pulls.launches[launch.Number] = PullReference{p.Repository, p.PullRequest}
+			}
+		}
+		imported.tasks[input.Task], imported.attempts[input.ID] = sent[input.Task], pulls
+	}
+	return imported, nil
 }

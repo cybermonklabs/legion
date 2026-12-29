@@ -21,6 +21,7 @@ type preparedPlacementFixture struct {
 	body                            map[string]any
 	queued                          map[string]any
 	importID, planID, attempt, team string
+	branch                          string
 	want                            report.Placement
 }
 
@@ -30,6 +31,7 @@ func newPreparedPlacementFixture(t *testing.T) preparedPlacementFixture {
 	setDefaultRepository(t, rig.handler, legionProjectOf(rig.issue.Key), preparedFixtureRepo)
 	f := preparedPlacementFixture{
 		taskWorkflowRig: rig, importID: uuid.NewString(), planID: uuid.NewString(), attempt: uuid.NewString(), team: uuid.NewString(),
+		branch: "legion/" + rig.issue.Key + ".d",
 		want: report.Placement{Workspace: "issue", PlaceKey: rig.issue.Key, Repository: preparedFixtureRepo,
 			Revision: preparedFixtureHead, PullRequest: preparedPlacementNumber},
 	}
@@ -117,7 +119,7 @@ func (f preparedPlacementFixture) observePull(t *testing.T, repository, head, st
 	t.Helper()
 	at := time.Now().UTC()
 	if err := delivery.UpsertPullRequestHead(t.Context(), f.database.Pool, nil, delivery.PullRequestHead{
-		Repo: preparedFixtureRepo, Number: preparedPlacementNumber, HeadSHA: head, HeadRef: "legion/" + f.issue.Key + ".d",
+		Repo: preparedFixtureRepo, Number: preparedPlacementNumber, HeadSHA: head, HeadRef: f.branch,
 		BaseRef: "main", State: state, IssueKey: owner, AttributionComplete: attributed, AttributionSource: "branch",
 		VerifiedHeadRepository: repository, EventAt: &at, CheckedAt: &at, URL: "https://github.com/acme/widgets/pull/47",
 	}); err != nil {

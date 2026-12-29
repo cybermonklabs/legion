@@ -45,6 +45,8 @@ type PullCut struct {
 	visibleCommits map[string]bool
 	branchVisible  func(string) bool
 	retained       map[PullReference]bool
+	sourceHidden   map[PullReference]bool
+	imported       ImportedPulls
 }
 
 // NewPullCut keeps a shared commit whenever a visible pull also names it.
@@ -91,6 +93,7 @@ func NewPullCut(hidden []PullReference, observations []PullCutObservation, branc
 // WithSourceHidden denies the daemon exception when the repository itself is hidden.
 func (c PullCut) WithSourceHidden(hidden []PullReference, observations []PullCutObservation) PullCut {
 	blocked := NewPullCut(hidden, observations, nil)
+	c.sourceHidden = blocked.hidden
 	c.bound = maps.Clone(c.bound)
 	c.opening = maps.Clone(c.opening)
 	for ref := range blocked.hidden {
@@ -118,6 +121,28 @@ func (c PullCut) Empty() bool {
 
 func (c PullCut) Hidden(repository string, number int) bool {
 	return c.hidden[PullReference{repository, number}.normalized()]
+}
+
+// SourceHidden says whether the repository of the pull is hidden, which no exception opens.
+func (c PullCut) SourceHidden(repository string, number int) bool {
+	return c.sourceHidden[PullReference{repository, number}.normalized()]
+}
+
+// ForImporter gives a daemon the pull addresses back that its own import sent. It chose the numbers
+// itself, and an address left out would tell it that Dispatch stores that pull.
+func (c PullCut) ForImporter(imported ImportedPulls) PullCut {
+	c.imported = imported
+	return c
+}
+
+func (c PullCut) returns(sent PullReference, repository string, number int) bool {
+	return number > 0 && sent.Number == number && (sent.Repository == "" || strings.EqualFold(sent.Repository, repository)) &&
+		!c.SourceHidden(repository, number)
+}
+
+// ReturnsPlanTask says whether this task of the plan holds the address that the importer sent for it.
+func (c PullCut) ReturnsPlanTask(plan string, task report.PlanTask) bool {
+	return plan == c.imported.plan && c.returns(c.imported.tasks[task.ID], task.Repository, task.PullRequest)
 }
 
 func (c PullCut) keeps(repository string, number int, daemon bool) bool {
@@ -205,15 +230,21 @@ func (c PullCut) ResultPull(input *report.ResultPullRequest, daemon bool) *repor
 }
 
 // Confirmation cuts comparison evidence with the checkout that gives it meaning.
-func (c PullCut) Confirmation(input report.Confirmation, daemon bool) report.Confirmation {
+func (c PullCut) Confirmation(input report.Confirmation, attempt *report.TaskAttempt, daemon bool) report.Confirmation {
 	if len(c.hidden) == 0 {
 		return input
 	}
-	input.Placement = c.Placement(input.Placement, daemon)
+	place := c.Placement(input.Placement, daemon)
+	returned := place == nil && c.returnsPreparedLaunch(attempt, input.Placement)
+	if returned {
+		input.ReviewBase, input.ReviewComparison = unreadReviewEvidence(input, attempt)
+	} else {
+		input.Placement = place
+	}
 	if input.Placement == nil || !daemon && c.hiddenCommit(input.ReviewBase, false) {
 		input.ReviewBase, input.ReviewComparison = "", nil
 	}
-	if comparison := input.ReviewComparison; comparison != nil && (!c.keeps(comparison.Repository, comparison.PullRequest, daemon) ||
+	if comparison := input.ReviewComparison; comparison != nil && !returned && (!c.keeps(comparison.Repository, comparison.PullRequest, daemon) ||
 		!daemon && (c.hiddenCommit(comparison.Head, false) || c.hiddenCommit(comparison.Previous, false) || c.hiddenCommit(comparison.MergeBase, false))) {
 		input.ReviewComparison = nil
 	}
@@ -228,6 +259,27 @@ func (c PullCut) Confirmation(input report.Confirmation, daemon bool) report.Con
 		input.HiddenFromProject = true
 	}
 	return input
+}
+
+func (c PullCut) returnsPreparedLaunch(attempt *report.TaskAttempt, place *report.Placement) bool {
+	if attempt == nil || place == nil {
+		return false
+	}
+	prepared := c.imported.attempts[attempt.ID].prepared
+	return prepared.Revision == place.Revision && c.returns(prepared.PullReference, place.Repository, place.PullRequest)
+}
+
+// unreadReviewEvidence is what a launch confirms on a pull that Dispatch has not read. A review's base
+// and comparison come from the stored pull, and every other task's base from its repository.
+func unreadReviewEvidence(input report.Confirmation, attempt *report.TaskAttempt) (string, *report.ReviewComparison) {
+	if !report.IsReviewTaskRole(attempt.Definition.Role, attempt.Definition.Type) {
+		return input.ReviewBase, input.ReviewComparison
+	}
+	if comparison := input.ReviewComparison; comparison != nil {
+		return "", &report.ReviewComparison{Repository: comparison.Repository, PullRequest: comparison.PullRequest, Head: comparison.Head,
+			PreviousReceipt: comparison.PreviousReceipt, Previous: comparison.Previous, State: report.ReviewComparisonUnavailable}
+	}
+	return "", nil
 }
 
 // TaskPulls lists the pulls that the daemon's exception covers for the attempts that holds admits. holds(nil) asks for the
@@ -318,18 +370,27 @@ func (c PullCut) Workflow(input report.TaskWorkflow, holds func(*report.TaskAtte
 	for i := range input.Attempts {
 		a := &input.Attempts[i]
 		daemon := holds != nil && holds(a)
-		if !c.keeps(a.Definition.Repository, a.Definition.PullRequest, daemon) {
+		sent := c.imported.attempts[a.ID]
+		if !c.keeps(a.Definition.Repository, a.Definition.PullRequest, daemon) &&
+			!c.returns(sent.definition, a.Definition.Repository, a.Definition.PullRequest) {
 			a.Definition.Repository, a.Definition.PullRequest, a.LegacyReviewID = "", 0, 0
 		}
 		a.Definition.DependencyInputs = c.Dependencies(a.Definition.DependencyInputs)
 		a.Launches = slices.Clone(a.Launches)
 		for j := range a.Launches {
-			if a.Launches[j].Placement != nil && c.Hidden(a.Launches[j].Placement.Repository, a.Launches[j].Placement.PullRequest) && !daemon {
+			place := a.Launches[j].Placement
+			if place == nil || c.returns(sent.launches[a.Launches[j].Number], place.Repository, place.PullRequest) ||
+				a.Launches[j].Number == 1 && c.returnsPreparedLaunch(a, place) {
+				continue
+			}
+			if c.Hidden(place.Repository, place.PullRequest) && !daemon {
 				a.LegacyReviewID = 0
 			}
-			a.Launches[j].Placement = c.Placement(a.Launches[j].Placement, daemon)
+			a.Launches[j].Placement = c.Placement(place, daemon)
 		}
-		a.PreparedPlacement = c.Placement(a.PreparedPlacement, daemon)
+		if !c.returnsPreparedLaunch(a, a.PreparedPlacement) {
+			a.PreparedPlacement = c.Placement(a.PreparedPlacement, daemon)
+		}
 		if a.Report != nil {
 			receipt := c.Receipt(*a.Report, daemon || own || readReports[a.ID])
 			a.Report = &receipt
