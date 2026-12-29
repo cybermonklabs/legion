@@ -490,7 +490,7 @@ func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 				alter table server_processes add column keyword_spec_vectors integer not null default 0;
 				alter table server_processes add column excerpts_owed_by_document boolean;
 			`)
-			if err := migrateSubset(t, t.Context(), st, migrationFiles, func(version int) bool {
+			if _, err := st.applyPending(t.Context(), shippedMigrations(t), func(version int) bool {
 				return slices.Contains(ranBeforeTheReaderGrant, version)
 			}); err != nil {
 				t.Fatal(err)
@@ -818,6 +818,7 @@ func TestTheReadRoleRunsTheOperatorsReads(t *testing.T) {
 		"select * from public.answer_agreements limit 1",
 		"select repo, id, group_id, verdict, started_at, ended_at from public.merge_bot_stagings limit 1",
 		"select response from public.request_keys limit 1",
+		"explain select ctid, kind, id from public.search_items limit 1",
 	} {
 		if err := readAs(t, tx, role, query); err != nil {
 			t.Errorf("%s as a member of dispatch_reader: %v", query, err)

@@ -37,6 +37,22 @@
 -- and it fails every read of the project's state. The way back runs with the daemon stopped, before
 -- that image is pinned. psql answers DELETE with the number of count rows the statement deleted,
 -- not the number of notices.
+-- The trimmer itself needs no statement either: runtime.kubernetes.volume_trim is a key an earlier
+-- loader refuses by name, so take the block out of legion.yaml before pinning that image, and a pod
+-- of the earlier release's own worker image runs no trimmer at all. The runbook is
+-- docs/kubernetes/the-ways-back-a-rollback-runs.md. The way back runs at the runbook's step 5, with
+-- every daemon stopped. The key comes out of legion.yaml at the runbook's step 6, before its step 7
+-- pins the earlier image. This migration asks for nothing before the runbook's step 2 stops the
+-- daemons, and nothing after its step 7 has started the earlier daemons.
+--
+-- The second half of the way back, the delete of pod_volume_notices, is not bookkeeping. A pod the
+-- rollback leaves running keeps its trimmer and the identifier that trimmer minted, so without it
+-- that pod's next report, once the newer release is pinned again, would be counted against a
+-- notice that never reached its architect, and the three-notice bound or the hour could hold it
+-- back. With the counts gone, nothing of these notices need come back except one kind: a notice of
+-- a filling volume is reported again by its trimmer at its next sweep that ends above the low mark
+-- once the newer release is pinned again, but the notice that a trimmer switched itself off is
+-- not, since that trimmer sends nothing more until its roles container restarts.
 --
 -- with dropped as (
 --   delete from outbox where kind = 'notice' and payload->>'kind' = 'volume-near-full'

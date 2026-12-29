@@ -468,6 +468,7 @@ func (s *server) putCommentStateV2(w http.ResponseWriter, r *http.Request) {
 		current = "resolved"
 	}
 	if goingMutation(r.Context()) == nil && unchanged(current, commentStateSetter(comment)) {
+		comment.Body = shownCommentBody(r.Context(), comment.Author, comment.Body)
 		shaped := newShapedComment(comment, wantsDisplayTrees(r))
 		if state == "accepted" {
 			WriteJSON(w, http.StatusOK, acceptedComment{shapedComment: shaped})

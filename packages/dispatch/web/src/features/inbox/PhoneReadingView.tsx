@@ -13,6 +13,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 
+import type { OpenAskOwner } from "../../api/types";
 import { usePanelDismiss } from "../../components/usePanelDismiss";
 import { canvasText, card } from "../../theme/shell-classes";
 import { putTheBoxAt } from "../doc/readers-place";
@@ -33,7 +34,13 @@ export interface PhoneMore {
   readonly reach: (element: HTMLElement, act: (element: HTMLElement) => void) => void;
 }
 
-function ReadingViewTitle({ row }: { row: InboxListRow }): ReactNode {
+export interface ReadingItem {
+  readonly id: string;
+  readonly kind: "item";
+  readonly owner: OpenAskOwner;
+}
+
+function ReadingViewTitle({ row }: { row: InboxListRow | ReadingItem }): ReactNode {
   return (
     <div
       className={`flex items-center text-sm ${row.kind === "thread" ? "flex-1 min-w-0" : "flex-auto"}`}
@@ -41,11 +48,11 @@ function ReadingViewTitle({ row }: { row: InboxListRow }): ReactNode {
     >
       {row.kind === "ask" ? (
         <InboxOwnerLink ask={row.ask} elementTiming="inbox-content" fitStrip rowOwner={false} />
-      ) : row.kind === "answered" ? (
+      ) : row.kind === "answered" || row.kind === "item" ? (
         <AskOwnerLink
           elementTiming="inbox-content"
           fitStrip
-          owner={row.answered.entries[0].owner}
+          owner={row.kind === "item" ? row.owner : row.answered.entries[0].owner}
         />
       ) : (
         <ThreadOwnerLine
@@ -77,6 +84,7 @@ const STRIP_HEIGHT = 44;
 const SCROLL_SLACK = 4;
 
 export function PhoneReadingView({
+  backLabel,
   children,
   itemControlsHost,
   more,
@@ -87,17 +95,18 @@ export function PhoneReadingView({
   steps,
   viewRef,
 }: {
+  backLabel?: string;
   children: ReactNode;
   itemControlsHost: HTMLSpanElement | null;
   more: RefObject<PhoneMore | null>;
   onBack?: () => void;
-  row: InboxListRow;
+  row: InboxListRow | ReadingItem;
   selectionShown: boolean;
   strip?: boolean;
   steps: ReadingViewSteps;
   viewRef?: RefCallback<HTMLDivElement>;
 }): ReactNode {
-  const id = rowId(row);
+  const id = row.kind === "item" ? row.id : rowId(row);
   const menuId = useId();
   const [mark, setMark] = useState<HTMLElement | null>(null);
   const [menu, setMenu] = useState<HTMLElement | null>(null);
@@ -236,7 +245,11 @@ export function PhoneReadingView({
   );
   return (
     <div
-      className={strip ? "relative grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)] overflow-hidden" : "contents"}
+      className={
+        strip
+          ? "relative grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)] overflow-hidden"
+          : "contents"
+      }
       data-inbox-reading-row={strip ? id : undefined}
       data-testid={onBack === undefined ? undefined : "inbox-reading-view"}
       ref={viewRef}
@@ -247,7 +260,7 @@ export function PhoneReadingView({
           data-inbox-reading-bar=""
           data-inbox-strip-hidden={stripHidden ? "" : undefined}
         >
-          {onBack === undefined ? null : <PhoneBackButton onBack={onBack} />}
+          {onBack === undefined ? null : <PhoneBackButton label={backLabel} onBack={onBack} />}
           <ReadingViewTitle row={row} />
           <span className="flex shrink-0 items-center gap-1 empty:hidden" ref={setMark} />
           {itemControls}

@@ -777,6 +777,7 @@ func TestAStaleLandingIsReadWhateverQuestionCarriesIt(t *testing.T) {
 func TestAStaleMemberAtASharedHeadWhoseTopPassesIsNotJudged(t *testing.T) {
 	t.Parallel()
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
+	h.Evaluator.FactWait = -1
 	root := h.Origin.SHA("main")
 	first := h.Commit(root, "first stack adds f", map[string]string{"f.txt": "first\n"})
 	shared := h.Commit(first, "upper adds upper", map[string]string{"upper.txt": "upper\n"})

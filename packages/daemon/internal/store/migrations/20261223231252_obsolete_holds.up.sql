@@ -13,8 +13,7 @@
 -- pull request merged already, the daemon's boot takes that merge (workflow's sweepMerged): a report
 -- of a merge the record already holds moves nothing (workflow's merged).
 -- Where the migration cannot tell what to start, it stops and names the row. The check
--- store/obsolete_holds_precheck.sql counts each such stop before the upgrade
--- (docs/rollbacks/20261223231252_obsolete_holds.md).
+-- store/obsolete_holds_precheck.sql counts each such stop before the upgrade.
 -- An issue held for its plan's unrecorded needs (hold reason plan-sinks), a hold this release no
 -- longer has, is released as an issue held for any other reason, and each task held beneath it as
 -- any other. No release takes an issue's merge from a plan of two or more tasks with no needs
@@ -50,8 +49,7 @@
 -- queued: a delivered prompt has left the outbox already, and with every daemon stopped a lease
 -- is no delivery in flight. The prompt is advisory and its words reach nobody. Every other row
 -- stays. Before the rollback, drop each such pair from every hook's `moves` in the deployment's
--- configuration, which the preceding release's loader refuses
--- (docs/rollbacks/20261223231252_obsolete_holds.md).
+-- configuration, which the preceding release's loader refuses.
 --
 -- begin;
 -- delete from outbox where kind = 'hook_prompt' and payload->>'from' = payload->>'to'
