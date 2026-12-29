@@ -977,7 +977,7 @@ def build_of(attributes: dict) -> tuple:
     the last two are two programs, so a test may run in each: pmdoc's tables with inlining and
     without it, the merge-order shape tests stamped and unstamped. Two that differ in their gotags
     are two only where program_change tells them apart."""
-    return (tuple(sorted(set(strings(attributes, "gotags")))), tuple(strings(attributes, "gc_goopts")),
+    return (tuple(sorted(set(bazel_patterns.built_gotags(strings(attributes, "gotags"))))), tuple(strings(attributes, "gc_goopts")),
             tuple(sorted(string_dict(attributes, "x_defs").items())))
 
 

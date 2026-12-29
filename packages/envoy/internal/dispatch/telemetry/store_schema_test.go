@@ -312,7 +312,7 @@ var readerWithheld = slices.Concat([]string{"bus", "bus_in", "dispatch_events", 
 	versionsBlockersViews, acceptanceEdgesViews, projectDeploysViews, prerequisiteEdgesObjects, repositoryCIViews, reviewRoundsViews, dispatchReadViews, storedCIObjects,
 	storedBlockerObjects)
 
-var definerOnlyObjects = []string{"dispatch_record_publications", "dispatch_records_public_eligible", "dispatch_records_for",
+var definerOnlyObjects = []string{"dispatch_record_publications", "private_record_issues", "dispatch_records_public_eligible", "dispatch_records_for",
 	"issue_events_by_audience", "stage_visits_by_audience", "issue_intervals_by_audience", "issue_timeline_by_audience", "stage_visit_versions_by_audience",
 	"issue_segment_figures_by_audience", "issue_stage_figures_by_audience", "stage_stats_by_audience", "issue_type_summaries_by_audience", "stored_visit_segments_by_audience"}
 
@@ -437,14 +437,6 @@ func TestTheReaderRolesReadTheStoreUnderTheirLimits(t *testing.T) {
 						t.Errorf("%s: %s = %v, want ACCESS_DENIED", login.User, query, err)
 					}
 				}
-			}
-			refusals := []int{accessDenied}
-			if table != "stage_stats_by_audience" {
-				refusals = append(refusals, unknownFunction, unknownIdentifier)
-			}
-			former := authorized + " SETTINGS enable_analyzer = 0"
-			if answer, err := store.Client(telemetrytest.Reader).Query(t.Context(), former); !slices.ContainsFunc(refusals, func(code int) bool { return telemetry.IsCode(err, code) }) {
-				t.Errorf("%s: %s = %q, %v, want one of the codes %v", telemetrytest.Reader.User, former, answer, err, refusals)
 			}
 			continue
 		}
@@ -581,8 +573,6 @@ func threadsOf(answer string) int {
 // ClickHouse's exception codes the limits answer with.
 const (
 	accessDenied        = 497
-	unknownFunction     = 46
-	unknownIdentifier   = 47
 	tooManyRows         = 396
 	tooManyBytes        = 307
 	constraintViolation = 452

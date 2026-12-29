@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -483,5 +484,45 @@ func TestPrivateRecordValidationPrecedesScopeExemptions(t *testing.T) {
 				}
 			}
 		})
+	}
+
+	target, reader := "session:"+payloadSession, payloadSession
+	if err := rig.deps.sessions.Put(reader, session.SessionEntry{MachineID: "test-machine", Projects: []string{"PRIV"}, BrokerToken: true}); err != nil {
+		t.Fatal(err)
+	}
+	relays := &sessionRelays{sessions: rig.deps.sessions, private: listedCopy("PRIV", "ELSE")}
+	for _, direct := range []struct {
+		name string
+		data []byte
+	}{
+		{"direct_message", sent(t, apiEvent("", "message.created", message("", "Look at the build.", target)),
+			map[string]any{"attempt": 1, "mode": "steer"}, "m-1:steer", "")},
+		{"direct_post", sent(t, model.Event{ID: 41, Seq: 7, Type: "comment.created", Actor: payloadPerson, Notify: true, CreatedAt: payloadCreated,
+			Payload: map[string]any{
+				"id": commentID, "issue_key": nil, "artifact_id": nil, "artifact_name": "", "direct_session_id": reader, "broadcast_id": nil,
+				"author": payloadPerson, "body": "Look at the build.", "body_truncated": false, "reply_to": nil, "answers": nil, "ask_id": nil,
+				"thread_root_id": commentID, "created_at": payloadCreated, "edited_at": nil, "deleted_at": nil, "deleted_by": nil,
+				"mentions":   []model.Mention{{Target: target, Delivery: "steer", SessionID: &reader}},
+				"deliveries": []model.CommentDelivery{}, "reply_block": nil,
+			}}, map[string]any{"attempt": 1, "mode": "steer", "comment_id": commentID, "target": target}, "m-2:steer", "")},
+	} {
+		for _, stored := range []struct {
+			name    string
+			message bus.SessionMessage
+			want    frameVerdict
+		}{
+			{"on_the_sessions_own_subject", bus.SessionMessage{Subject: contracts.LegacyAgentSubject(reader), Data: direct.data}, framePasses()},
+			{"on_the_private_subject", bus.SessionMessage{Subject: subject, Data: direct.data}, frameDrops(withheldDispatchProjectUnread)},
+			{"copied_from_the_private_subject", forwardedFrom(subject, reader, direct.data), frameDrops(withheldDispatchProjectUnread)},
+		} {
+			t.Run(direct.name+"/"+stored.name, func(t *testing.T) {
+				if verdict := relays.privateWithholds(reader, stored.message); verdict != stored.want {
+					t.Errorf("an ordinary listener: action %d (%q), want %d (%q)", verdict.action, verdict.reason, stored.want.action, stored.want.reason)
+				}
+				if verdict := edgeFrameVerdict(nil, []string{"PRIV"}, messageScope(reader, stored.message)); verdict != stored.want {
+					t.Errorf("an edge listener: action %d (%q), want %d (%q)", verdict.action, verdict.reason, stored.want.action, stored.want.reason)
+				}
+			})
+		}
 	}
 }

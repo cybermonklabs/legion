@@ -393,9 +393,9 @@ topics_hold() {
 
 nats_publish() {
   (cd "$root/scripts" && ESS_NATS_URL=$nats_url ESS_TOPIC=$1 ESS_BODY=$2 bun -e '
-    import { connect } from "nats";
+    import { connect } from "@nats-io/transport-node";
     const nc = await connect({ servers: process.env.ESS_NATS_URL });
-    nc.publish(process.env.ESS_TOPIC, new TextEncoder().encode(process.env.ESS_BODY ?? ""));
+    nc.publish(process.env.ESS_TOPIC, process.env.ESS_BODY ?? "");
     await nc.flush();
     await nc.close();
   ')
@@ -403,9 +403,10 @@ nats_publish() {
 
 role_record() {
   (cd "$root/scripts" && ESS_NATS_URL=$nats_url ESS_ROLE=$1 bun -e '
-    import { connect } from "nats";
+    import { Kvm } from "@nats-io/kv";
+    import { connect } from "@nats-io/transport-node";
     const nc = await connect({ servers: process.env.ESS_NATS_URL });
-    const kv = await nc.jetstream().views.kv("envoy_roles", { bindOnly: true });
+    const kv = await new Kvm(nc).open("envoy_roles");
     const entry = await kv.get(process.env.ESS_ROLE);
     if (entry !== null) process.stdout.write(new TextDecoder().decode(entry.value));
     await nc.close();
@@ -413,10 +414,11 @@ role_record() {
 }
 
 kv_revision() {
-  (cd "$root" && ESS_NATS_URL=$nats_url ESS_BUCKET=$1 ESS_KEY=$2 bun -e '
-    import { connect } from "nats";
+  (cd "$root/scripts" && ESS_NATS_URL=$nats_url ESS_BUCKET=$1 ESS_KEY=$2 bun -e '
+    import { Kvm } from "@nats-io/kv";
+    import { connect } from "@nats-io/transport-node";
     const nc = await connect({ servers: process.env.ESS_NATS_URL });
-    const kv = await nc.jetstream().views.kv(process.env.ESS_BUCKET, { bindOnly: true });
+    const kv = await new Kvm(nc).open(process.env.ESS_BUCKET);
     const entry = await kv.get(process.env.ESS_KEY);
     if (entry !== null && entry.operation === "PUT") process.stdout.write(String(entry.revision));
     await nc.close();
@@ -428,7 +430,7 @@ watch_exceptions() {
   # shellcheck disable=SC2016 # the bun program is passed verbatim; ${…} inside it is JavaScript's
   (cd "$root/scripts" && ESS_NATS_URL=$nats_url ESS_OUT=$work/exceptions.jsonl exec bun -e '
     import { appendFileSync } from "node:fs";
-    import { connect } from "nats";
+    import { connect } from "@nats-io/transport-node";
     const nc = await connect({ servers: process.env.ESS_NATS_URL });
     for await (const message of nc.subscribe("notifications.envoy.exceptions.>")) {
       appendFileSync(process.env.ESS_OUT, `${message.subject}\n`);
@@ -1054,7 +1056,7 @@ watch_role_forwards() {
   (cd "$root/scripts" && ESS_NATS_URL=$nats_url ESS_SUBJECT="notifications.agent.$1" \
     ESS_OUT=$work/role-forwards.jsonl exec bun -e '
     import { appendFileSync } from "node:fs";
-    import { connect } from "nats";
+    import { connect } from "@nats-io/transport-node";
     const nc = await connect({ servers: process.env.ESS_NATS_URL });
     const subscription = nc.subscribe(process.env.ESS_SUBJECT);
     await nc.flush();
@@ -1578,10 +1580,10 @@ watch_entry_writes() {
   : >"$out"
   set -m
   # shellcheck disable=SC2016 # the bun program is passed verbatim; ${…} inside it is JavaScript's
-  (cd "$root" && ESS_NATS_URL=$nats_url ESS_PREFIX=$prefix ESS_SUBJECTS="${subjects[*]}" \
+  (cd "$root/scripts" && ESS_NATS_URL=$nats_url ESS_PREFIX=$prefix ESS_SUBJECTS="${subjects[*]}" \
     ESS_OUT=$out exec bun -e '
     import { appendFileSync } from "node:fs";
-    import { connect } from "nats";
+    import { connect } from "@nats-io/transport-node";
     const prefix = process.env.ESS_PREFIX;
     const subjects = process.env.ESS_SUBJECTS.split(" ");
     const nc = await connect({ servers: process.env.ESS_NATS_URL });

@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -23,8 +25,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 )
 
-const privateRecordsVersion = 20261228110000
+const privateRecordsVersion = 20261228110100
 const privateRecordDerivativesVersion = 20261228110200
+const privateRecordsAdmittedVersion = 20261228110300
+const beforeStageVisitRepairs = 20261227063100
+const stageVisitRepairsVersion = 20261227063300
 
 func TestPrivateRecordsReachTheUpgradedEventStore(t *testing.T) {
 	store := sharedStore.Start(t, telemetrytest.EnvOptions())
@@ -462,23 +467,91 @@ func TestPrivateRecordPublicDerivativesUpgrade(t *testing.T) {
 	assertCanonicalDerivativeAuthorized(t, store, private)
 	assertCanonicalDerivativeAuthorized(t, store, canonical)
 	clearTimelineChanges(t, store)
+	const through = "SELECT max(through) FROM events.issue_timeline_rows"
+	throughBefore := store.Query(t, telemetrytest.Admin, through)
+	unmarked := func(want int) {
+		t.Helper()
+		for _, table := range []string{"issue_timeline_rows", "visit_segment_rows"} {
+			if got := count(t, store, "SELECT count() FROM events."+table+" FINAL WHERE project = 'TL' AND NOT public_ready"); got != want {
+				t.Errorf("events.%s holds %d rows without the mark, want %d", table, got, want)
+			}
+		}
+	}
 
 	migrateThrough(t, store, privateRecordDerivativesVersion)
-	if applied := migrateThrough(t, store, privateRecordDerivativesVersion); len(applied) != 0 {
+	publishDerivative(t, store, privateDerivativeStep(t, private.eventBase+19, private.issue, private.issue+"-early", "planner", "private-planner", "2026-12-20", "08:32", "08:40", true))
+	store.Settle(t)
+	if got := count(t, store, "SELECT count() FROM events.dispatch_records WHERE startsWith(subject, 'private.')"); got != 0 {
+		t.Errorf("an upgrade stopped before its last migration stored %d private records, want none", got)
+	}
+	for _, c := range privateRecordDerivativeCases {
+		assertPrivateDerivativeOutputs(t, store, c, "withheld")
+	}
+	migrateThrough(t, store, privateRecordsAdmittedVersion)
+	if applied := migrateThrough(t, store, privateRecordsAdmittedVersion); len(applied) != 0 {
 		t.Fatalf("the repeated schema migration applied %v", applied)
 	}
-	const marked = "['TL-91','TL-92','TL-93','TL-94']"
-	if got := store.Query(t, telemetrytest.Admin, "SELECT arraySort(groupUniqArray(issue_key)) FROM events.timeline_changes WHERE project = 'TL'"); got != marked {
-		t.Errorf("the upgrade marked %s, want every stored timeline %s", got, marked)
+	if got := count(t, store, "SELECT count() FROM events.timeline_changes"); got != 0 {
+		t.Errorf("the upgrade marked %d timelines changed, want none", got)
 	}
-	publishPrivateDerivatives(t, store, private)
-	refreshTimeline(t, store)
+	if got := store.Query(t, telemetrytest.Admin, through); got != throughBefore {
+		t.Errorf("the upgrade moved the refresh's mark from %s to %s", throughBefore, got)
+	}
+	unmarked(4)
+
+	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "INSERT INTO events.issue_ci_rows (project, issue_key, computed_at) VALUES ('TL', '"+private.issue+"', now64(3, 'UTC'))"); err != nil {
+		t.Fatal(err)
+	}
+	const cut = "SELECT max(stored_at) FROM events.visit_segment_rows WHERE project = 'TL' AND issue_key = "
+	cutBefore := store.Query(t, telemetrytest.Admin, cut+"'"+private.issue+"'")
 	refreshSegments(t, store)
+	if got := store.Query(t, telemetrytest.Admin, cut+"'"+private.issue+"'"); got == cutBefore {
+		t.Fatalf("a change in CI alone cut %s's segments again at %s, want later than %s", private.issue, got, cutBefore)
+	}
+	unmarked(4)
+	for _, c := range privateRecordDerivativeCases {
+		assertPrivateDerivativeOutputs(t, store, c, "withheld")
+	}
+
+	publishPrivateDerivatives(t, store, private)
+	assertPrivateDerivativeOutputs(t, store, private, "uncomputed")
+	assertPrivateDerivativeOutputs(t, store, canonical, "withheld")
+	refreshTimeline(t, store)
+	if got := count(t, store, "SELECT count() FROM events.stage_visit_segments_public WHERE project = 'TL' AND issue_key = '"+private.issue+"'"); got != 0 {
+		t.Errorf("%s's segments, cut before its private records, show %d public rows, want none", private.issue, got)
+	}
+	refreshSegments(t, store)
+	unmarked(3)
 	assertPrivateDerivativeAuthorized(t, store, private, "08:50", 40)
 	assertPrivateDerivativeStored(t, store, private, "08:50")
 	assertCanonicalDerivativeAuthorized(t, store, canonical)
+	for _, state := range []string{"before a merge", "after a merge"} {
+		t.Run(state, func(t *testing.T) {
+			for _, c := range privateRecordDerivativeCases {
+				assertPrivateDerivativeOutputs(t, store, c, "withheld")
+			}
+		})
+		mergeStoredRows(t, store)
+	}
+
+	markAllTimelineIssues(t, store)
+	refreshTimeline(t, store)
+	refreshSegments(t, store)
+	unmarked(0)
 	for _, c := range privateRecordDerivativeCases {
 		assertPrivateDerivativeOutputs(t, store, c, "withheld")
+	}
+}
+
+func mergeStoredRows(t *testing.T, store *telemetrytest.Store) {
+	t.Helper()
+	for _, table := range []string{"issue_timeline_rows", "visit_segment_rows"} {
+		if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "OPTIMIZE TABLE events."+table+" FINAL SETTINGS alter_sync = 2"); err != nil {
+			t.Fatalf("merge the parts of events.%s: %v", table, err)
+		}
+		if parts := count(t, store, "SELECT count() FROM system.parts WHERE active AND database = 'events' AND table = '"+table+"'"); parts != 1 {
+			t.Fatalf("events.%s holds %d parts after its merge, want 1", table, parts)
+		}
 	}
 }
 
@@ -511,10 +584,9 @@ func TestAnUpgradeStoppedAtTheTimelineRefreshKeepsPublicVisitSegments(t *testing
 		t.Fatalf("the stopped upgrade stored %d rows of %s with public visits, want 1", got, changed.issue)
 	}
 	clearTimelineChanges(t, store)
+	assertPrivateDerivativeOutputs(t, store, changed, "withheld")
 
-	migrateThrough(t, store, privateRecordDerivativesVersion)
-	refreshTimeline(t, store)
-	refreshSegments(t, store)
+	migrateThrough(t, store, privateRecordsAdmittedVersion)
 	assertPrivateDerivativeOutputs(t, store, changed, "withheld")
 }
 
@@ -701,7 +773,14 @@ func assertProofOnlyProgress(t *testing.T, store *telemetrytest.Store, recordCou
 
 func privateDerivativeStep(t *testing.T, id int64, issue, run, role, worker, day, start, end string, private bool) telemetrytest.Message {
 	t.Helper()
-	at, err := time.Parse(time.RFC3339, day+"T"+end+":00Z")
+	payload := map[string]any{
+		"id": run, "issue": issue, "kind": "step", "role": role, "session": worker, "attempt": 1, "started_at": day + "T" + start + ":00Z",
+	}
+	recorded := start
+	if end != "" {
+		recorded, payload["ended_at"], payload["result"] = end, day+"T"+end+":00Z", "passed"
+	}
+	at, err := time.Parse(time.RFC3339, day+"T"+recorded+":00Z")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -709,12 +788,10 @@ func privateDerivativeStep(t *testing.T, id int64, issue, run, role, worker, day
 	if private {
 		modelName = "private-model"
 	}
+	payload["model"] = modelName
 	item, subjects, err := outbox.Envelope(model.Event{
 		ID: id, Project: timelineProject, IssueKey: &issue, Type: "step.recorded", Actor: daemon, CreatedAt: at,
-		Payload: map[string]any{
-			"id": run, "issue": issue, "kind": "step", "role": role, "session": worker, "model": modelName,
-			"attempt": 1, "started_at": day + "T" + start + ":00Z", "ended_at": day + "T" + end + ":00Z", "result": "passed",
-		},
+		Payload: payload,
 	}, "")
 	if err != nil || len(subjects) != 1 {
 		t.Fatalf("encode derivative step %d: %v, subjects %v", id, err, subjects)
@@ -890,6 +967,10 @@ func assertPrivateDerivativeOutputs(t *testing.T, store *telemetrytest.Store, c 
 			want = check.released
 		}
 		query := "SELECT " + check.columns + " FROM events." + check.path + check.suffix + check.order
+		if state == "uncomputed" {
+			want = map[string]string{"issue_events_public": check.withheld, "dispatch_records_public": check.withheld,
+				"issue_type_summaries_public": "1\t1\t2\t2\t0\t0\t\\N\t\\N"}[check.path]
+		}
 		if state == "hidden" {
 			query, want = "SELECT count() FROM events."+check.path+check.suffix, "0"
 		}
@@ -902,4 +983,111 @@ func assertPrivateDerivativeOutputs(t *testing.T, store *telemetrytest.Store, c 
 			t.Errorf("private input removed or changed another issue's canonical public visit: %q", got)
 		}
 	}
+}
+
+// TestAStoreWithoutTheStageVisitRepairsUpgradesToAFreshOne: a store can have applied migrations with
+// a higher version than stageVisitRepairsVersion before that one, so the upgrade takes it out of
+// order. The upgraded store must hold the definitions of a fresh one and show the public the same
+// before it computes an issue again, and compute the same visits for the same records once it does.
+func TestAStoreWithoutTheStageVisitRepairsUpgradesToAFreshOne(t *testing.T) {
+	type outcome struct {
+		definitions map[string]string
+		visits      string
+	}
+	fill := func(t *testing.T, store *telemetrytest.Store) {
+		t.Helper()
+		store.GrantReaders(t)
+		store.StartReader(t)
+		seedPrivateRecordPublicDerivatives(t, store, privateRecordDerivativeCases)
+		refreshTimeline(t, store)
+		refreshSegments(t, store)
+	}
+	read := func(t *testing.T, store *telemetrytest.Store) outcome {
+		t.Helper()
+		for _, c := range privateRecordDerivativeCases {
+			assertPrivateDerivativeOutputs(t, store, c, "withheld")
+		}
+		for _, table := range []string{"issue_timeline_rows", "visit_segment_rows"} {
+			if got := store.Query(t, telemetrytest.Admin, "SELECT count() > 0, countIf(NOT public_ready) FROM events."+table+" FINAL"); got != "1\t0" {
+				t.Errorf("events.%s holds (any row, rows without the mark) %s after a refresh of the newest schema, want 1, 0", table, got)
+			}
+		}
+		return outcome{definitions: storeDefinitions(t, store), visits: store.Query(t, telemetrytest.Admin, "SELECT project, issue_key, "+
+			"arrayMap(v -> (v.stage, v.visit, v.vid, v.started_at, v.ended_at, v.session, v.attempt, v.result), visits), "+
+			"arrayMap(v -> (v.stage, v.visit, v.vid, v.started_at, v.ended_at, v.session, v.attempt, v.result), public_visits) "+
+			"FROM events.issue_timeline_rows FINAL ORDER BY project, issue_key")}
+	}
+	var upgraded, fresh outcome
+	t.Run("upgraded", func(t *testing.T) {
+		store := sharedStore.Start(t, telemetrytest.EnvOptions())
+		if _, err := telemetry.MigrateBefore(t.Context(), store.Client(telemetrytest.Schema), privateRecordsVersion); err != nil {
+			t.Fatalf("apply the migrations before %d: %v", privateRecordsVersion, err)
+		}
+		repaired := storeDefinitions(t, store)["stage_visits"]
+		takeOutStageVisitRepairs(t, store)
+		if storeDefinitions(t, store)["stage_visits"] == repaired {
+			t.Fatal("events.stage_visits still holds the repairs that this store must lack")
+		}
+		fill(t, store)
+		if applied := store.MigrateSchema(t); len(applied) < 2 || applied[0] != stageVisitRepairsVersion || applied[1] != privateRecordsVersion {
+			t.Fatalf("the upgrade applied %v, want %d and then each from %d on", applied, stageVisitRepairsVersion, privateRecordsVersion)
+		}
+		for _, c := range privateRecordDerivativeCases {
+			assertPrivateDerivativeOutputs(t, store, c, "withheld")
+		}
+		markAllTimelineIssues(t, store)
+		refreshTimeline(t, store)
+		refreshSegments(t, store)
+		upgraded = read(t, store)
+	})
+	t.Run("fresh", func(t *testing.T) {
+		store := sharedStore.Start(t, telemetrytest.EnvOptions())
+		store.MigrateSchema(t)
+		fill(t, store)
+		fresh = read(t, store)
+	})
+	if len(fresh.definitions) == 0 || strings.Count(fresh.visits, "\n") < len(privateRecordDerivativeCases) {
+		t.Fatalf("the fresh store holds %d definitions and these visits, so there is nothing to compare:\n%s", len(fresh.definitions), fresh.visits)
+	}
+	for _, name := range slices.Sorted(maps.Keys(fresh.definitions)) {
+		if upgraded.definitions[name] != fresh.definitions[name] {
+			t.Errorf("events.%s after the upgrade:\n%s\nin a fresh store:\n%s", name, upgraded.definitions[name], fresh.definitions[name])
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(upgraded.definitions)) {
+		if _, ok := fresh.definitions[name]; !ok {
+			t.Errorf("the upgraded store holds events.%s, and a fresh one does not", name)
+		}
+	}
+	if upgraded.visits != fresh.visits {
+		t.Errorf("the stored visits after the upgrade:\n%s\nin a fresh store:\n%s", upgraded.visits, fresh.visits)
+	}
+}
+
+func takeOutStageVisitRepairs(t *testing.T, store *telemetrytest.Store) {
+	t.Helper()
+	statements, err := telemetry.Statements(statementFile(t, beforeStageVisitRepairs))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for login, statement := range map[telemetry.Login]string{
+		telemetrytest.Schema: statementOf(t, statements, "VIEW events.stage_visits\n"),
+		telemetrytest.Admin: "ALTER TABLE events.legion_schema_versions DELETE WHERE version > " + strconv.Itoa(beforeStageVisitRepairs) +
+			" AND version <= " + strconv.Itoa(stageVisitRepairsVersion) + " SETTINGS mutations_sync = 2",
+	} {
+		if err := store.Client(login).Exec(t.Context(), statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+}
+
+func storeDefinitions(t *testing.T, store *telemetrytest.Store) map[string]string {
+	t.Helper()
+	const query = "SELECT name, replaceRegexpAll(create_table_query, '(, )?(fsync_after_insert|fsync_part_directory) = [01]', '') FROM system.tables WHERE database = 'events'"
+	definitions := map[string]string{}
+	for line := range strings.Lines(store.Query(t, telemetrytest.Admin, query)) {
+		name, definition, _ := strings.Cut(strings.TrimSuffix(line, "\n"), "\t")
+		definitions[name] = definition
+	}
+	return definitions
 }

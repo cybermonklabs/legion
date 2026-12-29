@@ -141,11 +141,13 @@ func (t Text) EventProjects() ([]string, error) {
 // and of its mark, and by its Dispatch event. A project that is named twice stands in it twice.
 //
 // An error means that the message can be of any project. That holds for a text whose role cannot be
-// read (roleframe.ErrUnreadable), and by default for a person's direct message to a session and for
-// Dispatch's announcement of its start (ErrDispatchProjectUnread): those two are of no project, but
-// only the subject and the reader show it, which the text does not name. A Dispatch record whose
-// project and issue key disagree is of the project of the private subject it is stored on, where it
-// has one, and the text does not show where it is stored (ErrDispatchProjectUnread).
+// read (roleframe.ErrUnreadable), and by default for a person's direct message to a session, for a
+// post to one session that a later Dispatch build writes as a comment with no issue and no
+// document, and for Dispatch's announcement of its start (ErrDispatchProjectUnread): those three
+// are of no project, but only the subject and the reader show it, which the text does not name. A
+// Dispatch record whose project and issue key disagree is of the project of the private subject it
+// is stored on, where it has one, and the text does not show where it is stored
+// (ErrDispatchProjectUnread).
 func (t Text) Projects() ([]string, error) {
 	switch {
 	case t.TopicErr != nil:

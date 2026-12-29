@@ -207,6 +207,15 @@ SERVICES = {
         },
         data = [],
     ),
+    "clickhouse_before_private_records": struct(
+        label = "//bazel/clickhouse:server_before_private_records",
+        env = {
+            "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_before_private_records.native}",
+            "TELEMETRY_CLICKHOUSE_STATE": "before 20261228110100",
+            "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_before_private_records.http}",
+        },
+        data = [],
+    ),
     "clickhouse_before_starting_state": struct(
         label = "//bazel/clickhouse:server_before_starting_state",
         env = {
@@ -234,12 +243,12 @@ SERVICES = {
         },
         data = [],
     ),
-    "clickhouse_before_private_records": struct(
-        label = "//bazel/clickhouse:server_before_private_records",
+    "clickhouse_before_phase_session_end": struct(
+        label = "//bazel/clickhouse:server_before_phase_session_end",
         env = {
-            "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_before_private_records.native}",
-            "TELEMETRY_CLICKHOUSE_STATE": "before 20261228110000",
-            "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_before_private_records.http}",
+            "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_before_phase_session_end.native}",
+            "TELEMETRY_CLICKHOUSE_STATE": "before 20261227063300",
+            "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_before_phase_session_end.http}",
         },
         data = [],
     ),

@@ -10,7 +10,9 @@ body: |-
   intervals, visit segments and their figures are derived, while preserving
   authorized reads and legitimate public neighbours. Existing bounded refreshes
   store public projections separately and recompute them when an exact proof
-  is inserted, including after an unchanged-Hp reopening.
+  is inserted, including after an unchanged-Hp reopening. An issue computed before the
+  upgrade keeps its public history: its row is read as before while the store holds no
+  private record of that issue, and the upgrade computes no stored row again.
   Compute both audiences through plain shared rules without repeating nested
   parameterized-view analysis, and compute each alias those rules reuse a
   subquery level below its readers.

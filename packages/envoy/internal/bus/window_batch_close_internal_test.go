@@ -378,7 +378,7 @@ func TestALostFastBatchsRefusedEndIsPacedWithinOneLife(t *testing.T) {
 	t.Parallel()
 	start := time.Now()
 	fake := clocktest.New(start)
-	w := sharedServerClient(t, WithClock(fake)).WindowUntil(nil).(*window)
+	w := testServerClient(t, WithClock(fake)).WindowUntil(nil).(*window)
 	if err := w.pinToSend(); err != nil {
 		t.Fatal(err)
 	}

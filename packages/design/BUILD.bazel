@@ -117,10 +117,10 @@ _CONSUMER_SHARDS = [
             ":consumer_page",
         ],
         directory = "packages/design",
-        env_inherit = [
-            "LANG",
-            "LC_ALL",
-        ],
+        env = {
+            "LANG": "C.UTF-8",
+            "LC_ALL": "C.UTF-8",
+        },
         tags = [
             "browser",
             "cpu:%d" % cpus,

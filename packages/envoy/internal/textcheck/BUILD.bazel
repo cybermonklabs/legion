@@ -16,18 +16,17 @@ go_test(
     srcs = [
         "agent_secrets_env_analyzer_test.go",
         "agent_secrets_env_reads_test.go",
+        "block_text_reads_test.go",
         "environment_reads_test.go",
-        "orbit_imports_test.go",
     ],
     args = [
         "-test.skip",
-        "^(TestOnlyTheBusImportsOrbit|TestTheAgentSecretsClientEnvironmentReadsAreListed)$$",
+        "^(TestTheAgentSecretsClientEnvironmentReadsAreListed|TestABlocksTextIsReadThroughItsView)$$",
     ],  # keep
     data = [":environment_read_sources"],  # keep
     embed = [":textcheck"],
     deps = [
         "//packages/envoy/testgo",
-        "@org_golang_x_sync//errgroup",
     ],
 )
 
@@ -50,17 +49,41 @@ go_test_part(
 
 # keep
 go_test_part(
-    name = "textcheck_orbit_imports_test",
+    name = "textcheck_block_texts_test",
     size = "small",
-    timeout = "short",
     of = "textcheck_test",
     args = [
         "-test.run",
-        "^TestOnlyTheBusImportsOrbit$$",
+        "^TestABlocksTextIsReadThroughItsView$$",
     ],
-    data = [":orbit_import_go_files"],
-    deadline = 60,
+    data = [":block_text_sources"],
     tags = [],
+)
+
+# keep
+tree_files(
+    name = "block_text_sources",
+    srcs = [
+        "//packages/dispatch:all_files",
+        "//packages/envoy:tree",
+        "//scripts:tree",
+    ],
+    exclude_name_suffixes = [
+        "_test.go",
+        ".test.ts",
+        ".test.tsx",
+    ],
+    name_suffixes = [
+        ".go",
+        ".js",
+        ".mjs",
+        ".py",
+        ".sh",
+        ".sql",
+        ".ts",
+        ".tsx",
+        ".txt",
+    ],
 )
 
 # keep
@@ -85,11 +108,4 @@ filegroup(
             ]
         ])
     ],
-)
-
-# keep
-tree_files(
-    name = "orbit_import_go_files",
-    srcs = ["//:tree"],
-    name_suffixes = [".go"],
 )

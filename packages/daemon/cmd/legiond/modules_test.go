@@ -81,6 +81,7 @@ github.com/google/s2a-go
 github.com/google/uuid
 github.com/googleapis/enterprise-certificate-proxy
 github.com/googleapis/gax-go/v2
+github.com/gorilla/websocket
 github.com/h2non/filetype
 github.com/hashicorp/errwrap
 github.com/hashicorp/go-multierror
@@ -129,6 +130,8 @@ github.com/spf13/pflag
 github.com/spf13/viper
 github.com/spiffe/go-spiffe/v2
 github.com/subosito/gotenv
+github.com/synadia-io/orbit.go/jetstreamext
+github.com/synadia-io/orbit.go/natsext
 github.com/therootcompany/xz
 github.com/ulikunitz/xz
 github.com/x448/float16

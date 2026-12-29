@@ -67,6 +67,15 @@ CONTAINER_PARTS = {
     "telemetry_containers_private_record_derivatives_test": [
         "TestPrivateRecordPublicDerivatives",
     ],
+    "telemetry_containers_private_record_derivatives_late_refresh_test": [
+        "TestARefreshThatBeganBeforeTheUpgradeAndEndsAfterIt",
+    ],
+    "telemetry_containers_private_record_derivatives_marks_test": [
+        "TestAPublicReadChoosesByEachRowsMark",
+    ],
+    "telemetry_containers_private_record_derivatives_summaries_test": [
+        "TestThePublicSummariesCountOpenAndWaitingVisitsByEachRowsMark",
+    ],
     "telemetry_containers_private_record_derivatives_migration_test": [
         "TestPrivateRecordPublicDerivativesUpgrade",
     ],
@@ -78,6 +87,9 @@ CONTAINER_PARTS = {
     ],
     "telemetry_containers_private_record_derivatives_subsequent_test": [
         "TestPrivateRecordPublicDerivativesSubsequentIngress",
+    ],
+    "telemetry_containers_upgrade_without_stage_visit_repairs_test": [
+        "TestAStoreWithoutTheStageVisitRepairsUpgradesToAFreshOne",
     ],
     "telemetry_containers_design_gate_test": [
         "TestADesignGateChangeOfNoStepEndsEveryStepsGateSpan",
@@ -175,6 +187,9 @@ CONTAINER_PARTS = {
     ],
     "telemetry_containers_migrations_run_again_test": [
         "TestEachLaterMigrationRunsAgainOverWhatItMade",
+    ],
+    "telemetry_containers_newest_migrations_run_again_test": [
+        "TestEachNewestMigrationRunsAgainOverWhatItMade",
     ],
     "telemetry_containers_issue_prs_test": [
         "TestAnIssuesPullRequestsKeepEveryCreditedPullRequest",
@@ -428,6 +443,12 @@ CONTAINER_PARTS = {
     "telemetry_containers_phase_session_end_test": [
         "TestAPhaseVisitIsTheEarlierVisitOfTheSessionsInIt",
     ],
+    "telemetry_containers_stored_visit_recovery_mark_test": [
+        "TestAStoredRecoveredLaunchStartsAtItsPostUntilItsMarkAndRefresh",
+    ],
+    "telemetry_containers_stored_visit_phase_mark_test": [
+        "TestAStoredVisitAfterAPhaseVisitStartsInsideItUntilItsMarkAndRefresh",
+    ],
     "telemetry_containers_public_view_isolation_test": [
         "TestAReadersConditionsSeeNoHiddenRowOfARepositoryPublicView",
     ],
@@ -493,16 +514,21 @@ _PART_BUDGETS = {
     "telemetry_containers_later_migrations_test": ("small", 60),
     "telemetry_containers_linear_views_claims_test": ("medium", 120),
     "telemetry_containers_migrations_run_again_test": ("small", 60),
+    "telemetry_containers_newest_migrations_run_again_test": ("small", 60),
     "telemetry_containers_next_comparable_check_test": ("small", 60),
     "telemetry_containers_phase_session_end_test": ("small", 60),
     "telemetry_containers_prerequisite_edges_test": ("medium", 120),
     "telemetry_containers_private_credit_refresh_test": ("small", 60),
+    "telemetry_containers_private_record_derivatives_late_refresh_test": ("small", 60),
+    "telemetry_containers_private_record_derivatives_marks_test": ("small", 60),
+    "telemetry_containers_private_record_derivatives_summaries_test": ("small", 60),
     "telemetry_containers_private_record_derivatives_migration_test": ("small", 60),
     "telemetry_containers_private_record_derivatives_proof_marks_test": ("small", 60),
     "telemetry_containers_private_record_derivatives_stopped_upgrade_test": ("small", 60),
     "telemetry_containers_private_record_derivatives_subsequent_test": ("small", 60),
     "telemetry_containers_private_record_derivatives_test": ("small", 60),
     "telemetry_containers_private_records_test": ("small", 60),
+    "telemetry_containers_upgrade_without_stage_visit_repairs_test": ("medium", 150),
     "telemetry_containers_private_rows_test": ("small", 60),
     "telemetry_containers_project_deploys_public_test": ("small", 60),
     "telemetry_containers_project_deploys_test": ("small", 60),
@@ -522,6 +548,8 @@ _PART_BUDGETS = {
     "telemetry_containers_stage_segments_open_visit_test": ("small", 60),
     "telemetry_containers_stage_segments_test": ("small", 60),
     "telemetry_containers_step_run_launch_test": ("small", 60),
+    "telemetry_containers_stored_visit_phase_mark_test": ("small", 60),
+    "telemetry_containers_stored_visit_recovery_mark_test": ("small", 60),
     "telemetry_containers_timeline_refresh_batch_test": ("small", 60),
     "telemetry_containers_timeline_volume_test": ("large", 840),
     "telemetry_containers_tree_facts_cache_test": ("small", 60),
@@ -631,16 +659,21 @@ _CLICKHOUSE_SERVICE = {
     "telemetry_containers_linear_views_claims_test": ("clickhouse_claims", 3000),
     "telemetry_containers_linear_views_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_migrations_run_again_test": ("clickhouse_before_starting_state", 1500),
+    "telemetry_containers_newest_migrations_run_again_test": ("clickhouse_before_phase_session_end", 1500),
     "telemetry_containers_next_comparable_check_test": _EXPANDED_MIGRATED_CLICKHOUSE,
     "telemetry_containers_one_record_test": _EXPANDED_MIGRATED_CLICKHOUSE,
     "telemetry_containers_phase_session_end_test": _MIGRATED_CLICKHOUSE,
+    "telemetry_containers_private_repository_migration_test": _EXPANDED_CLICKHOUSE,
+    "telemetry_containers_private_record_derivatives_late_refresh_test": ("clickhouse_before_private_records", 1500),
+    "telemetry_containers_private_record_derivatives_marks_test": ("clickhouse_volume_timeline", 2500),
+    "telemetry_containers_private_record_derivatives_summaries_test": ("clickhouse_volume_timeline", 2500),
     "telemetry_containers_private_record_derivatives_migration_test": ("clickhouse_before_private_records", 1500),
     "telemetry_containers_private_record_derivatives_proof_marks_test": _TIMELINE_CLICKHOUSE,
     "telemetry_containers_private_record_derivatives_stopped_upgrade_test": ("clickhouse_before_private_records", 1500),
     "telemetry_containers_private_record_derivatives_subsequent_test": _TIMELINE_CLICKHOUSE,
     "telemetry_containers_private_record_derivatives_test": _TIMELINE_CLICKHOUSE,
     "telemetry_containers_private_records_test": ("clickhouse_before_private_records", 1500),
-    "telemetry_containers_private_repository_migration_test": _EXPANDED_CLICKHOUSE,
+    "telemetry_containers_upgrade_without_stage_visit_repairs_test": ("clickhouse_before_private_records", 1500),
     "telemetry_containers_prerequisite_edges_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_private_credit_refresh_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_private_rows_test": _EXPANDED_MIGRATED_CLICKHOUSE,
@@ -664,6 +697,8 @@ _CLICKHOUSE_SERVICE = {
     "telemetry_containers_stage_segments_open_visit_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_stage_segments_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_step_run_launch_test": _MIGRATED_CLICKHOUSE,
+    "telemetry_containers_stored_visit_phase_mark_test": ("clickhouse_before_phase_session_end", 1500),
+    "telemetry_containers_stored_visit_recovery_mark_test": ("clickhouse_before_phase_session_end", 1500),
     "telemetry_containers_timeline_farm_issue_test": _EXPANDED_MIGRATED_CLICKHOUSE,
     "telemetry_containers_timeline_figures_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_timeline_legion_issue_test": _EXPANDED_MIGRATED_CLICKHOUSE,
@@ -728,6 +763,7 @@ go_test(
         "no_loss_test.go",
         "prerequisite_edges_test.go",
         "private_records_test.go",
+        "private_records_unmarked_test.go",
         "project_deploys_test.go",
         "projection_by_kind_time_test.go",
         "public_view_isolation_test.go",
