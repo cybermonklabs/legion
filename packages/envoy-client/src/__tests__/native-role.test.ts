@@ -29,7 +29,7 @@ const NO_ANSWER = { result: "unavailable", retry_after_ms: 60 * SECOND } as cons
 
 const WORDS: readonly [string, "receipt" | "refuse", RoleWord][] = [
   ["handled", "receipt", "handled"],
-  ["refused", "refuse", { never: { kind: "malformed" } }],
+  ["refused", "refuse", "never"],
 ];
 
 type Verb = RoleRequest["verb"];
@@ -985,7 +985,7 @@ describe("the lease, one rule at a time", () => {
 });
 
 describe("G4: a gap that the host answers with never", () => {
-  const NEVER = { never: { kind: "host_refused" } } as const;
+  const NEVER = "never" as const;
   const withGap = () =>
     new Rig()
       .start()

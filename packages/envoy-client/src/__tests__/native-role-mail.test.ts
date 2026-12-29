@@ -41,8 +41,9 @@ class Rig {
   readonly given: RoleGiven[] = [];
   readonly beats: Beat[] = [];
   onGive: RoleHost["give"] = () => {};
-  onTell: () => void = () => {};
+  onTell: (role: string, kind: string) => void = () => {};
   onSend: () => void = () => {};
+  onDrop: (verb: RoleRequest["verb"]) => void = () => {};
   onLog: () => void = () => {};
   readonly mail: RoleMail;
 
@@ -57,17 +58,18 @@ class Rig {
       },
       tell: (role, notice) => {
         this.seen.push(`${role.role} ${notice.kind}`);
-        this.onTell();
+        this.onTell(role.role, notice.kind);
       },
       tellSession: (notice) => {
         this.seen.push(notice.kind);
-        this.onTell();
+        this.onTell("session", notice.kind);
       },
     };
     this.mail = new RoleMail({
       session: "s1",
       process: "p1",
       host,
+      capabilities: () => [],
       log: (level, text) => {
         this.logged.push(`${level}: ${text}`);
         this.onLog();
@@ -82,6 +84,7 @@ class Rig {
           this.seen.push(`${request.verb} ${request.request.role}`);
           return () => {
             sent.dropped = true;
+            this.onDrop(request.verb);
           };
         },
         close: () => {},
@@ -101,9 +104,12 @@ class Rig {
     });
   }
 
-  answer(verb: RoleRequest["verb"], answer: RoleAnswer): this {
+  answer(verb: RoleRequest["verb"], answer: RoleAnswer, role?: string): this {
     this.sent
-      .filter(({ request }) => request.verb === verb)
+      .filter(
+        ({ request }) =>
+          request.verb === verb && (role ?? request.request.role) === request.request.role
+      )
       .at(-1)
       ?.answer(answer);
     return this;
@@ -788,6 +794,127 @@ describe("the end of the program", () => {
   });
 });
 
+describe("a word of the host from inside a callback", () => {
+  const once = (rig: Rig, kind: string, act: () => void) => {
+    rig.onTell = (_role, heard) => {
+      if (heard !== kind) return;
+      rig.onTell = () => {};
+      act();
+    };
+  };
+
+  test("K19: after its last release no held comes that was due before it", () => {
+    const rig = new Rig();
+    once(rig, "held", () => {
+      void rig.mail.release(REVIEWER, "release");
+      rig.mail.want(REVIEWER);
+      void rig.mail.release(REVIEWER, "release");
+    });
+    rig.mail.want(REVIEWER);
+    rig.mail.up();
+    rig.answer("claim", HELD);
+    expect(rig.since().filter((what) => what === "reviewer held")).toHaveLength(1);
+  });
+
+  for (const ends of ["release", "close"] as const) {
+    test(`E1: a ${ends} inside the word that the service answers again stops the message behind it`, async () => {
+      const rig = new Rig();
+      rig.mail.want(REVIEWER);
+      rig.mail.up();
+      rig.answer("claim", HELD);
+      await rig.wait(2 * MINUTE + 1);
+      expect(rig.since()).toContain("reviewer silent");
+      once(rig, "answers", () => {
+        if (ends === "close") void rig.mail.close(SECOND);
+        else void rig.mail.release(REVIEWER, "release");
+      });
+      rig.answer("catchup", page([1]));
+      await rig.wait(SECOND);
+      const seen = rig.since();
+      expect(seen).toContain("reviewer answers");
+      expect(seen).not.toContain("give m1");
+    });
+  }
+
+  test("E1: a release inside a line of the log stops the message behind it", async () => {
+    const rig = new Rig().holds(1, 2);
+    await rig.wait(2 * MINUTE - 5 * SECOND);
+    rig.given[1]?.answer("not-now");
+    rig.since();
+    rig.onLog = () => {
+      rig.onLog = () => {};
+      void rig.mail.release(REVIEWER, "release");
+    };
+    await rig.wait(5 * SECOND);
+    expect(rig.logged).toHaveLength(1);
+    expect(rig.since()).not.toContain("give m2");
+  });
+
+  const losesAtTheClose = async (rig: Rig, inside: () => void) => {
+    const at = 2 * MINUTE;
+    rig.clock.setTimer(at, () => {
+      once(rig, "lost", inside);
+      void rig.mail.close(SECOND);
+    });
+    rig.holds();
+    await rig.wait(at - 6 * SECOND);
+    return async () => {
+      await rig.wait(SECOND);
+      rig.mail.push(REVIEWER.role, 7n);
+      rig.answer("catchup", { result: "superseded" }, REVIEWER.role);
+    };
+  };
+
+  test("rule 16: a claim by force of another role does not go once the end has begun", async () => {
+    const rig = new Rig();
+    const supersede = await losesAtTheClose(rig, () => void rig.mail.holder(TESTER));
+    await supersede();
+    void rig.mail.holder(TESTER);
+    rig.mail.take(TESTER, 7n);
+    rig.since();
+    await rig.wait(5 * SECOND);
+    const seen = rig.since();
+    expect(seen).toContain("reviewer lost");
+    expect(seen).not.toContain("claim tester");
+  });
+
+  test("rule 15: a close inside a close leaves another role the 10 seconds of the end", async () => {
+    const rig = new Rig();
+    const supersede = await losesAtTheClose(rig, () => void rig.mail.close());
+    rig.mail.want(TESTER);
+    void rig.mail.release(TESTER, "release");
+    await supersede();
+    await rig.wait(4 * SECOND);
+    rig.answer("read", { result: "no_lease" }, TESTER.role).since();
+    await rig.wait(SECOND + 200);
+    const seen = rig.since();
+    expect(seen).toContain("reviewer lost");
+    expect(seen).toContain("read tester");
+    expect(seen).not.toContain("end");
+  });
+
+  test("K4: a claim by force that a break cuts off before it is sent goes on the next connection", async () => {
+    const rig = new Rig();
+    rig.mail.want(REVIEWER);
+    rig.mail.up();
+    rig.answer("claim", HELD);
+    void rig.mail.holder(REVIEWER);
+    rig.mail.take(REVIEWER);
+    rig.onDrop = (verb) => {
+      if (verb !== "catchup") return;
+      rig.onDrop = () => {};
+      rig.mail.down();
+    };
+    await rig.wait(5 * SECOND);
+    rig.mail.up();
+    rig.answer("read", { result: "lease", holder: { ...ME, session: "s2" }, holder_epoch: 8n });
+    const hard = rig.sent.filter(
+      ({ request }) => request.verb === "claim" && request.request.mode === "hard"
+    );
+    expect(hard.length).toBeGreaterThan(0);
+  });
+});
+
 describe("the program's end", () => {
   const HOLDER = {
     session: "s2",
@@ -1027,6 +1154,17 @@ describe("the program's end", () => {
     await ended.wait(2 * SECOND);
     await ended.mail.close();
     expect([crashed.clock.waiting, ended.clock.waiting]).toEqual([0, 0]);
+  });
+
+  test("P5: the end of the program is no answer of the service, so a silent role stays silent", async () => {
+    const rig = new Rig();
+    rig.mail.want(REVIEWER);
+    rig.mail.up();
+    await rig.wait(2 * MINUTE + SECOND);
+    expect(rig.since()).toContain("reviewer silent");
+    void rig.mail.close(SECOND);
+    await rig.wait(SECOND);
+    expect(rig.since()).not.toContain("reviewer answers");
   });
 
   test("E1: a role that the host names only during the end is not claimed", async () => {

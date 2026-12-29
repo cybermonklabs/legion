@@ -19,7 +19,7 @@ export function startRoleMail(outside: Outside, env: Env): Client {
     handled: "handled",
     "handled before": "handled-before",
     "not now": "not-now",
-    never: { never: { kind: env.refusal } },
+    never: "never",
   };
   const { names, letterOf } = outside;
   let rights: Rights = env.rights;
@@ -83,6 +83,7 @@ export function startRoleMail(outside: Outside, env: Env): Client {
     session: env.session,
     process: env.process,
     wire,
+    capabilities: () => [],
     host,
     log: () => {},
     clock: outside.clock,
@@ -142,6 +143,7 @@ function toldOf(notice: RoleNotice): Told | undefined {
     case "silent":
       return "no answer";
     case "answers":
+    case "unreadable":
       return undefined;
     default:
       return notice.kind;

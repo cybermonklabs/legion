@@ -38,16 +38,6 @@ export interface Hold {
 export const isMine = (holder: { readonly session: string; readonly process: string }): boolean =>
   holder.session === ME.session && holder.process === ME.process;
 
-function holderOf({ session, process, handedBack }: Hold): RoleLeaseHolder {
-  return {
-    session,
-    client_instance_id: process,
-    holder_state: "live",
-    last_seen: 0,
-    handed_back: handedBack,
-  };
-}
-
 export class RoleService {
   hold: Hold | undefined;
   epoch = FIRST_EPOCH;
@@ -56,15 +46,30 @@ export class RoleService {
   hasMessage = true;
   #wasHeld = false;
   #areLeasesGone = false;
+  caller = ME;
 
   get ours(): Hold | undefined {
-    return this.hold !== undefined && isMine(this.hold) ? this.hold : undefined;
+    const { hold, caller } = this;
+    return hold?.session === caller.session && hold.process === caller.process ? hold : undefined;
   }
 
   get isFree(): boolean {
     const { hold } = this;
-    const isEarlier = hold?.session === ME.session && !this.isEarlierProcessLive;
-    return hold === undefined || isMine(hold) || isEarlier;
+    return hold === undefined || this.ours !== undefined || !this.isLive(hold);
+  }
+
+  protected isLive(hold: Hold): boolean {
+    return hold.session !== this.caller.session || this.isEarlierProcessLive;
+  }
+
+  protected holderOf({ session, process, handedBack }: Hold): RoleLeaseHolder {
+    return {
+      session,
+      client_instance_id: process,
+      holder_state: "live",
+      last_seen: 0,
+      handed_back: handedBack,
+    };
   }
 
   grant(session: string, process: string, at: number, isLate = false): void {
@@ -105,7 +110,7 @@ export class RoleService {
   }
 
   #claim(
-    { mode, if_epoch }: RoleClaimRequest,
+    { mode, if_epoch, previous_session_id }: RoleClaimRequest,
     isAllowed: boolean,
     now: number,
     isLate: boolean
@@ -114,18 +119,20 @@ export class RoleService {
     if (!isAllowed) return { result: "refused", reason: "not_allowed" };
     if (ours?.handedBack === false) return { result: "held", holder_epoch: ours.epoch };
     const isForced = mode === "hard" && (if_epoch === undefined || if_epoch === hold?.epoch);
-    if (hold !== undefined && !this.isFree && !isForced) {
-      return { result: "refused", reason: "held_by_other", holder: holderOf(hold) };
+    const isPrevious =
+      hold?.session === previous_session_id && hold?.process === this.caller.process;
+    if (hold !== undefined && !this.isFree && !isForced && !isPrevious) {
+      return { result: "refused", reason: "held_by_other", holder: this.holderOf(hold) };
     }
-    this.grant(ME.session, ME.process, now, isLate);
+    this.grant(this.caller.session, this.caller.process, now, isLate);
     return { result: "held", holder_epoch: this.epoch };
   }
 
   #read(isAllowed: boolean): RoleLeaseRead {
     const { hold } = this;
-    if (!isAllowed && hold?.session !== ME.session) return { result: "not_allowed" };
+    if (!isAllowed && hold?.session !== this.caller.session) return { result: "not_allowed" };
     if (hold !== undefined) {
-      return { result: "lease", holder: holderOf(hold), holder_epoch: hold.epoch };
+      return { result: "lease", holder: this.holderOf(hold), holder_epoch: hold.epoch };
     }
     if (!this.#wasHeld || this.#areLeasesGone) return { result: "no_lease" };
     return { result: "lease", holder: null, holder_epoch: this.epoch };

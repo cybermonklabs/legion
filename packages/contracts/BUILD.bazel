@@ -528,6 +528,11 @@ exports_files(
     visibility = ["//packages/envoy:__subpackages__"],
 )
 
+exports_files(
+    ["fixtures/envoy-native/delivery-mode.json"],
+    visibility = ["//packages/envoy/cmd/listener:__pkg__"],
+)
+
 # keep
 exports_files(
     ["fixtures/envoy-native/role-question.json"],

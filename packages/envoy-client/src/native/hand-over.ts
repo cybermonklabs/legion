@@ -42,6 +42,7 @@ export interface HandOver {
   readonly endedInRead: ReadonlySet<string>;
   readonly toldNewer: ReadonlySet<string>;
   readonly savedGap: number;
+  readonly toldUnreadable: ReadonlySet<string>;
   readonly calls: number;
   readonly answeredAt: number;
   readonly paused: boolean;
@@ -68,6 +69,7 @@ export function newHandOver(): HandOver {
     savedGap: 0,
     calls: 0,
     answeredAt: 0,
+    toldUnreadable: NONE,
     paused: false,
     reading: false,
     next: undefined,
@@ -109,6 +111,7 @@ export function lose(state: HandOver): HandOver {
       ...(place.kind === "open" && since !== undefined ? { since } : {}),
     })),
     held: false,
+    toldUnreadable: NONE,
     toldNewer: NONE,
   };
 }
@@ -152,9 +155,10 @@ export function takePage(
   readonly state: HandOver;
   readonly refusals: readonly Extract<Ending, { kind: "refuse" }>[];
   readonly newer: readonly NewerCopy[];
+  readonly unreadable: number;
 } {
   if (state.owed && after !== 0n) {
-    return { state: { ...state, reading: false }, refusals: [], newer: [] };
+    return { state: { ...state, reading: false }, refusals: [], newer: [], unreadable: 0 };
   }
   const end = page.more ? page.next : undefined;
   const brought = new Set(page.copies.map((mail) => mail.copy));
@@ -169,6 +173,7 @@ export function takePage(
   }
   const refusals: Extract<Ending, { kind: "refuse" }>[] = [];
   const newer: NewerCopy[] = [];
+  const unreadable: string[] = [];
   for (const mail of page.copies) {
     if (inWork.has(mail.copy)) continue;
     const reading = read(mail);
@@ -176,7 +181,12 @@ export function takePage(
       if (!state.toldNewer.has(mail.copy)) newer.push({ mail, format: reading.newer });
     } else if ("known" in reading) {
       put(row, { kind: "copy", mail, envelope: reading.known }, state.paused);
-    } else refusals.push({ kind: "refuse", copy: mail.copy, seq: mail.seq, reason: reading.never });
+    } else {
+      refusals.push({ kind: "refuse", copy: mail.copy, seq: mail.seq, reason: reading.never });
+      if (reading.never.kind === "unreadable" && !state.toldUnreadable.has(mail.copy)) {
+        unreadable.push(mail.copy);
+      }
+    }
   }
   putGap(row, page.gap_at, state.savedGap);
   return {
@@ -185,6 +195,7 @@ export function takePage(
       row,
       endings: [...state.endings, ...refusals],
       toldNewer: new Set([...state.toldNewer, ...newer.map(({ mail }) => mail.copy)]),
+      toldUnreadable: new Set([...state.toldUnreadable, ...unreadable]),
       reading: false,
       next: end,
       owed: false,
@@ -192,6 +203,7 @@ export function takePage(
     },
     refusals,
     newer,
+    unreadable: unreadable.length,
   };
 }
 
@@ -284,7 +296,8 @@ export function takeAnswer(
   if (entry?.place.kind !== "open") return { state };
   const { item } = entry;
   const answered = { ...state, answeredAt: now };
-  const refused = item.kind === "gap" && typeof word !== "string";
+  const refused =
+    item.kind === "gap" && word !== "handled" && word !== "handled-before" && word !== "not-now";
   if (word === "not-now" || refused) {
     const { since, ...rest } = entry;
     const left = state.held && since !== undefined ? { ...rest, since } : rest;
@@ -302,9 +315,17 @@ export function takeAnswer(
   if (state.isOfOther) return { state: { ...answered, row } };
   const { copy, seq } = item.mail;
   const end: Ending =
-    typeof word === "string"
+    word === "handled" || word === "handled-before"
       ? { kind: "receipt", copy, seq }
-      : { kind: "refuse", copy, seq, reason: word.never };
+      : {
+          kind: "refuse",
+          copy,
+          seq,
+          reason:
+            word === "never"
+              ? { kind: "host_refused" }
+              : { kind: "agent_input_refused", case: word.never },
+        };
   return { state: { ...answered, row, endings: [...state.endings, end] }, end };
 }
 

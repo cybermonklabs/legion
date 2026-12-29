@@ -857,6 +857,22 @@
         "handled",
         "rights come"
       ]
+    },
+    {
+      "name": "section 2: a wish that a refusal ended is asked again once the rights are back, though a look names the holder first",
+      "events": ["want", "claim served", "ask", "other takes", "rights go", "rights come"]
+    },
+    {
+      "name": "section 2: the same, with a new connection after it",
+      "events": ["want", "claim served", "other takes", "rights go", "rights come", "connection"]
+    },
+    {
+      "name": "A1: a hand-back after the refusal keeps its mode, also where the host wants the role again before the release goes",
+      "events": ["want", "claim served", "take blind", "rights go", "hand back", "want"]
+    },
+    {
+      "name": "A8: a claim that is refused after the look for the refusal went out brings no second look at once",
+      "events": ["want", "claim served", "rights go", "time", "release served"]
     }
   ],
   "endings": [

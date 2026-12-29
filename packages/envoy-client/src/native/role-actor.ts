@@ -52,6 +52,7 @@ export class RoleActor {
     for (;;) {
       const act = this.#acts.shift();
       if (act !== undefined) this.#carryOut(act);
+      else if (this.#dropsOne()) continue;
       else if (this.#isDue()) this.#take({ kind: "time", isStarting: this.#isStarting });
       else break;
     }
@@ -76,13 +77,18 @@ export class RoleActor {
     this.#role = role;
     this.#acts.push(...acts);
     this.#at = at;
-    const open = openCalls(role);
+    this.#options.moved();
+  }
+
+  #dropsOne(): boolean {
+    const open = openCalls(this.#role);
     for (const [call, drop] of this.#open) {
       if (open.has(call)) continue;
       this.#open.delete(call);
       drop();
+      return true;
     }
-    this.#options.moved();
+    return false;
   }
 
   #setTimer(): void {
@@ -107,8 +113,8 @@ export class RoleActor {
           const drop = this.#options.send(act.request, (answer) =>
             this.on({ kind: "answer", call, answer })
           );
-          if (this.#ended) drop();
-          else this.#open.set(call, drop);
+          if (openCalls(this.#role).has(call) && !this.#ended) this.#open.set(call, drop);
+          else drop();
         });
         break;
       case "give": {
