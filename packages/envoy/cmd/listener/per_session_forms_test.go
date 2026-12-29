@@ -466,7 +466,6 @@ func TestTheOwnSubjectScanFailsWithAReadThatFails(t *testing.T) {
 			case <-ctx.Done():
 				t.Fatalf("wait for the read of the form's %s: %v", row.name, ctx.Err())
 			}
-			store(form)
 			cancel()
 			failed := testwait.Receive(t, "the canceled read of the "+row.name, returned)
 			if !errors.Is(failed.err, context.Canceled) || failed.message.Sequence != 0 {
