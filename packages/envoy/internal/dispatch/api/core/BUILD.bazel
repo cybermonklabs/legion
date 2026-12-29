@@ -131,7 +131,6 @@ go_library(
         "forward_merges.go",
         "gate_results.go",
         "github_account.go",
-        "github_app_installation.go",
         "github_snippet.go",
         "github_snippet_authority.go",
         "github_snippet_eviction.go",

@@ -11,8 +11,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/github"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
@@ -86,7 +86,7 @@ func TestAppInstallationGitHubFailureAnswers502(t *testing.T) {
 
 func TestAppInstallationGitHubFailureWithAPageIsCutToTheBound(t *testing.T) {
 	t.Parallel()
-	page := "<html>" + strings.Repeat("x", 4*core.GitHubReasonBytesForTest) + "</html>"
+	page := "<html>" + strings.Repeat("x", 4*githubapp.ReasonBytes) + "</html>"
 	handler := testserver.AppInstallationServer(t, func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusBadGateway)
 		fmt.Fprint(w, page)
@@ -101,14 +101,14 @@ func TestAppInstallationGitHubFailureWithAPageIsCutToTheBound(t *testing.T) {
 		!strings.Contains(said, fmt.Sprintf("… (%d bytes)", len(page))) {
 		t.Fatalf("the refusal reads %.300q, want the repository, the start of the page and its size named", said)
 	}
-	if longest := core.GitHubReasonBytesForTest + 512; len(said) > longest {
+	if longest := githubapp.ReasonBytes + 512; len(said) > longest {
 		t.Fatalf("the refusal is %d bytes, want at most %d: GitHub's page went in whole", len(said), longest)
 	}
 }
 
 func TestAppInstallationGitHubFailureWithALongMessageIsCutToTheBound(t *testing.T) {
 	t.Parallel()
-	message := "API rate limit exceeded for installation ID 77. " + strings.Repeat("y", 4*core.GitHubReasonBytesForTest)
+	message := "API rate limit exceeded for installation ID 77. " + strings.Repeat("y", 4*githubapp.ReasonBytes)
 	handler := testserver.AppInstallationServer(t, func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusTooManyRequests)
 		fmt.Fprint(w, `{"message":"`+message+`"}`)
@@ -127,7 +127,7 @@ func TestAppInstallationGitHubFailureWithALongMessageIsCutToTheBound(t *testing.
 	if strings.Contains(said, message) {
 		t.Fatalf("the refusal holds GitHub's %d-byte message whole", len(message))
 	}
-	if longest := core.GitHubReasonBytesForTest + 512; len(said) > longest {
+	if longest := githubapp.ReasonBytes + 512; len(said) > longest {
 		t.Fatalf("the refusal is %d bytes, want at most %d: GitHub's message went in whole", len(said), longest)
 	}
 }

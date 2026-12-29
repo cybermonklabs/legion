@@ -124,7 +124,7 @@ func otherHeadRepositories(heads []delivery.AttributedHead, repo string) []strin
 }
 
 func linkedReadRefusal(repo, sha string, err error) error {
-	reason := core.GitHubReason(err)
+	reason := githubapp.Reason(err)
 	limited, rateLimited := githubapp.AsRateLimit(err)
 	again := "record the result again"
 	retryAfter := 0

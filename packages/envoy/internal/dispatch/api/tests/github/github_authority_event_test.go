@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	wireevents "github.com/sjawhar/envoy/dispatchwire/events"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -35,9 +36,9 @@ func endSnippetAuthority(t *testing.T, rig *snippetAuthorityRig, change store.Gi
 		t.Fatal(err)
 	}
 	if browser {
-		_, err := events.NewBroker().Append(t.Context(), tx, model.Event{Type: model.GitHubRepositoryInvalidatedEvent,
+		_, err := events.NewBroker().Append(t.Context(), tx, model.Event{Type: wireevents.GitHubRepositoryInvalidatedEvent,
 			Actor:   model.Actor{Kind: "system", ID: "github-events"},
-			Payload: model.GitHubRepositoryInvalidatedEventPayload{RepositoryIDs: []string{"3130"}}})
+			Payload: wireevents.GitHubRepositoryInvalidatedEventPayload{RepositoryIDs: []string{"3130"}}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -155,14 +156,14 @@ func TestGitHubAuthorityEventHintEvictsBothProcessesAndReachesBrowserRelay(t *te
 	}
 	for {
 		notice := testwait.Receive(t, "browser relay repository invalidation", core.RelaySubscriptionEventsForTest(&subscription))
-		if notice.Event.Type != model.GitHubRepositoryInvalidatedEvent {
+		if notice.Event.Type != wireevents.GitHubRepositoryInvalidatedEvent {
 			continue
 		}
 		raw, err := json.Marshal(notice.Event.Payload)
 		if err != nil {
 			t.Fatal(err)
 		}
-		var payload model.GitHubRepositoryInvalidatedEventPayload
+		var payload wireevents.GitHubRepositoryInvalidatedEventPayload
 		if err := json.Unmarshal(raw, &payload); err != nil || len(payload.RepositoryIDs) != 1 || payload.RepositoryIDs[0] != "3130" || notice.Event.Notify {
 			t.Fatalf("relay payload=%s notify=%t error=%v", raw, notice.Event.Notify, err)
 		}

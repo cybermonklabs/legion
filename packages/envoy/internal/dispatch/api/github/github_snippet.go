@@ -18,6 +18,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubauthority"
+	"github.com/sjawhar/envoy/internal/dispatch/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/reponame"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -72,9 +74,9 @@ func (s *Server) getGitHubSnippet(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	owner, name, err := core.GithubRepoPath(r)
+	owner, name, err := reponame.Path(r.PathValue("owner"), r.PathValue("repo"))
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, core.Errorf(apicode.InvalidRepository, "%v", err))
 		return
 	}
 	query := core.V2Query[gitHubSnippetQuery](r)
@@ -94,8 +96,8 @@ func (s *Server) getGitHubSnippet(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	var named bool
-	if err := pool.QueryRow(r.Context(), projectsNameRepositoryQuery, viewer.Sees, repository).Scan(&named); err != nil {
+	named, err := issues.ProjectsNameRepository(r.Context(), pool, viewer.Sees, repository)
+	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
@@ -167,10 +169,6 @@ func (s *Server) getGitHubSnippet(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set(contracts.GitHubSnippetValidityMSHeader, strconv.FormatInt(grant.Validity(authority.Now).Milliseconds(), 10))
 	core.WriteJSON(w, http.StatusOK, gitHubSnippetAnswer{Snippet: &gitHubSnippetLines{Commit: file.Commit, Path: file.Path, Lines: lines}})
 }
-
-const projectsNameRepositoryQuery = `
-	select exists (select from projects p where p.key = any($1::text[]) and p.default_repo = $2::text)
-		or exists (select from issues i where i.repo = $2::text and i.project_key = any($1::text[]))`
 
 func gitHubSnippetLinesOf(content string, first, last int) ([]string, bool) {
 	if last > len(content) {

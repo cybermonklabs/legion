@@ -24,8 +24,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -351,7 +351,7 @@ func TestTheForwardMergeReadAnswersFromTheConflictWorker(t *testing.T) {
 			{
 				name: "per-answer worker Error crossing the reason bound",
 				body: fmt.Sprintf(`{"answers":[{"pair":{"from":%q,"to":%q},"error":%q}]}`, approvedFrom, newTo,
-					strings.Repeat("x", core.GitHubReasonBytesForTest-len(mintedToken)/2)+mintedToken+strings.Repeat("y", 64)),
+					strings.Repeat("x", githubapp.ReasonBytes-len(mintedToken)/2)+mintedToken+strings.Repeat("y", 64)),
 			},
 			{
 				name: "old worker omitting conflict_merges",
