@@ -70,7 +70,9 @@ With `ENVOY_CI_VERIFY` off, the default, a head that other webhooks recorded can
   Dispatch does not give up a read request whose token GitHub refused before the head read started, as when the App is not installed on the repository: no read served its due, so the request waits out the backoff and is read once the App is back.
   Those refusals spend none of the tries of a re-run's job list: only a failed job list counts toward the three tries after which the list is passed over.
   Each held head waits out a backoff of its own and looks the installation up again 1, 3, 7 and 15 minutes after its first refusal and every 8 minutes from then (`verifyRetryAfter`), with no cap.
-  So each held head of a repository where GitHub answers 404 costs one App-scope lookup at each step, 10 in its first hour and at most 8 in any later hour, about 1,263 over the 7 days its read request lives, in each Dispatch process; nothing bounds a repository's lookups apart from that, so a repository with 5 held heads costs 5 times as many.
+  So each held head of a repository where GitHub answers 404 costs one App-scope lookup at each step: 10 in the first hour of a refusal, then at most 8 an hour while the refusal goes on, about 1,263 over 7 days of it, in each Dispatch process.
+  The verify loop forgets a head's failures an hour after the last one, so after an hour with no refusal, as when no pass of that process looks the head up, the next refusal starts the 10-lookup hour again.
+  Nothing bounds a repository's lookups apart from that, so a repository with 5 held heads costs 5 times as many.
   A process keeps those backoffs in memory, so one that starts again starts them over.
   A check run whose end GitHub never sent is due 2 minutes after its attempt ended: the `workflow_run` completion of the attempt shows that end, or else the `check_suite` completion of the same attempt.
   Each attempt that sends no end is due 2 hours after it started, and a read before that time does not serve it, so a head whose attempts started apart asks at each of those times.
