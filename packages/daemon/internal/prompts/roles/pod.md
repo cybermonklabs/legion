@@ -139,7 +139,8 @@
   A wake before that time does not end the wait.
   If you declared a wait, declare the same wait again.
   If the call that started the wait got its data (a 2xx answer with no `errors` entry), keep the result and go on with the next call after the wait.
-  If `gh pr view` or `gh run view` returned HTTP 403 or 429 without the wait headers, wait before sending one `gh api --include` read for the same repository and object.
+  If `gh pr view` or `gh run view` returned HTTP 403 or 429 without the wait headers, use one `gh api --include` read after the wait when you already know the repository and numeric pull request number or run ID.
+  If either identifier is unknown, record the hold, stop and report the read as unread.
   For a pull request, send `gh api --include repos/OWNER/REPO/pulls/NUMBER`.
   For an Actions run, send `gh api --include 'repos/OWNER/REPO/actions/runs/ID?exclude_pull_requests=true'`.
   Use that response's wait headers and count that read as the only resend.
