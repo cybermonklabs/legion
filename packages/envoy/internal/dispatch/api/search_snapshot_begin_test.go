@@ -14,6 +14,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -50,7 +52,9 @@ func TestAKeywordSearchOpensItsSnapshotWithBeginKeywordRead(t *testing.T) {
 func TestAMeaningSearchOpensItsSnapshotWithBeginMeaningRead(t *testing.T) {
 	t.Parallel()
 	trace := &searchBeginTrace{}
-	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{embedder: &fakeEmbedder{}, tracer: trace})
+	now := time.Now()
+	still := clocktest.WithNow(clock.Real(), func() time.Time { return now })
+	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{embedder: &fakeEmbedder{}, tracer: trace, clock: still})
 	endSearchStatementsAt(t, served, time.Hour)
 	createInteractionIssue(t, handler, "MBEGIN", "Lighthouse keeper roster", "The keeper logs the tide at dawn.")
 	query := url.Values{"q": {"lighthouse"}}
@@ -387,7 +391,7 @@ func serveSearchRoute(t *testing.T, handler http.Handler, request *http.Request)
 
 func searchParametersOf(t *testing.T, served *server, query url.Values) searchParameters {
 	t.Helper()
-	read, err := served.searchRead(testwait.Context(t))
+	read, err := served.searchRead(testwait.Context(t), served.deps.Store.Pool)
 	if err != nil {
 		t.Fatalf("read the search's ranker and missing indexes: %v", err)
 	}
