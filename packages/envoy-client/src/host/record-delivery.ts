@@ -1,6 +1,6 @@
 import type { HandledIdentity, LiveDelivery } from "./identity";
 import { decideDelivery, HandledIdentitySchema, joins } from "./identity";
-import { decideCommand, hasStarted } from "./legacy-takeover";
+import { decideCommand, hasStarted, wasTakenBack } from "./legacy-takeover";
 import type {
   Binding,
   CommandPayload,
@@ -33,7 +33,7 @@ export const COMMAND_LATE_REPLY =
 /** Saves that a command with this text starts. Rejects with a `StartRefusedError` where it may not. */
 export type BeginCommand = (text: string) => Promise<void>;
 
-/** A command may not start: a copy of it has started, or a Stop took this one back. */
+/** A command may not start: a copy of it has started, or a Stop took a copy of its attempt back. */
 export class StartRefusedError extends Error {
   override readonly name = "StartRefusedError";
   readonly isTakenBack: boolean;
@@ -214,11 +214,18 @@ export function createDeliveryCoordinator(
   const hold = options.hold ?? createStoreHold({ awaitRetry });
   const liveBindings = new Map<string, LiveDelivery<Result>[]>();
   const lanes = new Map<string, Promise<void>>();
-  const open = new Set<DeliveryWork<unknown>>();
+  const open = new Map<DeliveryWork<unknown>, HandledIdentity>();
+  const takenBack = new Map<DeliveryWork<unknown>, HandledIdentity>();
   let starting: Promise<unknown> = Promise.resolve();
 
   return {
-    takeBack: (work) => open.delete(work),
+    takeBack(work) {
+      const identity = open.get(work);
+      if (identity === undefined) return false;
+      open.delete(work);
+      takenBack.set(work, identity);
+      return true;
+    },
     deliver(request: DeliveryRequest<Outcome>) {
       const binding = { ...request.binding };
       const identity = HandledIdentitySchema.parse(request.identity);
@@ -241,7 +248,7 @@ export function createDeliveryCoordinator(
       void work.admitted.catch(() => undefined);
       void work.effect.catch(() => undefined);
       live.push({ identity, work });
-      open.add(work);
+      open.set(work, identity);
       const predecessor = lanes.get(laneKey) ?? Promise.resolve();
       const released = Promise.withResolvers<void>();
       const lane = predecessor.then(() => released.promise);
@@ -339,9 +346,9 @@ export function createDeliveryCoordinator(
         if (beginning !== undefined) return beginning;
         beginning = starting.then(async () => {
           const answer = await ask(() => records.read(binding));
-          if (!open.has(work)) throw new StartRefusedError(true);
-          if (answer.kind === "found" && hasStarted(answer.value, identity))
-            throw new StartRefusedError(false);
+          const view = answer.kind === "found" ? answer.value : undefined;
+          if (wasTakenBack(view, takenBack.values(), identity)) throw new StartRefusedError(true);
+          if (view !== undefined && hasStarted(view, identity)) throw new StartRefusedError(false);
           await append({
             format: 1,
             required: true,
@@ -351,7 +358,9 @@ export function createDeliveryCoordinator(
             kind: "command-state",
             payload: { identity, command: text, state: "started" },
           });
-          if (!open.delete(work)) throw new StartRefusedError(true);
+          if (wasTakenBack(undefined, takenBack.values(), identity))
+            throw new StartRefusedError(true);
+          open.delete(work);
           hasBegun = true;
         });
         starting = beginning.catch(() => undefined);
@@ -466,7 +475,15 @@ export function createDeliveryCoordinator(
                       )
                     );
                 } catch (error) {
-                  if (!(error instanceof StartRefusedError) || error.isTakenBack) throw error;
+                  if (!(error instanceof StartRefusedError)) throw error;
+                  if (error.isTakenBack) {
+                    if (!open.has(work)) throw error;
+                    admit();
+                    completion.resolve(
+                      await persist({ kind: "withdrawn", shown: false, reason: error.message })
+                    );
+                    return;
+                  }
                   command = { identity, command: text, state: "result-not-known" };
                 }
                 if (guarded !== undefined) {
@@ -536,6 +553,7 @@ export function createDeliveryCoordinator(
         } finally {
           released.resolve();
           open.delete(work);
+          takenBack.delete(work);
           live.splice(
             live.findIndex((open) => open.work === work),
             1

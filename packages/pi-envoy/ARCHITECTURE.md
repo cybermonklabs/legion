@@ -70,7 +70,7 @@ claude-envoy is the same design for Claude Code.
 
 - A person's command goes through the shared records like every other message: it is saved as started before it runs, and one whose session leaves before that save is answered as not run.
   Whether it may run is decided at that save (`begin` in the shared delivery) and not when it came, since a copy can start, or a Stop can come, while it waits.
-  A command that the session could not start within a minute of its accept does not run, since its person no longer expects it. That counts from the accept's record, and only where the process was gone or the records were silent at some time since then, so a command that waits only for a long turn or a picture still runs.
+  A command that the session could not start within a minute of its accept does not run, since its person no longer expects it. Only the time that the process was gone since the accept's record and the time that the records were silent count, so a command behind a long turn or a picture still runs.
   A started command that comes back never runs again: Dispatch is asked first whether its person has an answer, and is told that the result is not known only where there is none.
   A command that was sent before an upgraded session began its records never runs either, since it may have run already.
   Between that save and the start, the plugin also writes `envoy-dispatch-command-receipt`, the one entry by which a release without these records sees that the command was started, so a return to it neither runs the command nor shows it as a card.

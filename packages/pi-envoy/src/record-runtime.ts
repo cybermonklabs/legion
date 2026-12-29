@@ -98,8 +98,8 @@ export interface RecordRuntime {
   saveEntry(customType: string, data: object): Promise<void>;
   complete(identity: HandledIdentity, outcome: HandledOutcome): Promise<void>;
   answering(): boolean;
-  /** Whether the store was seen not to answer at that time or later. */
-  silentSince(time: number): boolean;
+  /** For how long, in all, the store was seen not to answer. */
+  silentMs(): number;
   untilAnswering(): Promise<void>;
   deliver(request: RuntimeDelivery): DeliveryWork<HandledOutcome | ImportedOutcome>;
   takeBack(work: DeliveryWork<unknown>): boolean;
@@ -170,15 +170,19 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
     }
     await pause(STORE_RETRY_MS, cardLifetime.signal);
   };
-  let lastSilentAt = Number.NEGATIVE_INFINITY;
+  let silentBefore = 0;
+  let silentFrom: number | undefined;
+  const silentMs = (): number =>
+    silentBefore + (silentFrom === undefined ? 0 : Date.now() - silentFrom);
   const hold = createStoreHold({
     awaitRetry: waitOut,
     refused: (answer) => {
-      lastSilentAt = Date.now();
+      silentFrom ??= Date.now();
       if (cardsOut.size === 0) options.outage.refused(answer, RECORDS_PLACE);
     },
     answered: () => {
-      lastSilentAt = Date.now();
+      silentBefore = silentMs();
+      silentFrom = undefined;
       options.outage.answered();
     },
   });
@@ -346,7 +350,7 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
     save,
     complete,
     answering: () => !hold.waiting(),
-    silentSince: (time) => hold.waiting() || lastSilentAt >= time,
+    silentMs,
     untilAnswering,
     deliver(request) {
       const closing =

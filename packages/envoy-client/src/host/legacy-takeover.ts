@@ -168,6 +168,28 @@ export function hasStarted(view: RecordView, identity: HandledIdentity): boolean
   return startsOf(view, identity).length > 0;
 }
 
+function isSameAttempt({ person }: HandledIdentity, other: HandledIdentity): boolean {
+  return (
+    person !== undefined &&
+    person.id === other.person?.id &&
+    person.attempt === other.person.attempt
+  );
+}
+
+/** Whether a Stop took back a copy of this attempt, one that waits or one that the records hold. */
+export function wasTakenBack(
+  view: RecordView | undefined,
+  waiting: Iterable<HandledIdentity>,
+  identity: HandledIdentity
+): boolean {
+  const ended = (view?.completions ?? []).filter(
+    ({ outcome }) => outcome.kind === "withdrawn" || outcome.kind === "stop-not-known"
+  );
+  return [...waiting, ...ended.map((completion) => completion.identity)].some((copy) =>
+    isSameAttempt(copy, identity)
+  );
+}
+
 export function decideCommand(
   view: RecordView,
   identity: HandledIdentity,
@@ -184,10 +206,10 @@ export function decideCommand(
     const taken = commandAt(view.commandsByName.get(text)?.key);
     return taken !== undefined && taken.state !== "queued";
   });
-  const isSameAttempt = startsOf(view, identity).some(
-    (started) => started.identity.person?.attempt === identity.person?.attempt
+  const hasAttemptStarted = startsOf(view, identity).some((started) =>
+    isSameAttempt(started.identity, identity)
   );
-  if (hasSameKey || isSameAttempt) return { kind: "result-not-known" };
+  if (hasSameKey || hasAttemptStarted) return { kind: "result-not-known" };
   const boundary = view.initialization?.firstUpgradedAt;
   if (
     boundary === undefined ||

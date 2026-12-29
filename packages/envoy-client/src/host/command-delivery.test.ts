@@ -555,7 +555,12 @@ describe("a command is decided where it starts", () => {
         ended.resolve(outcome);
         await work.effect;
       };
-      return { cleared: cleared.promise, end, start, work };
+      const giveBack = async (): Promise<void> => {
+        ended.reject(new Error("the Stop failed"));
+        await work.effect.catch(() => undefined);
+        for (let step = 0; step < 5; step += 1) await turn();
+      };
+      return { cleared: cleared.promise, end, giveBack, start, work };
     };
     return { coordinator, retry, states, store, waiting };
   }
@@ -641,6 +646,54 @@ describe("a command is decided where it starts", () => {
     expect(await states()).toEqual([]);
     await first.end({ kind: "withdrawn", shown: false, reason: "a Stop took it back" });
     expect(await waiting(copyOf({ ...person, attempt: 2 })).start()).toBe("runs");
+  });
+
+  const WITHDRAWN = { kind: "withdrawn", shown: false, reason: "a Stop took it back" } as const;
+  const SAME_ATTEMPT = OTHER_COPIES.filter(({ person: copy }) => copy.attempt === person.attempt);
+  test.each(
+    SAME_ATTEMPT.flatMap((copy) => [
+      { ...copy, isSaved: false, when: "before the Stop's end is saved" },
+      { ...copy, isSaved: true, when: "after the Stop's end is saved" },
+    ])
+  )(
+    "a copy $other does not run $when, where the Stop took back the first one",
+    async ({ person: copy, isSaved }) => {
+      const { coordinator, states, waiting } = await opened();
+      const [first, second] = [waiting(PERSON), waiting(copyOf(copy))];
+      await Promise.all([first.cleared, second.cleared]);
+      expect(coordinator.takeBack(first.work)).toBe(true);
+      if (isSaved) await first.end(WITHDRAWN);
+      expect(await second.start()).toBe("taken back");
+      expect(await states()).toEqual([]);
+    }
+  );
+
+  test("a copy runs where the Stop failed and gave the first one back", async () => {
+    const { coordinator, waiting } = await opened();
+    const [first, second] = [waiting(PERSON), waiting(copyOf(OTHER_COPIES[0].person))];
+    await Promise.all([first.cleared, second.cleared]);
+    expect(coordinator.takeBack(first.work)).toBe(true);
+    await first.giveBack();
+    expect(await second.start()).toBe("runs");
+  });
+
+  test("a copy that the coordinator starts itself ends as withdrawn after a Stop", async () => {
+    const { coordinator, waiting } = await opened();
+    const first = waiting(PERSON);
+    await first.cleared;
+    expect(coordinator.takeBack(first.work)).toBe(true);
+    await first.end(WITHDRAWN);
+    let launches = 0;
+    const second = await coordinator.deliver({
+      binding: BINDING,
+      identity: copyOf(OTHER_COPIES[0].person),
+      command: { text: "!once", authoritativeCreatedAt: T0 },
+      effect: () => {
+        launches += 1;
+        return immediate(answer);
+      },
+    }).effect;
+    expect({ kind: second.kind, launches }).toEqual({ kind: "withdrawn", launches: 0 });
   });
 
   test("a Stop takes back a command while its start is being saved", async () => {

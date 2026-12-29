@@ -1802,13 +1802,12 @@ describe("a person's shell command runs at most once", () => {
   );
 
   test.each(KINDS)(
-    "a $kind command that waits ten minutes behind another message's picture still runs",
+    "a $kind command that waits ten minutes behind another message's picture still runs, though the store failed for a moment",
     async ({ kind, body }) =>
       await inRow(async () => {
         const cwd = workDirectory();
-        const host = await bootRecordedHost(`command-behind-${kind}`, new ConfirmedJournal(), {
-          cwd,
-        });
+        const journal = new ConfirmedJournal();
+        const host = await bootRecordedHost(`command-behind-${kind}`, journal, { cwd });
         const picture = holdRequest(host.dispatch, "first-shot");
         host.relay(1, pictured("first-shot"));
         await until("the picture to be asked for", rowProbe(picture.isAsked));
@@ -1817,8 +1816,17 @@ describe("a person's shell command runs at most once", () => {
           "the command to wait behind it",
           rowProbe(() => commandWaits(host.journal()))
         );
+        journal.fail(new Error("the journal's store did not answer"));
+        const later = host.relay(3, sessionMail("later"));
+        await until(
+          "the store to be asked",
+          rowProbe(() => journal.refusals() > 0)
+        );
+        journal.fail(undefined);
+        await settle();
         passTime(10 * MINUTE);
         picture.letGo();
+        await settlement(host, later);
         await settlement(host, inbox);
         expectOneEnd(host, cwd, body, true);
       })()
@@ -2802,7 +2810,7 @@ describe("a Stop says only what it knows", () => {
   const READ = "for the read of its whole text";
   const CHECKED = "for a controller's check of who sent it";
   test.each([BEHIND, FOUND_LATE, READ, CHECKED])(
-    "a shell command that waits %s is taken back by a Stop, and only its Retry runs",
+    "a shell command that waits %s is taken back by a Stop, a corrected copy of it does not run either, and only its Retry runs",
     async (place) =>
       await inRow(async () => {
         const cwd = workDirectory();
@@ -2838,6 +2846,10 @@ describe("a Stop says only what it knows", () => {
         await settle();
         expect(host.settled(inbox)).toEqual(["done"]);
         expect(recorded(journal)).toBe("withdrawn");
+        const editedAt = new Date().toISOString();
+        const copy = host.relay(8, personMail({ body: RUNLINE, editedAt, event: "corrected" }));
+        await settlement(host, copy);
+        expect(host.settled(copy)).toEqual(["done"]);
         expect(runsIn(cwd)).toBe("");
         expect(dispatch.replies).toEqual([]);
 

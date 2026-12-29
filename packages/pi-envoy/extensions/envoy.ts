@@ -995,6 +995,8 @@ interface PendingDispatchInput {
   readonly delivery: DispatchDelivery;
   readonly work: DeliveryWork<unknown>;
   isShell: boolean;
+  /** The records' `silentMs` when the command was taken, less the time that it had lost before. */
+  silentAtTake: number;
   state: "reserved" | "accepted" | "handed";
   takeEnded?: () => void;
 }
@@ -2580,14 +2582,15 @@ function installPersonTurns(
     string,
     { readonly sessionID: string; readonly timer: NodeJS.Timeout }
   >();
-  const commandTakenAt = (owner: Relay, address: CommandAddress): number =>
-    owner.attempts.get(handledAttemptKey(address.message_id, address.attempt)) ?? 0;
-  const commandTimeLeft = (owner: Relay, address: CommandAddress): number =>
-    commandTakenAt(owner, address) + COMMAND_START_LIMIT_MS - Date.now();
-  /** The time of a command is over and the records were silent in it, not only a turn or a picture slow. */
-  const checkCommandTime = (owner: Relay, address: CommandAddress): void => {
-    if (commandTimeLeft(owner, address) > 0) return;
-    if (owner.records.silentSince(commandTakenAt(owner, address))) throw new CommandLateError();
+  const commandTimeLeft = (owner: Relay, address: CommandAddress): number => {
+    const acceptedAt = owner.attempts.get(handledAttemptKey(address.message_id, address.attempt));
+    return (acceptedAt ?? 0) + COMMAND_START_LIMIT_MS - Date.now();
+  };
+  /** Only the silence of the records counts, and not a slow turn or picture. */
+  const checkCommandTime = (owner: Relay, input: PendingDispatchInput | undefined): void => {
+    if (input === undefined) return;
+    if (owner.records.silentMs() - input.silentAtTake >= COMMAND_START_LIMIT_MS)
+      throw new CommandLateError();
   };
   const cancelReturnedShell = (key: string): void => {
     const returned = returnedShells.get(key);
@@ -2921,6 +2924,7 @@ function installPersonTurns(
       frame,
       handle: async (key) => {
         const acceptedAt = Date.now();
+        input.silentAtTake = owner.records.silentMs();
         await heldByRecords(owner, input, () =>
           owner.records.save("acceptance-attempt", { identity: input.identity, acceptedAt })
         );
@@ -3574,6 +3578,7 @@ function newPendingInput(scope: {
     delivery,
     work,
     isShell: false,
+    silentAtTake: 0,
     state: "reserved",
   };
 }
@@ -3764,6 +3769,8 @@ function* acceptPersonTurn(
         } else if (commandTimeLeft(owner, address) <= 0) {
           finishCommand(refuseCommand(delivery, address, COMMAND_LATE_REPLY, "not_sent"));
         } else {
+          const lost = COMMAND_START_LIMIT_MS - commandTimeLeft(owner, address);
+          held.silentAtTake = owner.records.silentMs() - lost;
           const mode = queued?.identity.person?.mode ?? delivery.mode;
           takeCommand(
             {
@@ -4399,11 +4406,11 @@ function installDelivery(
           message_id: delivery.id,
           attempt: delivery.attempt,
         };
-        checkCommandTime(owner, address);
+        checkCommandTime(owner, input);
         await begin(text);
         if (kind === "shell") claim?.releaseReservation();
         await owner.records.saveEntry(COMMAND_RECEIPT_ENTRY, startedReceipt(address, kind));
-        checkCommandTime(owner, address);
+        checkCommandTime(owner, input);
       },
     };
     const handOver = (begins: BeginCommand): DeliveryWork<HandledOutcome> => {
@@ -4721,9 +4728,11 @@ function installDelivery(
     ): Promise<HandledOutcome | undefined> => {
       const isRefused = error instanceof StartRefusedError;
       if (!isRefused && !(error instanceof CommandLateError)) throw error;
-      if (isRefused && error.isTakenBack) return undefined;
+      if (isRefused && error.isTakenBack && inputWithdrawn({ input })) return undefined;
       claim.releaseReservation();
       releaseWaitingHandoff({ owner, claim });
+      if (isRefused && error.isTakenBack)
+        return { kind: "withdrawn", shown: false, reason: WITHDRAWN_UNHANDED };
       if (isRefused) return await recoverCommand(owner, delivery);
       const address = { session_id: session, message_id: delivery.id, attempt: delivery.attempt };
       return await refuseCommand(delivery, address, COMMAND_LATE_REPLY, "not_sent");
