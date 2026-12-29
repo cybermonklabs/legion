@@ -74,23 +74,29 @@ const renderings = (
 ): Record<ColumnId, Partial<ColumnDef<Item>>> => ({
   select: {
     header: ({ table }) => (
-      <Checkbox
-        checked={table.getIsAllPageRowsSelected()}
-        label="Select every row on this page"
-        labelHidden
-        onCheckedChange={(checked) => table.toggleAllPageRowsSelected(checked)}
-      />
+      <span className="flex any-pointer-coarse:-my-2 any-pointer-coarse:-mr-2 any-pointer-coarse:-ml-1 md:any-pointer-coarse:-ml-2">
+        <Checkbox
+          checked={table.getIsAllPageRowsSelected()}
+          label="Select every row on this page"
+          labelHidden
+          onCheckedChange={(checked) => table.toggleAllPageRowsSelected(checked)}
+          touchSlot
+        />
+      </span>
     ),
     cell: ({ row }) => (
-      <Checkbox
-        checked={row.getIsSelected()}
-        label={`Select ${row.original.issue.key}`}
-        labelHidden
-        onCheckedChange={(checked) => {
-          if (checked) onMark(row.id);
-          row.toggleSelected(checked);
-        }}
-      />
+      <span className="inline-flex any-pointer-coarse:-m-2">
+        <Checkbox
+          checked={row.getIsSelected()}
+          label={`Select ${row.original.issue.key}`}
+          labelHidden
+          onCheckedChange={(checked) => {
+            if (checked) onMark(row.id);
+            row.toggleSelected(checked);
+          }}
+          touchSlot
+        />
+      </span>
     ),
     enableHiding: false,
   },

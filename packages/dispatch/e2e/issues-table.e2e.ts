@@ -765,38 +765,59 @@ test("the margin column, the live view's transcript and the Inbox reading pane e
   }
 });
 
-test("by touch the checkboxes of the table's header and rows keep a 16 px box, and a tap ticks one row", async ({
-  browser,
-}) => {
-  await createProject({ key: "CORE", name: "Core" });
-  const issue = await createIssue({ project: "CORE", title: "Ship the parser" });
-  const context = await asUser(browser, "alice", {
-    hasTouch: true,
-    viewport: { height: 844, width: 390 },
-  });
-  try {
-    const page = await context.newPage();
-    await page.goto("/projects/CORE/issues");
-    const every = page.getByRole("checkbox", {
-      exact: true,
-      name: "Select every row on this page",
+for (const width of [390, 1280]) {
+  test(`by touch at ${width} px a tap beside a 16 px box of the table's header or rows ticks that box alone`, async ({
+    browser,
+  }) => {
+    await createProject({ key: "CORE", name: "Core" });
+    const first = await createIssue({ project: "CORE", title: "Ship the parser" });
+    const second = await createIssue({ project: "CORE", title: "Read the parser" });
+    const context = await asUser(browser, "alice", {
+      hasTouch: true,
+      viewport: { height: 844, width },
     });
-    const row = page.getByRole("checkbox", { exact: true, name: `Select ${issue.key}` });
-    await expect(row).toBeVisible();
-    expect(await page.evaluate(() => matchMedia("(any-pointer: coarse)").matches)).toBe(true);
-    for (const box of [every, row]) {
-      expect(await box.boundingBox()).toMatchObject({ height: 16, width: 16 });
+    try {
+      const page = await context.newPage();
+      await page.goto("/projects/CORE/issues");
+      const every = page.getByRole("checkbox", {
+        exact: true,
+        name: "Select every row on this page",
+      });
+      const rowOf = (key: string) =>
+        page.getByRole("checkbox", { exact: true, name: `Select ${key}` });
+      const [one, two] = [rowOf(first.key), rowOf(second.key)];
+      const tapBeside = async (box: Locator, x: number, y: number) => {
+        const mark = await box.boundingBox();
+        if (mark === null) throw new Error("the box is not drawn");
+        expect(mark).toMatchObject({ height: 16, width: 16 });
+        await page.touchscreen.tap(mark.x + 8 + x, mark.y + 8 + y);
+      };
+      await expect(one).toBeVisible();
+      expect(await page.evaluate(() => matchMedia("(any-pointer: coarse)").matches)).toBe(true);
+      for (const [box, other] of [
+        [one, two],
+        [two, one],
+      ] as const) {
+        await tapBeside(box, -21, 0);
+        await expect(box).toBeChecked();
+        await expect(other).not.toBeChecked();
+        await tapBeside(box, 21, 21);
+        await expect(box).not.toBeChecked();
+      }
+      await tapBeside(every, -21, 0);
+      await expect(one).toBeChecked();
+      await expect(two).toBeChecked();
+      await expect(page.getByRole("toolbar", { name: "Selected issues" })).toContainText(
+        "2 selected"
+      );
+      await tapBeside(every, 21, 21);
+      await expect(one).not.toBeChecked();
+      await expect(two).not.toBeChecked();
+    } finally {
+      await context.close();
     }
-    await row.tap();
-    await expect(row).toBeChecked();
-    await expect(every).toBeChecked();
-    await expect(page.getByRole("toolbar", { name: "Selected issues" })).toContainText(
-      "1 selected"
-    );
-  } finally {
-    await context.close();
-  }
-});
+  });
+}
 
 // If this test fails because it is brittle, delete it.
 test("with the update banner shown, every control of the selection bar takes a press @phone @foot", async ({
