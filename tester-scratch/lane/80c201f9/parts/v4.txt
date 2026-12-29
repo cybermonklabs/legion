@@ -1,0 +1,6 @@
+//packages/daemon:go_vet_darwin
+//packages/daemon:go_vet_darwin_tag_sets
+//packages/daemon:go_vet_e2e
+//packages/envoy/infra:go_vet_darwin
+//packages/envoy/infra:go_vet_darwin_tag_sets
+//packages/envoy/infra:go_vet_live

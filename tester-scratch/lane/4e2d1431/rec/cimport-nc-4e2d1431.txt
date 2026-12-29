@@ -1,0 +1,5 @@
+AT THIS HEAD, three planted imports of the tester's, each in a file zz_tester_import_control.go, each making the check fail (bazel exit 3) and name the file:
+- internal/dispatch/outbox: packages/envoy/internal/dispatch/outbox/zz_tester_import_control.go imports "github.com/synadia-io/orbit.go/jetstreamext" outside packages/envoy/internal/bus
+- a directory with no BUILD file: packages/envoy/internal/dispatch/zz-tester/zz_tester_import_control.go imports "github.com/synadia-io/orbit.go/jetstreamext" outside packages/envoy/internal/bus
+- a package under internal/bus: packages/envoy/internal/bus/zzsub/zz_tester_import_control.go imports "github.com/synadia-io/orbit.go/jetstreamext" outside packages/envoy/internal/bus
+gs://theorem-build-io/out/legion/20261229T033047Z-4e2d14318349-49ed/artifacts.tar.gz, sha256 2f8739d261c8efeee31dc4041fbbf1a574795d28d8a5d8f329a38445ef0cc9e7.

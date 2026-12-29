@@ -1,0 +1,19 @@
+For the head 4e2d14318349afaa1fb7b5a41b7797f3804921c6 of cybermonklabs/legion#15475 (tree 3a967167), against Verification v52 and spec v39, 2026-12-29. It is 58112fc8 merged with main 40dea925, with one import block of internal/bus/nats.go joined by hand (read with git show --remerge-diff). main's #15296 (213b377c) changes the bus's reconnect code in connect.go and nats.go, so everything here ran again at this head and nothing is carried.
+
+AT THIS HEAD:
+- go test -race by name in internal/bus, on a real NATS (nats-server 2.15.4): 10 of 10 passed, none skipped, no data race. gs://theorem-build-io/out/legion/20261229T032923Z-4e2d14318349-8161/artifacts.tar.gz, sha256 59e6921578547aa84346e51a155df842286ce06bcebe29c6fad656c61a648d9d.
+- bazel test --config=ci of //packages/envoy/internal/bus/legacycap:legacycap_test, with the pinned nats-server 2.10.29 binary (//bazel/tools:nats_server_2_10_29), not the image testnats.LegacyImage: PASSED, uncached. gs://theorem-build-io/out/legion/20261229T033047Z-4e2d14318349-49ed/artifacts.tar.gz, sha256 2f8739d261c8efeee31dc4041fbbf1a574795d28d8a5d8f329a38445ef0cc9e7.
+Generations: this head's streamConfigGeneration is 10; main's is 9 at 40dea925.
+
+WHAT A ROLL AND A ROLLBACK DO, with real programs, each built from its commit in that job: this head's listener, and the listener and the Dispatch of main 40dea925, whose generation is 9, on one natsd. Main's Dispatch ran through all six steps.
+1. main's listener made ENVOY_NOTIFICATIONS: generation 9, limits retention. allow_batched was then set on by an update of the stream alone.
+2. This head's listener took over: generation 10, allow_batched still on.
+3. main's listener came back, as in a rollback: the stream stayed at generation 10 with allow_batched on.
+4. This head's listener again: the same.
+5. This head's listener with ENVOY_STREAMS_OPERATOR_MADE=1 set: the same.
+6. main's listener again after that: the same.
+After each change of the listener its /readyz and Dispatch's /healthz and /readyz answered 200. After each step 20 messages were written on one issue: 120 of 120 are stored once and in order, and none stayed unpublished. The drive covers limits retention, on a stream that main's own listener made. Interest retention is covered by the named tests alone, on a stream that the test makes with the generation before this head's. gs://theorem-build-io/out/legion/20261229T033047Z-4e2d14318349-49ed/artifacts.tar.gz, sha256 2f8739d261c8efeee31dc4041fbbf1a574795d28d8a5d8f329a38445ef0cc9e7.
+
+NAMES, each PASS at this head, read from its own output:
+- internal/bus, on nats-server 2.15.4 (10): TestAKeeperOfALowerGenerationLeavesTheStreamAlone, TestAReconnectsEnsureKeepsAllowBatched, TestAServerVersionBelow214LeavesTheStreamAsTheListenerFindsIt, TestAStreamOfTheGenerationBeforeKeepsAllowBatched, TestAnOwningStartsUpdateCarryingAllowBatchedUsesItsRequestWait, TestAnUpdateCarryingAllowBatchedTheServerLeavesUnansweredIsSentAgainUntilTheWaitEnds, TestAnUpdateOfTheStreamKeepsAllowBatched, TestTheKeeperKeepsAllowBatched, TestTheListenerSetsNoAllowBatchedOfItsOwn, TestTheSwitchOfRetentionKeepsAllowBatched
+- internal/bus/legacycap, on nats-server 2.10.29 (2): TestOwningStreamHandlesTheLegacyConsumerCap, TestTheListenerServesTheStreamOnA210ServerAsAtTheBase

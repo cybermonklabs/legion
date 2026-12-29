@@ -1,0 +1,137 @@
+03:50:17 start c-stream's cases
+03:50:18 start v1, 6 words: disks 37020 at 2026-12-29T03:50:10Z | legion-rt Pods 375 | a Job may start
+03:50:24 start b1, 108 words: disks 37128 at 2026-12-29T03:50:16Z | legion-rt Pods 374 | a Job may start
+03:50:36 start v3, 28 words: disks 37084 at 2026-12-29T03:50:26Z | legion-rt Pods 375 | a Job may start
+03:50:45 start o1, 10 words: disks 36820 at 2026-12-29T03:50:31Z | legion-rt Pods 379 | a Job may start
+03:50:54 start c1, 96 words: disks 36776 at 2026-12-29T03:50:42Z | legion-rt Pods 381 | a Job may start
+03:51:06 start a1, 102 words: disks 36780 at 2026-12-29T03:50:54Z | legion-rt Pods 386 | a Job may start
+03:51:18 start w1, 74 words: disks 36820 at 2026-12-29T03:51:05Z | legion-rt Pods 389 | a Job may start
+03:51:37 start n1, 72 words: disks 36728 at 2026-12-29T03:51:23Z | legion-rt Pods 389 | a Job may start
+03:51:45 start o2, 2 words: disks 36744 at 2026-12-29T03:51:31Z | legion-rt Pods 389 | a Job may start
+03:51:47 start the drive
+03:55:56 waits before n2: disks 36609 at 2026-12-29T03:55:45Z | legion-rt Pods 426 | no new Job
+03:56:07 c1: the manager did not take it, try 2
+03:56:13 waits before n2: disks 36615 at 2026-12-29T03:55:58Z | legion-rt Pods 435 | no new Job
+03:56:15 waits before c1: disks 36629 at 2026-12-29T03:56:07Z | legion-rt Pods 433 | no new Job
+03:56:30 waits before n2: disks 36685 at 2026-12-29T03:56:19Z | legion-rt Pods 434 | no new Job
+03:56:34 waits before c1: disks 36673 at 2026-12-29T03:56:24Z | legion-rt Pods 435 | no new Job
+03:56:46 waits before n2: disks 36597 at 2026-12-29T03:56:37Z | legion-rt Pods 429 | no new Job
+03:56:50 waits before c1: disks 36633 at 2026-12-29T03:56:41Z | legion-rt Pods 435 | no new Job
+03:57:02 waits before n2: disks 36731 at 2026-12-29T03:56:52Z | legion-rt Pods 440 | no new Job
+03:57:07 waits before c1: disks 36707 at 2026-12-29T03:56:55Z | legion-rt Pods 442 | no new Job
+03:57:14 waits before v4: disks 36695 at 2026-12-29T03:57:05Z | legion-rt Pods 441 | no new Job
+03:57:19 waits before n2: disks 36669 at 2026-12-29T03:57:11Z | legion-rt Pods 443 | no new Job
+03:57:21 waits before v3: disks 36597 at 2026-12-29T03:57:13Z | legion-rt Pods 443 | no new Job
+03:57:24 waits before c1: disks 36697 at 2026-12-29T03:57:18Z | legion-rt Pods 443 | no new Job
+03:57:30 waits before v4: disks 36693 at 2026-12-29T03:57:21Z | legion-rt Pods 444 | no new Job
+03:57:36 waits before n2: disks 36737 at 2026-12-29T03:57:27Z | legion-rt Pods 442 | no new Job
+03:57:38 waits before v3: disks 36801 at 2026-12-29T03:57:29Z | legion-rt Pods 442 | no new Job
+03:57:40 waits before c1: disks 36813 at 2026-12-29T03:57:33Z | legion-rt Pods 442 | no new Job
+03:57:46 waits before v4: disks 36813 at 2026-12-29T03:57:38Z | legion-rt Pods 447 | no new Job
+03:57:51 waits before n2: disks 36879 at 2026-12-29T03:57:41Z | legion-rt Pods 445 | no new Job
+03:57:53 waits before v3: disks 36891 at 2026-12-29T03:57:45Z | legion-rt Pods 445 | no new Job
+03:57:55 waits before c1: disks 36853 at 2026-12-29T03:57:47Z | legion-rt Pods 449 | no new Job
+03:58:01 waits before v4: disks 37109 at 2026-12-29T03:57:53Z | legion-rt Pods 447 | no new Job
+03:58:06 waits before n2: disks 37169 at 2026-12-29T03:57:58Z | legion-rt Pods 449 | no new Job
+03:58:09 waits before v3: disks 37177 at 2026-12-29T03:57:59Z | legion-rt Pods 448 | no new Job
+03:58:11 waits before c1: disks 37137 at 2026-12-29T03:58:02Z | legion-rt Pods 447 | no new Job
+03:58:16 waits before v4: disks 37137 at 2026-12-29T03:58:02Z | legion-rt Pods 449 | no new Job
+03:58:22 waits before n2: disks 37197 at 2026-12-29T03:58:13Z | legion-rt Pods 450 | no new Job
+03:58:26 waits before v3: disks 37229 at 2026-12-29T03:58:19Z | legion-rt Pods 449 | no new Job
+03:58:28 waits before c1: disks 37229 at 2026-12-29T03:58:19Z | legion-rt Pods 448 | no new Job
+03:58:33 waits before v4: disks 37197 at 2026-12-29T03:58:23Z | legion-rt Pods 447 | no new Job
+03:58:40 waits before n2: disks 37197 at 2026-12-29T03:58:32Z | legion-rt Pods 446 | no new Job
+03:58:43 waits before v3: disks 37185 at 2026-12-29T03:58:34Z | legion-rt Pods 446 | no new Job
+03:58:48 waits before c1: disks 37185 at 2026-12-29T03:58:40Z | legion-rt Pods 449 | no new Job
+03:58:50 waits before v4: disks 37061 at 2026-12-29T03:58:42Z | legion-rt Pods 451 | no new Job
+03:58:54 waits before n2: disks 36945 at 2026-12-29T03:58:46Z | legion-rt Pods 449 | no new Job
+03:58:58 waits before v3: disks 36933 at 2026-12-29T03:58:48Z | legion-rt Pods 448 | no new Job
+03:59:03 waits before c1: disks 36933 at 2026-12-29T03:58:48Z | legion-rt Pods 447 | no new Job
+03:59:04 waits before v4: disks 36933 at 2026-12-29T03:58:48Z | legion-rt Pods 446 | no new Job
+03:59:09 waits before n2: disks 36945 at 2026-12-29T03:58:59Z | legion-rt Pods 446 | no new Job
+03:59:12 waits before v3: disks 36945 at 2026-12-29T03:58:59Z | legion-rt Pods 445 | no new Job
+03:59:17 waits before c1: disks 37213 at 2026-12-29T03:59:09Z | legion-rt Pods 447 | no new Job
+03:59:18 waits before v4: disks 37201 at 2026-12-29T03:59:10Z | legion-rt Pods 444 | no new Job
+03:59:24 waits before n2: disks 37181 at 2026-12-29T03:59:14Z | legion-rt Pods 446 | no new Job
+03:59:26 waits before v3: disks 37181 at 2026-12-29T03:59:14Z | legion-rt Pods 446 | no new Job
+03:59:30 waits before c1: disks 37181 at 2026-12-29T03:59:14Z | legion-rt Pods 446 | no new Job
+03:59:32 waits before v4: disks 37181 at 2026-12-29T03:59:14Z | legion-rt Pods 444 | no new Job
+03:59:38 waits before n2: disks 37197 at 2026-12-29T03:59:30Z | legion-rt Pods 440 | no new Job
+03:59:40 waits before v3: disks 37173 at 2026-12-29T03:59:33Z | legion-rt Pods 440 | no new Job
+03:59:46 waits before c1: disks 37173 at 2026-12-29T03:59:33Z | legion-rt Pods 443 | no new Job
+03:59:47 waits before v4: disks 37161 at 2026-12-29T03:59:39Z | legion-rt Pods 441 | no new Job
+03:59:54 waits before n2: disks 37429 at 2026-12-29T03:59:45Z | legion-rt Pods 439 | no new Job
+03:59:56 waits before v3: disks 37417 at 2026-12-29T03:59:46Z | legion-rt Pods 438 | no new Job
+04:00:01 waits before c1: disks 37429 at 2026-12-29T03:59:54Z | legion-rt Pods 436 | no new Job
+04:00:02 waits before v4: disks 37429 at 2026-12-29T03:59:54Z | legion-rt Pods 437 | no new Job
+04:00:08 waits before n2: disks 37385 at 2026-12-29T04:00:00Z | legion-rt Pods 439 | no new Job
+04:00:10 waits before v3: disks 37367 at 2026-12-29T04:00:02Z | legion-rt Pods 436 | no new Job
+04:00:17 waits before c1: disks 37343 at 2026-12-29T04:00:08Z | legion-rt Pods 440 | no new Job
+04:00:18 waits before v4: disks 37331 at 2026-12-29T04:00:10Z | legion-rt Pods 440 | no new Job
+04:00:22 waits before n2: disks 37331 at 2026-12-29T04:00:14Z | legion-rt Pods 440 | no new Job
+04:00:25 waits before v3: disks 37331 at 2026-12-29T04:00:14Z | legion-rt Pods 437 | no new Job
+04:00:34 waits before c1: disks 37329 at 2026-12-29T04:00:26Z | legion-rt Pods 442 | no new Job
+04:00:34 waits before v4: disks 37329 at 2026-12-29T04:00:26Z | legion-rt Pods 442 | no new Job
+04:00:37 waits before n2: disks 37273 at 2026-12-29T04:00:29Z | legion-rt Pods 440 | no new Job
+04:00:40 waits before v3: disks 37273 at 2026-12-29T04:00:29Z | legion-rt Pods 442 | no new Job
+04:00:49 waits before c1: disks 37313 at 2026-12-29T04:00:38Z | legion-rt Pods 443 | no new Job
+04:00:49 waits before v4: disks 37313 at 2026-12-29T04:00:38Z | legion-rt Pods 443 | no new Job
+04:00:54 waits before n2: disks 37337 at 2026-12-29T04:00:44Z | legion-rt Pods 445 | no new Job
+04:00:56 waits before v3: disks 37337 at 2026-12-29T04:00:44Z | legion-rt Pods 445 | no new Job
+04:01:04 waits before c1: disks 37443 at 2026-12-29T04:00:52Z | legion-rt Pods 445 | no new Job
+04:01:05 waits before v4: disks 37443 at 2026-12-29T04:00:52Z | legion-rt Pods 446 | no new Job
+04:01:09 waits before n2: disks 37443 at 2026-12-29T04:00:52Z | legion-rt Pods 445 | no new Job
+04:01:11 waits before v3: disks 37443 at 2026-12-29T04:00:52Z | legion-rt Pods 444 | no new Job
+04:01:19 waits before c1: disks 37425 at 2026-12-29T04:01:10Z | legion-rt Pods 440 | no new Job
+04:01:19 waits before v4: disks 37425 at 2026-12-29T04:01:10Z | legion-rt Pods 439 | no new Job
+04:01:24 waits before n2: disks 37395 at 2026-12-29T04:01:15Z | legion-rt Pods 440 | no new Job
+04:01:26 waits before v3: disks 37395 at 2026-12-29T04:01:15Z | legion-rt Pods 440 | no new Job
+04:01:36 waits before c1: disks 37383 at 2026-12-29T04:01:25Z | legion-rt Pods 435 | no new Job
+04:01:37 waits before v4: disks 37357 at 2026-12-29T04:01:27Z | legion-rt Pods 435 | no new Job
+04:01:41 waits before n2: disks 37387 at 2026-12-29T04:01:31Z | legion-rt Pods 434 | no new Job
+04:01:41 waits before v3: disks 37399 at 2026-12-29T04:01:33Z | legion-rt Pods 434 | no new Job
+04:01:50 waits before c1: disks 37523 at 2026-12-29T04:01:43Z | legion-rt Pods 434 | no new Job
+04:01:53 waits before v4: disks 37523 at 2026-12-29T04:01:43Z | legion-rt Pods 433 | no new Job
+04:01:55 waits before n2: disks 37499 at 2026-12-29T04:01:48Z | legion-rt Pods 432 | no new Job
+04:01:55 waits before v3: disks 37499 at 2026-12-29T04:01:48Z | legion-rt Pods 432 | no new Job
+04:02:04 waits before c1: disks 37229 at 2026-12-29T04:01:57Z | legion-rt Pods 427 | no new Job
+04:02:09 waits before v4: disks 37229 at 2026-12-29T04:01:57Z | legion-rt Pods 426 | no new Job
+04:02:11 waits before v3: disks 37229 at 2026-12-29T04:01:57Z | legion-rt Pods 426 | no new Job
+04:02:11 waits before n2: disks 37229 at 2026-12-29T04:01:57Z | legion-rt Pods 426 | no new Job
+04:02:20 waits before c1: disks 37133 at 2026-12-29T04:02:10Z | legion-rt Pods 424 | no new Job
+04:02:24 waits before v4: disks 37377 at 2026-12-29T04:02:16Z | legion-rt Pods 427 | no new Job
+04:02:27 waits before v3: disks 37389 at 2026-12-29T04:02:17Z | legion-rt Pods 423 | no new Job
+04:02:27 waits before n2: disks 37389 at 2026-12-29T04:02:17Z | legion-rt Pods 423 | no new Job
+04:02:34 waits before c1: disks 37461 at 2026-12-29T04:02:26Z | legion-rt Pods 425 | no new Job
+04:02:39 waits before v4: disks 37461 at 2026-12-29T04:02:29Z | legion-rt Pods 427 | no new Job
+04:02:42 waits before n2: disks 37381 at 2026-12-29T04:02:35Z | legion-rt Pods 429 | no new Job
+04:02:43 waits before v3: disks 37381 at 2026-12-29T04:02:35Z | legion-rt Pods 428 | no new Job
+04:02:49 waits before c1: disks 37341 at 2026-12-29T04:02:42Z | legion-rt Pods 428 | no new Job
+04:02:53 waits before v4: disks 37353 at 2026-12-29T04:02:46Z | legion-rt Pods 432 | no new Job
+04:02:57 waits before n2: disks 37321 at 2026-12-29T04:02:48Z | legion-rt Pods 433 | no new Job
+04:02:58 waits before v3: disks 37321 at 2026-12-29T04:02:48Z | legion-rt Pods 433 | no new Job
+04:03:05 waits before c1: disks 37213 at 2026-12-29T04:02:56Z | legion-rt Pods 433 | no new Job
+04:03:08 waits before v4: disks 37193 at 2026-12-29T04:02:59Z | legion-rt Pods 433 | no new Job
+04:03:14 waits before n2: disks 37193 at 2026-12-29T04:03:04Z | legion-rt Pods 433 | no new Job
+04:03:14 waits before v3: disks 37193 at 2026-12-29T04:03:04Z | legion-rt Pods 431 | no new Job
+04:03:22 waits before c1: disks 37205 at 2026-12-29T04:03:11Z | legion-rt Pods 432 | no new Job
+04:03:26 waits before v4: disks 37217 at 2026-12-29T04:03:17Z | legion-rt Pods 430 | no new Job
+04:03:33 waits before n2: disks 37249 at 2026-12-29T04:03:24Z | legion-rt Pods 431 | no new Job
+04:03:34 waits before v3: disks 37349 at 2026-12-29T04:03:25Z | legion-rt Pods 432 | no new Job
+04:03:42 waits before c1: disks 37325 at 2026-12-29T04:03:35Z | legion-rt Pods 431 | no new Job
+04:03:44 waits before v4: disks 37325 at 2026-12-29T04:03:35Z | legion-rt Pods 428 | no new Job
+04:03:48 waits before n2: disks 37367 at 2026-12-29T04:03:37Z | legion-rt Pods 427 | no new Job
+04:03:50 waits before v3: disks 37379 at 2026-12-29T04:03:43Z | legion-rt Pods 428 | no new Job
+04:04:03 waits before c1: disks 37379 at 2026-12-29T04:03:52Z | legion-rt Pods 429 | no new Job
+04:04:03 waits before v4: disks 37379 at 2026-12-29T04:03:52Z | legion-rt Pods 429 | no new Job
+04:04:08 waits before n2: disks 37509 at 2026-12-29T04:03:59Z | legion-rt Pods 427 | no new Job
+04:04:09 waits before v3: disks 37509 at 2026-12-29T04:03:59Z | legion-rt Pods 428 | no new Job
+04:04:20 waits before v4: disks 37537 at 2026-12-29T04:04:12Z | legion-rt Pods 418 | no new Job
+04:04:20 waits before c1: disks 37537 at 2026-12-29T04:04:12Z | legion-rt Pods 417 | no new Job
+04:04:24 waits before n2: disks 37425 at 2026-12-29T04:04:13Z | legion-rt Pods 419 | no new Job
+04:04:25 waits before v3: disks 37425 at 2026-12-29T04:04:13Z | legion-rt Pods 418 | no new Job
+04:04:36 start v4, 12 words: disks 37117 at 2026-12-29T04:04:27Z | legion-rt Pods 416 of 460 | a Job may start
+04:04:36 start c1, 96 words: disks 37117 at 2026-12-29T04:04:27Z | legion-rt Pods 416 of 460 | a Job may start
+04:04:40 start n2, 44 words: disks 37129 at 2026-12-29T04:04:29Z | legion-rt Pods 421 of 460 | a Job may start
+04:04:40 start v3, 28 words: disks 37129 at 2026-12-29T04:04:29Z | legion-rt Pods 421 of 460 | a Job may start
+04:10:36 start o2, 2 words: disks 41638 at 2026-12-29T04:10:24Z | legion-rt Pods 434 of 460 | a Job may start

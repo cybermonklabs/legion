@@ -1,0 +1,13 @@
+03:29:11 start b1, 108 words: disks 34720 at 2026-12-29T03:29:00Z | legion-rt Pods 364 | a Job may start
+03:29:11 start c-stream's cases
+03:29:21 start v1, 6 words: disks 34610 at 2026-12-29T03:29:13Z | legion-rt Pods 366 | a Job may start
+03:29:29 start o1, 10 words: disks 34584 at 2026-12-29T03:29:19Z | legion-rt Pods 367 | a Job may start
+03:29:37 start c1, 96 words: disks 34628 at 2026-12-29T03:29:28Z | legion-rt Pods 368 | a Job may start
+03:29:46 start a1, 102 words: disks 34720 at 2026-12-29T03:29:39Z | legion-rt Pods 368 | a Job may start
+03:29:52 start w1, 74 words: disks 34720 at 2026-12-29T03:29:39Z | legion-rt Pods 370 | a Job may start
+03:30:10 start v3, 28 words: disks 34448 at 2026-12-29T03:30:01Z | legion-rt Pods 370 | a Job may start
+03:30:14 start the drive
+03:30:19 start o2, 2 words: disks 34440 at 2026-12-29T03:30:10Z | legion-rt Pods 369 | a Job may start
+03:35:58 start n1, 22 words: disks 35901 at 2026-12-29T03:35:49Z | legion-rt Pods 352 | a Job may start
+03:41:59 n1: the manager did not take it, try 2
+03:42:14 start n1, 22 words: disks 35631 at 2026-12-29T03:42:02Z | legion-rt Pods 342 | a Job may start

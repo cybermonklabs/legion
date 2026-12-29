@@ -1,0 +1,1 @@
+It is 4e2d1431 merged with main d79b3bd3, with two names of internal/bus/BUILD.bazel joined by hand (read with git show --remerge-diff). main's 097a6bb4 changes the bus's reconnecting.go, refusal_reads.go and nats.go, so everything here ran again at this head and nothing is carried.

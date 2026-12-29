@@ -1,0 +1,11 @@
+//packages/daemon/internal/testbuild:testbuild_test
+//packages/dispatch:browser_cover_pod_test
+//packages/dispatch:pg_url_test
+//packages/envoy/cmd/dispatch:event_store_delivery_test
+//packages/envoy/cmd/dispatch:event_store_refused_boot_test
+//packages/envoy/internal/dispatch/platform/writequeue:envoy_gofmt_test
+//packages/envoy/internal/dispatch/platform/writequeue:writequeue_test
+//packages/envoy/internal/dispatch/store/cmd/coldmigration:coldmigration_test
+//packages/envoy/internal/dispatch/store/dbcompare:dbcompare_test
+//packages/envoy/rolecaller:envoy_gofmt_test
+//packages/envoy/rolecaller:rolecaller_test
