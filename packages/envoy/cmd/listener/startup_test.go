@@ -47,7 +47,7 @@ func TestTheV1APIIsServedWhileAnotherTaskHoldsTheDurable(t *testing.T) {
 		t.Fatalf("connect bus: %v", err)
 	}
 	t.Cleanup(client.Close)
-	old, _ := durableHeldElsewhere(t, uri, "listener-"+machineID)
+	old, _ := durableHeldByAListenerOf(t, uri, machineID)
 
 	listener := startListenerProcess(t, heldRequestWaitListenerBinary(t), client.Conn.ConnectedUrl(), machineID,
 		"ENVOY_WEBHOOKS=github", "ENVOY_GITHUB_WEBHOOK_SECRET="+secret, "ENVOY_REVIEWER_APP_ID=1")

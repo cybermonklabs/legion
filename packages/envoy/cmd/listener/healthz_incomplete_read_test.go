@@ -66,7 +66,7 @@ func TestHealthzIsDegradedOnceACachesReadsCannotCompleteForTheBound(t *testing.T
 			clock := &listenerClock{now: time.Now()}
 			waits := &kvwatchtest.HeldWaits{}
 			incomplete := incompleteReadWatcher(t, client, row.watcher, clock.Now, waits)
-			caches := listenerCaches(registry, sessions, nil, nil)
+			caches := listenerCaches(oneConnection(client), registry, sessions, nil, nil)
 			for i := range caches {
 				if caches[i].name == row.cache {
 					caches[i].cache = incompleteReads{kvCache: caches[i].cache, watcher: incomplete}
@@ -179,7 +179,7 @@ func TestHealthzIsDegradedOnceTheKnownSessionStoresReadsCannotCompleteForTheBoun
 
 	var state atomic.Pointer[listenerDeps]
 	state.Store(&listenerDeps{client: client, registry: registry, sessions: sessions, known: known,
-		caches: listenerCaches(registry, sessions, nil, nil), consumer: consumer})
+		caches: listenerCaches(oneConnection(client), registry, sessions, nil, nil), consumer: consumer})
 	var code int
 	var body map[string]any
 	waitFor(t, "/healthz to report the known-session store's reads", func() bool {

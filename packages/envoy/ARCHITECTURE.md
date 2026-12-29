@@ -10,6 +10,13 @@ The three share one module, which pins their dependency versions, and one image;
 
 - The listener (`cmd/listener`) takes webhooks in, routes events over NATS JetStream and delivers them to sessions.
   Its durable state lives in NATS JetStream, in key-value buckets and the notification stream; the process keeps copies and short-lived records that a restart may lose.
+  It reads the stores on a NATS connection for each account that holds one at the containment cut (`natslayout.AccountOfStream`): the main connection for the notification stream, and one each for the accounts of the sessions and interests, of the role claims, and of the CI state.
+  Once a store has an account of its own, a push consumer's deliveries reach the listener only under a reply prefix that names that account, a connection has one prefix, and a consumer whose address nobody hears gives no error.
+  So each connection refuses a watch of another account's stream, and ends the start if the hub refuses it its prefix.
+  A connection's reconnect hooks serve its own caches alone, since the first hook that fails holds back those behind it.
+  A stop drains the main connection before the others, since its last deliveries read the stores.
+  The listener asks whether a session is connected on the connection of its session consumers, because a session answers only under the default inbox prefix and a refused answer looks like a slow session.
+  An edge listener and a host's listener read every store on their main connection, since their grants hold no such prefix.
   After a binding loss, session relays resume only after a read confirms the listener's own binding, with new bind evidence for that gain.
   A successful repair that leaves only missing copied buckets resets the restart count and keeps reporting them, since a listener never recreates a bucket it copies.
   WhatsApp comes in through the MCP bridge (`cmd/mcp`) from an MCP server, not through a listener webhook.

@@ -10,7 +10,9 @@ import (
 
 type ConsumerCreate struct {
 	Subject        string
+	DeliverSubject string
 	DeliverPolicy  string
+	HeadersOnly    bool
 	OptStartSeq    uint64
 	FilterSubject  string
 	FilterSubjects []string
@@ -52,7 +54,9 @@ func (c *ConsumerCreates) Take(t testing.TB) []ConsumerCreate {
 		}
 		var request struct {
 			Config struct {
+				DeliverSubject string   `json:"deliver_subject"`
 				DeliverPolicy  string   `json:"deliver_policy"`
+				HeadersOnly    bool     `json:"headers_only"`
 				OptStartSeq    uint64   `json:"opt_start_seq"`
 				FilterSubject  string   `json:"filter_subject"`
 				FilterSubjects []string `json:"filter_subjects"`
@@ -64,7 +68,9 @@ func (c *ConsumerCreates) Take(t testing.TB) []ConsumerCreate {
 		config := request.Config
 		creates = append(creates, ConsumerCreate{
 			Subject:        msg.Subject,
+			DeliverSubject: config.DeliverSubject,
 			DeliverPolicy:  config.DeliverPolicy,
+			HeadersOnly:    config.HeadersOnly,
 			OptStartSeq:    config.OptStartSeq,
 			FilterSubject:  config.FilterSubject,
 			FilterSubjects: config.FilterSubjects,

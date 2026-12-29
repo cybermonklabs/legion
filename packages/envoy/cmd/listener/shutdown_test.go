@@ -234,7 +234,7 @@ func outputAroundSignal(output string, signal int) string {
 func TestASIGTERMWhileAnotherTaskHoldsTheDurableIsAnOrderedShutdown(t *testing.T) {
 	t.Parallel()
 	const machineID = "sigterm-during-bind"
-	old, holder := durableHeldElsewhere(t, testnats.URL(t), "listener-"+machineID)
+	old, holder := durableHeldByAListenerOf(t, testnats.URL(t), machineID)
 
 	listener := startListenerProcess(t, cmdtest.Build(t, "envoy-listener"), old.Conn.ConnectedUrl(), machineID)
 	listener.WaitForOutput(t, "subscribe failed, retrying")
@@ -265,7 +265,7 @@ func TestASIGTERMDuringAStartBindTheServerDoesNotAnswerStopsTheListener(t *testi
 	consumer := "listener-" + machineID
 	uri := testnats.URL(t)
 	relay := startListenerRelay(t, uri)
-	_, holder := durableHeldElsewhere(t, uri, consumer)
+	_, holder := durableHeldByAListenerOf(t, uri, machineID)
 	relay.watchDurable(consumer)
 	listener := startListenerProcess(t, heldWindowsListenerBinary(t), relay.relayed, machineID)
 	t.Cleanup(func() {

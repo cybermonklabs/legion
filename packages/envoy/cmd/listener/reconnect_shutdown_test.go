@@ -277,24 +277,9 @@ func TestListenerReconnectWithBindInFlightShutsDownAfterForwardingRoles(t *testi
 	uri := testnats.URL(t)
 	proxy := testnats.StartProxy(t, uri)
 	relay := startListenerRelay(t, proxy.URL())
-	old, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
-	if err != nil {
-		t.Fatalf("connect the old task: %v", err)
-	}
-	t.Cleanup(old.Close)
-	consumer := "listener-" + machineID
-	durable, err := startListenerSubscription(t.Context(), old, consumer, func(*natsgo.Msg) {}, nil)
-	if err != nil {
-		t.Fatalf("bind the durable as the old task: %v", err)
-	}
+	_, durable := durableHeldByAListenerOf(t, uri, machineID)
+	consumer := bus.ListenerDurable(machineID)
 	ctx := testwait.Context(t)
-	testwait.Until(t, "the old task's durable to become push-bound", func() (string, bool) {
-		info, err := old.JS().ConsumerInfo(bus.Stream, consumer, natsgo.Context(ctx))
-		if err != nil {
-			return err.Error(), false
-		}
-		return "consumer is not push-bound", info.PushBound
-	})
 	relay.watchDurable(consumer)
 	listener := startListenerProcess(t, heldRequestWaitListenerBinary(t), relay.relayed, machineID)
 	t.Cleanup(func() {

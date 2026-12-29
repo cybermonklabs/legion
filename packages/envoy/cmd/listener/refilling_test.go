@@ -234,7 +234,7 @@ func newListRig(t *testing.T, options listRigOptions) *listRig {
 		registry.StopWatch()
 		sessions.StopWatch()
 	})
-	rig.caches = listenerCaches(registry, sessions, nil, nil)
+	rig.caches = listenerCaches(oneConnection(client), registry, sessions, nil, nil)
 	hookCaches := rig.caches
 	if options.hookCaches != nil {
 		hookCaches = options.hookCaches(rig.caches)
@@ -617,7 +617,7 @@ func TestListsRefuseAfterTheBoundWhileNATSIsDown(t *testing.T) {
 		rig := newListRig(t, listRigOptions{hookCaches: func(caches []listenerCache) []listenerCache {
 			unread := make([]listenerCache, len(caches))
 			for i, c := range caches {
-				unread[i] = listenerCache{name: c.name, cache: unreadRewatch{kvCache: c.cache, failed: failed}}
+				unread[i] = listenerCache{name: c.name, client: c.client, cache: unreadRewatch{kvCache: c.cache, failed: failed}}
 			}
 			return unread
 		}})

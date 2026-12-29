@@ -160,7 +160,7 @@ func ensureFixedDurable(ctx context.Context, client *bus.Client, consumer string
 }
 
 func listenerDurableConfig(client *bus.Client, name string, subjects []string) nats.ConsumerConfig {
-	config := nats.ConsumerConfig{Durable: name, DeliverSubject: client.Connection().NewInbox()}
+	config := nats.ConsumerConfig{Durable: name, DeliverSubject: client.NewInbox()}
 	applyListenerConsumerPolicy(&config, subjects)
 	return config
 }
@@ -171,6 +171,7 @@ func correctListenerDurable(ctx context.Context, client *bus.Client, info *nats.
 	}
 	corrected := info.Config
 	applyListenerConsumerPolicy(&corrected, subjects)
+	corrected.DeliverSubject = client.OwnInbox(corrected.DeliverSubject)
 	if reflect.DeepEqual(corrected, info.Config) {
 		return nil
 	}
@@ -178,7 +179,14 @@ func correctListenerDurable(ctx context.Context, client *bus.Client, info *nats.
 		return err
 	}
 	_, err := client.JS().UpdateConsumer(bus.Stream, &corrected, nats.Context(ctx))
-	return err
+	return durableUpdateErr(err, info.Config.DeliverSubject, corrected.DeliverSubject)
+}
+
+func durableUpdateErr(err error, from, to string) error {
+	if err == nil || from == to {
+		return err
+	}
+	return fmt.Errorf("move the durable's deliveries from %s to %s, which NATS refuses while a listener still takes them: %w", from, to, err)
 }
 
 var errListenerDurableBindExhausted = errors.New("listener durable bind exhausted")

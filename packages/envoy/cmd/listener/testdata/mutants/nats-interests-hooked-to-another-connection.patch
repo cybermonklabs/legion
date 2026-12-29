@@ -1,0 +1,14 @@
+# nats-interests-hooked-to-another-connection: the interest cache hangs on the hooks of the role claims' connection, so a reconnect of its own connection does not read it again.
+# package: ./cmd/listener/
+# must fail: TestEachConnectionOfAListenerIsCutAloneAndComesBackByItself/envoy-listener-legacy
+--- a/packages/envoy/cmd/listener/main.go
++++ b/packages/envoy/cmd/listener/main.go
+@@ -130,7 +130,7 @@
+ 
+ func listenerCaches(on storeOn, registry *store.Registry, sessions *session.SessionRegistry, ciStore *cistore.Store, missing *missingBuckets) []listenerCache {
+ 	caches := []listenerCache{
+-		{name: "interest", client: on(bus.InterestBucket), cache: registry.InterestCache(), buckets: []string{bus.InterestBucket}, missing: missing},
++		{name: "interest", client: on(bus.RoleClaimBucket), cache: registry.InterestCache(), buckets: []string{bus.InterestBucket}, missing: missing},
+ 		{name: "role claim", client: on(bus.RoleClaimBucket), cache: registry.RoleClaimCache(), buckets: []string{bus.RoleClaimBucket}, missing: missing, readsReportedApart: true},
+ 		{name: "session", client: on(bus.SessionBucket), cache: sessions, buckets: []string{bus.SessionBucket}, missing: missing},
+ 	}

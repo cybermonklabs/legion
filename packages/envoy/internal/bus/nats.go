@@ -110,6 +110,9 @@ type connectOpts struct {
 	requestWait                 time.Duration
 	connectedVersion            func(context.Context, *nats.Conn) (string, error)
 	unreadable                  unreadableSeries
+	watchPrefix                 func(stream string) (string, error)
+	adoptedInbox                string
+	inboxCheck                  bool
 }
 
 func (o connectOpts) connectionSettings(credential nats.Option) nats.Option {
@@ -265,6 +268,18 @@ func WithWriteDeadline(d time.Duration) DialOption {
 
 func WithInboxPrefix(prefix string) DialOption {
 	return func(o *connectOpts) { o.inboxPrefix = prefix }
+}
+
+func WithAdoptedInbox(prefix string) ConnectOption {
+	return clientOption(func(o *connectOpts) { o.adoptedInbox = prefix })
+}
+
+func WithWatchPrefix(of func(stream string) (string, error)) ConnectOption {
+	return clientOption(func(o *connectOpts) { o.watchPrefix = of })
+}
+
+func WithInboxCheck() ConnectOption {
+	return clientOption(func(o *connectOpts) { o.inboxCheck = true })
 }
 
 func WithRemoteNATSAuthorization(authorized bool) DialOption {
@@ -463,6 +478,8 @@ type Client struct {
 	connectedVersion        func(context.Context, *nats.Conn) (string, error)
 	unreadable              unreadableSeries
 	finishedTakeovers       finishedTakeovers
+	watchPrefix             func(stream string) (string, error)
+	adoptedInbox            string
 
 	recovering int32
 	stopCh     chan struct{}
@@ -656,6 +673,8 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		requestWait:                 opts.requestWait,
 		connectedVersion:            opts.connectedVersion,
 		unreadable:                  opts.unreadable,
+		watchPrefix:                 opts.watchPrefix,
+		adoptedInbox:                opts.adoptedInbox,
 		requestExpiry:               opts.requestExpiry,
 		closedHook:                  opts.closedHook,
 		closeSettleBound:            opts.closeSettleBound,
@@ -700,7 +719,7 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 	if err != nil {
 		return nil, stepDial, err
 	}
-	if err := c.install(nc, ownsStream, true); err != nil {
+	if err := c.installStarted(nc, ownsStream, opts); err != nil {
 		c.stop()
 		c.closeSettled(nc, nc.Close)
 		return nil, stepInstall, err
@@ -716,6 +735,33 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		go c.followDeployedSubjects(opts.streamSubjectsRefresh)
 	}
 	return c, stepInstall, nil
+}
+
+func (c *Client) installStarted(nc *nats.Conn, ownsStream bool, opts connectOpts) error {
+	if opts.inboxCheck {
+		if err := c.checkInbox(nc, opts.environment); err != nil {
+			return err
+		}
+	}
+	return c.install(nc, ownsStream, true)
+}
+
+func (c *Client) checkInbox(nc *nats.Conn, environment func(string) (string, bool)) error {
+	inbox := nc.NewInbox()
+	subscription, err := nc.SubscribeSync(inbox)
+	if err != nil {
+		return fmt.Errorf("bus: subscribe a reply subject of the connection %q: %w", c.name, err)
+	}
+	defer func() { _ = subscription.Unsubscribe() }()
+	if err := c.flushWithinRequestWait(nc, "the subscription of a reply subject"); err != nil {
+		return err
+	}
+	last := nc.LastError()
+	if refusal, refused := readSubscriptionRefusal(last); !refused || refusal.subject != inbox {
+		return nil
+	}
+	return fmt.Errorf("bus: %s may not subscribe the reply prefix %s, so no answer and no delivery would reach the connection %q: %w",
+		CredentialName(environment), inboxPrefix(nc), c.name, last)
 }
 
 func (c *Client) jetStreamOn(nc *nats.Conn) (nats.JetStreamContext, error) {
@@ -1140,6 +1186,8 @@ func (c *Client) Connection() *nats.Conn {
 	defer c.mu.Unlock()
 	return c.Conn
 }
+
+func (c *Client) NewInbox() string { return c.Connection().NewInbox() }
 
 func (c *Client) ConnectionChanged() <-chan struct{} {
 	c.mu.Lock()
