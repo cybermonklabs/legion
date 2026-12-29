@@ -143,6 +143,8 @@ func awaitObserved(t testing.TB, rig timedRig, destination string, want float64)
 	})
 }
 
+var sendKinds = []string{sendOwnerTopic, sendSession, sendTaskDependency, sendRoleForward, sendRoleKept}
+
 func runChains(deps Deps, sender bus.Sender, chains []*chain) <-chan struct{} {
 	done := make(chan struct{})
 	go func() {
@@ -336,7 +338,7 @@ func TestIntentSendTimeUsesItsDestinationAckBeforeSettlement(t *testing.T) {
 				if answered.Load() != 1 {
 					t.Fatalf("the listener-answer kill point ran %d times, want 1 independently of delivery timing", answered.Load())
 				}
-				for _, other := range []string{sendOwnerTopic, sendSession, sendRoleForward, sendRoleKept} {
+				for _, other := range sendKinds {
 					if other != kind {
 						if count, _, _ := sendSeries(t, rig.registry, other, "1"); count != 0 {
 							t.Errorf("the %s send also observed %v sends under %s", kind, count, other)
@@ -373,7 +375,7 @@ func TestIntentSettlementWithoutASendObservesNoDestination(t *testing.T) {
 			testwait.Receive(t, "the no-send intent settlement", runChains(rig.deps, newHeldSender(), []*chain{
 				oneSend(event, destination{subject: intentSubject(intent.ID), intent: &intent}),
 			}))
-			for _, kind := range []string{sendOwnerTopic, sendSession, sendRoleForward, sendRoleKept} {
+			for _, kind := range sendKinds {
 				if count, _, _ := sendSeries(t, rig.registry, kind, "1"); count != 0 {
 					t.Errorf("settlement without a send observed %v sends under %s", count, kind)
 				}
@@ -388,7 +390,7 @@ func TestIntentSendTimeRejectsUnknownDestinationKinds(t *testing.T) {
 	rig := newTimedRig(clocktest.New(begin))
 	fence := intentFence(rig.deps, uuid.Nil, model.DeliveryIntent{EventID: new(int64(1)), EventCreatedAt: &begin})
 	fence.Delivered("notifications.agent.unbounded")
-	for _, kind := range []string{sendOwnerTopic, sendSession, sendRoleForward, sendRoleKept} {
+	for _, kind := range sendKinds {
 		if count, _, _ := sendSeries(t, rig.registry, kind, "1"); count != 0 {
 			t.Errorf("an unknown destination kind observed %v sends under %s", count, kind)
 		}
@@ -400,7 +402,7 @@ func TestIntentWithNoEventObservesNoSend(t *testing.T) {
 	rig := newTimedRig(clocktest.New(time.Date(2026, 12, 18, 9, 0, 0, 0, time.UTC)))
 	fence := intentFence(rig.deps, uuid.Nil, model.DeliveryIntent{ID: "adopted-no-event"})
 	fence.Delivered(sendSession)
-	for _, kind := range []string{sendOwnerTopic, sendSession, sendRoleForward, sendRoleKept} {
+	for _, kind := range sendKinds {
 		if count, _, _ := sendSeries(t, rig.registry, kind, "1"); count != 0 {
 			t.Errorf("an intent with no event observed %v sends under %s", count, kind)
 		}
@@ -484,7 +486,7 @@ func TestPostIntentCopiesThatSendNothingObserveNoDestination(t *testing.T) {
 			if send := c.sends[0]; send.state != row.want || send.sent() {
 				t.Fatalf("the copy was settled %v and counted sent %v, want %v and no send", send.state, send.sent(), row.want)
 			}
-			for _, kind := range []string{sendOwnerTopic, sendSession, sendRoleForward, sendRoleKept} {
+			for _, kind := range sendKinds {
 				if count, _, _ := sendSeries(t, rig.registry, kind, "1"); count != 0 {
 					t.Errorf("a copy sent to nobody observed %v sends under %s", count, kind)
 				}
