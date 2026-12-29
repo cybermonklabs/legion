@@ -1292,10 +1292,14 @@ A known-session store that is closed, incomplete or unreadable holds the place, 
 
 - **Two listeners in a rolling deploy:** two listeners of one machine run side by side, and only the one that holds the machine's durable binding relays ("Moves", above).
   Only a pod that owns its receive term can acquire or advance the expiry walk.
-  A standby still reads the stream's state for its expiry metrics and unreadable-message reporting, but writes no walk place.
-  A walker that loses its receive term stops before the next window of recipients and leaves that message for the next owner.
+  A standby still reads the stream's state and the next message for the expiry metrics, and warns once when those reads start to fail, but it writes no walk place.
+  Only an active walk diagnoses and reports a message that the server counts but cannot load.
+  A pass captures its receive term once and stops its reads and recipient windows when that term ends, even if the pod owns a new term before a held read returns.
+  Progress that the old term completed can still be saved.
   While no pod receives, this machine's walk pauses; an active listener of another machine can acquire it under the existing walk lease.
   Each pod judges by its own copy whether a registration answer has anything to write, and brings that copy up to date with each notice that it tells (`session.KnownSessions.UpdateExpiry`).
+  The active pod's copy can miss that a standby has just told a session of a loss.
+  A later loss is then told at the session's next answer or at its return: late, and never dropped.
   Shutdown waits for the presence observer, including its known-session and walk-place writes, before draining NATS.
 
 - **Mail that names a session:** a message on a per-session form is owed to the session that it names and to no other, whatever a follow covers, and one under a form's prefix that names no session is owed to nobody, as in delivery (`expiryReach.takes`).
