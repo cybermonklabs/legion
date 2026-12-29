@@ -1,0 +1,112 @@
+import type { ProxyConfig } from "../../lib/config.ts";
+import { field, stringField } from "../../lib/json.ts";
+import type { DispatchRead } from "../dispatch/transport.ts";
+import type { ArgumentEntry } from "../github/packets.ts";
+import type { GitHubRead } from "../github/transport.ts";
+import { type PullTarget, pullPath, reviewRows } from "./review-api.ts";
+
+export interface ReviewEvidence {
+  link: string;
+  text: string;
+}
+
+interface LinkedDecision {
+  issue: string;
+  id?: string;
+  ref: string;
+}
+
+const issueKey = /^[A-Z][A-Z\d]*-\d+$/;
+const askId = /^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/i;
+
+export function linkedDecisions(
+  text: string,
+  dispatchUrl = process.env.DISPATCH_URL
+): LinkedDecision[] {
+  const origin = dispatchUrl ? URL.parse(dispatchUrl)?.origin : undefined;
+  const links = new Map<string, LinkedDecision>();
+  for (const match of text.matchAll(/(?:dispatch|https):\/\/[^\s<>()[\]{}"'`,;]+/g)) {
+    const url = URL.parse(match[0].replace(/[.!:]+$/, ""));
+    if (!url) continue;
+    const parts = url.pathname.split("/").filter(Boolean);
+    let issue: string | undefined;
+    let id: string | undefined;
+    if (url.protocol === "dispatch:") {
+      issue = url.hostname.toUpperCase();
+      if (parts[0] === "ask" || (parts[0] === "artifact" && parts[2] === "ask")) id = parts.at(-1);
+    } else if (url.origin === origin && parts[0] === "issues") {
+      issue = parts[1];
+      id = parts[2] === "asks" ? parts[3] : (url.searchParams.get("ask") ?? undefined);
+    }
+    if (!issue || !issueKey.test(issue) || (id !== undefined && !askId.test(id))) continue;
+    const ref = `dispatch://${issue}${id ? `/ask/${id}` : ""}`;
+    links.set(ref, { issue, id, ref });
+  }
+  return [...links.values()];
+}
+
+export async function readDecisionWords(
+  read: DispatchRead,
+  config: ProxyConfig,
+  decisions: readonly LinkedDecision[],
+  evidence: ReviewEvidence[],
+  argument: ArgumentEntry[]
+) {
+  for (const { issue, id, ref } of decisions) {
+    if (!id) continue;
+    const ask = field(await read(config, `/api/v1/asks/${id}`), "ask");
+    if (field(ask, "id") !== id || field(ask, "issue_key") !== issue) {
+      throw new Error("Dispatch did not return the linked decision");
+    }
+    const answer = field(ask, "answer");
+    const words = stringField(answer, "text");
+    if (words && stringField(answer, "user").toLowerCase() === config.owner.email.toLowerCase()) {
+      evidence.push({ link: ref, text: words });
+    }
+    const question = stringField(ask, "question");
+    if (question) argument.push({ source: ref, id, field: "question", text: question });
+    const options = field(ask, "options");
+    if (Array.isArray(options) && options.length) {
+      const text = options
+        .map((option) =>
+          [stringField(option, "label"), stringField(option, "description")]
+            .filter(Boolean)
+            .join("\n")
+        )
+        .filter(Boolean)
+        .join("\n\n");
+      if (text) argument.push({ source: ref, id, field: "options", text });
+    }
+  }
+}
+
+export async function readDiscussion(
+  read: GitHubRead,
+  config: ProxyConfig,
+  target: PullTarget,
+  item: string,
+  author: string,
+  evidence: ReviewEvidence[],
+  argument: ArgumentEntry[]
+) {
+  const owner = config.owner.github.toLowerCase();
+  const routes = [
+    [`/repos/${target.repository}/issues/${target.number}/comments`, "issuecomment"],
+    [`${pullPath(target)}/reviews`, "pullrequestreview"],
+    [`${pullPath(target)}/comments`, "discussion_r"],
+  ];
+  for (const [path, anchor] of routes) {
+    for await (const row of reviewRows(read, config, target.repository, `${path}?per_page=100`)) {
+      const login = stringField(field(row, "user"), "login").toLowerCase();
+      const body = stringField(row, "body");
+      if (!body || (login !== author && login !== owner)) continue;
+      const id = field(row, "id");
+      if (typeof id !== "number" || !Number.isSafeInteger(id) || id <= 0)
+        throw new Error("GitHub discussion entry has no readable ID");
+      const link = `${item}#${anchor}${anchor === "discussion_r" ? "" : "-"}${id}`;
+      if (login === author)
+        argument.push({ source: link, id: String(id), field: "body", text: body });
+      else evidence.push({ link, text: body });
+    }
+  }
+}

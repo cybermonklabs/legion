@@ -1,0 +1,71 @@
+import { type ProjectIndex, projectInScope, projectsForGitHub } from "../github/projects.ts";
+import { type GitHubRead, readAsGitHubOwner } from "../github/transport.ts";
+import type { Source, SourceItem, SourceResult, SourceScope } from "../registry.ts";
+import {
+  configuredDeployments,
+  DeploymentReads,
+  deploymentUrl,
+  pendingEnvironments,
+  runOf,
+} from "./api.ts";
+import { deploymentRevision, gateProof } from "./gate.ts";
+
+export function createDeploymentSource(
+  read: GitHubRead,
+  projects: () => Promise<ProjectIndex>,
+  clock: () => Date = () => new Date()
+): Omit<Source, "kind"> {
+  async function readWaiting(scope: SourceScope): Promise<SourceResult> {
+    const items = new Map<string, SourceItem>();
+    const gateErrors: Record<string, string> = {};
+    try {
+      const repositories = configuredDeployments(scope.config);
+      if (!repositories.size || scope.projects?.length === 0)
+        return { ok: true, count: 0, items: [] };
+      const projectMap = await projects();
+      for (const repository of repositories.keys()) {
+        const project = projectInScope(scope, projectMap, repository);
+        if (project === undefined) continue;
+        const api = new DeploymentReads(scope.config, repository, read);
+        const waiting = await api.pages(
+          "/actions/runs?status=waiting&per_page=100",
+          "workflow_runs",
+          1000
+        );
+        for (const row of waiting) {
+          const run = runOf(row);
+          if (run.status !== "waiting")
+            throw new Error("GitHub returned a run outside the waiting filter");
+          const pending = await pendingEnvironments(api, run.id);
+          const observedAt = clock().toISOString();
+          for (const { environment, owned, timer } of pending) {
+            if (!owned) continue;
+            const item = deploymentUrl(repository, run.id, environment.id);
+            const gate = await gateProof(api, run, environment).catch((error: unknown) => {
+              gateErrors[item] = error instanceof Error ? error.message : String(error);
+              return undefined;
+            });
+            if (items.has(item)) throw new Error(`GitHub repeated the pending deployment ${item}`);
+            items.set(item, {
+              item,
+              project,
+              arrived: timer ?? gate?.arrived ?? observedAt,
+              revision: deploymentRevision(run, environment, gate?.job),
+            });
+          }
+        }
+      }
+      return {
+        ok: true,
+        count: items.size,
+        items: [...items.values()],
+        ...(Object.keys(gateErrors).length > 0 && { gate_errors: gateErrors }),
+      };
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : String(error) };
+    }
+  }
+  return { readWaiting, readFull: readWaiting };
+}
+
+export const deploymentSource = createDeploymentSource(readAsGitHubOwner, projectsForGitHub);

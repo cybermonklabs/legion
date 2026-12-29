@@ -1,0 +1,51 @@
+import { field } from "../../lib/json.ts";
+import { type DeploymentReads, instant, positiveId, type Run } from "./api.ts";
+import { boundedPreviewArchive, decodePreviewArchive } from "./preview-archive.ts";
+import type { Preview } from "./rule.ts";
+
+export async function readPreview(
+  api: DeploymentReads,
+  run: Run,
+  artifact: string,
+  item: string
+): Promise<Preview> {
+  let link = item;
+  try {
+    const query = new URLSearchParams({ name: artifact, per_page: "100" });
+    const candidates = await api.pages(`/actions/runs/${run.id}/artifacts?${query}`, "artifacts");
+    const current = candidates.filter((row) => {
+      if (
+        row.name !== artifact ||
+        field(row.workflow_run, "id") !== run.id ||
+        field(row.workflow_run, "head_sha") !== run.head
+      )
+        return false;
+      if (run.attempt === 1) return true;
+      const created = instant(row.created_at);
+      return created && run.started && Date.parse(created) > Date.parse(run.started);
+    });
+    const [entry] = current;
+    if (!entry) throw new Error("no artifact matches this run attempt and head");
+    if (current.length !== 1)
+      throw new Error("more than one artifact matches this run attempt and head");
+    const id = positiveId(entry.id);
+    if (!id) throw new Error("GitHub did not identify the preview artifact");
+    link = `https://github.com/${api.repository}/actions/runs/${run.id}/artifacts/${id}`;
+    if (entry.expired !== false)
+      throw new Error("the preview artifact is expired or its retention is unknown");
+    const archive = await api.get(`/actions/artifacts/${id}/zip`);
+    return {
+      status: "readable",
+      artifact,
+      link,
+      text: decodePreviewArchive(await boundedPreviewArchive(archive)),
+    };
+  } catch (error) {
+    return {
+      status: "unreadable",
+      artifact,
+      link,
+      reason: error instanceof Error ? error.message : String(error),
+    };
+  }
+}

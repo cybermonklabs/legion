@@ -1,0 +1,105 @@
+import type { ProxyConfig } from "../../lib/config.ts";
+import { field, stringField } from "../../lib/json.ts";
+import { type DispatchRead, readAsDispatchOwner } from "../dispatch/transport.ts";
+import { type ArgumentEntry, writeGitHubPackets } from "../github/packets.ts";
+import { type GitHubRead, readAsGitHubOwner } from "../github/transport.ts";
+import type { WorkItem } from "../registry.ts";
+import { readCodeowners } from "./codeowners.ts";
+import { readFullDiff } from "./diff.ts";
+import {
+  linkedDecisions,
+  type ReviewEvidence,
+  readDecisionWords,
+  readDiscussion,
+} from "./discussion.ts";
+import { commitSha, pullBinding, pullTarget, readPull } from "./review-api.ts";
+import { boundedRead, orgInScope } from "./scope.ts";
+
+interface PacketDependencies {
+  read?: GitHubRead;
+  dispatch?: DispatchRead;
+}
+
+export async function prepareReviewPackets(
+  work: WorkItem,
+  config: ProxyConfig,
+  dependencies: PacketDependencies = {}
+): Promise<string> {
+  const target = pullTarget(work.item);
+  if (
+    work.kind !== "code_owner_reviews" ||
+    work.mode === "off" ||
+    !target ||
+    !orgInScope(config, target.repository.split("/")[0]) ||
+    typeof work.revision !== "string" ||
+    !commitSha.test(work.revision)
+  ) {
+    throw new Error("Review packet work must bind a live GitHub pull request to a head commit");
+  }
+  const read = boundedRead(dependencies.read ?? readAsGitHubOwner);
+  const pull = await readPull(read, config, target);
+  const { item, head, base, state } = pullBinding(pull, target);
+  if (!commitSha.test(base) || head !== work.revision || state !== "open") {
+    throw new Error("GitHub pull request moved before review packet preparation");
+  }
+
+  const subject = `Review ${target.repository} pull request #${target.number} at ${head}`;
+  const evidence: ReviewEvidence[] = [];
+  const title = stringField(pull, "title");
+  const body = stringField(pull, "body");
+  const argument: ArgumentEntry[] = [];
+  if (title)
+    argument.push({ source: item, id: String(target.number), field: "title", text: title });
+  if (body) argument.push({ source: item, id: String(target.number), field: "body", text: body });
+  const decisions = linkedDecisions(`${body}\n${title}`);
+  const decisionIssues = [...new Set(decisions.map(({ issue }) => issue))];
+  const decisionIssue = decisionIssues.length === 1 ? decisionIssues[0] : undefined;
+  if (decisionIssue)
+    evidence.push({
+      link: `dispatch://${decisionIssue}`,
+      text: JSON.stringify({ resolved_repo: target.repository }),
+    });
+  const diffLink = `https://github.com/${target.repository}/compare/${base}...${head}`;
+  const facts: Record<string, unknown> & { evidence: ReviewEvidence[] } = {
+    subject,
+    evidence,
+    base,
+    head,
+    diffLink,
+    linkedDecisions: decisions,
+  };
+
+  let unavailable = "the full pull request diff";
+  try {
+    const fullDiff = await readFullDiff(read, config, target, pull);
+    unavailable = "CODEOWNERS at the pull request base";
+    const owners = await readCodeowners(read, config, target.repository, base);
+    facts.fullDiff = fullDiff;
+    facts.ownerDiff = fullDiff.filter(
+      ({ filename, previousFilename }) =>
+        owners.owns(filename) || (previousFilename !== undefined && owners.owns(previousFilename))
+    );
+    facts.codeownersLink = owners.link;
+    evidence.push({ link: diffLink, text: `Complete diff from ${base} to ${head}` });
+    unavailable = "the owner's words and the pull request discussion";
+    const author = stringField(field(pull, "user"), "login").toLowerCase();
+    if (!author) throw new Error("GitHub did not return the pull request author");
+    await readDiscussion(read, config, target, item, author, evidence, argument);
+    unavailable = "the linked Dispatch decision";
+    await readDecisionWords(
+      dependencies.dispatch ?? readAsDispatchOwner,
+      config,
+      decisions,
+      evidence,
+      argument
+    );
+  } catch {
+    facts.cannotRead = `Could not read ${unavailable}`;
+  }
+
+  const current = pullBinding(await readPull(read, config, target), target);
+  if (current.head !== head || current.base !== base || current.state !== "open") {
+    throw new Error("GitHub pull request moved while preparing the review packet");
+  }
+  return await writeGitHubPackets(work, facts, argument, decisionIssue);
+}
