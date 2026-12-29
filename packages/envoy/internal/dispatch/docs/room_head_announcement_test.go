@@ -32,7 +32,7 @@ func listenForDocumentChanges(t *testing.T, database *store.Store) <-chan docume
 	var connects atomic.Int32
 	listener := &pglisten.Listener{
 		Dial:     database.Pool.Listener,
-		Channels: []string{documentHeadChannel, documentChangedChannel, documentTestMarkerChannel},
+		Channels: []string{"dispatch_doc_head", "dispatch_doc_changed", documentTestMarkerChannel},
 		OnConnected: func() {
 			if connects.Add(1) == 1 {
 				close(listening)
@@ -68,12 +68,12 @@ const listenerRedialed = "(the test's listener redialed)"
 
 func requireAnnouncement(t *testing.T, heard <-chan documentHeadNotification, artifactID string, head, generation int64, sender, what string) {
 	t.Helper()
-	for _, want := range []string{documentHeadChannel, documentChangedChannel} {
+	for _, want := range []string{"dispatch_doc_head", "dispatch_doc_changed"} {
 		got := testwait.Receive(t, what+": the "+want+" announcement", heard)
 		if got.channel != want {
-			t.Fatalf("%s: heard %s first, want %s then %s", what, got.channel, documentHeadChannel, documentChangedChannel)
+			t.Fatalf("%s: heard %s, want %s", what, got.channel, want)
 		}
-		if want == documentChangedChannel {
+		if want == "dispatch_doc_changed" {
 			if got.payload != artifactID {
 				t.Fatalf("%s: the bare announcement names %s, want %s", what, got.payload, artifactID)
 			}

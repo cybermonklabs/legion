@@ -531,7 +531,7 @@ func backgroundShare(f *backgroundCensusFixture) (func(), []string) {
 		f.t.Fatalf("open a PostgreSQL listener for the share answer: %v", err)
 	}
 	f.t.Cleanup(func() { _ = listener.Close(f.ctx) })
-	if _, err := listener.Exec(f.ctx, "listen "+pgx.Identifier{documentAnswerChannel}.Sanitize()); err != nil {
+	if _, err := listener.Exec(f.ctx, "listen "+pgx.Identifier{"dispatch_doc_answer"}.Sanitize()); err != nil {
 		f.t.Fatalf("listen for the share answer: %v", err)
 	}
 
@@ -552,7 +552,7 @@ func (f *backgroundCensusFixture) requireShareAnswer(listener *pgx.Conn) {
 		f.t.Fatalf("receive the share answer from PostgreSQL: %v", err)
 	}
 	var answer roomAnswerPart
-	if notification.Channel != documentAnswerChannel || json.Unmarshal([]byte(notification.Payload), &answer) != nil ||
+	if notification.Channel != "dispatch_doc_answer" || json.Unmarshal([]byte(notification.Payload), &answer) != nil ||
 		answer.ID != backgroundShareID || answer.Process != f.service.processID || !answer.Holds || !answer.Last {
 		f.t.Errorf("the share callback did not send a room answer for the resident document: %+v", notification)
 	}
