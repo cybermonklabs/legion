@@ -377,7 +377,8 @@ replay_stand_ins() {
     | with_entries(.key as $k | $start[$k] as $s | $end[$k] as $e
         | .value.served = (if $s.alive == true and $e.alive == true
               and all($counts[]; ($s[.] | type) == "number" and ($e[.] | type) == "number" and $e[.] >= $s[.])
-            then {alive: true} + ([$counts[] | {(.): ($e[.] - $s[.])}] | add)
+              and ($e.published // 0) >= ($s.published // 0)
+            then {alive: true} + ([$counts[] | {(.): ($e[.] - $s[.])}] | add) + (if $e.published then {published: ($e.published - ($s.published // 0))} else {} end)
             else {alive: false} + ([$counts[] | {(.): 0}] | add) end))' "$STATE"
 }
 
@@ -415,7 +416,7 @@ stand_in_served() {
   done <<<"$rows"
   # shellcheck disable=SC2016
   out=$(jq -nc "${args[@]}" 'def served($k; $a): ($a | try fromjson catch null) as $s
-    | if ($s | type) == "object" and ($s[$k] | type) == "object" then $s[$k] | {alive: (.alive == true), answered, refused, abandoned, failed_publishes}
+    | if ($s | type) == "object" and ($s[$k] | type) == "object" then $s[$k] | {alive: (.alive == true), answered, refused, abandoned, failed_publishes} + (if .published then {published} else {} end)
       else {alive: false, answered: 0, refused: 0, abandoned: 0, failed_publishes: 0} end; '"$filter")
   printf '%s\n' "$out" >"$RUN_DIR/steps/$name/stand-ins-served-$phase.json"
 }

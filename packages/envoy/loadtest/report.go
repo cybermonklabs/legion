@@ -220,7 +220,11 @@ func renderGraphQLPricingMarkdown(b *strings.Builder, p *githubfake.GraphQLPrici
 	}
 	fmt.Fprintf(b, "Priced requests in the window, by kind: %s.\n", pricedRequestsText(p.Priced))
 	if len(p.Unpriced) > 0 {
-		fmt.Fprintf(b, "\nUnpriced requests in the window, by fingerprint: %s.\n", pricedRequestsText(p.Unpriced))
+		by := "Unpriced requests in the window"
+		if p.Formula != "" {
+			by = "Requests in the window the table does not price, charged by GitHub's published formula"
+		}
+		fmt.Fprintf(b, "\n%s, by fingerprint: %s.\n", by, pricedRequestsText(p.Unpriced))
 	}
 }
 

@@ -69,6 +69,7 @@ type standInServed struct {
 	Refused         int64 `json:"refused"`
 	Abandoned       int64 `json:"abandoned"`
 	FailedPublishes int64 `json:"failed_publishes"`
+	Published       int64 `json:"published,omitempty"`
 }
 
 func standInSampled(sample stubSample, delays []time.Duration) (standIn, error) {
@@ -160,7 +161,7 @@ func (in *standIn) refusal() string {
 	default:
 		return fmt.Sprintf("has the answer time %q, neither %s nor %s", in.AnswerTime, standInSample, standInFallback)
 	}
-	if s := in.Served; s != nil && (s.Answered < 0 || s.Refused < 0 || s.Abandoned < 0 || s.FailedPublishes < 0) {
+	if s := in.Served; s != nil && (s.Answered < 0 || s.Refused < 0 || s.Abandoned < 0 || s.FailedPublishes < 0 || s.Published < 0) {
 		return fmt.Sprintf("served %d answers, %d refusals, %d abandoned calls and %d failed publishes, which are not all counts",
 			s.Answered, s.Refused, s.Abandoned, s.FailedPublishes)
 	}
@@ -331,6 +332,7 @@ const (
 type standInCount struct {
 	calls           [3]atomic.Int64
 	failedPublishes atomic.Int64
+	published       atomic.Int64
 }
 
 type standInCounts struct {
@@ -396,7 +398,7 @@ func (c *standInCounts) serve(w http.ResponseWriter) {
 	out := make(map[string]standInServed, len(c.counts))
 	for key, count := range c.counts {
 		out[key] = standInServed{Alive: true, Answered: count.calls[standInAnswered].Load(), Refused: count.calls[standInRefused].Load(),
-			Abandoned: count.calls[standInAbandoned].Load(), FailedPublishes: count.failedPublishes.Load()}
+			Abandoned: count.calls[standInAbandoned].Load(), FailedPublishes: count.failedPublishes.Load(), Published: count.published.Load()}
 	}
 	c.mu.Unlock()
 	w.Header().Set("Content-Type", "application/json")

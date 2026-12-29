@@ -45,6 +45,7 @@ type judgeInput struct {
 	Window                  windowSeries
 	Families                []routeClass
 	RouteDaily              map[string]int64
+	PlannedRoutes           []string
 	ShortEntries            []shortEntry
 	CPU                     *cloudsqlCPUFile
 	CPUFile                 string
@@ -113,6 +114,7 @@ type judgeInput struct {
 	QueueCountStatements    []rankedStatement
 	Writes                  *pgWritesWindow
 	StatementsWindowS       float64
+	LiveDeliveries          *liveDeliveries
 }
 
 type replayEntryCounts struct {
@@ -150,6 +152,10 @@ func runJudgeMeasures(in judgeInput) []measure {
 				unmeasured(idOf("5xx_rate"), unitRatio, errorShareLimitFamily, reason)}
 		}
 		h := aggregateHistogram(in.Window.Delta, httpDurationMetric, keep)
+		if h.Count == 0 && !in.plans(keep) {
+			return ungated([]measure{unmeasured(idOf("p95"), unitSeconds, p95Limit, noPlannedRequest), unmeasured(idOf("p99"), unitSeconds, p99Limit, noPlannedRequest),
+				unmeasured(idOf("5xx_rate"), unitRatio, errorShareLimitFamily, noPlannedRequest)})
+		}
 		fives := errorShareMeasure(idOf("5xx_rate"), in.Window.Delta, keep, errorShareLimitFamily)
 		if !search {
 			return []measure{percentileMeasure(idOf("p95"), h, 0.95, p95Limit), percentileMeasure(idOf("p99"), h, 0.99, p99Limit), fives}
@@ -214,13 +220,7 @@ func runJudgeMeasures(in judgeInput) []measure {
 	}
 
 	for _, path := range events.DeliveryPaths {
-		id := fmt.Sprintf(measureLiveP99Format, path)
-		if in.Window.Unmeasured {
-			measures = append(measures, unmeasured(id, unitSeconds, liveDeliveryLimit, in.Window.Reason))
-			continue
-		}
-		h := aggregateHistogram(in.Window.Delta, liveDeliveryMetric, keepDeliveryPath(path))
-		measures = append(measures, percentileMeasure(id, h, 0.99, liveDeliveryLimit))
+		measures = append(measures, in.liveDeliveryMeasure(path))
 	}
 	unstamped := float64(in.Window.Unstamped)
 	measures = append(measures, measure{ID: measureLiveUnstamped, Value: &unstamped, Unit: unitCount, State: measurePass})
@@ -254,7 +254,7 @@ func runJudgeMeasures(in judgeInput) []measure {
 
 	measures = append(measures, in.Probe...)
 	measures = append(measures, in.Unwritten...)
-	return withLackedChanges(withStandInAnswers(measures, in.StandIns), in.NamedChanges)
+	return withLackedChanges(withStandInAnswers(measures, in), in.NamedChanges)
 }
 
 func keepDeliveryPath(path events.DeliveryPath) func(map[string]string) bool {
@@ -280,6 +280,22 @@ func (in judgeInput) shortOf(keep func(map[string]string) bool) string {
 		return ""
 	}
 	return fmt.Sprintf("the replay sent under %.0f%% of an entry's offer: %s", mixUnmeasuredBelow*100, strings.Join(named, "; "))
+}
+
+const noPlannedRequest = "the mix's day holds requests of it and the hour the run replays holds none, so the replay planned none"
+
+func (in judgeInput) plans(keep func(map[string]string) bool) bool {
+	return in.PlannedRoutes == nil || slices.ContainsFunc(in.PlannedRoutes, func(planned string) bool {
+		method, route, _ := strings.Cut(planned, " ")
+		return keep(map[string]string{"method": method, "route": route})
+	})
+}
+
+func ungated(measures []measure) []measure {
+	for i := range measures {
+		measures[i].Gated = false
+	}
+	return measures
 }
 
 func unmeasuredWhere(measures []measure, reason string) []measure {
@@ -1975,6 +1991,7 @@ type judgeInputJSON struct {
 	Window                  windowSeries             `json:"window"`
 	Families                []routeClass             `json:"families"`
 	RouteDaily              map[string]int64         `json:"route_daily"`
+	PlannedRoutes           []string                 `json:"planned_routes,omitempty"`
 	ShortEntries            []shortEntry             `json:"short_entries,omitempty"`
 	CPUMinutesExpected      int                      `json:"cpu_minutes_expected"`
 	Restarts                *podRestarts             `json:"restarts,omitempty"`
@@ -2033,6 +2050,7 @@ type judgeInputJSON struct {
 	QueueCountStatements    []rankedStatement        `json:"queue_count_statements"`
 	Writes                  *pgWritesWindow          `json:"writes"`
 	StatementsWindowS       float64                  `json:"statements_window_s"`
+	LiveDeliveries          *liveDeliveries          `json:"live_deliveries,omitempty"`
 }
 
 func readJudgeInput(step string) (judgeInput, reportRun, error) {
@@ -2048,6 +2066,7 @@ func readJudgeInput(step string) (judgeInput, reportRun, error) {
 		Window:                  j.Window,
 		Families:                j.Families,
 		RouteDaily:              j.RouteDaily,
+		PlannedRoutes:           j.PlannedRoutes,
 		ShortEntries:            j.ShortEntries,
 		CPUMinutesExpected:      j.CPUMinutesExpected,
 		Restarts:                j.Restarts,
@@ -2107,6 +2126,7 @@ func readJudgeInput(step string) (judgeInput, reportRun, error) {
 		QueueCountStatements:    j.QueueCountStatements,
 		Writes:                  j.Writes,
 		StatementsWindowS:       j.StatementsWindowS,
+		LiveDeliveries:          j.LiveDeliveries,
 	}
 	for _, c := range []struct{ file, source string }{{podCPUFileName, podCPUSource}, {cloudsqlCPUFileName, cloudsqlCPUSource}} {
 		cpu, found, err := readStepFile[cloudsqlCPUFile](filepath.Join(step, c.file), "database CPU", "a CPU file", true)

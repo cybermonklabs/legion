@@ -39,6 +39,8 @@ type mixTargetSpec struct {
 	writerUnproven bool
 	caller         string
 	writerBound    bool
+
+	refusesOnceTaken bool
 }
 
 const (
@@ -112,7 +114,7 @@ var mixTargetSpecs = map[string]mixTargetSpec{
 			and (k.issue_key is null or exists (select 1 from public.issues i where i.key = k.issue_key and i.closed_at is null))
 			and ` + mixSharedTokenAsk,
 		refused: `select k.id::text, '', '', '' from public.asks k where k.state = 'answered' and k.kind = 'question' and ` + mixSharedTokenAsk},
-	"POST /api/v1/issues/{key}/claim": {hole: "key", what: "an open issue no person holds that the shared token reads", once: true,
+	"POST /api/v1/issues/{key}/claim": {hole: "key", what: "an open issue no person holds that the shared token reads", once: true, refusesOnceTaken: true,
 		held: `select i.key, '', '', '' from public.issues i where i.closed_at is null and coalesce(i.claimed_by->>'kind', '') not in ('user', 'person')
 			and ` + mixSharedTokenIssue,
 		refused: `select i.key, '', '', '' from public.issues i where i.closed_at is null and i.claimed_by->>'kind' in ('user', 'person')

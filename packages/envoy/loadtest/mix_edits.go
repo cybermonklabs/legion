@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"regexp"
 	"slices"
@@ -437,15 +438,20 @@ type mixEditCounts struct {
 	Fallback          int64 `json:"fallback"`
 	Refused           int64 `json:"refused"`
 	NotLanded         int64 `json:"not_landed"`
+	Unanswered        int64 `json:"unanswered"`
 	Unread            int64 `json:"unread"`
 	Unchanged         int64 `json:"unchanged"`
+	Moved             int64 `json:"moved"`
 	Documents         int64 `json:"documents"`
 	FallbackDocuments int64 `json:"fallback_documents"`
+
+	NoEditBy map[string]int64 `json:"no_edit_by,omitempty"`
 }
 
 type mixEditSlot struct {
 	mu      sync.Mutex
 	read    bool
+	adrift  bool
 	deletes int64
 	walk    *mixEditWalk
 }
@@ -458,14 +464,20 @@ type mixEditWalks struct {
 	database       *store.Store
 	documentsStore *docs.PgVersioned
 
-	mu    sync.Mutex
-	slots map[string]*mixEditSlot
+	mu       sync.Mutex
+	slots    map[string]*mixEditSlot
+	prepared []string
+	next     int
+	noEdit   map[string]bool
+	noEditBy map[string]int64
 
-	walked, walkedOps, fallback, refused, notLanded, unread, unchanged, documents, fallbackDocuments atomic.Int64
+	moved atomic.Int64
+
+	walked, walkedOps, fallback, refused, notLanded, unanswered, unread, unchanged, documents, fallbackDocuments atomic.Int64
 }
 
 func newMixEditWalks(pgURL string) *mixEditWalks {
-	return &mixEditWalks{pgURL: pgURL, slots: map[string]*mixEditSlot{}}
+	return &mixEditWalks{pgURL: pgURL, slots: map[string]*mixEditSlot{}, noEdit: map[string]bool{}, noEditBy: map[string]int64{}}
 }
 
 func (ws *mixEditWalks) connect(ctx context.Context) error {
@@ -524,16 +536,9 @@ func (ws *mixEditWalks) hold(ctx context.Context, id string) *mixEditSlot {
 		if slot.read && len(vs) > 0 {
 			slot.walk = planEditWalk(vs)
 			if slot.walk != nil {
-				var newest *string
-				err := ws.pool.QueryRow(ctx, `select `+ws.form.TextOf("v")+`
-					from public.artifact_versions v where v.artifact_id = $1::uuid
-					order by v.number desc limit 1`, id).Scan(&newest)
-				if err != nil {
+				if err := ws.alignToNewest(ctx, id, slot.walk); err != nil {
 					slot.read = false
 					return slot
-				}
-				if newest != nil {
-					slot.walk.align(*newest)
 				}
 			}
 			ws.documents.Add(1)
@@ -543,6 +548,17 @@ func (ws *mixEditWalks) hold(ctx context.Context, id string) *mixEditSlot {
 		}
 	}
 	return slot
+}
+
+func (ws *mixEditWalks) alignToNewest(ctx context.Context, id string, walk *mixEditWalk) error {
+	var newest *string
+	err := ws.pool.QueryRow(ctx, `select `+ws.form.TextOf("v")+`
+		from public.artifact_versions v where v.artifact_id = $1::uuid
+		order by v.number desc limit 1`, id).Scan(&newest)
+	if err == nil && newest != nil {
+		walk.align(*newest)
+	}
+	return err
 }
 
 func mixEditTag(id string) string {
@@ -594,8 +610,11 @@ func (ws *mixEditWalks) counts() mixEditCounts {
 	if ws == nil {
 		return mixEditCounts{}
 	}
-	return mixEditCounts{Walked: ws.walked.Load(), WalkedOps: ws.walkedOps.Load(), Fallback: ws.fallback.Load(),
-		Refused: ws.refused.Load(), NotLanded: ws.notLanded.Load(), Unread: ws.unread.Load(),
+	ws.mu.Lock()
+	by := maps.Clone(ws.noEditBy)
+	ws.mu.Unlock()
+	return mixEditCounts{Moved: ws.moved.Load(), NoEditBy: by, Walked: ws.walked.Load(), WalkedOps: ws.walkedOps.Load(), Fallback: ws.fallback.Load(),
+		Refused: ws.refused.Load(), NotLanded: ws.notLanded.Load(), Unanswered: ws.unanswered.Load(), Unread: ws.unread.Load(),
 		Unchanged: ws.unchanged.Load(), Documents: ws.documents.Load(), FallbackDocuments: ws.fallbackDocuments.Load()}
 }
 
@@ -621,15 +640,80 @@ func (e *mixEdit) request(slot *mixEditSlot, body mixEditBody) mixEditRequest {
 	return mixEditRequest{mixEditBody: body, Actor: e.actor, DeleteCount: slot.deletes}
 }
 
-func (e *mixEdit) write(ctx context.Context, call func(body any) callResult) (callResult, bool) {
+const (
+	mixEditMoves      = 16
+	mixEditUnread     = "its versions could not be read"
+	mixEditUnchanged  = "its history holds no change"
+	mixEditNoEditKept = 20
+)
+
+var errEditTreeUnread = errors.New("its stored tree could not be read")
+
+func (ws *mixEditWalks) madeNoEdit(why string) {
+	ws.mu.Lock()
+	defer ws.mu.Unlock()
+	if _, held := ws.noEditBy[why]; held || len(ws.noEditBy) < mixEditNoEditKept {
+		ws.noEditBy[why]++
+	}
+}
+
+func (ws *mixEditWalks) takesNoEdit(id, why string) {
+	ws.madeNoEdit(why)
+	ws.mu.Lock()
+	defer ws.mu.Unlock()
+	ws.noEdit[id] = true
+}
+
+func (ws *mixEditWalks) editable(id string) bool {
+	ws.mu.Lock()
+	defer ws.mu.Unlock()
+	return !ws.noEdit[id]
+}
+
+func (ws *mixEditWalks) another(id string) (string, bool) {
+	ws.mu.Lock()
+	defer ws.mu.Unlock()
+	for range ws.prepared {
+		other := ws.prepared[ws.next%len(ws.prepared)]
+		ws.next++
+		if other != id && !ws.noEdit[other] {
+			return other, true
+		}
+	}
+	return "", false
+}
+
+func (e *mixEdit) write(ctx context.Context, call func(body any) callResult) (res callResult, sent bool) {
 	ws := e.walks
 	if ws == nil {
 		return callResult{}, false
 	}
+	drawn := e.id
+	for range mixEditMoves {
+		if ws.editable(e.id) {
+			if res, sent = e.writeTo(ctx, call); sent || ctx.Err() != nil {
+				break
+			}
+		}
+		other, ok := ws.another(e.id)
+		if !ok {
+			break
+		}
+		e.id = other
+	}
+	if sent && e.id != drawn {
+		ws.moved.Add(1)
+	}
+	return res, sent
+}
+
+func (e *mixEdit) writeTo(ctx context.Context, call func(body any) callResult) (callResult, bool) {
+	ws := e.walks
 	slot := ws.hold(ctx, e.id)
 	defer slot.mu.Unlock()
 	if !slot.read {
 		ws.unread.Add(1)
+		ws.madeNoEdit(mixEditUnread)
 		return callResult{}, false
 	}
 	if e.refused {
@@ -640,18 +724,37 @@ func (e *mixEdit) write(ctx context.Context, call func(body any) callResult) (ca
 	walk := slot.walk
 	if walk == nil {
 		ws.unchanged.Add(1)
+		ws.takesNoEdit(e.id, mixEditUnchanged)
 		return callResult{}, false
+	}
+	if slot.adrift {
+		if err := ws.alignToNewest(ctx, e.id, walk); err != nil {
+			ws.unread.Add(1)
+			ws.madeNoEdit(mixEditUnread)
+			return callResult{err: err}, false
+		}
+		slot.adrift = false
 	}
 	body, down := walk.next()
 	if walk.fallback {
 		ops, err := ws.fallbackOps(ctx, e.id, body.source, body.target)
 		if err != nil {
 			ws.unread.Add(1)
+			if errors.Is(err, errEditTreeUnread) {
+				ws.madeNoEdit(errEditTreeUnread.Error())
+			} else {
+				ws.takesNoEdit(e.id, err.Error())
+			}
 			return callResult{err: err}, false
 		}
 		body.Ops = ops
 	}
 	res := call(e.request(slot, body))
+	if res.err != nil || res.status/100 == 5 {
+		slot.adrift = true
+		ws.unanswered.Add(1)
+		return res, true
+	}
 	landed := res.ok()
 	switch {
 	case !landed:
@@ -688,6 +791,12 @@ func (ws *mixEditWalks) prepare(ctx context.Context, ids []string) error {
 	return nil
 }
 
+func (ws *mixEditWalks) movesAmong(ids []string) {
+	ws.mu.Lock()
+	defer ws.mu.Unlock()
+	ws.prepared = ids
+}
+
 type mixEditBlock struct {
 	id, markdown string
 }
@@ -708,7 +817,7 @@ func editBlocks(tree *pmdoc.Node) ([]mixEditBlock, error) {
 			if strings.TrimSpace(text) == "" {
 				continue
 			}
-			return nil, fmt.Errorf("the document's block %q has no stored range", child.ID())
+			return nil, errors.New("a block of the document has no stored range")
 		}
 		blocks = append(blocks, mixEditBlock{id: child.ID(), markdown: strings.TrimRight(text[offset.From:offset.To], "\n")})
 	}
@@ -717,8 +826,11 @@ func editBlocks(tree *pmdoc.Node) ([]mixEditBlock, error) {
 
 func (ws *mixEditWalks) fallbackOps(ctx context.Context, id, source, target string) ([]replayEditOp, error) {
 	loaded, err := ws.documentsStore.LoadDocument(ctx, id)
-	if err != nil {
-		return nil, err
+	switch {
+	case errors.Is(err, docs.ErrDocumentUnloadable):
+		return nil, docs.ErrDocumentUnloadable
+	case err != nil:
+		return nil, fmt.Errorf("%w: %w", errEditTreeUnread, err)
 	}
 	if loaded.Doc == nil {
 		return nil, errors.New("the edit's document has no stored tree")

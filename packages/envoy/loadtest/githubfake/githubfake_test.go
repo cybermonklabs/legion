@@ -1396,6 +1396,7 @@ func syntheticPricingCommand(t *testing.T, table string) githubfake.Command {
 
 type pricingSnapshot struct {
 	TableSHA256 string         `json:"table_sha256"`
+	Formula     string         `json:"formula"`
 	Priced      map[string]int `json:"priced"`
 	Unpriced    map[string]int `json:"unpriced"`
 }

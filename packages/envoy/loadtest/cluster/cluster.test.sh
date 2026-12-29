@@ -1247,7 +1247,8 @@ case $verb in
       # pod: each key the stand-in at that host serves, 10 answers more at each read of that host
       # (FAKE_DIR/served-<host> counts them), and, more at each read, FAKE_SERVED_REFUSED refusals
       # for the file store's, FAKE_SERVED_ABANDONED abandoned calls for the answerer's and
-      # FAKE_SERVED_FAILED_PUBLISHES failed publishes for the Legion daemons'; a host
+      # FAKE_SERVED_FAILED_PUBLISHES failed publishes for the Legion daemons', which also answer
+      # FAKE_SERVED_PUBLISHED published ones from their second read on; a host
       # FAKE_SERVED_DOWN names is not reached, and one FAKE_SERVED_NO_ABANDONED names answers no
       # abandoned count.
       *"curl -fsS"*"/loadgen/served")
@@ -1274,10 +1275,10 @@ case $verb in
         no_abandoned=false
         [[ " ${FAKE_SERVED_NO_ABANDONED:-} " != *" $served_host "* ]] || no_abandoned=true
         jq -cn --arg keys "$served_keys" --argjson n "$served_n" --argjson r "${FAKE_SERVED_REFUSED:-0}" \
-          --argjson ab "${FAKE_SERVED_ABANDONED:-0}" --argjson fp "${FAKE_SERVED_FAILED_PUBLISHES:-0}" --argjson none "$no_abandoned" \
+          --argjson ab "${FAKE_SERVED_ABANDONED:-0}" --argjson fp "${FAKE_SERVED_FAILED_PUBLISHES:-0}" --argjson pb "${FAKE_SERVED_PUBLISHED:-0}" --argjson none "$no_abandoned" \
           '[$keys | split(" ")[] | {(.): ({alive: true, answered: (10 * $n), refused: (if . == "file_store" then $r * $n else 0 end),
             abandoned: (if . == "chat" then $ab * $n else 0 end), failed_publishes: (if . == "legion" then $fp * $n else 0 end)}
-            | if $none then del(.abandoned) else . end)}] | add'
+            | if $none then del(.abandoned) else . end)}] | add | if .legion and $pb > 0 and $n > 1 then .legion.published = $pb * ($n - 1) else . end'
         ;;
       # The Legion daemons' stand-in told what to publish (stub_legion_publishing), from a Dispatch
       # pod: each mode recorded in legion-publishing, with the kubectl.log line it was sent at; the
