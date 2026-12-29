@@ -60,6 +60,7 @@ single_version_override(
         "//bazel/patches:rules_itest-processstate-race.patch",
         "//bazel/patches:rules_itest-hold-service-ports.patch",
         "//bazel/patches:rules_itest-service-test-binary.patch",
+        "//bazel/patches:rules_itest-share-svcinit.patch",
     ],
 )
 
