@@ -369,7 +369,19 @@ case $program in
         grep -Fxq -- "$3" "$RUNNER_TEMP/loaded-images"
         event judge receiver "$3" ;;
       'buildx imagetools inspect --raw') printf '{"annotations":{"org.opencontainers.image.revision":"%s"}}\n' "$GITHUB_SHA" ;;
-      'buildx imagetools inspect --format') cat "$EVENTS.pushed" ;;
+      'buildx imagetools inspect --format')
+        if [ -n "${FIXTURE_BUILDER_REGISTRY:-}" ]; then
+          event builder-existing "$@"
+          tagged="$FIXTURE_BUILDER_REGISTRY/$6"
+          if [ ! -f "$tagged" ]; then
+            printf 'ERROR: %s: not found\n' "$6" >&2
+            exit 1
+          fi
+          raw=$(sha256sum < "$tagged")
+          printf 'sha256:%s\n' "${raw%% *}"
+        else
+          cat "$EVENTS.pushed"
+        fi ;;
       *) exit 2 ;;
     esac ;;
   gh)
@@ -667,6 +679,8 @@ def expected_effects(sha):
 
 
 class WorkflowRun:
+    root_jobs = ()
+
     def __init__(self, name, world, workflow_name="release.yaml", *, sha="", skipped=(), deferred=(), superseded=(),
                  unplanned=(), answers=None, failures=(), event="push", ref="refs/heads/main", cancel_after=None,
                  plant=None, action="", schema="same", recorded=PROVIDER_IDENTITY, real_plan=False,
@@ -745,6 +759,8 @@ class WorkflowRun:
 
     def run_document(self, workflow, inputs, prefix):
         document = load_workflow(workflow)
+        if not prefix and self.root_jobs:
+            document = document | {"jobs": {name: document["jobs"][name] for name in self.root_jobs}}
         results = {}
         for job_id, job in document["jobs"].items():
             scoped = prefix + job_id
@@ -1041,6 +1057,106 @@ class WorkflowRun:
                 raise AssertionError((package, version, actual))
 
 
+class ProtectedMainBuilderRun(WorkflowRun):
+    root_jobs = ("plan_and_reserve", "image_source", "codegraph_builder_build", "codegraph_builder_publish")
+
+
+BUILDER_FIXTURE_PROGRAM = r'''#!/usr/bin/env bash
+set -euo pipefail
+event() { printf '%s' "$1" >> "$EVENTS"; shift; printf '\t%s' "$@" >> "$EVENTS"; printf '\n' >> "$EVENTS"; }
+manifest() {
+  local digest
+  digest=$(tar -xOf "$1" ./index.json | jq -er '.manifests[0].digest')
+  tar -xOf "$1" "./blobs/sha256/${digest#sha256:}"
+}
+case ${0##*/} in
+  bazel)
+    event builder-bazel "$(<.fixture-revision)" "$@"
+    case $1 in
+      build) ;;
+      info) printf '%s\n' "$RUNNER_TEMP" ;;
+      cquery) printf 'builder-layout\n' ;;
+      *) exit 2 ;;
+    esac ;;
+  codegraph-builder-smoke.sh)
+    [ "$1" = "$(<"$RUNNER_TEMP/builder-image")" ]
+    if [ "$#" = 1 ]; then
+      event builder-smoke "$1" unmasked
+    else
+      [ "$#" = 3 ]
+      [ "$2" = --mount ]
+      mask=${3#type=bind,src=}
+      mask=${mask%,dst=/usr/bin/zstd,readonly}
+      [ "$3" = "type=bind,src=$mask,dst=/usr/bin/zstd,readonly" ]
+      [ -f "$mask" ]
+      [ ! -s "$mask" ]
+      event builder-smoke "$1" masked
+      printf 'Builder cannot execute zstd.\n' >&2
+      exit 1
+    fi ;;
+  skopeo)
+    case "$*" in
+      'copy oci-archive:'*' docker-daemon:'*)
+        manifest "${2#oci-archive:}" >/dev/null
+        printf '%s\n' "${3#docker-daemon:}" > "$RUNNER_TEMP/builder-image"
+        event builder-load "$3" ;;
+      'copy --preserve-digests oci-archive:'*' docker://'*)
+        ref=${4#docker://}
+        tagged="$FIXTURE_BUILDER_REGISTRY/$ref"
+        mkdir -p "$(dirname "$tagged")"
+        manifest "${3#oci-archive:}" > "$tagged"
+        raw=$(sha256sum < "$tagged")
+        cp "$tagged" "$FIXTURE_BUILDER_REGISTRY/${ref%:*}@sha256:${raw%% *}"
+        event image "$ref" ;;
+      'inspect --raw oci-archive:'*) manifest "${3#oci-archive:}" ;;
+      'inspect --raw docker://'*)
+        event builder-inspect "$3"
+        cat "$FIXTURE_BUILDER_REGISTRY/${3#docker://}" ;;
+      *) exit 2 ;;
+    esac ;;
+  *) exit 2 ;;
+esac
+'''
+
+
+def builder_fixture(fixtures):
+    layout = fixtures.seed / "temp/builder-layout"
+    blobs = layout / "blobs/sha256"
+    blobs.mkdir(parents=True)
+
+    def blob(data, media_type):
+        digest = hashlib.sha256(data).hexdigest()
+        (blobs / digest).write_bytes(data)
+        return {"mediaType": media_type, "digest": f"sha256:{digest}", "size": len(data)}
+
+    config = json.dumps({
+        "architecture": "amd64", "os": "linux",
+        "config": {"Entrypoint": ["/usr/local/bin/codegraph-bases"]},
+        "rootfs": {"type": "layers", "diff_ids": []},
+    }).encode()
+    manifest_type = "application/vnd.oci.image.manifest.v1+json"
+    manifest = {
+        "schemaVersion": 2, "mediaType": manifest_type, "layers": [],
+        "config": blob(config, "application/vnd.oci.image.config.v1+json"),
+    }
+    raw = json.dumps(manifest).encode()
+    descriptor = blob(raw, manifest_type)
+    (layout / "index.json").write_text(json.dumps({"schemaVersion": 2, "manifests": [descriptor]}))
+    (layout / "oci-layout").write_text('{"imageLayoutVersion":"1.0.0"}')
+
+    recipe = "bazel/images/codegraph_builder.bzl"
+    smoke = "bazel/images/codegraph-builder-smoke.sh"
+    (fixtures.seed / "repo" / recipe).touch()
+    fixtures.files += (recipe, smoke)
+    shutil.copy(SCRIPTS / "release-registry-image.sh", fixtures.seed / "repo/.github/scripts")
+    for path in ("bin/bazel", "bin/skopeo", f"repo/{smoke}"):
+        script = fixtures.seed / path
+        script.write_text(BUILDER_FIXTURE_PROGRAM)
+        script.chmod(0o755)
+    wrong = manifest | {"annotations": {"org.opencontainers.image.title": "other image"}}
+    return descriptor["digest"], raw, json.dumps(wrong).encode()
+
+
 def simulate_queue(config, arrivals):
     active, waiting, cancelled = None, [], []
     for run in arrivals:
@@ -1083,6 +1199,7 @@ def check_test_image_tags(workflows, work):
     digest = "sha256:" + "8" * 64
     postgres_digest = "sha256:" + "6" * 64
     dist_digest = "sha256:" + "7" * 64
+    builder_digest = "sha256:" + "4" * 64
     index_digest = "sha256:" + hashlib.sha256(b"fixture index").hexdigest()
     root = work / "test-images"
     archives = {
@@ -1090,6 +1207,7 @@ def check_test_image_tags(workflows, work):
         "ci": [("nats-hub-oci/nats-hub.oci.tar", "./index.json")],
         "postgres-fixture": [("postgres-fixture-oci/postgres-fixture.oci.tar", "./index.json")],
         "dist": [("legion-dist-oci/dist.oci.tar", "./index.json")],
+        "codegraph-builder": [("codegraph-builder-oci/codegraph-builder.oci.tar", "./index.json")],
         **{
             image: [(f"{artifact}-{arch}/{archive}-{arch}.oci.tar", "index.json") for arch in ("amd64", "arm64")]
             for image, artifact, archive in (
@@ -1104,7 +1222,7 @@ def check_test_image_tags(workflows, work):
         for archive, member in entries:
             path = root / "oci" / archive
             path.parent.mkdir(parents=True)
-            entry_digest = {"dist": dist_digest, "postgres-fixture": postgres_digest}.get(image, digest)
+            entry_digest = {"dist": dist_digest, "postgres-fixture": postgres_digest, "codegraph-builder": builder_digest}.get(image, digest)
             index = json.dumps({"manifests": [{"digest": entry_digest}]}).encode()
             info = tarfile.TarInfo(member)
             info.size = len(index)
@@ -1121,7 +1239,7 @@ def check_test_image_tags(workflows, work):
         current: [("bazel", "tree", postgres_only_bazel), ("packages", "tree", packages)],
         bazel: [("images", "tree", images)],
         old_bazel: [("images", "tree", old_images)],
-        images: [("postgres", "tree", postgres_tree), ("legion-dist", "tree", dist_tree)],
+        images: [("postgres", "tree", postgres_tree), ("legion-dist", "tree", dist_tree), ("codegraph_builder.bzl", "blob", blob)],
         postgres_only_bazel: [("images", "tree", postgres_only_images)],
         postgres_only_images: [("postgres", "tree", postgres_tree)],
         old_images: [("nats-hub", "tree", "0" * 40)],
@@ -1194,6 +1312,7 @@ if [ "${0##*/}" = docker ]; then
     *'inspect '*'ghcr.io/example/project-worker:test-'*) printf '%s\\n' "$WORKER_DIGEST" ;;
     *'inspect '*'ghcr.io/example/project/ci:test-'*) printf '%s\\n' "$DIGEST" ;;
     *'inspect '*'ghcr.io/example/project-dist:test-'*) printf '%s\\n' "$DIST_DIGEST" ;;
+    *'inspect '*'ghcr.io/example/project/ci:codegraph-builder-test-'*) printf '%s\\n' "$BUILDER_DIGEST" ;;
     *'inspect '*'ghcr.io/example/project/postgres-fixture:test-'*) printf '%s\\n' "$POSTGRES_DIGEST" ;;
     'buildx imagetools inspect '*) printf '%s\\n' "$INDEX_DIGEST" ;;
   esac
@@ -1203,7 +1322,7 @@ fi
     calls, summary, output = (root / name for name in ("calls", "summary", "output"))
     env = dict(os.environ, PATH=f"{work / 'bin'}:{os.environ['PATH']}", CALLS=str(calls),
                DIGEST=digest, INDEX_DIGEST=index_digest, WORKER_DIGEST=digest, RUNNER_TEMP=str(root),
-               POSTGRES_DIGEST=postgres_digest,
+               POSTGRES_DIGEST=postgres_digest, BUILDER_DIGEST=builder_digest,
                DIST_DIGEST=dist_digest, DIST_FIXTURE_SHA=sha,
                GITHUB_STEP_SUMMARY=str(summary), GITHUB_OUTPUT=str(output), GITHUB_REPOSITORY=repo,
                GITHUB_API_URL="https://api.example.com", BUILD_URL="https://example.com/build/123")
@@ -1238,9 +1357,12 @@ fi
     required = recipe_requirements(selected)
     current_required = recipe_requirements(current)
     old_required = recipe_requirements(old)
-    assert required == {"RELEASE_SHA": selected, "POSTGRES_REQUIRED": "true", "LOADTEST_REQUIRED": "true", "DIST_REQUIRED": "true"}
-    assert current_required == {"RELEASE_SHA": current, "POSTGRES_REQUIRED": "true", "LOADTEST_REQUIRED": "true", "DIST_REQUIRED": "false"}
-    assert old_required == {"RELEASE_SHA": old, "POSTGRES_REQUIRED": "false", "LOADTEST_REQUIRED": "false", "DIST_REQUIRED": "false"}
+    assert required == {"RELEASE_SHA": selected, "POSTGRES_REQUIRED": "true", "LOADTEST_REQUIRED": "true", "DIST_REQUIRED": "true",
+                        "BUILDER_REQUIRED": "true"}
+    assert current_required == {"RELEASE_SHA": current, "POSTGRES_REQUIRED": "true", "LOADTEST_REQUIRED": "true", "DIST_REQUIRED": "false",
+                                "BUILDER_REQUIRED": "false"}
+    assert old_required == {"RELEASE_SHA": old, "POSTGRES_REQUIRED": "false", "LOADTEST_REQUIRED": "false", "DIST_REQUIRED": "false",
+                            "BUILDER_REQUIRED": "false"}
     assert recipe_requirements("f" * 40) is None
     assert recipe_requirements(selected, TRUNCATED_TREE=images) is None
     assert recipe_requirements(selected, TRUNCATED_TREE=docker) is None
@@ -1256,7 +1378,8 @@ fi
         actual = recipe_requirements(selected, OVERRIDE_TREE=tree, TREE_RESPONSE=response)
         assert actual is None, (response, actual)
     valid_dist = {"path": "legion-dist", "type": "tree", "sha": dist_tree}
-    response = json.dumps({"sha": images, "truncated": False, "tree": [valid_postgres, valid_dist]})
+    valid_builder = {"path": "codegraph_builder.bzl", "type": "blob", "sha": blob}
+    response = json.dumps({"sha": images, "truncated": False, "tree": [valid_postgres, valid_dist, valid_builder]})
     assert recipe_requirements(selected, OVERRIDE_TREE=images, TREE_RESPONSE=response) == required
     actual = recipe_requirements(selected, OVERRIDE_TREE=images, TREE_RESPONSE=f"{response}\n{response}")
     assert actual is None, actual
@@ -1272,9 +1395,10 @@ fi
         tags = set()
         for name in images:
             entries = archives[name]
-            image = f"ghcr.io/{repo}{'-' if name in ('worker', 'dist') else '/'}{name}"
-            tag = f"{image}:test-{commit}"
-            archived = {"dist": dist_digest, "postgres-fixture": postgres_digest}.get(name, digest)
+            image = f"ghcr.io/{repo}{'-' if name in ('worker', 'dist') else '/'}{'ci' if name == 'codegraph-builder' else name}"
+            prefix = "codegraph-builder-test-" if name == "codegraph-builder" else "test-"
+            tag = f"{image}:{prefix}{commit}"
+            archived = {"dist": dist_digest, "postgres-fixture": postgres_digest, "codegraph-builder": builder_digest}.get(name, digest)
             stored = index_digest if len(entries) > 1 else archived
             if len(entries) > 1:
                 tags.add(tag)
@@ -1288,8 +1412,8 @@ fi
         assert len(writes) == len(tags) and {words[5] for words in writes} == tags, writes
 
     assert_published(archives)
-    assert_published(archives.keys() - {"dist"}, current, current_required)
-    assert_published(archives.keys() - {"dist", "loadtest", "postgres-fixture"}, old, old_required)
+    assert_published(archives.keys() - {"codegraph-builder", "dist"}, current, current_required)
+    assert_published(archives.keys() - {"codegraph-builder", "dist", "loadtest", "postgres-fixture"}, old, old_required)
     amd64, arm64 = [(root / "oci" / archive).parent for archive, _ in archives["loadtest"]]
     for missing in ((amd64, arm64), (amd64,), (arm64,)):
         for artifact in missing:
@@ -1309,6 +1433,13 @@ fi
         return rejected
 
     assert_no_writes(LOADTEST_REQUIRED="")
+    assert_no_writes(BUILDER_REQUIRED="")
+    builder = root / "oci" / archives["codegraph-builder"][0][0]
+    wrong_builder = run(publish, **required, BUILDER_DIGEST=digest)
+    assert wrong_builder.returncode != 0 and f"codegraph-builder-test-{selected} holds digest" in wrong_builder.stderr, wrong_builder
+    held_builder = builder.rename(work / builder.name)
+    assert builder.name in assert_no_writes().stderr
+    held_builder.rename(builder)
     assert_no_writes(LOCAL_FIXTURE_COPY_RC="45")
     assert_no_writes(LOCAL_FIXTURE_DIGEST=digest)
     assert_no_writes(WRONG_CONFIG_FOR="arm64")
@@ -1329,7 +1460,7 @@ fi
     assert postgres.name in assert_no_writes().stderr
     for artifact in (amd64, arm64):
         shutil.rmtree(artifact)
-    assert_published(archives.keys() - {"dist", "loadtest", "postgres-fixture"}, old, old_required)
+    assert_published(archives.keys() - {"codegraph-builder", "dist", "loadtest", "postgres-fixture"}, old, old_required)
     wrong = run(publish, **old_required, WORKER_DIGEST="sha256:" + "9" * 64)
     assert wrong.returncode != 0 and f"test-{old} holds digest" in wrong.stderr, wrong
 
@@ -1593,7 +1724,11 @@ class ReleaseWorkflowsTest(ReleaseWorkflowTestCase):
                                                   ("inspect", f"docker://{image}@{POSTGRES_DIGEST}")])
         self.assertIn(("attest-image", image, POSTGRES_DIGEST), run.ledger("attest-image"))
         self.assertEqual(run.ledger("replaced"), [])
-        self.assertEqual({job for job, result in run.results.items() if result["result"] == "skipped"},
+        self.assertEqual(run.results["codegraph_builder_build"]["result"], "failure")
+        self.assertNotIn("codegraph-builder-oci", run.artifacts)
+        skipped = {job for job, result in run.results.items() if result["result"] == "skipped"}
+        self.assertIn("codegraph_builder_publish", skipped)
+        self.assertEqual(skipped - {"codegraph_builder_publish"},
                          {"worker_image_test", "envoy_image_test", "postgres_fixture_test", "loadtest_image_build"})
         self.assertTrue({"legion-envoy-amd64", "legion-envoy-merge-bot-check-amd64"} <= set(run.artifacts))
         self.assertEqual(run.ledger("reserve"), [("reserve", prefix + version) for prefix, version, *_ in FAMILIES.values()])
@@ -1658,6 +1793,81 @@ class ReleaseWorkflowsTest(ReleaseWorkflowTestCase):
         self.assertIn(dist_read, retried)
         self.assertNotIn(("attest", DIST_IMAGE), retried)
         self.assertNotIn(("image", dist_tag), retried)
+
+    def test_protected_main_publishes_the_builder_manifest(self):
+        fixtures = ReleaseFixtures(self.work / "builder-fixtures")
+        digest, manifest, wrong_manifest = builder_fixture(fixtures)
+        self.assertNotIn(digest, (IMAGE_DIGEST, POSTGRES_DIGEST))
+        wrong_digest = "sha256:" + hashlib.sha256(wrong_manifest).hexdigest()
+        self.assertNotEqual(digest, wrong_digest)
+        artifact = "codegraph-builder-oci"
+        filename = "codegraph-builder.oci.tar"
+        image = "ghcr.io/example/project/ci"
+        target = "//packages/envoy/cmd/codegraph-bases:builder_image"
+        helper = ".github/scripts/release-registry-image.sh"
+        candidate = (b'#!/bin/sh\nprintf "candidate-builder-helper\\t%s\\n" "$1" >> "$EVENTS"\n'
+                     b'exec "$GITHUB_WORKSPACE/.github/scripts/release-registry-image.sh" "$@"\n')
+
+        def configure_registry(run):
+            registry = self.work / f"{run.name}-registry"
+            run.base["FIXTURE_BUILDER_REGISTRY"] = str(registry)
+            run.base["FIXTURE_BUILDER_REGISTERED_DIGEST"] = ""
+            if run.name == "wrong-registered-digest":
+                run.base["FIXTURE_BUILDER_REGISTERED_DIGEST"] = wrong_digest
+                tagged = registry / f"{image}:codegraph-builder-sha-{run.sha}"
+                tagged.parent.mkdir(parents=True)
+                tagged.write_bytes(wrong_manifest)
+                (registry / f"{image}@{wrong_digest}").write_bytes(wrong_manifest)
+
+        for case in ("fresh-tag", "wrong-registered-digest"):
+            with self.subTest(case=case):
+                wrong_registered = case == "wrong-registered-digest"
+                run = ProtectedMainBuilderRun(
+                    case, ReleaseWorld(self.work / case, fixtures),
+                    plant={artifact: lambda files: files | {helper: candidate}},
+                    on_before_job={"codegraph_builder_publish": configure_registry},
+                )
+                self.assertEqual(run.results["codegraph_builder_build"], {
+                    "result": "success", "outputs": {"digest": digest},
+                }, run.ledger("failure"))
+                smoke_image = f"legion-codegraph-builder:smoke-{run.sha}"
+                self.assertEqual(run.ledger("builder-bazel", "builder-load", "builder-smoke"), [
+                    ("builder-bazel", run.sha, "build", "--config=ci", "--platforms=//bazel/remote:linux_x86_64", target),
+                    ("builder-bazel", run.sha, "info", "--config=ci", "execution_root"),
+                    ("builder-bazel", run.sha, "cquery", "--config=ci", "--platforms=//bazel/remote:linux_x86_64", "--output=files", target),
+                    ("builder-load", f"docker-daemon:{smoke_image}"),
+                    ("builder-smoke", smoke_image, "masked"),
+                    ("builder-smoke", smoke_image, "unmasked"),
+                ])
+                self.assertEqual(set(run.artifacts[artifact]), {filename})
+                with tarfile.open(fileobj=io.BytesIO(run.artifacts[artifact][filename])) as archive:
+                    member = f"./blobs/sha256/{digest.removeprefix('sha256:')}"
+                    self.assertEqual(archive.extractfile(member).read(), manifest)
+
+                tag = f"{image}:codegraph-builder-sha-{run.sha}"
+                self.assertEqual(run.ledger("builder-existing"), [
+                    ("builder-existing", "buildx", "imagetools", "inspect", "--format", "{{.Manifest.Digest}}", tag),
+                ])
+                downloaded = run.root / "codegraph_builder_publish/temp" / artifact
+                self.assertEqual((downloaded / helper).read_bytes(), candidate)
+                self.assertEqual(run.ledger("candidate-builder-helper", "exposed"), [])
+                effects = run.ledger("image", "builder-inspect", "attest-image")
+                if wrong_registered:
+                    self.assertEqual(run.results["codegraph_builder_publish"]["result"], "failure")
+                    self.assertEqual(effects, [])
+                    [(_, job, step, error)] = run.ledger("failure")
+                    self.assertEqual((job, step), ("codegraph_builder_publish", "existing"))
+                    self.assertIn(f"{tag} holds digest {wrong_digest}; expected {digest}.", error)
+                else:
+                    self.assertEqual(run.results["codegraph_builder_publish"]["result"], "success", run.ledger("failure"))
+                    self.assertEqual(effects, [
+                        ("image", tag),
+                        ("builder-inspect", f"docker://{tag}"),
+                        ("builder-inspect", f"docker://{image}@{digest}"),
+                        ("attest-image", image, digest),
+                    ])
+                tagged = Path(run.base["FIXTURE_BUILDER_REGISTRY"]) / tag
+                self.assertEqual(tagged.read_bytes(), wrong_manifest if wrong_registered else manifest)
 
     def test_stopped_batches_publish_nothing(self):
         tag = "pi-envoy-v33.4.5"

@@ -1,0 +1,168 @@
+package builder
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/sjawhar/envoy/internal/cipher/githubname"
+)
+
+const sourceBrokerProfile = "GITHUB_CODEGRAPH_BASES_READ"
+
+func validateBrokerProfile(profile string) error {
+	if profile != "" && profile != sourceBrokerProfile {
+		return fmt.Errorf("builder broker credential must use %s", sourceBrokerProfile)
+	}
+	return nil
+}
+
+type SourceInputs struct {
+	Repo          string
+	Commit        string
+	Dir           string
+	BundlePath    string
+	BrokerURL     string
+	BrokerProfile string
+}
+
+func sourceRepository(repo string) (string, error) {
+	entry, host := strings.CutPrefix(repo, "github.com/")
+	owner, name, ok := githubname.SplitEntry(entry)
+	if !host || !ok || !githubname.ValidLogin(owner) || !githubname.ValidRepositoryName(name) || strings.HasSuffix(name, ".git") {
+		return "", errors.New("source repository must be normalized as github.com/owner/name")
+	}
+	return entry, nil
+}
+
+// CheckoutSource creates a depth-one checkout. For a bundle, Git needs the
+// shallow boundary that the original checkout kept outside the bundle.
+func CheckoutSource(ctx context.Context, in SourceInputs) error {
+	repo, err := sourceRepository(in.Repo)
+	if err != nil {
+		return err
+	}
+	if !commitID.MatchString(in.Commit) || !filepath.IsAbs(in.Dir) || (in.BundlePath != "" && !filepath.IsAbs(in.BundlePath)) {
+		return errors.New("source requires a full commit, an absolute checkout path and, if supplied, an absolute bundle path")
+	}
+	if err := validateBrokerProfile(in.BrokerProfile); err != nil {
+		return err
+	}
+	if err := os.Mkdir(in.Dir, 0700); err != nil {
+		return fmt.Errorf("create source checkout: %w", err)
+	}
+	ready := false
+	defer func() {
+		if !ready {
+			_ = os.RemoveAll(in.Dir)
+		}
+	}()
+	private, err := os.MkdirTemp(filepath.Dir(in.Dir), ".source-identity-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(private)
+
+	env := append(builderProcessEnv(private),
+		"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_ATTR_NOSYSTEM=1",
+		"GIT_TERMINAL_PROMPT=0", "GIT_CONFIG_COUNT=1",
+		"GIT_CONFIG_KEY_0=http.followRedirects", "GIT_CONFIG_VALUE_0=false",
+	)
+	protocol := "https"
+	if in.BundlePath != "" {
+		protocol = "file"
+	}
+	env = append(env, "GIT_ALLOW_PROTOCOL="+protocol)
+	git := func(args ...string) (string, error) {
+		cmd := builderCommand(ctx, "git", append([]string{"-C", in.Dir}, args...)...)
+		cmd.Env, cmd.Dir = env, private
+		out, err := cmd.Output()
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		if err != nil {
+			return "", fmt.Errorf("git %s: %w", args[0], err)
+		}
+		return strings.TrimSpace(string(out)), nil
+	}
+	if _, err := git("init", "--quiet", "--template=", "--object-format=sha1"); err != nil {
+		return err
+	}
+	if _, err := git("remote", "add", "origin", "https://"+in.Repo); err != nil {
+		return err
+	}
+	if in.BundlePath != "" {
+		heads, err := git("bundle", "list-heads", in.BundlePath)
+		if err != nil {
+			return err
+		}
+		var ref string
+		for line := range strings.SplitSeq(heads, "\n") {
+			if commit, name, ok := strings.Cut(line, " "); ok && commit == in.Commit {
+				ref = name
+				break
+			}
+		}
+		if ref == "" {
+			return errors.New("source bundle does not advertise the requested commit")
+		}
+		shallow, err := git("rev-parse", "--path-format=absolute", "--git-path", "shallow")
+		if err != nil {
+			return err
+		}
+		if err := os.WriteFile(shallow, []byte(in.Commit+"\n"), 0600); err != nil {
+			return fmt.Errorf("write bundle shallow boundary: %w", err)
+		}
+		if _, err := git("fetch", "--quiet", "--no-tags", "--", in.BundlePath, ref); err != nil {
+			return err
+		}
+	} else {
+		fetch := []string{"fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--depth=1", "--", "origin", in.Commit}
+		if in.BrokerURL == "" {
+			if _, err := git(fetch...); err != nil {
+				return err
+			}
+		} else if err := fetchWithBroker(ctx, in.BrokerURL, in.BrokerProfile, repo, private, in.Dir, env, fetch); err != nil {
+			return err
+		}
+	}
+	fetched, err := git("rev-parse", "--verify", "FETCH_HEAD^{commit}")
+	if err != nil {
+		return err
+	}
+	if fetched != in.Commit {
+		return fmt.Errorf("source fetched commit %s, expected %s", fetched, in.Commit)
+	}
+	if _, err := git("checkout", "--quiet", "--detach", in.Commit); err != nil {
+		return err
+	}
+	ready = true
+	return nil
+}
+
+func fetchWithBroker(ctx context.Context, brokerURL, profile, repo, private, checkout string, env, fetch []string) error {
+	broker, err := url.Parse(brokerURL)
+	if err != nil || broker.Scheme != "https" || broker.Host == "" || broker.User != nil || broker.Fragment != "" || broker.RawQuery != "" || broker.ForceQuery {
+		return errors.New("source broker must be an HTTPS URL without credentials, a query or a fragment")
+	}
+	profile = cmp.Or(profile, sourceBrokerProfile)
+	args := []string{
+		profile, "--target", repo, "--reason", "Fetch the requested source revision for a CodeGraph base Job",
+		"--wait", "0s", "--", "git", "-C", checkout,
+	}
+	cmd := builderCommand(ctx, "agent-secrets", append(args, fetch...)...)
+	cmd.Dir = private
+	cmd.Env = append(env, "AGENT_SECRETS_URL="+broker.String())
+	if err := cmd.Run(); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return fmt.Errorf("fetch source with scoped broker profile %s: %w", profile, err)
+	}
+	return nil
+}
