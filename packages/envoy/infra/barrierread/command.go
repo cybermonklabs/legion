@@ -48,7 +48,6 @@ func Open(ctx context.Context, target routes.Target) (Source, Release, error) {
 	return src, NewRelease(), nil
 }
 
-// timeout bounds a command's reads.
 const timeout = 5 * time.Minute
 
 // Command runs `envoy-infra <name>`, barrier-read or step-read, on args, the words after the name,
@@ -88,7 +87,6 @@ func Command(ctx context.Context, name string, args []string, stdout, stderr io.
 			fmt.Fprint(stderr, usageText)
 			return 0
 		}
-		// The flag package's message quotes the word or value it refused; this one does not.
 		return usage("a flag it does not take, or a value it cannot parse")
 	}
 	if fs.NArg() > 0 {

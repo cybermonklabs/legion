@@ -103,7 +103,7 @@ func TestTheDrainBeforeASearchTakesNoWorkerKey(t *testing.T) {
 	}
 	key := searchItemKey{"comment", uuid.NewString()}
 	searchItemsCommit(t, database, "store a comment while the worker's lease is held", []searchItemsStatement{insertSearchComment(key.id, "A comment the drain writes.")})
-	if taken, held, err := database.TryDrainSearchItemsQueue(ctx, versions.HeadForm); err != nil || held || taken != 0 {
+	if taken, _, held, err := database.TryDrainSearchItemsQueue(ctx, versions.HeadForm); err != nil || held || taken != 0 {
 		t.Fatalf("a worker batch took %d queue rows, held=%v, %v, while the test held the worker's lease; want it refused, "+
 			"or the test holds some other lease", taken, held, err)
 	}

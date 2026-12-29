@@ -104,8 +104,8 @@ import { temporaryTmpdir } from "@legion/test-fixtures/temporary-tmpdir";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
 import { jjBinary, runTool } from "@legion/test-fixtures/version-control-tools";
 import { settled, until } from "@legion/test-fixtures/wait";
+import type { ConnectionOptions, NatsConnection } from "@nats-io/nats-core";
 import { logger } from "@oh-my-pi/pi-utils";
-import type { ConnectionOptions, NatsConnection } from "nats";
 import type envoyEntryDefault from "../../pi-envoy/extensions/envoy";
 import type { resetNatsConnectForTests as ResetNatsConnectForTests } from "../../pi-envoy/extensions/envoy";
 import pkg from "../package.json";
@@ -4450,7 +4450,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       const host = new URL(input.toString()).host;
       if (host.endsWith("dispatch.example")) {
         dispatchHosts.push(host);
-        throw new TypeError("Unable to connect. Is the computer able to access the url?");
+        throw Object.assign(new TypeError("Unable to connect"), { code: "ECONNREFUSED" });
       }
       return paneFetch(input, init);
     }) as typeof fetch;

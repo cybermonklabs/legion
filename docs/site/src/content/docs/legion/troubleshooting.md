@@ -438,10 +438,7 @@ starts from, the newest merge of the run in the issue's own repository: an answe
 `waiting` until the record names the merged head (a merge recorded with its head, or GitHub's answer written onto the merge the next change starts from), and an issue at work whose worker runs, one `held` and a root
 whose ask a person has not answered yet, which `waitingOn` answers for, read nothing. Neither
 does an issue the record does not hold in the workflow (`done`, `backlog`, `icebox`,
-`triage`). The daemon serves
-`why` to a caller at contract 85 and above, which is where `waitingLine` gains `partPlace` and
-the rest of the line's own members; from an older daemon, or an older pod, read the list that
-follows.
+`triage`). For a daemon release older than contract 85, use the fallback list below.
 
 If `why` names a blocker, check its status in Dispatch.
 By default the issue waits for the blocker to reach `done`.
@@ -2571,7 +2568,8 @@ legion state --config legion.yaml --json | jq '.consumers[] | {name, waiting, ol
   log.
   `read the oldest waiting message: …` leaves `waiting` and `stalled` standing and the oldest
   unknown (`oldest unknown` on the text line); that read has one second of its own, and the daemon
-  makes it only when it does not hold the oldest message itself. NATS refuses a
+  makes it only when it does not hold the oldest message itself, and never with
+  `scoped_nats_intake`. NATS refuses a
   request the daemon's user has no grant for without answering it, so a missing grant shows as
   `context deadline exceeded`, with the daemon's error line `NATS refused the daemon a permission:
   its NATS user lacks that grant` naming the subject. With subject
@@ -2584,7 +2582,8 @@ legion state --config legion.yaml --json | jq '.consumers[] | {name, waiting, ol
   listing shows behind their log, and the hold poller releases them on the consumer's own count
   (WARN lines `the Dispatch consumer's next stored message could not be read` say which, naming
   both causes). That count can miss a message the server has stored and not yet counted, so a held
-  root can be released a moment early.
+  root can be released a moment early. With `scoped_nats_intake` on, the hold poller keeps the roots
+  held until a read answers.
 
 While a GitHub event waits, or was lost on its way, nothing comes round to make up for it on a
 timer. The daemon's read of an issue's pull request
@@ -2596,8 +2595,9 @@ the daemon gave up waits for a replay ([A message the intake gave up](#a-message
 
 ## A message the intake gave up
 
-The daemon takes each GitHub event, each Dispatch event and each wake report of the Envoy listener
-as a message of one of its three durable consumers ([GitHub events wait](#github-events-wait)).
+The daemon takes each GitHub event, each Dispatch event, each wake report of the Envoy listener and
+each notice Envoy stores for it as a message of one of its durable intake consumers
+([GitHub events wait](#github-events-wait)).
 When the handling of a message fails, the daemon puts the message back, and JetStream delivers it
 again: one second after the first failure, and twice as long after each later failure, up to five
 minutes. When GitHub's rate limit names a longer wait, the daemon waits that long. Each failure
@@ -2710,10 +2710,16 @@ stream sequence (`--consumer` with `--through-seq`, or `consumer` with `throughS
    The controller reads the counts in `read_state`'s summary, as
    `intake give-ups <consumer> open <n> newest seq <seq>`, and the record ids in the notice.
 2. **Find the cause in the last error.** The subject names the event:
-   `notifications.dispatch.issue.<KEY>.…` is an event of that issue, and
-   `notifications.github.<owner>.<repo>.…` an event of that repository. Search the daemon's log
-   for the give-up line with `record=<id>`. The controller's tools show no record's error: a replay
-   of one record by its id answers `failed` with the error, and leaves the record as it was.
+   `notifications.dispatch.issue.<KEY>.…` is an event of that issue,
+   `notifications.github.<owner>.<repo>.…` an event of that repository, and
+   `notifications.envoy.kept.daemon.<PROJECT>.<role>` a notice Envoy stored for the daemon about a
+   message to that role
+   ([Envoy](/legion/dispatch/envoy/#notices-of-a-role-message-envoy-did-not-deliver)), which does
+   not decode without its `Nats-Msg-Id` header or with a body that is not a role-lane exception:
+   null, no JSON object, or a field of another JSON type. Search the
+   daemon's log for the give-up line with `record=<id>`. The controller's tools show no record's
+   error: a replay of one record by its id answers `failed` with the error, and leaves the record
+   as it was.
 3. **Have the cause removed.** A cause outside the daemon, such as the database out of reach, a
    Dispatch or GitHub outage, or GitHub's rate limit, needs no change to Legion: go on once it has
    cleared. A defect in the daemon needs a fix that runs in the daemon:
@@ -3236,7 +3242,7 @@ tells nothing: that completion decides the issue.
 - **`intake: a durable consumer's physical name could not be settled`** (an error line with
   `consumer`, `physical`, `op` and `error`). The daemon runs with `consumer_names: fresh`, so
   each of its durable consumers, the logical names `legion-go-<project>-dispatch`, `-github`,
-  `-wake` and the hand-off consumer's `legion-go-<token>-answers` (`consumer`), is a physical consumer of its own at each creation,
+  `-wake`, `-kept` and the hand-off consumer's `legion-go-<token>-answers` (`consumer`), is a physical consumer of its own at each creation,
   `<logical>~<id>` (`physical`, empty when none was read), which the logical name's row of the
   daemon's `intake_consumers` table selects. One step of settling that name failed (`op`): `select`
   refuses before anything is made, `create` and `missing_current` are a create, `recover` settles a
@@ -3292,14 +3298,21 @@ tells nothing: that completion decides the issue.
   each reconnect of its NATS connection, so one that only reconnected across the cutover stops at
   that reconnect. Set `consumer_names: fresh` in `legion.yaml` and start it again. A database whose
   cutover was rolled back (the sentinel reads `rolled_back`) runs the fixed names.
-- **`agent-secrets: the token login failed; retrying`** (an error line with the cause, the class
-  it was sorted into and the retry schedule that class takes).
+
+- **`agent-secrets: the token login failed; retrying`** (an error line with the `service` the login
+  asked for, the cause, the class it was sorted into and the retry schedule that class takes).
   With `runtime.kubernetes.agent_secrets` set, the daemon logs in to the
   [Secrets Broker](/legion/broker/) with its own ServiceAccount token, read from `token_file`, at
   every start and again before each credential expires; pods wait to be enrolled until a login
-  succeeds. The answer says why: `ACCOUNT_NOT_LISTED` (the broker's `BROKER_SERVICE_LOGINS` does not
-  name the daemon's ServiceAccount for `legion-daemon`, or its entry does not name the issuer of the
-  daemon's own cluster: add it and redeploy the broker), `TOKEN_EXPIRED` or `TOKEN_INVALID` (the
+  succeeds.
+  For `403 ACCOUNT_NOT_LISTED`, check the account, issuer and service in `BROKER_SERVICE_LOGINS`.
+  The service shown in the log is `launcher_service`, which defaults to `legion-daemon`.
+  If the account is absent, add it for the service shown in the log.
+  If the token's issuer is outside the entry's allowed issuers, update that entry to include it and keep any issuers still in use.
+  Redeploy the broker after changing `BROKER_SERVICE_LOGINS`.
+  If the account is listed under a different service, set `launcher_service` to that service and restart the daemon, which reads the setting at startup.
+  The broker accepts only one entry per ServiceAccount.
+  Other causes include `TOKEN_EXPIRED` or `TOKEN_INVALID` (the
   token file is stale, or not a token of an issuer the broker's `BROKER_K8S_OIDC_ISSUER` names for
   its audience: check the daemon's projected-token volume), `ISSUER_UNAVAILABLE` (a `503` with
   `Retry-After`: the broker has not read the issuer of the daemon's cluster yet, which its boot line
@@ -3309,10 +3322,10 @@ tells nothing: that completion decides the issue.
   token lives longer than an hour from its issue: set the projected token's `expirationSeconds`,
   or `kubectl create token`'s `--duration`, to at most an hour), `TOKEN_LOGIN_OFF` (the broker
   trusts no Kubernetes token issuer), `read the ServiceAccount token` (the file is missing), a
-  `404` from a broker too old to have the token route, or a network fault. `.agentSecretsLogin`
-  reads `"state": "failed"` until a login succeeds. Nothing needs restarting, and no person is ever
-  asked. The line names the class the failure was sorted into (`class`), the retry schedule that
-  class takes (`schedule`), the wait before the next login (`retry_in`) and the cause (`error`).
+  `404` from a broker too old to have the token route, or a network fault.
+  After a failed attempt, `.agentSecretsLogin` reads `"state": "failed"` if the daemon holds no unexpired credential.
+  The daemon retries automatically and token login has no approval step.
+  The line names the failure class (`class`), retry schedule (`schedule`), wait before the next login (`retry_in`) and cause (`error`).
   When a login got no HTTP answer, or a 408, a 429 or a 5xx answer from the broker or its front
   door (the broker is down, out of reach, cannot reach its database, cannot read the discovery
   document or the key set of the token's issuer, or will not take a login yet), the daemon retries
@@ -3321,8 +3334,8 @@ tells nothing: that completion decides the issue.
   after a 503 at least as long as its `Retry-After` asks, at most a minute: the broker answers
   `503 ISSUER_UNAVAILABLE` with `Retry-After` while it cannot read that discovery document or key
   set, and the daemon sends nothing to the route that answered so (its login, a pod's enrollment, a
-  session's registration or a release) before the wait has passed. After any other failure it
-  retries 30 s later, doubling to at most 5 minutes: a refusal the broker decided (any other 4xx), a
+  session's registration or a release) before the wait has passed.
+  After any other failure it retries 30 s later, doubling to at most 5 minutes: a refusal the broker decided (any other 4xx), a
   token file it could not read, and a fault on the daemon's own side — a TLS handshake that failed,
   or a host name that does not resolve — which no wait of seconds fixes.
 

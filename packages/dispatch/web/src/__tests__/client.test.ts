@@ -1339,7 +1339,7 @@ test("API client sends inline artifacts as JSON", async () => {
     ["Idempotency-Key", "upload-1"],
     ["Content-Type", "application/json"],
     ["Dispatch-Trees", "1"],
-    ["Dispatch-Web-Capabilities", "document-delete,send-at-commit"],
+    ["Dispatch-Web-Capabilities", "document-delete,send-at-commit,unsubscribe-request"],
   ]);
   expect(JSON.parse(stub.requests[0]?.body as string)).toEqual({
     content: "# Draft",
@@ -1359,7 +1359,7 @@ test("API client reads the text routes under Dispatch-Asks and no other route", 
 
   const capabilities: [string, string] = [
     "Dispatch-Web-Capabilities",
-    "document-delete,send-at-commit",
+    "document-delete,send-at-commit,unsubscribe-request",
   ];
   const readsAsks: [string, string][] = [
     ["Dispatch-Asks", "1"],
@@ -1444,9 +1444,14 @@ test("API client reaches project artifact and owner-scoped document endpoints", 
   );
   const api = createApiClient(stub.fetch);
 
-  await api.listProjectArtifacts("CORE");
-  await api.listProjectArtifacts("CORE", { unlinked: true });
-  await api.listProjectArtifacts("CORE", { include_deleted: true });
+  await api.listProjectArtifacts("CORE", { issue: "none", limit: 200, offset: 0 });
+  await api.listProjectArtifacts("CORE", { issue: "none", limit: 200, offset: 200 });
+  await api.listProjectArtifacts("CORE", {
+    issue: "none",
+    include_deleted: true,
+    limit: 200,
+    offset: 0,
+  });
   await api.uploadArtifact(
     { project: "CORE" },
     { content: "# Design notes\n", name: "Design notes" },
@@ -1463,9 +1468,9 @@ test("API client reaches project artifact and owner-scoped document endpoints", 
   await api.getIssueReferences("CORE-1");
 
   expect(stub.requests.map(({ init, path }) => [init?.method ?? "GET", path])).toEqual([
-    ["GET", "/api/v1/projects/CORE/artifacts"],
-    ["GET", "/api/v1/projects/CORE/artifacts?unlinked=true"],
-    ["GET", "/api/v1/projects/CORE/artifacts?include_deleted=true"],
+    ["GET", "/api/v2/projects/CORE/artifacts?issue=none&limit=200&offset=0"],
+    ["GET", "/api/v2/projects/CORE/artifacts?issue=none&limit=200&offset=200"],
+    ["GET", "/api/v2/projects/CORE/artifacts?issue=none&include_deleted=true&limit=200&offset=0"],
     ["POST", "/api/v1/projects/CORE/artifacts"],
     ["GET", "/api/v1/projects/CORE/artifacts/design-notes"],
     ["GET", "/api/v1/projects/CORE/artifacts/design%20notes.md/summary"],
@@ -2290,6 +2295,45 @@ test("API client keeps only small idempotent /me/ writes alive during navigation
     64 * 1024
   );
   expect(oversizedIssueState?.init?.keepalive).toBeUndefined();
+});
+
+test("API client sends an unsubscribe to v2 under its key, and every other DELETE without one", async () => {
+  const stub = stubFetch(() => new Response(null, { status: 202 }));
+  const api = createApiClient(stub.fetch);
+
+  await api.unsubscribeIssueSession("CORE-1", "planner/1", keyed("press-1"));
+  await api.unsubscribeArtifactSession("artifact-1", "planner/1", keyed("press-2"));
+  await api.removeAskFollower("ask-1", "planner/1", keyed("press-3"));
+  await api.disconnectGitHubAccount(keyed("press-4"));
+
+  expect(
+    stub.requests.map(({ init, path }) => ({
+      keepalive: init?.keepalive,
+      key: new Headers(init?.headers).get("Idempotency-Key"),
+      method: init?.method,
+      path,
+    }))
+  ).toEqual([
+    {
+      keepalive: true,
+      key: "press-1",
+      method: "DELETE",
+      path: "/api/v2/issues/CORE-1/subscribers/planner%2F1",
+    },
+    {
+      keepalive: true,
+      key: "press-2",
+      method: "DELETE",
+      path: "/api/v2/artifacts/artifact-1/subscribers/planner%2F1",
+    },
+    {
+      keepalive: true,
+      key: null,
+      method: "DELETE",
+      path: "/api/v1/asks/ask-1/followers/planner%2F1",
+    },
+    { keepalive: true, key: null, method: "DELETE", path: "/api/v2/me/github-account" },
+  ]);
 });
 
 test("API client exposes the current state with a stale state-write conflict", async () => {

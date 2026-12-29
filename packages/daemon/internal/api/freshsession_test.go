@@ -1,7 +1,6 @@
 package api
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,7 +9,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"net/netip"
 	"strconv"
 	"strings"
 	"sync"
@@ -830,138 +828,26 @@ func TestTheControllersFreshSessionNeedsAControllerGrantAndAClaim(t *testing.T) 
 }
 
 // If this test fails because it is brittle, delete it.
-func TestAFreshSessionThatCouldNotStartTheClaimAgainAnswersACallerBelow104AsBefore(t *testing.T) {
+func TestAFreshSessionThatCouldNotStartTheClaimAgainAnswersACallerStatingTheFloorWithTheStoppedClaim(t *testing.T) {
 	t.Parallel()
 	for _, door := range freshSessionDoors() {
-		for _, contract := range []int{103, shapedAnswersContract} {
-			t.Run(door.name+" stating "+strconv.Itoa(contract), func(t *testing.T) {
-				t.Parallel()
-				var logged bytes.Buffer
-				h := compactHarnessLogging(t, nil, slog.New(slog.NewJSONHandler(&logged, nil)))
-				token := workingAfterTheRelaunchWasRefused(t, h, aDeath())
-				h.runtime.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
-
-				recorder := door.ask(t, h, "LEGION-209", claim.RoleImplementer,
-					http.Header{pluginContractHeader: {strconv.Itoa(contract)}})
-
-				servedDown := servedTheStopAsAFailureLines(t, &logged)
-				refusal := fmt.Sprintf("check the launch of %s: the store did not answer", token)
-				if contract < processReadContract {
-					if recorder.Code != http.StatusInternalServerError {
-						t.Fatalf("the fresh session asked at %d = %d, want the 500 a refused start answered before 104; body %s",
-							contract, recorder.Code, recorder.Body)
-					}
-					var body map[string]string
-					decodeInto(t, recorder, &body)
-					if want := "fresh session " + string(token) + ": " + refusal; len(body) != 1 || body["error"] != want {
-						t.Errorf("the fresh session asked at %d answered %v, want the one member error %q", contract, body, want)
-					}
-					if len(servedDown) != 1 {
-						t.Fatalf("the log carries %d lines %q for the caller at %d, want one; log:\n%s",
-							len(servedDown), servedTheStopAsAFailure, contract, logged.String())
-					}
-					want := map[string]any{
-						"level": "INFO", "caller": "192.0.2.1:1234", "pod": "",
-						"pluginContract": float64(restoreContract(contract)), "daemonApiVersion": float64(DaemonAPIVersion()),
-						"follows": followsRestore, "claim": string(token), "request": "fresh session", "served": servedTheRefusedStep,
-					}
-					for key, value := range want {
-						if servedDown[0][key] != value {
-							t.Errorf("the line %v has %s %v, want %v", servedDown[0], key, servedDown[0][key], value)
-						}
-					}
-				} else {
-					if recorder.Code != http.StatusOK {
-						t.Fatalf("the fresh session asked at %d = %d, want the 200 of a claim that was stopped; body %s",
-							contract, recorder.Code, recorder.Body)
-					}
-					if note := freshSessionNote(t, recorder); !strings.Contains(note, refusal) || !strings.HasSuffix(note, wantQueuedClaim) {
-						t.Errorf("the answer says %q, want the store's refusal %q in it and the end %q", note, refusal, wantQueuedClaim)
-					}
-					if len(servedDown) != 0 {
-						t.Errorf("the log says %q for the caller at %d, which was served the 200: %v",
-							servedTheStopAsAFailure, contract, servedDown)
-					}
-				}
-				if after := h.stored(token); after.State != supervise.StateQueued || after.Session != "" {
-					t.Errorf("the claim is %s recording session %q, want the queued claim with no session the refused start left",
-						after.State, after.Session)
-				}
-			})
-		}
-	}
-}
-
-func servedTheStopAsAFailureLines(t *testing.T, logged *bytes.Buffer) []map[string]any {
-	t.Helper()
-	var lines []map[string]any
-	for _, written := range strings.Split(strings.TrimSpace(logged.String()), "\n") {
-		if written == "" {
-			continue
-		}
-		var line map[string]any
-		if err := json.Unmarshal([]byte(written), &line); err != nil {
-			t.Fatalf("the daemon logged %q, which is not one JSON record: %v", written, err)
-		}
-		if line["msg"] == servedTheStopAsAFailure {
-			lines = append(lines, line)
-		}
-	}
-	return lines
-}
-
-type podSupervisor struct {
-	*testSupervisor
-	claims []supervise.Claim
-}
-
-func (s podSupervisor) IssueClaims(_ context.Context, issue string) ([]supervise.Claim, error) {
-	s.noteRead("IssueClaims(%s)", issue)
-	return s.claims, nil
-}
-
-func podPlacedHarness(t *testing.T, claims []supervise.Claim) *harness {
-	t.Helper()
-	h := newHarness(t)
-	h.handler = NewServer("127.0.0.1", 8437, Options{
-		Supervisor: podSupervisor{testSupervisor: h.supervisor, claims: claims}, BootTokens: h.tokens, Project: testProject,
-		OperatorToken: testOperatorToken, Controller: h.store, Pool: h.store.Pool(), Record: record.NewStore(), Releaser: h.runtime,
-		Trees: h.store, Handlers: []intake.Handler{&phaseRestarter{}},
-		CallerPod: func(addr netip.Addr) (runtime.CallerPod, bool) {
-			return runtime.CallerPod{UID: statePodUID, Issue: statePodIssue}, addr == netip.MustParseAddr("192.0.2.1")
-		},
-	}).Handler
-	return h
-}
-
-func TestAFreshSessionAnswersAPodBelow104ByItsLowestContract(t *testing.T) {
-	t.Parallel()
-	pod := []supervise.Claim{
-		claimInPod("legion-legion-legion-208-planner", statePodUID, 103),
-		claimInPod("legion-legion-legion-208-implementer", statePodUID, processReadContract),
-		claimInPod("legion-legion-legion-208-tester", statePodUID, shapedAnswersContract),
-	}
-	if lowest, highest, _ := podContracts(pod, statePodUID); lowest != 103 || highest != processReadContract {
-		t.Fatalf("the pod reads as lowest %d and highest %d, want 103 and %d", lowest, highest, processReadContract)
-	}
-	for _, door := range freshSessionDoors() {
-		t.Run(door.name, func(t *testing.T) {
+		contract := shapedAnswersContract
+		t.Run(door.name+" stating "+strconv.Itoa(contract), func(t *testing.T) {
 			t.Parallel()
-			h := podPlacedHarness(t, pod)
+			h := compactHarness(t, nil)
 			token := workingAfterTheRelaunchWasRefused(t, h, aDeath())
 			h.runtime.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
 
-			recorder := door.ask(t, h, "LEGION-209", claim.RoleImplementer, nil)
+			recorder := door.ask(t, h, "LEGION-209", claim.RoleImplementer,
+				http.Header{pluginContractHeader: {strconv.Itoa(contract)}})
 
-			if recorder.Code != http.StatusInternalServerError {
-				t.Fatalf("the fresh session asked from a pod at 103 and 104 = %d, want the 500 a refused start answered before 104; body %s",
-					recorder.Code, recorder.Body)
+			refusal := fmt.Sprintf("check the launch of %s: the store did not answer", token)
+			if recorder.Code != http.StatusOK {
+				t.Fatalf("the fresh session asked at %d = %d, want the 200 of a claim that was stopped; body %s",
+					contract, recorder.Code, recorder.Body)
 			}
-			var body map[string]string
-			decodeInto(t, recorder, &body)
-			want := fmt.Sprintf("fresh session %s: check the launch of %s: the store did not answer", token, token)
-			if len(body) != 1 || body["error"] != want {
-				t.Errorf("the fresh session asked from the pod answered %v, want the one member error %q", body, want)
+			if note := freshSessionNote(t, recorder); !strings.Contains(note, refusal) || !strings.HasSuffix(note, wantQueuedClaim) {
+				t.Errorf("the answer says %q, want the store's refusal %q in it and the end %q", note, refusal, wantQueuedClaim)
 			}
 			if after := h.stored(token); after.State != supervise.StateQueued || after.Session != "" {
 				t.Errorf("the claim is %s recording session %q, want the queued claim with no session the refused start left",

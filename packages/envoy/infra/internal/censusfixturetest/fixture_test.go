@@ -395,11 +395,11 @@ func TestHTTPFixtureCountsTheReadsACensusHasNoUseFor(t *testing.T) {
 	core := fixtureClient(t, fixture, "").CoreV1()
 	_, err = core.ConfigMaps("hub").Get(t.Context(), "envoy-layout-step", metav1.GetOptions{})
 	require.True(t, apierrors.IsNotFound(err), "%v", err)
-	_, err = core.ConfigMaps("hub").List(t.Context(), metav1.ListOptions{})
+	_, err = core.ConfigMaps(metav1.NamespaceAll).List(t.Context(), metav1.ListOptions{})
 	require.True(t, apierrors.IsNotFound(err), "%v", err)
 	_, err = core.Pods("hub").List(t.Context(), metav1.ListOptions{})
 	require.True(t, apierrors.IsNotFound(err), "%v", err)
-	require.Equal(t, Effects{LayoutReads: 2, HubPodReads: 1}, fixture.Effects())
+	require.Equal(t, Effects{ConfigMapReads: 2, HubPodReads: 1}, fixture.Effects())
 }
 
 func TestHTTPFixtureIAMRefusesOnlyACallerWithoutTheTokenCreatorGrant(t *testing.T) {
