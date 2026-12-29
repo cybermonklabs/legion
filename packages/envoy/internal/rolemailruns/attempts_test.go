@@ -206,6 +206,13 @@ func TestAnAnswerSpeaksForItsOwnCall(t *testing.T) {
 			"the next page of b's mail is read", true,
 		},
 		{
+			"the next page is asked for and then the last copy handed over, in one moment",
+			`{"steps": [{"do": "start"}, {"at": 1, "do": "store", "role": "b", "messages": ["plain"]}]}`, nil,
+			[]act{soft, {2200 * time.Millisecond, readsMail}, {2400 * time.Millisecond, func(c *scripted) { readsMail(c); gives(c) }}},
+			[]string{"catchup b: page", "catchup b epoch", "host gets b1"},
+			"the next page of b's mail is read", true,
+		},
+		{
 			"a put-off gap comes behind its message on a new connection",
 			`{"steps": [{"do": "start"}, {"at": 0.5, "do": "gap", "role": "b"}, {"at": 1, "do": "store", "role": "b", "messages": ["put_off"]}, {"at": 6, "do": "break"}]}`, nil,
 			[]act{soft, {2200 * time.Millisecond, readsMail}, {2400 * time.Millisecond, tellsTheGap}, {2500 * time.Millisecond, gives}, {8200 * time.Millisecond, soft.do}, {8400 * time.Millisecond, readsAnew}, {15 * time.Second, gives}},
