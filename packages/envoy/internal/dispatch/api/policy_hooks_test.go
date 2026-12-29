@@ -76,13 +76,7 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 		name := mounted.Method + " " + mounted.Pattern
 		want, got := reflect.ValueOf(mounted), reflect.ValueOf(built)
 		for field := range compared {
-			if want.FieldByName(field).Kind() == reflect.Func {
-				if want.FieldByName(field).Pointer() != got.FieldByName(field).Pointer() {
-					t.Errorf("%s: its Policy builds another %s than the table mounts", name, field)
-				}
-				continue
-			}
-			if wanted, fromPolicy := want.FieldByName(field).Interface(), got.FieldByName(field).Interface(); !reflect.DeepEqual(wanted, fromPolicy) {
+			if wanted, fromPolicy := want.FieldByName(field), got.FieldByName(field); !sameFact(wanted, fromPolicy) {
 				t.Errorf("%s: its Policy builds %s %#v, and the table mounts %#v", name, field, fromPolicy, wanted)
 			}
 		}
@@ -98,8 +92,8 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 			if name == "Pattern" || !compared[name] || value.IsZero() {
 				continue
 			}
-			if states, mounts := value.Interface(), got.FieldByName(name).Interface(); !reflect.DeepEqual(states, mounts) {
-				t.Errorf("%s %s: its declaration states %s %#v, and the table mounts %#v", mounted.Method, mounted.Pattern, field.Name, states, mounts)
+			if mounts := got.FieldByName(name); !sameFact(value, mounts) {
+				t.Errorf("%s %s: its declaration states %s %#v, and the table mounts %#v", mounted.Method, mounted.Pattern, field.Name, value, mounts)
 			}
 		}
 		if mounts := slices.Contains(mounted.Refusals, refPrefixAmbiguousRefusal); mounts != declaration.ResolvesQueryIDPrefix {
@@ -137,4 +131,12 @@ func routeFieldsOf(route reflect.Type) []string {
 		fields = append(fields, field.Name)
 	}
 	return fields
+}
+
+// sameFact compares two functions by their address, since reflect.DeepEqual holds no two of them equal.
+func sameFact(a, b reflect.Value) bool {
+	if a.Kind() == reflect.Func {
+		return a.Pointer() == b.Pointer()
+	}
+	return reflect.DeepEqual(a.Interface(), b.Interface())
 }
