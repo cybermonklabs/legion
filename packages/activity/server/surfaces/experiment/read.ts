@@ -610,7 +610,8 @@ export function readExperiment(
   const roleList = [...roles]
     .map(([role, { rows, top }]) => {
       const states: Record<string, number> = {};
-      for (const { state, ms } of rows) states[state] = Math.round((states[state] ?? 0) + ms);
+      for (const { state, ms } of rows) states[state] = (states[state] ?? 0) + ms;
+      for (const [state, ms] of Object.entries(states)) states[state] = Math.round(ms);
       const parts = workTimeParts(rows);
       const workReason = workGapText(workGapsByRole.get(role));
       const shown = workReason === null ? rounded(parts) : null;

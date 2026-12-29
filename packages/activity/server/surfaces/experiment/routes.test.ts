@@ -158,6 +158,91 @@ describe("the Experiment routes' windows", () => {
     });
   });
 
+  test.each([
+    ["start", "00:00:00.0006Z", "01:00:00.000Z", 5, 0],
+    ["end", "00:00:00.000Z", "00:59:59.9994Z", 7, 1],
+  ] as const)(
+    "a trimmed %s at an hour boundary uses the timed rows",
+    async (_edge, from, to, usd, calls) => {
+      using model = experimentModel();
+      const { db } = model;
+      db.run("DELETE FROM experiment_memberships WHERE session_id <> 'measured'");
+      db.run("DELETE FROM uncounted_work");
+      db.run("DELETE FROM work_hours");
+      prepared(model, experimentSurface, "g", day.to);
+      db.run("INSERT INTO experiment_call_snapshot VALUES ('g', ?)", [day.to]);
+      costHour(model, measured, day.from, 100);
+      toolHour(model, measured, day.from);
+      db.run("INSERT INTO experiment_cost_points VALUES (?, ?, ?, ?)", [
+        ...measured,
+        day.from,
+        JSON.stringify([
+          [0, 2],
+          [hour - 1, 5],
+        ]),
+      ]);
+      db.run("INSERT INTO experiment_tool_slices VALUES (?, ?, ?, 'shell', ?)", [
+        ...measured,
+        day.from,
+        JSON.stringify([[0, hour, 1]]),
+      ]);
+      for (const row of workHours([day.from], [day.from + hour], day.from)) {
+        db.run("INSERT INTO work_hours VALUES (?, ?, ?, ?, ?, ?, ?, ?)", [
+          ...measured,
+          row.hour,
+          "message_wait",
+          workTimeClassification.classifierVersion,
+          row.ms,
+          row.slope,
+          row.edges,
+        ]);
+      }
+      const result = await item(model, { from: `2026-12-26T${from}`, to: `2026-12-26T${to}` });
+      expect(result.status).toBe(200);
+      expect(result.body.cost?.usd).toBe(usd);
+      expect(result.body.tools).toEqual({
+        state: "costed",
+        classes: [{ class: "shell", ms: 3_599_999.4, calls, byRole: { prover: 3_599_999.4 } }],
+      });
+      expect(result.body.total.parts?.waiting).toBe(3_599_999);
+    }
+  );
+
+  test("rounds role states after adding fractional work from its sessions", async () => {
+    using model = experimentModel();
+    const { db } = model;
+    db.run(
+      "DELETE FROM experiment_memberships WHERE session_id NOT IN ('measured', 'no-coverage')"
+    );
+    db.run("DELETE FROM uncounted_work");
+    db.run("DELETE FROM work_hours");
+    db.run("INSERT INTO session_work_coverage VALUES ('box-1', 'no-coverage', ?)", [day.to]);
+    for (const session of ["measured", "no-coverage"]) {
+      for (const row of workHours([day.from], [day.from + 1_000], day.from)) {
+        db.run("INSERT INTO work_hours VALUES (?, ?, ?, ?, ?, ?, ?, ?)", [
+          "box-1",
+          session,
+          row.hour,
+          "message_wait",
+          workTimeClassification.classifierVersion,
+          row.ms,
+          row.slope,
+          row.edges,
+        ]);
+      }
+    }
+    const result = await item(model, {
+      from: "2026-12-26T00:00:00.0005Z",
+      to: "2026-12-26T00:00:00.001Z",
+    });
+    expect(result.status).toBe(200);
+    expect(result.body.roles.find(({ role }) => role === "prover")).toMatchObject({
+      sessions: 2,
+      parts: { waiting: 1 },
+      states: { message_wait: 1 },
+    });
+  });
+
   test("partial call coverage names the exact requested bound where it is covered", async () => {
     using model = experimentModel();
     prepared(model, experimentSurface, "g", day.to);
