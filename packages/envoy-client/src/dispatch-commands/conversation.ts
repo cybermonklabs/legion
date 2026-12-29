@@ -10,6 +10,7 @@ import { commandLine, commandName } from "../dispatch-command";
 import {
   type AsOfRead,
   type DispatchClient,
+  DispatchNoRouteError,
   DispatchWriteLandedError,
   writeMayBeStored,
 } from "../dispatch-http";
@@ -440,9 +441,14 @@ export async function commentCommand(context: CommandContext): Promise<DispatchT
     );
   }
   const parent = await replyParent(context, named);
-  return parent.kind === "owned"
-    ? ownedComment(context, parent.owner, parent.document)
-    : directReplyCommand(context, named, parent);
+  switch (parent.kind) {
+    case "owned":
+      return ownedComment(context, parent.owner, parent.document);
+    case "direct":
+      return directReplyCommand(context, named, parent.attempt);
+    case "no-comment":
+      return definitionAnswerCommand(context, named, parent.refusal);
+  }
 }
 
 function sameButForLineEnds(stored: string, sent: string): boolean {
@@ -505,7 +511,8 @@ async function directPostCommand(
 
 type ReplyParent =
   | { readonly kind: "owned"; readonly owner: Owner; readonly document?: ResolvedArtifact }
-  | { readonly kind: "direct"; readonly attempt: number; readonly missing?: unknown };
+  | { readonly kind: "direct"; readonly attempt: number }
+  | { readonly kind: "no-comment"; readonly refusal: unknown };
 
 function newestAttemptThatReached(
   deliveries: Comment["deliveries"],
@@ -529,9 +536,9 @@ async function replyParent(context: CommandContext, id: string): Promise<ReplyPa
     ) {
       return { kind: "direct", attempt: 1 };
     }
-    const missing = refuseMissingPost(error, { kind: "comment", id });
-    if (hostSession && dispatchNotFound(error)) return { kind: "direct", attempt: 1, missing };
-    throw missing;
+    const refusal = refuseMissingPost(error, { kind: "comment", id });
+    if (hostSession && dispatchNotFound(error)) return { kind: "no-comment", refusal };
+    throw refusal;
   }
   const holder = await ownerOfComment(client, parent);
   switch (holder.kind) {
@@ -595,20 +602,53 @@ function replyResult(
   );
 }
 
-async function directReplyCommand(
-  context: CommandContext,
-  id: string,
-  { attempt, missing }: Extract<ReplyParent, { kind: "direct" }>
-): Promise<DispatchToolResult> {
-  const { args, client, actor, input, pictures, postWithPictures, hostSession } = context;
-  if (!hostSession) {
-    throw new Error(`${ANSWERS_FOR_ITS_SESSION}, and this call names no session`);
-  }
-  const dropped = [
+function argumentsAnAnswerDrops(args: CommandContext["args"]): string[] {
+  return [
     ...((optionalStringArray(args, "mentions") ?? []).length > 0 ? ["mentions"] : []),
     ...(optionalString(args, "delivery") === undefined ? [] : ["delivery"]),
   ];
-  if (missing !== undefined && (dropped.length > 0 || pictures.length > 0)) throw missing;
+}
+
+async function definitionAnswerCommand(
+  { args, client, actor, pictures, hostSession }: CommandContext,
+  id: string,
+  noComment: unknown
+): Promise<DispatchToolResult> {
+  if (argumentsAnAnswerDrops(args).length > 0 || pictures.length > 0) throw noComment;
+  const body = stringArg(args, "body");
+  const kept = await client
+    .directReply(id, { body, attempt: 1, actor }, { followUp: true })
+    .catch((error: unknown) => {
+      if (dispatchAnswered(error, 404) && !(error instanceof DispatchNoRouteError)) throw noComment;
+      if (dispatchAnswered(error, 403) && error.code === "REPLY_FORBIDDEN") {
+        throw refusalWithCode(error, `this call runs as session ${hostSession}`);
+      }
+      throw writeMayBeStored(error)
+        ? withAccount(
+            error,
+            "no read shows this answer, so run the same command with the same text again: a definition keeps one answer, and Dispatch gives a repeat the answer it kept"
+          )
+        : error;
+    });
+  const posted = sameButForLineEnds(kept.body, body);
+  return {
+    text: posted
+      ? `Answered the side question of definition ${id}. The answer is kept with the definition, not in a conversation.`
+      : `Definition ${id} already holds another answer to its side question; Dispatch kept that one and stored nothing.`,
+    details: { definition: id, posted },
+  };
+}
+
+async function directReplyCommand(
+  context: CommandContext,
+  id: string,
+  attempt: number
+): Promise<DispatchToolResult> {
+  const { args, client, actor, input, postWithPictures, hostSession } = context;
+  if (!hostSession) {
+    throw new Error(`${ANSWERS_FOR_ITS_SESSION}, and this call names no session`);
+  }
+  const dropped = argumentsAnAnswerDrops(args);
   if (dropped.length > 0) {
     throw new ToolInputError(
       input.tool,
@@ -624,7 +664,6 @@ async function directReplyCommand(
   const reply = await client
     .directReply(id, { body, attempt, actor }, { followUp: true })
     .catch((error: unknown) => {
-      if (missing !== undefined && dispatchAnswered(error, 404)) throw missing;
       throw dispatchAnswered(error, 403) && error.code === "REPLY_FORBIDDEN"
         ? refusalWithCode(
             error,
@@ -638,10 +677,7 @@ async function directReplyCommand(
     to: id,
     body,
     follows: reply.answers == null || reply.answers === id ? undefined : reply.answers,
-    readBack:
-      missing === undefined
-        ? commentConversationReadBack(reply.reply_to ?? id)
-        : "The answer is kept with the definition whose question this was, not in a conversation.",
+    readBack: commentConversationReadBack(reply.reply_to ?? id),
   });
 }
 

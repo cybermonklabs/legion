@@ -42,7 +42,7 @@ import {
   rowControls,
 } from "./filters";
 import { focusHolder } from "./focus";
-import { nextFrames, settledScrollTop } from "./frames";
+import { nextFrames, resizeTo, settledScrollTop } from "./frames";
 import { functionInPage } from "./function-in-page";
 import { drawer, peekTrigger, seedAsk } from "./inbox-drawer";
 import { hidePhoneOptions, showPhoneOptions } from "./inbox-filter";
@@ -1173,7 +1173,7 @@ test("Tab and Escape never leave a panel for the page behind it, in a dialog or 
   await viewTrigger.click();
   const viewMenu = page.getByRole("dialog", { name: "View" });
   await expect(viewMenu).toHaveCount(1);
-  const lastChoice = viewMenu.getByRole("group").last().locator('input[type="radio"]:checked');
+  const lastChoice = viewMenu.getByRole("radiogroup").last().getByRole("radio", { checked: true });
   await tabOutOf(lastChoice);
   await expect(
     viewMenu,
@@ -1290,14 +1290,15 @@ test("a filter panel cut to a short window scrolls to its last control @firefox 
   const panel = await openFilterPanel(page, main);
   const measured = await panel.evaluate((node) => ({
     client: node.clientHeight,
-    cut: (node as HTMLElement).style.maxHeight,
     holds: node.scrollHeight,
   }));
   const under = await trigger.boundingBox();
   console.log(
-    `Filter panel at 1440x300, under a trigger at ${under?.y}-${(under?.y ?? 0) + (under?.height ?? 0)} px: cut to ${measured.cut || "nothing"}, ${measured.client} px shown of ${measured.holds}`
+    `Filter panel at 1440x300, under a trigger at ${under?.y}-${(under?.y ?? 0) + (under?.height ?? 0)} px: ${measured.client} px shown of ${measured.holds}`
   );
-  expect(measured.cut, "the window is not short enough to cut the Filter panel").not.toBe("");
+  expect(measured.holds, "the window is not short enough to cut the Filter panel").toBeGreaterThan(
+    measured.client
+  );
   const wrong: string[] = [];
 
   await panel.scrollIntoViewIfNeeded();
@@ -1329,6 +1330,110 @@ test("a filter panel cut to a short window scrolls to its last control @firefox 
     wrong.push(`the focused Assignee filter is out of sight: ${shown.place}`);
   await last.dispose();
   expect(wrong, wrong.join("; ")).toEqual([]);
+});
+
+// SLOW(>=2s): an epic seeded, and a panel of the project List and one of the search bar opened
+// If this test fails because it is brittle, delete it.
+test("a panel with no room under its trigger opens over it, and one with room on neither side is cut to the roomier side, never laid on its trigger @firefox @webkit", async ({
+  page,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const epic = await createIssue({ labels: ["epic"], project: "CORE", title: "Table epic" });
+  await createIssue({ parent: epic.key, project: "CORE", title: "Row of the epic" });
+  const shortenUnder = async (trigger: Locator) => {
+    const at = await trigger.boundingBox();
+    if (at === null) throw new Error("the trigger is not on screen");
+    await resizeTo(page, { height: Math.ceil(at.y + at.height + 40), width: 1440 });
+  };
+  const place = (trigger: Locator, panel: Locator) => async () => {
+    const at = await trigger.boundingBox();
+    const box = await panel.boundingBox();
+    if (at === null || box === null) return "not drawn";
+    const over = box.y + box.height <= at.y ? "over its trigger" : "not over its trigger";
+    const cut = await panel.evaluate((node) => node.scrollHeight > node.clientHeight);
+    return `${over}, ${cut ? "cut" : "whole"}, ${box.y >= 7 ? "in" : "past the top of"} the window`;
+  };
+
+  await page.setViewportSize({ height: 900, width: 1440 });
+  await page.goto("/projects/CORE/issues?group=epic");
+  const actions = page.getByRole("button", { name: "Epic actions ▾" }).first();
+  await shortenUnder(actions);
+  await actions.click();
+  const actionsPanel = page.getByRole("dialog", { name: "Epic actions ▾" });
+  await expect.poll(place(actions, actionsPanel)).toBe("over its trigger, whole, in the window");
+  await actions.click();
+  await expect(actionsPanel, "a press on the open panel's trigger left it open").toHaveCount(0);
+
+  await resizeTo(page, { height: 900, width: 1440 });
+  await page.keyboard.press(`${await modKey(page)}+k`);
+  const palette = page.getByRole("dialog", { name: "Search" });
+  await expect(palette).toBeVisible();
+  const filter = control(controlRow(palette), CONTROL.panelTrigger);
+  await shortenUnder(filter);
+  const filterPanel = await openFilterPanel(page, palette);
+  await expect.poll(place(filter, filterPanel)).toBe("over its trigger, cut, in the window");
+});
+
+// SLOW(>=2s): twenty issues seeded, and a panel opened in a window too low for one of its rows.
+// If this test fails because it is brittle, delete it.
+test("a panel with room for no row on either side of its trigger opens with its first control whole, as the page scrolls to give it that, at 390 @firefox @webkit", async ({
+  page,
+}) => {
+  await page.setViewportSize({ height: 664, width: 390 });
+  await createProject({ key: "CORE", name: "Core" });
+  for (let row = 0; row < 20; row++) await createIssue({ project: "CORE", title: `Row ${row}` });
+  await page.goto("/projects/CORE/issues");
+  const main = page.getByTestId("main-content");
+  const trigger = control(controlRow(main), CONTROL.panelTrigger);
+  const at = await trigger.boundingBox();
+  if (at === null) throw new Error("the trigger is not on screen");
+  await page.evaluate((by) => window.scrollBy(0, by), Math.floor(at.y - 40));
+  const height = Math.ceil(at.height + 80);
+  await resizeTo(page, { height, width: 390 });
+  await trigger.evaluate((node: HTMLElement) => node.focus({ preventScroll: true }));
+  const before = await trigger.boundingBox();
+  if (before === null) throw new Error("the trigger is not on screen");
+  const rooms = [before.y, height - before.y - before.height].map(Math.round);
+  expect(Math.max(...rooms), "UNKNOWN: a side of the trigger has room for a row").toBeLessThan(48);
+  await page.keyboard.press("Enter");
+  const panel = page.getByRole("dialog", { name: /^Filter$/ });
+  await expect(panel).toBeVisible();
+  await expect
+    .poll(async () => {
+      const [box, first, button] = await Promise.all([
+        panel.boundingBox(),
+        panel.getByRole("button").first().boundingBox(),
+        trigger.boundingBox(),
+      ]);
+      if (box === null || first === null || button === null) return "not drawn";
+      const whole = first.y >= box.y && first.y + first.height <= box.y + box.height + 1;
+      const inWindow = box.y >= 7 && box.y + box.height <= height - 7;
+      const clear = box.y >= button.y + button.height || box.y + box.height <= button.y;
+      return `${whole ? "whole" : "cut"}, ${inWindow ? "in" : "past"} the window, ${clear ? "beside" : "over"} its trigger`;
+    })
+    .toBe("whole, in the window, beside its trigger");
+});
+
+// SLOW(>=2s): twenty issues seeded, and a panel opened, scrolled past its trigger and closed.
+test("a panel stays in the window with the focus when the page scrolls its trigger out of it, and closes when its trigger is hidden, at 390 @firefox @webkit", async ({
+  page,
+}) => {
+  await page.setViewportSize({ height: 664, width: 390 });
+  await createProject({ key: "CORE", name: "Core" });
+  for (let row = 0; row < 20; row++) await createIssue({ project: "CORE", title: `Row ${row}` });
+  await page.goto("/projects/CORE/issues");
+  const main = page.getByTestId("main-content");
+  const trigger = control(controlRow(main), CONTROL.panelTrigger);
+  const panel = await openFilterPanel(page, main);
+  const bottom = await trigger.evaluate((node) => node.getBoundingClientRect().bottom);
+  await page.evaluate((by) => window.scrollBy(0, by), bottom + 20);
+  await expect(trigger, "UNKNOWN: the page did not scroll the trigger out").not.toBeInViewport();
+  await expect(panel).toBeInViewport({ ratio: 1 });
+  await expect(panel.locator(":focus")).toHaveCount(1);
+  await controlRow(main).evaluate((row) => {
+    row.style.display = "none";
+  });
+  await expect(panel).toHaveCount(0);
 });
 
 // SLOW(>=2s): two surfaces, each with three questions seeded and one withdrawn by its asker.

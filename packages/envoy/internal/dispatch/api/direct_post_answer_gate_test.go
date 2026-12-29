@@ -154,10 +154,12 @@ func withMember(body map[string]any, name string, value any) map[string]any {
 // 403. W, which wrote in the conversation, passes the gate and no more: it takes no attempt, by a
 // token of its session or of the person, is given S's stored answer, which it may read, and never
 // S's stored take; naming S it is 403 ACTOR_SESSION_MISMATCH. S's confirmed successor answers, and
-// takes nothing and reports no command's outcome, not even by repeating S's under its key. No refusal of what a session may do is kept, so S
-// is judged for itself under the key T, W or its successor was refused under. The shared agent token
-// answers and takes as the session its body names. While the listener does not answer, the
-// successor's request is 503 on every route.
+// takes nothing and reports no command's outcome, not even by repeating S's under its key. S's
+// repeat is answered from its key, and at the take that no key holds it is 409
+// ACCEPT_ALREADY_ACCEPTED. No refusal of what a session may do is kept, so S is judged for itself
+// under the key T, W or its successor was refused under. The shared agent token answers and takes
+// as the session its body names. While the listener does not answer, the successor's request is 503
+// on every route.
 //
 // (b) With a private project in S's conversation (privateConversations), whose tokens list another:
 // S's request is taken. To W, the successor, T and the shared agent token naming S the post, answered
@@ -208,7 +210,11 @@ func TestEveryAnswerAndTakeOfADirectPostMeetsOneGate(t *testing.T) {
 
 			first := send(s, key, body)()
 			requireGatePassed(t, "S's request", first)
-			requireGatePassed(t, "S's repeat", send(s, key, body)())
+			if again := send(s, key, body)(); keyedMethod(route.apiRoute) {
+				requireGatePassed(t, "S's repeat", again)
+			} else {
+				requireDirectRefusal(t, "S's repeat of a take that no key holds", again, http.StatusConflict, "ACCEPT_ALREADY_ACCEPTED", text)
+			}
 			rig.requireStopped(t, "T's repeat of S's request", post, send(stranger, key, body), http.StatusForbidden, route.forbidden, text, answer)
 
 			repeat := send(w, key, body)()

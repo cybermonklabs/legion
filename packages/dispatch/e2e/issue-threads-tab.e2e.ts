@@ -219,23 +219,29 @@ test("the Threads tab lists every thread of the issue with the Inbox's rows, ope
     await threadsTab(page).click();
     await expectAt(page, threadsAt(seeded.key));
     await expect(threadsTab(page)).toHaveAttribute("aria-selected", "true");
-    for (const id of [seeded.ask, seeded.message, seeded.comment, seeded.long]) {
+    for (const id of [seeded.ask, seeded.comment, seeded.long]) {
       await expect(row(page, id, seeded), `the row of thread ${id}`).toBeVisible();
     }
-    await expect(list(page).locator("[data-inbox-row]")).toHaveCount(4);
+    await expect(list(page).locator("[data-inbox-row]")).toHaveCount(3);
     const order = await list(page)
       .locator("[data-inbox-row]")
       .evaluateAll((rows) => rows.map((element) => element.getAttribute("data-inbox-row")));
     expect(order).toEqual(
-      [seeded.ask, seeded.message, seeded.comment, seeded.long].map((id) => rowKey(id, seeded))
+      [seeded.ask, seeded.comment, seeded.long].map((id) => rowKey(id, seeded))
     );
     await expect(list(page).locator("input[type='checkbox']")).toHaveCount(0);
     await expect(list(page).locator("[data-inbox-row-context]")).toHaveCount(0);
     await expect(list(page)).not.toContainText(ISSUE_TITLE);
-    await expect(list(page).locator("[data-inbox-row-head] [data-copy-ref]")).toHaveCount(3);
+    await expect(list(page).locator("[data-inbox-row-head] [data-copy-ref]")).toHaveCount(2);
     await expect(row(page, seeded.ask, seeded).locator("[data-inbox-row-head]")).toContainText(
       "Ship the atomic checkpoint writer today, after the nightly build?"
     );
+
+    const sections = page.getByRole("group", { name: "Threads section" });
+    await sections.getByRole("button", { exact: true, name: "Agents" }).click();
+    await expect(row(page, seeded.message), "an agent's note no person answered").toBeVisible();
+    await expect(list(page).locator("[data-inbox-row]")).toHaveCount(1);
+    await sections.getByRole("button", { exact: true, name: "All" }).click();
 
     await row(page, seeded.comment).locator("time").first().click();
     await expectAt(page, threadsAt(seeded.key, seeded.comment));
@@ -272,7 +278,7 @@ test("the Threads tab lists every thread of the issue with the Inbox's rows, ope
       const phone = width < 1024;
       await page.setViewportSize({ height: width === 390 ? 844 : 900, width });
       await page.goto(threadsAt(seeded.key));
-      await expect(list(page).locator("[data-inbox-row]")).toHaveCount(4);
+      await expect(list(page).locator("[data-inbox-row]")).toHaveCount(3);
       await picture(page, testInfo, `threads-${width}-list.png`);
       if (phone) {
         expect((await fit(page)).scrollY, `the list opens at the page's top at ${width} px`).toBe(
@@ -359,7 +365,7 @@ test("the Threads tab lists every thread of the issue with the Inbox's rows, ope
     await page.mouse.wheel(0, -2000);
     await page.getByRole("button", { name: "Back to the issue's threads" }).click();
     await expectAt(page, threadsAt(seeded.key));
-    await expect(list(page).locator("[data-inbox-row]")).toHaveCount(4);
+    await expect(list(page).locator("[data-inbox-row]")).toHaveCount(3);
   } finally {
     await alice.close();
   }
@@ -537,7 +543,7 @@ test("on a phone Back returns to the list's place and to the row that was opened
 });
 
 interface ViewSeed {
-  readonly agents: string;
+  readonly agents: readonly string[];
   readonly asks: readonly string[];
   readonly blocking: string;
   readonly bobs: string;
@@ -631,7 +637,7 @@ async function seedViews(): Promise<ViewSeed> {
   );
   await resolveAsk(low.id, { kind: "retracted", reason: "Superseded." }, asSession());
   return {
-    agents: agents.id,
+    agents: [agents.id, agentsComment.id],
     asks: [blocking.id, low.id],
     blocking: blocking.id,
     bobs: bobs.id,
@@ -743,7 +749,7 @@ test("the Threads tab narrows the issue's threads with the Inbox's controls, dra
     await sections.getByRole("button", { name: /^Waiting on me/ }).click();
     await expectRows(page, seeded, [seeded.blocking, seeded.mine], "Waiting on me");
     await sections.getByRole("button", { exact: true, name: "Agents" }).click();
-    await expectRows(page, seeded, [seeded.agents], "Agents");
+    await expectRows(page, seeded, seeded.agents, "Agents");
     await expect.poll(() => viewParam(page, "section")).toBe("agents");
     await sections.getByRole("button", { exact: true, name: "All" }).click();
     await expectRows(page, seeded, every, "All again");

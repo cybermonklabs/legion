@@ -61,6 +61,7 @@ import {
   DISPATCH_WRITE_RETRY,
   DispatchClient,
   DispatchEmptyPathError,
+  DispatchNoRouteError,
   DispatchWriteLandedError,
   type DispatchWriteRetry,
 } from "../dispatch-http";
@@ -1748,6 +1749,7 @@ describe("executeDispatchTool", () => {
       env: { LEGION_ISSUE: "LEGION-3" },
       exec: repoExec("owner/repo"),
       fetchImpl,
+      sleep: async () => {},
       writeRetry,
       layer: {
         judged: (given) => (given.headers.get("Content-Type") ?? "").includes("application/json"),
@@ -2233,41 +2235,47 @@ describe("executeDispatchTool", () => {
     });
   }
 
-  test("a bare --reply-to to a definition's side question, which no comment read shows, sends the answer", async () => {
-    const dispatch = recordingDispatch((method) =>
+  const sideQuestion = (answered: () => Response) =>
+    recordingDispatch((method) =>
       method === "GET"
         ? response({ code: "NOT_FOUND", error: "comment not found" }, 404)
-        : response({ id: NAMED_COMMENT, state: "answered", body: "It means a rule." }, 202)
+        : answered()
     );
+  const keptAnswer = (body: string) => () =>
+    response({ id: NAMED_COMMENT, state: "answered", body }, 202);
 
-    const result = await sessionCall(
-      "dispatch_comment",
-      bareReply("It means a rule."),
-      dispatch.fetchImpl
-    );
+  test.each([
+    ["the answer that the definition kept", "It means a rule.", true],
+    ["another answer", "It means a store.", false],
+  ])(
+    "a bare --reply-to to a definition's side question sends the answer, and %s is told as the definition's",
+    async (_, kept, posted) => {
+      const dispatch = sideQuestion(keptAnswer(kept));
 
-    expect(dispatch.calls).toMatchObject([
-      { method: "GET", path: `/api/v1/comments/${NAMED_COMMENT}?session=ses_reader` },
-      {
-        method: "POST",
-        path: `/api/v1/comments/${NAMED_COMMENT}/direct-replies?follow_up=true`,
-        body: { body: "It means a rule.", attempt: 1 },
-      },
-    ]);
-    expect(result.details).toEqual({
-      comment: NAMED_COMMENT,
-      reply_to: NAMED_COMMENT,
-      posted: true,
-    });
-    expect(result.text).not.toContain("dispatch read");
-  });
+      const result = await sessionCall(
+        "dispatch_comment",
+        bareReply("It means a rule."),
+        dispatch.fetchImpl
+      );
+
+      expect(dispatch.calls).toMatchObject([
+        { method: "GET", path: `/api/v1/comments/${NAMED_COMMENT}?session=ses_reader` },
+        {
+          method: "POST",
+          path: `/api/v1/comments/${NAMED_COMMENT}/direct-replies?follow_up=true`,
+          body: { body: "It means a rule.", attempt: 1 },
+        },
+      ]);
+      expect(result.details).toEqual({ definition: NAMED_COMMENT, posted });
+      expect(result.text).toContain(`efinition ${NAMED_COMMENT}`);
+      expect(result.text).not.toMatch(/dispatch read|comment/);
+    }
+  );
 
   test("a side question whose wait has ended refuses the answer in Dispatch's words", async () => {
     const words = "the side question's wait has ended";
-    const dispatch = recordingDispatch((method) =>
-      method === "GET"
-        ? response({ code: "NOT_FOUND", error: "comment not found" }, 404)
-        : response({ code: "DEFINITION_ANSWER_LATE", error: words }, 409)
+    const dispatch = sideQuestion(() =>
+      response({ code: "DEFINITION_ANSWER_LATE", error: words }, 409)
     );
 
     const failure = await sessionCall(
@@ -2280,14 +2288,54 @@ describe("executeDispatchTool", () => {
     expect(messageFor(failure)).toContain(words);
   });
 
+  test("an answer to a side question that a build with no direct reply route refuses says so", async () => {
+    const dispatch = sideQuestion(() =>
+      response(
+        {
+          code: "NOT_FOUND",
+          error: `no route for POST /api/v1/comments/${NAMED_COMMENT}/direct-replies`,
+        },
+        404
+      )
+    );
+
+    const failure = await sessionCall(
+      "dispatch_comment",
+      bareReply("It means a rule."),
+      dispatch.fetchImpl
+    ).catch((error: unknown) => error);
+
+    expect(failure).toBeInstanceOf(DispatchNoRouteError);
+    expect(messageFor(failure)).not.toContain("holds no comment");
+  });
+
+  test("an answer to a side question that may be kept names the same command, which then finds it", async () => {
+    const cut = sideQuestion(() => response({ code: "UNAVAILABLE", error: "starting" }, 503));
+    const failure = await sessionCall(
+      "dispatch_comment",
+      bareReply("It means a rule."),
+      cut.fetchImpl
+    ).catch((error: unknown) => error);
+
+    expect(messageFor(failure)).toContain("run the same command with the same text again");
+    expect(messageFor(failure)).not.toContain("dispatch read");
+
+    const again = await sessionCall(
+      "dispatch_comment",
+      bareReply("It means a rule."),
+      sideQuestion(keptAnswer("It means a rule.")).fetchImpl
+    );
+    expect(again.details).toEqual({ definition: NAMED_COMMENT, posted: true });
+  });
+
   for (const [name, session, extra, methods] of [
     ["an answer", "ses_reader", {}, ["GET", "POST"]],
     ["an answer that mentions someone", "ses_reader", { mentions: ["role:architect"] }, ["GET"]],
     ["a call with no session", "", {}, ["GET"]],
   ] as const) {
     test(`${name} to an id that no comment and no question has says so`, async () => {
-      const dispatch = recordingDispatch(() =>
-        response({ code: "NOT_FOUND", error: "comment not found" }, 404)
+      const dispatch = sideQuestion(() =>
+        response({ code: "COMMENT_NOT_FOUND", error: "comment not found" }, 404)
       );
 
       const failure = await sessionCall(

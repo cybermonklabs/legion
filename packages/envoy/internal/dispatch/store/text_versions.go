@@ -5,10 +5,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
@@ -265,23 +267,34 @@ func (s *Store) TextVersionsReach(ctx context.Context) (reach time.Time, reached
 // usesysid null too is no client (only client backends, WAL senders and background workers record
 // a user, and a client of another role shows its role), so it counts in neither answer.
 //
+// A step of the search index compaction is no writer, though its login may write an event: its
+// transaction writes no row (CompactSearchIndex). A backend is a step where it has
+// SearchIndexStepApplicationName and also holds the lease of the steps, so a session that only has
+// the name counts, and so does a step until it has the lease. A row whose name this role cannot
+// read counts too.
+//
 // The second answer reads a hidden transaction start: a backend in a
 // transaction locks its virtual transaction id, so one that shows no xact_start yet holds that lock
 // and is not idle is in a transaction whose start this role cannot read; an idle one that holds it
 // began its transaction after pg_stat_activity was read, which is later than the T0 read before.
 // state is compared with `is distinct from`, since a hidden row's state is null.
-const textVersionsOpenWritersQuery = `
+var textVersionsOpenWritersQuery = `
 with writers as materialized (
        select r.oid from pg_roles r where has_table_privilege(r.oid, 'public.events', $1)),
-     in_transaction as materialized (
-       select distinct l.pid from pg_locks l where l.locktype = 'virtualxid')
+     held as materialized (
+       select l.pid, bool_or(l.locktype = 'virtualxid') as in_transaction,
+              bool_or(l.locktype = 'advisory' and l.granted and l.objsubid = 2
+                      and l.classid = ` + strconv.Itoa(int(duty.LeaseNamespace)) + `::oid
+                      and l.objid = hashtext('` + searchIndexCompactionLease + `')::oid) as step_lease
+         from pg_locks l where l.locktype in ('virtualxid', 'advisory') group by l.pid)
 select min(a.xact_start) filter (where a.backend_type = 'client backend'),
-       coalesce(bool_or(a.xact_start is null and a.state is distinct from 'idle' and x.pid is not null), false)
+       coalesce(bool_or(a.xact_start is null and a.state is distinct from 'idle' and h.in_transaction), false)
   from pg_stat_activity a
   left join pg_roles u on u.oid = a.usesysid
-  left join in_transaction x on x.pid = a.pid
+  left join held h on h.pid = a.pid
  where a.datname = current_database() and a.pid <> pg_backend_pid()
    and (a.backend_type = 'client backend' or a.backend_type is null and a.usesysid is not null)
+   and (a.application_name is distinct from '` + SearchIndexStepApplicationName + `' or h.step_lease is not true)
    and case when u.oid is null then true
             when u.rolsuper then true
             else exists (select from writers r where pg_has_role(a.usesysid, r.oid, 'MEMBER'))

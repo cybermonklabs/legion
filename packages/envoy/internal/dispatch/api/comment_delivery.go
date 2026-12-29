@@ -348,6 +348,10 @@ type claimedCommentDelivery struct {
 	attemptClaim
 }
 
+// openCommentDeliveryAttempt writes the next attempt of the comment's mention of target. The attempt
+// waits for a session the listener does not know where an earlier attempt of the mention does, and
+// at the comment's AnswerTarget: an answer is stored with no attempt, so its first Retry has none to
+// take that from.
 func openCommentDeliveryAttempt(
 	ctx context.Context, tx pgx.Tx, comment model.Comment, target ResolvedMention, requester []byte,
 ) (attemptClaim, error) {
@@ -356,12 +360,13 @@ func openCommentDeliveryAttempt(
 		insert into comment_deliveries (comment_id, target, attempt, delivery, state, claimed_at, requested_by,
 		                                queues_unknown_session, connected_only)
 		select $1::uuid, $2::text, coalesce(max(attempt), 0) + 1, $3::text, 'pending', now(), $4::jsonb,
-		       coalesce(bool_or(queues_unknown_session), false),
+		       coalesce(bool_or(queues_unknown_session), false) or $5::boolean,
 		       (select earliest.connected_only from comment_deliveries earliest
 		        where earliest.comment_id = $1::uuid and earliest.target = $2::text order by earliest.attempt limit 1)
 		from comment_deliveries where comment_id = $1::uuid and target = $2::text
 		returning attempt, claimed_at
-	`, comment.ID, target.Target, target.Delivery, requester).Scan(&claim.attempt, &claim.claimedAt); err != nil {
+	`, comment.ID, target.Target, target.Delivery, requester,
+		comment.AnswerTarget != nil && *comment.AnswerTarget == target.Target).Scan(&claim.attempt, &claim.claimedAt); err != nil {
 		return attemptClaim{}, err
 	}
 	return claim, nil
@@ -409,7 +414,7 @@ func (s *server) claimCommentDeliveryAttempt(
 	`, stored.ID, target.Target).Scan(&claimed.mentionMode); err != nil {
 		return claimedCommentDelivery{}, err
 	}
-	if claimed.attemptClaim, err = openCommentDeliveryAttempt(ctx, tx, stored, target, requester); err != nil {
+	if claimed.attemptClaim, err = openCommentDeliveryAttempt(ctx, tx, comment, target, requester); err != nil {
 		return claimedCommentDelivery{}, err
 	}
 	if err := retry(ctx, tx, claimed); err != nil {

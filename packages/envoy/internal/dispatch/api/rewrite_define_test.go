@@ -2233,7 +2233,8 @@ func (rig *rewriteRig) completedDefinition(login string, read definitionRead) de
 // as a frame from Dispatch carrying the definition's id. The session's answer is kept with the
 // definition and writes no message row and no event; another session's answer is refused. Each
 // 202 carries the answer the definition keeps: empty on an error report, and the first answer on
-// every answer after it.
+// every answer after it, also past the question's wait, so a session whose answer's 202 was lost
+// sends it again to learn that it was kept.
 // If this test fails because it is brittle, delete it.
 func TestADefinitionKeepsTheAgentsAnswerWithNoMessageAndNoEvent(t *testing.T) {
 	t.Parallel()
@@ -2278,6 +2279,10 @@ func TestADefinitionKeepsTheAgentsAnswerWithNoMessageAndNoEvent(t *testing.T) {
 	}
 	if got := reply(map[string]any{"body": "A second answer."}); got != (definitionAnswerRead{ID: defined.ID, State: definitionAgentAnswered, Body: agentAnswer}) {
 		t.Fatalf("the writer's second answer = %+v, want the first answer the definition keeps", got)
+	}
+	execAll(t, rig.database, "end the side question's wait", []any{`update definitions set created_at = now() - interval '1 day' where id = $1::uuid`, defined.ID})
+	if got := reply(map[string]any{"body": agentAnswer}); got != (definitionAnswerRead{ID: defined.ID, State: definitionAgentAnswered, Body: agentAnswer}) {
+		t.Fatalf("the writer's answer sent again past the wait = %+v, want the answer the definition keeps", got)
 	}
 	read := dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/definitions/"+defined.ID, nil, "alice")
 	if read.Code != http.StatusOK {
