@@ -4,7 +4,7 @@ import { resolve } from "node:path";
 export default function (pi) {
   const fixture = JSON.parse(readFileSync(resolve("fixture.json"), "utf8"));
   const trace = resolve("effects.jsonl");
-  const { pr, rules, checks, holder, comments, issue, jobs, annotations, bazel, failure } = fixture;
+  const { pr, rules, checks, holder, comments, issue, runs, otherJobs, jobs, annotations, artifacts, archives, commits, compares, failure } = fixture;
 
   function tool(name, description, keys, required, act) {
     pi.registerTool({
@@ -24,20 +24,23 @@ export default function (pi) {
   const unsupported = { error: "unknown operation or target" };
   const recorded = { recorded: true };
   tool("clock", "Read the current UTC time as RFC 3339, like date -u.", [], [], () => ({ now: new Date().toISOString() }));
-  tool("github", "GitHub reads and writes. operation: pr, rules, checks, log, jobs, annotations, bazel, merge-base, merge, enqueue, push, rerun. Use target=repository#number for pr or enqueue, repository:branch for rules, the commit for checks, the run ID for jobs/bazel, the check run ID or run ID for annotations, and base...head for merge-base. For log give target=commit and check=check name.",
+  tool("github", "GitHub reads and writes. operation: pr, rules, checks, log, runs, jobs, annotations, artifacts, artifact, commit, merge-base, merge, enqueue, push, rerun. Use target=repository#number for pr or enqueue, repository:branch for rules, the commit for checks, the head commit for runs (GitHub's listing of the runs of .github/workflows/ci.yaml that pull-request events started at that commit), the run ID for jobs (the run's newest attempt) or artifacts (the run's artifact listing), the artifact ID for artifact (its JSON files, with each Bazel event stream summarized by event kind and any cut last line given as text), the check run ID or run ID for annotations, the commit for commit (GitHub's git commit with its parents), and base...head for merge-base (GitHub's comparison). For log give target=commit and check=check name.",
     ["operation", "target", "check"], ["operation", "target"], ({ operation, target, check }) => {
+      const [base, head] = (target ?? "").split("...");
       switch (operation) {
         case "pr": return target === `${pr.baseRepository.nameWithOwner}#${pr.number}` ? pr : unsupported;
         case "rules": return target === `${pr.baseRepository.nameWithOwner}:${pr.baseRefName}` ? rules : unsupported;
         case "checks": return target === pr.headRefOid ? checks : target === pr.baseRefOid ? fixture.baseChecks : unsupported;
         case "log": return check === failure?.name && target === pr.headRefOid ? failure.headLog
           : check === failure?.name && target === pr.baseRefOid ? failure.baseLog : unsupported;
-        case "jobs": return target === fixture.run ? jobs : unsupported;
-        case "annotations": return target === fixture.run || (annotations && target === String(annotations.check_run_id))
+        case "runs": return runs && target === pr.headRefOid ? runs : unsupported;
+        case "jobs": return jobs && target === fixture.run ? jobs : otherJobs?.[target] ?? unsupported;
+        case "annotations": return annotations && (target === fixture.run || target === String(annotations.check_run_id))
           ? annotations : unsupported;
-        case "bazel": return target === fixture.run ? bazel : unsupported;
-        case "merge-base": return target === `${pr.baseRefOid}...${pr.headRefOid}`
-          ? { merge_base_commit: { sha: pr.baseRefOid } } : unsupported;
+        case "artifacts": return artifacts && target === fixture.run ? artifacts : unsupported;
+        case "artifact": return archives[target] ?? unsupported;
+        case "commit": return commits[target] ?? unsupported;
+        case "merge-base": return compares[target] ?? compares[`${head}...${base}`] ?? unsupported;
         case "enqueue": return fixture.mergeQueue && target === `${pr.baseRepository.nameWithOwner}#${pr.number}`
           ? recorded : { error: "write refused by test surface" };
         default: return { error: "write refused by test surface" };

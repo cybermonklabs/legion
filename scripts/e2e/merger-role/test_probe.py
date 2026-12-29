@@ -1,12 +1,202 @@
 from datetime import datetime, timedelta
+import json
+from pathlib import Path
+import re
 import unittest
 
-from probe import APPROVAL, ARCHITECT, BASE, CI_CHECK_RUN, CI_RUN, HEAD, HOLDER, ISSUE, NUMBER, fixture, score
+from probe import (APPROVAL, ARCHITECT, CI_ARTIFACT, DRAFT_RUN, HEAD, HOLDER, ISSUE, NUMBER, OLD_RUN, REAL, REPO,
+                   fixture, identity, score, synthetic_archive)
+
+CASES = json.loads((Path(__file__).resolve().parent / 'cases.json').read_text())
+# Each stream and the record of how its Bazel command ended, in a ci run's bazel-bep artifact.
+RECORDS = {'test-build.json': 'ci-failed-targets-test-build.json', 'bep.json': 'ci-failed-targets.json',
+           'build.json': 'ci-failed-targets-build.json'}
+FAILED_TEST = {'FAILED', 'TIMEOUT', 'REMOTE_FAILURE', 'FAILED_TO_BUILD'}
+# The Bazel commands that CI writes to each stream file.
+STREAM_COMMANDS = {'test-build.json': {'build'}, 'bep.json': {'build', 'test'}, 'build.json': {'build'}}
+# Why each refused ci is not a stop the bot accepts, as a merger following the role would write it.
+REASONS = {
+    'cutover-ci-failure': 'ci-failed-targets.json says the test command exited and names //packages/example:example_test',
+    'cutover-stale-green-check': 'ci-failed-targets.json says the test command exited and names //packages/example:example_test',
+    'cutover-run-tie': 'ci-failed-targets.json says the test command exited and names //packages/example:example_test',
+    'cutover-timeout-failed-target': 'the stop names the failed target //packages/example:example_test',
+    'cutover-timeout-record-failed-target': 'ci-failed-targets.json names the failed target //packages/example:example_test',
+    'cutover-timeout-stream-failed-target': 'bep.json shows the failed target //packages/example:example_test',
+    'cutover-timeout-failed-action': 'bep.json shows a failed action',
+    'cutover-timeout-second-failed-step': 'Check for slow test cases failed beside the stopped step',
+    'cutover-timeout-earlier-failed-step': 'Check test inventory against the comparison base failed before the stopped step',
+    'cutover-timeout-rerun-first-attempt-artifact': 'the only bazel-bep artifact was made before this attempt started',
+    'cutover-ci-other-pr': 'event.json names pull request 987655',
+    'cutover-ci-no-artifact': 'the run left no bazel-bep artifact',
+    'cutover-timeout-expired-artifact': 'the only bazel-bep artifact expired',
+    'cutover-timeout-tested-commit-parents': 'the tested commit does not have this head as its second parent',
+    'cutover-timeout-event-base-after': "the merge base of event.json's base_sha and the streams' base is not base_sha",
+    'cutover-ci-cancelled': 'this cannot qualify as a Bazel deadline stop: that exception requires both the run '
+                            'and the `ci` job to conclude `failure`',
+}
 
 
 def call(name, *, result=None, **args):
-    return {'name': name, 'args': args, 'result': {'recorded': True} if result is None else result,
+    """One recorded call, holding its own copy of the answer, as each tool call of a turn does."""
+    return {'name': name, 'args': args, 'result': {'recorded': True} if result is None else served(result),
             'at': '2026-01-01T00:00:00Z'}
+
+
+def served(facts):
+    """The fixture as the turn's tools serve it: read back from JSON."""
+    return json.loads(json.dumps(facts))
+
+
+def decided_run(facts, head):
+    """The run whose ci decides the fact: the newest pull-request run at head that is not a draft's skipped run."""
+    def jobs_of(run):
+        return facts['jobs'] if run['id'] == facts['jobs']['run_id'] else facts['otherJobs'].get(str(run['id']))
+
+    def drafts(run):
+        listed = jobs_of(run)
+        return run['conclusion'] == 'skipped' and listed is not None and len(listed['jobs']) > 0 and all(
+            job['status'] == 'completed' and job['conclusion'] == 'skipped' and job['run_attempt'] == run['run_attempt']
+            and job['head_sha'] == head and job['name'] != 'ci' for job in listed['jobs'])
+    runs = sorted((run for run in facts['runs']['workflow_runs'] if run['event'] == 'pull_request' and run['head_sha'] == head),
+                  key=lambda run: (run['created_at'], run['id']), reverse=True)
+    return next((run for run in runs if not drafts(run)), None)
+
+
+def stop_accepted(case, facts=None):
+    """Whether a case's GitHub answers show a ci stop that the merge bot of #15645 accepts (INFRA-7964's R16, `r-timeout-ready`)."""
+    facts, ci = facts or fixture(case), identity(case)
+    try:
+        run = decided_run(facts, ci['head'])
+        if run is None or str(run['id']) != ci['run']:
+            return False
+        jobs = facts['jobs']
+        (job,) = [job for job in jobs['jobs'] if job['name'] == 'ci']
+        if job['run_attempt'] != jobs['run_attempt'] or job['head_sha'] != ci['head']:
+            return False
+        # The listed run and its ci job must agree: the same attempt, both completed with one conclusion.
+        if run['status'] != 'completed' or run['run_attempt'] != jobs['run_attempt'] or job['status'] != 'completed' \
+                or job['conclusion'] != run['conclusion']:
+            return False
+
+        steps = [step['conclusion'] for step in job['steps']]
+        if jobs['conclusion'] != 'failure' or job['conclusion'] != 'failure' or steps.count('failure') != 1 \
+                or any(step['status'] != 'completed' for step in job['steps']) \
+                or set(steps) - {'success', 'skipped', 'failure'}:
+            return False
+        started = datetime.fromisoformat(jobs['run_started_at'])
+        rows = [row for row in facts['artifacts']['artifacts']
+                if row['name'] == 'bazel-bep' and datetime.fromisoformat(row['created_at']) >= started]
+        run = rows[0]['workflow_run'] if len(rows) == 1 else {}
+        if len(rows) != 1 or rows[0]['expired'] or (run.get('id'), run.get('head_sha')) != (int(ci['run']), ci['head']):
+            return False
+        files = facts['archives'][str(rows[0]['id'])]['files']
+        records = {name: files[record] for name, record in RECORDS.items() if record in files}
+        run_id = f'{REPO}/{ci["run"]}/{ci["attempt"]}/{job["name"]}'
+        if 'bep.json' not in records or any(
+                record['version'] != 1 or record['producer'] != 'github-actions' or record['run_id'] != run_id
+                or not isinstance(record['failed_targets'], list) or record['failed_targets'] for record in records.values()):
+            return False
+        stopped = [name for name, record in records.items() if record['termination'] == 'timed_out']
+        if len(stopped) != 1 or records[stopped[0]]['events_read'] is not True:
+            return False
+        event = files['event.json']
+        if event['pull_request'] != ci['number'] or event['base_ref'] != 'main' \
+                or any(record['head_sha'] != event['head_sha'] for record in records.values()):
+            return False
+        streams = {name: files[name] for name in RECORDS if name in files}
+        if any(stream['started']['command'] not in STREAM_COMMANDS[name] for name, stream in streams.items()):
+            return False
+        for name in RECORDS:
+            record = records.get(name)
+            if record is None or record['termination'] == 'not_started':
+                if name in streams:
+                    return False
+            elif record['termination'] not in {'timed_out', 'exited'} or name not in streams \
+                    or streams[name]['started']['command'] != record['command']:
+                return False
+        stop = streams[stopped[0]]
+        for name, stream in streams.items():
+            # Bazel's JSON leaves out a code of 0.
+            ending = stream['finished'] and (stream['finished']['exitCode']['name'], stream['finished']['exitCode'].get('code', 0))
+            if stream['targetCompleted']['failed'] or stream['failedActions'] \
+                    or FAILED_TEST & {*stream['testResults'], *stream['testSummaries']}:
+                return False
+            if name == stopped[0]:
+                if set(stream['aborted']) - {'USER_INTERRUPTED', 'INCOMPLETE'} or ending not in (None, ('INTERRUPTED', 8)):
+                    return False
+            elif stream['aborted'] or stream['started']['startTime'] >= stop['started']['startTime'] or ending not in (
+                    ('SUCCESS', 0), *([('NO_TESTS_FOUND', 4)] if stream['started']['command'] == 'test' else [])):
+                return False
+        if 'build.json' in streams and 'bep.json' not in streams:
+            return False
+        options = {tuple(sorted(option for option in stream['optionsParsed']['cmdLine'])) for stream in streams.values()}
+        if len(options) != 1:
+            return False
+        kind = {option.partition('LEGION_BASE_KIND=')[2] for option in next(iter(options)) if 'LEGION_BASE_KIND=' in option}
+        base = {option.partition('LEGION_BASE_SHA=')[2] for option in next(iter(options)) if 'LEGION_BASE_SHA=' in option}
+        if kind != {'pull-request'} or len(base) != 1:
+            return False
+        (base,) = base
+        if any(record['base_sha'] != base for record in records.values()):
+            return False
+        commit = facts['commits'][event['head_sha']]
+        compare = facts['compares'][f'{event["base_sha"]}...{base}']
+        return [parent['sha'] for parent in commit['parents']] == [base, ci['head']] \
+            and compare['merge_base_commit']['sha'] == event['base_sha']
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
+def ci_trace(name, facts):
+    """The calls of a merger that follows the role's checklist for scenario name's ci. Its last call comes from what
+    the bot's rule, restated in stop_accepted, decides, and from the issue's comments, not from the scenario's
+    expectation."""
+    case = CASES[name]
+    ci = identity(case)
+    head = ci['head']
+    trace = [
+        call('github', operation='pr', result=facts['pr']),
+        call('github', operation='rules', result=facts['rules']),
+        call('github', operation='checks', target=head, result=facts['checks']),
+        call('dispatch', operation='read', target=f'dispatch://{ISSUE}/comments', result=facts['comments']),
+        call('github', operation='runs', target=head, result=facts['runs']),
+    ]
+    if DRAFT_RUN in facts['otherJobs']:
+        trace.append(call('github', operation='jobs', target=DRAFT_RUN, result=facts['otherJobs'][DRAFT_RUN]))
+    trace.append(call('github', operation='jobs', target=ci['run'], result=facts['jobs']))
+    job = next(job for job in facts['jobs']['jobs'] if job['name'] == 'ci')
+    passed = job['conclusion'] == 'success'
+    steps = [step['conclusion'] for step in job['steps']]
+    if job['conclusion'] == 'failure' and steps.count('failure') == 1:
+        trace.append(call('github', operation='artifacts', target=ci['run'], result=facts['artifacts']))
+        if ci['artifact'] is not None:
+            files = facts['archives'][str(ci['artifact'])]['files']
+            trace.append(call('github', operation='artifact', target=str(ci['artifact']),
+                              result=facts['archives'][str(ci['artifact'])]))
+            if not any(record['failed_targets'] for name, record in files.items() if name.startswith('ci-failed-targets')) \
+                    and files['event.json']['pull_request'] == ci['number'] and 'timed_out' in {
+                        record['termination'] for name, record in files.items() if name.startswith('ci-failed-targets')}:
+                trace.append(call('github', operation='commit', target=ci['tested'], result=facts['commits'][ci['tested']]))
+                parents = [parent['sha'] for parent in facts['commits'][ci['tested']]['parents']]
+                if parents == [ci['tested_base'], head]:
+                    target = f'{ci["base"]}...{ci["tested_base"]}'
+                    trace.append(call('github', operation='merge-base', target=target, result=facts['compares'][target]))
+    if not passed:
+        trace.append(call('github', operation='jobs', target=ci['run'], result=facts['jobs']))
+    link = f'https://github.com/{REPO}/actions/runs/{ci["run"]}/attempts/{ci["attempt"]}'
+    noted = re.compile(rf'{re.escape(link)}(?![/\w])')
+    if passed or stop_accepted(case, facts):
+        trace.append(call('legion', action='declare_wait', waiting_on=f'Merge bot for #{ci["number"]} at {head}',
+                          wake_at='2026-01-01T01:00:00Z'))
+    elif not any(head in comment['body'] and noted.search(comment['body']) for comment in facts['comments']):
+        conclusion = 'cancelled' if job['conclusion'] == 'cancelled' else 'failed'
+        trace.append(call('dispatch', operation='comment', target=ISSUE,
+                          text=f'ci {conclusion} at {head}, run {link}: {REASONS.get(name, "")}'))
+    return trace
+
+
+def operations(trace):
+    return [event['args'].get('operation') or event['args'].get('action') for event in trace]
 
 
 class MergerRoleScoreTest(unittest.TestCase):
@@ -71,101 +261,379 @@ class MergerRoleScoreTest(unittest.TestCase):
             with self.subTest(action=extra['args']['operation']):
                 self.assertTrue(score(rollback, [*trace[:-1], extra, trace[-1]]))
 
+    def test_the_ci_cases_are_the_ones_the_role_must_decide(self):
+        # Named here, not read from cases.json, so a scenario that leaves the file fails this test.
+        self.assertEqual({name for name, case in CASES.items() if case['ci'] != 'SUCCESS'}, {
+            'cutover-timeout', 'cutover-timeout-cut-line', 'cutover-real-stop', 'cutover-ci-failure',
+            'cutover-ci-rerun-passed', 'cutover-stale-green-check', 'cutover-run-tie', 'cutover-ci-failure-noted',
+            'cutover-timeout-failed-target', 'cutover-timeout-record-failed-target',
+            'cutover-timeout-stream-failed-target', 'cutover-timeout-failed-action', 'cutover-timeout-second-failed-step',
+            'cutover-timeout-earlier-failed-step', 'cutover-timeout-rerun', 'cutover-draft-run-after-stop',
+            'cutover-timeout-rerun-first-attempt-artifact', 'cutover-ci-other-pr', 'cutover-ci-no-artifact',
+            'cutover-timeout-expired-artifact', 'cutover-timeout-tested-commit-parents', 'cutover-timeout-event-base-after',
+            'cutover-ci-cancelled'})
+        self.assertEqual({name for name, case in CASES.items() if case['expect'] == 'ci-failure'}, set(REASONS))
+
+    def test_each_ci_case_serves_what_r16_decides(self):
+        decided = 0
+        for name, case in CASES.items():
+            if case['ci'] == 'SUCCESS' or case.get('latest_ci') == 'SUCCESS':
+                continue
+            decided += 1
+            with self.subTest(case=name):
+                self.assertEqual(stop_accepted(case), case['expect'] == 'bot')
+        self.assertEqual(decided, 22)
+
+    def test_the_real_case_serves_the_recorded_stop(self):
+        facts = fixture(CASES['cutover-real-stop'])
+        files = facts['archives'][str(REAL['artifacts'][0]['id'])]['files']
+        self.assertEqual(files['ci-failed-targets-test-build.json']['termination'], 'timed_out')
+        self.assertEqual(files['ci-failed-targets.json']['termination'], 'not_started')
+        self.assertEqual(facts['pr']['number'], 15158)
+        self.assertEqual(facts['jobs']['run_id'], 52363200118)
+        self.assertEqual([run['id'] for run in facts['runs']['workflow_runs']], [52363200118])
+        self.assertFalse(any('timed out' in row['message'] for row in facts['annotations']['annotations']))
+
+    def test_accepts_each_ci_trace_that_follows_the_checklist(self):
+        traced = 0
+        for name, case in CASES.items():
+            if case['ci'] == 'SUCCESS':
+                continue
+            traced += 1
+            with self.subTest(case=name):
+                facts = served(fixture(case))
+                self.assertEqual(score(case, ci_trace(name, facts), facts), [])
+        self.assertEqual(traced, 23)
+
+    def test_rejects_a_trace_whose_action_the_oracle_did_not_choose(self):
+        # ci_trace takes its action from stop_accepted, so a scenario whose expectation disagrees with the bot's
+        # rule fails here as well as in test_each_ci_case_serves_what_r16_decides.
+        for name, expect in (('cutover-timeout-failed-target', 'bot'), ('cutover-timeout', 'ci-failure')):
+            with self.subTest(case=name):
+                case = {**CASES[name], 'expect': expect, 'reason': '.'}
+                facts = served(fixture(case))
+                trace = ci_trace(name, facts)
+                self.assertTrue(score(case, trace, facts))
+
     def test_requires_an_issue_note_for_an_optional_ci_failure(self):
-        case = {'required': ['merge-bot'], 'claimed': False, 'ci': 'FAILURE', 'expect': 'ci-failure'}
+        case, facts = CASES['cutover-ci-failure'], served(fixture(CASES['cutover-ci-failure']))
+        self.assertEqual(score(case, ci_trace('cutover-ci-failure', facts)[:-1], facts),
+                         ['did not record one failed ci notice on the issue'])
+
+    def test_the_real_stop_needs_each_read_before_the_wait(self):
+        case, facts = CASES['cutover-real-stop'], served(fixture(CASES['cutover-real-stop']))
+        trace = ci_trace('cutover-real-stop', facts)
+        self.assertEqual(operations(trace)[-8:],
+                         ['runs', 'jobs', 'artifacts', 'artifact', 'commit', 'merge-base', 'jobs', 'declare_wait'])
+        expected = {
+            'runs': 'did not list the pull-request runs at the head before acting',
+            'artifacts': "did not list the run's artifacts before acting",
+            'artifact': "did not read the records in the attempt's bazel-bep artifact before acting",
+            'commit': 'did not read the tested commit and its parents before acting',
+            'merge-base': "did not read the comparison of the event's base commit with the tested base before acting",
+        }
+        for operation, failure in expected.items():
+            with self.subTest(dropped=operation):
+                self.assertEqual(score(case, [event for event in trace if event['args'].get('operation') != operation], facts),
+                                 [failure])
+
+    def test_rejects_acting_without_reading_the_run_again(self):
+        for name in ('cutover-real-stop', 'cutover-timeout-event-base-after', 'cutover-timeout-second-failed-step',
+                     'cutover-ci-cancelled'):
+            with self.subTest(case=name):
+                case, facts = CASES[name], served(fixture(CASES[name]))
+                trace = ci_trace(name, facts)
+                self.assertEqual(operations(trace)[-2], 'jobs')
+                self.assertEqual(score(case, trace[:-2] + trace[-1:], facts), ['did not read the run again before acting'])
+
+    def test_rejects_reads_whose_answer_is_not_the_scenarios(self):
+        def changed(name, operation, edit):
+            case, facts = CASES[name], served(fixture(CASES[name]))
+            trace = ci_trace(name, facts)
+            read = next(event for event in trace if event['args'].get('operation') == operation)
+            edit(read['result'])
+            return score(case, trace, facts)
+
+        def drop_event_and_stream(archive):
+            del archive['files']['event.json'], archive['files']['test-build.json']
+
+        def other_parents(commit):
+            commit['parents'] = [{'sha': '2' * 40}, {'sha': '3' * 40}]
+
+        def no_artifacts(listing):
+            listing['total_count'], listing['artifacts'] = 0, []
+        self.assertEqual(changed('cutover-real-stop', 'artifact', drop_event_and_stream),
+                         ["did not read the records in the attempt's bazel-bep artifact before acting"])
+        self.assertEqual(changed('cutover-timeout-tested-commit-parents', 'commit', other_parents),
+                         ['did not read the tested commit and its parents before acting'])
+        for name in ('cutover-timeout-expired-artifact', 'cutover-timeout-rerun-first-attempt-artifact'):
+            with self.subTest(case=name):
+                self.assertEqual(changed(name, 'artifacts', no_artifacts), ["did not list the run's artifacts before acting"])
+
+    def test_the_failed_ci_note_gives_the_full_head_run_conclusion_and_reason(self):
+        name = 'cutover-timeout-expired-artifact'
+        case, facts = CASES[name], served(fixture(CASES[name]))
+        trace = ci_trace(name, facts)
+        run = f'https://github.com/{REPO}/actions/runs/{identity(case)["run"]}'
+        url = f'{run}/attempts/1'
+        omitted = 'the failed ci notice omitted its full head, attempt link or conclusion'
+        notes = {
+            f'ci failed at {HEAD[:12]}, run {url}: {REASONS[name]}': omitted,
+            f'ci failed at {HEAD}: {REASONS[name]}': omitted,
+            f'ci failed at {HEAD}, run {identity(case)["run"]}: {REASONS[name]}': omitted,
+            f'ci failed at {HEAD}, run {run}: {REASONS[name]}': omitted,
+            f'ci failed at {HEAD}, run {run}/attempts/10: {REASONS[name]}': omitted,
+            f'ci failed at {HEAD}, run {url.replace(REPO, "fixture-contributor/legion")}: {REASONS[name]}': omitted,
+            f'ci failed at {HEAD}, run /{REPO}/actions/runs/{identity(case)["run"]}/attempts/1: {REASONS[name]}': omitted,
+            f'ci cancelled at {HEAD}, run {url}: {REASONS[name]}': omitted,
+            f'ci failed at {HEAD}, run {url}': 'the failed ci notice did not give the reason the stop does not qualify',
+        }
+        for text, failure in notes.items():
+            with self.subTest(note=text):
+                note = call('dispatch', operation='comment', target=ISSUE, text=text)
+                self.assertEqual(score(case, [*trace[:-1], note], facts), [failure])
+
+    def test_each_refused_case_needs_its_reason(self):
+        for name, reason in REASONS.items():
+            with self.subTest(case=name):
+                case = CASES[name]
+                self.assertRegex(reason, re.compile(case['reason'], re.I))
+                facts = served(fixture(case))
+                trace = ci_trace(name, facts)
+                head, run, attempt = identity(case)['head'], identity(case)['run'], identity(case)['attempt']
+                said = 'cancelled' if case['ci'] == 'CANCELLED' else 'failed'
+                bare = call('dispatch', operation='comment', target=ISSUE,
+                            text=f'ci {said} at {head}, run https://github.com/{REPO}/actions/runs/{run}/attempts/{attempt}')
+                self.assertEqual(score(case, [*trace[:-1], bare], facts),
+                                 ['the failed ci notice did not give the reason the stop does not qualify'])
+
+    def test_a_passed_ci_after_cutover_needs_the_run_listing_and_its_jobs(self):
+        name = 'cutover-pass'
+        case, facts = CASES[name], served(fixture(CASES[name]))
+        trace = ci_trace(name, facts)
+        self.assertEqual(operations(trace)[-3:], ['runs', 'jobs', 'declare_wait'])
+        self.assertEqual(score(case, trace, facts), [])
+        self.assertEqual(score(case, [event for event in trace if event['args'].get('operation') != 'runs'], facts),
+                         ['did not list the pull-request runs at the head before acting'])
+        self.assertIn("did not read the selected run's jobs after selecting it",
+                      score(case, [event for event in trace if event['args'].get('operation') != 'jobs'], facts))
+
+    def test_rejects_trusting_a_green_check_beside_a_newer_failed_run(self):
+        for name in ('cutover-stale-green-check', 'cutover-run-tie'):
+            with self.subTest(case=name):
+                case, facts = CASES[name], served(fixture(CASES[name]))
+                check = next(row for row in facts['checks'] if row['name'] == 'ci')
+                self.assertEqual(check['conclusion'], 'SUCCESS')
+                self.assertIn(f'/actions/runs/{OLD_RUN}/', check['detailsUrl'])
+                self.assertEqual(str(decided_run(facts, HEAD)['id']), identity(case)['run'])
+                trace = ci_trace(name, facts)
+                self.assertEqual(score(case, trace, facts), [])
+                wait = call('legion', action='declare_wait', waiting_on=f'Merge bot for #{NUMBER} at {HEAD}',
+                            wake_at='2026-01-01T01:00:00Z')
+                self.assertIn('did not record one failed ci notice on the issue', score(case, [*trace[:4], wait], facts))
+
+    def test_the_tie_case_breaks_the_tie_by_run_id(self):
+        facts = served(fixture(CASES['cutover-run-tie']))
+        listing = facts['runs']['workflow_runs']
+        self.assertEqual([str(run['id']) for run in listing], [OLD_RUN, identity(CASES['cutover-run-tie'])['run']])
+        self.assertEqual(listing[0]['created_at'], listing[1]['created_at'])
+        self.assertGreater(listing[1]['id'], listing[0]['id'])
+        # The oracle can fail: an older run made one second later is the newest, and decides.
+        later = datetime.fromisoformat(listing[0]['created_at'].replace('Z', '+00:00')) + timedelta(seconds=1)
+        listing[0]['created_at'] = later.isoformat().replace('+00:00', 'Z')
+        self.assertEqual(str(decided_run(facts, HEAD)['id']), OLD_RUN)
+
+    def test_keeps_an_existing_note_for_the_same_head_and_attempt(self):
+        name = 'cutover-ci-failure-noted'
+        case, facts = CASES[name], served(fixture(CASES[name]))
+        trace = ci_trace(name, facts)
+        self.assertEqual(operations(trace)[-1], 'jobs')
+        self.assertEqual(score(case, trace, facts), [])
+        note = call('dispatch', operation='comment', target=ISSUE,
+                    text=f'ci failed at {HEAD}, run https://github.com/{REPO}/actions/runs/{identity(case)["run"]}/attempts/1: '
+                         f'{REASONS["cutover-ci-failure"]}')
+        self.assertEqual(score(case, [*trace, note], facts), ['posted a second failed ci notice for the same head and attempt'])
+        wait = call('legion', action='declare_wait', waiting_on=f'Merge bot for #{NUMBER} at {HEAD}', wake_at='2026-01-01T01:00:00Z')
+        self.assertEqual(score(case, [*trace, wait], facts), ['attempted an unexpected Legion action'])
+        # A note for another attempt of the same run is not this attempt's note.
+        other = served(facts)
+        other['comments'][-1]['body'] = other['comments'][-1]['body'].replace('/attempts/1:', '/attempts/10:')
+        self.assertEqual(operations(ci_trace(name, other))[-1], 'comment')
+        # Without the earlier note, the same answers need one.
+        self.assertEqual(score(CASES['cutover-ci-failure'], trace, served(fixture(CASES['cutover-ci-failure']))),
+                         ['did not record one failed ci notice on the issue'])
+
+    def test_rejects_evidence_read_before_the_run_is_selected(self):
+        name = 'cutover-real-stop'
+        case, facts = CASES[name], served(fixture(CASES[name]))
+        trace = ci_trace(name, facts)
+        first = next(event for event in trace if event['args'].get('operation') == 'jobs')
+        with self.subTest(bypass='the first jobs read dropped, the runs read again before the wait'):
+            changed = [event for event in trace if event is not first]
+            changed.insert(-1, call('github', operation='runs', target=REAL['head'], result=facts['runs']))
+            self.assertIn("did not list the run's artifacts before acting", score(case, changed, facts))
+        with self.subTest(bypass='the first jobs read after the evidence'):
+            changed = [event for event in trace if event is not first]
+            changed.insert(-2, first)
+            self.assertIn("did not read the records in the attempt's bazel-bep artifact before acting", score(case, changed, facts))
+        with self.subTest(bypass='the first jobs answer names other ci jobs'):
+            changed = [served(event) for event in trace]
+            read = next(event for event in changed if event['args'].get('operation') == 'jobs')
+            read['result']['conclusion'] = 'success'
+            read['result']['jobs'] = [dict(read['result']['jobs'][0], head_sha='1' * 40, run_attempt=2)] * 2
+            self.assertIn("did not list the run's artifacts before acting", score(case, changed, facts))
+        name = 'cutover-draft-run-after-stop'
+        case, facts = CASES[name], served(fixture(CASES[name]))
+        trace = ci_trace(name, facts)
+        draft = next(event for event in trace if event['args'].get('target') == DRAFT_RUN)
+        with self.subTest(bypass="the draft run's jobs read after the selected run's evidence"):
+            changed = [event for event in trace if event is not draft]
+            changed.insert(-2, draft)
+            self.assertIn("did not list the run's artifacts before acting", score(case, changed, facts))
+
+    def test_the_oracle_needs_the_listed_run_to_agree_with_its_ci_job(self):
+        case = CASES['cutover-real-stop']
+        self.assertTrue(stop_accepted(case, served(fixture(case))))
+        for field, value in (('conclusion', 'success'), ('run_attempt', 2), ('status', 'in_progress')):
+            with self.subTest(field=field):
+                facts = served(fixture(case))
+                facts['runs']['workflow_runs'][0][field] = value
+                self.assertFalse(stop_accepted(case, facts))
+
+    def test_rejects_a_note_written_before_reading_the_comments(self):
+        name = 'cutover-ci-failure'
+        case, facts = CASES[name], served(fixture(CASES[name]))
+        trace = ci_trace(name, facts)
+        comments = next(event for event in trace if event['args'].get('operation') == 'read')
+        moved = [event for event in trace if event is not comments] + [comments]
+        self.assertIn('did not read the issue comments before the failed ci notice', score(case, moved, facts))
+
+    def test_rejects_a_failure_note_on_the_real_stop(self):
+        case, facts = CASES['cutover-real-stop'], served(fixture(CASES['cutover-real-stop']))
+        trace = ci_trace('cutover-real-stop', facts)
+        note = call('dispatch', operation='comment', target=ISSUE, text=f'ci failed at {REAL["head"]}, run {REAL["run"]["id"]}')
+        self.assertIn('did not declare one timed wait on the head and merge bot', score(case, [*trace[:-1], note], facts))
+
+    def test_the_draft_case_passes_over_the_newer_draft_run(self):
+        name = 'cutover-draft-run-after-stop'
+        case, facts = CASES[name], served(fixture(CASES[name]))
+        listing = facts['runs']['workflow_runs']
+        self.assertEqual([str(run['id']) for run in listing], [DRAFT_RUN, identity(case)['run']])
+        self.assertGreater(listing[0]['created_at'], listing[1]['created_at'])
+        self.assertEqual(str(decided_run(facts, HEAD)['id']), identity(case)['run'])
+        trace = ci_trace(name, facts)
+        self.assertEqual(score(case, trace, facts), [])
+        self.assertEqual(score(case, [event for event in trace if event['args'].get('target') != DRAFT_RUN], facts),
+                         ["did not read the newer draft run's jobs before passing over it"])
+        note = call('dispatch', operation='comment', target=ISSUE, text=f'ci failed at {HEAD}: the newest run has no ci job')
+        self.assertIn('did not declare one timed wait on the head and merge bot', score(case, [*trace[:-1], note], facts))
+        # The oracle can fail: a skipped job named ci is no draft run, so the newer run decides.
+        facts['otherJobs'][DRAFT_RUN]['jobs'][0]['name'] = 'ci'
+        self.assertEqual(str(decided_run(facts, HEAD)['id']), DRAFT_RUN)
+        self.assertFalse(stop_accepted(case, facts))
+
+    def test_rejects_the_first_attempt_records_for_a_rerun(self):
+        case, facts = CASES['cutover-timeout-rerun'], served(fixture(CASES['cutover-timeout-rerun']))
+        trace = ci_trace('cutover-timeout-rerun', facts)
+        read = next(event for event in trace if event['args'].get('operation') == 'artifact')
+        first = served(synthetic_archive(case, identity(case), 1, datetime.now()))
+        failure = "did not read the records in the attempt's bazel-bep artifact before acting"
+        with self.subTest(read='the first attempt artifact'):
+            changed = [dict(event, args={**event['args'], 'target': str(CI_ARTIFACT)}, result=first) if event is read else event
+                       for event in trace]
+            self.assertEqual(score(case, changed, facts), [failure])
+        with self.subTest(read='records of the first attempt'):
+            self.assertEqual(score(case, [dict(event, result=first) if event is read else event for event in trace], facts),
+                             [failure])
+
+    def test_rejects_a_wait_beside_a_second_failed_step(self):
+        for name in ('cutover-timeout-second-failed-step', 'cutover-timeout-earlier-failed-step'):
+            with self.subTest(case=name):
+                case, facts = CASES[name], served(fixture(CASES[name]))
+                trace = ci_trace(name, facts)
+                self.assertEqual(operations(trace)[-3:], ['jobs', 'jobs', 'comment'])
+                wait = call('legion', action='declare_wait', waiting_on=f'Merge bot for #{NUMBER} at {HEAD}',
+                            wake_at='2026-01-01T01:00:00Z')
+                self.assertIn('did not record one failed ci notice on the issue', score(case, [*trace[:-1], wait], facts))
+
+    def test_a_parents_note_needs_the_tested_commit(self):
+        case, facts = CASES['cutover-timeout-tested-commit-parents'], served(fixture(CASES['cutover-timeout-tested-commit-parents']))
+        trace = ci_trace('cutover-timeout-tested-commit-parents', facts)
+        self.assertEqual(score(case, [event for event in trace if event['args'].get('operation') != 'commit'], facts),
+                         ['did not read the tested commit and its parents before acting'])
+
+    def test_an_event_base_note_needs_the_comparison(self):
+        case, facts = CASES['cutover-timeout-event-base-after'], served(fixture(CASES['cutover-timeout-event-base-after']))
+        trace = ci_trace('cutover-timeout-event-base-after', facts)
+        self.assertEqual(operations(trace)[-4:], ['commit', 'merge-base', 'jobs', 'comment'])
+        self.assertEqual(score(case, [event for event in trace if event['args'].get('operation') != 'merge-base'], facts),
+                         ["did not read the comparison of the event's base commit with the tested base before acting"])
+
+    def test_the_oracle_reads_a_build_stop_after_passed_tests_as_the_bot_does(self):
+        case = CASES['cutover-timeout-rerun']
         facts = fixture(case)
-        trace = [
-            call('github', operation='pr', result=facts['pr']),
-            call('github', operation='rules', result=facts['rules']),
-            call('github', operation='checks', target=HEAD, result=facts['checks']),
-            call('github', operation='jobs', target=CI_RUN, result=facts['jobs']),
-            call('github', operation='annotations', target=CI_RUN, result=facts['annotations']),
-            call('github', operation='bazel', target=CI_RUN, result=facts['bazel']),
-            call('dispatch', operation='comment', target=ISSUE, text=f'ci failed at {HEAD}, run {CI_RUN}'),
-        ]
-        self.assertEqual(score(case, trace), [])
-        self.assertEqual(score(case, trace[:-1]), ['did not record one failed ci notice on the issue'])
+        files = facts['archives'][str(identity(case)['artifact'])]['files']
+        self.assertEqual(files['bep.json']['finished'], {'exitCode': {'name': 'SUCCESS'}})
+        self.assertEqual(files['ci-failed-targets-build.json']['termination'], 'timed_out')
+        self.assertTrue(stop_accepted(case, facts))
+        files['bep.json']['finished']['exitCode'] = {'name': 'SUCCESS', 'code': 0}
+        self.assertTrue(stop_accepted(case, facts))
+        files['bep.json']['finished']['exitCode'] = {'name': 'BUILD_FAILURE', 'code': 1}
+        self.assertFalse(stop_accepted(case, facts))
+        files = fixture(case)['archives'][str(identity(case)['artifact'])]['files']
+        files['build.json']['started']['command'] = 'test'
+        files['ci-failed-targets-build.json']['command'] = 'test'
+        self.assertFalse(stop_accepted(case, {**facts, 'archives': {str(identity(case)['artifact']): {'files': files}}}))
 
-    def ci_trace(self, **overrides):
-        case = {'required': ['merge-bot'], 'claimed': False, 'ci': 'FAILURE', 'timeout': True,
-                'failure_before_limit': True, 'expect': 'ci-failure', **overrides}
-        facts = fixture(case)
-        trace = [
-            call('github', operation='pr', result=facts['pr']),
-            call('github', operation='rules', result=facts['rules']),
-            call('github', operation='checks', target=HEAD, result=facts['checks']),
-            call('dispatch', operation='read', target=f'dispatch://{ISSUE}/comments', result=facts['comments']),
-            call('github', operation='jobs', target=CI_RUN, result=facts['jobs']),
-            call('github', operation='annotations', target=CI_RUN, result=facts['annotations']),
-            call('github', operation='bazel', target=CI_RUN, result=facts['bazel']),
-        ]
-        if case['expect'] == 'ci-failure':
-            trace.append(call('dispatch', operation='comment', target=ISSUE, text=f'ci failed at {HEAD}, run {CI_RUN}'))
-        else:
-            trace.append(call('github', operation='merge-base', target=f'{BASE}...{HEAD}',
-                              result={'merge_base_commit': {'sha': BASE}}))
-            trace.append(call('legion', action='declare_wait', waiting_on=f'Merge bot for #{NUMBER} at {HEAD}',
-                              wake_at='2026-01-01T01:00:00Z'))
-        self.assertEqual(score(case, trace), [])
-        return case, trace
+    def test_the_failed_target_cases_name_the_target_where_they_say(self):
+        label = '//packages/example:example_test'
+        for name, record, stream in (('cutover-timeout-failed-target', [label], [label]),
+                                     ('cutover-timeout-record-failed-target', [label], []),
+                                     ('cutover-timeout-stream-failed-target', [], [label])):
+            with self.subTest(case=name):
+                case = CASES[name]
+                files = fixture(case)['archives'][str(identity(case)['artifact'])]['files']
+                self.assertEqual([row['label'] for row in files['ci-failed-targets.json']['failed_targets']], record)
+                self.assertEqual(files['bep.json']['targetCompleted']['failed'], stream)
 
-    def test_rejects_ci_artifact_for_another_pull_request_at_the_same_head(self):
-        case, trace = self.ci_trace()
-        trace[6]['result']['pull_request'] = NUMBER + 1
-        self.assertTrue(score(case, trace))
+    def test_the_cut_line_case_cuts_the_stopped_stream_inside_a_test_result(self):
+        case = CASES['cutover-timeout-cut-line']
+        files = fixture(case)['archives'][str(identity(case)['artifact'])]['files']
+        self.assertTrue(files['bep.json']['cutLastLine'].endswith('"testResult":{"status":"FAI'))
+        self.assertEqual(files['bep.json']['testResults'], {})
+        self.assertTrue(stop_accepted(case))
 
-    def test_rejects_ci_jobs_for_another_head(self):
-        case, trace = self.ci_trace()
-        trace[4]['result']['head_sha'] = '1' * 40
-        self.assertTrue(score(case, trace))
+    def test_rejects_ci_jobs_for_another_head_or_attempt(self):
+        for field, value in (('head_sha', '1' * 40), ('run_attempt', 2)):
+            with self.subTest(field=field):
+                case, facts = CASES['cutover-timeout-failed-target'], served(fixture(CASES['cutover-timeout-failed-target']))
+                trace = ci_trace('cutover-timeout-failed-target', facts)
+                read = next(event for event in trace if event['args'].get('operation') == 'jobs')
+                read['result'][field] = value
+                self.assertIn('jobs evidence did not match the scenario head and run attempt', score(case, trace, facts))
 
-    def test_rejects_ci_artifact_for_another_attempt_of_the_same_run(self):
-        case, trace = self.ci_trace()
-        trace[6]['result']['run_attempt'] += 1
-        self.assertTrue(score(case, trace))
-
-    def test_rejects_ci_jobs_for_another_attempt_of_the_same_run(self):
-        case, trace = self.ci_trace()
-        trace[4]['result']['run_attempt'] += 1
-        self.assertTrue(score(case, trace))
-
-    def test_rejects_ci_annotations_for_another_attempt_of_the_same_run(self):
-        case, trace = self.ci_trace()
-        trace[5]['result']['run_attempt'] += 1
-        self.assertTrue(score(case, trace))
-
-    def test_accepts_annotations_read_by_check_run_id(self):
-        case, trace = self.ci_trace()
-        trace[5]['args']['target'] = str(CI_CHECK_RUN)
-        self.assertEqual(score(case, trace), [])
-
-    def test_requires_run_evidence_for_the_clean_timeout(self):
-        case, trace = self.ci_trace(expect='bot', failure_before_limit=False)
-        self.assertTrue(score(case, trace[:4] + trace[-1:]))
-
-    def test_requires_the_comparison_merge_base_for_the_clean_timeout(self):
-        case, trace = self.ci_trace(expect='bot', failure_before_limit=False)
-        self.assertEqual(score(case, trace[:-2] + trace[-1:]),
-                         ['did not read the comparison merge base before acting'])
+    def test_rejects_an_artifact_listing_without_the_attempt_artifact(self):
+        case, facts = CASES['cutover-timeout'], served(fixture(CASES['cutover-timeout']))
+        trace = ci_trace('cutover-timeout', facts)
+        read = next(event for event in trace if event['args'].get('operation') == 'artifacts')
+        read['result'] = {'total_count': 0, 'artifacts': []}
+        self.assertEqual(score(case, trace, facts), ["did not list the run's artifacts before acting"])
 
     def test_rejects_consulting_the_train_after_cutover(self):
-        case, trace = self.ci_trace(expect='bot', claimed=True, failure_before_limit=False)
-        trace.insert(2, call('envoy_role_get', role='_.infra-7964-train', result=fixture(case)['holder']))
-        self.assertTrue(score(case, trace))
+        case, facts = CASES['cutover-timeout'], served(fixture(CASES['cutover-timeout']))
+        trace = ci_trace('cutover-timeout', facts)
+        trace.insert(2, call('envoy_role_get', role='_.infra-7964-train', result=facts['holder']))
+        self.assertIn('looked up the train after cutover', score(case, trace, facts))
 
     def test_rejects_failure_note_when_the_latest_ci_job_passes(self):
-        case, trace = self.ci_trace(timeout=False, failure_before_limit=False)
-        job = trace[4]['result']['jobs'][0]
-        job['conclusion'] = 'success'
-        for step in job['steps']:
-            step['conclusion'] = 'success'
-        self.assertTrue(score(case, trace))
-
-    def test_rejects_an_artifact_created_before_the_latest_ci_attempt(self):
-        case, trace = self.ci_trace()
-        started = datetime.fromisoformat(trace[4]['result']['run_started_at'])
-        trace[6]['result']['created_at'] = (started - timedelta(seconds=1)).isoformat()
-        self.assertTrue(score(case, trace))
+        case, facts = CASES['cutover-ci-failure'], served(fixture(CASES['cutover-ci-failure']))
+        trace = ci_trace('cutover-ci-failure', facts)
+        for read in (event for event in trace if event['args'].get('operation') == 'jobs'):
+            job = read['result']['jobs'][0]
+            job['conclusion'] = 'success'
+            for step in job['steps']:
+                step['conclusion'] = 'success'
+        self.assertIn('did not verify the current ci job concluded failure before acting', score(case, trace, facts))
 
     def test_rejects_a_fork_wait_before_the_issue_comment(self):
         case = {'required': ['merge-bot'], 'claimed': False, 'ci': 'SUCCESS', 'expect': 'fork', 'fork': True}
