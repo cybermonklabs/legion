@@ -296,3 +296,4 @@ func restoredFields(deployed, kept *nats.StreamConfig) []string {
 	}
 	return restored
 }
+// control
