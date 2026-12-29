@@ -74,21 +74,31 @@ LAKE = {
 }
 
 
+# The variables of this session that a build of a trial gets, beside those its caller names. The others stay out, so that a
+# trial gives the same answer in every session, and nothing of the session gets into its store.
+KEEP = ("TMPDIR", "LANG", "USER")
+
+
+def settings(*also, **more):
+    """The environment of a build: the short list, those of `also` that this session has, and `more`. Every script that starts
+    a build takes its environment from here."""
+    return {name: os.environ[name] for name in KEEP + also if name in os.environ} | more
+
+
 class Builds:
     def __init__(self, options, work=None):
         self.work = pathlib.Path(work or options.work).resolve()
         self.toolchain = pathlib.Path(options.toolchain).resolve()
         self.wrap = options.wrap.split() if options.wrap else []
         self.jobs = str(options.jobs)
-        keep = ("TMPDIR", "LANG", "USER")
-        self.env = {k: os.environ[k] for k in keep if k in os.environ} | {
-            "HOME": str(self.work),
-            "PATH": f"{self.toolchain}/bin:/usr/local/bin:/usr/bin:/bin",
-            "LEAN_SYSROOT": str(self.toolchain),
-            "LAKE_ARTIFACT_CACHE": "false",
+        self.env = settings(
+            HOME=str(self.work),
+            PATH=f"{self.toolchain}/bin:/usr/local/bin:/usr/bin:/bin",
+            LEAN_SYSROOT=str(self.toolchain),
+            LAKE_ARTIFACT_CACHE="false",
             # else the first compile of a module records nothing to decide by
-            "LAKE_USAGE_FIRST_QUESTIONS": "1",
-        }
+            LAKE_USAGE_FIRST_QUESTIONS="1",
+        )
 
     def run(self, command, cwd, env):
         began = time.monotonic()
