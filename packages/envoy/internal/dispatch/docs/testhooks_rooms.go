@@ -512,7 +512,6 @@ func (h *testHooks) awaitPersistenceHold(ctx context.Context, artifactID string)
 		case <-timer.C:
 		case <-flushed:
 			timer.Stop()
-			return
 		case <-ctx.Done():
 			timer.Stop()
 			return
