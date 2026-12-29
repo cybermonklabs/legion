@@ -9,7 +9,11 @@ import {
   page,
   Rig,
   reconnect,
+  STORED,
+  saveAll,
+  saves,
   session,
+  withOptions,
 } from "../../test/native/session-bench";
 import { hasEnded } from "../native/session";
 
@@ -108,6 +112,26 @@ test("EN3: end after close sends its list end without another presence end", () 
     request: { end: true, list_id: "list1" },
   });
   expect(rig.acts.filter((act) => act.kind === "end-presence")).toHaveLength(1);
+});
+
+test("EN3: the host keeps its saved list over the session's own end, and the next start names it", () => {
+  const rig = new Rig().event({ kind: "up" }).run();
+  rig.answer("list", { ...STORED, list: { ...list, list_seq: 12n, topics: ["T"] } });
+  saveAll(rig);
+  rig.answer("mail", page());
+  ack(rig);
+  rig.event({ kind: "end", withinMs: 5000 }).run();
+  rig.answer("list", { status: "ended" }).event({ kind: "presence-ended" }).run();
+  expect(hasEnded(rig.state, rig.now)).toBe(true);
+  const news = saves(rig).map((save) => save.news);
+  expect(news.some(({ followsGone }) => followsGone)).toBe(false);
+  const savedList = news.flatMap(({ list: saved }) => (saved === undefined ? [] : [saved])).at(-1);
+  if (savedList === undefined) throw new Error("the host has no list");
+  const next = withOptions({ changes: [], isNew: false, savedList });
+  next.event({ kind: "up" }).run();
+  expect(next.last("list").request).toMatchObject({
+    request: { start: true, base: { log_id: "l1", list_seq: 12n } },
+  });
 });
 
 test("EN3: list end repeats quickly and any outstanding try can answer it", () => {
