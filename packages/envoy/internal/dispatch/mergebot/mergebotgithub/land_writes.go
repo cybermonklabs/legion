@@ -32,9 +32,12 @@ func NewLandWrites(client *githubapp.Client, pool *store.Pool, grants brokertoke
 func (w LandWrites) PostCheck(ctx context.Context, repo string, post githubapp.CheckRunPost) (int64, error) {
 	call, err := w.checksWrite(ctx, repo)
 	if err != nil {
-		return 0, err
+		return 0, &mergebot.CheckPostNotSent{Cause: err}
 	}
 	id, err := w.client.CreateCheckRun(call.ctx, call.grant.Placeholder, call.owner, call.name, post)
+	if notSent(err) {
+		return 0, &mergebot.CheckPostNotSent{Cause: call.failure(err)}
+	}
 	return id, call.failure(err)
 }
 
@@ -63,21 +66,31 @@ func (w LandWrites) SquashMerge(ctx context.Context, repo string, number int, he
 		return "", err
 	}
 	commit, err := w.client.SquashMergePullRequest(call.ctx, call.grant.Placeholder, call.owner, call.name, number, head, message)
+	if proxyRefusedBeforeForwarding(err) {
+		return "", &mergebot.MergeNotSent{Reason: call.grant.Redact(err.Error())}
+	}
 	return commit, call.mergeFailure(err)
 }
 
 // MergeStack asks GitHub to merge the stack with the land profile. A call that never reached
 // GitHub answers a *mergebot.MergeNotSent: its grant was not taken, or notSent reads its error so.
-func (w LandWrites) MergeStack(ctx context.Context, repo string, top int, head string, workflows bool) (string, error) {
+func (w LandWrites) MergeStack(ctx context.Context, repo string, top int, head, message string, workflows bool) (string, error) {
 	call, err := w.mergeCall(ctx, repo, workflows)
 	if err != nil {
 		return "", &mergebot.MergeNotSent{Reason: err.Error()}
 	}
-	request, err := w.client.MergePullRequestAsync(call.ctx, call.grant.Placeholder, call.owner, call.name, top, head)
+	request, err := w.client.MergePullRequestAsync(call.ctx, call.grant.Placeholder, call.owner, call.name, top, head, message)
 	if notSent(err) {
 		return "", &mergebot.MergeNotSent{Reason: call.grant.Redact(err.Error())}
 	}
 	return request, call.mergeFailure(err)
+}
+
+func proxyRefusedBeforeForwarding(err error) bool {
+	var status *githubapp.StatusError
+	var tunnel *brokertokens.TunnelRefused
+	return errors.As(err, &tunnel) ||
+		errors.As(err, &status) && status.Status == http.StatusProxyAuthRequired && status.ProxyNotForwarded
 }
 
 func notSent(err error) bool {

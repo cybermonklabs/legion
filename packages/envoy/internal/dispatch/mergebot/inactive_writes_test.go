@@ -66,7 +66,7 @@ func (w *modeWritePaths) SquashMerge(context.Context, string, int, string, strin
 	w.requests = append(w.requests, "merge")
 	return "", errors.New("the mode test merges nothing")
 }
-func (w *modeWritePaths) MergeStack(context.Context, string, int, string, bool) (string, error) {
+func (w *modeWritePaths) MergeStack(context.Context, string, int, string, string, bool) (string, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.requests = append(w.requests, "merge-async")

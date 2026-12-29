@@ -16,7 +16,8 @@ Closing a test server can refuse a new connection or reset one the server alread
 
 `packages/envoy/cmd/cipherd`'s tests share one process-owned clone of the concrete default transport and one client on it.
 `TestMain` closes the clone's idle connections after `cmdtest.Main` returns, before exiting.
-The default itself stays unchanged and concrete because production client setup reads it as a `*http.Transport`.
+The default itself stays concrete because production client setup reads it as a `*http.Transport`.
+One serial test, `TestClientCheckRunsWithNoGiveUpSet`, replaces it while it runs: its transport answers the test's own issuer and hands every other request to the default.
 The plain broker client, DPoP wrapper, pod clients and front proxy all use that owned pool.
 Requests to a broker use the shared wait bound (`testwait.Context(t)`, or `testwait.GiveUpAt(t)` with per-call cancellation inside polling helpers) through header waits and body reads, unless they already have a stricter explicit bound.
 

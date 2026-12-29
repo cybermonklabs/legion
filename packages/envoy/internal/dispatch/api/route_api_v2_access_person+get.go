@@ -9,7 +9,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/access/person", Auth: authBearer,
+		Method: http.MethodGet, Pattern: "/access/person", Caller: callerRule{Kind: callerAccessAccount},
 		Sight: sightOpenOnly,
 		Description: "Read the member kind of the person ?person= names (full, restricted, or none for a person Dispatch " +
 			"holds no row of), the database time the answer rests on, and held, false, since this Dispatch holds no " +

@@ -2,6 +2,7 @@ package mergebot
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -19,14 +20,13 @@ const (
 	// BuildJobUnknown is a create whose outcome is unknown. A Job of that name and token is not
 	// Dispatch's, so its run has no result, and Dispatch never deletes it.
 	BuildJobUnknown = "job_create_unknown"
-	// BuildJobAdmitted records the Workload's admission and the worker it names.
+	// BuildJobAdmitted records the manager Workload's admission time.
 	BuildJobAdmitted = "job_admitted"
-	// BuildJobWorker binds the UID of the worker's copy of the Job, after its token was checked.
+	// BuildJobWorker is a historical worker Job observation.
 	BuildJobWorker = "job_worker"
-	// BuildPodSeen is Dispatch's own witness of a pod of the worker Job: name, UID and owner UID.
+	// BuildPodSeen is a historical worker Pod observation.
 	BuildPodSeen = "pod_seen"
-	// BuildPodEnd is a pod's end, recorded before Kueue deletes the pod: phase, the end of each
-	// container, with its exit code and termination message.
+	// BuildPodEnd is a historical worker Pod termination observation.
 	BuildPodEnd = "pod_end"
 	// BuildJobLost says why a Job has no result.
 	BuildJobLost = "job_lost"
@@ -38,8 +38,15 @@ const (
 	BuildResult = "result"
 	// BuildEvidence is one Job's evidence that a result took: its manifest's digest, each object
 	// with its generation and digest, and a part's Bazel exit.
-	BuildEvidence = "evidence"
+	BuildEvidence   = "evidence"
+	BuildMainIntent = "main_intent"
 )
+
+// BuildEventKinds is every kind the journal stores, which its column's check lists.
+var BuildEventKinds = []string{
+	BuildJobIntent, BuildJobCreated, BuildJobUnknown, BuildJobAdmitted, BuildJobWorker,
+	BuildPodSeen, BuildPodEnd, BuildJobLost, BuildJobDeleted, BuildRefusal, BuildResult, BuildEvidence, BuildMainIntent,
+}
 
 // BuildObjectRef is one object of a Job's manifest.
 type BuildObjectRef struct {
@@ -56,6 +63,14 @@ type BuildFailedPart struct {
 	DecodeError string             `json:"decode_error,omitempty"`
 }
 
+// BuildRunRef identifies one accepted launch in the build-service journal.
+type BuildRunRef struct {
+	Staging uuid.UUID `json:"staging"`
+	Push    int       `json:"push"`
+}
+
+func (r BuildRunRef) valid() bool { return r.Staging != uuid.Nil && r.Push > 0 }
+
 // Roles of a build-service Job.
 const (
 	BuildRolePlan = "plan"
@@ -65,58 +80,67 @@ const (
 // BuildEvent is one event of the build-service tester's journal. Repo, Staging and Push name the
 // run; a refusal can name no run.
 type BuildEvent struct {
-	Repo        string
-	Staging     uuid.UUID
-	Push        int
-	Kind        string
-	Job         string
-	Token       string            `json:",omitempty"`
-	Role        string            `json:",omitempty"`
-	Part        int               `json:",omitempty"`
-	Arch        string            `json:",omitempty"`
-	UID         string            `json:",omitempty"`
-	Worker      string            `json:",omitempty"`
-	Pod         *BuildPod         `json:",omitempty"`
-	Reason      string            `json:",omitempty"`
-	Result      string            `json:",omitempty"`
-	Labels      map[string]string `json:",omitempty"`
-	Digest      string            `json:",omitempty"`
-	Objects     []BuildObjectRef  `json:",omitempty"`
-	GroupExit   string            `json:",omitempty"`
-	FailedParts []BuildFailedPart `json:",omitempty"`
-	At          time.Time
-	RecordedAt  time.Time `json:"-"`
+	Repo                string
+	Staging             uuid.UUID
+	Push                int
+	Kind                string
+	Job                 string
+	Name                string            `json:",omitempty"`
+	Token               string            `json:",omitempty"`
+	Role                string            `json:",omitempty"`
+	Part                int               `json:",omitempty"`
+	Arch                string            `json:",omitempty"`
+	UID                 string            `json:",omitempty"`
+	Worker              string            `json:",omitempty"`
+	Pod                 *BuildPod         `json:",omitempty"`
+	Reason              string            `json:",omitempty"`
+	Result              string            `json:",omitempty"`
+	Labels              map[string]string `json:",omitempty"`
+	Digest              string            `json:",omitempty"`
+	Objects             []BuildObjectRef  `json:",omitempty"`
+	GroupExit           string            `json:",omitempty"`
+	FailedParts         []BuildFailedPart `json:",omitempty"`
+	Cause               *Cause            `json:",omitempty"`
+	TargetReportsDigest string            `json:"target_reports_digest,omitempty"`
+	MainCommit          string            `json:"main_commit,omitempty"`
+	MainBase            string            `json:"main_base,omitempty"`
+	MainTree            string            `json:"main_tree,omitempty"`
+	MissingTestOutput   string            `json:"missing_test_output,omitempty"`
+	At                  time.Time
+	RecordedAt          time.Time `json:"-"`
+
+	FailedTargetsURL   string `json:",omitempty"`
+	MainFailureWritten bool   `json:",omitempty"`
 }
+
+var ErrBuildJobIntentExists = errors.New("the plan or part already has a build job intent")
 
 // BuildJournal is the build-service tester's journal.
 type BuildJournal interface {
 	AppendBuildEvent(ctx context.Context, e BuildEvent) error
 	BuildEvents(ctx context.Context, repo string, staging uuid.UUID, push int) ([]BuildEvent, error)
-	BuildJobEvents(ctx context.Context, repo, job string) ([]BuildEvent, error)
+	BuildJobEvents(ctx context.Context, repo, name string) ([]BuildEvent, error)
+	RecordBuildCause(ctx context.Context, e BuildEvent) (Cause, error)
 }
 
 type buildJobState struct {
-	name, token, role, arch string
-	part                    int
-	created                 bool
-	uid                     string
-	unknown                 bool
-	createdAt               time.Time
-	admitted                bool
-	admittedAt              time.Time
-	worker                  string
-	workerUID               string
-	pods                    map[string]BuildPod
-	podOrder                []string
-	ended                   map[string]bool
-	lost                    string
-	deleted                 bool
+	name, jobName, token, role, arch string
+	part                             int
+	created                          bool
+	uid                              string
+	unknown                          bool
+	createdAt                        time.Time
+	admitted                         bool
+	admittedAt                       time.Time
+	lost                             string
+	deleted                          bool
 }
 
 type buildRunState struct {
-	jobs  map[string]*buildJobState
-	order []string
-	lost  string
+	jobs   map[string]*buildJobState
+	order  []string
+	lost   string
+	lostAt time.Time
 }
 
 func (r buildRunState) plan() *buildJobState {
@@ -149,7 +173,7 @@ func foldBuildEvents(events []BuildEvent) buildRunState {
 			if e.Kind != BuildJobIntent {
 				continue
 			}
-			j = &buildJobState{name: e.Job, pods: map[string]BuildPod{}, ended: map[string]bool{}}
+			j = &buildJobState{name: e.Job}
 			r.jobs[e.Job] = j
 			r.order = append(r.order, e.Job)
 		}
@@ -157,30 +181,18 @@ func foldBuildEvents(events []BuildEvent) buildRunState {
 		case BuildJobIntent:
 			j.token, j.role, j.part, j.arch = e.Token, e.Role, e.Part, e.Arch
 		case BuildJobCreated:
-			j.created, j.uid, j.createdAt = true, e.UID, e.At
+			j.created, j.jobName, j.uid, j.createdAt = true, e.Name, e.UID, e.At
 		case BuildJobUnknown:
 			j.unknown = true
 		case BuildJobAdmitted:
-			j.admitted, j.admittedAt, j.worker = true, e.At, e.Worker
-		case BuildJobWorker:
-			j.workerUID = e.UID
-		case BuildPodSeen, BuildPodEnd:
-			if e.Pod == nil {
-				continue
-			}
-			if _, seen := j.pods[e.Pod.UID]; !seen {
-				j.podOrder = append(j.podOrder, e.Pod.UID)
-			}
-			j.pods[e.Pod.UID] = *e.Pod
-			if e.Kind == BuildPodEnd {
-				j.ended[e.Pod.UID] = true
-			}
+			j.admitted, j.admittedAt = true, e.At
 		case BuildJobLost:
 			if j.lost == "" {
 				j.lost = e.Reason
 			}
 			if r.lost == "" {
 				r.lost = fmt.Sprintf("job %s is lost: %s", e.Job, e.Reason)
+				r.lostAt = e.At
 			}
 		case BuildJobDeleted:
 			j.deleted = true

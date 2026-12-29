@@ -11,9 +11,9 @@ import (
 // that says whether the manager made it.
 var ErrBuildNoAnswer = errors.New("build service: the create got no answer")
 
-var errBuildTesterMissing = errors.New("dispatch: merge bot: a build-service staging is in flight and the bot has no build-service tester")
+var errBuildTesterMissing = errors.New("dispatch: merge bot: the build-service tester is chosen and the bot has no build-service tester; no staging starts on GitHub in its place")
 
-// BuildJob is a Job as the manager or a worker holds it.
+// BuildJob is the manager's Job and its terminal conditions.
 type BuildJob struct {
 	Name, UID        string
 	Labels           map[string]string
@@ -26,7 +26,6 @@ type BuildJob struct {
 type BuildWorkload struct {
 	Admitted   bool
 	AdmittedAt time.Time
-	Cluster    string
 }
 
 // BuildContainerEnd is one container's terminated state.
@@ -36,7 +35,7 @@ type BuildContainerEnd struct {
 	Message  string `json:"message"`
 }
 
-// BuildPod is a pod of a worker Job as Dispatch read it.
+// BuildPod is the shape of a historical worker Pod observation.
 type BuildPod struct {
 	Name     string              `json:"name"`
 	UID      string              `json:"uid"`
@@ -45,28 +44,16 @@ type BuildPod struct {
 	Ended    []BuildContainerEnd `json:"ended"`
 }
 
-func (p BuildPod) end(container string) (BuildContainerEnd, bool) {
-	for _, c := range p.Ended {
-		if c.Name == container {
-			return c, true
-		}
-	}
-	return BuildContainerEnd{}, false
-}
-
 // BuildManager is the manager cluster's Jobs and Workloads in the tester's namespace.
 type BuildManager interface {
-	CreateJob(ctx context.Context, job json.RawMessage) (string, error)
+	// CreateJob creates job, whose name the API server gives from its generateName, and returns
+	// that name and the Job's UID from the create's answer. ErrBuildNoAnswer says that the
+	// outcome is unknown.
+	CreateJob(ctx context.Context, job json.RawMessage) (name, uid string, err error)
 	GetJob(ctx context.Context, name string) (BuildJob, bool, error)
 	ListJobs(ctx context.Context, labelKey, labelValue string) ([]BuildJob, error)
 	DeleteJob(ctx context.Context, name, uid string) error
 	Workload(ctx context.Context, jobUID string) (BuildWorkload, bool, error)
-}
-
-// BuildWorker is a worker cluster's copies of the manager's Jobs and their pods.
-type BuildWorker interface {
-	GetJob(ctx context.Context, cluster, name string) (BuildJob, bool, error)
-	Pods(ctx context.Context, cluster, jobUID string) ([]BuildPod, error)
 }
 
 // BuildObject is one stored object at one generation.

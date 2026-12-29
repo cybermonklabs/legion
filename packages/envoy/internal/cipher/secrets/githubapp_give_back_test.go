@@ -13,17 +13,18 @@ import (
 )
 
 func TestGiveBackRevokesEveryTokenOfAReleasedValue(t *testing.T) {
+	t.Parallel()
 	key, err := testAppKey()
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, refused := range []bool{false, true} {
 		t.Run(fmt.Sprintf("GitHub refusing the revokes: %t", refused), func(t *testing.T) {
+			t.Parallel()
 			var logged logtest.Buffer
-			logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
 			github := newBreakingGitHub(t, false)
 			retry, _, _ := testRetry(atTheBottom)
-			app := secrets.GitHubApp{Base: github.service.URL(), HTTP: github.client, Retry: retry}
+			app := secrets.GitHubApp{Base: github.service.URL(), HTTP: github.client, Retry: retry, Log: slog.New(slog.NewTextHandler(&logged, nil))}
 			minted, err := app.Mint(t.Context(), secrets.MintRequest{Value: githubAppValue(t, "123456", key), GitHub: readScope("acme-org", "ada")})
 			if err != nil {
 				t.Fatalf("the release: %v", err)

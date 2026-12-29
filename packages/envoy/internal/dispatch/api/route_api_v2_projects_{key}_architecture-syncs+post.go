@@ -9,7 +9,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPost, Pattern: "/projects/{key}/architecture-syncs", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodPost, Pattern: "/projects/{key}/architecture-syncs", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Sight: sightPath,
 		Description: "Import a project's architecture sources now: repos names the sources to import, each " +
 			"owner/name (400 SOURCE_INPUT for one that is not), and absent or [] imports the sources of the project. " +
@@ -25,7 +25,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"components, and appends architecture.synced or architecture.sync_failed only when the source's state " +
 			"changes. Answers 200 the sources imported in the order they were added: " +
 			architectureSourceText + ". 404 PROJECT_NOT_FOUND for a project that does not exist.",
-		Handler:  s.syncArchitectureV2,
+		Handler: s.syncArchitectureV2,
+		// A second run finds what the first imported unchanged, and imports the rest.
+		Resumes:  true,
 		Resource: "architecture-syncs", Kind: kindCollection,
 		Body:  requestBody{Kind: bodyJSON, Type: architectureSyncV2Input{}, Optional: true},
 		Shape: routeShape{Status: http.StatusOK, Response: page[model.ArchitectureSource]{}},

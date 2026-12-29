@@ -1,0 +1,11 @@
+{
+  "envoy": {
+    "enabled": "yes",
+    "url": 9020,
+    "natsUrls": ["nats://one.internal.example:4222"],
+    "token": 1,
+    "natsSeed": false,
+    "natsAuth": true,
+    "inbound": 1
+  }
+}

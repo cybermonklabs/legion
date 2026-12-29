@@ -4,6 +4,7 @@ go_library(
     name = "mergebotbuild",
     srcs = [
         "bucket.go",
+        "config.go",
         "kube.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotbuild",
@@ -11,7 +12,10 @@ go_library(
     deps = [
         "//packages/envoy/internal/dispatch/mergebot",
         "@com_google_cloud_go_storage//:storage",
+        "@org_golang_google_api//impersonate",
+        "@org_golang_google_api//option",
         "@org_golang_x_oauth2//:oauth2",
+        "@org_golang_x_oauth2//google",
     ],
 )
 
@@ -19,7 +23,10 @@ go_test(
     name = "mergebotbuild_test",
     size = "small",
     timeout = "short",
-    srcs = ["kube_test.go"],
+    srcs = [
+        "config_test.go",
+        "kube_test.go",
+    ],
     embed = [":mergebotbuild"],
     deps = [
         "//packages/envoy/internal/dispatch/mergebot",

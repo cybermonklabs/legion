@@ -5,10 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"flag"
-	"fmt"
-	"go/ast"
-	"go/parser"
-	"go/token"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -38,62 +34,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
-	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 var updateStateFixtures = flag.Bool("update", false, "rewrite the daemon-api state fixtures this package writes")
-
-var apiGoldenFile = filepath.Join("..", "api", "state_golden_test.go")
-
-func apiSettings(t testing.TB, name string) string {
-	t.Helper()
-	text, err := stringConstant(apiGoldenFile, name)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return text
-}
-
-func stringConstant(path, name string) (string, error) {
-	file, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.SkipObjectResolution)
-	if err != nil {
-		return "", fmt.Errorf("read the constant %s of %s: %w", name, path, err)
-	}
-	for _, decl := range file.Decls {
-		declared, ok := decl.(*ast.GenDecl)
-		if !ok || declared.Tok != token.CONST {
-			continue
-		}
-		for _, spec := range declared.Specs {
-			value, ok := spec.(*ast.ValueSpec)
-			if !ok {
-				continue
-			}
-			for i, ident := range value.Names {
-				if ident.Name != name {
-					continue
-				}
-				var literal *ast.BasicLit
-				if i < len(value.Values) {
-					literal, _ = value.Values[i].(*ast.BasicLit)
-				}
-				if literal == nil || literal.Kind != token.STRING {
-					return "", fmt.Errorf("%s declares the constant %s, but not as one string literal", path, name)
-				}
-				text, err := strconv.Unquote(literal.Value)
-				if err != nil {
-					return "", fmt.Errorf("unquote the constant %s of %s: %w", name, path, err)
-				}
-				if text == "" {
-					return "", fmt.Errorf("%s declares the constant %s as the empty string", path, name)
-				}
-				return text, nil
-			}
-		}
-	}
-	return "", fmt.Errorf("%s declares no constant %s: the settings fixture moved, and this read must follow it", path, name)
-}
 
 func TestTheStateFixturesAreTheDaemonsCompositionOfTheirSeeds(t *testing.T) {
 	t.Parallel()
@@ -176,7 +119,11 @@ func (s *seeding) served(c composition) []byte {
 	}
 	var machines *supervisor
 	if c.armed {
-		machines = supervisorOn(s.t, supervise.Deps{Clock: clock, Runtime: fake.NewRuntime()}, claims...)
+		if !c.startedAt.IsZero() {
+			clock.at = c.startedAt
+		}
+		machines = armedStateFixtureMachines(s.t, cfg, clock, claims)
+		clock.at = c.now
 	} else {
 		machines = supervisorOf(s.t, claims...)
 	}
@@ -186,14 +133,11 @@ func (s *seeding) served(c composition) []byte {
 		supervising.cacheStatuses = func() []sandbox.CacheStatus { return c.caches }
 	}
 	records := projectRecords{Store: s.records, project: cfg.Project}
-	engineCfg := engineConfig(cfg, "", nil)
-	engineCfg.Clock = clock.Now
-	admission := workflowAdmission(records, workflow.New(records, engineCfg, log, workflowtest.Core), cfg, clock.Now, log)
 	stateRun := ""
 	if cfg.DispatchURL != "" {
 		stateRun = stateTestRun
 	}
-	view := stateSource(cfg, s.st, records, c.startedAt, supervising, p, admission, nil, stateRun)
+	view := stateSource(cfg, s.st, records, c.startedAt, supervising, p, nil, stateRun)
 	view.wakes = func() []supervise.WaitingWake { return c.wakes }
 	if c.dispatchTokens != nil {
 		if !cfg.DispatchTokenBroker {
@@ -214,6 +158,27 @@ func (s *seeding) served(c composition) []byte {
 		s.t.Fatalf("GET /legion/v1/state = %d %s, want 200", recorder.Code, recorder.Body)
 	}
 	return recorder.Body.Bytes()
+}
+
+func armedStateFixtureMachines(t *testing.T, cfg config.Config, clock *heldClock, claims []supervise.Claim) *supervisor {
+	t.Helper()
+	deps := supervise.Deps{
+		Clock: clock, Runtime: fake.NewRuntime(), PluginContract: api.DaemonAPIVersion(),
+		Limits: supervise.Limits{LaunchFailures: cfg.LaunchFailureLimit, PromptFailures: cfg.PromptFailureLimit, PromptRetires: cfg.PromptRetireLimit},
+		Timeouts: supervise.Timeouts{Boot: cfg.WorkerBootTimeout, RegistrationIntervals: cfg.WorkerBootRegistrationDeadlineIntervals,
+			RPC: cfg.WorkerRPCTimeout, Probe: cfg.ProbeInterval, Stop: cfg.WorkerStopTimeout, LaunchBackoff: time.Millisecond},
+	}
+	all := make([]*supervise.Machine, 0, len(claims))
+	for _, c := range claims {
+		m, err := supervise.NewMachine(context.Background(), deps, c)
+		if err != nil {
+			t.Fatalf("restore the state fixture's claim %s: %v", c.Token, err)
+		}
+		all = append(all, m)
+	}
+	sup := &supervisor{}
+	sup.all.Store(&all)
+	return sup
 }
 
 func withNoSchemaVersion(t testing.TB, body []byte) []byte {
@@ -371,7 +336,7 @@ func (s *seeding) openTrees(project string, trees ...string) {
 func (s *seeding) claimAs(c supervise.Claim) supervise.Claim {
 	s.t.Helper()
 	admitted, err := s.st.AdmitClaim(s.ctx, supervise.Claim{Token: c.Token, Project: c.Project, Tree: c.Tree, Issue: c.Issue,
-		Role: c.Role, Generation: c.Generation, State: supervise.StateQueued})
+		Role: c.Role, State: supervise.StateQueued})
 	s.must("the admission of claim "+string(c.Token), err)
 	c.TreeEpoch = admitted.TreeEpoch
 	return s.writeAdmitted(c)
@@ -394,10 +359,12 @@ func (s *seeding) writeAdmitted(c supervise.Claim) supervise.Claim {
 	s.t.Helper()
 	if pending := c.Pending; pending != nil {
 		c.Pending = nil
-		s.must("the claim "+string(c.Token)+" and its task", s.st.PutClaimAndDelivery(s.ctx, c, *pending))
+		_, err := s.st.PutClaimAndDelivery(s.ctx, c, *pending)
+		s.must("the claim "+string(c.Token)+" and its task", err)
 		c.Pending = pending
 	} else {
-		s.must("the claim "+string(c.Token), s.st.PutClaim(s.ctx, c))
+		_, err := s.st.PutClaim(s.ctx, c)
+		s.must("the claim "+string(c.Token), err)
 	}
 	if !c.Step.At.IsZero() {
 		known, err := s.st.PutClaimStep(s.ctx, c.Token, c.Step)
@@ -416,7 +383,6 @@ func (s *seeding) claimAt(at time.Time, c supervise.Claim) supervise.Claim {
 		return c
 	}
 	if _, err := s.st.Pool().Exec(s.ctx, `update claims set updated_at = $2::timestamptz,
-		stopped_at = case when stopped_at is null then null else $2::timestamptz end,
 		starting_since = case when starting_since is null then null else $2::timestamptz end where token = $1`, string(c.Token), at); err != nil {
 		s.t.Fatalf("date the claim %s at %s: %v", c.Token, at, err)
 	}

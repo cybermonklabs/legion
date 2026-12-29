@@ -52,10 +52,10 @@ func presentPageStatement(parameters searchParameters, meaning bool) string {
 	case until:
 		return statements.meaningJoinedUntil
 	case several:
-		statement, _ := meaningStatementForSeveral(statements, true, parameters.filtered())
+		statement, _ := meaningStatementForSeveral(statements, parameters.filtered())
 		return statement
 	}
-	statement, _ := meaningStatementFor(statements, parameters.project, true, parameters.filtered())
+	statement, _ := meaningStatementFor(statements, parameters.project, parameters.filtered())
 	return statement
 }
 
@@ -173,11 +173,11 @@ func TestTheCountStatementAnswersTheTotalsTheInStatementCountDid(t *testing.T) {
 				}
 				page := presentPageStatement(parameters, row.meaning)
 				got := readStatementAnswer(t, ctx, database, page,
-					searchBM25StatementArguments(presentPageArguments(ctx, parameters, row.meaning), read), nil)
+					searchBM25StatementArguments(presentPageArguments(ctx, parameters, row.meaning), read, true), nil)
 				inside := read
 				inside.matched = nil
 				want := readStatementAnswer(t, ctx, database, inStatementCount(t, page, parameters, row.meaning),
-					searchBM25StatementArguments(presentPageArguments(ctx, parameters, row.meaning), inside), nil)
+					searchBM25StatementArguments(presentPageArguments(ctx, parameters, row.meaning), inside, true), nil)
 				if want.total == 0 {
 					t.Fatalf("the page statement with its count inside counts nothing for %q: the fixture tests no row", row.text)
 				}
@@ -202,10 +202,10 @@ func TestTheCountStatementAnswersTheTotalsTheInStatementCountDid(t *testing.T) {
 		wrong := *read.matched + 1
 		read.matched = &wrong
 		page := presentPageStatement(parameters, false)
-		got := readStatementAnswer(t, ctx, database, page, searchBM25StatementArguments(presentPageArguments(ctx, parameters, false), read), nil)
+		got := readStatementAnswer(t, ctx, database, page, searchBM25StatementArguments(presentPageArguments(ctx, parameters, false), read, true), nil)
 		read.matched = nil
 		want := readStatementAnswer(t, ctx, database, inStatementCount(t, page, parameters, false),
-			searchBM25StatementArguments(presentPageArguments(ctx, parameters, false), read), nil)
+			searchBM25StatementArguments(presentPageArguments(ctx, parameters, false), read, true), nil)
 		if slices.Equal(got.rows, want.rows) || got.total != want.total+1 {
 			t.Errorf("with a count one more the page answers total %d, with its count inside %d: want one more, and the comparison to see it",
 				got.total, want.total)
@@ -307,7 +307,7 @@ func TestAWriteBetweenTheCountAndThePageChangesNeither(t *testing.T) {
 			if read, err = countBM25(ctx, tx, parameters, read); err != nil {
 				t.Fatalf("run the capped count: %v", err)
 			}
-			rows, err := tx.Query(ctx, page, searchBM25StatementArguments(searchQueryArguments(ctx, parameters), read)...)
+			rows, err := tx.Query(ctx, page, searchBM25StatementArguments(searchQueryArguments(ctx, parameters), read, true)...)
 			if err != nil {
 				t.Fatalf("run the page statement: %v", err)
 			}
@@ -364,8 +364,8 @@ func TestAWriteBetweenTheCountAndThePageChangesNeither(t *testing.T) {
 
 // Every transaction a search of the present opens, keyword or meaning, and a related-item check's,
 // is REPEATABLE READ and read only (beginSearchScan): its statements share one snapshot, and
-// Postgres refuses a write in it (SQLSTATE 25006). A search at a cut is read only as the store
-// opens every transaction at a cut. The control is a transaction the pool opens with no options,
+// Postgres refuses a write in it (SQLSTATE 25006). A search at a cut is read only as the
+// cut decorator opens every transaction at a cut. The control is a transaction the pool opens with no options,
 // which the same reads must see as READ COMMITTED and writable.
 // If this test fails because it is brittle, delete it.
 func TestASearchOfThePresentReadsOneReadOnlySnapshot(t *testing.T) {

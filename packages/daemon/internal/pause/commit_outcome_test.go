@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -32,7 +34,7 @@ func newFaultedRig(t *testing.T) *faultedRig {
 	}
 	t.Cleanup(faulted.Close)
 	seedClaims(t, direct)
-	return &faultedRig{rig: rigOn(t, faulted, &testClock{at: pausedAt}, capable()), direct: direct, fault: fault}
+	return &faultedRig{rig: rigOn(t, faulted, &testClock{at: pausedAt}), direct: direct, fault: fault}
 }
 
 func (r *faultedRig) openPause(t *testing.T) int64 {
@@ -151,7 +153,7 @@ func TestAPauseWhoseCommitReplyIsLostKeepsItsSuccessWork(t *testing.T) {
 		}
 		wantCounts(t, r.pauseWork(t), each(1), "after two Refreshes")
 		if calls := r.effects.pausedCalls(); len(calls) == 1 &&
-			(!slices.Equal(tokens(calls[0].asked), []claim.Token{implementer, tester}) || calls[0].flag != r.openPause(t)) {
+			(!slices.Equal(tokens(calls[0].asked), []claim.Token{claim.ControllerToken("legion"), implementer, tester}) || calls[0].flag != r.openPause(t)) {
 			t.Errorf("the Refresh's Effects.Paused asked %v with the flag at %d, want the claims the pause's transaction asked and the flag set",
 				tokens(calls[0].asked), calls[0].flag)
 		}
@@ -298,6 +300,12 @@ func TestAResumeWhoseCommitReplyIsLostKeepsItsSuccessWork(t *testing.T) {
 	})
 	t.Run("unknown", func(t *testing.T) {
 		r, pause := pausedFaultedRig(t)
+		owed := store.PauseStopClaim{Claim: implementer, Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleImplementer, Generation: 1}
+		if err := store.Transact(ctx, r.direct.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+			return store.OwePauseLaunchTx(ctx, tx, pause, owed, pausedAt.Add(time.Minute))
+		}); err != nil {
+			t.Fatalf("record the launch the pause owes: %v", err)
+		}
 		fired := r.fault.Cut(resumeMatch, testdb.CutAfterCommitRefusing)
 		_, _, err := r.svc.Resume(ctx, controller)
 		testdb.Met(t, fired)
@@ -321,8 +329,16 @@ func TestAResumeWhoseCommitReplyIsLostKeepsItsSuccessWork(t *testing.T) {
 			}
 		}
 		wantCounts(t, r.resumeWork(t), eachResume(1), "after two Refreshes")
-		if calls := r.effects.resumedCalls(); len(calls) == 1 && (calls[0].ended.ID != pause.ID || !calls[0].ended.Ended() || calls[0].flagged) {
-			t.Errorf("the Refresh's Effects.Resumed got %+v, want pause %d as it ended, with the flag cleared", calls[0], pause.ID)
+		calls := r.effects.resumedCalls()
+		if len(calls) != 1 || calls[0].ended.ID != pause.ID || !calls[0].ended.Ended() || calls[0].flagged {
+			t.Fatalf("the Refresh's Effects.Resumed got %+v, want one call with pause %d as it ended, with the flag cleared", calls, pause.ID)
+		}
+		var launches []claim.Token
+		for _, l := range calls[0].owed {
+			launches = append(launches, l.Claim)
+		}
+		if !slices.Equal(launches, []claim.Token{implementer}) {
+			t.Errorf("the Refresh's Effects.Resumed got owed launches %v, want the one the pause owes, %s", launches, implementer)
 		}
 		var notPaused *store.NotPausedError
 		if _, _, err := r.svc.Resume(ctx, controller); !errors.As(err, &notPaused) {

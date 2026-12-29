@@ -9,6 +9,8 @@ import (
 
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
@@ -27,7 +29,7 @@ func TestTheGitHubRouteRecordsAStatusOnlyOfTheMergeWindowAppsWebhook(t *testing.
 	t.Parallel()
 	client := setupPublishTestClient(t)
 	ctx := testwait.Context(t)
-	ciStore, err := cistore.Open(ctx, client.Conn, logging.New("test"), cistore.WithReplicas(1))
+	ciStore, err := cistore.Open(ctx, client.Conn, logging.New("test"), cistore.WithReplicas(1), cistore.WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
 	if err != nil {
 		t.Fatalf("open the CI store: %v", err)
 	}
@@ -45,7 +47,7 @@ func TestTheGitHubRouteRecordsAStatusOnlyOfTheMergeWindowAppsWebhook(t *testing.
 	openWebhooks(gate, hooks, client, nil, ciStore, nil, nil)
 
 	key := cistore.Key(owner, "widgets", "7", sha)
-	if err := ciStore.Record(ctx, contracts.CIObservation{Owner: owner, Repo: "widgets", Number: "7", SHA: sha,
+	if _, err := ciStore.Record(ctx, contracts.CIObservation{Owner: owner, Repo: "widgets", Number: "7", SHA: sha,
 		CheckName: "build", CheckRunID: 4101, Status: "completed", Conclusion: "success", ObservedAt: "2026-11-17T05:04:00Z"}); err != nil {
 		t.Fatalf("record pull request 7's check run: %v", err)
 	}

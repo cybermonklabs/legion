@@ -3,6 +3,8 @@ package lanerepair
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -64,10 +66,9 @@ var publishWaits = []time.Duration{time.Second, 2 * time.Second, 4 * time.Second
 // mints o's repository's installation token, reads the selected stream's last sequence and epoch
 // as the read's boundary (the notification stream if RawStream is unset), and reads o with
 // Readers[o.Kind]. It publishes nothing and keeps each answer as GitHub gave it: Publish removes a
-// check run's output.text when it publishes it. A
-// token GitHub refused to mint answers one Answer of phase contracts.RepairPhaseToken with
-// GitHub's status and no body. An error is a read with no answer to publish: no reader for o's
-// kind, the stream's info unread, or no answer from GitHub.
+// check run's output.text when it publishes it. A complete refusal to mint an installation
+// token answers one Answer of phase contracts.RepairPhaseToken with GitHub's status and no
+// body. An error is a read with no answer to publish, including a cut-off token refusal.
 func (p *Publisher) Read(ctx context.Context, o Object, callerKind string) (Read, error) {
 	stream := p.RawStream
 	if stream == "" {
@@ -152,7 +153,7 @@ func mintStatus(err error) (int, bool) {
 	if errors.As(err, &status) {
 		return status.Status, true
 	}
-	if limited, ok := githubapp.AsRateLimit(err); ok && !limited.Held && limited.Status != 0 {
+	if limited, ok := githubapp.AsRateLimit(err); ok && !limited.Held && !limited.Incomplete && limited.Status != 0 {
 		return limited.Status, true
 	}
 	if errors.Is(err, githubapp.ErrNoInstallation) {
@@ -245,4 +246,32 @@ func (p *Publisher) publishOne(ctx context.Context, subject string, in *contract
 	item = contracts.GithubCIRepairEnvelope(*in)
 	item.Topic = subject
 	return p.Bus.PublishStoredAck(ctx, item.Topic, item, item.SourceEventID)
+}
+
+// PublishBuildTargetReports stores every segment on the CI repair subject before accepting the run.
+func (p *Publisher) PublishBuildTargetReports(ctx context.Context, repo, run, commit string, body []byte) error {
+	const size = contracts.BuildTargetReportChunkBytes
+	count := (len(body) + size - 1) / size
+	if count == 0 || count > contracts.MaxBuildTargetReportChunks {
+		return fmt.Errorf("target reports for build run %s have %d bytes, outside the CI batch bound", run, len(body))
+	}
+	digest := fmt.Sprintf("%x", sha256.Sum256(body))
+	for index := range count {
+		data := body[index*size : min((index+1)*size, len(body))]
+		chunk := contracts.BuildTargetReportChunk{Run: run, Digest: digest, Index: index, Count: count, Data: data}
+		raw, err := json.Marshal(chunk)
+		if err != nil {
+			return err
+		}
+		item := contracts.GithubCIRepairEnvelope(contracts.RepairInput{
+			Kind: contracts.BuildTargetReportsKind, Repo: repo, HeadSHA: commit,
+			Reason: contracts.RepairColdStart, Body: raw, EventID: newID(),
+		})
+		item.SourceEventID = chunk.MessageID(repo)
+		item.DedupeKey = item.SourceEventID
+		if _, err := p.Bus.PublishStoredAck(ctx, item.Topic, item, item.SourceEventID); err != nil {
+			return fmt.Errorf("store target reports for build run %s, segment %d of %d: %w", run, index+1, count, err)
+		}
+	}
+	return nil
 }

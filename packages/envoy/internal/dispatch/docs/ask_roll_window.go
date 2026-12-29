@@ -80,7 +80,7 @@ func (r *blockWriteReads) keep() {
 // kept for one release: roll-window-attributes
 // kept for one release: stored-ask-state
 func (l *Ledger) takeLiveAhead() ([]processes.Process, bool) {
-	if l == nil || l.sealed || l.liveAhead == nil {
+	if l == nil || l.writes.Sealed() || l.liveAhead == nil {
 		return nil, false
 	}
 	live := *l.liveAhead
@@ -91,7 +91,7 @@ func (l *Ledger) takeLiveAhead() ([]processes.Process, bool) {
 // kept for one release: roll-window-attributes
 // kept for one release: stored-ask-state
 func (l *Ledger) takeMembersAhead(room string) (roomMembersRead, bool) {
-	if l == nil || l.sealed {
+	if l == nil || l.writes.Sealed() {
 		return roomMembersRead{}, false
 	}
 	read, ahead := l.membersAhead[room]

@@ -43,7 +43,7 @@ func TestAPodTokenFileIsNamedByItsFlagNeverItsPath(t *testing.T) {
 			broker, calls := servePodBroker(t, "never-reached")
 			t.Setenv("AGENT_SECRETS_URL", broker.URL)
 			out := t.TempDir()
-			if _, err := enrollSessionKey(out); err != nil {
+			if _, _, err := makePodKey(out, time.Now(), nil); err != nil {
 				t.Fatal(err)
 			}
 			var stdout, stderr bytes.Buffer
@@ -156,7 +156,7 @@ func TestKeyPemInTheOutDirectoryIsNamedByItsFlagNeverItsPath(t *testing.T) {
 		broker, _ := servePodBroker(t, "enrollment-of-the-pod")
 		t.Setenv("AGENT_SECRETS_URL", broker.URL)
 		out := filepath.Join(t.TempDir(), "keys")
-		key, err := enrollSessionKey(out)
+		key, _, err := makePodKey(out, time.Now(), nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -164,7 +164,7 @@ func TestKeyPemInTheOutDirectoryIsNamedByItsFlagNeverItsPath(t *testing.T) {
 		if code := cmdEnroll([]string{"--pod", "--service", testPodService, "--pod-token-file", tokenFile, "--out", out}, &stdout, &stderr); code != 0 {
 			t.Fatalf("exit %d, want 0 (stderr %q)", code, stderr.String())
 		}
-		again, err := enrollSessionKey(out)
+		again, _, _, err := loadPodKey(out, nil, time.Now())
 		if err != nil || !again.Equal(key) {
 			t.Fatalf("the enrolment did not keep the key.pem that was there (%v)", err)
 		}
@@ -277,7 +277,7 @@ func TestARefusalThatCannotBeRecordedNamesTheDirectoryByItsFlag(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			out := filepath.Join(t.TempDir(), secret)
-			if _, err := enrollSessionKey(out); err != nil {
+			if _, _, err := makePodKey(out, time.Now(), nil); err != nil {
 				t.Fatal(err)
 			}
 			if blocked {

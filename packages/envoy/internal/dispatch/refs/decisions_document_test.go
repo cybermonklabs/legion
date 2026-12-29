@@ -119,3 +119,40 @@ func TestDecisionsDocumentsAndDecisionsDocumentOfAnswerTheSameDocuments(t *testi
 		}
 	}
 }
+
+func TestDecisionsDocumentOfNamesOneOfTwoThatPlayTheRole(t *testing.T) {
+	t.Parallel()
+	tx := prefixFixture(t)
+	ctx := context.Background()
+	role := "decisions"
+	type document struct {
+		slug, kind string
+		role       *string
+	}
+	holder, roleless := document{"choices", "doc", &role}, document{RetiredDecisionsSlug, "doc", nil}
+	for _, c := range []struct {
+		name         string
+		older, newer document
+		want         string
+	}{
+		{name: "the role is the older", older: holder, newer: roleless, want: "choices"},
+		{name: "the role is the newer", older: roleless, newer: holder, want: RetiredDecisionsSlug},
+		{name: "the older is a file", older: document{RetiredDecisionsSlug, "file", nil}, newer: holder, want: "choices"},
+	} {
+		if _, err := tx.Exec(ctx, `delete from artifacts where issue_key = 'CORE-1'`); err != nil {
+			t.Fatalf("%s: clear the documents: %v", c.name, err)
+		}
+		for age, stored := range []document{c.older, c.newer} {
+			if _, err := tx.Exec(ctx, `
+				insert into artifacts (issue_key, project_key, slug, name, kind, role, created_by, created_at)
+				values ('CORE-1', 'CORE', $1, $1, $2, $3, '{"kind":"user","id":"alice"}', now() + make_interval(hours => $4::int))
+			`, stored.slug, stored.kind, stored.role, age); err != nil {
+				t.Fatalf("%s: store %s: %v", c.name, stored.slug, err)
+			}
+		}
+		var named string
+		if err := tx.QueryRow(ctx, `select a.slug `+DecisionsDocumentOf("$1", false), "CORE-1").Scan(&named); err != nil || named != c.want {
+			t.Errorf("%s: the lookup names %q (%v), want %q", c.name, named, err, c.want)
+		}
+	}
+}

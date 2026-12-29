@@ -269,8 +269,8 @@ func TestRequestMachineCountsEachMintAttemptOnItsRegistry(t *testing.T) {
 	recorder := httptest.NewRecorder()
 	registry.Handler().ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/metrics", nil))
 	for _, sample := range []string{
-		`broker_mint_attempts_total{type="github-app",outcome="upstream",attempt="1"} 1`,
-		`broker_mint_attempts_total{type="github-app",outcome="ok",attempt="2"} 1`,
+		`broker_mint_attempts_total{type="github-app",app="123456",outcome="upstream",attempt="1"} 1`,
+		`broker_mint_attempts_total{type="github-app",app="123456",outcome="ok",attempt="2"} 1`,
 	} {
 		if !strings.Contains(recorder.Body.String(), sample+"\n") {
 			t.Errorf("the registry serves\n%s\nwant the sample %s", recorder.Body.String(), sample)

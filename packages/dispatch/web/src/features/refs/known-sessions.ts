@@ -15,6 +15,12 @@ interface Waiting {
 }
 
 let batch: Map<string, Waiting[]> | undefined;
+let sending: ReturnType<typeof setTimeout> | undefined;
+
+export function resetKnownSessions(): void {
+  clearTimeout(sending);
+  batch = undefined;
+}
 
 function flush(): void {
   const taken = batch;
@@ -51,7 +57,7 @@ function readKnownSession(session: string): Promise<KnownSessionAnswer> {
   }
   if (batch === undefined) {
     batch = new Map();
-    setTimeout(flush, 0);
+    sending = setTimeout(flush, 0);
   }
   const { promise, reject, resolve } = Promise.withResolvers<KnownSessionAnswer>();
   const list = batch.get(session);

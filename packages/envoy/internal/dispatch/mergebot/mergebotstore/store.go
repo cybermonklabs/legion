@@ -19,6 +19,8 @@ import (
 type Store struct {
 	pool   *store.Pool
 	broker *events.Broker
+
+	mainFailureWriter func(context.Context, mergebot.Staging, int, string, map[string]string) error
 }
 
 var _ mergebot.Store = (*Store)(nil)
@@ -31,7 +33,9 @@ func (s *Store) WithEvents(broker *events.Broker) *Store {
 	if broker == nil {
 		return s
 	}
-	return &Store{pool: s.pool, broker: broker}
+	copy := *s
+	copy.broker = broker
+	return &copy
 }
 
 const GroupRecordedEventType = "merge_bot.group_recorded"
@@ -229,6 +233,9 @@ func (s *Store) RecordGroup(ctx context.Context, g mergebot.Group) (bool, error)
 			Actor: model.Actor{Kind: "system", ID: "merge-bot"}, Payload: groupRecordedPayloadOf(g)})
 		if err != nil {
 			return false, fmt.Errorf("record group of %s: %w", g.Repo, err)
+		}
+		if err := recordForkDepartures(ctx, tx, g); err != nil {
+			return false, err
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {

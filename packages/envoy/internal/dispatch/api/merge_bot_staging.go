@@ -34,6 +34,7 @@ type mergeBotStagingV2 struct {
 	Retried   []string                  `json:"retried" nullable:"false"`
 	Left      []mergeBotStagingLeftV2   `json:"left" nullable:"false"`
 	Tester    string                    `json:"tester" enum:"github,build"`
+	MainRuns  []mergeBotMainRunV2       `json:"main_runs,omitzero" nullable:"false"`
 }
 
 type mergeBotStagingPushV2 struct {
@@ -49,13 +50,22 @@ type mergeBotStagingPushV2 struct {
 	Build      *mergeBotBuildRunV2   `json:"build,omitempty"`
 }
 
+type mergeBotMainRunV2 struct {
+	Commit     string             `json:"commit"`
+	IntendedAt time.Time          `json:"intended_at"`
+	Build      mergeBotBuildRunV2 `json:"build"`
+}
+
 type mergeBotBuildRunV2 struct {
 	Jobs   []mergeBotBuildJobV2   `json:"jobs" nullable:"false"`
 	Result *mergeBotBuildResultV2 `json:"result"`
 }
 
 type mergeBotBuildJobV2 struct {
+	// Name is the name the API server gave the Job, empty before its create's answer; Run is its
+	// run key: its generateName prefix, its RT_RUN and its objects' directory.
 	Name           string                    `json:"name"`
+	Run            string                    `json:"run"`
 	Role           string                    `json:"role" enum:"plan,part"`
 	Part           int                       `json:"part"`
 	Arch           string                    `json:"arch"`
@@ -81,9 +91,15 @@ type mergeBotBuildPodV2 struct {
 }
 
 type mergeBotBuildResultV2 struct {
-	Outcome    string    `json:"outcome" enum:"passed,failed,none"`
-	Reason     string    `json:"reason"`
-	RecordedAt time.Time `json:"recorded_at"`
+	Outcome    string                   `json:"outcome" enum:"passed,failed,none"`
+	Reason     string                   `json:"reason"`
+	RecordedAt time.Time                `json:"recorded_at"`
+	BaseRuns   []mergeBotBuildBaseRunV2 `json:"base_runs,omitempty"`
+}
+
+type mergeBotBuildBaseRunV2 struct {
+	Staging string `json:"staging"`
+	Push    int    `json:"push"`
 }
 
 type mergeBotRetryPairV2 struct {
@@ -112,6 +128,7 @@ type mergeBotStagingReads interface {
 	DayEndedStagings(context.Context, string, time.Time) ([]mergebot.Staging, error)
 	DayEndedStagingLeft(context.Context, string, time.Time) ([]mergebot.StagingLeftTold, error)
 	BuildEvents(context.Context, string, uuid.UUID, int) ([]mergebot.BuildEvent, error)
+	MainBuildIntents(context.Context, string, uuid.UUID) ([]mergebot.BuildEvent, error)
 }
 
 type mergeBotStagingQuery struct {
@@ -120,9 +137,6 @@ type mergeBotStagingQuery struct {
 }
 
 func (s *server) mergeBotDayViewer(w http.ResponseWriter, r *http.Request, query mergeBotDayQuery) (repo string, day time.Time, viewer model.Viewer, ok bool) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	if s.deps.MergeBot == nil {
 		writeError(w, r, apicode.FeatureOff, "this Dispatch holds no merge bot records")
 		return
@@ -131,13 +145,13 @@ func (s *server) mergeBotDayViewer(w http.ResponseWriter, r *http.Request, query
 	if !ok {
 		return
 	}
-	ok = false
-	caller, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	caller, _, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
-	if _, err := s.readyPool(); err != nil {
+	ok = false
+	var err error
+	if _, err = s.readyPool(); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -152,7 +166,11 @@ func (s *server) mergeBotDayViewer(w http.ResponseWriter, r *http.Request, query
 
 func (s *server) getMergeBotStaging(w http.ResponseWriter, r *http.Request) {
 	query := v2Query[mergeBotStagingQuery](r)
-	if legionPublisherRequest(r) && (query.Repo != "cybermonklabs/legion" || query.By != "started") {
+	caller, _, ok := s.admittedCaller(w, r)
+	if !ok {
+		return
+	}
+	if legionPublisher(caller) && (query.Repo != "cybermonklabs/legion" || query.By != "started") {
 		writeError(w, r, apicode.ReadOnlyToken, legionPublisherReadRefusal)
 		return
 	}
@@ -224,9 +242,27 @@ func mergeBotStagingDay(ctx context.Context, reads mergeBotStagingReads, viewer 
 				if err != nil {
 					return mergeBotStagingsV2{}, err
 				}
-				p.Build = mergeBotBuildRunOf(events)
+				build := mergeBotBuildRunOf(events, nil)
+				p.Build = &build
 			}
 			row.Pushes[j] = p
+		}
+		if staging.Tester == mergebot.TesterBuild {
+			intents, err := reads.MainBuildIntents(ctx, repo, staging.ID)
+			if err != nil {
+				return mergeBotStagingsV2{}, err
+			}
+			row.MainRuns = make([]mergeBotMainRunV2, len(intents))
+			for j := range intents {
+				intent := &intents[j]
+				events, err := reads.BuildEvents(ctx, repo, staging.ID, intent.Push)
+				if err != nil {
+					return mergeBotStagingsV2{}, err
+				}
+				row.MainRuns[j] = mergeBotMainRunV2{
+					Commit: intent.MainCommit, IntendedAt: intent.At.UTC(), Build: mergeBotBuildRunOf(events, intent),
+				}
+			}
 		}
 		for _, work := range slices.Sorted(maps.Keys(staging.Cancels)) {
 			row.Cancels = append(row.Cancels, mergeBotStagingCancelV2{Work: work, Count: staging.Cancels[work]})
@@ -269,14 +305,40 @@ func mergeBotID(id uuid.UUID) *string {
 	return &value
 }
 
-func mergeBotBuildRunOf(events []mergebot.BuildEvent) *mergeBotBuildRunV2 {
-	run := &mergeBotBuildRunV2{Jobs: []mergeBotBuildJobV2{}}
+func mergeBotMainBuildMatches(e, intent *mergebot.BuildEvent) bool {
+	return intent.MainCommit != "" && intent.MainBase != "" && intent.MainTree != "" && intent.MainCommit != intent.MainBase &&
+		e.Job == "" && e.Repo == intent.Repo && e.Staging == intent.Staging && e.Push == intent.Push &&
+		e.MainCommit == intent.MainCommit && e.MainBase == intent.MainBase && e.MainTree == intent.MainTree
+}
+
+func mergeBotBuildRunOf(events []mergebot.BuildEvent, main *mergebot.BuildEvent) mergeBotBuildRunV2 {
+	run := mergeBotBuildRunV2{Jobs: []mergeBotBuildJobV2{}}
 	jobs := map[string]int{}
 	pods := map[string]map[string]int{}
-	for _, e := range events {
-		if e.Kind == mergebot.BuildResult {
-			if run.Result == nil {
-				run.Result = &mergeBotBuildResultV2{Outcome: e.Result, Reason: e.Reason, RecordedAt: e.RecordedAt.UTC()}
+	var cause *mergebot.Cause
+	var sawMainIntent, sawResult bool
+	for i := range events {
+		e := &events[i]
+		switch e.Kind {
+		case mergebot.BuildMainIntent:
+			if main != nil && mergeBotMainBuildMatches(e, main) {
+				sawMainIntent = true
+			}
+			continue
+		case mergebot.BuildResult:
+			if sawResult {
+				continue
+			}
+			sawResult = true
+			if main != nil && (!sawMainIntent || !mergeBotMainBuildMatches(e, main)) {
+				continue
+			}
+			run.Result = &mergeBotBuildResultV2{Outcome: e.Result, Reason: e.Reason, RecordedAt: e.RecordedAt.UTC()}
+			continue
+		}
+		if e.Kind == mergebot.BuildEvidence && e.Job == "" {
+			if cause == nil {
+				cause = e.Cause
 			}
 			continue
 		}
@@ -288,13 +350,13 @@ func mergeBotBuildRunOf(events []mergebot.BuildEvent) *mergeBotBuildRunV2 {
 			i = len(run.Jobs)
 			jobs[e.Job] = i
 			pods[e.Job] = map[string]int{}
-			run.Jobs = append(run.Jobs, mergeBotBuildJobV2{Name: e.Job, Role: e.Role, Part: e.Part, Arch: e.Arch, Token: e.Token, End: "running",
+			run.Jobs = append(run.Jobs, mergeBotBuildJobV2{Run: e.Job, Role: e.Role, Part: e.Part, Arch: e.Arch, Token: e.Token, End: "running",
 				Pods: []mergeBotBuildPodV2{}, Objects: []mergebot.BuildObjectRef{}})
 		}
 		j := &run.Jobs[i]
 		switch e.Kind {
 		case mergebot.BuildJobCreated:
-			j.ManagerUID = e.UID
+			j.Name, j.ManagerUID = e.Name, e.UID
 		case mergebot.BuildJobAdmitted:
 			j.Worker = e.Worker
 		case mergebot.BuildJobWorker:
@@ -324,6 +386,11 @@ func mergeBotBuildRunOf(events []mergebot.BuildEvent) *mergeBotBuildRunV2 {
 				pods[e.Job][e.Pod.UID] = len(j.Pods)
 				j.Pods = append(j.Pods, pod)
 			}
+		}
+	}
+	if run.Result != nil && cause != nil {
+		for _, ref := range cause.BaseBuilds {
+			run.Result.BaseRuns = append(run.Result.BaseRuns, mergeBotBuildBaseRunV2{Staging: ref.Staging.String(), Push: ref.Push})
 		}
 	}
 	return run

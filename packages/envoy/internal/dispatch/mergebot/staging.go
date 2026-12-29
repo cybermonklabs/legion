@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -80,6 +81,13 @@ func (b *Bot) stageStep(ctx context.Context, repo string) {
 	if b.Store == nil || b.Stagings == nil || b.Builder == nil || b.Tokens == nil || b.StagingGitHub == nil {
 		return
 	}
+	if records, ok := b.Stagings.(LandStore); ok {
+		defer func() {
+			if err := b.advanceMainBuild(ctx, records, repo); err != nil {
+				b.log().Warn("dispatch: merge bot: main build", "repo", repo, "error", err)
+			}
+		}()
+	}
 	if err := b.finishStagings(ctx, repo); err != nil {
 		b.log().Warn("dispatch: merge bot: finish staging", "repo", repo, "error", err)
 	}
@@ -126,9 +134,18 @@ func (b *Bot) startStaging(ctx context.Context, repo string, budget *outcomeStat
 	if mode == ModeDrain {
 		return false, nil
 	}
+	tester, err := b.newStagingTester()
+	if err != nil {
+		return false, err
+	}
 	if mode == ModeLand {
 		if err := b.Stagings.SettleStageEraHalves(ctx, repo); err != nil {
 			return false, err
+		}
+		if b.landingAllowed(repo) {
+			if held, err := b.stackMergeInDoubt(ctx, repo); err != nil || held {
+				return false, err
+			}
 		}
 	}
 	group, ok, err := b.Store.LastGroup(ctx, repo)
@@ -219,7 +236,9 @@ func (b *Bot) startStaging(ctx context.Context, repo string, budget *outcomeStat
 		if err != nil {
 			return false, err
 		}
-		if found && (mode != ModeLand || last.StartedMode == ModeLand && last.EndedMode == ModeLand) && last.BaseSHA == group.BaseSHA && sameStagingMembers(last.Members, members) && last.Tester == b.newStagingTester() {
+		sameMode := mode != ModeLand || last.StartedMode == ModeLand &&
+			(last.EndedMode == ModeLand || tester == TesterGitHub && last.EndedMode == ModeStage)
+		if found && sameMode && last.BaseSHA == group.BaseSHA && sameStagingMembers(last.Members, members) && last.Tester == tester {
 			return false, nil
 		}
 		if _, ok := b.membersAccess(ctx, repo, members); !ok {
@@ -229,7 +248,7 @@ func (b *Bot) startStaging(ctx context.Context, repo string, budget *outcomeStat
 		if err != nil {
 			return false, err
 		}
-		staging := Staging{Repo: repo, ID: id, Group: group.ID, BaseSHA: group.BaseSHA, Members: members, StartedMode: mode, RequireCurrentGroup: true, Tester: b.newStagingTester()}
+		staging := Staging{Repo: repo, ID: id, Group: group.ID, BaseSHA: group.BaseSHA, Members: members, StartedMode: mode, RequireCurrentGroup: true, Tester: tester}
 		var halfDrops []StagingDrop
 		if hasHalf {
 			staging.HalfOf = split.ID
@@ -319,7 +338,7 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 	if found {
 		var held []StagingLeft
 		for _, left := range group.LeftOut {
-			if left.Reason != LeftOutHeld && left.Reason != LeftOutDraft {
+			if left.Reason != LeftOutHeld && left.Reason != LeftOutDraft && left.Reason != LeftOutFromFork {
 				continue
 			}
 			if m, member := memberNumber(s.Members, left.Number); member {
@@ -375,9 +394,10 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 		}
 		return stagingCAS(b.Stagings.MarkPushSent(ctx, s.Repo, s.ID, push.N))
 	}
-	if tester := b.testerOf(s); tester != nil {
-		return tester.step(ctx, b, s, push, dbNow, cache)
-	}
+	return b.testerOf(s).step(ctx, b, s, push, dbNow, cache)
+}
+
+func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push StagingPush, dbNow time.Time, cache *causeCache) (bool, error) {
 	runs, completionErr := b.StagingGitHub.EventRuns(ctx, s.Repo, s.SHA, StagingRunEvent)
 	var pushRun StagingRun
 	if completionErr == nil {
@@ -473,9 +493,7 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 		for i, m := range s.Members {
 			members[i] = QueueEntry{Number: m.Number, Head: m.Head}
 		}
-		cause, err = stagingCauseOf(ctx, b.StagingGitHub, s.Repo, GroupRun{ID: push.Run, Attempt: 1, Completed: true}, members, cache, func() []BaseFile {
-			return b.baseFiles(ctx, s.Repo, s.BaseSHA, cache)
-		})
+		cause, err = stagingCauseOf(ctx, b.StagingGitHub, s.Repo, GroupRun{ID: push.Run, Attempt: 1, Completed: true}, members, cache)
 		if err != nil {
 			return false, err
 		}
@@ -556,7 +574,11 @@ func stagingLefts(s Staging, numbers []int, reason string, run int64, test strin
 }
 
 func (b *Bot) endStaging(ctx context.Context, s Staging, n int, run int64, verdict StagingVerdict, left []StagingLeft, halves [][]int) (bool, error) {
-	return stagingCAS(b.Stagings.EndStaging(ctx, s.Repo, s.ID, n, run, verdict, withLayersAbove(s, left, run), halves, b.endMode(s)))
+	mode := b.endMode(s)
+	if mode == ModeLand && s.Tester != TesterBuild && (verdict == StagingPassed || verdict == StagingLands) {
+		mode = ModeStage
+	}
+	return stagingCAS(b.Stagings.EndStaging(ctx, s.Repo, s.ID, n, run, verdict, withLayersAbove(s, left, run), halves, mode))
 }
 
 func withLayersAbove(s Staging, left []StagingLeft, run int64) []StagingLeft {
@@ -630,6 +652,25 @@ func splitStaging(members []Member) [][]int {
 	}
 	return halves
 }
+
+func (b *Bot) stackMergeInDoubt(ctx context.Context, repo string) (bool, error) {
+	store, ok := b.Stagings.(LandStore)
+	if !ok {
+		return false, nil
+	}
+	merges, err := store.UnsettledMerges(ctx, repo)
+	if err != nil {
+		return false, err
+	}
+	held := heldInDoubt(merges, uuid.Nil)
+	if len(held) == 0 {
+		return false, nil
+	}
+	b.log().Info("dispatch: merge bot: a stack merge GitHub may still run holds pull requests of this repository; the bot starts no staging until each layer merges at its tested head or the top layer's head moves",
+		"repo", repo, "held", slices.Sorted(maps.Keys(held)))
+	return true, nil
+}
+
 func (b *Bot) finishStagings(ctx context.Context, repo string) error {
 	var pending error
 	if b.Teller != nil {

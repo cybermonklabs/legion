@@ -4,7 +4,7 @@ import "github.com/sjawhar/envoy/internal/bus"
 
 func IntakeReceiver() Permissions {
 	stream := "OBJ_" + bus.IntakeBodiesBucket
-	return Permissions{
+	return built(Permissions{
 		Publish: []string{
 			bus.IntakeDeliverySubjects + ".>",
 			jsAPI + "STREAM.INFO." + bus.IntakeDeliveriesStream,
@@ -17,5 +17,5 @@ func IntakeReceiver() Permissions {
 			"$O." + bus.IntakeBodiesBucket + ".M.>",
 		},
 		Subscribe: []string{bus.IntakeReceiverInbox + ".>"},
-	}
+	})
 }

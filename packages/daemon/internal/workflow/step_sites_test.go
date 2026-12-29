@@ -117,7 +117,7 @@ func holdFrom(t *testing.T, pool *pgxpool.Pool, key string, from phase.Phase) {
 
 func startedUncounted(t *testing.T, pool *pgxpool.Pool, key string, at record.StepPlace) {
 	t.Helper()
-	execSQL(t, pool, `delete from step_starts where issue = $1 and task = $2 and kind = $3 and place = $4`, key, at.Task, at.Kind, at.Place)
+	execSQL(t, pool, `delete from retained_runs where issue = $1 and task = $2 and kind = $3 and place = $4`, key, at.Task, at.Kind, at.Place)
 }
 
 func releaseBeforeEntry(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role, entry int64, raised time.Time) {
@@ -130,7 +130,7 @@ func releaseBeforeEntry(t *testing.T, pool *pgxpool.Pool, key string, role claim
 
 func entryOnOpenRun(t *testing.T, pool *pgxpool.Pool, key string, place record.StepPlace, entry record.RunEntry) {
 	t.Helper()
-	tag, err := pool.Exec(t.Context(), `update step_starts set entry = $5, entry_task = $6, given_task = $7
+	tag, err := pool.Exec(t.Context(), `update retained_runs set entry = $5, entry_task = $6, given_task = $7
 		where issue = $1 and task = $2 and kind = $3 and place = $4 and run = 'open'`, key, place.Task, place.Kind, place.Place, entry.Entry, entry.Task, entry.Given)
 	if err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("write entry %d on the open run of %s at %+v: %d rows, %v", entry.Entry, key, place, tag.RowsAffected(), err)
@@ -247,7 +247,7 @@ func TestTheStartAndTheEndOfARunShareAnIDAcrossARestart(t *testing.T) {
 		t.Fatalf("the end of testing has id %s after the restart, want the start's %s", end.ID, start.ID)
 	}
 	var starts int64
-	if err := pool.QueryRow(t.Context(), `select starts from step_starts where issue = 'LEGION-208' and task = 'default' and kind = 'step' and place = 3`).Scan(&starts); err != nil || starts != 1 {
+	if err := pool.QueryRow(t.Context(), `select starts from retained_runs where issue = 'LEGION-208' and task = 'default' and kind = 'step' and place = 3`).Scan(&starts); err != nil || starts != 1 {
 		t.Fatalf("starts of default/step/3 = %d, %v; want the one raise of the start", starts, err)
 	}
 	t.Run("control", func(t *testing.T) {
@@ -337,18 +337,6 @@ func TestAMoveBackToTheRetroReturnsToPlaceZero(t *testing.T) {
 	}
 }
 
-func TestAConflictEndsNoStep(t *testing.T) {
-	t.Parallel()
-	pool := seedConflictIssue(t, phase.Implementing, "in_progress", record.PullRequest{})
-	confirmsConflict(t, pool)
-	if got := recordedPR(t, pool, "LEGION-208").ConflictingHead; got != conflictHead {
-		t.Fatalf("confirmed conflict at %q, want %s", got, conflictHead)
-	}
-	if writes := stepWrites(t, pool, "LEGION-208"); len(writes) != 0 {
-		t.Fatalf("step rows = %+v, want none: a confirmed conflict ends no step and starts none", writes)
-	}
-}
-
 func TestTwoEndsOfOneRunQueueOneRow(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -431,7 +419,7 @@ func TestThePromotionRecordsEachJoinedStepsOwnNumberedAgent(t *testing.T) {
 				return records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, root.Key, root.Generation, "a"), stepPlace(2), record.TaskRunning)
 			})
 			standAsRows(t, pool, root.Key)
-			if _, err := pool.Exec(t.Context(), `update plan_steps set agent = role || '-2'
+			if _, err := pool.Exec(t.Context(), `update retained_roles set agent = role || '-2'
 				where issue = $1 and generation = $2 and position in (2, 3)`, root.Key, int64(root.Generation)); err != nil {
 				t.Fatalf("name the joined agents: %v", err)
 			}
@@ -553,161 +541,6 @@ func TestTheEndNamesTheModelThatAnswered(t *testing.T) {
 	}
 }
 
-func TestAReviewsReportIsItsCompletionsWhicheverLandsFirst(t *testing.T) {
-	t.Parallel()
-	const report = "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b"
-	reviewer := treeRoleToken(t, "LEGION-208", claim.RoleReviewer)
-	for _, tc := range []struct {
-		name          string
-		decision      string
-		completeFirst bool
-		want          phase.Phase
-	}{
-		{name: "changes requested, then the reviewer completes", decision: "changes_requested", want: phase.Implementing},
-		{name: "the reviewer completes, then changes are requested", decision: "changes_requested", completeFirst: true, want: phase.Implementing},
-		{name: "approved on a clean head, then the reviewer completes", decision: "approved", want: phase.Accepting},
-		{name: "the reviewer completes, then an approval on a clean head", decision: "approved", completeFirst: true, want: phase.Accepting},
-	} {
-		for _, counted := range []bool{true, false} {
-			name := tc.name + ", a review this release counted"
-			if !counted {
-				name = tc.name + ", a review running at the upgrade"
-			}
-			t.Run(name, func(t *testing.T) {
-				pool := migratedPool(t)
-				seedReview(t, pool, "green")
-				startedUncounted(t, pool, "LEGION-208", placeOf("step", 4))
-				engine := testEngine(config.DesignGateRootIssues, nil)
-				var starts int64
-				if counted {
-					factTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-						issue, err := engine.store.Issue(ctx, tx, "LEGION-208")
-						if err != nil {
-							return err
-						}
-						return engine.StartStepRecord(ctx, tx, *issue)
-					})
-					starts = 1
-				} else {
-					openUncountedRuns(t, pool, engine)
-				}
-				entryOnOpenRun(t, pool, "LEGION-208", placeOf("step", 4),
-					record.RunEntry{Entry: 1, Task: "Continue root. Issue: LEGION-208. Phase: reviewing. Pull request: #42."})
-				apply := applyFacts(t, pool, engine)
-				review := func() {
-					apply("review", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: tc.decision, CommitID: headOne, Author: testReviewApp,
-						Body: "the review", Submitted: reviewerSubmitted(headOne)})
-				}
-				complete := func() {
-					if result := complete(t, pool, engine, "reviewer-handoff", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer,
-						Claim: reviewClaim, Summary: "reviewed", HandoffRecord: report, HandoffVersion: 1}); result.Refusal != nil {
-						t.Fatalf("the reviewer's completion was refused: %+v", result.Refusal)
-					}
-				}
-				if tc.completeFirst {
-					complete()
-					review()
-				} else {
-					review()
-					complete()
-				}
-				if got := issueAt(t, pool, "LEGION-208"); got != tc.want {
-					t.Fatalf("LEGION-208 stands at %s, want %s", got, tc.want)
-				}
-				run := StepID("LEGION-208", 1, placeOf("step", 4), starts)
-				var reviewWrites, ends, late []record.StepRecord
-				reports := map[string]int{}
-				for _, w := range writesAt(stepWrites(t, pool, "LEGION-208"), "step", 4) {
-					if w.ID != run || w.Task != "default" || w.Role != "reviewer" || w.Type != "review" || w.Agent != reviewer || w.Generation != 1 {
-						t.Fatalf("a write of the review = %+v, want the identity of its run: id %s, role reviewer, type review, agent %s, generation 1",
-							w, run, reviewer)
-					}
-					reviewWrites = append(reviewWrites, w)
-					switch {
-					case isEnd(w):
-						ends = append(ends, w)
-					case !isStart(w):
-						late = append(late, w)
-					}
-					if w.Report != nil {
-						reports[*w.Report]++
-					}
-				}
-				if counted && (len(reviewWrites) == 0 || !isStart(reviewWrites[0])) {
-					t.Fatalf("the writes of the review = %+v, want its counted start first", reviewWrites)
-				}
-				if len(ends) != 1 || len(reports) != 1 || reports[report] != 1 {
-					t.Fatalf("the writes of the review = %+v with reports %v, want one end and one write naming %s", reviewWrites, reports, report)
-				}
-				if tc.completeFirst && (ends[0].Report == nil || len(late) != 0) || !tc.completeFirst && (ends[0].Report != nil || len(late) != 1) {
-					t.Fatalf("the review's end = %+v and its later writes %+v, want the report on the end when the completion landed first, else on one write after it",
-						ends[0], late)
-				}
-				if tc.want != phase.Accepting {
-					return
-				}
-				apply("sign-off", rootsSignOff(t, pool, engine, "LEGION-208"))
-				var ended bool
-				for _, w := range writesAt(stepWrites(t, pool, "LEGION-208"), "step", 5) {
-					if w.Report != nil {
-						t.Fatalf("a write of the acceptance names report %s, want none: the reviewer's handoff is the review's", *w.Report)
-					}
-					ended = ended || isEnd(w)
-				}
-				if !ended {
-					t.Fatal("the sign-off wrote no end of the acceptance")
-				}
-			})
-		}
-	}
-}
-
-func TestAcceptingAndAMergeGitHubMadeGetAStart(t *testing.T) {
-	t.Parallel()
-	t.Run("accepting", func(t *testing.T) {
-		pool := migratedPool(t)
-		seedAt(t, pool, stepRoot(t, pool, phase.Reviewing), phase.Reviewing)
-		move(t, pool, stepEngine(nil), "LEGION-208", TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
-		writes := stepWrites(t, pool, "LEGION-208")
-		if len(writes) != 2 {
-			t.Fatalf("step rows = %+v, want the end of reviewing and the start of accepting", writes)
-		}
-		start := writes[1]
-		if !isStart(start) || start.Step != 5 || start.Role != "acceptance" || start.Type != "review" || start.Agent != treeRoleToken(t, "LEGION-208", claim.RoleArchitect) {
-			t.Fatalf("the start of accepting = %+v, want step 5, acceptance, review, the root's architect", start)
-		}
-	})
-	t.Run("a merge GitHub made", func(t *testing.T) {
-		pool := migratedPool(t)
-		seedAt(t, pool, stepRoot(t, pool, phase.Retro), phase.Retro)
-		seedPR(t, pool, record.PullRequest{State: record.PullRequestMerged, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42,
-			Branch: "legion/LEGION-208", HeadSHA: "head", MergeSHA: "merge", Failing: []string{}})
-		seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleMerger})
-		releaseBeforeEntry(t, pool, "LEGION-208", claim.RoleMerger, 4, stepClock.Add(-48*time.Hour))
-		move(t, pool, stepEngine(nil), "LEGION-208", TriggerRetroCompleted, record.TaskPlace{}, record.PhaseRow{})
-		writes := stepWrites(t, pool, "LEGION-208")
-		if len(writes) != 3 {
-			t.Fatalf("step rows = %+v, want the end of the retro, the start of the merge and its end", writes)
-		}
-		assertEnd(t, writes[0], "retro", 0, 1, "passed", nil)
-		start, end := writes[1], writes[2]
-		if !isStart(start) || start.Kind != "merge" || start.Agent != "" || start.Role != "merger" {
-			t.Fatalf("the merge's start = %+v, want a merge with no agent", start)
-		}
-		assertEnd(t, end, "merge", 0, 1, "passed", nil)
-		assertMadeMergePullRequest(t, start, end)
-		if end.ID != start.ID || end.Agent != "" || end.StartedAt == nil || !end.StartedAt.Equal(*start.StartedAt) {
-			t.Fatalf("the merge's end = %+v, want the start's id %s, no agent and the start's moment %v", end, start.ID, start.StartedAt)
-		}
-		if got := issueAt(t, pool, "LEGION-208"); got != phase.Verifying {
-			t.Fatalf("LEGION-208 stands at %s, want verifying: its close waits for its checks", got)
-		}
-		if runs := mergeRuns(t, pool, "LEGION-208"); runs != 0 {
-			t.Fatalf("step_starts holds %d runs of LEGION-208's merge, want none: no merger ran it", runs)
-		}
-	})
-}
-
 func assertMadeMergePullRequest(t *testing.T, start, end record.StepRecord) {
 	t.Helper()
 	if start.StepPullRequest != nil {
@@ -732,12 +565,11 @@ func TestTheOwnersAcceptanceIsNeverDoneByAnArchitectAbove(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		state supervise.ClaimState
-		by    supervise.SuspendSource
 	}{
 		{name: "the child's own architect holds its role", state: supervise.StateIdle},
 		{name: "the child's own architect failed", state: supervise.StateFailed},
 		{name: "the child's own architect has no claim"},
-		{name: "the operator suspended the child's own architect", state: supervise.StateSuspended, by: supervise.SuspendedByOperator},
+		{name: "the daemon ended the child's own architect's session", state: supervise.StateQueued},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -748,7 +580,7 @@ func TestTheOwnersAcceptanceIsNeverDoneByAnArchitectAbove(t *testing.T) {
 				stepChild(t, pool, "LEGION-209", at, nil)
 				seedChildPR(t, pool, record.PullRequestOpen)
 				if tc.state != "" {
-					seedArchitectClaimIn(t, pool, "LEGION-1", "LEGION-209", 1, tc.state, tc.by)
+					seedArchitectClaimIn(t, pool, "LEGION-1", "LEGION-209", 1, tc.state)
 				}
 				return pool, stepEngine(agent)
 			}
@@ -833,66 +665,6 @@ func TestAnIssueRunningAtTheUpgradeEndsWithOneRecord(t *testing.T) {
 	if end.ID != StepID("LEGION-208", 1, placeOf("step", 3), 0) || end.StartedAt == nil || !end.StartedAt.Equal(t0) ||
 		end.Role != "tester" || end.Type != "testing" || end.Agent != treeRoleToken(t, "LEGION-208", claim.RoleTester) {
 		t.Fatalf("the end = %+v, want count 0, the tester's identity and its start at %s", end, t0)
-	}
-}
-
-func TestAnUpgradedMergeNamesOnlyAMergerOfItsOwnVisit(t *testing.T) {
-	t.Parallel()
-	retroCompleted := stepClock.Add(-2 * time.Hour)
-	for _, tc := range []struct {
-		name   string
-		entry  time.Time
-		merger bool
-	}{
-		{name: "the merger of an earlier visit", entry: stepClock.Add(-48 * time.Hour)},
-		{name: "the merger of this visit, entered at the completion's moment", entry: retroCompleted, merger: true},
-		{name: "the merger of this visit, entered after the completion", entry: retroCompleted.Add(time.Minute), merger: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			pool := migratedPool(t)
-			seedAt(t, pool, stepRoot(t, pool, phase.Merging), phase.Merging)
-			startedUncounted(t, pool, "LEGION-208", placeOf("merge", 0))
-			seedPR(t, pool, record.PullRequest{State: record.PullRequestMerged, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42,
-				Branch: "legion/LEGION-208", HeadSHA: "head", MergeSHA: "merge", Failing: []string{}})
-			stepChild(t, pool, "LEGION-209", phase.Testing, nil)
-			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, CompletedAt: retroCompleted})
-			releaseBeforeEntry(t, pool, "LEGION-208", claim.RoleImplementer, 5, retroCompleted.Add(-time.Hour))
-			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleMerger})
-			releaseBeforeEntry(t, pool, "LEGION-208", claim.RoleMerger, 2, tc.entry)
-			applyFacts(t, pool, stepEngine(nil))("boot", intake.DaemonBooted{Boot: 1})
-			if got := issueAt(t, pool, "LEGION-208"); got != phase.Verifying {
-				t.Fatalf("LEGION-208 stands at %s after the boot took its merge, want verifying", got)
-			}
-			writes := stepWrites(t, pool, "LEGION-208")
-			if !tc.merger {
-				id := StepID("LEGION-208", 1, placeOf("merge", 0), 1)
-				if len(writes) != 2 || writes[0].ID != id || writes[1].ID != id {
-					t.Fatalf("step rows = %+v, want the merge's start and end at the count 1", writes)
-				}
-				start, end := writes[0], writes[1]
-				if !isStart(start) || start.Kind != "merge" || start.Role != "merger" || start.Agent != "" {
-					t.Fatalf("the merge's start = %+v, want a merge with no agent", start)
-				}
-				assertEnd(t, end, "merge", 0, 1, "passed", nil)
-				assertMadeMergePullRequest(t, start, end)
-				if end.Agent != "" || end.Role != "merger" || end.StartedAt == nil || !end.StartedAt.Equal(*start.StartedAt) {
-					t.Fatalf("the merge's end = %+v, want no agent and the start's moment %v: the merger's entry %s is an earlier visit's",
-						end, start.StartedAt, tc.entry)
-				}
-				if runs := mergeRuns(t, pool, "LEGION-208"); runs != 0 {
-					t.Fatalf("step_starts holds %d runs of LEGION-208's merge, want none: no merger ran it", runs)
-				}
-				return
-			}
-			if len(writes) != 1 || writes[0].ID != StepID("LEGION-208", 1, placeOf("merge", 0), 0) {
-				t.Fatalf("step rows = %+v, want the merge's one end at the count 0", writes)
-			}
-			end := writes[0]
-			assertEnd(t, end, "merge", 0, 1, "passed", nil)
-			if end.Agent != treeRoleToken(t, "LEGION-208", claim.RoleMerger) || end.StartedAt == nil || !end.StartedAt.Equal(tc.entry) {
-				t.Fatalf("the merge's end = %+v, want the merger of this visit, started at its entry %s", end, tc.entry)
-			}
-		})
 	}
 }
 

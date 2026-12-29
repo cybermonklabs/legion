@@ -51,9 +51,13 @@ func (h *mergeBotRuntime) jobID(run runtimeRun, name string) int64 {
 	return run.ID*100 + int64(i)
 }
 
-func (h *mergeBotRuntime) jobs(run runtimeRun) []any {
+func (h *mergeBotRuntime) jobs(run runtimeRun, attempt int) []any {
 	jobs := []any{}
-	for _, name := range h.jobNames {
+	names := h.jobNames
+	if run.Event == "pull_request" {
+		names = []string{mergebot.CICheck}
+	}
+	for i, name := range names {
 		conclusion := "success"
 		step := "Judge every job of this run"
 		switch name {
@@ -85,8 +89,8 @@ func (h *mergeBotRuntime) jobs(run runtimeRun) []any {
 				}
 			}
 		}
-		id := h.jobID(run, name)
-		job := map[string]any{"id": id, "name": name, "head_sha": run.SHA, "check_run_url": fmt.Sprintf("%s/repos/%s/check-runs/%d", h.githubURL, runtimeRepo, id), "status": "completed", "conclusion": conclusion, "completed_at": h.day.Add(3 * time.Hour), "steps": []any{map[string]any{"name": step, "status": "completed", "conclusion": conclusion}}}
+		id := run.ID*100 + int64(i)
+		job := map[string]any{"id": id, "name": name, "head_sha": run.SHA, "run_attempt": attempt, "check_run_url": fmt.Sprintf("%s/repos/%s/check-runs/%d", h.githubURL, runtimeRepo, id), "status": "completed", "conclusion": conclusion, "completed_at": h.day.Add(3 * time.Hour), "steps": []any{map[string]any{"name": step, "status": "completed", "conclusion": conclusion}}}
 		jobs = append(jobs, job)
 	}
 	return jobs
@@ -250,7 +254,7 @@ func (h *mergeBotRuntime) githubAnswer(w http.ResponseWriter, r *http.Request, b
 	case path == runtimeRepoPath+"/installation" || path == "/app/installations/1":
 		return encode(map[string]any{"id": 1, "permissions": permissions})
 	case path == runtimeRepoPath:
-		return encode(map[string]any{"id": 1, "full_name": runtimeRepo, "default_branch": "main", "archived": false})
+		return encode(map[string]any{"id": runtimeRepoID, "full_name": runtimeRepo, "default_branch": "main", "archived": false})
 	case path == "/app/installations/1/access_tokens":
 		var grant struct {
 			Permissions map[string]string `json:"permissions"`
@@ -260,7 +264,7 @@ func (h *mergeBotRuntime) githubAnswer(w http.ResponseWriter, r *http.Request, b
 		if grant.Permissions["contents"] == "write" {
 			token = "ghs_runtime_push"
 		}
-		b, _ := json.Marshal(map[string]any{"token": token, "expires_at": time.Now().UTC().Add(time.Hour), "permissions": grant.Permissions, "repositories": []any{map[string]any{"id": 1, "full_name": runtimeRepo}}})
+		b, _ := json.Marshal(map[string]any{"token": token, "expires_at": time.Now().UTC().Add(time.Hour), "permissions": grant.Permissions, "repositories": []any{map[string]any{"id": runtimeRepoID, "full_name": runtimeRepo}}})
 		return 201, b
 	case path == "/graphql":
 		return h.graphQL(body)
@@ -298,7 +302,11 @@ func (h *mergeBotRuntime) githubAnswer(w http.ResponseWriter, r *http.Request, b
 		for _, parent := range strings.Fields(line) {
 			parents = append(parents, map[string]any{"sha": parent})
 		}
-		return encode(map[string]any{"sha": sha, "tree": map[string]any{"sha": tree}, "parents": parents})
+		message, err := h.bareGit("show", "-s", "--format=%B", sha)
+		if err != nil {
+			return 404, []byte(`{}`)
+		}
+		return encode(map[string]any{"sha": sha, "tree": map[string]any{"sha": tree}, "parents": parents, "message": message})
 	case method == "POST" && path == runtimeRepoPath+"/check-runs":
 		var check runtimeCheck
 		_ = json.Unmarshal(body, &check)
@@ -341,6 +349,8 @@ func (h *mergeBotRuntime) githubAnswer(w http.ResponseWriter, r *http.Request, b
 		return encode(map[string]any{"total_count": len(checks), "check_runs": checks})
 	case path == runtimeCIResultsListing("ci-results.yaml") || path == runtimeCIResultsListing("ci-results-push.yaml"):
 		return encode(map[string]any{"total_count": 0, "workflow_runs": []any{}})
+	case path == runtimeCIResultsWorkflow("ci-results.yaml") || path == runtimeCIResultsWorkflow("ci-results-push.yaml"):
+		return encode(map[string]any{"state": "active"})
 	case method == http.MethodGet && strings.HasPrefix(path, runtimeRepoPath+"/commits/") && strings.HasSuffix(path, "/pulls"):
 		sha := strings.TrimSuffix(strings.TrimPrefix(path, runtimeRepoPath+"/commits/"), "/pulls")
 		pulls := []json.RawMessage{}
@@ -395,7 +405,13 @@ func (h *mergeBotRuntime) githubAnswer(w http.ResponseWriter, r *http.Request, b
 			return 404, []byte(`{}`)
 		}
 		if parts[len(parts)-1] == "jobs" {
-			jobs := h.jobs(run)
+			attempt := run.Attempt
+			if len(parts) > 2 && parts[1] == "attempts" {
+				if asked, err := strconv.Atoi(parts[2]); err == nil {
+					attempt = asked
+				}
+			}
+			jobs := h.jobs(run, attempt)
 			if len(parts) > 2 && parts[1] == "attempts" && parts[2] != "1" && h.scenario.Failure != "" {
 				for _, job := range jobs {
 					item := job.(map[string]any)
@@ -495,7 +511,7 @@ func (h *mergeBotRuntime) githubAnswer(w http.ResponseWriter, r *http.Request, b
 			if p.Merged {
 				state, mergeCommit, mergedAt = "closed", p.MergeCommit, p.MergedAt
 			}
-			return encode(map[string]any{"number": number, "title": h.pullTitle(number), "body": h.pullBody(number), "updated_at": h.day, "state": state, "merged": p.Merged, "merge_commit_sha": mergeCommit, "merged_at": mergedAt, "user": map[string]any{"login": "octocat"}, "changed_files": len(p.Files), "head": map[string]any{"sha": head, "ref": h.headRef(number), "repo": map[string]any{"full_name": runtimeRepo}}, "base": map[string]any{"ref": p.BaseRef, "repo": map[string]any{"full_name": runtimeRepo, "archived": false}}})
+			return encode(map[string]any{"id": number, "number": number, "title": h.pullTitle(number), "body": h.pullBody(number), "updated_at": h.day, "state": state, "merged": p.Merged, "merge_commit_sha": mergeCommit, "merged_at": mergedAt, "user": map[string]any{"login": "octocat"}, "changed_files": len(p.Files), "head": map[string]any{"sha": head, "ref": h.headRef(number), "repo": map[string]any{"id": runtimeRepoID, "full_name": runtimeRepo}}, "base": map[string]any{"ref": p.BaseRef, "repo": map[string]any{"id": runtimeRepoID, "full_name": runtimeRepo, "archived": false}}})
 		}
 	}
 	return 0, nil
@@ -599,8 +615,9 @@ func (h *mergeBotRuntime) pullIndex(number int) int {
 
 func (h *mergeBotRuntime) mergePull(number int, body []byte) (int, []byte) {
 	var request struct {
-		MergeMethod string `json:"merge_method"`
-		SHA         string `json:"sha"`
+		MergeMethod   string `json:"merge_method"`
+		SHA           string `json:"sha"`
+		CommitMessage string `json:"commit_message"`
 	}
 	if err := json.Unmarshal(body, &request); err != nil {
 		return githubMessage(http.StatusBadRequest, "Problems parsing JSON")
@@ -617,7 +634,7 @@ func (h *mergeBotRuntime) mergePull(number int, body []byte) (int, []byte) {
 	if status, message := h.mergeRefusal(h.pulls[i], request.SHA); status != 0 {
 		return githubMessage(status, message)
 	}
-	commit, status, message := h.squash(i)
+	commit, status, message := h.squash(i, request.CommitMessage)
 	if status != 0 {
 		return githubMessage(status, message)
 	}
@@ -651,7 +668,7 @@ func (h *mergeBotRuntime) botCheck(head string) string {
 	return conclusion
 }
 
-func (h *mergeBotRuntime) squash(i int) (string, int, string) {
+func (h *mergeBotRuntime) squash(i int, message string) (string, int, string) {
 	p := h.pulls[i]
 	main, err := h.bareGit("rev-parse", "refs/heads/main")
 	if err != nil {
@@ -661,7 +678,11 @@ func (h *mergeBotRuntime) squash(i int) (string, int, string) {
 	if err != nil {
 		return "", http.StatusMethodNotAllowed, "Pull Request is not mergeable"
 	}
-	commit, err := h.bareGit("commit-tree", tree, "-p", main, "-m", fmt.Sprintf("ACME-%d: Runtime member (#%d)", p.Number, p.Number))
+	args := []string{"commit-tree", tree, "-p", main, "-m", fmt.Sprintf("ACME-%d: Runtime member (#%d)", p.Number, p.Number)}
+	if message != "" {
+		args = append(args, "-m", "GitHub adds this explanation.\n"+message+"\nSigned-off-by: Fixture Person <person@example.invalid>")
+	}
+	commit, err := h.bareGit(args...)
 	if err != nil {
 		return "", http.StatusInternalServerError, "write the squash commit: " + err.Error()
 	}
@@ -690,9 +711,10 @@ func (h *mergeBotRuntime) stackLayers(top int) []int {
 
 func (h *mergeBotRuntime) mergeStack(top int, body []byte) (int, []byte) {
 	var request struct {
-		MergeMethod string  `json:"merge_method"`
-		SHA         string  `json:"sha"`
-		MergeAction *string `json:"merge_action"`
+		MergeMethod   string  `json:"merge_method"`
+		SHA           string  `json:"sha"`
+		MergeAction   *string `json:"merge_action"`
+		CommitMessage string  `json:"commit_message"`
 	}
 	if err := json.Unmarshal(body, &request); err != nil {
 		return githubMessage(http.StatusBadRequest, "Problems parsing JSON")
@@ -718,7 +740,7 @@ func (h *mergeBotRuntime) mergeStack(top int, body []byte) (int, []byte) {
 		}
 	}
 	id := fmt.Sprintf("0b3d5f7e-0000-4000-8000-%012d", len(h.stackMerges)+1)
-	h.stackMerges = append(h.stackMerges, runtimeStackMerge{ID: id, Top: top, Head: request.SHA, Layers: numbers, Status: "pending"})
+	h.stackMerges = append(h.stackMerges, runtimeStackMerge{ID: id, Top: top, Head: request.SHA, Layers: numbers, Status: "pending", CommitMessage: request.CommitMessage})
 	b, _ := json.Marshal(map[string]any{"uuid": id})
 	return http.StatusAccepted, b
 }
@@ -740,7 +762,7 @@ func (h *mergeBotRuntime) stackMergeStatus(top int, id string) (int, []byte) {
 			}
 			status, message := h.mergeRefusal(h.pulls[i], sha)
 			if status == 0 {
-				_, status, message = h.squash(i)
+				_, status, message = h.squash(i, m.CommitMessage)
 			}
 			if status != 0 {
 				m.Status, m.Message = "failed", fmt.Sprintf("#%d: %s", number, message)
@@ -758,6 +780,10 @@ func (h *mergeBotRuntime) stackMergeStatus(top int, id string) (int, []byte) {
 	return http.StatusOK, b
 }
 
+func runtimeCIResultsWorkflow(file string) string {
+	return runtimeRepoPath + "/actions/workflows/.github/workflows/" + file
+}
+
 func runtimeCIResultsListing(file string) string {
-	return runtimeRepoPath + "/actions/workflows/.github/workflows/" + file + "/runs"
+	return runtimeCIResultsWorkflow(file) + "/runs"
 }

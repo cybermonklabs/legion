@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
-: "${COMMIT:?}" "${ARCHIVE_PREFIX:?}"
+: "${COMMIT:?}" "${PREVIEW_BUCKET:?}" "${ARCHIVE_PREFIX:?}"
 R=/work/legion
 T=$R/.preview
-BUCKET=theorem-build-io
 TAILSCALE_VERSION=1.106.6
 TAILSCALE_SHA256=c5913f5e0ffe507759df6bdc318c6668b808dd798dd48ccdb085403c3b702eb7
 step() { echo "PREVIEW-STEP $1 $(date -u +%FT%TZ)"; }
@@ -46,7 +45,7 @@ step web
 (cd packages/dispatch && bun run build:web)
 [ -s packages/dispatch/web/dist/index.html ] || { echo "PREVIEW-FAILED the web build wrote no index.html"; exit 1; }
 step server
-(cd packages/envoy && go build -ldflags "-X main.buildCommit=$COMMIT" -o "$T/bin/dispatch-server" ./cmd/dispatch)
+(cd packages/envoy && go build -tags testhooks -ldflags "-X main.buildCommit=$COMMIT" -o "$T/bin/dispatch-server" ./cmd/dispatch)
 
 step archive
 archive=/work/runtime.tar.zst
@@ -54,13 +53,14 @@ tar -C /work --exclude=legion/.git --zstd -cf "$archive" legion
 sha256=$(sha256sum "$archive" | cut -d' ' -f1)
 bytes=$(stat -c %s "$archive")
 object="$ARCHIVE_PREFIX/$HOSTNAME/runtime.tar.zst"
+encoded_object=$(jq -rn --arg object "$object" '$object | @uri')
 token=$(curl -fsS -H 'Metadata-Flavor: Google' \
   http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token | jq -r .access_token)
 generation=$(curl -fsS --retry 3 -X POST -T "$archive" -H @/dev/fd/3 -H 'Content-Type: application/zstd' \
-  "https://storage.googleapis.com/upload/storage/v1/b/$BUCKET/o?uploadType=media&ifGenerationMatch=0&name=${object//\//%2F}" \
-  3<<< "Authorization: Bearer $token" | jq -r .generation)
+  "https://storage.googleapis.com/upload/storage/v1/b/$PREVIEW_BUCKET/o?uploadType=media&ifGenerationMatch=0&name=$encoded_object" \
+  3<<< "Authorization: Bearer $token" | jq -er '.generation | strings | select(test("^[1-9][0-9]*\\z"))')
 unset token
-jq -nc --arg commit "$COMMIT" --arg object "gs://$BUCKET/$object" --arg generation "$generation" \
+jq -nc --arg commit "$COMMIT" --arg object "gs://$PREVIEW_BUCKET/$object" --arg generation "$generation" \
   --arg sha256 "$sha256" --argjson bytes "$bytes" --arg at "$(date -u +%FT%TZ)" \
   '{commit: $commit, object: $object, generation: $generation, sha256: $sha256, bytes: $bytes, built_at: $at}' |
   sed 's/^/PREVIEW-BUILT /'

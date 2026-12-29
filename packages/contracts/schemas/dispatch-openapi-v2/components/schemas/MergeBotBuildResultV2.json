@@ -1,6 +1,12 @@
 {
   "additionalProperties": false,
   "properties": {
+    "base_runs": {
+      "items": {
+        "$ref": "#/components/schemas/MergeBotBuildBaseRunV2"
+      },
+      "type": "array"
+    },
     "outcome": {
       "enum": [
         "passed",

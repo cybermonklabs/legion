@@ -17,9 +17,12 @@ type Account struct {
 	Address string
 }
 
+// Caller is the account behind a verified platform token. Pod is the uid of the pod that the token is
+// bound to, "" for a token bound to none.
 type Caller struct {
 	Account  Account
 	Subject  string
+	Pod      string
 	Issuer   string
 	IssuedAt time.Time
 	Expiry   time.Time

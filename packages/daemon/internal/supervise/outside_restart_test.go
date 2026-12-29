@@ -277,13 +277,13 @@ func (s *unknownOutcomeStore) PutDelivery(ctx context.Context, token claim.Token
 	return errOutcomeUnknown
 }
 
-func (s *unknownOutcomeStore) PutClaimAndDelivery(ctx context.Context, c Claim, d Delivery) error {
+func (s *unknownOutcomeStore) PutClaimAndDelivery(ctx context.Context, c Claim, d Delivery) (bool, error) {
 	if s.landed {
-		if err := s.memStore.PutClaimAndDelivery(ctx, c, d); err != nil {
-			return err
+		if _, err := s.memStore.PutClaimAndDelivery(ctx, c, d); err != nil {
+			return false, err
 		}
 	}
-	return errOutcomeUnknown
+	return false, errOutcomeUnknown
 }
 
 func (s *unknownOutcomeStore) MarkDeliveryRan(ctx context.Context, token claim.Token, deliveryID string) error {
@@ -297,7 +297,9 @@ func (s *unknownOutcomeStore) MarkDeliveryRan(ctx context.Context, token claim.T
 
 type claimRefusedStore struct{ *memStore }
 
-func (claimRefusedStore) PutClaim(context.Context, Claim) error { return errStoreRefused }
+func (claimRefusedStore) PutClaim(context.Context, Claim) (bool, error) {
+	return false, errStoreRefused
+}
 
 func TestAnEndFromOutsideMetAgainIsContinuedUnchargedInEveryPossibleOrder(t *testing.T) {
 	t.Parallel()
@@ -341,7 +343,7 @@ func (o outsideOrder) walk(t *testing.T) {
 	if o.cause != "" {
 		c := h.store.load(h.token)
 		c.EndedWork.Cause = o.cause
-		if err := h.store.PutClaim(h.ctx, c); err != nil {
+		if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 			t.Fatalf("write the earlier daemon's record: %v", err)
 		}
 	}

@@ -18,7 +18,7 @@ import (
 )
 
 func mergeWindowEvaluator(boot bootConfig, pool *store.Pool, gitHub *githubapp.Client, repos []string, bot *mergebot.Bot, attributor *delivery.Attributor, worker *conflicts.Client) *mergewindow.Evaluator {
-	return &mergewindow.Evaluator{
+	evaluator := &mergewindow.Evaluator{
 		Pool:       pool,
 		GitHub:     gitHub,
 		Worker:     worker,
@@ -36,10 +36,13 @@ func mergeWindowEvaluator(boot bootConfig, pool *store.Pool, gitHub *githubapp.C
 			snapshot.BotHeadChecks = boot.MergeBotModes.HeadChecksEnabled(repo)
 			return snapshot, err
 		},
-		OnEvaluation:   bot.OnEvaluation,
-		OnPass:         bot.OnPass,
-		WantsJudgement: bot.WantsJudgement,
 	}
+	if bot != nil {
+		evaluator.OnEvaluation = bot.OnEvaluation
+		evaluator.OnPass = bot.OnPass
+		evaluator.WantsJudgement = bot.WantsJudgement
+	}
+	return evaluator
 }
 
 func newMergeBot(boot bootConfig, pool *store.Pool, gitHub *githubapp.Client, deps api.Deps, worker *conflicts.Client, writer mergeBotWriter) *mergebot.Bot {
@@ -50,6 +53,8 @@ func newMergeBot(boot bootConfig, pool *store.Pool, gitHub *githubapp.Client, de
 		reads = reads.WithWriterApp(brokertokens.WriterAppID, brokertokens.WriterAppSlug)
 	}
 	stagingReads := reads.ForStaging(slog.Default())
+	teller := api.NewMergeBotTeller(deps)
+	records = records.WithMainFailureWriter(teller.MainFailureWriter(boot.MergeBotMainFailureDocument, reads.LastPackageCommit))
 	bot := &mergebot.Bot{
 		Modes:         boot.MergeBotModes,
 		GroupSizes:    boot.MergeBotGroupSizes,
@@ -59,9 +64,10 @@ func newMergeBot(boot bootConfig, pool *store.Pool, gitHub *githubapp.Client, de
 		Stagings:      records,
 		StagingGitHub: &stagingReads,
 		Results:       gate.ResultsAt,
+		GroupTargets:  records.GroupTargetReports,
 		Log:           slog.Default(),
 		Tokens:        mergeBotTokens{writer: writer},
-		Teller:        api.NewMergeBotTeller(deps),
+		Teller:        teller,
 		Writes:        mergebotgithub.NewLandWrites(writer.gitHub, pool, writer),
 	}
 	if boot.MergeBotFast {
@@ -69,6 +75,10 @@ func newMergeBot(boot bootConfig, pool *store.Pool, gitHub *githubapp.Client, de
 	}
 	if worker != nil {
 		bot.Builder = worker
+	}
+	withBuildTester(bot, boot, records)
+	if gitHub != nil {
+		bot.OwnCI = reads.OwnCI
 	}
 	return bot
 }
