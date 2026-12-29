@@ -1401,8 +1401,8 @@ func queueWindowsBounded(b *store.WriteBatch, kind, ownerKey string, windows []i
 		return err
 	}
 	b.QueueLockWait("lock the window input tables", `lock table issues, embeddings in access share mode`)
-	b.QueueLockWait(fmt.Sprintf("take the search upkeep slot of %s %s", kind, ownerKey), takeWindowSlot, kind, ownerKey)
 	b.QueueLockWait(fmt.Sprintf("lock the windows of %s %s", kind, ownerKey), lockWindows, kind, ownerKey)
+	b.QueueLockWait(fmt.Sprintf("take the search upkeep slot of %s %s", kind, ownerKey), takeWindowSlot, kind, ownerKey)
 	restore := func() {}
 	if bound > 0 {
 		restore = b.QueueStatementTimeout(bound)
