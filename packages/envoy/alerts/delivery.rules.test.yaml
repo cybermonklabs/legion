@@ -661,7 +661,7 @@ tests:
         exp_alerts:
           - exp_annotations:
               owner: marks
-              summary: Mail has waited for a suspended agent for an hour, or fan-out does not report.
+              summary: Mail has waited for a suspended agent for an hour.
 
   # Mail that waits for exactly 3,600 s and is handled then fires nothing.
   - name: 'envoy_marks_copy_unhandled_hour: mail at exactly an hour, then handled'
@@ -692,18 +692,15 @@ tests:
       - {eval_time: 5m30s, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
       - {eval_time: 6m, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
 
-  # Both replicas stop after 1m. Their last sample leaves the range of 10 minutes at 11m, and the alert
-  # fires with the labels of the stack that the selector carries, none here.
-  - name: 'envoy_marks_copy_unhandled_hour: fan-out stops and its series ends'
+  # A stack without fan-out has none of its series, and that fires nothing.
+  - name: 'envoy_marks_copy_unhandled_hour: no fan-out runs'
     interval: 1m
     input_series:
-      - series: 'envoy_marks_mail_waits_seconds{pod="envoy-fanout-a",instance="10.0.0.31:9090"}'
-        values: '0x1 _x12'
-      - series: 'envoy_marks_mail_waits_seconds{pod="envoy-fanout-b",instance="10.0.0.32:9090"}'
-        values: '0x1 _x12'
+      - series: 'envoy_marks_owner_incomplete{owner="legion",pod="envoy-fanout-a",instance="10.0.0.31:9090"}'
+        values: '_x12'
     promql_expr_test:
       - expr: absent_over_time(envoy_marks_mail_waits_seconds[10m])
-        eval_time: 11m
+        eval_time: 12m
         exp_samples:
           - labels: '{}'
             value: 1
@@ -730,12 +727,9 @@ tests:
       - {eval_time: 9m30s, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
       - {eval_time: 10m, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
       - {eval_time: 10m30s, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
-      - eval_time: 11m
-        alertname: envoy_marks_copy_unhandled_hour
-        exp_alerts:
-          - exp_annotations:
-              owner: marks
-              summary: Mail has waited for a suspended agent for an hour, or fan-out does not report.
+      - {eval_time: 11m, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
+      - {eval_time: 11m30s, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
+      - {eval_time: 12m, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
 
   # One of two owners does not name the present store from 1m on. The alert, held for 10 minutes, fires
   # at 11m, for that owner alone.
