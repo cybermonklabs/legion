@@ -399,7 +399,7 @@ func (tour *routeTour) architectureRepo(t *testing.T) string {
 	}))
 	tour.github.answer(http.MethodPost, fmt.Sprintf("/app/installations/%d/access_tokens", tourInstallation),
 		answerJSON(http.StatusCreated, map[string]any{"token": "ghs_tour", "expires_at": time.Now().Add(time.Hour).Format(time.RFC3339)}))
-	tour.github.answer(http.MethodGet, "/repos/"+repo, answerJSON(http.StatusOK, map[string]any{}))
+	tour.github.answer(http.MethodGet, "/repos/"+repo, answerJSON(http.StatusOK, map[string]any{"default_branch": "main"}))
 	tour.github.answer(http.MethodGet, "/repos/"+repo+"/git/ref/heads/main", answerJSON(http.StatusOK, map[string]any{
 		"ref": "refs/heads/main", "object": map[string]string{"sha": shaOne, "type": "commit"},
 	}))

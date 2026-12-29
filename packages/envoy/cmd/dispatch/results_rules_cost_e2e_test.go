@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -117,7 +118,7 @@ func costCheckBlock(id, name string) string {
 
 const (
 	costStepFixture         = "the fixture"
-	costStepImport          = "the first dispatch architecture-sync"
+	costStepImport          = "the architecture source save and first sync"
 	costStepSettle          = "the listener's webhooks and the settles they cause"
 	costStepProved          = "the marked read of the issue whose checks CI proves at four heads"
 	costStepNone            = "the marked read of the issue whose check CI proves nothing"
@@ -285,7 +286,11 @@ func (b *costBuild) run(t *testing.T) {
 	b.reads = map[string]costRead{}
 	b.steps.during(costStepFixture, func() { b.fixture(t) })
 	b.restart(t)
-	b.steps.during(costStepImport, func() { b.server.sync(t, costProject, costCommitBefore) })
+	b.steps.during(costStepImport, func() {
+		b.server.importFrom(t, costProject)
+		awaitSavedRulesImport(t, b.server.database, costProject, rulesRepo, costCommitBefore)
+		b.server.sync(t, costProject, costCommitBefore)
+	})
 	b.steps.during(costStepSettle, func() { b.deliver(t) })
 	b.loadDocuments(t)
 	b.read(t, costStepProved, b.proved, "")
@@ -321,6 +326,22 @@ func (b *costBuild) run(t *testing.T) {
 	b.ran = true
 }
 
+func awaitSavedRulesImport(t *testing.T, database *store.Store, project, repo, commit string) {
+	t.Helper()
+	testwait.Eventually(t, "the source save to import "+repo+" at "+commit, func() bool {
+		var imported bool
+		if err := database.Pool.QueryRow(testwait.Context(t), `
+			select exists (
+				select from architecture_sources
+				where project_key = $1 and repo = $2 and last_commit = $3 and last_error is null
+			)
+		`, project, repo, commit).Scan(&imported); err != nil {
+			t.Fatalf("read the saved architecture source's import: %v", err)
+		}
+		return imported
+	})
+}
+
 func (b *costBuild) fixture(t *testing.T) {
 	t.Helper()
 	s := b.server
@@ -330,7 +351,6 @@ func (b *costBuild) fixture(t *testing.T) {
 		s.github.setWorkflowRuns(rulesRepo, head.commit(), head.workflowRuns()...)
 	}
 	s.project(t, costProject, "")
-	s.importFrom(t, costProject)
 	b.proved = s.issue(t, costProject, "Checks CI proves at four heads", rulesRepo,
 		costCheckBlock("c-build", costBuildJob)+costCheckBlock("c-lint", costLintJob))
 	b.fifth = s.issue(t, costProject, "A check whose record lacks a suite", rulesRepo, costCheckBlock("c-build", costBuildJob))
@@ -770,8 +790,12 @@ func TestResultsRulesCostNoRequestAndOneStatement(t *testing.T) {
 	t.Run("the first import reads the repository once for its default branch and the map file's blob once, and the import of the moved head lists .dispatch once, with no read of the repository and no blob read", func(t *testing.T) {
 		head.requireRan(t)
 		first := head.steps.of(costStepImport)
-		if read := costCount(first, "/repos/"+rulesRepo); read != 1 {
-			t.Errorf("%s: read the repository %d times, want once for its default branch", costStepImport, read)
+		repoPath := "/repos/" + rulesRepo
+		if read := costCount(first, repoPath); read != 2 {
+			t.Errorf("%s: read the repository %d times, want one access check and one default-branch lookup", costStepImport, read)
+		}
+		if read := costCount(first, repoPath+"/git/ref/heads/main"); read != 1 {
+			t.Errorf("%s: validated the saved branch %d times, want once", costStepImport, read)
 		}
 		if read := costPrefixed(first, "/repos/"+rulesRepo+"/git/blobs/"); read != 1 {
 			t.Errorf("%s: read %d blobs, want the map file's once", costStepImport, read)

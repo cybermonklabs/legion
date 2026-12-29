@@ -914,6 +914,9 @@ func awaitBackgroundWrites(t *testing.T, srv *server) {
 // event then.
 func awaitArchitectureImports(t *testing.T, srv *server) {
 	t.Helper()
+	if srv.deps.Architecture.Idle() {
+		return
+	}
 	testwait.Returns(t, "the architecture importer's imports to end", srv.deps.Architecture.Wait)
 }
 

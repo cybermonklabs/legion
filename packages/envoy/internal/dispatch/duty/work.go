@@ -57,6 +57,12 @@ func (w *Work) Go(f func()) bool {
 	return true
 }
 
+func (w *Work) Idle() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.running == 0
+}
+
 func (w *Work) Wait() {
 	for idle := w.busy(); idle != nil; idle = w.busy() {
 		<-idle

@@ -118,7 +118,7 @@ func costCheckBlockEvent(id, name string) string {
 
 const (
 	costStepFixtureEvent      = "the fixture"
-	costStepImportEvent       = "the first dispatch architecture-sync"
+	costStepImportEvent       = "the architecture source save and first sync"
 	costStepSettleEvent       = "the listener's webhooks and the settles they cause"
 	costStepProvedEvent       = "the marked read of the issue whose checks CI proves at four heads"
 	costStepNoneEvent         = "the marked read of the issue whose check CI proves nothing"
@@ -278,7 +278,11 @@ func (b *costBuildEvent) run(t *testing.T) {
 	b.reads = map[string]costReadEvent{}
 	b.steps.during(costStepFixtureEvent, func() { b.fixture(t) })
 	b.restart(t)
-	b.steps.during(costStepImportEvent, func() { b.server.sync(t, costProjectEvent, costCommitBeforeEvent) })
+	b.steps.during(costStepImportEvent, func() {
+		b.server.importFrom(t, costProjectEvent)
+		awaitSavedRulesImport(t, b.server.database, costProjectEvent, rulesRepoEvent, costCommitBeforeEvent)
+		b.server.sync(t, costProjectEvent, costCommitBeforeEvent)
+	})
 	b.steps.during(costStepSettleEvent, func() { b.deliver(t) })
 	b.loadDocuments(t)
 	b.read(t, costStepProvedEvent, b.proved, "")
@@ -314,7 +318,6 @@ func (b *costBuildEvent) fixture(t *testing.T) {
 		s.github.setWorkflowRuns(rulesRepoEvent, head.commit(), head.workflowRuns()...)
 	}
 	s.project(t, costProjectEvent, "")
-	s.importFrom(t, costProjectEvent)
 	b.proved = s.issue(t, costProjectEvent, "Checks CI proves at four heads", rulesRepoEvent,
 		costCheckBlockEvent("c-build", costBuildJobEvent)+costCheckBlockEvent("c-lint", costLintJobEvent))
 	b.fifth = s.issue(t, costProjectEvent, "A check whose record lacks a workflow run", rulesRepoEvent, costCheckBlockEvent("c-build", costBuildJobEvent))
@@ -641,8 +644,12 @@ func TestResultsRulesCostNoRequestAndOneStatementInEventMode(t *testing.T) {
 	t.Run("the first import reads the repository once for its default branch and the map file's blob once, and the import of the moved head lists .dispatch once, with no read of the repository and no blob read", func(t *testing.T) {
 		head.requireRan(t)
 		first := head.steps.of(costStepImportEvent)
-		if read := costCountEvent(first, "/repos/"+rulesRepoEvent); read != 1 {
-			t.Errorf("%s: read the repository %d times, want once for its default branch", costStepImportEvent, read)
+		repoPath := "/repos/" + rulesRepoEvent
+		if read := costCountEvent(first, repoPath); read != 2 {
+			t.Errorf("%s: read the repository %d times, want one access check and one default-branch lookup", costStepImportEvent, read)
+		}
+		if read := costCountEvent(first, repoPath+"/git/ref/heads/main"); read != 1 {
+			t.Errorf("%s: validated the saved branch %d times, want once", costStepImportEvent, read)
 		}
 		if read := costPrefixedEvent(first, "/repos/"+rulesRepoEvent+"/git/blobs/"); read != 1 {
 			t.Errorf("%s: read %d blobs, want the map file's once", costStepImportEvent, read)

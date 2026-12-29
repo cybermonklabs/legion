@@ -375,6 +375,24 @@ func waitForTheSavesImport(t *testing.T, handler http.Handler, project, repo str
 	})
 }
 
+//nolint:paralleltest // testing.AllocsPerRun changes GOMAXPROCS.
+func TestAwaitingAnIdleArchitectureImporterDoesNotStartAWait(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		importer *architecture.Importer
+	}{
+		{"no importer", nil},
+		{"idle importer", new(architecture.Importer)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := &server{deps: Deps{Architecture: tc.importer}}
+			if allocations := testing.AllocsPerRun(100, func() { awaitArchitectureImports(t, srv) }); allocations != 0 {
+				t.Errorf("waiting with no import running allocated %.0f times per call, want zero", allocations)
+			}
+		})
+	}
+}
+
 // The import a save of an architecture source starts runs after the save answers and appends its
 // own event. awaitBackgroundWrites, which a test calls before it counts events or fingerprints the
 // database, waits for it: it does not return while the import is held in its read of the source's

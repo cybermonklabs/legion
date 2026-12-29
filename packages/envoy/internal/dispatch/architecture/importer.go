@@ -118,6 +118,11 @@ func (i *Importer) Close() {
 	i.running.Close()
 }
 
+// Idle reports whether the importer has no running read.
+func (i *Importer) Idle() bool {
+	return i == nil || i.running.Idle()
+}
+
 // Wait returns once no read runs: none a wake started and no sync a caller waits on. Work that
 // begins while it waits is waited for too.
 func (i *Importer) Wait() {
