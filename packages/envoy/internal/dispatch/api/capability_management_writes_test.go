@@ -2,8 +2,14 @@ package api
 
 import (
 	"encoding/json"
+	"maps"
 	"net/http"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 type judgedManagementWriter struct {
@@ -91,8 +97,23 @@ func TestAWriteOfLegionWorkIsJudgedAsItsCall(t *testing.T) {
 // judgedManagementCall says whether the call was taken.
 func judgedManagementCall(t *testing.T, writer judgedManagementWriter, write judgedManagementWrite, tree managedTree) bool {
 	t.Helper()
-	key, body := write.issue(tree), write.body(tree)
-	policy := mergeMap(body, nil)
+	body := write.body(tree)
+	step, call := judgedIssueUpdate(t, writer, write.issue(tree), body, body)
+	taken := call.status == http.StatusOK
+	if !taken && step.Verdict != "denied" ||
+		taken && write.taken != nil && (step.Verdict != write.taken.verdict || step.Reason != write.taken.reason || step.Code != write.taken.code) {
+		t.Errorf("%s: the step is %s %s, and its call answered %d %s", writer.name, step.Verdict, step.Code, call.status, call.body)
+		return taken
+	}
+	requireStepAsCall(t, writer.name, step, call, matrixWant{})
+	return taken
+}
+
+// judgedIssueUpdate asks the check about dispatch_issue_update with arguments, and then makes its
+// call, whose body the command writes from them.
+func judgedIssueUpdate(t *testing.T, writer judgedManagementWriter, key string, arguments, body map[string]any) (capabilityStepForTest, callResult) {
+	t.Helper()
+	policy := mergeMap(arguments, nil)
 	if writer.actor != nil {
 		policy["actor"] = writer.actor
 	}
@@ -105,19 +126,85 @@ func judgedManagementCall(t *testing.T, writer judgedManagementWriter, write jud
 	step := oneStep(t, writer.name, decodeBody[capabilityAnswerForTest](t, asked))
 	answered := writer.as.send(t, http.MethodPatch, "/api/v2/issues/"+key, body)
 	call := callResult{status: answered.Code, body: answered.Body.String()}
-	taken := answered.Code == http.StatusOK
-	if !taken {
+	if answered.Code != http.StatusOK {
 		var refusal refusalAnswer
 		if err := json.Unmarshal(answered.Body.Bytes(), &refusal); err != nil {
 			t.Fatalf("%s: the call answered %d %s: %v", writer.name, answered.Code, answered.Body, err)
 		}
 		call.code = refusal.Code
 	}
-	if !taken && step.Verdict != "denied" ||
-		taken && write.taken != nil && (step.Verdict != write.taken.verdict || step.Reason != write.taken.reason || step.Code != write.taken.code) {
-		t.Errorf("%s: the step is %s %s, and its call answered %d %s", writer.name, step.Verdict, step.Code, call.status, call.body)
-		return taken
+	return step, call
+}
+
+// TestAFoldOfAChildIsJudgedAsItsCall: the check of a close that folds a child into another issue
+// answers as the call does. The rows of one list share a tree, so those after a taken fold send it again.
+func TestAFoldOfAChildIsJudgedAsItsCall(t *testing.T) {
+	t.Parallel()
+	rig := provenSessionsRigOn(t, listedProject.serving)
+	const hiddenProject = "FOLDHID"
+	requireTaken(t, "create the project the architect may not read", rig.asPerson(t, http.MethodPost, "/api/v1/projects",
+		map[string]any{"key": hiddenProject, "name": "Hidden"}), http.StatusCreated)
+	filed := rig.asPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{"project": hiddenProject, "title": "Hidden carrier", "force": true})
+	requireTaken(t, "file the carrier the architect may not read", filed, http.StatusCreated)
+	hidden := decodeBody[model.Issue](t, filed).Key
+	by := model.Actor{Kind: "user", ID: brokerTestPerson}
+	accessWrite(t, rig.deps.Store, "make "+hiddenProject+" private", func(tx pgx.Tx) error {
+		if _, _, err := access.SetOwner(t.Context(), tx, rig.deps.Events, hiddenProject, brokerTestPerson, by); err != nil {
+			return err
+		}
+		_, _, err := access.SetVisibility(t.Context(), tx, rig.deps.Events, hiddenProject, model.ProjectPrivate, by)
+		return err
+	})
+
+	architect := judgedManagementWriter{"the parent's architect", rig.provenSession(t, childStatusArchitect), nil}
+	person := judgedManagementWriter{"a person", rig.credential(t, "a personal token holding person"), sessionActor()}
+	other := judgedManagementWriter{"the architect of another tree", rig.provenSession(t, architectOfAnotherTree), nil}
+	type fold struct {
+		name    string
+		writer  judgedManagementWriter
+		change  map[string]any
+		without string
+		closed  bool
+		want    matrixWant
 	}
-	requireStepAsCall(t, writer.name, step, call, matrixWant{})
-	return taken
+	for _, folds := range [][]fold{
+		{{name: "by a person", writer: person, want: wantDenied("STATUS_WRITE_NOT_PERMITTED")}},
+		{{name: "by the architect of another tree", writer: other, want: wantDenied("STATUS_WRITE_NOT_PERMITTED")}},
+		{{name: "into an issue the architect may not read", writer: architect, change: map[string]any{"folded_into": hidden}, want: wantDenied("INVALID_ISSUE")}},
+		{{name: "into an issue nobody filed", writer: architect, change: map[string]any{"folded_into": brokerTestProject + "-99999"}, want: wantDenied("INVALID_ISSUE")}},
+		{{name: "with a blank reason", writer: architect, change: map[string]any{"reason": "  "}, want: wantDenied("INVALID_ISSUE")}},
+		{{name: "beside another edit", writer: architect, change: map[string]any{"title": "Renamed by the fold"}, want: wantDenied("INVALID_ISSUE")}},
+		{{name: "with no sequence", writer: architect, without: "expected_sequence", want: wantRuleAtCallAnswering("INVALID_ISSUE", http.StatusBadRequest)}},
+		{{name: "at an older sequence", writer: architect, change: map[string]any{"expected_sequence": 1}, want: wantDenied("ISSUE_CHANGED")}},
+		{{name: "of a child that an ordinary close ended", writer: architect, closed: true, want: wantDenied("ISSUE_CLOSED")}},
+		{
+			{name: "by the parent's architect", writer: architect, want: wantAllowed()},
+			{name: "sent again", writer: architect, want: wantAllowed()},
+			{name: "sent again for another reason", writer: architect, change: map[string]any{"reason": "A different reason."}, want: wantDenied("ISSUE_CLOSED")},
+			{name: "sent again at another sequence", writer: architect, change: map[string]any{"expected_sequence": 1}, want: wantDenied("ISSUE_CHANGED")},
+			{name: "sent again by a person", writer: person, want: wantDenied("ISSUE_CLOSED")},
+		},
+	} {
+		tree := rig.managedTree(t, wholeTree)
+		if folds[0].closed {
+			setChildStatusAsPerson(t, rig, tree.child, "done")
+		}
+		sequence := issueLastSeq(t, rig.database, tree.child)
+		for _, each := range folds {
+			t.Run(each.name, func(t *testing.T) {
+				arguments := mergeMap(map[string]any{
+					"status": "done", "folded_into": tree.sibling, "reason": "The sibling carries the rest of the work.", "expected_sequence": sequence,
+				}, each.change)
+				delete(arguments, each.without)
+				body := maps.Clone(arguments)
+				body["fold_reason"] = body["reason"]
+				delete(body, "reason")
+				step, call := judgedIssueUpdate(t, each.writer, tree.child, arguments, body)
+				if step.Verdict != each.want.verdict || step.Reason != each.want.reason || step.Code != each.want.code {
+					t.Fatalf("the step is %+v, want %s; its call answered %d %s", step, each.want, call.status, call.body)
+				}
+				requireStepAsCall(t, each.name, step, call, each.want)
+			})
+		}
+	}
 }

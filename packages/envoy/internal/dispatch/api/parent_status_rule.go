@@ -148,6 +148,7 @@ func issueWritePlanOfPatch(call issueWriteCall, read issueWriteRead, before mode
 		parentBefore: before.Parent,
 		reparent:     read.parentProvided,
 		parentAfter:  read.parent,
+		fold:         read.fold != nil,
 	}}}
 }
 
