@@ -265,6 +265,13 @@ func (b jobStorage) build(ctx context.Context, j *buildJob, generation string) (
 func (b jobStorage) compress(ctx context.Context, j *buildJob, output BuildOutput, tracePath string) (preparedBuild, error) {
 	var prepared preparedBuild
 	err := j.phase(ctx, "compress", func() error {
+		if tracePath != "" {
+			target := tracePath + ".zst"
+			if err := compressParseTrace(ctx, tracePath, target); err != nil {
+				return fmt.Errorf("UNKNOWN: package codegraph parser trace: %w", err)
+			}
+			prepared.trace = target
+		}
 		var err error
 		prepared.generation, err = codegraphbases.PrepareGenerationWithCompressor(ctx, filepath.Dir(output.ManifestPath), CompressDatabaseStream)
 		if err != nil {
@@ -276,11 +283,7 @@ func (b jobStorage) compress(ctx context.Context, j *buildJob, output BuildOutpu
 			Generation:   manifest.Generation, Parent: manifest.Parent, Commit: manifest.Commit, Tree: manifest.Tree,
 			Created: j.now().UTC(), Run: b.request.Run, RunSequence: b.request.RunSequence, Kind: string(j.kind),
 		}
-		if tracePath == "" {
-			return nil
-		}
-		prepared.trace = tracePath + ".zst"
-		return CompressDatabase(ctx, tracePath, prepared.trace)
+		return nil
 	})
 	if err == nil && b.measurements != nil {
 		err = j.phase(ctx, "measure-compression", func() error {

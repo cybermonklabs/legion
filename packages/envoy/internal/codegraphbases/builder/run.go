@@ -80,12 +80,7 @@ func Execute(ctx context.Context, kind jobspec.Kind, req Request, stderr io.Writ
 	task := buildJob{kind: kind, request: req, fault: fault, result: &result, now: time.Now, receiptBuckets: receiptBuckets}
 	store.Now = task.now
 	report := task.measurementReport()
-	var disk *diskSampler
-	if report != nil {
-		disk = startDiskSampler(scratch)
-		defer disk.close()
-	}
-	task.receipts = task.phaseRecorder(store, disk)
+	task.receipts = task.phaseRecorder(store, report != nil)
 	backend := jobStorage{store: store, request: req, stderr: stderr, scratch: scratch, measurements: report, job: &task}
 	var runErr error
 	if req.RequiredDiskBytes > 0 {

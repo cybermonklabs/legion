@@ -19,6 +19,7 @@ type phaseReceipt struct {
 	ObservedAt   time.Time         `json:"observed_at"`
 	WallSeconds  float64           `json:"wall_seconds"`
 	Counts       map[string]int64  `json:"counts"`
+	DiskPeak     string            `json:"diskPeak,omitempty"`
 	Job          string            `json:"job"`
 	PodUID       string            `json:"podUID"`
 	RepositoryID int64             `json:"repositoryId,omitempty"`
@@ -108,15 +109,15 @@ func (j *buildJob) phase(ctx context.Context, name string, run func() error) err
 	return err
 }
 
-func (j *buildJob) phaseRecorder(store *codegraphbases.Store, disk *diskSampler) *phaseRecorder {
+func (j *buildJob) phaseRecorder(store *codegraphbases.Store, measureDiskPeak bool) *phaseRecorder {
 	return &phaseRecorder{write: func(ctx context.Context, receipt phaseReceipt) error {
 		receipt.Job, receipt.PodUID = j.result.Job, j.result.PodUID
 		receipt.RepositoryID, receipt.Generation = j.result.RepositoryID, j.result.Generation
 		if receipt.Event == "complete" && receipt.Phase == "resolve-source" {
 			receipt.Source = j.sourceResolution
 		}
-		if disk != nil {
-			maps.Copy(receipt.Counts, disk.observe(receipt))
+		if measureDiskPeak && receipt.Event == "complete" {
+			receipt.DiskPeak = "UNKNOWN"
 		}
 		var key string
 		var err error
