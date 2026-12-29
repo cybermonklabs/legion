@@ -8,8 +8,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		RefusalForm: RefusalProblem,
-		Method:      http.MethodPost, Pattern: "/session-moves/assign", Caller: callerRule{Kind: callerSessionMoveConsumer}, Versions: onlyV2,
+		Method: http.MethodPost, Pattern: "/session-moves/assign", Caller: callerRule{Kind: callerSessionMoveConsumer}, Versions: onlyV2,
 		Sight: sightOpenOnly,
 		Description: "Record the next Sandbox for a session. Only a verified service-account token whose subject " +
 			"and issuer DISPATCH_SESSION_MOVE_CONSUMERS lists can record an assignment. Send the generation from the watch's " +
@@ -31,5 +30,6 @@ var _ = declareRow(func(s *server) routeRow {
 			{Condition: apicode.SessionMoveRegistrationUnsupported, Code: apicode.NotAuthor},
 			{Condition: apicode.SessionMoveRegistrationUnavailable, Code: apicode.EnvoyUnavailable},
 		},
+		RefusalForm: RefusalProblem,
 	}
 })

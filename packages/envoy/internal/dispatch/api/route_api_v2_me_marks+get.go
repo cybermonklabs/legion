@@ -6,8 +6,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		RefusalForm: RefusalProblem,
-		Method:      http.MethodGet, Pattern: "/me/marks", Caller: callerRule{Kind: callerPerson}, Versions: onlyV2,
+		Method: http.MethodGet, Pattern: "/me/marks", Caller: callerRule{Kind: callerPerson}, Versions: onlyV2,
 		Sight: sightUntilPrivate,
 		Read:  readNoHistory,
 		Description: "The caller's stored marks, of the kind kind= names (issue, agent, document, thread, message " +
@@ -19,8 +18,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"limit, offset}.",
 		Handler:  s.listMarksV2,
 		Resource: "marks", Kind: kindCollection, Key: "{kind}/{id}",
-		Query:    markListV2Query{},
-		Shape:    routeShape{Status: http.StatusOK, Response: page[markV2]{}},
-		Refusals: listRefusals(),
+		Query:       markListV2Query{},
+		Shape:       routeShape{Status: http.StatusOK, Response: page[markV2]{}},
+		Refusals:    listRefusals(),
+		RefusalForm: RefusalProblem,
 	}
 })

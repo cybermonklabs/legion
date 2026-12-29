@@ -9,8 +9,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		RefusalForm: RefusalProblem,
-		Method:      http.MethodPatch, Pattern: "/me/agent-tokens/{id}", Caller: callerRule{Kind: callerPersonApprove}, Versions: onlyV2,
+		Method: http.MethodPatch, Pattern: "/me/agent-tokens/{id}", Caller: callerRule{Kind: callerPersonApprove}, Versions: onlyV2,
 		Sight:             sightOwn,
 		CreatesCredential: true,
 		Description: "Set the scopes of one of the caller's personal agent tokens: the whole set it is to " +
@@ -32,5 +31,6 @@ var _ = declareRow(func(s *server) routeRow {
 			undeclaredKeyRefusal, agentTokenMissingRefusal, tokenScopesInvalidRefusal,
 			{Condition: apicode.TokenScopeNotHeld, Code: apicode.OAuthScopeRequired},
 		},
+		RefusalForm: RefusalProblem,
 	}
 })

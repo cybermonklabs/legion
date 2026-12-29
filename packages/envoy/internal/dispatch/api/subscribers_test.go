@@ -585,7 +585,8 @@ func TestListSubscribersReportsARefillingListenerAsRefilling(t *testing.T) {
 		for _, path := range []string{"/v1/interests/", "/v1/sessions"} {
 			refuse(path, refilling)
 			response, refillingLines := read(route)
-			requireEnvoyRefilling(t, route, response, "7")
+			pattern := strings.ReplaceAll(strings.ReplaceAll(route, key, "{key}"), document.ID, "{id}")
+			requireEnvoyRefilling(t, pattern, response, "7")
 
 			refuse(path, plain)
 			response, plainLines := read(route)

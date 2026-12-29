@@ -6,8 +6,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		RefusalForm: RefusalProblem,
-		Method:      http.MethodGet, Pattern: "/covered-repositories", Caller: callerRule{Kind: callerServiceAlone},
+		Method: http.MethodGet, Pattern: "/covered-repositories", Caller: callerRule{Kind: callerServiceAlone},
 		Sight: sightOpenOnly,
 		Read:  readNoHistory,
 		Description: "The repositories whose CI evidence Envoy's intake keeps: every repository of a stored pull " +
@@ -26,8 +25,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"(401 NO_IDENTITY for none).",
 		Handler:  s.listCoveredRepositories,
 		Resource: "covered-repositories", Kind: kindCollection,
-		Query:    coveredRepositoriesQuery{},
-		Shape:    routeShape{Status: http.StatusOK, Response: page[coveredRepository]{}},
-		Refusals: listRefusals(serviceCallerRefusal),
+		Query:       coveredRepositoriesQuery{},
+		Shape:       routeShape{Status: http.StatusOK, Response: page[coveredRepository]{}},
+		Refusals:    listRefusals(serviceCallerRefusal),
+		RefusalForm: RefusalProblem,
 	}
 })

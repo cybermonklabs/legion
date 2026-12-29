@@ -10,8 +10,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		RefusalForm: RefusalProblem,
-		Method:      http.MethodGet, Pattern: "/agents/states", Caller: callerRule{Kind: callerSignedIn},
+		Method: http.MethodGet, Pattern: "/agents/states", Caller: callerRule{Kind: callerSignedIn},
 		Sight: sightUntilPrivate,
 		Read:  s.declaredRead("GET /api/v1/agents"),
 		Description: fmt.Sprintf("The state of each session a page draws, from the copy of the Envoy listener's session "+
@@ -42,5 +41,6 @@ var _ = declareRow(func(s *server) routeRow {
 		Refusals: listRefusals(envoyListenerRefusals(
 			apicode.Refusal{Condition: apicode.AgentStatesNamesInvalid, Code: apicode.InvalidQuery},
 		)...),
+		RefusalForm: RefusalProblem,
 	}
 })

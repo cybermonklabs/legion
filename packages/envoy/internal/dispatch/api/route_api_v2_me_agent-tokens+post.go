@@ -8,8 +8,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		RefusalForm: RefusalProblem,
-		Method:      http.MethodPost, Pattern: "/me/agent-tokens", Caller: callerRule{Kind: callerPersonApprove}, Versions: onlyV2,
+		Method: http.MethodPost, Pattern: "/me/agent-tokens", Caller: callerRule{Kind: callerPersonApprove}, Versions: onlyV2,
 		Sight:             sightOwn,
 		CreatesCredential: true,
 		Description: "Mint a personal agent token: scopes is the set the new token holds, defaulting " +
@@ -39,5 +38,6 @@ var _ = declareRow(func(s *server) routeRow {
 			{Condition: apicode.TokenScopeNotHeld, Code: apicode.OAuthScopeRequired},
 			{Condition: apicode.AgentTokenExpiryOutOfBounds, Code: apicode.AgentTokenInput},
 		},
+		RefusalForm: RefusalProblem,
 	}
 })

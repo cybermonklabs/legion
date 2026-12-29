@@ -10,8 +10,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		RefusalForm: RefusalProblem,
-		Method:      http.MethodPost, Pattern: "/me/push-subscriptions", Caller: callerRule{Kind: callerBrowserSignIn},
+		Method: http.MethodPost, Pattern: "/me/push-subscriptions", Caller: callerRule{Kind: callerBrowserSignIn},
 		Sight: sightOwn,
 		Description: "Turn on push for this browser's endpoint. The request's Origin names the address where the browser subscribed. " +
 			fmt.Sprintf("The endpoint must be on an allowed push service. The device label may have at most %d characters. ", contracts.PushDeviceLabelMaxRunes) +
@@ -31,5 +30,6 @@ var _ = declareRow(func(s *server) routeRow {
 			{Condition: apicode.PushDeviceLabelTooLong, Code: apicode.InvalidBody},
 			{Condition: apicode.PushBodyInput, Code: apicode.InvalidBody},
 		},
+		RefusalForm: RefusalProblem,
 	}
 })

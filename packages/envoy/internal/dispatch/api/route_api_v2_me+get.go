@@ -8,8 +8,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		RefusalForm: RefusalProblem,
-		Method:      http.MethodGet, Pattern: "/me", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
+		Method: http.MethodGet, Pattern: "/me", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Sight:        sightOwn,
 		Read:         s.declaredRead(asOfCallerRow),
 		DeploysScope: true,
@@ -54,7 +53,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"admin is true only when the caller's own browser sign-in is authorized to manage members.",
 		Handler:  s.getMeV2,
 		Resource: "me", Kind: kindSingleton,
-		Shape:    routeShape{Status: http.StatusOK, Response: meV2{}},
-		Refusals: []apicode.Refusal{undeclaredKeyRefusal},
+		Shape:       routeShape{Status: http.StatusOK, Response: meV2{}},
+		Refusals:    []apicode.Refusal{undeclaredKeyRefusal},
+		RefusalForm: RefusalProblem,
 	}
 })

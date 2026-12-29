@@ -10,8 +10,7 @@ var myThreadsPositionRefusal = apicode.Refusal{Condition: apicode.MyThreadsPosit
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		RefusalForm: RefusalProblem,
-		Method:      http.MethodGet, Pattern: "/me/threads", Caller: callerRule{Kind: callerPerson}, Versions: onlyV2,
+		Method: http.MethodGet, Pattern: "/me/threads", Caller: callerRule{Kind: callerPerson}, Versions: onlyV2,
 		Sight: sightUntilPrivate,
 		Read:  s.declaredRead("GET /api/v1/me/replies"),
 		Description: "The caller's Inbox threads (the person scope), of the kinds kind=<kind>,<kind> names: reply (the " +
@@ -54,6 +53,7 @@ var _ = declareRow(func(s *server) routeRow {
 			NoETag: "Its as_of is the read's now(), the time of the snapshot it reads in (readMyReplies, which " +
 				"listMyThreadsV2 calls).",
 		},
-		Refusals: listRefusals(positionRefusal, myThreadsPositionRefusal),
+		Refusals:    listRefusals(positionRefusal, myThreadsPositionRefusal),
+		RefusalForm: RefusalProblem,
 	}
 })

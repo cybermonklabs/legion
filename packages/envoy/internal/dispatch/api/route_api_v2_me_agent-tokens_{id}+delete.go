@@ -8,8 +8,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		RefusalForm: RefusalProblem,
-		Method:      http.MethodDelete, Pattern: "/me/agent-tokens/{id}", Caller: callerRule{Kind: callerPersonApprove}, Versions: onlyV2,
+		Method: http.MethodDelete, Pattern: "/me/agent-tokens/{id}", Caller: callerRule{Kind: callerPersonApprove}, Versions: onlyV2,
 		Sight: sightOwn,
 		Description: "Revoke one of the caller's personal agent tokens: it is marked revoked, keeping its first " +
 			"revoked_at and staying listed, and fails authentication with 401 TOKEN_REVOKED from then on. 204, a " +
@@ -17,9 +16,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"id that is no token of the caller's, another person's among them.",
 		Handler:  s.revokeAgentTokenV2,
 		Resource: "agent-tokens", Kind: kindItem, Key: "{id}",
-		Shape:    routeShape{Status: http.StatusNoContent},
-		Scope:    scopeSession,
-		IDs:      v2TokenIDs(),
-		Refusals: []apicode.Refusal{undeclaredKeyRefusal, agentTokenMissingRefusal},
+		Shape:       routeShape{Status: http.StatusNoContent},
+		Scope:       scopeSession,
+		IDs:         v2TokenIDs(),
+		Refusals:    []apicode.Refusal{undeclaredKeyRefusal, agentTokenMissingRefusal},
+		RefusalForm: RefusalProblem,
 	}
 })

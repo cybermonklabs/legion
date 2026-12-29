@@ -7,7 +7,6 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 )
 
@@ -28,8 +27,8 @@ func (s *server) getAppInstallation(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, githubapp.ErrInstallationSuspended):
 		WriteJSON(w, http.StatusOK, appInstallationResponse{Installed: false})
 	case err != nil:
-		slog.Warn("dispatch: GitHub could not be read for the App's installation on a repository",
-			append([]any{"repository", owner + "/" + name}, apirefusal.LogFields(err)...)...)
+		slog.WarnContext(r.Context(), "dispatch: GitHub could not be read for the App's installation on a repository",
+			append([]any{"repository", owner + "/" + name}, refusalConversionFields(r, err, apicode.GitHubUnreadable.Name(), apicode.GitHubUnreadable.Status())...)...)
 		writeError(w, r, apicode.GitHubUnreadable, fmt.Sprintf("GitHub could not be read for the GitHub App installation on %s/%s", owner, name))
 	default:
 		WriteJSON(w, http.StatusOK, appInstallationResponse{Installed: installed})

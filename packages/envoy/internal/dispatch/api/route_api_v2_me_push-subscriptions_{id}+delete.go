@@ -8,8 +8,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		RefusalForm: RefusalProblem,
-		Method:      http.MethodDelete, Pattern: "/me/push-subscriptions/{id}", Caller: callerRule{Kind: callerBrowserSignIn},
+		Method: http.MethodDelete, Pattern: "/me/push-subscriptions/{id}", Caller: callerRule{Kind: callerBrowserSignIn},
 		Sight:       sightOwn,
 		Description: "Turn off push for this browser's subscription. The id is the endpoint's base64url SHA-256 digest. Another person's subscription is treated as not found.",
 		Handler:     s.deletePushSubscription,
@@ -22,5 +21,6 @@ var _ = declareRow(func(s *server) routeRow {
 			undeclaredKeyRefusal,
 			{Condition: apicode.PushSubscriptionMissing, Code: apicode.PushSubscriptionNotFound},
 		},
+		RefusalForm: RefusalProblem,
 	}
 })

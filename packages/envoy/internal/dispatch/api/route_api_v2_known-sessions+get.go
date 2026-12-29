@@ -2,16 +2,15 @@ package api
 
 import (
 	"fmt"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		RefusalForm: RefusalProblem,
-		Method:      http.MethodGet, Pattern: "/known-sessions", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
+		Method: http.MethodGet, Pattern: "/known-sessions", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Sight: sightUntilPrivate,
 		Read:  s.declaredRead("GET /api/v1/agents/known"),
 		Description: fmt.Sprintf("Which of the sessions the repeated id parameter names (1 to %d session ids) "+
@@ -29,9 +28,10 @@ var _ = declareRow(func(s *server) routeRow {
 			contracts.KnownSessionsMax, contracts.KnownSessionsMax, knownSessionIDMax),
 		Handler:  s.listKnownSessionsV2,
 		Resource: "known-sessions", Kind: kindCollection,
-		Query:    knownSessionsV2Query{},
-		List:     listBounds{Default: contracts.KnownSessionsMax, Max: contracts.KnownSessionsMax},
-		Shape:    routeShape{Status: http.StatusOK, Response: page[knownSession]{}},
-		Refusals: listRefusals(apicode.Refusal{Condition: apicode.KnownSessionIDsInvalid, Code: apicode.InvalidQuery}),
+		Query:       knownSessionsV2Query{},
+		List:        listBounds{Default: contracts.KnownSessionsMax, Max: contracts.KnownSessionsMax},
+		Shape:       routeShape{Status: http.StatusOK, Response: page[knownSession]{}},
+		Refusals:    listRefusals(apicode.Refusal{Condition: apicode.KnownSessionIDsInvalid, Code: apicode.InvalidQuery}),
+		RefusalForm: RefusalProblem,
 	}
 })

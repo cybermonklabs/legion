@@ -6,8 +6,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		RefusalForm: RefusalProblem,
-		Method:      http.MethodPatch, Pattern: "/me/marks/{kind}/{id}", Caller: callerRule{Kind: callerPerson}, Versions: onlyV2,
+		Method: http.MethodPatch, Pattern: "/me/marks/{kind}/{id}", Caller: callerRule{Kind: callerPerson}, Versions: onlyV2,
 		Sight: sightUntilPrivate,
 		Description: "Write the caller's mark of one kind on one object, the fields the body names under that kind's " +
 			"rules, and answer the mark. The body's fields are the path's kind's: " + markWriteText + " " +
@@ -23,8 +22,9 @@ var _ = declareRow(func(s *server) routeRow {
 			Status: http.StatusOK, Response: markV2{},
 			Refusals: []routeAnswer{{Status: http.StatusConflict, Body: markStaleV2{}}},
 		},
-		Scope:    scopeSession,
-		IDs:      v2MarkIDs(),
-		Refusals: markWriteRefusals(),
+		Scope:       scopeSession,
+		IDs:         v2MarkIDs(),
+		Refusals:    markWriteRefusals(),
+		RefusalForm: RefusalProblem,
 	}
 })

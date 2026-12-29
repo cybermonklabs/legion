@@ -10,8 +10,7 @@ var sessionAnswersWindowRefusal = apicode.Refusal{Condition: apicode.SessionAnsw
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		RefusalForm: RefusalProblem,
-		Method:      http.MethodGet, Pattern: "/agents/{session_id}/answers", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
+		Method: http.MethodGet, Pattern: "/agents/{session_id}/answers", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Sight: sightUntilPrivate,
 		Read:  s.declaredRead("GET /api/v1/agents/{session_id}/answers"),
 		Description: "What people wrote that Dispatch delivered to one session, newest first by at, then by id: " +
@@ -44,6 +43,7 @@ var _ = declareRow(func(s *server) routeRow {
 				"and its window's from defaults to 72 hours before the clock " +
 				"(sessionAnswersWindow, listSessionAnswersV2).",
 		},
-		Refusals: listRefusals(sessionIDMalformedRefusal, sessionAnswersWindowRefusal),
+		Refusals:    listRefusals(sessionIDMalformedRefusal, sessionAnswersWindowRefusal),
+		RefusalForm: RefusalProblem,
 	}
 })

@@ -8,8 +8,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		RefusalForm: RefusalProblem,
-		Method:      http.MethodGet, Pattern: "/agents/{session_id}/artifacts", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
+		Method: http.MethodGet, Pattern: "/agents/{session_id}/artifacts", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Sight: sightUntilPrivate,
 		Read:  readNoHistory,
 		Description: "List the files and images of an agent's conversation, oldest first. " + artifactRowText +
@@ -28,5 +27,6 @@ var _ = declareRow(func(s *server) routeRow {
 		Authorities: []authorityRule{agentArtifactListAuthority},
 		Refusals: listRefusals(sessionIDMalformedRefusal, actingSessionMismatchRefusal,
 			apicode.Refusal{Condition: apicode.AgentArtifactListWithoutPersonScope, Code: apicode.OAuthScopeRequired}),
+		RefusalForm: RefusalProblem,
 	}
 })

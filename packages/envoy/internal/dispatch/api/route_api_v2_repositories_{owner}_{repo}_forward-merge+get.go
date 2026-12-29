@@ -8,8 +8,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		RefusalForm: RefusalProblem,
-		Method:      http.MethodGet, Pattern: "/repositories/{owner}/{repo}/forward-merge", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
+		Method: http.MethodGet, Pattern: "/repositories/{owner}/{repo}/forward-merge", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Sight: sightOpenOnly,
 		Read:  readNoHistoryNoted("The App reads GitHub and records its rate-limit observations, as the app-installation read does; the conflict worker writes no Dispatch data."),
 		Description: "Read one approved from commit and new to commit against base, a branch resolved once through Dispatch's contents-read App token. " +
@@ -25,5 +24,6 @@ var _ = declareRow(func(s *server) routeRow {
 		Shape: routeShape{Status: http.StatusOK, Response: forwardMergesResponse{}},
 		Refusals: []apicode.Refusal{undeclaredKeyRefusal, repositoryPathInvalidRefusal,
 			{Condition: apicode.ForwardMergeQueryInvalid, Code: apicode.InvalidQuery}},
+		RefusalForm: RefusalProblem,
 	}
 })

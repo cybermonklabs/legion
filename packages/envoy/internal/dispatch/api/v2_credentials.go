@@ -5,12 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"slices"
 
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/cipher"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -397,6 +399,8 @@ func relayBrokerRefusalV2(w http.ResponseWriter, r *http.Request, err error, cal
 		code = apicode.AgentSecretsRefusalUndeclared
 		message = brokerUndeclaredMessage(brokerErr.Status, brokerErr.Code)
 	}
+	name, status, _ := apirefusal.VersionPair(requestRefusalForm(r), code)
+	slog.WarnContext(r.Context(), "dispatch: converted the secrets broker's refusal", refusalConversionFields(r, err, name, status)...)
 	if code.Status() == http.StatusServiceUnavailable && brokerErr.RetryAfter != "" {
 		w.Header().Set("Retry-After", brokerErr.RetryAfter)
 	}

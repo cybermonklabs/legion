@@ -8,8 +8,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		RefusalForm: RefusalProblem,
-		Method:      http.MethodPatch, Pattern: "/me/marks", Caller: callerRule{Kind: callerPerson}, Versions: onlyV2,
+		Method: http.MethodPatch, Pattern: "/me/marks", Caller: callerRule{Kind: callerPerson}, Versions: onlyV2,
 		Sight: sightUntilPrivate,
 		Description: "Write several of the caller's marks at once, answering updated, how many marks it wrote: an " +
 			"issue item counts 1 and appends user_state.updated even where it moves no field. The body is either items, a named set, each " +
@@ -42,5 +41,6 @@ var _ = declareRow(func(s *server) routeRow {
 		Refusals: append(markWriteRefusals(),
 			apicode.Refusal{Condition: apicode.MarksWriteFormInvalid, Code: apicode.InvalidQuery},
 			apicode.Refusal{Condition: apicode.MarkMembersInvalid, Code: apicode.InvalidJSON}),
+		RefusalForm: RefusalProblem,
 	}
 })

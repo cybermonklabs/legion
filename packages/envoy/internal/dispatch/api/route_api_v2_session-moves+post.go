@@ -8,8 +8,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		RefusalForm: RefusalProblem,
-		Method:      http.MethodPost, Pattern: "/session-moves", Caller: callerRule{Kind: callerBoxSession}, Versions: onlyV2,
+		Method: http.MethodPost, Pattern: "/session-moves", Caller: callerRule{Kind: callerBoxSession}, Versions: onlyV2,
 		Sight: sightOwn,
 		Description: "Reserve the move of this session's own id onto the Sandbox a move staged for it, so the session watch " +
 			"records that id on the Sandbox and the pod runs under it: asks, claims, subscriptions and messages stay with the id. " +
@@ -32,5 +31,6 @@ var _ = declareRow(func(s *server) routeRow {
 			{Condition: apicode.JSONBodyInvalid, Code: apicode.InvalidJSON},
 			{Condition: apicode.JSONBodyTooLarge, Code: apicode.RequestTooLarge},
 		},
+		RefusalForm: RefusalProblem,
 	}
 })

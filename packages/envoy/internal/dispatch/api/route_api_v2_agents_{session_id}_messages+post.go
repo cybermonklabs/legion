@@ -6,8 +6,7 @@ import (
 
 var routePostAgentsSessionIdMessages = declareRow(func(s *server) routeRow {
 	return routeRow{
-		RefusalForm: RefusalProblem,
-		Method:      http.MethodPost, Pattern: "/agents/{session_id}/messages", Caller: callerRule{Kind: callerPerson}, Versions: onlyV2,
+		Method: http.MethodPost, Pattern: "/agents/{session_id}/messages", Caller: callerRule{Kind: callerPerson}, Versions: onlyV2,
 		Sight: sightUntilPrivate,
 		Description: "Send an issue-less targeted message to a session" +
 			", which needs the person scope: delivery is btw, aside or steer, and a reply names a message " +
@@ -28,7 +27,8 @@ var routePostAgentsSessionIdMessages = declareRow(func(s *server) routeRow {
 		Body:  requestBody{Kind: bodyJSON, Type: createAgentMessageInput{}},
 		Shape: routeShape{Status: http.StatusCreated, Response: shapedMessage{}},
 		Scope: scopeSession, SessionPath: "session_id",
-		Replay:   replayRecovered(s, s.replayAgentMessage),
-		Refusals: messageWriteRefusals(recoveryUnreadableRefusal),
+		Replay:      replayRecovered(s, s.replayAgentMessage),
+		Refusals:    messageWriteRefusals(recoveryUnreadableRefusal),
+		RefusalForm: RefusalProblem,
 	}
 })

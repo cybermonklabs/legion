@@ -8,8 +8,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		RefusalForm: RefusalProblem,
-		Method:      http.MethodGet, Pattern: "/credential-requests", Caller: callerRule{Kind: callerPerson}, Versions: onlyV2,
+		Method: http.MethodGet, Pattern: "/credential-requests", Caller: callerRule{Kind: callerPerson}, Versions: onlyV2,
 		Sight: sightOpenOnly,
 		Read:  s.declaredRead("GET /api/v1/credential-requests"),
 		Description: "The credential requests waiting on the caller, from the secrets broker: those still pending, newest " +
@@ -32,8 +31,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"nothing waiting.",
 		Handler:  s.listCredentialRequestsV2,
 		Resource: "credential-requests", Kind: kindCollection, Key: "{id}",
-		Query:    brokerListV2Query{},
-		Shape:    routeShape{Status: http.StatusOK, Response: page[wire.PendingEntry]{}, Refusals: brokerRefusalAnswers(brokerPendingCall)},
-		Refusals: listRefusals(brokerRefusals(nil, brokerPendingCall)...),
+		Query:       brokerListV2Query{},
+		Shape:       routeShape{Status: http.StatusOK, Response: page[wire.PendingEntry]{}, Refusals: brokerRefusalAnswers(brokerPendingCall)},
+		Refusals:    listRefusals(brokerRefusals(nil, brokerPendingCall)...),
+		RefusalForm: RefusalProblem,
 	}
 })

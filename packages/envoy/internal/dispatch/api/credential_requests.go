@@ -63,18 +63,10 @@ func relayBrokerResponse(w http.ResponseWriter, r *http.Request, body json.RawMe
 			if brokerErr.Status == http.StatusServiceUnavailable && brokerErr.RetryAfter != "" {
 				w.Header().Set("Retry-After", brokerErr.RetryAfter)
 			}
-			if !apicode.IsValidCodeShape(brokerErr.Code) {
-				apirefusal.Write(w, r, apirefusal.V1, apicode.Relayed(apicode.AgentSecretsUnavailable.V1Name(), brokerErr.Status), brokerUnreadableMessage)
-				return
-			}
-			message, declared := brokerMessageOnWire(brokerErr.Status, brokerErr.Code)
-			if !declared {
-				message = brokerUndeclaredMessage(brokerErr.Status, brokerErr.Code)
-			}
-			kept := keptBrokerMembers(brokerErr.Body)
-			apirefusal.WriteBody(w, r, apirefusal.V1, apicode.Relayed(brokerErr.Code, brokerErr.Status), 0, func(name string) any {
-				return brokerRefusalV1{refusal: kept.refusal(name, message), order: brokerMemberNames(brokerErr.Body)}
-			})
+			code, refusal := brokerRefusalOnV1(brokerErr)
+			slog.WarnContext(r.Context(), "dispatch: converted the secrets broker's refusal",
+				refusalConversionFields(r, err, code.RelayedName(), brokerErr.Status)...)
+			apirefusal.WriteBody(w, r, apirefusal.V1, code, 0, func(string) any { return refusal })
 			return
 		}
 		writeBrokerUnanswered(w, r, err)
@@ -82,6 +74,28 @@ func relayBrokerResponse(w http.ResponseWriter, r *http.Request, body json.RawMe
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_, _ = w.Write(body)
+}
+
+func brokerRefusalOnV1(brokerErr *cipher.Error) (apicode.Code, brokerRefusalV1) {
+	name := brokerErr.Code
+	message := brokerUnreadableMessage
+	if !apicode.IsValidCodeShape(name) {
+		name = apicode.AgentSecretsUnavailable.V1Name()
+	} else {
+		var declared bool
+		message, declared = brokerMessageOnWire(brokerErr.Status, name)
+		if !declared {
+			message = brokerUndeclaredMessage(brokerErr.Status, name)
+		}
+	}
+	kept := keptBrokerMembers(brokerErr.Body)
+	return apicode.Relayed(name, brokerErr.Status), brokerRefusalV1{
+		refusal: kept.refusal(name, message), order: brokerMemberNames(brokerErr.Body),
+	}
+}
+
+func refusalConversionFields(r *http.Request, err error, code string, status int) []any {
+	return append([]any{"code", code, "status", status, "operation", routeName(r.Context())}, apirefusal.LogFields(err)...)
 }
 
 type brokerRefusalV1 struct {
@@ -125,10 +139,14 @@ func writeBrokerUnanswered(w http.ResponseWriter, r *http.Request, err error) {
 		if errors.As(tokenErr.Err, &pathErr) {
 			fields = append(fields, "reason", fileerr.Class(tokenErr.Err))
 		}
-		slog.Error("dispatch: cannot read its ServiceAccount token for the secrets broker", append(fields, apirefusal.LogFields(tokenErr.Err)...)...)
+		name, status, _ := apirefusal.VersionPair(requestRefusalForm(r), apicode.AgentSecretsAccountTokenUnreadable)
+		slog.ErrorContext(r.Context(), "dispatch: cannot read its ServiceAccount token for the secrets broker",
+			append(fields, refusalConversionFields(r, err, name, status)...)...)
 		writeError(w, r, apicode.AgentSecretsAccountTokenUnreadable, "Dispatch cannot read its own ServiceAccount token for the secrets broker")
 		return
 	}
+	name, status, _ := apirefusal.VersionPair(requestRefusalForm(r), apicode.AgentSecretsUnavailable)
+	slog.WarnContext(r.Context(), "dispatch: the secrets broker did not answer", refusalConversionFields(r, err, name, status)...)
 	writeError(w, r, apicode.AgentSecretsUnavailable, brokerUnreachableMessage)
 }
 

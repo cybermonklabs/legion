@@ -65,6 +65,7 @@ type keyedRoute struct {
 	replay                 keyedReplay
 	resumes                bool
 	brokerRelay            bool
+	ownRefusalCodes        []apicode.Code
 	refuse                 func(*server, http.ResponseWriter, *http.Request, error, json.RawMessage)
 	reread                 keyedReread
 	authorizeStoredSuccess func(http.ResponseWriter, *http.Request, []byte) bool
@@ -228,6 +229,9 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 	}
 	base := mounted.keyed()
 	base.brokerRelay = mounted.BrokerRelay
+	if base.brokerRelay {
+		base.ownRefusalCodes = append(operationCodes(mountedPolicy(mounted), routeFactsOf(mounted, false)), mounted.brokerOwnRefusalCodes...)
+	}
 	return func(w http.ResponseWriter, r *http.Request) {
 		prepared := preparedKeyedRequestOf(r)
 		key, present, err := "", prepared != nil, error(nil)
@@ -1254,34 +1258,32 @@ func (s *server) replayStoredAnswer(w http.ResponseWriter, r *http.Request, rout
 			return
 		}
 		headers := held.headers
-		if projected && headers.Get("Content-Length") != "" {
-			headers = headers.Clone()
-			headers.Del("Content-Length")
-		}
 		body = s.refreshWriteRecipients(r.Context(), body)
-		if !held.ownRefusal {
-			form := requestRefusalForm(r)
-			if held.problem != nil {
-				form = form.Names()
-			}
-			if replayed := replayedBody(form, route, *held.status, body); !bytes.Equal(replayed, body) {
-				headers = headers.Clone()
-				headers.Del("Content-Length")
-				headers.Set("Content-Type", form.ContentType())
-				body = replayed
-			}
-		}
+		form := requestRefusalForm(r)
+		replayed := body
 		if held.problem != nil {
-			body, err = held.problem.Restore(*held.status, body)
+			if !held.ownRefusal {
+				replayed = replayedBody(form.Names(), route, *held.status, replayed)
+			}
+			replayed, err = held.problem.Restore(*held.status, replayed)
 			if err != nil {
 				s.writeHandlerError(w, r, fmt.Errorf("restore a kept problem: %w", err))
 				return
 			}
+			form = apirefusal.V2Problem
+		} else if !held.ownRefusal {
+			replayed = replayedBody(form, route, *held.status, replayed)
+		}
+		rewritten := !bytes.Equal(replayed, body)
+		if projected || rewritten {
 			headers = headers.Clone()
 			headers.Del("Content-Length")
-			headers.Set("Content-Type", apirefusal.ProblemContentType)
-			apirefusal.NoteBodyCode(w, body)
-		} else if *held.status/100 != 2 {
+			if rewritten {
+				headers.Set("Content-Type", form.ContentType())
+			}
+		}
+		body = replayed
+		if *held.status/100 != 2 {
 			apirefusal.NoteBodyCode(w, body)
 		}
 		recipients := held.recipients

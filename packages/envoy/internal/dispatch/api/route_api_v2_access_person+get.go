@@ -9,8 +9,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		RefusalForm: RefusalProblem,
-		Method:      http.MethodGet, Pattern: "/access/person", Caller: callerRule{Kind: callerAccessAccount},
+		Method: http.MethodGet, Pattern: "/access/person", Caller: callerRule{Kind: callerAccessAccount},
 		Sight: sightOpenOnly,
 		Description: "Read the member kind of the person ?person= names (full, restricted, or none for a person Dispatch " +
 			"holds no row of), the database time the answer rests on, and held, false, since this Dispatch holds no " +
@@ -24,6 +23,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Shape: routeShape{Status: http.StatusOK, Response: model.PersonAnswer{},
 			NoETag: "Its as_of is the database's now() of the read's own statement (access.PersonAnswer)."},
 		Resource: "person", Kind: kindSingleton,
-		Refusals: []apicode.Refusal{undeclaredKeyRefusal, accessAccountRefusal, accessPersonMissingRefusal},
+		Refusals:    []apicode.Refusal{undeclaredKeyRefusal, accessAccountRefusal, accessPersonMissingRefusal},
+		RefusalForm: RefusalProblem,
 	}
 })

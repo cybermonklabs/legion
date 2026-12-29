@@ -6,8 +6,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		RefusalForm: RefusalProblem,
-		Method:      http.MethodGet, Pattern: "/agents", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
+		Method: http.MethodGet, Pattern: "/agents", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Sight: sightUntilPrivate,
 		Read:  s.declaredRead("GET /api/v1/agents"),
 		Description: "The sessions of Dispatch's copy of the Envoy listener's session list, at most 5 s old: each " +
@@ -19,8 +18,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"its list, and 503 for as long as the listener has not answered.",
 		Handler:  s.listAgentsV2,
 		Resource: "agents", Kind: kindCollection, Key: "{session_id}",
-		Query:    agentsV2Query{},
-		Shape:    routeShape{Status: http.StatusOK, Response: page[agentResponse]{}},
-		Refusals: listRefusals(envoyListenerRefusals()...),
+		Query:       agentsV2Query{},
+		Shape:       routeShape{Status: http.StatusOK, Response: page[agentResponse]{}},
+		Refusals:    listRefusals(envoyListenerRefusals()...),
+		RefusalForm: RefusalProblem,
 	}
 })

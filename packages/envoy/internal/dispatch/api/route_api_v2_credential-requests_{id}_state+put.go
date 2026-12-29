@@ -9,8 +9,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		RefusalForm: RefusalProblem,
-		Method:      http.MethodPut, Pattern: "/credential-requests/{id}/state", Caller: callerRule{Kind: callerPerson}, Versions: onlyV2,
+		Method: http.MethodPut, Pattern: "/credential-requests/{id}/state", Caller: callerRule{Kind: callerPerson}, Versions: onlyV2,
 		Sight: sightOpenOnly,
 		Description: "Decide a machine login as the caller, or dismiss an expired credential " +
 			"request. state approved or denied decides a machine login, and code is the login's " +
@@ -72,5 +71,6 @@ var _ = declareRow(func(s *server) routeRow {
 		Scope:                   scopeDeployment,
 		IDs:                     &idRoute{Reason: "a credential request id"},
 		Refusals:                brokerRefusals([]apicode.Refusal{undeclaredKeyRefusal}, brokerDecisionCall, brokerDismissalCall, brokerLookupCall.without(apicode.NoSuchCode)),
+		RefusalForm:             RefusalProblem,
 	}
 })

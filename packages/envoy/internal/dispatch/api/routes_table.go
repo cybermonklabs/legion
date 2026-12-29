@@ -442,18 +442,19 @@ func applyRefusalForms(routes []apiRoute, registries routeRegistries) []string {
 }
 
 func markBrokerRelays(routes []apiRoute) {
-	relaying := map[string]bool{}
+	relaying := map[string]*apiRoute{}
 	for index := range routes {
 		route := &routes[index]
 		if route.Version == apiV2 && slices.Contains(route.Refusals, brokerUnconfiguredRefusal) {
 			route.BrokerRelay = true
-			relaying[route.Method+" "+strings.TrimPrefix(route.Pattern, versionPrefix(apiV2))] = true
+			relaying[route.Method+" "+strings.TrimPrefix(route.Pattern, versionPrefix(apiV2))] = route
 		}
 	}
 	for index := range routes {
 		route := &routes[index]
-		if route.Version == apiV1 && relaying[route.Successor.Method+" "+route.Successor.Pattern] {
+		if successor := relaying[route.Successor.Method+" "+route.Successor.Pattern]; route.Version == apiV1 && successor != nil {
 			route.BrokerRelay = true
+			route.brokerOwnRefusalCodes = routeOwnRefusalCodes(mountedPolicy(*successor), routeFactsOf(*successor, false))
 		}
 	}
 }

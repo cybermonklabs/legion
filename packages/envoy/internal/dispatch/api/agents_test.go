@@ -450,16 +450,17 @@ func requireEnvoyRefilling(t *testing.T, route string, response *httptest.Respon
 	if response.Code != http.StatusServiceUnavailable {
 		t.Fatalf("GET %s: status=%d body=%s, want 503 ENVOY_REFILLING", route, response.Code, response.Body.String())
 	}
-	mux := http.NewServeMux()
-	wantType := "application/json"
+	path, _, _ := strings.Cut(route, "?")
+	wantType := ""
 	for _, declared := range readOnlyTable() {
-		if declared.Method == http.MethodGet {
-			mux.HandleFunc(declared.Method+" "+declared.Pattern, func(http.ResponseWriter, *http.Request) {
-				wantType = declared.refusalForm().ContentType()
-			})
+		if declared.Method == http.MethodGet && declared.Pattern == path {
+			wantType = declared.refusalForm().ContentType()
+			break
 		}
 	}
-	mux.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, route, nil))
+	if wantType == "" {
+		t.Fatalf("GET %s has no declared route", route)
+	}
 	if got := response.Header().Get("Content-Type"); got != wantType {
 		t.Fatalf("GET %s: answered under %q, want its declared form %s", route, got, wantType)
 	}

@@ -17,14 +17,17 @@ func replayedBody(form apirefusal.Form, route keyedRoute, status int, stored []b
 	if status/100 == 2 {
 		return stored
 	}
-	var kept apirefusal.ErrorBody
+	var kept struct {
+		apirefusal.ErrorBody
+		AnswerID string `json:"answer_id"`
+	}
 	named := json.Unmarshal(stored, &kept) == nil && kept.Code != ""
-	if route.brokerRelay && (!named || !unmarkedOwnMessage(form, kept)) {
-		if body, fromBroker := replayedBrokerRefusal(form, status, stored); fromBroker {
+	if route.brokerRelay && (kept.AnswerID != "" || !named || !unmarkedOwnMessage(form, kept.ErrorBody)) {
+		if body, fromBroker := replayedBrokerRefusal(form, route, status, stored); fromBroker {
 			return body
 		}
 		if named {
-			if body, rewritten := replayedUpstreamRefusal(form, kept); rewritten {
+			if body, rewritten := replayedUpstreamRefusal(form, kept.ErrorBody); rewritten {
 				return body
 			}
 		}
@@ -146,8 +149,11 @@ func replayedUndeclaredMessage(text string) string {
 	return "the secrets broker answered a refusal that no call of Dispatch declares"
 }
 
-func replayedBrokerRefusal(form apirefusal.Form, status int, stored []byte) (body []byte, fromBroker bool) {
-	var parsed apirefusal.ErrorBody
+func replayedBrokerRefusal(form apirefusal.Form, route keyedRoute, status int, stored []byte) (body []byte, fromBroker bool) {
+	var parsed struct {
+		apirefusal.ErrorBody
+		AnswerID string `json:"answer_id"`
+	}
 	_ = json.Unmarshal(stored, &parsed)
 	answer := &errorAnswer{header: http.Header{}}
 	if form.Names() == apirefusal.V2 {
@@ -161,15 +167,16 @@ func replayedBrokerRefusal(form apirefusal.Form, status int, stored []byte) (bod
 		})
 		return answer.body.Bytes(), true
 	}
-	if _, brokers := brokerMessageOnWire(status, parsed.Code); !brokers && answersItself(form, status, parsed.Code) {
+	if _, brokers := brokerMessageOnWire(status, parsed.Code); parsed.AnswerID == "" && !brokers && answersItself(form, route.ownRefusalCodes, status, parsed.Code) {
 		return nil, false
 	}
-	relayBrokerResponse(answer, nil, nil, &cipher.Error{Status: status, Code: parsed.Code, Body: stored})
+	code, refusal := brokerRefusalOnV1(&cipher.Error{Status: status, Code: parsed.Code, Body: stored})
+	apirefusal.WriteBody(answer, nil, form, code, 0, func(string) any { return refusal })
 	return answer.body.Bytes(), true
 }
 
-func answersItself(form apirefusal.Form, status int, name string) bool {
-	for _, code := range apicode.All() {
+func answersItself(form apirefusal.Form, codes []apicode.Code, status int, name string) bool {
+	for _, code := range codes {
 		if codeName, codeStatus, answers := apirefusal.VersionPair(form, code); answers && codeName == name && codeStatus == status {
 			return true
 		}

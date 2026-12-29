@@ -8,8 +8,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		RefusalForm: RefusalProblem,
-		Method:      http.MethodDelete, Pattern: "/me/github-account", Caller: callerRule{Kind: callerBrowser},
+		Method: http.MethodDelete, Pattern: "/me/github-account", Caller: callerRule{Kind: callerBrowser},
 		Sight: sightOwn,
 		Description: "Disconnect the GitHub account of the caller's verified browser principal. " +
 			"Ends that connection generation, clears its sealed tokens and deletes its reader proofs. " +
@@ -20,8 +19,9 @@ var _ = declareRow(func(s *server) routeRow {
 		Handler:     s.disconnectGitHubAccount,
 		GoingExempt: "only the signed-in person ends their own GitHub account link",
 		Resource:    "github-account", Kind: kindSingleton,
-		Scope:    scopeSession,
-		Shape:    routeShape{Status: http.StatusOK, Response: gitHubAccountStatus{}},
-		Refusals: []apicode.Refusal{undeclaredKeyRefusal, browserPrincipalMissingRefusal},
+		Scope:       scopeSession,
+		Shape:       routeShape{Status: http.StatusOK, Response: gitHubAccountStatus{}},
+		Refusals:    []apicode.Refusal{undeclaredKeyRefusal, browserPrincipalMissingRefusal},
+		RefusalForm: RefusalProblem,
 	}
 })

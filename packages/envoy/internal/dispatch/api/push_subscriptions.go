@@ -73,8 +73,8 @@ func (s *server) postPushSubscription(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.InvalidBody, "endpoint may contain at most 2048 bytes")
 		return
 	}
-	if pushstore.AllowedEndpoint(body.Endpoint, s.deps.PushEndpointOrigins) != nil {
-		writeError(w, r, apicode.PushEndpointRefused, "endpoint does not name an allowed push service")
+	if err := pushstore.AllowedEndpoint(body.Endpoint, s.deps.PushEndpointOrigins); err != nil {
+		writeError(w, r, apicode.PushEndpointRefused, err.Error())
 		return
 	}
 	if utf8.RuneCountInString(body.DeviceLabel) > contracts.PushDeviceLabelMaxRunes {
