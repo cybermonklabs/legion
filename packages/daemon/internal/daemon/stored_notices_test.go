@@ -432,6 +432,21 @@ func TestTheDaemonEndsAnExpiredOrARefusedNotice(t *testing.T) {
 			{"before the answer that it is stored", func(c *publishedCatchUp, ends func()) {
 				c.sends(notify.Published{Kept: true}, nil, ends)
 			}, false},
+			{"once its publish told what it named and the answer to its next send ended it", func(c *publishedCatchUp, ends func()) {
+				c.tellsAndStops()
+				c.sends(notify.Published{}, &notify.EndedError{Reason: listenerwire.ReasonExpired})
+				ends()
+			}, false},
+			{"once its publish told what it named and before the answer to its next send", func(c *publishedCatchUp, ends func()) {
+				c.tellsAndStops()
+				c.sends(notify.Published{}, &notify.EndedError{Reason: listenerwire.ReasonExpired}, ends)
+			}, false},
+			{"once its publish told what it named, the answer to its next send ended it and a later one told it again", func(c *publishedCatchUp, ends func()) {
+				c.tellsAndStops()
+				c.sends(notify.Published{}, &notify.EndedError{Reason: listenerwire.ReasonExpired})
+				c.next().sends(notify.Published{}, nil)
+				ends()
+			}, true},
 			{"once the answer to its send ended it and a later one told what it named", func(c *publishedCatchUp, ends func()) {
 				c.sends(notify.Published{Kept: true}, nil)
 				c.next().sends(notify.Published{}, nil)
@@ -711,6 +726,12 @@ func (p *answeredSend) PublishKept(ctx context.Context, topic, message string, p
 
 func (c *publishedCatchUp) sends(taken notify.Published, refused error, beforeTheAnswer ...func()) {
 	c.t.Helper()
+	c.sendsUnfinished(taken, refused, beforeTheAnswer...)
+	c.finished()
+}
+
+func (c *publishedCatchUp) sendsUnfinished(taken notify.Published, refused error, beforeTheAnswer ...func()) {
+	c.t.Helper()
 	sends := 0
 	c.runner.notices = &answeredSend{answer: func(sent outboxPublish) (notify.Published, error) {
 		sends++
@@ -725,7 +746,17 @@ func (c *publishedCatchUp) sends(taken notify.Published, refused error, beforeTh
 	if err := c.runner.notice(c.t.Context(), row, notice); err != nil || sends != 1 {
 		c.t.Fatalf("send the catch-up: %v, after %d publishes; want one", err, sends)
 	}
-	c.finished()
+}
+
+func (c *publishedCatchUp) tellsAndStops() {
+	c.t.Helper()
+	c.sendsUnfinished(notify.Published{}, nil)
+	if owed := keptDecisions(c.t, c.pool, c.runner.records, "INFRA-12"); len(owed) != 0 {
+		c.t.Fatalf("the decisions owed once the catch-up told them are %+v, want none", owed)
+	}
+	if _, err := c.pool.Exec(c.t.Context(), "update outbox set lease_until = $2 where id = $1", c.row.ID, c.clock); err != nil {
+		c.t.Fatalf("end the lease of the row that the daemon did not finish: %v", err)
+	}
 }
 
 func (c *publishedCatchUp) startNames(decision record.ParkedDecision) (named bool) {
