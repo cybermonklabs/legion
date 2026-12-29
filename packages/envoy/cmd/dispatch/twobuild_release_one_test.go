@@ -1216,10 +1216,11 @@ func releaseOneMemberDiffs(path string, want, got any) []string {
 // the base before release 1's migrations and retried on release 1, and an issue comment that
 // mentions S. Each frame read from the session subjects matches its kind's frame in
 // release_one_direct_post_frames.json member for member, ids aside: event.type comment.created,
-// payload.direct_session_id S, payload.reply_with the command that answers the post, event.issue_key null, no project, only the payload keys the spec
-// lists, the delivery keys attempt, mode, comment_id and target; each carried post's frame carries
-// event.id 0 and event.seq 0, and the copy's its broadcast_id; the issue comment's frame has
-// direct_session_id null.
+// payload.direct_session_id S, payload.reply_with the command that answers the post (none on a
+// definition's question, which no stored post holds), event.issue_key null, no project, only the
+// payload keys the spec lists, the delivery keys attempt, mode, comment_id and target; each carried
+// post's frame carries event.id 0 and event.seq 0, and the copy's its broadcast_id; the issue
+// comment's frame has direct_session_id null.
 func TestTheHeadsDirectPostFramesAreTheFixtures(t *testing.T) {
 	t.Parallel()
 	roll := newReleaseOneRoll(t, false)
@@ -1295,8 +1296,12 @@ func TestTheHeadsDirectPostFramesAreTheFixtures(t *testing.T) {
 			t.Errorf("%s %s: payload.direct_session_id is %s, want %q", c.kind, c.post, payload["direct_session_id"], c.session)
 		}
 		var replyWith map[string]string
-		if err := json.Unmarshal(payload["reply_with"], &replyWith); err != nil || !maps.Equal(replyWith, map[string]string{"command": "dispatch message --in-reply-to " + c.post + " --body '…'"}) {
-			t.Errorf("%s %s: payload.reply_with is %s, want the command that answers this post", c.kind, c.post, payload["reply_with"])
+		if held, ok := payload["reply_with"]; c.post == definition {
+			if ok {
+				t.Errorf("%s %s: payload.reply_with is %s, want none: no command answers a definition's question", c.kind, c.post, held)
+			}
+		} else if err := json.Unmarshal(held, &replyWith); err != nil || !maps.Equal(replyWith, map[string]string{"command": "dispatch message --in-reply-to " + c.post + " --body '…'"}) {
+			t.Errorf("%s %s: payload.reply_with is %s, want the command that answers this post", c.kind, c.post, held)
 		}
 		if keys := slices.Sorted(maps.Keys(frame.Delivery)); !slices.Equal(keys, []string{"attempt", "comment_id", "mode", "target"}) {
 			t.Errorf("%s %s: the delivery line holds %v, want attempt, comment_id, mode and target alone", c.kind, c.post, keys)
