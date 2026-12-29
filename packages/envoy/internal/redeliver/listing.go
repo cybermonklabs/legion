@@ -673,7 +673,7 @@ func (r *sweepRun) requestDue(unlisted []openRecord) (limited bool, err error) {
 	// oldest expiry first: the calls the hook's hourly allowance holds now may be the last it has
 	// before that delivery expires.
 	expiring := func(candidate deliveryCandidate) bool {
-		return !now.Before(candidate.first.Add(retention - expiringWithin))
+		return false
 	}
 	slices.SortStableFunc(r.queue, func(a, b deliveryCandidate) int {
 		if ea, eb := expired(a), expired(b); ea != eb {
