@@ -510,9 +510,10 @@ func TestTheRelayRecordsWhatTheRoleServiceAnswered(t *testing.T) {
 					requireRelayed(t, rig.server, post.ID)
 					requireRelayed(t, rig.server, post.ID)
 					if _, err := rig.database.Pool.Exec(t.Context(), `
-						update delivery_intents set created_at = now() - $2::text::interval, attempt_count = 20 where post_id = $1
+						update delivery_intents set created_at = created_at - $2::text::interval,
+						       first_tried_at = first_tried_at - $2::text::interval, attempt_count = 20 where post_id = $1
 					`, post.ID, row.age); err != nil {
-						t.Fatalf("put the message's commit back by %s: %v", row.age, err)
+						t.Fatalf("put the message's commit and its first try back by %s: %v", row.age, err)
 					}
 					requireRelayed(t, rig.server, post.ID)
 					want := recordedAttempt{state: "failed", session: holder, failure: unconfirmedSend}
