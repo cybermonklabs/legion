@@ -9215,6 +9215,8 @@ describe("the Legion plugin's inventory", () => {
       "legion-plan-review",
       "legion-retro",
       "legion-stalled-work",
+      "thermonuclear-code-quality",
+      "thermonuclear-deep-review",
     ],
   };
 
