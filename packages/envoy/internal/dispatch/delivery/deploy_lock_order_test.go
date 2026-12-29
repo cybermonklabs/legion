@@ -3,6 +3,7 @@ package delivery
 import (
 	"os"
 	"os/exec"
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
@@ -55,5 +56,23 @@ func TestCheckedDeploysTakeAllProgramSetsBeforePrograms(t *testing.T) {
 	}
 	if inversions := graph.Inversions(advisorystore.Order, nil); len(inversions) != 0 {
 		t.Fatalf("checked deploy lock order: %v", inversions)
+	}
+}
+
+func TestCheckedDeploysLeaveTheCallersProgramListsAsGiven(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	tx, err := database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(t.Context()) }()
+	programs := []string{"renderer", "api", "api"}
+	given := slices.Clone(programs)
+	if err := LockCheckedDeploys(t.Context(), tx, map[string][]string{"example/a": programs}); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(programs, given) {
+		t.Fatalf("LockCheckedDeploys left the caller's programs %q, want %q as given", programs, given)
 	}
 }
