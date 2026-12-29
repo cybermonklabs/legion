@@ -542,7 +542,7 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 			"dispatch delivery: a push of a branch was not handed to the architecture importer; handing the envelope back")
 		return
 	case errors.Is(err, errCodegraphPushNotMarked):
-		notStored = in.notStoredHandBack(msg, err,
+		end = in.notStoredHandBack(msg, err,
 			"dispatch delivery: a push did not mark a CodeGraph chain due in the deliveries allowed; the repair pass will check its head",
 			"dispatch delivery: a push did not mark a CodeGraph chain due; handing the envelope back")
 		return
