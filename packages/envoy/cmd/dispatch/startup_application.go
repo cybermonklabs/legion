@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
+	"github.com/sjawhar/envoy/internal/dispatch/privacyanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/poolguard"
@@ -50,6 +51,8 @@ func (startup *startupState) buildAppContext() bool {
 	}
 	built.Notices = listenerHub
 	startup.listenerHub = listenerHub
+	startup.privacyAnswer = &privacyanswer.Guard{}
+	built.PrivacyAnswer = startup.privacyAnswer
 	appCtx, err := routes.BuildAppContext(appContextOptions(boot, built))
 	if err != nil {
 		slog.Error("dispatch: build app context", "error", err)

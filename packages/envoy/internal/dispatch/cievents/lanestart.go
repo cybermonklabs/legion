@@ -119,19 +119,28 @@ type laneState struct {
 	heldByCheck bool
 }
 
-const readLaneState = `with latest as (
+const readLaneStates = `with latest as (
 		select generation, recorded_at from ci_lane_controls where op = 'activate' order by generation desc limit 1)
 	select coalesce((select op from ci_lane_controls order by generation desc limit 1), ''),
 		coalesce((select generation from latest), 0), (select recorded_at from latest),
-		exists (select 1 from ci_lane_covers c, latest l where c.generation = l.generation and c.repo = lower($1) and c.head_sha = $2),
-		exists (select 1 from ci_lane_head_holds h, latest l where h.generation = l.generation and h.repo = lower($1) and h.head_sha = $2),
-		exists (select 1 from ci_lane_head_holds h, latest l where h.generation = l.generation and h.repo = lower($1) and h.head_sha = $2
-			and h.cause_kind <> $3)`
+		exists (select 1 from ci_lane_covers c, latest l
+			where c.generation = l.generation and c.repo = lower(asked.repo) and c.head_sha = asked.sha),
+		exists (select 1 from ci_lane_head_holds h, latest l
+			where h.generation = l.generation and h.repo = lower(asked.repo) and h.head_sha = asked.sha),
+		exists (select 1 from ci_lane_head_holds h, latest l
+			where h.generation = l.generation and h.repo = lower(asked.repo) and h.head_sha = asked.sha and h.cause_kind <> $3)
+	from ` + eachAsked + ` order by asked.place`
 
-func laneOf(ctx context.Context, q store.Queryer, repo, sha string) (laneState, error) {
-	var l laneState
-	err := q.QueryRow(ctx, readLaneState, repo, sha, contracts.GithubStatusKind).Scan(&l.op, &l.activation, &l.activatedAt, &l.covered, &l.heldRow, &l.heldByCheck)
-	return l, err
+func (l *laneState) scanTargets() []any {
+	return []any{&l.op, &l.activation, &l.activatedAt, &l.covered, &l.heldRow, &l.heldByCheck}
+}
+
+func lanesOf(ctx context.Context, q store.Queryer, asked askedHeads) (lanes []laneState, err error) {
+	err = store.AsOwnerIn(ctx, q, store.OwnerReadsCILaneEvidence, func(q store.Queryer) error {
+		lanes, err = collect(ctx, q, readLaneStates, (*laneState).scanTargets, asked.repos, asked.shas, contracts.GithubStatusKind)
+		return err
+	})
+	return lanes, err
 }
 
 const holdOnReplace = `insert into ci_lane_head_holds (generation, repo, head_sha, held_at, cause_kind, cause_delivery)

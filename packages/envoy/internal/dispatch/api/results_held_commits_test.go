@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"testing"
 	"time"
 
@@ -143,6 +144,46 @@ func TestAHeldCommitIsAskedOnceUntilAHeadNamesItOrItsBackstopEnds(t *testing.T) 
 
 	rig.stamps.Set(held)
 	rig.requireAsks(t, rig.handler, "a read at the backstop", 1)
+}
+
+// TestAResultsReadAnswersBesideAnOpenHeadWriteOfItsCommit reads while another transaction stores a head at the result's commit.
+// The read can't keep what GitHub answered then, and answers all the same. Another process asks again and keeps it.
+func TestAResultsReadAnswersBesideAnOpenHeadWriteOfItsCommit(t *testing.T) {
+	t.Parallel()
+	rig := newHeldRig(t, "OPEN", true)
+	ctx := t.Context()
+	writeHead(t, rig.database, "acme/widgets", 97, newHeadCommit, "open", rig.issue.Key)
+	rig.standIn.fake.answers(behindPullAt(97, rig.issue.Key, newHeadCommit, ""))
+	otherHandler, otherStamps := rig.other(t)
+	otherStamps.Set(rig.stamps.Now())
+	open, err := rig.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer open.Rollback(ctx)
+	if err := delivery.LockPullRequestHead(ctx, open, "acme/widgets", 98); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := open.Exec(ctx, `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state)
+		values ('acme/widgets', 98, $1, 'topic-98', 'main', 'open')`, headCommit); err != nil {
+		t.Fatal(err)
+	}
+	began := time.Now()
+	beside := rig.requireAsks(t, rig.handler, "the read beside the open write", 1)
+	// recordAnsweredBound would end the wait for the other transaction.
+	if took := time.Since(began); took >= recordAnsweredBound {
+		t.Errorf("the read beside the open write took %s, so it waited for that write", took)
+	}
+	if until, held := heldUntil(t, rig.database, headCommit); held {
+		t.Errorf("the read beside the open write kept its answer until %s, want no row", until)
+	}
+	if err := open.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if after := rig.requireAsks(t, otherHandler, "the other process's read once the write has ended", 1); !reflect.DeepEqual(after, beside) {
+		t.Errorf("the read beside the open write answers\n%+v\nand the one after it\n%+v", beside, after)
+	}
+	requireHeldUntil(t, rig.database, headCommit, "after the other process's read", delivery.CommitPullHeldUntil(headCommit, rig.stamps.Now()))
 }
 
 func TestAHeadWrittenAtAHeldCommitMakesTheNextReadAskOnce(t *testing.T) {

@@ -1,9 +1,11 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"reflect"
@@ -292,6 +294,11 @@ func viewOwes(view *deliveryView, now time.Time, still bool) string {
 	at, _, due := view.dueAt()
 	switch {
 	case !due:
+		for sub := range view.subs {
+			if view.dirty && sub.rereadAt.IsZero() {
+				return "dirty, a reader not yet read"
+			}
+		}
 		return ""
 	case view.dirty && !still:
 		return "dirty"
@@ -490,6 +497,22 @@ func (c *fakeLiveConn) next(t *testing.T, what string) any {
 	return testwait.Receive(t, what, c.frames).frame
 }
 
+// firstAnswer gives a view's first answer Eventually's minute, where testwait.Receive would wait to the end of the test
+// binary. The hub reads a refused view again for ever, and on a clock that stands still it does not even do that.
+func firstAnswer[T any](t *testing.T, what string, answers <-chan T) T {
+	t.Helper()
+	var answer T
+	testwait.Eventually(t, what, func() bool {
+		select {
+		case answer = <-answers:
+			return true
+		default:
+			return false
+		}
+	})
+	return answer
+}
+
 func (c *fakeLiveConn) eventNext(t *testing.T, database *store.Store, what string) any {
 	t.Helper()
 	return horizontest.WaitInProcess(t, what, c.frames, database).frame
@@ -507,7 +530,7 @@ func (c *fakeLiveConn) empty(t *testing.T, after string) {
 
 func (c *fakeLiveConn) snapshot(t *testing.T, sub string) DeliveryLiveSnapshot {
 	t.Helper()
-	frame := c.next(t, "the snapshot of "+sub)
+	frame := firstAnswer(t, "the snapshot of "+sub, c.frames).frame
 	snapshot, ok := frame.(DeliveryLiveSnapshot)
 	if !ok || snapshot.Sub != sub {
 		raw, _ := json.Marshal(frame)
@@ -546,7 +569,7 @@ func (c *fakeLiveConn) eventDelta(t *testing.T, database *store.Store, sub strin
 
 func (c *fakeLiveConn) refusal(t *testing.T, sub, code string) LiveError {
 	t.Helper()
-	frame := c.next(t, code+" for "+sub)
+	frame := firstAnswer(t, code+" for "+sub, c.frames).frame
 	refusal, ok := frame.(LiveError)
 	if !ok || refusal.Sub != sub || refusal.Code != code {
 		raw, _ := json.Marshal(frame)
@@ -558,17 +581,21 @@ func (c *fakeLiveConn) refusal(t *testing.T, sub, code string) LiveError {
 func (c *fakeLiveConn) firstSnapshots(t *testing.T, subs ...string) map[string]DeliveryLiveSnapshot {
 	t.Helper()
 	snapshots := map[string]DeliveryLiveSnapshot{}
+	// The hub takes its first verdict from the first delivery view, after it has sent that view, and views that are due
+	// together go out in any order.
+	verdicts := false
 	for len(snapshots) < len(subs) {
-		frame := c.next(t, "each view's snapshot")
+		frame := firstAnswer(t, fmt.Sprintf("the snapshots of %v (answered so far: %v)", subs, slices.Sorted(maps.Keys(snapshots))), c.frames).frame
 		snapshot, ok := frame.(DeliveryLiveSnapshot)
 		if _, twice := snapshots[snapshot.Sub]; !ok || twice || !slices.Contains(subs, snapshot.Sub) {
 			raw, _ := json.Marshal(frame)
 			t.Fatalf("frame = %s, want the first snapshot of one of %v", raw, subs)
 		}
 		snapshots[snapshot.Sub] = snapshot
-		if len(snapshots) > 1 {
+		if verdicts {
 			c.freshness(t, "the verdict after the snapshot of "+snapshot.Sub)
 		}
+		verdicts = verdicts || bytes.Contains(snapshot.Body, []byte(`"freshness":`))
 	}
 	return snapshots
 }
@@ -596,11 +623,10 @@ func livePipelineView(at *time.Time) DeliveryLiveView {
 	return DeliveryLiveView{Kind: deliveryLivePipeline, At: &s}
 }
 
+// subscribeFrame subscribes as alice, whom each GET route these tests compare a view with answers too. The hub reads
+// each view as its subscriber, so a caller with no credential, such as model.ServerReader, is never answered.
 func subscribeFrame(sub string, view DeliveryLiveView) deliverySubscription {
-	frame := deliverySubscription{Sub: sub, View: view, Caller: model.ServerReader}
-	if view.Kind == legionBoardView || view.Kind == legionIssueView {
-		frame.Caller = model.BrowserActor("alice")
-	}
+	frame := deliverySubscription{Sub: sub, View: view, Caller: model.BrowserActor("alice")}
 	if view.Kind == legionBoardView && view.Project != nil {
 		frame.Visible = []string{*view.Project}
 	}
@@ -849,9 +875,14 @@ func TestASessionGroupEditReachesEveryView(t *testing.T) {
 	pr.Sessions = []string{"s-1"}
 	upsertPR(t, rig.database, pr)
 	conn := newFakeLiveConn()
-	rig.hub.Subscribe(conn, subscribeFrame("t", presetView(deliveryLiveTimeline, 7, "")))
-	rig.hub.Subscribe(conn, subscribeFrame("m", presetView(deliveryLiveMeasures, 7, "")))
-	rig.hub.Subscribe(conn, subscribeFrame("p", livePipelineView(nil)))
+	reader := deliveryReader(t, rig.hub.server)
+	for sub, view := range map[string]DeliveryLiveView{
+		"t": presetView(deliveryLiveTimeline, 7, ""), "m": presetView(deliveryLiveMeasures, 7, ""), "p": livePipelineView(nil),
+	} {
+		frame := subscribeFrame(sub, view)
+		frame.Caller = reader
+		rig.hub.Subscribe(conn, frame)
+	}
 	conn.firstSnapshots(t, "t", "m", "p")
 	rig.settlePastQuiet(t)
 
@@ -1670,7 +1701,7 @@ func TestAClosedFeedReloadsTheOpenP0sAndRecomputesEveryView(t *testing.T) {
 	rig.hub.Subscribe(conn, subscribeFrame("t", presetView(deliveryLiveTimeline, 7, "")))
 	rig.hub.Subscribe(conn, subscribeFrame("m", presetView(deliveryLiveMeasures, 28, "")))
 	for range 2 {
-		snapshot, ok := conn.next(t, "each view's snapshot").(DeliveryLiveSnapshot)
+		snapshot, ok := firstAnswer(t, "each view's snapshot", conn.frames).frame.(DeliveryLiveSnapshot)
 		if !ok {
 			t.Fatal("want a snapshot for each view")
 		}
@@ -1870,6 +1901,212 @@ func TestAHubWhoseCursorReadFailsReadsAgainOnThePollClock(t *testing.T) {
 	}
 	polls.Set(armed[0])
 	testwait.Receive(t, "the generation's ready, once the fake reached the cursor read's retry", ready)
+}
+
+// TestAPageIsToldOnceThatItsViewCannotBeReadAndAnsweredOnceItCan: a page that waits for its first answer is sent INTERNAL
+// at the first read that fails and nothing at the second, stays subscribed, and gets its snapshot from the first read
+// that works. The hub's own reads, or in one case its reads of what a caller sees, go through a pool that refuses
+// every connection while the test says (refusedAcquires). Control: take any call of tellUnreadLocked out and the page of
+// its case is sent nothing; let tellUnreadLocked pass over a page that was refused and the last case is sent nothing.
+func TestAPageIsToldOnceThatItsViewCannotBeReadAndAnsweredOnceItCan(t *testing.T) {
+	t.Parallel()
+	open := func(t *testing.T, refuse func(served *server, refused *store.Store)) (*hubRig, *refusedAcquires, *clocktest.Fake) {
+		t.Helper()
+		handler, database, deps := newTestServer(t, testServerOptions{})
+		seedHubSettings(t, database)
+		refused, polls := newRefusedAcquires(t, database), clocktest.New(time.Now())
+		rig := hubOnStore(t, handler, database, deps, deps.Store, newStillHubClock(), func(hub *deliveryHub) {
+			hub.server.deps.PollClock = polls
+			refuse(hub.server, refused.store)
+		})
+		return rig, refused, polls
+	}
+	ownReads := func(served *server, refused *store.Store) { served.deps.Store = refused }
+	accessReads := func(served *server, refused *store.Store) { served.deps.System = refused }
+	subscribe := func(rig *hubRig, sub string, days int) *fakeLiveConn {
+		conn, frame := newFakeLiveConn(), subscribeFrame(sub, presetView(deliveryLiveTimeline, days, ""))
+		frame.readerEpoch = rig.hub.server.socketAccess.Epoch()
+		rig.hub.Subscribe(conn, frame)
+		return conn
+	}
+	t.Run("where the change log stands", func(t *testing.T) {
+		t.Parallel()
+		rig, refused, polls := open(t, ownReads)
+		// The feed's seed worker then waits for the event horizon, so the intake alone arms the poll clock.
+		holdEventWrite(t, rig.database)
+		refused.refusing.Store(true)
+		conn := subscribe(rig, "p", 7)
+		conn.refusal(t, "p", "INTERNAL")
+		polls.Set(polls.AwaitArmed(t, "the intake's first retry", 1)[0])
+		second := polls.AwaitArmed(t, "the intake's second retry", 1)[0]
+		conn.empty(t, "a second failed read of where the change log stands")
+		refused.refusing.Store(false)
+		polls.Set(second)
+		conn.snapshot(t, "p")
+	})
+	t.Run("the view itself", func(t *testing.T) {
+		t.Parallel()
+		rig, refused, _ := open(t, ownReads)
+		subscribe(rig, "warm", 7).snapshot(t, "warm")
+		rig.settlePastQuiet(t)
+		refused.refusing.Store(true)
+		conn := subscribe(rig, "p", 14)
+		conn.refusal(t, "p", "INTERNAL")
+		retry := rig.clock.Now().Add(deliveryLiveRetry)
+		rig.clock.AwaitArmedAt(t, "the view's first retry", retry)
+		rig.clock.Set(retry)
+		rig.clock.AwaitArmedAt(t, "the view's second retry", retry.Add(deliveryLiveRetry))
+		conn.empty(t, "a second failed read of the view")
+		refused.refusing.Store(false)
+		rig.clock.Set(retry.Add(deliveryLiveRetry))
+		conn.snapshot(t, "p")
+	})
+	t.Run("what its reader sees", func(t *testing.T) {
+		t.Parallel()
+		rig, refused, _ := open(t, accessReads)
+		refused.refusing.Store(true)
+		conn, frame := newFakeLiveConn(), subscribeFrame("p", presetView(deliveryLiveTimeline, 7, ""))
+		// A view with no present reader is not read, so the read of what this one sees is the only one that fails.
+		ended := make(chan struct{})
+		close(ended)
+		frame.readerEpoch = ended
+		rig.hub.Subscribe(conn, frame)
+		conn.refusal(t, "p", "INTERNAL")
+		retry := rig.clock.Now().Add(deliveryLiveRetry)
+		rig.clock.AwaitArmedAt(t, "the first retry of the reader's access", retry)
+		rig.clock.Set(retry)
+		rig.clock.AwaitArmedAt(t, "the second retry of the reader's access", retry.Add(deliveryLiveRetry))
+		conn.empty(t, "a second failed read of what the reader sees")
+		refused.refusing.Store(false)
+		rig.clock.Set(retry.Add(deliveryLiveRetry))
+		conn.snapshot(t, "p")
+	})
+	t.Run("the view after a refusal", func(t *testing.T) {
+		t.Parallel()
+		rig, refused, _ := open(t, ownReads)
+		seedLegionProjects(t, rig.handler, "SEEN")
+		conn, frame := newFakeLiveConn(), subscribeFrame("b", legionView("SEEN"))
+		frame.readerEpoch = rig.hub.server.socketAccess.Epoch()
+		rig.hub.Subscribe(conn, frame)
+		conn.refusal(t, "b", "LEGION_NOT_CONFIGURED")
+		rig.waitFor(t, 0, "the listener's first connection", listenerConnected)
+		settleLegionHub(t, rig)
+		refused.refusing.Store(true)
+		from := rig.mark()
+		nameLegionDaemon(t, rig.handler, "SEEN", "http://legion-seen.internal:13370")
+		rig.waitFor(t, from, "the notice that SEEN names its daemon", notified(legion.StateChannel, "SEEN"))
+		rig.clock.Advance(viewQuiet)
+		conn.refusal(t, "b", "INTERNAL")
+		retry := rig.clock.Now().Add(deliveryLiveRetry)
+		rig.clock.AwaitArmedAt(t, "the view's first retry", retry)
+		refused.refusing.Store(false)
+		rig.clock.Set(retry)
+		conn.snapshot(t, "b")
+	})
+}
+
+// TestAViewThatCannotBeReadHoldsUpNoOther: the request role has lost its right to read a table that a Legion view alone
+// reads. While that view waits out its retry, a second view gets its first answer, and the first is not read again before
+// the retry is due. Control: leave notBefore unset in recompute's error case and no retry is armed for its pause.
+func TestAViewThatCannotBeReadHoldsUpNoOther(t *testing.T) {
+	t.Parallel()
+	rig := newStillHubRig(t, nil)
+	seedHubSettings(t, rig.database)
+	seedLegionProjects(t, rig.handler, "INFRA")
+	nameLegionDaemon(t, rig.handler, "INFRA", "http://legion-infra.example:13370")
+	view := legionIssueSubscription(seedLegionIssue(t, rig.database, "INFRA", 1, "The issue the page shows", "a", nil, ""))
+	spec, refusal := parseDeliveryLiveView(view)
+	if refusal != nil {
+		t.Fatalf("the legion_issue view: refusal = %+v, want none", refusal)
+	}
+	legionExec(t, rig.database, `revoke select on legion_reads from dispatch_app`)
+
+	unread, other := newFakeLiveConn(), newFakeLiveConn()
+	rig.hub.Subscribe(unread, subscribeFrame("i", view))
+	unread.refusal(t, "i", "INTERNAL")
+	retry := rig.clock.Now().Add(deliveryLiveRetry)
+	rig.clock.AwaitArmedAt(t, "the retry of the view that cannot be read", retry)
+	rig.hub.Subscribe(other, subscribeFrame("p", livePipelineView(nil)))
+	other.snapshot(t, "p")
+	if n := rig.count(0, func(note deliveryHubNote) bool { return note.what == "recompute begin" && note.view == spec.key }); n != 1 {
+		t.Fatalf("the view that cannot be read was read %d times before its retry was due, want once", n)
+	}
+	unread.empty(t, "the other view's first answer")
+
+	legionExec(t, rig.database, `grant select on legion_reads to dispatch_app`)
+	rig.clock.Set(retry)
+	unread.snapshot(t, "i")
+}
+
+// TestALiveViewRefusesAHiddenItemAsItRefusesAGoneOne: VAULT turns private while bob's pages show its board and its issue.
+// The frame that ends each page, the one that answers a new page of the hidden item and the one of an item that never
+// was are the same bytes. They stay the same while the server has lost a right that the issue's view needs: alice, who
+// sees VAULT, is then told only that the view could not be read. Control: read legion_reads before the issue in
+// readLegionIssue and bob's frame for the lost right changes.
+func TestALiveViewRefusesAHiddenItemAsItRefusesAGoneOne(t *testing.T) {
+	t.Parallel()
+	rig := newStillHubRig(t, nil)
+	seedLegionProjects(t, rig.handler, "VAULT")
+	nameLegionDaemon(t, rig.handler, "VAULT", "http://legion-vault.example:13370")
+	hidden := legionIssueSubscription(seedLegionIssue(t, rig.database, "VAULT", 1, "The hidden issue", "a", nil, ""))
+	gone := legionIssueSubscription("VAULT-404")
+	const bob = "bob@example.com"
+	seedMember(t, rig.database, rig.deps, bob, "full", "")
+	subscribe := func(login string, view DeliveryLiveView) *fakeLiveConn {
+		t.Helper()
+		caller := model.BrowserActor(login)
+		viewer, err := rig.hub.server.viewerOf(t.Context(), caller)
+		if err != nil {
+			t.Fatalf("read the projects %s sees: %v", login, err)
+		}
+		caller.Viewer = &viewer
+		conn := newFakeLiveConn()
+		rig.hub.Subscribe(conn, deliverySubscription{
+			Sub: "v", View: view, Visible: viewer.Sees, Caller: caller, readerEpoch: rig.hub.server.socketAccess.Epoch(),
+		})
+		return conn
+	}
+	refused := func(conn *fakeLiveConn, code string) string {
+		t.Helper()
+		frame, err := json.Marshal(conn.refusal(t, "v", code))
+		if err != nil {
+			t.Fatal(err)
+		}
+		rig.hub.Close(conn)
+		return string(frame)
+	}
+	same := func(what, got, want string) {
+		t.Helper()
+		if got != want {
+			t.Errorf("%s is refused with %s, want the frame of an item that is gone, %s", what, got, want)
+		}
+	}
+
+	issue, board := subscribe(bob, hidden), subscribe(bob, legionView("VAULT"))
+	issue.snapshot(t, "v")
+	board.snapshot(t, "v")
+	rig.waitFor(t, 0, "the listener's first connection", listenerConnected)
+	settleLegionHub(t, rig)
+	makeProjectPrivateTo(t, rig.database, rig.deps.Events, "VAULT", "alice")
+	now := rig.clock.Now()
+	notifyChannel(t, rig.database, legion.StateChannel, "VAULT")
+	rig.clock.AwaitArmedAt(t, "the recompute of bob's pages, due a quiet after the notification", now.Add(viewQuiet))
+	rig.clock.Advance(viewQuiet)
+	lostIssue, lostBoard := refused(issue, "NOT_FOUND"), refused(board, "PROJECT_NOT_FOUND")
+
+	goneIssue, goneBoard := refused(subscribe(bob, gone), "NOT_FOUND"), refused(subscribe(bob, legionView("NOPE")), "PROJECT_NOT_FOUND")
+	same("the issue that bob's page showed", lostIssue, goneIssue)
+	same("the board that bob's page showed", lostBoard, goneBoard)
+	same("a new page of the hidden issue", refused(subscribe(bob, hidden), "NOT_FOUND"), goneIssue)
+	same("a new page of the hidden board", refused(subscribe(bob, legionView("VAULT")), "PROJECT_NOT_FOUND"), goneBoard)
+
+	legionExec(t, rig.database, `revoke select on legion_reads from dispatch_app`)
+	same("the hidden issue, with a right lost,", refused(subscribe(bob, hidden), "NOT_FOUND"), goneIssue)
+	same("the gone issue, with a right lost,", refused(subscribe(bob, gone), "NOT_FOUND"), goneIssue)
+	const unread = "this live view could not be read; it is read again until it can be"
+	if told := subscribe("alice", hidden).refusal(t, "v", "INTERNAL"); told.Message != unread {
+		t.Errorf("alice is told %q of the view that lost a right, want the fixed text %q", told.Message, unread)
+	}
 }
 
 // TestAHubSeedWorkerWhoseFirstTryFailsTriesAgainOnThePollClock: the feed's seed worker, whose
@@ -3309,7 +3546,11 @@ func TestALegionBoardOfAProjectThatDoesNotExistIsRefusedAsTheRouteRefusesIt(t *t
 		t.Fatalf("GET the board of NOPE: status=%d body=%s, want 404 PROJECT_NOT_FOUND", routed.Code, routed.Body.String())
 	}
 	conn := newFakeLiveConn()
-	rig.hub.Subscribe(conn, subscribeFrame("b", legionView("NOPE")))
+	frame := subscribeFrame("b", legionView("NOPE"))
+	// A socket sends the epoch it read its caller in. Without one the hub reads the caller again before the board, and
+	// drops a board of no project it sees.
+	frame.readerEpoch = rig.hub.server.socketAccess.Epoch()
+	rig.hub.Subscribe(conn, frame)
 	if refusal := conn.refusal(t, "b", answer.Code); refusal.Message != answer.Error {
 		t.Errorf("the refusal's message = %q, want the board route's %q", refusal.Message, answer.Error)
 	}

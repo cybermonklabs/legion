@@ -233,6 +233,7 @@ func newAuthSocketRig(t *testing.T, check time.Duration, fake *clocktest.Fake, r
 	}
 	deps.LiveSocketClock = clocktest.Held()
 	deps.LiveSocketPingClock = clocktest.Held()
+	deps.SocketAccessClock = clocktest.Held()
 	mux := http.NewServeMux()
 	rig.served = register(mux, t.Context(), deps)
 	testcleanup.Add(t, func() { waitBackgroundOf(t, rig.served) })

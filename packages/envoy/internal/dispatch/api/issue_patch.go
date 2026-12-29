@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"regexp"
 	"slices"
@@ -427,7 +428,12 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 			return issueWriteResult{}, err
 		}
 		if len(move.changed) > 0 {
-			if inheriting, err = refs.IssueInheritingDescendantRows(ctx, tx, key); err != nil {
+			err = store.AsOwnerIn(ctx, tx, store.OwnerWalksIssueTree, func(owner store.Queryer) error {
+				var err error
+				inheriting, err = refs.IssueInheritingDescendantRows(ctx, owner, key)
+				return err
+			})
+			if err != nil {
 				return issueWriteResult{}, err
 			}
 		}
@@ -483,6 +489,10 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	if err != nil {
 		return issueWriteResult{}, err
 	}
+	// shown is the issue as its writer reads it. The advances that a save carries answer that list, so a priority hidden
+	// from the writer is missing there and is not retracted. A plan compares shown with the writer's next read, so its
+	// effect names nothing hidden.
+	shown, heldAdvances := before, ownAdvances(before.Advances)
 	before, err = s.ownerIssueRead(ctx, tx, before)
 	if err != nil {
 		return issueWriteResult{}, err
@@ -639,9 +649,9 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 			return issueWriteResult{}, err
 		}
 	}
-	var heldAdvances []string
-	if input.Advances != nil {
-		heldAdvances = ownAdvances(before.Advances)
+	// A limited member reads no priority and no revision, can name no priority, and retracts none that is hidden from it.
+	// So its save never changes the set, and there is no revision to hold it to.
+	if input.Advances != nil && !hidesPriorities(ctx) {
 		if err := refuseAdvancesRevision(heldAdvances, before.AdvancesRevision, input.AdvancesRevision, advances); err != nil {
 			return issueWriteResult{}, err
 		}
@@ -830,7 +840,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	}
 
 	if input.ExternalLinks != nil {
-		if err := writeExternalLinks(ctx, tx, key, *input.ExternalLinks); err != nil {
+		if err := writeExternalLinks(ctx, tx, key, before.ExternalLinks, *input.ExternalLinks); err != nil {
 			return issueWriteResult{}, err
 		}
 		changed = true
@@ -860,7 +870,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 				return issueWriteResult{}, err
 			}
 		}
-		if err := ledger.CommitReading(ctx, s.goingIssueCommit(ctx, "field", before, key, http.StatusOK)); err != nil {
+		if err := ledger.CommitReading(ctx, s.goingIssueCommit(ctx, "field", shown, key, http.StatusOK)); err != nil {
 			return issueWriteResult{}, err
 		}
 		return issueWriteResult{issue: before, advice: advice, previousLastSeq: before.LastSeq, needsChange: needsChange}, nil
@@ -1103,7 +1113,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 			return issueWriteResult{}, err
 		}
 	}
-	if err := ledger.CommitReading(ctx, s.goingIssueCommit(ctx, "field", before, key, http.StatusOK)); err != nil {
+	if err := ledger.CommitReading(ctx, s.goingIssueCommit(ctx, "field", shown, key, http.StatusOK)); err != nil {
 		return issueWriteResult{}, writeIDTaken(err, call.writeID)
 	}
 	after.LastSeq = appendedIssueLastSeq(key, appended)
@@ -1412,17 +1422,28 @@ func refuseTakenExternalLinks(ctx context.Context, tx pgx.Tx, key string, existi
 	return nil
 }
 
-func writeExternalLinks(ctx context.Context, tx pgx.Tx, key string, links []model.ExternalLink) error {
-	urls := make([]string, len(links))
-	kinds := make([]string, len(links))
-	for index, link := range links {
-		urls[index] = link.URL
-		kinds[index] = cmp.Or(link.Kind, "url")
+// writeExternalLinks writes only the links that differ from held. Each written link marks the pull requests that it claims, and
+// the request settles their items one by one.
+func writeExternalLinks(ctx context.Context, tx pgx.Tx, key string, held, links []model.ExternalLink) error {
+	gone := make(map[string]string, len(held))
+	for _, link := range held {
+		gone[link.URL] = link.Kind
+	}
+	var urls, kinds []string
+	for _, link := range links {
+		kind := cmp.Or(link.Kind, "url")
+		if gone[link.URL] == kind {
+			delete(gone, link.URL)
+			continue
+		}
+		urls, kinds = append(urls, link.URL), append(kinds, kind)
 	}
 	taken := ""
 	if err := store.RunWrite(ctx, tx, func(write *store.WriteBatch) error {
-		write.Queue("", `delete from issue_external_links where issue_key = $1`, key)
-		if len(links) > 0 {
+		if len(gone) > 0 {
+			write.Queue("", `delete from issue_external_links where issue_key = $1 and url = any($2)`, key, slices.Sorted(maps.Keys(gone)))
+		}
+		if len(urls) > 0 {
 			write.Queue("", `
 				with written as (
 					insert into issue_external_links (issue_key, url, kind)

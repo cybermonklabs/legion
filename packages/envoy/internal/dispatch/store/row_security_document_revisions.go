@@ -2,7 +2,6 @@ package store
 
 import (
 	"fmt"
-	"maps"
 	"strings"
 )
 
@@ -187,7 +186,7 @@ func documentRevisionMaintenanceSQL(asOwner bool) string {
 
 // RowSecurityDocumentRevisionsSQL renders actual-removal provenance and the three retained revision stampers.
 func RowSecurityDocumentRevisionsSQL() (string, error) {
-	classes := maps.Clone(RowSecurityClasses)
+	classes := contentFinalRegistry()
 	documentRevisionSources(classes)
 	var sql strings.Builder
 	sql.WriteString(retainedDocumentRevisionsHeader)

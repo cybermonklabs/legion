@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A live delivery page that was refused, or told that its view cannot be read, now asks for the whole view when it connects again. Before, it stayed on its error after its reader was let in again, until something in the view changed or the page was reloaded.
+time: 2026-12-28T11:30:00Z
+custom:
+  Issue: INFRA-10020

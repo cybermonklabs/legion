@@ -45,7 +45,7 @@ func (l RowSecurityList) refuseUnstatedSource(name string) error {
 
 func (t RowSecurityTable) takesSecondOf(edge RowSecurityParent) bool {
 	for _, second := range t.Targets {
-		if second.Second && second.Table == edge.Table && strings.Contains(edge.On, second.On) {
+		if second.Second && second.Copy == edge.Copy && second.Table == edge.Table && strings.Contains(edge.On, second.On) {
 			return true
 		}
 	}

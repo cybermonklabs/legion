@@ -392,7 +392,10 @@ func TupleKinds() []string {
 // graph_tuples_current_in keys the far end and then the near end, for the graph's own reads into
 // a node, under a predicate of literals: the kinds of node the graph resolves and graph_edges' own
 // tests of kinds; this read writes toKind as a literal, so the planner reads through that index
-// where its callers' narrow proves one of those tests and it costs less. Its rows answer asserted,
+// where its callers' narrow proves one of those tests and it costs less. A block's kind it compares as
+// a value that Postgres reads once, because the literal proves the predicate of graph_tuples_block_owner,
+// which no test here keys, and the planner reads that index whole while it is small; the test against a
+// value's kind beside it is graph_tuples_as_of_in's own predicate. Its rows answer asserted,
 // which the caller keeps them by, so a relation whose newest tuple retracts it is absent rather
 // than answered as ended. narrow tests columns of the relation's key alone, so it
 // keeps or drops whole relations and changes no newest tuple. The sort is in byte order
@@ -400,9 +403,13 @@ func TupleKinds() []string {
 // order groups, and a sort under it compares each pair of ids by locale rules, 72 ms against
 // 24 ms for the 4,680 tuples pointing at one issue of 5,083 backlinks on production.
 func currentRelations(toKind, toIDIs, narrow string) string {
+	kind := `'` + toKind + `'`
+	if toKind == BlockNodeKind || slices.ContainsFunc(itemKinds, func(item ItemKind) bool { return item.BlockKind() == toKind }) {
+		kind = `(select ` + kind + `::text) and t.to_kind <> '` + graphstore.KindValue + `'`
+	}
 	return graphstore.CurrentTupleRead(`t.to_id collate "C", t.kind collate "C", t.from_kind collate "C", t.from_id collate "C"`,
 		`t.from_kind, t.from_id, t.kind, t.to_kind, t.to_id, t.asserted`,
-		`t.to_kind = '`+toKind+`' and t.to_id`+toIDIs+` and `+narrow)
+		`t.to_kind = `+kind+` and t.to_id`+toIDIs+` and `+narrow)
 }
 
 // currentRelationsFrom is currentRelations over the relations out of a node of fromKind alone.

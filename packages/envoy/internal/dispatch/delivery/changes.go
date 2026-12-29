@@ -40,12 +40,6 @@ const ChangeRetention = 24 * time.Hour
 
 const ChangesChannel = "delivery_changes"
 
-const lockChangesStatement = `select pg_advisory_xact_lock(6900, 0)`
-
-func queueLockChanges(batch *pgx.Batch) {
-	store.QueueLockWait(batch, "take the delivery change log's lock", lockChangesStatement)
-}
-
 const drainBatch = 250
 
 func DrainPending(ctx context.Context, pool *store.Pool) (int64, error) {
@@ -150,10 +144,42 @@ func ChangesHead(ctx context.Context, q store.Queryer) (ChangeCursor, error) {
 	return head, nil
 }
 
+const (
+	changePruneBatch = 2000
+	changePruneFor   = 30 * time.Second
+)
+
+// A join on seq instead of ctid reads the whole table for each batch.
+const pruneChangeBatch = `
+	with aged as materialized (
+		select ctid as place, at from delivery_changes
+		where at >= $1 and at < now() - $2::interval
+		order by at limit $3 for update skip locked
+	), pruned as (
+		delete from delivery_changes using aged where delivery_changes.ctid = aged.place returning aged.at
+	)
+	select count(*), max(at) from pruned`
+
+// PruneChanges deletes the changes older than ChangeRetention, the oldest first, in batches that each commit. It stops
+// after changePruneFor and leaves the rest, as it leaves a change that another transaction holds, to the next call.
 func PruneChanges(ctx context.Context, pool *store.Pool) (int64, error) {
-	tag, err := pool.Exec(ctx, `delete from delivery_changes where at < now() - $1::interval`, ChangeRetention)
-	if err != nil {
-		return 0, err
+	return pruneChangesUntil(ctx, pool, changePruneBatch, time.Now().Add(changePruneFor))
+}
+
+func pruneChangesUntil(ctx context.Context, pool *store.Pool, batch int64, end time.Time) (int64, error) {
+	var total int64
+	// The index keeps the deleted changes until a vacuum, so a batch that started at the oldest would read them all again.
+	var from time.Time
+	for {
+		var pruned int64
+		var newest *time.Time
+		if err := pool.QueryRow(ctx, pruneChangeBatch, from, ChangeRetention, batch).Scan(&pruned, &newest); err != nil {
+			return total, err
+		}
+		total += pruned
+		if pruned < batch || !time.Now().Before(end) {
+			return total, nil
+		}
+		from = *newest
 	}
-	return tag.RowsAffected(), nil
 }

@@ -261,20 +261,18 @@ func planFarmDrive(ctx context.Context, r *farmReport, pool *store.Pool, o farmO
 	deletes := int(math.Ceil(plan.groupsPerSecond*planned.Seconds()/farmDeleteEvery)) + 10
 	stamp := strconv.FormatInt(time.Now().UnixNano(), 36)
 	for index := range deletes {
-		tx, err := pool.Begin(ctx)
-		if err != nil {
-			return nil, err
-		}
-		group, err := delivery.CreateSessionGroup(ctx, tx, fmt.Sprintf("Bench crew %s %s %d", o.arm, stamp, index),
-			[]string{fmt.Sprintf("bench-%s-%s-%d", o.arm, stamp, index)}, actor)
-		if err == nil {
-			err = tx.Commit(ctx)
-		}
-		_ = tx.Rollback(ctx)
-		if err != nil {
+		var group string
+		if err := pool.QueryRow(ctx, `
+			with created as (
+				insert into delivery_session_groups (name, created_by, updated_by) values ($1, $2, $2) returning id
+			), member as (
+				insert into delivery_session_group_members (session_id, group_id) select $3, id from created
+			)
+			select id::text from created`, fmt.Sprintf("Bench crew %s %s %d", o.arm, stamp, index), actor,
+			fmt.Sprintf("bench-%s-%s-%d", o.arm, stamp, index)).Scan(&group); err != nil {
 			return nil, fmt.Errorf("create session group %d: %w", index, err)
 		}
-		plan.groups = append(plan.groups, group.ID)
+		plan.groups = append(plan.groups, group)
 	}
 
 	var issues []string
@@ -334,8 +332,6 @@ func (p *farmPlan) removeUnshipped(r *farmReport, pool *store.Pool) {
 	err := pool.QueryRow(ctx, `with removed as (
 			delete from delivery_pull_requests where repo = $1 and number = any($2) and deployed_event_at is null
 			returning repo, number
-		), unattributed as (
-			delete from pull_request_deploys a using removed where a.repo = lower(removed.repo) and a.number = removed.number
 		)
 		select count(*) from removed`, p.settings.DeployRepo, p.shipped).Scan(&removed)
 	if err != nil {
@@ -415,12 +411,12 @@ func (p *farmPlan) writeRun(r *farmReport, writers map[string]*farmWriter, index
 		r.fail("the deploy of run %d: %v", runID, err)
 		return
 	}
-	if _, err := writers["deployed"].pool.Exec(ctx, `insert into pull_request_deploys (repo, number, merge_sha, deploy_id)
-		select lower(pr.repo), pr.number, pr.merge_commit_sha, d.id
-		from delivery_pull_requests pr
-		join deploys d on d.source = 'delivery_run' and d.run_id = $2
-		where pr.repo = $1 and pr.merged_at >= $3 and pr.merged_at < $4 and pr.merge_commit_sha is not null
-		on conflict do nothing`, repo, runID, p.created(index-farmDeployEvery), created); err != nil {
+	if _, err := writers["deployed"].pool.Exec(ctx, `update delivery_pull_requests pr
+		set deploy_id = d.id, deploy_merge_sha = pr.merge_commit_sha, deploy_attributed_at = now()
+		from deploys d
+		where d.source = 'delivery_run' and d.run_id = $2
+			and pr.repo = $1 and pr.merged_at >= $3 and pr.merged_at < $4
+			and pr.merge_commit_sha is not null and pr.deploy_id is null`, repo, runID, p.created(index-farmDeployEvery), created); err != nil {
 		writers["deployed"].failures.Add(1)
 		r.fail("the attribution to the deploy of run %d: %v", runID, err)
 		return
@@ -446,28 +442,20 @@ func (p *farmPlan) driveGroups(ctx context.Context, r *farmReport, writer *farmW
 			r.fail("no session group is left to write")
 			return
 		}
-		write := func(tx pgx.Tx) error {
-			if index%farmDeleteEvery == farmDeleteEvery-1 {
-				id := p.groups[0]
-				p.groups = p.groups[1:]
-				return delivery.DeleteSessionGroup(ctx, tx, id)
-			}
+		var err error
+		if index%farmDeleteEvery == farmDeleteEvery-1 {
+			id := p.groups[0]
+			p.groups = p.groups[1:]
+			_, err = writer.pool.Exec(ctx, `delete from delivery_session_groups where id = $1::uuid`, id)
+		} else {
 			id := p.groups[index%len(p.groups)]
 			name := "Bench crew " + id
 			if p.renamed[id] {
 				name += " renamed"
 			}
 			p.renamed[id] = !p.renamed[id]
-			_, err := delivery.UpdateSessionGroup(ctx, tx, id, delivery.SessionGroupUpdate{Name: &name}, actor)
-			return err
-		}
-		tx, err := writer.pool.Begin(ctx)
-		if err == nil {
-			err = write(tx)
-			if err == nil {
-				err = tx.Commit(ctx)
-			}
-			_ = tx.Rollback(ctx)
+			_, err = writer.pool.Exec(ctx, `update delivery_session_groups
+				set name = $2, updated_by = $3, updated_at = clock_timestamp() where id = $1::uuid`, id, name, actor)
 		}
 		if err != nil {
 			if ctx.Err() != nil {

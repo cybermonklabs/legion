@@ -224,9 +224,9 @@ func FollowerActorSQL(follower string) string {
 	return FollowerActorAtSQL(follower, "9223372036854775807")
 }
 
-// FollowerActorAtSQL bounds membership provenance to the event whose copy is being read. It finds the events of the
-// ask, of its follows and of its comments by the functions that search their indexes for a request, each in one call
-// for the follower's ask.
+// FollowerActorAtSQL stops at the event through names, so a session that joined or left after that event does not
+// change who added a recipient the event already copied. It finds the events of the ask, of its follows and of its
+// comments by the functions that search their indexes for a request, each in one call for the follower's ask.
 func FollowerActorAtSQL(follower, through string) string {
 	followed := `events e
 			where e.id = any(array(select found.id from public.dispatch_ask_follower_event_keys(` + itemID(follower+".ask_id") + `) found))

@@ -2,12 +2,14 @@ package store
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"fmt"
 	"log/slog"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
@@ -110,6 +112,16 @@ func TestTheKeyFillFinishesARowThatManyOthersTakeKeysFrom(t *testing.T) {
 	}
 }
 
+func slowReplies(t *testing.T, database *Store, each time.Duration) {
+	t.Helper()
+	changeRow(t, database, fmt.Sprintf(`create function slow_reply() returns trigger language plpgsql as $$
+		begin
+			perform pg_sleep(%f);
+			return new;
+		end $$;
+		create trigger slow_reply before update on messages for each row when (old.in_reply_to is not null) execute function slow_reply()`, each.Seconds()))
+}
+
 // Each reply here takes an eighth of the limit, so a page of a fixed size would run out of time and start again.
 func TestTheKeyFillCarriesKeysInPagesThatFitItsLimit(t *testing.T) {
 	t.Parallel()
@@ -123,12 +135,7 @@ func TestTheKeyFillCarriesKeysInPagesThatFitItsLimit(t *testing.T) {
 	// The walk writes what a reply can have before the message it quotes, so the replies get that here and the pages alone
 	// write the rest.
 	changeRow(t, database, `update messages set project_key = project_key where in_reply_to is not null`)
-	changeRow(t, database, fmt.Sprintf(`create function slow_reply() returns trigger language plpgsql as $$
-		begin
-			perform pg_sleep(%f);
-			return new;
-		end $$;
-		create trigger slow_reply before update on messages for each row when (old.in_reply_to is not null) execute function slow_reply()`, limit.Seconds()/8))
+	slowReplies(t, database, limit/8)
 	fills := quoting.fills()
 	ranOut := 0
 	fills[0].around = func(_ context.Context, batch func() (bool, error)) (bool, error) {
@@ -223,17 +230,21 @@ func TestTheKeyFillWaitsForARowThatAnotherTransactionHolds(t *testing.T) {
 	}
 }
 
-// Without the two conditions on the rows that a message passes its keys on to, one message carries all of its replies.
+// Without the two conditions on the rows that a message passes its keys on to, one message carries all of its replies. Here
+// they take five times the limit together, on a server of any speed.
 func TestTheKeyFillStopsAtAMessageThatCarriesItsReplies(t *testing.T) {
 	t.Parallel()
 	replies := manyChildrenCases[2]
+	replies.children = 40
 	for _, childrenFirst := range []bool{false, true} {
 		t.Run(fmt.Sprintf("stored first=%t", childrenFirst), func(t *testing.T) {
 			t.Parallel()
 			database := openTestStore(t)
+			limit := keyFillDeadlockTimeout(t, database) / 2
 			fillClock(t, database)
 			seedContentProjects(t, database)
 			replies.store(t, database, childrenFirst)
+			slowReplies(t, database, limit/8)
 			var installed string
 			if err := database.Pool.QueryRow(t.Context(), `select pg_get_functiondef('public.messages_row_security_propagate()'::regprocedure)`).Scan(&installed); err != nil {
 				t.Fatal(err)
@@ -275,6 +286,8 @@ func TestTheKeyFillGoesOnWithoutATableThatItCannotFinish(t *testing.T) {
 	for _, table := range []string{"handoffs", "write_suggestions", "comments", "comment_blocks"} {
 		fills = append(fills, keyFill{table: table})
 	}
+	const waiting = "comments_last"
+	fills = append(fills, keyFill{table: "comments", progress: waiting, last: true})
 	done := func(table string) bool {
 		t.Helper()
 		var done bool
@@ -293,7 +306,7 @@ func TestTheKeyFillGoesOnWithoutATableThatItCannotFinish(t *testing.T) {
 			t.Errorf("the log does not name %s: %s", words, logged.String())
 		}
 	}
-	for table, want := range map[string]bool{"handoffs": false, "write_suggestions": false, "comments": true, "comment_blocks": true} {
+	for table, want := range map[string]bool{"handoffs": false, "write_suggestions": false, "comments": true, "comment_blocks": true, waiting: false} {
 		if got := done(table); got != want {
 			t.Errorf("after the first try the fill of %s is done: %t, want %t", table, got, want)
 		}
@@ -303,14 +316,16 @@ func TestTheKeyFillGoesOnWithoutATableThatItCannotFinish(t *testing.T) {
 		t.Fatalf("try again without the slow row: %v", err)
 	}
 	for _, fill := range fills {
-		if !done(fill.table) {
-			t.Errorf("after the second try the fill of %s is not done", fill.table)
+		if name := cmp.Or(fill.progress, fill.table); !done(name) {
+			t.Errorf("after the second try the fill of %s is not done", name)
 		}
 	}
 	requireRowSecurityExpectedKeys(t, database, []string{"handoffs", "comments"})
 }
 
-var oneRowAtMost = map[string]string{
+var fewRowsAtMost = map[string]string{
+	"agent_sessions to graph_tuples":        "a session with more than 200 leaves them to session_tuple_marks",
+	"workflow_tuples to workflow_nodes":     "a tuple belongs to one node",
 	"artifact_versions to artifacts":        "a version belongs to one document",
 	"messages to broadcasts":                "a message belongs to one broadcast",
 	"going_request_posts to going_requests": "a post belongs to one request",
@@ -339,7 +354,7 @@ func TestNoRowOfTheKeyFillCarriesManyOthers(t *testing.T) {
 		_, follows := classes.ownSources(parent)
 		for _, step := range classes.propagationSteps(parent, installed) {
 			link := parent + " to " + step.table
-			reason := oneRowAtMost[link]
+			reason := fewRowsAtMost[link]
 			switch {
 			case step.table == parent && len(follows) != 0:
 				reason = "the fill carries them itself, page by page"
@@ -348,10 +363,12 @@ func TestNoRowOfTheKeyFillCarriesManyOthers(t *testing.T) {
 				}
 			case reason != "":
 				used[link] = true
+			case classes.readsNoKeys(parent, step):
+				reason = "the fill writes no column that they read"
 			case !step.above && place[step.table] > place[parent]:
 				reason = "their own fill begins later"
 			}
-			if step.inserted != "" && parent == "agent_sessions" && !strings.Contains(propagation, classes.withoutUnfilled(step, step.inserted)) {
+			if step.inserted != "" && parent == "agent_sessions" && !used[link] && !strings.Contains(propagation, classes.withoutUnfilled(step, step.inserted)) {
 				reason = ""
 			}
 			if reason == "" {
@@ -361,7 +378,7 @@ func TestNoRowOfTheKeyFillCarriesManyOthers(t *testing.T) {
 			t.Logf("%s: %s", link, reason)
 		}
 	}
-	for link := range oneRowAtMost {
+	for link := range fewRowsAtMost {
 		if !used[link] {
 			t.Errorf("%s: no such link needs its reason", link)
 		}

@@ -44,6 +44,7 @@ func (startup *startupState) startStoreLoops() {
 		api.RunKeyFill(ctx, database, leases.jobs[jobKeyFill], boot.KeyFillPacing, boot.LeaseInterval)
 	})
 	runner.startJob(jobSessionTuples, func() { api.RunSessionTuples(ctx, database, boot.KeyFillPacing) })
+	runner.startJob(jobItemClaimMarks, func() { api.RunItemClaimMarks(ctx, database, wakes.itemClaimMarks) })
 	runner.startJob(jobMeaningVectorsFill, func() {
 		api.RunMeaningVectorsFill(ctx, database, leases.jobs[jobMeaningVectorsFill], boot.MeaningVectorsFillPacing, boot.LeaseInterval)
 	})
