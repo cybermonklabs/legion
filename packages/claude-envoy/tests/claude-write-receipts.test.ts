@@ -1,0 +1,222 @@
+import { expect, test } from "bun:test"
+import { mkdir, writeFile } from "node:fs/promises"
+import { join } from "node:path"
+import { renderInbound } from "@legion/envoy-client/delivery"
+import type { DispatchClient } from "@legion/envoy-client/dispatch-http"
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
+import { until } from "@legion/test-fixtures/wait"
+import type { ModCallArguments, ModCallName, ModCallResults, ModEvent } from "../hooks/mod-protocol"
+import { claudeConversationHolds } from "../src/envoy-channel-server"
+import { modSession } from "../src/mod-session"
+import { createUserTurnRouter } from "../src/user-turn-router"
+import { readUserTurnState, userTurnState, userTurnStateFile } from "../src/user-turn-state"
+import { writeReceipts } from "../src/write-receipts"
+import { personPostFrame, personSendFrame } from "./dispatch-frames"
+
+const scratch = temporaryDirectories("claude-write-receipts")
+
+const SESSION = "ses_claude"
+const MESSAGE = "33333333-3333-4333-8333-333333333333"
+const POST = "44444444-4444-4444-8444-444444444444"
+const BODY = "the stored words"
+const RECEIPT = { id: MESSAGE, attempt: 1, input: { actor: { id: SESSION, kind: "session" } } }
+const TURN_COMPLETE: ModEvent = { kind: "turn-complete", turnId: "turn-1", stopReason: "answer" }
+
+interface StandInDispatch {
+  readonly accepts: { readonly resource: string; readonly input: Record<string, unknown> }[]
+  readonly receipts: { readonly id: string; readonly attempt: number; readonly input: unknown }[]
+  readonly dispatch: () => Promise<DispatchClient>
+}
+
+function standInDispatch(promises: boolean): StandInDispatch {
+  const accepts: StandInDispatch["accepts"] = []
+  const receipts: StandInDispatch["receipts"] = []
+  const client = {
+    acceptMessageDelivery: async (id: string, attempt: number, input: Record<string, unknown>) => {
+      accepts.push({ resource: "message", input })
+      return {
+        body: BODY,
+        delivery: "steer",
+        message_id: id,
+        attempt,
+        ...(promises && input["writeReceipt"] === "required" ? { write_receipt: "pending" } : {}),
+      }
+    },
+    acceptCommentDelivery: async (id: string, _attempt: number, input: Record<string, unknown>) => {
+      accepts.push({ resource: "comment", input })
+      return { body: "the post's stored words", delivery: "steer", comment_id: id }
+    },
+    recordMessageWritten: async (id: string, attempt: number, input: unknown) => {
+      receipts.push({ id, attempt, input })
+      return { body: BODY, delivery: "steer", message_id: id, attempt, write_receipt: "written" }
+    },
+  } as unknown as DispatchClient
+  return { accepts, receipts, dispatch: async () => client }
+}
+
+function transcriptRow(uuid: string, parentUuid: string | null): string {
+  return JSON.stringify({ type: "user", sessionId: SESSION, uuid, parentUuid })
+}
+
+async function claudeHost(
+  directory: string,
+  dispatch: StandInDispatch,
+  written: ModCallResults["session.message"],
+) {
+  const configDir = join(directory, "claude")
+  const warnings: string[] = []
+  const warn = (text: string): void => {
+    warnings.push(text)
+  }
+  const session = modSession({
+    link: {
+      connected: () => true,
+      request<N extends ModCallName>(call: N, _args: ModCallArguments[N]) {
+        if (call !== "session.message") return Promise.reject(new Error(`no answer for ${call}`))
+        return Promise.resolve(written as ModCallResults[N])
+      },
+    },
+    warn: () => undefined,
+  })
+  const stateFile = userTurnStateFile(directory, SESSION)
+  const router = createUserTurnRouter({
+    dispatch: dispatch.dispatch,
+    effortPicked: () => undefined,
+    holdsRow: (sessionId, rows) => claudeConversationHolds(configDir, sessionId, rows),
+    receipts: writeReceipts(directory, warn),
+    refreshSettings: () => undefined,
+    reply: async () => undefined,
+    rowOnDisk: async () => undefined,
+    session,
+    sessionId: () => SESSION,
+    state: userTurnState(stateFile, await readUserTurnState(stateFile)),
+    taken: async () => undefined,
+    warn,
+  })
+  return {
+    warnings,
+    idle: () => router.idle(),
+    observe(event: ModEvent): void {
+      session.observe(event)
+      router.observe(event)
+    },
+    async transcript(...rows: string[]): Promise<void> {
+      await mkdir(join(configDir, "projects", "work"), { recursive: true })
+      await writeFile(
+        join(configDir, "projects", "work", `${SESSION}.jsonl`),
+        `${rows.join("\n")}\n`,
+      )
+    },
+    async route(raw: string): Promise<unknown> {
+      const turn = await router.prepare(
+        renderInbound(raw, SESSION),
+        () => undefined,
+        () => undefined,
+      )
+      if (turn === undefined) throw new Error("the router took no turn")
+      return await turn.handoff()
+    },
+  }
+}
+
+function sendFrame(): string {
+  return personSendFrame({ session: SESSION, eventId: "evt-send", messageId: MESSAGE, body: BODY })
+}
+
+test("a Claude Code Send's accept asks Dispatch for a write receipt, and a post's accept asks none", async () => {
+  const directory = scratch()
+  const dispatch = standInDispatch(true)
+  const host = await claudeHost(directory, dispatch, { as: "row", uuid: "row-1" })
+  await host.route(sendFrame())
+  await host.route(
+    personPostFrame({ session: SESSION, eventId: "evt-post", postId: POST, body: "the post" }),
+  )
+  expect(dispatch.accepts).toEqual([
+    { resource: "message", input: expect.objectContaining({ writeReceipt: "required" }) },
+    { resource: "comment", input: expect.not.objectContaining({ writeReceipt: "required" }) },
+  ])
+  await host.idle()
+})
+
+test("no receipt goes before the transcript holds the Send's row, and one goes once it does, sent once across a restart", async () => {
+  const directory = scratch()
+  const dispatch = standInDispatch(true)
+  const host = await claudeHost(directory, dispatch, { as: "row", uuid: "row-1" })
+  await host.route(sendFrame())
+  await host.idle()
+  await host.transcript(transcriptRow("other", null))
+  host.observe(TURN_COMPLETE)
+  await host.idle()
+  expect(dispatch.receipts).toEqual([])
+  await host.transcript(transcriptRow("other", null), transcriptRow("row-1", "other"))
+  host.observe(TURN_COMPLETE)
+  await until("the Send's receipt", () => dispatch.receipts.length === 1)
+  host.observe(TURN_COMPLETE)
+  await host.idle()
+  expect(dispatch.receipts).toEqual([RECEIPT])
+  const restarted = await claudeHost(directory, dispatch, { as: "row", uuid: "row-1" })
+  restarted.observe(TURN_COMPLETE)
+  await restarted.idle()
+  expect(dispatch.receipts).toEqual([RECEIPT])
+  expect([...host.warnings, ...restarted.warnings]).toEqual([])
+})
+
+test("a Claude Code accept answered without write_receipt, as an older Dispatch answers, gives no receipt", async () => {
+  const directory = scratch()
+  const dispatch = standInDispatch(false)
+  const host = await claudeHost(directory, dispatch, { as: "row", uuid: "row-1" })
+  await host.transcript(transcriptRow("row-1", null))
+  await host.route(sendFrame())
+  host.observe(TURN_COMPLETE)
+  await host.idle()
+  expect(dispatch.accepts).toEqual([
+    { resource: "message", input: expect.objectContaining({ writeReceipt: "required" }) },
+  ])
+  expect(dispatch.receipts).toEqual([])
+})
+
+test("a restart sends the receipt of an open promise whose row reached the transcript while the server was down", async () => {
+  const directory = scratch()
+  const dispatch = standInDispatch(true)
+  const host = await claudeHost(directory, dispatch, { as: "row", uuid: "row-1" })
+  await host.route(sendFrame())
+  await host.idle()
+  expect(dispatch.receipts).toEqual([])
+  await host.transcript(transcriptRow("row-1", null))
+  const restarted = await claudeHost(directory, dispatch, { as: "row", uuid: "row-1" })
+  await until("the restored promise's receipt", () => dispatch.receipts.length === 1)
+  await restarted.idle()
+  expect(dispatch.receipts).toEqual([RECEIPT])
+})
+
+test("a Claude Code take whose row never reached the transcript sends no receipt, before or after a restart", async () => {
+  const directory = scratch()
+  const dispatch = standInDispatch(true)
+  const host = await claudeHost(directory, dispatch, { as: "row", uuid: "row-1" })
+  await host.transcript(transcriptRow("other", null))
+  await host.route(sendFrame())
+  host.observe(TURN_COMPLETE)
+  await host.idle()
+  expect(dispatch.receipts).toEqual([])
+  const restarted = await claudeHost(directory, dispatch, { as: "row", uuid: "row-1" })
+  restarted.observe(TURN_COMPLETE)
+  await restarted.idle()
+  expect(dispatch.receipts).toEqual([])
+})
+
+test("a Send that waits for the running turn is receipted once a request carried it and the transcript holds it", async () => {
+  const directory = scratch()
+  const dispatch = standInDispatch(true)
+  const host = await claudeHost(directory, dispatch, { as: "row", uuid: "row-1", waits: true })
+  const outcome = await host.route(sendFrame())
+  if (typeof outcome !== "object" || outcome === null || !("settlement" in outcome)) {
+    throw new Error("the Send did not wait for the running turn")
+  }
+  await host.idle()
+  expect(dispatch.receipts).toEqual([])
+  await host.transcript(transcriptRow("row-1", null))
+  host.observe({ kind: "rows-read", uuids: ["row-1"] })
+  await until("the carried Send's receipt", () => dispatch.receipts.length === 1)
+  expect(await outcome.settlement).toBe("taken")
+  expect(dispatch.receipts).toEqual([RECEIPT])
+})

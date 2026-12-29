@@ -23,6 +23,7 @@ export type ReceiptDispatch = (timeoutMs: number) => Promise<DispatchClient | un
 export interface WriteReceipts {
   serve(sessionId: string, dispatch: ReceiptDispatch): Promise<void>
   promise(promised: PromisedReceipt): Promise<void>
+  awaiting(): readonly string[]
   written(messageId: string): void
   retry(): void
   idle(): Promise<void>
@@ -178,6 +179,13 @@ export function writeReceipts(stateDirectory: string, warn: (text: string) => vo
       )
       keep(promised)
       retry()
+    },
+    awaiting() {
+      const messages = new Set<string>()
+      for (const { messageId } of open.values()) {
+        if (!rows.has(messageId)) messages.add(messageId)
+      }
+      return [...messages]
     },
     written(messageId) {
       rememberBounded(rows, messageId, WRITTEN_MESSAGES_MAX)

@@ -47,6 +47,7 @@ import {
 } from "./mod-session"
 import type { TakenMessage } from "./taken-messages"
 import type { UserTurnState } from "./user-turn-state"
+import type { WriteReceipts } from "./write-receipts"
 
 const PICTURES_TIMEOUT_MS = 20_000
 
@@ -213,6 +214,7 @@ export interface UserTurnRouterOptions {
   readonly warn: (text: string) => void
   readonly tell?: TellSession
   readonly commandWaitingMs?: number
+  readonly receipts?: WriteReceipts | undefined
 }
 
 export interface UserTurnMod<Effort> {
@@ -353,7 +355,7 @@ export function createModUserTurnRouter<Effort>(
   options: UserTurnRouterOptions,
   mod: UserTurnMod<Effort>,
 ): UserTurnRouter {
-  const { reply, state, warn } = options
+  const { receipts, reply, state, warn } = options
   const rowRecipient = options.sessionId()
   const inPane = options.inbox !== undefined
   const waitingMs = options.commandWaitingMs ?? COMMAND_WAITING_MS
@@ -380,10 +382,37 @@ export function createModUserTurnRouter<Effort>(
   }
 
   const writes = routerWrites(options.taken, state, warn)
+  const receiptRows = (messageIds: readonly string[]): void => {
+    if (receipts === undefined) return
+    const awaiting = new Set(receipts.awaiting())
+    for (const messageId of messageIds) {
+      const rows = state.rowsOf(messageId)
+      if (!awaiting.has(messageId) || rows.length === 0) continue
+      void writes.track(
+        mod.holdsRow(rowRecipient, rows).then(
+          (holds) => {
+            if (holds) receipts.written(messageId)
+          },
+          (error: unknown) =>
+            warn(
+              `could not read whether the transcript holds Dispatch message ${messageId}, whose write receipt waits for it — ${messageFor(error)}`,
+            ),
+        ),
+      )
+    }
+  }
+  if (receipts !== undefined) {
+    void writes.track(
+      receipts.serve(rowRecipient, options.dispatch).then(() => receiptRows(receipts.awaiting())),
+    )
+  }
   const record = (row: string, messageId: string): void => {
     void writes.track(
       state.delivered(row, messageId).then(
-        () => writes.take({ sessionId: rowRecipient, messageId }),
+        () => {
+          receiptRows([messageId])
+          return writes.take({ sessionId: rowRecipient, messageId })
+        },
         (error: unknown) =>
           warn(
             `could not record which Dispatch message a row of this session is — ${messageFor(error)}`,
@@ -410,7 +439,10 @@ export function createModUserTurnRouter<Effort>(
     messageId: string,
   ): Promise<MessageEnd> => {
     const as = await end
-    if (as === "taken") await mod.rowOnDisk(sessionId, state.rowsOf(messageId))
+    if (as === "taken") {
+      await mod.rowOnDisk(sessionId, state.rowsOf(messageId))
+      receiptRows([messageId])
+    }
     return as
   }
 
@@ -436,6 +468,7 @@ export function createModUserTurnRouter<Effort>(
       handle: state.handle,
       handled: state.handled,
       rendered,
+      ...(receipts === undefined ? {} : { writeReceipt: "required" as const }),
       warn: (refusal) => {
         const { delivery } = refusal
         if (refusal.reason === "handled") {
@@ -500,7 +533,10 @@ export function createModUserTurnRouter<Effort>(
               const landed = state.delivered(uuid, turn.messageId)
               void writes.track(
                 landed.then(
-                  () => writes.take({ sessionId: acceptingSessionId, messageId: turn.messageId }),
+                  () => {
+                    receiptRows([turn.messageId])
+                    return writes.take({ sessionId: acceptingSessionId, messageId: turn.messageId })
+                  },
                   () => undefined,
                 ),
               )
@@ -711,6 +747,13 @@ export function createModUserTurnRouter<Effort>(
       return {
         acceptedKind: "plain",
         handoff: async () => {
+          if (accept.writeReceipt === "pending") {
+            await receipts?.promise({
+              sessionId: acceptingSessionId,
+              messageId: turn.messageId,
+              attempt: delivery.attempt,
+            })
+          }
           if (comesAgain) {
             const holds = await mod.holdsRow(acceptingSessionId, state.rowsOf(turn.messageId))
             checkRecipient()
@@ -733,12 +776,19 @@ export function createModUserTurnRouter<Effort>(
         },
       }
     },
-    idle: writes.idle,
+    async idle() {
+      await writes.idle()
+      await receipts?.idle()
+    },
     observe(event) {
       if (event.kind === "turn-complete") {
         for (const id of event.stop?.withdrawn ?? []) {
           forgetMessage(id)
           endWait(id)
+        }
+        if (receipts !== undefined) {
+          receiptRows(receipts.awaiting())
+          receipts.retry()
         }
       }
       if (event.kind !== "append") return
