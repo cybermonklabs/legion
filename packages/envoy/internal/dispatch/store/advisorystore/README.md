@@ -65,6 +65,7 @@ Where every live check of a repository names its program, the close takes the sh
 Where one names no program, the close takes the repository's program-set key exclusively, then the shared key of the sampled program if the repository has exactly one program.
 Such a check has no standing pass when the repository has no program or several programs.
 The program keys exclude recorders that take only a program key until the close commits; the close still compares every sampled row's id, commit and deployment time.
+The keys carry the repository's name: after a rename, a rerun of an earlier run is recorded under the new name's keys and can still change the row that the close read under the old name.
 An older recorder's insert of a program never recorded before is outside this exclusion.
 Deploy fan-out changes only its progress fields and can hold a deploy row while waiting for an issue owner without making the close wait for that row.
 
