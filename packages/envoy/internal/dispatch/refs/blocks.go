@@ -93,13 +93,16 @@ func BlockRefKinds(ctx context.Context, q store.Queryer) ([]string, error) {
 // spelling (BlockIndexing.KeepRespelled). placed is, for the Held of an indexing the transaction
 // has queued and not written, the far end that indexing gave each block's part_of, by block id,
 // which the store holds only once the write phase has run; it is nil for an index read from the
-// tables, whose placements the plan reads from the store.
+// tables, whose placements the plan reads from the store. partial says that the index holds only
+// what the typed-node pass needs (ReadTypedIndex): the links of typedKinds, and in blocks the node
+// of each block that a plan over it placed. Only Whole and PlanDecisionNodes take such an index.
 type BlockIndex struct {
 	blocks      map[string]storedBlock
 	respellable map[string]int
 	links       []indexedLink
 	stand       blockStand
 	placed      map[string]blockFarEnd
+	partial     bool
 }
 
 // indexedLink is one block_refs row the index holds: its pair, with the node it hangs on where
@@ -121,12 +124,58 @@ func ReadBlockIndex(ctx context.Context, q store.Queryer, artifactID string) (Bl
 	if err != nil {
 		return BlockIndex{}, err
 	}
+	links, err := storedLinks(ctx, q, artifactID, nil)
+	if err != nil {
+		return BlockIndex{}, err
+	}
+	stand, err := readBlockStand(ctx, q, artifactID)
+	if err != nil {
+		return BlockIndex{}, err
+	}
+	return BlockIndex{blocks: blocks, respellable: respellable, links: links, stand: stand}, nil
+}
+
+// ReadTypedIndex reads the part of the block index of artifactID that PlanDecisionNodes plans
+// against, for a write that leaves the other blocks to a later pass: it holds the owner's lock, and a
+// read of every block there would grow with the document.
+func ReadTypedIndex(ctx context.Context, q store.Queryer, artifactID string) (BlockIndex, error) {
+	links, err := storedLinks(ctx, q, artifactID, typedKinds)
+	if err != nil {
+		return BlockIndex{}, err
+	}
+	return BlockIndex{links: links, partial: true}, nil
+}
+
+// Whole is i with everything that ReadBlockIndex reads. What i holds stands over what q reads, since
+// the write phase of a plan that i is the Held of may not have run.
+func (i BlockIndex) Whole(ctx context.Context, q store.Queryer, artifactID string) (BlockIndex, error) {
+	if !i.partial {
+		return i, nil
+	}
+	whole, err := ReadBlockIndex(ctx, q, artifactID)
+	if err != nil {
+		return BlockIndex{}, err
+	}
+	for id, placed := range i.blocks {
+		if row, stored := whole.blocks[id]; stored {
+			row.node = placed.node
+			whole.blocks[id] = row
+		}
+	}
+	whole.links = slices.DeleteFunc(whole.links, func(link indexedLink) bool { return slices.Contains(typedKinds, link.kind) })
+	whole.links = append(whole.links, i.links...)
+	whole.placed = i.placed
+	return whole, nil
+}
+
+// storedLinks is the rows of block_refs of artifactID, of every kind where kinds is nil.
+func storedLinks(ctx context.Context, q store.Queryer, artifactID string, kinds []string) ([]indexedLink, error) {
 	rows, err := q.Query(ctx, `
 		select block_id, kind, to_kind, to_id, to_types, created_at, source_seq, node_kind, node_address
-		from block_refs where artifact_id = $1
-	`, artifactID)
+		from block_refs where artifact_id = $1 and ($2::text[] is null or kind = any($2::text[]))
+	`, artifactID, kinds)
 	if err != nil {
-		return BlockIndex{}, fmt.Errorf("read the block mentions of %s: %w", artifactID, err)
+		return nil, fmt.Errorf("read the block mentions of %s: %w", artifactID, err)
 	}
 	defer rows.Close()
 	var links []indexedLink
@@ -135,7 +184,7 @@ func ReadBlockIndex(ctx context.Context, q store.Queryer, artifactID string) (Bl
 		var nodeKind, nodeAddress *string
 		if err := rows.Scan(&link.blockID, &link.kind, &link.target.Kind, &link.target.ID, &link.toTypes,
 			&link.createdAt, &link.sourceSeq, &nodeKind, &nodeAddress); err != nil {
-			return BlockIndex{}, fmt.Errorf("scan a block mention of %s: %w", artifactID, err)
+			return nil, fmt.Errorf("scan a block mention of %s: %w", artifactID, err)
 		}
 		link.named = nodeKind != nil && nodeAddress != nil
 		// A row marked with a node other than its block's - an ask block's shaped, on the ask's
@@ -146,13 +195,9 @@ func ReadBlockIndex(ctx context.Context, q store.Queryer, artifactID string) (Bl
 		links = append(links, link)
 	}
 	if err := rows.Err(); err != nil {
-		return BlockIndex{}, fmt.Errorf("read the block mentions of %s: %w", artifactID, err)
+		return nil, fmt.Errorf("read the block mentions of %s: %w", artifactID, err)
 	}
-	stand, err := readBlockStand(ctx, q, artifactID)
-	if err != nil {
-		return BlockIndex{}, err
-	}
-	return BlockIndex{blocks: blocks, respellable: respellable, links: links, stand: stand}, nil
+	return links, nil
 }
 
 // indexedBefore is the latest version a pass indexed before version, 0 for none

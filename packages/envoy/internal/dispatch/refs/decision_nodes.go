@@ -386,14 +386,17 @@ func (d *DecisionIndexing) planTies(ctx context.Context, q store.Queryer, index 
 	blocks := index.blocks
 	if len(d.blocks.placedIDs) > 0 {
 		blocks = maps.Clone(index.blocks)
+		if blocks == nil {
+			blocks = make(map[string]storedBlock, len(d.blocks.placedIDs))
+		}
 		for _, id := range d.blocks.placedIDs {
-			if row, stored := blocks[id]; stored {
+			if row, stored := blocks[id]; stored || index.partial {
 				row.node = blockNodeAddress(d.blocks.refKey, id)
 				blocks[id] = row
 			}
 		}
 	}
-	d.held = BlockIndex{blocks: blocks, respellable: index.respellable, links: held, stand: index.stand, placed: placed}
+	d.held = BlockIndex{blocks: blocks, respellable: index.respellable, links: held, stand: index.stand, placed: placed, partial: index.partial}
 	return nil
 }
 
@@ -419,26 +422,47 @@ func (d DecisionIndexing) Queue(batch *store.WriteBatch) error {
 	return nil
 }
 
+// unheldTypedNodes takes the live decisions and readings that the store places in the document from the span of
+// graph_nodes_supertag between the lowest and the highest address that it ever placed there, and asks only of those
+// whether a row or a current part_of still places them. It runs under the owner's lock, where a probe of graph_nodes
+// for each placed address would grow with the document. No bound made of the prefix alone is right in every
+// collation. placed is materialized: else Postgres can answer min and max by a walk of an index of every document.
+// The three checks are one union: Postgres can answer an exists over one table by a hash of all its rows of the document.
 func unheldTypedNodes(ctx context.Context, q store.Queryer, artifactID string, document IndexedVersion, versionAt time.Time, blocks []model.ArtifactBlock, supertags map[string]string) ([]graphstore.Node, error) {
 	refKey := document.RefKey
+	prefix := refKey + "#"
 	rows, err := q.Query(ctx, `
-		with candidates as (
+		with placed as materialized (
 			select d.node_address as id from document_blocks d
 			where d.artifact_id = $1::uuid and d.node_kind = $3 and d.type = any($4::text[])
-			union
-			select part.from_id from (`+graphstore.CurrentTupleRead(`t.kind, t.from_kind, t.from_id`, `t.from_kind, t.from_id, t.asserted`,
-		`t.to_kind = 'artifact' and t.to_id = $2 and t.kind = '`+graphstore.TuplePartOf+`'`)+`) part
-			where part.asserted and part.from_kind = $3
-			union
+			union all
+			select t.from_id from graph_tuples t
+			where t.to_kind = 'artifact' and t.to_id = $2 and t.kind = '`+graphstore.TuplePartOf+`'
+			union all
 			select r.node_address from block_refs r where r.artifact_id = $1::uuid and r.node_kind = $3
 		),
+		span as (
+			select min(p.id) as low, max(p.id) as high from placed p
+		),
 		typed as (
-			select node.id, node.supertag from candidates c
+			select node.id, node.supertag from span
+			cross join unnest($4::text[]) as wanted (supertag)
 			cross join lateral (
 				select g.id, g.supertag from graph_nodes g
-				where g.kind = $3 and g.id = c.id and g.state <> $5 and g.supertag = any($4::text[])
+				where g.supertag = wanted.supertag and g.kind = $3 and g.id between span.low and span.high and g.state <> $5
 				offset 0
 			) node
+			where exists (
+				select 1 from document_blocks d
+				where d.node_kind = $3 and d.node_address = node.id and d.artifact_id = $1::uuid and d.type = any($4::text[])
+				union all
+				select 1 from block_refs r
+				where r.node_kind = $3 and r.node_address = node.id and r.artifact_id = $1::uuid
+				union all
+				select 1 from (`+graphstore.CurrentTupleRead(`t.kind, t.from_kind, t.from_id`, `t.asserted`,
+		`t.from_kind = $3 and t.from_id = node.id and t.to_kind = 'artifact' and t.to_id = $2 and t.kind = '`+graphstore.TuplePartOf+`'`)+`) part
+				where part.asserted
+			)
 		),
 		holders as (
 			select $3::text as kind, id from typed where supertag = $6
@@ -468,7 +492,7 @@ func unheldTypedNodes(ctx context.Context, q store.Queryer, artifactID string, d
 			rows.Close()
 			return nil, fmt.Errorf("scan a decision or a reading the store places in %s: %w", refKey, err)
 		}
-		if strings.HasPrefix(address, refKey+"#") {
+		if strings.HasPrefix(address, prefix) {
 			held[address] = supertag
 		}
 	}
