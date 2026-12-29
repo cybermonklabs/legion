@@ -111,14 +111,16 @@ func ruleHeaders(header http.Header) LimitKind {
 // ruleKind is the rate limit the rule reads in an answer of status, from its headers and the body
 // read, NoLimit for an answer that is no rate refusal. GitHub's documented non-rate exclusion comes
 // first: a 403 whose top-level message is one of its non-rate messages (topNonRate) is no rate
-// refusal, whatever limit its errors array or its headers name. Rule (A) counts those messages on a
-// 403 alone and from its top-level message alone: an error's non-rate message changes nothing, and
-// a 422 of one is read as any 422. Else a 429 or a 403 is a refusal; a 422 is one only on rate
-// evidence; a query's 200 is one when its errors name a limit, whatever other error is
-// beside it; and any other answer is none. A refusal's kind is primary for X-RateLimit-Remaining 0,
-// else secondary for any Retry-After, else the limit its messages name, else unclassified.
+// refusal, whatever its headers name, unless its body carries rate evidence (said: a documented
+// rate message, the top-level one or an error's, or an error typed RATE_LIMITED), which wins, as on
+// main (POLL 64d65476: the tie goes to counting). Rule (A) counts those messages on a 403 alone and
+// from its top-level message alone: an error's non-rate message changes nothing, and a 422 of one
+// is read as any 422. Else a 429 or a 403 is a refusal; a 422 is one only on rate evidence; a
+// query's 200 is one when its errors name a limit, whatever other error is beside it; and any other
+// answer is none. A refusal's kind is primary for X-RateLimit-Remaining 0, else secondary for any
+// Retry-After, else the limit its messages name, else unclassified.
 func ruleKind(status int, header http.Header, body ruleBody) LimitKind {
-	if body.read && body.topNonRate != "" && status == http.StatusForbidden {
+	if body.read && body.topNonRate != "" && body.said == NoLimit && status == http.StatusForbidden {
 		return NoLimit
 	}
 	switch status {
@@ -358,15 +360,15 @@ type AnswerReading struct {
 
 // ReadAnswer reads GitHub's answer to one call by the refusal rule as its body passes, unchanged,
 // to whoever reads the body it returns. The rule: GitHub's documented non-rate exclusion comes
-// first, so a 403 or a 422 whose body's top-level message (its message, not an error of its errors
-// array) is one of GitHub's non-rate messages (nonRateMessages: a missing permission, SAML
-// enforcement, an IP allow list, a suspended installation) is no rate refusal, whatever limit its
-// errors or its headers name. Else a 429 is always a refusal; a 403 is one unless an error of its
-// body carries a non-rate message and no message names a limit, whatever its headers say; a 422 is
-// one only on rate evidence: X-RateLimit-Remaining 0, any Retry-After, or a documented rate message
-// in its body, so a 422 of a validation failure is none; a GraphQL query's 200 (graphQL) is one
-// when the errors of its body name a rate limit, by type RATE_LIMITED or by a documented rate
-// message, whatever other error is beside it. A refusal's kind is primary for
+// first, so a 403 whose body's top-level message (its message, not an error of its errors array) is
+// one of GitHub's non-rate messages (nonRateMessages: a missing permission, SAML enforcement, an IP
+// allow list, a suspended installation) is no rate refusal, whatever its headers name, unless its
+// body carries rate evidence: a documented rate message, the top-level one or an error's, or an
+// error typed RATE_LIMITED, which wins. Else a 429 and a 403 are always a refusal; a 422 is one
+// only on rate evidence, whatever its message: X-RateLimit-Remaining 0, any Retry-After, or a
+// documented rate message in its body, so a 422 of a validation failure is none; a GraphQL query's
+// 200 (graphQL) is one when the errors of its body name a rate limit, by type RATE_LIMITED or by a
+// documented rate message, whatever other error is beside it. A refusal's kind is primary for
 // X-RateLimit-Remaining 0, else secondary for any Retry-After, else the limit its body's documented
 // rate message names ("API rate limit exceeded" or "API rate limit already exceeded" primary, "You
 // have exceeded a secondary rate limit" or "You have triggered an abuse detection mechanism"
@@ -390,12 +392,12 @@ func ReadAnswer(status int, header http.Header, body io.ReadCloser, graphQL bool
 // inspection limit as GitHub's envelope where it is one, else line by line, each line, trimmed of
 // the space around it, a message that names a limit or a non-rate refusal only where it starts with
 // one of the documented messages. Text has no errors array, so each line is a top-level message,
-// and a 403 with a line of a non-rate message is no rate refusal whatever limit another line names.
-// Text in which no line starts with one is nothing the rule decoded, so the reading names a gap, of
-// the class the headers give, as it does for a body that is cut off, passes the limit or has an
-// encoding the reader does not read. A 401, and a 403 of a non-rate message, refuse for no rate, as
-// they do for ReadAnswer. Every other answer, a 200's pack among them, is returned as it was,
-// unread, and its reading names neither.
+// and a 403 with a line of a non-rate message is no rate refusal unless another line names a limit,
+// which wins. Text in which no line starts with one is nothing the rule decoded, so the reading
+// names a gap, of the class the headers give, as it does for a body that is cut off, passes the
+// limit or has an encoding the reader does not read. A 401, and a 403 of a non-rate message, refuse
+// for no rate, as they do for ReadAnswer. Every other answer, a 200's pack among them, is returned
+// as it was, unread, and its reading names neither.
 func ReadTextAnswer(status int, header http.Header, body io.ReadCloser) (io.ReadCloser, *AnswerReading) {
 	reading := &AnswerReading{status: status, header: header}
 	response := &http.Response{StatusCode: status, Header: header, Body: body}

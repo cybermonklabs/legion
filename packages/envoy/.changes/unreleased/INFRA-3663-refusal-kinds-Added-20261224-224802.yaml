@@ -2,15 +2,15 @@ kind: Added
 body: |-
   GitHub's rate-limit refusals are counted and logged by one rule in Dispatch, the broker, the
   airlock and the old Legion daemon's `legion gh` relay. GitHub's non-rate messages come first:
-  a 403 or a 422 whose top-level message is one of
-  them ("Resource not accessible by integration" or "by personal access token", "Must have admin
-  rights", "Resource protected by organization SAML enforcement", an IP allow list's "Although you
-  appear to have the correct authorization credentials", "This installation has been suspended")
-  is no rate refusal, whatever limit its errors array or its headers name. Else a 429 is a
-  refusal, and a 403 is one unless an error of its body carries a non-rate message and no message
-  names a limit, whatever its headers say. A 422 is one only on rate evidence:
-  `X-RateLimit-Remaining: 0`, a `Retry-After`, or a documented rate message in its body; a 422
-  with none, such as a validation failure, is no refusal and writes no line.
+  a 403 whose top-level message is one of them ("Resource not accessible by integration" or "by
+  personal access token", "Must have admin rights", "Resource protected by organization SAML
+  enforcement", an IP allow list's "Although you appear to have the correct authorization
+  credentials", "This installation has been suspended") is no rate refusal, whatever its headers
+  name, unless its body carries rate evidence (a documented rate message, the top-level one or in
+  its errors, or an error typed `RATE_LIMITED`), which wins. A non-rate message in an errors entry
+  alone changes nothing. Else a 429 and a 403 are refusals. A 422 is one only on rate evidence,
+  whatever its message: `X-RateLimit-Remaining: 0`, a `Retry-After`, or a documented rate message
+  in its body; a 422 with none, such as a validation failure, is no refusal and writes no line.
   A GraphQL 200 is one when its errors name a rate limit, whatever other error is beside it. The
   class is `primary` for
   `X-RateLimit-Remaining: 0`, else `secondary` for any `Retry-After`, else the limit the body's
@@ -66,8 +66,9 @@ body: |-
   wait, where it held every transport; one with no request remaining and no reset now holds every
   transport (a secondary limit), where it held REST calls alone. A REST call is refused with its
   hold (a `RateLimitError`) only where the rule reads the answer as a refusal for a rate: a 404, or
-  a 403 of one of GitHub's non-rate messages, reaches its caller as GitHub's status whatever its
-  `Retry-After`, its `X-RateLimit` headers or its other wording say, where a 403 with any of them
+  a 403 of one of GitHub's non-rate messages whose body carries no rate evidence, reaches its
+  caller as GitHub's status whatever its `Retry-After`, its `X-RateLimit` headers or its other
+  wording say, where a 403 with any of them
   was a rate limit, and its hold stops the next calls of its scope; the GitHub proxy passes such an
   answer on as GitHub gave it, and a read inside its hold is a 503 `GITHUB_RATE_LIMITED`. A 422
   with rate evidence is now refused as a rate limit, where only a 403 or a 429 was. A GraphQL
@@ -81,7 +82,7 @@ body: |-
   API, to `uploads.github.com` and to `github.com`, and `inspection_gap` where the body was not
   read whole; a 403's or a 429's body of git's smart HTTP on github.com is read as text, each line
   a top-level message, where a line that starts with a documented message names its limit or makes
-  the 403 non-rate whatever limit another line names, and text that names none is a gap; a call
+  the 403 non-rate unless another line names a limit, and text that names none is a gap; a call
   its grant cuts after GitHub answered names GitHub's status, class and gap
   on its one refusal line; every body reaches the command unchanged. A call GitHub refuses for no
   rate names `non_rate_refusal` with its kind, as `github_quota_non_rate_refusal` does, and no

@@ -26,16 +26,17 @@ type BodyReading struct {
 // read the body before it asked: body holds the body's first bytes, all of them when whole. It is
 // the reading LogRefusal writes its lines from for the same answer, so a caller that decides by it
 // (whether to retry, how to count the attempt) decides as the census counts: a 429 is always a
-// refusal; a 403 is one unless its body's message is one of GitHub's non-rate messages, whatever
-// its headers say; a 422 is one only on rate evidence, so a 422 of a validation failure is none;
-// its class is primary for X-RateLimit-Remaining 0, else secondary for any Retry-After, else the
-// limit its body's documented rate message names, else unclassified (never for a 422). A 403's, a
-// 422's or a 429's body not whole, past the inspection limit or not GitHub's envelope is read from
-// the headers alone, and the reading names a gap. A 401, and a 403 of a non-rate message, refuse
-// for no rate: the reading names their kind (NonRate), no class and no gap. Any other answer, a
-// 404 or a 5xx among them, refused nothing: the reading names neither, and is not Read. The rule
-// reads the bytes where they lie (snapshotBody), so the reading is whole when ReadBody returns,
-// and it starts no goroutine.
+// refusal; a 403 is one unless its body's top-level message is one of GitHub's non-rate messages
+// and its body carries no rate evidence (a documented rate message or an error typed RATE_LIMITED),
+// whatever its headers say; a 422 is one only on rate evidence, so a 422 of a validation failure is
+// none; its class is primary for X-RateLimit-Remaining 0, else secondary for any Retry-After, else
+// the limit its body's documented rate message names, else unclassified (never for a 422). A 403's,
+// a 422's or a 429's body not whole, past the inspection limit or not GitHub's envelope is read
+// from the headers alone, and the reading names a gap. A 401, and a 403 of a non-rate message,
+// refuse for no rate: the reading names their kind (NonRate), no class and no gap. Any other
+// answer, a 404 or a 5xx among them, refused nothing: the reading names neither, and is not Read.
+// The rule reads the bytes where they lie (snapshotBody), so the reading is whole when ReadBody
+// returns, and it starts no goroutine.
 func ReadBody(status int, header http.Header, body []byte, whole bool) BodyReading {
 	reading := BodyReading{Read: isRuleRefusalStatus(status)}
 	if compressed, supported := quotaBodyEncoding(header); !compressed && supported {
