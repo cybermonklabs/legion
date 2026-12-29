@@ -146,6 +146,7 @@ func TestBlockTextCompactionGoesPastAVersionThatRunsOutOfTime(t *testing.T) {
 			var cursor BlockTextCompactionCursor
 			var skipped []DocumentVersion
 			var shortened int64
+			var skippedRows int
 			for batches := 0; ; batches++ {
 				if batches > 20 {
 					t.Fatal("the pass did not reach the end")
@@ -158,13 +159,14 @@ func TestBlockTextCompactionGoesPastAVersionThatRunsOutOfTime(t *testing.T) {
 					skipped = append(skipped, *batch.Skipped)
 				}
 				shortened += batch.Shortened
+				skippedRows += batch.SkippedRows
 				cursor = batch.Next
 				if batch.Done {
 					break
 				}
 			}
-			if want := []DocumentVersion{{artifact, 1}}; !slices.Equal(skipped, want) || shortened != 1 {
-				t.Errorf("skipped %v and shortened %d texts, want %v and the one text of version 2", skipped, shortened, want)
+			if want := []DocumentVersion{{artifact, 1}}; !slices.Equal(skipped, want) || shortened != 1 || skippedRows != 3 {
+				t.Errorf("skipped %v (%d rows) and shortened %d texts, want %v (3 rows) and the one text of version 2", skipped, skippedRows, shortened, want)
 			}
 			for _, want := range []struct {
 				block   string
@@ -338,4 +340,93 @@ func TestBlockTextCompactionWaitsUntilTheVersionIsTwelveHoursOld(t *testing.T) {
 		t.Fatalf("old version: %+v, %v", batch, err)
 	}
 	requireCompactionText(t, database, artifact, value, true)
+}
+
+func TestBlockTextCompactionShrinksABatchBeforeSkippingAVersion(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	value := strings.Repeat("A long block whose update takes one tenth of a second. ", 100)
+	database, artifact := compactionFixture(t, value)
+	if _, err := database.Pool.Exec(ctx, `insert into document_block_text_store (artifact_id, block_id, version, kept_text)
+		select $1, 'block-' || lpad(b::text, 2, '0'), v, case when v = 1 then $2 else 'Newest.' end
+		from generate_series(2, 12) b cross join generate_series(1, 2) v`, artifact, value); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Pool.Exec(ctx, `create or replace function artifact_version_text(p_artifact uuid, p_number integer)
+		returns text language sql stable strict parallel safe as $$
+			select markdown from public.artifact_versions where artifact_id = p_artifact and number = p_number
+		$$;
+		create function block_text_compaction_row_cost() returns trigger language plpgsql as $$
+			begin perform pg_sleep(0.1); return new; end $$;
+		create trigger block_text_compaction_row_cost after update on document_block_texts
+			for each row when (new.shortened_version is not null) execute function block_text_compaction_row_cost()`); err != nil {
+		t.Fatal(err)
+	}
+	limits := blockTextCompactionDefaults
+	limits.rebuild, limits.transaction, limits.update = 20*time.Second, 20*time.Second, time.Second
+	var cursor BlockTextCompactionCursor
+	var shortened int64
+	var skippedRows int
+	for batches := 0; ; batches++ {
+		if batches == 24 {
+			t.Fatal("the pass did not reach the end")
+		}
+		batch, err := compactBlockTextsWithin(ctx, database.Pool, cursor, limits)
+		if err != nil {
+			t.Fatalf("batch %d: %v", batches, err)
+		}
+		if batch.Skipped != nil {
+			t.Errorf("batch %d skipped version %+v, whose single-row update fits", batches, *batch.Skipped)
+		}
+		shortened += batch.Shortened
+		skippedRows += batch.SkippedRows
+		cursor = batch.Next
+		if batch.Done {
+			break
+		}
+	}
+	if shortened != 12 || skippedRows != 0 {
+		t.Errorf("shortened %d and skipped %d rows, want 12 and 0", shortened, skippedRows)
+	}
+	var marked int
+	if err := database.Pool.QueryRow(ctx, `select count(*) from document_block_texts where artifact_id = $1
+		and shortened_version is not null`, artifact).Scan(&marked); err != nil {
+		t.Fatal(err)
+	}
+	if marked != 12 {
+		t.Errorf("stored %d ranges, want 12", marked)
+	}
+}
+
+func TestBlockTextCompactionRechecksEligibilityAfterPlanning(t *testing.T) {
+	t.Parallel()
+	for name, replacement := range map[string]string{
+		"a short text":            "short",
+		"a protected typed block": ":::ask{#a}\n" + strings.Repeat("Protected ask. ", 400) + "\n:::",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			value := strings.Repeat("Original long paragraph. ", 200) + replacement
+			database, artifact := compactionFixture(t, value)
+			tx, err := database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback(context.Background())
+			batch := BlockTextCompactionBatch{}
+			chosen, err := batch.plan(ctx, tx, blockTextCompactionDefaults)
+			if err != nil || batch.selected != 1 {
+				t.Fatalf("plan the old text: selected=%d, %v", batch.selected, err)
+			}
+			if _, err := database.Pool.Exec(ctx, `update document_block_text_store set kept_text = $2
+				where artifact_id = $1 and block_id = 'block' and version = 1`, artifact, replacement); err != nil {
+				t.Fatal(err)
+			}
+			ranges, err := batch.findRanges(ctx, tx, chosen)
+			if err != nil || len(ranges.blocks) != 0 {
+				t.Errorf("find ranges after the save: %d ranges, %v, want none", len(ranges.blocks), err)
+			}
+		})
+	}
 }

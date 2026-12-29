@@ -60,6 +60,7 @@ type BlockTextCompactionBatch struct {
 	Scanned      int
 	Shortened    int64
 	Skipped      *DocumentVersion
+	SkippedRows  int
 	VersionBytes int64
 	WALBytes     int64
 	Done         bool
@@ -67,6 +68,7 @@ type BlockTextCompactionBatch struct {
 	Busy         bool
 
 	versions []DocumentVersion
+	selected int
 }
 
 type blockTextCompactionPool interface {
@@ -86,11 +88,14 @@ func compactBlockTextsWithin(ctx context.Context, pool blockTextCompactionPool, 
 		return BlockTextCompactionBatch{Next: after}, fmt.Errorf("read WAL before block text compaction: %w", err)
 	}
 	batch, err := tryCompactBlockTexts(ctx, pool, after, limits)
-	for err != nil && ctx.Err() == nil && store.ReadSQLState(err).Is(pgerrcode.QueryCanceled, transactionTimeout) {
+	for err != nil && ctx.Err() == nil && store.ReadSQLState(err).Is(pgerrcode.QueryCanceled, pgerrcode.IdleInTransactionSessionTimeout, transactionTimeout) {
 		switch {
+		case len(batch.versions) == 1 && batch.selected > 1:
+			limits.rows = max(1, batch.Scanned/2)
 		case len(batch.versions) == 1:
 			skipped := batch.versions[0]
 			batch.Skipped, batch.Shortened, err = &skipped, 0, nil
+			batch.SkippedRows += batch.selected
 			if batch.Next.Artifact == skipped.Artifact {
 				batch.Next.slow = append(slices.Clone(batch.Next.slow), skipped.Number)
 			}
@@ -188,7 +193,7 @@ func (batch *BlockTextCompactionBatch) plan(ctx context.Context, tx pgx.Tx, limi
 	var chosen blockTextKeys
 	after := batch.Next
 	rows, err := tx.Query(ctx, scanCompactionBlockTexts, after.Artifact, after.Block, after.Version, limits.rows,
-		blockTextCompactionVersionAge, after.slow)
+		blockTextCompactionVersionAge)
 	if err != nil {
 		return chosen, fmt.Errorf("scan block texts for compaction: %w", err)
 	}
@@ -206,7 +211,11 @@ func (batch *BlockTextCompactionBatch) plan(ctx context.Context, tx pgx.Tx, limi
 		return chosen, fmt.Errorf("scan block texts for compaction: %w", err)
 	}
 	for _, r := range scanned {
-		if r.versionBytes != nil {
+		slow := r.artifact == after.Artifact && slices.Contains(after.slow, r.version)
+		if slow && r.versionBytes != nil {
+			batch.SkippedRows++
+		}
+		if r.versionBytes != nil && !slow {
 			version := DocumentVersion{r.artifact, r.version}
 			if !slices.Contains(batch.versions, version) {
 				if len(batch.versions) > 0 && (len(batch.versions) == limits.versions ||
@@ -217,6 +226,7 @@ func (batch *BlockTextCompactionBatch) plan(ctx context.Context, tx pgx.Tx, limi
 				batch.VersionBytes += *r.versionBytes
 			}
 			chosen.add(r.artifact, r.block, r.version)
+			batch.selected++
 		}
 		next := BlockTextCompactionCursor{Artifact: r.artifact, Block: r.block, Version: r.version}
 		if r.artifact == batch.Next.Artifact {
@@ -257,6 +267,10 @@ func (batch *BlockTextCompactionBatch) findRanges(ctx context.Context, tx pgx.Tx
 	return ranges, nil
 }
 
+// A save can replace a text between the scan and the range's read, so both ask this of the text.
+const compactableBlockText = `octet_length(b.kept_text) >= 4096
+	and (b.kept_text !~ '^ *:{3,}[a-z][a-z_]*' or b.kept_text ~ '^ *:{3,}plan_task([ {\r\n]|$)')`
+
 var scanCompactionBlockTexts = `with scanned as materialized (
 	select b.artifact_id, b.block_id, b.version, b.kept_text
 	from document_block_texts b
@@ -264,11 +278,9 @@ var scanCompactionBlockTexts = `with scanned as materialized (
 	order by b.artifact_id, b.block_id, b.version limit $4
 )
 select b.artifact_id::text, b.block_id, b.version,
-	case when octet_length(b.kept_text) >= 4096
-		and (b.kept_text !~ '^ *:{3,}[a-z][a-z_]*' or b.kept_text ~ '^ *:{3,}plan_task([ {\r\n]|$)')
+	case when ` + compactableBlockText + `
 		and exists (select from document_block_texts later where later.artifact_id = b.artifact_id
 			and later.block_id = b.block_id and later.version > b.version)
-		and not (b.artifact_id::text = $1 and b.version = any(coalesce($6::int[], '{}')))
 	then (select ` + versions.DocumentSizeOf("v") + ` from artifact_versions v
 		where v.artifact_id = b.artifact_id and v.number = b.version
 		and v.created_at <= statement_timestamp() - $5::interval) end
@@ -281,7 +293,7 @@ const findBlockTextRanges = `with markdown as materialized (
 	select b.artifact_id, b.block_id, b.version, b.kept_text, convert_to(b.kept_text, 'UTF8') as bytes
 	from unnest($3::uuid[], $4::text[], $5::int[]) chosen(artifact, block, version)
 	join document_block_texts b on b.artifact_id = chosen.artifact and b.block_id = chosen.block and b.version = chosen.version
-	where b.kept_text is not null
+	where ` + compactableBlockText + `
 )
 select t.artifact_id::text, t.block_id, t.version, coalesce(position(t.bytes in m.bytes), 0),
 	octet_length(t.bytes), encode(sha256(t.bytes), 'hex'), t.kept_text
