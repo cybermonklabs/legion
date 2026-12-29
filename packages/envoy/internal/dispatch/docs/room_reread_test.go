@@ -373,6 +373,7 @@ func TestALostSignalIsReread(t *testing.T) {
 			rig.switchRereadOn(t)
 			head := storedHead(t, rig.database, rig.artifactID)
 			passBoundUntil(t, rig.clock, committed, "task A to reach the stored state", watched.reached)
+			t.Logf("lost %s reached the stored state %s after commit", change.name, rig.clock.Now().Sub(committed))
 			rig.requireOneDial(t)
 			rig.requireStoredState(t, change, watched)
 			if after := storedHead(t, rig.database, rig.artifactID); after != head {
@@ -388,20 +389,24 @@ func TestALostSignalIsReread(t *testing.T) {
 				armed := rig.clock.Armed()
 				return fmt.Sprintf("task A's timers are due at %v", armed), slices.ContainsFunc(armed, next.Equal)
 			})
-			rig.clock.Set(committed.Add(lostSignalBound))
+			observedAt := lostSignalBound + time.Second
+			rig.clock.Set(committed.Add(observedAt))
 			awaitCatchUpLane(t, rig.taskA)
 			if reading, reached := watched.reached(); reached {
-				t.Fatalf("%s after the commit with the reread off, %s: something else reached the stored state", lostSignalBound, reading)
+				t.Fatalf("%s after the commit with the reread off, %s: something else reached the stored state", observedAt, reading)
 			}
 			rig.requireOneDial(t)
+			t.Logf("lost %s stayed stale with reread off for %s after commit", change.name, observedAt)
 		})
 		t.Run(change.name+" live", func(t *testing.T) {
 			t.Parallel()
 			rig := newLiveSignalRig(t)
 			watched := rig.watchRoom(t, change)
+			committed := time.Now()
 			rig.apply(t, change)
 			testwait.Until(t, "the signal alone to bring task A to the stored state", watched.reached)
 			rig.requireStoredState(t, change, watched)
+			t.Logf("live %s reached the stored state %s after the change", change.name, time.Since(committed))
 		})
 	}
 	t.Run("close with the bus cut", func(t *testing.T) {

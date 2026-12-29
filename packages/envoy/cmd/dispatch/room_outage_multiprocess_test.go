@@ -107,6 +107,42 @@ func TestRoomsKeepWorkingWhileTheBusIsDown(t *testing.T) {
 	}
 }
 
+func TestAnIdleBrowserReceivesAnEditWhileTheBusIsDown(t *testing.T) {
+	t.Parallel()
+	dispatchSlots.reserve(t, 2)
+	pair := newPair(t)
+	pair.startSettling(t, nil, time.Hour, time.Hour)
+	project := uniqueProjectKey(t, "IDLE")
+	pair.a.createProject(t, project, "An idle browser during a bus outage")
+	_, artifactID := pair.a.createIssueIn(t, project, "Only Alice types", outageText)
+	alice := currentRoomProofBrowser(t, pair.a, artifactID, "alice")
+	bob := currentRoomProofBrowser(t, pair.b, artifactID, "bob")
+	for _, process := range []*dispatchProcess{pair.a, pair.b} {
+		setProcessRoomFaults(t, process, processRoomFaults{DropLegacy: legacyRoomStateChannels})
+	}
+	requireProcessRoomsEqual(t, artifactID, pair.a, pair.b)
+	before := processRoomCounters(t, pair.b, artifactID)
+	pair.natsServer.Stop(t)
+	const marker = "outage-only-alice-types"
+	sent := time.Now()
+	alice.append(t, marker)
+	bob.contains(t, marker)
+	took := time.Since(sent)
+	if took > outageWithin {
+		t.Fatalf("Alice's edit reached idle Bob after %s with NATS down and settlements delayed, want within %s", took, outageWithin)
+	}
+	after := processRoomCounters(t, pair.b, artifactID)
+	if after.SweptHead <= before.SweptHead {
+		t.Fatalf("idle Bob received Alice's edit without a reread: swept head %d->%d", before.SweptHead, after.SweptHead)
+	}
+	for name, browser := range map[string]*roomProofBrowser{"alice": alice, "bob": bob} {
+		roomProofCountMarkers(t, []string{marker}, renderDocument(browser.doc), "in "+name+"'s browser during the outage")
+	}
+	roomProofCountMarkers(t, []string{marker}, storedText(t, pair, artifactID), "stored while Bob sent no edit")
+	requireProcessRoomsEqual(t, artifactID, pair.a, pair.b)
+	t.Logf("idle receiver during outage: acknowledged=1 missing=0 duplicate=0 elapsed=%s swept-head=%d->%d settlement-delay=%s", took, before.SweptHead, after.SweptHead, time.Hour)
+}
+
 func requireCursorCrosses(t *testing.T, from, to *outageBrowser, at int) {
 	t.Helper()
 	state := cursorState(from.name, at)
