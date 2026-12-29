@@ -159,6 +159,13 @@ const questionItem = {
 test("questions exclude graph asks on the server and preserve the document reference in event replay", async () => {
   const requests: string[] = [];
   const answer = { user: "ada@example.org", selected: ["Yes"], text: null, at: eventAt };
+  const previousAnswer = {
+    user: "ada@example.org",
+    selected: ["No"],
+    text: null,
+    at: editedAt,
+    act: { session: "session-1234", session_proven: true, token_id: "token-1" },
+  };
   const { project, ...payload } = question;
   const [, source] = createDispatchKindSources(async (_config, path) => {
     requests.push(path);
@@ -171,7 +178,7 @@ test("questions exclude graph asks on the server and preserve the document refer
           project,
           created_at: eventAt,
           type: "ask.answered",
-          payload: { ...payload, state: "answered", answer },
+          payload: { ...payload, state: "answered", answer, previous_answer: previousAnswer },
           actor: { kind: "user", id: "ada@example.org", proven: true },
         };
       case `/api/v2/events/43?${questionScope}`:
@@ -194,6 +201,7 @@ test("questions exclude graph asks on the server and preserve the document refer
     item: questionItem,
     state: "closed",
     ownerAnswer: answer,
+    previousAnswer,
     answer: { at: eventAt, receipt: "/api/v2/events/42", outcome: "answered" },
   });
   expect(
@@ -223,6 +231,7 @@ test("an answer with an agent act closes the item without teaching from it", asy
     payload: {
       ...question,
       state: "answered",
+      previous_answer: { user: "ada@example.org", selected: ["No"], at: editedAt },
       answer: {
         user: "ada@example.org",
         at: eventAt,
@@ -238,6 +247,7 @@ test("an answer with an agent act closes the item without teaching from it", asy
   expect(event?.state).toBe("closed");
   expect(event?.answer).toEqual({ at: eventAt, receipt: "/api/v2/events/42", outcome: "answered" });
   expect(event?.ownerAnswer).toBeUndefined();
+  expect(event?.previousAnswer).toBeUndefined();
 });
 
 test("only a real answer to an approval request is a final decision receipt", async () => {
