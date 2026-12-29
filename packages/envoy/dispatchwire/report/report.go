@@ -299,6 +299,10 @@ func ValidateFields(role string, planRole bool, facts Facts) *Refusal {
 	}
 }
 
+func ValidateTaskRating(role string, facts Facts) *Refusal {
+	return ValidateRating(role == "retro" || role == "tester", facts)
+}
+
 func ValidateRating(retro bool, facts Facts) *Refusal {
 	switch {
 	case facts.Rating == nil && facts.RatingReason == nil:

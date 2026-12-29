@@ -512,7 +512,9 @@ func (w *TaskWorkflow) projectNativeSteps(plans []MadePlan, accepted map[string]
 				step.EndedAt = &at
 			}
 			step.Report, step.EndCommit = textOrNull(r.Summary), textOrNull(r.Commit)
-			step.Rating, step.RatingReason = r.Rating, r.RatingReason
+			if kind == StepKindRetro {
+				step.Rating, step.RatingReason = r.Rating, r.RatingReason
+			}
 			if pull := r.PullRequest; pull != nil {
 				step.Repo, step.PullRequest = textOrNull(pull.Repository), new(pull.Number)
 			}

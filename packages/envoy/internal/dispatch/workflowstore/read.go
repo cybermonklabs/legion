@@ -464,7 +464,7 @@ func ProjectPlans(ctx context.Context, q store.Queryer, project string, window W
 			if step.FixCheck != "" {
 				issue.Fixes++
 			}
-			if step.Rating != nil {
+			if step.Kind == StepKindRetro && step.Rating != nil {
 				issue.Ratings = append(issue.Ratings, Rating{Rating: step.Rating.Rating, Reason: step.Rating.Reason, StepID: step.ID, EndedAt: step.EndedAt})
 			}
 		}
