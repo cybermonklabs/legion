@@ -154,10 +154,20 @@ var (
 //     replica's rows; where each writer computes the kept rows whole (copyKeptWhole), the writer
 //     written last follows every table the writers read.
 //
-// A trigger the multiply pauses writes nothing, so it takes no part.
+// A trigger the multiply pauses writes nothing, so it takes no part. It holds each of
+// copySchemas to that.
 func TestEveryTriggerOwnerIsWrittenInOrder(t *testing.T) {
 	t.Parallel()
-	database := storetest.Open(t)
+	for _, schema := range copySchemas {
+		t.Run(schema.name, func(t *testing.T) {
+			t.Parallel()
+			requireTriggerOwnersInOrder(t, schema.open(t))
+		})
+	}
+}
+
+func requireTriggerOwnersInOrder(t *testing.T, database *store.Store) {
+	t.Helper()
 	ctx := context.Background()
 	meta, err := loadCopyTableMeta(ctx, database.Pool)
 	if err != nil {
@@ -265,10 +275,20 @@ func copyPausedNames(t *testing.T, ctx context.Context, pool *store.Pool) map[[2
 // TestEachPausedTriggerWritesRowsTheCopyWritesItself reads what each trigger that the multiply
 // pauses writes. Each table is one the copy empties or keeps as the source's, one it writes from its
 // source's rows, or one with its own statement (copyWrittenForPaused): the copy lacks no row for a
-// pause. No trigger that counts rows for search coverage is paused.
+// pause. No trigger that counts rows for search coverage is paused. It holds each of
+// copySchemas to that.
 func TestEachPausedTriggerWritesRowsTheCopyWritesItself(t *testing.T) {
 	t.Parallel()
-	database := storetest.Open(t)
+	for _, schema := range copySchemas {
+		t.Run(schema.name, func(t *testing.T) {
+			t.Parallel()
+			requirePausedTriggersCovered(t, schema.open(t))
+		})
+	}
+}
+
+func requirePausedTriggersCovered(t *testing.T, database *store.Store) {
+	t.Helper()
 	ctx := context.Background()
 	paused := copyPausedNames(t, ctx, database.Pool)
 	read := map[string]bool{}

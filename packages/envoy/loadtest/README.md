@@ -159,9 +159,11 @@ packages/envoy/loadtest/cluster/cluster.sh all \
 ```
 
 `all` seeds the copy, runs the selected series, soak and replay, collects results and tears down.
-A runner pod drives load; separate pods run Postgres, listener and the three-node NATS hub.
+A runner pod drives load; separate pods run Postgres, two listeners and the three-node NATS hub.
+As in production, Dispatch calls `dispatch-listener`, which runs Dispatch's own image; sessions, webhooks and the generator use `listener`, which runs `--listener-image`.
 Postgres defaults to production's tier (`up --pg-cpu`, `--pg-memory`, `--pg-compute-class`), Dispatch to production's CPU and `--dispatch-memory`, the runner to `--runner-cpu` (8) and `--runner-memory` (16Gi).
 `--pg-volume`, or `--source-size-gib` × `--claim-multiple`, sizes the Postgres claim with 30% free.
+`--nats-image` sets the hub's NATS image, and `--nats-volume` each hub claim; a persistent disk's speed grows with its size (`cluster.sh -h`, "The hub's data volumes").
 With `up --database cloudsql` (`--db-*` flags), the run's database is outside the pod; the target guard refuses production's address and instances outside `--instance-prefix`.
 The runner uses credentials made for this copy; pods carry a billing label under `LOADTEST_BILLING_LABEL_KEY` (`cluster.sh --help`).
 
@@ -224,6 +226,10 @@ Private Markdown keeps typed joins, sparse history and delta bases; checkpoints 
 *copy.json* records renamed keys, dump/restore/ready times and the multiple's rule; *copy-steps.json* the restore's stages and each multiply step's end, which REPORT.md's fill section times, not gated.
 Keep families in `loadtest_copy_progress` across phases; no sibling is invented.
 External (Cloud SQL) copies use `--recovery-point`/`--build-start`, or `--reuse-copy` to reuse a finished copy (`start`, `tenfold`); a copy in the pod outlives its run only as a snapshot (`--snapshot`, then `--from-snapshot`).
+The copy's two probe projects, `PROBEA` and `PROBEB`, are public, since production has no private project and Dispatch answers by other paths while one exists.
+`cluster.sh probe-visibility --namespace <ns> private` makes both private for a replay with `--probe`, and `public` sets them back; `tenfold` sets them for its own window.
+`replay-mix --probe` is refused while either is public, and `replay-mix` without it while the copy holds a private project or a limited member.
+No write of the replay or of the open-documents drive goes to either project, so the counts that *copy.json* records for the probe hold after an unprobed replay.
 
 **The title check.** Before the time shift scrubs actors' origins and session titles, `loadgen copy` samples up to 200 session titles, from the newest 100,000 events' actor origins and `session_titles`, and up to 200 origin directories, from those origins' `cwd`: values of 24 characters or more, not x's alone, and no Legion `Legion <role> · <KEY>` title. The values stay in its memory.
 After the shift, before any replica, it reads every text, JSON, text-array and bytea column of every table outside the system schemas once, four tables at a time, and counts the rows holding a sampled value as written or JSON-escaped, ASCII letters in any case.
@@ -248,10 +254,13 @@ Production data goes to no shared build namespace or bucket; single-machine chec
 
    `-schedule-hours 22` (UTC hours, or `all`) also counts every request line of each hour named and writes `schedule-<day>T<HH>.json`, its per-minute counts and factors (`mix-fetch -h`).
 
-2. Set `mix_file` to the mix JSON, export `LEGION_ISSUE` for the lock and pin Job, Dispatch and listener images by digest. `run-job` prints `tenfold`'s manifest, whose ConfigMap holds local inputs and the sample fields `loadgen sample-filter` keeps for the stand-in.
+2. Set `mix_file` to the mix JSON, export `LEGION_ISSUE` for the lock and pin the Job, Dispatch, listener and any `--nats-image` image by digest. `run-job` prints `tenfold`'s manifest, whose ConfigMap holds local inputs and the sample fields `loadgen sample-filter` keeps for the stand-in.
    Submit it with `kubectl create -f`: `kubectl apply` also copies the object into an annotation, which a day's mix takes past 256 KiB.
    `tenfold` runs `up`, `restore`, `copy`, `replay-mix` and `down`; `--seed` replaces the restore with synthetic data.
    On a dump, a step that fails after the load keeps the copy and prints a line that starts `HOLD:`; `cluster.sh next` repeats that step, goes on or ends the run, and `--take-over` gives the held copy to a new Job.
+   When the NATS image or volume differs from *state.json*, take-over's `bus` step checks quota with the old claims freed, stops the copy and unfinished window's clients, and replaces the hub and claims through `up`'s apply.
+   A changed listener image or a run made with one listener also runs the step, applying both listeners before the hold; matching recorded settings skip it.
+   Each window's *layout.json* and report name the hub image, disk and listeners that window used.
    `<up's flags>` stand for up's flags and the stub embedder's: `--embed-sample FILE` or `--embed-no-record WHY --stub-embed-latency D`, and `--stub-embed-documents-latency D`.
    Set the rate to `loadgen replay-plan -source mix`'s `tenfold.rate_multiple` for `tenfold.hour`.
    `-schedule FILE -schedule-start-minute N` (`--schedule` in `cluster.sh`) runs minute k of the window at `factor[N + k]` times the hour's mean (`loadgen run -h`).
@@ -264,13 +273,16 @@ Production data goes to no shared build namespace or bucket; single-machine chec
      tenfold --namespace dispatch-scratch <up's flags> --github-fake "$fake" --webhook-rates "$rates" \
      --file-store-no-record "$file_store_why" --legion-sample "$legion_sample" \
      --dump-bucket "$dump_bucket" --dump-prefix "$dump_prefix" --dump-stage-gib 500 --private-projects "$private_keys" \
-     --mix "$mix_file" --rate-multiple "$rate_multiple" --session-multiple "$rate_multiple" --mix-hour peak --duration 1h \
+     --mix "$mix_file" --rate-multiple "$rate_multiple" --session-multiple 10 --registered-session-multiple 1 --mix-hour peak --duration 1h \
      --ci-backfill-commit "$backfill_commit" --ci-backfill-image "$backfill_image" \
      > "$job_manifest"
    ```
 
    Flags add merges (`--merges-per-day`, `--merge-views`, needing `--github-fake`), signed webhooks (`--webhook-rates`, refused unless of `-mix`'s day), access probes, faults and rolls.
+   Repeat `--mix-change C` to apply several changes in order; each reaches `replay-plan` and the measured runner.
+   A held `next -- window NAME` accepts the same repeated flags and replaces that window's inherited changes with them.
    Document reads couple owner/slug marginals over held pairs; *summary.json.mix.documents* reports feasible mass, deficit and offered/sent counts.
+   Each document edit carries at most 40 operations; larger transitions pass through valid document texts in the document's next scheduled edits, without adding requests.
    `--create-project KEY` (`-mix-create-project KEY`) moves only creates to a prepared project; empty keeps `original`. *summary.json.mix* records `mix_mode`, `create_project` and `creates_by_project`.
    Production `tenfold` needs `--github-fake`; with it, `tenfold` and the pre-window phase need `--webhook-rates` ([30 November's](webhook-rates-2026-11-30.json)) or `--webhook-no-record WHY`.
    Split layout's `--background-multiple M` (≤ copy multiple) adds the phase: steps 0 to 3 and 5 to 7, with no step 4, open-documents drive or receipt probe; any failed step stops it.
@@ -279,6 +291,12 @@ Production data goes to no shared build namespace or bucket; single-machine chec
    Stand-ins cover chat, model gateway, embedding, broker, merge window, file store, Legion and identity from a 04:00Z–04:00Z sample of the mix's day; all but Legion allow `--<name>-no-record` with a fallback. Wrong-day samples refuse startup; *stand-ins.json* keeps timings/counts.
    People sign in via `stub-identity` (`loadtest/signin`); `DISPATCH_IDENTITY=header:X-Dispatch-User` stays where no issuer runs (local stack, `vm/vm.sh`).
    Agents use `loadgen mix-credentials` files (`-h` lists them). Missing credentials refuse startup.
+   A later shared-burst window can add `--pod-clocks on` (`off` by default, also accepted by a held window).
+   The holder brackets each Dispatch container's `date` with two direct Postgres clock reads, verifies its identity after exec, watches replacements, and samples again after the existing 60 seconds plus two scrape intervals of drain.
+   *pod-clocks.json* keeps all raw attempts, namespace/name, UID, container ID, restart count and start time.
+   Its separate shared-burst report adds the largest measured inter-pod understatement, including the full bracket errors, to raw `live.bus` p99 and the completely stamped attribution pass's last-event time.
+   Both adjusted values must be at most one second; missing census, watch, identity, clock or complete pass evidence is unmeasured.
+   The report retains whether bracket uncertainty changes that verdict for the burst architect to review; the run's R3 judgments remain unchanged.
    Logs list window-start Deployments, pods, endpoints and rolls.
    **The CI lane** (`cluster/cilane.sh`): results routes read the copy's CI record (none copied) when `ci_lane_serving` is true, else the fake.
    `--ci-lane serve` (`--github-fake`, Postgres pod) or a serving restore switches it (`replay-mix --help`) when `/healthz` names the measured commit.
@@ -387,10 +405,12 @@ Each `replay-mix`/`tenfold --report-note TEXT` (repeatable, deciding nothing) an
 | `load.rate_multiple` | At least the kept mix's multiple at which the busiest hour of offered lines reaches 3,340 requests/s, rounded up to one decimal (`loadgen replay-plan -source mix`'s `tenfold`), gated under `-floors tenfold`. |
 | `load.peak_offered_rps`, `.day_rps`, `.live_sessions` | At least 3,340 requests/s over the measured hour, 1,819/s over the day, and 22,890 mix sessions: the listener's `envoy_active_sessions` less `pr-subscribers` sessions. Gated under `-floors tenfold`; sessions unmeasured without either count. |
 | `load.sent_over_offered`, `.live_sessions_over_scheduled` | At least 0.95 of the schedule sent and of the scheduled live sessions held, gated under `-floors tenfold`. |
+| `load.registered_sessions`, `load.registered_sessions_off_schedule`, `load.live_sessions_off_schedule` | Only for a run that registers fewer sessions than it schedules (`--registered-session-multiple`), in place of `load.live_sessions_over_scheduled`. The listener holds at least 2,289 of them, and at most 5% more or fewer. `load.live_sessions` is then the fewest sessions that Dispatch's own `GET /api/v1/agents` listed in the window, read once a minute, and neither the fewest nor the most is over 5% from 22,890. Gated under `-floors tenfold`. |
 | `db.cpu.p95_1m`, `.max_1m` | The database's CPU over its limit in 1-minute means, p95 at most 0.65 and highest at most 0.85, from *db-cpu.json* (`replay-mix`'s `loadgen pod-cpu`) or *cloudsql-cpu.json* (Cloud Monitoring, for a database outside the pod), gated; unmeasured with no sample, or samples of under 90% of the window's minutes. |
 | `db.disk.<device>.writes_per_s`, `.bytes_per_s`, `.writes_per_s_peak_5s`, `.bytes_per_s_peak_5s` | Writes and bytes a second on each whole disk of the Postgres pod's node over the window, and their highest between two samples (*db-cpu.json*'s `disk`); reported, as every process on the node writes there. A left-out disk, or a reason alone, is one unmeasured line. |
 | `db.connections.max` | The run's peak of connections to database `dispatch` (*summary.json* `resources.pg_conns_total.max`), at most Dispatch's share of production's max_connections, 1,453: 2,000 less the other databases' 544 and PostgreSQL's 3. The reason names the copy's own (*copy-meta.json*) and any use beyond it. Reported; unmeasured without the peak. |
 | `runner.memory.peak` | The runner's highest working set over the run (*cgroup.jsonl*), beside its memory.max. Reported; unmeasured without a sample. |
+| `nats.memory.<server>.peak` | Each NATS server's highest working set over the window (*cgroup.jsonl*). Its reason gives the first, the last and the growth an hour. Reported; `nats.memory.peak`, unmeasured, without a sample. |
 | `text_tree_fill.rows_left_at_start` | The display tree fill's rows left at the window's start (0 once done), its start, end or progress and rate, from pod logs, and the wait: `seed-finish -skip-tree-fill`, then `--tree-fill-wait`. Reported. |
 | `text_trees.rows_at_window_start`, `_end` | Rows of the fill's version in *background-start.json*, *-end.json*. Reported. |
 | `db.wal.fsync_mean_ms.p95`, `.max` | The mean WAL fsync time of each window minute holding a fsync, from *pg-statements.json*'s `wal_fsync` (`pg_stat_io` object `wal`, `track_wal_io_timing` on). Reported; unmeasured without such a minute. |
@@ -472,7 +492,7 @@ The executables accept both `--help` and `-h`; `natsmem` and `webhook-corpus` pr
 
 - The default cluster Postgres pod lacks Cloud SQL's storage and agents; reports name the pod.
 
-- Each hub pod's claim holds one run's writes, not production's retention, and a store watch stops the run at 80% of a claim (`cluster.sh -h`, "The hub's data volumes").
+- Each hub pod's claim holds one run's writes, not production's retention, unless `--nats-volume` asks for more, and a store watch stops the run at 80% of a claim (`cluster.sh -h`, "The hub's data volumes").
 
 - `--github-fake` answers decoded shapes, not GitHub facts; without it, no App or seeded heads exist. `--merges-per-day` supplies missing copy delivery settings from agent-infra.
 
