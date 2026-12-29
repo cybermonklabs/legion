@@ -412,7 +412,6 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		t.Helper()
 		name := m.Name
 		const positionColumnChecksum = "1cc5ca3b9cdfd7d59a57eee9ab50ecd1d69cf307fb531ea6bc84c845bb559fc2"
-		const issueRowSecurityChecksum = "78c036f960fb42c7fa5ddaca00c848bdfef84ef1fdba28c2b012b74c4d7c32f3"
 		existing := map[string]bool{}
 		for relation := range standing {
 			existing[relation] = true
@@ -420,6 +419,7 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		for _, relation := range heldRelationLockErrors(locks, existing, heldRelations) {
 			t.Errorf("%s took AccessExclusiveLock on held relation %s beside another existing relation", name, relation)
 		}
+		const issueRowSecurityChecksum = "78c036f960fb42c7fa5ddaca00c848bdfef84ef1fdba28c2b012b74c4d7c32f3"
 		aboveRead := map[string][]string{}
 		rels := make([]string, 0, len(locks))
 		for rel := range locks {

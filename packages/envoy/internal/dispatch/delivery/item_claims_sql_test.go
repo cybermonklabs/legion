@@ -1,0 +1,53 @@
+package delivery
+
+import (
+	"io/fs"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+var claimTrigger = regexp.MustCompile(`(?m)^create trigger [^;]*;\n`)
+
+func TestTheItemClaimMigrationsHoldTheirRenderers(t *testing.T) {
+	t.Parallel()
+	up, down := ItemClaimSQL(), ItemClaimDownSQL()
+	dropped := regexp.MustCompile(`(?m)^drop trigger [^;]*;\n`)
+	for name, rendered := range map[string]string{
+		"20261226234600_pull_request_item_claims.up.sql":           claimTrigger.ReplaceAllString(up, ""),
+		"20261226234601_pull_request_item_claim_triggers.up.sql":   strings.Join(claimTrigger.FindAllString(up, -1), ""),
+		"20261226234600_pull_request_item_claims.down.sql":         dropped.ReplaceAllString(down, ""),
+		"20261226234601_pull_request_item_claim_triggers.down.sql": strings.Join(dropped.FindAllString(down, -1), ""),
+	} {
+		held, err := fs.ReadFile(store.Migrations(), "migrations/"+name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rendered == "" || !strings.Contains(string(held), rendered) {
+			t.Errorf("%s does not hold what its renderers give", name)
+		}
+	}
+}
+
+func TestTheItemClaimTriggersLockTheirTablesAndNoOther(t *testing.T) {
+	t.Parallel()
+	held, err := fs.ReadFile(store.Migrations(), "migrations/20261226234601_pull_request_item_claim_triggers.up.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tables := func(named *regexp.Regexp) []string {
+		var names []string
+		for _, found := range named.FindAllStringSubmatch(string(held), -1) {
+			names = append(names, found[1])
+		}
+		slices.Sort(names)
+		return slices.Compact(names)
+	}
+	locked, triggered := tables(regexp.MustCompile(`"public"\."(\w+)"`)), tables(regexp.MustCompile(`(?m)^create trigger [^;]*? on public\.(\w+)`))
+	if len(locked) == 0 || !slices.Equal(locked, triggered) {
+		t.Errorf("the migration locks %v and puts triggers on %v, want the same tables", locked, triggered)
+	}
+}
