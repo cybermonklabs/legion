@@ -1184,6 +1184,275 @@ if (binary) {
     }
   }, 60_000);
 
+  test("Skills pinned coverage: a closed live load does not erase a pinned hold", async () => {
+    const native = nativeFixture(binary);
+    try {
+      native.prepare();
+      native.finishLoad(openHost, 5);
+      const probe = skills("open-quiet", { host: openHost, issue: openVisitIssue });
+      const through = to - 60_000;
+      const holdDetail = "The fixture import is held.";
+      const results = [];
+      for (const coverage of [
+        { through: to, completeThrough: to, state: "complete", detail: null },
+        { through, completeThrough: through, state: "partial", detail: null },
+        { through, state: "partial", detail: holdDetail },
+      ] as const) {
+        const guards: string[] = [];
+        const client = await routeFixture(
+          (sql, params) => {
+            const rows = native.read(sql, params);
+            if (sql.includes("transcripts.load_starts")) guards.push(rows);
+            return rows;
+          },
+          async () => [{ ...coverage, source: "transcripts", host: openHost }]
+        );
+        try {
+          const body = success(
+            await client.get(probe.route, probe.selector),
+            client.generation,
+            sessionSkillsSchema.parse
+          );
+          expect(guards).toHaveLength(2);
+          const [before, after] = guards;
+          assert(before && after, "Expected both live guards to enumerate the selected host");
+          expect(JSON.parse(before)).toMatchObject({ host: openHost, open: 0 });
+          expect(after).toBe(before);
+          const pinned = body.receipt.coverage.find(
+            ({ source, host }) => source === "transcripts" && host === openHost
+          );
+          expect(pinned).toMatchObject({ state: coverage.state, through: date(coverage.through) });
+          results.push(body);
+        } finally {
+          await client.close();
+        }
+      }
+      const [complete, lag, held] = results;
+      assert(complete && lag && held);
+      for (const control of [complete, lag])
+        expect(control.sessions[0]).toMatchObject({ callsObserved: 0, offered: ["open-guide"] });
+      expect(held.sessions[0]).toMatchObject({ callsObserved: null, offered: null });
+      expect(selectedCoverage(held.receipt, "skill transcript loading", openHost)).toMatchObject({
+        state: "unknown",
+        detail: expect.stringContaining(holdDetail),
+      });
+    } finally {
+      native.close();
+    }
+  }, 60_000);
+
+  test("Workflow Skills cutoff: unproved visits report incomplete transcript coverage", async () => {
+    const native = nativeFixture(binary);
+    try {
+      native.prepare();
+      const client = await routeFixture(native.read);
+      try {
+        const request = workflow(emptyVisitIssue);
+        const list = async () =>
+          success(
+            await client.get(request.route, request.selector),
+            client.generation,
+            workflowSkillSessionsSchema.parse
+          );
+        const reasons = (receipt: Receipt) =>
+          receipt.coverage.filter(({ source }) => source.startsWith("workflow skill sessions "));
+        const empty = await list();
+        expect(empty.sessions).toEqual([]);
+        expect(reasons(empty.receipt)).toEqual([]);
+
+        const mappedId = "workflow-mapped";
+        native.addIssueLink(emptyVisitIssue, mappedId);
+        native.addVisit(emptyVisitIssue, mappedId);
+        const mapped = await list();
+        expect(mapped.sessions).toEqual([]);
+        expect(reasons(mapped.receipt)).toEqual([]);
+
+        const sessionId = "visit-at-observation";
+        native.addTranscript(sessionId, 3);
+        native.addVisit(emptyVisitIssue, sessionId);
+        const snapshot = native.census();
+        expect(
+          snapshot.sessions
+            .filter(([h, id]) => h === host && id === sessionId)
+            .map(([, , batch]) => batch)
+        ).toEqual([3]);
+        expect(snapshot.loads).toContainEqual([host, 3, to + 30 * 60_000]);
+        expect(
+          snapshot.visits.some(
+            ([key, , ids, at]) =>
+              key === emptyVisitIssue &&
+              Array.isArray(ids) &&
+              ids.includes(sessionId) &&
+              Number(at) > from &&
+              Number(at) < to
+          )
+        ).toBe(true);
+        const unproved = await list();
+        for (const direct of [
+          skills(sessionId, { issue: emptyVisitIssue, period: "window" }),
+          issueChildren(sessionId, { issue: emptyVisitIssue }),
+        ]) {
+          refusal(await client.get(direct.route, direct.selector), 404, "session_not_in_scope");
+        }
+
+        native.addTranscript(sessionId, 2);
+        const proved = await list();
+        expect(snapshot.loads).toContainEqual([host, 2, to + 30 * 60_000 - 1]);
+        expect(proved.sessions).toEqual([{ host, sessionId, role: "reviewer" }]);
+        expect(reasons(proved.receipt)).toEqual([]);
+
+        const missingId = "visit-without-import";
+        native.addVisit(emptyVisitIssue, missingId);
+        const physical = native.census();
+        expect(physical.sessions.some(([, id]) => id === missingId)).toBe(false);
+        expect(
+          physical.visits.some(
+            ([key, , ids]) =>
+              key === emptyVisitIssue && Array.isArray(ids) && ids.includes(missingId)
+          )
+        ).toBe(true);
+        const rowless = await list();
+        expect(rowless.sessions).toEqual(proved.sessions);
+        expect(unproved.sessions).toEqual([]);
+        expect(unproved.truncated).toBe(false);
+        const cutoffNotice = expect.objectContaining({
+          source: "workflow skill sessions loading",
+          host: null,
+          state: "partial",
+          detail: expect.stringMatching(/cutoff|before the selected generation/i),
+        });
+        expect([reasons(unproved.receipt), reasons(rowless.receipt)]).toEqual([
+          [cutoffNotice],
+          [cutoffNotice],
+        ]);
+      } finally {
+        await client.close();
+      }
+    } finally {
+      native.close();
+    }
+  }, 60_000);
+
+  test.each(["open", "closed before recheck", "empty preflight"] as const)(
+    "Workflow Skills host discovery: a late visit is covered when its load is %s",
+    async (mode) => {
+      const native = nativeFixture(binary);
+      try {
+        native.prepare();
+        const hasPreflight = mode !== "empty preflight";
+        if (hasPreflight) native.addVisit(emptyVisitIssue, "workflow-kept");
+        const guards: { hosts: string; rows: { host: string; open: number }[] }[] = [];
+        let discovered: string | undefined;
+        let during: Census | undefined;
+        const newBatch = 8;
+        const admitVisit = () => {
+          native.addVisit(emptyVisitIssue, "clean-root");
+          native.startLoad(cleanHost, newBatch);
+        };
+        const client = await routeFixture((sql, params) => {
+          const bindings = Object.fromEntries(params);
+          if (sql.includes("events.stage_visits_public") && bindings.limit === undefined) {
+            discovered = native.read(sql, params);
+            if (!hasPreflight) admitVisit();
+            return discovered;
+          }
+          if (sql.includes("transcripts.load_starts")) {
+            assert(bindings.hosts, "The guard needs explicit host bindings");
+            const rows = native.read(sql, params);
+            guards.push({
+              hosts: bindings.hosts,
+              rows: rows
+                .trim()
+                .split("\n")
+                .filter(Boolean)
+                .map((row) => JSON.parse(row)),
+            });
+            if (hasPreflight && guards.length === 1) admitVisit();
+            return rows;
+          }
+          assert(sql.includes("events.stage_visits_public"), "Expected the workflow evidence read");
+          assert(discovered !== undefined, "The evidence read must follow discovery");
+          during = native.census();
+          const rows = native.read(sql, params);
+          if (mode === "closed before recheck") native.finishLoad(cleanHost, newBatch);
+          return rows;
+        });
+        try {
+          const request = workflow(emptyVisitIssue);
+          const result = success(
+            await client.get(request.route, request.selector),
+            client.generation,
+            workflowSkillSessionsSchema.parse
+          );
+          assert(
+            discovered !== undefined && during,
+            "The test must observe discovery and evidence"
+          );
+          expect(discovered).not.toContain(cleanHost);
+          if (hasPreflight) expect(discovered).toContain(host);
+          expect(during.visits).toContainEqual([
+            emptyVisitIssue,
+            "step/clean-root",
+            ["clean-root"],
+            from + 5_000,
+          ]);
+          expect(during.starts.some(([h, batch]) => h === cleanHost && batch === newBatch)).toBe(
+            true
+          );
+          expect(during.loads.some(([h, batch]) => h === cleanHost && batch === newBatch)).toBe(
+            false
+          );
+          const sessions = [{ host: cleanHost, sessionId: "clean-root", role: "reviewer" }];
+          if (hasPreflight) sessions.push({ host, sessionId: "workflow-kept", role: "reviewer" });
+          expect(result.sessions).toEqual(sessions);
+
+          if (mode !== "closed before recheck") native.finishLoad(cleanHost, newBatch);
+          client.use(native.read);
+          const closed = success(
+            await client.get(request.route, request.selector),
+            client.generation,
+            workflowSkillSessionsSchema.parse
+          );
+          expect(closed.sessions).toEqual(sessions);
+          expect(
+            closed.receipt.coverage.some(
+              ({ source }) => source === "workflow skill sessions loading"
+            )
+          ).toBe(false);
+
+          expect(guards).toHaveLength(hasPreflight ? 2 : 1);
+          if (hasPreflight) {
+            expect(guards[0]?.hosts).toContain(host);
+            expect(guards[0]?.hosts).not.toContain(cleanHost);
+          }
+          const after = requireValue(guards.at(-1), "guard after the workflow evidence read");
+          expect(after.hosts).toContain(cleanHost);
+          if (hasPreflight) expect(after.hosts).toContain(host);
+          expect(after.rows).toContainEqual(
+            expect.objectContaining({
+              host: cleanHost,
+              open: mode === "closed before recheck" ? 0 : 1,
+            })
+          );
+          const reason = selectedCoverage(
+            result.receipt,
+            "workflow skill sessions loading",
+            cleanHost
+          );
+          expect(reason.state).toBe("partial");
+          expect(reason.detail).toMatch(
+            mode === "closed before recheck" ? /before/i : /load in progress/i
+          );
+        } finally {
+          await client.close();
+        }
+      } finally {
+        native.close();
+      }
+    },
+    60_000
+  );
+
   if (record)
     afterAll(async () => {
       if (recorded.size !== groups.length || !physical || !overlapPassed) {

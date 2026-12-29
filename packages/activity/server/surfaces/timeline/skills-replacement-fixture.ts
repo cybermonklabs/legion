@@ -444,6 +444,20 @@ export function nativeFixture(binary: string) {
     prepare: () => run(setup.join(";\n")),
     read: (sql: string, params: BoundParameters) => run(`${sql} FORMAT JSONEachRow`, params),
     census,
+    addVisit(key: string, id: string) {
+      run(insert("events.stage_visits_public", [visit(key, id, [id])]));
+    },
+    addIssueLink(key: string, id: string) {
+      run(insert("events.issue_sessions", [link(id, null, -1, 0, key)]));
+    },
+    addTranscript(id: string, batch: number) {
+      run(
+        [
+          insert("transcripts.sessions", [session(id, null, batch)]),
+          insert("events.session_batches", [[host, batch, id]]),
+        ].join(";\n")
+      );
+    },
     startLoad(onHost: string, batch: number) {
       run(insert("transcripts.load_starts", [[onHost, batch, utc(observedAt + 2)]]));
     },
@@ -563,7 +577,7 @@ export type Route = "skills" | "skill-subagents" | "workflow-skill-sessions";
 export type ReadSql = (sql: string, params: BoundParameters) => string | Promise<string>;
 
 /** Keep one published Timeline generation while changing only its local store snapshot. */
-export async function routeFixture(initialRead: ReadSql) {
+export async function routeFixture(initialRead: ReadSql, coverage = sources.coverage) {
   const model = openModel(":memory:", migrations);
   let read = initialRead;
   let failure: unknown;
@@ -595,7 +609,7 @@ export async function routeFixture(initialRead: ReadSql) {
   let stopActivity: (() => Promise<void>) | undefined;
   try {
     const generation = await model.refresh(
-      sources,
+      { ...sources, coverage },
       { from: aprilStart, to, observedAt },
       AbortSignal.timeout(10_000)
     );

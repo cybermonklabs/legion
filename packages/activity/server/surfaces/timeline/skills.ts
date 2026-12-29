@@ -262,24 +262,29 @@ export const workflowSkillSessionsQuery = `WITH ${visitEvidence},
     FROM (${issueLinks(["is_deleted"], visitKeys)})
   ),
   unmapped_visits AS (
-    SELECT s.host AS host, s.session_id AS sessionId, v.role AS role,
+    SELECT s.host AS host, v.session_id AS sessionId, v.role AS role,
+      (isNull(s.kept) OR empty(ifNull(s.host, ''))) AS transcript_unproved,
       (s.kept IS NOT NULL AND s.started_at < ${upper}
         AND (s.ended_at IS NULL OR s.ended_at >= ${lower})) AS in_window,
-      s.replaced AS replaced, ifNull(m.replaced, 0) AS issue_link_replaced
-    FROM (${sessionRowsAtCut(["started_at", "ended_at"], visitKeys)}) AS s
-    INNER JOIN visit_roles AS v ON s.session_id = v.session_id
-    LEFT JOIN visit_issue_links AS m ON s.host = m.host AND s.session_id = m.session_id
-    WHERE s.host != '' AND NOT ifNull(m.mapped, 0)
+      ifNull(s.replaced, 0) AS transcript_replaced, ifNull(m.replaced, 0) AS issue_link_replaced
+    FROM visit_roles AS v
+    LEFT JOIN (${sessionRowsAtCut(["started_at", "ended_at"], visitKeys)}) AS s
+      ON s.session_id = v.session_id
+    LEFT JOIN visit_issue_links AS m ON s.host = m.host AND v.session_id = m.session_id
+    WHERE NOT ifNull(m.mapped, 0)
   ),
   confirmed_visits AS (
     SELECT toString(host) AS host, sessionId, role FROM unmapped_visits
-    WHERE in_window AND NOT replaced AND NOT issue_link_replaced
+    WHERE in_window AND NOT transcript_unproved AND NOT transcript_replaced AND NOT issue_link_replaced
     ORDER BY sessionId, host LIMIT {limit:UInt32}
   )
-SELECT host, sessionId, role FROM confirmed_visits
+SELECT host, sessionId, role, toUInt8(0) AS replaced, toUInt8(0) AS transcriptUnproved
+FROM confirmed_visits
 UNION ALL
-SELECT '', '', NULL WHERE (SELECT count() FROM unmapped_visits
-  WHERE replaced OR (in_window AND issue_link_replaced)) > 0`;
+SELECT '', '', NULL,
+  toUInt8(countIf(transcript_replaced OR (in_window AND issue_link_replaced)) > 0),
+  toUInt8(countIf(transcript_unproved AND NOT transcript_replaced) > 0)
+FROM unmapped_visits`;
 
 export async function readWorkflowSkillSessions(
   store: StoreReader,
@@ -298,8 +303,15 @@ export async function readWorkflowSkillSessions(
     )
   );
   return {
-    rows: result.filter(({ host }) => host !== ""),
-    replaced: result.some(({ host }) => host === ""),
+    rows: result
+      .filter(({ host }) => host !== "")
+      .map(({ host, sessionId, role }) => ({
+        host,
+        sessionId,
+        role,
+      })),
+    replaced: result.some(({ replaced }) => replaced === 1),
+    transcriptUnproved: result.some(({ transcriptUnproved }) => transcriptUnproved === 1),
   };
 }
 
@@ -607,8 +619,14 @@ const skillHostLoadRow = z.object({
 type SkillHostLoads = ReadonlyMap<string, z.infer<typeof skillHostLoadRow>>;
 const workflowHostRow = z.object({ host: z.string().min(1), touched: flag });
 const workflowResultRow = z.union([
-  workflowSkillSessionSchema,
-  z.strictObject({ host: z.literal(""), sessionId: z.literal(""), role: z.null() }),
+  workflowSkillSessionSchema.extend({ replaced: z.literal(0), transcriptUnproved: z.literal(0) }),
+  z.strictObject({
+    host: z.literal(""),
+    sessionId: z.literal(""),
+    role: z.null(),
+    replaced: flag,
+    transcriptUnproved: flag,
+  }),
 ]);
 const transcriptStateSchema = z.enum(["present", "loading", "absent", "changed"]);
 const subagentRow = z.object({

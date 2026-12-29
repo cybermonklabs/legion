@@ -32,7 +32,7 @@ import {
   staleGeneration,
   withSelection,
 } from "../../selection";
-import { TranscriptObservationError } from "../../sources";
+import { TranscriptObservationError, transcriptCoverageDetails } from "../../sources";
 import type { SurfaceDependencies } from "../../surface-modules";
 import { TimelineRead } from "./read";
 import {
@@ -128,6 +128,9 @@ const hostLoadInProgress = "Host load in progress.";
 const childReplacement = "Later records may have replaced committed child links.";
 const workflowReplacement =
   "Later records may have replaced committed sessions named by workflow visits.";
+const workflowTranscriptUnproved =
+  "Some workflow visits have no transcript that can be verified at this generation's cutoff.";
+const workflowHostUnchecked = "This host's load was not checked before reading workflow sessions.";
 const childBatchesPending = "Some child transcript batches did not commit before this generation.";
 
 function skillCoverage(
@@ -192,13 +195,19 @@ function skillsRoute(
               ? read.checkSession(target.issue, target.host, target.session)
               : mappedSessionRole(read, target.issue, target.host, target.session);
           const mapped = selectedRole !== undefined;
-          const hostCoverage = subagents
-            ? model.db
-                .query<{ complete_through: number | null; detail: string | null }, [string]>(
-                  "SELECT complete_through, detail FROM coverage WHERE source = 'transcripts' AND host = ?"
-                )
-                .get(target.host)
-            : null;
+          const hostCoverage = model.db
+            .query<
+              {
+                through: number | null;
+                complete_through: number | null;
+                state: string;
+                detail: string | null;
+              },
+              [string]
+            >(
+              "SELECT through, complete_through, state, detail FROM coverage WHERE source = 'transcripts' AND host = ?"
+            )
+            .get(target.host);
           const receipt = read.coverage(
             mapped
               ? { issue: target.issue, host: target.host, sessionId: target.session }
@@ -235,6 +244,14 @@ function skillsRoute(
         hostCoverage,
         selectedHostCoverage,
       } = selectionRead;
+      const pinnedHoldDetail =
+        hostCoverage?.complete_through === null &&
+        (hostCoverage.state === "partial" ||
+          hostCoverage.through !== null ||
+          (hostCoverage.state === "unknown" &&
+            hostCoverage.detail === transcriptCoverageDetails.held))
+          ? hostCoverage.detail || transcriptCoverageDetails.held
+          : null;
       const scopeCut = {
         from,
         to,
@@ -339,13 +356,19 @@ function skillsRoute(
           param(context.url, "offset", z.string().regex(/^[0-9]{1,6}$/), false) ?? 0
         );
         const limit = 20;
-        const { rows, total, transcriptIssue, loading, replaced } = await readSkillSubagents(
-          store,
-          { ...cut, child: "", offset, limit },
-          context.signal
-        );
+        const {
+          rows,
+          total,
+          transcriptIssue: parentIssue,
+          loading,
+          replaced,
+        } = await readSkillSubagents(store, { ...cut, child: "", offset, limit }, context.signal);
         checkGeneration();
         const held = await hostLoadHeld();
+        const transcriptIssue =
+          (held || pinnedHoldDetail) && parentIssue?.source === "skill transcript absent"
+            ? null
+            : parentIssue;
         const hostCompleteThrough = hostCoverage?.complete_through ?? null;
         const hostLag =
           hostCompleteThrough !== null && hostCompleteThrough < to
@@ -353,7 +376,8 @@ function skillsRoute(
             : null;
         const hostDetail =
           hostCompleteThrough === null
-            ? (hostCoverage?.detail ??
+            ? (pinnedHoldDetail ??
+              hostCoverage?.detail ??
               "The store has no complete transcript coverage for this host.")
             : hostLag;
         const loadingDetail = [
@@ -364,7 +388,7 @@ function skillsRoute(
           .filter(Boolean)
           .join(" ");
         if (total === 0) {
-          if (transcriptIssue && !(held && transcriptIssue.source === "skill transcript absent"))
+          if (transcriptIssue)
             throw new HttpError(
               409,
               transcriptIssue.code,
@@ -373,7 +397,7 @@ function skillsRoute(
                 replaced ? childReplacement : null,
                 loading ? childBatchesPending : null,
                 held ? hostLoadInProgress : null,
-                hostLag,
+                hostDetail,
               ]
                 .filter(Boolean)
                 .join(" ")
@@ -412,8 +436,10 @@ function skillsRoute(
         period === "before" ? "before" : period === "window" ? "window" : "all"
       );
       checkGeneration();
-      const held = await hostLoadHeld();
-      const countIssue = held
+      const holdDetail = [pinnedHoldDetail, (await hostLoadHeld()) ? hostLoadInProgress : null]
+        .filter(Boolean)
+        .join(" ");
+      const countIssue = holdDetail
         ? {
             source:
               transcriptIssue?.source === "skill transcript changed"
@@ -423,13 +449,13 @@ function skillsRoute(
               transcriptIssue?.source === "skill transcript absent"
                 ? null
                 : transcriptIssue?.detail,
-              hostLoadInProgress,
+              holdDetail,
             ]
               .filter(Boolean)
               .join(" "),
           }
         : transcriptIssue;
-      if (held) {
+      if (holdDetail) {
         sessions[0].callsObserved = null;
         sessions[0].offered = null;
       }
@@ -437,7 +463,7 @@ function skillsRoute(
         receipt.coverage.push(
           skillCoverage(countIssue.source, target.host, countIssue.detail, "unknown")
         );
-      if (offerIssue && !held)
+      if (offerIssue && !holdDetail)
         receipt.coverage.push(
           skillCoverage(skillOfferInventoryUnknownSource, target.host, offerIssue, "unknown")
         );
@@ -480,36 +506,47 @@ function workflowSkillsRoute(
       }
       const visitHosts = await readWorkflowSkillHosts(store, selection, context.signal);
       checkGeneration();
-      const hosts = [
-        ...new Set([
-          ...receipt.coverage.flatMap(({ source, host }) =>
-            source === "transcripts" && host ? [host] : []
-          ),
-          ...visitHosts.map(({ host }) => host),
-        ]),
-      ].sort();
-      const loadsBefore = hosts.length
-        ? await readSkillHostLoads(store, hosts, observedAt, context.signal)
+      const hostsBefore = new Set([
+        ...receipt.coverage.flatMap(({ source, host }) =>
+          source === "transcripts" && host ? [host] : []
+        ),
+        ...visitHosts.map(({ host }) => host),
+      ]);
+      const loadsBefore = hostsBefore.size
+        ? await readSkillHostLoads(store, [...hostsBefore].sort(), observedAt, context.signal)
         : null;
       checkGeneration();
       const limit = 100;
-      const { rows, replaced } = await readWorkflowSkillSessions(
+      const { rows, replaced, transcriptUnproved } = await readWorkflowSkillSessions(
         store,
         selection,
         limit + 1,
         context.signal
       );
       checkGeneration();
-      if (loadsBefore) {
-        const loadsAfter = await readSkillHostLoads(store, hosts, observedAt, context.signal);
+      const hostsAfter = [...new Set([...hostsBefore, ...rows.map(({ host }) => host)])].sort();
+      if (hostsAfter.length) {
+        const loadsAfter = await readSkillHostLoads(store, hostsAfter, observedAt, context.signal);
         checkGeneration();
-        for (const host of hosts) {
-          if (skillHostLoadOverlaps(host, loadsBefore, loadsAfter))
+        for (const host of hostsAfter) {
+          const checkedBefore = loadsBefore !== null && hostsBefore.has(host);
+          const held = checkedBefore
+            ? skillHostLoadOverlaps(host, loadsBefore, loadsAfter)
+            : loadsAfter.get(host)?.open === 1;
+          if (held || !checkedBefore)
             receipt.coverage.push(
-              skillCoverage(workflowSkillSessionsLoadingSource, host, hostLoadInProgress)
+              skillCoverage(
+                workflowSkillSessionsLoadingSource,
+                host,
+                held ? hostLoadInProgress : workflowHostUnchecked
+              )
             );
         }
       }
+      if (transcriptUnproved)
+        receipt.coverage.push(
+          skillCoverage(workflowSkillSessionsLoadingSource, null, workflowTranscriptUnproved)
+        );
       if (replaced)
         receipt.coverage.push(
           skillCoverage(workflowSkillSessionsReplacedSource, null, workflowReplacement)

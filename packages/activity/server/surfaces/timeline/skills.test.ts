@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
-import { sessionSkillsSchema } from "../../../shared/skills";
+import { sessionSkillsSchema, skillSubagentsSchema } from "../../../shared/skills";
 import { createHandler } from "../../http";
 import { openModel } from "../../model";
+import { createSources } from "../../sources";
 import type { StoreReader } from "../../sources/store";
 import { StoreResponseError } from "../../sources/store";
 import type { CoverageRecord, Sources } from "../../sources/types";
@@ -293,6 +294,7 @@ const transcriptPages: Record<
 > = {
   "experiment-parent": { rows: [{ sessionId: "experiment-child", role: "runner" }], loading: true },
   loading: { rows: [{ sessionId: "retained-child", role: "runner" }] },
+  "missing-with-child": { rows: [{ sessionId: "retained-child", role: "runner" }] },
   "only-loading-parent": { rows: [], loading: true },
   "tree-root": { rows: [{ sessionId: "tree-child", role: "runner" }] },
   "tree-child": { rows: [{ sessionId: "tree-grandchild", role: "tester" }], loading: true },
@@ -324,7 +326,13 @@ const routeStore: StoreReader = async function* (sql, params, decode, signal) {
   if (sql === workflowSkillSessionsQuery) {
     const visitHost = workflowVisitHosts[session];
     if (visitHost && params.issue === target.issue && (!host || host === visitHost))
-      yield decode({ host: visitHost, sessionId: session, role: "reviewer" });
+      yield decode({
+        host: visitHost,
+        sessionId: session,
+        role: "reviewer",
+        replaced: 0,
+        transcriptUnproved: 0,
+      });
     return;
   }
   expect(host).toBe(workflowVisitHosts[session] ?? target.host);
@@ -429,6 +437,7 @@ async function withSkillRoutes(
       for (const sessionId of [
         "experiment-parent",
         "missing",
+        "missing-with-child",
         "invalidated",
         "loading",
         "loading-empty",
@@ -453,6 +462,7 @@ async function withSkillRoutes(
       for (const sessionId of [
         ...mapped,
         "experiment-parent",
+        "missing-with-child",
         "only-loading-parent",
         "loading-empty",
         "quiet-experiment",
@@ -545,6 +555,151 @@ test("Skills distinguishes a committed transcript with no calls from an unavaila
       );
     }
   });
+});
+
+test.each([
+  { name: "no import has started", heldSince: null },
+  { name: "the first import is held", heldSince: target.to - 1 },
+])("Skills carries the cause when $name", async ({ heldSince }) => {
+  const sources = createSources({}, async function* (_sql, _params, decode) {
+    yield decode({
+      host: target.host,
+      loaded: null,
+      classified: null,
+      heldSince,
+      aboveCut: 0,
+      invalidations: 0,
+      unverifiedIssueLinks: 0,
+    });
+  });
+  const coverage = (
+    await sources.coverage({ ...target, previous: null }, new AbortController().signal)
+  ).find(({ source }) => source === "transcripts");
+  expect(coverage).toMatchObject({ host: target.host, through: null });
+  await withSkillRoutes(async (get) => {
+    const response = await get("skills", "missing");
+    expect(response.status).toBe(200);
+    const { receipt, sessions } = sessionSkillsSchema.parse(await response.json());
+    expect(sessions[0]).toMatchObject({ callsObserved: null, offered: null });
+    expect(receipt.coverage).toContainEqual(
+      expect.objectContaining({
+        source: heldSince === null ? "skill transcript absent" : "skill transcript loading",
+        host: target.host,
+        state: "unknown",
+      })
+    );
+
+    const changed = await get("skills", "invalidated");
+    expect(changed.status).toBe(200);
+    const reset = sessionSkillsSchema.parse(await changed.json());
+    expect(reset.sessions[0]).toMatchObject({ callsObserved: null, offered: null, reads: [] });
+    expect(reset.receipt.coverage).toContainEqual(
+      expect.objectContaining({
+        source: "skill transcript changed",
+        host: target.host,
+        state: "unknown",
+      })
+    );
+  }, coverage);
+});
+
+test("Skills reports an unknown count for a first import held without a certified boundary", async () => {
+  const detail = "The fixture's first import is held.";
+  await withSkillRoutes(
+    async (get) => {
+      const response = await get("skills", "silent");
+      expect(response.status).toBe(200);
+      const { receipt, sessions } = sessionSkillsSchema.parse(await response.json());
+      expect(sessions[0]).toMatchObject({ callsObserved: null, offered: null });
+      expect(receipt.coverage).toContainEqual(
+        expect.objectContaining({
+          source: "skill transcript loading",
+          host: target.host,
+          state: "unknown",
+          detail: expect.stringContaining(detail),
+        })
+      );
+    },
+    { source: "transcripts", host: target.host, state: "partial", through: null, detail }
+  );
+});
+
+test("Skills keeps a first import unknown when its stored diagnostic is unfamiliar", async () => {
+  await withSkillRoutes(
+    async (get) => {
+      const response = await get("skills", "loading", { period: "window" });
+      expect(response.status).toBe(200);
+      const { receipt, sessions } = sessionSkillsSchema.parse(await response.json());
+      expect(sessions[0].callsObserved).toBeNull();
+      expect(receipt.coverage).toContainEqual(
+        expect.objectContaining({
+          source: "skill transcript loading",
+          host: target.host,
+          state: "unknown",
+        })
+      );
+    },
+    {
+      source: "transcripts",
+      host: target.host,
+      through: null,
+      state: "unknown",
+      detail: "An unfamiliar fixture diagnostic.",
+    }
+  );
+});
+
+test("Skills keeps the committed count when the pinned hold belongs to a different host", async () => {
+  await withSkillRoutes(
+    async (get) => {
+      const response = await get("skills", "silent");
+      expect(response.status).toBe(200);
+      const { sessions } = sessionSkillsSchema.parse(await response.json());
+      expect(sessions[0].callsObserved).toBe(0);
+    },
+    {
+      source: "transcripts",
+      host: heldWorkflowHost,
+      state: "partial",
+      through: target.to - 1,
+      detail: "The other fixture host is held.",
+    }
+  );
+});
+
+test("Skills child lists report a pinned hold when the mapped parent's transcript is missing", async () => {
+  const scope = { experiment: "trial" };
+  await withSkillRoutes(async (get) => {
+    const response = await get("skill-subagents", "missing", scope);
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ error: { code: "skill_transcript_absent" } });
+  });
+
+  const detail = "The fixture import is held while the parent is remapped.";
+  await withSkillRoutes(
+    async (get) => {
+      const empty = await get("skill-subagents", "missing", scope);
+      const populated = await get("skill-subagents", "missing-with-child", scope);
+      expect(empty.status).toBe(409);
+      expect(populated.status).toBe(200);
+      const list = skillSubagentsSchema.parse(await populated.json());
+      expect(list.subagents).toEqual([{ sessionId: "retained-child", role: "runner" }]);
+      expect(list.total).toBe(1);
+      expect(
+        list.receipt.coverage.find(
+          ({ source, host }) => source === "skill subagents loading" && host === target.host
+        )
+      ).toMatchObject({ state: "partial", detail: expect.stringContaining(detail) });
+      expect([
+        await empty.json(),
+        list.receipt.coverage.some(({ source }) => source === "skill transcript absent"),
+      ]).toEqual([
+        { error: { code: "skill_subagents_loading", message: expect.stringContaining(detail) } },
+        false,
+      ]);
+    },
+    { source: "transcripts", host: target.host, state: "partial", through: target.to - 1, detail }
+  );
 });
 
 test.each([undefined, "window", "before"])(

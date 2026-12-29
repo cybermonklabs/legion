@@ -18,7 +18,8 @@ When the count is `null`, one skill coverage entry names the selected host and g
 
 - `skill transcript loading` means a retained session row, or a call row in the requested evidence period, belongs to a batch outside the commit cutoff.
   An earlier pending call makes the default request incomplete because the default includes earlier skill evidence.
-  It also means a host load was active during the read, as shown by `Host load in progress.` in the detail.
+  It also covers a load held in the selected generation or active during the read.
+  A load that closes after the generation was published still leaves that generation's count and offer inventory unknown.
 
 - `skill transcript changed` means a reset is visible in a batch outside the cutoff or the transcript was invalidated at or after the cutoff.
 
@@ -52,10 +53,10 @@ The `skill subagents replaced` coverage entry reports that the list could be mis
 For either source, a missing host import boundary or a boundary before `to` leaves the list incomplete.
 A boundary at `to` covers the window.
 When host coverage is incomplete or a child batch is pending, verified children stay visible with a `skill subagents loading` entry.
-A partial experiment list also carries the parent's transcript reason when its own transcript is unavailable.
-An open host load can leave an authorized list incomplete while its confirmed links stay visible.
+A partial experiment list carries the parent's transcript reason when the store can establish it.
+A load held in the selected generation or active during the read makes a missing parent transcript unprovable.
 When an incomplete list has no confirmed children, the route returns HTTP 409 without a total.
-A parent transcript refusal takes precedence, and the detail can name other causes that affect the list.
+A parent transcript refusal takes precedence when its reason is established, and the detail can name other causes that affect the list.
 The error code is `skill_subagents_replaced` for replacement uncertainty and `skill_subagents_loading` for other incomplete child coverage.
 To open a descendant, supply its immediate parent from the list.
 The endpoints follow verified links on the selected host to a direct member of the selected issue or experiment.
@@ -69,7 +70,9 @@ An issue or experiment outside the selected scope gets its own 404 error.
 
 The issue inspector's **Workflow skills** tab finds sessions named in the issue's workflow visits.
 It finds sessions with verified committed transcripts that are outside the issue session map.
-It keeps confirmed entries with a coverage notice when the store cannot prove a visit's transcript or its issue-map status at the cutoff, or when an authorized host has a load in progress.
+It keeps confirmed entries and gives a coverage notice when the store cannot prove a visit's transcript or issue-map status at the cutoff.
+Only transcript batches committed before the cutoff can establish an entry.
+The list also reports a host load that overlaps the evidence read, or a host in the result whose load could only be checked after the read.
 An unproved visit cannot establish an ancestry anchor.
 
 ## Read grammar

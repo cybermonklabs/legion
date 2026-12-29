@@ -297,7 +297,9 @@ function SkillEvidence({
           <strong className={tones.unknown}>
             {transcriptIssue || hostState === "unknown" ? "Unknown." : "Partial coverage."}
           </strong>{" "}
-          {[transcriptIssue, hostIssue].filter(Boolean).join(" ")}
+          {hostIssue && transcriptIssue?.includes(hostIssue)
+            ? transcriptIssue
+            : [transcriptIssue, hostIssue].filter(Boolean).join(" ")}
         </p>
       ) : reads.length === 0 && callsObserved === 0 ? (
         <p role="status" aria-label="Skill read coverage" data-state="empty">
