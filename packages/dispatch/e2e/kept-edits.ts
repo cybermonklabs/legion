@@ -232,6 +232,28 @@ export async function pendingEditRows(page: Page, artifactId: string): Promise<P
   }));
 }
 
+export function rowsOnALostHistory(id: string, texts: readonly string[]): StoredEditRow[] {
+  const doc = new Y.Doc();
+  doc.clientID = 4_000_000_011;
+  const paragraph = new Y.XmlElement("paragraph");
+  doc.getXmlFragment("prosemirror").insert(0, [paragraph]);
+  const line = new Y.XmlText();
+  paragraph.insert(0, [line]);
+  line.insert(0, "A history no store holds. ");
+  return texts.map((text, index) => {
+    const before = Y.encodeStateVector(doc);
+    line.insert(line.length, text);
+    return {
+      artifactId: keptKey(id),
+      at: Date.now(),
+      clientId: doc.clientID,
+      login: "alice",
+      seq: index + 1,
+      update: [...Y.encodeStateAsUpdate(doc, before)],
+    };
+  });
+}
+
 export function olderBuildCopies(
   id: string,
   rows: readonly StoredEditRow[],
@@ -335,13 +357,11 @@ export async function typeRows(page: Page, id: string, text: string): Promise<St
  *  so tabs whose rows must stay unsent each open before any of them types. */
 export async function openedOffline(
   context: BrowserContext,
-  document: SavedEditDocument,
-  online: (page: Page) => Promise<void> = async () => {}
+  document: SavedEditDocument
 ): Promise<{ page: Page; type: (text: string) => Promise<StoredEditRow[]> }> {
   const page = await context.newPage();
   const transport = await documentTransport(page);
   await openWritable(page, document);
-  await online(page);
   transport.hold();
   await transport.sever();
   return { page, type: (text) => typeRows(page, document.id, text) };
