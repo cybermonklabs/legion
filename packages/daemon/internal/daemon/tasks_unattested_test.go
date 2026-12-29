@@ -73,7 +73,11 @@ Integrate the work.
 
 func newTypedPlanRig(t *testing.T) (*tasksRig, *dispatch.HTTPClient) {
 	t.Helper()
-	nats := workflowNATS(t)
+	return newTypedPlanRigOn(t, workflowNATS(t))
+}
+
+func newTypedPlanRigOn(t *testing.T, nats string) (*tasksRig, *dispatch.HTTPClient) {
+	t.Helper()
 	proof := newLiveProofOn(t, nats)
 	r := newTasksPodRig(t, &proof, false)
 	board := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: nats, github: r.githubURL})

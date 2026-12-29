@@ -329,6 +329,10 @@ func (s *server) stopSelectedTask(w http.ResponseWriter, r *http.Request, req Ta
 			s.writeFailure(w, r, http.StatusForbidden, "GRANT_REVOKED", grantRevoked)
 			return true
 		}
+		if slot.Attempt != "" {
+			s.writeAnswer(w, r, AnswerEmptyObject, http.StatusOK, EmptyResponse{})
+			return true
+		}
 		closed, err := client.CloseTaskRelease(ctx, req.Issue, slot.Key, dispatch.TaskReleaseClose{
 			TeamRun: slot.TeamRun, Attempt: slot.Attempt,
 		})
