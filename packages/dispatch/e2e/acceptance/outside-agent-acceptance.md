@@ -132,7 +132,7 @@ The tailnet leg does these steps, in this order:
    `OUTSIDE_PEER_AGENT_FILES` names, default `config.yml models.yml agent.db`, out of
    `OUTSIDE_PEER_AGENT_DIR`, default `~/.omp/agent`), the box's `AGENT_SECRETS_*` settings with its
    sign-in directory pinned, the variables `OUTSIDE_PEER_ENV` names, no `OUTSIDE_*` variable, no
-   built-in tool (`--no-tools`), and only the envoy extension (`dist/envoy.js`) of the plugin
+   built-in tool (`--tools=` and `PI_AUTO_QA=0`), and only the envoy extension (`dist/envoy.js`) of the plugin
    `OUTSIDE_PEER_PLUGIN_DIR` names (default this checkout's `packages/pi-envoy`, built). Sending an
    Envoy message is all it can do. On a local stack with no model, `OUTSIDE_PEER=probe` runs the
    scripted peer (`outside-agent-probe.ts peer`) instead; only with `OUTSIDE_ALLOW_HTTP=1`. It also
