@@ -30,7 +30,9 @@ const (
 	// listingLookback.
 	//
 	// Its value, the longest backoff and three sweep intervals, holds the whole-bucket read to one
-	// sweep in a little over an hour for as long as the back-fills land (indexKey).
+	// sweep in a little over an hour for as long as the back-fills land (indexKey). It is also how
+	// long an open delivery whose record names an index entry that no sweep reads, one that is
+	// missing or older than the sweeps' window, can wait to be indexed again.
 	Lookback = maxBackoff + 3*Interval
 
 	retention       = 72 * time.Hour
@@ -376,14 +378,14 @@ func (s *Sweeper) Sweep(ctx context.Context) (Report, error) {
 		s.settleVoid(ctx, now)
 		holdRevision = 0
 	}
-	filled, err := s.backfillIndex(now, olderBuild)
+	filled, err := s.backfillIndex(floor, now, false, olderBuild)
 	if err != nil {
 		return Report{}, err
 	}
 	if !filled {
 		run.report.Complete = false
 	}
-	unlisted, indexEntries, err := s.openDue(floor, now)
+	unlisted, indexEntries, err := s.openDue(floor, now, false)
 	run.report.IndexEntries = indexEntries
 	if err != nil {
 		run.keepProgress()
@@ -445,7 +447,7 @@ func (s *Sweeper) stoppedAtLimit(ctx context.Context, report *Report, err error)
 	return true
 }
 
-func (s *Sweeper) decide(ctx context.Context, candidate deliveryCandidate, delivered bool, now time.Time, late func(context.Context) context.Context, answers answerWindow) (Decision, bool, error) {
+func (s *Sweeper) decide(ctx context.Context, candidate deliveryCandidate, delivered bool, now time.Time, late func(context.Context) context.Context, answers answerWindow, dryRun bool) (Decision, bool, error) {
 	newest := candidate.attempt
 	guid := newest.GUID
 	decision := Decision{
@@ -469,8 +471,10 @@ func (s *Sweeper) decide(ctx context.Context, candidate deliveryCandidate, deliv
 	if current.InFlight {
 		if s.now().Before(current.claimEndsAt()) {
 			decision.Outcome = ClaimedElsewhere
-			if err := s.indexClaimEnd(guid, current, now); err != nil {
-				return decision, false, err
+			if !dryRun {
+				if err := s.indexClaimEnd(guid, current, now); err != nil {
+					return decision, false, err
+				}
 			}
 			return decision, false, nil
 		}
@@ -491,7 +495,7 @@ func (s *Sweeper) decide(ctx context.Context, candidate deliveryCandidate, deliv
 	first := firstDeliveredAt(current, candidate.first)
 	if delivered {
 		decision.Outcome = Delivered
-		if revision != 0 {
+		if revision != 0 && !dryRun {
 			next := current
 			next.Delivered = true
 			next.FirstDeliveredAt = first
@@ -507,32 +511,37 @@ func (s *Sweeper) decide(ctx context.Context, candidate deliveryCandidate, deliv
 	}
 	if !s.now().Before(first.Add(retention)) {
 		decision.Outcome = Expired
-		next := current
-		next.FirstDeliveredAt = first
-		if err := s.expire(guid, next, time.Time{}, revision, now, decision, "GitHub keeps a delivery 72 hours"); err != nil {
-			return decision, false, err
+		if !dryRun {
+			next := current
+			next.FirstDeliveredAt = first
+			if err := s.expire(guid, next, time.Time{}, revision, now, decision, "GitHub keeps a delivery 72 hours"); err != nil {
+				return decision, false, err
+			}
 		}
 		return decision, false, nil
 	}
 	answeredFailed := decision.unseen && newest.ID > current.Delivery.ID
-	readBackFoundNone, markedAt := false, current.Unanswered
+	retryWithoutAnswer, markedAt := false, current.Unanswered
 	if !since.IsZero() && (answeredFailed || !now.Before(current.NextAttemptAt) || !current.unanswered()) {
+		outsideManualWindow := answers.manualOpen && answers.newest && !now.Before(current.NextAttemptAt) &&
+			later(current.LastAttemptAt, since).Before(answers.low)
 		switch {
 		case answeredFailed:
 			current.Awaiting, current.Unanswered = time.Time{}, time.Time{}
-		case !answers.covers(current.LastAttemptAt), !now.Before(current.NextAttemptAt) && !answers.reachedBack(since, current.NextAttemptAt):
+		case !outsideManualWindow && (!answers.covers(current.LastAttemptAt) ||
+			!now.Before(current.NextAttemptAt) && !answers.reachedBack(since, current.NextAttemptAt)):
 			decision.held = true
 			return decision, false, nil
 		case now.Before(current.NextAttemptAt):
 			current.Awaiting, current.Unanswered = since, answers.at
 		default:
-			readBackFoundNone = true
+			retryWithoutAnswer = true
 			current.Awaiting, current.Unanswered = time.Time{}, time.Time{}
 		}
 		current.Seen = max(current.Seen, current.Delivery.ID)
 		seenStored = false
 	}
-	if revision != 0 && current.Pending == "" {
+	if !dryRun && revision != 0 && current.Pending == "" {
 		indexed, written, err := s.writeRecord(guid, &current, revision, now)
 		if err != nil {
 			return decision, false, err
@@ -543,11 +552,15 @@ func (s *Sweeper) decide(ctx context.Context, candidate deliveryCandidate, deliv
 	}
 	if now.Before(current.NextAttemptAt) {
 		decision.Outcome = Waiting
-		if !seenStored && revision != 0 {
+		if !dryRun && !seenStored && revision != 0 {
 			if _, _, err := s.writeRecord(guid, &current, revision, now); err != nil {
 				return decision, false, err
 			}
 		}
+		return decision, false, nil
+	}
+	if dryRun {
+		decision.Outcome = WouldRedeliver
 		return decision, false, nil
 	}
 
@@ -564,7 +577,7 @@ func (s *Sweeper) decide(ctx context.Context, candidate deliveryCandidate, deliv
 		return decision, false, nil
 	}
 	unsent := current
-	if readBackFoundNone {
+	if retryWithoutAnswer {
 		unsent.Awaiting, unsent.Unanswered = since, markedAt
 	}
 	if err := s.owe(ctx, guid, claim.ClaimedAt); err != nil {

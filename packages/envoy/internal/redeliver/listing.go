@@ -175,6 +175,8 @@ type sweepRun struct {
 	ctx             context.Context
 	now             time.Time
 	report          Report
+	manual          bool
+	dryRun          bool
 	requests        int
 	queue           []deliveryCandidate
 	queued          map[string]int
@@ -253,9 +255,21 @@ func (r *sweepRun) maxListingPages() int {
 	return defaultListingPages
 }
 
+func (r *sweepRun) listingBudgetFloor(limit int64) int64 {
+	if r.manual {
+		return limit / 5
+	}
+	return budgetFloor(limit)
+}
+
 func (r *sweepRun) budgetHalted() bool {
 	rate := r.report.AppRate
-	if !underBudgetFloor(rate) {
+	floor := r.listingBudgetFloor(rate.Limit)
+	belowFloor := underBudgetFloor(rate)
+	if r.manual {
+		belowFloor = rate.HasRemaining && rate.Remaining < floor
+	}
+	if !belowFloor {
 		return false
 	}
 	if !r.report.BudgetStop {
@@ -266,8 +280,10 @@ func (r *sweepRun) budgetHalted() bool {
 		}
 		r.s.Logger.Warn("webhook redelivery sweep stopped short of the App's budget floor, leaving the rest to the App's other calls; the next sweep takes up where it stopped",
 			append(r.s.hookAttrs(), "rate_resource", rate.Resource, "rate_limit", rate.Limit, "rate_remaining", rate.Remaining,
-				"floor", budgetFloor(rate.Limit), "until", until.UTC().Format(time.RFC3339))...)
-		r.s.holdForBudget(r.ctx, until)
+				"floor", floor, "until", until.UTC().Format(time.RFC3339))...)
+		if !r.dryRun {
+			r.s.holdForBudget(r.ctx, until)
+		}
 	}
 	return true
 }
@@ -291,16 +307,16 @@ func (s *Sweeper) holdForBudget(_ context.Context, until time.Time) {
 
 func (r *sweepRun) discoveryCapped() bool {
 	rate := r.report.AppRate
-	return len(r.queue)+len(r.decided) >= r.maxDecisions() ||
-		rate.HasRemaining && rate.Remaining-budgetFloor(rate.Limit)+1 <= int64(min(r.ready+len(r.due), r.maxRequests()))
+	return !r.manual && len(r.queue)+len(r.decided) >= r.maxDecisions() ||
+		!r.dryRun && rate.HasRemaining && rate.Remaining-r.listingBudgetFloor(rate.Limit)+1 <= int64(min(r.ready+len(r.due), r.maxRequests()))
 }
 
 func (r *sweepRun) atPageCap() bool {
-	return r.report.ListingRequests >= r.maxListingPages()
+	return (!r.manual || r.s.MaxListingPages > 0) && r.report.ListingRequests >= r.maxListingPages()
 }
 
 func (r *sweepRun) atBacklogShare(seg segment) bool {
-	return len(r.owed) > 0 && (seg.head || seg.answers) && r.report.ListingRequests >= max(1, r.maxListingPages()/2)
+	return !r.manual && len(r.owed) > 0 && (seg.head || seg.answers) && r.report.ListingRequests >= max(1, r.maxListingPages()/2)
 }
 
 func (r *sweepRun) resume(held listingProgress) {
@@ -352,6 +368,10 @@ func (r *sweepRun) readListing(head segment, due []openRecord, heldAnswers answe
 
 func (r *sweepRun) read(seg segment) (limited bool, err error) {
 	link := seg.from
+	status := seg.status()
+	if r.manual {
+		status = ""
+	}
 	if seg.answers {
 		r.answersRead, r.answersStop = false, link
 	}
@@ -387,7 +407,7 @@ func (r *sweepRun) read(seg segment) (limited bool, err error) {
 		if seg.answers {
 			r.report.AnswerRequests++
 		}
-		page, err := r.s.GitHub.DeliveryPage(r.ctx, seg.status(), link)
+		page, err := r.s.GitHub.DeliveryPage(r.ctx, status, link)
 		if r.s.stoppedAtLimit(r.ctx, &r.report, err) {
 			return true, nil
 		}
@@ -425,6 +445,9 @@ func (r *sweepRun) read(seg segment) (limited bool, err error) {
 		if ended {
 			if seg.head {
 				r.headLast = link
+				if r.manual && !r.unfinished {
+					r.answers = answerWindow{newest: true, at: r.now, back: r.now, low: seg.bound}
+				}
 			}
 			return false, nil
 		}
@@ -438,6 +461,10 @@ func (r *sweepRun) listingFailed(seg segment, err error) error {
 
 func (r *sweepRun) decidePage(attempts []githubapp.Delivery, seg segment) (reached, finished, limited bool, err error) {
 	failed := map[string]int{}
+	var okHere map[string]bool
+	if r.manual {
+		okHere = make(map[string]bool)
+	}
 	var failures []deliveryCandidate
 	var redelivered []string
 	order := fromBacklog
@@ -453,6 +480,9 @@ func (r *sweepRun) decidePage(attempts []githubapp.Delivery, seg segment) (reach
 		r.report.DeliveriesInWindow++
 		guid := attempt.GUID
 		if attempt.Status == "OK" {
+			if r.manual {
+				okHere[guid] = true
+			}
 			_, awaited := r.awaiting[guid]
 			if (attempt.Redelivery || awaited) && !r.delivered[guid] {
 				r.delivered[guid] = true
@@ -476,7 +506,7 @@ func (r *sweepRun) decidePage(attempts []githubapp.Delivery, seg segment) (reach
 		if r.decided[guid] {
 			continue
 		}
-		if r.delivered[guid] {
+		if r.delivered[guid] || okHere[guid] {
 			left, limited, err := r.act(candidate, true)
 			if limited || err != nil {
 				return reached, false, limited, err
@@ -528,7 +558,7 @@ func (r *sweepRun) discover(candidate deliveryCandidate) (left bool, err error) 
 	live := current.InFlight && r.s.now().Before(current.claimEndsAt())
 	newestUnclaimed := candidate.attempt.ID > current.Delivery.ID &&
 		!current.InFlight && current.LastAttemptAt.IsZero() && current.Attempts+current.Refusals == 0 && current.Seen == 0
-	if !current.closed() && (!current.open() || candidate.first.Before(first) || newestUnclaimed) {
+	if !r.dryRun && !current.closed() && (!current.open() || candidate.first.Before(first) || newestUnclaimed) {
 		if live {
 			r.report.Complete, left = false, true
 		} else {
@@ -644,8 +674,18 @@ func (r *sweepRun) act(candidate deliveryCandidate, delivered bool) (left, limit
 	if below != nil && below.past {
 		late = r.lateContext
 	}
-	decision, requested, err := r.s.decide(r.ctx, candidate, delivered, r.now, late, r.answers)
+	answers := r.answers
+	answers.manualOpen = r.manual && r.due[guid]
+	decision, requested, err := r.s.decide(r.ctx, candidate, delivered, r.now, late, answers, r.dryRun)
 	if decision.held {
+		if r.manual {
+			r.report.Complete = false
+		}
+		if r.dryRun {
+			decision.Outcome = Waiting
+			r.report.Decisions = append(r.report.Decisions, decision)
+			return false, false, nil
+		}
 		delete(r.decided, guid)
 		return false, false, nil
 	}
@@ -774,7 +814,14 @@ func (r *sweepRun) dropProgress() {
 }
 
 func (r *sweepRun) saveProgress() {
-	key := r.s.key(progressKey)
+	if r.dryRun {
+		return
+	}
+	name := progressKey
+	if r.manual {
+		name = sinceProgressKey
+	}
+	key := r.s.key(name)
 	var err error
 	if r.progress.held() {
 		var value []byte

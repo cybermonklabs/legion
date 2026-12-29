@@ -111,7 +111,8 @@ Dispatch reads a body-free receipt for every copy from `ENVOY_CI_RECEIPTS`, whic
 A receipt names its copy by sequence and by the epoch of the `ENVOY_CI_COPIES` stream that holds it: the stream's creation time in Unix microseconds.
 The listener takes the epoch before it publishes the copy, and after the stream acknowledges the copy it asks the stream's leader for the epoch again.
 It stores the receipt only when that answer is the epoch it took before the publish.
-When the answer is another epoch or no stream, or the read fails, the delivery gets a 503 and that attempt stores no receipt; `envoy-dispatch redeliver-webhooks` asks GitHub to send failed deliveries again.
+When the answer is another epoch or no stream, or the read fails, the delivery gets a 503 and that attempt stores no receipt.
+Use `envoy-listener redeliver-webhooks --since 72h` to ask GitHub to send failed deliveries again.
 
 This check has a limit after a recreation.
 A reply to a stream delete is evidence only about the server that sent it: a member that sees no group leader can send it, and so can the metadata leader when every peer of the group is offline, and nothing retires every former replica.
@@ -596,6 +597,7 @@ The session's subscription then ends in the agent's own program, or a person uns
 
 A request has no time limit and nobody can take it back, so it also ends a subscription that the agent makes before its program acts.
 Until the report, the subscriber lists show the session with `unsubscribe_requested: true`, also where Envoy's records name none of the topics any more, for as long as Envoy knows the session.
+A reader who may not see a session, by the rule of the agents list, gets its row with no title and no state, and with `last_seen` the time of its newest open request, or 0 where it has none.
 A `subscription.removed` event without `reported: true` is a request too, and no sign that the agent has stopped.
 
 ## Topics and subscriptions

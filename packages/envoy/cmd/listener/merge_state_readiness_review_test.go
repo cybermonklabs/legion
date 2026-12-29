@@ -3,12 +3,14 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"log/slog"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/mergestate"
 	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type rereviewReadyGitHub struct{ calls int }
@@ -69,12 +71,15 @@ func TestRereviewReadinessGapMustRefreshStanding(t *testing.T) {
 			subs := &mergeStateSubscribers{}
 			subs.set(registry)
 			listener := &mergestate.Listener{Bucket: bucket, Subscribers: subs, Publisher: client, Now: func() time.Time { return now }}
-			gate := &mergeStateReadiness{}
+			gate := newMergeStateReadiness()
+			open := func() {
+				gate.open(t.Context(), listener, func(context.Context) error { return nil }, slog.Default())
+			}
 			start := func() {
 				ctx, cancel := context.WithCancel(t.Context())
 				defer cancel()
 				logger := slog.New(slog.NewTextHandler(rereviewReadyLog{cancel: cancel}, nil))
-				gate.run(ctx, listener, func(context.Context) error { return nil }, logger)
+				gate.run(ctx, logger)
 			}
 			retained := func() mergestate.Record {
 				t.Helper()
@@ -89,7 +94,7 @@ func TestRereviewReadinessGapMustRefreshStanding(t *testing.T) {
 				return r
 			}
 			if readyBeforeTrigger {
-				start()
+				open()
 			}
 			before := retained().OwedSeq
 			body := map[string]any{"action": "synchronize", "repository": map[string]any{"owner": map[string]any{"login": "acme"}, "name": "widgets"}, "pull_request": map[string]any{"state": "open", "number": float64(7), "head": map[string]any{"sha": "new-head"}, "base": map[string]any{"ref": "main"}}}
@@ -115,8 +120,9 @@ func TestRereviewReadinessGapMustRefreshStanding(t *testing.T) {
 				if retained().Owed {
 					t.Fatal("not-ready adapter unexpectedly recorded the trigger")
 				}
-				start()
+				open()
 			}
+			start()
 			if err := listener.Scan(); err != nil {
 				t.Fatal(err)
 			}
@@ -159,6 +165,124 @@ func TestMergeStateNotReadyKeepsWebhooksServing(t *testing.T) {
 			err := gate.Observe(t.Context(), "", tc.event, body)
 			if err != nil {
 				t.Fatalf("webhook while the merge-state store is opening: %v", err)
+			}
+		})
+	}
+}
+
+func TestAStandbyRefreshesTheDeliveriesItTookBeforeItsStoreOpened(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name     string
+		delivery bool
+		opening  bool
+	}{
+		{name: "a delivery answered before the open", delivery: true},
+		{name: "a delivery answered while the store opens", delivery: true, opening: true},
+		{name: "no delivery before the open"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			client := setupTestNATS(t)
+			registry, err := store.Open(t.Context(), client.Connection(), store.WithReplicas(1))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := registry.WaitForCacheReady(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			pull := mergestate.PullRequest{Owner: "acme", Repo: "widgets", Number: "7"}
+			if _, err := registry.Upsert(store.Interest{SessionID: "s1", MachineID: "m1"}, []string{mergestate.Topic(pull)}); err != nil {
+				t.Fatal(err)
+			}
+			if err := mergestate.Open(t.Context(), client, 1); err != nil {
+				t.Fatal(err)
+			}
+			bucket := &mergestate.Bound{Client: client}
+			now := time.Unix(100, 0)
+			record := mergestate.Record{
+				PullRequest: pull,
+				Base:        "main",
+				OwedSeq:     1,
+				Standing:    &mergestate.Event{Head: "old-head", Base: "main", ConfirmedAt: now.UnixMilli()},
+				Told:        []string{"old-head"},
+				Reached:     []string{"s1"},
+				Delivered:   map[string][]string{"old-head": {"s1"}},
+				Observed:    []string{"s1"},
+			}
+			data, err := json.Marshal(record)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := bucket.Create(mergestate.Key(pull), data); err != nil {
+				t.Fatal(err)
+			}
+			retained := func() mergestate.Record {
+				t.Helper()
+				data, _, err := bucket.Get(mergestate.Key(pull))
+				if err != nil {
+					t.Fatal(err)
+				}
+				var record mergestate.Record
+				if err := json.Unmarshal(data, &record); err != nil {
+					t.Fatal(err)
+				}
+				return record
+			}
+			subs := &mergeStateSubscribers{}
+			subs.set(registry)
+			listener := &mergestate.Listener{Bucket: bucket, Subscribers: subs, Publisher: client, Now: func() time.Time { return now }}
+			gate := newMergeStateReadiness()
+			logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+			body := map[string]any{
+				"ref": "refs/heads/main",
+				"repository": map[string]any{
+					"owner": map[string]any{"login": "acme"},
+					"name":  "widgets",
+				},
+			}
+			observe := func() {
+				t.Helper()
+				for range 2 {
+					if err := gate.Observe(t.Context(), "d-before-open", "push", body); err != nil {
+						t.Fatalf("answer a push while the store is not open: %v", err)
+					}
+				}
+				if record := retained(); record.Owed || record.OwedSeq != 1 {
+					t.Fatalf("a delivery reached the unopened store: %+v", record)
+				}
+			}
+			if row.delivery && !row.opening {
+				observe()
+			}
+			opening := make(chan struct{})
+			held, release := newRelease(t)
+			go gate.open(t.Context(), listener, func(context.Context) error {
+				close(opening)
+				select {
+				case <-held:
+					return nil
+				case <-t.Context().Done():
+					return t.Context().Err()
+				}
+			}, logger)
+			testwait.Receive(t, "the store open to start", opening)
+			if row.opening {
+				observe()
+			}
+			release()
+			testwait.Receive(t, "the store open and its refresh to finish without a holder", gate.opened)
+			wantSeq := uint64(1)
+			if row.delivery {
+				wantSeq = 2
+			}
+			if record := retained(); record.Owed != row.delivery || record.OwedSeq != wantSeq {
+				t.Fatalf("the open left owed=%v owed_seq=%d, want owed=%v owed_seq=%d", record.Owed, record.OwedSeq, row.delivery, wantSeq)
+			}
+			if err := gate.Observe(t.Context(), "d-after-open", "push", body); err != nil {
+				t.Fatalf("answer a push after the store opened: %v", err)
+			}
+			if record := retained(); !record.Owed || record.OwedSeq != wantSeq+1 {
+				t.Fatalf("the open store left owed=%v owed_seq=%d after a push, want owed=true owed_seq=%d", record.Owed, record.OwedSeq, wantSeq+1)
 			}
 		})
 	}

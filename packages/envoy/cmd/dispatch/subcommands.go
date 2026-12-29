@@ -98,6 +98,9 @@ var subcommands = []subcommand{
 	{name: "keyword-versions-restore", run: func(ctx context.Context, args []string, env settingValues, stdout, _ io.Writer) int {
 		return keywordVersionsRestore(ctx, args, env.get("DATABASE_URL"), stdout)
 	}},
+	{name: "refill-issue-list-times", run: func(ctx context.Context, args []string, env settingValues, stdout, _ io.Writer) int {
+		return refillIssueListTimes(ctx, args, env.get("DATABASE_URL"), stdout)
+	}},
 	{name: "stored-order", run: func(ctx context.Context, args []string, env settingValues, stdout, _ io.Writer) int {
 		return storedOrder(ctx, args, env.get("DATABASE_URL"), stdout)
 	}},
@@ -117,6 +120,7 @@ var subcommands = []subcommand{
 	}},
 	{name: "redelivery-handoff", run: redeliveryHandoff},
 	{name: "merge-window-tail", run: mergeWindowTail},
+	{name: "versions-repack-check", run: versionsRepackCheck},
 	{name: "settings", run: func(_ context.Context, _ []string, _ settingValues, stdout, stderr io.Writer) int {
 		if err := writeSettings(stdout); err != nil {
 			fmt.Fprintf(stderr, "settings: %v\n", err)

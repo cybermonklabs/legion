@@ -18,7 +18,7 @@ A delivery that the listener refused with a 4xx is asked for again too, because 
 If no attempt is `OK`, the next request becomes due after nine tenths of an interval that doubles from 2 minutes up to 60 minutes, or sooner for a `pull_request` or a `workflow_run` near the end of its 72 hours.
 The sweep skips a delivery whose GUID the bucket cannot hold as a key, because an error there would fail every sweep for as long as GitHub lists the delivery.
 A delivery that waits for its next request can have left the part of the listing that a sweep reads, so the sweep reads its own index of due deliveries too.
-While it owes older pages, the server's sweeps take turns between the newest attempts and those pages, so that neither takes the whole listing budget sweep after sweep.
+While it owes older pages, the listener's sweeps take turns between the newest attempts and those pages, so that neither takes the whole listing budget sweep after sweep.
 A page whose next link has no readable cursor is an error, so that a listing that was cut short does not pass for a whole one.
 The sweep stops asking for a failed delivery 72 hours after the first failed attempt it saw, or when GitHub answers the redelivery request with 404.
 The redelivery bucket drops a record 72 hours after its last write, because GitHub.com no longer has the delivery by then.
@@ -26,26 +26,25 @@ Each process sends its redelivery requests a second apart, as GitHub asks of a l
 A rate limit stops the listener's sweep and records a hold in the JetStream key-value bucket `envoy_webhook_redelivery`.
 Dispatch carries the hold between that bucket and `github_rate_limits` so that the sweep continues to honor it after a handoff or rollback.
 
-### Manual sweeps on older Dispatch images
+### Manual sweeps
 
-On an older Dispatch image that provides `redeliver-webhooks`, use the command to ask for the failed deliveries of a window you choose.
-One run asks for a limited number: `complete=false` in its summary line means that it did not finish.
-Run it again after `rate_limited_until` where the line gives one, or after the `until` of the budget warning where it says `budget_stop=true`.
-A dry run starts over each time.
-A run with `--since` reads its window from the newest attempt before the older part that it owes: if it stops on the App's budget each time, give a `--since` that reaches back only to the last run's start.
-It also considers each delivery whose record is still open, even one from before the window:
+Run the command with the listener's webhook redelivery settings, `NATS_URLS`, NATS credentials and `ENVOY_NATS_REPLICAS`.
+`ENVOY_WEBHOOK_REDELIVERY_HOOK` selects the hook whose records the command reads and, during a live sweep, updates.
+An unset hook selects the App's default hook.
 
 ```bash
-envoy-dispatch redeliver-webhooks --since 72h --dry-run   # list what would be redelivered
-envoy-dispatch redeliver-webhooks --since 72h             # redeliver under the sweep's rules
+envoy-listener redeliver-webhooks --since 72h --dry-run   # preview what would be redelivered
+envoy-listener redeliver-webhooks --since 72h             # request redeliveries under the sweep's rules
 ```
 
-A dry run asks for no redelivery, but it is not read-only.
-It opens the redelivery bucket, which can create the bucket or raise its copies, and it records a rate limit that GitHub answers its listing with.
-Where the command's credentials name no App ID (`DISPATCH_APP_ID` where `DISPATCH_APP_CLIENT_ID` is set, else `app.json`), that limit also holds the server's own App calls.
+The command lists attempts in the requested window and considers records for the selected hook that are still open, including those from before the window.
+One run asks for a limited number of redeliveries.
+`complete=false` means work remains.
+Run it again after `rate_limited_until` when the summary gives one, or after the `until` in the budget warning when `budget_stop=true`.
+The manual sweep keeps its listing progress separate from the listener's automatic sweep.
 
-Run the command with the server's App credentials, NATS settings, `DATABASE_URL` and, where the server sets them, `DISPATCH_REDELIVERY_HOOK` and `DISPATCH_GITHUB_API_BASE`: without its hook, the command leaves the server's records out and works on, and closes, those of an App whose sweep has no hook.
-It migrates nothing, so its release must have migrated that database first.
-Give it the server's `ENVOY_NATS_REPLICAS`, because opening the bucket never lowers its copies: a bucket that the command raises above that value stays there, and one that it creates below that value stays below until a sweep or a run with that value opens it.
-In the Dispatch container, run it with `ENVOY_ALLOW_REMOTE_NATS=1`, because it otherwise refuses a NATS server on another machine.
-It never uses `envoy.natsSeed`, so a run against a NATS that requires a credential needs `NATS_SERVICE_TOKEN_FILE`, `NATS_SERVICE_GOOGLE_AUDIENCE`, `NATS_NKEY_SEED_FILE` or `NATS_NKEY_SEED`, or a credential in its server URL.
+A dry run sends no redelivery requests and writes no sweep records.
+Each page it lists uses one request from the App's GitHub REST budget.
+It can persist a rate-limit hold from the listing.
+It also opens the redelivery bucket, which can create it or raise its replica count to `ENVOY_NATS_REPLICAS`.
+Opening the bucket never lowers its replica count.

@@ -25,10 +25,11 @@ func (p answersProgress) held() bool { return !p.Top.IsZero() }
 func (p answersProgress) owes() bool { return len(p.Owed) > 0 }
 
 type answerWindow struct {
-	newest bool
-	at     time.Time
-	back   time.Time
-	low    time.Time
+	newest     bool
+	at         time.Time
+	back       time.Time
+	low        time.Time
+	manualOpen bool
 }
 
 func (w answerWindow) covers(requested time.Time) bool {

@@ -197,11 +197,13 @@ func TestHealthzNamesEachGitHubReadThroughTheServersWiring(t *testing.T) {
 }
 
 type healthzAnswer struct {
-	status int
-	body   string
-	OK     bool            `json:"ok"`
-	GitHub json.RawMessage `json:"github"`
-	reads  map[string]gitHubReadAnswer
+	status      int
+	body        string
+	OK          bool            `json:"ok"`
+	Commit      *string         `json:"commit"`
+	FleetCommit *string         `json:"fleet_commit"`
+	GitHub      json.RawMessage `json:"github"`
+	reads       map[string]gitHubReadAnswer
 }
 
 type gitHubReadAnswer struct {
