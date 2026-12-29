@@ -254,6 +254,10 @@ func TestTheCountersHoldTakesTheRulesReading(t *testing.T) {
 			`{"message":"Resource not accessible by integration","errors":[{"type":"RATE_LIMITED","message":"API rate limit exceeded for installation ID 7."}]}`,
 			secondaryFor(120 * time.Second), secondaryFor(120 * time.Second), []string{"class=secondary"}, false},
 		{"a headerless 422 of a validation failure", http.StatusUnprocessableEntity, http.Header{}, validation, none, none, nil, false},
+		// POLL efb4438d: on a 422, "was submitted too quickly" is a secondary limit's message.
+		{"a headerless 422 that says it was submitted too quickly", http.StatusUnprocessableEntity, http.Header{},
+			`{"message":"Validation Failed","errors":[{"resource":"IssueComment","code":"unprocessable","field":"data","message":"was submitted too quickly"}]}`,
+			none, secondaryFor(time.Minute), []string{"class=secondary"}, false},
 		{"a 422 with Retry-After 120", http.StatusUnprocessableEntity, http.Header{"Retry-After": {"120"}}, validation,
 			secondaryFor(120 * time.Second), secondaryFor(120 * time.Second), []string{"class=secondary"}, false},
 		{"a 200 with none remaining and a reset in 600s", http.StatusOK, http.Header{"X-Ratelimit-Remaining": {"0"}, "X-Ratelimit-Reset": {reset}},

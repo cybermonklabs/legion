@@ -28,6 +28,8 @@ const (
 	rulePermission = `{"message":"Resource not accessible by integration","documentation_url":"https://docs.github.com/rest"}`
 	ruleTyped      = `{"data":null,"errors":[{"type":"RATE_LIMITED","message":"API rate limit already exceeded for installation ID 7."}]}`
 	ruleValidation = `{"message":"Validation Failed","errors":[{"resource":"Issue","code":"invalid","field":"title"}],"documentation_url":"https://docs.github.com/rest/issues/issues#create-an-issue"}`
+	// ruleTooQuick is the 422 GitHub answers a burst of content creation with.
+	ruleTooQuick = `{"message":"Validation Failed","errors":[{"resource":"IssueComment","code":"unprocessable","field":"data","message":"was submitted too quickly"}],"documentation_url":"https://docs.github.com/rest/issues/comments#create-an-issue-comment"}`
 )
 
 // TestTheRefusalRuleReadsEachAnswer holds the rule every classifier of GitHub's answers keeps
@@ -54,7 +56,11 @@ const (
 // the kind its headers name, else unclassified. A query's 200 whose errors hold a RATE_LIMITED
 // entry is a rate refusal whatever error is beside it, a FORBIDDEN one of a missing permission
 // among them: a parity row with #13698's reader, not a difference. The body passes on unchanged. A
-// row with no body is sent as http.NoBody, as net/http hands on an answer of Content-Length 0.
+// row with no body is sent as http.NoBody, as net/http hands on an answer of Content-Length 0. A
+// 422 whose message, the top-level one or an error's, says it was submitted too quickly (GitHub's
+// limit on content creation) is a refusal of the secondary limit, unless its headers name a class
+// first (POLL efb4438d); a 403 that says it is read as any other 403, since that message counts on
+// a 422 alone (the named revert: githubrate-rule-drops-submitted-too-quickly).
 func TestTheRefusalRuleReadsEachAnswer(t *testing.T) {
 	t.Parallel()
 	var zipped bytes.Buffer
@@ -171,6 +177,12 @@ func TestTheRefusalRuleReadsEachAnswer(t *testing.T) {
 		{"a 422 of a permission's message with no request remaining", http.StatusUnprocessableEntity, spent, rulePermission, false, false, "primary", false, ""},
 		{"a 422 of a permission's message with Retry-After", http.StatusUnprocessableEntity, waited, rulePermission, false, false, "secondary", false, ""},
 		{"a 422 of a permission's message with no rate evidence", http.StatusUnprocessableEntity, http.Header{}, rulePermission, false, false, "", false, ""},
+		// POLL efb4438d: on a 422, "was submitted too quickly" is a secondary limit's message.
+		{"a headerless 422 whose error says it was submitted too quickly", http.StatusUnprocessableEntity, http.Header{}, ruleTooQuick, false, false, "secondary", false, ""},
+		{"a 422 whose error says it was submitted too quickly, with no request remaining", http.StatusUnprocessableEntity, spent, ruleTooQuick, false, false, "primary", false, ""},
+		{"a headerless 422 whose message ends saying it was submitted too quickly", http.StatusUnprocessableEntity, http.Header{},
+			`{"message":"Could not clone: was submitted too quickly"}`, false, false, "secondary", false, ""},
+		{"a headerless 403 whose error says it was submitted too quickly", http.StatusForbidden, http.Header{}, ruleTooQuick, false, false, "unclassified", false, ""},
 		{"a 422 whose body was cut off", http.StatusUnprocessableEntity, http.Header{}, ruleValidation[:30], true, false, "", true, ""},
 		{"a 422 with no request remaining whose body was cut off", http.StatusUnprocessableEntity, spent, ruleValidation[:30], true, false, "primary", true, ""},
 		{"a 404", http.StatusNotFound, spent, rulePrimary, false, false, "", false, ""},
