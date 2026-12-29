@@ -161,3 +161,55 @@ func (c *Client) NotificationSequenceMissing(ctx context.Context, seq uint64) (b
 	}
 	return false, nil
 }
+
+// CIDeliveryRetained reports whether stream retains, at a sequence in (after, through], a message
+// under filter whose envelope names sourceEventID (contracts.Envelope's SourceEventID), reading the
+// stream's messages under filter one at a time from the stream leader, at most max of them.
+// complete is false where the read stopped at max before it passed through; found is then false
+// too. A message whose data is not an envelope names no delivery.
+func (c *Client) CIDeliveryRetained(ctx context.Context, stream, filter string, after, through uint64, sourceEventID string, max int) (found, complete bool, err error) {
+	for seq, read := after, 0; seq < through; read++ {
+		if read == max {
+			return false, false, nil
+		}
+		request, err := json.Marshal(struct {
+			Seq     uint64 `json:"seq"`
+			NextFor string `json:"next_by_subj"`
+		}{Seq: seq + 1, NextFor: filter})
+		if err != nil {
+			return false, false, err
+		}
+		reply, err := c.requestConfirmed(ctx, "$JS.API.STREAM.MSG.GET."+stream, request)
+		if err != nil {
+			return false, false, fmt.Errorf("bus: read %s under %s above %d: %w", stream, filter, seq, err)
+		}
+		var response struct {
+			Message *struct {
+				Sequence uint64 `json:"seq"`
+				Data     []byte `json:"data"`
+			} `json:"message"`
+			Error *jetstream.APIError `json:"error"`
+		}
+		if err := json.Unmarshal(reply.Data, &response); err != nil {
+			return false, false, fmt.Errorf("bus: decode %s under %s above %d: %w", stream, filter, seq, err)
+		}
+		switch {
+		case response.Error != nil && response.Error.ErrorCode == jetstream.JSErrCodeMessageNotFound:
+			return false, true, nil
+		case response.Error != nil:
+			return false, false, fmt.Errorf("bus: read %s under %s above %d: %w", stream, filter, seq, response.Error)
+		case response.Message == nil || response.Message.Sequence <= seq:
+			return false, false, fmt.Errorf("bus: %s under %s above %d answered no later message", stream, filter, seq)
+		case response.Message.Sequence > through:
+			return false, true, nil
+		}
+		var envelope struct {
+			SourceEventID string `json:"source_event_id"`
+		}
+		if json.Unmarshal(response.Message.Data, &envelope) == nil && envelope.SourceEventID == sourceEventID {
+			return true, true, nil
+		}
+		seq = response.Message.Sequence
+	}
+	return false, true, nil
+}

@@ -96,6 +96,10 @@ func TestEachUncoveredReceiptIsAwaitedOrSetAside(t *testing.T) {
 			copyAt(awaitedStream, 50, 2*time.Hour)
 			rig.lose("waiting", "")
 		}, awaitedStream, 50, true, false},
+		{"from before a lost range, and the repair may read it", func() {
+			copyAt(awaitedStream, 30, 13*time.Hour)
+			rig.lose("ready", "")
+		}, awaitedStream, 30, true, true},
 		{"lost, its message parked as poison", func() {
 			copyAt(awaitedStream, 50, 2*time.Hour)
 			rig.lose("ready", "")
@@ -136,6 +140,10 @@ func TestEachUncoveredReceiptIsAwaitedOrSetAside(t *testing.T) {
 			copyAt(awaitedStream, 50, 2*time.Hour)
 			rig.lose("unknown", CIReceiptWindowIncomplete)
 		}, awaitedStream, 50, false, false},
+		{"from before a range that nothing proves", func() {
+			copyAt(awaitedStream, 30, 2*time.Hour)
+			rig.lose("unknown", CIReceiptWindowIncomplete)
+		}, awaitedStream, 30, false, false},
 		{"read past, its message gone from the stream", func() { copyAt(awaitedStream, 50, 13*time.Hour) }, awaitedStream, 50, false, false},
 		{"parked, its message not lost", func() {
 			copyAt(awaitedStream, 50, 2*time.Hour)
@@ -169,6 +177,40 @@ func TestEachUncoveredReceiptIsAwaitedOrSetAside(t *testing.T) {
 				t.Errorf("the repair's claim took the receipt: %t (%v), want %t", claimed, err, row.claimed)
 			}
 		})
+	}
+}
+
+// A claim is of one version of a commit status, so a receipt that names a newer one is still awaited.
+func TestAReceiptOfANewerStatusVersionIsAwaited(t *testing.T) {
+	t.Parallel()
+	rig := newAwaitedRig(t)
+	step := &RepairStep{Pool: rig.pool, Publisher: &lanerepair.Publisher{RawStream: cievidence.CopiesStream}}
+	rig.lose("ready", "")
+	created := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	debt := func(guid string, seq int64, created time.Time) receiptDebt {
+		rig.exec(`insert into ci_receipt_debts (repo, repository_id, head_sha, kind, object_id, context, attempt, delivery_guid, stream_epoch, raw_seq, raw_stream, received_at, status_created_at)
+			values ('octo-org/octo-repo', 1, $1, 'status', 0, 'build', 0, $2, $3, $4, $5, now() - interval '2 hours', $6)`,
+			readerSHA, guid, awaitedStream, seq, cievidence.CopiesStream, created)
+		return receiptDebt{object: lanerepair.Object{Kind: contracts.GithubStatusKind, Repo: "octo-org/octo-repo", HeadSHA: readerSHA, Name: "build"},
+			epoch: awaitedStream, rawSeq: seq, delivery: guid, statusCreated: &created}
+	}
+	for _, status := range []struct {
+		name     string
+		debt     receiptDebt
+		setAside int64
+	}{
+		{"the first status", debt("first", 45, created), 1},
+		{"a newer status", debt("newer", 50, created.Add(time.Minute)), 2},
+	} {
+		if read, err := ReadCIReceipts(t.Context(), rig.pool); err != nil || read.Oldest == nil {
+			t.Fatalf("before the repair claims %s, the read awaits no receipt: %+v, %v", status.name, read, err)
+		}
+		if claimed, err := step.claimExpiredReceipt(t.Context(), status.debt, 1000, false); err != nil || !claimed {
+			t.Fatalf("the repair's claim took %s: %t, %v; want true", status.name, claimed, err)
+		}
+		if read, err := ReadCIReceipts(t.Context(), rig.pool); err != nil || read.SetAside != status.setAside || (read.Oldest == nil) != (status.setAside == 2) {
+			t.Fatalf("once the repair claimed %s, the read is %+v, %v; want %d set aside", status.name, read, err, status.setAside)
+		}
 	}
 }
 

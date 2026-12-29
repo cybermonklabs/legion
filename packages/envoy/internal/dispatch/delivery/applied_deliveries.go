@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -115,8 +116,16 @@ func appliedInTx(ctx context.Context, db windowDB, effect string, write func(q d
 
 func PruneAppliedDeliveries(ctx context.Context, pool *store.Pool, before time.Time) (int64, error) {
 	receiptBefore := before.Add(AppliedDeliveriesKept - contracts.GitHubCIReceiptTTL)
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	if err := cievents.SettleReceiptsByStatusVersion(ctx, tx); err != nil {
+		return 0, err
+	}
 	var pruned int64
-	err := pool.QueryRow(ctx, `with removed as (
+	if err := tx.QueryRow(ctx, `with removed as (
 			delete from applied_deliveries a where a.applied_at < $1 and not exists (
 				select 1 from delivery_owed_envelopes o where o.delivery_guid = a.delivery_id
 			) returning a.delivery_id, a.effect
@@ -131,6 +140,8 @@ func PruneAppliedDeliveries(ctx context.Context, pool *store.Pool, before time.T
 					(u.repo, u.head_sha, u.kind, u.object_id, u.context, u.attempt, u.stream_epoch, u.delivery_guid) =
 					(d.repo, d.head_sha, d.kind, d.object_id, d.context, d.attempt, d.stream_epoch, d.delivery_guid))
 		)
-		select count(*) from removed`, before, receiptBefore).Scan(&pruned)
-	return pruned, err
+		select count(*) from removed`, before, receiptBefore).Scan(&pruned); err != nil {
+		return 0, err
+	}
+	return pruned, tx.Commit(ctx)
 }

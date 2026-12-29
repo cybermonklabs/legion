@@ -1,12 +1,16 @@
 package cievents
 
 import (
+	"encoding/json"
+	"fmt"
 	"slices"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
+	"github.com/sjawhar/envoy/internal/dispatch/lanerepair"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -81,6 +85,93 @@ func TestADiscardedReceiptThatComesAgainIsNotStored(t *testing.T) {
 	}
 	if got := rig.receipts(); len(got) != 0 {
 		t.Errorf("the receipt was stored again: %v", got)
+	}
+}
+
+func TestALostStatusVersionEndsTheSameWithoutTheSettledReceipts(t *testing.T) {
+	t.Parallel()
+	for _, discards := range []bool{false, true} {
+		t.Run(fmt.Sprintf("discards %t", discards), func(t *testing.T) {
+			t.Parallel()
+			rig := newVersionRig(t)
+			ctx := t.Context()
+			rig.graphQLAt = func(context string) string {
+				t.Errorf("unexpected GraphQL read of %s", context)
+				return "{}"
+			}
+			rig.restList = func(string) string {
+				body, err := json.Marshal([]map[string]any{restStatus(102, "ci/x", "failure", stamp(20)), restStatus(101, "ci/x", "success", stamp(10))})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return string(body)
+			}
+			awaited := awaitedRig{t, rig.pool}
+			var discarded int64
+			discard := func() {
+				if discards {
+					discarded += awaited.discard(settledReceiptPages, settledReceiptsMost)
+				}
+			}
+			receipt := func(delivery, context string, rawSeq uint64, created time.Time, id int64) {
+				rig.receipt(delivery, context, rawSeq, created, id, id != 0)
+				discard()
+			}
+			applied := func(delivery string) {
+				awaited.exec(`insert into applied_deliveries (delivery_id, effect) values ($1, 'ci_status')`, delivery)
+				discard()
+			}
+			pass := func(wantReads int32) {
+				t.Helper()
+				page, err := rig.step.receiptPage(ctx, rig.copyEpoch, 1, 6, lossPosition{}, 100)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, _, err := rig.step.processLossReceipts(githubreads.WithBudget(ctx, rig.step.readsPerPass()), page,
+					rig.step.readsPerPass(), make(map[lanerepair.Object]bool), 0); err != nil {
+					t.Fatal(err)
+				}
+				rig.finish()
+				discard()
+				if reads := rig.rest.Load(); reads != wantReads {
+					t.Fatalf("the repair read the status list %d times, want %d", reads, wantReads)
+				}
+			}
+
+			receipt("older", "ci/x", 3, stamp(10), 101)
+			applied("older")
+			receipt("learned", "ci/y", 6, time.Time{}, 0)
+			applied("learned")
+			receipt("newer", "ci/x", 5, stamp(20), 102)
+
+			receipt("older", "ci/x", 2, stamp(10), 101)
+			receipt("learned", "ci/y", 4, stamp(15), 201)
+			rig.copyEpoch++
+			receipt("older", "ci/x", 3, stamp(10), 101)
+			rig.copyEpoch--
+
+			pass(1)
+			if r := rig.row("newer"); r.answered < r.raw {
+				t.Fatalf("the lost status 102 stays unanswered: %+v", r)
+			}
+			applied("newer")
+			receipt("newer-again", "ci/x", 6, stamp(20), 102)
+			pass(1)
+
+			var uncovered int
+			if err := rig.pool.QueryRow(ctx, `select count(*) from ci_receipt_uncovered`).Scan(&uncovered); err != nil || uncovered != 0 {
+				t.Errorf("%d receipts are uncovered at the end, %v; want none", uncovered, err)
+			}
+			left := awaited.receipts()
+			slices.Sort(left)
+			want, wantDiscarded := []string{"learned", "newer", "newer-again", "older"}, int64(0)
+			if discards {
+				want, wantDiscarded = []string{"newer", "newer-again"}, 2
+			}
+			if !slices.Equal(left, want) || discarded != wantDiscarded {
+				t.Errorf("%v are left after %d discards, want %v after %d", left, discarded, want, wantDiscarded)
+			}
+		})
 	}
 }
 
