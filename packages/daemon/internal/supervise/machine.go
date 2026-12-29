@@ -395,6 +395,7 @@ type Deps struct {
 	CheckProcessStart       func(context.Context, Claim) error
 	OrderProcessStart       runtime.OrderProcessStart
 	Specs                   Specs
+	AgentRun                func(claim.Token, uint64) bool
 	Clock                   Clock
 	Log                     *slog.Logger
 	Limits                  Limits

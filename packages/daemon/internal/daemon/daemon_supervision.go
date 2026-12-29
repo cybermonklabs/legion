@@ -224,12 +224,19 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	gated := gateLaunch(tokens.Recording(recordingOwnerTold(st, record.NewStore())), p.release, p.checkLaunch)
 	gated.codexIssues = p.codexIssues
 	sup.deps = supervise.Deps{
-		Runtime:              rt,
-		Conns:                conns,
-		Store:                pruning(gated, runtime.SecretsDir(cfg.StateDir), log),
-		CheckProcessStart:    p.checkProcessStart,
-		OrderProcessStart:    p.orderProcessStart,
-		Specs:                specs,
+		Runtime:           rt,
+		Conns:             conns,
+		Store:             pruning(gated, runtime.SecretsDir(cfg.StateDir), log),
+		CheckProcessStart: p.checkProcessStart,
+		OrderProcessStart: p.orderProcessStart,
+		Specs:             specs,
+		AgentRun: func(token claim.Token, generation uint64) bool {
+			if agentRuns == nil {
+				return false
+			}
+			run, ordered := agentRuns.AgentRun(token)
+			return ordered && run.Generation == generation
+		},
 		WorkerEvent:          p.workerEvent,
 		WorkerEventsWith:     p.workerEventsWith,
 		WorkerPrompt:         p.workerPrompt,

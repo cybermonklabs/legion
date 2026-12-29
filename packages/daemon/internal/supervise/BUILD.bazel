@@ -83,6 +83,7 @@ go_test(
         "abandonedsession_test.go",
         "agedsession_test.go",
         "agent_ack_test.go",
+        "agent_relaunch_test.go",
         "agentturn_test.go",
         "answer_test.go",
         "answerwrites_test.go",

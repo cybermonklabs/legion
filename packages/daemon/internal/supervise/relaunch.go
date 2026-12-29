@@ -113,10 +113,33 @@ func HoldsWork(pending *Delivery) bool { return HoldsTask(pending) && !pending.N
 
 func (m *Machine) queueRelaunch(ctx context.Context) error {
 	ended := m.claim.EndedWork
+	if m.agentRun() {
+		if ended.Tells() {
+			m.claim.EndedWork.Told, m.claim.EndedWork.ToldBy = true, "agent-run"
+			return m.persist(ctx)
+		}
+		return nil
+	}
 	if !ended.Tells() || m.claim.Pending != nil || m.claim.Role == claim.RoleController {
 		return nil
 	}
 	m.log.Info("supervise: the claim holds no task; a delivery of the daemon's own tells its agent what the relaunch ended",
 		"cause", ended.Cause, "ended", ended.Generation)
 	return m.queue(ctx, RequestDeliver{Claim: m.claim.Token, ID: relaunchTaskID(), Task: RelaunchSentence(ended)})
+}
+
+func (m *Machine) agentRun() bool {
+	return m.deps.AgentRun != nil && m.deps.AgentRun(m.claim.Token, m.claim.Generation)
+}
+
+// DropAgentRelaunch retires the old delivery when the runner owns the interruption.
+func (m *Machine) DropAgentRelaunch(ctx context.Context) error {
+	m.mu.Lock()
+	defer m.unlock()
+	p := m.claim.Pending
+	if !m.agentRun() || p == nil || !p.Relaunch() || p.TaskLaunch != nil {
+		return nil
+	}
+	m.claim.EndedWork.Told, m.claim.EndedWork.ToldBy = true, "agent-run"
+	return m.retirePending(ctx)
 }

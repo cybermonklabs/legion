@@ -538,6 +538,12 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		string(c.Token) == queued.Claim && c.Issue == issue &&
 		int64(c.Pending.Generation) == queued.Generation && cmp.Or(c.Pending.Entry, c.Pending.PhaseAssignmentEntry) ==
 		cmp.Or(queued.Entry, queued.PhaseAssignmentEntry)
+	if processByCommand && c.Pending != nil && c.Pending.Relaunch() && c.Pending.TaskLaunch == nil {
+		if err := m.DropAgentRelaunch(ctx); err != nil {
+			return err
+		}
+		c = m.View().Claim
+	}
 	if c.State == supervise.StateWorking {
 		return nil
 	}
