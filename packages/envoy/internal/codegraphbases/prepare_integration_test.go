@@ -5,10 +5,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -54,6 +56,100 @@ func TestPrepareInstallsTheVersionNamedByTheIndex(t *testing.T) {
 	if err != nil || json.Unmarshal(body, &registration) != nil || registration.Generation != result.Generation {
 		t.Fatalf("missing or wrong checkout registration: %s %v", body, err)
 	}
+}
+
+func TestPrepareDoesNotInstallWhenFinalIndexReadFailsDuringMarks(t *testing.T) {
+	fake, objects := newObjectTestStore(t)
+	fixture := seedObjectTestGeneration(t, fake)
+	const otherRepo = "github.com/example/zz-other"
+	c := Consumer{Root: t.TempDir(), Objects: objects}
+	repoDir := filepath.Join(c.Root, fixture.engine.Hash, objectTestRepo)
+	lifecycleWrite(t, filepath.Join(c.Root, fixture.engine.Hash, otherRepo, "bases", fixture.entry.Generation, "source-bucket"), objectTestBucket)
+	checkout := t.TempDir()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	downloadStarted, releaseDownload := make(chan struct{}), make(chan struct{})
+	otherIndexStarted, releaseOtherIndex := make(chan struct{}), make(chan struct{})
+	var finalIndexRead atomic.Bool
+	fake.handleRequest = func(w http.ResponseWriter, r *http.Request) bool {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/o/"+fixture.entry.Database.Object):
+			close(downloadStarted)
+			select {
+			case <-releaseDownload:
+			case <-r.Context().Done():
+			}
+			return false
+		case strings.HasSuffix(r.URL.Path, "/o/"+objectTestIndexName()):
+			finalIndexRead.Store(true)
+			storageTestHTTPError(w, http.StatusForbidden, "final supplying index read failed")
+			return true
+		case strings.Contains(r.URL.Path, "/o/v1/"+otherRepo+"/"):
+			close(otherIndexStarted)
+			select {
+			case <-releaseOtherIndex:
+				writeMarksIndex(w, fixture.engine.Hash, lifecycleOtherGeneration)
+			case <-r.Context().Done():
+			}
+			return true
+		default:
+			return false
+		}
+	}
+	lock, err := lockRepo(ctx, c.Root, objectTestRepo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	type outcome struct {
+		result Prepared
+		resume bool
+		err    error
+	}
+	prepared := make(chan outcome, 1)
+	go func() {
+		best := candidate{id: fixture.entry.Generation, bucket: objectTestBucket, entry: fixture.entry}
+		result, resume, err := c.tryRemote(ctx, checkout, objectTestRepo, fixture.engine.Hash, best, candidate{}, lock)
+		prepared <- outcome{result, resume, err}
+	}()
+	select {
+	case <-downloadStarted:
+	case got := <-prepared:
+		t.Fatalf("prepare exited before starting the download: %+v", got)
+	case <-ctx.Done():
+		t.Fatal("prepare did not start the download")
+	}
+	marked := make(chan error, 1)
+	go func() { marked <- c.Marks(ctx) }()
+	select {
+	case <-otherIndexStarted:
+	case <-ctx.Done():
+		t.Fatal("marks did not reach the other repository while the download was staged")
+	}
+	close(releaseDownload)
+	var got outcome
+	select {
+	case got = <-prepared:
+	case <-ctx.Done():
+		t.Fatal("prepare did not attempt the final supplying index read")
+	}
+	close(releaseOtherIndex)
+	if err := <-marked; err != nil {
+		t.Fatal(err)
+	}
+	if !finalIndexRead.Load() {
+		t.Fatal("fixture never refused the final supplying index read")
+	}
+	if clock := marksClock(t, c.Root, fixture.engine.Hash); clock[objectTestBucket] == 0 {
+		t.Fatal("the other repository did not advance the shared bucket clock")
+	}
+	if got.err == nil || !got.resume || !strings.Contains(got.err.Error(), "final supplying index read failed") {
+		t.Errorf("prepare must try another candidate after the final index read fails: %+v", got)
+	}
+	lifecycleExists(t, filepath.Join(repoDir, "bases", fixture.entry.Generation), false)
+	lifecycleExists(t, filepath.Join(repoDir, "staging", fixture.entry.Generation), false)
+	lifecycleExists(t, filepath.Join(repoDir, "overlays"), false)
 }
 
 func TestFetchLeavesNoGenerationOrStageOnIntegrityError(t *testing.T) {

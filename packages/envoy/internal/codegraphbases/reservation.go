@@ -200,17 +200,16 @@ func (c Consumer) tryRemote(ctx context.Context, checkout, repo, engine string, 
 		}
 		return Prepared{}, false, err
 	}
-	defer stage.close()
 	_ = lock.Close()
 	count, err := c.Objects.Download(ctx, best.bucket, repo, engine, best.entry, stage.dir)
-	if err != nil && !errors.Is(err, unix.ENOSPC) && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
-		return Prepared{}, true, err
-	}
 	lock, lockErr := lockRepo(ctx, c.Root, repo)
 	if lockErr != nil {
+		// Leave the reservation for the collector if this process cannot take fetch.lock.
+		_ = stage.file.Close()
 		return Prepared{}, false, lockErr
 	}
 	defer lock.Close()
+	defer stage.close()
 	if errors.Is(err, unix.ENOSPC) {
 		if local.id != "" {
 			if _, err := localManifest(filepath.Join(repoDir, "bases", local.id), repo, engine, local.id); err == nil {
@@ -221,19 +220,17 @@ func (c Consumer) tryRemote(ctx context.Context, checkout, repo, engine string, 
 		return Prepared{}, false, fmt.Errorf("%w: %v", ErrDiskLow, err)
 	}
 	if err != nil {
-		return Prepared{}, false, err
+		return Prepared{}, !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded), err
 	}
-	index, _, readErr := c.Objects.ReadIndex(ctx, best.bucket, repo, engine)
-	if readErr == nil {
-		if err := c.markFromIndex(repo, engine, best.bucket, index); err != nil {
-			return Prepared{}, false, err
-		}
+	index, _, err := c.Objects.ReadIndex(ctx, best.bucket, repo, engine)
+	if err != nil {
+		return Prepared{}, true, fmt.Errorf("recheck withdrawal for %s from %s: %w", best.id, best.bucket, err)
+	}
+	if err := c.markFromIndex(repo, engine, best.bucket, index); err != nil {
+		return Prepared{}, false, err
 	}
 	if baseIsWithdrawn(repoDir, best.id) {
 		return Prepared{}, true, fmt.Errorf("generation %s was withdrawn during download", best.id)
-	}
-	if readErr != nil {
-		c.log("recheck withdrawal for %s from %s: %v", best.id, best.bucket, readErr)
 	}
 	if err := c.register(checkout, repo, engine, best.id); err != nil {
 		return Prepared{}, false, err

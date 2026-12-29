@@ -43,6 +43,7 @@ type objectTestServer struct {
 	objects         map[string]map[int64][]byte
 	next            int64
 	requests        []storageTestRequest
+	handleRequest   func(http.ResponseWriter, *http.Request) bool
 	beforeUpload    func(string)
 	badCRC          string
 	failUpload      string
@@ -94,6 +95,9 @@ func (f *objectTestServer) history() []storageTestRequest {
 }
 
 func (f *objectTestServer) serve(w http.ResponseWriter, r *http.Request) {
+	if f.handleRequest != nil && f.handleRequest(w, r) {
+		return
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.serveLocked(w, r)
