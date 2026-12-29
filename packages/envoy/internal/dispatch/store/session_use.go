@@ -27,6 +27,15 @@ func lockFirstUse(ctx context.Context, tx pgx.Tx, session string) error {
 	return ExecLockWait(ctx, tx, firstUseLock, SessionLockNamespace, session)
 }
 
+func tryLockFirstUses(ctx context.Context, tx pgx.Tx, sessions []string) (bool, error) {
+	var held bool
+	if err := tx.QueryRow(ctx, `select coalesce(bool_and(pg_try_advisory_xact_lock($1, hashtext(named.session))), true)
+		from (select distinct unnest($2::text[]) as session) named`, SessionLockNamespace, sessions).Scan(&held); err != nil {
+		return false, fmt.Errorf("try the first-use locks of %d sessions: %w", len(sessions), err)
+	}
+	return held, nil
+}
+
 // SessionUse is one use of an agent session: a credential proved the session, or named it as the writer of a request.
 // Person is the canonical login of the person whom the credential acts for, and empty for a credential of no person.
 // Project is the one project that the credential itself is held to, whoever it acts for. Projects are the projects that
@@ -153,3 +162,34 @@ const recordSessionUse = `
 			from public.agent_sessions s where s.id = $1::text), false)
 		or (c.named is null and (c.person is null or cardinality(c.projects) <> 1))
 	from credential c`
+
+const sessionEvents = `
+	with named as (
+		select distinct writer.session, writer.project
+		from public.events e
+		cross join lateral (values
+			(case when e.actor ->> 'kind' = 'session' then e.actor ->> 'id' end, e.actor ->> 'project'),
+			(e.actor -> 'act' ->> 'session', null)
+		) writer (session, project)
+		where e.ctid >= $1::tid and e.ctid < $2::tid
+			and writer.session <> '' and octet_length(writer.session) <= 1024
+			and not exists (select from public.agent_sessions known where known.id = writer.session and known.first_at <= e.created_at)
+	)`
+
+const newSessionsOfEvents = sessionEvents + `
+	select coalesce(array_agg(distinct named.session order by named.session), '{}') from named
+	where not exists (select from public.agent_sessions held where held.id = named.session)`
+
+const sessionsOfEvents = sessionEvents + `, stored as (
+		select session, coalesce(array_agg(project order by project) filter (where project <> ''), '{}') as projects from named group by session
+	), stale as materialized (
+		select stored.* from stored left join public.agent_sessions held on held.id = stored.session
+		where held.id is null or held.person is not null or not held.target_project_keys @> stored.projects
+	), written as (
+		insert into public.agent_sessions as held (id, target_project_keys)
+		select session, projects from stale
+		on conflict (id) do update set person = null,
+			target_project_keys = array(select distinct listed from unnest(held.target_project_keys || excluded.target_project_keys) listed order by listed)
+		returning 1
+	)
+	select (select count(*) from stale), (select count(*) from written), 0`

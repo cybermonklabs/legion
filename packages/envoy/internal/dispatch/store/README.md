@@ -635,6 +635,122 @@ psql -c 'vacuum full public.search_items'
 
 Run it as the login that owns `search_items`: for a login that may not vacuum the table, PostgreSQL only warns and skips it.
 
+## Key fill
+
+One background job of the server (`api.RunKeyFill`) fills the keys of rows stored before their table had key columns.
+The [backfill guide](../../../../../docs/site/src/content/docs/dispatch/server/backfills.md#filling-the-keys-of-stored-rows) describes its batches and the progress that `key_fills` holds.
+A release that takes a step out of the fill deletes the step's row in a migration, because every row without a `done_at` keeps the fill from being done.
+
+`key_fill_control` holds one row: `paused` says whether that job may run, `duty` and `wal_bytes_per_second` give its pace, and `watched_until` says how long somebody watches it.
+Its migration makes the row: paused on a database where `projects`, `issues`, `events` or `agent_sessions` holds a row, and not paused on a new one.
+A restart or a later release keeps what the operator chose: a server writes `paused` only where the fill stops itself, as below.
+The job reads the row before each batch, so a pause or a new pace takes effect at the next batch, with no restart.
+While the fill is paused, the job fills no row and reads the row again every five minutes, plus up to 10%; each process that runs it logs `dispatch: the key fill is paused` once for each pause.
+A program that watches the fill sets `watched_until` and moves it on; once that time has passed, the job is paused as with `paused`, and the log says that its watch has ended.
+An empty `watched_until`, the default, asks for no watch.
+`first_started_at` and `size_at_first_start` (bytes) are for that program alone: the server neither reads nor writes them.
+A full member who sees every project reads and writes a row without keys as before, so a paused fill hides nothing while every project is public.
+`store.KeyFillsDone` answers false while `paused` is true, even where every table has its `done_at`; it does not look at `watched_until`, because the watch ends with the fill.
+It says that the walks have ended, not that every row has its keys: a row that names a source which nothing knows yet stays without keys, and `key_fills.unsourced` counts it. The checks of the stored keys that a later release adds are the proof, once they are validated.
+If the row is missing, the job logs an error and stops until the process restarts, and `store.KeyFillsDone` answers false.
+The pause, the watch and the pace also hold the worker of the session tuple marks, below, while everything is public; a direct call of `Store.FillKeys` reads none of them.
+A batch may take half of the server's `deadlock_timeout`, 500 ms by default, and one row of `search_items` that needs longer may take 5 seconds (`FillRowLimit` in `row_security_classes.go`, which says when a table may have one).
+
+The fill changes nothing but keys, and it checks that in each of its transactions before it commits (`key_fill_guard.go`).
+It locks its table and the tables that take keys from it in `ROW EXCLUSIVE`, so no trigger can be added to them until the transaction ends.
+A save takes the same mode, so it never waits for this lock; a migration that changes one of these tables waits until the batch ends.
+It then reads the triggers that run before an update of the keys, since only those can change another column of the same row, and takes only its own and the ones with a reason in the class list (`JudgedTriggers`).
+Where a table has such a judged trigger, it compares each written row with the row before, without the key columns.
+After its writes it runs every deferred trigger and compares PostgreSQL's counts of written rows with its own: its table has as many as the batch gave keys, each table that takes keys has as many as the propagations report (`dispatch.keys_passed_<table>`), and every other table has none.
+PostgreSQL counts only with `track_counts` on, so the fill refuses to run without it.
+A `NOTIFY` and a step of a sequence are not counted.
+
+A batch gives way to the migrations.
+It takes the key of the migration runner first, shared and without waiting (`key_fill_turn.go`); while a migration runs, the fill waits, says `a migration` in `key_fill_control.waits_for`, and tries again each second.
+The runner itself never queues for its key: it tries, and sleeps up to a second between two tries.
+So the fill and the workers of the session tuple marks share one turn in the whole cluster, and nobody begins a batch until a rest has passed that is as long as the last one took (`rest_until`, `rest_by`).
+Whoever wrote the batch pauses at least as long too, so a `duty` above 0.5 has no further effect.
+During the fill the runner's log can therefore say that another runner holds the migration lock, and its migration begins a few seconds later.
+While anything is private, a session tuple worker takes neither turn nor key, because a mark that waits for a migration would show or hide its rows wrongly for that long.
+
+A transaction that fails the check of its rows is rolled back, and the whole fill stops: the server sets `paused` and writes the reason, with the table, into `stopped_because` and the log, and `store.KeyFillsDone` answers false.
+A step whose statement fails at three tries stops the fill in the same way, with the step and its SQLSTATE as the reason, unless the error can pass: a lock, a deadlock, a limit of time, memory or disk, a server that stops, or a broken connection.
+Such an error leaves the step for the next round, five minutes later.
+A step that writes the same number of rows in three passes over its table one after another does not stop the fill, but the log names it (`it may never end`): a person has to look at it.
+Nobody can start the fill again while the reason stands, because the table refuses `paused = false`.
+Whoever has repaired the cause clears the stop with `envoy-dispatch key-fill clear-stop --stop '<the text of stopped_because>' --repair '<what was repaired>'`, and then starts the fill as in step 3 below; `last_repair` keeps both texts.
+The command refuses a text that is not the stop that stands.
+
+An agent session that wrote before it had a row in `agent_sessions` gets its project from its earliest entry in `events` that notes one (`Store.PlaceSessions`).
+Only a broker's token of exactly one project notes a project on an entry, so the entry proves what a use of that token would.
+`target_project_keys` proves nothing by itself: it also lists the projects of a person's token and of a token of several projects.
+Where an entry names no project and its session has no row, only that row could say the project, so the entry's trigger leaves its keys empty until the fill of its table has started (`key_fills.started_at`), and the fill then gives it its keys.
+An entry that is written after the start, by a session that still has no row, belongs to its session alone.
+A message to an agent waits in the same way for the agent's row, because it takes the agent's project where it names none, and the message's events wait for the message.
+A search of an agent waits too: until the fill of `search_records` has started, its record has no `maker_key` while no session row names the agent's project.
+After that start an agent without a row is unknown, and its searches get the project `*`, which only a reader who sees every project, or that agent, passes. The fill counts and logs those that it finds.
+Two callers place such sessions: the step `agent_sessions_projects` of the fill, and `Store.FillSources`, which fills what a run of the command bar copies even while the fill is paused.
+Both place a session before they fill a row that takes its project from it, because the fill passes by a row that has its keys.
+A request waits for `Store.FillSources`, so that one stops after 5 seconds and says which sources still have no keys: one slow row alone can take three and a half, and the placing of a session that another transaction holds a minute.
+It makes no row for an address that no session has written from, because such a row would say that Dispatch knows a session of that name.
+
+Session tuple marks have a worker of their own (`api.RunSessionTuples`), which checks `session_tuple_marks` every second for the process's lifetime, also after all fills end.
+A mark keeps `made_at`, the start of the transaction that first made it, across a repeated session change and every committed step.
+With no private project, no latest privacy preparation in `preparing` or `committed`, and no limited member, the worker takes turns with the key fill.
+It begins once the fill has reached `graph_tuples`, its last table, and goes on after the fill has ended.
+It reads `key_fill_control` before each step, so a pause stops it after the step that runs, and it keeps to the `duty` and the `wal_bytes_per_second` there.
+A `watched_until` that has passed stops it too while a fill is left to do; once every fill is done, it works off marks whatever `watched_until` says.
+The fill writes no batch of `graph_tuples` while a mark is left, also one that is made in the middle of the table, so one pace holds both.
+A step writes every tuple of its session again, and the fill then passes over a tuple that has its key, so together they write each tuple once.
+While it waits, the fill logs `dispatch: the key fill waits until no session tuple mark is left` each minute, with the number of marks and the session of the oldest.
+A mark whose step fails each time holds the fill there; the worker logs `dispatch: session tuple step failed` with the session and the error.
+In every other state the worker goes at once and without the pace, also while the key fill is paused.
+`KeyFillsDone` also answers false while any mark exists, so its answer can go from true back to false: a session that names more than 200 tuples gets a mark each time its keys change, also long after the fill.
+
+A session change counts up to 201 naming tuples under its row lock, then makes or resets its mark before it touches other tables, including its node.
+Up to 200 tuples are stamped in that commit when no mark exists; a session's node leaves those tuples to the session once the session has a row.
+Before the tuple fill starts, an existing unfilled session's first keys may pass over tuples, but a session-row insert never does.
+`StepSessionTuples` locks the mark and advances a committed cursor over `graph_tuples_as_of_in`, then `graph_tuples_as_of_out` excluding values.
+Both lists order by `kind, at desc, seq desc` after their fixed session address.
+The step updates by `seq`, waits for concurrent tuple versions, and sets the fill's lock and transaction timeouts so it gives way before a deadlock check.
+A step whose tuples take longer than that tries half as many on the same connection after one second, down to one tuple, which it tries eight times.
+
+After each batch, one that failed included, the job sleeps as long as the `duty` and the `wal_bytes_per_second` that it read before the batch ask for.
+`duty` is the share of its own time that the job spends in batches, from 0.001 to 1 (default `0.25`): the job sleeps at least the batch's duration times (1/duty − 1), and never less than the batch's duration, so a `duty` above 0.5 has no further effect.
+`wal_bytes_per_second` is the write-ahead log (WAL) rate that the job paces to, above 0 (default `2097152`, 2 MiB).
+WAL is measured for the whole cluster, including other writers.
+The [meaning vector fill](#meaning-vectors) has a duty and a rate of its own, and neither fill knows of the other.
+So with both running at their defaults, they can spend up to half of the time in batches and average up to 4 MiB of WAL a second between them.
+Where their batches overlap, each also counts the other's WAL and sleeps longer, so both take longer to finish.
+Run one at a time where the database has little room.
+
+Start the fill on an existing database only once every server that runs records each session's use, with no older server left, and the triggers of the graph's tables are installed.
+Both come in releases after the one that brings the fill.
+A session that writes after the fill has read its entries, and before its use is recorded, would stay without a row, and `graph_tuples`, the last table, would stay without its keys.
+
+A change that adds a step to the fill is released before the fill starts, or its migration sets `paused = true` in `key_fill_control`.
+After the fill has ended the row is not paused, because the walk of later session tuple marks needs that, so the servers of such a release would begin the new step at once, with nobody watching it.
+
+To run the fill, as the tables' owner:
+
+1. Read `select paused from key_fill_control;` and `select count(started_at) from key_fills;`: the fill has not begun while they say true and 0.
+
+2. If the meaning vector fill is running, pause it with `update meaning_vectors_fill set paused = true;`, which also holds back each partition's first index build.
+
+3. Start the key fill at the pace that the row holds with `update key_fill_control set paused = false;`, or give the pace in the same statement:
+   `update key_fill_control set duty = 0.25, wal_bytes_per_second = 2097152, paused = false;`.
+   The first batch can start up to five and a half minutes later, when the job next reads the row.
+
+4. Watch the `dispatch: key fill` log, replication lag and free storage, and read `select table_name, next_block, filled, unsourced, done_at from key_fills order by table_name;`.
+   To change the pace, for example to half the default, run `update key_fill_control set duty = 0.125, wal_bytes_per_second = 1048576;`.
+   It holds from the next batch; a sleep that has begun keeps its length.
+   To pause the fill, run `update key_fill_control set paused = true;`.
+   Set `paused = false` to go on from the last committed batch.
+   If the log says that the watch has ended, run `update key_fill_control set watched_until = null;` to go on without one.
+   If `select stopped_because from key_fill_control;` gives a text, the fill has stopped itself: repair the cause and clear the stop, as above.
+
+5. Once every table has its `done_at`, set `paused = false` on `meaning_vectors_fill` if step 2 paused it.
+
 ## Meaning vectors
 
 Deleting, moving or re-embedding a vector can leave dead HNSW entries until vacuum index cleanup; PostgreSQL filters dead rows, but stale candidates can still reduce recall.
