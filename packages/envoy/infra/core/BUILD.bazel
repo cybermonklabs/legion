@@ -278,6 +278,7 @@ go_test(
     shared_inner = True,
     tags = ["cpu:2"],
     deps = [
+        "//packages/envoy/consumernames",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cipher/config",
         "//packages/envoy/internal/cipher/oauthwire",

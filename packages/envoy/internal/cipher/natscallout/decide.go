@@ -182,6 +182,8 @@ func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 		return natsgrant.AuditDrill()
 	case config.NATSAuditDrillControl:
 		return natsgrant.AuditDrillControl()
+	case config.NATSSessionMove:
+		return natsgrant.SessionMove()
 	case config.NATSProbe:
 		return natsgrant.HoldProbe()
 	}
