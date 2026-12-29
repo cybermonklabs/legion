@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -511,9 +510,6 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		}
 	}
 	binding := taskLaunchBinding(snapshot, attempt, slot, launch, agent)
-	if claim.IsBuiltin(role) && attempt.Definition.Type == "" {
-		binding.RoleType = string(stepplan.BuiltinRoles()[string(role)].Type)
-	}
 	if binding.Revision == "" && (binding.PullRequest != 0 || attempt.PreparedPlacement != nil) {
 		return nil
 	}
@@ -670,7 +666,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	}
 	confirm := func(ctx context.Context, roleType string) error {
 		actual := binding
-		actual.RoleType = cmp.Or(binding.RoleType, roleType)
+		actual.RoleType = roleType
 		current, err := client.ConfirmTaskLaunch(ctx, launch.Issue, launch.Attempt, launch.Launch, actual)
 		if err != nil {
 			return err
