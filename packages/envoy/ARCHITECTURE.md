@@ -279,7 +279,9 @@ The three share one module, which pins their dependency versions, and one image;
   The priorities read names none of them, so it reads the projection with its caller's rights (`TestThePriorityMembersKeepingFunctionsRunAsTheirOwner`).
 
 - The triggers that keep agent activity, the stored roster and unread counts enter with their source tables' owner's rights, so a writer's row security cannot reduce a whole-source value.
-  Their helpers inherit that identity; only the trigger entry points have `SECURITY DEFINER`, a fixed `pg_catalog, public, pg_temp` search path and no `PUBLIC` execution.
+  Their helpers inherit that identity; only the trigger entry points have `SECURITY DEFINER`.
+  Every PL/pgSQL function in the family has a fixed `pg_catalog, public, pg_temp` search path, and no function in the family grants execution to `PUBLIC`.
+  The rights migration refuses any trigger whose table and function have different owners, so a caller cannot retain a binding made before execution was revoked.
   The four connection-local debt tables must belong to that effective owner before a helper touches them, even when a caller sets the transaction flags, because a caller-owned temporary table can run its own trigger.
   A deferred settlement with no owed value returns without inspecting the temporary tables.
   Release and boot fills use the migration login, which owns the source tables.

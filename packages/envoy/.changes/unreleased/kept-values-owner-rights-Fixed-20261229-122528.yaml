@@ -2,12 +2,14 @@ kind: Fixed
 body: |-
   Activity, roster and unread-count triggers run as their source tables' owner, so a
   request under row security can append a session's event and keeps whole-source values
-  even when some source rows are hidden from its writer. Their entry points use a fixed
-  search path and cannot be called directly by PUBLIC. A same-named temporary debt table
-  owned by another role is refused before any of its statements run; open a new connection
-  or SET ROLE to the table owner before the first write. Existing owner-created temporary
-  tables on pooled connections remain usable. The cross-project activity aggregate is
-  classified as server content.
+  even when some source rows are hidden from its writer. Their PL/pgSQL entry points and
+  helpers use a fixed search path, and no function in the family grants execution to
+  PUBLIC. The migration refuses existing triggers whose table and function have different
+  owners, and rolls back its rights changes. A same-named temporary debt table owned by
+  another role is refused before any of its statements run. Open a new connection after
+  that refusal. SET ROLE does not change an existing temporary table's owner.
+  Existing owner-created temporary tables on pooled connections remain usable.
+  The cross-project activity aggregate is classified as server content.
 time: 2026-12-29T12:25:28Z
 custom:
   Issue: INFRA-7293

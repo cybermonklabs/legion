@@ -322,3 +322,331 @@ func TestAWriteRunsNoTriggerOfItsCallersAsTheOwner(t *testing.T) {
 		})
 	}
 }
+
+var keptValueFunctions = []string{
+	"agent_open_asks(text)",
+	"agent_last_activity(text)",
+	"agent_activity_refresh(text[])",
+	"agent_activity_fill_batch(integer)",
+	"agent_activity_owe(text,boolean)",
+	"agent_activity_asks_owed()",
+	"agent_activity_asks_truncated()",
+	"agent_activity_events_owed()",
+	"agent_activity_events_truncated()",
+	"agent_activity_issue_closed_owed()",
+	"agent_roster_keep(jsonb,timestamp with time zone)",
+	"agent_roster_fill()",
+	"agent_roster_kept()",
+	"agent_roster_cleared()",
+	"kept_values_begin()",
+	"kept_values_owed_ready()",
+	"kept_values_settle_now()",
+	"kept_values_settle()",
+	"kept_values_check_owner()",
+	"user_agent_unread_count(text,text)",
+	"user_agent_unread_link(uuid,boolean)",
+	"user_agent_unread_root_of(uuid,boolean)",
+	"user_agent_unread_direct_pair(uuid)",
+	"user_agent_unread_pair_of(uuid,text,text,jsonb)",
+	"user_agent_unread_refresh(text[],text[])",
+	"user_agent_unread_owe(text,text)",
+	"user_agent_unread_owe_seed(uuid,text,boolean,boolean)",
+	"user_agent_unread_stripe(uuid)",
+	"user_agent_unread_roots(boolean)",
+	"user_agent_unread_discovered()",
+	"user_agent_unread_guard()",
+	"user_agent_unread_fill_batch(integer)",
+	"user_agent_unread_messages_owed()",
+	"user_agent_unread_messages_truncated()",
+	"user_agent_unread_read_owed()",
+	"user_agent_unread_state_owed()",
+	"user_agent_unread_reply_read_owed()",
+	"user_agent_unread_refresh_every_pair()",
+}
+
+func TestKeptValueFunctionsKeepTheirExecutionBoundary(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	for _, signature := range keptValueFunctions {
+		var name, language string
+		var definer, publicExecute, ownerExecute bool
+		var settings []string
+		if err := database.Pool.QueryRow(t.Context(), `select p.proname, l.lanname, p.prosecdef, p.proconfig,
+			exists (select from pg_catalog.aclexplode(coalesce(p.proacl, pg_catalog.acldefault('f', p.proowner))) a
+				where a.grantee = 0 and a.privilege_type = 'EXECUTE'),
+			pg_catalog.has_function_privilege(p.proowner, p.oid, 'EXECUTE')
+			from pg_catalog.pg_proc p join pg_catalog.pg_language l on l.oid = p.prolang
+			where p.oid = pg_catalog.to_regprocedure($1)`, "public."+signature).
+			Scan(&name, &language, &definer, &settings, &publicExecute, &ownerExecute); err != nil {
+			t.Errorf("read the execution boundary of %s: %v", signature, err)
+			continue
+		}
+		if want := slices.Contains(ownerRunFunctions, name); definer != want {
+			t.Errorf("%s has security definer = %t, want %t", signature, definer, want)
+		}
+		if language == "plpgsql" && !slices.Contains(settings, "search_path=pg_catalog, public, pg_temp") {
+			t.Errorf("%s has settings %q, want its fixed search path", signature, settings)
+		}
+		if publicExecute || !ownerExecute {
+			t.Errorf("%s has PUBLIC execute = %t, owner execute = %t, want false, true", signature, publicExecute, ownerExecute)
+		}
+		switch name {
+		case "kept_values_settle_now":
+			if !slices.Contains(settings, "plan_cache_mode=force_generic_plan") {
+				t.Errorf("%s lost its generic-plan setting: %q", signature, settings)
+			}
+		case "agent_roster_keep":
+			if !slices.Contains(settings, "work_mem=64MB") {
+				t.Errorf("%s lost its work-memory setting: %q", signature, settings)
+			}
+		}
+	}
+}
+
+const callerTypes = `
+	create function pg_temp.say_who_checks_it(what pg_catalog.text) returns boolean language plpgsql as $$
+	begin
+		raise notice 'the caller''s type runs as %', current_user;
+		return true;
+	end $$;
+	create domain pg_temp.text as pg_catalog.text check (pg_temp.say_who_checks_it('text'));
+	create domain pg_temp.uuid as pg_catalog.uuid check (pg_temp.say_who_checks_it('uuid'));
+	create domain pg_temp.jsonb as pg_catalog.jsonb check (pg_temp.say_who_checks_it('jsonb'));
+	create domain pg_temp.timestamptz as pg_catalog.timestamptz check (pg_temp.say_who_checks_it('timestamptz'));
+	select 'd0000000-0000-4000-8000-000000000001'::pg_temp.uuid`
+
+var keptValueHelperCalls = []string{
+	"agent_open_asks(''::pg_catalog.text)",
+	"agent_last_activity(''::pg_catalog.text)",
+	"agent_activity_refresh('{}'::pg_catalog.text[])",
+	"agent_activity_fill_batch(0)",
+	"kept_values_begin()",
+	"kept_values_owed_ready()",
+	"agent_activity_owe(''::pg_catalog.text, true)",
+	"kept_values_settle_now()",
+	"agent_roster_keep('{}'::pg_catalog.jsonb, pg_catalog.now())",
+	"agent_roster_fill()",
+	"user_agent_unread_count(''::pg_catalog.text, ''::pg_catalog.text)",
+	"user_agent_unread_link('d0000000-0000-4000-8000-000000000001'::pg_catalog.uuid, true)",
+	"user_agent_unread_root_of('d0000000-0000-4000-8000-000000000001'::pg_catalog.uuid, true)",
+	"user_agent_unread_direct_pair('d0000000-0000-4000-8000-000000000001'::pg_catalog.uuid)",
+	"user_agent_unread_pair_of('d0000000-0000-4000-8000-000000000001'::pg_catalog.uuid, ''::pg_catalog.text, ''::pg_catalog.text, '{}'::pg_catalog.jsonb)",
+	"user_agent_unread_refresh('{}'::pg_catalog.text[], '{}'::pg_catalog.text[])",
+	"user_agent_unread_owe(''::pg_catalog.text, ''::pg_catalog.text)",
+	"user_agent_unread_owe_seed('d0000000-0000-4000-8000-000000000001'::pg_catalog.uuid, ''::pg_catalog.text, true, true)",
+	"user_agent_unread_stripe('d0000000-0000-4000-8000-000000000001'::pg_catalog.uuid)",
+	"user_agent_unread_roots(true)",
+	"user_agent_unread_discovered()",
+	"user_agent_unread_guard()",
+	"user_agent_unread_fill_batch(0)",
+	"kept_values_check_owner()",
+}
+
+func TestACallersTypesCannotPrimeKeptValueHelpers(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database, writer := openKeptValueStore(t)
+	config := database.Pool.Config().ConnConfig.Copy()
+	execFixture(t, ctx, database, "let the caller make temporary types", "grant temporary on database "+config.Database+" to "+writer)
+	var ranAs []string
+	config.OnNotice = func(_ *pgconn.PgConn, notice *pgconn.Notice) {
+		if role, said := strings.CutPrefix(notice.Message, "the caller's type runs as "); said {
+			ranAs = append(ranAs, role)
+		}
+	}
+	conn, err := pgx.ConnectConfig(ctx, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close(ctx) }()
+	if _, err := conn.Exec(ctx, "set role "+writer+"; "+callerTypes); err != nil {
+		t.Fatalf("make the caller's types: %v", err)
+	}
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, "set local search_path = pg_temp, pg_catalog, public"); err != nil {
+		t.Fatal(err)
+	}
+	for _, call := range keptValueHelperCalls {
+		if _, err := tx.Exec(ctx, "do $prime$ begin perform public."+call+"; exception when others then null; end $prime$"); err != nil {
+			t.Fatalf("prime %s: %v", call, err)
+		}
+	}
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var noDebt bool
+	if err := conn.QueryRow(ctx, `select pg_catalog.to_regclass('pg_temp.user_agent_unread_parents') is null`).Scan(&noDebt); err != nil {
+		t.Fatal(err)
+	}
+	if !noDebt {
+		t.Fatal("priming left caller-owned debt tables in the connection")
+	}
+	for _, write := range []string{
+		seenEvent,
+		seenAsk,
+		seenReply(5, 4, "13:00"),
+		`insert into user_agent_read (login, session_id, read_through) values ('alice', 'ses-a', '2026-01-02 10:30+00')`,
+		`insert into route_roster (answered, sessions, sent_at, expires_at)
+			values (true, '[{"session_id":"ses-a","last_seen":20,"state":"live"}]', '2026-01-02 00:00+00', '2026-01-03 00:00+00')`,
+		`update messages set in_reply_to = 'd0000000-0000-4000-8000-000000000001'
+			where id = 'd0000000-0000-4000-8000-000000000005'`,
+		`delete from messages where id = 'd0000000-0000-4000-8000-000000000005'`,
+	} {
+		if _, err := conn.Exec(ctx, write); err != nil {
+			t.Fatalf("the primed caller's source write was refused: %v", err)
+		}
+	}
+	if got, want := readKeptValues(t, database.Pool), (keptValues{"ses-a 4 01-04", "alice ses-a 2"}); got != want {
+		t.Errorf("the primed caller's writes keep %+v, want %+v", got, want)
+	}
+	if !slices.Contains(ranAs, writer) {
+		t.Fatalf("the caller's type control ran as %q, want %s", ranAs, writer)
+	}
+	for _, role := range ranAs {
+		if role != writer {
+			t.Errorf("a primed helper ran the caller's type check as %s", role)
+		}
+	}
+}
+
+func TestTheKeptValueMigrationRefusesForeignBoundTriggers(t *testing.T) {
+	t.Parallel()
+	for _, table := range []struct{ name, prepare, relation string }{
+		{"temporary table", "", "pg_temp.caller_roster"},
+		{"table in another schema", "create schema caller_fixture authorization the_writer", "caller_fixture.caller_roster"},
+	} {
+		t.Run(table.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			database := openMigratedTestStore(t, migrationBefore(t, keptValuesOwnerVersion))
+			writer := "kept_trigger_writer_" + randomDatabaseSuffix(t)
+			execFixture(t, ctx, database, "make the caller", "create role "+writer+" nologin")
+			t.Cleanup(func() { dropRoleAfterTestDatabase(t, database, writer) })
+			execFixture(t, ctx, database, "give the caller its fixture rights",
+				"grant "+writer+" to current_user with set true, inherit false; grant usage on schema public to "+writer+
+					"; grant temporary on database "+database.Pool.Config().ConnConfig.Database+" to "+writer)
+			if table.prepare != "" {
+				execFixture(t, ctx, database, "make the caller's schema", strings.ReplaceAll(table.prepare, "the_writer", writer))
+			}
+			conn := connectForTest(t, ctx, database)
+			temporary := ""
+			if table.prepare == "" {
+				temporary = "temporary "
+			}
+			if _, err := conn.Exec(ctx, "set role "+writer+"; create "+temporary+"table "+table.relation+
+				` (answered boolean, sessions jsonb, sent_at timestamptz);
+				create trigger caller_bound after insert on `+table.relation+` for each row execute function public.agent_roster_kept()`); err != nil {
+				t.Fatalf("bind the caller's trigger before the migration: %v", err)
+			}
+			err := database.MigrateThrough(ctx, keptValuesOwnerVersion)
+			var refusal *pgconn.PgError
+			if !errors.As(err, &refusal) || refusal.Code != "42501" {
+				t.Fatalf("the migration returned %v, want insufficient_privilege for the foreign-bound trigger", err)
+			}
+			var definer, callable, recorded bool
+			if err := database.Pool.QueryRow(ctx, `select p.prosecdef,
+				pg_catalog.has_function_privilege($1::name, p.oid, 'EXECUTE'),
+				exists (select from schema_migrations where version = $2)
+				from pg_catalog.pg_proc p where p.oid = 'public.agent_roster_kept()'::regprocedure`,
+				writer, keptValuesOwnerVersion).Scan(&definer, &callable, &recorded); err != nil {
+				t.Fatal(err)
+			}
+			if definer || !callable || recorded {
+				t.Errorf("refused migration left definer = %t, callable = %t, recorded = %t, want false, true, false", definer, callable, recorded)
+			}
+			if _, err := conn.Exec(ctx, "insert into "+table.relation+
+				` values (true, '[{"session_id":"forged","last_seen":99,"state":"live"}]', now())`); !ReadSQLState(err).Is("42501") {
+				t.Errorf("the caller's bound trigger returned %v after the refused migration, want insufficient_privilege", err)
+			}
+			var rosterRows int
+			if err := database.Pool.QueryRow(ctx, "select count(*) from public.agent_roster").Scan(&rosterRows); err != nil {
+				t.Fatal(err)
+			}
+			if rosterRows != 0 {
+				t.Errorf("the refused migration let the caller store %d roster rows", rosterRows)
+			}
+			if _, err := conn.Exec(ctx, "drop trigger caller_bound on "+table.relation); err != nil {
+				t.Fatal(err)
+			}
+			if err := database.MigrateThrough(ctx, keptValuesOwnerVersion); err != nil {
+				t.Fatalf("migrate after removing the foreign binding: %v", err)
+			}
+			if err := database.MigrateThrough(ctx, keptValuesOwnerVersion); err != nil {
+				t.Fatalf("repeat the completed migration: %v", err)
+			}
+		})
+	}
+}
+
+func TestEachForeignDebtTableIsRefusedOnItsOwn(t *testing.T) {
+	t.Parallel()
+	for _, table := range []struct{ name, columns string }{
+		{"agent_activity_owed", "session_id text not null, counted boolean not null, primary key (session_id, counted)"},
+		{"user_agent_unread_owed", "login text not null, session_id text not null, primary key (login, session_id)"},
+		{"user_agent_unread_seeds", "seed uuid not null, reader text not null, exclusive_guard boolean not null, old_view boolean not null, primary key (seed, reader, exclusive_guard, old_view)"},
+		{"user_agent_unread_parents", "node uuid primary key, parent uuid, inserted boolean not null"},
+	} {
+		for _, deferred := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/deferred=%t", table.name, deferred), func(t *testing.T) {
+				t.Parallel()
+				ctx := t.Context()
+				database, writer := openKeptValueStore(t)
+				config := database.Pool.Config().ConnConfig.Copy()
+				execFixture(t, ctx, database, "let the caller make its debt table", "grant temporary on database "+config.Database+" to "+writer)
+				var ranAs []string
+				config.OnNotice = func(_ *pgconn.PgConn, notice *pgconn.Notice) {
+					if role, said := strings.CutPrefix(notice.Message, "the caller's trigger runs as "); said {
+						ranAs = append(ranAs, role)
+					}
+				}
+				conn, err := pgx.ConnectConfig(ctx, config)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer func() { _ = conn.Close(ctx) }()
+				err = writeAsTheWriter(t, conn, writer, func(tx pgx.Tx) error {
+					if deferred {
+						if _, err := tx.Exec(ctx, seenReply(5, 1, "13:00")); err != nil {
+							return err
+						}
+					}
+					if _, err := tx.Exec(ctx, `discard temp; create temporary table `+table.name+" ("+table.columns+`);
+						grant all on pg_temp.`+table.name+` to public;
+						create function pg_temp.say_who_runs_it() returns trigger language plpgsql as $$
+						begin raise notice 'the caller''s trigger runs as %', current_user; return null; end $$;
+						create trigger said before insert or delete or truncate on pg_temp.`+table.name+`
+							for each statement execute function pg_temp.say_who_runs_it();
+						delete from pg_temp.`+table.name); err != nil {
+						return err
+					}
+					if deferred {
+						return nil
+					}
+					_, err := tx.Exec(ctx, `select set_config('dispatch.kept_values_begun', 'on', true),
+						set_config('dispatch.kept_values_owed', 'on', true); `+seenReply(5, 1, "13:00"))
+					return err
+				})
+				var refusal *pgconn.PgError
+				if !errors.As(err, &refusal) || refusal.Code != "42501" ||
+					!strings.Contains(refusal.Where, "kept_values_check_owner") || !strings.Contains(refusal.Message, table.name) {
+					t.Fatalf("the foreign debt table returned %v, want its ownership refusal", err)
+				}
+				if !slices.Contains(ranAs, writer) {
+					t.Fatalf("the caller's trigger control ran as %q, want %s", ranAs, writer)
+				}
+				for _, role := range ranAs {
+					if role != writer {
+						t.Errorf("the debt table ran its caller's trigger as %s", role)
+					}
+				}
+				if got, want := readKeptValues(t, database.Pool), (keptValues{"ses-a 3 01-03", "alice ses-a 3"}); got != want {
+					t.Errorf("the refused write keeps %+v, want %+v", got, want)
+				}
+			})
+		}
+	}
+}

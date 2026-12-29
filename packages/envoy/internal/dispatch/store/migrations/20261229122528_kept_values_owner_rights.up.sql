@@ -1,5 +1,4 @@
 -- Restricted writers must keep the same whole-source values as owner-connected builds.
--- Administrative sessions can supply temporary tables of their own; the owner must never run their triggers.
 create function public.kept_values_check_owner() returns void language plpgsql as $$
 declare
   foreign_table pg_catalog.name;
@@ -13,58 +12,14 @@ begin
   if found then
     raise exception 'kept-value temporary table pg_temp.% belongs to another role', foreign_table
       using errcode = 'insufficient_privilege',
-            hint = 'Open a new connection; an administrator should SET ROLE to the owner of Dispatch''s tables before its first write.';
+            hint = 'Open a new connection.';
   end if;
-end;
-$$;
-
-create or replace function public.kept_values_begin() returns void language plpgsql as $$
-begin
-  perform public.kept_values_check_owner();
-  if coalesce(pg_catalog.current_setting('dispatch.kept_values_begun', true), '') = 'on' then
-    return;
-  end if;
-  if pg_catalog.to_regclass('pg_temp.user_agent_unread_parents') is null then
-    create temporary table agent_activity_owed (
-      session_id text not null,
-      counted boolean not null,
-      primary key (session_id, counted)
-    );
-    create temporary table user_agent_unread_owed (
-      login text not null,
-      session_id text not null,
-      primary key (login, session_id)
-    );
-    create temporary table user_agent_unread_seeds (
-      seed uuid not null,
-      reader text not null,
-      exclusive_guard boolean not null,
-      old_view boolean not null,
-      primary key (seed, reader, exclusive_guard, old_view)
-    );
-    create temporary table user_agent_unread_parents (
-      node uuid primary key,
-      parent uuid,
-      inserted boolean not null
-    );
-  elsif pg_catalog.pg_relation_size('pg_temp.agent_activity_owed')
-        + pg_catalog.pg_relation_size('pg_temp.user_agent_unread_owed')
-        + pg_catalog.pg_relation_size('pg_temp.user_agent_unread_seeds')
-        + pg_catalog.pg_relation_size('pg_temp.user_agent_unread_parents') > 524288 then
-    truncate pg_temp.agent_activity_owed, pg_temp.user_agent_unread_owed,
-             pg_temp.user_agent_unread_seeds, pg_temp.user_agent_unread_parents;
-  else
-    delete from pg_temp.agent_activity_owed;
-    delete from pg_temp.user_agent_unread_owed;
-    delete from pg_temp.user_agent_unread_seeds;
-    delete from pg_temp.user_agent_unread_parents;
-  end if;
-  perform pg_catalog.set_config('dispatch.kept_values_begun', 'on', true);
 end;
 $$;
 
 create or replace function public.kept_values_owed_ready() returns void language plpgsql as $$
 begin
+  perform public.kept_values_check_owner();
   perform public.kept_values_begin();
   if coalesce(pg_catalog.current_setting('dispatch.kept_values_owed', true), '') = 'on' then
     return;
@@ -73,52 +28,13 @@ begin
 end;
 $$;
 
-create or replace function public.kept_values_settle_now() returns void language plpgsql volatile
-  set plan_cache_mode = force_generic_plan as $$
-declare
-  owed record;
-  active timestamptz;
-  guarded_logins text[] := '{}';
-  guarded_sessions text[] := '{}';
+create or replace function public.kept_values_settle() returns trigger language plpgsql as $$
 begin
-  if coalesce(pg_catalog.current_setting('dispatch.kept_values_owed', true), '') <> 'on' then
-    return;
+  if coalesce(pg_catalog.current_setting('dispatch.kept_values_owed', true), '') = 'on' then
+    perform public.kept_values_check_owner();
   end if;
-  perform public.kept_values_check_owner();
-  perform pg_catalog.set_config('dispatch.kept_values_owed', '', true);
-  perform public.priority_members_trigger_lock('kept_values_settle_now', false);
-  perform 1 from pg_temp.user_agent_unread_seeds limit 1;
-  if found then
-    select g.found_logins, g.found_sessions into guarded_logins, guarded_sessions
-      from public.user_agent_unread_guard() g;
-  end if;
-  for owed in
-    with taken as (delete from pg_temp.agent_activity_owed returning session_id, counted)
-    select session_id, bool_or(counted) as counted from taken group by session_id order by session_id
-  loop
-    if owed.counted then
-      perform public.agent_activity_refresh(array[owed.session_id]);
-      continue;
-    end if;
-    perform 1 from public.agent_activity where session_id = owed.session_id for update;
-    if not found then
-      perform public.agent_activity_refresh(array[owed.session_id]);
-      continue;
-    end if;
-    active := public.agent_last_activity(owed.session_id);
-    update public.agent_activity set last_activity = active
-     where session_id = owed.session_id and (last_activity is null or last_activity < active);
-  end loop;
-  for owed in
-    with taken as (delete from pg_temp.user_agent_unread_owed returning login, session_id)
-    select taken.login, taken.session_id from taken
-    union
-    select discovered.login, discovered.session_id
-      from unnest(guarded_logins, guarded_sessions) as discovered(login, session_id)
-    order by 1, 2
-  loop
-    perform public.user_agent_unread_refresh(array[owed.login], array[owed.session_id]);
-  end loop;
+  perform public.kept_values_settle_now();
+  return null;
 end;
 $$;
 
@@ -163,3 +79,81 @@ revoke all on function public.user_agent_unread_reply_read_owed() from public;
 
 alter function public.user_agent_unread_state_owed() security definer set search_path = pg_catalog, public, pg_temp;
 revoke all on function public.user_agent_unread_state_owed() from public;
+
+alter function public.agent_activity_refresh(text[]) set search_path = pg_catalog, public, pg_temp;
+alter function public.agent_activity_fill_batch(integer) set search_path = pg_catalog, public, pg_temp;
+alter function public.agent_activity_owe(text, boolean) set search_path = pg_catalog, public, pg_temp;
+alter function public.agent_roster_fill() set search_path = pg_catalog, public, pg_temp;
+alter function public.kept_values_begin() set search_path = pg_catalog, public, pg_temp;
+alter function public.kept_values_owed_ready() set search_path = pg_catalog, public, pg_temp;
+alter function public.kept_values_settle_now() set search_path = pg_catalog, public, pg_temp;
+alter function public.kept_values_check_owner() set search_path = pg_catalog, public, pg_temp;
+alter function public.user_agent_unread_link(uuid, boolean) set search_path = pg_catalog, public, pg_temp;
+alter function public.user_agent_unread_root_of(uuid, boolean) set search_path = pg_catalog, public, pg_temp;
+alter function public.user_agent_unread_direct_pair(uuid) set search_path = pg_catalog, public, pg_temp;
+alter function public.user_agent_unread_refresh(text[], text[]) set search_path = pg_catalog, public, pg_temp;
+alter function public.user_agent_unread_owe(text, text) set search_path = pg_catalog, public, pg_temp;
+alter function public.user_agent_unread_owe_seed(uuid, text, boolean, boolean) set search_path = pg_catalog, public, pg_temp;
+alter function public.user_agent_unread_roots(boolean) set search_path = pg_catalog, public, pg_temp;
+alter function public.user_agent_unread_discovered() set search_path = pg_catalog, public, pg_temp;
+alter function public.user_agent_unread_guard() set search_path = pg_catalog, public, pg_temp;
+alter function public.user_agent_unread_fill_batch(integer) set search_path = pg_catalog, public, pg_temp;
+
+revoke all on function public.agent_open_asks(text) from public;
+revoke all on function public.agent_last_activity(text) from public;
+revoke all on function public.agent_activity_refresh(text[]) from public;
+revoke all on function public.agent_activity_fill_batch(integer) from public;
+revoke all on function public.agent_activity_owe(text, boolean) from public;
+revoke all on function public.agent_roster_keep(jsonb, timestamptz) from public;
+revoke all on function public.agent_roster_fill() from public;
+revoke all on function public.kept_values_begin() from public;
+revoke all on function public.kept_values_owed_ready() from public;
+revoke all on function public.kept_values_settle_now() from public;
+revoke all on function public.kept_values_check_owner() from public;
+revoke all on function public.user_agent_unread_count(text, text) from public;
+revoke all on function public.user_agent_unread_link(uuid, boolean) from public;
+revoke all on function public.user_agent_unread_root_of(uuid, boolean) from public;
+revoke all on function public.user_agent_unread_direct_pair(uuid) from public;
+revoke all on function public.user_agent_unread_pair_of(uuid, text, text, jsonb) from public;
+revoke all on function public.user_agent_unread_refresh(text[], text[]) from public;
+revoke all on function public.user_agent_unread_owe(text, text) from public;
+revoke all on function public.user_agent_unread_owe_seed(uuid, text, boolean, boolean) from public;
+revoke all on function public.user_agent_unread_stripe(uuid) from public;
+revoke all on function public.user_agent_unread_roots(boolean) from public;
+revoke all on function public.user_agent_unread_discovered() from public;
+revoke all on function public.user_agent_unread_guard() from public;
+revoke all on function public.user_agent_unread_fill_batch(integer) from public;
+
+do $bound_triggers$
+declare
+  foreign_trigger pg_catalog.text;
+begin
+  select pg_catalog.format('%I on %s', t.tgname, t.tgrelid::pg_catalog.regclass) into foreign_trigger
+    from pg_catalog.pg_trigger t
+    join pg_catalog.pg_class c on c.oid = t.tgrelid
+    join pg_catalog.pg_proc p on p.oid = t.tgfoid
+   where p.oid = any(array[
+     'public.agent_activity_asks_owed()'::pg_catalog.regprocedure,
+     'public.agent_activity_asks_truncated()'::pg_catalog.regprocedure,
+     'public.agent_activity_events_owed()'::pg_catalog.regprocedure,
+     'public.agent_activity_events_truncated()'::pg_catalog.regprocedure,
+     'public.agent_activity_issue_closed_owed()'::pg_catalog.regprocedure,
+     'public.agent_roster_cleared()'::pg_catalog.regprocedure,
+     'public.agent_roster_kept()'::pg_catalog.regprocedure,
+     'public.kept_values_settle()'::pg_catalog.regprocedure,
+     'public.user_agent_unread_messages_owed()'::pg_catalog.regprocedure,
+     'public.user_agent_unread_messages_truncated()'::pg_catalog.regprocedure,
+     'public.user_agent_unread_read_owed()'::pg_catalog.regprocedure,
+     'public.user_agent_unread_refresh_every_pair()'::pg_catalog.regprocedure,
+     'public.user_agent_unread_reply_read_owed()'::pg_catalog.regprocedure,
+     'public.user_agent_unread_state_owed()'::pg_catalog.regprocedure
+   ])
+     and c.relowner <> p.proowner
+   limit 1;
+  if found then
+    raise exception 'kept-value trigger % is bound to a table owned by another role', foreign_trigger
+      using errcode = 'insufficient_privilege',
+            hint = 'Remove the foreign-owned trigger before retrying the migration.';
+  end if;
+end;
+$bound_triggers$;
