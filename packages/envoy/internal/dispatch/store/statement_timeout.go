@@ -18,10 +18,10 @@ import (
 // database it runs in (alter role … in database … set), so that every session of that role there,
 // of every process, starts with it, except a connection that sends its own at startup (the display
 // tree fill's pool and dispatch-seed's): a statement that runs or waits past it is ended with
-// SQLSTATE 57014 and fails its caller, unless its transaction sets a bound of its own
-// (StatementTimeoutSetting), its migration declares one (-- pgmigrate:statement-timeout), its
-// session clears it, as a concurrent index build's does, or it is a lock-only wait that a lock-wait
-// helper sends (ExecLockWait). The migration writes the value in its own text, which cannot read
+// SQLSTATE 57014 and fails its caller, unless its transaction or session sets a bound of its own
+// or clears it (StatementTimeoutSetting), its migration declares one (-- pgmigrate:statement-timeout),
+// or it is a lock-only wait that a lock-wait helper sends (ExecLockWait). A concurrent index build
+// clears its session's bound. The migration writes the value in its own text, which cannot read
 // this constant, and TestTheServersRoleStartsEverySessionAtAThirtySecondStatementTimeout holds the
 // two equal.
 // storetest gives each database it makes the same default, since a copy of a database keeps none
