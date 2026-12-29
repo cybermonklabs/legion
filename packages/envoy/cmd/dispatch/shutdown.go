@@ -101,6 +101,17 @@ func startServing(ctx context.Context, cancel context.CancelFunc, server *http.S
 	return serveErr
 }
 
+// serveWithin is serveUntilStopped within boot's stop grace (shutdownGrace): it arms the exit
+// deadline at that grace less shutdownExitReserve, and drains HTTP for what the grace leaves
+// (httpDrainWithin) unless DISPATCH_TEST_HTTP_DRAIN sets the drain.
+func serveWithin(ctx context.Context, cancel context.CancelFunc, boot bootConfig, server *http.Server, serveErr <-chan error,
+	documentService *docs.Service, pool *store.Pool, armExit func(time.Time), waitBackground, waitIntakes, deregister func(), lost <-chan error, outboxStopped <-chan struct{},
+	lines *accesslog.Lines) (time.Time, error) {
+	grace := shutdownGrace(boot)
+	return serveUntilStopped(ctx, cancel, server, serveErr, documentService, pool, armExit, waitBackground, waitIntakes, deregister, lost, outboxStopped,
+		cmp.Or(boot.HTTPDrain, httpDrainWithin(grace)), grace, shutdownProbes(boot.ShutdownProbe), lines)
+}
+
 func serveUntilStopped(ctx context.Context, cancel context.CancelFunc, server *http.Server, serveErr <-chan error,
 	documentService *docs.Service, pool *store.Pool, armExit func(time.Time), waitBackground, waitIntakes, deregister func(), lost <-chan error, outboxStopped <-chan struct{}, httpDrain, grace time.Duration, probes silenceBounds,
 	lines *accesslog.Lines) (time.Time, error) {

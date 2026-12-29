@@ -1,7 +1,6 @@
 package main
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"log/slog"
@@ -316,13 +315,11 @@ func (state *startupState) serve() {
 		state.waitPush()
 		waitForJob(deferredIndexesDone)
 	}
-	grace := shutdownGrace(boot)
-	httpDrain := cmp.Or(boot.HTTPDrain, httpDrainWithin(grace))
 	if !boot.MigrateStep {
 		state.serveErr = startServing(ctx, cancel, state.server, state.listener)
 	}
-	exitDeadline, err := serveUntilStopped(ctx, cancel, state.server, state.serveErr, documentService, database.Pool, background.ArmExit, waitBackground, waitIntakes,
-		deregisterAfterDrain(registration), registration.Lost(), outboxStopped, httpDrain, grace, shutdownProbes(boot.ShutdownProbe), state.accessLines)
+	exitDeadline, err := serveWithin(ctx, cancel, boot, state.server, state.serveErr, documentService, database.Pool, background.ArmExit, waitBackground, waitIntakes,
+		deregisterAfterDrain(registration), registration.Lost(), outboxStopped, state.accessLines)
 	state.exitDeadline = exitDeadline
 	if err != nil {
 		slog.Error("dispatch: serve", "error", err)
