@@ -27,6 +27,7 @@ interface Place {
 
 interface Palettes {
   readonly app: Readonly<Record<string, string>>;
+  readonly pageBackground: string;
   readonly beside: Place;
   readonly inside: Place;
 }
@@ -81,10 +82,12 @@ function readPalettes(page: Page): Promise<Palettes> {
         ink: { card: inkOf(card), popup: inkOf(popup) },
       };
     };
+    const issuePage = part(document.body, "div", "bg-page-paper text-page-ink");
     return {
       app: coloursOf(part(document.body, "div")),
       beside: placeIn(document.body),
-      inside: placeIn(part(document.body, "div", "text-page-ink")),
+      inside: placeIn(issuePage),
+      pageBackground: getComputedStyle(issuePage).backgroundColor,
     };
   });
 }
@@ -95,10 +98,11 @@ for (const colorScheme of ["light", "dark"] as const) {
   }) => {
     await page.emulateMedia({ colorScheme });
     await openStylesheet(page);
-    const { app, ...places } = await readPalettes(page);
+    const { app, pageBackground, ...places } = await readPalettes(page);
     const inPage = Object.fromEntries(
       Object.entries(app).map(([role, colour]) => [role, app[PAGE_COLOURS[role] ?? role] ?? colour])
     );
+    inPage["surface-recessed"] = pageBackground;
     for (const role of ["accent", "danger", "primary", "text"]) {
       expect(inPage[role], `the page's ${role} is the app's`).not.toBe(app[role]);
     }
