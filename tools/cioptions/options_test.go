@@ -26,7 +26,7 @@ const setupBazel = ".github/actions/setup-bazel/"
 
 // ciOptionFiles hold the options of the bazel test command of CI's jobs: files that Bazel reads, scripts
 // that write such lines, and the two workflows that run the command.
-var ciOptionFiles = []string{".bazelrc", setupBazel + "home-rc.sh", setupBazel + "remote-cache.sh", setupBazel + "sandbox.bazelrc", setupBazel + "sandbox-rc.sh",
+var ciOptionFiles = []string{".bazelrc", setupBazel + "home-rc.sh", setupBazel + "sandbox.bazelrc", setupBazel + "sandbox-rc.sh",
 	setupBazel + "action.yml", ".github/workflows/ci.yaml", ".github/workflows/main-cache.yaml"}
 
 var ciWorkflows = []string{".github/workflows/ci.yaml", ".github/workflows/main-cache.yaml"}
@@ -387,7 +387,7 @@ func TestAnOptionThatCITakesIsFoundHoweverItIsWritten(t *testing.T) {
 		"in a file that may exist":      {rc, "try-import %workspace%/other.bazelrc", after("try-import %workspace%/other.bazelrc\n")},
 		"for the sandbox":               {setupBazel + "sandbox.bazelrc", "--define=a=b", after("build --define=a=b\n")},
 		"by a script":                   {setupBazel + "home-rc.sh", "--define=a=b", before("  echo \"common --jobs=64\"\n", "  echo 'common --define=a=b'\n")},
-		"by a script, for CI":           {setupBazel + "remote-cache.sh", "--define=a=b", before("    echo \"common --remote_retries=3\"\n", "    printf \"build:ci --define=a=b\\n\"\n")},
+		"by a script, for CI":           {setupBazel + "home-rc.sh", "--define=a=b", before("  echo \"common --jobs=64\"\n", "  printf \"build:ci --define=a=b\\n\"\n")},
 		"by the script of the sandbox":  {setupBazel + "sandbox-rc.sh", "--define=a=b", after("printf 'test --define=a=b\\n'\n")},
 		"by a script, as one text":      {setupBazel + "home-rc.sh", "common --define=a=b", before("  echo \"common --jobs=64\"\n", "  cat <<EOF\ncommon --define=a=b\nEOF\n")},
 		"by a step of the action":       {setupBazel + "action.yml", "--define=$", after("        echo \"build --define=${X:-a b}\" >> \"$HOME/.bazelrc\"\n")},
