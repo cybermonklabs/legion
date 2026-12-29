@@ -52,6 +52,7 @@ go_library(
         "closed_clients.go",
         "consumer_names.go",
         "deny_render.go",
+        "dispatch_roles.go",
         "input_error.go",
         "listener_env.go",
         "login_level.go",
