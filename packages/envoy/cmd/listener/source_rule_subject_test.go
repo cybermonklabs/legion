@@ -7,10 +7,14 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestSourceRuleUsesExactLastJSONFields(t *testing.T) {
@@ -174,6 +178,48 @@ func TestSourceRuleDurableAcknowledgesBeforeAnyStoppedAgentEffect(t *testing.T) 
 			}
 		})
 	}
+}
+
+func TestSourceRuleDurableCountsNoneOfTheListenersOwnReports(t *testing.T) {
+	t.Parallel()
+	harness := newListenerDeliveryHarnessOn(t, sourceRuleClient(t, testnats.URL(t), true))
+	client, logger := harness.client, harness.config.logger
+	const target, role, project = "ses_source_reported", "INFRA.source-reported", "infra"
+	consumer := "listener-source-reports-" + id.New()
+	subscription, err := startListenerSubscription(t.Context(), client, consumer, harness.handler, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = subscription.Unsubscribe() })
+	startListenerReadyReports(t.Context(), client, logger, time.Hour)
+	testwait.Until(t, "the listener's ready report to be stored", func() (uint64, bool) {
+		held := storedForwards(t, client, bus.LegionWakeTopic)
+		return held, held == 1
+	})
+	for _, report := range []wakeReport{{Kind: wakeKindAgent, Session: target}, {Kind: wakeKindRole, Role: role}} {
+		wakeStore{}.publishWakeReport(t.Context(), clock.Real(), client, logger, report, freshWakeID(), wakeProject{token: project})
+	}
+	callerKeyCount(t, client, bus.LegionWakeTopic, 3)
+	callerKeyCount(t, client, contracts.LegionWakeSubject(project), 2)
+	for _, topic := range []string{contracts.LegacyAgentSubject(target), "notifications.team.source-reported"} {
+		if err := publishDeliveryException(client, listenerTestEnvelope(topic, "source-exception-"+id.New()), "delivery_failed", ""); err != nil {
+			t.Fatal(err)
+		}
+		callerKeyCount(t, client, bus.ExceptionTopicPrefix+topic, 1)
+	}
+	notice := contracts.LegionNoticeTopicPrefix + project + contracts.ControllerNoticeSuffix
+	forged := listenerTestEnvelope(notice, "source-controller-"+id.New())
+	forged.Source = "github"
+	last := sourceRuleStore(t, client, notice, forged, "")
+	testwait.Until(t, "the durable to acknowledge every stored message", func() (uint64, bool) {
+		info, err := client.JS().ConsumerInfo(bus.Stream, consumer, natsgo.Context(testwait.Context(t)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return info.AckFloor.Stream, info.AckFloor.Stream >= last
+	})
+	requireSourceRuleCount(t, harness, "forged_source", "envoy", 0)
+	requireSourceRuleCount(t, harness, "forged_source", "github", 1)
 }
 
 func TestSourceRulePublisherAndOwnedLaneTopicsRemainIntentional(t *testing.T) {

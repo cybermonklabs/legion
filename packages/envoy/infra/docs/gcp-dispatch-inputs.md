@@ -721,6 +721,7 @@ name before it registers a resource, and `clusterOnly` refuses both inputs by na
 It enables the publisher-source and stored-topic checks and rolls the listener when changed.
 The component refuses this input on a one-machine deployment.
 Set it to `false` or remove it to turn both checks off; the update rolls the listener.
+[The session listener](clustered-nats-hub.md#the-session-listener) says when to turn them on and off.
 
 ### Signing keys and agent tokens
 

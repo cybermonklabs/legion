@@ -208,7 +208,7 @@ func (message deliveryMessage) finalizeAfter(delay time.Duration) {
 func jetStreamDeliveryHandler(cfg listenerDeliveryHandlerConfig) nats.MsgHandler {
 	handler := listenerDeliveryHandler(cfg)
 	return func(msg *nats.Msg) {
-		if isLegionHandoffSubject(msg.Subject) {
+		if isLegionHandoffSubject(msg.Subject) || cfg.client.SourceCheckEnabled() && handedToNoSession(msg.Subject) {
 			_ = msg.Ack()
 			return
 		}
@@ -365,7 +365,7 @@ func listenerDeliveryHandler(cfg listenerDeliveryHandlerConfig) func(deliveryMes
 	}
 	return func(message deliveryMessage) {
 		var item contracts.Envelope
-		if err := decodeDeliveryEnvelope(cfg, message.data, &item); err != nil {
+		if err := decodeStoredEnvelope(message.data, &item); err != nil {
 			cfg.logger.Error("listener decode failed", slog.String("error", err.Error()))
 			message.finalize(false)
 			return
@@ -388,15 +388,11 @@ func listenerDeliveryHandler(cfg listenerDeliveryHandlerConfig) func(deliveryMes
 			storedForwardDelivery(cfg, message, item, agentSubjectSession(message.subject))
 			return
 		}
-		destination := item.Topic
-		if cfg.client.SourceCheckEnabled() && sourceTopicChecked(message.subject) {
-			destination = message.subject
-		}
 		switch {
-		case strings.HasPrefix(destination, contracts.RoleTopicPrefix):
+		case strings.HasPrefix(item.Topic, contracts.RoleTopicPrefix):
 			roleTopicDelivery(cfg, message, item)
-		case strings.HasPrefix(destination, contracts.AgentTopicPrefix):
-			agentSubjectDelivery(cfg, message, item, agentSubjectSession(destination))
+		case strings.HasPrefix(item.Topic, contracts.AgentTopicPrefix):
+			agentSubjectDelivery(cfg, message, item, agentSubjectSession(item.Topic))
 		default:
 			fanoutDelivery(cfg, message, item)
 		}
@@ -504,9 +500,6 @@ func roleTopicDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMessag
 
 func resolveRoleForward(cfg listenerDeliveryHandlerConfig, item contracts.Envelope, origin string) (roleForward, bool) {
 	lane := strings.TrimPrefix(item.Topic, contracts.RoleTopicPrefix)
-	if cfg.client.SourceCheckEnabled() && sourceTopicChecked(origin) {
-		lane = strings.TrimPrefix(origin, contracts.RoleTopicPrefix)
-	}
 	if err := roleLaneProjectError(lane); err != nil {
 		applyDeliveryOutcome(cfg, item, deliveryOutcome{
 			metricStatus: "skipped",
@@ -518,7 +511,7 @@ func resolveRoleForward(cfg listenerDeliveryHandlerConfig, item contracts.Envelo
 		})
 		return roleForward{}, false
 	}
-	role, _ := roleframe.RoleOfTopic(contracts.RoleTopicPrefix + lane)
+	role, _ := roleframe.RoleOfTopic(item.Topic)
 	resolvedAt := cfg.now()
 	sessionID, holderEpoch, holder, ok := resolveCoreRoleHolder(cfg, item, role, origin)
 	if !ok {

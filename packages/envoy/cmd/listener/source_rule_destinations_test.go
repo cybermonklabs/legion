@@ -1,11 +1,13 @@
 package main
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -103,6 +105,42 @@ func TestSourceRuleGrantedDestinationsReachOnlyTheirStoredReader(t *testing.T) {
 		if count, _ := handoffs(t, rig.harness.client, target); count != 0 {
 			t.Errorf("%s has %d daemon handoffs", target, count)
 		}
+	}
+}
+
+func TestSourceRuleHandoverLeavesOutTheMarkOfADirectMessage(t *testing.T) {
+	t.Parallel()
+	for _, on := range []bool{false, true} {
+		t.Run(fmt.Sprint(on), func(t *testing.T) {
+			t.Parallel()
+			rig := sourceRuleRig(t, on)
+			const previous, successor, other = "ses_source_mark_previous", "ses_source_mark_successor", "ses_source_mark_other"
+			const role, marked = "PP.source-mark", "PP.source-mark-other"
+			cfg := rig.harness.config
+			cfg.known = openKnownSessionsOn(t, rig.harness.client.Conn, time.Now)
+			reader := startSessionStandIn(t, rig.url, successor, answerDone)
+			holder := startSessionStandIn(t, rig.url, other, answerDone)
+			rig.register(t, successor, nil)
+			rig.register(t, other, nil)
+			sourceRuleClaim(t, rig.harness, other, marked)
+			item := listenerTestEnvelope("notifications.agent.PP."+previous, "marked-mail-"+id.New())
+			item.Role = marked
+			sourceRuleStore(t, rig.harness.client, item.Topic, item, "")
+			handOverMail(t, rig.harness.client, cfg, role, previous, successor)
+			if !on {
+				requireFrames(t, holder.collect(t, 1, 10*time.Second), item)
+				return
+			}
+			frames := reader.collect(t, 1, 10*time.Second)
+			requireFrames(t, frames, item)
+			if mark := frames[0].item.Role; mark != "" {
+				t.Errorf("the handed message carries the mark %q, want none", mark)
+			}
+			sourceRuleMarker(t, rig, holder, other)
+			if kept := storedEnvelopes(t, rig.harness.client, bus.KeptRoleSubject(marked)); len(kept) != 0 {
+				t.Errorf("the marked role's lane holds %+v, want nothing", kept)
+			}
+		})
 	}
 }
 

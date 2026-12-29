@@ -54,10 +54,14 @@ func TestSourceRuleMissingHeaderReportsTheCopyAndItsDestination(t *testing.T) {
 	const sid, role = "ses_missing_source_role", "PP.source-missing"
 	standIn := startSessionStandIn(t, rig.url, sid, answerDone)
 	rig.register(t, sid, nil)
-	for _, source := range []string{"dispatch", "human", "other"} {
+	for _, row := range []struct{ source, header string }{
+		{"dispatch", ""}, {"human", ""}, {"other", ""},
+		{"dispatch", "notifications.dispatch.*"}, {"dispatch", contracts.LegacyAgentSubject(sid)},
+	} {
+		source := row.source
 		item := listenerTestEnvelope("notifications.role."+role, "missing-log-"+id.New())
 		item.Source = source
-		sourceRuleStore(t, rig.harness.client, contracts.LegacyAgentSubject(sid), item, "")
+		sourceRuleStore(t, rig.harness.client, contracts.LegacyAgentSubject(sid), item, row.header)
 		sourceRuleMarker(t, rig, standIn, sid)
 		requireSourceRuleLog(t, rig.harness, "ERROR", sid, item.EventID, contracts.LegacyAgentSubject(sid))
 		var found bool
@@ -124,7 +128,7 @@ func TestSourceRuleMalformedBodiesKeepTheirExistingOutcomes(t *testing.T) {
 							if path == "drain" {
 								subject = bus.KeptRoleSubject(role)
 							}
-							judged := judgeSource(cfg, subject, nil, data)
+							judged := judgeSource(cfg, subject, subject, data)
 							if judged.reason != "forged_source" || judged.source != "other" {
 								t.Errorf("%s: parseable non-object judgment %+v, want forged_source/other", row.name, judged)
 							}
@@ -177,4 +181,51 @@ func TestSourceRuleMalformedBodiesKeepTheirExistingOutcomes(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestSourceRuleKeptBodyThatIsNoObjectEndsAsUndecodable(t *testing.T) {
+	t.Parallel()
+	rig := sourceRuleRig(t, true)
+	const holder, role = "ses_source_no_object", "PP.source-no-object"
+	standIn := startSessionStandIn(t, rig.url, holder, answerDone)
+	rig.register(t, holder, nil)
+	sourceRuleClaim(t, rig.harness, holder, role)
+	if _, err := rig.harness.client.JS().Publish(bus.KeptRoleSubject(role), []byte(`[]`), natsgo.Context(sourceRuleContext(t))); err != nil {
+		t.Fatal(err)
+	}
+	behind := listenerTestEnvelope("notifications.role."+role, "behind-no-object-"+id.New())
+	sourceRuleStore(t, rig.harness.client, bus.KeptRoleSubject(role), behind, behind.Topic)
+	if err := drainKeptRole(sourceRuleContext(t), rig.harness.config, role, time.Now); err != nil {
+		t.Fatal(err)
+	}
+	requireFrames(t, standIn.collect(t, 1, 10*time.Second), behind)
+	if got := counterValue(t, metricsBody(t, rig.harness), "test_role_kept_undecodable"); got != 1 {
+		t.Errorf("the drain counted %d undecodable copies, want 1", got)
+	}
+	requireSourceRuleCount(t, rig.harness, "forged_source", "other", 0)
+}
+
+func TestSourceRuleForwardsTheFieldsWhoseKeysVaryInCase(t *testing.T) {
+	t.Parallel()
+	rig := sourceRuleRig(t, true)
+	const holder, other = "ses_source_case", "ses_source_case_other"
+	const role, marked = "PP.source-case", "PP.source-case-other"
+	reader := startSessionStandIn(t, rig.url, holder, answerDone)
+	bystander := startSessionStandIn(t, rig.url, other, answerDone)
+	rig.register(t, holder, nil)
+	rig.register(t, other, nil)
+	sourceRuleClaim(t, rig.harness, holder, role)
+	sourceRuleClaim(t, rig.harness, other, marked)
+	item := listenerTestEnvelope("notifications.role."+role, "case-keys-"+id.New())
+	plain := string(marshalListenerEnvelope(t, item))
+	data := strings.Replace(plain, `"event_id"`, `"Event_ID"`, 1)
+	if data == plain {
+		t.Fatal("the envelope holds no event_id")
+	}
+	data = strings.TrimSuffix(data, "}") + `,"Role":"` + marked + `"}`
+	rig.harness.coreHandler(&natsgo.Msg{Subject: item.Topic, Data: []byte(data)})
+	rig.harness.config.roleForwards.settled(t)
+	requireFrames(t, reader.collect(t, 1, 10*time.Second), item)
+	sourceRuleMarker(t, rig, bystander, other)
+	assertNothingKept(t, rig.harness.client, marked)
 }

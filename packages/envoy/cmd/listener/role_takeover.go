@@ -561,7 +561,7 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 			next = message.Sequence + 1
 			continue
 		}
-		if judged := judgeSource(cfg, message.Subject, storedSourceHeader(message), message.Data); judged.reason != "" {
+		if judged := judgeSource(cfg, message.Subject, message.Keep.Origin, message.Data); judged.reason != "" {
 			cfg.reportSourceRefusal(record.Previous, record.Role, message.Subject, message.MsgID, bus.Stream, message.Sequence, judged)
 			next = message.Sequence + 1
 			continue

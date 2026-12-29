@@ -380,7 +380,7 @@ func handoverUnread(ctx context.Context, cfg listenerDeliveryHandlerConfig, reco
 		case err != nil:
 			return false, fmt.Errorf("read %s's own subjects after %d: %w", record.Previous, next, err)
 		}
-		judged := judgeSource(cfg, message.Subject, storedSourceHeader(message), message.Data)
+		judged := judgeSource(cfg, message.Subject, message.Keep.Origin, message.Data)
 		if bus.LaneMessageRefusal(message) == "" && judged.reason == "" {
 			if _, kind := takenMessage(message, record, true, base, cfg.client.SourceCheckEnabled()); kind != takenNone {
 				return true, nil
@@ -465,6 +465,9 @@ func handOverDirectFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig,
 	handed := item
 	handed.Topic = contracts.LegacyAgentSubject(successor)
 	handed.DedupeKey = takenFrameDedupeKey(item.DedupeKey, item.Source, message.Sequence)
+	if cfg.client.SourceCheckEnabled() {
+		handed.Role = ""
+	}
 	if handed.EventID == "" {
 		handed.EventID = handedOverEventID(previous, message.Sequence)
 	}

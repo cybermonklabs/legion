@@ -189,18 +189,23 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
 - Publisher sources and stored topics: `ENVOY_LISTENER_SOURCE_CHECK=true` enables both checks; empty, unset and `false` leave them off, and every other value refuses startup naming the variable.
   One switch reaches the listener and bus so the source rule and its origin-header size rule cannot differ.
   The relay checks before takeover or delivery, the role lane before forwarding or keeping, the durable reader before holding, waking or handing off, the takeover and handover passes before copying, and the kept drain before forwarding.
+  The durable reader acknowledges without a judgment what it hands no session: the delivery exceptions, and every `notifications.legion.` subject but a project's controller notice lane.
+  The send and publish routes hand a message to a Legion daemon only where its source may stand on the message's own subject, or where Dispatch's principal sent it under source `dispatch`.
+  They treat any other message as if no daemon answered for its target, so a reader judges the copy they store.
   The first judgment reads the exact `source` field and calls `native.PublisherSourceAllowed`.
   Dispatch and the Legion daemon each have a row for `notifications.envoy.github_rate.`, which a session can follow even though it is absent from the listener's default filters.
   Repeated or case-variant `source` keys count as `forged_source`; repeated or case-variant `topic` keys count as `topic_mismatch` where the topic is checked.
   Escaped keys have their decoded names, and the counter labels the exact last source reading, with `other` for a non-string or unknown source.
   Valid JSON that is no object counts as `forged_source` with source `other`; malformed JSON keeps its existing outcome.
-  On the three-token agent subject and the kept, takeover and resume lanes it judges the concrete `Envoy-Origin-Subject`; on every other subject it judges the stored subject and ignores that header.
-  A publisher copy on a lane that reads the header but has none is refused, with an ERROR line naming the event, publication, subject and session or role and saying the header is missing.
+  The kept drain ends both kinds of body before it asks the rule, as copies it cannot decode, and counts them on `envoy_role_kept_undecodable_total`.
+  On the three-token agent subject and the listener's own lanes (`bus.OriginHeaderTrusted`) it judges the concrete `Envoy-Origin-Subject`; on every other subject it judges the stored subject and ignores that header.
+  A publisher copy on a lane that reads the header is refused where the header is missing, malformed or names that same subject, with an ERROR line naming the event, publication, subject and session or role.
   The kept drain ends it through the sender's dead letter or Dispatch's expiry notice where there is one and continues with the copy behind it.
+  The listener writes its own letters to a session, that dead letter among them, under source `envoy` on the session's agent subject, which no row allows, so while the switch is on its readers refuse those letters too, with the same ERROR line.
   After the source passes, a copy on a subject a session may publish must have an envelope `topic` naming the same stored destination.
   Role subjects agree only when both successful `RoleClaimOf` calls name the same claim; an error never agrees.
   Agent subjects agree by session, and by project when both name one; every other pair must be equal word for word.
-  The stored subject alone chooses the role, never an envelope's `role` mark.
+  The stored subject alone chooses the role, never an envelope's `role` mark, and a message handed over to a successor is stored without its mark.
   Publisher subjects, the four per-session forms, listener-owned lanes and the three-token agent form are exempt from the comparison, so forwards and subagent mail retain their intended routing.
   Neither `TopicForms` nor `LegacyTwin` decides this comparison.
   A refusal reaches no host, holder or daemon: it is acknowledged, logged at INFO with the claimed source, stored subject, publication and session or role, and counted on `envoy_source_messages_refused_total{reason,source}`.

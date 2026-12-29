@@ -31,19 +31,8 @@ func newSourceRefusedCounter(met *metrics.Registry) *metrics.FixedCounter {
 		metrics.Label{Name: "source", Values: sourceRuleSources})
 }
 
-func sourceRefusal(reason string) bool {
-	return reason == native.ForgedSourceReason || reason == topicMismatchReason
-}
-
-func sourceOriginHeaderRead(subject string) bool {
-	if tail, ok := strings.CutPrefix(subject, contracts.AgentTopicPrefix); ok {
-		return tail != "" && !strings.Contains(tail, ".")
-	}
-	return strings.HasPrefix(subject, bus.KeptTopicPrefix) || strings.HasPrefix(subject, bus.TakeoverSubjectPrefix) || strings.HasPrefix(subject, bus.SessionResumeSubjectPrefix)
-}
-
 func sourceTopicChecked(subject string) bool {
-	if sourceOriginHeaderRead(subject) || contracts.UnderPerSessionFormPrefix(subject) {
+	if bus.OriginHeaderTrusted(subject) || contracts.UnderPerSessionFormPrefix(subject) {
 		return false
 	}
 	for _, source := range sourceRuleSources {
@@ -91,7 +80,7 @@ func sourceKeyFolds(key []byte, name string) bool {
 	return strings.EqualFold(roleframe.JSONKey(key), name)
 }
 
-func judgeSource(cfg listenerDeliveryHandlerConfig, subject string, header nats.Header, data []byte) sourceJudgment {
+func judgeSource(cfg listenerDeliveryHandlerConfig, subject, origin string, data []byte) sourceJudgment {
 	if !cfg.client.SourceCheckEnabled() {
 		return sourceJudgment{}
 	}
@@ -139,13 +128,7 @@ func judgeSource(cfg listenerDeliveryHandlerConfig, subject string, header nats.
 		claim, _ := contracts.RoleClaimOf(role)
 		judged.role = claim.Key
 	}
-	origin := subject
-	if sourceOriginHeaderRead(subject) {
-		if carried := header.Get(native.HeaderOriginSubject); bus.ConcreteSubject(carried) {
-			origin = carried
-		}
-		judged.missing = header.Get(native.HeaderOriginSubject) == "" && judged.source != "" && judged.source != "agent"
-	}
+	judged.missing = origin == subject && judged.source != "" && judged.source != "agent" && bus.OriginHeaderTrusted(subject)
 	switch {
 	case sourceAmbiguous:
 		judged.reason = native.ForgedSourceReason
@@ -157,11 +140,6 @@ func judgeSource(cfg listenerDeliveryHandlerConfig, subject string, header nats.
 		judged.reason = topicMismatchReason
 	}
 	return judged
-}
-
-func storedSourceHeader(stored bus.StoredMessage) nats.Header {
-	header, _ := nats.DecodeHeadersMsg(stored.HeaderBlock)
-	return header
 }
 
 func (cfg listenerDeliveryHandlerConfig) reportSourceRefusal(session, role, subject, msgID, stream string, sequence uint64, judged sourceJudgment) {
@@ -177,7 +155,7 @@ func (cfg listenerDeliveryHandlerConfig) reportSourceRefusal(session, role, subj
 	}
 	cfg.logger.LogEvent(slog.LevelInfo, "listener refused a message before delivery: its claimed source or topic does not match its publication subject", attrs...)
 	if judged.missing {
-		cfg.logger.LogEvent(slog.LevelError, "listener ended a copy with a claimed source and no publisher row on its stored subject: its Envoy-Origin-Subject header is missing", attrs...)
+		cfg.logger.LogEvent(slog.LevelError, "listener ended a copy with a claimed source and no publisher row on its stored subject: its Envoy-Origin-Subject header is missing, malformed or names that same subject", attrs...)
 	}
 }
 
@@ -188,8 +166,18 @@ func sourceRole(subject string, frame roleframe.Frame) roleframe.Frame {
 	return frame
 }
 
+func handedToNoSession(subject string) bool {
+	if _, noticeLane := bus.ControllerNoticeRole(subject); noticeLane {
+		return false
+	}
+	return strings.HasPrefix(subject, contracts.LegionNoticeTopicPrefix) || isExceptionsTopic(subject)
+}
+
 func sourceDeliveryRefused(cfg listenerDeliveryHandlerConfig, message deliveryMessage, header nats.Header) bool {
-	judged := judgeSource(cfg, message.subject, header, message.data)
+	if !cfg.client.SourceCheckEnabled() {
+		return false
+	}
+	judged := judgeSource(cfg, message.subject, bus.KeepOf(message.subject, header).Origin, message.data)
 	if judged.reason == "" {
 		return false
 	}
@@ -201,18 +189,4 @@ func sourceDeliveryRefused(cfg listenerDeliveryHandlerConfig, message deliveryMe
 	cfg.reportSourceRefusal(session, role, message.subject, header.Get(nats.MsgIdHdr), bus.Stream, message.storedSeq(), judged)
 	message.finalize(false)
 	return true
-}
-
-func decodeDeliveryEnvelope(cfg listenerDeliveryHandlerConfig, data []byte, item *contracts.Envelope) error {
-	if err := decodeStoredEnvelope(data, item); err != nil {
-		return err
-	}
-	if cfg.client.SourceCheckEnabled() {
-		frame, err := roleframe.Read(data)
-		if err != nil {
-			return err
-		}
-		*item = frame.Envelope()
-	}
-	return nil
 }

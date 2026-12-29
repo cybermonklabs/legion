@@ -194,13 +194,25 @@ func TestSourceRuleRoutesRefuseEnvoyButKeepAgentMessages(t *testing.T) {
 
 func TestSourceRuleRoleLaneRefusesBeforeKeeping(t *testing.T) {
 	t.Parallel()
-	harness := newListenerDeliveryHarnessOn(t, sourceRuleClient(t, testnats.URL(t), true))
-	item := listenerTestEnvelope("notifications.role.PP.source-lane", "source-role-"+id.New())
-	item.Source = "github"
-	harness.coreHandler(&natsgo.Msg{Subject: item.Topic, Header: natsgo.Header{native.HeaderOriginSubject: {"notifications.github.owner.repo.pr.1"}}, Data: marshalListenerEnvelope(t, item)})
-	harness.config.roleForwards.settled(t)
-	assertNothingKept(t, harness.client, "PP.source-lane")
-	requireSourceRuleCount(t, harness, "forged_source", "github", 1)
+	for _, held := range []bool{false, true} {
+		t.Run(fmt.Sprintf("held=%t", held), func(t *testing.T) {
+			t.Parallel()
+			const holder, role = "ses_source_lane", "PP.source-lane"
+			harness := newListenerDeliveryHarnessOn(t, sourceRuleClient(t, testnats.URL(t), true))
+			if held {
+				claimRoleFor(t, harness.registry, harness.sessions, holder, role, nil)
+			}
+			item := listenerTestEnvelope("notifications.role."+role, "source-role-"+id.New())
+			item.Source = "github"
+			harness.coreHandler(&natsgo.Msg{Subject: item.Topic, Header: natsgo.Header{native.HeaderOriginSubject: {"notifications.github.owner.repo.pr.1"}}, Data: marshalListenerEnvelope(t, item)})
+			harness.config.roleForwards.settled(t)
+			if got := len(callerKeyStored(t, harness.client, contracts.LegacyAgentSubject(holder))); got != 0 {
+				t.Errorf("stored %d forwards of a refused message", got)
+			}
+			assertNothingKept(t, harness.client, role)
+			requireSourceRuleCount(t, harness, "forged_source", "github", 1)
+		})
+	}
 }
 
 func TestSourceRuleGenuinePublisherCopiesReachTheHost(t *testing.T) {

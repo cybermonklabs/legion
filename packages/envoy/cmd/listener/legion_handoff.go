@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 const (
@@ -169,6 +170,9 @@ func workflowRoleToken(token string) bool {
 
 func (h *legionHandoff) handOffForRequest(ctx context.Context, target legionHandoffTarget, record *requestRecord, sender requestSender, item *contracts.Envelope) (handed *legionHandedOff, duplicate bool, err error) {
 	target.envelope = *item
+	if h != nil && h.client.SourceCheckEnabled() && item.Source != "dispatch" && !native.PublisherSourceAllowed(item.Source, item.Topic) {
+		target.optedOut = true
+	}
 	handed, err = h.handOffToLegion(ctx, target)
 	if err != nil {
 		record.charge.published(bus.StoredAck{}, err)

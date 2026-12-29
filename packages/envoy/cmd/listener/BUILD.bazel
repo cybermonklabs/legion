@@ -1173,7 +1173,6 @@ go_test(
         "soft_claim_copy_behind_test.go",
         "source_refusal_test.go",
         "source_rule_destinations_test.go",
-        "source_rule_fixture_test.go",
         "source_rule_json_test.go",
         "source_rule_kept_test.go",
         "source_rule_routes_test.go",

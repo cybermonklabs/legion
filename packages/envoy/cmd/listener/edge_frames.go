@@ -60,6 +60,7 @@ type frameVerdict struct {
 	answered      bool
 	storedSubject string
 	projected     *json.RawMessage
+	source        *sourceJudgment
 }
 
 func (verdict frameVerdict) data(data []byte) []byte {
@@ -77,6 +78,9 @@ func frameAnswerUnknownVerdict() frameVerdict {
 	return frameVerdict{action: frameAnswerUnknown, reason: withheldAnswerUnknown}
 }
 func frameGivesBack() frameVerdict { return frameVerdict{action: frameGiveBack} }
+func frameFailsSourceRule(judged sourceJudgment) frameVerdict {
+	return frameVerdict{action: frameDrop, reason: judged.reason, source: &judged}
+}
 
 func edgeFrameVerdict(repositories *edgeRepositories, projects []string, scope copyScope) frameVerdict {
 	canonical := func(subject string) string { return subject }

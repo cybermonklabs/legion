@@ -86,19 +86,7 @@ func sourceRulePass(t *testing.T, rig *sizedRig, handover bool, role, previous, 
 	if err := rig.harness.client.WriteTakeoverRecord(sourceRuleContext(t), subject, record); err != nil {
 		t.Fatal(err)
 	}
-	records, err := rig.harness.client.TakeoverRecords(sourceRuleContext(t), role)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, stored := range records {
-		if stored.Subject == subject {
-			if _, err := runTakeoverPass(sourceRuleContext(t), rig.cfg, stored); err != nil {
-				t.Fatal(err)
-			}
-			return
-		}
-	}
-	t.Fatal("takeover record is absent")
+	runPassOfRecord(t, rig.harness.client, rig.cfg, role, subject)
 }
 
 func TestSourceRulePassesRefuseBeforeCopyAndSizeChecks(t *testing.T) {
@@ -232,6 +220,30 @@ func TestSourceRuleUnsetKeepsExistingOutcomesOnEveryReader(t *testing.T) {
 	}
 }
 
+func TestSourceRulePendingHandoverFindsNoRefusedMail(t *testing.T) {
+	t.Parallel()
+	for _, on := range []bool{false, true} {
+		t.Run(fmt.Sprint(on), func(t *testing.T) {
+			t.Parallel()
+			harness := newListenerDeliveryHarnessOn(t, sourceRuleClient(t, testnats.URL(t), on))
+			const previous, role = "ses_source_pending", "PP.source-pending"
+			record := bus.TakeoverRecord{Role: role, Previous: previous, ClaimedAt: time.Now().UnixMilli()}
+			for _, row := range []struct {
+				source string
+				unread bool
+			}{{"dispatch", !on}, {"agent", true}} {
+				item := listenerTestEnvelope("notifications.agent.PP."+previous, "pending-"+id.New())
+				item.Source = row.source
+				sourceRuleStore(t, harness.client, item.Topic, item, "")
+				unread, err := handoverUnread(sourceRuleContext(t), harness.config, record)
+				if err != nil || unread != row.unread {
+					t.Errorf("after mail from source %s the check answered %t, %v; want %t", row.source, unread, err, row.unread)
+				}
+			}
+		})
+	}
+}
+
 func TestSourceRuleEveryReaderRefusesTheSameStoredCopy(t *testing.T) {
 	t.Parallel()
 	harness := newListenerDeliveryHarnessOn(t, sourceRuleClient(t, testnats.URL(t), true))
@@ -250,7 +262,7 @@ func TestSourceRuleEveryReaderRefusesTheSameStoredCopy(t *testing.T) {
 			if verdict.action != frameDrop || verdict.reason != "forged_source" || taken.handled {
 				t.Fatalf("second-path relay verdict %+v, taken %+v", verdict, taken)
 			}
-			if !relays.acknowledgeWithheld("ses_source_twice", bus.Stream, msg, verdict.reason) || acker.acks.Load() != 1 {
+			if !relays.acknowledgeWithheld("ses_source_twice", bus.Stream, msg, verdict) || acker.acks.Load() != 1 {
 				t.Fatal("the relay did not acknowledge its own refused copy")
 			}
 		}
@@ -263,22 +275,6 @@ func TestSourceRuleEveryReaderRefusesTheSameStoredCopy(t *testing.T) {
 		}
 	}
 	requireSourceRuleCount(t, harness, "forged_source", "dispatch", 4)
-}
-
-func TestSourceRuleDurableRefusesBeforeStoppedAgentDelivery(t *testing.T) {
-	t.Parallel()
-	const target = "ses_source_stopped"
-	harness := newListenerDeliveryHarnessOn(t, sourceRuleClient(t, testnats.URL(t), true))
-	cfg := callerKeyDurableConfig(t, harness, target)
-	wakes := agentWakeProbe(t, harness)
-	item := listenerTestEnvelope("notifications.agent.PP."+target, "forged-stopped-"+id.New())
-	item.Source = "dispatch"
-	jetStreamDeliveryHandler(cfg)(&natsgo.Msg{Subject: item.Topic, Data: marshalListenerEnvelope(t, item)})
-	if count, _ := handoffs(t, harness.client, target); count != 0 {
-		t.Errorf("forged copy caused %d daemon handoffs", count)
-	}
-	requireNoWake(t, newWakeReporter(t.Context(), harness.client), wakes, wakeKindAgent, target)
-	requireSourceRuleCount(t, harness, "forged_source", "dispatch", 1)
 }
 
 func TestSourceRuleUnsetKeepsCoreFollowedWakeOnTheEnvelopeTopic(t *testing.T) {

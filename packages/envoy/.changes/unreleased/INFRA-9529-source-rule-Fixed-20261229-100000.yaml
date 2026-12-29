@@ -2,7 +2,8 @@ kind: Fixed
 body: |-
   The listener can check a message's claimed publisher against the subject on which it was first
   published. Set ENVOY_LISTENER_SOURCE_CHECK=true to enable the check; it is off by default.
-  Remove the setting or set it to false and restart the listener to turn it back off.
+  Remove the setting or set it to false and restart the listener to turn it back off. Before either
+  change, read when to make it under "The session listener" in infra/docs/clustered-nats-hub.md.
   The relay, role lane, durable reader, takeover and handover passes, and kept drain refuse a forged
   source before delivery or copying. On subjects a session may publish, the envelope topic must
   also name the same role claim, session and project, or exact topic as the stored subject.
@@ -13,7 +14,9 @@ body: |-
   missing its required origin header also ends in an ERROR line; a kept copy ends through its
   sender's dead letter or Dispatch's expiry notice without holding back later messages.
   Publisher copies never lose their origin header to fit the payload limit while the check is on.
-  Both message routes refuse source envoy with 400 naming the source while the check is on.
+  Both message routes refuse source envoy with 400 naming the source while the check is on, and
+  hand a stopped agent's message to its Legion daemon only where its source may stand on its
+  subject or Dispatch's own principal sent it.
   The expiry walk records no loss for a message the enabled source or topic rule would refuse.
 time: 2026-12-29T10:00:00Z
 custom:

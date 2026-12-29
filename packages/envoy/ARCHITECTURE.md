@@ -537,17 +537,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A missing header or line permits nothing: a reader judges such a copy by the subject it is stored on, so a Dispatch direct message of no project that is handed over without either reaches no successor that a project rule limits.
   No reader takes an origin that is malformed or holds a wildcard (`bus.ConcreteSubject`), so the publish route refuses such a role topic, the send route refuses a target that is no session id, and no path copies a role message that a client published by hand on such a subject, which nats-server allows for a literal `*` or `>`: the role lane, the durable path and the relay end it.
 
-- `ENVOY_LISTENER_SOURCE_CHECK` is off by default and enables one source-first rule on every legacy listener reader before delivery, copying, keeping or handoff.
-  The rule takes the first-published subject from the trusted-origin lanes only and the stored subject elsewhere (`native.PublisherSourceAllowed`).
-  Dispatch and the Legion daemon each have the `notifications.envoy.github_rate.` prefix in their source row, since a session may follow that lane.
-  A failed source counts only as `forged_source`; an otherwise valid source with a different self-publishable destination counts as `topic_mismatch`.
-  Repeated or case-variant source and checked-topic keys are refused, escaped keys use their decoded names, and valid JSON that is no object is refused as `forged_source` with source `other`.
-  Role claims must agree without a `RoleClaimOf` error, agent subjects agree by session and by project when both name one, and other subjects agree exactly.
-  The stored subject alone chooses a checked copy's role, so neither `topic` nor a `role` mark redirects it.
-  Publisher subjects, per-session forms, listener-owned lanes and three-token agent subjects retain their intentional topic differences.
-  A refused publisher copy missing its required origin header ends with an ERROR naming it and its session or role; the kept drain ends it through its sender's dead letter or Dispatch's expiry notice without blocking later copies.
-  Publisher copies keep their origin header even when only it exceeds the payload limit and end through the existing too-large outcome instead.
-  Both message routes refuse source `envoy` with 400 while the switch is on.
+- With `ENVOY_LISTENER_SOURCE_CHECK` on, every reader judges a message's source on the subject the message was first published on, which it takes from the origin header only where `bus.OriginHeaderTrusted` allows it.
+  The subject a message is stored on names its destination, so on a subject a session may publish neither the envelope's `topic` nor its `role` mark moves the message ([the rule in full](docs/architecture.md)).
 
 - A message stored on the broker's lane or the notice lane reaches a session only under its writer's id form (`native.LaneMessageIDAllowed`), read with JetStream's header syntax and judged by the subject it is stored under.
   Its raw header block must be one JetStream itself reads as written: canonical CRLF lines up to its first empty line and nothing after it, one `Nats-Msg-Id`, and no header a direct get adds.

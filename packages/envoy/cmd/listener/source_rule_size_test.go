@@ -4,6 +4,7 @@ import (
 	"testing"
 	"time"
 
+	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
@@ -95,8 +96,12 @@ func TestSourceRuleTakeoverKeepsPublisherOriginOrEndsTheCopy(t *testing.T) {
 					stored := rig.store(t, contracts.LegacyAgentSubject(previous), item, item.DedupeKey, origin)
 					if path == "relay" {
 						acker := &countingAcker{}
+						header, err := natsgo.DecodeHeadersMsg(stored.HeaderBlock)
+						if err != nil {
+							t.Fatal(err)
+						}
 						verdict, taken := relays.judgeFrame(sourceRuleContext(t), previous, bus.Stream, bus.SessionMessage{
-							Subject: stored.Subject, Data: stored.Data, Header: storedSourceHeader(stored),
+							Subject: stored.Subject, Data: stored.Data, Header: header,
 							StreamSeq: stored.Sequence, StoredAt: stored.Time, Delivered: 1, SessionAcker: acker,
 						}, framePasses(), nil)
 						if verdict.action != framePass || !taken.handled || !taken.ended || acker.acks.Load() != 1 {

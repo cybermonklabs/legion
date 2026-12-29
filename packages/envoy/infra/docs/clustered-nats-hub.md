@@ -483,6 +483,10 @@ is set exactly when `<l>.consumerNames` is, and a change to it rolls the pod the
 It enables the listener's publisher-source and stored-topic checks and rolls the pod when changed.
 The input is available at each clustered listener position, not on the one-machine hub or AWS components.
 Set it to `false` or remove it to turn both checks off; the update rolls the listener.
+Turn it on only when every writer publishes on a subject its source may stand on and 72 hours have passed since the last writer moved there.
+The secrets broker is one of those writers: until `BROKER_ENVOY_WAKE_LANE=brokerwake` is on it sends its notices through the listener's send route under source `envoy`, which the route answers with 400 while the checks are on, so have that setting on for 72 hours first.
+The listener is another: it writes its letters to a session, such as the notice that a kept message ended, under source `envoy` on the session's agent subject, and refuses them while the checks are on.
+Before you turn it off, close the grants that let sessions publish messages to NATS themselves, and wait 72 hours.
 `NATS_NKEY_SEED_FILE` names the mounted seed, or, with `<l>.natsAudience`, `NATS_SERVICE_TOKEN_FILE`
 names the projected token, `/var/run/secrets/envoy/nats-token`, in the same place among the
 variables. There is no `ENVOY_API_TOKEN`.

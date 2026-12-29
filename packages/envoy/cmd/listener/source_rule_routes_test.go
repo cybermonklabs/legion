@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -74,6 +75,89 @@ func TestSourceRuleRoutesDeliverAgentAndRefusePublisherImpersonation(t *testing.
 		t.Fatalf("forged route header: %d %s", response.Code, response.Body.String())
 	}
 	sourceRuleMarker(t, rig, standIn, sid)
+}
+
+func TestSourceRuleRequestsHandADaemonOnlyASourceTheirSubjectAllows(t *testing.T) {
+	t.Parallel()
+	dispatch := callerKeyCredential{principal: rigDispatchPrincipal}
+	for _, on := range []bool{false, true} {
+		t.Run(fmt.Sprint(on), func(t *testing.T) {
+			t.Parallel()
+			url := testnats.URL(t)
+			rig := holdWakeKeyRig(t, newSenderLimitRigOn(t, sourceRuleClient(t, url, on), url))
+			useDispatchPrincipal(rig.deps, rigDispatchPrincipal)
+			client, agent, holder := rig.harness.client, callerKeyName(), callerKeyName()
+			role := callerKeyStoppedAgent(t, rig, agent, []string{"aside", "btw", "steer"})
+			handed := uint64(0)
+			forgedSources := []string{"slack", "human", "whatsapp", "ghostwispr", "dispatch-repair"}
+			for _, source := range append(slices.Clone(forgedSources), "agent", "dispatch") {
+				credential := callerKeyCredential{}
+				if source == "dispatch" {
+					credential = dispatch
+				}
+				direct := callerKeySendBody(agent, id.New(), source)
+				marked := callerKeySendBody(callerKeyName(), id.New(), source)
+				marked["role"] = role
+				if source != "dispatch" {
+					direct["source_session"], marked["source_session"] = callerKeyName(), callerKeyName()
+				}
+				kept := http.StatusOK
+				if on && slices.Contains(forgedSources, source) {
+					kept = http.StatusAccepted
+				} else {
+					handed += 3
+				}
+				callerKeyAccepted(t, callerKeyPost(t, rig.deps, "send", direct, credential), http.StatusOK, false)
+				callerKeyAccepted(t, callerKeyPost(t, rig.deps, "send", marked, dispatch), kept, false)
+				if source == "dispatch" {
+					callerKeyDispatchPublish(t, rig.deps, role, id.New(), kept)
+				} else {
+					body := callerKeyIdempotentBody(role, callerKeyName(), id.New())
+					body["source"] = source
+					callerKeyAccepted(t, callerKeyPost(t, rig.deps, "publish", body, credential), kept, false)
+				}
+				if count, _ := handoffs(t, client, agent); count != handed {
+					t.Fatalf("after source %s the daemon has %d hand-offs, want %d", source, count, handed)
+				}
+			}
+			if !on {
+				return
+			}
+			for _, source := range []string{"dispatch", "github", "envoy", "legion-daemon"} {
+				direct := callerKeySendBody(agent, id.New(), source)
+				published := callerKeyIdempotentBody(role, callerKeyName(), id.New())
+				direct["source_session"], published["source"] = callerKeyName(), source
+				for route, body := range map[string]map[string]any{"send": direct, "publish": published} {
+					answer := callerKeyPost(t, rig.deps, route, body, callerKeyCredential{})
+					if answer.Code != http.StatusBadRequest && answer.Code != http.StatusForbidden {
+						t.Errorf("%s as %s answered %d %s, want 400 or 403", route, source, answer.Code, answer.Body.String())
+					}
+				}
+			}
+			awaitKeptHandoversIdle(t, rig.deps.delivery, role)
+			for _, source := range forgedSources {
+				requireSourceRuleCount(t, rig.harness, "forged_source", source, 2)
+			}
+			stored := callerKeyStored(t, client, contracts.LegacyAgentSubject(agent))
+			if len(stored) != len(forgedSources) {
+				t.Fatalf("the agent's subject holds %d copies, want the %d forged sends", len(stored), len(forgedSources))
+			}
+			durable := jetStreamDeliveryHandler(*rig.deps.delivery)
+			for _, forged := range stored {
+				durable(&natsgo.Msg{Subject: forged.Subject, Data: forged.Data})
+			}
+			for _, source := range forgedSources {
+				requireSourceRuleCount(t, rig.harness, "forged_source", source, 3)
+			}
+			callerKeyDrain(t, rig.deps, role, holder)
+			if got := len(callerKeyStored(t, client, contracts.LegacyAgentSubject(holder))); got != 0 {
+				t.Errorf("the role's next holder has %d forwards, want none", got)
+			}
+			if count, _ := handoffs(t, client, agent); count != handed {
+				t.Errorf("the readers made %d more daemon hand-offs", count-handed)
+			}
+		})
+	}
 }
 
 func TestSourceRuleChecksCopiesFromASessionWithPublicationGrants(t *testing.T) {
