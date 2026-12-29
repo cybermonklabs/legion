@@ -1140,7 +1140,7 @@ func TestADismissThatWaitedForAnotherDismissOfItsRowNamesNoDismissal(t *testing.
 	held := holdGateThread(t, seed.database, seed.document)
 	logged := captureLog(t)
 	firstAnswer := serveRequest(t, seed.handler, http.MethodPost, "/api/v1/me/inbox/dismiss", first, "alice")
-	storetest.WaitForStatementBehind(t, seed.database, held.tx, inboxReadLockThreads)
+	storetest.WaitForStatementBehind(t, seed.database, held.tx, inboxReadLockThreads+" nowait")
 	secondAnswer := serveRequest(t, seed.handler, http.MethodPost, "/api/v1/me/inbox/dismiss", second, "alice")
 	awaitWaitersBehind(t, held.tx, 2, "both Dismisses", "the Reply thread's row", func() {
 		select {

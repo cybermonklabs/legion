@@ -575,11 +575,10 @@ func holdGateRow(t *testing.T, database *store.Store, what, statement string, ar
 	return hold
 }
 
-func holdGateThread(t *testing.T, database *store.Store, gate string) gateHold {
+func holdGateThread(t *testing.T, database *store.Store, _ string) gateHold {
 	t.Helper()
-	return holdGateRow(t, database, "the gate thread's row", `
-		select 1 from user_threads where login = 'alice' and thread_id = $1 for no key update
-	`, gate)
+	return holdGateRow(t, database, "the thread marks' table",
+		`lock table user_threads in exclusive mode`)
 }
 
 func raceBehindGate(
@@ -746,14 +745,6 @@ func (b batchStatementTrace) TraceBatchQuery(_ context.Context, conn *pgx.Conn, 
 
 func (batchStatementTrace) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
-// A mark-all whose lock pass waits on a row another transaction holds is ended by its statement
-// bound (inboxReadStatementTimeout), not by the holder: the statement that locks the caller's
-// threads (inboxReadLockThreads) ends with Postgres's statement timeout, the press answers 500 and
-// it marks nothing. The test holds the row until the press has answered, so only the bound can end
-// the wait, and its server runs on production's bound, so the bound it proves is the one production
-// runs. It reads how that statement ended from a tracer of the batch its lock pass sends
-// (batchStatementTrace) once the press has answered, rather than watching the press queue, so none
-// of its own reads has to land inside that bound.
 func TestAMarkAllWhoseStatementWaitsPastItsBoundAnswersTheTimeoutAndMarksNothing(t *testing.T) {
 	t.Parallel()
 	trace := &statementTrace{}
@@ -772,7 +763,7 @@ func TestAMarkAllWhoseStatementWaitsPastItsBoundAnswersTheTimeoutAndMarksNothing
 	testwait.Receive(t, "the press to answer once its statement bound ended its wait on the held row", press.done)
 	var ends []statementTraceEvent
 	for _, event := range trace.recorded() {
-		if event.ended && event.sql == inboxReadLockThreads {
+		if event.ended && event.sql == inboxReadLockThreads+" nowait" {
 			ends = append(ends, event)
 		}
 	}

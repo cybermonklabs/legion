@@ -149,30 +149,32 @@ func readOutageEffect(ctx context.Context, tx pgx.Tx, project string, input legi
 
 func (s *server) joinExistingOutage(w http.ResponseWriter, r *http.Request, project, issue string, input legionOutageInput, writer issueWriter) {
 	ctx := r.Context()
-	tx, err := s.begin(ctx)
+	var ended, seen bool
+	tx, err := s.beginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) (err error) {
+		ended, seen = false, false
+		if err := store.LockOwner(ctx, tx, store.ProjectOwner(project)); err != nil {
+			return err
+		}
+		var current string
+		var found bool
+		current, ended, found, err = readOutageItem(ctx, tx, project, input.Item)
+		if err != nil {
+			return err
+		}
+		if !found || current != issue {
+			return pgx.ErrNoRows
+		}
+		seen, err = readOutageEffect(ctx, tx, project, input)
+		if err != nil || seen || ended {
+			return err
+		}
+		return store.LockOwner(ctx, tx, store.IssueOwner(issue))
+	})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(ctx)
-	if err := store.LockOwner(ctx, tx, store.ProjectOwner(project)); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	current, ended, found, err := readOutageItem(ctx, tx, project, input.Item)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	if !found || current != issue {
-		s.writeHandlerError(w, r, pgx.ErrNoRows)
-		return
-	}
-	seen, err := readOutageEffect(ctx, tx, project, input)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
 	answer := legionOutageRecord{Project: project, Item: input.Item, Issue: issue, Ended: ended}
 	if seen {
 		if err := bindRequestKeyRecovery(ctx, tx, outageRecovery{Answer: answer}); err != nil {
@@ -189,10 +191,6 @@ func (s *server) joinExistingOutage(w http.ResponseWriter, r *http.Request, proj
 	writes := writequeue.New(tx, writequeue.Hooks{})
 	var event *model.Event
 	if !ended {
-		if err := store.LockOwner(ctx, tx, store.IssueOwner(issue)); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
 		if event, _, err = s.queueIssueComment(ctx, tx, writes, issueOwner(issue), writer.actor, outageJoinComment(input)); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
