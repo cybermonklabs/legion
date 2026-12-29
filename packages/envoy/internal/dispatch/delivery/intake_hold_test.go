@@ -1262,7 +1262,7 @@ func TestANewBuildStandbyWaitsForABindingNoHoldRecorded(t *testing.T) {
 	}
 	t.Cleanup(func() { envoybustest.Close(t, previousBuild) })
 	var received atomic.Int32
-	held, err := previousBuild.Subscribe(previousGitHubIntakeSubject, bus.Stream, bus.DispatchDeliveryDurable, func(msg *natsgo.Msg) {
+	held, err := previousBuild.Subscribe(previousGitHubIntakeSubject, testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable, func(msg *natsgo.Msg) {
 		received.Add(1)
 		_ = msg.Ack()
 	}, natsgo.ManualAck())
