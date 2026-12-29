@@ -1216,6 +1216,40 @@ func TestAVerifiedCloseRefusesAFailedCheck(t *testing.T) {
 	}
 }
 
+func TestACheckThatNamesNoBranchIsReadAtItsOwnPullRequestAtClose(t *testing.T) {
+	t.Parallel()
+	const partBranch, wholeBranch = "legion/work-part", "legion/work-whole"
+	rig := newCloseRig(t, "VCLBH")
+	rig.approveVerification(t, ciCheckBlock("part", `branches="`+partBranch+`"`)+"\n"+ciCheckBlock("whole", ciCheckOrdinary))
+	plan := map[string]any{"tasks": []any{
+		closeTask("part", map[string]any{"merges": true}),
+		closeTask("whole", map[string]any{"merges": true}),
+	}}
+	wantStatus(t, "select the two separately delivered tasks", rig.putPlan(t, uuid.NewString(), plan), http.StatusOK)
+	for _, row := range []struct {
+		task, branch, head, merge string
+		number                    int
+	}{
+		{task: "part", branch: partBranch, head: headCommit, merge: mergeCommit, number: 70},
+		{task: "whole", branch: wholeBranch, head: nearHeadCommit, merge: strings.Repeat("7", 40), number: 71},
+	} {
+		receipt := uuid.NewString()
+		rig.seedAttempt(t, row.task, uuid.NewString(), receipt, fmt.Sprintf(`{"repository":%q,"number":%d}`, closeRepo, row.number))
+		seedExec(t, rig.database, "record the task report's exact head", `update workflow_run_reports set commit_id = $2 where id = $1`, receipt, row.head)
+		writeKnownMergeOnBase(t, rig.database, closeRepo, row.number, row.head, rig.issue, "main", row.merge)
+		seedExec(t, rig.database, "name the merged pull's branch", `update pull_request_heads set head_ref = $3 where repo = $1 and number = $2`, closeRepo, row.number, row.branch)
+		verifyFixturePullRepository(t, rig.database, closeRepo, row.number)
+	}
+	rig.record(t, "part", "pass", headCommit)
+	rig.record(t, "whole", "pass", headCommit)
+	wantCloseRefused(t, rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t)), apicode.CloseCheckPending, "whole")
+	if state := rig.closeState(t, rig.daemon); len(state.Blockers) != 1 || !slices.Equal(state.Blockers[0].Keys, []string{"whole"}) {
+		t.Fatalf("verified close blockers = %+v; want only whole at its own pull-request head", state.Blockers)
+	}
+	rig.record(t, "whole", "pass", nearHeadCommit)
+	wantClosed(t, rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t)), closeOutcomeClosed)
+}
+
 func TestAVerifiedCloseRefusesACheckWithNoStandingPass(t *testing.T) {
 	t.Parallel()
 	rig := newCloseRig(t, "VCLN")
