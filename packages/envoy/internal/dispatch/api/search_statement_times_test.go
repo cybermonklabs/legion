@@ -14,7 +14,6 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const (
@@ -207,15 +206,7 @@ func TestAKeywordSearchRecordsItsReadCountAndPage(t *testing.T) {
 				clock: clocktest.WithNow(clock.Real(), parts.now)})
 			createInteractionIssue(t, handler, "KWTIME", "Lighthouse keeper", "The keeper logs the tide.")
 			if builtin {
-				seedExec(t, database, "the recorded built-in ranking", `insert into search_builtin_ranking default values`)
-				for _, index := range store.SearchIndexes() {
-					if strings.Contains(index.Statement, "USING bm25") {
-						dropSearchIndex(t, database, index.Name)
-					}
-				}
-				if _, err := database.SettleSearchRanking(t.Context()); err != nil {
-					t.Fatal(err)
-				}
+				seedExec(t, database, "a database without pg_textsearch", `drop extension pg_textsearch cascade`)
 				served.searchReadSettled.Store(nil)
 			}
 			endSearchStatementsAt(t, served, 12*time.Hour)
