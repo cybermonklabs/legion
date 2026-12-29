@@ -159,9 +159,10 @@ stand_in_answer_args() {
 }
 
 stand_in_wait() {
-  local kind=$1 scheme=$2 tries=$3 job=$4 who=$5 attempt
+  local kind=$1 scheme=$2 tries=$3 job=$4 who=$5 attempt command=stub-$1
+  [ "$kind" != roster-front ] || command=roster-front
   for ((attempt = 0; attempt < tries; attempt++)); do
-    if kube_read exec "$RUNNER_POD" -c runner -- grep -qF "loadgen stub-$kind: serving $scheme://" "/work/logs/$job.log" 2>/dev/null; then
+    if kube_read exec "$RUNNER_POD" -c runner -- grep -qF "loadgen $command: serving $scheme://" "/work/logs/$job.log" 2>/dev/null; then
       return 0
     fi
     sleep 3
@@ -372,7 +373,7 @@ replay_stand_ins() {
   jq --argjson start "$start" --argjson end "$end" '["answered", "refused", "abandoned", "failed_publishes"] as $counts
     | {merge_window: (if .github_fake.merge_window != null then .stub_merge_window else null end), chat: .stub_chat,
       model_gateway: .stub_model_gateway, identity: .stub_identity, secrets_broker: .stub_broker, embed: .stub_embed,
-      embed_documents: .stub_embed_documents, legion: .stub_legion, file_store: .stub_file_store}
+      embed_documents: .stub_embed_documents, legion: .stub_legion, file_store: .stub_file_store, session_list: .session_list}
     | with_entries(select(.value != null))
     | with_entries(.key as $k | $start[$k] as $s | $end[$k] as $e
         | .value.served = (if $s.alive == true and $e.alive == true
@@ -393,6 +394,7 @@ stand_in_served_rows() {
   [ -z "${v[1]:-}" ] ||
     printf 'embed https://%sstub-embed.%s.svc:%s\nembed_documents https://%sstub-embed.%s.svc:%s\n' "$P" "$NS" "$STUB_EMBED_PORT" "$P" "$NS" "$STUB_EMBED_PORT"
   [ -z "${v[2]:-}" ] || printf 'legion http://%sstub-legion.%s.svc:%s\n' "$P" "$NS" "$STUB_LEGION_PORT"
+  [ -z "$(state '.session_list // empty')" ] || printf 'session_list http://%ssession-list.%s.svc:9020\n' "$P" "$NS"
 }
 
 stand_in_served() {
@@ -605,4 +607,35 @@ delivery_settings_give() {
     -token-file "$REPLAY_CREDENTIAL_DIR/personal-token" -out "$COPY_DIR/delivery-settings.json" 2>&1) ||
     die "replay-mix $name: loadgen delivery-settings gave the copy no delivery settings: $said"
   note "replay-mix $name: $said"
+}
+
+REPLAY_SESSION_FLAGS=()
+session_list_start() {
+  local name=$1 mix=$2 multiple=$3 hour=$4 registered=${OPT[registered-session-multiple]:-$3} dir=/work/steps/$1
+  local old script rec rc
+  REPLAY_SESSION_FLAGS=()
+  if ! awk -v s="$multiple" -v g="$registered" 'BEGIN { exit !(g < s) }'; then
+    state_set 'del(.session_list)'
+    return 0
+  fi
+  copy_is_ours "the Service ${P}session-list" ||
+    die "replay-mix $name: refusing to start the session-list stand-in: the lock does not give this run the copy"
+  script=$(printf '%s\n/work/loadgen roster-sessions -pg-file "$f" -mix %s -copy %s -mix-hour %s -session-multiple %s -registered-session-multiple %s -out %s/roster-sessions.json\n' \
+    "$COPY_DSN_ENV_PREFIX" "$mix" "$COPY_DIR/copy.json" "$hour" "$multiple" "$registered" "$dir")
+  copy_detached "roster-sessions-$name" 660 "loadgen roster-sessions" "$script"
+  rec=$(runner_exec cat "$dir/roster-sessions.json" | jq -c 'del(.ids)') ||
+    die "replay-mix $name: could not read roster-sessions.json: no shared session population was installed"
+  old=$(state '.session_list_job // empty')
+  if [ -n "$old" ]; then
+    runner_stop "$old" TERM || die "replay-mix $name: stopping the preceding session-list failed"
+    rc=$(runner_wait "$old" 30)
+    [[ $rc =~ ^[0-9]+$ ]] || die "replay-mix $name: the preceding session-list still holds its port"
+  fi
+  apply_manifest session-list.yaml
+  runner_start "session-list-$name" /work/loadgen roster-front -listen 0.0.0.0:8783 \
+    -upstream "http://${P}listener.$NS.svc:9020" -sessions "$dir/roster-sessions.json"
+  stand_in_wait roster-front http 40 "session-list-$name" "replay-mix $name: the session-list stand-in"
+  state_set '.session_list = {answer_time: "listener", sessions: $s} | .session_list_job = $j' --argjson s "$rec" --arg j "session-list-$name"
+  REPLAY_SESSION_FLAGS=(-roster-sessions "$dir/roster-sessions.json")
+  note "replay-mix $name: Dispatch sees $(jq '.registered + .added' <<<"$rec") sessions, $(jq .registered <<<"$rec") registered; neither the bus nor the listener registers the added sessions"
 }

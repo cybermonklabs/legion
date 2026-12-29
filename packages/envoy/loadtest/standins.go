@@ -31,6 +31,7 @@ import (
 const (
 	standInSample   = "sample"
 	standInFallback = "fallback"
+	standInListener = "listener"
 )
 
 const standInServedRoute = "/loadgen/served"
@@ -45,22 +46,24 @@ const (
 	stubBrokerKey         = "secrets_broker"
 	stubLegionKey         = "legion"
 	stubFileStoreKey      = "file_store"
+	rosterFrontKey        = "session_list"
 )
 
 const stubSampleLimit = 1 << 20
 
 type standIn struct {
-	AnswerTime string         `json:"answer_time"`
-	Day        string         `json:"day,omitempty"`
-	From       string         `json:"from,omitempty"`
-	To         string         `json:"to,omitempty"`
-	Source     string         `json:"source,omitempty"`
-	Answers    int            `json:"answers,omitempty"`
-	P50Seconds float64        `json:"p50_seconds,omitempty"`
-	P95Seconds float64        `json:"p95_seconds,omitempty"`
-	Latency    string         `json:"latency,omitempty"`
-	Why        string         `json:"why,omitempty"`
-	Served     *standInServed `json:"served,omitempty"`
+	AnswerTime string          `json:"answer_time"`
+	Day        string          `json:"day,omitempty"`
+	From       string          `json:"from,omitempty"`
+	To         string          `json:"to,omitempty"`
+	Source     string          `json:"source,omitempty"`
+	Answers    int             `json:"answers,omitempty"`
+	P50Seconds float64         `json:"p50_seconds,omitempty"`
+	P95Seconds float64         `json:"p95_seconds,omitempty"`
+	Latency    string          `json:"latency,omitempty"`
+	Why        string          `json:"why,omitempty"`
+	Served     *standInServed  `json:"served,omitempty"`
+	Sessions   *rosterSessions `json:"sessions,omitempty"`
 }
 
 type standInServed struct {
@@ -156,6 +159,13 @@ func (in *standIn) refusal() string {
 		}
 		if in.Why == "" {
 			return "is a fallback that gives no reason"
+		}
+	case standInListener:
+		if in.Sessions == nil {
+			return "proxies the listener and states no added session population"
+		}
+		if why := in.Sessions.refusal(); why != "" {
+			return why
 		}
 	default:
 		return fmt.Sprintf("has the answer time %q, neither %s nor %s", in.AnswerTime, standInSample, standInFallback)

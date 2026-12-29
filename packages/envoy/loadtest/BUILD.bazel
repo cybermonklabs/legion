@@ -320,6 +320,8 @@ go_library(
         "routecensus.go",
         "routecost.go",
         "routes.go",
+        "roster_sessions.go",
+        "rosterfront.go",
         "run.go",
         "sample.go",
         "sample_filter.go",
@@ -757,6 +759,44 @@ go_test(
         "@com_github_jackc_pgx_v5//:pgx",
     ],
 )
+# gazelle:exclude rosterfront_test.go
+# gazelle:exclude roster_sessions_test.go
+# gazelle:exclude roster_source_test.go
+# keep
+go_test(
+    name = "loadtest_roster_front_test",
+    size = "small",
+    srcs = [
+        "copy_source_test.go",
+        "mix_fixture_test.go",
+        "roster_sessions_test.go",
+        "rosterfront_test.go",
+        "roster_source_test.go",
+        "testmain_test.go",
+    ],
+    data = [
+        "testdata/mix/copy.json",
+        "testdata/mix/mix-fixture.json",
+    ],
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/peoplestore",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/testwait",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "//packages/envoy/internal/dispatch/envoy",
+        "//packages/envoy/listenerwire",
+    ],
+)
+
 
 # gazelle:exclude copy_served_test.go
 # keep

@@ -1269,6 +1269,7 @@ case $verb in
           stub-embed) served_keys='embed embed_documents' ;;
           stub-legion) served_keys=legion ;;
           storage) served_keys=file_store ;;
+          session-list) served_keys=session_list ;;
           *) served_keys=unknown ;;
         esac
         no_abandoned=false
@@ -1964,6 +1965,7 @@ case $verb in
         serving_name=${serving_name%.log}
         [[ $serving_name != "${FAKE_STAND_IN_DOWN:-}" && $serving_name != "${FAKE_STAND_IN_DOWN:-}"-* ]] || exit 1
         ;;
+      "grep -qF loadgen roster-front: serving "*" /work/logs/"*.log) ;;
       "cat /work/logs/"*.rc)
         rc_job=${cmd[1]##*/}
         rc_job=${rc_job%.rc}

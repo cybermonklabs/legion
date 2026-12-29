@@ -53,6 +53,8 @@ var loadgenCommands = []struct {
 	{"webhook-rates", "Count a day's deliveries to the listener's GitHub route by event, action and hour", runWebhookRates},
 	{"copy-vectors", "Count a copy's vectors by the embedder that made them, before a run and after it", runCopyVectors},
 	{"seed-finish", "Wait for the seed to settle, vacuum and install the commit-time trigger", runSeedFinish},
+	{"roster-front", "Proxy the listener and add live sessions to its session list and registry reads", runRosterFront},
+	{"roster-sessions", "Choose added session ids from the copy and write the list shared by the replay and roster-front", runRosterSessions},
 	{"stub-embed", "Serve deterministic embeddings over HTTPS", runStubEmbed},
 	{"stub-merge-window", "Serve the merge window's conflict worker's questions, each answered clean after a sampled time", runStubMergeWindow},
 	{"stub-chat", "Serve the Anthropic Messages calls of the command bar's card and of Rewrite and Define over HTTPS, each call at a sampled time", runStubChat},

@@ -2819,6 +2819,7 @@ declare -A PLACEHOLDER_KIND=(
   [STUB_EMBED_HOST]=dsn_host [STUB_EMBED_ALIAS]=pod [STUB_EMBED_DEPLOYMENT]=label_value [STUB_EMBED_IP]=ip
   [MERGE_GROUP_CANCELS]=cancels [CANCEL_APP_CLIENT_ID]=app_client_id [CANCEL_APP_PEM_B64]=pem_b64
   [LEGION_STATE_TOKEN_URLS]=legion_urls
+  [ENVOY_SERVICE]=pod
   [SQL_PROXY_IMAGE]=version_image [SQL_PROXY_SERVICE_ACCOUNT]=pod [SQL_PROXY_ADMIN_ADDRESS]=ip [SQL_PROXY_CONNECTION]=sql_connection
   [SQL_PROXY_CPU]=cpu [SQL_PROXY_MEMORY]=memory
 )
@@ -2929,6 +2930,7 @@ manifest_values() {
     "OIDC_KEY_ID=\(.oidc_key.kid)", "OIDC_KEY_X=\(.oidc_key.x)", "OIDC_KEY_Y=\(.oidc_key.y)", "OMP_SESSION=\(.session // "")",
     "PG_PASSWORD=\(.secrets.pg_password)", "DISPATCH_TOKEN=\(.secrets.dispatch_token)",
     "LISTENER_TOKEN=\(.secrets.listener_token)", "SIGNING_KEY=\(.secrets.signing_key)", "PUSH_VAPID_KEY=\(.secrets.push_vapid_key)",
+    "ENVOY_SERVICE=\(if .session_list then "session-list" else "listener" end)",
     "DSN_DBNAME=dispatch", "DATABASE_URL_KEY=DATABASE_URL",
     (if .database == "cloudsql" then
        "DSN_HOST=\(.cloudsql.host)", "DSN_PORT=\(.cloudsql.port)", "DSN_LOGIN_SECRET=\(.cloudsql.login_secret)",
@@ -8896,6 +8898,7 @@ replay_mix_run() {
   [ -z "${OPT[background-base]:-}" ] || runner_put "${OPT[background-base]}" "/work/steps/$name/$BACKGROUND_BASE_FILE"
   replay_credentials_prepare "$name"
   delivery_settings_give "$name"
+  session_list_start "$name" "/work/steps/$name/$base" "$sess" "$hour"
 
   stub_embed_start "$name"
   [ -z "${OPT[fleet]:-}" ] || replay_mix_fleet_up "$name"
@@ -8982,6 +8985,7 @@ replay_mix_run() {
     /work/loadgen run -source mix -allow-foreign -name "$name" -out "/work/steps/$name" -events 0 -requests 0 \
     -mix "/work/steps/$name/$base" -copy /work/copy/copy.json -mix-hour "$hour" \
     "${REPLAY_CREDENTIAL_FLAGS[@]}" \
+    ${REPLAY_SESSION_FLAGS[@]+"${REPLAY_SESSION_FLAGS[@]}"} \
     -rate-multiple "$rate" -session-multiple "$sess" ${OPT[registered-session-multiple]:+-registered-session-multiple "${OPT[registered-session-multiple]}"} -duration "$duration" ${window_end[@]+"${window_end[@]}"} -warmup "$warmup" ${warmup_end[@]+"${warmup_end[@]}"} -grace 20s \
     -rng-seed 1 -build-commit "$(state .dispatch_commit)" -step-parts "$step_parts" \
     ${probe_args[@]+"${probe_args[@]}"} "${ENDPOINTS[@]}"
