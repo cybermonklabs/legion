@@ -117,7 +117,7 @@ func (c *commentRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 	case documentGone:
 		state.refuseReason = undeliverableDocumentGone
 	case deliveredLater:
-		state.refuseReason = mentionSupersededText(state.firstTry(c.intent) == nil)
+		state.refuseReason = mentionSupersededText(state.firstTried == nil)
 		c.superseded = true
 	}
 	return state, nil
@@ -173,8 +173,8 @@ func (c *commentRelay) prepare(ctx context.Context, state relayAttemptState) (re
 	}, nil, nil
 }
 
-func (c *commentRelay) undoStopped(ctx context.Context) error {
-	return c.s.undoStoppedMentionResolution(ctx, c.intent, c.read, c.recorded)
+func (c *commentRelay) undoStopped(ctx context.Context, fence model.Fence) error {
+	return c.s.undoStoppedMentionResolution(ctx, c.intent, c.read, c.recorded, fence)
 }
 
 func (c *commentRelay) createdAt() time.Time { return c.read.CreatedAt }
@@ -340,7 +340,7 @@ func lockCommentAttemptTx(ctx context.Context, tx pgx.Tx, commentID, target stri
 }
 
 func (s *server) undoStoppedMentionResolution(
-	ctx context.Context, intent model.DeliveryIntent, read, recorded model.CommentDelivery,
+	ctx context.Context, intent model.DeliveryIntent, read, recorded model.CommentDelivery, fence model.Fence,
 ) error {
 	if read.Delivery == recorded.Delivery && equalStringPointers(read.SessionID, recorded.SessionID) &&
 		equalStringPointers(read.ResolveError, recorded.ResolveError) {
@@ -364,6 +364,9 @@ func (s *server) undoStoppedMentionResolution(
 			intent.PostID, intent.Target, intent.Attempt, read.Delivery, read.SessionID, read.ResolveError,
 			recorded.Delivery, recorded.SessionID, recorded.ResolveError, intent.ID,
 		); err != nil {
+			return err
+		}
+		if err := fence.Lock(ctx, tx); err != nil {
 			return err
 		}
 		return tx.Commit(ctx)
