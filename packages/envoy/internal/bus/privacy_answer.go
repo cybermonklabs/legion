@@ -9,6 +9,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -76,6 +77,7 @@ func readPrivacyAnswerOnce(ctx context.Context, client *Client, replies replyPre
 		return LeaderEntry{}, err
 	}
 	stored, err := readStoredMessage[storedAnswer](privacyAnswerStream, answer.Data)
+	eventline.APIError("readPrivacyAnswerOnce", "STREAM.MSG.GET", err)
 	if err != nil {
 		return LeaderEntry{}, err
 	}
@@ -110,6 +112,7 @@ func (r wholeListRequests) RequestWithContext(ctx context.Context, subject strin
 		return answer, err
 	}
 	page, err := decodeSubjectsPage(answer.Data)
+	eventline.APIError("wholeListRequests.RequestWithContext", "STREAM.INFO", err)
 	if err != nil {
 		return nil, err
 	}
