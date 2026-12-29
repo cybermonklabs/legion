@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -33,7 +34,12 @@ func TestAnAnswersLinkAndAPlanReadTheAsksTheyName(t *testing.T) {
 		unlistedPerson:   {brokerTestProject},
 	} {
 		actor := model.Actor{Kind: "user", ID: reader, Credential: personCredential, Proven: true}
-		items := &goingAnswerItems{ctx: t.Context(), q: rig.database.Pool, reader: refs.VisibilityArg(actor)}
+		viewer, err := rig.served.viewerOf(t.Context(), actor)
+		if err != nil {
+			t.Fatalf("read what %s may see: %v", reader, err)
+		}
+		items := &goingAnswerItems{ctx: withHeldViewer(t.Context(), viewer), q: rig.database.Pool,
+			reader: refs.VisibilityArg(actor), sees: access.VisibilityArgument(viewer)}
 		public := asks[brokerTestProject]
 		if written, found := items.ItemText("ask", public.IssueKey, public.ID); items.err != nil || !found || written != public.Question {
 			t.Errorf("a link of %s to the ask on %s reads %q, %t, %v, want its question", reader, public.IssueKey, written, found, items.err)

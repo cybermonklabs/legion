@@ -173,17 +173,20 @@ func OpenRequest(ctx context.Context, u *Unsent, lock store.OwnerLock, artifactI
 			return ask, nil
 		}
 	}
-	read, err := u.read(ctx, lock, false, openRequestOf, artifactIDs)
+	newest, changed := u.changedRequests(artifactIDs)
+	read, err := u.read(ctx, lock, false, openRequestOf+`
+		and a.id <> all($2::uuid[])
+		order by a.created_at desc, a.id desc limit 1`, artifactIDs, changed)
 	if err != nil {
 		return nil, fmt.Errorf("read open approval ask: %w", err)
 	}
-	open := u.openRequests(artifactIDs)
-	for _, request := range read {
-		if request.ask.State == StateOpen {
-			open = append(open, request.bare())
-		}
+	if len(read) == 0 {
+		return newest, nil
 	}
-	return newestRequest(open), nil
+	if ask := read[0].bare(); newest == nil || isNewerRequest(ask, *newest) {
+		return &ask, nil
+	}
+	return newest, nil
 }
 
 func (u *Unsent) read(ctx context.Context, lock store.OwnerLock, opened bool, where string, args ...any) ([]known, error) {

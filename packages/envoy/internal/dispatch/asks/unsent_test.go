@@ -162,6 +162,16 @@ func TestAnOlderRequestThatCannotBeReadLeavesTheNewestToBeFound(t *testing.T) {
 	if found, err := OpenRequestUnchecked(ctx, database.Pool, document); err != nil || found == nil || found.ID != newer {
 		t.Errorf("the open request of the document is %+v, %v, want the newer one, %s", found, err, newer)
 	}
+	x := begin(t, database)
+	if found, err := OpenRequest(ctx, x.unsent, x.lock, document); err != nil || found == nil || found.ID != newer {
+		t.Errorf("the open request of the document for a write is %+v, %v, want the newer one, %s", found, err, newer)
+	}
+	ask := request(model.AskApprovalDocument{ArtifactID: document, Name: "spec", Version: 1, RequestedVersion: 1})
+	ask.At = followLockAt.Add(2 * time.Hour)
+	queued := x.wrote(Open(ctx, x.unsent, x.lock, ask))
+	if found, err := OpenRequest(ctx, x.unsent, x.lock, document); err != nil || found == nil || found.ID != queued.ID {
+		t.Errorf("the open request of the document is %+v, %v, want the newest one, which waits in the queue, %s", found, err, queued.ID)
+	}
 }
 
 func TestWithoutAQueueNothingIsWrittenOrKept(t *testing.T) {

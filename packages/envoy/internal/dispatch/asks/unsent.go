@@ -1,7 +1,6 @@
 package asks
 
 import (
-	"cmp"
 	"context"
 	"slices"
 
@@ -193,43 +192,44 @@ func (u *Unsent) Approval(artifactID string) *Ask {
 	if !u.held() {
 		return nil
 	}
-	var followed []Ask
+	var newest *Ask
 	for _, kept := range u.known {
-		if kept.followed && kept.ask.Approval.Document(artifactID) != nil {
-			followed = append(followed, kept.ask)
+		if !kept.followed || kept.ask.Approval.Document(artifactID) == nil {
+			continue
+		}
+		if ask := kept.ask; newest == nil || isNewerRequest(ask, *newest) {
+			newest = &ask
 		}
 	}
-	return newestRequest(followed)
+	return newest
 }
 
-// openRequests returns the approval requests that name one of the documents and that the queue
-// opens, changes and leaves open.
-func (u *Unsent) openRequests(artifactIDs []string) []Ask {
-	var open []Ask
-	for _, kept := range u.known {
-		if kept.changed && kept.ask.State == StateOpen && kept.ask.Approval != nil && slices.ContainsFunc(artifactIDs, func(artifactID string) bool {
+// changedRequests returns the ids of the approval requests that name one of the documents and that
+// the queue changes, and the newest of those that it leaves open, or nil.
+func (u *Unsent) changedRequests(artifactIDs []string) (newest *Ask, changed []string) {
+	changed = []string{}
+	for id, kept := range u.known {
+		if !kept.changed || kept.ask.Approval == nil || !slices.ContainsFunc(artifactIDs, func(artifactID string) bool {
 			return kept.ask.Approval.Document(artifactID) != nil
 		}) {
-			open = append(open, kept.ask)
+			continue
+		}
+		changed = append(changed, id)
+		if ask := kept.ask; ask.State == StateOpen && (newest == nil || isNewerRequest(ask, *newest)) {
+			newest = &ask
 		}
 	}
-	return open
+	return newest, changed
 }
 
-func newestRequest(requests []Ask) *Ask {
-	if len(requests) == 0 {
-		return nil
+func isNewerRequest(ask, than Ask) bool {
+	if open := ask.State == StateOpen; open != (than.State == StateOpen) {
+		return open
 	}
-	newest := slices.MaxFunc(requests, func(a, b Ask) int {
-		if open := a.State == StateOpen; open != (b.State == StateOpen) {
-			if open {
-				return 1
-			}
-			return -1
-		}
-		return cmp.Or(a.CreatedAt.Compare(b.CreatedAt), cmp.Compare(a.ID, b.ID))
-	})
-	return &newest
+	if !ask.CreatedAt.Equal(than.CreatedAt) {
+		return ask.CreatedAt.After(than.CreatedAt)
+	}
+	return ask.ID > than.ID
 }
 
 func (u *Unsent) partsOf(ctx context.Context, askID string) (refs.ItemIndex, error) {
