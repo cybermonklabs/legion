@@ -46,6 +46,7 @@ import Garden.Start
 import Garden.StartMore
 import Garden.StartMoreUsed
 import Garden.StartUsed
+import Garden.StepUsed
 import Garden.Syntax
 import Garden.SyntaxUsed
 import Garden.Tired

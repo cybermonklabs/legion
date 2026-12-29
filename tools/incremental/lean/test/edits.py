@@ -252,6 +252,14 @@ EDITS = {
         "one module more comes along, and another stores at which place it finds a third, by such code that the compiler inlines late",
         [replace("Garden/Late/Before.lean", "module\n", "module\n\npublic import Garden.Late.Empty\n")],
     ),
+    "let-value": (
+        "the value of a `let` changes, under which `as_aux_lemma` makes a lemma that holds the value",
+        [replace("Garden/StepUsed.lean", "let z := 2;", "let z := 3;")],
+    ),
+    "let-lemma": (
+        "an imported lemma that such a block uses states something else, which the block's proof holds",
+        [replace("Garden/Step.lean", "theorem step (n : Nat) : n + 0 = n := Nat.add_zero n\n", "theorem step (n : Nat) : n + 0 = n + 0 := rfl\n")],
+    ),
     "broken": ("a theorem that no longer holds", BROKEN),
     "odd-name": (
         "a new module whose name is no plain word",

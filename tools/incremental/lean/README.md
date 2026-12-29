@@ -143,9 +143,14 @@ A file or directory that a compile makes for itself under a random name is no in
 
 ## Tests
 
-- `test/run_edits.py` builds the made-up project `test/garden` after each edit of `test/edits.py` in three ways: with the engine, with `lake build`, and from nothing.
-  It compares every file, every message and how the build ended.
-  It fails where the engine compiled a module that Lake kept, unless Lake kept it wrongly: those it lists apart.
+- `test/run_edits.py` builds a project after each of many edits with one or more programs, and holds what each leaves against a build from nothing: every file, every message and every error.
+  The programs are `lake build` in some settings, the engine with a plug-in, and any other command.
+  The edits are those of the made-up project `test/garden` (`test/edits.py`), and those of `test/losses.py`.
+  It fails where a program left something else than the build from nothing, and where the engine compiled a module that Lake kept, unless Lake kept it wrongly.
+  A program with a fault can be named as a control: then it also fails if that program leaves nothing wrong after any edit of some kind.
+- `test/losses.py` has the edits after which a module no longer gives its importers something: a name, an instance, a notation, an attribute, or an import.
+  Each is a small project of its own, and says which modules have to compile, and why, from what the language says.
+- `test/walks.py` makes random edits of these projects, one on top of the other, and holds each against a build from nothing.
 - `test/by_hand.py` asks the plug-in without an engine, as the engine's own tests ask of every language.
 - `test/controls.py` shows that `test/by_hand.py` can fail: each fault of `test/programs/planted.lean` must fail the check that is there for it.
 - `test/toolchain.py` writes to files of a copy of the toolchain, before and during a build, and builds with it beside `lake build`.
