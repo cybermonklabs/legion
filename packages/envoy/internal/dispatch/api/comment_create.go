@@ -886,13 +886,16 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 			return
 		}
 		keep = func(ctx context.Context, tx pgx.Tx) error {
-			mutation.answerBody = goingValue(struct {
-				ID string `json:"id"`
-			}{comment.ID})
-			return mutation.keep(ctx, tx, &goingplan.Effect{
-				Kind: "suggestion", Item: *comment.IssueKey, Artifact: comment.Anchor.ArtifactID,
-				Comment: comment.ID, Fields: []string{"suggestion"},
-			}, http.StatusCreated)
+			return mutation.keep(ctx, tx, goingKept{
+				effect: &goingplan.Effect{
+					Kind: "suggestion", Item: *comment.IssueKey, Artifact: comment.Anchor.ArtifactID,
+					Comment: comment.ID, Fields: []string{"suggestion"},
+				},
+				status: http.StatusCreated,
+				body: goingValue(struct {
+					ID string `json:"id"`
+				}{comment.ID}),
+			})
 		}
 	}
 	if err := ledger.CommitReading(r.Context(), keep); err != nil {

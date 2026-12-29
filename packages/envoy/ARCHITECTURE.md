@@ -330,10 +330,15 @@ The three share one module, which pins their dependency versions, and one image;
   Dry-run, read-only and at-cut reads add no refresh writes.
 
 - A write that Postgres ends with a serialization failure or a deadlock runs again from the request as it arrived, at most three times, and then answers `503 WRITE_CONFLICT`.
+  The server gives that answer earlier if the time for the request ends first, a document room that an attempt failed does not come back, or the client leaves.
   The whole handler runs again, not one transaction, because what a handler read before its transaction can be stale too.
-  It runs again only while it made nothing durable, so no repeat stores a write twice.
+  It runs again only before it made anything durable or sent a byte of its answer, so no repeat stores a write twice.
   The attempts of one request share the claim of its `Idempotency-Key`.
-  Each new attempt waits, with no transaction open, for the document rooms that the last one failed.
+
+- A commit that fails or gets no answer fails each document room that it wrote or flushed, and gives back the room's writer slot.
+  A rollback before the commit gives the slots back and fails no room.
+  A failed room is evicted, and the next access loads the stored state.
+  A new attempt waits, with no transaction open, for the rooms that the last one failed.
 
 - Dispatch's CI intake writes a Postgres CI record from the listener's copies of GitHub's CI deliveries on `ENVOY_CI_COPIES`, its receipt of each copy on `ENVOY_CI_RECEIPTS` and the repair's answers on the GitHub lane, through the durables `dispatch-ci`, `dispatch-ci-receipts` and `dispatch-ci-notifications`.
   The intake binds the `dispatch-ci` and `dispatch-ci-receipts` the topology declares and creates `dispatch-ci-notifications` itself;

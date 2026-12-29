@@ -23,6 +23,7 @@ go_test(
     srcs = [
         "client_proxy_redaction_test.go",
         "client_redaction_boundary_test.go",
+        "client_unanswered_test.go",
         "commit_id_forms_test.go",
         "export_test.go",
         "gitrepo_argv_test.go",

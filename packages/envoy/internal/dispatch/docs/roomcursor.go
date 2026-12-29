@@ -10,6 +10,8 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type roomInstance struct {
@@ -32,6 +34,7 @@ type roomInstance struct {
 
 type roomLoad struct {
 	mu           sync.Mutex
+	attempt      *store.Attempt
 	head         int64
 	generation   int64
 	state        []byte
@@ -50,8 +53,8 @@ type loadReservation struct {
 	stored     bool
 }
 
-func (s *Service) beginRoomLoad(room string) *roomLoad {
-	load := &roomLoad{}
+func (s *Service) beginRoomLoad(attempt *store.Attempt, room string) *roomLoad {
+	load := &roomLoad{attempt: attempt}
 	s.roomLoads.Store(room, load)
 	return load
 }
@@ -80,12 +83,12 @@ func (load *roomLoad) takeState() []byte {
 	return state
 }
 
-func (load *roomLoad) takeGuarded() []byte {
+func (load *roomLoad) takeGuarded() (guarded []byte, attempt *store.Attempt) {
 	load.mu.Lock()
 	defer load.mu.Unlock()
-	guarded := load.guarded
-	load.guarded = nil
-	return guarded
+	guarded, attempt = load.guarded, load.attempt
+	load.guarded, load.attempt = nil, nil
+	return guarded, attempt
 }
 
 func (load *roomLoad) takeLoaded() (size int, rendered admissionRendering) {
@@ -167,7 +170,7 @@ func (s *Service) tookResidentVersions(room string, generation int64, versions [
 func (s *Service) keepInstance(room string, live *crdt.Doc, counted *residentLoad, retired map[crdt.ClientID]struct{}, refused map[crdt.ClientID]uint64, deletes int64) *roomInstance {
 	value, ok := s.roomLoads.Load(room)
 	if !ok {
-		value = s.beginRoomLoad(room)
+		value = s.beginRoomLoad(nil, room)
 	}
 	load := value.(*roomLoad)
 	instance := load.start(deletes)

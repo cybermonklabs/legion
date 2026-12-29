@@ -350,15 +350,15 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 		runs := context.WithValue(detached, requestKeyClaimKey{}, claim)
 		runs = context.WithValue(runs, dropKeyedAnswerKey{}, &dropsAnswer)
 		runs = context.WithValue(runs, readCheckPassedKey{}, &readChecked)
+		runs = context.WithValue(runs, requestClientKey{}, r.Context())
 		runs = store.WithBeforeCommit(runs, markRequestKeyCommitted(claim, &running))
 		prepared.attempts = &keyedAttempts{
-			client: r.Context(),
 			begin: func() {
 				dropsAnswer.Store(false)
 				readChecked.Store(false)
 			},
 			refuse: func(w http.ResponseWriter, r *http.Request, err error) {
-				recovery, readErr := s.keptRecovery(r.Context(), route, login, key)
+				recovery, readErr := s.claimRecovery(r.Context(), route, claim)
 				if readErr != nil {
 					slog.Error("dispatch: read the recovery point of a conflicting write", "error", readErr)
 				}
@@ -1594,7 +1594,9 @@ func (a *keyedAnswer) deliver() {
 	if a.unkeyed {
 		a.writeHeader()
 		if a.body.Len() > 0 {
-			_, _ = a.w.Write(a.body.Bytes())
+			if _, err := a.w.Write(a.body.Bytes()); err != nil {
+				slog.Warn("dispatch: write json failed", "error", err)
+			}
 		}
 		return
 	}

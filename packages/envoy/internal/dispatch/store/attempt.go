@@ -50,13 +50,10 @@ func WithAttempt(ctx context.Context) (context.Context, *Attempt) {
 	return context.WithValue(ctx, attemptKey{}, attemptUse{attempt: attempt}), attempt
 }
 
-// WithoutAttempt is ctx for work that outlives the attempt: it records nothing on it, and a document
-// room that it fails holds no later attempt.
+// WithoutAttempt is ctx for work that outlives the attempt: it records nothing on it, its transactions
+// take none of the request's steps, and a document room that it fails holds no later attempt.
 func WithoutAttempt(ctx context.Context) context.Context {
-	if RoomAttemptFrom(ctx) == nil {
-		return ctx
-	}
-	return context.WithValue(ctx, attemptKey{}, attemptUse{})
+	return context.WithValue(withoutCommitSteps(ctx), attemptKey{}, attemptUse{})
 }
 
 func asideFromAttempt(ctx context.Context) context.Context {

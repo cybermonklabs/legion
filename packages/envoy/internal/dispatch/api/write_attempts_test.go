@@ -283,6 +283,29 @@ func TestAWriteConflictLeavesWhatAnEarlierHolderOfTheKeyCommitted(t *testing.T) 
 	}
 }
 
+func TestAWriteConflictNamesNothingOfALaterHolderOfTheKey(t *testing.T) {
+	t.Parallel()
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{testHooks: true})
+	issue := createTestIssue(t, handler, "LTR", "A status change whose key a repeat took over")
+	path := "/api/v1/issues/" + issue + "/status-change"
+	armConflict(t, handler, http.MethodPost, path, "every", store.BeforeFirstWrite, "")
+	waits := 0
+	served.writeAttemptWait = func() time.Duration {
+		if waits++; waits == maxWriteAttempts-1 {
+			if _, err := database.Pool.Exec(t.Context(), `update request_keys set attempt = attempt + 1, recovery = $2 where idempotency_key = $1`,
+				"taken-over", statusChangeRecovery{Changed: []statusChangeEntry{{Key: "LATER-1", Status: "done"}}}); err != nil {
+				t.Error(err)
+			}
+		}
+		return 0
+	}
+	response := keyedRequest(t, handler, http.MethodPost, path, map[string]any{"status": "in_progress"}, "alice", "taken-over")
+	requireWriteConflict(t, response, "taken-over")
+	if changed := decodeBody[statusChangeRefusal](t, response).Changed; waits != maxWriteAttempts-1 || len(changed) != 0 {
+		t.Errorf("after %d waits the refusal names the changes %+v, want none of the later holder's", waits, changed)
+	}
+}
+
 func TestEachAttemptReadsTheRequestAsItArrived(t *testing.T) {
 	spools := testtmp.Dir(t, "attempt-spools")
 	t.Setenv("TMPDIR", spools)

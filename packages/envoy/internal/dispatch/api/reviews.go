@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -406,12 +407,13 @@ func (s *server) recordReview(w http.ResponseWriter, r *http.Request, actor mode
 	}
 	appended := []*model.Event{}
 	var askID *string
+	var dismissed ownDismissal
 	if open != nil {
 		selected := docs.ApprovalOptionApprove
 		if state == "changes_requested" {
 			selected = docs.ApprovalOptionRequestChanges
 		}
-		answered, answeredEvents, err := s.closeAskTx(documentCtx, tx, ledger, open.ID, actor, answerTransition(actor, []string{selected}, reason, answerOptions{}))
+		answered, answeredEvents, err := s.closeAskTx(documentCtx, tx, ledger, open.ID, actor, answerTransition(actor, []string{selected}, reason, answerOptions{}), &dismissed)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -428,6 +430,9 @@ func (s *server) recordReview(w http.ResponseWriter, r *http.Request, actor mode
 	if err := ledger.Commit(r.Context()); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
+	}
+	if dismissed.counted {
+		accesslog.NoteInboxDismissed(r.Context(), dismissed.threads)
 	}
 	s.publish(r.Context(), appendedEvents(appended...)...)
 	if reason != nil {

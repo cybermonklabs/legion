@@ -1,12 +1,10 @@
 package api
 
 import (
-	"context"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -30,14 +28,15 @@ const ownReplyDismissal = `
 	join user_threads prior on prior.login = $1 and prior.thread_id = d.thread_id
 	where prior.dismissed_at is null`
 
-func queueOwnReplyDismissal(ctx context.Context, b *store.WriteBatch, login, thread string, at time.Time) {
+type ownDismissal struct {
+	threads int
+	counted bool
+}
+
+func queueOwnReplyDismissal(b *store.WriteBatch, login, thread string, at time.Time, dismissed *ownDismissal) {
 	b.Queue("dismiss the writer's Reply thread", ownReplyDismissal, login, thread, at).QueryRow(func(row pgx.Row) error {
-		var dismissed int64
-		if err := row.Scan(&dismissed); err != nil {
-			return err
-		}
-		accesslog.NoteInboxDismissed(ctx, int(dismissed))
-		return nil
+		dismissed.counted = true
+		return row.Scan(&dismissed.threads)
 	})
 }
 

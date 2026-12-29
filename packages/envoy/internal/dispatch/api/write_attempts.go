@@ -34,9 +34,17 @@ func registerWriteAttempts(s *server, deps Deps) {
 }
 
 type keyedAttempts struct {
-	client context.Context
 	begin  func()
 	refuse func(w http.ResponseWriter, r *http.Request, err error)
+}
+
+type requestClientKey struct{}
+
+func requestClientOf(ctx context.Context) context.Context {
+	if client, kept := ctx.Value(requestClientKey{}).(context.Context); kept {
+		return client
+	}
+	return ctx
 }
 
 type answeredConflictKey struct{}
@@ -84,13 +92,13 @@ func (s *server) writeAttempts(method, pattern string, decoder *v2Decoder, handl
 	s.writeAttemptsRetried.Declare(route)
 	s.writeConflicts.Declare(route)
 	return func(w http.ResponseWriter, r *http.Request) {
-		ctx, client := r.Context(), r.Context()
+		ctx := r.Context()
+		client := requestClientOf(ctx)
 		until := s.clock().Now().Add(s.keyedRunLimit())
 		var keyed *keyedAttempts
 		prepared := preparedKeyedRequestOf(r)
-		if prepared != nil && prepared.attempts != nil {
+		if prepared != nil {
 			keyed = prepared.attempts
-			client = keyed.client
 		}
 		answer, held := w.(*keyedAnswer)
 		if !held {

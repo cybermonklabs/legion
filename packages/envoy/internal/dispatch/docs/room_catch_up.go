@@ -156,7 +156,7 @@ func (s *Service) catchUpRoom(ctx context.Context, q store.Queryer, room string,
 		kept, cut, err := splitGuardedBlob(row.update, row.markers)
 		if err != nil {
 			err = fmt.Errorf("cut the guarded part of a stored update a catch-up applies: %w", err)
-			s.failRoom(room, err)
+			s.failRoomOf(store.RoomAttemptFrom(ctx), room, err)
 			return 0, err
 		}
 		updates = append(updates, kept)
@@ -173,7 +173,7 @@ func (s *Service) catchUpRoom(ctx context.Context, q store.Queryer, room string,
 	}
 	if err != nil {
 		err = fmt.Errorf("merge the stored updates a catch-up applies: %w", err)
-		s.failRoom(room, err)
+		s.failRoomOf(store.RoomAttemptFrom(ctx), room, err)
 		return 0, err
 	}
 	applied, open, err := s.applyRemoteBatch(room, live, batch, guarded)
@@ -182,7 +182,7 @@ func (s *Service) catchUpRoom(ctx context.Context, q store.Queryer, room string,
 	}
 	if err != nil {
 		err = fmt.Errorf("apply the stored updates a catch-up read: %w", err)
-		s.failRoom(room, err)
+		s.failRoomOf(store.RoomAttemptFrom(ctx), room, err)
 		return 0, err
 	}
 	for _, version := range versions {
@@ -200,7 +200,7 @@ func (s *Service) catchUpRoom(ctx context.Context, q store.Queryer, room string,
 	if err := s.srv.BroadcastUpdate(withOwnerVerified(WithoutRecoveryWait(ctx)), room, applied); err != nil &&
 		!errors.Is(err, websocket.ErrRoomNotFound) && !errors.Is(err, websocket.ErrServerShutdown) && !errors.Is(err, ErrServiceUnavailable) {
 		err = fmt.Errorf("broadcast the stored updates a catch-up applied: %w", err)
-		s.failRoom(room, err)
+		s.failRoomOf(store.RoomAttemptFrom(ctx), room, err)
 		return 0, err
 	}
 	return catchUpApplied, nil

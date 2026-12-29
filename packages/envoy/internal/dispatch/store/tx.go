@@ -85,8 +85,12 @@ func WithBeforeCommit(ctx context.Context, step BeforeCommit) context.Context {
 // context, since its record holds no write. The write records nothing on the request's attempt, so a
 // new attempt can make it again; a document room that it fails still holds that attempt (AwaitRoom).
 func AsideFromRequest(ctx context.Context) context.Context {
+	return asideFromAttempt(withoutCommitSteps(ctx))
+}
+
+func withoutCommitSteps(ctx context.Context) context.Context {
 	ctx = context.WithValue(ctx, beforeRequestWriteCommitKey{}, BeforeCommit(nil))
-	return asideFromAttempt(context.WithValue(ctx, beforeCommitKey{}, BeforeCommit(nil)))
+	return context.WithValue(ctx, beforeCommitKey{}, BeforeCommit(nil))
 }
 
 // RefusedMethodError is a way to send SQL past the record of a transaction, refused before

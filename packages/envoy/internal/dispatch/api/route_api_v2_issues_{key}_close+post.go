@@ -70,8 +70,9 @@ var _ = declareRow(func(s *server) routeRow {
 type admittedIssueCloseKey struct{}
 
 type admittedIssueClose struct {
-	writer  issueWriter
-	request *issueCloseRequest
+	writer   issueWriter
+	request  issueCloseRequest
+	prepared bool
 }
 
 func (s *server) prepareIssueClose(w http.ResponseWriter, r *http.Request, key string, input issueCloseInput, writer issueWriter) *issueCloseRequest {
@@ -134,8 +135,8 @@ func (s *server) prepareIssueClose(w http.ResponseWriter, r *http.Request, key s
 func (s *server) closeIssue(w http.ResponseWriter, r *http.Request) {
 	admission := r.Context().Value(admittedIssueCloseKey{}).(admittedIssueClose)
 	ctx, key := r.Context(), r.PathValue("key")
-	request := admission.request
-	if request == nil {
+	request := &admission.request
+	if !admission.prepared {
 		request = s.prepareIssueClose(w, r, key, v2Body[issueCloseInput](r), admission.writer)
 		if request == nil {
 			return

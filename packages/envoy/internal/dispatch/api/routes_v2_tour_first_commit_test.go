@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 type firstCommitDifference struct {
@@ -111,11 +112,15 @@ func refuseFirstCommits(t *testing.T, tour *routeTour, target string) func() []w
 	if served == nil || served.conflictHook == nil {
 		t.Fatalf("no server with its test hooks on serves %s, so no commit of it can be refused", target)
 	}
+	return refuseCommits(served, target, 0)
+}
+
+func refuseCommits(served *server, target string, attempt int) func() []writeAttemptTrace {
 	hook, id := served.conflictHook, uuid.NewString()
 	hook.mu.Lock()
 	defer hook.mu.Unlock()
 	earlier := slices.Clone(hook.traces)
-	hook.cases = append(hook.cases, writeConflictCase{id: id, route: target, fault: store.ConflictFault{
+	hook.cases = append(hook.cases, writeConflictCase{id: id, route: target, attempt: attempt, fault: store.ConflictFault{
 		SQLState: pgerrcode.SerializationFailure, Place: store.CommitConflict, Transaction: 1,
 	}})
 	return func() []writeAttemptTrace {
@@ -136,6 +141,7 @@ type firstCommitWrite struct {
 	name    string
 	as      tourCaller
 	status  int
+	unkeyed bool
 	request func(t *testing.T, key string) *http.Request
 }
 
@@ -151,6 +157,9 @@ func requireFirstCommitRefused(t *testing.T, tour *routeTour, write firstCommitW
 	name, differs := write.name, firstCommitDifferences[write.name]
 	tour.serve(tour.request(t, apiRoute{routeRow: routeRow{Method: http.MethodGet, Pattern: "/api/v2/me"}}, tourRequest{As: write.as}, ""))
 	key := uuid.NewString()
+	if write.unkeyed {
+		key = ""
+	}
 	send := func() (*httptest.ResponseRecorder, []string) {
 		quiet := func() {
 			awaitQuietDatabase(t, tour.database, true)
@@ -216,10 +225,10 @@ func requireFirstCommitRefused(t *testing.T, tour *routeTour, write firstCommitW
 
 	again, changed := send()
 	if !write.answers(again.Code) {
-		t.Fatalf("%s sent again under its key, with no fault, answered %d %s, want %d", name, again.Code, again.Body.String(), write.status)
+		t.Fatalf("%s sent again, with no fault, answered %d %s, want %d", name, again.Code, again.Body.String(), write.status)
 	}
 	changed = slices.DeleteFunc(changed, func(problem string) bool { return problem == "changed table request_keys" })
-	if refused && first.Code >= http.StatusInternalServerError && len(changed) != 0 {
+	if refused && !write.unkeyed && first.Code >= http.StatusInternalServerError && len(changed) != 0 {
 		var marked bool
 		if err := tour.database.Pool.QueryRow(t.Context(), `select committed_at is not null or recovery is not null from request_keys where idempotency_key = $1`,
 			key).Scan(&marked); err != nil {
@@ -239,13 +248,13 @@ func testFirstCommitRefused(t *testing.T, table []apiRoute) {
 	for _, step := range tourSteps() {
 		named[step.name()] = true
 		route := tour.stepRoute(t, step)
-		if !keyedMethod(route) {
+		if route.Method == http.MethodGet {
 			continue
 		}
 		steps[step.route()]++
 		t.Run(step.name(), func(t *testing.T) {
 			tour, request := step.setup(t, tour)
-			if requireFirstCommitRefused(t, tour, firstCommitWrite{name: step.name(), as: request.As, status: step.Status,
+			if requireFirstCommitRefused(t, tour, firstCommitWrite{name: step.name(), as: request.As, status: step.Status, unkeyed: !keyedMethod(route),
 				request: func(t *testing.T, key string) *http.Request { return tour.request(t, route, request, key) }}) {
 				refused[step.route()]++
 			} else {
@@ -267,7 +276,7 @@ func testFirstCommitRefused(t *testing.T, table []apiRoute) {
 	}
 	for route := range routesWithNoCommitToRefuse {
 		if strings.Contains(route, " /api/v2/") && steps[route] == 0 {
-			t.Errorf("routesWithNoCommitToRefuse names %s, which no keyed step of the tour sends", route)
+			t.Errorf("routesWithNoCommitToRefuse names %s, which no writing step of the tour sends", route)
 		}
 	}
 }
@@ -352,7 +361,7 @@ func TestAV1WriteLeavesNothingWhenItsFirstCommitIsRefused(t *testing.T) {
 	mounted := map[string]bool{}
 	for _, route := range readOnlyTable() {
 		name := route.Method + " " + route.Pattern
-		if route.Version != apiV1 || !keyedMethod(route) || strings.Contains(route.Pattern, "/_test") {
+		if route.Version != apiV1 || route.Method == http.MethodGet || strings.Contains(route.Pattern, "/_test") {
 			continue
 		}
 		mounted[name] = true
@@ -375,7 +384,7 @@ func TestAV1WriteLeavesNothingWhenItsFirstCommitIsRefused(t *testing.T) {
 			} else {
 				t.Fatalf("no request is known for %s: give it one in callerWriteSends", name)
 			}
-			write.name = name
+			write.name, write.unkeyed = name, !keyedMethod(route)
 			refused := requireFirstCommitRefused(t, tour, write)
 			if _, listed := routesWithNoCommitToRefuse[name]; refused == listed {
 				t.Errorf("a commit of %s was refused = %t, and routesWithNoCommitToRefuse names it = %t: give it a request that writes, or its reason there", name, refused, listed)
@@ -384,12 +393,12 @@ func TestAV1WriteLeavesNothingWhenItsFirstCommitIsRefused(t *testing.T) {
 	}
 	for name := range firstCommitDifferences {
 		if strings.Contains(name, " /api/v1/") && !mounted[name] {
-			t.Errorf("firstCommitDifferences names %s, which is no keyed write of /api/v1", name)
+			t.Errorf("firstCommitDifferences names %s, which is no write of /api/v1", name)
 		}
 	}
 	for name := range routesWithNoCommitToRefuse {
 		if strings.Contains(name, " /api/v1/") && !mounted[name] {
-			t.Errorf("routesWithNoCommitToRefuse names %s, which is no keyed write of /api/v1", name)
+			t.Errorf("routesWithNoCommitToRefuse names %s, which is no write of /api/v1", name)
 		}
 	}
 }
@@ -418,12 +427,19 @@ func TestAReversalWhoseSecondRowConflictsFinishesUnderItsKey(t *testing.T) {
 		w.alice.ServeHTTP(response, sending)
 		return response
 	}
+	registry := metrics.New()
+	w.server.writeConflicts = registry.NewCounter("write_conflicts", "Writes answered 503 WRITE_CONFLICT.")
 	attempts := refuseFirstCommits(t, &routeTour{database: w.db, served: w.server}, http.MethodPatch+" /api/v2/issues/"+last)
 	conflicted := reverse()
 	if ran := attempts(); len(ran) != 3 {
 		t.Errorf("the second row's write ran %d times, want 3: %+v", len(ran), ran)
 	}
 	requireWriteConflict(t, conflicted, key)
+	for _, route := range []string{"PATCH /api/v2/issues/{key}", "PUT /api/v2/going-runs/{id}/reversal"} {
+		if counted := string(registry.Text("write_conflicts")); !strings.Contains(counted, `{route="`+route+`"} 1`) {
+			t.Errorf("the conflicts are counted as %s, want one of %s", counted, route)
+		}
+	}
 	e4IssueTitle(t, w.alice, first, "", "Unpublished log")
 	e4IssueTitle(t, w.alice, last, "", "Published chart")
 

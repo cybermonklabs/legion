@@ -1,0 +1,237 @@
+//go:build testhooks
+
+package api
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
+)
+
+func refuseOneCommit(t *testing.T, served *server, target string, between func()) func() []writeAttemptTrace {
+	t.Helper()
+	attempts := refuseCommits(served, target, 1)
+	served.writeAttemptWait = func() time.Duration {
+		served.writeAttemptWait = nil
+		attempts()
+		between()
+		return 0
+	}
+	return func() []writeAttemptTrace {
+		ran := attempts()
+		refused := slices.IndexFunc(ran, func(attempt writeAttemptTrace) bool { return attempt.CaseID != "" })
+		if refused < 0 {
+			t.Fatalf("no commit of %s was refused, so no attempt followed one: %+v", target, ran)
+		}
+		request := ran[refused].RequestID
+		return slices.DeleteFunc(ran, func(attempt writeAttemptTrace) bool { return attempt.RequestID != request })
+	}
+}
+
+func TestAReasonedCloseWhoseCommitIsRefusedAnswersOnlyWhatItStored(t *testing.T) {
+	t.Parallel()
+	for _, refused := range []struct {
+		name    string
+		attempt int
+		ran     int
+		stored  int
+	}{
+		{"once", 1, 2, 1},
+		{"at each attempt", 0, 3, 0},
+	} {
+		t.Run(refused.name, func(t *testing.T) {
+			t.Parallel()
+			rig := childStatusRig(t)
+			parent := rig.issue(t, []string{"legion"}, "", "in_progress")
+			rig.publishRoles(t, parent, architectOf(childStatusArchitect))
+			managing := rig.provenSession(t, childStatusArchitect)
+			child := rig.issue(t, nil, parent, "todo")
+			path := "/api/v2/issues/" + child + "/close"
+			rig.served.conflictHook = &writeConflictHook{}
+			attempts := refuseCommits(rig.served, http.MethodPost+" "+path, refused.attempt)
+			request := uuid.NewString()
+
+			response := managing.send(t, http.MethodPost, path, map[string]any{
+				"request_id": request, "expected_revision": issueLastSeq(t, rig.database, child), "reason": "The child will not deliver its work.",
+			})
+
+			if ran := attempts(); len(ran) != refused.ran {
+				t.Errorf("the close ran %d times, want %d: %+v", len(ran), refused.ran, ran)
+			}
+			if refused.stored == 0 {
+				requireWriteConflict(t, response, "")
+			} else if record := wantClosed(t, response, closeOutcomeClosed); record.RequestID != request {
+				t.Errorf("the close answered the record of request %s, want %s", record.RequestID, request)
+			}
+			for what, count := range map[string]int{
+				"closed issues": countRows(t, rig.database, `select count(*) from issues where key = $1 and status = 'done'`, child),
+				"close records": countRows(t, rig.database, `select count(*) from issue_close_requests
+					where issue_key = $1 and request_id::text = $2 and outcome = 'closed'`, child, request),
+				"cancelling close events": countRows(t, rig.database, `select count(*) from events
+					where issue_key = $1 and type = 'issue.closed' and payload->'close'->>'disposition' = 'cancelled'`, child),
+			} {
+				if count != refused.stored {
+					t.Errorf("the close left %d %s, want %d", count, what, refused.stored)
+				}
+			}
+		})
+	}
+}
+
+func TestACommandRowRefusedAfterAConflictKeepsNoEffect(t *testing.T) {
+	t.Parallel()
+	w := newHookedCommandWitness(t)
+	parent := createTestIssue(t, w.alice, commandWitnessProject, "Original ferry work")
+	const title = "Spring timetable of the northern dock"
+	path, client := w.propose(t, "Create the dock's timetable", agentwire.PlanChange{Tool: "dispatch_issue",
+		Arguments: commandJSON(t, map[string]string{"project": commandWitnessProject, "title": title})})
+	plan := w.readPlan(t, path)
+	requireCommandStatus(t, "approve the create", w.review(t, path, plan, commandTick{Row: 0, Tick: true}), http.StatusOK)
+	run, step := claimCommandRows(t, client, plan.Run, []int{0})
+
+	var other string
+	attempts := refuseOneCommit(t, w.server, http.MethodPost+" /api/v2/issues", func() {
+		other = w.newChild(t, title, parent)
+	})
+	row := run.Rows[0]
+	result, err := client.Call(t.Context(), agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken,
+		Step: step, Call: 1, Kind: agentwire.KindRoute, Row: &row.PlanRow, Tool: row.Tool, Arguments: row.Arguments})
+	if err != nil || result.Status != http.StatusConflict {
+		t.Fatalf("the create, whose title another person took after its first commit, answered %d %s, %v, want 409", result.Status, result.Body, err)
+	}
+	if ran := attempts(); len(ran) != 2 {
+		t.Fatalf("the create ran %d times, want 2: %+v", len(ran), ran)
+	}
+	landings, err := goingplan.Landings(t.Context(), w.db.Pool, plan.Run)
+	if err != nil || len(landings) != 1 {
+		t.Fatalf("the run landed %+v, %v, want its one failed row", landings, err)
+	}
+	if effect := landings[0].Effect; effect != nil {
+		t.Errorf("the failed row keeps the effect %+v of an attempt that was rolled back", effect)
+	}
+	if err := client.End(t.Context(), agentwire.EndRequest{Run: run.ID, LeaseToken: run.LeaseToken, State: agentwire.StateDone}); err != nil {
+		t.Fatal(err)
+	}
+
+	before := issueLastSeq(t, w.db, other)
+	res := reverseCommand(w.alice, path)
+	requireCommandStatus(t, "undo the run", res, http.StatusOK)
+	if undo := decodeBody[goingplan.Undo](t, res); len(undo.Lines) != 0 {
+		t.Errorf("the undo of a run that changed nothing names the rows %+v", undo.Lines)
+	}
+	if after := issueLastSeq(t, w.db, other); after != before {
+		t.Errorf("the undo changed %s, which another person created: its sequence went from %v to %v", other, before, after)
+	}
+}
+
+func TestAnUndoNamesWhatItsLastAttemptDidToASuggestion(t *testing.T) {
+	t.Parallel()
+	f := seedCommandDocument(t, newHookedCommandWitness(t))
+	plan := f.approveDocument(t, commandDocumentWords, f.suggestChange(t), 0)
+	id := f.requireOpenRevision(t)
+	path := "/api/v2/comments/" + id + "/state"
+	set := func(state string) {
+		t.Helper()
+		requireCommandStatus(t, "set the suggestion "+state, dispatchRequest(t, f.bob, http.MethodPut, path, map[string]string{"state": state}, ""), http.StatusOK)
+	}
+	set("resolved")
+	attempts := refuseOneCommit(t, f.server, http.MethodPut+" "+path, func() { set("open") })
+
+	res := reverseCommand(f.alice, commandBarRuns+"/"+plan.Run)
+
+	requireCommandStatus(t, "undo the run", res, http.StatusOK)
+	if ran := attempts(); len(ran) != 2 {
+		t.Fatalf("the rejection ran %d times, want 2: %+v", len(ran), ran)
+	}
+	if suggestion := f.readSuggestion(t, id).Suggestion; suggestion == nil || suggestion.Accepted == nil || *suggestion.Accepted {
+		t.Fatalf("the undo left the reopened suggestion %+v, want it rejected", suggestion)
+	}
+	want := []goingplan.UndoField{undoneGoingField("suggestion")}
+	if undo := decodeBody[goingplan.Undo](t, res); len(undo.Lines) != 1 || !slices.Equal(undo.Lines[0].Fields, want) {
+		t.Errorf("the undo names %+v, want the suggestion reversed: %s", undo.Lines, res.Body)
+	}
+}
+
+func TestAReversalWhoseCallerLeftStopsAtItsConflict(t *testing.T) {
+	t.Parallel()
+	w := newHookedCommandWitness(t)
+	issue := createTestIssue(t, w.alice, commandWitnessProject, "Unpublished chart")
+	path, client := w.propose(t, "Publish the title", e4Rename(t, issue, "Published chart"))
+	plan := w.readPlan(t, path)
+	requireCommandStatus(t, "approve the rename", w.review(t, path, plan, commandTick{Row: 0, Tick: true}), http.StatusOK)
+	applyCommandRows(t, client, plan.Run, []int{0})
+	ctx, leave := context.WithCancel(t.Context())
+	defer leave()
+	attempts := refuseOneCommit(t, w.server, http.MethodPatch+" /api/v2/issues/"+issue, leave)
+	sending := httptest.NewRequest(http.MethodPut, path+"/reversal", nil).WithContext(ctx)
+	sending.AddCookie(w.aliceCookie)
+	sending.Header.Set(contracts.IdempotencyKeyHeader, "left-during-the-reversal")
+
+	w.handler.ServeHTTP(httptest.NewRecorder(), sending)
+
+	if ran := attempts(); len(ran) != 1 {
+		t.Errorf("the row's write ran %d times after its caller left, want once: %+v", len(ran), ran)
+	}
+	e4IssueTitle(t, w.alice, issue, "", "Published chart")
+}
+
+//nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
+func TestAnAnswerThatWasRolledBackCountsNoDismissal(t *testing.T) {
+	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{testHooks: true})
+	issue := createTestIssue(t, handler, "DSM", "An ask that one person answers twice at once")
+	ask := createAnswerListAsk(t, handler, issue, "Which day?")
+	path := "/api/v2/asks/" + ask.ID + "/state"
+	answer := func() *httptest.ResponseRecorder {
+		return dispatchRequest(t, handler, http.MethodPut, path, map[string]any{"state": "answered", "text": "Friday."}, "alice")
+	}
+	logged := captureLog(t)
+	attempts := refuseOneCommit(t, served, http.MethodPut+" "+path, func() {
+		wantStatus(t, "the same answer from another tab", answer(), http.StatusOK)
+	})
+
+	wantStatus(t, "the answer whose first commit was refused", answer(), http.StatusOK)
+
+	if ran := attempts(); len(ran) != 2 {
+		t.Fatalf("the answer ran %d times, want 2: %+v", len(ran), ran)
+	}
+	lines := routeLines(t, logged, http.MethodPut, "/api/v2/asks/{id}/state")
+	if len(lines) != 2 || len(membersNamed(lines[0], "inbox_dismissed")) != 1 {
+		t.Fatalf("the access log says %q, want the committed answer's count and then the other's line", lines)
+	}
+	if counted := membersNamed(lines[1], "inbox_dismissed"); len(counted) != 0 {
+		t.Errorf("the request that stored nothing counts %v dismissals of its rolled-back attempt: %s", counted, lines[1])
+	}
+}
+
+type cutWriter struct{ http.ResponseWriter }
+
+func (cutWriter) Write([]byte) (int, error) {
+	return 0, errors.New("the caller's connection is closed")
+}
+
+//nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
+func TestAnAnswerThatCannotBeSentIsLoggedOnce(t *testing.T) {
+	logged := captureLog(t)
+	rig := newKeyedRig(t, func(_ int32, w http.ResponseWriter, _ *http.Request) {
+		WriteJSON(w, http.StatusOK, map[string]string{"answer": "stored"})
+	})
+	request := httptest.NewRequest(http.MethodPost, "/test/a/writes", nil)
+	request.Header.Set("X-Dispatch-User", "alice")
+
+	rig.handler.ServeHTTP(cutWriter{httptest.NewRecorder()}, request)
+
+	if lines := strings.Count(logged.String(), "dispatch: write json failed"); lines != 1 {
+		t.Errorf("an answer that could not be sent was logged %d times, want once: %s", lines, logged.String())
+	}
+}

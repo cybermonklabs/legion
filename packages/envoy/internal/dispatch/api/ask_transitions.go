@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -485,18 +486,22 @@ func (s *server) closeAsk(ctx context.Context, id string, actor model.Actor, tra
 	defer tx.Rollback(ctx)
 	documentCtx, ledger := s.deps.Docs.Join(ctx, tx)
 	defer ledger.Discard()
-	ask, events, err := s.closeAskTx(documentCtx, tx, ledger, id, actor, transition)
+	var dismissed ownDismissal
+	ask, events, err := s.closeAskTx(documentCtx, tx, ledger, id, actor, transition, &dismissed)
 	if err != nil {
 		return model.Ask{}, err
 	}
 	if err := readBack.commit(ctx, ledger, ask.ID); err != nil {
 		return model.Ask{}, err
 	}
+	if dismissed.counted {
+		accesslog.NoteInboxDismissed(ctx, dismissed.threads)
+	}
 	s.publish(ctx, appendedEvents(events...)...)
 	return ask, nil
 }
 
-func (s *server) closeAskTx(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, id string, actor model.Actor, transition askTransition) (model.Ask, []*model.Event, error) {
+func (s *server) closeAskTx(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, id string, actor model.Actor, transition askTransition, dismissed *ownDismissal) (model.Ask, []*model.Event, error) {
 	var held graphstore.Uncaused
 	ask, scope, blockHeld, err := s.transitionAskTx(ctx, tx, ledger, id, transition, &held)
 	if err != nil {
@@ -512,7 +517,7 @@ func (s *server) closeAskTx(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger,
 		}
 		if closedAt != nil {
 			if err := ledger.Queue(func(b *store.WriteBatch) error {
-				queueOwnReplyDismissal(ctx, b, login, ask.ID, *closedAt)
+				queueOwnReplyDismissal(b, login, ask.ID, *closedAt, dismissed)
 				return nil
 			}); err != nil {
 				return model.Ask{}, nil, err

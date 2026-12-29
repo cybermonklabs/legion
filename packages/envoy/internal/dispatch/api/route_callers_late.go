@@ -242,10 +242,11 @@ func (s *server) gateIssueCloser(route apiRoute, next http.HandlerFunc) http.Han
 		}
 		admission := admittedIssueClose{writer: writer}
 		if input.Reason != nil {
-			admission.request = s.prepareIssueClose(w, r, key, input, writer)
-			if admission.request == nil {
+			request := s.prepareIssueClose(w, r, key, input, writer)
+			if request == nil {
 				return
 			}
+			admission.request, admission.prepared = *request, true
 		}
 		next(w, r.WithContext(context.WithValue(r.Context(), admittedIssueCloseKey{}, admission)))
 	}

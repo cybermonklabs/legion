@@ -234,7 +234,7 @@ func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.C
 		}
 		mutation.sequence = &issue.LastSeq
 	}
-	mutation.keep = func(ctx context.Context, tx pgx.Tx, effect *goingplan.Effect, status int) error {
+	mutation.keep = func(ctx context.Context, tx pgx.Tx, kept goingKept) error {
 		if err := goingrun.LockLease(ctx, tx, request.Run, request.LeaseToken); err != nil {
 			return err
 		}
@@ -255,12 +255,12 @@ func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.C
 		if err := goingrun.LockLease(ctx, tx, request.Run, request.LeaseToken); err != nil {
 			return err
 		}
-		landing.Answer = goingLandedAnswer(status, effect)
-		if mutation.answerBody != nil {
-			landing.Answer.Body = mutation.answerBody
+		landed := landing
+		landed.Answer, landed.Effect = goingLandedAnswer(kept.status, kept.effect), kept.effect
+		if kept.body != nil {
+			landed.Answer.Body = kept.body
 		}
-		landing.Effect = effect
-		return goingplan.KeepLanding(ctx, tx, request.Run, landing, "done")
+		return goingplan.KeepLanding(ctx, tx, request.Run, landed, "done")
 	}
 	answer := a.s.serveGoingWrite(ctx, caller, calls[0], mutation)
 	landings, err = goingplan.Landings(ctx, guard, request.Run)

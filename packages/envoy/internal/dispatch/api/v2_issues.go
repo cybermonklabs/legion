@@ -320,20 +320,6 @@ func (body patchIssueV2Input) isStatusChange() bool {
 	return false
 }
 
-func patchIssueKeyedFor(statusChange, admission keyedRoute) func(*http.Request) (keyedRoute, bool) {
-	return func(r *http.Request) (keyedRoute, bool) {
-		body := v2Body[patchIssueV2Input](r)
-		switch {
-		case body.isStatusChange():
-			return statusChange, true
-		case body.CheckAdmission:
-			return admission, true
-		default:
-			return keyedRoute{}, false
-		}
-	}
-}
-
 func (body patchIssueV2Input) statusChangeInput() (statusChangeInput, error) {
 	fields := body.updateIssueInput
 	if body.DesignGates != nil || fields.Title != nil || fields.Rank != nil || fields.Labels != nil ||
@@ -864,17 +850,25 @@ func (s *server) openIssueAsksV2(ctx context.Context, r *http.Request, key, inDo
 	return rows, nil
 }
 
-func (s *server) patchIssueV2(statusChange, fields http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if !s.requireIssueV2(w, r, r.PathValue("key")) {
-			return
-		}
+func (s *server) patchIssueV2(statusChange, fields recoveryRoute) (http.HandlerFunc, func(*http.Request) (keyedRoute, bool)) {
+	pick := func(r *http.Request) recoveryRoute {
 		if v2Body[patchIssueV2Input](r).isStatusChange() {
-			statusChange(w, r)
-			return
+			return statusChange
 		}
-		fields(w, r)
+		return fields
 	}
+	write := func(w http.ResponseWriter, r *http.Request) {
+		if s.requireIssueV2(w, r, r.PathValue("key")) {
+			pick(r).handler(w, r)
+		}
+	}
+	keyedFor := func(r *http.Request) (keyedRoute, bool) {
+		if body := v2Body[patchIssueV2Input](r); !body.isStatusChange() && !body.CheckAdmission {
+			return keyedRoute{}, false
+		}
+		return pick(r).keyed, true
+	}
+	return write, keyedFor
 }
 
 func (s *server) patchIssueStatusV2(w http.ResponseWriter, r *http.Request, recovery recoveryHandle[statusChangeRecovery]) {

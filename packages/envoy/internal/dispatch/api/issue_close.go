@@ -235,11 +235,8 @@ func (s *server) judgeVerifiedClose(ctx context.Context, tx pgx.Tx, before model
 		if err != nil {
 			return false, err
 		}
-		if len(blockers) == 0 {
-			return false, nil
-		}
-		if c.reason != "" && blockers[0].code != apicode.CloseChildOpen {
-			c.cancelled = true
+		c.cancelled = c.reason != "" && len(blockers) != 0 && blockers[0].code != apicode.CloseChildOpen
+		if c.cancelled || len(blockers) == 0 {
 			return false, nil
 		}
 		record.refuse(blockers[0].code, blockers[0].reason)

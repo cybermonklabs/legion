@@ -186,6 +186,9 @@ func (s *server) reverseGoingRun(w http.ResponseWriter, r *http.Request) {
 		var refusal *apiError
 		if errors.As(err, &refusal) && refusal.code == apicode.WriteConflict {
 			w.Header().Set("Cache-Control", "no-store")
+			if route, ok := mountedRoute(r.Context()); ok {
+				s.writeConflicts.Inc([2]string{"route", route.Method + " " + route.Pattern})
+			}
 		}
 		s.writeHandlerError(w, r, err)
 	default:
@@ -309,7 +312,7 @@ func (s *server) undoGoingEffect(ctx context.Context, id string, person model.Ac
 			return line, false, err
 		}
 		mutation.beforeIssue = prepare
-		mutation.keep = func(ctx context.Context, tx pgx.Tx, _ *goingplan.Effect, _ int) error {
+		mutation.keep = func(ctx context.Context, tx pgx.Tx, kept goingKept) error {
 			state, _, err := goingrun.LockOwned(ctx, tx, id, login)
 			if err != nil {
 				return err
@@ -317,7 +320,11 @@ func (s *server) undoGoingEffect(ctx context.Context, id string, person model.Ac
 			if !goingrun.Ended(state) {
 				return errorf(apicode.GoingRunNotEnded, "the run has not ended")
 			}
-			if err := goingplan.KeepReversal(ctx, tx, id, l, line); err != nil {
+			reversal := line
+			if kept.suggestionKept {
+				reversal.Fields = []goingplan.UndoField{keptGoingField("suggestion", nil)}
+			}
+			if err := goingplan.KeepReversal(ctx, tx, id, l, reversal); err != nil {
 				return err
 			}
 			if err := s.confirmGoingSignInOn(ctx, tx, signIn); err != nil {
@@ -416,7 +423,7 @@ func (s *server) keepUnchangedGoingUndo(ctx context.Context, mutation *goingRout
 	if err := mutation.checkIssue(issue); err != nil {
 		return err
 	}
-	if err := mutation.keep(ctx, tx, nil, 0); err != nil {
+	if err := mutation.keep(ctx, tx, goingKept{}); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
@@ -465,7 +472,6 @@ func (s *server) prepareGoingUndo(ctx context.Context, reader *planBackend, run 
 				return goingplan.Call{}, nil, errGoingMutation
 			}
 			m.reject = effect
-			m.keptRejection = func() { line.Fields = []goingplan.UndoField{keptGoingField("suggestion", nil)} }
 			line.Fields = append(line.Fields, undoneGoingField("suggestion"))
 			return goingplan.Call{Method: method, Path: strings.ReplaceAll(path, "{id}", url.PathEscape(effect.Comment)),
 				Body: json.RawMessage(`{"state":"rejected"}`)}, m, nil

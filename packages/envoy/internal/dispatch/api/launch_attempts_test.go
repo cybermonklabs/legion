@@ -1,0 +1,111 @@
+//go:build testhooks
+
+package api
+
+import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+func TestALaunchRunsAgainOnlyWhenTheReadsItStartedEnded(t *testing.T) {
+	t.Parallel()
+	for _, launch := range []struct {
+		name                       string
+		lookup, joined, comparison bool
+		attempts, status           int
+	}{
+		{name: "an installation lookup that it started", lookup: true, attempts: 1, status: http.StatusInternalServerError},
+		{name: "an installation lookup that another caller started", lookup: true, joined: true, attempts: 2, status: http.StatusOK},
+		{name: "a comparison without an answer", comparison: true, attempts: 1, status: http.StatusInternalServerError},
+		{name: "reads that all ended", attempts: 2, status: http.StatusOK},
+	} {
+		t.Run(launch.name, func(t *testing.T) {
+			t.Parallel()
+			f := newTaskWorkflowRig(t)
+			h := mergewindowtest.NewHarness(t, f.database)
+			const repo, number, repositoryID = mergewindowtest.Repo, 73, mergewindowtest.RepositoryID
+			release, started := make(chan struct{}), make(chan struct{}, 8)
+			defer close(release)
+			var holdsLookup atomic.Bool
+			hold := func() {
+				started <- struct{}{}
+				<-release
+			}
+			f.github.answer(http.MethodGet, "/repos/"+repo+"/installation", func(w http.ResponseWriter, _ *http.Request) {
+				if holdsLookup.Load() {
+					hold()
+				}
+				fmt.Fprint(w, `{"id":77,"permissions":{"contents":"read","pull_requests":"read"}}`)
+			})
+			f.github.answer(http.MethodGet, "/repos/"+repo, func(w http.ResponseWriter, _ *http.Request) {
+				fmt.Fprintf(w, `{"id":%d,"full_name":%q,"default_branch":"main"}`, repositoryID, repo)
+			})
+			f.github.answer(http.MethodPost, "/app/installations/77/access_tokens", func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusCreated)
+				fmt.Fprintf(w, `{"token":"ghs_review_contents","expires_at":%q,"permissions":{"contents":"read","metadata":"read"},"repository_selection":"selected","repositories":[{"id":%d,"full_name":%q}]}`,
+					time.Now().UTC().Add(time.Hour).Format(time.RFC3339), repositoryID, repo)
+			})
+			setDefaultRepository(t, f.handler, legionProjectOf(f.issue.Key), repo)
+			work := h.Origin.Clone(t)
+			base := h.Origin.SHA("main")
+			head := h.Origin.Commit(t, work, base, "Pull to review", map[string]string{"review.txt": "review\n"})
+			h.Open(number, f.issue.Key, head, "review-evidence", "main")
+			verifyFixturePullRepository(t, f.database, repo, number)
+			h.Exec(`update pull_request_heads set base_sha=$3, base_sha_head=head_sha, base_sha_ref=base_ref, base_sha_event_at=event_at
+				where repo=$1 and number=$2`, repo, number, base)
+			f.setPlan(t, map[string]any{"id": "review", "role": "reviewer", "repository": repo, "pull_request": number})
+			team := uuid.NewString()
+			attempt := f.take(t, "review", team)
+			readiness := f.launchRevision(t, attempt)
+			f.github.answer(http.MethodGet, fmt.Sprintf("/repos/%s/pulls/%d", repo, number), func(w http.ResponseWriter, _ *http.Request) {
+				fmt.Fprintf(w, `{"id":%d,"number":%d,"base":{"sha":%q,"repo":{"id":%d,"full_name":%q}},"head":{"sha":%q,"repo":{"id":%d,"full_name":%q}}}`,
+					mergewindowtest.PullRequestID(number), number, base, repositoryID, repo, head, repositoryID, repo)
+			})
+			worker := conflicts.NewHandler(t.TempDir(), h.Origin.URL(), 1)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if launch.comparison {
+					hold()
+				}
+				worker.ServeHTTP(w, r)
+			}))
+			f.served.deps.ConflictWorker = conflicts.NewClient(server.URL, server.Client())
+
+			holdsLookup.Store(launch.lookup)
+			if launch.joined {
+				owner, name, _ := strings.Cut(repo, "/")
+				go func() { _, _, _ = f.served.deps.GitHub.RepositoryContentsAccess(t.Context(), owner, name) }()
+				testwait.Receive(t, "the other caller's installation lookup", started)
+			}
+			path := "/runs/" + attempt + "/launches/1"
+			attempts := refuseCommits(f.served, http.MethodPut+" /api/v2/issues/"+f.issue.Key+path, 1)
+			response := f.call(t, http.MethodPut, path+durableReportBind, f.daemon, report.Binding{TeamRun: team, BindingID: uuid.NewString(),
+				ReadinessRevision: readiness, Repository: repo, Revision: head, PullRequest: number})
+
+			if (launch.lookup || launch.comparison) && !launch.joined {
+				testwait.Receive(t, "the read that the launch left running", started)
+			}
+			if ran := attempts(); response.Code != launch.status || len(ran) != launch.attempts || ran[0].CaseID == "" {
+				t.Errorf("the launch answered %d %s after the attempts %+v, want %d after %d", response.Code, response.Body.String(), ran, launch.status, launch.attempts)
+			}
+			bound := 0
+			if launch.status == http.StatusOK {
+				bound = 1
+			}
+			if rows := countRows(t, f.database, `select count(*) from workflow_run_launches where issue_key = $1 and run_id = $2`, f.issue.Key, attempt); rows != bound {
+				t.Errorf("the launch left %d bindings, want %d", rows, bound)
+			}
+		})
+	}
+}

@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -163,6 +164,9 @@ func (s *server) proveReviewLaunch(ctx context.Context, write *runReportWrite, p
 	})
 	if err != nil {
 		write.reviewComparisonSupported = !errors.Is(err, conflicts.ErrReviewComparisonUnsupported)
+		if errors.Is(err, conflicts.ErrUnanswered) {
+			store.AttemptFrom(ctx).RecordDurable("the conflict worker may still run the comparison of the review")
+		}
 		return
 	}
 	if answer.Ambiguous {

@@ -11,6 +11,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	statusChange := recoverableWrite[statusChangeRecovery]{write: s.patchIssueStatusV2, replay: s.replayStatusChange, refuse: s.refuseStatusChangeKey, resumes: true}.on(s)
 	fields := recoverableWrite[issueAdmissionRecovery]{write: s.patchIssueFieldsV2, replay: s.replayIssueAdmission}.on(s)
+	write, keyedFor := s.patchIssueV2(statusChange, fields)
 	return routeRow{
 		Method: http.MethodPatch, Pattern: "/issues/{key}", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Sight: sightPath,
@@ -104,7 +105,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"priority 0 on an issue that holds it, lowers it or sets 1 to 3 needs no scope; a priority that an issue "+
 			"above the issue has is none of its own. "+issueRankText+" "+
 			"404 ISSUE_NOT_FOUND."+issueCloseChecksText, contracts.IssueTitleMax, contracts.MaxIssueBlockers, contracts.MaxIssueBlockers),
-		Handler:  s.patchIssueV2(statusChange.handler, fields.handler),
+		Handler:  write,
 		Resource: "issues", Kind: kindItem, Key: "{key}",
 		Body: requestBody{Kind: bodyJSON, Type: patchIssueV2Input{}},
 		Shape: routeShape{
@@ -126,7 +127,7 @@ var _ = declareRow(func(s *server) routeRow {
 			},
 		},
 		Scope: scopeProject, ProjectOf: projectPathIssue,
-		KeyedFor: patchIssueKeyedFor(statusChange.keyed, fields.keyed),
+		KeyedFor: keyedFor,
 		Refusals: documentRefusals(issueFieldRefusals(
 			issueMissingRefusal, parentLoopRefusal, dependencyLoopRefusal, issueClosedRefusal,
 			apicode.Refusal{Condition: apicode.IssueChecksUnpassed, Code: apicode.IssueChecksNotPassing},

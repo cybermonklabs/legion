@@ -149,15 +149,22 @@ const (
 	recoveryPointAdmits   = `request_keys.recovery->>'admission_issue'`
 )
 
-func (s *server) keptRecovery(ctx context.Context, route keyedRoute, login, key string) (recovery json.RawMessage, err error) {
+func (s *server) keptRecovery(ctx context.Context, route keyedRoute, login, key string) (json.RawMessage, error) {
+	return s.readRecovery(ctx, route, `login = $1 and idempotency_key = $2`, login, key)
+}
+
+func (s *server) claimRecovery(ctx context.Context, route keyedRoute, claim requestKeyClaim) (json.RawMessage, error) {
+	return s.readRecovery(ctx, route, `login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $4`,
+		claim.login, claim.key, claim.attempt, claim.createdAt)
+}
+
+func (s *server) readRecovery(ctx context.Context, route keyedRoute, held string, args ...any) (recovery json.RawMessage, err error) {
 	if route.refuse == nil {
 		return nil, nil
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), keyedBookkeeping)
 	defer cancel()
-	err = s.deps.Store.Pool.QueryRow(ctx, `
-		select `+recoveryPointRead+` from request_keys where login = $1 and idempotency_key = $2
-	`, login, key).Scan(&recovery)
+	err = s.deps.Store.Pool.QueryRow(ctx, `select `+recoveryPointRead+` from request_keys where `+held, args...).Scan(&recovery)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return nil, fmt.Errorf("read the recovery point of an idempotency key: %w", err)
 	}

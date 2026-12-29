@@ -3,14 +3,17 @@ package docs
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 func TestARoomThatAWriteFailedHoldsTheNextAttemptUntilItIsBack(t *testing.T) {
@@ -72,6 +75,61 @@ func TestARoomThatAWriteFailedHoldsTheNextAttemptUntilItIsBack(t *testing.T) {
 			}
 			if back := attempt.Rooms()[0]; back.RecoveredAt == nil || back.RecoveredAt.Before(back.FailedAt) {
 				t.Fatalf("the room failed at %v and came back at %v", back.FailedAt, back.RecoveredAt)
+			}
+		})
+	}
+}
+
+func TestARoomThatFailsToLoadOrToCatchUpHoldsTheNextAttempt(t *testing.T) {
+	t.Parallel()
+	broken := newProofHistory(t, 101).write("A paragraph that its stored row cuts short.\n")[:8]
+	storeBroken := func(t *testing.T, database *store.Store, room string) {
+		t.Helper()
+		if _, err := database.Pool.Exec(t.Context(), `insert into doc_updates (artifact_id, version, update, content_changed)
+			select $1::uuid, coalesce(max(version), 0) + 1, $2, true from doc_updates where artifact_id = $1::uuid`, room, broken); err != nil {
+			t.Fatalf("store the broken row: %v", err)
+		}
+	}
+	for _, place := range []struct {
+		name string
+		fail func(context.Context, *testing.T) string
+	}{
+		{"a settlement that loads a cold room", func(ctx context.Context, t *testing.T) string {
+			service, room := newTestService(t)
+			storeBroken(t, service.store, room)
+			if _, err := service.store.Pool.Exec(t.Context(), `insert into doc_settlements_pending (artifact_id) values ($1::uuid) on conflict do nothing`, room); err != nil {
+				t.Fatal(err)
+			}
+			if err := service.SettleIssueDocuments(poolguard.WithTransactionTracking(ctx), "DOC-1"); err == nil {
+				t.Fatal("the document with a broken row settled")
+			}
+			return room
+		}},
+		{"a catch-up of a resident room", func(ctx context.Context, t *testing.T) string {
+			pair := newProcessPair(t)
+			if err := pair.taskA.warmLiveDocument(t.Context(), pair.artifactID); err != nil {
+				t.Fatal(err)
+			}
+			live := pair.taskA.srv.GetDoc(pair.artifactID)
+			storeBroken(t, pair.database, pair.artifactID)
+			if _, err := pair.taskA.catchUpRoom(ctx, pair.database.Pool, pair.artifactID, live); err == nil {
+				t.Fatal("the room caught up with a broken row")
+			}
+			return pair.artifactID
+		}},
+		{"the guarded part of a loaded room", func(ctx context.Context, t *testing.T) string {
+			service, room := newTestService(t)
+			service.beginRoomLoad(store.RoomAttemptFrom(ctx), room).read(guardedLoadResult{guarded: broken}, admissionRendering{})
+			service.onRoomReady(room, crdt.New())
+			return room
+		}},
+	} {
+		t.Run(place.name, func(t *testing.T) {
+			t.Parallel()
+			ctx, attempt := store.WithAttempt(testwait.Context(t))
+			room := place.fail(store.AsideFromRequest(ctx), t)
+			if rooms := attempt.Rooms(); !slices.ContainsFunc(rooms, func(failed store.RoomRecovery) bool { return failed.ArtifactID == room }) {
+				t.Errorf("the next attempt waits for %+v, want the failed room %s", rooms, room)
 			}
 		})
 	}

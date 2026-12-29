@@ -22,12 +22,17 @@ type goingRouteMutation struct {
 	following     *bool
 	rank          *string
 	beforeIssue   func(context.Context, pgx.Tx) error
-	keep          func(context.Context, pgx.Tx, *goingplan.Effect, int) error
+	keep          func(context.Context, pgx.Tx, goingKept) error
 	document      *goingDocumentBase
 	documentIssue string
 	reject        *goingplan.Effect
-	keptRejection func()
-	answerBody    json.RawMessage
+}
+
+type goingKept struct {
+	effect         *goingplan.Effect
+	status         int
+	body           json.RawMessage
+	suggestionKept bool
 }
 
 func goingMutation(ctx context.Context) *goingRouteMutation {
@@ -111,7 +116,7 @@ func (m *goingRouteMutation) keepIssue(ctx context.Context, tx pgx.Tx, kind stri
 			effect = &goingplan.Effect{Kind: kind, Item: after.Key, Sequence: after.LastSeq, Fields: changed, Before: was, After: now}
 		}
 	}
-	return m.keep(ctx, tx, effect, status)
+	return m.keep(ctx, tx, goingKept{effect: effect, status: status})
 }
 
 func goingClaimValue(issue model.Issue) json.RawMessage {
@@ -205,5 +210,5 @@ func (m *goingRouteMutation) keepFollower(ctx context.Context, tx pgx.Tx, follow
 	if follow {
 		status = http.StatusOK
 	}
-	return m.keep(ctx, tx, nil, status)
+	return m.keep(ctx, tx, goingKept{status: status})
 }

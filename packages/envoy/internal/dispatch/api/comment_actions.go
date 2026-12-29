@@ -514,6 +514,7 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	rejection := goingKept{status: http.StatusOK}
 	var keep func(context.Context, pgx.Tx) error
 	if mutation != nil {
 		effect := mutation.reject
@@ -523,11 +524,11 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 			return
 		}
 		keep = func(ctx context.Context, tx pgx.Tx) error {
-			return mutation.keep(ctx, tx, nil, http.StatusOK)
+			return mutation.keep(ctx, tx, rejection)
 		}
 		if comment.DeletedAt != nil || comment.Resolved || comment.Suggestion == nil ||
 			comment.Suggestion.Accepted != nil || comment.Anchor == nil || comment.Anchor.Orphaned {
-			mutation.keptRejection()
+			rejection.suggestionKept = true
 			if err := ledger.CommitReading(r.Context(), keep); err != nil {
 				s.writeHandlerError(w, r, err)
 				return
@@ -627,7 +628,7 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 			}
 			if markErr != nil {
 				if mutation != nil && errors.Is(markErr, docs.ErrSuggestionNoLongerReplacement) {
-					mutation.keptRejection()
+					rejection.suggestionKept = true
 					if err := ledger.CommitReading(r.Context(), keep); err != nil {
 						s.writeHandlerError(w, r, err)
 						return
@@ -639,9 +640,7 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 					s.writeHandlerError(w, r, markErr)
 					return
 				}
-				if mutation != nil {
-					mutation.keptRejection()
-				}
+				rejection.suggestionKept = true
 				changed := !comment.Anchor.Orphaned
 				if err := recordOrphanedCommentAnchor(ledger, &comment); err != nil {
 					s.writeHandlerError(w, r, err)
