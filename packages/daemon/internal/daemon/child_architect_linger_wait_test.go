@@ -21,6 +21,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
+// Red on main, and left red on purpose: dispatch://INFRA-9179. Two faults hold it. Its own
+// fixture parks and reopens the root with status moves that have no actor and skip a revision,
+// so nothing applies them. Made a person's moves, they apply, and the test still walls after
+// the root's reopen, where it wants the child at planning: since dispatch://INFRA-3570 an
+// admitted child is written in_progress with no phase move.
 func TestAChildsArchitectFirstStartWaitsForItsTreeToRunAgain(t *testing.T) {
 	t.Parallel()
 	t.Run("a reopen inside the linger", func(t *testing.T) {

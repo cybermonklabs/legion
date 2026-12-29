@@ -20,6 +20,11 @@ func launchesSince(rt *fake.Runtime, token claim.Token, after int) []fake.Call {
 	return launches
 }
 
+// Red on main, and left red on purpose: dispatch://INFRA-9179. Its rig fixture is repaired
+// (the Dispatch workflow read, the task issue queue and each stop's notices), so what it now
+// walls on is its premise, not its setup. Since dispatch://INFRA-3570 an admitted child is
+// written in_progress with no phase move, so the phase start this test waits for never comes.
+// Do not make it green by giving the child legacy plan rows: that covers no child architect.
 func TestAChildsArchitectsSessionEndsAtTheOwnersBacklogAndItsRerunResumesIt(t *testing.T) {
 	t.Parallel()
 	rig := newChildArchitectRig(t)
@@ -125,8 +130,13 @@ func TestAPersonsStopOfTheParentHoldsAChildItsArchitectParkedUntilTheChildsOwnTo
 		t.Fatalf("premise: %s after its person's todo is stopped by %q, want its own stop ended", doorRoot, got.StoppedBy)
 	}
 
+	// Dispatch wrote its notice of the root's stop on the child's own log at the child's revision 4,
+	// so the child's later moves are its revisions 5, 6 and 7.
+	if got := rig.board.lastSeq(doorChild); got != 4 {
+		t.Fatalf("premise: the child's last revision in Dispatch after the root's stop is %d, want 4, its notice of that stop", got)
+	}
 	called := len(rig.rt.Calls())
-	rig.personMoves("rerun", childAt("todo", 4), doorRootArchitect)
+	rig.personMoves("rerun", childAt("todo", 5), doorRootArchitect)
 	rig.drain()
 	if got := readIssue(t, rig.pool, doorChild); got.StoppedBy != doorRoot || got.Phase != phase.Done || len(launchesSince(rig.rt, token, called)) != 0 {
 		t.Fatalf("the child after its architect's rerun = %s stopped by %q with launches %+v; want it still held by %s with nothing launched",
@@ -138,12 +148,12 @@ func TestAPersonsStopOfTheParentHoldsAChildItsArchitectParkedUntilTheChildsOwnTo
 		return intake.DispatchIssue{Key: doorChild, ResolvedRepo: "acme/widgets", Seq: seq, Type: "issue.updated", Status: status,
 			Title: doorChild, Parent: doorRoot, Rank: "V", PersonActor: "a-person", StatusChanged: true}
 	}
-	rig.apply("person-parks-child", child("backlog", 5))
+	rig.apply("person-parks-child", child("backlog", 6))
 	rig.drain()
 	if got := readIssue(t, rig.pool, doorChild); got.StoppedBy != doorRoot || got.Phase != phase.Done {
 		t.Fatalf("the child after its person's backlog = %s stopped by %q; want it still held by %s", got.Phase, got.StoppedBy, doorRoot)
 	}
-	rig.apply("person-resumes-child", child("todo", 6))
+	rig.apply("person-resumes-child", child("todo", 7))
 	rig.drain()
 	if got := readIssue(t, rig.pool, doorChild); got.StoppedBy != "" || got.Phase == phase.Done || got.Generation <= parked.Generation {
 		t.Fatalf("the child after its own person's todo = %s at generation %d stopped by %q; want it back in the workflow at a generation past %d with no stop",

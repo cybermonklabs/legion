@@ -155,7 +155,9 @@ func setTheChildToTodo(rig *childArchitectRig) {
 	rig.t.Helper()
 	person := dispatch.Actor{Kind: "user", ID: "smoke"}
 	child := readIssue(rig.t, rig.pool, doorChild)
-	seq := child.LastDispatchSeq
+	// The child's last revision in Dispatch counts the notice of the root's stop that Dispatch wrote
+	// on the child's own log, which moves no recorded revision of the child.
+	seq := max(child.LastDispatchSeq, rig.board.lastSeq(doorChild))
 	if child.DispatchStatus == "todo" {
 		seq++
 		rig.apply("child-backlog", intake.DispatchIssue{Key: doorChild, ResolvedRepo: "acme/widgets", Seq: seq, Type: "issue.updated",
