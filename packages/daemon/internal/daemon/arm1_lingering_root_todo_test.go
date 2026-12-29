@@ -33,6 +33,7 @@ func TestAHeldChildOfALingeringTreeReentersOnItsOwnLaterTodo(t *testing.T) {
 		writeChild: {Key: writeChild, Project: "CAPTURE", ResolvedRepo: "acme/widgets", Title: writeChild, Status: "todo", Rank: "B",
 			Parent: &under, HandedOver: true, LastSeq: 6},
 	}
+	r.w.dispatch = listedProofHistory{r.w.dispatch.(*eventLogDispatch)}
 	r.mark(writeChild)
 	before := r.child()
 	if before.StoppedBy != listedProofSource {

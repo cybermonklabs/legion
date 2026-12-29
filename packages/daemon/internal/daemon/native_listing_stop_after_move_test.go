@@ -243,19 +243,18 @@ func TestAListingLeavesAStopAfterTheMoveItProvesToTheIssueWorker(t *testing.T) {
 				Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}
 			log := []json.RawMessage{
 				listedProofMove(3, listedProofPerson, record.DoneStatus, false),
+				listedProofMove(4, listedProofPerson, record.DoneStatus, false, "title"),
 				listedProofMove(5, listedProofPerson, "todo", false),
+				listedProofMove(6, listedProofPerson, "todo", false, "title"),
 				listedProofMove(7, listedProofPerson, "todo", false, "title"),
 			}
-			at := 2
-			if tc.notice < 5 {
-				at = 1
-			}
-			log = slices.Insert(log, at, listedProofNotice(tc.notice, 9))
+			log[tc.notice-3] = listedProofNotice(tc.notice, 9)
 			var roots []record.Issue
 			if tc.failRead {
 				roots = append(roots, liveProofRoot())
 			}
 			r := newListedProofRig(t, log, child, roots...)
+			r.w.dispatch = listedProofHistory{r.w.dispatch.(*eventLogDispatch)}
 			if tc.failRead {
 				requireNoticeRetriedByEvent(t, r, child, tc.retry)
 				return

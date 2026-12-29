@@ -53,6 +53,23 @@ _DISPATCH_ROLE_ROUTE = [
     "TestADispatchSendForARoleOnItsGoogleIdentityIsTriedAgainUntilTheMetadataServerAnswers",
 ]
 
+# keep
+_EXPIRY_RUNS = [
+    "TestALossAfterANoticeWhoseEndWasNotSavedIsTold",
+    "TestALossOfAHandedOutMessageIsToldByTheNextListener",
+    "TestALossOfHandedOutMailAndOneOfWaitingMailAreEachToldAt1024",
+    "TestALossOfHandedOutMailAndOneOfWaitingMailAreEachToldAt16",
+    "TestAPossibleLossIsToldAtTheFirstRegistrationAfterAnHourAcrossTwoRestartsAt1024",
+    "TestAPossibleLossIsToldAtTheFirstRegistrationAfterAnHourAcrossTwoRestartsAt16",
+    "TestASessionThatReadsItsOldMailSlowlyHearsOfNoLossAt1024",
+    "TestASessionThatReadsItsOldMailSlowlyHearsOfNoLossAt16",
+    "TestASessionThatStoppedBeforeItWasToldHearsOfItsLossesAtItsReturnAt1024",
+    "TestASessionThatStoppedBeforeItWasToldHearsOfItsLossesAtItsReturnAt16",
+    "TestLossesWhileASessionTakesNothingAreToldTogetherAfterItsNextMessage",
+    "TestLossesWhileASessionTakesNothingAreToldTogetherAtItsReturn",
+    "TestMailReadShortlyBeforeItExpiresIsNoLoss",
+]
+
 go_library(
     name = "listener_lib",
     srcs = [
@@ -76,9 +93,15 @@ go_library(
         "delivery_outcomes.go",
         "durable.go",
         "edge_forwarded.go",
+        "edge_frame_rules.go",
         "edge_frames.go",
         "edge_nats.go",
         "edge_repositories.go",
+        "expiry_access.go",
+        "expiry_memory.go",
+        "expiry_notice.go",
+        "expiry_owed.go",
+        "expiry_walk.go",
         "followed_wake.go",
         "gap_notice.go",
         "interest_row_held.go",
@@ -111,10 +134,10 @@ go_library(
         "registration_memory.go",
         "registration_path.go",
         "registration_refusals.go",
+        "relay_answered.go",
         "relay_ci_copy.go",
         "relay_log.go",
         "relay_moves.go",
-        "relay_per_session_forms.go",
         "relay_receipt.go",
         "relay_socket.go",
         "relay_socket_caller.go",
@@ -172,6 +195,7 @@ go_library(
         "//packages/envoy/internal/frameprojects",
         "//packages/envoy/internal/ghrename",
         "//packages/envoy/internal/id",
+        "//packages/envoy/internal/kvchunk",
         "//packages/envoy/internal/kvwatch",
         "//packages/envoy/internal/legionagents",
         "//packages/envoy/internal/legionclaim",
@@ -190,6 +214,7 @@ go_library(
         "//packages/envoy/internal/store",
         "//packages/envoy/internal/topology",
         "//packages/envoy/internal/webhook",
+        "//packages/envoy/listenerconn",
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/listenfd",
@@ -210,6 +235,15 @@ go_binary(
     name = "listener",
     embed = [":listener_lib"],
     visibility = ["//visibility:public"],
+)
+
+# keep
+go_binary(
+    name = "listener_audited",
+    embed = [":listener_lib"],
+    pure = "on",
+    race = "off",
+    visibility = ["//packages/envoy/internal/storeaudit:__pkg__"],
 )
 
 # keep
@@ -583,6 +617,7 @@ _LISTENER_TEST_DATA = glob(
     "//packages/contracts:fixtures/dispatch-frame-property.json",
     "//packages/contracts:fixtures/dispatch-targeted-delivery.json",
     "//packages/contracts:fixtures/envoy-session-no-interests.json",
+    "//packages/contracts:fixtures/envoy-native/delivery-mode.json",
     "//packages/contracts:fixtures/relay-too-large-notice.json",
     "//packages/contracts:fixtures/relayed-per-session-form-frames.json",
     "//packages/contracts:fixtures/takeover-host-frames.json",
@@ -624,6 +659,7 @@ go_test(
         "callers_loss_recovery_test.go",
         "chunked_left_out_test.go",
         "ci_copy_epoch_test.go",
+        "ci_copy_epoch_webhook_test.go",
         "ci_copy_session_test.go",
         "ci_lane_start_test.go",
         "ci_lane_test.go",
@@ -642,6 +678,7 @@ go_test(
         "consumer_hold_test.go",
         "consumer_naming_test.go",
         "consumer_repair_rewrite_test.go",
+        "copy_on_dispatch_form_test.go",
         "copy_scope_test.go",
         "current_registration_test.go",
         "cut_rewatch_test.go",
@@ -709,6 +746,22 @@ go_test(
         "edge_server_written_test.go",
         "edge_withheld_log_test.go",
         "event_store_route_test.go",
+        "expiry_create_test.go",
+        "expiry_facts_test.go",
+        "expiry_forms_test.go",
+        "expiry_front_test.go",
+        "expiry_list_test.go",
+        "expiry_mark_test.go",
+        "expiry_notice_test.go",
+        "expiry_owner_test.go",
+        "expiry_position_test.go",
+        "expiry_random_test.go",
+        "expiry_read_ahead_test.go",
+        "expiry_runs_test.go",
+        "expiry_skip_test.go",
+        "expiry_start_test.go",
+        "expiry_unread_test.go",
+        "expiry_walk_test.go",
         "fanout_left_out_test.go",
         "fanout_refusal_reports_test.go",
         "fanout_unresponsive_test.go",
@@ -724,9 +777,11 @@ go_test(
         "forged_origin_test.go",
         "form_copy_too_large_test.go",
         "form_mail_test.go",
+        "form_mail_went_back_test.go",
         "form_origin_test.go",
         "forward_may_have_stored_test.go",
         "forward_origin_test.go",
+        "frame_delivery_mode_test.go",
         "full_stream_answer_test.go",
         "gap_notice_live_test.go",
         "gap_notice_test.go",
@@ -789,6 +844,7 @@ go_test(
         "legion_agents_unreadable_test.go",
         "legion_daemon_contract_test.go",
         "legion_handoff_test.go",
+        "letter_text_test.go",
         "listener_durable_names_test.go",
         "listener_durable_naming_test.go",
         "listener_durable_owner_test.go",
@@ -827,6 +883,7 @@ go_test(
         "narrowing_pending_test.go",
         "nats_user_test_helpers_test.go",
         "new_durable_replay_test.go",
+        "no_negative_ttl_test.go",
         "no_session_consumer_grant_test.go",
         "not_sent_answer_test.go",
         "notice_delivery_replay_test.go",
@@ -862,6 +919,7 @@ go_test(
         "production_terms_rows_test.go",
         "production_terms_test.go",
         "profile_server_test.go",
+        "project_agent_subject_test.go",
         "prompt_reconnect_test.go",
         "proxy_port_test.go",
         "publish_in_process_reconnect_test.go",
@@ -885,6 +943,7 @@ go_test(
         "reconnect_held_handshake_test.go",
         "reconnect_registration_test.go",
         "reconnect_shutdown_test.go",
+        "reconnect_unsubscribe_hooks_test.go",
         "reconnect_unsubscribe_test.go",
         "reconnect_writes_test.go",
         "refilling_test.go",
@@ -905,6 +964,7 @@ go_test(
         "registration_memory_test.go",
         "registration_refusals_live_test.go",
         "registration_refusals_test.go",
+        "relay_answered_test.go",
         "relay_detach_wait_test.go",
         "relay_frame_header_test.go",
         "relay_log_live_test.go",
@@ -1148,10 +1208,11 @@ go_test(
         "webhook_auth_test.go",
         "webhook_frozen_bus_test.go",
         "write_routes_frozen_bus_test.go",
+        "wrong_last_sequence_zero_test.go",
     ],
     args = [
         "-test.skip",
-        anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + _GROUP4_RECONNECT + _MISSING_STORE_LINE + EVENT_STORE + _DISPATCH_STORE + _DISPATCH_ROLE_ROUTE),
+        anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + _GROUP4_RECONNECT + _MISSING_STORE_LINE + EVENT_STORE + _DISPATCH_STORE + _DISPATCH_ROLE_ROUTE + _EXPIRY_RUNS),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test.tsv",
     data = _LISTENER_TEST_DATA,  # keep
@@ -1160,7 +1221,7 @@ go_test(
     env = {"ENVOY_TEST_BINARIES": _ENVOY_TEST_BINARIES},  # keep
     race = "on",  # keep
     services = ["postgres"],  # keep
-    shards = 22,  # keep
+    shards = 21,  # keep
     tags = ["resources:memory:5000"],  # keep
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
     deps = [
@@ -1242,6 +1303,7 @@ go_test(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/internal/topology",
         "//packages/envoy/internal/webhook",
+        "//packages/envoy/listenerconn",
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/modelreplay",
@@ -1439,6 +1501,23 @@ go_test_part(
     ],
     services = ["postgres_dispatch"],
     shared = True,
+)
+
+# keep
+go_test_part(
+    name = "listener_expiry_runs_test",
+    of = "listener_test",
+    args = [
+        "-test.parallel=8",
+        "-test.run",
+        anchored(_EXPIRY_RUNS),
+    ],
+    services = [],
+    shared = True,
+    tags = [
+        "cpu:4",
+        "resources:memory:5000",
+    ],
 )
 
 # keep
