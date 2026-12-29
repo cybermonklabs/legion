@@ -358,10 +358,10 @@ func TestTheReadRoleReadsEveryColumnButTheWithheldAtItsMigration(t *testing.T) {
 
 // TestAKeyColumnComesWithTheReadRolesRight: a column whose grant stands in a later file takes its whole table away from
 // dispatch_reader's select * in between, and for good where a release stops there. The control is a file without its grant,
-// for a table of which the role could not read every column before.
+// for a table of which the role cannot read every column.
 func TestAKeyColumnComesWithTheReadRolesRight(t *testing.T) {
 	t.Parallel()
-	const control = "20261225191823_repository_columns_pull_request_heads.up.sql"
+	const control = "20261229080024_repository_columns_pull_request_heads.up.sql"
 	list, err := os.ReadFile("testdata/lock_form_migrations.txt")
 	if err != nil {
 		t.Fatal(err)
@@ -378,13 +378,15 @@ func TestAKeyColumnComesWithTheReadRolesRight(t *testing.T) {
 	for _, migration := range migrations {
 		if migration.Name == control {
 			controlled = true
-			if !slices.ContainsFunc(before, func(column string) bool { return strings.HasPrefix(column, "pull_request_heads.") }) {
-				t.Errorf("control: before %s dispatch_reader reads every column of pull_request_heads", control)
-			}
 			ungranted, _, _ := strings.Cut(migration.SQL, "do $$")
 			tx := readerTx(t, st)
+			readerSQL(t, tx, "revoke select (commit_keys) on pull_request_heads from dispatch_reader")
+			partly, _ := withheld(tx)
+			if !slices.Contains(partly, "pull_request_heads.commit_keys") {
+				t.Error("control: dispatch_reader still reads every column of pull_request_heads")
+			}
 			readerSQL(t, tx, ungranted)
-			if _, fresh := withheld(tx); len(fresh) == 0 {
+			if unread, _ := withheld(tx); len(unread) <= len(partly) {
 				t.Errorf("control: %s without its grant withholds no column from dispatch_reader", control)
 			}
 			if err := tx.Rollback(t.Context()); err != nil {
