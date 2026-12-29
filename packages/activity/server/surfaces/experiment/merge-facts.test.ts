@@ -644,6 +644,87 @@ describe("the merge facts step, through a recording store", () => {
     }
   );
 
+  test.each([
+    { order: "old then new", reverse: false },
+    { order: "new then old", reverse: true },
+  ])("combines changed paths and file reasons across a rename, $order", async ({ reverse }) => {
+    const file = (path: string, complete: number, reason?: string) => ({
+      ...proofDrop[0],
+      old_path: path,
+      new_path: path,
+      complete,
+      reason,
+    });
+    const segments = [
+      {
+        repo: "acme/Original",
+        files: [
+          file("shared/Proof.lean", 0, "read blocked"),
+          file("refused/Proof.lean", 0, "zipped source unreadable"),
+          file("unexplained/Proof.lean", 0, ""),
+          file("with-reason/Proof.lean", 0),
+          file("\u{10400}/Proof.lean", 1),
+        ],
+      },
+      {
+        repo: "acme/renamed",
+        files: [
+          file("shared/Proof.lean", 1, "stale failure"),
+          file("refused/Proof.lean", 0, "Archive unavailable"),
+          file("unexplained/Proof.lean", 0),
+          file("with-reason/Proof.lean", 0, "permission denied"),
+          file("\uFF21/Proof.lean", 1),
+        ],
+      },
+    ];
+    const scope = [experiment, "exp-two"];
+    const { store } = answering(
+      Object.fromEntries(
+        (reverse ? segments.toReversed() : segments).map(({ repo, files }, index) => {
+          const id = index === 0 ? experiment : "exp-two";
+          const attribution = { experimentId: id, runKey: `fixture-launch-${index}`, repo };
+          const evidence = { ...attribution, files, evidence: "incomplete" };
+          return [
+            id,
+            [
+              coverage(attribution),
+              mergeRow("renamed-merge", 7, "2026-12-25 10:00:00.000", evidence),
+              { ...commitRow("renamed-push", "direct", "2026-12-25 12:00:00.000"), ...evidence },
+            ],
+          ];
+        })
+      )
+    );
+    using db = model(scope);
+    const { pulls, commits } = await refreshed(db, store, { scope });
+    const expectedPaths = [
+      { path: "refused/Proof.lean", reason: "Archive unavailable" },
+      { path: "shared/Proof.lean", reason: null },
+      { path: "unexplained/Proof.lean", reason: "the merge facts give no reason for this file" },
+      { path: "with-reason/Proof.lean", reason: "permission denied" },
+      { path: "\uFF21/Proof.lean", reason: null },
+      { path: "\u{10400}/Proof.lean", reason: null },
+    ];
+    expect({ pulls, commits }).toMatchObject({
+      pulls: [
+        {
+          sha: "renamed-merge",
+          repo: "acme/Original",
+          kind: "unknown",
+          changedPaths: expectedPaths,
+        },
+      ],
+      commits: [
+        {
+          sha: "renamed-push",
+          repo: "acme/Original",
+          kind: "unknown",
+          changedPaths: expectedPaths,
+        },
+      ],
+    });
+  });
+
   test("two experiments of one scope sharing a repository and a pull request count it once", async () => {
     const two = { experimentId: "exp-two", runKey: "two-launch-1" };
     const { store } = answering({

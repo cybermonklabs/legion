@@ -1,4 +1,5 @@
 import type { Database } from "bun:sqlite";
+import { Buffer } from "node:buffer";
 import { type SurfacePreparation, surfacePreparation } from "../../model";
 import { type Bindings, iso, keptRead, type SurfaceSource, surfaceSource } from "../../selection";
 import type { Experiment, MergeKind } from "./contract";
@@ -519,20 +520,33 @@ function filesOf(db: Database, ids: string, project: string | null) {
   return files;
 }
 
+function compareBytes(left: string, right: string) {
+  return Buffer.compare(Buffer.from(left), Buffer.from(right));
+}
+
 function changedPaths(files: readonly FileRow[]) {
-  const paths = files.flatMap(({ newPath, oldPath, complete, reason }) => {
+  const byPath = new Map<string, string | null>();
+  for (const { newPath, oldPath, complete, reason } of files) {
     const path = newPath ?? oldPath;
-    return path === null
-      ? []
-      : [
-          {
-            path,
-            reason:
-              complete === 1 ? null : reason || "the merge facts give no reason for this file",
-          },
-        ];
-  });
-  return paths.length === 0 ? null : paths;
+    if (path === null) continue;
+    if (complete === 1) {
+      byPath.set(path, null);
+      continue;
+    }
+    const saved = byPath.get(path);
+    if (
+      saved === undefined ||
+      (saved !== null && reason && (!saved || compareBytes(reason, saved) < 0))
+    )
+      byPath.set(path, reason ?? "");
+  }
+  if (byPath.size === 0) return null;
+  return [...byPath]
+    .sort(([left], [right]) => compareBytes(left, right))
+    .map(([path, reason]) => ({
+      path,
+      reason: reason === "" ? "the merge facts give no reason for this file" : reason,
+    }));
 }
 
 function byRevision(facts: readonly FactRow[], kind: FactRow["kind"]) {
@@ -730,7 +744,7 @@ export function readMerges(
         sha: fact.sha,
         mergedAt: iso(mergedAt ?? 0),
         kind,
-        changedPaths: changedPaths(files.get(factKey(fact)) ?? []),
+        changedPaths: changedPaths(group.flatMap((each) => files.get(factKey(each)) ?? [])),
       };
     })
     .sort(
@@ -759,7 +773,7 @@ export function readMerges(
           sha: fact.sha,
           committedAt: at === null ? null : iso(at),
           kind: agreedKind(group, files).kind,
-          changedPaths: changedPaths(files.get(factKey(fact)) ?? []),
+          changedPaths: changedPaths(own),
         });
     } else if (touches || group.some((each) => each.evidence !== "no_proof_path")) {
       counted("unresolved");
