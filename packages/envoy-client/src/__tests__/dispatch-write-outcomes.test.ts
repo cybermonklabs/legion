@@ -608,6 +608,7 @@ const KINDS: readonly Kind[] = [
     name: "429 echoed",
     role: "repeatable",
     at: "attempt",
+    status: 429,
     keyEcho: "exact",
     followsCommit: true,
     respond: (key) => refused(429, "OVERLOADED", "too many requests", key),
@@ -623,6 +624,7 @@ const KINDS: readonly Kind[] = [
     name: "429 un-echoed",
     role: "repeatable",
     at: "attempt",
+    status: 429,
     followsCommit: true,
     respond: () => refused(429, "OVERLOADED", "too many requests"),
   },
@@ -630,6 +632,7 @@ const KINDS: readonly Kind[] = [
     name: "429 with a gateway's own error code",
     role: "repeatable",
     at: "attempt",
+    status: 429,
     followsCommit: true,
     respond: () => refused(429, "RATE_LIMITED", "too many requests"),
   },
@@ -787,7 +790,7 @@ function oracle(events: readonly Kind[]): Decision[] {
   let credentialFailed = false;
   const end = (ending: Ending): Decision => ({ asks: false, ending });
   const endAfter = (own: Ending): Decision => end(landed ? UNSETTLED : own);
-  return events.map((event): Decision => {
+  return events.map((event, index): Decision => {
     const refusal: Ending = { as: "refusal", status: event.status ?? 0 };
     if (event.at === "attempt") {
       credentialFailed = false;
@@ -802,9 +805,11 @@ function oracle(events: readonly Kind[]): Decision[] {
         if (event.notJson || event.keyEcho !== "exact") return end(UNSETTLED);
         if (event.name === "204" || event.name === "205") return end({ as: "landed" });
         return end({ as: "resolved" });
-      case "refusal":
+      case "refusal": {
         if (event.status === 401 && event.keyEcho === "exact") return end(UNSETTLED);
-        return finalAfterLanding(event) ? end(refusal) : endAfter(refusal);
+        const earlierRateLimit = events.slice(0, index).some((earlier) => earlier.status === 429);
+        return !earlierRateLimit && finalAfterLanding(event) ? end(refusal) : endAfter(refusal);
+      }
       case "committed":
         return end({ as: "landed" });
       case "redirect":
