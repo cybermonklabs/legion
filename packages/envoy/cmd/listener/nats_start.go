@@ -63,8 +63,8 @@ func startFailureLine(err error, start *natsStart, environment func(string) (str
 	return line
 }
 
-func openListenerBus(cfg config.Service, edge *edgeGrant, instance string, start *natsStart, lines *log.Logger, environment func(string) (string, bool), exit func(int)) (*bus.Client, error) {
-	client, err := connectListenerBus(cfg, edge, instance, start)
+func openListenerBus(cfg config.Service, edge *edgeGrant, instance string, start *natsStart, lines *log.Logger, environment func(string) (string, bool), exit func(int), options ...bus.ConnectOption) (*bus.Client, error) {
+	client, err := connectListenerBus(cfg, edge, instance, start, options...)
 	if err != nil {
 		lines.Print(startFailureLine(err, start, environment))
 		exit(1)

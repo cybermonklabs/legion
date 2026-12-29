@@ -121,7 +121,8 @@ func writeState(kv bus.KeyValue, key string, value any, revision uint64) (uint64
 		return 0, err
 	}
 	if revision == 0 {
-		return kv.Create(key, data)
+		created, err := kv.Create(key, data)
+		return created, kv.ExpectedEmptyRefusal(key, err)
 	}
 	return kv.Update(key, data, revision)
 }
