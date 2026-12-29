@@ -53,7 +53,7 @@ func TestDispatchQueuedPublishesStopWaitingAtExitDeadline(t *testing.T) {
 			}
 			lifetime, stop := context.WithCancel(t.Context())
 			defer stop()
-			served := register(http.NewServeMux(), lifetime, Deps{postsDeps: postsDeps{AgentPublisher: publisher}})
+			served := register(http.NewServeMux(), lifetime, Deps{AgentPublisher: publisher})
 
 			pending := pendingMessageDelivery{resolved: ResolvedMention{attemptSessionID: "ses_stalled", Delivery: "send"}}
 			queue := func(key string) (sendOutcome, error) {

@@ -176,11 +176,7 @@ func newContractRig(t *testing.T, introspection ...*ciphertokentest.StubBroker) 
 	input := DepsInput{
 		Store: dispatchDB, Identity: headerIdentity(dispatchDB),
 		ServerURL: "https://dispatch.example", Docs: documentService, Events: events.NewBroker(),
-
-		IdentityDepsInput: IdentityDepsInput{
-			AgentSecretsURL:       brokerServer.URL,
-			AgentSecretsTokenFile: accountTokenFile(t, dispatchToken),
-		},
+		AgentSecretsURL: brokerServer.URL, AgentSecretsTokenFile: accountTokenFile(t, dispatchToken),
 	}
 	if len(introspection) != 0 {
 		input.BrokerTokens = stubBrokerTokens(t, introspection[0])(dispatchDB)

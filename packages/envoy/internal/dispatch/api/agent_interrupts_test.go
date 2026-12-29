@@ -888,7 +888,7 @@ func TestShutdownEndsPendingLateStopWork(t *testing.T) {
 					<-reply.Done()
 					return nil, reply.Err()
 				}}
-				served := register(http.NewServeMux(), lifetime, Deps{Clock: fake, agentsDeps: agentsDeps{AgentStream: source}})
+				served := register(http.NewServeMux(), lifetime, Deps{AgentStream: source, Clock: fake})
 				outcome := make(chan error, 1)
 				go func() {
 					_, err := served.waitForAgentStop(t.Context(), model.Actor{}, interruptTestSession, "pending", start, deadline, pressTimeAt(start))
@@ -1435,7 +1435,7 @@ func TestShutdownStillHandsAnInTimeStopAnswerToTheCaller(t *testing.T) {
 				return agentstream.Frame(stopped), nil
 			}
 		}}
-		served := register(http.NewServeMux(), lifetime, Deps{Clock: fake, agentsDeps: agentsDeps{AgentStream: source}})
+		served := register(http.NewServeMux(), lifetime, Deps{AgentStream: source, Clock: fake})
 		type result struct {
 			frame agentstream.Frame
 			err   error

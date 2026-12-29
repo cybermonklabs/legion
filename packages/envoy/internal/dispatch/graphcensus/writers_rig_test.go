@@ -200,9 +200,8 @@ func newWritersRig(t *testing.T) *writersRig {
 		Clock:  clock,
 		Docs:   rig.documents,
 		Events: broker,
-		DocumentsDepsInput: api.DocumentsDepsInput{
-			DocumentDeleteFile: deleteFlag,
-		},
+
+		DocumentDeleteFile: deleteFlag,
 	})
 	if err != nil {
 		t.Fatalf("build the API's dependencies: %v", err)

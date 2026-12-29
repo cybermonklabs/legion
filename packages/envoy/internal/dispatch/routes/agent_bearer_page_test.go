@@ -772,13 +772,11 @@ func newAgentBearerRigWithCheck(t *testing.T, clk clock.Clock, check time.Durati
 		Sessions:   sessions,
 		Identity: identity.CookieIdentity{SigningKey: testSigningKey, Sessions: sessions,
 			Membership: &identity.Membership{People: people, SignIn: flow, Rule: rule}},
-		SignIn:     flow,
-		SignInRule: rule,
-		Store:      database,
-		Lifetime:   t.Context(),
-		IdentityDepsInput: api.IdentityDepsInput{
-			BrokerTokens: verifier,
-		},
+		SignIn:       flow,
+		SignInRule:   rule,
+		Store:        database,
+		BrokerTokens: verifier,
+		Lifetime:     t.Context(),
 	}))
 	if err != nil {
 		t.Fatalf("build context: %v", err)

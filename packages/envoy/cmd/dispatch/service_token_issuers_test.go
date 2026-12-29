@@ -1,7 +1,6 @@
 package main
 
 import (
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -25,7 +24,7 @@ func TestEachListedSubjectIsAdmittedOnlyFromItsOwnIssuer(t *testing.T) {
 		request := httptest.NewRequest(http.MethodGet, "/api/v2/access/projects/GONE/repositories", nil)
 		request.Header.Set("Authorization", "Bearer "+token)
 		response := httptest.NewRecorder()
-		routerFor(t, boot, routes.AppContextOptions{Store: database, IdentityDepsInput: api.IdentityDepsInput{OIDC: serviceTokenVerifier(boot, oidc.WithWaitArm(testwait.BoundArm(t)))}}).ServeHTTP(response, request)
+		routerFor(t, boot, routes.AppContextOptions{Store: database, OIDC: serviceTokenVerifier(boot, oidc.WithWaitArm(testwait.BoundArm(t)))}).ServeHTTP(response, request)
 		return response.Code, errorCode(response)
 	}
 	for _, c := range []struct {
@@ -89,7 +88,7 @@ func TestEachListedSubjectIsAdmittedOnlyFromItsOwnIssuer(t *testing.T) {
 			request := httptest.NewRequest(http.MethodGet, "/api/v1/access/person?person=someone@example.com", nil)
 			request.Header.Set("Authorization", "Bearer "+token)
 			response := httptest.NewRecorder()
-			routerFor(t, boot, routes.AppContextOptions{Store: database, IdentityDepsInput: api.IdentityDepsInput{OIDC: serviceTokenVerifier(boot, oidc.WithWaitArm(testwait.BoundArm(t)))}}).ServeHTTP(response, request)
+			routerFor(t, boot, routes.AppContextOptions{Store: database, OIDC: serviceTokenVerifier(boot, oidc.WithWaitArm(testwait.BoundArm(t)))}).ServeHTTP(response, request)
 			return response.Code, errorCode(response)
 		}
 		brokerOf := func(issuer *oidctest.Issuer, kid string) string {
@@ -109,7 +108,7 @@ func TestEachListedSubjectIsAdmittedOnlyFromItsOwnIssuer(t *testing.T) {
 		request := httptest.NewRequest(http.MethodGet, "/api/v1/whoami", nil)
 		request.Header.Set("Authorization", "Bearer "+token)
 		response := httptest.NewRecorder()
-		routerFor(t, boot, routes.AppContextOptions{Store: database, IdentityDepsInput: api.IdentityDepsInput{OIDC: serviceTokenVerifier(boot, oidc.WithWaitArm(testwait.BoundArm(t)))}}).ServeHTTP(response, request)
+		routerFor(t, boot, routes.AppContextOptions{Store: database, OIDC: serviceTokenVerifier(boot, oidc.WithWaitArm(testwait.BoundArm(t)))}).ServeHTTP(response, request)
 		return response.Code, errorCode(response)
 	}
 	t.Run("two issuers and no list", func(t *testing.T) {

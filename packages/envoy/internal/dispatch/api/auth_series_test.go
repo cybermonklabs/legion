@@ -225,11 +225,8 @@ func newAuthSocketRig(t *testing.T, check time.Duration, fake *clocktest.Fake, r
 	testcleanup.Add(t, func() { _ = documents.Shutdown(context.Background()) })
 	deps, err := NewDeps(DepsInput{
 		Store: database, Identity: rig.logins, AgentTokens: sharedAgentTokens(t, "agent-token"),
-		ServerURL: testServerURL, Docs: documents, Events: broker, CredentialCheck: check, Clock: fake,
+		ServerURL: testServerURL, Docs: documents, Events: broker, BrokerTokens: rig.verifier, CredentialCheck: check, Clock: fake,
 		Metrics: registry,
-		IdentityDepsInput: IdentityDepsInput{
-			BrokerTokens: rig.verifier,
-		},
 	})
 	if err != nil {
 		t.Fatalf("new API dependencies: %v", err)

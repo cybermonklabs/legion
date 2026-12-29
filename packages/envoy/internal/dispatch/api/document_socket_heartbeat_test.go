@@ -134,12 +134,8 @@ func newDocumentSocketTokenRig(t *testing.T, check time.Duration, fake *clocktes
 	})
 	deps, err := NewDeps(DepsInput{
 		Store: rig.database, Identity: rig.logins, AgentTokens: sharedAgentTokens(t, "agent-token"),
-		ServerURL: testServerURL, Docs: rig.documents, Events: broker,
-		CredentialCheck: check, Clock: beats, IdentityCache: identityCache,
-		IdentityDepsInput: IdentityDepsInput{
-			OIDC:         serviceVerifier,
-			BrokerTokens: rig.verifier,
-		},
+		ServerURL: testServerURL, Docs: rig.documents, Events: broker, OIDC: serviceVerifier,
+		BrokerTokens: rig.verifier, CredentialCheck: check, Clock: beats, IdentityCache: identityCache,
 	})
 	if err != nil {
 		t.Fatalf("new API dependencies: %v", err)

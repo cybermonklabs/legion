@@ -84,9 +84,7 @@ func newRepairFixtureWith(t *testing.T, settle time.Duration, tracer pgx.QueryTr
 		AgentTokens: sharedAgentTokens(t, "agent-token"),
 		Docs:        documents,
 		ServerURL:   "https://dispatch.example",
-		DocumentsDepsInput: DocumentsDepsInput{
-			SpecForm: specFormOn(t, specRoots, testOrigins, documents),
-		},
+		SpecForm:    specFormOn(t, specRoots, testOrigins, documents),
 	})
 	if err != nil {
 		t.Fatalf("new API dependencies: %v", err)

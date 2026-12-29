@@ -153,27 +153,19 @@ func (startup *startupState) configureRuntime() {
 		Store:          database,
 		ServerURL:      serverURL,
 		Docs:           documentService,
+		SpecForm:       &specForm,
+		Embedder:       embedder,
 		Events:         broker,
 		App:            appCfg,
 		GitHubRate:     gitHubCalls,
+		AgentStream:    agentStream,
+		AgentPublisher: agentPublisher,
 		Files:          fileStore,
 		Lifetime:       ctx,
 		RewriteDefine:  rewriteDefine,
 		TestModels:     testModels,
+		AnswersLatency: answersLatency,
 		GitHubFacts:    githubfacts.Store{DB: database.Pool},
-		DocumentsDepsInput: api.DocumentsDepsInput{
-			SpecForm: &specForm,
-		},
-		SearchDepsInput: api.SearchDepsInput{
-			Embedder: embedder,
-		},
-		AgentsDepsInput: api.AgentsDepsInput{
-			AgentStream:    agentStream,
-			AnswersLatency: answersLatency,
-		},
-		PostsDepsInput: api.PostsDepsInput{
-			AgentPublisher: agentPublisher,
-		},
 	}
 	built.GitHubConditional = gitHubConditional
 	built.MergeWindowRepos = mergeWindow

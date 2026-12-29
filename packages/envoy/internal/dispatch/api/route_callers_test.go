@@ -669,14 +669,17 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 		route  string
 		cases  []callerCase
 	}
-	readers := &server{deps: Deps{
-		projectsDeps: projectsDeps{ProjectRepositoryReaders: []ServiceSubject{{Subject: listedReader}}, PrivacyStores: PrivacyStores{{Subject: listedReader}: "archive", {Subject: listedAccessAccount}: "transcripts"}, AccessAccounts: []ServiceSubject{{Subject: listedAccessAccount}}, SessionMoveConsumers: []ServiceSubject{{Subject: listedSessionMoveConsumer}}, ExclusionRosterReaders: map[string]string{"ACME": listedRosterReader}, Admins: []string{"alice@example.com"}}}}
+	readers := &server{deps: Deps{ProjectRepositoryReaders: []ServiceSubject{{Subject: listedReader}},
+		PrivacyStores:          PrivacyStores{{Subject: listedReader}: "archive", {Subject: listedAccessAccount}: "transcripts"},
+		AccessAccounts:         []ServiceSubject{{Subject: listedAccessAccount}},
+		SessionMoveConsumers:   []ServiceSubject{{Subject: listedSessionMoveConsumer}},
+		ExclusionRosterReaders: map[string]string{"ACME": listedRosterReader}, Admins: []string{"alice@example.com"}}}
 	var gated []gatedRoute
 	for _, rule := range rules {
 		gated = append(gated, gatedRoute{readers, rule.route, rule.cases})
 	}
 	for _, rule := range issueCreatorRules {
-		gated = append(gated, gatedRoute{&server{deps: Deps{issuesDeps: issuesDeps{IssueCreateScope: rule.on}}}, rule.route, rule.cases})
+		gated = append(gated, gatedRoute{&server{deps: Deps{IssueCreateScope: rule.on}}, rule.route, rule.cases})
 	}
 	scopelessToken := resolvedCaller{actor: model.Actor{Owner: new("alice@example.com"), Credential: &model.Credential{TokenID: "t"}}}
 	runGrantRules := []struct {

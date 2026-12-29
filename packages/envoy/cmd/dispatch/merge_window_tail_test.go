@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -141,7 +140,7 @@ func TestMergeWindowTailRouteDescribesTheStoredPlan(t *testing.T) {
 		"DISPATCH_MERGE_WINDOW_QUEUE_CAPS": "acme/widgets=3",
 	}
 	boot := resolveWith(t, settings)
-	handler := routerFor(t, boot, routes.AppContextOptions{Store: database, DeliveryDepsInput: api.DeliveryDepsInput{MergeWindowRepos: boot.MergeWindowRepos, MergeWindowQueueCaps: boot.MergeWindowQueueCaps}})
+	handler := routerFor(t, boot, routes.AppContextOptions{Store: database, MergeWindowRepos: boot.MergeWindowRepos, MergeWindowQueueCaps: boot.MergeWindowQueueCaps})
 
 	for _, row := range []struct {
 		name, repo, path string
@@ -214,7 +213,7 @@ func TestMergeWindowTailRequiresTheWindowCheck(t *testing.T) {
 	env := maps.Clone(settings)
 	env["DATABASE_URL"] = database.Pool.Config().ConnString()
 	boot := resolveWith(t, settings)
-	handler := routerFor(t, boot, routes.AppContextOptions{Store: database, DeliveryDepsInput: api.DeliveryDepsInput{MergeWindowRepos: boot.MergeWindowRepos, MergeWindowQueueCaps: boot.MergeWindowQueueCaps}})
+	handler := routerFor(t, boot, routes.AppContextOptions{Store: database, MergeWindowRepos: boot.MergeWindowRepos, MergeWindowQueueCaps: boot.MergeWindowQueueCaps})
 	for _, row := range []struct {
 		name     string
 		required []string

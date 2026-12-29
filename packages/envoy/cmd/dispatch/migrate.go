@@ -119,11 +119,9 @@ func migrateRelease(ctx context.Context, boot bootConfig, serverURL string, stdo
 			return fmt.Errorf("%s: read the roots of The Spec: %w", readiness.PassParentStatusRepair, err)
 		}
 		env.ParentStatusDeps = api.Deps{
-			Store: database, Docs: documents, Events: broker,
-			Origins: origins, TestHooksEnabled: boot.TestHooksEnabled,
+			Store: database, Docs: documents, Events: broker, ParentStatusRule: rule,
+			Origins: origins, SpecForm: form, TestHooksEnabled: boot.TestHooksEnabled,
 		}
-		env.ParentStatusDeps.ParentStatusRule = rule
-		env.ParentStatusDeps.SpecForm = form
 	}
 	for _, pass := range releasePasses {
 		if pass.Name == readiness.PassDashboardAssets {
