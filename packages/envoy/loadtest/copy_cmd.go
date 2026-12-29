@@ -49,6 +49,7 @@ type copyOptions struct {
 	StopAfterSteps   int
 	TitleCheckAccept []string
 	EndBy            time.Time
+	IndexAllowance   time.Duration
 }
 
 func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (*copyRecord, error) {
@@ -489,6 +490,7 @@ type copyCLIConfig struct {
 	serviceUser       string
 	titleCheckAccept  string
 	endBy             string
+	indexAllowance    time.Duration
 }
 
 func copyTargetFlags(fs *flag.FlagSet, cfg *copyCLIConfig, target string) {
@@ -520,9 +522,12 @@ func newCopyFlagSet(cfg *copyCLIConfig) *flag.FlagSet {
                    census-<recovery point>.md under -out. Before the time shift, sample the
                    source's session titles and origin directories; after it, count them in every
                    column, and stop before the first replica at a column holding one, unless
-                   -title-check-accept names it. Log each replica's time; with -end-by, stop
-                   before the next replica once the replicas left, each as long as the last,
-                   would end the multiply after that time.
+                   -title-check-accept names it. Log each replica's time and each HNSW index
+                   build's; with -end-by, stop before the next replica once the replicas left,
+                   each as long as the last, and -index-allowance would end the multiply after
+                   that time, and before the next index build once the builds left, each as long
+                   as the longest, would. A copy run again under its -copy-id repeats no replica
+                   table and no index build that ended.
   -probe-projects  Create the probe projects through Dispatch and record expected counts in copy.json.
   -rank            Rank the largest issues through Dispatch and update copy.json. The copy's
                    ranking (-rank-side copy) ends the copy's build: it records the time the copy
@@ -570,7 +575,8 @@ copy.json records the copy's identity, source, multiple and its rule, size and p
 	fs.StringVar(&cfg.tokenFile, "token-file", "", "optional file holding the service bearer token for -server")
 	fs.StringVar(&cfg.serviceUser, "service-user", copyDefaultServiceUser, "the person -server is read and written as when -token-file is empty: the X-Dispatch-User header's value, or the person signed in with "+signin.IssuerEnv+" set")
 	fs.StringVar(&cfg.titleCheckAccept, "title-check-accept", "", "comma-separated table.column or schema.table.column entries, each a column the title check named, holding a person's own public text, that the copy then goes on past; no pattern is taken")
-	fs.StringVar(&cfg.endBy, "end-by", "", "RFC3339 UTC time the multiply must end by: after each replica, the copy stops before the next one when the replicas left, each as long as that one, would end it later (default: no bound)")
+	fs.StringVar(&cfg.endBy, "end-by", "", "RFC3339 UTC time the multiply must end by: after each replica, the copy stops before the next one when the replicas left, each as long as that one, and -index-allowance would end it later, and before the next index build when the builds left, each as long as the longest of this run, would (default: no bound)")
+	fs.DurationVar(&cfg.indexAllowance, "index-allowance", 0, "time the HNSW index builds after the last replica may take, a Go duration, which -end-by's check after each replica adds to the replicas left until every index is built (default 0: none stated, and the log says the index builds are not in the forecast)")
 	return fs
 }
 
@@ -712,6 +718,10 @@ func parseCopyCLI(args []string) (copyTarget, copyOptions, error) {
 		}
 		opts.EndBy = eb.UTC()
 	}
+	if cfg.indexAllowance < 0 {
+		return nil, copyOptions{}, fmt.Errorf("-index-allowance must be >= 0, got %s", cfg.indexAllowance)
+	}
+	opts.IndexAllowance = cfg.indexAllowance
 
 	wtFrom, wtTo, err := parseWriteTargetsWindow(cfg.writeTargetsDay, cfg.writeTargetsFrom, cfg.writeTargetsTo)
 	if err != nil {

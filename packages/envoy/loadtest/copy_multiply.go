@@ -647,16 +647,38 @@ func (s *copyStopper) step() error {
 	return nil
 }
 
-// copyReplicaEndCheck logs the time replica r took and, when endBy is set, stops the multiply
-// once left more replicas of that time would end it after endBy, before the next one starts.
-func copyReplicaEndCheck(logger *log.Logger, r int, took time.Duration, left int, now, endBy time.Time) error {
-	end := now.Add(time.Duration(left) * took)
-	logger.Printf("replica %d took %s; %d replicas left, so the multiply ends at about %s", r, took.Round(time.Second), left, end.UTC().Format(time.RFC3339))
+func copyReplicaEndCheck(logger *log.Logger, r int, took time.Duration, left int, indexAllowance time.Duration, now, endBy time.Time) error {
+	need := time.Duration(left)*took + indexAllowance
+	end := now.Add(need)
+	rest, forecast := fmt.Sprintf("the %d replicas left", left), "the index builds are not in that forecast"
+	if indexAllowance > 0 {
+		rest += fmt.Sprintf(" and the index builds' allowance of %s", indexAllowance)
+		forecast = fmt.Sprintf("that forecast allows %s for the index builds", indexAllowance)
+	}
+	logger.Printf("replica %d took %s; %d replicas left, so the multiply ends at about %s; %s", r, took.Round(time.Second), left, end.UTC().Format(time.RFC3339), forecast)
 	if endBy.IsZero() || !end.After(endBy) {
 		return nil
 	}
-	return fmt.Errorf("replica %d took %s, so the %d replicas left need about %s and the multiply would end at about %s, after -end-by %s: the copy stops before the next replica",
-		r, took.Round(time.Second), left, (time.Duration(left) * took).Round(time.Second), end.UTC().Format(time.RFC3339), endBy.UTC().Format(time.RFC3339))
+	next := "the next replica"
+	if left == 0 {
+		next = "the index builds"
+	}
+	return fmt.Errorf("replica %d took %s, so %s need about %s and the multiply would end at about %s, after -end-by %s: the copy stops before %s",
+		r, took.Round(time.Second), rest, need.Round(time.Second), end.UTC().Format(time.RFC3339), endBy.UTC().Format(time.RFC3339), next)
+}
+
+func copyIndexEndCheck(took []time.Duration, left int, now, endBy time.Time) error {
+	if endBy.IsZero() || len(took) == 0 {
+		return nil
+	}
+	longest := slices.Max(took)
+	need := time.Duration(left) * longest
+	end := now.Add(need)
+	if !end.After(endBy) {
+		return nil
+	}
+	return fmt.Errorf("the longest index build took %s, so the %d index builds left need about %s and the multiply would end at about %s, after -end-by %s: the copy stops before the next index build",
+		longest.Round(time.Second), left, need.Round(time.Second), end.UTC().Format(time.RFC3339), endBy.UTC().Format(time.RFC3339))
 }
 
 func multiplyCopy(ctx context.Context, database *store.Store, rec *copyRecord, opts copyOptions, progress copyProgress) error {
@@ -691,6 +713,14 @@ func multiplyCopy(ctx context.Context, database *store.Store, rec *copyRecord, o
 	if err := mp.finishSeededKind(ctx); err != nil {
 		return err
 	}
+	indexesBuilt, err := progress.done(ctx, copyStepBuildIndex, "", 0)
+	if err != nil {
+		return err
+	}
+	indexAllowance := opts.IndexAllowance
+	if indexesBuilt {
+		indexAllowance = 0
+	}
 	for r := 1; r < mp.rec.Multiple; r++ {
 		began := time.Now()
 		for _, table := range tables {
@@ -706,12 +736,14 @@ func multiplyCopy(ctx context.Context, database *store.Store, rec *copyRecord, o
 		if err := mp.rooms(ctx, r); err != nil {
 			return fmt.Errorf("seed rooms of replica %d: %w", r, err)
 		}
-		if err := copyReplicaEndCheck(logger, r, time.Since(began), mp.rec.Multiple-1-r, time.Now(), opts.EndBy); err != nil {
+		if err := copyReplicaEndCheck(logger, r, time.Since(began), mp.rec.Multiple-1-r, indexAllowance, time.Now(), opts.EndBy); err != nil {
 			return err
 		}
 	}
-	if err := mp.buildEmbeddingsIndexes(ctx); err != nil {
-		return err
+	if !indexesBuilt {
+		if err := mp.buildEmbeddingsIndexes(ctx, logger, opts.EndBy); err != nil {
+			return err
+		}
 	}
 	if err := mp.numbers(ctx); err != nil {
 		return err
@@ -778,30 +810,43 @@ func (mp *copyMultiplier) dropEmbeddingsIndexes(ctx context.Context) error {
 	return err
 }
 
-func (mp *copyMultiplier) buildEmbeddingsIndexes(ctx context.Context) error {
-	_, err := mp.runStep(ctx, copyStepBuildIndex, "", 0, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `set local max_parallel_maintenance_workers = 0`); err != nil {
+type copyHNSWIndex struct{ Name, Definition string }
+
+func (mp *copyMultiplier) buildEmbeddingsIndexes(ctx context.Context, logger *log.Logger, endBy time.Time) error {
+	rows, err := mp.db.Pool.Query(ctx, `select h.name, h.definition from loadtest_copy.hnsw_indexes h
+		where not exists (select 1 from public.loadtest_copy_progress p
+			where p.copy_id = $1 and p.step = $2 || h.name and p.table_name = '' and p.replica = 0)
+		order by h.name`, mp.progress.copyID, copyStepBuildIndex+" ")
+	if err != nil {
+		return fmt.Errorf("read the HNSW indexes left to build: %w", err)
+	}
+	indexes, err := pgx.CollectRows(rows, pgx.RowToStructByPos[copyHNSWIndex])
+	if err != nil {
+		return fmt.Errorf("read the HNSW indexes left to build: %w", err)
+	}
+	var took []time.Duration
+	for i, index := range indexes {
+		began := time.Now()
+		if err := copyIndexEndCheck(took, len(indexes)-i, began, endBy); err != nil {
 			return err
 		}
-		rows, err := tx.Query(ctx, `select name, definition from loadtest_copy.hnsw_indexes order by name`)
-		if err != nil {
-			return fmt.Errorf("read the HNSW indexes the drop step recorded: %w", err)
-		}
-		var name, definition string
-		var indexes [][2]string
-		if _, err := pgx.ForEachRow(rows, []any{&name, &definition}, func() error {
-			indexes = append(indexes, [2]string{name, definition})
-			return nil
-		}); err != nil {
-			return fmt.Errorf("read the HNSW indexes the drop step recorded: %w", err)
-		}
-		for _, index := range indexes {
-			if _, err := tx.Exec(ctx, index[1]); err != nil {
-				return fmt.Errorf("build the HNSW index %s: %w", index[0], err)
+		logger.Printf("building the HNSW index %s of embeddings from %s; %d index builds left after it", index.Name, began.UTC().Format(time.RFC3339), len(indexes)-i-1)
+		if _, err := mp.runStep(ctx, copyStepBuildIndex+" "+index.Name, "", 0, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, `set local max_parallel_maintenance_workers = 0`); err != nil {
+				return err
 			}
+			_, err := tx.Exec(ctx, index.Definition)
+			return err
+		}); err != nil {
+			return fmt.Errorf("build the HNSW index %s: %w", index.Name, err)
 		}
-		return nil
-	})
+		took = append(took, time.Since(began))
+		logger.Printf("built the HNSW index %s of embeddings in %s, from %s", index.Name, took[i].Round(time.Millisecond), began.UTC().Format(time.RFC3339))
+		if err := mp.stopper.step(); err != nil {
+			return err
+		}
+	}
+	_, err = mp.runStep(ctx, copyStepBuildIndex, "", 0, func(pgx.Tx) error { return nil })
 	return err
 }
 
