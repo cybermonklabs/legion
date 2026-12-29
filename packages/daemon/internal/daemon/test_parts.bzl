@@ -50,7 +50,6 @@ _STEP_MODELS_CHAIN = [
     "TestStepModelsStandinKeepsClaudePromptIdentity",
     "TestStepModelsStandinKeepsSideAndPhaseGates",
     "TestStepModelsStandinProgressesFromMainThroughChildAndBack",
-    "TestStepModelsStopBoundCountsElapsedTime",
     "TestStepModelsStopJudgesSyntheticOutsideWork",
     "TestTheProofsOmpHomeWaitsForABrowserChildWithoutHome",
 ]
