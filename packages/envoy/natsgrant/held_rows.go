@@ -1,29 +1,121 @@
 package natsgrant
 
 import (
+	"fmt"
 	"slices"
 	"strings"
+	"sync"
 
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/legiontasks"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/topology"
 )
 
-func operatorHeldRows() []string {
-	return []string{
-		bus.NotificationsHoldBarrier,
-		bus.MailboxHoldBarrier,
-		native.AgentInputCutSubject,
-		jsAPI + "STREAM.MSG.GET." + bus.Stream,
-		bus.RoleLeaseAccountsMovedKey,
+type barrierStore struct {
+	name, barrier string
+	removal       []string
+}
+
+var barrierStores = sync.OnceValue(func() []barrierStore {
+	stores := []barrierStore{
+		{name: bus.Stream, barrier: bus.NotificationsHoldBarrier},
+		{name: native.MailboxStream, barrier: bus.MailboxHoldBarrier},
 	}
+	for _, bucket := range []string{
+		bus.InterestBucket,
+		bus.SessionBucket,
+		bus.KnownSessionBucket,
+		bus.LegionAgentBucket,
+		bus.DPoPProofBucket,
+		bus.RoleClaimBucket,
+		bus.CIStateBucket,
+		bus.MergeStateBucket,
+		bus.PrivateProjectsBucket,
+		bus.RoleLeasesBucket,
+		bus.RoleSuccessionBucket,
+		native.PresenceBucket,
+		bus.WebhookRedeliveryBucket,
+		bus.LastSeenBucket,
+		bus.RefusalsBucket,
+		consumernames.SessionBucket,
+		bus.ConsumerRepairsBucket,
+		native.MarksBucket,
+		native.FanoutBucket,
+		topology.FanoutLivenessBucket,
+		native.PositionsBucket,
+		native.ContextRecordsBucket,
+		native.TransfersBucket,
+		topology.SenderBudgetBucket,
+		bus.ListenerStateBucket,
+		legiontasks.Bucket,
+	} {
+		stream := kvStream + bucket
+		removal := []string{jsAPI + "STREAM.PURGE." + stream}
+		if topology.DeniesPurge(stream) {
+			removal = []string{jsAPI + "STREAM.MSG.GET." + stream, jsAPI + "STREAM.MSG.DELETE." + stream}
+		}
+		stores = append(stores, barrierStore{name: stream, barrier: kvSubjects + bucket + ".hold.barrier", removal: removal})
+	}
+	for _, stream := range []string{
+		HoldBarrierStream,
+		measureStream,
+		topology.CIEventsStream,
+		topology.CICopiesStream,
+		topology.CIReceiptsStream,
+		topology.CatchupRequestsStream,
+		topology.ControlStream,
+		bus.IntakeDeliveriesStream,
+		"OBJ_" + bus.IntakeBodiesBucket,
+	} {
+		stores = append(stores, barrierStore{name: stream})
+	}
+	return stores
+})
+
+func operatorHeldRows() []string {
+	var rows []string
+	for _, store := range barrierStores() {
+		if store.barrier != "" {
+			rows = append(append(rows, store.barrier), store.removal...)
+		}
+	}
+	return append(rows,
+		native.AgentInputCutSubject,
+		jsAPI+"STREAM.MSG.GET."+bus.Stream,
+		bus.RoleLeaseAccountsMovedKey,
+	)
+}
+
+// HoldBarrier is the subject on which the held operator puts the writer hold's barrier on store, a stream
+// by its name, with the hold's id as the message: in a bucket the key hold.barrier, the same in every
+// hold, and on the notification stream and on the mailbox stream a subject of its own. The sequence of
+// its acknowledgement is the store's floor. has is false for every other stream and for the object store,
+// which have no such subject: a hold reads such a stream twice at its leader instead. A store that this
+// release does not know is an error, never one without a barrier.
+//
+// Only the held operator's grant names these subjects. It also holds the calls by which the barrier
+// leaves a bucket before the hold ends: STREAM.PURGE, for the barrier's key alone, or STREAM.MSG.GET and
+// STREAM.MSG.DELETE where the bucket refuses a purge (topology.DeniesPurge). NATS grants a purge for a
+// whole stream only, so the caller names the key. On the two streams the barrier ends by its age.
+func HoldBarrier(store string) (subject string, has bool, err error) {
+	stores := barrierStores()
+	i := slices.IndexFunc(stores, func(s barrierStore) bool { return s.name == store })
+	if i < 0 {
+		return "", false, fmt.Errorf("natsgrant: %q is no store whose hold barrier this release knows", store)
+	}
+	return stores[i].barrier, stores[i].barrier != "", nil
 }
 
 func heldPublishStream(subject string) string {
-	switch subject {
-	case bus.NotificationsHoldBarrier, native.AgentInputCutSubject:
+	if subject == native.AgentInputCutSubject {
 		return bus.Stream
-	case bus.MailboxHoldBarrier:
-		return native.MailboxStream
+	}
+	for _, store := range barrierStores() {
+		if store.barrier != "" && store.barrier == subject {
+			return store.name
+		}
 	}
 	return ""
 }
