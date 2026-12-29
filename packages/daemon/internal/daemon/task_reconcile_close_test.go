@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testport"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -354,6 +355,164 @@ func TestTheCloseReadARunnerHoldsWhenItsIssueLeavesEndsWithThatAttempt(t *testin
 			defer mu.Unlock()
 			if len(requests) != 1 || requests[0].ExpectedRevision != 10 || requests[0].RequestID == "" {
 				t.Errorf("close requests = %+v, want only the in-flight request at revision 10", requests)
+			}
+		})
+	}
+}
+
+func TestProtectedDeliveryCloseRetryLeavesTheIssueParked(t *testing.T) {
+	t.Parallel()
+	const project, issue = "LEGION", "LEGION-208"
+	const path = "/api/v2/issues/" + issue
+	const readyRevision, parkedRevision int64 = 10, 11
+	for _, tc := range []struct {
+		name string
+		park bool
+	}{
+		{name: "still_in_progress"},
+		{name: "parked_during_first_attempt", park: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			st := openOutboxStore(t, isolatedOutboxPool(t))
+			pool, records := st.Pool(), record.NewStore()
+			remote := deliveredSnapshot(issue, func(s *dispatch.WorkflowSnapshot) { s.Revision = readyRevision })
+			const title, rank = "Protected delivery", "U"
+			repo := remote.PullRequests[0].Repository
+			putOutboxIssue(t, pool, records, record.Issue{
+				Key: issue, Project: project, Tree: issue, Title: title, Rank: rank, Repo: repo, GitHubRepo: repo,
+				DefaultBranch: "main", Status: "in_progress", DispatchStatus: "in_progress", LastDispatchSeq: readyRevision,
+				Phase: phase.Verifying, Generation: 1,
+			})
+
+			var mu sync.Mutex
+			var requests []dispatch.CloseRequest
+			server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				mu.Lock()
+				defer mu.Unlock()
+				w.Header().Set("Content-Type", "application/json")
+				switch {
+				case req.Method == http.MethodGet && req.URL.Path == path+"/workflow":
+					_ = json.NewEncoder(w).Encode(remote)
+				case req.Method == http.MethodGet && req.URL.Path == path:
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"key": issue, "project": project, "status": remote.Status, "last_seq": remote.Revision,
+						"title": title, "rank": rank, "resolved_repo": repo, "labels": []string{"legion"},
+					})
+				case req.Method == http.MethodPost && req.URL.Path == path+"/close":
+					var request dispatch.CloseRequest
+					if err := json.NewDecoder(req.Body).Decode(&request); err != nil {
+						t.Errorf("read the close request: %v", err)
+						w.WriteHeader(http.StatusBadRequest)
+						return
+					}
+					requests = append(requests, request)
+					if len(requests) == 1 {
+						if tc.park {
+							remote.Status, remote.Revision = "backlog", parkedRevision
+						}
+						var leased bool
+						err := pool.QueryRow(req.Context(), `select lease_token <> '' from outbox
+							where issue = $1 and kind = 'dispatch_status' and payload->>'kind' = 'close'`, issue).Scan(&leased)
+						if err != nil || !leased {
+							t.Errorf("during the first close request, status %s at revision %d: close row leased = %t, error %v", remote.Status, remote.Revision, leased, err)
+						}
+						w.WriteHeader(http.StatusServiceUnavailable)
+						_ = json.NewEncoder(w).Encode(map[string]string{"code": "UNAVAILABLE", "error": "close did not commit"})
+						return
+					}
+					if request.ExpectedRevision != remote.Revision {
+						w.WriteHeader(http.StatusConflict)
+						_ = json.NewEncoder(w).Encode(map[string]string{"code": dispatch.CloseRevisionStale, "error": "the issue revision changed"})
+						return
+					}
+					remote.Status, remote.Open, remote.Revision = record.DoneStatus, false, remote.Revision+1
+					_ = json.NewEncoder(w).Encode(dispatch.CloseRecord{Issue: issue, RequestID: request.RequestID,
+						ExpectedRevision: request.ExpectedRevision, Outcome: closedOutcome, Revision: remote.Revision})
+				default:
+					t.Errorf("unexpected Dispatch request %s %s", req.Method, req.URL)
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			listener, err := testport.ListenLoopback()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := server.Listener.Close(); err != nil {
+				_ = listener.Close()
+				t.Fatal(err)
+			}
+			server.Listener = listener
+			server.Start()
+			t.Cleanup(server.Close)
+			client := dispatch.New(server.URL, api.DaemonAPIVersion(), server.Client().Transport)
+			closeRequests := func() []dispatch.CloseRequest {
+				mu.Lock()
+				defer mu.Unlock()
+				return slices.Clone(requests)
+			}
+
+			clock := &heldClock{at: time.Now().UTC().Truncate(time.Microsecond)}
+			log := quietLogger()
+			engine := workflow.New(records, workflow.Config{Project: project, Repositories: testRepositories, Clock: clock.Now}, log, workflowtest.Core)
+			work := &workflowRuntime{pool: pool, bootStore: st, records: records, engine: engine,
+				dispatch: client, dispatchProject: project, log: log, now: clock.Now, requestClose: client.RequestClose}
+			ctx := testwait.Context(t)
+			initial, err := client.WorkflowSnapshot(ctx, issue)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := work.applyTaskSnapshot(ctx, initial, client, nil); err != nil {
+				t.Fatalf("apply the protected delivery snapshot: %v", err)
+			}
+			if got := closeRequests(); len(got) != 0 {
+				t.Fatalf("close requests before running the outbox = %+v, want none", got)
+			}
+			wantsOneCloseRow(t, pool, issue, "in_progress")
+			var rowID int64
+			if err := pool.QueryRow(ctx, `select id from outbox where issue = $1 and kind = 'dispatch_status'`, issue).Scan(&rowID); err != nil {
+				t.Fatal(err)
+			}
+			runner := &outbox{pool: pool, records: records, dispatch: client, dispatchProject: project,
+				requestClose: client.RequestClose, now: clock.Now, clock: clock, log: log}
+			kinds := []record.OutboxKind{record.OutboxKindDispatchStatus}
+			if drained, _ := runner.drain(ctx, issue, kinds); !drained {
+				t.Fatal("run the first queued close attempt")
+			}
+			first := closeRequests()
+			if len(first) != 1 || first[0].ExpectedRevision != readyRevision || first[0].RequestID == "" {
+				t.Fatalf("first close requests = %+v, want one at revision %d with a request ID", first, readyRevision)
+			}
+			retry := rowStateOf(t, pool, rowID)
+			if retry.attempts != 1 || retry.leaseToken != "" || !retry.nextAt.After(clock.Now()) {
+				t.Fatalf("close row %d after HTTP 503 = %+v, want one failed attempt, an unheld lease and a later retry", rowID, retry)
+			}
+			clock.advance(retry.nextAt.Sub(clock.Now()))
+			if drained, _ := runner.drain(ctx, issue, kinds); !drained {
+				t.Fatal("run the queued close retry")
+			}
+			current, err := client.WorkflowSnapshot(ctx, issue)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := closeRequests()
+			if tc.park {
+				if !slices.Equal(got, first) {
+					t.Errorf("close requests after parking at revision %d = %+v, want only the in-flight request at revision %d", parkedRevision, got, readyRevision)
+				}
+				if current.Status != "backlog" || current.Revision != parkedRevision || !current.Open {
+					t.Errorf("after the queued retry the issue is %s at revision %d, open %t, want backlog at %d and open", current.Status, current.Revision, current.Open, parkedRevision)
+				}
+			} else {
+				if !slices.Equal(got, []dispatch.CloseRequest{first[0], first[0]}) {
+					t.Errorf("close requests while still in progress = %+v, want the same revision-%d request twice", got, readyRevision)
+				}
+				if current.Status != record.DoneStatus || current.Revision != readyRevision+1 || current.Open {
+					t.Errorf("after the queued retry the issue is %s at revision %d, open %t, want done at %d", current.Status, current.Revision, current.Open, readyRevision+1)
+				}
+			}
+			if rows := statusRowsOf(t, pool, issue); rows != 0 {
+				t.Errorf("status rows after running the queued retry = %d, want none", rows)
 			}
 		})
 	}
