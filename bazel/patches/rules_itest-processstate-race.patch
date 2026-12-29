@@ -3,7 +3,8 @@ rules_itest can reap a service before Wait publishes the exit state that
 svcinit reads for CPU times. Wait for publication even when signalling
 finds that the process is already gone. Finish reverse dependency shutdown
 before returning its first error. Keep an earlier workload or service
-failure when shutdown also fails.
+failure when shutdown also fails. Check reaped service failures after
+a successful workload, even if the notification is still pending.
 
 The two rules_itest targets in //bazel/patches use the fixture sources
 and library visibility in this patch.
@@ -33,31 +34,41 @@ diff --git a/cmd/svcinit/BUILD.bazel b/cmd/svcinit/BUILD.bazel
 diff --git a/cmd/svcinit/main.go b/cmd/svcinit/main.go
 --- a/cmd/svcinit/main.go
 +++ b/cmd/svcinit/main.go
-@@ -148,12 +148,20 @@
+@@ -148,12 +148,30 @@
  	r, err := runner.New(ctx, serviceSpecs)
  	must(err)
  
 -	mustStopAllForExit := sync.OnceValue(func() map[string]*os.ProcessState {
-+	stopAll := sync.OnceValues(func() (map[string]*os.ProcessState, error) {
++	type shutdownResult struct {
++		states     map[string]*os.ProcessState
++		stopErr    error
++		serviceErr error
++	}
++	stopAll := sync.OnceValue(func() shutdownResult {
  		states, err := r.StopAll()
++		serviceErr := r.ReapedServiceFailure()
  		cancelFunc()
 -		must(err)
-+		return states, err
-+	})
-+	stopAllForExit := func(priorErr error) map[string]*os.ProcessState {
-+		states, err := stopAll()
+-		return states
++		return shutdownResult{states: states, stopErr: err, serviceErr: serviceErr}
+ 	})
++	stopAllForExit := func(priorErr error) {
++		result := stopAll()
 +		if priorErr == nil {
-+			must(err)
-+		} else if err != nil {
-+			log.Printf("Service shutdown also failed: %v", err)
++			must(result.stopErr)
++		} else if result.stopErr != nil {
++			log.Printf("Service shutdown also failed: %v", result.stopErr)
 +		}
- 		return states
--	})
++	}
++	failService := func(err error) {
++		log.Print(err)
++		stopAllForExit(err)
++		log.Fatal("Service exited uncleanly, marking test as failed.\n\n")
 +	}
  
  	servicesErrCh := make(chan error, len(unversionedSpecs))
  
-@@ -183,10 +191,11 @@
+@@ -183,10 +201,11 @@
  
  	criticalPath, err := r.StartAll(servicesErrCh)
  	if err != nil {
@@ -70,7 +81,7 @@ diff --git a/cmd/svcinit/main.go b/cmd/svcinit/main.go
  	}
  	must(err)
  
-@@ -277,7 +286,7 @@
+@@ -277,7 +296,7 @@
  		select {
  		case <-ctx.Done():
  			log.Println("Shutting down services.")
@@ -79,7 +90,7 @@ diff --git a/cmd/svcinit/main.go b/cmd/svcinit/main.go
  			log.Println("Cleaning up.")
  			return
  		case ibazelCmd := <-interactiveCh:
-@@ -316,21 +325,21 @@
+@@ -316,22 +335,25 @@
  			if testErr != nil {
  				log.Printf("Encountered error during test run: %s\n", testErr)
  				if isOneShot {
@@ -89,26 +100,34 @@ diff --git a/cmd/svcinit/main.go b/cmd/svcinit/main.go
  				}
  			}
  		case serviceErr := <-servicesErrCh:
++			if isOneShot {
++				failService(serviceErr)
++			}
  			log.Print(serviceErr)
- 			if isOneShot {
+-			if isOneShot {
 -				mustStopAllForExit()
-+				stopAllForExit(serviceErr)
- 				log.Fatal("Service exited uncleanly, marking test as failed.\n\n")
- 			}
+-				log.Fatal("Service exited uncleanly, marking test as failed.\n\n")
+-			}
  		}
  
  		if isOneShot {
++			result := stopAll()
++			if result.serviceErr != nil {
++				failService(result.serviceErr)
++			}
++			must(result.stopErr)
  			buf.WriteString("Target\tUser Time\tSystem Time\n")
 -			states := mustStopAllForExit()
-+			states := stopAllForExit(nil)
- 			for label, state := range states {
+-			for label, state := range states {
++			for label, state := range result.states {
  				buf.WriteString(fmt.Sprintf("%s\t%s\t%s\n",
  					label, state.UserTime(), state.SystemTime()))
+ 			}
 diff --git a/cmd/svcinit/shutdown_workload_unix_test.go b/cmd/svcinit/shutdown_workload_unix_test.go
 new file mode 100644
 --- /dev/null
 +++ b/cmd/svcinit/shutdown_workload_unix_test.go
-@@ -0,0 +1,168 @@
+@@ -0,0 +1,255 @@
 +//go:build unix
 +
 +package main
@@ -141,12 +160,41 @@ new file mode 100644
 +			signal.Ignore(syscall.SIGTERM)
 +			stop := make(chan os.Signal, 1)
 +			signal.Notify(stop, syscall.SIGUSR1)
-+			must(os.WriteFile(os.Args[2]+".pid", []byte(strconv.Itoa(os.Getpid())), 0o600))
-+			ready, err := os.OpenFile(os.Args[2], os.O_WRONLY, 0)
-+			must(err)
-+			must(ready.Close())
++			announceFixtureService(os.Args[2])
 +			<-stop
 +			os.Exit(0)
++		case "--svcinit-fixture-dependent":
++			term := make(chan os.Signal, 1)
++			signal.Notify(term, syscall.SIGTERM)
++			ready := os.Args[2]
++			pidText, err := os.ReadFile(ready + ".dependency")
++			must(err)
++			pid, err := strconv.Atoi(string(pidText))
++			must(err)
++			announceFixtureService(ready)
++			<-term
++			must(syscall.Kill(pid, syscall.SIGUSR1))
++			// StopAll waits for this dependent before it signals the dependency.
++			for {
++				err := syscall.Kill(pid, 0)
++				if errors.Is(err, syscall.ESRCH) {
++					break
++				}
++				must(err)
++				time.Sleep(time.Millisecond)
++			}
++			must(os.WriteFile(ready+".reaped", nil, 0o600))
++			os.Exit(0)
++		case "--svcinit-fixture-failing-dependency":
++			fail := make(chan os.Signal, 1)
++			signal.Notify(fail, syscall.SIGUSR1)
++			fifo, err := os.OpenFile(os.Args[2]+".dependency", os.O_WRONLY, 0)
++			must(err)
++			_, err = fmt.Fprint(fifo, os.Getpid())
++			must(err)
++			must(fifo.Close())
++			<-fail
++			os.Exit(23)
 +		case "--svcinit-fixture-workload":
 +			ready, err := os.Open(os.Args[2])
 +			must(err)
@@ -160,8 +208,15 @@ new file mode 100644
 +	os.Exit(m.Run())
 +}
 +
++func announceFixtureService(ready string) {
++	must(os.WriteFile(ready+".pid", []byte(strconv.Itoa(os.Getpid())), 0o600))
++	fifo, err := os.OpenFile(ready, os.O_WRONLY, 0)
++	must(err)
++	must(fifo.Close())
++}
++
 +func TestWorkloadFailureSurvivesShutdownError(t *testing.T) {
-+	got, err := runShutdownWorkload(t, "7", "SIGTERM")
++	got, err := runShutdownWorkload(t, "7", "SIGTERM", false)
 +	var exit *exec.ExitError
 +	if !errors.As(err, &exit) || exit.ExitCode() != 1 {
 +		t.Errorf("svcinit exit = %v, want exit status 1 for a failed workload\n%s", err, got)
@@ -172,7 +227,7 @@ new file mode 100644
 +}
 +
 +func TestSuccessfulWorkloadFailsOnShutdownError(t *testing.T) {
-+	got, err := runShutdownWorkload(t, "0", "SIGTERM")
++	got, err := runShutdownWorkload(t, "0", "SIGTERM", false)
 +	var exit *exec.ExitError
 +	if !errors.As(err, &exit) || exit.ExitCode() <= 0 {
 +		t.Errorf("svcinit exit = %v, want failure when only shutdown fails\n%s", err, got)
@@ -180,7 +235,7 @@ new file mode 100644
 +}
 +
 +func TestSuccessfulShutdownReportsServiceProcessState(t *testing.T) {
-+	got, err := runShutdownWorkload(t, "0", "SIGKILL")
++	got, err := runShutdownWorkload(t, "0", "SIGKILL", false)
 +	if err != nil {
 +		t.Fatalf("svcinit exit = %v, want success\n%s", err, got)
 +	}
@@ -198,7 +253,33 @@ new file mode 100644
 +	t.Errorf("missing service user and system times after shutdown\n%s", got)
 +}
 +
-+func runShutdownWorkload(t *testing.T, workloadExit, shutdownSignal string) (string, error) {
++func TestUncleanDependencyExitDuringShutdown(t *testing.T) {
++	for _, tc := range []struct {
++		name           string
++		workloadExit   string
++		firstError     string
++		servicePrimary bool
++	}{
++		{"successful_workload", "0", "//:dependency exited with error: exit status 23", true},
++		{"failed_workload", "7", "Encountered error during test run: exit status 7", false},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			got, err := runShutdownWorkload(t, tc.workloadExit, "SIGTERM", true)
++			var exit *exec.ExitError
++			if !errors.As(err, &exit) || exit.ExitCode() != 1 {
++				t.Errorf("svcinit exit = %v, want exit status 1\n%s", err, got)
++			}
++			if !strings.Contains(strings.ReplaceAll(got, "\x1b[0m", ""), tc.firstError) {
++				t.Errorf("missing the first failure %q\n%s", tc.firstError, got)
++			}
++			if strings.Contains(got, "Service exited uncleanly, marking test as failed.") != tc.servicePrimary {
++				t.Errorf("unexpected primary failure\n%s", got)
++			}
++		})
++	}
++}
++
++func runShutdownWorkload(t *testing.T, workloadExit, shutdownSignal string, dependencyFails bool) (string, error) {
 +	t.Helper()
 +	root := t.TempDir()
 +	exe, err := os.Executable()
@@ -208,25 +289,45 @@ new file mode 100644
 +	if err := os.Symlink(exe, filepath.Join(root, "fixture")); err != nil {
 +		t.Fatal(err)
 +	}
-+	// The FIFO opens once both children arrive, after the service ignores TERM.
++	// The service opens the FIFO after installing the signal handlers.
 +	ready := filepath.Join(root, "ready")
 +	if err := syscall.Mkfifo(ready, 0o600); err != nil {
 +		t.Fatal(err)
++	}
++	serviceMode, timeout, dependencies, extraService := "--svcinit-fixture-service", "0s", "[]", ""
++	if dependencyFails {
++		if err := syscall.Mkfifo(ready+".dependency", 0o600); err != nil {
++			t.Fatal(err)
++		}
++		serviceMode, timeout, dependencies = "--svcinit-fixture-dependent", "7s", `["//:dependency"]`
++		extraService = `,
++		"//:dependency": {
++			"label": "//:dependency",
++			"type": "service",
++			"exe": "fixture",
++			"args": ["--svcinit-fixture-failing-dependency", "$${TMPDIR}/ready"],
++			"env": {},
++			"health_check_interval": "1ms",
++			"expected_start_duration": "0s",
++			"shutdown_signal": "SIGTERM",
++			"shutdown_timeout": "7s"
++		}`
 +	}
 +	specs := fmt.Sprintf(`{
 +		"//:stubborn": {
 +			"label": "//:stubborn",
 +			"type": "service",
 +			"exe": "fixture",
-+			"args": ["--svcinit-fixture-service", "$${TMPDIR}/ready"],
++			"args": [%q, "$${TMPDIR}/ready"],
++			"deps": %s,
 +			"env": {},
 +			"health_check_interval": "1ms",
 +			"expected_start_duration": "0s",
 +			"shutdown_signal": %q,
-+			"shutdown_timeout": "0s",
++			"shutdown_timeout": %q,
 +			"enforce_graceful_shutdown": true
 +		}
-+	}`, shutdownSignal)
++	%s}`, serviceMode, dependencies, shutdownSignal, timeout, extraService)
 +	for name, data := range map[string]string{"services.json": specs, "env.json": "{}"} {
 +		if err := os.WriteFile(filepath.Join(root, name), []byte(data), 0o600); err != nil {
 +			t.Fatal(err)
@@ -263,6 +364,11 @@ new file mode 100644
 +	}
 +	if _, statErr := os.Stat(ready + ".ran"); statErr != nil {
 +		t.Fatalf("workload did not reach its exit: %v\n%s", statErr, got)
++	}
++	if dependencyFails {
++		if _, err := os.Stat(ready + ".reaped"); err != nil {
++			t.Fatalf("dependency did not exit and get reaped before its shutdown step: %v\n%s", err, got)
++		}
 +	}
 +	pidText, readErr := os.ReadFile(ready + ".pid")
 +	if readErr != nil {
@@ -317,7 +423,7 @@ diff --git a/runner/runner.go b/runner/runner.go
  
  	states := make(map[string]*os.ProcessState)
  
-@@ -120,10 +125,20 @@
+@@ -120,10 +125,31 @@
  		if serviceInstance.Type == "group" || serviceInstance.Deferred {
  			continue
  		}
@@ -339,12 +445,25 @@ diff --git a/runner/runner.go b/runner/runner.go
 +	}
 +
 +	return states, firstErr
++}
++
++// ReapedServiceFailure reads completed Wait results before canceling the runner.
++// A Wait result can be published before its notification reaches the supervisor.
++func (r *Runner) ReapedServiceFailure() error {
++	for _, service := range r.serviceInstances {
++		if err := service.reapedFailure(); err != nil {
++			return fmt.Errorf("%s exited with error: %w", colorize(service.VersionedServiceSpec), err)
++		}
++	}
++	return nil
  }
  
  func (r *Runner) GetStartDurations() map[string]time.Duration {
-@@ -291,9 +306,12 @@
+@@ -289,11 +315,13 @@
+ 	}
+ 
  	instance.cmd = cmd
- 	instance.killed = false
+-	instance.killed = false
  	instance.startErrFn = sync.OnceValue(cmd.Start)
 +	instance.signalProcess = func(sig syscall.Signal) error {
 +		return killGroup(cmd, sig)
@@ -352,14 +471,15 @@ diff --git a/runner/runner.go b/runner/runner.go
  	instance.waitErrFn = sync.OnceValue(func() error {
  		res := cmd.Wait()
 -		instance.SetDone()
-+		instance.setProcessState(cmd.ProcessState)
++		instance.setWaitResult(cmd.ProcessState, res)
  		return res
  	})
  
-@@ -307,6 +325,7 @@
+@@ -307,6 +335,8 @@
  
  	instance.mu.Lock()
  	instance.runErr = nil
++	instance.killed = false
 +	instance.processState = nil
  	instance.done = false
  	instance.healthcheckAttempted = false
@@ -410,7 +530,7 @@ diff --git a/runner/service_instance.go b/runner/service_instance.go
  		return nil
  	}
  
-@@ -257,55 +266,46 @@
+@@ -257,65 +266,59 @@
  
  	if signal == syscall.SIGKILL {
  		log.Printf("Sent SIGKILL to %s\n", s.Colorize(s.Label))
@@ -504,7 +624,27 @@ diff --git a/runner/service_instance.go b/runner/service_instance.go
  }
  
  func (s *ServiceInstance) Wait() error {
-@@ -323,7 +323,9 @@
+-	err := s.waitErrFn()
+-
+-	s.mu.Lock()
+-	defer s.mu.Unlock()
+-	s.runErr = err
+-
+-	return err
++	return s.waitErrFn()
++}
++
++func (s *ServiceInstance) reapedFailure() error {
++	s.mu.Lock()
++	defer s.mu.Unlock()
++	if s.processState == nil || s.killed {
++		return nil
++	}
++	return s.runErr
+ }
+ 
+ func (s *ServiceInstance) Pid() int {
+@@ -323,7 +326,9 @@
  }
  
  func (s *ServiceInstance) ProcessState() *os.ProcessState {
@@ -515,7 +655,7 @@ diff --git a/runner/service_instance.go b/runner/service_instance.go
  }
  
  // Returns true if killed by svcinit / svcctl instead of exited normally or crashed.
-@@ -336,7 +338,7 @@
+@@ -336,7 +341,7 @@
  func (s *ServiceInstance) isDone() bool {
  	s.mu.Lock()
  	defer s.mu.Unlock()
@@ -524,14 +664,15 @@ diff --git a/runner/service_instance.go b/runner/service_instance.go
  }
  
  func (s *ServiceInstance) isRunning() bool {
-@@ -353,3 +355,10 @@
+@@ -353,3 +358,11 @@
  	defer s.mu.Unlock()
  	s.done = true
  }
 +
-+func (s *ServiceInstance) setProcessState(state *os.ProcessState) {
++func (s *ServiceInstance) setWaitResult(state *os.ProcessState, err error) {
 +	s.mu.Lock()
 +	defer s.mu.Unlock()
++	s.runErr = err
 +	s.processState = state
 +	s.done = true
 +}
@@ -539,7 +680,7 @@ diff --git a/runner/shutdown_unix_test.go b/runner/shutdown_unix_test.go
 new file mode 100644
 --- /dev/null
 +++ b/runner/shutdown_unix_test.go
-@@ -0,0 +1,330 @@
+@@ -0,0 +1,339 @@
 +//go:build unix
 +
 +package runner
@@ -631,7 +772,7 @@ new file mode 100644
 +	}
 +	service.waitErrFn = sync.OnceValue(func() error {
 +		err := reap()
-+		service.setProcessState(cmd.ProcessState)
++		service.setWaitResult(cmd.ProcessState, err)
 +		return err
 +	})
 +	return &shutdownChild{ServiceInstance: service, input: input, reap: reap}
@@ -756,11 +897,20 @@ new file mode 100644
 +				default:
 +				}
 +				close(publish)
-+				waitErr := child.Wait()
 +				result := <-stopped
 +				if result.err != nil {
 +					t.Errorf("StopAll treated an already-gone child as a shutdown failure: %v", result.err)
 +				}
++				var exit *exec.ExitError
++				failure := runner.ReapedServiceFailure()
++				if tc.exitSignal == 0 {
++					if failure != nil {
++						t.Errorf("ReapedServiceFailure = %v, want no failure for a clean exit", failure)
++					}
++				} else if !errors.As(failure, &exit) || exit.ProcessState != result.states[child.Label] {
++					t.Errorf("ReapedServiceFailure = %v, want the external signal result paired with its process state", failure)
++				}
++				waitErr := child.Wait()
 +				if (waitErr != nil) != (tc.exitSignal != 0) {
 +					t.Errorf("Wait returned %v for exit signal %v", waitErr, tc.exitSignal)
 +				}
