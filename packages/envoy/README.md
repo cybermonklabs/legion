@@ -177,6 +177,18 @@ Only where the leader then still names another principal is the window taken: fi
 `scripts/README.md`, "e2e-local.sh", says what it checks and the evidence it leaves in `out/e2e/`.
 CI runs it as `//packages/envoy/scripts:e2e_local`, a Bazel target the build graph selects.
 
+## The hub's nats-server build
+
+nats-server v2.15.4 answers "not found" for a block it cannot read, so a write that expects an empty subject can be stored over a live one ([nats-io/nats-server#9072](https://github.com/nats-io/nats-server/issues/9072)).
+`natsversion`'s hub rule names the builds that carry the fix in two forms: a minimum NATS release, which every later release by semver passes, a prerelease counting as before its release; and the builds patched for the hub, each named as its server's INFO names it, `version` with `git_commit` (a patched build's version need not differ from a release's).
+It also holds the releases refused whatever the minimum, for a release whose fault cases show harm, and the hold, which names services (`catch-up`, `fan-out`, `role-service`).
+A listed patched build checks no service by itself: the rule's general value (`General`) has the list check every service, and a hold the services it names, ahead of the minimum; a service neither names is not checked until the minimum is set, and a checked service passes only the listed builds until then.
+Once the minimum is set every service passes the minimum's releases and the listed patched builds.
+A hold or a general value rests on at least one listed patched build, and a hold names catch-up and fan-out together (`HubRule.Invalid`); a unit test holds the compiled rule to that.
+The rule is unset until the first hold, general value or minimum, and while it does not check a service, that service's check passes every hub and reads nothing.
+
+A binary built with the tag `hubruletest` takes its hub rule from `ENVOY_TEST_HUB_RULE`, a `HubRule` as JSON such as `{"General":true,"Patched":[{"Version":"2.15.4","GitCommit":"abc1234"}]}`, logs that it did, and stops at its start on a value it cannot read or a rule no release may carry; a build without the tag has no such code, for a test that runs a service's built binary.
+
 ## Contract source of truth
 
 The authoritative event contract lives in `packages/contracts/`.
