@@ -798,3 +798,59 @@ fn an_answer_in_the_list_that_nobody_knows() {
     let ends = scratch.drive(&mut plugin);
     assert!(matches!(ends["u"], End::Ran(..)), "{ends:?}");
 }
+
+/// `m` is made from `m.in` by the unit `g`, and `u` sees the plug-in's own answer about it, which rests on it. The list is given
+/// before `g` runs, and `u` is decided with the answer after it.
+#[test]
+fn an_answer_of_the_plug_in_that_a_unit_of_the_same_run_makes_again() {
+    let scratch = Scratch::new();
+    scratch.write("m.in", "1");
+    let of_m = || own("names of", "m");
+    let units = || {
+        let u = Unit { sees: Some(vec![Seen::Asked(of_m())]), ..needs("u", &["g"]) };
+        value(json!([unit("g"), u]))
+    };
+    let answer = |_: Option<&str>, asked: &Question| match asked {
+        Question::Units(None) => units(),
+        Question::Own(..) if *asked == of_m() => {
+            layer(&fs::read_to_string(scratch.path("m")).unwrap_or_default(), &[file("m")])
+        }
+        _ => yes(asked),
+    };
+    let run = |name: &str| {
+        if name == "g" {
+            scratch.write("m", &scratch.read("m.in"));
+            return with_path(done(name, vec![Asked::Alone(file("m.in"))]), "m", "m");
+        }
+        Ran { used: Some(Used { keys: vec![(vec![NAMES], vec![key("x")])], list: false }), ..done(name, Vec::new()) }
+    };
+    let mut plugin = Closures::new(Vec::new(), answer, run);
+    plugin.differs = Box::new(|_| Some(vec![(vec![NAMES], vec![key("x")])]));
+    runs_then_keeps(&scratch, &mut plugin);
+    scratch.write("m.in", "2");
+    let ends = scratch.drive(&mut plugin);
+    assert!(ran_for_key(&ends["u"], &of_m(), "x"), "{ends:?}");
+}
+
+/// The tool looks for `x` in two directories. That it was not in the first is a question like any other, also for a run that
+/// says what it used of its list.
+#[test]
+fn a_file_that_comes_into_a_directory_that_the_tool_searched() {
+    let (scratch, language, comes) = (three(), Language::default(), Cell::new(true));
+    let mut plugin = language.plugin(&scratch);
+    scratch.write("second/x", "");
+    plugin.run = Box::new(|unit| {
+        let mut ran = language.run(&scratch, unit);
+        if unit == "u" {
+            ran.asked.extend([Asked::Got(file("first/x"), Answer::Absent), Asked::Alone(file("second/x"))]);
+            if comes.get() {
+                scratch.write("first/x", "");
+            }
+        }
+        ran
+    });
+    scratch.drive(&mut plugin);
+    comes.set(false);
+    let ends = scratch.drive(&mut plugin);
+    assert!(ran_for(&ends["u"], &file("first/x")), "{ends:?}");
+}

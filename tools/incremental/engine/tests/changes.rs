@@ -1424,6 +1424,38 @@ fn an_output_that_is_not_there_fails_its_unit_and_no_other() {
 
 /// An output that the engine can not put back, here because a file lies where its directory was: its unit fails without a
 /// run, and says the output, the path and the reason; a unit that needs it does not run, and all others go on.
+/// Its first result has one file and the second another one beside it. When the first counts again, that one goes, unless
+/// somebody wrote something else there.
+#[test]
+fn a_file_of_a_newer_result_goes_when_an_older_one_comes_back() {
+    for edited in [false, true] {
+        let scratch = Scratch::new();
+        scratch.write("in", "1");
+        let run = |name: &str| {
+            let text = scratch.read("in");
+            scratch.write("out/a", &text);
+            let ran = with_path(done(name, vec![Asked::Alone(file("in"))]), "a", "out/a");
+            if text == "1" {
+                return ran;
+            }
+            scratch.write("out/more", &text);
+            with_path(ran, "more", "out/more")
+        };
+        let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), run);
+        scratch.drive(&mut plugin);
+        scratch.write("in", "2");
+        scratch.drive(&mut plugin);
+        assert_eq!(names(&scratch.path("out")), ["a", "more"]);
+        if edited {
+            scratch.write("out/more", "somebody's");
+        }
+        scratch.write("in", "1");
+        assert_eq!(scratch.drive(&mut plugin)["u"], RESTORED);
+        assert_eq!(scratch.read("out/a"), "1");
+        assert_eq!(names(&scratch.path("out")), if edited { vec!["a", "more"] } else { vec!["a"] });
+    }
+}
+
 #[test]
 fn an_output_that_can_not_be_put_back_fails_its_unit_and_no_other() {
     let scratch = Scratch::new();

@@ -8,7 +8,7 @@ use crate::message::{
     Answer, Asked, Asks, Before, Complete, Do, Ended, Fact, Full, Given, Kept, Load, Observer, Output, Question, Ran,
     Unit, Verdict, Why,
 };
-use crate::place::Search;
+use crate::place::{Below, Search};
 use crate::plugin::{Event, Plugin, Program};
 use crate::profile;
 use crate::reads::Reads;
@@ -1320,6 +1320,7 @@ impl<'a> Engine<'a> {
         if let Some(why) = self.other_maker(unit, &outputs) {
             return Ok(Ok(Verdict::Run(Why::Excluded(why))));
         }
+        let mut is_back = false;
         for (name, kept) in &outputs {
             if let Kept::Path(path, content) = kept
                 && !self.world.has(path, content)
@@ -1328,11 +1329,14 @@ impl<'a> Engine<'a> {
                 self.world.moved();
                 let at = self.world.places().at(path).filter(|_| self.world.places().is_below(path));
                 match at.map_or(Ok(false), |at| self.store.restore(content, &at)) {
-                    Ok(true) => {}
+                    Ok(true) => is_back = true,
                     Ok(false) => return Ok(Ok(Verdict::Run(Why::OutputLost(name.clone())))),
                     Err(error) => return Ok(Err(format!("its output {name} can not be put back: {error}"))),
                 }
             }
+        }
+        if is_back && let Err(error) = self.clear_others(unit, &outputs) {
+            return Ok(Err(format!("a file of another result of it can not be taken away: {error}")));
         }
         if self.store.withdrawn()?.number != number {
             return Ok(Ok(Verdict::Run(withdrawn())));
@@ -1346,6 +1350,30 @@ impl<'a> Engine<'a> {
             self.keep_later(again);
         }
         Ok(Ok(Verdict::Keep { observed_by, outputs }))
+    }
+
+    /// Takes away the files that other results of this unit left and that this one does not have: they are not what a run would
+    /// leave now. Only a file goes that is still as such a result had it, and that no other unit makes. A directory stays.
+    fn clear_others(&self, unit: &str, outputs: &BTreeMap<String, Kept>) -> std::io::Result<()> {
+        let is_here = |path: &Below| {
+            let has =
+                |kept: &Kept| matches!(kept, Kept::Path(here, _) if here.place == path.place && here.path == path.path);
+            outputs.values().any(has)
+        };
+        for (name, kept) in self.store.records(unit).iter().flat_map(|record| &record.outputs) {
+            let Kept::Path(path, content) = kept else { continue };
+            let one = BTreeMap::from([(name.clone(), kept.clone())]);
+            if is_here(path) || !self.world.has(path, content) || self.other_maker(unit, &one).is_some() {
+                continue;
+            }
+            let places = self.world.places();
+            let at = places.at(path).filter(|at| places.is_below(path) && at.is_file());
+            if let Some(at) = at {
+                std::fs::remove_file(at)?;
+                self.world.moved();
+            }
+        }
+        Ok(())
     }
 
     /// Asks the plug-in to run these units. Gives the number of the request.
