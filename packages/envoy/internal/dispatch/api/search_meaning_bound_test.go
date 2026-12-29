@@ -821,6 +821,8 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 		t.Fatalf("the %d sets of kinds build %d distinct bm25 reads, want %d: every set's on each path but searchNoKind's, which are set 0's",
 			sets, len(reads), want)
 	}
+	shared, _ := (searchParameters{}).bm25SharedRead(searchBM25PassRows)
+	reads[shared] = "all kinds' shared keyword pass"
 	counts, countOf := map[string]string{}, map[string]string{}
 	for set := range searchKinds(sets) {
 		own := set.statements()
@@ -835,6 +837,7 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 		t.Fatalf("the %d sets of kinds build %d distinct counts (%v), want %d: every set's but searchNoKind's, which is set 0's, none empty",
 			sets, len(counts), slices.Collect(maps.Values(counts)), sets-1)
 	}
+	countOf[shared] = searchKinds(0).statements().bm25Count
 
 	type searchServer struct {
 		handler    http.Handler
@@ -875,7 +878,7 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 		degraded  bool
 	}
 	every := searchKinds(0).statements()
-	wide, narrow := every.bm25Read[searchBM25Wide], every.bm25Read[searchBM25Narrow]
+	wide, narrow := shared, every.bm25Read[searchBM25Narrow]
 	shapes := []searchShape{
 		{"keyword, keywords only", over("/api/v1/search/results",
 			url.Values{"q": {"lighthouse"}, "keywords_only": {"true"}}), every.keyword, wide, false},
@@ -892,9 +895,16 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 		{"meaning, any word", over("/api/v1/search",
 			url.Values{"q": {anyWordQuery}}), every.meaningEvery, wide, false},
 	}
+	shapes = append(shapes, searchShape{"keyword, shared pass above its cap", direct(searchParameters{
+		text: "lighthouse", keywordsOnly: true, limit: searchDefaultLimit, viewer: everyProjectViewer,
+		bm25PassLimits: searchBM25PassLimits{cap: 1},
+	}), every.keyword, every.bm25Read[searchBM25Wide], false})
 	for set := range searchKinds(sets) {
 		own := set.statements()
 		wide, narrow := own.bm25Read[searchBM25Wide], own.bm25Read[searchBM25Narrow]
+		if set.candidateKinds() == 0 {
+			wide = shared
+		}
 		if set == searchNoKind {
 			every := searchParameters{text: "lighthouse", kinds: set, limit: searchDefaultLimit, viewer: everyProjectViewer}
 			keywords, scoped, joined := every, every, every
