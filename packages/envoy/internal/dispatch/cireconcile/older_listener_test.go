@@ -12,23 +12,24 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/cirecord"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func (h *harness) putOlderListenerRecord(st cistore.State) {
+func (h *harness) putOlderListenerRecord(st cirecord.State) {
 	h.t.Helper()
 	h.putRecordAt(gitHubOwner, gitHubName, fakePull{number: 7, sha: headSHA}, st)
 }
 
 func (h *harness) rewriteAsTheOlderListener() {
 	h.t.Helper()
-	kv, err := h.bus.JS().KeyValue(bus.CIStateBucket)
+	kv, err := h.bus.JS().KeyValue(cievidence.BucketName)
 	if err != nil {
 		h.t.Fatalf("open the CI bucket: %v", err)
 	}
-	key := cistore.Key(gitHubOwner, gitHubName, pullNumber, headSHA)
+	key := cirecord.Key(gitHubOwner, gitHubName, pullNumber, headSHA)
 	testwait.Eventually(h.t, "the older listener's write of the head's record to land", func() bool {
 		entry, err := kv.Get(key)
 		if err != nil {
@@ -53,7 +54,7 @@ func (h *harness) rewriteAsTheOlderListener() {
 			h.t.Fatalf("encode the head's record: %v", err)
 		}
 		_, err = kv.Update(key, value, entry.Revision())
-		if err != nil && !bus.IsCASConflict(err) {
+		if err != nil && !envoybustest.IsCASConflict(err) {
 			h.t.Fatalf("write the head's record as the older listener writes it: %v", err)
 		}
 		return err == nil
@@ -66,11 +67,11 @@ func TestBesideAnOlderListenerAHeadHeldOnARunIsReadAtEachPass(t *testing.T) {
 	advance := h.clockAt(h.ciClock.Now())
 	h.listHead()
 	settlements := h.subscribe()
-	h.putOlderListenerRecord(cistore.State{
-		Checks: map[string]cistore.Check{
+	h.putOlderListenerRecord(cirecord.State{
+		Checks: map[string]cirecord.Check{
 			"deploy": {Name: "deploy", CheckRunID: 1, Status: "in_progress", ObservedAt: "2026-11-05T03:01:00Z"},
 		},
-		Suites:      map[string]cistore.Suite{},
+		Suites:      map[string]cirecord.Suite{},
 		LastEventAt: h.ciClock.Now().UnixMilli(),
 	})
 	h.github.setCheckRuns(gitHubRepository, headSHA, unfinished(checkRun(1, "deploy", "in_progress", "", otherApp, "2026-11-05T03:01:00Z")))
@@ -101,11 +102,11 @@ func TestBesideAnOlderListenerAForkHeadWaitingForApprovalNeitherSettlesNorWaits(
 	advance := h.clockAt(h.ciClock.Now())
 	h.listHead()
 	settlements := h.subscribe()
-	h.putOlderListenerRecord(cistore.State{
-		Checks: map[string]cistore.Check{
+	h.putOlderListenerRecord(cirecord.State{
+		Checks: map[string]cirecord.Check{
 			"lint": {Name: "lint", CheckRunID: 1, Status: "in_progress", ObservedAt: "2026-11-30T05:32:30Z"},
 		},
-		Suites: map[string]cistore.Suite{
+		Suites: map[string]cirecord.Suite{
 			"900": {ID: "900", AppID: strconv.Itoa(githubActionsApp), Status: "completed", Conclusion: "action_required", ObservedAt: "2026-11-30T05:32:05Z"},
 		},
 		LastEventAt: h.ciClock.Now().UnixMilli(),
@@ -175,11 +176,11 @@ func TestBesideAListenerThatMarksRecordsAnUnmarkedHeadWaitsAndNoOpenPullRequestI
 	advance := h.clockAt(h.ciClock.Now())
 	h.besideAListenerThatMarksRecords()
 	h.listHead()
-	h.putOlderListenerRecord(cistore.State{
-		Checks: map[string]cistore.Check{
+	h.putOlderListenerRecord(cirecord.State{
+		Checks: map[string]cirecord.Check{
 			"deploy": {Name: "deploy", CheckRunID: 1, Status: "in_progress", ObservedAt: "2026-11-05T03:01:00Z"},
 		},
-		Suites:      map[string]cistore.Suite{},
+		Suites:      map[string]cirecord.Suite{},
 		LastEventAt: h.ciClock.Now().UnixMilli(),
 	})
 	h.github.setCheckRuns(gitHubRepository, headSHA, unfinished(checkRun(1, "deploy", "in_progress", "", otherApp, "2026-11-05T03:01:00Z")))
@@ -290,11 +291,11 @@ func TestANewProcessBesideABucketWhoseNewestMarkIsOlderThanAnHourReadsEachHeldHe
 	marking := h.ciClock.Now()
 	h.listHead()
 	settlements := h.subscribe()
-	h.putOlderListenerRecord(cistore.State{
-		Checks: map[string]cistore.Check{
+	h.putOlderListenerRecord(cirecord.State{
+		Checks: map[string]cirecord.Check{
 			"deploy": {Name: "deploy", CheckRunID: 1, Status: "in_progress", ObservedAt: "2026-11-05T03:01:00Z"},
 		},
-		Suites:      map[string]cistore.Suite{},
+		Suites:      map[string]cirecord.Suite{},
 		LastEventAt: h.ciClock.Now().UnixMilli(),
 	})
 	h.github.setCheckRuns(gitHubRepository, headSHA, unfinished(checkRun(1, "deploy", "in_progress", "", otherApp, "2026-11-05T03:01:00Z")))
@@ -330,8 +331,8 @@ func TestANewProcessBesideABucketWhoseNewestMarkIsOlderThanAnHourReadsEachHeldHe
 
 type marksUnread struct{ Writer }
 
-func (marksUnread) ReadMarks(context.Context, time.Time, time.Time, cistore.MarksCursor) (cistore.Marks, error) {
-	return cistore.Marks{}, errors.New("the read of the webhook marks passed its bound")
+func (marksUnread) ReadMarks(context.Context, time.Time, time.Time, cirecord.MarksCursor) (cirecord.Marks, error) {
+	return cirecord.Marks{}, errors.New("the read of the webhook marks passed its bound")
 }
 
 func TestAProcessWhoseReadOfTheMarksFailsReadsEachHeldHeadAtEachPassAndClearsNoStamp(t *testing.T) {
@@ -350,11 +351,11 @@ func TestAProcessWhoseReadOfTheMarksFailsReadsEachHeldHeadAtEachPassAndClearsNoS
 
 	h.listHead()
 	settlements := h.subscribe()
-	h.putOlderListenerRecord(cistore.State{
-		Checks: map[string]cistore.Check{
+	h.putOlderListenerRecord(cirecord.State{
+		Checks: map[string]cirecord.Check{
 			"deploy": {Name: "deploy", CheckRunID: 1, Status: "in_progress", ObservedAt: "2026-11-05T03:01:00Z"},
 		},
-		Suites:      map[string]cistore.Suite{},
+		Suites:      map[string]cirecord.Suite{},
 		LastEventAt: h.ciClock.Now().UnixMilli(),
 	})
 	h.github.setCheckRuns(gitHubRepository, headSHA, unfinished(checkRun(1, "deploy", "in_progress", "", otherApp, "2026-11-05T03:01:00Z")))
@@ -489,11 +490,11 @@ func TestAProcessBackFromALeaseGapWhoseReadOfTheMarksFailsClearsNoStamp(t *testi
 	}
 
 	h.listHead()
-	h.putOlderListenerRecord(cistore.State{
-		Checks: map[string]cistore.Check{
+	h.putOlderListenerRecord(cirecord.State{
+		Checks: map[string]cirecord.Check{
 			"deploy": {Name: "deploy", CheckRunID: 1, Status: "in_progress", ObservedAt: "2026-11-05T03:01:00Z"},
 		},
-		Suites:      map[string]cistore.Suite{},
+		Suites:      map[string]cirecord.Suite{},
 		LastEventAt: h.ciClock.Now().UnixMilli(),
 	})
 	h.github.setCheckRuns(gitHubRepository, headSHA, unfinished(checkRun(1, "deploy", "in_progress", "", otherApp, "2026-11-05T03:01:00Z")))
