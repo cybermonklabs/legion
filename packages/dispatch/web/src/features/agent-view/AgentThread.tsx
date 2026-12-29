@@ -102,8 +102,14 @@ import { ErrorBoundary } from "../shell/ErrorBoundary";
 import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import { ActivityPills } from "./ActivityPills";
 import type { Activity } from "./activity";
+import { AgentImagesBlock, AgentImagesPart, AgentImagesSession } from "./agent-images-part";
 import { BackgroundResult } from "./BackgroundResult";
-import { AGENT_EVENT_PART, type AgentEventData, type ToolThreadPart } from "./conversation";
+import {
+  AGENT_EVENT_PART,
+  AGENT_IMAGES_PART,
+  type AgentEventData,
+  type ToolThreadPart,
+} from "./conversation";
 import { readDispatchMarks, turnKey } from "./dispatch-marks";
 import { FittedTextarea } from "./FittedTextarea";
 import { type AttachmentTarget, type LivePlace, useLiveViews } from "./live-views";
@@ -130,7 +136,8 @@ const ToolCall = ({
   result,
   isError,
   title,
-}: ToolCallMessagePartProps & Pick<ToolThreadPart, "title">): ReactNode => {
+  images,
+}: ToolCallMessagePartProps & Pick<ToolThreadPart, "title" | "images">): ReactNode => {
   const [expanded, setExpanded] = useState(false);
   const previewAsk = useAuiState(
     (state) =>
@@ -203,6 +210,7 @@ const ToolCall = ({
               {output}
             </ScrollingText>
           )}
+          {images === undefined ? null : <AgentImagesBlock {...images} />}
         </div>
       ) : null}
     </div>
@@ -268,9 +276,11 @@ function useCorrection(): { deleted: PostDeletion | null; edited: string | undef
   return { deleted: at === undefined ? null : { at, by: by ?? null }, edited };
 }
 
+const PICTURE_PARTS = { by_name: { [AGENT_IMAGES_PART]: AgentImagesPart } };
+
 function CorrectedParts({ deleted }: { deleted: PostDeletion | null }): ReactNode {
   return deleted === null ? (
-    <MessagePrimitive.Parts components={{ Text: MarkdownText }} />
+    <MessagePrimitive.Parts components={{ data: PICTURE_PARTS, Text: MarkdownText }} />
   ) : (
     <DeletedBody deleted={deleted} />
   );
@@ -510,7 +520,12 @@ function AssistantMessage(): ReactNode {
       ) : null}
       <ReasoningTurn.Provider value={reasoningTurn}>
         <MessagePrimitive.Parts
-          components={{ Reasoning, Text: MarkdownText, tools: { Fallback: ToolCall } }}
+          components={{
+            data: PICTURE_PARTS,
+            Reasoning,
+            Text: MarkdownText,
+            tools: { Fallback: ToolCall },
+          }}
         />
       </ReasoningTurn.Provider>
     </div>
@@ -1183,26 +1198,28 @@ export function AgentThread({
     <ThreadPrimitive.Root className="flex min-h-0 flex-1 flex-col">
       <SendControls.Provider value={sends}>
         <SendAgainContext.Provider value={sendAgain === undefined ? null : { ...sendAgain, held }}>
-          <AgentTranscript
-            contentIds={contentIds}
-            earlierIds={earlierIds}
-            earlierTurns={earlierTurns}
-            empty={empty}
-            firstScreenReady={firstScreenReady}
-            front={front}
-            gapControls={gapControls}
-            historyPages={historyPages}
-            initialPlace={initialPlace}
-            lineHold={lineHold}
-            notice={notice}
-            onPlace={onPlace}
-            onViewportClick={phone && typing ? () => inputRef.current?.blur() : undefined}
-            ownSendCount={ownSendCount}
-            replayCount={replayCount}
-            resetKey={resetKey}
-            showRest={showRest}
-            storedPending={storedPending}
-          />
+          <AgentImagesSession.Provider value={sessionId}>
+            <AgentTranscript
+              contentIds={contentIds}
+              earlierIds={earlierIds}
+              earlierTurns={earlierTurns}
+              empty={empty}
+              firstScreenReady={firstScreenReady}
+              front={front}
+              gapControls={gapControls}
+              historyPages={historyPages}
+              initialPlace={initialPlace}
+              lineHold={lineHold}
+              notice={notice}
+              onPlace={onPlace}
+              onViewportClick={phone && typing ? () => inputRef.current?.blur() : undefined}
+              ownSendCount={ownSendCount}
+              replayCount={replayCount}
+              resetKey={resetKey}
+              showRest={showRest}
+              storedPending={storedPending}
+            />
+          </AgentImagesSession.Provider>
         </SendAgainContext.Provider>
       </SendControls.Provider>
       {activity === undefined ? null : (
