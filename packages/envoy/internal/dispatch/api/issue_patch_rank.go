@@ -351,3 +351,21 @@ func spentWindowRefusal(err error, window *renumberWindow) error {
 	}
 	return renumberWindowSpent()
 }
+
+const boardRenumberIssues = "envoy_dispatch_board_renumber_issues"
+
+func registerBoardRenumberIssues(s *server, deps Deps) {
+	if deps.Metrics == nil {
+		return
+	}
+	s.boardRenumberIssues = deps.Metrics.NewHistogram(boardRenumberIssues,
+		"Issues that a committed board move gave new ranks beside the issue it moved, one sample for each move that gave any.",
+		[]float64{1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 4096, 16384})
+}
+
+func (s *server) observeRenumberedRun(rewritten []boardrank.Position) {
+	if s.boardRenumberIssues == nil || len(rewritten) == 0 {
+		return
+	}
+	s.boardRenumberIssues.Observe(float64(len(rewritten)))
+}

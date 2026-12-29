@@ -1140,6 +1140,7 @@ func registerWith(mux RouteMux, lifetime context.Context, deps Deps, registries 
 	s.authSeconds = registerAuthSeconds(deps.Metrics)
 	registerSearchMetrics(s, deps)
 	registerDeliveryAcceptState(s, deps)
+	registerBoardRenumberIssues(s, deps)
 	registerAgentsState(s, deps)
 	s.registerInstruments(deps.Metrics)
 	s.deliveryHub = newDeliveryHub(s, lifetime, hubClockOf{s.clock()})

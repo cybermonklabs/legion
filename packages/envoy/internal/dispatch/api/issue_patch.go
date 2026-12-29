@@ -1534,6 +1534,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (_ 
 	if err := ledger.CommitReading(ctx, call.window.beforeCommit(goingCommit)); err != nil {
 		return issueWriteResult{}, writeIDTaken(err, call.writeID)
 	}
+	s.observeRenumberedRun(rankPlaced.Rewritten)
 	after.LastSeq = appendedIssueLastSeq(key, appended)
 	for index, moved := range movedAbove {
 		movedAbove[index].issue.LastSeq = appendedIssueLastSeq(moved.issue.Key, appended)
