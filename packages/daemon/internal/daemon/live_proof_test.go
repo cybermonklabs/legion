@@ -77,7 +77,16 @@ func newLiveProofWith(t *testing.T, natsURL string, createStream, migrate bool) 
 
 func newLiveProofWithConfig(t *testing.T, cfg config.Config, createStream, migrate bool) liveProof {
 	t.Helper()
-	p := liveProof{t: t, cfg: cfg, board: newLiveDispatch(t, cfg.Project), notices: newNoticeListener(), records: record.NewStore()}
+	js := workflowJetStream(t, cfg.NatsURLs[0])
+	if createStream {
+		testnats.CreateStream(t, js, jetstream.StreamConfig{Name: "ENVOY_NOTIFICATIONS", Subjects: []string{"notifications.>"}})
+	}
+	return newLiveProofThrough(t, cfg, js, migrate)
+}
+
+func newLiveProofThrough(t *testing.T, cfg config.Config, js jetstream.JetStream, migrate bool) liveProof {
+	t.Helper()
+	p := liveProof{t: t, cfg: cfg, js: js, board: newLiveDispatch(t, cfg.Project), notices: newNoticeListener(), records: record.NewStore()}
 	p.cfg.DispatchURL = p.board.url
 	envoyServer := httptest.NewServer(p.notices)
 	t.Cleanup(envoyServer.Close)
@@ -86,10 +95,6 @@ func newLiveProofWithConfig(t *testing.T, cfg config.Config, createStream, migra
 	var err error
 	if p.project, err = claim.ProjectToken(cfg.Project); err != nil {
 		t.Fatal(err)
-	}
-	p.js = workflowJetStream(t, cfg.NatsURLs[0])
-	if createStream {
-		testnats.CreateStream(t, p.js, jetstream.StreamConfig{Name: "ENVOY_NOTIFICATIONS", Subjects: []string{"notifications.>"}})
 	}
 	ctx := context.Background()
 	if p.st, err = testpg.OpenStore(ctx, p.cfg.PostgresDSN); err != nil {

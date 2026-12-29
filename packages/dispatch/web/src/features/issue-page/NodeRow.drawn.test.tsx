@@ -2553,10 +2553,10 @@ test("a row whose reference takes its name after it is measured is measured agai
     try {
       await measureNearWords(near);
       const words = () => row.container.querySelector<HTMLElement>("[data-node-words]");
-      expect(words()?.textContent, "the address was not drawn as written").toContain(address);
+      expect(words()?.textContent).toContain(`Read ${NODE_TYPE_NAMES.document} first.`);
       expect(
         row.container.querySelector("[data-node-more]"),
-        "the words written were cut"
+        "the words were cut before the name came"
       ).toBeNull();
       const frames: FrameRequestCallback[] = [];
       const frame = spyOn(window, "requestAnimationFrame").mockImplementation((callback) => {

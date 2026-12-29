@@ -347,6 +347,40 @@ test("a control the reader pressed, replaced by a loading line, hands the focus 
   }
 });
 
+test("a control the reader pressed, removed just before the box around it, hands the focus to the nearest control that stays", async () => {
+  const restore = chromiumLayout();
+  let draw: (step: "drawn" | "empty" | "gone") => void = () => undefined;
+  const box = drawBox<"drawn" | "empty" | "gone">(true, "drawn", (step, set) => {
+    draw = set;
+    return (
+      <>
+        <button data-top={100} type="button">
+          Collapse
+        </button>
+        {step === "gone" ? null : (
+          <div data-top={140}>
+            {step === "drawn" ? (
+              <button data-top={140} type="button">
+                Show more
+              </button>
+            ) : null}
+          </div>
+        )}
+        <p data-top={170}>3 more turns</p>
+      </>
+    );
+  });
+  try {
+    await take(screen.getByRole("button", { name: "Show more" }), "key");
+    act(() => draw("empty"));
+    act(() => draw("gone"));
+    await waitFor(() => expect(focusName()).toBe("Collapse"));
+  } finally {
+    box.unmount();
+    restore();
+  }
+});
+
 test("a control removed with no press of the reader's leaves the focus on the page's body", async () => {
   const restore = chromiumLayout();
   try {

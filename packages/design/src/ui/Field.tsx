@@ -24,7 +24,7 @@ function useFieldControl(): FieldControl {
 }
 
 const CONTROL_LOOK =
-  "w-full rounded-md border border-border-strong bg-bg px-2 text-sm text-text placeholder:text-text-muted aria-invalid:border-danger focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus";
+  "w-full rounded-md border border-border-strong bg-bg px-2 text-sm text-text placeholder:text-empty-state aria-invalid:border-danger focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus";
 
 export function Label({
   htmlFor,
@@ -58,31 +58,42 @@ export function ErrorText({ id, children }: { readonly id: string; readonly chil
 
 export function Field({
   label,
+  labelHidden = false,
   description,
   error,
+  describedBy,
   children,
 }: {
   readonly label: string;
+  readonly labelHidden?: boolean;
   readonly description?: string;
   readonly error?: string;
+  readonly describedBy?: string;
   readonly children: ReactNode;
 }) {
   const id = useId();
   const descriptionId = `${id}-description`;
   const errorId = `${id}-error`;
-  const describedBy = [
+  const describedByIds = [
     description === undefined ? undefined : descriptionId,
     error === undefined ? undefined : errorId,
+    describedBy,
   ]
     .filter((part) => part !== undefined)
     .join(" ");
   return (
-    <div className="flex min-w-0 flex-col gap-1">
-      <Label htmlFor={id}>{label}</Label>
+    <div className={`flex min-w-0 flex-col gap-1 ${labelHidden ? "relative" : ""}`}>
+      {labelHidden ? (
+        <label className="sr-only" htmlFor={id}>
+          {label}
+        </label>
+      ) : (
+        <Label htmlFor={id}>{label}</Label>
+      )}
       <FieldContext.Provider
         value={{
           id,
-          describedBy: describedBy === "" ? undefined : describedBy,
+          describedBy: describedByIds === "" ? undefined : describedByIds,
           invalid: error !== undefined,
         }}
       >
@@ -101,6 +112,7 @@ export type InputProps = Omit<
   "aria-describedby" | "aria-invalid" | "children" | "className" | "id" | "style" | "type"
 > & {
   readonly type?: "text" | "search" | "email" | "url" | "number" | "date" | "password";
+  readonly mono?: boolean;
 };
 
 function assign<T>(ref: Ref<T> | undefined, node: T | null): void {
@@ -108,7 +120,7 @@ function assign<T>(ref: Ref<T> | undefined, node: T | null): void {
   else if (ref !== null && ref !== undefined) ref.current = node;
 }
 
-export function Input({ type = "text", ref, ...props }: InputProps) {
+export function Input({ type = "text", mono = false, ref, ...props }: InputProps) {
   const { id, describedBy, invalid } = useFieldControl();
   const input = useRef<HTMLInputElement | null>(null);
   return (
@@ -125,7 +137,7 @@ export function Input({ type = "text", ref, ...props }: InputProps) {
         {...props}
         aria-describedby={describedBy}
         aria-invalid={invalid || undefined}
-        className={`relative ${CONTROL_FACE} ${CONTROL_LOOK}`}
+        className={`relative ${CONTROL_FACE} ${CONTROL_LOOK} text-ellipsis ${mono ? "font-mono" : ""}`}
         id={id}
         ref={(node) => {
           input.current = node;
@@ -140,16 +152,18 @@ export function Input({ type = "text", ref, ...props }: InputProps) {
 export type TextareaProps = Omit<
   ComponentPropsWithRef<"textarea">,
   "aria-describedby" | "aria-invalid" | "children" | "className" | "id" | "style"
->;
+> & {
+  readonly mono?: boolean;
+};
 
-export function Textarea({ rows = 3, ...props }: TextareaProps) {
+export function Textarea({ rows = 3, mono = false, ...props }: TextareaProps) {
   const { id, describedBy, invalid } = useFieldControl();
   return (
     <textarea
       {...props}
       aria-describedby={describedBy}
       aria-invalid={invalid || undefined}
-      className={`${CONTROL_LOOK} block py-1`}
+      className={`${CONTROL_LOOK} block py-1 ${mono ? "font-mono" : ""}`}
       id={id}
       rows={rows}
     />
