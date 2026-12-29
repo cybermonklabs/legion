@@ -36,8 +36,11 @@ func TestAnAcceptedRunReportRejudgesItsHandoffBeforeCommitting(t *testing.T) {
 		Summary: "A schema-dependent report", Commit: headCommit, Body: string(body),
 	}}
 	response := rig.serve(worker.Broker.presenting(t, http.MethodPut, runPath+"/report", worker.Token, submission))
-	if response.Code < 400 || response.Code >= 500 {
-		t.Fatalf("report=%d %s, want the installed schema's handoff refusal", response.Code, response.Body.String())
+	if response.Code != http.StatusBadRequest || decodeBody[struct{ Code string `json:"code"` }](t, response).Code != "DECISION_BLOCK_IN_BODY" {
+		t.Fatalf("report=%d %s, want 400 DECISION_BLOCK_IN_BODY", response.Code, response.Body.String())
+	}
+	if !pmdoc.TypeWaitsOnPerson("ask") {
+		t.Fatal("the report never reached its schema-dependent transaction commit")
 	}
 	var handoffs, receipts int
 	if err := rig.database.Pool.QueryRow(context.Background(), `select
