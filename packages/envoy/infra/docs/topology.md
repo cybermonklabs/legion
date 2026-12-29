@@ -4,7 +4,7 @@
 
 `envoy-infra topology apply` makes the stores in `topology.Declared()` and compares
 existing stores with their declared settings.
-The table contains the key-value buckets `envoy_listener`, `legion_tasks`, `envoy_private_projects` and `envoy_privacy_answer`, `ENVOY_MEASURE`, `ENVOY_CI_EVENTS` with `clickhouse-ci`, `ENVOY_CI_COPIES` with `dispatch-ci`, and `ENVOY_CI_RECEIPTS` with `dispatch-ci-receipts`.
+The table contains the key-value buckets `envoy_listener`, `legion_tasks`, `envoy_private_projects`, `envoy_privacy_answer` and `envoy_waiting_items`, `ENVOY_MEASURE`, `ENVOY_CI_EVENTS` with `clickhouse-ci`, `ENVOY_CI_COPIES` with `dispatch-ci`, and `ENVOY_CI_RECEIPTS` with `dispatch-ci-receipts`.
 It also contains `ENVOY_INTAKE_DELIVERIES` with `envoy-intake-github` and `envoy-intake-slack`, and the object store `envoy_intake_bodies`.
 Apply these intake rows before starting the [webhook intake receiver](../../cmd/intake-receiver/README.md).
 After them come the buckets `envoy_merge_state` and `envoy_webhook_redelivery`, and `KV_envoy_presence`, the stream of the bucket `envoy_presence`.
@@ -28,6 +28,48 @@ Of all grants, only Dispatch's publishes that key, and every listener's grant re
 Before the hub is split into accounts, a listener or a host user can have the server store a value there: see [Dispatch session-access service](nats-permissions.md#dispatch-session-access-service).
 It is separate from `envoy_private_projects`, whose sync deletes each key that names no private project.
 [Stored privacy answer](../../deploy/README.md#stored-privacy-answer) says when to apply it.
+
+## Waiting items
+
+`envoy_waiting_items` holds items whose receivers a listener cannot judge while a session-access answer is missing.
+No listener in this build uses it.
+Its backing stream, `KV_envoy_waiting_items`, captures `$KV.envoy_waiting_items.>`, with one message per subject.
+It uses limits retention, file storage and three replicas, like its neighbouring stores.
+It has no age limit and a byte limit of 4 GiB (`4294967296`).
+At the measured notification rate of 16,823 bytes a second, that is about three days of the whole stream's traffic.
+Actual capacity depends on the stored envelopes, keys and headers.
+The byte limit bounds disk use, not how long an item may wait.
+
+The stream refuses new messages when full, and refuses another message on an occupied subject even without a create header.
+It never evicts an older item to admit a new one.
+Rollups, stream purges, per-message expiry and direct gets are disabled.
+Deleting one message by sequence is allowed.
+An acknowledgement of the source item must follow a confirmed store, never precede it.
+A full store is a delivery incident: restore access answers and let the listener drain it.
+Do not purge it to silence the alarm.
+
+The listener opens the existing bucket and uses `Create` with a deterministic opaque key for each item and receiver.
+A repeat returns `nats.ErrKeyExists` without replacing the item.
+An occupied key cannot be changed with `Put` or `Update`.
+Read with `Get`, which uses the stream leader because direct gets are disabled.
+List subjects with `STREAM.INFO` and a subject filter, reading every page.
+Delete with `STREAM.MSG.DELETE` at the entry's revision.
+Do not use KV `Delete` or `Purge`: those write markers or rollups rather than physically deleting the item.
+The key contains no person, project or item text, since a metadata reader can list it.
+Use the dedicated [waiting-items reply prefix](nats-permissions.md#waiting-items-store) for every request.
+
+At the first account-layout step the stream sits in `JETSTREAM`.
+At containment it sits in `STORE`.
+`CLIENTS` imports its key publishes, info, leader reads and single-message deletes under their original subjects.
+The listener's grant adds no consumer, direct-get or stream-management permission.
+
+Before applying, compare `envoy-infra topology list --json`'s `fileStore` with each server's available JetStream file store.
+This row adds 4 GiB per replica, plus the topology calculator's ten percent allowance.
+Grow the deployment's file-store limit and disks first when needed.
+Three replicas require three servers.
+See [waiting-items monitoring](nats-hub.md#waiting-items-monitoring) and the [rollout order](../../deploy/README.md#waiting-items-store).
+
+## CI event stores
 
 `ENVOY_CI_EVENTS` carries workflow events for ClickHouse: it captures `notifications.ci.>`, where the webhook
 listener stores each GitHub `workflow_job` delivery on `notifications.ci.<owner>.<repo>.workflow_job`

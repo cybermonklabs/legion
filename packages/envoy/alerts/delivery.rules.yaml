@@ -48,3 +48,30 @@ rules:
       seconds:
         value: 120
         reason: The 2 minutes in which the probe may send nothing. The 10-minute range keeps the samples from before a failed scrape, the absent clause fires for a probe whose process ended, and a probe whose sends the listener refuses has no accepted send, so it fires too.
+
+  - name: envoy_waiting_items_near_full
+    summary: The waiting-items store has used more than 70 percent of its byte limit.
+    expr: max(envoy_waiting_items_bytes / envoy_waiting_items_limit_bytes) > ${fraction}
+    for: 0s
+    params:
+      fraction:
+        value: 0.7
+        reason: Thirty percent remains for waiting items while operators restore session-access answers; full stores refuse new items.
+
+  - name: envoy_waiting_items_old
+    summary: The oldest item has waited for a session-access answer for more than an hour.
+    expr: max(envoy_waiting_items_oldest_age_seconds) > ${seconds}
+    for: 0s
+    params:
+      seconds:
+        value: 3600
+        reason: Items leave as soon as their access answer returns; an hour in this store requires an operator to restore that answer.
+
+  - name: envoy_waiting_items_unreadable
+    summary: No hub server reports readable waiting-items metadata.
+    expr: max(envoy_waiting_items_metadata_present) < ${copies} or absent(envoy_waiting_items_metadata_present)
+    for: 5m
+    params:
+      copies:
+        value: 1
+        reason: The stream leader alone reports values; five minutes without one exceeds an ordinary leader election.
