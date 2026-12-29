@@ -597,8 +597,9 @@ and does not register.
   (`src/codex/codex-tool-kinds.ts`), a command's exit code and a patch's hunks. The end time is the
   record's, else the time of the result's own row, as for a rollout in legacy history, which writes
   no such record. A result that the live view drew before Codex wrote the call's record keeps its
-  row's end time and no exit code, live, in replays and on pages, except that a failed command's
-  result is drawn again with the record's end time and exit code.
+  row's end time and has no exit code while the host holds that row, for its replays and newest
+  pages; a page read from the rollout has both, and a failed command's result is drawn again with
+  both.
   Codex writes the start time only when the call ends, so it shows in replays and pages, not in the
   live frame of the call. The live view keeps these facts for the newest 16,384 calls, and the
   hunks and plan changes for the newest 256 patches and plan updates. A subagent's pages read
