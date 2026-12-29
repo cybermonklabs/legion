@@ -92,6 +92,7 @@ from go_build_tags import compiled, compiled_files  # noqa: E402
 GOOS, GOARCH = "linux", "amd64"
 PLUGIN_PACK_FILE = Path("packages/daemon/internal/daemon/agentmodels_omp_test.go")
 PLUGIN_PACK_TARGET = "//packages/daemon/internal/daemon:daemon_plugin_pack_test"
+SHARD_PARTITION_CHECK = "//bazel/go:shard-partition-check.sh"
 TELEMETRY_PACKAGE = "packages/envoy/internal/dispatch/telemetry"
 TELEMETRY_MEMORY_MB = 1500
 TELEMETRY_MEMORY_TAG = f"resources:memory:{TELEMETRY_MEMORY_MB}"
@@ -958,7 +959,8 @@ def go_tests(saved=None, *, graph=None) -> dict:
         package = label[2:].partition(":")[0]
         attributes = attributes_of(rule)
 
-        if "//bazel/go:shard-partition-check.sh" in strings(attributes, "srcs"):
+        srcs = strings(attributes, "srcs")
+        if SHARD_PARTITION_CHECK in srcs:
             continue
         tags = strings(attributes, "tags")
         if (label.startswith(f"//{TELEMETRY_PACKAGE}:telemetry_containers_")
@@ -972,7 +974,7 @@ def go_tests(saved=None, *, graph=None) -> dict:
             test = GoTest(package, strings(attributes, "args"),
                           attributes.get("race", {}).get("stringValue") == "on", None,
                           bazel_patterns.built_gotags(strings(attributes, "gotags")),
-                          tuple(strings(attributes, "srcs")))
+                          tuple(srcs))
             if "ci-inner" in tags or label in held_by_hand:
                 inners[label] = test
             else:
@@ -986,9 +988,13 @@ def go_tests(saved=None, *, graph=None) -> dict:
             services.append((label, package, kind, strings(attributes, "args"), strings(attributes, "data")))
         elif rule.get("ruleClass") == "sh_test" or label in by_hand:
             env = env_of(attributes)
+            variable = LABEL_VARIABLE.fullmatch(env.get("LEGION_WRAPPED_TEST", ""))
+            wrapped_label = absolute(variable.group(1), package) if variable else None
+            if wrapped_label == SHARD_PARTITION_CHECK and "//bazel/tools:with-tools.sh" in srcs:
+                continue
             wrappers.append((label, package, strings(attributes, "args"), strings(attributes, "data"),
-                             env.get("LEGION_WRAPPED_TEST", ""), env.get("MODELS_GO_TEST_BINARY")))
-    for label, package, args, data, wrapped, model_binary in wrappers:
+                             wrapped_label, env.get("MODELS_GO_TEST_BINARY")))
+    for label, package, args, data, wrapped_label, model_binary in wrappers:
         if label in internal:
             continue
         held = [item for item in data if item in inners]
@@ -1002,9 +1008,7 @@ def go_tests(saved=None, *, graph=None) -> dict:
                  for at, word in enumerate(args)
                  if (variable := LABEL_VARIABLE.fullmatch(word))
                  and (target := absolute(variable.group(1), package)) in held]
-        variable = LABEL_VARIABLE.fullmatch(wrapped)
-        in_env = absolute(variable.group(1), package) if variable else None
-        in_env = in_env if in_env in held else None
+        in_env = wrapped_label if wrapped_label in held else None
         if len(named) + bool(in_env) != 1:
             how = ("in no $(rootpath ...) and its env in no LEGION_WRAPPED_TEST" if not named and not in_env
                    else "in more than one $(rootpath ...)" if len(named) > 1
