@@ -10,6 +10,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -158,24 +159,79 @@ func TestReviewTheNamedReadTakesTheParentsFailureOverTheForksSuccess(t *testing.
 		{"ci_repo names the parent", ` ci_repo="` + matrixParent + `"`},
 		{"no ci_repo", ""},
 	} {
-		for _, holder := range matrixHolders[:2] {
-			t.Run(scope.name+"/"+holder.name, func(t *testing.T) {
-				t.Parallel()
-				r := newParentMatrixRig(t, checkStatesBlock("pa", ciCheckOrdinary+` ci_check="`+checkStatesJob+`"`+scope.attributes, "CI builds the server."))
-				r.seedParentHead(t, matrixShapes[0], holder)
-				r.ci.webhook(matrixParent, eachHeadH1, checkStatesJob, 901, "completed", "failure", ciRunCompletedAt)
-				r.ci.webhook(matrixFork, eachHeadH1, checkStatesJob, 902, "completed", "success", ciRunCompletedAt)
-				unnamed := checkOf(t, readResults(t, r.route, r.issue), "pa").PassStands
-				named := checkOf(t, readResultsAt(t, r.route, r.issue, eachHeadH1), "pa").PassStands
-				t.Logf("unnamed %+v", unnamed)
-				t.Logf("named   %+v", named)
-				if unnamed.Answer != model.PassStandsNo {
-					t.Errorf("control: the read naming no commit stands %q, want no on the parent's failed job", unnamed.Answer)
-				}
-				if named.Answer != model.PassStandsNo || slices.Contains(named.Roles, ciResultRole) {
-					t.Errorf("the read naming the head stands %q with roles %v, want no on the parent's failed job", named.Answer, named.Roles)
-				}
-			})
+		for _, branch := range []struct {
+			name, attributes, unnamedReason string
+		}{
+			{"applicable branch", "", ""},
+			{"another branch", ` branches="release/other"`, model.ReasonNoPullRequestOnBranches},
+		} {
+			for _, holder := range matrixHolders[:2] {
+				t.Run(scope.name+"/"+branch.name+"/"+holder.name, func(t *testing.T) {
+					t.Parallel()
+					attributes := ciCheckOrdinary + ` ci_check="` + checkStatesJob + `"` + scope.attributes + branch.attributes
+					r := newParentMatrixRig(t, checkStatesBlock("pa", attributes, "CI builds the server."))
+					r.seedParentHead(t, matrixShapes[0], holder)
+					r.ci.webhook(matrixParent, eachHeadH1, checkStatesJob, 901, "completed", "failure", ciRunCompletedAt)
+					r.ci.webhook(matrixFork, eachHeadH1, checkStatesJob, 902, "completed", "success", ciRunCompletedAt)
+					unnamed := checkOf(t, readResults(t, r.route, r.issue), "pa").PassStands
+					named := checkOf(t, readResultsAt(t, r.route, r.issue, eachHeadH1), "pa")
+					if unnamed.Answer != model.PassStandsNo ||
+						branch.unnamedReason != "" && unnamed.Reason != branch.unnamedReason {
+						t.Errorf("control: the read naming no commit stands %+v, want no with reason %q", unnamed, branch.unnamedReason)
+					}
+					if named.PassStands.Answer != model.PassStandsNo || slices.Contains(named.PassStands.Roles, ciResultRole) ||
+						named.CI == nil || named.CI.State != model.CIStateFail || named.CI.Result != "ci-run:901" {
+						t.Errorf("the read naming the head stands %+v with CI %+v, want no on the parent's failed run 901", named.PassStands, named.CI)
+					}
+				})
+			}
+		}
+	}
+}
+
+func TestTheGatesReadAtAPriorCommitKeepsTheBranchFilter(t *testing.T) {
+	t.Parallel()
+	const attributes = ciCheckOrdinary + ` ci_check="` + checkStatesJob + `" ci_repo="` + matrixParent + `"`
+	verification := checkStatesBlock("excluded", attributes+` branches="release/other"`, "CI builds the other branch.") + "\n" +
+		checkStatesBlock("applies", attributes+` branches="`+matrixFork+`:fix"`, "CI builds the fix branch.")
+	r := newParentMatrixRig(t, verification)
+	r.seedParentHead(t, matrixShapes[0], matrixHolders[0])
+	r.ci.webhook(matrixParent, eachHeadH1, checkStatesJob, 901, "completed", "failure", ciRunCompletedAt)
+	control := checkOf(t, readResultsAt(t, r.route, r.issue, eachHeadH1), "excluded").CI
+	if control == nil || control.State != model.CIStateFail || control.Result != "ci-run:901" {
+		t.Fatalf("the named results route answers CI %+v, want the parent's failed run 901", control)
+	}
+	body, _, err := r.served.readIssueChecks(t.Context(), r.issue, eachHeadH1, false, &ciGate{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	results := issueResults{Checks: body.Checks}
+	ci := checkOf(t, results, "excluded").CI
+	if ci == nil || ci.State != model.CIStateUnread || ci.Result != "" {
+		t.Errorf("the gate's prior-commit read answers CI %+v, want unread with no run from the excluded branch", ci)
+	}
+	applies := checkOf(t, results, "applies").CI
+	if applies == nil || applies.State != model.CIStateFail || applies.Result != "ci-run:901" {
+		t.Errorf("the gate's prior-commit read on the applicable branch answers CI %+v, want the parent's failed run 901", applies)
+	}
+}
+
+func TestScopedCIRecordDoesNotFallBackToAnotherRepository(t *testing.T) {
+	t.Parallel()
+	head := delivery.NewestHead{Repo: matrixFork, Number: 70, HeadSHA: eachHeadH1}
+	for _, tc := range []struct{ scope, want string }{
+		{matrixParent, ""},
+		{matrixFork, matrixFork},
+		{"", matrixFork},
+	} {
+		records := ciRecordHeads{reader: &comparisonReader{}, rowsRead: true}
+		got, err := records.of(t.Context(), head, tc.scope, displaymodel.CheckBlock{})
+		if err != nil || got.Repo != tc.want {
+			t.Errorf("no candidate with ci_repo %q: repository %q, err=%v, want %q", tc.scope, got.Repo, err, tc.want)
+		}
+		direct := ciRecordHead(head, tc.scope, []delivery.NewestHead{head}, nil, nil, nil)
+		if direct.Repo != tc.want {
+			t.Errorf("nonmatching candidate with ci_repo %q: repository %q, want %q", tc.scope, direct.Repo, tc.want)
 		}
 	}
 }

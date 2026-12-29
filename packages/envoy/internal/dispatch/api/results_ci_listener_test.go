@@ -393,6 +393,31 @@ func TestVerifiedCIAbsenceRecordsWithoutARolloutSetting(t *testing.T) {
 	}
 }
 
+func TestOwnRepositoryCIAbsenceStandsAtAReplacedHead(t *testing.T) {
+	t.Parallel()
+	const repo = "acme/widgets"
+	state := cistore.State{Owner: "acme", Repo: "widgets", Number: "70", SHA: headCommit, RunsWhole: true}
+	state.SettledHash = state.Hash()
+	record := &listenerBridgeFixture{}
+	record.set(state, true, nil)
+	handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{ciRecords: record, stagedCI: true})
+	issue := issueInRepository(t, handler, "CIREADY", repo, "Keep a verified result at the replaced head")
+	writeHeadOf(t, database, repo, 70, issue.Key, prEventOf("opened", headCommit, 0))
+	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
+		ciCheckBlock("fixture", `negative_control="Make the fixture fail." ci_check="runme" ci_repo="`+repo+`"`))
+	holdRole(t, handler, issue.Key, "tester", "ses-tester")
+	response := recordResult(t, handler, issue.Key, resultBody("fixture", "pass", headCommit, map[string]any{"role": "tester"}))
+	if response.Code != http.StatusCreated {
+		t.Fatalf("record the verified absent job: %d %s, want 201", response.Code, response.Body.String())
+	}
+	id := decodeBody[recordedResult](t, response).Result.ID
+	writeHeadOf(t, database, repo, 70, issue.Key, pushOf(headCommit, newHeadCommit, 1))
+	standing := checkOf(t, readResultsAt(t, handler, issue.Key, headCommit), "fixture").PassStands
+	if standing.Answer != model.PassStandsYes || !slices.Contains(standing.Results, id) {
+		t.Errorf("standing at the replaced head: %+v, want yes on result %s", standing, id)
+	}
+}
+
 func TestOrdinaryResultRetryDoesNotKeepTheAbandonedCICommitRepository(t *testing.T) {
 	t.Parallel()
 	const repo, block = "acme/widgets", "retry"

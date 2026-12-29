@@ -995,6 +995,74 @@ func TestStoredForkInputsDoNotRestoreCreditAfterADifferentRepositoryID(t *testin
 	}
 }
 
+func TestTheStoredPassKeepsOwnCreditWithAnUnknownIDAndClearsARefusedParent(t *testing.T) {
+	t.Parallel()
+	r := newWriterRig(t, true)
+	ownIssue := seedHeadIssue(t, r.ctx, r.pool, 78)
+	own := writerPull{repo: forkRepo, number: 772, headRef: "legion/" + ownIssue, title: ownIssue + ": the work"}
+	r.storedPassRow(own, &own.repo, writerSeed{headRepo: own.repo, issue: ownIssue}, &ownIssue)
+
+	parent := r.serve(writerPull{number: 1504, headRepo: forkRepo, headID: writerOtherID, headRef: "legion/" + r.issue, state: "closed"})
+	r.storedPassRow(parent, &parent.headRepo, writerSeed{headRepo: forkRepo, headRepoID: writerForkID, issue: r.issue}, &r.issue)
+	r.fake.handle(fmt.Sprintf("GET /repos/%s/pulls/%d", parent.repo, parent.number), func(w http.ResponseWriter, _ *http.Request) {
+		payload := parent.json()
+		payload["merged"], payload["merged_at"], payload["merge_commit_sha"] = true, writerReadAt, parent.sha()
+		mustEncode(t, w, payload)
+	})
+	if err := ForgetAttributionInputs(r.ctx, r.pool, parent.repo, parent.number); err != nil {
+		t.Fatal(err)
+	}
+	var requests atomic.Int64
+	client := newAppClient(t, githubtest.Spec{Record: func(*http.Request) { requests.Add(1) }, Handle: r.fake.mux.ServeHTTP})
+	if err := NewReconcile(r.pool, client, events.NewBroker(), NewAttributor()).reconcileAttributionInputs(r.ctx); err != nil {
+		t.Fatalf("refresh the parent's attribution inputs: %v", err)
+	}
+	before := requests.Load()
+	if before == 0 {
+		t.Fatal("the parent input refresh made no GitHub request")
+	}
+	stored, err := storedHeadOf(r.ctx, r.pool, parent.repo, parent.number)
+	if err != nil || stored.name != forkRepo || stored.id != writerForkID || stored.refusedID != writerOtherID {
+		t.Fatalf("the parent has head repository %q, verified ID %d, refused ID %d, error %v; want %q, %d, %d", stored.name, stored.id, stored.refusedID, err, forkRepo, writerForkID, writerOtherID)
+	}
+	var storedAttributionRepo string
+	if err := r.pool.QueryRow(r.ctx, `
+		update delivery_pull_requests set attribution_head_repo = $3
+		where repo = $1 and number = $2 returning attribution_head_repo`,
+		parent.repo, parent.number, parent.repo).Scan(&storedAttributionRepo); err != nil || storedAttributionRepo != parent.repo {
+		t.Fatalf("the legacy delivery row names %q, error %v; want %s", storedAttributionRepo, err, parent.repo)
+	}
+
+	checkCredits := func(p writerPull, want *string, wantChecked bool) {
+		t.Helper()
+		var head, delivery *string
+		var checked bool
+		if err := r.pool.QueryRow(r.ctx, `
+			select h.issue_key, d.issue_key, d.attribution_checked_at is not null
+			from pull_request_heads h join delivery_pull_requests d using (repo, number)
+			where h.repo = $1 and h.number = $2`, p.repo, p.number).Scan(&head, &delivery, &checked); err != nil {
+			t.Fatalf("read both rows for %s: %v", p.key(), err)
+		}
+		if checked != wantChecked {
+			t.Errorf("%s checked by the stored pass = %t, want %t", p.key(), checked, wantChecked)
+		}
+		if !sameText(head, want) || !sameText(delivery, want) {
+			t.Errorf("%s (checked = %t) has head credit %q and delivery credit %q, want %q on both rows",
+				p.key(), checked, creditedTo(head), creditedTo(delivery), creditedTo(want))
+		}
+	}
+	checkCredits(own, &ownIssue, false)
+	checkCredits(parent, &r.issue, false)
+
+	r.storedPass()
+
+	checkCredits(parent, nil, true)
+	checkCredits(own, &ownIssue, true)
+	if reads := requests.Load() - before; reads != 0 {
+		t.Errorf("the stored pass made %d GitHub requests, want none", reads)
+	}
+}
+
 func TestAnAttributionInputReadRecordsADifferentHeadRepositoryID(t *testing.T) {
 	t.Parallel()
 	r := newWriterRig(t, true)

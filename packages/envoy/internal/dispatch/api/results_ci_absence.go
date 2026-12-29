@@ -120,7 +120,11 @@ func (s *server) resultCISubject(ctx context.Context, check resolvedCheck, sha s
 		candidates, _, _ := ciRecordCandidates(checkStateHead{repo: subject.repo, sha: subject.head, pullRequests: subject.pullRequests})
 		hasFact = listenerCIFacts(ctx, s.deps.Store.Pool, candidates)
 	}
-	return *subject, ciRecordSubject(*subject, scope, hasFact), nil
+	record = ciRecordSubject(*subject, scope, hasFact)
+	if record.repo == "" {
+		return checkStateSubject{}, checkStateSubject{}, refused(ciScopedRecordMissing)
+	}
+	return *subject, record, nil
 }
 
 // ciTestedSubject is the subject at sha that names says a CI-absent result names, or nil; two such
@@ -453,7 +457,7 @@ func eventBridgeCIAnswer(ctx context.Context, pool *store.Pool, verified bool, s
 }
 
 func bridgeCIAnswer(ctx context.Context, pool *store.Pool, bucket headCIRecords, check displaymodel.CheckBlock,
-	name string, at delivery.NewestHead, record string, ciMap cichecks.Map, keepExpired, rememberCI bool, supersessions *ciSupersessionReads, words lineWords, unreadCase string,
+	name string, at, record delivery.NewestHead, ciMap cichecks.Map, keepExpired, rememberCI bool, supersessions *ciSupersessionReads, words lineWords, unreadCase string,
 ) (checkStateCI, error) {
 	if bucket.readFailed {
 		unreadCase = ciCaseReadFailed
@@ -468,7 +472,7 @@ func bridgeCIAnswer(ctx context.Context, pool *store.Pool, bucket headCIRecords,
 		}
 		return checkStateCI{}, nil
 	}
-	selected, runs, problem := bucket.selection(ciMap, name, !keepExpired, at)
+	selected, runs, problem := bucket.selection(ciMap, name, !keepExpired, record)
 	if problem != "" && (eventSelectionAbsent(selected) || selected.Case == cichecks.CaseReadFailed ||
 		selected.Case == "" && selected.Conclusion != "" && delivery.ProofOfCheckRun(selected.Conclusion).Verdict != model.CIStateFail) {
 		answer := bridgeUnreadCase(check, name, at, problem, words, unreadCase)
@@ -477,7 +481,7 @@ func bridgeCIAnswer(ctx context.Context, pool *store.Pool, bucket headCIRecords,
 		}
 		return answer, nil
 	}
-	answer, err := eventBridgeCIAnswer(ctx, pool, bucket.settled, selected, runs, check, name, at, record, rememberCI, supersessions, words, unreadCase)
+	answer, err := eventBridgeCIAnswer(ctx, pool, bucket.settled, selected, runs, check, name, at, record.CommitRepo(), rememberCI, supersessions, words, unreadCase)
 	if selected.Case == cichecks.CaseAmbiguous && selected.AttemptsUnrecorded {
 		answer.cannotDecide = selected
 	}
@@ -538,26 +542,23 @@ func (h checkStateHead) recordAt(record string) checkStateHead {
 
 // readBridgeCIAt is the CI answer of check at head, whose CI-absent result Dispatch verifies against
 // subject, the head as the record the check reads holds it (checkStateHead.recordAt).
-func (s *server) readBridgeCIAt(ctx context.Context, cache map[ciHeadKey]headCIRecords, subject checkStateHead, at ciAtHead,
-	check displaymodel.CheckBlock, name string, head delivery.NewestHead, listed bool, supersessions *ciSupersessionReads, words lineWords, unreadCase string,
+func (s *server) readBridgeCIAt(ctx context.Context, subject checkStateHead, at *ciAtHead,
+	check displaymodel.CheckBlock, name string, head, record delivery.NewestHead, listed bool, supersessions *ciSupersessionReads, words lineWords, unreadCase string,
 ) (checkStateCI, error) {
-	key := ciHeadKeyOf(subject.repo, subject.sha)
-	bucket, held := cache[key]
-	if !held {
-		if at.bucket != nil {
-			bucket = *at.bucket
-		} else {
-			bucket = readHeadCIRecords(ctx, s.deps.CIRecords, subject)
-		}
-		cache[key] = bucket
+	if at.bucket == nil {
+		bucket := readHeadCIRecords(ctx, s.deps.CIRecords, subject)
+		at.bucket = &bucket
 	}
 	if listed && !cichecks.IsWholeSuiteJob(name) {
 		selected := at.answers[name]
 		if !eventSelectionAbsent(selected) || !selected.AbsenceEligible {
-			return eventBridgeCIAnswer(ctx, s.deps.Store.Pool, false, selected, at.read.byID, check, name, head, subject.repo, false, supersessions, words, unreadCase)
+			return eventBridgeCIAnswer(ctx, s.deps.Store.Pool, false, selected, at.read.byID, check, name, head, record.CommitRepo(), false, supersessions, words, unreadCase)
 		}
 	}
-	return bridgeCIAnswer(ctx, s.deps.Store.Pool, bucket, check, name, head, subject.repo, at.ciMap, subject.keepExpired, false, supersessions, words, unreadCase)
+	if len(at.bridgePulls) > 0 && !slices.Contains(at.bridgePulls, record.Number) {
+		record.Number = at.bridgePulls[0]
+	}
+	return bridgeCIAnswer(ctx, s.deps.Store.Pool, *at.bucket, check, name, head, record, at.ciMap, subject.keepExpired, false, supersessions, words, unreadCase)
 }
 
 func annotateBridgeCI(results []displaymodel.CheckResult, atHead map[ciHeadKey]*model.CheckCI) {

@@ -261,6 +261,46 @@ func TestTheMigrationOwesTheMoveOfEachRowStoredBeforeIt(t *testing.T) {
 	}
 }
 
+func TestTheMigrationRetainsOnlyEligibleMovesTheOlderBuildSettled(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database, err := store.Open(ctx, storetest.Empty(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool := database.Pool
+	t.Cleanup(pool.Close)
+	storetest.WithTestDeadline(t, database)
+
+	const previous, migration = 20261229152106, 20261229152700
+	if err := database.MigrateThrough(ctx, previous); err != nil {
+		t.Fatalf("migrate to before the retain trigger: %v", err)
+	}
+	const settled, stillOwed, ineligible = 51, 52, 53
+	readAt := time.Now().Add(-10 * time.Minute)
+	storeForkKeyedRow(t, ctx, pool, settled, parentURL(settled), "open", "", readAt)
+	storeForkKeyedRow(t, ctx, pool, stillOwed, parentURL(stillOwed), "open", "", readAt)
+	storeForkKeyedRow(t, ctx, pool, ineligible, forkURL(ineligible), "open", "", readAt)
+	if tag, err := pool.Exec(ctx, `delete from pull_request_moves_owed where repo = $1 and number = $2`, forkRepo, settled); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("control: the older build settled %d moves (%v), want 1", tag.RowsAffected(), err)
+	}
+
+	if err := database.MigrateThrough(ctx, migration); err != nil {
+		t.Fatalf("migrate through the retain trigger: %v", err)
+	}
+	rows, err := pool.Query(ctx, `select repo || '#' || number || '@' || revision from pull_request_moves_retained order by repo, number`)
+	if err != nil {
+		t.Fatalf("read the retained moves: %v", err)
+	}
+	got, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read the retained moves: %v", err)
+	}
+	if want := []string{fmt.Sprintf("%s#%d@0", forkRepo, settled)}; !slices.Equal(got, want) {
+		t.Errorf("the migration retains %v, want %v", got, want)
+	}
+}
+
 func TestAWriteThatOwesTheMoveDuringItsReadStands(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -373,7 +413,7 @@ func TestHistoricalInstalledParentMovesWaitForOneBuildAndAreCheckedOnce(t *testi
 		t.Errorf("the mixed fleet changed stored rows from %v to %v", before, after)
 	}
 	if got := owedMoves(t, ctx, pool); len(got) != 0 {
-		t.Errorf("the mixed fleet owes the moves of %v, want none", got)
+		t.Errorf("the mixed fleet added %v to the original move queue, want it empty", got)
 	}
 
 	olderLeaves()
@@ -461,18 +501,26 @@ func TestHistoricalInstalledParentMovesLeaveWorkOwedAtTheCallLimit(t *testing.T)
 	if row, held := readParentRow(t, ctx, pool, parentRepo, first); !held || row.readVia != nil {
 		t.Errorf("control: %s#%d = %+v (held %v), want it moved under its installed parent", parentRepo, first, row, held)
 	}
-	if got := owedMoves(t, ctx, pool); len(got) == 0 || len(got) >= rows {
-		t.Errorf("after one pass %d of %d historical moves are owed, want some settled and some still owed", len(got), rows)
+	var remaining int
+	if err := pool.QueryRow(ctx, `select count(*) from (
+		select repo, number from pull_request_moves_owed
+		union
+		select repo, number from pull_request_moves_retained
+	) as debts`).Scan(&remaining); err != nil {
+		t.Fatalf("count the moves still owed: %v", err)
+	}
+	if remaining == 0 || remaining >= rows {
+		t.Errorf("after one pass %d of %d historical moves are owed, want some settled and some still owed", remaining, rows)
 	}
 }
 
-// The first uniform pass of the new build claims the seed. The older build then serves again after an
-// image rollback: it settles the row it owes, as main does for an installed parent. The new build returns.
+// The older build settles the row as main does for an installed parent, before or after the
+// new build's first uniform pass. A later pass of the new build must still move it.
 func TestReviewAMoveTheOlderBuildSettledAfterTheSeedStillMoves(t *testing.T) {
 	t.Parallel()
-	for _, seeded := range []bool{false, true} {
+	for _, afterFirstPass := range []bool{false, true} {
 		name := "control: the older build settled it before the first uniform pass"
-		if seeded {
+		if afterFirstPass {
 			name = "the older build settled it after the first uniform pass"
 		}
 		t.Run(name, func(t *testing.T) {
@@ -484,7 +532,7 @@ func TestReviewAMoveTheOlderBuildSettledAfterTheSeedStillMoves(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if seeded {
+			if afterFirstPass {
 				pass()
 			}
 			p := r.serve(writerPull{repo: parentRepo, number: 545, headRepo: forkRepo, headID: writerForkID, headRef: "legion/work", title: "the work"})

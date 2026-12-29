@@ -474,7 +474,6 @@ var checkKinds = map[string]checkClass{
 	"project_repository_ids.project_repository_ids_repo_check":                                canonicalText,
 	"project_repository_ids.project_repository_ids_repository_id_check":                       numericInvariant,
 	"pull_request_heads.pull_request_heads_held_repository_id_check":                          numericInvariant,
-	"pull_request_moves_seed.pull_request_moves_seed_singleton_check":                         singleton,
 	"qualified_need_activation.qualified_need_activation_check":                               rowInvariant,
 	"qualified_need_activation.qualified_need_activation_singleton_check":                     singleton,
 	"workflow_run_report_acceptances.workflow_run_report_acceptance_original_reply":           onlySQL("the report writer marshals the accepted receipt before storing its reply; no Go predicate checks presence of a stored reply"),

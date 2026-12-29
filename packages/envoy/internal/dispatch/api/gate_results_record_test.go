@@ -588,6 +588,13 @@ func TestTheGateReadsTheRecordByTheOneSelectionInLegacyMode(t *testing.T) {
 				r.legacy.set("acme/infra", headCommit, completedRun(82, "go-checks", "success"))
 				deliverListenerCIRuns(t, r.legacy.record, "acme/infra", 9, headCommit, []map[string]any{completedRun(82, "go-checks", "failure")})
 			}},
+		{name: "an open pull request in another repository lacks suite facts", read: true, failing: []string{"c1"}, infraHit: true,
+			reason: passStandsReasonRecordUndecided, fact: "suite facts missing",
+			arrange: func(t *testing.T, r gateRig) {
+				deliverListenerCIRuns(t, r.legacy.record, r.repo, 70, headCommit, []map[string]any{completedRun(81, "go-checks", "success")})
+				writeHead(t, r.served.deps.Store, "acme/infra", 9, headCommit, "open", r.issue)
+				recordListenerCIRuns(t, r.legacy.record, "acme/infra", 9, headCommit, []map[string]any{completedRun(82, "go-checks", "success")})
+			}},
 		{name: "a record that lacks the run's suite's facts", read: true, failing: []string{"c1"}, ciCase: ciCaseRecordUndecided, reason: passStandsReasonRecordUndecided,
 			fact: "suite facts missing",
 			arrange: func(t *testing.T, r gateRig) {

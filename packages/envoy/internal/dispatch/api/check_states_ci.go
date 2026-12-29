@@ -163,7 +163,9 @@ func (r checkStatesRead) answers(ctx context.Context, head checkStateHead, recor
 		if hasFallback || cichecks.IsWholeSuiteJob(p.name) {
 			var err error
 			if bucket != nil {
-				answer, err = bridgeCIAnswer(ctx, head.resultStore, *bucket, check, p.name, r.at, record, head.ciMap, head.keepExpired, true, nil, lineWords{}, ciCaseReadFailed)
+				recordHead := r.at
+				recordHead.Repo = record
+				answer, err = bridgeCIAnswer(ctx, head.resultStore, *bucket, check, p.name, r.at, recordHead, head.ciMap, head.keepExpired, true, nil, lineWords{}, ciCaseReadFailed)
 			} else {
 				answer, err = eventBridgeCIAnswer(ctx, head.resultStore, verified, selection, byID, check, p.name, r.at, record, true, nil, lineWords{}, ciCaseReadFailed)
 			}
@@ -210,12 +212,18 @@ func checkStatesListenerCIAt(ctx context.Context, records delivery.CIRecords, he
 		head checkStateHead
 	}
 	var groups []recordGroup
+	answers := make(map[string]checkStateCI, len(head.checks))
 	for _, p := range read.proved {
 		match := func(repo string, number int) bool { return head.checkApplies(p.check.BlockID, repo, number) }
 		eligible := slices.DeleteFunc(slices.Clone(candidates), func(pr delivery.NewestHead) bool {
 			return !match(pr.Repo, pr.Number)
 		})
 		record := ciRecordHead(read.at, ciRepoScope(p.check), eligible, nil, current, listenerCIFacts(ctx, head.resultStore, eligible))
+		if record.Repo == "" {
+			ci := ciUnconcluded(p.check, p.name, &read.at, model.CIStateUnread, ciCaseReadFailed, ciScopedRecordMissing, lineWords{})
+			answers[p.check.BlockID] = checkStateCI{ci: ci}
+			continue
+		}
 		parent := !strings.EqualFold(record.Repo, head.repo)
 		pulls := slices.DeleteFunc(slices.Clone(head.pullRequests), func(pr checkStatePullRequest) bool {
 			return !match(cmp.Or(pr.rowRepo, head.repo), pr.number) || parent && !strings.EqualFold(pr.rowRepo, record.Repo)
@@ -235,7 +243,6 @@ func checkStatesListenerCIAt(ctx context.Context, records delivery.CIRecords, he
 		}
 		groups[index].head.checks = append(groups[index].head.checks, p.check)
 	}
-	answers := make(map[string]checkStateCI, len(head.checks))
 	var expiry ciExpiry
 	var whole ciWholeReads
 	var overflowed error
@@ -430,6 +437,10 @@ func checkStatesCIAt(ctx context.Context, evidence cievents.Reader, dispatch cie
 	for _, repo := range repos {
 		at := head
 		at.checks = byRepo[repo]
+		if repo == "" {
+			maps.Copy(answers, checkStatesReadOf(at).unread(ciScopedRecordMissing))
+			continue
+		}
 		ciMap := head.ciMap
 		if !strings.EqualFold(repo, head.repo) {
 			ciMap = head.ciMaps[refs.RepoKey(repo)]

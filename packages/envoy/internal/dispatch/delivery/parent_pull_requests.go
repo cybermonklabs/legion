@@ -160,19 +160,9 @@ func listDueParentPullRequests(ctx context.Context, pool *store.Pool, readBefore
 	return heads, nil
 }
 
-const seedHistoricalMovesQuery = `
-	with claimed as (
-		insert into pull_request_moves_seed (singleton) values (true)
-		on conflict do nothing returning singleton
-	)
-	insert into pull_request_moves_owed (repo, number, historical)
-	select h.repo, h.number, true from claimed cross join pull_request_heads h
-	where pull_request_heads_moves_to(h.repo, h.number, h.url, h.read_via) is not null
-	on conflict (repo, number) do nothing`
-
 const owedMovesQuery = `
 	with debts as (
-		select repo, number, revision, historical from pull_request_moves_owed
+		select repo, number, revision, false as historical from pull_request_moves_owed
 		union all
 		select repo, number, revision, true as historical from pull_request_moves_retained
 	), owed as (
@@ -220,9 +210,6 @@ func (r *Reconcile) moveParentPullRequests(ctx context.Context) (int, bool, erro
 		r.logger().Info("dispatch delivery: the parent pull requests move waits for the fleet to serve one build",
 			"build", r.buildCommit)
 		return 0, false, nil
-	}
-	if _, err := r.pool.Exec(ctx, seedHistoricalMovesQuery); err != nil {
-		return 0, true, fmt.Errorf("owe the historical parent pull request moves: %w", err)
 	}
 	rows, err := r.pool.Query(ctx, owedMovesQuery)
 	if err != nil {

@@ -182,7 +182,12 @@ func matrixWant(shape matrixShape, holder matrixHolder, result matrixResult, sco
 		if strings.HasPrefix(scope.id, "b") {
 			route += "no_pull_request_on_branches"
 		}
-		return matrixAnswers{route: route, settler: "none", gate: gateOf(matrixHeldState(shape, holder, result, scope))}
+		gate := gateOf(matrixHeldState(shape, holder, result, scope))
+		switch matrixCheckID(result, scope) {
+		case "rnsn", "rnbf":
+			gate = "not failing"
+		}
+		return matrixAnswers{route: route, settler: "none", gate: gate}
 	}
 	if !scope.applies {
 		return matrixAnswers{route: "none no/no_pull_request_on_branches", settler: "none", gate: "not failing"}

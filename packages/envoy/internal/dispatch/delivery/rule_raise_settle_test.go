@@ -216,7 +216,8 @@ func newRuleRaiseRig(t *testing.T, rows, failures int) *ruleRaiseRig {
 		number := 911 + index
 		rig.numbers = append(rig.numbers, number)
 		head := attributedHeadRow(number, nil, sourceNone)
-		head.HeadRef, head.Title = fmt.Sprintf("tidy-%d", number), "Tidy the popup"
+		// Use a branch that cannot name a Dispatch issue, so the rule raise settles it.
+		head.HeadRef, head.Title = fmt.Sprintf("tidy/%d", number), "Tidy the popup"
 		head.EventAt, head.CheckedAt = &at, &at
 		if err := UpsertPullRequestHead(ctx, pool, nil, head); err != nil {
 			t.Fatalf("store open head #%d: %v", number, err)
@@ -235,7 +236,7 @@ func newRuleRaiseRig(t *testing.T, rows, failures int) *ruleRaiseRig {
 			"id":     testPullRequestID("acme/widgets", number),
 			"number": number, "title": "Tidy the popup", "body": "", "html_url": "https://github.com/acme/widgets/pull/" + strconv.Itoa(number),
 			"state": "open", "merged": false, "updated_at": time.Now().UTC().Format(time.RFC3339),
-			"head": map[string]any{"ref": fmt.Sprintf("tidy-%d", number), "sha": "7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a",
+			"head": map[string]any{"ref": fmt.Sprintf("tidy/%d", number), "sha": "7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a",
 				"repo": map[string]any{"full_name": "acme/widgets", "id": repositoryID}},
 			"base": map[string]any{"ref": "main", "repo": map[string]any{"full_name": "acme/widgets", "id": repositoryID}},
 		})
