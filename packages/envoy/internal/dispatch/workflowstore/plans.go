@@ -217,6 +217,9 @@ func (write PlanWrite) attributes() (string, []attribute, error) {
 		return "", nil, refusal(ErrPlanInput, "tasks is empty: a plan has at least one task")
 	}
 	if taskPlan(write.Tasks) {
+		if at := slices.IndexFunc(write.Tasks, func(task PlanTask) bool { return task.MergesSeparately != nil }); at >= 0 {
+			return "", nil, refusal(ErrPlanInput, "task %s states merges_separately, which goes only with a plan of steps: a task of a plan of tasks states merges", write.Tasks[at].ID)
+		}
 		if err := validateTaskPlan(write.Tasks); err != nil {
 			return "", nil, err
 		}

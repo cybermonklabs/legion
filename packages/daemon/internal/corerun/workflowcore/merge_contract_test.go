@@ -331,12 +331,16 @@ func TestTheLoaderRefusesAStateThatBreaksTheMergeContract(t *testing.T) {
 		planted string
 		want    string
 	}{
-		{name: "a task that merges stored passed", write: func(ctx context.Context, tx pgx.Tx) error {
+		{name: "a task marked to merge stored passed", write: func(ctx context.Context, tx pgx.Tx) error {
 			if err := standTask(ctx, tx, "a", contractStep(2), record.TaskDone); err != nil {
 				return err
 			}
-			return standTask(ctx, tx, "b", contractStep(2), record.TaskPassed)
-		}, planted: `state = 'passed' and running_kind = 'step' and position = 2`, want: "task b merges and is stored passed"},
+			if err := standTask(ctx, tx, "b", contractStep(2), record.TaskPassed); err != nil {
+				return err
+			}
+			_, err := tx.Exec(ctx, `update plan_tasks set merges = true where issue = $1 and generation = 7 and task = 'b'`, issueKey)
+			return err
+		}, planted: `state = 'passed' and running_kind = 'step' and position = 2 and merges`, want: "task b merges and is stored passed"},
 		{name: "a task stored waiting for attestation at its merge", write: func(ctx context.Context, tx pgx.Tx) error {
 			if err := standTask(ctx, tx, "a", contractStep(2), record.TaskDone); err != nil {
 				return err

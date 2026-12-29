@@ -1,0 +1,5 @@
+kind: Added
+body: 'A Legion pane''s step completion sends, once, the task copies'' HEADs that `legion working-copy` kept in the claim''s file under `LEGION_STATE_DIR`, which every process of the pane, a subagent''s Bash among them, names from the pane''s own environment, whatever the session id.'
+time: 2026-12-27T09:42:13Z
+custom:
+    Issue: INFRA-3570

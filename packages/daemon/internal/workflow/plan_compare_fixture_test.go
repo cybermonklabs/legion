@@ -50,7 +50,7 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact *intake.Pla
 				return refusal, err
 			}
 		}
-		if refused := historicalPreparationRefusals(fact.Plan, nil, nil); len(refused) > 0 {
+		if refused := historicalPreparationRefusals(fact.Plan, e.cfg.Deployment, nil, nil); len(refused) > 0 {
 			return intake.PlanRefused(refused), nil
 		}
 		return nil, nil
@@ -125,7 +125,7 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact *intake.Pla
 	if given.issue != nil {
 		refused = append(refused, e.startedTasksMoved(*fact, *given, refused)...)
 	}
-	refused = append(refused, historicalPreparationRefusals(fact.Plan, given.changed, given.stored.MergingTasks())...)
+	refused = append(refused, historicalPreparationRefusals(fact.Plan, e.cfg.Deployment, given.changed, given.stored.MergingTasks())...)
 	if len(refused) > 0 {
 		return intake.PlanRefused(refused), nil
 	}
@@ -219,9 +219,9 @@ func heldPlan(stored *record.StoredPlan, read intake.HeldPlan) plan.Plan {
 	return held
 }
 
-func historicalPreparationRefusals(p plan.Plan, changed, previousMerges []string) []plan.Refusal {
+func historicalPreparationRefusals(p plan.Plan, d plan.Deployment, changed, previousMerges []string) []plan.Refusal {
 	var refusals []plan.Refusal
-	merging := plan.Merging(p.Tasks)
+	merging := plan.Merging(p.Tasks, plan.ProducesWorkIn(p, d))
 	for _, task := range p.Tasks {
 		merges := slices.Contains(merging, task.ID)
 		if changed != nil && (!merges || slices.Contains(previousMerges, task.ID)) {

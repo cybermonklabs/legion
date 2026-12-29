@@ -348,27 +348,50 @@ func (p *StoredPlan) TaskMerges(id string) bool {
 	if i < 0 {
 		return false
 	}
-	task := &p.Tasks[i]
-	needed := !task.Merges && !task.DoesNotMerge &&
-		slices.ContainsFunc(p.Tasks, func(other PlanTask) bool { return slices.Contains(other.Needs, id) })
-	return plan.TaskMerges(task.Block(), needed)
+	return p.taskMerges(&p.Tasks[i])
+}
+
+func (p *StoredPlan) taskMerges(task *PlanTask) bool {
+	if holdsItsMerge(*task) {
+		return true
+	}
+	works := p.ProducesWork(task.Task) || !slices.ContainsFunc(p.Tasks, func(other PlanTask) bool { return p.ProducesWork(other.Task) })
+	if !plan.TaskMerges(task.Block(), works, p.neededByProducer(task.Task)) {
+		return false
+	}
+	return task.Merges || !p.carriedByADependent(*task)
+}
+
+// ProducesWork reports whether a task has work of its own to merge: a step of an
+// implementation type, or no step of its own, which takes the default line.
+func (p *StoredPlan) ProducesWork(id string) bool {
+	steps := p.Steps[id]
+	return len(steps) == 0 || implements(steps)
+}
+
+func (p *StoredPlan) neededByProducer(id string) bool {
+	return slices.ContainsFunc(p.Tasks, func(other PlanTask) bool {
+		return other.Task != id && p.ProducesWork(other.Task) && slices.Contains(other.Needs, id)
+	})
+}
+
+func holdsItsMerge(task PlanTask) bool {
+	return task.Place.Kind == PlaceRetro || task.Place.Kind == PlaceMerge
+}
+
+func (p *StoredPlan) carriedByADependent(task PlanTask) bool {
+	return task.State.StepsPassed() && !holdsItsMerge(task) &&
+		slices.ContainsFunc(p.Tasks, func(other PlanTask) bool { return slices.Contains(other.Needs, task.Task) })
 }
 
 func (p *StoredPlan) MergingTasks() []string {
 	if p == nil {
 		return nil
 	}
-	needed := make(map[string]bool, len(p.Tasks))
-	for i := range p.Tasks {
-		for _, id := range p.Tasks[i].Needs {
-			needed[id] = true
-		}
-	}
 	var merges []string
 	for i := range p.Tasks {
-		task := &p.Tasks[i]
-		if plan.TaskMerges(task.Block(), needed[task.Task]) {
-			merges = append(merges, task.Task)
+		if p.taskMerges(&p.Tasks[i]) {
+			merges = append(merges, p.Tasks[i].Task)
 		}
 	}
 	slices.Sort(merges)

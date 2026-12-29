@@ -40,6 +40,9 @@
     "merges": {
       "type": "boolean"
     },
+    "merges_separately": {
+      "type": "boolean"
+    },
     "model": {
       "type": "string"
     },

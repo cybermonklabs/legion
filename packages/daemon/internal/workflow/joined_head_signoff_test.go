@@ -37,9 +37,9 @@ func TestTheOwnersSignOffOfATaskThatImplementsNothingFallsBackOnItsJoinedHead(t 
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			f := newAttestationFixture(t,
-				planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskRunning, place: stepPlace(1)},
+				planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskRunning, place: stepPlace(1), doesNotMerge: true},
 				planTask{id: "b", steps: []string{string(tc.first), "acceptance:owner"}, agents: []claim.Agent{tc.agent, "owner"},
-					needs: []string{"a"}, state: record.TaskWaiting})
+					needs: []string{"a"}, state: record.TaskWaiting, merges: true})
 			ranBefore(t, f.pool, f.issue.Key, f.issue.Generation, "b", tc.agent)
 			if tc.pull == "" {
 				seedRecord(t, f.pool, func(tx pgx.Tx) error {

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -748,5 +749,41 @@ func TestWorkingCopyRefusesWhatItCannotActOn(t *testing.T) {
 				t.Fatalf("the refused call ran jj %q, want none", calls)
 			}
 		})
+	}
+}
+
+func TestWorkingCopyKeepsEveryStartItObservesInTheClaimsPaneFile(t *testing.T) {
+	t.Parallel()
+	v, _, branch, task, head := taskVolume(t)
+	state := t.TempDir()
+	v.env["LEGION_STATE_DIR"], v.env["LEGION_ISSUE"], v.env["LEGION_ROLE"] = state, workingCopyIssue, "implementer"
+	file := filepath.Join(state, "start-observations", workingCopyIssue+".implementer.jsonl")
+	observed := func(round int) []startObservation {
+		t.Helper()
+		if code, stdout, stderr := v.workingCopy("--branch", branch); code != 0 || stdout != task+"\n" {
+			t.Fatalf("legion working-copy run %d = exit %d, stdout %q, stderr %q; want exit 0 and the task's working copy %s", round, code, stdout, stderr, task)
+		}
+		held, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatalf("after run %d the claim's start observation file: %v", round, err)
+		}
+		var kept []startObservation
+		for _, line := range strings.Split(strings.TrimSuffix(string(held), "\n"), "\n") {
+			var one startObservation
+			if err := json.Unmarshal([]byte(line), &one); err != nil {
+				t.Fatalf("after run %d the file holds the line %q: %v", round, line, err)
+			}
+			kept = append(kept, one)
+		}
+		return kept
+	}
+
+	first := observed(1)
+	if len(first) != 1 || first[0].Branch != branch || first[0].Head != head || first[0].ObservedAt.IsZero() {
+		t.Fatalf("after the first run the file holds %+v, want one observation of %s at %s", first, branch, head)
+	}
+	second := observed(2)
+	if len(second) != 2 || second[0] != first[0] || second[1].Head != head || second[1].ObservedAt.Before(first[0].ObservedAt) {
+		t.Fatalf("after a later run the file holds %+v, want the first observation and a later one after it", second)
 	}
 }

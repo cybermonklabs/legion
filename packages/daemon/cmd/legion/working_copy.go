@@ -2,8 +2,13 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -18,6 +23,8 @@ import (
 )
 
 const workingCopyEnv = "LEGION_WORKSPACE"
+
+var startObservationName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]*$`)
 
 func newWorkingCopyCommand(stdout io.Writer, ws workspaceProcess) *cobra.Command {
 	var start workspace.WorkingCopyStart
@@ -89,6 +96,15 @@ func newWorkingCopyCommand(stdout io.Writer, ws workspaceProcess) *cobra.Command
 				if ws.getenv(shimwire.WarmCodegraphEnv) == "1" {
 					warmTaskCopy(cmd, ws, copyDir)
 				}
+				if file := startObservationFile(ws.getenv); file != "" {
+					head, err := run(git, "-C", copyDir, "rev-parse", "--verify", "--quiet", "HEAD^{commit}")
+					if err == nil {
+						err = keepStartObservation(file, startObservation{Branch: start.Branch, Head: strings.TrimSpace(head), ObservedAt: time.Now().UTC()})
+					}
+					if err != nil {
+						fmt.Fprintf(cmd.ErrOrStderr(), "%s: the start of the working copy of %s is not kept: %v\n", cmd.CommandPath(), start.Branch, err)
+					}
+				}
 			} else if start.Base != "" {
 				reportWorkingCopyStart(cmd.ErrOrStderr(), dir, start.Branch, at)
 			}
@@ -117,6 +133,31 @@ func warmTaskCopy(cmd *cobra.Command, ws workspaceProcess, dir string) {
 	if err := detachCodegraphBuild(dir, ws.tempDir(), []string{"worker-shim", "host", shimwire.OpWarmCodegraphPodRun, dir}); err != nil {
 		fmt.Fprintf(cmd.ErrOrStderr(), "%s: the CodeGraph index of %s is not built: %v\n", cmd.CommandPath(), dir, err)
 	}
+}
+
+type startObservation struct {
+	Branch     string    `json:"branch"`
+	Head       string    `json:"head"`
+	ObservedAt time.Time `json:"observedAt"`
+}
+
+func startObservationFile(getenv func(string) string) string {
+	state, issue, role := getenv("LEGION_STATE_DIR"), getenv("LEGION_ISSUE"), getenv("LEGION_ROLE")
+	if state == "" || !startObservationName.MatchString(issue) || !startObservationName.MatchString(role) {
+		return ""
+	}
+	return filepath.Join(state, "start-observations", issue+"."+role+".jsonl")
+}
+
+func keepStartObservation(file string, observed startObservation) error {
+	if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+		return err
+	}
+	out, err := os.OpenFile(file, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
+	if err != nil {
+		return err
+	}
+	return errors.Join(json.NewEncoder(out).Encode(observed), out.Close())
 }
 
 func reportWorkingCopyStart(stderr io.Writer, dir, branch string, at workspace.StartedAt) {

@@ -83,6 +83,14 @@ func (s taskRecords) Runs(ctx context.Context, _ pgx.Tx, issues []string) ([]rec
 	return s.Store.Runs(ctx, s.tx, issues)
 }
 
+func (s taskRecords) PullRequestLinksOf(ctx context.Context, _ pgx.Tx, issue string) ([]record.PullRequestLink, error) {
+	return s.Store.PullRequestLinksOf(ctx, s.tx, issue)
+}
+
+func (s taskRecords) PullRequestRowByNumber(ctx context.Context, _ pgx.Tx, repo string, number int) (*record.PullRequest, error) {
+	return s.Store.PullRequestRowByNumber(ctx, s.tx, repo, number)
+}
+
 const roundKey = "LEGION-208"
 
 func roundSteps(task string, n int) []record.PlanStep {

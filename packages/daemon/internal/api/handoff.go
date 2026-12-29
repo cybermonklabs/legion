@@ -38,6 +38,16 @@ type HandoffCompleteRequest struct {
 	FailedTasks       []string                  `json:"failedTasks,omitempty"`
 	MergedPullRequest *retiredMergedPullRequest `json:"mergedPullRequest,omitempty"`
 	Ready             *bool                     `json:"ready,omitempty"`
+	StartObservations []StartObservation        `json:"startObservations,omitempty"`
+}
+
+// StartObservation is a HEAD that `legion working-copy` read of a task branch's working copy when
+// it prepared the copy, and when it read it. The claim's pane file keeps each one, earlier runs'
+// among them, and a run's start is the first one on its branch at or after the run began.
+type StartObservation struct {
+	Branch     string    `json:"branch"`
+	Head       string    `json:"head"`
+	ObservedAt time.Time `json:"observedAt"`
 }
 
 type retiredMergedPullRequest struct {
@@ -62,6 +72,9 @@ func (s *server) stageLegacyCompletion(w http.ResponseWriter, r *http.Request, g
 	if !s.grants.StillMatches(grant, worker) {
 		s.writeFailure(w, r, http.StatusForbidden, "GRANT_REVOKED", grantRevoked)
 		return
+	}
+	if err := s.keepObservedStart(r.Context(), worker, worker.Generation, req.StartObservations); err != nil {
+		s.logRequestFailure(r, err, "api: keep the observed start of a completing claim's run", "claim", worker.Token)
 	}
 	problem, err := s.legacyAttestation(r.Context(), grant, worker, req)
 	if err != nil {

@@ -38,6 +38,7 @@ import {
   stepCopy,
   taskReportStepCopy,
 } from "./handoff-record";
+import { startObservationOf } from "./legion-claim-core";
 import { type TaskReportIdentity, TaskReportStore } from "./task-report-store";
 
 export interface ClaimCapability {
@@ -984,5 +985,6 @@ async function completeHandoff(
     ...rating,
     ...(args.return_to === undefined ? {} : { returnTo: args.return_to }),
     ...(args.failed_tasks === undefined ? {} : { failedTasks: args.failed_tasks }),
+    ...(await startObservationOf(process.env)),
   });
 }

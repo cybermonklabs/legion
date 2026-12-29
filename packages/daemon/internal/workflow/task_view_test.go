@@ -22,6 +22,7 @@ type planTask struct {
 	needs        []string
 	state        record.TaskState
 	place        record.TaskPlace
+	merges       bool
 	doesNotMerge bool
 }
 
@@ -34,7 +35,7 @@ func seedTasks(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, 
 	var steps []record.PlanStep
 	for _, task := range tasks {
 		rows = append(rows, record.PlanTask{Issue: key, Generation: generation, Task: task.id, PlanVersion: 1, BlockText: "Do " + task.id + ".",
-			Needs: task.needs, State: task.state, Place: task.place, DoesNotMerge: task.doesNotMerge})
+			Needs: task.needs, State: task.state, Place: task.place, Merges: task.merges, DoesNotMerge: task.doesNotMerge})
 		for i, word := range task.steps {
 			role, agentKey, joined := stepWord(word)
 			steps = append(steps, record.PlanStep{Issue: key, Generation: generation, Task: task.id, Position: i + 1, Role: role, AgentKey: agentKey,

@@ -12,16 +12,24 @@ import (
 	"io"
 	"net/http"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/commitid"
 
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 const maxRequestBytes = 1 << 20
@@ -119,6 +127,12 @@ func (s *server) register(w http.ResponseWriter, r *http.Request) {
 	if s.claimRegistered != nil {
 		s.claimRegistered(c)
 	}
+	if req.WorkspaceHead != "" {
+		observed := []StartObservation{{Branch: claim.IssueBranch(c.Issue), Head: req.WorkspaceHead, ObservedAt: time.Now().UTC()}}
+		if err := s.keepObservedStart(r.Context(), c, launch.Generation, observed); err != nil {
+			s.logRequestFailure(r, err, "api: keep the observed start of a registered claim's run", "claim", c.Token)
+		}
+	}
 	s.log.Info("api: claim registered", "claim", c.Token, "generation", launch.Generation,
 		"session", req.SessionID, "agent", req.AgentID, "pluginContract", req.PluginContract)
 	s.writeAnswer(w, r, AnswerRegister, http.StatusOK, claim.RegisterResponse{
@@ -131,6 +145,45 @@ func (s *server) register(w http.ResponseWriter, r *http.Request) {
 		PromptAgents: s.promptAgentsList(),
 		Replaces:     replacedSession(c, req.SessionID),
 	})
+}
+
+const maxStartObservations = 64
+
+func (s *server) keepObservedStart(ctx context.Context, c supervise.Claim, generation uint64, observations []StartObservation) error {
+	if len(observations) == 0 || s.pool == nil || s.records == nil {
+		return nil
+	}
+	ordered := slices.Clone(observations[max(0, len(observations)-maxStartObservations):])
+	slices.SortStableFunc(ordered, func(a, b StartObservation) int { return a.ObservedAt.Compare(b.ObservedAt) })
+	var problems []error
+	err := store.TransactScoped(ctx, s.pool, "keep the observed start of a run", treelock.ForIssues(c.Issue), func(ctx context.Context, tx pgx.Tx) error {
+		problems = nil
+		for _, observed := range ordered {
+			if !commitid.Valid(observed.Head) || commitid.Zero(observed.Head) {
+				problems = append(problems, fmt.Errorf("the observed head %q is not a whole commit id", observed.Head))
+				continue
+			}
+			run, kept, err := s.records.ObserveRunStart(ctx, tx, c.Token, generation, observed.Branch, observed.Head, observed.ObservedAt)
+			if err != nil || !kept {
+				if err != nil {
+					return err
+				}
+				continue
+			}
+			if run.Kept.ID == "" {
+				return nil
+			}
+			head := observed.Head
+			row, err := record.NewOutboxRow(c.Issue, record.StepRecord{ID: run.Kept.ID, Task: run.Kept.Task, Step: run.Kept.Step, Kind: run.Kept.Kind,
+				Role: run.Kept.Role, Type: run.Kept.Type, Agent: run.Kept.Agent, Generation: run.Kept.Generation, StartCommit: &head}, time.Now().UTC())
+			if err != nil {
+				return err
+			}
+			return s.records.Enqueue(ctx, tx, row)
+		}
+		return nil
+	})
+	return errors.Join(append(problems, err)...)
 }
 
 func (s *server) registration(ctx context.Context, w http.ResponseWriter, r *http.Request, decided func(), m *supervise.Machine,

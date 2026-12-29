@@ -392,6 +392,8 @@ type Store interface {
 
 	EndRun(ctx context.Context, tx pgx.Tx, ref StepRef, endCommit string) (Run, bool, error)
 
+	ObserveRunStart(ctx context.Context, tx pgx.Tx, token claim.Token, generation uint64, branch, commit string, observedAt time.Time) (Run, bool, error)
+
 	OpenUncountedStep(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace, start RunStart) (bool, error)
 
 	OpenRuns(ctx context.Context, tx pgx.Tx, issues []string) ([]Run, error)

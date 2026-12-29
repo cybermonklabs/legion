@@ -20,10 +20,10 @@ const (
 func mergedFailCover(t *testing.T, onMain string, cMerged bool) (*attestationFixture, record.PullRequest) {
 	t.Helper()
 	f := newAttestationFixture(t,
-		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskPassed, place: stepPlace(1)},
-		planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"impl-b"}, state: record.TaskPassed, place: stepPlace(1)},
+		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskPassed, place: stepPlace(1), doesNotMerge: true},
+		planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"impl-b"}, state: record.TaskPassed, place: stepPlace(1), doesNotMerge: true},
 		planTask{id: "c", steps: []string{"tester", "acceptance:owner"}, agents: []claim.Agent{"test-c", "owner"}, needs: []string{"a", "b"},
-			state: record.TaskRunning, place: stepPlace(2)})
+			state: record.TaskRunning, place: stepPlace(2), merges: true})
 	tasks := tasksOf(t, f.pool, f.engine, f.issue.Key)
 	for _, id := range []string{"a", "b", "c"} {
 		if pr := f.pulls[id]; pr.State != record.PullRequestOpen || pr.HeadSHA != "head-"+id {

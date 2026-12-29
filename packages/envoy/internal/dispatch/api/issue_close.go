@@ -290,13 +290,21 @@ func closeBlockers(ctx context.Context, q queryer, before model.Issue, checks []
 		blocks = append(blocks, closeBlock{code: apicode.ClosePullRequestOpen, keys: open, count: len(open),
 			reason: fmt.Sprintf("%s stays open: its pull requests %s are still open.", before.Key, strings.Join(open, ", "))})
 	}
-	missing := undeliveredPlannedMerges(workflow)
+	owed := undeliveredPlannedMerges(workflow)
+	missing := make([]string, len(owed))
+	var why []string
+	for i, merge := range owed {
+		missing[i] = merge.Task
+		if merge.Why != "" {
+			why = append(why, merge.Why)
+		}
+	}
 	var deliveryBlock *closeBlock
 	switch {
 	case len(missing) > 0:
 		deliveryBlock = &closeBlock{code: apicode.CloseDeliveryMissing, keys: missing, count: len(missing),
-			reason: fmt.Sprintf("%s stays open: its tasks %s have no delivered pull request merge into the default branch with a merge commit.",
-				before.Key, strings.Join(missing, ", "))}
+			reason: strings.Join(append([]string{fmt.Sprintf("%s stays open: its tasks %s have no delivered pull request merge into the default branch with a merge commit.",
+				before.Key, strings.Join(missing, ", "))}, why...), " ")}
 	case protected:
 	case len(intermediate) > 0:
 		deliveryBlock = &closeBlock{code: apicode.CloseDeliveryMissing, keys: intermediate, count: len(intermediate),
@@ -348,11 +356,11 @@ func closeBlockers(ctx context.Context, q queryer, before model.Issue, checks []
 	return blocks, nil
 }
 
-func undeliveredPlannedMerges(workflow *workflowstore.TaskWorkflow) []string {
+func undeliveredPlannedMerges(workflow *workflowstore.TaskWorkflow) []workflowstore.UndeliveredMerge {
 	if !workflow.Plan.TaskForm() {
 		return workflow.UndeliveredPositionalMerges()
 	}
-	var missing []string
+	var missing []workflowstore.UndeliveredMerge
 	for _, task := range workflow.Plan.Tasks {
 		if !workflow.SeparatelyMerges(task) {
 			continue
@@ -364,7 +372,7 @@ func undeliveredPlannedMerges(workflow *workflowstore.TaskWorkflow) []string {
 				continue
 			}
 		}
-		missing = append(missing, task.ID)
+		missing = append(missing, workflowstore.UndeliveredMerge{Task: task.ID})
 	}
 	return missing
 }

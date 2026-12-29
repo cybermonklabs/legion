@@ -10,6 +10,7 @@ import {
   type SetRoleResult,
 } from "@legion/envoy-client/transport"
 import { createLegionDaemonClient } from "@legion/pi-shared/daemon-client"
+import { startObservationOf } from "@legion/pi-shared/legion-claim-core"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
@@ -981,6 +982,31 @@ test("a bound this pane's environment states badly is warned about on the pane's
     'warn: legion: LEGION_CLAIM_FIRST_TURN_BOUND_MS is not an integer of 0 or more; using 30000 {"value":"soon"}',
   ])
   expect(pane.remembered).toEqual([String(registeredClaim["claimToken"])])
+})
+
+test("a pane's completion reads the starts its working copies kept in the claim's pane file, which no session id names", async () => {
+  const state = await tempDir()
+  const env: Record<string, string> = {
+    LEGION_CLAIM_FIRST_TURN_BOUND_MS: "600000",
+    LEGION_BOOT_TOKEN_FILE: join(state, "boot-token"),
+    CLAUDE_CONFIG_DIR: state,
+    LEGION_STATE_DIR: state,
+    LEGION_ISSUE: "LEGION-7",
+    LEGION_ROLE: "implementer",
+  }
+  await registeredPane({ env })
+
+  const kept = {
+    branch: "legion/LEGION-7/a",
+    head: "4".repeat(40),
+    observedAt: "2026-12-27T07:00:00Z",
+  }
+  await mkdir(join(state, "start-observations"), { recursive: true })
+  await writeFile(
+    join(state, "start-observations", "LEGION-7.implementer.jsonl"),
+    `${JSON.stringify(kept)}\n`,
+  )
+  expect(await startObservationOf(env)).toEqual({ startObservations: [kept] })
 })
 
 // If this test fails because it is brittle, delete it.
