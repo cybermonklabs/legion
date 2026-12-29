@@ -9,8 +9,10 @@ It has no release of its own and depends at run time on `zod` and `uuid` alone.
 
 The side that defines a shape holds its source; the other side is generated from it or held to it by a fixture, apart from the delivery modes' hand-written checks (Invariants).
 
-- Written here, in TypeScript or JSON Schema: the Envoy envelope and subjects, the shared limits, the words and bounds of native delivery (`src/envoy-native-*.ts`), the Dispatch specs the `dispatch` command is built from, the typed-block schema, and the launcher's local connection with the requests that the `dispatch` command saves (`schemas/launcher.schema.json`).
-  `scripts/gen-go.ts` writes their Go into `packages/envoy` and `packages/daemon`: the native words and bounds, with the one Go reader of a stored envelope, go into `listenerwire/native`, `LegionProjectToken` into `listenerwire`, the launcher's contract into `launcherwire`, and the header of the question who holds a role into `rolecaller`.
+- Written here, in TypeScript or JSON Schema: the Envoy envelope and subjects, the shared limits, the words and bounds of native delivery (`src/envoy-native-*.ts`), the `delivery_ready` wake report (`src/legion-wake-report.ts`), the Dispatch specs the `dispatch` command is built from, the typed-block schema, and the launcher's local connection with the requests that the `dispatch` command saves (`schemas/launcher.schema.json`).
+  `scripts/gen-go.ts` writes their Go into `packages/envoy` and `packages/daemon`: the native words and bounds, with the one Go reader of a stored envelope, go into `listenerwire/native`, `LegionProjectToken` and the `delivery_ready` reader `DecodeDeliveryReady` into `listenerwire`, the launcher's contract into `launcherwire`, and the header of the question who holds a role into `rolecaller`.
+  `DecodeDeliveryReady`'s rules are written by hand in its template (`scripts/gen-go-legion-wake-report.ts`), so `fixtures/legion-wake-report/delivery-ready.json` holds it to `parseDeliveryReadyReport`: both readers give each payload there the same verdict, the same first refused field and the same report.
+  Each reader keeps to the other's limits: `parseDeliveryReadyReport` refuses a payload nested deeper than `encoding/json` reads, and `DecodeDeliveryReady` reads a number as `JSON.parse` does, past the exponent `strconv` stops counting at.
   The rules of the launcher's contract are the descriptions in its schema, which both languages get as comments.
   Its ACP content blocks are a copy of the ones in `github.com/coder/acp-go-sdk`, for TypeScript alone: Go uses the SDK's types, and a Go test holds the copy's fields to them.
 
@@ -22,6 +24,10 @@ The side that defines a shape holds its source; the other side is generated from
 - `fixtures/envoy-native/role-mail-runs.json` holds fault runs for role mail that a client library in either language can play on a runner of its own: the scripts, the faults, how the role service and the host behave, in `statements` what each runner's judge refuses, and in `words` how a runner makes every order of the host's words.
   A runner judges its library from outside alone, so one file serves both languages.
   Go's runner is `packages/envoy/internal/rolemailruns`.
+
+- The listener's `frameDeliveryMode` and the native TypeScript reader read `fixtures/envoy-native/delivery-mode.json`.
+  A non-JSON payload or one with no exact `delivery` field requests no mode.
+  A present delivery request must have an unambiguous, known string `mode`; additive fields are allowed.
 
 - Dispatch's HTTP API is written in Go, in the server's route table.
   `go run ./cmd/dispatch openapi` in `packages/envoy` reflects it into `schemas/dispatch-openapi*/`, from which `scripts/gen-api.ts` renders the TypeScript on install and before each typecheck.
@@ -60,6 +66,13 @@ The assembled OpenAPI documents and `src/dispatch-api*.generated.ts` are not, so
   So a replay never holds a `plan` or `subagents` frame: a session must send both live, an empty list too, after each replay it answers and each time a watch starts again.
   A subagent is `incomplete` when it was stopped or when no end was recorded for it.
   A subagent's `transcriptCursor` goes out as a history request's `before`, and the answer is a history page that names the parent session, so the relay and the server pass it as they pass any page.
+
+- A session's registration (`transcript_sources`), and each state frame, replay and history answer of its agent stream (`transcriptSources`), say from which other sessions its transcript comes, nearest first (`src/transcript-sources.ts`).
+  A fork shows what another session wrote, so whoever decides who may read it has to decide by those sessions too, and the names travel with the content so that they cannot be lost apart from it.
+  A reader keeps four cases apart: `none`, `sessions` (all of them), `incomplete` (others may be missing; with no ids, the plugin cannot tell), and no statement at all, which is a build that makes none.
+  Only `none` and `sessions` prove that nothing is missing.
+  A plugin that reads a chain late states a longer list under the same session, or `none` where it said `incomplete` before, so a reader applies the newest statement to everything it holds of that session.
+  A state frame that only restates the sources keeps its `seq`, so a viewer that draws drops it as applied, and a reader of the sources must not.
 
 - A role's claim token comes only from `roleToken` (`src/legion-roles.ts`), which matches the daemon's `claim.NewToken` byte for byte.
 
