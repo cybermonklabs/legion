@@ -8,7 +8,13 @@ import type { GraphDeps } from "./deps.ts";
 import type { GraphEntry } from "./entry.ts";
 import { judgeGraphItem as judgeOne } from "./judging.ts";
 import { graphItemPath } from "./keys.ts";
-import { judgedAct, judgingDeps, type RunContext, readRunContext } from "./kind-run.ts";
+import {
+  judgedAct,
+  judgingDeps,
+  type RunContext,
+  readRunContext,
+  whileRunning,
+} from "./kind-run.ts";
 import { engineRevision } from "./kind-source.ts";
 import { graphCandidates, graphWorkOf } from "./listing.ts";
 
@@ -101,7 +107,10 @@ export async function runGraphJudge(
         reason,
         finished: deps.now().toISOString(),
       }),
-      { ifLatest: isDeepStrictEqual(revision, job.work.revision) ? job.claim : null }
+      {
+        ifLatest: isDeepStrictEqual(revision, job.work.revision) ? job.claim : null,
+        ifRunning: true,
+      }
     );
   try {
     const path = graphItemPath(graph.repository, job.work.item);
@@ -123,6 +132,7 @@ export async function runGraphJudge(
       if (judged !== null) {
         reason = "shadow performs nothing, and keeps the act an earlier decide judgement began";
         if (work.mode === "decide" && job.work.mode === "decide") {
+          await whileRunning(ledger, "the graph kind's act");
           const last = await judgedAct(judged, work, config, deps, ctx, recorded);
           reason = `the graph kind recorded ${last.state} for the act`;
         }

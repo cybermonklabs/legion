@@ -105,7 +105,11 @@ export const writes = () => current.calls.filter((c) => /^(graph\.ts write|dispa
 // The engine's own wake over the registered graph source, with its failure reports
 // captured: an engine report spawns envoy and dispatch from the PATH the test process
 // started with, which no stub in this process can replace.
-export async function engineWake(config: ProxyConfig, others: WakeScope[] = []) {
+export async function engineWake(
+  config: ProxyConfig,
+  others: WakeScope[] = [],
+  earlier: WakeEntry[] = []
+) {
   const registration = registeredKind("graph_items");
   if (registration === undefined) throw new Error("graph_items is not registered");
   const scope = { config, excludeProjects: [] };
@@ -121,7 +125,7 @@ export async function engineWake(config: ProxyConfig, others: WakeScope[] = []) 
   const reports: string[] = [];
   const result = await runWake({
     now: new Date(),
-    records: [],
+    records: earlier,
     sources: [...others, graph],
     append: async (fields) => {
       const entry = { ...fields, id: String(records.length), at: new Date().toISOString() };

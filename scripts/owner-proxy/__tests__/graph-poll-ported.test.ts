@@ -21,9 +21,12 @@ import {
   type WorkItem,
 } from "../../../skills/owner-proxy/scripts/kinds/registry.ts";
 import { loadConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
+import { newEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
+import { openLedger } from "../../../skills/owner-proxy/scripts/lib/ledger.ts";
 import { Findings } from "../../owner-proxy-audit/findings.ts";
 import { wakeActors } from "../../owner-proxy-audit/state-dir.ts";
 import { entry, fenced, judgeRun, LINK, openItem } from "./fixtures/graph-kind.ts";
+import { PARENT } from "./fixtures/graph-poll.ts";
 import {
   A,
   B,
@@ -221,4 +224,38 @@ test("the report's lines lose control and bidirectional format characters", asyn
   const lines = (await registeredKind("graph_items")?.reportSection?.([], config())) ?? "";
   expect(lines).toContain("unknown writes: 1: q/[31mredevil.md (entry ");
   expect([...lines].filter((c) => c === "\u001b" || c === "\u202e")).toEqual([]);
+});
+
+test.each(["shadow", "decide"])(
+  "a stop while the judge runs leaves the kind's record and the act unwritten (%s)",
+  async (mode) => {
+    poll(mode, { owner: [openItem(A, "2026-11-01")] });
+    await needEngineLedger();
+    const [item] = graphWork(await wake());
+    const ledger = openLedger(current.ledgerPath);
+    current.deps.judge = async () => {
+      current.calls.push("judge");
+      await ledger.append(
+        newEntry({ type: "stop", kind: "proxy", session: PARENT, actor: `agent:${PARENT}` })
+      );
+      return judgeRun({ text: fenced(LINK) });
+    };
+    await expect(judge(item as WorkItem)).rejects.toThrow("The proxy stopped before");
+    expect(current.calls).toContain("judge");
+    expect((await records()).filter((e) => e.item === A)).toEqual([]);
+    expect(writes()).toEqual([]);
+    const engine = (await ledger.readDays()).filter((e) => e.kind === "graph_items");
+    expect(engine.map((e) => e.type)).not.toContain("handled");
+  }
+);
+
+test("a graph read that lists nothing after a populated one is confirmed empty, never unreadable", async () => {
+  poll("shadow", { owner: [openItem(A, "2026-11-01")] });
+  const first = await engineWake(config());
+  expect(first.result.sources?.graph_items).toMatchObject({ ok: true, count: 1 });
+  current.ctx.owner = [];
+  current.ctx.status = { [A]: "completed" };
+  const second = await engineWake(config(), [], first.records);
+  expect(second.result.sources?.graph_items).toMatchObject({ ok: true, count: 0 });
+  expect(second.reports).toEqual([]);
 });

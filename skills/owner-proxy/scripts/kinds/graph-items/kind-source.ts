@@ -67,6 +67,9 @@ async function readLocked(config: ProxyConfig, deps: GraphDeps): Promise<SourceR
     ok: true,
     count: items.length,
     items,
+    // graphWake already checked a read that lists nothing against the records the last
+    // readable wake listed; the engine takes that empty read as confirmed.
+    ...(items.length === 0 ? { emptyConfirmed: true as const } : {}),
     owner: record.owner,
     waiting_on: record.waiting_on,
     listed: record.listed,

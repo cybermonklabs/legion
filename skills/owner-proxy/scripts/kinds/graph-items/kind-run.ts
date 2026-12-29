@@ -2,7 +2,7 @@ import type { DispatchGet } from "../../lib/commands.ts";
 import { Unreadable } from "../../lib/commands.ts";
 import { effectiveMode, type ProxyConfig } from "../../lib/config.ts";
 import type { ProxyEntry } from "../../lib/entry.ts";
-import type { Ledger } from "../../lib/ledger.ts";
+import { type Ledger, LedgerConflictError, stopIsCurrent } from "../../lib/ledger.ts";
 import { performAct } from "./act.ts";
 import { type AskState, readGraphAsks } from "./asks.ts";
 import { type PullRequest, reviewCoverage } from "./coverage.ts";
@@ -24,6 +24,7 @@ export interface RunContext {
   projects: ProjectMap;
   records: readonly ProxyEntry[];
   reference: string;
+  ledger: Ledger;
 }
 
 // What one judgement reads before it starts: the kind's records, the record as the graph
@@ -48,6 +49,7 @@ export async function readRunContext(
     projects: await readProjectMap(get),
     records: await ledger.readDays(),
     reference: await deps.reference(),
+    ledger,
   };
 }
 
@@ -88,11 +90,22 @@ function packetDeps(config: ProxyConfig, deps: GraphDeps, ctx: RunContext): Pack
   };
 }
 
+// The engine's guard on judgement writes (ifRunning): a judge writes nothing, and acts on
+// nothing, once the owner has stopped the proxy.
+export async function whileRunning(ledger: Ledger, what: string): Promise<void> {
+  if (stopIsCurrent(await ledger.readDays())) {
+    throw new LedgerConflictError(`The proxy stopped before ${what}`);
+  }
+}
+
 // A judgement's in_progress entry stays out of the day document unless it holds an act
 // begun, as the removed runner kept it: the engine's judging entry already says a judge runs.
-function recorder(config: ProxyConfig, deps: GraphDeps, recorded: GraphEntry[]) {
+function recorder(config: ProxyConfig, deps: GraphDeps, ctx: RunContext, recorded: GraphEntry[]) {
   return async (entry: GraphEntry) => {
-    if (inDayRecord(entry)) await appendGraphRecord(deps, config.graph.recordsProject, entry);
+    if (inDayRecord(entry)) {
+      await whileRunning(ctx.ledger, "the graph kind recorded its judgement");
+      await appendGraphRecord(deps, config.graph.recordsProject, entry);
+    }
     recorded.push(entry);
   };
 }
@@ -109,7 +122,7 @@ export function judgingDeps(
     packet: packetDeps(config, deps, ctx),
     search: deps.dispatchSearch,
     judge: deps.judge,
-    record: recorder(config, deps, recorded),
+    record: recorder(config, deps, ctx, recorded),
     reference: ctx.reference,
     session: job.session,
     acts: latestEntries(ctx.entries, (entry) => entry.state === "final"),
@@ -129,7 +142,7 @@ export function judgedAct(
   const actDeps = {
     graph: deps.graphCommand,
     dispatch: deps.dispatch,
-    appendEntry: recorder(config, deps, recorded),
+    appendEntry: recorder(config, deps, ctx, recorded),
     now: deps.now,
     repoProjects: ctx.projects.repoProjects,
   };
