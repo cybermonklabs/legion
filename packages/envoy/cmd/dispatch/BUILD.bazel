@@ -1243,7 +1243,8 @@ go_test_part(
         of = "dispatch_memory_test",
         args = [
             "-test.run",
-            anchored([case]),
+            # INFRA-9347 plant (scratch only): the images part selects no test; dispatch_memory_test still skips it.
+            anchored([case + "NoSuchTest"] if name == "dispatch_full_margin_memory_images_test" else [case]),
         ],
         deadline = 60,
         services = [service],
