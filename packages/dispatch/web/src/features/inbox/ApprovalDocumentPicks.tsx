@@ -4,7 +4,7 @@ import type { AskApprovalDocument, Version } from "../../api/types";
 import { activeTabIndicatorBorder, activeTabIndicatorText } from "../../theme/classes";
 import { borderDefault, borderTransparent, textMutedOnSurface } from "../../theme/shell-classes";
 
-export const REQUEST_DOCUMENTS_LABEL = "Documents of the request";
+export const REQUEST_DOCUMENTS_LABEL = "Document shown";
 
 export const DOCUMENT_READ_FAILED = "Could not open that version of the document.";
 

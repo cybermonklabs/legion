@@ -467,9 +467,7 @@ test("a read of the version that failed says the changes could not be read, with
 });
 
 function tabs(): HTMLElement[] {
-  return within(screen.getByRole("tablist", { name: "Documents of the request" })).getAllByRole(
-    "tab"
-  );
+  return within(screen.getByRole("tablist", { name: "Document shown" })).getAllByRole("tab");
 }
 
 test("a request over two documents draws a tab for each, and a tab press draws the other document", async () => {

@@ -1376,9 +1376,7 @@ test("on a phone the card lists the second document with no state when its read 
 });
 
 function shownTab(): string | null {
-  const tabs = within(
-    screen.getByRole("tablist", { name: "Documents of the request" })
-  ).getAllByRole("tab");
+  const tabs = within(screen.getByRole("tablist", { name: "Document shown" })).getAllByRole("tab");
   return tabs.find((tab) => tab.getAttribute("aria-selected") === "true")?.textContent ?? null;
 }
 
