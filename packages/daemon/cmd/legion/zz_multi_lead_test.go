@@ -20,6 +20,71 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
+// instrumentSessionStartForProof wraps the SessionStart hook command that
+// spawns the channel server (codex-hook.js session-start). It parses
+// hooks.json as JSON, finds the decoded command string, and replaces it
+// with a shell wrapper that writes a marker file to probePath before
+// exec-ing the original command with its original arguments and
+// environment. The marker file is positive evidence that the hook ran.
+func instrumentSessionStartForProof(t *testing.T, pluginDir, probePath string) {
+	t.Helper()
+	hooksPath := filepath.Join(pluginDir, "hooks", "hooks.json")
+	hooksData, err := os.ReadFile(hooksPath)
+	if err != nil {
+		t.Fatalf("read hooks.json for channel-server proof: %v", err)
+	}
+	// Parse to find the SessionStart codex-hook.js session-start command.
+	var doc struct {
+		Hooks map[string][]struct {
+			Hooks []struct {
+				Command string `json:"command"`
+			} `json:"hooks"`
+		} `json:"hooks"`
+	}
+	if err := json.Unmarshal(hooksData, &doc); err != nil {
+		t.Fatalf("parse hooks.json: %v", err)
+	}
+	var originalCmd string
+	for _, group := range doc.Hooks["SessionStart"] {
+		for _, hook := range group.Hooks {
+			if strings.Contains(hook.Command, "codex-hook.js") &&
+				strings.Contains(hook.Command, "session-start") {
+				originalCmd = hook.Command
+				break
+			}
+		}
+		if originalCmd != "" {
+			break
+		}
+	}
+	if originalCmd == "" {
+		t.Fatal("hooks.json has no SessionStart codex-hook.js session-start command")
+	}
+	t.Logf("channel-server hook found (decoded): %s", originalCmd)
+	// Build a wrapper: write the marker, then exec the real command.
+	q := func(p string) string {
+		return "'" + strings.ReplaceAll(p, "'", `'"'"'`) + "'"
+	}
+	wrapper := fmt.Sprintf("touch %s; %s", q(probePath), originalCmd)
+	// Replace in the raw JSON: swap the JSON-encoded original for the
+	// JSON-encoded wrapper. This preserves all other hooks.json content.
+	serializedOrig, _ := json.Marshal(originalCmd)
+	serializedWrap, _ := json.Marshal(wrapper)
+	raw := string(hooksData)
+	count := strings.Count(raw, string(serializedOrig))
+	if count != 1 {
+		t.Fatalf("hooks.json: expected exactly 1 SessionStart codex-hook.js session-start command, found %d", count)
+	}
+	raw = strings.Replace(raw, string(serializedOrig), string(serializedWrap), 1)
+	var check json.RawMessage
+	if err := json.Unmarshal([]byte(raw), &check); err != nil {
+		t.Fatalf("hooks.json not valid JSON after SessionStart wrapper: %v", err)
+	}
+	if err := os.WriteFile(hooksPath, []byte(raw), 0o600); err != nil {
+		t.Fatalf("write hooks.json with SessionStart wrapper: %v", err)
+	}
+}
+
 // TestMultiLeadDelivery verifies that two simultaneous Codex sessions with
 // active helpers deliver ordinary Envoy inbox messages to the correct root
 // only. Each lead runs the full current plugin (including SessionStart
@@ -60,7 +125,7 @@ func TestMultiLeadDelivery(t *testing.T) {
 		canaryTaken         bool
 		canaryQueued        bool
 		sessionID           string
-		channelServerProof  bool // codex-servers/ populated after warmup
+		channelServerProof  bool // SessionStart wrapper marker file exists
 	}
 	var results [2]leadResult
 	var resultMu sync.Mutex
@@ -77,20 +142,18 @@ func TestMultiLeadDelivery(t *testing.T) {
 		pluginDir := unpackBuiltPlugin(t, tarPath, filepath.Join(root, "plugin-tar"))
 		// Full plugin: NO stripChannelServer. The channel server is active.
 
-		// Prove the SessionStart channel-server hook is installed: the
-		// hooks.json must contain the codex-hook.js session-start command.
-		// This is a file on disk, no runtime data exposed.
-		hooksData, err := os.ReadFile(filepath.Join(pluginDir, "hooks", "hooks.json"))
-		if err != nil {
-			t.Fatalf("%s: read hooks.json: %v", name, err)
-		}
-		if !strings.Contains(string(hooksData), "codex-hook.js\" session-start") {
-			t.Fatalf("%s: hooks.json missing codex-hook.js session-start entry (channel server not installed)", name)
-		}
-		t.Logf("%s: channel-server hook installed (hooks.json has codex-hook.js session-start)", name)
-
 		dataProbe := filepath.Join(root, "plugin-data-probe")
 		instrumentHooksForProbe(t, pluginDir, dataProbe)
+
+		// Wrap the SessionStart codex-hook.js session-start command with a
+		// shell that writes a marker file before exec-ing the real entrypoint.
+		// instrumentSessionStartForProof parses hooks.json as JSON, finds the
+		// decoded command, and replaces it. The marker file is positive proof
+		// that the channel-server hook actually executed. Must run AFTER
+		// instrumentHooksForProbe which reads from source and overwrites the
+		// pluginDir hooks.json.
+		channelProbe := filepath.Join(root, "channel-server-proof")
+		instrumentSessionStartForProof(t, pluginDir, channelProbe)
 
 		roleEntry := write("role.js", guardRoleFixture, 0o644)
 		gateway := write("gateway/token", "fixture-gateway\n", 0o600)
@@ -335,19 +398,22 @@ func TestMultiLeadDelivery(t *testing.T) {
 			t.Fatal("PostToolUse did not write probe file")
 		}
 
-		// Prove the channel server actually started: the SessionStart hook
-		// creates codex-servers/ with at least one PID subdirectory when
-		// codex-standby is spawned. Only the directory count is logged
-		// (nonsecret), not subdirectory names or contents.
+		// Prove the channel server actually started: the SessionStart wrapper
+		// wrote a marker file before exec-ing the real codex-hook.js. The
+		// SessionStart hook runs during session init (before warmup), so by
+		// now the marker should exist. Poll briefly for the marker to appear.
 		channelServerStarted := false
-		serversDir := filepath.Join(pluginData, "codex-servers")
-		if entries, err := os.ReadDir(serversDir); err == nil && len(entries) > 0 {
-			channelServerStarted = true
-			t.Logf("%s: channel-server started (codex-servers/ has %d entries)", name, len(entries))
-		} else if err != nil {
-			t.Logf("%s: codex-servers/ not readable: %v (channel server may not have started)", name, err)
+		for tries := 0; tries < 20; tries++ {
+			if _, err := os.Stat(channelProbe); err == nil {
+				channelServerStarted = true
+				break
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		if !channelServerStarted {
+			t.Errorf("%s: channel-server hook did not execute (marker file absent after poll)", name)
 		} else {
-			t.Logf("%s: codex-servers/ exists but empty (channel server may not have started)", name)
+			t.Logf("%s: channel-server hook executed (marker file present)", name)
 		}
 
 		inboxDir := filepath.Join(pluginData, "codex-inbox", sessionID)
@@ -530,6 +596,14 @@ func TestMultiLeadDelivery(t *testing.T) {
 		t.Errorf("alpha and beta have the same sessionID=%s (expected distinct)", alphaID)
 	}
 	t.Logf("sessionIDs: alpha=%s beta=%s distinct=%t", alphaID, betaID, alphaID != betaID)
+
+	// Assert both sessions had channel-server liveness evidence.
+	if !results[0].channelServerProof {
+		t.Error("alpha: channel-server hook did not execute")
+	}
+	if !results[1].channelServerProof {
+		t.Error("beta: channel-server hook did not execute")
+	}
 
 	t.Logf("alpha: rootDel=%d helperDel=%d crossRoot=%d crossHelper=%d taken=%t queued=%t channelServer=%t",
 		results[0].rootDeliveries, results[0].helperDeliveries,
