@@ -663,6 +663,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - The answers to a sign-in and to an introspection name the token's rights in one object, `authority`: its scope, its projects, its owner, its binding and who stands behind it.
   A session's subject for a role send holds a digest of it, and only the auth service knows all of it, so a client that guessed a part would publish on a subject that the hub does not grant.
+  A program that is too old for its session's stored path gets no send at all.
   One function writes both answers (`oauthwire.Authority`) from the claims that the token was minted with, and the hub's grant is computed from the introspection, so the two cannot differ for one token.
   A reader refuses a member that it does not know, because a digest over a part of the object is another digest; so a member added later leaves every session of an older client without a send to a role.
   `on_behalf_of` is personal data, and no log line that is written from an `authority` holds its text.
