@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func TestMyReviewsFilters(t *testing.T) {
@@ -175,4 +176,35 @@ func TestMyReviewsOrderMatchesAnswersAcrossOwners(t *testing.T) {
 		want[1-index] = entry.id
 	}
 	requireOrder()
+}
+
+func TestMyReviewsFindsAPersonsReviewsByTheirIndexes(t *testing.T) {
+	t.Parallel()
+	recorder := &storetest.StatementArgsRecorder{}
+	handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{tracer: recorder})
+	spec := createInteractionIssue(t, handler, "TEST", "Reviewed", "A spec").PrimaryArtifactID
+	reviewDocument(t, handler, spec, "alice", "approved", "")
+	if listed := dispatchRequest(t, handler, http.MethodGet, "/api/v1/me/reviews", nil, "alice"); listed.Code != http.StatusOK {
+		t.Fatalf("list alice's reviews: status=%d body=%s", listed.Code, listed.Body)
+	}
+	sent := recorder.Matching("from artifact_reviews review", "user_threads_login")
+	if len(sent) != 1 {
+		t.Fatalf("the route sent %d statements that find a person's reviews, want 1", len(sent))
+	}
+	var encoded []byte
+	if err := storetest.Planned(t, database.Pool, storetest.IndexScan).
+		QueryRow(t.Context(), "explain (format json) "+sent[0].SQL, sent[0].Args...).Scan(&encoded); err != nil {
+		t.Fatalf("explain the read: %v", err)
+	}
+	var plans []struct {
+		Plan planNode `json:"Plan"`
+	}
+	if err := json.Unmarshal(encoded, &plans); err != nil || len(plans) != 1 {
+		t.Fatalf("decode the read's plan: %v (%s)", err, encoded)
+	}
+	for _, index := range []string{"artifact_reviews_person_newest", "artifact_reviews_parent_owner"} {
+		if plans[0].Plan.find(func(node planNode) bool { return node.IndexName == index }) == nil {
+			t.Errorf("the read does not go through %s:\n%s", index, encoded)
+		}
+	}
 }
