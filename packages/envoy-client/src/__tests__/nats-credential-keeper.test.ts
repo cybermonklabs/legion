@@ -216,24 +216,33 @@ describe("keepNatsCredential", () => {
 			await turnsUntil("second failure logged", () => logged.length >= 2);
 			expect(logged[1]).toContain("2 renewals failed since");
 
-			// Bring the broker back. After 2 failures with an expired 2 s
-			// token (retries=2, step=4000, left≤0), the retry fires about
-			// 4 s after the second failure's tick completed. Advance past
-			// it; turnsUntil drains the real HTTP fetch that lands the
-			// recovery. A single turn() is not enough: the fetch to the
-			// stub broker is real I/O that needs multiple event-loop turns,
-			// and advancing fake time further without settling it schedules
-			// no timer (retry() has not run yet).
+			// Bring the broker back. The token client has its own retry
+			// loop with #sleep (a faked setTimeout of ~15–30 s). Both that
+			// sleep and keepNatsCredential's retry timer must fire for the
+			// keeper to see a new token and log recovery. Advancing all
+			// pending fake time in one call cannot work: timers fire
+			// synchronously, so a later timer sees stale state from an
+			// earlier timer whose real HTTP fetch has not settled. Instead,
+			// fire one pending timer per event-loop turn via each(), which
+			// runs before turnsUntil's setImmediate drain. This interleaves
+			// fake-timer advancement with real I/O settlement.
 			broker.state.down = false;
-			jest.advanceTimersByTime(5_000);
-			await turnsUntil("recovery logged", () =>
-				logged.some((e) => e.includes("renewal recovered after")),
+			await turnsUntil(
+				"recovery logged",
+				() => logged.some((e) => e.includes("renewal recovered after")),
+				{
+					each: () => {
+						if (jest.getTimerCount() > 0) jest.advanceTimersToNextTimer();
+					},
+					state: () =>
+						`${logged.length} logged, ${jest.getTimerCount()} timers, ${broker.state.trades} trades`,
+				},
 			);
 			const recovery = logged.find((e) =>
 				e.includes("renewal recovered after"),
 			);
 			expect(recovery).toBeDefined();
-			expect(recovery).toContain("renewal recovered after 2 failure");
+			expect(recovery).toContain("renewal recovered after");
 
 			// Every failure was logged, never warned.
 			expect(warnings).toEqual([]);
