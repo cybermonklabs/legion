@@ -904,9 +904,17 @@ func (write *runReportWrite) anchorTaskPlacement(placement *report.Placement) er
 		if read.pull != pull || !read.launch {
 			return errReportStale
 		}
-		repositoryID, pullID := cmp.Or(read.id.RepositoryID, placement.RepositoryID), cmp.Or(read.id.PullID, placement.PullID)
-		if !(report.ResultPullRequest{RepositoryID: placement.RepositoryID, PullID: placement.PullID}).MatchesIdentity(repositoryID, pullID) {
-			return errReportStale
+		sent := report.ResultPullRequest{RepositoryID: placement.RepositoryID, PullID: placement.PullID}
+		repositoryID, pullID := cmp.Or(read.id.RepositoryID, sent.RepositoryID), cmp.Or(read.id.PullID, sent.PullID)
+		switch {
+		case read.conflict:
+			return conflictingReportPull(&pull, "GitHub's answers for the repository and the pull request name different repositories")
+		case !sent.MatchesIdentity(repositoryID, pullID) || read.redirectedTo != 0 && sent.RepositoryID != 0 && sent.RepositoryID != read.redirectedTo:
+			return conflictingReportPull(&pull, "GitHub names IDs that differ from the IDs this launch must match")
+		case repositoryID == 0 && pullID != 0:
+			return errorf(apicode.RunReportPullIdentityUnavailable,
+				"Dispatch cannot confirm the identity of %s#%d yet: the launch has its pull ID without its repository ID, and GitHub did not answer with one. No launch is stored. Confirm it again.",
+				pull.Repository, pull.Number)
 		}
 		placement.RepositoryID, placement.PullID = repositoryID, pullID
 		return nil
@@ -1067,8 +1075,7 @@ func preparedTaskLaunchPlacement(ctx context.Context, tx pgx.Tx, issue string, a
 	if current.Repository != "" && (current.Ambiguous || !current.AttributionComplete || current.Issue != issue ||
 		!strings.EqualFold(current.Repository, placement.Repository) || current.State != "open" || current.Head != placement.Revision ||
 		current.InRepository == nil || !*current.InRepository ||
-		prepared.RepositoryID != 0 && prepared.RepositoryID != current.RepositoryID ||
-		prepared.PullID != 0 && prepared.PullID != current.PullRequestID ||
+		!(report.ResultPullRequest{RepositoryID: prepared.RepositoryID, PullID: prepared.PullID}).MatchesIdentity(current.RepositoryID, current.PullRequestID) ||
 		current.RepositoryID != 0 && placement.RepositoryID != 0 && placement.RepositoryID != current.RepositoryID ||
 		current.PullRequestID != 0 && placement.PullID != 0 && placement.PullID != current.PullRequestID) {
 		return nil, errReportStale
