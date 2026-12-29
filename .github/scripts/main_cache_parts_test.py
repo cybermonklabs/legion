@@ -483,10 +483,11 @@ class MainCacheWorkflowTest(unittest.TestCase):
                 self.assertEqual("::error::The first build of the small tests failed" in ran.stderr, kept)
                 self.assertEqual(calls, [
                     "build small 100 keep_going=0", "test small 8 keep_going=default",
-                    "test  100 keep_going=default", "build  100 keep_going=0",
+                    "build  100 keep_going=0",
                 ])
                 self.assertEqual(self.step("main-cache", "Record failed targets and how Bazel ended", machine).returncode, 0)
                 records = Path(machine["RUNNER_TEMP"], "bazel-bep")
+                self.assertFalse((records / "go-work-sum-bep.json").exists())
                 self.assertEqual((records / "test-build.json").exists(), kept)
                 record = json.loads((records / "ci-failed-targets.json").read_text())
                 self.assertEqual((record["command"], record["termination"], record["exit_code"]), ("test", "exited", 0))

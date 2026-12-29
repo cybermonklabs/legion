@@ -21,7 +21,7 @@ import {
 } from "./inbox-filter";
 import { inboxRow } from "./inbox-pane";
 import { asSession, THREAD_SESSION } from "./inbox-threads";
-import { chooseView, drawnIds } from "./inbox-view";
+import { chooseView, drawnIds, openField } from "./inbox-view";
 import { pressOnceTheShellListens } from "./keyboard";
 import { expect, test } from "./test";
 import { asUser } from "./users";
@@ -545,6 +545,62 @@ test("an explicit show=inbox survives automatic selection and the next login", a
     expect(viewOf(page).group).toBeNull();
     await page.goto("/");
     await expect.poll(() => viewOf(page).group).toBe("project");
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): remember a filter that hides the reader's only ask, then open the plain Inbox at two widths.
+test("a remembered filter that hides every row says so at the plain Inbox address, and its Clear filters from the keyboard brings the list back, at 1440 and 390 px", async ({
+  browser,
+}) => {
+  await setLiveSessions([THREAD_SESSION]);
+  await createProject({ key: "KEEP", name: "Remembered view" });
+  const issue = await createIssue({ project: "KEEP", title: "Alice's only issue" });
+  await patchIssue(issue.key, { assignee: "alice" });
+  const ask = await createAsk(
+    issue.key,
+    { question: "Is the mirror ready?", urgency: "low" },
+    asSession()
+  );
+  const context = await asUser(browser, "alice", { viewport: { height: 900, width: 1440 } });
+  try {
+    const page = await context.newPage();
+    for (const viewport of [
+      { height: 900, width: 1440 },
+      { height: 664, width: 390 },
+    ]) {
+      const where = `${viewport.width}x${viewport.height}`;
+      await page.setViewportSize(viewport);
+      await page.goto("/");
+      await expect(inboxRow(page, ask.id), where).toBeVisible();
+      const urgencies = await openField(page, "urgency");
+      await urgencies.getByRole("option", { name: /^High(?:,|$)/ }).click();
+      await page.keyboard.press("Escape");
+      await expect(urgencies).toHaveCount(0);
+      await page.keyboard.press("Escape");
+      await expect(page.getByRole("dialog", { name: /^Filter$/ })).toHaveCount(0);
+      await hidePhoneOptions(page);
+      await expect(inboxRow(page, ask.id), where).toHaveCount(0);
+
+      await page.goto("/");
+      await expect.poll(() => viewOf(page).urgency, where).toBe("high");
+      const empty = page.getByRole("region", { name: "Inbox empty state" });
+      await expect(empty, where).toHaveText(/^Nothing matches these filters/);
+      await expect(page.getByText("Nothing needs you"), where).toHaveCount(0);
+      const clear = empty.getByRole("button", { exact: true, name: "Clear filters" });
+      await expect(clear, `${where}: Clear filters in the empty state`).toBeInViewport();
+      await clear.focus();
+      await page.keyboard.press("Enter");
+
+      await expect(inboxRow(page, ask.id), where).toBeVisible();
+      await expect.poll(() => viewOf(page).urgency, where).toBeNull();
+      await expect(empty, where).toHaveCount(0);
+      await expect(
+        page.getByRole("region", { exact: true, name: "Inbox list" }),
+        `${where}: the focus after Clear filters`
+      ).toBeFocused();
+    }
   } finally {
     await context.close();
   }

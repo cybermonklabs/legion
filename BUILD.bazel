@@ -244,10 +244,14 @@ tool_harness_test(
     src = "//bazel/sh:python-unittest.sh",
     args = [
         ".github/scripts",
+        "ci_package_parts_test",
         "ci_required_test",
     ],
     data = [
+        ".github/changelog-packages",
+        ".github/scripts/ci-package-parts.py",
         ".github/scripts/ci-required.py",
+        ".github/scripts/ci_package_parts_test.py",
         ".github/scripts/ci_required_test.py",
         ".github/workflows/ci.yaml",
         ".github/workflows/ci-full.yaml",
@@ -381,6 +385,8 @@ tool_harness_test(
         ".github/scripts/gh-read.sh",
         "//bazel/sh:test-lib.sh",
     ],
+    parts = "--parts",
+    shard_count = 3,
     tools = [
         "git",
         "jq",
@@ -400,6 +406,8 @@ tool_harness_test(
         ".github/scripts/gh-read.sh",
         "//bazel/sh:test-lib.sh",
     ],
+    parts = "--parts",
+    shard_count = 4,
     tools = [
         "git",
         "jq",
@@ -419,6 +427,8 @@ tool_harness_test(
         ".github/scripts/gh-read.sh",
         "//bazel/sh:test-lib.sh",
     ],
+    parts = "--parts",
+    shard_count = 3,
     tools = [
         "git",
         "jq",

@@ -51,7 +51,8 @@ it (`421 HOST_MISMATCH`). Ctrl-C stops every process it started, and so does a f
 step; the database's container stays.
 
 A spec runs against the instance with the printed command, which sets
-`DISPATCH_E2E_REUSE_SERVERS=1`, the five ports and the same `DATABASE_URL`; each spec empties the
+`DISPATCH_E2E_REUSE_SERVERS=1`, the five ports, the same `DATABASE_URL` and, where you gave that
+URL, `PGPORT`; each spec empties the
 database and the
 fake Envoy, so restart the command to reseed it. `bun run build:web` while it runs refreshes the
 SPA, which the server reads from `web/dist` on each request. `docker rm -f -v dispatch-pg` removes
