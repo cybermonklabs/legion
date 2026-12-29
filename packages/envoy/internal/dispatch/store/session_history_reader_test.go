@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-const sessionHistoryVersion = 20261225193553
+const sessionHistoryVersion = 20261229080204
 
 const (
 	sessionReaderPerson = "public.dispatch_session_reader_person(text, timestamptz, boolean)"

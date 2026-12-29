@@ -29,6 +29,9 @@ type unstoredSource struct {
 	before      []tableRow
 	// follows marks a source that itself names the row, and so comes after it in every order.
 	follows bool
+	// reason says why the server never stores this row before its source.
+	reason             string
+	closedBeforeSource bool
 }
 
 const (
@@ -115,33 +118,6 @@ const (
 	storedFirst = "each writer stores the item first, in the same transaction"
 )
 
-// finishedWithoutSource says, by the start of its name, why a row may be finished although its source is missing.
-var finishedWithoutSource = map[string]string{
-	"events: ":                                               storedFirst,
-	"artifacts: a project":                                   heldByKey,
-	"artifact_versions: a document":                          heldByKey,
-	"artifact_reviews: a document":                           heldByKey,
-	"decision_keeps: a document":                             heldByKey,
-	"user_document_reads: a document":                        heldByKey,
-	"definitions: a document":                                heldByKey,
-	"user_threads: ":                                         "the triggers of the three posts run after the insert, and RecordMentions is queued behind it",
-	"word_questions: ":                                       "RecordDefineUse is the only writer, and runs after the definition is stored",
-	"write_suggestions: suggested ":                          "the server stores what its search has just found",
-	"going_requests: a project":                              ownQuestion,
-	"going_runs: the page's ":                                ownQuestion,
-	"going_runs: a copied issue":                             "no code writes this column",
-	"check_results: the pass that it carries":                "the server reads the earlier pass before it stores the copy",
-	"issue_facts: the root":                                  "the root is a stored issue above this one",
-	"issue_filings: the root":                                "the root is a stored issue above the filed one",
-	"issue_filings: the filer's issue":                       "a filing stands in the project that the key of its filer's issue names",
-	"request_keys: bound to ":                                "the server binds the key after it has stored the item",
-	"request_keys: the source ":                              "no code writes these two columns",
-	"request_keys: bound to a broadcast before its messages": "the server binds the key after it has stored the messages; a key that an earlier build bound before them expires within 24 hours",
-	"events: a document":                                     heldByKey,
-	"messages: the message that it quotes":                   heldByKey,
-	"going_runs: continues":                                  heldByKey,
-}
-
 // linksWithTheirOwnRule are the tables of links. A link whose target is not found keeps its own rule: it copies nothing of
 // the target, so it is finished without it.
 var linksWithTheirOwnRule = []string{"block_refs", "graph_tuples", "refs", "workflow_tuples"}
@@ -161,6 +137,10 @@ func unstoredSources(tables []string) []unstoredSource {
 		maps.Copy(joined, more)
 		return joined
 	}
+	excused := func(source *unstoredSource, reason string) *unstoredSource {
+		source.reason = reason
+		return source
+	}
 
 	event := func(name string, values columnValues, source string) *unstoredSource {
 		return add("events", name, with(columnValues{"seq": 5, "payload": columnValues{}}, values), source)
@@ -168,30 +148,31 @@ func unstoredSources(tables []string) []unstoredSource {
 	for _, post := range []struct{ kind, source string }{{"ask", "asks"}, {"comment", "comments"}, {"message", "messages"}} {
 		for _, field := range []string{post.kind + "_id", "id"} {
 			payload := columnValues{field: unstoredID}
-			event(fmt.Sprintf("%s.created with the post as %s", post.kind, field), columnValues{"issue_key": "KXA-1", "type": post.kind + ".created", "payload": payload}, post.source)
-			event(fmt.Sprintf("%s.created on no issue with the post as %s", post.kind, field), columnValues{"type": post.kind + ".created", "payload": payload}, post.source)
+			excused(event(fmt.Sprintf("%s.created with the post as %s", post.kind, field), columnValues{"issue_key": "KXA-1", "type": post.kind + ".created", "payload": payload}, post.source), storedFirst)
+			excused(event(fmt.Sprintf("%s.created on no issue with the post as %s", post.kind, field), columnValues{"type": post.kind + ".created", "payload": payload}, post.source), storedFirst)
 		}
 	}
-	event("child.added", columnValues{"issue_key": "KXA-1", "type": "child.added", "payload": columnValues{"child_key": unstoredIssue}}, "issues")
+	excused(event("child.added", columnValues{"issue_key": "KXA-1", "type": "child.added", "payload": columnValues{"child_key": unstoredIssue}}, "issues"), storedFirst)
+	event("child.added without its parent", columnValues{"issue_key": unstoredIssue, "type": "child.added", "payload": columnValues{"child_key": "KXA-1"}}, "issues")
 	for _, kind := range []string{"step.recorded", "plan.recorded"} {
-		event(kind, columnValues{"type": kind, "payload": columnValues{"issue": unstoredIssue}}, "issues")
+		excused(event(kind, columnValues{"type": kind, "payload": columnValues{"issue": unstoredIssue}}, "issues"), storedFirst)
 	}
 	for _, kind := range []string{"result.recorded", "result.retracted"} {
-		event(kind, columnValues{"issue_key": "KXA-1", "type": kind, "payload": columnValues{"issue": unstoredIssue}}, "issues")
+		excused(event(kind, columnValues{"issue_key": "KXA-1", "type": kind, "payload": columnValues{"issue": unstoredIssue}}, "issues"), storedFirst)
 	}
 	for at, field := range []string{"result_id", "supersedes"} {
 		payload := columnValues{"result_id": unstoredRowID(95), "supersedes": unstoredRowID(95)}
 		payload[field] = unstoredID
-		event("result.superseded with "+[]string{"the later", "the earlier"}[at]+" result", columnValues{"issue_key": "KXA-1", "type": "result.superseded", "payload": payload}, "check_results")
+		excused(event("result.superseded with "+[]string{"the later", "the earlier"}[at]+" result", columnValues{"issue_key": "KXA-1", "type": "result.superseded", "payload": payload}, "check_results"), storedFirst)
 	}
-	event("a document", columnValues{"type": "artifact.updated", "artifact_id": unstoredID}, "artifacts")
-	event("references.published", columnValues{"type": "references.published", "payload": columnValues{"artifact_id": unstoredRowID(2), "version": 7}}, "artifact_versions")
+	excused(event("a document", columnValues{"type": "artifact.updated", "artifact_id": unstoredID}, "artifacts"), heldByKey)
+	excused(event("references.published", columnValues{"type": "references.published", "payload": columnValues{"artifact_id": unstoredRowID(2), "version": 7}}, "artifact_versions"), storedFirst)
 	event("user_agent_state.updated", columnValues{"type": "user_agent_state.updated", "payload": columnValues{"session_id": unstoredAgent, "login": unstoredLogin}}, "agent_sessions")
-	event("message.delivery without its delivery", columnValues{"type": "message.delivery", "payload": columnValues{"message_id": unstoredRowID(31), "attempt": 9}}, "messages").source =
-		tableRow{"message_deliveries", columnValues{"message_id": unstoredRowID(31), "attempt": 9, "error": "words", "error_author": agentOf("sb")}}
-	event("comment.delivery without its delivery", columnValues{"issue_key": "KXA-1", "type": "comment.delivery",
-		"payload": columnValues{"comment_id": unstoredRowID(11), "attempt": 9, "target": "session:sb"}}, "comments").source =
-		tableRow{"comment_deliveries", columnValues{"comment_id": unstoredRowID(11), "target": "session:sb", "attempt": 9, "error": "words", "error_author": agentOf("sb")}}
+	missingMessageDelivery := excused(event("message.delivery without its delivery", columnValues{"type": "message.delivery", "payload": columnValues{"message_id": unstoredRowID(31), "attempt": 9}}, "messages"), storedFirst)
+	missingMessageDelivery.source = tableRow{"message_deliveries", columnValues{"message_id": unstoredRowID(31), "attempt": 9, "error": "words", "error_author": agentOf("sb")}}
+	missingCommentDelivery := excused(event("comment.delivery without its delivery", columnValues{"issue_key": "KXA-1", "type": "comment.delivery",
+		"payload": columnValues{"comment_id": unstoredRowID(11), "attempt": 9, "target": "session:sb"}}, "comments"), storedFirst)
+	missingCommentDelivery.source = tableRow{"comment_deliveries", columnValues{"comment_id": unstoredRowID(11), "target": "session:sb", "attempt": 9, "error": "words", "error_author": agentOf("sb")}}
 	event("its agent", columnValues{"type": "access_group.changed", "actor": agentOf(unstoredAgent)}, "agent_sessions")
 	event("the agent that a person acts through", columnValues{"type": "access_group.changed", "actor": personThroughAgent()}, "agent_sessions")
 
@@ -206,7 +187,7 @@ func unstoredSources(tables []string) []unstoredSource {
 		add("messages", name, with(columnValues{"body": "words"}, values), "agent_sessions")
 	}
 	add("messages", "the message that it answers", columnValues{"body": "words", "in_reply_to": unstoredID, "target": "session:sa"}, "messages")
-	add("messages", "the message that it quotes", columnValues{"body": "words", "in_reply_to": unstoredID, "replies_to_quote": "words", "target": "session:sa"}, "messages")
+	excused(add("messages", "the message that it quotes", columnValues{"body": "words", "in_reply_to": unstoredID, "replies_to_quote": "words", "target": "session:sa"}, "messages"), heldByKey)
 	add("messages", "the question that it rewrites", columnValues{"author": columnValues{"kind": "system", "id": "dispatch-reviewer"}, "body": "Ask " + unstoredID + " again, so that", "target": "session:sa"}, "asks")
 	for table, values := range map[string]columnValues{
 		"message_deliveries": {"message_id": unstoredRowID(31), "attempt": 3},
@@ -223,7 +204,7 @@ func unstoredSources(tables []string) []unstoredSource {
 	add("artifacts", "the agent of its conversation", with(file, columnValues{"session_id": unstoredAgent}), "agent_sessions")
 	add("artifacts", "its writer in a known agent's conversation", with(file, columnValues{"session_id": "sa", "created_by": agentOf(unstoredAgent)}), "agent_sessions")
 	add("artifacts", "the conversation of a known agent's file", with(file, columnValues{"session_id": unstoredAgent, "created_by": agentOf("sa")}), "agent_sessions")
-	add("artifacts", "a project", with(file, columnValues{"project_key": "KXC"}), "projects")
+	excused(add("artifacts", "a project", with(file, columnValues{"project_key": "KXC"}), "projects"), heldByKey)
 	versioned := add("artifacts", "its newest version", with(file, columnValues{"id": unstoredRowID(79), "slug": "versioned", "session_id": "sa"}), "artifact_versions")
 	versioned.source.values, versioned.follows = columnValues{"artifact_id": unstoredRowID(79), "number": 1, "authors": []columnValues{agentOf("sb")}}, true
 	knownFile := tableRow{"artifacts", with(file, columnValues{"id": unstoredRowID(61), "session_id": "sa"})}
@@ -235,7 +216,7 @@ func unstoredSources(tables []string) []unstoredSource {
 		"artifact_versions": {"number": 1}, "artifact_reviews": {}, "decision_keeps": {"kept_by": unstoredLogin},
 		"user_document_reads": {"login": unstoredLogin}, "definitions": {"person": unstoredLogin},
 	} {
-		add(table, "a document", with(values, columnValues{"artifact_id": unstoredID}), "artifacts")
+		excused(add(table, "a document", with(values, columnValues{"artifact_id": unstoredID}), "artifacts"), heldByKey)
 	}
 	add("definitions", "a question", columnValues{"ask_id": unstoredID, "person": unstoredLogin}, "asks")
 	add("definitions", "the agent that answered", columnValues{"person": unstoredLogin, "agent_answer": "words", "writer": agentOf(unstoredAgent)}, "agent_sessions")
@@ -243,7 +224,7 @@ func unstoredSources(tables []string) []unstoredSource {
 
 	for _, post := range []struct{ kind, source string }{{"ask", "asks"}, {"comment", "comments"}, {"message", "messages"}} {
 		for _, project := range []any{nil, "KXA"} {
-			add("user_threads", fmt.Sprintf("a %s, with project %v", post.kind, project), columnValues{"login": unstoredLogin, "kind": post.kind, "thread_id": unstoredID, "project_key": project}, post.source)
+			excused(add("user_threads", fmt.Sprintf("a %s, with project %v", post.kind, project), columnValues{"login": unstoredLogin, "kind": post.kind, "thread_id": unstoredID, "project_key": project}, post.source), "the triggers of the three posts run after the insert, and RecordMentions is queued behind it")
 		}
 	}
 	for _, project := range []any{nil, "KXA"} {
@@ -266,7 +247,10 @@ func unstoredSources(tables []string) []unstoredSource {
 		{"comment_block", "comment/" + unstoredID + "#b1", "comments"}, {"ask_block", "ask/" + unstoredID + "#b1", "asks"}, {"message_block", "message/" + unstoredID + "#b1", "messages"},
 		{"result", unstoredID, "check_results"}, {"component", "KXB/comp9", "components"}, {"handoff", unstoredID, "handoffs"}, {"project", "KXC", "projects"}, {"session", unstoredAgent, "agent_sessions"}, {"lens", "late", "graph_nodes"},
 	} {
-		add("write_suggestions", "suggested "+item.kind+" "+item.id, with(suggestion, columnValues{"suggested_kind": item.kind, "suggested_id": item.id}), item.source)
+		suggested := add("write_suggestions", "suggested "+item.kind+" "+item.id, with(suggestion, columnValues{"suggested_kind": item.kind, "suggested_id": item.id}), item.source)
+		if item.kind != "session" && item.kind != "lens" {
+			excused(suggested, "the server stores what its search has just found")
+		}
 	}
 	add("write_suggestions", "the issue of a suggested comment", with(suggestion, columnValues{"suggested_kind": "comment", "suggested_id": unstoredRowID(11), "suggested_issue_key": unstoredIssue}), "issues")
 
@@ -275,6 +259,8 @@ func unstoredSources(tables []string) []unstoredSource {
 		add("going_request_sources", "its "+item.kind, columnValues{"request_id": unstoredRowID(51), "kind": item.kind, "item_id": item.id}, item.source)
 		add("going_events", "the "+item.kind+" that it shows", columnValues{"request_id": unstoredRowID(51), "name": "item", "data": columnValues{"kind": item.kind, "id": item.id}}, item.source)
 	}
+	add("going_request_sources", "its session", columnValues{"request_id": unstoredRowID(51), "kind": "session", "item_id": unstoredAgent}, "agent_sessions").closedBeforeSource = true
+	add("going_request_sources", "its project", columnValues{"request_id": unstoredRowID(51), "kind": "project", "item_id": "KXC"}, "projects").closedBeforeSource = true
 	add("going_events", "the sources of an answer", columnValues{"request_id": unstoredRowID(51), "name": "delta", "data": columnValues{"text": "words"}}, "going_request_sources")
 	for _, window := range []struct{ kind, owner, source string }{
 		{"document_block", unstoredID, "artifacts"}, {"comment_block", "comment/" + unstoredID, "comments"}, {"message_block", "message/" + unstoredID, "messages"}, {"ask_part", "ask/" + unstoredID, "asks"},
@@ -298,17 +284,17 @@ func unstoredSources(tables []string) []unstoredSource {
 	}
 
 	request := columnValues{"id": unstoredRowID(78), "project": "KXA", "words": "words"}
-	add("going_requests", "a project", columnValues{"project": "KXC", "words": "words"}, "projects")
+	excused(add("going_requests", "a project", columnValues{"project": "KXC", "words": "words"}, "projects"), ownQuestion)
 	add("going_requests", "its writer", columnValues{"author": agentOf(unstoredAgent), "words": "words"}, "agent_sessions")
 	posted := add("going_requests", "its posts", request, "comments")
 	posted.source, posted.follows = tableRow{"going_request_posts", columnValues{"request_id": unstoredRowID(78), "comment_id": unstoredRowID(12)}}, true
 	sourced := add("going_requests", "its sources", request, "issues")
 	sourced.source, sourced.follows = tableRow{"going_request_sources", columnValues{"request_id": unstoredRowID(78), "kind": "issue", "item_id": "KXB-1"}}, true
 	run := columnValues{"author_login": unstoredLogin, "words": "words"}
-	add("going_runs", "the page's issue", with(run, columnValues{"context": columnValues{"issue": unstoredIssue}}), "issues")
-	add("going_runs", "the page's issue beside a project", with(run, columnValues{"context": columnValues{"issue": unstoredIssue, "project": "KXA"}}), "issues")
-	add("going_runs", "the page's project", with(run, columnValues{"context": columnValues{"project": "KXC"}}), "projects")
-	add("going_runs", "a copied issue", with(run, columnValues{"context": columnValues{"project": "KXA"}, "issues": []string{unstoredIssue}}), "issues")
+	excused(add("going_runs", "the page's issue", with(run, columnValues{"context": columnValues{"issue": unstoredIssue}}), "issues"), ownQuestion)
+	excused(add("going_runs", "the page's issue beside a project", with(run, columnValues{"context": columnValues{"issue": unstoredIssue, "project": "KXA"}}), "issues"), ownQuestion)
+	excused(add("going_runs", "the page's project", with(run, columnValues{"context": columnValues{"project": "KXC"}}), "projects"), ownQuestion)
+	excused(add("going_runs", "a copied issue", with(run, columnValues{"context": columnValues{"project": "KXA"}, "issues": []string{unstoredIssue}}), "issues"), "no code writes this column")
 	add("going_run_events", "its plan", columnValues{"run_id": unstoredRowID(42), "name": "plan", "data": columnValues{"plan": 9}}, "going_plans")
 	add("going_plan_rows", "its plan", columnValues{"run_id": unstoredRowID(42), "plan": 9, "row": 1}, "going_plans")
 	add("going_plan_landings", "its row", columnValues{"run_id": unstoredRowID(42), "plan": 1, "row": 9}, "going_plan_rows")
@@ -317,12 +303,12 @@ func unstoredSources(tables []string) []unstoredSource {
 	}
 
 	result := columnValues{"check_artifact_id": unstoredRowID(1), "check_block_id": "b1", "verdict": "pass"}
-	add("check_results", "the pass that it carries", with(result, columnValues{"issue_key": "KXA-1", "commit_sha": "c2", "carried_from": "c1", "event_seq": 20}), "check_results").source.values =
-		with(result, columnValues{"id": unstoredID, "issue_key": "KXB-1", "commit_sha": "c1", "event_seq": 10})
+	carried := excused(add("check_results", "the pass that it carries", with(result, columnValues{"issue_key": "KXA-1", "commit_sha": "c2", "carried_from": "c1", "event_seq": 20}), "check_results"), "the server reads the earlier pass before it stores the copy")
+	carried.source.values = with(result, columnValues{"id": unstoredID, "issue_key": "KXB-1", "commit_sha": "c1", "event_seq": 10})
 	filing := homesOf["issue_filings"]
-	add("issue_facts", "the root", with(homesOf["issue_facts"], columnValues{"root_key": unstoredIssue}), "issues")
-	add("issue_filings", "the root", with(filing, columnValues{"root_key": unstoredIssue}), "issues")
-	add("issue_filings", "the filer's issue", with(filing, columnValues{"filer_issue": unstoredIssue}), "issues")
+	excused(add("issue_facts", "the root", with(homesOf["issue_facts"], columnValues{"root_key": unstoredIssue}), "issues"), "the root is a stored issue above this one")
+	excused(add("issue_filings", "the root", with(filing, columnValues{"root_key": unstoredIssue}), "issues"), "the root is a stored issue above the filed one")
+	excused(add("issue_filings", "the filer's issue", with(filing, columnValues{"filer_issue": unstoredIssue}), "issues"), "a filing stands in the project that the key of its filer's issue names")
 
 	key := columnValues{"login": unstoredLogin, "idempotency_key": "key", "method": "POST", "path": "/path"}
 	for _, bound := range []struct {
@@ -335,9 +321,11 @@ func unstoredSources(tables []string) []unstoredSource {
 		{"an answer's issue", "issues", columnValues{"answer": columnValues{"issue": unstoredIssue}}}, {"an answer's project", "projects", columnValues{"answer": columnValues{"project": "KXC"}}},
 		{"a report", "workflow_run_reports", columnValues{"receipt": unstoredID}},
 	} {
-		add("request_keys", "bound to "+bound.name, with(key, columnValues{"recovery": bound.recovery}), bound.source)
+		excused(add("request_keys", "bound to "+bound.name, with(key, columnValues{"recovery": bound.recovery}), bound.source), "the server binds the key after it has stored the item")
 	}
-	sentLater := add("request_keys", "bound to a broadcast before its messages", with(key, columnValues{"recovery": columnValues{"broadcast_id": unstoredRowID(77)}}), "messages")
+	add("request_keys", "bound to a document's version", with(key, columnValues{"recovery": columnValues{"artifact_id": unstoredRowID(2), "version": 7}}), "artifact_versions")
+	sentLater := excused(add("request_keys", "bound to a broadcast before its messages", with(key, columnValues{"recovery": columnValues{"broadcast_id": unstoredRowID(77)}}), "messages"),
+		"the server binds the key after it has stored the messages; a key that an earlier build bound before them expires within 24 hours")
 	sentLater.source.values, sentLater.before = recipient, []tableRow{{"broadcasts", columnValues{"id": unstoredRowID(77), "body": "words"}}}
 	for _, source := range []string{"messages", "comments", "asks", "broadcasts", "artifacts", "definitions", "issues", "projects", "check_results", "handoffs", "going_requests", "going_runs"} {
 		item := unstoredItems[source]
@@ -345,7 +333,7 @@ func unstoredSources(tables []string) []unstoredSource {
 		if named == nil {
 			named = item["key"]
 		}
-		add("request_keys", "the source "+source, with(key, columnValues{"source_relation": source, "source_id": named}), source)
+		excused(add("request_keys", "the source "+source, with(key, columnValues{"source_relation": source, "source_id": named}), source), "no code writes these two columns")
 	}
 	stepped := add("request_keys", "its steps", key, "issues")
 	stepped.source, stepped.follows = tableRow{"request_key_steps", columnValues{"login": unstoredLogin, "idempotency_key": "key", "entry": columnValues{"key": "KXB-1"}}}, true
@@ -359,6 +347,11 @@ func unstoredSources(tables []string) []unstoredSource {
 	}
 	for _, table := range tables {
 		for _, edge := range RowSecurityClasses[table].edges() {
+			if slices.ContainsFunc(rows, func(row unstoredSource) bool {
+				return row.follows && row.row.table == table && row.source.table == edge.Table
+			}) {
+				continue
+			}
 			columns := columnAlone.FindStringSubmatch(edge.On)
 			if columns == nil {
 				continue
@@ -366,7 +359,13 @@ func unstoredSources(tables []string) []unstoredSource {
 			value, found := unstoredItems[edge.Table][columns[1]]
 			if at := fmt.Sprint(table, ".", columns[2], "=", value); found && !named[at] {
 				named[at] = true
-				add(table, columns[2], with(homesOf[table], columnValues{columns[2]: value}), edge.Table)
+				source := add(table, columns[2], with(homesOf[table], columnValues{columns[2]: value}), edge.Table)
+				switch table + "." + columns[2] {
+				case "events.project_key", "going_runs.continues":
+					source.reason = heldByKey
+				case "user_threads.project_key":
+					source.reason = storedFirst
+				}
 			}
 		}
 	}
@@ -381,8 +380,8 @@ type sourceTrial struct {
 }
 
 type trialColumn struct {
-	name, kind      string
-	primary, filled bool
+	name, kind string
+	primary    bool
 }
 
 type trialReading struct {
@@ -428,7 +427,7 @@ func openSourceTrial(t *testing.T, database *Store) *sourceTrial {
 	trial := &sourceTrial{columns: map[string][]trialColumn{}, made: 5000}
 	rows, err = database.Pool.Query(t.Context(), `
 		select c.relname::text, a.attname::text, format_type(a.atttypid, null),
-			exists (select from pg_constraint k where k.conrelid = c.oid and k.contype = 'p' and a.attnum = any(k.conkey)), a.atthasdef or a.attidentity <> ''
+			exists (select from pg_constraint k where k.conrelid = c.oid and k.contype = 'p' and a.attnum = any(k.conkey))
 		from pg_class c join pg_attribute a on a.attrelid = c.oid
 		where c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'p') and a.attnum > 0 and not a.attisdropped and a.attgenerated = ''`)
 	if err != nil {
@@ -436,7 +435,7 @@ func openSourceTrial(t *testing.T, database *Store) *sourceTrial {
 	}
 	var table string
 	var column trialColumn
-	if _, err := pgx.ForEachRow(rows, []any{&table, &column.name, &column.kind, &column.primary, &column.filled}, func() error {
+	if _, err := pgx.ForEachRow(rows, []any{&table, &column.name, &column.kind, &column.primary}, func() error {
 		trial.columns[table] = append(trial.columns[table], column)
 		return nil
 	}); err != nil {
@@ -456,7 +455,7 @@ func (s *sourceTrial) store(ctx context.Context, db pgx.Tx, row tableRow) (strin
 		if _, given := values[column.name]; given {
 			continue
 		}
-		if column.primary && !column.filled {
+		if column.primary {
 			s.made++
 			switch column.kind {
 			case "uuid":
@@ -513,7 +512,7 @@ func (s *sourceTrial) read(ctx context.Context, db pgx.Tx, table, row string) (t
 	err = db.QueryRow(ctx, `select (`+metadata.Complete+`) is true,
 		(select jsonb_object_agg(held.key, held.value) from jsonb_each(to_jsonb(t)) held where held.key = any($2))::text, array[`+strings.Join(conditions, ", ")+`]::boolean[]
 		from public.`+pgx.Identifier{table}.Sanitize()+` t where to_jsonb(t) @> $1::jsonb`,
-		row, []string{class.KeyColumn(), "owner", class.TargetColumn()}).Scan(&reading.complete, &reading.keys, &reading.found)
+		row, []string{class.KeyColumn(), "owner", class.PartiesColumn(), class.TargetColumn(), "target_parties"}).Scan(&reading.complete, &reading.keys, &reading.found)
 	if err != nil {
 		return trialReading{}, fmt.Errorf("read %s: %w", table, err)
 	}
@@ -577,9 +576,10 @@ func (s *sourceTrial) judge(ctx context.Context, database *Store, trial unstored
 }
 
 // TestARowWithoutItsSourceIsNotFinished stores a row for each source that a stamp reads, before that source is stored. The
-// row waits, is closed, or gets the right keys once the source comes; else finishedWithoutSource says why no writer stores
-// it so. After the fill of a table has begun, a row of an agent that is not stored is finished: by then each agent is
-// stored before its first row. A new edge of a class is red here until it has a row.
+// row waits, is closed, or gets the right keys once the source comes; else the case says why no writer stores it so.
+// After the fill of a table has begun, a row of an agent that is not stored is finished: by then each agent is stored
+// before its first row. A source that names a stored session without a project is closed. A new edge of a class is red
+// here until it has a row.
 func TestARowWithoutItsSourceIsNotFinished(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
@@ -606,23 +606,21 @@ func TestARowWithoutItsSourceIsNotFinished(t *testing.T) {
 	}
 	stamped = slices.DeleteFunc(stamped, func(table string) bool { return slices.Contains(linksWithTheirOwnRule, table) })
 
-	found, used := map[string]bool{}, map[string]bool{}
+	found := map[string]bool{}
 	for _, source := range unstoredSources(stamped) {
 		if !slices.Contains(stamped, source.row.table) {
 			t.Errorf("%s: the table has no stamp", source.name)
 			continue
 		}
-		reason := ""
-		for start := range finishedWithoutSource {
-			if strings.HasPrefix(source.name, start) && len(start) > len(reason) {
-				reason = start
-			}
-		}
+		reasonUsed := false
 		for _, begun := range [][]string{{}, stamped} {
 			got, err := trial.judge(t.Context(), database, source, begun)
 			if err != nil {
 				t.Errorf("%s: %v", source.name, err)
 				continue
+			}
+			if source.closedBeforeSource && !strings.Contains(got.first.keys, `"`+NobodyTarget+`"`) {
+				t.Errorf("%s: missing source has keys %s; want the closed mark (fill begun: %t)", source.name, got.first.keys, len(begun) != 0)
 			}
 			for at, edge := range RowSecurityClasses[source.row.table].edges() {
 				if got.wanted.found[at] && !got.first.found[at] {
@@ -636,16 +634,45 @@ func TestARowWithoutItsSourceIsNotFinished(t *testing.T) {
 			switch {
 			case !got.first.finished() || !wrong:
 			case len(begun) != 0 && source.source.table == "agent_sessions":
-			case reason != "":
-				used[reason] = true
+			case source.reason != "":
+				reasonUsed = true
 			default:
 				t.Errorf("%s: finished without it as %s, and as %s once it is stored; want %s (fill begun: %t)", source.name, got.first.keys, got.later.keys, got.wanted.keys, len(begun) != 0)
 			}
 		}
+		if source.reason != "" && !reasonUsed {
+			t.Errorf("%s needs no reason for a finished row", source.name)
+		}
 	}
-	for _, reason := range slices.Sorted(maps.Keys(finishedWithoutSource)) {
-		if !used[reason] {
-			t.Errorf("no row needs the reason of %q", reason)
+	for _, started := range []bool{false, true} {
+		tx, err := database.Pool.Begin(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(t.Context())
+		begun := []string{}
+		if started {
+			begun = stamped
+		}
+		if _, err := tx.Exec(t.Context(), `insert into key_fills (table_name, started_at) select unnest($1::text[]), now()`, begun); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := trial.store(t.Context(), tx, tableRow{"agent_sessions", columnValues{"id": "s-unplaced"}}); err != nil {
+			t.Fatal(err)
+		}
+		row, err := trial.store(t.Context(), tx, tableRow{"going_request_sources", columnValues{"request_id": unstoredRowID(51), "kind": "session", "item_id": "s-unplaced"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := trial.read(t.Context(), tx, "going_request_sources", row)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(got.keys, `"`+NobodyTarget+`"`) {
+			t.Errorf("a source that names a session without a project has the keys %s; want the closed mark (fill begun: %t)", got.keys, started)
+		}
+		if err := tx.Rollback(t.Context()); err != nil {
+			t.Fatal(err)
 		}
 	}
 	for _, table := range stamped {

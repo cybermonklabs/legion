@@ -216,36 +216,44 @@ func (c *ttlCache[K, V]) remember(key K, value V) {
 
 func (c *ttlCache[K, V]) get(ctx context.Context, key K, calls int, fetch func(context.Context) (V, error)) (V, error) {
 	var zero V
-	if value, ok := c.fresh(key); ok {
-		return value, nil
-	}
-	if err := ctx.Err(); err != nil {
-		return zero, err
-	}
-	results := c.group.DoChan(fmt.Sprintf("%t:%v", restRequestPermit(ctx) != nil, key), func() (any, error) {
+	for {
 		if value, ok := c.fresh(key); ok {
 			return value, nil
 		}
-		shared, cancel := c.bound(context.WithoutCancel(ctx), calls)
-		defer cancel()
-		fetched, err := fetch(shared)
-		if err != nil {
-			if shared.Err() != nil {
-				err = fmt.Errorf("the shared GitHub lookup %v ran past its own deadline: %w", key, err)
+		if err := ctx.Err(); err != nil {
+			return zero, err
+		}
+		led := false
+		results := c.group.DoChan(fmt.Sprintf("%t:%v", restRequestPermit(ctx) != nil, key), func() (any, error) {
+			led = true
+			if value, ok := c.fresh(key); ok {
+				return value, nil
 			}
-			return nil, err
+			shared, cancel := c.bound(context.WithoutCancel(ctx), calls)
+			defer cancel()
+			fetched, err := fetch(shared)
+			if err != nil {
+				if shared.Err() != nil {
+					err = fmt.Errorf("the shared GitHub lookup %v ran past its own deadline: %w", key, err)
+				}
+				return nil, err
+			}
+			c.remember(key, fetched)
+			return fetched, nil
+		})
+		select {
+		case <-ctx.Done():
+			return zero, ctx.Err()
+		case result := <-results:
+			var refused *restPermitRefusal
+			if !led && errors.As(result.Err, &refused) {
+				continue
+			}
+			if result.Err != nil {
+				return zero, result.Err
+			}
+			return result.Val.(V), nil
 		}
-		c.remember(key, fetched)
-		return fetched, nil
-	})
-	select {
-	case <-ctx.Done():
-		return zero, ctx.Err()
-	case result := <-results:
-		if result.Err != nil {
-			return zero, result.Err
-		}
-		return result.Val.(V), nil
 	}
 }
 
@@ -547,6 +555,7 @@ type Client struct {
 	mu                sync.Mutex
 	tokens            map[int64]cachedToken
 	installationOf    map[string]mintedToken
+	holds             map[holdView]*rememberedHold
 	repositories      *ttlCache[string, int64]
 	installations     *ttlCache[string, []Installation]
 	grants            *ttlCache[int64, map[string]string]
@@ -618,6 +627,7 @@ func New(app *auth.AppConfig, base string, options ...Option) (*Client, error) {
 		appScope:       AppScope,
 		tokens:         map[int64]cachedToken{},
 		installationOf: map[string]mintedToken{},
+		holds:          map[holdView]*rememberedHold{},
 	}
 	if app.ID > 0 {
 		c.rateApp = strconv.FormatInt(app.ID, 10)
@@ -651,6 +661,7 @@ func NewRepositoryReader(base string, source RepositoryTokenSource, options ...O
 		limitClock:       clock.Real(),
 		appScope:         AppScope,
 		installationOf:   map[string]mintedToken{},
+		holds:            map[holdView]*rememberedHold{},
 		repositoryTokens: source,
 	}
 	if err := c.configureREST(options); err != nil {
@@ -1309,6 +1320,7 @@ func (c *Client) recordGraphQLLimit(ctx context.Context, installation string, us
 	defer cancel()
 	if secondary && installation != "" {
 		limited.Scope = installation
+		c.rememberHold(installation, c.holdFor(limited.Wait, false), false)
 		if !user {
 			if limit, err := c.limits.Record(record, GraphQLScope, limited.Wait, githubrate.CauseSecondaryLimit); err != nil {
 				slog.Error("dispatch githubapp: GitHub's secondary rate limit was not recorded for the App's queries; other processes may query inside it", "scope", GraphQLScope, "wait", limited.Wait, "error", err)
@@ -1323,6 +1335,7 @@ func (c *Client) recordGraphQLLimit(ctx context.Context, installation string, us
 		}
 		c.reportHold(struck, struck.Strikes)
 		limited.Wait = max(limited.Wait, struck.Wait)
+		c.rememberHold(installation, c.holdFor(limited.Wait, true), false)
 		return
 	}
 	graphQL := graphQLScope(installation)
@@ -1456,7 +1469,7 @@ func (c *Client) token(ctx context.Context, installationID int64) (cachedToken, 
 
 func (c *Client) rememberTokenLocked(token string, installationID int64, expires time.Time) {
 	if c.rate != nil {
-		c.rate.Register(token, strconv.FormatInt(installationID, 10))
+		c.rate.RegisterInstallation(token, strconv.FormatInt(installationID, 10), c.rateApp)
 	}
 	now := c.now()
 	for remembered, minted := range c.installationOf {
@@ -1641,7 +1654,7 @@ func (c *Client) ReadPastHold(ctx context.Context, token, path string) ([]byte, 
 }
 
 func (c *Client) send(ctx context.Context, scope, target, token string, body []byte, limit int64, times *GraphQLTimes) ([]byte, int, http.Header, error) {
-	if held := c.heldLimit(ctx, scope, Limits.SharedWait); held != nil {
+	if held, _ := c.heldLimit(ctx, scope, true); held != nil {
 		noteFailure(ctx, held)
 		c.countRefused(ctx, scope, "Bearer "+token, githubrate.GraphQL)
 		return nil, 0, nil, held
@@ -1809,6 +1822,17 @@ type DirFile struct {
 	Size int64
 }
 
+type gitTreeResponse struct {
+	SHA  string `json:"sha"`
+	Tree []struct {
+		Path string `json:"path"`
+		Mode string `json:"mode"`
+		Type string `json:"type"`
+		SHA  string `json:"sha"`
+		Size int64  `json:"size"`
+	} `json:"tree"`
+}
+
 // Dir lists the files directly inside dir at commit sha that keep accepts with
 // one subtree read (`GET /repos/{owner}/{repo}/git/trees/{sha}:{dir}`): only
 // the directory's own entries come back, so a large repository elsewhere
@@ -1840,15 +1864,8 @@ func (c *Client) Dir(ctx context.Context, token, owner, repo, sha, dir string, k
 		return Dir{}, fmt.Errorf("GET %s: %s", ShownBody(target), StatusText(status, body))
 	}
 	var tree struct {
-		SHA       string `json:"sha"`
-		Truncated bool   `json:"truncated"`
-		Tree      []struct {
-			Path string `json:"path"`
-			Mode string `json:"mode"`
-			Type string `json:"type"`
-			SHA  string `json:"sha"`
-			Size int64  `json:"size"`
-		} `json:"tree"`
+		gitTreeResponse
+		Truncated bool `json:"truncated"`
 	}
 	if err := json.Unmarshal(body, &tree); err != nil {
 		return Dir{}, fmt.Errorf("decode tree %s:%s: %w", sha, dir, ShownErr(err))
@@ -1869,6 +1886,67 @@ func (c *Client) Dir(ctx context.Context, token, owner, repo, sha, dir string, k
 		})
 	}
 	return listing, nil
+}
+
+type gitTreeObject struct {
+	sha  string
+	mode string
+}
+
+func (entry gitTreeObject) subtree() string {
+	if entry.mode == "040000" {
+		return entry.sha
+	}
+	return ""
+}
+
+func (entry gitTreeObject) leaf() gitTreeObject {
+	if entry.subtree() != "" {
+		return gitTreeObject{}
+	}
+	return entry
+}
+
+func (c *Client) gitTree(ctx context.Context, token, owner, repo, sha string) (map[string]gitTreeObject, error) {
+	repoFull := owner + "/" + repo
+	body, _, err := c.readRepositoryJSON(ctx, token, RepoPath(owner, repo)+"/git/trees/"+url.PathEscape(sha), repoFull)
+	if err != nil {
+		return nil, err
+	}
+	var tree struct {
+		gitTreeResponse
+		Truncated *bool `json:"truncated"`
+	}
+	if err := json.Unmarshal(body, &tree); err != nil {
+		return nil, fmt.Errorf("decode tree %s@%s: %w", repoFull, sha, ShownErr(err))
+	}
+	if tree.Truncated != nil && *tree.Truncated {
+		return nil, fmt.Errorf("%w: %s@%s", ErrTreeTruncated, repoFull, sha)
+	}
+	if tree.SHA != sha || tree.Truncated == nil || tree.Tree == nil {
+		return nil, fmt.Errorf("GitHub did not return the complete tree %s@%s", repoFull, sha)
+	}
+	entries := make(map[string]gitTreeObject, len(tree.Tree))
+	for _, entry := range tree.Tree {
+		var kind string
+		switch entry.Mode {
+		case "040000":
+			kind = "tree"
+		case "100644", "100755", "120000":
+			kind = "blob"
+		case "160000":
+			kind = "commit"
+		}
+		if kind == "" || entry.Type != kind || !commitid.Valid(entry.SHA) || commitid.Zero(entry.SHA) ||
+			entry.Path == "" || entry.Path == "." || entry.Path == ".." || strings.ContainsAny(entry.Path, "/\x00") {
+			return nil, fmt.Errorf("tree %s@%s has an invalid entry at %q", repoFull, sha, entry.Path)
+		}
+		if _, exists := entries[entry.Path]; exists {
+			return nil, fmt.Errorf("tree %s@%s has duplicate entries at %q", repoFull, sha, entry.Path)
+		}
+		entries[entry.Path] = gitTreeObject{sha: entry.SHA, mode: entry.Mode}
+	}
+	return entries, nil
 }
 
 // CommitTree reads the root tree of a commit.

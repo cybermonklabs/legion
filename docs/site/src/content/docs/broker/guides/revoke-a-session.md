@@ -223,7 +223,8 @@ must lose their secrets now. Dispatch's machine-login page (`/credentials/machin
 logins**: every machine logged in as you, the login of each pod that acts for you (one whose account
 the broker's `BROKER_POD_OPERATORS` maps to you, or a person's pod of a role namespace whose owner
 label named you when it logged in), and every service's login, such as the Legion daemon's,
-shown as `legion-daemon on <host>`, each with its **Credential** id, who approved it (`No one:`
+shown as `<service> on <host>` (`legion-daemon on <host>` for a daemon that sets no
+`launcher_service`), each with its **Credential** id, who approved it (`No one:`
 and the ServiceAccount that logged in, for a daemon's token login), when its login was issued and
 when it expires. The host is the name its machine reported, so two logins can share it; the
 credential id is the one every enrollment the login made names, and it tells them apart. A login

@@ -27,7 +27,7 @@ import (
 )
 
 const (
-	issueRLSMigration   = "20261225194950_issue_row_security.up.sql"
+	issueRLSMigration   = "20261229080141_issue_row_security.up.sql"
 	issueRLSProofOrigin = "https://dispatch.example"
 )
 

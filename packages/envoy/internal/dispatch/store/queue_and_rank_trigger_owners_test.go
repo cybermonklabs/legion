@@ -11,7 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-const queueAndRankTriggerOwners = 20261228185400
+const queueAndRankTriggerOwners = 20261229080241
 
 var queueAndRankTables = []string{
 	"refs_forms_owed", "refs_grammar_owed", "refs_decisions_forms_owed",

@@ -204,7 +204,8 @@ begin
         raise exception 'a comment list''s watermark is never deleted';
     end if;
     if new.seq = old.seq and new.issue_key is not distinct from old.issue_key and new.artifact_id is not distinct from old.artifact_id
-        and (to_jsonb(new) is distinct from to_jsonb(old) or pg_trigger_depth() > 1) then
+        and (to_jsonb(new) is distinct from to_jsonb(old) or pg_trigger_depth() > 1
+            or current_setting('dispatch.key_fill', true) = 'comment_watermarks') then
         return new;
     end if;
     if new.seq <= old.seq or new.issue_key is distinct from old.issue_key or new.artifact_id is distinct from old.artifact_id then
@@ -222,7 +223,8 @@ begin
         raise exception 'a comment''s mark is never deleted';
     end if;
     if new.seq = old.seq and new.issue_key is not distinct from old.issue_key and new.artifact_id is not distinct from old.artifact_id
-        and new.comment_id = old.comment_id and (to_jsonb(new) is distinct from to_jsonb(old) or pg_trigger_depth() > 1) then
+        and new.comment_id = old.comment_id and (to_jsonb(new) is distinct from to_jsonb(old) or pg_trigger_depth() > 1
+            or current_setting('dispatch.key_fill', true) = 'comment_list_marks') then
         return new;
     end if;
     if new.seq <= old.seq or new.issue_key is distinct from old.issue_key or new.artifact_id is distinct from old.artifact_id

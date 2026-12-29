@@ -40,16 +40,16 @@ func (f *fakeAnswerer) Run(ctx context.Context, request going.Request, emit func
 	f.asked = append(f.asked, request.Words)
 	f.mu.Unlock()
 	if f.searches != "" {
-		hits, err := request.Search(ctx, f.searches)
+		found, err := request.Search(ctx, f.searches)
 		if err != nil {
 			return emit(going.Fault(contracts.GoingErrorAnswerFailed))
 		}
-		bodies, err := request.Bodies(ctx, hits)
+		bodies, err := request.Bodies(ctx, found.Hits)
 		if err != nil {
 			return emit(going.Fault(contracts.GoingErrorAnswerFailed))
 		}
 		f.mu.Lock()
-		f.hits, f.bodies = hits, bodies
+		f.hits, f.bodies = found.Hits, bodies
 		f.mu.Unlock()
 	}
 	for _, frame := range f.frames {

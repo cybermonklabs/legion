@@ -6,16 +6,22 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/eventline"
+	"github.com/sjawhar/envoy/eventline/eventlinetest"
 	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -99,66 +105,157 @@ func TestCICopyReceiptRefusalCanResumeAfterRawExpiry(t *testing.T) {
 	}
 }
 
+type ciCopyAckRecovery struct {
+	name, subject string
+	stored        int
+	followed      bool
+	result        string
+}
+
+const copyAckRawTopic = "envoy.ci.copies.scrubbed-login-2.Hello-World.check_run.created"
+const copyAckDispatchReceiptTopic = "envoy.ci.receipts.scrubbed-login-2.Hello-World.check_run.created"
+const copyAckReferenceTopic = "notifications.github.scrubbed-login-2.Hello-World.ci.check_run.created"
+
+//nolint:paralleltest // eventlinetest.Install replaces the process's Log.
 func TestCICopyRequiresEveryBrokerAck(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		name, subject string
-		stored        int
-	}{
-		{"raw ack lost", copyRetryRawTopic, 0},
-		{"reference ack lost", copyRetryReferenceTopic, 1},
-		{"receipt ack lost", copyRetryReceiptTopic, 2},
+	lines := eventlinetest.Install(t, eventline.Listener, "ci-copy-recovery", time.Hour)
+	for _, row := range []ciCopyAckRecovery{
+		{"raw ack lost", copyAckRawTopic, 0, true, "stored"},
+		{"raw ack lost without session followers", copyAckRawTopic, 0, false, "stored"},
+		{"dispatch receipt ack lost", copyAckDispatchReceiptTopic, 0, true, "stored"},
+		{"reference ack lost", copyAckReferenceTopic, 1, true, "stored"},
+		{"receipt ack lost", copyRetryReceiptTopic, 2, true, "duplicate"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			cutCICopyAck(t, row.subject, row.stored)
+			cutCICopyAck(t, lines, row)
 		})
 	}
 }
 
-func cutCICopyAck(t *testing.T, subject string, storedBeforeRetry int) {
+func cutCICopyAck(t *testing.T, lines *eventlinetest.Lines, row ciCopyAckRecovery) {
 	t.Helper()
 	_, url := testnats.Start(t)
 	rig := newCILaneRigOn(t, url, nil)
 	epoch := addCopyStream(t, rig.js, 12*time.Hour)
+	logged := captureLog(t)
+	registry := metrics.New()
+	const copyBytesMetric = "test_ci_copy_recovery_bytes"
+	sizes := registry.NewHistogram(copyBytesMetric, "File-store size of each CI copy.", []float64{1024, 16384})
 	hold := testnats.StartReplyHold(t, url)
 	client, err := bus.Connect([]string{hold.URL()})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { bustest.Close(t, client) })
-	handler := GitHubHandler("s", "@legion", "", client, &mockRecorder{},
-		bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), WithCICopies(true, func() int64 { return epoch }, nil), WithCISessionFollowers(alwaysFollowCI))
+	recorder := &perPRCIRecorder{decisions: map[string]cistore.Decision{"2": cistore.DecisionRepeat}}
+	options := []GitHubOption{WithCICopies(true, func() int64 { return epoch }, nil), WithCICopySizeHistogram(sizes)}
+	if row.followed {
+		options = append(options, WithCISessionFollowers(alwaysFollowCI))
+	}
+	handler := GitHubHandler("s", "@legion", "", client, recorder,
+		bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), options...)
+	requireLine := func(before int, result string) {
+		t.Helper()
+		var got []map[string]any
+		for _, entry := range lines.Entries(t)[before:] {
+			if entry["event"] == "envoy.webhook" {
+				got = append(got, entry)
+			}
+		}
+		if len(got) != 1 {
+			t.Fatalf("the delivery wrote %d webhook lines, want one: %v", len(got), got)
+		}
+		if got[0]["webhook_event"] != "check_run" || got[0]["result"] != result || got[0]["observation"] != "redelivery" {
+			t.Errorf("the webhook line is %v, want event check_run, result %s and observation redelivery", got[0], result)
+		}
+	}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	delivery, body := uuid.NewString(), recordedJob(t, "completed")
-	held := hold.Hold(subject)
+	delivery, body := uuid.NewString(), githubFixtureBody(t, "recorded/check_run-created.json")
+	held := hold.Hold(row.subject)
 	answered := make(chan *httptest.ResponseRecorder, 1)
+	before := len(lines.Entries(t))
 	go func() {
 		answered <- serveSigned(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			handler.ServeHTTP(w, r.WithContext(ctx))
-		}), "workflow_job", delivery, body, "", "")
+		}), "check_run", delivery, body, "", "")
 	}()
 	testwait.Receive(t, "the publish's broker reply to be held", held.Withheld())
 	cancel()
 	if result := testwait.Receive(t, "the canceled delivery to answer", answered); result.Code != http.StatusServiceUnavailable {
 		t.Fatalf("unacknowledged publish answered HTTP %d: %s", result.Code, result.Body.String())
 	}
+	requireLine(before, "refused")
 	stored := rig.notificationMessages(t)
-	if len(stored) != storedBeforeRetry {
-		t.Fatalf("without the acknowledgement want %d notification records, got %q", storedBeforeRetry, rig.notificationSubjects(t))
+	if len(stored) != row.stored {
+		t.Fatalf("without the acknowledgement want %d notification records, got %q", row.stored, rig.notificationSubjects(t))
 	}
-	if copies := rig.streamMessages(t, "ENVOY_CI_COPIES"); len(copies) != 1 || copies[0].Subject != copyRetryRawTopic {
+	copies := rig.streamMessages(t, "ENVOY_CI_COPIES")
+	if len(copies) != 1 || copies[0].Subject != copyAckRawTopic {
 		t.Fatalf("without the acknowledgement want one retained raw copy, got %v", copies)
 	}
-	retry := GitHubHandler("s", "@legion", "", rig.client, &mockRecorder{},
-		bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), WithCICopies(true, func() int64 { return epoch }, nil), WithCISessionFollowers(alwaysFollowCI))
-	if result := serveSigned(retry, "workflow_job", delivery, body, "", ""); result.Code != http.StatusOK {
-		t.Fatalf("new handler answered HTTP %d: %s", result.Code, result.Body.String())
+	if row.subject == copyAckDispatchReceiptTopic {
+		receipts := rig.streamMessages(t, "ENVOY_CI_RECEIPTS")
+		if len(receipts) != 1 || receipts[0].Subject != copyAckDispatchReceiptTopic {
+			t.Fatalf("without the acknowledgement want one retained Dispatch receipt, got %v", receipts)
+		}
+		receipt := envelopeOf(t, receipts[0])
+		receipt.Topic = copyRetryReceiptTopic
+		if _, err := rig.client.PublishStoredEachWithin(t.Context(), receipt, bus.Stream, ciWebhookStoreKey("s", receipt.DedupeKey), nil); err != nil {
+			t.Fatalf("retain the session receipt before recovering its reference: %v", err)
+		}
 	}
-	stored = rig.notificationMessages(t)
-	if len(stored) != 2 || stored[0].Subject != copyRetryReferenceTopic || stored[1].Subject != copyRetryReceiptTopic {
-		t.Fatalf("after retry want one reference and one receipt, got %q", rig.notificationSubjects(t))
+	streams := []string{"ENVOY_CI_COPIES", "ENVOY_CI_RECEIPTS", bus.Stream}
+	retained := map[string][]*nats.RawStreamMsg{}
+	for _, stream := range streams {
+		retained[stream] = rig.streamMessages(t, stream)
+	}
+	retry := GitHubHandler("s", "@legion", "", rig.client, recorder,
+		bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), options...)
+	histogramBefore := registry.Text(copyBytesMetric)
+	for _, want := range []string{row.result, "duplicate"} {
+		before := len(lines.Entries(t))
+		logged.Reset()
+		if result := serveSigned(retry, "check_run", delivery, body, "", ""); result.Code != http.StatusOK {
+			t.Fatalf("new handler answered HTTP %d: %s", result.Code, result.Body.String())
+		}
+		requireLine(before, want)
+		publications := linesStarting(logged.String(), "github published ")
+		if len(publications) != 1 || !strings.Contains(publications[0], "topic="+copyAckRawTopic+" ") ||
+			!strings.Contains(publications[0], " result=duplicate resent=false ") {
+			t.Errorf("retry publication logs = %q, want only the duplicate raw copy", publications)
+		}
+		if histogramAfter := registry.Text(copyBytesMetric); !bytes.Equal(histogramBefore, histogramAfter) {
+			t.Errorf("retry added copy-size observations:\nbefore:\n%safter:\n%s", histogramBefore, histogramAfter)
+		}
+		stored = rig.notificationMessages(t)
+		var subjects []string
+		for _, message := range stored {
+			subjects = append(subjects, message.Subject)
+		}
+		var wantSubjects []string
+		if row.followed {
+			wantSubjects = []string{copyAckReferenceTopic, copyRetryReceiptTopic}
+			if row.subject == copyAckDispatchReceiptTopic {
+				wantSubjects = []string{copyRetryReceiptTopic, copyAckReferenceTopic}
+			}
+		}
+		if !slices.Equal(subjects, wantSubjects) {
+			t.Fatalf("after retry want notification subjects %q, got %q", wantSubjects, subjects)
+		}
+		for _, stream := range streams {
+			messages := rig.streamMessages(t, stream)
+			if stream != bus.Stream && len(messages) != 1 {
+				t.Fatalf("after retry want one message on %s, got %d", stream, len(messages))
+			}
+			for _, original := range retained[stream] {
+				message, err := rig.js.GetMsg(stream, original.Sequence, testnats.MaxWait(t))
+				if err != nil || !message.Time.Equal(original.Time) || !bytes.Equal(message.Data, original.Data) {
+					t.Fatalf("retry changed retained message %d on %s: %v", original.Sequence, stream, err)
+				}
+			}
+			retained[stream] = messages
+		}
 	}
 }
 

@@ -1,6 +1,6 @@
 kind: Fixed
 body: |-
-  A session switch no longer drops live-view rows, or leaves the connection with the old session's token, where the connection comes back in the last seconds of its wait. The reconnect as the new session now waits up to 5 s until the server has what the connection still holds, also past the end of the switch. Before, it waited for a quarter of the time left at most, and a switch that ended meanwhile called it off. On a path that answers nothing, a switch so takes up to 3 s longer. A clock that is set during the switch no longer changes how long it waits.
+  A session switch no longer drops live-view rows, or leaves the connection with the old session's token, where the connection comes back in the last seconds of its wait. The reconnect as the new session now waits up to 5 s until the server has what the connection still holds, also past the end of the switch. Before, it waited for a quarter of the time left at most, and a switch that ended meanwhile called it off. On a path that answers nothing, a switch so takes up to 3 s longer, and can report a failure at the end of its 8 s where it came back in time before; the connection still comes back as the new session afterwards. Where another switch or a renewal lands a newer token meanwhile, the earlier one leaves the reconnect to it, so what the connection holds gets the later one's wait too. A clock that is set during the switch no longer changes how long it waits.
 time: 2026-12-28T22:25:00Z
 custom:
   Issue: INFRA-9025

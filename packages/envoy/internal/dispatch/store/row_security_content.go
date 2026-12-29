@@ -99,13 +99,10 @@ func searchItemParents() from {
 	}
 }
 
-func claimOf() from {
-	claim := func(field string) string {
-		return "(select claimed.claimed_by ->> '" + field + "' from public.issues claimed where claimed.key = t.item_id and claimed.claimed_by ->> 'kind' = 'session')"
-	}
+func claimantOf() from {
 	return from{
-		rowOf("agent_sessions", "t.kind = 'issue' and p.project_key is not null and p.id = "+claim("id")),
-		rowOf("projects", "t.kind = 'issue' and p.key = "+claim("project")),
+		rowOf("agent_sessions", "t.kind = 'session' and p.id = t.item_id"),
+		rowOf("projects", "t.kind = 'project' and p.key = t.item_id"),
 	}
 }
 
@@ -201,7 +198,7 @@ func init() {
 				copiedRowOf(parent), copiedRowOf(secondProjectOf(parent)))
 		}
 		if name == "going_request_sources" {
-			table.Targets = append(table.Targets, copiedRowsOf(claimOf())...)
+			table.Targets = append(append(table.Targets, claimantOf()...), copiedRowsOf(claimantOf())...)
 		}
 		RowSecurityClasses[name] = table
 	}
@@ -400,12 +397,20 @@ func visibleToWriter(column string) string {
 func goingEvidenceSourcePresent(classes RowSecurityList, name string, read *stampSourceCache) string {
 	var sources []string
 	for _, parent := range classes[name].Targets {
-		if !parent.Copy || parent.Second || !slices.Contains(itemTables, parent.Table) {
+		claimant := name == "going_request_sources" && (parent.Table == "agent_sessions" || parent.Table == "projects")
+		if !parent.Copy || parent.Second || !claimant && !slices.Contains(itemTables, parent.Table) {
 			continue
 		}
+		placed := ""
+		if parent.Table == "agent_sessions" {
+			placed = "p.project_key is not null"
+		}
 		exists := "exists (select from public." + parent.Table + " p where " + parent.On + ")"
+		if placed != "" {
+			exists = "exists (select from public." + parent.Table + " p where (" + parent.On + ") and " + placed + ")"
+		}
 		if read != nil {
-			exists = read.exists(parent, "")
+			exists = read.exists(parent, placed)
 		}
 		sources = append(sources, exists)
 	}

@@ -406,9 +406,9 @@ func TestTheDatabaseBootstrapAsRendered(t *testing.T) {
 			create table public.project_privacy_preparations (project_key text not null, revision bigint not null, state text not null);
 			create table public.issues (key text not null, project_key text not null); insert into public.issues values ('PUB-1', 'PUB'), ('PRIV-1', 'PRIV')`)
 		require.NoError(t, err)
-		applied, err := system.MigrateVersions(t.Context(), nil, []int{20261225163000, 20261225163001, 20261225163005, 20261225194950})
+		applied, err := system.MigrateVersions(t.Context(), nil, []int{20261229080131, 20261229080132, 20261229080136, 20261229080141})
 		require.NoError(t, err)
-		require.Equal(t, []int{20261225163000, 20261225163001, 20261225163005, 20261225194950}, applied)
+		require.Equal(t, []int{20261229080131, 20261229080132, 20261229080136, 20261229080141}, applied)
 		request, err := store.OpenRequestPool(t.Context(), system.Pool)
 		require.NoError(t, err)
 		var keys []string
@@ -419,7 +419,7 @@ func TestTheDatabaseBootstrapAsRendered(t *testing.T) {
 		_, err = request.Exec(store.WithViewer(t.Context(), store.Viewer{Sees: []string{"PUB"}}), `insert into public.issues values ('PRIV-2', 'PRIV')`)
 		require.True(t, store.ReadSQLState(err).Is("42501"), "%v", err)
 		require.ErrorIs(t, request.QueryRow(t.Context(), `select 1`).Scan(new(int)), store.ErrNoViewer)
-		_, err = system.MigrateVersions(t.Context(), nil, []int{20261225163000, 20261225163001, 20261225163005, 20261225194950})
+		_, err = system.MigrateVersions(t.Context(), nil, []int{20261229080131, 20261229080132, 20261229080136, 20261229080141})
 		require.NoError(t, err)
 	})
 

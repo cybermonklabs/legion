@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -11,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -303,5 +305,155 @@ func TestAnIssueHitNamesItsNewestTenPullRequests(t *testing.T) {
 	want := "status: done; assignee: none; open children: 0; claimed by: nobody; pull requests: #50, #49, #48, #47, #46, #45, #44, #43, #42, #41, and 40 more"
 	if got := texts["issue:ITEM-7"].Fields; got != want {
 		t.Errorf("the issue hit's fields read %q, want %q", got, want)
+	}
+}
+
+// TestAnAnswerKeepsTheClaimantReadBeforeItsClaimChanges: releasing or replacing a claim cannot change the sources of
+// words already read for the model.
+func TestAnAnswerKeepsTheClaimantReadBeforeItsClaimChanges(t *testing.T) {
+	t.Parallel()
+	for _, change := range []string{"released", "replaced"} {
+		for _, initial := range []string{"placed", "unplaced", "unknown"} {
+			t.Run(change+"/"+initial, func(t *testing.T) {
+				rig := newGoingRoutesRig(t, nil)
+				ctx := t.Context()
+				mustExecItemText(t, rig.database.Pool, `
+					insert into projects (key, name, default_assignee) values
+						('HOME', 'Home', 'alice'), ('HID', 'Claimant', 'alice'),
+						('CLAIM', 'Credential', 'alice'), ('REPLACE', 'Replacement', 'alice');
+					insert into key_fills (table_name, started_at) values ('going_requests', now()), ('going_request_sources', now()), ('going_events', now());
+					insert into agent_sessions (id, project_key, placed_by_broker) values ('replacement', 'REPLACE', true);
+					insert into issues (key, project_key, number, title, claimed_by, claimed_at, created_by, rank)
+					select 'HOME-' || n, 'HOME', n, 'Claimed work',
+						'{"kind":"session","id":"claimant","project":"CLAIM"}', now(),
+						'{"kind":"user","id":"alice"}', 'U' || n from generate_series(1, 2) n`)
+				if initial != "unknown" {
+					var project *string
+					if initial == "placed" {
+						project = new("HID")
+					}
+					mustExecItemText(t, rig.database.Pool, `insert into agent_sessions (id, project_key, placed_by_broker)
+						values ('claimant', $1, true)`, project)
+				}
+				hits := []going.Hit{{Kind: "issue", ID: "HOME-1"}, {Kind: "issue", ID: "HOME-2"}}
+				texts, sources, err := goingItemText(ctx, rig.database.Pool, goingTestViewer, hits, 600)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !strings.Contains(texts[hits[0].Key()].Fields, "claimed by: session claimant") {
+					t.Fatalf("the model's issue fields are %q, want the original claimant", texts[hits[0].Key()].Fields)
+				}
+				if change == "released" {
+					mustExecItemText(t, rig.database.Pool, `update issues set claimed_by = null, claimed_at = null where project_key = 'HOME'`)
+				} else {
+					mustExecItemText(t, rig.database.Pool, `update issues set claimed_by =
+						'{"kind":"session","id":"replacement","project":"REPLACE"}' where project_key = 'HOME'`)
+				}
+				run, err := rig.server.recordGoingRequest(ctx, model.BrowserActor("alice"), "HOME", "Who holds the work?")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := rig.server.recordGoingSources(ctx, run.ID, hits, texts, sources); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := appendGoingEvent(ctx, rig.database.Pool, run.ID, going.Text("The original claimant holds the work.")); err != nil {
+					t.Fatal(err)
+				}
+				var recorded []string
+				if err := rig.database.Pool.QueryRow(ctx, `select array_agg(kind || ':' || item_id order by kind, item_id)
+					from going_request_sources where request_id = $1`, run.ID).Scan(&recorded); err != nil {
+					t.Fatal(err)
+				}
+				if want := []string{"issue:HOME-1", "issue:HOME-2", "project:CLAIM", "session:claimant"}; !slices.Equal(recorded, want) {
+					t.Fatalf("the recorded sources are %v after the claim was %s, want %v", recorded, change, want)
+				}
+				if initial != "placed" {
+					var targets []string
+					if err := rig.database.Pool.QueryRow(ctx, `select target_project_keys from going_requests where id = $1`, run.ID).Scan(&targets); err != nil {
+						t.Fatal(err)
+					}
+					if targets != nil && !slices.Contains(targets, store.NobodyTarget) {
+						t.Fatalf("an unknown claimant finished the request with %v, want waiting or closed", targets)
+					}
+					mustExecItemText(t, rig.database.Pool, `insert into agent_sessions (id, project_key, placed_by_broker)
+						values ('claimant', 'HID', true) on conflict (id) do update set project_key = excluded.project_key,
+						placed_by_broker = excluded.placed_by_broker`)
+				}
+				for _, table := range []struct{ name, key string }{{"going_requests", "id"}, {"going_events", "request_id"}} {
+					var targets []string
+					if err := rig.database.Pool.QueryRow(ctx, `select target_project_keys from `+table.name+` where `+table.key+` = $1`, run.ID).Scan(&targets); err != nil {
+						t.Fatal(err)
+					}
+					if want := []string{"CLAIM", "HID", "HOME"}; !slices.Equal(targets, want) {
+						t.Errorf("%s projects are %v, want the exact earlier claimant's %v", table.name, targets, want)
+					}
+				}
+				outsider := model.Viewer{Open: true, AnyPrivate: true, Sees: []string{"HOME", "REPLACE"}}
+				if readable, err := refs.ShortCardSourcesReadable(ctx, rig.database.Pool, outsider, run.ID); err != nil || readable {
+					t.Errorf("the outsider replays the earlier claimant's answer: %t, %v, want false", readable, err)
+				}
+			})
+		}
+	}
+}
+
+// TestAPublicAnswerWithAnUnknownClaimantStillArrivesAndReplays: source keys can wait for a later session placement
+// without changing the public deployment's answer or treating a protection source as a result item.
+func TestAPublicAnswerWithAnUnknownClaimantStillArrivesAndReplays(t *testing.T) {
+	t.Parallel()
+	const answer = "The pelican work has a claimant."
+	answerer := &fakeAnswerer{searches: "pelican", frames: []going.Event{going.Text(answer), going.End(7, 0)}}
+	rig := newGoingRoutesRig(t, answerer)
+	issue, _ := seedGoingProject(t, rig.handler, "PEL")
+	mustExecItemText(t, rig.database.Pool, `update issues set claimed_by =
+		'{"kind":"session","id":"not-yet-recorded"}', claimed_at = now() where key = $1`, issue)
+	var sessions int
+	if err := rig.database.Pool.QueryRow(t.Context(), `select count(*) from agent_sessions`).Scan(&sessions); err != nil {
+		t.Fatal(err)
+	}
+	if sessions != 0 {
+		t.Fatalf("the fixture holds %d sessions, want none", sessions)
+	}
+	response := rig.ask(t, "alice", map[string]any{"words": "Who holds the pelican work?", "project": "PEL"})
+	if response.Code != http.StatusCreated {
+		t.Fatalf("ask: %d %s", response.Code, response.Body)
+	}
+	run := decodeBody[askedRun](t, response)
+	rig.awaitTerminal(t, run.ID)
+	_, _, bodies := answerer.read()
+	if body := bodies[going.Hit{Kind: "issue", ID: issue}.Key()]; !strings.Contains(body.Fields, "claimed by: session not-yet-recorded") {
+		t.Fatalf("the answerer received %+v, want the unknown claimant's id", body)
+	}
+	for range 2 {
+		read := rig.stream(t, run.ID, "alice", "")
+		if read.Code != http.StatusOK || !strings.Contains(read.Body.String(), answer) ||
+			strings.Contains(read.Body.String(), contracts.GoingErrorAnswerWithdrawn) || strings.Contains(read.Body.String(), `"kind":"session"`) {
+			t.Errorf("public replay: %d %s, want the answer and no source item", read.Code, read.Body)
+		}
+	}
+	var held bool
+	if err := rig.database.Pool.QueryRow(t.Context(), `select exists (select from going_request_sources
+		where request_id = $1 and kind = 'session' and item_id = 'not-yet-recorded')`, run.ID).Scan(&held); err != nil || !held {
+		t.Errorf("the request stores its unknown claimant source: %t, %v, want true", held, err)
+	}
+}
+
+// TestAPersonClaimAddsNoAgentSource: a person's id and optional project field are not a session identity.
+func TestAPersonClaimAddsNoAgentSource(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	mustExecItemText(t, database.Pool, `insert into projects (key, name, default_assignee) values ('HOME', 'Home', 'alice')`)
+	mustExecItemText(t, database.Pool, `insert into issues
+		(key, project_key, number, title, claimed_by, claimed_at, created_by, rank)
+		values ('HOME-1', 'HOME', 1, 'The claimant',
+			'{"kind":"user","id":"person-not-an-agent","project":"UNRELATED"}', now(),
+			'{"kind":"user","id":"alice"}', 'U')`)
+	hit := going.Hit{Kind: "issue", ID: "HOME-1"}
+	texts, sources, err := goingItemText(t.Context(), database.Pool, goingTestViewer, []going.Hit{hit}, 600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(texts[hit.Key()].Fields, "claimed by: user person-not-an-agent") || len(sources) != 0 {
+		t.Errorf("the person's claim gives fields %q and sources %v, want its fields and no agent sources", texts[hit.Key()].Fields, sources)
 	}
 }

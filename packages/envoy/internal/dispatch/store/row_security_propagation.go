@@ -259,9 +259,18 @@ func (l RowSecurityList) countedRestamp(table, update string) string {
 	columns := "'{" + strings.Join(append(slices.Clone(l.KeyColumns(table)), "copied_project_keys", "copied_owner_required", "copied_parties"), ",") + "}'::text[]"
 	return fmt.Sprintf(`with given as (
   %[1]s
-  returning with (old as stored, new as given) to_jsonb(stored) - %[2]s is distinct from to_jsonb(given) - %[2]s as other
+  returning case when current_setting('%[3]s', true) <> '' then
+    to_jsonb(t) - %[2]s is distinct from (select to_jsonb(stored) - %[2]s from public.%[4]s stored where %[5]s)
+  else false end as other
 ) select count(*), count(*) filter (where given.other) into passed, strayed from given;
-`, strings.TrimSuffix(update, ";"), columns) + countPassed(table, "strayed")
+`, strings.TrimSuffix(update, ";"), columns, keyFillTable, table, storedRow[table]) + countPassed(table, "strayed")
+}
+
+// storedRow finds the row of a table with JudgedTriggers as it stood before the update: a query in RETURNING still reads
+// the rows of the statement's start. PostgreSQL 17 has no other name for them.
+var storedRow = map[string]string{
+	"comment_list_marks": "stored.artifact_id = t.artifact_id and stored.comment_id = t.comment_id",
+	"comment_watermarks": "stored.artifact_id = t.artifact_id",
 }
 
 func countPassed(table, strayed string) string {
@@ -337,18 +346,31 @@ func insertGuard(on, statements string) string {
 	return "if " + strings.Join(guards, " and ") + " then\n" + statements + "end if;\n"
 }
 
-func (l RowSecurityList) firstKeys(name string) string {
-	key := l[name].KeyColumn()
-	if l[name].TargetOnly {
-		key = l[name].TargetColumn()
-	} else if l.HoldsOwner(name) {
-		return fmt.Sprintf("old.%[1]s is null and old.owner is null and (new.%[1]s is not null or new.owner is not null)", key)
+func (l RowSecurityList) firstKeys(name string, passed []string) string {
+	table := l[name]
+	key := table.KeyColumn()
+	if table.TargetOnly {
+		key = table.TargetColumn()
 	}
-	return fmt.Sprintf("old.%[1]s is null and new.%[1]s is not null", key)
+	first := fmt.Sprintf("old.%[1]s is null and new.%[1]s is not null", key)
+	if !table.TargetOnly && l.HoldsOwner(name) {
+		first = fmt.Sprintf("old.%[1]s is null and old.owner is null and (new.%[1]s is not null or new.owner is not null)", key)
+	}
+	if table.TargetOnly || !table.HasTargets() {
+		return first
+	}
+	target := table.TargetColumn()
+	completed := []string{fmt.Sprintf("old.%[1]s is null and new.%[1]s is not null", target)}
+	for _, column := range passed {
+		if column != target && column != "target_owner_required" && column != "target_parties" {
+			completed = append(completed, fmt.Sprintf("new.%[1]s is not distinct from old.%[1]s", column))
+		}
+	}
+	return "(" + first + ") or (" + strings.Join(completed, " and ") + ")"
 }
 
-func (l RowSecurityList) holdChanged(parent, readStarted string, written []string) string {
-	return "  if " + l.firstKeys(parent) + " then\n    " + readStarted +
+func (l RowSecurityList) holdChanged(parent, readStarted string, passed, written []string) string {
+	return "  if " + l.firstKeys(parent, passed) + " then\n    " + readStarted +
 		"    if not (started && array['" + strings.Join(written, "', '") + "']) then return null; end if;\n  end if;\n" +
 		"  perform 1 from public." + parent + " held where held.ctid = new.ctid for update;\n"
 }
@@ -473,7 +495,7 @@ func (l RowSecurityList) propagateSQL(parent string, installed []string) (string
 	if sessionTuples {
 		written = append(written, "graph_tuples")
 	}
-	held := l.holdChanged(parent, readStarted, written)
+	held := l.holdChanged(parent, readStarted, passed, written)
 	declarations := ""
 	if sessionTuples {
 		insertedText, updatedText := inserted.String(), updated.String()

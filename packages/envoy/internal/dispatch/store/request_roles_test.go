@@ -190,7 +190,7 @@ func TestTheRequestRolesApplyAsALoginThatMakesNoRole(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	system := openEmptyTestStore(t)
-	text, err := migrationFiles.ReadFile("migrations/20261225163000_request_roles.up.sql")
+	text, err := migrationFiles.ReadFile("migrations/20261229080131_request_roles.up.sql")
 	if err != nil {
 		t.Fatal(err)
 	}

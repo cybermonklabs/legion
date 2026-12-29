@@ -51,7 +51,7 @@ func TestIssueSessionsParentMigrationMatchesCanonicalSources(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			path := "migrations/20261226000504_issue_sessions_parent." + direction + ".sql"
+			path := "migrations/20261229080225_issue_sessions_parent." + direction + ".sql"
 			stored, err := migrationFiles.ReadFile(path)
 			if err != nil {
 				t.Fatal(err)

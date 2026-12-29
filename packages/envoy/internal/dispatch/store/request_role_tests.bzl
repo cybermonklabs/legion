@@ -33,6 +33,7 @@ REQUEST_ROLE_TESTS = [
     "TestTheRolesHoldWhatTheMigrationGives",
     "TestTheServerRefusesARequestRoleThatRowSecurityDoesNotHold",
     "TestTheViewerFunctionsReadTheViewerAndFailClosed",
+    "TestABoundedBeginCarriesTheViewerAndReturnsItsConnection",
     "TestTransactionViewerFailureRollsBackBeforeReturning",
     "TestTransactionViewerReplacesSettingsAndKeepsSnapshotContext",
 ]
