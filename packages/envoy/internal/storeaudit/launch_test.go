@@ -34,6 +34,7 @@ const (
 	stopSpare   = 5 * time.Second
 	settleWait  = 5 * time.Second
 	askAgain    = 65 * time.Second
+	droppedWait = 6 * time.Second
 	sampleEvery = 2 * time.Second
 	tick        = 100 * time.Millisecond
 )
@@ -57,6 +58,10 @@ func (r run) watched(now, began, active, named time.Time) bool {
 		return now.Sub(named) >= r.window
 	}
 	return now.Sub(began) >= servingWait
+}
+
+func forgives(now, dropped, answered time.Time) bool {
+	return answered.IsZero() || now.Sub(dropped) < droppedWait
 }
 
 type launch struct {
@@ -309,11 +314,11 @@ func (c *cluster) observe(t testing.TB, l *launch, r run, i int, conn *nats.Conn
 	name := fmt.Sprintf("%s in %s, start %d", p.name, c.account, i+1)
 	s := l.start(t, name)
 	got := start{Began: s.began}
-	var served, active, named, sampled time.Time
+	var served, dropped, active, named, sampled time.Time
 	var servedAt, cutAt, answeredAt, read int
 	var events []sent
 	var faults []string
-	asked := false
+	asked, forgiving := false, true
 	subscribed := map[string]bool{}
 	settled := func() bool {
 		bound := true
@@ -361,10 +366,13 @@ func (c *cluster) observe(t testing.TB, l *launch, r run, i int, conn *nats.Conn
 				if r.hub != hubMissing {
 					testwait.Holds(settleWait, eventPoll, settled)
 				}
-				cutAt = len(s.Output.String())
+				dropped, cutAt = time.Now(), len(s.Output.String())
 				events = c.send(t, l, s, p.events)
 			}
-			active, answeredAt = time.Now(), len(s.Output.String())
+			active = time.Now()
+		}
+		if forgiving && !forgives(time.Now(), dropped, active) {
+			forgiving, answeredAt = false, len(s.Output.String())
 		}
 		if r.lacks != "" && named.IsZero() {
 			output := s.Output.String()
@@ -391,7 +399,10 @@ func (c *cluster) observe(t testing.TB, l *launch, r run, i int, conn *nats.Conn
 	exited, output := s.stop(t)
 	got.Exited, got.ExitCode = exited, s.Cmd.ProcessState.ExitCode()
 	if !got.Served {
-		servedAt, cutAt, answeredAt = len(output), len(output), len(output)
+		servedAt, cutAt = len(output), len(output)
+	}
+	if forgiving {
+		answeredAt = len(output)
 	}
 	got.Named, got.Logged = readOutput(output, servedAt, cutAt, answeredAt, p)
 	got.Subscribed = slices.Sorted(maps.Keys(subscribed))
@@ -440,6 +451,36 @@ func TestAWatchEndsOneWindowAfterWhatItWaitsFor(t *testing.T) {
 				if watched := row.run.watched(at(now), began, at(row.active), at(row.named)); watched != (now == row.ends) {
 					t.Errorf("%s after the start, the watch is over: %t; want its end at %s", now, watched, row.ends)
 				}
+			}
+		})
+	}
+}
+
+func TestAFailureIsForgivenUntilARequestThatTheDropHitHasEnded(t *testing.T) {
+	t.Parallel()
+	const none = -1
+	for _, row := range []struct {
+		name                   string
+		dropped, answered, now time.Duration
+		want                   bool
+	}{
+		{"before the last answer", 0, none, 9 * time.Second, true},
+		{"as a request that the drop hit runs into its five seconds", 0, 500 * time.Millisecond, 5010 * time.Millisecond, true},
+		{"just before the wait for it is over", 0, 500 * time.Millisecond, droppedWait - time.Millisecond, true},
+		{"once the wait for it is over", 0, 500 * time.Millisecond, droppedWait, false},
+		{"after a last answer that came later than that", 0, 8 * time.Second, 8 * time.Second, false},
+		{"in a start whose connections were not dropped", none, time.Second, time.Second, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			began := time.Now()
+			at := func(after time.Duration) time.Time {
+				if after == none {
+					return time.Time{}
+				}
+				return began.Add(after)
+			}
+			if got := forgives(at(row.now), at(row.dropped), at(row.answered)); got != row.want {
+				t.Fatalf("a failure is forgiven: %t, want %t", got, row.want)
 			}
 		})
 	}
