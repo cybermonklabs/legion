@@ -25,7 +25,7 @@ import (
 
 func TestMain(m *testing.M) {
 	becomeSubreaper()
-	os.Exit(cmdtest.Run(func() int { return testnats.Main(m) }))
+	os.Exit(cmdtest.Main(m))
 }
 
 func TestTheListenerServesTheHeldSocketInTheWrappersProcess(t *testing.T) {
