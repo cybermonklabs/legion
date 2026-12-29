@@ -432,11 +432,7 @@ func TestEachCallersShareOfDatabaseTimeIsChargedCountedAndLoggedAndNoneIsRefused
 			})
 			lines := accessLines(t, logged)
 			last := lines[len(lines)-1]
-			for _, want := range []string{"caller_kind=session caller=" + sessionA + " ", "credential=token:alice"} {
-				if !strings.Contains(last, want) {
-					t.Errorf("the access line of caller A's last request does not carry %q: %s", want, last)
-				}
-			}
+			carries(t, last, "caller_kind=session", "caller="+sessionA, "credential=token:alice")
 		})
 	}
 
@@ -730,7 +726,8 @@ func requireChargedToTheActingSession(t *testing.T, what string, rig *delegation
 	if got := charged.all(); len(got) != 1 || got[0].Kind != "session" || got[0].Key != acting {
 		t.Fatalf("%s charged %+v, want one charge to session %s and none to the subject session %s", what, got, acting, rig.subject)
 	}
-	if len(lines) != 1 || !strings.Contains(lines[0], " caller_kind=session caller="+acting+" ") {
+	if len(lines) != 1 {
 		t.Fatalf("%s wrote the access lines\n%s\nwant one naming caller_kind=session caller=%s", what, strings.Join(lines, "\n"), acting)
 	}
+	carries(t, lines[0], "caller_kind=session", "caller="+acting)
 }

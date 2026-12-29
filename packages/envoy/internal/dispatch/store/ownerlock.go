@@ -188,6 +188,8 @@ func QueueLockOwners(b *WriteBatch, what string, owners ...Owner) {
 	b.QueueLockWait(name, ownersLock, OwnerLockNamespace, keys)
 }
 
+// QueueLockOwner waits for nothing where its transaction already holds the owner's lock exclusive,
+// because PostgreSQL grants a transaction again at once an advisory lock that it holds.
 func QueueLockOwner(b *WriteBatch, owner Owner) {
 	b.QueueLockWait(fmt.Sprintf("lock %s %s", owner.Kind, owner.Key), ownerLock, OwnerLockNamespace, owner.LockKey())
 }

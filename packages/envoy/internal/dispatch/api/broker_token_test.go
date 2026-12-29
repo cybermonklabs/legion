@@ -2080,15 +2080,7 @@ func TestABrokerTokensReadsNameTheSessionItProves(t *testing.T) {
 				t.Fatalf("two reads wrote %d access-log lines:\n%s", len(lines), strings.Join(lines, "\n"))
 			}
 			for _, line := range lines {
-				for _, want := range []string{
-					`caller_kind=session `,
-					`caller=` + brokerTestSession + ` `,
-					`credential=` + row.wantCredential,
-				} {
-					if !strings.Contains(line, want) {
-						t.Errorf("access-log line %q does not carry %q", line, want)
-					}
-				}
+				carries(t, line, "caller_kind=session", "caller="+brokerTestSession, "credential="+row.wantCredential)
 			}
 		})
 	}

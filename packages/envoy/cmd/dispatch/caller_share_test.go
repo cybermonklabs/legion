@@ -158,7 +158,7 @@ func TestAStoppingServerLogsTheShareLinesOfEachMinuteThatEndsBeforeItExits(t *te
 			stopped := make(chan error, 1)
 			go func() {
 				_, err := serveUntilStopped(ctx, signal, server, startServing(signal, server, listener), service, database.Pool,
-					func(time.Time) {}, func() {}, waitIntakes, deregister, nil, nil, quickHTTPDrain, shutdownProbes(0))
+					func(time.Time) {}, func() {}, waitIntakes, deregister, nil, nil, quickHTTPDrain, shutdownProbes(0), nil)
 				stopped <- err
 			}()
 			spend()
@@ -284,20 +284,16 @@ func heldListRequest(t *testing.T, database *store.Store, process *dispatchProce
 	}
 }
 
-var callerKindField = regexp.MustCompile(` caller_kind=(\S+) `)
-
 func chargedOnLines(t *testing.T, output string) (milliseconds, lines map[string]int64) {
 	t.Helper()
 	milliseconds, lines = map[string]int64{}, map[string]int64{}
 	for _, line := range accesslogtest.Lines(output) {
 		kind := "address"
-		if match := callerKindField.FindStringSubmatch(line); match != nil {
-			switch match[1] {
-			case accesslog.KindUser:
-				kind = "person"
-			case accesslog.KindSession:
-				kind = "session"
-			}
+		switch accesslogtest.Field(line, "caller_kind") {
+		case accesslog.KindUser:
+			kind = "person"
+		case accesslog.KindSession:
+			kind = "session"
 		}
 		milliseconds[kind] += accesslogtest.Timings(t, line)[0]
 		lines[kind]++
