@@ -560,9 +560,7 @@ func (r *renderer) escapesTyped(node *Node, offset int, char rune, unwritten str
 	switch {
 	case escape && inside && typed.url && (char == '*' || char == '_' || char == '~'):
 		typed.taken = typed.taken || r.addressTakes(unwritten, escaped(char))
-		if !typed.taken {
-			typed.end = offset
-		}
+		typed.url = typed.taken
 		return !typed.taken
 	case !escape && !inside && char == '[':
 		typed.openLabels++
