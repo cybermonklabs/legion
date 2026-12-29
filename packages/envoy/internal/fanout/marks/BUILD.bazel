@@ -5,11 +5,12 @@ go_library(
     srcs = [
         "bounded.go",
         "doc.go",
+        "judge.go",
         "marks.go",
         "measure.go",
+        "run.go",
         "slice.go",
         "watch.go",
-        "work.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/fanout/marks",
     visibility = ["//packages/envoy:__subpackages__"],
@@ -27,6 +28,8 @@ go_test(
     size = "small",  # keep
     srcs = [
         "marks_test.go",
+        "random_test.go",
+        "standins_test.go",
         "watch_test.go",
     ],
     data = ["testdata/served-series.txt"],

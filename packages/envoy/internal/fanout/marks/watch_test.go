@@ -138,6 +138,20 @@ func TestAListOfAnswersThatHangsHoldsBackNoComparison(t *testing.T) {
 	})
 }
 
+func TestASliceThatHasLeftTheWatchIsCountedNoLonger(t *testing.T) {
+	t.Parallel()
+	bubble(t, func(r *rig) {
+		watch := watched(r.T, newNews(), r.slice)
+		registry := metrics.New()
+		watch.Register(registry)
+		watch.Attach(r.marks, ownsAll)
+		r.frozen()
+		require.Contains(r, string(registry.Text("envoy_marks_standing")), "envoy_marks_standing 1")
+		watch.Detach(r.marks)
+		require.Contains(r, string(registry.Text("envoy_marks_standing")), "envoy_marks_standing 0")
+	})
+}
+
 func TestASliceIsAskedNothingOnceRunHasReturned(t *testing.T) {
 	t.Parallel()
 	bubble(t, func(r *rig) {
