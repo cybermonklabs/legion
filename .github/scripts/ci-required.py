@@ -17,7 +17,6 @@ VETS = {
 DEMOTION_EXCEPTIONS = set()
 
 KNOWN_FAILURES = {
-    '//packages/claude-envoy:bun_test',
     '//packages/claude-envoy:bun_test_codex_working_copy',
     '//packages/contracts:check_go',
     '//packages/daemon/cmd/legion:codex_child_shell_test',
@@ -34,10 +33,7 @@ KNOWN_FAILURES = {
     '//packages/envoy/internal/dispatch/delivery:delivery_alone_test',
     '//packages/envoy/internal/dispatch/delivery:delivery_test_shard_13',
     '//packages/envoy/internal/dispatch/deliveryrank/integration:integration_test',
-    '//packages/envoy/internal/dispatch/workflowstore:control_composed_workflows_live_manager',
-    '//packages/pi-legion:bun_test_controller_p0_api_fields',
     '//packages/pi-legion:bun_test_controller_p0_texts',
-    '//scripts:bun_test_e2e_guide_links',
     '//scripts:delivery_rank_admission_test',
     '//scripts:delivery_rank_cross_project_test',
     '//scripts:dispatch_broker_role_test',
@@ -56,7 +52,6 @@ KNOWN_FAILURES = {
     '//scripts:verification_results_attribution_test',
     '//scripts:verification_results_bases_test',
     '//scripts:verification_results_quoted_evidence_test',
-    '//scripts/e2e/lib:bun_test_start_settings_checkout',
     '//scripts/e2e/lib:typecheck',
 }
 
