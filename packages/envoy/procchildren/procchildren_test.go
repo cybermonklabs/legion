@@ -6,11 +6,15 @@ import (
 	"os"
 	"os/exec"
 	"slices"
+	"strings"
 	"testing"
 )
 
 func TestOfFindsAChildThisTestStarted(t *testing.T) {
 	t.Parallel()
+	if _, err := os.ReadFile("/proc/self/stat"); err != nil {
+		t.Skipf("no /proc here: %v", err)
+	}
 	child := exec.Command("/bin/sh", "-c", "read _")
 	hold, err := child.StdinPipe()
 	if err != nil {
@@ -32,6 +36,52 @@ func TestOfFindsAChildThisTestStarted(t *testing.T) {
 	}
 	if !slices.Contains(children, child.Process.Pid) {
 		t.Fatalf("the children of this test's process %d are %v, want the child %d it started", os.Getpid(), children, child.Process.Pid)
+	}
+}
+
+func TestReadNamesAChildOnceWhenTheProcListingRepeatsNames(t *testing.T) {
+	t.Parallel()
+	if _, err := os.ReadFile("/proc/self/stat"); err != nil {
+		t.Skipf("no /proc here: %v", err)
+	}
+	child := exec.Command("/bin/sh", "-c", "read _")
+	hold, err := child.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := child.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = hold.Close()
+		_ = child.Wait()
+	})
+	noLists := func(path string) ([]byte, error) {
+		if strings.HasSuffix(path, "/children") {
+			return nil, fs.ErrNotExist
+		}
+		return os.ReadFile(path)
+	}
+	repeated := func(dir string) ([]string, error) {
+		names, err := Names(dir)
+		if dir == "/proc" {
+			names = append(names, names...)
+		}
+		return names, err
+	}
+
+	children, err := Read(os.Getpid(), noLists, repeated)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, pid := range children {
+		if pid == child.Process.Pid {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Fatalf("the children of this test's process %d over a /proc listing that names each process twice are %v, which name the child %d %d times, want once", os.Getpid(), children, child.Process.Pid, n)
 	}
 }
 

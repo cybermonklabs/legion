@@ -255,7 +255,7 @@ func TestPaneShimCallersFindTheChildWithoutKernelLists(t *testing.T) {
 		listThreads := s.listProc
 		s.listProc = func(dir string) ([]string, error) {
 			if dir == "/proc" {
-				return []string{strconv.Itoa(wrapper), strconv.Itoa(shim)}, nil
+				return []string{strconv.Itoa(shim), strconv.Itoa(wrapper), strconv.Itoa(shim)}, nil
 			}
 			return listThreads(dir)
 		}

@@ -862,6 +862,11 @@ func TestRealTmuxTaskScopeStopRequiresTheExactPeerAndEnd(t *testing.T) {
 // UID when the wrapper and shim belong to different users.
 func TestRealTmuxShimWithoutKernelChildrenLists(t *testing.T) {
 	t.Parallel()
+	if _, err := os.ReadFile("/proc/self/stat"); errors.Is(err, fs.ErrNotExist) {
+		t.Skipf("this test requires Linux process information in /proc: %v", err)
+	} else if err != nil {
+		t.Fatal(err)
+	}
 	requireMissingThreadChildren(t, os.Getpid())
 	r := newRig(t)
 	ctx := testwait.Context(t)

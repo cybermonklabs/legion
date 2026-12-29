@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -68,7 +69,7 @@ func byParent(pid int, readFile func(path string) ([]byte, error), readDirNames 
 		return nil, err
 	}
 	var children []int
-	for _, name := range names {
+	for _, name := range slices.Compact(slices.Sorted(slices.Values(names))) {
 		process, err := strconv.Atoi(name)
 		if err != nil {
 			continue
