@@ -302,7 +302,14 @@ fn tree() -> HashMap<i32, (i32, u64)> {
 
 /// A process that began at this time or later and still runs, below `by`, or as an orphan of the work. `first` is the first
 /// process of the work. `is_adopted` says of a parent and of the time at which its child began, whether it only took it in.
-pub fn started_below(by: i32, first: i32, at: u64, is_adopted: &dyn Fn(i32, u64) -> bool) -> Option<i32> {
+/// `is_others` says of an orphan that something else than `by` made it.
+pub fn started_below(
+    by: i32,
+    first: i32,
+    at: u64,
+    is_adopted: &dyn Fn(i32, u64) -> bool,
+    is_others: &dyn Fn(i32) -> bool,
+) -> Option<i32> {
     let me = std::process::id().cast_signed();
     let all = tree();
     let is_below = |pid: i32| {
@@ -311,8 +318,10 @@ pub fn started_below(by: i32, first: i32, at: u64, is_adopted: &dyn Fn(i32, u64)
             match all.get(&at) {
                 Some((parent, _)) if *parent == by => return true,
                 // Another recorder in this program has a first process of its own.
-                Some((parent, _)) if *parent == me => return at != first && !is_owned(at),
-                Some((parent, began)) if is_adopted(*parent, *began) => return true,
+                Some((parent, _)) if *parent == me => {
+                    return at != first && !is_owned(at) && !is_beside(at) && !is_others(at);
+                }
+                Some((parent, began)) if is_adopted(*parent, *began) => return !is_others(at),
                 Some((parent, _)) => at = *parent,
                 None => return false,
             }
@@ -345,9 +354,20 @@ pub fn orphans() -> Vec<i32> {
         }
         false
     };
-    let filters = |pid| status(pid, "Seccomp_filters");
     let own = filters(me);
     all.keys().copied().filter(|pid| is_orphan(*pid) && filters(*pid) > own).collect()
+}
+
+/// How many filters a process has, also one that has ended and that nobody has buried. None where the kernel does not say it.
+fn filters(pid: i32) -> Option<i32> {
+    status(pid, "Seccomp_filters")
+}
+
+/// Whether the program that uses the recorder started this child itself, beside any work: it has no filter that this process has
+/// not. A child that sets up a filter of its own can not be told from an orphan.
+fn is_beside(pid: i32) -> bool {
+    let own = filters(std::process::id().cast_signed());
+    filters(pid).zip(own).is_some_and(|(it, own)| it <= own)
 }
 
 /// Whether a process of some work whose first process has ended still runs.
@@ -355,7 +375,14 @@ pub fn is_work_left() -> bool {
     orphans().into_iter().any(|pid| !has_ended(pid))
 }
 
-fn status(pid: i32, key: &str) -> Option<i32> {
+/// A set of signals that the kernel says of a thread, with the lowest bit for signal 1.
+pub fn signals(tid: i32, key: &str) -> Option<u64> {
+    let text = std::fs::read_to_string(format!("/proc/{tid}/status")).ok()?;
+    let line = text.lines().find_map(|line| line.strip_prefix(key)?.strip_prefix(':'))?;
+    u64::from_str_radix(line.trim(), 16).ok()
+}
+
+pub fn status(pid: i32, key: &str) -> Option<i32> {
     let s = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
     s.lines().find_map(|l| l.strip_prefix(key)?.strip_prefix(':')?.trim().parse().ok())
 }
@@ -407,45 +434,8 @@ pub fn parents(tid: i32) -> Vec<(i32, Option<(u64, u64)>)> {
     chain
 }
 
-/// That no thread of a process has a processor.
-#[derive(Clone)]
-pub struct Rest {
-    pid: i32,
-    began: u64,
-    /// Its threads, and how often each was given a processor until then.
-    turns: Vec<(i32, u64)>,
-}
-
-impl Rest {
-    /// `None` where one is at work, or where the kernel does not count that.
-    pub fn of(pid: i32) -> Option<Self> {
-        let (_, began) = process(pid)?;
-        let turns = threads(pid).map(|tid| Some((tid, Self::turns(pid, tid)?))).collect::<Option<Vec<_>>>()?;
-        // The kernel says in which call a thread waits only while it has no processor. That comes after the count. So
-        // any call that it makes later comes with a higher one.
-        let rests = |tid: i32| {
-            let call = std::fs::read_to_string(format!("/proc/{pid}/task/{tid}/syscall"));
-            call.is_ok_and(|call| !call.starts_with("running"))
-        };
-        let is_so = !turns.is_empty() && turns.iter().all(|(tid, _)| rests(*tid));
-        let is_all = is_so && threads(pid).eq(turns.iter().map(|(tid, _)| *tid));
-        is_all.then_some(Self { pid, began, turns })
-    }
-
-    /// Whether no thread of it had a processor since then, so that it made no call and no thread.
-    pub fn goes_on(&self) -> bool {
-        self.turns.iter().all(|(tid, turns)| Self::turns(self.pid, *tid) == Some(*turns)) && lives(self.pid, self.began)
-    }
-
-    /// How often a thread was given a processor.
-    fn turns(pid: i32, tid: i32) -> Option<u64> {
-        let text = std::fs::read_to_string(format!("/proc/{pid}/task/{tid}/schedstat")).ok()?;
-        text.split_ascii_whitespace().nth(2)?.parse().ok().filter(|turns| *turns > 0)
-    }
-}
-
 /// The threads of a process. None where it has ended and is buried.
-fn threads(pid: i32) -> impl Iterator<Item = i32> {
+pub fn threads(pid: i32) -> impl Iterator<Item = i32> {
     let all = std::fs::read_dir(format!("/proc/{pid}/task")).into_iter().flatten();
     all.filter_map(|entry| entry.ok()?.file_name().to_str()?.parse().ok())
 }
@@ -453,11 +443,6 @@ fn threads(pid: i32) -> impl Iterator<Item = i32> {
 /// Whether a process has ended, also where nobody has buried it yet. Its first thread can end before the others.
 fn has_ended(pid: i32) -> bool {
     is_dead(pid) && threads(pid).all(is_dead)
-}
-
-/// Whether the process with this number is still the one that began then, and has not ended.
-pub fn lives(pid: i32, began: u64) -> bool {
-    process(pid).is_some_and(|(_, now)| now == began) && !has_ended(pid)
 }
 
 /// Whether a thread has ended, also where nobody has buried it yet.
@@ -486,30 +471,47 @@ pub fn own(make: impl FnOnce() -> std::io::Result<i32>) -> std::io::Result<i32> 
     Ok(pid)
 }
 
+/// How a process ended that somebody waits for, where the guard heard of it first.
+static ENDED: std::sync::Mutex<Vec<(i32, i32)>> = std::sync::Mutex::new(Vec::new());
+
+/// The guard heard how a process ended, and nobody else can hear it any more.
+pub fn heard(pid: i32, status: i32) {
+    if is_owned(pid) {
+        ENDED.lock().unwrap_or_else(|held| held.into_inner()).push((pid, status));
+    }
+}
+
+/// What the guard heard of the end of a process. It is told once.
+pub fn ended(pid: i32) -> Option<i32> {
+    let mut all = ENDED.lock().unwrap_or_else(|held| held.into_inner());
+    all.iter().position(|(one, _)| *one == pid).map(|at| all.swap_remove(at).1)
+}
+
 /// Says that nobody waits for it any more.
 pub fn disown(pid: i32) {
     OWNED.lock().unwrap_or_else(|held| held.into_inner()).retain(|other| *other != pid);
 }
 
-fn is_owned(pid: i32) -> bool {
+pub fn is_owned(pid: i32) -> bool {
     OWNED.lock().unwrap_or_else(|held| held.into_inner()).contains(&pid)
 }
 
 /// Buries the orphans of the work, which this process is given (`PR_SET_CHILD_SUBREAPER`). Without this the chain of
-/// parents breaks, and a process that nobody buried still holds the filter.
+/// parents breaks, and a process that nobody buried still holds the filter. The end of any other child is left for the program
+/// that started it.
 pub fn bury() {
+    let me = std::process::id().cast_signed();
+    let is_ours = |pid: i32| !is_owned(pid) && filters(pid) > filters(me) && has_ended(pid);
     loop {
-        // Looks at the next one that ended without taking it, so that another recorder's own process stays.
+        // Looks without taking anything. Mostly nobody has ended.
         let mut about: siginfo_t = unsafe { std::mem::zeroed() };
-        if unsafe { waitid(P_ALL, 0, &raw mut about, WEXITED | WNOHANG | WNOWAIT) } != 0 {
+        let is_any = unsafe { waitid(P_ALL, 0, &raw mut about, WEXITED | WNOHANG | WNOWAIT) } == 0;
+        if !is_any || unsafe { about.si_pid() } == 0 {
             return;
         }
-        let pid = unsafe { about.si_pid() };
-        if pid == 0 || is_owned(pid) {
-            return;
-        }
-        let mut status = 0;
-        if unsafe { waitpid(pid, &raw mut status, WNOHANG) } <= 0 {
+        let ended = tree().into_iter().filter(|(pid, (parent, _))| *parent == me && is_ours(*pid));
+        let buried = ended.filter(|(pid, _)| unsafe { waitpid(*pid, std::ptr::null_mut(), WNOHANG) } > 0).count();
+        if buried == 0 {
             return;
         }
     }

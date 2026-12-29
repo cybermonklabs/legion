@@ -15,6 +15,7 @@ pub mod answer;
 mod cache;
 mod child;
 mod filter;
+mod guard;
 mod mem;
 mod net;
 mod notify;
@@ -160,6 +161,8 @@ pub struct Settings {
     /// A planted fault: these calls pass the filter unseen, so that the recorder misses what they did. Only the controls
     /// of the tests give any, to show that a check of the record can fail at all.
     pub blind: Vec<i64>,
+    /// Another planted fault: the tables of sockets are read from this directory and not from `/proc/<number>/net`.
+    pub sockets: Option<PathBuf>,
 }
 
 impl Default for Settings {
@@ -176,6 +179,7 @@ impl Default for Settings {
             cache: None,
             known: Arc::default(),
             blind: Vec::new(),
+            sockets: None,
         }
     }
 }
@@ -262,7 +266,9 @@ pub fn start(
     let world = Arc::new(World::new(settings.clone(), env, name));
     world.given(env);
     let watching = if way == Way::Notify {
-        let keeper = child::Keeper::new(filter::build(filter::RET_USER_NOTIF, &settings.blind))?;
+        let filter = || filter::build(filter::RET_USER_NOTIF, &settings.blind);
+        let keeper = child::Keeper::new(filter())?;
+        let _ = world.guard.set(guard::Guard::new(filter()));
         Some(notify::watch(keeper, &world, settings.threads, settings.hand_over))
     } else {
         None

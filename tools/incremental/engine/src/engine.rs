@@ -50,6 +50,8 @@ struct Put {
     content: String,
     /// The directory that it makes writable first.
     chmod: Option<PathBuf>,
+    /// Whether a directory that stands at its place may be removed for it ([`Engine::dir_is_its_own`]).
+    dir_goes: bool,
 }
 
 /// What a status foresees of a unit whose result holds and is not all in place ([`Engine::foresee`]).
@@ -2100,6 +2102,25 @@ impl<'a> Engine<'a> {
         (world::kind_of(content).0 != world::Kind::Link && self.world.is_link_of_no_checkout(path)).then(why)
     }
 
+    /// Whether the directory that stands at the place of an output is one that this unit wrote itself, and may go to put
+    /// a file or a link of another result of it there: a record of this unit has a directory for that output, and what
+    /// stands there now is that directory, each entry of it and its bytes. As soon as one entry is somebody else's, it
+    /// stays, and the unit has no result ([`foreseen::can_put`]). Where no directory stands there, nothing is asked: a
+    /// file or a link at the place of an output is replaced, as it was before.
+    fn dir_is_its_own(&self, unit: &str, name: &str, path: &Below, at: &Path) -> bool {
+        if !fs::symlink_metadata(at).is_ok_and(|there| there.is_dir()) {
+            return true;
+        }
+        let older = self.store.older(unit).iter().take(OLDER);
+        let records = self.store.records(unit).iter().chain(older);
+        records.filter_map(|record| record.outputs.get(name)).any(|kept| match kept {
+            Kept::Path(_, content) => {
+                world::kind_of(content).0 == world::Kind::Tree && matches!(self.world.has(path, content), Ok(true))
+            }
+            Kept::Text(_) => false,
+        })
+    }
+
     /// How the outputs of a unit that [`Engine::hold`] said to restore are put in their places, as the run puts them there
     /// and a status foresees it: each that is not there, with its place, its content and the directory that is made
     /// writable for it first, where one is. `writable` has the directories that are made writable before. It checks all
@@ -2140,10 +2161,11 @@ impl<'a> Engine<'a> {
                 return Placing::Runs(Why::OutputLost(name.clone()));
             }
             let is_tree = world::kind_of(content).0 == world::Kind::Tree;
-            match foreseen::can_put(&at, is_tree, writable) {
+            let dir_goes = is_tree || self.dir_is_its_own(unit, name, path, &at);
+            match foreseen::can_put(&at, is_tree, dir_goes, writable) {
                 Ok(chmod) => {
                     writable.extend(chmod.clone());
-                    puts.push(Put { name: name.clone(), at, content: content.clone(), chmod });
+                    puts.push(Put { name: name.clone(), at, content: content.clone(), chmod, dir_goes });
                 }
                 Err((path, error)) => return Placing::Unplaced(Unplaced::put(name, &path, &error)),
             }
@@ -2394,7 +2416,7 @@ impl<'a> Engine<'a> {
             plugin.outputs_come_back(unit)?;
         }
         let mut names = Vec::with_capacity(puts.len());
-        for Put { name, at, content, chmod } in puts {
+        for Put { name, at, content, chmod, dir_goes } in puts {
             self.writes_at(&at);
             if let Some(dir) = chmod {
                 // It stays writable, as the host's own restore left it before the engine.
@@ -2405,7 +2427,7 @@ impl<'a> Engine<'a> {
                     return Ok(Err(Err(Unplaced::put(&name, &dir, &error))));
                 }
             }
-            match self.store.restore(&content, &at)? {
+            match self.store.restore(&content, &at, dir_goes)? {
                 Ok(true) => names.push(name),
                 Ok(false) => return Ok(Err(Ok(Some(Why::OutputLost(name))))),
                 Err(refused) => return Ok(Err(Err(Unplaced::put(&name, &refused.path, &refused.error)))),

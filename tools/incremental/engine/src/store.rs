@@ -879,7 +879,10 @@ impl Store {
 
     /// Puts this content at a path, in place of what is there. False where the store does not have all of it as it was;
     /// nothing is changed then. `Refused` where the system refused a step in the project, with the path that it names.
-    pub fn restore(&self, content: &str, path: &Path) -> Result<std::result::Result<bool, Refused>> {
+    /// A directory that stands at the path is removed only with `dir_goes`, which the caller gives where it is the
+    /// unit's own ([`crate::engine::Engine::dir_is_its_own`]); else it stays, with all that is in it, and the refusal
+    /// says `EISDIR`, as an open of a directory does.
+    pub fn restore(&self, content: &str, path: &Path, dir_goes: bool) -> Result<std::result::Result<bool, Refused>> {
         let Some(parent) = path.parent() else {
             let error = io::Error::new(ErrorKind::InvalidInput, "it has no directory");
             return Ok(Err(Refused { path: path.to_owned(), error }));
@@ -894,7 +897,7 @@ impl Store {
         }
         // An engine that is killed here leaves a half beside the output. The next one in this project finds it by this note.
         let _held = note_half(&self.halves(), &beside)?;
-        let restored = self.restore_beside(content, path, &beside);
+        let restored = self.restore_beside(content, path, &beside, dir_goes);
         // What was built beside goes where the output could not take it: the note stays only where it could not go.
         if !matches!(restored, Ok(true)) && remove_refused(&beside).is_err() {
             return Ok(restored);
@@ -1057,7 +1060,13 @@ impl Store {
         Ok(())
     }
 
-    fn restore_beside(&self, content: &str, path: &Path, beside: &Path) -> std::result::Result<bool, Refused> {
+    fn restore_beside(
+        &self,
+        content: &str,
+        path: &Path,
+        beside: &Path,
+        dir_goes: bool,
+    ) -> std::result::Result<bool, Refused> {
         // The system names the half beside the output, which nobody knows of: the output is what it is about.
         let named = |refused: Refused| match refused.path == beside {
             true => Refused { path: path.to_owned(), ..refused },
@@ -1068,7 +1077,14 @@ impl Store {
         }
         // Not through a link: a link that is put back replaces what is at the path, and nothing where it leads.
         let is_dir = |at: &Path| fs::symlink_metadata(at).is_ok_and(|there| there.is_dir());
-        if is_dir(path) || is_dir(beside) {
+        if is_dir(path) {
+            // A directory that the unit did not write itself stays where it is, with every file in it: `build` makes
+            // the tree of this content beside the output, never here, so nothing of the result is lost by leaving it.
+            if !dir_goes {
+                return Err(Refused { path: path.to_owned(), error: io::Error::from_raw_os_error(libc::EISDIR) });
+            }
+            remove_refused(path)?;
+        } else if is_dir(beside) {
             remove_refused(path)?;
         }
         fs::rename(beside, path).map_err(|error| Refused::of(path, error))?;

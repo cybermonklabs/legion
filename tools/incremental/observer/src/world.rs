@@ -14,6 +14,7 @@
 
 use crate::answer::{self, Stamp};
 use crate::cache::Cache;
+use crate::guard::Guard;
 use crate::mem::Whose;
 use crate::own::{Owned, Owner, below, join, split, ups};
 use crate::span::{FILE, Gap, Item, LINK, Mark, NAMES, READ, RUN, SHARED, Spans, WRITE, right};
@@ -24,9 +25,9 @@ use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::OsString;
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::*};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Mutex, MutexGuard, OnceLock};
 
 const EMPTY: u64 = AT_EMPTY_PATH as u64;
 const RESOLVE_IN_ROOT: u64 = 0x10;
@@ -115,8 +116,8 @@ pub struct World {
     pub calls: AtomicU64,
     /// How many of them asked something that was not asked before.
     pub first: AtomicU64,
-    /// How many programs set a handler after which a signal ends a call for good.
-    changes: AtomicU64,
+    /// Keeps each call of a process that a signal could end for good. Only a kernel that holds the calls needs one.
+    pub guard: OnceLock<Guard>,
     /// Whether some process of the work took rights from itself that the client has.
     gave_away: AtomicBool,
 }
@@ -152,7 +153,7 @@ impl World {
             given,
             calls: AtomicU64::new(0),
             first: AtomicU64::new(0),
-            changes: AtomicU64::new(0),
+            guard: OnceLock::new(),
             gave_away: AtomicBool::new(false),
         }
     }
@@ -904,7 +905,7 @@ impl World {
                     }
                 }
             }
-            Peer::Abstract(name) => match net::abstracts(&call.tid.to_string(), name) {
+            Peer::Abstract(name) => match net::abstracts(&self.tables(call), name) {
                 Ok(who) => {
                     let state = self.state();
                     let who: Vec<u64> =
@@ -919,13 +920,13 @@ impl World {
                         own => own.ok_or_else(|| "what it answers is not in the record".to_owned()),
                     }
                 }
-                Err(error) => Err(format!("error {error} at the question who listens there")),
+                Err(error) => Err(net::why(error)),
             },
             Peer::Inet(address) if !net::is_here(address.ip()) => {
                 Err("what it answers is not in the record".to_owned())
             }
             Peer::Inet(address) => {
-                let there = self.listeners(call, *address);
+                let there = self.sockets(call, *address, net::listeners);
                 let mut state = self.state();
                 match there {
                     // It was the work's own and is closed. That nobody has it now is no answer from outside.
@@ -944,7 +945,7 @@ impl World {
                         }
                         own
                     }
-                    Err(error) => Err(format!("error {error} at the question who listens there")),
+                    Err(error) => Err(net::why(error)),
                 }
             }
         };
@@ -1058,23 +1059,17 @@ impl World {
     }
 
     /// Takes one stopped call. A fault of the recorder itself goes into the record, and is never a call that nobody
-    /// read. Says whether a signal can end the call for good.
-    pub fn take(&self, call: &Call) -> bool {
+    /// read.
+    pub fn take(&self, call: &Call) {
         self.calls.fetch_add(1, Relaxed);
-        let read = || {
-            let can_end = self.state().spans.calls(call.tid);
-            self.read(call);
-            can_end
-        };
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(read)).unwrap_or_else(|_| {
-            self.blind(format!("the recorder failed at call {}", call.nr));
-            true
-        })
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.read(call)))
+            .unwrap_or_else(|_| self.blind(format!("the recorder failed at call {}", call.nr)));
     }
 
-    /// Goes up each time that a signal can end more calls for good than before.
-    pub fn changes(&self) -> u64 {
-        self.changes.load(SeqCst)
+    /// A signal can end a call of this process before the recorder has taken it, and nothing makes it again. Such a call says
+    /// what it never says when nobody watches.
+    pub fn is_unguarded(&self, tid: i32) {
+        self.gap(tid, "signal", "one can end a call of a process that the recorder may not trace".to_owned());
     }
 
     fn read(&self, call: &Call) {
@@ -1229,10 +1224,11 @@ impl World {
             SYS_unshare => self.gave_away.store(true, Relaxed),
             SYS_rt_sigaction => match mem::words::<2>(tid, args[1]) {
                 Ok([handler, _]) if handler <= SIG_IGN as u64 => {}
-                Ok([_, flags]) if flags & SA_RESTART as u64 != 0 => self.state().spans.restarts(tid),
+                Ok([_, flags]) if flags & SA_RESTART as u64 != 0 => {}
                 Ok(_) => {
-                    let is_new = self.state().spans.handles(tid);
-                    self.changes.fetch_add(u64::from(is_new), SeqCst);
+                    if !self.guard.get().is_some_and(|guard| guard.holds(tid)) {
+                        self.is_unguarded(tid);
+                    }
                 }
                 Err(error) => self.unread(call, error),
             },
@@ -1447,6 +1443,10 @@ impl World {
                     let state = self.state();
                     who.iter().all(|one| state.own_sockets.contains_key(one))
                 }
+                Err(EAGAIN) => {
+                    let what = format!("{}: {}", self.named_peer(peer), net::why(EAGAIN));
+                    return self.gap(tid, "network", what);
+                }
                 Err(error) => return self.unread(call, error),
             },
             None => true,
@@ -1460,26 +1460,38 @@ impl World {
         }
     }
 
+    /// Where the kernel lists the sockets of the network that this thread is in.
+    fn tables(&self, call: &Call) -> PathBuf {
+        let planted = self.settings.sockets.clone();
+        planted.unwrap_or_else(|| PathBuf::from(format!("/proc/{}/net", call.tid)))
+    }
+
     /// The kernel's numbers of the sockets that have this address.
     fn holders(&self, call: &Call, peer: &Peer) -> Result<Vec<u64>, i32> {
-        let who = call.tid.to_string();
         match peer {
             Peer::Unix(_) => Ok(Vec::new()),
-            Peer::Abstract(name) => Ok(net::abstracts(&who, name)?.into_iter().map(|(inode, _)| inode).collect()),
+            Peer::Abstract(name) => {
+                Ok(net::abstracts(&self.tables(call), name)?.into_iter().map(|(inode, _)| inode).collect())
+            }
             Peer::Inet(address) if address.port() == 0 => Ok(Vec::new()), // the kernel picks a free one
-            Peer::Inet(address) => self.listeners(call, *address),
+            Peer::Inet(address) => self.sockets(call, *address, net::holders),
         }
     }
 
-    /// The kernel's numbers of the sockets that answer at this address.
-    fn listeners(&self, call: &Call, address: SocketAddr) -> Result<Vec<u64>, i32> {
-        let who = call.tid.to_string();
+    /// The kernel's numbers of the sockets that `of` finds for this address, under the protocol of the call's own socket.
+    fn sockets(
+        &self,
+        call: &Call,
+        address: SocketAddr,
+        of: fn(&Path, i32, SocketAddr) -> Result<Vec<u64>, i32>,
+    ) -> Result<Vec<u64>, i32> {
+        let tables = self.tables(call);
         match mem::socket_protocol(call.tid, call.args[0] as i32) {
-            Ok(protocol) => net::listeners(&who, protocol, address),
+            Ok(protocol) => of(&tables, protocol, address),
             // gVisor does not say it. Then whoever has the port under either protocol can be the one.
             Err(EOPNOTSUPP) => {
-                let mut all = net::listeners(&who, IPPROTO_TCP, address)?;
-                all.extend(net::listeners(&who, IPPROTO_UDP, address)?);
+                let mut all = of(&tables, IPPROTO_TCP, address)?;
+                all.extend(of(&tables, IPPROTO_UDP, address)?);
                 Ok(all)
             }
             Err(error) => Err(error),
@@ -1502,18 +1514,6 @@ impl World {
             }
             Some(peer) => drop(state.bound.insert(peer, target)),
             None => {}
-        }
-    }
-
-    /// A call ended that the recorder never took. Its caller died, or a signal came, and that ends also a call which
-    /// never fails for a signal when nobody watches, such as a look. With SA_RESTART the kernel makes the call again.
-    /// A process with a handler that has not got that can have gone another way than it goes else.
-    pub fn lost(&self) {
-        let mut state = self.state();
-        for target in state.spans.losers() {
-            let what =
-                "one ended a call before the recorder took it, in a process whose handler has no SA_RESTART".to_owned();
-            state.spans.gap(target, "signal", b"", what);
         }
     }
 
