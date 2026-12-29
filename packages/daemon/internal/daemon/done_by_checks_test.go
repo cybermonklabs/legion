@@ -581,8 +581,8 @@ func firstThroughItsNextChange(r *doneByChecksRig, first string, look firstLook)
 	}
 	planner := r.worker(claim.RolePlanner)
 	prompt := r.taskOf(planner)
-	start := fmt.Sprintf("legion working-copy --branch %s --base main --merged-head %s", branch, stepRecordsHead)
-	if strings.Contains(prompt.Message, "legion working-copy --branch ") {
+	start := fmt.Sprintf("\"$(which legion)\" working-copy --branch %s --base main --merged-head %s", branch, stepRecordsHead)
+	if strings.Contains(prompt.Message, "working-copy --branch ") {
 		t.Fatalf("the planner of the next change was offered branch preparation: %q", prompt.Message)
 	}
 	if !strings.Contains(prompt.Message, doneByChecksCheck) {
@@ -1449,7 +1449,7 @@ func changeStarted(r *doneByChecksRig, issue string, sent int) {
 	t := r.t
 	t.Helper()
 	planner := r.worker(claim.RolePlanner)
-	if task := r.taskOf(planner); strings.Contains(task.Message, "legion working-copy --branch ") {
+	if task := r.taskOf(planner); strings.Contains(task.Message, "working-copy --branch ") {
 		t.Fatalf("the first task of %s offers branch preparation: %q", planner.token, task.Message)
 	}
 	after, _ := r.standIn.requestsSince(sent)
@@ -1541,12 +1541,12 @@ func TestANextChangesStartLeavesLaterBranchCommitsAlone(t *testing.T) {
 
 	planner := r.worker(claim.RolePlanner)
 	prompt := r.taskOf(planner)
-	if strings.Contains(prompt.Message, "legion working-copy --branch ") {
+	if strings.Contains(prompt.Message, "working-copy --branch ") {
 		t.Fatalf("the planner's first task of the next change offers branch preparation: %q", prompt.Message)
 	}
 	r.finish(planner, "plan", api.HandoffCompleteRequest{Summary: "planned the change"}, phase.Implementing)
 	implementer := r.worker(claim.RoleImplementer)
-	start := fmt.Sprintf("legion working-copy --branch %s --base main --merged-head %s", branch, stepRecordsHead)
+	start := fmt.Sprintf("\"$(which legion)\" working-copy --branch %s --base main --merged-head %s", branch, stepRecordsHead)
 	if task := r.taskOf(implementer); !strings.Contains(task.Message, start) {
 		t.Fatalf("the implementer's first task of the next change does not name `%s`: %q", start, task.Message)
 	}

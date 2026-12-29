@@ -1410,6 +1410,6 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 func withoutBranchCreation(task string) string {
 	lines := strings.Split(task, "\n")
 	return strings.Join(slices.DeleteFunc(lines, func(line string) bool {
-		return strings.HasPrefix(line, "Run `legion working-copy --branch ")
+		return strings.HasPrefix(line, "Run `\"$(which legion)\" working-copy --branch ")
 	}), "\n")
 }

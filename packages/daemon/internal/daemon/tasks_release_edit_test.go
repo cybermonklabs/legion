@@ -34,7 +34,7 @@ func TestASessionOfTheReleaseBeforeKeepsItsUncommittedEditAndGetsItsTaskAfterThe
 	if !strings.Contains(prompt.Message, line) || !strings.Contains(prompt.Message, "Issue: "+r.key+". Phase: implementing.") {
 		t.Fatalf("the implementer was sent %q, want its task of implementing %s naming the issue's own working copy, %q", prompt.Message, r.key, line)
 	}
-	if !strings.Contains(prompt.Message, "`legion working-copy --branch "+claim.IssueBranch(r.key)+" ") {
+	if !strings.Contains(prompt.Message, "`\"$(which legion)\" working-copy --branch "+claim.IssueBranch(r.key)+" ") {
 		t.Fatalf("the implementer was sent %q, want its task to prepare the issue's branch with `legion working-copy`", prompt.Message)
 	}
 	for _, method := range []string{"AdoptWorkingCopy", "StartAtBranch"} {

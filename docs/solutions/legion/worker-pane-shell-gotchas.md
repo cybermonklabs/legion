@@ -456,9 +456,11 @@ goes through the deployed release's `legion gh`, and every git fetch or push thr
 neither knows anything on your branch. A pane runs whatever file sits at the path the daemon resolved for itself at
 boot (`os.Executable()`, symlinks resolved): a change reaches it when the daemon restarts from the new release's
 binary, or as soon as the file at that resolved path is replaced in place (re-pointing a symlink to it is not
-enough), and a pod only when it runs the worker image of that release; the merge alone changes nothing. No pane runs
-`legion` from bash otherwise: the `legion` tool makes its daemon calls in-process
-(`packages/daemon/internal/prompts/roles/mechanics/headless.md`, `controller-root.md`).
+enough), and a pod only when it runs the worker image of that release; the merge alone changes nothing.
+
+A role runs this program from bash as `"$(which legion)"`, as its brief writes it. From Oh My Pi 19 on, the word
+`legion` alone in the bash tool of a session that holds the `legion` tool calls that tool, also through `command`,
+`env` and `sh -c`. The tool then refuses the program's arguments with exit code 2.
 
 To exercise the branch's build live, build it in the workspace and run it by path, in the pane's own environment
 (§17 has the Go to use when `go` is not on the pane's PATH):

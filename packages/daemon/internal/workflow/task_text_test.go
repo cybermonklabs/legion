@@ -163,7 +163,7 @@ func TestATaskNamesItsWorkingCopyItsStepAndTheReportsBeforeIt(t *testing.T) {
 	lacks(t, "merger", merger, "reported:", "Task text:", "Step 1 of", "Step 2 of")
 }
 
-const legion208Prepare = "`legion working-copy --branch legion/LEGION-208 --from <revision>`"
+const legion208Prepare = "`\"$(which legion)\" working-copy --branch legion/LEGION-208 --from <revision>`"
 const legion208Implementing = "Continue root. Issue: LEGION-208. Phase: implementing. Task: a. Step 1 of 2: implementer."
 
 func seedSecondTask(t *testing.T, pool *pgxpool.Pool, key string, generation uint64) {
@@ -203,7 +203,7 @@ func TestAStepOfASecondTaskNamesItsOwnWorkingCopy(t *testing.T) {
 	root := stepRoot(t, pool, phase.Admitted)
 	seedSecondTask(t, pool, root.Key, root.Generation)
 	const working = "Working copy: branch legion/LEGION-208.b, directory /work/LEGION-208.b.\n"
-	const prepare = "Run `legion working-copy --branch legion/LEGION-208.b --from <revision>` to create the branch on origin if missing and prepare this working copy."
+	const prepare = "Run `\"$(which legion)\" working-copy --branch legion/LEGION-208.b --from <revision>` to create the branch on origin if missing and prepare this working copy."
 	const implementing = "Continue root. Issue: LEGION-208. Phase: implementing. Task: b. Step 1 of 2: implementer."
 	assertStep := func(agent, text string) {
 		t.Helper()
@@ -271,7 +271,7 @@ func TestAStepBeforeTheImplementerReadsInputsWithoutOpeningTheTaskBranch(t *test
 	holds(t, "critic", critic, "Input revisions: a at `"+pinned+"`.")
 	holds(t, "critic", critic, `git -C "$LEGION_WORKSPACE" fetch --no-tags --no-write-fetch-head --refmap= origin <revision>`)
 	holds(t, "critic", critic, `git -C "$LEGION_WORKSPACE" show <revision>`)
-	lacks(t, "critic", critic, newer, "legion/LEGION-208.b", "legion working-copy", "workspace add",
+	lacks(t, "critic", critic, newer, "legion/LEGION-208.b", "working-copy --branch", "workspace add",
 		"git/refs", "Merge each listed commit", "push the result")
 
 	if out, err := l.Shell(`git -C "$LEGION_WORKSPACE" cat-file -e ` + pinned); err == nil {
@@ -303,7 +303,7 @@ func TestAStepBeforeTheImplementerReadsInputsWithoutOpeningTheTaskBranch(t *test
 
 	implementer := branchOfferText(t, issue, stored, stepPlace(3))
 	body = taskAfterCopyOffer(t, "implementer", implementer, taskCopy,
-		"`legion working-copy --branch legion/LEGION-208.b --from "+pinned+"`")
+		"`\"$(which legion)\" working-copy --branch legion/LEGION-208.b --from "+pinned+"`")
 	hasPrefix(t, "implementer", body, "Continue root. Issue: LEGION-208. Phase: implementing. Task: b. Step 3 of 4: implementer.")
 	holds(t, "implementer", body, "Input revisions: a at `"+pinned+"`.")
 	holds(t, "implementer", body, "Resolve conflicts on this branch and push the result.")
@@ -358,6 +358,7 @@ func TestSavedBriefsBeforeTheImplementerReplaceOnlyTheirBranchInstructions(t *te
 		place                              record.TaskPlace
 	}{
 		{"planner", preparation, oldInputs, "Phase: planning. Task: b. Step 1 of 4: planner.", stepPlace(1)},
+		{"planner with the program looked up on PATH", strings.Replace(preparation, "legion", `"$(which legion)"`, 1), oldInputs, "Phase: planning. Task: b. Step 1 of 4: planner.", stepPlace(1)},
 		{"planner with refreshed instructions", refreshedPreparation, oldInputs, "Phase: planning. Task: b. Step 1 of 4: planner.", stepPlace(1)},
 		{"planner with a legacy conflict", "", legacyConflict, "Phase: planning. Task: b. Step 1 of 4: planner.", stepPlace(1)},
 		{"critic", checkout, "", "Phase: step. Task: b. Step 2 of 4: critic.", stepPlace(2)},
