@@ -438,7 +438,7 @@ func (r *heldTaskRig) handOver() {
 	seq := r.child.LastDispatchSeq + 1
 	applyFact(r.t, r.pool, "dispatch", fmt.Sprintf("hand-over:%s:%d", heldTaskChild, seq),
 		intake.DispatchIssue{Key: heldTaskChild, ResolvedRepo: "acme/widgets", Seq: seq, Type: "issue.updated",
-			Status: "todo", Title: r.child.Title, Parent: heldTaskRoot, Rank: r.child.Rank, HandedOver: true},
+			Status: "todo", StatusChanged: true, Title: r.child.Title, Parent: heldTaskRoot, Rank: r.child.Rank, HandedOver: true},
 		r.engine, r.admission)
 	carried := readIssue(r.t, r.pool, heldTaskChild)
 	if carried == nil || carried.Tree != heldTaskChild {
