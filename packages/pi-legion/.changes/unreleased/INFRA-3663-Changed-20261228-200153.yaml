@@ -1,0 +1,14 @@
+kind: Changed
+body: |-
+  The CI instructions of the `deep-worker`, `goal-red-team`, `plan-reviewer`, `spec-reviewer`,
+  `thermonuclear-code-quality` and `thermonuclear-deep-review` agents read the pod's rate-limit wait
+  directory (`${TMPDIR:-/tmp}/gh-$(id -u)/wait-until.d/<owner>/`) before each GitHub call and wait
+  until its largest time. They report to their caller, one time, a hold file that holds anything other than a whole number of Unix seconds. When an answer starts a wait, they follow the wait and resend rules under
+  "GitHub App budget" in the pod role prompt. Their caller gives them that section or the exact path
+  of a file that holds it. In an issue's Legion pane or pod (`$LEGION_ISSUE` set), without it they make no GitHub call and return the read to their caller,
+  and they pass the section or path on in each brief that can read GitHub. The read-only
+  `goal-red-team`, `plan-reviewer` and `spec-reviewer` agents may write the rate-limit hold files
+  there, one for each wait they start, and nothing else beyond their CI copy.
+time: 2026-12-28T20:01:53Z
+custom:
+  Issue: INFRA-3663

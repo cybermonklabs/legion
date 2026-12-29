@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -204,6 +205,7 @@ func options(lines *callbackLines, name string, urls []string, callbacks connect
 			callbacks.state(nc, up)
 		}
 	}
+	var presenceRefusalLogged atomic.Bool
 	opts := nats.GetDefaultOptions()
 	opts.Servers = urls
 	opts.Name = name
@@ -236,6 +238,7 @@ func options(lines *callbackLines, name string, urls []string, callbacks connect
 	opts.ReconnectedCB = func(nc *nats.Conn) {
 		note(nc, true)
 		throttle.reset()
+		presenceRefusalLogged.Store(false)
 		server := natsconn.ServerPosition(urls, nc.ConnectedUrl())
 		if callbacks.reconnected != nil {
 			callbacks.reconnected(nc)
@@ -266,7 +269,10 @@ func options(lines *callbackLines, name string, urls []string, callbacks connect
 		logError := true
 		if errors.Is(err, nats.ErrPermissionViolation) {
 			if subject, ok := RefusedPublishSubject(err); ok {
-				if owner := clientOwning(nc); owner != nil {
+				if presenceCall(subject) {
+					level = slog.LevelWarn
+					logError = !presenceRefusalLogged.Swap(true)
+				} else if owner := clientOwning(nc); owner != nil {
 					if key, tracked := owner.bucketSubjectKey(subject); tracked {
 						level = slog.LevelWarn
 						logError = owner.logBucketRefusal(key)
@@ -323,9 +329,6 @@ func connectTrying(ctx context.Context, tries int, wait time.Duration, dialClock
 			if err := settings(&next); err != nil {
 				return nil, err
 			}
-		}
-		if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) <= 0 {
-			return nil, context.DeadlineExceeded
 		}
 		dial := (&net.Dialer{Timeout: next.Timeout}).DialContext
 		if dialer != nil {
