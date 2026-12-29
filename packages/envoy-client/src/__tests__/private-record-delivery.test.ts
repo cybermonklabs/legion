@@ -1,7 +1,12 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import type { Envelope } from "@legion/contracts";
-import { type ConsumerFrame, createConsumerDelivery } from "../consumer-delivery";
+import {
+  type ConsumerDeliverySnapshot,
+  ConsumerDeliverySnapshotSchema,
+  type ConsumerFrame,
+  createConsumerDelivery,
+} from "../consumer-delivery";
 import { inboundInterestSubject, renderInbound } from "../delivery";
 
 const SESSION = "ses_private_reader";
@@ -110,7 +115,81 @@ test("a canonical stored record interest accepts its private physical relay exac
   expect(replies.filter((reply) => reply === "done")).toHaveLength(2);
   receive(3, TOPIC, tooLargeNotice("full"));
   expect(handed.map((frame) => frame.subject)).toEqual([TOPIC, TOPIC]);
+  receive(4, TOPIC, JSON.stringify({ ...record(TOPIC, "OTHER"), event_id: "record-2" }));
+  expect(handed).toHaveLength(2);
+  expect(replies.filter((reply) => reply === "done")).toHaveLength(4);
   delivery.close();
+});
+
+test("a private record a session still holds is owed after its follow ends, and shown once after a restart", () => {
+  const start = (snapshot?: ConsumerDeliverySnapshot) => {
+    const shown: number[] = [];
+    const saved: ConsumerDeliverySnapshot[] = [];
+    const delivery = createConsumerDelivery({
+      sessionID: SESSION,
+      host: {
+        deliver(frame) {
+          shown.push(frame.streamSeq);
+        },
+        gap() {},
+        log() {},
+      },
+      publish: () => {},
+      ledger: { delivered: () => false, liveFailed: async () => true },
+      persist: (current) => {
+        saved.push(current);
+        return true;
+      },
+      now: () => AT,
+      every: () => () => {},
+    });
+    if (snapshot !== undefined) {
+      delivery.restore(ConsumerDeliverySnapshotSchema.parse(JSON.parse(JSON.stringify(snapshot))));
+    }
+    return { delivery, shown, saved };
+  };
+  const relay = (seq: number, subject: string, storedAt: number, data: string) => {
+    const headers: Record<string, string> = {
+      "Envoy-Subject": subject,
+      "Envoy-Stream-Seq": String(seq),
+      "Envoy-Stream-Id": "stream-1",
+      "Envoy-Delivered": "1",
+      "Envoy-Stored-At": new Date(storedAt).toISOString(),
+    };
+    return { data, headers: { get: (key: string) => headers[key] ?? "" }, reply: `_INBOX.${seq}` };
+  };
+  const held = relay(1, TOPIC, AT + 1000, JSON.stringify(record()));
+  const interest = "notifications.dispatch.record.>";
+  const end = AT + 60_000;
+  const past = relay(
+    2,
+    `notifications.agent.${SESSION}`,
+    end + 60_000,
+    JSON.stringify({ source: "agent", event_id: "later" })
+  );
+
+  const first = start();
+  first.delivery.setFollowed([interest]);
+  first.delivery.receive(held);
+  first.delivery.endFollowsAt([interest], end);
+  first.delivery.receive(past);
+  expect(first.delivery.endedFollowsDrained()).toEqual([]);
+  first.delivery.setFollowed([]);
+  expect(first.delivery.snapshot().drain?.owed.map(({ seq }) => seq)).toEqual([1]);
+
+  const restarted = start(first.delivery.snapshot());
+  restarted.delivery.setFollowed([]);
+  restarted.delivery.receive(held);
+  expect(restarted.shown).toEqual([1]);
+
+  const ending = start();
+  ending.delivery.setFollowed([interest]);
+  ending.delivery.endFollowsAt([interest], end);
+  ending.delivery.receive(held);
+  expect(ending.saved.at(-1)?.drain?.owed.map(({ seq }) => seq)).toEqual([1]);
+  first.delivery.close();
+  restarted.delivery.close();
+  ending.delivery.close();
 });
 
 test("forged private wrapper and carried owner never gain canonical matching", () => {
