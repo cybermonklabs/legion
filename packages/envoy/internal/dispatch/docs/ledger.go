@@ -748,6 +748,7 @@ func (l *Ledger) Commit(ctx context.Context) error {
 }
 
 func (l *Ledger) CommitReading(ctx context.Context, read func(context.Context, pgx.Tx) error) error {
+	defer store.HoldTurn(l.tx)()
 	if err := l.commitReading(ctx, read); err != nil {
 		return err
 	}
