@@ -65,7 +65,7 @@ func textAuthorStep(text, changed, credential, session, project, awaited string)
 		"  select coalesce(credential.project, case when held.placed_by_broker then held.project_key end), coalesce(credential.project is null and named.id <> '' and held.project_key is null, false)\n" +
 		"  into " + project + ", " + awaited + " from (select " + credential + " as project) credential\n" +
 		"  cross join (select " + session + " as id) named left join public.agent_sessions held on held.id = named.id;\n" +
-		"  new.copied_project_keys := coalesce((select array_agg(distinct project order by project) from unnest(new.copied_project_keys || array[coalesce(" + project + ", '')]) project where project <> ''), '{}');\n  t := new;\nend if;\n"
+		"  new.copied_project_keys := coalesce((select array_agg(distinct project order by project) from unnest(new.copied_project_keys || array[coalesce(" + project + ", '')]) project where project is distinct from ''), '{}');\n  t := new;\nend if;\n"
 }
 
 func (l RowSecurityList) awaitedTextAuthorStep(name, awaited string) string {

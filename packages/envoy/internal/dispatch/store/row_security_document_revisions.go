@@ -208,9 +208,11 @@ func RowSecurityDocumentRevisionsSQL() (string, error) {
 	}
 	sql.WriteString(retainedArtifactQuestionRevisionsSQL)
 	sql.WriteString(documentRevisionMaintenanceSQL(true))
-	locked := triggersAtOnce(sql.String())
-	opening := migrationOpening.FindString(locked)
-	return opening + retainedDocumentRevisionsReadSQL + locked[len(opening):] + retainedDocumentRevisionsBackfillSQL, nil
+	locked, rest, found := strings.Cut(triggersAtOnce(sql.String()), " mode nowait;\n")
+	if !found {
+		return "", fmt.Errorf("retained document revisions: the migration does not lock its tables at once")
+	}
+	return locked + " mode nowait;\n" + retainedDocumentRevisionsReadSQL + rest + retainedDocumentRevisionsBackfillSQL, nil
 }
 
 // RowSecurityDocumentRevisionsDownSQL drops the stampers and removes actual-removal provenance.
