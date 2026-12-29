@@ -590,6 +590,20 @@ func (m *projectMove) inTurnOnItsTask(t *testing.T, token claim.Token) bool {
 	return held
 }
 
+func (m *projectMove) probeIssueEvent(t *testing.T, issue idleRigIssue) {
+	t.Helper()
+	r := m.rig
+	r.board.mu.Lock()
+	seq := r.board.lastSeq(issue.key) + 1
+	body := r.board.issueBody(issue.key)
+	r.board.mu.Unlock()
+	r.board.sequence(issue.key, "U", seq)
+	at := time.Now().UTC().Format(time.RFC3339Nano)
+	r.publishDispatch("notifications.dispatch.issue."+issue.key+".issue.updated",
+		issueUpdatedEvent(r.cfg.Project, issue.key, int(seq), body, at))
+	t.Logf("the probe sent Dispatch's issue.updated of %s at sequence %d", issue.key, seq)
+}
+
 func (m *projectMove) workflowRead(key string) (dispatch.WorkflowSnapshot, error) {
 	var snapshot dispatch.WorkflowSnapshot
 	asked, err := http.NewRequestWithContext(context.Background(), http.MethodGet,

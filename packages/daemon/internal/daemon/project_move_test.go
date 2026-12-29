@@ -365,6 +365,7 @@ func (m *projectMove) checkStarts(t *testing.T, cluster *issueSandboxAPI, rd *mo
 				t.Logf("the launch pass of %s reads: %s", m.turn.key, m.launchPassReading(t, turnToken, m.turn))
 			}
 		}()
+		m.probeIssueEvent(t, m.turn)
 		reads := m.rig.tasks.foldsOf(m.turn.key, rd.turnAttempt)
 		moveEventually(t, "the claim whose turn the release cut in a turn on that turn's task again", func() bool {
 			holds = fmt.Sprintf("%s, prompted %d times since the release, %d workflow reads of that attempt when the wait began and %d now",
