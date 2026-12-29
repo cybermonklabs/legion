@@ -2471,6 +2471,9 @@ func (m *sessionRelays) judgeFrame(ctx context.Context, sessionID string, msg bu
 	if lane.action != framePass {
 		return lane, roleFrameResult{}
 	}
+	if judged := judgeSource(m.cfg, msg.Subject, msg.Header, msg.Data); judged.reason != "" {
+		return frameDrops(judged.reason), roleFrameResult{}
+	}
 	afterTakeover := m.private != nil && (underForm || strings.HasPrefix(msg.Subject, contracts.AgentTopicPrefix))
 	verdict := framePasses()
 	if !afterTakeover {
@@ -2504,6 +2507,9 @@ func (m *sessionRelays) acknowledgeWithheld(sessionID, streamID string, msg bus.
 		who = "listener"
 	}
 	switch {
+	case sourceRefusal(reason):
+		judged := judgeSource(m.cfg, msg.Subject, msg.Header, msg.Data)
+		m.cfg.reportSourceRefusal(sessionID, "", msg.Subject, msg.Header.Get(nats.MsgIdHdr), streamID, msg.StreamSeq, judged)
 	case laneRefusal(reason):
 		m.cfg.laneRefused.Inc([2]string{"reason", reason}, [2]string{"path", laneRefusedRelay})
 	case m.repositories != nil:

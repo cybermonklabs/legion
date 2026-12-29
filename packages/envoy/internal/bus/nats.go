@@ -82,6 +82,7 @@ type connectOpts struct {
 	silentCutPingInterval       time.Duration
 	promptReconnect             bool
 	consumerNames               consumernames.Mode
+	sourceCheck                 bool
 	redialWait                  func(pass int, wait time.Duration) time.Duration
 	writeDeadline               time.Duration
 	inboxPrefix                 string
@@ -235,6 +236,11 @@ func WithConsumerNames(mode consumernames.Mode) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.consumerNames = mode })
 }
 
+// WithSourceCheck keeps publisher-origin headers when the listener's source rule is enabled.
+func WithSourceCheck(enabled bool) ConnectOption {
+	return clientOption(func(o *connectOpts) { o.sourceCheck = enabled })
+}
+
 func WithLogger(logger *slog.Logger) DialOption {
 	return func(o *connectOpts) { o.logger = logger }
 }
@@ -366,6 +372,7 @@ type Client struct {
 	beforeRequestSend           func()
 	beforeRequestFlush          func()
 	consumerNames               consumernames.Mode
+	sourceCheck                 bool
 	consumerAnswered            atomic.Bool
 	sessionReaderHandle         *SessionConsumers
 	sessionReaderOnce           sync.Once
@@ -632,6 +639,7 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		beforeRequestSend:           opts.beforeRequestSend,
 		beforeRequestFlush:          opts.beforeRequestFlush,
 		consumerNames:               opts.consumerNames,
+		sourceCheck:                 opts.sourceCheck,
 		beforeRequestWait:           opts.beforeRequestWait,
 		beforeCoreSendFlush:         opts.beforeCoreSendFlush,
 		afterCoreSendFlush:          opts.afterCoreSendFlush,
@@ -2611,4 +2619,9 @@ func readPublishAcknowledgement(data []byte) (publishAcknowledgement, bool) {
 		return publishAcknowledgement{}, false
 	}
 	return ack, ack.Error != nil || (ack.Stream != "" && ack.Seq > 0)
+}
+
+// SourceCheckEnabled reports whether this client's listener checks publisher sources and topics.
+func (c *Client) SourceCheckEnabled() bool {
+	return c != nil && c.sourceCheck
 }

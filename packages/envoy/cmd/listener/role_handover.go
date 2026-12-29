@@ -380,8 +380,9 @@ func handoverUnread(ctx context.Context, cfg listenerDeliveryHandlerConfig, reco
 		case err != nil:
 			return false, fmt.Errorf("read %s's own subjects after %d: %w", record.Previous, next, err)
 		}
-		if bus.LaneMessageRefusal(message) == "" {
-			if _, kind := takenMessage(message, record, true, base); kind != takenNone {
+		judged := judgeSource(cfg, message.Subject, storedSourceHeader(message), message.Data)
+		if bus.LaneMessageRefusal(message) == "" && judged.reason == "" {
+			if _, kind := takenMessage(message, record, true, base, cfg.client.SourceCheckEnabled()); kind != takenNone {
 				return true, nil
 			}
 		}

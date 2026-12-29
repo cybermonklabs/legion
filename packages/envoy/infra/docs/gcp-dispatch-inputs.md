@@ -717,6 +717,11 @@ Deployments at any replica count and lets the apply finish without waiting for t
 keeps its own strategy. The component refuses a `consumerNames` other than `fixed` or `fresh` by
 name before it registers a resource, and `clusterOnly` refuses both inputs by name.
 
+`sourceCheck`, `false` by default, sets `ENVOY_LISTENER_SOURCE_CHECK=true` on the listener alone when enabled.
+It enables the publisher-source and stored-topic checks and rolls the listener when changed.
+The component refuses this input on a one-machine deployment.
+Set it to `false` or remove it to turn both checks off; the update rolls the listener.
+
 ### Signing keys and agent tokens
 
 `signingKeyGenerations`, `[0]` by default, is the ordered key set `DISPATCH_SIGNING_KEY` holds:

@@ -501,13 +501,24 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - Each forward and keep the listener stores names, in `Envoy-Origin-Subject` (`native.HeaderOriginSubject`), the subject its message was first published on, one value the listener sets and never takes from a route's caller, since that subject alone may name the project the message belongs to.
   The listener reads that header back only on the three-token agent subject and its own kept, resume and takeover lanes, and takes the stored subject everywhere else, so a publisher's own header proves nothing (`bus.KeepOf`).
   An edge listener's NATS user can publish on those subjects too (`natsgrant`), and so can Dispatch, whose grant builds on the listener's `notifications.>` (`natsgrant.Dispatch`) and which stores a person's message on the three-token agent subject, so the header proves where a message was first published only against publishers that are neither listeners nor Dispatch.
-  The header alone stops no copy: where only it takes a copy past the server's max payload, the listener stores the copy without it, with a WARN line and a count.
-  The one exception is a header that a reader could withhold the copy for and that nothing else in the copy stands in for (`bus.OriginNamesMore`): one that names a project or repository that the copy's own role and topic do not, as the private-project rule reads them, or one on the merge-state form, whose repository the edge rule reads from the payload.
+  Where only the header takes a copy past the payload limit, the bus omits it with a WARN line and a count unless a reader needs it for scope or the enabled publisher-source rule needs it to confirm the publisher.
+  A header names more scope (`bus.OriginNamesMore`) when it names a project or repository that the copy's own role and topic do not, as the private-project rule reads them, or the merge-state form, whose repository the edge rule reads from the payload.
   The bus decides that, and the private-project rule and the edge rule judge the copy by code of their own, so one test runs both rules over every subject family and refuses a header that the bus would drop and a reader needs.
   For such a header the listener stores no copy, tells the session the message names as its sender, and holds back no message behind it.
   In the same way the relay sends a frame without its scope subject where only that line makes it too large, but it keeps the line for such a header and for a copy stored on a per-session form, so the session gets the too-large notice instead.
   A missing header or line permits nothing: a reader judges such a copy by the subject it is stored on, so a Dispatch direct message of no project that is handed over without either reaches no successor that a project rule limits.
   No reader takes an origin that is malformed or holds a wildcard (`bus.ConcreteSubject`), so the publish route refuses such a role topic, the send route refuses a target that is no session id, and no path copies a role message that a client published by hand on such a subject, which nats-server allows for a literal `*` or `>`: the role lane, the durable path and the relay end it.
+
+- `ENVOY_LISTENER_SOURCE_CHECK` is off by default and enables one source-first rule on every legacy listener reader before delivery, copying, keeping or handoff.
+  The rule takes the first-published subject from the trusted-origin lanes only and the stored subject elsewhere (`native.PublisherSourceAllowed`).
+  A failed source counts only as `forged_source`; an otherwise valid source with a different self-publishable destination counts as `topic_mismatch`.
+  Repeated or case-variant source and checked-topic keys are refused, escaped keys use their decoded names, and valid JSON that is no object is refused as `forged_source` with source `other`.
+  Role claims must agree without a `RoleClaimOf` error, agent subjects agree by session and by project when both name one, and other subjects agree exactly.
+  The stored subject alone chooses a checked copy's role, so neither `topic` nor a `role` mark redirects it.
+  Publisher subjects, per-session forms, listener-owned lanes and three-token agent subjects retain their intentional topic differences.
+  A refused publisher copy missing its required origin header ends with an ERROR naming it and its session or role; the kept drain ends it through its sender's dead letter or Dispatch's expiry notice without blocking later copies.
+  Publisher copies keep their origin header even when only it exceeds the payload limit and end through the existing too-large outcome instead.
+  Both message routes refuse source `envoy` with 400 while the switch is on.
 
 - A message stored on the broker's lane or the notice lane reaches a session only under its writer's id form (`native.LaneMessageIDAllowed`), read with JetStream's header syntax and judged by the subject it is stored under.
   Its raw header block must be one JetStream itself reads as written: canonical CRLF lines up to its first empty line and nothing after it, one `Nats-Msg-Id`, and no header a direct get adds.

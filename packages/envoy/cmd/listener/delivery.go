@@ -53,6 +53,7 @@ type listenerDeliveryHandlerConfig struct {
 	client                     *bus.Client
 	storedReader               storedReader
 	laneRefused                *metrics.Counter
+	sourceRefused              *metrics.FixedCounter
 	originCopiesTooLarge       *metrics.FixedCounter
 	originsDropped             *metrics.FixedCounter
 	formMail                   *formMail
@@ -219,6 +220,9 @@ func jetStreamDeliveryHandler(cfg listenerDeliveryHandlerConfig) nats.MsgHandler
 		if durableLaneRefused(cfg, message) {
 			return
 		}
+		if sourceDeliveryRefused(cfg, message) {
+			return
+		}
 		verdict, skipped := durableNeedsDelivery(cfg, msg.Subject, message.storedSeq(), message.heldForConsumer)
 		switch verdict {
 		case durableAcknowledge:
@@ -237,7 +241,10 @@ func jetStreamDeliveryHandler(cfg listenerDeliveryHandlerConfig) nats.MsgHandler
 func coreNATSDeliveryHandler(cfg listenerDeliveryHandlerConfig) nats.MsgHandler {
 	handler := listenerDeliveryHandler(cfg)
 	return func(msg *nats.Msg) {
-		handler(deliveryMessage{data: msg.Data, mode: coreDelivery, subject: msg.Subject})
+		message := deliveryMessage{data: msg.Data, mode: coreDelivery, subject: msg.Subject, msg: msg}
+		if !sourceDeliveryRefused(cfg, message) {
+			handler(message)
+		}
 	}
 }
 
@@ -358,7 +365,7 @@ func listenerDeliveryHandler(cfg listenerDeliveryHandlerConfig) func(deliveryMes
 	}
 	return func(message deliveryMessage) {
 		var item contracts.Envelope
-		if err := decodeStoredEnvelope(message.data, &item); err != nil {
+		if err := decodeDeliveryEnvelope(cfg, message.data, &item); err != nil {
 			cfg.logger.Error("listener decode failed", slog.String("error", err.Error()))
 			message.finalize(false)
 			return
@@ -381,11 +388,15 @@ func listenerDeliveryHandler(cfg listenerDeliveryHandlerConfig) func(deliveryMes
 			storedForwardDelivery(cfg, message, item, agentSubjectSession(message.subject))
 			return
 		}
+		destination := item.Topic
+		if cfg.client.SourceCheckEnabled() && sourceTopicChecked(message.subject) {
+			destination = message.subject
+		}
 		switch {
-		case strings.HasPrefix(item.Topic, contracts.RoleTopicPrefix):
+		case strings.HasPrefix(destination, contracts.RoleTopicPrefix):
 			roleTopicDelivery(cfg, message, item)
-		case strings.HasPrefix(item.Topic, contracts.AgentTopicPrefix):
-			agentSubjectDelivery(cfg, message, item, agentSubjectSession(item.Topic))
+		case strings.HasPrefix(destination, contracts.AgentTopicPrefix):
+			agentSubjectDelivery(cfg, message, item, agentSubjectSession(destination))
 		default:
 			fanoutDelivery(cfg, message, item)
 		}
@@ -493,6 +504,9 @@ func roleTopicDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMessag
 
 func resolveRoleForward(cfg listenerDeliveryHandlerConfig, item contracts.Envelope, origin string) (roleForward, bool) {
 	lane := strings.TrimPrefix(item.Topic, contracts.RoleTopicPrefix)
+	if cfg.client.SourceCheckEnabled() && sourceTopicChecked(origin) {
+		lane = strings.TrimPrefix(origin, contracts.RoleTopicPrefix)
+	}
 	if err := roleLaneProjectError(lane); err != nil {
 		applyDeliveryOutcome(cfg, item, deliveryOutcome{
 			metricStatus: "skipped",
@@ -504,7 +518,7 @@ func resolveRoleForward(cfg listenerDeliveryHandlerConfig, item contracts.Envelo
 		})
 		return roleForward{}, false
 	}
-	role, _ := roleframe.RoleOfTopic(item.Topic)
+	role, _ := roleframe.RoleOfTopic(contracts.RoleTopicPrefix + lane)
 	resolvedAt := cfg.now()
 	sessionID, holderEpoch, holder, ok := resolveCoreRoleHolder(cfg, item, role, origin)
 	if !ok {

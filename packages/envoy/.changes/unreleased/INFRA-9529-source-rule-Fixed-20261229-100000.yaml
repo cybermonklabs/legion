@@ -1,0 +1,19 @@
+kind: Fixed
+body: |-
+  The listener can check a message's claimed publisher against the subject on which it was first
+  published. Set ENVOY_LISTENER_SOURCE_CHECK=true to enable the check; it is off by default.
+  Remove the setting or set it to false and restart the listener to turn it back off.
+  The relay, role lane, durable reader, takeover and handover passes, and kept drain refuse a forged
+  source before delivery or copying. On subjects a session may publish, the envelope topic must
+  also name the same role claim, session and project, or exact topic as the stored subject.
+  Repeated or case-variant source and checked-topic keys are refused, as are valid JSON bodies
+  that are not objects. Escaped keys use their decoded names.
+  An envelope's role mark cannot redirect an ordinary message. Refusals are counted by reason and
+  claimed source, with an INFO line naming the publication and session or role. A publisher copy
+  missing its required origin header also ends in an ERROR line; a kept copy ends through its
+  sender's dead letter or Dispatch's expiry notice without holding back later messages.
+  Publisher copies never lose their origin header to fit the payload limit while the check is on.
+  Both message routes refuse source envoy with 400 naming the source while the check is on.
+time: 2026-12-29T10:00:00Z
+custom:
+    Issue: INFRA-9529

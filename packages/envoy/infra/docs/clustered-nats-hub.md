@@ -479,6 +479,10 @@ when `natsReplicas`, `streamMaxBytes` and `notificationsRetention` are.
 either changes the pod's environment, so the update rolls the pod as above. `ENVOY_CONSUMER_NAMES`
 is set exactly when `<l>.consumerNames` is, and a change to it rolls the pod the same way
 ([writer hold update rule](writer-hold.md#the-consumer-name-mode-and-the-writer-holds-update-rule)).
+`<l>.sourceCheck`, `false` by default, sets `ENVOY_LISTENER_SOURCE_CHECK=true` only on the listener when enabled.
+It enables the listener's publisher-source and stored-topic checks and rolls the pod when changed.
+The input is available at each clustered listener position, not on the one-machine hub or AWS components.
+Set it to `false` or remove it to turn both checks off; the update rolls the listener.
 `NATS_NKEY_SEED_FILE` names the mounted seed, or, with `<l>.natsAudience`, `NATS_SERVICE_TOKEN_FILE`
 names the projected token, `/var/run/secrets/envoy/nats-token`, in the same place among the
 variables. There is no `ENVOY_API_TOKEN`.

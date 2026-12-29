@@ -95,6 +95,8 @@ const (
 	KeyConflict Reason = "key_conflict"
 	// TooLarge: the message fits the bus only without the header that names where it was first published.
 	TooLarge Reason = "too_large"
+	// ForgedSource: the claimed publisher does not own the message's first-published subject.
+	ForgedSource Reason = "forged_source"
 	// RecipientRefused: the session that held the role took the message and refused it.
 	RecipientRefused Reason = listenerwire.ReasonRecipientRefused
 )
@@ -144,6 +146,8 @@ func (d Drop) cause() string {
 	switch {
 	case d.Reason == KeyConflict:
 		return "its key is already in use for another role"
+	case d.Reason == ForgedSource:
+		return "Envoy cannot confirm the publisher that its source names"
 	case d.Reason == TooLarge && d.Forwarded:
 		return "it is too large for the message bus, and an earlier forward attempt may have reached a holder"
 	case d.Reason == TooLarge:
@@ -180,6 +184,8 @@ func (d Drop) causeText() string {
 	switch d.Reason {
 	case KeyConflict:
 		return "Envoy could not send this copy because its key names a withdrawn forward for another role." + d.earlierForward()
+	case ForgedSource:
+		return "Envoy could not confirm the publisher that the message's source names from the subject on which it was first published." + d.earlierForward()
 	case TooLarge:
 		return "Envoy adds a header that names where the message was first published. With that header, the message is too large for the message bus, so Envoy could not send it." + d.earlierForward()
 	case DeliveryMode:

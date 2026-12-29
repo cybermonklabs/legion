@@ -615,7 +615,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 				return
 			}
 		default:
-			if refusal := publisherSourceRefusal(item.Source); refusal != "" {
+			if refusal := routeSourceRefusal(d.client, item.Source); refusal != "" {
 				record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, refusal, "source")
 				return
 			}
@@ -1009,6 +1009,13 @@ func publisherSourceRefusal(source string) string {
 	return ""
 }
 
+func routeSourceRefusal(client *bus.Client, source string) string {
+	if client.SourceCheckEnabled() && strings.TrimSpace(source) == "envoy" {
+		return "source envoy is refused: only Envoy writes it; name source agent, or none"
+	}
+	return publisherSourceRefusal(source)
+}
+
 func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		arrived := d.clk().Now()
@@ -1055,7 +1062,7 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		fromDispatch := dispatchFieldRefusal(r, d.dispatchPrincipal, "source") == ""
 		takenFromDispatch := request.Source == "dispatch" && fromDispatch && (request.DispatchPost != nil || keepFor > 0)
 		if !takenFromDispatch {
-			if refusal := publisherSourceRefusal(request.Source); refusal != "" {
+			if refusal := routeSourceRefusal(d.client, request.Source); refusal != "" {
 				record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, refusal, "source")
 				return
 			}

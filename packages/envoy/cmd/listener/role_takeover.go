@@ -561,7 +561,12 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 			next = message.Sequence + 1
 			continue
 		}
-		frame, kind := takenMessage(message, record, handover, base)
+		if judged := judgeSource(cfg, message.Subject, storedSourceHeader(message), message.Data); judged.reason != "" {
+			cfg.reportSourceRefusal(record.Previous, record.Role, message.Subject, message.MsgID, bus.Stream, message.Sequence, judged)
+			next = message.Sequence + 1
+			continue
+		}
+		frame, kind := takenMessage(message, record, handover, base, cfg.client.SourceCheckEnabled())
 		if kind == takenNone {
 			next = message.Sequence + 1
 			continue
@@ -714,11 +719,14 @@ const (
 	takenDirectCopy
 )
 
-func takenFrame(subject string, data []byte, role, previous string, handover bool) (roleframe.Frame, takenKind) {
+func takenFrame(subject string, data []byte, role, previous string, handover bool, sourceCheck bool) (roleframe.Frame, takenKind) {
 	if session, underForm := formSession(subject); underForm && session == "" {
 		return roleframe.Frame{}, takenNone
 	}
 	frame, err := roleframe.Read(data)
+	if sourceCheck {
+		frame = sourceRole(subject, frame)
+	}
 	switch {
 	case err != nil:
 		return roleframe.Frame{}, takenNone
@@ -730,8 +738,8 @@ func takenFrame(subject string, data []byte, role, previous string, handover boo
 	return roleframe.Frame{}, takenNone
 }
 
-func takenMessage(message bus.StoredMessage, record bus.TakeoverRecord, handover bool, base time.Time) (roleframe.Frame, takenKind) {
-	frame, kind := takenFrame(message.Subject, message.Data, record.Role, record.Previous, handover)
+func takenMessage(message bus.StoredMessage, record bus.TakeoverRecord, handover bool, base time.Time, sourceCheck bool) (roleframe.Frame, takenKind) {
+	frame, kind := takenFrame(message.Subject, message.Data, record.Role, record.Previous, handover, sourceCheck)
 	if kind == takenRoleCopy && message.Time.Before(base.Add(-keptCopyWindow(message))) {
 		return roleframe.Frame{}, takenNone
 	}
@@ -884,6 +892,9 @@ func (m *sessionRelays) takeOverFrame(ctx context.Context, sessionID string, msg
 		return roleFrameResult{}
 	}
 	frame, err := roleframe.Read(msg.Data)
+	if m.cfg.client.SourceCheckEnabled() {
+		frame = sourceRole(msg.Subject, frame)
+	}
 	if err != nil || frame.Role == "" {
 		return roleFrameResult{}
 	}
