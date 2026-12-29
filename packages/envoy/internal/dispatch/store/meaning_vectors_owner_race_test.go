@@ -156,7 +156,7 @@ func TestMeaningVectorOwnerMetadataDoesNotOverwriteConcurrentEmbedding(t *testin
 	}
 }
 
-func TestAKeyMoveWaitsForTheEmbeddingWriterAndThenMovesItsWindow(t *testing.T) {
+func TestAKeyMoveWaitsForTheEmbeddingWriterAndThenMovesItsWindowsKey(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	db := openLabelTestStore(t)
@@ -191,8 +191,12 @@ func TestAKeyMoveWaitsForTheEmbeddingWriterAndThenMovesItsWindow(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if project, _ := projectKeyOf(t, db, "document_block", id+"#b1"); project != "MVTO" {
-		t.Errorf("the window is in project %q, want MVTO", project)
+	var held, label string
+	if err := db.Pool.QueryRow(ctx, `select subject_project, project_key from embeddings where kind = 'document_block' and id = $1`, id+"#b1").Scan(&held, &label); err != nil {
+		t.Fatal(err)
+	}
+	if held != "MVTO" || label != "LABL" {
+		t.Errorf("the window's key names the project %q and its label %q, want MVTO and LABL: no move writes the label", held, label)
 	}
 	var copies, current int
 	if err := db.Pool.QueryRow(ctx, `select count(*), count(*) filter (where project_key = 'MVTO' and model = 'second' and author_kind = 'agent'

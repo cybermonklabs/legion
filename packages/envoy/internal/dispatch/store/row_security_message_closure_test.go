@@ -5,7 +5,6 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -140,7 +139,7 @@ func TestAFilledMessagePassesLateCopiedProtectionThroughItsCanonicalEdges(t *tes
 		{"embedding_window_states", "window state", `insert into embedding_window_states (kind, owner_key, block_state) values ('message_block', 'message/' || $1, 'closure')`,
 			`where kind = 'message_block' and owner_key = 'message/` + closureMessage + `'`, alpha, widened, []any{closureMessage}},
 		{"embeddings", "current window", `insert into embeddings (kind, id, text_snapshot, content_hash) values ('message_block', $1, 'current block', 'closure')`,
-			`where kind = 'message_block' and id = '` + blockID + `'`, alpha, widened, []any{blockID}},
+			`where kind = 'message_block' and id = '` + blockID + `'`, `{"subject_project":"ALPHA","target_project_keys":["ALPHA"]}`, `{"subject_project":"ALPHA","target_project_keys":["ALPHA","BETA"]}`, []any{blockID}},
 		{"search_items", "current search", `insert into search_items (kind, id, written_at, node_kind, node_id, text, search)
 			values ('message', $1, now(), 'message', $1, 'filled summary', ''::tsvector)`,
 			`where kind = 'message' and id = '` + closureMessage + `'`, `{"subject_project":"ALPHA","target_project_keys":["ALPHA"]}`, `{"subject_project":"ALPHA","target_project_keys":["ALPHA","BETA"]}`, []any{closureMessage}},
@@ -289,7 +288,7 @@ func TestAFilledMessagePassesLateCopiedProtectionThroughItsCanonicalEdges(t *tes
 		`{"project_key":"ALPHA","target_project_keys":["ALPHA","BETA"],"copied_project_keys":["ALPHA","BETA"]}`)
 }
 
-func TestRequiredMessageStampsWaitForLateProtectionAndRejectMissingSources(t *testing.T) {
+func TestRequiredMessageStampsWaitForLateProtectionAndCloseRowsOfMissingSources(t *testing.T) {
 	t.Parallel()
 	for _, child := range []struct {
 		table, insert, query string
@@ -334,10 +333,9 @@ func TestRequiredMessageStampsWaitForLateProtectionAndRejectMissingSources(t *te
 			if !child.required {
 				return
 			}
-			_, err := database.Pool.Exec(ctx, child.insert, closureAbsent)
-			if !ReadSQLState(err).Is(pgerrcode.ForeignKeyViolation) {
-				t.Errorf("a required stamp accepted an absent message or returned the wrong error: %v", err)
-			}
+			changeRow(t, database, child.insert, closureAbsent)
+			requireRowSecurityFields(t, database.Pool.QueryRow(ctx, "select to_jsonb(t) from "+child.table+" t where message_id = $1::uuid", closureAbsent),
+				`{"project_key":"`+NobodyTarget+`","target_project_keys":["`+NobodyTarget+`"]}`)
 		})
 	}
 }
@@ -355,6 +353,7 @@ func TestLateMessageProtectionTakesRepliesInCreationOrder(t *testing.T) {
 			database, classes := openTestStore(t), contentSQLRegistry()
 			installPropagation(t, database, classes, "messages", "broadcasts")
 			seedMessageClosure(t, database, reverse)
+			beginKeyFills(t, database)
 			changeRow(t, database, `update messages set author = '{"kind":"user","id":"dave"}' where in_reply_to = $1`, closureMessage)
 			changeRow(t, database, `update messages set copied_project_keys = array_append(copied_project_keys, 'BETA') where id = $1`, closureSource)
 			places := messageClosurePlace(t, database)

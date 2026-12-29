@@ -29,8 +29,10 @@ func propagationFixtureClasses() RowSecurityList {
 			Targets: from{rowOf("propagation_home", "p.id = t.home_id")}},
 		"propagation_target_leaf": {Class: RowSecurityLink, Unkeyed: true, TargetOnly: true, EachTarget: true,
 			Targets: from{secondProjectOf(rowOf("propagation_target", "p.id = t.home_id"))}},
-		"propagation_reverse": {Class: RowSecurityOwned, Owner: deploymentOwned, LockOrder: 50,
-			Changes: from{rowOf("propagation_home", "p.id = t.home_id")}},
+		"propagation_reverse": {Class: RowSecurityOwned, Owner: deploymentOwned, KeyOrder: []string{"id"}, LockOrder: 50,
+			Changes: from{rowOf("propagation_home", "p.id = t.home_id"), rowOf("propagation_above", "p.id = t.home_id")}},
+		"propagation_above": {Class: RowSecurityOwned, KeyOrder: []string{"id"}, LockOrder: 40,
+			Parents: from{copiedRowOf(rowOf("propagation_reverse", "p.home_id = t.id"))}},
 	}
 }
 
@@ -235,17 +237,26 @@ func TestATargetThatCompletesASourceReachesAChildTableWhoseFillHasNotStarted(t *
 	requirePropagationKeys(t, database, "propagation_leaf", `{"project_key":"ALPHA", "target_project_keys":["GAMMA"]}`)
 }
 
-func TestASourcesFirstKeysStillReachTheRowsThatItsChangesName(t *testing.T) {
+func TestASourcesFirstKeysReachTheRowsThatItsChangesNameOnceTheirFillHasBegun(t *testing.T) {
 	t.Parallel()
-	database, _ := openPropagationFixture(t)
-	changeRow(t, database, `insert into propagation_home (id) values (1);
-		alter table propagation_reverse disable trigger user;
-		insert into propagation_reverse (id, home_id) values (1, 1);
-		alter table propagation_reverse enable trigger user`)
-	changeRow(t, database, `update propagation_reverse set body = 'written'`)
-	requirePropagationKeys(t, database, "propagation_reverse", `{"owner":"deployment"}`)
-	if writes := propagationWrites(t, database, "propagation_home"); writes != 1 {
-		t.Errorf("the first keys of a row wrote %d of the rows that its Changes name, want 1", writes)
+	for state, reached := range map[string]int{"absent": 0, "started": 1} {
+		t.Run(state, func(t *testing.T) {
+			t.Parallel()
+			database, _ := openPropagationFixture(t)
+			changeRow(t, database, `insert into propagation_home (id) values (1);
+				insert into propagation_above (id) values (1);
+				alter table propagation_reverse disable trigger user;
+				insert into propagation_reverse (id, home_id) values (1, 1);
+				alter table propagation_reverse enable trigger user`)
+			markPropagationFill(t, database, "propagation_above", state)
+			changeRow(t, database, `update propagation_reverse set body = 'written'`)
+			requirePropagationKeys(t, database, "propagation_reverse", `{"owner":"deployment"}`)
+			for table, want := range map[string]int{"propagation_above": reached, "propagation_home": 0} {
+				if writes := propagationWrites(t, database, table); writes != want {
+					t.Errorf("the first keys of a row wrote %d rows of %s, which its Changes name, want %d", writes, table, want)
+				}
+			}
+		})
 	}
 }
 
@@ -270,25 +281,16 @@ func TestAChildAndItsSourcesFirstKeysInOneTransactionAgree(t *testing.T) {
 	}
 }
 
-func TestASourcesFirstKeysReadTheChildsMarkAfterTheyWaitForItsOpenInsert(t *testing.T) {
+func TestASourcesFirstKeysWaitForAnOpenInsertOnceTheChildsFillHasBegun(t *testing.T) {
 	t.Parallel()
-	for _, locked := range []bool{true, false} {
-		t.Run(map[bool]string{true: "with the source's lock", false: "without the source's lock"}[locked], func(t *testing.T) {
+	for _, begun := range []bool{false, true} {
+		t.Run(map[bool]string{false: "before the fill", true: "once it has begun"}[begun], func(t *testing.T) {
 			t.Parallel()
 			ctx := testwait.Context(t)
 			database, classes := openPropagationFixture(t)
 			changeRow(t, database, `insert into propagation_home (id) values (1)`)
-			if !locked {
-				const lock = "perform 1 from public.propagation_home held where held.ctid = new.ctid for update;"
-				propagation, err := classes.propagateSQL("propagation_home", slices.Sorted(maps.Keys(classes)))
-				if err != nil {
-					t.Fatal(err)
-				}
-				unlocked := strings.Replace(propagation, lock, "", 1)
-				if unlocked == propagation {
-					t.Fatal("the propagation takes no lock on its own row to remove")
-				}
-				changeRow(t, database, unlocked)
+			if begun {
+				markPropagationFill(t, database, "propagation_child", "started")
 			}
 			child, childPID := beginRowSecurityTransaction(t, ctx, database, pgx.TxOptions{})
 			if _, err := child.Exec(ctx, `insert into propagation_child (id, home_id) values (1, 1)`); err != nil {
@@ -297,34 +299,26 @@ func TestASourcesFirstKeysReadTheChildsMarkAfterTheyWaitForItsOpenInsert(t *test
 			source, sourcePID := beginRowSecurityTransaction(t, ctx, database, pgx.TxOptions{})
 			written := startRowSecurityStatement(t, ctx, source, `update propagation_home set project_key = 'ALPHA'`)
 			err, early := awaitBlockedBy(t, database, childPID, sourcePID, written)
-			if early == locked {
-				t.Errorf("the source's first keys answered beside the open insert: %t (%v), want %t", early, err, !locked)
-			}
-			markPropagationFill(t, database, "propagation_child", "started")
-			if early {
-				if err != nil {
-					t.Fatal(err)
-				}
-				if err := source.Commit(ctx); err != nil {
-					t.Fatal(err)
-				}
+			if early == begun {
+				t.Errorf("the source's first keys answered beside the open insert: %t (%v), want %t", early, err, !begun)
 			}
 			if err := child.Commit(ctx); err != nil {
 				t.Fatal(err)
 			}
 			if !early {
-				if err := testwait.Receive(t, "the source's first keys after the insert commits", written); err != nil {
-					t.Fatal(err)
-				}
-				if err := source.Commit(ctx); err != nil {
-					t.Fatal(err)
-				}
+				err = testwait.Receive(t, "the source's first keys after the insert commits", written)
 			}
-			want := `{"project_key":"ALPHA"}`
-			if !locked {
-				want = `{"project_key":null}`
+			if err != nil {
+				t.Fatal(err)
 			}
-			requirePropagationKeys(t, database, "propagation_child", want)
+			if err := source.Commit(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if !begun {
+				requirePropagationKeys(t, database, "propagation_child", `{"project_key":null}`)
+				fillPropagationTable(t, database, classes, "propagation_child")
+			}
+			requirePropagationKeys(t, database, "propagation_child", `{"project_key":"ALPHA"}`)
 		})
 	}
 }

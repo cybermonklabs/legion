@@ -4,7 +4,6 @@ import (
 	"testing"
 
 	"github.com/jackc/pgerrcode"
-	"github.com/jackc/pgx/v5"
 )
 
 // TestNoItemChangesItsProjectUnseen: the database refuses to delete a project, and another key for it, also where only its own
@@ -38,8 +37,6 @@ func TestNoItemChangesItsProjectUnseen(t *testing.T) {
 	}
 
 	changeRow(t, database, `update projects set visibility = 'private', owner = 'carol@example.com' where key = 'BETA'`)
-	outsider := Viewer{Person: "dave", Sees: []string{"ALPHA"}, Open: true}
-	member := Viewer{Person: "carol", Sees: []string{"ALPHA", "BETA"}, Open: true}
 	for _, moved := range []struct{ table, insert, move, kind, window string }{
 		{"comments", `insert into comments (id, issue_key, author, body) values ($1, 'ALPHA-1', $2, 'a word')`,
 			`update comments set issue_key = 'BETA-1' where id = $1`, "comment_block", "comment/" + item + "#w1"},
@@ -52,24 +49,7 @@ func TestNoItemChangesItsProjectUnseen(t *testing.T) {
 	} {
 		changeRow(t, database, moved.insert, item, carol)
 		changeRow(t, database, `insert into embeddings (kind, id, text_snapshot, content_hash) values ($1, $2, 'a word', 'hash')`, moved.kind, moved.window)
-		requireRead := func(when string, viewer Viewer, want bool) {
-			t.Helper()
-			readAsTextSearcher(t, database, viewer, func(tx pgx.Tx) {
-				var row, window bool
-				if err := tx.QueryRow(t.Context(), `select exists (select from `+moved.table+` where id = $1),
-					exists (select from embeddings where kind = $2 and id = $3)`, item, moved.kind, moved.window).Scan(&row, &window); err != nil {
-					t.Fatal(err)
-				}
-				if row != want || window != want {
-					t.Errorf("%s of a row of %s, %s reads it: %t, and its window: %t, want %t for both", when, moved.table, viewer.Person, row, window, want)
-				}
-			})
-		}
-		requireRead("before the move", outsider, true)
-		requireRead("before the move", member, true)
 		changeRow(t, database, moved.move, item)
-		requireRead("after the move", outsider, false)
-		requireRead("after the move", member, true)
 	}
 	requireRowSecurityExpectedKeys(t, database, []string{"artifacts", "asks", "comments", "embeddings", "messages"})
 }

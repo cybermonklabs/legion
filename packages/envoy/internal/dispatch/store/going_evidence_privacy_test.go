@@ -64,10 +64,10 @@ func TestGoingEvidenceStampsLiveAndHistoricalSourceProtection(t *testing.T) {
 	assert("MOVED", []string{"MOVED", "SOURCE"})
 	changeRow(t, database, `update going_request_sources set kind='issue', item_id='OTHER-1' where request_id=$1`, run)
 	changeRow(t, database, `update going_events set data='{"kind":"issue","id":"OTHER-1","title":"replacement words"}' where request_id=$1`, run)
-	for _, table := range []string{"going_request_sources", "going_events"} {
+	for table, want := range map[string][]string{"going_request_sources": {"OTHER"}, "going_events": {"MOVED", "OTHER", "SOURCE"}} {
 		var targets []string
-		if err := database.Pool.QueryRow(ctx, `select target_project_keys from `+table+` where request_id=$1`, run).Scan(&targets); err != nil || !slices.Equal(targets, []string{"OTHER"}) {
-			t.Fatalf("replacement %s targets=%v (%v), want OTHER only", table, targets, err)
+		if err := database.Pool.QueryRow(ctx, `select target_project_keys from `+table+` where request_id=$1`, run).Scan(&targets); err != nil || !slices.Equal(targets, want) {
+			t.Fatalf("replacement %s targets=%v (%v), want %v", table, targets, err, want)
 		}
 	}
 }

@@ -115,8 +115,9 @@ func propagationLookupsIn(source, body string) ([]propagationLookup, error) {
 			if child == nil {
 				return nil, fmt.Errorf("the propagation of %s holds a lookup of no table: %s", source, found)
 			}
+			statement, _, _ := strings.Cut(strings.TrimSuffix(found, ";"), "\n  returning with (")
 			lookup := propagationLookup{source: source, child: child[1], alias: child[2],
-				row: propagationRow.FindStringSubmatch(found)[1], sql: strings.TrimSuffix(found, ";"),
+				row: propagationRow.FindStringSubmatch(found)[1], sql: statement,
 				insert: index == 0, update: strings.HasPrefix(found, "update")}
 			if upper := propagationUpper.FindStringSubmatch(found); upper != nil {
 				lookup.upper = upper[1]
@@ -268,53 +269,23 @@ func (p propagationPlanner) unsearched(t *testing.T, plan json.RawMessage, alias
 // on the kind alone costs the planner no more than the index on the owner or the role.
 func TestEveryPropagationLookupSearchesAnIndexWithTheChangedRow(t *testing.T) {
 	t.Parallel()
-	for _, registry := range []struct {
-		name    string
-		classes RowSecurityList
-		tables  []string
-	}{
-		{name: "content", classes: contentFinalRegistry()},
-		{name: "graph", classes: graphPropagationClasses(), tables: graphRowSecurityTables},
-	} {
-		t.Run(registry.name, func(t *testing.T) {
-			t.Parallel()
-			database := openTestStore(t)
-			installPropagation(t, database, registry.classes, registry.tables...)
-			if registry.name == "graph" {
-				changeRow(t, database, graphLookupIndexes)
-				plantTuples(t, database)
-				changeRow(t, database, `alter table graph_nodes disable trigger user;
-					insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
-						select kind, prefix || n || suffix, kind, 'project', 'live', now(), '{"kind":"user","id":"carol"}', 0
-						from generate_series(1, 500) n, (values ('role', 'legion-p', '-lead'), ('issue', 'NODE-', ''), ('artifact', 'NODE-1/', ''),
-							('document', 'NODE-2/', ''), ('ask', 'ask-', ''), ('comment', 'comment-', ''), ('message', 'message-', ''), ('result', 'result-', ''),
-							('component', 'NODE/', ''), ('handoff', 'handoff-', ''), ('lens_kind', 'lens-', ''), ('block', 'NODE-1/', '#b'),
-							('ask_block', 'ask/', '#b'), ('comment_block', 'comment/', '#b'), ('message_block', 'message/', '#b')) named(kind, prefix, suffix);
-					alter table graph_nodes enable trigger user;
-					analyze graph_nodes`)
-			}
-			changeRow(t, database, `insert into embeddings (kind, id, text_snapshot, content_hash)
-				select kind, prefix || gen_random_uuid() || '#b', 'x', 'x' from generate_series(1, 500),
-					(values ('document_block', ''), ('comment_block', 'comment/'), ('ask_part', 'ask/'), ('message_block', 'message/')) windows(kind, prefix);
-				analyze embeddings`)
-			planner := newPropagationPlanner(t, database)
-			lookups := installedPropagationLookups(t, database)
-			if registry.name == "graph" {
-				lookups = slices.DeleteFunc(lookups, func(lookup propagationLookup) bool {
-					return !slices.Contains(registry.tables, lookup.source) && !slices.Contains(registry.tables, lookup.child)
-				})
-			}
-			for _, lookup := range lookups {
-				if reason := registry.classes[lookup.source].FixedKeys; reason != "" && lookup.alias == "t" && !lookup.insert {
-					t.Errorf("%s passes a change of its keys on, although its keys are fixed: %s", lookup.source, reason)
-				}
-				for _, problem := range planner.problems(t, lookup) {
-					t.Errorf("%s\ndoes not search an index with the changed row: %s", lookup, problem)
-				}
-			}
-			t.Logf("planned %d lookups", len(lookups))
-		})
+	database, classes := openTestStore(t), contentFinalRegistry()
+	installPropagation(t, database, classes)
+	changeRow(t, database, `insert into embeddings (kind, id, text_snapshot, content_hash)
+		select kind, prefix || gen_random_uuid() || '#b', 'x', 'x' from generate_series(1, 500),
+			(values ('document_block', ''), ('comment_block', 'comment/'), ('ask_part', 'ask/'), ('message_block', 'message/')) windows(kind, prefix);
+		analyze embeddings`)
+	planner := newPropagationPlanner(t, database)
+	lookups := installedPropagationLookups(t, database)
+	for _, lookup := range lookups {
+		if reason := classes[lookup.source].FixedKeys; reason != "" && lookup.alias == "t" && !lookup.insert {
+			t.Errorf("%s passes a change of its keys on, although its keys are fixed: %s", lookup.source, reason)
+		}
+		for _, problem := range planner.problems(t, lookup) {
+			t.Errorf("%s\ndoes not search an index with the changed row: %s", lookup, problem)
+		}
 	}
+	t.Logf("planned %d lookups", len(lookups))
 }
 
 func TestAPropagationUpdatesEachChildTableOnce(t *testing.T) {

@@ -311,7 +311,7 @@ func withGraphTables() RowSecurityList {
 func TestEveryLiveSessionEdgeIsOrderedWithTheFirstUse(t *testing.T) {
 	t.Parallel()
 	classes := withGraphTables()
-	ordered := map[string]bool{}
+	ordered, shortened := map[string]bool{}, map[string]bool{}
 	for _, name := range slices.Sorted(maps.Keys(classes)) {
 		table := classes[name]
 		if !table.installed() || len(table.CustomKeyColumns) != 0 {
@@ -325,15 +325,31 @@ func TestEveryLiveSessionEdgeIsOrderedWithTheFirstUse(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, session, err := namedSession(edge)
+			named, session, err := namedSession(edge)
 			if err != nil {
 				t.Fatal(err)
 			}
-			look := strings.Index(stamp, "from public.agent_sessions named where named.id = "+session+" for key share;")
-			lock := strings.Index(stamp, "pg_advisory_xact_lock_shared(1397052243, hashtext("+session+"));")
-			parents := strings.Index(stamp, " p where ")
+			short, full, found := strings.Cut(stamp, "end plain;\n")
+			if !found {
+				short, full = "", stamp
+			}
+			look := strings.Index(full, "from public.agent_sessions named where named.id = "+session+" for key share;")
+			lock := strings.Index(full, "pg_advisory_xact_lock_shared(1397052243, hashtext("+session+"));")
+			parents := strings.Index(full, " p where ")
 			if look < 0 || lock < look || parents < lock {
 				t.Errorf("%s on %q: the look for the session is at %d, its lock at %d and the first parent read at %d, want that order", name, edge.On, look, lock, parents)
+			}
+			if found {
+				when, _, err := splitStampSource(named)
+				if err != nil {
+					t.Fatal(err)
+				}
+				unread, _, _ := strings.Cut(short, " p where ")
+				_, leaves, _ := strings.Cut(unread, "  t := new;\n  exit plain when ")
+				if !strings.Contains(leaves, "("+when+")") {
+					t.Errorf("%s on %q: the short way reads a parent of a row that names a session before it leaves the row to the full way: %q", name, edge.On, leaves)
+				}
+				shortened[name] = true
 			}
 			ordered[name] = true
 		}
@@ -342,6 +358,9 @@ func TestEveryLiveSessionEdgeIsOrderedWithTheFirstUse(t *testing.T) {
 		if !ordered[name] {
 			t.Errorf("no live session edge of %s was read", name)
 		}
+	}
+	if !shortened["graph_tuples"] {
+		t.Error("control: the stamp of graph_tuples has no short way, so none was read here")
 	}
 	for _, edge := range []RowSecurityParent{rowOf("agent_sessions", "p.id = lower(t.session_id)"), rowOf("graph_nodes", "p.kind || p.id = t.node")} {
 		unread := RowSecurityList{"agent_sessions": classes["agent_sessions"], "graph_nodes": {Class: RowSecurityProject},

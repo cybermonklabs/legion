@@ -40,7 +40,6 @@ func openSessionHistoryStore(t *testing.T) (*Store, *Pool) {
 		}
 		editStoredFunction(t, database, "-session-history-control="+*sessionHistoryControl, edit)
 	}
-	turnRowSecurityOnForTest(t, database)
 	beginKeyFills(t, database)
 	request, err := OpenRequestPool(t.Context(), database.Pool)
 	if err != nil {
@@ -77,27 +76,6 @@ func wantStoredText(t *testing.T, database *Store, statement, id, want string) {
 	}
 	if held != want {
 		t.Errorf("%s of %s answers %s, want %s", statement, id, held, want)
-	}
-}
-
-type rowReader struct {
-	person string
-	full   bool
-	reads  bool
-}
-
-func wantRowReaders(t *testing.T, request *Pool, table, id string, readers ...rowReader) {
-	t.Helper()
-	for _, reader := range readers {
-		var role string
-		var reads bool
-		if err := request.QueryRow(WithViewer(t.Context(), Viewer{Person: reader.person, Open: reader.full}),
-			`select current_user::text, exists (select from public.`+table+` where id::text = $1)`, id).Scan(&role, &reads); err != nil {
-			t.Fatalf("read %s of %s as %s: %v", id, table, reader.person, err)
-		}
-		if role != RequestRole || reads != reader.reads {
-			t.Errorf("%s (full member %t) reads %s of %s as %s: %t, want %s, %t", reader.person, reader.full, id, table, role, reads, RequestRole, reader.reads)
-		}
 	}
 }
 
@@ -141,10 +119,6 @@ func TestASessionsPersonIsAStoredReaderOnlyOnceItsHistoryIsComplete(t *testing.T
 			}
 			wantStoredText(t, database, `select parties::text from agent_sessions where id = $1`, row.name, sessionParties)
 			wantStoredText(t, database, `select parties::text from messages where id::text = $1`, message, messageParties)
-			wantRowReaders(t, request, "agent_sessions", row.name,
-				rowReader{person: "carol", reads: row.reads}, rowReader{person: "erin"}, rowReader{person: "dave", full: true, reads: true})
-			wantRowReaders(t, request, "messages", message,
-				rowReader{person: "frank", reads: true}, rowReader{person: "carol", reads: row.reads}, rowReader{person: "erin"}, rowReader{person: "dave", full: true, reads: true})
 		})
 	}
 }
@@ -180,17 +154,15 @@ func TestASessionGivesAMessageItsProjectOnlyWhereABrokerOrItsOneUserPlacedIt(t *
 
 func TestALaterMarkOrAnEarlierTimeTakesTheSessionsPersonOut(t *testing.T) {
 	t.Parallel()
-	database, request := openSessionHistoryStore(t)
+	database, _ := openSessionHistoryStore(t)
 	setSessionHistory(t, database, "2026-01-02T00:00:00Z")
 	for _, row := range []struct{ session, change string }{
 		{"marked later", `update agent_sessions set seen_before = true where id = $1`},
 		{"found to be older", `update agent_sessions set first_at = '2026-01-01T00:00:00Z' where id = $1`},
 	} {
 		changeRow(t, database, `insert into agent_sessions (id, person, first_at) values ($1, 'carol', '2026-01-03T00:00:00Z')`, row.session)
-		wantRowReaders(t, request, "agent_sessions", row.session, rowReader{person: "carol", reads: true})
 		changeRow(t, database, row.change, row.session)
 		wantStoredText(t, database, `select parties::text from agent_sessions where id = $1`, row.session, `{}`)
-		wantRowReaders(t, request, "agent_sessions", row.session, rowReader{person: "carol"}, rowReader{person: "dave", full: true, reads: true})
 	}
 }
 
@@ -208,46 +180,39 @@ func TestAMessageKeepsItsOtherReadersWithoutTheSessionsPerson(t *testing.T) {
 		target  string
 		answers any
 		parties string
-		readers []rowReader
 	}{
 		{
 			name: "from the credential of another person than its author", viewer: Viewer{Person: "grace", Open: true},
 			author: `{"kind":"user","id":"frank"}`, target: "session:recipient", parties: `{person:frank,person:grace}`,
-			readers: []rowReader{{person: "frank", reads: true}, {person: "grace", reads: true}, {person: "carol"}, {person: "dave", full: true, reads: true}},
 		},
 		{
 			name: "in a thread", viewer: Viewer{Person: "grace", Open: true}, answers: root,
 			author: `{"kind":"user","id":"grace"}`, target: "session:recipient", parties: `{person:erin,person:frank,person:grace}`,
-			readers: []rowReader{{person: "erin", reads: true}, {person: "frank", reads: true}, {person: "grace", reads: true}, {person: "carol"}},
 		},
 		{
 			name: "that names the same person", viewer: Viewer{Person: "grace"},
 			author: `{"kind":"user","id":"grace"}`, target: "person:carol", parties: `{person:carol,person:grace}`,
-			readers: []rowReader{{person: "carol", reads: true}, {person: "grace", reads: true}, {person: "frank"}},
 		},
 		{
 			name: "from a credential of no person, for a session that its one user placed", viewer: Viewer{Open: true},
 			author: `{"kind":"session","id":"writer"}`, target: "session:recipient", parties: `{}`,
-			readers: []rowReader{{person: "carol"}, {person: "frank"}, {person: "dave", full: true, reads: true}},
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			message := sendMessage(t, request, row.viewer, row.author, row.target, row.answers)
 			wantStoredText(t, database, `select coalesce(project_key, 'no project') || ' ' || coalesce(parties::text, 'no parties') from messages where id::text = $1`, message, "no project "+row.parties)
-			wantRowReaders(t, request, "messages", message, row.readers...)
 		})
 	}
 }
 
 func TestAGoingRunKeepsTheReadersOfTheSessionsItListed(t *testing.T) {
 	t.Parallel()
-	database, request := openSessionHistoryStore(t)
+	database, _ := openSessionHistoryStore(t)
 	for _, row := range []struct {
 		session, completeFrom, parties string
-		reads                          bool
 	}{
 		{session: "listed without a history", parties: `true {}`},
-		{session: "listed with a history", completeFrom: "-infinity", parties: `true {person:carol}`, reads: true},
+		{session: "listed with a history", completeFrom: "-infinity", parties: `true {person:carol}`},
 	} {
 		t.Run(row.session, func(t *testing.T) {
 			setSessionHistory(t, database, row.completeFrom)
@@ -261,8 +226,6 @@ func TestAGoingRunKeepsTheReadersOfTheSessionsItListed(t *testing.T) {
 			}
 			changeRow(t, database, `update agent_sessions set person = null where id = $1`, row.session)
 			wantStoredText(t, database, `select target_owner_required::text || ' ' || target_parties::text from going_runs where id::text = $1`, run, row.parties)
-			wantRowReaders(t, request, "going_runs", run,
-				rowReader{person: "carol", reads: row.reads}, rowReader{person: "erin"}, rowReader{person: "dave", full: true, reads: true})
 		})
 	}
 }

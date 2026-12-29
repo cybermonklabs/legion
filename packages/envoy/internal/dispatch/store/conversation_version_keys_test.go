@@ -19,6 +19,7 @@ func TestANewVersionOfAConversationsFileGivesTheFileItsWritersKeys(t *testing.T)
 		t.Run(map[bool]string{true: "the insert passes its keys", false: "the insert passes nothing"}[passes], func(t *testing.T) {
 			t.Parallel()
 			database := openTestStore(t)
+			beginKeyFills(t, database)
 			changeRow(t, database, `insert into projects (key, name, default_assignee, visibility) values
 				('SEEN', 'Seen', 'carol', 'public'), ('HIDDEN', 'Hidden', 'dave', 'private')`)
 			changeRow(t, database, `insert into artifacts (id, session_id, slug, name, kind, created_by)

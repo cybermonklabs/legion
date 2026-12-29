@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -456,6 +457,7 @@ func contentConversationFileKeyCase() rowSecurityKeyCase {
 		MoveUnchanged: map[string]string{"document_block_texts": "Each version's block text retains the version writer's original key."},
 		Seed: func(t *testing.T, database *Store) {
 			seedContentProjects(t, database)
+			beginKeyFills(t, database)
 			contentExec(t, database, `insert into artifacts (id, session_id, slug, name, kind, created_by) values ('20000000-0000-4000-8000-000000000001', 'conversation', 'note', 'conversation note', 'doc', '{"kind":"user","id":"carol"}')`)
 			contentExec(t, database, `insert into artifact_versions (id, artifact_id, number, markdown, authors) values
 				('21000000-0000-4000-8000-000000000001', '20000000-0000-4000-8000-000000000001', 1, 'first text', '[{"kind":"user","id":"carol","project":"ALPHA"}]'),
@@ -484,7 +486,7 @@ func contentConversationFileKeyCase() rowSecurityKeyCase {
 			}
 			contentWant(t, database, `select subject_project from artifacts where id = '20000000-0000-4000-8000-000000000001'`, current)
 			contentWant(t, database, `select project_key from document_blocks where block_id = 'key-block'`, current)
-			contentWant(t, database, `select project_key from embeddings where kind = 'document_block'`, current)
+			contentWant(t, database, `select subject_project from embeddings where kind = 'document_block'`, current)
 			contentWant(t, database, `select project_key from question_owner_revisions where artifact_id = '20000000-0000-4000-8000-000000000001'`, current)
 			contentWant(t, database, `select project_key from artifact_versions where number = 1`, "ALPHA")
 			contentWant(t, database, `select project_key from artifact_versions where number = 2`, "BETA")
@@ -786,7 +788,7 @@ func contentSeedOverrides(table string) map[string]string {
 		"issue_links":                 {"issue_key": issue, "kind": "'blocked_by'", "target_key": "'KEYCASE-2'"},
 		"definitions":                 {"person": "'carol'", "project": "null", "artifact_id": artifact, "ask_id": "null"},
 		"going_requests":              {"project": "'SEEDA'", "author": `'{"kind":"user","id":"carol"}'`},
-		"going_runs":                  {"context": `'{"issue":"KEYCASE-1"}'`, "author_login": "'carol'", "continues": "null", "issues": "'{}'"},
+		"going_runs":                  {"shape": strconv.Itoa(GoingRunShapeWithSources), "context": `'{"issue":"KEYCASE-1"}'`, "author_login": "'carol'", "continues": "null", "issues": "'{}'"},
 		"going_plans":                 {"approver_kind": "'sign_in'", "approver_generation": "1", "approver_expires_at": "'2026-01-02'"},
 		"going_request_posts":         {"comment_id": "null", "message_id": message},
 		"going_request_sources":       {"kind": "'issue'", "item_id": issue},

@@ -6,6 +6,7 @@ import (
 	"math"
 	"regexp"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -156,21 +157,34 @@ var laterRankExceptions = map[[2]string]string{
 
 var stampedSourceLock = regexp.MustCompile(`(?s)\bfrom public\.([a-z_]+) p\b[^;]*?\bfor key share\b`)
 
-func installedSourceLocks(t *testing.T, database *Store, classes RowSecurityList) map[string][]string {
+type sourceLocks struct{ short, full []string }
+
+func installedSourceLocks(t *testing.T, database *Store, classes RowSecurityList) map[string]sourceLocks {
 	t.Helper()
 	rows, err := database.Pool.Query(t.Context(), `select replace(proname::text, '_row_security_stamp', ''), prosrc from pg_proc
 		where pronamespace = 'public'::regnamespace and proname like '%\_row\_security\_stamp'`)
 	if err != nil {
 		t.Fatal(err)
 	}
-	locks := map[string][]string{}
+	locks := map[string]sourceLocks{}
 	var name, body string
 	if _, err := pgx.ForEachRow(rows, []any{&name, &body}, func() error {
 		if !classes[name].installed() {
 			return nil
 		}
-		for _, found := range stampedSourceLock.FindAllStringSubmatch(body, -1) {
-			locks[name] = append(locks[name], found[1])
+		taken := func(way string) []string {
+			var sources []string
+			for _, found := range stampedSourceLock.FindAllStringSubmatch(way, -1) {
+				sources = append(sources, found[1])
+			}
+			return sources
+		}
+		short, full, found := strings.Cut(body, "end plain;\n")
+		if !found {
+			short, full = "", body
+		}
+		if held := (sourceLocks{taken(short), taken(full)}); len(held.full) != 0 {
+			locks[name] = held
 		}
 		return nil
 	}); err != nil {
@@ -205,7 +219,7 @@ func TestEveryTableWhoseRowsAWriteLocksHasAPlaceAndItsPrimaryKey(t *testing.T) {
 	database, classes := openLockOrderStore(t)
 	locked, keyed, passes := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	for _, sources := range installedSourceLocks(t, database, classes) {
-		for _, source := range sources {
+		for _, source := range sources.full {
 			locked[source], keyed[source] = true, true
 		}
 	}
@@ -345,14 +359,28 @@ func TestEveryStampLocksItsSourcesInTheLockOrder(t *testing.T) {
 	t.Parallel()
 	database, classes := openLockOrderStore(t)
 	locks := installedSourceLocks(t, database, classes)
+	shortened := 0
 	for _, name := range slices.Sorted(maps.Keys(locks)) {
-		for index, source := range locks[name] {
+		full, rest := locks[name].full, locks[name].full
+		for index, source := range full {
 			if classes[source].LockOrder == 0 {
 				t.Errorf("the stamp of %s locks %s, which has no place in the lock order", name, source)
 			}
-			if index > 0 && classes[locks[name][index-1]].LockOrder > classes[source].LockOrder {
-				t.Errorf("the stamp of %s locks %s before %s", name, locks[name][index-1], source)
+			if index > 0 && classes[full[index-1]].LockOrder > classes[source].LockOrder {
+				t.Errorf("the stamp of %s locks %s before %s", name, full[index-1], source)
 			}
 		}
+		for _, source := range locks[name].short {
+			shortened++
+			at := slices.Index(rest, source)
+			if at < 0 {
+				t.Errorf("the short way of the stamp of %s locks %v, which is not the order of its full way: %v", name, locks[name].short, full)
+				break
+			}
+			rest = rest[at+1:]
+		}
+	}
+	if shortened == 0 {
+		t.Error("control: no short way of a stamp locks a source, so none was compared")
 	}
 }

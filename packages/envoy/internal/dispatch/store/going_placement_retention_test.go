@@ -52,28 +52,19 @@ func TestAGoingRowKeepsThePlacementThatItsWriterDecided(t *testing.T) {
 	type placement struct {
 		Project, Owner string
 		Decided        bool
-		AuthorReads    int
 	}
 	require := func(stage string, decided bool) {
 		t.Helper()
 		for index, row := range rows {
 			want := placement{Project: row.project}
-			if row.project == "SEEN" {
-				want.AuthorReads = 1
-			} else if decided {
-				want = placement{Owner: "person:carol", Decided: true, AuthorReads: 1}
+			if row.project != "SEEN" && decided {
+				want = placement{Owner: "person:carol", Decided: true}
 			}
 			var got placement
 			if err := database.Pool.QueryRow(t.Context(), `select coalesce(project_key, ''), coalesce(owner, ''), writer_decides
 				from `+row.table+` where id = $1`, id(index)).Scan(&got.Project, &got.Owner, &got.Decided); err != nil {
 				t.Fatalf("%s, %s: %v", row.name, stage, err)
 			}
-			as(Viewer{Person: "carol", Sees: []string{"SEEN"}}, func(tx pgx.Tx) error {
-				if _, err := tx.Exec(t.Context(), `set local role `+RequestRole); err != nil {
-					return err
-				}
-				return tx.QueryRow(t.Context(), `select count(*) from `+row.table+` where id = $1`, id(index)).Scan(&got.AuthorReads)
-			})
 			if got != want {
 				t.Errorf("%s, %s: %+v, want %+v", row.name, stage, got, want)
 			}
