@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
@@ -13,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -159,6 +161,35 @@ func TestAClockOfTheAuthServiceThatRunsAheadKeepsTheServiceReady(t *testing.T) {
 				t.Errorf("the service says %q, want that it is ready", said)
 			}
 		})
+	}
+}
+
+func TestAConnectionThatTheHubEndsTooLateIsRefused(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.Start(t)
+	var ends atomic.Int64
+	hub := testnats.Connect(t, url)
+	if _, err := hub.Subscribe("the.login", func(m *nats.Msg) {
+		_ = m.Respond(fmt.Appendf(nil, `{"data":{"expires":%d}}`, ends.Load()))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := hub.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	relay := testnats.StartUnansweredRelayOn(t, url, natsgrant.LoginSubject)
+	relay.Misdirect(0, 5, "the.login")
+	conn := testnats.Connect(t, relay.URL())
+	const never = 0
+	for left, taken := range map[time.Duration]bool{time.Minute: true, 10 * time.Minute: true, 10*time.Minute + time.Second: false, time.Hour: false, never: false} {
+		ends.Store(int64(left))
+		got, err := loginLeft(testwait.Context(t), conn)
+		if (err == nil) != taken || taken && got != left {
+			t.Errorf("a connection that ends after %v is taken: %t with %v left (%v), want %t", left, err == nil, got, err, taken)
+		}
+	}
+	if relay.Sent() != 5 {
+		t.Errorf("the stand-in for the hub was asked %d times, want 5", relay.Sent())
 	}
 }
 
