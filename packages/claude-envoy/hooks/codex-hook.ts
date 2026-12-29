@@ -11,7 +11,6 @@ import { version as codexPackageVersion } from "../codex/package.json" with { ty
 import { pluginDataDirectory } from "../src/claude-session"
 import { acceptingCodexOwner, codexServersDirectory, deadlineProbe } from "../src/codex/codex-owner"
 import { PS_TIMEOUT_MS, processStarted } from "../src/codex/codex-process-reads"
-import { isForkOf } from "../src/codex/codex-rollouts"
 import {
   type CodexSessionRecord,
   codexEndedFile,
@@ -31,11 +30,17 @@ import {
 } from "../src/codex/codex-session-record"
 import { codexStandbyLogFile, spawnCodexEnvoyStandby } from "../src/codex/codex-standby"
 import { threadIdShape } from "../src/codex/codex-thread-id"
+import { codexSources, isForkOf } from "../src/codex/codex-transcript-sources"
 import {
   readSessionHandoff,
   sessionHandoffFile,
   writeSessionHandoff,
 } from "../src/session-identity"
+import {
+  keepTranscriptSources,
+  reportUnkeptSources,
+  SOURCES_READ_MS,
+} from "../src/transcript-sources"
 import {
   AFTER_READS_MS,
   HOOK_WRITES_MS,
@@ -120,6 +125,29 @@ async function comesFromServed(handoff: string, home: string, rollout: string): 
   }
 }
 
+async function keepSources(
+  transcript: string,
+  { session_id, source }: z.infer<typeof SessionStartInput>,
+  home: string,
+  readMs: number,
+): Promise<void> {
+  await reportUnkeptSources(() =>
+    keepTranscriptSources({
+      session: registeredCodexSession(process.env) ?? session_id,
+      sources: (kept) =>
+        codexSources({
+          home,
+          kept,
+          readUntil: performance.now() + Math.min(readMs, SOURCES_READ_MS),
+          rollout: transcript,
+          source,
+          thread: session_id,
+        }),
+      transcript,
+    }),
+  )
+}
+
 async function sessionStart(raw: unknown): Promise<void> {
   const input = SessionStartInput.parse(raw)
   const deadline = hookDeadline(SESSION_START_HOOK_TIMEOUT_MS)
@@ -146,9 +174,11 @@ async function sessionStart(raw: unknown): Promise<void> {
           `envoy: this session was not recorded, because the start of codex process ${pid} cannot be read (${failure}); it gets no Envoy messages\n`,
         )
       } else {
+        const home = codexHome(process.env)
+        await keepSources(input.transcript_path, input, home, readMs())
         const record = {
           codex_executable: codexExecutable(pid) ?? null,
-          codex_home: codexHome(process.env),
+          codex_home: home,
           codex_started: started,
           cwd: input.cwd,
           session_id: input.session_id,

@@ -12,7 +12,6 @@ export interface CodexHistoryBase {
 
 export interface CodexRolloutHead {
   readonly thread: string
-  readonly forkedFrom?: string
   readonly base?: CodexHistoryBase
 }
 
@@ -83,8 +82,7 @@ export function rolloutHead(
   const payload = jsonObject(row["payload"])
   const thread = payload?.["id"]
   if (typeof thread !== "string") return undefined
-  const forkedFrom = payload?.["forked_from_id"]
-  const own = { thread, ...(typeof forkedFrom === "string" ? { forkedFrom } : {}) }
+  const own = { thread }
   const named = payload?.["history_base"]
   if (named === undefined || named === null) return own
   const base = jsonObject(named)
@@ -153,19 +151,6 @@ export async function threadRollouts(
     if (head === undefined || head.thread === threadId) own.push(path)
   }
   return own
-}
-
-export async function isForkOf(home: string, rollout: string, source: string): Promise<boolean> {
-  const seen = new Set<string>()
-  for (let path: string | undefined = rollout; path !== undefined; ) {
-    const head: CodexRolloutHead | undefined = await readRolloutHead(path)
-    const from = head?.forkedFrom
-    if (from === source) return true
-    if (from === undefined || seen.has(from)) return false
-    seen.add(from)
-    path = (await threadRollouts(home, from))[0]
-  }
-  return false
 }
 
 export function refuseCompressed(path: string): void {

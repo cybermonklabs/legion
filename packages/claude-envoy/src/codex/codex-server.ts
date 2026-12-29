@@ -4,7 +4,11 @@ import { rm } from "node:fs/promises"
 import { homedir } from "node:os"
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
-import { DELIVERY_CAPABILITIES } from "@legion/contracts"
+import {
+  DELIVERY_CAPABILITIES,
+  type TranscriptSources,
+  UNKNOWN_TRANSCRIPT_SOURCES,
+} from "@legion/contracts"
 import { commandAt, MULTI_WORD_COMMANDS } from "@legion/envoy-client/dispatch-command"
 import {
   type ActiveDispatchConfig,
@@ -96,6 +100,7 @@ import { SessionIdentity } from "../session-identity"
 import { sessionTitle } from "../session-title"
 import { StartupDeferral } from "../startup-deferral"
 import { gatedStderr } from "../stop-gates"
+import { readKeptSourcesSync, statedSources } from "../transcript-sources"
 import { type CodexAgentStream, startCodexAgentStream } from "./codex-agent-stream"
 import {
   askSideQuestion,
@@ -1643,7 +1648,7 @@ function startCodexThreadRuntime(
       signal: stopping.signal,
     })
     let following: string | undefined
-    let followedPath: string | null = null
+    let followedRollout = bound.transcript_path
     const managedSession =
       marker === undefined ? undefined : (await readCodexThreadMarker(marker)).threadId
     const phaseRole =
@@ -1950,10 +1955,18 @@ function startCodexThreadRuntime(
     const deliver = codexDelivery.deliver
     if (recordEnded) codexDelivery.sessionEnded()
 
+    const transcriptSources = (session: string, held?: string): TranscriptSources => {
+      const ofThread = record.session_id === session ? record.transcript_path : null
+      const rollout = held ?? (podSession === undefined ? ofThread : followedRollout)
+      return rollout === null
+        ? UNKNOWN_TRANSCRIPT_SOURCES
+        : statedSources(readKeptSourcesSync(rollout), session)
+    }
+
     const follow = (sessionId: string, path: string): void => {
       follower?.stop()
       following = sessionId
-      followedPath = path
+      followedRollout = path
       follower = followRollout({
         inboxDirectory: codexInboxDirectory(stateDirectory, sessionId),
         onEvent: (event) => {
@@ -1976,8 +1989,8 @@ function startCodexThreadRuntime(
       )
       const held = await follower?.withFile(async () => true)
       const moved = target !== record || following !== target.session_id || stopping.signal.aborted
-      if (moved || path === null || path === followedPath) return
-      const newer = followedPath === null || basename(path) > basename(followedPath)
+      if (moved || path === null || path === followedRollout) return
+      const newer = basename(path) > basename(followedRollout)
       if (held === true && !newer) return
       codexDelivery.turnForgotten()
       follow(target.session_id, path)
@@ -2049,6 +2062,7 @@ function startCodexThreadRuntime(
         liveView: dialled.liveView,
         sessionId: id.id,
         warn,
+        transcriptSources,
         ...(admission === undefined
           ? {}
           : { admitted: (next: string) => admission.admitted(next) }),
@@ -2164,6 +2178,7 @@ function startCodexThreadRuntime(
         startSignal: stopping.signal,
         stateDirectory,
         title,
+        transcriptSources,
         userAgent: CODEX_ENVOY_USER_AGENT,
         ...(dispatch.enabled ? { stampTitle } : {}),
       })

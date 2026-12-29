@@ -89,6 +89,7 @@ import type {
   ChannelNotifier,
 } from "./envoy-channel-server"
 import { type HostFileSteps, hostFileSteps } from "./host-file-records"
+import { SHOW_TIMEOUT_MS } from "./mod-session"
 import type { SessionIdentity } from "./session-identity"
 import { StartupDeferral } from "./startup-deferral"
 import { mayHoldTaken, openTake, type TakenLines } from "./taken-lines"
@@ -686,7 +687,7 @@ export interface ClaudeRecordDeliveryOptions {
   readonly dispatch?: ((ms: number) => Promise<DispatchClient | undefined>) | undefined
   readonly deliveryWritten?: ((deliveryKey: string | undefined) => void) | undefined
   readonly bridgeQueue?: boolean | undefined
-  readonly unreadPersonMessages?: (() => Promise<readonly string[]>) | undefined
+  readonly unreadPersonMessages?: ((timeoutMs: number) => Promise<readonly string[]>) | undefined
   readonly stderr: (line: string) => void
   readonly stopping?: () => boolean
   readonly waits?: (handled: Promise<unknown>) => void
@@ -880,7 +881,7 @@ export function createClaudeRecordDelivery(
       const queueFull = async (): Promise<boolean> => {
         if (full) return true
         if (entry === undefined || input.unreadPersonMessages === undefined) return false
-        const held = new Set(await input.unreadPersonMessages())
+        const held = new Set(await input.unreadPersonMessages(SHOW_TIMEOUT_MS))
         for (const other of people) {
           if (other !== entry && other.recipient === recipient && other.open()) held.add(other.id)
         }

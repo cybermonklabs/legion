@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from "node:fs"
-import { readFile, rm } from "node:fs/promises"
+import { readFile, rm, stat } from "node:fs/promises"
+import { uptime } from "node:os"
 import { basename, dirname, join } from "node:path"
 import { hasErrnoCode, messageFor } from "@legion/envoy-client/errors"
 import { z } from "zod"
@@ -113,6 +114,45 @@ export async function readSessionHandoff(file: string): Promise<string | undefin
     if (hasErrnoCode(error, "ENOENT")) return undefined
     throw error
   }
+}
+
+const TICKS_PER_SECOND = 100
+const CLOCK_SLACK_MS = 2_000
+
+export type ServedBefore =
+  | { readonly kind: "nothing" }
+  | { readonly kind: "unknown" }
+  | { readonly kind: "session"; readonly id: string }
+
+async function servedBefore(file: string, claudePid: number): Promise<ServedBefore> {
+  let written: number
+  let id: string | undefined
+  try {
+    written = (await stat(file)).mtimeMs
+    id = await readSessionHandoff(file)
+  } catch (error) {
+    return { kind: hasErrnoCode(error, "ENOENT") ? "nothing" : "unknown" }
+  }
+  const ticks = procStarted(claudePid)
+  if (ticks === undefined || id === undefined) return { kind: "unknown" }
+  const started = Date.now() - uptime() * 1_000 + (Number(ticks) / TICKS_PER_SECOND) * 1_000
+  return written + CLOCK_SLACK_MS < started ? { kind: "nothing" } : { id, kind: "session" }
+}
+
+export async function takeSessionHandoff(
+  file: string,
+  claudePid: number,
+  sessionId: string,
+  isFork = false,
+): Promise<ServedBefore> {
+  const before = await servedBefore(file, claudePid)
+  try {
+    await writeSessionHandoff(file, sessionId, isFork)
+  } catch (error) {
+    await rm(file, { force: true })
+    throw error
+  }
+  return before
 }
 
 export function processExists(pid: number): boolean {

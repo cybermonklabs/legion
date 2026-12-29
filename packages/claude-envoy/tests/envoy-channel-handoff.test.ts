@@ -42,6 +42,7 @@ import {
   waitFor,
 } from "./channel-session-harness"
 import { isolatePaneEnvironment } from "./pane-environment"
+import { runHook } from "./transcript-sources-harness"
 
 isolatePaneEnvironment()
 
@@ -198,9 +199,13 @@ testOnBothPaths("a fork keeps the followed topics and a /clear drops them", asyn
   const session = await startChannelSession(
     optionsOn(identity, stateDirectory, { client, heartbeatMs: 25, handoffPid: process.pid }),
   )
-  const registeredAs = async (id: string, isFork = false) => {
+  const registeredAs = async (id: string, source: "clear" | "fork" | "resume") => {
     const before = registrations.length
-    await writeSessionHandoff(handoff, id, isFork)
+    await runHook(
+      ["session-hook.ts", "open-asks"],
+      { cwd: stateDirectory, hook_event_name: "SessionStart", session_id: id, source },
+      { CLAUDE_PLUGIN_DATA: stateDirectory, HOME: stateDirectory },
+    )
     const after = () => registrations.slice(before).filter((one) => one.id === id)
     await waitFor(async () => after().length >= 2, `two registrations of ${id}`)
     return after()
@@ -210,16 +215,16 @@ testOnBothPaths("a fork keeps the followed topics and a /clear drops them", asyn
     await session.follow([ended, kept])
     await session.unfollow([ended])
 
-    const fork = await registeredAs("ses_fork", true)
+    const fork = await registeredAs("ses_fork", "fork")
     expect(fork[0]?.topics).toContain(kept)
     expect(fork[0]?.saved).toContain(kept)
     expect(fork.flatMap((one) => one.topics)).not.toContain(ended)
 
-    const cleared = (await registeredAs("ses_cleared")).flatMap((one) => one.topics)
+    const cleared = (await registeredAs("ses_cleared", "clear")).flatMap((one) => one.topics)
     expect(cleared).not.toContain(kept)
     expect(cleared).not.toContain(ended)
 
-    const resumed = (await registeredAs("ses_fork")).flatMap((one) => one.topics)
+    const resumed = (await registeredAs("ses_fork", "resume")).flatMap((one) => one.topics)
     expect(resumed).toContain(kept)
     expect(resumed).not.toContain(ended)
   } finally {

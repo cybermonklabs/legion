@@ -4,7 +4,7 @@ import type { ModCallArguments, ModCallName, ModCallResults } from "../hooks/mod
 import { claudeTurnStopParts } from "../src/envoy-channel-server"
 import { modSession } from "../src/mod-session"
 
-test("without records, a silent terminal's unread-message read keeps its one-second bound", async () => {
+test("without records, a silent terminal's unread-message read keeps the bound that its caller gives", async () => {
   jest.useFakeTimers()
   try {
     const bounds: (number | undefined)[] = []
@@ -42,12 +42,12 @@ test("without records, a silent terminal's unread-message read keeps its one-sec
     const read = input.unreadPersonMessages
     if (read === undefined) throw new Error("the terminal has no unread-message reader")
     let refusal: unknown
-    const waiting = read().catch((error: unknown) => {
+    const waiting = read(2_000).catch((error: unknown) => {
       refusal = error
     })
     await turnsUntil("the terminal state request", () => bounds.length > 0)
-    expect(bounds).toEqual([1_000])
-    jest.advanceTimersByTime(999)
+    expect(bounds).toEqual([2_000])
+    jest.advanceTimersByTime(1_999)
     await turn()
     expect(refusal).toBeUndefined()
     jest.advanceTimersByTime(1)
