@@ -474,10 +474,11 @@ func linkGitHub(t *testing.T, connections *store.GitHubConnections, login string
 	}
 }
 
-// TestGitHubSnippetWaitsCountEachRequestAndExcludeAccess holds each GitHub wait after arrival.
-// A shared recheck must observe both requests, including a request that loses another process's
-// claim, and failed calls must still be observed. Removing either call site's timer loses its
-// count; moving the recheck timer inside the shared work loses the local waiter's observation.
+// TestGitHubSnippetWaitsCountEachRequestAndExcludeAccess holds each GitHub wait after arrival,
+// including a claim statement inside authority recheck. A shared recheck must observe both
+// requests, including a request that loses another process's claim, and failed calls must still
+// be observed. Removing either call site's timer loses its count; timing only the shared work
+// loses the local waiter's observation. Timing the held claim as access leaves a span open.
 func TestGitHubSnippetWaitsCountEachRequestAndExcludeAccess(t *testing.T) {
 	t.Parallel()
 	t.Run("two_rechecks_in_one_request", func(t *testing.T) {
@@ -518,8 +519,8 @@ func TestGitHubSnippetWaitsCountEachRequestAndExcludeAccess(t *testing.T) {
 		}
 	})
 	for _, row := range []struct {
-		name, operation            string
-		fail, shared, otherProcess bool
+		name, operation                       string
+		fail, shared, otherProcess, statement bool
 	}{
 		{name: "refresh/success", operation: "refresh_token"},
 		{name: "refresh/error", operation: "refresh_token", fail: true},
@@ -530,6 +531,7 @@ func TestGitHubSnippetWaitsCountEachRequestAndExcludeAccess(t *testing.T) {
 		{name: "recheck/shared/success", operation: "recheck_authority", shared: true},
 		{name: "recheck/shared/error", operation: "recheck_authority", fail: true, shared: true},
 		{name: "recheck/other_process", operation: "recheck_authority", shared: true, otherProcess: true},
+		{name: "recheck/held_statement", operation: "recheck_authority", statement: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			rig := newSnippetAuthorityRig(t, "PUBLIC")
@@ -606,10 +608,19 @@ func TestGitHubSnippetWaitsCountEachRequestAndExcludeAccess(t *testing.T) {
 				}()
 				return testwait.Receive(t, "the request's access timer", carried)
 			}
-			arrived, release := rig.github.hold(hold)
+			var arrived <-chan struct{}
+			var release func()
+			if row.statement {
+				held := newHeldStatement(t, "insert into github_read_claims as c")
+				rig.servers[0].deps.Store = storetest.TracedStore(t, rig.database, held)
+				held.armed.Store(true)
+				arrived, release = held.reached, held.let
+			} else {
+				arrived, release = rig.github.hold(hold)
+			}
 			defer release()
 			timers := []*authTime{start(0)}
-			testwait.Receive(t, "the request's GitHub wait", arrived)
+			testwait.Receive(t, "the request's GitHub call or authority claim statement", arrived)
 			want := []int64{1, 0}
 			if row.shared {
 				process := 0

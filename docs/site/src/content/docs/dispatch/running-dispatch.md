@@ -823,10 +823,11 @@ No label holds a repository, a path or a token.
 each request and each socket upgrade spends resolving its credential and deciding what its caller
 sees and what its credential covers. Reads that run side by side count once, for the time they took
 together. It leaves out the handler's other work, rules on who may make one change to a record (its
-assignee, a role that approves), waits on GitHub (the refresh of a linked account's token, and the
-recheck of what GitHub lets a snippet's reader see, with the recheck's own statements), reads and
-writes inside an agent's run, an open socket's later checks, a stream's polls, and access conditions
-inside a statement that reads content, with the grants that such a statement resolves itself.
+assignee, a role that approves), waits on GitHub (the refresh of a linked account's token and the
+authority recheck of what GitHub lets a snippet's reader see, including both calls' database
+statements), reads and writes inside an agent's run, an open socket's later checks, a stream's
+polls, and access conditions inside a statement that reads content, with the grants that such a
+statement resolves itself.
 `GET /api/v1/inbox` and `GET /api/v1/asks/open` have such a statement, and so does
 `POST /api/v2/me/push-subscriptions` when it enrolls a first device.
 The buckets are `0.0025`, `0.005`, `0.01`, `0.025`, `0.05`, `0.1`, `0.25`, `0.5` and `1` second.
@@ -834,10 +835,10 @@ The buckets are `0.0025`, `0.005`, `0.01`, `0.025`, `0.05`, `0.1`, `0.25`, `0.5`
 `envoy_dispatch_github_snippet_wait_seconds` separately times the snippet request's waits for a linked account's token refresh (`operation="refresh_token"`) and a repository authority recheck (`operation="recheck_authority"`).
 Each invocation adds one observation when its wait ends, on success or error, including the call's database statements and waiting for work another request or process shares.
 A canceled request is observed when its call returns; shared work can continue after that return.
-These waits, including the recheck's statements, remain outside the access histogram above.
+These waits, including the database statements of both refresh and authority recheck, remain outside the access histogram above.
 The outbound-call histogram `envoy_dispatch_github_request_seconds` ends at response headers and cannot measure these whole waits.
 The operation label has fixed values `refresh_token`, `recheck_authority` and `other`, which counts an unknown value; all three series start at zero.
-The buckets are `metrics.LimitBuckets`: `0.005`, `0.01`, `0.025`, `0.05`, `0.075`, `0.1`, `0.15`, `0.2`, `0.25`, `0.3`, `0.4`, `0.5`, `0.75`, `1`, `1.5`, `2`, `2.5`, `3`, `4`, `5`, `7.5`, `10`, `15`, `20`, `30` and `60` seconds, plus `+Inf`.
+The buckets are `metrics.LimitBuckets`, from 5 ms to 60 s, plus `+Inf`.
 Use its count and p99 [beside the access sum](/legion/dispatch/server/metrics/#snippet-github-waits-and-access-time).
 
 `envoy_dispatch_http_request_duration_seconds` is a histogram of the server's time for each

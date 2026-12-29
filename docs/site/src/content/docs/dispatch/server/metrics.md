@@ -17,16 +17,18 @@ It includes the call's database statements and time waiting for shared work, onc
 Two requests waiting on one recheck each add their own observation.
 A request that rechecks visibility and then its reader's proof adds two observations, so p99 describes one wait rather than the request's total wait.
 A canceled request is observed when its call returns; shared work can continue after that return.
-Both waits, including the recheck's statements, stay outside `envoy_dispatch_auth_duration_seconds`.
+Both waits, including the database statements of both refresh and authority recheck, stay outside `envoy_dispatch_auth_duration_seconds`.
 `envoy_dispatch_github_request_seconds` instead ends at the headers of each outbound call.
 
 The only label is the fixed `operation`, with `other` for an unknown value.
 All three operation series start at zero.
-The buckets are `metrics.LimitBuckets`: `0.005`, `0.01`, `0.025`, `0.05`, `0.075`, `0.1`, `0.15`, `0.2`, `0.25`, `0.3`, `0.4`, `0.5`, `0.75`, `1`, `1.5`, `2`, `2.5`, `3`, `4`, `5`, `7.5`, `10`, `15`, `20`, `30` and `60` seconds, plus `+Inf`.
+The buckets are `metrics.LimitBuckets`, from 5 ms to 60 s, plus `+Inf`.
 These cover whole waits that can span several upstream calls and shared database claims.
 
 For one deployment and the same ten-minute measurement window, report these three results together.
 Apply the deployment's scrape-target selector to each expression.
+Before the window, send one request for each credential kind being measured to every selected process, then obtain a baseline scrape from those same targets.
+The warm-up requests create each credential's access series; exclude them from the measured window.
 The access sum, in seconds, is:
 
 ```promql
@@ -54,15 +56,17 @@ histogram_quantile(0.99,
 Take each process's increase or rate before combining replicas so a restart is handled first.
 Use the same window and targets as the access sum.
 Prometheus extrapolates `increase`, so a window's reported count can be fractional.
-For an isolated run without restarts, subtract each process's start count from its end count for the exact invocation count, with a scrape before the first request.
+For an isolated run without restarts, subtract each process's baseline count from its end count for the exact invocation count.
 The p99 is a bucket estimate; with no observations it is `NaN`, not zero.
 Also report the count above `60` seconds if any, since the `+Inf` bucket gives no finite estimate above that bound.
 
 ```promql
 sum by (operation) (increase(envoy_dispatch_github_snippet_wait_seconds_count[10m]))
 -
-sum by (operation) (increase(envoy_dispatch_github_snippet_wait_seconds_bucket{le="60"}[10m]))
+sum by (operation) (increase(envoy_dispatch_github_snippet_wait_seconds_bucket{le=~"60([.]0)?"}[10m]))
 ```
+
+The selector accepts Prometheus 2's `le="60"` and Prometheus 3's normalized `le="60.0"`.
 
 ### Combining replicas
 

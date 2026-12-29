@@ -300,11 +300,11 @@
 // line is written, once per socket upgrade as its admission ends, whether it is admitted or
 // refused, and once per stream of a definition, a Rewrite, an answer or a command run's events
 // once it is admitted and before it is served. It leaves out the handler's other work, rules on
-// who may make one change to a record, waits on GitHub (the refresh of a linked account's token,
-// and the recheck of what GitHub lets a snippet's reader see, with the recheck's own statements),
-// reads and writes inside an agent's run, an open socket's later checks, a stream's polls, and
-// access conditions inside a statement that reads content, with the grants that such a statement
-// resolves itself (GET /api/v1/inbox, GET /api/v1/asks/open, and POST
+// who may make one change to a record, waits on GitHub (the refresh of a linked account's token
+// and the authority recheck of what GitHub lets a snippet's reader see, including both calls'
+// database statements), reads and writes inside an agent's run, an open socket's later checks, a
+// stream's polls, and access conditions inside a statement that reads content, with the grants
+// that such a statement resolves itself (GET /api/v1/inbox, GET /api/v1/asks/open, and POST
 // /api/v2/me/push-subscriptions as it enrolls a first device). It observes no request that
 // resolves no credential and runs no access gate: one of /healthz, /livez, /readyz, /metrics,
 // /auth/start, /auth/callback, /auth/_dev/signin, GET /auth/github/callback, GET
@@ -321,12 +321,12 @@
 // authority (recheck_authority). Each invocation counts once on success or error, for the whole
 // request wait, including the call's statements and waiting for another request's or process's
 // shared work. A canceled request is observed when its call returns. These waits, including the
-// recheck's statements, stay outside envoy_dispatch_auth_duration_seconds. This differs from
-// envoy_dispatch_github_request_seconds, which ends at each outbound call's headers. operation
-// takes a fixed list; other counts an unknown value. All three series start at zero. The buckets
-// are metrics.LimitBuckets: 0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.15, 0.2, 0.25, 0.3, 0.4, 0.5,
-// 0.75, 1, 1.5, 2, 2.5, 3, 4, 5, 7.5, 10, 15, 20, 30 and 60 seconds, plus +Inf. The histogram's
-// _count and _bucket series give the number and p99 of these waits beside the access sum.
+// database statements of both refresh and authority recheck, stay outside
+// envoy_dispatch_auth_duration_seconds. This differs from envoy_dispatch_github_request_seconds,
+// which ends at each outbound call's headers. operation takes a fixed list; other counts an unknown
+// value. All three series start at zero. The buckets are metrics.LimitBuckets, from 5 ms to 60 s,
+// plus +Inf. The histogram's _count and _bucket series give the number and p99 of these waits
+// beside the access sum.
 //
 // envoy_dispatch_search_record_failures_total counts failed search record writes without changing
 // the search response. A warning names the record ID and source, not the search text, caller or
