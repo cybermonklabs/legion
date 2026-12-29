@@ -11,11 +11,6 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-filegroup(
-    name = "test_files",
-    visibility = ["//visibility:public"],
-)
-
 exports_files(
     glob(
         ["**/*.tsv"],
