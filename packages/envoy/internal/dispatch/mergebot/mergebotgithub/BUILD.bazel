@@ -38,6 +38,7 @@ go_test(
     srcs = [
         "attempts_test.go",
         "audit_reads_test.go",
+        "bazel_bep_test.go",
         "broker_grants_test.go",
         "completed_attempts_test.go",
         "flaky_record_test.go",
