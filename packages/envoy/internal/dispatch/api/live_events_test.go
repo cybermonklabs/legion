@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -1303,16 +1304,29 @@ func TestAClosingPullStillReceivesAChangedCIVerdict(t *testing.T) {
 
 func TestGitHubNoticeGapsEndTheLiveFeed(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{"the listener reconnects", "access changes before delivery"} {
+	for _, name := range []string{"the listener reconnects", "access changes before delivery", "the linked-head lookup fails"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			rig := newLiveSocketRig(t, testServerOptions{relay: true}, nil)
+			probe := &failedGitHubNoticeLookup{}
+			options := testServerOptions{relay: true, clock: clocktest.Held()}
+			if name == "the linked-head lookup fails" {
+				options.store = storetest.TracedStore(t, storetest.Open(t), probe)
+			}
+			rig := newLiveSocketRig(t, options, nil)
 			client := rig.dialBuild(t, "dev", asUser("alice")).servedBy(rig.database)
 			subscribeEvents(t, client, "feed", nil)
 			notices := rig.served.githubHeadNotices
-			if name == "the listener reconnects" {
+			switch name {
+			case "the listener reconnects":
 				notices.reset()
-			} else {
+			case "the linked-head lookup fails":
+				head := strings.Repeat("a", 40)
+				notices.changed(`{"repo":"acme/widgets","head":"` + head + `"}`)
+				notices.flush(githubHeadKey{"acme/widgets", head})
+				if !probe.failed.Load() {
+					t.Fatal("the failed lookup control was not reached")
+				}
+			case "access changes before delivery":
 				epoch := rig.served.socketAccess.Epoch()
 				rig.served.socketAccess.Invalidate()
 				notices.mu.Lock()
@@ -1329,3 +1343,17 @@ func TestGitHubNoticeGapsEndTheLiveFeed(t *testing.T) {
 		})
 	}
 }
+
+type failedGitHubNoticeLookup struct{ failed atomic.Bool }
+
+func (p *failedGitHubNoticeLookup) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if !strings.Contains(data.SQL, "with spellings as materialized") || !strings.Contains(data.SQL, "join issue_external_links l") {
+		return ctx
+	}
+	p.failed.Store(true)
+	stopped, cancel := context.WithCancel(ctx)
+	cancel()
+	return stopped
+}
+
+func (*failedGitHubNoticeLookup) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
