@@ -1211,7 +1211,6 @@
 ["TestASearchAnswersBeforeItsRecordIsStored"]	300
 ["TestASearchAnswersWhenItsRecordCannotBeStored"]	300
 ["TestASearchAtACutAnswersAParagraphWhosePhraseNoItemHeldWithNothing"]	300
-["TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable"]	300
 ["TestASearchAtACutGivesItsKeywordFallbackTheSecondsOneSecondCutsOff"]	300
 ["TestASearchAtACutKeepsItsSplitOnAServerThatHedges"]	300
 ["TestASearchAtACutNamesItsKeyAndShape"]	300
@@ -2393,7 +2392,6 @@
 ["TestDefaultBranchResultStaysOnTheTrunkForAnIssueMergedElsewhere"]	300
 ["TestDelegationAllowedOperations"]	300
 ["TestDelegationAttributionConsumers"]	300
-["TestDelegationForbiddenOperations"]	300
 ["TestDelegationPolicyHoldsRowReadsToComputations"]	300
 ["TestDelegationPolicyInventory"]	300
 ["TestDelegationReplayIsolation"]	300

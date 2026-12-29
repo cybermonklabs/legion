@@ -512,7 +512,7 @@ func TestTheHandoverGateJudgesASessionWhoseDamagedRecordAnInterestChangeRewroteB
 			if err := reconcileKnown(testwait.Context(t), known, replaced, topics[:len(topics)-1], entry, true); err != nil {
 				t.Fatalf("record the interest change: %v", err)
 			}
-			why, verdict, err := handoverRefusal(t.Context(), clocktest.Held(), request, known, replaced, claimant)
+			why, verdict, err := handoverRefusal(t.Context(), clocktest.Held(), request, known, replaced, claimant, false)
 			previous, stands, standsErr := handoverStands(t.Context(), clocktest.Held(), known, replaced, claimant)
 			if row.cleared {
 				if err != nil || !strings.Contains(why, "names no principal") || verdict != passRefused || stands != passRefused || standsErr != nil {

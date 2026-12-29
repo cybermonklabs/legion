@@ -35,7 +35,12 @@ func listedCopy(projects ...string) *privateProjects {
 
 func rawPut(t *testing.T, rig *privateRig, bucket, key string, fields map[string]any) {
 	t.Helper()
-	kv, err := rig.harness.client.JS().KeyValue(bucket)
+	putFields(t, rig.harness.client.JS(), bucket, key, fields)
+}
+
+func putFields(t *testing.T, js natsgo.JetStreamContext, bucket, key string, fields map[string]any) {
+	t.Helper()
+	kv, err := js.KeyValue(bucket)
 	if err != nil {
 		t.Fatalf("open %s: %v", bucket, err)
 	}
@@ -48,9 +53,9 @@ func rawPut(t *testing.T, rig *privateRig, bucket, key string, fields map[string
 	}
 }
 
-func rewriteWithout(t *testing.T, rig *privateRig, bucket, key string, drop ...string) {
+func rewriteWithout(t *testing.T, js natsgo.JetStreamContext, bucket, key string, drop ...string) {
 	t.Helper()
-	kv, err := rig.harness.client.JS().KeyValue(bucket)
+	kv, err := js.KeyValue(bucket)
 	if err != nil {
 		t.Fatalf("open %s: %v", bucket, err)
 	}
@@ -65,7 +70,7 @@ func rewriteWithout(t *testing.T, rig *privateRig, bucket, key string, drop ...s
 	for _, name := range drop {
 		delete(fields, name)
 	}
-	rawPut(t, rig, bucket, key, fields)
+	putFields(t, js, bucket, key, fields)
 }
 
 func registerScoped(t *testing.T, known *session.KnownSessions, principal string, projects []string, sessionIDs ...string) {
@@ -160,13 +165,13 @@ func TestASessionWhoseScopeNoRegistrationRecordedIsHiddenWhileAPrivateProjectIsU
 			record, recorded := rig.deps.known.Get(privOwner)
 			return recorded && record.ScopeRecorded()
 		})
-		rewriteWithout(t, rig, bus.KnownSessionBucket, privOwner, "scope")
+		rewriteWithout(t, rig.harness.client.JS(), bus.KnownSessionBucket, privOwner, "scope")
 		testwait.Eventually(t, "the copy of the record an earlier build wrote", func() bool {
 			record, recorded := rig.deps.known.Get(privOwner)
 			return recorded && !record.ScopeRecorded()
 		})
 		requireStatus(t, rig.callShared(t, http.MethodPost, "/v1/interests/subscribe", consumerRegistration(live, "epoch-1", privTopic)), http.StatusOK, "the live session's registration")
-		rewriteWithout(t, rig, bus.SessionBucket, live, "broker_token", "credential_at")
+		rewriteWithout(t, rig.harness.client.JS(), bus.SessionBucket, live, "broker_token", "credential_at")
 		testwait.Eventually(t, "the copy of the entry an earlier build wrote", func() bool {
 			entry, err := rig.deps.sessions.Get(live)
 			return err == nil && !entry.CredentialRecorded()
