@@ -46,7 +46,7 @@ func stopRefreshes(t *testing.T, store *telemetrytest.Store, views ...string) {
 		}
 	}
 	const catalog = "SELECT database, name, if(target_table = '', '', concat(target_database, '.', target_table)) AS target, create_table_query AS query " +
-		"FROM system.tables WHERE create_table_query != '' AND lower(database) NOT IN ('system', 'information_schema') FORMAT JSONEachRow"
+		"FROM system.tables WHERE create_table_query != '' AND database IN ('control', 'events') FORMAT JSONEachRow"
 	answer, err := admin.Query(t.Context(), catalog)
 	if err != nil {
 		t.Fatalf("%s: %v", catalog, err)
@@ -179,8 +179,9 @@ func TestTheTreeFactsMigrationStoresItsFirstSnapshotWithTheRefreshQuery(t *testi
 // fact written after the newest snapshot reaches the stored views at the next refresh. With no whole
 // snapshot left, every read fails and says so, one that filters by project and issue too, through
 // either login and either public view. The refreshes the case reads nothing of are stopped, and each
-// read fails of a table one of them writes, of a view or materialized view that names or fills such a
-// table, and of a table such a view fills, so no check can read rows that no refresh keeps.
+// read fails of a table one of them writes, of a view or materialized view in events or control that
+// names or fills such a table when they stop, and of a table such a view fills, so no check can read
+// rows that no refresh keeps.
 func TestTheStoredTreeFactsEqualTheLiveViews(t *testing.T) {
 	store := migratedStore(t)
 	holdTreeFactsRefresh(t, store)

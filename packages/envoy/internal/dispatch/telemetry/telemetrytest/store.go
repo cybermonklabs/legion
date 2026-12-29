@@ -3,6 +3,7 @@ package telemetrytest
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -217,14 +218,17 @@ func ResetStore(ctx context.Context, admin *telemetry.Client, servers []Server) 
 				return fmt.Errorf("clear the store on %s: %s: %w", server.Name, statement, err)
 			}
 		}
-		policies, err := client.Query(ctx, "SELECT concat('`', short_name, '` ON `', database, '`.`', table, '`') FROM system.row_policies "+
-			"WHERE database IN ('control', 'events') FORMAT TabSeparated")
+		policies, err := client.Query(ctx, "SELECT name FROM system.row_policies WHERE database IN ('control', 'events') FORMAT JSONEachRow")
 		if err != nil {
 			return fmt.Errorf("list the row policies on %s: %w", server.Name, err)
 		}
-		for policy := range strings.Lines(policies) {
-			if err := client.Exec(ctx, "DROP ROW POLICY IF EXISTS "+strings.TrimSuffix(policy, "\n")); err != nil {
-				return fmt.Errorf("clear the store on %s: drop the row policy %s: %w", server.Name, policy, err)
+		for line := range strings.Lines(policies) {
+			var policy struct{ Name string }
+			if err := json.Unmarshal([]byte(line), &policy); err != nil {
+				return fmt.Errorf("read the row policies on %s: %q: %w", server.Name, line, err)
+			}
+			if err := client.Exec(ctx, "DROP ROW POLICY IF EXISTS "+policy.Name); err != nil {
+				return fmt.Errorf("clear the store on %s: drop the row policy %q: %w", server.Name, policy.Name, err)
 			}
 		}
 	}
