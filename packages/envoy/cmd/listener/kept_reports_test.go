@@ -714,7 +714,7 @@ func (r *keptRig) stopListener(forwards *roleForwarder, handovers *roleKeepGuard
 	ended := make(chan struct{})
 	go func() {
 		defer close(ended)
-		stopListener(r.cfg.logger, r.parts(forwards, handovers, atTheLastDrain), listenerLoops{})
+		stopListener(r.cfg.logger, r.parts(forwards, handovers, atTheLastDrain), listenerLoops{receiver: &durableReceiver{}})
 	}()
 	return ended
 }
@@ -1075,7 +1075,7 @@ var exitsBesideALateReport = []struct {
 			go rig.keeper.open(late, firstTryUnended)
 			<-begun
 		}})
-		shutdownListener(logger, rig.parts(newRoleForwarder(rig.cfg), newRoleKeepGuards(), func() {}), listenerLoops{})
+		shutdownListener(logger, rig.parts(newRoleForwarder(rig.cfg), newRoleKeepGuards(), func() {}), listenerLoops{receiver: &durableReceiver{}})
 	}, map[string]int{"late": 1}},
 }
 
@@ -1275,11 +1275,8 @@ func TestAListenerStoppedWhileItStartsNamesTheReportsItOwes(t *testing.T) {
 	_, url := testnats.Start(t)
 	admin := testnats.Connect(t, url)
 	t.Cleanup(admin.Close)
-	if _, err := consumernames.CreateSessionBucket(testwait.Context(t), admin, bus.ConnRequester{Conn: admin}, 1, consumernames.StoreState{Boundary: 1}); err != nil {
-		t.Fatalf("create the selection bucket whose marker the start reads: %v", err)
-	}
 	hold := testnats.StartReplyHold(t, url)
-	markerRead := hold.Hold("$JS.API.STREAM.MSG.GET.KV_" + consumernames.SessionBucket)
+	privateRead := hold.Hold("$JS.API.STREAM.INFO.KV_" + bus.PrivateProjectsBucket)
 	exceptionSent := hold.HoldFlush(bus.ExceptionTopicPrefix)
 	listener := startListenerProcess(t, cmdtest.Build(t, "envoy-listener"), hold.URL(), "reports-startup")
 	t.Cleanup(func() {
@@ -1288,7 +1285,7 @@ func TestAListenerStoppedWhileItStartsNamesTheReportsItOwes(t *testing.T) {
 		}
 	})
 	listener.WaitForOutput(t, `"msg":"role lane subscribed"`)
-	testwait.Receive(t, "the start's read of the marker to be withheld", markerRead.Withheld())
+	testwait.Receive(t, "the start's read of the private projects to be withheld", privateRead.Withheld())
 	item := listenerTestEnvelope(contracts.RoleTopicPrefix+"OTHER."+legionclaim.RoleToken(wakeRowProject, "ACME-3", "reviewer"), "refused-while-starting")
 	data, err := json.Marshal(item)
 	if err != nil {
@@ -1311,7 +1308,7 @@ func TestAListenerStoppedWhileItStartsNamesTheReportsItOwes(t *testing.T) {
 		t.Fatal(err)
 	}
 	listener.Terminate(t)
-	listener.WaitExit(t, "SIGTERM while its start waits for the marker")
+	listener.WaitExit(t, "SIGTERM while its start waits for the private projects")
 	text := listener.Output.String()
 	if code := listener.Cmd.ProcessState.ExitCode(); code != 1 {
 		t.Errorf("exit code = %d, want 1 (-1 is a death by the signal)", code)
