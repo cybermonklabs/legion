@@ -109,8 +109,8 @@ impl Companion {
     fn start() -> io::Result<Self> {
         let (work, to_do) = channel::<Work>();
         let (done, ended) = channel();
-        // A signal for the process goes to any thread that does not block it. The handler of a host can write to a handle that
-        // is not in this table: Python's does, and its loop would never hear of the signal.
+        // A signal for the process goes to any thread that does not block it. The handler of a host can write to a handle
+        // that is not in this table, as the handler of one host does, and its loop would never hear of the signal.
         let started = without_signals(|| {
             std::thread::Builder::new().name("reads-files".to_owned()).spawn(move || {
                 let own = own_table();
