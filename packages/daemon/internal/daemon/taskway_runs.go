@@ -17,6 +17,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/taskway"
 )
 
+const startTaskBudget = 25 * time.Second
+
 const startTaskUnwired = "The daemon does not decide tasks of this kind yet. Ask again."
 
 var errTurnEndsUnwired = errors.New("this daemon keeps no end of a turn yet")
@@ -34,8 +36,12 @@ type taskwayRuns struct {
 	post     func(claim.Token, supervise.Event) bool
 	log      *slog.Logger
 	recorder taskwayRunRecorder
-	now      func() time.Time
-	waiting  map[claim.Token]agentStateOfPod
+	now       func() time.Time
+	launches  taskwayLaunchReader
+	claimOf   func(claim.Token) (supervise.Claim, bool)
+	allowed   func(ctx context.Context, issue string) (bool, error)
+	authority taskwayLaunchAuthority
+	waiting   map[claim.Token]agentStateOfPod
 }
 
 // agentStateOfPod is a state the daemon could not give a machine yet, with the pod it came from.
@@ -53,6 +59,22 @@ type taskwayRunRecorder interface {
 	TaskwayRun(ctx context.Context, token claim.Token) (store.TaskwayRun, bool, error)
 	RecordTaskwayRun(ctx context.Context, run store.TaskwayRun, at time.Time) error
 	SaveTurnEnd(ctx context.Context, token claim.Token, ended shimwire.LauncherTurnEnded, at time.Time) (bool, error)
+}
+
+type taskwayLaunchReader interface {
+	TaskProcessLaunches(ctx context.Context, token claim.Token, generation uint64) ([]store.SavedTaskLaunch, error)
+}
+
+type taskwayLaunchAuthority interface {
+	TaskLaunchEligible(ctx context.Context, launch claim.TaskLaunch, session string, proof claim.TaskLaunchProof) (bool, error)
+}
+
+func (t *taskwayRuns) decide(launches taskwayLaunchReader, claimOf func(claim.Token) (supervise.Claim, bool),
+	allowed func(ctx context.Context, issue string) (bool, error), authority taskwayLaunchAuthority,
+) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.launches, t.claimOf, t.allowed, t.authority = launches, claimOf, allowed, authority
 }
 
 func (t *taskwayRuns) serve(agents *taskway.Agents, runs *taskway.Registry, post func(claim.Token, supervise.Event) bool,
@@ -145,8 +167,89 @@ func (t *taskwayRuns) told(token claim.Token, podUID string, state taskway.Agent
 	}
 }
 
-func (t *taskwayRuns) StartTask(context.Context, claim.Token, shimwire.LauncherStartTask) shimwire.LauncherStartTaskAnswer {
-	return shimwire.LauncherStartTaskAnswer{State: shimwire.StartTaskWait, Reason: startTaskUnwired}
+func (t *taskwayRuns) StartTask(ctx context.Context, token claim.Token, ask shimwire.LauncherStartTask) shimwire.LauncherStartTaskAnswer {
+	t.mu.RLock()
+	runs, recorder, launches := t.runs, t.recorder, t.launches
+	claimOf, allowed, authority := t.claimOf, t.allowed, t.authority
+	t.mu.RUnlock()
+	wait := func(reason string) shimwire.LauncherStartTaskAnswer {
+		return shimwire.LauncherStartTaskAnswer{ID: ask.ID, State: shimwire.StartTaskWait, Reason: reason}
+	}
+	none := shimwire.LauncherStartTaskAnswer{ID: ask.ID, State: shimwire.StartTaskNone}
+	if runs == nil || recorder == nil || launches == nil || claimOf == nil || allowed == nil || authority == nil {
+		return wait(startTaskUnwired)
+	}
+	ctx, done := context.WithTimeout(ctx, startTaskBudget)
+	defer done()
+	run, ordered := runs.AgentRun(token)
+	if !ordered || run.Generation != ask.Generation {
+		return none
+	}
+	recorded, kept, err := recorder.TaskwayRun(ctx, token)
+	if err != nil {
+		return wait("The daemon could not read this run. Ask again.")
+	}
+	if kept && recorded.Session != "" && recorded.Session != ask.Session {
+		return none
+	}
+	rows, err := launches.TaskProcessLaunches(ctx, token, ask.Generation)
+	if err != nil {
+		return wait("The daemon could not read this run's task. Ask again.")
+	}
+	var current store.SavedTaskLaunch
+	var bound bool
+	for _, row := range rows {
+		if row.Session != ask.Session || row.EndedAt != nil {
+			continue
+		}
+		if !bound || row.Launch > current.Launch {
+			current, bound = row, true
+		}
+	}
+	if !bound {
+		return none
+	}
+	if answer, held := t.workHeld(ctx, claimOf, allowed, token, current.Issue, ask.ID); held {
+		return answer
+	}
+	eligible, err := authority.TaskLaunchEligible(ctx, current.TaskLaunch, ask.Session, current.TaskLaunchProof)
+	if err != nil {
+		return wait("Dispatch did not answer about this task. Ask again.")
+	}
+	if !eligible {
+		return none
+	}
+	if answer, held := t.workHeld(ctx, claimOf, allowed, token, current.Issue, ask.ID); held {
+		return answer
+	}
+	return shimwire.LauncherStartTaskAnswer{ID: ask.ID, State: shimwire.StartTaskMayStart,
+		Launch: &shimwire.LauncherTaskLaunch{TaskLaunch: current.TaskLaunch, BindingID: current.BindingID}}
+}
+
+func (t *taskwayRuns) workHeld(ctx context.Context, claimOf func(claim.Token) (supervise.Claim, bool),
+	allowed func(context.Context, string) (bool, error), token claim.Token, issue, id string,
+) (shimwire.LauncherStartTaskAnswer, bool) {
+	c, found := claimOf(token)
+	switch {
+	case !found:
+		return shimwire.LauncherStartTaskAnswer{ID: id, State: shimwire.StartTaskWait,
+			Reason: "The daemon does not hold this run now. Ask again."}, true
+	case c.StoppedStartRow != 0 || supervise.ClaimOver(&c):
+		return shimwire.LauncherStartTaskAnswer{ID: id, State: shimwire.StartTaskNone}, true
+	case c.ProjectReleased():
+		return shimwire.LauncherStartTaskAnswer{ID: id, State: shimwire.StartTaskWait,
+			Reason: "This project gives out no work now. Ask again."}, true
+	}
+	give, err := allowed(ctx, issue)
+	if err != nil {
+		return shimwire.LauncherStartTaskAnswer{ID: id, State: shimwire.StartTaskWait,
+			Reason: "The daemon could not read whether this project gives out work. Ask again."}, true
+	}
+	if !give {
+		return shimwire.LauncherStartTaskAnswer{ID: id, State: shimwire.StartTaskWait,
+			Reason: "This project gives out no work now. Ask again."}, true
+	}
+	return shimwire.LauncherStartTaskAnswer{}, false
 }
 
 func (t *taskwayRuns) TurnEnded(ctx context.Context, token claim.Token, ended shimwire.LauncherTurnEnded) error {
