@@ -238,8 +238,8 @@ func (s *Service) closeRemovedRoom(ctx context.Context, room string) error {
 			return nil
 		}
 		return ownerErr
-	}, func(pgx.Tx) error {
-		return s.closeDeletedRoomLocked(ctx, room, owner, ownerErr)
+	}, func(tx pgx.Tx) error {
+		return s.closeDeletedRoomLocked(ctx, tx, room, owner, ownerErr)
 	})
 }
 

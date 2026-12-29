@@ -983,6 +983,9 @@ func TestAnUnlockedRoomClosesWhileMoreThanEightRoomsRetryLocksAtTheirBound(t *te
 		t.Fatalf("begin the transaction holding the deleted documents' issue: %v", err)
 	}
 	testcleanup.Add(t, func() { _ = holder.Rollback(context.Background()) })
+	if err := storetest.LetSitIdle(ctx, holder); err != nil {
+		t.Fatal(err)
+	}
 	if err := store.LockOwner(ctx, holder, store.IssueOwner("DOC-1")); err != nil {
 		t.Fatalf("hold the deleted documents' issue: %v", err)
 	}
