@@ -20,7 +20,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"session owns an ask when it wrote the ask or follows it, and only an owner is told that an ask is its " +
 			"own: answered_your_ask, declined_your_ask and replied_on_your_ask (which outranks mentioned_you) for an " +
 			"owner, answered_an_ask and declined_an_ask for any other session, which reads a reply in an ask's thread " +
-			"by the reason that delivered it. It never lists an agent's or the system's words. from and to window " +
+			"by the reason that addressed it. It never lists an agent's or the system's words. from and to window " +
 			"at, RFC3339, from inclusive and to exclusive: from defaults to 72 " +
 			"hours ago, and one older than 7 days or in the future is 400 INVALID_QUERY, as is a to not after from. " +
 			"limit 1 to 200 (default 50) and offset page the window; max_chars (1 to 100000) then stops the page " +
