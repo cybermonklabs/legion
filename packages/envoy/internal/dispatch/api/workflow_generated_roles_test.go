@@ -155,6 +155,7 @@ func TestGeneratedRolesKeepTwoMergingTasksIndependent(t *testing.T) {
 		head   string
 	}{{settlementPull, taskWorkflowHead}, {secondPull, lifecycleNextHead}} {
 		writeHead(t, f.database, settlementRepo, item.number, item.head, "open", f.issue.Key)
+		verifyFixturePullRepository(t, f.database, settlementRepo, item.number)
 	}
 	if _, err := f.database.Pool.Exec(t.Context(), `update pull_request_heads set attribution_complete = true
 		where repo = $1 and issue_key = $2`, settlementRepo, f.issue.Key); err != nil {
