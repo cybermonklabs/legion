@@ -193,6 +193,7 @@ func TestParseKeepsALinkedImagesLink(t *testing.T) {
 		{"[![x](i.png \"it\")](https://u.com \"lt\")\n", "[![x](i.png \"it\")](https://u.com \"lt\")\n", "https://u.com", "lt", "it"},
 		{"[![x](i.png)](https://u.com/a\\_b?c=1&amp;d)\n", "[![x](i.png)](https://u.com/a_b?c=1&d)\n", "https://u.com/a_b?c=1&d", "", ""},
 		{"- **[![x](i.png)](https://u.com)**\n", "- [![x](i.png)](https://u.com)\n", "https://u.com", "", ""},
+		{"[![x](i.png)](a&#9;b)\n", "[![x](i.png)](a&#9;b)\n", "a\tb", "", ""},
 		{"[![x](i.png)](a\x01b)\n", "![x](i.png)\n", "", "", ""},
 		{"[![x](i.png)](<a\x7fb> \"t\")\n", "![x](i.png)\n", "", "", ""},
 	} {

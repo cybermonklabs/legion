@@ -141,6 +141,7 @@ test("only a link around one whole image is read as a linked image", async () =>
 test("the live editor's parsers read a link around a whole image as the headless engine does", async () => {
   const rows = [
     ["**[![x](i.png)](https://u.com)**", "https://u.com"],
+    ["[![x](i.png)](a&#9;b)", "a\tb"],
     ["[![x](i.png)<https://u.test>](https://u.com)", null],
     ["[a ![x](i.png) b](https://u.com)", null],
   ] as const;
