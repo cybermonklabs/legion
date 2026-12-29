@@ -9,118 +9,76 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/cievidence"
-	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/envoy/cicase"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-func (e *Engine) checkState(ctx context.Context, tx pgx.Tx, fact intake.DispatchCheckState) (intake.Result, error) {
-	issue, err := e.store.Issue(ctx, tx, fact.Key)
-	if err != nil || issue == nil {
-		return intake.Result{}, err
-	}
-	changed, err := e.store.PutCheckSet(ctx, tx, fact.Key, fact.Repo, fact.Head, fact.Checks, fact.Mark.Seq)
-	if err != nil {
-		return intake.Result{}, err
-	}
-	if fact.Check != "" {
-		state := record.HeldCheckState{Issue: fact.Key, Repo: fact.Repo, Head: fact.Head, Check: fact.Check,
-			State: fact.State, Reason: fact.Reason, CICase: fact.CICase, Roles: fact.Roles, Seq: fact.Mark.Seq}
-		stateChanged, err := e.store.PutCheckState(ctx, tx, state)
-		if err != nil {
-			return intake.Result{}, err
-		}
-		changed = changed || stateChanged
-		if conclusion := cievidence.Conclusion(fact.CICase); stateChanged && len(fact.FailedCIRunIDs) > 0 && conclusion.Ended() && conclusion.Class() == cievidence.ClassFail {
-			if err := e.tellCheckFailure(ctx, tx, *issue, fact); err != nil {
-				return intake.Result{}, err
-			}
-		}
-	}
-	if err := e.store.RaiseCheckStatesSerial(ctx, tx, fact.Key, fact.Mark.Seq, fact.Serial); err != nil {
-		return intake.Result{}, err
-	}
-	if changed {
-		e.logOnCommit(ctx, "workflow: a check state is held", "issue", fact.Key, "check", fact.Check, "repo", fact.Repo, "head", fact.Head,
-			"state", fact.State, "reason", fact.Reason)
-	}
-	return intake.Result{}, nil
-}
-
 const checkFailureDelivery = "check-failure-delivery"
 
+// TaskCheckFailureSource is the processed_events source of the marks that record which agent the reload of an issue's
+// task workflow told of a failed check.
+const TaskCheckFailureSource = "task-check-failure"
+
+const taskCheckFailureOnceSource = "task-check-failure-once"
+
 func checkFailureHead(pr record.PullRequest) string {
-	return pr.Issue + ":" + strings.ToLower(pr.Repo) + ":" + pr.HeadSHA + "/"
+	return taskCheckFailureHead(pr.Issue, pr.Repo, pr.HeadSHA)
 }
 
-func (e *Engine) tellCheckFailure(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchCheckState) error {
-	if !record.InWorkflow(issue) || issue.Phase == phase.AwaitingChildren {
-		return nil
+func taskCheckFailureHead(issue, repo, head string) string {
+	return issue + ":" + strings.ToLower(repo) + ":" + head + "/"
+}
+
+// TaskCheckFailureKey is the mark that records that recipient was told that the CI job of check failed at head of repo
+// for issue.
+func TaskCheckFailureKey(issue, repo, head, check string, recipient claim.Token) string {
+	return taskCheckFailureHead(issue, repo, head) + check + "/" + string(recipient)
+}
+
+// ToldTaskCheckFailure reports whether any agent was told that the CI job of check failed at head of repo for issue.
+func ToldTaskCheckFailure(ctx context.Context, tx pgx.Tx, issue, repo, head, check string) (bool, error) {
+	told, err := taskCheckFailureMarks(ctx, tx, taskCheckFailureHead(issue, repo, head))
+	return len(told[check]) > 0, err
+}
+
+// TakeTaskCheckFailure takes in tx the one notice of the failed CI job of check at head of repo for issue, and answers
+// false when another transaction took it. Its key names no recipient and is processed_events' primary key, so a second
+// transaction that takes it, also one of another daemon or for another recipient, waits until the first ends and then
+// finds it taken.
+func TakeTaskCheckFailure(ctx context.Context, tx pgx.Tx, issue, repo, head, check string) (bool, error) {
+	return record.NewStore().MarkProcessed(ctx, tx, taskCheckFailureOnceSource, taskCheckFailureHead(issue, repo, head)+check)
+}
+
+func taskCheckFailureMarks(ctx context.Context, tx pgx.Tx, prefix string) (map[string][]string, error) {
+	marks, err := record.ProcessedUnder(ctx, tx, TaskCheckFailureSource, prefix)
+	if err != nil {
+		return nil, err
 	}
-	for _, number := range fact.PullRequests {
-		pr, err := e.pullRequest(ctx, tx, fact.Repo, number)
-		if err != nil {
-			return err
-		}
-		if pr == nil || pr.Issue != issue.Key || pr.State != record.PullRequestOpen || pr.HeadSHA != fact.Head {
-			continue
-		}
-		scope, err := pullRequestScope(ctx, e.store, tx, issue, *pr)
-		if err != nil {
-			return err
-		}
-		at := scope.standsAt()
-		role, assigned := implementationAgent(scope.walk, at)
-		if !assigned || at == phase.Merging || at == phase.AwaitingChildren {
-			continue
-		}
-		runs, err := e.store.Runs(ctx, tx, []string{issue.Key})
-		if err != nil {
-			return err
-		}
-		worker, err := settlementWorker(scope, role, runs)
-		if err != nil {
-			return err
-		}
-		recipients := []roleRecipient{{issue: issue.Key, role: role, row: issue.Key, worker: worker}}
-		addressed, err := e.addressRoles(ctx, tx, issue.Project, recipients, nil, runs)
-		if err != nil {
-			return err
-		}
-		if len(addressed) == 0 {
-			continue
-		}
-		recipient := string(addressed[0].token)
-		key := checkFailureHead(*pr) + scope.walk.Task + "/" + recipient + "/"
-		first, err := e.markCheckFailureDelivery(ctx, tx, key, fact.FailedCIRunIDs)
-		if err != nil {
-			return err
-		}
-		if first {
-			body := fmt.Sprintf("The CI job for check %q failed for %s at %s.\nEvidence: dispatch://%s/artifact/verification-md#b-%s",
-				fact.Check, prName(pr.Repo, pr.Number), fact.Head, issue.Key, fact.Check)
-			if err := e.enqueue(ctx, tx, issue.Key, record.RoleMessage{Role: recipient, Body: body}); err != nil {
-				return err
-			}
+	told := make(map[string][]string)
+	for _, mark := range marks {
+		rest := strings.TrimPrefix(mark, prefix)
+		if i := strings.LastIndex(rest, "/"); i > 0 && i < len(rest)-1 {
+			told[rest[:i]] = append(told[rest[:i]], rest[i+1:])
 		}
 	}
-	return nil
+	return told, nil
+}
+
+// CheckFailureMessage is the role message that tells an agent of issue that the CI job of check failed for the pull
+// request number of repo at head.
+func CheckFailureMessage(issue, repo string, number int, check, head string) string {
+	return fmt.Sprintf("The CI job for check %q failed for %s at %s.\nEvidence: dispatch://%s/artifact/verification-md#b-%s",
+		check, prName(repo, number), head, issue, check)
+}
+
+// CIFailed reports whether a check's state, reason and CI case say that its CI job ended and failed, as Dispatch's task
+// workflow reads them. A pending or unknown state, a result that is no failure and a job that has not ended are no failure.
+func CIFailed(state, reason, ciCase string) bool {
+	return state == "no" && reason == "fail" && cicase.Ended(ciCase)
 }
 
 const ciRunPrefix = "ci-run:"
-
-func (e *Engine) markCheckFailureDelivery(ctx context.Context, tx pgx.Tx, key string, failedIDs []int64) (bool, error) {
-	first := false
-	for _, id := range failedIDs {
-		marked, err := e.store.MarkProcessed(ctx, tx, checkFailureDelivery, key+ciRunPrefix+strconv.FormatInt(id, 10))
-		if err != nil {
-			return false, err
-		}
-		first = first || marked
-	}
-	return first, nil
-}
 
 func deliveredCheckFailures(ctx context.Context, tx pgx.Tx, pr record.PullRequest) (map[string]map[int64]bool, error) {
 	if len(pr.Failing) == 0 || pr.CheckedHead != pr.HeadSHA {
@@ -128,10 +86,19 @@ func deliveredCheckFailures(ctx context.Context, tx pgx.Tx, pr record.PullReques
 	}
 	prefix := checkFailureHead(pr)
 	marks, err := record.ProcessedUnder(ctx, tx, checkFailureDelivery, prefix)
-	if err != nil || len(marks) == 0 {
+	if err != nil {
 		return nil, err
 	}
 	delivered := make(map[string]map[int64]bool)
+	tell := func(recipient string, id int64) {
+		if id <= 0 {
+			return
+		}
+		if delivered[recipient] == nil {
+			delivered[recipient] = make(map[int64]bool)
+		}
+		delivered[recipient][id] = true
+	}
 	for _, mark := range marks {
 		_, payload, _ := strings.Cut(strings.TrimPrefix(mark, prefix), "/")
 		recipient, run, _ := strings.Cut(payload, "/")
@@ -139,14 +106,27 @@ func deliveredCheckFailures(ctx context.Context, tx pgx.Tx, pr record.PullReques
 		if !ok {
 			continue
 		}
-		if id, err := strconv.ParseInt(raw, 10, 64); err == nil && id > 0 {
-			if delivered[recipient] == nil {
-				delivered[recipient] = make(map[int64]bool)
-			}
-			delivered[recipient][id] = true
+		if id, err := strconv.ParseInt(raw, 10, 64); err == nil {
+			tell(recipient, id)
+		}
+	}
+	told, err := taskCheckFailureMarks(ctx, tx, prefix)
+	if err != nil {
+		return nil, err
+	}
+	for _, run := range pr.CheckRuns {
+		for _, recipient := range told[run.Name] {
+			tell(recipient, deliveredRunID(run))
 		}
 	}
 	return delivered, nil
+}
+
+func deliveredRunID(run record.AttemptRun) int64 {
+	if run.RanNothing() && run.Verdict.ID != 0 {
+		return run.Verdict.ID
+	}
+	return run.ID
 }
 
 func withoutDeliveredCheckFailures(pr record.PullRequest, told map[int64]bool) record.PullRequest {
@@ -155,11 +135,7 @@ func withoutDeliveredCheckFailures(pr record.PullRequest, told map[int64]bool) r
 	}
 	var reported []string
 	pr.CheckRuns = slices.DeleteFunc(slices.Clone(pr.CheckRuns), func(run record.AttemptRun) bool {
-		id := run.ID
-		if run.RanNothing() && run.Verdict.ID != 0 {
-			id = run.Verdict.ID
-		}
-		if told[id] && slices.Contains(pr.Failing, run.Name) {
+		if told[deliveredRunID(run)] && slices.Contains(pr.Failing, run.Name) {
 			reported = append(reported, run.Name)
 			return true
 		}
