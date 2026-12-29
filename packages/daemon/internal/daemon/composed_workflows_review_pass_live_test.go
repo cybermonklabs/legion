@@ -572,7 +572,7 @@ func (f *composedOutside) reviewPassGitHubReview(listener *statesListener, pull 
 	}
 	defer conn.Close(f.t.Context())
 	applied := false
-	for range 100 {
+	for range 2 {
 		if err := conn.QueryRow(f.t.Context(), `select exists (select 1 from applied_deliveries where delivery_id in ($1, 'github.' || $1))`, delivery).Scan(&applied); err != nil {
 			f.t.Fatal(err)
 		}
