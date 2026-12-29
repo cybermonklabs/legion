@@ -69,7 +69,7 @@ The three share one module, which pins their dependency versions, and one image;
   Platform owns reusable routing primitives, not the application assembly or its domain dependencies.
 
 - One binary runs as roles: `DISPATCH_ROLES` names `api`, `rooms` and `worker`, or `all`, the default, which runs all three.
-  `api` serves every route but the document socket, `rooms` serves the document socket, and `worker` runs the background loops that work for the whole fleet; every role is a member of room sync and serves its health and metrics routes.
+  `api` serves every route but the document socket, `rooms` serves the document socket, and `worker` runs the background loops that work for the whole fleet; every role takes part in room sync, over Postgres and over a NATS connection of its own for document rooms, and serves its health and metrics routes.
   The job table (`cmd/dispatch/roles.go`) is where each job's roles are decided, and the pool table (`internal/dispatch/store/role_pools.go`) is where each pool's are.
   A process reserves only its roles' lease callers and opens only their pools, and it refuses to start when its reservations differ from what its roles declare or a pool size is below its floor.
   The keyword fill and the BM25 counts fill run in `api`, where the latency they pause on is measured.
@@ -78,7 +78,7 @@ The three share one module, which pins their dependency versions, and one image;
   The shared assembly (`NewDeps`, `register` and `buildTestServer`) calls each module's part at its place in one sequence, which fixes the order of initialization and log lines.
   A field that several modules read stays in the shared struct.
 
-- An issue-close or reopen notification makes each document process read current state; it carries no transition identity.
+- An issue's close or reopen, heard from Postgres or on the room bus, makes each document process read current state; the message carries no transition identity.
   A process revokes sockets whose admission used the other issue state even when another admission already refreshed the room's record, but a repeated notification leaves correctly admitted sockets and settlement credit intact.
   Admission holds the record before its issue read, and read-start ordering prevents an older result from replacing a newer one.
   A room load reuses an admission's issue read only when the socket that starts the load still holds that same record; other loads read the issue themselves.
@@ -87,6 +87,9 @@ The three share one module, which pins their dependency versions, and one image;
   The queue knows no subject.
   A subject that holds state beside the transaction ties it to the commit through the queue's hooks: documents lock their rooms before the commit and update and release them after it.
   Documents and events are published only after a commit that succeeded, by the caller of `Commit` and not by the queue.
+  The signals that tell every process's document rooms of the change leave from the documents' hook as soon as that commit has returned.
+  A transaction that no document hook knows hands its signals to its writer, which publishes them once the commit has returned.
+  The Postgres notifications of the same changes are sent inside the transaction, because the build before hears only those.
 
 - An open document sends every reader the same marks, and the same record beside each comment's mark, and some readers may not see the agent that wrote one.
   So a new mark or record names a person, and `unknown` for an agent (`docs.MarkWriter`); the comment routes name the agent.
@@ -97,6 +100,9 @@ The three share one module, which pins their dependency versions, and one image;
 - Two processes, of two builds while a release rolls, serve one database (`docs/site/src/content/docs/dispatch/server/processes.md`, "Two builds at once"), so state a later request needs lives in Postgres or a signed cookie.
   The trees and lists a process keeps in memory are caches, each held to a share of its memory limit (`internal/dispatch/memorybudget`) and rebuilt from Postgres, but for the answers its GitHub clients keep for their conditional reads (`githubapp.ConditionalReads`), which a restart rebuilds from GitHub, one full read of each URL.
   A GitHub 304 updates the stored answer's metadata and validator only when its own ETag selects that response under RFC 9111 §4.3.4 and that exact answer remains cached, so an unmatched or late validation cannot replace a newer answer or restore one the byte bound evicted.
+  Each GitHub client also keeps the rate holds it learns, so a request that waited for its REST permit is not sent into a hold its client knows, and this check makes no database read.
+  A hold whose write to Postgres failed lives only in that client until it ends, which is safe because it stops that client's own requests alone.
+  Another process then learns of that limit only when GitHub refuses a request of its own.
   A kept comment list is built on only while the history of marked writes since it was read is unbroken: a restore, a truncation, a rewrite or a restarted database server gets every list built again, and no list is kept while a marking or guard trigger is not enabled for every session.
   At the present, the `ETag` of a comment list or of an issue's page of events is made for one reader or from the answer's bytes, because the document that a `#id` names can differ by reader, and a visibility change can write no event.
   The store's triggers move a comment list's watermark with every write that decides a listed document, so for a list at the present the validator reads no comment and a `304` costs the same at any length.
@@ -168,6 +174,33 @@ The three share one module, which pins their dependency versions, and one image;
   A prune, a rebuild and a history delete raise the generation once, and a room that reads a higher generation than the one it loaded closes and loads again, since the bounds of the stored versions cannot tell every new history from the old one.
   A write keeps the generation of its fork through commit and publication, because equal version numbers do not make a resident room of an older generation a source for its cursor, classification or loss verdict.
   The build before neither reads nor writes the row, so a reader that finds the row's head unlike the stored history's reads the history (`docs.ReadRoomHead`), and the rule from the bounds stays beside the generation.
+
+- The stored history decides what a document room holds, and a message between processes is only a hint to read it.
+  Each process stores the updates of its own browsers and offers the stored rows to the other processes on the room bus once the commit has returned.
+  A room applies offered rows only at its own history generation and where they follow the rows it holds, and otherwise reads the stored rows.
+  Publishing only adds to a bounded queue, which drops what does not fit, so no save waits for the bus.
+  Each process rereads the stored state of all its rooms every 10 seconds, so a room follows a change whose every message was lost within 15 seconds while Postgres answers.
+  At most eight rooms do that work at once, and a room that waits for a settlement gives its place to another; a room that needs the same document's lock still waits for it.
+  Lock attempts use at most eight connections; at most six may retry, leaving two places for first attempts, whose 10 ms wait doubles to a two-second bound on retries.
+  Catch-up reads use the rooms pool, so a settlement holding a shared connection cannot form a cycle with a catch-up holding the room lock.
+
+- A document has at most one owner, the process that may compact, prune or rebuild its stored history: the `doc_room_state` row names it beside a fence, which rises each time a process takes the document.
+  Each of those writes checks the owner and the fence in its own transaction, so a process that has lost the document replaces nothing.
+  An append and a history delete need no ownership, only the document's room lock.
+  A process takes a document from another owner only when that owner has no responder on the bus; a timeout, or a lost connection of its own, does not show that the owner is gone.
+  Shutdown reserves time within its caller's deadline for ownership release and the final bus flush, and stops new ownership takes before releasing held claims.
+
+- A question about what other processes hold of a document waits for the document's owner alone, and a process that is the owner asks nobody.
+  The owner also reports a browser that it hears, through awareness, on another process, and a rebuild is refused while one is there.
+  A rebuild also refuses a browser heard by the process making the request, even when that process does not own the document.
+  A holds question carries the ownership fence its asker read, so a late question releases no later claim.
+  The owner remembers each judged or refused holds question for two minutes; a repeated question or a full history releases nothing.
+  A question lost before the process read it counts as late, not as repeated.
+  A browser that announced no awareness is not heard, so the report can refuse a rebuild and cannot prove one safe.
+  Each room keeps at most 8,000 remote awareness replay records; at that bound, a refused live client still counts as a possible remote browser until its awareness expires.
+  For each sender whose message was refused, it retains the highest refused order for two minutes, so a replay cannot restore a client once record space is free.
+
+- A settlement keeps its room open from its first change of the room until that change is committed or given up, so the room cannot close and load again without the change.
 
 - No document room writer holds a session advisory lock on a pooled connection, which a transaction pooler cannot keep: a snapshot, a history delete, a compaction and a room's batch of browser updates take a transaction lock in their own transaction (a routine compaction only tries for it, and leaves a busy document to a later pass), and a prune, whose two transactions share one lock, holds its session lock on a connection of its own, one prune at a time in a process.
   The lock key is `hashtext` of the room, the key the build before takes, so the writers of both builds exclude each other.
@@ -389,6 +422,21 @@ The three share one module, which pins their dependency versions, and one image;
   A delayed push never closes or replaces a newer notification.
   The worker silently re-shows the newer one when the tags match.
 
+- While its verify loop runs, a Dispatch process keeps one watch of the listener's verify requests and a separate one of its read requests, and every CI writer that the process binds shares both.
+  The verify watch owns the read watch's lifetime, not its copy or repair state.
+  Read listings bind their newest-acknowledged-revision barrier to the watch's captured storage incarnation and confirm live storage before waiting for that revision, so a replaced stream's repeated revisions cannot certify an old copy.
+  Callers share one bounded process-owned repair across listing deadlines; shutdown cancels and joins it.
+  Same-stream listings follow writes without walking the bucket again.
+  A restart rebuilds these copies from NATS; they own no request or lease.
+  Request cleanup preserves that identity too: verify requests carry their stream, claim, episode and revision through the storage delete and local removal; read requests carry their revision and server-created timestamp through the delete.
+  Local verify cleanup evicts only from a following copy, because an unfinished replacement refill can still mix entries from two stream incarnations.
+  Queue placement is refreshed from the leader under the current verify lease within one shared bound; process-local successful-refresh order preserves tail progress without treating elapsed cache age as proof that another holder wrote no hold.
+  Placement refresh and fenced read listing run together with independent bounds and errors, and both join before admission or lease release.
+  A process whose attempts mostly fail leaves the verify lease free for a healthy peer to take, even when the failed pass ends before its admission bound.
+  No-read cleanup and shared rate-limit refusals establish no health of that process's GitHub path.
+  Leader-entry comparisons precede revision-CAS deletes, which do not atomically guard against a stream replacement between comparison and write.
+  A head's read observations keep their individual ordering against webhooks even when suites and statuses share a compare-and-swap; a group too large to store writes nothing before the per-item refusal path runs.
+
 - Where `DISPATCH_CLICKHOUSE_URL` is set, each Dispatch process whose roles include `worker` applies Legion's event store schema to that ClickHouse at boot (`internal/dispatch/telemetry`, whose `REFERENCE.md` lists each table), in the background and under a Postgres advisory key of its own, so a ClickHouse that is down holds neither the boot nor the Postgres migrations.
   Only `worker` needs the schema login and writes migration versions and each project's visibility, which the public views use to hide private projects' rows.
   An `api` process reads the store's views with the URL and read login alone, without a schema login.
@@ -452,6 +500,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   `ENVOY_CI_RECEIPTS` stores a body-free receipt for Dispatch for up to 72 hours.
   Only deliveries matching a durably registered `ci` follower also produce a reference and receipt on the notification stream.
   The session listener resolves the reference without changing the session's resume position or opening a second consumer.
+
+- The listener's stream writer keeps the JetStream fast-batch setting (`allow_batched`) of `ENVOY_NOTIFICATIONS` as the stream holds it, and keeps atomic batches off.
+  It does so through the client's own JetStream context, whose every wrapper forwards the writer's capability.
+  Fast batches go only where the setting is on.
 
 - The notification stream's four end readers (`NextStoredMessage`, `FirstStoredMessageSince`, `LastStoredMessage` and `LastStoredSequence`) answer `nats.ErrMsgNotFound` or zero only when the leader lists no message the read requested, and a listed message they cannot read twice is `bus.ErrUnreadableSubject`, which callers in the listener, Dispatch's outbox and the session reaper treat as an unfinished read.
   `StoredSubjects`, which lists the subjects a lane holds, follows the same rule: an answer that is not the leader's, or that lists fewer subjects than it counts, is an error, so a subject missing from its list held nothing at or below the stream sequence that the answer names.
@@ -527,6 +579,11 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   So a row missing while the session is not gone is one the bucket lost, or one this build could not decode, and a rebuild of the session consumer's filter holds on it: the filter stays and no pull starts until the row is stored again or the session is gone.
   The hold sends the session's next registration to the full path, which stores the row: the unchanged path decides from the listener's copy of the bucket, and a copy that missed the loss would keep the row unstored and the hold open.
 
+- A session is told of mail that expired unread by the lost message itself, not by the stream's first sequence, which passes a quiet session's place with nothing lost.
+  The listener records each old message a session still owes on that session's known-session record while the stream holds it, since a consumer's floor moves past an expired message as if it had been read, and nothing afterwards can tell the two apart.
+  It keeps one message for each set of facts the access rules read, and judges the session's access only when it tells, so a project made private between the two is neither told nor lost.
+  Where the walk has not seen each message after a session's position, as when messages left the stream before it read them, the stream's first sequence speaks after all: a notice that can be wrong is better than a loss that nobody hears of.
+
 - A handover gives a replaced session's mail only to a session whose known-session record names the same principal as the replaced session's.
   A replaced session with no record gives no access: its handover waits with nothing copied, and the successor is told, until a record shows that link or the handover's life ends.
 
@@ -537,7 +594,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The known-session bucket is the one the listener can serve without.
   The [infrastructure bucket command](infra/docs/buckets.md) owns operator creation and recreation, and `bus.EnsureKeyValue` creates a copied bucket only on a fixture connection.
 
-- A head's CI records and the read requests are listed from the stream's leader (`bus.KeyValue.StoredKeys`), and no end marker of a new watch is taken for the end of such a list.
+- A head's CI records are listed from the stream's leader (`bus.KeyValue.StoredKeys`), and no end marker of a new watch is taken for the end of such a list.
   A watch made while a write replaces a message can deliver its end marker before that key, with no error.
   A list that is refused, cut or late is an error and no empty list.
   A leader that cannot open the block that holds a message still lists its key and finds no message there, so a head's record that it lists and does not read is an error (`kvwatch.ReadListed`) and no absent record.
@@ -633,6 +690,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The package imports only `internal/contracts`, `internal/id` and `listenerwire`, so it links no NATS.
   Where the role lane, the relay, a takeover or a hand-over ends a message because its next copy does not fit with its origin header, the listener writes the letter itself (`cmd/listener/origin_copy.go`).
   `internal/rolenotice` cuts a long field and refuses none, because a letter the bus refuses would end a message in silence.
+  No dead letter gives the id of a session other than its reader and the session that its reader addressed, because the session that holds or held a role can be in a private project that the reader may not see.
 
 - The daemon, another Go module, cannot import `internal/`, so a package it needs sits at this module's root, as `listenerwire` does, which every Go client of the listener's `/v1` API uses.
   `dispatchwire/report` defines the public Go types for plan records, task workflow requests and snapshots, and report receipts.
@@ -753,7 +811,12 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   So a change that adds an input of the filter through which the counts are read, a rule that hides a row of a project from some of its readers, or a writer of `search_items` adds in the same pull request what keeps the counts exact: for the input or the rule, a queue row for each item it changes or a live read of it by whatever reads the counts; for the writer, the lock, or a queue row for the worker instead.
 
 - Each Go client of the hub that ships connects through `internal/bus` or `natsconn.Connect`, never through `nats.Connect`.
+  The one exception is `envoy-infra topology`, which keeps hold of the socket to end a wait for its admission, so it gives `nats.Connect` a `natsconn.ClientDialer` of its own.
   nats.go sets no deadline until the TLS handshake of a `wss://` connection has ended, so a server that never answers it would hold the client, and the connection's lock, without end.
+  It also leaves a connection open when its TLS handshake, its WebSocket upgrade or, on a reconnect, its login failed, and dials the next one beside it.
+  So each client has a dialer of its own (`natsconn.ClientDialer`), which closes what its last dial left: nats.go dials only when the client has no connection in use.
+  A client made from the options of another, as `probe` in `natscred/service.go` makes one, connects through `natsconn.Connect` too, because two clients with one such dialer would close each other's connection.
+  `natsconn.Connect` leaves a `nats://` server to nats.go's own dialer, so there a connection whose login was refused on a reconnect stays open until Go collects memory.
 
 - A document block's text at a version is read only through the view `document_block_history`, and in a released server only the block index (`internal/dispatch/refs/blocks.go`) writes its table, `document_block_texts`.
   The table keeps every past text whole, and its bound comes in a later release, which stores an old text as a range of its version's Markdown and redefines the view in the same migration.

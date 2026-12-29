@@ -28,8 +28,6 @@ type roomState struct {
 	askBlocks         map[string]struct{}
 	askAuthors        map[string]model.Actor
 	pendingAskAuthors map[string]model.Actor
-	lastActor         *model.Actor
-	unsettled         bool
 	updateClasses     []*queuedClass
 	pendingUpdates    int
 	queuedBytes       int
@@ -215,7 +213,7 @@ func (s *Service) handOverFailedRoomLocked(room string, state *roomState) {
 
 func (s *Service) unusedLocked(state *roomState) bool {
 	return state.liveWriter == nil && state.settling == 0 && !s.isSettleTimerArmed(state.settle) &&
-		!state.unsettled && state.failed == nil && len(state.connected) == 0 && state.admitting == 0 &&
+		state.failed == nil && len(state.connected) == 0 && state.admitting == 0 &&
 		state.pendingUpdates == 0 && state.durableAppends.Load() == 0 && len(state.inflight) == 0 &&
 		len(state.parked) == 0 && !state.appendingParked && state.retiring == nil
 }
@@ -355,29 +353,6 @@ func (w *wakeSignal) wake() {
 
 func (state *roomState) openLiveWriteLocked() bool {
 	return state.liveWriter != nil
-}
-
-type editSourceMark struct {
-	state *roomState
-	seq   uint64
-	quiet bool
-}
-
-func (s *Service) markEditSource(room string) editSourceMark {
-	state := s.lockExistingState(room)
-	if state == nil {
-		return editSourceMark{quiet: true}
-	}
-	defer s.unlockState(room, state)
-	quiet := len(state.inflight) == 0 && state.pendingUpdates == 0 && state.durableAppends.Load() == 0
-	return editSourceMark{state: state, seq: state.creditSeq.Load(), quiet: quiet}
-}
-
-func (mark editSourceMark) rowIsCurrent(state *roomState) bool {
-	if mark.state != state {
-		mark = editSourceMark{quiet: true}
-	}
-	return mark.quiet && state.creditSeq.Load() == mark.seq
 }
 
 func (s *Service) roomFailure(room string) error {

@@ -107,6 +107,7 @@ const (
 	tryLater
 	tryDone
 	tryUnfoldable
+	tryElsewhere
 )
 
 type compactionAttempt struct {
@@ -136,6 +137,8 @@ func (s *Service) tryCompaction(ctx context.Context, room string, retrying bool)
 		return compactionAttempt{try: tryCompacted, check: check, deleted: result.deleted}
 	case compactDropped, compactBusy:
 		return compactionAttempt{try: tryLater, check: check}
+	case compactElsewhere:
+		return compactionAttempt{try: tryElsewhere, check: check}
 	case compactUnfoldable:
 		return compactionAttempt{try: tryUnfoldable, check: check, unfoldableRows: result.unfoldableRows, unfoldableBytes: result.unfoldableBytes}
 	default:
@@ -150,7 +153,7 @@ func (s *Service) compactionStep(ctx context.Context, room string, retrying bool
 		return compactionNext{kind: compactionAgain}
 	case tryLater:
 		return compactionNext{kind: compactionRetry}
-	case tryDone, tryUnfoldable:
+	case tryDone, tryUnfoldable, tryElsewhere:
 		return compactionNext{kind: compactionDone}
 	}
 	if attempt.check.later == 0 {
@@ -358,7 +361,6 @@ func (q *compactionQueue) awaitStopped(ctx context.Context) {
 	case <-q.done:
 	case <-ctx.Done():
 		q.cancel()
-		<-q.done
 	}
 }
 

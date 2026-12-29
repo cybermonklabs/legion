@@ -956,6 +956,7 @@ api.editMessageInput actor.service none
 api.editMessageInput body none
 api.fileRoundTripInput file none
 api.fileRoundTripInput new_document none
+api.forceCompactionInput hold_ms none
 api.githubAgeInput age_ms none
 api.githubAgeInput expires_in_ms none
 api.githubAgeInput github_user_id none
@@ -980,6 +981,7 @@ api.goingRunInput line none
 api.goingRunInput mode none
 api.goingRunInput words none
 api.holdPersistenceInput duration none
+api.holdPersistenceInput release none
 api.holdPersistenceInput until_flush none
 api.inboxDismissRequest artifact none
 api.inboxDismissRequest dismiss_through none
@@ -2099,6 +2101,7 @@ path attestations/{place} none
 path attestations/{task} none
 path blocks/{block_id} none
 path comments/{id} none
+path compaction-pauses/{point} none
 path credential-grants/{id} none
 path credential-requests/{id} none
 path decisions/{block_id} none

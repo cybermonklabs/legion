@@ -12,7 +12,7 @@ The [access log page](/legion/dispatch/server/access-log/#access-writer) says wh
 
 ### Combining replicas
 
-Dispatch's request, committed-event and room-sync counters count each process's own work and restart with that process.
+Dispatch's request, committed-event, room-sync and room-bus counters count each process's own work and restart with that process.
 For a deployment-wide counter rate, take each process's rate before summing, so a restart is handled before the values are combined.
 Room and socket gauges describe each process alone.
 `envoy_dispatch_horizon_lag_seconds` comes from a process with the `api` or `worker` role, the roles that read the event log up to its horizon.

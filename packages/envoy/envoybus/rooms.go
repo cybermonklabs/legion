@@ -2,11 +2,14 @@ package envoybus
 
 import (
 	"context"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
 const RoomSubjectPrefix string = bus.RoomSubjectPrefix
+
+const roomWriteDeadline = 5 * time.Second
 
 var (
 	ErrNotRoomSubject     error = bus.ErrNotRoomSubject
@@ -24,7 +27,8 @@ type Rooms struct {
 }
 
 func ConnectRooms(name string, urls []string, environment func(string) (string, bool), keys [][]byte) (*Rooms, error) {
-	rooms, err := bus.ConnectRooms(urls, keys, connectOptions(name, environment)...)
+	options := append(connectOptions(name, environment), bus.WithWriteDeadline(roomWriteDeadline))
+	rooms, err := bus.ConnectRooms(urls, keys, options...)
 	if err != nil {
 		return nil, err
 	}
