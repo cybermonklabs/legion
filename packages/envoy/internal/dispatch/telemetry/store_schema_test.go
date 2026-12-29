@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -248,37 +247,6 @@ func TestTwoRunnersApplyEachVersionOnceUnderTheKey(t *testing.T) {
 	}
 }
 
-// A runner whose key's session ended after its first version sends no further statement, so it puts
-// back no view that the runner that took the key after it has replaced: the two insert each version
-// once between them.
-func TestARunnerThatLostItsKeySendsNoFurtherStatement(t *testing.T) {
-	store := sharedStore.Start(t, telemetrytest.EnvOptions())
-	client := store.Client(telemetrytest.Schema)
-	since := store.Query(t, telemetrytest.Admin, "SELECT now64(6)")
-	var later []int
-	losing := func(ctx context.Context, fn func(context.Context, func(context.Context) error) error) error {
-		return fn(ctx, func(ctx context.Context) error {
-			if store.Query(t, telemetrytest.Admin, "SELECT count() FROM system.tables WHERE database = 'events' AND name = 'legion_schema_versions' AND total_rows > 0") == "0" {
-				return nil
-			}
-			if later == nil {
-				var err error
-				if later, err = telemetry.Migrate(ctx, client, telemetry.Unlocked); err != nil {
-					return err
-				}
-			}
-			return errors.New("the test's session ended")
-		})
-	}
-	applied, err := telemetry.Migrate(t.Context(), client, losing)
-	if err == nil || !strings.Contains(err.Error(), "the test's session ended") || len(applied) != 1 || len(later) == 0 {
-		t.Fatalf("the runner that lost its key applied %v and answered %v, and the later one applied %v; want one version and an error that says the session ended, and then every other version", applied, err, later)
-	}
-	if inserts, versions := versionInserts(t, store, since), 1+len(later); inserts != versions {
-		t.Errorf("the two runners made %d inserts of a version for %d versions, want one each", inserts, versions)
-	}
-}
-
 // versionInserts is how many inserts into events.legion_schema_versions the store's server
 // finished from since on, after it writes its query log out.
 func versionInserts(t *testing.T, store *telemetrytest.Store, since string) int {
@@ -294,10 +262,10 @@ func versionInserts(t *testing.T, store *telemetrytest.Store, since string) int 
 func runTwo(t *testing.T, client *telemetry.Client) int {
 	t.Helper()
 	var key sync.Mutex
-	held := func(ctx context.Context, fn func(context.Context, func(context.Context) error) error) error {
+	held := func(ctx context.Context, fn func(context.Context) error) error {
 		key.Lock()
 		defer key.Unlock()
-		return telemetry.Unlocked(ctx, fn)
+		return fn(ctx)
 	}
 	var wait sync.WaitGroup
 	results := make([][]int, 2)

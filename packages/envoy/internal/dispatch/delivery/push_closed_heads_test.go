@@ -289,59 +289,71 @@ func TestAReadThatBeganBeforeAMarkLeavesTheRowUnread(t *testing.T) {
 	}
 }
 
-// Where one pull request is stored under two spellings of its repository, a write keeps one row. The
-// mark of the other one goes to the row that stays: with the dropped row it would be lost.
-func TestAMarkOfADroppedSpellingGoesToTheRowThatStays(t *testing.T) {
+func TestAMarkOfAParentRowStoredUnderTheForkGoesToTheRowThatStays(t *testing.T) {
 	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
 	const number = 542
-	stored, older, newer := formerHeadsAt(10), formerHeadsAt(0), formerHeadsAt(20)
-	for _, row := range []struct {
-		name    string
-		eventAt time.Time
-	}{
-		{"a read that the row takes", newer},
-		{"a read older than the row", older},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			pool, ctx := deliveryTestPool(t)
-			surviving, dropped := collidingSpellings(t, ctx, pool, number, stored)
-			if _, err := pool.Exec(ctx, `
-				update pull_request_heads set checked_at = now(), head_ref = case when repo = $1 then 'topic' else head_ref end where number = $2`,
-				dropped, number); err != nil {
-				t.Fatalf("stamp both rows of #%d read: %v", number, err)
-			}
-			read := foldHead(dropped, number, formerH1)
-			now := time.Now()
-			read.EventAt, read.CheckedAt = &row.eventAt, &now
-			marks, err := unreadMarksMade(ctx, pool)
-			if err != nil {
-				t.Fatal(err)
-			}
-			read.unreadMarks = marks
-			if left, err := NewAttributor().LeaveClosedHeadsUnread(ctx, pool, gadgetsRepo, "topic", strings.Repeat("0", 40), ""); err != nil || left != 1 {
-				t.Fatalf("the deletion of %s#%d's branch marked %d rows (%v), want 1", dropped, number, left, err)
-			}
-			if err := UpsertPullRequestHead(ctx, pool, nil, read); err != nil {
-				t.Fatalf("write #%d under %s: %v", number, dropped, err)
-			}
-			if repos := headRepos(t, ctx, pool, number); !slices.Equal(repos, []string{surviving}) {
-				t.Fatalf("#%d is stored under %v after the write, want %s alone", number, repos, surviving)
-			}
-			if got := readHead(t, ctx, pool, surviving, number); got.CheckedAt != nil {
-				t.Fatalf("%s#%d stands read at %s after the write that dropped the marked row, want it unread", surviving, number, got.CheckedAt)
-			}
+	head := fmt.Sprintf("%040x", number)
+	stored, newer := formerHeadsAt(10), formerHeadsAt(20)
+	storeForkKeyedRow(t, ctx, pool, number, parentURL(number), "open", "", stored)
+	read := foldHead(parentRepo, number, head)
+	read.EventAt, read.CheckedAt = &stored, &stored
+	if err := UpsertPullRequestHead(ctx, pool, nil, read); err != nil {
+		t.Fatalf("store the surviving %s#%d: %v", parentRepo, number, err)
+	}
+	now := time.Now()
+	read.EventAt, read.CheckedAt, read.ReadVia = &newer, &now, forkRepo
+	marks, err := unreadMarksMade(ctx, pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	read.unreadMarks = marks
+	if left, err := NewAttributor().LeaveClosedHeadsUnread(ctx, pool, forkRepo, "legion/work", strings.Repeat("0", 40), ""); err != nil || left != 1 {
+		t.Fatalf("the deletion of %s#%d's branch marked %d rows (%v), want 1", forkRepo, number, left, err)
+	}
 
-			read.EventAt = &newer
-			if read.unreadMarks, err = unreadMarksMade(ctx, pool); err != nil {
-				t.Fatal(err)
-			}
-			if err := UpsertPullRequestHead(ctx, pool, nil, read); err != nil {
-				t.Fatalf("write the read of #%d that began after the mark: %v", number, err)
-			}
-			if got := readHead(t, ctx, pool, surviving, number); got.CheckedAt == nil {
-				t.Fatalf("%s#%d is unread after the read that began after the mark, want it read", surviving, number)
-			}
-		})
+	fake := newFakeGitHub(t)
+	fake.answerInstallation(parentRepo, http.StatusNotFound)
+	serveForkOf(t, fake, forkRepo, parentRepo)
+	entered, release := make(chan struct{}), make(chan struct{})
+	var reads atomic.Int32
+	fake.handle(fmt.Sprintf("GET /repos/%s/pulls/%d", parentRepo, number), func(w http.ResponseWriter, _ *http.Request) {
+		if reads.Add(1) == 2 {
+			close(entered)
+			<-release
+		}
+		pull := parentPullJSON(number, "the work", "legion/work", head, "open")
+		pull["updated_at"] = newer.Format(time.RFC3339)
+		mustEncode(t, w, pull)
+	})
+	fake.handle(fmt.Sprintf("GET /repos/%s/pulls/%d/commits", parentRepo, number), func(w http.ResponseWriter, _ *http.Request) {
+		mustEncode(t, w, []any{})
+	})
+	reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor())
+	letGo := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(letGo)
+	done := make(chan error, 1)
+	go func() { done <- reconcile.ReadParentPullRequests(ctx, now) }()
+	testwait.Receive(t, "the parent read after the move", entered)
+
+	if repos := headRepos(t, ctx, pool, number); !slices.Equal(repos, []string{parentRepo}) {
+		t.Fatalf("#%d is stored under %v after the move, want %s alone", number, repos, parentRepo)
+	}
+	if got, held := readParentRow(t, ctx, pool, parentRepo, number); !held || got.readViaText() != forkRepo || got.checkedAt != nil {
+		t.Fatalf("%s#%d after the move = %+v (held %v), want it unread through %s", parentRepo, number, got, held, forkRepo)
+	}
+	if err := UpsertPullRequestHead(ctx, pool, nil, read); err != nil {
+		t.Fatalf("write the read of %s#%d that began before the mark: %v", parentRepo, number, err)
+	}
+	if got := readHead(t, ctx, pool, parentRepo, number); got.CheckedAt != nil {
+		t.Fatalf("%s#%d stands read at %s after the read that began before the transferred mark, want it unread", parentRepo, number, got.CheckedAt)
+	}
+
+	letGo()
+	if err := testwait.Receive(t, "the parent read that began after the mark", done); err != nil {
+		t.Fatalf("the parent read that began after the mark: %v", err)
+	}
+	if got := readHead(t, ctx, pool, parentRepo, number); got.CheckedAt == nil {
+		t.Fatalf("%s#%d is unread after the parent read that began after the mark, want it read", parentRepo, number)
 	}
 }

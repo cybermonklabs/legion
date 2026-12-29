@@ -90,12 +90,10 @@ func TestStatementsSplitsAtTheSemicolonsBetweenStatements(t *testing.T) {
 }
 
 // fakeClickHouse answers the runner's statements as a ClickHouse whose version table holds
-// recorded and whose projects read as projects (heldVisibilitiesStatement), and records each
-// statement and whether the runner's lock was held when it came.
+// recorded, and records each statement and whether the runner's lock was held when it came.
 type fakeClickHouse struct {
 	mu         sync.Mutex
 	recorded   string
-	projects   string
 	statements []string
 	unlocked   []string
 	held       bool
@@ -119,13 +117,11 @@ func (f *fakeClickHouse) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Code: 999. DB::Exception: refused by the test", http.StatusInternalServerError)
 	case strings.HasPrefix(statement, "SELECT version"):
 		_, _ = io.WriteString(w, f.recorded)
-	case statement == heldVisibilitiesStatement:
-		_, _ = io.WriteString(w, f.projects)
 	}
 }
 
 // lock is a Lock that marks the fake's lock held around fn.
-func (f *fakeClickHouse) lock(ctx context.Context, fn func(context.Context, func(context.Context) error) error) error {
+func (f *fakeClickHouse) lock(ctx context.Context, fn func(context.Context) error) error {
 	f.mu.Lock()
 	f.held = true
 	f.mu.Unlock()
@@ -134,7 +130,7 @@ func (f *fakeClickHouse) lock(ctx context.Context, fn func(context.Context, func
 		f.held = false
 		f.mu.Unlock()
 	}()
-	return Unlocked(ctx, fn)
+	return fn(ctx)
 }
 
 func startFake(t *testing.T, fake *fakeClickHouse) *Client {

@@ -1,6 +1,7 @@
 package telemetry_test
 
 import (
+	"context"
 	"errors"
 	"maps"
 	"os"
@@ -35,7 +36,7 @@ func migratedStore(t *testing.T) *telemetrytest.Store {
 func migratedStoreNoReader(t *testing.T) *telemetrytest.Store {
 	t.Helper()
 	store := sharedStore.Start(t, telemetrytest.EnvOptions())
-	if _, err := telemetry.Migrate(t.Context(), store.Client(telemetrytest.Schema), telemetry.Unlocked); err != nil {
+	if _, err := telemetry.Migrate(t.Context(), store.Client(telemetrytest.Schema), func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) }); err != nil {
 		t.Fatalf("apply the event store's migrations: %v", err)
 	}
 	store.GrantReaders(t)

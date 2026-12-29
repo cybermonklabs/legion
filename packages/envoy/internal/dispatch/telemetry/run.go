@@ -67,8 +67,8 @@ type Visibility struct {
 // Run applies the migrations through lock until a run applies every one (Migrate), then stores
 // what snapshot reads, each project's visibility as of this boot, as a snapshot row of
 // events.project_visibility (StoreSnapshot); a run whose migrations, snapshot read or insert fails
-// pauses retry on clk and runs again, and Run returns the Snapshot that keeps the store current once
-// a run does both, or nil when ctx ends first.
+// pauses retry on clk and runs again, and Run returns what it stored once a run does both, or nil
+// when ctx ends first.
 // Dispatch's server starts it in the background, a step-off server once its Postgres migrations
 // have run and a step-on server once its readiness gate has opened, so a ClickHouse that is down,
 // slow or refusing never stops the boot or holds readiness: each failed run is one ERROR
@@ -87,7 +87,11 @@ func Run(ctx context.Context, cfg Config, lock Lock, snapshot func(context.Conte
 				err = fmt.Errorf("read each project's visibility: %w", err)
 			} else if err = StoreSnapshot(ctx, client, projects); err == nil {
 				slog.Info(SnapshotLine, "projects", len(projects))
-				return &Snapshot{client: client}
+				stored := &Snapshot{client: client, rows: make(map[string]Visibility, len(projects))}
+				for _, project := range projects {
+					stored.rows[project.Project] = project
+				}
+				return stored
 			}
 		}
 		if ctx.Err() != nil {
@@ -100,63 +104,28 @@ func Run(ctx context.Context, cfg Config, lock Lock, snapshot func(context.Conte
 	}
 }
 
-// Snapshot keeps the snapshot rows of events.project_visibility at what Dispatch's database holds.
-type Snapshot struct{ client *Client }
-
-// Update stores a snapshot row for each project that read answers otherwise than the store holds
-// it, and returns how many it stored. It compares with the store, not with what this process stored
-// before, since several processes write these rows and ClickHouse keeps the later insert, which can
-// be of an earlier read: any process that runs then corrects such a row, whether or not its writer
-// still does. It reads the store first, so read is later than the read behind every row it saw.
-func (s *Snapshot) Update(ctx context.Context, read func(context.Context) ([]Visibility, error)) (int, error) {
-	held, err := heldVisibilities(ctx, s.client)
-	if err != nil {
-		return 0, err
-	}
-	current, err := read(ctx)
-	if err != nil {
-		return 0, err
-	}
-	var changed []Visibility
-	for _, project := range current {
-		row, known := held[project.Project]
-		if known && project.EventID <= row.EventID && project.Visibility == row.Visibility && slices.Equal(project.Repositories, row.Repositories) {
-			continue
-		}
-		project.EventID = max(project.EventID, row.EventID)
-		changed = append(changed, project)
-	}
-	return len(changed), StoreSnapshot(ctx, s.client, changed)
+type Snapshot struct {
+	client *Client
+	rows   map[string]Visibility
 }
 
-const heldVisibilitiesStatement = `SELECT
-    project_key AS project,
-    if(project_key IN (SELECT project_key FROM events.public_projects), 'public', 'private') AS held_visibility,
-    max(event_id) AS newest_event_id,
-    argMaxIf(repositories, (event_id, written_at), is_snapshot = 1) AS held_repositories
-FROM events.project_visibility
-GROUP BY project_key
-FORMAT JSONEachRow`
-
-func heldVisibilities(ctx context.Context, client *Client) (map[string]Visibility, error) {
-	answer, err := client.Query(ctx, heldVisibilitiesStatement)
-	if err != nil {
-		return nil, fmt.Errorf("read each project's visibility the event store holds: %w", err)
-	}
-	held := map[string]Visibility{}
-	for line := range strings.Lines(answer) {
-		var row struct {
-			Project      string   `json:"project"`
-			Visibility   string   `json:"held_visibility"`
-			EventID      uint64   `json:"newest_event_id"`
-			Repositories []string `json:"held_repositories"`
+func (s *Snapshot) Update(ctx context.Context, current []Visibility) (int, error) {
+	var changed []Visibility
+	for _, project := range current {
+		stored, known := s.rows[project.Project]
+		project.EventID = max(project.EventID, stored.EventID)
+		if known && project.EventID == stored.EventID && project.Visibility == stored.Visibility && slices.Equal(project.Repositories, stored.Repositories) {
+			continue
 		}
-		if err := json.Unmarshal([]byte(line), &row); err != nil {
-			return nil, fmt.Errorf("read each project's visibility the event store holds: a row that is not JSON: %w", err)
-		}
-		held[row.Project] = Visibility{Project: row.Project, Visibility: row.Visibility, EventID: row.EventID, Repositories: row.Repositories}
+		changed = append(changed, project)
 	}
-	return held, nil
+	if err := StoreSnapshot(ctx, s.client, changed); err != nil {
+		return 0, err
+	}
+	for _, project := range changed {
+		s.rows[project.Project] = project
+	}
+	return len(changed), nil
 }
 
 // snapshotRow is one row of events.project_visibility as StoreSnapshot inserts it. Repositories is

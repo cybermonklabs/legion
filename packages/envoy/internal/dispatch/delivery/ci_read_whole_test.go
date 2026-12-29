@@ -115,51 +115,6 @@ func TestAWholeReadIsClearedOnlyWhereItNamesTheCommit(t *testing.T) {
 	}
 }
 
-// Of two rows of one pull request stored under two case spellings of its repository, both open at
-// one head, the request and its clear land on the row that wins across the spellings, the one the
-// CI reconcile reads, whichever spelling the caller names; the other row keeps what it holds.
-func TestAWholeReadIsAskedOnTheRowThatWinsAcrossSpellings(t *testing.T) {
-	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
-	head := sha("e")
-	spellings := []string{"Acme/Widgets", wholeReadRepo}
-	for _, repo := range spellings {
-		storeWholeReadHead(t, ctx, pool, repo, 5, "open", head)
-	}
-	var winner string
-	if err := pool.QueryRow(ctx, `
-		select repo from pull_request_heads where lower(repo) = lower($1) and number = 5 order by repo limit 1`, wholeReadRepo).Scan(&winner); err != nil {
-		t.Fatalf("read the row that wins: %v", err)
-	}
-	loser := spellings[0]
-	if loser == winner {
-		loser = spellings[1]
-	}
-
-	if err := RequestCIWholeReads(ctx, pool, []CIWholeRead{{loser, 5, head}}); err != nil {
-		t.Fatalf("ask a whole read of #5 under %s: %v", loser, err)
-	}
-	if asked, _ := wholeReadRow(t, ctx, pool, winner, 5); asked != head {
-		t.Fatalf("the row under %s names %q, want %.7s", winner, asked, head)
-	}
-	if asked, _ := wholeReadRow(t, ctx, pool, loser, 5); asked != "" {
-		t.Fatalf("the row under %s, which another spelling's row wins over, names %.7s, want none", loser, asked)
-	}
-
-	if _, err := pool.Exec(ctx, `update pull_request_heads set ci_read_whole_sha = head_sha, ci_read_whole_asks = 1 where repo = $1 and number = 5`, loser); err != nil {
-		t.Fatalf("name the head on the row under %s: %v", loser, err)
-	}
-	if err := ClearCIWholeRead(ctx, pool, loser, 5, head, 1); err != nil {
-		t.Fatalf("clear the request of #5 under %s: %v", loser, err)
-	}
-	if asked, _ := wholeReadRow(t, ctx, pool, winner, 5); asked != "" {
-		t.Fatalf("after the clear, the row under %s names %.7s, want none", winner, asked)
-	}
-	if asked, _ := wholeReadRow(t, ctx, pool, loser, 5); asked != head {
-		t.Fatalf("the clear reached the row under %s, which names %q, want %.7s", loser, asked, head)
-	}
-}
-
 // HeadsAttributedTo answers each head with the commit its row's whole-read request names, "" for
 // none, and the row's count of such requests, in a writer's read of the stored rows and in a
 // read-only caller's read with its answers laid on, where a pull request whose head an answer moves
