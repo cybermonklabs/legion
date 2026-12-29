@@ -1919,7 +1919,7 @@ These answers write no line:
 
 - the answer to a key-value write, which is a publish acknowledgement, not an API answer, and the answer to a body's put, whose one error carries its publishes' acknowledgements and also the answers to nats.go's own read of the object's meta and its purges of the object's chunks (`obs.Put`), so no line can name an API answer of it alone;
 
-- an answer that nats.go handles inside itself and does not return, which reaches no call site: the answer of no such consumer or no such stream to the read inside nats.go's `AddConsumer`, on which it sends the create;
+- an answer that nats.go handles inside itself and does not return, which reaches no call site: the answer of no such consumer or no such stream to the read inside nats.go's `AddConsumer`, on which it sends the create, and the answer of no such stream (10059) to the read inside its `KeyValue`, in place of which it returns its own `ErrBucketNotFound`, a value with no code, so `openExisting` and `openKeyValue` write no line for a bucket that does not exist;
 
 - the answer to a call of one of this module's own interfaces whose implementation writes the line itself: the caller writes none, since that would be a second line for one answer.
 
