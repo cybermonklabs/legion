@@ -1476,6 +1476,17 @@ func (r *SessionRegistry) Refresh(ctx context.Context, sessionID string) (Sessio
 	return r.applyRead(sessionID, epoch, got, err)
 }
 
+// RefreshConfirmed is Refresh for a caller that acts on an absence. Any server of the stream answers
+// Refresh's direct get, so where it finds no entry the session is missing (nats.ErrKeyNotFound) only
+// if the stream's leader holds none.
+func (r *SessionRegistry) RefreshConfirmed(ctx context.Context, sessionID string) (SessionEntry, error) {
+	entry, err := r.Refresh(ctx, sessionID)
+	if errors.Is(err, nats.ErrKeyNotFound) {
+		return r.RefreshFromLeader(ctx, sessionID)
+	}
+	return entry, err
+}
+
 func (r *SessionRegistry) RefreshFromLeader(ctx context.Context, sessionID string) (SessionEntry, error) {
 	kv, epoch := r.watcher.Handle()
 	got, answered, err := bus.BoundedOn(ctx, kv, func() (nats.KeyValueEntry, error) { return r.getFromLeader(ctx, kv, sessionID) })
