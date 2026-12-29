@@ -1922,6 +1922,472 @@
         }
       },
       "inputs": []
+    },
+    {
+      "id": "suspended-marks",
+      "kind": "quint",
+      "protocol": "This model covers the mark that an owner sets on a suspended agent's session, the answers of fan-out and the role service to it, and what each reader concludes from it after a pause, a stop or a loss of a store.",
+      "owner": "INFRA-9512",
+      "dir": "tests/models/suspended-marks",
+      "code": ["packages/envoy/listenerwire/native/marks.go", "packages/envoy/marks"],
+      "quint": {
+        "main": "suspended_marks.qnt",
+        "module": "suspended_marks",
+        "tests": ["suspended_marks_test.qnt"]
+      },
+      "properties": [
+        {
+          "name": "frozenMissedNothing",
+          "kind": "hold"
+        },
+        {
+          "name": "markedKeepsRole",
+          "kind": "hold"
+        },
+        {
+          "name": "workingKeepsRole",
+          "kind": "hold"
+        },
+        {
+          "name": "endHolds",
+          "kind": "hold"
+        },
+        {
+          "name": "lateEndHarmless",
+          "kind": "hold"
+        },
+        {
+          "name": "listStays",
+          "kind": "hold"
+        },
+        {
+          "name": "wakesTold",
+          "kind": "hold"
+        },
+        {
+          "name": "startsAfterLoss",
+          "kind": "hold"
+        },
+        {
+          "name": "frozenHearsMail",
+          "kind": "hold"
+        },
+        {
+          "name": "endNotRefusedForGood",
+          "kind": "hold"
+        },
+        {
+          "name": "agentFrozen",
+          "kind": "witness"
+        },
+        {
+          "name": "mailBeforeAnswers",
+          "kind": "witness"
+        },
+        {
+          "name": "mailBetweenAnswers",
+          "kind": "witness"
+        },
+        {
+          "name": "mailAfterAnswers",
+          "kind": "witness"
+        },
+        {
+          "name": "mailBeforeFreeze",
+          "kind": "witness"
+        },
+        {
+          "name": "takeoverBesidePausedOwner",
+          "kind": "witness"
+        },
+        {
+          "name": "lostMarkQuietly",
+          "kind": "witness"
+        },
+        {
+          "name": "lostWakeQuietly",
+          "kind": "witness"
+        },
+        {
+          "name": "lostMarks",
+          "kind": "witness"
+        },
+        {
+          "name": "lostFanout",
+          "kind": "witness"
+        },
+        {
+          "name": "lostRoles",
+          "kind": "witness"
+        },
+        {
+          "name": "lostMailbox",
+          "kind": "witness"
+        },
+        {
+          "name": "lostLog",
+          "kind": "witness"
+        },
+        {
+          "name": "lostPlaces",
+          "kind": "witness"
+        },
+        {
+          "name": "lostAll",
+          "kind": "witness"
+        },
+        {
+          "name": "roleTakenAfterOwnerGone",
+          "kind": "witness"
+        },
+        {
+          "name": "listEndsInOutage",
+          "kind": "witness"
+        },
+        {
+          "name": "secondAgentMarked",
+          "kind": "witness"
+        }
+      ],
+      "faults": [
+        {
+          "name": "answer-before-the-logs-last-message",
+          "patch": "tests/models/suspended-marks/faults/answer-before-the-logs-last-message.patch",
+          "violates": "frozenMissedNothing",
+          "tests": ["answerBeforeTheLogsLastMessageTest"]
+        },
+        {
+          "name": "answer-without-the-newest-number",
+          "patch": "tests/models/suspended-marks/faults/answer-without-the-newest-number.patch",
+          "violates": "frozenMissedNothing",
+          "tests": ["answerWithoutTheNewestNumberTest"]
+        },
+        {
+          "name": "answer-names-a-later-copy",
+          "patch": "tests/models/suspended-marks/faults/answer-names-a-later-copy.patch",
+          "violates": "frozenHearsMail",
+          "tests": ["answerNamesALaterCopyTest"]
+        },
+        {
+          "name": "answer-names-no-stores",
+          "patch": "tests/models/suspended-marks/faults/answer-names-no-stores.patch",
+          "violates": "startsAfterLoss",
+          "tests": ["answerNamesNoStoresTest"]
+        },
+        {
+          "name": "slice-starts-without-comparison",
+          "patch": "tests/models/suspended-marks/faults/slice-starts-without-comparison.patch",
+          "violates": "frozenHearsMail",
+          "tests": ["sliceStartsWithoutComparisonTest"]
+        },
+        {
+          "name": "answered-mark-is-not-compared",
+          "patch": "tests/models/suspended-marks/faults/answered-mark-is-not-compared.patch",
+          "violates": "frozenHearsMail",
+          "tests": ["answeredMarkIsNotComparedTest"]
+        },
+        {
+          "name": "lost-wake-never-read-back",
+          "patch": "tests/models/suspended-marks/faults/lost-wake-never-read-back.patch",
+          "violates": "frozenHearsMail",
+          "tests": ["lostWakeNeverReadBackTest"]
+        },
+        {
+          "name": "owner-forgets-its-answers",
+          "patch": "tests/models/suspended-marks/faults/owner-forgets-its-answers.patch",
+          "violates": "startsAfterLoss",
+          "tests": ["newAnswerCountsAsTheOldOneTest"]
+        },
+        {
+          "name": "place-names-no-mailbox",
+          "patch": "tests/models/suspended-marks/faults/place-names-no-mailbox.patch",
+          "violates": "frozenMissedNothing",
+          "tests": ["placeNamesNoMailboxTest"]
+        },
+        {
+          "name": "role-message-after-the-mark-was-read",
+          "patch": "tests/models/suspended-marks/faults/role-message-after-the-mark-was-read.patch",
+          "violates": "frozenHearsMail",
+          "tests": ["roleMessageAfterTheMarkWasReadTest"]
+        },
+        {
+          "name": "own-end-read-before-the-mark",
+          "patch": "tests/models/suspended-marks/faults/own-end-read-before-the-mark.patch",
+          "violates": "lateEndHarmless",
+          "tests": ["ownEndReadBeforeTheMarkTest"]
+        },
+        {
+          "name": "own-end-names-no-sign-in",
+          "patch": "tests/models/suspended-marks/faults/own-end-names-no-sign-in.patch",
+          "violates": "lateEndHarmless",
+          "tests": ["ownEndNamesNoSignInTest"]
+        },
+        {
+          "name": "own-end-of-a-lost-log",
+          "patch": "tests/models/suspended-marks/faults/own-end-of-a-lost-log.patch",
+          "violates": "lateEndHarmless",
+          "tests": ["ownEndOfALostLogTest"]
+        },
+        {
+          "name": "list-of-a-lost-log-counts",
+          "patch": "tests/models/suspended-marks/faults/list-of-a-lost-log-counts.patch",
+          "violates": "frozenHearsMail",
+          "tests": ["listOfALostLogCountsTest"]
+        },
+        {
+          "name": "missing-list-is-not-noticed",
+          "patch": "tests/models/suspended-marks/faults/missing-list-is-not-noticed.patch",
+          "violates": "frozenHearsMail",
+          "tests": ["listEndsInAnOutageTest", "listJudgedBeforeTheMarkTest"]
+        },
+        {
+          "name": "slice-knows-no-mark-without-the-store",
+          "patch": "tests/models/suspended-marks/faults/slice-knows-no-mark-without-the-store.patch",
+          "violates": "frozenHearsMail",
+          "tests": ["sliceStartsWithoutTheMarksTest"]
+        },
+        {
+          "name": "renewal-ignores-an-unknown-mark",
+          "patch": "tests/models/suspended-marks/faults/renewal-ignores-an-unknown-mark.patch",
+          "violates": "listStays",
+          "tests": ["renewalIgnoresAnUnknownMarkTest"]
+        }
+      ],
+      "depths": {
+        "ci": {
+          "limit": "55s",
+          "simulate": {
+            "seed": "0x9512",
+            "samples": 300,
+            "sharded_samples": 1500,
+            "steps": 40
+          },
+          "legs": [
+            {
+              "name": "checks",
+              "part": "witness",
+              "members": [
+                "agentFrozen",
+                "mailBeforeAnswers",
+                "mailBetweenAnswers",
+                "mailAfterAnswers",
+                "mailBeforeFreeze",
+                "takeoverBesidePausedOwner",
+                "lostMarkQuietly",
+                "lostWakeQuietly",
+                "lostMarks",
+                "lostFanout",
+                "lostRoles",
+                "lostMailbox",
+                "lostLog",
+                "lostPlaces",
+                "lostAll",
+                "roleTakenAfterOwnerGone",
+                "listEndsInOutage",
+                "secondAgentMarked"
+              ]
+            },
+            {
+              "name": "answer-faults",
+              "part": "scripted",
+              "members": [
+                "answer-before-the-logs-last-message",
+                "answer-names-a-later-copy",
+                "answer-names-no-stores",
+                "answer-without-the-newest-number",
+                "answered-mark-is-not-compared",
+                "slice-starts-without-comparison"
+              ]
+            },
+            {
+              "name": "list-faults",
+              "part": "scripted",
+              "members": [
+                "list-of-a-lost-log-counts",
+                "missing-list-is-not-noticed",
+                "renewal-ignores-an-unknown-mark",
+                "own-end-names-no-sign-in",
+                "own-end-of-a-lost-log",
+                "own-end-read-before-the-mark"
+              ]
+            },
+            {
+              "name": "wake-faults",
+              "part": "scripted",
+              "members": [
+                "lost-wake-never-read-back",
+                "slice-knows-no-mark-without-the-store",
+                "owner-forgets-its-answers",
+                "place-names-no-mailbox",
+                "role-message-after-the-mark-was-read"
+              ]
+            }
+          ]
+        },
+        "deep": {
+          "simulate": {
+            "samples": 200000,
+            "steps": 60
+          }
+        }
+      },
+      "inputs": []
+    },
+    {
+      "id": "suspended-marks-small",
+      "kind": "quint",
+      "protocol": "This instance of the suspended-marks model is searched whole: one session, two suspends, an owner's process and its successor, one message and one loss of the store of marks.",
+      "owner": "INFRA-9512",
+      "dir": "tests/models/suspended-marks",
+      "code": ["packages/envoy/listenerwire/native/marks.go", "packages/envoy/marks"],
+      "quint": {
+        "main": "suspended_marks_small.qnt",
+        "module": "suspended_marks_small",
+        "tests": ["suspended_marks_owner_test.qnt"]
+      },
+      "properties": [
+        {
+          "name": "holdsAtEachStep",
+          "kind": "hold"
+        },
+        {
+          "name": "frozenTwice",
+          "kind": "witness"
+        },
+        {
+          "name": "frozenAfterTheLoss",
+          "kind": "witness"
+        }
+      ],
+      "faults": [
+        {
+          "name": "answer-without-the-id",
+          "patch": "tests/models/suspended-marks/faults/answer-without-the-id.patch",
+          "violates": "holdsAtEachStep",
+          "tests": ["answerWithoutTheIdTest"]
+        },
+        {
+          "name": "end-without-its-condition",
+          "patch": "tests/models/suspended-marks/faults/end-without-its-condition.patch",
+          "violates": "holdsAtEachStep",
+          "tests": ["endWithoutItsConditionTest"]
+        },
+        {
+          "name": "end-judged-before-the-key",
+          "patch": "tests/models/suspended-marks/faults/end-judged-before-the-key.patch",
+          "violates": "holdsAtEachStep",
+          "tests": ["endJudgedBeforeTheKeyTest"]
+        },
+        {
+          "name": "end-before-the-agent-has-signed-in",
+          "patch": "tests/models/suspended-marks/faults/end-before-the-agent-has-signed-in.patch",
+          "violates": "holdsAtEachStep",
+          "tests": ["endBeforeTheAgentHasSignedInTest"]
+        },
+        {
+          "name": "freeze-by-an-old-process",
+          "patch": "tests/models/suspended-marks/faults/freeze-by-an-old-process.patch",
+          "violates": "holdsAtEachStep",
+          "tests": ["freezeByAnOldProcessTest"]
+        },
+        {
+          "name": "owner-never-reads-all",
+          "patch": "tests/models/suspended-marks/faults/owner-never-reads-all.patch",
+          "violates": "holdsAtEachStep",
+          "tests": ["ownerNeverReadsAllTest"]
+        },
+        {
+          "name": "mark-read-before-complete",
+          "patch": "tests/models/suspended-marks/faults/mark-read-before-complete.patch",
+          "violates": "holdsAtEachStep",
+          "tests": ["markReadBeforeCompleteTest"]
+        },
+        {
+          "name": "silence-read-before-the-mark",
+          "patch": "tests/models/suspended-marks/faults/silence-read-before-the-mark.patch",
+          "violates": "holdsAtEachStep",
+          "tests": ["silenceReadBeforeTheMarkTest"]
+        },
+        {
+          "name": "complete-before-the-marks",
+          "patch": "tests/models/suspended-marks/faults/complete-before-the-marks.patch",
+          "violates": "holdsAtEachStep",
+          "tests": ["completeBeforeTheMarksTest"]
+        },
+        {
+          "name": "old-end-hits-the-next-mark",
+          "patch": "tests/models/suspended-marks/faults/old-end-hits-the-next-mark.patch",
+          "violates": "holdsAtEachStep",
+          "tests": ["endAfterAQuietLossTest"]
+        },
+        {
+          "name": "starting-agent-is-not-marked-again",
+          "patch": "tests/models/suspended-marks/faults/starting-agent-is-not-marked-again.patch",
+          "violates": "holdsAtEachStep",
+          "tests": ["startingAgentIsNotMarkedAgainTest"]
+        },
+        {
+          "name": "mark-written-again-under-its-id",
+          "patch": "tests/models/suspended-marks/faults/mark-written-again-under-its-id.patch",
+          "violates": "holdsAtEachStep",
+          "tests": ["markWrittenAgainUnderItsIdTest"]
+        }
+      ],
+      "depths": {
+        "ci": {
+          "limit": "55s",
+          "simulate": {
+            "seed": "0x9512",
+            "samples": 300,
+            "sharded_samples": 400,
+            "steps": 60
+          },
+          "legs": [
+            {
+              "name": "checks",
+              "part": "witness",
+              "members": ["frozenTwice", "frozenAfterTheLoss"]
+            },
+            {
+              "name": "mark-faults",
+              "part": "scripted",
+              "members": [
+                "answer-without-the-id",
+                "end-without-its-condition",
+                "end-judged-before-the-key",
+                "end-before-the-agent-has-signed-in",
+                "freeze-by-an-old-process",
+                "mark-written-again-under-its-id",
+                "old-end-hits-the-next-mark"
+              ]
+            },
+            {
+              "name": "loss-faults",
+              "part": "scripted",
+              "members": [
+                "owner-never-reads-all",
+                "mark-read-before-complete",
+                "silence-read-before-the-mark",
+                "complete-before-the-marks",
+                "starting-agent-is-not-marked-again"
+              ]
+            }
+          ]
+        },
+        "deep": {
+          "exhaustive": {
+            "workers": 4,
+            "heap": "4G",
+            "timeouts": {
+              "hold": "60m",
+              "witness": "10m",
+              "fault": "10m",
+              "transpile": "8m"
+            }
+          }
+        }
+      },
+      "inputs": []
     }
   ]
 }
