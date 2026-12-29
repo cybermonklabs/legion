@@ -77,13 +77,18 @@ func newCopyTestServerWith(t *testing.T, database *store.Store, set func(*dispat
 
 func copyTestPost(t *testing.T, handler http.Handler, path, body string) []byte {
 	t.Helper()
-	req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+	return copyTestSend(t, handler, http.MethodPost, path, body)
+}
+
+func copyTestSend(t *testing.T, handler http.Handler, method, path, body string) []byte {
+	t.Helper()
+	req := httptest.NewRequest(method, path, strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Dispatch-User", "alice")
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusCreated && rec.Code != http.StatusOK {
-		t.Fatalf("POST %s -> %d: %s", path, rec.Code, rec.Body.String())
+		t.Fatalf("%s %s -> %d: %s", method, path, rec.Code, rec.Body.String())
 	}
 	return rec.Body.Bytes()
 }

@@ -237,7 +237,7 @@ func awaitCopyWorkSettled(t *testing.T, ctx context.Context, database *store.Sto
 // not. Each fill reads the record a migration inserted: a copy that empties one stops the boot, or
 // stops that fill for good. Once they ran, the copy owes none of the Works the test ran. The
 // embedder's token bucket and the suggestion sweep's cursor, which no fill reads, are each one row,
-// the cursor at the start of a pass.
+// the cursor at the copy's newest event.
 func TestTheServersFillsRunOnTheCopy(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -287,11 +287,11 @@ func TestTheServersFillsRunOnTheCopy(t *testing.T) {
 		t.Errorf("the copy holds %d rows of the embedder's token bucket (embeddings_rate_limit), want its one row", n)
 	}
 	var cursors int
-	var cursor *int64
-	if err := database.Pool.QueryRow(ctx, `select count(*) over (), event_id from suggestion_outcome_cursor`).Scan(&cursors, &cursor); err != nil {
+	var cursor, newest *int64
+	if err := database.Pool.QueryRow(ctx, `select count(*) over (), event_id, (select max(id) from events) from suggestion_outcome_cursor`).Scan(&cursors, &cursor, &newest); err != nil {
 		t.Fatalf("read the suggestion sweep's cursor: %v", err)
 	}
-	if cursors != 1 || cursor != nil {
-		t.Errorf("the copy holds %d suggestion sweep cursors at event %v, want one at the start of a pass (null)", cursors, cursor)
+	if cursors != 1 || cursor == nil || newest == nil || *cursor != *newest {
+		t.Errorf("the copy holds %d suggestion sweep cursors at event %v, want one at its newest event %v", cursors, cursor, newest)
 	}
 }

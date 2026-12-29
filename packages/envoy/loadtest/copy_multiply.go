@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"crypto/md5"
 	"encoding/hex"
@@ -63,6 +64,8 @@ const (
 	copyStepCoverage   = "coverage"
 	copyStepOwed       = "owed"
 	copyStepSeed       = "seed"
+	copyStepTrees      = "trees"
+	copyStepVacuum     = "vacuum"
 )
 
 var errCopyStopped = errors.New("copy stopped by StopAfterSteps")
@@ -645,6 +648,9 @@ type copyMultiplier struct {
 	stopper  *copyStopper
 	remap    *copyRemapper
 	deferred map[string][]string
+
+	writeWorkers int
+	serverCommit string
 }
 
 type copyStopper struct{ left int }
@@ -685,7 +691,7 @@ func multiplyCopy(ctx context.Context, database *store.Store, rec *copyRecord, o
 	if err != nil {
 		return err
 	}
-	mp := &copyMultiplier{db: database, progress: progress, rec: rec, meta: meta}
+	mp := &copyMultiplier{db: database, progress: progress, rec: rec, meta: meta, writeWorkers: cmp.Or(opts.WriteWorkers, copyWriteWorkers), serverCommit: opts.ServerCommit}
 	if opts.StopAfterSteps > 0 {
 		mp.stopper = &copyStopper{left: opts.StopAfterSteps}
 	}
@@ -721,7 +727,7 @@ func multiplyCopy(ctx context.Context, database *store.Store, rec *copyRecord, o
 	if err := titleCheck.run(ctx, database.Pool, opts.TitleCheckAccept); err != nil {
 		return err
 	}
-	if err := mp.finishSeededKind(ctx); err != nil {
+	if err := mp.finishSeed(ctx); err != nil {
 		return err
 	}
 	if err := mp.writeTexts(ctx, logger, opts, tables); err != nil {
@@ -784,10 +790,16 @@ func multiplyCopy(ctx context.Context, database *store.Store, rec *copyRecord, o
 	if err := mp.restoreChecks(ctx); err != nil {
 		return err
 	}
+	if err := mp.writeTrees(ctx, logger); err != nil {
+		return err
+	}
 	if err := mp.writeSearchItems(ctx, logger, opts); err != nil {
 		return err
 	}
 	if err := checkCopyScratchGone(ctx, database.Pool); err != nil {
+		return err
+	}
+	if err := mp.vacuumLarge(ctx, logger); err != nil {
 		return err
 	}
 	logger.Printf("the schema %s is gone, which the title check left out of its count as it holds the multiply's snapshots of rows from before the shift", copyScratchSchema)
@@ -841,9 +853,6 @@ func (mp *copyMultiplier) maps(ctx context.Context, tables []string) error {
 			`create table loadtest_copy.uuid_set (id uuid primary key)`,
 			`create table loadtest_copy.shards (use text, table_name text, number integer, from_block bigint, upto_block bigint)`,
 		}
-		if err := dropUnvalidatedChecks(ctx, tx); err != nil {
-			return err
-		}
 		for _, table := range tables {
 			for _, c := range mp.meta[table].Columns {
 				if !c.Serial {
@@ -870,6 +879,9 @@ func (mp *copyMultiplier) maps(ctx context.Context, tables []string) error {
 			if _, err := tx.Exec(ctx, stmt, args...); err != nil {
 				return fmt.Errorf("copy maps (%s): %w", firstLine(stmt), err)
 			}
+		}
+		if err := dropUnvalidatedChecks(ctx, tx); err != nil {
+			return err
 		}
 		for _, table := range tables {
 			meta := mp.meta[table]
@@ -1292,7 +1304,7 @@ func (meta *copyTableMeta) replicaInsertSQL(rule copyTableRule, remapped []copyC
 					break
 				}
 			}
-			expr = fmt.Sprintf(`case when t.kind = 'issue' then issue_search_vector(loadtest_copy.ids(t.id, $1), %s, (select %s from public.artifact_versions a where a.artifact_id = loadtest_copy.uid(t.spec_artifact_id, $1) and a.number = t.spec_version)) when rm.k is null then t.search else search_vector('', search_text(%s)) end`, bodyExpr, versions.TextOf("a"), bodyExpr)
+			expr = copyKeywordVectorSQL(bodyExpr)
 		}
 		cols = append(cols, quoteIdent(c.Name))
 		exprs = append(exprs, expr)
@@ -1323,6 +1335,22 @@ func (meta *copyTableMeta) replicaInsertSQL(rule copyTableRule, remapped []copyC
 		return stmt + fmt.Sprintf(" on conflict (%s) do nothing", quotedList(meta.PK))
 	}
 	return stmt + fmt.Sprintf(" on conflict (%s) do update set %s", quotedList(meta.PK), strings.Join(sets, ", "))
+}
+
+// copyKeywordVectorSQL is the vector of a replica's keyword row, narrowed as textversions narrows it
+// where the source's row is marked so (search_text_versions_spec).
+func copyKeywordVectorSQL(body string) string {
+	vector := func(spec string) string {
+		return "issue_search_vector(loadtest_copy.ids(t.id, $1), " + body + ", " + spec + ")"
+	}
+	spec := func(column string) string {
+		return "(select " + column + " from public.artifact_versions a where a.artifact_id = loadtest_copy.uid(t.spec_artifact_id, $1) and a.number = t.spec_version)"
+	}
+	whole := vector(spec(versions.TextOf("a")))
+	return `case when t.kind = 'issue' and exists (select 1 from public.search_text_versions_spec m where m.id = t.id and m.event_seq = t.event_seq and m.spec_vector = 'version')
+		then coalesce(ts_filter(` + vector("''") + `, '{a}') || strip(` + spec(versions.SearchOf("a")) + `), ` + whole + `)
+		when t.kind = 'issue' then ` + whole + `
+		when rm.k is null then t.search else search_vector('', search_text(` + body + `)) end`
 }
 
 func (mp *copyMultiplier) writeDeferred(ctx context.Context, table string, r int) error {
@@ -1431,7 +1459,7 @@ func (mp *copyMultiplier) roomShard(ctx context.Context, r, shard int) error {
 	return err
 }
 
-func (mp *copyMultiplier) finishSeededKind(ctx context.Context) error {
+func (mp *copyMultiplier) finishSeed(ctx context.Context) error {
 	_, err := mp.runStep(ctx, copyStepSeed, "", 0, func(tx pgx.Tx) error {
 		seed := copyOneSourceSeed{Multiple: mp.rec.Multiple}
 		var after *string
@@ -1441,13 +1469,13 @@ func (mp *copyMultiplier) finishSeededKind(ctx context.Context) error {
 			return fmt.Errorf("read where the one source seed stopped: %w", err)
 		}
 		seed.Inside = after != nil
-		for reading := seed.Inside && mp.rec.Multiple > 1; reading; {
+		for reading := seed.Kind != "" && mp.rec.Multiple > 1; reading; {
 			batch, err := refs.SeedOneSourceBatch(ctx, tx, copyOneSourceSeedBatch, text.Origins{}, clock.Real())
 			if err != nil {
-				return fmt.Errorf("seed the clone's sources to the end of the kind the one source seed stopped inside: %w", err)
+				return fmt.Errorf("run the one source seed over the clone's sources to its end: %w", err)
 			}
 			seed.TailRead += int64(batch.Read)
-			reading = !batch.NewKind
+			reading = !batch.Done
 		}
 		if seed.TailRead > 0 {
 			if _, err := tx.Exec(ctx, `insert into `+copyOwedSchema+`.refs_one_source_seed_owed (kind, id, enqueued_at)
@@ -1483,10 +1511,7 @@ func (mp *copyMultiplier) numbers(ctx context.Context) error {
 		where id = 1`); err != nil {
 			return fmt.Errorf("move search_text_versions_fill cursor: %w", err)
 		}
-		if _, err := tx.Exec(ctx, `update suggestion_outcome_cursor set event_id = null`); err != nil {
-			return fmt.Errorf("move the suggestion outcome cursor to the start of a pass: %w", err)
-		}
-		return nil
+		return mp.settleCursors(ctx, tx)
 	})
 	return err
 }
@@ -1509,6 +1534,9 @@ func (mp *copyMultiplier) rebuild(ctx context.Context) error {
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 	if err := rebuildDeltaSearch(ctx, tx, versions.SearchOf("t")+" is null"); err != nil {
 		return fmt.Errorf("replicas: %w", err)
+	}
+	if err := settleDocuments(ctx, tx); err != nil {
+		return err
 	}
 	if _, err := tx.Exec(ctx, `insert into doc_compaction_owed (artifact_id) select artifact_id from doc_updates group by artifact_id having count(*) > 1`); err != nil {
 		return fmt.Errorf("name the documents owing a compaction: %w", err)

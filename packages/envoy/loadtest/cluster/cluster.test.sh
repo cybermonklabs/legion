@@ -4690,6 +4690,9 @@ for accept in '*' session_titles session_titles.title, 'session_titles.title;id'
 done
 run_cluster copy --namespace "$ns" "${copy_args[@]}" --index-allowance 12
 { ((RC != 0)) && grep -qF -- "--index-allowance '12' is not a duration" "$tmp/out"; } || fail "copy took --index-allowance 12 (exit $RC): $(cat "$tmp/out")"
+run_cluster copy --namespace "$ns" "${copy_args[@]}" --migrate-image ghcr.io/example/envoy:latest
+{ ((RC != 0)) && grep -qF -- "--migrate-image 'ghcr.io/example/envoy:latest' is not an image reference with its sha256 digest" "$tmp/out"; } ||
+  fail "copy took --migrate-image ghcr.io/example/envoy:latest (exit $RC): $(cat "$tmp/out")"
 [ "$(cat "$fake/runner-starts" 2>/dev/null || true)" = "$runner_starts" ] ||
   fail "a refused --title-check-accept or --index-allowance started a runner step: $(cat "$fake/runner-starts")"
 [ ! -s "$fake/guard-runs" ] || fail "a refused copy ran a target guard"
@@ -4723,8 +4726,8 @@ grep -qE 'delete deployment dispatch-rank service dispatch-rank dispatch-rank-pp
   fail "copy's runner jobs did not run in order: $(grep -oE '^copy-[a-z-]+ sh -c' "$fake/runner-starts" | awk '{print $1}' | paste -sd, -)"
 grep -qE "/work/loadgen copy -target cloudsql .* -multiple 10 -private-projects ACME,BETA -out /work/copy -copy-id $run -recovery-point $copy_recovery -build-start $copy_build_start( |$)" "$fake/runner-starts" ||
   fail "the multiply call lacks -multiple 10 -private-projects ACME,BETA -out /work/copy -copy-id $run -recovery-point and -build-start: $(grep -- /work/loadgen "$fake/runner-starts")"
-grep -qE "/work/loadgen copy -target cloudsql .* -build-start $copy_build_start -title-check-accept session_titles\.title,loadtest_restore\.source\.record -index-allowance 12h( |$)" "$fake/runner-starts" ||
-  fail "the multiply call does not carry -title-check-accept session_titles.title,loadtest_restore.source.record and -index-allowance 12h after -build-start: $(grep -- /work/loadgen "$fake/runner-starts")"
+grep -qE "/work/loadgen copy -target cloudsql .* -build-start $copy_build_start -title-check-accept session_titles\.title,loadtest_restore\.source\.record -index-allowance 12h -server-commit [0-9a-f]{40}( |$)" "$fake/runner-starts" ||
+  fail "the multiply call does not carry -title-check-accept session_titles.title,loadtest_restore.source.record -index-allowance 12h and -server-commit after -build-start: $(grep -- /work/loadgen "$fake/runner-starts")"
 [ "$(grep -c -- '-title-check-accept' "$fake/runner-starts")" = 1 ] ||
   fail "a call other than the multiply carries -title-check-accept: $(grep -- -title-check-accept "$fake/runner-starts")"
 grep -qxF 'cluster.sh: copy: multiplying the copy (-multiple 10, private projects: 2)' "$tmp/out" ||
@@ -4786,7 +4789,7 @@ run_cluster copy --namespace "$ns" "${copy_args[@]}"
 ! grep -q -- '-end-by' "$fake/runner-starts" || fail "a copy in no run-job Job passed the multiply -end-by: $(grep -- -end-by "$fake/runner-starts")"
 kubectl_lines=$(wc -l <"$fake/kubectl.log")
 started=$EPOCHSECONDS
-LOADTEST_JOB_DEADLINE_SECONDS=172800 run_cluster copy --namespace "$ns" "${copy_args[@]}" --resume --migrate-deadline 21600
+LOADTEST_JOB_DEADLINE_SECONDS=172800 run_cluster copy --namespace "$ns" "${copy_args[@]}" --resume --migrate-deadline 21600 --migrate-image "ghcr.io/example/envoy@sha256:$(printf 'e%.0s' {1..64})"
 ended=$EPOCHSECONDS
 ((RC == 0)) || fail "copy --resume exited $RC: $(cat "$tmp/out")"
 end_by=$(grep -oE -- '-end-by [0-9TZ:-]+' "$fake/runner-starts" | tail -n 1 | cut -d' ' -f2) || end_by=""
@@ -4798,6 +4801,9 @@ first_scale=$(tail -n +"$((kubectl_lines + 1))" "$fake/kubectl.log" | grep -oE '
 [ "$first_scale" = "scale deployment dispatch --replicas 0" ] ||
   fail "copy --resume's first scale of the copy's Dispatch is '$first_scale', not to 0 before the multiply"
 grep -qF "step 2 is skipped" "$tmp/out" || fail "copy --resume did not skip the source's ranking: $(cat "$tmp/out")"
+doc_of Job migrate-dispatch "$fake/jobs.yaml" | grep -qF "image: ghcr.io/example/envoy@sha256:eeee" ||
+  fail "copy --migrate-image did not give the migrate Job that image: $(doc_of Job migrate-dispatch "$fake/jobs.yaml" | grep image:)"
+! doc_of Deployment dispatch | grep -qF "envoy@sha256:eeee" || fail "copy --migrate-image gave the server that image too"
 [ "$(grep -c -- '-rank -rank-side clone' "$fake/rank-clone-runs")" = 1 ] || fail "copy --resume ranked the source again: $(cat "$fake/rank-clone-runs")"
 [ "$(grep -c '^copy-rank-make ' "$fake/runner-starts")" = 1 ] || fail "copy --resume made the ranking copy again"
 [ "$(grep -c '^copy-multiply ' "$fake/runner-starts")" = 2 ] || fail "copy --resume did not run the multiply again"

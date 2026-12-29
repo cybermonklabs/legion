@@ -331,7 +331,7 @@ func TestJudgeInputCarriesTheCopysSectionsIntoTheReport(t *testing.T) {
 			"| CI intake | messages | inactive | inactive | inactive: the CI lane serves no event evidence |",
 			"| CI verify | requests | 1 | inactive | the keys verify.*.*.*.* and read.*.*.*.* of bucket ENVOY_CI_STATE; at the window's end, inactive: the CI lane serves event evidence |",
 			"Not counted, as out of R20:", "| registry prune | it deletes rows of processes that ended, which the copy's load does not make |",
-			"One-source seed: stopped inside comment at the copy's snapshot; the copy read 1234 sources of its tail at multiple 10, reading work the run's seed did not do."},
+			"One-source seed: stopped inside comment at the copy's snapshot; the copy ran it to its end over the snapshot's sources, 1234 of them, before the multiply to 10, reading work the run's seed did not do."},
 		"5xx and resets by minute": {"| 2026-12-01T12:00:00Z | 41 | 0 | 0 | 0 |", "| 2026-12-01T12:01:00Z | 40 | 3 | 2 | 1 |"},
 		"Rollout":                  {"Migrate Job migrate-dispatch-loadtest completed at 2026-12-01T12:15:00Z.", "| dispatch-8a1b-fghij | dispatch | tobuild | 2026-12-01T12:15:10Z | 2026-12-01T12:15:40Z | — |"},
 		"Stand-ins": {"| merge_window | drawn from a sample: p50 0.84 s, p95 2.1 s | 1204 answers of 2026-11-30, from the merge-window worker's request lines | pass: ",

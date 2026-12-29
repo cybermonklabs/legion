@@ -304,7 +304,7 @@ var copyRules = map[string]copyTableRule{
 
 	"text_trees": {
 		Table: copyRuleCache,
-		Why:   "content-keyed display tree cache with no project/issue key; emptied by the copy and rebuilt on read from stored text",
+		Why:   "content-keyed display tree cache with no project/issue key; emptied after the multiply, then written for every text of the copy with the server's own fill (writeTrees), whose one worker the window would otherwise wait for",
 	},
 	"search_term_stats": {
 		Table: copyRuleCache,
@@ -452,19 +452,16 @@ var copyRules = map[string]copyTableRule{
 			"seed moves (refs.SeedOneSourceBatch); kept as the clone holds them, since an emptied cursor leaves the seed no kind to read, and a cursor " +
 			"moved back reads again the sources whose rows of refs_one_source_seed_owed a complete index has since cleared " +
 			"(refs.settleRelayedFormsStatement), and owes them again. At a multiple above one, a replica's id does not sort beside its source's, so " +
-			"no cursor of a kind the seed stopped inside stands at one place for the sources and their replicas: before the first replica, the copy " +
-			"runs the seed over the clone's sources to that kind's end (copyMultiplier.finishSeededKind), reading with no dashboard origin, as the run's " +
-			"server reads production's texts, since its one origin is the copy's Service and no text of production links to it. The run's seed then " +
-			"starts at the next kind, which it reads whole, replicas included, and each replica of the finished kinds owes what its source owes " +
-			"(refs_one_source_seed_owed)",
+			"no cursor of a kind stands at one place for the sources and their replicas: before the first replica, the copy runs the seed over the clone's " +
+			"sources to the end of every kind (copyMultiplier.finishSeed), reading with no dashboard origin, as the run's server reads production's texts, " +
+			"since its one origin is the copy's Service and no text of production links to it. The run's seed then has nothing to read, as production's has " +
+			"not, and each replica owes what its source owes (refs_one_source_seed_owed)",
 	},
 	"suggestion_outcome_cursor": {
 		Table: copyRuleGlobal,
 		Why: "the suggestion outcome sweep's one cursor row (migration 0154), which only that migration " +
-			"inserts and each pass reads for update (api.RunSuggestionOutcomeSweep); kept, with its " +
-			"event_id set null by the numbers step, so the sweep's first pass on the copy judges every " +
-			"pending suggestion once and starts at the safe horizon, where the clone's cursor would read " +
-			"every replica's events as new",
+			"inserts and each pass reads for update (api.RunSuggestionOutcomeSweep); kept, and moved to the copy's newest " +
+			"event (copySettledCursors), since the clone's would have the sweep read every replica's events as new",
 	},
 	"podview_metric_refreshes": {
 		Table:        copyRuleGlobal,
@@ -755,7 +752,7 @@ var copyRules = map[string]copyTableRule{
 	},
 	"text_tree_rebuild": {
 		Table: copyRuleOmit,
-		Why:   "one-time backfill marker of text_trees, which the copy empties; reset so the server's fill (texttreefill) rebuilds it",
+		Why:   "the display tree fill's cursor for each parser version; emptied with text_trees, then written done by the copy once every text has its tree (writeTrees)",
 	},
 	"user_sessions": {
 		Table: copyRuleOmit,
@@ -1146,12 +1143,12 @@ var copyRules = map[string]copyTableRule{
 		Table:         copyRuleGlobal,
 		ProjectKeyCol: "project_key",
 		IDCols:        []string{"computed_build"},
-		Why:           "the Legion facts consumer's record of its last whole read of each project (legionfacts.ComputeProject), kept so the copy's server does not read every project whole again",
+		Why:           "the Legion facts consumer's record of its last whole read of each project (legionfacts.ComputeProject), kept, with the run's server as the build that made it (copySettledBuild), since a server reads a project whole again that another build computed",
 	},
 	"issue_facts_cursor": {
 		Table:        copyRuleGlobal,
 		MetaTextCols: []string{"name"},
-		Why:          "the Legion facts consumer's position in the event log, kept as the clone holds it; the replicas' events stand past it, so the consumer reads them as it reads new events",
+		Why:          "the Legion facts consumer's position in each feed, kept and moved to the copy's newest row of the feed (copySettledCursors), since the clone's would have the consumer read every replica's rows as new ones",
 	},
 	"project_controllers": {
 		Table:         copyRuleGlobal,
@@ -2453,17 +2450,17 @@ var copyRules = map[string]copyTableRule{
 		Why:   "request keys: the write id of each committed write; the copy's writes make their own",
 	},
 	"artifact_retirements": {
-		Table: copyRuleOmit,
-		Why:   "the retirement worker's record of the room updates and versions it retired of each document; the copy reseeds the rooms it remaps (docs.CopySeedUpdate), so a clone row would name updates those rooms do not hold, and the worker records the copy's own",
+		Table:    copyRuleReplicate,
+		UUIDCols: []string{"artifact_id"},
+		PKCols:   []string{"artifact_id"},
+		Why: "when each document was retired, and the newest version and room update it held then; the graph's sweep owes a retired document again whose " +
+			"versions or updates run past these, and the copy writes a room of its own for a replica, so the copy names both again after the multiply (settleDocuments)",
 	},
 	"artifact_version_counts": {
 		Table: copyRuleOmit,
-		Why: "each document's kept count of its versions (migration 20261203071000), which artifact_versions' " +
-			"triggers (20261203071001) keep; emptied by the copy after the multiply and rebuilt, one row per " +
-			"artifact of the multiplied tables, by the server's boot fill (store.FillVersionCounts) before it " +
-			"listens. A reader counts an artifact that has no row with count(*) (model.KeptVersionCount), so " +
-			"no answer moves while the table is empty. A replicated row would collide with the row that each " +
-			"replica's first version write stores through those triggers",
+		Why: "each document's kept count of its versions (migration 20261203071000), which artifact_versions' triggers (20261203071001) keep and the " +
+			"multiply pauses; emptied after the multiply and counted again in one statement (settleDocuments), where the server's boot fill " +
+			"(store.FillVersionCounts) would read each document by itself before it listens",
 	},
 	"ask_rewrites": {
 		Table: copyRuleOmit,
@@ -2518,8 +2515,8 @@ var copyRules = map[string]copyTableRule{
 		Table: copyRuleOwed,
 		Why: "the one source seed's queue (migration 20261224033128): each text stored before the one source rule whose edges the rule moves, which only the forms " +
 			"duty's seed writes (refs.SeedOneSourceBatch) and its drain takes only once the seed is finished (docs.Service.oneSourcePass); the seed reads no " +
-			"source behind its cursor again (refs_one_source_seed_cursor). At a multiple above one, the copy's run of the seed to the end of a kind it " +
-			"stopped inside saves the rows it owes beside the snapshot's, owed at the clone's recovery point (copyMultiplier.finishSeededKind)" + copyOwedWhy,
+			"source behind its cursor again (refs_one_source_seed_cursor). At a multiple above one, the copy's run of the seed to its end " +
+			"saves the rows it owes beside the snapshot's, owed at the clone's recovery point (copyMultiplier.finishSeed)" + copyOwedWhy,
 	},
 	"file_text": {
 		Table: copyRuleOmit,
@@ -2546,8 +2543,13 @@ var copyRules = map[string]copyTableRule{
 			"copy omits push_subscriptions, so it owes no delivery",
 	},
 	"search_text_versions_spec": {
-		Table: copyRuleOmit,
-		Why:   "the keyword fill's record of the spec vector each indexed spec holds; the copy resets the keyword fill (search_text_versions_fill), which writes it again",
+		Table:        copyRuleReplicate,
+		IDCols:       []string{"id"},
+		MetaTextCols: []string{"spec_vector"},
+		KeptCols:     map[string]copyKeptField{"fill_token": {Why: "the token of the keyword fill's one cursor row, which the copy keeps (search_text_versions_fill): a mark counts only under it"}},
+		PKCols:       []string{"id", "event_seq"},
+		Why: "which issue versions of search_text_versions hold their spec's words without positions; a replica's row is narrowed as its source's is " +
+			"(copyKeywordVectorSQL) and marked so, or textversions would narrow each again during the window",
 	},
 	"server_process_excerpts_owed_by_document": {
 		Table: copyRuleOmit,

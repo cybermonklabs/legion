@@ -378,7 +378,7 @@
 #   cluster.sh copy --namespace NS --private-projects KEYS|none
 #                   [--multiple M | --baseline-documents N --baseline-comments N --baseline-asks N]
 #                   [--recovery-point RFC3339-UTC [--build-start RFC3339-UTC]] [--resume] [--mix FILE]
-#                   [--title-check-accept LIST] [--index-allowance DURATION]
+#                   [--title-check-accept LIST] [--index-allowance DURATION] [--migrate-image REF@sha256:DIGEST]
 #       Makes production's data at a multiple on the run's database -- the copy's Postgres pod,
 #       which restore loaded, or the database outside the pod that up named -- and ranks both the
 #       source and the copy, in five steps, every loadgen step run in the runner pod, which
@@ -429,9 +429,12 @@
 #       entries, each a column the multiply's title check named, holding a person's own public
 #       text, which a resumed copy then goes on past (README.md, the title check); any other value,
 #       '*' among them, is refused by name before any step. --index-allowance DURATION (such as
-#       12h) is the time the multiply's index builds after its last replica may take together, which
-#       its check against the Job's deadline adds to the replicas left; without it the check leaves
-#       the builds out. The runner leaves copy.json,
+#       12h) is the time the multiply's work after its last replica may take together (its index
+#       builds, the display trees, search_items and the vacuum), which its check against the Job's
+#       deadline adds to the replicas left; without it the check leaves that work out.
+#       --migrate-image REF@sha256:DIGEST is the image of the migrate Job alone, for a copy whose
+#       tables take that step's reads longer than the server's build allows them; state.json keeps
+#       it (migrate_image), and each Job's record names the image it ran. The runner leaves copy.json,
 #       copy-steps.json, census-<snapshot>.md and the two rankings in its step directory /work/copy;
 #       the Job has no Dispatch credential, so replay-mix writes them to the Job's log rather than uploading
 #       them. --resume skips the source's ranking when it is already in /work/copy and runs the
@@ -3674,7 +3677,7 @@ migrate_probe_result() {
 migrate_job_run() {
   local name=$1 job=migrate-$1 log=$RUN_DIR/logs/migrate-$1.log image values=() text manifest kv deadline seconds body="" cond="" why msg="" seen logs_read=true
   shift
-  image=$(state .images.dispatch) || die "migrate step: reading the run's image from state.json failed"
+  image=$(state '.migrate_image // .images.dispatch') || die "migrate step: reading the run's image from state.json failed"
   seconds=$(state ".migrate_deadline_seconds // $MIGRATE_DEADLINE_SECONDS") || die "migrate step: reading the run's migrate deadline from state.json failed"
   for kv in "$@"; do [[ $kv != ENVOY_IMAGE=* ]] || image=${kv#*=}; done
   MIGRATE_JOB=null MIGRATE_ERROR=""
@@ -3685,7 +3688,7 @@ migrate_job_run() {
   text=$(manifest_values) || die "migrate step: reading state.json's values for the Job $job failed"
   mapfile -t values <<<"$text"
   manifest=$(render_manifest "$MANIFESTS/dispatch-migrate.yaml" "MIGRATE_NAME=$job" "MIGRATE_DEADLINE=$seconds" \
-    "DISPATCH_NAME=$name" "$@" "${values[@]}") ||
+    "DISPATCH_NAME=$name" "ENVOY_IMAGE=$image" "$@" "${values[@]}") ||
     die "migrate step: rendering manifests/dispatch-migrate.yaml for the Job $job failed (above), so no Job was created"
   kube create -f - <<<"$manifest" >/dev/null || die "kubectl could not create the Job $job"
   note "migrate step: the Job $job runs envoy-dispatch migrate of $image, with activeDeadlineSeconds $seconds; no server of it starts until it completes"
@@ -4205,6 +4208,8 @@ copy_run() {
   tail="$(copy_multiple_flags) -private-projects $private -out $COPY_DIR -copy-id $RUN$source_flags$write_targets"
   [ -z "${COPY_TITLE_CHECK_ACCEPT:-}" ] || tail+=" -title-check-accept $COPY_TITLE_CHECK_ACCEPT"
   [ -z "${COPY_INDEX_ALLOWANCE:-}" ] || tail+=" -index-allowance $COPY_INDEX_ALLOWANCE"
+  server=$(state '.dispatch_commit // empty') || die "copy: reading the server's commit from state.json failed"
+  [[ ! $server =~ ^[0-9a-f]{40}$ ]] || tail+=" -server-commit $server"
   if [ -n "$JOB_DEADLINE_SECONDS" ]; then
     [[ $JOB_DEADLINE_SECONDS =~ ^[1-9][0-9]{0,6}$ ]] ||
       die "copy: LOADTEST_JOB_DEADLINE_SECONDS '$JOB_DEADLINE_SECONDS' is not a whole number of seconds: the run-job Job's own deadline"
@@ -7186,7 +7191,7 @@ copy_check_opts() {
     die "$cmd: --title-check-accept '$COPY_TITLE_CHECK_ACCEPT' is not a comma-separated list of table.column or schema.table.column, the columns the copy's title check names; it takes no pattern such as '*'"
   COPY_INDEX_ALLOWANCE=${OPT[index-allowance]:-}
   [ -z "$COPY_INDEX_ALLOWANCE" ] || valid duration "$COPY_INDEX_ALLOWANCE" ||
-    die "$cmd: --index-allowance '$COPY_INDEX_ALLOWANCE' is not a duration such as 12h, 90m or 5400s: the time the multiply's index builds and its write of search_items may take together"
+    die "$cmd: --index-allowance '$COPY_INDEX_ALLOWANCE' is not a duration such as 12h, 90m or 5400s: the time the multiply's work after its last replica may take together: its index builds, the display trees, search_items and the vacuum"
 }
 
 copy_snapshot() {
@@ -7314,11 +7319,13 @@ cmd_restore() {
 }
 
 cmd_copy() {
-  parse "namespace run multiple baseline-documents baseline-comments baseline-asks private-projects recovery-point build-start mix migrate-deadline title-check-accept index-allowance" "resume" "$@"
+  parse "namespace run multiple baseline-documents baseline-comments baseline-asks private-projects recovery-point build-start mix migrate-deadline migrate-image title-check-accept index-allowance" "resume" "$@"
   positional 0 "no positional arguments"
   local private=${OPT[private-projects]:-} resume=false snapshot build_start mix=${OPT[mix]:-} write_from="" write_to=""
   [ -z "${OPT[resume]:-}" ] || resume=true
   copy_check_opts copy false
+  [[ ${OPT[migrate-image]-ghcr.io/x@sha256:$(printf '0%.0s' {1..64})} =~ ^[a-z0-9./_:-]+@sha256:[0-9a-f]{64}$ ]] ||
+    die "copy: --migrate-image '${OPT[migrate-image]}' is not an image reference with its sha256 digest"
   if [ -n "$mix" ]; then
     [ -f "$mix" ] || die "copy: --mix '$mix' is not a file"
     write_from=$(jq -er '.source.from' "$mix") || die "copy: --mix '$mix' holds no source.from"
@@ -7328,6 +7335,11 @@ cmd_copy() {
   fi
   use_run
   require_own_issuer
+  if [ -n "${OPT[migrate-image]:-}" ]; then
+    # shellcheck disable=SC2016 # $i is jq's variable
+    state_set '.migrate_image = $i' --arg i "${OPT[migrate-image]}"
+    note "migrate step: from now on the migrate Job runs ${OPT[migrate-image]} (--migrate-image), and every server $(state .images.dispatch)"
+  fi
   snapshot=$(copy_snapshot copy)
   build_start=$(copy_build_start copy)
   trap pg_log_follow_cancel EXIT

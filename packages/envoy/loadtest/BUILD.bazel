@@ -180,6 +180,7 @@ go_library(
         "copy_search_items.go",
         "copy_steps.go",
         "copy_parallel.go",
+        "copy_settle.go",
         "copy_texts.go",
         "copy_title_check.go",
         "copy_version_forms.go",
@@ -1054,6 +1055,7 @@ go_test(
 
 # gazelle:exclude bootwork_named_test.go
 # gazelle:exclude copy_boot_rows_test.go
+# gazelle:exclude copy_settle_test.go
 # gazelle:exclude copy_multiple_test.go
 # gazelle:exclude dump_write_test.go
 # gazelle:exclude restore_test.go
@@ -1065,6 +1067,7 @@ go_test(
         "bootwork_named_test.go",
         "copy_boot_rows_test.go",
         "copy_multiple_test.go",
+        "copy_settle_test.go",
         "copy_source_test.go",
         "copy_test_target_test.go",
         "dump_write_test.go",

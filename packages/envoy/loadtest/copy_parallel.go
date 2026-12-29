@@ -205,7 +205,7 @@ func (mp *copyMultiplier) writeBulk(ctx context.Context, logger *log.Logger, r i
 }
 
 // writeSharded writes one replica of a table, a transaction for each shard, over up to
-// copyWriteWorkers connections, and records the step once every shard is written.
+// mp.writeWorkers connections, and records the step once every shard is written.
 func (mp *copyMultiplier) writeSharded(ctx context.Context, logger *log.Logger, step, use, name, source string, r int, write func(context.Context, pgx.Tx, *copyShard) error) error {
 	if done, err := mp.progress.done(ctx, step, name, r); err != nil || done {
 		return err
@@ -217,7 +217,7 @@ func (mp *copyMultiplier) writeSharded(ctx context.Context, logger *log.Logger, 
 	began := time.Now()
 	last := func(tx pgx.Tx) error { return write(ctx, tx, nil) }
 	if len(shards) > 1 {
-		if err := inParallel(ctx, copyWriteWorkers, shards, func(ctx context.Context, shard copyShard) error {
+		if err := inParallel(ctx, mp.writeWorkers, shards, func(ctx context.Context, shard copyShard) error {
 			return againAfterDeadlock(func() error {
 				_, err := mp.runStep(ctx, step+" shard", fmt.Sprintf("%s#%d", name, shard.number), r, func(tx pgx.Tx) error {
 					if _, err := tx.Exec(ctx, "set local work_mem = '256MB'"); err != nil {

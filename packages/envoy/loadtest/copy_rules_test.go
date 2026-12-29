@@ -886,7 +886,7 @@ func TestTheCopyLeavesTheOneSourceWorkOwed(t *testing.T) {
 			if !tc.finished {
 				want.Inside, want.Kind = true, "comment"
 				if tc.multiple > 1 {
-					if err := database.Pool.QueryRow(ctx, `select count(*) from comments where id > $1::uuid`, cursor).Scan(&want.TailRead); err != nil {
+					if err := database.Pool.QueryRow(ctx, `select (select count(*) from comments where id > $1::uuid) + (select count(*) from messages) + (select count(*) from artifacts)`, cursor).Scan(&want.TailRead); err != nil {
 						t.Fatal(err)
 					}
 				}
@@ -937,8 +937,11 @@ func TestTheCopyLeavesTheOneSourceWorkOwed(t *testing.T) {
 				if got := owed("refs_one_source_seed_owed"); !slices.Equal(got, source) {
 					t.Errorf("the copy's seed queue holds %v, want the clone's rows %v", got, source)
 				}
-			} else if !finished {
-				t.Errorf("the copy leaves the comments, which the clone's seed stopped inside, unfinished at %q", after)
+			} else {
+				var left int
+				if err := database.Pool.QueryRow(ctx, `select count(*) from refs_one_source_seed_cursor where done_at is null`).Scan(&left); err != nil || left != 0 {
+					t.Errorf("the copy's seed cursor holds %d kinds not finished (%v), want the seed run to its end over the clone's sources", left, err)
+				}
 			}
 			seed()
 			settledRows := withReplicas([]string{"comment " + settled})

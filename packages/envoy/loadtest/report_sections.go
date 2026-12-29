@@ -302,13 +302,16 @@ func oneSourceSeedSentence(s *copyOneSourceSeed) string {
 		return fmt.Sprintf("One-source seed at the copy's snapshot: unknown, since the step's %s records no reading of it.", copyRecordFile)
 	case s.Kind == "":
 		return "One-source seed: finished at the copy's snapshot."
-	case !s.Inside:
-		return fmt.Sprintf("One-source seed: at the start of %s at the copy's snapshot; the run's seed reads it and each kind after it whole, replicas included.", s.Kind)
-	case s.Multiple < 2:
-		return fmt.Sprintf("One-source seed: stopped inside %s at the copy's snapshot; at multiple %d the copy keeps its cursor, and the run's seed reads its tail.", s.Kind, s.Multiple)
 	}
-	return fmt.Sprintf("One-source seed: stopped inside %s at the copy's snapshot; the copy read %d sources of its tail at multiple %d, reading work the run's seed did not do.",
-		s.Kind, s.TailRead, s.Multiple)
+	at := "at the start of"
+	if s.Inside {
+		at = "inside"
+	}
+	if s.Multiple < 2 {
+		return fmt.Sprintf("One-source seed: stopped %s %s at the copy's snapshot; at multiple %d the copy keeps its cursor, and the run's seed reads what is left.", at, s.Kind, s.Multiple)
+	}
+	return fmt.Sprintf("One-source seed: stopped %s %s at the copy's snapshot; the copy ran it to its end over the snapshot's sources, %d of them, before the multiply to %d, reading work the run's seed did not do.",
+		at, s.Kind, s.TailRead, s.Multiple)
 }
 
 func compactionSweepSentence(s *compactionSweepReading) string {
