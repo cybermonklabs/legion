@@ -307,16 +307,18 @@ func TestBiomeFormat(t *testing.T) {
 		}
 	})
 
-	t.Run("refuses extends outside checkout", func(t *testing.T) {
+	t.Run("refuses extends outside checkout via jsonc", func(t *testing.T) {
 		t.Parallel()
+		// biome.jsonc with comments and trailing comma -- the parser must handle JSONC.
 		outsideConfig := `{
+  // biome configuration
   "$schema": "https://biomejs.dev/schemas/2.5.15/schema.json",
-  "extends": ["../../outside.json"],
+  "extends": ["../../outside.json",], // trailing comma
   "formatter": { "enabled": true }
 }
 `
 		dir := testrepo.Init(t, map[string]string{
-			"biome.json":   outsideConfig,
+			"biome.jsonc":  outsideConfig,
 			"src/hello.ts": unformattedFile(),
 		})
 		ctx := testrepo.Context(context.Background())
@@ -326,13 +328,13 @@ func TestBiomeFormat(t *testing.T) {
 		}
 		base := testrepo.Git(t, dir, "rev-parse", "HEAD")
 		m := manifest.Manifest{
-			ID:          "20261228000007-biome-extends",
-			Kind:        manifest.FileRename,
-			Sources:     []string{"src"},
+			ID:           "20261228000007-biome-extends",
+			Kind:         manifest.FileRename,
+			Sources:      []string{"src"},
 			Destinations: []string{"lib"},
-			BiomeFormat: true,
-			Reads:       []string{"src/**"},
-			Writes:      []string{"src", "lib"},
+			BiomeFormat:  true,
+			Reads:        []string{"src/**"},
+			Writes:       []string{"src", "lib"},
 		}
 		_, err = transform.Apply(ctx, r, base+"^{tree}", m)
 		if err == nil {
@@ -340,6 +342,125 @@ func TestBiomeFormat(t *testing.T) {
 		}
 		if !strings.Contains(err.Error(), "outside the checkout") {
 			t.Fatalf("error should mention outside the checkout: %v", err)
+		}
+	})
+
+	t.Run("refuses absolute extends path", func(t *testing.T) {
+		t.Parallel()
+		absConfig := `{
+  "$schema": "https://biomejs.dev/schemas/2.5.15/schema.json",
+  "extends": ["/etc/biome-shared.json"],
+  "formatter": { "enabled": true }
+}
+`
+		dir := testrepo.Init(t, map[string]string{
+			"biome.json":   absConfig,
+			"src/hello.ts": unformattedFile(),
+		})
+		ctx := testrepo.Context(context.Background())
+		r, err := gitx.Open(ctx, dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		base := testrepo.Git(t, dir, "rev-parse", "HEAD")
+		m := manifest.Manifest{
+			ID:           "20261228000009-biome-abs-extends",
+			Kind:         manifest.FileRename,
+			Sources:      []string{"src"},
+			Destinations: []string{"lib"},
+			BiomeFormat:  true,
+			Reads:        []string{"src/**"},
+			Writes:       []string{"src", "lib"},
+		}
+		_, err = transform.Apply(ctx, r, base+"^{tree}", m)
+		if err == nil {
+			t.Fatal("expected an error for absolute extends path, got nil")
+		}
+		if !strings.Contains(err.Error(), "absolute path") {
+			t.Fatalf("error should mention absolute path: %v", err)
+		}
+	})
+
+	t.Run("refuses extends target that is a symlink outside", func(t *testing.T) {
+		t.Parallel()
+		// biome.json extends ./other.json, which is a symlink to outside the checkout.
+		linkConfig := `{
+  "$schema": "https://biomejs.dev/schemas/2.5.15/schema.json",
+  "extends": ["./other.json"],
+  "formatter": { "enabled": true }
+}
+`
+		dir := testrepo.Init(t, map[string]string{
+			"biome.json":   linkConfig,
+			"src/hello.ts": unformattedFile(),
+		})
+		// Replace other.json with a symlink to outside.
+		otherPath := filepath.Join(dir, "other.json")
+		if err := os.Symlink("/etc/hostname", otherPath); err != nil {
+			t.Fatal(err)
+		}
+		testrepo.Git(t, dir, "add", "-A")
+		testrepo.Git(t, dir, "commit", "-q", "--no-verify", "-m", "symlink extends target")
+		ctx := testrepo.Context(context.Background())
+		r, err := gitx.Open(ctx, dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		base := testrepo.Git(t, dir, "rev-parse", "HEAD")
+		m := manifest.Manifest{
+			ID:           "20261228000010-biome-link-extends",
+			Kind:         manifest.FileRename,
+			Sources:      []string{"src"},
+			Destinations: []string{"lib"},
+			BiomeFormat:  true,
+			Reads:        []string{"src/**"},
+			Writes:       []string{"src", "lib"},
+		}
+		_, err = transform.Apply(ctx, r, base+"^{tree}", m)
+		if err == nil {
+			t.Fatal("expected an error for symlink extends target, got nil")
+		}
+		if !strings.Contains(err.Error(), "symbolic link") {
+			t.Fatalf("error should mention symbolic link: %v", err)
+		}
+	})
+
+	t.Run("accepts valid in-tree extends", func(t *testing.T) {
+		t.Parallel()
+		baseConfig := `{
+  "$schema": "https://biomejs.dev/schemas/2.5.15/schema.json",
+  "extends": ["./shared/base.json"],
+  "formatter": { "enabled": true, "indentStyle": "space", "indentWidth": 2 }
+}
+`
+		sharedConfig := `{
+  "linter": { "enabled": false }
+}
+`
+		dir := testrepo.Init(t, map[string]string{
+			"biome.json":        baseConfig,
+			"shared/base.json":  sharedConfig,
+			"src/hello.ts":      unformattedFile(),
+		})
+		ctx := testrepo.Context(context.Background())
+		r, err := gitx.Open(ctx, dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		base := testrepo.Git(t, dir, "rev-parse", "HEAD")
+		m := manifest.Manifest{
+			ID:           "20261228000011-biome-valid-extends",
+			Kind:         manifest.FileRename,
+			Sources:      []string{"src"},
+			Destinations: []string{"lib"},
+			BiomeFormat:  true,
+			Reads:        []string{"src/**"},
+			Writes:       []string{"src", "lib"},
+		}
+		tree := testrepo.MoveTree(t, r, base+"^{tree}", m)
+		got := testrepo.Show(t, dir, tree, "lib/hello.ts")
+		if want := showContent(formattedFile()); got != want {
+			t.Errorf("biome_format did not format with valid extends:\ngot:  %q\nwant: %q", got, want)
 		}
 	})
 
@@ -356,13 +477,13 @@ func TestBiomeFormat(t *testing.T) {
 		}
 		base := testrepo.Git(t, dir, "rev-parse", "HEAD")
 		m := manifest.Manifest{
-			ID:          "20261228000008-biome-dash",
-			Kind:        manifest.FileRename,
-			Sources:     []string{"src"},
+			ID:           "20261228000008-biome-dash",
+			Kind:         manifest.FileRename,
+			Sources:      []string{"src"},
 			Destinations: []string{"lib"},
-			BiomeFormat: true,
-			Reads:       []string{"src/**"},
-			Writes:      []string{"src", "lib"},
+			BiomeFormat:  true,
+			Reads:        []string{"src/**"},
+			Writes:       []string{"src", "lib"},
 		}
 		tree := testrepo.MoveTree(t, r, base+"^{tree}", m)
 		got := testrepo.Show(t, dir, tree, "lib/-dash-file.ts")

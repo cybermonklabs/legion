@@ -141,28 +141,123 @@ func checkBiomeConfig(scratch string) error {
 }
 
 func checkBiomeExtends(cleanRoot, root, configPath string, data []byte) error {
-	var config struct {
-		Extends json.RawMessage `json:"extends"`
+	paths, err := parseBiomeExtends(data)
+	if err != nil {
+		// A config we cannot parse might contain extends we cannot check.
+		// Refuse it rather than failing open.
+		rel, _ := filepath.Rel(root, configPath)
+		return fmt.Errorf("biome_format: cannot parse %s to check extends: %w", rel, err)
 	}
-	if err := json.Unmarshal(data, &config); err != nil || len(config.Extends) == 0 {
-		return nil
-	}
-	var paths []string
-	var single string
-	if json.Unmarshal(config.Extends, &single) == nil {
-		paths = []string{single}
-	} else if json.Unmarshal(config.Extends, &paths) != nil {
+	if len(paths) == 0 {
 		return nil
 	}
 	dir := filepath.Dir(configPath)
 	for _, p := range paths {
-		resolved := filepath.Clean(filepath.Join(dir, filepath.FromSlash(p)))
+		native := filepath.FromSlash(p)
+		if filepath.IsAbs(native) {
+			rel, _ := filepath.Rel(root, configPath)
+			return fmt.Errorf("biome_format: %s extends %q, which is an absolute path", rel, p)
+		}
+		resolved := filepath.Clean(filepath.Join(dir, native))
 		if !strings.HasPrefix(resolved, cleanRoot) && resolved != filepath.Clean(root) {
 			rel, _ := filepath.Rel(root, configPath)
 			return fmt.Errorf("biome_format: %s extends %q, which resolves outside the checkout", rel, p)
 		}
+		real, err := filepath.EvalSymlinks(resolved)
+		if err == nil && real != resolved {
+			cleanReal := filepath.Clean(real)
+			if !strings.HasPrefix(cleanReal, cleanRoot) && cleanReal != filepath.Clean(root) {
+				rel, _ := filepath.Rel(root, configPath)
+				return fmt.Errorf("biome_format: %s extends %q, which is a symbolic link to %s outside the checkout", rel, p, cleanReal)
+			}
+		}
 	}
 	return nil
+}
+
+// parseBiomeExtends extracts the extends paths from biome.json or biome.jsonc
+// content.  JSONC allows // and /* */ comments and trailing commas; this
+// function strips them before standard JSON parsing.
+func parseBiomeExtends(data []byte) ([]string, error) {
+	stripped := stripJSONC(data)
+	var config struct {
+		Extends json.RawMessage `json:"extends"`
+	}
+	if err := json.Unmarshal(stripped, &config); err != nil || len(config.Extends) == 0 {
+		return nil, err
+	}
+	var paths []string
+	var single string
+	if json.Unmarshal(config.Extends, &single) == nil {
+		return []string{single}, nil
+	}
+	if json.Unmarshal(config.Extends, &paths) == nil {
+		return paths, nil
+	}
+	return nil, nil
+}
+
+// stripJSONC removes single-line (//) and block (/* */) comments and trailing
+// commas before ] or } from JSONC input, producing valid JSON.  It respects
+// string boundaries so that comment markers inside strings are preserved.
+func stripJSONC(data []byte) []byte {
+	var out []byte
+	i := 0
+	for i < len(data) {
+		switch {
+		case data[i] == '"':
+			// Copy the whole string literal, including escapes.
+			out = append(out, '"')
+			i++
+			for i < len(data) {
+				if data[i] == '\\' && i+1 < len(data) {
+					out = append(out, data[i], data[i+1])
+					i += 2
+				} else if data[i] == '"' {
+					out = append(out, '"')
+					i++
+					break
+				} else {
+					out = append(out, data[i])
+					i++
+				}
+			}
+		case i+1 < len(data) && data[i] == '/' && data[i+1] == '/':
+			// Single-line comment: skip to end of line.
+			i += 2
+			for i < len(data) && data[i] != '\n' {
+				i++
+			}
+		case i+1 < len(data) && data[i] == '/' && data[i+1] == '*':
+			// Block comment: skip to closing */.
+			i += 2
+			for i+1 < len(data) && !(data[i] == '*' && data[i+1] == '/') {
+				i++
+			}
+			if i+1 < len(data) {
+				i += 2
+			}
+		default:
+			out = append(out, data[i])
+			i++
+		}
+	}
+	// Remove trailing commas before ] or }.
+	var clean []byte
+	for j := 0; j < len(out); j++ {
+		if out[j] == ',' {
+			// Look ahead past whitespace for ] or }.
+			k := j + 1
+			for k < len(out) && (out[k] == ' ' || out[k] == '\t' || out[k] == '\n' || out[k] == '\r') {
+				k++
+			}
+			if k < len(out) && (out[k] == ']' || out[k] == '}') {
+				continue // skip the trailing comma
+			}
+		}
+		clean = append(clean, out[j])
+	}
+	return clean
 }
 
 func runBiome(ctx context.Context, biome, dir string, files []string) error {

@@ -328,6 +328,9 @@ bun_install(
     platform_binary = {
         "biome": "node_modules/@biomejs/cli-linux-{arch}/biome",
     },
+    resolve_from = {
+        "node_modules/@biomejs/cli-linux-{arch}/biome": "@biomejs/biome",
+    },
 )
 
 bun_install(

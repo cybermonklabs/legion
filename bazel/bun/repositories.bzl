@@ -216,15 +216,42 @@ def _bun_install_impl(rctx):
     for name, template in rctx.attr.platform_binary.items():
         if not npm_arch:
             fail("bun_install: no npm arch mapping for %s; cannot resolve platform_binary %s" % (rctx.os.arch, name))
-        source = rctx.path(template.replace("{arch}", npm_arch))
+        source_path = template.replace("{arch}", npm_arch)
+        source = rctx.path(source_path)
         if not source.exists:
-            fail(
-                "bun_install: platform binary %s not found at %s (template %s, arch %s)" %
-                (name, source, template, npm_arch),
+            # Try resolve_from, keyed by either the template or the expanded path.
+            parent = rctx.attr.resolve_from.get(template, rctx.attr.resolve_from.get(source_path, ""))
+            if not parent:
+                fail(
+                    "bun_install: platform binary %s not found at %s (template %s, arch %s) " +
+                    "and no resolve_from entry for it" % (name, source, template, npm_arch),
+                )
+            parts = source_path.split("/")
+            if len(parts) < 3 or parts[0] != "node_modules":
+                fail("resolve_from entry must be a node_modules path: " + source_path)
+            mod = "/".join(parts[1:])
+            resolve = rctx.execute(
+                [
+                    rctx.path(rctx.attr.bun),
+                    "-e",
+                    "const p=require('path');" +
+                    "const ctx=p.dirname(require.resolve('" + parent + "/package.json'));" +
+                    "console.log(require.resolve('" + mod + "',{paths:[ctx]}))",
+                ],
+                timeout = 30,
+                quiet = False,
+                environment = environment,
             )
+            resolved = resolve.stdout.strip()
+            if resolve.return_code != 0 or not resolved:
+                fail(
+                    "bun_install: platform binary %s not found at %s " +
+                    "(resolved from %s):\n%s%s" % (name, source_path, parent, resolve.stdout, resolve.stderr),
+                )
+            source = rctx.path(resolved)
         cp = rctx.execute(["cp", "-L", str(source), name])
         if cp.return_code != 0:
-            fail("bun_install: failed to stage platform binary %s: %s" % (name, cp.stdout + cp.stderr))
+            fail("bun_install: failed to stage platform binary %s from %s:\n%s%s" % (name, source, cp.stdout, cp.stderr))
         rctx.execute(["chmod", "+x", name])
         exported.append(name)
     rctx.file(
