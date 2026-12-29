@@ -270,7 +270,7 @@ func (s *Service) followVersion(ctx context.Context, tx pgx.Tx, latest ClosedIss
 	if err != nil || newest == nil || newest.State != "approved" || newest.Version >= latest.version.Number {
 		return err
 	}
-	tree, err := storedVersionTree(ctx, tx, latest.artifactID, latest.stored)
+	tree, err := latest.stored.Tree()
 	if err != nil {
 		return skipUnreadableVersion(s.logger, latest.artifactID, latest.version.Number, err)
 	}

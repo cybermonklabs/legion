@@ -208,23 +208,22 @@ func TestOnlyASettlementsVersionKeepsAnApprovalRequestWithThePerson(t *testing.T
 	for _, test := range []struct {
 		name      string
 		spec      string
-		write     func(t *testing.T, c reopenCarryCase, namedText string) (text string)
+		write     func(t *testing.T, c reopenCarryCase)
 		keepsTurn bool
 	}{
 		{
 			name: "a person's named version",
 			spec: "Context\n",
-			write: func(t *testing.T, c reopenCarryCase, namedText string) string {
+			write: func(t *testing.T, c reopenCarryCase) {
 				if named := dispatchRequest(t, c.handler, http.MethodPost, "/api/v1/artifacts/"+c.spec+"/versions", map[string]any{"summary": "checkpoint while reviewing"}, "alice"); named.Code != http.StatusCreated {
 					t.Fatalf("name a version: status=%d body=%s", named.Code, named.Body.String())
 				}
-				return namedText
 			},
 		},
 		{
 			name: "an upload of the unchanged text",
 			spec: "Context\n",
-			write: func(t *testing.T, c reopenCarryCase, namedText string) string {
+			write: func(t *testing.T, c reopenCarryCase) {
 				_, text := documentTexts(t, c.handler, c.spec)
 				if text == "" {
 					t.Fatal("the spec's latest version reads no text to upload again")
@@ -235,37 +234,19 @@ func TestOnlyASettlementsVersionKeepsAnApprovalRequestWithThePerson(t *testing.T
 				}); uploaded.Code != http.StatusCreated {
 					t.Fatalf("upload the spec's text again: status=%d body=%s", uploaded.Code, uploaded.Body.String())
 				}
-				return namedText
 			},
 		},
 		{
 			name:      "a settlement's version after a reopen",
 			spec:      reopenDecisionSpec,
 			keepsTurn: true,
-			write: func(t *testing.T, c reopenCarryCase, namedText string) string {
+			write: func(t *testing.T, c reopenCarryCase) {
 				closeArtifactIssue(t, c.handler, c.issue)
 				c.settle(t, "the closed issue's spec")
 				if reopened := dispatchRequest(t, c.handler, http.MethodPatch, "/api/v1/issues/"+c.issue, map[string]string{"status": "todo"}, "alice"); reopened.Code != http.StatusOK {
 					t.Fatalf("reopen: status=%d body=%s", reopened.Code, reopened.Body.String())
 				}
 				c.settle(t, "the reopened issue's spec")
-				return namedText
-			},
-		},
-		{
-			name:      "a closed issue's version of an answer, as an earlier release stored it",
-			spec:      reopenDecisionSpec,
-			keepsTurn: true,
-			write: func(t *testing.T, c reopenCarryCase, _ string) string {
-				awaitIndexedAskBlock(t, c.handler, c.spec, "reopen-decision", "Ship it?")
-				answerDecisionBlock(t, c.handler, requireBlockAsk(t, c.handler, c.issue, c.spec, "reopen-decision"), "alice", []string{"Yes"}, "Now it is.", nil)
-				c.closeBeforeItSettles(t)
-				stored := storeAsAnEarlierRelease(t, c.database, c.spec, map[string]blockAnswer{"reopen-decision": {selected: "Yes", text: "Now it is."}})
-				c.reopen(t)
-				if documentOwesSettlement(t, c.database, c.spec) {
-					t.Fatal("the reopen left the document owing a settlement: this case is for a version that no later settlement replaces")
-				}
-				return stored
 			},
 		},
 	} {
@@ -283,11 +264,11 @@ func TestOnlyASettlementsVersionKeepsAnApprovalRequestWithThePerson(t *testing.T
 			}
 			seq := latestIssueSeq(t, database, c.issue)
 
-			want := test.write(t, c, namedText)
+			test.write(t, c)
 			_, written := documentTexts(t, handler, c.spec)
 			latest := latestVersion(t, database, c.spec).Number
-			if latest <= named || written != want {
-				t.Fatalf("the spec's latest version is %d reading:\n%s\nwant a version above %d reading:\n%s", latest, written, named, want)
+			if latest <= named || written != namedText {
+				t.Fatalf("the spec's latest version is %d reading:\n%s\nwant a version above %d holding its text:\n%s", latest, written, named, namedText)
 			}
 			moved := readCarriedAsk(t, handler, request.ID)
 			read := readApproval(t, handler, c.spec)
@@ -534,59 +515,6 @@ func (c reopenCarryCase) settle(t *testing.T, what string) {
 		t.Fatalf("settle %s: %v", what, err)
 	}
 	awaitSettled(t, c.database, c.spec)
-}
-
-// The close route settles the issue's documents while the issue is open, and that settlement carries.
-// So the document settles under a close in the database alone, as a closed issue's does.
-func (c reopenCarryCase) closeBeforeItSettles(t *testing.T) {
-	t.Helper()
-	setClosedAt := func(value string) {
-		t.Helper()
-		if _, err := c.database.Pool.Exec(context.Background(), `update issues set closed_at = `+value+` where key = $1`, c.issue); err != nil {
-			t.Fatalf("set the closed_at of %s to %s: %v", c.issue, value, err)
-		}
-	}
-	setClosedAt("now()")
-	c.settle(t, "the closed issue's documents")
-	setClosedAt("null")
-	closeArtifactIssue(t, c.handler, c.issue)
-}
-
-func (c reopenCarryCase) reopen(t *testing.T) {
-	t.Helper()
-	if reopened := dispatchRequest(t, c.handler, http.MethodPatch, "/api/v1/issues/"+c.issue, map[string]string{"status": "todo"}, "alice"); reopened.Code != http.StatusOK {
-		t.Fatalf("reopen: status=%d body=%s", reopened.Code, reopened.Body.String())
-	}
-}
-
-type blockAnswer struct{ selected, text string }
-
-func storeAsAnEarlierRelease(t *testing.T, database *store.Store, artifactID string, answers map[string]blockAnswer) string {
-	t.Helper()
-	tree, err := pmdoc.ParseRendering(versionText(t, database, artifactID, latestVersion(t, database, artifactID).Number))
-	if err != nil {
-		t.Fatalf("read the latest version of %s: %v", artifactID, err)
-	}
-	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-		if !pmdoc.TypeWaitsOnPerson(node.Type) {
-			return true
-		}
-		view, answer := pmdoc.AskOf(node), answers[node.ID()]
-		switch state, _ := view.State(); state {
-		case "":
-			view.SetState(pmdoc.AskStateOpen)
-		case pmdoc.AskStateAnswered:
-			view.SetSelected([]string{answer.selected})
-			view.SetAnswer(answer.text)
-		}
-		return true
-	})
-	markdown, err := pmdoc.Render(tree)
-	if err != nil {
-		t.Fatalf("render the version as an earlier release stored it: %v", err)
-	}
-	storeAsTheLatestVersion(t, database, artifactID, markdown)
-	return markdown
 }
 
 const respellDecisionSpec = "Context\n\n- first\n\n- second\n\n- third\n\n" +

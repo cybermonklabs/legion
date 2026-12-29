@@ -232,11 +232,8 @@ func copiedCarryActors(shown versionAsks, approved *pmdoc.Node) []model.Actor {
 }
 
 func copiedStateChanged(old, current *pmdoc.Node) bool {
-	kept := attributesOf(old)
-	// kept for one release: stored-ask-state
-	withoutUnkeptAskAttributes(kept)
 	for _, key := range pmdoc.ServerAttributesInMarkdown(current.Type) {
-		if !reflect.DeepEqual(kept.Attrs.Block[key], current.Attrs.Block[key]) {
+		if !reflect.DeepEqual(old.Attrs.Block[key], current.Attrs.Block[key]) {
 			return true
 		}
 	}
