@@ -209,7 +209,7 @@ func (r *Reconcile) replayOwedDeliveries(ctx context.Context, settings *Delivery
 			break
 		}
 		readCtx, cancel := context.WithTimeout(ctx, intakeMessageTimeout)
-		replay := withConnectionsWrittenBy(withReceivedAt(withDeliveryID(readCtx, delivery.GUID), delivery.ReceivedAt), delivery.OwedSince)
+		replay := withReceivedAt(withDeliveryID(readCtx, delivery.GUID), delivery.ReceivedAt)
 		err := r.replayOwedDelivery(replay, settings, delivery.Payload, timeline)
 		cancel()
 		retry := errors.Is(err, errTimelineNotStored) || errors.Is(err, ErrHeadNotStored) || errors.Is(err, errMergedHeadCINotKept)

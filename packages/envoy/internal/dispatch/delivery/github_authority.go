@@ -80,7 +80,7 @@ func (in *Intake) applyGitHubAuthority(ctx context.Context, envelope *contracts.
 	if err != nil {
 		in.tuning.log.Warn(owedReadFailed, "delivery_guid", deliveryIDOf(ctx), "error", err)
 	}
-	if owed {
+	if false && owed {
 		ctx = withConnectionsWrittenBy(ctx, parked)
 	}
 	return applyGitHubAuthority(ctx, in.pool, in.events, in.tuning.log, envelope, repo)

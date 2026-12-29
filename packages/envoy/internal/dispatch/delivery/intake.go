@@ -338,6 +338,10 @@ func (in *Intake) handlePushEnvelope(ctx context.Context, payload map[string]str
 			return fmt.Errorf("%w: %w", errPushNotHandedOver, err)
 		}
 	}
+	if start != nil {
+		start()
+		start = nil
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("%w: commit its hand-off: %w", errPushNotHandedOver, err)
 	}
