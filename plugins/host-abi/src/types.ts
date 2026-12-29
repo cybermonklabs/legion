@@ -2,13 +2,6 @@ export const HOST_ABI_MAJOR = 1;
 
 export const HOST_ABI_POINTER_FILENAME = "host-abi.pointer";
 
-export const HOST_ABI_POINTER_PREFIX = "host-abi.";
-export const HOST_ABI_POINTER_SUFFIX = ".pointer";
-
-export function hostAbiPointerFilename(hostPid: number): string {
-  return `${HOST_ABI_POINTER_PREFIX}${hostPid}${HOST_ABI_POINTER_SUFFIX}`;
-}
-
 export type HostAbiErrorCode =
   | "UNKNOWN_SESSION"
   | "MAJOR_MISMATCH"
