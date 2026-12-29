@@ -9,7 +9,7 @@ import {
   useRef,
 } from "react";
 
-import { apiErrorMessage, NETWORK_ERROR_MESSAGE } from "../../api/client";
+import { ApiError, apiErrorMessage, NETWORK_ERROR_MESSAGE } from "../../api/client";
 import { ARM_ON_PRESS, causedByReader, inSightNow, outOfSight } from "../../components/focus-place";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
 import {
@@ -26,16 +26,23 @@ import { focusOnDocument } from "../shell/roving";
 import { conflictWords } from "./conflicts";
 import { discardWrite } from "./discard-write";
 import {
+  endedWithoutVerdict,
   notConfirmedRowNote,
   notSentRowNote,
-  type RowWrite,
   SendInterruptedError,
-  SendStoppedError,
 } from "./keyed-write";
 import { StopTrying } from "./StopTrying";
 import { heldForSignOut, uploadedPercent, waitingToSend } from "./shown-writes";
 import { EVERY_WRITE } from "./write-groups";
-import { ofKind, useWriteSelection, useWrites, type Write, writeDraft } from "./write-store";
+import {
+  ofKind,
+  refusalNote,
+  retryWords,
+  useWriteSelection,
+  useWrites,
+  type Write,
+  writeDraft,
+} from "./write-store";
 import { DISCARD_LABEL } from "./write-words";
 
 function checkingEdit(row: Write): ComposerSend | undefined {
@@ -48,10 +55,16 @@ function checkFailure(refusal: Error): string {
     ? `${KEPT_EDIT_WORDS.readFailed} ${apiErrorMessage(refusal.cause, NETWORK_ERROR_MESSAGE)}`
     : KEPT_EDIT_WORDS.stopped;
 }
-function refusedLine(write: RowWrite, refusal: Error): string {
-  if (refusal instanceof SendInterruptedError) return notSentRowNote(write, refusal);
-  if (refusal instanceof SendStoppedError) return notConfirmedRowNote(write, refusal);
-  return `Not saved: ${write.label} — ${apiErrorMessage(refusal, NETWORK_ERROR_MESSAGE)}`;
+
+function refusedLine(row: Write, refusal: Error): string {
+  if (refusal instanceof SendInterruptedError) return notSentRowNote(row, refusal);
+  const why = refusalNote(row) ?? apiErrorMessage(refusal, NETWORK_ERROR_MESSAGE);
+  if (endedWithoutVerdict(refusal)) {
+    const words = retryWords(row);
+    const lastAnswer = refusal instanceof ApiError && words === undefined ? why : undefined;
+    return notConfirmedRowNote({ ...row, lastAnswer, words }, refusal);
+  }
+  return `Not saved: ${row.label} — ${why}`;
 }
 
 function DraftToCopy({ text }: { text: string }): ReactNode {
