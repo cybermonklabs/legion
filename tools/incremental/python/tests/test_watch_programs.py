@@ -140,7 +140,6 @@ def test_a_look_by_an_entry_of_a_directory_is_a_read(
     place: str, look: str, root: pathlib.Path, stages: Stages
 ) -> None:
     (root / "notes/deep").mkdir()
-    # In the second stage too: Python's code is searched for these looks once in a process.
     for one in stages(*[LISTS.format(place, look)] * 2):
         files = [file for file in one["files"] if file != "notes"]  # which it opens to list it
         assert (files, one["dirs"], one["missed"]) == (["notes/one.txt"], ["notes"], [])

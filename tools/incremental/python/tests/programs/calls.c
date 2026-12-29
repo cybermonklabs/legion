@@ -111,6 +111,7 @@ int main(int count, char **a) {
     else if (IS("open-new")) r = open(p, O_WRONLY | O_CREAT | O_EXCL, 0644);
     else if (IS("open-directory")) r = open(p, O_RDONLY | O_DIRECTORY);
     else if (IS("fopen-append")) r = fopen(p, "a+") ? 0 : -1;
+    else if (IS("fopen-a")) r = fopen(p, "a") ? 0 : -1;
     else if (IS("open64")) r = open64(p, flags, 0644);
     else if (IS("openat")) r = openat(here, p, flags, 0644);
     else if (IS("openat64")) r = openat64(here, p, flags, 0644);
@@ -219,6 +220,7 @@ int main(int count, char **a) {
     else if (IS("syscall-unlinkat")) r = syscall(SYS_unlinkat, here, p, 0);
     else if (IS("syscall-rmdir")) r = syscall(SYS_rmdir, p);
     else if (IS("syscall-link")) r = syscall(SYS_link, p, q);
+    else if (IS("syscall-linkat")) r = syscall(SYS_linkat, here, p, here, q, 0);
     else if (IS("syscall-symlinkat")) r = syscall(SYS_symlinkat, p, here, q);
     else if (IS("syscall-getdents64")) r = entries(p, 1);
     else if (IS("syscall-getpid")) r = syscall(SYS_getpid) == getpid() ? 0 : -1;
