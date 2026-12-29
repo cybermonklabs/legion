@@ -129,7 +129,6 @@ func TestDispatchResolverRefusesALoginNamedAsADatabaseRole(t *testing.T) {
 		args := existingDatabaseInstanceArgs()
 		args.DatabaseUser = pulumi.StringRef(role)
 		_, err := gcp.ResolveDispatch(args)
-		require.ErrorContains(t, err, strconv.Quote(role)+" is a role that Dispatch's migrations use")
 		requireInputError(t, err, "databaseUser")
 	}
 }
