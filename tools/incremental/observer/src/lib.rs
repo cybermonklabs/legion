@@ -92,6 +92,9 @@ pub enum Ask {
     Variable(String),
     /// A fact of the machine: one of [`answer::HOST`].
     Host(String),
+    /// Where a place is, with the empty name for the root: the work named a path below it by a whole path, so a result of
+    /// it holds in that checkout alone. The engine gives the answer.
+    Place(String),
 }
 
 /// What was found.
