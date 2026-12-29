@@ -14,7 +14,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
-	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 )
 
 func answerUnder(tb testing.TB, handler http.Handler, target, encoding string) *httptest.ResponseRecorder {
@@ -432,11 +432,11 @@ func TestAGzippedAnswerWhoseTrailerFailsIsAnEarlyEnd(t *testing.T) {
 		if panicked != http.ErrAbortHandler {
 			t.Errorf("panic = %v, want http.ErrAbortHandler", panicked)
 		}
-		if aborted, ok := horizontest.Field(line, "aborted"); !ok || aborted != "true" {
-			t.Errorf("line %q: aborted=%q (%v), want true", line, aborted, ok)
+		if aborted := accesslogtest.Field(line, "aborted"); aborted != "true" {
+			t.Errorf("line %q: aborted=%q, want true", line, aborted)
 		}
-		if end, ok := horizontest.Field(line, "stream_end"); !ok || end != "write" {
-			t.Errorf("line %q: stream_end=%q (%v), want write", line, end, ok)
+		if end := accesslogtest.Field(line, "stream_end"); end != "write" {
+			t.Errorf("line %q: stream_end=%q, want write", line, end)
 		}
 	})
 
@@ -445,13 +445,13 @@ func TestAGzippedAnswerWhoseTrailerFailsIsAnEarlyEnd(t *testing.T) {
 		if panicked != nil {
 			t.Errorf("panic = %v, want nil (client closed)", panicked)
 		}
-		if status, ok := horizontest.Field(line, "status"); !ok || status != "499" {
-			t.Errorf("line %q: status=%q (%v), want 499", line, status, ok)
+		if status := accesslogtest.Field(line, "status"); status != "499" {
+			t.Errorf("line %q: status=%q, want 499", line, status)
 		}
-		if aborted, ok := horizontest.Field(line, "aborted"); ok {
+		if aborted := accesslogtest.Field(line, "aborted"); aborted != "" {
 			t.Errorf("line %q: unexpected aborted=%q on client close", line, aborted)
 		}
-		if end, ok := horizontest.Field(line, "stream_end"); ok {
+		if end := accesslogtest.Field(line, "stream_end"); end != "" {
 			t.Errorf("line %q: unexpected stream_end=%q on client close", line, end)
 		}
 	})

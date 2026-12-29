@@ -752,12 +752,39 @@ export const STORE_UNCONFIRMED_CAUSE =
 export const KEPT_FORWARD_UNCONFIRMED_CAUSE =
   "The Envoy listener kept this message for the role, and a forward to its holder was not confirmed before the listener dropped it; the message may already have been delivered.";
 
+/**
+ * The cause a send to a role records when Envoy's role service did not say what became of it
+ * (`maybe_stored`): its answer was lost, or the service itself could not tell, so the message may
+ * already have reached the role's holder, as a receipt timeout's recipient may. The dashboard gives
+ * it the receipt timeout's possible-second-delivery warning (`POSSIBLY_DELIVERED_CAUSES`).
+ * Generated into Go as `rolesend.UnconfirmedCause`.
+ *
+ * It is the CAUSE only, as `RECEIPT_TIMEOUT_CAUSE` is.
+ */
+export const ROLE_SEND_UNCONFIRMED_CAUSE =
+  "Envoy did not confirm that it took the message for the role; the message may already have been delivered.";
+
+/**
+ * The cause a send to a role records when Envoy's role service ended it because no session confirmed
+ * the message in time (`ended` with the reason `expired`): an agent can have read the message, and
+ * acted on it, without a receipt. The dashboard gives it the receipt timeout's
+ * possible-second-delivery warning (`POSSIBLY_DELIVERED_CAUSES`). Generated into Go as
+ * `rolesend.UnreadCause`.
+ *
+ * It is the CAUSE only, as `RECEIPT_TIMEOUT_CAUSE` is.
+ */
+export const ROLE_SEND_UNREAD_CAUSE =
+  "Envoy stored the message for the role, and no session confirmed in time that it read it; the message may already have been delivered.";
+
 /** The causes whose send may already have reached the recipient, so that re-sending it in another
- * mode delivers it a second time: the one list the dashboard keys that warning on. */
+ * mode delivers it a second time: the one list the dashboard keys that warning on. Generated into Go
+ * as `rolesend.PossiblyDeliveredCauses`. */
 export const POSSIBLY_DELIVERED_CAUSES: readonly string[] = [
   RECEIPT_TIMEOUT_CAUSE,
   STORE_UNCONFIRMED_CAUSE,
   KEPT_FORWARD_UNCONFIRMED_CAUSE,
+  ROLE_SEND_UNCONFIRMED_CAUSE,
+  ROLE_SEND_UNREAD_CAUSE,
 ];
 
 /** The kinds a search result and a write suggestion are one of. The route table carries `kind`
