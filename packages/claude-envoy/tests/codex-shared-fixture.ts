@@ -171,19 +171,32 @@ async function startSharedAppServer(
         let response: Response
         if (form.get("subject_token") !== machineToken) {
           response = Response.json({ error: "invalid_grant" }, { status: 400 })
-        } else if (
-          session !== podSession &&
-          options.services?.LEGION_CODEX_THREAD_FILE === undefined
-        ) {
-          refusedSessions.push(session)
-          response = unregisteredPodResponse(session ?? "")
-        } else {
-          // When LEGION_CODEX_THREAD_FILE is configured, thread UUIDs exchange
-          // on behalf of the pod session.  The credential authorizes podSession
-          // regardless of which thread proved the machine identity.
+        } else if (session === podSession) {
+          // The pod session exchanges directly.
           tradedSession = podSession!
           if (accessToken === undefined) throw new Error("pod exchange has no access token")
           response = cipherTokenResponse(accessToken, 900, "pod-credential")
+        } else {
+          // A thread UUID exchanges on behalf of the pod only when
+          // it matches the threadId in the current marker file.
+          const markerPath = options.services?.LEGION_CODEX_THREAD_FILE
+          let markerThread: string | undefined
+          if (markerPath !== undefined) {
+            try {
+              const marker = JSON.parse(readFileSync(markerPath, "utf8")) as { threadId?: string }
+              markerThread = marker.threadId
+            } catch {
+              // Marker not yet written or unreadable.
+            }
+          }
+          if (markerThread !== undefined && session === markerThread) {
+            tradedSession = podSession!
+            if (accessToken === undefined) throw new Error("pod exchange has no access token")
+            response = cipherTokenResponse(accessToken, 900, "pod-credential")
+          } else {
+            refusedSessions.push(session)
+            response = unregisteredPodResponse(session ?? "")
+          }
         }
         const body = (await response.clone().json()) as { error_description?: string }
         exchangeResponses.set(session, {

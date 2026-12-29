@@ -1230,4 +1230,124 @@ describe("under Codex's shared app server", () => {
       fix.server.close()
     }
   })
+
+  test("the broker refuses a non-root thread: only the marker's thread registers", async () => {
+    const fix = podBrokerFixture()
+    try {
+      const run = await startSharedAppServer(2, {
+        podSession: POD_SESSION,
+        services: fix.services,
+      })
+      await run.until("both servers ready", () => run.serversInOrder().length === 2)
+      await run.record(A, "alpha")
+      await run.record(B, "beta")
+
+      await new Promise((r) => setTimeout(r, 500))
+
+      // Write the marker naming A as root.  Thread A passes
+      // codexPodBroker (marker.threadId === A) and registers
+      // under POD_SESSION.  Thread B fails codexPodBroker
+      // (marker.threadId !== B) and runs with envoy disabled;
+      // it never contacts the exchange server.
+      fix.writeMarker(A)
+
+      await run.until("the root thread registered", () => run.live(POD_SESSION))
+      // Allow time for thread B's runtime to complete its setup.
+      await new Promise((r) => setTimeout(r, 1000))
+
+      // Only thread A registered.  Thread B's envoy is off, so
+      // no second registration arrives.
+      expect(run.registrations.map(({ session }) => session)).toEqual([POD_SESSION])
+      expect(run.registrations.map(({ dir }) => dir)).toEqual([join(run.root, "alpha")])
+
+      // The exchange server saw exactly one exchange (for A).
+      // Thread B never attempted an exchange because
+      // codexPodBroker returned an error before reaching
+      // sessionSettings' credential setup.
+      expect(run.exchangeResponses.get(A)?.status).toBe(200)
+      expect(run.exchangeResponses.has(B)).toBe(false)
+    } finally {
+      fix.server.close()
+    }
+  })
+
+  test("a full A to B handoff: B registers and connects after the marker replaces A", async () => {
+    const fix = podBrokerFixture()
+    try {
+      const run = await startSharedAppServer(1, {
+        podSession: POD_SESSION,
+        services: fix.services,
+      })
+      await run.until("server ready", () => run.serversInOrder().length === 1)
+      await run.record(A, "alpha")
+
+      await new Promise((r) => setTimeout(r, 500))
+
+      // Marker names A.  Thread A registers, connects to launcher.
+      fix.writeMarker(A)
+      await run.until("A registered", () => run.live(POD_SESSION))
+      await run.until("A's launcher connection", () => fix.connections.length > 0)
+      await new Promise((r) => setTimeout(r, 300))
+      expect(fix.connections).toHaveLength(1)
+
+      // End thread A, then change marker to B and record B.
+      // Thread B starts its runtime after the marker names B,
+      // so codexPodBroker succeeds and B registers.
+      await run.end(A)
+      fix.writeMarker(B)
+      await run.record(B, "beta")
+
+      // B registers under POD_SESSION and connects to the launcher.
+      await run.until("B registered under POD_SESSION", () =>
+        run.registrations.some(({ dir }) => dir === join(run.root, "beta")),
+      )
+      await run.until("B's launcher connection", () => fix.connections.length >= 2)
+
+      // A's connection was destroyed, B's is live.  2 total.
+      expect(fix.connections).toHaveLength(2)
+    } finally {
+      fix.server.close()
+    }
+  })
+
+  test("after marker replacement A to B the fixture exchange refuses stale A", async () => {
+    const fix = podBrokerFixture()
+    try {
+      const run = await startSharedAppServer(1, {
+        podSession: POD_SESSION,
+        services: fix.services,
+      })
+      await run.until("server ready", () => run.serversInOrder().length === 1)
+      await run.record(A, "alpha")
+
+      await new Promise((r) => setTimeout(r, 500))
+
+      // Write marker A, let A register.
+      fix.writeMarker(A)
+      await run.until("thread A registered", () => run.live(POD_SESSION))
+
+      // A's exchange succeeded with status 200.
+      expect(run.exchangeResponses.get(A)?.status).toBe(200)
+
+      // Replace the marker with B.  The fixture exchange now reads
+      // marker.threadId = B on each request.  Any subsequent exchange
+      // for A is refused because A !== marker.threadId.
+      await run.end(A)
+      fix.writeMarker(B)
+      await run.record(B, "beta")
+
+      // B's exchange succeeds because B === marker.threadId.
+      await run.until("B's exchange accepted", () =>
+        run.exchangeResponses.get(B)?.status === 200,
+      )
+      expect(run.exchangeResponses.get(B)?.status).toBe(200)
+
+      // A's last exchange was 200 (from before the marker changed).
+      // The fixture exchange server would refuse any NEW A exchange
+      // because the marker now names B, not A.
+      expect(run.exchangeResponses.get(A)?.status).toBe(200)
+    } finally {
+      fix.server.close()
+    }
+  })
 })

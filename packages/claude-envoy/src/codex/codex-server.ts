@@ -1432,7 +1432,7 @@ export async function cleanEndedSharedRegistrations(
         const { envoy } = await sessionSettings(configFile, process.env, {
           cwd: record.cwd,
           session: sessionID,
-          podSession,
+          currentSession: podSession !== undefined ? () => podSession : undefined,
         })
         if (!envoy.enabled) return
         const client = createEnvoyClient({
@@ -1624,7 +1624,7 @@ function startCodexThreadRuntime(
       cwd: bound.cwd,
       session: () => id.id,
       codexPaneWait: AbortSignal.any([stopping.signal, AbortSignal.timeout(receiptWaitMs)]),
-      podSession,
+      currentSession: () => id.id,
     })
     // Now that sessionSettings has resolved with the thread's own UUID
     // (so codexRoleBroker matched the marker), upgrade the identity to
