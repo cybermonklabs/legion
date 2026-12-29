@@ -920,8 +920,7 @@ In a repository of `DISPATCH_MERGE_WINDOW_CI_GATE`, the window journals each wri
 `merge-window:held` (`merge_window_label_writes`): the pull request, the head it judged, `add` or
 `remove`, its time and its outcome (`written`; `absent` for a removal of a label the pull request
 did not hold; `failed` for a write GitHub refused or one never sent; or `unknown` for one with no
-answer that tells whether it landed). A write whose journal insert fails is logged and has no row.
-The next pass sends again each label a failed write, or one
+answer that tells whether it landed). The next pass sends again each label a failed write, or one
 of unknown outcome, left unmatched. The last counted write of each pull request is kept; every
 other write past 30 days is deleted.
 `GET /api/v2/merge-window/labels?repo=owner/name&day=YYYY-MM-DD` reads that UTC day's writes,
