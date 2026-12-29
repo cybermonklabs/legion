@@ -94,6 +94,7 @@ type ClusteredNatsHubArgs struct {
 	StorageClassName          *string                             `pulumi:"storageClassName,optional"`
 	NatsCpu                   *string                             `pulumi:"natsCpu,optional"`
 	NatsMemory                *string                             `pulumi:"natsMemory,optional"`
+	NatsComputeClassName      *string                             `pulumi:"natsComputeClassName,optional"`
 	PriorityClassName         *string                             `pulumi:"priorityClassName,optional"`
 	ClientNamespaces          []string                            `pulumi:"clientNamespaces"`
 	MonitorNamespaces         []string                            `pulumi:"monitorNamespaces,optional"`
@@ -189,6 +190,7 @@ type clusteredHubSettings struct {
 	notificationsRetention       string
 	size                         clusteredHubSize
 	storageClassName             string
+	natsComputeClassName         string
 	priorityClassName            string
 	clientNamespaces             []string
 	monitorNamespaces            []string
@@ -240,6 +242,7 @@ func clusteredHubSeededInput(args *ClusteredNatsHubArgs) (string, bool) {
 	opt("storageClassName", args.StorageClassName)
 	opt("natsCpu", args.NatsCpu)
 	opt("natsMemory", args.NatsMemory)
+	opt("natsComputeClassName", args.NatsComputeClassName)
 	opt("priorityClassName", args.PriorityClassName)
 	opt("notificationsRetention", args.NotificationsRetention)
 	list("clientNamespaces", args.ClientNamespaces)
@@ -373,6 +376,12 @@ func newClusteredHubSettings(args *ClusteredNatsHubArgs) (clusteredHubSettings, 
 			return clusteredHubSettings{}, core.InputErrorf("storageClassName", "storageClassName %q must be a DNS subdomain, the shape of a StorageClass's name; leave it unset for the cluster's default class", *args.StorageClassName)
 		}
 		s.storageClassName = *args.StorageClassName
+	}
+	if class := args.NatsComputeClassName; class != nil {
+		if !dnsSubdomain(*class) || len(*class) > 63 {
+			return clusteredHubSettings{}, core.InputErrorf("natsComputeClassName", "natsComputeClassName %q must be a DNS subdomain of at most 63 characters, the shape of a ComputeClass's name in a node label; leave it unset for the cluster's default nodes", *class)
+		}
+		s.natsComputeClassName = *class
 	}
 	if s.priorityClassName, err = podPriorityClass("priorityClassName", args.PriorityClassName); err != nil {
 		return clusteredHubSettings{}, err
@@ -572,6 +581,7 @@ func clusteredHubPod(args *ClusteredNatsHubArgs, defaultMemory string) (cpu, mem
 			{name: "the reloader", cpu: clusteredHubReloaderCPU, memory: clusteredHubReloaderMemory},
 			{name: "the exporter", cpu: clusteredHubExporterCPU, memory: clusteredHubExporterMemory},
 		},
+		namedMachines: args.NatsComputeClassName != nil,
 	})
 }
 
