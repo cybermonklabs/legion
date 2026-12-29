@@ -185,6 +185,7 @@ export interface QuotableSelection {
   readonly rect: DOMRect;
   readonly firstLine: DOMRect;
   readonly column: DOMRect;
+  readonly words: Element;
 }
 
 export function quotableSelection(): QuotableSelection | null {
@@ -212,7 +213,7 @@ export function quotableSelection(): QuotableSelection | null {
       const rect = range.getBoundingClientRect();
       const firstLine = [...range.getClientRects()].find((line) => line.width > 0) ?? rect;
       const define = target.define?.();
-      return { blocks, column, define, firstLine, rect, target };
+      return { blocks, column, define, firstLine, rect, target, words: node };
     }
     node = node.parentNode;
   }

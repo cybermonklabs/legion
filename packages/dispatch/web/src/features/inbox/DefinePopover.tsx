@@ -6,6 +6,7 @@ import { Link } from "react-router-dom";
 
 import { api } from "../../api/client";
 import type { Definition } from "../../api/types";
+import { floatLayer } from "../../components/float-layer";
 import { boxInSight } from "../../components/focus-place";
 import { useTooltips } from "../../components/tooltips";
 import { type ModelAidPress, useModelAidMark } from "../../lib/model-aid-mark";
@@ -324,7 +325,8 @@ export function DefinePopover({
   return createPortal(
     <div
       aria-label={`What “${words}” means`}
-      className={`fixed z-50 rounded-xl border p-3 shadow-lg ${tooltips ? `${card} ${borderDefault}` : ON_PAGE.frame}`}
+      // biome-ignore lint/plugin: the panel keeps its 12 px corner; the scale has no such step
+      className={`fixed ${floatLayer("define", range.commonAncestorContainer)} rounded-xl border p-3 shadow-lg ${tooltips ? `${card} ${borderDefault}` : ON_PAGE.frame}`}
       data-define-popover=""
       ref={panelRef}
       role="dialog"
