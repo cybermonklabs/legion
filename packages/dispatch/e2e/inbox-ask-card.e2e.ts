@@ -178,6 +178,63 @@ test("the card head names the issue first, then priority, urgency, status and ac
   }
 });
 
+// SLOW(>=2s): one question seeded, its snooze refused, and the refusal read at 1440 and at 1024.
+test("a refused snooze offers Retry and Discard under the head, over no question and no answer control", async ({
+  page,
+}) => {
+  const { id, key } = await seedQuestion();
+  const reason = "snoozed_until must be in the future, and this deployment refuses a past moment";
+  await page.route(`**/api/v1/me/asks/${id}/snooze`, (route: Route) =>
+    route.fulfill({
+      body: JSON.stringify({ code: "INVALID_SNOOZE", error: reason }),
+      contentType: "application/json",
+      status: 400,
+    })
+  );
+  for (const width of [1440, 1024]) {
+    const at = `at ${width} px`;
+    const card = await openCard(page, width, id);
+    await pickFromList(listTrigger(card, new RegExp(`^Snooze ${key}\\b`)), "Tomorrow");
+
+    const note = card.locator("[data-ask-head-refusal]");
+    const discard = note.getByRole("button", { exact: true, name: "Discard" });
+    await expect(
+      note.getByRole("button", { exact: true, name: "Retry" }),
+      `${at} Retry`
+    ).toBeVisible();
+    await expect(discard, `${at} Discard`).toBeVisible();
+    await expect(note, `${at} the refusal names its reason`).toContainText("snoozed_until");
+
+    const box = await boxOf(note, `${at} the refusal`);
+    const line = await boxOf(card.locator("[data-pane-head-line]"), `${at} the head's first line`);
+    expect(box.top, `${at} the refusal stands under the head`).toBeGreaterThanOrEqual(
+      line.bottom - 1
+    );
+    expect(box.right, `${at} the refusal keeps the head's right edge`).toBeLessThanOrEqual(
+      line.right + 1
+    );
+    expect(line.right - box.right, `${at} the refusal stands at the right`).toBeLessThanOrEqual(24);
+    for (const [what, part] of [
+      ["the question", card.locator("[data-ask-question]")],
+      ["the first answer control", card.locator("[data-ask-option]").first()],
+    ] as const) {
+      const under = await boxOf(part, `${at} ${what}`);
+      const covered =
+        box.left < under.right &&
+        box.right > under.left &&
+        box.top < under.bottom &&
+        box.bottom > under.top;
+      expect(covered, `${at} the refusal covers ${what}`).toBe(false);
+    }
+
+    await discard.click();
+    await expect(
+      note.getByRole("button", { exact: true, name: "Discard" }),
+      `${at} Discard clears the refusal`
+    ).toHaveCount(0);
+  }
+});
+
 // SLOW(>=2s): one question seeded, its card read at first sight and once the page is idle.
 test("the question and its first option stay where they are first drawn once the page's reads land", async ({
   page,

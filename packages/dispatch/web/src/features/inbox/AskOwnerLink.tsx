@@ -61,11 +61,7 @@ export function AskOwnerLink({
             <span className="max-w-full shrink-0 truncate font-semibold" {...timing}>
               {key}
             </span>
-            {title === "" ? null : cardTitle ? (
-              <CardHeaderIssueTitle title={title} />
-            ) : (
-              <StripText>{title}</StripText>
-            )}
+            {title === "" ? null : <StripText>{title}</StripText>}
           </span>
         ) : (
           <>
