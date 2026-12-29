@@ -742,7 +742,7 @@ filegroup(
 _BUILT_OPTIONS = [
     "e2e/tools/dispatch-browser-built-inputs.sh",
     "--web-dist",
-    "$(rlocationpath :web_dist)",
+    "$(rlocationpath //packages/envoy/scripts:dispatch_previous_release)/web",
     "--binaries",
     "$(rlocationpath //packages/envoy:dispatch_e2e_binaries)",
 ]
@@ -751,6 +751,7 @@ _BUILT = _BUILT_OPTIONS + ["--"]
 
 _BUILT_DATA = [
     ":web_dist",
+    "//packages/envoy/scripts:dispatch_previous_release",
     "//packages/dispatch:e2e/tools/dispatch-browser-built-inputs.sh",
     "//packages/envoy:dispatch_e2e_binaries",
 ]

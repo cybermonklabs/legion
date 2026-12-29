@@ -64,6 +64,40 @@ test.afterEach(async () => {
   await holdRoomLimit(false);
 });
 
+test("control: the previous release's page says nothing of a busy server and connects by itself", async ({
+  browser,
+}) => {
+  test.setTimeout(180_000);
+  await createProject({ key: "BUSY", name: "Busy server" });
+  const issue = await createIssue({ project: "BUSY", spec: "Words of the spec.\n", title: "Older page" });
+  const typed = "Typed on the previous page.";
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    let sockets = 0;
+    page.on("websocket", (socket) => {
+      if (socket.url().includes("/ws/doc/")) sockets += 1;
+    });
+    await fillRoomLimit();
+    await page.goto(`/issues/${issue.key}/spec`);
+    await markLoad(page);
+    await expect.poll(() => sockets, { timeout: 45_000 }).toBeGreaterThanOrEqual(4);
+    await expect(page.getByText(/Dispatch is busy/u)).toHaveCount(0);
+    console.log(`PREVIOUS|sockets while full ${sockets}|open documents ${(await listOpenRooms()).rooms.length}`);
+    await holdRoomLimit(false);
+    await expect(connectedDot(page)).toHaveText("connected", CONNECTS_BY_ITSELF);
+    await expect(documentEditor(page)).toContainText("Words of the spec.");
+    await typeAtEnd(page, typed);
+    await expect
+      .poll(async () => (await getArtifactText(issue.primary_artifact_id)).markdown)
+      .toContain(typed);
+    await expectSameLoad(page);
+    console.log("PREVIOUS|connected by itself and stored what was typed");
+  } finally {
+    await alice.close();
+  }
+});
+
 // SLOW(>=2s): the server refuses the page several times, and the page then waits out its own delay.
 test("an open editor that loses its socket to a busy server says so in view, keeps what is typed there and stores it once there is space", async ({
   browser,
