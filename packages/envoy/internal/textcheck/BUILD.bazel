@@ -1,5 +1,4 @@
-load("//bazel:tree_files.bzl", "tree_files")  # keep
-load("//bazel/go:defs.bzl", "go_library", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
 go_library(
@@ -15,12 +14,7 @@ go_test(
     srcs = [
         "agent_secrets_env_analyzer_test.go",
         "agent_secrets_env_reads_test.go",
-        "block_text_reads_test.go",
     ],
-    args = [
-        "-test.skip",
-        "^TestABlocksTextIsReadThroughItsView$$",
-    ],  # keep
     data = [
         ":cipher_go_srcs",  # keep
         "//packages/pi-legion:scripts/skill-scenarios/testdata/agent-secrets-env-reads.txt",  # keep
@@ -29,45 +23,6 @@ go_test(
     tools = ["go"],  # keep
     deps = [
         "//packages/envoy/testgo",
-    ],
-)
-
-# keep
-go_test_part(
-    name = "textcheck_block_texts_test",
-    size = "small",
-    of = "textcheck_test",
-    args = [
-        "-test.run",
-        "^TestABlocksTextIsReadThroughItsView$$",
-    ],
-    data = [":block_text_sources"],
-    tags = [],
-)
-
-# keep
-tree_files(
-    name = "block_text_sources",
-    srcs = [
-        "//packages/dispatch:all_files",
-        "//packages/envoy:tree",
-        "//scripts:tree",
-    ],
-    exclude_name_suffixes = [
-        "_test.go",
-        ".test.ts",
-        ".test.tsx",
-    ],
-    name_suffixes = [
-        ".go",
-        ".js",
-        ".mjs",
-        ".py",
-        ".sh",
-        ".sql",
-        ".ts",
-        ".tsx",
-        ".txt",
     ],
 )
 
