@@ -65,7 +65,7 @@ func TestAllSixRecordKindsUseTheirOwnConditionalRevision(t *testing.T) {
 	cluster, _, _ := recordsCluster(t)
 	store := connectedStore(t, cluster.URL())
 	values := map[string][]byte{
-		"session.ses_a":  []byte(`{"v":1,"mailbox_id":"m","log_id":"l","records_id":"records-a","fanout_id":"f","place":{"seq":0,"log_seq":0}}`),
+		"session.ses_a":  []byte(sessionWithGaps),
 		"list.ses_a":     []byte(`{"v":1,"records_id":"records-a","log_id":"l","last_count":7}`),
 		"replaced.ses_a": []byte(`{"v":1,"sessions":[],"left_out":0}`),
 		"look.ses_a":     []byte(`{"v":1,"for":"ses_b","since":1}`),
@@ -98,9 +98,23 @@ func TestAllSixRecordKindsUseTheirOwnConditionalRevision(t *testing.T) {
 			require.Equal(t, Stored, got.Operation)
 		})
 	}
-	_, session, err := store.ReadSession(testnats.Context(t), "ses_a")
+	at, session, err := store.ReadSession(testnats.Context(t), "ses_a")
 	require.NoError(t, err)
 	require.Equal(t, "f", session.FanoutID)
+	require.Equal(t, "log-gone", session.Place.LogID)
+	session.Place.Seq, session.Place.LogSeq, session.Place.LogID = 12, 4, ""
+	session.NotedLost = [][2]uint64{{15, 15}, {18, 19}}
+	written, err := store.WriteSession(testnats.Context(t), time.Second, at, session, false)
+	require.NoError(t, err)
+	require.Equal(t, Stored, written.Operation)
+	_, session, err = store.ReadSession(testnats.Context(t), "ses_a")
+	require.NoError(t, err)
+	require.Equal(t, uint64(12), session.Place.Seq)
+	require.Equal(t, uint64(4), session.Place.LogSeq)
+	require.Empty(t, session.Place.LogID)
+	require.Equal(t, [][2]uint64{{15, 15}, {18, 19}}, session.NotedLost)
+	require.Equal(t, openGaps, string(session.Gaps))
+	require.Equal(t, `[ 1, 2 ]`, string(session.Fields["future"]))
 	_, list, err := store.ReadListCopy(testnats.Context(t), "ses_a")
 	require.NoError(t, err)
 	require.Equal(t, uint64(7), list.LastCount)

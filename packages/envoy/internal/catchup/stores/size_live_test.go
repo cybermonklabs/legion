@@ -37,6 +37,8 @@ func TestTheLargestRecordsFitAndOversizedRecordsAreNeverSent(t *testing.T) {
 	}
 	listBody, err := EncodeListCopy(value)
 	require.NoError(t, err)
+	sessionBody, err := EncodeSession(fullSession())
+	require.NoError(t, err)
 	for _, row := range []struct {
 		key   string
 		size  int
@@ -48,8 +50,7 @@ func TestTheLargestRecordsFitAndOversizedRecordsAreNeverSent(t *testing.T) {
 			check: func(body []byte) error { _, err := DecodeListCopy(body); return err },
 		},
 		{
-			key: "session.ses_a", size: 344_064,
-			body:  []byte(`{"v":1,"mailbox_id":"mail-a","log_id":"log-a","records_id":"records-a","fanout_id":"fanout-a","place":{"seq":0,"log_seq":0}}`),
+			key: "session.ses_a", size: 344_064, body: sessionBody,
 			check: func(body []byte) error { _, err := DecodeSession(body); return err },
 		},
 		{

@@ -2,10 +2,193 @@ package stores
 
 import (
 	"bytes"
+	"encoding/json"
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 )
+
+const openGaps = `[{"gap_id":"0123456789abcdef0123456789abcdef","kind":"lost","session":"ses_a","mailbox_id":"m","last_lost":12,"since":1798525300000,"open_start":true,"noted":true,"reason":"stood_still","future": { "x": 1 }},{"gap_id":"fedcba9876543210fedcba9876543210","kind":"went_to","session":"ses_a","mailbox_id":"m","since":1798525300001,"to":"ses_b","noted":true}]`
+
+const sessionWithGaps = `{"v":1,"mailbox_id":"m","log_id":"l","records_id":"records-a","fanout_id":"f","place":{"seq":7,"log_seq":900,"log_id":"log-gone"},"gaps":` + openGaps + `,"noted_lost":[[10,12],[15,15]],"future": [ 1, 2 ]}`
+
+func sessionLosing(losses string) []byte {
+	return []byte(strings.Replace(sessionWithGaps, `[[10,12],[15,15]]`, losses, 1))
+}
+
+func jsonArray(n int, item func(i int) string) json.RawMessage {
+	items := make([]string, n)
+	for i := range items {
+		items[i] = item(i)
+	}
+	return json.RawMessage("[" + strings.Join(items, ",") + "]")
+}
+
+// fullSession fills each published list. Its copies come from a log that is gone: only then does each
+// position carry a log_id of its own, which is the longer form.
+func fullSession() Session {
+	const last = uint64(9_007_199_254_740_991)
+	mailbox, log, store := strings.Repeat("m", 97), strings.Repeat("l", 97), strings.Repeat("s", 64)
+	goneLog := strings.Repeat("g", 97)
+	name := func(i int) string { return fmt.Sprintf("ses_%0196d", i) }
+	raw := func(format string, args ...any) json.RawMessage {
+		return json.RawMessage(fmt.Sprintf(format, args...))
+	}
+	copyAt := raw(`{"seq":%d,"log_seq":%d,"log_id":%q}`, last, last, goneLog)
+
+	var value Session
+	value.MailboxID, value.LogID, value.RecordsID, value.FanoutID = mailbox, log, store, store
+	value.Place = CopyPosition{Seq: last - 1_024, LogSeq: last - 1_024, LogID: goneLog}
+	value.Handled = raw(`{"log_id":%q,"log_seq":%d,"message_id":%q}`, goneLog, last, strings.Repeat("d", 64))
+	value.Gaps = jsonArray(32, func(i int) string {
+		return fmt.Sprintf(`{"gap_id":"%032x","kind":"went_to","session":%q,"mailbox_id":%q,"since":%d,"to":%q,"noted":true}`, i, name(i), mailbox, last, name(i+1))
+	})
+	value.PassedUnseen = copyAt
+	value.Refused = jsonArray(256, func(i int) string {
+		return fmt.Sprintf(`{"seq":%d,"notice":"%032x"}`, last-uint64(i), i)
+	})
+	value.ContextID = strings.Repeat("c", 64)
+	value.WithheldNewest = copyAt
+	value.NotedLost = make([][2]uint64, 256)
+	for i := range value.NotedLost {
+		to := last - 4*uint64(255-i)
+		value.NotedLost[i] = [2]uint64{to - 1, to}
+	}
+	value.MustAsk = jsonArray(256, func(i int) string {
+		return fmt.Sprintf(`{"seq":%d,"since":%d}`, last-uint64(i), last)
+	})
+	value.Late = jsonArray(256, func(i int) string {
+		return fmt.Sprintf(`{"seq":%d,"log_seq":%d,"log_id":%q,"given_at":%d}`, last-uint64(i), last-uint64(i), goneLog, last)
+	})
+	value.GivenAgain = raw(`{"mailbox_id":%q,"next":%d,"to":%d,"since":%d,"given_at":%d}`, mailbox, last, last, last, last)
+	value.LastGivenAgain = raw(`{"request_id":"%032x","result":{"status":"marked","given_at":%d,"from":%d,"to":%d,"ends_open":false}}`, 1, last, last, last)
+	value.Unfinished = make([]string, 1_000)
+	for i := range value.Unfinished {
+		value.Unfinished[i] = name(i)
+	}
+	value.StatedRecordsID = store
+	value.OthersPlace, value.OthersPassedUnseen = copyAt, copyAt
+	value.MaybeUpTo = raw(`{"mailbox_id":%q,"seq":%d}`, mailbox, last)
+	value.PlaceSetFor, value.FirstListOpen = last, true
+	return value
+}
+
+func TestASessionUpdateKeepsEachGapUnderItsID(t *testing.T) {
+	value, err := DecodeSession([]byte(sessionWithGaps))
+	require.NoError(t, err)
+	require.Equal(t, [][2]uint64{{10, 12}, {15, 15}}, value.NotedLost)
+	value.Place.Seq, value.NotedLost = 12, [][2]uint64{{15, 15}, {18, 19}}
+	body, err := EncodeSession(value)
+	require.NoError(t, err)
+	fields, err := readFields(body)
+	require.NoError(t, err)
+	require.Equal(t, openGaps, string(fields["gaps"]))
+	require.Equal(t, `[[15,15],[18,19]]`, string(fields["noted_lost"]))
+	require.Equal(t, `[ 1, 2 ]`, string(fields["future"]))
+
+	again, err := DecodeSession(body)
+	require.NoError(t, err)
+	again.NotedLost = nil
+	body, err = EncodeSession(again)
+	require.NoError(t, err)
+	fields, err = readFields(body)
+	require.NoError(t, err)
+	require.NotContains(t, fields, "noted_lost")
+	require.Equal(t, openGaps, string(fields["gaps"]))
+}
+
+func TestMalformedNotedLossesAreRefused(t *testing.T) {
+	for name, losses := range map[string]string{
+		"more than 256 ranges":                `[` + strings.Repeat(`[10,10],`, 256) + `[10,10]]`,
+		"a range from zero":                   `[[0,10]]`,
+		"a range that runs back":              `[[10,9]]`,
+		"a number above 2^53 - 1":             `[[10,9007199254740992]]`,
+		"a bad range behind a good one":       `[[10,12],[16,15]]`,
+		"a range without numbers":             `[[]]`,
+		"a range without an end":              `[[10]]`,
+		"a range with a third number":         `[[10,12,13]]`,
+		"a third number behind a good range":  `[[10,12],[15,15,15]]`,
+		"a third place that is null":          `[[10,12,null]]`,
+		"null for a range":                    `[null]`,
+		"null for the start":                  `[[null,12]]`,
+		"null for the end":                    `[[10,null]]`,
+		"texts for the numbers":               `[["10","12"]]`,
+		"a fraction":                          `[[10,12.5]]`,
+		"a number below zero":                 `[[-1,12]]`,
+		"an object for a range":               `[{"from":10,"to":12}]`,
+		"numbers without a range around them": `[10,12]`,
+		"an object for the list":              `{"from":10,"to":12}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := DecodeSession(sessionLosing(losses))
+			require.Error(t, err)
+		})
+	}
+}
+
+func TestLegalNotedLossesKeepTheirNumbers(t *testing.T) {
+	for losses, want := range map[string][][2]uint64{
+		`[[1,1]]`: {{1, 1}},
+		`[[10,12],[14,14],[9007199254740990,9007199254740991]]`: {{10, 12}, {14, 14}, {9_007_199_254_740_990, 9_007_199_254_740_991}},
+	} {
+		t.Run(losses, func(t *testing.T) {
+			value, err := DecodeSession(sessionLosing(losses))
+			require.NoError(t, err)
+			require.Equal(t, want, value.NotedLost)
+			body, err := EncodeSession(value)
+			require.NoError(t, err)
+			fields, err := readFields(body)
+			require.NoError(t, err)
+			require.Equal(t, losses, string(fields["noted_lost"]))
+		})
+	}
+}
+
+func TestAPlaceTakesTheLogOfItsNumber(t *testing.T) {
+	body := []byte(`{"v":1,"mailbox_id":"m","log_id":"log-now","records_id":"r","fanout_id":"f","place":{"seq":7,"log_seq":900,"log_id":"log-gone","future":{"x":1}}}`)
+	value, err := DecodeSession(body)
+	require.NoError(t, err)
+	require.Equal(t, "log-gone", value.Place.LogID)
+	for _, step := range []struct {
+		name        string
+		seq, logSeq uint64
+		logID       string
+		want        string
+	}{
+		{"it stays", 7, 900, "log-gone", `{"seq":7,"log_seq":900,"log_id":"log-gone","future":{"x":1}}`},
+		{"it moves to another log", 8, 30, "log-other", `{"seq":8,"log_seq":30,"log_id":"log-other","future":{"x":1}}`},
+		{"it moves to the record's log", 9, 4, "", `{"seq":9,"log_seq":4,"future":{"x":1}}`},
+	} {
+		value.Place.Seq, value.Place.LogSeq, value.Place.LogID = step.seq, step.logSeq, step.logID
+		body, err := EncodeSession(value)
+		require.NoError(t, err, step.name)
+		fields, err := readFields(body)
+		require.NoError(t, err, step.name)
+		require.JSONEq(t, step.want, string(fields["place"]), step.name)
+		value, err = DecodeSession(body)
+		require.NoError(t, err, step.name)
+		require.Equal(t, step.logID, value.Place.LogID, step.name)
+	}
+}
+
+func TestASessionWithEveryListFullFitsItsRecord(t *testing.T) {
+	value := fullSession()
+	body, err := EncodeSession(value)
+	require.NoError(t, err)
+	t.Logf("a session with every list full takes %d of 344064 bytes and leaves %d", len(body), 344_064-len(body))
+	require.LessOrEqual(t, len(body), 344_064)
+	again, err := DecodeSession(body)
+	require.NoError(t, err)
+	require.Equal(t, value.Gaps, again.Gaps)
+	require.Equal(t, value.NotedLost, again.NotedLost)
+	require.Equal(t, value.Late, again.Late)
+	require.Equal(t, value.Unfinished, again.Unfinished)
+	rewritten, err := EncodeSession(again)
+	require.NoError(t, err)
+	require.Equal(t, body, rewritten)
+}
 
 func TestARecordUpdateKeepsUnknownNestedBytes(t *testing.T) {
 	body := []byte(`{"v":1,"mailbox_id":"m","log_id":"l","records_id":"r","fanout_id":"f","place":{"seq":7,"log_seq":9,"future": { "x": 1 }},"future": [ 1, 2 ]}`)

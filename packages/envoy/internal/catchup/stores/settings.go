@@ -19,8 +19,9 @@ const (
 	listMaxBytes     = 258_048
 	controlMaxBytes  = 4_096
 
-	replacedMaxNames = 1_000
-	lookMaxAlso      = 16
+	replacedMaxNames   = 1_000
+	lookMaxAlso        = 16
+	notedLostMaxRanges = 256
 )
 
 func checkRecordsSettings(config jetstream.StreamConfig) error {

@@ -4,15 +4,18 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// CopyPosition names a mailbox copy and the source log number under the record's identities.
+// CopyPosition names a mailbox copy and its source log number. LogID is set only where that number
+// counts under another log than the record's, so whoever changes LogSeq sets or clears it too.
 type CopyPosition struct {
 	Seq    uint64 `json:"seq"`
 	LogSeq uint64 `json:"log_seq"`
+	LogID  string `json:"log_id,omitempty"`
 
 	fields Fields
 }
@@ -43,7 +46,7 @@ type Session struct {
 	Refused            json.RawMessage `json:"refused,omitempty"`
 	ContextID          string          `json:"context_id,omitempty"`
 	WithheldNewest     json.RawMessage `json:"withheld_newest,omitempty"`
-	ConfirmedLost      [][2]uint64     `json:"confirmed_lost,omitempty"`
+	NotedLost          [][2]uint64     `json:"noted_lost,omitempty"`
 	MustAsk            json.RawMessage `json:"must_ask,omitempty"`
 	Late               json.RawMessage `json:"late,omitempty"`
 	GivenAgain         json.RawMessage `json:"given_again,omitempty"`
@@ -72,8 +75,29 @@ func DecodeSession(body []byte) (Session, error) {
 		value.Place.Seq > native.JSONSequenceMax || value.Place.LogSeq > native.JSONSequenceMax || (value.Place.Seq == 0 && value.Place.LogSeq != 0) {
 		return Session{}, errors.New("stores: session identities or place are malformed")
 	}
+	if err := checkNotedLost(fields["noted_lost"]); err != nil {
+		return Session{}, err
+	}
 	value.Fields = fields
 	return value, nil
+}
+
+// checkNotedLost reads the raw ranges, since encoding/json fills a short pair with 0 and drops the
+// surplus of a long one without an error.
+func checkNotedLost(raw json.RawMessage) error {
+	if raw == nil {
+		return nil
+	}
+	var ranges [][]uint64
+	if err := json.Unmarshal(raw, &ranges); err != nil {
+		return err
+	}
+	if len(ranges) > notedLostMaxRanges || slices.ContainsFunc(ranges, func(lost []uint64) bool {
+		return len(lost) != 2 || !inRange(lost[0]) || !inRange(lost[1]) || lost[1] < lost[0]
+	}) {
+		return errors.New("stores: noted losses are malformed or exceed the stored bounds")
+	}
+	return nil
 }
 
 // EncodeSession keeps unknown fields while changing the modeled session fields.
