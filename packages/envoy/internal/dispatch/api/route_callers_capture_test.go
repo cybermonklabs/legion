@@ -612,6 +612,7 @@ func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 }
 
 var callerUnadmitted = map[string]string{
+	"GET /api/v2/controller-feeds/{id}/parts/{offset}": "this caller tour holds no feed or controller role claim; the part reader has a live-role test of its own",
 	"POST /api/v1/artifacts/{id}/restores": callerNoRestore,
 	"POST /api/v2/artifacts/{id}/restores": callerNoRestore,
 	"POST /api/v2/session-moves":           callerNoBoxSession,

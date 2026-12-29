@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"reflect"
 	"strings"
@@ -239,6 +240,35 @@ func (s *chainSend) envelope() contracts.Envelope {
 		return *s.dest.envelope
 	}
 	return s.event.item
+}
+
+func (s *chainSend) useStandIn(item contracts.Envelope) error {
+	if s.event.event.Type == model.ControllerFeedEventType {
+		manifest, feed, err := contracts.DispatchControllerFeedManifest(item)
+		if err != nil {
+			return err
+		}
+		if !feed {
+			return fmt.Errorf("event %q does not carry its controller feed", item.EventID)
+		}
+		s.standIn = &manifest
+		return nil
+	}
+	standIn := standInEnvelope(item)
+	s.standIn = &standIn
+	return nil
+}
+
+func controllerFeedNeedsManifest(publisher Publisher, holder string, item contracts.Envelope) bool {
+	sizer, ok := publisher.(interface {
+		RelayFrameTooLarge(string, contracts.Envelope, string, bus.Keep) error
+	})
+	if !ok {
+		return false
+	}
+	subject := contracts.LegacyAgentSubject(holder)
+	item.DedupeKey = contracts.RoleForwardDedupeKey(item, holder)
+	return sizer.RelayFrameTooLarge(subject, item, bus.ForwardMsgID(item.DedupeKey, subject), bus.Keep{}) != nil
 }
 
 // chainRelayWindow is how many intents of one chain relay at once, in a batch's chain of one
@@ -618,7 +648,24 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 		case forward.err != nil:
 			send.answer = failedAnswer(forward.err)
 		default:
-			send.answer = forward.send(ctx, deps, sender, routed, handed)
+			// The holder can claim a controller role after the batch reads its recipients.
+			suppressed, err := routineRoleCopyToController(ctx, deps, send.dest.role, forward.holder, routed)
+			switch {
+			case err != nil:
+				send.answer = failedAnswer(err)
+			case suppressed:
+				send.state, send.answer = skipped, failedAnswer(nil)
+			default:
+				if send.event.event.Type == model.ControllerFeedEventType && send.standIn == nil &&
+					controllerFeedNeedsManifest(deps.Publisher, forward.holder, routed) {
+					if err := send.useStandIn(routed); err != nil {
+						send.answer = failedAnswer(err)
+						break
+					}
+					routed = *send.standIn
+				}
+				send.answer = forward.send(ctx, deps, sender, routed, handed)
+			}
 		}
 		inflight = append(inflight, c)
 	}
@@ -662,10 +709,7 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 		send.fenced = errors.Is(err, bus.ErrWindowDeadline) || errors.Is(err, errIntentFenced)
 		switch {
 		case send.state == skipped, send.state == waiting:
-			// D4 decided this copy before any send was made: skipped, the mention having
-			// delivered the comment to that session, or waiting for a mention still being sent
-			// (issue, decidePostIntentCopy). There is no answer to read, the state is settled
-			// already, and the chain is taken on from there.
+			// No send was made. The copy was suppressed or it waits for a mention.
 		case err == nil:
 			if send.standIn != nil {
 				// Logged here, where the stand-in is answered, rather than where it was made:
@@ -686,6 +730,9 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 				slog.Error("dispatch outbox: the stand-in was refused too",
 					"event_id", send.event.event.ID, "topic", send.dest.subject, "error", err)
 				send.state = refused
+				if send.event.event.Type == model.ControllerFeedEventType {
+					send.state = failed
+				}
 				break
 			}
 			deps.countPublishFailure("refused")
@@ -699,8 +746,12 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 				send.state = lost
 				break
 			}
-			standIn := standInEnvelope(send.envelope())
-			send.standIn = &standIn
+			item := send.envelope()
+			item.Topic = send.dest.subject
+			if manifestErr := send.useStandIn(item); manifestErr != nil {
+				send.state, send.err = failed, errors.Join(err, manifestErr)
+				break
+			}
 			issue(c)
 			return
 		case send.fenced, errors.Is(err, bus.ErrUnavailable):
@@ -877,6 +928,13 @@ func standInEnvelope(item contracts.Envelope) contracts.Envelope {
 	if json.Unmarshal([]byte(item.Payload), &event) != nil || event == nil {
 		// envelope encodes every event as an object, so this is an envelope it did not build.
 		event = map[string]json.RawMessage{}
+	}
+	if string(event["type"]) == `"`+model.ControllerFeedEventType+`"` {
+		manifest, _, err := contracts.DispatchControllerFeedManifest(item)
+		if err == nil {
+			return manifest
+		}
+		return item
 	}
 	// A payload that is not a JSON object does not decode here, and payload stays empty.
 	var payload map[string]json.RawMessage

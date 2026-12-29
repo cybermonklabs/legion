@@ -316,6 +316,11 @@ import {
   startupTurnCap,
 } from "../src/card-wake";
 import { declareNoCarry } from "../src/carry-rules";
+import {
+  assembleControllerFeed,
+  type ControllerFeed,
+  readControllerFeed,
+} from "../src/controller-feed";
 import { controllerInbound } from "../src/controller-inbound";
 import {
   COMMAND_RECEIPT_ENTRY,
@@ -3055,20 +3060,13 @@ function installControllerRequests(
     held: DeliveryClaim,
     person: string,
     delivery: DispatchDelivery
-  ): Promise<WholeBody | undefined> => {
+  ): Promise<WholeBody | null | undefined> => {
     const session = owner.sessionID;
     const sendAgain = (refusal: RefusalClass): undefined => {
       releaseWaitingHandoff({ owner, held });
       held.release();
       relayed.nak(refusal);
       return undefined;
-    };
-    const retry = (error: unknown): undefined => {
-      logger.warn("envoy: the controller request is still pending in the relay", {
-        request: delivery.id,
-        error: messageFor(error),
-      });
-      return sendAgain("other");
     };
     const refuse = (error: string): undefined => {
       refuseControllerTarget(owner, relayed, held, delivery, error, session);
@@ -3102,37 +3100,39 @@ function installControllerRequests(
       (found) => ({ found, error: undefined }),
       (error: unknown) => ({ found: undefined, error })
     );
-    if (read.found === undefined) {
-      const { error } = read;
-      if (
-        error instanceof DispatchServiceError &&
-        error.fromDispatch &&
-        (error.status === 403 || error.status === 404)
-      ) {
+    if (!relayOpen(owner)) return sendAgain(closedRelayRefusal());
+    const { found, error } = read;
+    const fromDispatch = error instanceof DispatchServiceError && error.fromDispatch;
+    if (found === undefined && !(fromDispatch && error.status === 403)) {
+      if (fromDispatch && error.status === 404) {
         return refuse("The controller could not read your request in Dispatch.");
       }
-      return retry(error);
+      logger.warn("envoy: the controller request is still pending in the relay", {
+        request: delivery.id,
+        error: messageFor(error),
+      });
+      return sendAgain("other");
     }
-    const { stored, replacedSession } = read.found;
+    const { stored, replacedSession } = found ?? {};
     if (
-      stored === undefined ||
-      stored.deleted_at != null ||
-      stored.author.kind !== "user" ||
-      stored.author.act != null ||
-      `user:${stored.author.id}` !== person ||
-      !stored.deliveries?.some(
-        (item) =>
-          (item.session_id === session ||
-            (replacedSession !== undefined && item.session_id === replacedSession)) &&
-          item.attempt === delivery.attempt &&
-          item.delivery === delivery.mode &&
-          (delivery.resource === "message" ||
-            ("target" in item && item.target === delivery.replyFields.target))
-      )
+      found !== undefined &&
+      (stored === undefined ||
+        stored.deleted_at != null ||
+        stored.author.kind !== "user" ||
+        stored.author.act != null ||
+        `user:${stored.author.id}` !== person ||
+        !stored.deliveries?.some(
+          (item) =>
+            (item.session_id === session ||
+              (replacedSession !== undefined && item.session_id === replacedSession)) &&
+            item.attempt === delivery.attempt &&
+            item.delivery === delivery.mode &&
+            (delivery.resource === "message" ||
+              ("target" in item && item.target === delivery.replyFields.target))
+        ))
     ) {
       return refuse(CONTROLLER_UNMATCHED_REQUEST);
     }
-    if (!relayOpen(owner)) return sendAgain(closedRelayRefusal());
     const startup = publishedInterface?.startupTurn;
     if (
       delivery.mode !== "btw" &&
@@ -3141,6 +3141,7 @@ function installControllerRequests(
     ) {
       return sendAgain("startup_deferral");
     }
+    if (stored === undefined) return null;
     const { body, edited_at: editedAt } = stored;
     return editedAt == null ? { body } : { body, editedAt };
   };
@@ -3307,7 +3308,7 @@ function controllerRequestCheck(
     readonly repeat: boolean;
     readonly rendered: RenderInboundResult;
   }
-): Promise<WholeBody | undefined> | undefined {
+): Promise<WholeBody | null | undefined> | undefined {
   const { checkControllerRequest, publishedInterface, owner, relayed, held, repeat, rendered } =
     scope;
   const person =
@@ -4131,11 +4132,46 @@ function installDelivery(
       skipNothing: publishedInterface?.roleClaim.controllerProcess === true,
     });
 
-  const deliver = async (owner: Relay, relayed: ConsumerFrame): Promise<void> => {
+  const feedTurns = new WeakMap<Relay, Map<string, Promise<void>>>();
+  const deliver = (owner: Relay, relayed: ConsumerFrame): Promise<void> => {
+    const rendered = renderFrame(relayed.data, owner.sessionID, relayed.subject);
+    const feed = readControllerFeed(rendered.envelope);
+    if (feed === undefined) return deliverFrame(owner, relayed, rendered);
+    if (feed === "invalid") {
+      logger.warn("envoy: received an invalid controller feed", {
+        eventID: rendered.envelope?.event_id,
+      });
+      relayed.nak("other");
+      return Promise.resolve();
+    }
+    let turns = feedTurns.get(owner);
+    if (turns === undefined) {
+      turns = new Map();
+      feedTurns.set(owner, turns);
+    }
+    const queued = (turns.get(feed.project) ?? Promise.resolve()).then(() =>
+      relayOpen(owner)
+        ? deliverFrame(owner, relayed, rendered, feed)
+        : relayed.nak(closedRelayRefusal())
+    );
+    const completed = queued.catch(() => undefined);
+    turns.set(feed.project, completed);
+    relayed.release();
+    return queued.finally(() => {
+      if (turns.get(feed.project) === completed) turns.delete(feed.project);
+    });
+  };
+
+  const deliverFrame = async (
+    owner: Relay,
+    relayed: ConsumerFrame,
+    initial: RenderInboundResult,
+    feed?: ControllerFeed
+  ): Promise<void> => {
     const session = owner.sessionID;
     const subject = relayed.subject;
-    const raw = relayed.data;
-    let rendered = renderFrame(raw, session, subject);
+    let raw = relayed.data;
+    let rendered = initial;
     const dedupeIdentity = ClaimIdentitySchema.safeParse(rendered.envelope);
     const identity = dedupeIdentity.success ? dedupeIdentity.data : undefined;
     const { btw, btwFile } = movedBtwFor({ movedBtwFile, rendered, identity, relayed, session });
@@ -4151,7 +4187,8 @@ function installDelivery(
       btwFile,
     });
     if (movedBtw !== undefined) return movedBtw.result;
-    const held = rendered.skip ? undefined : delivered.claim(identity);
+    const held =
+      rendered.skip && feed?.manifest === undefined ? undefined : delivered.claim(identity);
     const claim = held === undefined ? undefined : createRelayDeliveryClaim(owner, relayed, held);
     const repeat =
       held !== undefined && identity !== undefined && ledger?.delivered(identity) === true;
@@ -4170,6 +4207,30 @@ function installDelivery(
     });
     if (held !== undefined) owner.waitingHandoffs.set(held, returnBtw);
     try {
+      if (feed?.manifest !== undefined && held !== undefined && !repeat) {
+        try {
+          raw = await assembleControllerFeed(
+            feed.manifest,
+            async (id, offset) => {
+              const client = await timedDispatchClient(WHOLE_BODY_TIMEOUT_MS, () => session);
+              if (client === undefined)
+                throw new Error("the controller cannot read the Dispatch feed");
+              return client.getControllerFeedPart(id, offset);
+            },
+            () => relayOpen(owner)
+          );
+          rendered = renderFrame(raw, session, subject);
+        } catch (error) {
+          releaseWaitingHandoff({ owner, held });
+          held.release();
+          logger.warn("envoy: controller feed is incomplete", {
+            eventID: identity?.event_id,
+            error: messageFor(error),
+          });
+          relayed.nak(relayOpen(owner) ? "other" : closedRelayRefusal());
+          return;
+        }
+      }
       const checking = controllerRequestCheck({
         checkControllerRequest,
         publishedInterface,
@@ -4182,7 +4243,7 @@ function installDelivery(
       if (checking !== undefined) {
         const checked = await checking;
         if (checked === undefined) return;
-        rendered = renderFrame(raw, session, subject, checked);
+        if (checked !== null) rendered = renderFrame(raw, session, subject, checked);
       }
       const turnSteps = acceptPersonTurn({
         acceptingDispatchAttempts,
@@ -4275,7 +4336,8 @@ function installDelivery(
           outcome.accepted,
           resumedCommand,
           returnBtw,
-          outcome.input
+          outcome.input,
+          feed !== undefined
         );
       });
       owner.handoff = handoff.catch(() => undefined);
@@ -4304,11 +4366,13 @@ function installDelivery(
     accepted: AcceptedUserTurnDelivery | undefined,
     resumedCommand: CommandReceipt | undefined,
     returnBtw: (() => boolean) | undefined,
-    input: PendingDispatchInput | undefined
+    input: PendingDispatchInput | undefined,
+    controllerFeed: boolean
   ): Promise<void> => {
     const session = owner.sessionID;
     let rendered = initial;
-    const cardSession = (): string => (rendered.delivery !== undefined ? session : hostSessionID());
+    const cardSession = (): string =>
+      controllerFeed || rendered.delivery !== undefined ? session : hostSessionID();
     const envelope = rendered.envelope;
     if (rendered.payloadShownAsText !== undefined) {
       logger.warn(
@@ -4466,6 +4530,11 @@ function installDelivery(
             armAskAwarenessForPersonInput,
           }))
             await arming;
+          if (controllerFeed && !relayOpen(owner)) {
+            held.release();
+            relayed.nak(closedRelayRefusal());
+            return;
+          }
           if (vars.shuttingDown) {
             held.release();
             relayed.nak("shutdown");

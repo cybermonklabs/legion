@@ -174,6 +174,23 @@ func (b *Buckets) ReadControllerHolders(ctx context.Context) (map[string]struct{
 }
 
 func (b *Buckets) RoleClaim(ctx context.Context, role string) (store.RoleClaim, error) {
+	return b.readRoleClaim(ctx, role, false)
+}
+
+type leaderBucketClaims struct{ *Buckets }
+
+func (b leaderBucketClaims) RoleClaim(ctx context.Context, role string) (store.RoleClaim, error) {
+	ctx, cancel := b.timeouts().WithTimeout(ctx, readTimeout)
+	defer cancel()
+	return b.readRoleClaim(ctx, role, true)
+}
+
+// ResolveHolderFromLeader reads the current claim from its leader and checks the holder's session.
+func (b *Buckets) ResolveHolderFromLeader(ctx context.Context, role string) (Resolution, error) {
+	return ResolveHolder(ctx, leaderBucketClaims{b}, b, role)
+}
+
+func (b *Buckets) readRoleClaim(ctx context.Context, role string, leader bool) (store.RoleClaim, error) {
 	return within(ctx, b, "read role "+role+"'s claim", func() (store.RoleClaim, error) {
 		kv, err := b.bucket(ctx, bus.RoleClaimBucket)
 		if errors.Is(err, nats.ErrBucketNotFound) {
@@ -182,8 +199,13 @@ func (b *Buckets) RoleClaim(ctx context.Context, role string) (store.RoleClaim, 
 		if err != nil {
 			return store.RoleClaim{}, err
 		}
-		entry, err := kv.Get(role)
-		eventline.APIError("Buckets.RoleClaim", "DIRECT.GET", err)
+		var entry nats.KeyValueEntry
+		if leader {
+			entry, err = kv.GetFromLeader(ctx, role)
+		} else {
+			entry, err = kv.Get(role)
+			eventline.APIError("Buckets.RoleClaim", "DIRECT.GET", err)
+		}
 		if errors.Is(err, nats.ErrKeyNotFound) {
 			return store.RoleClaim{}, nil
 		}

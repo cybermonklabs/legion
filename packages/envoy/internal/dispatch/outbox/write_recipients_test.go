@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"net/http"
 	"reflect"
 	"slices"
 	"strings"
@@ -236,6 +237,112 @@ func TestAPrivateChildFactKeepsItsOrdinaryRoleRoute(t *testing.T) {
 	}
 }
 
+func TestATopLevelWorkCommentReachesItsArchitectWithoutAPrimaryDocument(t *testing.T) {
+	t.Parallel()
+	rig := newRoleRig(t)
+	ctx := t.Context()
+	const architect = "ses_work_architect"
+	rig.claim(t, feedRole, feedHolder, roleresolution.SessionEntry{SelfSubscribed: true})
+	rig.claim(t, "work-architect", architect, roleresolution.SessionEntry{SelfSubscribed: true})
+	controller := rig.receiver(t, feedHolder)
+	receiver := rig.receiver(t, architect)
+	seedIssue(t, rig.database, "TT-1", new("role:"+feedRole))
+	if _, err := rig.database.Pool.Exec(ctx, `insert into issue_role_session_holders
+		(issue_key, role, session, claim, daemon_proven) values ('TT-1', 'architect', $1, 'work-architect', true)`, architect); err != nil {
+		t.Fatal(err)
+	}
+	var hasPrimary bool
+	if err := rig.database.Pool.QueryRow(ctx, `select exists(select 1 from artifacts
+		where issue_key = 'TT-1' and is_primary)`).Scan(&hasPrimary); err != nil || hasPrimary {
+		t.Fatalf("primary document present=%t, error=%v, want a readable issue without a primary document", hasPrimary, err)
+	}
+	author := model.Actor{Kind: "user", ID: "alice"}
+	post := seedThreadComment(t, rig.database, "TT-1", "", author, nil)
+	event := appendEvent(t, rig.database, rig.broker, model.Event{
+		IssueKey: new("TT-1"), Type: "comment.created", Actor: author, Notify: true,
+		Payload: map[string]any{"id": post, "body": "The repaired pipeline reached staging."},
+	})
+
+	holding(t, rig.deps()).scan(ctx, unfenced{})
+	if got := controller.receivedNow(t, rig.client); len(got) != 0 {
+		t.Fatalf("controller got %d copies of the work comment, want none", len(got))
+	}
+	if got := receiver.receivedNow(t, rig.client); len(got) != 1 || got[0].EventID != envelopeKey(event.ID) {
+		t.Fatalf("architect got %v, want one copy of the top-level work comment %d", got, event.ID)
+	}
+}
+
+func TestATopLevelWorkCommentWaitsForANonControllerArchitect(t *testing.T) {
+	t.Parallel()
+	rig := newRoleRig(t)
+	ctx := t.Context()
+	const issue, successor = "TT-1", "ses_work_architect_successor"
+	rig.claim(t, feedRole, feedHolder, roleresolution.SessionEntry{SelfSubscribed: true})
+	controller := rig.receiver(t, feedHolder)
+	architect := rig.receiver(t, successor)
+	seedIssue(t, rig.database, issue, nil)
+	if _, err := rig.database.Pool.Exec(ctx, `insert into issue_role_session_holders
+		(issue_key, role, session, claim, daemon_proven) values ($1, 'architect', $2, 'work-architect', true)`, issue, feedHolder); err != nil {
+		t.Fatal(err)
+	}
+
+	listener := newStandInListener(t, map[string]string{feedHolder: answersStored}, nil)
+	handler, background := relayAPI(t, rig.database, rig.broker, listener.url)
+	deps := rig.deps()
+	deps.Intents = background.RelayIntent
+	outbox := holding(t, deps)
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	post := seedThreadComment(t, rig.database, issue, "", alice, nil)
+	event := appendEvent(t, rig.database, rig.broker, model.Event{
+		IssueKey: new(issue), Type: "comment.created", Actor: alice, Notify: true,
+		Payload: map[string]any{"id": post, "body": "The repaired pipeline reached staging."},
+	})
+
+	outbox.scan(ctx, unfenced{})
+	if got := controller.receivedNow(t, rig.client); len(got) != 0 {
+		t.Fatalf("controller got %d automatic copies of work comment %d, want zero", len(got), event.ID)
+	}
+	owed, next, attempts, _ := eventRecord(t, rig.database, event.ID)
+	if !slices.Equal(owed, []string{model.OwedIssueArchitect}) || next == nil || attempts != 0 || publishedAt(t, rig.database, event.ID) != nil {
+		t.Fatalf("work comment owes %v with next attempt %v after %d failures, want unpublished and waiting only for an architect", owed, next, attempts)
+	}
+	selected, err := SelectWriteDestinations(ctx, deps, []int64{event.ID})
+	if err != nil || len(selected) != 1 || !selected[0].AwaitingArchitect || len(selected[0].Items) != 0 {
+		t.Fatalf("write selection = %+v (%v), want an architect wait and no direct recipient", selected, err)
+	}
+
+	root := seedThreadComment(t, rig.database, issue, "", model.Actor{Kind: "session", ID: feedHolder}, nil)
+	reply := appendEvent(t, rig.database, rig.broker, model.Event{
+		IssueKey: new(issue), Type: "comment.created", Actor: alice, Notify: true,
+		Payload: map[string]any{"id": seedThreadComment(t, rig.database, issue, "", alice, &root), "reply_to": root},
+	})
+	mention := createdID(t, "explicit mention", dispatchAs(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/comments",
+		map[string]any{"body": "Can you confirm receipt?", "mentions": []map[string]any{{"target": "session:" + feedHolder}}}))
+	intents := requireCommittedIntents(t, rig.database, mention, 1)
+	outbox.scan(ctx, unfenced{})
+	if got := controller.receivedNow(t, rig.client); len(got) != 1 || got[0].EventID != envelopeKey(reply.ID) {
+		t.Fatalf("controller got %v from the outbox, want one copy of the explicit reply %d", got, reply.ID)
+	}
+	relay := relayRig{database: rig.database, listener: listener}
+	relay.requireSentInOrder(t, feedHolder, intents)
+
+	if _, err := rig.database.Pool.Exec(ctx, `update issue_role_session_holders set session = $2
+		where issue_key = $1 and role = 'architect'`, issue, successor); err != nil {
+		t.Fatal(err)
+	}
+	dueNow(t, rig.database, event.ID)
+	outbox.scan(ctx, unfenced{})
+	var copies int
+	for _, item := range architect.receivedNow(t, rig.client) {
+		if item.EventID == envelopeKey(event.ID) {
+			copies++
+		}
+	}
+	if copies != 1 || publishedAt(t, rig.database, event.ID) == nil {
+		t.Fatalf("successor got %d copies of work comment %d, want one and publication settled", copies, event.ID)
+	}
+}
+
 func TestWriteRecipientSelectionListsADispatchFormDestinationAsRouted(t *testing.T) {
 	topic := "notifications.dispatch.issue.T-1.comment.created"
 	var answer model.WriteEventDestinations
@@ -282,7 +389,7 @@ func TestAFailedRecipientLookupLeavesAnotherOwnersRouteAvailable(t *testing.T) {
 		event           model.Event
 	}{
 		{"carried approval", "select answer.id", model.Event{
-			ID: 1, IssueKey: new("TT-1"), Actor: alice, Type: "ask.answered",
+			ID: 1, IssueKey: new("TT-1"), Actor: alice, Type: "ask.answered", Notify: true,
 			Payload: map[string]any{"id": ask, "kind": "approval", "named_targets": []any{"session:explicit-answer-party"}},
 		}},
 		{"private project", "from projects where key = any", model.Event{
@@ -299,6 +406,18 @@ func TestAFailedRecipientLookupLeavesAnotherOwnersRouteAvailable(t *testing.T) {
 			want := newWanted()
 			for _, item := range []*batchEvent{bad, unrelated} {
 				_, _ = eventDestinations(item, want)
+			}
+			if tc.name == "carried approval" {
+				read, err := loadLookups(ctx, database.Pool, want)
+				if err != nil {
+					t.Fatal(err)
+				}
+				selected, err := eventDestinations(bad, read)
+				if err != nil || !slices.ContainsFunc(selected.list, func(d destination) bool {
+					return d.subject == contracts.LegacyAgentSubject("should-not-send")
+				}) {
+					t.Fatalf("a notifying approval with a successful read did not select its ordinary route: %+v, %v", selected.list, err)
+				}
 			}
 			fault := errors.New("one recipient statement refused")
 			db := &refusedRecipientQuery{Queryer: database.Pool, part: tc.queryPart, err: fault}

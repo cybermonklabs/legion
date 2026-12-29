@@ -151,6 +151,8 @@ func writeControllerFeedLine(text *strings.Builder, change model.ControllerFeedC
 	case "priority":
 		if change.Field == "deleted" {
 			fmt.Fprintf(text, "Priority %q (%q) was deleted.", change.Priority, change.Title)
+		} else if change.Field == "rank" {
+			fmt.Fprintf(text, "Priority %q (%q) rank changed from %q to %q.", change.Priority, change.Title, *change.Before, *change.After)
 		} else {
 			fmt.Fprintf(text, "Priority %q %s changed from %q to %q.", change.Priority, change.Field, *change.Before, *change.After)
 		}

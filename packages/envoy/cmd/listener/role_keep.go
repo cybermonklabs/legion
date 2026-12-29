@@ -1023,7 +1023,9 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 		keep.Since = keptCopyStart(stored)
 		keep.Receipt = keptCopyReceipt(role, msgID, stored, item)
 		keep.OriginDropped = originDropReport(cfg, originCopyDrain, keep.Origin)
-		ack, forwarded := cfg.forwardAndWait(ctx, subject, forward, msgID, roleForwardBound(), keep)
+		ack, forwarded := publishRoleCopyWithFeedManifest(forward, func(copy contracts.Envelope) (bus.StoredAck, error) {
+			return cfg.forwardAndWait(ctx, subject, copy, msgID, roleForwardBound(), keep)
+		})
 		duplicate := forwarded == nil && ack.Duplicate
 		if duplicate {
 			forwarded = forwardPastLateFrame(ctx, cfg, role, subject, keep, forward, msgID, ack.Sequence)
@@ -1093,7 +1095,9 @@ func forwardPastLateFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig
 		forward, msgID = frame, withdrawnForwardMsgID(msgID, seq)
 		keep := bus.ForwardKeep(walked.Origin, stored.Keep)
 		keep.OriginDropped = walked.OriginDropped
-		ack, err := cfg.forwardAndWait(ctx, subject, forward, msgID, roleForwardBound(), keep)
+		ack, err := publishRoleCopyWithFeedManifest(forward, func(copy contracts.Envelope) (bus.StoredAck, error) {
+			return cfg.forwardAndWait(ctx, subject, copy, msgID, roleForwardBound(), keep)
+		})
 		if err != nil || !ack.Duplicate {
 			return err
 		}
