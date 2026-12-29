@@ -3,6 +3,7 @@ load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("//bazel:dispatch_inputs.bzl", "DISPATCH_RELEASE_RECIPE_FILES")
 load("//bazel:dispatch_release_recipe.bzl", "dispatch_release_recipe")
 load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test")
+load("//bazel/go:build_inputs_test.bzl", "go_build_inputs_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:module_seed.bzl", "go_module_seed")
 load("//bazel/go:srcs.bzl", "go_srcs")
@@ -353,6 +354,15 @@ go_module_seed(
 )
 
 # keep
+go_build_inputs_test(
+    name = "forced_order_seed_inputs_test",
+    size = "small",
+    mnemonic = "GoModuleSeed",
+    target_under_test = ":forced_order_seed",
+    whole_workspace = True,
+)
+
+# keep
 forced_order_binaries(
     name = "forced_order_intake_binaries",
     testonly = True,
@@ -582,6 +592,15 @@ go_module_seed(
         "//packages/envoy/cmd/listener:listener_test",
         "//packages/envoy/internal/lastseqfault:lastseqfault_test",
     ],
+)
+
+# keep
+go_build_inputs_test(
+    name = "lastseqfault_seed_inputs_test",
+    size = "small",
+    mnemonic = "GoModuleSeed",
+    target_under_test = ":lastseqfault_seed",
+    whole_workspace = True,
 )
 
 hooked_test_binaries(

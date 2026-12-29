@@ -73,7 +73,7 @@ hooked_test_binaries = rule(
             allow_single_file = True,
         ),
         "_jq": attr.label(default = "//bazel/tools:jq", allow_single_file = True, cfg = "exec"),
-        "_manifests": go_build_manifests_attr(default = True),
+        "_manifests": go_build_manifests_attr(),
         "_proxy": attr.label(default = "@go_module_proxy//:proxy", allow_single_file = True),
         "_seedcache": attr.label(default = "//bazel/go/internal/seedcache", executable = True, cfg = "exec"),
     },

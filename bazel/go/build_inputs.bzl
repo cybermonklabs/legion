@@ -37,13 +37,9 @@ go_build_manifests = rule(
     doc = "The declared workspace's go.mod files, with directness annotations removed.",
 )
 
-def go_build_manifests_attr(default = False):
-    """If selected, use the projected counterpart of the raw //:go_work inputs."""
-    return attr.label(default = _GO_BUILD_MANIFESTS if default else None, providers = [_GoBuildManifests])
-
-def go_build_manifests_label():
-    """The label of the current workspace's projected go.mod files."""
-    return _GO_BUILD_MANIFESTS
+def go_build_manifests_attr():
+    """The projected counterpart of the raw //:go_work inputs, which go_build_source_map and go_build_tar_inputs select from per file."""
+    return attr.label(default = _GO_BUILD_MANIFESTS, providers = [_GoBuildManifests])
 
 def go_build_source_map(files, manifests):
     """Map workspace paths to files, replacing only go.mod files the caller declares."""

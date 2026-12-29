@@ -171,7 +171,7 @@ repository_parsers = rule(
             mandatory = True,
             doc = "The Go sources and workspace files the builds read, copied under their paths from the root.",
         ),
-        "_manifests": go_build_manifests_attr(default = True),
+        "_manifests": go_build_manifests_attr(),
         "_proxy": attr.label(default = "@go_module_proxy//:proxy", allow_single_file = True),
     },
     toolchains = ["@rules_go//go:toolchain"],

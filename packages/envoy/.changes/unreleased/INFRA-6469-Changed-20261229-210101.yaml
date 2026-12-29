@@ -1,0 +1,12 @@
+kind: Changed
+body: >-
+  The Bazel actions that build the hooked test binaries and their Go build-cache seed read each
+  `go.mod` of the workspace with its requirements in one sorted block and without the
+  directness annotations Go keeps for `go mod tidy`. An edit that only moves an `// indirect`
+  marker now leaves those actions as they are, so the build reuses the compiled standard library
+  and the other modules' packages instead of compiling them again. `go.work`, the checksum files,
+  every version and every replacement stay inputs as the checkout holds them, so a real change to
+  what the build compiles still builds it again.
+time: 2026-12-29T21:01:01Z
+custom:
+  Issue: INFRA-6469

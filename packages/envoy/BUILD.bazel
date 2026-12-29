@@ -5,6 +5,7 @@ load("@rules_pkg//pkg:mappings.bzl", "pkg_attributes", "pkg_files")  # keep
 load("@rules_pkg//pkg:tar.bzl", "pkg_tar")  # keep
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")  # keep
 load("//bazel:tree_files.bzl", "tree_files")  # keep
+load("//bazel/go:build_inputs_test.bzl", "go_build_inputs_test")  # keep
 load("//bazel/go:defs.bzl", "all_files", "go_test")  # keep
 load("//bazel/go:module_seed.bzl", "go_module_seed")  # keep
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
@@ -639,4 +640,13 @@ go_module_seed(
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/routes",
     ],
+)
+
+# keep
+go_build_inputs_test(
+    name = "pi_legion_parser_seed_inputs_test",
+    size = "small",
+    mnemonic = "GoModuleSeed",
+    target_under_test = ":pi_legion_parser_seed",
+    whole_workspace = True,
 )

@@ -8,9 +8,11 @@ those compiled, for one set of build flags. The action reads it in place through
 
 The seed's action reads the workspace's module files, the declared module tree, the Go SDK, with cgo
 also Zig, and the import paths of the packages its deps link, so an edit to a source file leaves it
-as it is and it comes from the remote cache. It imports every one of those packages, and every
-package of the standard library, in a test of its own and compiles that test with `go test -c` and
-the flags of the action it serves.
+as it is and it comes from the remote cache. It reads each `go.mod` projected (go_build_tar_inputs,
+bazel/go/build_inputs.bzl), so an edit that only moves an `// indirect` marker leaves the seed as it
+is too, and go.work and the checksum files, which pin every module's version, as the checkout holds
+them. It imports every one of those packages, and every package of the standard library, in a test
+of its own and compiles that test with `go test -c` and the flags of the action it serves.
 
 go keys a compiled package by its flags, its files, the archives it imports and the version its
 tools and C compiler print. A seed of other flags or module versions therefore gives fewer entries,
@@ -37,6 +39,7 @@ time CC is a name, since go hashes it as given, and no C debug information, whic
 Zig's headers and cache, is compiled (-g0).
 """
 
+load("//bazel/go:build_inputs.bzl", "go_build_manifests_attr", "go_build_tar_inputs")
 load("//bazel/go:inner_archive.bzl", "go_archive", "inner_archive")
 
 GO_ENVIRONMENT = """
@@ -120,17 +123,16 @@ def _go_module_seed_impl(ctx):
                 packages[package.importpath] = True
     listing = ctx.actions.declare_file(ctx.label.name + ".packages")
     ctx.actions.write(listing, "".join([path + "\n" for path in sorted(packages)]))
-    module_files = ctx.actions.declare_file(ctx.label.name + ".modules")
-    ctx.actions.write(module_files, "".join([file.path + "\n" for file in ctx.files._go_work]))
+    modules = go_build_tar_inputs(ctx, ctx.files._go_work, ctx.attr._manifests, "modules")
     sdk = ctx.toolchains["@rules_go//go:toolchain"].sdk
     out = ctx.actions.declare_directory(ctx.label.name)
     zig = [ctx.file._cc, ctx.file._zig, ctx.file._zig_cache] if ctx.attr.cgo else []
     ctx.actions.run_shell(
         command = _BUILD,
-        arguments = [sdk.go.path, ctx.file._proxy.path, module_files.path, listing.path, ctx.attr.module, out.path, ctx.executable._seedcache.path] +
+        arguments = [sdk.go.path, ctx.file._proxy.path, modules.listing.path, listing.path, ctx.attr.module, out.path, ctx.executable._seedcache.path] +
                     ([file.path for file in zig] or ["", "", ""]) + ctx.attr.flags,
         inputs = depset(
-            [listing, module_files, ctx.file._proxy, sdk.go, sdk.root_file, sdk.package_list] + ctx.files._go_work + zig + (ctx.files._zig_lib if ctx.attr.cgo else []),
+            [listing, modules.listing, ctx.file._proxy, sdk.go, sdk.root_file, sdk.package_list] + modules.files + zig + (ctx.files._zig_lib if ctx.attr.cgo else []),
             transitive = [sdk.tools, sdk.srcs, sdk.libs, sdk.headers],
         ),
         tools = [ctx.executable._seedcache],
@@ -156,6 +158,7 @@ go_module_seed = rule(
         "module": attr.string(mandatory = True, doc = "The directory of the Go module the seed is built from, from the root."),
         "_cc": attr.label(default = "//bazel/tools:zig-cc.sh", allow_single_file = True, cfg = "exec"),
         "_go_work": attr.label(default = "//:go_work", doc = "The workspace and module files, which name every module's version."),
+        "_manifests": go_build_manifests_attr(),
         "_proxy": attr.label(default = "@go_module_proxy//:proxy", allow_single_file = True),
         "_seedcache": attr.label(default = "//bazel/go/internal/seedcache", executable = True, cfg = "exec"),
         "_zig": attr.label(default = "//bazel/tools:zig", allow_single_file = True, cfg = "exec"),
