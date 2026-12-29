@@ -141,6 +141,23 @@ for (const how of ["mouse", "touch"] as const) {
       await closedBy(page, how, popup, await where(page.getByRole("menuitem", { name: "Assign" })));
       await expect(trigger).toBeFocused();
     });
+
+    test("a press back on the text box that kept the focus under a keepSelection Menu leaves the focus there", async ({
+      page,
+    }) => {
+      await load(page, how);
+      const at = await where(notes(page));
+      await press(page, how, at);
+      await expect(notes(page)).toBeFocused();
+      const trigger = page.getByRole("button", { name: "Format", exact: true });
+      const popup = page.getByRole("menu", { name: "Format" });
+      await press(page, how, await where(trigger));
+      await expect(popup).toBeVisible();
+      await closedBy(page, how, popup, at);
+      await expect(notes(page)).toBeFocused();
+      await page.keyboard.type("q");
+      await expect(notes(page), "the letter typed after the press").toHaveValue("q");
+    });
   });
 }
 

@@ -93,6 +93,13 @@ export function Page() {
           <DialogClose>Close preferences</DialogClose>
         </DialogPopup>
       </Dialog>
+      <Menu>
+        <MenuTrigger keepSelection>Format</MenuTrigger>
+        <MenuPopup aria-label="Format" align="start">
+          <MenuItem>Bold</MenuItem>
+          <MenuItem>Italic</MenuItem>
+        </MenuPopup>
+      </Menu>
     </div>
   );
 }

@@ -25,14 +25,13 @@ export type RestoreFocus = () => HTMLElement | false | null | undefined;
 const PANEL = "[data-anchored-panel]";
 
 function focused() {
-  let active = document.activeElement;
-  while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
+  const active = document.activeElement;
   return active instanceof HTMLElement ? active : null;
 }
 
 function openPanels() {
   return [...document.querySelectorAll(PANEL)].filter(
-    (panel) => !panel.hasAttribute("data-closed")
+    (panel) => panel.closest("[data-closed]") === null
   );
 }
 
@@ -63,7 +62,8 @@ export function usePopupFinalFocus(open: boolean, restoreFocusTo?: RestoreFocus)
     const next = successor.current;
     if (!invoker.current?.isConnected && next?.isConnected && !next.closest("[hidden]"))
       return next;
-    return true;
+    const active = focused();
+    return active === null || active === document.body || active !== invoker.current;
   };
 }
 

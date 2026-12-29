@@ -131,6 +131,14 @@ test("final focus still on the opener, as in a combobox's input, takes the calle
   expect(view.result.current()).toBe(opening.target);
 });
 
+test("final focus back on the control that had it at opening, without a caller's target, stays there", () => {
+  const opening = scene();
+  const view = opened(opening);
+  act(() => opening.inside.focus());
+  act(() => opening.invoker.focus());
+  expect(view.result.current()).toBe(false);
+});
+
 test("final focus that a press or an action put on a control outside every popup stays there", () => {
   const opening = scene();
   const view = opened(opening);
@@ -163,15 +171,12 @@ test("final focus in a popup opened from this one asks Base UI for its default r
   expect(view.result.current()).toBe(true);
 });
 
-test("final focus inside a popup in a shadow root asks Base UI for its default return", () => {
-  const root = stage().attachShadow({ mode: "open" });
-  const invoker = button("Actions");
-  const inside = button("Assign");
-  const popup = panel(inside);
-  popup.setAttribute("data-closed", "");
-  root.append(invoker, popup);
-  const view = opened({ invoker, popup });
-  act(() => inside.focus());
+test("final focus in a panel that this popup kept mounted while closed asks Base UI for its default return", () => {
+  const opening = scene();
+  const list = button("Ari");
+  opening.popup.append(panel(list));
+  const view = opened(opening);
+  act(() => list.focus());
   expect(view.result.current()).toBe(true);
 });
 
