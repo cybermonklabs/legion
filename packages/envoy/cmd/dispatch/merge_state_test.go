@@ -8,15 +8,21 @@ import (
 	"log/slog"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -72,6 +78,10 @@ func (g *mergeStateGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if id, ok := strings.CutSuffix(strings.TrimPrefix(r.URL.Path, "/app/installations/"), "/access_tokens"); ok {
+		if !slices.ContainsFunc(slices.Collect(maps.Values(g.installations)), func(live int64) bool { return strconv.FormatInt(live, 10) == id }) {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
 		w.WriteHeader(http.StatusCreated)
 		fmt.Fprintf(w, `{"token":"ghs_merge_state_%s","expires_at":%q,"permissions":{"metadata":"read","pull_requests":"read"}}`, id, time.Now().Add(time.Hour).UTC().Format(time.RFC3339))
 		return
@@ -154,7 +164,7 @@ func TestMergeStateQueryReadsEveryRepositoryOfTheBatch(t *testing.T) {
 	first := mergestate.PullRequest{Owner: "acme", Repo: "site.io", Number: "1"}
 	missing := mergestate.PullRequest{Owner: "acme", Repo: "site.io", Number: "2147483647"}
 	second := mergestate.PullRequest{Owner: "acme", Repo: "widgets", Number: "5"}
-	read, err := github.MergeStates(t.Context(), []mergestate.PullRequest{first, missing, second})
+	read, err := github.MergeStates(t.Context(), 7, []mergestate.PullRequest{first, missing, second})
 	if err != nil {
 		t.Fatalf("read three valid pull requests of two repositories: %v", err)
 	}
@@ -179,7 +189,7 @@ func TestMergeStateQueryReadsEveryRepositoryOfTheBatch(t *testing.T) {
 		for _, n := range numbers {
 			pulls = append(pulls, mergestate.PullRequest{Owner: "acme", Repo: "site.io", Number: n})
 		}
-		if read, err := github.MergeStates(t.Context(), pulls); err == nil || read.Sent {
+		if read, err := github.MergeStates(t.Context(), 7, pulls); err == nil || read.Sent {
 			t.Errorf("numbers %q were read (%+v), want a refusal before any query", numbers, read)
 		}
 	}
@@ -188,7 +198,7 @@ func TestMergeStateQueryReadsEveryRepositoryOfTheBatch(t *testing.T) {
 	}
 
 	fake.refuseWith(http.StatusBadGateway, 0)
-	read, err = github.MergeStates(t.Context(), []mergestate.PullRequest{first})
+	read, err = github.MergeStates(t.Context(), 7, []mergestate.PullRequest{first})
 	if err == nil || read.Answers != nil || !read.Sent || !strings.Contains(err.Error(), "status 502") {
 		t.Fatalf("a 502 answered %+v, %v; want a sent query, an error naming status 502 and no answer", read, err)
 	}
@@ -235,13 +245,13 @@ func TestMergeStateQueryUnderARateLimitNamesItsWait(t *testing.T) {
 		t.Parallel()
 		fake, github := rig(t)
 		fake.refuseWith(http.StatusForbidden, 0)
-		read, err := github.MergeStates(t.Context(), []mergestate.PullRequest{pull})
+		read, err := github.MergeStates(t.Context(), 7, []mergestate.PullRequest{pull})
 		var held *mergestate.HeldError
 		if !errors.As(err, &held) || held.Wait != time.Minute || !read.Sent {
 			t.Fatalf("a 403 with Retry-After: 60 answered %+v, %v; want a sent query and a wait of 60 s", read, err)
 		}
 		_, before := fake.sent()
-		read, err = github.MergeStates(t.Context(), []mergestate.PullRequest{pull})
+		read, err = github.MergeStates(t.Context(), 7, []mergestate.PullRequest{pull})
 		if !errors.As(err, &held) || held.Wait <= 50*time.Second || held.Wait > time.Minute || read.Sent {
 			t.Fatalf("a query inside the limit answered %+v, %v; want nothing sent and the rest of the wait", read, err)
 		}
@@ -271,7 +281,7 @@ type mergeStateRig struct {
 func newMergeStateRig(t *testing.T, github appMergeStates, pulls ...mergestate.PullRequest) *mergeStateRig {
 	t.Helper()
 	_, url := testnats.Start(t)
-	client, err := bus.Connect([]string{url})
+	client, err := envoybustest.Connect([]string{url})
 	if err != nil {
 		t.Fatalf("connect to NATS: %v", err)
 	}
@@ -366,6 +376,165 @@ func TestMergeStateMovedRepositoryIsAskedByItsOwnInstallation(t *testing.T) {
 			t.Errorf("%s #%s = %+v, want it read", p.Repo, p.Number, got)
 		}
 	}
+}
+
+type memoryRecords struct {
+	values  map[string][]byte
+	onWrite func()
+}
+
+func (b *memoryRecords) Get(key string) ([]byte, uint64, error) {
+	value, kept := b.values[key]
+	if !kept {
+		return nil, 0, nats.ErrKeyNotFound
+	}
+	return value, 1, nil
+}
+
+func (b *memoryRecords) Create(key string, value []byte) (uint64, error) {
+	b.values[key] = value
+	return 1, nil
+}
+
+func (b *memoryRecords) Update(key string, value []byte, _ uint64) (uint64, error) {
+	if onWrite := b.onWrite; onWrite != nil {
+		b.onWrite = nil
+		onWrite()
+	}
+	b.values[key] = value
+	return 1, nil
+}
+
+func (b *memoryRecords) Delete(key string, _ uint64) error {
+	delete(b.values, key)
+	return nil
+}
+
+func (b *memoryRecords) Scan(_ context.Context, _ string, visit func(string, []byte) error) error {
+	for key, value := range b.values {
+		if err := visit(key, value); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type answeredHere func(http.ResponseWriter, *http.Request)
+
+func (answer answeredHere) RoundTrip(r *http.Request) (*http.Response, error) {
+	w := httptest.NewRecorder()
+	answer(w, r)
+	return w.Result(), nil
+}
+
+type mergeStateQuery struct {
+	at    time.Duration
+	token string
+}
+
+type mergeStateClockRig struct {
+	t       *testing.T
+	began   time.Time
+	fake    *mergeStateGitHub
+	records *memoryRecords
+	reader  *mergestate.Reader
+	queries []mergeStateQuery
+	owed    uint64
+}
+
+func inMergeStateClock(t *testing.T, fake *mergeStateGitHub, test func(*mergeStateClockRig)) {
+	_, pem := githubtest.Key(t)
+	synctest.Test(t, func(t *testing.T) {
+		fake.t = t
+		rig := &mergeStateClockRig{t: t, began: time.Now(), fake: fake, records: &memoryRecords{values: map[string][]byte{}}}
+		client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.merge-state", PEM: pem}, "https://github.test",
+			githubapp.WithHTTPClient(&http.Client{Transport: answeredHere(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/graphql" {
+					rig.queries = append(rig.queries, mergeStateQuery{rig.at(), r.Header.Get("Authorization")})
+				}
+				fake.serve(w, r)
+			})}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		github := appMergeStates{client}
+		rig.reader = &mergestate.Reader{
+			Bucket: func() (mergestate.Bucket, error) { return rig.records, nil },
+			GitHub: github, Installation: github.Installation, Log: slog.New(slog.DiscardHandler),
+		}
+		test(rig)
+	})
+}
+
+func (r *mergeStateClockRig) at() time.Duration { return time.Since(r.began) }
+
+func (r *mergeStateClockRig) owe(pulls ...mergestate.PullRequest) {
+	r.t.Helper()
+	r.owed++
+	for _, p := range pulls {
+		value, err := json.Marshal(mergestate.Record{PullRequest: p, Base: "main", Owed: true, OwedSeq: r.owed})
+		if err != nil {
+			r.t.Fatal(err)
+		}
+		r.records.values[mergestate.Key(p)] = value
+	}
+}
+
+func TestMergeStateQueryKeepsThePaceOfItsToken(t *testing.T) {
+	t.Parallel()
+	const cached = 10 * time.Minute
+	moved := mergestate.PullRequest{Owner: "acme", Repo: "moved", Number: "2"}
+	other := mergestate.PullRequest{Owner: "other", Repo: "site", Number: "1"}
+	fake := &mergeStateGitHub{
+		installations: map[string]int64{"acme/moved": 1, "other/site": 2},
+		pulls:         map[string]string{"acme/moved#2": fmt.Sprintf(conflictingPull, 2, 2), "other/site#1": fmt.Sprintf(conflictingPull, 1, 1)},
+	}
+	inMergeStateClock(t, fake, func(r *mergeStateClockRig) {
+		pass := func() { synctest.Sleep(time.Until(r.reader.Pass(r.t.Context()))) }
+		r.owe(moved)
+		pass()
+		synctest.Sleep(cached - time.Second - r.at())
+		fake.installations["acme/moved"] = 2
+		r.owe(moved, other)
+		r.records.onWrite = func() { synctest.Sleep(2 * time.Second) }
+		for r.at() < cached+time.Minute {
+			pass()
+		}
+		if len(r.queries) != 3 {
+			r.t.Errorf("queries %v, want one before the move and one for each repository after it", r.queries)
+		}
+		for i, query := range r.queries {
+			for _, earlier := range r.queries[:i] {
+				if gap := query.at - earlier.at; query.token == earlier.token && gap < mergestate.QuerySpacing {
+					r.t.Errorf("two queries with %s came %s apart, under %s", query.token, gap, mergestate.QuerySpacing)
+				}
+			}
+		}
+	})
+}
+
+func TestMergeStateForgetsAnInstallationThatIsGone(t *testing.T) {
+	t.Parallel()
+	const tokenEnds, cachedAgain, most = time.Hour, 54 * time.Minute, time.Minute
+	pull := mergestate.PullRequest{Owner: "acme", Repo: "site", Number: "2"}
+	fake := &mergeStateGitHub{installations: map[string]int64{"acme/site": 1}, pulls: map[string]string{"acme/site#2": fmt.Sprintf(conflictingPull, 2, 2)}}
+	inMergeStateClock(t, fake, func(r *mergeStateClockRig) {
+		pass := func() { synctest.Sleep(time.Until(r.reader.Pass(r.t.Context()))) }
+		r.owe(pull)
+		pass()
+		synctest.Sleep(cachedAgain - r.at())
+		r.owe(pull)
+		pass()
+		synctest.Sleep(tokenEnds - r.at())
+		fake.installations["acme/site"] = 2
+		r.owe(pull)
+		for r.at() < tokenEnds+most {
+			pass()
+		}
+		if last := r.queries[len(r.queries)-1]; last.token != "Bearer ghs_merge_state_2" {
+			r.t.Errorf("%s after the App was installed anew the last query is %+v, want one of the new installation", most, last)
+		}
+	})
 }
 
 func TestMergeStateCatalogReadsTheAppFreshAndKeepsItsCache(t *testing.T) {
@@ -473,6 +642,37 @@ func TestMergeStateHoldHasOneHolder(t *testing.T) {
 	taken, err := second(t.Context())
 	if err != nil || taken == nil {
 		t.Fatalf("the second process took %v, %v after the release; want the hold", taken, err)
+	}
+	if err := taken.Release(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestMergeStateHoldOutlivesItsHolderByItsTTL(t *testing.T) {
+	t.Parallel()
+	const ttl = 45 * time.Second
+	database := storetest.Open(t)
+	dying := storetest.SecondProcess(t, database)
+	log := slog.New(slog.DiscardHandler)
+	first, second := mergeStateHolder(dying.Pool, log), mergeStateHolder(database.Pool, log)
+	hold, err := first(t.Context())
+	if err != nil || hold == nil {
+		t.Fatalf("the first process took %v, %v; want the hold", hold, err)
+	}
+	dying.Pool.Close()
+	left, held, err := duty.Expiry(t.Context(), database.Pool, mergeStateHold)
+	if err != nil || !held || left > ttl {
+		t.Fatalf("after its holder died the hold has %s left (held %t, %v), want at most %s", left, held, err, ttl)
+	}
+	if other, err := second(t.Context()); err != nil || other != nil {
+		t.Fatalf("the second process took %v, %v before the hold ran out; want a nil interface", other, err)
+	}
+	if _, err := database.Pool.Exec(t.Context(), `update duty_holds set expires_at = expires_at - make_interval(secs => $1) where name = $2`, ttl.Seconds(), mergeStateHold); err != nil {
+		t.Fatal(err)
+	}
+	taken, err := second(t.Context())
+	if err != nil || taken == nil {
+		t.Fatalf("the second process took %v, %v once the hold ran out; want the hold", taken, err)
 	}
 	if err := taken.Release(t.Context()); err != nil {
 		t.Fatal(err)

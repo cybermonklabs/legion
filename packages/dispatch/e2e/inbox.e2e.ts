@@ -28,7 +28,7 @@ import { askBack, openAskRecipients, pressMenuItem } from "./ask-card";
 import { recordClipboard } from "./clipboard";
 import { needsYouCards } from "./editor";
 import { setPendingCredentialRequests } from "./fake-broker-helpers";
-import { controlRow, listTrigger, pickFromList } from "./filters";
+import { barAction, controlRow, listTrigger, pickFromList } from "./filters";
 import { frameAndTask } from "./focus";
 import { expectStillOnBody, scrollOffsets } from "./frames";
 import { peekTrigger } from "./inbox-drawer";
@@ -1394,8 +1394,10 @@ test("clearing the filter lists every question, and the Unassigned filter lists 
     await expect(page.locator("[data-inbox-row]")).toHaveCount(3);
 
     await page.goto("/");
-    await expect(page.getByTestId(`ask-${hersAsk.id}`)).toBeVisible();
+    await expect(page.locator("[data-inbox-row]")).toHaveCount(3);
+    await (await barAction(page, "Clear filters")).click();
     await expect(page.locator("[data-inbox-row]")).toHaveCount(1);
+    await expect(inboxRow(page, hersAsk.id)).toBeVisible();
 
     await page.goto("/?assignee=unassigned");
     await expect(page.getByText("Nothing matches this filter")).toBeVisible();

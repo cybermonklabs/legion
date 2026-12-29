@@ -25,6 +25,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -2129,7 +2130,7 @@ func (s *Service) captureLiveTextAndAuthors(ctx context.Context, room string, ac
 	if s.afterReadWarm != nil {
 		s.afterReadWarm(room)
 	}
-	head, deletes, err := headUnderDocumentLock(ctx, tx, room)
+	history, deletes, err := historyHeadUnderDocumentLock(ctx, tx, room)
 	if err != nil {
 		return renderedTree{}, authorCapture{}, err
 	}
@@ -2143,17 +2144,29 @@ func (s *Service) captureLiveTextAndAuthors(ctx context.Context, room string, ac
 	if err != nil {
 		return renderedTree{}, authorCapture{}, err
 	}
+	if fromStore {
+		if live := s.residentRoomAt(room, deletes); live != nil {
+			if _, err := s.roomBehindHead(ctx, room, live, history); err != nil {
+				return renderedTree{}, authorCapture{}, err
+			}
+		}
+	}
 	var read []byte
 	var point roomPoint
+	offHistory := false
 	if !fromStore {
+		if err := s.residentCursorResolved(ctx, room); err != nil {
+			return renderedTree{}, authorCapture{}, err
+		}
 		var readErr error
 		err = s.srv.Apply(ctx, room, func(live *crdt.Doc, _ func(func(*crdt.Transaction))) {
 			if s.closeStaleRoom(room, s.instanceOf(live), deletes) {
 				fromStore = true
 				return
 			}
-			if cursor := s.cursorOf(live); cursor != nil && (cursor.heldThrough() != head || cursor.droppedRefusal()) {
+			if cursor := s.cursorOf(live); cursor != nil && (roomOffHistory(cursor.stand(), history) || cursor.droppedRefusal()) {
 				fromStore = true
+				offHistory = history.generation > cursor.historyGeneration()
 				return
 			}
 			read, point, _, readErr = s.readPoint(room, live)
@@ -2161,6 +2174,9 @@ func (s *Service) captureLiveTextAndAuthors(ctx context.Context, room string, ac
 				read, point, fromStore = nil, roomPoint{}, true
 			}
 		})
+		if offHistory {
+			s.catchUps.request(room, catchUpAsked)
+		}
 		if readErr != nil {
 			return renderedTree{}, authorCapture{}, readErr
 		}
@@ -2177,7 +2193,7 @@ func (s *Service) captureLiveTextAndAuthors(ctx context.Context, room string, ac
 	if err != nil {
 		return renderedTree{}, authorCapture{}, err
 	}
-	stored, err := transactionHead(ctx, tx, room)
+	stored, err := transactionHistoryHead(ctx, tx, room)
 	if err != nil {
 		return renderedTree{}, authorCapture{}, err
 	}
@@ -2196,7 +2212,7 @@ func (s *Service) captureLiveTextAndAuthors(ctx context.Context, room string, ac
 	if err != nil {
 		return renderedTree{}, authorCapture{}, err
 	}
-	return renderedTree{tree: tree, markdown: markdown, offsets: offsets, head: &stored}, capture, nil
+	return renderedTree{tree: tree, markdown: markdown, offsets: offsets, head: &stored.head}, capture, nil
 }
 
 func storableVersionTree(ctx context.Context, tx pgx.Tx, artifactID string, tree *pmdoc.Node) (*pmdoc.Node, error) {
@@ -2315,6 +2331,7 @@ func (s *Service) storedWithUpdates(ctx context.Context, artifactID string, unst
 		}
 		return nil, fmt.Errorf("%w: %w", ErrServiceUnavailable, err)
 	}
+	s.requestOlderRoomCatchUp(artifactID, loaded.Generation)
 	doc := loaded.Doc
 	if doc == nil {
 		doc = newDocumentCopy()
@@ -2468,8 +2485,12 @@ func queueVersionInsert(ctx context.Context, tx pgx.Tx, artifactID, markdown str
 	var cursor int64
 	if docUpdateVersion != nil {
 		cursor = *docUpdateVersion
-	} else if cursor, err = transactionHead(ctx, tx, artifactID); err != nil {
-		return model.Version{}, err
+	} else {
+		stored, err := transactionHistoryHead(ctx, tx, artifactID)
+		if err != nil {
+			return model.Version{}, err
+		}
+		cursor = stored.head
 	}
 	ledger := queueFor(ctx, tx)
 	var pending *map[string]int
@@ -2498,7 +2519,7 @@ func queueVersionInsert(ctx context.Context, tx pgx.Tx, artifactID, markdown str
 	return version, nil
 }
 
-func versionInsert(artifactID, markdown string, authors []model.Actor, number int, createdAt time.Time, named bool, summary *string, docUpdateVersion int64, stamp RenderStamp, schemaVersion int, taskRunStarts map[string]int) (model.Version, WriteStep, error) {
+func versionInsert(artifactID, markdown string, authors []model.Actor, number int, createdAt time.Time, named bool, summary *string, docUpdateVersion int64, stamp RenderStamp, schemaVersion int, taskRunStarts map[string]int) (model.Version, writequeue.Step, error) {
 	encodedAuthors, err := json.Marshal(authors)
 	if err != nil {
 		return model.Version{}, nil, fmt.Errorf("encode document version authors: %w", err)

@@ -139,14 +139,17 @@ function tmuxStop(host: ClaudeStopOptions, tmux: NonNullable<ClaudeStopHost["tmu
   const unverified = "this session's tmux pane has not been verified"
   let paneReason: string | undefined = unverified
   let paneCheck = 0
+  let paneCheckOut = false
   const update = (turn: BridgeTurn | undefined): void => {
     current = turn
     for (const report of watchers) report(current)
   }
   const verifyPane = (): void => {
     const check = ++paneCheck
+    paneCheckOut = true
     const checked = (reason?: string): void => {
       if (check !== paneCheck) return
+      paneCheckOut = false
       paneReason = reason
       update(current)
     }
@@ -156,18 +159,28 @@ function tmuxStop(host: ClaudeStopOptions, tmux: NonNullable<ClaudeStopHost["tmu
     )
   }
   const dispose = mod.watchStopEvents((event) => {
+    if (
+      event.kind === "state" &&
+      interactive &&
+      event.state.interactive &&
+      (current?.running === true
+        ? current.turn === event.state.turnId
+        : current?.running === false && event.state.turnId === undefined)
+    ) {
+      if (paneReason !== undefined && !paneCheckOut) verifyPane()
+      update(current)
+      return
+    }
     turnRevision += 1
     switch (event.kind) {
       case "state":
-        interactive = event.state?.interactive === true
+        interactive = event.state.interactive
         paneCheck += 1
         paneReason = unverified
         update(
-          event.state === undefined
-            ? undefined
-            : event.state.turnId === undefined
-              ? { running: false }
-              : { running: true, turn: event.state.turnId },
+          event.state.turnId === undefined
+            ? { running: false }
+            : { running: true, turn: event.state.turnId },
         )
         if (interactive) verifyPane()
         break
@@ -225,9 +238,8 @@ function tmuxStop(host: ClaudeStopOptions, tmux: NonNullable<ClaudeStopHost["tmu
       session === host.sessionId()
     const send = async (): Promise<ClaudeStopOutcome> => {
       if (!mod.connected()) throw new Error("this session has no reachable Claude Code mod")
-      const state = await mod.stopState(remaining())
-      if (!state.interactive) throw new Error("the Claude Code session is not interactive")
-      if (state.turnId !== turn || ended) return { outcome: "nothing" }
+      if (!interactive) throw new Error("the Claude Code session is not interactive")
+      if (current?.running !== true || current.turn !== turn || ended) return { outcome: "nothing" }
       const waiting = (await marked.ids?.()) ?? []
       const sent = await pane.key(
         "Escape",

@@ -4,9 +4,9 @@ import (
 	"net/http"
 )
 
-var routePostIssuesKeyComments = declareRow(func(s *server) routeRow {
+var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPost, Pattern: "/issues/{key}/comments", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
+		Method: http.MethodPost, Pattern: "/issues/{key}/comments", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2, TargetsPathIssue: true,
 		Sight: sightPath,
 		Description: "Comment on an issue, a quote of one of its documents, or an ask, a bearer naming its session in actor. " +
 			limitedCommentMentionDescription +

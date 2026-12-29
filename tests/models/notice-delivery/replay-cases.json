@@ -1,0 +1,22 @@
+{
+  "//packages/daemon/internal/daemon:notice_delivery_replay_test": [
+    "TestNoticeDeliveryDaemonModelReplay/deliveredOnRepublish",
+    "TestNoticeDeliveryDaemonModelReplay/maybeStored",
+    "TestNoticeDeliveryDaemonModelReplay/lostHTTPReply"
+  ],
+  "//packages/envoy/cmd/listener:notice_delivery_replay_test": [
+    "TestNoticeDeliveryModelReplay/keptCopyTaken",
+    "TestNoticeDeliveryModelReplay/receiptEndedIt",
+    "TestNoticeDeliveryModelReplay/storedFrameTakenOver",
+    "TestNoticeDeliveryModelReplay/keptCopyExpired",
+    "TestNoticeDeliveryModelReplay/lostReplySettlesOnce",
+    "TestKeptDaemonOutboxReceiptDoesNotNameAWorkerSender/kept",
+    "TestKeptDaemonOutboxReceiptDoesNotNameAWorkerSender/no_keep",
+    "TestKeptDaemonOutboxReceiptDoesNotNameAWorkerSender/unreserved_key",
+    "TestKeptDaemonOutboxReceiptDoesNotNameAWorkerSender/bearer",
+    "TestKeptDaemonOutboxReceiptDoesNotNameAWorkerSender/unrelated_daemon",
+    "TestKeptDaemonOutboxReceiptDoesNotNameAWorkerSender/wrong_project",
+    "TestKeptDaemonOutboxReceiptDoesNotNameAWorkerSender/another_source",
+    "TestKeptDaemonOutboxReceiptDoesNotNameAWorkerSender/person"
+  ]
+}
