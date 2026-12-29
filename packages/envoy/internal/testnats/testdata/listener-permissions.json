@@ -107,6 +107,7 @@
       "$JS.API.STREAM.PURGE.KV_envoy_interests",
       "$JS.API.STREAM.PURGE.KV_envoy_known_sessions",
       "$JS.API.STREAM.PURGE.KV_envoy_merge_state",
+      "$JS.API.STREAM.MSG.GET.ENVOY_CI_COPIES",
       "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.*",
       "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.*.>",
       "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.*",
@@ -128,7 +129,9 @@
       "$JS.API.STREAM.MSG.GET.KV_envoy_waiting_items",
       "$KV.envoy_waiting_items.>",
       "$JS.API.STREAM.MSG.DELETE.KV_envoy_waiting_items",
-      "_INBOX_envoy._waiting_edge.*.>"
+      "_INBOX_envoy._waiting_edge.*.>",
+      "envoy.private.direct_send.origin.*.*.*",
+      "envoy.private.direct_send.handled.*.*.*.*.*.*"
     ],
     "deny": [
       "notifications.dispatch.>",
