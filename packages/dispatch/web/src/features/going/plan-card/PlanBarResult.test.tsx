@@ -2,6 +2,7 @@ import { afterEach, beforeAll, beforeEach, expect, jest, test } from "bun:test";
 import { screen, within } from "@testing-library/react";
 
 import { realClock } from "../../../__tests__/fake-clock";
+import { ApiError } from "../../../api/client";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import {
   type Bar,
@@ -105,6 +106,36 @@ test("an Undo that reversed some values counts them", async () => {
     expect(header()).toContain("Plan · undone in part");
     expect(planRowElement(0).getAttribute("data-plan-mark")).toBe("undone");
     expect(planRowElement(1).getAttribute("data-plan-mark")).toBe("done");
+  } finally {
+    bar.restore();
+  }
+});
+
+test("an Undo Dispatch refuses says its reason, claims nothing, and can be pressed again", async () => {
+  const bar = openBar();
+  bar.answers.set("PUT /api/v2/going-runs/run-1/reversal", () => {
+    throw new ApiError(409, {
+      code: "RUN_UNDO_REFUSED",
+      error: "the run's original credential no longer permits undo",
+    });
+  });
+  try {
+    await startRun(bar);
+    bar.runs.set("run-1", {
+      ...runOf(bar, "run-1"),
+      plan: changePlan(twoDone, { state: "done" }),
+      state: "done",
+      undoable: true,
+    });
+    await give(bar, "run-1", "end", { offers: [], state: "done" });
+    await bar.user.click(within(planFoot()).getByRole("button", { name: "Undo" }));
+    await flush();
+    expect(runView().textContent).toContain(
+      "The run's original credential no longer permits undo."
+    );
+    expect(planFoot().textContent).toContain("Made 2 changes");
+    expect(header()).not.toContain("undo");
+    expect(within(planFoot()).getByRole("button", { name: "Undo" })).toBeTruthy();
   } finally {
     bar.restore();
   }
