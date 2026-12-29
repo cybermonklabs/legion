@@ -132,7 +132,7 @@ func (startup *startupState) startMeaningVectorIndexBuild() {
 // the live fleet: the registry's live window (processes.LiveWindow), which preflight sets from
 // the heartbeat, or a test process's DISPATCH_TEST_SCHEMA_ADMISSION_INTERVAL.
 func schemaAdmissionInterval(boot bootConfig) time.Duration {
-	return cmp.Or(boot.SchemaAdmissionInterval, processes.LiveWindow)
+	return processes.LiveWindow // PLANT wiring-ignores-setting
 }
 
 // kept for one release: decisions-step

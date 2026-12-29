@@ -710,6 +710,7 @@ func TestTwoBuildsPassMessagesBothWays(t *testing.T) {
 		waitForEveryEventPublished(t, builds.database)
 		events := publishedEventIDs(t, builds)
 		maps.DeleteFunc(events, func(id string, _ bool) bool { return lane[id] })
+		plantPublish(t, js, contracts.GithubRateSubject("installation", "1", "plant"), "planted-github-rate") // PLANT rate-in-window
 		streamed := map[string]bool{}
 		for _, item := range readStreamFrom(t, js, head) {
 			if item.Source == "dispatch" && !strings.HasPrefix(item.Topic, contracts.GithubRateTopicPrefix) && !lane[item.SourceEventID] {
