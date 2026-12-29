@@ -1650,3 +1650,80 @@ test("a load of the Threads tab records its first screen from its first row, fro
     await alice.close();
   }
 });
+
+// SLOW(>=2s): it seeds a thread, resolves and reopens it, and writes a new thread, at two widths.
+test("the open thread's pane resolves and reopens its comment, and New thread in the bar writes a thread that opens at its own address, at each width", async ({
+  browser,
+}, testInfo) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: ISSUE_TITLE });
+  const comment = await createComment(issue.key, { body: "Mirror 1 caught up after the restart." });
+  const resolved = async () => (await getComment(comment.id)).comment.resolved;
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    for (const [width, height] of [
+      [1440, 900],
+      [390, 844],
+    ] as const) {
+      await page.setViewportSize({ height, width });
+      await page.goto(threadsAt(issue.key, comment.id));
+      await pane(page).getByRole("button", { exact: true, name: "Resolve" }).click();
+      await expect.poll(resolved, `Resolve resolves the comment at ${width} px`).toBe(true);
+      await expect(pane(page).getByRole("button", { exact: true, name: "Resolve" })).toHaveCount(0);
+      await picture(page, testInfo, `threads-resolved-${width}.png`);
+      await pane(page).getByRole("button", { exact: true, name: "Reopen" }).click();
+      await expect.poll(resolved, `Reopen reopens the comment at ${width} px`).toBe(false);
+      await expect(pane(page).getByRole("button", { exact: true, name: "Resolve" })).toBeVisible();
+
+      await page.goto(threadsAt(issue.key));
+      const newThread = page.getByRole("button", { exact: true, name: "New thread" });
+      const writing = page.getByRole("region", { exact: true, name: "New thread" });
+      await newThread.click();
+      await expect(writing).toBeVisible();
+      if (width === 1440) {
+        await row(page, comment.id).locator("time").first().click();
+        await expectAt(page, threadsAt(issue.key, comment.id));
+      } else {
+        await expectFillsWindow(page, width);
+        await page.getByRole("button", { name: "Back to the issue's threads" }).click();
+      }
+      await expect(
+        writing,
+        `choosing a thread or Back closes the new thread at ${width} px`
+      ).toHaveCount(0);
+      await newThread.click();
+      await expect
+        .poll(
+          () =>
+            writing
+              .getByRole("heading", { exact: true, name: "New thread" })
+              .evaluate((heading) => {
+                const box = heading.getBoundingClientRect();
+                const seen = document.elementFromPoint(box.left + 4, box.top + box.height / 2);
+                return seen !== null && heading.contains(seen);
+              }),
+          `nothing covers the new thread's heading at ${width} px`
+        )
+        .toBe(true);
+      const body = `Audit the mirror clocks at ${width} px.`;
+      await writing.getByRole("textbox", { exact: true, name: "Comment" }).fill(body);
+      await picture(page, testInfo, `threads-new-${width}.png`);
+      await writing
+        .getByRole("form", { name: "Comment composer" })
+        .getByRole("button", { exact: true, name: "Send" })
+        .click();
+      await expect
+        .poll(() => new URL(page.url()).pathname, `the new thread opens at ${width} px`)
+        .toMatch(/\/threads\/[0-9a-f-]{36}$/);
+      const written = new URL(page.url()).pathname.split("/").at(-1) ?? "";
+      expect((await getComment(written)).comment.body).toBe(body);
+      await expect(writing).toHaveCount(0);
+      await expect(pane(page).locator("[data-inbox-thread-turn]").getByText(body)).toBeVisible();
+      if (width === 1440) await expect(row(page, written)).toBeVisible();
+      await picture(page, testInfo, `threads-new-sent-${width}.png`);
+    }
+  } finally {
+    await alice.close();
+  }
+});
