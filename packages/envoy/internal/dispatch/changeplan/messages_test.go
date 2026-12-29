@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/agentloop"
 )
@@ -609,6 +610,10 @@ func TestEachCommentIsWeighedAgainstWhatItMaySpeakOf(t *testing.T) {
 // through another, are left out too, wherever the ring was cut.
 func TestARingOfWaitsIsCutOnlyInsideTheRing(t *testing.T) {
 	t.Parallel()
+	within(t, 5*time.Second, func() { ringOfWaits(t) })
+}
+
+func ringOfWaits(t *testing.T) {
 	closed := func(i *Issue) { i.Status = "done" }
 	yes := []string{"op:comment", "only:comment", "pick:comment:DEMO-1", "pick:comment:DEMO-2", "pick:comment:DEMO-3",
 		"after:comment:DEMO-1:comment:DEMO-2", "after:comment:DEMO-2:comment:DEMO-3", "after:comment:DEMO-3:comment:DEMO-2"}

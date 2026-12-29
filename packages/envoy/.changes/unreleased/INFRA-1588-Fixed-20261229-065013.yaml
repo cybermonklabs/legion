@@ -1,0 +1,5 @@
+kind: Fixed
+body: "The command bar always finds an order for the comments and messages of a plan, whatever waits for what, and says so for the ones it cannot place instead of planning for ever."
+time: 2026-12-29T06:50:13Z
+custom:
+  Issue: INFRA-1588

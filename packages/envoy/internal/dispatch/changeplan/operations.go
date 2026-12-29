@@ -655,9 +655,9 @@ func (p *planner) settle(asked intent, picked []chosen, found answers, bodies ma
 			}
 		}
 	}
-	// speaks holds what the judgment says each item speaks of; waits holds what each item is posted
-	// after, which inNeededOrder may cut where items wait for each other in a ring.
-	speaks, waits := map[string][]string{}, map[string][]string{}
+	// waits holds what each item speaks of, so is posted after: the judgment's answer, or past the
+	// limit every item before it. Left-out reasons spread over it before inNeededOrder cuts rings.
+	waits := map[string][]string{}
 	why := map[string]string{}
 	state := map[string]any{"items": items, "changes": shown, "left_out": left}
 	if len(questions) > maxNeedQuestions {
@@ -705,17 +705,19 @@ func (p *planner) settle(asked intent, picked []chosen, found answers, bodies ma
 			case strings.HasPrefix(id, "needs:"):
 				needs[wanted.item] = append(needs[wanted.item], rows[wanted.of]...)
 			case strings.HasPrefix(id, "after:"):
-				speaks[wanted.item] = append(speaks[wanted.item], wanted.of)
 				waits[wanted.item] = append(waits[wanted.item], wanted.of)
 			case why[wanted.item] == "":
 				why[wanted.item] = "its words speak of what is left out: " + left[wanted.of]
 			}
 		}
-		spread(picked, speaks, named, why)
+		spread(picked, waits, named, why)
 	}
-	ordered := inNeededOrder(picked, waits)
+	ordered, stuck := inNeededOrder(picked, waits)
+	for _, c := range stuck {
+		why[c.id()] = "I could not tell which comment or message goes first"
+	}
 	var kept []chosen
-	for _, c := range ordered {
+	for _, c := range slices.Concat(ordered, stuck) {
 		if why[c.id()] != "" {
 			if err := p.leftOut(named[c.id()] + ", since " + why[c.id()]); err != nil {
 				return nil, nil, err
@@ -827,8 +829,11 @@ func (p *planner) followLeftOut(state map[string]any, picked []chosen, named, wh
 
 // inNeededOrder puts each comment or message after those it waits for, and otherwise keeps the
 // order it was picked in. Where items wait for each other in a ring, the earliest item of the ring
-// stops waiting for the items of the ring that are not yet placed; every other wait stays.
-func inNeededOrder(picked []chosen, waits map[string][]string) []chosen {
+// stops waiting for the items of the ring that are not yet placed; every other wait stays. Each
+// round places one item, after cutting rings until one is free; each cut removes a wait, and a
+// cut that removes none stops the rounds, so it always ends. The items it could not place, which
+// only a fault can leave, come back as stuck.
+func inNeededOrder(picked []chosen, waits map[string][]string) (ordered, stuck []chosen) {
 	placed := map[string]bool{}
 	reaches := func(from, to string) bool {
 		seen, next := map[string]bool{}, []string{from}
@@ -847,21 +852,38 @@ func inNeededOrder(picked []chosen, waits map[string][]string) []chosen {
 		}
 		return false
 	}
-	ordered := make([]chosen, 0, len(picked))
-	for len(ordered) < len(picked) {
-		at := slices.IndexFunc(picked, func(c chosen) bool {
+	free := func() int {
+		return slices.IndexFunc(picked, func(c chosen) bool {
 			return !placed[c.id()] && !slices.ContainsFunc(waits[c.id()], func(other string) bool { return !placed[other] })
 		})
-		if at < 0 {
+	}
+	for len(ordered) < len(picked) {
+		at := free()
+		for at < 0 {
 			ring := slices.IndexFunc(picked, func(c chosen) bool { return !placed[c.id()] && reaches(c.id(), c.id()) })
+			if ring < 0 {
+				break
+			}
 			id := picked[ring].id()
-			waits[id] = slices.DeleteFunc(slices.Clone(waits[id]), func(other string) bool { return !placed[other] && reaches(other, id) })
-			continue
+			kept := slices.DeleteFunc(slices.Clone(waits[id]), func(other string) bool { return !placed[other] && reaches(other, id) })
+			if len(kept) == len(waits[id]) {
+				break
+			}
+			waits[id] = kept
+			at = free()
+		}
+		if at < 0 {
+			for _, c := range picked {
+				if !placed[c.id()] {
+					stuck = append(stuck, c)
+				}
+			}
+			return ordered, stuck
 		}
 		placed[picked[at].id()] = true
 		ordered = append(ordered, picked[at])
 	}
-	return ordered
+	return ordered, nil
 }
 
 // decideAll asks the questions a decision batch at a time.
