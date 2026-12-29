@@ -403,9 +403,13 @@ func takeCommitPullReadAt(ctx context.Context, pool *store.Pool, installation in
 type commitPullPacing struct {
 	pool    *store.Pool
 	refused atomic.Bool
+	took    atomic.Bool
 }
 
 func (p *commitPullPacing) permit(ctx context.Context, installation int64) error {
+	if p.took.Swap(true) {
+		return nil
+	}
 	if installation <= 0 {
 		p.refused.Store(true)
 		return ErrCommitPullPaced
