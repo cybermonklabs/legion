@@ -108,7 +108,39 @@ func TestARequestsLineCountsEveryStatementItRanAndTheirTime(t *testing.T) {
 	}
 }
 
+<<<<<<< 2536e1800696893fb659eca3d8f4310cbdc254e2
 //nolint:paralleltest // it sets the process-wide accesslog.SetOutput.
+=======
+func TestASnapshotsAccessTimeCountsTheSettingOfItsRights(t *testing.T) {
+	t.Parallel()
+	_, request := openRequestProbe(t)
+	logged := &logtest.Buffer{}
+	accesslog.HandlerFuncOn("/r", func(_ http.ResponseWriter, r *http.Request) {
+		ctx := WithViewerSource(r.Context(), func(context.Context) (*PreparedViewer, error) { return Prepare(Viewer{}) })
+		ctx = WithTransactionViewerSource(ctx, func(ctx context.Context, _ pgx.Tx, _ pgx.TxOptions) (context.Context, *PreparedViewer, error) {
+			prepared, err := Prepare(Viewer{Sees: []string{"PUB"}})
+			return ctx, prepared, err
+		})
+		tx, err := request.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+		if err != nil {
+			t.Errorf("open a snapshot: %v", err)
+			return
+		}
+		if err := tx.Rollback(ctx); err != nil {
+			t.Errorf("end the snapshot: %v", err)
+		}
+	}, nil, slog.New(slog.NewTextHandler(logged, nil)), nil).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil))
+	lines := accesslogtest.Lines(logged.String())
+	if len(lines) != 1 {
+		t.Fatalf("want one access-log line, got %d:\n%s", len(lines), logged.String())
+	}
+	if _, spent, found := strings.Cut(lines[0], " access_check_ns="); !found || strings.HasPrefix(spent, "0 ") {
+		t.Errorf("a snapshot whose grant read records no time logs no access time for the setting of its rights: %s", lines[0])
+	}
+}
+
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
+>>>>>>> eab70d57575438b2a62f0ad33084c2d640e7ef10
 func TestARequestChargesATimedSpanOnceWithinItsMeasuredDuration(t *testing.T) {
 	logged := captureRequestLines(t)
 	var earliest, latest time.Duration

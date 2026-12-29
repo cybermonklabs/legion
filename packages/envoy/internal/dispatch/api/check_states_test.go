@@ -121,6 +121,10 @@ func (r failingCIReader) Read(context.Context, string, string) (cievents.Head, e
 	return cievents.Head{}, r.err
 }
 
+func (r failingCIReader) ReadHeads(context.Context, []cievents.HeadRef) ([]cievents.Head, error) {
+	return nil, r.err
+}
+
 type checkStatesRig struct {
 	handler      http.Handler
 	database     *store.Store
