@@ -53,13 +53,13 @@ export function createCodexShellAdapter(
     onCommandFinished: (threadId, command) => {
       callbacks?.onCommandFinished?.(threadId, command)
     },
-    onContextInject: callbacks?.onContextInject,
-    onReport: callbacks?.onReport,
+    ...(callbacks?.onContextInject !== undefined ? { onContextInject: callbacks.onContextInject } : {}),
+    ...(callbacks?.onReport !== undefined ? { onReport: callbacks.onReport } : {}),
   }
 }
 
 function defaultCodexShellConfig(): ShellConfig {
-  const shell = process.env.SHELL ?? "/bin/bash"
+  const shell = process.env["SHELL"] ?? "/bin/bash"
   const env: Record<string, string | undefined> = {}
   for (const [key, value] of Object.entries(process.env)) {
     env[key] = value
@@ -80,7 +80,7 @@ export async function runCodexShellCommand(
   if (command === undefined) return undefined
   return executeShellCommand(adapter, threadId, command, body, {
     limitMs: options?.limitMs ?? SHELL_COMMAND_LIMIT_MS,
-    messageId: options?.messageId,
+    ...(options?.messageId !== undefined ? { messageId: options.messageId } : {}),
   })
 }
 
