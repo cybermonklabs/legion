@@ -22,6 +22,7 @@ go_test(
     srcs = [
         "closer_test.go",
         "inquiry_test.go",
+        "predicate_test.go",
         "rig_test.go",
     ],
     data = glob(["testdata/**"]),

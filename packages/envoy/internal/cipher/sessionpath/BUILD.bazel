@@ -4,6 +4,7 @@ go_library(
     name = "sessionpath",
     srcs = [
         "change.go",
+        "cut_reader.go",
         "sessionpath.go",
         "store.go",
     ],
@@ -28,6 +29,7 @@ go_test(
     srcs = [
         "change_test.go",
         "concurrent_test.go",
+        "cut_reader_test.go",
         "cut_test.go",
         "fence_test.go",
         "first_side_test.go",
