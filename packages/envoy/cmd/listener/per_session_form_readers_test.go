@@ -461,7 +461,7 @@ func TestEachPerSessionFormReachesOnlyTheSessionItNames(t *testing.T) {
 			t.Fatalf("record the interest row A left: %v", err)
 		}
 		consumer := "listener-forms-" + id.New()
-		subscription, err := startListenerSubscription(t.Context(), client, consumer, jetStreamDeliveryHandler(cfg), nil)
+		subscription, err := startListenerSubscription(t.Context(), client, consumer, uncancelled(jetStreamDeliveryHandler(cfg)), nil)
 		if err != nil {
 			t.Fatalf("start the durable: %v", err)
 		}
