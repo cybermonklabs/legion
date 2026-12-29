@@ -243,6 +243,7 @@ test("a plain reply into an agent thread goes in the mode of the newest delivery
       ...comment("c-agent", "Run the checks.", BEFORE, reader),
       deliveries: delivered("steer", BEFORE),
       mentions: [{ delivery: "steer", session_id: PLANNER.id, target }],
+      moved: true,
     },
     replies: [
       {

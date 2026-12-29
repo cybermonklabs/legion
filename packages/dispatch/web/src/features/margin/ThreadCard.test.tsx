@@ -191,7 +191,7 @@ test("an expanded comment thread renders flat replies and posts an inline reply 
 });
 
 // If this test fails because it is brittle, delete it.
-test("a plain margin reply in an agent's thread goes in the mode of the newest delivery between the two", async () => {
+test("a margin reply that names nobody mentions nobody, also under a comment that mentions one agent", async () => {
   const user = userEvent.setup();
   const target = "session:planner";
   const delivered = (delivery: string, created_at: string) => [
@@ -217,12 +217,7 @@ test("a plain margin reply in an agent's thread goes in the mode of the newest d
     await user.paste("Ship it.");
     await user.keyboard("{Control>}{Enter}{/Control}");
     await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
-    expect(createComment.mock.calls[0]?.[1]).toEqual({
-      body: "Ship it.",
-      delivery: "btw",
-      mentions: [{ target }],
-      reply_to: root.id,
-    });
+    expect(createComment.mock.calls[0]?.[1]).toEqual({ body: "Ship it.", reply_to: root.id });
   } finally {
     view.unmount();
     states.mockRestore();

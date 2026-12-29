@@ -1232,6 +1232,7 @@ test.each(REPLY_MODES)(
       comment("comment-1", "The retry budget is too small.", {
         deliveries: [deliveredTo("aside", "2026-10-12T00:00:00Z")],
         mentions: [{ delivery: "aside", session_id: "planner", target: "session:planner" }],
+        moved: true,
       }),
       comment("comment-2", "And the timeout.", {
         created_at: "2026-10-12T01:00:00Z",

@@ -2219,22 +2219,22 @@ test("a reply the docked composer holds refused is posted as a new comment after
   }
 });
 
-test("a Reply to an ordinary comment fills in every mention it has now", async () => {
+test.each([
+  ["the one mention", ["planner"]],
+  ["every mention", ["planner", "later"]],
+])("a Reply to an ordinary comment fills in %s it has now", async (_name, sessions) => {
   const user = userEvent.setup();
   const stub = stubLists({
     comments: [
       comment("comment-a", {
         body: "Run the checks.",
         created_at: "2026-09-20T00:00:00Z",
-        mentions: [
-          { delivery: "steer", session_id: "planner", target: "session:planner" },
-          {
-            added_at: "2026-10-12T00:30:00Z",
-            delivery: "steer",
-            session_id: "later",
-            target: "session:later",
-          },
-        ],
+        mentions: sessions.map((id) => ({
+          ...(id === "later" ? { added_at: "2026-10-12T00:30:00Z" } : {}),
+          delivery: "steer",
+          session_id: id,
+          target: `session:${id}`,
+        })),
       }),
     ],
   });
@@ -2246,10 +2246,9 @@ test("a Reply to an ordinary comment fills in every mention it has now", async (
     await user.click(within(turn).getByRole("button", { name: "Reply" }));
     const composer = screen.getByRole("form", { name: "Comment composer" });
     const field = within(composer).getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
-    expect([...field.value.matchAll(/dispatch:\/\/agent\/(\w+)/g)].map(([, id]) => id)).toEqual([
-      "planner",
-      "later",
-    ]);
+    expect([...field.value.matchAll(/dispatch:\/\/agent\/(\w+)/g)].map(([, id]) => id)).toEqual(
+      sessions
+    );
   } finally {
     view.unmount();
     stub.restore();
@@ -2365,6 +2364,7 @@ test("a plain reply into an agent thread goes in the mode of the newest delivery
         created_at: "2026-09-20T00:00:00Z",
         deliveries: delivered("steer", "2026-09-20T00:00:00Z"),
         mentions: [{ delivery: "steer", session_id: "planner-session", target }],
+        moved: true,
       }),
       comment("comment-b", {
         body: "The slow ones too.",
