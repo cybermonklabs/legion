@@ -692,6 +692,7 @@ type server struct {
 	serverNoticeState
 	serverResultsState
 	serverQuestionsState
+	serverFenceState
 	serverAuthState
 	serverIssueMapsState
 	serverBroadcastState
@@ -1125,6 +1126,7 @@ func registerWith(mux RouteMux, lifetime context.Context, deps Deps, registries 
 		deps.Notices.OnConnected(s.socketAccess.Invalidate)
 		deps.Notices.OnConnected(s.sessionRecords.forget)
 	}
+	s.legionFenceChecks, s.legionFenceRaises = registerLegionFenceMetrics(deps.Metrics)
 	// A test process's hold or rollback of every delivery write (Deps.BeforeDeliveryCommit) is
 	// the server's own seam, with the write's transaction dropped: the setting that sets it names
 	// the post alone, and the seam's other callers are this package's tests, which read the
@@ -1306,6 +1308,9 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 		// it holds (approve_policy.go). Every check outside this one has run before it.
 		handler = s.gateApproveOnlyAskAnswer(route, handler)
 	}
+	if callerRuleRaisesFence(route.Caller) {
+		handler = s.refuseFenceInput(handler)
+	}
 	if route.RefusesClosedOwner {
 		handler = s.refuseUploadToAClosedIssue(handler)
 	}
@@ -1338,12 +1343,8 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 		// the same intent sent again without the header would be answered the key reused.
 		handler = s.withinGoingRun(handler, keyedWrite)
 		handler = s.gateDelegatedWrite(route, decoder, handler)
-		// Just inside the project check, once the project the row writes is known and a
-		// credential named for another project was refused it, and outside the keyed layer, so a
-		// row that names the controller rule admits its project's controller there, or refuses
-		// a credential that lacks the row's scopes before it claims an idempotency key
-		// (gateControllerRule).
 		handler = s.gateControllerRule(route, handler)
+		handler = s.fenceDaemonWrites(route, handler)
 		handler = s.withinProjectScope(route, handler)
 		handler = s.holdToSight(route, handler)
 	} else {

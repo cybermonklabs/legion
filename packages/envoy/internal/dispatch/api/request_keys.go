@@ -18,6 +18,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -1404,21 +1405,22 @@ func storedStatus(status int) bool {
 	return !httpoutage.Is(status) && status != http.StatusUnauthorized
 }
 
-func storedAnswer(status int, body []byte) bool {
+func storedAnswer(answer *keyedAnswer) bool {
+	status := answer.finalStatus()
 	switch status {
 	case http.StatusForbidden:
-		return keptRefusalCode(body) != apicode.IssueCreateScopeRequired.Name()
-	case http.StatusServiceUnavailable:
-		return keptRefusalCode(body) == contracts.CheckStatesUnsettled
+		return answer.refusalCode() != apicode.IssueCreateScopeRequired.Name()
 	case http.StatusConflict:
 		// PARENT_CONTENDED applied nothing and tells the caller to read the issue and retry. Stored,
 		// it would answer that retry under the same key with the same refusal for the key's whole
 		// retention, and the Legion daemon retries a contended status write under the same key.
 		// IDEMPOTENCY_KEY_IN_FLIGHT asks for the same retry.
-		switch keptRefusalCode(body) {
-		case apicode.ParentContended.Name(), apicode.KeyInFlight.Name():
+		switch answer.refusalCode() {
+		case apicode.StaleEpoch.Name(), apicode.ParentContended.Name(), apicode.KeyInFlight.Name():
 			return false
 		}
+	case http.StatusServiceUnavailable:
+		return answer.refusalCode() == contracts.CheckStatesUnsettled
 	}
 	return storedStatus(status)
 }
@@ -1434,11 +1436,11 @@ func keptRefusalCode(body []byte) string {
 func (s *server) settleRequestKey(
 	ctx context.Context, r *http.Request, claim requestKeyClaim, answer *keyedAnswer, keepsAnswer, answeredBeforeReadCheck bool,
 ) {
-	status := answer.finalStatus()
-	if !storedAnswer(status, answer.body.Bytes()) || !keepsAnswer {
+	if !storedAnswer(answer) || !keepsAnswer {
 		s.releaseRequestKey(ctx, claim)
 		return
 	}
+	status := answer.finalStatus()
 	var response []byte
 	if !answer.passed {
 		response = append([]byte{}, answer.body.Bytes()...)
@@ -1624,7 +1626,15 @@ type keyedAnswer struct {
 	status     int
 	body       bytes.Buffer
 	passed     bool
+	passedCode string
 	recipients *model.WriteRecipients
+}
+
+func (a *keyedAnswer) refusalCode() string {
+	if a.passed {
+		return a.passedCode
+	}
+	return keptRefusalCode(a.body.Bytes())
 }
 
 func (a *keyedAnswer) Header() http.Header {
@@ -1651,6 +1661,9 @@ func (a *keyedAnswer) Write(p []byte) (int, error) {
 		return a.body.Write(p)
 	}
 	a.passed = true
+	if a.status >= http.StatusBadRequest {
+		a.passedCode = keptRefusalCode(slices.Concat(a.body.Bytes(), p))
+	}
 	if a.recipients != nil {
 		body := append(a.body.Bytes(), p...)
 		err := deliverWriteAnswer(a.w, a.request, a.finalStatus(), a.Header(), body, a.recipients)

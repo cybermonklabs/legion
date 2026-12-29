@@ -27,6 +27,7 @@ const (
 	CallerPersonApprove
 	CallerOwnSession
 	CallerLegionDaemon
+	CallerFenceRaiser
 	CallerRoleHolderDaemon
 	CallerNoticeDaemon
 	CallerResultsToken
@@ -80,6 +81,7 @@ type callerKindFacts struct {
 	refuse             func(s *server, w http.ResponseWriter, r *http.Request, rule callerRule)
 	scopeRefuses       callerRefusal
 	refuses            callerRefusal
+	fenceRefuses       callerRefusal
 	lateRefuses        callerRefusal
 	lateGate           func(s *server, route apiRoute, next http.HandlerFunc) http.HandlerFunc
 	socketGate         func(s *server, next http.HandlerFunc) http.HandlerFunc
@@ -118,6 +120,9 @@ func callerKindFactsOf(kind CallerKind) callerKindFacts {
 	case callerLegionDaemon:
 		return callerKindFacts{name: "callerLegionDaemon", auth: "any", code: apicode.StepWriter, path: "key", record: true,
 			refuse: (*server).refuseNotTheDaemon, refuses: refusesAPerson, lateGate: (*server).gateDaemonWriter}
+	case callerFenceRaiser:
+		return callerKindFacts{name: "callerFenceRaiser", auth: "any", code: apicode.FenceWriter, path: "key",
+			refuse: (*server).refuseFenceRaiser, fenceRefuses: refusesFenceRaiser}
 	case callerRoleHolderDaemon:
 		return callerKindFacts{name: "callerRoleHolderDaemon", auth: "any", code: apicode.RoleHolderForbidden, path: "key",
 			refuse: (*server).refuseNotTheDaemon, refuses: refusesAPerson, lateGate: (*server).gateDaemonWriter}
@@ -326,14 +331,14 @@ func (s *server) gateTaskCustodyWriter(route apiRoute, next http.HandlerFunc) ht
 
 func (facts callerKindFacts) lacks() string {
 	refusesUnlisted := facts.refusesUnlisted || facts.lateRefusesUnlisted
-	refuses := refusesUnlisted || facts.scopeRefuses != nil || facts.refuses != nil || facts.lateRefuses != nil || facts.lateGate != nil || facts.socketGate != nil
+	refuses := refusesUnlisted || facts.scopeRefuses != nil || facts.refuses != nil || facts.fenceRefuses != nil || facts.lateRefuses != nil || facts.lateGate != nil || facts.socketGate != nil
 	switch {
 	case facts.auth == "":
 		return "states no auth, which the route indexes name"
 	case refuses && facts.code.IsZero() && facts.refuse == nil:
 		return "refuses a caller and states no code to refuse it with"
 	case !facts.code.IsZero() && !refuses:
-		return "states a code, " + facts.code.Name() + ", and no part of the caller gate that gives it (scopeRefuses, refuses, refusesUnlisted, lateRefuses, lateRefusesUnlisted, lateGate, socketGate)"
+		return "states a code, " + facts.code.Name() + ", and no part of the caller gate that gives it (scopeRefuses, refuses, refusesUnlisted, fenceRefuses, lateRefuses, lateRefusesUnlisted, lateGate, socketGate)"
 	case !facts.code.IsZero() && facts.refuse == nil && facts.message == "":
 		return "states a code, " + facts.code.Name() + ", and no message to write it with"
 	case facts.browserLate && facts.lateRefuses == nil && !facts.lateRefusesUnlisted && facts.lateGate == nil:
@@ -398,6 +403,10 @@ func callerRuleAlternative(rule Caller) ScopeRule {
 	return callerKindFactsOf(rule.Kind).alternative
 }
 
+func callerRuleRaisesFence(rule Caller) bool {
+	return callerKindFactsOf(rule.Kind).fenceRefuses != nil
+}
+
 func callerRuleRefusalCode(rule Caller) apicode.Code {
 	if rule.Kind == CallerBearer {
 		return rule.Refusal
@@ -443,6 +452,8 @@ func callerRuleRefusals(routes []apiRoute, sockets []routeDecl) []string {
 		switch {
 		case facts.socketGate != nil:
 			refused = append(refused, name+": its caller rule is "+kind+", a socket's rule, whose gate no row of the table mounts")
+		case facts.fenceRefuses != nil && route.Method == http.MethodGet:
+			refused = append(refused, name+": its caller rule is "+kind+", whose gate stands where a write's fence check does, and it is a read")
 		case facts.path != "" && !PatternNames(route.Pattern, facts.path):
 			refused = append(refused, name+": its caller rule is "+kind+", whose gate reads {"+facts.path+"}, and its path names none")
 		case facts.noCredential && (route.Method != http.MethodGet || len(route.Authorities) > 0 || keyedMethod(route) || route.IDs != nil && resolves(*route.IDs)):

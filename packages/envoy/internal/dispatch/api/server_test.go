@@ -251,6 +251,7 @@ type testServerOptions struct {
 	graphTestOptions
 	asksTestOptions
 	projectsTestOptions
+	legionTestOptions
 }
 
 const testTakeoverWindow = 750 * time.Millisecond
@@ -407,6 +408,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		Origins: origins, Logger: logs, SafeDeleteHooks: safeDeleteHooks,
 		ShutdownLeavesOwedSettlements: leaveOwed, Metrics: options.metrics,
 	}))
+	docsTestServiceHooks(options.docsTestOptions, documentService)
 	atEnd(func() {
 		finishTestServerCleanup(t, "shutdown document service", documentService.Shutdown)
 	})
@@ -501,6 +503,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	searchTestServed(options.searchTestOptions, served)
 	issuesTestClaimWalk(options.issuesTestOptions, served)
 	checksTestServed(options.checksTestOptions, served)
+	legionTestServed(options.legionTestOptions, served)
 	issuesTestIssueLoad(options.issuesTestOptions, served)
 	graphTestQuestionMaps(options.graphTestOptions, served, logs)
 	searchTestRelatedBound(options.searchTestOptions, served)
