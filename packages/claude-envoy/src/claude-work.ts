@@ -133,6 +133,12 @@ export class ClaudeWork {
       case "attachment":
         this.#attachment(row, at)
         break
+      case "system":
+        if (row["subtype"] === "agents_killed" && at !== undefined) {
+          this.#subagents.turnEnded()
+          this.#mark(this.#subagents.stop(at))
+        }
+        break
       case "queue-operation":
         if (row["operation"] === "enqueue") this.#notified(text(row["content"]) ?? "", at, true)
         break

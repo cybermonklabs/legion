@@ -23,6 +23,7 @@ const localCommand = rows("work-2.1.311-local-command.jsonl")
 const resumeRace = rows("work-2.1.311-resume-race.jsonl")
 const twoIdle = rows("work-2.1.311-two-idle.jsonl")
 const restartQueued = rows("work-2.1.311-restart-queued.jsonl")
+const stopAll = rows("work-2.1.311-stop-all.jsonl")
 
 const at = (time: string): number => Date.parse(`2026-12-28T${time}Z`)
 const BEFORE_ROWS = at("21:00:00.000")
@@ -674,6 +675,33 @@ test("an end held for a notice the old process never delivered leaves at the nex
     ["toolu_msg_killed_1_0", "completed"],
   ])
   view.feed(restartQueued.slice(resumedAt))
+  expect(view.last().subagents).toEqual([])
+})
+
+test("subagents a person stops all at once show incomplete, and stay through the turn the stop notice starts", () => {
+  const view = watching(BEFORE_ROWS)
+  const killed = stopAll.findIndex((row) => row["subtype"] === "agents_killed")
+  const told = stopAll.findIndex(
+    (row) => row["type"] === "user" && says(row, "stopped by the user"),
+  )
+  const next = stopAll.findIndex((row) => says(row, "PARENT-NEXT"))
+  const states = () => view.last().subagents.map(({ title, state }) => [title, state])
+  view.feed(stopAll.slice(0, killed))
+  expect(states()).toEqual([
+    ["Count the notes", "running"],
+    ["Check the summary", "running"],
+  ])
+  view.feed(stopAll.slice(killed, told + 1))
+  expect(view.last().subagents.map(({ endedAt, state }) => [endedAt, state])).toEqual([
+    [Date.parse("2026-12-29T05:02:42.885Z"), "incomplete"],
+    [Date.parse("2026-12-29T05:02:42.885Z"), "incomplete"],
+  ])
+  view.feed(stopAll.slice(told + 1, next))
+  expect(states()).toEqual([
+    ["Count the notes", "incomplete"],
+    ["Check the summary", "incomplete"],
+  ])
+  view.feed(stopAll.slice(next))
   expect(view.last().subagents).toEqual([])
 })
 
