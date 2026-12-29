@@ -4,7 +4,11 @@ import { mkdir, rm } from "node:fs/promises"
 import { homedir } from "node:os"
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
-import { DELIVERY_CAPABILITIES } from "@legion/contracts"
+import {
+  DELIVERY_CAPABILITIES,
+  type TranscriptSources,
+  UNKNOWN_TRANSCRIPT_SOURCES,
+} from "@legion/contracts"
 import type { RenderInboundResult } from "@legion/envoy-client/delivery"
 import { commandAt, MULTI_WORD_COMMANDS } from "@legion/envoy-client/dispatch-command"
 import {
@@ -100,6 +104,7 @@ import { SessionIdentity } from "../session-identity"
 import { sessionTitle } from "../session-title"
 import { StartupDeferral } from "../startup-deferral"
 import { gatedStderr } from "../stop-gates"
+import { readKeptSourcesSync, statedSources } from "../transcript-sources"
 import { type CodexAgentStream, startCodexAgentStream } from "./codex-agent-stream"
 import {
   askSideQuestion,
@@ -1640,6 +1645,7 @@ function startCodexThreadRuntime(
     const runningSession = (): string => record.session_id
     const takes = codexTakes(stateDirectory, warn)
     let following: string | undefined
+    let followedRollout = bound.transcript_path
     const phaseRole =
       marker !== undefined && isRoot && bound.codex_home === process.env["CODEX_HOME"]
         ? () =>
@@ -2022,10 +2028,19 @@ function startCodexThreadRuntime(
     }
     if (recordEnded) codexDelivery.sessionEnded()
 
+    const transcriptSources = (session: string, held?: string): TranscriptSources => {
+      const ofThread = record.session_id === session ? record.transcript_path : null
+      const rollout = held ?? (podSession === undefined ? ofThread : followedRollout)
+      return rollout === null
+        ? UNKNOWN_TRANSCRIPT_SOURCES
+        : statedSources(readKeptSourcesSync(rollout), session)
+    }
+
     const follow = (sessionId: string, path: string | null): void => {
       follower?.stop()
       follower = undefined
       following = sessionId
+      followedRollout = path
       if (path === null) return
       follower = followRollout({
         inboxDirectory: codexInboxDirectory(stateDirectory, sessionId),
@@ -2103,6 +2118,7 @@ function startCodexThreadRuntime(
         liveView: dialled.liveView,
         sessionId: id.id,
         warn,
+        transcriptSources,
         ...(admission === undefined
           ? {}
           : { admitted: (next: string) => admission.admitted(next) }),
@@ -2204,6 +2220,7 @@ function startCodexThreadRuntime(
         startSignal: stopping.signal,
         stateDirectory,
         title,
+        transcriptSources,
         userAgent: CODEX_ENVOY_USER_AGENT,
         ...(dispatch.enabled ? { stampTitle } : {}),
       })

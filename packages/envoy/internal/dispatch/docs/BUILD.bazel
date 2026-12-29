@@ -363,6 +363,7 @@ go_test(
         "emptied_task_test.go",
         "excerpt_writes_hooks_test.go",
         "excerpt_writes_test.go",
+        "first_commit_alloc_test.go",
         "first_sync_frames_test.go",
         "flush_test.go",
         "fold_reason_test.go",
