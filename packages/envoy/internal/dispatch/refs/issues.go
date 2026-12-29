@@ -363,26 +363,31 @@ func IssuePriorityTermsOver(subjects, resolved string) string {
 }
 
 // IssuePriorityTermsOverRows is IssuePriorityTermsOver for subjects that hold the parent_key and the
-// priority of each issue beside its key, and that takes each parent from parents, the join clauses that
-// add the issue c.parent_key under the name p. It reads the different parents first and then walks up
-// from the subjects over what it read, because parents can build an issue from its events: a walk that
-// joined them would build a parent once for each issue below it. The parent of a subject is among the
-// first ones, so only a parent that is no subject leads to further ones.
+// priority of each issue beside its key, and that takes each parent that is no subject from parents,
+// the join clauses that add the issue c.parent_key under the name p. It reads those parents first, the
+// different ones, and then walks up over the subjects and them, because parents can build an issue
+// from its events: a walk that joined it would build a parent once for each issue below it.
 func IssuePriorityTermsOverRows(subjects, resolved, parents string) string {
-	above := resolved + "_above"
-	parentsOf := func(children, condition string) string {
+	others := resolved + "_others"
+	above := func(children, condition string) string {
 		return `select p.key, p.parent_key, p.priority
 		from (
 			select distinct c.parent_key from ` + children + ` c
-			where ` + issueRowNoPriority + ` and c.parent_key is not null` + condition + `
+			where ` + issueRowNoPriority + ` and c.parent_key is not null
+			  and not exists (select 1 from ` + subjects + ` s where s.key = c.parent_key)` + condition + `
 		) c
 		` + parents
 	}
-	return above + ` as (
-		` + parentsOf(subjects, "") + `
+	return others + ` as (
+		` + above(subjects, "") + `
 		union
-		` + parentsOf(above, ` and not exists (select 1 from `+subjects+` k where k.key = c.key)`) + `
-	), ` + issuePriorityTermsReading(resolved, `s.key, s.parent_key, s.priority`, subjects+` s`, `join `+above+` p on p.key = c.parent_key`)
+		` + above(others, `
+			  and not exists (select 1 from `+subjects+` s where s.parent_key = c.parent_key)`) + `
+	), ` + issuePriorityTermsReading(resolved, `s.key, s.parent_key, s.priority`, subjects+` s`, `join (
+			select key, parent_key, priority from `+subjects+`
+			union all
+			select key, parent_key, priority from `+others+`
+		) p on p.key = c.parent_key`)
 }
 
 func issuePriorityTermsReading(resolved, own, subjects, parents string) string {
