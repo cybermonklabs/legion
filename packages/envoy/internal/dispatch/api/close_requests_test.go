@@ -220,10 +220,6 @@ func TestARereadOfACloseAsksForNoCommitsPullRequestsTheRequestAsked(t *testing.T
 	}
 }
 
-// A read a close request takes again asks GitHub for no comparison of a commit with a branch the
-// request already made, even where storing that answer failed: the read again and the pre-run's
-// fill take the request's comparison, and the stored decision answers the branch from it, as the
-// read does, so the close is taken after a stale window with one comparison in the request.
 func TestARereadOfACloseComparesNoCommitWithABranchTheRequestCompared(t *testing.T) {
 	t.Parallel()
 	const (
@@ -322,10 +318,6 @@ func TestACloseRequestAsksForACommitsPullRequestsOnceAcrossSpellingsOfItsReposit
 	}
 }
 
-// A group close whose results spell one repository two ways closes on a server that has read
-// neither spelling before: the member that reads first asks GitHub for the repository's default
-// branch in its own spelling, the other takes that answer for its spelling, and each confirmation
-// finds the answer the process holds for the repository, whichever member read first.
 func TestAColdGroupCloseWhoseResultsSpellOneRepositoryTwoWaysCloses(t *testing.T) {
 	t.Parallel()
 	const shared = "4c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c"
@@ -484,11 +476,6 @@ func TestACloseStoresTheWholeReadRequestOfAHeadOnlyItsStoredViewNames(t *testing
 	}
 }
 
-// A close asks again for the whole read of a head whose request the CI reconcile cleared after the
-// close stored it: #13 is open at H, where GitHub lists a suite #13's record holds no run of, so
-// the close's first read stores the request at H; the reconcile clears it while the close confirms
-// a read that went stale, and the close's next read, whose record at H still lacks that suite,
-// stores the request again.
 func TestACloseAsksAgainForAWholeReadTheReconcileClearedBetweenItsReads(t *testing.T) {
 	t.Parallel()
 	const head = "4b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b"
@@ -636,13 +623,6 @@ func TestACloseRequestReadsStoredCIEvidenceAgainOnEachAttempt(t *testing.T) {
 	}
 }
 
-// A close request reads the listener's records again on each attempt and lists the check runs of
-// each head once, whatever jobs its checks ask there: GitHub lists go-test's pass and go / race's
-// failure at the merged head, and #12's record there holds no facts of go-test's suite when the
-// close first reads it, so go-test passes k1. Before the read the close takes again after a stale
-// confirmation, #12's record learns that the suite ran on workflow_dispatch, which no pull request
-// counts, and the CI checks map names go / race in go-test's place: that read counts no go-test
-// run, takes go / race's failure from the close's one listing of the head, and refuses.
 func TestACloseRequestReadsListenerRecordsAgainAndListsEachHeadOnceAsItsJobsChange(t *testing.T) {
 	t.Parallel()
 	for _, path := range closeRequestPaths {
@@ -696,13 +676,6 @@ func (d closeRequestDocs) Text(ctx context.Context, artifact string) (string, er
 	return d.API.Text(ctx, artifact)
 }
 
-// The stored run misses the listener record of a pull request at the check's head rather than
-// select GitHub's runs there with no facts of their suites: #11 and #12 share the merged head H,
-// where GitHub lists go-test's pass, and only #12's record holds the facts of its suite, a
-// workflow_dispatch run no pull request counts. The close reads while #12 belongs to another issue,
-// and #12 is back before the close confirms, so the stored run asks for #12's record, which the
-// close never read. With that record missing, the close reads again, sees the run excluded, and
-// refuses.
 func TestTheStoredRunMissesAListenerRecordAtItsHead(t *testing.T) {
 	t.Parallel()
 	const head = "4a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a"
@@ -750,10 +723,6 @@ func TestTheStoredRunMissesAListenerRecordAtItsHead(t *testing.T) {
 	}
 }
 
-// The stored run misses the listing of a head it holds none of, where another check's job makes
-// it list that head, though the listener's record there proves a check's job absent: the close
-// fills the listing and decides again rather than confirm a decision that GitHub's listing, which
-// may show the job, could change.
 func TestTheStoredRunMissesTheListingOfAHeadItHoldsNoneOf(t *testing.T) {
 	t.Parallel()
 	options, _ := resultsGitHubCountedOptions(t, map[string]bool{closeCheckRepo: true}, nil, "main", closeRequestDiverged)

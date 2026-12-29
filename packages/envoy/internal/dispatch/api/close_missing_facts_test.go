@@ -134,10 +134,6 @@ func runCloseCases(t *testing.T, cases []closeCase) {
 	}
 }
 
-// A negative branch answer of a linked repository that expires between the close's read and its
-// confirmation is a fact the stored decision lacks: the confirmation does not take the stored yes
-// over it, the close reads again, asks GitHub, which finds the shared commit on main, and
-// refuses as main does. Left fresh, the answer stands and the close is taken.
 func TestACloseFillsABranchAnswerThatExpiredAfterItsRead(t *testing.T) {
 	t.Parallel()
 	behind := func(storedHold bool) func(base, head string) (int, string) {
@@ -163,9 +159,6 @@ func TestACloseFillsABranchAnswerThatExpiredAfterItsRead(t *testing.T) {
 	runCloseCases(t, cases)
 }
 
-// Where the GitHub comparison that would fill the expired answer fails on every ask, the stored
-// decision takes the failed answer the close's read took, so the close gives main's answer: a
-// verdict the not-known commit does not decide closes, and one it decides refuses as unreadable.
 func TestACloseWhoseFillFailsTakesTheFailedAnswerAsItsRead(t *testing.T) {
 	t.Parallel()
 	failing := closeCompareAnswers(map[[2]string]int{{"main", closeLinkedShared}: http.StatusBadGateway})
@@ -203,10 +196,6 @@ func closeStoredAncestryRig(results closeLinkedResults) func(t *testing.T, path 
 	}
 }
 
-// A GitHub ancestry answer that failed in the close's read stays the request's one answer, but an
-// answer storage holds decides before it, in the stored decision and in each read again: where
-// another reader stores the pair before the close confirms, the linked failure is placed and the
-// close refuses, and a linked pass alone is placed and the close is taken.
 func TestAStoredAncestryAnswerDecidesBeforeAFailedAskOfTheSameRequest(t *testing.T) {
 	t.Parallel()
 	refused := closeNotPassing("k1 (unknown, pass_and_fail)").confirmedIn(2)
@@ -230,11 +219,6 @@ func (r *closeFailingRecords) Head(ctx context.Context, owner, repo, number, sha
 	return r.CIRecords.Head(ctx, owner, repo, number, sha)
 }
 
-// A listener record the stored run misses counts though an earlier pull request's record at the
-// same head failed to read first: #11's first lookup fails and #11 comes first at the merged head
-// H, #12 belongs to another issue while the close reads and is back before it confirms, and only
-// #12's record holds the workflow_dispatch run that leaves go-test unproved. The close reads again
-// and refuses, as it does with #12 first.
 func TestAnEarlierListenerRecordErrorHidesNoLaterMiss(t *testing.T) {
 	t.Parallel()
 	const head = "4b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b"
@@ -348,11 +332,6 @@ func closeLinkedLandingsRig(landings int) func(t *testing.T, path closePath) clo
 	}
 }
 
-// Side merges of linked repositories that land on main with an equal head, one at each of the
-// close's confirmations, each leave the stored decision a branch answer it never read: the close
-// fills it and confirms again. A landing at each of three confirmations keeps the PATCH stale in all
-// three of its windows, a retry during a race, while the status change closes in its fourth; a
-// single landing closes both after one read again.
 func TestLinkedLandingsAtEachConfirmationEndInARetryOnlyWhileTheyRace(t *testing.T) {
 	t.Parallel()
 	runCloseCases(t, []closeCase{
@@ -361,13 +340,6 @@ func TestLinkedLandingsAtEachConfirmationEndInARetryOnlyWhileTheyRace(t *testing
 	})
 }
 
-// The stored decision answers a fact storage lacks from what the close request learned of it,
-// with storage's own answer first, and misses the fact where the request learned nothing of it: a
-// branch answer that expired, with no answer the close's fill took, an ancestry pair storage
-// lacks, with no ask of the request, and a merged pull request whose row lacks a fact, which the
-// request never refreshed. A failed answer the request took is its answer, not a miss, and the
-// view a write proposes reads a merged pull request from storage alone, as no close discovers
-// what an unsaved link names.
 func TestAStoredDecisionTakesWhatItsRequestLearnedAndMissesTheRest(t *testing.T) {
 	t.Parallel()
 	const issue, branch, merge = "CLOSE-1", "main", "m1"
