@@ -88,7 +88,7 @@ func (capture *writeEventCapture) markPartial() {
 }
 
 func reportsWriteRecipients(route apiRoute) bool {
-	return route.Method != http.MethodGet && !route.storesNothing && !strings.Contains(route.Pattern, "/_test")
+	return route.Method != http.MethodGet && !route.storesNothing && !route.NoWriteRecipients && !strings.Contains(route.Pattern, "/_test")
 }
 
 func (s *server) nameWriteRecipients(next http.HandlerFunc, previous ...*model.WriteRecipients) http.HandlerFunc {
