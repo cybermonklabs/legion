@@ -665,6 +665,18 @@ func (c *Client) StoredMessageAt(ctx context.Context, seq uint64) (StoredMessage
 	return message.stored(), nil
 }
 
+// ReadStoredMessageAt reads exactly seq on the caller's context without taking a
+// place in the listener's numbered-read gate. A miss returns nats.ErrMsgNotFound.
+func (c *Client) ReadStoredMessageAt(ctx context.Context, seq uint64) (StoredMessage, error) {
+	stored, err := c.storedMessage(ctx, struct {
+		Seq uint64 `json:"seq"`
+	}{Seq: seq}, leaderReadTry)
+	if err == nil && stored.Sequence != seq {
+		return StoredMessage{}, otherSequence(seq, stored.Sequence)
+	}
+	return stored, err
+}
+
 // StoredCopyAt reads the message at stream sequence seq, on whatever subject it lies, for a caller
 // that was told of that message. The read names the sequence alone, so the server searches nothing for
 // it. A server that finds none can be one that no longer leads the stream, so a miss asks the leader

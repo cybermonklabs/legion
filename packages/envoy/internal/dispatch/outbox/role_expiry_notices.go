@@ -392,7 +392,7 @@ type laneCopy struct {
 }
 
 func laneCopyAt(ctx context.Context, reader KeptLaneReader, role string, seq uint64, want bus.KeptCopyKind, sourceEventID, dedupeKey string) (laneCopy, error) {
-	stored, err := reader.StoredMessageAt(ctx, seq)
+	stored, err := reader.ReadStoredMessageAt(ctx, seq)
 	if errors.Is(err, natsgo.ErrMsgNotFound) {
 		return laneCopy{state: laneCopyNone}, nil
 	}

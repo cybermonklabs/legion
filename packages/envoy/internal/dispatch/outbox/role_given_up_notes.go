@@ -82,7 +82,7 @@ func recordKeptGivenUp(ctx context.Context, deps Deps, instance uuid.UUID, store
 }
 
 func storedTimeAt(ctx context.Context, reader KeptLaneReader, seq uint64) (*time.Time, error) {
-	stored, err := reader.StoredMessageAt(ctx, seq)
+	stored, err := reader.ReadStoredMessageAt(ctx, seq)
 	if errors.Is(err, natsgo.ErrMsgNotFound) {
 		return nil, nil
 	}

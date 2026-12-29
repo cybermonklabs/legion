@@ -14,6 +14,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -926,5 +927,63 @@ func TestAnUnreadableNewestNoticeHoldsBackNoOlderOne(t *testing.T) {
 	requireExpiriesRecorded(t, rig, "once the newer notice was whole again", older, newer)
 	if acked := keptNoticesAckedTo(t, client, notice.Sequence); acked != notice.Sequence {
 		t.Fatalf("once the newer notice was whole again the durable acknowledged through %d, want its %d", acked, notice.Sequence)
+	}
+}
+
+func TestDispatchExactReadRecoversAfterAnUnansweredReply(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	const subject = "notifications.team.dispatch-read-recovery"
+	url := testnats.URL(t)
+	conn := testnats.Connect(t, url)
+	js, err := conn.JetStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := js.AddStream(&natsgo.StreamConfig{
+		Name: bus.Stream, Subjects: []string{subject}, Storage: natsgo.MemoryStorage,
+	}, natsgo.Context(ctx)); err != nil {
+		t.Fatalf("create the notification stream: %v", err)
+	}
+	first, err := js.Publish(subject, []byte("first"), natsgo.Context(ctx))
+	if err != nil {
+		t.Fatalf("store the first copy: %v", err)
+	}
+	second, err := js.Publish(subject, []byte("second"), natsgo.Context(ctx))
+	if err != nil {
+		t.Fatalf("store the second copy: %v", err)
+	}
+	want, err := js.GetMsg(bus.Stream, second.Sequence, natsgo.Context(ctx))
+	if err != nil {
+		t.Fatalf("read the second copy directly before injecting the fault: %v", err)
+	}
+
+	const requestSubject = "$JS.API.STREAM.MSG.GET." + bus.Stream
+	relay := testnats.StartUnansweredRelayOn(t, url, requestSubject)
+	client, err := bus.Connect([]string{relay.URL()}, bus.WithRequestWait(250*time.Millisecond))
+	if err != nil {
+		t.Fatalf("connect Dispatch's bus client through the relay: %v", err)
+	}
+	t.Cleanup(client.Close)
+	var clk timerClock = clock.Real()
+	reader := boundedKeptLanes{reader: client, clock: &clk}
+
+	relay.Arm(20)
+	firstCtx, cancelFirst := context.WithTimeout(ctx, 1500*time.Millisecond)
+	firstTime, firstErr := storedTimeAt(firstCtx, reader, first.Sequence)
+	cancelFirst()
+	if firstTime != nil || !errors.Is(firstErr, context.DeadlineExceeded) || relay.Sent() == 0 {
+		t.Fatalf("the unanswered read at %d returned %v, %v after %d sends; want a request and a deadline", first.Sequence, firstTime, firstErr, relay.Sent())
+	}
+	relay.Arm(0)
+	got, err := storedTimeAt(ctx, reader, second.Sequence)
+	if err != nil || got == nil || !got.Equal(want.Time) {
+		t.Fatalf("second exact read after an unanswered reply returned %v, %v after %d sends; want store time %s", got, err, relay.Sent(), want.Time)
+	}
+	if relay.Sent() != 1 {
+		t.Fatalf("the healthy read sent %d requests, want one exact read", relay.Sent())
+	}
+	if absent, err := storedTimeAt(ctx, reader, second.Sequence+1); absent != nil || err != nil {
+		t.Fatalf("the store time past the stream end returned %v, %v; want a missing time", absent, err)
 	}
 }

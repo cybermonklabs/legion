@@ -131,14 +131,14 @@ func (g gatedLanes) TakeKeptNotices(ctx context.Context, max int) (_ []bus.CIMes
 	return g.KeptLaneReader.TakeKeptNotices(ctx, max)
 }
 
-func (g gatedLanes) StoredMessageAt(ctx context.Context, seq uint64) (_ envoybustest.StoredMessage, err error) {
+func (g gatedLanes) ReadStoredMessageAt(ctx context.Context, seq uint64) (_ envoybustest.StoredMessage, err error) {
 	if g.call == gateStoredAt && g.gate.takes() {
 		defer func() { g.gate.ended <- err }()
 		if err := g.gate.wait(ctx); err != nil {
 			return envoybustest.StoredMessage{}, err
 		}
 	}
-	return g.KeptLaneReader.StoredMessageAt(ctx, seq)
+	return g.KeptLaneReader.ReadStoredMessageAt(ctx, seq)
 }
 
 type gatedClaims struct {

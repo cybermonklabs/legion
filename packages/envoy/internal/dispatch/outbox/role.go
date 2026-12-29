@@ -756,7 +756,7 @@ func (h *keptHandovers) handed(role, holder string, seq uint64) {
 // covers (natsgrant.Dispatch), and is what cmd/dispatch passes.
 type KeptLaneReader interface {
 	NextStoredMessage(ctx context.Context, subject string, seq uint64) (bus.StoredMessage, error)
-	StoredMessageAt(ctx context.Context, seq uint64) (bus.StoredMessage, error)
+	ReadStoredMessageAt(ctx context.Context, seq uint64) (bus.StoredMessage, error)
 	NextKeptMessage(ctx context.Context, subject string, after uint64, searched bus.KeptSearch) (bus.StoredMessage, bus.KeptSearch, error)
 	// ReadKeptRoleCursor is role's drain cursor as the stream holds it, the zero cursor for a
 	// lane no walk has written one for (bus.Client.ReadKeptRoleCursor).
@@ -787,10 +787,10 @@ func (b boundedKeptLanes) NextStoredMessage(ctx context.Context, subject string,
 	return b.reader.NextStoredMessage(ctx, subject, seq)
 }
 
-func (b boundedKeptLanes) StoredMessageAt(ctx context.Context, seq uint64) (bus.StoredMessage, error) {
+func (b boundedKeptLanes) ReadStoredMessageAt(ctx context.Context, seq uint64) (bus.StoredMessage, error) {
 	ctx, cancel := clock.WithShownTimeout(*b.clock, ctx, probeTimeout)
 	defer cancel()
-	return b.reader.StoredMessageAt(ctx, seq)
+	return b.reader.ReadStoredMessageAt(ctx, seq)
 }
 
 func (b boundedKeptLanes) NextKeptMessage(ctx context.Context, subject string, after uint64, searched bus.KeptSearch) (bus.StoredMessage, bus.KeptSearch, error) {
