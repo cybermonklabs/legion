@@ -46,9 +46,10 @@ var committedRecordSchemas = sync.OnceValues(func() (recordSchemas, error) {
 	return recordSchemas{record, phase}, err
 })
 
-// ReadEndRecord reads an end record as the judge takes it. It refuses one that gives a member twice
-// or does not hold testdata/results-v1.schema.json, and its error names each field that the record
-// lacks and the path of each value that is wrong, so that no clause reads a missing field as zero.
+// ReadEndRecord reads an end record as the judge takes it. It refuses one that gives a member twice, in
+// the same letters or in others, or does not hold testdata/results-v1.schema.json, and its error names
+// each field that the record lacks and the path of each value that is wrong, so that no clause reads a
+// missing field as zero.
 func ReadEndRecord(data []byte) (*EndRecord, error) {
 	schemas, err := committedRecordSchemas()
 	if err != nil {
@@ -97,7 +98,7 @@ func (r *recordReader) value(path string) (any, error) {
 	}
 	switch token {
 	case json.Delim('{'):
-		object := map[string]any{}
+		object, names := map[string]any{}, map[string]string{}
 		for r.decoder.More() {
 			key, err := r.decoder.Token()
 			if err != nil {
@@ -109,10 +110,14 @@ func (r *recordReader) value(path string) (any, error) {
 			if err != nil {
 				return nil, err
 			}
-			if _, repeated := object[name]; repeated {
+			// The decoder takes a name for a field in whatever letters it stands, and keeps the last value.
+			folded := strings.ToLower(strings.ToUpper(name))
+			if before, repeated := names[folded]; repeated && before == name {
 				r.add(at + " is given twice")
+			} else if repeated {
+				r.add(at + " is given twice, once as " + before)
 			}
-			object[name] = value
+			object[name], names[folded] = value, name
 		}
 		_, err := r.decoder.Token()
 		return object, err

@@ -1560,7 +1560,7 @@ Records that completed or offered load retain the strict observed-cluster schema
 
 The judge takes nothing from the record that the record should be held to.
 
-- `ReadEndRecord` refuses a record that gives a member twice or does not hold `testdata/results-v1.schema.json`, before any clause reads it, and names each field that the record lacks.
+- `ReadEndRecord` refuses a record that gives a member twice, in the same letters or in others, or does not hold `testdata/results-v1.schema.json`, before any clause reads it, and names each field that the record lacks.
   The record of an older harness is refused in that way.
 - The judge program holds the committed run files, and a record names its own (`run.file`).
   The phases, steps, events, faults, programs, servers, scale, duration, seed and profile version that a check expects come from that file.

@@ -2467,9 +2467,6 @@ func timingIssues(ctx context.Context, in *JudgeInput, v *judgeView) ([]string, 
 		if e.CurrentAgain == nil || !e.CurrentAgain.sampled() {
 			issues.addf("reconnect_all[%d] holds no time until each session is current again", i)
 		}
-		if e.ReconnectAt == nil {
-			issues.addf("reconnect_all[%d] does not show when its sessions connected again", i)
-		}
 		issues = append(issues, sessionTimingIssues(ctx, in, history, "current_again", e, v.unreadBefore(e.StartedAt))...)
 		if e.TimingObservations != nil {
 			sessionCount += e.TimingObservations.Count

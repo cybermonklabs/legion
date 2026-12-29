@@ -1,7 +1,6 @@
 package envoyload
 
 import (
-	"encoding/json"
 	"maps"
 	"slices"
 	"testing"
@@ -49,10 +48,6 @@ func eventLackRows() []evidenceRow {
 		{"consumer reads with no time of the first", "events.consumer-reads", "the record holds no consumer read", func(m jobj) { m["consumer_reads"].(jobj)["first_at"] = nil }},
 		{"a reconnect that timed no session until it was current", "events.timings", "reconnect_all[0] holds no time until each session is current again", func(m jobj) {
 			event(m, "reconnect_all")["current_again"] = LatencySummary{}
-		}},
-		{"a reconnect whose time stands in it again as null, under a name in other letters", "events.timings", "reconnect_all[0] does not show when its sessions connected again", func(m jobj) {
-			reconnect := workloadRaw(event(m, "reconnect_all"))
-			m["events"].(jobj)["reconnect_all"] = []any{json.RawMessage(slices.Concat(reconnect[:len(reconnect)-1], []byte(`,"Reconnect_At":null}`)))}
 		}},
 		{"a killed replica with no time to a next delivery", "events.timings", "kill_delivering_replica[0] holds no time from the kill to each next delivery", func(m jobj) {
 			event(m, "kill_delivering_replica")["next_delivery"] = LatencySummary{}

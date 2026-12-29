@@ -2003,6 +2003,13 @@ func TestTheJudgeRefusesARecordThatDoesNotHoldItsSchema(t *testing.T) {
 			return string(judgeRecordJSON(m))
 		}, []string{"an older harness wrote it", "/phases/* lacks role_forwards", "/phases/*/counts lacks undecided"}},
 		{"a member given twice", func() string { return strings.Replace(whole, `"status":`, `"status":"failed","status":`, 1) }, []string{"/status is given twice"}},
+		{"a member given twice in other letters", func() string { return strings.Replace(whole, `"status":`, `"Status":"failed","status":`, 1) }, []string{"/status is given twice, once as Status"}},
+		{"a time given again as null in other letters", func() string {
+			reconnect := workloadRaw(first(judgeTestRuns["h-v-event-faults"]()["events"].(jobj)["reconnect_all"]))
+			m := judgeTestRuns["h-v-event-faults"]()
+			m["events"].(jobj)["reconnect_all"] = []any{json.RawMessage(slices.Concat(reconnect[:len(reconnect)-1], []byte(`,"Reconnect_At":null}`)))}
+			return string(judgeRecordJSON(m))
+		}, []string{"/events/reconnect_all/0/Reconnect_At is given twice, once as reconnect_at"}},
 		{"a value of another type", func() string { return strings.Replace(whole, `"load_offered":true`, `"load_offered":"yes"`, 1) }, []string{"/load_offered is of type string, not boolean"}},
 		{"two values", func() string { return whole + "{}" }, []string{"more than one JSON value"}},
 		{"a cut record", func() string { return whole[:len(whole)/2] }, []string{"does not read"}},
