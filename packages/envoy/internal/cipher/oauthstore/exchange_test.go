@@ -535,3 +535,56 @@ func TestCreateAccessTokenSessionRefusesUnsupportedActorClaim(t *testing.T) {
 		t.Fatalf("oauth_access_tokens rows for refused issuance = %d (%v), want 0", rows, err)
 	}
 }
+
+// TestTwoReservationPassesOfDifferentSettingsBothFinish runs the reservation passes of two
+// brokers at once, one whose settings fix the pilot's name and one whose settings fix none, as
+// during a rollout of the pilot settings. Three names are held with no expiry, in session order:
+// the pilot's, an old one no setting fixes, and a last one that another transaction locks. The
+// first pass starts and waits on that lock; the second starts while it waits. Without one pass at
+// a time, the first would hold the old name's lock while the second held the pilot's, and each
+// would wait on the other once the lock frees.
+func TestTwoReservationPassesOfDifferentSettingsBothFinish(t *testing.T) {
+	ctx := t.Context()
+	s, pool := newStore(t)
+	const pilot, old, last = "probe-a-pilot", "probe-b-old", "probe-c-last"
+	for _, session := range []string{pilot, old, last} {
+		if _, err := pool.Exec(ctx, `insert into oauth_session_bindings (session, principal, expires_at) values ($1, $2, 'infinity'::timestamptz)`,
+			session, "holder:"+session); err != nil {
+			t.Fatalf("hold %s: %v", session, err)
+		}
+	}
+	blocker, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = blocker.Rollback(ctx) }()
+	if _, err := blocker.Exec(ctx, `select 1 from oauth_session_bindings where session = $1 for update`, last); err != nil {
+		t.Fatalf("lock %s: %v", last, err)
+	}
+	blockerPID := blocker.Conn().PgConn().PID()
+	withPilot := make(chan error, 1)
+	go func() {
+		_, err := s.ReserveSessions(ctx, map[string]string{pilot: "holder:" + pilot})
+		withPilot <- err
+	}()
+	testwait.UntilBeforeAnswer(t, "the pass with the pilot settings waits on the blocker", "the pass with the pilot settings", withPilot, func() ([]int32, bool) {
+		waiting := storetest.LockWaitersBehind(t, pool, blockerPID)
+		return waiting, len(waiting) == 1
+	})
+	withoutPilot := make(chan error, 1)
+	go func() {
+		_, err := s.ReserveSessions(ctx, map[string]string{})
+		withoutPilot <- err
+	}()
+	testwait.UntilBeforeAnswer(t, "the pass without the pilot settings waits behind the first pass", "the pass without the pilot settings", withoutPilot, func() ([]int32, bool) {
+		waiting := storetest.LockWaitersBehind(t, pool, blockerPID)
+		return waiting, len(waiting) == 2
+	})
+	if err := blocker.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	errWith, errWithout := <-withPilot, <-withoutPilot
+	if errWith != nil || errWithout != nil {
+		t.Fatalf("two reservation passes of different settings: with the pilot = %v; without = %v; want both nil", errWith, errWithout)
+	}
+}

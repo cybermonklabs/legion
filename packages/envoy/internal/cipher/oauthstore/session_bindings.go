@@ -323,15 +323,18 @@ func (s *Store) PairedWith(principal string) []string {
 // rollout of those settings, must not shorten it.
 //
 // It is one read-committed transaction of its own, so a ctx already carrying a transaction is
-// refused; no caller passes one. Its first statement locks those other holds, in session order,
-// and so waits for a registration that holds the lock of one to commit. Its next statement takes
-// a new snapshot, which includes the binding that registration committed, and gives an expiry
-// only to the holds it locked. One statement would read the bindings from a snapshot taken before
-// that wait: PostgreSQL rechecks the updated row after the wait, but no other table. A
-// registration that locks one of the holds this pass locked, after its first statement, waits for
-// this transaction, then holds the name with no expiry again. A hold the first statement did not
-// lock, as one a registration makes after that statement's snapshot, gets no expiry from this
-// pass.
+// refused; no caller passes one. It first takes a transaction-level advisory lock that every pass
+// takes, so passes run one at a time: a pass locks the holds its settings do not fix, then the
+// ones they fix, so two passes of brokers whose settings fix different names could each wait on a
+// hold the other locked. Its first statement then locks the holds with no expiry that its
+// settings do not fix, in session order, and so waits for a registration that holds the lock of
+// one to commit. Its next statement takes a new snapshot, which includes the binding that
+// registration committed, and gives an expiry only to the holds it locked. One statement would
+// read the bindings from a snapshot taken before that wait: PostgreSQL rechecks the updated row
+// after the wait, but no other table. A registration that locks one of the holds this pass
+// locked, after its first statement, waits for this transaction, then holds the name with no
+// expiry again. A hold the first statement did not lock, as one a registration makes after that
+// statement's snapshot, gets no expiry from this pass.
 func (s *Store) ReserveSessions(ctx context.Context, reserved map[string]string) (map[string]string, error) {
 	if _, joined := TxFrom(ctx); joined {
 		return nil, errors.New("reserve the session names the configuration fixes: the pass opens a read-committed transaction of its own, and the context already carries one")
@@ -345,6 +348,9 @@ func (s *Store) ReserveSessions(ctx context.Context, reserved map[string]string)
 		return nil, fmt.Errorf("reserve the session names the configuration fixes: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtextextended('oauthstore.ReserveSessions', 0))`); err != nil {
+		return nil, fmt.Errorf("reserve the session names the configuration fixes: wait for another broker's pass: %w", err)
+	}
 	rows, err := tx.Query(ctx, `select session from oauth_session_bindings
 		where expires_at = `+heldByConfiguration+` and session <> all($1) order by session for update`, sessions)
 	if err != nil {
