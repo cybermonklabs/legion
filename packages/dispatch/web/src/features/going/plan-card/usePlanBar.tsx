@@ -198,7 +198,7 @@ function restingModel(live: Run, login: string | undefined, toBox: () => void): 
     ended: live.ended,
     failure: undefined,
     hint: undefined,
-    leave: undefined,
+    noteAction: undefined,
     lost: live.lost,
     note: local.note,
     phase: live.phase,
@@ -564,7 +564,16 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
         ? WORDS_WAIT_WHILE_LANDING
         : WORDS_WAIT_WHILE_BUSY
       : undefined,
-    leave: local.stuck ? leave : undefined,
+    noteAction:
+      local.stuck === "new"
+        ? {
+            label: ACTION_LABELS.new,
+            run: () =>
+              next({ continues: undefined, line: ticket.line, words: run?.words ?? ticket.words }),
+          }
+        : local.stuck === "leave"
+          ? { label: "Leave this run", run: leave }
+          : undefined,
     lost: live.lost,
     note: local.note,
     phase: shownPhase,

@@ -76,7 +76,7 @@ export interface RunModel {
   readonly ended: boolean;
   readonly failure: { readonly action: RunAction | undefined; readonly text: string } | undefined;
   readonly hint: string | undefined;
-  readonly leave: (() => void) | undefined;
+  readonly noteAction: RunAction | undefined;
   readonly lost: boolean;
   readonly note: string | undefined;
   readonly phase: RunPhase;
@@ -1067,9 +1067,9 @@ export function RunView({
       {model.note === undefined ? null : (
         <div className="flex min-w-0 flex-wrap items-center gap-2">
           <p className={`min-w-0 flex-1 text-sm ${dangerText}`}>{model.note}</p>
-          {model.leave === undefined ? null : (
-            <Button onClick={model.leave} variant="secondary">
-              Leave this run
+          {model.noteAction === undefined ? null : (
+            <Button onClick={model.noteAction.run} variant="secondary">
+              {model.noteAction.label}
             </Button>
           )}
         </div>

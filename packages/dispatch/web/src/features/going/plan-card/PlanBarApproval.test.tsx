@@ -20,6 +20,7 @@ import {
   showPlan,
   threeRows,
   ticks,
+  wordsOf,
   writes,
 } from "./plan-bar-fixture";
 import { changePlan, planRow } from "./plan-fixture";
@@ -204,11 +205,11 @@ test("a plan rejected after a row was made shows what was made, and Undo", async
   }
 });
 
-test("a refused approval says why while the plan stays the same, and Leave this run goes back to search", async () => {
+test("an approval refused for the sign-in says what to do, and Start over plans the same words again", async () => {
   const bar = openBar();
   bar.answers.set(`PUT ${REVIEW}`, () => {
     throw new ApiError(409, {
-      code: "RUN_CREDENTIAL_CHANGED",
+      code: "GOING_PLAN_CHANGED",
       error: "the run's original credential no longer permits approval",
     });
   });
@@ -217,7 +218,34 @@ test("a refused approval says why while the plan stays the same, and Leave this 
     await bar.user.click(screen.getByRole("button", { name: "Approve 3 changes" }));
     await flush();
     expect(runView().textContent).toContain(
-      "The run's original credential no longer permits approval."
+      "This plan can no longer be approved with your present sign-in. Start over to plan it again."
+    );
+    expect(runView().textContent).not.toContain("credential");
+    expect(screen.queryByRole("button", { name: "Leave this run" })).toBeNull();
+    await bar.user.click(screen.getByRole("button", { name: "Start over" }));
+    await flush();
+    expect(writes(bar, "PUT", "/api/v2/going-runs/run-1/state")).toEqual([{ state: "stopped" }]);
+    expect(
+      bar.sent
+        .filter((one) => one.method === "POST" && one.path === "/api/v2/going-runs")
+        .map((one) => wordsOf(one.body))
+    ).toEqual([ASKED, ASKED]);
+  } finally {
+    bar.restore();
+  }
+});
+
+test("a rejection refused for the sign-in says what to do, and Leave this run goes back to search", async () => {
+  const bar = openBar();
+  bar.answers.set(`PUT ${REVIEW}`, () => {
+    throw new ApiError(409, { code: "LOGIN_CHANGED", error: "the sign-in changed" });
+  });
+  try {
+    await planSeen(bar);
+    await bar.user.click(screen.getByRole("button", { name: "Reject" }));
+    await flush();
+    expect(runView().textContent).toContain(
+      "This plan can no longer be rejected with your present sign-in. Leave this run and nothing changes."
     );
     await bar.user.click(screen.getByRole("button", { name: "Leave this run" }));
     await flush();

@@ -31,7 +31,7 @@ export interface RunLocal {
   readonly note: string | undefined;
   readonly reply: string | undefined;
   readonly steps: readonly string[];
-  readonly stuck: boolean;
+  readonly stuck: StuckWay | undefined;
   readonly ticks: Ticks;
   readonly undo: UndoAnswer | undefined;
 }
@@ -45,7 +45,7 @@ function freshLocal(id: string | undefined): RunLocal {
     note: undefined,
     reply: undefined,
     steps: [],
-    stuck: false,
+    stuck: undefined,
     ticks: {},
     undo: undefined,
   };
@@ -75,23 +75,37 @@ export function errorWords(error: unknown, whenSilent: string): string {
   return /[.!?]$/u.test(sentence) ? sentence : `${sentence}.`;
 }
 
+export type StuckWay = "leave" | "new";
+
 interface Refusal {
+  readonly signIn: { readonly way: StuckWay; readonly words: string } | undefined;
   readonly silent: string;
   readonly unanswered: string;
 }
 
 const APPROVAL: Refusal = {
+  signIn: {
+    way: "new",
+    words:
+      "This plan can no longer be approved with your present sign-in. Start over to plan it again.",
+  },
   silent: "The approval did not reach Dispatch.",
   unanswered:
     "Dispatch did not answer the approval. Approve again: Dispatch makes each change only once.",
 };
 
 const REJECTION: Refusal = {
+  signIn: {
+    way: "leave",
+    words:
+      "This plan can no longer be rejected with your present sign-in. Leave this run and nothing changes.",
+  },
   silent: "The rejection did not reach Dispatch.",
   unanswered: "Dispatch did not answer the rejection. Reject again.",
 };
 
 const UNDO: Refusal = {
+  signIn: undefined,
   silent: "The undo did not reach Dispatch.",
   unanswered: "Dispatch did not answer the undo.",
 };
@@ -312,8 +326,8 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
     const told = (moved: boolean) =>
       patchOf(forId, () => ({
         busy: undefined,
-        note: moved ? undefined : refusalWords(error, refusal),
-        stuck: !moved,
+        note: moved ? undefined : (refusal.signIn?.words ?? refusalWords(error, refusal)),
+        stuck: moved ? undefined : (refusal.signIn?.way ?? "leave"),
       }));
     queryClient
       .fetchQuery({
@@ -339,7 +353,12 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
     if (approveHeld(rows, local.ticks, local.edits) !== undefined) return;
     if (!readable) return;
     const shownPlan = plan;
-    patchOf(id, () => ({ approved: shownPlan, busy: "approve", note: undefined, stuck: false }));
+    patchOf(id, () => ({
+      approved: shownPlan,
+      busy: "approve",
+      note: undefined,
+      stuck: undefined,
+    }));
     reviewChangePlan(writes, id, reviewOf(plan, local.ticks, local.edits)).then(
       (next) => {
         if (next !== null) {
@@ -375,7 +394,7 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
   const reject = () => {
     if (id === undefined || plan?.state !== "waiting" || local.busy !== undefined) return;
     const shownPlan = plan;
-    patchOf(id, () => ({ busy: "reject", note: undefined, stuck: false }));
+    patchOf(id, () => ({ busy: "reject", note: undefined, stuck: undefined }));
     reviewChangePlan(writes, id, {
       decision: "reject",
       plan: plan.plan,
