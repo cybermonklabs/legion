@@ -58,15 +58,14 @@ func openApprovalAskAmong(ctx context.Context, q store.Queryer, artifactIDs, res
 }
 
 func openApprovalAsk(ctx context.Context, tx pgx.Tx, artifactID string) (*model.Ask, error) {
-	if ledger := queueFor(ctx, tx); ledger != nil {
-		if ask := ledger.approvals[artifactID]; ask != nil {
-			if ask.State != "open" {
-				return nil, nil
-			}
-			return ask, nil
+	unsent := unsentAsks(ctx, tx)
+	if ask := unsent.Approval(artifactID); ask != nil {
+		if ask.State != "open" {
+			return nil, nil
 		}
+		return ask, nil
 	}
-	return openApprovalAskAmong(ctx, tx, []string{artifactID}, restoredAsksOf(ctx, tx))
+	return openApprovalAskAmong(ctx, tx, []string{artifactID}, unsent.Restored())
 }
 
 func MoveApprovalAsk(ctx context.Context, tx pgx.Tx, broker *events.Broker, artifactID string, version model.Version, markdown string, mover model.Actor, bySettlement bool, origins text.Origins) error {
@@ -116,7 +115,7 @@ func moveApprovalAsk(ctx context.Context, tx pgx.Tx, broker *events.Broker, arti
 	if err := rewriteApprovalAsk(ctx, tx, broker, ask, mover, documents, summary, origins, quiet); err != nil {
 		return err
 	}
-	recordPendingApproval(ctx, tx, artifactID, ask)
+	unsentAsks(ctx, tx).KeepApproval(artifactID, ask)
 	return nil
 }
 

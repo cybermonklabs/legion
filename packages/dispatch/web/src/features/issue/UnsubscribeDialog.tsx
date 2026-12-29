@@ -1,19 +1,11 @@
+import { Button } from "@legion/design/ui";
 import type { ReactNode } from "react";
 
-import { heldPress } from "../../components/held-press";
-import {
-  backdrop40,
-  dangerHoverBorder,
-  hoverToDangerText,
-  textPrimaryOnSurface,
-} from "../../theme/classes";
-import {
-  card,
-  secondaryButtonBorder,
-  secondaryButtonText,
-  textMutedHoverToSecondary,
-} from "../../theme/shell-classes";
+import { armHeldClick } from "../../components/held-press";
+import { backdrop40, textPrimaryOnSurface } from "../../theme/classes";
+import { card } from "../../theme/shell-classes";
 import { useDialog } from "../shell/useDialog";
+import { UNSUBSCRIBE } from "./unsubscribe-words";
 
 export interface UnsubscribeDialogProps {
   label?: string;
@@ -23,7 +15,7 @@ export interface UnsubscribeDialogProps {
 }
 
 export function UnsubscribeDialog({
-  label = "Unsubscribe",
+  label = UNSUBSCRIBE,
   message,
   onCancel,
   onConfirm,
@@ -43,20 +35,15 @@ export function UnsubscribeDialog({
         >
           <p className={`text-sm ${textPrimaryOnSurface}`}>{message}</p>
           <div className="flex justify-end gap-2">
-            <button
-              className={`rounded border px-3 py-1.5 text-sm font-medium ${secondaryButtonBorder} ${textMutedHoverToSecondary}`}
-              onClick={onCancel}
-              type="button"
-            >
-              Cancel
-            </button>
-            <button
-              className={`rounded border px-3 py-1.5 text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonText} ${hoverToDangerText} ${dangerHoverBorder}`}
-              {...heldPress(false, onConfirm)}
-              type="button"
+            <Button onClick={onCancel}>Cancel</Button>
+            <Button
+              onClick={(event) => {
+                armHeldClick(event);
+                onConfirm();
+              }}
             >
               Confirm
-            </button>
+            </Button>
           </div>
         </div>
       </div>

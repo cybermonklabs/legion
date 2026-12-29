@@ -9,13 +9,14 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 )
 
 const personWordsEvent = `e.actor->>'kind' = 'user' and e.type in ` + model.PersonWordsEventTypesSQL
 
 var DeliveredPersonEvent = personWordsEvent + `
 	  and exists (select 1 from unnest(e.published_destinations) reached (topic)
-	              where ` + model.SessionOfTopicSQL("reached.topic") + ` is not null)`
+	              where ` + subjectnames.AgentSessionSQL("reached.topic") + ` is not null)`
 
 const Length = 72 * time.Hour
 
@@ -30,7 +31,7 @@ var SessionsQuery = `
 	       count(*) filter (where e.created_at < $1)
 	from events e
 	cross join lateral (
-	    select distinct ` + model.SessionOfTopicSQL("d.topic") + ` as session
+	    select distinct ` + subjectnames.AgentSessionSQL("d.topic") + ` as session
 	    from unnest(e.published_destinations) d (topic)
 	) reached
 	where ` + personWordsEvent + `

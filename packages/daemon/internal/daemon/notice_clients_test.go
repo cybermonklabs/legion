@@ -56,20 +56,9 @@ func (d *laneBoard) PostNoticeComment(ctx context.Context, key, body, id string,
 func (d *outboxDispatch) PostNoticeComment(ctx context.Context, key, body, id string, refusal *dispatchbody.ArtifactRefusal) error {
 	return postNoticeForTest(ctx, d.PostComment, key, body, id, refusal)
 }
-func (d *fenceOrderWriter) PostNoticeComment(ctx context.Context, key, body, id string, refusal *dispatchbody.ArtifactRefusal) error {
-	if err := d.Client.PostNoticeComment(ctx, key, body, id, refusal); err != nil {
-		return err
-	}
-	d.fenced.Store(true)
-	d.messages <- body
-	return nil
-}
 func (d fencingDispatch) PostNoticeComment(ctx context.Context, key, body, id string, refusal *dispatchbody.ArtifactRefusal) error {
 	return postNoticeForTest(ctx, d.PostComment, key, body, id, refusal)
 }
 func (d *fleetHandoffs) PostNoticeComment(ctx context.Context, key, body, id string, refusal *dispatchbody.ArtifactRefusal) error {
-	return postNoticeForTest(ctx, d.PostComment, key, body, id, refusal)
-}
-func (d *lateLanding) PostNoticeComment(ctx context.Context, key, body, id string, refusal *dispatchbody.ArtifactRefusal) error {
 	return postNoticeForTest(ctx, d.PostComment, key, body, id, refusal)
 }

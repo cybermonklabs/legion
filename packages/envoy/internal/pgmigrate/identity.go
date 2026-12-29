@@ -42,8 +42,8 @@ func (m Migration) AppliedChecksum() string {
 	return m.Checksum
 }
 
-// EarlierTexts takes FirstText only for a store that StatementRule holds: under ReplacesRule an edit
-// can change a statement, so a file's first text need not hold the file's statements.
+// EarlierTexts with FirstText records an edited file's first text as applied whichever text ran, also
+// where the edit changed a statement, so that a release that holds only the first text still starts.
 type EarlierTexts struct {
 	FirstText bool
 	Versions  map[int]string
@@ -101,7 +101,7 @@ func replacesLineFor(id Identity, version int) (string, bool) {
 }
 
 func readReplaces(name string, version int, sql string) ([]Identity, error) {
-	if !containsFold(sql, replacesMarker) {
+	if !containsMarkerFold(sql, replacesMarker) {
 		return nil, nil
 	}
 	var replaces []Identity
@@ -150,9 +150,15 @@ func readReplaces(name string, version int, sql string) ([]Identity, error) {
 	return replaces, nil
 }
 
-func containsFold(s, substr string) bool {
-	for i := 0; i+len(substr) <= len(s); i++ {
-		if strings.EqualFold(s[i:i+len(substr)], substr) {
+func containsMarkerFold(sql, marker string) bool {
+	colon := strings.IndexByte(marker, ':')
+	for at := colon; at < len(sql); at++ {
+		next := strings.IndexByte(sql[at:], ':')
+		if next < 0 {
+			return false
+		}
+		at += next
+		if hasPrefixFold(sql[at-colon:], marker) {
 			return true
 		}
 	}

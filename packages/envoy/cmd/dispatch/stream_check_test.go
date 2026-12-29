@@ -210,17 +210,13 @@ func TestALostStreamShowsByNameAndItsEventWaitsInTheOutbox(t *testing.T) {
 		t.Fatal(err)
 	}
 	p.call(t, http.MethodPost, "/api/v1/priorities", `{"id":"stream-check","title":"Stream check"}`, http.StatusCreated)
-	answer := p.call(t, http.MethodDelete, "/api/v1/issues/"+key+"/subscribers/planner", "", http.StatusBadGateway)
-	if !strings.Contains(string(answer), "ENVOY_UNSUBSCRIBE_FAILED") {
-		t.Fatalf("unsubscribe did not reach the listener's refusal: %s", answer)
-	}
+	p.call(t, http.MethodDelete, "/api/v1/issues/"+key+"/subscribers/planner", "", http.StatusAccepted)
 	priority := waitForStreamCheckSettlement(t, database, "", "priority.updated")
 	if priority.attempts != 0 || priority.failure != nil {
 		t.Errorf("priority was not settled without a send: %+v", priority)
 	}
-	removal := readStreamCheckEvent(t, database, key, "subscription.remove_requested")
-	if !removal.pending || removal.published != nil || removal.attempts != 0 || removal.failure != nil {
-		t.Fatalf("durable unsubscribe did not stay outside the outbox scan: %+v", removal)
+	if request := readStreamCheckEvent(t, database, key, "subscription.remove_requested"); request.pending || request.published != nil {
+		t.Fatalf("the unsubscribe request does not wait in the outbox behind its issue's event: %+v", request)
 	}
 	if err := conn.FlushWithContext(readCtx); err != nil {
 		t.Fatal(err)
@@ -248,9 +244,7 @@ func TestALostStreamShowsByNameAndItsEventWaitsInTheOutbox(t *testing.T) {
 	waitForStreamHealthAndMetric(t, p, []string{}, 0)
 	waitForStreamCheckSettlement(t, database, key, "issue.created")
 	wantBothIssueStreamCopies(t, js, key, issue.id)
-	if after := readStreamCheckEvent(t, database, key, "subscription.remove_requested"); after != removal {
-		t.Errorf("processing resumed but the pending unsubscribe changed: before %+v, after %+v", removal, after)
-	}
+	waitForStreamCheckSettlement(t, database, key, "subscription.remove_requested")
 }
 
 func TestAnEventAnotherStreamWouldStoreStaysPending(t *testing.T) {

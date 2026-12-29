@@ -145,7 +145,7 @@ func TestAnUnreadableRecordOfAnotherRepositoryFailsNoRead(t *testing.T) {
 		}
 	}
 	job := contracts.JobAttempt{Owner: h.owner, Repo: h.repo, SHA: h.sha, JobID: 911, Attempt: 2}
-	if err := openStore(t, conn).NoteJobAttempt(ctx, job); err != nil {
+	if _, err := openStore(t, conn).NoteJobAttempt(ctx, job); err != nil {
 		t.Errorf("the note of a job's second attempt = %v, want it kept", err)
 	}
 }

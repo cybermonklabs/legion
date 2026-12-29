@@ -16,7 +16,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -26,6 +25,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/dispatchlog"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -726,96 +727,110 @@ func (r *rhrRun) allowRolePublications() {
 }
 
 type rhrAccess struct {
-	at                                  time.Time
-	method, route, path, caller, status string
-}
-
-var rhrTextField = regexp.MustCompile(`(?:^| )([^ =]+)=("(?:[^"\\]|\\.)*"|[^ ]*)`)
-
-func rhrAccessLine(line string) (rhrAccess, bool) {
-	line = strings.TrimSpace(line)
-	members := map[string]string{}
-	var message string
-	if strings.HasPrefix(line, "{") {
-		var decoded map[string]any
-		if json.Unmarshal([]byte(line), &decoded) != nil {
-			return rhrAccess{}, false
-		}
-		for key, value := range decoded {
-			switch value := value.(type) {
-			case string:
-				members[key] = value
-			case float64:
-				members[key] = strconv.FormatFloat(value, 'f', -1, 64)
-			}
-		}
-		message = members["message"]
-	} else {
-		for _, field := range rhrTextField.FindAllStringSubmatch(line, -1) {
-			value := field[2]
-			if unquoted, err := strconv.Unquote(value); err == nil && strings.HasPrefix(value, `"`) {
-				value = unquoted
-			}
-			members[field[1]] = value
-		}
-		message = members["msg"]
-	}
-	if message != "dispatch: request" {
-		return rhrAccess{}, false
-	}
-	at, err := time.Parse(time.RFC3339Nano, members["time"])
-	if err != nil {
-		return rhrAccess{}, false
-	}
-	return rhrAccess{at: at, method: members["method"], route: members["route"], path: members["path"],
-		caller: members["caller"], status: members["status"]}, true
-}
-
-// Dispatch writes its access line as one JSON object, and a build before it, which a rollback
-// runs, as slog's text line: rhrAccessLine reads either by its members' names, and no other line.
-func TestRHRAccessLineReadsEitherForm(t *testing.T) {
-	t.Parallel()
-	want := rhrAccess{
-		at:     time.Date(2026, 12, 18, 10, 0, 1, 250_000_000, time.UTC),
-		method: "PUT",
-		route:  "/api/v2/issues/{key}/role-holder-session-set",
-		path:   "/api/v2/issues/ACME-1/role-holder-session-set",
-		caller: "legion-daemon:ACME",
-		status: "200",
-	}
-	for _, row := range []struct{ name, line string }{
-		{"the JSON line", `{"time":"2026-12-18T10:00:01.25Z","severity":"INFO","message":"dispatch: request","method":"PUT","route":"/api/v2/issues/{key}/role-holder-session-set","path":"/api/v2/issues/ACME-1/role-holder-session-set","caller_kind":"session","caller":"legion-daemon:ACME","host":"127.0.0.1:8777","user_agent":"x status=500","status":200,"elapsed_ms":4}` + "\n"},
-		{"the text line", `time=2026-12-18T10:00:01.250Z level=INFO msg="dispatch: request" method=PUT route=/api/v2/issues/{key}/role-holder-session-set path=/api/v2/issues/ACME-1/role-holder-session-set caller_kind=session caller=legion-daemon:ACME user_agent="x status=500 path=/x" status=200 elapsed_ms=4` + "\n"},
-	} {
-		got, ok := rhrAccessLine(row.line)
-		if !ok || !got.at.Equal(want.at) || got.method != want.method || got.route != want.route ||
-			got.path != want.path || got.caller != want.caller || got.status != want.status {
-			t.Errorf("%s read as %+v (an access line: %t), want %+v", row.name, got, ok, want)
-		}
-	}
-	for _, line := range []string{
-		`{"time":"2026-12-18T10:00:02Z","severity":"WARNING","message":"dispatch: request authenticated with a previous shared agent token","method":"PUT"}`,
-		`time=2026-12-18T10:00:02.000Z level=WARN msg="dispatch: request authenticated with a previous shared agent token" method=PUT`,
-		`time=2026-12-18T10:00:02.000Z level=INFO msg="dispatch: listening" user_agent="msg=\"dispatch: request\""`,
-		`{"message":"dispatch: request","time":"yesterday"}`,
-		"not a log line",
-	} {
-		if got, ok := rhrAccessLine(line); ok {
-			t.Errorf("%q read as the access line %+v, want no access line", line, got)
-		}
-	}
+	at                          time.Time
+	method, route, path, caller string
+	status                      int
 }
 
 func (r *rhrRun) accessLog(since time.Time) []rhrAccess {
+	return rhrAccessLines(r.dispatch.output.String(), since)
+}
+
+func rhrAccessLines(output string, since time.Time) []rhrAccess {
 	var out []rhrAccess
-	for line := range strings.Lines(r.dispatch.output.String()) {
-		access, ok := rhrAccessLine(line)
-		if !ok || access.at.Before(since) {
+lines:
+	for _, line := range dispatchlog.ServerLines(output) {
+		if line.Level != "INFO" || line.Message != "dispatch: request" {
 			continue
 		}
-		out = append(out, access)
+		fields := map[string]string{}
+		for _, name := range []string{"time", "method", "route", "path", "caller_kind", "caller", "status"} {
+			value, ok := line.Field(name)
+			if !ok || value == "" && name != "caller" {
+				continue lines
+			}
+			fields[name] = value
+		}
+		at, err := time.Parse(time.RFC3339Nano, fields["time"])
+		if err != nil || at.Before(since) {
+			continue
+		}
+		status, err := strconv.ParseUint(fields["status"], 10, 16)
+		if err != nil {
+			continue
+		}
+		out = append(out, rhrAccess{at: at, method: fields["method"], route: fields["route"], path: fields["path"], caller: fields["caller"], status: int(status)})
 	}
 	return out
+}
+
+func TestTheRoleHolderProofReadsTheHeadsRequestLine(t *testing.T) {
+	t.Parallel()
+	for _, form := range []struct {
+		fixture          string
+		at               time.Time
+		status, message  string
+		badStatus, other string
+		breaks           [][2]string
+	}{
+		{"text.stderr", time.Date(2026, 12, 18, 17, 50, 21, 603000000, time.UTC),
+			`status=200`, `msg="dispatch: request"`, `status=notastatus`, `msg="dispatch: requested"`,
+			[][2]string{
+				{`level=INFO`, `level=WARN`},
+				{` route=`, ` other_route=`},
+				{` caller=`, ` other_caller=`},
+				{` method=`, ` other_method=`},
+				{` path=`, ` other_path=`},
+				{` caller_kind=`, ` other_kind=`},
+			}},
+		{"slog-json.stderr", time.Date(2026, 12, 18, 17, 50, 21, 603000000, time.UTC),
+			`"status":200`, `"msg":"dispatch: request"`, `"status":"not a status"`, `"msg":"dispatch: requested"`,
+			[][2]string{
+				{`"level":"INFO"`, `"level":"WARN"`},
+				{`"route":"/api/v1/whoami"`, `"other_route":"/api/v1/whoami"`},
+				{`"caller":""`, `"other_caller":""`},
+				{`"method":"GET"`, `"other_method":"GET"`},
+				{`"path":"/api/v1/whoami"`, `"other_path":"/api/v1/whoami"`},
+				{`"caller_kind":"shared-token"`, `"other_kind":"shared-token"`},
+			}},
+		{"json.stderr", time.Date(2026, 12, 18, 23, 34, 38, 894189908, time.UTC),
+			`"status":200`, `"message":"dispatch: request"`, `"status":"not a status"`, `"message":"dispatch: requested"`,
+			[][2]string{
+				{`"severity":"INFO"`, `"severity":"WARNING"`},
+				{`"route":"/api/v1/whoami"`, `"other_route":"/api/v1/whoami"`},
+				{`"caller":""`, `"other_caller":""`},
+				{`"method":"GET"`, `"other_method":"GET"`},
+				{`"path":"/api/v1/whoami"`, `"other_path":"/api/v1/whoami"`},
+				{`"caller_kind":"shared-token"`, `"other_kind":"shared-token"`},
+			}},
+	} {
+		t.Run(form.fixture, func(t *testing.T) {
+			t.Parallel()
+			raw, err := os.ReadFile(filepath.Join("testdata", "scratch-dispatch-lines", form.fixture))
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := rhrAccess{at: form.at, method: http.MethodGet, route: "/api/v1/whoami", path: "/api/v1/whoami", caller: "", status: http.StatusOK}
+			got := rhrAccessLines(string(raw), form.at.Add(-time.Second))
+			if len(got) != 1 || !got[0].at.Equal(want.at) || got[0].method != want.method || got[0].route != want.route ||
+				got[0].path != want.path || got[0].caller != want.caller || got[0].status != want.status {
+				t.Errorf("read %+v from the captured lines, want the one request line %+v:\n%s", got, want, raw)
+			}
+			if later := rhrAccessLines(string(raw), form.at.Add(time.Nanosecond)); len(later) != 0 {
+				t.Errorf("a read since just after the request line read %+v, want none", later)
+			}
+			changes := append([][2]string{{form.status, form.badStatus}, {form.message, form.other}}, form.breaks...)
+			for _, change := range changes {
+				broken := strings.ReplaceAll(string(raw), change[0], change[1])
+				if broken == string(raw) {
+					t.Fatalf("the captured lines hold no %s", change[0])
+				}
+				if got := rhrAccessLines(broken, form.at.Add(-time.Second)); len(got) != 0 {
+					t.Errorf("read access lines %+v from malformed or unrelated output (%s -> %s): %s", got, change[0], change[1], broken)
+				}
+			}
+		})
+	}
 }
 
 func rhrRolePutIssue(path string) (string, bool) {
@@ -1113,7 +1128,7 @@ func (r *rhrRun) oldKindRow() {
 	left := r.count(`select count(*) from outbox where kind = 'dispatch_message' and issue = $1`, r.bulk[1])
 	r.check(ran, "the dispatch_message row of %s did not run: %d Dispatch posts by the daemon, %d rows left", r.bulk[1], len(posted), left)
 	for _, l := range posted {
-		r.note("Dispatch logged %s %s by %s: %s at %s; dispatch_message rows of %s left: %d", l.method, l.path, l.caller, l.status, l.at.Format(time.RFC3339Nano), r.bulk[1], left)
+		r.note("Dispatch logged %s %s by %s: %d at %s; dispatch_message rows of %s left: %d", l.method, l.path, l.caller, l.status, l.at.Format(time.RFC3339Nano), r.bulk[1], left)
 	}
 }
 
@@ -1235,7 +1250,7 @@ func (r *rhrRun) dispatchDownAtStart() {
 	r.note("the publication of %s landed %s after Dispatch was back", r.w, took.Round(time.Millisecond))
 	for _, l := range rhrRolePuts(r.accessLog(back.Add(-time.Second))) {
 		if strings.Contains(l.path, r.w) {
-			r.note("   Dispatch logged PUT %s status %s at %s", l.path, l.status, l.at.Format(time.RFC3339Nano))
+			r.note("   Dispatch logged PUT %s status %d at %s", l.path, l.status, l.at.Format(time.RFC3339Nano))
 		}
 	}
 }
@@ -1372,7 +1387,7 @@ func (r *rhrRun) stopBetweenEndAndPublication() {
 		puts = rhrRolePuts(r.accessLog(booted))
 		return len(puts) > 0 && time.Since(puts[len(puts)-1].at) > 10*time.Second
 	})
-	issues, statuses := map[string]int{}, map[string]int{}
+	issues, statuses := map[string]int{}, map[int]int{}
 	for _, l := range puts {
 		issues[l.path]++
 		statuses[l.status]++
