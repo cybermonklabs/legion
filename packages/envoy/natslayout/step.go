@@ -36,6 +36,14 @@ func ParseStep(name string) (Step, error) {
 // (natsgrant.PrivateProjectsServerTag), so that tag is never read as a step's.
 const StepTagPrefix = "envoy-layout-"
 
+// ClosedHubTag is the server tag of a new hub that is closed until its stores have moved in: the auth
+// service lets the operator alone into it. It names no step and stands beside the step's tag. The
+// command that moves the stores writes it and takes it out again; no render does.
+const ClosedHubTag = "closed"
+
+// ClosedFromTags reports whether a server's tags close its hub.
+func ClosedFromTags(tags []string) bool { return false }
+
 // StepTag is the server tag that names step, and "" for StepNone, which carries no tag.
 func StepTag(step Step) string {
 	if step == StepNone {

@@ -69,16 +69,17 @@ type store struct {
 	stream      string
 	containment string
 	clients     clientCalls
+	move        MoveMethod
 }
 
 func stores() []store {
 	rows := []store{
-		{bus.Stream, JetStreamAccount, todaysCalls},
-		{natsgrant.HoldBarrierStream, JetStreamAccount, flowReplies},
-		{native.MailboxStream, MailboxesAccount, flowReplies},
+		{bus.Stream, JetStreamAccount, todaysCalls, MoveByMirror},
+		{natsgrant.HoldBarrierStream, JetStreamAccount, flowReplies, MoveByBackupRestore},
+		{native.MailboxStream, MailboxesAccount, flowReplies, MoveByBackupRestore},
 	}
 	bucket := func(name, account string, clients clientCalls) {
-		rows = append(rows, store{kvStream + name, account, clients})
+		rows = append(rows, store{kvStream + name, account, clients, MoveByBackupRestore})
 	}
 	bucket(bus.InterestBucket, LegacyAccount, todaysCalls)
 	bucket(bus.SessionBucket, LegacyAccount, todaysCalls)
@@ -97,22 +98,27 @@ func stores() []store {
 	bucket(bus.RefusalsBucket, StoreAccount, todaysCalls)
 	bucket(consumernames.SessionBucket, StoreAccount, todaysCalls)
 	bucket(bus.ConsumerRepairsBucket, StoreAccount, todaysCalls)
-	rows = append(rows, store{topology.ControlStream, StoreAccount, noCalls})
+	rows = append(rows, store{topology.ControlStream, StoreAccount, noCalls, MoveByBackupRestore})
 	bucket(native.MarksBucket, StoreAccount, noCalls)
 	bucket(native.FanoutBucket, StoreAccount, flowReplies)
 	bucket(topology.FanoutLivenessBucket, StoreAccount, flowReplies)
 	bucket(native.PositionsBucket, StoreAccount, flowReplies)
 	bucket(native.ContextRecordsBucket, StoreAccount, noCalls)
 	deliveries, bodies, _ := intakeStores()
-	rows = append(rows, store{deliveries, StoreAccount, noCalls}, store{bodies, StoreAccount, noCalls})
+	rows = append(rows, store{deliveries, StoreAccount, noCalls, MoveByBackupRestore}, store{bodies, StoreAccount, noCalls, MoveByBackupRestore})
 	for _, stream := range catchupStores() {
-		rows = append(rows, store{stream, StoreAccount, noCalls})
+		rows = append(rows, store{stream, StoreAccount, noCalls, MoveByBackupRestore})
 	}
 	for _, declared := range topology.Declared() {
 		name := declared.Name()
-		if !slices.ContainsFunc(rows, func(st store) bool { return st.stream == name }) {
-			rows = append(rows, store{name, StoreAccount, todaysCalls})
+		if slices.ContainsFunc(rows, func(st store) bool { return st.stream == name }) {
+			continue
 		}
+		move := MoveByBackupRestore
+		if name == topology.CIEventsStream {
+			move = MoveByMirror
+		}
+		rows = append(rows, store{name, StoreAccount, todaysCalls, move})
 	}
 	return rows
 }
@@ -376,7 +382,7 @@ func declare(step Step, in Inputs) (Layout, error) {
 
 	var moves []Move
 	for _, st := range table {
-		moves = append(moves, Move{Store: st.stream, From: SourceGlobal, To: st.containment})
+		moves = append(moves, Move{Store: st.stream, From: SourceGlobal, To: st.containment, Method: st.move})
 	}
 	return Layout{
 		Step:                  step,
@@ -786,6 +792,8 @@ func validate(l Layout) error {
 			return fmt.Errorf("natslayout: %s moves %s into %s, but %s holds it", l.Step, m.Store, m.To, holder)
 		case m.From != SourceGlobal && !declared(m.From):
 			return fmt.Errorf("natslayout: %s moves %s from %s, an account it does not declare", l.Step, m.Store, m.From)
+		case m.Method != MoveByBackupRestore && m.Method != MoveByMirror:
+			return fmt.Errorf("natslayout: %s moves %s by %q, which is no way a store moves", l.Step, m.Store, m.Method)
 		}
 	}
 	for _, d := range l.Disjoint {
