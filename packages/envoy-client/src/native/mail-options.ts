@@ -29,14 +29,14 @@ interface CommonOptions {
   readonly random?: () => number;
 }
 
-/** Session mail requires its durable host and request transport. */
+/** Session mail requires its durable host, its request transport and a way to ask for a new token. */
 export type NativeMailOptions = CommonOptions &
   (
     | { readonly host: MailHost; readonly sessionMail?: undefined; readonly wire: MailWire }
     | {
         readonly host: SessionMailHost;
         readonly sessionMail: SessionMailOptions;
-        readonly wire: MailWire & { readonly ask: SessionActorOptions["send"] };
+        readonly wire: MailWire & Required<Pick<MailWire, "ask" | "signInAgain">>;
       }
   );
 

@@ -8,7 +8,7 @@ import {
   gapSaved,
   heartbeat,
   type ListCall,
-  newFollows,
+  newFollows as makeFollows,
   nextList,
   reconnect,
   retryList,
@@ -18,6 +18,10 @@ import {
 } from "../native/follows";
 import { takeAnswer, wholeList } from "../native/list-answer";
 import type { TopicChange } from "../native/session-news";
+
+function newFollows(options: Omit<Parameters<typeof makeFollows>[0], "listConfirmedAt">): Follows {
+  return makeFollows({ listConfirmedAt: 0, ...options });
+}
 
 const follow = (id: string, topic = id): TopicChange => ({ id, topic, kind: "follow" });
 const unfollow = (id: string, topic = id): TopicChange => ({ id, topic, kind: "unfollow" });
@@ -986,16 +990,39 @@ test("rule 13: a known-base whole answered changed adopts it without adding the 
   state = answer(state, changed(list(20, ["kept", "remote"])));
   expect(state.news[0]?.news.takenOff).toEqual([{ topic: "T", reason: "changed_elsewhere" }]);
   expect(state.news[0]?.news.takenOn).toEqual([{ topic: "remote", reason: "changed_elsewhere" }]);
-  expect(state.firstList).toEqual({ log_id: "l1", list_seq: 20n });
   state = saved(state);
   expect(nextList(state, 0)).toMatchObject({
-    start: false,
+    start: true,
     whole: false,
-    add: ["U"],
+    base: { log_id: "l1", list_seq: 20n },
+    add: [],
     remove: [],
   });
-  state = saved(answer(state, stored(list(21, ["kept", "remote", "U"]))));
+  state = saved(answer(state, stored(list(21, ["kept", "remote"]))));
+  expect(state.firstList).toEqual({ log_id: "l1", list_seq: 21n });
+  expect(nextList(state, 0)).toMatchObject({ start: false, add: ["U"] });
+  state = saved(answer(state, stored(list(22, ["kept", "remote", "U"]))));
   expect(nextList(state, 0)).toBeUndefined();
+});
+
+describe("after changed to the whole list the sign-in is still owed", () => {
+  const other = changed(list(20, ["T"]));
+  const signedIn = () =>
+    saved(answer(newFollows({ changes: [], isNew: true }), stored(list(10, ["T"]))));
+  const lost = () => forgotten(heartbeat(signedIn(), 1, knownMail({ log_id: "l1", list_seq: 9n })));
+  const savedList = { at: { logId: "l1", listSeq: 10n }, topics: ["T"] };
+  const start = { start: true, whole: false, base: { log_id: "l1", list_seq: 20n }, add: [] };
+
+  test.each([
+    ["in a program that has long been signed in", lost],
+    ["for new rights", () => forgotten(signIn(signedIn(), "rights"))],
+    ["where the rights change while the whole one waits", () => signIn(lost(), "rights")],
+    ["at a start", () => forgotten(newFollows({ changes: [], isNew: false, savedList }))],
+  ])("%s", (_when, state) => {
+    const next = saved(answer(state(), other));
+    expect(nextList(next, 0)).toMatchObject(start);
+    expect(nextList(saved(answer(next, stored(list(21, ["T"])))), 0)).toBeUndefined();
+  });
 });
 
 test.each([
@@ -1284,6 +1311,8 @@ test("rule 13: an empty known list needs no host whole-list answer", () => {
     add: [],
   });
   state = saved(answer(state, changed(list(20, ["remote"]))));
+  expect(nextList(state, 0)).toMatchObject({ start: true, whole: false, add: [] });
+  state = saved(answer(state, stored(list(21, ["remote"]))));
   expect(nextList(state, 0)).toBeUndefined();
 });
 

@@ -9,7 +9,7 @@ import type { HostWord, SessionMailHost, SessionNews } from "../../src/native/ho
 import { MailLinks, type MailLinksOptions } from "../../src/native/mail-links";
 import { NativeMail, type NativeMailOptions } from "../../src/native/native-mail";
 import { envelopeText } from "./envelope-text";
-import { rightsTo, REVIEWER, SESSION } from "./hub-bench";
+import { REVIEWER, rightsTo, SESSION } from "./hub-bench";
 import { StandInRoleService } from "./hub-service";
 import { type MemoryConnection, MemoryHub } from "./memory-nats";
 import { Timeline } from "./role-mail-runs/timeline";
@@ -129,7 +129,7 @@ export class Bench {
       session: SESSION,
       process: "p1",
       host,
-      sessionMail: { changes: [], isNew: true },
+      sessionMail: { changes: [], isNew: true, listConfirmedAt: this.clock.now() },
       clock: this.clock,
       random: () => 0,
       log: (_level, text) => this.logs.push(text),

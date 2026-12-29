@@ -10,7 +10,8 @@ import type { SessionNews, TopicChange } from "./session-news";
 import type { WatchNotice } from "./session-watch";
 
 export type { SessionMailOptions } from "./follows";
-export type { ListAt, SessionNews, TopicChange } from "./session-news";
+export type { ProjectRecord } from "./project-record";
+export type { ListAt, SessionNews, SessionWord, TopicChange } from "./session-news";
 
 export type RefusalReason = RoleRefuseRequest["reason"];
 
@@ -96,4 +97,28 @@ export interface SessionMailHost extends MailHost<RoleGiven | SessionGiven> {
   tellSession(notice: SessionMailNotice): void;
   save(news: SessionNews): Promise<void>;
   wholeList(): Promise<readonly TopicChange[] | "not-known">;
+}
+
+/**
+ * How far this program has read the session's mail, with two times of its own clock that it keeps in memory alone.
+ * Both are the time at which a heartbeat went out, so neither is ever too late. An answer that names a gap, or that
+ * comes while a list or a loss waits for its `save`, moves neither of them.
+ * `listConfirmedAt`: fan-out copied by the saved list then, so a loss of that list shows from then on. The host saves it
+ * with each write of what it has handled, and gives it back as `SessionMailOptions.listConfirmedAt`. Absent until there
+ * was one in this run.
+ * `nothingMissingAt`: for each mailbox that is read, when nothing lay in it that the host did not have.
+ */
+export interface MailStatus {
+  readonly number: { readonly seq: bigint; readonly log_seq: bigint; readonly log_id: string };
+  readonly reach: bigint;
+  readonly answered?: { readonly seq: bigint; readonly log_seq: bigint; readonly log_id: string };
+  readonly movedAt?: number;
+  readonly oldestOpen?: number;
+  readonly handledAbove: number;
+  readonly live: number;
+  readonly page: number;
+  readonly dropped: number;
+  readonly reads: Readonly<Record<string, number>>;
+  readonly listConfirmedAt?: number;
+  readonly nothingMissingAt: ReadonlyMap<string, number>;
 }

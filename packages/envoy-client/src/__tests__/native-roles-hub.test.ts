@@ -265,7 +265,7 @@ describe.skipIf(process.env.LEGION_E2E !== "1")("role mail over three NATS serve
     });
     const running = mail;
     links.start({
-      up: () => running.up(),
+      up: (under) => running.up(under),
       heartbeatUp: () => running.heartbeatUp(),
       down: () => {
         reportedInsideSend.push(isInsideSend);
@@ -274,7 +274,7 @@ describe.skipIf(process.env.LEGION_E2E !== "1")("role mail over three NATS serve
         if (isReported) open.shift()?.answer("handled");
       },
       rightsEnd: () => running.rightsEnd(),
-      rights: () => running.rights(),
+      rights: (under) => running.rights(under),
       noRights: () => running.noRights(),
       push: (role, epoch) => running.push(role, epoch),
     });

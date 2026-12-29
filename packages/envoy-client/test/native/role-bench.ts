@@ -1,4 +1,4 @@
-import type { CanonicalScope } from "@legion/contracts/envoy-native";
+import { type CanonicalScope, tokenAnswerContextId } from "@legion/contracts/envoy-native";
 import type { HostWord, MailHost, RoleName } from "../../src/native/host";
 import { NativeMail } from "../../src/native/native-mail";
 import { Timeline } from "./role-mail-runs/timeline";
@@ -75,6 +75,10 @@ export class Bench {
       if (rights === undefined) throw new Error("a call without rights");
       return { session, process, rights, connected: () => connected };
     };
+    const under = (stated: CanonicalScope) => ({
+      context_id: tokenAnswerContextId(stated, session),
+      rights: stated,
+    });
     const mail = new NativeMail({
       session,
       process,
@@ -101,14 +105,14 @@ export class Bench {
     });
     for (const role of roles) mail.want(role, previous);
     if (rights === undefined) mail.noRights();
-    else mail.up();
+    else mail.up(under(rights));
     const down = () => {
       connected = false;
       mail.down();
     };
     const up = () => {
       connected = true;
-      mail.up();
+      mail.up(under(current().rights));
     };
     this.program = {
       mail,
@@ -128,7 +132,7 @@ export class Bench {
         rights = next;
         this.clock.setTimer(0, () => {
           if (next === undefined) mail.noRights();
-          else mail.rights();
+          else mail.rights(under(next));
         });
       },
     };
