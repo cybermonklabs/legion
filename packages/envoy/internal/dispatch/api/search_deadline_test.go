@@ -48,7 +48,7 @@ func TestAHeldSearchReadEndsAtItsOwnBoundAfterThePage(t *testing.T) {
 	issue := createInteractionIssue(t, handler, "HELD", "Lighthouse keeper roster", "The keeper logs the tide.")
 	comment := searchComment(t, handler, issue.Key, "alice", "The lighthouse lamp needs a new wick.")
 	query := keywords("wick").Encode()
-	if healthy := searchResponseOn(t, handler, "/api/v1/search/results", query); !searchFound(healthy, "comment", comment) {
+	if healthy := searchResponseOn(t, handler, "/api/v1/search/results", query); !answerHoldsHit(healthy, "comment", comment) {
 		t.Fatalf("the search before any read was held answered %+v, want the comment %s", healthy.Results, comment)
 	}
 
@@ -167,13 +167,13 @@ func requireTheFallbacksPagePastTheDeadline(t *testing.T, past bool) {
 		t.Fatalf("the search lost the page its fallback had found: it answered %d %s, want 200", answer.Code, answer.Body.String())
 	}
 	response := decodeBody[displaymodel.SearchResponse](t, answer)
-	if response.Degraded != contracts.SearchDegradedMeaningTimeout || !searchFound(response, "comment", comment) {
+	if response.Degraded != contracts.SearchDegradedMeaningTimeout || !answerHoldsHit(response, "comment", comment) {
 		t.Fatalf("the search answered %+v marked %q, want the comment %s marked %q",
 			response.Results, response.Degraded, comment, contracts.SearchDegradedMeaningTimeout)
 	}
 }
 
-func searchFound(response displaymodel.SearchResponse, kind, id string) bool {
+func answerHoldsHit(response displaymodel.SearchResponse, kind, id string) bool {
 	return slices.ContainsFunc(response.Results, func(hit displaymodel.SearchResult) bool { return hit.Kind == kind && hit.ID == id })
 }
 
