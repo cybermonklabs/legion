@@ -33,7 +33,7 @@ type PodReportConfig struct {
 	DocumentDeleteFile string
 }
 
-// FleetPod holds one live pod's registered commit and its last fresh flag value, if reported.
+// FleetPod holds one live pod's registered commit and its last fresh flag mode, if reported.
 type FleetPod struct {
 	Pod            string  `json:"pod"`
 	Commit         string  `json:"commit"`
@@ -93,7 +93,8 @@ func (a *Announcer) FleetPods(ctx context.Context) ([]FleetPod, error) {
 			if report.Pod != "" {
 				member.Pod = report.Pod
 			}
-			member.DocumentDelete = &report.DocumentDelete
+			mode := deleteflag.Parse([]byte(report.DocumentDelete)).Mode()
+			member.DocumentDelete = &mode
 		}
 		previous, found := byName[member.Pod]
 		if !found || member.startedAt.After(previous.startedAt) ||

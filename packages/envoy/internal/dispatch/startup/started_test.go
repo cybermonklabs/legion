@@ -214,8 +214,8 @@ func TestFleetCensusKeepsAReportReceivedBeforeTheRoster(t *testing.T) {
 	a.NotifyFleetPod(keys.SignFor(fleetPodPurpose, payload) + "." + payload)
 	pods := readFleetPods(t, a)
 	if len(pods) != 1 || pods[0].Pod != "new-pod" || pods[0].Commit != c1 ||
-		pods[0].DocumentDelete == nil || *pods[0].DocumentDelete != "project:SDCHECK" {
-		t.Fatalf("first roster after a registration reports: %+v, want the new pod and its reported flag", pods)
+		pods[0].DocumentDelete == nil || *pods[0].DocumentDelete != "project" {
+		t.Fatalf("first roster after a registration reports: %+v, want the new pod and its reported project mode", pods)
 	}
 }
 

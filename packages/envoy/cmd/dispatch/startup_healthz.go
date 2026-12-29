@@ -273,7 +273,7 @@ func healthzHandler(database *store.Store, probeClock clock.Clock, d clock.Deadl
 			OK: ok, DB: databaseOK, NATS: natsOK, MissingStreams: missingStreams, Files: filesOK, SignIn: signInOK, ServiceTokens: serviceTokensOK,
 			GitHub: reads.member(), Commit: reportedCommit, FleetCommit: announcer.FleetCommit(), fleetPodHealth: roster, SchemaVersion: schemaVersion,
 			OutboxPublisher: publisher.Publishing(), IdempotencyKeys: true,
-			DocumentDelete: deleteflag.Read(documentDeleteFile).String(),
+			DocumentDelete: deleteflag.Read(documentDeleteFile).Mode(),
 			// kept for one release: decisions-step
 			DecisionsStepOwed: decisions.OwedTotal(),
 		})

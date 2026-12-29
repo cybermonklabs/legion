@@ -4251,10 +4251,10 @@ func TestHealthzListsEveryPodsFlagAndCommit(t *testing.T) {
 		DocumentDelete string `json:"document_delete"`
 	}
 	wantA := pod{Pod: "dispatch-healthz-a", Commit: fleetBuildC1, DocumentDelete: "on"}
-	wantB := pod{Pod: "dispatch-healthz-b", Commit: fleetBuildC2, DocumentDelete: "project:SDCHECK"}
-	start := func(name string, want pod) (*dispatchProcess, string) {
+	wantB := pod{Pod: "dispatch-healthz-b", Commit: fleetBuildC2, DocumentDelete: "project"}
+	start := func(name, flagValue string, want pod) (*dispatchProcess, string) {
 		t.Helper()
-		flag := writeFile(t, "document-delete", want.DocumentDelete+"\n")
+		flag := writeFile(t, "document-delete", flagValue+"\n")
 		binary := cmdtest.BuildStamped(t, name, want.Commit, serverTag)
 		process := startDispatchProcessWith(t, pair.databaseURL(t), dispatchOptions{
 			NATSURL: pair.nats, SkipProvision: true, SigningKey: multiprocessSigningKey, Binary: binary,
@@ -4266,8 +4266,8 @@ func TestHealthzListsEveryPodsFlagAndCommit(t *testing.T) {
 		})
 		return process, flag
 	}
-	a, _ := start("envoy-dispatch-c1", wantA)
-	b, flagB := start("envoy-dispatch-c2", wantB)
+	a, _ := start("envoy-dispatch-c1", "on", wantA)
+	b, flagB := start("envoy-dispatch-c2", "project:SDCHECK", wantB)
 	a.waitHealthy(t)
 	b.waitHealthy(t)
 

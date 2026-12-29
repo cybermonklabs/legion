@@ -63,7 +63,8 @@
 // pod, that registration is listed under its ID.
 // fleet_pods_age_ms measures from the start of that read to the response. Both fields are null
 // if the roster cannot be read.
-// An individual document_delete value is null if the pod's report is missing or has expired.
+// document_delete gives the flag mode, off, on, project or invalid, for the answering process
+// and each pod in fleet_pods. A pod's mode is null if its report is missing or has expired.
 //
 // schema_version is the highest applied migration in schema_migrations. The same database probe
 // reads it. It is null when db is false.
