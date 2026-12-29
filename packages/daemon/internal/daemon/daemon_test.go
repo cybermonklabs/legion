@@ -1553,6 +1553,24 @@ func TestRigActivityRefusalMatchesTheWorkerClient(t *testing.T) {
 	}
 }
 
+func TestTheTestDaemonsStateReadTakesAgainAReadAWriteCut(t *testing.T) {
+	t.Parallel()
+	var asked atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if asked.Add(1) <= 2 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = io.WriteString(w, `{"error":"state changed while reading"}`+"\n")
+			return
+		}
+		_ = json.NewEncoder(w).Encode(api.State{ClaimsToRefresh: 7})
+	}))
+	defer server.Close()
+	d := &daemon{t: t, client: server.Client(), base: server.URL}
+	if state := d.state(); state.ClaimsToRefresh != 7 || asked.Load() != 3 {
+		t.Fatalf("the state read gave %+v after %d reads, want the third read's state", state, asked.Load())
+	}
+}
+
 func (d *daemon) state() api.State {
 	d.t.Helper()
 	status, body := d.request(http.MethodGet, "/legion/v1/state", nil, true)
