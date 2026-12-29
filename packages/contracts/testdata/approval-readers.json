@@ -242,7 +242,7 @@
     },
     {
       "id": "G18",
-      "reads": "the text tree fill's reads of a review's reason, with selects of artifact_reviews of its own: the reviews whose reason holds text, by keyset over the table's primary key, and the reason of each",
+      "reads": "the text tree fill's reads of a review's reason, with selects of artifact_reviews of its own: every review, by keyset over the table's primary key, and the reason of each created in the 30 days before the pass began whose reason holds text",
       "anchors": [],
       "mode": "go typed",
       "held": [],
