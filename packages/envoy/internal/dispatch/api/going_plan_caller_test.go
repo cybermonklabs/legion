@@ -1,8 +1,13 @@
 package api
 
 import (
+	"fmt"
+	"maps"
 	"net/http"
+	"net/http/httptest"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -123,6 +128,40 @@ func (w commandWitness) answerFirstWrite(status int, body any) *atomic.Int32 {
 	return writes
 }
 
+func (w commandWitness) answerWritesTo(issue string, status int, body any) {
+	routes, refusing := w.server.goingWrites, http.NewServeMux()
+	refusing.HandleFunc("/", func(out http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v2/issues/"+issue {
+			WriteJSON(out, status, body)
+			return
+		}
+		routes.ServeHTTP(out, r)
+	})
+	w.server.goingWrites = refusing
+}
+
+func (w commandWitness) recordWrites() func() []string {
+	routes, recording := w.server.goingWrites, http.NewServeMux()
+	var held sync.Mutex
+	var told []string
+	recording.HandleFunc("/", func(out http.ResponseWriter, r *http.Request) {
+		answer := httptest.NewRecorder()
+		routes.ServeHTTP(answer, r)
+		held.Lock()
+		told = append(told, fmt.Sprintf("%d %s", answer.Code, goingAnswerCode(agentwire.CallAnswer{Body: answer.Body.Bytes()})))
+		held.Unlock()
+		maps.Copy(out.Header(), answer.Header())
+		out.WriteHeader(answer.Code)
+		_, _ = out.Write(answer.Body.Bytes())
+	})
+	w.server.goingWrites = recording
+	return func() []string {
+		held.Lock()
+		defer held.Unlock()
+		return slices.Clone(told)
+	}
+}
+
 func TestCommandBarClosesAnIssueOnceTheNewerElementOfItsDocumentIsGone(t *testing.T) {
 	t.Parallel()
 	w := newCommandWitness(t)
@@ -224,11 +263,11 @@ func TestCommandBarWritesAnApprovedChangeOnceTheApproversMembershipIsConfirmedAg
 		end $$`)
 	seedExec(t, w.db, "lapse the approver's membership inside the first write", `create trigger lapse_confirmation after update of status on issues
 		for each row execute function lapse_confirmation()`)
+	answers := w.recordWrites()
 	w.plannerCarriesOut(t, time.Hour)
 	w.requireClosedOnce(t, path, issue)
-	var tries int
-	if err := w.db.Pool.QueryRow(t.Context(), `select last_value from lapsed_confirmations`).Scan(&tries); err != nil || tries != 2 {
-		t.Fatalf("the change took %d writes, %v; want 2", tries, err)
+	if told := answers(); len(told) != 2 || told[0] != "503 "+apicode.SigninUnavailable.Name() || told[1] != "200 " {
+		t.Fatalf("the route answered %q, want 503 %s and then 200", told, apicode.SigninUnavailable.Name())
 	}
 }
 
@@ -354,5 +393,95 @@ func TestCommandBarKeepsOnlyARefusalThatAnotherTryCannotChange(t *testing.T) {
 				w.requireClosedOnce(t, path, issue)
 			}
 		})
+	}
+}
+
+func TestCommandBarFailsAChangeWhoseRefusalNeverPassesAndGoesOn(t *testing.T) {
+	t.Parallel()
+	for _, refusal := range []struct {
+		name   string
+		code   apicode.Code
+		reason string
+	}{
+		{"a refusal that passes by itself", apicode.DocNewerContent, "a newer build wrote an element of the document"},
+		{"a fault of the server", apicode.InternalError, "internal server error"},
+	} {
+		for _, behind := range []struct {
+			name, state, reason string
+			needs               []int
+			closed              int
+		}{
+			{"before an unrelated change", "done", "", nil, 1},
+			{"before a change that needs it", "skipped", "Change 1 was not made, and this one needs it.", []int{0}, 0},
+		} {
+			t.Run(refusal.name+" "+behind.name, func(t *testing.T) {
+				t.Parallel()
+				w := newCommandWitness(t)
+				first, second := createTestIssue(t, w.alice, commandWitnessProject, "Ferry work"), w.fileIssue(t, "Harbour work")
+				later := goingClose(t, second)
+				later.Needs = behind.needs
+				path, _ := w.propose(t, "close both", goingClose(t, first), later)
+				requireCommandStatus(t, "approve both closes", w.review(t, path, w.readPlan(t, path),
+					commandTick{Row: 0, Tick: true}, commandTick{Row: 1, Tick: true}), http.StatusOK)
+				before := w.issues(t)
+				w.answerWritesTo(first, refusal.code.Status(), errorBody{Code: refusal.code.Name(), Error: refusal.reason})
+				for range 2 {
+					w.plannerCarriesOut(t, 0)
+					if rows := w.readPlan(t, path).Rows; rows[0].State != "approved" || rows[1].State != "approved" {
+						t.Fatalf("before the last try the changes are %s and %s, want both approved", rows[0].State, rows[1].State)
+					}
+					w.unchanged(t, before)
+				}
+				w.plannerCarriesOut(t, 0)
+				rows := w.reaches(t, path, "done").Plan.Rows
+				if rows[0].State != "failed" || rows[0].Reason != refusal.reason || rows[1].State != behind.state || rows[1].Reason != behind.reason {
+					t.Fatalf("after the last try the changes are %s %q and %s %q, want failed %q and %s %q",
+						rows[0].State, rows[0].Reason, rows[1].State, rows[1].Reason, refusal.reason, behind.state, behind.reason)
+				}
+				var closedFirst, closedSecond int
+				if err := w.db.Pool.QueryRow(t.Context(), `select
+					count(*) filter (where issue_key = $2), count(*) filter (where issue_key = $3)
+					from events where type = 'issue.closed' and actor->'act'->>'run' = $1`,
+					strings.TrimPrefix(path, commandBarRuns+"/"), first, second).Scan(&closedFirst, &closedSecond); err != nil {
+					t.Fatal(err)
+				}
+				if closedFirst != 0 || closedSecond != behind.closed {
+					t.Fatalf("the run closed %s %d times and %s %d times, want 0 and %d", first, closedFirst, second, closedSecond, behind.closed)
+				}
+			})
+		}
+	}
+}
+
+func TestCommandBarLeavesAChangeApprovedWhileTheApproversSignInCannotBeConfirmed(t *testing.T) {
+	t.Parallel()
+	w := newCommandWitness(t)
+	issue := createTestIssue(t, w.alice, commandWitnessProject, "Original ferry work")
+	path := w.approveClose(t, issue)
+	before := w.issues(t)
+	seedExec(t, w.db, "make this the run's last try", `update going_runs set kills = 2 where id = $1::uuid`, strings.TrimPrefix(path, commandBarRuns+"/"))
+	w.answerWritesTo(issue, apicode.SigninUnavailable.Status(), errorBody{Code: apicode.SigninUnavailable.Name(), Error: "the sign-in could not be confirmed"})
+	w.plannerCarriesOut(t, 0)
+	w.requireStillApproved(t, path, before, apicode.SigninUnavailable.Name())
+}
+
+func TestCommandBarKeepsAChangeItWroteThoughTheAnswerOfItsLastTryWasLost(t *testing.T) {
+	t.Parallel()
+	w := newCommandWitness(t)
+	issue := createTestIssue(t, w.alice, commandWitnessProject, "Original ferry work")
+	path := w.approveClose(t, issue)
+	seedExec(t, w.db, "make this the run's last try", `update going_runs set kills = 2 where id = $1::uuid`, strings.TrimPrefix(path, commandBarRuns+"/"))
+	routes, losing, writes := w.server.goingWrites, http.NewServeMux(), new(atomic.Int32)
+	losing.HandleFunc("/", func(out http.ResponseWriter, r *http.Request) {
+		if writes.Add(1) > 1 {
+			routes.ServeHTTP(httptest.NewRecorder(), r)
+		}
+		WriteJSON(out, http.StatusInternalServerError, errorBody{Code: apicode.InternalError.Name(), Error: "internal server error"})
+	})
+	w.server.goingWrites = losing
+	w.plannerCarriesOut(t, 0)
+	w.requireClosedOnce(t, path, issue)
+	if writes.Load() != 2 {
+		t.Fatalf("the planner sent %d writes, want a refused one and the last", writes.Load())
 	}
 }

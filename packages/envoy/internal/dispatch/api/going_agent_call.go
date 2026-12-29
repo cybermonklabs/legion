@@ -19,7 +19,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-func (a *AgentListener) call(ctx context.Context, request agentwire.CallRequest) (answer agentwire.CallAnswer, refusal *agentwire.Error) {
+func (a *AgentListener) call(ctx context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, *agentwire.Error) {
+	return a.callWith(ctx, request, false)
+}
+
+func (a *AgentListener) callWith(ctx context.Context, request agentwire.CallRequest, final bool) (answer agentwire.CallAnswer, refusal *agentwire.Error) {
 	if refusal := goingRunID(request.Run, request.LeaseToken); refusal != nil {
 		return answer, refusal
 	}
@@ -57,7 +61,7 @@ func (a *AgentListener) call(ctx context.Context, request agentwire.CallRequest)
 		}
 		return a.decisionCall(ctx, request, woken)
 	case agentwire.KindRoute:
-		answer, refusal = a.routeCall(ctx, request, caller)
+		answer, refusal = a.routeCall(ctx, request, caller, final)
 	case agentwire.KindBlock:
 		answer, refusal = a.blockCall(ctx, request, caller)
 	case agentwire.KindPlan:
@@ -187,9 +191,9 @@ func goingAgentReadRoute(pattern string) bool {
 	return false
 }
 
-func (a *AgentListener) routeCall(ctx context.Context, request agentwire.CallRequest, caller resolvedCaller) (agentwire.CallAnswer, *agentwire.Error) {
+func (a *AgentListener) routeCall(ctx context.Context, request agentwire.CallRequest, caller resolvedCaller, final bool) (agentwire.CallAnswer, *agentwire.Error) {
 	if request.Row != nil || goingWriteTool(request.Tool) {
-		return a.callApprovedRow(ctx, request, caller)
+		return a.callApprovedRow(ctx, request, caller, final)
 	}
 	path, refusal := a.readPath(ctx, request)
 	if refusal != nil {

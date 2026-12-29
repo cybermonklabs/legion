@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -389,6 +390,11 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 	}
 	if errors.Is(err, pgx.ErrNoRows) {
 		writeError(w, r, apicode.NotFound, "not found")
+		return
+	}
+	if errors.Is(err, identity.ErrSignInUnavailable) {
+		code, message := identity.Refusal(err)
+		writeError(w, r, code, message)
 		return
 	}
 	writeError(w, r, apicode.InternalError, "internal server error")

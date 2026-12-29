@@ -241,11 +241,22 @@ func (w *changeWork) carryOut(ctx context.Context) (string, error) {
 }
 
 func (w *changeWork) write(ctx context.Context, request agentwire.CallRequest) *agentwire.Error {
-	started := time.Now()
+	started, final := time.Now(), false
 	for pause := changeRetryPause; ; pause = min(2*pause, changeLongestPause) {
-		_, refusal := w.a.call(ctx, request)
-		if refusal == nil || !passingRefusal(refusal) || time.Since(started) >= w.a.rowTime || pauseFor(ctx, pause) != nil {
+		_, refusal := w.a.callWith(ctx, request, final)
+		switch {
+		case refusal == nil || !passingRefusal(refusal) || final:
 			return refusal
+		case time.Since(started) < w.a.rowTime:
+			if pauseFor(ctx, pause) != nil {
+				return refusal
+			}
+		default:
+			ends, err := goingrun.ReleaseUnfinishedEnds(ctx, w.a.s.deps.Store.Pool, w.run.ID, w.run.LeaseToken)
+			if err != nil || !ends {
+				return refusal
+			}
+			final = true
 		}
 	}
 }
