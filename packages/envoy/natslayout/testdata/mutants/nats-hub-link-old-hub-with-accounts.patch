@@ -1,0 +1,14 @@
+# nats-hub-link-old-hub-with-accounts: LinkOldHub links a file with accounts, in which the mapping reaches no store.
+# package: ./natslayout/
+# must fail: TestAHalfLinkedOldHubPassesAsNeither/a_hub_with_accounts
+--- a/packages/envoy/natslayout/hub_link.go
++++ b/packages/envoy/natslayout/hub_link.go
+@@ -216,7 +216,7 @@
+ 	if err != nil {
+ 		return nil, err
+ 	}
+-	if _, moved := hub.root["accounts"]; moved {
++	if _, moved := hub.root["accounts"]; moved && len(hub.root) == 1 {
+ 		return nil, errors.New("natslayout: this auth.conf declares accounts, so it is not the old hub's")
+ 	}
+ 	return hub, nil
