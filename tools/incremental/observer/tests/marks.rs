@@ -1056,6 +1056,27 @@ fn looked_at(number: usize, orders: &[&str], file: &str, accepts: bool) -> (bool
     (looked, after)
 }
 
+/// The recorder hears what the kernel gave for a `bind` behind the call, and the process can be about to end by then.
+#[test]
+fn an_address_counts_for_the_unit_whose_process_asked_for_it_and_ended_at_once() {
+    for is_accepted in [false, true] {
+        let (scratch, mut settings) = ready(&format!("binds-{is_accepted}"));
+        settings.accepted.extend(is_accepted.then(|| observer::PLUG_IN.to_owned()));
+        let mut worker = start(&settings, &scratch.at);
+        let mut lists = Lists::default();
+        for number in 0..20 {
+            for order in ["begin", "binds 192.0.2.1:0 #", "end"] {
+                assert_eq!(worker.ask(&format!("{order} {number}")), "ok", "{order}");
+            }
+            let seen = worker.watched.seen(&number.to_string(), &[], &[]);
+            let asked = lists.all(&seen);
+            let is_known = asked.iter().any(|(ask, _)| *ask == observer::Ask::Host("address 192.0.2.1".to_owned()));
+            assert!(is_known || !seen.gaps.is_empty(), "{number}, {is_accepted}: {asked:?}");
+        }
+        worker.end();
+    }
+}
+
 /// A client asks this to know whether a program can have taken the result of other work from its memory. A look that it is not
 /// told of is a result that is kept wrongly.
 #[test]

@@ -20,7 +20,8 @@
 //! By a third look a program says that the unit's own code begins now. Until then it only started, and the client can answer
 //! for what a program uses for that alone ([`Spans::ready`]).
 
-use crate::mem;
+use crate::{Got, mem};
+use std::borrow::Cow;
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
@@ -95,7 +96,7 @@ pub enum Item {
     /// The place of a path's answers, and which of its questions: [`FILE`], [`LINK`], [`NAMES`] or a right.
     Path(usize, u8),
     /// A fact of the machine.
-    Host(&'static str),
+    Host(Cow<'static, str>),
     /// A variable that the work was given.
     Variable(String),
     /// The work named a path below the root by its whole path, so it knows where the root is.
@@ -237,8 +238,8 @@ pub struct Target {
     own_looks: HashSet<Vec<u8>>,
     /// The directories that it made and listed itself, where all that was in them was its own.
     pub own_listed: BTreeSet<Vec<u8>>,
-    /// The facts of the machine among them.
-    pub hosts: BTreeSet<&'static str>,
+    /// The facts of the machine among them, each with what it was at the first use, where it can change while work runs.
+    pub hosts: BTreeMap<Cow<'static, str>, Option<Got>>,
     /// What was not seen, and how often.
     pub gaps: BTreeMap<Gap, u64>,
     /// The family of the process that marked the unit, or whose uses these are. `None` where nobody can tell.
@@ -265,7 +266,7 @@ impl Default for Target {
             crossed: Some(HashMap::new()),
             own_looks: HashSet::new(),
             own_listed: BTreeSet::new(),
-            hosts: BTreeSet::new(),
+            hosts: BTreeMap::new(),
             gaps: BTreeMap::new(),
             root: None,
             above: Vec::new(),
@@ -434,7 +435,7 @@ impl Spans {
             }
             Entry::Vacant(new) => {
                 if let Item::Host(what) = new.key() {
-                    target.hosts.insert(*what);
+                    target.hosts.entry(what.clone()).or_default();
                 }
                 target.items.push(new.key().clone());
                 new.insert(by);

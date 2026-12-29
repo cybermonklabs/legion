@@ -101,6 +101,15 @@ fn main() {
                     .expect("its word");
                 helper = Some(started);
             }
+            // A process that asks for this address and ends at once.
+            "binds" => {
+                let child = unsafe { libc::fork() };
+                if child == 0 {
+                    let is_there = std::net::UdpSocket::bind(&what).is_ok();
+                    unsafe { libc::_exit(is_there.into()) };
+                }
+                unsafe { libc::waitpid(child, std::ptr::null_mut(), 0) };
+            }
             // A process that is only forked tries to become a program that the kernel refuses, and then does this unit itself.
             "refused" => {
                 let child = unsafe { libc::fork() };

@@ -146,8 +146,8 @@ pub enum Question {
     Arguments(()),
     /// `{"host": "cpus"}`: a fact of the machine that no path names. It has the same answer each time on one machine: `uname`
     /// (the kernel), `cpus` (how many the process may use), `processors` (which the machine has), `memory` (how much it is given), `identity` (its user, its groups
-    /// and its umask), `limits` (its 16 limits), `nice` (its priority, where it asked for its own), and `interfaces` (of the
-    /// network). The engine answers it.
+    /// and its umask), `limits` (its 16 limits), `nice` (its priority, where it asked for its own), `interfaces` (of the
+    /// network), and `address 10.0.0.5` (whether the machine has it). The engine answers it.
     Host(String),
     /// `{"accepted": "host: cpus"}`: something that a run used, and that the engine could not see or does not compare,
     /// because the client accepts that. The engine answers it, with a text for as long as the client still accepts it.

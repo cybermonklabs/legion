@@ -25,9 +25,21 @@ pub const REFUSED: &str = "not readable";
 pub const NO_DIRECTORY: &str = "no directory";
 
 /// The names of the facts of the machine that are a question. Each has the same answer while the machine is the same, which
-/// is what makes it one; free space and the clock do not and are gaps.
+/// is what makes it one; free space and the clock do not and are gaps. [`address`] names one more for each address.
 pub const HOST: &[&str] =
     &["uname", "hostname", "cpus", "processors", "memory", "identity", "limits", "nice", "interfaces", "terminal"];
+
+/// The name of the fact whether the machine has this address: `address 10.0.0.5`, and `address fe80::1%2` at the second
+/// interface.
+pub fn address(at: std::net::SocketAddr) -> String {
+    match at {
+        std::net::SocketAddr::V6(at) if at.scope_id() != 0 => format!("address {}%{}", at.ip(), at.scope_id()),
+        at => format!("address {}", at.ip()),
+    }
+}
+
+/// What [`host`] says of an address that the machine does not have.
+pub const NOT_HERE: &str = "not here";
 
 /// What can be asked for with [`Ask::May`]: to read a file or to list a directory, to write to a file or to change the names
 /// in a directory, and to run a file or to go through a directory.
@@ -525,6 +537,13 @@ fn interfaces() -> Option<String> {
 
 /// A fact of the machine. Each name in [`HOST`] has the same answer while the machine and the process are the same.
 pub fn host(what: &str) -> Got {
+    if let Some(ip) = what.strip_prefix("address ") {
+        let at = if ip.contains(':') { format!("[{ip}]:0") } else { format!("{ip}:0") };
+        return match at.parse().map(crate::net::has_address) {
+            Ok(Ok(is_here)) => Got::Found(if is_here { "here" } else { NOT_HERE }.to_owned()),
+            _ => Got::Unknown,
+        };
+    }
     let found = unsafe {
         match what {
             // The name of the machine is a fact of its own: a client that runs on many machines can accept that one alone.

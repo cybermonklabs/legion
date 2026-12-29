@@ -576,6 +576,13 @@ fn cases() -> Vec<Case> {
         all.push(odd("a datagram in a list", &[call, &udp], gap(&format!("network: {udp}"))));
     }
     all.push(odd("a server that no bind named", &["listen-only"], Want::Same));
+    let four = free_port();
+    let words = [four.replace("127.0.0.1:", "six="), format!("to={four}")];
+    all.push(odd(
+        "nobody on its own port, which it has for IPv6 alone",
+        &["net", &words[0], &words[1]],
+        gap(&format!("network: {four}: nobody listens")),
+    ));
     all.push(odd("another root", &["chroot", "{d}/s"], gap("namespace: ")).setup(file("s/x", "old")));
     all.push(odd("a write into another process", &["vm-write", &me, "4096"], gap("process: it takes hold")));
     all.push(odd(
@@ -857,7 +864,7 @@ const NUMBERS: &[(&str, i64)] = numbers! {
     SYS_process_vm_writev SYS_ptrace SYS_readlink SYS_readlinkat SYS_removexattr SYS_rename SYS_renameat SYS_renameat2
     SYS_rmdir SYS_rt_sigaction SYS_rt_sigqueueinfo SYS_rt_tgsigqueueinfo SYS_sched_getaffinity SYS_sched_getattr
     SYS_sched_getparam SYS_sched_getscheduler SYS_sched_rr_get_interval SYS_sched_setattr SYS_sched_setparam
-    SYS_sched_setscheduler SYS_seccomp SYS_sendmmsg SYS_sendmsg SYS_sendto SYS_setitimer SYS_setpriority SYS_setxattr
+    SYS_sched_setscheduler SYS_seccomp SYS_sendmmsg SYS_sendmsg SYS_sendto SYS_setitimer SYS_setpriority SYS_setsockopt SYS_setxattr
     SYS_socket SYS_stat SYS_statfs SYS_statx SYS_symlink SYS_symlinkat SYS_sysinfo SYS_tgkill SYS_timer_settime
     SYS_tkill SYS_truncate SYS_umount2 SYS_uname SYS_unlink SYS_unlinkat SYS_utime SYS_utimensat SYS_utimes SYS_vfork
     SYS_fchdir SYS_unshare SYS_setfsgid SYS_setfsuid SYS_setgid SYS_setgroups SYS_setregid SYS_setresgid SYS_setresuid

@@ -225,8 +225,12 @@ pub fn sockaddr(tid: i32, at: u64, len: usize) -> Result<Vec<u8>, i32> {
 
 /// Whether a process has the network that the recorder has.
 pub fn has_our_network(tid: i32) -> bool {
-    let ours = link("/proc/self/ns/net");
-    ours.is_ok() && ours == link(&format!("/proc/{tid}/ns/net"))
+    shares_our_network(tid) == Ok(true)
+}
+
+/// The same, with the error where nobody can tell.
+pub fn shares_our_network(tid: i32) -> Result<bool, i32> {
+    Ok(link("/proc/self/ns/net")? == link(&format!("/proc/{tid}/ns/net"))?)
 }
 
 /// The kernel's number for a socket, the same for every process that holds it.
@@ -380,6 +384,11 @@ pub fn signals(tid: i32, key: &str) -> Option<u64> {
     let text = std::fs::read_to_string(format!("/proc/{tid}/status")).ok()?;
     let line = text.lines().find_map(|line| line.strip_prefix(key)?.strip_prefix(':'))?;
     u64::from_str_radix(line.trim(), 16).ok()
+}
+
+/// Whether this thread may take a port that not everybody may take (`CAP_NET_BIND_SERVICE`).
+pub fn may_take_any_port(tid: i32) -> bool {
+    signals(tid, "CapEff").is_none_or(|all| all & 1 << 10 != 0)
 }
 
 pub fn status(pid: i32, key: &str) -> Option<i32> {

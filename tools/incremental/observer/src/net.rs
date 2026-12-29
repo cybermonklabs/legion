@@ -3,31 +3,85 @@
 //! Not over netlink (sock_diag): a kernel without that module says "no such socket" for every
 //! question, in the same words as for a port that nobody has. The Kata kernel is one.
 
-use libc::{EAGAIN, EIO, ENOENT, IPPROTO_TCP, IPPROTO_UDP};
-use std::collections::{HashMap, HashSet};
+use libc::{
+    AF_INET, AF_INET6, EADDRNOTAVAIL, EAGAIN, EIO, ENOENT, IP_BIND_ADDRESS_NO_PORT, IPPROTO_IP, IPPROTO_TCP,
+    IPPROTO_UDP, SOCK_CLOEXEC, SOCK_DGRAM, bind, c_int, in_addr, in6_addr, setsockopt, sockaddr_in, sockaddr_in6,
+    socket,
+};
+use std::collections::HashSet;
 use std::fs::File;
 use std::hash::Hash;
 use std::io::Read;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::path::Path;
-use std::sync::Mutex;
 
-/// Whether the address is one of this machine's. The kernel lets a socket take no other.
-pub fn is_here(ip: IpAddr) -> bool {
-    static KNOWN: Mutex<Option<HashMap<IpAddr, bool>>> = Mutex::new(None);
+/// Whether the machine has nothing to do with it that a socket can have this address: each one that has a network has it,
+/// or it is no address of one machine.
+pub fn is_everywhere(ip: IpAddr) -> bool {
+    ip.is_unspecified() || ip.is_multicast() || matches!(ip, IpAddr::V4(ip) if ip.is_loopback() || ip.is_broadcast())
+}
+
+/// Whether the kernel lets a socket have this address now. It says so without a port, so nobody is kept from one meanwhile.
+pub fn has_address(at: SocketAddr) -> Result<bool, i32> {
+    let last = || std::io::Error::last_os_error().raw_os_error().unwrap_or(EIO);
+    let one = unsafe { socket(if at.is_ipv4() { AF_INET } else { AF_INET6 }, SOCK_DGRAM | SOCK_CLOEXEC, 0) };
+    if one < 0 {
+        return Err(last());
+    }
+    let one = unsafe { OwnedFd::from_raw_fd(one) };
+    let on: c_int = 1;
+    unsafe { setsockopt(one.as_raw_fd(), IPPROTO_IP, IP_BIND_ADDRESS_NO_PORT, (&raw const on).cast(), 4) };
+    let gave = match at {
+        SocketAddr::V4(at) => {
+            let mut to: sockaddr_in = unsafe { std::mem::zeroed() };
+            to.sin_family = AF_INET as _;
+            to.sin_addr = in_addr { s_addr: u32::from_ne_bytes(at.ip().octets()) };
+            unsafe { bind(one.as_raw_fd(), (&raw const to).cast(), size_of_val(&to) as _) }
+        }
+        SocketAddr::V6(at) => {
+            let mut to: sockaddr_in6 = unsafe { std::mem::zeroed() };
+            to.sin6_family = AF_INET6 as _;
+            to.sin6_addr = in6_addr { s6_addr: at.ip().octets() };
+            to.sin6_scope_id = at.scope_id();
+            unsafe { bind(one.as_raw_fd(), (&raw const to).cast(), size_of_val(&to) as _) }
+        }
+    };
+    match if gave == 0 { 0 } else { last() } {
+        0 => Ok(true),
+        EADDRNOTAVAIL => Ok(false),
+        error => Err(error),
+    }
+}
+
+/// Whether what goes to this address stays on this machine.
+pub fn is_here(at: SocketAddr) -> bool {
+    let ip = at.ip();
     if ip.is_loopback() || ip.is_unspecified() {
         return true;
     }
     // Whoever joined a group answers, on any machine.
-    if ip.is_multicast() || ip == IpAddr::V4(Ipv4Addr::BROADCAST) {
+    if is_everywhere(ip) {
         return false;
     }
-    *KNOWN
-        .lock()
-        .unwrap()
-        .get_or_insert_with(HashMap::new)
-        .entry(ip)
-        .or_insert_with(|| UdpSocket::bind((ip, 0)).is_ok())
+    // A machine can be set so that a socket may have any address there is.
+    let any = format!("/proc/sys/net/ipv{}/ip_nonlocal_bind", if ip.is_ipv4() { 4 } else { 6 });
+    has_address(at) == Ok(true) && std::fs::read_to_string(any).map_or(true, |set| set.trim() == "0")
+}
+
+/// Where a connection to this address goes: one to the empty address goes to this machine.
+pub fn end(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V4(ip) if ip.is_unspecified() => Ipv4Addr::LOCALHOST.into(),
+        IpAddr::V6(ip) if ip.is_unspecified() => Ipv6Addr::LOCALHOST.into(),
+        ip => ip,
+    }
+}
+
+/// Whether a socket with the first address also has the second: `[::]` is every address, those of IPv4 too, and `0.0.0.0`
+/// is each one of IPv4.
+pub fn covers(one: IpAddr, other: IpAddr) -> bool {
+    one == other || one.is_unspecified() && (one.is_ipv6() || other.is_ipv4())
 }
 
 /// Whether this is Linux itself. gVisor can not hold a call for somebody else.
@@ -45,12 +99,7 @@ pub fn why(error: i32) -> String {
 /// has the very address, else each one that takes any address. Empty where nobody listens.
 /// `tables` is where the process that connects has the tables: its network may be one of its own.
 pub fn listeners(tables: &Path, protocol: i32, to: SocketAddr) -> Result<Vec<u64>, i32> {
-    let ip = match to.ip() {
-        // A connection to the empty address goes to this machine.
-        IpAddr::V4(i) if i.is_unspecified() => IpAddr::V4(Ipv4Addr::LOCALHOST),
-        IpAddr::V6(i) if i.is_unspecified() => IpAddr::V6(Ipv6Addr::LOCALHOST),
-        i => i,
-    };
+    let ip = end(to.ip());
     // An IPv6 socket for any address also takes IPv4 connections.
     let mut there = on_port(tables, protocol, to.port(), ip.is_ipv4())?;
     there.retain(|one| one.takes_calls);
@@ -65,11 +114,9 @@ pub fn listeners(tables: &Path, protocol: i32, to: SocketAddr) -> Result<Vec<u64
 /// The kernel's numbers of the sockets that keep this address from another one. Of TCP the kernel shows only those that
 /// listen.
 pub fn holders(tables: &Path, protocol: i32, at: SocketAddr) -> Result<Vec<u64>, i32> {
-    // `[::]` is every address, those of IPv4 too, and `0.0.0.0` is each one of IPv4.
-    let has = |one: IpAddr, other: IpAddr| one.is_unspecified() && (one.is_ipv6() || other.is_ipv4());
     let mut there = on_port(tables, protocol, at.port(), true)?;
-    let is_covered = |one: &Socket<SocketAddr>| one.address.ip() == at.ip() || has(one.address.ip(), at.ip());
-    there.retain(|one| is_covered(one) || has(at.ip(), one.address.ip()));
+    let is_covered = |one: &Socket<SocketAddr>| covers(one.address.ip(), at.ip());
+    there.retain(|one| is_covered(one) || covers(at.ip(), one.address.ip()));
     // Beside one that has a part of the address only, somebody else can have another part, and of TCP he need not be listed.
     if protocol == IPPROTO_TCP && !there.iter().any(is_covered) {
         there.clear();
@@ -286,8 +333,7 @@ fn address(s: &str) -> Option<SocketAddr> {
 mod tests {
     use super::*;
     use std::cell::{Cell, RefCell};
-    use std::net::{TcpListener, TcpStream};
-    use std::os::fd::AsRawFd;
+    use std::net::{TcpListener, TcpStream, UdpSocket};
 
     fn inode(fd: i32) -> u64 {
         let l = std::fs::read_link(format!("/proc/self/fd/{fd}")).unwrap();
@@ -324,7 +370,9 @@ mod tests {
             let at = SocketAddr::from(([127, 0, 0, 1], six.local_addr().unwrap().port()));
             assert_eq!(listeners(IPPROTO_TCP, at), Ok(vec![inode(six.as_raw_fd())]));
         }
-        assert!(is_here([127, 0, 0, 1].into()) && !is_here([192, 0, 2, 1].into()));
+        let at = |ip: &str| SocketAddr::new(ip.parse().unwrap(), 1);
+        assert!(is_here(at("127.0.0.1")) && !is_here(at("192.0.2.1")) && !is_here(at("2001:db8::1")));
+        assert_eq!((has_address(at("127.0.0.1")), has_address(at("192.0.2.1"))), (Ok(true), Ok(false)));
     }
 
     /// A table as the kernel gives it. At each read it finds its place by the count of what it has shown, and it gives no
