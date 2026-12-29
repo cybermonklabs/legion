@@ -1,10 +1,6 @@
 package refs
 
 import (
-	"cmp"
-	"slices"
-	"strings"
-
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -49,27 +45,8 @@ func longBlockID(id string) bool {
 }
 
 func repeatedBlockIDs(blocks []pmdoc.BlockOffset) map[string]int {
-	order := make([]int32, 0, len(blocks))
-	for position, block := range blocks {
-		if blockIDIndexable(block.ID) {
-			order = append(order, int32(position))
-		}
-	}
-	slices.SortFunc(order, func(a, b int32) int {
-		return cmp.Or(strings.Compare(blocks[a].ID, blocks[b].ID), cmp.Compare(a, b))
-	})
-	var repeated map[string]int
-	for at := 1; at < len(order); at++ {
-		id := blocks[order[at]].ID
-		if blocks[order[at-1]].ID != id {
-			continue
-		}
-		if repeated == nil {
-			repeated = map[string]int{}
-		}
-		if _, held := repeated[id]; !held {
-			repeated[id] = int(order[at-1])
-		}
-	}
+	buffer := takeBlockPositions(len(blocks))
+	defer putBlockPositions(buffer)
+	_, repeated := blockIDOrder(versionNodes{blocks: blocks}, buffer[:0])
 	return repeated
 }
