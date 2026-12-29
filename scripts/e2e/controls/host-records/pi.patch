@@ -1,0 +1,247 @@
+diff --git a/packages/pi-envoy/extensions/envoy.ts b/packages/pi-envoy/extensions/envoy.ts
+index 2c06a6288436e71f5c1096b7caa7af9eba25b372..74b058c510371c7adc64e91eb71000087c61e873 100644
+--- a/packages/pi-envoy/extensions/envoy.ts
++++ b/packages/pi-envoy/extensions/envoy.ts
+@@ -4228,2 +4228,3 @@ function installDelivery(
+         await owner.records.saveEntry(COMMAND_RECEIPT_ENTRY, startedReceipt(address, kind));
++        if (kind === "shell") await owner.records.reach("before-spawn", identity);
+       },
+@@ -4631,2 +4632,5 @@ function installDelivery(
+           await untilAnswering();
++          await owner.records.reach("before-hand", identity).catch((error: unknown) => {
++            if (relayOpen(owner)) throw error;
++          });
+           if (inputWithdrawn({ input })) return;
+diff --git a/packages/pi-envoy/src/host-records-proof.ts b/packages/pi-envoy/src/host-records-proof.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..a9e73fcc33c9e446c6015185bc590f4624d89644
+--- /dev/null
++++ b/packages/pi-envoy/src/host-records-proof.ts
+@@ -0,0 +1,170 @@
++import { appendFile, readFile } from "node:fs/promises";
++import { join } from "node:path";
++import { setTimeout as delay } from "node:timers/promises";
++import type { HandledIdentity } from "@legion/envoy-client/host/identity";
++import type {
++  Binding,
++  FoundRow,
++  HostRecord,
++  RowReference,
++} from "@legion/envoy-client/host/records";
++import type { EntryRecords } from "./host-records";
++
++export type HostRecordsProofOperation =
++  | "read"
++  | "findRow"
++  | "confirmRow"
++  | "append"
++  | "after-confirmRow"
++  | "after-append"
++  | "before-hand"
++  | "before-spawn";
++
++export interface HostRecordsProofPoint {
++  readonly binding: Binding;
++  readonly identity?: HandledIdentity | undefined;
++  readonly row?: RowReference | undefined;
++  readonly recordIds?: readonly string[];
++}
++
++export interface ProofUnavailable {
++  readonly kind: "unavailable";
++  readonly reason: string;
++}
++
++const CONTROL_POLL_MS = 10;
++
++function provenIdentity(identity: HandledIdentity): Record<string, unknown> {
++  const { sessionId, source, eventId, sourceEventId, dedupeKey, person } = identity;
++  return {
++    sessionId,
++    source,
++    ...(eventId === undefined ? {} : { eventId }),
++    ...(sourceEventId === undefined ? {} : { sourceEventId }),
++    ...(dedupeKey === undefined ? {} : { dedupeKey }),
++    ...(person === undefined
++      ? {}
++      : {
++          person: {
++            resource: person.resource,
++            id: person.id,
++            target: person.target,
++            mode: person.mode,
++            attempt: person.attempt,
++          },
++        }),
++  };
++}
++
++export async function hostRecordsProof(
++  operation: HostRecordsProofOperation,
++  point: HostRecordsProofPoint
++): Promise<ProofUnavailable | undefined> {
++  const directory = process.env.LEGION_HOST_RECORDS_PROOF_DIR;
++  if (directory === undefined || directory === "") return undefined;
++  const { binding, identity, row, recordIds } = point;
++  const event = {
++    at: Date.now(),
++    operation,
++    pid: process.pid,
++    binding,
++    ...(identity === undefined ? {} : { identity: provenIdentity(identity) }),
++    ...(row === undefined
++      ? {}
++      : { row: { binding: row.binding, journal: row.journal, location: row.location } }),
++    ...(recordIds === undefined ? {} : { recordIds }),
++  };
++  await appendFile(join(directory, "events.jsonl"), `${JSON.stringify(event)}\n`, { mode: 0o600 });
++  for (;;) {
++    let control: { operation?: unknown; action?: unknown; eventId?: unknown };
++    try {
++      control = JSON.parse(await readFile(join(directory, "control.json"), "utf8"));
++    } catch (error) {
++      if (error instanceof Error && "code" in error && error.code === "ENOENT") return undefined;
++      if (!(error instanceof SyntaxError)) throw error;
++      await delay(CONTROL_POLL_MS);
++      continue;
++    }
++    if (
++      control.operation !== operation ||
++      (control.eventId !== undefined && control.eventId !== identity?.eventId)
++    ) {
++      return undefined;
++    }
++    if (control.action === "unavailable") {
++      return { kind: "unavailable", reason: `Proof control holds ${operation} unavailable` };
++    }
++    if (control.action !== "hold") return undefined;
++    await delay(CONTROL_POLL_MS);
++  }
++}
++
++function identityIn(records: readonly HostRecord[]): HandledIdentity | undefined {
++  for (const { payload } of records) if ("identity" in payload) return payload.identity;
++  return undefined;
++}
++
++export function provenRecords(records: EntryRecords): EntryRecords {
++  const { binding, store } = records;
++  const foundFor = new WeakMap<RowReference, HandledIdentity>();
++  const find = async (
++    identity: HandledIdentity,
++    search: () => Promise<FoundRow>
++  ): Promise<FoundRow> => {
++    const refused = await hostRecordsProof("findRow", { binding, identity });
++    if (refused !== undefined) return refused;
++    const row = await search();
++    if (row.kind === "found") foundFor.set(row.value, identity);
++    return row;
++  };
++  const reader = {
++    read: async (address: Binding) =>
++      (await hostRecordsProof("read", { binding })) ?? store.read(address),
++    findRow: (address: Binding, identity: HandledIdentity) =>
++      find(identity, () => store.findRow(address, identity)),
++    findRepeat: (address: Binding, identity: HandledIdentity, now: number) =>
++      find(identity, () => store.findRepeat(address, identity, now)),
++  };
++  let appending: Promise<unknown> = Promise.resolve();
++  const inTurn = <Answer extends { readonly kind: string }>(
++    saved: readonly HostRecord[],
++    append: () => Promise<Answer>
++  ): Promise<Answer | ProofUnavailable> => {
++    const point = { binding, recordIds: saved.map(({ id }) => id), identity: identityIn(saved) };
++    const run = appending.then(async () => {
++      const refused = await hostRecordsProof("append", point);
++      if (refused !== undefined) return refused;
++      const written = await append();
++      if (written.kind === "unavailable") return written;
++      return (await hostRecordsProof("after-append", point)) ?? written;
++    });
++    appending = run.catch(() => undefined);
++    return run;
++  };
++  if (store.capability !== "confirmed") {
++    return {
++      ...records,
++      store: {
++        ...store,
++        ...reader,
++        append: (address, saved) => inTurn(saved, () => store.append(address, saved)),
++      },
++    };
++  }
++  return {
++    ...records,
++    store: {
++      ...store,
++      ...reader,
++      append: (address, saved) => inTurn(saved, () => store.append(address, saved)),
++      async confirmRow(address, row) {
++        const point = { binding, row, identity: foundFor.get(row) };
++        const refused = await hostRecordsProof("confirmRow", point);
++        if (refused !== undefined) return refused;
++        const confirmed = await store.confirmRow(address, row);
++        if (confirmed.kind !== "found") return confirmed;
++        return (await hostRecordsProof("after-confirmRow", point)) ?? confirmed;
++      },
++    },
++  };
++}
+diff --git a/packages/pi-envoy/src/record-runtime.ts b/packages/pi-envoy/src/record-runtime.ts
+index e383034891508eb809ef67229f63a425dbd94ad6..f6bd80cb9da7db7c5be770010e6778e14cfa0dec 100644
+--- a/packages/pi-envoy/src/record-runtime.ts
++++ b/packages/pi-envoy/src/record-runtime.ts
+@@ -25,2 +25,3 @@ import type {
+   RecordView,
++  RowReference,
+   Unavailable,
+@@ -39,2 +40,7 @@ import {
+ } from "./host-records";
++import {
++  type HostRecordsProofOperation,
++  hostRecordsProof,
++  provenRecords,
++} from "./host-records-proof";
+ import { ENVOY_MESSAGE, hasLastingId } from "./missed-messages";
+@@ -99,2 +105,8 @@ export interface RecordRuntime {
+   deliver(request: RuntimeDelivery): DeliveryWork<HandledOutcome | ImportedOutcome>;
++  reach(
++    step: HostRecordsProofOperation,
++    identity: HandledIdentity,
++    row?: RowReference,
++    closed?: AbortSignal
++  ): Promise<void>;
+   showCard(
+@@ -126,3 +138,3 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
+   const { host, log } = options;
+-  const records = createEntryRecords(host, options.manager);
++  const records = provenRecords(createEntryRecords(host, options.manager));
+   const { binding, journal, store } = records;
+@@ -203,2 +215,10 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
+ 
++  const reach: RecordRuntime["reach"] = async (step, identity, row, closed) => {
++    await settled(
++      async () =>
++        (await hostRecordsProof(step, { binding, identity, row })) ?? { kind: "found" as const },
++      closed
++    );
++  };
++
+   const shown = async (
+@@ -211,2 +231,3 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
+       if (store.capability !== "confirmed") {
++        await reach("after-confirmRow", identity, row.value, closed);
+         return { kind: "conversation", shown: true, row: row.value, writtenAt: Date.now() };
+@@ -253,2 +274,3 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
+     if (row?.kind !== "found") return awaitRow(identity, closed);
++    await reach("after-confirmRow", identity, row.value, closed);
+     return {
+@@ -284,2 +306,3 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
+     await untilAnswering();
++    await reach("before-hand", identity);
+     cardsOut.add(identity);
+@@ -352,2 +375,3 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
+     },
++    reach,
+     showCard,
