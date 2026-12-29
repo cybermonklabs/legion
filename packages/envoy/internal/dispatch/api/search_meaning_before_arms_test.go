@@ -216,10 +216,9 @@ func newBeforeArmsMode(t *testing.T, database *store.Store, off bool) *beforeArm
 	options := hiddenRowsServerOptions(t, database)
 	mode := &beforeArmsMode{tracer: &forcedWalkTracer{}}
 	options.embedder, options.tracer = walkTwinEmbedder{}, mode.tracer
-	if !off {
-		options.meaningVectors = NewMeaningVectorResidency()
-	}
+	options.meaningVectors = NewMeaningVectorResidency()
 	mode.handler, _, _, mode.served = newRegisteredTestServer(t, options)
+	mode.served.deps.MeaningVectorArms = !off
 	return mode
 }
 

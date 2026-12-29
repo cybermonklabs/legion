@@ -308,7 +308,8 @@
 // graph_held or filter_budget beside meaning_partial, slots_busy or the fallback reason
 // (no_embedder, embed_timeout, embed_cancelled or embed_failed) beside embedder_unavailable, and
 // empty where the reason has none. The search's request line and its search record name the same
-// pair; a search abandoned while embedding has no answer and is not counted.
+// pair; a search abandoned while embedding has no answer and is not counted, and neither is a search
+// that asks for the vector arms by its request's header (api's meaningVectorArmsHeader).
 //
 // envoy_dispatch_meaning_vector_repeat_queue_rows is the rows of meaning_vectors_repeat_queue the
 // last repeat pass of this process left for a later pass (store.MarkMeaningVectorRepeats), with no

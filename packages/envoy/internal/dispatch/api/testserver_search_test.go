@@ -29,7 +29,7 @@ type searchTestOptions struct {
 }
 
 func searchTestInput(options searchTestOptions) SearchDepsInput {
-	return SearchDepsInput{Embedder: options.embedder, HedgeEmbedder: options.hedgeEmbedder, MeaningVectors: options.meaningVectors, SearchHedgeAfter: options.searchHedgeAfter, SearchAddedIssues: options.searchAddedIssues}
+	return SearchDepsInput{Embedder: options.embedder, HedgeEmbedder: options.hedgeEmbedder, MeaningVectors: options.meaningVectors, MeaningVectorArms: options.meaningVectors != nil, SearchHedgeAfter: options.searchHedgeAfter, SearchAddedIssues: options.searchAddedIssues}
 }
 
 func searchTestDeps(options searchTestOptions, deps *Deps) {
