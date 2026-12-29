@@ -186,7 +186,11 @@ describe("DispatchClient", () => {
       jsonResponse(history),
       jsonResponse({ ...history, id: "00000000-0000-4000-8000-000000000003" }),
     ]);
-    const client = new DispatchClient("http://dispatch.test", bearerCredential("secret"), fetchImpl);
+    const client = new DispatchClient(
+      "http://dispatch.test",
+      bearerCredential("secret"),
+      fetchImpl
+    );
     await expect(
       client.reportWorkflowRun(
         "DSP-1",
@@ -232,9 +236,14 @@ describe("DispatchClient", () => {
       const { fetchImpl, requests } = fakeFetch([
         jsonResponse({ code, error: `no route for PUT ${path}` }, 404),
       ]);
-      const client = new DispatchClient("http://dispatch.test", bearerCredential("secret"), fetchImpl, {
-        retryNoRoute: false,
-      });
+      const client = new DispatchClient(
+        "http://dispatch.test",
+        bearerCredential("secret"),
+        fetchImpl,
+        {
+          retryNoRoute: false,
+        }
+      );
       await expect(
         client.reportWorkflowRun(
           "DSP-1",
