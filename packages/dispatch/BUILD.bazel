@@ -314,6 +314,33 @@ bun_test(
 )
 
 bun_test(
+    name = "fake_github_helpers_test",
+    size = "small",
+    srcs = ["e2e/fake-github-helpers.test.ts"],
+    bun_args = ["e2e/fake-github-helpers.test.ts"],
+    data = _LANE_DATA,
+    script = "test:harness",
+)
+
+bun_test(
+    name = "run_server_test",
+    size = "small",
+    srcs = ["e2e/run-server.test.ts"],
+    bun_args = ["e2e/run-server.test.ts"],
+    data = _LANE_DATA,
+    script = "test:harness",
+)
+
+bun_test(
+    name = "harness_restart_test",
+    size = "small",
+    srcs = ["e2e/harness-restart.test.ts"],
+    bun_args = ["e2e/harness-restart.test.ts"],
+    data = _LANE_DATA + ["//scripts/e2e/lib:reads_dispatch"],
+    script = "test:harness",
+)
+
+bun_test(
     name = "listening_addr_test",
     size = "small",
     srcs = ["e2e/listening-addr.test.ts"],
@@ -551,6 +578,7 @@ filegroup(
         "e2e/fake-envoy-publish.ts",
         "e2e/fake-github.ts",
         "e2e/fake-github-helpers.ts",
+        "e2e/fake-github-ids.ts",
         "e2e/fake-github-oauth.ts",
         "e2e/fake-listener-account-token",
         "e2e/fake-model.ts",
@@ -765,8 +793,8 @@ filegroup(
         ":web_dist",
         "//:go_work",
         "//packages/dispatch:e2e/tools/dispatch-browser-built-inputs.sh",
+        "//packages/dispatch-client:dispatch_cli",
         "//packages/envoy:dispatch_e2e_binaries",
-        "//packages/envoy-client:dispatch_cli",
         "//packages/envoy/internal/dispatch/store:files_migrations_any",
         "//packages/envoy/scripts:build-dispatch-build.sh",
         "//packages/envoy/scripts:lib/pg-url.sh",
@@ -982,6 +1010,35 @@ _UTF8_LOCALE = {
 _PG_TEMPLATE_RUNFILE = {
     "BUN_RUNNER_RUNFILE_ONLY_PG_TEMPLATE": "$(rlocationpath :layout_postgres_template)",
 }
+
+bun_test(
+    name = "hookless_reset_test",
+    size = "small",
+    srcs = ["e2e/hookless-reset.test.ts"],
+    bun_args = ["e2e/hookless-reset.test.ts"],
+    data = _LANE_DATA + [
+        ":layout_postgres_template",
+        ":web_dist",
+        "//packages/envoy:dispatch_e2e_binaries",
+        "//packages/envoy/cmd/dispatch",
+        "//packages/envoy/internal/dispatch/store:files_migrations_any",
+        "//scripts/e2e/lib:reads_dispatch",
+    ],
+    deadline = 59,
+    env = _UTF8_LOCALE | _PG_TEMPLATE_RUNFILE | _BROWSER_BUILT_RUNFILES | {
+        "BUN_RUNNER_RUNFILE_ONLY_HOOKLESS_SERVER": "$(rlocationpath //packages/envoy/cmd/dispatch)",
+    },
+    overlay = API_GENERATED,
+    script = "test:harness",
+    tags = [
+        "cpu:2",
+        "x86_64",
+    ],
+    tools = [
+        "postgresql_server",
+        "tar",
+    ],
+)
 
 [
     bun_script_test(
@@ -1426,19 +1483,23 @@ bun_script_test(
     tools = _HOST_BROWSER_TOOLS + ["tar"],
 )
 
-_RELEASE_WEB_WALK_A = "every route renders with its page from Dispatch A and every asset from Dispatch B"
-
-_RELEASE_WEB_WALK_B = "every route renders with its page from Dispatch B and every asset from Dispatch A"
+_RELEASE_WEB_WALKS = {
+    "1_assets": "the visits that load every asset render with their page from Dispatch A",
+    "1_rest": "the visits that add no asset render with their page from Dispatch A",
+    "2_assets": "the visits that load every asset render with their page from Dispatch B",
+    "2_rest": "the visits that add no asset render with their page from Dispatch B",
+}
 
 _RELEASE_WEB_ROLL_TO_A = "a tab of (?:build B|the retention build R) loads each of its lazy files from build A"
 
 _RELEASE_WEB_PHASES = [
-    ("1", "--grep", _RELEASE_WEB_WALK_A),
-    ("2", "--grep", _RELEASE_WEB_WALK_B),
+    (phase, "--grep", walk)
+    for phase, walk in _RELEASE_WEB_WALKS.items()
+] + [
     (
         "3_roll_to_b",
         "--grep-invert",
-        _RELEASE_WEB_WALK_A + "|" + _RELEASE_WEB_WALK_B + "|" + _RELEASE_WEB_ROLL_TO_A,
+        "|".join(_RELEASE_WEB_WALKS.values() + [_RELEASE_WEB_ROLL_TO_A]),
     ),
     ("3_roll_to_a", "--grep", _RELEASE_WEB_ROLL_TO_A),
 ]
@@ -2111,6 +2172,15 @@ filegroup(
     srcs = [
         "e2e/package.json",
         "e2e/pg-url.ts",
+    ],
+    visibility = ["//scripts:__pkg__"],
+)
+
+filegroup(
+    name = "fake_github_ids",
+    srcs = [
+        "e2e/fake-github-ids.ts",
+        "e2e/package.json",
     ],
     visibility = ["//scripts:__pkg__"],
 )

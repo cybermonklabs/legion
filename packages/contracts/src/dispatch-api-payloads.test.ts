@@ -19,7 +19,9 @@ import {
   WrittenAskFollowerEventPayloadSchema,
   WrittenCommentDeliverySchema,
   WrittenMessageEventPayloadSchema,
+  WrittenThreadFollowerEventPayloadSchema,
 } from "./dispatch-api";
+import { ChangedReferenceSchema } from "./dispatch-api-refs";
 
 const SOURCE = import.meta.dir;
 
@@ -185,6 +187,20 @@ describe("an ask event reads the same with and without the document of its quest
   }
 });
 
+test("a follower event reads without the id of a follower that its reader may not see", () => {
+  const by = { kind: "user", id: "alice" };
+  for (const { schema, payload } of [
+    { schema: WrittenAskFollowerEventPayloadSchema, payload: { ask_id: "ask-1", by } },
+    { schema: WrittenThreadFollowerEventPayloadSchema, payload: { comment_id: "comment-1", by } },
+  ]) {
+    const hidden: unknown = schema.parse(payload);
+    expect(hidden).toEqual(payload);
+    const named: unknown = schema.parse({ ...payload, session_id: "session-follower" });
+    expect(named).toEqual({ ...payload, session_id: "session-follower" });
+    expect(schema.safeParse({ ...payload, session_id: null }).success).toBe(false);
+  }
+});
+
 test("message rows and written events accept deliveries with or without withdrawn_at", () => {
   const id = "11111111-1111-4111-8111-111111111111";
   const delivery = {
@@ -318,4 +334,16 @@ test("an approval request accepts a carried version, null and older approvals", 
         .success
     ).toBe(false);
   }
+});
+
+test("changed references preserve known placement and older unknown placement", () => {
+  for (const placement of [{ project: "CORE" }, { project: "" }, { project: null }, {}]) {
+    for (const kind of ["issue", "ask", "artifact", "block"] as const) {
+      const item = { kind, id: "item", ...placement };
+      expect(ChangedReferenceSchema.parse(item)).toEqual(item);
+    }
+  }
+  expect(
+    ChangedReferenceSchema.safeParse({ kind: "artifact", id: "file", project: [] }).success
+  ).toBe(false);
 });
