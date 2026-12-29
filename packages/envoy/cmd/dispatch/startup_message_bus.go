@@ -142,7 +142,7 @@ type outboxDial struct {
 }
 
 func (state *startupState) startOutboxDial() <-chan outboxDial {
-	sends := state.met.NewHistogram("envoy_dispatch_outbox_send_seconds",
+	sends := state.met.NewHistogram("envoy_dispatch_outbox_publish_round_trip_seconds",
 		"Seconds from each acknowledged send's hand-off to NATS to its answer, a fast batch's first message and its commit each one send", outboxSendBuckets)
 	inbox, laneWindow := outboxReplies(state.boot.MachineID, state.boot.OutboxLaneWindow)
 	state.outboxLaneWindow = laneWindow

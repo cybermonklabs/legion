@@ -135,7 +135,7 @@ func issueRun(ctx context.Context, deps Deps, sender bus.Sender, c *chain, windo
 	default:
 	}
 	for i, send := range run[:cut] {
-		send.answer, send.batched = sends.Answers[i], true
+		send.answer, send.batched, send.published = sends.Answers[i], true, sendOwnerTopic
 	}
 	return true, pending
 }

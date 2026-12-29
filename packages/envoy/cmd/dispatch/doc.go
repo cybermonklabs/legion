@@ -290,7 +290,7 @@
 //
 // A role hold waits for a session. It does not count as a publish failure.
 //
-// envoy_dispatch_outbox_send_seconds is a histogram, with no label, of each acknowledged send of
+// envoy_dispatch_outbox_publish_round_trip_seconds is a histogram, with no label, of each acknowledged send of
 // the outbox's reply path, from its hand-off to NATS to its answer; a fast batch counts two sends,
 // its first message and its commit. Its buckets run from 1 ms to 50 ms, each at most 1.25 times the
 // one below, and are coarser above.

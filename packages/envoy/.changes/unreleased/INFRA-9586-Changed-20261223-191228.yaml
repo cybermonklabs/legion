@@ -9,7 +9,7 @@ body: |-
   1000) sets how many publishes go in one batch, and `1` restores one publish at a time. The
   outbox writes a Warn line when it first finds the stream or its server refusing fast batches
   ("the stream takes no fast batch, so each lane sends one publish at a time") and one when they
-  are taken again. New metrics: `envoy_dispatch_outbox_send_seconds`, a histogram of each
+  are taken again. New metrics: `envoy_dispatch_outbox_publish_round_trip_seconds`, a histogram of each
   acknowledged send's round trip, and `envoy_dispatch_outbox_windows_total{outcome}`, the runs
   handed to a fast batch by outcome (`batch`, `stopped`, `one_at_a_time`).
   An event that may have been sent before goes by a single publish, in no batch, since on
