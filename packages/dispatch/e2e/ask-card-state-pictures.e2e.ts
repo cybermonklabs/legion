@@ -1,9 +1,9 @@
 /** @stack real Each state is the server's own: a rewrite the stand-in model holds, the rewrite it
  *  then lands, a rewrite the server refuses, and the reader's answer still out. The run takes a
- *  picture of the card and of its head in every state at 1280 and 390 px, attaches each one, and
- *  reads them against each other: the head's picture keeps its size and the head its place, the
- *  card's picture keeps its size, and the question, the words of the question and the first
- *  option keep their place. */
+ *  picture of the card and of its head in every state at 1440, 1280, 1024 and 390 px, attaches
+ *  each one, and reads them against each other: the head's picture keeps its size and the head
+ *  its place, the card's picture keeps its size, and the question, the words of the question and
+ *  the first option keep their whole box in every state. */
 
 import { readFileSync } from "node:fs";
 
@@ -25,7 +25,7 @@ import { headBand } from "./head-note";
 import { isPhone } from "./reading-pane";
 import { expect, type Locator, type Page, type Route, test } from "./test";
 
-const WIDTHS = [1280, 390] as const;
+const WIDTHS = [1440, 1280, 1024, 390] as const;
 
 const KEEP = "Keep the term lease mirror.";
 const RELABEL = "Rename the options.";
@@ -45,7 +45,6 @@ interface Box {
 
 interface Drawn {
   readonly state: string;
-  readonly wording: string;
   readonly card: Picture;
   readonly head: Picture;
   readonly headBox: Box;
@@ -131,9 +130,6 @@ async function draw(page: Page, hand: Hand, state: string, width: number): Promi
     option: inside(await boxOf(option, "the first option"), cardBox),
     question: inside(await boxOf(hand.question, "the question"), cardBox),
     state,
-    wording: `${(await hand.question.textContent()) ?? ""}|${await hand.frame
-      .locator("[data-ask-rewrite-rule]:visible")
-      .count()}`,
     words: inside(await wordsBoxOf(hand.question), cardBox),
   };
 }
@@ -252,42 +248,13 @@ for (const width of WIDTHS) {
     sameSize(drawn, (one) => one.card);
     const [first, ...rest] = drawn;
     if (first === undefined) throw new Error("no state was drawn");
-    let compared = 0;
     for (const one of rest) {
       expect(one.headBox, `the head's place in ${one.state}`).toEqual(first.headBox);
-      expect(
-        { width: one.question.width, x: one.question.x },
-        `the question's place in ${one.state}`
-      ).toEqual({ width: first.question.width, x: first.question.x });
-      expect({ x: one.words.x }, `where the question's words start in ${one.state}`).toEqual({
-        x: first.words.x,
-      });
-      expect(
-        { width: one.option.width, x: one.option.x },
-        `the first option's place in ${one.state}`
-      ).toEqual({ width: first.option.width, x: first.option.x });
+      expect(one.question, `the question's box in ${one.state}`).toEqual(first.question);
+      expect(one.words, `the box the question's words take up in ${one.state}`).toEqual(
+        first.words
+      );
+      expect(one.option, `the first option's box in ${one.state}`).toEqual(first.option);
     }
-    // A state that draws the same words above the question draws them in the same place: the
-    // question and the first option do not move while the card's own state changes.
-    for (const [at, one] of drawn.entries()) {
-      const same = drawn.slice(at + 1).filter((other) => other.wording === one.wording);
-      for (const other of same) {
-        compared += 1;
-        expect(other.question, `the question's box in ${other.state}, not ${one.state}'s`).toEqual(
-          one.question
-        );
-        expect(
-          other.words,
-          `the box the question's words take up in ${other.state}, not ${one.state}'s`
-        ).toEqual(one.words);
-        expect(
-          other.option,
-          `the first option's box in ${other.state}, not ${one.state}'s`
-        ).toEqual(one.option);
-      }
-    }
-    expect(compared, "states drawn over the same words, read against each other").toBeGreaterThan(
-      0
-    );
   });
 }
