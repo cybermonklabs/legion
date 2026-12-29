@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  When the daemon hears twice that nobody read one of its catch-up messages, from the answer to the
+  send and from the stored notice, only the first report gives the person's decisions back. Before,
+  the second one could tell an architect a decision again that a later message had told since. An
+  answer to a send also no longer replaces the end that a stored notice recorded for a workspace that
+  no reader could read.
+time: 2026-12-29T03:45:00Z
+custom:
+  Issue: INFRA-8537
