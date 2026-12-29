@@ -122,7 +122,8 @@ func callerKindFactsOf(kind CallerKind) callerKindFacts {
 			refuse: (*server).refuseNotTheDaemon, refuses: refusesAPerson, lateGate: (*server).gateDaemonWriter}
 	case callerFenceRaiser:
 		return callerKindFacts{name: "callerFenceRaiser", auth: "any", code: apicode.FenceWriter, path: "key",
-			refuse: (*server).refuseFenceRaiser, fenceRefuses: refusesFenceRaiser}
+			refuse: (*server).refuseFenceRaiser, fenceRefuses: refusesFenceRaiser,
+			lateGate: func(s *server, _ apiRoute, next http.HandlerFunc) http.HandlerFunc { return s.refuseFenceInput(next) }}
 	case callerRoleHolderDaemon:
 		return callerKindFacts{name: "callerRoleHolderDaemon", auth: "any", code: apicode.RoleHolderForbidden, path: "key",
 			refuse: (*server).refuseNotTheDaemon, refuses: refusesAPerson, lateGate: (*server).gateDaemonWriter}
