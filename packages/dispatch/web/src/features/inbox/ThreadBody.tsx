@@ -44,9 +44,11 @@ import type { ComposerOwner } from "../conversation/composer-model";
 import { composerNameOf } from "../conversation/composer-names";
 import {
   acceptedTurnText,
+  answeredErrorText,
   answeredTurnText,
   deliveryMode,
   noDeliveryLine,
+  rowAnsweredWithError,
 } from "../conversation/delivery";
 import { heldSends } from "../conversation/held-sends";
 import { HeldUntilNear } from "../conversation/held-until-near";
@@ -636,10 +638,12 @@ const ENDED_SESSION_LINE = "Not in the live session list — it may have ended."
 
 function LiveTurnNote({
   answered,
+  refused,
   sessionId,
   withdrawn,
 }: {
   answered: boolean;
+  refused: string | undefined;
   sessionId: string;
   withdrawn: boolean;
 }): ReactNode {
@@ -647,6 +651,8 @@ function LiveTurnNote({
     <p className={`mt-1 flex flex-wrap items-center gap-x-1 text-xs ${textMutedOnSurfaceMuted}`}>
       {withdrawn ? (
         <span data-testid="agent-reply-withdrawn">A stop withdrew this message before it ran.</span>
+      ) : refused !== undefined ? (
+        <span data-testid="agent-reply-refused">{refused}</span>
       ) : (
         <span data-testid="agent-reply-accepted">
           {answered ? answeredTurnText : acceptedTurnText}
@@ -699,7 +705,13 @@ function AgentThreadBody({
   const replies = read?.replies ?? NO_REPLIES;
   const turn = (message: MessageWithTrees): ThreadTurn => {
     const withdrawn = withdrawnFromSession(message.deliveries, sessionId);
-    const accepted = message.deliveries?.some((attempt) => attempt.accepted_as === "user_turn");
+    const taken = message.deliveries?.filter((attempt) => attempt.accepted_as === "user_turn");
+    const accepted = taken !== undefined && taken.length > 0;
+    const latest = taken?.at(-1);
+    const refused =
+      latest !== undefined && rowAnsweredWithError(latest)
+        ? answeredErrorText(latest.error)
+        : undefined;
     const answered =
       message.deliveries?.some((attempt) => attempt.reply_id != null) === true ||
       replies.some(
@@ -711,7 +723,12 @@ function AgentThreadBody({
     return messageTurn(
       message,
       withdrawn || accepted ? (
-        <LiveTurnNote answered={answered} sessionId={sessionId} withdrawn={withdrawn} />
+        <LiveTurnNote
+          answered={answered}
+          refused={refused}
+          sessionId={sessionId}
+          withdrawn={withdrawn}
+        />
       ) : undefined
     );
   };

@@ -5,7 +5,7 @@ import { DELIVERY_DUPLICATE_WINDOW_MS } from "@legion/contracts/dispatch-api-con
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import type { Message, MessageDelivery } from "../../api/types";
 import { messageDeliveryFields } from "../agents/delivery-fixture";
-import { type SendStatusContext, sendStatusMarks } from "./send-status";
+import { queuedLineEnd, type SendStatusContext, sendStatusMarks } from "./send-status";
 
 const SESSION = "planner-session";
 const SENT = "2026-09-27T21:16:16.100Z";
@@ -18,11 +18,17 @@ const KEPT =
   "Kept for role:reviewer: the role's next session gets it if one takes the role within one hour";
 const ACCEPTED = "Accepted by this session (Send), not yet confirmed in its conversation";
 const RUNS_TWICE = "Sending it again may run it twice.";
-const UNKNOWN = `Dispatch does not know whether the agent read this message. ${RUNS_TWICE}`;
-const CLOSED = `The session reported that it closed before the agent saw this message. ${RUNS_TWICE}`;
+const UNKNOWN_ONLY = "Dispatch does not know whether the agent read this message.";
+const UNKNOWN = `${UNKNOWN_ONLY} ${RUNS_TWICE}`;
+const CLOSED_ONLY = "The session reported that it closed before the agent saw this message.";
+const CLOSED = `${CLOSED_ONLY} ${RUNS_TWICE}`;
 const REFUSED = "The session answered: The session refused the turn";
 
 const accepted = { accepted_as: "user_turn", accepted_at: SENT } as const;
+const HOUR = 3_600_000;
+const ROWS_FROM_START = Number.NEGATIVE_INFINITY;
+const ROWS_FROM_A_MINUTE_BEFORE = Date.parse(SENT) - 60_000;
+const ROWS_FROM_JUST_BEFORE = Date.parse(SENT) - 59_000;
 
 function attempt(overrides: Partial<MessageDelivery> = {}): MessageDelivery {
   return {
@@ -69,6 +75,7 @@ const ordinary = stored("ordinary", "Done: it is at /dash.", {
 const watchedListed: SendStatusContext = {
   listed: true,
   now: NOW,
+  rowsSince: undefined,
   sessionId: SESSION,
   storedById: new Map([
     [moved.id, moved],
@@ -88,6 +95,9 @@ function line(
   });
 }
 
+const notSending = { watched: false } as const;
+const ended = { listed: false } as const;
+
 test.each([
   ["no attempt", [], {}, {}],
   ["an attempt no session accepted", [attempt()], {}, {}],
@@ -95,14 +105,14 @@ test.each([
   [
     "a queued attempt once the session is not listed",
     [attempt({ state: "queued" })],
-    { listed: false },
+    ended,
     { sendStatus: QUEUED },
   ],
   [
     "a queued attempt while the list is not read",
     [attempt({ state: "queued" })],
     { listed: undefined, watched: false },
-    { sendStatus: QUEUED },
+    {},
   ],
   [
     "a queued attempt past Dispatch's duplicate window",
@@ -113,11 +123,35 @@ test.each([
   [
     "an attempt kept for a role nobody holds",
     [attempt({ session_id: "", state: "queued" })],
-    { listed: false },
+    ended,
     { sendStatus: KEPT },
   ],
+  [
+    "an attempt kept for a role nobody holds, an hour after it opened",
+    [attempt({ session_id: "", state: "queued" })],
+    { listed: false, now: Date.parse(SENT) + HOUR },
+    {},
+  ],
   ["an accept on the page that sent it", [attempt(accepted)], {}, { sendStatus: ACCEPTED }],
-  ["an accept on another page", [attempt(accepted)], { watched: false }, {}],
+  ["an accept on a page with no loaded rows", [attempt(accepted)], notSending, {}],
+  [
+    "an accept on a page whose rows reach back to the transcript's start",
+    [attempt(accepted)],
+    { ...notSending, rowsSince: ROWS_FROM_START },
+    { sendStatus: ACCEPTED },
+  ],
+  [
+    "an accept on a page whose rows reach back to a minute before it was stored",
+    [attempt(accepted)],
+    { ...notSending, rowsSince: ROWS_FROM_A_MINUTE_BEFORE },
+    { sendStatus: ACCEPTED },
+  ],
+  [
+    "an accept on a page whose rows start less than a minute before it was stored",
+    [attempt(accepted)],
+    { ...notSending, rowsSince: ROWS_FROM_JUST_BEFORE },
+    {},
+  ],
   [
     "an accept on the page that sent it while the list is not read",
     [attempt(accepted)],
@@ -125,15 +159,27 @@ test.each([
     { sendStatus: ACCEPTED },
   ],
   [
-    "an accept once the session is not listed, on any page",
+    "an accept once the session is not listed, on the page that sent it",
     [attempt(accepted)],
-    { listed: false, watched: false },
+    ended,
     { sendAgainBody: BODY, sendStatus: UNKNOWN },
+  ],
+  [
+    "an accept once the session is not listed, on a page whose rows reach back past it",
+    [attempt(accepted)],
+    { ...ended, ...notSending, rowsSince: ROWS_FROM_START },
+    { sendAgainBody: BODY, sendStatus: UNKNOWN },
+  ],
+  [
+    "an accept once the session is not listed, on a page whose rows do not reach back past it",
+    [attempt(accepted)],
+    { ...ended, ...notSending, rowsSince: ROWS_FROM_JUST_BEFORE },
+    { sendStatus: UNKNOWN_ONLY },
   ],
   [
     "an accept the session then refused",
     [attempt({ ...accepted, error: "The session refused the turn", state: "failed" })],
-    { listed: false },
+    { ...ended, ...notSending },
     { sendStatus: REFUSED },
   ],
   [
@@ -146,7 +192,7 @@ test.each([
   [
     "an accept the session answered once it is not listed",
     [attempt({ ...accepted, reply_id: ordinary.id })],
-    { listed: false },
+    ended,
     {},
   ],
   [
@@ -156,20 +202,32 @@ test.each([
     {},
   ],
   [
-    "an accept answered with the moved reply once the session is not listed, on any page",
+    "an accept answered with the moved reply once the session is not listed, on the page that sent it",
     [attempt({ ...accepted, reply_id: moved.id })],
-    { listed: false, watched: false },
+    ended,
     { sendAgainBody: BODY, sendStatus: CLOSED },
   ],
-  ["a Stop's withdrawal", [attempt({ ...accepted, withdrawn_at: SENT })], { listed: false }, {}],
+  [
+    "an accept answered with the moved reply once the session is not listed, on a page whose rows reach back past it",
+    [attempt({ ...accepted, reply_id: moved.id })],
+    { ...ended, ...notSending, rowsSince: ROWS_FROM_START },
+    { sendAgainBody: BODY, sendStatus: CLOSED },
+  ],
+  [
+    "an accept answered with the moved reply once the session is not listed, on a page with no loaded rows",
+    [attempt({ ...accepted, reply_id: moved.id })],
+    { ...ended, ...notSending },
+    { sendStatus: CLOSED_ONLY },
+  ],
+  ["a Stop's withdrawal", [attempt({ ...accepted, withdrawn_at: SENT })], ended, {}],
   [
     "an accept by another session",
     [attempt({ ...accepted, session_id: "reviewer-session" })],
-    { listed: false },
+    ended,
     {},
   ],
 ] as const)(
-  "a Send with %s gets its line from stored state alone",
+  "a Send with %s gets its line from stored state and the loaded rows alone",
   (_, deliveries, context, expected) => {
     const target = deliveries.some((tried) => tried.session_id === "")
       ? "role:reviewer"
@@ -179,7 +237,26 @@ test.each([
 );
 
 test("a queued attempt that names no session yet, sent to this session, says this session is stopped", () => {
-  expect(line([attempt({ session_id: "", state: "queued" })], { listed: false })).toEqual({
+  expect(line([attempt({ session_id: "", state: "queued" })], ended)).toEqual({
     sendStatus: QUEUED,
   });
+});
+
+test.each([
+  ["a queued attempt", [attempt({ state: "queued" })], "session:planner-session", 72 * HOUR],
+  [
+    "an attempt kept for a role",
+    [attempt({ session_id: "", state: "queued" })],
+    "role:reviewer",
+    HOUR,
+  ],
+] as const)("the line of %s ends when its window ends", (_, deliveries, target, window) => {
+  const send = stored("send", BODY, { deliveries: [...deliveries], target });
+  expect(queuedLineEnd(send, SESSION)).toBe(Date.parse(SENT) + window);
+});
+
+test("an accepted Send's line has no end of its own", () => {
+  expect(queuedLineEnd(stored("send", BODY, { deliveries: [attempt(accepted)] }), SESSION)).toBe(
+    undefined
+  );
 });

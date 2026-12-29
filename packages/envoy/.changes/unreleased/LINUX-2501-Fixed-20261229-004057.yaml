@@ -3,14 +3,17 @@ body: |-
   A message's delivery line on its card and an Inbox thread's note no longer say that a message a
   session accepted as its own turn was delivered or taken: Dispatch keeps no record that the
   agent's conversation holds it, so they say it was accepted and is not yet confirmed. The Inbox
-  note drops "not yet confirmed" once the session answers the message, and a card whose session
-  accepted the message and then answered with an error shows that error. In an agent's live
-  view, a message that waits for a stopped session says it is queued while the session is not in
-  the live session list, for up to 72 hours. In the page that sent it, a Send the session accepted
-  says it is not yet confirmed until a row of the conversation carries it. Once the session is
-  not in the live session list, any page says Dispatch does not know whether the agent read it,
-  warns that sending it again may run it twice, and offers Send again; a Send the session
-  reported it closed before the agent saw says so, with the same warning and Send again.
+  note drops "not yet confirmed" once the session answers the message, and a card or an Inbox
+  note whose session accepted the message and then answered with an error shows that error. In
+  an agent's live view, a message that waits for a stopped session says it is queued once the
+  live session list has been read without the session, until 72 hours after Dispatch tried to
+  deliver it, or one hour for a message kept for a role. A Send the session accepted says it is
+  not yet confirmed until a row of the conversation carries it, in the page that sent it and in a
+  page whose live rows reach back to a minute before Dispatch stored it. Once the session is not
+  in the live session list, the line says Dispatch does not know whether the agent read it, and
+  on those same pages it warns that sending it again may run it twice and offers Send again. A
+  Send the session reported it closed before the agent saw says so, with the same warning and
+  Send again on the same pages.
 time: 2026-12-29T00:40:57Z
 custom:
   Issue: LINUX-2501
