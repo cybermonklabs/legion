@@ -31,6 +31,7 @@ envoy-audit-reader \
   The reader tries them in the order given at each connect.
   Each step of a connect to one server ends within 5 seconds, also the TLS handshake of a `wss://` server that accepts the connection and never answers; the attempt then goes on to the next server, and after the last one the next attempt starts.
   The look-up of the host name is inside that limit for a `wss://` server and outside it for a `nats://` server.
+  Give all addresses one scheme: nats.go refuses a list that mixes `wss://` and `nats://`, and the reader then tries again without end.
 
 - `--service-token-file`: the platform token that the hub's auth callout admits the reader by, as the service `audit-read` (`packages/envoy/infra/docs/nats-permissions.md`, "Audit reader and drills").
   The reader reads the file again at each connect, and waits for a file that is missing or empty.
@@ -117,6 +118,8 @@ These show in no such line:
   It gives the same answer with a subject too, and then the line's client is the one that last created or updated the consumer, and the hub can hold the stream.
 
 - A request that the client's grant refuses, which the hub logs and does not pass on.
+
+- A request of a user of the hub's system account, since the hub writes its audit event in that account.
 
 - A direct get, a consumer's pull and a publish on a subject that no stream holds, which leave no audit event.
 
