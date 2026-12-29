@@ -172,9 +172,6 @@ func askedBeforeResends(req *http.Request, take func() error) *http.Request {
 		}
 	}
 	asked.GetBody = func() (io.ReadCloser, error) {
-		if err := take(); err != nil {
-			return nil, err
-		}
 		return again()
 	}
 	return &asked
