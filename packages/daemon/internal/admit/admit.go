@@ -2459,7 +2459,8 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				}
 			}
 			takes := slotFor(candidate, facts)
-			if reason := a.capHold(candidate, held, facts, gate); !reserved && reason != "" {
+			observed, _ := knownTaskAdmission(ctx, issue)
+			if reason := a.capHold(candidate, held, facts, gate); !reserved && reason != "" && observed.status != "in_progress" {
 				if takes && rule.StartsOutsideCap(issue) {
 					a.logOnCommit(ctx, P0BoundRefusalLine, "issue", issue.Key, "p0_holders", held.P0, "p0_bound", boundWords(gate.p0Bound),
 						"other_holders", held.Capped, "cap", a.cap)
