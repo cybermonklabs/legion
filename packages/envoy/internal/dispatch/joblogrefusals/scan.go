@@ -822,7 +822,7 @@ func (s *scanner) records() []Record {
 		if !ok || q.mark != nil || q.form != formNone || q.request != "" {
 			continue
 		}
-		if p := s.prints[j]; p.step == q.step && p.text != q.text && reprints(p, q) && sameClass(p, q) {
+		if p := s.prints[j]; p.step == q.step && p.text != q.text && reprints(p, q) {
 			union(j, i, byEcho)
 		}
 	}
