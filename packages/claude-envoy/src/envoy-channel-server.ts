@@ -1823,7 +1823,7 @@ export function createChannelDelivery(input: ChannelDeliveryInput): ChannelDeliv
     ...deliveryQueuePart,
     ...personRepliesPart,
   }
-  let deferredGapStatus: { readonly content: string } | undefined
+  let deferredGapStatus: { readonly content: string; readonly eventId?: string } | undefined
   return {
     enqueue({ subject, raw, late, frame, deliveryKey }, lifetime) {
       const recipient = input.identity.id
@@ -1862,11 +1862,16 @@ export function createChannelDelivery(input: ChannelDeliveryInput): ChannelDeliv
           deferredGapStatus = undefined
           try {
             if (input.notifier.card !== undefined) {
-              await input.notifier.card({ content: deferred.content, status: true })
+              await input.notifier.card({
+                content: deferred.content,
+                status: true,
+                ...(deferred.eventId !== undefined ? { eventId: deferred.eventId } : undefined),
+              })
             } else {
               await input.notifier.notification({
                 content: deferred.content,
                 status: true,
+                ...(deferred.eventId !== undefined ? { eventId: deferred.eventId } : undefined),
               })
             }
           } catch {
@@ -1954,7 +1959,11 @@ export function createChannelDelivery(input: ChannelDeliveryInput): ChannelDeliv
         if (input.stopping?.() === true) return
         try {
           if (input.notifier.card !== undefined) {
-            await input.notifier.card({ content, status: true })
+            await input.notifier.card({
+              content,
+              status: true,
+              ...(eventId !== undefined ? { eventId } : undefined),
+            })
           } else {
             await input.notifier.notification({
               content,
@@ -1964,7 +1973,7 @@ export function createChannelDelivery(input: ChannelDeliveryInput): ChannelDeliv
           }
         } catch (error) {
           if (gap === true) {
-            deferredGapStatus = { content }
+            deferredGapStatus = { content, ...(eventId !== undefined ? { eventId } : undefined) }
           }
           throw error
         }
@@ -2344,7 +2353,6 @@ function installChannelSetup<Host extends object, Mod>(
 
   let gapEpoch = 0
   let gapAckPending: { readonly epoch: number; readonly relay: typeof vars.relay } | undefined
-  let pendingGapContent: string | undefined
 
   const displayPendingGap = (): void => {
     if (
@@ -2356,26 +2364,17 @@ function installChannelSetup<Host extends object, Mod>(
       gapAckPending.relay.delivery.gapDisplayed()
     }
     gapAckPending = undefined
-    if (pendingGapContent !== undefined && vars.relay !== undefined) {
-      const content = pendingGapContent
-      const relay = vars.relay
-      pendingGapContent = undefined
-      showStatus(content, undefined, true).then(
-        () => {
-          if (vars.relay === relay) relay.delivery.gapDisplayed()
-        },
-        () => {
-          // showStatus failed — it sets deferredGapStatus internally.
-          // gapPending stays true; next turn-start or enqueue retries.
-        }
-      )
-    }
   }
 
   const tellGapNotice = (notice: ConsumerGapNotice): Promise<void> => {
     if (notice.kind === "retention_gap") {
-      pendingGapContent = gapNoticeText(notice)
-      return Promise.resolve()
+      const epoch = ++gapEpoch
+      const relay = vars.relay
+      return showStatus(gapNoticeText(notice), "retention-gap", true).then(() => {
+        if (gapEpoch === epoch && vars.relay === relay && relay !== undefined) {
+          gapAckPending = { epoch, relay }
+        }
+      })
     }
     return showNotice(gapNoticeText(notice)).catch((error: unknown) => {
       sessionStderr(
