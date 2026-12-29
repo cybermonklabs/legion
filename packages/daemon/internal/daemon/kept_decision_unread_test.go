@@ -1,11 +1,13 @@
 package daemon
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -15,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 type keptFateState string
@@ -37,58 +40,57 @@ type keptFate struct {
 	restarts int
 }
 
-type keptUnreadCounts struct {
-	expired          int
-	refused          int
-	untold           int
-	heard            int
-	heardAgain       int
-	restartsInTheGap int
-	moved            int
-	confirmedThere   int
-	sentThere        int
-	queuedThere      int
-	readAfterStored  int
-}
+type keptUnreadCounts map[string]int
 
 func (c *keptUnreadCounts) add(other keptUnreadCounts) {
-	c.expired += other.expired
-	c.refused += other.refused
-	c.untold += other.untold
-	c.heard += other.heard
-	c.heardAgain += other.heardAgain
-	c.restartsInTheGap += other.restartsInTheGap
-	c.moved += other.moved
-	c.confirmedThere += other.confirmedThere
-	c.sentThere += other.sentThere
-	c.queuedThere += other.queuedThere
-	c.readAfterStored += other.readAfterStored
+	for what, count := range other {
+		c.note(what, count)
+	}
+}
+
+func (c *keptUnreadCounts) note(what string, count int) {
+	if *c == nil {
+		*c = keptUnreadCounts{}
+	}
+	(*c)[what] += count
 }
 
 func (c keptUnreadCounts) String() string {
-	return fmt.Sprintf("%d catch-ups expired unread, %d were refused by their recipient (%d of both before the daemon had an answer that told them), "+
-		"%d ends heard, %d heard again, %d with a restart between the telling and its end, "+
-		"%d decisions of an unread catch-up stood in another tree, %d of them told there and confirmed, %d sent there and not confirmed, "+
-		"%d held there by a message not sent; "+
-		"%d stored catch-ups read later",
-		c.expired, c.refused, c.untold, c.heard, c.heardAgain, c.restartsInTheGap, c.moved, c.confirmedThere, c.sentThere,
-		c.queuedThere,
-		c.readAfterStored)
+	var said []string
+	for _, what := range slices.Sorted(maps.Keys(c)) {
+		said = append(said, fmt.Sprintf("%d %s", c[what], what))
+	}
+	return "of the catch-ups that ended unread: " + strings.Join(said, ", ")
+}
+
+const (
+	keptEndedUnread     = "ended"
+	keptEndedUntold     = "ended before the daemon had an answer that told them"
+	keptHeard           = "ends heard"
+	keptHeardAgain      = "ends heard again"
+	keptRestartInTheGap = "ends heard after a restart that followed the telling"
+	keptReadAfterStored = "stored catch-ups read later"
+)
+
+func keptUnreadBy(reason, what string) string { return reason + " " + what }
+
+func keptUnreadElsewhere(stands keptStanding, settled bool) string {
+	return fmt.Sprintf("ends of a decision that is %s in another tree, the catch-up settled=%t", stands, settled)
 }
 
 func (c keptCounts) unreached() []string {
-	var none []string
-	for what, count := range map[string]int{
-		"a catch-up that expired unread": c.unread.expired, "a catch-up that its recipient refused": c.unread.refused,
-		"an end the daemon heard twice": c.unread.heardAgain, "a restart between a telling and its end": c.unread.restartsInTheGap,
-		"a send answered stored, ended or not at all": c.publishes[keptStores] + c.publishes[keptEnds] + c.publishes[keptLosesAnswer],
-	} {
-		if count == 0 {
-			none = append(none, what)
+	reached := map[string]int{"sends answered stored": c.publishes[keptStores], "sends answered ended": c.publishes[keptEnds],
+		"sends whose answer was lost": c.publishes[keptLosesAnswer]}
+	for _, reason := range keptUnreadReasons {
+		wanted := []string{keptEndedUnread, keptHeardAgain, keptRestartInTheGap}
+		for _, stands := range keptStandingsElsewhere {
+			wanted = append(wanted, keptUnreadElsewhere(stands, true), keptUnreadElsewhere(stands, false))
+		}
+		for _, what := range wanted {
+			reached[keptUnreadBy(reason, what)] = c.unread[keptUnreadBy(reason, what)]
 		}
 	}
-	slices.Sort(none)
-	return none
+	return slices.DeleteFunc(slices.Sorted(maps.Keys(reached)), func(what string) bool { return reached[what] > 0 })
 }
 
 func (p *keptPublisher) settled(sent outboxPublish) (keptPublishMode, bool) {
@@ -183,7 +185,7 @@ func (r *keptRun) unreadSteps() []func() {
 }
 
 func (r *keptRun) endUnread(fate *keptFate) {
-	r.endUnreadAs(fate, []string{listenerwire.ReasonExpired, listenerwire.ReasonRecipientRefused}[r.rng.IntN(2)])
+	r.endUnreadAs(fate, keptUnreadReasons[r.rng.IntN(len(keptUnreadReasons))])
 }
 
 func (r *keptRun) endUnreadAs(fate *keptFate, reason string) {
@@ -191,13 +193,9 @@ func (r *keptRun) endUnreadAs(fate *keptFate, reason string) {
 	was, told := fate.state, fate.told
 	fate.state, fate.reason = keptEnded, reason
 	r.publisher.mu.Unlock()
-	if reason == listenerwire.ReasonExpired {
-		r.counts.unread.expired++
-	} else {
-		r.counts.unread.refused++
-	}
+	r.counts.unread.note(keptUnreadBy(reason, keptEndedUnread), 1)
 	if !told {
-		r.counts.unread.untold++
+		r.counts.unread.note(keptUnreadBy(reason, keptEndedUntold), 1)
 	}
 	for _, ref := range fate.refs {
 		r.takeBack(ref, fate.row)
@@ -225,21 +223,14 @@ func (r *keptRun) hearEnd(fate *keptFate) {
 }
 
 func (r *keptRun) hearEndErr(fate *keptFate) error {
-	payload, err := json.Marshal(fate.sent.payload)
-	if err != nil {
-		return fmt.Errorf("encode the catch-up of row %d: %w", fate.row, err)
-	}
 	r.noteWhereTheDecisionsStand(fate)
 	fate.heard++
-	id := fmt.Sprintf("kept-end:%d:%d", fate.row, fate.heard)
-	if _, err := intake.ApplyFact(pg.Worker(r.ctx, pg.ClassFacts), r.pool, intake.KeptNoticeSource, id, intake.KeptNotice{ID: id,
-		Exception: listenerwire.RoleLaneException{OriginalTopic: fate.sent.topic, EventID: id, Reason: fate.reason, PayloadSummary: fate.sent.message,
-			Payload: string(payload), DedupeKey: fate.sent.key, Source: "agent"}}, storedNotices{&workflowRuntime{outbox: r.runner}}); err != nil {
-		return fmt.Errorf("apply the stored notice that ended row %d: %w", fate.row, err)
+	if err := applyKeptEnd(r.ctx, r.pool, r.runner, fmt.Sprintf("kept-end:%d:%d", fate.row, fate.heard), fate.sent, fate.reason); err != nil {
+		return fmt.Errorf("row %d: %w", fate.row, err)
 	}
-	r.counts.unread.heard++
+	r.counts.unread.note(keptUnreadBy(fate.reason, keptHeard), 1)
 	if fate.heard > 1 {
-		r.counts.unread.heardAgain++
+		r.counts.unread.note(keptUnreadBy(fate.reason, keptHeardAgain), 1)
 	}
 	if fate.reason == listenerwire.ReasonRecipientRefused {
 		r.startLaterFor(fate)
@@ -248,67 +239,87 @@ func (r *keptRun) hearEndErr(fate *keptFate) error {
 	return nil
 }
 
+func applyKeptEnd(ctx context.Context, pool *store.Pool, runner *outbox, id string, sent outboxPublish, reason string) error {
+	payload, err := json.Marshal(sent.payload)
+	if err != nil {
+		return fmt.Errorf("encode the message published under %s: %w", sent.key, err)
+	}
+	notice := intake.KeptNotice{ID: id, Exception: listenerwire.RoleLaneException{OriginalTopic: sent.topic, EventID: id, Reason: reason,
+		PayloadSummary: sent.message, Payload: string(payload), DedupeKey: sent.key, Source: "agent"}}
+	if _, err := intake.ApplyFact(pg.Worker(ctx, pg.ClassFacts), pool, intake.KeptNoticeSource, id, notice,
+		storedNotices{&workflowRuntime{outbox: runner}}); err != nil {
+		return fmt.Errorf("apply the stored notice of the message published under %s: %w", sent.key, err)
+	}
+	return nil
+}
+
 func (r *keptRun) noteWhereTheDecisionsStand(fate *keptFate) {
 	if fate.heard > 0 || !fate.told {
 		return
 	}
 	if fate.restarts < r.publisher.restarts {
-		r.counts.unread.restartsInTheGap++
+		r.counts.unread.note(keptUnreadBy(fate.reason, keptRestartInTheGap), 1)
 	}
+	settled := !slices.ContainsFunc(r.rows(false), func(row record.OutboxRow) bool { return row.ID == fate.row })
 	from := r.treeTopic(fate.sent.topic)
 	for _, ref := range fate.refs {
 		tree := r.treeOf(r.refIssue[ref])
 		if from == nil || tree == from.key {
 			continue
 		}
-		r.counts.unread.moved++
-		switch r.standingOf(ref, tree, fate.row) {
-		case keptConfirmed:
-			r.counts.unread.confirmedThere++
-		case keptSent:
-			r.counts.unread.sentThere++
-		case keptQueuedUnsent:
-			r.counts.unread.queuedThere++
-		}
+		r.counts.unread.note(keptUnreadBy(fate.reason, keptUnreadElsewhere(r.standingOf(ref, tree, fate.row), settled)), 1)
 	}
 }
 
 type keptStanding string
 
 const (
-	keptUnheld       keptStanding = "held by no message of its tree"
-	keptQueuedUnsent keptStanding = "queued and not sent"
-	keptSent         keptStanding = "sent and not confirmed"
-	keptConfirmed    keptStanding = "told and confirmed"
+	keptStandsUnheld    keptStanding = "held by nobody"
+	keptStandsQueued    keptStanding = "named by a message that is only queued"
+	keptStandsHeld      keptStanding = "held by a start that is not sent"
+	keptStandsSent      keptStanding = "sent and not confirmed"
+	keptStandsConfirmed keptStanding = "told and confirmed"
+)
+
+var (
+	keptStandingsElsewhere = []keptStanding{keptStandsQueued, keptStandsHeld, keptStandsSent, keptStandsConfirmed}
+	keptUnreadReasons      = []string{listenerwire.ReasonExpired, listenerwire.ReasonRecipientRefused}
 )
 
 func (r *keptRun) standingOf(ref, tree string, besides int64) keptStanding {
-	if slices.ContainsFunc(r.told[ref], func(telling keptTelling) bool { return telling.tree == tree }) {
+	holder := r.holderOf(ref)
+	switch {
+	case slices.ContainsFunc(r.told[ref], func(telling keptTelling) bool { return telling.tree == tree }):
 		if own := r.treeRow(tree); own != nil && r.awaitingConfirmation(own) && r.namesKeptDecisions(own) {
-			return keptSent
+			return keptStandsSent
 		}
-		return keptConfirmed
+		return keptStandsConfirmed
+	case holder.claim != "":
+		return keptStandsHeld
+	case holder.row != 0 && holder.row != besides:
+		return keptStandsQueued
+	default:
+		return keptStandsUnheld
 	}
-	if row := r.keptRowOf(ref); row != "" && row != fmt.Sprintf(keptRowForm, besides, "", "") && row != fmt.Sprintf(keptRowForm, 0, "", "") {
-		return keptQueuedUnsent
-	}
-	return keptUnheld
 }
 
-const keptRowForm = "claimed by row %d, held by %q for %q"
+type keptHolder struct {
+	kept            bool
+	row             int64
+	claim, delivery string
+}
 
-func (r *keptRun) keptRowOf(ref string) string {
-	var row int64
-	var claimer, delivery string
+func (r *keptRun) holderOf(ref string) keptHolder {
+	holder := keptHolder{kept: true}
 	err := r.pool.QueryRow(r.ctx, `select coalesce(claimed_by, 0), coalesce(held_by_claim, ''), coalesce(held_by_delivery, '')
-		from parked_decisions where ref = $1`, ref).Scan(&row, &claimer, &delivery)
+		from parked_decisions where ref = $1`, ref).Scan(&holder.row, &holder.claim, &holder.delivery)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return ""
+		return keptHolder{}
 	}
 	if err != nil {
 		r.fatalf("read who holds %s: %v", ref, err)
 	}
-	return fmt.Sprintf(keptRowForm, row, claimer, delivery)
+	return holder
 }
 
 func (r *keptRun) startLaterFor(fate *keptFate) {
@@ -327,7 +338,7 @@ func (r *keptRun) readStored(fate *keptFate) {
 	r.publisher.mu.Lock()
 	fate.state = keptRead
 	r.publisher.mu.Unlock()
-	r.counts.unread.readAfterStored++
+	r.counts.unread.note(keptReadAfterStored, 1)
 	r.startLaterFor(fate)
 	r.tracef("read-stored row %d: the suspended architect came back and read it, and the daemon hears nothing of it", fate.row)
 }

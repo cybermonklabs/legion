@@ -600,7 +600,7 @@ func TestKeptDecisionsReachTheCurrentArchitectOnce(t *testing.T) {
 	t.Parallel()
 	steps := keptPropertyEnv(t, "LEGION_KEPT_PROPERTY_STEPS", keptPropertySteps)
 	var mu sync.Mutex
-	var all keptCounts
+	var all, handedOver, reached keptCounts
 	var seeds, failedSeeds int
 	var modeSeeds [keptModes]int
 	t.Run("seeds", func(t *testing.T) {
@@ -628,9 +628,19 @@ func TestKeptDecisionsReachTheCurrentArchitectOnce(t *testing.T) {
 			})
 		}
 	})
+	t.Run("hand-overs", func(t *testing.T) {
+		driveKeptUnreadHandOvers(t, func(counts keptCounts) {
+			mu.Lock()
+			defer mu.Unlock()
+			handedOver.add(counts)
+		})
+	})
 	t.Logf("%d seeds of %d steps: %s", seeds, steps, all)
-	if none := all.unreached(); len(none) > 0 && seeds == keptPropertyRuns && steps == keptPropertySteps {
-		t.Errorf("the %d seeds reached no case of %q, so they say nothing about it", seeds, none)
+	t.Logf("the hand-overs before an unread end: %s", handedOver.unread)
+	reached.add(all)
+	reached.add(handedOver)
+	if none := reached.unreached(); len(none) > 0 && seeds == keptPropertyRuns && steps == keptPropertySteps && !t.Failed() {
+		t.Errorf("the %d seeds and the hand-overs reached none of %q, so they say nothing about it", seeds, none)
 	}
 	t.Logf("%d of %d seeds reached a failed architect claim; seeds whose catch-ups met each listener mode: "+
 		"%d delivered, %d no-holder, %d refused, %d receipt-timeout, %d denied, %d delivery-failed",
@@ -1291,10 +1301,14 @@ func (r *keptRun) pullRequestOpen(key string) bool {
 func (r *keptRun) handOverChild() { r.handOverMember(r.child, keptRoot, true) }
 
 func (r *keptRun) handOverChildWithoutItsRun() {
+	r.blockTheChildsRun()
+	r.handOverMember(r.child, keptRoot, false)
+}
+
+func (r *keptRun) blockTheChildsRun() {
 	r.child.issue.Phase = phase.Admitted
 	r.putIssue(r.child.issue)
 	r.mirror(keptChild, "in_progress", r.child.issue.LastDispatchSeq, keptBlocker)
-	r.handOverMember(r.child, keptRoot, false)
 }
 
 func (r *keptRun) handOverGrandchild() { r.handOverMember(r.grandchild, keptChild, true) }
