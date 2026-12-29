@@ -22,11 +22,13 @@ export interface PanelKept {
 export type PanelTakeOver = PanelAsk | PanelKept;
 
 export interface PanelState {
+  readonly generation: number;
+  readonly open: boolean;
   readonly taking: PanelTakeOver | undefined;
   readonly width: PanelWidth;
 }
 
-const CLOSED: PanelState = { taking: undefined, width: "side" };
+const CLOSED: PanelState = { generation: 0, open: false, taking: undefined, width: "side" };
 
 let state: PanelState = CLOSED;
 
@@ -47,7 +49,7 @@ export function panelState(): PanelState {
 }
 
 export function panelOpen(): boolean {
-  return state.taking !== undefined;
+  return state.open;
 }
 
 export function askInPanel({
@@ -59,15 +61,23 @@ export function askInPanel({
   readonly line: RunLine;
   readonly words: string;
 }): void {
-  told({ ...state, taking: { context, key: newSendKey(), kind: "ask", line, words } });
+  told({
+    ...state,
+    open: true,
+    taking: { context, key: newSendKey(), kind: "ask", line, words },
+  });
 }
 
 export function keepAtSide(run: KeptRun): void {
-  told({ ...state, taking: { key: newSendKey(), kind: "run", run } });
+  told({ ...state, open: true, taking: { key: newSendKey(), kind: "run", run } });
+}
+
+export function newConversation(): void {
+  told({ ...state, generation: state.generation + 1, open: true, taking: undefined });
 }
 
 export function closePanel(): void {
-  told({ ...state, taking: undefined });
+  told({ ...state, open: false, taking: undefined });
 }
 
 export function widenPanel(): void {

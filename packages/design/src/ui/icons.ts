@@ -36,6 +36,9 @@ export const ICONS = {
     "M13 8A2 2 0 0 1 11 10 2 2 0 0 1 9 8 2 2 0 0 1 11 6 2 2 0 0 1 13 8z",
     "M9 12A2 2 0 0 1 7 14 2 2 0 0 1 5 12 2 2 0 0 1 7 10 2 2 0 0 1 9 12z",
   ],
+  close: ["m4.5 4.5 7 7M11.5 4.5l-7 7"],
+  widen: ["M9.5 2.5h4v4M13.5 2.5 9 7M6.5 13.5h-4v-4M2.5 13.5 7 9"],
+  dock: ["M2.5 3.5h11v9h-11zM9.5 3.5v9"],
 } as const satisfies Readonly<Record<string, readonly string[]>>;
 
 export type IconName = keyof typeof ICONS;

@@ -69,6 +69,7 @@ export interface PlanBarInput {
   readonly asks: boolean;
   readonly canChange: boolean;
   readonly context: RunContext;
+  readonly followsPage?: boolean;
   readonly inputRef: RefObject<HTMLTextAreaElement | null>;
   readonly keyOrTitle: boolean;
   readonly login: string | undefined;
@@ -153,6 +154,8 @@ const ACTION_LABELS: Readonly<Record<NonNullable<EndAction>, string>> = {
 };
 
 const NO_RUNS: readonly StoredRun[] = [];
+
+const NO_ITEMS: readonly string[] = [];
 
 const PLAN_MOVED = "The plan changed before your approval, and nothing was approved";
 
@@ -261,6 +264,7 @@ function restingModel(
     ended: live.ended,
     failure: undefined,
     hint: undefined,
+    items: run?.issues ?? NO_ITEMS,
     noteAction: undefined,
     lost: live.lost,
     note: local.note,
@@ -553,7 +557,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     next(
       {
         choices: carryable(),
-        context: shown.context,
+        context: input.followsPage === true ? input.context : shown.context,
         continues: gone ? undefined : shown.id,
         line: "do",
         turns,
@@ -806,6 +810,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
         ? WORDS_WAIT_WHILE_LANDING
         : WORDS_WAIT_WHILE_BUSY
       : undefined,
+    items: run?.issues ?? NO_ITEMS,
     noteAction:
       local.stuck === "new"
         ? {
