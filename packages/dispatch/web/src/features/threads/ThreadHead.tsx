@@ -120,7 +120,12 @@ export function ThreadHead({
           priority:
             issue === undefined || shownPriority === undefined
               ? undefined
-              : { chevron: true, disabled: issueClosed, issueKey: issue.key, priority: shownPriority },
+              : {
+                  chevron: true,
+                  disabled: issueClosed,
+                  issueKey: issue.key,
+                  priority: shownPriority,
+                },
           word: ask === undefined ? undefined : askUrgency(ask.urgency),
         },
       }}
