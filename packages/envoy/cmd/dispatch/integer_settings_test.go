@@ -18,6 +18,13 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
+type integerSettingCase struct {
+	beside map[string]string
+	digits string
+}
+
+var taggedIntegerSettingCases = map[string]integerSettingCase{}
+
 // Each integer setting of the server and its subcommands refuses a leading plus where the boot
 // reads it, with the one refusal of the one integer parser: NAME="+…" (expected …), in the words
 // of its row. Most cases start the server in the mode that reads the setting;
@@ -98,12 +105,6 @@ func TestEachIntegerSettingRefusesALeadingPlus(t *testing.T) {
 				t.Errorf("redeliver-webhooks with %s=+1: exit %d, stdout %q; want 1 and a refusal holding %s", bus.ReplicasEnvVar, code, stdout, refusal(bus.ReplicasEnvVar, "+1"))
 			}
 		},
-		"DISPATCH_TEST_HNSW_FREEZE_THRESHOLD": func(t *testing.T) {
-			startsThenRefusesThePlus(t, signInEnvironment(map[string]string{"DISPATCH_TEST_HOOKS": "1"}), "DISPATCH_TEST_HNSW_FREEZE_THRESHOLD", "150000000")
-		},
-		"DISPATCH_TEST_POOL_BUDGET": func(t *testing.T) {
-			startsThenRefusesThePlus(t, signInEnvironment(map[string]string{"DISPATCH_TEST_HOOKS": "1"}), "DISPATCH_TEST_POOL_BUDGET", strconv.Itoa(store.MinBudget()))
-		},
 		"DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND": func(t *testing.T) {
 			startsThenRefusesThePlus(t, signInEnvironment(nil), "DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND", "2097152")
 		},
@@ -112,12 +113,6 @@ func TestEachIntegerSettingRefusesALeadingPlus(t *testing.T) {
 		},
 		"DISPATCH_COMMAND_BAR_MODEL_TOKENS_PER_MINUTE": func(t *testing.T) {
 			startsThenRefusesThePlus(t, signInEnvironment(anthropicGroup(commandBarModel, nil)), commandBarModel+"TOKENS_PER_MINUTE", "40000")
-		},
-		"DISPATCH_TEST_MODELS_AZURE_TOKENS_PER_MINUTE": func(t *testing.T) {
-			startsThenRefusesThePlus(t, signInEnvironment(testModelsEnv(nil)), "DISPATCH_TEST_MODELS_AZURE_TOKENS_PER_MINUTE", "60000")
-		},
-		"DISPATCH_TEST_MODELS_ANTHROPIC_TOKENS_PER_MINUTE": func(t *testing.T) {
-			startsThenRefusesThePlus(t, signInEnvironment(testModelsEnv(nil)), "DISPATCH_TEST_MODELS_ANTHROPIC_TOKENS_PER_MINUTE", "40000")
 		},
 		"DISPATCH_CANCEL_APP_ID": func(t *testing.T) {
 			_, pem := githubtest.Key(t)
@@ -162,6 +157,11 @@ func TestEachIntegerSettingRefusesALeadingPlus(t *testing.T) {
 	for _, pool := range poolSizeFields {
 		cases[pool.setting] = func(t *testing.T) {
 			startsThenRefusesThePlus(t, signInEnvironment(nil), pool.setting, "81")
+		}
+	}
+	for name, tagged := range taggedIntegerSettingCases {
+		cases[name] = func(t *testing.T) {
+			startsThenRefusesThePlus(t, signInEnvironment(tagged.beside), name, tagged.digits)
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(cases)) {

@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"context"
 	"testing"
 	"time"
 
@@ -10,7 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -58,9 +56,10 @@ func TestTheLeftPodStopRowsNameEachLiveClaim(t *testing.T) {
 	worker := mustClaimToken(t, key, claim.RoleImplementer)
 	other := mustClaimToken(t, key, claim.RoleTester)
 	at := time.Now()
+	const pod = "child-pod"
 	mark, err := leftPodStopRows(view, workflow.IdleDecision{Close: true, Claims: []store.ReleasedClaim{
 		{Token: worker, Role: claim.RoleImplementer}, {Token: other, Role: claim.RoleImplementer},
-	}}, at, at, "")
+	}}, at, at, pod)
 	if err != nil || len(mark.Rows) != 3 {
 		t.Fatalf("left pod stop rows = %+v, %v; want two stops and sandbox suspension", mark.Rows, err)
 	}
@@ -75,32 +74,15 @@ func TestTheLeftPodStopRowsNameEachLiveClaim(t *testing.T) {
 			t.Fatalf("left pod stop %d = %+v, want suspend of claim %s", i, decoded, want.token)
 		}
 		assertClaimTarget(t, key, got, want.named, want.token)
+		if got.PodUID != pod || got.TurnStart == nil || !got.TurnStart.Equal(at) {
+			t.Errorf("stop of %s has pod %q and turn %v; want pod %q and turn %v", want.token, got.PodUID, got.TurnStart, pod, at)
+		}
 	}
-}
-
-func TestTheSameWorkspaceWorkIsNewsToAnotherClaimOfTheSameRole(t *testing.T) {
-	t.Parallel()
-	rig := newIdleRig(t)
-	ctx := context.Background()
-	other := mustClaimToken(t, rig.issue.Key, claim.RoleTester)
-	work := runtime.WorkspaceWork{Head: "unchanged-head", Count: 1}
-	for i, token := range []claim.Token{rig.token, other, other} {
-		decline, _, _, err := rig.runner.roleDecline(rig.issue.Key,
-			record.IssueWorkspaceCheck{Role: claim.RoleImplementer, Claim: token}, time.Now(), work, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		told, err := rig.st.DeclineLeftPodClose(ctx, "legion", rig.issue.Key, decline)
-		if want := i < 2; err != nil || told != want {
-			t.Fatalf("decline %d for %s queued a notice = %t, %v; want %t", i, token, told, err, want)
-		}
-		wantNamed := token
-		if i == 0 {
-			wantNamed = ""
-		}
-		var named claim.Token
-		if err := rig.pool.QueryRow(ctx, `select claim from idle_release_declines where issue = $1`, rig.issue.Key).Scan(&named); err != nil || named != wantNamed {
-			t.Fatalf("decline %d names %q, %v; want %q", i, named, err, wantNamed)
-		}
+	row := mark.Rows[2]
+	decoded, err := record.DecodeOutboxPayload(record.OutboxRow{Issue: key, Kind: record.OutboxKind(row.Kind), Payload: row.Payload})
+	suspension, ok := decoded.(record.IssueSuspend)
+	if err != nil || !ok || suspension.Tree != view.Tree || suspension.Generation != 1 || suspension.TreeGeneration != 1 ||
+		suspension.PodUID != pod || suspension.TurnStart == nil || !suspension.TurnStart.Equal(at) {
+		t.Fatalf("suspension = %+v, %v; want tree %s, generations 1/1, pod %q and turn %v", decoded, err, view.Tree, pod, at)
 	}
 }

@@ -7,8 +7,10 @@ import (
 	"log/slog"
 	"net"
 	"os"
+	"os/signal"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
@@ -43,18 +45,16 @@ func (state *startupState) listenWhileStarting() {
 	if !state.boot.MigrateStep {
 		return
 	}
-	listener, err := listenDispatch(state.boot)
+	listener, err := state.listen()
 	if err != nil {
 		slog.Error("dispatch: listen", "addr", state.boot.ListenAddr, "error", err)
-		os.Exit(1)
+		state.exit(1)
 	}
 	state.listener = listener
 	state.gate = newReadinessGate(state.met.Handler())
 	state.observer = accesslog.NewObserver(state.met, nil)
 	state.server = newHTTPServer(state.gate, time.Now, state.observer)
-	if state.boot.TestHooksEnabled {
-		state.server.Handler = accesslog.RecordRequestStart(state.server.Handler)
-	}
+	state.server.Handler = recordRequestStarts(state.server.Handler)
 	state.serveErr = startServing(state.cancel, state.server, listener)
 }
 
@@ -76,9 +76,9 @@ func (state *startupState) exitBoot() {
 	state.accessLines.Close(accessDrainBound)
 	if state.boot.MigrateStep && state.signals.Err() != nil {
 		slog.Info("dispatch: stopped before opening application routes")
-		os.Exit(0)
+		state.exit(0)
 	}
-	os.Exit(1)
+	state.exit(1)
 }
 
 func (state *startupState) registerBeforeLoops() bool {
@@ -129,9 +129,8 @@ func (state *startupState) prepareServer() {
 	announcer := startup.New(startup.Deps{
 		Pool: database.Pool, Publisher: announcements, Commit: buildCommit, TupleKinds: refs.TupleKinds,
 		MembershipWake: state.wakes.announcerMembership, AnnouncedWake: state.wakes.announcerAnnounced,
-		Lists:                    startup.BuildLists{Emits: model.RecordEventTypes, EmitsFields: model.RecordEventFields},
-		Agreed:                   api.DeliveryRankCutover(api.Deps{Store: database, Events: state.broker}, buildCommit),
-		TestCutoverHoldDirectory: boot.TestCutoverHoldDirectory,
+		Lists:  startup.BuildLists{Emits: model.RecordEventTypes, EmitsFields: model.RecordEventFields},
+		Agreed: api.DeliveryRankCutover(api.Deps{Store: database, Events: state.broker}, buildCommit),
 	})
 
 	routesHandler, background := routes.New(appCtx, app.MountAPI, boot.Roles)
@@ -174,9 +173,7 @@ func (state *startupState) prepareServer() {
 		}
 	}
 	waitFill := func() { waitForJob(fillStopped) }
-	if boot.CoverageStatementTimeout > 0 {
-		embedqueue.ShortenCoverageBoundForTest(boot.CoverageStatementTimeout)
-	}
+	applyCoverageSettings(boot)
 	countsStopped := runner.startTrackedJob(jobSearchCoverageCounts, func() {
 		embedqueue.RunCounts(ctx, embedqueue.CountsDeps{Store: database, Serving: serving})
 	})
@@ -239,11 +236,9 @@ func (state *startupState) serve() {
 		issuerHealth, reads)
 	if !boot.MigrateStep {
 		state.server = newHTTPServer(handler, time.Now, accesslog.NewObserver(met, mountedMethods()))
-		if boot.TestHooksEnabled {
-			state.server.Handler = accesslog.RecordRequestStart(state.server.Handler)
-		}
+		state.server.Handler = recordRequestStarts(state.server.Handler)
 		var err error
-		if state.listener, err = listenDispatch(boot); err != nil {
+		if state.listener, err = state.listen(); err != nil {
 			slog.Error("dispatch: listen", "addr", boot.ListenAddr, "error", err)
 			exitAfterIntakes()
 		}
@@ -324,7 +319,7 @@ func (state *startupState) serve() {
 	if err != nil {
 		slog.Error("dispatch: serve", "error", err)
 		state.stopGitHubRate()
-		os.Exit(1)
+		state.exit(1)
 	}
 }
 
@@ -354,11 +349,22 @@ func listenDispatch(boot bootConfig) (net.Listener, error) {
 	return net.Listen("tcp", boot.ListenAddr)
 }
 
+func (state *startupState) listen() (net.Listener, error) {
+	listener, err := listenDispatch(state.boot)
+	if err == nil && state.serveFailure {
+		received := make(chan os.Signal, 1)
+		signal.Notify(received, syscall.SIGUSR2)
+		go func() {
+			<-received
+			_ = listener.Close()
+		}()
+	}
+	return listener, err
+}
+
 const announcerStartLine = "dispatch: starting the build announcer"
 
 const deferredIndexBuildLine = "dispatch: applying the deferred index migrations"
-
-const deferredIndexBuildDoneLine = "dispatch: deferred index migration pass ended"
 
 func (state *startupState) startAnnouncer() {
 	slog.Info(announcerStartLine)
@@ -374,8 +380,6 @@ func (state *startupState) startDeferredIndexMigrations() <-chan struct{} {
 		if err := state.database.MigrateDeferredIndexes(state.ctx); err != nil && state.ctx.Err() == nil {
 			slog.Error("dispatch: apply deferred index migrations", "error", err)
 		}
-		if state.boot.TestHooksEnabled {
-			slog.Info(deferredIndexBuildDoneLine)
-		}
+		logDeferredIndexBuildDone()
 	})
 }

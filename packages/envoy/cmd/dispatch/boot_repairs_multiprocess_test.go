@@ -56,7 +56,7 @@ func TestEachBootRepairResumesOnTheOtherProcessAfterItsHolderIsKilled(t *testing
 			if job.rule != "" {
 				env["DISPATCH_PARENT_STATUS_RULE_PROJECTS"] = job.rule
 				rerun := maps.Clone(env)
-				rerun["DATABASE_URL"], rerun["DISPATCH_TEST_HOOKS"] = dsn, "1"
+				rerun["DATABASE_URL"] = dsn
 				code, out, errOut := runReleaseCommand(t, rerun, "migrate")
 				if code != 0 || !parentStatusRepairFinishedWithoutChanges(out+errOut) {
 					t.Fatalf("migrate: exit %d, want 0 and a complete parent status repair finished record with reopened=0 failed=0:\n%s%s", code, out, errOut)
