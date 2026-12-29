@@ -652,6 +652,12 @@ func (s *server) readCIAtHeads(ctx context.Context, reader *comparisonReader, is
 		}
 		if !compared[key] {
 			s.readListenerCIAt(ctx, &atHeads[index], head, attributed, asked, ciMaps, bridgeSubjects, nil)
+			// The read of the row's own record still schedules that record's repair: no listing of
+			// the head's commit repository asks one for a row keyed under another repository.
+			if open, found := ciOpenRowOf(ciPullsAt(head, attributed), head); found && !reader.readOnly &&
+				ciRowRecordPartial(ctx, s.deps.CIRecords, open, head) {
+				wholeReads = append(wholeReads, delivery.CIWholeRead{Repo: open.Repo, Number: open.Number, SHA: head.HeadSHA})
+			}
 			continue
 		}
 		read := reads[index]
@@ -686,10 +692,7 @@ func (s *server) readCIAtHeads(ctx context.Context, reader *comparisonReader, is
 		if reader.readOnly || s.deps.CIRecords == nil || len(pulls.open) == 0 {
 			continue
 		}
-		open := pulls.open[0]
-		if i := slices.IndexFunc(pulls.open, func(row delivery.AttributedHead) bool { return row.Number == head.Number }); i >= 0 {
-			open = pulls.open[i]
-		}
+		open, _ := ciOpenRowOf(pulls, head)
 		if recordErr == nil && !recorded.Overflowed && ciListsUnheldSuite(read.runs, recorded.HeldSuites) ||
 			ciRowRecordPartial(ctx, s.deps.CIRecords, open, head) {
 			wholeReads = append(wholeReads, delivery.CIWholeRead{Repo: open.Repo, Number: open.Number, SHA: head.HeadSHA})
@@ -697,6 +700,19 @@ func (s *server) readCIAtHeads(ctx context.Context, reader *comparisonReader, is
 	}
 	reader.wholeReads = wholeReads
 	return atHeads, nil
+}
+
+// ciOpenRowOf is the open pull request row of head whose whole-read request a read asks or
+// clears: the row of head's own number where the read holds it, else the first open row.
+func ciOpenRowOf(pulls ciPulls, head delivery.NewestHead) (delivery.AttributedHead, bool) {
+	if len(pulls.open) == 0 {
+		return delivery.AttributedHead{}, false
+	}
+	open := pulls.open[0]
+	if i := slices.IndexFunc(pulls.open, func(row delivery.AttributedHead) bool { return row.Number == head.Number }); i >= 0 {
+		open = pulls.open[i]
+	}
+	return open, true
 }
 
 // ciRowRecordPartial says whether open's row, keyed under another repository than head's commit
