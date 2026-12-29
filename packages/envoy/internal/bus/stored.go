@@ -633,7 +633,8 @@ func cutLast(subject string) (before, after string, found bool) {
 // One place is one request on the server: a read is sent once, since the server can still work on a request whose
 // answer nobody waits for any more, and a second one would take a second worker.
 // ReadSequencePresence takes no place. Dispatch calls it too and never calls ResumeStoredReads, so one read without an
-// answer would hold all its later ones.
+// answer would hold all its later ones. StoredCopyAt takes none either: a request waits for it, so a read of others
+// that got no answer must not hold it, and it asks again each second.
 const StoredReadsAtOnce = 4
 
 // storedReadStep is the time from the start of one read by number to the start of the next, so a client starts at most
@@ -662,6 +663,38 @@ func (c *Client) StoredMessageAt(ctx context.Context, seq uint64) (StoredMessage
 		return StoredMessage{}, otherSequence(seq, message.Sequence)
 	}
 	return message.stored(), nil
+}
+
+// StoredCopyAt reads the message at stream sequence seq, on whatever subject it lies, for a caller
+// that was told of that message. The read names the sequence alone, so the server searches nothing for
+// it. A server that finds none can be one that no longer leads the stream, so a miss asks the leader
+// how far the stream reaches and reads once more: nats.ErrMsgNotFound then says that the server finds
+// no message there, since it left the stream or cannot be read, and ErrStreamWentBack that the stream
+// ends before seq.
+func (c *Client) StoredCopyAt(ctx context.Context, seq uint64) (StoredMessage, error) {
+	read := func() (StoredMessage, error) {
+		return c.storedMessage(ctx, struct {
+			Seq uint64 `json:"seq"`
+		}{Seq: seq}, leaderReadTry)
+	}
+	stored, err := read()
+	if errors.Is(err, nats.ErrMsgNotFound) {
+		info, infoErr := c.leaderStreamInfo(ctx, "info", struct{}{})
+		switch {
+		case infoErr != nil:
+			return StoredMessage{}, infoErr
+		case info.State.LastSeq < seq:
+			return StoredMessage{}, fmt.Errorf("%w: %s ends at %d, before %d", ErrStreamWentBack, Stream, info.State.LastSeq, seq)
+		}
+		stored, err = read()
+	}
+	if err != nil {
+		return StoredMessage{}, err
+	}
+	if stored.Sequence != seq {
+		return StoredMessage{}, otherSequence(seq, stored.Sequence)
+	}
+	return stored, nil
 }
 
 // StoredMessageExists reports whether the notification stream answers with the message at stream
