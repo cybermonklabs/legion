@@ -1,0 +1,5 @@
+kind: Fixed
+body: The repair of an owner's vectors in `meaning_vectors` no longer deletes the vector of a source that another transaction restores together with its vector at that moment. It leaves an owner that is being written for a later pass.
+time: 2026-12-29T16:15:00Z
+custom:
+  Issue: vector-owner-repair
