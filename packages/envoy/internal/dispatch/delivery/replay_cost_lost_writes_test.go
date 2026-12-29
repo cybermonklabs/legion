@@ -369,13 +369,12 @@ func TestAJobEventOfARunTrackedAfterItReadsTheRunsJobsOnItsRepeat(t *testing.T) 
 }
 
 // A pull-request checks run whose completed delivery GitHub lost. Its in-progress delivery, handled
-// while GitHub answers the run unfinished, writes the run's row and owes no jobs read while that row
-// stays unfinished. The checks reconcile then stores the run completed with its conclusion, and
-// GitHub answers the run's jobs 404, so the reconcile marks them unfetchable
-// (MarkRunJobsUnfetchable) and its later passes skip them (ListRunIDsSkippingJobs). Once the jobs
-// endpoint answers again, a repeat of the in-progress delivery reads the run and its jobs, once
-// each, stores the jobs and clears the mark, as main's repeat does. A further repeat asks GitHub
-// nothing.
+// while GitHub answers the run unfinished, writes the run's row unfinished and no jobs. The checks
+// reconcile then stores the run completed with its conclusion, and GitHub answers the run's jobs
+// 404, so the reconcile marks them unfetchable (MarkRunJobsUnfetchable) and its later passes skip
+// them (ListRunIDsSkippingJobs). Once the jobs endpoint answers again, a repeat of the in-progress
+// delivery reads the run and its jobs, once each, stores the jobs and clears the mark, as main's
+// repeat does. A further repeat asks GitHub nothing.
 //
 // A release whose delivery recorded that GitHub answered the run unfinished (run_unfinished)
 // fails it: its repeat reads nothing, and the run keeps no jobs and the mark.
@@ -419,10 +418,9 @@ func TestARepeatedChecksDeliveryReadsTheJobsOfARunTheReconcileCompleted(t *testi
 
 // A pull-request checks run stored completed with its conclusion and no jobs. A new delivery of
 // the run, which GitHub answers with a stale unfinished run, commits its run receipt (effectRun)
-// while UpsertRun keeps the completed row (runNotOlder). That receipt excuses no jobs read, since
-// the stored row is completed: a repeat of the delivery, once GitHub answers the run completed,
-// reads the run and its jobs, once each, and stores the jobs, as main's repeat does. A further
-// repeat asks GitHub nothing.
+// while UpsertRun keeps the completed row (runNotOlder). That receipt excuses no jobs read: a
+// repeat of the delivery, once GitHub answers the run completed, reads the run and its jobs, once
+// each, and stores the jobs, as main's repeat does. A further repeat asks GitHub nothing.
 //
 // A release whose delivery recorded that GitHub answered the run unfinished (run_unfinished)
 // fails it: its repeat reads nothing, and the run keeps no jobs.

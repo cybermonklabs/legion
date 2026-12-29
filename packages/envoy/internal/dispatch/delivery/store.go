@@ -756,6 +756,27 @@ func storedRunJobs(ctx context.Context, q store.Queryer, repo string, runID int6
 	return run, err
 }
 
+// storedJobHolds is whether the store holds the job of event in run runID of repo at least as far
+// as the event reported it, under the production settings that stand: a row of the job's name that
+// started no earlier than the event's job (any such row when the event gave no start), completed
+// when the event reported the job completed, and no job row of the run whose apply step disagrees
+// with the settings (runJobRowUnderOtherProduction). A read of the run's jobs for the event can
+// then add nothing the event reported. A completed row's conclusion is not asked for: a conclusion
+// outside DeliveryJobConclusions is stored as null (mapJobConclusion), and a new read would store
+// null again.
+func storedJobHolds(ctx context.Context, q store.Queryer, repo string, runID int64, event jobEvent) (bool, error) {
+	var holds bool
+	err := q.QueryRow(ctx, `
+		select exists (select 1 from delivery_run_jobs j
+				where j.repo = $1 and j.run_id = $2 and j.name = $3
+					and ($4::timestamptz is null or j.started_at >= $4::timestamptz)
+					and (not $5::boolean or j.completed_at is not null))
+			and not exists (select 1 from delivery_runs r where r.repo = $1 and r.run_id = $2
+				and exists (`+runJobRowUnderOtherProduction+`))`,
+		repo, runID, event.name, event.started, event.completed).Scan(&holds)
+	return holds, err
+}
+
 func StoredRunAttempt(ctx context.Context, q store.Queryer, repo string, runID int64) (*int, error) {
 	var attempt *int
 	err := q.QueryRow(ctx, `select run_attempt from delivery_runs where repo = $1 and run_id = $2`, repo, runID).Scan(&attempt)

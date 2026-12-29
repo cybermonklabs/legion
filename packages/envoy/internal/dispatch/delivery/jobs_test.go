@@ -772,9 +772,10 @@ func TestAJobEventHandledAfterTheIntakeStoppedIsHandedBackToTheNextHolderAtOnce(
 	}
 }
 
-// A job event claims its receipt only once the read it scheduled stored the run's jobs: an event
-// whose holder stopped before its read ran, and one whose read failed, claim none, and a repeat
-// of each reads the run's jobs; once a read stored them, a repeat of the event schedules nothing.
+// A job event claims its receipt only once the read it scheduled stored the run's jobs, its job
+// among them: an event whose holder stopped before its read ran, and one whose read failed, claim
+// none, and a repeat of each reads the run's jobs; once a read stored them, a repeat of the event
+// schedules nothing.
 func TestAJobEventClaimsItsReceiptOnlyOnceItsReadStoredTheJobs(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -890,7 +891,8 @@ func TestJobEventsTheReleaseBeforeHandledCostOneJobsReadPerRunOnTheirFirstReplay
 }
 
 // A job event whose read stored a jobs listing short of GitHub's total (not whole) claims no
-// receipt, so a repeat of it reads the jobs again; a whole listing then claims it.
+// receipt, though the listing holds the event's job, so a repeat of it reads the jobs again; a
+// whole listing then claims it.
 func TestAJobEventWhoseJobsListingWasShortClaimsNoReceipt(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -906,6 +908,7 @@ func TestAJobEventWhoseJobsListingWasShortClaimsNoReceipt(t *testing.T) {
 		}
 		mustEncode(t, w, map[string]any{"total_count": 3, "jobs": []map[string]any{
 			{"name": "build", "started_at": "2026-09-03T12:00:00Z", "completed_at": "2026-09-03T12:04:00Z", "conclusion": "success"},
+			{"name": "widgets-release / widgets-release", "started_at": "2026-09-03T12:05:00Z", "completed_at": "2026-09-03T12:09:00Z", "conclusion": "success"},
 		}})
 		return true
 	}
