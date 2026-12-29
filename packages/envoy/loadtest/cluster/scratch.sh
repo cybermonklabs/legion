@@ -518,7 +518,7 @@ step_job_files() {
   local name=$1
   shift
   # shellcheck disable=SC2016
-  runner_exec -t "$STEP_FILES_SECONDS" sh -c 'cd "/work/steps/$1" || exit 1; run=$2; shift 2; exec /work/loadgen job-files -step . -run "$run" "$@"' sh "$name" "${RUN_NAME:-$RUN}" "$@" ||
+  runner_exec -t "$STEP_FILES_SECONDS" sh -c 'cd "/work/steps/$1" || exit 1; run=$2; shift 2; exec /work/loadgen job-files -step . -run "$run" "$@"' sh "$name" "${RUN_NAME:-$RUN}" "$@" | job_log_keep ||
     die "$CMD: loadgen job-files of $* in the step $name failed; they did not reach the Job's log"
 }
 

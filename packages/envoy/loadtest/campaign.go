@@ -1279,6 +1279,9 @@ func (c *campaign) run(ctx context.Context) error {
 	if err := c.swapDryRunEnd(); err != nil {
 		return err
 	}
+	if err := c.restartsDryRunEnd(); err != nil {
+		return err
+	}
 	if c.st.CheckFault != "" {
 		return errors.New(c.st.CheckFault)
 	}
@@ -2889,7 +2892,7 @@ func (c *campaign) drive(ctx context.Context, jobs []*campaignJob, places int, d
 						return err
 					}
 				}
-				if j.Fetched && j.Judged && j.State == jobSucceeded {
+				if j.Judged {
 					if err := c.recordRun(j); err != nil {
 						return err
 					}
@@ -4304,6 +4307,8 @@ func (c *campaign) fetch(ctx context.Context, j *campaignJob) error {
 	_, statErr := os.Stat(filepath.Join(j.Dir, campaignLastFile[j.Role]))
 	j.Reads++
 	switch {
+	case err != nil && j.State == jobFailed && j.Role == campaignRoleShape && j.Reads < campaignFetchReads:
+		c.say("the failed run %s (%s): its files are not whole in its log at read %d of %d: %v", j.Name, j.what(), j.Reads, campaignFetchReads, err)
 	case j.State == jobFailed || j.Role == campaignRoleRecall || j.Role == campaignRoleDelete:
 		j.Fetched = true
 		if err != nil {
@@ -4312,8 +4317,11 @@ func (c *campaign) fetch(ctx context.Context, j *campaignJob) error {
 		if _, err := os.Stat(filepath.Join(j.Dir, campaignMeasuredFile)); err == nil && j.Role == campaignRoleShape {
 			j.Measured = true
 		}
-	case err == nil && statErr == nil:
+	case (err == nil || onlyHandedOverLacks(err)) && statErr == nil:
 		j.Fetched = true
+		if err != nil {
+			c.say("the run %s (%s) goes on without what it handed over beside its steps' own files: %v", j.Name, j.what(), err)
+		}
 		if _, err := os.Stat(filepath.Join(j.Dir, campaignMeasuredFile)); err == nil && j.Role == campaignRoleShape {
 			j.Measured = true
 		}
@@ -6836,6 +6844,7 @@ func (c *campaign) writeResults() error {
 	}
 	b.WriteString(c.recallStorageText())
 	b.WriteString(c.recordsText())
+	b.WriteString(c.runFilesText())
 	b.WriteString("\n## Dumps and copies\n\n| Dump | Snapshot | Copy | Instance | Job | Steps | Recall check |\n| ---: | --- | --- | --- | --- | --- | --- |\n")
 	for _, d := range c.st.Dumps {
 		for _, cp := range d.Copies {
@@ -7456,9 +7465,10 @@ carry. In order:
      its dry-run-check.json written whether or not the check passed.
      Each running run's files are read each -poll (job-files-fetch) until its measured step's have
      come, run-measured.json last of them; once a Job ended, its files, read again each poll until
-     its last file came (at most 10 reads). A run's verdict is taken once its measured step ended
-     and its copy's check has an outcome (the base's control waits for none), its later steps going
-     on; a Job that ends after its measured step keeps its verdict and is given to shapes-report
+     its last file came (at most 10 reads), a failed run's until each of its files is whole (at
+     most 10 reads, after which the campaign goes on). A run's verdict is taken once its measured
+     step ended and its copy's check has an outcome (the base's control waits for none), its later
+     steps going on; a Job that ends after its measured step keeps its verdict and is given to shapes-report
      with -job-ended, counting toward no stop. No wave waits for another run's verdict: each
      verdict is judged as it comes and the decision taken then, the runs under way going on. In
      the pod: judge -job where the run replayed, held to the shape's disk limits from the table
@@ -7523,8 +7533,9 @@ carry. In order:
      read. Once the campaign ends, named or stopped, instances-after.json: the Cloud SQL instances whose
      name starts with -instance-prefix, from the Admin API as the pod's identity reads them. The
      result: shapes-result.md (each run's verdict, its Job, fleet and copy, the stops, the
-     estimate, each copy's steps and shapes-report's SHAPES.md), post-database.md (the named shape
-     and the table) and post-storage.md (the storage variants' rows and the runs at the named shape
+     estimate, each run's files that it did not keep, missing or not applicable and why, each
+     copy's steps and shapes-report's SHAPES.md), post-database.md (the named shape and the table)
+     and post-storage.md (the storage variants' rows and the runs at the named shape
      with their controls), written after each report; posting them is the operator's. At the end the
      records' pod is deleted and their claim kept, which recall-dispose needs while an attempt's
      claim is retained; instances-after.json and shapes-result.md name it as left, with why and the
