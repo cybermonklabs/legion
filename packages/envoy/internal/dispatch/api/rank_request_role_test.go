@@ -137,19 +137,37 @@ func TestTheRankOrderReadCountsAnIssueThatItsReaderDoesNotSee(t *testing.T) {
 func TestARankOrderReadHoldsItsProjectToTheGrantsOfItsOwnSnapshot(t *testing.T) {
 	t.Parallel()
 	const path = "/api/v2/projects/" + privateTestProject + "/rank-order"
-	for _, login := range []string{"the server's login", "a request"} {
-		t.Run(login, func(t *testing.T) {
+	for _, test := range []struct {
+		login       string
+		neverSigned bool
+	}{
+		{"the server's login", false}, {"a request", false},
+		{"the server's login", true}, {"a request", true},
+	} {
+		name := test.login + " for a member"
+		if test.neverSigned {
+			name = test.login + " for the token of a person who never signed in"
+		}
+		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			hook := &afterTheViewerRead{}
 			rig := newPrivateProjectRig(t, testServerOptions{tracer: hook})
-			seedSnapshotReader(t, rig.database)
+			token := ""
+			if test.neverSigned {
+				token = personalTokenOwnedBy(t, rig.database, snapshotReader, model.ScopePerson)
+			} else {
+				seedSnapshotReader(t, rig.database)
+			}
 			key := rig.issue(t, privateTestProject, "In the order that the reader loses", nil)
 			seedExec(t, rig.database, "an issue to do", `update issues set status = 'todo' where key = $1`, key)
 			handler := rig.handler
-			if login == "a request" {
+			if test.login == "a request" {
 				handler = routesOnRequests(t, rig.database, rig.served, "GET /api/v2/projects/{key}/rank-order")
 			}
 			read := func(reader string) *httptest.ResponseRecorder {
+				if reader == snapshotReader && test.neverSigned {
+					return tokenRequest(t, handler, http.MethodGet, path, nil, token, "")
+				}
 				return dispatchRequest(t, handler, http.MethodGet, path, nil, reader)
 			}
 			requireOrder := func(reader string) {
