@@ -6,9 +6,8 @@ import (
 	"strings"
 )
 
-// RoleClaimRequest asks for a role. An empty PreviousSessionID and a nil IfEpoch are absent fields.
-// IfEpoch, the epoch that the caller saw, is a hard claim's alone. It is a pointer so that an epoch
-// which the caller failed to read is refused, and never sent as a claim with no condition.
+// RoleClaimRequest asks for a role. An empty PreviousSessionID is an absent field. IfEpoch, the epoch that
+// the caller saw, is a hard claim's alone: nil is a claim with no condition, and 0 is refused.
 type RoleClaimRequest struct {
 	Role              string
 	Project           string
@@ -96,7 +95,8 @@ type RoleEndAnswer struct {
 	RetryAfterMs uint64
 }
 
-// RoleHoldersRequest reads every role with its holder. After is empty for the first page, else the Next
+// RoleHoldersRequest reads the held roles of the groups that the service serves, and those alone: the
+// listener lists the roles of its own groups. After is empty for the first page, else the Next
 // of the page before.
 type RoleHoldersRequest struct {
 	After string
@@ -111,8 +111,8 @@ type RoleHeldBy struct {
 
 // RoleHoldersAnswer answers a read of the holders: RoleHoldersResultPage with Holders, in the order of
 // their projects and then of their roles, by their bytes, and with Next, empty on the last page, or
-// RoleHoldersResultUnavailable with RetryAfterMs. ListenerServesAll is false from the first moment of a
-// move of a group.
+// RoleHoldersResultUnavailable with RetryAfterMs. ListenerServesAll is true
+// while the listener serves both groups, and false from the first moment of a move of either.
 type RoleHoldersAnswer struct {
 	Result            string
 	Next              string
@@ -121,11 +121,11 @@ type RoleHoldersAnswer struct {
 	RetryAfterMs      uint64
 }
 
-func roleCall() *markObject {
-	return newMarkObject().number("protocol", RoleCallProtocol)
+func roleCall() *jsonObject {
+	return newJSONObject().number("protocol", RoleCallProtocol)
 }
 
-func roleCallAnswer(result string, retryAfterMs uint64) *markObject {
+func roleCallAnswer(result string, retryAfterMs uint64) *jsonObject {
 	o := roleCall().text("result", result)
 	if result == RoleEndResultUnavailable {
 		o.number("retry_after_ms", retryAfterMs)
@@ -133,11 +133,11 @@ func roleCallAnswer(result string, retryAfterMs uint64) *markObject {
 	return o
 }
 
-func heldRoleCall(h HeldRole) *markObject {
+func heldRoleCall(h HeldRole) *jsonObject {
 	return roleCall().text("role", h.Role).text("project", h.Project).number("holder_epoch", h.HolderEpoch)
 }
 
-func roleReceiptCall(r RoleReceiptRequest) *markObject {
+func roleReceiptCall(r RoleReceiptRequest) *jsonObject {
 	return heldRoleCall(r.HeldRole).text("copy", r.Copy).number("seq", r.Seq)
 }
 
@@ -285,7 +285,7 @@ func (r *recordReader) roleCopy() RoleMailCopy {
 }
 
 func (c RoleMailCopy) json() []byte {
-	return newMarkObject().text("copy", c.Copy).number("seq", c.Seq).number("first_at", c.FirstAt).
+	return newJSONObject().text("copy", c.Copy).number("seq", c.Seq).number("first_at", c.FirstAt).
 		boolean("repeat", c.Repeat).text("publication_digest", c.PublicationDigest).
 		text("origin_subject", c.OriginSubject).text("origin_project", c.OriginProject).text("body", c.Body).bytes()
 }
@@ -342,7 +342,7 @@ func EncodeRoleCatchupAnswer(a RoleCatchupAnswer) ([]byte, error) {
 		} else {
 			o.number("gap_at", a.GapAt)
 		}
-		o.raw("copies", markList(a.Copies, RoleMailCopy.json))
+		o.raw("copies", jsonList(a.Copies, RoleMailCopy.json))
 	}
 	return checked(o.bytes(), DecodeRoleCatchupAnswer)
 }
@@ -354,10 +354,16 @@ func RolePageTake(copies []RoleMailCopy, maxPayload int) int {
 	copies = copies[:min(len(copies), RolePageMaxCopies)]
 	sizes := make([]int, len(copies))
 	for i, c := range copies {
-		c.Seq, c.FirstAt, c.Repeat = JSONSequenceMax, JSONSequenceMax, false
-		sizes[i] = len(c.json())
+		sizes[i] = RolePageCopyBytes(c)
 	}
 	return pageTake(sizes, RolePageMetadataMaxBytes, maxPayload, len(sizes))
+}
+
+// RolePageCopyBytes is what c takes in a page, at the longest text of its Seq, FirstAt and Repeat. A
+// page has a comma between two copies, and RolePageMetadataMaxBytes beside them at most.
+func RolePageCopyBytes(c RoleMailCopy) int {
+	c.Seq, c.FirstAt, c.Repeat = JSONSequenceMax, JSONSequenceMax, false
+	return len(c.json())
 }
 
 // RoleCopyFitsPage reports whether c fits alone into a page of at most maxPayload bytes.
@@ -386,7 +392,7 @@ func DecodeRoleRefuseRequest(raw []byte) (RoleRefuseRequest, error) {
 
 // EncodeRoleRefuseRequest is the text of c.
 func EncodeRoleRefuseRequest(c RoleRefuseRequest) ([]byte, error) {
-	reason := newMarkObject().text("kind", c.Reason.Kind)
+	reason := newJSONObject().text("kind", c.Reason.Kind)
 	if c.Reason.Case != "" {
 		reason.text("case", c.Reason.Case)
 	}
@@ -425,7 +431,7 @@ func (r *recordReader) roleCursor(key string) string {
 	return r.text(key, SubjectMaxBytes, true)
 }
 
-func (o *markObject) cursor(name, value string) *markObject {
+func (o *jsonObject) cursor(name, value string) *jsonObject {
 	if value == "" {
 		return o.raw(name, []byte("null"))
 	}
@@ -452,7 +458,7 @@ func (r *recordReader) roleHeldBy() RoleHeldBy {
 }
 
 func (h RoleHeldBy) json() []byte {
-	return newMarkObject().text("project", h.Project).text("role", h.Role).text("session", h.Session).
+	return newJSONObject().text("project", h.Project).text("role", h.Role).text("session", h.Session).
 		text("client_instance_id", h.ClientInstanceID).number("holder_epoch", h.HolderEpoch).bytes()
 }
 
@@ -484,7 +490,7 @@ func DecodeRoleHoldersAnswer(raw []byte) (RoleHoldersAnswer, error) {
 func EncodeRoleHoldersAnswer(a RoleHoldersAnswer) ([]byte, error) {
 	o := roleCallAnswer(a.Result, a.RetryAfterMs)
 	if a.Result == RoleHoldersResultPage {
-		o.cursor("next", a.Next).boolean("listener_serves_all", a.ListenerServesAll).raw("holders", markList(a.Holders, RoleHeldBy.json))
+		o.cursor("next", a.Next).boolean("listener_serves_all", a.ListenerServesAll).raw("holders", jsonList(a.Holders, RoleHeldBy.json))
 	}
 	return checked(o.bytes(), DecodeRoleHoldersAnswer)
 }
