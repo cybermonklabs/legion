@@ -56,6 +56,20 @@ Correcting the connection does not move or remove objects left by an earlier par
 A passing `envoy-dispatch versions` check does not establish this requirement: it checks recorded identities and can pass on an existing non-public schema.
 That command exits 1 for a recorded version that its image has no file of, as after a rollback, although a boot of that image leaves such a row alone and is not refused for it.
 
+## Commit outcomes
+
+A COMMIT error can leave the database's outcome unknown, even when the error is cancellation.
+`CommitWasNotSent` recognizes the returned COMMIT errors that prove COMMIT was never sent, so none of the transaction's writes can commit: a canceled request rolled back before COMMIT, a failed `BeforeCommit` step, and pgx's unsent-COMMIT errors.
+PostgreSQL's refusal of a COMMIT it received also stores nothing, and the predicate does not recognize it.
+It is not a classifier for statement errors and does not authorize an automatic retry.
+
+Document ledgers discard their private write and release their room reservation on that proof without failing the shared room.
+Other editors' pending browser updates and author credit remain owed; no rolled-back update is published, marked stored, or credited.
+A settlement with only a browser flush follows the same rule.
+A settlement that already exposed a repair to the room must still fail and reload when the repair is not stored.
+That room must fail before its in-flight versions are released, since a queued writer can otherwise store updates based on a repair that rolled back.
+A sent COMMIT whose answer is lost must also fail and reload the room, since keeping the current room could contradict durable history.
+
 ## Lock-wait preparation
 
 pgx prepares new statements before executing a batch.
