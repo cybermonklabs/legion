@@ -339,11 +339,14 @@ test("a rollout hold removes Mute from Done and keeps the existing restore actio
     ],
     muteHeld: true,
   });
+  const restoreViewport = besideTheColumn();
+  restores.push(spyOn(api, "getComment").mockReturnValue(new Promise(() => {})));
   const { unmount } = renderInbox("/?show=done");
   try {
     await waitFor(() => expect(rowIds()).toEqual(["reply:c1", "reply:c2"]));
     const ordinary = within(row("reply:c1"));
-    expect(ordinary.queryByRole("button", { name: "Mute: Replay window" })).toBeNull();
+    await within(pane()).findByRole("button", { name: "Move to Inbox: Replay window" });
+    expect(screen.queryByRole("button", { name: "Mute: Replay window" })).toBeNull();
     expect(ordinary.getByRole("button", { name: "Move to Inbox: Replay window" })).toBeEnabled();
     act(() => row("reply:c1").focus());
     await user.keyboard("m");
@@ -353,6 +356,7 @@ test("a rollout hold removes Mute from Done and keeps the existing restore actio
     expect(alreadyMuted.getByRole("button", { name: "Move to Inbox: Stays muted" })).toBeEnabled();
   } finally {
     unmount();
+    restoreViewport();
   }
 });
 
@@ -365,12 +369,15 @@ test("legacy Done warns that it cannot show mute status until a capable refetch"
   const rows = [replyRow("c1", { dismissed_at: "2026-10-08T06:00:00Z", subject: "Replay window" })];
   doneReads({ answers: () => answersPage([]), dismissed: rows });
   const replies = spyOn(api, "listMyReplies");
+  const restoreViewport = besideTheColumn();
+  restores.push(spyOn(api, "getComment").mockReturnValue(new Promise(() => {})));
   const { queryClient, unmount } = renderInbox("/?show=done");
   try {
     const warning = await screen.findByText(/mute/i, { selector: '[role="status"]' });
     expect(warning).toBeVisible();
     const ordinary = within(row("reply:c1"));
-    expect(ordinary.queryByRole("button", { name: "Mute: Replay window" })).toBeNull();
+    await within(pane()).findByRole("button", { name: "Move to Inbox: Replay window" });
+    expect(screen.queryByRole("button", { name: "Mute: Replay window" })).toBeNull();
     expect(ordinary.getByRole("button", { name: "Move to Inbox: Replay window" })).toBeEnabled();
     act(() => row("reply:c1").focus());
     await user.keyboard("m");
@@ -383,11 +390,13 @@ test("legacy Done warns that it cannot show mute status until a capable refetch"
     await waitFor(() =>
       expect(screen.queryByText(/mute/i, { selector: '[role="status"]' })).toBeNull()
     );
+    await within(pane()).findByRole("button", { name: "Mute: Replay window" });
     act(() => row("reply:c1").focus());
     await user.keyboard("m");
     await waitFor(() => expect(mute).toHaveBeenCalledTimes(1));
   } finally {
     unmount();
+    restoreViewport();
   }
 });
 
