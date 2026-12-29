@@ -67,6 +67,7 @@ export {
   Textarea,
   type TextareaProps,
 } from "./Field";
+export { GrowingTextarea, type GrowingTextareaProps } from "./GrowingTextarea";
 export { Icon } from "./Icon";
 export { IconButton, type IconButtonProps } from "./IconButton";
 export { InlineTextarea, type InlineTextareaProps } from "./InlineTextarea";
