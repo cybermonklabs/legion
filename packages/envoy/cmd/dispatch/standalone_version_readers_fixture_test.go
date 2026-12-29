@@ -83,7 +83,7 @@ func (proof *standaloneReaderProof) fixture(t *testing.T, binary, commit string)
 		}
 	})
 	fixture.process = startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
-		Binary: binary, Env: map[string]string{"DISPATCH_AGENT_TOKEN": proof.token},
+		Binary: binary, Env: map[string]string{"DISPATCH_AGENT_TOKEN": proof.token, "DISPATCH_VERSION_PASS": "off"},
 	})
 	fixture.process.waitHealthy(t)
 	health := fixture.call(t, "health", http.MethodGet, "/healthz", "", http.StatusOK)
