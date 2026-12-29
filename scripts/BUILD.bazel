@@ -394,7 +394,7 @@ _BROKER_PROOFS = {
             "LEGION_TEST_BUILD_DISPATCH": "$(rlocationpath //packages/envoy/cmd/dispatch:dispatch_test_plain)",
         },
         services = [
-            "postgres",
+            "postgres_dispatch",
             "nats_jetstream",
         ],
         test = ":e2e/dispatch-broker.sh",

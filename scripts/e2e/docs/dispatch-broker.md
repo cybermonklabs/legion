@@ -30,6 +30,7 @@ The script needs `bun`, `go`, `psql`, `python3` and `tmux` on `PATH`, and fails 
 
 `bazel test //scripts:dispatch_broker_test` runs the daemon, role, controller and tmux-pane cases in separate tests.
 The broker clients and Dispatch command arrive as built bundles, and the tests use their declared PostgreSQL and JetStream services.
+The PostgreSQL service is `postgres_dispatch`, which already holds Dispatch's migrated template, so each test's Dispatch starts on a copy of it and runs no migration.
 
 [`require_loopback_env`](./lib/loopback-dsn.md#libloopback-dsnsh) reads `LEGION_TEST_PG_DSN` by its variable name.
 The test child receives `BROKER_TEST_DATABASE_URL` and inherits `LEGION_TEST_PG_DSN` in its environment.

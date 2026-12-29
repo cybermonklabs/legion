@@ -63,8 +63,8 @@ func issueApprovalGate(issue model.Issue, steps []string, artifacts []model.Arti
 }
 
 func queueApprovalGates(ctx context.Context, b *pgx.Batch, keys []string) map[string][]displaymodel.ApprovalGateLine {
-	if len(keys) == 0 {
-		return nil
+	if keys == nil {
+		keys = []string{}
 	}
 	slices.Sort(keys)
 	keys = slices.Compact(keys)
