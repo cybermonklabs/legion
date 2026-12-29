@@ -31,6 +31,47 @@ test("a toolbar button shows the shared focus outline and runs its press by keyb
   await expect(page.getByRole("status")).toHaveText("Presses: 1");
 });
 
+for (const [width, high] of [
+  [1440, 28],
+  [390, 36],
+] as const) {
+  test(`every toolbar button is ${high} px tall with 6 px corners at ${width} px`, async ({
+    page,
+  }) => {
+    await open(page, width);
+    const faces = await page.evaluate(() =>
+      [...document.querySelectorAll("main button")].map((button) => {
+        const look = getComputedStyle(button);
+        return {
+          corners: [
+            look.borderTopLeftRadius,
+            look.borderTopRightRadius,
+            look.borderBottomRightRadius,
+            look.borderBottomLeftRadius,
+          ].join(" "),
+          high: Math.round(button.getBoundingClientRect().height),
+          name: `${button.closest("section")?.ariaLabel} ${button.ariaLabel ?? button.textContent}`,
+        };
+      })
+    );
+    expect(faces.length).toBe(36);
+    expect(
+      faces
+        .filter((face) => face.high !== high)
+        .map(({ name, high: drawn }) => `${name} is ${drawn} px tall`)
+    ).toEqual([]);
+    expect(
+      faces
+        .filter((face) => !/^(6px|0px)( (6px|0px)){3}$/.test(face.corners))
+        .map(({ name, corners }) => `${name} has ${corners}`)
+    ).toEqual([]);
+    const cornersOf = (name: string) =>
+      faces.find((face) => face.name.endsWith(name))?.corners ?? "no such button";
+    expect(cornersOf("Filtered")).toBe("6px 0px 0px 6px");
+    expect(cornersOf("Clear filters")).toBe("0px 6px 6px 0px");
+  });
+}
+
 test.describe("with a touch screen", () => {
   test.use({ hasTouch: true });
 

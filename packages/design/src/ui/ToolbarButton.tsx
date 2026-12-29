@@ -1,5 +1,5 @@
 import type { ComponentPropsWithRef } from "react";
-import { CONTROL_TARGET } from "./control-size";
+import { CONTROL_FACE, CONTROL_TARGET } from "./control-size";
 import { Icon } from "./Icon";
 import type { IconName } from "./icons";
 
@@ -40,18 +40,18 @@ const TONE: Readonly<Record<ToolbarButtonTone, string>> = {
 };
 
 const WORDS: Readonly<Record<ToolbarButtonSize, string>> = {
-  comfortable: "min-h-11 px-3 py-2",
-  compact: "min-h-11 px-2 py-1 md:min-h-8",
-  toolbar: "min-h-11 px-2 py-1 xl:h-8.5 xl:min-h-0",
+  comfortable: `${CONTROL_FACE} px-3`,
+  compact: `${CONTROL_FACE} px-2`,
+  toolbar: `${CONTROL_FACE} px-2`,
 };
 
 const GLYPH_ONLY: Readonly<Record<ToolbarButtonSize, string>> = {
-  comfortable: "min-h-11 min-w-11 p-2",
-  compact: "min-h-11 min-w-11 p-1 md:min-h-8 md:min-w-8",
-  toolbar: "min-h-11 min-w-11 p-1 xl:h-8.5 xl:min-h-0 xl:min-w-8.5",
+  comfortable: `${CONTROL_FACE} min-w-9 px-2 md:min-w-7`,
+  compact: `${CONTROL_FACE} min-w-9 px-1 md:min-w-7`,
+  toolbar: `${CONTROL_FACE} min-w-9 px-1 md:min-w-7`,
 };
 
-const CORNERS = { left: "rounded-l-lg", none: "rounded-lg", right: "rounded-r-lg" } as const;
+const CORNERS = { left: "rounded-l-md", none: "rounded-md", right: "rounded-r-md" } as const;
 
 export type ToolbarButtonProps = Omit<
   ComponentPropsWithRef<"button">,
