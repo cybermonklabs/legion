@@ -18,41 +18,22 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-type branchPlanGate struct {
-	*storetest.StatementGate
-	mu     sync.Mutex
-	failed []error
-}
+type branchPlanGate struct{ *storetest.StatementGate }
 
-func (g *branchPlanGate) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+func (g branchPlanGate) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
 	for _, query := range data.Batch.QueuedQueries {
 		g.TraceQueryStart(ctx, conn, pgx.TraceQueryStartData{SQL: query.SQL, Args: query.Arguments})
 	}
 	return ctx
 }
 
-func (g *branchPlanGate) TraceBatchQuery(_ context.Context, _ *pgx.Conn, data pgx.TraceBatchQueryData) {
-	if data.Err != nil {
-		g.mu.Lock()
-		g.failed = append(g.failed, data.Err)
-		g.mu.Unlock()
-	}
-}
+func (branchPlanGate) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
 
-func (*branchPlanGate) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
-
-func (g *branchPlanGate) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryEndData) {
-	g.StatementGate.TraceQueryEnd(ctx, conn, data)
-	if data.Err != nil {
-		g.mu.Lock()
-		g.failed = append(g.failed, data.Err)
-		g.mu.Unlock()
-	}
-}
+func (branchPlanGate) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
 func TestATaskPlanAndADefaultBranchCorrectionKeepTheirLockOrder(t *testing.T) {
 	t.Parallel()
-	gate := &branchPlanGate{StatementGate: storetest.NewStatementGate()}
+	gate := branchPlanGate{storetest.NewStatementGate()}
 	tour := newRouteTourTracing(t, gate)
 	issue := tour.issue(t)
 	rig := taskWorkflowRig{routeTour: tour, issue: issue,
@@ -127,25 +108,8 @@ func TestATaskPlanAndADefaultBranchCorrectionKeepTheirLockOrder(t *testing.T) {
 	if !ended {
 		correctionErr = testwait.Receive(t, "the default branch correction", corrected)
 	}
-	gate.mu.Lock()
-	for _, err := range gate.failed {
-		t.Logf("the plan's failed database statement: %v", err)
-	}
-	gate.mu.Unlock()
 	if correctionErr != nil {
 		t.Errorf("the correction: %v", correctionErr)
-	}
-	if response.Code != http.StatusOK {
-		var heads, bindings int
-		if err := rig.database.Pool.QueryRow(t.Context(), `select
-			(select count(*) from pull_request_heads where repo=$1 and number=73),
-			(select count(*) from workflow_task_pull_requests where repo=$1 and number=73)`, repo).Scan(&heads, &bindings); err != nil {
-			t.Fatal(err)
-		}
-		t.Logf("refused plan left %d observed heads and %d bindings, want none", heads, bindings)
-		if heads != 0 || bindings != 0 {
-			t.Error("the refused plan stored its observed head or binding")
-		}
 	}
 	wantStatus(t, "bind the observed pull beside the same issue's default branch correction", response, http.StatusOK)
 	var corrections int
@@ -157,5 +121,4 @@ func TestATaskPlanAndADefaultBranchCorrectionKeepTheirLockOrder(t *testing.T) {
 	if err := rig.database.Pool.QueryRow(t.Context(), `select issue_key from workflow_task_pull_requests where repo=$1 and number=73`, repo).Scan(&bound); err != nil || bound != issue.Key {
 		t.Errorf("the observed pull bound to %q, error %v, want %s", bound, err, issue.Key)
 	}
-	t.Logf("correction %s#72 and observed binding %s#73 both own %s", repo, repo, issue.Key)
 }
