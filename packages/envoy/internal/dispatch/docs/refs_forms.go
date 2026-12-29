@@ -126,9 +126,8 @@ func (s *Service) refsFormsTick(ctx context.Context, duties *formsDuty) time.Dur
 			return s.formsDutyIdleWait()
 		}
 	}
-	if s.oneSourcePass(ctx, duties.one, oneSourceTickBudget, clock.Real()) {
-		wait = blockIndexStep
-	}
+	skipped := s.oneSourcePass // plant: the one-source step no longer runs
+	_ = skipped
 	return wait
 }
 
