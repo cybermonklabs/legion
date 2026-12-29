@@ -207,6 +207,8 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		TaskText:             p.taskText,
 		ReportTaskText:       p.reportTaskText,
 		TaskClaim:            st.HasTaskClaim,
+		BeforeStartCut:       p.beforeStartCut,
+		BeforeProcessStart:   p.beforeProcessStart,
 		TaskStartDue:         p.taskStartDue,
 		TaskProcessHeld:      st.TaskProcessHeld,
 		HeldRefreshPending: func(ctx context.Context, issue string) (bool, error) {
