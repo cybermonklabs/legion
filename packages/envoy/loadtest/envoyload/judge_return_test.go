@@ -1197,6 +1197,55 @@ func TestAClientResumesWhereItWasBesideAnEvent(t *testing.T) {
 	}
 }
 
+// No clause of a stepped schedule fails on what the system refused past the load that it serves, so the
+// not-served clause is where a reader sees it.
+func TestTheNotServedClauseNamesWhatEachStepWasRefused(t *testing.T) {
+	t.Parallel()
+	refused := func(unexplained map[string]float64) AxisRefusals {
+		return AxisRefusals{Explained: map[string]float64{"500": 9}, Unexplained: unexplained, Expected: map[string]float64{"404": 9}}
+	}
+	for name, row := range map[string]struct {
+		change func(c *madeCase)
+		says   string
+	}{
+		"nothing": {func(*madeCase) {}, "; in the 6 step(s) of its schedule the system refused nothing that no event explains"},
+		"two kinds and three statuses in one step, and none in the others": {func(c *madeCase) {
+			c.phases[1].Load.RefusedActions = map[string]AxisRefusals{actionRegistration: refused(map[string]float64{})}
+			c.phases[3].Load.RefusedActions = map[string]AxisRefusals{actionRegistration: refused(map[string]float64{"503": 4}), actionMessage: refused(map[string]float64{"timeout": 1, "503": 2})}
+		}, "; refusals that no event explains: step stepped/3: 2 message (503), 1 message (timeout), 4 registration (503)"},
+		"one in each of two steps": {func(c *madeCase) {
+			c.phases[2].Load.RefusedActions = map[string]AxisRefusals{actionMessage: refused(map[string]float64{"503": 1})}
+			c.phases[4].Load.RefusedActions = map[string]AxisRefusals{actionWebhook: refused(map[string]float64{"502": 3})}
+		}, "; refusals that no event explains: step stepped/2: 1 message (503); step stepped/4: 3 webhook (502)"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			c := madeFrom(memoryRunFile)
+			row.change(c)
+			record, opts, err := judgeInputs(c.jobj(), JudgeOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			in := &JudgeInput{Record: record, Run: c.run, Attempt: opts.Attempt, cache: newJudgeCache()}
+			if said := sharedVerdict(t.Context(), in, readJudgeView(in), "memory."+notServedClause).Detail; !strings.HasSuffix(said, row.says) {
+				t.Errorf("the clause says %q, want it to end with %q", said, row.says)
+			}
+		})
+	}
+}
+
+func TestASessionSettlesEachMessageThatItReceived(t *testing.T) {
+	t.Parallel()
+	c := madeFrom("runs/h-v-job-head.yaml")
+	frame := &c.phases[0].Frames[2]
+	frame.AnswerWord, frame.AnsweredAt, frame.ReceiptAt = "", time.Time{}, nil
+	want := "phase " + c.phases[0].Name + " holds 1 receipts that a session did not settle, with nothing that kept it from it, the first of " + frame.SessionID + " at " + frame.ReceivedAt.Format(time.RFC3339Nano)
+	report := judgeOK(t, sideAJudges(), "h-v-job", c.jobj(), JudgeOptions{})
+	if report.Passed || report.Error != want {
+		t.Errorf("the record reads %s: %q, want only %q\n%s", report.Status, report.Error, want, verdictText(report))
+	}
+}
+
 // A step counts each keep-alive that was not accepted since the last step's record, and stores a line
 // for it. The harness's own end of a session's call is no refusal.
 func TestAKeepAliveThatWasNotAcceptedCountsInItsStep(t *testing.T) {
