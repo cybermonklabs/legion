@@ -388,3 +388,12 @@ func (s outsideSchemaStore) LoadDocument(ctx context.Context, room string) (docs
 	loaded.Doc = s.document()
 	return loaded, nil
 }
+
+func (s outsideSchemaStore) LoadForEdit(ctx context.Context, room string, client crdt.ClientID) (docs.LoadedDocument, error) {
+	loaded, err := s.VersionedStore.LoadForEdit(ctx, room, client)
+	if err != nil {
+		return docs.LoadedDocument{}, err
+	}
+	loaded.Doc = s.document()
+	return loaded, nil
+}

@@ -287,6 +287,14 @@ func (s *rebuildCaptureStore) LoadDocument(ctx context.Context, room string) (Lo
 	return s.VersionedStore.LoadDocument(ctx, room)
 }
 
+func (s *rebuildCaptureStore) LoadForEdit(ctx context.Context, room string, client crdt.ClientID) (LoadedDocument, error) {
+	if s.invalid {
+		s.invalid = false
+		return LoadedDocument{}, fmt.Errorf("%w: decode live document: invalid update", ErrDocumentUnloadable)
+	}
+	return s.VersionedStore.LoadForEdit(ctx, room, client)
+}
+
 func (s *rebuildCaptureStore) RebuildTx(ctx context.Context, tx pgx.Tx, room string, loaded persistence.Version, generation int64, seed []byte) (RebuildReport, error) {
 	s.rebuilds++
 	return s.VersionedStore.RebuildTx(ctx, tx, room, loaded, generation, seed)
