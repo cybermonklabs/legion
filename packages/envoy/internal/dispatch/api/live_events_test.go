@@ -1320,6 +1320,15 @@ func TestGitHubNoticeGapsEndTheLiveFeed(t *testing.T) {
 				options.store = storetest.TracedStore(t, storetest.Open(t), probe)
 			}
 			rig := newLiveSocketRig(t, options, nil)
+			const repo = "acme/verdict"
+			head := strings.Repeat("e", 40)
+			if name == "the CI verdict lookup fails" {
+				issue := createPlainIssue(t, rig.handler, "OPEN")
+				seedExec(t, rig.database, "link one pull on the head", `
+					insert into pull_request_heads
+						(repo, number, head_sha, head_ref, base_ref, state, event_at, issue_key)
+					values ($1, 7, $2, 'work', 'main', 'open', now(), $3)`, repo, head, issue)
+			}
 			client := rig.dialBuild(t, "dev", asUser("alice")).servedBy(rig.database)
 			subscribeEvents(t, client, "feed", nil)
 			notices := rig.served.githubHeadNotices
@@ -1334,13 +1343,6 @@ func TestGitHubNoticeGapsEndTheLiveFeed(t *testing.T) {
 					t.Fatal("the failed lookup control was not reached")
 				}
 			case "the CI verdict lookup fails":
-				const repo = "acme/verdict"
-				head := strings.Repeat("e", 40)
-				issue := createPlainIssue(t, rig.handler, "OPEN")
-				seedExec(t, rig.database, "link one pull on the head", `
-					insert into pull_request_heads
-						(repo, number, head_sha, head_ref, base_ref, state, event_at, issue_key)
-					values ($1, 7, $2, 'work', 'main', 'open', now(), $3)`, repo, head, issue)
 				notices.changed(`{"repo":"` + repo + `","head":"` + head + `"}`)
 				notices.flush(githubHeadKey{repo, head})
 				if !probe.failed.Load() {
