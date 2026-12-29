@@ -6,6 +6,7 @@ import {
   assembleTree,
   checksServingOnly,
   firstLine,
+  firstLineIn,
   hereOf,
   isRemoved,
   rowIdOf,
@@ -549,4 +550,34 @@ function branches(withNearer: boolean): ConversationNode[] {
 test("you are here: in the reader's own branch the waiting row nearest her last row, and never a nearer one in another branch", () => {
   expect(hereOf(assembleTree(branches(true)), READER.id, true)).toBe(rowIdOf("ask", IDS.r1));
   expect(hereOf(assembleTree(branches(false)), READER.id, true)).toBe(rowIdOf("ask", IDS.q1));
+});
+
+test("the map and a row's first line read a link to another row of the tree as that row's words, and leave an address of no row as it is", () => {
+  const nodes = sampleNodes().map((node) => {
+    if (node.id === IDS.post) {
+      return {
+        ...node,
+        text: `As [the rule](dispatch://requirement/${IDS.r2}) says, and dispatch://requirement/${IDS.r1} too.`,
+      };
+    }
+    return node.id === IDS.q1
+      ? answered(node, { text: `[See](dispatch://requirement/${IDS.r3}) the map.` })
+      : node;
+  });
+  const tree = assembleTree(nodes);
+  const words = treeMap(tree, true, READER.id).find((entry) => entry.id === POST)?.words ?? "";
+  expect(words).toStartWith("As the rule says, and Each requirement stands under the answer");
+  expect(words).not.toContain("dispatch://");
+  expect(treeMap(tree, true, READER.id).find((entry) => entry.id === ANSWER)?.words).toBe(
+    "See the map."
+  );
+  expect(firstLineIn(tree, tree.rows.get(POST)?.text ?? "", 200)).toBe(
+    "As the rule says, and Each requirement stands under the answer or post that caused it. too."
+  );
+  expect(firstLineIn(tree, `Per [ ](dispatch://requirement/${IDS.r2}).`, 200)).toBe(
+    "Per A rejected requirement stays drawn in its place until the page is loaded again.."
+  );
+  expect(
+    firstLineIn(tree, "See dispatch://requirement/0d1e2f3a-4b5c-4d6e-8f70-81920a3b4c5d.")
+  ).toBe("See dispatch://requirement/0d1e2f3a-4b5c-4d6e-8f70-81920a3b4c5d.");
 });

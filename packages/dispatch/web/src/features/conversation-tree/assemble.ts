@@ -245,6 +245,27 @@ export function firstLine(text: string, limit = 80): string {
   return line.length > limit ? `${line.slice(0, limit - 1).trimEnd()}…` : line;
 }
 
+const LINK_TO_ADDRESS = /\[([^\]\n]*)\]\(\s*<?(dispatch:\/\/[^)\s>]+)>?\s*\)/g;
+
+const NODE_ADDRESS = /dispatch:\/\/(?:[A-Z][A-Z0-9]*-\d+\/)?([a-z_]+)\/([\w-]+)/g;
+
+/** A text's first line as the tree reads it: a link to a row of this tree reads as that row's own
+    first words, as the outline draws a stored address. */
+export function firstLineIn(tree: AssembledTree, text: string, limit = 80): string {
+  const wordsOf = (address: string, kind: string, id: string): string => {
+    const found = tree.byAddress.get(`dispatch://${kind}/${id}`);
+    const row = found === undefined ? undefined : tree.rows.get(found);
+    const words = row === undefined ? "" : firstLine(row.text, Number.POSITIVE_INFINITY);
+    return words === "" ? address : words;
+  };
+  const read = text
+    .replace(LINK_TO_ADDRESS, (_, label: string, address: string) =>
+      label.trim() === "" ? address : label
+    )
+    .replace(NODE_ADDRESS, wordsOf);
+  return firstLine(read, limit);
+}
+
 function subtree(tree: AssembledTree, id: string): readonly TreeRow[] {
   const found: TreeRow[] = [];
   const walk = (each: string): void => {
@@ -278,7 +299,7 @@ export function treeMap(
       requirements: all.filter((row) => row.kind === "requirement" && !isRemoved(row.state)).length,
       sub: false,
       waiting: all.some((row) => waitsOnReader(row, maySettle, reader)),
-      words: firstLine(top.text),
+      words: firstLineIn(tree, top.text),
     });
     for (const row of all) {
       if (row === top) continue;
@@ -297,7 +318,7 @@ export function treeMap(
         waiting: subtree(tree, row.id).some(
           (each) => (each !== row || question) && waitsOnReader(each, maySettle, reader)
         ),
-        words: firstLine(row.text || row.chosen.join(", "), 60),
+        words: firstLineIn(tree, row.text || row.chosen.join(", "), 60),
       });
     }
   }
