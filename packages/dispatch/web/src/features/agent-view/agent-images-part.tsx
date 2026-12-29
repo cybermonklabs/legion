@@ -4,19 +4,29 @@ import { createContext, lazy, type ReactNode, Suspense, useContext } from "react
 import { textMutedOnCanvas } from "../../theme/classes";
 import type { AgentImagesData } from "./conversation";
 
-export const AgentImagesSession = createContext<string | undefined>(undefined);
+export interface PictureReadReports {
+  readonly refused: () => void;
+  readonly shown: () => void;
+}
+
+export interface PictureSession {
+  readonly sessionId: string;
+  readonly reports?: PictureReadReports;
+}
+
+export const AgentImagesSession = createContext<PictureSession | undefined>(undefined);
 
 const ShownImages = lazy(() =>
   import("./agent-images").then((module) => ({ default: module.AgentImages }))
 );
 
 export function AgentImagesBlock({ images, omitted }: AgentImagesData): ReactNode {
-  const sessionId = useContext(AgentImagesSession);
+  const session = useContext(AgentImagesSession);
   return (
     <div className="mt-1 flex flex-wrap gap-2" data-slot="images">
       {images.length === 0 ? null : (
         <Suspense fallback={null}>
-          <ShownImages images={images} sessionId={sessionId} />
+          <ShownImages images={images} session={session} />
         </Suspense>
       )}
       {omitted === undefined ? null : (
