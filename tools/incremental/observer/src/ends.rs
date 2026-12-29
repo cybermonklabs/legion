@@ -72,9 +72,8 @@ impl Ends {
             let (chain, new) = self.walk(tid, &is_open);
             // A number can go to another process after it was read as that of a parent and before its descriptor was there. By
             // now it is there, so what is read once more is of the process that the descriptor is for.
-            let is_other = |who: &i32| {
-                self.all.get(who).is_some_and(|one| mem::process(*who) != Some((one.parent, one.now.0)))
-            };
+            let is_other =
+                |who: &i32| self.all.get(who).is_some_and(|one| mem::process(*who) != Some((one.parent, one.now.0)));
             let other: Vec<i32> = new.into_iter().filter(is_other).collect();
             if other.is_empty() {
                 let holds = |(who, now): &(i32, Option<Now>)| {
@@ -151,7 +150,8 @@ impl Three {
         use std::io::{BufRead, BufReader};
         let _alone = mem::STARTS.lock().unwrap_or_else(|held| held.into_inner());
         // It gets its own text as `$0`.
-        let each = "echo $$; [ $1 = 1 ] && exec sleep 60 > /dev/null; sh -c \"$0\" \"$0\" $(($1 - 1)) & wait; exec sleep 60";
+        let each =
+            "echo $$; [ $1 = 1 ] && exec sleep 60 > /dev/null; sh -c \"$0\" \"$0\" $(($1 - 1)) & wait; exec sleep 60";
         let mut command = std::process::Command::new("sh");
         command.args(["-c", each, each, "3"]).stdout(std::process::Stdio::piped());
         let mut top = command.spawn().expect("a shell starts");
