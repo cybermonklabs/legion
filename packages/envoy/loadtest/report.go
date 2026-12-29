@@ -58,23 +58,32 @@ type fleetPeer struct {
 }
 
 type reportRun struct {
-	RunID              string                     `json:"run_id"`
-	ServerImageDigest  string                     `json:"server_image_digest"`
-	ServerCommit       string                     `json:"server_commit"`
-	ServerCommitUnread string                     `json:"server_commit_unread,omitempty"`
-	HarnessCommit      string                     `json:"harness_commit"`
-	MixSHA256          string                     `json:"mix_sha256"`
-	MixMode            string                     `json:"mix_mode"`
-	CreateProject      string                     `json:"create_project"`
-	CreatesByProject   map[string]int64           `json:"creates_by_project"`
-	MixChanges         []string                   `json:"mix_changes"`
-	CopyRecordSHA256   string                     `json:"copy_record_sha256"`
-	Multiples          reportMultiples            `json:"multiples"`
-	FamiliesVersion    int                        `json:"families_version"`
-	Window             reportWindow               `json:"window"`
-	NamedChanges       []heldChange               `json:"named_changes,omitempty"`
-	Schedule           *mixScheduleRecord         `json:"schedule,omitempty"`
-	GraphQLPricing     *githubfake.GraphQLPricing `json:"graphql_pricing,omitempty"`
+	RunID                 string                     `json:"run_id"`
+	ServerImageDigest     string                     `json:"server_image_digest"`
+	ServerCommit          string                     `json:"server_commit"`
+	ServerCommitUnread    string                     `json:"server_commit_unread,omitempty"`
+	HarnessCommit         string                     `json:"harness_commit"`
+	HarnessImageRef       string                     `json:"harness_image_ref"`
+	HarnessIdentityUnread string                     `json:"harness_identity_unread,omitempty"`
+	MixSHA256             string                     `json:"mix_sha256"`
+	MixMode               string                     `json:"mix_mode"`
+	CreateProject         string                     `json:"create_project"`
+	CreatesByProject      map[string]int64           `json:"creates_by_project"`
+	MixChanges            []string                   `json:"mix_changes"`
+	CopyRecordSHA256      string                     `json:"copy_record_sha256"`
+	Multiples             reportMultiples            `json:"multiples"`
+	FamiliesVersion       int                        `json:"families_version"`
+	Window                reportWindow               `json:"window"`
+	NamedChanges          []heldChange               `json:"named_changes,omitempty"`
+	Schedule              *mixScheduleRecord         `json:"schedule,omitempty"`
+	GraphQLPricing        *githubfake.GraphQLPricing `json:"graphql_pricing,omitempty"`
+}
+
+func (r reportRun) harnessIdentityNote() string {
+	if r.HarnessIdentityUnread == "" {
+		return ""
+	}
+	return " " + r.HarnessIdentityUnread + "."
 }
 
 type reportMultiples struct {

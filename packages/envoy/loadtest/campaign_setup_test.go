@@ -79,12 +79,12 @@ func TestCampaignRefusesBeforeItsFirstCreate(t *testing.T) {
 			}
 		}, "growth_bytes_per_hour"},
 		{"a hub growth beside -dry-run", func(c *testCampaign) { c.start = append(c.start, "-dry-run") }, "-hub-growth"},
-		{"no degraded causes", func(c *testCampaign) { c.start = dropFlags(c.start, "-degraded-causes") }, "-degraded-causes"},
-		{"degraded causes beside -dry-run", func(c *testCampaign) {
+		{"no alone dry-run half", func(c *testCampaign) { c.start = dropFlags(c.start, "-dry-run-alone") }, "-dry-run-alone"},
+		{"dry-run halves beside -dry-run", func(c *testCampaign) {
 			c.start = append(dropFlags(c.start, "-hub-growth", "-recall-dry-run"), "-dry-run")
-		}, "-degraded-causes"},
+		}, "-dry-run-alone"},
 		{"degraded causes of more answers than the route's", func(c *testCampaign) {
-			testDegradedCauses(t, filepath.Dir(c.start[slices.Index(c.start, "-degraded-causes")+1]), map[string]int64{searchClassBusy: testDegradedAnswers + 1})
+			testDegradedCauses(t, filepath.Dir(argAfter(c.start, "-dry-run-alone")), map[string]int64{searchClassBusy: testDegradedAnswers + 1})
 		}, testDegradedRoute},
 		{"a ruling on degraded causes at the start", func(c *testCampaign) {
 			c.start = append(c.start, "-degraded-ruling", "dispatch://example/comment/degraded")
