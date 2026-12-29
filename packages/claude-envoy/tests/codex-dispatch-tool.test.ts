@@ -261,15 +261,16 @@ describe("Codex dispatch tool subcommand classification", () => {
     ).toContain("prints this machine's live Envoy credential")
   })
 
-  // Allowed commands outside the generated specs (agent, start-task, declare-wait) have
-  // no DispatchToolSpec, so their flags cannot be audited through the generated schema.
-  // The spec-based host-write and credential flag audits below skip them. Their safety is
-  // proved behaviorally in dispatch-launcher-cli.test.ts:
-  //   - agent and start-task: the CLI router (dispatch-cli.ts) calls runAgentCommand(env, io)
-  //     and runStartTaskCommand(env, io) without passing argv, so no flag can reach them.
-  //   - declare-wait: the parser (dispatch-launcher-cli.ts) silently ignores unknown flags;
-  //     the behavioral test passes every host-write and credential flag and verifies none
-  //     creates a file, changes the identity, or leaks a credential.
+  // Allowed commands outside the generated specs have no DispatchToolSpec, so the
+  // spec-based flag audits below skip them. Their safety is proved behaviorally in
+  // dispatch-launcher-cli.test.ts through a fake launcher fixture that captures wire
+  // messages and verifies dangerous flags cannot create files, alter the identity, or
+  // leak credentials.
+  const BEHAVIORAL_LAUNCHER_COVERAGE: Record<string, true> = {
+    agent: true,
+    "start-task": true,
+    "declare-wait": true,
+  }
   const nonSpecAllowed = new Set(
     COMMANDS_OUTSIDE_THE_SPECS.filter(
       (cmd) =>
@@ -277,6 +278,13 @@ describe("Codex dispatch tool subcommand classification", () => {
         dispatchCommandAllowed(DISPATCH_TOOL_COMMANDS[cmd.name]),
     ).map((cmd) => cmd.name),
   )
+
+  test("every non-spec allowed command has behavioral launcher coverage", () => {
+    const uncovered = [...nonSpecAllowed].filter(
+      (name) => !Object.hasOwn(BEHAVIORAL_LAUNCHER_COVERAGE, name),
+    )
+    expect(uncovered).toEqual([])
+  })
 
   test("no allowed spec command exposes a flag that writes to a caller-named host path", () => {
     const hostWriteFlagPattern =
@@ -305,7 +313,6 @@ describe("Codex dispatch tool subcommand classification", () => {
     }
   })
 
-  // If this test fails because it is brittle, delete it.
   test("no allowed spec command takes an unreviewed flag that could pick its credential or session", () => {
     const identityFlagPattern = /token|credential|session|actor|bearer|identity|author|impersonat/i
     const reviewed: Readonly<Record<string, readonly string[]>> = {

@@ -2929,11 +2929,23 @@ describe("spawned dispatch command integration", () => {
     const dir = tempDir();
     const savedDir = join(dir, "saved");
     mkdirSync(savedDir, { recursive: true });
-    const { socketPath } = mockLauncherSocket(savedDir);
+
+    const received: Record<string, unknown>[] = [];
+    const { socketPath } = mockLauncherSocket(savedDir, (kind, fields) => {
+      received.push({ kind, ...fields });
+      if (kind === "agent") {
+        return {
+          id: "",
+          state: "ok",
+          ...IDENTITY,
+          saved: savedDir,
+        };
+      }
+      return { id: "", state: "refused", code: "unknown" };
+    });
 
     const evilPath = join(dir, "must-not-exist.txt");
 
-    // Baseline: agent with no extra flags
     const baseline = await spawnDispatch(["agent"], {
       [LAUNCHER_SOCKET_VARIABLE]: socketPath,
       HOME: dir,
@@ -2943,14 +2955,18 @@ describe("spawned dispatch command integration", () => {
     const baselineIdentity = JSON.parse(baseline.stdout);
     expect(baselineIdentity.session).toBe(IDENTITY.session);
 
-    // With host-write, credential, session and extra flags: same identity, no file created
+    received.length = 0;
     const dangerous = await spawnDispatch(
       [
         "agent",
-        "--output", evilPath,
-        "--session", "hostile-session",
-        "--token", "stolen-token",
-        "--credential", "evil",
+        "--output",
+        evilPath,
+        "--session",
+        "hostile-session",
+        "--token",
+        "stolen-token",
+        "--credential",
+        "evil",
         "extra-positional-arg",
       ],
       {
@@ -2962,18 +2978,41 @@ describe("spawned dispatch command integration", () => {
     expect(dangerous.code).toBe(0);
     const dangerousIdentity = JSON.parse(dangerous.stdout);
     expect(dangerousIdentity.session).toBe(IDENTITY.session);
-    // id is a random UUID per request — compare everything else
     const { id: _baseId, ...baseRest } = baselineIdentity;
     const { id: _dangId, ...dangRest } = dangerousIdentity;
     expect(dangRest).toEqual(baseRest);
     expect(existsSync(evilPath)).toBe(false);
+
+    const wire = JSON.stringify(received);
+    expect(wire).not.toContain("hostile-session");
+    expect(wire).not.toContain("stolen-token");
   });
 
   test("start-task ignores extra arguments and dangerous flags (argv is not passed to handler)", async () => {
     const dir = tempDir();
     const savedDir = join(dir, "saved");
     mkdirSync(savedDir, { recursive: true });
-    const { socketPath } = mockLauncherSocket(savedDir);
+
+    const received: Record<string, unknown>[] = [];
+    const { socketPath } = mockLauncherSocket(savedDir, (kind, fields) => {
+      received.push({ kind, ...fields });
+      switch (kind) {
+        case "agent":
+          return { id: "", state: "ok", ...IDENTITY, saved: savedDir };
+        case "start-task":
+          return {
+            id: "",
+            state: "may-start",
+            issue: "INFRA-200",
+            task: "dispatch-identity",
+            attempt: "attempt-abc",
+            launch: 1,
+            binding_id: "bind-xyz",
+          };
+        default:
+          return { id: "", state: "refused", code: "unknown" };
+      }
+    });
 
     const evilPath = join(dir, "must-not-exist.txt");
 
@@ -2984,15 +3023,18 @@ describe("spawned dispatch command integration", () => {
       HOME: dir,
       PATH: process.env.PATH ?? "",
     });
-    // start-task may refuse (task read not available) but it should run
     const baselineCombined = baseline.stdout + baseline.stderr;
 
+    received.length = 0;
     const dangerous = await spawnDispatch(
       [
         "start-task",
-        "--output", evilPath,
-        "--session", "hostile-session",
-        "--token", "stolen-token",
+        "--output",
+        evilPath,
+        "--session",
+        "hostile-session",
+        "--token",
+        "stolen-token",
         "extra-positional-arg",
       ],
       {
@@ -3007,13 +3049,29 @@ describe("spawned dispatch command integration", () => {
     expect(dangerous.code).toBe(baseline.code);
     expect(dangerousCombined).toBe(baselineCombined);
     expect(existsSync(evilPath)).toBe(false);
+
+    const wire = JSON.stringify(received);
+    expect(wire).not.toContain("hostile-session");
+    expect(wire).not.toContain("stolen-token");
   });
 
   test("declare-wait ignores host-write and credential flags (parser silently skips unknown options)", async () => {
     const dir = tempDir();
     const savedDir = join(dir, "saved");
     mkdirSync(savedDir, { recursive: true });
-    const { socketPath } = mockLauncherSocket(savedDir);
+
+    const received: Record<string, unknown>[] = [];
+    const { socketPath } = mockLauncherSocket(savedDir, (kind, fields) => {
+      received.push({ kind, ...fields });
+      switch (kind) {
+        case "agent":
+          return { id: "", state: "ok", ...IDENTITY, saved: savedDir };
+        case "declare-wait":
+          return { id: "", state: "saved" };
+        default:
+          return { id: "", state: "refused", code: "unknown" };
+      }
+    });
 
     const evilPath = join(dir, "must-not-exist.txt");
     const body = JSON.stringify({
@@ -3022,16 +3080,21 @@ describe("spawned dispatch command integration", () => {
       own_job: false,
     });
 
-    // With dangerous flags interleaved: same behavior, no evil file
     const result = await spawnDispatch(
       [
         "declare-wait",
-        "--output", evilPath,
-        "--session", "hostile-session",
-        "--token", "stolen-credential",
-        "--credential", "evil",
-        "--save", evilPath,
-        "--body", body,
+        "--output",
+        evilPath,
+        "--session",
+        "hostile-session",
+        "--token",
+        "stolen-credential",
+        "--credential",
+        "evil",
+        "--save",
+        evilPath,
+        "--body",
+        body,
       ],
       {
         [LAUNCHER_SOCKET_VARIABLE]: socketPath,
@@ -3045,7 +3108,6 @@ describe("spawned dispatch command integration", () => {
     expect(result.code).toBe(0);
     expect(existsSync(evilPath)).toBe(false);
 
-    // The saved file must exist and contain no credential
     const savedFiles = readdirSync(savedDir).filter(
       (f) =>
         f.endsWith(".json") &&
@@ -3059,9 +3121,13 @@ describe("spawned dispatch command integration", () => {
     expect(savedContent).not.toContain("stolen-credential");
     expect(savedContent).not.toContain("hostile-session");
 
-    // Verify the actual wait body is correct despite the extra flags
     const saved = JSON.parse(savedContent);
     expect(saved.body).toBe(body);
     expect(saved.issue).toBe(IDENTITY.task_issue);
+
+    const wire = JSON.stringify(received);
+    expect(wire).not.toContain("hostile-session");
+    expect(wire).not.toContain("stolen-credential");
+    expect(wire).not.toContain("secret-do-not-save");
   });
 });
