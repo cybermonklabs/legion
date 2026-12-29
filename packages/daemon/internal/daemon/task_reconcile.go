@@ -290,7 +290,7 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 		if err != nil {
 			return err
 		}
-		if opened {
+		if opened && snapshot.Issue == "" {
 			// The snapshot shows the tasks closed, as the ended release left them; apply what Dispatch holds
 			// after their open, which the release's own notice would have brought (R64).
 			if snapshot, err = q.client.WorkflowSnapshot(ctx, hint.Issue); err != nil {
