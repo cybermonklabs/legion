@@ -236,6 +236,40 @@ func TestANewDocumentGoesOnNoClosedIssue(t *testing.T) {
 	}
 }
 
+func TestADocumentRowComesBeforeTheRowThatClosesItsIssue(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name, words, tool string
+		yes, written      string
+	}{
+		{"a new document", "write a retro on DEMO-16 and close it", "dispatch_artifact", "op:new_document",
+			`{"name":"CSV retro","summary":"What we learned.","body":"# CSV retro\n\nPage the export."}`},
+		{"a suggestion", "in the spec of DEMO-16, say exports keep 30 days, and close it", "dispatch_suggest", "op:document",
+			`{"parts":[{"id":"1","summary":"Exports keep 30 days.","blocks":[{"id":"b1","markdown":"Exports keep 30 days."}]}]}`},
+	} {
+		t.Run(strings.ReplaceAll(test.name, " ", "_"), func(t *testing.T) {
+			t.Parallel()
+			source := exportPapers()
+			source.yes = map[string]bool{"op:status": true, "only:status": true, test.yes: true}
+			maps.Copy(source.choices, map[string]string{"status:DEMO-16": "done", "owner": "DEMO-16", "do:1": "change"})
+			source.written = test.written
+			rows := suggested(t, source, Request{Words: test.words, Issue: "DEMO-16", Project: "DEMO"})
+			document, closing := -1, -1
+			for at, row := range rows {
+				switch {
+				case row["tool"] == test.tool:
+					document = at
+				case row["tool"] == "dispatch_issue_update" && row["status"] == "done":
+					closing = at
+				}
+			}
+			if document < 0 || closing < 0 || document > closing {
+				t.Fatalf("want the %s row before the row that closes DEMO-16, got %+v", test.tool, rows)
+			}
+		})
+	}
+}
+
 func TestANewDocumentIsNotOfferedAClosedIssueNearItsWords(t *testing.T) {
 	t.Parallel()
 	source := exportPapers()

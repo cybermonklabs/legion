@@ -261,8 +261,50 @@ func (p *planner) plan() (*agentwire.PlanProposal, error) {
 	if err := p.noteUnplanned(asked); err != nil {
 		return nil, err
 	}
+	p.changes = documentsBeforeClosing(p.changes)
 	return &agentwire.PlanProposal{Summary: p.summary(), Changes: p.changes}, nil
 }
+
+func documentsBeforeClosing(changes []agentwire.PlanChange) []agentwire.PlanChange {
+	issueOf := func(change agentwire.PlanChange) (issue string, closes bool) {
+		var args struct{ Issue, Status string }
+		_ = json.Unmarshal(change.Arguments, &args)
+		return args.Issue, change.Tool == "dispatch_issue_update" && args.Status == "done"
+	}
+	placed := make(map[int]int, len(changes))
+	order := make([]int, 0, len(changes))
+	place := func(at int) {
+		placed[at] = len(order)
+		order = append(order, at)
+	}
+	for at, change := range changes {
+		if _, done := placed[at]; done {
+			continue
+		}
+		if closed, closes := issueOf(change); closes {
+			for later := at + 1; later < len(changes); later++ {
+				issue, _ := issueOf(changes[later])
+				ready := !slices.ContainsFunc(changes[later].Needs, func(need int) bool { _, done := placed[need]; return !done })
+				if issue == closed && documentTools[changes[later].Tool] && ready {
+					place(later)
+				}
+			}
+		}
+		place(at)
+	}
+	ordered := make([]agentwire.PlanChange, len(changes))
+	for to, from := range order {
+		ordered[to] = changes[from]
+		ordered[to].Needs = nil
+		for _, need := range changes[from].Needs {
+			ordered[to].Needs = append(ordered[to].Needs, placed[need])
+		}
+		slices.Sort(ordered[to].Needs)
+	}
+	return ordered
+}
+
+var documentTools = map[string]bool{"dispatch_artifact": true, "dispatch_suggest": true, "dispatch_doc_edit": true}
 
 func (p *planner) read() error {
 	var err error
