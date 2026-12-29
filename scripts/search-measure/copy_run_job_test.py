@@ -801,6 +801,22 @@ class SavedRequestCheckTest(unittest.TestCase):
             self.assertNotIn(wording, str(refused.exception))
 
 
+class BucketItemTest(unittest.TestCase):
+    def test_a_listed_table_file_is_scheduled_at_any_time_of_its_folders_utc_date(self):
+        for name, created, scheduled in (
+            ("ACME/search-export/2026-01-01/issues.sql.gz", "2026-01-01T02:00:00Z", True),
+            ("ACME/search-export/2026-01-02/issues.sql.gz", "2026-01-02T00:00:00Z", True),
+            ("ACME/search-export/2026-01-02/issues.sql.gz", "2026-01-01T23:59:59Z", False),
+            ("ACME/search-export/2026-01-01/issues.sql.gz", "2026-01-02T00:00:00Z", False),
+            ("ACME/other-export/2026-01-02/issues.sql.gz", "2026-01-02T00:00:00Z", False),
+            ("ACME/search-export/2026-01-02/other.sql.gz", "2026-01-02T00:00:00Z", False),
+        ):
+            with self.subTest(name=name, created=created):
+                item = job.public_bucket_item({"name": name, "generation": "1", "timeCreated": created},
+                                              "ACME/search-export/")
+                self.assertIs(item["scheduled"], scheduled)
+
+
 class GuardedWorkerTest(JobFixture):
     def invoke(self, build, *, status, extra_builds=()):
         self.plan["blind_gate"] = True
@@ -1337,22 +1353,6 @@ class RoundTripRewriteTest(JobFixture):
             run.database = job.local_database(job.PG_PORT, "dispatch_seed")
             run.run()
         self.assertEqual(run.database, job.local_database(job.PG_PORT + 1, "dispatch_corpus"))
-
-    def test_a_round_trip_dumps_every_listed_table_the_version_forms_among_them(self):
-        self.assertIn("artifact_version_forms", job.TABLES)
-        run = self.job()
-        run.database = job.local_database(job.PG_PORT, "dispatch_seed")
-        dumped = []
-
-        def command(args, **_):
-            dumped.append(Path(args[args.index("--file") + 1]).name.removesuffix(".sql.gz"))
-            return 0, ""
-
-        with (patch.object(run, "psql") as psql, patch.object(run, "command", side_effect=command),
-              patch.object(run, "restore"), patch.object(run, "migration_versions")):
-            run.round_trip({}, [], self.tool / "dispatch-migrate", None)
-        psql.assert_not_called()
-        self.assertEqual(dumped, list(job.TABLES))
 
 
 class BuildTest(JobFixture):

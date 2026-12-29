@@ -1213,8 +1213,8 @@ def _timestamp(value):
     return stamp.astimezone(timezone.utc)
 
 
-def _export_hour(night):
-    return datetime.combine(date.fromisoformat(night), time(2), timezone.utc)
+def _earliest_export_start(night):
+    return datetime.combine(date.fromisoformat(night), time(0), timezone.utc)
 
 
 def bucket_report(records, prefix, *, blind_gate=False):
@@ -1233,9 +1233,7 @@ def bucket_report(records, prefix, *, blind_gate=False):
         match = export.fullmatch(row["name"])
         if not match or match[2] not in TABLES:
             return False
-        created = _timestamp(row["timeCreated"])
-
-        return match[1] == created.date().isoformat() and created >= _export_hour(match[1])
+        return match[1] == _timestamp(row["timeCreated"]).date().isoformat()
 
     start = {(row["name"], row["generation"]) for row in inventories["start"]}
     report["unexpected"] = [row for row in inventories["end"]
@@ -1652,7 +1650,7 @@ def keyword_agreement(record, production, client):
     expected = {line["id"]: line for line in control["queries"]}
     if actual.keys() != expected.keys() or not expected or len(expected) != len(control["queries"]):
         raise Refused("copy and production must answer the same nonempty set of query IDs")
-    cutoff = min(_export_hour(record["export_night"]), _timestamp(production.header["started_at"]))
+    cutoff = min(_earliest_export_start(record["export_night"]), _timestamp(production.header["started_at"]))
     deleted_items, deleted_blocks = _deleted_hits(record["restore"])
     counts = {"matched": 0, "queries": len(expected), "failed_queries": 0, "deleted": 0, "changed": 0}
     times = {}
