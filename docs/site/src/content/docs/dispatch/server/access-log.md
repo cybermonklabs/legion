@@ -29,6 +29,12 @@ A `499` on a write does not say whether it committed: the client can leave while
 The server logs at INFO and above, so the DEBUG line that replaces an error line when the client left never reaches the log.
 A handler that panics before it writes a status logs `500` with `"aborted":true`, but net/http closes the connection and sends none.
 
+Each process draws its own random key for `search_key`, so that nobody can hash a guessed query to match it.
+So two equal values mean the same search only within one process.
+
+To trace a result read that used a secrets broker token, join its access line by `log_id` to the `dispatch: broker-backed GitHub token used` line and, where GitHub compared the commits, the `dispatch: broker-backed GitHub comparison answered` line.
+Join the token line's `grant_id` to `grant` on the broker's `broker: released a grant` line, and that line's `request` to `request_id` on the broker's `broker: grant log` decision line.
+
 ### Where a document edit's time went
 
 The line of a `POST` to a document's `edits` route also has these fields:
@@ -51,16 +57,6 @@ A missing field is a step that the edit did not need or did not reach, so a `0` 
 An edit of an open document loads nothing: a true `edit_document_open` beside an `edit_load_ms` means that the open copy was behind the database.
 The load and the wait for the other processes are part of `edit_lock_held_ms` when they happen under the lock, so do not add them to it.
 After its commit, an edit that added text asks the other processes once more and can load the document again: that time is in `elapsed_ms` alone.
-
-### Formats that readers depend on
-
-`packages/dispatch/e2e/tools/reference/prof.py` matches `status`, `elapsed_ms`, `bytes` and `db_ms` side by side in the text form of the line, so no field may go between them.
-Go's text log handler quotes a value that holds `=`, as in `read_shape="exclude=artifacts"`.
-Each process draws its own random key for `search_key`, so that nobody can hash a guessed query to match it.
-So two equal values mean the same search only within one process.
-
-To trace a result read that used a secrets broker token, join its access line by `log_id` to the `dispatch: broker-backed GitHub token used` line and, where GitHub compared the commits, the `dispatch: broker-backed GitHub comparison answered` line.
-Join the token line's `grant_id` to `grant` on the broker's `broker: released a grant` line, and that line's `request` to `request_id` on the broker's `broker: grant log` decision line.
 
 ## Access writer
 
