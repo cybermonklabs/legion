@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
 )
 
 type indexIssueReads struct {
@@ -44,13 +45,13 @@ func TestAnIndexResolvesAllScannedIssueKeysInOneRead(t *testing.T) {
 	for at := range scan {
 		scan[at] = at
 	}
-	read := scannedBlocks(markdown, offsets, scan)
+	read := scannedBlocks(offsets, scan)
 	actor := model.Actor{Kind: "user", ID: "alice"}
 	want := refs.NewReader(t.Context(), database.Pool, actor, "artifact", "", service.origins).Mentions(markdown)
 	q := &indexIssueReads{Queryer: database.Pool}
-	got, ok := markdownMentions(refs.NewReader(t.Context(), q, actor, "artifact", "", service.origins), markdown, read.blocks)
-	if !ok || !reflect.DeepEqual(got, want) {
-		t.Fatalf("block mentions = %#v, %t; whole = %#v", got, ok, want)
+	got := markdownMentions(refs.NewReader(t.Context(), q, actor, "artifact", "", service.origins), markdown, read, mentions.ScanCandidates(markdown))
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("block mentions = %#v; whole = %#v", got, want)
 	}
 	if q.queries != 1 {
 		t.Fatalf("scanned blocks made %d issue reads, want one", q.queries)
@@ -76,10 +77,10 @@ func TestABlockMentionScanKeepsAnOpenFenceAndALeadingMark(t *testing.T) {
 		{"First.\n\n\ufeffSee dispatch://CORE-2.\n", len("First.\n\n"), len("First.\n\n\ufeffSee dispatch://CORE-2."), false},
 	} {
 		reader := refs.NewReader(t.Context(), nil, model.Actor{}, "artifact", "", testOrigins)
-		got, ok := markdownMentions(reader, row.body, []scannedBlock{{from: row.from, to: row.to}})
+		got := markdownMentions(reader, row.body, scannedRead{{row.from, row.to}}, mentions.ScanCandidates(row.body))
 		whole := reader.Mentions(row.body)
-		if !ok || !reflect.DeepEqual(got, whole) || len(got) != 1 || got[0].InCode != row.inCode {
-			t.Errorf("%q: local %#v, %t; whole %#v", row.body, got, ok, whole)
+		if !reflect.DeepEqual(got, whole) || len(got) != 1 || got[0].InCode != row.inCode {
+			t.Errorf("%q: local %#v; whole %#v", row.body, got, whole)
 		}
 	}
 }

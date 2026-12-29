@@ -2,6 +2,8 @@ package refs
 
 import (
 	"reflect"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -9,7 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
 )
 
-func TestCollectMentionsResolvesTheScansIssueKeysInOneRead(t *testing.T) {
+func TestAScannedMentionSetResolvesItsIssueKeysInOneRead(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	tx, err := database.Pool.Begin(t.Context())
@@ -19,33 +21,40 @@ func TestCollectMentionsResolvesTheScansIssueKeysInOneRead(t *testing.T) {
 	defer func() { _ = tx.Rollback(t.Context()) }()
 	createReferenceProject(t, tx, "ACME")
 	insertResolverIssue(t, tx, "ACME-1", 1)
+	issue := text.Ref{Kind: "issue", IssueKey: "ACME-1", ID: "ACME-1"}
 	for _, row := range []struct {
 		body string
-		scans, reads int
+		want []text.Located
+		reads int
+		known map[string]bool
 	}{
-		{"ACME-1 first.\n\nACME-1 again.", 1, 1},
-		{"ACME-1 exists.\n\nACME-9 does not.", 2, 1},
-		{"No reference.", 1, 0},
-		{"`ACME-1` is in code.", 1, 1},
+		{"ACME-1 first.\n\nACME-1 again.", []text.Located{{Ref: issue, Offset: 0}, {Ref: issue, Offset: 15}}, 1, map[string]bool{"ACME-1": true}},
+		{"ACME-1 exists.\n\nACME-9 does not.", []text.Located{{Ref: issue, Offset: 0}}, 1, map[string]bool{"ACME-1": true, "ACME-9": false}},
+		{"No reference.", nil, 0, nil},
+		{"`ACME-1` is in code.", nil, 1, map[string]bool{"ACME-1": true}},
 	} {
-		reads, scans := 0, 0
+		reads := 0
 		reader := NewReader(t.Context(), countingQueryer{Queryer: tx, reads: &reads}, prefixAuthor, "comment", resolverSource(1), testOrigins)
-		got, ok := reader.CollectMentions(row.body, func(resolver mentions.Resolver) ([]text.Located, bool) {
-			scans++
-			found, err := mentions.Mentions(row.body, testOrigins, resolver)
-			return found, err == nil
-		})
-		want := NewReader(t.Context(), tx, prefixAuthor, "comment", resolverSource(1), testOrigins).Mentions(row.body)
-		if !ok || !reflect.DeepEqual(got, want) || reads != row.reads || scans != row.scans {
-			t.Errorf("%q: mentions %#v, ok %t, scans %d, reads %d; want %#v, scans %d, reads %d", row.body, got, ok, scans, reads, want, row.scans, row.reads)
+		scan := mentions.ScanCandidates(row.body)
+		got := reader.ScannedMentions(row.body, scan)
+		if !slices.Equal(got, row.want) || reads != row.reads || !reflect.DeepEqual(reader.source.issues, row.known) {
+			t.Errorf("%q: mentions %#v, reads %d, known %v; want %#v, reads %d, known %v", row.body, got, reads, reader.source.issues, row.want, row.reads, row.known)
 		}
+	}
+	const body = "ACME-1 exists.\n\nACME-9 is not selected."
+	cut := strings.Index(body, "\n\n")
+	scan := mentions.ScanCandidates(body)
+	selected, ok := scan.Within([][2]int{{0, cut}})
+	if !ok {
+		t.Fatal("a complete selected paragraph was refused")
 	}
 	reads := 0
 	reader := NewReader(t.Context(), countingQueryer{Queryer: tx, reads: &reads}, prefixAuthor, "comment", resolverSource(1), testOrigins)
-	if _, ok := reader.CollectMentions("ACME-1", func(resolver mentions.Resolver) ([]text.Located, bool) {
-		_, _ = resolver.Issues([]string{"ACME-1"})
-		return nil, false
-	}); ok || reads != 0 {
-		t.Fatalf("undecided scan returned %t after %d reads", ok, reads)
+	got := reader.ScannedMentions(body, selected)
+	if !slices.Equal(got, []text.Located{{Ref: issue, Offset: 0}}) || reads != 1 || !reflect.DeepEqual(reader.source.issues, map[string]bool{"ACME-1": true}) {
+		t.Fatalf("selected scan: mentions %#v, reads %d, known %v; want ACME-1 at 0, one read, only ACME-1 resolved", got, reads, reader.source.issues)
+	}
+	if _, ok := scan.Within([][2]int{{0, 3}}); ok || reads != 1 {
+		t.Fatalf("a cut candidate was accepted or read: accepted %t, reads %d", ok, reads)
 	}
 }

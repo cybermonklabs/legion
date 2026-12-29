@@ -31,8 +31,9 @@ A partial index checks its retained offset-id permutation before answering that 
 Mention resolution revisits each top-level block that changed, holds an indexed link, or writes a possible reference.
 An unchanged bare issue key or `#id` can resolve for the first time at a later version.
 Scanning only changed or previously linked blocks would lose that reference.
-A local scan starts in the whole document's code context, batches bare issue lookups, and retains whole-document offsets.
-If references lie outside the listed blocks, or the blocks do not account for the document's held references, the index reads mentions from the whole text.
+The index enumerates address and unresolved bare candidates once, then selects them with ascending block ranges instead of parsing each selected block again.
+Resolution shares one whole-document code-context read, batches bare issue lookups, and retains whole-document offsets.
+If references lie outside the listed blocks, a block boundary cuts a candidate, or the blocks do not account for the document's held references, the index resolves its complete candidate scan.
 
 An owed block index is not paid by indexing the touched blocks alone.
 The write indexes the complete version or leaves the debt for reconciliation.

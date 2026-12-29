@@ -5,7 +5,6 @@ go_library(
     srcs = [
         "bytes.go",
         "code.go",
-        "code_carry.go",
         "dashboard_pages.go",
         "diff.go",
         "digit_byte.go",
@@ -31,7 +30,6 @@ go_test(
     name = "text_test",
     srcs = [
         "bytes_test.go",
-        "code_carry_test.go",
         "code_test.go",
         "dashboard_pages_test.go",
         "diff_test.go",

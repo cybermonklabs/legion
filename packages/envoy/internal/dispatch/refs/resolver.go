@@ -69,7 +69,12 @@ func writerOf(raw []byte) (model.Actor, error) {
 }
 
 func (r *Reader) Mentions(body string) []text.Located {
-	located, err := mentions.Mentions(body, r.origins, r)
+	return r.ScannedMentions(body, mentions.ScanCandidates(body))
+}
+
+// ScannedMentions resolves reusable candidates with the reader's indexing and failure rules.
+func (r *Reader) ScannedMentions(body string, scan mentions.CandidateScan) []text.Located {
+	located, err := scan.Mentions(r.origins, r)
 	if err != nil {
 		r.failed("resolve the references of a text", err)
 		located = text.ExtractAt(body, r.origins)
@@ -125,52 +130,6 @@ func inAnswerSpan(spans []pmdoc.AnswerSpan, offset int) bool {
 		return 0
 	})
 	return found
-}
-
-// CollectMentions resolves all bare issue keys found by a block scan in one read.
-func (r *Reader) CollectMentions(body string, scan func(mentions.Resolver) ([]text.Located, bool)) ([]text.Located, bool) {
-	candidates := &issueCandidates{Reader: r}
-	located, ok := scan(candidates)
-	if !ok {
-		return located, false
-	}
-	if len(candidates.keys) == 0 {
-		return r.indexed(body, located), true
-	}
-	keys := make([]string, 0, len(candidates.keys))
-	for key := range candidates.keys {
-		keys = append(keys, key)
-	}
-	found, _ := r.Issues(keys)
-	all := true
-	if r.source.issues == nil {
-		r.source.issues = make(map[string]bool, len(keys))
-	}
-	for _, key := range keys {
-		r.source.issues[key] = found[key]
-		all = all && found[key]
-	}
-	if !all {
-		if located, ok = scan(r); !ok {
-			return located, false
-		}
-	}
-	return r.indexed(body, located), true
-}
-
-type issueCandidates struct {
-	*Reader
-	keys map[string]bool
-}
-
-func (r *issueCandidates) Issues(keys []string) (map[string]bool, error) {
-	if r.keys == nil {
-		r.keys = make(map[string]bool, len(keys))
-	}
-	for _, key := range keys {
-		r.keys[key] = true
-	}
-	return r.keys, nil
 }
 
 func (r *Reader) Issues(keys []string) (map[string]bool, error) {
