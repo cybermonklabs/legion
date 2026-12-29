@@ -17,7 +17,7 @@ func firstCommitsBesideTheTour() map[string]prepareFirstCommit {
 		"POST /api/v2/issues/{key}/notice-comments": func(t *testing.T, _ *routeTour) (*routeTour, firstCommitWrite) {
 			rig := newNoticeReceiverRig(t)
 			return tourOnBroker(rig.brokerTokenRig), firstCommitSend(callerSend{method: http.MethodPost,
-				target: "/api/v2/issues/" + rig.issue + "/notice-comments", body: rig.input("A notice.")},
+				target: "/api/v2/issues/" + rig.issue + "/notice-comments", body: rig.input("A notice.\n\n<!-- legion-outbox:7 -->")},
 				tourCaller{Token: "notice-daemon", Broker: rig.caller})
 		},
 		"PUT /api/v2/issues/{key}/workflow/import": func(t *testing.T, _ *routeTour) (*routeTour, firstCommitWrite) {
