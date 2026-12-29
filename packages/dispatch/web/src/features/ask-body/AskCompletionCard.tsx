@@ -403,6 +403,7 @@ function AnsweredAsk({
             <div className={`font-medium ${framed ? tones.ink : tones.answeredInk}`}>
               {renderText({
                 markdown: ask.question,
+                pictures: framed ? "framed" : undefined,
                 source,
                 surface: "answered-ask",
                 tree: ask.question_tree,
@@ -552,6 +553,7 @@ function ResolvedAsk({
             <div className={`font-medium ${tones.ink}`}>
               {renderText({
                 markdown: ask.question,
+                pictures: framed ? "framed" : undefined,
                 source,
                 surface: "resolved-ask",
                 tree: ask.question_tree,

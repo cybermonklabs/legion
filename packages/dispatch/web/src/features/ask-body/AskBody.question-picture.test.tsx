@@ -6,7 +6,7 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 
 import { whoAmIQuery } from "../../api/queries";
-import { renderCard } from "../inbox/ask-card-fixture";
+import { answeredAsk, renderCard } from "../inbox/ask-card-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { Body, bodyOf, openAsk } from "./ask-body-fixture";
 
@@ -32,6 +32,7 @@ function draw(node: ReactNode) {
     kind: "user",
     login: "alice",
   });
+  queryClient.setQueryData(["subscribers", "CORE-1"], []);
   return renderCard(node, queryClient).view;
 }
 
@@ -57,7 +58,7 @@ function frameOf(picture: HTMLElement): HTMLElement {
 
 test("a web picture in the card's question keeps a fixed frame, and a click opens the whole picture", async () => {
   const user = userEvent.setup();
-  const view = draw(<Body ask={askingWith(`![Flip rate](${WEB_PICTURE})`)} />);
+  const view = draw(<Body framed ask={askingWith(`![Flip rate](${WEB_PICTURE})`)} />);
   try {
     const question = within(cardQuestion(view.container));
     const picture = await question.findByRole("img", { name: "Flip rate" });
@@ -80,7 +81,7 @@ test("a web picture in the card's question keeps a fixed frame, and a click open
 
 test("a keyboard opens the card's question picture at full size", async () => {
   const user = userEvent.setup();
-  const view = draw(<Body ask={askingWith(`![Flip rate](${WEB_PICTURE})`)} />);
+  const view = draw(<Body framed ask={askingWith(`![Flip rate](${WEB_PICTURE})`)} />);
   try {
     const question = within(cardQuestion(view.container));
     const opener = await question.findByRole("button", { name: "Flip rate" });
@@ -95,7 +96,7 @@ test("a keyboard opens the card's question picture at full size", async () => {
 });
 
 test("a failed picture keeps the card's frame, with its alt text reachable", async () => {
-  const view = draw(<Body ask={askingWith(`![Flip rate](${WEB_PICTURE})`)} />);
+  const view = draw(<Body framed ask={askingWith(`![Flip rate](${WEB_PICTURE})`)} />);
   try {
     const question = within(cardQuestion(view.container));
     const picture = await question.findByRole("img", { name: "Flip rate" });
@@ -114,7 +115,7 @@ test("a failed picture keeps the card's frame, with its alt text reachable", asy
 test("a stored picture in the card's question keeps the same frame and opens at full size", async () => {
   const user = userEvent.setup();
   const view = draw(
-    <Body ask={askingWith("![Rollout map](dispatch://CORE-1/artifact/rollout-png@v1)")} />
+    <Body framed ask={askingWith("![Rollout map](dispatch://CORE-1/artifact/rollout-png@v1)")} />
   );
   try {
     const question = within(cardQuestion(view.container));
@@ -128,6 +129,48 @@ test("a stored picture in the card's question keeps the same frame and opens at 
     await user.click(picture);
     await waitFor(() => expect(lightbox()?.open).toBe(true));
     expect(lightbox()?.querySelector("img")?.getAttribute("src")).toBe(STORED_PICTURE);
+  } finally {
+    view.unmount();
+  }
+});
+
+const CLOSED = [
+  ["answered", answeredAsk({ question: `Which release path?\n\n![Flip rate](${WEB_PICTURE})` })],
+  [
+    "withdrawn",
+    openAsk({
+      question: `Which release path?\n\n![Flip rate](${WEB_PICTURE})`,
+      resolution: {
+        actor: { id: "alice", kind: "user" },
+        at: "2026-10-08T03:00:00Z",
+        kind: "declined",
+        reason: "Not mine to answer.",
+      },
+      state: "resolved",
+    }),
+  ],
+] as const;
+
+for (const [closing, ask] of CLOSED) {
+  test(`the Inbox card's ${closing} question keeps the open question's frame`, async () => {
+    const view = draw(<Body ask={ask} framed />);
+    try {
+      const record = within(bodyOf(view.container));
+      const picture = await record.findByRole("img", { name: "Flip rate" });
+      expect(frameOf(picture).className.split(" ")).toEqual(expect.arrayContaining(FRAME_SIZE));
+    } finally {
+      view.unmount();
+    }
+  });
+}
+
+test("a card outside the Inbox draws its question's picture at its own size", async () => {
+  const view = draw(<Body ask={askingWith(`![Flip rate](${WEB_PICTURE})`)} />);
+  try {
+    const question = within(cardQuestion(view.container));
+    const picture = await question.findByRole("img", { name: "Flip rate" });
+    expect(picture.closest("[data-picture-caption]")).toBeNull();
+    expect(picture.className.split(" ")).not.toContain("size-full");
   } finally {
     view.unmount();
   }

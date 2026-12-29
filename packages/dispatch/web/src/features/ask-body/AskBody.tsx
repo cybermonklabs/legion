@@ -1074,6 +1074,7 @@ export function AskBody({
         {thread}
       </div>
     );
+  const questionPictures = framed ? "framed" : undefined;
   const questionClass = framed
     ? `text-sm leading-5 touch-floor:leading-6 ${tooltips ? textPrimaryOnSurface : ON_PAGE.ink}`
     : `text-[15px] leading-relaxed font-medium ${tooltips ? `${textPrimaryOnSurface} ${askQuestionProse}` : `${ON_PAGE.ink} ${ON_PAGE.prose}`}`;
@@ -1093,6 +1094,7 @@ export function AskBody({
           <div className="flow-root">
             {renderText({
               markdown: ownWording ?? blockQuestion ?? displayedAsk.question,
+              pictures: questionPictures,
               source,
               surface: "ask-card-question",
               tree:
@@ -1104,6 +1106,7 @@ export function AskBody({
         ) : (
           renderText({
             markdown: ownWording ?? blockQuestion ?? displayedAsk.question,
+            pictures: questionPictures,
             source,
             surface: "ask-card-question",
             tree: undefined,
