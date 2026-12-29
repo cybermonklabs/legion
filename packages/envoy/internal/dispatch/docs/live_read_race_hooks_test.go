@@ -18,8 +18,16 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// Each path runs until overlapsWanted of its runs overlapped a peer's update. Under the race
+// detector, which slows every read and keystroke several times, each path stops at 5 such runs:
+// each still reads beside the peer's write, so the detector sees both. The plain build
+// (docs_norace_full_size_test) holds each path to overlapsWanted.
 func TestReadsOfALiveDocumentRunBesideItsPeers(t *testing.T) {
 	t.Parallel()
+	overlaps := overlapsWanted
+	if raceEnabled {
+		overlaps = 5
+	}
 	seeded := "# Heading\n\n" + rules(200) + "before\n\nafter\n"
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	reads := []struct {
@@ -101,7 +109,7 @@ func TestReadsOfALiveDocumentRunBesideItsPeers(t *testing.T) {
 			headingID := firstBlockID(t, service, artifactID)
 			peer := typeIntoDocument(t, service, serverURL, artifactID, 2*time.Millisecond)
 			ctx := context.Background()
-			overlapping(t, func() bool {
+			overlappingAtLeast(t, overlaps, func() bool {
 				before := peerApplied(service, artifactID, peer)
 				if err := test.read(ctx, service, artifactID, headingID); err != nil {
 					t.Fatalf("read the live document: %v", err)
@@ -123,7 +131,7 @@ func TestReadsOfALiveDocumentRunBesideItsPeers(t *testing.T) {
 		peer.Store(typeIntoDocument(t, service, serverURL, artifactID, 2*time.Millisecond))
 		typeIntoDocument(t, service, serverURL, artifactID, 2*time.Millisecond)
 		ctx := context.Background()
-		overlapping(t, func() bool {
+		overlappingAtLeast(t, overlaps, func() bool {
 			held.Store(0)
 			tx, err := service.store.Pool.Begin(ctx)
 			if err != nil {
@@ -173,7 +181,7 @@ func TestReadsOfALiveDocumentRunBesideItsPeers(t *testing.T) {
 		if write == nil || !write.lostVerdict || len(write.lost) != 0 {
 			t.Fatalf("the published write's read-back = %+v, want nothing lost", write)
 		}
-		overlapping(t, func() bool {
+		overlappingAtLeast(t, overlaps, func() bool {
 			before := peerApplied(service, artifactID, peer)
 			write.lostVerdict = false
 			service.recordPublishedLoss(write)
@@ -195,7 +203,7 @@ func TestReadsOfALiveDocumentRunBesideItsPeers(t *testing.T) {
 		service.afterSettleLock = func(string) { locked.Store(applied()) }
 		service.afterSettleRead = func(string) { read.Store(applied()) }
 		peer.Store(typeIntoDocument(t, service, serverURL, artifactID, 20*time.Millisecond))
-		overlapping(t, func() bool {
+		overlappingAtLeast(t, overlaps, func() bool {
 			state := service.room(artifactID)
 			state.mu.Lock()
 			generation := state.roomGeneration
@@ -217,7 +225,7 @@ func TestReadsOfALiveDocumentRunBesideItsPeers(t *testing.T) {
 		service, artifactID, serverURL := newPeeredService(t, askSeed)
 		peer := toggleAskInDocument(t, service, serverURL, artifactID, 2*time.Millisecond)
 		ctx := context.Background()
-		overlapping(t, func() bool {
+		overlappingAtLeast(t, overlaps, func() bool {
 			before := peerApplied(service, artifactID, peer)
 			answer, err := service.TextWithAsks(ctx, artifactID, true)
 			if err != nil {

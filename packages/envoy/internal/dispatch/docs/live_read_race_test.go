@@ -122,20 +122,26 @@ func TestColdReadsRunBesideStoredWrites(t *testing.T) {
 
 func overlapping(t *testing.T, read func() bool) {
 	t.Helper()
+	overlappingAtLeast(t, overlapsWanted, read)
+}
+
+// overlappingAtLeast runs read until wanted of its runs overlapped a peer's update.
+func overlappingAtLeast(t *testing.T, wanted int, read func() bool) {
+	t.Helper()
 	deadline := time.Now().Add(testwait.Remaining(t, overlapMargin))
 	runs := 0
-	for overlapped := 0; overlapped < overlapsWanted; runs++ {
+	for overlapped := 0; overlapped < wanted; runs++ {
 		if t.Failed() {
-			t.Fatalf("%d of %d runs overlapped a peer's update before the test failed, want %d", overlapped, runs, overlapsWanted)
+			t.Fatalf("%d of %d runs overlapped a peer's update before the test failed, want %d", overlapped, runs, wanted)
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("%d of %d runs overlapped a peer's update with %s left before the test binary's deadline, want %d", overlapped, runs, overlapMargin, overlapsWanted)
+			t.Fatalf("%d of %d runs overlapped a peer's update with %s left before the test binary's deadline, want %d", overlapped, runs, overlapMargin, wanted)
 		}
 		if read() {
 			overlapped++
 		}
 	}
-	t.Logf("%d runs, %d of them beside a peer's update", runs, overlapsWanted)
+	t.Logf("%d runs, %d of them beside a peer's update", runs, wanted)
 }
 
 const (

@@ -205,6 +205,18 @@ _RENDER_STORMS = [
     "TestRenderReuseAReplicaReplaysTheRoomsFormattingExactly",
 ]
 
+# Each of these reads raceEnabled and runs smaller in docs_test, under the race detector, which
+# slows its parses and renders several times; docs_norace_full_size_test runs it at full size.
+# keep
+_FULL_SIZE_IN_THE_PLAIN_BUILD = [
+    "TestAMarginWriteMatchesTheWholeDocumentWrite",
+    "TestAMarginWriteMatchesTheWholeDocumentWriteOnExistingComments",
+    "TestAMarginWriteMatchesTheWholeDocumentWriteOutsideTheSchema",
+    "TestGeneratedRowInsertsReadBackAsTheLiveDocument",
+    "TestReadsOfALiveDocumentRunBesideItsPeers",
+    "TestRenderReuseADocumentOutsideTheSchema",
+]
+
 # keep
 _EDIT_REBUILD = ["TestAnEditPastTheDecodeCapRebuildsTheDocument"]
 
@@ -808,6 +820,18 @@ go_test_part(
         "-test.v",
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_norace_render_test.tsv",
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "docs_norace_full_size_test",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(_FULL_SIZE_IN_THE_PLAIN_BUILD),
+        "-test.v",
+    ],
     shared = True,
 )
 

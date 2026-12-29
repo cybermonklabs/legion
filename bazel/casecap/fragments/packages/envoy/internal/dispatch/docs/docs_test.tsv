@@ -239,9 +239,6 @@
 ["TestAMarginMayNotGrowPastWhatADocumentMayHold"]	300
 ["TestAMarginWriteFromAColdForkIsRenderedByTheRoomItIsPublishedInto"]	300
 ["TestAMarginWriteFromAWarmForkKeepsTheRenderingOfTheRoomItWasForkedFrom"]	300
-["TestAMarginWriteMatchesTheWholeDocumentWrite"]	300
-["TestAMarginWriteMatchesTheWholeDocumentWriteOnExistingComments"]	300
-["TestAMarginWriteMatchesTheWholeDocumentWriteOutsideTheSchema"]	300
 ["TestAMarkAClosedIssuesRoomTookInsideTheMarginStillAnchors"]	300
 ["TestAMarkAnchorFlushesTheOtherProcessesRoomBeforeTheDocumentsLock"]	300
 ["TestAMarkAnchorOnAClosedIssueAsksItsFlushBeforeTheDocumentsLock"]	300
@@ -1024,7 +1021,6 @@
 ["TestForkReadsAMarkQuoteAnswersItsAnchorAndAVersionAfterItReusesItsRendering"]	300
 ["TestForkReadsEveryReuseOfAWritesRenderingDescribesItsFork"]	300
 ["TestFormattingTheRoomGainsAfterAWritesReadIsVersionedAfterTheWrite"]	300
-["TestGeneratedRowInsertsReadBackAsTheLiveDocument"]	300
 ["TestGraphEdgesLosesEveryArmOverAMovedKind"]	300
 ["TestHeldVersionBlocksGivesAnEditedUntypedBlockItsRowWithTheVersionsText"]	300
 ["TestHeldVersionBlocksGivesIdenticalParagraphsTheirOwnRows"]	300
@@ -1110,7 +1106,6 @@
 ["TestQuiesceFlushesEveryLiveDocumentAndLeavesTheServiceUsable"]	300
 ["TestQuiesceWaitsForTheCompactionQueueAndReopensIt"]	300
 ["TestQuoteMarkSettlesLegacyTableWithoutCanonicalizing"]	300
-["TestReadsOfALiveDocumentRunBesideItsPeers"]	300
 ["TestRebuildDocumentRefusesALiveRoom"]	300
 ["TestRebuildDocumentRestoresDocumentThatCannotLoad"]	300
 ["TestRecordStampedAskBlocksKeepsACopiedRenamesPreviousIDLive"]	300
@@ -1135,7 +1130,6 @@
 ["TestRenderReuseAColdWriteAppendedDuringALoadIsRendered"]	300
 ["TestRenderReuseAColdWriteIsAlreadyInTheRoom"]	300
 ["TestRenderReuseACommittedWriteKeepsNoRendering"]	300
-["TestRenderReuseADocumentOutsideTheSchema"]	300
 ["TestRenderReuseAForeignCommitBetweenOperations"]	300
 ["TestRenderReuseANilOriginCommitCreditsNoOne"]	300
 ["TestRenderReuseARandomisedEditStorm"]	300

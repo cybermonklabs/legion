@@ -30,14 +30,15 @@ import (
 //
 // Each source uses two services with a database each. Each flow starts from the same bytes and
 // ids on both sides, so any difference after it comes from the write. The generated documents run
-// in separate tests by size and operation: a shard need not run the whole matrix at once. When
-// DISPATCH_TEST_SPEC_CORPUS names a directory, every *.md in it is one more document. Those may be
-// private specs: the test logs only their size, sha256 and anchor count, and a difference on one
-// names only lengths and sha256s.
+// in separate tests by size and operation: a shard need not run the whole matrix at once. The race
+// build runs each matrix on a smaller generated spec (generatedMarginKiB), and the plain build runs
+// it on the real-size one (docs_norace_full_size_test). When DISPATCH_TEST_SPEC_CORPUS names a
+// directory, every *.md in it is one more document. Those may be private specs: the test logs only
+// their size, sha256 and anchor count, and a difference on one names only lengths and sha256s.
 // If this test fails because it is brittle, delete it.
 func TestAMarginWriteMatchesTheWholeDocumentWrite(t *testing.T) {
 	t.Parallel()
-	runGeneratedMarginEquivalence(t, 390, anchoredCommentFlows())
+	runGeneratedMarginEquivalence(t, generatedMarginKiB(raceEnabled), anchoredCommentFlows())
 	for _, source := range corpusSpecs(t) {
 		t.Run(source.name, func(t *testing.T) {
 			runMarginEquivalence(t, source, append(append(anchoredCommentFlows(), existingCommentFlows()...), invalidSchemaMarginFlows()...))
@@ -47,12 +48,23 @@ func TestAMarginWriteMatchesTheWholeDocumentWrite(t *testing.T) {
 
 func TestAMarginWriteMatchesTheWholeDocumentWriteOnExistingComments(t *testing.T) {
 	t.Parallel()
-	runGeneratedMarginEquivalence(t, 390, existingCommentFlows())
+	runGeneratedMarginEquivalence(t, generatedMarginKiB(raceEnabled), existingCommentFlows())
 }
 
 func TestAMarginWriteMatchesTheWholeDocumentWriteOutsideTheSchema(t *testing.T) {
 	t.Parallel()
-	runGeneratedMarginEquivalence(t, 390, invalidSchemaMarginFlows())
+	runGeneratedMarginEquivalence(t, generatedMarginKiB(raceEnabled), invalidSchemaMarginFlows())
+}
+
+// generatedMarginKiB is the size of the generated spec each matrix runs on. The plain build takes
+// a real-size spec. Under the race detector, which makes every parse and render of the spec several
+// times slower, each flow runs on a spec of 48 KiB. That spec still holds every block kind
+// generatedSpec writes, and several times the candidate sentences pickQuotes needs for the anchors.
+func generatedMarginKiB(race bool) int {
+	if race {
+		return 48
+	}
+	return 390
 }
 
 func runGeneratedMarginEquivalence(t *testing.T, sizeKiB int, flows []equivalenceFlow) {

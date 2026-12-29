@@ -256,9 +256,15 @@ func generatedCell(random *rand.Rand, depth int) string {
 
 var generatedDelimiters = []string{"---", ":--", ":-:", "--:"}
 
+// The plain build (docs_norace_full_size_test) draws 1200 inserts into a table in each host and
+// wants at least 1000 of each host's stored. Under the race detector, which slows each parse and
+// render several times, each host takes 120 inserts and wants at least 100 stored.
 func TestGeneratedRowInsertsReadBackAsTheLiveDocument(t *testing.T) {
 	t.Parallel()
-	const insertsPerHost, storedPerHost = 1200, 1000
+	insertsPerHost, storedPerHost := 1200, 1000
+	if raceEnabled {
+		insertsPerHost, storedPerHost = 120, 100
+	}
 	seed := uint64(4345)
 	if given := os.Getenv("DOCS_ROW_INSERT_SEED"); given != "" {
 		parsed, err := strconv.ParseUint(given, 10, 64)

@@ -11,19 +11,27 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
+// Each repair writes the seeded spec whole over a room that holds an element outside the Proof
+// schema. The plain build (docs_norace_full_size_test) seeds renderReuseDocument's real-size spec.
+// Under the race detector, which slows every parse and render of the spec several times, the
+// seeded spec is 40 KiB: it still holds the sections the edits name, a callout and an ask.
 // If this test fails because it is brittle, delete it.
 func TestRenderReuseADocumentOutsideTheSchema(t *testing.T) {
 	t.Parallel()
+	document := renderReuseDocument()
+	if raceEnabled {
+		document = renderReuseDocumentOf(40 << 10)
+	}
 	const updatedOutside = "updated document outside Proof schema"
 	replaceWhole := func(service *Service, artifactID string) func(ctx context.Context) error {
 		return func(ctx context.Context) error {
-			_, err := service.ReplaceText(ctx, artifactID, renderReuseDocument(), reuseAgent, nil)
+			_, err := service.ReplaceText(ctx, artifactID, document, reuseAgent, nil)
 			return err
 		}
 	}
 	t.Run("warm repair", func(t *testing.T) {
 		logs, logger := testLogger(slog.LevelWarn)
-		service, artifactID, sh := newWarmRenderReuseRoomTo(t, logger)
+		service, artifactID, sh := newWarmRenderReuseRoomTo(t, logger, document)
 		mark := logs.Len()
 		writeSchemaInvalidElement(t, service, artifactID)
 		m := sh.measure()
@@ -39,7 +47,7 @@ func TestRenderReuseADocumentOutsideTheSchema(t *testing.T) {
 	})
 	t.Run("pushed outside after the fork read", func(t *testing.T) {
 		logs, logger := testLogger(slog.LevelWarn)
-		service, artifactID, sh := newWarmRenderReuseRoomTo(t, logger)
+		service, artifactID, sh := newWarmRenderReuseRoomTo(t, logger, document)
 		mark := logs.Len()
 		pushed := false
 		sh.onForkRead = func() {
@@ -63,7 +71,7 @@ func TestRenderReuseADocumentOutsideTheSchema(t *testing.T) {
 	})
 	t.Run("cold repair", func(t *testing.T) {
 		logs, logger := testLogger(slog.LevelWarn)
-		service, artifactID, sh := newWarmRenderReuseRoomTo(t, logger)
+		service, artifactID, sh := newWarmRenderReuseRoomTo(t, logger, document)
 		writeSchemaInvalidElement(t, service, artifactID)
 		closeDocumentRoom(t, service, artifactID)
 		mark := logs.Len()

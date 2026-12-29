@@ -27,6 +27,12 @@ import (
 )
 
 func renderReuseDocument() string {
+	return renderReuseDocumentOf(400 << 10)
+}
+
+// renderReuseDocumentOf is renderReuseDocument's spec at about size bytes: a table, then sections
+// numbered from 0, with a callout in every fifth and an ask in every fortieth.
+func renderReuseDocumentOf(size int) string {
 	var b strings.Builder
 	b.WriteString("# Equivalence specification\n\n")
 	b.WriteString("| Area | Owner | State |\n| --- | --- | --- |\n")
@@ -34,7 +40,7 @@ func renderReuseDocument() string {
 		fmt.Fprintf(&b, "| Area %d | Team %d | open |\n", row, row%4)
 	}
 	b.WriteString("\n")
-	for section := 0; b.Len() < 400<<10; section++ {
+	for section := 0; b.Len() < size; section++ {
 		fmt.Fprintf(&b, "## Section %d\n\n", section)
 		fmt.Fprintf(&b, "Paragraph %d opens the section with enough words to read like specification prose about the subject at hand.\n\n", section)
 		fmt.Fprintf(&b, "- Bullet %d alpha names one requirement of the section.\n- Bullet %d beta names another requirement of the section.\n\n", section, section)
@@ -604,10 +610,10 @@ func sortedIDs(ids map[string]struct{}) []string {
 
 func newRenderReuseService(t *testing.T) (*Service, string, *renderShadow) {
 	t.Helper()
-	return newRenderReuseServiceTo(t, nil)
+	return newRenderReuseServiceTo(t, nil, renderReuseDocument())
 }
 
-func newRenderReuseServiceTo(t *testing.T, logger *slog.Logger) (*Service, string, *renderShadow) {
+func newRenderReuseServiceTo(t *testing.T, logger *slog.Logger, document string) (*Service, string, *renderShadow) {
 	t.Helper()
 	service, artifactID := newTestServiceTo(t, logger)
 	service.settle = time.Hour
@@ -615,18 +621,18 @@ func newRenderReuseServiceTo(t *testing.T, logger *slog.Logger) (*Service, strin
 	testcleanup.Add(t, func() { waitForLandedAppends(t, service, artifactID) })
 	holdRoomsResident(t, service)
 	sh := watchRenders(t, service, artifactID)
-	seedServiceText(t, service, artifactID, renderReuseDocument())
+	seedServiceText(t, service, artifactID, document)
 	return service, artifactID, sh
 }
 
 func newWarmRenderReuseRoom(t *testing.T) (*Service, string, *renderShadow) {
 	t.Helper()
-	return newWarmRenderReuseRoomTo(t, nil)
+	return newWarmRenderReuseRoomTo(t, nil, renderReuseDocument())
 }
 
-func newWarmRenderReuseRoomTo(t *testing.T, logger *slog.Logger) (*Service, string, *renderShadow) {
+func newWarmRenderReuseRoomTo(t *testing.T, logger *slog.Logger, document string) (*Service, string, *renderShadow) {
 	t.Helper()
-	service, artifactID, sh := newRenderReuseServiceTo(t, logger)
+	service, artifactID, sh := newRenderReuseServiceTo(t, logger, document)
 	editAsConnectedPeer(t, service, artifactID, 1, model.Actor{Kind: "user", ID: "carol"}, replaceRun("Paragraph 0 opens", "Paragraph 0 first opens"))
 	waitForLandedAppends(t, service, artifactID)
 	live := service.srv.GetDoc(artifactID)
