@@ -99,8 +99,9 @@ def exercise(args, work):
     consumer = args.consumer.resolve(strict=True)
     adapter = args.adapter.resolve(strict=True)
     repo = 'github.com/example/wal-retire'
+    buckets = {'us-west1': 'example-bases-test', 'us-central1': 'example-bases-test-central'}
     image_list = work / 'image-list.json'
-    image_list.write_text('{"revision":0,"sources":[]}\n')
+    image_list.write_text(json.dumps({'revision': 0, 'sources': [], 'buckets': buckets}) + '\n')
     env = {key: value for key, value in os.environ.items()
            if not key.startswith(('CODEGRAPH_', 'GIT_')) and key != 'NODE_OPTIONS'}
     env.update(PATH=f'{engine.parent}:{consumer.parent}:{env["PATH"]}', CODEGRAPH_BASES_IMAGE_LIST=str(image_list),
@@ -129,12 +130,14 @@ def exercise(args, work):
     engine_hash = json.loads(run([engine, 'base', 'engine-id'], checkout, env))['hash']
     store = store_root / engine_hash
     config = store_root / 'shared.json'
-    source = {'repo': repo, 'defaultBranch': 'main'}
+    source = {'repo': repo, 'repositoryId': 123456789, 'defaultBranch': 'main'}
+    env['CODEGRAPH_BASES_BUCKETS'] = ','.join(f'{region}={bucket}' for region, bucket in buckets.items())
     env['CODEGRAPH_SHARED_CONFIG'] = str(config)
-    config.write_text(json.dumps({'store': str(store), 'repositories': [{**source, 'sourceClone': str(checkout)}]}))
+    config.write_text(json.dumps({'store': str(store), 'buckets': buckets,
+                                 'repositories': [{**source, 'sourceClone': str(checkout)}]}))
     run([engine, 'base', 'build', '--repo', repo], checkout, env)
     generation = (store / repo / 'newest').read_text().strip()
-    config.write_text(json.dumps({'store': str(store), 'listRevision': 1, 'repositories': [source]}))
+    config.write_text(json.dumps({'store': str(store), 'listRevision': 1, 'buckets': buckets, 'repositories': [source]}))
     status_command = [engine, 'status', '--json', '--verify-content']
     initial = json.loads(run(status_command, checkout, env))
     assert initial['state'] == 'not-initialized', initial

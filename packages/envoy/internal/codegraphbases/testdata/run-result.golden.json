@@ -1,14 +1,16 @@
 {
-  "job": "cgb-update-example",
+  "repositoryId": 123456789,
+  "job": "cgb-update-7f3a9c",
   "attempt": 1,
   "cluster": "example-worker",
   "kubernetesServiceAccount": "builds/example-builder",
   "googleAccount": "example-builder@example-project.iam.gserviceaccount.com",
-  "pods": ["00000000-0000-4000-8000-000000000002"],
-  "parent": {"generation": "00000000-0000-4000-8000-000000000001", "bucket": "region-west"},
+  "podUID": "660f80d4-3795-42da-8831-93813afc462f",
+  "generation": "0b6f4c1e-2d0a-4f7e-9a51-3c8e7d2b9f10",
+  "parent": {"generation": "9e2d7a40-6c1b-4d8e-b3f5-1a7c0e4d2b68", "bucket": "us-west1"},
   "buckets": {
-    "region-central": {"result": "ok", "entry": "00000000-0000-4000-8000-000000000002"},
-    "region-west": {"result": "ok", "entry": "00000000-0000-4000-8000-000000000002"}
+    "us-central1": {"result": "ok", "entry": "0b6f4c1e-2d0a-4f7e-9a51-3c8e7d2b9f10"},
+    "us-west1": {"result": "ok", "entry": "0b6f4c1e-2d0a-4f7e-9a51-3c8e7d2b9f10"}
   },
   "phases": [{"step": "fetch", "start": "2027-01-05T10:00:03Z", "end": "2027-01-05T10:00:41Z"}],
   "bytes": 1048576000,

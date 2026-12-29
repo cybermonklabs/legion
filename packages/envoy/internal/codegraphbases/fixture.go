@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"maps"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 
 	"cloud.google.com/go/storage"
@@ -56,7 +58,7 @@ func (c Consumer) PublishFixture(ctx context.Context, repo, engineStore, generat
 	}
 	var engine Engine
 	for _, region := range c.Buckets.Regions() {
-		index, _, err := c.Objects.ReadIndex(ctx, c.Buckets[region], repo, hash)
+		index, _, err := c.Objects.ReadIndex(ctx, c.Buckets[region], repo, manifest.RepositoryID, hash)
 		if errors.Is(err, storage.ErrObjectNotExist) {
 			continue
 		}
@@ -103,71 +105,132 @@ func (c Consumer) PublishFixture(ctx context.Context, repo, engineStore, generat
 
 // WithdrawFixture marks a named test generation in each authorized test bucket.
 func (c Consumer) WithdrawFixture(ctx context.Context, repo, engine, generation string) error {
-	selectedRepo, selectedEngine, err := c.findFixture(ctx, repo, engine, generation)
+	chain, err := c.findFixture(ctx, repo, engine, generation)
 	if err != nil {
 		return err
 	}
 	var failures []error
 	for _, region := range c.Buckets.Regions() {
 		bucket := c.Buckets[region]
-		if err := c.Objects.Withdraw(ctx, bucket, selectedRepo, selectedEngine, generation); err != nil {
+		if err := c.Objects.Withdraw(ctx, bucket, chain.repo, chain.repositoryID, chain.engine, generation); err != nil {
 			failures = append(failures, fmt.Errorf("%s: %w", bucket, err))
 		}
 	}
 	return errors.Join(failures...)
 }
 
-func (c Consumer) findFixture(ctx context.Context, repo, engine, generation string) (string, Engine, error) {
+type fixtureChain struct {
+	repo         string
+	repositoryID int64
+	engine       Engine
+}
+
+func (c Consumer) findFixture(ctx context.Context, repo, engine, generation string) (fixtureChain, error) {
 	if !ValidGeneration(generation) || (repo != "" && !ValidRepo(repo)) || (engine != "" && !ValidEngineHash(engine)) {
-		return "", Engine{}, errors.New("invalid generation, repo or engine for withdrawal")
+		return fixtureChain{}, errors.New("invalid generation, repo or engine for withdrawal")
 	}
-	var foundRepo string
-	var found Engine
-	var failures []error
+	var repositoryID int64
+	prefix := "v1/"
+	if repo != "" {
+		var err error
+		repositoryID, err = c.fixtureRepositoryID(ctx, repo)
+		if err != nil {
+			return fixtureChain{}, err
+		}
+		prefix, err = RepositoryObjectPrefix("", repo, repositoryID)
+		if err != nil {
+			return fixtureChain{}, err
+		}
+		prefix += "engines/"
+	}
+	var found fixtureChain
 	for _, region := range c.Buckets.Regions() {
 		bucket := c.Buckets[region]
-		prefix := "v1/"
-		if repo != "" {
-			prefix += repo + "/engines/"
-		}
 		if repo != "" && engine != "" {
-			index, _, err := c.Objects.ReadIndex(ctx, bucket, repo, engine)
-			if err == nil {
-				return repo, index.Engine, nil
+			index, _, err := c.Objects.ReadIndex(ctx, bucket, repo, repositoryID, engine)
+			if errors.Is(err, storage.ErrObjectNotExist) {
+				continue
 			}
-			failures = append(failures, fmt.Errorf("%s: %w", bucket, err))
-			continue
+			if err != nil {
+				return fixtureChain{}, err
+			}
+			return fixtureChain{repo, repositoryID, index.Engine}, nil
 		}
-		objects := c.Objects.Client.Bucket(bucket).Objects(ctx, &storage.Query{Prefix: prefix, MatchGlob: "v1/*/*/*/engines/*/index.json"})
+		objects := c.Objects.Client.Bucket(bucket).Objects(ctx, &storage.Query{
+			Prefix: prefix, MatchGlob: "v1/*/*/*/repositories/*/engines/*/index.json",
+		})
 		for {
 			attrs, err := objects.Next()
 			if errors.Is(err, iterator.Done) {
 				break
 			}
 			if err != nil {
-				return "", Engine{}, err
+				return fixtureChain{}, fmt.Errorf("list fixture indexes in %s: %w", bucket, err)
 			}
-			parts := strings.Split(attrs.Name, "/")
-			if len(parts) != 7 || parts[4] != "engines" || parts[6] != "index.json" || (engine != "" && parts[5] != engine) {
+			candidateRepo, candidateID, candidateEngine, ok := fixtureIndexIdentity(attrs.Name)
+			if !ok || !strings.HasPrefix(attrs.Name, prefix) || (engine != "" && engine != candidateEngine) {
 				continue
 			}
-			candidateRepo := strings.Join(parts[1:4], "/")
-			index, _, err := c.Objects.ReadIndex(ctx, bucket, candidateRepo, parts[5])
+			index, _, err := c.Objects.ReadIndex(ctx, bucket, candidateRepo, candidateID, candidateEngine)
 			if err != nil {
-				return "", Engine{}, err
+				return fixtureChain{}, err
 			}
-			for _, item := range index.Entries {
-				if item.Generation == generation {
-					if foundRepo != "" && (foundRepo != candidateRepo || found.Hash != index.Engine.Hash) {
-						return "", Engine{}, errors.New("generation matches more than one repository and engine")
-					}
-					foundRepo, found = candidateRepo, index.Engine
+			if !slices.ContainsFunc(index.Entries, func(entry Entry) bool { return entry.Generation == generation }) {
+				continue
+			}
+			if found.repo != "" {
+				if found.repo != candidateRepo || found.repositoryID != candidateID || found.engine.Hash != candidateEngine {
+					return fixtureChain{}, errors.New("generation matches more than one repository and engine")
+				}
+				if found.engine.Release != index.Engine.Release || !maps.Equal(found.engine.Settings, index.Engine.Settings) {
+					return fixtureChain{}, errors.New("regional indexes disagree on the fixture engine row")
 				}
 			}
+			found = fixtureChain{candidateRepo, candidateID, index.Engine}
 		}
 	}
-	if foundRepo == "" {
-		return "", Engine{}, errors.Join(fmt.Errorf("no index found for generation %s", generation), errors.Join(failures...))
+	if found.repo == "" {
+		return fixtureChain{}, fmt.Errorf("no index found for generation %s", generation)
 	}
-	return foundRepo, found, nil
+	return found, nil
+}
+
+func (c Consumer) fixtureRepositoryID(ctx context.Context, repo string) (int64, error) {
+	var id int64
+	for _, region := range c.Buckets.Regions() {
+		bucket := c.Buckets[region]
+		list, _, err := c.Objects.ReadSources(ctx, bucket)
+		if errors.Is(err, storage.ErrObjectNotExist) {
+			continue
+		}
+		if err != nil {
+			return 0, err
+		}
+		source, listed := sourceByRepo(list, repo)
+		if !listed {
+			continue
+		}
+		if id != 0 && id != source.RepositoryID {
+			return 0, fmt.Errorf("regional test source lists disagree on the repository ID for %s", repo)
+		}
+		id = source.RepositoryID
+	}
+	if id == 0 {
+		return 0, fmt.Errorf("%s is not in the test source list", repo)
+	}
+	return id, nil
+}
+
+func fixtureIndexIdentity(name string) (repo string, id int64, engine string, ok bool) {
+	parts := strings.Split(name, "/")
+	if len(parts) != 9 {
+		return "", 0, "", false
+	}
+	id, err := strconv.ParseInt(parts[5], 10, 64)
+	if err != nil {
+		return "", 0, "", false
+	}
+	repo, engine = strings.Join(parts[1:4], "/"), parts[7]
+	canonical, err := IndexObjectName(repo, id, engine)
+	return repo, id, engine, err == nil && name == canonical
 }

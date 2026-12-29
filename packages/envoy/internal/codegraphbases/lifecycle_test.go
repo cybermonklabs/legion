@@ -108,6 +108,8 @@ func TestStoreGCUsesEngineCommandAndRespectsLeases(t *testing.T) {
 result=0
 flock -n -E 77 "$LIFECYCLE_REPO_LOCK" true || result=$?
 [ "$result" -eq 77 ] || exit 13
+[ "${CODEGRAPH_FETCH_LOCK_FD:-}" = 3 ] && [ /proc/self/fd/3 -ef "$LIFECYCLE_REPO_LOCK" ] || exit 14
+flock -n 3 || exit 15
 printf 'gc\n' >> "$LIFECYCLE_GC_CALLED"
 `)}
 	if err := c.GC(context.Background(), engine); err != nil {

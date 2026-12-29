@@ -37,13 +37,14 @@ func ImageEngine(ctx context.Context, image, envFile string) (string, error) {
 }
 
 type readySource struct {
-	branch   string
-	revision int64
-	conflict bool
+	branch       string
+	repositoryID int64
+	revision     int64
+	conflict     bool
 }
 
-// Ready reports whether each repository listed in either bucket has a usable,
-// up-to-date base of the requested engine in both buckets.
+// Ready reports whether a live registration matches the requested engine and
+// each repository listed in either bucket has a matching, up-to-date base in both.
 func Ready(ctx context.Context, store Store, buckets BucketPair, engineHash string, client *lag.Client, out io.Writer) error {
 	regions := buckets.Regions()
 	if len(regions) != 2 || buckets[regions[0]] == "" || buckets[regions[1]] == "" || buckets[regions[0]] == buckets[regions[1]] {
@@ -55,15 +56,16 @@ func Ready(ctx context.Context, store Store, buckets BucketPair, engineHash stri
 	if store.Client == nil || out == nil {
 		return errors.New("readiness requires an object store and a result writer")
 	}
+	registration, err := readEngineRegistration(ctx, buckets, engineHash)
+	if err != nil {
+		return fmt.Errorf("engine registration: %w", err)
+	}
 	var failures []error
 	sources := make(map[string]readySource)
 	sourceErrors := make(map[string]error)
 	for _, region := range regions {
 		bucket := buckets[region]
 		list, _, err := store.ReadSources(ctx, bucket)
-		if err == nil && (list.Sources == nil || list.Revision < 0) {
-			err = errors.New("invalid source list")
-		}
 		if err != nil {
 			failure := fmt.Errorf("read sources in %s: %w", bucket, err)
 			failures = append(failures, failure)
@@ -74,8 +76,8 @@ func Ready(ctx context.Context, store Store, buckets BucketPair, engineHash stri
 			prior, seen := sources[source.Repo]
 			switch {
 			case !seen || list.Revision > prior.revision:
-				sources[source.Repo] = readySource{branch: source.DefaultBranch, revision: list.Revision}
-			case list.Revision == prior.revision && source.DefaultBranch != prior.branch:
+				sources[source.Repo] = readySource{branch: source.DefaultBranch, repositoryID: source.RepositoryID, revision: list.Revision}
+			case list.Revision == prior.revision && (source.DefaultBranch != prior.branch || source.RepositoryID != prior.repositoryID):
 				prior.conflict = true
 				sources[source.Repo] = prior
 			}
@@ -93,10 +95,10 @@ func Ready(ctx context.Context, store Store, buckets BucketPair, engineHash stri
 			var duration time.Duration
 			err := sourceErrors[bucket]
 			if err == nil && source.conflict {
-				err = fmt.Errorf("source lists disagree about the default branch at revision %d", source.revision)
+				err = fmt.Errorf("source lists disagree about the repository ID or default branch at revision %d", source.revision)
 			}
 			if err == nil {
-				entry, duration, err = readyBase(ctx, store, bucket, repo, source.branch, engineHash, client, asOf)
+				entry, duration, err = readyBase(ctx, store, bucket, repo, source, registration, client, asOf)
 			}
 			if err != nil {
 				failures = append(failures, fmt.Errorf("%s in %s: %w", repo, bucket, err))
@@ -112,12 +114,19 @@ func Ready(ctx context.Context, store Store, buckets BucketPair, engineHash stri
 	return errors.Join(failures...)
 }
 
-func readyBase(ctx context.Context, store Store, bucket, repo, branch, hash string, client *lag.Client, asOf time.Time) (Entry, time.Duration, error) {
-	entry, err := store.NewestUsable(ctx, bucket, repo, hash)
+func readyBase(ctx context.Context, store Store, bucket, repo string, source readySource, registration engineRegistration, client *lag.Client, asOf time.Time) (Entry, time.Duration, error) {
+	index, _, err := store.ReadIndex(ctx, bucket, repo, source.repositoryID, registration.Hash)
+	if err != nil {
+		return Entry{}, 0, fmt.Errorf("read index: %w", err)
+	}
+	if err := registration.checkIndexEngine(index.Engine); err != nil {
+		return Entry{}, 0, err
+	}
+	entry, err := store.newestUsable(ctx, bucket, repo, source.repositoryID, index)
 	if err != nil {
 		return Entry{}, 0, err
 	}
-	duration, err := client.Behind(ctx, repo, branch, entry.Commit, asOf)
+	duration, err := client.Behind(ctx, repo, source.branch, entry.Commit, asOf)
 	if err != nil {
 		return Entry{}, 0, fmt.Errorf("read lag for generation %s: %w", entry.Generation, err)
 	}
@@ -129,11 +138,15 @@ func readyBase(ctx context.Context, store Store, bucket, repo, branch, hash stri
 
 // NewestUsable reads the index and finds the newest listed generation in the bucket
 // with both of its named object versions present and no withdrawal mark.
-func (s Store) NewestUsable(ctx context.Context, bucket, repo, hash string) (Entry, error) {
-	index, _, err := s.ReadIndex(ctx, bucket, repo, hash)
+func (s Store) NewestUsable(ctx context.Context, bucket, repo string, repositoryID int64, hash string) (Entry, error) {
+	index, _, err := s.ReadIndex(ctx, bucket, repo, repositoryID, hash)
 	if err != nil {
 		return Entry{}, fmt.Errorf("read index: %w", err)
 	}
+	return s.newestUsable(ctx, bucket, repo, repositoryID, index)
+}
+
+func (s Store) newestUsable(ctx context.Context, bucket, repo string, repositoryID int64, index Index) (Entry, error) {
 	var unusable []error
 	for i := len(index.Entries) - 1; i >= 0; i-- {
 		entry := index.Entries[i]
@@ -141,7 +154,7 @@ func (s Store) NewestUsable(ctx context.Context, bucket, repo, hash string) (Ent
 			unusable = append(unusable, fmt.Errorf("generation %s withdrawn", entry.Generation))
 			continue
 		}
-		if err := s.CheckEntry(ctx, bucket, repo, hash, entry); err != nil {
+		if err := s.CheckEntry(ctx, bucket, repo, repositoryID, index.Engine.Hash, entry); err != nil {
 			if !errors.Is(err, storage.ErrObjectNotExist) && !errors.Is(err, ErrObjectIntegrity) {
 				return Entry{}, fmt.Errorf("check generation %s: %w", entry.Generation, err)
 			}

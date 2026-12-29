@@ -9,9 +9,10 @@
       "type": "array",
       "items": {
         "type": "object",
-        "required": ["repo", "defaultBranch"],
+        "required": ["repo", "repositoryId", "defaultBranch"],
         "properties": {
           "repo": {"type": "string"},
+          "repositoryId": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
           "defaultBranch": {"type": "string", "minLength": 1}
         }
       }

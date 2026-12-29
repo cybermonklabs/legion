@@ -9,8 +9,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"reflect"
-	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -32,6 +30,7 @@ func objectTestSealed(t *testing.T) (string, Entry) {
 		}
 	}
 	return dir, Entry{
+		RepositoryID: objectTestRepositoryID,
 		Generation: objectTestGeneration, Commit: objectTestCommit, Tree: objectTestTree, Kind: "full",
 		Created: time.Date(2027, 1, 5, 10, 0, 0, 0, time.UTC), Run: "cgb-full-example", RunSequence: 5,
 	}
@@ -94,7 +93,7 @@ func TestPublishAndDownloadPreserveEngineOwnedResolutionInputs(t *testing.T) {
 		t.Fatalf("PublishGeneration = %q, %v", result, err)
 	}
 	staging := t.TempDir()
-	if _, err := store.Download(t.Context(), objectTestBucket, objectTestRepo, engine.Hash, published, staging); err != nil {
+	if _, err := store.Download(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, engine.Hash, published, staging); err != nil {
 		t.Fatal(err)
 	}
 	got, err := os.ReadFile(filepath.Join(staging, "manifest.json"))
@@ -114,7 +113,7 @@ func TestPublishGenerationRereadsAfterIndexPreconditionAndKeepsWithdrawal(t *tes
 	var raceGeneration int64
 	concurrent, err := json.Marshal(Index{
 		Engine: engine, Withdrawn: []string{entry.Generation},
-		Retired: []RetiredEntry{{Generation: objectTestOtherGeneration, LeftAt: entry.Created}},
+		Retired: []RetiredEntry{{Generation: objectTestOtherGeneration, RunSequence: 1, LeftAt: entry.Created}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -139,11 +138,11 @@ func TestPublishGenerationRereadsAfterIndexPreconditionAndKeepsWithdrawal(t *tes
 	if got := fake.history(); fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Fatalf("Cloud Storage requests = %v, want %v", got, want)
 	}
-	index, _, err := store.ReadIndex(t.Context(), objectTestBucket, objectTestRepo, engine.Hash)
+	index, _, err := store.ReadIndex(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, engine.Hash)
 	if err != nil || len(index.Entries) != 1 || !EntryWithdrawn(index, index.Entries[0]) || len(index.Retired) != 1 || index.Retired[0].Generation != objectTestOtherGeneration {
 		t.Fatalf("published index = %+v, %v", index, err)
 	}
-	if _, err := store.Download(t.Context(), objectTestBucket, objectTestRepo, engine.Hash, written, t.TempDir()); err != nil {
+	if _, err := store.Download(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, engine.Hash, written, t.TempDir()); err != nil {
 		t.Fatalf("download published bytes: %v", err)
 	}
 }
@@ -172,7 +171,7 @@ func TestPublishGenerationDoesNotIndexFailedImmutableUploads(t *testing.T) {
 					t.Fatal("failed immutable upload attempted to expose a partial generation")
 				}
 			}
-			_, _, err = store.ReadIndex(t.Context(), objectTestBucket, objectTestRepo, objectTestEngineHash)
+			_, _, err = store.ReadIndex(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, objectTestEngineHash)
 			if !errors.Is(err, storage.ErrObjectNotExist) {
 				t.Fatalf("failed immutable upload changed the index: %v", err)
 			}
@@ -189,6 +188,7 @@ func TestPublishGenerationUsesNewestUsableTargetAndNeverMovesSequenceBackward(t 
 			loaded.Generation = objectTestOtherGeneration
 			loaded.RunSequence = 4
 			loaded.Created = entry.Created.Add(-time.Minute)
+			loaded.PublishedAt = loaded.Created.Add(time.Second)
 			loaded.Run = "cgb-full-earlier"
 			loaded.Kind = "full"
 			moveObject := func(ref ObjectRef, leaf string) ObjectRef {
@@ -242,14 +242,14 @@ func TestPublishGenerationUsesNewestUsableTargetAndNeverMovesSequenceBackward(t 
 func TestPublishSourcesChecksRevisionAgainAfterPrecondition(t *testing.T) {
 	fake, store := newObjectTestStore(t)
 	const name = "v1/sources.json"
-	changed, err := store.PublishSources(t.Context(), objectTestBucket, Sources{Revision: 2, Sources: []Source{{Repo: objectTestRepo, DefaultBranch: "main"}}})
+	changed, err := store.PublishSources(t.Context(), objectTestBucket, Sources{Revision: 2, Sources: []Source{{Repo: objectTestRepo, RepositoryID: objectTestRepositoryID, DefaultBranch: "main"}}})
 	if err != nil || !changed {
 		t.Fatalf("initial publication = %v, %v", changed, err)
 	}
 	fake.mu.Lock()
 	firstGeneration := fake.live[name]
 	fake.beforeUpload = func(name string) {
-		fake.putLocked(name, []byte(`{"revision":4,"sources":[{"repo":"github.com/example/widget","defaultBranch":"work/new"}]}`))
+		fake.putLocked(name, []byte(`{"revision":4,"sources":[{"repo":"github.com/example/widget","repositoryId":123456789,"defaultBranch":"work/new"}]}`))
 	}
 	fake.mu.Unlock()
 	changed, err = store.PublishSources(t.Context(), objectTestBucket, Sources{Revision: 3})
@@ -276,79 +276,12 @@ func TestPublishSourcesChecksRevisionAgainAfterPrecondition(t *testing.T) {
 	}
 }
 
-func TestWriteRunResultKeepsReplacingPodOutcomeAndHistory(t *testing.T) {
-	preempted := RunResult{
-		Job: "cgb-replaced", Attempt: 1, Cluster: "first-worker",
-		Pods: []string{objectTestGeneration}, Outcome: "preempted", Reason: "node drained",
-	}
-	replacement := RunResult{
-		Job: preempted.Job, Attempt: preempted.Attempt, Cluster: "second-worker",
-		KubernetesServiceAccount: "builds/example-builder", GoogleAccount: "builder@example.invalid",
-		Pods:    []string{objectTestOtherGeneration},
-		Buckets: map[string]BucketResult{"region-west": {Result: "ok", Entry: objectTestOtherGeneration}},
-		Phases:  []RunPhase{}, Bytes: 42,
-	}
-	want := replacement
-	want.Pods = []string{objectTestGeneration, objectTestOtherGeneration}
-
-	t.Run("replacement and repeated receipt", func(t *testing.T) {
-		_, store := newObjectTestStore(t)
-		for _, result := range []RunResult{preempted, replacement, replacement} {
-			if err := store.WriteRunResult(t.Context(), objectTestBucket, objectTestRepo, objectTestEngineHash, result); err != nil {
-				t.Fatal(err)
-			}
-		}
-		got, err := store.ReadRunResult(t.Context(), objectTestBucket, objectTestRepo, objectTestEngineHash, replacement.Job)
-		if err != nil || !reflect.DeepEqual(got, want) {
-			t.Fatalf("durable replacement receipt = %+v, %v, want %+v", got, err, want)
-		}
-	})
-
-	t.Run("late preemption loses create precondition", func(t *testing.T) {
-		fake, store := newObjectTestStore(t)
-		name, err := RunResultObjectName(objectTestRepo, objectTestEngineHash, replacement.Job)
-		if err != nil {
-			t.Fatal(err)
-		}
-		body, err := json.Marshal(replacement)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var raceGeneration int64
-		fake.mu.Lock()
-		fake.beforeUpload = func(object string) {
-			if object == name && raceGeneration == 0 {
-				raceGeneration = fake.putLocked(name, body)
-			}
-		}
-		fake.mu.Unlock()
-		if err := store.WriteRunResult(t.Context(), objectTestBucket, objectTestRepo, objectTestEngineHash, preempted); err != nil {
-			t.Fatal(err)
-		}
-		got, err := store.ReadRunResult(t.Context(), objectTestBucket, objectTestRepo, objectTestEngineHash, replacement.Job)
-		slices.Sort(got.Pods)
-		if err != nil || !reflect.DeepEqual(got, want) {
-			t.Fatalf("durable receipt after late preemption = %+v, %v, want %+v", got, err, want)
-		}
-		requests := fake.history()
-		wantRequests := []storageTestRequest{
-			{"media", name, ""},
-			{"upload", name, "0"},
-			{"media", name, ""},
-			{"upload", name, strconv.FormatInt(raceGeneration, 10)},
-			{"media", name, ""},
-		}
-		if !slices.Equal(requests, wantRequests) {
-			t.Fatalf("Cloud Storage requests = %v, want %v", requests, wantRequests)
-		}
-	})
-}
-
 func TestWithdrawRecordsAbsentGenerationAndPreservesConcurrentEntries(t *testing.T) {
 	fake, store := newObjectTestStore(t)
 	engine := objectTestEngine()
 	_, entry := objectTestSealed(t)
 	entry.Generation = objectTestOtherGeneration
+	entry.PublishedAt = entry.Created.Add(time.Second)
 	indexName := objectTestIndexName()
 	concurrent, err := json.Marshal(Index{Engine: engine, Entries: []Entry{entry}, Withdrawn: []string{entry.Generation}})
 	if err != nil {
@@ -361,13 +294,13 @@ func TestWithdrawRecordsAbsentGenerationAndPreservesConcurrentEntries(t *testing
 			concurrentlyWritten = true
 		}
 	}
-	if err := store.Withdraw(t.Context(), objectTestBucket, objectTestRepo, engine, objectTestGeneration); err != nil {
+	if err := store.Withdraw(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, engine, objectTestGeneration); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.Withdraw(t.Context(), objectTestBucket, objectTestRepo, engine, objectTestOtherGeneration); err != nil {
+	if err := store.Withdraw(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, engine, objectTestOtherGeneration); err != nil {
 		t.Fatal(err)
 	}
-	index, _, err := store.ReadIndex(t.Context(), objectTestBucket, objectTestRepo, objectTestEngineHash)
+	index, _, err := store.ReadIndex(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, objectTestEngineHash)
 	if err != nil || len(index.Entries) != 1 || !index.Entries[0].Withdrawn || len(index.Withdrawn) != 2 || index.Withdrawn[0] != objectTestOtherGeneration || index.Withdrawn[1] != objectTestGeneration {
 		t.Fatalf("%s = %+v, %v", indexName, index, err)
 	}
@@ -381,7 +314,7 @@ func TestWithdrawStopsAfterFivePreconditionRetries(t *testing.T) {
 		t.Fatal(err)
 	}
 	fake.beforeUpload = func(name string) { fake.putLocked(name, body) }
-	err = store.Withdraw(t.Context(), objectTestBucket, objectTestRepo, engine, objectTestGeneration)
+	err = store.Withdraw(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, engine, objectTestGeneration)
 	var apiErr *googleapi.Error
 	if !errors.As(err, &apiErr) || apiErr.Code != 412 {
 		t.Fatalf("Withdraw = %v, want 412", err)
@@ -419,7 +352,7 @@ func TestPublishPreparedGenerationRunsHookBeforeAppendOnlyOnce(t *testing.T) {
 		if got := fake.history(); fmt.Sprint(got) != fmt.Sprint(want) {
 			t.Errorf("hook ran after requests %v, want %v", got, want)
 		}
-		return store.Withdraw(t.Context(), objectTestBucket, objectTestRepo, objectTestEngine(), objectTestOtherGeneration)
+		return store.Withdraw(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, objectTestEngine(), objectTestOtherGeneration)
 	}
 	result, _, err := store.PublishPreparedGeneration(t.Context(), objectTestBucket, objectTestRepo, objectTestEngine(), entry, prepared, hook)
 	if err != nil || result != "ok" || calls != 1 {

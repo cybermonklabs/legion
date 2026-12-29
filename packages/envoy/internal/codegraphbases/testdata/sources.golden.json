@@ -1,4 +1,4 @@
 {
   "revision": 4,
-  "sources": [{"repo": "github.com/example/widget", "defaultBranch": "work/new"}]
+  "sources": [{"repositoryId": 123456789, "repo": "github.com/example/widget", "defaultBranch": "work/new"}]
 }

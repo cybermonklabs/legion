@@ -18,11 +18,11 @@ import (
 const objectTestEngineHash = "c27407fd350b437894d7a8675827a2f40254bd50ab30623078e207586903ba2c"
 
 func objectTestIndexName() string {
-	return "v1/" + objectTestRepo + "/engines/" + objectTestEngineHash + "/index.json"
+	return "v1/" + objectTestRepo + "/repositories/123456789/engines/" + objectTestEngineHash + "/index.json"
 }
 
 func objectTestGenerationPrefix(generation string) string {
-	return "v1/" + objectTestRepo + "/engines/" + objectTestEngineHash + "/generations/" + generation + "/"
+	return "v1/" + objectTestRepo + "/repositories/123456789/engines/" + objectTestEngineHash + "/generations/" + generation + "/"
 }
 
 type objectTestGenerationFixture struct {
@@ -51,6 +51,7 @@ func seedObjectTestGeneration(t *testing.T, fake *objectTestServer) objectTestGe
 		t.Fatal(err)
 	}
 	f.entry = Entry{
+		RepositoryID: objectTestRepositoryID,
 		Generation: objectTestGeneration, Commit: objectTestCommit, Tree: objectTestTree,
 		Manifest: f.putObject(fake, "manifest.json", f.manifest),
 		Database: f.putObject(fake, "codegraph.db.zst", f.compressed),
@@ -74,7 +75,7 @@ func TestDownloadUsesNamedVersionsAndStagesASealedGeneration(t *testing.T) {
 	if err := os.MkdirAll(stage, 0700); err != nil {
 		t.Fatal(err)
 	}
-	count, err := store.Download(t.Context(), objectTestBucket, objectTestRepo, fixture.engine.Hash, fixture.entry, stage)
+	count, err := store.Download(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, fixture.engine.Hash, fixture.entry, stage)
 	if err != nil || count != int64(len(fixture.compressed)) {
 		t.Fatalf("Download returned %d, %v", count, err)
 	}
@@ -148,7 +149,7 @@ func TestDownloadRejectsWrongGenerationObjectAndIntegrity(t *testing.T) {
 			if err := os.Mkdir(stage, 0700); err != nil {
 				t.Fatal(err)
 			}
-			_, err := store.Download(t.Context(), objectTestBucket, objectTestRepo, fixture.engine.Hash, e, stage)
+			_, err := store.Download(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, fixture.engine.Hash, e, stage)
 			if err == nil || (scenario == "missing named object" && !errors.Is(err, storage.ErrObjectNotExist)) {
 				t.Fatalf("Download accepted %s or replaced the not-found error: %v", scenario, err)
 			}
@@ -179,7 +180,7 @@ func TestDownloadPreservesExistingStagingFiles(t *testing.T) {
 	if err := os.WriteFile(sentinel, []byte("existing data"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	_, err := store.Download(t.Context(), objectTestBucket, objectTestRepo, fixture.engine.Hash, fixture.entry, stage)
+	_, err := store.Download(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, fixture.engine.Hash, fixture.entry, stage)
 	if !errors.Is(err, os.ErrExist) {
 		t.Fatalf("Download should return the file creation error: %v", err)
 	}

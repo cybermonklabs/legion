@@ -5,12 +5,13 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestChooseBaseUsesAncestorWithinThreshold(t *testing.T) {
 	local := candidate{id: "local-ancestor", local: true, ancestor: true, difference: 180}
-	newest := candidate{id: "remote-ancestor", ancestor: true, rank: 2, difference: 10}
-	unrelated := candidate{id: "unrelated", rank: 3, difference: 0}
+	newest := candidate{id: "remote-ancestor", ancestor: true, entry: Entry{PublishedAt: time.Unix(2, 0)}, difference: 10}
+	unrelated := candidate{id: "unrelated", entry: Entry{PublishedAt: time.Unix(3, 0)}, difference: 0}
 	if got := chooseBase([]candidate{local, newest, unrelated}); got.id != local.id {
 		t.Fatalf("picked %s instead of the local ancestor within 200 paths", got.id)
 	}
@@ -18,7 +19,7 @@ func TestChooseBaseUsesAncestorWithinThreshold(t *testing.T) {
 
 func TestChooseBaseMovesOnlyForEnoughPaths(t *testing.T) {
 	local := candidate{id: "local", local: true, difference: 2100}
-	remote := candidate{id: "remote", rank: 1, difference: 100}
+	remote := candidate{id: "remote", entry: Entry{PublishedAt: time.Unix(1, 0)}, difference: 100}
 	if got := chooseBase([]candidate{local, remote}); got.id != remote.id {
 		t.Fatalf("a 2000-path improvement picked %s", got.id)
 	}
@@ -29,8 +30,8 @@ func TestChooseBaseMovesOnlyForEnoughPaths(t *testing.T) {
 }
 
 func TestChooseBaseWithoutAnAncestorUsesEstimate(t *testing.T) {
-	older := candidate{id: "older", rank: 1, difference: 12}
-	newer := candidate{id: "newer", rank: 2, difference: 13}
+	older := candidate{id: "older", entry: Entry{PublishedAt: time.Unix(1, 0)}, difference: 12}
+	newer := candidate{id: "newer", entry: Entry{PublishedAt: time.Unix(2, 0)}, difference: 13}
 	if got := chooseBase([]candidate{newer, older}); got.id != older.id {
 		t.Fatalf("lowest estimate belongs to %s, picked %s", older.id, got.id)
 	}
@@ -53,7 +54,7 @@ func TestRepoReservationCountsOtherEnginesAndWaitsOnRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	lifecycleWrite(t, filepath.Join(base, "lease"), "")
-	stageB, err := reserve(filepath.Join(root, current, repo), genB, 10, false)
+	stageB, err := reserve(filepath.Join(root, current, repo), Entry{RepositoryID: objectTestRepositoryID, Generation: genB, Raw: Digest{Size: 10}}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,7 +66,7 @@ func TestRepoReservationCountsOtherEnginesAndWaitsOnRecovery(t *testing.T) {
 	if used.fits(10) {
 		t.Fatal("third slot was admitted while another engine already owned a base")
 	}
-	stageC, err := reserve(filepath.Join(root, current, repo), genC, 80, true)
+	stageC, err := reserve(filepath.Join(root, current, repo), Entry{RepositoryID: objectTestRepositoryID, Generation: genC, Raw: Digest{Size: 80}}, true)
 	if err != nil {
 		t.Fatal(err)
 	}
