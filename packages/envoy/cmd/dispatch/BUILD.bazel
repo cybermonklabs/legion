@@ -316,6 +316,7 @@ _MERGE_BOT_RUNTIME = dict(
     of = "dispatch_openapi_document_test",
     data = [
         "testdata/merge-bot-runtime/jobs.json",
+        "testdata/production-github-loops.env",
         ":checkout_builds",
         "//packages/envoy/cmd/merge-bot-check",
         "//packages/envoy/cmd/merge-bot-check:testdata/staging/synthetic-pass.json",
