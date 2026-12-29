@@ -541,17 +541,12 @@ func (w *world) spin(key, what string, causes int) {
 func (r *role) begin() {
 	r.begun++
 	r.period++
-	r.readsFromTheFront()
-}
-
-func (r *role) readsFromTheFront() {
-	r.reread++
 	r.reading = reading{}
 }
 
 func (r *role) readsOn(c call, page native.RoleCatchupAnswer) {
-	if c.reread == r.reread && (c.after == 0 || r.reading.fromStart) {
-		r.reading = reading{fromStart: true, reached: max(r.reading.reached, page.Next), over: r.reading.over || !page.More}
+	if c.after <= r.reading.reached {
+		r.reading = reading{reached: max(r.reading.reached, page.Next), over: r.reading.over || !page.More}
 	}
 }
 
@@ -997,7 +992,7 @@ func (w *world) judgeTaken(l string, c *hostCall, a Answer) {
 		for _, m := range w.of[l].mail {
 			if m.name == c.what && c.begun != w.of[l].begun {
 				delete(w.brought, m.copy.Copy)
-				w.of[l].readsFromTheFront()
+				w.of[l].reading = reading{}
 				w.readsAnew(l)
 				w.moves(l)
 			}
