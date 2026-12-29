@@ -15,7 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const beforeItsCommit, afterItsTime, afterItsFirstRead = "commit", "select clock_timestamp()", ""
+const beforeItsCommit, afterItsTime, afterItsFirstRead = "commit", "select clock_timestamp()", "the first statement"
 
 type gate struct {
 	sql              string
