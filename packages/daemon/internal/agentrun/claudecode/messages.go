@@ -78,6 +78,21 @@ func (c *Claude) Update(update acpclient.Update) agentrun.Signal {
 	return agentrun.Signal{}
 }
 
+// Nested says whether the adapter marks the update as one of a subagent, with the tool call that
+// started it.
+func (c *Claude) Nested(update acpclient.Update) bool {
+	var params struct {
+		Update struct {
+			Meta struct {
+				Claude struct {
+					Parent string `json:"parentToolUseId"`
+				} `json:"claudeCode"`
+			} `json:"_meta"`
+		} `json:"update"`
+	}
+	return json.Unmarshal(update.Raw, &params) == nil && params.Update.Meta.Claude.Parent != ""
+}
+
 // Extension reads Claude Code's own messages, which the adapter passes on. A result that names a
 // prompt answers it, and so does one whose work Claude Code did not start itself: the adapter tells
 // them apart in the same way.

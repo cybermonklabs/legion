@@ -120,22 +120,23 @@ func (r *runner) tryAgain(ctx context.Context) {
 }
 
 func (r *runner) pending() (journal.Retry, journal.End) {
-	last, found := r.journal.LastEnd()
-	if r.session == nil || r.closing || !r.free() || !found || last.Reason != launcherwire.EndReasonFailed {
-		return journal.Retry{}, last
+	debt, _ := r.journal.Owed()
+	if r.session == nil || r.closing || !r.free() || debt.End.Reason != launcherwire.EndReasonFailed {
+		return journal.Retry{}, debt.End
 	}
 	retry, _ := r.journal.Retry()
-	return retry, last
+	return retry, debt.End
 }
 
 func (r *runner) another(retry journal.Retry, last journal.End) (journal.Kind, string, []acp.ContentBlock) {
+	here := r.failed != nil && r.failed.id == last.Turn
 	switch {
 	case retry.Kind == journal.KindCompact:
 		return journal.KindCompact, "", r.program.Compact()
-	case r.failed != nil && r.failed.message != "" && !r.failed.shown:
+	case here && r.failed.message != "" && !r.failed.shown:
 		return journal.KindWork, r.failed.message, r.failed.blocks
 	default:
-		return journal.KindWork, "", failedPrompt(last.Error, last.Run != r.settings.Run && r.hasTask())
+		return journal.KindWork, "", failedPrompt(last.Error, !here && r.hasTask())
 	}
 }
 
@@ -148,7 +149,7 @@ func (r *runner) take(ctx context.Context, q launcherwire.TurnRequest) (launcher
 		r.mu.Lock()
 		answer, mine := r.answer(q)
 		had = had || mine
-		if answer == nil && !had && r.free() {
+		if answer == nil && !had && r.free() && !r.owes() {
 			if blocks == nil {
 				r.mu.Unlock()
 				blocks = r.promptFor(q)
@@ -403,9 +404,7 @@ func (h handler) Update(update acpclient.Update) {
 	h.reading.Lock()
 	defer h.reading.Unlock()
 	h.mu.Lock()
-	if h.session != nil || h.owed {
-		h.calls.read(update, h.session == nil)
-	}
+	h.calls.read(update, h.session == nil && !h.program.Nested(update))
 	h.mu.Unlock()
 	h.heard(h.program.Update(update))
 }

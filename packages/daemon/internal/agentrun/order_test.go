@@ -4,9 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -216,15 +214,7 @@ func TestRunnerSaysHowManyTurnsTheJournalLacks(t *testing.T) {
 				r := start(t)
 				r.turn("m1", "Do it.").next()
 				pass(time.Second)
-				away := r.settings.Journal + ".away"
-				if err := errors.Join(os.Rename(r.settings.Journal, away), os.WriteFile(r.settings.Journal, nil, 0o600)); err != nil {
-					t.Fatal(err)
-				}
-				back := sync.OnceFunc(func() {
-					if err := errors.Join(os.Remove(r.settings.Journal), os.Rename(away, r.settings.Journal)); err != nil {
-						t.Error(err)
-					}
-				})
+				back := r.journalAway()
 				defer back()
 				for range tc.turns {
 					r.agent.Work(func(*agentruntest.Turn) agentruntest.Outcome { return agentruntest.Outcome{} })

@@ -456,3 +456,16 @@ func TestBlocksThatTheAdapterPassesOn(t *testing.T) {
 		}
 	}
 }
+
+func TestUpdateOfASubagentIsNested(t *testing.T) {
+	t.Parallel()
+	for raw, want := range map[string]bool{
+		`{"update":{"sessionUpdate":"user_message_chunk","_meta":{"claudeCode":{"parentToolUseId":"toolu_1"}}}}`: true,
+		`{"update":{"sessionUpdate":"user_message_chunk","messageId":"u1"}}`:                                     false,
+		`{"update":{"sessionUpdate":"tool_call","_meta":{"claudeCode":{"toolName":"Bash"}}}}`:                    false,
+	} {
+		if got := new(claudecode.Claude).Nested(acpclient.Update{Raw: json.RawMessage(raw)}); got != want {
+			t.Errorf("Nested(%s) = %t, want %t", raw, got, want)
+		}
+	}
+}

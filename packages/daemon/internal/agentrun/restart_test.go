@@ -2,6 +2,7 @@ package agentrun_test
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -36,7 +37,7 @@ func TestInterruptedTurnGoesOnAfterARestart(t *testing.T) {
 		r.turn("m1", "Do it.").next()
 		r.crash()
 		r.launch()
-		wantPrompts(t, r, "Do it.", "never got an answer")
+		wantPrompts(t, r, "Do it.", "The saved records show no answer for these tool calls")
 		prompt := r.prompts()[1]
 		if !strings.Contains(prompt, "- `dispatch start-task`") || strings.Contains(prompt, "- `ls`") || !strings.Contains(prompt, again) {
 			t.Fatalf("the prompt is %q, want it to name the one call without an answer, and the new launch", prompt)
@@ -377,25 +378,32 @@ func TestEachStartForgetsTheLaunch(t *testing.T) {
 
 func TestNewTryAfterARestartAsksForTheTaskAgain(t *testing.T) {
 	t.Parallel()
-	synctest.Test(t, func(t *testing.T) {
-		r := newRig(t)
-		runs := 0
-		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
-			turn.Show()
-			if runs++; runs == 1 {
-				return agentruntest.Overloaded()
-			}
-			return agentruntest.Outcome{}
-		}
-		r.launch()
-		r.turn("m1", "Do it.").next()
-		if err := r.end(); err != nil {
-			t.Fatal(err)
-		}
-		r.launch()
-		pass(time.Minute)
-		wantPrompts(t, r, "Do it.", again)
-	})
+	for name, sameKey := range map[string]bool{"in a new run": false, "in the same run after the launcher ended": true} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t)
+				runs := 0
+				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+					turn.Show()
+					if runs++; runs == 1 {
+						return agentruntest.Overloaded()
+					}
+					return agentruntest.Outcome{}
+				}
+				r.launch()
+				r.turn("m1", "Do it.").next()
+				if err := r.end(); err != nil {
+					t.Fatal(err)
+				}
+				if sameKey {
+					r.runs--
+				}
+				r.launch()
+				pass(time.Minute)
+				wantPrompts(t, r, "Do it.", again)
+			})
+		})
+	}
 }
 
 func TestCallThatTheConversationLacksIsNamedAfterTheProgramDied(t *testing.T) {
@@ -427,16 +435,8 @@ func TestCallThatTheConversationLacksIsNamedAfterTheProgramDied(t *testing.T) {
 				r.crash()
 				if tc.own {
 					finish := make(chan struct{})
-					r.wrap = func(program agentrun.Program) agentrun.Program {
-						return worksAtOnce{program, func() {
-							r.agent.Work(func(turn *agentruntest.Turn) agentruntest.Outcome {
-								turn.Until(finish)
-								return agentruntest.Outcome{}
-							})
-						}}
-					}
+					r.worksFirst(finish)
 					r.launch()
-					r.wrap = nil
 					pass(time.Second)
 					wantPrompts(t, r, "Do it.")
 					close(finish)
@@ -456,7 +456,7 @@ func TestCallThatTheConversationLacksIsNamedAfterTheProgramDied(t *testing.T) {
 				r.crash()
 				r.launch()
 				pass(time.Hour)
-				wantPrompts(t, r, "Do it.", "never got an answer", "never got an answer", "Next.", "was interrupted")
+				wantPrompts(t, r, "Do it.", "show no answer for these tool calls", "show no answer for these tool calls", "Next.", "was interrupted")
 				prompts := r.prompts()
 				for i, prompt := range prompts[1:3] {
 					if !strings.Contains(prompt, "- `send the report`") || strings.Contains(prompt, "- `ls`") || !strings.Contains(prompt, "can be missing") {
@@ -495,4 +495,303 @@ func TestPromptAfterTheLauncherDiedSaysThatACallCanBeMissing(t *testing.T) {
 			t.Fatalf("the prompt after the launcher died is %q, want it to say that a call from right before the end can be missing", prompt)
 		}
 	})
+}
+
+func TestInterruptedWorkIsStillOwedWhenTheLauncherDiesAfterATurnOfTheProgram(t *testing.T) {
+	t.Parallel()
+	for name, sameKey := range map[string]bool{"in a new run": false, "in the same run": true} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t)
+				runs := 0
+				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+					turn.Show()
+					if runs++; runs == 1 {
+						turn.Announce("send the report")
+						return turn.Hold()
+					}
+					return agentruntest.Outcome{}
+				}
+				r.launch()
+				r.turn("m1", "Do it.").next()
+				synctest.Wait()
+				r.crash()
+
+				died, own, copied := filepath.Join(t.TempDir(), "journal"), "", false
+				r.daemon.onChange = func(state agentrun.State) {
+					switch {
+					case state.Turn != "" && own == "":
+						own = state.Turn
+					case state.Turn == "" && own != "" && !copied:
+						copied = true
+						if err := os.CopyFS(died, os.DirFS(r.settings.Journal)); err != nil {
+							t.Error(err)
+						}
+					}
+				}
+				finish := make(chan struct{})
+				r.worksFirst(finish)
+				r.launch()
+				close(finish)
+				pass(time.Second)
+				if err := r.end(); err != nil {
+					t.Fatal(err)
+				}
+				if ends := r.daemon.ends(); !copied || len(ends) < 2 || ends[1].Turn != own || ends[1].Reason != launcherwire.EndReasonCompleted {
+					t.Fatalf("the daemon got the ends %+v, want the completed turn %q of the program second, and the journal from right after it (%t)", ends, own, copied)
+				}
+				r.daemon.set(func(d *daemon) { d.onChange = nil })
+				if err := errors.Join(os.RemoveAll(r.settings.Journal), os.Rename(died, r.settings.Journal)); err != nil {
+					t.Fatal(err)
+				}
+
+				before := len(r.prompts())
+				if sameKey {
+					r.runs--
+				}
+				r.launch()
+				pass(time.Hour)
+				prompts := r.prompts()[before:]
+				if len(prompts) != 1 || !strings.Contains(prompts[0], "was interrupted") || !strings.Contains(prompts[0], "- `send the report`") {
+					t.Fatalf("the launcher died after the turn that the program started itself, and the next one sent the prompts %q, want one that goes on with the interrupted turn and names its call", prompts)
+				}
+				if err := r.end(); err != nil {
+					t.Fatal(err)
+				}
+				r.launch()
+				pass(time.Hour)
+				if prompts := r.prompts()[before:]; len(prompts) != 1 {
+					t.Fatalf("the work went on and completed, and after another start the program got the prompts %q", prompts[1:])
+				}
+			})
+		})
+	}
+}
+
+func TestMessageWaitsForTheInterruptedWork(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		away     time.Duration
+		newTries int
+		fails    bool
+	}{
+		"and is woken when it starts":                   {away: time.Second, newTries: 3},
+		"and is repeated while nothing can be saved":    {away: 2*launcherwire.RepeatAfter + time.Second, newTries: 3},
+		"and not for a new try, when it fails":          {away: time.Second, newTries: 3, fails: true},
+		"and not any longer, when it fails without one": {away: time.Second, fails: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t)
+				r.settings.NewTries = tc.newTries
+				runs, recovered := 0, make(chan struct{})
+				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+					turn.Show()
+					switch runs++; runs {
+					case 1:
+						return turn.Hold()
+					case 2:
+						turn.Until(recovered)
+						if tc.fails {
+							return agentruntest.Overloaded()
+						}
+					}
+					return agentruntest.Outcome{}
+				}
+				r.launch()
+				r.turn("m1", "Do it.").next()
+				r.crash()
+				own := false
+				var back func()
+				r.daemon.onChange = func(state agentrun.State) {
+					own = own || state.Turn != ""
+					if own && state.Turn == "" && back == nil {
+						back = r.journalAway()
+					}
+				}
+				finish := make(chan struct{})
+				r.worksFirst(finish)
+				r.launch()
+				close(finish)
+				pass(time.Second)
+				if back == nil {
+					t.Fatal("the journal was there all the time, so this test shows nothing")
+				}
+				time.AfterFunc(tc.away, back)
+				for waited := launcherwire.RepeatAfter; waited < tc.away; waited += launcherwire.RepeatAfter {
+					if answer := r.turn("m2", "And this.").within(launcherwire.RepeatAfter); answer != nil {
+						t.Fatalf("the interrupted work cannot start yet, and the message got the answer %+v", answer)
+					}
+				}
+				wantPrompts(t, r, "Do it.")
+				answer := r.turn("m2", "And this.").within(launcherwire.RepeatAfter)
+				if busy, ok := answer.(launcherwire.TurnBusy); !ok || busy.Turn != r.running() {
+					t.Fatalf("the message that waited got the answer %+v, want busy with the turn %q that goes on with the interrupted work", answer, r.running())
+				}
+				synctest.Wait()
+				wantPrompts(t, r, "Do it.", "was interrupted")
+				close(recovered)
+				synctest.Wait()
+				if answer, started := r.turn("m2", "And this.").within(time.Second).(launcherwire.TurnStarted); !started {
+					t.Fatalf("the turn for the interrupted work is over, and the message got the answer %+v, want that it started", answer)
+				}
+				pass(time.Hour)
+				wantPrompts(t, r, "Do it.", "was interrupted", "And this.")
+			})
+		})
+	}
+}
+
+func TestCallThatEndedJustBeforeTheLauncherDiedIsNotCalledUnanswered(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		runs, id := 0, ""
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			turn.Show()
+			switch runs++; runs {
+			case 1:
+				id = turn.Call("send the report")
+				return turn.Hold()
+			case 2:
+				turn.Close(id)
+				return turn.Hold()
+			}
+			return agentruntest.Outcome{}
+		}
+		r.launch()
+		r.turn("m1", "Do it.").next()
+		synctest.Wait()
+		r.crash()
+		r.launch()
+		synctest.Wait()
+		r.dies()
+		pass(time.Hour)
+		wantPrompts(t, r, "Do it.", "was interrupted", "was interrupted")
+		if prompt := r.prompts()[2]; !strings.Contains(prompt, "The saved records show no answer for these tool calls, so they can have had their effect or not:\n\n- `send the report`") || strings.Contains(prompt, "never got") {
+			t.Fatalf("the call had its answer, which nobody could save, and the prompt is %q, want it to say only what the saved records show", prompt)
+		}
+	})
+}
+
+func TestCallsThatOnlyTheConversationShowsAreAllNamed(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		play func(*rig, *agentruntest.Turn)
+		own  bool
+		want []string
+	}{
+		"beside the prompt of a subagent": {
+			play: func(_ *rig, turn *agentruntest.Turn) {
+				turn.Call("send the report")
+				turn.Instruct(turn.Call("explore"), "Look around.")
+			},
+			want: []string{"send the report", "explore"},
+		},
+		"after a turn of the program": {
+			play: func(_ *rig, turn *agentruntest.Turn) { turn.Call("send the report") },
+			own:  true,
+			want: []string{"send the report"},
+		},
+		"without an ID": {
+			play: func(r *rig, _ *agentruntest.Turn) {
+				r.agent.CallWithoutID(r.opened, "send the report")
+				r.agent.CallWithoutID(r.opened, "send the summary")
+			},
+			want: []string{"send the report", "send the summary"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t)
+				runs := 0
+				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+					turn.Show()
+					if runs++; runs == 1 {
+						tc.play(r, turn)
+						return turn.Hold()
+					}
+					return agentruntest.Outcome{}
+				}
+				r.launch()
+				r.turn("m1", "Do it.").next()
+				synctest.Wait()
+				if tc.own {
+					finish := make(chan struct{})
+					close(finish)
+					r.worksFirst(finish)
+				}
+				r.dies()
+				pass(time.Hour)
+				wantPrompts(t, r, "Do it.", "was interrupted")
+				for _, title := range tc.want {
+					if prompt := r.prompts()[1]; strings.Count(prompt, "- `"+title+"`") != 1 {
+						t.Errorf("the conversation shows no answer for the call %q, and the prompt is %q, want it to name the call once", title, prompt)
+					}
+				}
+			})
+		})
+	}
+}
+
+func TestCallOfAFinishedTurnOfTheProgramIsForgotten(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct{ atOnce, overlaps bool }{
+		"in the middle of a run":            {},
+		"before the conversation is open":   {atOnce: true},
+		"from before to after it is opened": {atOnce: true, overlaps: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t)
+				finish := make(chan struct{})
+				work := func() {
+					r.agent.Work(func(turn *agentruntest.Turn) agentruntest.Outcome {
+						turn.Announce("an old command")
+						if tc.overlaps {
+							turn.Until(finish)
+						}
+						return agentruntest.Outcome{}
+					})
+				}
+				r.launch()
+				r.turn("m0", "Earlier work.").next()
+				pass(time.Second)
+				if tc.atOnce {
+					if err := r.end(); err != nil {
+						t.Fatal(err)
+					}
+					r.wrap = func(program agentrun.Program) agentrun.Program {
+						r.wrap = nil
+						return worksAtOnce{program, work}
+					}
+					r.launch()
+				}
+				pass(time.Second)
+				close(finish)
+				if !tc.atOnce {
+					work()
+				}
+				pass(time.Second)
+				wantReasons(t, r, launcherwire.EndReasonCompleted, launcherwire.EndReasonCompleted)
+				runs := 0
+				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+					turn.Show()
+					if runs++; runs == 1 {
+						return turn.Hold()
+					}
+					return agentruntest.Outcome{}
+				}
+				r.turn("m1", "Do it.").next()
+				synctest.Wait()
+				r.crash()
+				r.launch()
+				pass(time.Hour)
+				wantPrompts(t, r, "Earlier work.", "Do it.", "was interrupted")
+				if prompt := r.prompts()[2]; strings.Contains(prompt, "an old command") {
+					t.Fatalf("the prompt is %q, and the call in it is from an earlier turn, which completed", prompt)
+				}
+			})
+		})
+	}
 }

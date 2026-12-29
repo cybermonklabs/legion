@@ -130,6 +130,31 @@ func start(t *testing.T) *rig {
 	return r
 }
 
+func (r *rig) worksFirst(finish <-chan struct{}) {
+	r.wrap = func(program agentrun.Program) agentrun.Program {
+		r.wrap = nil
+		return worksAtOnce{program, func() {
+			r.agent.Work(func(turn *agentruntest.Turn) agentruntest.Outcome {
+				turn.Until(finish)
+				return agentruntest.Outcome{}
+			})
+		}}
+	}
+}
+
+func (r *rig) journalAway() (back func()) {
+	r.t.Helper()
+	away := r.settings.Journal + ".away"
+	if err := errors.Join(os.Rename(r.settings.Journal, away), os.WriteFile(r.settings.Journal, nil, 0o600)); err != nil {
+		r.t.Error(err)
+	}
+	return sync.OnceFunc(func() {
+		if err := errors.Join(os.Remove(r.settings.Journal), os.Rename(away, r.settings.Journal)); err != nil {
+			r.t.Error(err)
+		}
+	})
+}
+
 func (r *rig) end() error {
 	r.t.Helper()
 	r.stop()
