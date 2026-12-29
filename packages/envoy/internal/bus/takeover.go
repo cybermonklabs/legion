@@ -274,20 +274,41 @@ func (c *Client) ProbeConsumerCalls(ctx context.Context) error {
 	return sessionConsumersOn(c, 0, nil).ProbeConsumerCalls(ctx)
 }
 
+// SessionFloor is how far a session has read. Known is false where nothing says it. Consumer says that the session has
+// a consumer. Without one the floor is that of its resume record, which only the delete of its consumer writes.
+type SessionFloor struct {
+	Floor    uint64
+	Known    bool
+	Consumer bool
+}
+
 func (c *Client) SessionReadFloor(ctx context.Context, sessionID string) (uint64, bool, error) {
+	read, err := c.sessionReadFloor(ctx, sessionID, c.LastStoredMessage)
+	return read.Floor, read.Known, err
+}
+
+// SessionReadFloorInTurn is SessionReadFloor for a caller that reads the floors of many sessions. The resume record of
+// a session with no consumer is read in its turn among the reads by number and asked for once. So this also answers
+// ErrStoredReadsHeld and ErrStoredReadUnanswered, and neither says that the session has no floor.
+func (c *Client) SessionReadFloorInTurn(ctx context.Context, sessionID string) (SessionFloor, error) {
+	return c.sessionReadFloor(ctx, sessionID, c.lastStoredMessageInTurn)
+}
+
+func (c *Client) sessionReadFloor(ctx context.Context, sessionID string, last lastStoredRead) (SessionFloor, error) {
 	consumers := c.sessionReader()
 	info, err := consumers.Info(ctx, sessionID)
 	if err == nil {
-		return ackFloor(info), true, nil
+		return SessionFloor{Floor: ackFloor(info), Known: true, Consumer: true}, nil
 	}
 	if !errors.Is(err, ErrSessionConsumerNotFound) {
-		return 0, false, err
+		return SessionFloor{}, err
 	}
 	state, err := consumers.streamState(ctx)
 	if err != nil {
-		return 0, false, err
+		return SessionFloor{}, err
 	}
-	return consumers.resumeFloor(ctx, sessionID, state.id)
+	floor, known, err := consumers.resumeFloorBy(ctx, sessionID, state.id, last)
+	return SessionFloor{Floor: floor, Known: known}, err
 }
 
 func (c *Client) sessionReader() *SessionConsumers {
