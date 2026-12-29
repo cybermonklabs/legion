@@ -23,10 +23,12 @@ import copy_run_job as job
 from copy_frames import MAX_LINE_BYTES, FrameWriter, read_frames
 from copy_run import Refused, encode_run_plan, environment_parts, load_spec
 from copy_run_test import example_profile
+from dispatch_read import SEARCH_QUALITY_VERSION
 from quality_dispatch import read_seeded_items
 from quality_gate import GATE_RECORD
 from quality_gate_test import CHANGE
 from quality_judge_test import OTHER_MODEL, PROMPT
+from quality_output import OutputRefused, phrase
 from quality_run import MODES, SavedRun, read_saved_run, write_saved_run
 from quality_run_test import SearchHandler, write_rows
 from quality_score_test import FixtureReads, answer
@@ -256,6 +258,9 @@ class Handler(BaseHTTPRequestHandler):
             reply = {"took_ms": 7, "degraded": "meaning_timeout",
                      "results": [{"id": "ACME-1", "kind": "issue", "owner": {"key": "ACME-1"},
                                   "snippet": "private snippet", "rank": score, "block_id": block_id}]}
+            fallback = os.environ.get("STUB_SEARCH_RERANK_FALLBACK")
+            if fallback and "keywords_only=true" not in self.path:
+                reply["rerank_fallback"] = fallback
         elif path.endswith("/comments/pooled"):
             note("pooled")
             reply = {"comment": {"issue_key": "ACME-1", "author": {"kind": "person"},
@@ -284,6 +289,7 @@ server.serve_forever()
 
 class JobFixture(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch.object(job.copy_coverage, "COUNT_SECONDS", 1 / 8))
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.scratch = Path(tmp.name)
@@ -768,6 +774,33 @@ class SeededExcerptTest(unittest.TestCase):
                 self.assertIn(marker, reader.ranked_text(key, hit))
 
 
+class SavedRequestCheckTest(unittest.TestCase):
+    def test_a_saved_request_carries_a_checked_rerank_fallback(self):
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        set_path, path = directory / "queries.jsonl.gz", directory / "full.jsonl.gz"
+        write_rows(set_path, {"meta": {"version": 3}},
+                   {"id": "q1", "text": "synthetic query", "filters": {}, "pool": []})
+        commit, stamp, wording = "a" * 40, "2026-01-01T00:00:00Z", "synthetic private wording"
+        header = {"label": "build-1-full", "set_version": 3, "mode": "full",
+                  "program_version": SEARCH_QUALITY_VERSION, "started_at": stamp, "ended_at": stamp,
+                  "limit": 50, "pace_s": 1.0, "commit": commit}
+        request = {"at": stamp, "status": 200, "took_ms": 7, "wall_ms": 1.0, "degraded": None, "error": None}
+
+        def check(**fields):
+            write_saved_run(path, header, [{"id": "q1", "requests": [request | fields], "results": []}])
+            return job.private_saved_run(path, set_path, build_commit=commit, mode=phrase("full"),
+                                         label=phrase("build-1-full"), planned_version=3)
+
+        for value in (None, "timed_out", "failed", True):
+            with self.subTest(value=value):
+                self.assertEqual(check(rerank_fallback=value).lines[0]["requests"][0]["rerank_fallback"], value)
+        for fields, refusal in (({}, "invalid saved request fields"), ({"rerank_fallback": wording}, "rerank fallback")):
+            with self.subTest(fields=fields), self.assertRaises(OutputRefused) as refused:
+                check(**fields)
+            self.assertIn(refusal, str(refused.exception))
+            self.assertNotIn(wording, str(refused.exception))
+
+
 class GuardedWorkerTest(JobFixture):
     def invoke(self, build, *, status, extra_builds=()):
         self.plan["blind_gate"] = True
@@ -819,6 +852,7 @@ class GuardedWorkerTest(JobFixture):
 
     def test_direct_v3_worker_uses_plan_order_and_carries_ranked_answers(self):
         build = self.build("syntheticCallerBuildName")
+        build["rows"]["STUB_SEARCH_RERANK_FALLBACK"] = "timed_out"
         script = self.tool / "test-guarded-worker.sh"
         script.write_text(f"echo {build['name']}; echo {build['name']} >&2\n", encoding="ascii")
         build["scripts"] = [{"path": script.name, "args": []}]
@@ -845,6 +879,7 @@ class GuardedWorkerTest(JobFixture):
             self.assertEqual(answer["requests"][0]["status"], 200)
             self.assertEqual(answer["requests"][0]["took_ms"], 7)
             self.assertEqual(answer["requests"][0]["degraded"], "meaning_timeout")
+            self.assertEqual(answer["requests"][0]["rerank_fallback"], "timed_out" if row["mode"] == "full" else None)
             self.assertEqual(answer["results"], [
                 {"id": "ACME-1", "kind": "issue", "owner": "ACME-1", "rank": 1,
                  "score": 1.0, "block_id": None},
@@ -1341,6 +1376,24 @@ class BuildTest(JobFixture):
         self.assertEqual(builds[0][-1], "./cmd/dispatch")
         self.assertEqual(builds[1][:3], ["go", "build", "-o"])
         self.assertNotIn("-ldflags", builds[1])
+
+    def test_only_a_commit_whose_build_gives_a_test_setting_gets_the_tagged_server(self):
+        hooked = self.build("change", self.other)
+        hooked["rows"]["DISPATCH_TEST_HOOKS"] = "1"
+        self.plan["builds"] = [self.build("main"), hooked]
+        run = self.job()
+        run.trees.update({self.commit: self.tool, self.other: self.tool})
+        builds = []
+
+        def command(args, **_):
+            builds.append((args[-1], args[2:4] == ["-tags", "testhooks"]))
+            return 0, ""
+
+        with patch.object(run, "command", side_effect=command), run.stage("builds"):
+            run.build(self.commit, "dispatch", "envoy-dispatch")
+            run.build(self.other, "dispatch", "envoy-dispatch")
+            run.build(self.other, "dispatch-migrate")
+        self.assertEqual(builds, [("./cmd/dispatch", False), ("./cmd/dispatch", True), ("./cmd/dispatch-migrate", False)])
 
 
 class RoundTripTest(unittest.TestCase):

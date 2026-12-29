@@ -475,7 +475,7 @@ func TestACommitWhoseOutcomeIsKnownRunsNoUncertaintyHook(t *testing.T) {
 		var err error
 		var unsure int32
 		testwait.Eventually(t, row.name+" to return a known outcome", func() bool {
-			ctx, stop := context.WithTimeout(poolguard.WithTransactionTracking(t.Context()), testwait.Bounded(t, time.Minute, testwait.Margin))
+			ctx, stop := context.WithTimeout(poolguard.WithTransactionTracking(t.Context()), testwait.Bounded(t, time.Minute, testwait.Margin()))
 			defer stop()
 			probeID++
 			var attemptUnsure atomic.Int32

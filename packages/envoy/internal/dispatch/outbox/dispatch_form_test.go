@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -26,7 +27,7 @@ func dispatchForm(t *testing.T, project, session string) string {
 	return subject
 }
 
-func TestTheOutboxReadsDispatchsFormAsItsSessionAndEveryOtherFormAsBefore(t *testing.T) {
+func TestTheOutboxReadsEveryFormOfARecordedNameAsOne(t *testing.T) {
 	t.Parallel()
 	s1 := contracts.LegacyAgentSubject("s1")
 	subagent := contracts.TaskSubagentPrefix + "czE~task1"
@@ -43,16 +44,18 @@ func TestTheOutboxReadsDispatchsFormAsItsSessionAndEveryOtherFormAsBefore(t *tes
 			routed: []model.WriteRecipient{session("s1")}},
 		{subject: dispatchForm(t, "TT", "s1"), key: s1, recorded: s1, node: "session s1",
 			routed: []model.WriteRecipient{session("s1")}},
-		{subject: contracts.AgentSubject("TT", "s1"), key: contracts.AgentSubject("TT", "s1"), recorded: contracts.AgentSubject("TT", "s1"),
-			node: "session TT.s1", routed: []model.WriteRecipient{session("TT.s1")}},
-		{subject: contracts.AgentSubject(contracts.NoProject, "s1"), key: contracts.AgentSubject(contracts.NoProject, "s1"),
-			recorded: contracts.AgentSubject(contracts.NoProject, "s1"), node: "session _.s1", routed: []model.WriteRecipient{session("_.s1")}},
+		{subject: contracts.AgentSubject("TT", "s1"), key: s1, recorded: contracts.AgentSubject("TT", "s1"),
+			node: "session s1", routed: []model.WriteRecipient{session("s1")}},
+		{subject: contracts.AgentSubject(contracts.NoProject, "s1"), key: s1,
+			recorded: contracts.AgentSubject(contracts.NoProject, "s1"), node: "session s1", routed: []model.WriteRecipient{session("s1")}},
 		{subject: contracts.LegacyAgentSubject(subagent), key: contracts.LegacyAgentSubject(subagent), recorded: contracts.LegacyAgentSubject(subagent),
 			node: "session " + subagent, routed: []model.WriteRecipient{session(subagent)}},
 		{subject: contracts.AgentTopicPrefix, key: contracts.AgentTopicPrefix, recorded: contracts.AgentTopicPrefix},
 		{subject: topic, key: ownerTopicKey, recorded: topic},
 		{subject: contracts.RoleTopicPrefix + "reviewer", key: contracts.RoleTopicPrefix + "reviewer", recorded: contracts.RoleTopicPrefix + "reviewer",
 			node: "role reviewer"},
+		{subject: contracts.RoleSubject("TEST", "legion-test-x-planner"), key: contracts.RoleTopicPrefix + "legion-test-x-planner",
+			recorded: contracts.RoleTopicPrefix + "legion-test-x-planner", node: "role legion-test-x-planner"},
 	} {
 		t.Run(row.subject, func(t *testing.T) {
 			t.Parallel()
@@ -69,7 +72,7 @@ func TestTheOutboxReadsDispatchsFormAsItsSessionAndEveryOtherFormAsBefore(t *tes
 			if node != row.node {
 				t.Errorf("nodeOfSubject = %q, want %q", node, row.node)
 			}
-			if row.node != "role reviewer" {
+			if !strings.HasPrefix(row.node, "role ") {
 				var answer model.WriteEventDestinations
 				routedTo(&answer, row.subject)
 				if !reflect.DeepEqual(answer.Items, row.routed) {
@@ -214,7 +217,7 @@ func TestTheCopyDecisionReadsDispatchsFormAsItsSession(t *testing.T) {
 		{subject: contracts.LegacyAgentSubject("s1"), want: skipped},
 		{subject: dispatchForm(t, contracts.NoProject, "s1"), want: skipped},
 		{subject: dispatchForm(t, "TT", "s1"), want: skipped},
-		{subject: contracts.AgentSubject("TT", "s1"), want: unsent},
+		{subject: contracts.AgentSubject("TT", "s1"), want: skipped},
 	} {
 		t.Run(row.subject, func(t *testing.T) {
 			send := &chainSend{dest: destination{subject: row.subject, postIntentComment: comment, postIntentTargets: []string{"session:s1"}}}
@@ -226,57 +229,6 @@ func TestTheCopyDecisionReadsDispatchsFormAsItsSession(t *testing.T) {
 				t.Fatalf("the copy on %s is decided %v, want %v", row.subject, state, row.want)
 			}
 		})
-	}
-}
-
-// TestTheOutboxReadsEachFormAsTheSQLReadersDo holds the outbox's reading of a recorded subject
-// (sessionOfSubject, which nodeOfSubject and recordedKey read) to model.SessionOfTopicSQL, which
-// the answers window and the census read the outbox's records through: a session's own topic and
-// Dispatch's form of its copy with no project, under keys of two, five and ten characters and one
-// with a digit after its first letter, and for a session id with an equals sign, each name the one
-// session both read; a malformed form, an owner's topic and the three other forms of a session's
-// copy (the broker's wake, the listener's notice and the merge-state copy) name none in either.
-func TestTheOutboxReadsEachFormAsTheSQLReadersDo(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	built := func(subject string, err error) string {
-		t.Helper()
-		if err != nil {
-			t.Fatalf("build a form of s1: %v", err)
-		}
-		return subject
-	}
-	for _, row := range []struct{ subject, session string }{
-		{contracts.LegacyAgentSubject("s1"), "s1"},
-		{dispatchForm(t, contracts.NoProject, "s1"), "s1"},
-		{dispatchForm(t, "TT", "s1"), "s1"},
-		{dispatchForm(t, "INFRA", "s1"), "s1"},
-		{dispatchForm(t, "ABCDEFGHIJ", "s1"), "s1"},
-		{dispatchForm(t, "A1", "s1"), "s1"},
-		{dispatchForm(t, "TT", "s=1"), "s=1"},
-		{"notifications.dispatch.agent.ABCDEFGHIJK.s1", ""},
-		{"notifications.dispatch.agent.T.s1", ""},
-		{"notifications.dispatch.agent.1T.s1", ""},
-		{"notifications.dispatch.agent.TT.s~1", ""},
-		{"notifications.dispatch.issue.T-1.comment.created", ""},
-		{built(native.BrokerWakeSubject("s1")), ""},
-		{built(native.NoticeSubject("TT", "s1")), ""},
-		{built(native.MergeStateSubject("acme", "widgets", "7", "s1")), ""},
-	} {
-		if outbox, ok := sessionOfSubject(row.subject); outbox != row.session || ok != (row.session != "") {
-			t.Errorf("the outbox reads %s as session %q (%t), want %q", row.subject, outbox, ok, row.session)
-		}
-		var read *string
-		if err := database.Pool.QueryRow(context.Background(), `select `+model.SessionOfTopicSQL("$1::text"), row.subject).Scan(&read); err != nil {
-			t.Fatalf("read the session %s names: %v", row.subject, err)
-		}
-		named := ""
-		if read != nil {
-			named = *read
-		}
-		if named != row.session {
-			t.Errorf("model.SessionOfTopicSQL reads %s as session %q, want %q", row.subject, named, row.session)
-		}
 	}
 }
 

@@ -1042,6 +1042,9 @@ def _evaluation_answer(answer):
         if (degraded := request.get("degraded")) is not None:
             kept["degraded"] = degraded if type(degraded) is bool else choice(
                 degraded, quality_run.DEGRADED_REASONS, "saved degradation reason")
+        if (fallback := request.get("rerank_fallback")) is not None:
+            kept["rerank_fallback"] = fallback if type(fallback) is bool else choice(
+                fallback, quality_run.RERANK_FALLBACKS, "saved rerank fallback")
         kept_requests.append(kept)
     return {"id": token(answer["id"], "saved query id", "query_id"), "requests": kept_requests,
             "results": [_evaluation_result(row, rank) for rank, row in enumerate(results, 1)]}

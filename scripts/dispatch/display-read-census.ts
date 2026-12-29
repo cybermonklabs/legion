@@ -890,7 +890,18 @@ async function classifyCorpus(corpus: string, work: string): Promise<ClassedText
         join(shard.dir, "engine-readonly.log")
       );
       await run(
-        ["go", "test", GO_PACKAGE, "-run", "^TestDifferentialDump$", "-count=1", "-timeout", "0"],
+        [
+          "go",
+          "test",
+          "-tags",
+          "testhooks",
+          GO_PACKAGE,
+          "-run",
+          "^TestDifferentialDump$",
+          "-count=1",
+          "-timeout",
+          "0",
+        ],
         GO_MODULE,
         join(shard.dir, "go.log"),
         {
