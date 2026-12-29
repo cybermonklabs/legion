@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  `GET /api/v2/merge-bot/journal` takes the optional boolean query parameter `drain_ids`.
+  With `drain_ids=true`, each named `drained` entry carries its `drain_id`.
+time: 2026-12-25T11:59:26Z
+custom:
+  Issue: pr13970
