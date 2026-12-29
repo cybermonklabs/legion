@@ -15,7 +15,7 @@ import { unstoredAnswerNotice, waitingAnswerNotice } from "../lost-answer";
 
 const FIRST_WAIT_MS = 1_000;
 const LONGEST_WAIT_MS = 60_000;
-const SIGN_IN_NOTICE_MS = 10 * 60_000;
+const SIGN_IN_NOTICE_MS = 0;
 const ONE_REQUEST: DispatchClientOptions = {
   retryNoRoute: false,
   writeRetry: {
