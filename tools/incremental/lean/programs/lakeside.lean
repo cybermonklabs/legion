@@ -1,4 +1,5 @@
-import LeanPlug.Project
+import Lake
+import Lake.Load.Workspace
 
 /-!
 # `lakeside CACHE`: what Lake knows of the project in the current directory, for the plug-in in Rust
@@ -17,7 +18,7 @@ input ends. Two requests:
 A reply that failed is `{"error": text}`. Nothing here compiles or decides: the plug-in does that, with Lake's rules.
 -/
 
-open Lean Lean.ModuleUsage Lake Lake.Usage System LeanPlug
+open Lean Lean.ModuleUsage Lake Lake.Usage System
 
 namespace LakeSide
 
@@ -37,8 +38,27 @@ def relName (root : FilePath) (path : FilePath) : String :=
   let r := root.toString ++ "/"
   if path.toString.startsWith r then (path.toString.drop r.length).toString else path.toString
 
+/-- Where the compiles of a package write, each in a directory of its own, before their files are put in place. -/
+def stages (pkg : Package) : FilePath := pkg.buildDir / "leanplug"
+
+/-- The file or directory that `key`, which the library `lib` needs, stands for. The engine asks for it itself where a
+compile reads it. Every other target has to be built first. -/
+def inputPath? (ws : Workspace) (lib : LeanLib) (key : PartialBuildKey) : Option FilePath := do
+  let (p, t) ← match key with
+    | .packageTarget p t | .facet (.packageTarget p t) _ => some (p, t)
+    | _ => none
+  let pkg ← if p.isAnonymous then some lib.pkg else ws.findPackageByName? p
+  (pkg.findConfigTarget? InputFile.configKind t).map InputFile.path <|>
+    (pkg.findConfigTarget? InputDir.configKind t).map InputDir.path
+
+/-- The two directories in which `pkg` has the files of its modules, each with the name of its place
+(`tools/incremental/engine/src/place.rs`). The settings `buildDir`, `leanLibDir` and `irDir` move them. Lake finds a
+result whatever the directory is, and with places the engine does too. -/
+def placesOf (pkg : Package) : Array (String × FilePath) :=
+  #[(s!"lib {pkg.keyName}", pkg.leanLibDir), (s!"ir {pkg.keyName}", pkg.irDir)]
+
 /-- What `lake build` builds when it is given no target: the modules of its libraries and the roots of its programs,
-each with the library that the target names, and what it makes beside modules. (`Project.defaults`, on the workspace.) -/
+each with the library that the target names, and what it makes beside modules. -/
 def defaults (ws : Workspace) : IO (Array Lake.Module × Array String) := do
   let root := ws.root
   let mut mods := #[]
@@ -58,8 +78,7 @@ def defaults (ws : Workspace) : IO (Array Lake.Module × Array String) := do
       throw <| IO.userError s!"package '{root.baseName}' has no target '{t}', which it names as a default target"
   return (mods, others)
 
-/-- Why the plug-in does not compile a module of this library as Lake does, as far as the configuration says
-(`Project.unsupported?` without what the source or the other modules say). -/
+/-- Why the plug-in does not compile a module of this library as Lake does, as far as the configuration says. -/
 def unsupported? (ws : Workspace) (m : Lake.Module) : Option String :=
   if !m.dynlibs.isEmpty || !m.plugins.isEmpty then some "its library loads native code that it names itself"
   else if m.shouldPrecompileImports && !m.pkg.externLibs.isEmpty then

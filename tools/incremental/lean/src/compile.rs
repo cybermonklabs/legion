@@ -29,7 +29,7 @@ use std::time::Instant;
 /// What one compile gives.
 #[derive(Clone, Debug, Default)]
 pub struct Compiled {
-    /// Why it failed: Lean's errors, joined by `; `, as `LeanPlug/Compile.lean` joins them.
+    /// Why it failed: Lean's errors, joined by `; `.
     pub failed: Option<String>,
     /// Its files by part (`olean`, `ilean`, `c`, `olean.server`, `olean.private`, `ir.sig`, `ir`, `qcontrib`, `log`), each
     /// as the engine names it. With the full record of the compile (`qtrace`) its key record (`qkeys`) is one too.
@@ -138,7 +138,7 @@ pub fn compile(project: &Project, graph: &Graph, node: usize, is_full: bool) -> 
         Some(keys) => missing.extend(check_keys(keys, &identity, project.runtime_digest.as_deref())),
         None => missing.push("it wrote no key record".to_owned()),
     }
-    // As `LeanPlug/Compile.lean`: each part that the compile wrote. Lean writes the `.olean` and the `.ilean` of each.
+    // Each part that the compile wrote. Lean writes the `.olean` and the `.ilean` of each.
     if let Some(part) = ["olean", "ilean"].iter().find(|part| !staged(&files.part(part)).exists()) {
         return Ok(Compiled::failed(format!("it wrote no .{part}"), start));
     }
@@ -202,7 +202,7 @@ pub fn compile_identity(project: &Project, graph: &Graph, node: usize, libs: boo
     identity(project, graph, node, &me.sha256, &libs)
 }
 
-/// The output `file`, the part `part` of a module of `lib`, as the engine names it (`outputOf` in `LeanPlug/Project.lean`):
+/// The output `file`, the part `part` of a module of `lib`, as the engine names it:
 /// the place of its directory, and its path from there. The part says which place it is, since one of the two directories
 /// can be inside the other.
 pub(crate) fn output_of(project: &Project, lib: &Lib, part: &str, file: &Path) -> Result<Output> {
@@ -364,8 +364,7 @@ fn identity(
 }
 
 /// What a key record says of its compile that has to be as the plug-in gave it, each that is not as a sentence: that it
-/// can be read, its identity and its runtime (`Lean.ModuleUsage.Keys.encode`, and `Project.asked` in
-/// `LeanPlug/Compile.lean`). Whether it loaded each import by its name, and what it says went wrong in the recording, are
+/// can be read, its identity and its runtime (`Lean.ModuleUsage.Keys.encode`). Whether it loaded each import by its name, and what it says went wrong in the recording, are
 /// for the reader of its keys (`crate::plug`).
 fn check_keys(bytes: &[u8], identity: &str, runtime: Option<&str>) -> Vec<String> {
     let said = || -> Result<String> {
@@ -467,7 +466,7 @@ impl Log {
         (!errors.is_empty()).then(|| errors.join("; "))
     }
 
-    /// The text of the log file (`LeanPlug/Compile.lean`): Lake's entries from `info` on, as JSON.
+    /// The text of the log file: Lake's entries from `info` on, as JSON.
     fn text(&self) -> String {
         let entry = |(level, message): &(&str, String)| {
             Json::Obj(BTreeMap::from([
@@ -1169,8 +1168,8 @@ fn print(items: Vec<Item>, width: usize, column: usize) -> String {
     out
 }
 
-/// What a compile made for itself: files and directories at random names, and what it made in such a directory
-/// (`Scratch` in `LeanPlug/Compile.lean`). What it does with these is no input, as for Lake (`ModuleReads.classify`).
+/// What a compile made for itself: files and directories at random names, and what it made in such a directory.
+/// What it does with these is no input, as for Lake (`ModuleReads.classify`).
 #[derive(Default)]
 struct Scratch {
     /// Each by its path, device and inode: another file can get the inode of one that is gone.
@@ -1196,7 +1195,7 @@ fn normalize(path: &str) -> Option<String> {
     Some(if path.starts_with('/') { format!("/{body}") } else { body })
 }
 
-/// The directory of `path` and its name there (`splitPath` in `LeanPlug/Compile.lean`).
+/// The directory of `path` and its name there.
 fn split_path(path: &str) -> (String, String) {
     match path.rsplit_once('/') {
         Some(("", name)) => ("/".to_owned(), name.to_owned()),
@@ -1265,7 +1264,7 @@ impl Scratch {
 }
 
 /// Whether `path`, however it is spelled, goes through a directory in which the kernel says what is there: it can be
-/// something else for each process (`ofKernel` in `LeanPlug/Compile.lean`).
+/// something else for each process.
 fn of_kernel(path: &str) -> bool {
     if !path.starts_with('/') {
         return false;
@@ -1287,7 +1286,7 @@ fn of_kernel(path: &str) -> bool {
 }
 
 /// What the read record at `file` says that the compile used, besides the files `handed`, its directory `stage` and its
-/// setup file, and what no question can stand for (`readsOf` in `LeanPlug/Compile.lean`).
+/// setup file, and what no question can stand for.
 fn reads_of(
     project: &Project,
     file: &Path,
