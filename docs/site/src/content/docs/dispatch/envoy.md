@@ -1491,7 +1491,8 @@ whether or not its answer cache had room for them, and `envoy_listener_broker_to
 the answers that cache holds at most (44,000). The capacity must stay at least twice the peak.
 Neither has a sample before the listener's NATS connection opens the spent-proof bucket. A
 listener answer is kept until the moment the listener sent its introspection, on its own clock,
-plus the answer's `valid_for`, at most eight seconds.
+plus `min(valid_for, 6 seconds)`.
+The producer emits at most six seconds; the listener accepts historical values up to eight but never reuses an answer for more than six.
 
 Raising a bucket to `ENVOY_NATS_REPLICAS` copies is an update of the bucket's stream, so the
 listener's NATS user needs `$JS.API.STREAM.UPDATE.KV_<bucket>` for each of its buckets beside the

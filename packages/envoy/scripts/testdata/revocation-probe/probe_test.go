@@ -19,6 +19,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -465,8 +466,8 @@ func TestBucketDrainContinuesDuringControls(t *testing.T) {
 		if err := json.Unmarshal([]byte(line), &result); err != nil {
 			t.Fatal(err)
 		}
-		if result.Row == "tokens.bucket.drained" && (result.Pass || result.Detail["burst"] != float64(22400)) {
-			t.Errorf("drain threshold followed broker configuration: pass %t, burst %v; want failure against literal 22400", result.Pass, result.Detail["burst"])
+		if result.Row == "tokens.bucket.drained" && (result.Pass || result.Detail["burst"] != float64(28936)) {
+			t.Errorf("drain threshold followed broker configuration: pass %t, burst %v; want failure against literal 28936", result.Pass, result.Detail["burst"])
 		}
 	}
 	if flowing.Load() != 4 {
@@ -740,5 +741,127 @@ func TestEdgeRowsFailEachControl(t *testing.T) {
 				t.Errorf("the rows sent requests the edge rows never send: %v", stand.faults)
 			}
 		})
+	}
+}
+
+type probeRoundTripper func(*http.Request) (*http.Response, error)
+
+func (f probeRoundTripper) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+type observedRequestBody struct {
+	io.ReadCloser
+	reads int
+}
+
+func (b *observedRequestBody) Read(p []byte) (int, error) {
+	b.reads++
+	return b.ReadCloser.Read(p)
+}
+
+func TestBatchObservationsMatchTheRequestWithoutReadingItAgain(t *testing.T) {
+	t.Parallel()
+	tokens := []string{`first"token`, "second\\token", `first"token`}
+	transport := newHolderTransport()
+	transport.measure = newTransportMeasure()
+	for _, token := range tokens {
+		transport.track(token)
+	}
+	var observed []string
+	transport.inject = func(got []string) fault {
+		observed = slices.Clone(got)
+		return noFault
+	}
+	held := transport.hold(func(got []string) bool { return slices.Equal(got, tokens) })
+	close(held.release)
+	var body *observedRequestBody
+	transport.base = probeRoundTripper(func(r *http.Request) (*http.Response, error) {
+		if body.reads != 0 {
+			t.Errorf("the harness read its own batch request %d times before the underlying transport", body.reads)
+		}
+		var sent struct {
+			Tokens []string `json:"tokens"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&sent); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(sent.Tokens, tokens) || !slices.Equal(observed, sent.Tokens) {
+			t.Fatalf("request tokens %q, observed %q, want %q in order with duplicates", sent.Tokens, observed, tokens)
+		}
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{},
+			Body: io.NopCloser(strings.NewReader(`{"results":[{"answer":{"active":true,"valid_for":6}},{"answer":{"active":true,"valid_for":6}},{"answer":{"active":true,"valid_for":6}}]}`))}, nil
+	})
+	renewer := newRenewer("http://broker.example", "account", transport, tokens, newLedger())
+	renewer.client.Transport = probeRoundTripper(func(r *http.Request) (*http.Response, error) {
+		body = &observedRequestBody{ReadCloser: r.Body}
+		r.Body = body
+		return transport.RoundTrip(r)
+	})
+	out := renewer.renew(t.Context(), 0)
+	if out.err != nil || out.live != 3 || out.positions != 3 {
+		t.Fatalf("batch renewal = %+v, want three live positions", out)
+	}
+	select {
+	case <-held.written:
+	default:
+		t.Error("the hold did not match the request's ordered tokens")
+	}
+	if len(transport.flights) != 3 {
+		t.Fatalf("recorded %d flights, want each of three positions", len(transport.flights))
+	}
+	for i, token := range tokens {
+		if transport.flights[i].token != tokenKey(token) {
+			t.Errorf("flight %d records another token", i)
+		}
+	}
+	if _, counts, _, _ := transport.measure.summary(); counts["6"] != 3 {
+		t.Errorf("validity observations = %v, want three positions", counts)
+	}
+}
+
+func TestBatchRenewalReportsTimeOutsideTheTransport(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		transport := newHolderTransport()
+		transport.inject = func([]string) fault {
+			time.Sleep(30 * time.Millisecond)
+			return noFault
+		}
+		transport.setDelay(40 * time.Millisecond)
+		transport.base = probeRoundTripper(func(r *http.Request) (*http.Response, error) {
+			time.Sleep(50 * time.Millisecond)
+			return &http.Response{StatusCode: http.StatusOK, Header: http.Header{},
+				Body: io.NopCloser(strings.NewReader(`{"results":[{"answer":{"active":true,"valid_for":6}}]}`))}, nil
+		})
+		renewer := newRenewer("http://broker.example", "account", transport, []string{"one"}, newLedger())
+		out := renewer.renew(t.Context(), 0)
+		if out.err != nil || out.live != 1 {
+			t.Fatalf("batch renewal = %+v, want one live position", out)
+		}
+		if out.beforeTransport != 30*time.Millisecond || out.roundTrip != 50*time.Millisecond || out.afterBody != 40*time.Millisecond {
+			t.Errorf("timings: pre-transport %s, transport %s, post-body %s; want 30 ms, 50 ms, 40 ms",
+				out.beforeTransport, out.roundTrip, out.afterBody)
+		}
+		if out.arrived.Sub(out.sent) != 120*time.Millisecond {
+			t.Errorf("send to decoded answers = %s, want 120 ms", out.arrived.Sub(out.sent))
+		}
+		if until := renewer.ledger.kept["one"].until; !until.Equal(out.sent.Add(6 * time.Second)) {
+			t.Errorf("answer deadline = %s after send, want 6 s", until.Sub(out.sent))
+		}
+	})
+}
+
+func TestBatchTransportRefusesMissingObservationTokens(t *testing.T) {
+	t.Parallel()
+	transport := newHolderTransport()
+	transport.base = probeRoundTripper(func(*http.Request) (*http.Response, error) {
+		t.Fatal("a batch without observation metadata reached the broker")
+		return nil, nil
+	})
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "http://broker.example"+batchPath, strings.NewReader(`{"tokens":["one"]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := transport.RoundTrip(request); err == nil {
+		t.Error("a batch without observation metadata was not refused")
 	}
 }

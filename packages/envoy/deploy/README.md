@@ -591,8 +591,10 @@ An older verifying listener refuses the delegated token rather than treating it 
 ## Broker-token validity
 
 Deploy the broker's `valid_for` producer before strict Dispatch and listener readers.
+The producer emits at most six seconds.
+Readers accept historical integer `valid_for` values from 0 to 8, so either side can deploy first and brokers can roll back.
 For each introspection flight, a reader uses one deadline: its own monotonic send time plus
-`valid_for`, at most eight seconds. The opener, every waiter and every cached use share it.
+`min(valid_for, 6 seconds)`. The opener, every waiter and every cached use share it.
 Proof validation and replay-storage waits consume that duration too.
 An answer exhausted during proof work admits nobody: the reader asks the broker once more and
 decides the request on that answer, held to its own deadline and to the key the proof verified

@@ -17,11 +17,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestTheBinarySeparatesIntrospectionFromApprovalTraffic keeps the real process's default
-// introspection bucket exhausted while a person signs in and approves a real pending request.
-// The flood and every control reach the same listener from the same loopback source address.
+// TestTheBinarySeparatesIntrospectionFromApprovalTraffic proves that introspection exhaustion
+// leaves sign-in and approval usable from the same source address.
 func TestTheBinarySeparatesIntrospectionFromApprovalTraffic(t *testing.T) {
-	// Not parallel: draining the real 2,800/s refill requires HTTP demand above that rate.
+	// Not parallel: the flood must exceed the real bucket's refill rate.
 	f := newApprovalFixture(t)
 	broker := f.start(t, storetest.URL(t), "http://127.0.0.1:0", f.signInEnv()...)
 	base := "http://" + broker.Addr
