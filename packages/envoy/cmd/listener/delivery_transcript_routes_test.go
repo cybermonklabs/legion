@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 const transcriptDispatchPrincipal = "system:serviceaccount:dispatch:dispatch"
@@ -53,9 +54,13 @@ type transcriptRoute struct {
 	path string
 }
 
-func newTranscriptRoute(t *testing.T, in *transcriptInput, path string) transcriptRoute {
+func newTranscriptRoute(t *testing.T, in *transcriptInput, path string, dispatch bool) transcriptRoute {
 	t.Helper()
-	rig := newSenderLimitRig(t, bus.WithMaxPayloadCap(transcriptCap))
+	maxPayload := int64(transcriptCap)
+	if dispatch {
+		maxPayload += native.OriginHeaderRoomBytes
+	}
+	rig := newSenderLimitRig(t, bus.WithMaxPayloadCap(maxPayload))
 	useDispatchPrincipal(rig.deps, transcriptDispatchPrincipal)
 	rig.live(t, transcriptSender, nil)
 	return transcriptRoute{rig: rig, in: in, path: path}
@@ -204,15 +209,15 @@ func TestDeliveryTranscriptPublishRoute(t *testing.T) {
 	}
 	runTranscriptCopyRow(t, "11", kinds, transcriptSizes, nil, func(t *testing.T, in *transcriptInput, kind string, size transcriptSize) {
 		const role = "corpus-route"
-		route := newTranscriptRoute(t, in, "/v1/messages/publish")
-		route.holdDrain(t, role)
 		topic := contracts.RoleTopicPrefix + role
 		kind, arm, _ := strings.Cut(kind, " with ")
+		calibration, dispatch := transcriptPublishFields(in, kind, topic, "the calibration")
+		route := newTranscriptRoute(t, in, "/v1/messages/publish", dispatch)
+		route.holdDrain(t, role)
 		live := arm == "a live holder"
 		if live {
 			claimRole(t, route.rig.deps, transcriptHolder, role)
 		}
-		calibration, dispatch := transcriptPublishFields(in, kind, topic, "the calibration")
 		stored := route.calibrate(t, calibration, dispatch)
 		overhead := transcriptAdmissionOverhead(t, calibration, topic)
 		switch {
@@ -242,7 +247,7 @@ func TestDeliveryTranscriptSendRouteRoleKeep(t *testing.T) {
 	}
 	runTranscriptCopyRow(t, "12", kinds, transcriptSizes, nil, func(t *testing.T, in *transcriptInput, kind string, size transcriptSize) {
 		const role, target = "corpus-send-role", "ses_corpus_target"
-		route := newTranscriptRoute(t, in, "/v1/messages/send")
+		route := newTranscriptRoute(t, in, "/v1/messages/send", true)
 		route.holdDrain(t, role)
 		route.rig.live(t, target, nil)
 		kind, arm, _ := strings.Cut(kind, " with ")
@@ -278,9 +283,9 @@ func TestDeliveryTranscriptSendRouteDirect(t *testing.T) {
 	runTranscriptCopyRow(t, "12b", []string{"session", "dispatch"}, transcriptSizes, nil, func(t *testing.T, in *transcriptInput, kind string, size transcriptSize) {
 		const target = "ses_corpus_target"
 		subject := contracts.LegacyAgentSubject(target)
-		route := newTranscriptRoute(t, in, "/v1/messages/send")
-		route.rig.live(t, target, nil)
 		dispatch := kind == "dispatch"
+		route := newTranscriptRoute(t, in, "/v1/messages/send", dispatch)
+		route.rig.live(t, target, nil)
 		fieldsOf := func(label string) map[string]any {
 			fields := map[string]any{"target_session": target, "source": "agent", "source_session": transcriptSender, "idempotency_key": transcriptUUID(in.id(label + " key"))}
 			if dispatch {

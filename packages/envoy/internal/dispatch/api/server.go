@@ -84,10 +84,12 @@ type ServiceTokenVerifier interface {
 // (*bus.Client) where the deployment has NATS, and an AgentPublishRecorder in a test process that
 // has none.
 type AgentPublisher interface {
-	// PublishReportingDuplicateWithin publishes the envelope and returns once the stream has
-	// acknowledged it, reporting whether the stream already held it. ctx bounds the whole publish,
-	// and a publish whose ctx has ended sends nothing.
-	PublishReportingDuplicateWithin(context.Context, contracts.Envelope) (bool, error)
+	// PublishSessionCopy publishes the envelope on subject, one of its session's own, under the
+	// message id msgID, and returns once the stream has acknowledged it, reporting whether the
+	// stream already held it. A copy that leaves less than native.OriginHeaderRoomBytes free under the
+	// server's max payload is bus.ErrTooLarge. ctx bounds the whole publish, and a publish whose
+	// ctx has ended sends nothing.
+	PublishSessionCopy(ctx context.Context, subject string, envelope contracts.Envelope, msgID string) (duplicate bool, err error)
 }
 
 // WriteDestinationResolver reads destinations for stored events without publishing them.

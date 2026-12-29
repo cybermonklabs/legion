@@ -14,6 +14,10 @@ body: |-
   Two migrated tables, `event_recipients` and `outbox_role_copy_expiries`, get three columns each. The
   build before ignores them, so going back needs the older image alone. It then tries an event with no
   limit again and uses its own post retry deadline.
+
+  A comment or a direct message that the role sender refuses for its size goes once more with its
+  payload left out, under the same publication id, envelope id and dedupe key. The first try is stored
+  once for both sends. If the small copy is too large too, the post ends undelivered with one comment.
 time: 2026-12-28T06:00:00Z
 custom:
   Issue: INFRA-9354
