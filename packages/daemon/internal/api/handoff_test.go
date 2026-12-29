@@ -536,6 +536,38 @@ func seedPositionalHandoff(t *testing.T, h *harness, worker liveClaim, role clai
 	}
 }
 
+func TestAnImportedPlannerRequiresItsReportBeforeStaging(t *testing.T) {
+	t.Parallel()
+	h, _, _ := newEntryHarness(t)
+	const key, attempt = "LEGION-208", "4ba073b6-6dda-4e4e-aec2-04aee6742c24"
+	seedIssueAt(t, h, key, phase.Planning)
+	planner := newLiveClaim(t, h, key, claim.RolePlanner)
+	request := HandoffCompleteRequest{GrantID: planner.grant(t), Summary: "planned"}
+	refused(t, h.complete(request), http.StatusConflict, "HANDOFF_NO_RUN")
+	assertNoStagedHandoff(t, h, key)
+
+	generation := seedImportedHandoffClaim(t, h, planner, claim.RolePlanner, attempt)
+	tag, err := h.store.Pool().Exec(t.Context(), `update task_workflow_imports set payload = jsonb_build_object('attempts',
+		jsonb_build_array(jsonb_build_object('id', $2::text, 'current', true, 'launches',
+			jsonb_build_array(jsonb_build_object('number', $3::bigint, 'session', $4::text, 'agent_key', $5::text)))))
+		where issue = $1`, key, attempt, generation, planner.session, planner.token)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("bind the planner's imported launch: %s, %v", tag, err)
+	}
+	refused(t, h.complete(request), http.StatusBadRequest, "HANDOFF_REPORT_REQUIRED")
+	assertNoStagedHandoff(t, h, key)
+	assertIssuePhase(t, h, phase.Planning)
+
+	request.Report = planner.report("plan", 1)
+	completion(t, h.complete(request))
+	staged := stagedHandoffs(t, h, key)
+	if len(staged) != 1 || staged[0].Attempt != attempt || staged[0].Launch != generation ||
+		staged[0].Session != planner.session || staged[0].Facts.Body != request.Report {
+		t.Fatalf("planner report staged %+v, want only launch %d of %s with the original report", staged, generation, attempt)
+	}
+	assertIssuePhase(t, h, phase.Planning)
+}
+
 func TestTheImportedReportCannotStageAfterItsProcessGenerationMoves(t *testing.T) {
 	t.Parallel()
 	h, _, _ := newEntryHarness(t)
