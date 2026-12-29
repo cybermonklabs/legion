@@ -24,24 +24,25 @@ from __future__ import annotations
 
 import hashlib
 import os
-import pathlib
 
 _held: str | None = None
 
 
 def revision() -> str:
-    """The revision of this package, worked out once in a process."""
+    """The revision of this package, worked out once in a process: a host asks it of every process
+    that uses the package, so it costs one read of each file and little else."""
     global _held  # noqa: PLW0603 - the digest of the files of this package, which do not change
     if _held is None:
-        _held = of_the_package(pathlib.Path(__file__).parent)
+        _held = of_the_package(os.path.dirname(os.path.abspath(__file__)))
     return _held
 
 
-def of_the_package(directory: pathlib.Path) -> str:
+def of_the_package(directory: str | os.PathLike[str]) -> str:
     """The revision of the package in `directory`, by the rule that this module's text says."""
     whole = hashlib.sha256()
-    for name, path in sorted(_files(directory)):
-        content = path.read_bytes()
+    for name, path in sorted(_files(str(directory))):
+        with open(path, "rb") as file:
+            content = file.read()
         whole.update(len(name).to_bytes(8, "little"))
         whole.update(name.encode())
         whole.update(len(content).to_bytes(8, "little"))
@@ -49,14 +50,19 @@ def of_the_package(directory: pathlib.Path) -> str:
     return whole.hexdigest()
 
 
-def _files(directory: pathlib.Path) -> list[tuple[str, pathlib.Path]]:
+def _files(directory: str) -> list[tuple[str, str]]:
     """Every file of the package, as its name under `directory` and its path."""
-    found: list[tuple[str, pathlib.Path]] = []
-    for at, dirs, names in os.walk(directory, followlinks=False):
-        dirs[:] = [one for one in dirs if one != "__pycache__"]
-        below = pathlib.Path(at)
-        for name in names:
-            path = below / name
-            if not name.endswith(".pyc") and path.is_file() and not path.is_symlink():
-                found.append((path.relative_to(directory).as_posix(), path))
+    found: list[tuple[str, str]] = []
+    walk = [("", directory)]
+    while walk:
+        below, at = walk.pop()
+        with os.scandir(at) as entries:
+            for entry in entries:
+                name = entry.name
+                whole = f"{below}/{name}" if below else name
+                if entry.is_dir(follow_symlinks=False):
+                    if name != "__pycache__":
+                        walk.append((whole, entry.path))
+                elif entry.is_file(follow_symlinks=False) and not name.endswith(".pyc"):
+                    found.append((whole, entry.path))
     return found
