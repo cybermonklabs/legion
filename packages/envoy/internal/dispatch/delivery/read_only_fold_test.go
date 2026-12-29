@@ -211,9 +211,15 @@ func foldStoredAtWants() map[string][]foldStoredAt {
 }
 
 func foldHistories() []foldHistory {
+	stored := timed(credited(foldHead("Acme/Widgets", 5, sha("1")), foldIssue), at(1), read(10))
+	pushed := timed(credited(foldHead("Acme/Widgets", 5, sha("2")), foldIssue), at(2), read(20))
+	pushed.FromEvent, pushed.Before = true, sha("1")
 	return []foldHistory{
 		{"a writer's row and no answer", []foldStep{
 			delivered(timed(credited(head(5, sha("1")), foldIssue), at(1), read(10))),
+		}},
+		{"a stored push keeps both heads", []foldStep{
+			delivered(stored), delivered(pushed),
 		}},
 		{"an answer and no row", []foldStep{
 			answered(timed(credited(head(5, sha("1")), foldIssue), at(1), read(20))),
@@ -480,7 +486,7 @@ func foldQuestions(t *testing.T, steps []foldStep) []foldQuestion {
 	for _, read := range resultsHeadsReads {
 		switch read.read {
 		case "sharedPullRequestHeadRepoQuery":
-			continue // The stored pair read refuses request answers.
+			continue
 		case "headsAttributedQuery", "mergeOfIssueQuery", "NewestPullRequestHead":
 			for _, issue := range []string{foldIssue, foldLinkingIssue} {
 				questions = append(questions, foldQuestion{read: read.read, args: []string{issue}})

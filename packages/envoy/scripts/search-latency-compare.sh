@@ -12,13 +12,19 @@ head_envoy="$(cd "$(dirname "$0")/.." && pwd)"
 readonly head_envoy
 # shellcheck source-path=SCRIPTDIR source=../../../scripts/e2e/lib/nats-server.sh
 . "${head_envoy}/../../scripts/e2e/lib/nats-server.sh"
-[[ -f "${base_envoy}/go.mod" ]] || { printf 'not a legion checkout: %s\n' "$1" >&2; exit 2; }
+base_mod=
+if [[ -d "${base_envoy}" ]]; then
+  base_root="$(cd -- "$1" && pwd -P)"
+  base_mod="$(GOWORK=off go -C "$base_root/packages/envoy" env GOMOD 2>/dev/null || true)"
+  [[ "$base_mod" == "$base_root/"* ]] || base_mod=
+fi
+[[ -f "$base_mod" ]] || { printf 'not a legion checkout: %s\n' "$1" >&2; exit 2; }
 command -v python3 >/dev/null || { printf 'python3 is required\n' >&2; exit 1; }
 
 workdir="$(mktemp -d)"
 trap 'rm -rf "$workdir"' EXIT
-(cd "$base_envoy" && go test -c $(nats_server_stamp .) -o "${workdir}/base.test" ./internal/dispatch/api)
-(cd "$head_envoy" && go test -c $(nats_server_stamp .) -o "${workdir}/head.test" ./internal/dispatch/api)
+(cd "$base_envoy" && go test -c $(nats_server_stamp .) -tags testhooks -o "${workdir}/base.test" ./internal/dispatch/api)
+(cd "$head_envoy" && go test -c $(nats_server_stamp .) -tags testhooks -o "${workdir}/head.test" ./internal/dispatch/api)
 
 readonly corpus_benchmark='^BenchmarkSearchLatencyOnRestoredCorpus$'
 base_selector=(-test.run '^TestSearchLatencyOnCorpus$')

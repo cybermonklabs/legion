@@ -3,11 +3,15 @@ package delivery
 import (
 	"context"
 	"fmt"
+	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -55,7 +59,7 @@ func TestGitHubReadinessCensusesFitSeparateBudgets(t *testing.T) {
 		head := fmt.Sprintf("head-%d", n)
 		p["baseRef"] = map[string]any{"target": map[string]any{"oid": base}}
 		p["reviewDecision"], p["mergeable"] = "APPROVED", "MERGEABLE"
-		p["potentialMergeCommit"] = map[string]any{"oid": fmt.Sprintf("merge-%d", n), "readinessMerge": nil,
+		p["potentialMergeCommit"] = map[string]any{"oid": fmt.Sprintf("merge-%d", n), "statusCheckRollup": nil,
 			"parents": map[string]any{"nodes": []any{map[string]any{"oid": base}, map[string]any{"oid": head}}}}
 		if n < candidateRefs && n%4 == 0 {
 			p["stack"] = map[string]any{"number": n, "baseRefName": "main"}
@@ -88,7 +92,7 @@ func TestGitHubReadinessCensusesFitSeparateBudgets(t *testing.T) {
 			page := map[string]any{"commit": map[string]any{"oid": head}, "contexts": map[string]any{
 				"totalCount": checks, "pageInfo": map[string]any{"hasNextPage": end < checks, "endCursor": fmt.Sprint(end)}, "nodes": nodes}}
 			if start == 0 {
-				p["readinessHead"] = page
+				p["statusCheckRollup"] = page
 			} else if n <= candidates {
 				fake.readinessPages[head+":"+fmt.Sprint(start)] = page
 			}
@@ -118,8 +122,10 @@ func TestGitHubReadinessCensusesFitSeparateBudgets(t *testing.T) {
 			}
 			rollupReads.Add(int32(n))
 			clock.Advance(time.Duration(n) * 110 * time.Millisecond)
-		case strings.Contains(query, "pullRequests(states:OPEN"):
+		case strings.Contains(query, "pullRequests(states:OPEN") && strings.Contains(query, "potentialMergeCommit"):
 			clock.Advance(2450 * time.Millisecond)
+		case strings.Contains(query, "pullRequests(states:OPEN"):
+			clock.Advance(1700 * time.Millisecond)
 		default:
 			clock.Advance(200 * time.Millisecond)
 		}
@@ -265,5 +271,127 @@ func TestGitHubReadinessSweepScheduleKeepsOnlyCompleteCoverage(t *testing.T) {
 	fake.mu.Unlock()
 	if got := waitForSweep(second.Add(windowReadinessSweepInterval)); got == nil || !got.Equal(*covered) {
 		t.Fatalf("the next incomplete sweep replaced coverage %v with %v", covered, got)
+	}
+}
+
+func holdWindowLeaseElsewhere(t *testing.T, r *WindowReconcile, lease string) (release func()) {
+	t.Helper()
+	sibling, err := pgx.ConnectConfig(t.Context(), r.pool.Config().ConnConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sibling.Close(context.Background()) })
+	if _, err := sibling.Exec(t.Context(), `select pg_advisory_lock($1, hashtext($2))`, duty.LeaseNamespace, lease); err != nil {
+		t.Fatal(err)
+	}
+	return func() {
+		t.Helper()
+		if _, err := sibling.Exec(t.Context(), `select pg_advisory_unlock($1, hashtext($2))`, duty.LeaseNamespace, lease); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func awaitLeaseLine(t *testing.T, buffer *lockedBuffer, message, lease string) {
+	t.Helper()
+	testwait.Until(t, fmt.Sprintf("%q of %s", message, lease), func() (any, bool) {
+		records := loggedRecords(buffer)
+		return len(records), slices.ContainsFunc(records, func(record map[string]any) bool {
+			return record["msg"] == message && record["lease"] == lease
+		})
+	})
+}
+
+func startReadinessLoop(t *testing.T, r *WindowReconcile, lease string, loop func(context.Context, duty.Leases)) *clocktest.Fake {
+	t.Helper()
+	callers, err := r.pool.Leases()
+	if err != nil {
+		t.Fatal(err)
+	}
+	leases, err := callers.For(lease)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clock := clocktest.New(windowTestStart)
+	r.clock = clock
+	ctx, cancel := context.WithCancel(t.Context())
+	t.Cleanup(cancel)
+	loop(ctx, leases)
+	return clock
+}
+
+func TestAReadinessSweepASiblingHoldsRunsOnceTheLeaseIsFree(t *testing.T) {
+	t.Parallel()
+	r, fake := newReadinessTestReconcile(t)
+	fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base")}
+	if err := r.Pass(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	var buffer lockedBuffer
+	r.logger = slog.New(slog.NewJSONHandler(&buffer, nil))
+	covered := func() bool {
+		t.Helper()
+		var swept bool
+		if err := r.pool.QueryRow(t.Context(), `select github_readiness_complete_at is not null from merge_window_repositories
+			where repo = 'acme/widgets'`).Scan(&swept); err != nil {
+			t.Fatal(err)
+		}
+		return swept
+	}
+	release := holdWindowLeaseElsewhere(t, r, windowReadinessSweepLease)
+	first := windowTestStart.Add(windowReadinessSweepInterval)
+	clock := startReadinessLoop(t, r, windowReadinessSweepLease, func(ctx context.Context, leases duty.Leases) {
+		go r.runGitHubReadinessSweep(ctx, leases, first)
+	})
+	clock.AwaitArmedAt(t, "the first sweep", first)
+	clock.Set(first)
+	awaitLeaseLine(t, &buffer, "dispatch duty: leased pass skipped", windowReadinessSweepLease)
+	if covered() {
+		t.Fatal("a sweep covered the repository while the sibling held its lease")
+	}
+	release()
+	second := first.Add(windowReadinessSweepInterval)
+	clock.AwaitArmedAt(t, "the sweep after the skipped one", second)
+	clock.Set(second)
+	awaitLeaseLine(t, &buffer, "dispatch duty: leased pass ran", windowReadinessSweepLease)
+	if !covered() {
+		t.Fatal("the sweep that took the free lease did not cover the repository")
+	}
+}
+
+func TestAReadinessRepairASiblingHoldsRunsOnceTheLeaseIsFree(t *testing.T) {
+	t.Parallel()
+	r, fake, _ := newPrimedReadinessIntake(t)
+	fake.direct[7] = readinessTestPull("MERGEABLE", "base")
+	if _, err := r.pool.Exec(t.Context(), `update pull_request_window_facts set github_readiness_invalidated_at = clock_timestamp()
+		where repo = 'acme/widgets' and number = 7`); err != nil {
+		t.Fatal(err)
+	}
+	owed := func() bool {
+		t.Helper()
+		var invalidated bool
+		if err := r.pool.QueryRow(t.Context(), `select github_readiness_invalidated_at >= (github_readiness->>'read_at')::timestamptz
+			from pull_request_window_facts where repo = 'acme/widgets' and number = 7`).Scan(&invalidated); err != nil {
+			t.Fatal(err)
+		}
+		return invalidated
+	}
+	var buffer lockedBuffer
+	r.logger = slog.New(slog.NewJSONHandler(&buffer, nil))
+	release := holdWindowLeaseElsewhere(t, r, windowReadinessRepairLease)
+	clock := startReadinessLoop(t, r, windowReadinessRepairLease, func(ctx context.Context, leases duty.Leases) {
+		r.splitReadinessWake(ctx, leases, make(chan struct{}))
+	})
+	awaitLeaseLine(t, &buffer, "dispatch duty: leased pass skipped", windowReadinessRepairLease)
+	if !owed() {
+		t.Fatal("the invalidated observation was read again while the sibling held the repair's lease")
+	}
+	release()
+	retry := windowTestStart.Add(windowWakeGap)
+	clock.AwaitArmedAt(t, "the repair's next try", retry)
+	clock.Set(retry)
+	awaitLeaseLine(t, &buffer, "dispatch duty: leased pass ran", windowReadinessRepairLease)
+	if owed() {
+		t.Fatal("the repair that took the free lease left the observation unread")
 	}
 }

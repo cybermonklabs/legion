@@ -265,7 +265,7 @@ type commentReadQuery struct {
 }
 
 func (s *server) getComment(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || !requireUUIDPath(w, r, "comment", apicode.CommentIDInput) {
+	if !requireUUIDPath(w, r, "comment", apicode.CommentIDInput) {
 		return
 	}
 	who, ok := s.actingReader(w, r)
@@ -277,7 +277,7 @@ func (s *server) getComment(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	read.ReplacedSession, err = s.commentDeliveryPredecessor(r, read.Comment)
+	read.ReplacedSession, err = s.commentDeliveryPredecessor(r, who, read.Comment)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -285,7 +285,7 @@ func (s *server) getComment(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, read)
 }
 
-func (s *server) commentDeliveryPredecessor(r *http.Request, comment shapedComment) (string, error) {
+func (s *server) commentDeliveryPredecessor(r *http.Request, caller model.Actor, comment shapedComment) (string, error) {
 	if r.URL.RawQuery == "" {
 		return "", nil
 	}
@@ -302,11 +302,13 @@ func (s *server) commentDeliveryPredecessor(r *http.Request, comment shapedComme
 	if err != nil || route.Kind != "role" {
 		return "", nil
 	}
-	actor, _, err := s.optionalActor(r)
-	if err != nil || !actor.Proven || actor.Kind != "session" || actor.ID != session {
+	if !caller.Proven || caller.Kind != "session" || caller.ID != session {
+		return "", nil
+	}
+	principal, err := s.callerPrincipal(r)
+	if err != nil {
 		return "", err
 	}
-	principal := s.callerPrincipal(r)
 	if principal == "" {
 		return "", nil
 	}
@@ -321,7 +323,7 @@ func (s *server) commentDeliveryPredecessor(r *http.Request, comment shapedComme
 		if old == nil || *old == session || !model.DeliveryTaken(delivery.State) {
 			return "", nil
 		}
-		holder, err := s.lookUpRoleHolderReply(r.Context(), target, old, actor, principal)
+		holder, err := s.lookUpRoleHolderReply(r.Context(), target, old, caller, principal)
 		if err != nil {
 			return "", err
 		}
@@ -429,7 +431,12 @@ const replyChainQuery = `
 			from comments c where c.%s = $1
 			union
 			select ` + inboxsql.CommentThreadColumns + `
-			from comments c join replies r on c.reply_to = r.id
+			from replies r
+			join lateral (
+				select ` + inboxsql.CommentThreadColumns + `
+				from comments c where c.reply_to = r.id
+				offset 0
+			) c on true
 		)
 		select ` + inboxsql.CommentColumns + `
 		from replies
@@ -671,6 +678,7 @@ func hydrateCommentSides(ctx context.Context, q queryer, scopeFor *model.Actor, 
 	if scopeFor != nil {
 		scopes = make(map[string]commentScopes, len(comments))
 	}
+	var failed []failedAttempt
 	for index := range comments {
 		comment := &comments[index]
 		side := sides[comment.ID]
@@ -681,6 +689,7 @@ func hydrateCommentSides(ctx context.Context, q queryer, scopeFor *model.Actor, 
 		if comment.Deliveries == nil {
 			comment.Deliveries = []model.CommentDelivery{}
 		}
+		failed = appendFailedCommentAttempts(failed, comment.Deliveries)
 		if scopeFor == nil {
 			continue
 		}
@@ -689,6 +698,9 @@ func hydrateCommentSides(ctx context.Context, q queryer, scopeFor *model.Actor, 
 			comment.ReplyBlock.Scope = side.scopes.block
 		}
 		scopes[comment.ID] = side.scopes
+	}
+	if err := loadCommentAttemptTimes(ctx, q, failed); err != nil {
+		return nil, err
 	}
 	return scopes, nil
 }

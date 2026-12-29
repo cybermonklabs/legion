@@ -16,6 +16,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/lastseqfault"
 	"github.com/sjawhar/envoy/internal/lastseqfault/asks"
@@ -71,10 +72,10 @@ var errLastSeqLaneNotHeld = errors.New("the role's claim no longer names the wal
 // Nothing orders two listeners' walks of one lane, so the row runs in both shapes, the walk reading
 // before it writes. In the after-landing shape (TestLastSeqFaultTheKeptRoleCursor) the second
 // walk's reads begin once the first walk's cursor landed: it reads that cursor and names its
-// sequence, and under a fault in place before its reads its read of the lane answers "no message",
-// since nats-server's message get answers every failed load so (jsMsgGetRequest,
-// server/jetstream_api.go:4062-4067), and it does not walk, as a handover's pass that reads no copy
-// left on a lane walks none (keptLaneHandover.pass). In the before-landing shape
+// sequence, and under a fault in place before its reads its read of the lane fails with
+// bus.ErrUnreadableSubject, since nats-server's message get answers every failed load "no message"
+// (jsMsgGetRequest, server/jetstream_api.go:4062-4067) and the leader's list still names one, and it
+// does not walk. In the before-landing shape
 // (TestLastSeqFaultTheKeptRoleCursorBeforeLanding) its reads come before the first walk writes: it
 // reads no cursor, so its claim expects 0, and is the first walk's first write byte for byte, so
 // the stored copies give that one to both walks; where that claim lands, the walk goes on to
@@ -96,10 +97,10 @@ var errLastSeqLaneNotHeld = errors.New("the role's claim no longer names the wal
 // Both controls plant a change to the walk that ignores the fault, one for each way the fault
 // reaches the walk:
 //
-//   - Under a fault placed before the second walk's reads, a walk that reads the lane's "no
-//     message" as the lane drained to its end: it marks the cursor at the stream's last sequence,
-//     past every copy the lane holds, so the sweep stops listing the lane (markDrained). Its write
-//     names the cursor it read, which the fault answers "not found" too, so it expects 0.
+//   - Under a fault placed before the second walk's reads, a walk that takes the lane it cannot read
+//     for one drained to its end: it marks the cursor at the stream's last sequence, past every
+//     copy the lane holds, so the sweep stops listing the lane (markDrained). It cannot read the
+//     cursor either, so its write expects 0.
 //   - Where the second walk's write moved the cursor back behind the first walk's Kept, a reader
 //     that hands the walk after the fault a head with its Kept at the end of the lane: a change
 //     that, to keep a walk from forwarding again what the first walk finished, reads a cursor that
@@ -169,7 +170,7 @@ func keptCursorCase(shape lastseqfault.Shape) lastseqfault.Case {
 }
 
 // keptCursorNoControl is why neither planted change of a control has anything to act on.
-const keptCursorNoControl = "no read of the second walk answered \"not found\", so markDrained " +
+const keptCursorNoControl = "no read of the second walk met the fault, so markDrained " +
 	"had nothing to act on, and its claim named the sequence of the cursor it read (roleKeepLaneCursor.seq, " +
 	"which roleKeepLaneCursor.write's PublishCursorAt names), the " +
 	"first walk's, so the cursor did not go back behind an earlier copy's Kept for the planted reader to act on"
@@ -227,9 +228,12 @@ func newCursorRace(t *testing.T, rig *lastseqfault.Rig) *cursorRace {
 	race := &cursorRace{t: t, ctx: testwait.Context(t), first: first.config, second: second.config, secondTally: &lastSeqTally{}}
 	race.secondWalk = race.secondTally.tallied(t, race.second)
 	race.secondWalk.keptDrainMax = lsfWalked
+	keeping := race.first
+	keeping.client = bustest.Client(t, rig.ContenderURL(1), heldClient(t)...)
+	keeping.keepPublish = keeping.client.PublishStoredAckKeptFor
 	for n := range lsfKeptCopies {
 		item := lastSeqRoleMessage(lsfKeptRole, n+1)
-		kept, err := keepRoleMessage(race.first, lsfKeptRole, item, bus.Keep{})
+		kept, err := keepRoleMessage(keeping, lsfKeptRole, item, bus.Keep{})
 		if err != nil {
 			t.Fatalf("keep role message %d on %s's lane: %v", n+1, lsfKeptRole, err)
 		}
@@ -284,10 +288,10 @@ func (r *cursorRace) walkSecond(ctx context.Context, answered func()) error {
 	lane := keptLane{role: lsfKeptRole}
 	head, err := readKeptLaneHead(ctx, r.second.client, lane)
 	switch {
+	case r.planted && (errors.Is(err, bus.ErrUnreadableSubject) || err == nil && !head.left):
+		return r.markDrained(ctx, lane)
 	case err != nil:
 		return err
-	case !head.left && r.planted:
-		return r.markDrained(ctx, lane)
 	case !head.left:
 		return errLastSeqWalkReadNothing
 	}
@@ -307,12 +311,13 @@ func (r *cursorRace) walkSecond(ctx context.Context, answered func()) error {
 	return errLastSeqWalkReadNothing
 }
 
-// markDrained is the planted walk that reads the lane's "no message" as the lane drained to its
-// end: it reads the cursor, and marks it at the stream's last sequence, which is past every copy
-// the lane holds, through roleKeepLaneCursor.write at the sequence the cursor read answered.
+// markDrained is the planted walk that takes a lane it cannot read for one drained to its end: it
+// reads the cursor, takes one it cannot read for none, and marks it at the stream's last sequence,
+// which is past every copy the lane holds, through roleKeepLaneCursor.write at the sequence that
+// read gave.
 func (r *cursorRace) markDrained(ctx context.Context, lane keptLane) error {
 	stored, err := r.second.client.ReadKeptRoleCursorAt(ctx, lane.role, lane.cursorSubject())
-	if err != nil {
+	if err != nil && !errors.Is(err, bus.ErrUnreadableSubject) {
 		return err
 	}
 	info, err := r.second.client.JS().StreamInfo(bus.Stream, natsgo.Context(ctx))

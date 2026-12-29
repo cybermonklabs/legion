@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+    The agent-session driver no longer takes a session again for the notice of its own last
+    write when that notice arrives after the driver let the session go. That second lease looked
+    the workspace's executor up again, and made TestARenewalSettlesCallsOfARemovedExecutor fail
+    at random. The driver remembers the last seq it read for each session it let go, for a minute
+    and for at most 4096 sessions. TestHungExecutorDoesNotBlockTheLoop now waits for the cancelled
+    turn's end under the same epoch instead of within one second, and the renewal tests stop only
+    after 20 s without a renewal, so a slow database does not lose their lease during start-up.
+time: 2026-12-27T14:03:07Z
+custom:
+    Issue: INFRA-3570

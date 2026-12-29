@@ -167,12 +167,13 @@ type Config struct {
 	// system:serviceaccount:example-ns:example-reader=example-reader=example-reader-session=first,second.
 	// The token minted for a pod of the account holds only the OAuth scope read, the project scope
 	// none, the service and the session, and names no person and no project: Dispatch serves it
-	// on every GET route it classes as a read and refuses it everywhere else, and every other
-	// service that reads the broker's tokens, the Envoy listener among them, refuses it. So that
-	// token reads everything a read route answers, across every project: issues, documents, asks,
-	// comments and the rest, closed and iceboxed ones included. No setting holds a read entry to
-	// some projects. Beside one bare issuer URL in BROKER_K8S_OIDC_ISSUER, the session is everything
-	// after an entry's second "=" and the entry takes that issuer with no issuer field. Where
+	// on each GET route it classes as a read that takes one and on its caller-introspection routes,
+	// and refuses it everywhere else. Every other service that reads the broker's tokens, the Envoy
+	// listener among them, refuses it. So that token reads everything a read route answers, across
+	// every project: issues, documents, asks, comments and the rest, closed and iceboxed ones
+	// included. No setting holds a read entry to some projects. Beside one bare issuer URL in
+	// BROKER_K8S_OIDC_ISSUER, the session is everything after an entry's second "=" and the entry
+	// takes that issuer with no issuer field. Where
 	// BROKER_K8S_OIDC_ISSUER holds named entries, an entry names its issuers in a fourth "="-separated
 	// field, after its session: the broker reads everything after an entry's second "=" as its
 	// session where that holds no "=", and otherwise as the session up to its last "=" and the issuer

@@ -53,8 +53,7 @@ func (e pastItsHour) Error() string { return "the hour after " + e.after + " has
 
 func (pastItsHour) Is(target error) bool { return target == errKeptRoleMessagePastItsHour }
 
-func (r *outbox) keptRoleMessageEnded(ctx context.Context, row record.OutboxRow, token claim.Token, launch claimLaunch, m keptRoleMessage) (*keptRoleMessageUndelivered, error) {
-	start := row.CreatedAt
+func (r *outbox) keptRoleMessageEnded(ctx context.Context, token claim.Token, launch claimLaunch, m keptRoleMessage) (*keptRoleMessageUndelivered, error) {
 	view := launch.view
 	if launch.machine == nil {
 		stored, err := r.heldClaim(ctx, nil, token)
@@ -71,19 +70,31 @@ func (r *outbox) keptRoleMessageEnded(ctx context.Context, row record.OutboxRow,
 		return &keptRoleMessageUndelivered{what: m.what, cause: errKeptRoleMessageRoleNotComing,
 			why: fmt.Sprintf("%s's claim %s, so no session of it will hold the role again", m.who, gone)}, nil
 	}
+	return nil, nil
+}
+
+func (r *outbox) keptRoleMessagePastItsHour(row record.OutboxRow, launch claimLaunch, m keptRoleMessage) *keptRoleMessageUndelivered {
+	start := row.CreatedAt
 	if launch.machine != nil {
 		if launch.parked || launch.bootStart {
-			return nil, nil
+			return nil
 		}
 		if launch.view.LastReady.After(start) {
 			start = launch.view.LastReady
 		}
 	}
-	if r.now().Sub(start) >= keptRoleMessageHoldBound {
-		return &keptRoleMessageUndelivered{what: m.what, cause: pastItsHour{after: m.after},
-			why: fmt.Sprintf("the hour after %s passed and no session of %s took %s", m.after, m.who, m.took)}, nil
+	if r.now().Sub(start) < keptRoleMessageHoldBound {
+		return nil
 	}
-	return nil, nil
+	return &keptRoleMessageUndelivered{what: m.what, cause: pastItsHour{after: m.after},
+		why: fmt.Sprintf("the hour after %s passed and no session of %s took %s", m.after, m.who, m.took)}
+}
+
+func refusesMessage(err error) bool {
+	if fault := (*notify.SetupError)(nil); errors.As(err, &fault) {
+		return false
+	}
+	return errors.Is(err, notify.ErrPublishRefused) || errors.Is(err, notify.ErrNoHolder)
 }
 
 func (r *outbox) claimNotComing(ctx context.Context, view supervise.ClaimView) (string, error) {
@@ -124,8 +135,13 @@ func (r *outbox) publishKeptToRole(ctx context.Context, row record.OutboxRow, to
 	if err != nil {
 		return nil, err
 	}
-	if ended, err := r.keptRoleMessageEnded(ctx, row, token, launch, m); err != nil || ended != nil {
+	if ended, err := r.keptRoleMessageEnded(ctx, token, launch, m); err != nil || ended != nil {
 		return ended, err
+	}
+	if !r.notices.WaitsForAnswer() {
+		if ended := r.keptRoleMessagePastItsHour(row, launch, m); ended != nil {
+			return ended, nil
+		}
 	}
 	if launch.parked {
 		return nil, r.parkedWait(launch.turn, fmt.Sprintf("%s waits for its %s's launch, which the wake pacing holds until %s",
@@ -134,10 +150,15 @@ func (r *outbox) publishKeptToRole(ctx context.Context, row record.OutboxRow, to
 	if launch.bootStart {
 		return nil, bootStartWait(m.subject, launch.view, launch.bootUntil)
 	}
-	keeps, err := r.publishKept(ctx, row, notify.RoleTopicPrefix+string(token), m.message, m.message, record.OutboxPublishKey(row.ID, row.CreatedAt), m.role)
-	switch {
-	case err == nil:
-		if keeps {
+	taken, err := r.publishKept(ctx, row, notify.RoleTopicPrefix+string(token), m.message, m.message, m.role)
+	if r.notices.WaitsForAnswer() && refusesMessage(err) {
+		if ended := r.keptRoleMessagePastItsHour(row, launch, m); ended != nil {
+			return ended, nil
+		}
+	}
+	switch _, over := unreadEnd(taken, err); {
+	case over || err == nil:
+		if taken.Kept {
 			r.log.Info(m.kept, m.fields...)
 		}
 		return nil, nil

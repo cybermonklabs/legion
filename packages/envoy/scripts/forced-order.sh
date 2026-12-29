@@ -203,7 +203,6 @@ fi
 command -v jq >/dev/null || die "jq is not installed, and the script reads go's JSON with it"
 
 cd "$module"
-[ -n "$binaries" ] || [ -f go.mod ] || die "$module holds no go.mod"
 cleanup() {
   rm -rf -- "$work"
 }
@@ -243,9 +242,9 @@ follow() {
   events_dir="$work"
   if [ -n "${RUNNER_TEMP:-}" ]; then
     events_dir="$RUNNER_TEMP/go-test-events"
-    mkdir -p "$events_dir"
+    mkdir -p "$events_dir" || return
   fi
-  events=$(mktemp --suffix=.jsonl "$events_dir/forced-order-XXXXXX")
+  events=$(mktemp --suffix=.jsonl "$events_dir/forced-order-XXXXXX") || return
 
   {
     "$runner" "$@" |
@@ -298,7 +297,7 @@ follow() {
       statuses=("${PIPESTATUS[@]}")
       for status in "${statuses[@]}"; do
         if [ "$status" -ne 0 ]; then
-          exit "$status"
+          return "$status"
         fi
       done
     }
@@ -384,9 +383,16 @@ if [ -n "$binaries" ]; then
     done
     return "$status"
   }
-  follow run_given_binaries "$@"
-  exit
+  status=0
+  follow run_given_binaries "$@" || status=$?
+  "$here/go-test-report.sh" "$status" "${events:-/dev/null}" || status=$((status == 0 ? 1 : status))
+  exit "$status"
 fi
+
+module_file="$(GOWORK=off go env GOMOD)" ||
+  die "go env GOMOD could not find the module that owns $module"
+[ -f "$module_file" ] || die "$module has no owning go.mod"
+module_root="$(dirname "$module_file")"
 
 workspace="$(go env GOWORK)"
 uses=()
@@ -398,9 +404,9 @@ if [ -n "$workspace" ] && [ "$workspace" != off ]; then
     die "jq could not read the use paths of $workspace"
   while IFS= read -r -d '' use; do
     uses+=("$use")
-    [ "$(cd "$workspace_dir" && cd "$use" && pwd)" != "$module" ] || in_workspace=1
+    [ "$(cd "$workspace_dir" && cd "$use" && pwd)" != "$module_root" ] || in_workspace=1
   done <"$work/uses"
-  [ -n "$in_workspace" ] || die "$workspace names no use path that is $module"
+  [ -n "$in_workspace" ] || die "$workspace names no use path that is $module_root"
   path_replaces="$(jq '[(.Replace // [])[] | select(.New.Version == null)] | length' "$work/workspace.json")" ||
     die "jq could not read the replaces of $workspace"
   [ "$path_replaces" = 0 ] ||
@@ -421,25 +427,23 @@ if [ -n "$in_workspace" ]; then
   modflags=()
   build="a copy of $workspace"
 else
-  cp go.mod "$work/go.mod"
-  [ ! -f go.sum ] || cp go.sum "$work/go.sum"
+  cp "$module_file" "$work/go.mod"
+  [ ! -f "$module_root/go.sum" ] || cp "$module_root/go.sum" "$work/go.sum"
   go_cmd=(env GOWORK=off "GOFLAGS=${GOFLAGS:+$GOFLAGS }-mod=mod" go)
   modflags=(-modfile="$work/go.mod")
-  build="a copy of $module/go.mod, with no workspace"
+  build="a copy of $module_file, with no workspace"
 fi
-flags=(${modflags[@]+"${modflags[@]}"} -tags odatrace -trimpath ${race:+"$race"})
+tags=odatrace
+if [ "$module" = "$envoy" ]; then
+  tags=odatrace,testhooks
+fi
+flags=(${modflags[@]+"${modflags[@]}"} -tags "$tags" -trimpath ${race:+"$race"})
 listed="$("${go_cmd[@]}" list ${modflags[@]+"${modflags[@]}"} -m \
-  -f '{{.Version}}{{with .Replace}} {{.Path}}{{with .Version}}@{{.}}{{end}}{{end}}' "$nats_server")" ||
+  -f '{{.Version}}{{with .Replace}} {{or .Version "-"}} {{.Path}}{{end}}' "$nats_server")" ||
   die "go list could not read the nats-server version $build links"
-linked="${listed%% *}"
-replacement=""
-if [ "$listed" != "$linked" ]; then
-  replacement="${listed#* }"
-  case "$replacement" in
-    *@*) ;;
-    *) die "$module's build replaces $nats_server with the directory $replacement: the hooks patch a released module, so a nats-server replaced by a directory is refused" ;;
-  esac
-fi
+read -r linked replaced_version replaced_path <<<"$listed"
+[ "$replaced_version" != - ] ||
+  die "$module's build replaces $nats_server with the directory $replaced_path: the hooks patch a released module, so a nats-server replaced by a directory is refused"
 
 fetch() {
   local listing gomod
@@ -464,7 +468,7 @@ fetch() {
 
 release_of() {
   local release
-  release="$(sed -n '/^[[:space:]]*VERSION[[:space:]]*=/{s/^[^"]*"\([^"]*\)".*$/\1/p;q;}' "$1/server/const.go")"
+  release="$(sed -n '/^\(const\)\{0,1\}[[:space:]]*VERSION[[:space:]]*=/{s/^[^"]*"\([^"]*\)".*$/\1/p;q;}' "$1/server/const.go")"
   [ -n "$release" ] && echo "$release"
 }
 
@@ -494,8 +498,6 @@ select_set() {
     if [ -f "$set/server.patch" ]; then sets+=("$set"); fi
   done
   [ ${#sets[@]} -gt 0 ] || die "no hooks for nats-server $base: $hooks_dir holds no server.patch, at its top or in a subdirectory"
-  awk '/^func \([^)]*\) lastSeqLocked\(/ { found = 1 } found { print } found && /^}$/ { exit }' \
-    "$copy/server/filestore.go" >"$work/lastSeqLocked"
   for set in "${sets[@]}"; do
     if [ ! -f "$set/zz_measure_write.go" ]; then
       misfits+=("$set holds no zz_measure_write.go")
@@ -508,6 +510,8 @@ select_set() {
       fi
       sed -n '/^\/\*lastSeqLocked$/,/^lastSeqLocked\*\/$/{/^\/\*lastSeqLocked$/d;/^lastSeqLocked\*\/$/d;p;}' \
         "$set/zz_measure_write.go" >"$work/lastSeqLocked.copy"
+      awk '/^func \([^)]*\) lastSeqLocked\(/ { found = 1 } found { print } found && /^}$/ { exit }' \
+        "$copy/server/filestore.go" >"$work/lastSeqLocked"
       if [ "$(sha256sum <"$work/lastSeqLocked.copy")" != "$(sha256sum <"$work/lastSeqLocked")" ]; then
         misfits+=("$set: its lastSeqLocked copy differs from the lastSeqLocked of $copy_module")
         continue
@@ -529,7 +533,8 @@ select_set() {
 if [ -n "$server" ]; then
   source_module="$nats_server@v$server"
 else
-  source_module="${replacement:-$nats_server@$linked}"
+  source_module="$nats_server@$linked"
+  [ -z "$replaced_version" ] || source_module="$replaced_path@$replaced_version"
 fi
 fetch "$source_module"
 source_dir="$fetched_dir"
