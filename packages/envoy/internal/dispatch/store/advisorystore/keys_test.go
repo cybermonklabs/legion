@@ -206,8 +206,6 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 		return LockDeployProgram(in["repo"], in["program"])
 	case &DeliverySessionGroups:
 		return LockDeliverySessionGroups()
-	case &ConditionalEditQueue:
-		return LockConditionalEditQueue(in["artifact"])
 	case &ProjectCopies:
 		if mode == Tried {
 			return TryProjectCopies(in["project"])
