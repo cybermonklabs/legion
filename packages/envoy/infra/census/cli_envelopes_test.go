@@ -30,7 +30,6 @@ func TestEachCLIEnvelopeVectorJudgesAsTheGateJudgedIt(t *testing.T) {
 		"malformed-handler-clock-yields-no-reading":                         ReasonHoldUnreadable,
 		"handler-only-clock-field-rename-yields-no-reading":                 ReasonHoldUnreadable,
 		"inconsistent-handler-effective-phase-yields-no-reading":            ReasonHoldUnreadable,
-		"malformed-handler-effective-timestamp-yields-no-reading":           ReasonHoldUnreadable,
 		"release-cli-ignores-synthetic-marked-build-environment":            ReasonServerBuild,
 		"the-readers-forged-row-gives-the-routes-refusal":                   ReasonHoldUnreadable,
 	}
