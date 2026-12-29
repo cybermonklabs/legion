@@ -89,6 +89,7 @@ func panicOnARefusalAtACut(inner store.Conn) store.Conn { return refusalPanics{C
 
 // TestMain sets the package's default -parallel (apiTestParallelism), sends the default log to
 // a file (sendDefaultLoggerToFile), and runs the tests through the Dispatch harness's Main, which
+// first makes each filled template a test this run selects opens (eagerTemplates), and afterwards
 // waits for their databases to drop and drops the templates the binary made for itself (Open's,
 // the server's, stays on the server), and through testnats.Main, which removes the shared NATS
 // server used by the CI verification route tests. Each merge-window harness's origin is a copy of
@@ -111,7 +112,7 @@ func TestMain(m *testing.M) {
 		fmt.Fprintf(os.Stderr, "dispatch api tests: %v\n", err)
 		os.Exit(1)
 	}
-	code := storetest.RunEagerFrom(func() int { return mergewindowtest.Run(func() int { return testnats.Main(m) }) }, from, filled...)
+	code := storetest.RunEagerFrom(func() int { return mergewindowtest.Run(func() int { return testnats.Main(m) }) }, from, slices.Concat(filled, eagerTemplates())...)
 	if undeclared := undeclaredContentWrites(); len(undeclared) > 0 {
 		fmt.Fprintf(os.Stderr, "FAIL: routes not declared WritesContent wrote caller content in this run (TestOnlyDeclaredRoutesWriteContent):\n\t%s\n",
 			strings.Join(undeclared, "\n\t"))
@@ -201,6 +202,8 @@ type testServerOptions struct {
 	testHooks                bool
 	documentTestHooks        bool
 	searchItemsWorkerRuns    bool
+	meaningVectors           *MeaningVectorResidency
+	forceMeaningVectorWalk   bool
 	servedOrigins            []string
 	formerOrigins            []string
 	pushPublicKey            string
@@ -268,6 +271,11 @@ type testServerOptions struct {
 	dashboardAssets              DashboardAssets
 	browserPeers                 bool
 	duplicateBound               time.Duration
+	meaningVectorExactWindows    int64
+	meaningWalkSettings          []meaningSetting
+	meaningGraphTuning           func(store.MeaningGraphKind) store.MeaningGraphKind
+	meaningColdBudget            time.Duration
+	meaningQueueHelpers          int
 	referencesBound              time.Duration
 	issueMapWalkLimit            int
 	inboxStatementBound          time.Duration
@@ -590,6 +598,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	}
 	deps.LiveSocketAge = options.liveSocketAge
 	deps.SearchItemsWorkerRuns = options.searchItemsWorkerRuns
+	deps.MeaningVectors = options.meaningVectors
 	deps.LiveSocketClock = options.liveSocketClock
 	deps.LiveSocketPingClock = options.liveSocketPingClock
 	deps.GoingStreamPollClock = options.goingStreamPollClock
@@ -617,6 +626,11 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	served := register(routeCounting{mux}, lifetime, registered)
 	maps.Copy(served.liveKinds, options.liveKinds)
 	served.duplicateBound = options.duplicateBound
+	served.meaningVectorExactWindows = options.meaningVectorExactWindows
+	served.meaningWalkSettings = options.meaningWalkSettings
+	served.meaningGraphTuning = options.meaningGraphTuning
+	served.meaningColdBudget = options.meaningColdBudget
+	served.meaningQueueHelpers = options.meaningQueueHelpers
 	served.referencesBound = cmp.Or(options.referencesBound, testReferencesClosureBound)
 	if options.issueMapWalkLimit > 0 {
 		served.issueMapWalkLimit = options.issueMapWalkLimit
@@ -629,6 +643,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	served.claimWalkStatement = options.claimWalkStatement
 	served.claimWalkBound = options.claimWalkBound
 	served.processLiveWindow = options.processLiveWindow
+	served.forceMeaningVectorWalk = options.forceMeaningVectorWalk
 	served.afterIssueLoad = options.afterIssueLoad
 	if options.questionBlocksCache != nil {
 		served.questionBlocksCache = options.questionBlocksCache
