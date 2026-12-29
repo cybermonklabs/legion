@@ -51,7 +51,7 @@ const agentSubjectNoticeLine = "listener sent a notice on an agent subject"
 
 func (path sessionNoticePath) publish(ctx context.Context, cfg listenerDeliveryHandlerConfig, notice contracts.Envelope, msgID string) error {
 	err := cfg.publishDeadLetter(ctx, path.subject, notice, msgID)
-	if path.onLane || err != nil && !forwardUnsettled(err) {
+	if path.onLane || notSent(err) || err != nil && !forwardUnsettled(err) {
 		return err
 	}
 	level := slog.LevelInfo

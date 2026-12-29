@@ -16,8 +16,10 @@ const unplaceableDeferralCap = consumerMaxAckPending / 4
 const defaultUnplaceableRetryWindow = 60 * time.Second
 
 func unplaceableDeferralExpiry(window time.Duration) time.Duration {
-	return max(window, 0) + 2*listenerConsumerAckWait()
+	return max(window, 0) + max(unplaceableDeferralSlack, 2*listenerConsumerAckWait())
 }
+
+const unplaceableDeferralSlack = 120 * time.Second
 
 type unplaceableDeferrals struct {
 	mu           sync.Mutex
@@ -103,10 +105,21 @@ func (cfg listenerDeliveryHandlerConfig) agentWait() time.Duration {
 	return max(cfg.unplaceableRetryWindow, 0)
 }
 
+func (cfg listenerDeliveryHandlerConfig) noRecordWait(message deliveryMessage) time.Duration {
+	if cfg.lastTry(message) {
+		return 0
+	}
+	window := cfg.agentWait()
+	if message.metadata.NumDelivered == 1 {
+		return window
+	}
+	return min(window, window-cfg.now().Sub(message.metadata.Timestamp))
+}
+
 func noRecordAgentDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string) {
-	if metadata := message.metadata; metadata != nil && metadata.NumDelivered == 1 && cfg.agentWait() > 0 {
-		if cfg.deferredUnplaceable.take(metadata.Sequence.Stream) {
-			sendAgentMessageBack(cfg, message, item, sessionID)
+	if wait := cfg.noRecordWait(message); wait > 0 {
+		if cfg.deferredUnplaceable.take(message.metadata.Sequence.Stream) {
+			sendAgentMessageBackAfter(cfg, message, item, sessionID, wait)
 			return
 		}
 		cfg.logger.DeliveryLog(slog.LevelWarn, agentWaitUnheldLine, sessionID, item.Topic, item.EventID, "deferral_cap",
@@ -191,17 +204,20 @@ func unreadAgentDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMess
 }
 
 func sendBackBeforeLast(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string) bool {
-	metadata := message.metadata
-	if metadata == nil || metadata.NumDelivered >= consumerMaxDeliver {
+	if cfg.lastTry(message) {
 		return false
 	}
-	cfg.deferredUnplaceable.take(metadata.Sequence.Stream)
+	cfg.deferredUnplaceable.take(message.metadata.Sequence.Stream)
 	sendAgentMessageBack(cfg, message, item, sessionID)
 	return true
 }
 
 func sendAgentMessageBack(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string) {
+	sendAgentMessageBackAfter(cfg, message, item, sessionID, cfg.agentWait())
+}
+
+func sendAgentMessageBackAfter(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string, wait time.Duration) {
 	cfg.attemptCache.Clear(bus.MsgIDKey(item), sessionID)
 	cfg.messagesNAKed.Inc()
-	message.finalizeAfter(cfg.agentWait())
+	message.retryAfter(wait)
 }

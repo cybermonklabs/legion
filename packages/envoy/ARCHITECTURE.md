@@ -10,7 +10,6 @@ The three share one module, which pins their dependency versions, and one image;
 
 - The listener (`cmd/listener`) takes webhooks in, routes events over NATS JetStream and delivers them to sessions.
   Its durable state lives in NATS JetStream, in key-value buckets and the notification stream; the process keeps copies and short-lived records that a restart may lose.
-  After a binding loss, session relays resume only after a read confirms the listener's own binding, with new bind evidence for that gain.
   A successful repair that leaves only missing copied buckets resets the restart count and keeps reporting them, since a listener never recreates a bucket it copies.
   WhatsApp comes in through the MCP bridge (`cmd/mcp`) from an MCP server, not through a listener webhook.
 
@@ -549,8 +548,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Its raw header block must be one JetStream itself reads as written: canonical CRLF lines up to its first empty line and nothing after it, one `Nats-Msg-Id`, and no header a direct get adds.
   `ENVOY_NOTIFICATIONS` keeps each `Nats-Msg-Id` for its whole retention, so the stream applies each key once and a replay aimed at a lane stores nothing.
   The id form checks shape, not the writer, since a listener's or a host's NATS user may still publish on the lanes until their grants close them.
-  A lane re-read that fails is retried within the durable's 20 deliveries.
-  At the limit the durable path gives up without waking the session, and its WARN says so.
+  A lane re-read that fails is retried until the handler's last try (`lastTry`).
+  At that try the durable path gives up without waking the session, and its WARN says so.
   The session's own consumer still holds the copy for delivery when the session next runs.
 
 - The secrets broker writes the wake it owes a session in the transaction that ends the session's request, before the wake's first send, and the row holds everything a repeat must keep: three random ids that no session can know before the wake is stored, and the path of the first send (`internal/cipher/wake`, the table `session_wakes`).
@@ -623,7 +622,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The package imports neither NATS nor Pulumi, so a recovery runs it, through `envoy-infra roles generation`, with neither the store nor the role service up.
 
 - A lease keeps a singleton loop to one holder but does not stop a late write of a holder that lost it.
-  Some of Dispatch's loops check for such a write, because it does harm there: the merge window, delivery and CI reconciles, the check states settler, and the Legion state and delivery event intakes.
+  Some of Dispatch's loops check for such a write, because it does harm there: the merge window, delivery, CI and reference excerpt reconciles, the check states settler, and the Legion state and delivery event intakes.
   A holder of one of their leases or holds advances its generation (`duty_lease_generations`) before its first write, and each write of these loops that would do harm late goes through the fenced calls of `internal/dispatch/duty`, which check the generation in the write's own transaction.
   A write made through the pool alone lands after the lease is lost, and nothing reports it.
   The check compares generations, never how fresh the fact is, since a guard on freshness needs its own rule for each kind of write and misses some of them.
@@ -647,6 +646,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - The auth service ends each login it admits after at most 15 minutes, so that a withdrawn right does not outlive it, and a connection it ends publishes and receives nothing until it is back.
   So Dispatch, the listener, the intake receiver, the broker on the connection of its wake lane and the daemon redial as `natsconn.PromptReconnect` says: at once, and then after waits that grow to 2 seconds.
+  The listener's first waits stop at half a second, because its delivery lease would otherwise end during a short loss of the link.
   `bus.WithConnectInBackground` sets that rule, and so do the listener on each of its connections, Dispatch's `ci-backfill`, and the daemon where it signs in with its service token.
   A connection with that rule stays open however often a server refuses it (`nats.IgnoreAuthErrorAbort`), because not everything opened on it moves to a new one: the listener's store of used broker tokens would refuse every token until a restart.
   The daemon's login by seed keeps nats.go's own wait, because nats.go closes such a connection for good once a server refuses it twice in a row for the same reason.
@@ -714,6 +714,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   `internal/rolenotice` cuts a long field and refuses none, because a letter the bus refuses would end a message in silence.
   No dead letter gives the id of a session other than its reader and the session that its reader addressed, because the session that holds or held a role can be in a private project that the reader may not see.
   Before the listener sends a session's dead letter or a pending hand-over notice, it reads the stream's subjects, because a publish on a lane that no stream stores is lost with no error.
+  Where the stream cannot be asked, the letter of a kept message stays owed.
   It stores the ids of a kept message's letter and of a pending hand-over's notice before the first publish, so that a repeat, also by another listener or once the lane changed, is the same message.
   `docs/architecture.md`, "Listener notices", has the lanes, the ids and the sizes.
 
@@ -935,6 +936,18 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - Dispatch decides which tasks are ready, who holds each attempt and which evidence counts.
   The daemon reconciles those decisions, and the Envoy listener moves events to the right session.
+
+- Of the listener pods that share a machine id, only the delivery lease holder delivers from the machine's durable, relays the session consumers and runs the holder-only loops.
+  Each receive term ends at its lease validity deadline, even while a bucket call is unanswered, and handles only that term's messages.
+  A term replies through the client's current connection; after it ends, it takes no new message but keeps its in-hand message alive and answers it once.
+  A receiver follows connection changes independently of reconnect hooks, which can stop at an earlier failed hook.
+  With fixed consumer names it reads the cutover marker itself before it writes or subscribes to the durable.
+  An unreadable marker refuses both, except when the NATS grant refuses the read: that refusal means no marker and opens the gate.
+  Interest-row reads can use a replacement connection before its watch succeeds, but those reads never fill the watch's cache under its earlier epoch.
+  After a pre-lease build leaves an unbound durable under its policy, the holder proves a new subscription before moving the durable to it.
+  A reconnect is judged before policy correction, so the old build cannot regain delivery after that judgment through its automatically restored subscription.
+  The holder refreshes the merge-state records of subscribed pull requests when its term starts, and any pod that accepted a delivery before its merge-state store opened refreshes them once after opening, whether active or standby.
+  A listener without a lease, including an edge listener, runs as its machine id's only pod.
 
 - `agent-secrets` runs one command with the secrets in its environment, never the shell's.
   For a secret behind the broker's airlock, the command gets a placeholder and a proxy that puts the real credential only into requests its rules allow, so the session never holds the value.

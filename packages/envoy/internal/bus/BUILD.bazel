@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 # keep
 ALONE = ["TestATakeoverRecordWriteThatLosesToAReplicatingWriteIsMoved"]
 
+# gazelle:build_tags envoy_twobuild
 # gazelle:build_tags odatrace
 # gazelle:build_tags testhooks
 
@@ -20,6 +21,7 @@ go_library(
         "ci_stream.go",
         "clickhouse_durable.go",
         "close_settled.go",
+        "cluster_state.go",
         "confirm.go",
         "conn_lives.go",
         "connect.go",
@@ -91,9 +93,11 @@ go_library(
         "stream.go",
         "stream_batched.go",
         "stream_exists.go",
+        "stream_extra_twobuild.go",
         "stream_state.go",
         "stream_values.go",
         "subject_guard.go",
+        "subscribe_accepted.go",
         "takeover.go",
         "testhooks.go",
         "window_answers.go",
@@ -132,6 +136,7 @@ go_test(
     name = "bus_test",
     size = "small",  # keep
     srcs = [
+        "account_state_test.go",
         "acknowledged_sends_test.go",
         "add_consumer_line_test.go",
         "adhoc_topic_test.go",
@@ -188,6 +193,7 @@ go_test(
         "connection_name_test.go",
         "consumer_info_time_test.go",
         "consumer_list_capture_test.go",
+        "consumer_list_refusal_test.go",
         "consumer_names_test.go",
         "consumer_update_test.go",
         "core_permission_test.go",
@@ -210,6 +216,7 @@ go_test(
         "expect_empty_writes_test.go",
         "export_test.go",
         "families_test.go",
+        "final_try_refused_test.go",
         "flush_window_elapsed_test.go",
         "forced_order_bucket_test.go",
         "forced_order_families_test.go",
@@ -219,6 +226,7 @@ go_test(
         "forward_origin_test.go",
         "fresh_subjects_test.go",
         "handle_move_wait_test.go",
+        "handshake_refusal_test.go",
         "held_test.go",
         "holds_within_test.go",
         "hook_run_superseded_test.go",
@@ -247,6 +255,7 @@ go_test(
         "kv_leader_read_test.go",
         "kv_legacy_no_stream_test.go",
         "kv_marker_test.go",
+        "kv_max_age_test.go",
         "kv_message_reads_test.go",
         "kv_read_limit_test.go",
         "kv_revision_leader_read_test.go",
@@ -301,6 +310,7 @@ go_test(
         "publish_too_large_test.go",
         "publish_unacknowledged_test.go",
         "publisher_stalled_write_test.go",
+        "read_delivered_test.go",
         "reconnect_err_test.go",
         "reconnecting_test.go",
         "recovery_test.go",
@@ -413,6 +423,7 @@ go_test(
         "subject_guard_test.go",
         "subject_not_deployed_test.go",
         "subject_project_coverage_test.go",
+        "subscribe_accepted_test.go",
         "superseded_report_test.go",
         "takeover_claim_resend_test.go",
         "takeover_records_test.go",

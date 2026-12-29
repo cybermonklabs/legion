@@ -197,7 +197,7 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   It applies where the message would cause anything: the relay loop re-reads a lane copy of its own session by its sequence before the takeover copy, the private rule and the frame's publish, the pause probe passes on the loop's verdict for a frame the loop already sent, the durable path re-reads before it holds, wakes or hands off, the takeover pass judges each message it takes before it copies it to a successor, and an edge socket's notice check judges the message it reads.
   A refused message reaches no host, successor or daemon; it is acknowledged, counted by `envoy_lane_messages_refused_total{reason,path}` (`path` one of `relay`, `durable`, `handover`, `socket_notice`) and logged at INFO with the session and the subject.
   A failed re-read holds the message for redelivery and counts no lane refusal; the durable path counts its NAK as a delivery retry.
-  At its twentieth delivery the durable path gives up without waking the session and logs that outcome at WARN.
+  On its last try the durable path gives up without waking the session and logs that outcome at WARN.
   A stopped session misses that wake, but its own consumer can still deliver the stored copy when another cause starts it.
   The stream keeps each `Nats-Msg-Id` for its whole retention, so a pull aimed at a lane that replays a stored message stores nothing, and a successor's copy, stored on the successor's agent subject under the listener's own id, is never judged by a writer's form.
 
@@ -1312,6 +1312,8 @@ A known-session store that is closed, incomplete or unreadable holds the place, 
   An answer settles only its own message: what lies before it can still have left unseen.
 
 - **When the listener asks about the consumer:** in each presence cycle for the sessions that it runs and whose record something can change, after the last answer to old mail, and before the consumer's delete.
+  Before each window of position reads, the cycle checks that this pod still owns the receive term.
+  A listener without a delivery lease still owns its receive term and makes these judgements.
   No answer waits for that question: the listener writes the answer and acknowledges the message first, and asks beside it, one question at a time for each session (`sessionRelays.judgeAfterAnswer`).
   A registration asks nothing about it, and neither does a relay's start: the server answers such a question only once its search for the session's next message has ended, so the question would hold that message back.
   A relay's start judges the record beside its first pull, by the position that the restart itself was answered, and reads the stream's first sequence after that answer.
@@ -1325,7 +1327,16 @@ A known-session store that is closed, incomplete or unreadable holds the place, 
   So can one that stopped following a topic, where a message on it had been unread for over 48 hours by then and expires later.
 
 - **Two listeners in a rolling deploy:** two listeners of one machine run side by side, and only the one that holds the machine's durable binding relays ("Moves", above).
-  Each judges by its own copy whether an answer has anything to write, and it brings that copy up to date with each notice that it tells (`session.KnownSessions.UpdateExpiry`).
+  Only a pod that owns its receive term can acquire or advance the expiry walk.
+  A standby still reads the stream's state and the next message for the expiry metrics, and warns once when those reads start to fail, but it writes no walk place.
+  Only an active walk diagnoses and reports a message that the server counts but cannot load.
+  A pass captures its receive term once and stops its reads and recipient windows when that term ends, even if the pod owns a new term before a held read returns.
+  Progress that the old term completed can still be saved.
+  While no pod receives, this machine's walk pauses; an active listener of another machine can acquire it under the existing walk lease.
+  Each pod judges by its own copy whether a registration answer has anything to write, and brings that copy up to date with each notice that it tells (`session.KnownSessions.UpdateExpiry`).
+  The active pod's copy can miss that a standby has just told a session of a loss.
+  A later loss is then told at the session's next answer or at its return: late, and never dropped.
+  Shutdown waits for the presence observer, including its known-session and walk-place writes, before draining NATS.
 
 - **Mail that names a session:** a message on a per-session form is owed to the session that it names and to no other, whatever a follow covers, and one under a form's prefix that names no session is owed to nobody, as in delivery (`expiryReach.takes`).
 - **What the walk leaves out:** the listener's own lanes, a message on the wake or notice lane that delivery refuses (`bus.LaneMessageRefusal`), a message whose sender gave it a shorter `Nats-TTL`, and the reference of a CI copy, whose body lives in a stream of its own; a whole CI message counts.
@@ -3228,8 +3239,8 @@ process ending and the daemon's clean stop of its session reaching the listener:
 stood, so the message was acknowledged at once before this hold and nothing woke the role
 (dispatch://INFRA-9190). The hold counts against the cap below (64 held at once): a message that
 finds the cap reached is decided at once on the consumer's read and logs WARN `listener could not hold a copy
-for its session's consumer` with `reason` `deferral_cap`, and one first seen at the stream's 20th
-and last delivery is decided there on the consumer's read with the same WARN and `reason`
+for its session's consumer` with `reason` `deferral_cap`, and one first seen on the handler's last
+try is decided there on the consumer's read with the same WARN and `reason`
 `last_delivery`. A wake for a message a live session was about to take costs the daemon a mark on
 a live claim, or, for a claim still in its release, a resume once the release has recorded it.
 A listener that restarts during a hold holds the message once more
@@ -3248,10 +3259,11 @@ listener's to decide, and this one acknowledges it (`session.LeavesAgentMessage`
 session with no record, or with a record past the gone horizon, is decided by each listener whose
 user holds the session consumers' calls, whichever listener the row names. The row can name an edge
 listener, which reports no wake, or a listener that is down, and neither the row nor a record tells
-either. Such a message waits once. Its first delivery is sent back for `ENVOY_UNPLACEABLE_RETRY_WINDOW` (default
+either. Its first delivery is sent back for `ENVOY_UNPLACEABLE_RETRY_WINDOW` (default
 60 s), counted from that delivery and not from the message's age in the stream, so a session that
-is only restarting registers again and gets the message from its consumer with no wake. When the
-session still has no record at the next delivery, the listener decides the message
+is only restarting registers again and gets the message from its consumer with no wake. A redelivery
+waits only what remains of that window, counted from the stored message's timestamp (`noRecordWait`).
+When the window has passed and the session still has no record, the listener decides the message
 (`decideNoRecordAgentMessage`): a listener whose user holds the session consumers' calls reads the
 session's consumer first, and a message that consumer took before the session went is acknowledged
 and counted `skipped` with no wake. The listener beside envoy-dispatch makes no such read, so it
@@ -3268,9 +3280,9 @@ reports no wake, and is
 acknowledged. A hand-off whose publish failed logs ERROR `listener legion hand-off failed`,
 counts `failed`, and reports no wake; so does a hand-off refused because the deployed stream does
 not capture the hand-off subject, as a read of its subjects made for the hand-off's publish
-confirms (`bus.ErrSubjectNotDeployed`). Below the stream's 20th and last delivery the
-message is sent back to be decided again; at that last delivery, after which the stream delivers
-it no more, and on a core delivery, which nothing delivers again, it ends with that ERROR line
+confirms (`bus.ErrSubjectNotDeployed`). Before the handler's last try the
+message is sent back to be decided again; at that last try,
+and on a core delivery, which nothing delivers again, it ends with that ERROR line
 alone. A
 message no daemon took gets one wake report, on `notifications.legion.wake` and on the wake subject
 of the project the session's Legion agent registry entry names ("Wake subjects" below), keyed on
@@ -3282,17 +3294,19 @@ the offer's read of the entry, or, where the offer made none, from one read with
 the stream to store each copy. A report whose copies are both stored, or were stored already under
 its key, logs INFO `listener agent wake reported`, counts `wake_reported`, and the message is
 acknowledged. A report the stream did not store both copies of sends the message back for the
-same wait, and at the stream's 20th and last delivery the listener logs WARN `listener agent wake
+same wait, and on the handler's last try the listener logs WARN `listener agent wake
 not stored` and acknowledges the message. A read of the record that does not answer is neither a
 record nor the lack of one: the message is sent back for the wait, the listener logs WARN
-`listener agent record unread` once for that message, and at the last delivery it decides the
+`listener agent record unread` once for that message, and on the last try it decides the
 message as for no record, the offer to the daemon first. A read of the session's consumer that does
 not answer is no answer either: the message is sent back for the same wait, the listener logs WARN
-`listener could not read how far the session's consumer has read` at each such read, and at the last
-delivery it decides the message as one the consumer did not take. A message to a session with no record is
+`listener could not read how far the session's consumer has read` at each such read, and on the last
+try it reports the wake without that answer. A message to a session with no record is
 decided at once under a wait at or below zero, on a core delivery, and on a durable delivery whose
 metadata does not parse. A read that did not answer is decided at once only on the last two; under
-a wait at or below zero its message comes back with no delay until the last delivery.
+a wait at or below zero its message comes back with no delay until the last try.
+The handler's last try is `lastTry`: the server's last delivery, or delivery 20 or later in a term at least five minutes old with no cancelled handling.
+In a younger term a retry at delivery 20 or later waits 30 s, and a cancelled handling below the server's limit goes to the next holder.
 
 A message that a stopped session's Legion daemon takes raises no wake.
 For any other message to a stopped session, one with no record, who reports the wake depends on how the message came:

@@ -502,6 +502,9 @@ func TestALetterShowsTheReasonItWasGiven(t *testing.T) {
 	for _, w := range writers {
 		name := w.name + "'s letter"
 		expired, refused := w.letter(rolenotice.Expired), w.letter(rolenotice.RecipientRefused)
+		if !strings.Contains(refused.Payload, rolenotice.SendAgain(false, true)) {
+			t.Errorf("%s of a refusal omits the advice for a message a session received:\n%s", name, refused.Payload)
+		}
 		for reason, letter := range map[rolenotice.Reason]contracts.Envelope{rolenotice.Expired: expired, rolenotice.RecipientRefused: refused} {
 			if err := letter.Validate(); err != nil {
 				t.Errorf("%s of %s is no valid envelope: %v", name, reason, err)

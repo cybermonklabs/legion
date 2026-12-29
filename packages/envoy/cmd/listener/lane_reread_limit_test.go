@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -33,7 +34,7 @@ func TestAnUnreadLaneMessageGivesUpItsWakeAtTheDeliveryLimit(t *testing.T) {
 		return bus.StoredMessage{}, errors.New("the stored lane message remains unreadable")
 	}}
 	handler := jetStreamDeliveryHandler(cfg)
-	run := startStoredDeliveryThrough(t, harness, func(msg *nats.Msg) {
+	run := startStoredDeliveryThrough(t, harness, func(ctx context.Context, msg *nats.Msg) {
 		meta, err := msg.Metadata()
 		if err != nil {
 			t.Error(err)
@@ -43,7 +44,7 @@ func TestAnUnreadLaneMessageGivesUpItsWakeAtTheDeliveryLimit(t *testing.T) {
 			_ = msg.Nak()
 			return
 		}
-		handler(msg)
+		handler(ctx, msg)
 	}, target, lane, item, nats.Header{nats.MsgIdHdr: {writersID(t, native.NoticeKeptMessageID)}})
 	_ = acks.answer(t, run.consumer, run.seq, consumerMaxDeliver)
 	lines := linesIn(harness.logs.String(), laneReadGivenUpLine, map[string]any{"session_id": target, "level": "WARN"})
