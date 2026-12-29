@@ -2,24 +2,19 @@ package delivery
 
 import (
 	"context"
-	"encoding/json"
-	"fmt"
-	"log/slog"
 	"reflect"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
-	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// If this test fails because it is brittle, delete it.
+// The snapshot carries strict check successes at the current head. ReadWindow
+// also carries GitHub's ordinary mergeability answer for the retained facts.
 func TestTheLoaderCarriesThePassedChecksAndGitHubsMergeableAnswer(t *testing.T) {
 	t.Parallel()
 
@@ -95,13 +90,9 @@ func TestTheLoaderCarriesThePassedChecksAndGitHubsMergeableAnswer(t *testing.T) 
 				t.Fatalf("%s: Pass: %v", step, err)
 			}
 		}
-		mergeable := func(step string) string {
+		mergeable := func() string {
 			t.Helper()
-			facts := windowFactsOf(t, r, 7).Facts
-			if facts == nil {
-				t.Fatalf("after %s, ReadWindow answers no facts of #7", step)
-			}
-			return facts.Mergeable
+			return windowConflictRecord(t, ctx, r.pool, "acme/widgets", 7)
 		}
 		for _, step := range []struct {
 			name      string
@@ -118,7 +109,7 @@ func TestTheLoaderCarriesThePassedChecksAndGitHubsMergeableAnswer(t *testing.T) 
 			{"GitHub's answer holds no mergeable after MERGEABLE", nil, mergewindow.MergeableUnknown},
 		} {
 			pass(step.name, step.mergeable)
-			if got := mergeable(step.name); got != step.want {
+			if got := mergeable(); got != step.want {
 				t.Errorf("after %s, #7's mergeable answer = %q, want %q", step.name, got, step.want)
 			}
 		}
@@ -141,62 +132,20 @@ func TestTheLoaderCarriesThePassedChecksAndGitHubsMergeableAnswer(t *testing.T) 
 		if err := r.Pass(t.Context()); err != nil {
 			t.Fatal(err)
 		}
-		if got := windowSnapshotPull(t, t.Context(), r.pool, 8).Mergeable; got != mergewindow.MergeableYes {
+		mergeable := func() string {
+			t.Helper()
+			return windowConflictRecord(t, t.Context(), r.pool, "acme/widgets", 8)
+		}
+		if got := mergeable(); got != mergewindow.MergeableYes {
 			t.Fatalf("upper layer at its current lower head = %q, want MERGEABLE", got)
 		}
 		if _, err := r.pool.Exec(t.Context(), `update pull_request_heads set head_sha = 'head-7-next' where repo = 'acme/widgets' and number = 7`); err != nil {
 			t.Fatal(err)
 		}
-		if got := windowSnapshotPull(t, t.Context(), r.pool, 8).Mergeable; got != mergewindow.MergeableYes {
+		if got := mergeable(); got != mergewindow.MergeableYes {
 			t.Fatalf("upper layer's MERGEABLE answer after its lower head moved = %q, want MERGEABLE", got)
 		}
 	})
-}
-
-func TestTheSnapshotCarriesTheStatusesAtTheHead(t *testing.T) {
-	t.Parallel()
-	t.Run("statuses at the head", func(t *testing.T) {
-		t.Parallel()
-		pool, ctx := deliveryTestPool(t)
-		seedWindowRepository(t, ctx, pool)
-		seedApprovedSeven(t, ctx, pool, "h1")
-		recordWindowSettlement(t, ctx, pool, legacyWindowStatusFixture(
-			cirecord.StatusRef{Context: "deploy/preview", State: "success", CreatedAt: "2026-01-01T00:01:00Z"},
-			cirecord.StatusRef{Context: "a-lint", State: "pending", CreatedAt: "2026-01-01T00:01:00Z"}))
-		want := []mergewindow.CommitStatus{{Context: "a-lint", State: "pending"}, {Context: "deploy/preview", State: "success"}}
-		if got := windowSnapshotPull(t, ctx, pool, 7).Statuses; !slices.Equal(got, want) {
-			t.Fatalf("the statuses of #7 at h1 = %v, want %v", got, want)
-		}
-	})
-	t.Run("no status at the head", func(t *testing.T) {
-		t.Parallel()
-		pool, ctx := deliveryTestPool(t)
-		seedWindowRepository(t, ctx, pool)
-		seedApprovedSeven(t, ctx, pool, "h1")
-		recordWindowSettlement(t, ctx, pool, legacyWindowStatusFixture())
-		pr := windowSnapshotPull(t, ctx, pool, 7)
-		if pr.ChecksHead != "h1" || pr.Statuses != nil {
-			t.Fatalf("the snapshot's #7 = %+v, want #7 read at h1 with no status", pr)
-		}
-		encoded, err := json.Marshal(pr)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var fields map[string]json.RawMessage
-		if err := json.Unmarshal(encoded, &fields); err != nil {
-			t.Fatal(err)
-		}
-		if value, held := fields["Statuses"]; held {
-			t.Fatalf("the snapshot's #7 with no status encodes Statuses as %s; want no such key, as the build before the field wrote", value)
-		}
-	})
-}
-
-func legacyWindowStatusFixture(statuses ...cirecord.StatusRef) cirecord.Summary {
-	return cirecord.Summary{
-		SHA: "h1", Generation: 1, Snapshot: "1", Statuses: statuses,
-		CheckRuns: []cirecord.CheckRunRef{{Name: "go-checks", ID: 100, Conclusion: "success"}},
-	}
 }
 
 func recordWindowSettlement(t *testing.T, ctx context.Context, pool *store.Pool, s cirecord.Summary) {
@@ -362,296 +311,51 @@ func TestLegacyWindowCheckResultListsKeepIndependentContracts(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
-func TestStaleMergeabilityReadsAreBoundedAndOldestFirst(t *testing.T) {
+func TestOrdinaryRefreshIgnoresARetainedMergeabilityBarrier(t *testing.T) {
 	t.Parallel()
+	ctx := t.Context()
 	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
-	var oldRead time.Time
-	if err := r.pool.QueryRow(t.Context(), `select clock_timestamp() - interval '1 hour'`).Scan(&oldRead); err != nil {
+	var previous time.Time
+	if err := r.pool.QueryRow(ctx, `select clock_timestamp() - interval '1 hour'`).Scan(&previous); err != nil {
 		t.Fatal(err)
 	}
-	for number := 1; number <= windowMergeableReads+1; number++ {
-		seedWindowHead(t, t.Context(), r.pool, "acme/widgets", number, "main")
-		if _, err := r.pool.Exec(t.Context(), `
-			insert into pull_request_window_facts (repo, number, head_sha, mergeable_head, mergeable_base_ref, mergeable_read_at)
-			values ('acme/widgets', $1, $2, $2, 'main', $3)
-			on conflict (repo, number) do update set head_sha = excluded.head_sha,
-				mergeable_head = excluded.mergeable_head, mergeable_base_ref = excluded.mergeable_base_ref,
-				mergeable_read_at = excluded.mergeable_read_at`, number, fmt.Sprintf("head-%d", number), oldRead.Add(-time.Duration(number)*time.Second)); err != nil {
-			t.Fatal(err)
-		}
-		pull := windowTestPull(number, "main")
-		pull["mergeable"] = "MERGEABLE"
-		fake.mu.Lock()
-		fake.direct[number] = pull
-		fake.mu.Unlock()
-	}
-	var started time.Time
-	if err := r.pool.QueryRow(t.Context(), `select clock_timestamp()`).Scan(&started); err != nil {
+	if _, err := r.pool.Exec(ctx, `
+		insert into pull_request_window_facts (repo, number, head_sha, mergeable_head, mergeable_base_ref, mergeable_read_at)
+		values ('acme/widgets', 7, 'head-7', 'head-7', 'main', $1)`, previous); err != nil {
 		t.Fatal(err)
 	}
-	r.WithMergeableReadSince(started, 15*time.Second)
-	fake.mu.Lock()
-	fake.failListOf = "acme/widgets"
-	fake.mu.Unlock()
-	requireFresh := func(want int, deferredFresh bool) {
-		t.Helper()
-		var count int
-		var deferredRead time.Time
-		if err := r.pool.QueryRow(t.Context(), `
-			select count(*) filter (where mergeable_read_at >= $1),
-				max(mergeable_read_at) filter (where number = $2)
-			from pull_request_window_facts where repo = 'acme/widgets'`, started, 1).Scan(&count, &deferredRead); err != nil {
-			t.Fatal(err)
-		}
-		if count != want || !deferredRead.Before(started) != deferredFresh {
-			t.Fatalf("fresh candidates=%d, newest stale candidate read=%v (start %v); want %d, fresh=%t", count, deferredRead, started, want, deferredFresh)
-		}
+	if _, err := r.pool.Exec(ctx, `with live as (
+		insert into server_processes (instance, signing_keys, owner_lock_protocol)
+		values (gen_random_uuid(), '{key}', $1) returning instance
+	) insert into server_process_mergeable_barriers (instance, read_since)
+		select instance, clock_timestamp() from live`, store.OwnerLockProtocol); err != nil {
+		t.Fatal(err)
 	}
-	requireFresh(0, false)
-	if err := r.Pass(t.Context()); err == nil || !strings.Contains(err.Error(), "Something went wrong") {
-		t.Fatalf("control: expected the normal open-list failure after the bounded batch, got %v", err)
-	}
-	requireFresh(windowMergeableReads, false)
-	if err := r.Pass(t.Context()); err == nil || !strings.Contains(err.Error(), "Something went wrong") {
-		t.Fatalf("control: expected the same open-list failure on the next pass, got %v", err)
-	}
-	requireFresh(windowMergeableReads+1, true)
-	fake.mu.Lock()
-	defer fake.mu.Unlock()
-	if fake.directReads != 2 {
-		t.Fatalf("freshness queries=%d, want two bounded alias batches", fake.directReads)
-	}
-}
-
-func TestMergeableRefreshCountsOnlyLivePrintBarriers(t *testing.T) {
-	t.Parallel()
-	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
 	pull := windowTestPull(7, "main")
 	pull["mergeable"] = "MERGEABLE"
-	fake.mu.Lock()
-	fake.pulls = []map[string]any{pull}
 	fake.direct[7] = pull
+	fake.pulls = []map[string]any{pull}
+	if err := r.Refresh(ctx); err != nil {
+		t.Fatal(err)
+	}
+	fake.mu.Lock()
+	reads := fake.directReads
 	fake.mu.Unlock()
-	if err := r.Pass(t.Context()); err != nil {
+	var readAt time.Time
+	if err := r.pool.QueryRow(ctx, `select mergeable_read_at from pull_request_window_facts
+		where repo = 'acme/widgets' and number = 7`).Scan(&readAt); err != nil {
 		t.Fatal(err)
 	}
-	var pairRead, newerBarrier time.Time
-	if err := r.pool.QueryRow(t.Context(), `
-		select mergeable_read_at, clock_timestamp() from pull_request_window_facts
-		where repo = 'acme/widgets' and number = 7`).Scan(&pairRead, &newerBarrier); err != nil {
+	if reads != 0 || !readAt.Equal(previous) {
+		t.Fatalf("the refresh followed a rollback-only barrier: direct reads=%d read_at=%s, previous=%s", reads, readAt, previous)
+	}
+	if err := r.Pass(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if !pairRead.Before(newerBarrier) {
-		t.Fatal("control: the pair must predate the peer's barrier")
-	}
-	var expired string
-	if err := r.pool.QueryRow(t.Context(), `
-		insert into server_processes (instance, signing_keys, heartbeat_at, owner_lock_protocol)
-		values (gen_random_uuid(), '{key}', clock_timestamp() - interval '1 hour', $1)
-		returning instance::text`, store.OwnerLockProtocol).Scan(&expired); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := r.pool.Exec(t.Context(), `
-		insert into server_process_mergeable_barriers (instance, read_since) values ($1, $2)`,
-		expired, newerBarrier); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := r.pool.Exec(t.Context(), `
-		insert into server_processes (instance, signing_keys, owner_lock_protocol) values (gen_random_uuid(), '{key}', $1)`,
-		store.OwnerLockProtocol); err != nil {
-		t.Fatal(err)
-	}
-	r.WithMergeableReadSince(pairRead.Add(-time.Second), time.Minute)
-	requireReads := func(want int) {
-		t.Helper()
-		fake.mu.Lock()
-		defer fake.mu.Unlock()
-		if fake.directReads != want {
-			t.Fatalf("mergeability reads=%d, want %d", fake.directReads, want)
-		}
-	}
-	if err := r.Refresh(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	requireReads(0)
-	if _, err := r.pool.Exec(t.Context(), `update server_processes set heartbeat_at = clock_timestamp() where instance = $1`, expired); err != nil {
-		t.Fatal(err)
-	}
-	if err := r.Refresh(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	requireReads(1)
-	if _, err := r.pool.Exec(t.Context(), `delete from server_processes where instance = $1`, expired); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := r.pool.Exec(t.Context(), `
-		update pull_request_window_facts set mergeable_read_at = $1
-		where repo = 'acme/widgets' and number = 7`, pairRead); err != nil {
-		t.Fatal(err)
-	}
-	if err := r.Refresh(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	requireReads(1)
-}
-
-func TestOffReconcilerRepairsForALivePrintProcess(t *testing.T) {
-	t.Parallel()
-	for _, livePrint := range []bool{false, true} {
-		name := "all processes off"
-		if livePrint {
-			name = "off holder with a live print evaluator"
-		}
-		t.Run(name, func(t *testing.T) {
-			r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
-			seedWindowHead(t, t.Context(), r.pool, "acme/widgets", 7, "main")
-			var oldRead, barrier time.Time
-			if err := r.pool.QueryRow(t.Context(), `select clock_timestamp() - interval '1 hour', clock_timestamp()`).Scan(&oldRead, &barrier); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := r.pool.Exec(t.Context(), `
-				insert into pull_request_window_facts (repo, number, head_sha, mergeable_head, mergeable_base_ref, mergeable_read_at)
-				values ('acme/widgets', 7, 'head-7', 'head-7', 'main', $1)`, oldRead); err != nil {
-				t.Fatal(err)
-			}
-			var instance string
-			if err := r.pool.QueryRow(t.Context(), `
-				insert into server_processes (instance, signing_keys, owner_lock_protocol)
-				values (gen_random_uuid(), '{key}', $1) returning instance::text`, store.OwnerLockProtocol).Scan(&instance); err != nil {
-				t.Fatal(err)
-			}
-			if livePrint {
-				if _, err := r.pool.Exec(t.Context(), `insert into server_process_mergeable_barriers (instance, read_since) values ($1, $2)`, instance, barrier); err != nil {
-					t.Fatal(err)
-				}
-			}
-			pull := windowTestPull(7, "main")
-			pull["mergeable"] = "MERGEABLE"
-			fake.mu.Lock()
-			fake.direct[7] = pull
-			fake.mu.Unlock()
-			r.WithMergeableReadSince(time.Time{}, processes.LiveWindow)
-			if err := r.Refresh(t.Context()); err != nil {
-				t.Fatal(err)
-			}
-			var readAt time.Time
-			var head, base string
-			if err := r.pool.QueryRow(t.Context(), `
-				select mergeable_read_at, mergeable_head, mergeable_base_ref
-				from pull_request_window_facts where repo = 'acme/widgets' and number = 7`).Scan(&readAt, &head, &base); err != nil {
-				t.Fatal(err)
-			}
-			fake.mu.Lock()
-			reads := fake.directReads
-			fake.mu.Unlock()
-			if livePrint {
-				if reads != 1 || readAt.Before(barrier) || head != "head-7" || base != "main" {
-					t.Fatalf("off holder repaired %d times at %v with pair %s/%s; want one read after live barrier %v", reads, readAt, head, base, barrier)
-				}
-			} else if reads != 0 || !readAt.Equal(oldRead) {
-				t.Fatalf("all-off refresh read %d times and stamped %v, want no read and original %v", reads, readAt, oldRead)
-			}
-		})
-	}
-}
-
-// If this test fails because it is brittle, delete it.
-func TestMergeabilityAliasPresenceControlsFreshness(t *testing.T) {
-	t.Parallel()
-	for _, missing := range []bool{true, false} {
-		name := "present null with error"
-		if missing {
-			name = "missing alias"
-		}
-		t.Run(name, func(t *testing.T) {
-			r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
-			var oldRead time.Time
-			if err := r.pool.QueryRow(t.Context(), `select clock_timestamp() - interval '1 hour'`).Scan(&oldRead); err != nil {
-				t.Fatal(err)
-			}
-			for _, number := range []int{7, 8, 9} {
-				seedWindowHead(t, t.Context(), r.pool, "acme/widgets", number, "main")
-				if _, err := r.pool.Exec(t.Context(), `
-					insert into pull_request_window_facts (repo, number, head_sha, mergeable_head, mergeable_base_ref, mergeable_read_at)
-					values ('acme/widgets', $1, $2, $2, 'main', $3)
-					on conflict (repo, number) do update set head_sha = excluded.head_sha,
-						mergeable_head = excluded.mergeable_head, mergeable_base_ref = excluded.mergeable_base_ref,
-						mergeable_read_at = excluded.mergeable_read_at`, number, fmt.Sprintf("head-%d", number), oldRead); err != nil {
-					t.Fatal(err)
-				}
-				pull := windowTestPull(number, "main")
-				pull["mergeable"] = "MERGEABLE"
-				fake.mu.Lock()
-				fake.direct[number] = pull
-				fake.mu.Unlock()
-			}
-			fake.mu.Lock()
-			if missing {
-				fake.omitDirect = map[int]bool{8: true}
-			} else {
-				delete(fake.direct, 8)
-			}
-			fake.mu.Unlock()
-			var started time.Time
-			if err := r.pool.QueryRow(t.Context(), `select clock_timestamp()`).Scan(&started); err != nil {
-				t.Fatal(err)
-			}
-			r.WithMergeableReadSince(started, 15*time.Second)
-			var logs logtest.Buffer
-			r.logger = slog.New(slog.NewJSONHandler(&logs, nil))
-			if err := r.Refresh(t.Context()); err != nil {
-				t.Fatal(err)
-			}
-			readPair := func(number int) (time.Time, *string) {
-				t.Helper()
-				var at time.Time
-				var head *string
-				if err := r.pool.QueryRow(t.Context(), `
-					select mergeable_read_at, mergeable_head from pull_request_window_facts
-					where repo = 'acme/widgets' and number = $1`, number).Scan(&at, &head); err != nil {
-					t.Fatal(err)
-				}
-				return at, head
-			}
-			first7, head7 := readPair(7)
-			first9, head9 := readPair(9)
-			at8, head8 := readPair(8)
-			if first7.Before(started) || first9.Before(started) || head7 == nil || head9 == nil {
-				t.Fatalf("answered aliases were not stamped: #7=%v/%v #9=%v/%v", first7, head7, first9, head9)
-			}
-			wantMissing := float64(0)
-			if missing {
-				wantMissing = 1
-				if !at8.Equal(oldRead) || head8 == nil || *head8 != "head-8" {
-					t.Fatalf("missing alias was treated as a fresh UNKNOWN: read=%v pair=%v, want old read %v and head-8", at8, head8, oldRead)
-				}
-			} else if at8.Before(started) || head8 != nil {
-				t.Fatalf("present null/error must keep the existing UNKNOWN read handling: read=%v pair=%v", at8, head8)
-			}
-			lines := logtest.JSONLines(t, logs.Lines("dispatch: merge window refresh"))
-			if len(lines) != 1 || lines[0]["missing_pull_aliases"] != wantMissing {
-				t.Fatalf("one summary must log missing aliases=%v: %s", wantMissing, logs.String())
-			}
-			if !missing {
-				return
-			}
-			fake.mu.Lock()
-			fake.omitDirect = nil
-			fake.mu.Unlock()
-			if err := r.Refresh(t.Context()); err != nil {
-				t.Fatal(err)
-			}
-			after8, restored8 := readPair(8)
-			after7, _ := readPair(7)
-			after9, _ := readPair(9)
-			if after8.Before(started) || restored8 == nil || *restored8 != "head-8" || !after7.Equal(first7) || !after9.Equal(first9) {
-				t.Fatalf("next pass did not select only the unanswered alias: #7=%v #8=%v/%v #9=%v", after7, after8, restored8, after9)
-			}
-			lines = logtest.JSONLines(t, logs.Lines("dispatch: merge window refresh"))
-			if len(lines) != 2 || lines[1]["missing_pull_aliases"] != float64(0) {
-				t.Fatalf("next summary must have no missing aliases: %s", logs.String())
-			}
-		})
+	fake.mu.Lock()
+	lists, direct := fake.listReads, fake.directReads
+	fake.mu.Unlock()
+	if lists != 1 || direct != 0 {
+		t.Fatalf("ordinary pass lists=%d, direct reads=%d; want one shallow list and no barrier read", lists, direct)
 	}
 }

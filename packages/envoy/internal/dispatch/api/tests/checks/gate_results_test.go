@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -166,16 +167,17 @@ func (r gateRig) readinessAt(t *testing.T, head string, number int) (mergebot.Is
 
 func botReadiness(issue, head string, number int, results mergebot.IssueResults) mergebot.Readiness {
 	pr := gatePullRequest(issue, head, number)
-	return mergebot.Ready(pr, mergewindow.Admission{Number: number, Head: head, Kind: mergewindow.Free}, results, nil, nil, "main", mergewindow.ApprovalCheck{})
+	return mergebot.Ready(pr, mergewindow.Admission{Number: number, Head: head, Kind: mergewindow.Free}, results, "main", "base", 0)
 }
 
 func gatePullRequest(issue, head string, number int) mergewindow.PullRequest {
 	priority := 1
 	own := deliveryrank.Base{Issue: issue, Project: "GATE", Board: "a"}
-	return mergewindow.PullRequest{Number: number, Head: head, FactsHead: head, ChecksHead: head, HeadRef: "b70", BaseRef: "main",
-		Approvals: []mergewindow.Approval{{Reviewer: "alice", Commit: head}}, PassedChecks: []string{mergebot.CIOKCheck}, SuccessfulChecks: []string{mergebot.CIOKCheck, "pr-title", "private-names"},
-		Mergeable: mergewindow.MergeableYes, Rank: mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: issue,
+	pr := mergewindow.PullRequest{Number: number, Head: head, FactsHead: head, ChecksHead: head, HeadRef: "b70", BaseRef: "main",
+		Rank: mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: issue,
 			Project: "GATE", Priority: &priority, BoardRank: "a", Ranked: deliveryrank.Ranked{Own: own, Effective: own}}}
+	mergewindowtest.SetGitHubInputs(&pr, "base")
+	return pr
 }
 
 // TestTheGateAnswerAtAHead reads the gate's answer at a pull request's head and the bot's
@@ -196,6 +198,7 @@ func gatePullRequest(issue, head string, number int) mergewindow.PullRequest {
 func TestTheGateAnswerAtAHead(t *testing.T) {
 	t.Parallel()
 	ready, resultsNotPassed := mergebot.Readiness{Ready: true}, mergebot.Readiness{Reason: mergebot.LeftOutIssueResultsNotPassed}
+	checksNotRead := mergebot.Readiness{Reason: mergebot.LeftOutFactNotRead, Fact: mergebot.LeftOutFactChecks}
 	for _, row := range []struct {
 		name, verification, head string
 		number                   int
@@ -281,7 +284,7 @@ func TestTheGateAnswerAtAHead(t *testing.T) {
 				r.github.Deliver(t, "acme/widgets", apitest.HeadCommit, apitest.CompletedRun(82, "lint", "success"))
 			}},
 		{name: "a check CI proves that names no branch, at a head whose CI record the gate cannot decide", verification: ciEachHeadVerification, head: apitest.HeadCommit,
-			want: resultsNotPassed, failing: []string{"c1"}, arrange: func(*testing.T, gateRig) {}},
+			want: checksNotRead, failing: []string{"c1"}, arrange: func(*testing.T, gateRig) {}},
 		{name: "a check CI proves that names no branch, at a head the gate reads no run at, after a push", verification: ciEachHeadVerification, head: apitest.HeadCommit,
 			want: resultsNotPassed, failing: []string{"c1"}, stale: &mergebot.StaleHead{Stored: apitest.NewHeadCommit, Asked: apitest.HeadCommit},
 			arrange: func(t *testing.T, r gateRig) {
@@ -350,12 +353,25 @@ func TestTheGateAnswerAtAHead(t *testing.T) {
 			t.Fatalf("the gate answers %+v and the bot reads %+v; want k1 failing, the results not read, and %+v", results, readiness, want)
 		}
 	})
+	t.Run("a check CI proves that names no branch, whose run at the head is absent", func(t *testing.T) {
+		t.Parallel()
+		check := displaymodel.CheckBlock{BlockID: "c1", When: docs.CheckWhenBeforeMerge, CICheck: mergebot.CIOKCheck,
+			CI:         &model.CheckCI{Run: mergebot.CIOKCheck, State: model.CIStateNoResult, Case: core.CiCaseAbsentForTest, Commit: apitest.HeadCommit, Repo: "acme/widgets"},
+			PassStands: displaymodel.CheckPassStands{Answer: model.PassStandsNo, Reason: model.PassStandsReasonNoResult}}
+		applicable := checkapply.ChecksForPR(checkapply.DocOf(core.CheckapplyChecksForTest([]displaymodel.CheckBlock{check})), "acme/widgets", "legion/GATE-1")
+		results, _ := api.GateResultsOfForTest([]displaymodel.CheckBlock{check}, applicable, true, map[string]bool{"c1": true}, "acme/widgets")
+		results.AcceptanceRequired, results.AcceptancePassed = true, true
+		if readiness := botReadiness("GATE-1", apitest.HeadCommit, 70, results); !readiness.Ready || !results.Read || !slices.Equal(results.Failing, []string{"c1"}) {
+			t.Fatalf("the gate answers %+v and the bot reads %+v; want c1 failing, the results read, and the pull request ready", results, readiness)
+		}
+	})
 	t.Run("a check that names no branch, with an unreadable ci_repo and no result at the stored head", func(t *testing.T) {
 		t.Parallel()
 		check := displaymodel.CheckBlock{BlockID: "k1", When: docs.CheckWhenBeforeMerge, CIRepo: "acme/..",
 			PassStands: displaymodel.CheckPassStands{Answer: model.PassStandsNo, Reason: model.PassStandsReasonNoResult}}
 		applicable := checkapply.ChecksForPR(checkapply.DocOf(core.CheckapplyChecksForTest([]displaymodel.CheckBlock{check})), "acme/widgets", "legion/GATE-1")
 		results, _ := api.GateResultsOfForTest([]displaymodel.CheckBlock{check}, applicable, true, nil, "acme/widgets")
+		results.AcceptanceRequired, results.AcceptancePassed = true, true
 		want := mergebot.Readiness{Reason: mergebot.LeftOutIssueResultsNotPassed}
 		unreadable := []mergebot.UnreadableCIRepo{{Check: "k1", Value: "acme/.."}}
 		if readiness := botReadiness("GATE-1", apitest.HeadCommit, 70, results); readiness != want || !results.Read ||
@@ -1016,6 +1032,7 @@ func newLegacyGateRigServing(t *testing.T, verification string, routes []apitest
 func TestTheGateAnswerAtAHeadInLegacyMode(t *testing.T) {
 	t.Parallel()
 	ready, resultsNotPassed := mergebot.Readiness{Ready: true}, mergebot.Readiness{Reason: mergebot.LeftOutIssueResultsNotPassed}
+	checksNotRead := mergebot.Readiness{Reason: mergebot.LeftOutFactNotRead, Fact: mergebot.LeftOutFactChecks}
 	for _, row := range []struct {
 		name, verification, head string
 		arrange                  func(t *testing.T, r gateRig)
@@ -1050,7 +1067,7 @@ func TestTheGateAnswerAtAHeadInLegacyMode(t *testing.T) {
 				r.legacy.Deliver(t, "acme/widgets", 70, apitest.HeadCommit)
 			}},
 		{name: "a check CI proves that names no branch, at a head with no record", verification: ciEachHeadVerification, head: apitest.HeadCommit,
-			want: resultsNotPassed, failing: []string{"c1"}, arrange: func(*testing.T, gateRig) {}},
+			want: checksNotRead, failing: []string{"c1"}, arrange: func(*testing.T, gateRig) {}},
 		{name: "a check CI proves that names no branch, at a head the gate reads no run at, after a push past the asked head", verification: ciEachHeadVerification, head: apitest.HeadCommit,
 			want: resultsNotPassed, failing: []string{"c1"}, stale: &mergebot.StaleHead{Stored: apitest.NewHeadCommit, Asked: apitest.HeadCommit},
 			arrange: func(t *testing.T, r gateRig) {
@@ -1112,12 +1129,12 @@ func testGateServingSwitch(t *testing.T) {
 			return results, gateErr
 		},
 	}}
-	snapshot := mergewindow.Snapshot{Repo: r.repo, DefaultBranch: "main", RequiredChecks: []string{mergebot.CIOKCheck}}
+	snapshot := mergewindow.Snapshot{Repo: r.repo, DefaultBranch: "main", BaseSHA: "base", RequiredChecks: []string{mergebot.CIOKCheck}}
 	pr := gatePullRequest(r.issue, apitest.HeadCommit, 70)
 	require := func(when string, ready bool, failing ...string) {
 		t.Helper()
 		results, gateErr = mergebot.IssueResults{}, nil
-		if got := view.WouldTake(ctx, snapshot, pr); got.Take != ready || got.Unread != "" || gateErr != nil ||
+		if got := view.WouldTake(ctx, snapshot, pr, mergewindow.BaseHeads(snapshot)[pr.BaseRef]); got.Take != ready || got.Unread != "" || gateErr != nil ||
 			!results.Read || !slices.Equal(results.Failing, failing) || len(results.NoBranchNoResult) != 0 {
 			t.Fatalf("%s: would take=%+v, results=%+v (%v); want ready=%t and failing %v without a waiver", when, got, results, gateErr, ready, failing)
 		}
@@ -1125,7 +1142,7 @@ func testGateServingSwitch(t *testing.T) {
 	requireWrongMode := func(when string) {
 		t.Helper()
 		gateErr = nil
-		if got := view.WouldTake(ctx, snapshot, pr); got.Take || !got.ResultsUnread || gateErr == nil {
+		if got := view.WouldTake(ctx, snapshot, pr, mergewindow.BaseHeads(snapshot)[pr.BaseRef]); got.Take || !got.ResultsUnread || gateErr == nil {
 			t.Fatalf("%s: would take=%+v, error=%v; want a refused read of the results", when, got, gateErr)
 		}
 	}

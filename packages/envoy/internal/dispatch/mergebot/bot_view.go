@@ -68,7 +68,7 @@ type takeRead struct {
 	records []string
 }
 
-func (v View) takeDigest(s mergewindow.Snapshot, pr mergewindow.PullRequest) (digest [sha256.Size]byte, ok bool) {
+func (v View) takeDigest(s mergewindow.Snapshot, pr mergewindow.PullRequest, base string) (digest [sha256.Size]byte, ok bool) {
 	if s.Bot == nil {
 		return digest, false
 	}
@@ -77,13 +77,9 @@ func (v View) takeDigest(s mergewindow.Snapshot, pr mergewindow.PullRequest) (di
 		EventCI       bool
 		PullRequest   mergewindow.PullRequest
 		Base          string
-		Required      []string
-		CheckApps     map[string][]int64
 		DefaultBranch string
-		ApprovalCheck mergewindow.ApprovalCheck
 		Revision      string
-	}{v.Bot.Modes.Of(s.Repo), s.EventCIEvidence, pr, mergewindow.BaseHeads(s)[pr.BaseRef], s.RequiredChecks, s.Rules.CheckApps, s.DefaultBranch, s.ApprovalCheck,
-		s.Bot.Revisions[pr.Number]})
+	}{v.Bot.Modes.Of(s.Repo), s.EventCIEvidence, pr, base, s.DefaultBranch, s.Bot.Revisions[pr.Number]})
 	if err != nil {
 		return digest, false
 	}
@@ -261,17 +257,17 @@ func (c *TakeCache) forgetClosed(s mergewindow.Snapshot) {
 // and the issue's results allow a wait (issueReadinessWithWait), the answer is a running take
 // (BotTake.Running) that names the checks and the pull request's own ci it waits on, so the bot
 // may hold the head while they run.
-func (v View) WouldTake(ctx context.Context, s mergewindow.Snapshot, pr mergewindow.PullRequest) mergewindow.BotTake {
+func (v View) WouldTake(ctx context.Context, s mergewindow.Snapshot, pr mergewindow.PullRequest, base string) mergewindow.BotTake {
 	if s.Bot != nil && slices.Contains(s.Bot.Excluded, mergewindow.HeadRef{Number: pr.Number, Head: pr.Head}) {
 		return mergewindow.BotTake{}
 	}
-	r := readyAtSnapshot(pr, nil, IssueResults{Read: true}, s)
-	waitingChecks, canHold := requiredChecksWhileRunning(pr, s)
+	r := readyBeforeIssue(pr, nil, s.DefaultBranch, base, s.Producer.DispatchApp)
+	waitingChecks, canHold := requiredChecksWhileRunning(pr, s, base)
 	if !r.Ready && !canHold {
 		return takeOf(r, pr)
 	}
 	key := takeKey{repo: s.Repo, number: pr.Number}
-	digest, cached := v.takeDigest(s, pr)
+	digest, cached := v.takeDigest(s, pr, base)
 	cached = cached && v.Takes != nil
 	records := v.Records
 	if s.EventCIEvidence {
@@ -289,37 +285,39 @@ func (v View) WouldTake(ctx context.Context, s mergewindow.Snapshot, pr mergewin
 	tester, err := v.Bot.newStagingTester()
 	var results IssueResults
 	if err == nil {
-		results, err = v.Bot.readIssueForTester(ctx, s.Repo, s.EventCIEvidence, pr, pr.Head, mergewindow.BaseHeads(s)[pr.BaseRef], tester, ownCI)
+		results, err = v.Bot.readIssueForTester(ctx, s.Repo, s.EventCIEvidence, pr, pr.Head, base, tester, ownCI)
 	}
 	if err != nil {
 		v.Bot.log().Warn("dispatch: merge bot: read the issue's results for the merge window", "repo", s.Repo, "number", pr.Number,
 			"issue", pr.Rank.IssueKey, "head", pr.Head, "error", err)
 		return mergewindow.BotTake{Unread: fmt.Sprintf("the Dispatch results of #%d's issue", pr.Number), ResultsUnread: true}
 	}
-	issueAllowsHold := canHold && issueReadinessWithWait(results, true).Ready
-	if !issueReadiness(results).Ready && issueAllowsHold && v.Bot.OwnCI != nil {
+	issueAllowsHold := canHold && issueReadinessWithWait(pr.Rank.HasIssue, results, true).Ready
+	if !issueReadiness(pr.Rank.HasIssue, results).Ready && issueAllowsHold && v.Bot.OwnCI != nil {
 		results.CI = cmp.Or(ownCI, v.Bot.readOwnCI(ctx, s.Repo, pr, pr.Head))
 	}
 	if v.Takes != nil {
 		v.Takes.noteRead(key, pr.Head, results.RecordKeys)
 	}
-	r = readyAtSnapshot(pr, nil, results, s)
+	if r.Ready {
+		r = refusedOnMissingCIRecord(readyWithIssue(pr, results))
+	}
 	take := takeOf(r, pr)
 	switch {
 	case r.Ready:
 	case issueAllowsHold:
-		ciRequired := slices.Contains(s.RequiredChecks, CICheck)
-		own, refused := ownCIReadiness(results.CI, ciRequired)
+		ciIsRequired := ciRequired(pr)
+		own, refused := ownCIReadiness(results.CI, ciIsRequired)
 		var waitingOwnCI mergewindow.RunningCheck
 		if refused {
 			if !ownCIWaiting(results.CI) {
 				take = takeOf(own, pr)
 				break
 			}
-			requiredCIWaits := ciRequired && slices.ContainsFunc(waitingChecks, func(check mergewindow.RunningCheck) bool {
+			requiredCIWaits := ciIsRequired && slices.ContainsFunc(waitingChecks, func(check mergewindow.RunningCheck) bool {
 				return check.Name == CICheck
 			})
-			if mergewindow.OwnCIAfterCutover(s.Repo, s.RequiredChecks) {
+			if mergewindow.OwnCIAfterCutover(s.Repo, gitHubRequired(pr)) {
 				waitingOwnCI = mergewindow.WaitingOwnCI(pr)
 			}
 			if !requiredCIWaits && waitingOwnCI.Name == "" {
@@ -331,7 +329,7 @@ func (v View) WouldTake(ctx context.Context, s mergewindow.Snapshot, pr mergewin
 			take = mergewindow.BotTake{Running: true, Checks: slices.Clone(results.NotCompletedRuns), OwnCI: waitingOwnCI}
 		}
 	default:
-		if issue := issueReadiness(results); issue.Reason == LeftOutFactNotRead {
+		if issue := refusedOnMissingCIRecord(issueReadiness(pr.Rank.HasIssue, results)); issue.Reason == LeftOutFactNotRead {
 			take = takeOf(issue, pr)
 		}
 	}
@@ -366,8 +364,6 @@ func takeOf(r Readiness, pr mergewindow.PullRequest) mergewindow.BotTake {
 		return mergewindow.BotTake{Take: true}
 	case r.Reason == LeftOutFactNotRead:
 		return mergewindow.BotTake{Unread: fmt.Sprintf("the %s of #%d", factWords(r.Fact), pr.Number), ResultsUnread: r.Fact == LeftOutFactIssueResults}
-	case r.Reason == LeftOutNotMergeable && pr.Mergeable == mergewindow.MergeableUnknown:
-		return mergewindow.BotTake{Unread: mergewindow.PendingMergeability(pr.Number)}
 	}
 	return mergewindow.BotTake{}
 }

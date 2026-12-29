@@ -76,8 +76,9 @@ type Group struct {
 // read. Where the window judged it, whatever the verdict and queued or not, Line is its rendered
 // verdict (mergewindow.PullRequestVerdict.Line), the line the window's check run at that head
 // shows, and Fact is empty. Where the window gave it no verdict, Fact is the snapshot fact that
-// kept it from judging it (WindowFactDraft; WindowFactOtherTrunk, with the trunk in Trunk and the
-// default branch in DefaultBranch; or WindowFactUnjudged), and Line is empty: the cause that names
+// kept it from judging it (WindowFactOtherTrunk, with the trunk in Trunk and the default branch in
+// DefaultBranch; WindowFactUnjudged; or, in a group the release before recorded,
+// WindowFactDraft), and Line is empty: the cause that names
 // it is written when a drop is (StagingDrop), so the evidence holds nothing that differs from one
 // pass to the next.
 type WindowVerdict struct {
@@ -92,7 +93,9 @@ type WindowVerdict struct {
 
 // The snapshot facts for which the merge window gives a pull request of its read no verdict.
 const (
-	// WindowFactDraft is a draft that is not in the merge queue.
+	// WindowFactDraft is a draft that is not in the merge queue, as the release before recorded
+	// it. This release judges every draft, so it writes this fact no more and reads it only in
+	// a group recorded before it.
 	WindowFactDraft = "draft"
 	// WindowFactOtherTrunk is a pull request whose trunk, read, is not the default branch.
 	WindowFactOtherTrunk = "other_trunk"
@@ -199,10 +202,7 @@ const (
 	LeftOutLeftStaging LeftOutReason = "left_staging"
 )
 
-// The facts a LeftOutFactNotRead names in LeftOut.Fact: each fact of a pull request the merge
-// window can leave unread (its Unread names), its delivery rank, or its issue's planned owner
-// acceptance and before_merge results. A parameter of the base's pull_request rules that the
-// window's readiness does not enforce is named as the rules name it (mergewindow.Rule*).
+// LeftOut.Fact names the unread pull request input, delivery rank or issue gate.
 const (
 	LeftOutFactState         = mergewindow.UnreadState
 	LeftOutFactReviews       = mergewindow.UnreadReviews
@@ -210,7 +210,6 @@ const (
 	LeftOutFactStack         = mergewindow.UnreadStack
 	LeftOutFactQueue         = mergewindow.UnreadQueue
 	LeftOutFactApprovalCheck = mergewindow.UnreadApprovalCheck
-	LeftOutFactCodeOwners    = mergewindow.UnreadCodeOwners
 	LeftOutFactDefaultBranch = "default_branch"
 	LeftOutFactRank          = "rank"
 	LeftOutFactIssueResults  = "issue_results"
@@ -432,6 +431,7 @@ type StagingLeft struct {
 // no comment when the pull request has no Dispatch issue.
 type StagingLeftTold struct {
 	StagingLeft
-	Told      bool
-	CommentID string
+	Told         bool
+	CommentID    string
+	IssueProject string
 }

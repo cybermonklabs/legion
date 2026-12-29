@@ -111,7 +111,6 @@ type bootReadsGitHub struct {
 	answers       map[string]bootReadsAnswer
 	statusReads   int
 	statusQueries []bootReadsStatusQuery
-	queries       []string
 	created       map[int64]map[string]any
 	nextRun       int64
 }
@@ -196,20 +195,6 @@ func bootReadsJSON(t *testing.T, value any) string {
 	return string(body)
 }
 
-func (g *bootReadsGitHub) approvalQueries() (lists, suites int) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	for _, query := range g.queries {
-		if strings.Contains(query, "pullRequests(states:OPEN") && strings.Contains(query, "approvalCheck:") {
-			lists++
-		}
-		if strings.Contains(query, "checkSuites") {
-			suites++
-		}
-	}
-	return lists, suites
-}
-
 func (g *bootReadsGitHub) ownCheckRead(r githubtest.Request) bool {
 	if r.Method != http.MethodGet || r.Kind != githubtest.CheckRuns || r.UserAgent == ciRepairUserAgent {
 		return false
@@ -273,7 +258,7 @@ func (g *bootReadsGitHub) repository(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodGet && rest == "":
 		bootReadsWrite(w, http.StatusOK, bootReadsRepositoryObject(repo))
 	case r.Method == http.MethodGet && strings.HasPrefix(rest, "/rules/branches/"):
-		bootReadsWrite(w, http.StatusOK, []any{})
+		bootReadsWrite(w, http.StatusOK, []any{map[string]any{"type": "pull_request", "parameters": map[string]any{"required_approving_review_count": 1}}})
 	case r.Method == http.MethodGet && strings.HasPrefix(rest, "/actions/workflows") && strings.HasSuffix(rest, "/runs"):
 		bootReadsWrite(w, http.StatusOK, map[string]any{"total_count": 0, "workflow_runs": []any{}})
 	case r.Method == http.MethodGet && strings.HasPrefix(rest, "/actions/workflows"):
@@ -382,9 +367,6 @@ func (g *bootReadsGitHub) graphQL(w http.ResponseWriter, r *http.Request) {
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		g.t.Errorf("decode a GraphQL request: %v", err)
 	}
-	g.mu.Lock()
-	g.queries = append(g.queries, body.Query)
-	g.mu.Unlock()
 	if strings.Contains(body.Query, "context(name:") {
 		g.statusContext(w, r, body.Variables)
 		return
@@ -405,9 +387,9 @@ func (g *bootReadsGitHub) graphQL(w http.ResponseWriter, r *http.Request) {
 	case strings.Contains(body.Query, "pullRequests(states:OPEN"):
 		nodes := []any{}
 		for _, pull := range pulls {
-			nodes = append(nodes, bootReadsPullNode(pull, repo, body.Query))
+			nodes = append(nodes, bootReadsPullNode(pull))
 		}
-		data["repository"] = map[string]any{"nameWithOwner": repo, "pullRequests": map[string]any{"pageInfo": page, "nodes": nodes}}
+		data["repository"] = map[string]any{"nameWithOwner": repo, "pullRequests": map[string]any{"pageInfo": page, "totalCount": len(nodes), "nodes": nodes}}
 	default:
 		repository := map[string]any{"nameWithOwner": repo}
 		for i := 0; ; i++ {
@@ -419,7 +401,7 @@ func (g *bootReadsGitHub) graphQL(w http.ResponseWriter, r *http.Request) {
 			repository[alias] = nil
 			for _, pull := range pulls {
 				if float64(pull.number) == n {
-					repository[alias] = bootReadsPullNode(pull, repo, body.Query)
+					repository[alias] = bootReadsPullNode(pull)
 				}
 			}
 		}
@@ -428,18 +410,11 @@ func (g *bootReadsGitHub) graphQL(w http.ResponseWriter, r *http.Request) {
 	bootReadsWrite(w, http.StatusOK, map[string]any{"data": data})
 }
 
-func bootReadsPullNode(pull bootReadsPull, repo, query string) map[string]any {
-	node := map[string]any{"number": pull.number, "state": "OPEN", "headRefOid": pull.head, "headRefName": pull.branch, "baseRefName": "main"}
+func bootReadsPullNode(pull bootReadsPull) map[string]any {
+	node := map[string]any{"number": pull.number, "state": "OPEN", "headRefOid": pull.head, "headRefName": pull.branch, "baseRefName": "main",
+		"baseRef": map[string]any{"target": map[string]any{"oid": bootReadsBaseSHA}}, "reviewDecision": "REVIEW_REQUIRED", "mergeable": "MERGEABLE"}
 	node["isCrossRepository"], node["isDraft"], node["isInMergeQueue"], node["stack"] = false, false, false, nil
 	node["title"], node["labels"] = pull.issue+": "+pull.title, map[string]any{"nodes": []any{}}
-	if strings.Contains(query, "latestOpinionatedReviews(") {
-		node["latestOpinionatedReviews"] = map[string]any{"pageInfo": map[string]any{"hasNextPage": false, "endCursor": ""}, "nodes": []any{}}
-	}
-	if strings.Contains(query, "approvalCheck:") {
-		suites := map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{}}
-		node["approvalCheck"] = map[string]any{"nodes": []any{map[string]any{"commit": map[string]any{"oid": pull.head, "checkSuites": suites}}}}
-	}
-	_ = repo
 	return node
 }
 

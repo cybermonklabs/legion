@@ -3,12 +3,18 @@ package delivery
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
@@ -269,7 +275,7 @@ func (r *WindowReconcile) githubReadiness(ctx context.Context, repo windowReadin
 		rules, err := r.readRules(ctx, repo.windowRepo, ref)
 		rules.branch = ref
 		if err == nil {
-			err = r.verifyReadinessPolicies(ctx, repo.windowRepo, rules, policies)
+			err = r.verifyReadinessPolicies(ctx, repo.windowRepo, rules, ref == repo.trunk, policies)
 		}
 		cost.readinessRuleTime += r.clock.Now().Sub(begin)
 		result = cost.rememberReadinessRules(repo.windowRepo, rules, err, rulesStarted, policyAt)
@@ -285,6 +291,8 @@ func (r *WindowReconcile) githubReadiness(ctx context.Context, repo windowReadin
 	out.HeadChecks, err = r.windowReadinessChecks(ctx, repo.windowRepo, cost, p.ReadinessHead, p.Head, rules.required)
 	if err != nil {
 		cost.leftUnread(repo.full, p.Number, err.Error(), "github_readiness_head_checks")
+	} else if err := r.resolveReadinessRunApps(ctx, repo.windowRepo, p.Number, out, cost); err != nil {
+		cost.leftUnread(repo.full, p.Number, err.Error(), "github_readiness_head_checks")
 	}
 	if mergeMatches {
 		out.MergeChecks, err = r.windowReadinessChecks(ctx, repo.windowRepo, cost, merge.Checks, merge.OID, rules.required)
@@ -293,6 +301,56 @@ func (r *WindowReconcile) githubReadiness(ctx context.Context, repo windowReadin
 		}
 	}
 	return out
+}
+
+func (r *WindowReconcile) resolveReadinessRunApps(ctx context.Context, repo windowRepo, number int, o *mergewindow.GitHubReadiness, cost *windowPassCost) error {
+	var settlement []byte
+	err := r.pool.QueryRow(ctx, `select settlement from pull_request_window_checks
+		where repo = $1 and number = $2 and head_sha = $3 and not unread`, repo.full, number, o.Head).Scan(&settlement)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var held windowSettlement
+	if err := json.Unmarshal(settlement, &held); err != nil {
+		return fmt.Errorf("decode the window checks of %s#%d at %s: %w", repo.full, number, o.Head, err)
+	}
+	var named []cistore.CheckRunRef
+	for _, run := range held.evidence() {
+		if run.AppID != 0 || !slices.Contains(o.Rules.Required, run.Name) || slices.ContainsFunc(o.HeadChecks.Contexts, func(g mergewindow.GitHubCheckEvidence) bool {
+			return g.Name == run.Name && uint64(g.Run) == run.ID
+		}) {
+			continue
+		}
+		app, err := r.checkRunApp(ctx, repo, run)
+		if err != nil {
+			cost.leftUnread(repo.full, number, err.Error(), "github_readiness_head_checks")
+			continue
+		}
+		run.AppID = app
+		named = append(named, run)
+	}
+	if len(named) == 0 {
+		return nil
+	}
+	return recordWindowRunApps(ctx, r.pool, repo.full, number, o.Head, named)
+}
+
+func (r *WindowReconcile) checkRunApp(ctx context.Context, repo windowRepo, run cistore.CheckRunRef) (uint64, error) {
+	token, err := r.github.RepositoryToken(ctx, repo.owner, repo.name)
+	if err != nil {
+		return 0, fmt.Errorf("read the App of check run %d: %w", run.ID, err)
+	}
+	answer, err := r.github.CheckRun(ctx, token, repo.owner, repo.name, int64(run.ID))
+	if err != nil {
+		return 0, fmt.Errorf("read the App of check run %d: %w", run.ID, err)
+	}
+	if answer.Name != run.Name || answer.AppID <= 0 {
+		return 0, fmt.Errorf("GitHub answered check run %d as %q of App %d, want %q of a named App", run.ID, answer.Name, answer.AppID, run.Name)
+	}
+	return uint64(answer.AppID), nil
 }
 
 func (p windowGitHubPull) readinessPullIDs() (int64, int64) {
@@ -304,11 +362,11 @@ func (p windowGitHubPull) readinessPullIDs() (int64, int64) {
 	return repositoryID, pullID
 }
 
-func readinessChecksNotBehind(checks *mergewindow.GitHubReadinessChecks, rules *mergewindow.GitHubReadinessRules, settlement []byte) bool {
-	if checks == nil || rules == nil || len(settlement) == 0 {
+func readinessChecksNotBehind(checks *mergewindow.GitHubReadinessChecks, rules *mergewindow.GitHubReadinessRules, settlement, view []byte) bool {
+	if checks == nil || rules == nil {
 		return true
 	}
-	runs, err := windowSettlementAppRuns(settlement)
+	runs, err := readinessRecordRuns(settlement, view)
 	if err != nil {
 		return false
 	}
@@ -317,15 +375,40 @@ func readinessChecksNotBehind(checks *mergewindow.GitHubReadinessChecks, rules *
 			continue
 		}
 		apps := rules.Checks.CheckApps[run.Name]
-		if len(apps) > 0 && !slices.Contains(apps, int64(run.AppID)) {
+		if len(apps) > 0 && run.AppID != 0 && !slices.Contains(apps, int64(run.AppID)) {
 			continue
 		}
 		if !slices.ContainsFunc(checks.Contexts, func(g mergewindow.GitHubCheckEvidence) bool {
-			return g.Name == run.Name && g.App == int64(run.AppID) && g.Run > 0 && (uint64(g.Run) > run.ID ||
+			return g.Name == run.Name && (run.AppID == 0 || g.App == int64(run.AppID)) && g.Run > 0 && (run.AppID != 0 && uint64(g.Run) > run.ID ||
 				uint64(g.Run) == run.ID && (run.Conclusion == "" || strings.EqualFold(run.Conclusion, g.Conclusion)))
 		}) {
 			return false
 		}
 	}
 	return true
+}
+
+func readinessRecordRuns(settlement, view []byte) ([]cistore.CheckRunRef, error) {
+	var runs []cistore.CheckRunRef
+	if len(settlement) != 0 {
+		held, err := windowSettlementAppRuns(settlement)
+		if err != nil {
+			return nil, err
+		}
+		runs = held
+	}
+	if len(view) != 0 {
+		var held cievents.WindowChecks
+		if err := json.Unmarshal(view, &held); err != nil {
+			return nil, err
+		}
+		for _, run := range held.AppRuns {
+			ref := cistore.CheckRunRef{Name: run.Name, ID: uint64(run.ID), AppID: uint64(run.AppID)}
+			if run.Status == string(cievidence.RunCompleted) {
+				ref.Conclusion = run.Conclusion
+			}
+			runs = append(runs, ref)
+		}
+	}
+	return runs, nil
 }

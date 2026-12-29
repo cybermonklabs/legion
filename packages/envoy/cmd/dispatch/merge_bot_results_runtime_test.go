@@ -105,6 +105,16 @@ func runtimeResultsStepsAfterFirstGroup(output, head string) int {
 	return reads
 }
 
+// TestMergeBotResultsReadsRuntime runs Dispatch whole against a GitHub stand-in and reads the merge
+// bot's last group and the merge gate's reads of Dispatch's CI record, from the listener's record
+// (records) and from the CI event store (event), and checks that a warmed passing answer is judged
+// again when its learned record changes (warm-record). A head whose before_merge check the CI record
+// cannot decide (a gap, an overflowed record) is left out with its checks not read
+// (mergebot.LeftOutFactNotRead, mergebot.LeftOutFactChecks) and holds no lower pull request it
+// conflicts with; a run of another App and a failed earlier attempt leave their heads out as not
+// passed. It fails where the gate passes another App's run or an earlier attempt, a gap holds lower
+// work, Dispatch lists check runs at GitHub or reads the record more often than counted, or a
+// changed record leaves the warmed answer unjudged.
 func TestMergeBotResultsReadsRuntime(t *testing.T) {
 	t.Parallel()
 	t.Run("records", runtimeResultsReads)
@@ -160,7 +170,7 @@ func runtimeResultsReads(t *testing.T) {
 		listings = followRuntimeHeadListings(h)
 	}
 	h := startMergeBotRuntime(t, "print", scenario)
-	last := waitForRuntimeResultsGroup(h, mergebotstore.New(h.database.Pool))
+	last := waitForRuntimeResultsGroup(h, mergebotstore.New(h.database.Pool), []int{gateGap, gateOverflow, gateBranchGap, gateBranchOverflow})
 
 	head := func(number int) string { return h.pulls[number-1].Head }
 	issueHeads := []string{head(gateCIApp), head(gateGap), head(gateOverflow), head(gateLaterAttempt)}
@@ -214,6 +224,9 @@ func runtimeResultsReads(t *testing.T) {
 		return judged(number) == "member" || judged(number) == string(mergebot.LeftOutBeyondSize)
 	}
 	notPassing := func(number int) bool { return judged(number) == string(mergebot.LeftOutIssueResultsNotPassed) }
+	checksNotRead := func(number int) bool {
+		return judged(number) == string(mergebot.LeftOutFactNotRead)+" "+mergebot.LeftOutFactChecks
+	}
 	judgedOf := func(numbers ...int) map[int]string {
 		states := map[int]string{}
 		for _, number := range numbers {
@@ -309,10 +322,10 @@ func runtimeResultsReads(t *testing.T) {
 	h.expect("old-name-passes-through-map", check, []string{"results-no-map"}, free(gateOldName), judgedOf(gateOldName))
 	h.expect("lower-conflicting-free", check, []string{"results-gap-read-failed-at-head"}, free(gateLowerOf[gateGap]) && free(gateLowerOf[gateOverflow]),
 		judgedOf(gateLowerOf[gateGap], gateLowerOf[gateOverflow]))
-	h.expect("gap-and-overflow-not-passing-read", check, nil, notPassing(gateGap) && notPassing(gateOverflow), judgedOf(gateGap, gateOverflow))
+	h.expect("gap-and-overflow-checks-not-read", check, nil, checksNotRead(gateGap) && checksNotRead(gateOverflow), judgedOf(gateGap, gateOverflow))
 	h.expect("branch-lower-conflicting-free", check, []string{"results-gap-read-failed-at-head"},
 		free(gateLowerOf[gateBranchGap]) && free(gateLowerOf[gateBranchOverflow]), judgedOf(gateLowerOf[gateBranchGap], gateLowerOf[gateBranchOverflow]))
-	h.expect("branch-gap-and-overflow-not-passing-read", check, nil, notPassing(gateBranchGap) && notPassing(gateBranchOverflow),
+	h.expect("branch-gap-and-overflow-checks-not-read", check, nil, checksNotRead(gateBranchGap) && checksNotRead(gateBranchOverflow),
 		judgedOf(gateBranchGap, gateBranchOverflow))
 	h.expect("earlier-attempts-not-passing", check, nil, notPassing(gateLaterAttempt), judgedOf(gateLaterAttempt))
 	h.expect("undecided-logged", check, []string{"results-no-undecided-line"}, len(unlogged) == 0, unlogged)
@@ -571,9 +584,22 @@ func runtimeResultsEventReads(t *testing.T) {
 		runtimeSeedResultsFallbacks(h, gateGap, gateBranchGap)
 	}
 	h := startMergeBotRuntime(t, "print", scenario)
-	last := waitForRuntimeResultsGroup(h, mergebotstore.New(h.database.Pool),
+	last := waitForRuntimeResultsGroup(h, mergebotstore.New(h.database.Pool), []int{gateGap, gateBranchGap},
 		gateNoRow, gateBranchNoRow, gateLowerOf[gateNoRow], gateLowerOf[gateBranchNoRow])
 	head := func(number int) string { return h.pulls[number-1].Head }
+	testwait.Until(t, fmt.Sprintf("the window's check row of #%d at its head, or an exit", gateOtherApp), func() (withOutput[string], bool) {
+		select {
+		case <-h.process.Exited:
+			return readWith("Dispatch exited", h.process.Output), true
+		case <-h.worker.Exited:
+			return readWith("the conflict worker exited", h.process.Output), true
+		default:
+		}
+		var rows int
+		err := h.database.Pool.QueryRow(t.Context(), `select count(*) from pull_request_serving_window_checks where repo = $1 and number = $2 and head_sha = $3`,
+			runtimeRepo, gateOtherApp, head(gateOtherApp)).Scan(&rows)
+		return readWith(fmt.Sprintf("%d rows (%v)", rows, err), h.process.Output), err == nil && rows > 0
+	})
 
 	var gateHeads []string
 	for _, number := range slices.Sorted(maps.Keys(scenario.Issues)) {
@@ -599,6 +625,9 @@ func runtimeResultsEventReads(t *testing.T) {
 		return judged(number) == "member" || judged(number) == string(mergebot.LeftOutBeyondSize)
 	}
 	notPassing := func(number int) bool { return judged(number) == string(mergebot.LeftOutIssueResultsNotPassed) }
+	checksNotRead := func(number int) bool {
+		return judged(number) == string(mergebot.LeftOutFactNotRead)+" "+mergebot.LeftOutFactChecks
+	}
 	judgedOf := func(numbers ...int) map[int]string {
 		states := map[int]string{}
 		for _, number := range numbers {
@@ -720,10 +749,10 @@ func runtimeResultsEventReads(t *testing.T) {
 	h.assert("ci-app-passes", check, nil, free(gateCIApp), judgedOf(gateCIApp))
 	h.assert("old-name-passes-through-map", check, []string{"results-no-map-event"}, free(gateOldName), judgedOf(gateOldName))
 	h.assert("lower-conflicting-free", check, []string{"results-gap-read-failed-at-head-event"}, free(gateLowerOf[gateGap]), judgedOf(gateLowerOf[gateGap]))
-	h.assert("gap-not-passing-read", check, nil, notPassing(gateGap), judgedOf(gateGap))
+	h.assert("gap-checks-not-read", check, nil, checksNotRead(gateGap), judgedOf(gateGap))
 	h.assert("branch-lower-conflicting-free", check, []string{"results-gap-read-failed"},
 		free(gateLowerOf[gateBranchGap]), judgedOf(gateLowerOf[gateBranchGap]))
-	h.assert("branch-gap-not-passing-read", check, nil, notPassing(gateBranchGap), judgedOf(gateBranchGap))
+	h.assert("branch-gap-checks-not-read", check, nil, checksNotRead(gateBranchGap), judgedOf(gateBranchGap))
 	h.assert("no-row-not-admitted", check, nil, len(noRowInWindow) == 0, noRowInWindow)
 	h.assert("no-row-cli-unread", check, []string{"results-no-row-absent"}, noRowRead, noRowResults)
 	h.assert("no-row-cli-no-fallback", check, []string{"results-ordinary-lists-github"},
@@ -833,7 +862,7 @@ func TestMergeBotResultsApplyEachCheckToItsBranchRuntime(t *testing.T) {
 	}
 	h := startMergeBotRuntime(t, "print", scenario)
 	records := mergebotstore.New(h.database.Pool)
-	waitForRuntimeResultsGroup(h, records)
+	waitForRuntimeResultsGroup(h, records, nil)
 
 	var groups []mergebot.Group
 	for _, day := range slices.Compact([]time.Time{h.day, time.Now().UTC().Truncate(24 * time.Hour)}) {
@@ -892,7 +921,7 @@ func requireResultsRuntime(t *testing.T, subtest, scenario string) {
 	}
 }
 
-func waitForRuntimeResultsGroup(h *mergeBotRuntime, records *mergebotstore.Store, omit ...int) mergebot.Group {
+func waitForRuntimeResultsGroup(h *mergeBotRuntime, records *mergebotstore.Store, undecided []int, omit ...int) mergebot.Group {
 	t := h.t
 	t.Helper()
 	want := map[int]string{}
@@ -923,8 +952,9 @@ func waitForRuntimeResultsGroup(h *mergeBotRuntime, records *mergebotstore.Store
 			decided[member.Number] = member.Head
 		}
 		for _, left := range group.LeftOut {
-			if left.Reason == mergebot.LeftOutNotJudged ||
-				left.Reason == mergebot.LeftOutFactNotRead && !(allowUnreadResults && left.Fact == mergebot.LeftOutFactIssueResults) {
+			settled := allowUnreadResults && left.Fact == mergebot.LeftOutFactIssueResults ||
+				left.Fact == mergebot.LeftOutFactChecks && slices.Contains(undecided, left.Number)
+			if left.Reason == mergebot.LeftOutNotJudged || left.Reason == mergebot.LeftOutFactNotRead && !settled {
 				continue
 			}
 			decided[left.Number] = left.Head
