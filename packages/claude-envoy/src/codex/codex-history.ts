@@ -74,6 +74,7 @@ const DRAWS_ROWS: Readonly<Record<CodexTranscriptEvent["kind"], boolean>> = {
   paths: false,
   reasoning: true,
   settings: false,
+  subagent: false,
   "tool-call": true,
   "tool-result": true,
   "turn-ended": false,
@@ -319,9 +320,10 @@ export function followRollout(options: RolloutFollowing): TranscriptFollower {
   const { path, stream, warn } = options
   const read = transcriptReader(inboxDeliveries(options.inboxDirectory))
   let rollout: CodexRollout | undefined
+  let caughtUp: (() => void) | undefined
   if (stream !== undefined) {
     rollout = new CodexRollout(path, options.inboxDirectory, warn, (use) => follower.withFile(use))
-    stream.attachRollout(rollout)
+    caughtUp = stream.attachRollout(rollout)
   }
   const follower = followTranscript(
     path,
@@ -333,7 +335,11 @@ export function followRollout(options: RolloutFollowing): TranscriptFollower {
         stream?.event(event, where)
       }
     },
-    { warn, ...(options.pollMs === undefined ? {} : { pollMs: options.pollMs }) },
+    {
+      warn,
+      ...(options.pollMs === undefined ? {} : { pollMs: options.pollMs }),
+      ...(caughtUp === undefined ? {} : { caughtUp }),
+    },
   )
   return follower
 }
