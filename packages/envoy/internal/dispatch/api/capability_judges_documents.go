@@ -107,7 +107,7 @@ func (s *server) judgeApprovalRequest(ctx context.Context, q queryer, caller rul
 				"the approval request already waits on the human, and the call refuses a summary other than the one they are reading, which the check leaves out"), nil
 		}
 	}
-	return nil, nil
+	return judgeTaskSpecCitations(ctx, q, artifact)
 }
 
 func (s *server) judgePlanReview(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (*ruleAtCall, error) {

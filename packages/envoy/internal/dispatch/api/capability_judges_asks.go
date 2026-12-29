@@ -386,6 +386,9 @@ func (s *server) judgeAskAnswer(ctx context.Context, q queryer, caller ruleCalle
 		if _, err := s.deps.SpecForm.onSnapshot().approvalDocuments(ctx, q, locked.Approval, *lead, state); err != nil {
 			return nil, err
 		}
+		if cited, err := judgeTaskSpecCitations(ctx, q, artifact); err != nil || cited != nil {
+			return cited, err
+		}
 	}
 	return blockStateAtCall(locked), nil
 }
