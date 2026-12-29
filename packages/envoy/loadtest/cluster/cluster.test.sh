@@ -2451,7 +2451,8 @@ cat >"$bin/probe-envoy-dispatch" <<'EOF'
 #!/usr/bin/env bash
 # The fake envoy-dispatch a migrate probe's script runs (the fake kubectl's logs): settings writes
 # the settings JSON, indented as cmd/dispatch/settings.go writes it, of three settings, each of
-# FAKE_BUILD_SETTINGS' names and, where PROBE_LISTS_FINAL is set, DISPATCH_FINAL_METRICS_LOG;
+# FAKE_BUILD_SETTINGS' names, DISPATCH_FINAL_METRICS_LOG where PROBE_LISTS_FINAL is set and
+# DISPATCH_ROLES except where FAKE_NO_ROLES is set;
 # FAKE_SETTINGS=fail exits 1, empty lists
 # none, and unknown refuses settings as a build from before its settings table does. migrate
 # --help answers migrate's usage where PROBE_CARRIES is set, else refuses migrate.
@@ -2470,7 +2471,7 @@ case ${1:-} in
       *)
         printf '{\n  "settings": ['
         sep=""
-        for name in DISPATCH_LISTEN_HOST DISPATCH_PPROF_PORT DISPATCH_MIGRATE_STEP ${FAKE_BUILD_SETTINGS:-} ${PROBE_LISTS_FINAL:+DISPATCH_FINAL_METRICS_LOG}; do
+        for name in DISPATCH_LISTEN_HOST DISPATCH_PPROF_PORT DISPATCH_MIGRATE_STEP ${FAKE_BUILD_SETTINGS:-} ${PROBE_LISTS_FINAL:+DISPATCH_FINAL_METRICS_LOG} $([ -n "${FAKE_NO_ROLES:-}" ] || echo DISPATCH_ROLES); do
           printf '%s\n    {\n      "name": "%s",\n      "required": false,\n      "description": "the fake build'"'"'s setting"\n    }' "$sep" "$name"
           sep=,
         done
@@ -3406,7 +3407,7 @@ unset FAKE_SAMPLE FAKE_CP_GROWING FAKE_LOADGEN_FAIL FAKE_QUIET FAKE_STORED_ORDER
   FAKE_IDENTITY_ANSWER FAKE_LISTENER_NO_PRINCIPAL FAKE_MINT_TOKEN FAKE_LOADGEN_NO_MINT FAKE_DAEMON_START_NAPS \
   FAKE_DRIVE_HOLD FAKE_DRIVE_SAMPLED FAKE_DRIVE_UNTIL_TERM FAKE_DRIVE_NO_HOLD FAKE_DRIVE_RC FAKE_DRIVE_LOST FAKE_DRIVE_LOST_ON FAKE_JUDGE_RC FAKE_METADATA_FAIL \
   FAKE_DRIVE_POD_WAIT_POLLS FAKE_REPLAY_NULL_DEFAULT FAKE_UV_FETCH \
-  FAKE_MIGRATE FAKE_MIGRATE_IMAGE FAKE_MIGRATE_POLLS FAKE_MIGRATE_FAIL FAKE_MIGRATE_POD_GONE FAKE_NO_FINAL_METRICS_IMAGE FAKE_BUILD_SETTINGS FAKE_READYZ_MISSING FAKE_RC_FAIL_JOB \
+  FAKE_MIGRATE FAKE_MIGRATE_IMAGE FAKE_MIGRATE_POLLS FAKE_MIGRATE_FAIL FAKE_MIGRATE_POD_GONE FAKE_NO_FINAL_METRICS_IMAGE FAKE_BUILD_SETTINGS FAKE_NO_ROLES FAKE_READYZ_MISSING FAKE_RC_FAIL_JOB \
   CLUSTER_TEST_OVERRIDE CLUSTER_TEST_JQ_FAULT FAKE_KILL_REMOVES FAKE_KILL_REPLACES CLUSTER_TEST_REFUSE \
   FAKE_HUB_DF_DIR FAKE_HUB_DF_FAIL FAKE_HUB_PVCS FAKE_RUN_OBJECTS_FAIL FAKE_EVENTS_FAIL \
   FAKE_POD_WATCH_FAIL FAKE_POD_WATCH_ERROR FAKE_SAMPLE_FILTER_REFUSE FAKE_DELIVERY_SETTINGS_FAIL \
@@ -12324,6 +12325,8 @@ source "$here/test-sql-proxy.sh"
 source "$here/test-shape-readings.sh"
 # shellcheck source=packages/envoy/loadtest/cluster/test-requests.sh disable=SC1091 # followed under shellcheck -x
 source "$here/test-requests.sh"
+# shellcheck source=packages/envoy/loadtest/cluster/test-fleet.sh disable=SC1091 # followed under shellcheck -x
+source "$here/test-fleet.sh"
 if [[ $cluster_test_part == image-* ]]; then
 # shellcheck source=packages/envoy/loadtest/cluster/test-image.sh disable=SC1091 # followed under shellcheck -x
 source "$here/test-image.sh"
