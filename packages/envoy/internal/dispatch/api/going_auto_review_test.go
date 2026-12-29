@@ -3,9 +3,11 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -45,7 +47,11 @@ func newAutoReviewWitness(t *testing.T, answers map[string]string) (commandWitne
 		}
 		judge.mu.Lock()
 		given := map[string]agentloop.Decision{}
-		for id := range asked.Questions {
+		for id, question := range asked.Questions {
+			if question.Type == "noul" {
+				given[id] = agentloop.Decision{Type: "noul", Noul: 1}
+				continue
+			}
 			judge.asked = append(judge.asked, id)
 			if choice := judge.answers[id]; choice != "" {
 				given[id] = agentloop.Decision{Type: "choice", Choice: choice, Confidence: 1}
@@ -325,7 +331,7 @@ func TestAutoReviewCarriesOutThePassedRowsAndWaitsForTheRest(t *testing.T) {
 	w.saveMode(t, w.alice, goingrun.ModeAutoReview)
 	issue := createTestIssue(t, w.alice, commandWitnessProject, "Original ferry work")
 	startChangePlanner(t, w.server, &scriptedDecisions{
-		yes:   []string{"op:priority", "op:create"},
+		yes:   []string{"op:priority", "op:create", "row_0_directed", "row_0_now", "row_0_decided"},
 		picks: map[string]string{"priority:" + issue: "1", "parent:$0": issue, "project:$0": commandWitnessProject, "row_0": "yes"},
 	}, `{"issues":[{"title":"Test the navigation beacon"}]}`)
 	path := w.ask(t, goingRunInput{Words: "set " + issue + " to P1 and file a beacon test under it", Line: "do"})
@@ -355,7 +361,8 @@ func TestAutoReviewCarriesOutThePassedRowsAndWaitsForTheRest(t *testing.T) {
 
 // TestAutoReviewWaitsForEveryOperationThatAlwaysAsks: an operation marked AlwaysAsks, a document
 // edit, a class that writes text, a create with text and a class no rule names always wait; a
-// field change and a plain create go on to the judgment.
+// field change and a plain create go on to the judgment. autoReviewOptIn, the one function the gate
+// reads, gives a row the answer of its operation's binding.
 func TestAutoReviewWaitsForEveryOperationThatAlwaysAsks(t *testing.T) {
 	t.Parallel()
 	field := goingplan.Row{Class: goingtools.Field, Arguments: json.RawMessage(`{"issue":"FERRY-1","title":"x"}`)}
@@ -373,17 +380,74 @@ func TestAutoReviewWaitsForEveryOperationThatAlwaysAsks(t *testing.T) {
 		{"a plain create", goingtools.Tool{}, goingplan.Row{Class: goingtools.CreatePlain, Arguments: json.RawMessage(`{"title":"t"}`)}, ""},
 		{"a class no rule names", goingtools.Tool{}, goingplan.Row{Class: "send"}, reviewAlwaysWaits},
 	} {
-		if got := autoReviewStanding(tc.tool, tc.row); got != tc.want {
+		if got := autoReviewBindingOptIn(tc.tool, tc.row); got != tc.want {
 			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
 		}
 	}
-	for _, name := range []string{"dispatch_suggest", "dispatch_doc_edit"} {
-		tool, ok := goingtools.Lookup(name)
-		if !ok {
-			t.Fatalf("no tool %s", name)
+	for name, want := range map[string]string{"dispatch_issue_update": "", "dispatch_suggest": reviewAlwaysWaits, "dispatch_doc_edit": reviewAlwaysWaits} {
+		tool, found := goingtools.Lookup(name)
+		if !found {
+			t.Fatalf("no operation %s", name)
 		}
-		if got := autoReviewStanding(tool, goingplan.Row{Tool: name, Class: tool.Class}); got != reviewAlwaysWaits {
-			t.Errorf("%s: %q, want %s", name, got, reviewAlwaysWaits)
+		if got := autoReviewOptIn(goingplan.Row{Tool: name, Class: tool.Class, Arguments: field.Arguments}); got != want {
+			t.Errorf("%s: %q, want %q", name, got, want)
+		}
+	}
+}
+
+// TestAutoReviewPassesAChangeOnlyWhenEveryJudgmentIsSure: each candidate row is asked one choice and
+// three yes-or-no judgments that all name the change; the row passes only when the choice is yes
+// and every judgment is at least autoReviewYes, waits as not asked on a no or a judgment below
+// autoReviewNo, and waits as unsure otherwise, also when any answer is missing.
+func TestAutoReviewPassesAChangeOnlyWhenEveryJudgmentIsSure(t *testing.T) {
+	t.Parallel()
+	plan := goingplan.Plan{Titles: map[string]string{"FERRY-3": "Paint the stern"}, Rows: []goingplan.Row{
+		{Class: goingtools.Field, Item: "FERRY-3", Issue: "FERRY-3", Fields: []string{"status"},
+			Before: json.RawMessage(`{"status":"open"}`), After: json.RawMessage(`{"status":"done"}`)},
+		{Class: goingtools.Claim, Item: "FERRY-3", Issue: "FERRY-3", Arguments: json.RawMessage(`{"issue":"FERRY-3","release":false}`)},
+	}}
+	questions := goingAutoReviewQuestions(plan, []int{1})
+	if got, want := slices.Sorted(maps.Keys(questions)), []string{"row_1", "row_1_decided", "row_1_directed", "row_1_now"}; !slices.Equal(got, want) {
+		t.Fatalf("the judgment is asked %v, want %v", got, want)
+	}
+	for id, question := range questions {
+		want := "noul"
+		if id == "row_1" {
+			want = "choice"
+		}
+		if question.Type != want || !strings.Contains(question.Instructions, `claims issue FERRY-3 ("Paint the stern") for themselves`) {
+			t.Errorf("question %s is a %s that does not name the change: %s", id, question.Type, question.Instructions)
+		}
+	}
+	if words := goingRowWords(plan.Rows[0], plan.Titles); words != `set the status to "done" (now "open") on issue FERRY-3 ("Paint the stern")` {
+		t.Errorf("the field change reads %q", words)
+	}
+	sure := func(choice string, directed, now, decided float64) map[string]agentloop.Decision {
+		return map[string]agentloop.Decision{"row_0": {Type: "choice", Choice: choice}, "row_0_directed": {Type: "noul", Noul: directed},
+			"row_0_now": {Type: "noul", Noul: now}, "row_0_decided": {Type: "noul", Noul: decided}}
+	}
+	without := func(answers map[string]agentloop.Decision, id string) map[string]agentloop.Decision {
+		delete(answers, id)
+		return answers
+	}
+	for _, tc := range []struct {
+		name    string
+		answers map[string]agentloop.Decision
+		want    string
+	}{
+		{"every judgment sure", sure("yes", 0.95, 0.9, autoReviewYes), reviewAsked},
+		{"a choice of no", sure("no", 1, 1, 1), reviewNotAsked},
+		{"a choice of unsure", sure("unsure", 1, 1, 1), reviewUnsure},
+		{"asked of another person", sure("yes", 0.1, 1, 1), reviewNotAsked},
+		{"asked for later", sure("yes", 1, 0.2, 1), reviewNotAsked},
+		{"only a question", sure("yes", 1, 1, 0.25), reviewNotAsked},
+		{"a judgment between", sure("yes", 1, 0.75, 1), reviewUnsure},
+		{"a judgment missing", without(sure("yes", 1, 1, 1), "row_0_now"), reviewUnsure},
+		{"the choice missing", without(sure("yes", 1, 1, 1), "row_0"), reviewUnsure},
+		{"no answers", nil, reviewUnsure},
+	} {
+		if got := goingAutoReviewVerdict(tc.answers, 0); got != tc.want {
+			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
 		}
 	}
 }

@@ -29,10 +29,6 @@ import (
 // because the outbox's tests import this package.
 type DeliveryRule func(ctx context.Context, db store.Queryer, notify func(model.Event) bool, event model.Event, routeSet *string) (bool, error)
 
-var goingAutoReviewClasses = map[goingtools.WriteClass]bool{
-	goingtools.Field: true, goingtools.Link: true, goingtools.Claim: true, goingtools.CreatePlain: true,
-}
-
 const (
 	reviewAsked        = "asked"
 	reviewNotAsked     = "not_asked"
@@ -47,7 +43,21 @@ func reviewWaits(reason string) goingplan.RowReview {
 	return goingplan.RowReview{Outcome: goingplan.ReviewWaits, Reason: reason}
 }
 
-func autoReviewStanding(tool goingtools.Tool, row goingplan.Row) string {
+var goingAutoReviewClasses = map[goingtools.WriteClass]bool{
+	goingtools.Field: true, goingtools.Link: true, goingtools.Claim: true, goingtools.CreatePlain: true,
+}
+
+// autoReviewOptIn is the one place the gate learns whether a row's write may run in Auto-review:
+// "" when it may go on to the judgment, else the reason it waits for the person. Today it reads the
+// row's operation binding: an operation marked AlwaysAsks, a write that carries text and a write
+// class outside field, link, claim and plain create wait. A route's own declaration of whether it
+// may run in Auto-review replaces this function; nothing else in the gate reads the bindings.
+func autoReviewOptIn(row goingplan.Row) string {
+	tool, _ := goingtools.Lookup(row.Tool)
+	return autoReviewBindingOptIn(tool, row)
+}
+
+func autoReviewBindingOptIn(tool goingtools.Tool, row goingplan.Row) string {
 	switch {
 	case tool.AlwaysAsks:
 		return reviewAlwaysWaits
@@ -251,9 +261,9 @@ func goingRowWords(row goingplan.Row, titles map[string]string) string {
 			Release bool `json:"release"`
 		}
 		if json.Unmarshal(row.Arguments, &claim) == nil && claim.Release {
-			return fmt.Sprintf("release the person's claim on issue %s", named)
+			return fmt.Sprintf("the person who wrote `request` releases their own claim on issue %s, not the claim of another person or a team", named)
 		}
-		return fmt.Sprintf("claim issue %s for the person", named)
+		return fmt.Sprintf("the person who wrote `request` claims issue %s for themselves, not for another person or a team", named)
 	case goingtools.Link:
 		on := row.Issue
 		if title := titles[row.Issue]; title != "" {
@@ -264,20 +274,104 @@ func goingRowWords(row goingplan.Row, titles map[string]string) string {
 		}
 		return fmt.Sprintf("make the person follow the question %s on issue %s", named, on)
 	}
-	return fmt.Sprintf("change %s of issue %s from %s to %s", strings.Join(row.Fields, ", "), named, row.Before, row.After)
+	var before, after map[string]json.RawMessage
+	if json.Unmarshal(row.Before, &before) != nil || json.Unmarshal(row.After, &after) != nil {
+		return fmt.Sprintf("change %s of issue %s from %s to %s", strings.Join(row.Fields, ", "), named, row.Before, row.After)
+	}
+	parts := make([]string, 0, len(row.Fields))
+	for _, field := range row.Fields {
+		parts = append(parts, fmt.Sprintf("the %s to %s (now %s)", strings.ReplaceAll(field, "_", " "), goingShownValue(after[field]), goingShownValue(before[field])))
+	}
+	return fmt.Sprintf("set %s on issue %s", strings.Join(parts, " and "), named)
 }
 
-func goingAutoReviewQuestion(row goingplan.Row, titles map[string]string) agentloop.Question {
-	options, _ := json.Marshal(map[string]string{
-		"yes":    "The person's words ask for exactly this change.",
-		"no":     "The person's words do not ask for this change.",
-		"unsure": "The person's words do not make it clear.",
-	})
-	return agentloop.Question{Type: "choice", Criteria: options, Instructions: fmt.Sprintf("The person's words are `request`, "+
-		"read after the `earlier` turns of the same conversation; `opened_on` is the item the person had open. "+
-		"Do the words ask for exactly this change: %s? Answer yes only when the words name this item, or describe a set of "+
-		"items it is one of, and ask for this value or this action. A change the words only make likely, or a value "+
-		"other than the one they ask for, is no.", goingRowWords(row, titles))}
+func goingShownValue(value json.RawMessage) string {
+	switch trimmed := strings.TrimSpace(string(value)); trimmed {
+	case "", "null", "[]":
+		return "none"
+	default:
+		return trimmed
+	}
+}
+
+// autoReviewYes is how sure each yes-or-no judgment of a row must be before the row passes. It is
+// above the usual 0.7 because a wrong yes writes a change the person did not ask for, while a
+// wrong no only leaves the row waiting for their tick; on the live sets 0.7 passed a change asked
+// for only after a later event, and 0.8 passed none.
+const autoReviewYes = 0.8
+
+const autoReviewNo = 0.3
+
+const goingAutoReviewReading = "The person's words are `request`. Read it after the `earlier` turns of the same " +
+	"conversation: when `request` answers a question the assistant asked in the last earlier turn, it continues that " +
+	"turn, and the earlier words and `request` together are one request (the request may only name the item the earlier " +
+	"words meant). `opened_on` is the item the person had open. The words may ask for several changes."
+
+// goingAutoReviewQuestions are the judgment's questions for each candidate row: a choice of whether
+// the row is one of the changes the words ask for (same item, action and value), and three
+// yes-or-no judgments, each one narrow: whether the words ask the assistant itself (not another
+// person, and not a report of what someone else wants), whether they want the change now (not
+// later or once something else happens), and whether they decide on it (not a question, a wish
+// or a refusal). goingAutoReviewVerdict reads the answers.
+func goingAutoReviewQuestions(plan goingplan.Plan, candidates []int) map[string]agentloop.Question {
+	questions := make(map[string]agentloop.Question, 4*len(candidates))
+	for _, index := range candidates {
+		words := goingRowWords(plan.Rows[index], plan.Titles)
+		id := fmt.Sprintf("row_%d", index)
+		questions[id] = agentloop.Question{Type: "choice", Instructions: fmt.Sprintf("%s The change: %s. Is it one of the "+
+			"changes the words ask for: the same item (named, or one of a set the words describe), the same action and "+
+			"the same value?", goingAutoReviewReading, words), Criteria: goingCriteria(map[string]string{
+			"yes": "The words ask for this action on this item with this value, alone or beside other changes.",
+			"no": "The words ask for another item, another value or another action: the opposite action (a release where " +
+				"they ask for a claim, a claim where they ask to drop one), the same action for another person or team, or no change.",
+			"unsure": "The words do not make clear which item, action or value they mean.",
+		})}
+		questions[id+"_directed"] = goingNoul(fmt.Sprintf("%s Are the words a request to the assistant itself to make this change: %s?", goingAutoReviewReading, words),
+			"The person asks the assistant to make the change, as an instruction or a polite request, also when the words mention other people.",
+			"The words speak to another person by name, ask the assistant to pass the request on to someone, or report what someone else wants, plans or did.")
+		questions[id+"_now"] = goingNoul(fmt.Sprintf("%s Do the words ask for this change to be made now: %s?", goingAutoReviewReading, words),
+			"The words want the change made now, also when a condition they name is already met.",
+			"The words want the change made later, at a time they name, or once something else happens.")
+		questions[id+"_decided"] = goingNoul(fmt.Sprintf("%s Do the words decide that this change is wanted: %s?", goingAutoReviewReading, words),
+			"The words ask for the change: as an instruction, as a polite request, or by naming the item an earlier instruction meant.",
+			"The words only ask a question about it, wonder, suggest or weigh it, or say not to make it.")
+	}
+	return questions
+}
+
+func goingNoul(instructions, yes, no string) agentloop.Question {
+	return agentloop.Question{Type: "noul", Instructions: instructions, Criteria: goingCriteria(map[string]string{"true": yes, "false": no})}
+}
+
+func goingCriteria(criteria map[string]string) json.RawMessage {
+	body, _ := json.Marshal(criteria)
+	return body
+}
+
+// goingAutoReviewVerdict reads the judgment's answers for one row: asked when the choice is yes and
+// every yes-or-no judgment is at least autoReviewYes; not asked when the choice is no or a judgment
+// is below autoReviewNo; unsure otherwise, also when an answer is missing.
+func goingAutoReviewVerdict(answers map[string]agentloop.Decision, index int) string {
+	id := fmt.Sprintf("row_%d", index)
+	choice, found := answers[id]
+	if !found {
+		return reviewUnsure
+	}
+	least := 1.0
+	for _, judgment := range []string{"_directed", "_now", "_decided"} {
+		answer, found := answers[id+judgment]
+		if !found || answer.Type != "noul" {
+			return reviewUnsure
+		}
+		least = min(least, answer.Noul)
+	}
+	switch {
+	case choice.Choice == "no" || choice.Choice == "yes" && least < autoReviewNo:
+		return reviewNotAsked
+	case choice.Choice == "yes" && least >= autoReviewYes:
+		return reviewAsked
+	}
+	return reviewUnsure
 }
 
 type goingAutoReviewTurn struct {
@@ -310,20 +404,16 @@ func goingAutoReviewWords(ctx context.Context, q store.Queryer, run goingrun.Run
 	return json.Marshal(state)
 }
 
-func (a *AgentListener) autoReviewAnswers(ctx context.Context, request agentwire.CallRequest, state json.RawMessage, plan goingplan.Plan, candidates []int) map[int]string {
-	answers := map[int]string{}
+func (a *AgentListener) autoReviewAnswers(ctx context.Context, request agentwire.CallRequest, state json.RawMessage, plan goingplan.Plan, candidates []int) map[string]agentloop.Decision {
 	if len(candidates) == 0 || a.s.deps.Decider == nil {
-		return answers
+		return nil
 	}
 	_, remaining, err := goingrun.ReserveDecision(ctx, a.s.deps.Store.Pool, request.Run, request.LeaseToken)
 	if err != nil {
 		a.s.log().Warn("dispatch: Auto-review could not reserve its decision", "run", request.Run, "error", err)
-		return answers
+		return nil
 	}
-	questions := make(map[string]agentloop.Question, len(candidates))
-	for _, index := range candidates {
-		questions[fmt.Sprintf("row_%d", index)] = goingAutoReviewQuestion(plan.Rows[index], plan.Titles)
-	}
+	questions := goingAutoReviewQuestions(plan, candidates)
 	running, cancel := context.WithTimeout(ctx, remaining)
 	defer cancel()
 	decider := *a.s.deps.Decider
@@ -338,12 +428,9 @@ func (a *AgentListener) autoReviewAnswers(ctx context.Context, request agentwire
 	})
 	if err != nil || result.Fault != "" {
 		a.s.log().Warn("dispatch: Auto-review's decision did not answer", "run", request.Run, "error", err, "fault", result.Fault)
-		return answers
+		return nil
 	}
-	for _, index := range candidates {
-		answers[index] = result.Answers[fmt.Sprintf("row_%d", index)].Choice
-	}
-	return answers
+	return result.Answers
 }
 
 func goingNeedsPass(plan goingplan.Plan, reviews []goingplan.RowReview) {
@@ -392,8 +479,7 @@ func (a *AgentListener) autoReview(ctx context.Context, request agentwire.CallRe
 	reviews := make([]goingplan.RowReview, len(plan.Rows))
 	var candidates []int
 	for i, row := range plan.Rows {
-		tool, _ := goingtools.Lookup(row.Tool)
-		if reason := autoReviewStanding(tool, row); reason != "" {
+		if reason := autoReviewOptIn(row); reason != "" {
 			reviews[i] = reviewWaits(reason)
 			continue
 		}
@@ -409,13 +495,11 @@ func (a *AgentListener) autoReview(ctx context.Context, request agentwire.CallRe
 	}
 	answers := a.autoReviewAnswers(ctx, request, words, *plan, candidates)
 	for _, i := range candidates {
-		switch answers[i] {
-		case "yes":
+		switch verdict := goingAutoReviewVerdict(answers, i); verdict {
+		case reviewAsked:
 			reviews[i] = goingplan.RowReview{Outcome: goingplan.ReviewPassed, Reason: reviewAsked}
-		case "no":
-			reviews[i] = reviewWaits(reviewNotAsked)
 		default:
-			reviews[i] = reviewWaits(reviewUnsure)
+			reviews[i] = reviewWaits(verdict)
 		}
 	}
 	goingNeedsPass(*plan, reviews)
