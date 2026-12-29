@@ -629,6 +629,18 @@ func issueKeyBodyRows() []issueKeyRow {
 		row.writes = tables
 		return row
 	}
+	firstTask := func(fields map[string]any) func(map[string]any, string) {
+		return func(body map[string]any, unborn string) {
+			tasks, _ := body["tasks"].([]any)
+			if len(tasks) == 0 {
+				panic("the plan step's body carries no task to name an issue in")
+			}
+			task, _ := tasks[0].(map[string]any)
+			for name, value := range fields {
+				task[name] = withKey(value, unborn)
+			}
+		}
+	}
 	check := "dispatch://$/artifact/verification-md#b-k1"
 	block := "dispatch://$/verification-md#b-k1"
 	var rows []issueKeyRow
@@ -668,8 +680,47 @@ func issueKeyBodyRows() []issueKeyRow {
 			answered("POST /api/"+version+"/delivery-rank", "issues[]", http.StatusOK, "", fromStep("", noProject), setting(map[string]any{"issues": []any{"$"}})),
 			answered("POST /api/"+version+"/search-records/{id}/opened-hits", "id", http.StatusConflict, "OPENED_HIT_NOT_AT_RANK", fromStep("", noProject),
 				setting(map[string]any{"kind": "issue", "id": "$"})),
+			refused("PUT /api/"+version+"/issues/{key}/plans/{id}", "tasks[].child_issue", http.StatusBadRequest, "PLAN_INPUT",
+				fromStep("", pathIssueProject), firstTask(map[string]any{"child_issue": "$"})),
+			refused("PUT /api/"+version+"/issues/{key}/plans/{id}", "tasks[].needs[]", http.StatusBadRequest, "PLAN_INPUT",
+				fromStep("", pathIssueProject), firstTask(map[string]any{"needs": []any{"dispatch://$"}})),
 		)
 	}
+	importBase := func(t *testing.T, tour *routeTour, _ apiRoute) (string, tourRequest) {
+		t.Helper()
+		issue := tour.issue(t)
+		project := legionProjectOf(issue.Key)
+		request := outageByItsDaemon(t, tour, project, map[string]any{
+			"import_id": uuid.NewString(),
+			"plan": map[string]any{"id": uuid.NewString(), "source": "default", "generation": 1,
+				"tasks": []map[string]any{{"id": "build", "role": "implementer", "merges": false}}},
+		})
+		request.Path = map[string]string{"key": issue.Key}
+		return project, request
+	}
+	importTask := func(fields map[string]any) func(map[string]any, string) {
+		return func(body map[string]any, unborn string) {
+			plan, _ := body["plan"].(map[string]any)
+			tasks, _ := plan["tasks"].([]any)
+			if len(tasks) == 0 {
+				panic("the import body carries no plan task to name an issue in")
+			}
+			task, _ := tasks[0].(map[string]any)
+			for name, value := range fields {
+				task[name] = withKey(value, unborn)
+			}
+		}
+	}
+	rows = append(rows,
+		// The import route reads a plan task's dependencies only when the plan holds a
+		// qualified need (graphWrite, route_api_v2_issues_{key}_workflow_import+put.go:35),
+		// so the child_issue row names one as well. preparePlanDependencies reads the child
+		// before the needs, so the child's refusal is the one that answers.
+		refused("PUT /api/v2/issues/{key}/workflow/import", "plan.tasks[].child_issue", http.StatusBadRequest, "PLAN_INPUT",
+			importBase, importTask(map[string]any{"child_issue": "$", "needs": []any{"dispatch://$"}})),
+		refused("PUT /api/v2/issues/{key}/workflow/import", "plan.tasks[].needs[]", http.StatusBadRequest, "PLAN_INPUT",
+			importBase, importTask(map[string]any{"needs": []any{"dispatch://$"}})),
+	)
 	for _, route := range []string{"POST /api/v1/projects/{key}/related", "POST /api/v2/projects/{key}/related-searches"} {
 		rows = append(rows,
 			refused(route, "exclude_issue", http.StatusBadRequest, "EXCLUDE_ISSUE_INPUT", fromStep("", pathProject), setting(map[string]any{"exclude_issue": "$"})),
