@@ -187,7 +187,7 @@ func (r *outbox) noticeUnread(ctx context.Context, row record.OutboxRow, payload
 }
 
 func wakesRoot(root record.Issue, held supervise.ClaimView) bool {
-	return held.State == supervise.StateQueued && held.Session != "" && record.InWorkflow(root) && !root.Lingers()
+	return held.State == supervise.StateQueued && held.Session != "" && !held.StopHolds() && record.InWorkflow(root) && !root.Lingers()
 }
 
 func (r *outbox) wakeRootForNotice(ctx context.Context, tree treeSnapshot, architect claim.Token) error {

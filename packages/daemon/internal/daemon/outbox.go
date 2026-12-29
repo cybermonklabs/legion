@@ -810,14 +810,14 @@ func (r *outbox) tellRefusal(ctx context.Context, tx pgx.Tx, key string, notice 
 		owner, _ := token.IssueKey()
 		run, err := r.records.RoleRun(ctx, tx, token, route.issues[owner], claim.RoleArchitect)
 		failed = cmp.Or(failed, err)
+		held := r.supervisedClaim(token)
 		stop := workflow.ActingStop(run, route.root)
 		if slices.ContainsFunc(run.Queued, func(queued record.QueuedSupervise) bool {
-			return queued.ID > stop && queued.Request.StartsWork()
+			return queued.ID > max(stop, held.StoppedStartRow) && queued.Request.StartsWork()
 		}) {
 			return true
 		}
-		held := r.supervisedClaim(token)
-		return stop == 0 && !stoppedWithTree(route.root.Lingers(), held) &&
+		return stop == 0 && !held.StopHolds() && !stoppedWithTree(route.root.Lingers(), held) &&
 			(runs(token) || owner == route.root.Key && wakesRoot(route.root, held))
 	}
 	architect := func(issue string) claim.Token {
@@ -831,6 +831,9 @@ func (r *outbox) tellRefusal(ctx context.Context, tx pgx.Tx, key string, notice 
 			notice.Reason += fmt.Sprintf(" No architect of %[1]s's own runs, so settle what this leaves undone on %[1]s yourself, or ask a person with `dispatch ask`.", key)
 			to, payload = above, notice
 		} else {
+			if notice.Kind == "close-refused" {
+				notice.Reason += " Only an architect can call close_root: for that, start one of this tree again with retry."
+			}
 			notice.Reason += fmt.Sprintf(" No architect runs to settle what this leaves undone on %s, so it is yours: settle it, or ask a person with `dispatch ask`.", key)
 			notice.Kind = record.ArchitectEscalationNotice
 			payload = record.ControllerNotice(notice)
