@@ -1,14 +1,20 @@
 package daemon
 
 import (
+	"context"
 	"encoding/json"
 	"slices"
 	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 var (
@@ -157,5 +163,103 @@ func TestANativeManagingSessionsReopenOfAClosedChildReentersIt(t *testing.T) {
 	if !record.InWorkflow(*got) || got.Generation != closed.Generation+1 || got.LastDispatchSeq != 3 || got.StoppedBy != "" {
 		t.Fatalf("the managing session's reopen left the closed child %s/%s at generation %d, sequence %d, stopped by %q; want it re-entered at generation %d at sequence 3",
 			got.Phase, got.Status, got.Generation, got.LastDispatchSeq, got.StoppedBy, closed.Generation+1)
+	}
+}
+
+func TestANativePersonsTodoContinuesAMergedChildOnce(t *testing.T) {
+	t.Parallel()
+	const (
+		closeSeq, failSeq, todoSeq = 2, 3, 4
+		check                      = "verify-doc"
+		receipt                    = "7ac44e3d-ff55-4eab-918b-336a1ab25c99"
+		merge                      = "8d393bec13e211a3d9c8d00b5ea2fa543897ebea"
+	)
+	move := nativeLifecycleHint(doorChild, todoSeq)
+	reload := intake.IssueHint{Issue: doorChild, Revision: todoSeq, Reload: true}
+	for _, tc := range []struct {
+		name   string
+		first  intake.IssueHint
+		replay intake.IssueHint
+	}{
+		{"event then snapshot reload", move, reload},
+		{"snapshot reload then event", reload, move},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			rig := newNativeChildRig(t)
+			closed := rig.member(doorChild, doorRoot, phase.Done, record.DoneStatus, "V")
+			closed.DispatchStatus, closed.LastDispatchSeq = record.DoneStatus, closeSeq
+			closedAt := time.Date(2026, 10, 23, 17, 0, closeSeq, 0, time.UTC)
+			closed.ClosedOnChecksAt = &closedAt
+			closed.Merge = record.Merge{Number: 12, Repo: closed.Repo, Base: "main", Head: "4d393bec13e211a3d9c8d00b5ea2fa543897ebea", SHA: merge,
+				HeadConfirmed: true, MergedAt: closedAt.Add(-time.Minute)}
+			rig.put(closed)
+			root := readIssue(t, rig.pool, doorRoot)
+
+			rig.board.events[1000+closeSeq] = issueEvent(doorChild, closeSeq, "issue.closed",
+				dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession("LEGION")}, map[string]any{
+					"key": doorChild, "parent": doorRoot, "status": record.DoneStatus, "closed_at": closedAt,
+					"close": map[string]any{"disposition": "verified", "request_id": "ebdda92b-6eba-4bfc-b08e-890681975db9"},
+				})
+			rig.board.events[1000+failSeq] = issueEvent(doorChild, failSeq, "result.recorded", nativePerson, map[string]any{
+				"issue": doorChild, "check_issue": doorChild, "result_id": receipt, "check_block_id": check, "verdict": "fail", "commit_sha": merge,
+			})
+			rig.board.events[move.Event] = nativeChildMove(todoSeq, nativePerson, "todo", "", "status", "closed_at")
+
+			snapshot := dispatch.WorkflowSnapshot{Issue: doorChild, Project: "LEGION", Open: true, Status: "todo", Revision: todoSeq,
+				Parent: &dispatch.WorkflowTaskReference{Issue: doorRoot, TaskKey: "default/child"},
+				People: &dispatch.WorkflowPeople{Status: dispatch.WorkflowStatus{
+					Value: "todo", IssueRevision: todoSeq,
+					Changed: &dispatch.WorkflowPeopleSource{EventID: move.Event, Sequence: todoSeq, Actor: nativePerson, At: closedAt.Add(2 * time.Second)},
+				}},
+			}
+			rig.queue.client = missedCancellationSnapshots{snapshot: snapshot}
+			var authors []string
+			rig.queue.lifecycleHandlers = append(rig.queue.lifecycleHandlers, taskLifecycleFactWrite(func(ctx context.Context, _ pgx.Tx, fact intake.Fact) error {
+				if issue, ok := fact.(intake.DispatchIssue); ok && issue.Key == doorChild && issue.Seq == todoSeq {
+					intake.OnCommitBeforeNextFact(ctx, func() { authors = append(authors, issue.DispatchUser()) })
+				}
+				return nil
+			}))
+
+			for _, hint := range []intake.IssueHint{tc.first, tc.replay} {
+				if err := rig.queue.reconcile(ctx, hint); err != nil {
+					t.Fatalf("reconcile the child's todo at sequence %d (reload=%t): %v", todoSeq, hint.Reload, err)
+				}
+				got := readIssue(t, rig.pool, doorChild)
+				if got == nil || !record.InWorkflow(*got) || got.Parent == nil || *got.Parent != doorRoot || got.Tree != doorRoot ||
+					got.Generation != closed.Generation+1 || got.ReadmittedSeq != todoSeq || got.LastDispatchSeq != todoSeq {
+					t.Fatalf("child after todo at %d (reload=%t) = %+v, want one reentry under %s at generation %d", todoSeq, hint.Reload, got, doorRoot, closed.Generation+1)
+				}
+				if !slices.Equal(authors, []string{nativePerson.ID}) {
+					t.Fatalf("applied todo at %d (reload=%t) had authors %v, want one move by %q", todoSeq, hint.Reload, authors, nativePerson.ID)
+				}
+				work, err := store.ReadOnly(ctx, rig.pool, "read the child's carried work", func(ctx context.Context, tx pgx.Tx) ([]record.Defect, error) {
+					return rig.records.Defects(ctx, tx, doorChild)
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				work = slices.DeleteFunc(work, func(defect record.Defect) bool { return defect.Result != receipt })
+				if len(work) != 1 || !work[0].Open() || work[0].Issue != doorChild || work[0].Kind != record.DefectKindCheck ||
+					work[0].Generation != closed.Generation || work[0].CarriedBy != got.Generation ||
+					work[0].Check != check || work[0].Head != merge {
+					t.Fatalf("work carried by %s at generation %d (reload=%t) = %+v, want one open defect from result %s at merge %s",
+						doorChild, got.Generation, hint.Reload, work, receipt, merge)
+				}
+				var notices int
+				if err := rig.pool.QueryRow(ctx, `select count(*) from outbox where issue = $1 and kind = 'notice' and payload->>'kind' = 'child-status'`,
+					doorChild).Scan(&notices); err != nil {
+					t.Fatal(err)
+				}
+				if notices != 1 {
+					t.Fatalf("child reentry queued %d notices (reload=%t), want one", notices, hint.Reload)
+				}
+			}
+			if got := readIssue(t, rig.pool, doorRoot); got == nil || got.Generation != root.Generation || got.Phase != root.Phase || got.Status != root.Status {
+				t.Fatalf("parent after the child's reopen = %+v, want its work kept at generation %d in %s/%s", got, root.Generation, root.Phase, root.Status)
+			}
+		})
 	}
 }
