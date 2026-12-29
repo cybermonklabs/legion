@@ -14,7 +14,11 @@ import { listSchema } from "./list";
 
 const count = z.int().nonnegative();
 const milliseconds = z.int().nonnegative();
-const dollars = z.number().nonnegative();
+/** The server rounds each USD value to 6 decimal places, half away from zero, before it sends it. */
+const dollars = z
+  .number()
+  .nonnegative()
+  .refine((usd) => Number(usd.toFixed(6)) === usd, "a USD value is rounded to 6 decimal places");
 const reason = z.string().min(1).nullable();
 const name = z.string().min(1);
 const windowSchema = z.strictObject({ from: timestampSchema, to: timestampSchema });
@@ -58,11 +62,28 @@ const partsSchema = z.strictObject(
     z.ZodNullable<typeof milliseconds>
   >
 );
-const partsUnknownSchema = z.array(z.strictObject({ part: z.enum(experimentParts), reason: name }));
-type PartsMembers = {
+/**
+ * Parts of a split, each with a reason: in `parts_unknown` each null part, and in
+ * `parts_may_include` each known part that may hold seconds an unread rule would have taken.
+ */
+const partReasonsSchema = z.array(z.strictObject({ part: z.enum(experimentParts), reason: name }));
+
+/**
+ * Tool time by the pipeline's class of call. `ms` and `starts` are known in each item: a list that
+ * misses some sessions' calls says so as a whole in `tools_unknown`, and a class not listed has
+ * 0 ms. `work_ms`, the class's share of R6 `tool_work`, is null in every item together, with
+ * `tools_work_unknown` as its one reason.
+ */
+const toolsSchema = z.array(
+  z.strictObject({ class: name, ms: milliseconds, work_ms: milliseconds.nullable(), starts: count })
+);
+
+type SplitMembers = {
   parts: z.output<typeof partsSchema>;
-  parts_unknown: z.output<typeof partsUnknownSchema>;
+  parts_unknown: z.output<typeof partReasonsSchema>;
+  parts_may_include: z.output<typeof partReasonsSchema>;
 };
+type ToolMembers = { tools: z.output<typeof toolsSchema>; tools_work_unknown: string | null };
 
 /**
  * A reason member of an object, and the nullable members of the same object whose cause it names:
@@ -80,11 +101,14 @@ interface Reason<T> {
 /**
  * R8 on one object: a null number needs its reason. A reason may also be set beside a known number
  * (a tool list that misses some sessions still lists known numbers), so the converse holds only
- * where the design states it (`exactly`). Where the object has `parts_unknown`, it names each null
- * part once and no known part. The object keeps its members and stays strict.
+ * where the design states it (`exactly`). Where the object has a time split, `parts_unknown` names
+ * each null part once and no known part, and `parts_may_include` names only known parts, each at
+ * most once. Where the object has `tools_work_unknown`, its tool list's `work_ms` follows that
+ * reason. The object keeps its members and stays strict.
  */
 function withReasons<S extends z.ZodObject>(schema: S, reasons: readonly Reason<z.output<S>>[]): S {
-  const namesParts = "parts_unknown" in schema.shape;
+  const holdsSplit = "parts_unknown" in schema.shape;
+  const holdsToolWork = "tools_work_unknown" in schema.shape;
   return schema.superRefine((value, ctx) => {
     const refuse = (member: string, message: string) =>
       ctx.addIssue({ code: "custom", path: [member], message });
@@ -97,8 +121,19 @@ function withReasons<S extends z.ZodObject>(schema: S, reasons: readonly Reason<
       if (exactly && nulls.length === 0 && value[reason] !== null)
         refuse(reason, `${reason} must be null while ${numbers.join(", ")} is known`);
     }
-    if (!namesParts) return;
-    const { parts, parts_unknown } = value as unknown as PartsMembers;
+    if (holdsToolWork) {
+      const { tools, tools_work_unknown } = value as unknown as ToolMembers;
+      const nulls = tools.filter((tool) => tool.work_ms === null).length;
+      if (nulls > 0 && nulls < tools.length)
+        refuse("tools", "work_ms is null in every item of the list together");
+      if (nulls > 0 && tools_work_unknown === null)
+        refuse(
+          "tools_work_unknown",
+          "tools_work_unknown must give the reason for the null work_ms"
+        );
+    }
+    if (!holdsSplit) return;
+    const { parts, parts_unknown, parts_may_include } = value as unknown as SplitMembers;
     for (const [part, ms] of Object.entries(parts)) {
       const entries = parts_unknown.filter((entry) => entry.part === part).length;
       if (entries !== (ms === null ? 1 : 0))
@@ -108,19 +143,25 @@ function withReasons<S extends z.ZodObject>(schema: S, reasons: readonly Reason<
             ? `the null part ${part} needs one entry in parts_unknown`
             : `the known part ${part} has no entry in parts_unknown`
         );
+      const listed = parts_may_include.filter((entry) => entry.part === part).length;
+      if (listed > 1)
+        refuse(
+          "parts_may_include",
+          `the part ${part} is listed once, with one reason that names each unread rule`
+        );
+      if (listed > 0 && ms === null)
+        refuse("parts_may_include", `the null part ${part} is not in parts_may_include`);
     }
   });
 }
 
-/**
- * Tool time by the pipeline's class of call. Each number is known: a list that misses some
- * sessions' calls says so as a whole in `tools_unknown`, and a class not listed has 0 ms.
- */
-const toolsSchema = z.array(z.strictObject({ class: name, ms: milliseconds, starts: count }));
-
 /** An R6 state's time by its raw name, as the pipeline writes it. */
 const statesSchema = z.record(name, milliseconds);
 
+/**
+ * A session row. `hours` counts its published session-hour rows that intersect the window; a tied
+ * session with no publication has null `hours`, and its call counts are not known.
+ */
 const sessionSchema = withReasons(
   z.strictObject({
     host: name,
@@ -129,20 +170,32 @@ const sessionSchema = withReasons(
     issue_key: name.nullable(),
     started_at: timestampSchema,
     ended_at: timestampSchema.nullable(),
-    hours: count,
+    hours: count.nullable(),
+    hours_unknown: reason,
     open_ms: milliseconds.nullable(),
     open_ms_unknown: reason,
     parts: partsSchema,
-    parts_unknown: partsUnknownSchema,
+    parts_unknown: partReasonsSchema,
+    parts_may_include: partReasonsSchema,
     states: statesSchema,
     tools: toolsSchema,
-    model_calls: count,
+    tools_unknown: reason,
+    tools_work_unknown: reason,
+    model_calls: count.nullable(),
+    calls_unknown: reason,
     usd: dollars.nullable(),
     usd_unknown: reason,
-    unpriced: count,
+    unpriced: count.nullable(),
   }),
   [
+    { reason: "hours_unknown", numbers: ["hours"], exactly: true },
     { reason: "open_ms_unknown", numbers: ["open_ms"] },
+    {
+      reason: "calls_unknown",
+      numbers: ["model_calls", "unpriced"],
+      together: true,
+      exactly: true,
+    },
     { reason: "usd_unknown", numbers: ["usd"] },
   ]
 );
@@ -151,50 +204,69 @@ const roleSchema = withReasons(
   z.strictObject({
     role: name,
     sessions: count,
+    /** Null when any tied session of the role has no publication (checked on the item). */
+    hours: count.nullable(),
+    hours_unknown: reason,
     parts: partsSchema,
-    parts_unknown: partsUnknownSchema,
+    parts_unknown: partReasonsSchema,
+    parts_may_include: partReasonsSchema,
     states: statesSchema,
     tools: toolsSchema,
     tools_unknown: reason,
-    model_calls: count,
+    tools_work_unknown: reason,
+    model_calls: count.nullable(),
+    calls_unknown: reason,
     usd: dollars.nullable(),
     usd_unknown: reason,
-    unpriced: count,
+    unpriced: count.nullable(),
     /** Known: a failed read of the sessions gives no roles, so this count has no reason member. */
     unmeasured: count,
     /** The 8 sessions of the role with the most `parts.work`, most first, then by `session_id`. */
     top: z.array(sessionSchema).max(8),
   }),
-  [{ reason: "usd_unknown", numbers: ["usd"] }]
+  [
+    { reason: "hours_unknown", numbers: ["hours"], exactly: true },
+    {
+      reason: "calls_unknown",
+      numbers: ["model_calls", "unpriced"],
+      together: true,
+      exactly: true,
+    },
+    { reason: "usd_unknown", numbers: ["usd"] },
+  ]
 );
 
 const deliveredKind = z.enum(["proof", "proof_change", "other", "unknown"]);
-/** The changed files of a change; null where the facts give none, as for an `unknown` kind. */
-const changedPaths = z.array(name).nullable();
+/**
+ * The changed files of a change. A file's `reason` is null when the proof rule read it, and names
+ * why the rule could not. A merge whose comparison is unavailable lists no file.
+ */
+const changedPaths = z.array(z.strictObject({ path: name, reason }));
 
 /**
  * One grade row of a measure. Its build counts and points are the run's checked counts, known only
- * when their evidence is `ok`; `totals` are the denominators. A count that is not known is null,
- * with the row's `reason`.
+ * when their evidence is `ok`, and a null count needs the run's `reason`. Its other fields,
+ * `totals` (the denominators) among them, are as the scoped reader returns them: the producer sends
+ * null where a field does not apply, and that null needs no reason.
  */
 const gradeRunSchema = withReasons(
   z.strictObject({
     /** `repository_id` and `repo` are shown for audit only. */
-    repository_id: z.int().positive(),
-    repo: name,
-    branch: name,
-    commit: name,
-    release_slug: name,
-    release_commit: name,
+    repository_id: z.int().positive().nullable(),
+    repo: name.nullable(),
+    branch: name.nullable(),
+    commit: name.nullable(),
+    release_slug: name.nullable(),
+    release_commit: name.nullable(),
     /** The workflow run, not the experiment. */
-    run_id: z.int().positive(),
-    run_attempt: z.int().positive(),
-    pushed_at: timestampSchema,
-    graded_at: timestampSchema,
-    loaded_at: timestampSchema,
-    state: name,
+    run_id: z.int().positive().nullable(),
+    run_attempt: z.int().positive().nullable(),
+    pushed_at: timestampSchema.nullable(),
+    graded_at: timestampSchema.nullable(),
+    loaded_at: timestampSchema.nullable(),
+    state: name.nullable(),
     reason,
-    decision_url: name,
+    decision_url: name.nullable(),
     build_functions: count.nullable(),
     build_proofs: count.nullable(),
     build_links: count.nullable(),
@@ -207,20 +279,14 @@ const gradeRunSchema = withReasons(
     }),
   }),
   [{ reason: "reason", numbers: ["build_functions", "build_proofs", "build_links", "points"] }]
-).superRefine((run, ctx) => {
-  const nulls = Object.entries(run.totals).filter(([, total]) => total === null);
-  if (nulls.length > 0 && run.reason === null)
-    ctx.addIssue({
-      code: "custom",
-      path: ["reason"],
-      message: `reason must give the reason for the null totals ${nulls.map(([key]) => key).join(", ")}`,
-    });
-});
+);
 
 /**
  * One measure of the grades; no number is summed across measures. `runs` is an empty list only
  * when a complete listing covers every source of the window: otherwise it is null, and so is
  * `added`. `before` is the measure's newest `graded` run in the seven days before the window.
+ * `added` runs from its first endpoint, `before` or else the window's oldest `graded` run, to the
+ * window's newest `graded` run.
  */
 const gradeMeasureSchema = withReasons(
   z.strictObject({
@@ -238,8 +304,9 @@ const gradeMeasureSchema = withReasons(
     runs: z.array(gradeRunSchema).nullable(),
     added: z
       .strictObject({
-        build_functions: z.int(),
-        points: z.int(),
+        /** Each count is null on its own when it is null at either endpoint. */
+        build_functions: z.int().nullable(),
+        points: z.int().nullable(),
         from: timestampSchema,
         through: timestampSchema,
         covers_window: z.boolean(),
@@ -249,18 +316,25 @@ const gradeMeasureSchema = withReasons(
   }),
   [{ reason: "reason", numbers: ["before", "runs", "added"] }]
 ).superRefine((measure, ctx) => {
-  if (measure.runs === null && measure.added !== null)
-    ctx.addIssue({
-      code: "custom",
-      path: ["added"],
-      message: "added is null while runs is not known",
-    });
-  if (measure.before !== null && measure.before.state !== "graded")
-    ctx.addIssue({
-      code: "custom",
-      path: ["before", "state"],
-      message: "before is a graded run",
-    });
+  const refuse = (path: string[], message: string) =>
+    ctx.addIssue({ code: "custom", path, message });
+  const { before, runs, added } = measure;
+  if (before !== null && before.state !== "graded")
+    refuse(["before", "state"], "before is a graded run");
+  if (added === null) return;
+  const graded = runs?.filter((run) => run.state === "graded").length ?? 0;
+  if (runs === null) refuse(["added"], "added is null while runs is not known");
+  else if (graded === 0) refuse(["added"], "added is null while the window has no graded run");
+  else if (before === null && graded < 2)
+    refuse(["added"], "added is null with no before and fewer than two graded runs in the window");
+  if (added.covers_window !== (before !== null))
+    refuse(["added", "covers_window"], "covers_window is true exactly when before is an endpoint");
+  for (const field of ["build_functions", "points"] as const)
+    if (
+      added[field] === null &&
+      !new RegExp(`(^|[^A-Za-z0-9_])${field}($|[^A-Za-z0-9_])`).test(measure.reason ?? "")
+    )
+      refuse(["reason"], `reason must name ${field}, which added sends as null`);
 });
 
 /** LINUX-3995's MLflow metrics of an experiment, in the order the run records them. */
@@ -280,20 +354,47 @@ const readingValues = z.strictObject(
   >
 );
 
-/** When a source was read, the newest publication read for the window, and why it is behind. */
-const sourceSchema = z.strictObject({
-  observed_at: timestampSchema.nullable(),
-  version: z.string().min(1).nullable(),
-  reason,
-});
+/**
+ * When a source was read, the newest publication read for the window, and that publication's
+ * time. A page shows a source's age from `published_at`, so a null one needs the source's reason.
+ */
+const sourceSchema = withReasons(
+  z.strictObject({
+    observed_at: timestampSchema.nullable(),
+    version: z.string().min(1).nullable(),
+    published_at: timestampSchema.nullable(),
+    reason,
+  }),
+  [{ reason: "reason", numbers: ["published_at"] }]
+);
 
-const sourcesSchema = z.strictObject({
-  sessions: sourceSchema,
-  calls: sourceSchema,
-  merges: sourceSchema,
-  grades: sourceSchema,
-  record: sourceSchema,
-});
+/**
+ * Each source but the merge facts names its publication by a time, and `published_at` is that
+ * instant; the merge facts' version is the store's opaque name, beside the publication's run time.
+ */
+const sourcesSchema = z
+  .strictObject({
+    sessions: sourceSchema,
+    calls: sourceSchema,
+    merges: sourceSchema,
+    grades: sourceSchema,
+    record: sourceSchema,
+  })
+  .superRefine((sources, ctx) => {
+    for (const source of ["sessions", "calls", "grades", "record"] as const) {
+      const { version, published_at } = sources[source];
+      const same =
+        version === null
+          ? published_at === null
+          : published_at !== null && Date.parse(version) === Date.parse(published_at);
+      if (!same)
+        ctx.addIssue({
+          code: "custom",
+          path: [source, "published_at"],
+          message: `published_at is the instant of ${source}'s version`,
+        });
+    }
+  });
 
 const itemMembers = z.strictObject({
   experiment: experimentIdSchema,
@@ -302,17 +403,20 @@ const itemMembers = z.strictObject({
   window: windowSchema,
   total: withReasons(
     z.strictObject({
-      sessions: count.nullable(),
+      /** Never 0: a read that returns no eligible tie gives null, with the reason. */
+      sessions: z.int().positive().nullable(),
       sessions_unknown: reason,
       hours: count.nullable(),
       hours_unknown: reason,
       open_ms: milliseconds.nullable(),
       open_ms_unknown: reason,
       parts: partsSchema,
-      parts_unknown: partsUnknownSchema,
+      parts_unknown: partReasonsSchema,
+      parts_may_include: partReasonsSchema,
       unmeasured: count.nullable(),
       tools: toolsSchema,
       tools_unknown: reason,
+      tools_work_unknown: reason,
     }),
     [
       { reason: "sessions_unknown", numbers: ["sessions", "unmeasured"], together: true },
@@ -345,6 +449,7 @@ const itemMembers = z.strictObject({
       usd_unknown: reason,
       tools: toolsSchema,
       tools_unknown: reason,
+      tools_work_unknown: reason,
     }),
     [
       { reason: "sessions_unknown", numbers: ["sessions"] },
@@ -443,8 +548,9 @@ const itemMembers = z.strictObject({
     reason,
   }),
   /**
-   * The experiment's own MLflow record (plan T2b); unknown is `readings: []` with a reason. Null
-   * where the server has no MLflow access configured, with the reason in `sources.record`.
+   * The experiment's own MLflow record (plan T2b); unknown is `readings: []` with a reason, and no
+   * reading in the window makes it unknown. Null where the server has no MLflow access configured,
+   * with the reason in `sources.record`.
    */
   record: z
     .strictObject({
@@ -456,6 +562,14 @@ const itemMembers = z.strictObject({
         z.strictObject({ at: timestampSchema, step: z.int(), values: readingValues })
       ),
       reason,
+    })
+    .superRefine((record, ctx) => {
+      if ((record.readings.length === 0) !== (record.reason !== null))
+        ctx.addIssue({
+          code: "custom",
+          path: ["reason"],
+          message: "the record is unknown, with a reason, exactly when it has no reading",
+        });
     })
     .nullable(),
   sources: sourcesSchema,
@@ -470,13 +584,34 @@ export const experimentItemSchema = itemMembers
   .superRefine((item, ctx) => {
     const refuse = (path: (string | number)[], message: string) =>
       ctx.addIssue({ code: "custom", path, message });
-    // A failed read of the sessions gives no roles.
+    // A failed read of the sessions, or one with no eligible tie, gives no roles and no hours.
     if (item.total.sessions === null && item.roles.length > 0)
       refuse(["roles"], "roles is empty while total.sessions is not known");
+    if (item.total.sessions === null && item.total.hours !== null)
+      refuse(["total", "hours"], "total.hours is null while total.sessions is");
+    // A role's hours are not known while one of its tied sessions has no published hour.
+    for (const [index, role] of item.roles.entries()) {
+      const rows = [...role.top, ...(item.sessions ?? []).filter((row) => row.role === role.role)];
+      if (role.hours !== null && rows.some((row) => row.hours === null))
+        refuse(["roles", index, "hours"], `a session of ${role.role} has no published hour`);
+    }
     if (item.total.parts.work === null && item.per_proof.work_ms !== null)
       refuse(["per_proof", "work_ms"], "per_proof.work_ms is null while total.parts.work is");
     if (item.cost.usd === null && item.per_proof.usd !== null)
       refuse(["per_proof", "usd"], "per_proof.usd is null while cost.usd is");
+    // The record's version is the time of its newest reading, and null while it is unknown.
+    const { record } = item;
+    const readings = record !== null && record.reason === null ? record.readings : [];
+    const newest = readings.reduce<string | null>(
+      (latest, reading) =>
+        latest === null || Date.parse(reading.at) > Date.parse(latest) ? reading.at : latest,
+      null
+    );
+    const { version } = item.sources.record;
+    if (newest === null && version !== null)
+      refuse(["sources", "record", "version"], "the record's version is null while it is unknown");
+    if (newest !== null && (version === null || Date.parse(version) !== Date.parse(newest)))
+      refuse(["sources", "record", "version"], "the record's version is its newest reading's time");
   })
   .meta({ description: rulesBeyondJsonSchema });
 
@@ -487,7 +622,8 @@ export const experimentCollectionSchema = listSchema(
       label: name,
       /** Null where the label names no experiment. */
       experiment: experimentIdSchema.nullable(),
-      sessions: count.nullable(),
+      /** Never 0: a label with no returned tie has a null count, with the reason. */
+      sessions: z.int().positive().nullable(),
       sessions_unknown: reason,
     }),
     [{ reason: "sessions_unknown", numbers: ["sessions"] }]
@@ -496,22 +632,57 @@ export const experimentCollectionSchema = listSchema(
   .safeExtend({ window: windowSchema })
   .meta({ description: rulesBeyondJsonSchema });
 
+/**
+ * The item route's numbers for one selection or period of its window. A null number keeps its
+ * reason in its `*_unknown` member, or for `proofs`, `work_ms` and `usd` in its `*_reason`. A
+ * `*_reason` also names a source read only to a time before the window's end, beside the number as
+ * read.
+ */
+const selectionNumbers = {
+  proofs: count.nullable(),
+  proofs_reason: reason,
+  work_ms: milliseconds.nullable(),
+  work_ms_reason: reason,
+  usd: dollars.nullable(),
+  usd_reason: reason,
+  open_ms: milliseconds.nullable(),
+  open_ms_unknown: reason,
+  open_ms_reason: reason,
+  parts: partsSchema,
+  parts_unknown: partReasonsSchema,
+  parts_reason: reason,
+  parts_may_include: partReasonsSchema,
+  tools: toolsSchema,
+  tools_unknown: reason,
+  tools_work_unknown: reason,
+  tools_reason: reason,
+  /** Each role's `parts.work`, and that part's reason in the role's `parts_unknown`. */
+  roles: z.array(
+    withReasons(
+      z.strictObject({ role: name, work_ms: milliseconds.nullable(), work_ms_reason: reason }),
+      [{ reason: "work_ms_reason", numbers: ["work_ms"], exactly: true }]
+    )
+  ),
+};
+const selectionReasons = [
+  { reason: "proofs_reason", numbers: ["proofs"] },
+  { reason: "work_ms_reason", numbers: ["work_ms"] },
+  { reason: "usd_reason", numbers: ["usd"] },
+  { reason: "open_ms_unknown", numbers: ["open_ms"] },
+] as const;
+
 const periodSchema = withReasons(
   z.strictObject({
     from: timestampSchema,
     to: timestampSchema,
-    proofs: count.nullable(),
-    work_ms: milliseconds.nullable(),
-    usd: dollars.nullable(),
-    /** The item route's `total` members of the same names, for the period's window. */
-    open_ms: milliseconds.nullable(),
-    open_ms_unknown: reason,
-    parts: partsSchema,
-    tools: toolsSchema,
-    tools_unknown: reason,
+    ...selectionNumbers,
+    sources: sourcesSchema,
   }),
-  [{ reason: "open_ms_unknown", numbers: ["open_ms"] }]
+  selectionReasons
 );
+
+/** A measure whose sample is the observed open session hours. */
+const timeSplitMeasure = `part_share:(${experimentParts.join("|")})|tool_share:.+|role_share:.+`;
 
 /**
  * A measure's name. Tool classes and roles are as the item route writes them, so the name is a
@@ -519,23 +690,38 @@ const periodSchema = withReasons(
  */
 const measureSchema = z
   .string()
-  .regex(
-    new RegExp(
-      `^(proofs_per_agent_hour|proofs_per_dollar|part_share:(${experimentParts.join("|")})|tool_share:.+|role_share:.+)$`
-    )
-  );
+  .regex(new RegExp(`^(proofs_per_agent_hour|proofs_per_dollar|${timeSplitMeasure})$`));
 
 const measureValues = {
   measure: measureSchema,
   baseline: z.number().nullable(),
+  baseline_reason: reason,
   compared: z.number().nullable(),
-  /** The compared value minus the baseline value. */
+  compared_reason: reason,
+  /** The compared value minus the baseline value; null when either is, whose reasons say why. */
   difference: z.number().nullable(),
   spread: z.number().nullable(),
+  spread_reason: reason,
 };
+const measureReasons = [
+  { reason: "baseline_reason", numbers: ["baseline"], exactly: true },
+  { reason: "compared_reason", numbers: ["compared"], exactly: true },
+  { reason: "spread_reason", numbers: ["spread"], exactly: true },
+] as const;
 
 const comparisonMembers = z.strictObject({
-  method: z.strictObject({ periods: count, smallest_proofs: count, rule: name }),
+  method: z.strictObject({
+    periods: z.literal(4),
+    /** A difference is `real` only when it is larger than `margin` times the spread. */
+    margin: z.number().nonnegative(),
+    smallest_proofs: count,
+    /** The fewest observed open session hours of each time-split measure; null where it has none. */
+    smallest_open_hours: z.record(
+      z.string().regex(new RegExp(`^(${timeSplitMeasure})$`)),
+      z.number().nonnegative().nullable()
+    ),
+    rule: name,
+  }),
   form: z.enum(["before_after", "two_selections"]),
   change_at: timestampSchema.nullable(),
   selections: z
@@ -545,34 +731,54 @@ const comparisonMembers = z.strictObject({
           experiment: name,
           from: timestampSchema,
           to: timestampSchema,
-          proofs: count.nullable(),
-          proofs_reason: reason,
-          work_ms: milliseconds.nullable(),
-          usd: dollars.nullable(),
+          ...selectionNumbers,
           periods: z.array(periodSchema).length(4),
           sources: sourcesSchema,
         }),
-        [{ reason: "proofs_reason", numbers: ["proofs"] }]
+        selectionReasons
       )
     )
     .length(2),
   measures: z.array(
-    z.union([
-      z.strictObject({
-        ...measureValues,
-        verdict: z.literal("not_verifiable"),
-        reason: name,
-      }),
-      z.strictObject({
-        ...measureValues,
-        verdict: z.enum(["real", "too_small_to_tell"]),
-        reason: z.null(),
-      }),
-    ])
+    z
+      .union([
+        withReasons(
+          z.strictObject({
+            ...measureValues,
+            verdict: z.literal("not_verifiable"),
+            reason: name,
+          }),
+          measureReasons
+        ),
+        withReasons(
+          z.strictObject({
+            ...measureValues,
+            verdict: z.enum(["real", "too_small_to_tell"]),
+            reason: z.null(),
+          }),
+          measureReasons
+        ),
+      ])
+      .superRefine((scored, ctx) => {
+        if ((scored.difference === null) !== (scored.baseline === null || scored.compared === null))
+          ctx.addIssue({
+            code: "custom",
+            path: ["difference"],
+            message: "difference is null exactly when baseline or compared is",
+          });
+      })
   ),
 });
 
 /** `GET /activity/experiment-comparison`; T3 owns the method that computes it. */
-export const experimentComparisonSchema = comparisonMembers.meta({
-  description: rulesBeyondJsonSchema,
-});
+export const experimentComparisonSchema = comparisonMembers
+  .superRefine((answer, ctx) => {
+    // A change date asks for one experiment before and after it; without one, two selections.
+    if ((answer.change_at !== null) !== (answer.form === "before_after"))
+      ctx.addIssue({
+        code: "custom",
+        path: ["form"],
+        message: "the form is before_after exactly when change_at is set",
+      });
+  })
+  .meta({ description: rulesBeyondJsonSchema });
