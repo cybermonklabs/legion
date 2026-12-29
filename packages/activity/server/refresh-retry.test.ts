@@ -7,6 +7,7 @@ import { createHandler } from "./http";
 import { openModel } from "./model";
 import { processRow } from "./process-row";
 import { startReadPool } from "./read-pool";
+import { serviceEnvironment } from "./service.fixture";
 import { createSources } from "./sources";
 import { createReader } from "./sources/store";
 import { storeAnswer, withReplicaFixture } from "./sources/store.fixture";
@@ -15,12 +16,6 @@ import * as timeline from "./surfaces/timeline";
 
 const temp = temporaryDirectories("activity-store-retry");
 const entries = temporaryDirectories("activity-store-retry-entry", { root: bunModuleRoot() });
-const {
-  TRANSCRIPT_STORE_URL: _deploymentStore,
-  TRANSCRIPT_STORE_TOKEN_FILE: _deploymentToken,
-  ...inherited
-} = process.env;
-
 // A store whose door refuses the refresh's first query, as during a replica restart, then answers
 // every query with no rows.
 function restartingStore() {
@@ -100,12 +95,11 @@ processRow(
     const store = restartingStore();
     const writer = Bun.spawn({
       cmd: [process.execPath, join(import.meta.dir, "index.ts"), "--refresh"],
-      env: {
-        ...inherited,
+      env: serviceEnvironment({
         ACTIVITY_DB_PATH: join(temp(), "model.sqlite"),
         ACTIVITY_TRANSCRIPT_STORE_URL: store.server.url.href,
         ACTIVITY_REFRESH_SECONDS: "3600",
-      },
+      }),
       stdout: "ignore",
       stderr: "pipe",
     });
@@ -159,11 +153,10 @@ const storeProbe = {
 await runService({ path: import.meta.path, surfaces: [storeProbe] });
 `
     );
-    const env = {
-      ...inherited,
+    const env = serviceEnvironment({
       ACTIVITY_DB_PATH: database,
       ACTIVITY_TRANSCRIPT_STORE_URL: store.url.href,
-    };
+    });
     const pool = await startReadPool({
       size: 1,
       spawn: (receive, lane) =>

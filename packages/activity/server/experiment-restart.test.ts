@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled, until } from "@legion/test-fixtures/wait";
 import { processRow } from "./process-row";
+import { serviceEnvironment } from "./service.fixture";
 import { createSources } from "./sources";
 import { createReader } from "./sources/store";
 import { storeAnswer, withReplicaFixture } from "./sources/store.fixture";
@@ -12,12 +13,6 @@ import { registerSurfaces } from "./surface-registry";
 import * as timeline from "./surfaces/timeline";
 
 const temp = temporaryDirectories("activity-experiment-restart");
-
-const {
-  TRANSCRIPT_STORE_URL: _deploymentStore,
-  TRANSCRIPT_STORE_TOKEN_FILE: _deploymentToken,
-  ...inherited
-} = process.env;
 
 const generationOf = (path: string) => {
   const db = new Database(path, { readonly: true });
@@ -79,13 +74,12 @@ processRow(
     const start = (path: string, root: string) =>
       Bun.spawn({
         cmd: [process.execPath, join(import.meta.dir, "index.ts"), "--refresh"],
-        env: {
-          ...inherited,
+        env: serviceEnvironment({
           ...legacy(root),
           ACTIVITY_DB_PATH: path,
           ACTIVITY_REFRESH_HOURS: "1",
           ACTIVITY_REFRESH_SECONDS: String(refreshSeconds),
-        },
+        }),
         stdout: "pipe",
         stderr: "ignore",
       });
