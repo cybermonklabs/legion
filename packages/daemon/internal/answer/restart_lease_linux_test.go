@@ -47,6 +47,12 @@ func TestAnswerStopsWhereAnotherProcessHoldsTheSessionsLease(t *testing.T) {
 	if reply.Fault != Lease || reply.Kind != NotAnswered || reply.Text != "" || !strings.Contains(reply.Detail, r.session) {
 		t.Errorf("reply = %+v; want the lease fault naming the session, and nothing to post", reply)
 	}
+	// The bound ends the wait only when Oh My Pi's words match SessionWaiting's.
+	// If this Oh My Pi says them differently, it stops on its own after 35 s
+	// with another detail, and the case fails here rather than reading slow.
+	if engaged := "waited " + r.engine.leaseWait.String() + " at start"; !strings.Contains(reply.Detail, engaged) {
+		t.Errorf("reply detail = %q; want %q: the engine's bound did not end Oh My Pi's wait for the lease", reply.Detail, engaged)
+	}
 	if got := len(r.stand.requests()) - before; got != 0 {
 		t.Errorf("the stand-in got %d model requests for the answer; want none", got)
 	}
