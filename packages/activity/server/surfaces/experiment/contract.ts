@@ -1,5 +1,6 @@
 import { z } from "zod";
-import { receiptSchema, timestampSchema, windowSchema } from "../../../shared/contract";
+import { receiptSchema, timestampSchema } from "../../../shared/contract";
+import { experimentWindowSchema } from "../../../shared/experiment-window";
 import { timePartsSchema } from "../../../shared/timeline";
 
 const count = z.int().nonnegative();
@@ -110,7 +111,7 @@ const gradeSchema = z.strictObject({
  * member outside `perProof`; this server always sends it.
  */
 export const experimentSchema = z.strictObject({
-  receipt: receiptSchema,
+  receipt: receiptSchema.safeExtend({ window: experimentWindowSchema }),
   /**
    * The experiment's CI grades, shown beside the merges, as the scoped grade read
    * `events.experiment_grade_facts_scoped(project, experiment_id, since, until)` will give them;
@@ -415,7 +416,7 @@ export const experimentListSchema = z.strictObject({
   total: count,
   limit: z.int().min(1).max(200),
   offset: count,
-  window: windowSchema,
+  window: experimentWindowSchema,
   /** The model generation to send on a continuation request. */
   generation: z.string().min(1),
 });

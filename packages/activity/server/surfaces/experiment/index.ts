@@ -1,19 +1,15 @@
+import { parseExperimentWindow } from "../../../shared/experiment-window";
 import { defineRoute, HttpError } from "../../http";
 import { identifier, param } from "../../pages";
-import { withSelection } from "../../selection";
 import type { StoreReader } from "../../sources/store";
 import type { SurfaceDependencies } from "../../surface-modules";
 import { experimentListSchema, experimentSchema } from "./contract";
 import { gradeMigrations } from "./grades";
 import { mergeFactsMigrations, mergeFactsRefresh } from "./merge-facts";
 import { experimentMessageMigrations, experimentMessageRefresh } from "./message-presence";
-import {
-  type ExperimentConfiguration,
-  readExperiment,
-  readExperimentList,
-  refuseWindow,
-} from "./read";
+import { type ExperimentConfiguration, readExperiment, readExperimentList } from "./read";
 import { refresh as costAndToolsRefresh, migrations as storageMigrations } from "./storage";
+import { withExperimentSelection } from "./window";
 
 export const migrations = [
   ...storageMigrations,
@@ -67,17 +63,20 @@ export function routes({ model }: SurfaceDependencies) {
       path: "/api/experiment",
       schema: experimentSchema,
       experiments: true,
+      fixedWindow: parseExperimentWindow,
       summary:
         "Read the selected experiments' delivered proofs, other merges, CI grades, agent time and model cost. The window includes its start and excludes its end, and spans at most 168 hours.",
       handle({ selection }) {
-        refuseWindow(selection.window);
-        return withSelection(model, selection, (read) => readExperiment(model.db, read, settings));
+        return withExperimentSelection(model, selection, (read) =>
+          readExperiment(model.db, read, settings)
+        );
       },
     }),
     defineRoute({
       path: "/api/experiment/list",
       schema: experimentListSchema,
       experiments: true,
+      fixedWindow: parseExperimentWindow,
       summary:
         "Read one page of the experiments with sessions in the selected window, most sessions first, then by ID, with the exact number of such experiments. The window includes its start and excludes its end, and spans at most 168 hours.",
       parameters: [
@@ -89,9 +88,8 @@ export function routes({ model }: SurfaceDependencies) {
         { name: "generation", description: "Require the named read model generation." },
       ],
       handle({ selection, url }) {
-        refuseWindow(selection.window);
         const page = { limit: pageNumber(url, "limit"), offset: pageNumber(url, "offset") };
-        return withSelection(
+        return withExperimentSelection(
           model,
           selection,
           (read) => readExperimentList(model.db, read, page),

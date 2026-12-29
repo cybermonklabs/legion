@@ -1,5 +1,5 @@
 import type { Database } from "bun:sqlite";
-import { type Coverage, type Selection, sessionsBeingAddedSource } from "../../../shared/contract";
+import { type Coverage, sessionsBeingAddedSource } from "../../../shared/contract";
 import { type TimeParts, workTimeParts } from "../../../shared/timeline";
 import { HttpError } from "../../http";
 import { type SurfacePreparation, surfacePreparation } from "../../model";
@@ -32,6 +32,7 @@ import { readGraded } from "./graded";
 import { readMerges, time } from "./merges";
 import { idleModelCostSql, messagesInWindowSql } from "./message-presence";
 import { experimentSurface, hourMs, timedCallsThrough } from "./storage";
+import type { ExperimentRead } from "./window";
 
 /** The Experiment surface's settings, each from its own variable; an empty variable is unset. */
 export interface ExperimentConfiguration {
@@ -67,13 +68,13 @@ export function costedHours(
   to: number,
   preparation: SurfacePreparation | null,
   unreadHosts: readonly string[],
-  timedThrough: number | null = null
+  timedThrough: number | null = null,
+  needsTimes = from % hourMs !== 0 || to % hourMs !== 0
 ): CostedHours {
   const observed = keptRead(preparation);
   if (preparation === null || observed === null) return { state: "notRead", hosts: [] };
   if (unreadHosts.length > 0) return { state: "notRead", hosts: unreadHosts };
-  if (timedThrough === null && (from % hourMs !== 0 || to % hourMs !== 0))
-    return { state: "notRead", hosts: [], needsTimes: true };
+  if (timedThrough === null && needsTimes) return { state: "notRead", hosts: [], needsTimes: true };
   const completeFrom = preparation.completeFrom ?? from;
   const coveredFrom =
     timedThrough === null ? Math.ceil(completeFrom / hourMs) * hourMs : completeFrom;
@@ -213,7 +214,7 @@ export function* readMissingCallGaps(db: Database, ids: string, bindings: Bindin
        FROM calls i
        WHERE (i.tools AND NOT i.modelBefore) OR (NOT i.tools AND NOT i.model)`
     )
-    .all(bindings)) {
+    .all({ fromTrimNs: 0, toTrimNs: 0, ...bindings })) {
     const gap = callGapKind(facts);
     if (gap !== null) yield { host, sessionId, role, gap };
   }
@@ -255,10 +256,24 @@ function costGap(
   return `this ${scope} has ${text}`;
 }
 
-function callsReadReason(costed: Exclude<CostedHours, { state: "costed" }>): string {
+function callCoverage(costed: Extract<CostedHours, { state: "partial" }>, read?: ExperimentRead) {
+  const exactFrom = read?.trims?.fromTrimNs && costed.from === read.from;
+  const exactTo = read?.trims?.toTrimNs && costed.through === read.to;
+  return {
+    from: exactFrom ? read.receipt.window.from : iso(costed.from),
+    through: exactTo ? read.receipt.window.to : iso(costed.through),
+  };
+}
+
+function callsReadReason(
+  costed: Exclude<CostedHours, { state: "costed" }>,
+  read?: ExperimentRead
+): string {
   if (costed.state === "partial") {
-    const bound = (at: number) => (at % 60_000 === 0 ? time(at) : iso(at));
-    return `Tool time and model cost are read only in part, from ${bound(costed.from)} to ${bound(costed.through)}, so they are not shown for this window.`;
+    const { from, through } = callCoverage(costed, read);
+    const bound = (at: number, exact: string) =>
+      at % 60_000 === 0 && exact === iso(at) ? time(at) : exact;
+    return `Tool time and model cost are read only in part, from ${bound(costed.from, from)} to ${bound(costed.through, through)}, so they are not shown for this window.`;
   }
   if (costed.needsTimes)
     return "The saved calls read has only whole-hour totals. It needs a refresh to give tool time and model cost for this window.";
@@ -300,17 +315,6 @@ export function perProofOf(
   };
 }
 
-/** The longest fixed window the Experiment routes read is 168 hours. */
-export function refuseWindow(window: Selection["window"]) {
-  if ("hours" in window) return;
-  if (Date.parse(window.to) - Date.parse(window.from) > 168 * hourMs)
-    throw new HttpError(
-      400,
-      "INVALID_QUERY",
-      `The Experiment routes read at most 168 hours, and ${window.from} to ${window.to} is longer.`
-    );
-}
-
 /**
  * The selected experiments' delivered proofs beside their agents' time. A session's role and
  * issue come from its Legion membership; a session with none keeps the role its transcript names.
@@ -318,7 +322,7 @@ export function refuseWindow(window: Selection["window"]) {
  */
 export function readExperiment(
   db: Database,
-  read: SelectionRead,
+  read: ExperimentRead,
   configuration: ExperimentConfiguration
 ): Experiment {
   const { scope } = read.receipt;
@@ -331,6 +335,8 @@ export function readExperiment(
     read.from,
     read.to
   );
+  const trims = read.trims ?? { fromTrimNs: 0, toTrimNs: 0 };
+  const callBindings = { ...bindings, ...trims };
   // The scoped sessions, each with its Legion role and issue, are built once into a temporary
   // table for every statement of this read; as a CTE, each statement derived them again (about
   // 90 ms each, ten times a read). `memberships` is keyed by issue, so one grouped pass over it
@@ -403,7 +409,8 @@ export function readExperiment(
       SELECT json_array(role, host, session_id, issue_key, title) AS rowKey, host, session_id, from_at, to_at
       FROM sessions
     )`,
-    bindings
+    bindings,
+    read.trims
   );
   type Row = {
     role: string;
@@ -474,8 +481,20 @@ export function readExperiment(
   }
   const unreadHosts = [...unread].sort();
   const timedThrough = timedCallsThrough(db, preparation?.generation);
-  const costed = costedHours(read.from, read.to, preparation, unreadHosts, timedThrough);
-  const callsRead = costedHours(read.from, read.to, preparation, [], timedThrough);
+  const needsTimes =
+    read.from % hourMs !== 0 ||
+    read.to % hourMs !== 0 ||
+    trims.fromTrimNs > 0 ||
+    trims.toTrimNs > 0;
+  const costed = costedHours(
+    read.from,
+    read.to,
+    preparation,
+    unreadHosts,
+    timedThrough,
+    needsTimes
+  );
+  const callsRead = costedHours(read.from, read.to, preparation, [], timedThrough, needsTimes);
   const classRows =
     costed.state === "costed"
       ? db
@@ -484,7 +503,7 @@ export function readExperiment(
              FROM ids i CROSS JOIN (${toolRowsSql("ids")}) t USING (host, session_id)
              GROUP BY i.role, t.class`
           )
-          .all(bindings)
+          .all(callBindings)
       : [];
   const costs = new Map<string, number>();
   // Each role's cost sums the same per-session cost as the total, with each session in the one
@@ -512,19 +531,19 @@ export function readExperiment(
          FROM ids i CROSS JOIN (${costRowsSql("$from", "ids")}) c USING (host, session_id)
          GROUP BY i.host, i.session_id, i.role`
       )
-      .all(bindings)) {
+      .all(callBindings)) {
       costs.set(`${row.host}\u0000${row.sessionId}`, row.usd);
       roleUsd.set(row.role, (roleUsd.get(row.role) ?? 0) + row.usd);
       if (row.unpriced > 0) addGap(row.host, row.sessionId, row.role, "unpriced", row.unpriced);
     }
     for (const { host, sessionId, role, gap } of readMissingCallGaps(db, ids, {
-      ...bindings,
+      ...callBindings,
       costFrom: read.from - hourMs,
     })) {
       addGap(host, sessionId, role, gap);
     }
   }
-  const globalRefusal = callsRead.state === "costed" ? null : callsReadReason(callsRead);
+  const globalRefusal = callsRead.state === "costed" ? null : callsReadReason(callsRead, read);
   const sessionCost = (host: string, sessionId: string): Total => {
     const key = `${host}\u0000${sessionId}`;
     const gap = gaps.get(key);
@@ -584,7 +603,8 @@ export function readExperiment(
     read.from,
     read.to,
     read.receipt.generation,
-    configuration.project
+    configuration.project,
+    read.from + Number(trims.fromTrimNs > 0)
   );
 
   const roleList = [...roles]
@@ -639,6 +659,7 @@ export function readExperiment(
         listed: JSON.stringify(listed.map((session) => [session.host, session.sessionId])),
         from: read.from,
         to: read.to,
+        ...trims,
       })) {
       const key = `${row.host}\u0000${row.sessionId}`;
       const list = byListed.get(key) ?? [];
@@ -670,9 +691,8 @@ export function readExperiment(
       : costed.state === "partial"
         ? {
             state: "partial",
-            from: iso(costed.from),
-            through: iso(costed.through),
-            reason: callsReadReason(costed),
+            ...callCoverage(costed, read),
+            reason: callsReadReason(costed, read),
           }
         : { state: "notRead", hosts: [...costed.hosts], reason: callsReadReason(costed) };
   const costReason = tools.state === "costed" ? costGap(totalGap, "window") : tools.reason;
@@ -696,7 +716,12 @@ export function readExperiment(
        WHERE m.host IS NULL AND t.host IN (SELECT value FROM json_each($hosts)) ${rest}`;
     const members =
       "WITH members AS (SELECT DISTINCT host, session_id FROM experiment_memberships)";
-    const outsideBindings = { hosts: JSON.stringify(hosts), from: read.from, to: read.to };
+    const outsideBindings = {
+      hosts: JSON.stringify(hosts),
+      from: read.from,
+      to: read.to,
+      ...trims,
+    };
     const spent = db
       .query<{ sessions: number; usd: number; unpriced: number; uncosted: number }, Bindings>(
         `${members}, spent AS (

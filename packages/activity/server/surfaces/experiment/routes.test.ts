@@ -1,7 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import { sessionsBeingAddedSource, workRemeasurementSource } from "../../../shared/contract";
+import { workTimeClassification } from "../../../shared/timeline";
 import { routeRunner } from "../../http";
 import type { Model } from "../../model";
+import { workHours } from "../../model/work-sums";
 import { experimentScopeSql, iso } from "../../selection";
 import type { SurfaceDependencies } from "../../surface-modules";
 import type { Experiment, ExperimentList } from "./contract";
@@ -83,16 +85,20 @@ describe("the Experiment routes' windows", () => {
     prepared(model, experimentSurface, "g", day.to);
     model.db.run("INSERT INTO experiment_call_snapshot VALUES ('g', ?)", [day.to]);
     mergesRead(model);
-    const points = [[999, 3], [1000, 7], [1001, 11]] as const;
+    const points = [
+      [999, 3],
+      [1000, 7],
+      [1001, 11],
+    ] as const;
     model.db.run("INSERT INTO experiment_cost_points VALUES (?, ?, ?, ?)", [
       ...measured,
       day.from,
       JSON.stringify(points),
     ]);
-    model.db.run("INSERT INTO experiment_tool_slices VALUES (?, ?, ?, 'shell', '[[1000,1002,1]]')", [
-      ...measured,
-      day.from,
-    ]);
+    model.db.run(
+      "INSERT INTO experiment_tool_slices VALUES (?, ?, ?, 'shell', '[[1000,1002,1]]')",
+      [...measured, day.from]
+    );
     for (const [millisecond] of points) proofMerged(model, millisecond, day.from + millisecond);
     const fromNs = 999_750_000n;
     const toNs = 1_000_250_000n;
@@ -118,6 +124,133 @@ describe("the Experiment routes' windows", () => {
     });
   });
 
+  test("a nanosecond inside the first and last hours selects their timed rows", async () => {
+    using model = experimentModel();
+    const { db } = model;
+    db.run("DELETE FROM experiment_memberships WHERE session_id <> 'measured'");
+    prepared(model, experimentSurface, "g", day.to);
+    db.run("INSERT INTO experiment_call_snapshot VALUES ('g', ?)", [day.to]);
+    db.run("INSERT INTO experiment_cost_hours VALUES (?, ?, ?, 7, 1)", [...measured, day.from]);
+    db.run("INSERT INTO experiment_tool_hours VALUES (?, ?, ?, 'first', 1000, 1)", [
+      ...measured,
+      day.from,
+    ]);
+    db.run(
+      "INSERT INTO experiment_cost_points VALUES (?, ?, ?, '[[0,null],[1,7]]'), (?, ?, ?, '[[0,5]]')",
+      [...measured, day.from, ...measured, day.from + hour]
+    );
+    db.run(
+      "INSERT INTO experiment_tool_slices VALUES (?, ?, ?, 'first', '[[0,1000,1]]'), (?, ?, ?, 'last', '[[0,1,1]]')",
+      [...measured, day.from, ...measured, day.from + hour]
+    );
+    const result = await item(model, {
+      from: "2026-12-26T00:00:00.000000001Z",
+      to: "2026-12-26T01:00:00.000000001Z",
+    });
+    expect(result.status).toBe(200);
+    expect(result.body.cost).toMatchObject({ usd: 12, unpriced: 0 });
+    expect(result.body.tools).toEqual({
+      state: "costed",
+      classes: [
+        { class: "first", ms: 999.999999, calls: 0, byRole: { prover: 999.999999 } },
+        { class: "last", ms: 0.000001, calls: 1, byRole: { prover: 0.000001 } },
+      ],
+    });
+  });
+
+  test("partial call coverage names the exact requested bound where it is covered", async () => {
+    using model = experimentModel();
+    prepared(model, experimentSurface, "g", day.to);
+    model.db.run("INSERT INTO experiment_call_snapshot VALUES ('g', ?)", [day.from + 1_000]);
+    const from = "2026-12-26T00:00:00.99975Z";
+    const result = await item(model, { from, to: "2026-12-26T00:00:01.00025Z" });
+    expect(result.status).toBe(200);
+    expect(result.body.tools).toMatchObject({
+      state: "partial",
+      from,
+      through: "2026-12-26T00:00:01.000Z",
+      reason: expect.stringContaining(from),
+    });
+  });
+
+  test("an hourly-only cache cannot answer a window trimmed by a nanosecond", async () => {
+    using model = experimentModel();
+    prepared(model, experimentSurface, "g", day.to);
+    costHour(model, measured, day.from, 7);
+    toolHour(model, measured, day.from);
+    const to = "2026-12-26T01:00:00.000Z";
+    const whole = await item(model, { from: "2026-12-26T00:00:00.000Z", to });
+    const trimmed = await item(model, { from: "2026-12-26T00:00:00.000000001Z", to });
+    expect([
+      whole.status,
+      whole.body.tools.state,
+      trimmed.status,
+      trimmed.body.tools.state,
+    ]).toEqual([200, "costed", 200, "notRead"]);
+  });
+
+  test("narrowing the window preserves the original work states and tool classes", async () => {
+    using model = experimentModel();
+    const { db } = model;
+    db.run("DELETE FROM experiment_memberships WHERE session_id <> 'measured'");
+    db.run("DELETE FROM uncounted_work");
+    db.run("DELETE FROM work_hours");
+    prepared(model, experimentSurface, "g", day.to);
+    db.run("INSERT INTO experiment_call_snapshot VALUES ('g', ?)", [day.to]);
+    db.run("INSERT INTO experiment_cost_points VALUES (?, ?, ?, '[[800,3]]')", [
+      ...measured,
+      day.from,
+    ]);
+    for (const [from, to, state, tool] of [
+      [0, 600, "model", "build"],
+      [600, 1_200, "message_wait", "review"],
+    ] as const) {
+      for (const row of workHours([day.from + from], [day.from + to], day.from)) {
+        db.run("INSERT INTO work_hours VALUES (?, ?, ?, ?, ?, ?, ?, ?)", [
+          ...measured,
+          row.hour,
+          state,
+          workTimeClassification.classifierVersion,
+          row.ms,
+          row.slope,
+          row.edges,
+        ]);
+      }
+      db.run("INSERT INTO experiment_tool_slices VALUES (?, ?, ?, ?, ?)", [
+        ...measured,
+        day.from,
+        tool,
+        JSON.stringify([[from, to, 1]]),
+      ]);
+    }
+    const values = async (from: string, to: string) => {
+      const result = await item(model, { from, to });
+      expect(result.status).toBe(200);
+      const { total, tools } = result.body;
+      return {
+        work: total.parts?.work,
+        waiting: total.parts?.waiting,
+        tools:
+          tools.state === "costed"
+            ? tools.classes.map((row) => [row.class, row.ms, row.calls])
+            : tools,
+      };
+    };
+    const wide = await values("2026-12-26T00:00:00Z", "2026-12-26T00:00:01.200Z");
+    expect(wide).toEqual({
+      work: 600,
+      waiting: 600,
+      tools: [
+        ["build", 600, 1],
+        ["review", 600, 1],
+      ],
+    });
+    const narrow = await values("2026-12-26T00:00:00.700000001Z", "2026-12-26T00:00:00.950Z");
+    expect(narrow).toEqual({ work: 0, waiting: 250, tools: [["review", 249.999999, 0]] });
+    const belowHalfMs = await values("2026-12-26T00:00:00.700000001Z", "2026-12-26T00:00:00.7005Z");
+    expect(belowHalfMs).toEqual({ work: 0, waiting: 0, tools: [["review", 0.499999, 0]] });
+  });
+
   test.each(["item", "list"] as const)(
     "%s keeps a positive window wholly inside one millisecond",
     async (name) => {
@@ -135,8 +268,11 @@ describe("the Experiment routes' windows", () => {
     using model = experimentModel(eightDays);
     const week = { from: iso(day.to - 168 * hour), to: iso(day.to) };
     const longer = { from: iso(day.to - 169 * hour), to: iso(day.to) };
+    const overByOneNanosecond = { ...week, to: `${week.to.slice(0, -1)}000001Z` };
     for (const name of ["item", "list"] as const) {
       const refused = await routesByName[name](model, longer);
+      const exactRefusal = await routesByName[name](model, overByOneNanosecond);
+      expect([exactRefusal.status, exactRefusal.body.error?.code]).toEqual([400, "INVALID_QUERY"]);
       const read = await routesByName[name](model, week);
       expect({ name, refused: [refused.status, refused.body.error?.code] }).toEqual({
         name,

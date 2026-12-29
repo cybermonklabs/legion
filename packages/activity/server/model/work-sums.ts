@@ -199,8 +199,13 @@ function writeVarint(out: number[], value: number) {
   out.push(rest);
 }
 
-// Elapsed milliseconds from the start of the hour to `offset`, from one stored row.
-export function workWithin(slope: number, edges: Uint8Array | null, offset: number): number {
+// Elapsed time from the start of one stored hour, in the same units as `offset`.
+export function workWithin(
+  slope: number,
+  edges: Uint8Array | null,
+  offset: number,
+  unitsPerMs = 1
+): number {
   let elapsed = 0;
   let at = 0;
   let active = slope;
@@ -214,7 +219,7 @@ export function workWithin(slope: number, edges: Uint8Array | null, offset: numb
       delta += (byte & 0x7f) * scale;
       scale *= 0x80;
     } while (byte & 0x80);
-    const next = at + delta;
+    const next = at + delta * unitsPerMs;
     if (next >= offset) break;
     elapsed += active * (next - at);
     at = next;
@@ -510,32 +515,52 @@ export const measuredWorkPeriods = `${verifiedWorkCoverage},
     FROM work_islands GROUP BY rowKey, host, session_id, island
   )`;
 
-export const workHourRows = `, ${measuredWorkPeriods}
+const workRows = (wholeFrom: string, wholeTo: string) => `, ${measuredWorkPeriods}
   SELECT p.rowKey, w.state, w.classifier_tag AS tag, sum(w.ms) AS ms,
     NULL AS hour, NULL AS slope, NULL AS edges, NULL AS lo, NULL AS hi
   FROM work_measured p CROSS JOIN work_hours w ON w.host = p.host AND w.session_id = p.session_id
-    AND w.hour >= p.lo
-    AND w.hour <= p.hi - ${workHourMs}
+    AND w.hour >= ${wholeFrom}
+    AND w.hour <= ${wholeTo} - ${workHourMs}
   GROUP BY p.rowKey, w.state, w.classifier_tag
   UNION ALL
   SELECT p.rowKey, w.state, w.classifier_tag, w.ms, w.hour, w.slope, w.edges,
     max(p.lo, w.hour), min(p.hi, w.hour + ${workHourMs})
   FROM work_measured p CROSS JOIN work_hours w ON w.host = p.host AND w.session_id = p.session_id
     AND w.hour > p.lo - ${workHourMs} AND w.hour < p.hi
-    AND (w.hour < p.lo OR w.hour > p.hi - ${workHourMs})
+    AND (w.hour < ${wholeFrom} OR w.hour > ${wholeTo} - ${workHourMs})
 `;
 
-export function readWork(db: Database, base: string, bindings: Bindings): Work[] {
-  if (typeof bindings.from !== "number" || typeof bindings.to !== "number")
+export const workHourRows = workRows("p.lo", "p.hi");
+const trimmedWorkHourRows = workRows(
+  "(p.lo + (p.lo = $from AND $fromTrimNs > 0))",
+  "(p.hi - (p.hi = $to AND $toTrimNs > 0))"
+);
+
+export function readWork(
+  db: Database,
+  base: string,
+  bindings: Bindings,
+  trims?: { fromTrimNs: number; toTrimNs: number }
+): Work[] {
+  const { from, to } = bindings;
+  if (typeof from !== "number" || typeof to !== "number")
     throw new Error("A work read needs a numeric window.");
+  const unitsPerMs = trims === undefined ? 1 : 1_000_000;
+  const sql = base + (trims === undefined ? workHourRows : trimmedWorkHourRows);
   const totals = new Map<string, Work>();
-  for (const row of db.query<HourRow, Bindings>(base + workHourRows).all(bindings)) {
-    let ms = row.ms;
+  for (const row of db
+    .query<HourRow, Bindings>(sql)
+    .all(trims ? { ...bindings, ...trims } : bindings)) {
+    let ms = row.ms * unitsPerMs;
     if (row.hour !== null) {
       const slope = row.slope ?? 0;
+      const lo = row.lo ?? row.hour;
+      const hi = row.hi ?? row.hour;
+      const loOffset = (lo - row.hour) * unitsPerMs + (lo === from ? (trims?.fromTrimNs ?? 0) : 0);
+      const hiOffset = (hi - row.hour) * unitsPerMs - (hi === to ? (trims?.toTrimNs ?? 0) : 0);
       ms =
-        workWithin(slope, row.edges, (row.hi ?? row.hour) - row.hour) -
-        workWithin(slope, row.edges, (row.lo ?? row.hour) - row.hour);
+        workWithin(slope, row.edges, hiOffset, unitsPerMs) -
+        workWithin(slope, row.edges, loOffset, unitsPerMs);
     }
     const key = `${row.rowKey}\u0000${row.state}\u0000${row.tag}`;
     const total = totals.get(key);
@@ -549,7 +574,7 @@ export function readWork(db: Database, base: string, bindings: Bindings): Work[]
       });
   }
   const compare = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
-  return [...totals.values()]
+  const rows = [...totals.values()]
     .filter(({ ms }) => ms > 0)
     .sort(
       (a, b) =>
@@ -558,4 +583,5 @@ export function readWork(db: Database, base: string, bindings: Bindings): Work[]
         compare(a.state, b.state) ||
         compare(a.classifier ?? "", b.classifier ?? "")
     );
+  return trims ? rows.map((row) => ({ ...row, ms: row.ms / unitsPerMs })) : rows;
 }

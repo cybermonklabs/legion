@@ -579,7 +579,8 @@ export function readMerges(
   from: number,
   to: number,
   generation: string,
-  project: string | undefined
+  project: string | undefined,
+  firstPoint = from
 ): MergesRead {
   const chosen = experiments.map((id) => experimentIdOf(db, id));
   const ids = chosen.flatMap((choice) =>
@@ -665,7 +666,7 @@ export function readMerges(
   >();
   for (const { group, mergedAt } of revisions) {
     const { repositoryId, repo } = group[0];
-    const inWindow = mergedAt !== null && mergedAt >= from && mergedAt < to;
+    const inWindow = mergedAt !== null && mergedAt >= firstPoint && mergedAt < to;
     const candidates = new Set(
       group.flatMap(({ candidateNumbers }) => JSON.parse(candidateNumbers ?? "[]") as number[])
     );
@@ -710,7 +711,7 @@ export function readMerges(
     if (gap !== null) gaps[gap] += 1;
   };
   const pulls = revisions
-    .filter(({ mergedAt }) => mergedAt !== null && mergedAt >= from && mergedAt < to)
+    .filter(({ mergedAt }) => mergedAt !== null && mergedAt >= firstPoint && mergedAt < to)
     .map(({ group, number, mergedAt, matched }) => {
       const [fact] = group;
       const { kind, gap } = matched
@@ -743,7 +744,7 @@ export function readMerges(
     const times = new Set(group.map((each) => each.committedAt));
     const [committedAt] = times.size === 1 ? [...times] : [null];
     const at = committedAt ?? null;
-    if (at !== null && (at < from || at >= to)) continue;
+    if (at !== null && (at < firstPoint || at >= to)) continue;
     const own = group.flatMap((each) => files.get(factKey(each)) ?? []);
     const touches = own.some(touchesProof);
     if (group.every((each) => each.prState === "direct")) {

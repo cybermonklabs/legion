@@ -5,6 +5,7 @@ import {
   SelectionError,
   selectionFrom,
   selectionParameters,
+  type Window,
 } from "../shared/contract";
 
 export const callerHeader = "Tailscale-User-Login";
@@ -60,6 +61,7 @@ export type Route<T = unknown> = {
    * has workers, so a slow store cannot hold every worker. */
   readsStore?: true;
   usesSelection?: false;
+  fixedWindow?: (from: string, to: string) => Window;
   /** Error statuses this route returns beyond the ones every route can return, for OpenAPI. */
   failures?: Readonly<Record<number, string>>;
 };
@@ -351,7 +353,8 @@ export function routeRunner(routes: readonly Route[]): RouteRunner {
         }
         const selection = selectionFrom(
           route.usesSelection === false ? new URLSearchParams() : url.searchParams,
-          route.parameters
+          route.parameters,
+          route.fixedWindow
         );
         const value = await Promise.race([
           route.handle({ request, url, signal, caller, selection }),
