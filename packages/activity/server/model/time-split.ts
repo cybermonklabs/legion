@@ -593,9 +593,21 @@ function prStateGap(pr: number, facts: PullRequestFacts): PullRequestFacts["stat
   return stateGap;
 }
 
-const pullRequestTopic = /^github\.([a-z0-9-]+)\.([a-z0-9_.-]+)\.pr\.([\s\S]*)$/i;
-const pullRequestSelector =
-  /^([1-9][0-9]*)(?:\.(?:checks|merge_state|comment|review|mention))?(?:\.[*>])?$/;
+const rawDottedPullRequest = /^github\.([a-z0-9-]+)\.([a-z0-9_.-]+)\.pr(?:\.|$)/i;
+const pullRequestEvents = new Set(["checks", "comment", "mention", "merge_state", "review"]);
+const maxSubjectBytes = 4032;
+const maxMergeStateNumber = 2_147_483_647;
+const subjectSegment = (value: string) => value.replace(/[. \t\r\n*>]/g, "_");
+const foldTopicName = (value: string) => value.replace(/[A-Z]/g, (letter) => letter.toLowerCase());
+
+function couldNameTopicSegment(pattern: string, segment: string): boolean {
+  return (
+    pattern === "*" ||
+    pattern === ">" ||
+    pattern === "" ||
+    foldTopicName(pattern) === foldTopicName(segment)
+  );
+}
 type PullRequestTopic = number | "absent" | "corrupt" | undefined;
 
 class Session {
@@ -832,16 +844,51 @@ class Session {
   }
 
   private pullRequestOf(topic: string): PullRequestTopic {
-    const match = pullRequestTopic.exec(topic);
-    if (match === null) return undefined;
-    const repository = `${match[1]}/${match[2]}`.toLowerCase();
-    const assigned = this.input.repository.toLowerCase();
-    const encoded = assigned.replaceAll(".", "_");
-    if (repository !== assigned && repository !== encoded) return undefined;
-    const selector = pullRequestSelector.exec(match[3] ?? "");
-    const pr = Number(selector?.[1]);
-    if (!Number.isSafeInteger(pr)) return "corrupt";
-    return repository === encoded && match[2]?.includes("_") ? "absent" : pr;
+    const tokens = topic.split(".");
+    const [namespace, owner, repository, resource, number, event] = tokens;
+    const [assignedOwner, assignedRepo, extra] = this.input.repository.split("/");
+    if (namespace !== "github" || !assignedOwner || !assignedRepo || extra !== undefined)
+      return undefined;
+    const encodedOwner = subjectSegment(assignedOwner);
+    const encodedRepo = subjectSegment(assignedRepo);
+    if (
+      owner === undefined ||
+      repository === undefined ||
+      resource?.toLowerCase() !== "pr" ||
+      !couldNameTopicSegment(owner, encodedOwner) ||
+      !couldNameTopicSegment(repository, encodedRepo)
+    ) {
+      const raw = rawDottedPullRequest.exec(topic);
+      return raw?.[2]?.includes(".") &&
+        foldTopicName(`${raw[1]}/${raw[2]}`) === foldTopicName(this.input.repository)
+        ? "corrupt"
+        : undefined;
+    }
+    if (
+      resource !== "pr" ||
+      owner === "" ||
+      owner === ">" ||
+      repository === "" ||
+      repository === ">" ||
+      (owner !== "*" && owner !== encodedOwner) ||
+      (repository !== "*" && repository !== encodedRepo) ||
+      number === undefined ||
+      tokens.length > 6 ||
+      /[ \t\r\n]/.test(topic) ||
+      Buffer.byteLength(`notifications.${topic}`) > maxSubjectBytes
+    )
+      return "corrupt";
+    if (event !== undefined && event !== "*" && event !== ">" && !pullRequestEvents.has(event))
+      return "corrupt";
+    if (number === ">") return event === undefined ? "absent" : "corrupt";
+    if (number === "*") return "absent";
+    if (!/^[1-9][0-9]*$/.test(number)) return "corrupt";
+    const pr = Number(number);
+    if (!Number.isSafeInteger(pr) || (event === "merge_state" && pr > maxMergeStateNumber))
+      return "corrupt";
+    return owner === "*" || repository === "*" || owner.includes("_") || repository.includes("_")
+      ? "absent"
+      : pr;
   }
 
   private topic(topic: string, x: Ns, rule: "6" | "7", pr = this.pullRequestOf(topic)): Verdict {
@@ -854,8 +901,8 @@ class Session {
           topic,
           pr,
           pr === "absent"
-            ? "the encoded topic does not establish the pull request's repository"
-            : "the topic has no valid pull request number and event selector"
+            ? "the topic does not identify one pull request of the assigned repository"
+            : "the topic cannot select a supported pull request subject"
         )
       );
     return /^dispatch\.issue\.[^.]+\.[^.]+/.test(topic)

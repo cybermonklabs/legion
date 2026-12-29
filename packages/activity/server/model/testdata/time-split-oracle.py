@@ -63,6 +63,10 @@ DIRECT = {SUBSCRIBE, UNSUBSCRIBE, DECLARE}
 NAMES = re.compile(r'\b(?:envoy_(?:subscribe|unsubscribe|send|list|publish|unpublish|inbox|sessions|whoami|role_get|role_set)|declare_wait)\b')
 CLOCK = re.compile(r'(\d{4}-\d\d-\d\d)[Tt ](\d\d:\d\d:\d\d)(?:\.(\d{1,9}))?([Zz]|[+-]\d\d:\d\d)\Z')
 PR_EVENTS = {'comment', 'review', 'mention', 'checks', 'merge_state'}
+SUBJECT_SEGMENT = str.maketrans('. \t\r\n*>', '_______')
+ASCII_LOWER = str.maketrans('ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')
+MAX_SUBJECT_BYTES = 4032
+MAX_MERGE_STATE_NUMBER = 2**31 - 1
 EPOCH = datetime.datetime(1970, 1, 1)
 PHASE_OF_ROLE = {
     'planner': 'planning',
@@ -293,35 +297,57 @@ def exit_mark(row):
     return role in {'custom:legion-relaunch', 'custom:legion_relaunch'}
 
 
+def raw_dotted_repository(fields):
+    if len(fields) < 5 or not re.fullmatch(r'[A-Za-z0-9-]+', fields[1]):
+        return None
+    concrete = list(itertools.takewhile(lambda token: re.fullmatch(r'[A-Za-z0-9_-]*', token), fields))
+    for index in reversed(range(4, len(concrete))):
+        if concrete[index].lower() == 'pr':
+            return concrete[1] + '/' + '.'.join(concrete[2:index])
+    return None
+
+
+def pr_filter_matches(pattern, subject):
+    prefix = pattern[:-1] if pattern[-1] == '>' else pattern
+    size_matches = len(pattern) <= len(subject) if pattern[-1] == '>' else len(pattern) == len(subject)
+    return size_matches and all(p == '*' or p == s for p, s in zip(prefix, subject))
+
+
 def pr_topic(topic, repository):
-    fields = topic.split('.', 2)
-    if len(fields) != 3:
+    fields = topic.split('.')
+    if fields[0] != 'github' or repository.count('/') != 1:
         return None
-    prefix, owner, resource = fields
-    if prefix.lower() != 'github' or not re.fullmatch('[A-Za-z0-9-]+', owner):
+    assigned = repository.split('/')
+    if not all(assigned):
         return None
-    repository_token = re.match('[A-Za-z0-9_.-]*', resource)[0]
-    boundary = repository_token.lower().rfind('.pr.')
-    if boundary < 1:
-        return None
-    name = repository_token[:boundary].lower()
-    identity = f'{owner.lower()}/{name}'
-    assigned = repository.lower()
-    encoded = assigned.replace('.', '_')
-    if identity not in (assigned, encoded):
-        return None
-    fields = resource[boundary+len('.pr.'):].split('.')
-    if len(fields) > 1 and fields[-1] in ('*', '>'):
-        fields.pop()
-    number, *events = fields
-    if events and (len(events) != 1 or events[0] not in PR_EVENTS):
+    encoded = [part.translate(SUBJECT_SEGMENT) for part in assigned]
+    names = fields[1:3]
+    scoped = len(fields) >= 4 and fields[3].lower() == 'pr' and all(
+        pattern in ('', '*', '>') or pattern.translate(ASCII_LOWER) == identity.translate(ASCII_LOWER)
+        for pattern, identity in zip(names, encoded, strict=True)
+    )
+    if not scoped:
+        raw = raw_dotted_repository(fields)
+        return 'corrupt' if raw is not None and raw.translate(ASCII_LOWER) == repository.translate(ASCII_LOWER) else None
+    if (len(fields) < 5 or not all(fields) or '>' in fields[:-1]
+            or len(topic.encode('utf-8', errors='surrogatepass')) + len('notifications.') > MAX_SUBJECT_BYTES
+            or any(char in topic for char in ' \t\r\n')):
         return 'corrupt'
-    if not number.isascii() or not number.isdecimal() or number.startswith('0') or len(number) > 16:
+    number = fields[4]
+    pr = None
+    if number not in ('*', '>'):
+        if not re.fullmatch(r'[1-9][0-9]{0,15}', number) or int(number) >= 2**53:
+            return 'corrupt'
+        pr = int(number)
+    root = ('github', *encoded, 'pr', str(pr) if pr is not None else '1')
+    subjects = [root, *(root + (event,) for event in PR_EVENTS if (
+        event != 'merge_state' or pr is None or pr <= MAX_MERGE_STATE_NUMBER
+    ))]
+    if not any(pr_filter_matches(fields, subject) for subject in subjects):
         return 'corrupt'
-    pr = int(number)
-    if pr >= 2**53:
-        return 'corrupt'
-    return 'absent' if identity == encoded and '_' in name else pr
+    if pr is None or '*' in names or any('_' in part for part in encoded):
+        return 'absent'
+    return pr
 
 
 def pr_number(topic, repository):
@@ -1357,10 +1383,53 @@ def fixture_mismatches(case, record, mutate):
         yield from differences([member,rule,sources],observed,f'slice at {timestamp} ns')
 
 
+def topic_fixture_cases(corpus):
+    for ident, topic, expected, *overrides in corpus.get('topic_cases', []):
+        options = overrides[0] if overrides else {}
+        from_ms, to_ms = 0, 2000
+        start, end = '0', '2000000000'
+        queue = [{'pr': options.get('pr', 7), 'queue': [[from_ms, to_ms]]}]
+        if 'other_queue' in options:
+            queue.append(options['other_queue'])
+        for path, rule, label in (('direct', '6', 'intervals'), ('subscription', '7', 'envoyCalls')):
+            rows = {'repository': options.get('repository', 'example/project'), 'pullRequestSpans': queue}
+            key = topic.removeprefix('notifications.')
+            if path == 'direct':
+                rows['intervals'] = {**corpus['base']['intervals'], 'in_window': [
+                    ['message_wait', from_ms, to_ms, 'envoy', [['envoy', topic, '']]]
+                ]}
+                key = options.get('direct_key', key)
+            else:
+                rows['calls'] = [{'call_id': 'subscribe-0', 'newest': [
+                    'envoy_subscribe', from_ms, False, json.dumps({'topics': [topic]}), False
+                ]}]
+            member, rule, sources = {
+                'queue': ('merge_queue_wait', rule, []),
+                'ci': ('ci_wait', rule, []),
+                'dispatch': ('agent_wait', rule, []),
+                'idle': ('idle', '10', []),
+                'unknown': ('cause_unknown', '14', []),
+                'missing': ('cause_unknown', 'gap', [['pullRequests', 'pull request 8', 'absent']]),
+                'absent': ('cause_unknown', 'gap', [[label, key, 'absent']]),
+                'corrupt': ('cause_unknown', 'gap', [[label, key, 'corrupt']]),
+            }[expected]
+            if expected == 'unknown':
+                rows['kind'] = 'other'
+            if expected == 'ci':
+                rows['pullRequestSpans'] = [{'pr': 7, 'active': [[from_ms, to_ms]]}]
+                rows['ciRuns'] = [{'pull_request': 7, 'run_id': 'example-run', 'run_attempt': 1,
+                                   'from_ms': from_ms, 'to_ms': to_ms}]
+            missing = ['agent_wait', 'ci_wait', 'merge_queue_wait'] if sources else []
+            fields = {'sums_ns.merge_queue_wait': '0', f'sums_ns.{member}': end,
+                      'slices': [[start, end, member, 'waiting', rule, sources, missing, [], [], []]]}
+            yield {'id': f'{ident}-{path}', 'rows': rows, 'fields': fields,
+                   'points': [[ns, member, rule, sources] for ns in (start, '1999999999')]}
+
+
 def check(args):
     verify_imports()
     corpus = json_doc(args.cases)
-    cases = corpus['cases']
+    cases = [*corpus['cases'], *topic_fixture_cases(corpus)]
     demand(cases and len({case['id'] for case in cases})==len(cases),'fixture IDs are absent or duplicated')
     failed = 0
     for case in cases:

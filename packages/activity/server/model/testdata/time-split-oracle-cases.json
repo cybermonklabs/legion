@@ -634,11 +634,35 @@
         "pullRequestSpans": [{ "pr": 7, "queue": [[0, 1250]] }]
       },
       "points": [
-        ["0", "merge_queue_wait", "6", []],
-        ["1249999999", "merge_queue_wait", "6", []],
-        ["1250000000", "cause_unknown", "gap", [["pullRequests", "pull request 7", "absent"]]]
+        [
+          "0",
+          "cause_unknown",
+          "gap",
+          [["intervals", "github.example.project.v2.pr.7.>", "corrupt"]]
+        ],
+        [
+          "1249999999",
+          "cause_unknown",
+          "gap",
+          [["intervals", "github.example.project.v2.pr.7.>", "corrupt"]]
+        ],
+        [
+          "1250000000",
+          "cause_unknown",
+          "gap",
+          [["intervals", "github.example.project.v2.pr.7.>", "corrupt"]]
+        ],
+        [
+          "1999999999",
+          "cause_unknown",
+          "gap",
+          [["intervals", "github.example.project.v2.pr.7.>", "corrupt"]]
+        ]
       ],
-      "fields": { "sums_ns.merge_queue_wait": "1250000000", "sums_ns.cause_unknown": "750000000" }
+      "fields": {
+        "sums_ns.merge_queue_wait": "0",
+        "sums_ns.cause_unknown": "2000000000"
+      }
     },
     {
       "id": "C-REF8-foreign-repository-with-pull-request-marker-in-name",
@@ -684,11 +708,35 @@
         "pullRequestSpans": [{ "pr": 8, "queue": [[0, 1250]] }]
       },
       "points": [
-        ["0", "merge_queue_wait", "6", []],
-        ["1249999999", "merge_queue_wait", "6", []],
-        ["1250000000", "cause_unknown", "gap", [["pullRequests", "pull request 8", "absent"]]]
+        [
+          "0",
+          "cause_unknown",
+          "gap",
+          [["intervals", "github.example.project.v2.pr.7.pr.8.>", "corrupt"]]
+        ],
+        [
+          "1249999999",
+          "cause_unknown",
+          "gap",
+          [["intervals", "github.example.project.v2.pr.7.pr.8.>", "corrupt"]]
+        ],
+        [
+          "1250000000",
+          "cause_unknown",
+          "gap",
+          [["intervals", "github.example.project.v2.pr.7.pr.8.>", "corrupt"]]
+        ],
+        [
+          "1999999999",
+          "cause_unknown",
+          "gap",
+          [["intervals", "github.example.project.v2.pr.7.pr.8.>", "corrupt"]]
+        ]
       ],
-      "fields": { "sums_ns.merge_queue_wait": "1250000000", "sums_ns.cause_unknown": "750000000" }
+      "fields": {
+        "sums_ns.merge_queue_wait": "0",
+        "sums_ns.cause_unknown": "2000000000"
+      }
     },
     {
       "id": "C-REF10-subscription-to-event-subject-and-descendants",
@@ -708,8 +756,24 @@
         ],
         "pullRequestSpans": [{ "pr": 7, "queue": [[0, 2000]] }]
       },
-      "points": [["0", "merge_queue_wait", "7", []], ["1999999999", "merge_queue_wait", "7", []]],
-      "fields": { "sums_ns.merge_queue_wait": "2000000000" }
+      "points": [
+        [
+          "0",
+          "cause_unknown",
+          "gap",
+          [["envoyCalls", "github.example.project.v2.pr.7.checks.>", "corrupt"]]
+        ],
+        [
+          "1999999999",
+          "cause_unknown",
+          "gap",
+          [["envoyCalls", "github.example.project.v2.pr.7.checks.>", "corrupt"]]
+        ]
+      ],
+      "fields": {
+        "sums_ns.merge_queue_wait": "0",
+        "sums_ns.cause_unknown": "2000000000"
+      }
     },
     {
       "id": "C-REF11-underscore-topic-does-not-witness-a-dotted-name",
@@ -1087,6 +1151,403 @@
       "points": [
         ["0", "cause_unknown", "gap", [["legion", "Legion state event at 0 seq 1", "corrupt"]]]
       ]
+    },
+    {
+      "id": "F16-subscription",
+      "rows": {
+        "calls": [
+          {
+            "call_id": "subscribe-0",
+            "newest": [
+              "envoy_subscribe",
+              0,
+              false,
+              "{\"topics\":[\"github.example.project.pr.7.>\"]}",
+              false
+            ]
+          },
+          {
+            "call_id": "unsubscribe-1000",
+            "newest": [
+              "envoy_unsubscribe",
+              1000,
+              false,
+              "{\"topics\":[\"notifications.github.example.project.pr.7.>\"]}",
+              false
+            ]
+          }
+        ],
+        "pullRequestSpans": [
+          {
+            "pr": 7,
+            "queue": [[0, 2000]]
+          }
+        ]
+      },
+      "points": [
+        ["0", "merge_queue_wait", "7", []],
+        ["999999999", "merge_queue_wait", "7", []],
+        ["1000000000", "idle", "10", []],
+        ["1999999999", "idle", "10", []]
+      ],
+      "fields": {
+        "slices": [
+          ["0", "1000000000", "merge_queue_wait", "waiting", "7", [], [], [], [], []],
+          ["1000000000", "2000000000", "idle", "waiting", "10", [], [], [], [], []]
+        ],
+        "sums_ns.idle": "1000000000",
+        "sums_ns.merge_queue_wait": "1000000000"
+      }
+    },
+    {
+      "id": "F17-subscription",
+      "rows": {
+        "calls": [
+          {
+            "call_id": "subscribe-0",
+            "newest": [
+              "envoy_subscribe",
+              0,
+              false,
+              "{\"topics\":[\"notifications.github.example.project.pr.7.>\"]}",
+              false
+            ]
+          },
+          {
+            "call_id": "unsubscribe-1000",
+            "newest": [
+              "envoy_unsubscribe",
+              1000,
+              false,
+              "{\"topics\":[\"notifications.notifications.github.example.project.pr.7.>\"]}",
+              false
+            ]
+          }
+        ],
+        "pullRequestSpans": [
+          {
+            "pr": 7,
+            "queue": [[0, 2000]]
+          }
+        ]
+      },
+      "points": [["0", "merge_queue_wait", "7", []], ["1999999999", "merge_queue_wait", "7", []]],
+      "fields": {
+        "slices": [["0", "2000000000", "merge_queue_wait", "waiting", "7", [], [], [], [], []]],
+        "sums_ns.merge_queue_wait": "2000000000"
+      }
+    },
+    {
+      "id": "X01-subscription-close",
+      "rows": {
+        "calls": [
+          {
+            "call_id": "subscribe-0",
+            "newest": [
+              "envoy_subscribe",
+              0,
+              false,
+              "{\"topics\":[\"notifications.github.example.project.pr.7.checks\"]}",
+              false
+            ]
+          },
+          {
+            "call_id": "subscribe-1200",
+            "newest": [
+              "envoy_subscribe",
+              1200,
+              false,
+              "{\"topics\":[\"notifications.github.example.project.pr.7.checks.>\"]}",
+              false
+            ]
+          }
+        ],
+        "pullRequestSpans": [
+          {
+            "pr": 7,
+            "queue": [[0, 1000], [1500, 2000]],
+            "close_occurred_ats": [1000]
+          }
+        ]
+      },
+      "points": [
+        ["0", "merge_queue_wait", "7", []],
+        ["999999999", "merge_queue_wait", "7", []],
+        ["1000000000", "idle", "10", []],
+        ["1199999999", "idle", "10", []],
+        [
+          "1200000000",
+          "cause_unknown",
+          "gap",
+          [["envoyCalls", "github.example.project.pr.7.checks.>", "corrupt"]]
+        ],
+        [
+          "1999999999",
+          "cause_unknown",
+          "gap",
+          [["envoyCalls", "github.example.project.pr.7.checks.>", "corrupt"]]
+        ]
+      ],
+      "fields": {
+        "slices": [
+          ["0", "1000000000", "merge_queue_wait", "waiting", "7", [], [], [], [], []],
+          ["1000000000", "1200000000", "idle", "waiting", "10", [], [], [], [], []],
+          [
+            "1200000000",
+            "2000000000",
+            "cause_unknown",
+            "waiting",
+            "gap",
+            [["envoyCalls", "github.example.project.pr.7.checks.>", "corrupt"]],
+            ["agent_wait", "ci_wait", "merge_queue_wait"],
+            [],
+            [],
+            []
+          ]
+        ],
+        "sums_ns.cause_unknown": "800000000",
+        "sums_ns.idle": "200000000",
+        "sums_ns.merge_queue_wait": "1000000000"
+      }
     }
+  ],
+  "topic_cases": [
+    ["P01", "notifications.github.example.project.pr.7", "queue"],
+    ["P02", "notifications.github.example.project.pr.7.comment", "queue"],
+    ["P03", "notifications.github.example.project.pr.7.review", "queue"],
+    ["P04", "notifications.github.example.project.pr.7.mention", "queue"],
+    ["P05", "notifications.github.example.project.pr.7.checks", "queue"],
+    ["P06", "notifications.github.example.project.pr.7.merge_state", "queue"],
+    ["P07", "notifications.github.example.project.pr.7.*", "queue"],
+    ["P08", "notifications.github.example.project.pr.7.>", "queue"],
+    ["P09", "github.example.project.pr.7.>", "queue"],
+    [
+      "P10",
+      "notifications.github.Example.Project.pr.7.checks",
+      "queue",
+      { "repository": "Example/Project" }
+    ],
+    [
+      "P11",
+      "notifications.github.example.Project.pr.7.merge_state",
+      "queue",
+      { "repository": "example/Project" }
+    ],
+    [
+      "P12",
+      "notifications.github.example.project-v2.pr.7.>",
+      "queue",
+      { "repository": "example/project-v2" }
+    ],
+    ["P13", "notifications.github.Example.project.pr.7", "corrupt"],
+    ["P14", "notifications.github.example.Project.pr.7.merge_state", "corrupt"],
+    [
+      "P15",
+      "notifications.github.example.project.pr.7.*",
+      "corrupt",
+      { "repository": "Example/Project" }
+    ],
+    ["P16", "notifications.github.example.project.PR.7.checks", "corrupt"],
+    ["P17", "notifications.github.example.project.pr.7.Checks", "corrupt"],
+    [
+      "P18",
+      "notifications.github.example.project.pr.8.checks",
+      "queue",
+      { "pr": 8, "other_queue": { "pr": 7, "queue": [[0, 1000]] } }
+    ],
+    ["P19", "notifications.github.example.project.pr.8.checks", "missing"],
+    ["R01", "github.example.project.v2.pr.7", "corrupt", { "repository": "example/project.v2" }],
+    ["R02", "github.example.project.v2.pr.7.>", "corrupt", { "repository": "example/project.v2" }],
+    [
+      "R03",
+      "notifications.github.example.project.v2.pr.7.*",
+      "corrupt",
+      { "repository": "example/project.v2" }
+    ],
+    [
+      "R04",
+      "notifications.github.example.project.v2.pr.7.checks",
+      "corrupt",
+      { "repository": "example/project.v2" }
+    ],
+    [
+      "R05",
+      "notifications.github.example.project.v2.pr.7.checks.>",
+      "corrupt",
+      { "repository": "example/project.v2" }
+    ],
+    [
+      "R06",
+      "notifications.github.example.project.v2.pr.7.checks.*",
+      "corrupt",
+      { "repository": "example/project.v2" }
+    ],
+    [
+      "R07",
+      "github.example.project.v2.pr.7.pr.8.>",
+      "corrupt",
+      { "repository": "example/project.v2.pr.7", "pr": 8 }
+    ],
+    [
+      "R08",
+      "github.example.project.v2.pr.7.pr.8.>",
+      "idle",
+      { "repository": "example/project.v2" }
+    ],
+    [
+      "R09",
+      "notifications.github.example.project_v2.pr.7.checks",
+      "absent",
+      { "repository": "example/project.v2" }
+    ],
+    [
+      "R10",
+      "notifications.github.example.project_v2.pr.7.checks",
+      "absent",
+      { "repository": "example/project_v2" }
+    ],
+    [
+      "R11",
+      "notifications.github.example.project_v2.pr.7.>",
+      "absent",
+      { "repository": "example/project.v2" }
+    ],
+    [
+      "R12",
+      "notifications.github.example.project_v2.pr.7.>",
+      "absent",
+      { "repository": "example/project_v2" }
+    ],
+    [
+      "R13",
+      "notifications.github.example.project_v2_pr_7.pr.8.merge_state",
+      "absent",
+      { "repository": "example/project.v2.pr.7", "pr": 8 }
+    ],
+    [
+      "R14",
+      "notifications.github.example.project_v2.pr.7.checks.>",
+      "corrupt",
+      { "repository": "example/project_v2" }
+    ],
+    ["R15", "notifications.github.other.project.pr.7.>", "idle"],
+    ["R16", "notifications.github.example.other.pr.7.checks", "idle"],
+    ["R17", "notifications.github.example.project.v2.pr.7.>", "idle"],
+    [
+      "R18",
+      "notifications.github.example.project%2Ev2.pr.7.checks",
+      "idle",
+      { "repository": "example/project.v2" }
+    ],
+    [
+      "R19",
+      "notifications.github.example.project-\u212a.pr.7.>",
+      "idle",
+      { "repository": "example/project-k" }
+    ],
+    ["R20", "notifications.github.example.old-project.pr.7.merge_state", "idle"],
+    ["W01", "notifications.github.example.project.pr.*", "absent"],
+    ["W02", "notifications.github.example.project.pr.>", "absent"],
+    ["W03", "notifications.github.example.project.pr.*.checks", "absent"],
+    ["W04", "notifications.github.example.project.pr.*.merge_state", "absent"],
+    ["W05", "notifications.github.example.project.pr.*.*", "absent"],
+    ["W06", "notifications.github.example.project.pr.*.>", "absent"],
+    ["W07", "notifications.github.*.project.pr.7.checks", "absent"],
+    ["W08", "notifications.github.example.*.pr.7.>", "absent"],
+    ["W09", "notifications.github.*.*.pr.7.merge_state", "absent"],
+    ["W10", "notifications.github.*.*.pr.>.checks", "corrupt"],
+    ["W11", "notifications.github.example.project.*.7", "idle"],
+    ["W12", "notifications.github.example.project.*.7.checks", "idle"],
+    ["W13", "notifications.github.example.project.*.>", "idle"],
+    ["W14", "notifications.github.example.project.>", "idle"],
+    ["W15", "notifications.github.example.project.*", "idle"],
+    ["W16", "notifications.github.example.>", "idle"],
+    ["W17", "github.>", "idle"],
+    ["W18", "notifications.>", "idle"],
+    ["W19", ">", "idle"],
+    ["W20", "*", "idle"],
+    ["W21", "*.github.example.project.pr.7.checks", "idle"],
+    ["W22", "notifications.*.example.project.pr.7.checks", "idle"],
+    ["X01", "notifications.github.example.project.pr.7.checks.>", "corrupt"],
+    ["X02", "notifications.github.example.project.pr.7.checks.*", "corrupt"],
+    ["X03", "notifications.github.example.project.pr.7.comment.reply", "corrupt"],
+    ["X04", "notifications.github.example.project.pr.7.review.>", "corrupt"],
+    ["X05", "notifications.github.example.project.pr.7.mention.*", "corrupt"],
+    ["X06", "notifications.github.example.project.pr.7.merge_state.>", "corrupt"],
+    ["X07", "notifications.github.example.project.pr.7.8", "corrupt"],
+    ["X08", "notifications.github.example.project.pr.7.invented", "corrupt"],
+    ["X09", "notifications.github.example.project.pr.7.*.>", "corrupt"],
+    ["X10", "notifications.github.example.project.pr.*.*.>", "corrupt"],
+    ["X11", "notifications.github.example.project.pr.7.>.checks", "corrupt"],
+    ["X12", "notifications.github.example.project.pr.>.7", "corrupt"],
+    ["X13", "notifications.github.>.project.pr.7.checks", "corrupt"],
+    ["X14", "notifications.github.example.project.pr.7.*.pr.8", "corrupt"],
+    ["X15", "notifications.github.example.project.pr.checks.7", "corrupt"],
+    ["X16", "notifications.github.example.project.pr.7*", "corrupt"],
+    ["X17", "notifications.github.example.project.pr.7.checks>", "corrupt"],
+    ["X18", "notifications.github.example.project.pr.7.**", "corrupt"],
+    ["X19", "notifications.github.example.project.pr.7.>>", "corrupt"],
+    ["X20", "notifications.github.example.project.pr", "corrupt"],
+    ["X21", "notifications.github.example.project.pr.7.", "corrupt"],
+    ["X22", "notifications.github.example.project.pr..7.checks", "corrupt"],
+    ["X23", "notifications.github.example..pr.7.checks", "corrupt"],
+    ["X24", "notifications.github..project.pr.7.checks", "corrupt"],
+    [
+      "X25",
+      "notifications.github.example.project.pr.7. checks",
+      "corrupt",
+      { "direct_key": "github.example.project.pr.7." }
+    ],
+    ["X26", "notifications.github.example.project.pr.007", "corrupt"],
+    ["X27", "notifications.github.example.project.pr.0", "corrupt"],
+    ["X28", "notifications.github.example.project.pr.-7", "corrupt"],
+    ["X29", "notifications.github.example.project.pr.+7", "corrupt"],
+    ["X30", "notifications.github.example.project.pr.\uff17.checks", "corrupt"],
+    ["X31", "notifications.github.example.project.pr.7e0", "corrupt"],
+    [
+      "X32",
+      "notifications.github.example.project.pr.2147483647.merge_state",
+      "queue",
+      { "pr": 2147483647 }
+    ],
+    [
+      "X33",
+      "notifications.github.example.project.pr.2147483648.merge_state",
+      "corrupt",
+      { "pr": 2147483648 }
+    ],
+    ["X34", "notifications.github.example.project.pr.2147483648.>", "queue", { "pr": 2147483648 }],
+    [
+      "X35",
+      "notifications.github.example.project.pr.9007199254740991.checks",
+      "queue",
+      { "pr": 9007199254740991 }
+    ],
+    ["X36", "notifications.github.example.project.pr.9007199254740992.checks", "corrupt"],
+    [
+      "X37",
+      "notifications.github.example.project.pr.7.xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "corrupt"
+    ],
+    [
+      "X38",
+      "notifications.github.example.project.pr.7.xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "corrupt"
+    ],
+    ["F01", "notifications.notifications.github.example.project.pr.7.>", "idle"],
+    ["F02", "GitHub.example.project.pr.7.>", "idle"],
+    ["F03", "notifications.GitHub.example.project.pr.7.>", "idle"],
+    ["F04", "Notifications.github.example.project.pr.7.>", "idle"],
+    ["F05", ".notifications.github.example.project.pr.7.>", "idle"],
+    ["F06", "", "idle"],
+    ["F07", "notifications.github.example.project.issue.7.comment", "idle"],
+    ["F08", "notifications.github.example.project.mention", "idle"],
+    ["F09", "notifications.github.example.project.merge_group", "idle"],
+    ["F10", "notifications.github.example.project.ci.pull_request.enqueued", "idle"],
+    ["F11", "notifications.github.example.project.stream.7.updated", "idle"],
+    ["F12", "notifications.github.example.project.workflow.pr.completed", "idle"],
+    ["F13", "notifications.dispatch.issue.EXA.EXA-1006.>", "dispatch"],
+    ["F14", "notifications.github.other.project.pr.7.checks", "unknown"],
+    ["F15", "notifications.github.example.project.pr.7.checks", "ci"]
   ]
 }

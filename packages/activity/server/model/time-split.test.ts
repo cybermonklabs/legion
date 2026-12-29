@@ -163,11 +163,11 @@ function envoy(at: number, op: EnvoyCall["op"], topics: EnvoyCall["topics"]): En
   return { at, op, topics, callId: `${op}-${at}`, outcome: "ok" };
 }
 
-function recordedSubscription(at: number, topic: string) {
+function recordedSubscription(at: number, topic: string, operation: EnvoyCall["op"] = "subscribe") {
   return sessionCalls([
     {
-      call_id: `subscribe-${at}`,
-      newest: ["envoy_subscribe", at, false, JSON.stringify({ topics: [topic] }), false],
+      call_id: `${operation}-${at}`,
+      newest: [`envoy_${operation}`, at, false, JSON.stringify({ topics: [topic] }), false],
     },
   ]).envoyCalls;
 }
@@ -3150,14 +3150,12 @@ test("a foreign Envoy pull request topic cannot use queue evidence from the assi
   expect(foreign.sumsNs.merge_queue_wait).toBe(0n);
   expect(exactSlices(foreign)).toEqual([["idle", 0n, 2_000_000_000n]]);
   const assigned = read("example/project.v2.pr.7", 8);
-  expect(assigned.sumsNs.merge_queue_wait).toBe(1_250_000_000n);
-  expect(exactSlices(assigned)).toEqual([
-    ["merge_queue_wait", 0n, 1_250_000_000n],
-    ["cause_unknown", 1_250_000_000n, 2_000_000_000n],
-  ]);
+  expect(assigned.sumsNs.merge_queue_wait).toBe(0n);
+  expect(exactSlices(assigned)).toEqual([["cause_unknown", 0n, 2_000_000_000n]]);
+  expect(assigned.slices[0]?.sources).toEqual([source("intervals", target, "corrupt")]);
 });
 
-test("an Envoy pull request subscription keeps the event subject and trailing wildcard", () => {
+test("a raw dotted Envoy subscription to descendants of an event gives no queue credit", () => {
   const wait = iv("message_wait", 0, 2000);
   const split = splitSession(
     recoveryInput([wait], {
@@ -3167,8 +3165,10 @@ test("an Envoy pull request subscription keeps the event subject and trailing wi
     }),
     exact(0, 2000)
   );
-  expect(exactSlices(split)).toEqual([["merge_queue_wait", 0n, 2_000_000_000n]]);
-  expect(split.slices[0]?.ruleId).toBe("7");
+  expect(exactSlices(split)).toEqual([["cause_unknown", 0n, 2_000_000_000n]]);
+  expect(split.slices[0]?.sources).toEqual([
+    source("envoyCalls", "github.example.project.v2.pr.7.checks.>", "corrupt"),
+  ]);
 });
 
 test.each([
@@ -3243,6 +3243,322 @@ test("a confirmed Envoy subscription to a numeric suffix gives no queue credit",
   expect(split.sumsNs.merge_queue_wait).toBe(0n);
   expect(exactSlices(split)).toEqual([["cause_unknown", 0n, 2_000_000_000n]]);
   expect(split.slices[0]?.sources).toEqual([source("envoyCalls", topic, "corrupt")]);
+});
+
+type TopicCaseVerdict =
+  | "queue"
+  | "corrupt"
+  | "absent"
+  | "idle"
+  | "missing"
+  | "dispatch"
+  | "unknown"
+  | "ci";
+type TopicCase = [
+  id: string,
+  topic: string,
+  expected: TopicCaseVerdict,
+  repository?: string,
+  queuedPr?: number,
+];
+const topicCases: readonly TopicCase[] = [
+  ["P01", "notifications.github.example.project.pr.7", "queue"],
+  ["P02", "notifications.github.example.project.pr.7.comment", "queue"],
+  ["P03", "notifications.github.example.project.pr.7.review", "queue"],
+  ["P04", "notifications.github.example.project.pr.7.mention", "queue"],
+  ["P05", "notifications.github.example.project.pr.7.checks", "queue"],
+  ["P06", "notifications.github.example.project.pr.7.merge_state", "queue"],
+  ["P07", "notifications.github.example.project.pr.7.*", "queue"],
+  ["P08", "notifications.github.example.project.pr.7.>", "queue"],
+  ["P09", "github.example.project.pr.7.>", "queue"],
+  ["P10", "notifications.github.Example.Project.pr.7.checks", "queue", "Example/Project"],
+  ["P11", "notifications.github.example.Project.pr.7.merge_state", "queue", "example/Project"],
+  ["P12", "notifications.github.example.project-v2.pr.7.>", "queue", "example/project-v2"],
+  ["P13", "notifications.github.Example.project.pr.7", "corrupt"],
+  ["P14", "notifications.github.example.Project.pr.7.merge_state", "corrupt"],
+  ["P15", "notifications.github.example.project.pr.7.*", "corrupt", "Example/Project"],
+  ["P16", "notifications.github.example.project.PR.7.checks", "corrupt"],
+  ["P17", "notifications.github.example.project.pr.7.Checks", "corrupt"],
+  ["P18", "notifications.github.example.project.pr.8.checks", "queue", "example/project", 8],
+  ["P19", "notifications.github.example.project.pr.8.checks", "missing"],
+  ["R01", "github.example.project.v2.pr.7", "corrupt", "example/project.v2"],
+  ["R02", "github.example.project.v2.pr.7.>", "corrupt", "example/project.v2"],
+  ["R03", "notifications.github.example.project.v2.pr.7.*", "corrupt", "example/project.v2"],
+  ["R04", "notifications.github.example.project.v2.pr.7.checks", "corrupt", "example/project.v2"],
+  ["R05", "notifications.github.example.project.v2.pr.7.checks.>", "corrupt", "example/project.v2"],
+  ["R06", "notifications.github.example.project.v2.pr.7.checks.*", "corrupt", "example/project.v2"],
+  ["R07", "github.example.project.v2.pr.7.pr.8.>", "corrupt", "example/project.v2.pr.7", 8],
+  ["R08", "github.example.project.v2.pr.7.pr.8.>", "idle", "example/project.v2"],
+  ["R09", "notifications.github.example.project_v2.pr.7.checks", "absent", "example/project.v2"],
+  ["R10", "notifications.github.example.project_v2.pr.7.checks", "absent", "example/project_v2"],
+  ["R11", "notifications.github.example.project_v2.pr.7.>", "absent", "example/project.v2"],
+  ["R12", "notifications.github.example.project_v2.pr.7.>", "absent", "example/project_v2"],
+  [
+    "R13",
+    "notifications.github.example.project_v2_pr_7.pr.8.merge_state",
+    "absent",
+    "example/project.v2.pr.7",
+    8,
+  ],
+  ["R14", "notifications.github.example.project_v2.pr.7.checks.>", "corrupt", "example/project_v2"],
+  ["R15", "notifications.github.other.project.pr.7.>", "idle"],
+  ["R16", "notifications.github.example.other.pr.7.checks", "idle"],
+  ["R17", "notifications.github.example.project.v2.pr.7.>", "idle"],
+  ["R18", "notifications.github.example.project%2Ev2.pr.7.checks", "idle", "example/project.v2"],
+  ["R19", "notifications.github.example.project-\u212a.pr.7.>", "idle", "example/project-k"],
+  ["R20", "notifications.github.example.old-project.pr.7.merge_state", "idle"],
+  ["W01", "notifications.github.example.project.pr.*", "absent"],
+  ["W02", "notifications.github.example.project.pr.>", "absent"],
+  ["W03", "notifications.github.example.project.pr.*.checks", "absent"],
+  ["W04", "notifications.github.example.project.pr.*.merge_state", "absent"],
+  ["W05", "notifications.github.example.project.pr.*.*", "absent"],
+  ["W06", "notifications.github.example.project.pr.*.>", "absent"],
+  ["W07", "notifications.github.*.project.pr.7.checks", "absent"],
+  ["W08", "notifications.github.example.*.pr.7.>", "absent"],
+  ["W09", "notifications.github.*.*.pr.7.merge_state", "absent"],
+  ["W10", "notifications.github.*.*.pr.>.checks", "corrupt"],
+  ["W11", "notifications.github.example.project.*.7", "idle"],
+  ["W12", "notifications.github.example.project.*.7.checks", "idle"],
+  ["W13", "notifications.github.example.project.*.>", "idle"],
+  ["W14", "notifications.github.example.project.>", "idle"],
+  ["W15", "notifications.github.example.project.*", "idle"],
+  ["W16", "notifications.github.example.>", "idle"],
+  ["W17", "github.>", "idle"],
+  ["W18", "notifications.>", "idle"],
+  ["W19", ">", "idle"],
+  ["W20", "*", "idle"],
+  ["W21", "*.github.example.project.pr.7.checks", "idle"],
+  ["W22", "notifications.*.example.project.pr.7.checks", "idle"],
+  ["X01", "notifications.github.example.project.pr.7.checks.>", "corrupt"],
+  ["X02", "notifications.github.example.project.pr.7.checks.*", "corrupt"],
+  ["X03", "notifications.github.example.project.pr.7.comment.reply", "corrupt"],
+  ["X04", "notifications.github.example.project.pr.7.review.>", "corrupt"],
+  ["X05", "notifications.github.example.project.pr.7.mention.*", "corrupt"],
+  ["X06", "notifications.github.example.project.pr.7.merge_state.>", "corrupt"],
+  ["X07", "notifications.github.example.project.pr.7.8", "corrupt"],
+  ["X08", "notifications.github.example.project.pr.7.invented", "corrupt"],
+  ["X09", "notifications.github.example.project.pr.7.*.>", "corrupt"],
+  ["X10", "notifications.github.example.project.pr.*.*.>", "corrupt"],
+  ["X11", "notifications.github.example.project.pr.7.>.checks", "corrupt"],
+  ["X12", "notifications.github.example.project.pr.>.7", "corrupt"],
+  ["X13", "notifications.github.>.project.pr.7.checks", "corrupt"],
+  ["X14", "notifications.github.example.project.pr.7.*.pr.8", "corrupt"],
+  ["X15", "notifications.github.example.project.pr.checks.7", "corrupt"],
+  ["X16", "notifications.github.example.project.pr.7*", "corrupt"],
+  ["X17", "notifications.github.example.project.pr.7.checks>", "corrupt"],
+  ["X18", "notifications.github.example.project.pr.7.**", "corrupt"],
+  ["X19", "notifications.github.example.project.pr.7.>>", "corrupt"],
+  ["X20", "notifications.github.example.project.pr", "corrupt"],
+  ["X21", "notifications.github.example.project.pr.7.", "corrupt"],
+  ["X22", "notifications.github.example.project.pr..7.checks", "corrupt"],
+  ["X23", "notifications.github.example..pr.7.checks", "corrupt"],
+  ["X24", "notifications.github..project.pr.7.checks", "corrupt"],
+  ["X25", "notifications.github.example.project.pr.7. checks", "corrupt"],
+  ["X26", "notifications.github.example.project.pr.007", "corrupt"],
+  ["X27", "notifications.github.example.project.pr.0", "corrupt"],
+  ["X28", "notifications.github.example.project.pr.-7", "corrupt"],
+  ["X29", "notifications.github.example.project.pr.+7", "corrupt"],
+  ["X30", "notifications.github.example.project.pr.\uff17.checks", "corrupt"],
+  ["X31", "notifications.github.example.project.pr.7e0", "corrupt"],
+  [
+    "X32",
+    "notifications.github.example.project.pr.2147483647.merge_state",
+    "queue",
+    "example/project",
+    2147483647,
+  ],
+  [
+    "X33",
+    "notifications.github.example.project.pr.2147483648.merge_state",
+    "corrupt",
+    "example/project",
+    2147483648,
+  ],
+  [
+    "X34",
+    "notifications.github.example.project.pr.2147483648.>",
+    "queue",
+    "example/project",
+    2147483648,
+  ],
+  [
+    "X35",
+    "notifications.github.example.project.pr.9007199254740991.checks",
+    "queue",
+    "example/project",
+    9007199254740991,
+  ],
+  ["X36", "notifications.github.example.project.pr.9007199254740992.checks", "corrupt"],
+  ["X37", `notifications.github.example.project.pr.7.${"x".repeat(3990)}`, "corrupt"],
+  ["X38", `notifications.github.example.project.pr.7.${"x".repeat(3991)}`, "corrupt"],
+  ["F01", "notifications.notifications.github.example.project.pr.7.>", "idle"],
+  ["F02", "GitHub.example.project.pr.7.>", "idle"],
+  ["F03", "notifications.GitHub.example.project.pr.7.>", "idle"],
+  ["F04", "Notifications.github.example.project.pr.7.>", "idle"],
+  ["F05", ".notifications.github.example.project.pr.7.>", "idle"],
+  ["F06", "", "idle"],
+  ["F07", "notifications.github.example.project.issue.7.comment", "idle"],
+  ["F08", "notifications.github.example.project.mention", "idle"],
+  ["F09", "notifications.github.example.project.merge_group", "idle"],
+  ["F10", "notifications.github.example.project.ci.pull_request.enqueued", "idle"],
+  ["F11", "notifications.github.example.project.stream.7.updated", "idle"],
+  ["F12", "notifications.github.example.project.workflow.pr.completed", "idle"],
+  ["F13", "notifications.dispatch.issue.EXA.EXA-1006.>", "dispatch"],
+  ["F14", "notifications.github.other.project.pr.7.checks", "unknown"],
+  ["F15", "notifications.github.example.project.pr.7.checks", "ci"],
+];
+
+const topicIdle: LegionRecords = {
+  ...recoveryIdle,
+  issue: "EXAMPLE-1",
+  role: "builder",
+  lifecycle: [{ at: 0, kind: "launch" }],
+  claims: [{ at: 0, role: "builder", claim: "idle" }],
+  phases: [{ at: 0, phase: "reviewer" }],
+};
+
+const topicSlice = ({ member, startNs, endNs, ruleId, sources }: TimeSplit["slices"][number]) =>
+  [member, startNs, endNs, ruleId, sources] as const;
+
+for (const [id, topic, expected, repository = "example/project", pr = 7] of topicCases) {
+  for (const path of ["direct", "subscription"] as const) {
+    test(`PR topic ${id} ${path}`, () => {
+      const direct = path === "direct";
+      const envoyCalls = direct ? [] : recordedSubscription(0, topic);
+      if (!direct) expect(envoyCalls).toHaveLength(1);
+      const wait = iv("message_wait", 0, 2000, direct ? [["envoy", topic]] : []);
+      const full = { from: 0, to: 2000 };
+      const pullRequests = new Map([[pr, prFacts({ queue: [full] })]]);
+      if (id === "P18") pullRequests.set(7, prFacts({ queue: [{ from: 0, to: 1000 }] }));
+      if (expected === "ci") pullRequests.set(7, prFacts({ active: [full], ci: [full] }));
+      const split = splitSession(
+        recoveryInput([wait], {
+          kind: expected === "unknown" ? "other" : "worker",
+          legion: topicIdle,
+          repository,
+          pullRequests,
+          envoyCalls,
+        }),
+        exact(0, 2000)
+      );
+      const rule = direct ? "6" : "7";
+      const key =
+        direct && id === "X25"
+          ? "github.example.project.pr.7."
+          : topic.replace(/^notifications\./, "");
+      const verdicts = {
+        queue: ["merge_queue_wait", rule, []],
+        ci: ["ci_wait", rule, []],
+        dispatch: ["agent_wait", rule, []],
+        idle: ["idle", "10", []],
+        unknown: ["cause_unknown", "14", []],
+        missing: ["cause_unknown", "gap", [source("pullRequests", "pull request 8", "absent")]],
+        absent: [
+          "cause_unknown",
+          "gap",
+          [source(direct ? "intervals" : "envoyCalls", key, "absent")],
+        ],
+        corrupt: [
+          "cause_unknown",
+          "gap",
+          [source(direct ? "intervals" : "envoyCalls", key, "corrupt")],
+        ],
+      } as const;
+      const [member, ruleId, sources] = verdicts[expected];
+      expect(split.slices.map(topicSlice)).toEqual([[member, 0n, 2_000_000_000n, ruleId, sources]]);
+      expect(split.sumsNs.merge_queue_wait).toBe(expected === "queue" ? 2_000_000_000n : 0n);
+      expect(split.sumsNs[member]).toBe(2_000_000_000n);
+      if (expected === "absent")
+        expect(split.slices[0]?.reason).toMatch(/repository|identify one pull request/);
+      if (expected === "corrupt")
+        expect(split.slices[0]?.reason).toMatch(/pull request (number|subject)/);
+    });
+  }
+}
+
+test.each([
+  [
+    "F16",
+    "github.example.project.pr.7.>",
+    "notifications.github.example.project.pr.7.>",
+    1_000_000_000n,
+  ],
+  [
+    "F17",
+    "notifications.github.example.project.pr.7.>",
+    "notifications.notifications.github.example.project.pr.7.>",
+    2_000_000_000n,
+  ],
+] as const)("PR topic %s subscription", (_, subscribed, unsubscribed, queueEnd) => {
+  const envoyCalls = [
+    ...recordedSubscription(0, subscribed),
+    ...recordedSubscription(1000, unsubscribed, "unsubscribe"),
+  ];
+  expect(envoyCalls).toHaveLength(2);
+  const split = splitSession(
+    recoveryInput([iv("message_wait", 0, 2000)], {
+      kind: "worker",
+      legion: topicIdle,
+      repository: "example/project",
+      pullRequests: new Map([[7, prFacts({ queue: [{ from: 0, to: 2000 }] })]]),
+      envoyCalls,
+    }),
+    exact(0, 2000)
+  );
+  expect(split.slices.map(topicSlice)).toEqual(
+    queueEnd === 1_000_000_000n
+      ? [
+          ["merge_queue_wait", 0n, 1_000_000_000n, "7", []],
+          ["idle", 1_000_000_000n, 2_000_000_000n, "10", []],
+        ]
+      : [["merge_queue_wait", 0n, 2_000_000_000n, "7", []]]
+  );
+  expect(split.sumsNs.merge_queue_wait).toBe(queueEnd);
+  expect(split.sumsNs.idle).toBe(2_000_000_000n - queueEnd);
+});
+
+test("PR topic X01 subscription cannot renew a closed PR", () => {
+  const checks = "notifications.github.example.project.pr.7.checks";
+  const envoyCalls = [
+    ...recordedSubscription(0, checks),
+    ...recordedSubscription(1200, `${checks}.>`),
+  ];
+  expect(envoyCalls).toHaveLength(2);
+  const split = splitSession(
+    recoveryInput([iv("message_wait", 0, 2000)], {
+      kind: "worker",
+      legion: topicIdle,
+      repository: "example/project",
+      pullRequests: new Map([
+        [
+          7,
+          prFacts({
+            queue: [
+              { from: 0, to: 1000 },
+              { from: 1500, to: 2000 },
+            ],
+            subscriptionCloses: [1000],
+          }),
+        ],
+      ]),
+      envoyCalls,
+    }),
+    exact(0, 2000)
+  );
+  expect(split.slices.map(topicSlice)).toEqual([
+    ["merge_queue_wait", 0n, 1_000_000_000n, "7", []],
+    ["idle", 1_000_000_000n, 1_200_000_000n, "10", []],
+    [
+      "cause_unknown",
+      1_200_000_000n,
+      2_000_000_000n,
+      "gap",
+      [source("envoyCalls", "github.example.project.pr.7.checks.>", "corrupt")],
+    ],
+  ]);
+  expect(split.sumsNs.merge_queue_wait).toBe(1_000_000_000n);
+  expect(split.sumsNs.idle).toBe(200_000_000n);
+  expect(split.sumsNs.cause_unknown).toBe(800_000_000n);
 });
 
 test("recovery C-CUT1 and C-CUT2 preserve cut notes only on decided time", () => {
