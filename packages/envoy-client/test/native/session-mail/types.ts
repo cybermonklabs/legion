@@ -79,12 +79,14 @@ export type TopicRule =
 
 export interface StoredList {
   list: SessionList;
+  readonly write_id: string;
+  readonly writtenLog: string;
   count: bigint;
   ended: boolean;
   writtenAt: number;
   context: string;
   scope: CanonicalScope;
-  waiting: Record<string, number>;
+  waiting: Map<string, number>;
 }
 export interface Message {
   readonly id: string;
@@ -95,6 +97,8 @@ export interface Message {
   readonly log_id: string;
   readonly log_seq: bigint;
   readonly isDamaged: boolean;
+  readonly origin_subject: string;
+  readonly publisher: string;
 }
 export interface CopyEntry extends SessionPlace {
   readonly type: "copy";
@@ -114,8 +118,8 @@ export type Entry = CopyEntry | GapEntry;
 export interface LogStore {
   id: string;
   last: bigint;
-  lists: Record<string, StoredList>;
-  messages: Record<string, Message>;
+  lists: Map<string, StoredList>;
+  messages: Map<string, Message>;
 }
 export interface SessionRecord {
   mailbox_id: string;
@@ -133,18 +137,17 @@ export interface SessionRecord {
   told: bigint[];
   handled?: SessionHandled;
   context?: string;
-  whole_wanted?: { readonly above?: bigint; readonly since: number };
-  lostListNoted: boolean;
+  whole_wanted?: { readonly log_id: string; readonly above?: bigint; readonly since: number };
 }
 export interface RecordStore {
   id: string;
-  sessions: Record<string, SessionRecord>;
-  lists: Record<string, StoredList>;
+  sessions: Map<string, SessionRecord>;
+  lists: Map<string, StoredList>;
 }
 export interface MailboxStore {
   id: string;
   last: bigint;
-  entries: Record<string, Entry[]>;
+  entries: Map<string, Entry[]>;
   recovery?: { readonly before: string; readonly through: bigint };
 }
 export interface Moment {
@@ -159,11 +162,13 @@ export interface Presence {
 }
 export interface ProgramState {
   started: boolean;
-  contexts: string[];
+  context?: string;
+  firstList?: { readonly log_id: string; readonly list_seq: bigint };
   whole: boolean;
   waits: Partial<Record<Verb, number>>;
   pageWait?: { readonly mailbox: string; readonly until: number };
   refused: string[];
+  refusing: { readonly mailbox_id: string; readonly seq: bigint; readonly message_id?: string }[];
   bad: Verb[];
 }
 export interface Connection {
@@ -174,8 +179,8 @@ export interface Connection {
   up: boolean;
   mailbox?: string;
   firstPage: boolean;
+  pageRest: boolean;
   reading: bigint;
-  refused: bigint[];
   outstanding: Partial<Record<Verb, Record<number, number>>>;
   liveAt: number;
 }
@@ -207,9 +212,9 @@ export interface ServiceState extends Moment {
   mailboxes: MailboxStore;
   settings: Settings;
   connections: Record<string, Connection>;
-  programs: Record<string, ProgramState>;
-  presences: Record<string, Record<string, Presence>>;
-  hosts: Record<string, HostState>;
+  programs: Map<string, ProgramState>;
+  presences: Map<string, Map<string, Presence>>;
+  hosts: Map<string, HostState>;
   asked: Call[];
   broken: Broken[];
   output: Delivery[];
@@ -222,10 +227,11 @@ export interface ServiceState extends Moment {
     readonly reason: SessionRefuseReason;
     readonly notice: string;
   }[];
-  topicRules: Record<string, TopicRule>;
+  topicRules: Map<string, TopicRule>;
   holds: Record<string, number>;
   serial: number;
   connectionSerial: number;
   noticeSerial: number;
   order: number;
+  writeSerial: number;
 }
