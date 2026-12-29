@@ -733,7 +733,7 @@ func installationBudget(id int64) string {
 }
 
 func (m GitHubApp) TokenLive(ctx context.Context, token string, installationID int64) (bool, error) {
-	request, err := githubRequest(withMintCallLine(ctx, m.logger(), "", 0), http.MethodGet, m.base()+"/installation/repositories?per_page=1", token, nil)
+	request, err := githubRequest(withMintCallLine(ctx, m.logger(), "", installationID), http.MethodGet, m.base()+"/installation/repositories?per_page=1", token, nil)
 	if err != nil {
 		return false, err
 	}
