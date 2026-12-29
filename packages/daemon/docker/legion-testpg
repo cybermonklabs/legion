@@ -26,6 +26,33 @@ resolve_cluster() {
 		die "cannot resolve the physical directory of $dir"
 	dir=${physical%??}
 	cluster_paths
+	if [ -L "$data" ]; then
+		physical=$(realpath -P -- "$data" && printf .) ||
+			die "cannot resolve the physical directory of $data"
+		data=${physical%??}
+		case "$data" in
+		/ | "$init" | "$init"/* | "$aside" | "$aside"/*)
+			die "data directory $data overlaps a cluster staging path"
+			;;
+		esac
+		case "$dir/" in
+		"$data/"*) die "data directory $data contains the cluster directory $dir" ;;
+		esac
+		if [ -e "$data" ] && { [ ! -f "$data/PG_VERSION" ] || [ ! -f "$data/global/pg_control" ]; }; then
+			[ -d "$data" ] || die "data path $data is not a directory"
+			entries=$(find "$data" -mindepth 1 -maxdepth 1 -printf x -quit) ||
+				die "cannot inspect data directory $data"
+			[ -z "$entries" ] || die "data directory $data has contents but no complete PostgreSQL cluster"
+		fi
+	fi
+}
+
+rename_cluster_dir() {
+	if [ "$data" = "$dir/data" ]; then
+		mv -- "$1" "$2"
+	else
+		python3 -I -S -c 'import os, sys; os.rename(sys.argv[1], sys.argv[2])' "$1" "$2"
+	fi
 }
 
 collation=en_US.UTF-8
@@ -158,15 +185,6 @@ answering() {
 	pg_isready -q -h "$probe_host" -p "$port" || [ $? -ne 2 ]
 }
 
-ownmnt=$(readlink "/proc/$$/ns/mnt" 2> /dev/null) || ownmnt=
-
-ours() {
-	[ -n "$ownmnt" ] || return 2
-	process_mnt=$(readlink "/proc/$1/ns/mnt" 2> /dev/null) || return 2
-	[ -n "$process_mnt" ] || return 2
-	[ "$process_mnt" = "$ownmnt" ]
-}
-
 directory_identity() {
 	identity=$(LC_ALL=C stat --cached=always -Lc '%d:%i' -- "$1" 2> /dev/null) || return 1
 	case $identity in
@@ -181,13 +199,26 @@ postmaster_here() {
 	case $postmaster in
 	'' | *[!0-9]*) return 1 ;;
 	esac
-	ours "$postmaster" || return 1
 	here=$(directory_identity "$data") || return 1
 	postmaster_cwd=/proc/$postmaster/cwd
-	match=$(sh -c "$holders_batch" "$here" "$holders_records" "$postmaster_cwd") || return 1
+	match=$(sh -c "$holders_batch" "$here" "$holders_records" "$stat_watchdog" "$postmaster_cwd") || return 1
 	[ "$match" = "$postmaster_cwd
 scanned 1" ]
 }
+
+# Keep the batch deadline independent of reaping the metadata reader.
+stat_watchdog='
+import os
+import subprocess
+import sys
+
+reader = subprocess.Popen(sys.argv[1:])
+try:
+    sys.exit(reader.wait(timeout=5))
+except subprocess.TimeoutExpired:
+    reader.kill()
+    os._exit(124)
+'
 
 # Each batch reads device and inode through the proc magic links with cached statx metadata.
 # It never opens paths taken from those links. The self link must succeed and every input must
@@ -196,12 +227,13 @@ scanned 1" ]
 # shellcheck disable=SC2016 # the batch's shell and awk expand their own arguments
 holders_batch='
 parser=$1
-shift
+watchdog=$2
+shift 2
 records=$(mktemp) || exit 255
 cleanup() { rm -f -- "$records"; }
 trap cleanup EXIT
 status=0
-LC_ALL=C timeout --kill-after=1s 5s stat --cached=always -Lc "%d:%i %n" -- /proc/self/cwd "$@" > "$records" 2>&1 || status=$?
+LC_ALL=C python3 -I -S -c "$watchdog" stat --cached=always -Lc "%d:%i %n" -- /proc/self/cwd "$@" > "$records" 2>&1 || status=$?
 [ "$status" -le 1 ] || exit 255
 LC_ALL=C awk -v target="$0" -v status="$status" "$parser" "$@" < "$records" || exit 255
 '
@@ -267,15 +299,14 @@ holders() {
 		return 0
 	fi
 	# The links are listed here, before the scan's subshells start: they share this shell's cwd,
-	# and listed after they started they could read as holders of it. xargs hands them to as few
-	# batches as the limit on a command's arguments allows, however many processes there are.
+	# and listed after they started they could read as holders of it. Small batches keep a
+	# large process table from consuming the deadline of one metadata call.
 	set -- /proc/[0-9]*/cwd
 	# The scan counts only when the batches' counts add up to every link listed, so a batch, a
 	# shell or a writer that failed or died, whatever status reaches this shell, leaves it short.
-	listed=$(printf '%s\n' "$@" | xargs sh -c "$holders_batch" "$target" "$holders_records" || :)
+	listed=$(printf '%s\n' "$@" | xargs -n 128 sh -c "$holders_batch" "$target" "$holders_records" "$stat_watchdog" || :)
 	scanned=0
 	found=
-	unknown_mnt=
 	while IFS= read -r entry; do
 		case $entry in
 		"scanned "*) scanned=$((scanned + ${entry#scanned })) ;;
@@ -283,12 +314,7 @@ holders() {
 			[ -z "$found" ] || continue
 			entry=${entry%/cwd}
 			[ "${entry#/proc/}" != "$$" ] || continue
-			pid=${entry#/proc/}
-			if ours "$pid"; then
-				found=$pid
-			elif [ "$?" -eq 2 ]; then
-				unknown_mnt=$pid
-			fi
+			found=${entry#/proc/}
 			;;
 		esac
 	done <<-EOF
@@ -296,10 +322,6 @@ holders() {
 	EOF
 	if [ "$scanned" -ne $# ]; then
 		holder="unknown (the scan of /proc read $scanned of $# links)"
-		return 0
-	fi
-	if [ -z "$found" ] && [ -n "$unknown_mnt" ]; then
-		holder="unknown (the mount namespace of process $unknown_mnt could not be read)"
 		return 0
 	fi
 	[ -n "$found" ] || return 1
@@ -363,7 +385,7 @@ start() {
 				--no-sync > "$log" 2>&1 ||
 				die "initdb failed; $log holds its output"
 			rm -rf -- "$data" || die "removing $data, which holds no cluster, failed"
-			mv -- "$init" "$data" || die "moving the new cluster in $init to $data failed"
+			rename_cluster_dir "$init" "$data" || die "moving the new cluster in $init to $data failed"
 		fi
 		# A start interrupted after initdb may leave its trust-all pg_hba.conf behind, so replace
 		# it before every launch. The superuser must remain socket-only. A socket-only cluster
@@ -380,7 +402,7 @@ start() {
 		if [ -f "$data/postmaster.pid" ] || [ -e "$sockets/.s.PGSQL.$port.lock" ]; then
 			if ! answering; then
 				! holders "$data" ||
-					die "a process still runs in $data, so the server that left $data/postmaster.pid is not gone: refusing to clear it"
+					die "cannot establish that the server that left $data/postmaster.pid is gone (holder $holder): refusing to clear it"
 				rm -f "$data/postmaster.pid" "$sockets/.s.PGSQL.$port.lock"
 			fi
 		fi
@@ -477,11 +499,14 @@ reset_locked() {
 			die "reset: process $holder ($(head -c 256 "/proc/$holder/cmdline" 2> /dev/null | tr '\0' ' ' | tr -c '[:print:]' '?')) still runs in $data 60 s after the server stopped, so the cluster is left where it is and nothing is renamed"
 		sleep 1
 	done
+	if answering; then
+		die "reset: cannot establish that $where is clear, so the cluster is left where it is and nothing is renamed"
+	fi
 	line="$name: reset of the cluster in $data: $(human "${LEGION_TESTPG_FREE_BYTES:-}") free of $(human "${LEGION_TESTPG_SIZE_BYTES:-}") on its disk, under the floor of $(human "${LEGION_TESTPG_FLOOR_BYTES:-}"); $held"
 	printf '%s\n' "$line"
 	rm -rf -- "$aside" || die "reset: removing $aside, which an earlier reset left, failed"
 	if [ -e "$data" ]; then
-		mv -- "$data" "$aside" || die "reset: moving $data aside to $aside failed"
+		rename_cluster_dir "$data" "$aside" || die "reset: moving $data aside to $aside failed"
 	fi
 	start
 	rm -rf -- "$aside" ||
@@ -509,7 +534,7 @@ reset-locked)
 stop)
 	resolve_cluster
 	bin=$(bindir)
-	postmaster_here || die "stop: cannot identify a server in $data in this mount namespace"
+	postmaster_here || die "stop: cannot identify a server in $data"
 	"$bin/pg_ctl" --pgdata "$data" --mode fast --wait --timeout 60 stop
 	;;
 check)
