@@ -1,0 +1,84 @@
+package docs
+
+import (
+	"context"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+)
+
+// An edit writes the index of its version itself, except that of a large document whose pass is still to come: the
+// edit would hold the owner's lock while it writes every block.
+func TestAnEditLeavesTheOwedIndexOfALargeDocumentToThePass(t *testing.T) {
+	t.Parallel()
+	const markdown = "One.\n\nTwo.\n\nThree.\n"
+	summarized := func(ctx context.Context, service *Service, _ pgx.Tx, document string) (versionWriteResult, error) {
+		stored, err := service.NamedVersion(ctx, document, "Reword the second paragraph", lockHoldsAgent)
+		return versionWriteResult{version: stored.Version, changes: stored.Changes, blocks: stored.Blocks}, err
+	}
+	for _, edit := range []struct {
+		name   string
+		stores storeVersion
+	}{{"an edit", storedByAgent}, {"an edit with a summary", summarized}} {
+		for _, test := range []struct {
+			name    string
+			bound   int
+			indexed bool
+			leaves  bool
+		}{
+			{name: "of a large document whose index is owed", bound: 2, leaves: true},
+			{name: "of a large document whose index is complete", bound: 2, indexed: true},
+			{name: "of a small document whose index is owed", bound: 3},
+		} {
+			t.Run(edit.name+" "+test.name, func(t *testing.T) {
+				t.Parallel()
+				ctx := context.Background()
+				database := storetest.Open(t)
+				service := blockIndexServiceOn(t, database)
+				service.blockIndexBound = 2
+				document := writeDocumentThroughTheRequestPath(t, service, database, "large", markdown)
+				pass := func() {
+					t.Helper()
+					if _, err := service.ReconcileBlockIndex(ctx, BlockIndexCursors{}, nil); err != nil {
+						t.Fatalf("run the block index: %v", err)
+					}
+				}
+				if test.indexed {
+					pass()
+				}
+				service.blockIndexBound = test.bound
+				requireIndexedAt := func(what string, want bool, version, blocks int) {
+					t.Helper()
+					var indexed bool
+					if err := database.Pool.QueryRow(ctx, `
+						select exists (select 1 from document_indexed_versions where artifact_id = $1::uuid and version = $2)`,
+						document, version).Scan(&indexed); err != nil {
+						t.Fatalf("read whether version %d is indexed: %v", version, err)
+					}
+					owed, err := service.owesBlockIndex(ctx, database.Pool, document)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if rows := countRows(t, database, "document_blocks", document); indexed != want || owed == want || rows != blocks {
+						t.Fatalf("%s: version %d is indexed: %t, the document owes its index: %t, and %d blocks stand; want %t, %t and %d",
+							what, version, indexed, owed, rows, want, !want, blocks)
+					}
+				}
+
+				if _, err := editAsAgent(service, document, model.EditOp{Op: "replace", Find: "Two.", With: "Another text."}, edit.stores); err != nil {
+					t.Fatal(err)
+				}
+				if !test.leaves {
+					requireIndexedAt("after the edit", true, 2, 3)
+					return
+				}
+				requireIndexedAt("after the edit", false, 2, 0)
+				pass()
+				requireIndexedAt("after the pass", true, 2, 3)
+			})
+		}
+	}
+}

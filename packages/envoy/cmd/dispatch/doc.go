@@ -585,9 +585,9 @@
 //   - 150 s, wholeVersionStatementTimeout, for every statement of the transaction, its reads and
 //     its write phase (docs/reference_excerpts.go, wholeVersionBeginQuery), where no wait of the
 //     transaction must stay unbounded: a document settlement's (docs/settlement.go,
-//     settleRoomWithin) and the block-index reconciliation's pass over an owed document
-//     (docs/block_index.go, indexOwedDocument), which indexes each document whose write left its
-//     blocks to it. A statement in it that keeps a bound of its own (the version insert at 150 s,
+//     settleRoomWithin) and each batch of the block-index reconciliation's pass over an owed document
+//     (docs/block_index_pass.go, commitBlockBatch), which indexes each document whose write left
+//     its blocks to it. A statement in it that keeps a bound of its own (the version insert at 150 s,
 //     the tuple append and the version event's read at 140 s) gives this one back after it, and
 //     its lock waits keep this one (Lock waits, below).
 //   - 150 s, wholeVersionStatementTimeout, for the index's reads and every write it queues alone
@@ -623,8 +623,8 @@
 // that its transaction set of its own, and gives the bound in force before it back after it
 // (store.LiftDefaultStatementTimeout, store.QueueLiftDefaultStatementTimeout, store.ExecLockWait,
 // store.ExecLockWaitTag, store.QueueLockWait, store.WriteBatch.QueueLockWait). The holder may
-// rightly hold the lock past the default: a block-index pass over a large document holds its
-// owner's lock for tens of seconds.
+// rightly hold the lock past the default: a statement that writes a whole document version has a
+// longer bound of its own.
 //
 // Each connection that a Dispatch pool or store.ConnConfig opens records its session's default
 // statement_timeout once, in dispatch.default_statement_timeout, when it connects. The lift compares
@@ -634,9 +634,7 @@
 // own keeps that bound on its lock waits too. For example, the Inbox's mark-all, dismissal and marks
 // transactions bound every statement at 10 s (boundInboxStatements), because they hold owners'
 // locks in shared mode. A document settlement's and the block-index reconciliation's waits for
-// their document's locks end at their transaction's 150 s (wholeVersionStatementTimeout), more
-// than three times the longest hold of a document's owner lock measured, 44 s, by a block-index
-// pass.
+// their document's locks end at their transaction's 150 s (wholeVersionStatementTimeout).
 //
 // The wait still ends when the request's context ends, and under any lock_timeout in force. The
 // statements after it run under the bound in force before it. Each helper waits this way for every

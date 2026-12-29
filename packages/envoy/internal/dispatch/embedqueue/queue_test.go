@@ -2248,7 +2248,7 @@ func TestRunMakesNoStatementOnceItsBootDrainAndPassAreDone(t *testing.T) {
 // A write's notification wakes the idle queue, through a real pglisten.Hub on WakeChannel: the
 // window of a comment written once the queue has drained, and once the scan the hub's catch-up
 // signal after its LISTEN earned has run, is embedded by the scan its notification earns, and
-// nothing else would have scanned for it. embeddings_enqueue_window announces on the same channel
+// nothing else would have scanned for it. The write of a window announces on the same channel
 // as embeddings_enqueue, so a window wakes the queue exactly as a whole-text row did.
 //
 // The queue runs on a fake clock (Deps.Clock) and reports each wait of its scan loop (scanLoop),

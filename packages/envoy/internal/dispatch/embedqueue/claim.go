@@ -104,9 +104,15 @@ func extendClaim(ctx context.Context, deps Deps, rows []pendingRow) error {
 	// anyway would delay that write's own, fresher embeddings_enqueue up to claimWindow for no
 	// reason - the row's new content_hash makes it eligible again immediately otherwise.
 	_, err := deps.Store.Pool.Exec(ctx, `
+		with held as (
+			select e.kind, e.id
+			from unnest($1::text[], $2::text[], $3::text[]) as v(kind, id, content_hash)
+			join embeddings e on e.kind = v.kind and e.id = v.id and e.content_hash = v.content_hash
+			`+inRowOrder+`
+		)
 		update embeddings e set next_attempt_at = now() + $4
-		from unnest($1::text[], $2::text[], $3::text[]) as v(kind, id, content_hash)
-		where e.kind = v.kind and e.id = v.id and e.content_hash = v.content_hash
+		from held
+		where e.kind = held.kind and e.id = held.id
 	`, kinds, ids, hashes, claimWindow)
 	return err
 }
