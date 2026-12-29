@@ -87,8 +87,9 @@ class _Load:
         """The source files of the libraries whose code asks now, below the import of the project.
         None where the host asks for itself, or a library that it calls does. Where the host only
         runs a module, for an import or as the project's file, or imports one, it asks nothing. Nor
-        does it where the project's own code stands between it and the library."""
+        does it where it calls the project's own code, or code of a library that called it."""
         found, is_for_project, runs_module, is_over = set[str](), False, False, False
+        of_host = set[str]()
         frame: types.FrameType | None = sys._getframe(2)
         while frame is not None and not (is_over := frame in self.began_in):
             name = frame.f_code.co_filename
@@ -100,6 +101,7 @@ class _Load:
                         break
                     name = frame.f_code.co_filename
                 if not (name.startswith(_hooks.IMPORTS) or runs_module or is_for_project):
+                    of_host |= found
                     found.clear()
                 continue
             if name not in self._libraries:
@@ -107,7 +109,7 @@ class _Load:
                 is_project = name.startswith((self.under, self._real)) and _INSTALLED not in name
                 self._libraries[name] = None if keeps_nothing else not is_project
             if (is_library := self._libraries[name]) is not None:
-                found.update([name] if is_library else [])
+                found.update([name] if is_library else [], of_host if name in of_host else [])
                 is_for_project |= not is_library
                 runs_module = frame.f_code.co_name == "<module>"
             runs_module |= name.startswith(_hooks.IMPORTS)
