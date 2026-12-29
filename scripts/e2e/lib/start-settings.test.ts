@@ -2929,6 +2929,9 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
   // daemon_go_io.
   // rig.sh's start_process runs "$bun_bin" for dispatch-broker.sh's dispatch_broker_start.
   // rig.sh's pinned_bun prints it only after checking that it is an absolute executable path.
+  // single-node-acceptance.sh's relay-control branch runs teardown and exits, but the scan reads on
+  // past the exit. teardown's stop_tree and kill_frozen call each other. Neither binds $root, so the
+  // library is the one the scan reads elsewhere.
   // tmux-proof.sh's scenario runs the one check function each of its callers' calls names, after
   // `--`; every call names a function of the calling script or of a library it sources, and none names `source` or `.`.
   checkoutTest(
@@ -2939,6 +2942,7 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
           'scripts/e2e/daemon-go-job.sh:30: "$@" 2>&1 1>&3 3>&-: its name may be `source`: the arguments here are not known',
           "scripts/e2e/lib/pinned-toolchain.sh:20: . .github/scripts/ci-tools.sh: a relative path reads the working directory",
           'scripts/e2e/lib/rig.sh:265: "$@" </dev/null >>"$evidence/logs/$name.log" 2>&1 &: its name may be `source`: a command substitution this scan does not run',
+          'scripts/e2e/lib/rig.sh:83: . "$root/packages/envoy/scripts/lib/exec-env.sh": $root is not known here: kill_frozen calls itself, which this scan does not follow',
           'scripts/e2e/lib/host-tools.sh:40: "$program" which "${candidate##*/}" 2>/dev/null: its name may be `source`: a command substitution this scan does not run',
           'scripts/e2e/lib/tmux-proof.sh:501: "$@": its name may be `source`: the arguments here are not known',
           'scripts/e2e/plan-pointer-drive.sh:288: eval "args=( $(cat "$dir/arg.txt") )": eval runs text this scan does not parse, which may source a library',
