@@ -5,7 +5,6 @@ import type {
   SessionMailGap,
   SessionMailPage,
 } from "@legion/contracts/envoy-native";
-import { envelopeText } from "./envelope-text";
 import type { SessionMailOptions } from "../../src/native/follows";
 import type { HostWord } from "../../src/native/host";
 import {
@@ -15,6 +14,7 @@ import {
   type SessionEvent,
   step,
 } from "../../src/native/session";
+import { envelopeText } from "./envelope-text";
 
 export const session = "01a267a6-17fb-7979-a5bc-036fb89fb69a";
 

@@ -1,5 +1,4 @@
 import { expect, test } from "bun:test";
-import { heartbeatFence, openCalls, status } from "../native/session";
 import {
   ack,
   copy,
@@ -14,6 +13,7 @@ import {
   session,
   zero,
 } from "../../test/native/session-bench";
+import { heartbeatFence, openCalls, status } from "../native/session";
 
 test("LV1: consecutive live copies are given without reading each one", () => {
   const rig = new Rig().start().answer("mail", page());

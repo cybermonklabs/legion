@@ -1,5 +1,4 @@
 import { expect, test } from "bun:test";
-import { heartbeatFence, openCalls } from "../native/session";
 import {
   ack,
   copy,
@@ -18,6 +17,7 @@ import {
   saves,
   withOptions,
 } from "../../test/native/session-bench";
+import { heartbeatFence, openCalls } from "../native/session";
 
 test("FO1: presence readiness is followed by sign-in alone and then the first read", () => {
   const rig = new Rig().event({ kind: "time" });

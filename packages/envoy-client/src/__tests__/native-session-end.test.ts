@@ -1,5 +1,4 @@
 import { expect, test } from "bun:test";
-import { hasEnded } from "../native/session";
 import {
   ack,
   copy,
@@ -12,6 +11,7 @@ import {
   reconnect,
   session,
 } from "../../test/native/session-bench";
+import { hasEnded } from "../native/session";
 
 test("EN1: close waits for two host calls and an unanswered receipt, and leaves the list", () => {
   const rig = new Rig().start().answer("mail", page([copy(1), copy(2), copy(3)]));

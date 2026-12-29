@@ -1,5 +1,4 @@
 import { expect, test } from "bun:test";
-import { heartbeatFence } from "../native/session";
 import {
   ack,
   copy,
@@ -14,6 +13,7 @@ import {
   session,
   withOptions,
 } from "../../test/native/session-bench";
+import { heartbeatFence } from "../native/session";
 
 test("LO1: an unanswered refusal follows its id to the restored number, not the reused old number", () => {
   const rig = new Rig().start().answer("mail", page([copy(5)]));

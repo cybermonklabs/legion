@@ -1,6 +1,4 @@
 import { expect, test } from "bun:test";
-import { heartbeatFence, heartbeatMail, status } from "../native/session";
-import { ask } from "../native/wait";
 import {
   ack,
   copy,
@@ -14,6 +12,8 @@ import {
   reconnect,
   session,
 } from "../../test/native/session-bench";
+import { heartbeatFence, heartbeatMail, status } from "../native/session";
+import { ask } from "../native/wait";
 
 test("HB1: a stationary handled place does not itself request mail", () => {
   const rig = new Rig().start().answer("mail", page([copy(1), copy(2), copy(3)]));

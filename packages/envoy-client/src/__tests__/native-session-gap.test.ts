@@ -1,5 +1,4 @@
 import { expect, test } from "bun:test";
-import { heartbeatFence } from "../native/session";
 import {
   ack,
   copy,
@@ -14,6 +13,7 @@ import {
   reconnect,
   session,
 } from "../../test/native/session-bench";
+import { heartbeatFence } from "../native/session";
 
 test("GP1: gap heartbeats coalesce while held and stale pre-receipt gap answers count for nothing", () => {
   const rig = idle();

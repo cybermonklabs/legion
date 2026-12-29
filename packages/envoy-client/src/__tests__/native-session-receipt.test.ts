@@ -1,5 +1,4 @@
 import { expect, test } from "bun:test";
-import { heartbeatFence, openCalls } from "../native/session";
 import {
   ack,
   copy,
@@ -12,6 +11,7 @@ import {
   reconnect,
   session,
 } from "../../test/native/session-bench";
+import { heartbeatFence, openCalls } from "../native/session";
 
 function orders(left: readonly number[]): readonly (readonly number[])[] {
   return left.length === 0
