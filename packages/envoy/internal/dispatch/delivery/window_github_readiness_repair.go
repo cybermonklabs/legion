@@ -137,5 +137,9 @@ func (r *WindowReconcile) refreshGitHubReadiness(ctx context.Context) (bool, err
 		more = more || len(due) > n
 	}
 	r.logUnread(&cost)
+	if requests := cost.requests.Counts(); len(requests) > 0 {
+		r.logger.Info("dispatch: merge window readiness repair requests", "failed", len(errs),
+			"queries", cost.queries, "points", cost.points, "requests", requests)
+	}
 	return more, errors.Join(errs...)
 }
