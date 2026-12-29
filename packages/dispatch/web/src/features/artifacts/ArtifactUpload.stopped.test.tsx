@@ -27,6 +27,12 @@ beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
+const CHANGED_UNDER_IT = {
+  code: "PRECONDITION_FAILED",
+  current: { document: "sha256:live", version: 2 },
+  error: "document changed",
+};
+
 function DraftHarness(): ReactNode {
   const [draft, setDraft] = useState("");
   const upload = useDraftUpload((text) => setDraft((current) => appendToDraft(current, text)));
@@ -108,9 +114,7 @@ test("pressing Upload again after a refusal reads the base again, under a key of
       unsettled: false,
     });
   const uploadArtifact = spyOn(api, "uploadArtifact")
-    .mockRejectedValueOnce(
-      new ApiError(409, { code: "PRECONDITION_FAILED", error: "document changed" })
-    )
+    .mockRejectedValueOnce(new ApiError(409, CHANGED_UNDER_IT))
     .mockResolvedValue(UPLOADED);
   const view = renderHarness();
 
@@ -475,9 +479,7 @@ test("a press made again from the form goes out under its own key and is told th
     const stopped = uploadArtifact.mock.calls.length;
 
     await user.click(screen.getByRole("button", { name: "Cancel" }));
-    uploadArtifact.mockRejectedValue(
-      new ApiError(409, { code: "PRECONDITION_FAILED", error: "document changed" })
-    );
+    uploadArtifact.mockRejectedValue(new ApiError(409, CHANGED_UNDER_IT));
     const afresh = new File(["content"], "notes.md", { type: "text/markdown" });
     await user.upload(screen.getByLabelText("Upload artifact"), [afresh]);
     await tick(0);
@@ -844,11 +846,61 @@ test("an upload refused before its key was read, after a lost answer, says it ma
       "artifacts",
       "CORE-1",
     ]);
+
+    await user.click(screen.getByRole("button", { name: "Upload" }));
+    await untilAttempted(uploadArtifact, 3);
+    await tick(0);
+    expect(uploadArtifact.mock.calls[2]?.[2].key).not.toBe(first?.[2].key);
+    expect(screen.getByRole("alert").textContent).toStartWith(
+      "Dispatch has not confirmed the upload: it may have been stored."
+    );
   } finally {
     view.unmount();
     invalidate.mockRestore();
     uploadArtifact.mockRestore();
     ownerArtifactText.mockRestore();
+    realClock();
+  }
+});
+
+test("a draft's upload refused before its key was read, after a lost answer, says it may be stored, and so after a Retry", async () => {
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  const forbidden = new ApiError(
+    403,
+    { code: "FORBIDDEN", error: "This attempt was forbidden" },
+    undefined,
+    undefined,
+    true
+  );
+  const uploadArtifact = spyOn(api, "uploadArtifact").mockImplementation(
+    (_owner, _input, bounds) => {
+      bounds?.sent?.({ method: "POST", path: "/api/v1/issues/CORE-1/artifacts" });
+      return Promise.reject(uploadArtifact.mock.calls.length > 1 ? forbidden : unreachable);
+    }
+  );
+  const view = renderWith(<DraftHarness />);
+  const doubt =
+    "Dispatch has not confirmed the upload: it may have been stored. With a Retry, it can be stored twice.";
+  const said = () => screen.getByRole("alert").querySelector("p")?.textContent;
+
+  try {
+    const chart = new File(["bytes"], "chart.png", { type: "image/png" });
+    // user-event's paste carries text, never the file this field uploads.
+    fireEvent.paste(screen.getByTestId("draft"), { clipboardData: { files: [chart] } });
+    await untilAttempted(uploadArtifact, 1);
+    await tick(1_000);
+    await untilAttempted(uploadArtifact, 2);
+    await tick(0);
+    expect(said()).toBe(doubt);
+
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    await untilAttempted(uploadArtifact, 3);
+    await tick(0);
+    expect(said()).toBe(doubt);
+  } finally {
+    view.unmount();
+    uploadArtifact.mockRestore();
     realClock();
   }
 });

@@ -137,13 +137,18 @@ export const UPLOAD_BASE_REQUIRED_REFUSAL =
 export const UPLOAD_BASE_UNREADABLE_REFUSAL =
   "Could not read the document this upload would replace, so nothing was uploaded.";
 
+function namesTheVersionThatStands(error: ApiError): boolean {
+  const current = error.body.current;
+  return typeof current === "object" && current !== null && "document" in current;
+}
+
 export function uploadErrorMessage(error: unknown): string {
   if (error instanceof UploadBaseUnreadableError) {
     const said = error.cause instanceof ApiError ? ` ${error.cause.message}` : "";
     return `${UPLOAD_BASE_UNREADABLE_REFUSAL}${said}`;
   }
   if (error instanceof ApiError) {
-    if (error.code === "PRECONDITION_FAILED") {
+    if (error.code === "PRECONDITION_FAILED" && namesTheVersionThatStands(error)) {
       return UPLOAD_BASE_REFUSAL;
     }
     if (error.code === "PRECONDITION_REQUIRED") {
@@ -262,6 +267,9 @@ export function useDraftUploadWithCounter<Draft = void>({
     onSuccess: (_landed, { owner }) => {
       void refreshOwnerArtifacts(queryClient, owner);
     },
+    onError: (error, { owner }) => {
+      if (endedWithoutVerdict(error)) void refreshOwnerArtifacts(queryClient, owner);
+    },
     onSettled: (landed, _error, { draft, file, owner }) => {
       settle(landed ? uploadedFileText(owner, file, landed) : undefined, draft);
       retryGuard.release();
@@ -271,12 +279,13 @@ export function useDraftUploadWithCounter<Draft = void>({
     files: readonly File[],
     owner: ArtifactOwner,
     draft: Draft,
-    uploadSource?: UploadSource
+    uploadSource?: UploadSource,
+    press = upload.mutate
   ): Promise<void> => {
     add(files.length, draft);
     for (const file of files) {
       const base = await captureUploadBase(owner, file);
-      upload.mutate({ base, draft, file, owner, uploadSource });
+      press({ base, draft, file, owner, uploadSource });
     }
   };
   const take = (
@@ -323,7 +332,7 @@ export function useDraftUploadWithCounter<Draft = void>({
           ? upload.stopped((variables) => variables === last)
           : undefined;
         if (stopped === undefined) {
-          void send([last.file], last.owner, last.draft, last.uploadSource);
+          void send([last.file], last.owner, last.draft, last.uploadSource, upload.anew);
           return;
         }
         add(1, last.draft);
@@ -460,7 +469,8 @@ export function useArtifactUpload(
       : upload.stopped((variables) => variables.file === pendingFile);
   const send = async (file: File, base: UploadBase | Promise<UploadBase>): Promise<void> => {
     const said = summary.trim();
-    upload.mutate({ base: await base, file, name, summary: said === "" ? undefined : said });
+    const press = upload.variables?.file === file ? upload.anew : upload.mutate;
+    press({ base: await base, file, name, summary: said === "" ? undefined : said });
   };
   const receive = (file: File | undefined) => {
     if (file === undefined || refusal !== null) {

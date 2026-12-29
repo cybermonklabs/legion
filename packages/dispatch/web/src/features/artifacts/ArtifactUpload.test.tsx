@@ -358,15 +358,15 @@ test("a refused upload tells the person the document changed, not a command to r
     version: 1,
     unsettled: false,
   });
-  const uploadArtifact = spyOn(api, "uploadArtifact").mockRejectedValue(
-    new ApiError(409, {
-      code: "PRECONDITION_FAILED",
-      error:
-        "document edit precondition failed: document changed; read the document with " +
-        "`dispatch doc-read`, which prints `Document token: sha256:…`, and upload again naming " +
-        'that token as `--precondition-json \'{"document":"sha256:…"}\'`',
-    })
-  );
+  const changed = {
+    code: "PRECONDITION_FAILED",
+    current: { document: "sha256:live-notes", version: 2 },
+    error:
+      "document edit precondition failed: document changed; read the document with " +
+      "`dispatch doc-read`, which prints `Document token: sha256:…`, and upload again naming " +
+      'that token as `--precondition-json \'{"document":"sha256:…"}\'`',
+  };
+  const uploadArtifact = spyOn(api, "uploadArtifact").mockRejectedValue(new ApiError(409, changed));
   const view = renderHarness();
 
   try {
@@ -429,5 +429,30 @@ test("cancel discards the staged file without uploading", async () => {
   } finally {
     view.unmount();
     uploadArtifact.mockRestore();
+  }
+});
+
+test("an upload over a document a delete took says the server's reason, not that the document changed", async () => {
+  const refusal = '"notes.md" has no token for an upload to name: send it again naming no token';
+  const ownerArtifactText = spyOn(api, "ownerArtifactText").mockResolvedValue({
+    markdown: "# Notes\n",
+    token: "sha256:before-the-delete",
+    version: 1,
+    unsettled: false,
+  });
+  const uploadArtifact = spyOn(api, "uploadArtifact").mockRejectedValue(
+    new ApiError(409, { code: "PRECONDITION_FAILED", error: refusal })
+  );
+  const view = renderHarness();
+
+  try {
+    await uploadNotes(ownerArtifactText);
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toBe(refusal);
+    expect(uploadArtifact).toHaveBeenCalledTimes(1);
+  } finally {
+    view.unmount();
+    uploadArtifact.mockRestore();
+    ownerArtifactText.mockRestore();
   }
 });
