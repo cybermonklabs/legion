@@ -31,6 +31,7 @@ type shimCommand struct {
 	streamAddress  string
 	bootTokenFile  string
 	providerEnvDir string
+	taskScope      bool
 	sudo           string
 	paneUser       string
 	inner          string
@@ -51,9 +52,13 @@ func shimShellCommand(c shimCommand) string {
 	if c.providerEnvDir != "" {
 		providerEnv = " --provider-env-dir " + shellprefix.Word(c.providerEnvDir)
 	}
+	var scope string
+	if c.taskScope {
+		scope = " --" + shimwire.TaskScopeFlag
+	}
 	return marker + export + "exec " + switchUser + shellprefix.Word(c.legion) +
 		" worker-shim" + pathFlag + " --dir " + shellprefix.Word(c.workspace) +
 		" --connect " + shellprefix.Word(c.streamAddress) +
-		" --boot-token-file " + shellprefix.Word(c.bootTokenFile) + providerEnv + " --" + shimwire.FreezeWritersFlag +
+		" --boot-token-file " + shellprefix.Word(c.bootTokenFile) + providerEnv + scope + " --" + shimwire.FreezeWritersFlag +
 		" -- " + c.inner
 }

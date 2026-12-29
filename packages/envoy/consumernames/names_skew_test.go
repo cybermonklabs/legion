@@ -40,7 +40,7 @@ func TestAnAbandonedCandidateIsKeptForTheSettleAgePastItsUntil(t *testing.T) {
 				t.Fatalf("setup: the reserver's create bound has passed at %s", time.Since(reservedAt))
 			}
 			for _, ahead := range []time.Duration{3 * time.Second, 6 * time.Second} {
-				if _, err := at("dropper", ahead).Cleanup(ctx, key); err != nil {
+				if _, _, err := at("dropper", ahead).Cleanup(ctx, key); err != nil {
 					t.Fatalf("the Cleanup of a dropper %s ahead = %v", ahead, err)
 				}
 				if rec := h.store.record(t, key); !slices.Contains(rec.Retired, candidate) {
@@ -50,7 +50,7 @@ func TestAnAbandonedCandidateIsKeptForTheSettleAgePastItsUntil(t *testing.T) {
 			if _, err := h.server.create(key)(ctx, candidate, Start{Seq: 1}); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := at("dropper", 6*time.Second).Cleanup(ctx, key); err != nil {
+			if _, _, err := at("dropper", 6*time.Second).Cleanup(ctx, key); err != nil {
 				t.Fatalf("the Cleanup once the create landed = %v", err)
 			}
 			if rec := h.store.record(t, key); h.server.holds(candidate) || slices.Contains(rec.Retired, candidate) {
@@ -62,7 +62,7 @@ func TestAnAbandonedCandidateIsKeptForTheSettleAgePastItsUntil(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			h, candidate, _, at := setup(t)
 			synctest.Sleep(15200 * time.Millisecond)
-			if _, err := at("dropper", 0).Cleanup(ctx, key); err != nil {
+			if _, _, err := at("dropper", 0).Cleanup(ctx, key); err != nil {
 				t.Fatal(err)
 			}
 			if rec := h.store.record(t, key); slices.Contains(rec.Retired, candidate) || len(rec.Abandoned) != 0 {

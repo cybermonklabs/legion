@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+    Legion's role prompts and recovery notices tell agents how to save their own work on a new branch without moving the assigned branch. The assigned branch still determines delivery and handoff. After a pod rebuild, the agent can fetch its recorded recovery branch separately.
+time: 2026-12-22T00:12:13Z
+custom:
+    Issue: INFRA-3570
