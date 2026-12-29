@@ -16,13 +16,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/webhook"
 )
 
 const trimWorkflow = ".github/workflows/platform-checks.yml"
@@ -136,7 +134,7 @@ func deliveryMutation(t *testing.T, s *Store, body []byte) func(*State) bool {
 		t.Fatalf("the delivery maps to %d observations, want one", len(observations))
 	}
 	o := observations[0]
-	return identified(o.Repository, s.marked(byWebhook, func(st *State) bool { return s.applyCheckRun(st, o) }))
+	return identified(o.Repository, s.marked(byWebhook, func(st *State) bool { applied, _ := s.applyCheckRun(st, o); return applied }))
 }
 
 func sealedLen(t *testing.T, s *Store, h head, mutate func(*State) bool) int {
@@ -169,7 +167,7 @@ func postCheckRun(t *testing.T, s *Store, body []byte) int {
 	req.Header.Set("X-GitHub-Event", "check_run")
 	req.Header.Set("X-Hub-Signature-256", "sha256="+hex.EncodeToString(mac.Sum(nil)))
 	rr := httptest.NewRecorder()
-	webhook.GitHubHandler(secret, "@legion", "", &heldRoutePublisher{}, s, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil)).ServeHTTP(rr, req)
+	GitHubRoute(secret, &heldRoutePublisher{}, s).ServeHTTP(rr, req)
 	return rr.Code
 }
 
@@ -199,7 +197,7 @@ func TestADeliveryThatTakesALargeHeadsRecordOneBytePastItsBoundIsStored(t *testi
 	padName := func(p int) string { return fmt.Sprintf("deploy-%02d", p) }
 	pads := 0
 	for gap := need(); gap > 1500; gap = need() {
-		if err := s.Record(t.Context(), contracts.CIObservation{
+		if _, err := s.Record(t.Context(), contracts.CIObservation{
 			Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha,
 			CheckName: padName(pads), CheckRunID: uint64(5_000_000 + pads), AppID: "4242",
 			URL:    fmt.Sprintf("https://example-host/deploys/%d?%s", pads, strings.Repeat("y", min(1500, max(0, gap-1200)))),
@@ -264,14 +262,14 @@ func TestADeliveryThatTakesALargeHeadsRecordOneBytePastItsBoundIsStored(t *testi
 	}
 
 	newest := trimSuiteID(suites)
-	if err := s.RecordSuiteEvent(t.Context(), contracts.SuiteEventObservation{
+	if _, err := s.RecordSuiteEvent(t.Context(), contracts.SuiteEventObservation{
 		Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha,
 		SuiteID: newest, Event: "workflow_dispatch", Path: trimWorkflow, RunID: strconv.Itoa(90000 + suites),
 		Attempt: 1, RunStartedAt: trimAt(suites, 0),
 	}); err != nil {
 		t.Fatalf("record the newest suite's facts: %v", err)
 	}
-	if err := s.RecordSuite(t.Context(), contracts.CIObservation{
+	if _, err := s.RecordSuite(t.Context(), contracts.CIObservation{
 		Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha,
 		SuiteID: newest, AppID: contracts.GithubActionsAppID, Status: "completed", Conclusion: "success",
 		ObservedAt: trimAt(suites, 3), SuiteLatestRuns: 1,
@@ -581,7 +579,7 @@ func TestAnOverflowMarkerFitsARecordAlreadyAtItsExactBound(t *testing.T) {
 			if _, err := s.kv().Put(h.key(), raw); err != nil {
 				t.Fatalf("seed the exact-bound record: %v", err)
 			}
-			err = s.Record(t.Context(), contracts.CIObservation{
+			_, err = s.Record(t.Context(), contracts.CIObservation{
 				Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha,
 				CheckName: "deploy", CheckRunID: 2, Status: "completed", Conclusion: "success",
 			})
@@ -603,7 +601,7 @@ func TestAnOverflowMarkerFitsARecordAlreadyAtItsExactBound(t *testing.T) {
 			if len(got.Runs)+len(got.JobAttempts)+len(got.DroppedRuns) != 0 {
 				t.Fatal("the overflow marker retained run history to the point that it could exceed the bound")
 			}
-			err = s.Record(t.Context(), contracts.CIObservation{
+			_, err = s.Record(t.Context(), contracts.CIObservation{
 				Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha,
 				CheckName: "test", CheckRunID: 1, Status: "completed", Conclusion: "success",
 				ObservedAt: trimAt(0, 3), URL: "https://example.org/checks/1",
@@ -646,7 +644,7 @@ func TestAWholeReadCanRepairRunsThatTheTrimRejectsAsWebhookRedeliveries(t *testi
 		t.Fatal(err)
 	}
 	old := contracts.CIObservation{CheckName: "test", CheckRunID: 100, AppID: contracts.GithubActionsAppID, SuiteID: "10", Status: "in_progress"}
-	if s.applyCheckRun(&st, old) {
+	if applied, _ := s.applyCheckRun(&st, old); applied {
 		t.Fatal("a delayed in-progress observation restored a trimmed run")
 	}
 	old.Status, old.Conclusion = "completed", "success"
@@ -657,7 +655,7 @@ func TestAWholeReadCanRepairRunsThatTheTrimRejectsAsWebhookRedeliveries(t *testi
 	}
 	newRun := old
 	newRun.CheckRunID, newRun.RunAttempt = 300, 2
-	if !s.applyCheckRun(&st, newRun) || st.Checks["test"].CheckRunID != 300 {
+	if applied, _ := s.applyCheckRun(&st, newRun); !applied || st.Checks["test"].CheckRunID != 300 {
 		t.Fatal("a new run of the trimmed suite did not get recorded")
 	}
 }
@@ -680,7 +678,7 @@ func TestAStorageSizeRefusalDoesNotAcknowledgeTheCheckRun(t *testing.T) {
 	defer cleanup()
 	s := openStore(t, conn, WithClock(stampsOn(t, standingFake())))
 	h := head{"example-org", "example-repo", "228", heldCommit}
-	if err := s.Record(t.Context(), contracts.CIObservation{
+	if _, err := s.Record(t.Context(), contracts.CIObservation{
 		Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha,
 		CheckName: "test", CheckRunID: 1, Status: "completed", Conclusion: "success",
 	}); err != nil {
@@ -733,16 +731,16 @@ func TestAnOverflowedRecordReportsRefusalsOfStatusesAndNotes(t *testing.T) {
 	}
 	waitCached(t, s, h.key(), func(st State) bool { return st.Overflowed })
 
-	n, err := s.RecordStatusHeld(t.Context(), contracts.StatusObservation{
+	records, err := s.RecordStatusHeld(t.Context(), contracts.StatusObservation{
 		Owner: h.owner, Repo: h.repo, SHA: h.sha, Context: "deploy", State: "success",
 	})
-	if n != 0 || !errors.Is(err, contracts.ErrCIRecordBound) {
-		t.Fatalf("status changed %d records and returned %v, want the record's permanent refusal", n, err)
+	if len(records) != 0 || !errors.Is(err, contracts.ErrCIRecordBound) {
+		t.Fatalf("status answered %d records and returned %v, want the record's permanent refusal", len(records), err)
 	}
-	if err := s.NoteDroppedRun(t.Context(), droppedRun(h, h.number, 100)); !errors.Is(err, contracts.ErrCIRecordBound) {
+	if _, err := s.NoteDroppedRun(t.Context(), droppedRun(h, h.number, 100)); !errors.Is(err, contracts.ErrCIRecordBound) {
 		t.Fatalf("dropped-run note returned %v, want the record's permanent refusal", err)
 	}
-	if err := s.NoteJobAttempt(t.Context(), contracts.JobAttempt{
+	if _, err := s.NoteJobAttempt(t.Context(), contracts.JobAttempt{
 		Owner: h.owner, Repo: h.repo, SHA: h.sha, JobID: 101, Attempt: 2,
 	}); !errors.Is(err, contracts.ErrCIRecordBound) {
 		t.Fatalf("job-attempt note returned %v, want the record's permanent refusal", err)
@@ -768,12 +766,12 @@ func TestANoteReachesTheCommitsOtherRecordsPastAnOverflowedOne(t *testing.T) {
 		waitCached(t, s, h.key(), func(State) bool { return true })
 	}
 
-	if err := s.NoteJobAttempt(t.Context(), contracts.JobAttempt{
+	if _, err := s.NoteJobAttempt(t.Context(), contracts.JobAttempt{
 		Owner: open.owner, Repo: open.repo, SHA: open.sha, JobID: 101, Attempt: 2,
 	}); !errors.Is(err, contracts.ErrCIRecordBound) {
 		t.Fatalf("job-attempt note returned %v, want the overflowed record's refusal", err)
 	}
-	if err := s.NoteDroppedRun(t.Context(), droppedRun(open, "", 100)); !errors.Is(err, contracts.ErrCIRecordBound) {
+	if _, err := s.NoteDroppedRun(t.Context(), droppedRun(open, "", 100)); !errors.Is(err, contracts.ErrCIRecordBound) {
 		t.Fatalf("dropped-run note returned %v, want the overflowed record's refusal", err)
 	}
 	st := getState(t, s, open.owner, open.repo, open.number, open.sha)
@@ -811,24 +809,24 @@ func TestRedeliveredNotesCannotRestoreTrimmedRunEvidence(t *testing.T) {
 		{RunID: "61", JobID: 99},
 	} {
 		job.Owner, job.Repo, job.SHA, job.Attempt = h.owner, h.repo, h.sha, 2
-		if err := s.NoteJobAttempt(t.Context(), job); err != nil {
+		if _, err := s.NoteJobAttempt(t.Context(), job); err != nil {
 			t.Fatal(err)
 		}
 	}
 	for _, id := range []uint64{100, 101} {
 		o := droppedRun(h, h.number, id)
 		o.SuiteID = "10"
-		if err := s.NoteDroppedRun(t.Context(), o); err != nil {
+		if _, err := s.NoteDroppedRun(t.Context(), o); err != nil {
 			t.Fatal(err)
 		}
 	}
 	for _, id := range []uint64{98, 102} {
 		o := droppedRun(h, h.number, id)
 		o.SuiteID = "10"
-		if err := s.NoteDroppedRun(t.Context(), o); err != nil {
+		if _, err := s.NoteDroppedRun(t.Context(), o); err != nil {
 			t.Fatal(err)
 		}
-		if err := s.NoteJobAttempt(t.Context(), contracts.JobAttempt{
+		if _, err := s.NoteJobAttempt(t.Context(), contracts.JobAttempt{
 			Owner: h.owner, Repo: h.repo, SHA: h.sha, SuiteID: o.SuiteID, JobID: id, Attempt: 2,
 		}); err != nil {
 			t.Fatal(err)

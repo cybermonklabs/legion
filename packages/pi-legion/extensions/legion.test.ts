@@ -8319,13 +8319,17 @@ describe.skipIf(skip)("the recreated-workspace notice", () => {
     expect(await beforeAgentStart({ prompt: "task" }, context)).toBeUndefined();
     expect(await requestOf({ messages: [copy(id), task, copy(id)] }, context)).toBeUndefined();
     branch = branch.slice(0, 1);
-    expect(await beforeAgentStart({ prompt: "task" }, context)).toEqual({
+    const restored = await beforeAgentStart({ prompt: "task" }, context);
+    expect(restored).toEqual({
       message: {
         customType: "legion-workspace-recreated",
-        content: expect.stringContaining("from what was pushed to legion/REPO-43"),
+        content: expect.stringContaining("`legion/REPO-43`"),
         display: true,
         details: { id },
       },
+    });
+    expect(restored).toMatchObject({
+      message: { content: expect.stringContaining("dispatch handoff-read --issue REPO-43") },
     });
     await pane.handlers.get("agent_start")?.({}, context);
     expect(await beforeAgentStart({ prompt: "task" }, context)).toBeUndefined();
