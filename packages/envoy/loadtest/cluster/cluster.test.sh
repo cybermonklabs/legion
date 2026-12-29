@@ -1598,8 +1598,12 @@ case $verb in
       # replay-mix on a seed's copy: loadgen attribution-passes reads the window's attribution
       # passes into the step. The fake records its flags.
       # The counts of the copy's vectors: the first prints the host and deployment that made them,
-      # FAKE_COPY_VECTORS, or nothing for a copy with none.
+      # FAKE_COPY_VECTORS, or nothing for a copy with none. FAKE_COPY_VECTORS_FAIL refuses the copy.
       *"/work/loadgen copy-vectors "*)
+        [ -z "${FAKE_COPY_VECTORS_FAIL:-}" ] || {
+          printf 'loadgen copy-vectors: %s\n' "$FAKE_COPY_VECTORS_FAIL" >&2
+          exit 1
+        }
         printf '%s %s\n' "$(wc -l <"$FAKE_DIR/kubectl.log")" "${c##*copy-vectors }" >>"$FAKE_DIR/copy-vectors-runs"
         if [[ $c == *"-phase before"* ]]; then
           f=${c##*-step }
@@ -3604,7 +3608,7 @@ unset FAKE_SAMPLE FAKE_CP_GROWING FAKE_LOADGEN_FAIL FAKE_QUIET FAKE_STORED_ORDER
   FAKE_CI_LANE FAKE_CI_LANE_VIEW FAKE_CI_LANE_OWNERS FAKE_CI_LANE_FAIL FAKE_CI_LANE_SERVE_READS FAKE_CI_LANE_BACKFILL_RUNS \
   FAKE_CI_BACKFILL_RC FAKE_CI_LANE_EMPTY_BY_WINDOW FAKE_CI_LANE_MODE_BY_WINDOW FAKE_CI_LANE_GUARD FAKE_FIXTUREBUCKETS_FAIL \
   FAKE_HEALTHZ_COMMIT FAKE_CI_REPAIRS LOADTEST_CLUSTER_COMMIT FAKE_DRIVE_PARTIAL FAKE_SETTINGS FAKE_ROUND_TRIP_LOST \
-  FAKE_NO_PROBE_PROJECTS FAKE_PRIVATE_PROJECT FAKE_REAL_LOADGEN FAKE_STALL_LINES FAKE_HANDOVER_FAIL
+  FAKE_NO_PROBE_PROJECTS FAKE_PRIVATE_PROJECT FAKE_REAL_LOADGEN FAKE_STALL_LINES FAKE_HANDOVER_FAIL FAKE_COPY_VECTORS_FAIL
 unset OMP_SESSION_ID DISPATCH_SESSION_ID PI_SESSION_ID
 export DISPATCH_URL=http://dispatch.invalid DISPATCH_TOKEN_FILE=$fake/token
 export LOADTEST_REPLAY_ISSUE=INFRA-639
@@ -3934,6 +3938,40 @@ doc_of() {
     $0 == n { name = 1 }
     $0 == i { image = 1 }
     END { done(); printf "%s", last }' "${3:-$fake/applied.yaml}"
+}
+
+# In every apply of the run WHAT, a server given an embedder ends before it starts unless its embedder's host leads to
+# the address of the pod's own alias, and each server NAME... was applied so.
+embedder_waits() {
+  local what=$1 seen name
+  shift
+  seen=$(PATH=$real_path python3 - "$fake/applied.yaml" <<'PY'
+import sys, yaml
+
+states = set()
+for d in yaml.safe_load_all(open(sys.argv[1])):
+    if not d or d["kind"] != "Deployment":
+        continue
+    spec = d["spec"]["template"]["spec"]
+    for server in spec["containers"]:
+        if server["name"] != "envoy-dispatch":
+            continue
+        env = {e["name"]: e.get("value") for e in server["env"]}
+        state = "has no embedder"
+        if "DISPATCH_EMBEDDER" in env:
+            host = env["DISPATCH_AZURE_EMBED_ENDPOINT"].removeprefix("https://").split(":")[0]
+            leads = [a["ip"] for a in spec["hostAliases"] if host in a["hostnames"]]
+            first = (spec.get("initContainers") or [{}])[0]
+            checks = "restartPolicy" not in first and first.get("args", [])[-2:] == [host] + leads
+            state = "waits" if checks else "starts unchecked"
+        states.add(d["metadata"]["name"] + " " + state)
+print("\n".join(sorted(states)))
+PY
+  ) || fail "reading the servers that the $what applied failed"
+  ! grep -q ' starts unchecked$' <<<"$seen" || fail "the $what applied a server that starts wherever its embedder's host leads: $seen"
+  for name in "$@"; do
+    grep -qxF "$name waits" <<<"$seen" || fail "the $what applied no $name that waits for its embedder's host: $seen"
+  done
 }
 
 manifest_deadlines() {
@@ -8726,6 +8764,7 @@ run_cluster replay-mix --namespace "$ns" ru --mix "$replay_mix_file" \
   --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m --fleet "$sha_a:1,$sha_b:1" "${embed_args[@]}"
 ((RC == 0)) || fail "replay-mix --fleet exited $RC: $(cat "$tmp/out")"
 dispatch_deployments >>"$seen"
+embedder_waits "replay-mix --fleet" dispatch dispatch-aaaaaaaaaaaa dispatch-bbbbbbbbbbbb
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after replay-mix --fleet exited $RC: $(cat "$tmp/out")"
 
@@ -9639,6 +9678,7 @@ grep -qF "DSN_HOST=10.9.8.11" "$fake/guard-runs" && grep -qF "DSN_INSTANCE=$m1in
 grep -qx '  name: dispatch-fill' "$fake/applied.yaml" && grep -qx '  name: dispatch-m1' "$fake/applied.yaml" &&
   grep -qF "name: $m1inst-login" "$fake/applied.yaml" && grep -qF '10.9.8.11' "$fake/applied.yaml" ||
   fail "dispatch-fill and dispatch-m1 were not applied, dispatch-m1 on the clone's address and login Secret: $(grep -n 'name: dispatch-\|10.9.8' "$fake/applied.yaml")"
+embedder_waits "prepare on a dump"
 m1=$(awk '/^sh -c # hnsw-count$/ { n++ } n == 1' "$fake/hnsw-runs")
 m10=$(awk '/^sh -c # hnsw-count$/ { n++ } n == 2' "$fake/hnsw-runs")
 # shellcheck disable=SC2016
@@ -10164,6 +10204,7 @@ grep -A8 -- '^copy-seed-finish ' "$fake/runner-starts" | grep -qF 'loadgen seed-
   fail "the seed's copy waits for the four documents that no server indexes: $(grep -A8 -- '^copy-seed-finish ' "$fake/runner-starts")"
 awk '/^---$/ { fill = 0 } /name: dispatch-fill$/ { fill = 1 } fill && /value: https:\/\/stub-embed\.[a-z0-9-]+\.svc$/ { found = 1 } END { exit !found }' "$fake/applied.yaml" ||
   fail "dispatch-fill, which fills the seed's vectors, was applied without the stand-in embedder"
+embedder_waits "prepare on a seed" dispatch-fill dispatch-m1 dispatch-rank
 in_order "quota=$(kline 'set env deployment/dispatch-fill DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE=1000000000')" "start=$(kline 'scale deployment dispatch-fill --replicas 1')"
 pass "prepare --seed-manifest moves a seed's older id map under the names loadgen reads, after the fixture preparation and before the head's migrate Job"
 }

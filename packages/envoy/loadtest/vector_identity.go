@@ -39,6 +39,11 @@ func (v copyVectors) total() int64 {
 	return n
 }
 
+func identityHash(identity string) string {
+	sum := sha256.Sum256([]byte(identity))
+	return hex.EncodeToString(sum[:6])
+}
+
 func runCopyVectors(args []string) error {
 	return copyVectorsCommand(context.Background(), args, os.Stdout)
 }
@@ -94,8 +99,7 @@ func copyVectorsCommand(ctx context.Context, args []string, stdout io.Writer) er
 	if _, err := pgx.ForEachRow(rows, []any{&model, &vectors, &cleared}, func() error {
 		count.Cleared += cleared
 		if vectors > 0 {
-			sum := sha256.Sum256([]byte(model))
-			count.Identities[hex.EncodeToString(sum[:6])] = vectors
+			count.Identities[identityHash(model)] = vectors
 			made = append(made, model)
 		}
 		return nil
