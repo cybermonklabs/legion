@@ -6,8 +6,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/reviewbasis"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/workflowstore/reviewbasis"
 )
 
 // WorkflowPeople is the people, waits and outstanding notices in one issue snapshot.

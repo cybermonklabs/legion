@@ -11,7 +11,6 @@ go_library(
     importpath = "github.com/sjawhar/envoy/dispatchwire/report",
     visibility = ["//visibility:public"],
     deps = [
-        "//packages/envoy/commitid",
         "//packages/envoy/dispatchbody/lineending",
         "//packages/envoy/internal/contracts",
     ],

@@ -16,6 +16,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
@@ -145,6 +146,7 @@ func (p *PrivateProjects) sync(ctx context.Context, read ReadPrivacy) (privatePr
 			return pass, err
 		}
 		state, err := p.kv.ReadStreamState(ctx)
+		eventline.APIError("PrivateProjects.sync", "STREAM.INFO", err)
 		if err != nil {
 			return pass, err
 		}
@@ -306,6 +308,7 @@ func (p *PrivateProjects) listStanding(ctx context.Context, read ReadPrivacy, pa
 			return privateProjectsStanding{}, err
 		}
 		after, err := p.kv.ReadStreamState(ctx)
+		eventline.APIError("PrivateProjects.listStanding", "STREAM.INFO", err)
 		if err != nil {
 			return privateProjectsStanding{}, err
 		}

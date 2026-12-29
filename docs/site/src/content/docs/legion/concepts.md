@@ -360,7 +360,10 @@ priority (0 for P0 to 3 for P3, or null for none).
 It also carries `resolvedPriority` (the priority Dispatch resolves for it, 0 to 3 or null, absent
 when Dispatch sent none) and `priorityFrom` (the issue key it inherits from, absent when the
 priority is its own or none).
-`admission.rank` shows the last decision's setting, ordered keys and read time, and why it is not current, if applicable.
+`admission.rank` shows the last decision's setting and ordered keys.
+For the project order Dispatch committed, it gives that order's `revision`, absent while that is 0, and no read time.
+For a decision the daemon asked for, it gives the read time.
+When the daemon cannot use the decision now, it says why.
 Each waiting issue carries `waitingLine`: `place`, `length`, `part` (`returned` or `starting`), and `kind`.
 When the decision is current, `partPlace` and `partLength` count within the same band and part.
 `priority` gives the band only in a decision of a Dispatch release before the one board order (0 for P0 through 3 for P3, or null for none), and is absent from a decision of one band.
@@ -370,6 +373,8 @@ The entry also carries `since` for returned work, or `ownRank` and `rootKey` for
 The issue's `why` gives a `state` and a `reason`.
 `waiting` covers an issue in the admission line or one waiting for verified close.
 `blocked` names a Dispatch blocker or open child.
+Dispatch's own answer decides whether a waiting issue can take a slot, and `admission.blocked` names the unfinished blockers which that answer showed the daemon.
+An issue whose only unfinished blocker is hidden from the daemon waits with no entry there.
 `unlisted` covers an issue that the record holds in the workflow and no admission list places.
 An answered root in the admission line reads `waiting`.
 For a root with an unanswered request, see `waitingOn`.

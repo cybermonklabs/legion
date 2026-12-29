@@ -3449,6 +3449,62 @@ test("Assign to me hands the focus on once its write lands", async () => {
   }
 });
 
+test("Assign to me pressed again after a stopped save, from another row, hands the focus on once its write lands", async () => {
+  const narrow = widenToReadingPane();
+  const orphan = (id: string, key: string) =>
+    issueAsk(
+      { id, issue: { assignee: null, key, title: "Unassigned issue" }, issue_key: key },
+      null
+    );
+  const first = orphan("ask-a", "CORE-1");
+  const second = orphan("ask-b", "CORE-2");
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue([first, second]);
+  const getAsk = mockAskReads([first, second]);
+  const getIssue = mockIssueReads();
+  const patch = answerIssuePatches().mockRejectedValue(
+    new RequestTimeoutError("/api/v1/issues/CORE-1", KEYED_SEND_ATTEMPT_MS)
+  );
+  const stopFixup = emulateChromiumFocusFixup();
+  const { queryClient, unmount } = renderInbox("/?item=ask-a&assignee=unassigned");
+  try {
+    const pane = await screen.findByTestId("inbox-pane");
+    const button = within(pane).getByRole("button", { name: "Assign CORE-1 to me" });
+    jest.useFakeTimers();
+    const user = userOnFakeClock();
+    act(() => button.focus());
+    await user.keyboard("{Enter}");
+    act(() => screen.getByRole("checkbox", { name: /CORE-2/ }).focus());
+    await stopTheLateWrite(queryClient);
+    const attempts = patch.mock.calls.length;
+    expect(selectedIds()).toEqual(["ask-a"]);
+
+    const save = Promise.withResolvers<Issue>();
+    patch.mockReturnValue(save.promise);
+    act(() => button.focus());
+    await user.keyboard("{Enter}");
+    await tick(1_000);
+    expect(patch).toHaveBeenCalledTimes(attempts + 1);
+    expect(button).toHaveFocus();
+
+    const assigned = narrowIssueOf(first, "alice");
+    getInbox.mockResolvedValue([{ ...first, issue: assigned, waiting_on_person: "alice" }, second]);
+    await act(async () => save.resolve(assigned));
+    await tick(2_000);
+    expect(rowIds()).toEqual(["ask-b"]);
+    expect(button).not.toBeInTheDocument();
+    expect(screen.getByTestId("inbox-pane-scroller")).toHaveFocus();
+  } finally {
+    realClock();
+    unmount();
+    stopFixup();
+    narrow();
+    patch.mockRestore();
+    getIssue.mockRestore();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
 test("a refused Assign to me keeps its row under the Unassigned filter, with the reason and a working Retry", async () => {
   const user = userEvent.setup();
   const orphan = issueAsk(

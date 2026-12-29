@@ -40,6 +40,9 @@ func holdServingRegistry(t *testing.T, db *store.Store) func() {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+	if err := storetest.LetSitIdle(ctx, tx); err != nil {
+		t.Fatal(err)
+	}
 	if err := processes.LockRegistry(ctx, tx); err != nil {
 		t.Fatal(err)
 	}

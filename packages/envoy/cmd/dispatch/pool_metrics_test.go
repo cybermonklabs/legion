@@ -201,6 +201,31 @@ func TestTheMetricsCarryEveryPoolThatConnectionsPerProcessCounts(t *testing.T) {
 	}
 }
 
+func TestOnlyTheTestsOwnSessionsSitIdleWithoutALimit(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	own := storetest.Open(t)
+	url := own.Pool.Config().ConnString()
+	server, err := openServerStore(ctx, bootConfig{DatabaseURL: url, Roles: roles.All, PoolBudget: serverPoolBudget(t, url)},
+		store.NewLeaseCallers(roles.All), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(server.Pool.Close)
+	for _, session := range []struct {
+		name, want string
+		store      *store.Store
+	}{{"the test's own", "0", own}, {"a server's, from the same connection string", "15s", server}} {
+		var limit string
+		if err := session.store.Pool.QueryRow(ctx, `show idle_in_transaction_session_timeout`).Scan(&limit); err != nil {
+			t.Fatal(err)
+		}
+		if limit != session.want {
+			t.Errorf("%s session can sit idle in a transaction for %s, want %s", session.name, limit, session.want)
+		}
+	}
+}
+
 func TestTheServerCountsAndLogsASessionEndedForSittingIdle(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

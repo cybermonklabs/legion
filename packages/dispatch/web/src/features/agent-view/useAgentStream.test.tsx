@@ -524,9 +524,7 @@ test.each(["an unsupported answer", "an older Dispatch's refusal", "a page with 
       ]);
       expect(result.current.history).toEqual({
         control:
-          answer === "a page with no supported"
-            ? { disabled: true, kind: "waiting" }
-            : { kind: "unavailable" },
+          answer === "a page with no supported" ? { kind: "checking" } : { kind: "unavailable" },
         gaps: [],
         pages: 0,
       });
@@ -571,7 +569,7 @@ test.each([undefined, true])(
       await act(async () => replay(socket, PLANNER, { frames: [turn("kept", 1, 1)] }));
       expect(read).toHaveBeenCalledTimes(2);
       expect(result.current.history).toEqual({
-        control: { disabled: true, kind: "waiting" },
+        control: { kind: "checking" },
         gaps: [],
         pages: 0,
       });

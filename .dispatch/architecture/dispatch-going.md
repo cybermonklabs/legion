@@ -1,7 +1,13 @@
 ---
 title: Dispatch Going answers
 parent: dispatch-server
-depends_on: {dispatch-issues: build, dispatch-documents: build, dispatch-search: build, dispatch-graph: build, dispatch-store: build, dispatch-lib: build}
+depends_on:
+  dispatch-documents: build
+  dispatch-graph: build
+  dispatch-issues: build
+  dispatch-lib: build
+  dispatch-search: build
+  dispatch-store: build
 paths:
   - packages/envoy/going
   - packages/envoy/internal/dispatch/goingplan

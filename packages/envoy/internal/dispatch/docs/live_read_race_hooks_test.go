@@ -84,7 +84,7 @@ func TestReadsOfALiveDocumentRunBesideItsPeers(t *testing.T) {
 			defer ledger.Discard()
 			_, err = service.prevalidateLiveOperations(joined, tx, artifactID, []model.EditOp{
 				{Op: "delete_row", Block: headingID, Index: json.RawMessage("1")},
-			}, nil, model.Actor{})
+			}, nil, model.Actor{}, notInTransaction)
 			if err == nil {
 				return errors.New("deleting a heading's row was not refused")
 			}

@@ -50,6 +50,9 @@ func TestAFailedMigrateStepLeavesTheEarlierBuildServingEveryRequest(t *testing.T
 		t.Fatal(err)
 	}
 	defer func() { _ = holder.Rollback(ctx) }()
+	if _, err := holder.Exec(ctx, `set local idle_in_transaction_session_timeout = 0`); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := holder.Exec(ctx, `lock table projects in access share mode`); err != nil {
 		t.Fatal(err)
 	}

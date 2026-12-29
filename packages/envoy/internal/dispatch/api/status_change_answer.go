@@ -18,6 +18,16 @@ func (s *server) writeStatusChangeAnswer(w http.ResponseWriter, r *http.Request,
 }
 
 func (s *server) projectStatusChangeKeys(ctx context.Context, issue *model.Issue, changed []statusChangeEntry) {
+	if contextAPIVersion(ctx) == apiV1 {
+		if issue != nil {
+			issue.IssueEligibility = model.IssueEligibility{}
+		}
+		for _, entry := range changed {
+			if entry.Issue != nil {
+				entry.Issue.IssueEligibility = model.IssueEligibility{}
+			}
+		}
+	}
 	if (issue == nil && len(changed) == 0) || !viewerHidesRows(ctx) {
 		return
 	}

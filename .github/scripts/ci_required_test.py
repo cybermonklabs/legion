@@ -268,8 +268,8 @@ go_test rule //{root}/store:store_test
             with self.subTest(path=self.git('diff', '--name-only', self.base, head)):
                 self.git('checkout', '-q', '--detach', head)
                 workspace = self.comparison(build)
-                self.assertEqual(['//packages/envoy:go_vet_darwin', '//packages/envoy:go_vet_linux'],
-                                 self.select(head, build).stdout.splitlines())
+                self.assertEqual(['//packages/envoy:go_vet_darwin', '//packages/envoy:go_vet_linux', '//packages/envoy:unit'],
+                                 self.select(head, build + 'sh_test rule //packages/envoy:unit\n').stdout.splitlines())
                 self.git('worktree', 'remove', '--force', str(workspace))
 
     def test_an_entry_that_the_changelog_test_does_not_read_selects_its_package(self):
@@ -661,10 +661,107 @@ sh_test rule //pkg/new:moved
         self.select(self.commit(), fails=True)
         self.assertFalse((self.root / 'query').exists())
 
-    def test_only_larger_tests_run_separately_on_prs_and_staging_has_only_ci(self):
+    def test_package_parts_are_only_for_ready_prs_and_ci_judges_cancelled_helpers(self):
+        jobs = yaml.safe_load((WORKFLOWS / 'ci.yaml').read_text())['jobs']
+        self.assertEqual({'ci', 'prepare-packages', 'package-part'}, set(jobs))
+        prepare, worker, ci = (jobs[name] for name in ('prepare-packages', 'package-part', 'ci'))
+        self.assertEqual("github.event_name == 'pull_request' && !github.event.pull_request.draft && !inputs.selection",
+                         prepare['if'])
+        tested, merge, helpers, plan = prepare['steps']
+        self.assertEqual('source', tested['with']['path'])
+        self.assertEqual(2, tested['with']['fetch-depth'])
+        self.assertEqual('merge', merge['id'])
+        self.assertEqual("steps.merge.outputs.helper_ref != ''", helpers['if'])
+        self.assertEqual('${{ steps.merge.outputs.helper_ref }}', helpers['with']['ref'])
+        self.assertEqual('helpers', helpers['with']['path'])
+        for checkout in (tested, helpers):
+            self.assertEqual('.github/scripts', checkout['with']['sparse-checkout'])
+            self.assertIs(checkout['with']['persist-credentials'], False)
+        self.assertEqual('source', plan['working-directory'])
+        self.assertEqual(helpers['with']['ref'], plan['env']['HELPER_REF'])
+        self.assertEqual('1', plan['env']['GIT_NO_LAZY_FETCH'])
+        self.assertIn('cat-file blob "$base:.github/$helper"', plan['run'])
+        self.assertIn('python3 -I "$trusted/scripts/ci-package-parts.py" plan', plan['run'])
+        self.assertEqual({'parts': '${{ steps.plan.outputs.parts }}'}, prepare['outputs'])
+        self.assertEqual('prepare-packages', worker['needs'])
+        self.assertEqual("github.event_name == 'pull_request' && needs.prepare-packages.outputs.parts != ''", worker['if'])
+        self.assertEqual({'fail-fast': False, 'matrix': {'part': '${{ fromJSON(needs.prepare-packages.outputs.parts) }}'}},
+                         worker['strategy'])
+        self.assertEqual(['prepare-packages', 'package-part'], ci['needs'])
+        self.assertEqual("(!cancelled() || needs.prepare-packages.result == 'cancelled' || "
+                         "needs.package-part.result == 'cancelled') && "
+                         "(github.event_name == 'push' || github.event_name == 'pull_request' && "
+                         "!github.event.pull_request.draft)", ci['if'])
+        self.assertEqual(worker['steps'], ci['steps'])
+        self.assertEqual(worker['defaults'], ci['defaults'])
+        self.assertEqual(worker['timeout-minutes'], ci['timeout-minutes'])
+        self.assertEqual('required', worker['env']['LEGION_PACKAGE_TESTS'])
+        self.assertEqual('${{ matrix.part }}', worker['env']['LEGION_PACKAGE_PART'])
+        self.assertEqual('-part-${{ github.run_attempt }}-${{ matrix.part }}', worker['env']['LEGION_REPORT_SUFFIX'])
+        for job in (ci, worker):
+            self.assertNotIn('continue-on-error', job)
+            self.assertEqual('${{ needs.prepare-packages.outputs.parts }}', job['env']['LEGION_PACKAGE_PARTS'])
+        self.assertEqual('${{ needs.prepare-packages.result }}', ci['env']['LEGION_PLAN_RESULT'])
+        self.assertEqual('${{ needs.package-part.result }}', ci['env']['LEGION_PART_RESULT'])
+        fetch, = [step for step in ci['steps'] if step.get('name') == 'Fetch the completed package tests']
+        self.assertEqual('bazel-bep-part-${{ github.run_attempt }}-*', fetch['with']['pattern'])
+        self.assertEqual('${{ runner.temp }}/package-results', fetch['with']['path'])
+
+    def test_planning_step_reads_the_merge_parent_not_the_proposed_helpers(self):
+        _, verify, _, plan = yaml.safe_load((WORKFLOWS / 'ci.yaml').read_text())['jobs']['prepare-packages']['steps']
+        router = '.github/scripts/ci-package-parts.py'
+        self.write(router, SCRIPT.with_name('ci-package-parts.py').read_text())
+        self.write('.github/changelog-packages', 'packages/envoy\n')
+        self.write('packages/dispatch/BUILD.bazel')
+        base = self.commit()
+        for path in (router, '.github/scripts/ci-required.py'):
+            self.write(path, 'raise SystemExit("ran the proposed helper")')
+        self.write('packages/dispatch/example')
+        proposed = self.commit()
+        merge = self.git('commit-tree', 'HEAD^{tree}', '-p', base, '-p', proposed, '-m', 'merge')
+        self.git('checkout', '-q', '--detach', merge)
+        output = self.root / 'output'
+        env = dict(self.env, RUNNER_TEMP=str(self.root), GITHUB_OUTPUT=str(output), GITHUB_SHA=merge,
+                   GITHUB_REF='refs/pull/9/merge', PR_HEAD=proposed, PR_NUMBER='9')
+        for change in ({'PR_HEAD': base}, {'GITHUB_SHA': proposed}, {'PR_NUMBER': '10'}, {}):
+            result = subprocess.run(['bash', '-c', verify['run']], cwd=self.root, env=env | change,
+                                    capture_output=True, text=True)
+            if change:
+                self.assertNotEqual(0, result.returncode)
+                self.assertFalse(output.exists())
+            else:
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertEqual(f'helper_ref={base}\n', output.read_text())
+        self.git('worktree', 'add', '-q', '--detach', 'helpers', base)
+        output.unlink()
+        result = subprocess.run(['bash', '-c', plan['run']], cwd=self.root, capture_output=True, text=True,
+                                env=env | {'GITHUB_WORKSPACE': str(self.root), 'HELPER_REF': base, 'GIT_NO_LAZY_FETCH': '1'})
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual('parts=["layout","other"]\n', output.read_text())
+
+    def test_planner_fetches_the_original_package_list_when_only_that_input_changes(self):
+        _, verify, _, plan = yaml.safe_load((WORKFLOWS / 'ci.yaml').read_text())['jobs']['prepare-packages']['steps']
+        self.write('.github/scripts/ci-package-parts.py', SCRIPT.with_name('ci-package-parts.py').read_text())
+        self.write('.github/changelog-packages', 'packages/envoy\n')
+        base = self.commit()
+        self.write('.github/changelog-packages', 'packages/dispatch\n')
+        proposed = self.commit()
+        merge = self.git('commit-tree', 'HEAD^{tree}', '-p', base, '-p', proposed, '-m', 'merge')
+        self.git('checkout', '-q', '--detach', merge)
+        output = self.root / 'output'
+        env = dict(self.env, RUNNER_TEMP=str(self.root), GITHUB_OUTPUT=str(output), GITHUB_SHA=merge,
+                   GITHUB_REF='refs/pull/9/merge', PR_HEAD=proposed, PR_NUMBER='9', GITHUB_WORKSPACE=str(self.root))
+        subprocess.run(['bash', '-c', verify['run']], cwd=self.root, env=env, check=True)
+        self.assertEqual(f'helper_ref={base}\n', output.read_text())
+        self.git('worktree', 'add', '-q', '--detach', 'helpers', base)
+        subprocess.run(['bash', '-c', plan['run']], cwd=self.root, check=True,
+                       env=env | {'HELPER_REF': base, 'GIT_NO_LAZY_FETCH': '1'})
+        trusted, = self.root.glob('prepare-packages.*')
+        self.assertEqual('packages/envoy\n', (trusted / 'changelog-packages').read_text())
+
+    def test_larger_tests_run_separately_on_prs(self):
         required = yaml.safe_load((WORKFLOWS / 'ci.yaml').read_text())
         full = yaml.safe_load((WORKFLOWS / 'ci-full.yaml').read_text())
-        self.assertEqual(['ci'], list(required['jobs']))
         self.assertEqual({'pull_request': required[True]['pull_request']}, full[True])
         self.assertEqual(['larger'], list(full['jobs']))
         larger = full['jobs']['larger']
@@ -690,6 +787,8 @@ sh_test rule //pkg/new:moved
             self.assertIn('Main cache checks the test inventory on pushes to main.', result.stdout)
 
     def test_workflow_uses_only_the_base_selector_and_marks_only_success(self):
+        self.write('.github/scripts/ci-package-parts.py', SCRIPT.with_name('ci-package-parts.py').read_text())
+        self.base = self.commit()
         steps = yaml.safe_load((WORKFLOWS / 'ci.yaml').read_text())['jobs']['ci']['steps']
         select, = [step for step in steps if step.get('name') == 'Select affected targets with bazel-diff']
         self.write('.github/scripts/ci-required.py', 'print("//:candidate")')
@@ -698,14 +797,20 @@ sh_test rule //pkg/new:moved
         self.results('source file //:BUILD.bazel\nsh_test rule //:trusted\n')
         runner = self.root / 'runner'
         runner.mkdir()
-        for status, mode in [('7', 'required'), ('0', 'required'), ('0', 'larger')]:
+        for status, mode, plan, parts in [('7', 'required', 'success', 'skipped'),
+                                          ('0', 'required', 'success', 'skipped'),
+                                          ('0', 'required', 'skipped', 'skipped'),
+                                          ('0', 'required', '', ''),
+                                          ('0', 'required', 'success', 'success'),
+                                          ('0', 'larger', 'skipped', 'skipped')]:
             environment = runner / 'env'
             environment.write_text('')
             result = subprocess.run(['bash', '-c', select['run']], cwd=self.root, text=True, capture_output=True,
                                     env=dict(self.env, LEGION_PACKAGE_TESTS=mode,
+                                             LEGION_PLAN_RESULT=plan, LEGION_PART_RESULT=parts,
                                              RUNNER_TEMP=str(runner), GITHUB_ENV=str(environment),
                                              STATUS=status, LEGION_BASE_SHA=self.base, TESTED_SHA=head))
-            if status == '7':
+            if status == '7' or (mode == 'required' and (plan, parts) != ('success', 'skipped')):
                 self.assertNotEqual(0, result.returncode)
                 self.assertEqual('', environment.read_text())
             else:

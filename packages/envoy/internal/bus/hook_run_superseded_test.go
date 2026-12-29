@@ -295,10 +295,10 @@ func TestTheRestoresBindOutlivesTheRunItsConnectionLossSuperseded(t *testing.T) 
 	}
 	t.Cleanup(client.Close)
 	var delivered atomic.Int32
-	if _, err := client.Subscribe("", func(msg *nats.Msg) {
+	if _, err := client.Subscribe("", Stream, consumer, func(msg *nats.Msg) {
 		delivered.Add(1)
 		_ = msg.Ack()
-	}, nats.Bind(Stream, consumer), nats.ManualAck()); err == nil {
+	}, nats.ManualAck()); err == nil {
 		t.Fatal("the durable was bound before the client's first connection; the test needs that connection's restore to bind it")
 	}
 	var calls atomic.Int32

@@ -41,6 +41,9 @@ func Run(ctx context.Context, databaseURL, script string, variables map[string]s
 		return fmt.Errorf("open the read-only transaction: %w", err)
 	}
 	defer tx.Rollback(ctx)
+	if err := store.AllowIdle(ctx, tx, store.CommandReadIdle); err != nil {
+		return err
+	}
 	for index, statement := range statements {
 		if err := runStatement(ctx, conn.PgConn(), statement, out); err != nil {
 			return fmt.Errorf("statement %d of %d: %w", index+1, len(statements), err)

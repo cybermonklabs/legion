@@ -11,6 +11,8 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/eventline"
+	"github.com/sjawhar/envoy/eventline/eventlinetest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -159,6 +161,28 @@ func TestExactSequenceAbsenceRequiresCompleteFinalMetadata(t *testing.T) {
 				t.Errorf("independent batches used %d detailed snapshots, want %d", got, wantDetails)
 			}
 		})
+	}
+}
+
+//nolint:paralleltest // eventlinetest.Install replaces the process's Log.
+func TestExactSequenceWritesOneLineForEachErrorAnswer(t *testing.T) {
+	rig := newExactAbsenceRig(t)
+	rig.info.Hooks(nil, func(detailed bool, data []byte) ([]byte, error) {
+		if detailed {
+			return []byte(`{"type":"io.nats.jetstream.api.v1.stream_info_response","error":{"code":503,"err_code":10008,"description":"JetStream system temporarily unavailable"}}`), nil
+		}
+		return data, nil
+	})
+	lines := eventlinetest.Install(t, eventline.Listener, "replica-a", time.Hour)
+	if result := rig.read(t, false, 2); result.Presence != bus.SequenceUnknown || result.Err == nil {
+		t.Fatalf("a deleted sequence whose final stream info is refused read as %+v, want it unknown", result)
+	}
+	want := []eventlinetest.APIError{
+		{Family: "STREAM.MSG.GET", Caller: "Client.readExactSequence", Code: int(natsgo.JSErrCodeMessageNotFound)},
+		{Family: "STREAM.INFO", Caller: "Client.readSequenceSnapshot", Code: 10008},
+	}
+	if got := lines.APIErrors(t); !slices.Equal(got, want) {
+		t.Errorf("the exact read wrote the API error lines %+v, want %+v", got, want)
 	}
 }
 

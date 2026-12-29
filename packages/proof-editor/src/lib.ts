@@ -79,6 +79,7 @@ import {
   creatableDomParser,
   type HostBlockRenderer,
 } from "./block-schema";
+import { breakBeforeTheLastKeymap } from "./break-before-the-last";
 import { caretAfterTypingPlugin } from "./caret-after-typing";
 import { caretBeforeEnterPlugin } from "./caret-before-enter";
 import { caretOnFocusPlugin } from "./caret-on-focus";
@@ -624,6 +625,7 @@ async function theConstruction(
     .use(caretThroughTheirChangesPlugin(opts.ydoc))
     .use(caretBeforeEnterPlugin)
     .use(caretOnFocusPlugin)
+    .use(breakBeforeTheLastKeymap)
     .use(recordMarkHistoryPlugin)
     .use(editorHighlightsPlugin)
     .use(editorChangeDecorationsPlugin)

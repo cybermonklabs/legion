@@ -7,7 +7,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
@@ -143,8 +142,9 @@ func (c ReviewComparison) Matches(p Placement, base string) bool {
 // ProvesFull reports whether the record proves one exact comparison from a unique merge base.
 func (c ReviewComparison) ProvesFull() bool {
 	return c.State == ReviewComparisonProved && c.RepositoryID > 0 &&
-		commitid.Valid(c.Base) && !commitid.Zero(c.Base) && commitid.Valid(c.Head) && !commitid.Zero(c.Head) &&
-		commitid.Valid(c.MergeBase) && !commitid.Zero(c.MergeBase) &&
+		contracts.ValidCommitID(c.Base) && !contracts.ZeroCommitID(c.Base) &&
+		contracts.ValidCommitID(c.Head) && !contracts.ZeroCommitID(c.Head) &&
+		contracts.ValidCommitID(c.MergeBase) && !contracts.ZeroCommitID(c.MergeBase) &&
 		len(c.Base) == len(c.Head) && len(c.MergeBase) == len(c.Head)
 }
 
