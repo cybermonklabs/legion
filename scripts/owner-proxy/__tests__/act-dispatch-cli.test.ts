@@ -185,6 +185,27 @@ for (const scenario of [
       const ledgerPath = join(dir, "ledger.md");
       const noticePath = join(dir, "owner-notice");
       const releaseLog = join(dir, "write-release");
+      const inheritanceLog = join(dir, "child-inheritance");
+      const observe = (label: string) =>
+        `inherited=no\n[ "\${OWNER_PROXY_ACT_CREDENTIAL-}" != '${bearer}' ] || inherited=yes\nprintf '%s %s\\n' "${label}" "$inherited" >> "$ACT_INHERITANCE_LOG"\n`;
+      const flock = Bun.which("flock");
+      if (!flock) throw new Error("The fixture needs flock");
+      const flockFixture = join(dir, "flock");
+      await Bun.write(
+        flockFixture,
+        `#!/bin/sh\ncase "$*" in\n  *.ledger-location.lock*) label=location;;\n  *) label=ledger;;\nesac\n${observe("$label")}exec "${flock}" "$@"\n`
+      );
+      await chmod(flockFixture, 0o700);
+      const observed = Bun.spawnSync([flockFixture, "--version"], {
+        env: {
+          ...process.env,
+          OWNER_PROXY_ACT_CREDENTIAL: bearer,
+          ACT_INHERITANCE_LOG: inheritanceLog,
+        },
+      });
+      expect(observed.exitCode).toBe(0);
+      expect(await Bun.file(inheritanceLog).text()).toBe("ledger yes\n");
+      await Bun.write(inheritanceLog, "");
       const ledger = openLedger(ledgerPath);
       const fixture = join(dir, "agent-secrets");
       await Bun.write(
@@ -195,7 +216,7 @@ for (const scenario of [
       const dispatchFixture = join(dir, "dispatch");
       await Bun.write(
         dispatchFixture,
-        `#!/bin/sh\nif [ "$1" = comment ]; then\n  [ "$2" = --ref ] && [ "$3" = dispatch://DEMO-1 ] || exit 7\n  cat >> "$ACT_NOTICE"\n  exit 0\nfi\n[ "$1" = api ] || exit 4\nshift\nwhile [ "$1" != --path ]; do shift; done\nshift\nexec curl -fsS -H 'Authorization: Bearer ${bearer}' "$DISPATCH_URL$1"\n`
+        `#!/bin/sh\nif [ "$1" = comment ]; then\n  [ "$2" = --ref ] && [ "$3" = dispatch://DEMO-1 ] || exit 7\n${observe("notice")}  cat >> "$ACT_NOTICE"\n  exit 0\nfi\n[ "$1" = api ] || exit 4\nshift\nwhile [ "$1" != --path ]; do shift; done\nshift\nexec curl -fsS -H 'Authorization: Bearer ${bearer}' "$DISPATCH_URL$1"\n`
       );
       await chmod(dispatchFixture, 0o700);
       const envoyFixture = join(dir, "envoy");
@@ -298,6 +319,7 @@ for (const scenario of [
         ACT_SCENARIO: scenario,
         ACT_NOTICE: noticePath,
         ACT_RELEASE_LOG: releaseLog,
+        ACT_INHERITANCE_LOG: inheritanceLog,
         ...(missingRoute && { OWNER_PROXY_SHADOW_DISPATCH_ORIGIN: server.url.origin }),
         OWNER_PROXY_ACT_CREDENTIAL: "ambient-credential-control",
       };
@@ -425,6 +447,8 @@ for (const scenario of [
           )
         ).toBe(true);
         expect(act.at(-1)).toMatchObject({ state: "retry" });
+        const inheritance = (await Bun.file(inheritanceLog).text()).trim().split("\n");
+        expect(new Set(inheritance)).toEqual(new Set(["location no", "ledger no", "notice no"]));
       } else if (linked) {
         expect(calls).toEqual([...routeCatalogue, ...releasedReads]);
         expect(answer).toBeNull();

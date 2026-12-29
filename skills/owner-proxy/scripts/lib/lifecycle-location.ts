@@ -99,7 +99,7 @@ export async function withLedgerLocationLock<T>(
       "-c",
       "printf 'locked\\n' && exec cat >/dev/null",
     ],
-    { stdin: "pipe", stdout: "pipe", stderr: "pipe" }
+    { env: process.env, stdin: "pipe", stdout: "pipe", stderr: "pipe" }
   );
   const ready = child.stdout.getReader();
   const error = new Response(child.stderr).text();

@@ -80,6 +80,7 @@ export function fileBackend(ref: string): LedgerBackend {
           path,
         ],
         {
+          env: process.env,
           stdin: new Blob([JSON.stringify({ token: snapshot.token, day, section, rendered })]),
           stdout: "pipe",
           stderr: "pipe",

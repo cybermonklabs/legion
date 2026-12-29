@@ -23,7 +23,7 @@ export async function captureCommand(
     Bun.spawn({
       cmd,
       cwd: options.cwd,
-      env: options.env,
+      env: options.env ?? process.env,
       stdin: options.stdin === undefined ? "ignore" : new Blob([options.stdin]),
       stdout: "pipe",
       stderr: "pipe",
