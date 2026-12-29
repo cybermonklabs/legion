@@ -1,4 +1,4 @@
-"""The changed issues built once for the whole statement."""
+"""The changed issues built once for the whole statement, with the columns alone that a filter of the list asks for."""
 import re
 SETTINGS = []
 STATE = "('issue.created', 'issue.updated', 'issue.closed')"
@@ -6,16 +6,18 @@ ARM = re.compile(r"from issues i\s+where i\.key in \(select r\.key from public\.
 
 
 def columns(cut, state):
-    """The columns a list filters and orders by. The two that cost more reads are built only where a filter asks for them."""
+    """The columns a list filters and orders by, each read from the event only where a filter of this list asks for it."""
+    priorities = "(cardinality($7::smallint[]) > 0 or $8::boolean)"
     return f"""r.key, r.project_key, coalesce({state}->>'status', 'triage') as status,
 			(coalesce({state}->>'rank', '') collate "C") as rank,
 			case when $5::text[] <> '{{}}' then array(select jsonb_array_elements_text((case jsonb_typeof({state}->'labels') when 'array' then {state}->'labels' else '[]'::jsonb end))) else '{{}}'::text[] end as labels,
-			({state}->>'priority')::smallint as priority, {state}->>'parent' as parent_key, r.created_at,
+			case when {priorities} then ({state}->>'priority')::smallint end as priority,
+			case when {priorities} or $3 <> '' then {state}->>'parent' end as parent_key, r.created_at,
 			case when $4::timestamptz is not null then greatest(
 				(select max(e.created_at) from public.events e where e.issue_key = r.key and e.type not in {STATE} and e.created_at <= {cut}),
 				(select max(e.created_at) from public.events e where e.issue_key = r.key and e.type in {STATE} and e.created_at <= {cut}),
 				({state}->>'updated_at')::timestamptz) end as updated_at,
-			({state}->>'closed_at')::timestamptz as closed_at"""
+			case when $6::boolean or $9::timestamptz is not null or $10::timestamptz is not null then ({state}->>'closed_at')::timestamptz end as closed_at"""
 
 
 def change(sql, cut):
