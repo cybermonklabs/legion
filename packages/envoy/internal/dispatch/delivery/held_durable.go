@@ -381,7 +381,7 @@ type ackFloorSeen struct {
 func (d *heldDurable) observeAckFloor(info *natsgo.ConsumerInfo) {
 	now := d.holdClock.Now()
 	waiting := info.NumAckPending > 0
-	if d.floor.subject != d.subject || d.floor.seq != info.AckFloor.Stream || !waiting || !d.floor.waiting {
+	if d.floor.subject != d.subject || d.floor.seq != info.AckFloor.Stream || !waiting {
 		d.floor = ackFloorSeen{subject: d.subject, seq: info.AckFloor.Stream, waiting: waiting, since: now}
 	}
 	d.tuning.metrics.ackFloorAge(d.name, now.Sub(d.floor.since))

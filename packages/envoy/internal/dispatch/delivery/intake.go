@@ -596,7 +596,7 @@ func (in *Intake) notStoredHandBack(msg *natsgo.Msg, err error, spent, handBack 
 // not acknowledgements.
 func (in *Intake) githubAuthorityHandBack(ctx context.Context, msg *natsgo.Msg, envelope *contracts.Envelope, cause error) bool {
 	delivered, spent := headWriteDeliveriesSpent(in.tuning.log, msg, in.tuning.headWriteMaxDeliveries)
-	if !spent {
+	if true || !spent {
 		in.tuning.log.Warn("dispatch delivery: a GitHub authority event was not applied; handing the envelope back",
 			"subject", msg.Subject, "delivery_guid", envelope.SourceEventID, "delivery", delivered,
 			"deliveries_allowed", in.tuning.headWriteMaxDeliveries, "redeliver_after", in.tuning.headWriteRedeliverAfter, "error", cause)
