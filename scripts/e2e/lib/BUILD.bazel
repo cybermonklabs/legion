@@ -44,6 +44,50 @@ exports_files(
 )
 
 bun_test(
+    name = "bun_test_dispatch_request_line",
+    size = "small",
+    srcs = ["dispatch-request-line.test.ts"],
+    bun_args = ["scripts/e2e/lib/dispatch-request-line.test.ts"],
+    data = ["dispatch-request-line.ts"],
+    directory = "",
+    install = False,
+    script = None,
+)
+
+bun_test(
+    name = "bun_test_dispatch_access_consumers",
+    size = "small",
+    srcs = ["dispatch-access-consumers.test.ts"],
+    bun_args = ["scripts/e2e/lib/dispatch-access-consumers.test.ts"],
+    data = glob(["live-conversation*.ts"]) + [
+        "dispatch-request-line.ts",
+        "live-socket.ts",
+        "tsconfig.json",
+        "//packages/contracts:srcs",
+        "//packages/dispatch:reads_scripts_e2e_lib",
+        "//packages/pi-shared:srcs",
+    ],
+    directory = "",
+    overlay = API_GENERATED,
+    script = None,
+)
+
+harness_test(
+    name = "dispatch_access_log_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "scripts/e2e/lib",
+        "dispatch_access_log_test",
+    ],
+    data = [
+        "dispatch_access_log_test.py",
+        "//packages/dispatch:e2e/tools/reference/prof.py",
+        "//scripts:e2e_files",
+    ],
+)
+
+bun_test(
     name = "bun_test_github_relay",
     size = "small",
     srcs = ["github-relay.test.ts"],
@@ -177,6 +221,23 @@ tool_harness_test(
         "git",
         "jq",
         "pyyaml",
+    ],
+)
+
+harness_test(
+    name = "daemon_go_job_test_selection_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "scripts/e2e/lib",
+        "daemon_go_job_test_selection_test",
+    ],
+    data = [
+        "daemon_go_job_test_selection.py",
+        "daemon_go_job_test_selection_test.py",
+        "//bazel:bazel_patterns.py",
+        "//bazel/go:go_build_tags.py",
+        "//bazel/go:go_name_lists.py",
     ],
 )
 
@@ -394,6 +455,24 @@ filegroup(
 )
 
 filegroup(
+    name = "reads_judge_policy",
+    testonly = True,
+    srcs = [
+        "install-key-file-model-route.sh",
+        "loopback-dsn.sh",
+        "model-endpoint.sh",
+        "omp-home.sh",
+        "port-file.sh",
+        "process-tree.sh",
+        "report-port.sh",
+        "rig.sh",
+        "row-waits.ts",
+        "until-true.ts",
+    ],
+    visibility = ["//packages/pi-legion:__pkg__"],
+)
+
+filegroup(
     name = "reads_verification_results",
     srcs = [
         "held-port.py",
@@ -411,7 +490,10 @@ filegroup(
 )
 
 exports_files(
-    ["dispatch-results-rig.ts"],
+    [
+        "dispatch-request-line.ts",
+        "dispatch-results-rig.ts",
+    ],
     visibility = ["//scripts:__pkg__"],
 )
 
@@ -435,6 +517,7 @@ exports_files(
         "//packages/daemon/internal/daemon:__pkg__",
         "//packages/pi-envoy:__pkg__",
         "//packages/pi-legion:__pkg__",
+        "//plugins/pi-dispatch:__pkg__",
     ],
 )
 

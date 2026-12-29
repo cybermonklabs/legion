@@ -257,9 +257,11 @@ import {
   uncapturedTopicWarning,
 } from "../src/subject";
 import {
+  integerRule,
+  readEnvelopeSchema,
   renderEnvelopeDecoderGo,
+  renderEnvelopeReaderGo,
   renderEnvelopeTypescript,
-  renderStatedEnvelopeGo,
 } from "./gen-envelope";
 import {
   renderDispatchFrameSchema,
@@ -285,11 +287,13 @@ type Prop = {
   enum?: (string | boolean)[];
   minLength?: number;
   minimum?: number;
+  maximum?: number;
   properties?: Record<string, Prop>;
   required?: string[];
   items?: Prop;
   additionalProperties?: Prop | false;
   "x-go-type"?: string;
+  "x-time"?: string;
 };
 
 type Schema = {
@@ -1404,8 +1408,8 @@ const DispatchDelegationOnlyToken = ${JSON.stringify(DISPATCH_DELEGATION_ONLY_TO
 // carries a cut (as_of) to GET /ws/live, to GET /ws/doc/{room} or to a read that holds no past
 // answer, except GET /api/v1/whoami, GET /api/v2/me and the caller-introspection routes. A route
 // that answers as_of answers as of the cut, the two identity reads name the cut, and
-// caller-introspection routes (currently GET /api/v2/openapi) answer with no cut. No /api/v2 route
-// answers as_of. The refused route ran nothing rather than answer with the present.
+// caller-introspection routes answer with no cut. The refused route ran nothing rather than
+// answer with the present.
 // Generated from DISPATCH_AS_OF_TOKEN_NOT_SERVED in packages/contracts so the server's refusal and
 // every client's reading of it cannot drift apart.
 const DispatchAsOfTokenNotServed = ${JSON.stringify(DISPATCH_AS_OF_TOKEN_NOT_SERVED)}
@@ -1715,6 +1719,39 @@ function objectChecks(key: string, prop: Prop) {
   return `\tif ${access} != nil {\n${checks.join("\n")}\n\t}`;
 }
 
+function boundChecks(owner: string, path: string, schema: Pick<Prop, "properties" | "required">) {
+  const required = new Set(schema.required ?? []);
+  return Object.entries(schema.properties ?? {}).flatMap(([key, prop]): string[] => {
+    const access = `${owner}.${name(key)}`;
+    if (prop.type !== "object" || !prop.properties) {
+      return [boundCheck(access, path + key, prop, !required.has(key), path ? 2 : 1)].filter(
+        Boolean
+      );
+    }
+    const nested = boundChecks(access, `${key}.`, prop);
+    return nested.length ? [`\tif ${access} != nil {\n${nested.join("\n")}\n\t}`] : [];
+  });
+}
+
+function boundCheck(access: string, path: string, prop: Prop, pointer: boolean, depth: number) {
+  if (prop["x-go-type"]) return "";
+  const indent = "\t".repeat(depth);
+  const refuse = (test: string, why: string) =>
+    `${indent}if ${test} {\n${indent}\treturn fmt.Errorf("${path} ${why}")\n${indent}}`;
+  if (prop.type === "integer") {
+    const value = pointer ? `*${access}` : access;
+    const past = `${value} < ${prop.minimum} || ${value} > ${prop.maximum}`;
+    return refuse(pointer ? `${access} != nil && (${past})` : past, integerRule(prop));
+  }
+  if (prop.type === "string" && (prop.minLength ?? 0) > 1) {
+    return refuse(
+      `${access} != "" && utf8.RuneCountInString(${access}) < ${prop.minLength}`,
+      `must hold at least ${prop.minLength} characters`
+    );
+  }
+  return "";
+}
+
 function renderEnvelopeObject(key: string, prop: Prop) {
   if (prop.type !== "object" || !prop.properties) {
     throw new Error(`missing object properties for ${key}`);
@@ -1788,8 +1825,29 @@ ${body}
 
 ${nested}
 
+func (e *Envelope) field(key string) any {
+	switch key {
+${keys
+  .filter((key) => key !== "format")
+  .map((key) => `\tcase ${JSON.stringify(key)}:\n\t\treturn &e.${name(key)}`)
+  .join("\n")}
+	}
+	return nil
+}
+
 func (e Envelope) Validate() error {
 ${validate}
+}
+
+// ValidateSend is Validate and each bound on a field that DecodeEnvelope and the TypeScript readers
+// hold. It also passes a format they do not read yet. Validate alone takes a message that was stored
+// before the bounds held.
+func (e Envelope) ValidateSend() error {
+	if err := e.Validate(); err != nil {
+		return err
+	}
+${boundChecks("e", "", schema).join("\n")}
+	return nil
 }`;
 }
 
@@ -1878,8 +1936,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
-	"strconv"
 	"strings"
+	"unicode/utf8"
+
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 ${renderEnvelope(envelope)}
@@ -2122,7 +2182,7 @@ ${definitions.join("\n\n")}
 `;
 }
 
-const envelope = (await Bun.file(envelopeFile).json()) as Schema;
+const envelope = readEnvelopeSchema(await Bun.file(envelopeFile).json()) as Schema;
 const blockSchema = (await Bun.file(blockSchemaFile).json()) as BlockSchemaDocument;
 
 const launcher = await Bun.file(launcherFile).json();
@@ -2153,7 +2213,7 @@ const Agent = ${JSON.stringify(AGENT_TOPIC_PREFIX)}
   },
   {
     path: resolve(import.meta.dir, "../../envoy/listenerwire/native/envelope_generated.go"),
-    rendered: renderStatedEnvelopeGo(envelope),
+    rendered: renderEnvelopeReaderGo(envelope),
     language: "go",
   },
   {

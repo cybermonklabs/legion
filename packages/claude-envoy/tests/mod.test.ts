@@ -45,6 +45,7 @@ import {
   MOD_ROUTE_EVENTS,
   MOD_ROUTE_REQUESTS,
   MOD_ROUTE_RESULTS,
+  type ModAppendOrigin,
   type ModCallResults,
   type ModEvent,
   type ModEventsBody,
@@ -1984,4 +1985,45 @@ test("a person's Send the session takes as a card is drawn as their tagged row, 
         `a frame names the Dispatch attempt 1 of message ${messageId}, which this session has already delivered; it arrives as a card`,
     ),
   )
+})
+
+test("the row by which a prompt of this plugin enters a turn names its Dispatch message, and a line with the same words from elsewhere does not", async () => {
+  const { appended, engine, turnComplete, turnStart } = started()
+  const turnId = "turn-of-an-entered-row"
+  const held = Promise.withResolvers<void>()
+  holdNextPrompt = held
+  const words = "Not that file, as I said."
+  const written = message(words, undefined, "person")
+  await until("the submit to be in flight", () => holdNextPrompt === undefined)
+  const row = async (uuid: string, origin: ModAppendOrigin) => {
+    await appended(
+      engine,
+      {
+        door: "delivery",
+        origin,
+        uuid,
+        message: {
+          type: "user",
+          content: [{ type: "text", text: `The user sent a new message:\n${words}` }],
+        },
+      },
+      async (e) => ({ message: e.message, uuid: e.uuid }),
+    )
+    return await rowReported(uuid)
+  }
+  try {
+    expect((await row("typed-row", { kind: "composer" })).dispatchMessageId).toBeUndefined()
+    expect(
+      await row("entered-row", { kind: "plugin", name: MOD_PLUGIN_NAME, asUser: true }),
+    ).toMatchObject({ dispatchMessageId: MESSAGE, wrote: "message" })
+  } finally {
+    held.resolve()
+    await written
+    await turnStart(engine, { text: words, turnId }, async (e) => ({ turnId: e.turnId }))
+    await turnComplete(
+      engine,
+      { answer: "", durationMs: 1, isAborted: false, reason: "answer", turnId },
+      async (e) => ({ text: e.answer }),
+    )
+  }
 })

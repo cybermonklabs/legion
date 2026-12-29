@@ -38,6 +38,19 @@ export function claudeSessionId(environment: ClaudeSessionEnvironment): string {
   )
 }
 
+/**
+ * The session whose transcript Claude Code writes while this process serves `sessionId`:
+ * ENVOY_SESSION_ID names the session for Envoy alone.
+ */
+export function transcriptSessionId(
+  sessionId: string,
+  environment: ClaudeSessionEnvironment,
+): string {
+  return sessionId === configuredValue(environment.ENVOY_SESSION_ID)
+    ? claudeSessionId({ CLAUDE_CODE_SESSION_ID: environment.CLAUDE_CODE_SESSION_ID })
+    : sessionId
+}
+
 export function claudeProjectDirectory(
   environment: ClaudeSessionEnvironment,
   fallback: string,

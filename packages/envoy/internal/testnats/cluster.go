@@ -132,8 +132,9 @@ func (l FileStoreLimit) startCluster(t testing.TB, parent string, n int, config 
 			return
 		}
 		reportFullMemory(t, cluster.Servers)
-		stopClusterInCleanup(t, cluster.Servers)
-		requireStoresWithinRoom(t, parent)
+		if stopClusterInCleanup(t, cluster.Servers) {
+			requireStoresWithinRoom(t, parent)
+		}
 	})
 	return cluster
 }

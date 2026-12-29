@@ -33,7 +33,10 @@ function documentPath(owner: DocumentOwner, slug: string): string {
     : buildProjectPath({ kind: "document", project: owner.project, slug });
 }
 
-function documentHolding(documents: readonly Artifact[], title: string): Artifact | undefined {
+function documentHolding(
+  documents: readonly Pick<Artifact, "kind" | "name" | "slug">[],
+  title: string
+): Pick<Artifact, "kind" | "name" | "slug"> | undefined {
   return (
     documents.find((document) => document.slug === title) ??
     documents.find((document) => document.name === title)
@@ -53,13 +56,13 @@ function useDocumentCreate({
   refusal,
   refusalShownBy,
 }: {
-  readonly documents: readonly Artifact[];
+  readonly documents: readonly Pick<Artifact, "kind" | "name" | "slug">[];
   readonly owner: DocumentOwner;
   readonly refusal: string | null;
   readonly refusalShownBy: string | undefined;
 }): DocumentCreate {
   const [creating, setCreating] = useState(false);
-  const [takenBy, setTakenBy] = useState<Artifact | undefined>();
+  const [takenBy, setTakenBy] = useState<Pick<Artifact, "kind" | "name" | "slug"> | undefined>();
   const queryClient = useQueryClient();
   const submitGuard = useSubmitGuard();
   const navigate = useNavigate();
@@ -143,7 +146,7 @@ export function useNewDocument({
   owner,
   refusal,
 }: {
-  readonly documents: readonly Artifact[];
+  readonly documents: readonly Pick<Artifact, "kind" | "name" | "slug">[];
   readonly opener: () => HTMLElement | null;
   readonly owner: DocumentOwner;
   readonly refusal: BarActionRefusal | undefined;
@@ -169,7 +172,7 @@ export function CreateDocument({
   documents,
   owner,
 }: {
-  readonly documents: readonly Artifact[];
+  readonly documents: readonly Pick<Artifact, "kind" | "name" | "slug">[];
   readonly owner: DocumentOwner;
 }): ReactNode {
   const create = useDocumentCreate({ documents, owner, refusal: null, refusalShownBy: undefined });

@@ -14,7 +14,7 @@ import (
 
 var Analyzer = &analysis.Analyzer{
 	Name:     "routefiles",
-	Doc:      "reports a route declared in a non-test file of internal/dispatch/api that is not declared alone in the route file internal/dispatch/routefile.Name names for its method and pattern, and a declaration whose method or pattern the rule cannot read",
+	Doc:      "reports a route declared in a non-test file of internal/dispatch/api that is not declared alone in the route file the route file name rule's Name names for its method and pattern, and a declaration whose method or pattern the rule cannot read",
 	Requires: []*analysis.Analyzer{routes.Analyzer},
 	Run:      run,
 }

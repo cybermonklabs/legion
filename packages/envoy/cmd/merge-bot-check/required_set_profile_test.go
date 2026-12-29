@@ -15,7 +15,109 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/cmd/merge-bot-check/internal/evidence"
 )
+
+const ciOOMStep = "Check for runner out-of-memory kills"
+
+func TestCurrentSingleJobInventory(t *testing.T) {
+	t.Parallel()
+	text := readRepositoryCIWorkflow(t)
+	const (
+		waitLine = "      - wait: free-disk\n"
+		oomLine  = "      - name: " + ciOOMStep + "\n"
+	)
+	for _, tc := range []struct {
+		name, old, replacement, failure string
+	}{
+		{"wait_for_unstarted_step", waitLine, "      - wait: never-started\n", `wait "never-started" has no earlier background step`},
+		{"missing_free_disk_wait", waitLine, "", `ci has no wait for "free-disk"`},
+		{"oom_continues_on_error", oomLine, oomLine + "        continue-on-error: true\n", `step "Check for runner out-of-memory kills" continues on error`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if count := strings.Count(text, tc.old); count != 1 {
+				t.Fatalf("control found %d occurrences of %q in ci.yaml, want one", count, tc.old)
+			}
+			changed := strings.Replace(text, tc.old, tc.replacement, 1)
+			got := checkCurrentSingleJobInventory(t, changed)
+			if len(got.unknown) != 0 || !slices.Equal(got.failures, []string{tc.failure}) {
+				t.Fatalf("inventory failures %q, unknown %q, want only %q", got.failures, got.unknown, tc.failure)
+			}
+			t.Log(got.failures[0])
+		})
+	}
+	if t.Failed() {
+		return
+	}
+	t.Run("intact", func(t *testing.T) {
+		got := checkCurrentSingleJobInventory(t, text)
+		if len(got.unknown) != 0 {
+			t.Fatalf("UNKNOWN: %s", strings.Join(got.unknown, "\n"))
+		}
+		if len(got.failures) != 0 {
+			t.Fatalf("FAIL: %s", strings.Join(got.failures, "\n"))
+		}
+	})
+}
+
+func checkCurrentSingleJobInventory(t *testing.T, text string) result {
+	t.Helper()
+	record := readFixture[requiredSetRecord](t, "required-set", "cutover-base")
+	withCI(text)(&record)
+	code, output := runRequiredSet(t, record, nil)
+	checkResult(t, fixtureCase{code: 0}, code, output)
+
+	workflow, err := evidence.FromYAML(text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return evidenceVerdict(func(out *result) {
+		steps := workflow.Field("jobs").Field("ci").Field("steps").Items(false, "ci has no steps")
+		started := make(map[string]bool)
+		var waitedForFreeDisk, foundOOM bool
+		for _, step := range steps {
+			if wait := step.Field("wait"); !wait.Missing() {
+				id := wait.Text()
+				if !step.Field("run").Missing() || !step.Field("uses").Missing() {
+					out.fail("wait %q also declares run or uses", id)
+					return
+				}
+				if !started[id] {
+					out.fail("wait %q has no earlier background step", id)
+					return
+				}
+				waitedForFreeDisk = waitedForFreeDisk || id == "free-disk"
+				continue
+			}
+			if background := step.Field("background"); !background.Missing() && background.Boolean() {
+				started[step.Field("id").Text()] = true
+			}
+			if name := step.Field("name").OptionalText(); name == ciOOMStep {
+				foundOOM = true
+				if tolerate := step.Field("continue-on-error"); !tolerate.Missing() && tolerate.Boolean() {
+					out.fail("step %q continues on error", name)
+					return
+				}
+			}
+		}
+		if !waitedForFreeDisk {
+			out.fail(`ci has no wait for "free-disk"`)
+		}
+		if !foundOOM {
+			out.fail("ci has no step %q", ciOOMStep)
+		}
+	})
+}
+
+func readRepositoryCIWorkflow(t *testing.T) string {
+	t.Helper()
+	text, err := os.ReadFile(filepath.Join("..", "..", "..", "..", ".github", "workflows", "ci.yaml"))
+	if err != nil {
+		t.Fatalf("read the repository's ci.yaml (the test's data names //:.github/workflows/ci.yaml): %v", err)
+	}
+	return string(text)
+}
 
 const testDispatchApp int64 = 5341305
 

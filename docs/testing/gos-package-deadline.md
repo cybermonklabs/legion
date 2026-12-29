@@ -5,15 +5,17 @@
 
 ```sh
 cd packages/envoy
-go test -timeout 20m ./internal/dispatch/api
+go test -tags testhooks -timeout 20m ./internal/dispatch/api
 ```
+
+Without `-tags testhooks`, `go test` leaves out the tests in the files that this tag constrains.
 
 A Legion issue pod does not run that whole package: the shared issue prompt (`packages/daemon/internal/prompts/roles/pod.md`) says what the pod runs and where the rest goes.
 
 CI runs the package under `-race` as one binary in 47 shards in the `test-arm64` legs.
 `api_test` runs the first shard and `api_test_shard_2` through `api_test_shard_47` run the rest.
 Each shard has a 300-second deadline in `packages/envoy/internal/dispatch/api/BUILD.bazel`;
-its source-guard tests, and the two tests that grow a database to show that a read at a cut stays bounded (`api_cut_bounds_test`), run by name as targets of their own in the same legs.
+its source-guard tests, and two of the tests that grow a database to show that a read at a cut stays bounded (`api_cut_bounds_test`), run by name as targets of their own in the same legs.
 `docs` runs under `-race` in the same legs as `docs_test` and its numbered shards, each with the deadline set in `packages/envoy/internal/dispatch/docs/BUILD.bazel`.
 A command that runs one of its tests by name (`-run`) needs no deadline of its own.
 Run it alone rather than beside the module's other Postgres-backed packages:
@@ -96,7 +98,7 @@ and a command that runs the whole package passes `-timeout 20m`:
 
 ```sh
 cd packages/envoy
-go test -timeout 20m ./internal/dispatch/legion/
+go test -tags testhooks -timeout 20m ./internal/dispatch/legion/
 ```
 
 A Legion issue pod does not run that whole package either: the shared issue prompt says what the pod runs and where the rest goes.
@@ -142,7 +144,7 @@ Set `owner` to the login or team responsible for the run.
 `packages/daemon/internal/daemon` is the daemon's slow, Postgres-backed package.
 CI runs its tests under the race detector, the plugin-pack and step-models parts apart:
 `daemon_test` sets `race = "on"` and `shards`, so `daemon_test` and `daemon_test_shard_2` to `daemon_test_shard_<N>` each run the tests whose place in the binary's list falls to that shard, and the test job of their class runs each.
-`//packages/daemon:go_vet_e2e` still compiles it without the detector.
+`//packages/daemon:go_vet_e2e` still checks it without the detector.
 A test you add, rename or delete lands in a shard with no edit of any list; `daemon_test_shards_test` holds every test the binary lists to exactly one shard.
 By default, `<target>_shards_test` writes one `shard-partition-check: deal <shard> <test>` line per listed test to `test.log`, with shard numbers starting at 1.
 [Ask the checker for one case](running-tests-with-bazel.md#case-time-caps).

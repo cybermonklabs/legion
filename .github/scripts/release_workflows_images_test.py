@@ -106,6 +106,8 @@ class ReleaseWorkflowImagesTest(ReleaseWorkflowTestCase):
     def test_listener_smoke_checks_the_selected_revision(self):
         check_listener_smoke_source(WORKFLOWS, self.work)
 
+
+class ReleaseWorkflowImageTagsTest(ReleaseWorkflowTestCase):
     def test_newer_bare_tags_do_not_supersede_but_public_releases_gate_each_family(self):
         for public in (False, True):
             world = self.world(f"coverage-{public}")
@@ -118,13 +120,14 @@ class ReleaseWorkflowImagesTest(ReleaseWorkflowTestCase):
                     if public:
                         world.set_release(prefix + next_version)
             run = WorkflowRun(f"coverage-{public}", world, sha=sha, on_before_job={"envoy_publish": cover})
-            run.assert_published(*(("nats",) if public else (*PLUGIN_GROUPS, "worker", *LEGION_GROUPS, *ENVOY_GROUPS, "infra", "nats")))
+            groups = () if public else (*PLUGIN_GROUPS, "worker", *LEGION_GROUPS, *ENVOY_GROUPS, "infra")
+            run.assert_published(*groups, "nats", "postgres")
             if public:
                 before = len(run.ledger("npm", "release", "image", "index", "pin"))
                 for caller in ("envoy_publish", "infra_publish", "publish"):
                     run.rerun_call(caller)
                 self.assertEqual(run.ledger("npm", "release", "image", "index", "pin")[before:],
-                                 expected_effects(run.sha)["nats"])
+                                 expected_effects(run.sha)["nats"] + expected_effects(run.sha)["postgres"])
         for family, stopped in (("legion", ("worker", *LEGION_GROUPS)), ("pi_envoy", ("pi_envoy", "worker", *LEGION_GROUPS)),
                                 ("pi_legion", ("pi_legion", "worker", *LEGION_GROUPS)), ("claude_envoy", (*CLAUDE_GROUPS, "worker", *LEGION_GROUPS))):
             with self.subTest(family=family):
@@ -135,7 +138,7 @@ class ReleaseWorkflowImagesTest(ReleaseWorkflowTestCase):
                 world.tag(tag, newer)
                 world.set_release(tag)
                 run = WorkflowRun(family, world, sha=sha)
-                all_groups = (*PLUGIN_GROUPS, "worker", *LEGION_GROUPS, *ENVOY_GROUPS, "infra", "nats")
+                all_groups = (*PLUGIN_GROUPS, "worker", *LEGION_GROUPS, *ENVOY_GROUPS, "infra", "nats", "postgres")
                 run.assert_published(*(group for group in all_groups if group not in stopped))
 
     def test_checksums_and_local_worker_tags(self):

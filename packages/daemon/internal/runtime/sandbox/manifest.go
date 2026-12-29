@@ -1337,7 +1337,7 @@ func (r *Runtime) mainEnvironment(l launch) []corev1.EnvVar {
 		}
 		add(runtime.CodexWorkDirectoryVariable, l.codex.work)
 	}
-	if l.resumesOMP() {
+	if l.resumesOMP() || (l.runsOMP() && l.omp.session != "") {
 		add(runtime.SessionExclusiveVariable, runtime.SessionExclusiveValue)
 	}
 	return env

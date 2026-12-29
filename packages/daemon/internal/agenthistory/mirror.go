@@ -19,7 +19,9 @@ import (
 )
 
 const (
-	batchEntries   = 256
+	// The registry stores a batch one entry after the other, with up to three synced writes each,
+	// and answers when all are stored. The whole batch has to fit registrywrite's request timeout.
+	batchEntries   = 64
 	batchBytes     = 1 << 20
 	heartbeatEvery = time.Minute
 	notFoundRetry  = time.Minute

@@ -105,6 +105,10 @@ func (s *switchStore) HoldSessions(ctx context.Context, project string, token cl
 	return s.now().HoldSessions(ctx, project, token, holds)
 }
 
+func (s *switchStore) HighestRoleEpoch(ctx context.Context, role string) (uint64, error) {
+	return s.now().HighestRoleEpoch(ctx, role)
+}
+
 func (s *switchStore) ClaimHolds(ctx context.Context, project string, token claim.Token) ([]supervise.Hold, error) {
 	return s.now().ClaimHolds(ctx, project, token)
 }

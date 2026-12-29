@@ -162,10 +162,11 @@ printf '%s\n' "$*" >> "$CALLS"
 case "$1 $2" in
   'view --json')
     case "$STATE" in
-      published) printf '"%s"\n' "$INTEGRITY" ;;
+      published) if [ "$5" = name ]; then printf '"%s"\n' "$4"; else printf '"%s"\n' "$INTEGRITY"; fi ;;
       different) echo '"sha512-different"' ;;
       missing) echo '{"error":{"code":"E404"}}'; exit 1 ;;
       offline) echo '{"error":{"code":"E503"}}'; exit 1 ;;
+      crashed) echo 'npm error a failure with no JSON answer' >&2; exit 1 ;;
     esac ;;
   'publish --ignore-scripts')
     [[ " $* " == *' --access public '* && " $* " == *' --provenance '* ]] || exit 2
@@ -227,7 +228,7 @@ calls() { [ "$(wc -l < "$work/calls")" -eq "$1" ]; }
 said() { grep -qF -- "$1" "$work/err"; }
 
 if [[ $part =~ ^(all|reservation)$ ]]; then
-  for family in legion-v legion-envoy-v pi-envoy-v pi-legion-v claude-envoy-v envoy-infra-v envoy-infra-aws-v; do
+  for family in legion-v legion-envoy-v pi-envoy-v pi-legion-v pi-dispatch-v claude-envoy-v envoy-infra-v envoy-infra-aws-v; do
     suffix=''
     if [ "$family" = envoy-infra-aws-v ]; then suffix=-infra8591.1; fi
     early=${family}1.2.3$suffix late=${family}1.2.4$suffix
@@ -384,6 +385,21 @@ if [[ $part =~ ^(all|publication)$ ]]; then
     [ "$rc" -ne 0 ]
     effects ''
   done
+
+  for state in missing published offline crashed; do
+    STATE=$state attempt release-npm-package-exists.sh example
+    case $state in
+      missing) [ "$rc|$out" = '0|false' ] ;;
+      published) [ "$rc|$out" = '0|true' ] ;;
+      *) [ "$rc|$out" = '1|' ]; said 'so whether it exists is unknown' ;;
+    esac
+    [ "$(<"$work/calls")" = 'view --json --prefer-online example name' ]
+    effects ''
+  done
+  attempt release-npm-package-exists.sh
+  [ "$rc|$out" = '2|' ]
+  calls 0
+  echo 'PASS: a package reads as absent from npm only on E404 for its name'
 
   new_tags "$sha"
   PLANTED_TARGET=$sha publish "$tag" "$work/notes" "$work/example.tgz"

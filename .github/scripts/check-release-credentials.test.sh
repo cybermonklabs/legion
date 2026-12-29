@@ -205,7 +205,7 @@ jobs:
           persist-credentials: false
       - run: echo hello
   publish:
-    needs: [plan_and_reserve, legion_build, pi_envoy_build, pi_legion_build, claude_envoy_build, worker_image, pi_legion_publish]
+    needs: [plan_and_reserve, legion_build, pi_envoy_build, pi_legion_build, pi_dispatch_build, claude_envoy_build, worker_image, pi_legion_publish]
     if: always() && github.event_name == 'push' && needs.plan_and_reserve.result == 'success' && needs.pi_legion_publish.result == 'success'
     uses: ./.github/workflows/worker-image.yaml
     permissions:
@@ -252,9 +252,11 @@ jobs:
       id-token: write
       attestations: write
   infra_publish:
-    needs: [plan_and_reserve, infra_build, nats_hub_build]
-    if: always() && github.event_name == 'push' && needs.plan_and_reserve.result == 'success'
+    needs: [plan_and_reserve, infra_build, nats_hub_build, postgres_fixture_build]
+    if: always() && !cancelled() && github.event_name == 'push' && needs.plan_and_reserve.result == 'success' && needs.plan_and_reserve.outputs.planned == 'true'
     uses: ./.github/workflows/release-envoy-infra.yaml
+    with:
+      postgres_digest: ${{ needs.postgres_fixture_build.result == 'success' && needs.postgres_fixture_build.outputs.digest || '' }}
     permissions:
       contents: write
       packages: write
@@ -298,6 +300,12 @@ jobs:
   pi_legion_build:
     needs: plan_and_reserve
     if: always() && github.event_name == 'push' && needs.plan_and_reserve.result == 'success' && needs.plan_and_reserve.outputs.pi_legion_state == 'reserved'
+    runs-on: ubuntu-24.04
+    permissions: *read_only
+    steps: *plain_build
+  pi_dispatch_build:
+    needs: plan_and_reserve
+    if: always() && github.event_name == 'push' && needs.plan_and_reserve.result == 'success' && needs.plan_and_reserve.outputs.pi_dispatch_state == 'reserved'
     runs-on: ubuntu-24.04
     permissions: *read_only
     steps: *plain_build
@@ -346,6 +354,12 @@ jobs:
   nats_hub_build:
     needs: [plan_and_reserve, image_source]
     if: always() && ((github.event_name == 'push' && needs.plan_and_reserve.result == 'success') || github.event_name == 'workflow_dispatch') && needs.image_source.result == 'success'
+    runs-on: ubuntu-24.04
+    permissions: *read_only
+    steps: *plain_build
+  postgres_fixture_build:
+    needs: [plan_and_reserve, image_source]
+    if: always() && !cancelled() && github.event_name == 'push' && needs.plan_and_reserve.result == 'success' && needs.plan_and_reserve.outputs.planned == 'true' && needs.image_source.result == 'success'
     runs-on: ubuntu-24.04
     permissions: *read_only
     steps: *plain_build
@@ -578,6 +592,36 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" release "$TAG" "envoy-infra v1" assets/*.tar.gz
+  publish_postgres:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && inputs.postgres_digest != ''
+    runs-on: ubuntu-24.04
+    concurrency: {group: release-production, cancel-in-progress: false, queue: max}
+    environment: {name: release, deployment: false}
+    cache-mode: none
+    permissions:
+      contents: read
+      packages: write
+      attestations: write
+      id-token: write
+    env:
+      POSTGRES_IMAGE: ghcr.io/cybermonklabs/legion/ci
+      POSTGRES_DIGEST: ${{ inputs.postgres_digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - id: postgres
+        if: inputs.postgres_digest != ''
+        run: test "$GITHUB_EVENT_NAME" = push
+      - name: Push the PostgreSQL fixture image
+        if: inputs.postgres_digest != '' && steps.postgres.outcome == 'success' && steps.postgres.outputs.held != 'true'
+        run: skopeo copy --all --preserve-digests "$archive" "docker://$POSTGRES_IMAGE:postgres-fixture-sha-$GITHUB_SHA"
+      - name: Attest the PostgreSQL fixture
+        uses: actions/attest-build-provenance@3d3c42e5aac5ba805825da76410c181273ba90b1
+        if: inputs.postgres_digest != '' && steps.postgres.outcome == 'success' && steps.postgres.outputs.signed != 'true'
+        with:
+          subject-name: ${{ env.POSTGRES_IMAGE }}
+          subject-digest: ${{ inputs.postgres_digest }}
 YAML
   cat > "$dir/worker-image.yaml" <<'YAML'
 name: Sign the worker release
@@ -605,9 +649,10 @@ jobs:
         run: |
           "$GITHUB_WORKSPACE/.github/scripts/release-current-source.sh" pi-envoy-v --tag "pi-envoy-v$PI_ENVOY"
           "$GITHUB_WORKSPACE/.github/scripts/release-current-source.sh" pi-legion-v --tag "pi-legion-v$PI_LEGION"
+          "$GITHUB_WORKSPACE/.github/scripts/release-current-source.sh" pi-dispatch-v --tag "pi-dispatch-v$PI_DISPATCH"
           "$GITHUB_WORKSPACE/.github/scripts/release-current-source.sh" claude-envoy-v --tag "claude-envoy-v$CLAUDE"
           "$GITHUB_WORKSPACE/.github/scripts/release-current-source.sh" legion-v --tag "legion-v$LEGION"
-          printf 'current=true\npi_envoy=true\npi_legion=true\nclaude=true\n' >> "$GITHUB_OUTPUT"
+          printf 'current=true\npi_envoy=true\npi_legion=true\npi_dispatch=true\nclaude=true\n' >> "$GITHUB_OUTPUT"
       - name: Publish Pi Envoy
         if: steps.source.outcome == 'success' && steps.source.outputs.pi_envoy == 'true'
         run: '"$GITHUB_WORKSPACE/.github/scripts/release-publish-npm.sh" @sjawhar/pi-envoy "$PI_ENVOY" package.tgz'
@@ -2268,9 +2313,9 @@ for workflow in "$WORKER" "$LISTENER" "$INFRA"; do
   for mutation in lock cancel queue guard outcome current dependency; do
     root=$(fixture "signer-$mutation-${workflow##*/}")
     case "$mutation" in
-      lock) mutate "$root/$workflow" 'group: release-production' 'group: release-other' ;;
-      cancel) mutate "$root/$workflow" 'cancel-in-progress: false' 'cancel-in-progress: true' ;;
-      queue) mutate "$root/$workflow" ', queue: max' '' ;;
+      lock) mutate "$root/$workflow" 'group: release-production' 'group: release-other' 1 ;;
+      cancel) mutate "$root/$workflow" 'cancel-in-progress: false' 'cancel-in-progress: true' 1 ;;
+      queue) mutate "$root/$workflow" ', queue: max' '' 1 ;;
       guard) mutate "$root/$workflow" 'release-current-source.sh' 'missing-source.sh' 1 ;;
       outcome) mutate "$root/$workflow" "steps.source.outcome == 'success' && " '' 1 ;;
       current)
@@ -2329,6 +2374,39 @@ mutate "$root/$INFRA" 'run: skopeo copy --all oci:nats "docker://$NATS_IMAGE:nat
 run_check "$root"
 check "refuses a versioned write disguised as an early NATS step" "$(is "$status" 1)"
 check "names the early public write" "$(contains "$out" "^::error::$INFRA:[0-9]*: job 'publish' step 'Push the NATS image'")"
+
+echo "case: only a planned push can publish and attest the PostgreSQL fixture at its commit tag"
+refuses "$RELEASE" postgres-no-plan " && needs.plan_and_reserve.outputs.planned == 'true'" '' \
+  "job 'infra_publish' top-level condition lacks needs.plan_and_reserve.outputs.planned" 1
+refuses "$RELEASE" postgres-manual "github.event_name == 'push' && needs.plan_and_reserve.result == 'success' && needs.plan_and_reserve.outputs.planned" \
+  "github.event_name == 'workflow_dispatch' && needs.plan_and_reserve.result == 'success' && needs.plan_and_reserve.outputs.planned" \
+  "job 'infra_publish' top-level condition lacks github.event_name" 1
+refuses "$RELEASE" postgres-wrong-build 'needs.postgres_fixture_build.outputs.digest' 'needs.nats_hub_build.outputs.digest' \
+  "job 'infra_publish' must forward"
+refuses "$INFRA" postgres-no-lock 'group: release-production' 'group: other' \
+  "job 'publish_postgres' must reacquire release-production" 2
+refuses "$INFRA" postgres-masked '  publish_postgres:' $'  publish_postgres:\n    continue-on-error: true' \
+  "job 'publish_postgres' must fail independently"
+refuses "$INFRA" postgres-after-infra '  publish_postgres:' $'  publish_postgres:\n    needs: publish' \
+  "job 'publish_postgres' must fail independently"
+refuses "$INFRA" postgres-writable $'      contents: read\n      packages: write' $'      contents: write\n      packages: write' \
+  "job 'publish_postgres' must retain"
+refuses "$INFRA" postgres-not-main "github.ref == 'refs/heads/main'" "github.ref != ''" \
+  "job 'publish_postgres' top-level condition lacks github.ref"
+refuses "$INFRA" postgres-no-digest "inputs.postgres_digest != '' && " '' \
+  "job 'publish_postgres' step 'Push the PostgreSQL fixture image'" 1
+refuses "$INFRA" postgres-unguarded "steps.postgres.outcome == 'success' && " '' \
+  "job 'publish_postgres' step 'Push the PostgreSQL fixture image'" 1
+refuses "$INFRA" postgres-tag "postgres-fixture-sha-\$GITHUB_SHA" "postgres-fixture-sha-\$VERSION" \
+  "job 'publish_postgres' step 'Push the PostgreSQL fixture image'"
+refuses "$INFRA" postgres-destination 'ghcr.io/cybermonklabs/legion/ci' 'ghcr.io/example/other' \
+  "job 'publish_postgres' step 'Push the PostgreSQL fixture image'"
+refuses "$INFRA" postgres-wrong-digest "POSTGRES_DIGEST: \${{ inputs.postgres_digest }}" "POSTGRES_DIGEST: \${{ inputs.nats_digest }}" \
+  "job 'publish_postgres' step 'Push the PostgreSQL fixture image'"
+refuses "$INFRA" postgres-wrong-subject "subject-name: \${{ env.POSTGRES_IMAGE }}" "subject-name: \${{ env.NATS_IMAGE }}" \
+  "job 'publish_postgres' step 'Attest the PostgreSQL fixture'"
+refuses "$INFRA" postgres-wrong-attestation "subject-digest: \${{ inputs.postgres_digest }}" "subject-digest: \${{ inputs.nats_digest }}" \
+  "job 'publish_postgres' step 'Attest the PostgreSQL fixture'"
 
 echo "case: only atomic planning may gate its checkout, dependency steps and tripwire on admission"
 admitted_fixture() {

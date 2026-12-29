@@ -153,7 +153,7 @@ restore`. It needs an inventory of every place a writer runs, and refuses with e
   buckets. It replaces none of the inventory: an empty server is no proof that no writer runs.
 
 Each kubectl and ssh call has a one-minute bound (kubectl's own `--request-timeout=45s` within
-it), and a call that does not finish blocks. Each blocker is printed with what it found and the
+it where the call names a context), and a call that does not finish blocks. Each blocker is printed with what it found and the
 command exits 1. A refusal changes nothing. A check that holds prints what it read: the nodes and
 machines it checked and how many processes it read.
 

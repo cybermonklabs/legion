@@ -1,11 +1,5 @@
 import { decodeEnvelope } from "./envelope.generated";
-import {
-  isDigestHex,
-  isWellFormedText,
-  nestsPastGoDepth,
-  textBytes,
-  wireText,
-} from "./envoy-native-text";
+import { isDigestHex, isWellFormedText, textBytes, wireText } from "./envoy-native-text";
 import { sha256Hex } from "./sha256";
 
 export const PUBLICATION_DIGEST_TAG = "envoy-publication-digest-v1";
@@ -66,7 +60,6 @@ export function sourcePublicationId(
 export function statedSender(body: string | Uint8Array): string {
   try {
     const text = wireText(body, "an envelope body");
-    if (nestsPastGoDepth(text)) return "";
     const sender = decodeEnvelope(text).sender?.session_id ?? "";
     return isWellFormedText(sender) ? sender : "";
   } catch {

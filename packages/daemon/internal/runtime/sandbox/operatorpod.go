@@ -79,7 +79,7 @@ func podVariables(pod Pod, launchSecrets []string, exchange PodExchange) map[str
 	for _, name := range runtime.CodexRuntimeVariables {
 		add(name, "Legion's runtime sets for a role it launches on Codex (worker_backends)", false)
 	}
-	add(runtime.SessionExclusiveVariable, "Legion's runtime sets on every launch that resumes a recorded Oh My Pi session, to hold it to that session", false)
+	add(runtime.SessionExclusiveVariable, "Legion sets when assigning an ID to a fresh Oh My Pi session or resuming a recorded one", false)
 	for _, name := range slices.Sorted(maps.Keys(composed)) {
 		add(name, composed[name], true)
 	}

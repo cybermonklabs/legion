@@ -35,7 +35,7 @@ import {
 } from "./inbox-pane";
 import { drawnIds, openField } from "./inbox-view";
 import { loadedDoneIds, showLoadedRow } from "./inbox-window";
-import { hasReadingPane, isPhone } from "./reading-pane";
+import { hasReadingPane, isPhone, SPLIT_WIDTH } from "./reading-pane";
 import { settledState, settledValue } from "./settled";
 import { type Browser, type BrowserContext, expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -46,7 +46,7 @@ interface Size {
 }
 
 const WIDE: Size = { height: 900, width: 1440 };
-const SPLIT: Size = { height: 900, width: 1280 };
+const SPLIT: Size = { height: 900, width: SPLIT_WIDTH };
 const TABLET: Size = { height: 1024, width: 768 };
 const PHONE: Size = { height: 844, width: 390 };
 
@@ -97,7 +97,7 @@ function answerCard(page: Page, askId: string): Locator {
 function doneControl(page: Page): Locator {
   return isPhone(page)
     ? page.getByRole("dialog", { name: "Inbox options" }).locator("[data-done-control]")
-    : page.locator("[data-inbox-header-line] [data-done-control]");
+    : page.locator("[data-inbox-head] [data-done-control]");
 }
 
 async function pressDone(page: Page, at: string, shows: "done" | "inbox"): Promise<void> {

@@ -258,7 +258,7 @@ export function commentGone(): Mock<typeof api.getComment> {
   );
 }
 
-export function stubReads(): { mockRestore(): void }[] {
+export function stubReads({ results = true } = {}): { mockRestore(): void }[] {
   return [
     spyOn(api, "getIssueCoverage").mockResolvedValue({
       gaps: [],
@@ -268,11 +268,15 @@ export function stubReads(): { mockRestore(): void }[] {
       spec_artifact_id: "",
     }),
     spyOn(api, "getIssueDecisions").mockResolvedValue(decisionsRead([])),
-    spyOn(api, "getIssueResults").mockResolvedValue({
-      checks: [],
-      issue: KEY,
-      verification_artifact_id: "",
-    }),
+    ...(results
+      ? [
+          spyOn(api, "getIssueResults").mockResolvedValue({
+            checks: [],
+            issue: KEY,
+            verification_artifact_id: "",
+          }),
+        ]
+      : []),
     spyOn(api, "getIssueReferences").mockResolvedValue({ members: [], truncated: false }),
     spyOn(api, "listIssueAsks").mockResolvedValue([]),
     spyOn(api, "listComments").mockResolvedValue([]),

@@ -8,7 +8,7 @@
  *  stack's own JetStream, which the rows read back */
 import { randomBytes } from "node:crypto";
 import { githubSubject } from "@legion/contracts";
-import type { NatsConnection } from "nats";
+import type { NatsConnection } from "@nats-io/nats-core";
 
 import {
   deliveryEnvelopes,

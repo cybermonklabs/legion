@@ -31,6 +31,8 @@ var (
 
 var notAuthorRefusal = apicode.Refusal{Condition: apicode.NotTheAuthor, Code: apicode.NotAuthor}
 
+var recoveryUnreadableRefusal = apicode.Refusal{Condition: apicode.RecoveryOfALaterBuild, Code: apicode.RecoveryUnreadable}
+
 var (
 	commentInvalidRefusal     = apicode.Refusal{Condition: apicode.CommentInvalid, Code: apicode.InvalidComment}
 	bodyDecisionBlockRefusal  = apicode.Refusal{Condition: apicode.BodyHoldsDecisionBlock, Code: apicode.DecisionBlockInBody}
@@ -68,7 +70,7 @@ func messageWriteRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	}, more...)
 }
 
-var correctionPosition = positionField{Field: "edited_at,id", Type: positionTimeAndID}
+var correctionPosition = positionField{Field: "edited_at,id", Type: PositionTimeAndID}
 
 var postCorrectionsText = fmt.Sprintf("Position: edited_at,id, "+
 	"each bound <RFC3339 time>,<id>, the edited_at and id of an item a page answered, the id breaking a tie "+
@@ -187,7 +189,7 @@ type issueHandoffsV2Query struct {
 	pageQuery
 	Phase   string    `query:"phase"`
 	Include []string  `query:"include,comma" enum:"body" renders:"body"`
-	Sort    querySort `query:"sort" enum:"created_at,version" default:"-created_at"`
+	Sort    QuerySort `query:"sort" enum:"created_at,version" default:"-created_at"`
 }
 
 type handoffV2 struct {
@@ -778,7 +780,7 @@ func (s *server) getHandoffV2(w http.ResponseWriter, r *http.Request) {
 	s.writeHandoff(w, r, missing, handoffByIDQuery, id)
 }
 
-func handoffListOrder(sort querySort) string {
+func handoffListOrder(sort QuerySort) string {
 	switch {
 	case sort.Field == "version" && sort.Descending:
 		return "version desc, created_at desc, phase"

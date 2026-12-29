@@ -18,6 +18,7 @@ import {
 } from "@legion/envoy-client/transport"
 import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
+import { errors } from "@nats-io/nats-core"
 import { claudeTurnStopParts, startChannelSession } from "../src/envoy-channel-server"
 import { createInboxNotifier, INBOX_CAPABILITIES } from "../src/legion-inbox"
 import { modSession } from "../src/mod-session"
@@ -534,6 +535,142 @@ test("a Send whose take Dispatch refuses because a Stop of this session withdrew
   }
 })
 
+test("a Send that waits for the running turn holds back no later frame, is answered done once it entered, and enters again as the person's own where the session closed before", async () => {
+  const directory = scratchState()
+  const accepts: string[] = []
+  const messageId = "55555555-5555-4555-8555-555555555555"
+  const actor = { id: "alice", kind: "user" }
+  const send = (id: string) =>
+    JSON.stringify({
+      event_id: `evt-${id}`,
+      source: "dispatch",
+      source_event_id: `source-${id}`,
+      topic: DIRECT,
+      issued_at: 1_760_000_000_000,
+      payload_summary: "Not that file.",
+      payload: JSON.stringify({
+        event: {
+          actor,
+          issue_key: null,
+          type: "message.created",
+          payload: {
+            id,
+            author: actor,
+            body: "Not that file.",
+            created_at: "2026-09-30T00:00:00Z",
+            deliveries: [],
+            in_reply_to: null,
+            issue_key: null,
+            target: `session:${SESSION}`,
+          },
+        },
+        delivery: { attempt: 1, mode: "steer" },
+      }),
+    })
+  const open = async () => {
+    const nats = new FakeNats()
+    const notifier = new FakeNotifier()
+    const written: unknown[] = []
+    const { client } = listener(() => ({ ...noInterest(), delivery: CONSUMER }))
+    const session = await startChannelSession(
+      sessionOptions(new SessionIdentity(SESSION, process.cwd()), directory, {
+        connection: nats,
+        notifier,
+        client,
+        router: (state, reply, taken) =>
+          createUserTurnRouter({
+            state,
+            reply,
+            taken,
+            sessionId: () => SESSION,
+            dispatch: async () =>
+              ({
+                acceptMessageDelivery: async (id: string) => {
+                  accepts.push(id)
+                  return { message_id: id, body: "Not that file.", delivery: "steer" }
+                },
+              }) as unknown as DispatchClient,
+            session: modSession({
+              link: {
+                connected: () => true,
+                request: async (_, args) => {
+                  written.push(args)
+                  return { as: "prompt", waits: true } as never
+                },
+              },
+              warn: () => undefined,
+            }),
+            refreshSettings: () => undefined,
+            effortPicked: () => undefined,
+            warn: () => undefined,
+          }),
+      }),
+    )
+    const enter = (id: string) =>
+      session.observe({
+        kind: "append",
+        uuid: `row-of-${id}`,
+        door: "delivery",
+        origin: { kind: "plugin", name: "claude-envoy", asUser: true },
+        message: {
+          type: "user",
+          role: "user",
+          content: [{ type: "text", text: "Not that file." }],
+        },
+        wrote: "message",
+        dispatchMessageId: id,
+      })
+    return { enter, nats, notifier, session, written }
+  }
+  const other = "66666666-6666-4666-8666-666666666666"
+
+  const first = await open()
+  try {
+    first.nats.emitRelay(SESSION, { subject: DIRECT, seq: 1, raw: send(other), reply: "_INBOX.a" })
+    first.nats.emitRelay(SESSION, {
+      subject: DIRECT,
+      seq: 2,
+      raw: send(messageId),
+      reply: "_INBOX.b",
+    })
+    first.nats.emitRelay(SESSION, {
+      subject: DIRECT,
+      seq: 3,
+      raw: peerMessage("later").raw,
+      reply: "_INBOX.c",
+    })
+    expect(await first.nats.settled("_INBOX.c")).toBe("done")
+    expect(first.nats.repliesOn("_INBOX.a")).toEqual(["received"])
+
+    first.enter(other)
+    expect(await first.nats.settled("_INBOX.a")).toBe("done")
+    expect(first.nats.repliesOn("_INBOX.b")).toEqual(["received"])
+  } finally {
+    await first.session.shutdown()
+  }
+  expect(first.nats.repliesOn("_INBOX.b").at(-1)).toBe("nak")
+
+  const again = { subject: DIRECT, seq: 2, raw: send(messageId), delivered: 2 }
+  const second = await open()
+  try {
+    second.nats.emitRelay(SESSION, { ...again, reply: "_INBOX.b2" })
+    await waitFor(async () => second.written.length === 1, "the second write of the Send")
+    expect(second.written).toMatchObject([
+      { message: { kind: "person", messageId, text: "Not that file." } },
+    ])
+    expect(second.nats.repliesOn("_INBOX.b2")).toEqual(["received"])
+    second.enter(messageId)
+    expect(await second.nats.settled("_INBOX.b2")).toBe("done")
+    second.nats.emitRelay(SESSION, { ...again, reply: "_INBOX.b3" })
+    expect(await second.nats.settled("_INBOX.b3")).toBe("done")
+    expect(second.written).toHaveLength(1)
+    expect(second.notifier.notifications).toEqual([])
+    expect(accepts).toEqual([other, messageId])
+  } finally {
+    await second.session.shutdown()
+  }
+})
+
 test("a frame written before a restart is answered done unshown after it, and the resume point is registered", async () => {
   const directory = scratchState()
   const message = peerMessage("once")
@@ -813,12 +950,7 @@ test("a first relay open that fails at the start is told only past the bound, an
   const first = new FakeNats()
   const second = new FakeNats()
   const notifier = new FakeNotifier()
-  await first.closeForGood(
-    Object.assign(new Error("'Authorization Violation'"), {
-      name: "NatsError",
-      code: "AUTHORIZATION_VIOLATION",
-    }),
-  )
+  await first.closeForGood(new errors.AuthorizationError("Authorization Violation"))
   const reopened = Promise.withResolvers<void>()
   const { client, registrations } = listener(() => ({ ...noInterest(), delivery: CONSUMER }))
   const written: string[] = []

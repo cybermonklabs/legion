@@ -101,7 +101,7 @@ func TestRigLaunch(t *testing.T) {
 			t.Fatalf("the listener received %+v, want the one publish of the launch's notice", launched)
 		}
 		sent := launched[0]
-		if _, _, err := notify.New(daemonAt.URL, "").PublishKept(context.Background(), sent.Topic, sent.Message,
+		if _, err := notify.New(daemonAt.URL, "").PublishKept(context.Background(), sent.Topic, sent.Message,
 			json.RawMessage(sent.Payload), sent.Key); err != nil {
 			t.Fatalf("publish the launch's notice with the daemon's publisher: %v", err)
 		}

@@ -203,7 +203,8 @@ secrets broker failed, or Dispatch kept no answer for a call that writes nothing
 `dispatch issue blocker add` and `dispatch issue blocker remove` also exit 1 when Dispatch
 answers without `needs_change` (a Dispatch older than the command), or when their write's answer
 is lost. A spec command exits 2 on a usage error, such as flags it refused before any request,
-and on a session or configuration it cannot use. An unknown command exits 2 too.
+and on a session or configuration it cannot use. For that session or configuration, the refusal goes
+to standard error alone, so standard output stays empty. An unknown command exits 2 too.
 The commands that no spec defines exit by rules of their own,
 which each one's help gives. `dispatch proxy` exits with the status of the command it runs. It
 exits 127 for a command that does not exist, 126 for a command that cannot run, 128 plus the
@@ -462,11 +463,10 @@ reaches you as a follower, an author or the issue's route arrives once.
 When an issue has no route and no session holds its claim, a person's comment on it, and its edit,
 reach every session that wrote the issue's spec, by the same mention rule.
 
-Two exceptions. When a mention's receipt times out, or its send is stranded for over a minute,
-Dispatch records it as failed though it may have reached you, so the comment can arrive twice:
-once as the mention and once directly. Treat the second copy as the same comment. And while a new
-comment waits on its mention's send, its edit, resolution or reopening is not held back, so it can
-reach you before the comment itself; that is not a bug, and the comment follows.
+One exception. When a mention's receipt times out, Dispatch records it as failed though it may have
+reached you, so the comment can arrive twice: once as the mention and once directly. Treat the
+second copy as the same comment. While a new comment waits until its mention has arrived or failed,
+its edit, resolution or reopening waits behind it.
 
 Do not act again on a comment or message ID that you have acted on, unless its edit time is later or its attempt number is higher.
 A higher number means a new request for the same post, as **Retry** sends.
@@ -615,8 +615,7 @@ Invalid windows or repeated window/filter keys return `400 INVALID_QUERY`; inval
 The test hooks under `/api/v2/_test/`, which a server serves
 only with `DISPATCH_TEST_HOOKS=1`, keep their `/api/v1` rules the same way.
 
-`/api/v1` is deprecated. Its routes keep their answers but for a few fixes of this release (the
-`unsettled` member a document's text read adds among them), an answer
+`/api/v1` is deprecated. An answer of its routes
 carries a `Link` header (`rel="successor-version"`) naming the `/api/v2` route that
 answers for it (or `GET /api/v2`), and a deployment ends it on a date it sets, after which every
 `/api/v1` path answers `410 API_V1_ENDED`
@@ -633,6 +632,8 @@ seconds while none of its body is going out, Dispatch answers 5xx (but `503 CHEC
 below), 408 or 429, or Dispatch is still
 running an earlier attempt
 (`409 KEY_IN_FLIGHT`): at most five attempts, the last starting within 30 seconds of the first.
+After `429 EDIT_QUEUE_FULL`, a refusal that stores nothing, the command does not stop at the fifth attempt.
+It keeps waiting 8 seconds between attempts, or the answer's `Retry-After` if that is longer, and the last attempt starts within 48 seconds of the command's start.
 Once an attempt got no answer for 20 seconds or was told `409 KEY_IN_FLIGHT`, Dispatch may still
 be running the write, and it finishes it whatever the command does, so the command keeps asking
 under the same key to collect the answer: every 3 seconds or less (longer only when Dispatch's
@@ -650,6 +651,7 @@ and the same request under that key collects the outcome once Dispatch's run end
 An upload of a megabyte or more, whose every ask sends the whole file again, keeps the five
 attempts, and so does a call that writes nothing whose request is a megabyte or more, such as the
 check an upload runs first of a text near a megabyte given inline, in `--content-file` or on stdin.
+After `429 EDIT_QUEUE_FULL` each of these is also sent past the fifth attempt, whole each time, until the same 48 seconds.
 A call that writes nothing with a request under a megabyte (`dispatch related`,
 `dispatch result --dry-run`, and the check an upload runs first of text given inline, in
 `--content-file` or on stdin) keeps only the in-flight asking once an attempt may still be
@@ -706,6 +708,9 @@ Reads, including the `dispatch delivery-rank` and `dispatch next-issue` POSTs, t
 Each is sent again after `429 OVERLOADED` or `429 EDIT_QUEUE_FULL`, which Dispatch answers before the request runs, and a
 `GET` also after `503 DATABASE_BUSY` or `503 REQUEST_TIMEOUT`, once the answer's `Retry-After`
 passes, at most three sends within the command's deadline.
+A `GET` or a delivery-rank `POST` that gets no answer goes out once more, on a new connection: after 10 s without
+progress, while the first request goes on, or at once when its connection breaks. The first whole answer
+counts, and a read gets this one repeat however often it is sent.
 Otherwise each goes again only where Dispatch did nothing with it: once more after Dispatch calls the token it presented dead, and on an
 old build's "no route" during a rolling release.
 Such a `PUT` or `DELETE` may or may not have taken effect too when it failed in transport after it went out, its answer's body
@@ -718,8 +723,8 @@ The read-only delivery-rank POSTs return 5xx and 408 refusals without possible-w
 `dispatch api`'s request, a write too, carries no key either: it is sent again after
 `429 OVERLOADED` or `429 EDIT_QUEUE_FULL`, which Dispatch answers before the request runs, and a
 `GET` also after `503 DATABASE_BUSY` or `503 REQUEST_TIMEOUT`, once the answer's `Retry-After`
-passes, at most three sends within the command's deadline, and otherwise once more only after
-Dispatch calls the token it presented dead.
+passes, at most three sends within the command's deadline, and once more after Dispatch calls the
+token it presented dead. A `GET` that gets no answer also goes out once more, as every read does.
 Its write (any method but `GET`) may or may not have taken effect too when it failed in transport after it went out, its answer's body broke off after
 the status came, the command's deadline ended it in flight or it got Dispatch's own 5xx other than
 `503 BROKER_UNAVAILABLE`, `503 PROOF_STORE_UNAVAILABLE`, `503 CHECK_STATES_UNSETTLED` and `503 TRANSACTION_TIMEOUT`, and the
@@ -810,12 +815,10 @@ import json
 import os
 import socket
 
-
 class ProxyConnection(http.client.HTTPConnection):
     def connect(self):
         self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.sock.connect(os.environ["DISPATCH_PROXY_SOCKET"])
-
 
 connection = ProxyConnection("dispatch")
 connection.request("GET", "/api/v1/issues?project=DSP")

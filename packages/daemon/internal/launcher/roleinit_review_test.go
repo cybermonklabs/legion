@@ -253,7 +253,8 @@ func layOutReviewStage(t *testing.T, plan reviewStagePlan, copies ...string) (*r
 	}
 	s := &reviewStage{
 		self: self, state: state, origin: filepath.Join(plan.Mount, "origin"), review: review, gitPath: gitPath,
-		cover:   RoleCover{RolesDir: rolesDir, Home: home, HomeMounts: homeMounts, FixedRoot: fixedRoot, TempDir: filepath.Join(plan.Mount, "role-tmp")},
+		cover: RoleCover{RolesDir: rolesDir, Home: home, HomeMounts: homeMounts, FixedRoot: fixedRoot, TempDir: filepath.Join(plan.Mount, "role-tmp"),
+			HomeLayers: filepath.Join(plan.Mount, "role-homes", "pod")},
 		located: located, runner: fixturegit.Runner{TB: t, Env: env},
 	}
 	if err := os.MkdirAll(s.origin, 0o755); err != nil {
