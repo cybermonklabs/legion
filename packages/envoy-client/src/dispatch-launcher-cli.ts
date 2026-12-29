@@ -5,6 +5,7 @@ import {
   retriesUnderKey,
 } from "@legion/contracts/dispatch-api-constants";
 import { LauncherWaitBodySchema } from "@legion/contracts/launcher";
+import { execFile } from "node:child_process";
 import type { RequestCredential } from "./bearer";
 import { OK, REFUSED, USAGE } from "./dispatch-commands/exit-codes";
 import {
@@ -374,6 +375,7 @@ export interface LauncherCliIo {
   stderr(text: string): void;
   readonly fetchImpl?: (...args: Parameters<typeof fetch>) => ReturnType<typeof fetch>;
   readonly readText?: (path: string) => string;
+  readonly resolveGitRemote?: (repository: string) => string;
 }
 
 export function isAgentCommand(argv: readonly string[]): boolean {
@@ -390,6 +392,65 @@ export function isDeclareWaitCommand(argv: readonly string[]): boolean {
 
 export function isReportCommand(argv: readonly string[]): boolean {
   return argv[0] === REPORT_COMMAND;
+}
+
+const GIT_LS_REMOTE_TIMEOUT_MS = 15_000;
+const COMMIT_SHA_RE = /^[0-9a-f]{4,40}$/;
+const REPO_RE = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/;
+
+function gitLsRemote(
+  repository: string,
+  refPatterns: readonly string[]
+): Promise<{ ok: true; stdout: string } | { ok: false }> {
+  return new Promise((resolve) => {
+    const child = execFile(
+      "git",
+      ["ls-remote", "--", repository, ...refPatterns],
+      {
+        timeout: GIT_LS_REMOTE_TIMEOUT_MS,
+        maxBuffer: 4 * 1024 * 1024,
+        env: {
+          PATH: process.env.PATH,
+          HOME: process.env.HOME,
+          GIT_TERMINAL_PROMPT: "0",
+          GIT_ASKPASS: "/bin/true",
+          GIT_SSH_COMMAND: "ssh -o BatchMode=yes -o ConnectTimeout=10",
+        },
+      },
+      (error, stdout) => {
+        if (error) {
+          resolve({ ok: false });
+        } else {
+          resolve({ ok: true, stdout });
+        }
+      }
+    );
+    child.stdin?.end();
+  });
+}
+
+export async function checkCommitPushed(
+  remoteUrl: string,
+  pullNumber: number,
+  commit: string
+): Promise<"pushed" | "pull_head" | "unreachable" | "not_found"> {
+  const branchResult = await gitLsRemote(remoteUrl, ["refs/heads/*"]);
+  if (!branchResult.ok) return "unreachable";
+
+  for (const line of branchResult.stdout.split("\n")) {
+    const sha = line.split("\t")[0];
+    if (sha === commit) return "pushed";
+  }
+
+  const pullResult = await gitLsRemote(remoteUrl, [`refs/pull/${pullNumber}/head`]);
+  if (!pullResult.ok) return "unreachable";
+
+  for (const line of pullResult.stdout.split("\n")) {
+    const sha = line.split("\t")[0];
+    if (sha === commit) return "pull_head";
+  }
+
+  return "not_found";
 }
 
 function connectSocket(
@@ -847,6 +908,35 @@ export async function runReportCommand(
         `dispatch report: saved request is ${fileSize} bytes, limit is ${SAVED_REQUEST_SIZE_LIMIT}\n`
       );
       return REFUSED;
+    }
+
+    if (identity.role === "implementer") {
+      const pr = bodyObj.pull_request;
+      const bodyCommit = bodyObj.commit;
+      if (
+        typeof pr === "object" &&
+        pr !== null &&
+        !Array.isArray(pr) &&
+        typeof (pr as Record<string, unknown>).repository === "string" &&
+        typeof (pr as Record<string, unknown>).number === "number" &&
+        Number.isInteger((pr as Record<string, unknown>).number) &&
+        (pr as Record<string, unknown>).number >= 1 &&
+        typeof bodyCommit === "string" &&
+        COMMIT_SHA_RE.test(bodyCommit) &&
+        REPO_RE.test((pr as Record<string, unknown>).repository as string)
+      ) {
+        const prObj = pr as { repository: string; number: number };
+        const remoteUrl = io.resolveGitRemote
+          ? io.resolveGitRemote(prObj.repository)
+          : `https://github.com/${prObj.repository}.git`;
+        const pushStatus = await checkCommitPushed(remoteUrl, prObj.number, bodyCommit);
+        if (pushStatus === "not_found") {
+          io.stderr(
+            `dispatch report: commit ${bodyCommit} is not on any branch of ${prObj.repository} and does not match pull request #${prObj.number} head; push first\n`
+          );
+          return REFUSED;
+        }
+      }
     }
 
     saveRequest(identity.saved, fields);

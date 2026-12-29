@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { createServer as createUnixServer, type Server as NetServer } from "node:net";
@@ -11,6 +12,7 @@ import {
 } from "@legion/contracts/launcher";
 import { type DispatchCliIo, runDispatchCli, startTask } from "../dispatch-cli";
 import {
+  checkCommitPushed,
   isAgentCommand,
   isDeclareWaitCommand,
   isReportCommand,
@@ -5241,5 +5243,164 @@ describe("--body-file for report and declare-wait", () => {
 
     expect(code).toBe(2);
     expect(stderr.join("")).toContain("--body-file cannot be combined");
+  });
+});
+
+describe("pre-save commit push check", () => {
+  function git(cwd: string, ...args: string[]): string {
+    return execFileSync("git", args, {
+      cwd,
+      env: {
+        PATH: process.env.PATH,
+        HOME: process.env.HOME,
+        GIT_TERMINAL_PROMPT: "0",
+        GIT_AUTHOR_NAME: "test",
+        GIT_AUTHOR_EMAIL: "test@test",
+        GIT_COMMITTER_NAME: "test",
+        GIT_COMMITTER_EMAIL: "test@test",
+      },
+      encoding: "utf8",
+    }).trim();
+  }
+
+  function makeBareOrigin(): string {
+    const bare = join(tempDir(), "origin.git");
+    git(tmpdir(), "init", "--bare", bare);
+    return bare;
+  }
+
+  function pushCommitToBranch(bare: string, branch: string): string {
+    const work = join(tempDir(), "work");
+    mkdirSync(work, { recursive: true });
+    git(work, "init");
+    git(work, "checkout", "-b", branch);
+    git(work, "commit", "--allow-empty", "-m", "test commit");
+    const sha = git(work, "rev-parse", "HEAD");
+    git(work, "remote", "add", "origin", bare);
+    git(work, "push", "origin", branch);
+    return sha;
+  }
+
+  test("checkCommitPushed returns pushed when commit is on a branch tip", async () => {
+    const bare = makeBareOrigin();
+    const sha = pushCommitToBranch(bare, "main");
+    expect(await checkCommitPushed(bare, 1, sha)).toBe("pushed");
+  });
+
+  test("checkCommitPushed returns not_found when commit is not pushed", async () => {
+    const bare = makeBareOrigin();
+    pushCommitToBranch(bare, "main");
+    const unpushed = "a".repeat(40);
+    expect(await checkCommitPushed(bare, 1, unpushed)).toBe("not_found");
+  });
+
+  test("checkCommitPushed returns unreachable for nonexistent remote", async () => {
+    const fake = join(tempDir(), "does-not-exist.git");
+    expect(await checkCommitPushed(fake, 1, "a".repeat(40))).toBe("unreachable");
+  });
+
+  test("checkCommitPushed returns not_found when pull head points to a different commit", async () => {
+    const bare = makeBareOrigin();
+    const branchSha = pushCommitToBranch(bare, "main");
+    const otherSha = pushCommitToBranch(bare, "other");
+    git(bare, "update-ref", "refs/pull/42/head", otherSha);
+    const queried = "b".repeat(40);
+    expect(queried).not.toBe(branchSha);
+    expect(queried).not.toBe(otherSha);
+    expect(await checkCommitPushed(bare, 42, queried)).toBe("not_found");
+  });
+
+  test("checkCommitPushed returns pull_head when branch is deleted but pull ref matches", async () => {
+    const bare = makeBareOrigin();
+    const sha = pushCommitToBranch(bare, "feature");
+    git(bare, "update-ref", "refs/pull/7/head", sha);
+    git(bare, "update-ref", "-d", "refs/heads/feature");
+    expect(await checkCommitPushed(bare, 7, sha)).toBe("pull_head");
+  });
+
+  test("non-implementer report skips the push check", async () => {
+    const bare = makeBareOrigin();
+    pushCommitToBranch(bare, "main");
+    const unpushedSha = "c".repeat(40);
+
+    const dir = tempDir();
+    const { socketPath } = mockLauncherSocket(dir, (kind) => {
+      if (kind === "agent") {
+        return {
+          id: "",
+          state: "ok",
+          issue: IDENTITY.issue,
+          task_issue: IDENTITY.task_issue,
+          role: "tester",
+          session: IDENTITY.session,
+          attempt: IDENTITY.attempt,
+          launch: IDENTITY.launch,
+          binding_id: IDENTITY.binding_id,
+          saved: dir,
+        };
+      }
+      return { id: "", state: "refused", code: "unknown" };
+    });
+
+    const { io, stderr } = collectIo();
+    io.fetchImpl = Object.assign(
+      async (_input: RequestInfo | URL, init?: RequestInit) =>
+        echoKeyResponse(init, JSON.stringify({ status: "accepted" }), 200),
+      { preconnect(): void {} }
+    );
+    (io as Record<string, unknown>).resolveGitRemote = () => bare;
+
+    const code = await runReportCommand(
+      [
+        "--body",
+        JSON.stringify({
+          outcome: "completed",
+          pull_request: { repository: "test/repo", number: 1 },
+          commit: unpushedSha,
+        }),
+      ],
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "tok",
+      },
+      io
+    );
+
+    expect(stderr.join("")).not.toContain("push first");
+    expect(code).not.toBe(1);
+  });
+
+  test("implementer report with unpushed commit is refused before saving", async () => {
+    const bare = makeBareOrigin();
+    pushCommitToBranch(bare, "main");
+    const unpushedSha = "d".repeat(40);
+
+    const dir = tempDir();
+    const { socketPath } = mockLauncherSocket(dir);
+
+    const { io, stderr } = collectIo();
+    io.fetchImpl = Object.assign(async () => new Response("{}", { status: 200 }), {
+      preconnect(): void {},
+    });
+    (io as Record<string, unknown>).resolveGitRemote = () => bare;
+
+    const code = await runReportCommand(
+      [
+        "--body",
+        JSON.stringify({
+          outcome: "completed",
+          pull_request: { repository: "test/repo", number: 1 },
+          commit: unpushedSha,
+        }),
+      ],
+      { [LAUNCHER_SOCKET_VARIABLE]: socketPath },
+      io
+    );
+
+    expect(code).toBe(1);
+    expect(stderr.join("")).toContain("push first");
+    const savedFiles = readdirSync(dir).filter((f) => f.endsWith(".json"));
+    expect(savedFiles).toHaveLength(0);
   });
 });
