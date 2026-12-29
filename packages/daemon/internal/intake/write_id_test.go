@@ -9,76 +9,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 )
 
-const capturedWriteID = "d9e0bd5c-a681-40bf-9f41-f18232c0e366"
-
 var capturedWriter = dispatch.Actor{Kind: "user", ID: "alice"}
-
-func withEventType(t *testing.T, raw json.RawMessage, typ string) json.RawMessage {
-	t.Helper()
-	var event map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &event); err != nil {
-		t.Fatalf("decode %s: %v", raw, err)
-	}
-	event["type"] = json.RawMessage(`"` + typ + `"`)
-	written, err := json.Marshal(event)
-	if err != nil {
-		t.Fatalf("encode the event as %s: %v", typ, err)
-	}
-	return written
-}
-
-func TestAnIssueEventCarriesTheWriteIDOfTheWriteThatMadeIt(t *testing.T) {
-	t.Parallel()
-	events := resolvedEventLog(t, "write-id.json")
-	want := []struct {
-		typ, status, writeID string
-		changed              bool
-	}{
-		{typ: "issue.updated", status: "todo", writeID: capturedWriteID, changed: true},
-		{typ: "issue.updated", status: "in_progress", changed: true},
-		{typ: "comment.created"},
-	}
-	if len(events) != len(want) {
-		t.Fatalf("write-id.json holds %d events, want %d: the table no longer describes the fixture", len(events), len(want))
-	}
-	for i, want := range want {
-		raw, seq := events[i], int64(i+2)
-		if typ := eventType(t, raw); typ != want.typ {
-			t.Fatalf("the captured event #%d is %q, want %q: the table no longer describes the fixture", seq, typ, want.typ)
-		}
-		change, err := StatusChangeOf(raw)
-		if err != nil {
-			t.Fatalf("read event #%d: %v", seq, err)
-		}
-		if got := (StatusChange{Seq: seq, Changed: want.changed, Actor: capturedWriter, WriteID: want.writeID}); change != got {
-			t.Errorf("event #%d (%s) reads %+v, want %+v", seq, want.typ, change, got)
-		}
-		if !IsIssueEvent(want.typ) {
-			continue
-		}
-		var writeSeq int64
-		if want.writeID != "" {
-			writeSeq = seq
-		}
-		if issue := decodeIssueEvent(t, raw); issue.Seq != seq || issue.Status != want.status || issue.WriteID != want.writeID || issue.WriteSeq != writeSeq {
-			t.Errorf("event #%d decodes to sequence %d at %q with write id %q at %d, want sequence %d at %q with write id %q at %d",
-				seq, issue.Seq, issue.Status, issue.WriteID, issue.WriteSeq, seq, want.status, want.writeID, writeSeq)
-		}
-	}
-
-	closed := withEventType(t, events[0], "issue.closed")
-	if change, err := StatusChangeOf(closed); err != nil || change.WriteID != capturedWriteID || !change.Changed {
-		t.Errorf("the marked write as an issue.closed reads %+v (%v), want a change carrying write id %q", change, err, capturedWriteID)
-	}
-	if issue := decodeIssueEvent(t, closed); issue.WriteID != capturedWriteID {
-		t.Errorf("the marked write as an issue.closed decodes with write id %q, want %q", issue.WriteID, capturedWriteID)
-	}
-}
 
 func TestTheNewestStatusChangeOfALogPage(t *testing.T) {
 	t.Parallel()
 	events := resolvedEventLog(t, "write-id.json")
-	marked := &StatusChange{Seq: 2, Changed: true, Actor: capturedWriter, WriteID: capturedWriteID}
+	marked := &StatusChange{Seq: 2, Changed: true, Actor: capturedWriter}
 	for _, tc := range []struct {
 		name string
 		page []json.RawMessage

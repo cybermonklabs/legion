@@ -32,6 +32,7 @@ import {
   capAgentStreamText,
   formatAgentStreamDeliveredMessage,
   formatAgentStreamPiCardText,
+  isAgentStreamHistoryCursor,
   isTypableCommandName,
   type TranscriptSources,
 } from "@legion/contracts";
@@ -814,7 +815,7 @@ function workEntry({
 }
 
 function workSubagent(subagent: AgentStreamSubagent): AgentStreamSubagent {
-  const { activity, agent, endedAt, startedAt, toolCount } = subagent;
+  const { activity, agent, endedAt, startedAt, toolCount, transcriptCursor } = subagent;
   return {
     id: workText(subagent.id),
     title: workText(subagent.title),
@@ -824,6 +825,7 @@ function workSubagent(subagent: AgentStreamSubagent): AgentStreamSubagent {
     ...(startedAt !== undefined && { startedAt }),
     ...(endedAt !== undefined && { endedAt }),
     ...(toolCount !== undefined && { toolCount }),
+    ...(isAgentStreamHistoryCursor(transcriptCursor) && { transcriptCursor }),
   };
 }
 
@@ -946,7 +948,8 @@ export class AgentStreamPublisher {
   attachHistory<M, Body>(
     sessionID: string,
     source: AgentStreamHistorySource<M, Body>,
-    hasEarlier: () => boolean = () => false
+    hasEarlier: () => boolean = () => false,
+    secret: Uint8Array = randomBytes(32)
   ): void {
     this.#seq += 1;
     const history: AttachedHistory = {
@@ -959,7 +962,7 @@ export class AgentStreamPublisher {
         }
         return this.#transcriptPage(history, boundary, transcript);
       },
-      secret: randomBytes(32),
+      secret,
       sessionID,
       unwatchedThrough: this.#seq,
       announcedUnwatchedThrough: undefined,

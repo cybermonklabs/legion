@@ -105,6 +105,14 @@ claude-envoy is the same design for Claude Code.
   They try no further, since a parent that is gone would be searched for in the whole session store at every heartbeat.
   Whenever a longer list or a proof comes after a shorter list was stated, the session sends its state again and registers again.
 
+- A history request reads a subagent's record only through the cursor the session made for it when the session's own `task` lifecycle event named that record for a subagent the session listed (`src/agent-stream-work.ts`, `src/subagent-transcripts.ts`, pi-shared's `src/agent-stream-children.ts`).
+  The cursor is a random token, not a path, so a request from a browser can only choose among the subagents the session has listed, and any other cursor of that form gets no answer; a move to another session, but not a fork of the whole session, forgets every cursor.
+  The record is read through the session's own storage (`sessionManager.getStorage()`), whose keys are paths that need not exist on the disk, as in a SQL store.
+  It is read from where the last read stopped, after a check that the last line read is still in place, and it follows the leaf Oh My Pi would load (`activeLeafId`).
+  A record that is no longer where the event named it is read from the session's present folder, as `/move` takes the records along.
+  A record the store has in neither place (`ENOENT`) reads as empty, and any other failed read gets no answer, so a fault of the store never shows as an empty transcript.
+  At most four subagents keep a parsed record and a ready page index in memory, and none past a minute with no read.
+
 - The bundle loads on our pinned fork and on upstream Oh My Pi, each of which refuses a whole extension for one statically imported name its module lacks, and upstream also for a dynamically imported `@oh-my-pi/pi-tui/` subpath it does not serve.
   So the message renderer returns rows drawn at a width, the one form both hosts take, and imports nothing from `@oh-my-pi/pi-tui` statically; the pack check (`scripts/pack-check.sh`) holds the packed bundle to what upstream serves (`scripts/host-exports.json`), and the `*-omp` suites load the extension in the fork `.omp-pin` names.
 
