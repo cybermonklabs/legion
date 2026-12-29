@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -937,6 +938,13 @@ func TestEveryCIRecordWriteMarksTheIssueInLegacyMode(t *testing.T) {
 		t.Parallel()
 		rig, linked := ciRecordWrites(t, checkStatesRigOptions{ciVerify: true})
 		standIn, client := newReconcileStandIn(t)
+		var barrierRun uint64 = 9900
+		recordWatchBarrier := func() {
+			t.Helper()
+			barrierRun++
+			rig.record(99, eachHeadH2, "record-watch-barrier", barrierRun, "in_progress", "")
+			rig.awaitRecordProcessed(t, 99, eachHeadH2)
+		}
 		rig.ageHead(t, 70)
 		settleOwed(t, rig.checkStatesRig)
 		rig.record(70, eachHeadH1, checkStatesJob, 701, "in_progress", "")
@@ -945,15 +953,68 @@ func TestEveryCIRecordWriteMarksTheIssueInLegacyMode(t *testing.T) {
 		if head := rig.headOf(t, 70); head != eachHeadH4 {
 			t.Fatalf("#70 is at %.7s after the push, want H4", head)
 		}
+		recordWatchBarrier()
 		settleOwed(t, rig.checkStatesRig)
 		rig.record(70, eachHeadH1, checkStatesJob, 701, "completed", "success")
 		reconciler := rig.reconciler(t, client, nil)
-		testwait.Until(t, "the verify pass's marks of the former head H1", func() ([2]int, bool) {
-			reconciler.Verify(t.Context())
-			marks := [2]int{dueMarksHeld(t, rig.database, rig.issue), dueMarksHeld(t, rig.database, linked)}
-			return marks, marks[0] > 0 && marks[1] > 0
+		writer, err := reconciler.Open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		request := testwait.Until(t, "the completed former head's live verify claim", func() (contracts.CIVerifyRequest, bool) {
+			requests, err := writer.VerifyRequests(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			state := rig.listener.state(ciSettlementOwner, ciSettlementName, 70, eachHeadH1)
+			for _, request := range requests {
+				if request.Head.Owner == ciSettlementOwner && request.Head.Repo == ciSettlementName &&
+					request.Head.Number == "70" && request.Head.SHA == eachHeadH1 && request.ClaimID != "" &&
+					state.Claim != nil && state.Claim.Verify && state.Claim.ID == request.ClaimID &&
+					state.Claim.Generation == request.Episode && state.Generation == request.Episode &&
+					state.Claim.Hash == state.Hash() && !state.SettledEmitted {
+					return request, true
+				}
+			}
+			return contracts.CIVerifyRequest{}, false
 		})
-		wantEachMarked(t, rig, linked, 1, "the verify of the former head")
+		rig.stopSummary()
+		claimed := rig.listener.state(ciSettlementOwner, ciSettlementName, 70, eachHeadH1)
+		if claimed.Claim == nil || claimed.Claim.ID != request.ClaimID || claimed.Generation != request.Episode ||
+			claimed.Claim.Hash != claimed.Hash() || claimed.SettledEmitted {
+			t.Fatalf("the stopped summary left record %+v, want the live claim of request %+v", claimed, request)
+		}
+		recordWatchBarrier()
+		settleOwed(t, rig.checkStatesRig)
+		if left := dueMarks(t, rig.database); left != 0 {
+			t.Fatalf("the completion and claim left %d due marks after settlement, want none", left)
+		}
+		before := lastMark(t, rig.database)
+		reconciler.Verify(t.Context())
+		stopped := rig.listener.state(ciSettlementOwner, ciSettlementName, 70, eachHeadH1)
+		if stopped.Claim != nil || stopped.Generation != request.Episode+1 ||
+			stopped.VerifyStopped != claimed.Claim.Hash || stopped.VerifyStops != 1 || stopped.VerifyRetryAt != 0 ||
+			stopped.SettledEmitted || stopped.VerifiedRev != 0 {
+			t.Fatalf("the verify pass left record %+v, want request %+v retired without an answer or settlement", stopped, request)
+		}
+		testwait.Until(t, "the retired former head's verify request to leave the listing", func() (bool, bool) {
+			requests, err := writer.VerifyRequests(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, pending := range requests {
+				if pending.Head == request.Head {
+					return false, false
+				}
+			}
+			return true, true
+		})
+		recordWatchBarrier()
+		marks := marksAfter(t, rig.database, before)
+		if marks[rig.issue] != 1 || marks[linked] != 1 {
+			t.Fatalf("the verify of the former head left %d new marks of %s and %d of %s, want 1 each",
+				marks[rig.issue], rig.issue, marks[linked], linked)
+		}
 		if asked := standIn.askedAbout(eachHeadH1); asked != 0 {
 			t.Fatalf("the verify of the former head asked GitHub %d times about it, want none", asked)
 		}
