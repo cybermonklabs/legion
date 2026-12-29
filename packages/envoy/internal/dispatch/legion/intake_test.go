@@ -416,7 +416,7 @@ func (w *withheldHandBack) release() {
 	}
 }
 
-// newIntakeRig opens the test's database and NATS account, and sends the lines of every intake it
+// newIntakeRig opens the test's database and NATS server, and sends the lines of every intake it
 // starts to a buffer the test reads, signalling the rig's changes at each line (signalledLog). It
 // starts no intake (start).
 func newIntakeRig(t *testing.T) *intakeRig {
