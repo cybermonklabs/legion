@@ -72,6 +72,7 @@ type AgentLogin struct {
 	thumbprint string
 	podToken   string
 	renewing   bool
+	refused    map[string]bool
 }
 
 // NewAgentLogin makes the login of the run that command orders. A start of today's way, which has a
@@ -283,7 +284,7 @@ func writeAgentSecretsEnrollment(dir, id string) error {
 func (l *AgentLogin) startRenewer(enrollmentID string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.renewing || l.run == nil {
+	if l.renewing || l.refused[enrollmentID] || l.run == nil {
 		return
 	}
 	l.renewing = true
@@ -299,7 +300,14 @@ func (l *AgentLogin) startRenewer(enrollmentID string) {
 			case l.run.Err() != nil:
 				return
 			case procgroup.Ended(err).ExitedWith(agentSecretsRefusedExit):
-				l.say("launcher: agent-secrets: the renewer of enrollment %s was permanently refused (exit %d); its own lines above say why, and it is not started again",
+				l.mu.Lock()
+				if l.refused == nil {
+					l.refused = map[string]bool{}
+				}
+				l.refused[enrollmentID] = true
+				l.renewing = false
+				l.mu.Unlock()
+				l.say("launcher: agent-secrets: the renewer of enrollment %s was permanently refused (exit %d); its own lines above say why, and it is not started again for that enrollment",
 					enrollmentID, agentSecretsRefusedExit)
 				return
 			}

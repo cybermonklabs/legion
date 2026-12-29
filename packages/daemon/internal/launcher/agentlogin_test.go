@@ -329,6 +329,31 @@ func TestTheMemoryGuardCountsTheRenewerWithTheLaunchersOwnTrees(t *testing.T) {
 	waitFor(t, "the guard lets the renewer go once the run ended", func() bool { return !slices.Contains(held(), renewer) })
 }
 
+func TestAnEnrolmentAfterARefusedOneGetsARenewerOfItsOwn(t *testing.T) {
+	t.Parallel()
+	r := newLoginRig(t, "LOGIN_TEST_RENEW_EXIT=76")
+	r.open(t)
+	r.login.Enroll(shimwire.AgentSecretsEnrollment{ID: "enr-1", EnrollmentID: "pod-7", Generation: 9})
+	waitFor(t, "the launcher says that the renewer was refused for good", func() bool {
+		return strings.Contains(r.said.String(), "permanently refused")
+	})
+	if got := r.login.Enroll(shimwire.AgentSecretsEnrollment{ID: "enr-2", EnrollmentID: "pod-7", Generation: 9}); !got.OK {
+		t.Fatalf("the enrolment the broker refused, sent again, answered %+v, want it taken", got)
+	}
+	select {
+	case <-time.After(250 * time.Millisecond):
+	case r.delays <- time.Now():
+		t.Fatal("the launcher waits to start a renewer for the enrolment that was refused for good")
+	}
+	if n := r.commands.besides(); n != 1 {
+		t.Fatalf("the launcher ran %d renewers for an enrolment refused for good, want the first alone", n)
+	}
+	if got := r.login.Enroll(shimwire.AgentSecretsEnrollment{ID: "enr-3", EnrollmentID: "pod-8", Generation: 9}); !got.OK {
+		t.Fatalf("the enrolment the daemon made after the refusal answered %+v, want it taken", got)
+	}
+	waitFor(t, "the renewer of the new enrolment ran", func() bool { return r.commands.besides() == 2 })
+}
+
 func TestTheRenewerEndsWithTheRunAlsoWhenAChildOfItHoldsOn(t *testing.T) {
 	t.Parallel()
 	r := newLoginRig(t, "LOGIN_TEST_RENEW_HOLDS=1")
