@@ -20,6 +20,7 @@ import {
 } from "../../components/focus-place";
 import { dialogOwnsFocus, tellPanelsDialogOpens } from "../../components/panel-nesting";
 import { selectionBarKeys } from "../threads/quote-reply";
+import { containsInPage, noteDialogOrigin } from "./dialog-origin";
 import { DIALOG_SCOPE, type KeyBinding, takesText, useKeymap, useKeymapScope } from "./keymap";
 import { focusOnDocument } from "./roving";
 
@@ -71,7 +72,7 @@ function innermostOpenDialog(): HTMLElement | null | undefined {
       container !== null &&
       innermost !== null &&
       innermost !== undefined &&
-      container.contains(innermost);
+      containsInPage(container, innermost);
     if (innermost === undefined || !containerIsAncestorOfInnermost) {
       innermost = container;
     }
@@ -109,7 +110,7 @@ const focusRecords = new Map<HTMLElement, FocusRecord>();
 export function dialogOpenWithin(layers: Iterable<Element | null>): boolean {
   for (const layer of layers) {
     if (layer === null) continue;
-    for (const container of focusRecords.keys()) if (layer.contains(container)) return true;
+    for (const container of focusRecords.keys()) if (containsInPage(layer, container)) return true;
   }
   return false;
 }
@@ -121,8 +122,8 @@ function takeOverTargetOfInner(
 ): boolean {
   for (const [inner, innerRecord] of focusRecords) {
     const target = innerRecord.giveBackTo;
-    const targetOutside = target === null || !container.contains(target.element);
-    if (container.contains(inner) && dialogOwnsFocus(inner, active) && targetOutside) {
+    const targetOutside = target === null || !containsInPage(container, target.element);
+    if (containsInPage(container, inner) && dialogOwnsFocus(inner, active) && targetOutside) {
       record.giveBackTo = target;
       innerRecord.giveBackTo = returnTarget(container);
       return true;
@@ -140,8 +141,8 @@ function makeFocusableFor(element: HTMLElement, record: FocusRecord): void {
 function giveBackToEnclosing(container: HTMLElement, record: FocusRecord): void {
   let nearest: HTMLElement | undefined;
   for (const outer of focusRecords.keys()) {
-    if (outer === container || !outer.contains(container)) continue;
-    if (nearest === undefined || nearest.contains(outer)) nearest = outer;
+    if (outer === container || !containsInPage(outer, container)) continue;
+    if (nearest === undefined || containsInPage(nearest, outer)) nearest = outer;
   }
   if (nearest === undefined) return;
   const outerRecord = focusRecords.get(nearest);
@@ -168,7 +169,7 @@ function giveBackToField(container: HTMLElement, field: HTMLElement): void {
 function handOverFocus(container: HTMLElement | null, giveBackTo: ReturnTarget | null): boolean {
   if (giveBackTo === null && container !== null) {
     for (const record of focusRecords.values()) {
-      if (record.giveBackTo !== null && container.contains(record.giveBackTo.element)) {
+      if (record.giveBackTo !== null && containsInPage(container, record.giveBackTo.element)) {
         record.giveBackTo = null;
       }
     }
@@ -183,7 +184,7 @@ function handOverFocus(container: HTMLElement | null, giveBackTo: ReturnTarget |
       continue;
     }
     held = true;
-    if (record.giveBackTo === null || container?.contains(record.giveBackTo.element) === true) {
+    if (record.giveBackTo === null || containsInPage(container, record.giveBackTo.element)) {
       record.giveBackTo = giveBackTo;
     }
   }
@@ -473,6 +474,7 @@ export interface PackageDialogOptions {
 
 export interface PackageDialogHandle {
   element: HTMLElement | null;
+  origin: { hidden: true; ref: (element: HTMLElement | null) => void };
   popup: {
     initialFocus?: RefObject<HTMLElement | null>;
     pageKeymap: true;
@@ -482,6 +484,8 @@ export interface PackageDialogHandle {
 }
 
 const keepFocusWhereThePageLeftIt = (): false => false;
+
+const PORTAL = "[data-base-ui-portal]";
 
 function useFocusBackFromOutsidePress(container: HTMLElement | null): void {
   useEffect(() => {
@@ -537,6 +541,14 @@ export function usePackageDialog({
 
   const focusRecord = useRef<FocusRecord | null>(null);
 
+  const [origin, setOrigin] = useState<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    if (container === null || origin === null) {
+      return;
+    }
+    return noteDialogOrigin(container.closest<HTMLElement>(PORTAL) ?? container, origin);
+  }, [container, origin]);
+
   useLayoutEffect(() => {
     if (container === null) {
       return;
@@ -567,6 +579,7 @@ export function usePackageDialog({
 
   return {
     element: container,
+    origin: { hidden: true, ref: setOrigin },
     popup: { initialFocus: initialFocusRef, pageKeymap: true, ref: setPopup },
     root: {
       onOpenChange: (next, details) => {

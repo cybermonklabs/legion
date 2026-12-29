@@ -1,5 +1,6 @@
 import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
+import { containsInPage } from "../features/shell/dialog-origin";
 import { dialogOpenWithin } from "../features/shell/useDialog";
 import { inputMethodKey } from "../hooks/inputMethodKey";
 import { closeUnderDialogs, type HoldPanel } from "./panel-nesting";
@@ -47,8 +48,8 @@ export function usePanelDismiss({
     const closeOnOutsidePointerDown = (event: PointerEvent) => {
       const target = event.target;
       if (!(target instanceof Node)) return;
-      if (triggerRef.current?.contains(target) || panelRef.current?.contains(target)) return;
-      for (const held of inner) if (held.contains(target)) return;
+      if (triggerRef.current?.contains(target) || containsInPage(panelRef.current, target)) return;
+      for (const held of inner) if (containsInPage(held, target)) return;
       onOpenChange(false);
     };
     document.addEventListener("keydown", closeOnEscape);

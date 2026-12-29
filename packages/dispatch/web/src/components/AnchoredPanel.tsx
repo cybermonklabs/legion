@@ -14,6 +14,7 @@ import { createPortal } from "react-dom";
 
 import { moveTheBox, whereTheReaderIs } from "../features/doc/readers-place";
 import { hearPresses } from "../features/issue-page/focus-keeper";
+import { containsInPage } from "../features/shell/dialog-origin";
 import { PANEL_ATTRIBUTE } from "../features/shell/keymap";
 import { dialogOpenWithin } from "../features/shell/useDialog";
 import { inputMethodKey } from "../hooks/inputMethodKey";
@@ -320,7 +321,8 @@ export function AnchoredPanel({
         return;
       }
       if (anchorRef.current?.contains(target)) return;
-      for (const held of inner) if (held.contains(target)) return;
+      for (const held of inner) if (containsInPage(held, target)) return;
+      if (containsInPage(panelRef.current, target)) return;
       dismiss.current("press");
     };
     const dismissOnEscape = (event: KeyboardEvent) => {

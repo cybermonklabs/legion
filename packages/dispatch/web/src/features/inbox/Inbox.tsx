@@ -112,6 +112,7 @@ import {
 } from "../refs/routes";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
+import { containsInPage, pageNodeOf } from "../shell/dialog-origin";
 import {
   DIALOG_SCOPE,
   isEditableTarget,
@@ -439,7 +440,7 @@ function focusedRow(): HTMLElement | null {
 }
 
 function rowAround(node: Element | null): HTMLElement | null {
-  return closestMatching(node, ROW_SELECTOR);
+  return closestMatching(node === null ? null : pageNodeOf(node), ROW_SELECTOR);
 }
 
 const NO_ROWS_LEFT: ReadonlySet<string> = new Set();
@@ -2368,8 +2369,8 @@ function InboxBody({
       handle.focusRow(id, next, "auto", () => onFocus?.(id));
     }
   };
-  const focusInPane = () => paneRef.current?.contains(document.activeElement) === true;
-  const focusInList = () => listRef.current?.contains(document.activeElement) === true;
+  const focusInPane = () => containsInPage(paneRef.current, document.activeElement);
+  const focusInList = () => containsInPage(listRef.current, document.activeElement);
   const listedRow = (id: string | null): HTMLElement | null =>
     id === null
       ? null
@@ -2559,7 +2560,7 @@ function InboxBody({
         }
       }
       const pane = paneRef.current;
-      if (focused !== null && pane?.contains(focused) === true) {
+      if (focused !== null && pane !== null && containsInPage(pane, focused)) {
         paneFocus.current = { element: focused, pane, question: shownQuestion.current };
         return;
       }
@@ -2581,7 +2582,7 @@ function InboxBody({
    *  needs it is only the focus that lands nowhere. The column's noted focus (`paneFocus`) is
    *  dropped with the record, here as in the listener above. */
   const forgetPaneReturn = (event: FocusEvent<HTMLDivElement>) => {
-    if (!event.currentTarget.contains(event.relatedTarget ?? document.activeElement)) {
+    if (!containsInPage(event.currentTarget, event.relatedTarget ?? document.activeElement)) {
       paneReturn.current = null;
       paneFocus.current = null;
     }
@@ -2619,7 +2620,9 @@ function InboxBody({
   const armPaneKey = () => {
     const focused = document.activeElement;
     const pane = paneRef.current;
-    if (focused !== null && pane?.contains(focused) === true) armHandOff(focused, pane);
+    if (focused !== null && pane !== null && containsInPage(pane, focused)) {
+      armHandOff(focused, pane);
+    }
   };
   /** Arms the phone's hand-off between its bars (after the column's own, below `paneScroller`) for
    *  a key of the reader's that marks or unmarks rows - `x` and Shift+X - with the focus on the

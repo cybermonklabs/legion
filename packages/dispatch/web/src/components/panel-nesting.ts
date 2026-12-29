@@ -1,5 +1,7 @@
 import { createContext, type RefObject } from "react";
 
+import { containsInPage } from "../features/shell/dialog-origin";
+
 export type HoldPanel = (panel: HTMLElement) => () => void;
 
 export const EnclosingPanel = createContext<HoldPanel | null>(null);
@@ -24,18 +26,18 @@ function focusInPanel(
   inner: ReadonlySet<HTMLElement>,
   active: Element | null
 ): boolean {
-  if (panel.contains(active)) return true;
+  if (containsInPage(panel, active)) return true;
   for (const held of inner) {
-    if (held.contains(active)) return true;
+    if (containsInPage(held, active)) return true;
   }
   return false;
 }
 
 export function dialogOwnsFocus(dialog: HTMLElement, active: Element | null): boolean {
   if (active === null || active === document.body || !active.isConnected) return false;
-  if (dialog.contains(active)) return true;
+  if (containsInPage(dialog, active)) return true;
   for (const [panel, { anchorRef, inner }] of openPanels) {
-    if (!dialog.contains(anchorRef.current)) continue;
+    if (!containsInPage(dialog, anchorRef.current)) continue;
     if (focusInPanel(panel, inner, active)) return true;
   }
   return false;
@@ -44,7 +46,7 @@ export function dialogOwnsFocus(dialog: HTMLElement, active: Element | null): bo
 function staysOpenUnder(panel: HTMLElement, dialog: HTMLElement): boolean {
   const own = openPanels.get(panel);
   for (const [other, { anchorRef, inner }] of openPanels) {
-    const owns = other.contains(dialog) || dialog.contains(anchorRef.current);
+    const owns = containsInPage(other, dialog) || containsInPage(dialog, anchorRef.current);
     if (owns && (other === panel || inner.has(panel) || own?.inner.has(other) === true)) {
       return true;
     }

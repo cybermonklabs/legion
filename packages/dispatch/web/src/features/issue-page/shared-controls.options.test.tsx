@@ -8,6 +8,7 @@ import {
   fireEvent,
   type queries,
   type RenderResult,
+  screen,
   waitFor,
   within,
 } from "@testing-library/react";
@@ -795,7 +796,7 @@ function spelledNames(view: RenderResult): Record<string, string | null | undefi
 async function namelessSentences(view: RenderResult): Promise<(string | undefined)[]> {
   const subscribed = within(caseOf(view, "subscribed, nameless"));
   await userEvent.setup().click(subscribed.getByRole("button", { name: "Unsubscribe" }));
-  const dialog = await subscribed.findByRole("dialog", { name: "Unsubscribe" });
+  const dialog = await screen.findByRole("dialog", { name: "Unsubscribe" });
   return [
     dialog.querySelector("p"),
     ...caseOf(view, "routes, nameless").querySelectorAll(".sr-only"),

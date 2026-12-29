@@ -1,19 +1,14 @@
+import { Dialog, DialogPopup } from "@legion/design/ui";
 import type { ReactNode } from "react";
 
 import { heldPress } from "../../components/held-press";
+import { dangerHoverBorder, hoverToDangerText, textPrimaryOnSurface } from "../../theme/classes";
 import {
-  backdrop40,
-  dangerHoverBorder,
-  hoverToDangerText,
-  textPrimaryOnSurface,
-} from "../../theme/classes";
-import {
-  card,
   secondaryButtonBorder,
   secondaryButtonText,
   textMutedHoverToSecondary,
 } from "../../theme/shell-classes";
-import { useDialog } from "../shell/useDialog";
+import { usePackageDialog } from "../shell/useDialog";
 import { UNSUBSCRIBE } from "./unsubscribe-words";
 
 export interface UnsubscribeDialogProps {
@@ -29,18 +24,18 @@ export function UnsubscribeDialog({
   onCancel,
   onConfirm,
 }: UnsubscribeDialogProps): ReactNode {
-  const dialog = useDialog<HTMLDivElement>({ onClose: onCancel, open: true });
+  const dialog = usePackageDialog({ onClose: onCancel });
 
   return (
     <>
-      <div aria-hidden="true" className={`fixed inset-0 z-40 ${backdrop40}`} onClick={onCancel} />
-      <div className="pointer-events-none fixed inset-0 z-40 flex items-center justify-center p-4">
-        <div
+      <span {...dialog.origin} />
+      <Dialog {...dialog.root}>
+        <DialogPopup
+          {...dialog.popup}
           aria-label={label}
-          aria-modal="true"
-          className={`pointer-events-auto w-full max-w-sm space-y-4 rounded-lg border p-4 shadow-xl ${card}`}
-          ref={dialog.containerRef}
-          role="dialog"
+          backdrop={40}
+          className="space-y-4 shadow-xl!"
+          width="sm"
         >
           <p className={`text-sm ${textPrimaryOnSurface}`}>{message}</p>
           <div className="flex justify-end gap-2">
@@ -59,8 +54,8 @@ export function UnsubscribeDialog({
               Confirm
             </button>
           </div>
-        </div>
-      </div>
+        </DialogPopup>
+      </Dialog>
     </>
   );
 }

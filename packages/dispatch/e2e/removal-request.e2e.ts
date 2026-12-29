@@ -15,6 +15,7 @@ import {
   unfollowAsk,
 } from "./api";
 import { openAskRecipients } from "./ask-card";
+import { expectCoversWindow } from "./dialog-cover";
 import { openIssueDetails } from "./issue-details";
 import { gotoIssue, marginShell, openDetails } from "./issue-page";
 import { historyEntries } from "./issue-page-m";
@@ -879,3 +880,26 @@ test("a second page open on the issue during a press shows the mark and no butto
     })
   );
 });
+
+for (const place of [ISSUE_PAGE, DETAILS, DOCUMENT]) {
+  // SLOW(>=2s): a seed, a page, and the dialog read over the whole window.
+  test(`on ${place.name} Unsubscribe covers the window from its list, leaves a screen reader only itself, and closes alone on Escape @phone`, async ({
+    browser,
+  }) => {
+    const seeded = await place.seed();
+    await withAlice(browser, async (page) => {
+      const view = await place.open(page, seeded);
+      const opener = unsubscribeControl(view.list);
+      await opener.click();
+      const dialog = page.getByRole("dialog", { exact: true, name: "Unsubscribe" });
+      await expectCoversWindow(
+        dialog,
+        `${place.name} at ${page.viewportSize()?.width ?? 0} px, Unsubscribe`
+      );
+      await page.keyboard.press("Escape");
+      await expect(dialog).toHaveCount(0);
+      await expect(view.list).toBeVisible();
+      await expect(opener).toBeFocused();
+    });
+  });
+}

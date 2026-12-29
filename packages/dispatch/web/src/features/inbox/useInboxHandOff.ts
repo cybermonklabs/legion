@@ -28,6 +28,7 @@ import {
   type WritePress,
 } from "../../components/focus-place";
 import { ASK_CHANGE_ANSWER_SELECTOR } from "../ask-body/AskCompletionCard";
+import { containsInPage, pageNodeOf } from "../shell/dialog-origin";
 import { closestMatching } from "../shell/roving";
 import { askMovedTo, changedAskOf } from "./answer-changes";
 import { ROW_SELECTOR } from "./inbox-row";
@@ -319,7 +320,9 @@ export function useInboxHandOff({
 
   const noteFocus = useFocusPlace(
     (element) =>
-      paneRef.current?.contains(element) ? null : closestMatching(element, ROW_SELECTOR),
+      containsInPage(paneRef.current, element)
+        ? null
+        : closestMatching(pageNodeOf(element), ROW_SELECTOR),
     (container) => (container instanceof HTMLElement && container.isConnected ? container : null),
     undefined,
     (container) => {
@@ -330,19 +333,20 @@ export function useInboxHandOff({
 
   const noteItemFocus = (event: FocusEvent) => {
     const element = event.target;
-    if (paneSelection.paneId !== undefined && paneRef.current?.contains(element)) {
+    const pane = paneRef.current;
+    if (paneSelection.paneId !== undefined && pane !== null && containsInPage(pane, element)) {
       const id = paneSelection.paneId;
       const item = byId.get(id) ?? paneSelection.retainedRow(id);
       itemPlace.current = {
         kind: "pane",
         element,
         id,
-        container: paneRef.current,
+        container: pane,
         ask: item?.kind === "ask",
         changes: item === undefined ? undefined : changedAskOf(item),
       };
     } else {
-      const row = closestMatching(element, ROW_SELECTOR);
+      const row = closestMatching(pageNodeOf(element), ROW_SELECTOR);
       const id = row?.dataset.inboxRow;
       const index = row === null ? -1 : rows().indexOf(row);
       const listed = id === undefined ? undefined : byId.get(id);

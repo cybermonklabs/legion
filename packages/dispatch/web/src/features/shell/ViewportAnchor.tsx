@@ -4,6 +4,7 @@ import { CONTROL, controlIn } from "../../components/control-names";
 import { pressArmed, pressMadeIn, scrollToNearest } from "../../components/focus-place";
 import { moveTheBox, scrollportHeight, whereTheReaderIs } from "../doc/readers-place";
 import { refPreviewCardContains, refPreviewOpenedIn } from "../refs/ref-preview-card";
+import { pageNodeOf } from "./dialog-origin";
 import { PANEL_ATTRIBUTE } from "./keymap";
 import { AnchoringHold } from "./native-anchoring";
 
@@ -146,7 +147,8 @@ function rowWithin(root: HTMLElement, selector: string, node: Element | null): H
 }
 
 function focusedControl(): Element | null {
-  const active = document.activeElement;
+  const focused = document.activeElement;
+  const active = focused === null ? null : pageNodeOf(focused);
   const panel = active?.closest(`[${PANEL_ATTRIBUTE}]`);
   if (panel == null || panel.id === "") return active;
   return document.querySelector(`[aria-controls~="${CSS.escape(panel.id)}"]`) ?? active;
