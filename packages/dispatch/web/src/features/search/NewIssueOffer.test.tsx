@@ -209,6 +209,29 @@ test("accepting writes the words as the issue's first criterion, labels it, rout
   }
 });
 
+test("words of several lines file their first line as the title and the other lines as the spec", async () => {
+  const user = userEvent.setup();
+  const bar = openBar({ label: "", session: "" });
+  const lines = "  Fix the export\nIt drops the header row.\n\nSee CORE-3.  ";
+  try {
+    await user.click(screen.getByRole("combobox", { name: "Search" }));
+    await user.paste(lines);
+    await user.click(
+      await waitFor(() =>
+        screen.getByRole("option", { name: /^File as a new issue in CORE: Fix the export/ })
+      )
+    );
+    await waitFor(() => expect(bar.createIssue).toHaveBeenCalledTimes(1));
+    expect(bar.createIssue.mock.calls[0]?.[0]).toEqual({
+      project: "CORE",
+      spec: "It drops the header row.\n\nSee CORE-3.",
+      title: "Fix the export",
+    });
+  } finally {
+    bar.restore();
+  }
+});
+
 test("with no session configured it makes the issue and says no conversation was started", async () => {
   const user = userEvent.setup();
   const bar = openBar({ label: "from-the-bar", session: "" });
