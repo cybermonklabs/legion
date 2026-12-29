@@ -277,7 +277,8 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   An older image exits 2.
   Run `census` with `--store` for the [graph-store census](/legion/dispatch/server/store-census/).
   Its no-flag form exits 2 and does not check migrations.
-  Run `backfill-files` in a separate Job from schema migration and only for a file move or restore.
+  Use the deployment's `backfill-files` Job only for a file move or restore.
+  Run that Job separately from schema migration.
   Do not start the deployment's file-backfill Job while the rollout is on hold.
   The apply can finish under a hold before the rollout is complete.
   For a move, wait for the rollout to finish and confirm every serving process has the bucket configured.
