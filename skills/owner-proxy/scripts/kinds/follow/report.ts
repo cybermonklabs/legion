@@ -12,7 +12,7 @@ export function followReport(entries: readonly ProxyEntry[], from: string, to: s
   const elapsed = [];
   for (const entry of entries) {
     if (entry.type !== "followed" || !entry.item || !entry.follow) continue;
-    const { since, step } = entry.follow as FollowDue;
+    const { decision, since, step } = entry.follow as FollowDue;
     if (entry.stalls === 2 && entry.cause && inWindow(entry.at)) {
       stalled.set(entry.item, {
         item: entry.item,
@@ -28,6 +28,7 @@ export function followReport(entries: readonly ProxyEntry[], from: string, to: s
       typeof entry.evidence === "string" &&
       inWindow(entry.completed_at)
     ) {
+      const interval = since === decision.at ? decision.interval : undefined;
       elapsed.push({
         item: entry.item,
         kind: entry.kind,
@@ -35,6 +36,12 @@ export function followReport(entries: readonly ProxyEntry[], from: string, to: s
         started_at: since,
         completed_at: entry.completed_at,
         duration_ms: entry.duration_ms,
+        ...(interval && {
+          duration_bounds_ms: {
+            lower: Math.max(0, Date.parse(entry.completed_at) - Date.parse(interval.upper)),
+            upper: entry.duration_ms,
+          },
+        }),
         evidence: entry.evidence,
       });
     }

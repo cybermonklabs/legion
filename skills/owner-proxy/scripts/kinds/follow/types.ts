@@ -8,7 +8,22 @@ export interface FollowDecision {
   at: string;
   outcome: "approved" | "changes_requested" | "answered" | "rejected";
   receipt: string;
+  interval?: { lower: string; upper: string; pending_receipt: string; reviewed_receipt: string };
+  reviewer?: string;
+  body?: string;
+  audit_receipt?: string;
 }
+
+export interface DeploymentPending {
+  at: string;
+  receipt: string;
+  reviews: string[];
+}
+
+export type DeploymentDecisionProbe =
+  | { state: "pending"; observation: DeploymentPending }
+  | { state: "decided"; decision: FollowDecision; audit?: { scope: string; status: number } }
+  | { state: "unknown"; reason: string };
 
 export type FollowStep =
   | "approval_progress"

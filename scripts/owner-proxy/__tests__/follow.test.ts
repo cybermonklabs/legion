@@ -125,3 +125,37 @@ test("daily report uses source completion time and lists the second stall once p
     },
   ]);
 });
+
+test("a bounded deployment decision gives a range for the elapsed first step", () => {
+  const initial = decision("deployments", "approved");
+  const bounded: FollowDecision = {
+    ...initial,
+    item: "https://github.com/example/service/actions/runs/42#environment-8",
+    interval: {
+      lower: at,
+      upper: "2026-03-02T22:05:00.000Z",
+      pending_receipt: "/pending",
+      reviewed_receipt: "/approvals",
+    },
+  };
+  const report = followReport(
+    [
+      {
+        type: "followed",
+        kind: bounded.kind,
+        id: "followed",
+        at: "2026-03-02T22:12:00.000Z",
+        actor: "agent:fixture",
+        session: "fixture",
+        item: bounded.item,
+        follow: nextDue(bounded, due),
+        completed_at: "2026-03-02T22:10:00.000Z",
+        duration_ms: 600000,
+        evidence: "job:42",
+      },
+    ],
+    "2026-03-02T22:00:00.000Z",
+    "2026-03-02T23:00:00.000Z"
+  );
+  expect(report.elapsed).toMatchObject([{ duration_bounds_ms: { lower: 300000, upper: 600000 } }]);
+});

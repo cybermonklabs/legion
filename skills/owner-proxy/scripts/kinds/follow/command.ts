@@ -7,7 +7,6 @@ import { LedgerConflictError, openLedger } from "../../lib/ledger.ts";
 import { registerDispatchDecisionObserver, registerOverdueWork } from "../../lib/wake-hooks.ts";
 import { requireDispatchSession } from "./identity.ts";
 import { inspectFollow } from "./inspect.ts";
-import { registerFollowEntries } from "./records.ts";
 import { observeDispatchDecision, prepareFollowWork } from "./wake.ts";
 import { followWorker } from "./worker.ts";
 
@@ -71,7 +70,6 @@ async function followCommand(args: string[], configPath?: string) {
 }
 
 export function registerFollowCommand() {
-  registerFollowEntries();
   registerDispatchDecisionObserver(observeDispatchDecision);
   registerOverdueWork(prepareFollowWork);
   registerCommand("follow", followCommand);

@@ -288,6 +288,18 @@ test("the cover's delivered request for the next action prevents another notific
   expect(operations).toEqual([]);
 });
 
+test("a delivered handoff preserves the supported cause without sending a second copy", async () => {
+  const { inspect, operations } = fixture({
+    replies: [comment],
+    issue: { reach: { route_status: "no_holder", holder_state: "gone" } },
+  });
+  expect(await inspect({ ...question, stalls: 1 }, mark, config)).toEqual({
+    delivered: "dispatch://OPS-17/comment/672a6884-ab89-4c56-8b92-190040000003",
+    cause: { reason: "no_running_owner", evidence: issueRef },
+  });
+  expect(operations).toEqual([]);
+});
+
 test("an unrelated comment and a delivery to somebody else leave the action due", async () => {
   const { inspect, operations } = fixture({
     replies: [

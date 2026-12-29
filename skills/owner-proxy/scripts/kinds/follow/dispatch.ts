@@ -115,12 +115,14 @@ export function createDispatchInspector(
         : undefined;
     if (workflow?.progress) return { progress: workflow.progress };
     const delivery = await dispatchDelivery(get, due, scope, target, mark, replies, events);
-    if (delivery.delivered) return { delivered: delivery.delivered };
     const diagnosis =
       scope.issue && due.step !== "approval_progress" && !delivery.cause
         ? await dispatchWorkflow(get, scope.issue, due)
         : workflow;
     const cause = delivery.cause ?? diagnosis?.cause ?? (await causeOf(get, scope, issue));
+    if (delivery.delivered) {
+      return { delivered: delivery.delivered, ...(cause.reason === "unresolved" ? {} : { cause }) };
+    }
     if (delivery.hold || !target) return { cause };
     return {
       cause,

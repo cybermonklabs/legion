@@ -33,6 +33,23 @@ export function followDecision(value: unknown): FollowDecision {
     );
   }
   validateSourceTime(input.at, "follow.decision.at");
+  if (input.interval !== undefined) {
+    const interval = asObject(input.interval);
+    if (
+      !interval ||
+      input.kind !== "deployments" ||
+      interval.lower !== input.at ||
+      typeof interval.upper !== "string" ||
+      typeof interval.pending_receipt !== "string" ||
+      !interval.pending_receipt ||
+      typeof interval.reviewed_receipt !== "string" ||
+      !interval.reviewed_receipt ||
+      Date.parse(interval.upper) < Date.parse(String(interval.lower))
+    ) {
+      throw new Error("Invalid deployment decision bounds");
+    }
+    validateSourceTime(interval.upper, "follow.decision.interval.upper");
+  }
   const decision = input as unknown as FollowDecision;
   initialStep(decision.kind, decision.outcome);
   return decision;
@@ -70,11 +87,38 @@ function assertEnvelope(entry: ProxyEntry, decision: FollowDecision): void {
   }
 }
 
+export function pendingObservation(value: unknown) {
+  const pending = asObject(value);
+  if (
+    !pending ||
+    typeof pending.at !== "string" ||
+    typeof pending.receipt !== "string" ||
+    !pending.receipt ||
+    !Array.isArray(pending.reviews) ||
+    !pending.reviews.every((fingerprint): fingerprint is string => typeof fingerprint === "string")
+  ) {
+    throw new Error("Invalid pending deployment observation");
+  }
+  validateSourceTime(pending.at, "deployment_pending.at");
+  return { at: pending.at, receipt: pending.receipt, reviews: pending.reviews };
+}
+
 export function registerFollowEntries(): void {
   registerEntryType("decision_observed", (entry) => {
     const decision = followDecision(entry.decision);
     assertEnvelope(entry, decision);
     return { decision };
+  });
+  registerEntryType("deployment_pending", (entry) => {
+    if (
+      entry.kind !== "deployments" ||
+      typeof entry.item !== "string" ||
+      typeof entry.project !== "string" ||
+      !entry.revision
+    ) {
+      throw new Error("A pending deployment observation needs its original item and revision");
+    }
+    return { pending: pendingObservation(entry.pending) };
   });
   for (const type of ["next_due", "follow_claim", "followed"]) {
     registerEntryType(type, (entry) => {

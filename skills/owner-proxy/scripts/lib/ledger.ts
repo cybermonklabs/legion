@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import "../kinds/follow/entry-types.ts";
 import {
   entrySection,
   graphRecordFormat,
