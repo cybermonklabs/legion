@@ -47,6 +47,8 @@ describe("dispatch result --project, as a CI job writes it", () => {
     readonly path: string;
     readonly authorization: string | null;
     readonly dpop: string | null;
+    readonly key: string | null;
+    readonly text: string;
     readonly body: unknown;
   }
   const runnerAsked: { authorization: string | null; audience: string | null }[] = [];
@@ -94,6 +96,8 @@ describe("dispatch result --project, as a CI job writes it", () => {
           path: new URL(request.url).pathname,
           authorization: request.headers.get("Authorization"),
           dpop: request.headers.get("DPoP"),
+          key: request.headers.get("Idempotency-Key"),
+          text,
           body: text === "" ? undefined : JSON.parse(text),
         });
         asked();
@@ -959,15 +963,23 @@ describe("dispatch result --project, as a CI job writes it", () => {
   );
 
   const posts = (): number => written.filter((seen) => seen.method === "POST").length;
+  const sameResultRequest = (): void => {
+    const attempts = written.filter((seen) => seen.method === "POST");
+    expect(attempts.length).toBeGreaterThan(1);
+    expect(attempts[0]?.key).toBeTruthy();
+    expect(new Set(attempts.map(({ key }) => key)).size).toBe(1);
+    expect(new Set(attempts.map(({ text }) => text)).size).toBe(1);
+    expect(attempts[0]?.body).toEqual({ commit: SPEC_COMMIT, check: "p-1", verdict: "pass" });
+  };
+  const limited = () =>
+    Response.json(
+      {
+        code: "BROKER_TOKEN_RATE_LIMITED",
+        error: "too many access tokens checked from this address",
+      },
+      { status: 429, headers: { "Retry-After": "1" } }
+    );
   const tokenNotChecked = {
-    limited: () =>
-      Response.json(
-        {
-          code: "BROKER_TOKEN_RATE_LIMITED",
-          error: "too many access tokens checked from this address; try again in 200ms",
-        },
-        { status: 429, headers: { "Retry-After": "1" } }
-      ),
     unavailable: () =>
       Response.json(
         {
@@ -986,34 +998,16 @@ describe("dispatch result --project, as a CI job writes it", () => {
         { status: 503, headers: { "Retry-After": "1" } }
       ),
   };
-  const turnedAway: readonly (readonly [name: string, setUp: (times: number) => void])[] = [
-    [
-      "Dispatch's 429 of its token check",
-      (times) => {
-        dispatchAnswer = () => (posts() <= times ? tokenNotChecked.limited() : storedAnswer());
-      },
-    ],
-    [
-      "Dispatch's 503 for a broker that answered nothing",
-      (times) => {
-        dispatchAnswer = () => (posts() <= times ? tokenNotChecked.unavailable() : storedAnswer());
-      },
-    ],
-    [
-      "Dispatch's 503 for a proof store that recorded nothing",
-      (times) => {
-        dispatchAnswer = () => (posts() <= times ? tokenNotChecked.proofStore() : storedAnswer());
-      },
-    ],
-  ];
+  const turnedAway = [
+    ["BROKER_UNAVAILABLE", tokenNotChecked.unavailable],
+    ["PROOF_STORE_UNAVAILABLE", tokenNotChecked.proofStore],
+  ] as const;
 
-  test("a call Dispatch's token check turns away is asked again, and the result is stored", async () => {
+  test("typed token refusals and an ordinary 429 can each recover after a wait", async () => {
     useRowGuard(30_000);
-    const defaults = { dispatchAnswer };
-    for (const [name, setUp] of turnedAway) {
-      ({ dispatchAnswer } = defaults);
+    for (const [name, answer] of [...turnedAway, ["BROKER_TOKEN_RATE_LIMITED", limited]] as const) {
       written.length = 0;
-      setUp(2);
+      dispatchAnswer = () => (posts() <= 2 ? answer() : storedAnswer());
       const { code, stdout, stderr, ms } = await onFakeClock(
         record,
         jobEnvironment(),
@@ -1030,23 +1024,15 @@ describe("dispatch result --project, as a CI job writes it", () => {
         name
       ).toEqual({ code: 0, stderr: "", waited: true, stored });
       expect(posts(), name).toBe(3);
+      if (name === "BROKER_TOKEN_RATE_LIMITED") sameResultRequest();
     }
   }, 30_000);
 
-  const turnedAwayLines = (seconds: number): Record<string, string> => ({
-    "Dispatch's 429 of its token check": `Dispatch's check of the job's token turned the write away, and the ${seconds} s this command may take leave no time to ask again: BROKER_TOKEN_RATE_LIMITED: too many access tokens checked from this address; try again in 200ms`,
-    "Dispatch's 503 for a broker that answered nothing": `Dispatch's check of the job's token turned the write away, and the ${seconds} s this command may take leave no time to ask again: BROKER_UNAVAILABLE: the secrets broker cannot be reached; try again in a minute`,
-    "Dispatch's 503 for a proof store that recorded nothing": `Dispatch's check of the job's token turned the write away, and the ${seconds} s this command may take leave no time to ask again: PROOF_STORE_UNAVAILABLE: Dispatch's DPoP proof store could not record this request's proof, so the request did nothing; try again in a second`,
-  });
-
   test("a call Dispatch's token check turns away for ever ends at the one bound with one line", async () => {
     useRowGuard(30_000);
-    const defaults = { dispatchAnswer };
-    const lines = turnedAwayLines(3);
-    for (const [name, setUp] of turnedAway) {
-      ({ dispatchAnswer } = defaults);
+    for (const [name, answer] of turnedAway) {
       written.length = 0;
-      setUp(Number.POSITIVE_INFINITY);
+      dispatchAnswer = answer;
       const { code, stdout, stderr, ms } = await onFakeClock(
         record,
         jobEnvironment(),
@@ -1067,7 +1053,10 @@ describe("dispatch result --project, as a CI job writes it", () => {
         lines: 2,
         withinTheBound: true,
       });
-      expect(stdout, name).toStartWith(lines[name] ?? "");
+      expect(stdout, name).toContain(name);
+      expect(stdout, name).toMatch(/token.*turned.*away/i);
+      expect(stdout, name).toContain("3 s");
+      expect(stdout, name).not.toContain("write_outcome_unknown");
     }
   }, 30_000);
 
@@ -1076,7 +1065,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
     const lastRound = bound.totalMs - bound.reserveMs;
     const retryAfterMs = 1_000;
     const clientAsks = 2;
-    dispatchAnswer = tokenNotChecked.limited;
+    dispatchAnswer = tokenNotChecked.proofStore;
     let overshotAt: number | undefined;
     const { code, stdout, stderr } = await onFakeClock(record, jobEnvironment(), bound, (clock) =>
       eachWait(clock, (delay) => {
@@ -1099,15 +1088,12 @@ describe("dispatch result --project, as a CI job writes it", () => {
       stderr: "",
       posts: clientAsks,
     });
-    expect(stdout).toStartWith(turnedAwayLines(3)["Dispatch's 429 of its token check"] ?? "");
+    expect(stdout).toContain("PROOF_STORE_UNAVAILABLE");
+    expect(stdout).not.toContain("write_outcome_unknown");
   });
 
-  for (const [name, answer, code] of [
-    ["503 BROKER_UNAVAILABLE", tokenNotChecked.unavailable, "BROKER_UNAVAILABLE"],
-    ["503 PROOF_STORE_UNAVAILABLE", tokenNotChecked.proofStore, "PROOF_STORE_UNAVAILABLE"],
-    ["429 BROKER_TOKEN_RATE_LIMITED", tokenNotChecked.limited, "BROKER_TOKEN_RATE_LIMITED"],
-  ] as const) {
-    test(`Dispatch's token check turning every write away with ${name}, against the keyed layer, ends at the one bound naming ${code}`, async () => {
+  for (const [code, answer] of turnedAway) {
+    test(`repeated typed ${code} refusals end at the command bound naming their code`, async () => {
       useRowGuard(90_000);
       dispatchAnswer = answer;
       const ran = await onFakeClock(record, jobEnvironment(), shortBound(8_000, 1_000), eachWait);
@@ -1193,7 +1179,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
   test("a client built slowly asks nothing after the command's last round", async () => {
     const { ran, askedAt, lastAsk } = await askedOnFakeClock(
       shortBound(4_000, 1_000),
-      tokenNotChecked.limited,
+      limited,
       100
     );
 
@@ -1227,12 +1213,13 @@ describe("dispatch result --project, as a CI job writes it", () => {
     });
   });
 
-  test("a 429 EDIT_QUEUE_FULL for the whole bound asks past the fifth time, nothing in the reserve, and ends as the refusal", async () => {
-    const { ran, askedAt, lastAsk } = await askedOnFakeClock(shortBound(60_000, 14_000), () =>
-      Response.json(
-        { code: "EDIT_QUEUE_FULL", error: "another write holds this issue; nothing was stored" },
-        { status: 429, headers: { "Retry-After": "1" } }
-      )
+  test.each([
+    ["BROKER_TOKEN_RATE_LIMITED", shortBound(3_000, 500), [0, 1_000]],
+    ["BROKER_TOKEN_RATE_LIMITED", shortBound(8_000, 1_000), [0, 1_000, 3_000, 7_000]],
+    ["EDIT_QUEUE_FULL", shortBound(60_000, 14_000), [0, 1_000, 3_000, 7_000, 15_000]],
+  ] as const)("an ordinary 429 %s ends uncertain within %j", async (code, bound, times) => {
+    const { ran, askedAt, lastAsk } = await askedOnFakeClock(bound, () =>
+      Response.json({ code }, { status: 429, headers: { "Retry-After": "1" } })
     );
 
     expect({
@@ -1241,13 +1228,16 @@ describe("dispatch result --project, as a CI job writes it", () => {
       stderr: ran.stderr,
       askedAt,
       askedInReserve: askedAt.filter((at) => at > lastAsk),
+      endedWithinBound: ran.ms !== undefined && ran.ms < bound.totalMs,
     }).toEqual({
       code: 1,
-      stdout: "EDIT_QUEUE_FULL: another write holds this issue; nothing was stored\n",
+      stdout: `${JSON.stringify({ write_outcome_unknown: code })}\n`,
       stderr: "",
-      askedAt: [0, 1_000, 3_000, 7_000, 15_000, 23_000, 31_000, 39_000],
+      askedAt: [...times],
       askedInReserve: [],
+      endedWithinBound: true,
     });
+    sameResultRequest();
   });
 
   const noRoute = (): Response =>

@@ -16,8 +16,8 @@ Dispatch's own refusal is JSON with a string `error`.
 The error's message is that text, under its `code`, or under `HTTP_<status>` when Dispatch set no code, and `fromDispatch` is true.
 
 The client reports a gateway's HTML page, an empty error body, or JSON of another shape as a `DispatchGatewayError`, whose `fromDispatch` is false.
-A write that receives a 429 without a recognized Dispatch write refusal also takes this path.
-An unfamiliar JSON error code gives no proof that a gateway kept the request from Dispatch.
+An ordinary HTTP 429 takes this path when it answers a write that can store data, even when its JSON names a known refusal code.
+The client keeps the status and a redacted, printable code. It uses `HTTP_429` when the body is unavailable or has no usable code.
 Its message names the method and the request's URL as built, its query included, where the configured URL is a plain http(s) URL, and that URL's fixed phrase otherwise (`requestForText`, `@legion/contracts/log-text`).
 The bearer is a header, so no message names it.
 The message then names the status and the reason phrase, a one-line plain-text excerpt of the body, and what asking again can do.
@@ -159,8 +159,8 @@ With connection reuse enabled, a GET, HEAD, PUT or DELETE can fail on a retry af
 Bun 1.4 sends those methods again when a kept-alive connection closes before the answer.
 POST and PATCH have no such resend.
 Dispatch's read retry uses fresh connections, so it reports a failure to establish one immediately and retries a read whose connection breaks after it opens.
-A request that Dispatch's check of its broker token turned away before any handler ran reached nothing too.
-Those answers are `429 BROKER_TOKEN_RATE_LIMITED`, `503 BROKER_UNAVAILABLE` and `503 PROOF_STORE_UNAVAILABLE` (`tokenNotChecked`).
+`503 BROKER_UNAVAILABLE` and `503 PROOF_STORE_UNAVAILABLE` are typed refusals from Dispatch's broker token check (`tokenNotChecked`).
+They say that attempt stopped before a handler ran. A possible earlier attempt can still leave the write uncertain.
 Dispatch's own `503 CHECK_STATES_UNSETTLED` is no unknown outcome either: it is a test handoff's definite refusal, which recorded nothing, and Dispatch's keyed layer stores it as the key's answer (`isStoredKeyAnswer`).
 So `writeOutcomeUnknown` answers false for it, on a keyed write and on `sendRoute`'s unkeyed one alike.
 Dispatch's own `503 TRANSACTION_TIMEOUT` is no unknown outcome either: the bound of one server transaction stopped the write before its commit, so it wrote nothing (`storedNothing`).
@@ -227,6 +227,7 @@ A no-route answer still allows the same-key retry.
 If no later answer settles the write, it ends as a `DispatchWriteUnsettledError`.
 See the proxy responses above for when a keyed PUT or DELETE retries and when it ends with an uncertain outcome.
 For a workflow report, `503 RUN_REPORT_PULL_IDENTITY_UNAVAILABLE` reaches the host as a typed refusal so it can retry the stored submission with its original key.
+An ordinary 429 from a workflow report leaves the report uncertain and keeps the status and redacted code. Send the same `handoff_complete` call again to get its receipt under the original key.
 
 A `POST` or a `PATCH` is never sent again by Bun, so none of this applies to it.
 The reservation of a session move, a `POST` to `/api/v2/session-moves`, is sent once, and its answer's body is never read.

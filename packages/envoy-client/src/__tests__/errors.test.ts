@@ -363,6 +363,14 @@ test.each([
   { name: "protected before storage", guarded: true, forwardFirst: false, sends: 2, status: 201 },
   { name: "protected after storage", guarded: true, forwardFirst: true, sends: 2, status: 429 },
   {
+    name: "protected after storage with a failed credential refresh",
+    guarded: true,
+    forwardFirst: true,
+    refreshFailure: true,
+    sends: 2,
+    status: 429,
+  },
+  {
     name: "unconditional after storage",
     guarded: false,
     forwardFirst: true,
@@ -400,6 +408,9 @@ test.each([
     port: 0,
     async fetch(request) {
       sent.push(await request.text());
+      if (row.refreshFailure && sent.length === 2) {
+        return Response.json({ code: "BROKER_TOKEN_NOT_ACTIVE" }, { status: 401 });
+      }
       if (sent.length === 1 && !row.forwardFirst) return new Response("slow down", { status: 429 });
       const response = await fetch(new URL(path, origin.url), {
         method: "POST",
@@ -412,6 +423,40 @@ test.each([
     },
   });
   try {
+    if (row.refreshFailure) {
+      let stale = false;
+      let refreshes = 0;
+      const token = fixtureSecret("edit");
+      const client = new DispatchClient(
+        gateway.url.origin,
+        {
+          ...bearerCredential(token),
+          stale() {
+            stale = true;
+          },
+          headers() {
+            if (stale) {
+              refreshes++;
+              throw new Error("fixture broker refused refresh");
+            }
+            return { Authorization: `Bearer ${token}` };
+          },
+        },
+        fetch,
+        { writeRetry: { ...DISPATCH_WRITE_RETRY, pause: async () => {} } }
+      );
+      const error = await client.sendRoute("POST", path, body).catch((caught: unknown) => caught);
+      expect(refreshes).toBe(1);
+      const readBack = await fetch(new URL(path, origin.url));
+      expect(readBack.status).toBe(200);
+      expect(await readBack.json()).toEqual([body]);
+      expect(sent).toEqual([body, body]);
+      expect(replies).toEqual([201]);
+      expect(error).toBeInstanceOf(DispatchGatewayError);
+      expect(error).toMatchObject({ status: 429, code: "HTTP_429" });
+      expect(writeOutcomeUnknown(error)).toBe(true);
+      return;
+    }
     const result = await runRawPost(gateway.url.origin, path, body);
     const readBack = await fetch(new URL(path, origin.url));
     expect(readBack.status).toBe(200);

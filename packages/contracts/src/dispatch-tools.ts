@@ -2440,11 +2440,10 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(() => [
       "Exit 0 with `landed_without_answer` means Dispatch stored the result but the response was lost. Do not repeat the write. " +
       "If it exits 1 with write_outcome_unknown, the result may be stored. A retry in a new run can leave two results. " +
       "If it exits 1 with airlock_refused, nothing reached Dispatch. Read the object's `status`, `code` and `said`. " +
-      "The command retries server errors from the proxy. It reuses the same key when the proxy may have forwarded the request. " +
-      "The command also retries when Dispatch reports BROKER_TOKEN_RATE_LIMITED, BROKER_UNAVAILABLE or PROOF_STORE_UNAVAILABLE. " +
-      "Those refusals store nothing. It waits for Retry-After or one second. " +
+      "The command retries proxy outages and ordinary HTTP 429 responses under the same key. An ordinary 429 can leave the write uncertain, including BROKER_TOKEN_RATE_LIMITED. " +
+      "It retries typed 503 BROKER_UNAVAILABLE and PROOF_STORE_UNAVAILABLE refusals after Retry-After or one second. Each of those attempts stored nothing. " +
       `After validation, the command has ${SPEC_CHECK_RESULT_BOUND_MS / 1000} seconds for the write. It starts no retry in the last 14 seconds. ` +
-      "If every attempt is refused, it exits 1 with the last refusal.",
+      "If all attempts are definitely refused, it exits 1 with the last refusal.",
     arguments: (z) => ({
       issue: z.string().describe(ISSUE_REFERENCE).optional(),
       project: z
@@ -3487,11 +3486,11 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(() => [
       "\n\nFor GET, the command retries OVERLOADED, EDIT_QUEUE_FULL, DATABASE_BUSY and REQUEST_TIMEOUT. " +
       "After a 429, it retries a document edit that carries a whole-document precondition. " +
       "These retries follow Retry-After and make at most three sends within the command deadline. " +
-      "If Dispatch says the token is no longer live, nothing ran. The command retries once if it can refresh the credential. " +
+      "If Dispatch says the token is no longer live, that attempt stopped before the handler. The command retries once if it can refresh the credential. " +
       "\n\nA sent write may have taken effect after HTTP 429, an in-flight timeout, a lost or partial response, or a Dispatch server error. " +
       "Read the affected record before retrying, even if you received a status. " +
       "CREDENTIAL_ECHOED suppresses a response containing the request token or proof. Check the record before retrying a write. " +
-      "A request failure exits 1 and reports the Dispatch code and any hint, or just the HTTP status for other responses. " +
+      "A request failure exits 1 and reports the HTTP status or error code and any hint. " +
       "For SEARCH_BUSY or SEARCH_TIMEOUT on GET, it prints dispatch search's retry advice. Invalid usage exits 2. " +
       "\n\nWhen no session host runs the command, for example in GitHub Actions, use the Dispatch environment settings. " +
       "For broker authentication, set DISPATCH_SESSION_ID or use AGENT_SECRETS_SESSION as the fallback.",

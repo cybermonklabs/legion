@@ -2331,7 +2331,7 @@ describe("DispatchClient's writes under contention", () => {
     }
   );
 
-  test("a dry run's one ask is not repeated", async () => {
+  test("the one-attempt retry profile leaves a real comment uncertain on ordinary 429", async () => {
     const { fetchImpl, sent } = scripted([refusal(429, BUSY, queueError)]);
 
     const error = await failure(
@@ -2345,6 +2345,33 @@ describe("DispatchClient's writes under contention", () => {
 
     expect(sent).toHaveLength(1);
     expectUncertain(error);
+  });
+
+  test("a result dry run reports a refusal without an uncertain write", async () => {
+    const { fetchImpl, sent } = scripted([refusal(429, "EDIT_QUEUE_FULL", "fixture limit")]);
+    const dispatch = new DispatchClient(
+      "http://dispatch.test",
+      bearerCredential("secret"),
+      fetchImpl,
+      askOnceWithinDryRun()
+    );
+
+    const error = await failure(
+      dispatch.dryRunResult("DSP-1", {
+        actor,
+        check: "k1",
+        role: "implementer",
+        verdict: "pass",
+        commit: "1111111111111111111111111111111111111111",
+      })
+    );
+
+    expect(sent.map(({ method, url }) => [method, url])).toEqual([
+      ["POST", "http://dispatch.test/api/v1/issues/DSP-1/results/dry-run"],
+    ]);
+    expect(error).toBeInstanceOf(DispatchServiceError);
+    expect(error).toMatchObject({ status: 429, code: "EDIT_QUEUE_FULL" });
+    expect(writeOutcomeUnknown(error)).toBe(false);
   });
 });
 

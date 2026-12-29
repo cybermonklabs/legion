@@ -47,10 +47,10 @@ the key within the write's bound, and one whose body the bound ends prints `writ
 follows a redirect: a redirect is a refusal of whatever answered. The line of a redirect from
 Dispatch's place names the origin that the redirect points at, its scheme and host, never its path
 or query, and the answer's body as one redacted line, and the command exits 1. A write that
-reached Dispatch with no answer that says whether it stored the result (`writeOutcomeUnknown`)
-prints `{"write_outcome_unknown":"<code>"}`, the code of its last failure such as `ECONNRESET` or
-`HTTP_200`, and exits 1: the result may be stored, and a second run is safe, because Dispatch keeps
-each result. The command refuses an empty `--project`, `--check` or `--commit` before any request,
+may have reached Dispatch without a confirmed result (`writeOutcomeUnknown`) prints
+`{"write_outcome_unknown":"<code>"}`, for example with `ECONNRESET` or `HTTP_200`, and exits 1.
+Check the recorded results before running the command again. A new invocation submits under a
+new key and can leave two results. The command refuses an empty `--project`, `--check` or `--commit` before any request,
 with exit 2, and names the flag. An empty variable of the step gives such a value.
 
 A proxy may refuse the CONNECT before the command can send the POST.
@@ -62,27 +62,22 @@ The `code` is the proxy's own code or `null`.
 The `said` field explains the refusal, for example `AIRLOCK_TUNNEL_REFUSED: the airlock proxy refused the connection (407 Proxy Authentication Required); nothing was sent to Dispatch`.
 If an earlier attempt may have reached Dispatch, the command prints `write_outcome_unknown` instead.
 
-An error response to the POST itself can leave the result uncertain.
-The default result route does not use the proxy's forwarding claim as proof.
-An opaque outage, such as HTTP 502 or 503, is retried under the same key within the bound.
-An opaque HTTP 407 ends the call.
-If no later reply settles the result, the command prints `write_outcome_unknown` with the HTTP code, for example `HTTP_502`.
+An error response to the POST can leave the result uncertain. The default result route treats
+proxy forwarding headers as unverified. Within the write's deadline, the client retries an
+outage such as HTTP 502 or 503 and any ordinary HTTP 429 under the same key. An opaque HTTP 407
+ends the call. Without a later reply that settles the result, the command prints
+`write_outcome_unknown` with the response code, for example `BROKER_TOKEN_RATE_LIMITED` or
+`HTTP_502`.
 
-A call that Dispatch's check of
-the run's token (`429 BROKER_TOKEN_RATE_LIMITED`, `503 BROKER_UNAVAILABLE`,
-`503 PROOF_STORE_UNAVAILABLE`, `tokenNotChecked`) turns away before anything is stored is asked
-again after the answer's `Retry-After`, or a second. Every CI write reaches Dispatch from a broker
-pod's address, so the jobs that write at one time share that check's bucket of the address. The
-whole call has one bound, 60 s from its start (`SPEC_CHECK_RESULT_BOUND_MS` in `@legion/contracts`):
-one timeout, made where the call starts, is the signal every await of it runs under
-(`ResultBound`). The write client's deadline is that signal, its asks again under the key and the
-command's rounds start no later than 14 s before its end, a reserve greater than the 5 s Dispatch's
-check of a token waits on the broker, plus the 2 s its proof spend waits on its proof store, plus
-the 5 s of the one more check of the token it makes where the broker's answer ran out during that
-spend (`2 × DISPATCH_TOKEN_CHECK_WAIT_MS` + `DISPATCH_PROOF_SPEND_WAIT_MS` + 2 s margin), and a
-call turned away until then prints which turned it away with the last answer, its code named, and
-exits 1, with no `write_outcome_unknown`: only an attempt that may have reached a handler prints
-that line. An attempt the deadline ends before it is sent reached nothing.
+When Dispatch returns a typed `503 BROKER_UNAVAILABLE` or `503 PROOF_STORE_UNAVAILABLE`, that
+attempt stopped in the token check before the handler stored anything. The command waits for
+`Retry-After` or one second. If all attempts were refused there, it exits 1 with the refusal
+code. An earlier attempt that may have reached the handler leaves the result uncertain.
+
+The write has one 60-second deadline (`SPEC_CHECK_RESULT_BOUND_MS` in `@legion/contracts`).
+Every wait shares its timeout signal. The client and command start no retry in the final 14
+seconds. That reserve covers two broker token checks at 5 seconds each, one proof store call at
+2 seconds, and a 2-second margin. An attempt the deadline stops before it is sent reached nothing.
 
 `dispatch results --project` prints its lines and `--json` by the same rule of a runner's
 log as the command's own output. The

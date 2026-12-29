@@ -520,12 +520,11 @@ describe("sending pictures", () => {
     );
 
     expect(uploads).toBe(2);
-    expect(failure.message).toBe(
-      `images: ${shot} may or may not have been uploaded: POST ` +
-        "http://dispatch.test/api/v1/issues/DSP-41/artifacts answered 429 with a body that is not " +
-        `Dispatch's error JSON ("429"), which looks like a proxy or gateway page rather than ` +
-        `Dispatch's own answer${checkFirst}`
-    );
+    expect(failure.message).toContain(shot);
+    expect(failure.message).toMatch(/may or may not have been uploaded/i);
+    expect(failure.message).toMatch(/POST\b.*\/issues\/DSP-41\/artifacts\b.*\b429\b/);
+    expect(failure.message).toMatch(/nothing was posted/i);
+    expect(failure.message).toMatch(/check.*picture.*uploaded.*before/i);
     expect(server.posted).toEqual([]);
   });
 

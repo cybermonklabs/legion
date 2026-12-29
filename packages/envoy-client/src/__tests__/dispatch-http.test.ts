@@ -37,6 +37,7 @@ import {
   type SearchOptions,
   writeOutcomeUnknown,
 } from "../dispatch-http";
+import { messageFor } from "../errors";
 import { fakeSearchResponse } from "./fake-search-response";
 
 interface RecordedRequest {
@@ -2594,6 +2595,89 @@ describe("DispatchClient waits out Retry-After", () => {
     expect(keysOf(requests)).toEqual(["bound-report-attempt", "bound-report-attempt"]);
     expect(requests.map(requestBody)).toEqual([input, input]);
   });
+
+  test.each([
+    ["the last retry", [429, 429, 429]],
+    ["a later refusal", [429, 401]],
+  ] as const)("a task report keeps its uncertain 429 after %s", async (_name, statuses) => {
+    const run = "00000000-0000-4000-8000-000000000abc";
+    const binding = "00000000-0000-4000-8000-000000000002";
+    const token = fixtureSecret("report");
+    const input = { launch: 2, binding_id: binding, summary: "Checked the integration." };
+    const requests: RecordedRequest[] = [];
+    const fetchImpl = (async (url: RequestInfo | URL, init?: RequestInit) => {
+      const status = statuses[requests.length];
+      requests.push({ url: String(url), init: init ?? {} });
+      if (status === undefined) throw new Error("unexpected report retry");
+      return jsonResponse(
+        status === 429
+          ? { code: `QUOTA_${binding}_${token}`, error: `Wait before sending ${binding}.` }
+          : { code: "UNAUTHORIZED", error: "Wrong sign-in." },
+        status
+      );
+    }) as typeof fetch;
+    const { state, writeRetry } = fakeClock();
+    const client = new DispatchClient("http://dispatch.test", bearerCredential(token), fetchImpl, {
+      writeRetry,
+    });
+
+    const key = "bound-report-attempt";
+    const error = await client
+      .reportWorkflowRun("DSP-1", run, input, undefined, key)
+      .catch((caught: unknown) => caught);
+
+    expect(keysOf(requests)).toEqual(statuses.map(() => key));
+    expect(requests.map(({ init }) => init.body)).toEqual(
+      statuses.map(() => JSON.stringify(input))
+    );
+    expect(state.waits).toHaveLength(statuses.length - 1);
+    expect(error).toBeInstanceOf(DispatchGatewayError);
+    expect(error).toMatchObject({ status: 429, code: "QUOTA_[redacted]_[redacted]" });
+    expect(writeOutcomeUnknown(error)).toBe(true);
+    const diagnostic = messageFor(error);
+    expect(diagnostic).toMatch(/report may have reached Dispatch/i);
+    expect(diagnostic).toMatch(/same handoff_complete/i);
+    for (const secret of [binding, token]) {
+      expect(diagnostic).not.toContain(secret);
+      expect(JSON.stringify(error)).not.toContain(secret);
+    }
+  });
+
+  test.each(["raw", "keyed"] as const)(
+    "a %s write keeps status 429 if the response stream ends early",
+    async (kind) => {
+      const requests: RecordedRequest[] = [];
+      const fetchImpl = (async (url: RequestInfo | URL, init?: RequestInit) => {
+        requests.push({ url: String(url), init: init ?? {} });
+        return new Response(
+          new ReadableStream({
+            pull(controller) {
+              controller.error(new Error("response body interrupted"));
+            },
+          }),
+          { status: 429, headers: { "Content-Type": "application/json" } }
+        );
+      }) as typeof fetch;
+      const { writeRetry } = fakeClock();
+      const client = retryClient(fetchImpl, writeRetry);
+      const call =
+        kind === "raw"
+          ? client.sendRoute("POST", "/api/v1/issues", '{"title":"A fixture"}')
+          : client.message("DSP-1", { actor, body: "A fixture" });
+      const error = await call.catch((caught: unknown) => caught);
+      const last = error instanceof DispatchWriteUnsettledError ? error.last : error;
+
+      expect(writeOutcomeUnknown(error)).toBe(true);
+      expect(last).toBeInstanceOf(DispatchGatewayError);
+      expect(last).toMatchObject({ status: 429, code: "HTTP_429" });
+      expect(requests).toHaveLength(kind === "raw" ? 1 : 5);
+      if (kind === "keyed") {
+        const keys = keysOf(requests);
+        expect(keys[0]).toBeTruthy();
+        expect(new Set(keys).size).toBe(1);
+      }
+    }
+  );
 
   test.each(["OVERLOADED", "EDIT_QUEUE_FULL"])(
     "a POST answered 429 %s is sent again under its key after its Retry-After",

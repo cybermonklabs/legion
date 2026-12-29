@@ -1,6 +1,10 @@
 import { expect, test } from "bun:test";
+import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
+import { bearerCredential } from "../bearer";
 import { configCommand } from "../dispatch-commands/config";
 import type { CommandContext } from "../dispatch-commands/context";
+import { DispatchClient, DispatchGatewayError, writeOutcomeUnknown } from "../dispatch-http";
+import { messageFor } from "../errors";
 
 test("config list reads each real path once concurrently and preserves order and refusals", async () => {
   const { promise: gate, resolve: release } = Promise.withResolvers<void>();
@@ -49,3 +53,44 @@ test("config list reads each real path once concurrently and preserves order and
   expect(rows.find((row) => row.setting === "architecture-sources")?.error).toBe("probe refused");
   expect(rows.find((row) => row.setting === "delivery")?.value).toBe("/api/v1/settings/delivery");
 });
+
+test.each(["plain", "control characters"] as const)(
+  "a config write keeps a safe ordinary 429 diagnostic with %s",
+  async (kind) => {
+    const token = fixtureSecret("config");
+    const code = kind === "plain" ? "UPSTREAM_QUOTA" : `QUOTA_\u001b[31m\u202e_${token}`;
+    const requests: string[] = [];
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch(request) {
+        requests.push(`${request.method} ${new URL(request.url).pathname}`);
+        return Response.json({ code }, { status: 429 });
+      },
+    });
+    try {
+      const client = new DispatchClient(server.url.origin, bearerCredential(token));
+      const error = await configCommand({
+        client,
+        actor: { kind: "session", id: "ses_fixture" },
+        args: { action: "set", project: "CORE", setting: "default-repository", value: "acme/repo" },
+      } as unknown as CommandContext).catch((caught: unknown) => caught);
+
+      expect(requests).toEqual(["PUT /api/v1/projects/CORE/default-repository"]);
+      expect(error).toBeInstanceOf(DispatchGatewayError);
+      expect(error).toMatchObject({
+        status: 429,
+        code: kind === "plain" ? "UPSTREAM_QUOTA" : "QUOTA_\\x1b[31m\\u202e_[redacted]",
+      });
+      expect(writeOutcomeUnknown(error)).toBe(true);
+      const diagnostic = messageFor(error);
+      expect(diagnostic).not.toContain("\u001b");
+      expect(diagnostic).not.toContain("\u202e");
+      expect(diagnostic).not.toContain(token);
+      expect(diagnostic).not.toContain("HTTP_429");
+      expect(diagnostic).toMatch(kind === "plain" ? /^UPSTREAM_QUOTA: PUT\b/ : /^QUOTA_.*: PUT\b/);
+    } finally {
+      server.stop(true);
+    }
+  }
+);

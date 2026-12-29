@@ -6973,20 +6973,12 @@ describe("executeDispatchTool", () => {
     expect(reasoned.requests.map(({ method }) => method)).toEqual(["GET", "POST"]);
   });
 
-  // If this test fails because it is brittle, delete it.
   test("dispatch_issue_update says the close is unknown when an earlier attempt may have reached Dispatch", async () => {
-    const unknown =
-      "; the reason already landed as message message-7 (dispatch://ACME-175/message/message-7), " +
-      "and the close may or may not have taken effect. Read the issue's status before retrying: " +
-      "done means it closed; otherwise retry with a reason that points at message message-7, " +
-      "since retrying this call posts its reason again";
     for (const [first, then, expected, asked] of [
       [
         () => gatewayPage(502, "Bad Gateway"),
         () => gatewayPage(429, "Too Many Requests"),
-        "PATCH http://dispatch.test/api/v1/issues/ACME-175 answered 429 Too Many Requests with " +
-          'a body that is not a conclusive write answer ("429 Too Many Requests"), which looks like ' +
-          `a proxy or gateway page rather than Dispatch's own answer${unknown}`,
+        /\bPATCH\b.*\/issues\/ACME-175\b.*\b429\b/,
         (patches: number) => expect(patches).toBe(5),
       ],
       [
@@ -6994,7 +6986,7 @@ describe("executeDispatchTool", () => {
           throw new TypeError("fetch failed");
         },
         keyInFlight,
-        `KEY_IN_FLIGHT${unknown}`,
+        /\bKEY_IN_FLIGHT\b/,
         (patches: number) => expect(patches).toBeGreaterThan(20),
       ],
     ] as const) {
@@ -7009,7 +7001,11 @@ describe("executeDispatchTool", () => {
         (error: Error) => error.message
       );
 
-      expect(failure).toBe(expected);
+      expect(failure).toMatch(expected);
+      expect(failure).toContain("dispatch://ACME-175/message/message-7");
+      expect(failure).toMatch(/close may or may not have taken effect/i);
+      expect(failure).toMatch(/read.*status.*before retry/i);
+      expect(failure).toMatch(/retry.*reason.*message-7/i);
       expect(failure).not.toContain("did not close");
       asked(patches);
     }

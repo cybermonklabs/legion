@@ -199,6 +199,7 @@ import {
 import { bodyForText, excerpt, redirectOrigin, SentTokens } from "./excerpt";
 import { pathNamesNothingPattern } from "./go-space";
 import { rfc3339Millis } from "./rfc3339";
+import { printable } from "./runner-log";
 import { type Ask, firstWholeAnswer, READ_SILENCE_MS } from "./second-ask";
 import { type WriteEvent, type WriteState, writeStep } from "./write-outcome";
 
@@ -1232,7 +1233,8 @@ function canHoldBody(status: number): boolean {
 async function writeAnswer(
   response: Response,
   echoed: boolean,
-  proxy: ProxyOwnAnswer | undefined
+  proxy: ProxyOwnAnswer | undefined,
+  writes: boolean
 ): Promise<WriteAnswer> {
   if (NULL_BODY_STATUSES.has(response.status)) {
     return {
@@ -1248,7 +1250,10 @@ async function writeAnswer(
       proxy,
     };
   }
-  const text = await response.text();
+  const text = await response.text().catch((error: unknown) => {
+    if (writes && response.status === 429) return "";
+    throw error;
+  });
   const typed = isJson(response);
   const json = parsedJson(response, text);
   const refusal = response.ok ? undefined : refusalIn(json);
@@ -3130,6 +3135,22 @@ export class DispatchClient {
       const refusal = error instanceof DispatchWriteUnsettledError ? error.last : error;
       if (
         receiptId === undefined &&
+        refusal instanceof DispatchGatewayError &&
+        refusal.status === 429
+      ) {
+        const answer =
+          "Dispatch did not confirm the task report. The report may have reached Dispatch.";
+        throw new DispatchGatewayError(
+          refusal.status,
+          answer,
+          retryWords,
+          `${answer} ${retryWords}`,
+          true,
+          redact(refusal.code)
+        );
+      }
+      if (
+        receiptId === undefined &&
         (refusal instanceof DispatchNoRouteError || isNoRoute(refusal))
       ) {
         const summary = "Dispatch did not confirm its durable report capability.";
@@ -4040,15 +4061,18 @@ export class DispatchClient {
     try {
       bytes = await answer.arrayBuffer();
     } catch (error) {
-      const { event, failure } = bodyInterruption(limit, error, request(), status);
-      if (event === "cancelled-in-flight") throw error;
-      const last = failure instanceof Error ? failure : new Error(String(failure));
-      throw new DispatchWriteUnsettledError(
-        last,
-        1,
-        undefined,
-        unansweredClause(event, request(), last)
-      );
+      if (status !== 429) {
+        const { event, failure } = bodyInterruption(limit, error, request(), status);
+        if (event === "cancelled-in-flight") throw error;
+        const last = failure instanceof Error ? failure : new Error(String(failure));
+        throw new DispatchWriteUnsettledError(
+          last,
+          1,
+          undefined,
+          unansweredClause(event, request(), last)
+        );
+      }
+      bytes = new ArrayBuffer(0);
     }
     return {
       answer: new Response(bytes, { status, statusText, headers: answerHeaders }),
@@ -4220,7 +4244,7 @@ export class DispatchClient {
       const heard = { retryAfterMs: retryAfterMs(response.headers) };
       let answer: WriteAnswer;
       try {
-        answer = await writeAnswer(response, echoed, boundProxyAnswer(response, via));
+        answer = await writeAnswer(response, echoed, boundProxyAnswer(response, via), stores);
       } catch (error) {
         return {
           ...bodyInterruption(limit, error, write.request, response.status),
@@ -4724,8 +4748,8 @@ export class DispatchClient {
     } = {}
   ): DispatchGatewayError {
     const tokens = this.#sent.with(this.token);
-    const body = bodyForText(text, tokens, notWhat);
-    const reasonPhrase = excerpt(response.statusText, tokens);
+    const body = printable(bodyForText(text, tokens, notWhat));
+    const reasonPhrase = printable(excerpt(response.statusText, tokens));
     const reason = reasonPhrase === "" ? "" : ` ${reasonPhrase}`;
     const target = redirectOrigin(response, url, tokens);
     const redirected =
@@ -4738,7 +4762,7 @@ export class DispatchClient {
       caller.advice ?? gatewayAdvice(writes, response.status),
       undefined,
       mayHaveReachedDispatch,
-      caller.code === undefined ? undefined : excerpt(caller.code, tokens) || undefined
+      caller.code === undefined ? undefined : printable(excerpt(caller.code, tokens)) || undefined
     );
   }
 }
