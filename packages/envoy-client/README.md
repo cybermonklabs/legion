@@ -227,6 +227,8 @@ frame stored past the end arrives and every owed frame settles (`endedFollowsDra
 `setFollowed` neither cancels an end nor drops an undrained topic. The `persist` option receives
 changed snapshots and a notification after a durable gap confirmation becomes ready, even if that
 snapshot is unchanged.
+Where a frame tells of a gap or a replaced stream and `gap` answers `"stored"` for each notice, the
+snapshot is offered with that frame, so a restart does not tell of the loss again.
 A session with no resume point of its own has its first consumer created at the first message
 the stream holds on its own agent subject, and at the stream's end only when it holds none, so
 a message stored for it before it registered reaches it.
@@ -434,24 +436,50 @@ every subscribe call, so a caller that names a followed topic again is shown its
 
 `RoleMail` (`src/native/role-mail.ts`) holds the roles of one session in one process.
 No host uses it yet.
-It reaches the services through a `RoleWire` that it is given; the one for the hub is not written yet.
+`openRoleMail` (`src/native/role-links.ts`) gives it the NATS `RoleWire`.
+The host supplies its session id, process id, host callbacks, logger, presence callback and sign-in function.
+It throws for a session id that no native session can have, since no later dial cures that.
+`RoleLinks` can also be constructed separately: pass it as `wire`, pass `links.capabilities` to the mail's `capabilities` option, and call `links.start(mail)` once.
+`capabilities()` returns the capabilities of the presence last written on the connection.
+It is empty until that first write, and a change to the presence callback alone does not change it.
+
+`brokerSignIn` (`src/native/broker-sign-in.ts`) builds the sign-in function from the environment, the session, the server addresses and a connection name.
+It trades through the package's shared broker client; a host with a client of its own gives that client's `NatsTokenFunctions` as `tokens`.
+Each connection gets a `brokerNatsCredential` of its own, which takes only tokens that state the rights the connection was made with.
+Those rights are the token answer supplied by the broker, not decoded from the access token.
+File credentials state no role rights and leave all mail with the listener.
+The host must have a native-session NATS grant that permits heartbeats and the context-bound role and catchup reply subjects.
+No plugin starts this wire automatically.
+
+A custom sign-in returns `SignedIn`: `connection`, `rights`, `current()` and `follow(changed)`.
+`current()` must be false if the rights changed during the dial.
+`follow` starts credential renewal and reports a change of rights; its returned function stops that work.
+The wire owns and closes each supplied connection.
+The old connection keeps heartbeats while a replacement waits, and redials only with a token of its own rights until the replacement stands.
+The host ends role mail with `close(withinMs)` or `crash()`, not by releasing every wanted role.
 
 The host names a role with its project.
 `want` takes a role that nobody live has, and `take` takes one by force from the holder whose epoch `holder` gave.
 A session in which a process goes on names its last session as `previous` in its first `want`, since that one still counts as live and holds the role.
 The library names it in each claim until the role is held, and never after that.
 `holder` asks the service each time, and says `not-known` when 5 seconds bring no answer.
+A host that wants a role by force asks `holder` first, asks it again after `not-known`, and calls `take` only where the holder is somebody else.
+Once it hears `not-allowed`, that wish has ended.
 `release` lets a role go once the host has answered its open calls and the service their receipts, or after 10 seconds.
 These 10 seconds start again where a late claim gives the session the role anew, since its receipts must go first.
-It answers `taken` once that release is through and the session cannot have the role by it any more, also where the host has asked for the role again meanwhile, and `going-on` where 11 seconds do not bring that.
+It answers `taken` once that release is through and the session cannot have the role by it any more, also where the host has asked for the role again meanwhile, and `going-on` where 11 seconds, or the program's end before that, do not bring it.
 Of two calls of `release` the last one's mode counts, also for a release that goes again and for a role that a late claim gives.
 A `want` or a `take` before the release can have reached the service keeps the role, so none of its messages comes again.
-`close(withinMs)` ends the program's part within that time, 10 seconds where the host names none, and releases nothing.
-A role that is named after it is not claimed, and none is taken by force any more.
+`close(withinMs)` ends the program's part within that time, 10 seconds where the host names none.
+It releases only a role that the host has let go before, and that release waits no longer than the end leaves it.
+No claim goes out after it. Where something is owed or let go, and the library is not sure who has the role,
+it asks, so that what the host has handled still gets its receipt.
 The host's open calls have all of it but the last second, or about 40% of a shorter time, and then their receipts go.
 The end of the session's presence always keeps a share, since a start that comes while the last program still counts as live hears `pending` for its own roles.
 A `want` for a role that the session holds already gives no word, so the host keeps the last word itself.
+One for a role that the host has let go, before its release went out, gives `held` at once.
 After the word `lost`, the library claims the role only when the host asks for it again.
+Where the host had asked again before that word came, that claim goes on.
 
 The library calls `RoleHost.give` with one item of a role, whose `kind` says what it is: a message (`copy`, with its decoded `envelope`), or the word that messages of the role expired or can have been lost, and when (`gap`).
 The calls of a role start in stored order, and at most 16 of them are open.
@@ -461,8 +489,15 @@ The host answers each one through `answer`, once:
 | --- | --- | --- |
 | `handled` | Its own record is durable | Confirms the message |
 | `handled-before` | Its record already says so | Confirms the message |
-| `{ never: reason }` | No session can ever take the message, and its record says so | Refuses it, so that its sender hears of it |
+| `never` | No session can ever take the message, and its record says so | Refuses it as `host_refused`, so that its sender hears of it |
+| `{ never: case }` | The host may not run this agent instruction | Refuses it as `agent_input_refused` with that case |
 | `not-now` | It has not shown the item and will not | Gives it again after 5 seconds, and each later one after it |
+
+The host supplies no refusal text or other reason.
+It records a refusal as a refusal, not as handled, so that after a restart it answers `never` again.
+`RoleMailOptions.capabilities` is required: it returns the `capabilities` of the presence that the wire wrote last.
+The library refuses a message as `host_refused`, without calling the host, when its payload's `delivery.mode` cannot be read or is not among those capabilities.
+A payload with no delivery request needs no capability.
 
 A `give` that throws, or whose promise fails before an answer, counts as `not-now`, and the library logs the error with the role, once until that item is through or the role is lost.
 An error that comes after the answer is logged each time.
@@ -484,14 +519,18 @@ Two rules are the host's:
 | --- | --- |
 | `held`, `pending`, `lost`, `not-allowed` | Whether the session has the role. `pending` means that another process of the session still counts as live. `lost` names the holder where the service says it within 5 seconds, and comes again where the library then hears of another one |
 | `newer` | A message waits whose `format` only a newer release can read. It stays in the mailbox |
+| `unreadable` | One message in a known format could not be read and is refused. Each such message is told once during a hold, with the role and its id (`copy`) and no message content |
 | `silent` | For two minutes the role has had no connection, or one of its calls has had no definite answer, whatever the other calls have |
 | `answers` | After `silent`: neither is so any more |
 
 `tellSession` does the same for the heartbeat, a lost connection included: `presence-silent`, `presence-answers`, and `presence-refused` with the service's code.
 Where the service refuses the end of the presence, the close goes on, and one line in the log says that the session can look alive for 300 seconds.
-`presence-unfit` names a field of the presence that the service cannot take, such as a directory that is too long, and the session is not present until the host gives one that fits.
+`presence-unfit` names an invalid session or process identity, and presence waits until the host supplies one that fits.
+The library fits the other presence text, including title, tmux place and directory: controls become spaces, broken characters are replaced, and long text is cut at a whole UTF-8 character.
+One log line names each changed field and its original byte length, never its text.
 None of these ends a role.
-Its word `no-rights` means that the session's sign-in states no rights: the library makes no call for a role any more, and the session's mail stays with the listener.
+Its word `no-rights` means that the session's sign-in states no rights: the library makes no call for a role, and the session's mail stays with the listener.
+The host hears it once, and the roles go on by themselves as soon as a renewed token states rights.
 
 ## NATS connection
 

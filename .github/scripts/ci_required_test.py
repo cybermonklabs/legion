@@ -159,8 +159,8 @@ source file //packages/envoy/sub:BUILD.bazel
 service_test rule //packages/envoy/sub:smoke
 ''')
         self.assertEqual(['//packages/daemon:go_vet_darwin', '//packages/daemon:go_vet_e2e',
-                          '//packages/envoy/sub:smoke', '//packages/envoy:code_rules_vet',
-                          '//packages/envoy:go_vet_darwin', '//packages/envoy:go_vet_linux'],
+                          '//packages/envoy/sub:smoke', '//packages/envoy:go_vet_darwin',
+                          '//packages/envoy:go_vet_linux'],
                          result.stdout.splitlines())
 
     def test_native_vets_run_once_per_module_alongside_aggregate_vets(self):
@@ -188,8 +188,8 @@ service_test rule //packages/envoy/sub:smoke
         result = self.select(head, rows, mode=('required',))
         self.assertEqual(['//:unit', '//packages/daemon:go_vet_darwin', '//packages/daemon:go_vet_e2e',
                           '//packages/envoy/infra:go_vet_darwin', '//packages/envoy/infra:go_vet_live',
-                          '//packages/envoy:code_rules_vet', '//packages/envoy:go_vet_darwin',
-                          '//packages/envoy:go_vet_linux'], result.stdout.splitlines())
+                          '//packages/envoy:go_vet_darwin', '//packages/envoy:go_vet_linux'],
+                         result.stdout.splitlines())
         expected = [f'{self.root}/{module} off off {version} {action} -mod=readonly ./...'
                     for module, version in sorted(modules.items()) for action in ('list', 'vet')]
         self.assertEqual(expected, log.read_text().splitlines())
@@ -203,7 +203,7 @@ service_test rule //packages/envoy/sub:smoke
         rows = 'source file //scripts:BUILD\n'
         self.comparison(rows)
         log = self.stub_go()
-        self.assertEqual('', self.select(head, rows, mode=('larger',)).stdout)
+        self.assertEqual('//bazel/go:check_go_work_sum\n', self.select(head, rows, mode=('larger',)).stdout)
         self.assertFalse(log.exists())
         result = self.select(head, rows, mode=('required',))
         self.assertEqual('', result.stdout)
@@ -321,7 +321,7 @@ service_test rule //packages/envoy/sub:smoke
         result = self.select(head, rows, fails=True)
         self.assertIn("'scripts/moved' needs vet coverage", result.stderr)
         self.assertFalse(log.exists())
-        self.assertEqual('', self.select(head, rows, mode=('larger',)).stdout)
+        self.assertEqual('//bazel/go:check_go_work_sum\n', self.select(head, rows, mode=('larger',)).stdout)
 
     def test_new_nested_module_cannot_hide_existing_sources_from_tools(self):
         self.write('tools/go.mod')
@@ -339,6 +339,23 @@ service_test rule //packages/envoy/sub:smoke
         self.comparison('')
         self.assertEqual('', self.select(self.base).stdout)
         self.assertFalse((self.root / 'query').exists())
+
+    def test_larger_checks_workspace_inputs_on_add_change_and_delete(self):
+        inputs = ('go.work', 'go.work.sum', 'go.mod', 'go.sum', 'other/nested/go.mod', 'other/go.sum',
+                  'packages/daemon/docker/worker.Dockerfile')
+        for path in (*inputs, 'other/go.work', 'other/go.mod.bak', 'other/worker.Dockerfile'):
+            for operation in ('add', 'change', 'delete'):
+                with self.subTest(path=path, operation=operation):
+                    if operation == 'delete':
+                        (self.root / path).unlink()
+                    else:
+                        self.write(path, operation)
+                    self.git('add', '-A', '--', path)
+                    self.git('commit', '-qm', 'fixture')
+                    head = self.git('rev-parse', 'HEAD')
+                    result = self.select(head, 'source file //:BUILD.bazel\n', mode=('larger',))
+                    self.base = head
+                    self.assertEqual(['//bazel/go:check_go_work_sum'] if path in inputs else [], result.stdout.splitlines())
 
     def test_larger_tests_have_no_vets_or_omissions(self):
         self.write('packages/envoy/internal/dispatch/api/BUILD.bazel')
@@ -483,14 +500,17 @@ sh_test rule //pkg/new:moved
         self.select(self.commit(), fails=True)
         self.assertFalse((self.root / 'query').exists())
 
-    def test_full_pr_runs_separately_and_staging_has_only_ci(self):
+    def test_only_larger_tests_run_separately_on_prs_and_staging_has_only_ci(self):
         required = yaml.safe_load((WORKFLOWS / 'ci.yaml').read_text())
         full = yaml.safe_load((WORKFLOWS / 'ci-full.yaml').read_text())
         self.assertEqual(['ci'], list(required['jobs']))
         self.assertEqual({'pull_request': required[True]['pull_request']}, full[True])
-        for job_id, mode in [('full', 'affected'), ('larger', 'larger')]:
-            self.assertEqual('./.github/workflows/ci.yaml', full['jobs'][job_id]['uses'])
-            self.assertEqual({'selection': mode}, full['jobs'][job_id]['with'])
+        self.assertEqual(['larger'], list(full['jobs']))
+        larger = full['jobs']['larger']
+        self.assertEqual('Larger package tests', larger['name'])
+        self.assertEqual('github.event.pull_request.draft == false', larger['if'])
+        self.assertEqual('./.github/workflows/ci.yaml', larger['uses'])
+        self.assertEqual({'selection': 'larger'}, larger['with'])
         self.assertIn("format('{0}-', inputs.selection)", required['concurrency']['group'])
         job = required['jobs']['ci']
         self.assertEqual("${{ inputs.selection == 'larger' && '-larger' || '' }}", job['env']['LEGION_REPORT_SUFFIX'])
@@ -506,7 +526,7 @@ sh_test rule //pkg/new:moved
             result = subprocess.run(['bash', '-c', inventory['run']], cwd=self.root, text=True, capture_output=True,
                                     env=dict(self.env, LEGION_PACKAGE_TESTS=mode))
             self.assertEqual(0, result.returncode, result.stderr)
-            self.assertIn('Full selection checks the test inventory.', result.stdout)
+            self.assertIn('Main cache checks the test inventory on pushes to main.', result.stdout)
 
     def test_workflow_uses_only_the_base_selector_and_marks_only_success(self):
         steps = yaml.safe_load((WORKFLOWS / 'ci.yaml').read_text())['jobs']['ci']['steps']
