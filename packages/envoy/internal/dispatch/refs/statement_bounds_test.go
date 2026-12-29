@@ -161,7 +161,7 @@ func TestTheEdgesReadRunsUnderItsOwnBoundAndGivesTheEarlierOneBack(t *testing.T)
 	database := storetest.Open(t)
 
 	onPool := &boundProbe{BatchQueryer: database.Pool}
-	if _, err := Edges(ctx, onPool, model.Actor{}, Query{Direction: "in", Kind: "issue", ID: "BOUND-1"}); err != nil {
+	if _, err := Edges(ctx, onPool, model.ServerReader, Query{Direction: "in", Kind: "issue", ID: "BOUND-1"}); err != nil {
 		t.Fatalf("read the edges on the pool: %v", err)
 	}
 	if !slices.Equal(onPool.seen, []time.Duration{edgesStatementTimeout}) {
@@ -172,7 +172,7 @@ func TestTheEdgesReadRunsUnderItsOwnBoundAndGivesTheEarlierOneBack(t *testing.T)
 	}
 
 	inTransaction := &boundProbe{BatchQueryer: storetest.BoundedTransaction(t, database, callersStatementTimeout)}
-	if _, err := ReferencedBy(ctx, inTransaction, model.Actor{}, "BOUND-1/spec", text.Origins{}); err != nil {
+	if _, err := ReferencedBy(ctx, inTransaction, model.ServerReader, "BOUND-1/spec", text.Origins{}); err != nil {
 		t.Fatalf("read what references a document in a caller's transaction: %v", err)
 	}
 	if !slices.Equal(inTransaction.seen, []time.Duration{edgesStatementTimeout}) {

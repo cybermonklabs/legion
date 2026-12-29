@@ -151,8 +151,8 @@ func (s *server) listCredentialPending(w http.ResponseWriter, r *http.Request) {
 }
 
 func brokerApproverAtBrowser(r *http.Request) bool {
-	caller, _ := r.Context().Value(resolvedCallerKey{}).(resolvedCaller)
-	return caller.human
+	_, human, _ := admittedCallerOf(r)
+	return human
 }
 
 func (s *server) approveCredentialRecord(w http.ResponseWriter, r *http.Request) {

@@ -6,8 +6,8 @@ import (
 	"net/http"
 	"sync"
 	"testing"
-	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -15,14 +15,12 @@ import (
 )
 
 func withDeadline(t *testing.T, handler http.Handler) http.Handler {
-	end, bounded := t.Deadline()
+	bound := testwait.Context(t)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !bounded {
-			handler.ServeHTTP(w, r)
-			return
-		}
-		ctx, cancel := context.WithDeadline(r.Context(), end.Add(-30*time.Second))
+		ctx, cancel := context.WithCancel(r.Context())
 		defer cancel()
+		stop := context.AfterFunc(bound, cancel)
+		defer stop()
 		handler.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
@@ -32,7 +30,11 @@ func TestConcurrentAnchoredWritesDoNotWedgeTheirPool(t *testing.T) {
 	const maxConns = 4
 	for _, writers := range []int{maxConns, maxConns * 2} {
 		t.Run(fmt.Sprintf("writers=%d", writers), func(t *testing.T) {
-			handler, _ := pooledDocumentHandler(t, maxConns, time.Hour)
+			t.Parallel()
+			// The service's timers run on a fake clock nothing moves, so no settlement runs by
+			// itself and takes a connection of the pool beside the writes. The pool, its database
+			// and the service are this row's own, so the two rows run beside each other.
+			handler, _, _ := pooledDocumentHandlerWith(t, maxConns, docs.Deps{Clock: clocktest.Held()}, nil)
 			handler = withDeadline(t, handler)
 			issue := createInteractionIssue(t, handler, "TEST", "Anchored concurrency",
 				"alpha bravo charlie delta echo foxtrot golf hotel")
@@ -60,7 +62,7 @@ func TestConcurrentAnchoredWritesDoNotWedgeTheirPool(t *testing.T) {
 						}, "alice").Code
 				}(index)
 			}
-			group.Wait()
+			testwait.Returns(t, fmt.Sprintf("the %d concurrent anchored writes to answer (a wedged pool never lets them)", writers), group.Wait)
 
 			for index, status := range statuses {
 				if status != http.StatusCreated {
@@ -96,7 +98,10 @@ func TestSettlementsBehindAnAnchoredWriteDoNotWedgeThePool(t *testing.T) {
 	t.Parallel()
 	const maxConns = 4
 	gate := &gatedMarkQuote{entered: make(chan struct{}), release: make(chan struct{})}
-	handler, service, database := pooledDocumentHandlerWith(t, maxConns, 10*time.Millisecond,
+	// The service's timers run on a fake clock nothing moves, so no settlement a write arms runs by
+	// itself: the spec's own never runs, and the only settlements that run are the two siblings'
+	// the test asks for below.
+	handler, service, database := pooledDocumentHandlerWith(t, maxConns, docs.Deps{Clock: clocktest.Held()},
 		func(service *docs.Service) docs.API {
 			gate.API = service
 			return gate
@@ -136,7 +141,7 @@ func TestSettlementsBehindAnAnchoredWriteDoNotWedgeThePool(t *testing.T) {
 				"body":   "held write",
 			}, "alice").Code
 	}()
-	<-gate.entered
+	testwait.Receive(t, "the first anchored write to reach MarkQuote, holding a connection and the issue row", gate.entered)
 
 	writes.Add(1)
 	go func() {
@@ -149,13 +154,15 @@ func TestSettlementsBehindAnAnchoredWriteDoNotWedgeThePool(t *testing.T) {
 	}()
 	waitForAcquiredConns(t, database, 2)
 
+	// SettleNow arms each sibling's settlement with no delay, so it runs at once, on the fake too,
+	// and queues on the issue row behind the held write holding a connection.
 	for _, artifactID := range siblings {
-		service.ScheduleSettlement(artifactID)
+		service.SettleNow(artifactID)
 	}
 	waitForAcquiredConns(t, database, maxConns)
 
 	release()
-	writes.Wait()
+	testwait.Returns(t, "the held anchored write and the write queued behind it to answer once released (a wedged pool never lets them)", writes.Wait)
 
 	for index, status := range statuses {
 		if status != http.StatusCreated {

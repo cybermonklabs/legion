@@ -52,12 +52,19 @@ func (s *Store) IssueRevisions(ctx context.Context, repo string, issues []string
 	rows, err := s.pool.Query(ctx, `select i.key,
 		coalesce((select max(e.seq) from events e where e.issue_key=i.key and not (e.type like any ($2::text[]))),0)::text || '/' ||
 		coalesce((select max(c.id) from design_gate_changes c where c.issue=i.key),0)::text || '/' ||
-		coalesce((select max(v.seq) from workflow_tuples p
+		coalesce((select max(latest.seq) from workflow_tuples p
 			join workflow_nodes n on n.kind=p.from_kind and n.id=p.from_id
-			join workflow_tuples v on v.from_kind=p.from_kind and v.from_id=p.from_id
+			cross join lateral (
+				select max(v.seq) as seq from workflow_tuples v
+				where v.from_kind=p.from_kind and v.from_id=p.from_id and v.to_kind='value'
+					and (p.from_kind='plan' or n.attributes->>'role'='acceptance' or v.kind='pull_request' and v.asserted)
+				union all
+				select max(v.seq) from workflow_tuples v
+				where v.from_kind=p.from_kind and v.from_id=p.from_id and v.to_kind<>'value'
+					and (p.from_kind='plan' or n.attributes->>'role'='acceptance')
+			) latest
 			where p.to_kind='issue' and p.to_id=i.key and p.kind='part_of' and p.asserted
-				and (p.from_kind='plan' or p.from_kind='step' and (
-					n.attributes->>'role'='acceptance' or v.kind='pull_request' and v.to_kind='value' and v.asserted))),0)::text || '/' ||
+				and p.from_kind in ('plan', 'step')),0)::text || '/' ||
 		coalesce((select md5(string_agg(format('%s %s %s %s %L %s', h.number, h.head_sha, h.head_ref, h.in_repo, h.issue_key, h.unread), ';' order by h.number))
 			from merge_bot_claimed_heads($3, i.key, array(select b.number from pull_request_heads b
 				where lower(b.repo)=lower($3) and b.issue_key=i.key and b.state='open'), 0) h),'')
@@ -76,10 +83,6 @@ func (s *Store) IssueRevisions(ctx context.Context, repo string, issues []string
 	return revisions, rows.Err()
 }
 
-// revisionQuietEvents is the event types, as LIKE patterns, that IssueRevisions does not count:
-// asks, comments, messages, threads, subscriptions, people's own state, handoffs, claims, role
-// holders and deliveries of a role. None changes an issue's results, documents, plans, links,
-// check states or design gate.
 var revisionQuietEvents = []string{
 	"ask.%", "comment.%", "message.%", "thread.%", "subscription.%", "user\\_%", "handoff.%",
 	"decision.kept", "issue.claimed", "issue.released", "issue.role_holders_changed", "role.undelivered",

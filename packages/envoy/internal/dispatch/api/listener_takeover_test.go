@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -231,14 +232,53 @@ func stepListenerWaits(fake *clocktest.Fake, calls *listenerCalls) {
 		}
 		calls.mu.Lock()
 		defer calls.mu.Unlock()
-		switch {
-		case len(calls.held) > 0 && calls.open == len(calls.held) && calls.heldUnderLocked(armed[0]):
-			return armed[0], true
-		case calls.open == 0 && !armed[0].After(now.Add(takeOverWaitBound)):
+		if calls.open == len(calls.held) &&
+			(calls.heldUnderLocked(armed[0]) || !armed[0].After(now.Add(takeOverWaitBound))) {
 			return armed[0], true
 		}
 		return time.Time{}, false
 	})
+}
+
+func TestTheListenerStepEndsAHeldCallAndCutsNoneOnItsWay(t *testing.T) {
+	t.Parallel()
+	hold := func(fake *clocktest.Fake, calls *listenerCalls) {
+		fake.NewTimer(dispatchenvoy.CallWindow)
+		calls.took()
+		calls.holding()
+	}
+	for _, tc := range []struct {
+		name  string
+		arm   func(fake *clocktest.Fake, calls *listenerCalls)
+		steps time.Duration
+	}{
+		{name: "the window of the held call", steps: dispatchenvoy.CallWindow, arm: hold},
+		{name: "a wait of the server that began after the call was held", steps: relayOutcomeBound,
+			arm: func(fake *clocktest.Fake, calls *listenerCalls) {
+				hold(fake, calls)
+				fake.NewTimer(relayOutcomeBound)
+			}},
+		{name: "the next call's window while a call that timed out still counts as held",
+			arm: func(fake *clocktest.Fake, calls *listenerCalls) {
+				hold(fake, calls)
+				fake.Advance(dispatchenvoy.CallWindow)
+				fake.NewTimer(dispatchenvoy.CallWindow)
+			}},
+		{name: "the window of a call on its way with none open",
+			arm: func(fake *clocktest.Fake, _ *listenerCalls) { fake.NewTimer(dispatchenvoy.CallWindow) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := clocktest.New(time.Now())
+			var calls listenerCalls
+			calls.on(fake)
+			tc.arm(fake, &calls)
+			before := fake.Now()
+			stepListenerWaits(fake, &calls)
+			if stepped := fake.Now().Sub(before); stepped != tc.steps {
+				t.Fatalf("the step moved the clock %s, want %s", stepped, tc.steps)
+			}
+		})
+	}
 }
 
 func answerWhileCallsAreHeld(

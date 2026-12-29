@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  Proxy tests wait for matching call logs and three additional Dispatch reads until those facts arrive or the test gives up. They keep the exact-one-log check and advance the held-test clock by two seconds after each unsuccessful read-count poll.
-time: 2026-12-27T04:52:29Z
-custom:
-  Issue: INFRA-8088

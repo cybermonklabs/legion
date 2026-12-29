@@ -375,9 +375,11 @@ test("the Plan filter draws the tasks as ordered steps @phone", async ({ browser
       `the row of ${T.third} is not named by its first line, then "${SIZED.words}"`
     ).toHaveCount(1);
 
-    expect(bar(step(T.first))?.needs, `${T.first} does not name the step it needs`).toEqual([
-      step(T.second),
-    ]);
+    const needsOf = async (task: string) =>
+      (await planChartRows(page)).find((row) => row.kind === "bar" && row.id === step(task))?.needs;
+    await expect
+      .poll(() => needsOf(T.first), { message: `${T.first} does not name the step it needs` })
+      .toEqual([step(T.second)]);
     const facts = (task: string) =>
       nodeRow(page, step(task))
         .first()
@@ -390,8 +392,8 @@ test("the Plan filter draws the tasks as ordered steps @phone", async ({ browser
       `· ${PLAN_WORDS.needs}`,
       expect.stringMatching(new RegExp(`^Task ${T.second}\\b`)),
     ]);
-    expect(bar(step(T.third))?.needs, `${T.third} names a step it does not need`).toEqual([]);
-    expect(bar(step(T.loose))?.needs, `${T.loose} names a step the plan does not hold`).toEqual([]);
+    expect(await needsOf(T.third), `${T.third} names a step it does not need`).toEqual([]);
+    expect(await needsOf(T.loose), `${T.loose} names a step the plan does not hold`).toEqual([]);
     expect(await facts(T.loose), `${T.loose} names a task after "needs"`).toEqual([SIZED.words]);
     const servesOf = async (task: string) =>
       (await planChartRows(page)).find((row) => row.kind === "bar" && row.id === step(task))

@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"net/http"
+	"strconv"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -27,7 +28,7 @@ func referenceDisclosureKey(node model.GraphNode) string {
 	return node.Kind + " " + node.ID
 }
 
-func (s *server) readReferenceDisclosure(w http.ResponseWriter, r *http.Request, who model.Actor, latestOnly bool) bool {
+func (s *server) readReferenceDisclosure(w http.ResponseWriter, r *http.Request, who model.Actor, latestOnly bool, shape readShape) bool {
 	q := r.URL.Query()
 	if !q.Has("counts") && !q.Has("direction") {
 		return false
@@ -39,6 +40,7 @@ func (s *server) readReferenceDisclosure(w http.ResponseWriter, r *http.Request,
 			writeError(w, r, apicode.InvalidQuery, "counts must be only and cannot be combined with direction, limit or offset")
 			return true
 		}
+		shape.members = append(shape.members, readShapeMember{"counts", "only"})
 	} else {
 		if len(q["direction"]) != 1 || (direction != "out" && direction != "in") {
 			writeError(w, r, apicode.InvalidQuery, "direction must be out or in")
@@ -58,7 +60,10 @@ func (s *server) readReferenceDisclosure(w http.ResponseWriter, r *http.Request,
 			}
 			offset = n
 		}
+		shape.members = append(shape.members, readShapeMember{"direction", direction},
+			readShapeMember{"limit", strconv.Itoa(limit)}, readShapeMember{"offset", strconv.Itoa(offset)})
 	}
+	noteReadShape(r.Context(), shape)
 	key := r.PathValue("key")
 	if !s.requireIssueV2(w, r, key) {
 		return true

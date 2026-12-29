@@ -34,6 +34,9 @@ func recordOf(p native.Presence) map[string]any {
 		"title":              p.Title,
 		"capabilities":       capabilities,
 	}
+	if p.MachineLabel != "" {
+		record["machine_label"] = p.MachineLabel
+	}
 	if place := p.TmuxPlace; place != nil {
 		tmux := map[string]any{
 			"socket":       place.Socket,
@@ -55,7 +58,7 @@ func recordOf(p native.Presence) map[string]any {
 }
 
 func TestPresenceWritesMatchTheSharedVectors(t *testing.T) {
-	r := startRig(t)
+	r := startRigOnOneServer(t)
 	ctx := testnats.Context(t)
 	vectors := presenceVectors(t)
 	written := map[string]presence.PresenceEntry{}
@@ -64,7 +67,6 @@ func TestPresenceWritesMatchTheSharedVectors(t *testing.T) {
 			record := v.record(t)
 			revision, err := presence.Write(ctx, r.conn, record.SessionID, record)
 			require.NoError(t, err)
-			r.settle(t)
 			entry, err := r.kv.Get(ctx, v.Key)
 			require.NoError(t, err, "the bucket holds no entry under the vector's key %s", v.Key)
 			require.Equal(t, revision, entry.Revision())
@@ -75,7 +77,7 @@ func TestPresenceWritesMatchTheSharedVectors(t *testing.T) {
 			require.NoError(t, json.Unmarshal(v.Record, &want))
 			require.Equal(t, want, recordOf(stored))
 			if record.SessionID == "ses_a" {
-				written[v.Key] = presence.PresenceEntry{ClientInstanceID: record.ClientInstanceID, InstanceMissing: record.InstanceMissing(), Revision: revision}
+				written[v.Key] = presence.PresenceEntry{ClientInstanceID: record.ClientInstanceID, InstanceMissing: record.InstanceMissing(), Revision: revision, Record: &record}
 			}
 		})
 	}
@@ -93,7 +95,8 @@ func TestPresenceWritesMatchTheSharedVectors(t *testing.T) {
 		read = append(read, entry)
 	}
 	require.ElementsMatch(t, []presence.PresenceEntry{written[first.Key], written[second.Key], written[missing.Key]}, read)
-	require.Equal(t, presence.PresenceEntry{InstanceMissing: true, Revision: written[missing.Key].Revision}, written[missing.Key])
+	missingRecord := missing.record(t)
+	require.Equal(t, presence.PresenceEntry{InstanceMissing: true, Revision: written[missing.Key].Revision, Record: &missingRecord}, written[missing.Key])
 
 	t.Run("a record of another session is refused", func(t *testing.T) {
 		_, err := presence.Write(ctx, r.conn, "ses_other", first.record(t))
@@ -110,7 +113,7 @@ func clientTimes(value string, claimed time.Time) []byte {
 }
 
 func TestPresenceAgeIsTheEntryStoredTime(t *testing.T) {
-	r := startRig(t)
+	r := startRigOnOneServer(t)
 	ctx := testnats.Context(t)
 	first, second, _ := instanceVectors(t)
 	type write struct {
@@ -126,13 +129,13 @@ func TestPresenceAgeIsTheEntryStoredTime(t *testing.T) {
 
 	claimed := time.Now().Add(-time.Hour)
 	behind := clientTimes(second.Value, claimed)
-	_, err = native.DecodePresence(behind)
-	require.Error(t, err, "native's codec reads a presence that holds a client's time")
+	decoded, err := native.DecodePresence(behind)
+	require.NoError(t, err)
+	require.Equal(t, second.record(t), decoded, "a client's time changed the record that native's codec reads")
 	before = time.Now()
 	revision, err = r.kv.Put(ctx, second.Key, behind)
 	require.NoError(t, err)
 	writes[second.record(t).ClientInstanceID] = write{before: before, after: time.Now(), revision: revision}
-	r.settle(t)
 
 	session, err := presence.ReadSession(ctx, r.js, "ses_a")
 	require.NoError(t, err)

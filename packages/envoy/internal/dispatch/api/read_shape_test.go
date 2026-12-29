@@ -3,28 +3,20 @@ package api
 import (
 	"net/http"
 	"net/url"
-	"regexp"
-	"strconv"
 	"strings"
 	"testing"
-)
 
-var readShapeField = regexp.MustCompile(` read_shape=("(?:[^"\\]|\\.)*"|[^ ]*)`)
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
+)
 
 func readShapeOf(t *testing.T, line string) (string, bool) {
 	t.Helper()
-	match := readShapeField.FindStringSubmatch(line)
-	if match == nil {
-		return "", false
+	for _, member := range accesslogtest.Members(line) {
+		if member[0] == "read_shape" {
+			return member[1], true
+		}
 	}
-	if !strings.HasPrefix(match[1], `"`) {
-		return match[1], true
-	}
-	shape, err := strconv.Unquote(match[1])
-	if err != nil {
-		t.Fatalf("the read_shape of access-log line %q does not unquote: %v", line, err)
-	}
-	return shape, true
+	return "", false
 }
 
 func lastAccessLine(t *testing.T, logged *logBuffer, route string) string {
@@ -34,7 +26,7 @@ func lastAccessLine(t *testing.T, logged *logBuffer, route string) string {
 		t.Fatalf("no access-log line was written for a request of %s", route)
 	}
 	line := lines[len(lines)-1]
-	if !strings.Contains(line, " route="+route+" ") {
+	if accesslogtest.Field(line, "route") != route {
 		t.Fatalf("the newest access-log line is no line of %s: %s", route, line)
 	}
 	return line
@@ -128,8 +120,74 @@ func TestTheInboxReadNotesItsShape(t *testing.T) {
 		if shape, noted := readShapeOf(t, line); shape != row.shape || noted != (row.shape != "") {
 			t.Errorf("GET %s wrote read_shape %q (named %t), want %q: %s", row.target, shape, noted, row.shape, line)
 		}
-		if strings.Contains(line, " shape=") {
+		if len(membersNamed(line, "shape")) != 0 {
 			t.Errorf("GET %s wrote a shape attribute beside read_shape: %s", row.target, line)
 		}
+	}
+}
+
+// The issue backlinks reads name on their access line the form each parsed its query into, with
+// the values a replay sends to make the same read: /api/v1 names counts=only, or direction with
+// the page's limit and offset, each beside versions=latest, and nothing for a whole read of every
+// version; /api/v2 names its relation and its page's limit and offset, defaults included. A read
+// of an issue that does not exist still names its form, and a query the route refuses names none.
+//
+// If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
+func TestTheIssueReferencesReadsNoteTheirShape(t *testing.T) {
+	handler, _ := newTestHandlerWithStore(t)
+	createReferenceAPIProject(t, handler, "BACKSHAPE")
+	issue := createReferenceAPIIssue(t, handler, "BACKSHAPE")
+	const missing = "BACKSHAPE-404"
+	logged := captureLog(t)
+
+	const v1, v2 = "/api/v1/issues/{key}/references", "/api/v2/issues/{key}/references"
+	for _, row := range []struct {
+		name, route, key, query string
+		status                  int
+		shape                   string
+	}{
+		{name: "the v1 whole read", route: v1, key: issue.Key, status: http.StatusOK},
+		{name: "the v1 whole read of every version", route: v1, key: issue.Key, query: "versions=all", status: http.StatusOK},
+		{name: "the v1 whole read of the latest versions", route: v1, key: issue.Key, query: "versions=latest",
+			status: http.StatusOK, shape: "versions=latest"},
+		{name: "the v1 counts", route: v1, key: issue.Key, query: "counts=only", status: http.StatusOK, shape: "counts=only"},
+		{name: "the v1 counts of the latest versions", route: v1, key: issue.Key, query: "versions=latest&counts=only",
+			status: http.StatusOK, shape: "counts=only;versions=latest"},
+		{name: "a v1 page in at its defaults", route: v1, key: issue.Key, query: "direction=in",
+			status: http.StatusOK, shape: "direction=in;limit=50;offset=0"},
+		{name: "a v1 page out", route: v1, key: issue.Key, query: "direction=out&limit=7&offset=3",
+			status: http.StatusOK, shape: "direction=out;limit=7;offset=3"},
+		{name: "a v1 page of an issue that does not exist", route: v1, key: missing, query: "direction=out&limit=2",
+			status: http.StatusNotFound, shape: "direction=out;limit=2;offset=0"},
+		{name: "a v1 whole read of an issue that does not exist", route: v1, key: missing, query: "versions=latest",
+			status: http.StatusNotFound, shape: "versions=latest"},
+		{name: "a v1 direction the route refuses", route: v1, key: issue.Key, query: "direction=sideways",
+			status: http.StatusBadRequest},
+		{name: "a v2 page at its defaults", route: v2, key: issue.Key, status: http.StatusOK,
+			shape: "limit=50;offset=0;relation=members"},
+		{name: "a v2 page of linked_from", route: v2, key: issue.Key, query: "relation=linked_from&limit=5&offset=2",
+			status: http.StatusOK, shape: "limit=5;offset=2;relation=linked_from"},
+		{name: "a v2 page of links", route: v2, key: issue.Key, query: "relation=links&limit=3",
+			status: http.StatusOK, shape: "limit=3;offset=0;relation=links"},
+		{name: "a v2 page of an issue that does not exist", route: v2, key: missing,
+			status: http.StatusNotFound, shape: "limit=50;offset=0;relation=members"},
+		{name: "a v2 limit the route refuses", route: v2, key: issue.Key, query: "limit=0", status: http.StatusBadRequest},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			target := strings.Replace(row.route, "{key}", row.key, 1)
+			if row.query != "" {
+				target += "?" + row.query
+			}
+			response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
+			if response.Code != row.status {
+				t.Fatalf("GET %s: status=%d body=%s, want %d", target, response.Code, response.Body.String(), row.status)
+			}
+			line := lastAccessLine(t, logged, row.route)
+			if shape, noted := readShapeOf(t, line); shape != row.shape || noted != (row.shape != "") {
+				t.Errorf("GET %s wrote read_shape %q (named %t), want %q: %s", target, shape, noted, row.shape, line)
+			}
+		})
 	}
 }

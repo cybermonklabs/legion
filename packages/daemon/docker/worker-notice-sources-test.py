@@ -34,6 +34,16 @@ with tempfile.TemporaryDirectory(dir=os.environ['TEST_TMPDIR']) as directory:
     node = store / 'node_modules/@colbymchenry/codegraph-linux-x64/node'
     (inputs / 'codegraph-node-version.built').write_bytes(subprocess.check_output([node, '--version']))
     stage = stage.replace('/in/', 'inputs/').replace('/omp-pin', 'omp-pin')
+    stale = subprocess.run(
+        ['sh', '-ec', stage],
+        cwd=work,
+        env=env | {'GO_VERSION': env['GO_VERSION'] + '-stale'},
+        capture_output=True,
+        text=True,
+    )
+    if stale.returncode != 1 or (inputs / 'tags.env').exists():
+        raise SystemExit(f'The notice stage did not refuse a stale Go version before assembly: {stale}')
+
     subprocess.run(['sh', '-ec', stage], cwd=work, env=env, check=True)
     if 'MIT license' not in (inputs / 'agent-browser-react-devtools-LICENSE').read_text():
         raise SystemExit('The notice stage did not extract the React DevTools license')

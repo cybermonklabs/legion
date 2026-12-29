@@ -1,5 +1,6 @@
 import { Plugin, PluginKey } from "@milkdown/kit/prose/state";
 import { $prose } from "@milkdown/kit/utils";
+import { opensLinkOn } from "./dispatch-link-open";
 import { markIdAt } from "./record-mark-target";
 
 const markEventsKey = new PluginKey("dispatch-mark-events");
@@ -16,6 +17,7 @@ export const dispatchMarkEventsPlugin = (options: MarkEventsOptions) =>
         key: markEventsKey,
         props: {
           handleClick(view, _pos, event) {
+            if (opensLinkOn(view, event)) return false;
             const id = markIdAt(view, event.target);
             if (id && options.onMarkClick) options.onMarkClick(id);
             return false;

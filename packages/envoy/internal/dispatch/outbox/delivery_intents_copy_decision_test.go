@@ -2,19 +2,27 @@ package outbox
 
 import (
 	"context"
+	"errors"
 	"maps"
+	"slices"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/legionclaim"
-	"github.com/sjawhar/envoy/internal/roles"
+	"github.com/sjawhar/envoy/roleresolution"
 )
 
 // An issue routed to a role no session holds keeps the route's copy of a new comment for that
@@ -96,16 +104,16 @@ func TestAKeptRouteCopyOfACommentWithIntentsFollowsItsMentions(t *testing.T) {
 			batched := &batchEvent{
 				pendingEvent: pendingEvent{event: event, routing: routing{route: new(roleTarget)}},
 				item:         item,
-				delivered:    map[string]struct{}{},
+				delivered:    recordedSet{},
 			}
 			deps := Deps{Store: database}
 			want := newWanted()
-			_, _ = eventDestinations(ctx, deps, batched, want)
+			_, _ = eventDestinations(batched, want)
 			found, err := loadLookups(ctx, database.Pool, want)
 			if err != nil {
 				t.Fatalf("load the batch's lookups: %v", err)
 			}
-			to, err := eventDestinations(ctx, deps, batched, found)
+			to, err := eventDestinations(batched, found)
 			if err != nil {
 				t.Fatalf("the event's destinations: %v", err)
 			}
@@ -118,7 +126,7 @@ func TestAKeptRouteCopyOfACommentWithIntentsFollowsItsMentions(t *testing.T) {
 			if route == nil || route.postIntentComment == "" {
 				t.Fatalf("the event's destinations hold no route copy decided by the comment's intents: %+v", to.list)
 			}
-			route.forward = forwardOf(role, item, roles.Resolution{State: roles.Unclaimed}, nil, time.Now())
+			route.forward = forwardOf(role, item, roleresolution.Resolution{State: roleresolution.Unclaimed}, nil, time.Now())
 			if route.forward.keptFor != role {
 				t.Fatalf("the route's forward for an unclaimed role keeps for %q, want %q", route.forward.keptFor, role)
 			}
@@ -141,6 +149,152 @@ func TestAKeptRouteCopyOfACommentWithIntentsFollowsItsMentions(t *testing.T) {
 			}
 		})
 	}
+
+	const (
+		comment = "00000000-0000-0000-0009-000000000002"
+		other   = "role:other"
+		free    = ""
+		holder  = "s-holder"
+	)
+	mentionOf := func(target string) string { return comment + ":" + target + ":steer" }
+	sessionsKey := map[string]string{session: "agent." + session + "." + mentionOf("session:"+session)}
+	rolesKey := map[string]string{session: "envoy.role.forward.publish." + mentionOf(other)}
+	type mention struct{ target, session, outcome string }
+	through := &toldRoles{}
+	for _, row := range []struct {
+		name     string
+		sender   rolesend.Sender
+		holder   string
+		mentions []mention
+		want     sendState
+		keys     map[string]string
+		settled  map[string]string
+	}{
+		{name: "a mention of a session is on its way", mentions: []mention{{"session:" + session, session, "pending"}},
+			want: waiting, settled: sessionsKey},
+		{name: "a pending attempt reads abandoned", mentions: []mention{{"session:" + session, session, "queued"}, {"session:" + session, session, "sent"}},
+			want: unsent, keys: sessionsKey},
+		{name: "the role's own mention was taken beside one on its way", mentions: []mention{{roleTarget, "", "kept"}, {"session:" + session, session, "pending"}},
+			want: skipped},
+		{name: "through the role service, a mention is on its way to another role", sender: through, holder: free,
+			mentions: []mention{{other, session, "pending"}}, want: waiting, settled: rolesKey},
+		{name: "through the role service, a mention of another role arrived", sender: through, holder: holder,
+			mentions: []mention{{other, session, "sent"}}, want: unsent, keys: rolesKey},
+		{name: "through the role service, a mention of the session arrived", sender: through, holder: holder,
+			mentions: []mention{{"session:" + session, session, "sent"}}, want: unsent, keys: sessionsKey},
+		{name: "through the role service, a mention reached the holder", sender: through, holder: session,
+			mentions: []mention{{other, session, "sent"}, {"session:s-later", "s-later", "pending"}}, want: skipped},
+		{name: "through the role service, the mention of the holder failed", sender: through, holder: session,
+			mentions: []mention{{other, session, "failed"}}, want: unsent, keys: rolesKey},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			seedIssue(t, database, "T-1", nil)
+			event := model.Event{ID: 9102, IssueKey: new("T-1"), Project: "T", Seq: 1, Type: "comment.created",
+				Actor: model.Actor{Kind: "user", ID: "alice"}, Notify: true, CreatedAt: fixtureTime}
+			var targets []string
+			for _, mentioned := range row.mentions {
+				outcome := mentioned.outcome
+				if outcome == "kept" {
+					outcome = "sent"
+				}
+				seedDelivery(t, database, comment, mentioned.target, mentioned.session, outcome)
+				if mentioned.outcome == "kept" {
+					if _, err := database.Pool.Exec(t.Context(), `update comment_deliveries set state = 'queued' where target = $1`, mentioned.target); err != nil {
+						t.Fatalf("settle the mention of %s kept: %v", mentioned.target, err)
+					}
+				}
+				targets = append(targets, mentioned.target)
+			}
+			seedIntents(t, database, event, comment)
+			deps := Deps{Store: database, RoleSender: row.sender}
+			resolution := roleresolution.Resolution{State: roleresolution.Unclaimed}
+			if row.holder != "" {
+				resolution = roleresolution.Resolution{State: roleresolution.Live, Holder: row.holder}
+			}
+			decide := func() (sendState, *chainSend) {
+				t.Helper()
+				send := &chainSend{dest: destination{subject: contracts.RoleTopicPrefix + role, role: role,
+					postIntentComment: comment, postIntentTargets: targets,
+					forward: eventRoleForward(deps, event, role, contracts.Envelope{}, roleResolution{resolution: resolution, at: time.Now()})}}
+				state, err := decideIntentCopy(t.Context(), deps, send)
+				if err != nil {
+					t.Fatalf("decide the role's copy: %v", err)
+				}
+				if send.intentKey != "" {
+					t.Errorf("the role's copy goes under %q, want the event's own key", send.intentKey)
+				}
+				return state, send
+			}
+			state, send := decide()
+			if state != row.want || !maps.Equal(send.dest.forward.settledKeys, row.keys) {
+				t.Fatalf("the role's copy is decided %v with the mention keys %v, want %v with %v", state, send.dest.forward.settledKeys, row.want, row.keys)
+			}
+			if row.settled == nil {
+				return
+			}
+			settleMentions(t, database, comment, model.DeliveryStateSent)
+			if state, send = decide(); state != unsent || !maps.Equal(send.dest.forward.settledKeys, row.settled) {
+				t.Fatalf("once the mention settled, the role's copy is decided %v with the mention keys %v, want it sent with %v",
+					state, send.dest.forward.settledKeys, row.settled)
+			}
+		})
+	}
+}
+
+// toldRoles stands in for the role service. It answers each send with what the test told it, in turn,
+// then with rest, and names the sent event as the stored one where the answer names none.
+type toldRoles struct {
+	// stores is where a stored answer keeps its copy, on the role's kept lane, or nil for nowhere.
+	stores *envoybustest.Client
+
+	mu    sync.Mutex
+	next  []rolesend.Answer
+	rest  rolesend.Answer
+	asked []rolesend.Request
+}
+
+func (s *toldRoles) Send(ctx context.Context, request rolesend.Request) rolesend.Answer {
+	answer := s.answer(request)
+	if s.stores == nil || answer.Outcome != rolesend.Stored {
+		return answer
+	}
+	id := request.PublicationID
+	if id == request.Envelope.DedupeKey {
+		id = envoybustest.KeptMsgID(id, request.Role)
+	}
+	stored := s.stores.WindowUntil(nil).PublishStoredAsync(envoybustest.KeptRoleSubject(request.Role), request.Envelope, id)
+	if err := awaitAnswer(ctx, stored); err != nil {
+		return rolesend.Answer{Outcome: rolesend.Unavailable, Reason: rolesend.MaybeStored}
+	}
+	return answer
+}
+
+func (s *toldRoles) answer(request rolesend.Request) rolesend.Answer {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.asked = append(s.asked, request)
+	answer := s.rest
+	if len(s.next) > 0 {
+		answer, s.next = s.next[0], s.next[1:]
+	}
+	if answer.EventID == "" && (answer.Outcome == rolesend.Delivered || answer.Outcome == rolesend.Stored) {
+		answer.EventID = request.Envelope.EventID
+	}
+	return answer
+}
+
+func (s *toldRoles) tell(rest rolesend.Answer, next ...rolesend.Answer) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.rest, s.next, s.asked = rest, next, nil
+}
+
+func (s *toldRoles) requests() []rolesend.Request {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.asked)
 }
 
 // A copy of a comment bound for a session that holds none of the comment's role mentions goes out
@@ -195,6 +349,120 @@ func TestACopyGoesOutWhileARoleMentionTheSessionDoesNotHoldIsStillPending(t *tes
 	}
 }
 
+// A mention of a role nobody holds is kept for the role's next holder, and its attempt settles
+// queued and names no session. That gave the comment to nobody yet, so a copy decided after the keep
+// still goes to the issue's claimant and to an ask's follower. Beside an older attempt for the same
+// role, that older attempt decides: while it waits, the copy for the role's holder waits for it, and
+// where it failed, the copy goes out under the mention's key.
+//
+// The first try of an event can decide these copies while the mention is pending. NATS refuses
+// that try here, and the outbox rests on it with the mention kept before a second try is let go, so
+// no copy decided before the keep is still on its way.
+func TestAMentionKeptForAnUnheldRoleTakesNoSessionsCopy(t *testing.T) {
+	t.Parallel()
+	const claimant = "s-unheld-claimant"
+	const follower = "s-unheld-follower"
+	const holder = "s-unheld-holder"
+	role := legionclaim.RoleToken("t", relayIssue, "reviewer")
+	target := "role:" + role
+	oneAttempt := func(t *testing.T, options ...func(*api.DepsInput)) {
+		t.Helper()
+		listener := newStandInListener(t, map[string]string{claimant: answersStored, follower: answersStored}, nil)
+		rig := newRelayRig(t, listener, options...)
+		claimIssue(t, rig.database, relayIssue, model.Actor{Kind: "session", ID: claimant})
+		ask := seedAsk(t, rig.database, relayIssue, model.Actor{Kind: "user", ID: "alice"}, "Who reads the order?")
+		seedFollower(t, rig.database, ask, follower)
+		comment := rig.mention(t, "the reviewer, please read the order.", map[string]any{"ask_id": ask}, target)
+		intent := requireCommittedIntents(t, rig.database, comment, 1)[0]
+		created := eventOfPost(t, rig.database, "comment.created", comment)
+
+		rig.published.setRefuse(func(item contracts.Envelope) error {
+			if strings.HasPrefix(item.Topic, contracts.AgentTopicPrefix) {
+				return envoybustest.ErrNotAcknowledged
+			}
+			return nil
+		})
+		timers := clocktest.New(time.Time{})
+		_, atRest := rig.runRelay(t, timers)
+		awaitIntentSettled(t, rig.database, intent.ID)
+		atRest("the outbox resting after the refused first try, with the mention kept")
+		attempt := commentAttempt(t, rig.database, comment, target, 1)
+		if attempt.state != model.DeliveryStateQueued || attempt.sessionID != nil {
+			t.Fatalf("the role mention's attempt reads %+v, want %s with no session: it was kept",
+				attempt, model.DeliveryStateQueued)
+		}
+		if at := publishedAt(t, rig.database, created); at != nil {
+			t.Fatalf("the comment's event was published at %v by the try NATS refused", at)
+		}
+		rig.published.setRefuse(nil)
+		awaitFiring(t, timers, "the comment's event published by a later try", func() bool {
+			return publishedAt(t, rig.database, created) != nil
+		})
+
+		for _, session := range []string{claimant, follower} {
+			if copies := countOfCopies(listener.lanes.of(session), envelopeKey(created)); copies != 1 {
+				t.Errorf("%s's subject holds %d copies of the comment's event, want 1 (%+v)",
+					session, copies, listener.lanes.of(session))
+			}
+		}
+	}
+	t.Run("the mention has one attempt", func(t *testing.T) {
+		t.Parallel()
+		oneAttempt(t)
+	})
+	t.Run("the role service kept the mention's one attempt", func(t *testing.T) {
+		t.Parallel()
+		sender := &keepingRoleSender{}
+		oneAttempt(t, func(input *api.DepsInput) { input.RoleSender = sender })
+		if sends := sender.sends.Load(); sends != 1 {
+			t.Errorf("the role service got %d sends of the mention, want 1", sends)
+		}
+	})
+
+	keptBesideAnOlder := func(t *testing.T, older string) (*relayRig, string) {
+		t.Helper()
+		listener := newStandInListener(t, map[string]string{holder: answersStored}, nil)
+		rig := newRelayRig(t, listener)
+		comment := rig.mention(t, "the reviewer, please read the order.", nil, target)
+		listener.moveRole(role, holder)
+		if _, err := rig.database.Pool.Exec(t.Context(), `update comment_deliveries set state = $2 where comment_id = $1`, comment, older); err != nil {
+			t.Fatalf("leave the first attempt %s: %v", older, err)
+		}
+		if _, err := rig.database.Pool.Exec(t.Context(), `
+			insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state)
+			values ($1, $2, 2, 'steer', null, 'queued')
+		`, comment, target); err != nil {
+			t.Fatalf("keep a second attempt beside the first: %v", err)
+		}
+		return rig, comment
+	}
+	decide := func(t *testing.T, rig *relayRig, comment string) (bool, string, error) {
+		t.Helper()
+		return decidePostIntentCopy(t.Context(), rig.deps(t), comment, holder, []string{target})
+	}
+	t.Run("an older attempt still waits", func(t *testing.T) {
+		t.Parallel()
+		rig, comment := keptBesideAnOlder(t, model.DeliveryStatePending)
+		if skip, key, err := decide(t, rig, comment); !errors.Is(err, errIntentCopyWaits) {
+			t.Errorf("the holder's copy is decided skip %t under %q (%v), want it to wait for the older attempt", skip, key, err)
+		}
+		if _, err := rig.database.Pool.Exec(t.Context(), `update comment_deliveries set state = 'queued' where comment_id = $1`, comment); err != nil {
+			t.Fatalf("settle the older attempt: %v", err)
+		}
+		if skip, key, err := decide(t, rig, comment); err != nil || skip || key != "" {
+			t.Errorf("once the older attempt settled, the holder's copy is decided skip %t under %q (%v), want it sent under the event's own key", skip, key, err)
+		}
+	})
+	t.Run("an older attempt failed", func(t *testing.T) {
+		t.Parallel()
+		rig, comment := keptBesideAnOlder(t, model.DeliveryStateFailed)
+		want := contracts.AgentSendDedupeKey(holder, model.CommentMentionIdempotencyKey(comment, target, "steer"))
+		if skip, key, err := decide(t, rig, comment); err != nil || skip || key != want {
+			t.Errorf("the holder's copy is decided skip %t under %q (%v), want it sent under %q", skip, key, err, want)
+		}
+	})
+}
+
 // commentAttemptSession is the session the comment mention attempt names, nil while it names none.
 func commentAttemptSession(t *testing.T, database *store.Store, comment, target string, attempt int) *string {
 	t.Helper()
@@ -208,19 +476,22 @@ func commentAttemptSession(t *testing.T, database *store.Store, comment, target 
 }
 
 // The copy decision asks the comment's attempts only for a session one of the event's mentions can
-// name (dispatch://INFRA-7343, D4, and the simplify pass's efficiency finding 2). Its read takes
-// the outbox pool's one-statement-at-a-time lock, which holds up every other send of the batch and
-// the statements of the other batches running beside it, so an issue with N followers paid N-1
-// reads that can match no row: an attempt of session:<Y> only ever names Y.
+// name. Its read takes the outbox pool's one-statement-at-a-time lock, which holds up every other
+// send of the batch and the statements of the other batches running beside it, and an attempt of
+// session:<Y> only ever names Y, so a read for any other follower can match no row.
 //
-// The comment mentions one session and is owed to the issue's claimant beside it, so exactly one
-// of the two copies can be decided by a mention at all.
+// The issue's route is the session that the comment mentions, and another session claims the issue,
+// so the event owes each of them a copy and a mention can decide only the first.
 func TestACopyBoundForASessionNoMentionCanNameAsksTheAttemptsNothing(t *testing.T) {
 	t.Parallel()
 	const mentioned = "s-decide-mentioned"
 	const claimant = "s-decide-claimant"
 	listener := newStandInListener(t, map[string]string{mentioned: answersStored, claimant: answersStored}, nil)
 	rig := newRelayRig(t, listener)
+	if _, err := rig.database.Pool.Exec(t.Context(),
+		`update issues set route = $2 where key = $1`, relayIssue, "session:"+mentioned); err != nil {
+		t.Fatalf("route the issue to %s: %v", mentioned, err)
+	}
 	claimIssue(t, rig.database, relayIssue, model.Actor{Kind: "session", ID: claimant})
 	comment := rig.mention(t, "s-decide-mentioned, the order holds.", nil, "session:"+mentioned)
 	intent := requireCommittedIntents(t, rig.database, comment, 1)[0]
@@ -235,10 +506,16 @@ func TestACopyBoundForASessionNoMentionCanNameAsksTheAttemptsNothing(t *testing.
 		return publishedAt(t, rig.database, created) != nil
 	})
 
-	asked := tracer.matching("from comment_deliveries d", "left join comment_mentions m on m.comment_id = d.comment_id")
-	if len(asked) != 1 {
-		t.Fatalf("the batch ran %d copy-decision reads (%+v), want the one for %s: no mention of this comment can "+
-			"name %s, so its copy asks the attempts nothing", len(asked), asked, mentioned, claimant)
+	if copies := countOfCopies(listener.lanes.of(claimant), envelopeKey(created)); copies != 1 {
+		t.Fatalf("%s's subject holds %d copies of the comment's event, want the one it is owed", claimant, copies)
+	}
+	asked := map[any]int{}
+	for _, read := range tracer.matching("from comment_deliveries d", "left join comment_mentions m on m.comment_id = d.comment_id") {
+		asked[read.args[1]]++
+	}
+	if asked[mentioned] == 0 || len(asked) != 1 {
+		t.Fatalf("the copy decisions asked the attempts for %v, want for %s alone: no mention of this comment can "+
+			"name %s", asked, mentioned, claimant)
 	}
 }
 
@@ -297,10 +574,9 @@ func TestTheRelaysSettleFencesItsHoldAfterItsWrites(t *testing.T) {
 	}
 }
 
-// The relay stamps first_tried_at on the try that first reaches the listener and never again: the
-// listener take-over window is counted from it (intentShouldRetry). A reader of delivery_intents
-// that leaves the column out reads every intent as never tried, which is what the rig's own reader
-// did (the simplify pass's reuse finding on the test helpers).
+// The relay stamps first_tried_at right before the send that first reaches the listener, after the
+// claims that try makes, and never again: the listener take-over window is counted from it
+// (intentShouldRetry).
 func TestTheRelayStampsTheIntentsFirstTry(t *testing.T) {
 	t.Parallel()
 	const session = "s-first-tried"
@@ -318,11 +594,18 @@ func TestTheRelayStampsTheIntentsFirstTry(t *testing.T) {
 		t.Fatalf("the mention's intent settled as %+v, want sent", settled)
 	}
 	if settled.FirstTriedAt == nil {
-		t.Fatalf("the settled intent %+v names no first try, want the moment the relay took its claim for the send: "+
+		t.Fatalf("the settled intent %+v names no first try, want the moment right before the relay's send: "+
 			"the listener take-over window is counted from it", settled)
 	}
-	if settled.ClaimedAt == nil || settled.FirstTriedAt.After(*settled.ClaimedAt) {
-		t.Fatalf("the settled intent's first try %v is after its claim %v, want the claim of the try that stamped it",
+	if settled.ClaimedAt == nil || !settled.FirstTriedAt.After(*settled.ClaimedAt) {
+		t.Fatalf("the settled intent's first try %v is not after its claim %v, want it stamped once the try that sent it had claimed it",
 			settled.FirstTriedAt, settled.ClaimedAt)
 	}
+}
+
+type keepingRoleSender struct{ sends atomic.Int32 }
+
+func (s *keepingRoleSender) Send(_ context.Context, request rolesend.Request) rolesend.Answer {
+	s.sends.Add(1)
+	return rolesend.Answer{Outcome: rolesend.Stored, EventID: request.Envelope.EventID}
 }

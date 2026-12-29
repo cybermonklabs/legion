@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  A test of the airlock's TLS port no longer misses a client that connects and exits before the
+  test's stand-in accepts the connection.
+time: 2026-12-28T06:30:00Z
+custom:
+  Issue: INFRA-8088

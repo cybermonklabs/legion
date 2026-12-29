@@ -22,7 +22,7 @@ func TestFindNodeUnderIssueDecodesTheStoreAddress(t *testing.T) {
 	fixture := seedPrivateNode(t, true)
 	ctx := context.Background()
 	pool := fixture.database.Pool
-	reader, author := privateNodeReader(), privateNodeAuthor()
+	reader, author := recordedReader(t, pool, privateNodeReader()), recordedReader(t, pool, privateNodeAuthor())
 	other := createInteractionIssue(t, fixture.handler, "OTHR", "Another issue", "# Spec\n\nElsewhere.\n")
 	var otherSpec string
 	if err := pool.QueryRow(ctx, `select ref_key from artifacts where id = $1::uuid`, other.PrimaryArtifactID).Scan(&otherSpec); err != nil {

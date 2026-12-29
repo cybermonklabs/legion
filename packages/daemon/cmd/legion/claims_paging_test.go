@@ -201,3 +201,61 @@ func TestClaimsRetryFailedPagesToTheEnd(t *testing.T) {
 		}
 	}
 }
+
+func TestClaimsRetryFailedReadsLegacyState(t *testing.T) {
+	t.Parallel()
+	const failed = "legion-legion-legion-209-implementer"
+	const retryPath = "/legion/v1/operator/claims/" + failed + "/retry"
+	for _, tc := range []struct {
+		name, extra, wantError string
+	}{
+		{name: "legacy suspension"},
+		{name: "unknown claim field", extra: `,"unrecognized":true`, wantError: `unknown field "unrecognized"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var mu sync.Mutex
+			var seen []string
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				seen = append(seen, r.Method+" "+r.URL.RequestURI())
+				mu.Unlock()
+				w.Header().Set("Content-Type", "application/json")
+				switch {
+				case r.Method == http.MethodGet && r.URL.Path == claimsRoute:
+					_, _ = w.Write([]byte(`{"claims":[` +
+						`{"token":"legion-legion-legion-208-architect","state":"working"` + tc.extra + `,"suspensionHeld":true,"suspensionHeldBy":"operator"},` +
+						`{"token":"` + failed + `","state":"failed"},` +
+						`{"token":"legion-legion-legion-210-tester","state":"queued"},` +
+						`{"token":"legion-legion-legion-211-architect","state":"suspended","suspendedBy":"released"}]}`))
+				case r.Method == http.MethodPost && r.URL.Path == retryPath:
+					w.WriteHeader(http.StatusAccepted)
+					_, _ = w.Write([]byte(`{"token":"` + failed + `","state":"launching"}`))
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			t.Cleanup(server.Close)
+			parsed, err := url.Parse(server.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			code, out, errb := claimsAgainst(t, parsed.Port(), "retry", "--failed")
+			mu.Lock()
+			got := slices.Clone(seen)
+			mu.Unlock()
+			want := []string{"GET /legion/v1/operator/claims?limit=1000"}
+			if tc.wantError == "" {
+				want = append(want, "POST "+retryPath)
+				if code != 0 || errb != "" || !strings.HasPrefix(out, failed+" ") {
+					t.Errorf("retry --failed exited %d; stdout %q, stderr %q; want success for %s", code, out, errb, failed)
+				}
+			} else if code != 1 || out != "" || !strings.Contains(errb, tc.wantError) {
+				t.Errorf("retry --failed exited %d; stdout %q, stderr %q; want refusal naming %s", code, out, errb, tc.wantError)
+			}
+			if !slices.Equal(got, want) {
+				t.Errorf("retry --failed sent %q, want %q", got, want)
+			}
+		})
+	}
+}
