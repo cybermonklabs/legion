@@ -136,7 +136,8 @@ A term that has ended takes no new message, but keeps its in-hand message alive 
 Queued messages that it never began are dropped on lease loss, or handed back with a NAK when it leaves for an old build or stops.
 
 With fixed consumer names, the receiver opens the cutover marker's gate itself (`bus.Client.OpenMarker`) before it creates, corrects or subscribes to the durable.
-It does not wait for the reconnect hook that reads the same marker, which runs late or never when an earlier hook is slow or fails.
+It does not wait for the reconnect hook that reads the same marker, which runs late when an earlier hook is slow.
+An earlier hook's error does not skip the later hooks; the run reports its errors and retries until all hooks succeed.
 It opens the gate before the read that a policy change is judged by, and the change itself is refused at once if the gate has shut since, so no wait comes between the judgment and the write.
 A marker that the pod cannot read, or that says the cutover is done, still refuses all three.
 The exception is a read that the NATS grant refuses: as for the listener beside Dispatch, that refusal means no marker and opens the gate.

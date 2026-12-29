@@ -513,6 +513,87 @@ func TestAFailedRunOfTheReconnectHooksRunsAgainWithoutAnotherConnectionEvent(t *
 	}
 }
 
+func TestReconnectHookFailureDoesNotSkipLaterHooks(t *testing.T) {
+	t.Parallel()
+	_, uri := startNATS(t)
+	start := time.Now()
+	clock := clocktest.New(start)
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t, bus.WithClock(clock), bus.WithReconnectErrClock(clock.Now))...)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	defer client.Close()
+	conn := client.Connection()
+	covered := client.HookedConnectionEvents()
+	firstErr := errors.New("the first reconnect hook failed")
+	secondErr := errors.New("the second reconnect hook failed")
+	type hookRun struct {
+		pass int32
+		hook int
+		conn *natsgo.Conn
+	}
+	ran := make(chan hookRun, 16)
+	var runs atomic.Int32
+	var succeed atomic.Bool
+	for i, hookErr := range []error{firstErr, secondErr, nil} {
+		client.AddReconnectHook(func(_ context.Context, conn *natsgo.Conn) error {
+			if i == 0 {
+				runs.Add(1)
+			}
+			ran <- hookRun{pass: runs.Load(), hook: i + 1, conn: conn}
+			if succeed.Load() {
+				return nil
+			}
+			return hookErr
+		})
+	}
+
+	if err := conn.ForceReconnect(); err != nil {
+		t.Fatalf("reconnect in place: %v", err)
+	}
+	backoff := start.Add(bus.RecoveryFirstBackoff)
+	clock.AwaitArmedAt(t, "the recovery's backoff after the hooks failed again", backoff)
+	for pass := int32(1); pass <= 2; pass++ {
+		for hook := 1; hook <= 3; hook++ {
+			select {
+			case got := <-ran:
+				if got.pass != pass || got.hook != hook || got.conn != conn {
+					t.Fatalf("before the recovery backoff, got hook %d on pass %d, original connection %t; want hook %d on failing pass %d on the original connection", got.hook, got.pass, got.conn == conn, hook, pass)
+				}
+			default:
+				t.Fatalf("hook %d did not run on failing pass %d before the recovery backoff", hook, pass)
+			}
+		}
+	}
+	if got := client.HookedConnectionEvents(); got != covered {
+		t.Fatalf("the failed runs covered %d connection events; want %d", got, covered)
+	}
+	if _, hookErr := client.HookStall(); !errors.Is(hookErr, firstErr) || !errors.Is(hookErr, secondErr) {
+		t.Fatalf("HookStall() error = %v; want both hook failures despite the later successful hook", hookErr)
+	}
+
+	succeed.Store(true)
+	clock.Set(backoff)
+	waitFor(t, "the successful retry to cover the reconnect without another connection event", func() bool {
+		return client.HookedConnectionEvents() == covered+1
+	})
+	for hook := 1; hook <= 3; hook++ {
+		got := testwait.Receive(t, fmt.Sprintf("hook %d on the successful retry", hook), ran)
+		if got.pass != 3 || got.hook != hook || got.conn != conn {
+			t.Fatalf("the successful retry ran hook %d on pass %d, original connection %t; want hook %d on pass 3 on the original connection", got.hook, got.pass, got.conn == conn, hook)
+		}
+	}
+	if got, extra := runs.Load(), len(ran); got != 3 || extra != 0 {
+		t.Fatalf("the hooks ran %d passes with %d extra calls; want exactly three complete passes", got, extra)
+	}
+	if stall, hookErr := client.HookStall(); stall != 0 || hookErr != nil {
+		t.Fatalf("HookStall() = (%v, %v) after the successful retry; want (0, nil)", stall, hookErr)
+	}
+	if current, reconnects := client.Connection(), conn.Stats().Reconnects; current != conn || reconnects != 1 {
+		t.Fatalf("after recovery, original connection %t, reconnects %d; want the original connection and only the one in-place reconnect", current == conn, reconnects)
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 func TestAConnectionThatClosesAsARecoveryEndsIsRecovered(t *testing.T) {
 	t.Parallel()

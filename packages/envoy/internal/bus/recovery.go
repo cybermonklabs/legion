@@ -276,12 +276,16 @@ func (c *Client) runReconnectHooks(conn *nats.Conn) error {
 	c.reconnectHooksMu.Unlock()
 	ctx, cancel := c.whileConnected(conn)
 	defer cancel()
-	var hookErr error
+	var hookErrs []error
 	for _, hook := range hooks {
-		if hookErr = hook(ctx, conn); hookErr != nil {
+		if RunEnded(ctx, conn) {
 			break
 		}
+		if err := hook(ctx, conn); err != nil {
+			hookErrs = append(hookErrs, err)
+		}
 	}
+	hookErr := errors.Join(hookErrs...)
 	if err := runSuperseded(ctx, conn); err != nil {
 		return errors.Join(err, hookErr)
 	}
