@@ -6,6 +6,7 @@ import { ApiError } from "../../../api/client";
 import type { SearchResult } from "../../../api/types";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { appKeymap } from "../../shell/keymap";
+import { panelState, resetPanel } from "../panel/panel-store";
 import {
   ASKED,
   astrolabe,
@@ -35,7 +36,6 @@ import {
 } from "./plan-bar-fixture";
 import { changePlan, planRow } from "./plan-fixture";
 import type { PlanRow } from "./run-api";
-import { panelState, resetPanel } from "../panel/panel-store";
 import { resetKeptRun } from "./run-store";
 
 beforeAll(async () => {

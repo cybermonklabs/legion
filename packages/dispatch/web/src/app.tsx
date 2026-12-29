@@ -50,6 +50,7 @@ import { legacyPinnedIds, useAgentPinWrite } from "./features/agents/pins";
 import { totalUnreadReplies, unreadRepliesLabel } from "./features/agents/unread";
 import { draftStoresSignedIn, draftStoresSignedOut } from "./features/conversation/unsent-drafts";
 import { TextAskBlockCard } from "./features/doc/AskBlockCard";
+import { SidePanel, usePanelCovers } from "./features/going/panel/SidePanel";
 import { DraftsNotKept } from "./features/inbox/DraftsNotKept";
 import { inboxSignInAddress } from "./features/inbox/entry-state";
 import { useInboxFillsViewport } from "./features/inbox/fills-viewport";
@@ -755,6 +756,13 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
       window.localStorage.removeItem(key);
     })();
   }, [user.login, writePin]);
+  const panelCovers = usePanelCovers();
+  const panelInset =
+    iconRailShown || (!isCompactViewport && sidebarHidden)
+      ? "3.5rem"
+      : isCompactViewport
+        ? "0px"
+        : "20rem";
   const connection = useLiveSocketPill();
 
   const mainRef = useRef<HTMLElement | null>(null);
@@ -1165,6 +1173,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
             {...(!issueFrame && !fillsViewport ? { [DOCUMENT_SCROLL_ATTRIBUTE]: "" } : {})}
             data-testid="main-content"
             id="main-content"
+            inert={panelCovers}
             ref={mainRef}
             tabIndex={-1}
           >
@@ -1197,6 +1206,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
           </ErrorBoundary>
         </PageReadTogether>
         <SearchPalette onClose={() => setBarOpen(false)} open={barOpen} />
+        <SidePanel inset={panelInset} />
         {inboxDrawer !== "unopened" ? (
           <ErrorBoundary region="the Inbox drawer" resetKey={location.pathname}>
             <Suspense fallback={null}>
