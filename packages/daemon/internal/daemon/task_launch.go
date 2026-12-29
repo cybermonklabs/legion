@@ -91,6 +91,9 @@ func (w *workflowRuntime) launchSelectedTask(ctx context.Context, snapshot dispa
 	if !found || attempt.TaskKey != slot.Key || attempt.TeamRun != team || attempt.Report != nil {
 		return nil
 	}
+	if attempt.Definition.Role == "joiner" && attempt.Definition.Agent == "inventory-join" {
+		return nil
+	}
 	return w.runSelectedTask(ctx, client, snapshot, slot, attempt)
 }
 
