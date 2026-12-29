@@ -59,6 +59,9 @@ fi
 : "${DISPATCH_TEST_DATABASE_URL:?the Job must name its PostgreSQL server in DISPATCH_TEST_DATABASE_URL}"
 [ -f "$RATES" ] || unknown "rates file not found: $RATES"
 for cmd in go curl jq psql python3 tar sha256sum; do command -v "$cmd" > /dev/null || unknown "missing $cmd"; done
+DBNAME=ci_events_$$
+DATABASE=$(URL="$DISPATCH_TEST_DATABASE_URL" python3 "$HERE/database_url.py" "$DBNAME") ||
+  unknown "DISPATCH_TEST_DATABASE_URL cannot name the run's own database"
 case $DATA in *"'"* | *$'\n'*) unknown "DATA cannot hold a quote or a newline" ;; esac
 mkdir -p "$OUT" "$DATA"
 [ ! -e "$DATA/run-started" ] || unknown "$DATA was used by another run; set DATA to a new directory"
@@ -180,9 +183,6 @@ done
 [ "$retained" = 1 ] || unknown "ENVOY_NOTIFICATIONS is not on $RETENTION retention (with the required keeper, on interest retention), three copies and max_bytes $STREAM_MAX_BYTES (see $OUT/stream-start.json*)"
 echo "retention: $RETENTION" > "$OUT/retention.txt"
 
-DBNAME=ci_events_$$
-DATABASE=$(URL="$DISPATCH_TEST_DATABASE_URL" python3 -c 'import os, re, sys; print(re.sub(r"^(\w+://(?:[^/@]*@)?[^/?]*)(?:/[^?]*)?", lambda m: m[1] + "/" + sys.argv[1], os.environ["URL"], count=1))' \
-  "$DBNAME")
 pg_url_run "$DISPATCH_TEST_DATABASE_URL" psql -v ON_ERROR_STOP=1 -X -c "CREATE DATABASE $DBNAME" -c "SELECT version()" -c "SHOW max_connections" > "$OUT/database-create.txt"
 start_dispatch() {
   env -i PATH="$PATH" HOME="$DATA/home" XDG_CONFIG_HOME="$DATA/home/.config" XDG_CACHE_HOME="$DATA/home/.cache" \
