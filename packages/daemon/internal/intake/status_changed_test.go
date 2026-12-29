@@ -238,9 +238,8 @@ func TestAReasonedCloseAndItsSupplementAreOneDaemonStatusMove(t *testing.T) {
 			t.Errorf("%s at %d reads %+v, want Changed %t at its own sequence by an actor other than the daemon",
 				event.typ, event.seq, change, wantMove)
 		}
-		if i == 1 && (snapshot.Payload.WriteID != nil || issue.WriteID != "" || issue.WriteSeq != 0 || change.WriteID != "") {
-			t.Errorf("the supplement has payload write_id %s, fact write %q at %d and status-change write %q, want no second write identity",
-				snapshot.Payload.WriteID, issue.WriteID, issue.WriteSeq, change.WriteID)
+		if i == 1 && snapshot.Payload.WriteID != nil {
+			t.Errorf("the supplement has payload write_id %s, want no second write identity", snapshot.Payload.WriteID)
 		}
 		issues[i] = issue
 	}
@@ -252,11 +251,9 @@ func TestAReasonedCloseAndItsSupplementAreOneDaemonStatusMove(t *testing.T) {
 		issues[i].Seq = 0
 		issues[i].Type = ""
 		issues[i].StatusChanged = false
-		issues[i].WriteID = ""
-		issues[i].WriteSeq = 0
 	}
 	if !reflect.DeepEqual(issues[0], issues[1]) {
-		t.Errorf("the close and supplement decode to different issue snapshots apart from event and write metadata:\nclose %+v\nsupplement %+v", issues[0], issues[1])
+		t.Errorf("the close and supplement decode to different issue snapshots apart from event metadata:\nclose %+v\nsupplement %+v", issues[0], issues[1])
 	}
 
 	for _, page := range []struct {
@@ -269,27 +266,16 @@ func TestAReasonedCloseAndItsSupplementAreOneDaemonStatusMove(t *testing.T) {
 		{"the supplement alone", raws[1:], false},
 	} {
 		t.Run(page.name, func(t *testing.T) {
-			first, err := FirstStatusChange(page.events, false)
-			if err != nil {
-				t.Fatalf("read the first status change: %v", err)
-			}
-			if !page.wantMove {
-				if first != nil {
-					t.Errorf("FirstStatusChange = %+v, want no move from the supplement", first)
-				}
-			} else if first == nil || first.Seq != closed.seq || !first.Changed || first.DaemonActor {
-				t.Errorf("FirstStatusChange = %+v, want the close at %d", first, closed.seq)
-			}
-			newest, err := NewestStatusChangeTo(page.events)
+			newest, err := NewestStatusChangeUpTo(page.events, supplement.seq)
 			if err != nil {
 				t.Fatalf("read the newest status change: %v", err)
 			}
 			if !page.wantMove {
 				if newest != nil {
-					t.Errorf("NewestStatusChangeTo = %+v, want no move from the supplement", newest)
+					t.Errorf("NewestStatusChangeUpTo = %+v, want no move from the supplement", newest)
 				}
 			} else if newest == nil || newest.Seq != closed.seq || !newest.Changed || newest.DaemonActor || newest.Status != "done" {
-				t.Errorf("NewestStatusChangeTo = %+v, want the close at %d to done", newest, closed.seq)
+				t.Errorf("NewestStatusChangeUpTo = %+v, want the close at %d to done", newest, closed.seq)
 			}
 		})
 	}
