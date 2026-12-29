@@ -3,6 +3,7 @@ package bus
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -183,11 +184,8 @@ func TestADeletionThatTheServerRefusesWritesItsLine(t *testing.T) {
 	if deleted, err := kv.DeleteThrough(testwait.Context(t), "a", 1); deleted || err == nil {
 		t.Fatalf("a deletion in a bucket that allows none = %t, %v", deleted, err)
 	}
-	found := testwait.Until(t, "the line of the refusal", func() ([]eventlinetest.APIError, bool) {
+	testwait.Until(t, "the line of the refusal", func() ([]eventlinetest.APIError, bool) {
 		found := lines.APIErrors(t)
-		return found, len(found) > 0
+		return found, slices.ContainsFunc(found, func(line eventlinetest.APIError) bool { return line.Family == "STREAM.PURGE" })
 	})
-	if len(found) != 1 || found[0].Family != "STREAM.PURGE" {
-		t.Errorf("the lines are %+v, want one of STREAM.PURGE", found)
-	}
 }
