@@ -122,6 +122,7 @@ dir=$(repo historical)
 cp "$script_dir/../../../.squawk.toml" "$dir/.squawk.toml"
 historical_file=$store/20261225133430_workflow_task_carry_base.up.sql
 new_file=$store/20261231000014_new_primary_key.up.sql
+same_name_in_cipher=$cipher/${historical_file##*/}
 cat >"$work/carry-base.sql" <<'SQL'
 alter table workflow_task_carried_heads drop constraint workflow_task_carried_heads_pkey;
 alter table workflow_task_carried_heads add primary key
@@ -135,12 +136,15 @@ check "it accepts the two known findings from the landed file" "$(is "$status" 0
 check "it leaves the SQL bytes unchanged" "$(cmp -s "$work/carry-base.sql" "$dir/$historical_file" && echo true || echo false)"
 
 cp "$work/carry-base.sql" "$dir/$new_file"
+cp "$work/carry-base.sql" "$dir/$same_name_in_cipher"
 again "$dir" "$dir" "$base/state"
 check "the same SQL in a new migration fails beside the historical file" "$(is "$status" 1)"
 check "the new migration reports the dropped constraint" "$(contains "$out" "$new_file:1:[0-9]")"
+check "the copy with the historical filename in Cipher reports the dropped constraint" \
+  "$(contains "$out" "$same_name_in_cipher:1:[0-9]")"
 check "the historical file emits no diagnostic beside the new file" \
   "$(is "$(contains "$out" "$historical_file:1:[0-9]")" false)"
-rm -- "$dir/$new_file"
+rm -- "$dir/$new_file" "$dir/$same_name_in_cipher"
 
 printf 'alter table workflow_task_carried_heads drop column base_ref;\n' >>"$dir/$historical_file"
 again "$dir" "$dir" "$base/state"
