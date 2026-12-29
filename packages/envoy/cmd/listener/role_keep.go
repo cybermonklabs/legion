@@ -1097,10 +1097,9 @@ func forwardPastLateFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig
 			return err
 		}
 		frame.HolderEpoch = forward.HolderEpoch
-		frame, keep := sentAgain(frame, bus.ForwardKeep(walked.Origin, stored.Keep), cfg.now())
+		frame, walked = sentAgain(frame, keepPastWithdrawn(cfg, originCopyDrain, walked, stored), cfg.now())
 		forward, msgID = frame, withdrawnForwardMsgID(msgID, seq)
-		keep.OriginDropped = walked.OriginDropped
-		ack, err := cfg.forwardAndWait(ctx, subject, forward, msgID, roleForwardBound(), keep)
+		ack, err := cfg.forwardAndWait(ctx, subject, forward, msgID, roleForwardBound(), walked)
 		if err != nil || !ack.Duplicate {
 			return err
 		}
