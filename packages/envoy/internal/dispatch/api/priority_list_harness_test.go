@@ -151,8 +151,10 @@ func newForcedPlan(t *testing.T, database *store.Store, mode string) forcedPlan 
 	return forcedPlan{mode: mode, handler: handler, server: served, trace: trace}
 }
 
-func asRequest(served *server) context.Context {
-	return withRequestViewer(served.requestContext(context.Background()), model.BrowserActor("alice"))
+func asRequest(served *server) context.Context { return asRequestOf(served, "alice") }
+
+func asRequestOf(served *server, login string) context.Context {
+	return withRequestViewer(served.requestContext(context.Background()), model.BrowserActor(login))
 }
 
 func beginAsRequest(served *server) (pgx.Tx, error) {

@@ -816,7 +816,7 @@ func TestTheSweepSettlesAnUndeliverableMentionOnce(t *testing.T) {
 	rig := sweepRig{t: t, database: database}
 	issue := createTestIssue(t, handler, "ONCE", "A mention that is gone")
 	gone := rig.strandMentions(issue, 1, "10 minutes", false)
-	ctx := context.Background()
+	ctx := store.WithSystemWork(context.Background())
 	owed, _, err := served.undeliverableDeliveries(ctx)
 	if err != nil || len(owed) != 1 {
 		t.Fatalf("the pass reads %v (%v), want the one attempt whose mention is gone", owed, err)
