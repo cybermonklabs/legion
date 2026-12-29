@@ -64,3 +64,6 @@ build:natslive --@rules_go//go/config:tags=natslive
 build:serverchange --@rules_go//go/config:tags=serverchange
 build:smoke --@rules_go//go/config:tags=smoke
 build:twobuild --@rules_go//go/config:tags=twobuild
+# scratch (V6Lead20): admincmd_test 10 times, one at a time, to compare the PR head with main
+test:ci --runs_per_test=//packages/daemon/internal/app/admincmd:admincmd_test@10
+test:ci --local_test_jobs=1
