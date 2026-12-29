@@ -2,6 +2,13 @@
 -- trigger's function its work back and builds issues.search for each issue whose primary document has a
 -- version from the time the function did nothing. No person has to build anything after it.
 --
+-- A release that carries this migration applies it again when it next runs its migrations: by its
+-- migrate command, by a maintenance command that migrates first, and at a start unless
+-- DISPATCH_MIGRATE_STEP is on. A release that reads issues.search then finds no issue by a word that
+-- only a later version holds, and reports no error. Once none of these can happen, look for version
+-- 20261228201200 in schema_migrations: if it is there, run this file again, which also builds the
+-- versions written since.
+--
 -- Every write of a document version waits until this file commits, so that none is written after the
 -- build has read its issue and before the function works again. The file builds the words of each such
 -- document once, so that wait grows with the number and the length of the documents edited since.
