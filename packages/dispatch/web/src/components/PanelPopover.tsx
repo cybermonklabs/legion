@@ -6,12 +6,26 @@ import { usePanelParts } from "./panel-parts-store";
 import { WaitingPanel } from "./WaitingPanel";
 
 export function PanelPopover({
+  childrenAtOnce = false,
   search,
   ...props
-}: PanelPopoverProps & { readonly search?: ListboxSearchProps }): ReactNode {
+}: PanelPopoverProps & {
+  readonly childrenAtOnce?: boolean;
+  readonly search?: ListboxSearchProps;
+}): ReactNode {
   const parts = usePanelParts();
   const [composing, setComposing] = useState(false);
-  if (parts !== undefined && !composing) return <parts.PanelPopoverBody {...props} />;
+  const [pressedOutside, setPressedOutside] = useState(false);
+  if (parts !== undefined && !composing && !pressedOutside)
+    return <parts.PanelPopoverBody {...props} />;
   if (!props.open) return null;
-  return <WaitingPanel {...props} onComposing={setComposing} search={search} />;
+  return (
+    <WaitingPanel
+      {...props}
+      childrenAtOnce={childrenAtOnce}
+      onComposing={setComposing}
+      onPressOutside={setPressedOutside}
+      search={search}
+    />
+  );
 }
