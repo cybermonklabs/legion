@@ -23,7 +23,7 @@ import (
 
 const (
 	keeperOrderStates    = 20_000
-	keeperOrderStatesEnv = "LEGION_KEEPER_ORDER_STATES"
+	keeperOrderStatesEnv = "LEGION_TEST_KEEPER_ORDER_STATES"
 	keeperOrderWorkers   = 4
 	keeperOrderFiles     = 3
 )
