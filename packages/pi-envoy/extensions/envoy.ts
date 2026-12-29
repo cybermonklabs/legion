@@ -3749,14 +3749,16 @@ function* acceptPersonTurn(
         }
         releaseWaitingHandoff({ owner, claim });
         relayed.release();
-        await unwritten.tellWithdrawn(address.message_id, {
-          sessionID: session,
-          claim,
-          identity,
-          delivery,
-          via: "typed",
-          mayBeRepeat: held.mayBeRepeat,
-        });
+        yield* awaited(
+          unwritten.tellWithdrawn(address.message_id, {
+            sessionID: session,
+            claim,
+            identity,
+            delivery,
+            via: "typed",
+            mayBeRepeat: held.mayBeRepeat,
+          })
+        );
         return undefined;
       }
       const queued = queuedCommand(view, identity);
