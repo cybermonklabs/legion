@@ -355,32 +355,47 @@ func TestAnEmptyJournalIsPrivateOnTheRealDisk(t *testing.T) {
 
 func TestOpenSyncsTheParentAlsoAfterAnOpenThatCouldNot(t *testing.T) {
 	t.Parallel()
-	parent := t.TempDir()
-	failure := errors.New("the parent cannot be synced")
-	fails := true
-	var synced []string
-	openIt := func() (*Journal, error) {
-		return open(filepath.Join(parent, "agent"), time.Now, syscall.Flock, func(directory *os.File) error {
-			if fails {
-				return failure
+	for how, end := range map[string]string{"a plain path": "", "a slash at the end": "/"} {
+		t.Run(how, func(t *testing.T) {
+			t.Parallel()
+			parent := t.TempDir()
+			failure := errors.New("the parent cannot be synced")
+			fails := true
+			var synced []string
+			openIt := func() (*Journal, error) {
+				return open(filepath.Join(parent, "agent")+end, time.Now, syscall.Flock, func(directory *os.File) error {
+					if fails {
+						return failure
+					}
+					synced = append(synced, directory.Name())
+					return nil
+				})
 			}
-			synced = append(synced, directory.Name())
-			return nil
+			if _, err := openIt(); !errors.Is(err, failure) {
+				t.Fatalf("Open = %v, want the error of the sync", err)
+			}
+			fails = false
+			j, err := openIt()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(synced, []string{parent}) {
+				t.Errorf("the next Open synced %q before it returned, want the parent %q", synced, parent)
+			}
+			if err := j.Close(); err != nil {
+				t.Fatal(err)
+			}
 		})
 	}
-	if _, err := openIt(); !errors.Is(err, failure) {
-		t.Fatalf("Open = %v, want the error of the sync", err)
+}
+
+func TestOpenRefusesAnEmptyPath(t *testing.T) {
+	t.Chdir(t.TempDir())
+	if _, err := Open("", time.Now); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("Open of an empty path = %v, want an error that says it does not exist", err)
 	}
-	fails = false
-	j, err := openIt()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Equal(synced, []string{parent}) {
-		t.Errorf("the next Open synced %q before it returned, want the parent %q", synced, parent)
-	}
-	if err := j.Close(); err != nil {
-		t.Fatal(err)
+	if made := names(t, "."); len(made) != 0 {
+		t.Errorf("Open of an empty path made %q in the current directory", made)
 	}
 }
 
