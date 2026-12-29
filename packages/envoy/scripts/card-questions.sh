@@ -75,7 +75,8 @@ start_server() {
   rm -f "${workdir}/port"
   local settings=("HOME=${workdir}/home" "DATABASE_URL=${DATABASE_URL}" DISPATCH_AGENT_TOKEN=card-questions-not-a-credential
     DISPATCH_IDENTITY=header:X-Dispatch-User DISPATCH_IDENTITY_HEADER_TRUSTED=1 DISPATCH_NATS_DISABLED=1
-    DISPATCH_LISTEN_HOST=127.0.0.1 DISPATCH_TEST_HOOKS=1 DISPATCH_TEST_EMBEDDER_OFF=1 "$@")
+    DISPATCH_LISTEN_HOST=127.0.0.1 DISPATCH_TEST_EMBEDDER_OFF=1
+    DISPATCH_TEST_HOOKS=1 "$@")
   local passed=(--pass PATH) setting
   [[ -z "${TMPDIR:-}" ]] || settings+=("TMPDIR=${TMPDIR}")
   for setting in "${settings[@]}"; do
@@ -126,14 +127,12 @@ case "$command" in
     build_binary
     start_server "${corpus}/load-migrate.log"
     stop_server
+    python3 "$measure" load-plan --corpus "$corpus" >"${workdir}/load-plan.jsonl"
     # shellcheck source-path=SCRIPTDIR source=lib/pg-url.sh
     . "$(dirname "$0")/lib/pg-url.sh"
-    schema="$(pg_url_run "$DATABASE_URL" psql -X -At -F ' ' -v ON_ERROR_STOP=1 -c \
-      "select (to_regprocedure('public.artifact_version_text(uuid, integer)') is not null)::text,
-              (to_regclass('public.document_block_text_store') is not null)::text" 2>"${workdir}/schema.err")" ||
-      { cat "${workdir}/schema.err" >&2; unknown "the read of whether the database has the version accessor and document_block_text_store failed"; }
-    read -r accessor text_store <<<"$schema"
-    python3 "$measure" load-plan --corpus "$corpus" --text-store "$text_store" >"${workdir}/load-plan.jsonl"
+    accessor="$(pg_url_run "$DATABASE_URL" psql -X -At -v ON_ERROR_STOP=1 -c \
+      "select (to_regprocedure('public.artifact_version_text(uuid, integer)') is not null)::text" 2>"${workdir}/accessor.err")" ||
+      { cat "${workdir}/accessor.err" >&2; unknown "the read of whether the database has the version accessor failed"; }
     case "$accessor" in
       true)
         if ! python3 -c 'import os, sys; os.execvpe(sys.argv[1], sys.argv[1:], {name: os.environ[name] for name in ("PATH", "DATABASE_URL")})' \
@@ -202,7 +201,8 @@ SQL
         esac
       done < <(compgen -e)
       server_log="${out}/server.log"
-      start_server "$server_log" "DISPATCH_TEST_GOING_FROZEN_SEARCH=$(cd "$(dirname "$frozen")" && pwd)/$(basename "$frozen")" "${models[@]}"
+      frozen_path="$(cd "$(dirname "$frozen")" && pwd)/$(basename "$frozen")"
+      start_server "$server_log" "DISPATCH_TEST_GOING_FROZEN_SEARCH_FILE=${frozen_path}" "DISPATCH_TEST_GOING_FROZEN_SEARCH=${frozen_path}" "${models[@]}"
     fi
     bar_read=1
     python3 "$measure" ask --base "$server" --server-log "$server_log" --out "$out" ${build:+--build "$build"} "${passed[@]}"
