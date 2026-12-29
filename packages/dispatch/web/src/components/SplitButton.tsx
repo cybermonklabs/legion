@@ -63,7 +63,7 @@ const HALF = "min-h-[42px]";
 
 const SIZES = {
   regular: { action: `${HALF} pr-3.5 pl-4 text-sm`, chevron: `${HALF} px-2.5` },
-  small: { action: "min-h-6 px-2 text-xs", chevron: "min-h-6 px-1" },
+  small: { action: "min-h-[26px] px-2 text-xs", chevron: "min-h-[26px] px-1" },
 } as const;
 const MENU_ITEMS = "[data-ask-menu] [role=menuitem]";
 const menuItems = () => [...document.querySelectorAll<HTMLElement>(MENU_ITEMS)];

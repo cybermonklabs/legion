@@ -66,10 +66,6 @@ test("tree-own-question: a question the reader asked draws no answer field and n
     own.locator("[data-ask-answer]"),
     "no answer field under her own question"
   ).toHaveCount(0);
-  await expect(own, "her own question is not where she is").not.toHaveAttribute(
-    "data-tree-here",
-    ""
-  );
   await expect(
     page.locator("[data-tree-map] [role=img]"),
     "the map marks nothing as waiting"
@@ -86,6 +82,11 @@ test("tree-own-question: a question the reader asked draws no answer field and n
   );
   await expect(rowOf(page, `ask/${theirs}`).locator("[data-ask-answer]")).toHaveCount(1);
   await expect(page.locator("[data-tree-map] [role=img]")).not.toHaveCount(0);
+  await expect(
+    rowOf(page, `ask/${theirs}`),
+    "where she is moves to the question that waits on her, not her own"
+  ).toHaveAttribute("data-tree-here", "");
+  await expect(own).not.toHaveAttribute("data-tree-here", "");
 });
 
 // SLOW(>=2s): three issue pages: a child with an empty tree, a child with a tree, a parent.
@@ -185,7 +186,10 @@ test("tree-here-mark: the mark for 'you are here' stands out from the selected r
     const colours = await here.evaluate((element) => {
       const mark = element.querySelector("[data-tree-here-mark]");
       const shadow = mark === null ? "" : getComputedStyle(mark).boxShadow;
-      return { background: getComputedStyle(element).backgroundColor, mark: shadow };
+      const drawn = (shadow.match(/rgba?\([^)]*\)/g) ?? []).filter(
+        (colour) => !/,\s*0\)$/.test(colour)
+      );
+      return { background: getComputedStyle(element).backgroundColor, mark: drawn.at(-1) ?? "" };
     });
     expect(colours.mark, `${scheme}: the here mark draws no ring`).toMatch(/rgb/);
     expect(

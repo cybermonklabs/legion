@@ -3,6 +3,7 @@ import { type KeyboardEvent, type ReactNode, useLayoutEffect, useRef, useState }
 
 import { issueAsksQuery } from "../../api/queries";
 import { AskOptionList } from "../ask-body/AskOptionList";
+import { ASK_FORM_WORDS } from "../ask-body/ask-body-words";
 import { AskCard } from "../inbox/AskCard";
 
 export const ANSWERING = "data-tree-answering";
@@ -66,6 +67,16 @@ export function TreeOptions({
 }): ReactNode {
   const asks = useQuery(issueAsksQuery(issueKey));
   const ask = asks.data?.find((row) => row.id === askId);
-  if (ask === undefined) return null;
-  return <AskOptionList options={ask.options ?? []} quiet selected={ask.answer?.selected ?? []} />;
+  const options = ask?.options ?? [];
+  if (ask === undefined || options.length === 0) return null;
+  const chosen = ask.answer?.selected ?? [];
+  const other = ask.kind === "approval" ? [] : [{ label: ASK_FORM_WORDS.other }];
+  const inWords = chosen.length === 0 && (ask.answer?.text ?? "") !== "";
+  return (
+    <AskOptionList
+      options={[...options, ...other]}
+      quiet
+      selected={inWords ? [ASK_FORM_WORDS.other] : chosen}
+    />
+  );
 }

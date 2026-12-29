@@ -263,7 +263,7 @@ test("tree-answer-still: an open question draws its answer field at load, so pre
       ).toBe(width);
       await page.keyboard.press("Enter");
     } else {
-      await field.click();
+      await question.getByRole("radio", { name: "Other" }).click();
     }
     await expect(field).toBeFocused();
     await page.waitForTimeout(200);
