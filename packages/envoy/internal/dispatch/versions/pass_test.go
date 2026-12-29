@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func noProcessLacks(context.Context, versions.Querier) ([]string, error) { return nil, nil }
@@ -873,6 +874,54 @@ func TestThePassLeavesADocumentWhoseRoomIsHeld(t *testing.T) {
 	if owed, _ := markOf(t, db, single); owed {
 		t.Errorf("the one-version document is still owed once its room is free")
 	}
+}
+
+// While another transaction holds the slot of a document's issue, the pass waits for it with the
+// document's room lock free, so a write that holds the slot and then takes the room cannot stand
+// in a cycle with the pass. The pass finishes the document once the slot is free.
+func TestThePassWaitsForTheIssuesSlotWithTheRoomFree(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	db := storetest.Open(t)
+	document := seedDocument(t, db, "SLT", "SLT-1", 1, "spec")
+	texts := distinctTexts("slot", 5)
+	writeVersions(t, db, document, texts)
+	holder, err := db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer func() { _ = holder.Rollback(ctx) }()
+	if _, err := holder.Exec(ctx, `select public.search_upkeep_touch_issues(array['SLT-1'])`); err != nil {
+		t.Fatalf("hold the issue's slot: %v", err)
+	}
+	type outcome struct {
+		report versions.PassReport
+		err    error
+	}
+	passed := make(chan outcome, 1)
+	logger := passLogger(t)
+	go func() {
+		report, err := versions.Pass(ctx, db.Pool, noProcessLacks, versions.DefaultPassLimits, logger)
+		passed <- outcome{report, err}
+	}()
+	storetest.WaitForLockWaiters(t, holder, 1)
+	var free bool
+	if err := db.Pool.QueryRow(ctx, `select pg_try_advisory_xact_lock(hashtext($1))`, document).Scan(&free); err != nil {
+		t.Fatalf("try the document's room: %v", err)
+	}
+	if !free {
+		t.Errorf("the pass holds the document's room while it waits for its issue's slot")
+	}
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatalf("release the slot: %v", err)
+	}
+	got := testwait.Receive(t, "the pass to finish once the slot is free", passed)
+	if got.err != nil || got.report.Failed > 0 {
+		t.Fatalf("the pass that waited for the slot: %v, failed %v", got.err, got.report.FailedArtifacts)
+	}
+	passToTheEnd(t, db, versions.DefaultPassLimits)
+	requireTheRule(t, db.Pool, document, texts)
+	requireTexts(t, db.Pool, document, texts)
 }
 
 func orphanForms(t *testing.T, db *store.Store) int {
