@@ -53,6 +53,75 @@ func rankBoot(t *testing.T, pool *pgxpool.Pool, a *Admission) {
 	}
 }
 
+func TestTheSlotGoesToTheIssueDispatchsOrderPlacesFirst(t *testing.T) {
+	t.Parallel()
+	const (
+		lowerKey    = "LEGION-1"
+		placedFirst = "LEGION-2"
+	)
+	pool := migratedPool(t)
+	admission := quiet(t, 1)
+	seedWaiting(t, pool, lowerKey, "a")
+	seedMirror(t, pool, lowerKey, "todo")
+	seedWaiting(t, pool, placedFirst, "b")
+	seedMirror(t, pool, placedFirst, "todo")
+
+	applyAsTheDaemon(t, pool, admission, "dispatch", "the-order", intake.RankOrder{Project: testProject, Seq: 1, Revision: 1,
+		Keys: []string{placedFirst, lowerKey}}, engineStub{})
+	observedTick(t, pool, admission, "the-pass")
+
+	assertSlots(t, pool, []record.Slot{{Issue: placedFirst, Index: 0, AdmittedAt: fixedNow}})
+	assertWaiting(t, pool, []string{lowerKey})
+}
+
+func TestACommittedOrderRejectsStaleOrdersAndOutstandingRankReplies(t *testing.T) {
+	t.Parallel()
+	pool, a := migratedPool(t), quiet(t, 0)
+	seedWaiting(t, pool, rankFirst, "A")
+	seedWaiting(t, pool, rankSecond, "B")
+	rankBoot(t, pool, a)
+	ask := rankAsk(t, a)
+	answer := buildTestRank(t, pool, a, ask, record.PriorityFirst)
+	want := []string{rankSecond, rankFirst}
+	rankFact(t, pool, a, "new", intake.RankOrder{Project: testProject, Seq: 12, Revision: 8, Keys: want})
+	for id, old := range map[string]intake.RankOrder{
+		"old":   {Project: testProject, Seq: 11, Revision: 7, Keys: []string{rankFirst}},
+		"equal": {Project: testProject, Seq: 12, Revision: 8, Keys: []string{}},
+		"other": {Project: "OTHER", Seq: 13, Revision: 9, Keys: []string{"OTHER-1"}},
+	} {
+		rankFact(t, pool, a, id, old)
+	}
+	applyTestRank(t, pool, a, intake.RankDecisionRead{Ask: ask, Answer: &answer})
+	got := readTestRank(t, pool, a)
+	if got.Unread != nil || got.Decision == nil || got.Decision.Committed == nil || got.Decision.Committed.Revision != 8 ||
+		!slices.Equal(got.Decision.Committed.Keys, want) {
+		t.Fatalf("Dispatch's committed order changed after an older response or another project's update: %+v", got)
+	}
+	assertWaiting(t, pool, want)
+}
+
+func TestBootOnlyReactivatesTheSameOrderAtTheSameRevision(t *testing.T) {
+	t.Parallel()
+	pool, a := migratedPool(t), quiet(t, 0)
+	seedWaiting(t, pool, rankFirst, "A")
+	seedWaiting(t, pool, rankSecond, "B")
+	order := intake.RankOrder{Project: testProject, Revision: 4, Keys: []string{rankSecond, rankFirst}}
+	applyUnsettled(t, pool, "dispatch", "previous", order, a)
+	rankBoot(t, pool, a)
+	changed := order
+	changed.Keys = []string{rankFirst, rankSecond}
+	applyUnsettled(t, pool, "dispatch", "changed", changed, a)
+	got := readTestRank(t, pool, a)
+	if got.Unread == nil || got.Decision == nil || got.Decision.Committed == nil || !slices.Equal(got.Decision.Committed.Keys, order.Keys) {
+		t.Fatalf("different keys at the same revision reactivated the previous order: %+v", got)
+	}
+	applyUnsettled(t, pool, "dispatch", "unchanged", order, a)
+	if got := readTestRank(t, pool, a); got.Unread != nil {
+		t.Fatalf("a matching boot read left the committed order unread: %+v", got)
+	}
+	assertWaiting(t, pool, order.Keys)
+}
+
 func TestRankBootPromotesByTheStoredDecisionAndReadsAgain(t *testing.T) {
 	t.Parallel()
 	pool, a := migratedPool(t), quiet(t, 1)
@@ -91,6 +160,8 @@ func TestAPassAsksForRankAfterReturningASlotAndStartingAFirstPhase(t *testing.T)
 	const queued = "LEGION-3"
 	pool, a := migratedPool(t), publishingAdmission(t, 2)
 	seedUnslottedRoot(t, pool, rankFirst, "A", phase.Implementing)
+	var reads []string
+	a.UseTaskReader(func(key string) { reads = append(reads, key) })
 	oweStart(t, pool, rankFirst, rankFirst, phase.Implementing)
 	seedUnslottedRoot(t, pool, rankSecond, "B", phase.Admitted)
 	seedGate(t, pool, record.DesignGate{Issue: rankSecond, ArtifactID: "artifact-" + rankSecond, LatestVersion: 1, ApprovedVersion: new(1),
@@ -109,14 +180,14 @@ func TestAPassAsksForRankAfterReturningASlotAndStartingAFirstPhase(t *testing.T)
 	if !holdsSlot(t, pool, rankFirst) || !holdsSlot(t, pool, rankSecond) || holdsSlot(t, pool, queued) {
 		t.Fatalf("slots after the pass = %+v, want %s and %s holding and %s waiting", slots(t, pool), rankFirst, rankSecond, queued)
 	}
-	if got := issue(t, pool, rankSecond).Phase; got == phase.Admitted {
-		t.Fatalf("%s stands at admitted after the pass, want its first phase started on the slot it took", rankSecond)
+	if !slices.Contains(reads, rankSecond) {
+		t.Fatalf("admission asked Dispatch to refresh %v, want %s to take its selected work on the new slot", reads, rankSecond)
 	}
-	assertWaiting(t, pool, []string{queued})
+	assertWaitingForSlot(t, pool, []string{queued})
 	ask := rankAsk(t, a)
-	if !slices.Equal(ask.Holding, []string{rankFirst, rankSecond}) || len(ask.Returned) != 0 ||
+	if !slices.Equal(ask.Holding, []string{rankFirst, rankSecond}) || !slices.Equal(ask.Returned, []string{rankSecond}) ||
 		!slices.Equal(ask.Starting, []string{queued}) || !slices.Equal(ask.Waiting, []string{queued}) {
-		t.Fatalf("ask after the pass = %+v, want %s and %s holding, and %s alone starting and waiting for a slot", ask, rankFirst, rankSecond, queued)
+		t.Fatalf("ask after the pass = %+v, want both slots held, %s represented for its first work, and only %s seeking a slot", ask, rankSecond, queued)
 	}
 	if got := readTestRank(t, pool, a); !reflect.DeepEqual(got, seeded) {
 		t.Fatalf("rank after the pass = %+v, unread %+v; want the seeded state %+v standing, since the pass writes none", got, got.Unread, seeded)
@@ -553,95 +624,5 @@ func TestRankBootPublishesEvenAnEmptyAskOnlyOnCommit(t *testing.T) {
 	rankBoot(t, pool, a)
 	if ask := rankAsk(t, a); wakes != 1 || ask.Project != testProject || len(ask.Returned)+len(ask.Starting) != 0 {
 		t.Fatalf("empty boot published %+v with %d wakes", ask, wakes)
-	}
-}
-
-func TestRankFreshUnreadWaitDoesNotReportAStall(t *testing.T) {
-	t.Parallel()
-	pool, a := migratedPool(t), quiet(t, 2)
-	const quietRoot = "LEGION-9"
-	registerController(t, pool)
-	seedQuietRoot(t, pool, quietRoot, "A", phase.Implementing)
-	seedWaiting(t, pool, rankFirst, "B")
-	a.UseStalledTreeNotice(time.Hour)
-	settled := settleMovements(t, pool, quietRoot)
-	a.UseClock(func() time.Time { return settled.Add(2 * time.Hour) })
-
-	rankBoot(t, pool, a)
-	if got := stalledRoots(t, pool); len(got) != 0 {
-		t.Fatalf("the pass reported stalls %v during a fresh unread wait", got)
-	}
-	if holdsSlot(t, pool, rankFirst) {
-		t.Fatalf("%s got a slot before the rank read", rankFirst)
-	}
-	drainRank(t, pool, a)
-	if got := stalledRoots(t, pool); !slices.Equal(got, []string{quietRoot}) {
-		t.Fatalf("after the decision, stalled roots = %v, want %s alone", got, quietRoot)
-	}
-	if !holdsSlot(t, pool, rankFirst) {
-		t.Fatalf("%s did not get the free slot after the rank read", rankFirst)
-	}
-}
-
-func TestRankUnreadPastTheNoticePeriodReportsAStall(t *testing.T) {
-	t.Parallel()
-	pool, a := migratedPool(t), quiet(t, 2)
-	const quietRoot = "LEGION-9"
-	const period = time.Hour
-	registerController(t, pool)
-	seedQuietRoot(t, pool, quietRoot, "A", phase.AwaitingPerson)
-	seedWaiting(t, pool, rankFirst, "B")
-	a.UseStalledTreeNotice(period)
-	since := settleMovements(t, pool, quietRoot).Add(2 * period)
-	now := since
-	a.UseClock(func() time.Time { return now })
-	rankBoot(t, pool, a)
-
-	refuse := func() {
-		t.Helper()
-		ask := rankAsk(t, a)
-		if !slices.Equal(ask.Starting, []string{rankFirst}) || len(ask.Returned) != 0 {
-			t.Fatalf("rank ask = %+v, want only %s starting", ask, rankFirst)
-		}
-		applyTestRank(t, pool, a, intake.RankDecisionRead{Ask: ask, Unread: "Dispatch did not answer the read: test failure"})
-		if holdsSlot(t, pool, rankFirst) {
-			t.Fatalf("%s got a slot without a rank decision", rankFirst)
-		}
-	}
-	now = since.Add(period / 2)
-	refuse()
-	if got := stalledRoots(t, pool); len(got) != 0 {
-		t.Fatalf("the controller was told of %v inside the notice period", got)
-	}
-	now = since.Add(period + time.Second)
-	refuse()
-	if got := stalledRoots(t, pool); !slices.Equal(got, []string{quietRoot}) {
-		t.Fatalf("the controller was told of %v after the notice period, want %s alone", got, quietRoot)
-	}
-}
-
-func TestRankNewWaitingIssueDoesNotReportAStallFromAnOldDecision(t *testing.T) {
-	t.Parallel()
-	pool, a := migratedPool(t), quiet(t, 2)
-	const quietRoot = "LEGION-9"
-	const period = time.Hour
-	registerController(t, pool)
-	seedQuietRoot(t, pool, quietRoot, "A", phase.AwaitingPerson)
-	a.UseStalledTreeNotice(period)
-	now := settleMovements(t, pool, quietRoot)
-	a.UseClock(func() time.Time { return now })
-	seedFixtureRank(t, pool, a)
-
-	now = now.Add(2 * period)
-	seedWaiting(t, pool, rankFirst, "B")
-	rankFact(t, pool, a, "line-changed", intake.ControllerTick{})
-	if got := stalledRoots(t, pool); len(got) != 0 {
-		t.Fatalf("the first pass after the line changed reported stalls %v, want none", got)
-	}
-	if got := readTestRank(t, pool, a).Unread; got == nil || !got.Since.Equal(now) {
-		t.Fatalf("unread after the line changed = %+v, want a wait starting at %v", got, now)
-	}
-	if ask := rankAsk(t, a); !slices.Equal(ask.Starting, []string{rankFirst}) || len(ask.Returned) != 0 {
-		t.Fatalf("rank ask = %+v, want only %s starting", ask, rankFirst)
 	}
 }

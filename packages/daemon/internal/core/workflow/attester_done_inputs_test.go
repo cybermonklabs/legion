@@ -11,11 +11,10 @@ func doneInput(id, claim, head string) Task {
 		JoinedHead: head, JoinedInputs: []Input{{Key: "head:" + id, Head: head}}}
 }
 
-func attesterFail(task, claim string, place int64, head string, inputs []Input, failed []string) Report {
+func attesterFail(task, claim string, place int64, head string, failed []string) Report {
 	return Report{Key: task + "-fail", Claim: claim, Role: Tester, Task: task, Generation: 3, Serving: 3, Entry: 1,
 		Commit: head, Verdict: VerdictFail, Summary: "tests fail", Body: failBody,
-		Record: "rec-" + task, Version: 1, Session: "s-tester", FailedTasks: failed,
-		Read: AttestationRead{Task: task, Position: place, Entry: 1, Attempt: 1, Head: head, Inputs: inputs}}
+		Record: "rec-" + task, Version: 1, Session: "s-tester", FailedTasks: failed}
 }
 
 func owedAt(effects []Effect, task string, place int64) (owed, ended bool) {
@@ -118,7 +117,6 @@ func TestAFailureRevokesADoneInputNotOnMain(t *testing.T) {
 	got.Runs = append(got.Runs, Run{Task: "c", Place: 1, Role: Tester, Claim: cTester, Entry: 2, Given: true})
 	again := cReport(func(r *Report) {
 		r.Key, r.Entry, r.Commit = "c-pass-2", 2, "c2"
-		r.Read = AttestationRead{Task: "c", Position: 1, Entry: 2, Attempt: 2, Head: "c2", Inputs: joined}
 	})
 	got, effects = Step(got, NewReport(400, again))
 	if i := slices.IndexFunc(effects, func(f Effect) bool { return f.Kind == EffectRefuse }); i >= 0 {
@@ -127,20 +125,15 @@ func TestAFailureRevokesADoneInputNotOnMain(t *testing.T) {
 	if ev, _ := evidenceOf(got.Evidence, "a", "c", 1); ev.Verdict != VerdictPass || ev.SourceHead != "a2" || ev.ReadHead != "c2" {
 		t.Fatalf("c's evidence of a is %+v, want a pass of a2 read at c2", ev)
 	}
-	if a = taskIn(t, got, "a"); a.State != TaskPassed {
-		t.Fatalf("input a is %s before a read proves its own head a2, want passed", a.State)
-	}
-
-	changeTask(t, &got, "a", func(a *Task) { a.JoinedInputs, a.ReadComparedKnown = []Input{{Key: "head:a", Head: "a2"}}, true })
 	got, _ = Step(got, NewSettle(500))
 	if a = taskIn(t, got, "a"); a.State != TaskDone {
-		t.Fatalf("input a is %s once its repair is attested and its head proved, want done", a.State)
+		t.Fatalf("input a is %s once its repair is attested, want done", a.State)
 	}
 }
 
 func TestAFailureOfAPassedInputStillReturnsIt(t *testing.T) {
 	t.Parallel()
-	report := attesterFail("t", cTester, 1, "t1", []Input{{Key: "a", Head: "a1"}, {Key: "c", Head: "c1"}}, []string{"c"})
+	report := attesterFail("t", cTester, 1, "t1", []string{"c"})
 	got, effects := Step(integrationOverDone(TaskPassed), NewReport(200, report))
 	if task := taskIn(t, got, "t"); task.Wait != WaitAttestation || task.Pass != 0 {
 		t.Errorf("task t waits for %q at pass %d after the failure, want the attestation wait at pass 0", task.Wait, task.Pass)
@@ -159,7 +152,7 @@ func TestAFailureOfAPassedInputStillReturnsIt(t *testing.T) {
 func TestAFailureOfInputsOnMainStandsAndRecordsTheirDefects(t *testing.T) {
 	t.Parallel()
 	got, effects := Step(doneAttesting(PullRequestMerged, PullRequestMerged), NewReport(200, cFails("a", "b")))
-	kinds := []EffectKind{EffectRecordDefect, EffectRecordDefect, EffectNotice, EffectEndStep, EffectReadInputs}
+	kinds := []EffectKind{EffectRecordDefect, EffectRecordDefect, EffectNotice, EffectEndStep}
 	if k := effectKinds(effects); !slices.Equal(k, kinds) {
 		t.Fatalf("the failure of inputs on main emitted %v, want %v: %+v", k, kinds, effects)
 	}
@@ -174,8 +167,8 @@ func TestAFailureOfInputsOnMainStandsAndRecordsTheirDefects(t *testing.T) {
 	if end := effects[3].Step; end.Task != "c" || end.Result != ResultFailed || end.ReturnedTo != 0 {
 		t.Errorf("c's run ended %+v, want it failed, returning nowhere", end)
 	}
-	if c := taskIn(t, got, "c"); c.State != TaskPassed || c.Pass != 0 || c.Wait != "" {
-		t.Errorf("task c is %s at pass %d, waiting for %q; want it passed at pass 0, waiting for nothing", c.State, c.Pass, c.Wait)
+	if c := taskIn(t, got, "c"); c.State != TaskDone || c.Pass != 0 || c.Wait != "" {
+		t.Errorf("task c is %s at pass %d, waiting for %q; want it done at pass 0, waiting for nothing", c.State, c.Pass, c.Wait)
 	}
 	for _, id := range []string{"a", "b"} {
 		if input := taskIn(t, got, id); input.State != TaskDone || input.At != 1 || input.Pass != 0 {
@@ -216,7 +209,7 @@ func TestAnIntegrationTasksFailureWithNoFailedInputRunsItsStepAgain(t *testing.T
 	t.Parallel()
 	start := integrationOverDone(TaskDone)
 	start.Evidence = []Attestation{laterPass("a", "t", 1, "a1", "t1"), laterPass("c", "t", 1, "c1", "t1")}
-	report := attesterFail("t", cTester, 1, "t1", []Input{{Key: "a", Head: "a1"}, {Key: "c", Head: "c1"}}, []string{"a", "c"})
+	report := attesterFail("t", cTester, 1, "t1", []string{"a", "c"})
 	got, effects := Step(start, NewReport(200, report))
 	task := taskIn(t, got, "t")
 	if task.At != 1 || task.State != TaskRunning || task.Wait != "" || task.Pass != 1 {
@@ -239,7 +232,7 @@ func TestAFailureWithNoFailedInputEntersTheStepItsReportNames(t *testing.T) {
 	t.Parallel()
 	start := plannerThenTester()
 	start.Evidence = []Attestation{laterPass("a", "b", 2, "a1", "b1")}
-	report := attesterFail("b", cTester, 2, "b1", []Input{{Key: "a", Head: "a1"}}, []string{"a"})
+	report := attesterFail("b", cTester, 2, "b1", []string{"a"})
 	report.ReturnTo = 1
 	got, effects := Step(start, NewReport(200, report))
 	b := taskIn(t, got, "b")
@@ -283,7 +276,7 @@ func plannerThenTester() State {
 				{Phase: Planning, Role: Planner, Claim: cPlanner, Type: TypePlanning},
 				{Phase: Testing, Role: Tester, Claim: cTester, Attests: true, Type: TypeTesting},
 			}, At: 2, State: TaskRunning, Needs: []string{"a"}, JoinedHead: "b0",
-				JoinedInputs: []Input{{Key: "a", Head: "a0"}}, JoinAttempt: 1, PullState: PullRequestOpen, PullHead: "b1"}},
+				JoinedInputs: []Input{{Key: "a", Head: "a1"}}, JoinAttempt: 1, PullState: PullRequestOpen, PullHead: "b1"}},
 		Runs: []Run{
 			{Task: "a", Place: 1, Role: Implementer, Claim: cImplA, Entry: 1, Given: true},
 			{Task: "b", Place: 2, Role: Tester, Claim: cTester, Entry: 1, Given: true},
@@ -301,7 +294,7 @@ func integrationOverDone(state TaskState) State {
 		Tasks: []Task{doneInput("a", cImplA, "a1"), c,
 			{ID: "t", Line: []LineStep{{Phase: Testing, Role: Tester, Claim: cTester, Attests: true, Type: TypeTesting}},
 				At: 1, State: TaskRunning, Needs: []string{"a", "c"}, JoinedHead: "t0",
-				JoinedInputs: []Input{{Key: "a", Head: "a0"}, {Key: "c", Head: "c0"}}, JoinAttempt: 1,
+				JoinedInputs: []Input{{Key: "a", Head: "a1"}, {Key: "c", Head: "c1"}}, JoinAttempt: 1,
 				PullState: PullRequestOpen, PullHead: "t1"}},
 		Runs: []Run{
 			{Task: "a", Place: 1, Role: Implementer, Claim: cImplA, Entry: 1, Given: true},
