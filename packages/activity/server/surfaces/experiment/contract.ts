@@ -45,10 +45,23 @@ const sourceSchema = z.strictObject({
  */
 export type ExperimentSource = z.infer<typeof sourceSchema>;
 
-const mergeSourceSchema = sourceSchema.safeExtend({
+const versionedSourceSchema = sourceSchema.safeExtend({
   version: z.string().min(1).nullable().optional(),
   publishedAt: timestampSchema.nullable().optional(),
 });
+
+/** The cause of a failed scoped grade read, with the provider's numeric facts when available. */
+export const gradeFailureSchema = z.strictObject({
+  kind: z.enum(["missing_function", "refused", "timeout", "corrupt_answer"]),
+  httpStatus: z.int().min(100).max(599).optional(),
+  clickHouseCode: z.int().nonnegative().optional(),
+});
+
+const gradeSourceSchema = versionedSourceSchema.safeExtend({
+  failure: gradeFailureSchema.optional(),
+});
+
+export type GradeFailure = z.infer<typeof gradeFailureSchema>;
 
 const reasonSchema = z.string().min(1).nullable().optional();
 const workMeasuredThroughSchema = timestampSchema.nullable().optional();
@@ -384,13 +397,15 @@ export const experimentSchema = z.strictObject({
    * Both fields are null when no publication is held and absent in older answers. Its `reason`
    * can name a failed refresh, rejected answers or the exact times of combined publications.
    * `grades.observedAt` is the observation time of the kept scoped read for the selection.
-   * `grades.reason` is `graded.reason`.
+   * Its `version` and `publishedAt` are the newest applicable coverage listing's `listed_at`.
+   * `grades.reason` is `graded.reason`. `grades.failure` describes the latest failed refresh,
+   * which can leave a kept publication and its counts available.
    */
   sources: z.strictObject({
     sessions: sourceSchema,
     calls: sourceSchema,
-    merges: mergeSourceSchema,
-    grades: sourceSchema,
+    merges: versionedSourceSchema,
+    grades: gradeSourceSchema,
   }),
   notes: z.array(z.string().min(1)),
 });

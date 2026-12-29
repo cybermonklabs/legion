@@ -1,8 +1,8 @@
 import type { Database } from "bun:sqlite";
 import { surfacePreparation } from "../../model/surface-steps";
 import { iso } from "../../selection";
-import type { Experiment, ExperimentSource } from "./contract";
-import { type GradeFact, gradeBaselineMs, gradesSurfaceOf } from "./grades";
+import type { Experiment, GradeFailure } from "./contract";
+import { type GradeFact, gradeBaselineMs, gradeRefreshFailure, gradesSurfaceOf } from "./grades";
 import { experimentIdOf } from "./merges";
 
 type Graded = Experiment["graded"];
@@ -26,28 +26,26 @@ function unknown(reason: string): Graded {
   return { repositories: [], functionsAdded: null, pointsAdded: null, coversWindow: false, reason };
 }
 
-function refreshReason(reason: string | null | undefined) {
-  if (!reason) return null;
-  const refusal = /the store refused the read \((ClickHouse|HTTP) (\d+)\)$/.exec(reason);
-  if (refusal) {
-    const [, source, code] = refusal;
-    if (source === "ClickHouse" && (code === "46" || code === "60"))
-      return `the store does not hold the scoped grade read (ClickHouse ${code})`;
-    if (
-      (source === "ClickHouse" && (code === "159" || code === "209")) ||
-      (source === "HTTP" && (code === "408" || code === "504"))
-    )
-      return `the scoped grade read timed out (${source} ${code})`;
-    return `the store refused the scoped grade read (${source} ${code})`;
-  }
-  if (reason.startsWith("its refresh took longer"))
-    return `the scoped grade refresh timed out: ${reason}`;
-  if (reason.endsWith("the store's answer could not be read"))
-    return "the store returned a malformed scoped grade answer";
-  return `the scoped grade refresh failed: ${reason.replace(/^its refresh failed: /, "")}`;
-}
-
 type Listing = { runKey: string; measure: string; runs: Run[]; reason: null } | { reason: string };
+
+function publicationOf(pieces: readonly Piece[], { from, to }: Bounds) {
+  let publication: { listedAt: number | null } | null = null;
+  for (const piece of pieces) {
+    const partFrom = Math.max(from, piece.since);
+    const partTo = Math.min(to, piece.until);
+    if (partFrom >= partTo) continue;
+    for (const row of piece.rows) {
+      if (row.kind !== "coverage") continue;
+      const coveredFrom = Math.max(partFrom, row.covered_from ?? partFrom);
+      const coveredUntil = Math.min(partTo, row.covered_until ?? partTo);
+      if (coveredFrom >= coveredUntil) continue;
+      publication ??= { listedAt: null };
+      if (row.listed_at !== null && row.listed_at > (publication.listedAt ?? -Infinity))
+        publication.listedAt = row.listed_at;
+    }
+  }
+  return publication;
+}
 
 function listing(pieces: readonly Piece[], { from, to }: Bounds): Listing {
   let cursor = from;
@@ -211,7 +209,30 @@ function total(repositories: readonly Repository[], field: "functions" | "points
 
 interface GradeRead {
   graded: Graded;
-  source: ExperimentSource;
+  source: Experiment["sources"]["grades"];
+}
+
+function gradeSource(
+  reason: string | null,
+  observedAt: string | null,
+  publishedAt: string | null,
+  failure?: GradeFailure
+): GradeRead["source"] {
+  return {
+    observedAt,
+    publishedAt,
+    version: publishedAt,
+    reason,
+    ...(failure === undefined ? {} : { failure }),
+  };
+}
+
+function unread(
+  reason: string,
+  observedAt: string | null = null,
+  failure?: GradeFailure
+): GradeRead {
+  return { graded: unknown(reason), source: gradeSource(reason, observedAt, null, failure) };
 }
 
 /** The selected experiment's scoped grade listing and last kept observation. */
@@ -231,18 +252,18 @@ export function readGraded(
 ): GradeRead | Graded {
   if (db === undefined || experiments === undefined || bounds === undefined)
     return unknown(notConfigured);
-  const unread = (reason: string, observedAt: string | null = null) => ({
-    graded: unknown(reason),
-    source: { observedAt, reason },
-  });
   if (project === undefined) return unread(notConfigured);
   const preparation = surfacePreparation(db, gradesSurfaceOf(project));
-  const failure = refreshReason(preparation?.reason);
+  const { reason: refreshReason, failure } = gradeRefreshFailure(preparation?.reason);
   if (experiments.length !== 1)
-    return unread(failure ?? "grades are shown for one selected experiment at a time");
+    return unread(
+      refreshReason ?? "grades are shown for one selected experiment at a time",
+      null,
+      failure
+    );
   const id = experimentIdOf(db, experiments[0] ?? "");
   if (id.experimentId === null) return unread(id.reason);
-  if (!preparation?.generation) return unread(failure ?? notRead);
+  if (!preparation?.generation) return unread(refreshReason ?? notRead, null, failure);
   const { from, to } = bounds;
   const coverageFrom = from === to ? from - 1 : from;
   const earlier = { from: from - gradeBaselineMs, to: from };
@@ -258,9 +279,21 @@ export function readGraded(
     pieces.some((piece) => piece.until > coverageFrom && piece.since < to)
       ? iso(preparation.observedAt)
       : null;
-  const current = listing(pieces, { from: coverageFrom, to });
-  if (current.reason !== null)
-    return unread([failure, current.reason].filter(Boolean).join(". "), observedAt);
+  const currentBounds = { from: coverageFrom, to };
+  const publication = publicationOf(pieces, currentBounds);
+  const publishedAt = publication?.listedAt == null ? null : iso(publication.listedAt);
+  const missingTimestamp =
+    publication !== null && publishedAt === null
+      ? "the scoped grade listing has no publication time"
+      : null;
+  const current = listing(pieces, currentBounds);
+  if (current.reason !== null) {
+    const reason = [refreshReason, current.reason, missingTimestamp].filter(Boolean).join(". ");
+    return {
+      graded: unknown(reason),
+      source: gradeSource(reason, observedAt, publishedAt, failure),
+    };
+  }
 
   const before = listing(pieces, earlier);
   const prior =
@@ -274,7 +307,8 @@ export function readGraded(
     gap === null && (functionsAdded === null || pointsAdded === null)
       ? "the scoped grades do not establish a change in every checked count"
       : null;
-  const reason = [failure, gap, missingChange].filter(Boolean).join(". ") || null;
+  const reason =
+    [refreshReason, gap, missingChange, missingTimestamp].filter(Boolean).join(". ") || null;
   return {
     graded: {
       scoped: true,
@@ -287,6 +321,6 @@ export function readGraded(
         repositories.every((row) => row.added?.coversWindow),
       reason,
     },
-    source: { observedAt, reason },
+    source: gradeSource(reason, observedAt, publishedAt, failure),
   };
 }

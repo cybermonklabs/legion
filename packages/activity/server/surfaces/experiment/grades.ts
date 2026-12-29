@@ -1,12 +1,14 @@
 import { z } from "zod";
 import type { Migration } from "../../model";
-import type { RefreshStep } from "../../model/surface-steps";
+import { type RefreshStep, SurfacePreparationError } from "../../model/surface-steps";
 import {
+  StoreAnswerError,
   StoreIncompleteError,
   type StoreReader,
   StoreResponseError,
   StoreUnavailableError,
 } from "../../sources/store";
+import { type GradeFailure, gradeFailureSchema } from "./contract";
 import { experimentIdOf } from "./merges";
 import { scopedHourPieces } from "./scoped-hours";
 import { hourMs } from "./storage";
@@ -153,20 +155,79 @@ function decode(raw: unknown, project: string, piece: Piece): GradeFact {
   return row;
 }
 
-function safeGradeError(error: unknown): Error {
+const receiptPrefix = "grade-failure/v1:";
+const receiptSchema = z.strictObject({ reason: z.string().min(1), failure: gradeFailureSchema });
+
+function gradeFailure(reason: string, failure: GradeFailure): SurfacePreparationError {
+  return new SurfacePreparationError(
+    reason,
+    `${receiptPrefix}${JSON.stringify({ reason, failure })}`
+  );
+}
+
+/** Reads the scoped grade failure receipt, including the plain reasons kept by older writers. */
+export function gradeRefreshFailure(saved: string | null | undefined): {
+  reason: string | null;
+  failure?: GradeFailure;
+} {
+  if (!saved?.startsWith(receiptPrefix)) return { reason: saved ?? null };
+  try {
+    const parsed = receiptSchema.safeParse(JSON.parse(saved.slice(receiptPrefix.length)));
+    if (parsed.success) return parsed.data;
+  } catch {
+    return { reason: "the saved scoped grade failure could not be read" };
+  }
+  return { reason: "the saved scoped grade failure could not be read" };
+}
+
+function safeGradeError(error: unknown): SurfacePreparationError {
   const cause = error instanceof StoreUnavailableError ? error.cause : error;
-  if (cause instanceof StoreResponseError)
-    return new StoreResponseError(cause.status, cause.clickHouseCode);
-  if (cause instanceof Error && cause.name === "TimeoutError") return new StoreResponseError(504);
-  if (error instanceof StoreUnavailableError) return new StoreUnavailableError(undefined);
+  if (cause instanceof StoreResponseError) {
+    const { status: httpStatus, clickHouseCode } = cause;
+    const safeCode =
+      clickHouseCode !== undefined && Number.isSafeInteger(clickHouseCode)
+        ? clickHouseCode
+        : undefined;
+    const facts =
+      safeCode === undefined ? { httpStatus } : { httpStatus, clickHouseCode: safeCode };
+    const code = safeCode === undefined ? `HTTP ${httpStatus}` : `ClickHouse ${safeCode}`;
+    if (clickHouseCode === 46 || clickHouseCode === 60) {
+      const object = clickHouseCode === 46 ? "function" : "table";
+      return gradeFailure(`the scoped grade read could not find its ${object} (${code})`, {
+        kind: "missing_function",
+        ...facts,
+      });
+    }
+    if (
+      clickHouseCode === 159 ||
+      clickHouseCode === 209 ||
+      (clickHouseCode === undefined && (httpStatus === 408 || httpStatus === 504))
+    )
+      return gradeFailure(`the scoped grade read timed out (${code})`, {
+        kind: "timeout",
+        ...facts,
+      });
+    const why = clickHouseCode === 241 ? " because it ran out of memory" : "";
+    return gradeFailure(`the store refused the scoped grade read${why} (${code})`, {
+      kind: "refused",
+      ...facts,
+    });
+  }
+  if (cause instanceof DOMException && cause.name === "TimeoutError")
+    return gradeFailure("the scoped grade read timed out", { kind: "timeout" });
   if (
-    error instanceof StoreIncompleteError ||
-    error instanceof MalformedGradeAnswer ||
-    error instanceof SyntaxError ||
-    (error instanceof Error && error.message.startsWith("The activity store returned"))
+    cause instanceof StoreIncompleteError ||
+    cause instanceof StoreAnswerError ||
+    cause instanceof MalformedGradeAnswer
   )
-    return new MalformedGradeAnswer();
-  return new Error("The scoped grade read failed.");
+    return gradeFailure("the store returned a malformed scoped grade answer", {
+      kind: "corrupt_answer",
+    });
+  return new SurfacePreparationError(
+    error instanceof StoreUnavailableError
+      ? "the store did not answer the scoped grade read"
+      : "the scoped grade refresh failed"
+  );
 }
 
 async function readPiece(store: StoreReader, project: string, piece: Piece, signal: AbortSignal) {
@@ -199,6 +260,8 @@ async function readPiece(store: StoreReader, project: string, piece: Piece, sign
 export function gradesRefresh(store: StoreReader, project: string): RefreshStep {
   return {
     surface: gradesSurfaceOf(project),
+    timeoutReceipt: (reason) =>
+      gradeFailure(`the scoped grade refresh timed out: ${reason}`, { kind: "timeout" }),
     async prepare(cut, signal, { db }) {
       const ids = db
         .query<{ id: string }, []>(

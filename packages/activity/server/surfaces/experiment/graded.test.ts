@@ -1,5 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
+import { sourceAge } from "../../../web/src/surfaces/experiment/source-age";
 import { routeRunner } from "../../http";
 import {
   type Model,
@@ -8,13 +9,19 @@ import {
   type SurfaceStepContext,
   surfaceStepBudgetMs,
 } from "../../model";
-import { prepareSurfaces, writeSurfaces } from "../../model/surface-steps";
-import { type Params, type StoreReader, StoreResponseError } from "../../sources/store";
+import { prepareSurfaces, surfacePreparation, writeSurfaces } from "../../model/surface-steps";
+import {
+  createReader,
+  type Params,
+  type StoreReader,
+  StoreResponseError,
+} from "../../sources/store";
 import type { SurfaceDependencies } from "../../surface-modules";
-import type { Experiment } from "./contract";
+import { experimentSchema, type GradeFailure } from "./contract";
 import { gradesSurface, gradesSurfaceOf } from "./grades";
 import { migrations, refresh, routes } from "./index";
 import { withSettings } from "./settings.fixture";
+import { experimentSurface } from "./storage";
 
 const at = (iso: string) => Date.parse(iso);
 const hour = 3_600_000;
@@ -122,12 +129,13 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
       new AbortController().signal
     );
     const body = String(result.body);
-    const read = result.status === 200 ? (JSON.parse(body) as Experiment) : null;
+    const read = result.status === 200 ? experimentSchema.parse(JSON.parse(body)) : null;
     return {
       status: result.status,
       sessions: read?.total.sessions,
       graded: read?.graded,
       source: read?.sources.grades,
+      sources: read?.sources,
       notes: read?.notes,
       shown: legacyCommits.filter((commit) => body.includes(commit)),
     };
@@ -162,6 +170,7 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
         graded: unread?.graded,
         notes: unread?.notes,
         source: unread?.source,
+        sources: unread?.sources,
         shown: [],
       }))
     );
@@ -350,7 +359,12 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
       coversWindow: true,
     });
     expect(response.shown).toEqual([]);
-    expect(response.source).toEqual({ observedAt: new Date(observe).toISOString(), reason: null });
+    expect(response.source).toEqual({
+      observedAt: new Date(observe).toISOString(),
+      version: window.to,
+      publishedAt: window.to,
+      reason: null,
+    });
     expect(
       reads
         .filter(({ params }) => params.experiment_id === launch)
@@ -454,13 +468,13 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
     );
     const kept = await answer(model, launch, undefined, project);
     expect(kept.graded?.repositories).toEqual([]);
-    expect(kept.graded?.reason).toContain("HTTP 403");
+    expect(kept.source?.failure).toEqual({ kind: "refused", httpStatus: 403 });
     expect(JSON.stringify(kept)).not.toContain("private exception payload");
     expect(kept.source?.observedAt).toBe(covered.source?.observedAt as string);
 
     const otherProject = await answer(model, launch, undefined, "OTHER");
     expect(otherProject.source?.observedAt).toBeNull();
-    expect(otherProject.graded?.reason).not.toBe(kept.graded?.reason as string);
+    expect(otherProject.source?.failure).toBeUndefined();
   });
 
   test("reports an empty answer of the scoped function as unknown", async () => {
@@ -471,7 +485,10 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
     );
     const response = await answer(model, launch, undefined, project);
     expect(response.graded?.repositories).toEqual([]);
-    expect(response.graded?.reason).toContain("no measure");
+    expect(response.graded?.functionsAdded).toBeNull();
+    expect(response.graded?.pointsAdded).toBeNull();
+    expect(response.source?.failure).toBeUndefined();
+    expect(response.graded?.reason).toBeTruthy();
   });
 
   test("cannot use a shorter listing or a different measure to establish coverage", async () => {
@@ -564,28 +581,230 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
     );
     const response = await answer(model, launch, undefined, project);
     expect(response.graded?.repositories[0]?.grades.map(({ commit }) => commit)).toEqual(["kept"]);
-    expect(response.graded?.reason).toContain("malformed");
+    expect(response.source?.failure).toEqual({ kind: "corrupt_answer" });
     expect(response.source?.observedAt).toBe(new Date(observe).toISOString());
   });
 
+  const privateText = "private fixture payload";
+  const httpFailures: {
+    name: string;
+    status: number;
+    code?: number;
+    kind: GradeFailure["kind"];
+  }[] = [
+    { name: "provider code 46", status: 500, code: 46, kind: "missing_function" },
+    { name: "provider code 60", status: 500, code: 60, kind: "missing_function" },
+    { name: "HTTP 403", status: 403, kind: "refused" },
+    { name: "provider code 497", status: 403, code: 497, kind: "refused" },
+    { name: "provider code 159", status: 500, code: 159, kind: "timeout" },
+    { name: "provider code 209", status: 200, code: 209, kind: "timeout" },
+    { name: "HTTP 408", status: 408, kind: "timeout" },
+    { name: "HTTP 504", status: 504, kind: "timeout" },
+  ];
+
+  async function viaHttp(db: Database, reply: () => Response) {
+    using http = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: reply });
+    await publish(db, createReader({ TRANSCRIPT_STORE_URL: http.url.href }));
+  }
+
+  async function assertUnreadFailure(model: Model, failure: GradeFailure) {
+    const response = await answer(model, launch, undefined, project);
+    expect(response.status).toBe(200);
+    expect(response.source?.observedAt).toBeNull();
+    expect(response.source?.failure).toEqual(failure);
+    expect(response.graded).toMatchObject({
+      functionsAdded: null,
+      pointsAdded: null,
+      reason: response.source?.reason,
+    });
+    expect(response.source?.reason).toBeTruthy();
+    expect(JSON.stringify(response)).not.toContain(privateText);
+    const saved = surfacePreparation(model.db, gradesSurfaceOf(project));
+    expect(saved?.failedAt).toBe(observe);
+    expect(saved?.reason).not.toContain(privateText);
+  }
+
+  test.each(httpFailures)(
+    "propagates a typed scoped failure for $name",
+    async ({ status, code, kind }) => {
+      using model = routeModel();
+      await viaHttp(
+        model.db,
+        () =>
+          new Response(privateText, {
+            status,
+            headers: code === undefined ? {} : { "X-ClickHouse-Exception-Code": String(code) },
+          })
+      );
+      await assertUnreadFailure(model, {
+        kind,
+        httpStatus: status,
+        ...(code === undefined ? {} : { clickHouseCode: code }),
+      });
+    }
+  );
+
   test.each([
-    [new StoreResponseError(500, 46, "private exception payload"), "does not hold"],
-    [new StoreResponseError(500, 60, "private exception payload"), "does not hold"],
-    [new StoreResponseError(403, 497, "private exception payload"), "refused"],
-    [new StoreResponseError(500, 159, "private exception payload"), "timed out"],
-    [new SyntaxError("private exception payload"), "malformed"],
-  ])("explains an unread scoped source as %s", async (error, reason) => {
+    { name: "invalid JSON", body: privateText, count: 1 },
+    { name: "invalid UTF-8", body: new Uint8Array([255]), count: 1 },
+    { name: "short answer", body: "", count: 1 },
+    { name: "successful status with no body", body: null, count: 1, status: 204 },
+  ])("propagates a typed scoped failure for $name", async ({ body, count, status }) => {
     using model = routeModel();
+    await viaHttp(
+      model.db,
+      () =>
+        new Response(body, {
+          status,
+          headers: { "X-ClickHouse-Summary": JSON.stringify({ result_rows: count }) },
+        })
+    );
+    await assertUnreadFailure(model, { kind: "corrupt_answer" });
+  });
+
+  test("propagates a typed scoped failure when the preparation budget expires", async () => {
+    using model = routeModel();
+    const stalls: StoreReader = async function* (_sql, _params, _decode, signal) {
+      signal.throwIfAborted();
+      const { promise, resolve } = Promise.withResolvers<void>();
+      signal.addEventListener("abort", () => resolve(), { once: true });
+      await promise;
+      signal.throwIfAborted();
+    };
+    await publish(model.db, stalls, "g", observe, 5);
+    await assertUnreadFailure(model, { kind: "timeout" });
+  });
+
+  test("a legacy grade failure reason remains readable without a typed failure", async () => {
+    using model = routeModel();
+    const reason = "its refresh failed: the store refused the read (HTTP 403)";
+    prepared(model.db, gradesSurfaceOf(project), null, reason);
+    const response = await answer(model, launch, undefined, project);
+    expect(response.source).toMatchObject({ observedAt: null, reason });
+    expect(response.source?.failure).toBeUndefined();
+  });
+
+  test("a corrupt saved grade failure does not expose its payload as an explanation", async () => {
+    using model = routeModel();
+    prepared(
+      model.db,
+      gradesSurfaceOf(project),
+      null,
+      `grade-failure/v1:${JSON.stringify({ failure: { kind: "unknown" }, reason: privateText })}`
+    );
+    const response = await answer(model, launch, undefined, project);
+    expect(response.status).toBe(200);
+    expect(response.source?.failure).toBeUndefined();
+    expect(response.source?.reason).toBeTruthy();
+    expect(JSON.stringify(response)).not.toContain(privateText);
+  });
+
+  test("grades age from the newest applicable listing through rereads and a failed observation", async () => {
+    using model = routeModel();
+    prepared(model.db, experimentSurface, "g");
+    model.db.run("UPDATE surface_preparations SET observed_at = ? WHERE surface = ?", [
+      day.to - hour,
+      experimentSurface,
+    ]);
+    const publication = "2026-12-26T22:00:00.000Z";
+    const sameListing = standIn((params) =>
+      Number(params.since) < day.from
+        ? [
+            coverage({ listed_at: observe - hour, covered_until: day.from }),
+            grade("before", day.from - hour, 7, 2),
+          ]
+        : [
+            coverage({ listed_at: day.to - 4 * hour }),
+            coverage({ listed_at: at(publication) }),
+            grade("at-start", day.from, 20, 5),
+          ]
+    );
+    await publish(model.db, sameListing);
+    const first = await answer(model, launch, undefined, project);
+    await publish(model.db, sameListing, "g2", observe + hour);
+    const reread = await answer(model, launch, undefined, project);
     await publish(
       model.db,
       standIn(() => {
-        throw error;
-      })
+        throw new StoreResponseError(403, undefined, privateText);
+      }),
+      "g3",
+      observe + 2 * hour
+    );
+    const held = await answer(model, launch, undefined, project);
+    expect([first.status, reread.status, held.status]).toEqual([200, 200, 200]);
+    expect([first, reread, held].map(({ source }) => source?.observedAt)).toEqual([
+      "2026-12-27T02:00:00.000Z",
+      "2026-12-27T03:00:00.000Z",
+      "2026-12-27T03:00:00.000Z",
+    ]);
+    if (!first.sources) throw new Error("Expected a native Experiment receipt.");
+    for (const response of [first, reread, held]) {
+      expect(response.source).toMatchObject({ publishedAt: publication, version: publication });
+      expect(response.graded).toMatchObject({
+        functionsAdded: 13,
+        pointsAdded: 3,
+        coversWindow: true,
+      });
+      const { sources } = response;
+      if (!sources) throw new Error("Expected a native Experiment receipt.");
+      const now = at("2026-12-27T04:30:00.000Z");
+      expect(sourceAge(sources.grades, 600, now, "Grades")).toMatch(/\b390\b/);
+      expect(sourceAge(sources.sessions, 600, now, "Sessions")).toMatch(/\b270\b/);
+      expect(sourceAge(sources.calls, 600, now, "Calls")).toMatch(/\b330\b/);
+      expect(sources.merges).toEqual(first.sources.merges);
+    }
+    expect(held.source?.failure).toEqual({ kind: "refused", httpStatus: 403 });
+    const saved = surfacePreparation(model.db, gradesSurfaceOf(project));
+    expect(saved).toMatchObject({
+      generation: "g2",
+      observedAt: observe + hour,
+      failedAt: observe + 2 * hour,
+    });
+    await publish(model.db, sameListing, "g4", observe + 3 * hour);
+    const recovered = await answer(model, launch, undefined, project);
+    expect(recovered.source).toEqual({
+      observedAt: "2026-12-27T05:00:00.000Z",
+      publishedAt: publication,
+      version: publication,
+      reason: null,
+    });
+    expect(surfacePreparation(model.db, gradesSurfaceOf(project))?.failedAt).toBeNull();
+  });
+
+  test("a kept grade listing without a listing timestamp has unknown publication age", async () => {
+    using model = routeModel();
+    await publish(
+      model.db,
+      standIn(() => [coverage({ listed_at: null })])
     );
     const response = await answer(model, launch, undefined, project);
-    expect(response.graded?.reason).toContain(reason);
-    expect(response.source?.observedAt).toBeNull();
-    expect(JSON.stringify(response)).not.toContain("private exception payload");
+    expect(response.graded).toMatchObject({ functionsAdded: 0, pointsAdded: 0 });
+    expect(response.source).toMatchObject({
+      observedAt: "2026-12-27T02:00:00.000Z",
+      publishedAt: null,
+      version: null,
+    });
+    expect(response.source?.reason).toBeTruthy();
+  });
+
+  test("a short grade listing has its own publication age even when changes are unknown", async () => {
+    using model = routeModel();
+    await publish(
+      model.db,
+      standIn(() => [
+        coverage({ covered_until: day.to - hour, listed_at: day.to - 2 * hour }),
+        coverage({ covered_from: day.to, covered_until: day.to + hour, listed_at: day.to }),
+      ])
+    );
+    const response = await answer(model, launch, undefined, project);
+    expect(response.status).toBe(200);
+    expect(response.graded).toMatchObject({ functionsAdded: null, pointsAdded: null });
+    expect(response.source).toMatchObject({
+      observedAt: "2026-12-27T02:00:00.000Z",
+      publishedAt: "2026-12-26T22:00:00.000Z",
+      version: "2026-12-26T22:00:00.000Z",
+    });
   });
 });
 
