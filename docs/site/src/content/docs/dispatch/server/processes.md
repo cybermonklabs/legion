@@ -154,6 +154,7 @@ Closing the backend connection first can race the balancer's next request and pr
 
 Set `preStopSeconds` long enough for endpoint removal to reach the proxies and load balancers before SIGTERM stops new connections.
 The kubelet runs the hook before sending SIGTERM, but spends both the hook and the server's `stopGrace` inside `terminationGracePeriodSeconds`, so raise that grace period when raising the wait.
+The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/infra/docs/gcp-dispatch-inputs.md) define these controls.
 
 ### Two builds at once
 

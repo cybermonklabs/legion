@@ -24,6 +24,12 @@ exports_files(
 
 # keep
 exports_files(
+    ["docs/gcp-dispatch-inputs.md"],
+    visibility = ["//packages/envoy/infra/gcp:__pkg__"],
+)
+
+# keep
+exports_files(
     [
         "go.mod",
         "go.sum",
