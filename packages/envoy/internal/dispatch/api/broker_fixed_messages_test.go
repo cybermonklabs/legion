@@ -220,7 +220,7 @@ func TestAnUnansweredBrokerLogsItsSafeCauseAndOperation(t *testing.T) {
 			t.Fatalf("unanswered broker = %d %s, want a safe 503", response.Code, response.Body)
 		}
 		code, _ := refusalOf(t, response)
-		requireOwnConversionLog(t, logs.Records(), canary, "dispatch: the secrets broker did not answer", code, "GET /api/broker-probe")
+		requireOwnConversionLog(t, logs.Records(), canary, "dispatch: the secrets broker did not answer", code, http.StatusServiceUnavailable, "GET /api/broker-probe")
 	}
 }
 
@@ -228,8 +228,11 @@ func TestAnUnreadableBrokerAccountTokenLogsItsSafeCauseAndOperation(t *testing.T
 	t.Parallel()
 	canary := plantedCanary()
 	failure := &cipher.AccountTokenError{Setting: "DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", Path: canary, Err: errors.New(canary)}
-	if !strings.Contains(failure.Error(), canary) {
-		t.Fatal("the account-token error holds no canary")
+	if failure.Path != canary || !strings.Contains(errors.Unwrap(failure).Error(), canary) {
+		t.Fatal("the typed account-token error holds no canary")
+	}
+	if strings.Contains(failure.Error(), canary) {
+		t.Fatal("the account-token error exposes its path or cause")
 	}
 	for _, version := range []apiVersion{apiV1, apiV2} {
 		logs := new(logtest.Recorder)
@@ -240,11 +243,11 @@ func TestAnUnreadableBrokerAccountTokenLogsItsSafeCauseAndOperation(t *testing.T
 		if response.Code != http.StatusInternalServerError || strings.Contains(response.Body.String(), canary) {
 			t.Fatalf("account-token failure = %d %s, want a safe 500", response.Code, response.Body)
 		}
-		requireOwnConversionLog(t, logs.Records(), canary, "dispatch: cannot read its ServiceAccount token for the secrets broker", "AGENT_SECRETS_ACCOUNT_TOKEN_UNREADABLE", "GET /api/broker-probe")
+		requireOwnConversionLog(t, logs.Records(), canary, "dispatch: cannot read its ServiceAccount token for the secrets broker", "AGENT_SECRETS_ACCOUNT_TOKEN_UNREADABLE", http.StatusInternalServerError, "GET /api/broker-probe")
 	}
 }
 
-func requireOwnConversionLog(t *testing.T, records []slog.Record, canary, message, code, operation string) {
+func requireOwnConversionLog(t *testing.T, records []slog.Record, canary, message, code string, status int, operation string) {
 	t.Helper()
 	found := 0
 	for _, record := range records {
@@ -259,8 +262,8 @@ func requireOwnConversionLog(t *testing.T, records []slog.Record, canary, messag
 		if _, present := fields["operation"]; !present {
 			t.Error("the conversion log omits its operation field")
 		}
-		if fields["code"] != code || fields["operation"] != operation || fields["error_types"] == "" || fields["site"] == "" {
-			t.Errorf("conversion fields = %v, want %s, %s and safe error fields", fields, code, operation)
+		if fields["code"] != code || fields["status"] != fmt.Sprint(status) || fields["operation"] != operation || fields["error_types"] == "" || fields["site"] == "" {
+			t.Errorf("conversion fields = %v, want %s, %d, %s and safe error fields", fields, code, status, operation)
 		}
 	}
 	if found != 1 {

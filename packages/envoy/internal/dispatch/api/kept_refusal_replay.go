@@ -200,43 +200,34 @@ func replayedDeclaredBrokerRefusal(status int, name, text string) (apicode.Code,
 	return code, message, declared
 }
 
-func (route apiRoute) relaysBroker() bool {
-	if slices.Contains(route.Refusals, brokerUnconfiguredRefusal) {
-		return true
-	}
-	return route.Version == apiV1 && slices.Contains(brokerRouteSuccessors, route.Successor.Method+" "+route.Successor.Pattern)
+func (s *server) keepsOwnRefusals(route apiRoute) bool {
+	return route.refusalForm() == apirefusal.V2Problem || s.brokerRoutes[route.Method+" "+route.Pattern]
 }
 
-var brokerRouteSuccessors = []string{
-	"GET /credential-grants", "DELETE /credential-grants/{id}",
-	"GET /credential-requests", "PUT /credential-requests/{id}/state",
-	"POST /machine-login-lookups", "GET /machine-logins", "DELETE /machine-logins/{id}",
-	"GET /me/signins", "DELETE /me/signins/{id}",
-}
-
-func (route apiRoute) keepsOwnRefusals() bool {
-	return route.refusalForm() == apirefusal.V2Problem || route.relaysBroker()
-}
-
-func (s *server) mountBrokerReplays(routes []apiRoute) {
+func (s *server) mountBrokerReplays(routes []apiRoute) map[string]bool {
 	declared := map[string][]apicode.Code{}
+	brokerRoutes := make(map[string]bool)
 	for _, route := range routes {
-		if route.Version == apiV2 && route.relaysBroker() {
+		if route.Version == apiV2 && slices.Contains(route.Refusals, brokerUnconfiguredRefusal) {
 			declared[route.Method+" "+strings.TrimPrefix(route.Pattern, versionPrefix(apiV2))] =
 				routeOwnRefusalCodes(mountedPolicy(route), routeFactsOf(route, false))
+			brokerRoutes[route.Method+" "+route.Pattern] = true
 		}
 	}
 	for index := range routes {
 		route := &routes[index]
-		if !route.relaysBroker() {
+		successorCodes, successorRelays := declared[route.Successor.Method+" "+route.Successor.Pattern]
+		if !brokerRoutes[route.Method+" "+route.Pattern] && !(route.Version == apiV1 && successorRelays) {
 			continue
 		}
+		brokerRoutes[route.Method+" "+route.Pattern] = true
 		codes := operationCodes(mountedPolicy(*route), routeFactsOf(*route, false))
 		if route.Version == apiV1 {
-			codes = append(codes, declared[route.Successor.Method+" "+route.Successor.Pattern]...)
+			codes = append(codes, successorCodes...)
 		}
 		route.Replay = s.brokerReplay(codes, route.Replay)
 	}
+	return brokerRoutes
 }
 
 func (s *server) brokerReplay(codes []apicode.Code, recover keyedReplay) keyedReplay {

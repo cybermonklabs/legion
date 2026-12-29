@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -17,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/podview"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -273,22 +275,32 @@ func TestAgentReadsShowFreshUnprojectedPodSessionsToTheirOwner(t *testing.T) {
 
 func TestAgentPodsRefusesWithoutLeakingTheUpstreamBody(t *testing.T) {
 	t.Parallel()
-	const marker = "UPSTREAM_PRIVATE_POD_MARKER"
-	upstream := agentPodTestServer(t, `{"status":"error","error":"`+marker+`"}`)
+	canary := plantedCanary()
+	upstream := agentPodTestServer(t, `{"status":"error","error":"`+canary+`"}`)
 	reader := podview.New(t.Context(), podview.Config{
 		Project: "example-project", Locations: []podview.Location{{Cluster: "example-cluster", Namespace: "example-sessions"}},
 		MonitoringAPI: upstream.URL,
 	}, upstream.Client(), time.Now, nil)
-	handler := podsHandler(t, podsListener(t), reader)
+	if _, err := reader.Bindings(t.Context()); err == nil || !strings.Contains(err.Error(), canary) {
+		t.Fatal("the binding reader's error does not carry the canary")
+	}
+	logs := new(logtest.Recorder)
+	handler, _, _ := newTestServer(t, testServerOptions{
+		envoyURL: podsListener(t), podView: reader, logger: slog.New(logs),
+	})
 	for _, prefix := range []string{"/api/v1", "/api/v2"} {
-		response := dispatchRequest(t, handler, http.MethodGet, prefix+"/agents/pods?id=pod", nil, "alice")
+		before := len(logs.Records())
+		path := prefix + "/agents/pods"
+		response := dispatchRequest(t, handler, http.MethodGet, path+"?id=pod", nil, "alice")
 		code, text := refusalOf(t, response)
 		if response.Code != http.StatusServiceUnavailable || code != apicode.PodViewUnavailable.Name() {
 			t.Fatalf("%s: got %d %s, want 503 POD_VIEW_UNAVAILABLE", prefix, response.Code, code)
 		}
-		if strings.Contains(text, marker) {
-			t.Errorf("%s: upstream marker reached the refusal: %q", prefix, text)
+		if text != podSeriesUnavailable || strings.Contains(response.Body.String(), canary) {
+			t.Errorf("%s: refusal = %s, want the fixed pod-series message without the canary", prefix, response.Body)
 		}
+		requireOwnConversionLog(t, logs.Records()[before:], canary, "dispatch: cannot read the recorded pod bindings",
+			apicode.PodViewUnavailable.Name(), http.StatusServiceUnavailable, "GET "+path)
 	}
 }
 

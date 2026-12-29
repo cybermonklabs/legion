@@ -1542,7 +1542,8 @@ func registerWith(mux RouteMux, lifetime context.Context, deps Deps, registries 
 	if deps.TestHooksEnabled && deps.Store != nil {
 		s.testHooks = startTestHookFanout(s, lifetime)
 	}
-	routes := s.routes()
+	routes, brokerRoutes := s.routesWithBrokerReplays()
+	s.brokerRoutes = brokerRoutes
 	s.resultsRefusal = resultsOnlyRefusal(routes)
 	s.deploysRefusal = deploysOnlyRefusal(routes)
 	s.approveRefusal = approveOnlyRefusalFor(routes)

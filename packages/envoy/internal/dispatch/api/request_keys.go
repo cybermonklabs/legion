@@ -1473,7 +1473,7 @@ func (s *server) settleRequestKey(
 		if artifactID, version := accesslog.FilePickerUpload(r.Context()); artifactID != "" && version > 0 {
 			headers[storedFilePickerUpload] = []string{artifactID, strconv.Itoa(version)}
 		}
-		if route, mounted := mountedRoute(r.Context()); status/100 != 2 && mounted && route.keepsOwnRefusals() {
+		if route, mounted := mountedRoute(r.Context()); status/100 != 2 && mounted && s.keepsOwnRefusals(*route) {
 			headers[storedOwnRefusal] = []string{}
 		}
 	}

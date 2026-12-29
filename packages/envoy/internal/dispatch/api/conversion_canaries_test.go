@@ -40,7 +40,7 @@ func TestPodSeriesFailureKeepsItsCanaryOutOfBothVersionsAndTheServerLog(t *testi
 			message != "the pods' series could not be read from Cloud Monitoring" || strings.Contains(response.Body.String(), canary) {
 			t.Fatalf("GET %s = %d %s, want the safe telemetry refusal", path, response.Code, response.Body)
 		}
-		requireOwnConversionLog(t, logs.Records()[before:], canary, "dispatch: cannot read the bound pods' series", code, "GET "+path)
+		requireOwnConversionLog(t, logs.Records()[before:], canary, "dispatch: cannot read the bound pods' series", code, http.StatusServiceUnavailable, "GET "+path)
 	}
 }
 
@@ -64,7 +64,7 @@ func TestBrokerVerificationFailureKeepsItsCanaryOutOfBothVersionsAndTheServerLog
 			message != "the secrets broker cannot be reached; try again in a minute" || strings.Contains(response.Body.String(), canary) {
 			t.Fatalf("v%d broker verification refusal = %d %s, want the safe 503", version, response.Code, response.Body)
 		}
-		requireOwnConversionLog(t, logs.Records(), canary, "dispatch: the secrets broker could not be reached to check an access token", code, "GET /api/broker-probe")
+		requireOwnConversionLog(t, logs.Records(), canary, "dispatch: the secrets broker could not be reached to check an access token", code, http.StatusServiceUnavailable, "GET /api/broker-probe")
 	}
 }
 
@@ -85,5 +85,5 @@ func TestSocketBrokerCheckKeepsItsCanaryOutOfTheAnswerAndTheServerLog(t *testing
 		message != "the secrets broker cannot be reached; try again in a minute" || strings.Contains(response.Body.String(), canary) {
 		t.Fatalf("socket check refusal = %d %s, want the safe 503", response.Code, response.Body)
 	}
-	requireOwnConversionLog(t, logs.Records(), canary, "dispatch: the secrets broker could not be reached to check an access token", code, "")
+	requireOwnConversionLog(t, logs.Records(), canary, "dispatch: the secrets broker could not be reached to check an access token", code, http.StatusServiceUnavailable, "")
 }
