@@ -242,11 +242,17 @@ export default function ConversationTreeTab({
     requestAnimationFrame(() => focusRow(target, true));
   }, [focusRow, target, tree.rows, visible]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (answering === null) return;
     const row = tree.rows.get(answering);
-    if (row === undefined || !isOpenQuestion(row)) setAnswering(null);
-  }, [answering, tree.rows]);
+    if (row !== undefined && isOpenQuestion(row)) return;
+    setAnswering(null);
+    const lost = document.activeElement === null || document.activeElement === document.body;
+    if (row === undefined || !lost) return;
+    const id = tree.rows.has(answerRowId(row.id)) ? answerRowId(row.id) : row.id;
+    setSelected(id);
+    focusRow(id, false);
+  }, [answering, focusRow, tree.rows]);
 
   const anchor = useRef<{ id: string; top: number } | undefined>(undefined);
   const room = useRef<HTMLDivElement>(null);

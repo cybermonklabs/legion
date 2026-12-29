@@ -34,12 +34,34 @@ export function QuestionOptions({
         : [label];
       return { ...current, other: false, selected };
     });
-  const keyDown = (event: KeyboardEvent<HTMLLIElement>, label: string) => {
-    if (event.key !== "Enter" && event.key !== " ") return;
+  const keyDown = (event: KeyboardEvent<HTMLLIElement>, index: number) => {
+    const step =
+      event.key === "ArrowDown" || event.key === "ArrowRight"
+        ? 1
+        : event.key === "ArrowUp" || event.key === "ArrowLeft"
+          ? -1
+          : 0;
+    const label = options[index]?.label;
+    if (label === undefined) return;
+    if (step === 0) {
+      if (event.key !== "Enter" && event.key !== " ") return;
+      event.preventDefault();
+      event.stopPropagation();
+      choose(label);
+      return;
+    }
     event.preventDefault();
     event.stopPropagation();
-    choose(label);
+    const next = (index + step + options.length) % options.length;
+    const target = event.currentTarget.parentElement?.children.item(next);
+    if (target instanceof HTMLElement) target.focus();
+    const nextLabel = options[next]?.label;
+    if (!ask.multiple && nextLabel !== undefined) choose(nextLabel);
   };
+  const stop = Math.max(
+    0,
+    options.findIndex((option) => chosen.has(option.label))
+  );
   return (
     <ul
       className="mt-1 text-sm text-page-muted"
@@ -48,7 +70,7 @@ export function QuestionOptions({
         ? { "aria-label": ask.question, role: ask.multiple ? "group" : "radiogroup" }
         : {})}
     >
-      {options.map((option) => {
+      {options.map((option, index) => {
         const picked = chosen.has(option.label);
         return (
           <li
@@ -62,9 +84,9 @@ export function QuestionOptions({
                     event.stopPropagation();
                     choose(option.label);
                   },
-                  onKeyDown: (event: KeyboardEvent<HTMLLIElement>) => keyDown(event, option.label),
+                  onKeyDown: (event: KeyboardEvent<HTMLLIElement>) => keyDown(event, index),
                   role: ask.multiple ? "checkbox" : "radio",
-                  tabIndex: 0,
+                  tabIndex: ask.multiple || index === stop ? 0 : -1,
                 }
               : pickable
                 ? { [OPTION_PICK]: option.label }

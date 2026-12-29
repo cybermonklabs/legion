@@ -200,19 +200,23 @@ test("rejecting a requirement takes the checks that serve only it, and leaves a 
   expect(checksServingOnly(r1Rejected, R3)).toEqual([C2]);
 });
 
-test("the map lists each root, the rows that hold requirements, and marks what waits only for a reader who may settle", () => {
+test("the map lists each root, the rows that hold requirements, and marks what waits: an open question for any reader, a proposal only for a reader who may settle", () => {
   const tree = assembleTree(sampleNodes());
   const settling = treeMap(tree, true);
   expect(settling.map((entry) => [entry.id, entry.sub, entry.requirements, entry.waiting])).toEqual(
     [
       [Q1, false, 2, true],
       [ANSWER, true, 2, true],
-      [rowIdOf("ask", IDS.q2), false, 0, false],
+      [rowIdOf("ask", IDS.q2), false, 0, true],
       [POST, false, 1, true],
       [rowIdOf("constraint", IDS.constraint), false, 0, false],
     ]
   );
-  expect(treeMap(tree, false).some((entry) => entry.waiting)).toBe(false);
+  expect(
+    treeMap(tree, false)
+      .filter((entry) => entry.waiting)
+      .map((entry) => entry.id)
+  ).toEqual([rowIdOf("ask", IDS.q2)]);
 });
 
 test("the map marks a row as waiting while a proposal anywhere under it waits, also under a rejected requirement", () => {
@@ -223,6 +227,20 @@ test("the map marks a row as waiting while a proposal anywhere under it waits, a
   expect(tree.rows.get(C1)).toMatchObject({ parent: R1, state: "proposed" });
   const answer = treeMap(tree, true).find((entry) => entry.id === ANSWER);
   expect(answer).toMatchObject({ requirements: 1, waiting: true });
+});
+
+test("the map marks a branch whose only waiting row is an open question under it", () => {
+  let nodes = sampleNodes();
+  for (const id of [IDS.r1, IDS.r2, IDS.r3, IDS.c1, IDS.c2]) {
+    nodes = withState(nodes, id, { state: "settled" });
+  }
+  const settled = treeMap(assembleTree(nodes), true);
+  expect(settled.find((entry) => entry.id === ANSWER)?.waiting).toBe(false);
+  const under = nodes.find((node) => node.id === IDS.r1)?.parent;
+  if (under == null) throw new Error("the sample's requirement stands under nothing");
+  const map = treeMap(assembleTree(withState(nodes, IDS.q2, { parent: under })), true);
+  expect(map.find((entry) => entry.id === Q1)?.waiting).toBe(true);
+  expect(map.find((entry) => entry.id === ANSWER)?.waiting).toBe(true);
 });
 
 test("nothing is folded unless the reader folds it, and a folded row hides its whole branch", () => {

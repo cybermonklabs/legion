@@ -270,7 +270,7 @@ export function treeMap(tree: AssembledTree, maySettle: boolean): readonly MapEn
       person: top.person,
       requirements: all.filter((row) => row.kind === "requirement" && !isRemoved(row.state)).length,
       sub: false,
-      waiting: all.some((row) => rowWaits(row, maySettle)),
+      waiting: all.some((row) => waitsOnReader(row, maySettle)),
       words: firstLine(top.text || top.chosen.join(", ")),
     });
     for (const row of all) {
@@ -286,7 +286,9 @@ export function treeMap(tree: AssembledTree, maySettle: boolean): readonly MapEn
         person: row.person,
         requirements,
         sub: true,
-        waiting: subtree(tree, row.id).some((each) => each !== row && rowWaits(each, maySettle)),
+        waiting: subtree(tree, row.id).some(
+          (each) => each !== row && waitsOnReader(each, maySettle)
+        ),
         words: firstLine(row.text || row.chosen.join(", "), 60),
       });
     }

@@ -337,6 +337,46 @@ test("an undo refused as NODE_CHANGED says it was not undone", async () => {
   });
 });
 
+test("keys alone choose an option: Shift+Tab from the answer field reaches the first option, and the arrows move between the options without leaving the question", async () => {
+  const given = server();
+  const three = ["The first way", "The second way", "The third way"];
+  given.asks = sampleAsks(given.page.nodes).map((ask) =>
+    ask.id === IDS.q2 ? { ...ask, options: three.map((label) => ({ label })) } : ask
+  );
+  await withTree(given, async ({ row, user }) => {
+    const q2 = row(`ask/${IDS.q2}`);
+    await waitFor(() => expect(q2.querySelectorAll("[data-tree-options] li")).toHaveLength(3));
+    await user.click(
+      within(q2).getByText(given.page.nodes.find((n) => n.id === IDS.q2)?.text ?? "")
+    );
+    await waitFor(() => expect(q2.getAttribute("aria-selected")).toBe("true"));
+    await user.keyboard("{Enter}");
+    const field = await waitFor(() => {
+      const found = q2.querySelector<HTMLElement>("[data-ask-answer]");
+      if (found === null) throw new Error("Enter opened no answer field");
+      return found;
+    });
+    await waitFor(() => expect(document.activeElement).toBe(field));
+    const radio = (name: string) => within(q2).getByRole("radio", { name });
+    await user.keyboard("{Shift>}{Tab}{/Shift}");
+    expect(document.activeElement).toBe(radio("The first way"));
+    await user.keyboard("{ArrowDown}");
+    expect(document.activeElement).toBe(radio("The second way"));
+    expect(radio("The second way").getAttribute("aria-checked")).toBe("true");
+    await user.keyboard("{ArrowDown}{ArrowDown}");
+    expect(document.activeElement).toBe(radio("The first way"));
+    expect(radio("The first way").getAttribute("aria-checked")).toBe("true");
+    await user.keyboard("{ArrowUp}");
+    expect(document.activeElement).toBe(radio("The third way"));
+    await user.keyboard("{ArrowDown}");
+    expect(radio("The first way").getAttribute("aria-checked")).toBe("true");
+    expect(q2.getAttribute("aria-selected")).toBe("true");
+    expect(
+      [...q2.querySelectorAll("[role=radio]")].map((each) => each.getAttribute("tabindex"))
+    ).toEqual(["0", "-1", "-1"]);
+  });
+});
+
 test("a read again keeps the selection, the folds, the open field with its words, and the focus", async () => {
   const given = server();
   await withTree(given, async ({ client, row, user }) => {
