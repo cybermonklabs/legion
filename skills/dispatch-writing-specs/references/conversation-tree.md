@@ -46,12 +46,12 @@ Give `--revision` as your last read or write printed it; on 409 `NODE_CHANGED`, 
    When a post's outcome rests on questions you ask under it, propose no requirement that sums it up beside them.
    When a later answer makes an accepted requirement wrong or out of date, change its text and each of its checks that the change makes wrong, and write one line under it that says what changed and that it waits for the person again.
 
-5. **Propose its checks once the person accepts it.** Propose one check at a time: in `--text` what it shows, in `--run` the command or the named tests that run it, which may be tests not written yet, in `--surface` where it looks (`browser`, `cli` or `api`), and in `--negative-control` the fault that must make it fail. Give `--when` only for a check that need not pass before merge.
+5. **Propose its checks once the person accepts it.** Propose one check at a time: in `--text` what it shows, in `--run` the command or the named tests that run it, even tests not yet written, in `--surface` where it looks (`browser`, `cli` or `api`), and in `--negative-control` (Fails when) a fault that, traced through the check, makes it fail. Give `--when` only for a check that need not pass before merge.
    When one pull-request CI job runs the check, name that job in `--ci-check` in place of `--run`, never `ci-ok`.
    For each requirement, propose its next check once the person accepts or edits the one before; after a rejection, follow step 6.
-   Its checks are enough when every outcome and limit it states has a check that would fail without it; propose no more.
+   Its checks are enough when each outcome and limit it states has a check that fails without it; propose no more.
 
-6. **Take up a rejection.** Wait for the reason the person writes under the rejected node, and read it.
+6. **Take up a rejection.** Wait for the person's reason under the rejected node.
    Propose a corrected requirement or check under the reason, or ask there.
    When the person reopens an accepted node with no reason under it, write nothing under it: it waits for them again.
    If it still waits once all else is accepted, ask under it what must change.
@@ -65,13 +65,13 @@ Give `--revision` as your last read or write printed it; on 409 `NODE_CHANGED`, 
 
 ## When the conversation is done
 
-Write no `verification.md` and no `:::requirement` or `:::check` block: the Spec and Verification views draw them from the tree.
+Write no `verification.md` and no `:::requirement` or `:::check` block: the views draw them from the tree.
 Once each requirement is accepted and has its accepted checks, and none of your questions is open:
 
 1. Have one fresh subagent read the Spec and Verification views, or the same nodes in `dispatch read --issue KEY --view conversation`, for gaps and contradictions.
    Drop each finding that the tree shows false or that the person's answer already decides.
    Take each other finding to the person in the tree: a question when they must choose, else a proposal, never a report.
-   When one shows that an accepted check would pass under its `--negative-control`, or no longer fits its requirement, change its words and that field, and write the line of step 4 under it.
+   When one shows that an accepted check would pass under its `--negative-control`, or no longer fits its requirement, change its words and that field, one check at a time, and write the line of step 4 under it.
    Go on below once the condition above holds again.
 2. Put one line in the issue's `spec.md` that links to the issue's Spec view, `<Dispatch base URL>/issues/KEY/spec`. Put no other text in `spec.md`.
 3. Request one approval: `dispatch request-approval --issue KEY --summary S`. In S, give the number of requirements and checks, and the link to the Spec view.
