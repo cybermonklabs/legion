@@ -213,9 +213,9 @@ done
 echo "scanned $#"
 '
 
-# A missing data directory can be recreated after a cut reset. When cd fails, verify
-# absence by listing the parent without traversing its entries. The dot confirms find
-# read the parent path, and a failed listing or any match leaves the holder unknown.
+# A missing data directory can be recreated after a cut reset. Look up the entry
+# directly so a searchable parent need not be listable. Only find's exact
+# missing-entry diagnostic establishes absence.
 target_absent() (
 	case $1 in
 	*/*) parent=${1%/*} ;;
@@ -224,13 +224,8 @@ target_absent() (
 	leaf=${1##*/}
 	case $leaf in "" | . | ..) exit 1 ;; esac
 	CDPATH='' cd "${parent:-/}" 2> /dev/null || exit 1
-	escaped=$(
-		sed 's/[][\\*?]/\\&/g' << EOF && echo .
-$leaf
-EOF
-	) || exit 1
-	entries=$(find . -maxdepth 1 -name . -printf . -o -name "${escaped%??}" -printf x 2> /dev/null) || exit 1
-	[ "$entries" = . ]
+	diagnostic=$(LC_ALL=C find "./$leaf" -maxdepth 0 -print 2>&1) && exit 1
+	[ "$?" -eq 1 ] && [ "$diagnostic" = "find: './$leaf': No such file or directory" ]
 )
 
 # A process works in $1 when its cwd, read through /proc, is $1. find reads the /proc/<pid>/cwd
