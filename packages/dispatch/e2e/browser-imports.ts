@@ -758,7 +758,8 @@ export interface ClosureIndex {
   readonly modules: Readonly<Record<string, IndexEntry>>;
 }
 
-export type Sources = Readonly<Record<string, readonly [mode: number, content: string]>>;
+// A by-path read that is a directory has no content: reading or copying it fails as on main.
+export type Sources = Readonly<Record<string, readonly [mode: number, content: string | null]>>;
 
 export interface IndexRequest {
   readonly directory: string;
@@ -777,12 +778,7 @@ export function writeIndex(request: IndexRequest, root: string): void {
     const name = relative(root, path);
     if (!texts.has(name)) {
       const file = request.files[name];
-      texts.set(
-        name,
-        file === undefined || statSync(join(root, file)).isDirectory()
-          ? undefined
-          : readFileSync(join(root, file), "utf8")
-      );
+      texts.set(name, file === undefined ? undefined : readFileSync(join(root, file), "utf8"));
     }
     return texts.get(name);
   };
@@ -822,12 +818,14 @@ export function writeIndex(request: IndexRequest, root: string): void {
     modules,
   };
   writeFileSync(join(root, request.index), JSON.stringify(index));
-  const sources: Record<string, readonly [number, string]> = {};
+  const sources: Record<string, readonly [number, string | null]> = {};
   for (const [name, file] of Object.entries(request.files)) {
     const path = join(root, file);
     const stat = statSync(path);
-    if (stat.isDirectory()) continue;
-    sources[name] = [stat.mode & 0o7777, readFileSync(path).toString("base64")];
+    sources[name] = [
+      stat.mode & 0o7777,
+      stat.isDirectory() ? null : readFileSync(path).toString("base64"),
+    ];
   }
   writeFileSync(join(root, request.sources), JSON.stringify(sources));
 }
@@ -853,11 +851,13 @@ export function writeGroup(request: GroupRequest, root: string): void {
     const name = relative(root, path);
     if (!texts.has(name)) {
       const shared = sources[name];
+      if (!own(name) && shared?.[1] === null)
+        throw new Error(`EISDIR: illegal operation on a directory, read '${name}'`);
       texts.set(
         name,
         own(name)
           ? readFileSync(join(root, request.spec_files[name]), "utf8")
-          : shared && Buffer.from(shared[1], "base64").toString("utf8")
+          : shared && Buffer.from(shared[1] ?? "", "base64").toString("utf8")
       );
     }
     return texts.get(name);
@@ -916,6 +916,8 @@ export function writeGroup(request: GroupRequest, root: string): void {
     if (own(path)) {
       copyFileSync(join(root, request.spec_files[path]), target);
     } else if (shared !== undefined) {
+      if (shared[1] === null)
+        throw new Error(`${path} is a directory read by path; the closure copies only files`);
       writeFileSync(target, Buffer.from(shared[1], "base64"));
       chmodSync(target, shared[0]);
     }
