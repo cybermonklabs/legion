@@ -602,8 +602,15 @@ test("rule 4: an answered place says nothing until the handled prefix advances",
   expect(place(state)).toEqual(spot(3));
   state = acknowledge(state, spot(3), [], false, "m1");
   expect(place(state)).toBeUndefined();
+});
+
+test("section 5: a place that went back with the session records goes out again", () => {
+  let state = complete(page(newMailbox("s"), [copy(1), copy(2)], 2).state, "m1", true);
+  state = acknowledge(complete(state, "m2", true), spot(2), [], false, "m1");
   state = acknowledge(state, spot(1), [], false, "m1");
-  expect(place(state)).toBeUndefined();
+  expect(place(state)).toEqual(spot(2));
+  expect(isSafe(state, [], new Map(), place(state))).toBe(true);
+  expect(place(acknowledge(state, spot(2), [], false, "m1"))).toBeUndefined();
 });
 
 test("LO1: live copies from a store left in this run cannot switch the mailbox back", () => {

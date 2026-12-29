@@ -374,8 +374,7 @@ export function acknowledge(
   if (store !== state.store) return state;
   const next = {
     ...state,
-    answered:
-      state.answered !== undefined && state.answered.seq > answered.seq ? state.answered : answered,
+    answered,
     savedGaps: state.savedGaps.filter((saved) => !gaps.some((gap) => sameGap(saved, gap))),
     confirmedInRead: readOpen ? [...state.confirmedInRead, ...gaps] : [],
   };
