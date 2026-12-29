@@ -107,8 +107,8 @@ else 3 when a mutant was not run or when no mutant ran at all, else 0. It exits
 2 for an AIRLOCK_MUTANT_RUN_TIMEOUT or AIRLOCK_MUTANT_BASELINE_TIMEOUT it does not take, a
 nats-*.patch header it refuses, the lock above held by another process, or a missing tool (go,
 both patch and git, timeout for the proxy, policy, requests and NATS mutants, diff and flock for
-the NATS mutants, lake for the model mutants; with --apply-only, only GNU patch), or a --part it
-does not take.
+the NATS mutants, lake for the model mutants; with --apply-only, only GNU patch), a --part it
+does not take, or a --part whose sort of the mutant names fails or gives another number of names.
 EOF
 }
 
@@ -308,7 +308,12 @@ fi
 if [[ "$PART_GIVEN" == true ]]; then
 	ordered=()
 	if [[ ${#mutants[@]} -gt 0 ]]; then
-		mapfile -t ordered < <(printf '%s\n' "${mutants[@]}" | LC_ALL=C sort)
+		# A command substitution, not mapfile from a process substitution, which drops sort's exit.
+		if ! sorted=$(printf '%s\n' "${mutants[@]}" | LC_ALL=C sort); then
+			echo "airlock-mutants: LC_ALL=C sort of the ${#mutants[@]} mutant names failed, so no part can be chosen" >&2
+			exit 2
+		fi
+		mapfile -t ordered <<<"$sorted"
 	fi
 	if [[ ${#ordered[@]} -ne ${#mutants[@]} ]]; then
 		echo "airlock-mutants: sorting the ${#mutants[@]} mutants for --part gave ${#ordered[@]}, so no part can be chosen" >&2

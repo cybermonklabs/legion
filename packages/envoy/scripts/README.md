@@ -1453,9 +1453,10 @@ source of a rename or copy, a file a full run's copy does not hold: one outside 
 or, for a mutant not named `lean-*`, one in the Lean build directory. No mutant does either. The
 header checks still run, a `requests-*` or `nats-session-path-*` mutant needs no database, and the
 run needs no `go`, `lake`, `timeout`, `diff` or `flock`, but needs GNU `patch`. It exits 1 when a
-mutant fails, 2 without `patch` or for a `--part` it does not take, 3 when it found no mutant,
-else 0. `--part=<i>/<n>` checks only every `n`-th mutant from the `i`-th, counted in byte order of
-the names whatever the locale, and prints `part <i> of <n>: <k> of the <all> mutants`; a part left
+mutant fails, 2 without `patch`, for a `--part` it does not take, or when sorting the names for
+`--part` fails or gives another number of names, 3 when it found no mutant, else 0.
+`--part=<i>/<n>` checks only every `n`-th mutant from the `i`-th, counted in byte order of the
+names whatever the locale, and prints `part <i> of <n>: <k> of the <all> mutants`; a part left
 with no mutant exits 3. CI runs it as the test suite
 `//packages/envoy/scripts:airlock_mutants_apply_test`: four small tests,
 `airlock_mutants_apply_part_1_test` to `_4_test`, each with `--part=<i>/4`, as one test took 55.2 s
