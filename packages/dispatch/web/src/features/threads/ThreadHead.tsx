@@ -3,7 +3,7 @@ import { type ReactNode, useContext, useState } from "react";
 import { Link } from "react-router-dom";
 
 import { issueQuery } from "../../api/queries";
-import type { Ask, InboxThreadType, MyReplyRow, OpenAskOwner } from "../../api/types";
+import type { InboxThreadType, MyReplyRow, OpenAskOwner } from "../../api/types";
 import { PriorityControl } from "../../components/list/priority";
 import { StatusGlyph } from "../../components/list/status";
 import { UrgencyHeadWord } from "../../components/list/urgency";
@@ -18,10 +18,12 @@ import {
   KindLabel,
   sessionHandles,
 } from "../inbox/AskFrameHead";
+import type { OwnedAsk } from "../inbox/ask-name";
 import { DismissControl } from "../inbox/DismissControl";
 import type { InboxListRow } from "../inbox/list-row";
 import { ThreadMarkCheckbox } from "../inbox/MarkCheckbox";
 import { ReadingViewSlotsContext } from "../inbox/reading-view-slots";
+import { useControlName } from "../inbox/useControlName";
 import { issuePriority, type PriorityView } from "../issue/issue-priority";
 import { buildProjectPath } from "../refs/page-routes";
 import { referenceTriggerProps } from "../refs/reference-trigger";
@@ -30,10 +32,19 @@ import { WorkspaceLink } from "../refs/WorkspaceLink";
 
 type ThreadHeadOwner = OpenAskOwner | { session: { id: string; name: string } } | null;
 
-export type ThreadHeadAsk = Pick<
-  Ask,
-  "answer" | "approval" | "author" | "kind" | "resolution" | "state" | "urgency"
->;
+export type ThreadHeadAsk = OwnedAsk;
+
+type ThreadMoreProps = Omit<Parameters<typeof AskMoreMenu>[0], "label" | "namesQuestion">;
+
+function AskThreadMore({ ask, ...more }: ThreadMoreProps & { ask: OwnedAsk }): ReactNode {
+  const { name, reads } = useControlName(ask, undefined);
+  return (
+    <>
+      <AskMoreMenu {...more} label={name} namesQuestion />
+      {reads}
+    </>
+  );
+}
 
 export interface ThreadHeadProps {
   ask?: ThreadHeadAsk;
@@ -176,14 +187,24 @@ export function ThreadHead({
           )}
           <span className="ml-auto flex shrink-0 items-center gap-2">
             {dismissThread === undefined ? null : <DismissControl shown thread={dismissThread} />}
-            <AskMoreMenu
-              label=""
-              namesQuestion={false}
-              openPage={openPage}
-              reference={reference}
-              refusalIn={refusalHost}
-              sessionAuthor={sessionAuthor}
-            />
+            {ask === undefined ? (
+              <AskMoreMenu
+                label=""
+                namesQuestion={false}
+                openPage={openPage}
+                reference={reference}
+                refusalIn={refusalHost}
+                sessionAuthor={sessionAuthor}
+              />
+            ) : (
+              <AskThreadMore
+                ask={ask}
+                openPage={openPage}
+                reference={reference}
+                refusalIn={refusalHost}
+                sessionAuthor={sessionAuthor}
+              />
+            )}
           </span>
         </span>
         <span

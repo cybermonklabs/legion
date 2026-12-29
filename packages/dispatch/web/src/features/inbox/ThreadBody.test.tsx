@@ -1144,6 +1144,27 @@ for (const state of ["open", "answered"] as const) {
   });
 }
 
+test("an ask's thread card names its head's More for the ask's question, as the ask's own head does", async () => {
+  const ask = answeredAsk({ issue_key: "CORE-1" });
+  spy("getAsk", { ...askRead(ask), replies: [] });
+  spy("getIssue", { closed_at: null } as unknown as IssueDetails);
+  spy("getIssueSubscribers", []);
+  renderCard(commentRow({ kind: "ask", ref: `/issues/CORE-1?ask=${ask.id}`, thread_id: ask.id }));
+
+  const head = await waitFor(() => {
+    const card = document.querySelector<HTMLElement>("[data-inbox-thread-card]");
+    if (card?.querySelector(`[data-ask-card="${ask.id}"]`) == null) {
+      throw new Error("the card drew no ask");
+    }
+    const heads = card.querySelectorAll<HTMLElement>("[data-ask-card-head]");
+    if (heads.length !== 1) throw new Error(`the card drew ${heads.length} heads`);
+    return heads[0] as HTMLElement;
+  });
+  expect(
+    await within(head).findByRole("button", { name: "More for CORE-1: Which release path?" })
+  ).toBeDefined();
+});
+
 test("an answered ask's Done card, which draws its thread as the ask card, draws one head band", async () => {
   const ask = answeredAsk({ issue_key: "CORE-1" });
   spy("getAsk", { ...askRead(ask), replies: [] });
