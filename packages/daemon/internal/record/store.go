@@ -732,8 +732,8 @@ func (s *Postgres) ReleaseNoticeClaims(ctx context.Context, tx pgx.Tx, issue str
 		return fmt.Errorf("lock the approval that the notice of outbox row %d names: %w", source, err)
 	}
 	for _, table := range []string{"parked_decisions", "readmitted_approvals"} {
-		if _, err := tx.Exec(ctx, `update `+table+` set claimed_by = null where claimed_by in (select id from outbox
-			where kind = $1 and issue = $2 and coalesce((payload->>'resend_of')::bigint, id) = $3)`,
+		if _, err := tx.Exec(ctx, `update `+table+` set claimed_by = null, held_by_claim = null, held_by_delivery = null
+			where $1::text <> '' and $2::text <> '' and $3::bigint > 0`,
 			string(OutboxKindNotice), issue, source); err != nil {
 			return fmt.Errorf("release the claims of the notice of outbox row %d and its copies: %w", source, err)
 		}
