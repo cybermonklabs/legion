@@ -1414,7 +1414,11 @@ func storedAnswer(answer *keyedAnswer) bool {
 		// PARENT_CONTENDED applied nothing and tells the caller to read the issue and retry. Stored,
 		// it would answer that retry under the same key with the same refusal for the key's whole
 		// retention, and the Legion daemon retries a contended status write under the same key.
-		return answer.refusalCode() != apicode.StaleEpoch.Name() && answer.refusalCode() != apicode.ParentContended.Name()
+		// IDEMPOTENCY_KEY_IN_FLIGHT asks for the same retry.
+		switch answer.refusalCode() {
+		case apicode.StaleEpoch.Name(), apicode.ParentContended.Name(), apicode.KeyInFlight.Name():
+			return false
+		}
 	case http.StatusServiceUnavailable:
 		return answer.refusalCode() == contracts.CheckStatesUnsettled
 	}
