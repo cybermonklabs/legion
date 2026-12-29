@@ -172,6 +172,9 @@ func (a *AgentListener) decisionCall(ctx context.Context, request agentwire.Call
 		}
 		return agentwire.CallAnswer{}, goingAgentRefusal(agentwire.CodeCallFailed, "the decision request could not be completed")
 	}
+	if result.Fault != "" {
+		a.s.log().Warn("dispatch: a decision brought no answer", "run", request.Run, "fault", result.Fault, "detail", result.Detail)
+	}
 	return agentwire.CallAnswer{Status: http.StatusOK, Decision: &agentwire.DecisionAnswer{Answers: result.Answers, Fault: result.Fault, CallsUsed: spent}}, nil
 }
 

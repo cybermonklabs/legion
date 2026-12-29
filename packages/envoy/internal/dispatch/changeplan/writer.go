@@ -51,7 +51,7 @@ func (w *Writer) Write(ctx context.Context, system, input string) (string, int, 
 		held.Settle(spent)
 	}
 	if result.Fault != "" {
-		return "", spent, ModelFault{Fault: result.Fault, Detail: fmt.Sprintf("status %d", result.Status)}
+		return "", spent, ModelFault{Fault: result.Fault, Detail: fmt.Sprintf("status %d: %s", result.Status, result.Detail)}
 	}
 	var text strings.Builder
 	for _, block := range result.Step.Blocks {

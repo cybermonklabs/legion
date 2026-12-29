@@ -346,6 +346,43 @@ func TestAgentSocketFramesRenewEndAndBlock(t *testing.T) {
 	}
 }
 
+func TestADecisionThatBringsNoAnswerLogsWhy(t *testing.T) {
+	t.Parallel()
+	logged, logger := serverLog()
+	mux, _, _, served := newRegisteredTestServer(t, testServerOptions{logger: logger})
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "the decision service is down", http.StatusBadRequest)
+	}))
+	testcleanup.Add(t, provider.Close)
+	served.deps.Decider = &Decider{timeout: 5 * time.Second, model: agentloop.Model{ID: "jev-test", Endpoint: agentloop.Endpoint{
+		Kind: agentloop.SystemOne, BaseURL: provider.URL,
+		Token: func(context.Context) (string, error) { return "dispatch-test-key", nil },
+	}}}
+	listener, err := served.listenAgentAtItsDirectory("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	testcleanup.Add(t, func() { listener.Close(clock.Real(), time.Now().Add(time.Second)) })
+	client := agentwire.Client{Path: listener.Path(), Secret: listener.Secret()}
+	created := dispatchRequest(t, mux, http.MethodPost, commandBarRuns, map[string]string{"words": "What changed?", "level": "fast"}, "alice")
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create run = %d %s", created.Code, created.Body)
+	}
+	id := decodeBody[struct{ ID string }](t, created).ID
+	claim, err := client.Claim(t.Context(), agentwire.ClaimRequest{Instance: "decision-fault"})
+	if err != nil || claim.Run == nil || claim.Run.ID != id {
+		t.Fatalf("claim = %+v, %v", claim.Run, err)
+	}
+	answer, err := client.Call(t.Context(), agentwire.CallRequest{Run: id, LeaseToken: claim.Run.LeaseToken, Kind: agentwire.KindDecision,
+		Decision: &agentwire.DecisionRequest{State: json.RawMessage(`"fixture"`), Questions: map[string]agentloop.Question{"a": {Type: "noul"}}}})
+	if err != nil || answer.Decision == nil || answer.Decision.Fault != agentloop.FaultProviderError {
+		t.Fatalf("call = %+v, %v; want a provider fault", answer, err)
+	}
+	if text := logged.String(); !strings.Contains(text, "dispatch: a decision brought no answer") || !strings.Contains(text, "the decision service is down") {
+		t.Fatalf("the log does not say why the decision brought no answer: %s", text)
+	}
+}
+
 func TestAgentDecisionChargesOneCallPerBatch(t *testing.T) {
 	t.Parallel()
 	mux, db, _, served := newRegisteredTestServer(t, testServerOptions{})
