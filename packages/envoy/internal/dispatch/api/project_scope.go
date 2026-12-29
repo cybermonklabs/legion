@@ -307,20 +307,14 @@ func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) ht
 				s.writeHandlerError(w, r, err)
 				return
 			}
-			resultsOnly := caller.Credential != nil && caller.Credential.ResultsOnly
-			delegated := caller.Credential != nil && caller.Credential.Delegated && !route.DelegationRead
-			credential := access.Credential{Listed: []string{covers}, Restricted: resultsOnly || viewer.Restricted || delegated || route.OwnProjectOnly}
+			credential := projectWriteCredential(caller, viewer, route)
 			belongsTo, private, err := resolve(r.Context(), s.deps.Store.Pool, r)
 			if err != nil {
 				s.writeHandlerError(w, r, err)
 				return
 			}
 			// (withinSeenTarget). The check does not hide which ids exist, and it does not claim
-			if belongsTo == "" || hidesPathTarget(r) || !access.CredentialCovers(credential, belongsTo, private) {
-				s.writeHandlerError(w, r, projectScopeRefusal(r, route, covers))
-				return
-			}
-			if (route.HidesRow != nil || namesDocumentByID && private) && !viewerReads(viewer, belongsTo) {
+			if !projectWriteCovers(r, route, namesDocumentByID, credential, viewer, belongsTo, private) {
 				s.writeHandlerError(w, r, projectScopeRefusal(r, route, covers))
 				return
 			}
@@ -356,6 +350,19 @@ func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) ht
 	default:
 		return handler
 	}
+}
+
+func projectWriteCredential(caller model.Actor, viewer model.Viewer, route apiRoute) access.Credential {
+	resultsOnly := caller.Credential != nil && caller.Credential.ResultsOnly
+	delegated := caller.Credential != nil && caller.Credential.Delegated && !route.DelegationRead
+	return access.Credential{Listed: []string{*caller.Project}, Restricted: resultsOnly || viewer.Restricted || delegated || route.OwnProjectOnly}
+}
+
+func projectWriteCovers(r *http.Request, route apiRoute, namesDocumentByID bool, credential access.Credential, viewer model.Viewer, belongsTo string, private bool) bool {
+	if belongsTo == "" || hidesPathTarget(r) || !access.CredentialCovers(credential, belongsTo, private) {
+		return false
+	}
+	return !((route.HidesRow != nil || namesDocumentByID && private) && !viewerReads(viewer, belongsTo))
 }
 
 // name and an invented one would say something about what exists. withinProjectScope answers it
