@@ -282,6 +282,35 @@ func TestAWriteAnsweredAfterTheWindowsEndIsOwedToNoSocket(t *testing.T) {
 	}
 }
 
+// TestAnEventALaterTransactionWroteIsOwedToTheSocketsOpenThen: an event that carries an earlier
+// write's marker and that a later transaction wrote, as an edit does for the approval request open on
+// its document, is owed to the sockets open when it was written: not to one closed since the marker's
+// write, and to one opened since. One of those that did not get it still counts as a miss.
+func TestAnEventALaterTransactionWroteIsOwedToTheSocketsOpenThen(t *testing.T) {
+	t.Parallel()
+	st := &step{cfg: runConfig{duration: 10 * time.Second}, lg: newLogger("test", io.Discard)}
+	st.mix = newMixRun(&mixSetup{}, st.lg)
+	st.mix.deadline = time.Second
+	st.openWindow(time.Unix(1_000, 0))
+	mr := st.mix
+	at := func(d time.Duration) int64 { return st.winEnd.Add(d).UnixNano() }
+	mr.live = &liveSockets{standing: 2, socks: []*liveSocket{
+		{life: liveLife{subscribed: at(-20 * time.Second), closed: at(-5 * time.Second)}},
+		{life: liveLife{subscribed: at(-20 * time.Second)}},
+		{life: liveLife{subscribed: at(-4 * time.Second)}}}}
+	mr.writes.add(mixWrite{marker: 1, entry: "POST /api/v1/artifacts/{id}/approval-requests", status: 201, inWindow: true, sent: at(-8040 * time.Millisecond), acked: at(-8 * time.Second)})
+	commits := []commitRow{{EventID: 501, Type: "ask.opened", Marker: 1, CreatedNs: at(-8020 * time.Millisecond)}, {EventID: 502, Type: "ask.edited", Marker: 1, CreatedNs: at(-2 * time.Second)}}
+	frames := []liveFrame{{socket: 0, id: 501, at: at(-7900 * time.Millisecond)}, {socket: 1, id: 501, at: at(-7900 * time.Millisecond)},
+		{socket: 1, id: 502, at: at(-1900 * time.Millisecond)}, {socket: 2, id: 502, at: at(-1900 * time.Millisecond)}}
+	if got := mr.framesOf(commits, frames, 2); got.Expected != 4 || got.Got != 4 || got.Missed != 0 {
+		t.Errorf("frames %+v, want 501 owed to sockets 0 and 1 and 502 to sockets 1 and 2, each got", got)
+	}
+	want := []effectsMissedEvent{{EventID: 502, Type: "ask.edited", Write: "POST /api/v1/artifacts/{id}/approval-requests", SocketsOwed: 2, SocketsGot: 1}}
+	if got := mr.framesOf(commits, frames[:3], 2); got.Missed != 1 || !reflect.DeepEqual(got.MissedEvents, want) {
+		t.Errorf("without 502's frame at socket 2, frames %+v, want that one miss: %+v", got, want)
+	}
+}
+
 // TestTheDashboardStopsCountingFramesAtTheReceiptDeadlineAfterTheWindow: the dashboard keeps the
 // frames that arrive from the window's start until the receipt deadline after its end, and none
 // later, so of two writes answered 1 ms before the end, the one whose frame came 1 ns inside that

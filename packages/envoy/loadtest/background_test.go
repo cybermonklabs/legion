@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -915,6 +916,53 @@ func TestBackgroundCountsTheMergeStateRecordsWhoseReadIsDue(t *testing.T) {
 	}
 	if _, loops := c.run(t, backgroundPhaseEnd, "1"); !strings.Contains(loops[loop].Unmeasured, bus.MergeStateBucket) {
 		t.Errorf("with no merge-state bucket %s is unmeasured %q, owing %d; want it unmeasured, naming %s", loop, loops[loop].Unmeasured, loops[loop].Owed, bus.MergeStateBucket)
+	}
+}
+
+// TestBackgroundCountsTheDatabasesLoopsWhenTheBusGivesNoRead: with a NATS whose every read fails,
+// loadgen background still counts each loop whose owed work the database holds, and leaves each
+// loop whose owed work is on NATS, the merge-group cancel's held deliveries among them, unmeasured,
+// naming the read's error.
+func TestBackgroundCountsTheDatabasesLoopsWhenTheBusGivesNoRead(t *testing.T) {
+	t.Parallel()
+	c := openBackgroundCopy(t)
+	c.exec(t, `update suggestion_outcome_cursor set event_id = 0`)
+	conn := openBackgroundConn(t, c)
+	cancels, err := parseMergeGroupCancels("acme/app/ci.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.conn.Close()
+	f, err := countBackground(context.Background(), conn, c.js, cancels, backgroundPhaseEnd, 1, nil, nil, time.Now, newLogger("background", io.Discard))
+	if err != nil || len(f.Loops) != len(backgroundLoops) {
+		t.Fatalf("a count on a NATS that gives no read = %d loops, %v; want all %d", len(f.Loops), err, len(backgroundLoops))
+	}
+	for i, l := range f.Loops {
+		def := backgroundLoops[i]
+		onNATS := l.Inactive == "" && (def.held != nil || def.count == "")
+		if unread := strings.Contains(l.Unmeasured, "gave no read of it: "); unread != onNATS || (l.Unmeasured != "") != onNATS {
+			t.Errorf("%s is unmeasured %q; want it unmeasured, naming the read's error: %t", l.Loop, l.Unmeasured, onNATS)
+		}
+	}
+}
+
+// TestBackgroundWaitsForASlowBus: a JetStream answer that takes longer than the client's own 5 s
+// default is still read.
+func TestBackgroundWaitsForASlowBus(t *testing.T) {
+	t.Parallel()
+	c := openBackgroundCopy(t)
+	slow := testnats.StartProxy(t, c.natsURL)
+	nc, js, err := openBackgroundNATS(slow.URL())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer nc.Close()
+	if err := nc.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	slow.SetLatency(5500 * time.Millisecond)
+	if _, err := js.KeyValue(bus.CIStateBucket); err != nil {
+		t.Errorf("a bucket the bus names after 5.5 s: %v, want it read", err)
 	}
 }
 

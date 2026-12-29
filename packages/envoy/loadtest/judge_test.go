@@ -1593,6 +1593,53 @@ func TestGraphQLBudgetIgnoresUnpricedRequestsBeforeWindow(t *testing.T) {
 	}
 }
 
+// TestARouteTheReplayedHourHoldsNoneOfVoidsNoRun: a route judged for its daily count whose requests
+// all fall outside the hour the run replays is reported unmeasured and not gated, saying so; one
+// the replay planned and that got no request stays gated.
+func TestARouteTheReplayedHourHoldsNoneOfVoidsNoRun(t *testing.T) {
+	t.Parallel()
+	rec := &mixRecord{Entries: []mixEntryRecord{
+		{Name: "GET /api/v2/issues/{key}", Method: "GET", Route: "/api/v2/issues/{key}", Family: familyIssueRead, Kind: kindRead, RequestsPerDay: 1522},
+		{Name: "GET /api/v1/issues/{key}", Method: "GET", Route: "/api/v1/issues/{key}", Family: familyIssueRead, Kind: kindRead, PerSecond: 2, RequestsPerDay: 5000},
+	}}
+	families, daily := plannedFamiliesAndRouteDaily(rec)
+	ms := runJudgeMeasures(judgeInput{Window: windowSeries{Delta: map[string]float64{}}, Families: families, RouteDaily: daily, PlannedRoutes: plannedRoutes(rec)})
+	for _, stat := range []string{"p95", "p99", "5xx_rate"} {
+		if m := measureByID(t, ms, "route.GET /api/v2/issues/{key}."+stat); m.Gated || m.State != measureUnmeasured || m.Reason != noPlannedRequest {
+			t.Errorf("%s = %+v, want it unmeasured, not gated, saying the hour holds none", m.ID, m)
+		}
+		for _, planned := range []string{"route.GET /api/v1/issues/{key}.", "family.issue-read.read."} {
+			if m := measureByID(t, ms, planned+stat); !m.Gated || m.State != measureUnmeasured {
+				t.Errorf("%s = %+v, want it gated and unmeasured", m.ID, m)
+			}
+		}
+	}
+}
+
+// TestGraphQLBudgetJudgesRequestsPricedByGitHubsFormula: a window whose requests outside the cost
+// table were charged by GitHub's published formula, at both of its ends, is judged on the points
+// charged, and its line says how many of its requests the formula priced; charged by it at one end
+// alone, it is unmeasured.
+func TestGraphQLBudgetJudgesRequestsPricedByGitHubsFormula(t *testing.T) {
+	t.Parallel()
+	const fingerprint = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	counts := func(charged, priced, unpriced int, formula string) *githubfake.Counts {
+		return withSyntheticGraphQLPricing(t, budgetCounts(0, charged, 0, charged, 0, 0),
+			fmt.Sprintf(`{"table_sha256":%q,"formula":%q,"priced":{"synthetic.query":%d},"unpriced":{%q:%d}}`, syntheticPricingHash, formula, priced, fingerprint, unpriced))
+	}
+	hour := reportWindow{From: winStart, To: winStart.Add(time.Hour)}
+	to := counts(5100, 11, 9, githubfake.GraphQLFormula)
+	ms := githubBudgetMeasures(&githubFakeWindow{From: counts(100, 10, 7, githubfake.GraphQLFormula), To: to}, hour)
+	if m := measureByID(t, ms, "github.inst-1.graphql.calls_per_hour"); m.State != measurePass || m.Value == nil || *m.Value != 5000 || !m.Gated ||
+		!strings.Contains(m.Reason, "2 of the window's 3 GraphQL requests") || !strings.Contains(m.Reason, githubfake.GraphQLFormula) {
+		t.Errorf("a window priced by the table and the formula is %+v, want a gated pass at 5,000 points that says so", m)
+	}
+	ms = githubBudgetMeasures(&githubFakeWindow{From: counts(100, 10, 7, ""), To: to}, hour)
+	if m := measureByID(t, ms, "github.inst-1.graphql.calls_per_hour"); m.State != measureUnmeasured || !strings.Contains(m.Reason, fingerprint) {
+		t.Errorf("a window whose start was charged one point a request is %+v, want it unmeasured, naming the fingerprint", m)
+	}
+}
+
 // A process that ends with its final metrics log keeps, beside the series the log holds, every
 // other series at its last scrape after the drain, so a log without the server's GitHub call
 // counter still counts it in the window.

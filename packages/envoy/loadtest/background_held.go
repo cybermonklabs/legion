@@ -51,13 +51,13 @@ func heldMergeGroupEvents(ctx context.Context, conn *pgx.Conn, js nats.JetStream
 		return heldCount{unmeasured: fmt.Sprintf("the copy's NATS holds no consumer %s of %s, which the delivery intake binds, so the merge_group deliveries it holds, "+
 			"each an event it owes the cancel, cannot be read", bus.DispatchDeliveryDurable, bus.Stream)}, nil
 	case err != nil:
-		return heldCount{}, fmt.Errorf("consumer %s of %s: %w", bus.DispatchDeliveryDurable, bus.Stream, err)
+		return heldCount{unmeasured: unreadNATS(fmt.Errorf("consumer %s of %s: %w", bus.DispatchDeliveryDurable, bus.Stream, err))}, nil
 	}
 	floor := bus.AckFloor(bus.ConsumerPosition{AckFloorStream: info.AckFloor.Stream, AckFloorConsumer: info.AckFloor.Consumer,
 		OptStartSeq: info.Config.OptStartSeq, DeliveredStream: info.Delivered.Stream, NumAckPending: info.NumAckPending})
 	keys, workflows, deliveries, err := readHeldMergeGroups(read, js, floor+1, cancels)
 	if err != nil {
-		return heldCount{}, err
+		return heldCount{unmeasured: unreadNATS(err)}, nil
 	}
 	var open, opens int64
 	if err := conn.QueryRow(ctx, `select (`+mergeGroupCancelOpen+`), (select count(*) from unnest($1::text[], $2::text[]) held (key, workflow)

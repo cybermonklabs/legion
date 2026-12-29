@@ -335,7 +335,6 @@ type stubLegion struct {
 	publishing stubLegionPublishing
 	changed    chan struct{}
 
-	published   atomic.Int64
 	lastFailure atomic.Value
 }
 
@@ -469,7 +468,7 @@ func (s *stubLegion) publishOne(publish func(*nats.Msg) error, state *stubLegion
 			s.lastFailure.Store(err.Error())
 			continue
 		}
-		s.published.Add(1)
+		s.counts.of(stubLegionKey).published.Add(1)
 	}
 }
 
@@ -497,7 +496,7 @@ func (s *stubLegion) publish(ctx context.Context, publish func(*nats.Msg) error)
 				return
 			case <-tick.C:
 				last, _ := s.lastFailure.Load().(string)
-				s.lg.Printf("published %d state messages, %d failed (the last failure: %s)", s.published.Load(),
+				s.lg.Printf("published %d state messages, %d failed (the last failure: %s)", s.counts.of(stubLegionKey).published.Load(),
 					s.counts.of(stubLegionKey).failedPublishes.Load(), cmp.Or(last, "none"))
 			}
 		}

@@ -564,3 +564,31 @@ func TestReplayFedRetroFamiliesSurviveReload(t *testing.T) {
 		}
 	}
 }
+
+// TestAClaimThatLandedIsTheNextRefusedClaim: on a copy where no person holds an issue, a claim that
+// one of the replay's sessions made is what the day's refused claims are drawn for: another
+// session's claim of it is refused while the first runs.
+func TestAClaimThatLandedIsTheNextRefusedClaim(t *testing.T) {
+	t.Parallel()
+	const claims = "POST /api/v1/issues/{key}/claim"
+	pool := newMixTargetPool(true, nil)
+	pool.hold(mixTarget{id: "ED-1", source: "ED-1"})
+	pool.hold(mixTarget{id: "ED-2", source: "ED-2"})
+	d := &mixDrawer{s: &mixSetup{copy: copyRecord{Multiple: 1}}}
+	draw := func(statuses map[string]float64) (mixTarget, bool) {
+		e := &mixEntry{Name: claims, Method: http.MethodPost, Route: "/api/v1/issues/{key}/claim", source: &mixRoute{Statuses: statuses}}
+		target, _, _, ok := d.drawPooled(rand.New(rand.NewPCG(1, 1)), e, pool, mixTargetSpecs[claims], false)
+		return target, ok
+	}
+	if target, ok := draw(refused); ok {
+		t.Fatalf("with no claim made, a refused claim was drawn for %+v", target)
+	}
+	taken, ok := draw(landing)
+	if !ok || taken.landed == nil {
+		t.Fatalf("the claim drew %+v, %t", taken, ok)
+	}
+	taken.landed()
+	if target, ok := draw(refused); !ok || target.id != taken.id || !target.refused {
+		t.Errorf("after %s was claimed a refused claim was drawn for %+v, %t; want it", taken.id, target, ok)
+	}
+}
