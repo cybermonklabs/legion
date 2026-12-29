@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
@@ -136,7 +137,7 @@ func publish(ctx context.Context, deps Deps, event model.Event, slug string, rou
 		if delivered.has(dest.subject) || dest.intent != nil {
 			continue
 		}
-		send := &chainSend{dest: dest}
+		send := &chainSend{event: single, dest: dest}
 		if dest.postIntentComment != "" {
 			decided, err := decideIntentCopy(ctx, deps, send)
 			if err != nil {
@@ -2179,7 +2180,7 @@ func TestMain(m *testing.M) {
 	if err := flag.Set("test.parallel", strconv.Itoa(outboxTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
 	}
-	os.Exit(storetest.Main(m))
+	os.Exit(storetest.Run(func() int { return cmdtest.Main(m) }))
 }
 
 func waitFor(t *testing.T, what string, condition func() bool) {

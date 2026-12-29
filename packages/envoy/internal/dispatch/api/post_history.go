@@ -116,58 +116,108 @@ func (s *server) clearDeletedPostBody(
 }
 
 type pendingAttemptsRead struct {
-	table, owner string
-	matches      string
-	args         []any
-	pending      int
+	table, owner, laterRelease, matches string
+	args                                []any
+	pending                             int
 }
 
-func commentAttemptsRead(pending []model.CommentDelivery) pendingAttemptsRead {
-	targets := make([]string, len(pending))
-	attempts := make([]int32, len(pending))
-	modes := make([]string, len(pending))
-	sessions := make([]*string, len(pending))
-	resolveErrors := make([]*string, len(pending))
-	for i, attempt := range pending {
-		targets[i], attempts[i], modes[i] = attempt.Target, int32(attempt.Attempt), attempt.Delivery
-		sessions[i], resolveErrors[i] = attempt.SessionID, attempt.ResolveError
-	}
-	return pendingAttemptsRead{
-		table: "comment_deliveries", owner: "comment_id",
+type pendingAttemptKey struct {
+	target  string
+	attempt int
+}
+
+type postAttempts[A any] struct {
+	table, owner, target, laterRelease, matches string
+	key                                         func(A) pendingAttemptKey
+	args                                        func([]A) []any
+}
+
+var (
+	commentPostAttempts = postAttempts[model.CommentDelivery]{
+		table:        "comment_deliveries",
+		owner:        "comment_id",
+		target:       "d.target",
+		laterRelease: model.LaterReleaseCommentAttemptSQL("d"),
 		matches: `exists (
 			select from unnest($3::text[], $4::int[], $5::text[], $6::text[], $7::text[])
 				as seen(target, attempt, delivery, session_id, resolve_error)
 			where (seen.target, seen.attempt, seen.delivery, seen.session_id, seen.resolve_error)
 				is not distinct from (d.target, d.attempt, d.delivery, d.session_id, d.resolve_error)
 		)`,
-		args:    []any{targets, attempts, modes, sessions, resolveErrors},
-		pending: len(pending),
+		key: func(attempt model.CommentDelivery) pendingAttemptKey {
+			return pendingAttemptKey{attempt.Target, attempt.Attempt}
+		},
+		args: func(pending []model.CommentDelivery) []any {
+			targets := make([]string, len(pending))
+			attempts := make([]int32, len(pending))
+			modes := make([]string, len(pending))
+			sessions := make([]*string, len(pending))
+			resolveErrors := make([]*string, len(pending))
+			for i, attempt := range pending {
+				targets[i], attempts[i], modes[i] = attempt.Target, int32(attempt.Attempt), attempt.Delivery
+				sessions[i], resolveErrors[i] = attempt.SessionID, attempt.ResolveError
+			}
+			return []any{targets, attempts, modes, sessions, resolveErrors}
+		},
 	}
-}
-
-func messageAttemptsRead(pending []model.MessageDelivery) pendingAttemptsRead {
-	attempts := make([]int32, len(pending))
-	modes := make([]string, len(pending))
-	sessions := make([]string, len(pending))
-	for i, attempt := range pending {
-		attempts[i], modes[i], sessions[i] = int32(attempt.Attempt), attempt.Delivery, attempt.SessionID
-	}
-	return pendingAttemptsRead{
-		table: "message_deliveries", owner: "message_id",
+	messagePostAttempts = postAttempts[model.MessageDelivery]{
+		table:        "message_deliveries",
+		owner:        "message_id",
+		target:       "''",
+		laterRelease: model.LaterReleaseMessageAttemptSQL("d"),
 		matches: `exists (
 			select from unnest($3::int[], $4::text[], $5::text[]) as seen(attempt, delivery, session_id)
 			where (seen.attempt, seen.delivery, seen.session_id)
 				is not distinct from (d.attempt, d.delivery, d.session_id)
 		)`,
-		args:    []any{attempts, modes, sessions},
-		pending: len(pending),
+		key: func(attempt model.MessageDelivery) pendingAttemptKey {
+			return pendingAttemptKey{"", attempt.Attempt}
+		},
+		args: func(pending []model.MessageDelivery) []any {
+			attempts := make([]int32, len(pending))
+			modes := make([]string, len(pending))
+			sessions := make([]string, len(pending))
+			for i, attempt := range pending {
+				attempts[i], modes[i], sessions[i] = int32(attempt.Attempt), attempt.Delivery, attempt.SessionID
+			}
+			return []any{attempts, modes, sessions}
+		},
+	}
+)
+
+func (kind postAttempts[A]) laterReleasePending(ctx context.Context, q queryer, id string) (func(A) bool, error) {
+	rows, err := q.Query(ctx, `
+		select `+kind.target+`, d.attempt from `+kind.table+` d
+		where d.`+kind.owner+` = $1 and d.state = 'pending' and `+kind.laterRelease, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	held := map[pendingAttemptKey]bool{}
+	for rows.Next() {
+		var key pendingAttemptKey
+		if err := rows.Scan(&key.target, &key.attempt); err != nil {
+			return nil, err
+		}
+		held[key] = true
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return func(attempt A) bool { return held[kind.key(attempt)] }, nil
+}
+
+func (kind postAttempts[A]) read(pending []A) pendingAttemptsRead {
+	return pendingAttemptsRead{
+		table: kind.table, owner: kind.owner, laterRelease: kind.laterRelease, matches: kind.matches,
+		args: kind.args(pending), pending: len(pending),
 	}
 }
 
 func queueDeletedPostSettlement(b *store.WriteBatch, itemID string, read pendingAttemptsRead) {
 	b.Queue("", `
 		update `+read.table+` d set state = 'failed', error = $2, claimed_at = now()
-		where d.`+read.owner+` = $1 and d.state = 'pending'
+		where d.`+read.owner+` = $1 and d.state = 'pending' and not `+read.laterRelease+`
 		returning `+read.matches,
 		append([]any{itemID, deletedPostDeliveryError}, read.args...)...,
 	).Query(func(rows pgx.Rows) error {
