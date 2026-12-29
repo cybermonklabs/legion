@@ -815,6 +815,31 @@ test("the switch's count is the needs-you count, and no number while it is not k
   }
 });
 
+test("in a window of 1024 to 1279 px, Blocked on you shows You and its count, and More ticks Done while it is open", async () => {
+  const user = userEvent.setup();
+  const restoreWidth = setInboxViewport({ width: 1100 });
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue([issueAsk()]);
+  const { unmount } = renderInbox();
+  try {
+    const blocked = await screen.findByRole("button", {
+      name: /^Blocked on you: 1 item, oldest /,
+    });
+    expect(blocked.textContent).toBe("You 1");
+
+    const bar = blocked.closest<HTMLElement>("[data-control='control-row']");
+    if (bar === null) throw new Error("Blocked on you stands in no bar");
+    await user.click(within(bar).getByRole("button", { name: "More" }));
+    const done = await screen.findByRole("menuitemcheckbox", { name: "Done" });
+    expect(done).toHaveAttribute("aria-checked", "false");
+    await user.click(done);
+    await waitFor(() => expect(done).toHaveAttribute("aria-checked", "true"));
+  } finally {
+    unmount();
+    restoreWidth();
+    getInbox.mockRestore();
+  }
+});
+
 test("Blocked on you draws no number after the credential list's first read failed", async () => {
   const getInbox = spyOn(api, "getInbox").mockResolvedValue([issueAsk()]);
   mocks.getCredentialPending.mockRejectedValue(
@@ -5388,7 +5413,7 @@ function layRowsDown(scrollY: number, above: () => number = () => 0): () => void
       const count = document.querySelectorAll("[data-inbox-row]").length;
       return new DOMRect(0, above() - window.scrollY, 200, count * LAID_ROW_PX);
     }
-    const row = this.matches('[data-inbox-row], input[type="checkbox"]')
+    const row = this.matches('[data-inbox-row], [role="checkbox"]')
       ? this.closest("[data-inbox-row]")
       : null;
     if (row === null) return real.call(this);
@@ -7709,13 +7734,17 @@ test("j and k move the selection down and up the list, the address following eac
     await user.keyboard("k");
     await waitFor(() => expect(selectedIds()).toEqual(["ask-a"]));
     expect(address()).toBe("/?item=ask-a");
+    const ticked = () =>
+      rowIds().filter((row) => markOf(row).getAttribute("aria-checked") === "true");
+    const marked: string[] = [];
     for (const [id, key] of [
       ["ask-a", "k"],
       ["ask-b", "j"],
     ] as const) {
       await user.click(shortRow(id));
       await user.keyboard("x");
-      const marked = rowIds().map((row) => (markOf(row) as HTMLInputElement).checked);
+      marked.push(id);
+      expect(ticked()).toEqual(marked);
       const scroller = screen.getByTestId("inbox-pane-scroller");
       act(() => scroller.focus());
       for (const press of [key, `{Shift>}${key}{/Shift}`]) {
@@ -7723,7 +7752,7 @@ test("j and k move the selection down and up the list, the address following eac
         expect(selectedIds()).toEqual([id]);
         expect(address()).toBe(`/?item=${id}`);
         expect(scroller).toHaveFocus();
-        expect(rowIds().map((row) => (markOf(row) as HTMLInputElement).checked)).toEqual(marked);
+        expect(ticked()).toEqual(marked);
       }
     }
   } finally {
@@ -8233,9 +8262,7 @@ test("a short row's checkbox marks the row without selecting it or writing the a
 
     await user.click(within(shortRow("ask-b")).getByRole("checkbox"));
     await screen.findByText("1 selected");
-    expect((within(shortRow("ask-b")).getByRole("checkbox") as HTMLInputElement).checked).toBe(
-      true
-    );
+    expect(within(shortRow("ask-b")).getByRole("checkbox")).toBeChecked();
     expect(selectedIds()).toEqual(["ask-a"]);
     expect(address()).toBe("/?item=ask-a");
   } finally {
@@ -8261,7 +8288,7 @@ test("an Escape inside the View menu closes it and clears nothing, and the next 
 
   try {
     await screen.findByTestId("inbox-pane");
-    const mark = within(shortRow("ask-b")).getByRole<HTMLInputElement>("checkbox");
+    const mark = within(shortRow("ask-b")).getByRole("checkbox");
     await user.click(mark);
     await screen.findByText("1 selected");
 
@@ -8274,11 +8301,11 @@ test("an Escape inside the View menu closes it and clears nothing, and the next 
     expect(screen.queryByRole("dialog", { name: "View" })).not.toBeInTheDocument();
     await waitFor(() => expect(trigger).toHaveFocus());
     expect(screen.getByText("1 selected")).toBeInTheDocument();
-    expect(mark.checked).toBe(true);
+    expect(mark).toBeChecked();
 
     await user.keyboard("{Escape}");
     await waitFor(() => expect(screen.queryByText("1 selected")).not.toBeInTheDocument());
-    expect(mark.checked).toBe(false);
+    expect(mark).not.toBeChecked();
   } finally {
     unmount();
     narrow();
@@ -9451,9 +9478,7 @@ test("the keys act on the selected row and the pane: Enter, 1-9, x, h and Escape
     shortRow("ask-a").focus();
     await user.keyboard("x");
     await screen.findByText("1 selected");
-    expect((within(shortRow("ask-a")).getByRole("checkbox") as HTMLInputElement).checked).toBe(
-      true
-    );
+    expect(within(shortRow("ask-a")).getByRole("checkbox")).toBeChecked();
   } finally {
     unmount();
     narrow();
@@ -9499,9 +9524,8 @@ test("the Inbox's range keys", async () => {
     await user.keyboard("{Shift>}X{/Shift}{Shift>}J{/Shift}{Shift>}K{/Shift}");
     expect(document.activeElement).toBe(document.body);
     expect(screen.queryByRole("toolbar", { name: "Selected rows" })).not.toBeInTheDocument();
-    expect(
-      screen.getAllByRole("checkbox").filter((box) => (box as HTMLInputElement).checked)
-    ).toEqual([]);
+    expect(screen.getAllByRole("checkbox", { checked: false })).toHaveLength(rows.length);
+    expect(screen.queryAllByRole("checkbox", { checked: true })).toEqual([]);
     await user.keyboard("{Shift>}");
     await user.click(markOf("ask-c"));
     await user.keyboard("{/Shift}");
@@ -9509,8 +9533,7 @@ test("the Inbox's range keys", async () => {
     expect(markOf("ask-c")).toHaveFocus();
     expect(
       screen
-        .getAllByRole("checkbox")
-        .filter((box) => (box as HTMLInputElement).checked)
+        .getAllByRole("checkbox", { checked: true })
         .map((box) => box.closest("[data-inbox-row]")?.getAttribute("data-inbox-row"))
     ).toEqual(["ask-c"]);
 
@@ -12745,6 +12768,7 @@ function flowAboveList(): string[] {
   for (const element of document.body.querySelectorAll("*")) {
     if (element === first) break;
     if (first.contains(element) || element.contains(first)) continue;
+    if (element.matches("[data-base-ui-focus-guard], span[aria-owns]")) continue;
     const marks = [...element.attributes]
       .filter((mark) => mark.name.startsWith("data-") || mark.name === "role")
       .map((mark) => `[${mark.name}=${mark.value}]`)
@@ -12765,7 +12789,7 @@ test("on a phone, Inbox options opens its panel over the list, and nothing above
     const panel = screen.getByRole("dialog", { name: "Inbox options" });
     expect(options).toHaveAttribute("aria-expanded", "true");
     expect(options).toHaveAttribute("aria-controls", panel.id);
-    expect(panel.parentElement).toBe(document.body);
+    expect(panel.closest("body > *")).not.toBe(options.closest("body > *"));
     expect(
       panel.compareDocumentPosition(shortRow("ask-a")) & Node.DOCUMENT_POSITION_PRECEDING
     ).toBe(Node.DOCUMENT_POSITION_PRECEDING);
@@ -12898,7 +12922,7 @@ function focusPlace(): string {
   const row = focused.closest<HTMLElement>("[data-inbox-row]")?.dataset.inboxRow;
   const what = focused.matches("[data-inbox-row]")
     ? "the row"
-    : focused.matches('input[type="checkbox"]')
+    : focused.matches('[role="checkbox"]')
       ? "the mark"
       : (focused.getAttribute("aria-label") ?? focused.tagName);
   return row === undefined ? what : `${what} of ${row}`;

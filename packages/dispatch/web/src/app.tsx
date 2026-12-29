@@ -37,6 +37,7 @@ import { AGENT_WORKSPACE_PATH } from "./app-route-paths";
 import { armHandOff, endPressOnLeaving, useFocusPlace } from "./components/focus-place";
 import { heldPress } from "./components/held-press";
 import { armBarFor } from "./components/narrow-bar";
+import { loadPanelParts } from "./components/panel-parts-store";
 import {
   type AgentWorkspace,
   hasPaneFocus,
@@ -707,6 +708,9 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
     if (!routeAt(pathname)?.markdown) return;
     setTimeout(() => void markdownEngine.warmMarkdownRenderer().catch(() => undefined), 0);
   }, [pathname]);
+  useEffect(() => {
+    setTimeout(() => void loadPanelParts().catch(() => undefined), 0);
+  }, []);
   const writePin = useAgentPinWrite({ unasked: true });
   const migrated = useRef<string | null>(null);
   useEffect(() => {
