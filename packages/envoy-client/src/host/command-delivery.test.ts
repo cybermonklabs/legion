@@ -150,6 +150,87 @@ describe("durable command boundaries", () => {
     }
   );
 
+  const correctedRetry = (eventId: string): HandledIdentity => ({
+    ...PERSON,
+    eventId,
+    person: { ...PERSON.person, attempt: 2, edited_at: "2026-12-27T12:01:00Z" },
+  });
+  const saved = { format: 1, required: true, ...BINDING, recordedAt: T0 } as const;
+
+  test.each(["withdrawn", "refused"] as const)(
+    "a command that was %s before it started runs in a Retry with corrected words, and once",
+    async (kind) => {
+      const store = deterministicStore(false);
+      await store.open().append(BINDING, [
+        initialization,
+        {
+          ...saved,
+          id: "queued",
+          kind: "command-state",
+          payload: { identity: PERSON, command: "!onec", state: "queued" },
+        },
+        {
+          ...saved,
+          id: "ended",
+          kind: "completion",
+          payload: {
+            identity: PERSON,
+            confirmation: "confirmed",
+            outcome: { kind, shown: false, reason: "it never started" },
+          },
+        },
+      ]);
+      let launches = 0;
+      const coordinator = createDeliveryCoordinator({
+        records: store.open(),
+        now: () => T0 + HOUR,
+      });
+      for (const eventId of ["retry", "retry-again"]) {
+        const outcome = await coordinator.deliver({
+          binding: BINDING,
+          identity: correctedRetry(eventId),
+          command: { text: "!once", authoritativeCreatedAt: T0 + HOUR },
+          effect: () => {
+            launches += 1;
+            return immediate(answer);
+          },
+        }).effect;
+        expect(outcome).toEqual(answer);
+      }
+      expect(launches).toBe(1);
+    }
+  );
+
+  test.each([{ state: "started" }, { state: "answered", answer: ANSWER }] as const)(
+    "a Retry whose corrected words are no command shows, though the command was $state",
+    async (command) => {
+      const store = deterministicStore(false);
+      await store.open().append(BINDING, [
+        initialization,
+        {
+          ...saved,
+          id: "command",
+          kind: "command-state",
+          payload: { identity: PERSON, command: "!once", ...command },
+        },
+      ]);
+      let effects = 0;
+      const coordinator = createDeliveryCoordinator({
+        records: store.open(),
+        now: () => T0 + HOUR,
+      });
+      await coordinator.deliver({
+        binding: BINDING,
+        identity: correctedRetry("retry"),
+        effect: () => {
+          effects += 1;
+          return immediate({ kind: "passed-over", shown: false, reason: "the words were shown" });
+        },
+      }).effect;
+      expect(effects).toBe(1);
+    }
+  );
+
   test("holds failed reservation save before launch and preserves original binding", async () => {
     const store = deterministicStore(false);
     await store.open().append(BINDING, [initialization]);
