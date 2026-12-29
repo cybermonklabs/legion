@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -30,6 +31,8 @@ type idleRigTaskWork struct {
 	runs     map[string]string
 	folds    map[string]int
 	launches map[string][]dispatch.WorkflowLaunch
+	attempts map[string]string
+	slots    map[string]idleRigTaskSlot
 }
 
 type idleRigTaskGiven struct {
@@ -41,7 +44,7 @@ type idleRigTaskGiven struct {
 func newIdleRigTaskWork(r *idleWakeRig) *idleRigTaskWork {
 	r.t.Helper()
 	work := &idleRigTaskWork{rig: r, held: map[string][]idleRigTaskGiven{}, runs: map[string]string{}, folds: map[string]int{},
-		launches: map[string][]dispatch.WorkflowLaunch{}}
+		launches: map[string][]dispatch.WorkflowLaunch{}, attempts: map[string]string{}, slots: map[string]idleRigTaskSlot{}}
 	front := httptest.NewServer(http.HandlerFunc(work.serve))
 	r.t.Cleanup(front.Close)
 	r.cfg.DispatchURL = front.URL
@@ -164,19 +167,76 @@ func (w *idleRigTaskWork) releaseOf(key, path string) string {
 
 func (w *idleRigTaskWork) answerRelease(key, task, operation string, rw http.ResponseWriter, req *http.Request) {
 	var asked struct {
-		ReleaseID string `json:"release_id"`
+		ReleaseID string                   `json:"release_id"`
+		Ended     []dispatch.TaskLaunchEnd `json:"ended"`
 	}
 	if err := json.NewDecoder(req.Body).Decode(&asked); err != nil {
 		w.rig.t.Errorf("decode the %s of the release of the %s task of %s: %v", operation, task, key, err)
 		rw.WriteHeader(http.StatusBadRequest)
 		return
 	}
-	answer := dispatch.TaskRelease{Task: task, ReleaseID: cmp.Or(asked.ReleaseID, uuid.NewString()), Launches: []dispatch.TaskLaunchEnd{}}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	slot := w.slots[key+"/"+task]
 	if operation == "close" {
-		at := time.Now().UTC()
-		answer.ClosedAt = &at
+		answer := dispatch.TaskRelease{Task: task, ReleaseID: slot.releaseID, Launches: w.unretiredOf(key, task, false), ScopeEndCensus: true}
+		if !slot.closed && (asked.ReleaseID == "" || asked.ReleaseID != slot.releaseID) {
+			at := time.Now().UTC()
+			slot = idleRigTaskSlot{closed: true, releaseID: cmp.Or(asked.ReleaseID, uuid.NewString()), closedAt: &at}
+			w.slots[key+"/"+task] = slot
+			answer.ReleaseID = slot.releaseID
+		}
+		if slot.closed {
+			answer.ClosedAt = slot.closedAt
+		}
+		writeOutsideTaskTestJSON(w.rig.t, rw, answer)
+		return
 	}
-	writeOutsideTaskTestJSON(w.rig.t, rw, answer)
+	if refused := taskFakeOpenRefusal(slot, asked.ReleaseID, asked.Ended, w.unretiredOf(key, task, true)); refused != "" {
+		writeTaskFakeRefusal(w, rw, http.StatusConflict, refused)
+		return
+	}
+	if slot.closed {
+		for attempt, of := range w.attempts {
+			issue, run, _ := strings.Cut(attempt, "/")
+			if issue != key || of != task {
+				continue
+			}
+			rows := w.launches[key+"/"+run]
+			for i := range rows {
+				rows[i].Retired = true
+			}
+		}
+		slot.closed, slot.closedAt = false, nil
+		w.slots[key+"/"+task] = slot
+	}
+	writeOutsideTaskTestJSON(w.rig.t, rw, dispatch.TaskRelease{Task: task, ReleaseID: slot.releaseID, Launches: []dispatch.TaskLaunchEnd{}})
+}
+
+func (w *idleRigTaskWork) unretiredOf(key, task string, bound bool) []dispatch.TaskLaunchEnd {
+	ends := []dispatch.TaskLaunchEnd{}
+	for attempt, of := range w.attempts {
+		issue, run, _ := strings.Cut(attempt, "/")
+		if issue == key && of == task {
+			ends = append(ends, taskFakeUnretired(run, w.launches[attempt], bound)...)
+		}
+	}
+	slices.SortFunc(ends, func(a, b dispatch.TaskLaunchEnd) int {
+		return cmp.Or(strings.Compare(a.Attempt, b.Attempt), cmp.Compare(a.Number, b.Number))
+	})
+	return ends
+}
+
+func writeTaskFakeRefusal(w *idleRigTaskWork, rw http.ResponseWriter, status int, refused string) {
+	code := "RUN_REPORT_CONFLICT"
+	if status == http.StatusNotFound {
+		code = "RUN_REPORT_NOT_FOUND"
+	}
+	rw.Header().Set("Content-Type", "application/json")
+	rw.WriteHeader(status)
+	if err := json.NewEncoder(rw).Encode(map[string]string{"code": code, "error": refused}); err != nil {
+		w.rig.t.Errorf("write Dispatch refusal: %v", err)
+	}
 }
 
 func (w *idleRigTaskWork) confirmLaunch(issue, attempt string, number uint64, rw http.ResponseWriter, req *http.Request) {
@@ -187,51 +247,67 @@ func (w *idleRigTaskWork) confirmLaunch(issue, attempt string, number uint64, rw
 		return
 	}
 	placement := report.Placement{Workspace: "issue", PlaceKey: issue, Repository: liveRepo}
-	w.recordLaunch(issue, attempt, number, binding, placement)
+	if refused := w.recordLaunch(issue, attempt, number, binding, placement); refused != "" {
+		writeTaskFakeRefusal(w, rw, http.StatusConflict, refused)
+		return
+	}
 	writeOutsideTaskTestJSON(w.rig.t, rw, report.Confirmation{ReportWriteRoute: report.DurableWriteRoute, Placement: &placement})
 }
 
-func (w *idleRigTaskWork) recordLaunch(issue, attempt string, number uint64, binding report.Binding, placement report.Placement) {
+func (w *idleRigTaskWork) recordLaunch(issue, attempt string, number uint64, binding report.Binding, placement report.Placement) string {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	key := issue + "/" + attempt
 	rows := w.launches[key]
+	if refused := taskFakeBindRefusal(rows, number); refused != "" {
+		return refused
+	}
 	at := slices.IndexFunc(rows, func(row dispatch.WorkflowLaunch) bool { return row.Number == number })
-	row := dispatch.WorkflowLaunch{Number: number}
-	if at >= 0 {
-		row = rows[at]
-	}
-	row.Session = cmp.Or(binding.Session, row.Session)
-	row.Agent = cmp.Or(binding.AgentKey, row.Agent)
-	row.BindingID = cmp.Or(binding.BindingID, row.BindingID)
-	row.Placement = &placement
-	row.ReportWriteRoute = report.DurableWriteRoute
-	if at >= 0 {
-		rows[at] = row
-	} else {
-		rows = append(rows, row)
+	if at < 0 {
+		rows = append(rows, dispatch.WorkflowLaunch{Number: number, Session: binding.Session, Agent: binding.AgentKey,
+			BindingID: binding.BindingID, Placement: &placement, ReportWriteRoute: report.DurableWriteRoute})
 		slices.SortFunc(rows, func(a, b dispatch.WorkflowLaunch) int { return cmp.Compare(a.Number, b.Number) })
+		w.launches[key] = rows
+		return ""
 	}
-	w.launches[key] = rows
+	row := rows[at]
+	if row.BindingID != binding.BindingID || row.Session != "" && binding.Session != "" && row.Session != binding.Session ||
+		row.Agent != "" && binding.AgentKey != "" && row.Agent != binding.AgentKey {
+		return fmt.Sprintf("launch %d is bound as %s for the session %q, not as %s for %q", number, row.BindingID, row.Session, binding.BindingID, binding.Session)
+	}
+	if row.Session == "" && binding.Session != "" {
+		row.Session, row.Agent = binding.Session, binding.AgentKey
+	}
+	rows[at] = row
+	return ""
 }
 
 func (w *idleRigTaskWork) retireLaunch(issue, attempt string, number uint64, rw http.ResponseWriter, req *http.Request) {
 	result := req.URL.Query().Get("result")
-	ended := time.Now().UTC()
 	w.mu.Lock()
+	defer w.mu.Unlock()
 	rows := w.launches[issue+"/"+attempt]
-	for i, row := range rows {
-		if row.Number != number {
-			continue
-		}
-		row.Retired, row.EndResult = true, result
-		if row.EndedAt == nil {
-			row.EndedAt = &ended
-		}
-		rows[i] = row
+	at := slices.IndexFunc(rows, func(row dispatch.WorkflowLaunch) bool { return row.Number == number })
+	if at < 0 {
+		writeTaskFakeRefusal(w, rw, http.StatusNotFound, fmt.Sprintf("attempt %s of %s holds no launch %d", attempt, issue, number))
+		return
 	}
-	w.mu.Unlock()
-	writeOutsideTaskTestJSON(w.rig.t, rw, report.Retirement{Result: result, Retired: true})
+	row := rows[at]
+	if result != "" && (row.Placement == nil || req.Header.Get("X-Dispatch-Task-Binding") != row.BindingID || row.Retired && row.EndResult != result) {
+		writeTaskFakeRefusal(w, rw, http.StatusConflict, fmt.Sprintf("the retirement of launch %d names another binding or result", number))
+		return
+	}
+	if row.Retired {
+		writeOutsideTaskTestJSON(w.rig.t, rw, report.Retirement{Result: row.EndResult})
+		return
+	}
+	if result != "" && row.Session != "" {
+		writeTaskFakeRefusal(w, rw, http.StatusConflict, fmt.Sprintf("launch %d has the session %q, so it is no checkout mismatch", number, row.Session))
+		return
+	}
+	row.Retired, row.EndResult = true, result
+	rows[at] = row
+	writeOutsideTaskTestJSON(w.rig.t, rw, report.Retirement{Result: result})
 }
 
 func (w *idleRigTaskWork) serveWorkflow(key string, rw http.ResponseWriter, req *http.Request) {
@@ -264,9 +340,14 @@ func (w *idleRigTaskWork) foldTasks(key string, snapshot *dispatch.WorkflowSnaps
 	for _, task := range given {
 		plan.Tasks = append(plan.Tasks, task.definition)
 	}
+	w.mu.Lock()
+	slots := maps.Clone(w.slots)
+	w.mu.Unlock()
 	for _, task := range given {
+		slot := slots[key+"/"+task.key]
 		snapshot.Tasks = append(snapshot.Tasks, dispatch.WorkflowTaskSlot{ID: task.key, Key: task.key,
-			TeamRun: task.team, Attempt: task.attempt, ReadinessRevision: task.revision, LaunchReady: true})
+			TeamRun: task.team, Attempt: task.attempt, ReadinessRevision: task.revision, LaunchReady: true,
+			ReleaseID: slot.releaseID, ClosedAt: slot.closedAt})
 		snapshot.Attempts = append(snapshot.Attempts, dispatch.WorkflowAttempt{ID: task.attempt, Task: task.key,
 			TaskKey: task.key, Definition: task.definition, TeamRun: task.team, TeamProject: w.rig.cfg.Project,
 			PlanID: plan.ID, Current: true, Launches: w.launchesOf(key, task.attempt)})
@@ -304,6 +385,7 @@ func (w *idleRigTaskWork) give(ctx context.Context, st *store.Store, issue strin
 	w.held[issue] = append(w.held[issue], idleRigTaskGiven{key: task, attempt: attempt, team: take.TeamRun, revision: revision,
 		definition: dispatch.WorkflowTask{ID: task, Role: string(role), Type: "implementation", Agent: agent}})
 	w.runs["/api/v2/issues/"+issue+"/runs/"+attempt+"/launches/"] = issue
+	w.attempts[issue+"/"+attempt] = task
 }
 
 func (w *idleRigTaskWork) renew(ctx context.Context, st *store.Store, issue string, role claim.Role, text string) string {
@@ -334,6 +416,7 @@ func (w *idleRigTaskWork) renew(ctx context.Context, st *store.Store, issue stri
 		definition.Text = text
 		w.held[issue][i] = idleRigTaskGiven{key: task, attempt: attempt, team: take.TeamRun, revision: revision, definition: definition}
 		w.runs["/api/v2/issues/"+issue+"/runs/"+attempt+"/launches/"] = issue
+		w.attempts[issue+"/"+attempt] = task
 		return attempt
 	}
 	t.Fatalf("renew the %s task of %s, which the rig never gave it", role, issue)
