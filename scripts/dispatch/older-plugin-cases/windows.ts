@@ -3,7 +3,18 @@ export interface TimeWindow {
   readonly to: string;
 }
 
-const DAY_MS = 24 * 60 * 60 * 1000;
+const HOUR_MS = 60 * 60 * 1000;
+const DAY_MS = 24 * HOUR_MS;
+
+export function partsOf(window: TimeWindow): TimeWindow[] {
+  const parts: TimeWindow[] = [];
+  const end = Date.parse(window.to);
+  for (let from = Date.parse(window.from); from < end; from += 6 * HOUR_MS) {
+    const to = Math.min(from + 6 * HOUR_MS, end);
+    parts.push({ from: new Date(from).toISOString(), to: new Date(to).toISOString() });
+  }
+  return parts;
+}
 
 export function dayWindow(day: string): TimeWindow {
   const from = Date.parse(`${day}T00:00:00.000Z`);

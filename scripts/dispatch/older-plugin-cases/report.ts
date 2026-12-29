@@ -1,3 +1,7 @@
+import {
+  DELIVERY_DUPLICATE_WINDOW_HOURS,
+  DELIVERY_DUPLICATE_WINDOW_MS,
+} from "../../../packages/contracts/src/dispatch-api-constants.ts";
 import { grouped } from "./grouped.ts";
 import { CASES, type Judged, type Outcome, UNSEEN, type WindowCount } from "./rule.ts";
 import { LISTS, type List, PROGRAMS, type Program } from "./session-lists.ts";
@@ -24,14 +28,15 @@ export interface Report {
 }
 
 const LABELS: Readonly<Record<Outcome, string>> = {
-  case_1: "Case 1: the plugin's list was lost",
-  case_2: "Case 2: a frame came again after 72 hours",
+  case_1: "Case 1: a second card, and no other case",
+  case_2: `Case 2: a second card after more than ${DELIVERY_DUPLICATE_WINDOW_HOURS} hours`,
   case_3: "Case 3: a fork was shown what its parent was",
   case_4: "Case 4: the copy came after a Retry",
   case_5: "Case 5: a Retry after a mention that Dispatch did not hear of",
   case_6: "Case 6: another session of the program was shown it",
-  case_7: "Case 7: the role's mention went to another session",
+  case_7: "Case 7: the role's mention reached another session",
   loss: "Lost, and neither case 6 nor 7 by the records",
+  expired: `Expired: no stored row for more than ${DELIVERY_DUPLICATE_WINDOW_HOURS} hours after the send`,
   rules_broken: "A second or missing card with the rules loaded",
   edit: "No case: an edit",
   retry: "No case: a person's Retry",
@@ -41,7 +46,9 @@ const LABELS: Readonly<Record<Outcome, string>> = {
   shown_once: "Shown once",
   in_turn: "To read again when the turn ends",
   no_transcript: "Not seen: no stored transcript",
-  behind: "Not seen: the stored transcript is behind",
+  no_send_time: "Not seen: no recorded time of the send",
+  no_later_row: "Not seen: no stored row after the send",
+  in_claude_turn: "Not seen: sent while a turn of Claude Code ran",
   no_later_turn: "Not seen: not live, and no later turn",
 };
 const OUTCOMES = Object.keys(LABELS).filter((name): name is Outcome => name in LABELS);
@@ -59,7 +66,6 @@ const LIST_NAMES: Readonly<Record<List, string>> = {
   none: "Not listed",
 };
 const REPEATS: readonly Outcome[] = [...CASES, "other_repeat"];
-const FORGOTTEN_AFTER_MS = 72 * 60 * 60 * 1000;
 
 export function windowReport(window: TimeWindow, count: WindowCount): WindowReport {
   const groups = grouped(count.pairs, (pair) => [pair.outcome, pair.list, pair.program].join(" "));
@@ -130,7 +136,7 @@ function pairTable(pairs: readonly Judged[]): string {
       `\`${pair.sessionId}\``,
       PROGRAM_NAMES[pair.program],
       LIST_NAMES[pair.list],
-      pair.sentAt,
+      pair.sentAt ?? "Not recorded",
     ])
   );
 }
@@ -146,15 +152,17 @@ function unseen(report: Report): string[] {
   };
   const limits = [
     `Sessions whose transcript is not stored: ${byProgram("no_transcript")}.`,
-    `Sessions whose stored transcript is behind: ${byProgram("behind")}.`,
+    `Sessions with no card of a comment whose send has no recorded time: ${byProgram("no_send_time")}.`,
+    `Sessions with no card and no stored row after the send: ${byProgram("no_later_row")}. The stored transcript can be behind, the session can have ended, or it can wait.`,
+    `Sessions with no card of a comment that was sent while a turn of Claude Code ran: ${byProgram("in_claude_turn")}. Claude Code can show a card there in a form that the store does not hold.`,
     `Sessions with no card that are not live and had no later turn: ${byProgram("no_later_turn")}. Each can be case 7, or can have ended before its copy came.`,
-    "Case 6 where the lost frame was the topic's, or one that a role's hand-over brought. Dispatch records no session for either, so there is no number.",
+    "Case 6 where the frame was the topic's, or one that a role's hand-over brought. Dispatch records no session for either, so there is no number.",
   ];
   if (
     report.after !== null &&
-    Date.parse(report.countedAt) - Date.parse(report.releaseAt) <= FORGOTTEN_AFTER_MS
+    Date.parse(report.countedAt) - Date.parse(report.releaseAt) <= DELIVERY_DUPLICATE_WINDOW_MS
   ) {
-    limits.push("Case 2, which needs 72 hours after the release.");
+    limits.push(`Case 2, which needs ${DELIVERY_DUPLICATE_WINDOW_HOURS} hours after the release.`);
   }
   if (!report.listsReadAtCount) {
     limits.push(
@@ -177,7 +185,7 @@ export function renderReport(report: Report): string {
   const both = (number: (window: WindowReport) => number): string =>
     after === null ? `${number(before)}` : `${number(after)} / ${number(before)}`;
   const span = ({ window, comments }: WindowReport): string =>
-    `${window.from} to ${window.to}, ${comments} comments`;
+    `${window.from} to ${window.to}, ${comments} comments sent to a session`;
   const lines = [
     "# Cases of an older plugin",
     "",

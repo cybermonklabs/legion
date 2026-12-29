@@ -1,6 +1,9 @@
 import type { SQL } from "bun";
 import { z } from "zod";
-import type { TimeWindow } from "./windows.ts";
+import { sessionsOf } from "./rule.ts";
+import { partsOf, type TimeWindow } from "./windows.ts";
+
+export const DATABASE_VARIABLE = "OLDER_PLUGIN_CASES_DATABASE_URL";
 
 const instant = z.string().transform((value) => new Date(value).toISOString());
 
@@ -17,6 +20,7 @@ const AttemptRow = z.object({
   replyId: z.string().nullable(),
   requestedByKind: z.string().nullable(),
   createdAt: instant,
+  settledAt: instant.nullable(),
   withdrawnAt: instant.nullable(),
   mentionAddedAt: instant.nullable(),
 });
@@ -47,6 +51,12 @@ const WRITTEN_AS_A_MESSAGE = "coalesce((to_jsonb(d) ->> 'queues_unknown_session'
 
 const written = (table: string): string =>
   `${table}.created_at >= $1::text::timestamptz and ${table}.created_at < $2::text::timestamptz`;
+
+const settledAt = (postKind: string): string => `(
+    select i.settled_at from delivery_intents i
+    where i.post_kind = '${postKind}' and i.post_id = p.id and i.target = a.target
+      and i.attempt = a.attempt
+  )`;
 
 const COMMENTS = `
   select c.id, c.author, c.created_at, c.ask_id, null as target from comments c
@@ -80,13 +90,13 @@ const MESSAGE_ATTEMPTS = `
   from message_deliveries d
   where d.message_id = p.id`;
 
-const eventsOf = (type: string, stored: string): string => `
-  select id, '${type}' as type, created_at, published_at, published_destinations,
-    refused_destinations
+const eventsOf = (types: string): string => `
+  select id, case when type like '%.edited' then 'comment.edited' else 'comment.created' end as type,
+    created_at, published_at, published_destinations, refused_destinations
   from events
-  where type in (${stored}) and payload ->> 'id' = p.id::text`;
+  where type in (${types}) and payload ->> 'id' = p.id::text`;
 
-const recordsOf = (posts: string, attempts: string): string => `
+const recordsOf = (posts: string, attempts: string, postKind: string): string => `
   select coalesce(json_agg(json_build_object(
     'id', p.id, 'authorKind', p.author ->> 'kind', 'authorId', coalesce(p.author ->> 'id', ''),
     'createdAt', p.created_at, 'askId', p.ask_id,
@@ -97,10 +107,8 @@ const recordsOf = (posts: string, attempts: string): string => `
         'refusedDestinations', coalesce(e.refused_destinations, '{}'::jsonb)
       ) order by e.id), '[]'::json)
       from (
-        ${eventsOf("comment.created", "'comment.created'")}
-        union all ${eventsOf("comment.edited", "'comment.edited'")}
-        union all ${eventsOf("comment.created", "'message.created', 'message.answered'")}
-        union all ${eventsOf("comment.edited", "'message.edited'")}
+        ${eventsOf("'comment.created', 'comment.edited'")}
+        union all ${eventsOf("'message.created', 'message.answered', 'message.edited'")}
       ) e
     ),
     'attempts', (
@@ -110,6 +118,7 @@ const recordsOf = (posts: string, attempts: string): string => `
         'envelopeId', a.envelope_id, 'state', a.state, 'error', a.error,
         'resolveError', a.resolve_error, 'replyId', a.reply_id,
         'requestedByKind', a.retried_by ->> 'kind', 'createdAt', a.created_at,
+        'settledAt', ${settledAt(postKind)},
         'withdrawnAt', a.withdrawn_at, 'mentionAddedAt', a.added_at
       ) order by a.target, a.attempt), '[]'::json)
       from (${attempts}) a
@@ -119,20 +128,35 @@ const recordsOf = (posts: string, attempts: string): string => `
   where p.author ->> 'kind' in ('user', 'session')`;
 
 export async function readComments(
-  sql: SQL,
+  connect: () => SQL,
   window: TimeWindow,
   after: boolean
 ): Promise<CommentRecord[]> {
   const queries = after
-    ? [recordsOf(COMMENTS_AFTER, COMMENT_ATTEMPTS)]
-    : [recordsOf(COMMENTS_BEFORE, COMMENT_ATTEMPTS), recordsOf(MESSAGES, MESSAGE_ATTEMPTS)];
-  return sql.begin("isolation level repeatable read read only", async (transaction) => {
-    await transaction.unsafe("set local statement_timeout = 0");
-    const comments: CommentRecord[] = [];
-    for (const query of queries) {
-      const rows: { records: string }[] = await transaction.unsafe(query, [window.from, window.to]);
-      comments.push(...z.array(CommentRow).parse(JSON.parse(rows[0]?.records ?? "[]")));
+    ? [recordsOf(COMMENTS_AFTER, COMMENT_ATTEMPTS, "comment")]
+    : [
+        recordsOf(COMMENTS_BEFORE, COMMENT_ATTEMPTS, "comment"),
+        recordsOf(MESSAGES, MESSAGE_ATTEMPTS, "message"),
+      ];
+  const comments = new Map<string, CommentRecord>();
+  for (const { from, to } of partsOf(window)) {
+    const sql = connect();
+    const texts: string[] = [];
+    try {
+      await sql.begin("isolation level repeatable read read only", async (transaction) => {
+        for (const query of queries) {
+          const rows: { records: string }[] = await transaction.unsafe(query, [from, to]);
+          texts.push(rows[0]?.records ?? "[]");
+        }
+      });
+    } finally {
+      await sql.close();
     }
-    return comments;
-  });
+    for (const comment of texts.flatMap((text) => z.array(CommentRow).parse(JSON.parse(text)))) {
+      if (comment.askId !== null || sessionsOf(comment).length > 0) {
+        comments.set(comment.id, comment);
+      }
+    }
+  }
+  return [...comments.values()];
 }

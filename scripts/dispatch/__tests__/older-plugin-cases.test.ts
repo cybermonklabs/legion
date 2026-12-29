@@ -1,18 +1,39 @@
 import { describe, expect, test } from "bun:test";
+import { chmodSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
+import { restoreEnvironment } from "@legion/test-fixtures/environment";
+import {
+  temporaryDirectories,
+  temporaryDirectory,
+} from "@legion/test-fixtures/temporary-directories";
+import type { SQL } from "bun";
+import { DELIVERY_DUPLICATE_WINDOW_MS } from "../../../packages/contracts/src/dispatch-api-constants.ts";
 import { cardsOf } from "../older-plugin-cases/cards.ts";
-import type { Attempt, CommentRecord } from "../older-plugin-cases/dispatch-records.ts";
+import {
+  type Attempt,
+  type CommentRecord,
+  DATABASE_VARIABLE,
+  readComments,
+} from "../older-plugin-cases/dispatch-records.ts";
 import {
   type Judged,
-  judgeWindow,
+  namesBySession,
+  type Outcome,
+  pairsOf,
+  type SecondRead,
   type StoredSession,
   type WindowCount,
 } from "../older-plugin-cases/rule.ts";
 import { parseSessionList, sessionLists } from "../older-plugin-cases/session-lists.ts";
+import {
+  readSessions,
+  type StoredDelivery,
+  type TranscriptSource,
+  transcriptStore,
+} from "../older-plugin-cases/transcripts.ts";
 import { type ConversationRow, turnAfter } from "../older-plugin-cases/turns.ts";
 import { lastWorkingDayBefore } from "../older-plugin-cases/windows.ts";
-import { DATABASE_VARIABLE } from "../older-plugin-cases.ts";
+import { countWindow } from "../older-plugin-cases.ts";
 import { censusChildEnvironment } from "./census-child-environment.ts";
 
 const COMMENT = "10000000-0000-4000-8000-000000000001";
@@ -50,6 +71,15 @@ function card(fields: {
   ].join("\n");
 }
 
+const ONE_CARD = card({ comment: COMMENT, id: "dispatch-7" });
+const CLAUDE_PROMPT = "The claude-envoy plugin sent a message:\n";
+const UNREAD = [
+  "Envoy delivered 2 messages to this session while your last request was already running, so you have not read them yet.",
+  "Every label below starts with the mark [k3x9q2ab].",
+  `[k3x9q2ab] An Envoy message delivered to this session, which nobody here typed:\n${ONE_CARD}`,
+  `[k3x9q2ab] An Envoy message delivered to this session, which nobody here typed:\n${card({ comment: OTHER, id: "dispatch-8" })}`,
+].join("\n\n");
+
 describe("a card", () => {
   const omp = (text: string) => ({ at: SENT, role: "custom:envoy-message", text });
 
@@ -59,15 +89,19 @@ describe("a card", () => {
     ]);
   });
 
-  test("is read from both rows Claude Code writes", () => {
-    const text = card({ comment: COMMENT, id: "dispatch-7" });
-    const channel = `<channel source="plugin:claude-envoy:envoy" event_id="dispatch-7">\n${text}\n</channel>`;
-    const prompt = `The claude-envoy plugin sent a message:\n${text}\n\nAddress the message above.`;
-    const expected = [{ commentId: COMMENT, eventId: "dispatch-7" }];
-    expect(cardsOf("claude", { at: SENT, role: "user:meta", text: channel })).toMatchObject(
-      expected
-    );
-    expect(cardsOf("claude", { at: SENT, role: "user", text: prompt })).toMatchObject(expected);
+  test.each([
+    ["a prompt with one card", "user", CLAUDE_PROMPT + ONE_CARD, [COMMENT]],
+    ["a prompt that quotes unread messages", "user", CLAUDE_PROMPT + UNREAD, [COMMENT, OTHER]],
+    ["a row in a turn", "user:meta", ONE_CARD, [COMMENT]],
+    [
+      "a row of its channel",
+      "user:meta",
+      `<channel source="plugin:claude-envoy:envoy" event_id="dispatch-7">\n${ONE_CARD}\n</channel>`,
+      [COMMENT],
+    ],
+    ["no prompt in the person's own words", "user", `Read this:\n${ONE_CARD}`, []],
+  ])("is read on Claude Code from %s", (_form, role, text, comments) => {
+    expect(cardsOf("claude", { at: SENT, role, text }).map((c) => c.commentId)).toEqual(comments);
   });
 
   test("is read from a Codex prompt, and each one from a Codex hook's batch", () => {
@@ -137,12 +171,22 @@ describe("a turn after the frame", () => {
 
   test("is not the rest of the turn in which the frame was sent", () => {
     const rows = [row(-2, "user"), row(1, "tool_result"), row(2, "assistant")];
-    expect(turn(rows)).toEqual({ laterAt: undefined, open: false });
+    expect(turn(rows)).toEqual({
+      nextRowAt: Date.parse(at(1)),
+      laterAt: undefined,
+      open: false,
+      sentInATurn: true,
+    });
   });
 
   test("starts at a prompt after the agent's last words", () => {
     const rows = [row(-2, "user"), row(2, "assistant"), row(5, "user"), row(6, "assistant")];
-    expect(turn(rows)).toEqual({ laterAt: Date.parse(at(5)), open: false });
+    expect(turn(rows)).toEqual({
+      nextRowAt: Date.parse(at(2)),
+      laterAt: Date.parse(at(5)),
+      open: false,
+      sentInATurn: true,
+    });
   });
 
   test("is no message that arrives between two tool calls", () => {
@@ -162,6 +206,20 @@ describe("a turn after the frame", () => {
 
   test("is not held open by a call that was left long before", () => {
     expect(turn([row(-2, "user"), row(-1, "assistant")], at(-600)).open).toBe(false);
+  });
+
+  test("knows the next row, and by it whether the frame was sent in a turn", () => {
+    const waiting = [row(-2, "user"), row(-1, "assistant")];
+    const next = Date.parse(at(1));
+    expect(turn(waiting)).toMatchObject({ nextRowAt: undefined, sentInATurn: false });
+    expect(turn([...waiting, row(1, "user")])).toMatchObject({
+      nextRowAt: next,
+      sentInATurn: false,
+    });
+    expect(turn([...waiting, row(1, "tool_result")])).toMatchObject({
+      nextRowAt: next,
+      sentInATurn: true,
+    });
   });
 });
 
@@ -221,6 +279,7 @@ describe("a pair of a comment and a session", () => {
     replyId: null,
     requestedByKind: null,
     createdAt: SENT,
+    settledAt: SENT,
     withdrawnAt: null,
     mentionAddedAt: null,
     ...fields,
@@ -245,7 +304,8 @@ describe("a pair of a comment and a session", () => {
     ...fields,
   });
   const noCopy = comment().events.map((event) => ({ ...event, publishedDestinations: [] }));
-  const session = (fields: Partial<StoredSession> = {}): StoredSession => ({
+  type Stored = StoredSession & SecondRead;
+  const session = (fields: Partial<Stored> = {}): Stored => ({
     id: SESSION,
     host: "host-a",
     cwd: "/work",
@@ -253,7 +313,6 @@ describe("a pair of a comment and a session", () => {
     parent: null,
     startedAt: at(-600),
     endedAt: at(60),
-    loadedAt: at(6000),
     openCallAt: null,
     cards: [],
     conversation: [
@@ -268,27 +327,215 @@ describe("a pair of a comment and a session", () => {
       role: "custom:envoy-message",
       text: card({ comment: COMMENT, id, type }),
     });
+  const judgedAll = (
+    comments: readonly CommentRecord[],
+    sessions: readonly Stored[],
+    now = "[]",
+    after = true
+  ): WindowCount => {
+    const stored = new Map(sessions.map((one) => [one.id, one]));
+    const lists = sessionLists([], parseSessionList(now));
+    const window = pairsOf({ comments, stored, lists, releaseAt: RELEASE, after });
+    return {
+      ...window,
+      pairs: window.pairs.map((pair) => pair.judged(stored.get(pair.sessionId))),
+    };
+  };
   const judged = (
     record: CommentRecord,
-    stored: StoredSession,
+    stored: Stored,
     now = "[]",
     after = true
   ): { pair: Judged | undefined; count: WindowCount } => {
-    const count = judgeWindow({
-      comments: [record],
-      stored: new Map([[stored.id, stored]]),
-      lists: sessionLists([], parseSessionList(now)),
-      releaseAt: RELEASE,
-      after,
-    });
+    const count = judgedAll([record], [stored], now, after);
     return { count, pair: count.pairs[0] };
   };
   const WITH_RULES = `[{"session_id":"${SESSION}","plugin":"@sjawhar/pi-envoy","state":"live","host_rules":["comment-once"]}]`;
+  const LIVE = `[{"session_id":"${SESSION}","plugin":"@sjawhar/pi-envoy","state":"live"}]`;
 
-  test("reads the session from an agent subject in either form", () => {
+  const retry = attempt({ attempt: 2, envelopeId: "env-2", requestedByKind: "user" });
+  const toRole = attempt({ target: "role:worker", sessionId: "s-two", envelopeId: "env-3" });
+  const sentToBoth = comment().events.map((event) => ({
+    ...event,
+    publishedDestinations: [`notifications.agent.${SESSION}`, "notifications.agent.s-two"],
+  }));
+  const windowMinutes = DELIVERY_DUPLICATE_WINDOW_MS / 60_000;
+  const parent = session({ id: "s-parent", format: "claude", cards: shown(1, "dispatch-7") });
+  const fork = { format: "claude", parent: "s-parent", startedAt: at(2) };
+
+  test.each<[string, Outcome, CommentRecord, readonly Stored[]]>([
+    [
+      "case 1, a second card on Claude Code",
+      "case_1",
+      comment(),
+      [
+        session({
+          format: "claude",
+          cards: [...shown(1, "dispatch-7"), ...shown(2, "dispatch-7")],
+        }),
+      ],
+    ],
+    [
+      "case 2, a second card after the plugin forgot the first",
+      "case_2",
+      comment(),
+      [session({ cards: [...shown(1, "dispatch-7"), ...shown(windowMinutes + 2, "dispatch-7")] })],
+    ],
+    [
+      "no case, a second card on Oh My Pi just before that",
+      "other_repeat",
+      comment(),
+      [session({ cards: [...shown(1, "dispatch-7"), ...shown(windowMinutes + 1, "dispatch-7")] })],
+    ],
+    [
+      "case 3, a card in a fork whose parent was shown this version",
+      "case_3",
+      comment(),
+      [session({ ...fork, cards: shown(3, "dispatch-7") }), parent],
+    ],
+    [
+      "no case, a fork that was shown only an edit",
+      "shown_once",
+      comment(),
+      [session({ ...fork, cards: shown(3, "dispatch-8", "comment.edited") }), parent],
+    ],
+    [
+      "case 4, the copy after the card of a Retry",
+      "case_4",
+      comment({ attempts: [attempt({ state: "failed", error: "no live session" }), retry] }),
+      [session({ cards: [...shown(1, "env-2"), ...shown(2, "dispatch-7")] })],
+    ],
+    [
+      "case 5, a Retry after a queued mention that was shown",
+      "case_5",
+      comment({ events: noCopy, attempts: [attempt({ state: "queued" }), retry] }),
+      [session({ cards: [...shown(1, "env-1"), ...shown(2, "env-2")] })],
+    ],
+    [
+      "case 6, no card where another session of the program had one",
+      "case_6",
+      comment({ events: sentToBoth }),
+      [session(), session({ id: "s-two", endedAt: at(4), cards: shown(1, "dispatch-7") })],
+    ],
+    [
+      "case 7, no card where the role's mention reached another session",
+      "case_7",
+      comment({ attempts: [toRole] }),
+      [session()],
+    ],
+    [
+      "a loss, where the role's mention failed",
+      "loss",
+      comment({ attempts: [{ ...toRole, state: "failed", error: "no live session" }] }),
+      [session()],
+    ],
+    [
+      "a loss, where the role's mention was withdrawn",
+      "loss",
+      comment({ attempts: [{ ...toRole, withdrawnAt: at(1) }] }),
+      [session()],
+    ],
+    [
+      "not seen, sent to Claude Code while a turn ran",
+      "in_claude_turn",
+      comment(),
+      [
+        session({
+          format: "claude",
+          conversation: [
+            { at: at(-1), kind: "tool_result", role: "tool_result" },
+            { at: at(1), kind: "assistant", role: "assistant" },
+            ...session().conversation,
+          ],
+        }),
+      ],
+    ],
+    [
+      "a loss on Claude Code, sent between two turns",
+      "loss",
+      comment(),
+      [session({ format: "claude" })],
+    ],
+    [
+      "expired, no row until the stream no longer kept it",
+      "expired",
+      comment({ attempts: [toRole] }),
+      [
+        session({
+          conversation: [
+            { at: at(windowMinutes + 1), kind: "user", role: "user" },
+            { at: at(windowMinutes + 2), kind: "assistant", role: "assistant" },
+          ],
+        }),
+      ],
+    ],
+    [
+      "a loss, with a row at the last moment at which the stream kept it",
+      "loss",
+      comment(),
+      [
+        session({
+          conversation: [
+            { at: at(windowMinutes), kind: "user", role: "user" },
+            { at: at(windowMinutes + 2), kind: "assistant", role: "assistant" },
+          ],
+        }),
+      ],
+    ],
+    [
+      "not seen, sent again after the last stored row",
+      "no_later_row",
+      comment({ attempts: [attempt({ settledAt: at(30) })] }),
+      [session()],
+    ],
+    [
+      "not seen, sent again without a recorded time",
+      "no_send_time",
+      comment({ attempts: [attempt({ settledAt: null })] }),
+      [session()],
+    ],
+    [
+      "not seen, sent to Claude Code once in a turn and once after it",
+      "in_claude_turn",
+      comment({ attempts: [attempt({ settledAt: at(6.5) })] }),
+      [
+        session({
+          format: "claude",
+          conversation: [
+            { at: at(1), kind: "tool_result", role: "tool_result" },
+            { at: at(6), kind: "assistant", role: "assistant" },
+            { at: at(7), kind: "user", role: "user" },
+            { at: at(8), kind: "assistant", role: "assistant" },
+          ],
+        }),
+      ],
+    ],
+  ])("is %s", (_name, outcome, record, sessions) => {
+    const { pairs } = judgedAll([record], sessions);
+    expect(pairs.find((pair) => pair.sessionId === SESSION)?.outcome).toBe(outcome);
+  });
+
+  test("goes by the time at which a send that waited was sent", () => {
+    const waited = (settledAt: string | null) =>
+      judged(comment({ events: noCopy, attempts: [attempt({ settledAt })] }), session()).pair;
+    expect(waited(at(4))).toMatchObject({ outcome: "loss", sentAt: at(4) });
+    expect(waited(at(30))?.outcome).toBe("no_later_row");
+    expect(waited(null)).toMatchObject({ outcome: "no_send_time", sentAt: null });
+  });
+
+  test("has no time of its send while its event is not published everywhere", () => {
+    const events = comment().events.map((event) => ({ ...event, publishedAt: null }));
+    expect(judged(comment({ events }), session()).pair?.outcome).toBe("no_send_time");
+  });
+
+  test.each([
+    `notifications.agent.${SESSION}`,
+    `notifications.agent.ACME.${SESSION}`,
+    `notifications.dispatch.agent.ACME.${SESSION}`,
+  ])("reads the session from the subject %s", (subject) => {
     const events = comment().events.map((event) => ({
       ...event,
-      publishedDestinations: [`notifications.agent.ACME.${SESSION}`],
+      publishedDestinations: [subject],
     }));
     expect(judged(comment({ events }), session()).pair?.sessionId).toBe(SESSION);
   });
@@ -366,29 +613,31 @@ describe("a pair of a comment and a session", () => {
       role: "custom:envoy-message",
       text: card({ comment: OTHER, id: "dispatch-8", ask: ASK }),
     });
-    const { pairs } = judgeWindow({
-      comments: replies,
-      stored: new Map([[SESSION, session({ cards })]]),
-      lists: sessionLists([], []),
-      releaseAt: RELEASE,
-      after: true,
-    });
+    const { pairs } = judgedAll(replies, [session({ cards })]);
     expect(pairs.map((pair) => pair.outcome)).toEqual(["loss", "shown_once"]);
   });
 
-  test("goes to what cannot be seen where the store is behind or knows no later turn", () => {
-    const quiet = { conversation: [{ at: at(-9), kind: "assistant", role: "assistant" }] };
-    expect(judged(comment(), session({ ...quiet, loadedAt: at(-1) })).pair?.outcome).toBe("behind");
-    expect(judged(comment(), session({ ...quiet, loadedAt: null })).pair?.outcome).toBe("behind");
-    expect(judged(comment(), session(quiet)).pair?.outcome).toBe("no_later_turn");
+  test("goes to what cannot be seen where no row or no turn comes after the send", () => {
+    const waiting = session({
+      conversation: [{ at: at(-9), kind: "assistant", role: "assistant" }],
+    });
+    const rested = session({
+      conversation: [
+        { at: at(-9), kind: "user", role: "user" },
+        { at: at(1), kind: "assistant", role: "assistant" },
+      ],
+    });
+    expect(judged(comment(), waiting).pair?.outcome).toBe("no_later_row");
+    expect(judged(comment(), waiting, LIVE).pair?.outcome).toBe("no_later_row");
+    expect(judged(comment(), rested).pair?.outcome).toBe("no_later_turn");
+    expect(judged(comment(), rested, LIVE).pair?.outcome).toBe("loss");
   });
 
   test("is read again while the session is in the turn in which the frame was sent", () => {
     const working = session({
       conversation: [{ at: at(-1), kind: "tool_result", role: "toolResult" }],
     });
-    const live = `[{"session_id":"${SESSION}","plugin":"@sjawhar/pi-envoy","state":"live"}]`;
-    expect(judged(comment(), working, live).pair?.outcome).toBe("in_turn");
+    expect(judged(comment(), working, LIVE).pair?.outcome).toBe("in_turn");
   });
 
   test("breaks the rules with a second or a missing card, but not with the one line", () => {
@@ -455,6 +704,167 @@ describe("a pair of a comment and a session", () => {
       attempts: [attempt({ mentionAddedAt: SENT, target: "session:s-two", sessionId: "s-two" })],
     });
     expect(judged(older, session()).count.pairs.map((pair) => pair.sessionId)).toEqual(["s-two"]);
+  });
+
+  const sourceOf = (
+    sessions: readonly Stored[],
+    deliveries: () => readonly StoredDelivery[],
+    onTurns: (sessionIds: readonly string[]) => void = () => {}
+  ): TranscriptSource => ({
+    heads: async (ids) => sessions.filter(({ id }) => ids.includes(id)),
+    async *deliveries(ids) {
+      yield* deliveries().filter(({ sessionId }) => ids.includes(sessionId));
+    },
+    conversations: async (ids) => {
+      onTurns(ids);
+      return new Map(
+        sessions
+          .filter(({ id }) => ids.includes(id))
+          .map(({ id, conversation }) => [id, [...conversation]])
+      );
+    },
+  });
+  const delivered = (sessionId: string, text: string): StoredDelivery => ({
+    sessionId,
+    at: at(1),
+    role: "custom:envoy-message",
+    text,
+  });
+  const beforeTheRelease = { lists: sessionLists([], []), releaseAt: RELEASE, after: true };
+
+  test("reads the cards again after the turns, before a comment counts as lost", async () => {
+    let imported = false;
+    const source = sourceOf(
+      [session()],
+      () => (imported ? [delivered(SESSION, ONE_CARD)] : []),
+      () => {
+        imported = true;
+      }
+    );
+    const { pairs } = await countWindow(source, at(-60), {
+      ...beforeTheRelease,
+      comments: [comment()],
+    });
+    expect(pairs).toMatchObject([{ outcome: "shown_once", cards: 1 }]);
+  });
+
+  test("reads the turns of a few sessions at a time", async () => {
+    const ids = Array.from({ length: 45 }, (_, index) => `s-${index}`);
+    const events = comment().events.map((event) => ({
+      ...event,
+      publishedDestinations: ids.map((id) => `notifications.agent.${id}`),
+    }));
+    const read: number[] = [];
+    const source = sourceOf(
+      ids.map((id) => session({ id })),
+      () => [],
+      (asked) => read.push(asked.length)
+    );
+    const { pairs } = await countWindow(source, at(-60), {
+      ...beforeTheRelease,
+      comments: [comment({ events })],
+    });
+    expect(read).toEqual([20, 20, 5]);
+    expect(pairs.map((pair) => pair.outcome)).toEqual(ids.map(() => "loss"));
+  });
+
+  test("keeps no card but those of the comments sent to a session or to its fork", async () => {
+    const other = card({ comment: OTHER, id: "dispatch-8" });
+    const cards = [SESSION, "s-parent"].flatMap((id) => [
+      delivered(id, ONE_CARD),
+      delivered(id, other),
+    ]);
+    const source = sourceOf(
+      [session({ parent: "s-parent" }), session({ id: "s-parent" })],
+      () => cards
+    );
+    const stored = await readSessions(source, namesBySession([comment()]), at(-60));
+    expect([...stored].map(([id, one]) => [id, one.cards.map((c) => c.commentId)])).toEqual([
+      [SESSION, [COMMENT]],
+      ["s-parent", [COMMENT]],
+    ]);
+  });
+});
+
+describe("the comments of a window", () => {
+  const record = (id: string, fields: object) => ({
+    id,
+    authorKind: "user",
+    authorId: "alice@example.com",
+    createdAt: SENT,
+    askId: null,
+    events: [],
+    attempts: [],
+    ...fields,
+  });
+  const sent = record(COMMENT, {
+    events: [
+      {
+        id: "7",
+        type: "comment.created",
+        createdAt: SENT,
+        publishedAt: SENT,
+        publishedDestinations: ["notifications.agent.s-one"],
+        refusedDestinations: {},
+      },
+    ],
+  });
+
+  test("are read in parts, each once, and kept where a session or an ask names them", async () => {
+    const reply = record(OTHER, { askId: ASK });
+    const unsent = record("10000000-0000-4000-8000-000000000003", {});
+    const steps: string[] = [];
+    const transaction = {
+      unsafe: async (_query: string, [from, to]: readonly string[] = []) => {
+        steps.push(`${from} to ${to}`);
+        return [{ records: JSON.stringify([sent, reply, unsent]) }];
+      },
+    };
+    const connect = () => {
+      steps.push("connect");
+      const sql = {
+        begin: (_mode: string, read: (reads: typeof transaction) => unknown) => read(transaction),
+        close: async () => steps.push("close"),
+      };
+      return sql as unknown as SQL;
+    };
+    const window = { from: "2026-12-28T10:00:00.000Z", to: "2026-12-28T20:00:00.000Z" };
+    const comments = await readComments(connect, window, false);
+    expect(comments.map(({ id }) => id)).toEqual([COMMENT, OTHER]);
+    const first = "2026-12-28T10:00:00.000Z to 2026-12-28T16:00:00.000Z";
+    const second = "2026-12-28T16:00:00.000Z to 2026-12-28T20:00:00.000Z";
+    expect(steps).toEqual([
+      ...["connect", first, first, "close"],
+      ...["connect", second, second, "close"],
+    ]);
+  });
+});
+
+describe("the transcript store", () => {
+  const directories = temporaryDirectories("older-plugin-cases-tq");
+  restoreEnvironment(["PATH", DATABASE_VARIABLE]);
+
+  test("is read without the database's URL in the environment of tq", async () => {
+    const head = {
+      id: "s-one",
+      host: "host-a",
+      cwd: "/work",
+      format: "omp",
+      parent: null,
+      startedAt: null,
+      endedAt: null,
+      openCallAt: null,
+    };
+    const directory = directories();
+    const command = join(directory, "tq");
+    writeFileSync(
+      command,
+      `#!/bin/sh\ncat > /dev/null\n[ -z "\${${DATABASE_VARIABLE}+set}" ] || { echo "tq has the URL" >&2; exit 1; }\necho '${JSON.stringify(head)}'\n`
+    );
+    chmodSync(command, 0o755);
+    process.env.PATH = `${directory}:${process.env.PATH}`;
+    process.env[DATABASE_VARIABLE] = "postgres://example/db";
+    expect(await transcriptStore().heads(["s-one"])).toEqual([head]);
   });
 });
 

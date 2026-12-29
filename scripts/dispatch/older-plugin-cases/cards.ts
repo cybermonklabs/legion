@@ -14,11 +14,18 @@ export interface Card {
   readonly oneLine: boolean;
 }
 
-export const CLAUDE_PROMPT = "The claude-envoy plugin sent a message:\n";
-export const CODEX_HOOK = "Messages delivered to this session while it worked";
+const CARD = /^envoy:\n/;
+const CODEX_HOOK = /^Messages delivered to this session while it worked/;
+const ROWS_WITH_CARDS: Readonly<Record<string, Readonly<Record<string, RegExp>>>> = {
+  omp: { "custom:envoy-message": CARD },
+  claude: {
+    user: /^The claude-envoy plugin sent a message:\n/,
+    "user:meta": /^(?:<channel source="[^"]*envoy[^"]*"[^>]*>\n)?envoy:\n/,
+  },
+  codex: { user: CARD, developer: CODEX_HOOK, "developer:harness": CODEX_HOOK },
+};
+export const CARD_ROLES = [...new Set(Object.values(ROWS_WITH_CARDS).flatMap(Object.keys))];
 
-const CARD = "envoy:\n";
-const CHANNEL = /^<channel source="[^"]*envoy[^"]*"[^>]*>\n/;
 const ONE_LINE =
   /^You were shown this comment before\. .+ sent it to you as `(?:steer|aside)`: .+\. Its text is not repeated here\.$/;
 
@@ -59,23 +66,6 @@ function member(value: unknown, name: string): unknown {
 const words = (value: unknown): string | undefined =>
   typeof value === "string" ? value : undefined;
 
-function cardTexts(format: string, { role, text }: DeliveryRow): string[] {
-  switch (`${format} ${role}`) {
-    case "omp custom:envoy-message":
-    case "codex user":
-      return [text];
-    case "claude user:meta":
-      return CHANNEL.test(text) ? [text.replace(CHANNEL, "")] : [];
-    case "claude user":
-      return text.startsWith(CLAUDE_PROMPT) ? [text.slice(CLAUDE_PROMPT.length)] : [];
-    case "codex developer":
-    case "codex developer:harness":
-      return text.startsWith(CODEX_HOOK) ? text.split(/\n\n(?=envoy:\n)/).slice(1) : [];
-    default:
-      return [];
-  }
-}
-
 function cardOf(text: string, at: number): Card {
   const [head = ""] = text.split("\n\n", 1);
   const event = eventWrittenAsText(head);
@@ -105,8 +95,10 @@ function cardOf(text: string, at: number): Card {
   };
 }
 
-export function cardsOf(format: string, row: DeliveryRow): Card[] {
-  return cardTexts(format, row)
-    .filter((text) => text.startsWith(CARD))
-    .map((text) => cardOf(text, Date.parse(row.at)));
+export function cardsOf(format: string, { at, role, text }: DeliveryRow): Card[] {
+  if (ROWS_WITH_CARDS[format]?.[role]?.test(text) !== true) return [];
+  return text
+    .split(/^(?=envoy:\n)/m)
+    .filter((part) => CARD.test(part))
+    .map((part) => cardOf(part, Date.parse(at)));
 }
