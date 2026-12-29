@@ -159,29 +159,9 @@ func (rig closeDeployRig) serve(t *testing.T, hook batchStatementHook) (*server,
 
 func (rig closeDeployRig) startClose(t *testing.T, ctx context.Context, handler http.Handler) <-chan *httptest.ResponseRecorder {
 	t.Helper()
-	request := newDispatchRequest(t, http.MethodPost, "/api/v2/issues/"+rig.issue+"/close", map[string]any{
+	return startJSONRequest(t, ctx, handler, http.MethodPost, "/api/v2/issues/"+rig.issue+"/close", map[string]any{
 		"request_id": uuid.NewString(), "expected_revision": readMarkedIssueState(t, rig.database, rig.issue).lastSeq,
-	}, "alice").WithContext(ctx)
-	answered := make(chan *httptest.ResponseRecorder, 1)
-	go func() {
-		response := httptest.NewRecorder()
-		handler.ServeHTTP(response, request)
-		answered <- response
-	}()
-	return answered
-}
-
-func (rig closeDeployRig) holdOwner(t *testing.T) pgx.Tx {
-	t.Helper()
-	holder, err := rig.database.Pool.Begin(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
-	if err := store.LockOwner(t.Context(), holder, store.IssueOwner(rig.issue)); err != nil {
-		t.Fatal(err)
-	}
-	return holder
+	})
 }
 
 func (rig closeDeployRig) pauseAtCommit(t *testing.T) (ctx context.Context, reached <-chan struct{}, release func()) {
@@ -224,17 +204,16 @@ func TestACloseThatReadsDeploysWaitsForItsOwnerWithNoTransactionID(t *testing.T)
 			t.Parallel()
 			rig := newCloseDeployRig(t, tc.program, tc.sampled, false)
 			_, handler, pid := rig.serve(t, nil)
-			holder := rig.holdOwner(t)
+			holder := holdKeyOwner(t, rig.database, rig.issue)
+			defer holder.Release()
 			answered := rig.startClose(t, t.Context(), handler)
-			if response, early := storetest.WaitForQueuedBehind(t, holder, pid, answered); early {
+			if response, early := storetest.WaitForQueuedBehind(t, holder.Tx, pid, answered); early {
 				t.Fatalf("the close answered %d %s before it waited for its owner", response.Code, response.Body)
 			}
 			if holds, err := storetest.HoldsTransactionID(t.Context(), rig.database, pid); err != nil || holds {
 				t.Errorf("while the close waits for its owner, its backend holds a transaction id: %t, %v; want none", holds, err)
 			}
-			if err := holder.Rollback(t.Context()); err != nil {
-				t.Fatal(err)
-			}
+			holder.Release()
 			response := testwait.Receive(t, "the close once its owner is free", answered)
 			if tc.sampled {
 				wantClosed(t, response, closeOutcomeClosed)
@@ -267,12 +246,11 @@ func TestAnExactCloseThatReadsDeploysAsksForItsOwnerWithNoTransactionID(t *testi
 		}
 	})
 	pid = backend
-	holder := rig.holdOwner(t)
+	holder := holdKeyOwner(t, rig.database, rig.issue)
+	defer holder.Release()
 	answered := rig.startClose(t, t.Context(), handler)
 	testwait.Receive(t, "the exact close to ask for its held owner again", askedAgain)
-	if err := holder.Rollback(t.Context()); err != nil {
-		t.Fatal(err)
-	}
+	holder.Release()
 	wantClosed(t, testwait.Receive(t, "the exact close once its owner is free", answered), closeOutcomeClosed)
 }
 

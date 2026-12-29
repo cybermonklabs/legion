@@ -1,10 +1,11 @@
 kind: Fixed
 body: |-
-  Closing an issue no longer locks the deploy rows its live checks read. A close
-  that names no program holds each sampled program's advisory key through commit,
-  so an older deploy recorder cannot change a sampled deployment after the close
-  checks it. The deploy fan-out can announce that deployment without waiting for
-  a close's deploy-row lock. Close answers and retry limits are unchanged.
+  Closing an issue no longer waits for a deploy row held by deploy fan-out, and
+  fan-out no longer skips a deployment because a close holds its row. A close
+  with a live check that names no program holds each sampled program's advisory
+  key through commit, so an older deploy recorder cannot change a sampled
+  deployment after the close checks it. Close answers and retry limits are
+  unchanged.
 time: 2026-12-29T11:00:00Z
 custom:
   Issue: INFRA-7304

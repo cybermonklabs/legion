@@ -64,7 +64,7 @@ A verified close takes its deploy advisory keys before any owner or row lock and
 A named live check takes the shared key of each named program, in Go string order.
 A live check with no program takes the repository's program-set key exclusively, then the shared keys of the sampled programs in the same order.
 The program keys exclude recorders that take only a program key until the close commits; the close still compares every sampled row's id, commit and deployment time.
-An older recorder's insert of a program never recorded before is outside this exclusion, as it is outside a sampled-row lock.
+An older recorder's insert of a program never recorded before is outside this exclusion.
 Deploy fan-out changes only its progress fields and can hold a deploy row while waiting for an issue owner without making the close wait for that row.
 
 `issue-rank` comes before `document-room` and `spec-terms`.
