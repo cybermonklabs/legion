@@ -43,12 +43,14 @@ type bootConfig struct {
 	EnvoyURL                      string
 	GitHubAPIBase                 string
 	ResultsGitHubTokenSource      githubapp.RepositoryTokenSource
+	ResultsGitHubRepository       string
 	GitHubLink                    routes.GitHubLink
 	VerdictAppID                  string
 	RedeliveryHook                string
 	ClosePullRequests             bool
 	MergeWindowRepos              []string
 	MergeWindowWorkerURL          string
+	MergeWindowContentsTokens     githubapp.RepositoryTokenSource
 	MergeWindowQueueCaps          mergewindow.QueueCaps
 	MergeWindowCIGate             []string
 	MergeBotModes                 mergebot.Modes
@@ -70,7 +72,6 @@ type bootConfig struct {
 	NATSReplicas                  int
 	TestHooksEnabled              bool
 	ExtraLeaseCaller              string
-	TestCutoverHoldDirectory      string
 	BlockIndexTestWake            bool
 	SettleDelay                   time.Duration
 	SettlementResumePeriod        time.Duration
@@ -133,57 +134,58 @@ type bootConfig struct {
 	// kept for one release: decisions-step
 	HoldDecisionsStep bool
 	// kept for one release: decisions-step
-	DecisionsStepInterval    time.Duration
-	DeliveryCommit           string
-	MergeBotFast             bool
-	OIDCIssuers              []oidc.NamedIssuer
-	OIDCAudience             string
-	ProjectRepositoryReaders []api.ServiceSubject
-	SessionMoveConsumers     []api.ServiceSubject
-	ExclusionRosterReaders   map[string]string
-	AgentSecretsURL          string
-	AgentSecretsTokenFile    string
-	IssueCreateScope         bool
-	OutageIssueProjects      []string
-	DeployRecorderRows       api.DeployRecorderRows
-	LegionStateTokenDir      string
-	LegionStateTokenURLs     map[string]string
-	ProofOrigins             []string
-	ServedOrigins            []string
-	FormerOrigins            []string
-	Push                     pushSettings
-	ConversationFrameOrigins []string
-	TrustedProxyRanges       []netip.Prefix
-	FileStoreBucket          string
-	LargeFileStorage         string
-	ListenAddr               string
-	ListenSocket             *listenfd.Socket
-	PprofAddr                string
-	MaxLiveRooms             int
-	MaxDocConnections        int
-	DevSignIn                bool
-	DevSignInSharedKey       string
-	WebDist                  string
-	RUM                      *routes.RUMConfig
-	APIV1End                 time.Time
-	SigningKey               auth.SigningKeys
-	InsecureCookie           bool
-	EnvoyToken               string
-	EnvoyAccountTokenFile    string
-	EnvoyGoogleAudience      string
-	EnvoyCallDeadline        clock.Deadline
-	RoleHolderWindows        roles.Windows
-	SearchFillOff            bool
-	TextTreeFillOff          bool
-	SearchHedgeAfter         time.Duration
-	IssueStreamBound         time.Duration
-	SearchAddedIssues        bool
-	MeaningVectorsFillPacing api.MeaningVectorsPacing
-	Embedder                 embedderConfig
-	Decision                 decisionConfig
-	Writing                  writingSettings
-	ClickHouse               telemetry.Config
-	PodView                  podview.Config
+	DecisionsStepInterval     time.Duration
+	DeliveryCommit            string
+	MergeBotFast              bool
+	OIDCIssuers               []oidc.NamedIssuer
+	OIDCAudience              string
+	ProjectRepositoryReaders  []api.ServiceSubject
+	SessionMoveConsumers      []api.ServiceSubject
+	ExclusionRosterReaders    map[string]string
+	AgentSecretsURL           string
+	AgentSecretsTokenFile     string
+	IssueCreateScope          bool
+	RequireOutsideTaskSession bool
+	OutageIssueProjects       []string
+	DeployRecorderRows        api.DeployRecorderRows
+	LegionStateTokenDir       string
+	LegionStateTokenURLs      map[string]string
+	ProofOrigins              []string
+	ServedOrigins             []string
+	FormerOrigins             []string
+	Push                      pushSettings
+	ConversationFrameOrigins  []string
+	TrustedProxyRanges        []netip.Prefix
+	FileStoreBucket           string
+	LargeFileStorage          string
+	ListenAddr                string
+	ListenSocket              *listenfd.Socket
+	PprofAddr                 string
+	MaxLiveRooms              int
+	MaxDocConnections         int
+	DevSignIn                 bool
+	DevSignInSharedKey        string
+	WebDist                   string
+	RUM                       *routes.RUMConfig
+	APIV1End                  time.Time
+	SigningKey                auth.SigningKeys
+	InsecureCookie            bool
+	EnvoyToken                string
+	EnvoyAccountTokenFile     string
+	EnvoyGoogleAudience       string
+	EnvoyCallDeadline         clock.Deadline
+	RoleHolderWindows         roles.Windows
+	SearchFillOff             bool
+	TextTreeFillOff           bool
+	SearchHedgeAfter          time.Duration
+	IssueStreamBound          time.Duration
+	SearchAddedIssues         bool
+	MeaningVectorsFillPacing  api.MeaningVectorsPacing
+	Embedder                  embedderConfig
+	Decision                  decisionConfig
+	Writing                   writingSettings
+	ClickHouse                telemetry.Config
+	PodView                   podview.Config
 }
 
 func resolveBootConfig(env settingValues) (bootConfig, error) {
