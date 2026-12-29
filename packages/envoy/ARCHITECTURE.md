@@ -581,7 +581,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Each stream says in its metadata which one it is and of how many, and the service serves no role with another count, since mail that waits would not be found.
   Each stands and fails alone: while one has no leader, its own roles hear `unavailable`, and a pass does the work of the others and is not whole.
 
-- The role service serves no role on a connection that the hub never ends, or ends later than `natsgrant.MailLoginLife` and the 10 seconds that two clocks may differ.
+- The role service serves no role on a connection that the hub never ends, or ends later than `natsgrant.MailLoginLife`.
   When a project turns private, an answer that was judged before can still wait in a replica that stands still, so everybody else waits until the last older login of each service that hands out mail has ended.
 
 - The stores of the role service ask a stream's leader again each second for five seconds, and send a write once.

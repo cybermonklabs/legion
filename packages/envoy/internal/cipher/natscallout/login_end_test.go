@@ -109,6 +109,21 @@ func TestALoginEndsItsSpanAfterTheHubsRequest(t *testing.T) {
 	}
 }
 
+// The role service refuses a connection that lasts longer than this limit, so no part of a second may lengthen it.
+func TestALoginThatHandsOutMailIsNeverLongerThanItsLimit(t *testing.T) {
+	t.Parallel()
+	hub := time.Unix(1_798_000_000, 0)
+	for _, part := range []time.Duration{0, time.Nanosecond, 500 * time.Millisecond, time.Second - time.Nanosecond} {
+		for _, took := range []time.Duration{0, time.Nanosecond, 1500 * time.Millisecond} {
+			began := hub.Add(time.Minute + part)
+			end, live := loginEnd(hub, began.Add(took), began.Add(natsgrant.MailLoginLife))
+			if left := end.Sub(hub); !live || left > natsgrant.MailLoginLife || left < natsgrant.MailLoginLife-2*time.Second {
+				t.Errorf("a login that is judged at +%v and answered %v later lasts %v, want %v at most", part, took, left, natsgrant.MailLoginLife)
+			}
+		}
+	}
+}
+
 func TestALoginNeedsTimeLeftAfterTheHubsRequest(t *testing.T) {
 	t.Parallel()
 	now := time.Now().Truncate(time.Second)

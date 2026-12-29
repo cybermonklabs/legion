@@ -33,6 +33,7 @@ envoy-infra fanout marks complete --owner-is-gone --servers <urls> --token-file 
 After a loss, the store of marks starts empty.
 Until an owner has written its marks again, nobody knows which of its sessions are suspended, so all of them keep their roles.
 An owner that is down for good would hold them back without end.
+The series `envoy_role_service_roles_held_back` of the role service says for each owner how many roles that are held now wait so.
 This command writes the owner's `complete` key: from then on, a session of this owner without a mark is one that is not suspended.
 
 An owner that comes back writes its own key once its marks are right, so do not use the command for one that is only restarting.
