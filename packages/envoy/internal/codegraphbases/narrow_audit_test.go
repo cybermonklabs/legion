@@ -190,9 +190,13 @@ func TestAdvanceNewestRefusesUnreadableMetadata(t *testing.T) {
 		name, leaf, contents string
 		selected             bool
 		legacy               bool
+		omitLegacyReceipts   bool
 	}{
 		{name: "canonical tie"},
 		{name: "readable unbound legacy prior", legacy: true},
+		{name: "unbound legacy prior without optional receipts", legacy: true, omitLegacyReceipts: true},
+		{name: "unbound legacy prior with invalid selection", legacy: true, leaf: "selection.json", contents: "{"},
+		{name: "unbound legacy prior with invalid source", legacy: true, leaf: "source-bucket", contents: "invalid bucket"},
 		{name: "invalid newest pointer", leaf: "newest", contents: "not-a-generation\n"},
 		{name: "invalid prior manifest", leaf: "manifest.json", contents: "{"},
 		{name: "missing prior manifest", leaf: "manifest.json"},
@@ -250,6 +254,13 @@ func TestAdvanceNewestRefusesUnreadableMetadata(t *testing.T) {
 					t.Fatal(err)
 				}
 				lifecycleWrite(t, path, string(body))
+			}
+			if tc.omitLegacyReceipts {
+				for _, leaf := range []string{"selection.json", "source-bucket"} {
+					if err := os.Remove(filepath.Join(repoDir, "bases", prior, leaf)); err != nil {
+						t.Fatal(err)
+					}
+				}
 			}
 			err = consumer.advanceNewest(objectTestRepo, objectTestRepositoryID, engine.index.Hash, objectTestBucket, candidate{id: selected, entry: entry})
 			got, readErr := os.ReadFile(newest)

@@ -93,6 +93,48 @@ func TestPublishFixturePreservesEngineRowAndManifest(t *testing.T) {
 	}
 }
 
+func TestPublishFixtureRequiresRepositoryInventory(t *testing.T) {
+	for _, state := range []string{"regular files only", "repository without generation", "complete fixture"} {
+		t.Run(state, func(t *testing.T) {
+			engineStore := t.TempDir()
+			lifecycleWrite(t, filepath.Join(engineStore, "custom-engine.json"), `{}`)
+			lifecycleWrite(t, filepath.Join(engineStore, "sources.json"), `{"revision":1,"sources":[]}`)
+			bases := filepath.Join(engineStore, objectTestRepo, "bases")
+			switch state {
+			case "repository without generation":
+				if err := os.MkdirAll(bases, 0700); err != nil {
+					t.Fatal(err)
+				}
+			case "complete fixture":
+				lifecycleWrite(t, filepath.Join(bases, objectTestGeneration, "manifest.json"), string(readObjectGolden(t, "manifest")))
+				lifecycleWrite(t, filepath.Join(bases, objectTestGeneration, "codegraph.db"), "sealed fixture database")
+			}
+			fake, store := newObjectTestStore(t)
+			fake.putJSON(objectTestIndexName(), Index{Engine: objectTestEngine()})
+			consumer := Consumer{Objects: store, Buckets: BucketPair{fixtureTestRegion: objectTestBucket}}
+			got, err := consumer.PublishFixture(t.Context(), "", engineStore, objectTestGeneration, nil)
+			switch state {
+			case "regular files only":
+				if err == nil || !strings.Contains(err.Error(), "UNKNOWN") || !strings.Contains(err.Error(), engineStore) {
+					t.Errorf("empty fixture inventory did not report UNKNOWN for %s: %+v, %v", engineStore, got, err)
+				}
+			case "repository without generation":
+				if err == nil || strings.Contains(err.Error(), "UNKNOWN") || !strings.Contains(err.Error(), "found 0") {
+					t.Errorf("readable repository with no matching generation: %+v, %v", got, err)
+				}
+			case "complete fixture":
+				if err != nil || got.Generation != objectTestGeneration || got.Repo != objectTestRepo || got.Buckets[fixtureTestRegion] != "ok" {
+					t.Errorf("discovery alongside regular files failed: %+v, %v", got, err)
+				}
+				return
+			}
+			if history := fake.history(); len(history) != 0 {
+				t.Errorf("incomplete fixture discovery made storage requests: %v", history)
+			}
+		})
+	}
+}
+
 func TestPublishFixtureDiscoveryRequiresReadableInventory(t *testing.T) {
 	const hiddenRepo = "github.com/restricted/widget"
 	const hiddenRepositoryID = 987654321
