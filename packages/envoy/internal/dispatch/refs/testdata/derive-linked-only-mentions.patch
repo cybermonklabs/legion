@@ -1,0 +1,11 @@
+diff --git a/packages/envoy/internal/dispatch/refs/block_mentions.go b/packages/envoy/internal/dispatch/refs/block_mentions.go
+--- a/packages/envoy/internal/dispatch/refs/block_mentions.go
++++ b/packages/envoy/internal/dispatch/refs/block_mentions.go
+@@ -38,7 +38,6 @@
+ 				return nil, false
+ 			}
+ 			for next < len(candidates) && candidates[next] < block.To {
+-				mark(top)
+ 				next++
+ 			}
+ 		}
