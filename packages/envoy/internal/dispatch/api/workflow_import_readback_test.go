@@ -269,8 +269,6 @@ func TestALaunchCutsTheEarlierReviewOfAnotherTeam(t *testing.T) {
 	}
 }
 
-// The daemon sends a checker's launch without a revision where the report that it checks lost its commit. Dispatch
-// then places the checker at the head of the default branch, and nothing says that it does not check the work.
 func TestACheckerStartsAtTheCommitThatItsTeamReported(t *testing.T) {
 	const defaultHead = "9999999999999999999999999999999999999999"
 	checkers := func(source string) []map[string]any {
@@ -326,6 +324,74 @@ func TestACheckerStartsAtTheCommitThatItsTeamReported(t *testing.T) {
 					if confirmed.Placement == nil || *confirmed.Placement != want {
 						t.Fatalf("the %s starts at %+v, want the reported commit: %+v", checker, confirmed.Placement, want)
 					}
+				}
+			}
+		})
+	}
+}
+
+func TestACheckerDoesNotStartAtTheDefaultBranchInPlaceOfAHiddenReport(t *testing.T) {
+	const defaultHead = "9999999999999999999999999999999999999999"
+	for _, tc := range []struct {
+		name          string
+		pull          importedPull
+		noCommit, old bool
+		status        int
+	}{
+		{name: "another team's report on an unknown pull", pull: importedPull{hidden: true}, status: http.StatusConflict},
+		{name: "another team's report on a hidden pull", pull: importedPull{stored: true, hidden: true}, status: http.StatusConflict},
+		{name: "a report read before its pull was visible", pull: importedPull{stored: true}, old: true, status: http.StatusConflict},
+		{name: "another team's report on a visible pull", pull: importedPull{stored: true}, status: http.StatusOK},
+		{name: "another team's report without a commit", pull: importedPull{stored: true, hidden: true}, noCommit: true, status: http.StatusOK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var checkers []map[string]any
+			for _, role := range []string{"tester", "reviewer"} {
+				checkers = append(checkers, map[string]any{"id": role, "role": role, "workspace": "worktree", "needs": []string{"i"}, "attests": []string{"i"}})
+			}
+			f, _ := importPull(t, tc.pull, checkers...)
+			source := f.body["attempts"].([]map[string]any)[0]["id"]
+			if tc.noCommit {
+				seedExec(t, f.database, "take the commit out of the report", `update workflow_run_reports set commit_id = '', result_pull_request = null where issue_key = $1 and run_id = $2`,
+					f.issue.Key, source)
+			}
+			seedExec(t, f.database, "give the report to another team", `update workflow_task_attempts set team_project = $3 where issue_key = $1 and id = $2`,
+				f.issue.Key, source, f.project(t))
+			f.serveRepositoryRead(preparedFixtureRepo)
+			f.github.answer(http.MethodGet, "/repos/"+preparedFixtureRepo+"/git/ref/heads/main", func(w http.ResponseWriter, _ *http.Request) {
+				WriteJSON(w, http.StatusOK, map[string]any{"ref": "refs/heads/main", "object": map[string]any{"type": "commit", "sha": defaultHead}})
+			})
+			for _, checker := range []string{"tester", "reviewer"} {
+				attempt := f.take(t, checker, f.team)
+				binding := report.Binding{TeamRun: f.team, BindingID: uuid.NewString(), ReadinessRevision: f.launchRevision(t, attempt), Repository: preparedFixtureRepo}
+				read := decodeBody[report.IssueWorkflowSnapshot](t, wantStatus(t, "the daemon reads the workflow", f.call(t, http.MethodGet, "/workflow", f.daemon, nil), http.StatusOK))
+				for _, a := range read.Attempts {
+					if a.ID == source && a.Report != nil && !tc.old {
+						binding.Revision = a.Report.Commit
+					}
+				}
+				path := "/runs/" + attempt + "/launches/1"
+				response := wantStatus(t, "start the "+checker, f.call(t, http.MethodPut, path, f.daemon, binding), tc.status)
+				launches := 0
+				if tc.status == http.StatusOK {
+					launches = 1
+					want := defaultHead
+					if !tc.noCommit {
+						want = preparedFixtureHead
+					}
+					if place := decodeBody[report.Confirmation](t, response).Placement; place == nil || place.Revision != want {
+						t.Fatalf("the %s starts at %+v, want commit %s", checker, place, want)
+					}
+				} else {
+					unknown := binding
+					unknown.PullRequest = preparedPlacementNumber + 100
+					if other := wantStatus(t, "start the "+checker+" on an unknown number", f.call(t, http.MethodPut, path, f.daemon, unknown), http.StatusConflict); other.Body.String() != response.Body.String() {
+						t.Fatalf("the refusals differ:\nhidden report  %s\nunknown number %s", response.Body, other.Body)
+					}
+				}
+				var stored int
+				if err := f.database.Pool.QueryRow(t.Context(), `select count(*) from workflow_run_launches where issue_key = $1 and run_id = $2`, f.issue.Key, attempt).Scan(&stored); err != nil || stored != launches {
+					t.Fatalf("the %s has %d stored launches (error %v), want %d", checker, stored, err, launches)
 				}
 			}
 		})

@@ -281,6 +281,25 @@ func (s *server) refuseUnknownLaunchPull(ctx context.Context, q store.Queryer, w
 	return err
 }
 
+func refuseLaunchWithoutInputCommit(ctx context.Context, workflow *workflowstore.TaskWorkflow, attempt *workflowstore.TaskAttempt,
+	launch int64, input report.Binding, placement *report.Placement) error {
+	reader, held := viewerFrom(ctx)
+	if !held || access.SeesEveryRow(reader) || input.Revision != "" || placement.PullRequest != 0 || retainedTaskLaunch(attempt, launch) != nil {
+		return nil
+	}
+	for _, edge := range slices.Backward(attempt.Inputs) {
+		source := workflow.Attempt(edge.Attempt)
+		if !edge.Attests || source == nil || source.Report == nil {
+			continue
+		}
+		if source.Report.Commit != "" {
+			return errReportStale
+		}
+		return nil
+	}
+	return nil
+}
+
 func (s *server) namedPullCut(ctx context.Context, q store.Queryer, workflow *workflowstore.TaskWorkflow, repository string, number int) (workflowstore.PullCut, error) {
 	reader, held := viewerFrom(ctx)
 	if !held || access.SeesEveryRow(reader) {

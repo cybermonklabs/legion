@@ -879,6 +879,9 @@ func (s *server) bindTaskLaunch(write *runReportWrite, input report.Binding, num
 			return nil, err
 		}
 	}
+	if err := refuseLaunchWithoutInputCommit(ctx, workflow, a, number, input, placement); err != nil {
+		return nil, err
+	}
 	if !workflow.CheckInputRevisionMatches(a, placement) {
 		return nil, errReportStale
 	}
