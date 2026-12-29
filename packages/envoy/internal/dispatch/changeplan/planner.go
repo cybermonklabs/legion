@@ -156,7 +156,7 @@ func Plan(ctx context.Context, source Source, request Request) (Outcome, error) 
 	request.Words = words
 	p := &planner{ctx: ctx, source: source, request: request, typed: typed, said: said, latest: latest, done: done, filed: filed, act: "change",
 		issues: map[string]*Issue{}, waits: map[string][]string{}, freed: map[string][]string{}, children: map[string]bool{}, planned: map[string]bool{},
-		createdRow: map[int]int{}, reopenRow: map[string]int{}, doubts: map[string]map[string]string{}}
+		createdRow: map[int]int{}, reopenRow: map[string]int{}, doubts: map[string]map[string]string{}, shut: map[string][]string{}, settled: map[string]bool{}}
 	proposal, err := p.plan()
 	var asked askError
 	if errors.As(err, &asked) {
@@ -198,6 +198,9 @@ type planner struct {
 	doubts         map[string]map[string]string
 	texts          map[string]string
 	changes        []agentwire.PlanChange
+	held           []heldValue
+	shut           map[string][]string
+	settled        map[string]bool
 }
 
 func (p *planner) plan() (*agentwire.PlanProposal, error) {
@@ -236,6 +239,10 @@ func (p *planner) plan() (*agentwire.PlanProposal, error) {
 		return nil, err
 	}
 	switch count := len(p.changes); {
+	case count == 0 && len(p.shut) != 0:
+		return nil, ask("%s. Should I reopen %s first?", p.closedWords(), map[bool]string{true: "it", false: "them"}[len(p.shut) == 1])
+	case count == 0 && len(p.held) != 0:
+		return nil, ask("%s. What else should change?", p.heldWords())
 	case count == 0 && len(p.targets) == 0:
 		return nil, ask("Which issue do you mean?")
 	case count == 0:

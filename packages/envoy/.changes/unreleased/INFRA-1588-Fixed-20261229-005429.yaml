@@ -1,0 +1,5 @@
+kind: Fixed
+body: "The command bar says when an issue already holds the value a request asks for, such as a status, an assignee or a label, instead of saying it found nothing to change. It no longer plans changes to a closed issue that Dispatch would refuse: it asks whether to reopen the issue, or names the issue it left out. A follow-up no longer plans an earlier request again once the person approved its plan, even when some of its rows failed."
+time: 2026-12-29T00:54:29Z
+custom:
+  Issue: INFRA-1588
