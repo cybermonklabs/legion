@@ -3,12 +3,15 @@ package api
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/multitracer"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -289,6 +292,105 @@ func TestAnIdleWorkerSendsNoStatement(t *testing.T) {
 	if sent := counter.Count(); sent != 2 {
 		t.Errorf("the boot pass, the hour and the woken pass over an empty queue sent %d statements, want 2: one read of the queue in each pass", sent)
 	}
+}
+
+// A queue of rows that one full batch cannot write inside the statement_timeout is empty after one
+// pass of the worker, which ends in a rest. The limit ends every batch of more than one row here, so
+// the pass goes on with one row at once and arms no retry. A trigger raises the limit's error
+// (seedSearchItemsTheLimitEnds), since a real limit short enough for a test also ends other
+// statements on a busy machine.
+//
+// Negative control: a worker that always takes a full batch has its first batch ended, keeps the
+// seven rows queued and arms its retry.
+func TestAWorkerPassDrainsRowsOneFullBatchCannotWrite(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	const rows = 7
+	seedSearchItemsTheLimitEnds(t, database, 1, strings.Split("slow"+strings.Repeat(",slow", rows-1), ",")...)
+	wake := make(chan struct{}, 1)
+	run := runWokenLoop(t, func(context.Context) duty.WokenLoop {
+		return searchItemsWorker(database, wake, clocktest.New(time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)))
+	})
+	run.Next(t, "the worker's wait before its boot pass")
+	if rest := run.Next(t, "the worker's wait after its boot pass"); rest.OK || rest.Passes != 1 {
+		t.Errorf("after its boot pass the worker waits %+v, want a rest after one pass and no retry", rest)
+	}
+	var queued, written int
+	var ended bool
+	if err := database.Pool.QueryRow(testwait.Context(t), `select (select count(*) from search_items_queue), (select count(*) from search_items where kind = 'comment'),
+		(select is_called from batches_the_limit_ended)`).Scan(&queued, &written, &ended); err != nil {
+		t.Fatal(err)
+	}
+	if !ended {
+		t.Error("the limit ended no batch of the pass, want one of two rows ended")
+	}
+	if queued != 0 || written != rows {
+		t.Errorf("after one pass the queue holds %d rows and search_items %d comments, want 0 and %d", queued, written, rows)
+	}
+}
+
+// A row that the time limit ends even alone fails the worker's pass and moves behind the others, so
+// the next pass writes them. The batch still holds the worker's lease when it sends the move, so no
+// other process's worker takes the row first.
+//
+// Negative control: a batch that tries for the lease inside its savepoint has given it back by then,
+// since the savepoint is rolled back before the move.
+func TestAWorkerPassMovesARowItCannotWriteBehindTheOthers(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	database := storetest.Open(t)
+	seedSearchItemsTheLimitEnds(t, database, 0, "slow", "first", "second")
+	var leaseAtMove []bool
+	worker := storetest.Reopened(t, database, func(config *pgxpool.Config) {
+		config.ConnConfig.Tracer = multitracer.New(config.ConnConfig.Tracer, searchWorkerSent(func(sql string) {
+			if !strings.HasPrefix(sql, "update search_items_queue set id = default") {
+				return
+			}
+			held, err := duty.LeaseHeld(ctx, database.Pool, "search-items-worker")
+			if err != nil {
+				t.Errorf("read the worker's lease as the batch moves its row: %v", err)
+			}
+			leaseAtMove = append(leaseAtMove, held)
+		}))
+	})
+	for pass, want := range [][]string{{"first", "second", "slow"}, {"slow"}} {
+		if drain := drainSearchItemsQueue(ctx, worker); drain != searchItemsDrainFailed {
+			t.Errorf("pass %d over a row that cannot be written ended %d, want it failed (%d)", pass+1, drain, searchItemsDrainFailed)
+		}
+		var queued []string
+		if err := database.Pool.QueryRow(ctx, `select coalesce(array_agg(c.body order by q.id), '{}')
+			from search_items_queue q join comments c on c.id::text = q.item_id`).Scan(&queued); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(queued, want) {
+			t.Fatalf("pass %d left the queue %v, want %v", pass+1, queued, want)
+		}
+	}
+	if !slices.Equal(leaseAtMove, []bool{true, true}) {
+		t.Errorf("another connection read the worker's lease as held %v when each pass moved the row, want it held at both", leaseAtMove)
+	}
+}
+
+func seedSearchItemsTheLimitEnds(t *testing.T, database *store.Store, most int, comments ...string) {
+	t.Helper()
+	seedSearchItemsParent(t, database)
+	drainSearchItems(t, testwait.Context(t), database)
+	searchItemsCommit(t, database, "seed comments and the limit on their batches", []searchItemsStatement{
+		searchItemsSQL(`create sequence batches_the_limit_ended`),
+		searchItemsSQL(fmt.Sprintf(`
+			create function limit_ends_a_batch() returns trigger language plpgsql as $$
+			begin
+				if (select count(*) from written where text like 'slow%%') > %d then
+					perform nextval('batches_the_limit_ended');
+					raise exception 'canceling statement due to statement timeout' using errcode = 'query_canceled';
+				end if;
+				return null;
+			end $$`, most)),
+		searchItemsSQL(`create trigger limit_ends_a_batch after insert on search_items
+			referencing new table as written for each statement execute function limit_ends_a_batch()`),
+		searchItemsSQL(`insert into comments (issue_key, author, body)
+			select 'SRCH-1', $1, body from unnest($2::text[]) with ordinality as c (body, n) order by n`, searchItemsAuthorJSON, comments),
+	})
 }
 
 // A statement that queues a row of search_items_queue notifies dispatch_events (EventsChannel),

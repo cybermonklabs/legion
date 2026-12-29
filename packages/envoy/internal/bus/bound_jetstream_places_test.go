@@ -330,6 +330,7 @@ func jetStreamPlaceProxied(t *testing.T) (*Client, *testnats.Proxy) {
 func jetStreamPlaceArrivals(t *testing.T, subject string) <-chan struct{} {
 	t.Helper()
 	observer := testnats.Connect(t, testnats.URL(t))
+	t.Cleanup(observer.Close)
 	arrived := make(chan struct{}, 1)
 	if _, err := observer.Subscribe(subject, func(*nats.Msg) {
 		select {

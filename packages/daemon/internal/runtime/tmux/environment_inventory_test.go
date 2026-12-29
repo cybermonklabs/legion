@@ -6,6 +6,8 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/leakguard"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
@@ -83,6 +85,19 @@ func TestThePaneEnvironmentIsTheDaemonsLessWhatLegionOwns(t *testing.T) {
 			}
 		}
 		t.Fatalf("PaneEnvironment =\n%v\nwant\n%v", got, paneEnvironmentKept)
+	}
+}
+
+func TestThePushChecksReadTargetReachesThePane(t *testing.T) {
+	t.Parallel()
+	const target = "invented-org"
+	environ := []string{"PATH=/usr/bin", leakguard.ReadGrantTargetVar + "=" + target}
+	for _, account := range []paneuser.Account{{}, {Name: "agent", UID: 1001, GID: 1001, Home: "/home/agent"}} {
+		got := PaneUserEnvironment(environ, account)
+		if got[leakguard.ReadGrantTargetVar] != target {
+			t.Errorf("a pane of account %q carries %s=%q, want the daemon's %q: the push check in the pane's git push reads it to ask for its read grant",
+				account.Name, leakguard.ReadGrantTargetVar, got[leakguard.ReadGrantTargetVar], target)
+		}
 	}
 }
 

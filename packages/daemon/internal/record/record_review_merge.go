@@ -78,3 +78,14 @@ type ConflictNoticeState struct {
 	Delivered  bool        `json:"delivered,omitempty"`
 	SentLaunch uint64      `json:"sentLaunch,omitempty"`
 }
+
+// Sent says that a notice of this conflict went out, whether or not a session has read it.
+func (s ConflictNoticeState) Sent() bool { return s.Delivered || s.SentLaunch != 0 }
+
+type ReviewEvent string
+
+const (
+	ReviewApprove        ReviewEvent = "approve"
+	ReviewRequestChanges ReviewEvent = "request_changes"
+	ReviewComment        ReviewEvent = "comment"
+)

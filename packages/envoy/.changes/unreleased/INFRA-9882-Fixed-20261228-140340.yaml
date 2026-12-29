@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  An issue's references answer sooner for a reader who may not see every project. The access check
+  no longer looks up a second time the rows that the read already holds, and it takes the project
+  of a comment, an ask or a message from its issue's key.
+time: 2026-12-28T14:03:40Z
+custom:
+  Issue: INFRA-9882

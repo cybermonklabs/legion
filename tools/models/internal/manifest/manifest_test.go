@@ -175,6 +175,36 @@ func TestMissingDirectoryNamesDir(t *testing.T) {
 	f.refused("dir", "does not exist")
 }
 
+func TestRootDiscoveryFromNestedPackage(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		markers map[string]string
+		want    bool
+	}{
+		{"root module", map[string]string{"go.mod": "module example.com/root\ngo 1.23\n", "tools/models/README.md": ""}, true},
+		{"legacy workspace", map[string]string{"tools/go.mod": "module example.com/tools\ngo 1.23\n", "go.work": "go 1.23\nuse ./tools\n"}, true},
+		{"unrelated module", map[string]string{"go.mod": "module example.com/unrelated\ngo 1.23\n"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			for name, text := range tc.markers {
+				f.write(name, text)
+			}
+			f.write("packages/example/check/check_test.go", "package check\n")
+			got, err := Root(filepath.Join(f.root, "packages/example/check"))
+			if !tc.want {
+				if err == nil {
+					t.Fatalf("unrelated Go module discovered as repository root %q", got)
+				}
+				return
+			}
+			if err != nil || got != f.root {
+				t.Fatalf("Root = %q, %v; want %q", got, err, f.root)
+			}
+		})
+	}
+}
+
 func (f *fixture) add(m fields)             { f.data["models"] = append(f.data["models"].([]fields), m) }
 func depth(m fields, name string) fields    { return m["depths"].(fields)[name].(fields) }
 func (f *fixture) depth(name string) fields { return depth(f.model, name) }
@@ -361,10 +391,10 @@ func TestCIPartsRejectUnsupportedOrIncompletePlans(t *testing.T) {
 		{"unknown part", "[0].part", "no CI checks for part absent", func(_ *fixture, legs []fields) {
 			legs[0]["part"] = "absent"
 		}},
-		{"duplicated scripted", "[1].part", "scripted must run exactly once", func(_ *fixture, legs []fields) {
+		{"scripted twice without members", "[1].part", "scripted parts divide the faults: each must name its members", func(_ *fixture, legs []fields) {
 			legs[1]["part"] = "scripted"
 		}},
-		{"members on scripted", "[0].members", "only inductive, witness and faults parts name members", func(_ *fixture, legs []fields) {
+		{"a hold among the scripted faults", "[0].members", "mutex is not a CI scripted check", func(_ *fixture, legs []fields) {
 			legs[0]["members"] = []string{"mutex"}
 		}},
 		{"holds simulated beside the witnesses", "[1].part", "no CI checks for part hold", func(_ *fixture, legs []fields) {
@@ -411,6 +441,45 @@ func TestCIPartsRejectUnsupportedOrIncompletePlans(t *testing.T) {
 			f.refused(field+tc.suffix, tc.reason)
 		})
 	}
+}
+
+func TestCIPartsDivideTheScriptedFaults(t *testing.T) {
+	f, legs := ciPartFixture(t)
+	f.write(fixtureDir+"/fixture_test.qnt", "module fixture_test {\n  run oneTest = true\n  run twoTest = true\n}\n")
+	f.model["quint"].(fields)["tests"] = []string{"fixture_test.qnt"}
+	for _, name := range []string{"one", "two"} {
+		f.model["faults"] = append(f.model["faults"].([]fields), fields{
+			"name": name, "patch": f.fault()["patch"], "violates": "mutex", "tests": []string{name + "Test"},
+		})
+	}
+	f.valid(1)
+	whole := f.load().Models()[0]
+	leg, _ := whole.Depths["ci"].Leg("scripted")
+	var names []string
+	for _, fault := range leg.Select(whole).Faults {
+		names = append(names, fault.Name)
+	}
+	if !slices.Equal(names, []string{"one", "two"}) {
+		t.Errorf("a scripted part without members runs the faults %v, want each", names)
+	}
+
+	second := fields{"name": "scripted-two", "part": "scripted", "members": []string{"two"}}
+	f.depth("ci")["legs"] = append(slices.Clone(legs), second)
+	f.refused("depths.ci.legs[7].part", "scripted parts divide the faults: each must name its members")
+	legs[0]["members"] = []string{"one"}
+	f.valid(1)
+	m := f.load().Models()[0]
+	for name, want := range map[string]string{"scripted": "one", "scripted-two": "two"} {
+		leg, _ := m.Depths["ci"].Leg(name)
+		if got := leg.Select(m).Faults; len(got) != 1 || got[0].Name != want {
+			t.Errorf("part %s runs the faults %v, want %s alone", name, got, want)
+		}
+	}
+
+	second["members"] = []string{"one"}
+	f.refused("depths.ci.legs[7].members", "one is already assigned")
+	f.depth("ci")["legs"] = legs
+	f.refused("depths.ci.legs", "no scripted part checks two")
 }
 
 func TestCIPartsSelectFaultOwnershipWithoutStageList(t *testing.T) {

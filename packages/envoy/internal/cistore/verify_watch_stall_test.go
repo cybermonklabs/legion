@@ -217,6 +217,7 @@ func assertNatsGoHeartbeatBound(t *testing.T) {
 
 // If this test fails because it is brittle, delete it.
 func TestAStalledVerifyReadMakesNoConsumerUntilItsReread(t *testing.T) {
+	t.Parallel()
 	assertNatsGoHeartbeatBound(t)
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
@@ -340,6 +341,7 @@ func TestAStalledVerifyReadMakesNoConsumerUntilItsReread(t *testing.T) {
 var stalledRequestSHA = strings.Repeat("a", 40)
 
 func TestAListingRepairsAWatchWhoseConnectionClosedWhileItsRereadWaited(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	writeVerifyRequest(t, openVerifyingStore(t, conn, verifyFake()), stalledRequestSHA)
