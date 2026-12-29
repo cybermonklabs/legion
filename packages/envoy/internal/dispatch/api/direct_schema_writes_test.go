@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-func installAtDirectCommit(t *testing.T, schemas ...pmdoc.BlockSchema) {
+func installAtDirectCommit(t *testing.T, schemas ...pmdoc.BlockSchema) *int {
 	t.Helper()
 	checks := 0
 	docs.OnTransactionSchemaCheckForTest(func() {
@@ -24,6 +24,7 @@ func installAtDirectCommit(t *testing.T, schemas ...pmdoc.BlockSchema) {
 		checks++
 	})
 	testcleanup.Add(t, func() { docs.OnTransactionSchemaCheckForTest(nil) })
+	return &checks
 }
 
 //nolint:paralleltest // it installs a process-wide block schema.

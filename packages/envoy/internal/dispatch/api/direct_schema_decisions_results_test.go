@@ -24,10 +24,13 @@ func TestANodeStateJudgmentCannotCommitAfterItsBlockBecomesWaiting(t *testing.T)
 	before := storedStateOf(t, database, address)
 	ties := stateTupleCount(t, database)
 	events := lastEventID(t, database)
-	installAtDirectCommit(t, waiting)
+	checks := installAtDirectCommit(t, waiting)
 	response := writeStateAs(t, handler, issue.Key, address, graphstore.StateProposed, "alice")
-	if response.Code != http.StatusConflict {
-		t.Fatalf("state response=%d %s, want the installed schema's ask-state refusal", response.Code, response.Body.String())
+	if code, _ := refusalOf(t, response); response.Code != http.StatusConflict || code != "ASK_HOLDS_STATE" {
+		t.Fatalf("state response=%d %s, want 409 ASK_HOLDS_STATE", response.Code, response.Body.String())
+	}
+	if *checks != 1 || !pmdoc.TypeWaitsOnPerson("ask") {
+		t.Fatalf("commit checks=%d waiting ask=%t, want the installed schema's second judgment", *checks, pmdoc.TypeWaitsOnPerson("ask"))
 	}
 	if after := storedStateOf(t, database, address); after != before {
 		t.Fatalf("the refused state changed the node from %+v to %+v", before, after)
@@ -117,5 +120,53 @@ func TestAResultStoresNoResolvedCheckOrEventAfterTwoSchemaMoves(t *testing.T) {
 		if len(check.Results) != 0 {
 			t.Fatalf("refused result appeared in the public results: %+v", check.Results)
 		}
+	}
+}
+
+//nolint:paralleltest // it installs a process-wide block schema.
+func TestDirectNodeStateRoutesCommitNothingAfterTwoSchemaMoves(t *testing.T) {
+	for _, route := range []string{"state", "settle"} {
+		t.Run(route, func(t *testing.T) {
+			pmdoctest.UseBlockSchema(t, pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1))
+			rig := newReasoningRigOn(t, testServerOptions{settle: time.Hour})
+			if route == "settle" {
+				rig.writeState(rig.requirement, graphstore.StateProposed)
+			}
+			before := storedStateOf(t, rig.database, rig.requirement)
+			tuples := stateTupleCount(t, rig.database)
+			events := lastEventID(t, rig.database)
+			var input any
+			wantState := graphstore.StateSettled
+			if route == "state" {
+				input = map[string]any{"state": graphstore.StateProposed}
+				wantState = graphstore.StateProposed
+			}
+			checks := installAtDirectCommit(t, pmdoctest.CalloutKindCreatableSince(t, 1), pmdoctest.CalloutKindCreatableSince(t, 2))
+			path := statePath(rig.issue, rig.requirement, route)
+			response := dispatchRequest(t, rig.handler, http.MethodPost, path, input, "alice")
+			if code, _ := refusalOf(t, response); response.Code != http.StatusServiceUnavailable || code != "DOC_SERVICE_UNAVAILABLE" {
+				t.Fatalf("%s response=%d %s, want 503 DOC_SERVICE_UNAVAILABLE", route, response.Code, response.Body.String())
+			}
+			if *checks != 2 {
+				t.Fatalf("%s reached %d commit checks, want both schema-dependent attempts", route, *checks)
+			}
+			if after := storedStateOf(t, rig.database, rig.requirement); after != before {
+				t.Fatalf("%s changed the node from %+v to %+v", route, before, after)
+			}
+			if after := stateTupleCount(t, rig.database); after != tuples {
+				t.Fatalf("%s appended %d state tuples", route, after-tuples)
+			}
+			if after := lastEventID(t, rig.database); after != events {
+				t.Fatalf("%s appended an event after %d: %d", route, events, after)
+			}
+			docs.OnTransactionSchemaCheckForTest(nil)
+			response = dispatchRequest(t, rig.handler, http.MethodPost, path, input, "alice")
+			if response.Code != http.StatusOK {
+				t.Fatalf("repeat %s=%d %s, want 200", route, response.Code, response.Body.String())
+			}
+			if after := storedStateOf(t, rig.database, rig.requirement); after.state != wantState || after.tuples != before.tuples+1 {
+				t.Fatalf("repeat %s stored %+v, want %s with one new tuple", route, after, wantState)
+			}
+		})
 	}
 }

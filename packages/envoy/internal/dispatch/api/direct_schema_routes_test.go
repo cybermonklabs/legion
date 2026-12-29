@@ -24,6 +24,7 @@ func TestDirectSchemaRouteCensusCommitsNothingAfterTwoMoves(t *testing.T) {
 		"PATCH /api/v2/messages/{id}": false,
 		"POST /api/v2/messages/{id}/replies": false,
 		"POST /api/v2/broadcasts": false,
+		"POST /api/v2/definitions": false,
 		"POST /api/v2/issues/{key}/asks": false,
 		"POST /api/v2/artifacts/{id}/asks": false,
 		"PATCH /api/v2/asks/{id}": false,
@@ -56,11 +57,14 @@ func TestDirectSchemaRouteCensusCommitsNothingAfterTwoMoves(t *testing.T) {
 			proof, carried := dpopProofOf(t, sending)
 			before := databaseFingerprint(t, tour.database)
 			proofs, owners := dpopProofRows(t, tour.database), sessionOwnerRows(t, tour.database)
-			installAtDirectCommit(t, pmdoctest.CalloutKindCreatableSince(t, 1), pmdoctest.CalloutKindCreatableSince(t, 2))
+			checks := installAtDirectCommit(t, pmdoctest.CalloutKindCreatableSince(t, 1), pmdoctest.CalloutKindCreatableSince(t, 2))
 			response := tour.serve(sending)
 			docs.OnTransactionSchemaCheckForTest(nil)
 			if code, _ := refusalOf(t, response); response.Code != http.StatusServiceUnavailable || code != "DOC_SERVICE_UNAVAILABLE" {
 				t.Fatalf("schema refusal=%d %s, want 503 DOC_SERVICE_UNAVAILABLE", response.Code, response.Body.String())
+			}
+			if *checks != 2 {
+				t.Fatalf("the write reached %d commit checks, want both schema-dependent attempts", *checks)
 			}
 			awaitBackgroundWrites(t, tour.served)
 			awaitRelayAndOutboxIdle(t, tour.database)
