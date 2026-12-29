@@ -272,11 +272,11 @@ A worker follows the policy that its own script came with, so every file below `
 Below `/assets/` it also lets WebAssembly compile (`'wasm-unsafe-eval'`), which colours Go, C++ and Markdown code; no page's policy allows that.
 
 The policy names the build's files at the address that the browser asked, its `Host`, so a page works at an address that no setting names.
-A proxy in front of Dispatch must pass the browser's `Host` on unchanged, so named script paths match the browser's origin instead of the proxy's upstream address.
+A proxy in front of Dispatch must pass the browser's `Host` on unchanged; if it substitutes another host that a policy can name, the browser refuses the page's own scripts and the page stays empty.
 At an IP address other than `127.0.0.1`, a host name with an underscore, a final-dot name or another address that the policy cannot name, Dispatch sends two enforced policies.
 One admits its own origin alone, and the other admits only the build's script and worker paths at any HTTP or HTTPS host and port; a request must satisfy both.
-Both policies carry the page's inline-script hashes, the assets' WebAssembly permission where applicable, and their own report address.
-Chromium, Firefox and WebKit match wildcard sources to IP addresses, which the CSP standard does not promise.
+Both policies carry the page's inline-script hashes and, where applicable, the assets' WebAssembly permission; both report to `/api/csp-reports`.
+Chromium, Firefox and WebKit match wildcard sources to IP addresses, which [CSP's host-matching rule](https://w3c.github.io/webappsec-csp/#match-hosts) does not promise.
 A browser that follows the standard's IP restriction refuses the build at that address rather than allowing an upload.
 
 A browser sends each thing that the policy refused to `POST /api/csp-reports`, and Dispatch logs the report's directive, the blocked origin and the page path, never a whole address, and counts it ([Metrics](#metrics)).

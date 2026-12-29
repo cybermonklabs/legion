@@ -85,9 +85,6 @@ func setContentPolicy(h http.Header, host, scripts, frame string) {
 	if named != nil {
 		return
 	}
-	// Wildcard IP matching is observed in Chromium/Firefox/WebKit but not promised by
-	// https://w3c.github.io/webappsec-csp/#match-hosts; a stricter browser fails closed
-	// rather than admitting uploads.
 	assets = "http://*:*" + assetRoots[0] + "/ https://*:*" + assetRoots[0] + "/"
 	h.Add("Content-Security-Policy", "script-src "+scripts+assets+" http://*:*"+pushLabelPath+" https://*:*"+pushLabelPath+
 		"; worker-src "+assets+" http://*:*"+serviceWorkerPath+" https://*:*"+serviceWorkerPath+
