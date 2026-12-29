@@ -104,8 +104,9 @@ def forget() -> None:
     _passed.clear()
 
 
-def _frame(depth: int) -> types.FrameType:
-    """Python tells each hook of this call too: it is not the project that asks."""
+def caller(depth: int) -> types.FrameType:
+    """The frame that is so many calls above the one that asks. Python tells each hook of this
+    question too, and here it is not the project that asks it."""
     global _asks
     _asks = True
     frame = sys._getframe(depth + 1)
@@ -115,7 +116,7 @@ def _frame(depth: int) -> types.FrameType:
 
 def _asker(depth: int = 2) -> str:
     """The file of the code that asks, without Python's own library."""
-    frame: types.FrameType | None = _frame(depth)
+    frame: types.FrameType | None = caller(depth)
     while frame is not None and frame.f_code.co_filename.startswith(STANDARD_LIBRARY):
         frame = frame.f_back
     return "" if frame is None else frame.f_code.co_filename
@@ -123,7 +124,7 @@ def _asker(depth: int = 2) -> str:
 
 def _is_asked_by_project() -> bool:
     """Whether the project's own code names the variable, and no library that it calls."""
-    frame: types.FrameType | None = _frame(2)
+    frame: types.FrameType | None = caller(2)
     while frame is not None and frame.f_code.co_filename in _OF_VARIABLES:
         frame = frame.f_back
     return is_of_project("" if frame is None else frame.f_code.co_filename)
@@ -137,7 +138,7 @@ def is_of_project(file: str) -> bool:
 def _asks_all(look: str) -> bool:
     """Whether a look at a path is for its size or its time too. In the modules for paths it is
     for what is there alone, except where these hand on all of it."""
-    frame: types.FrameType | None = _frame(2)
+    frame: types.FrameType | None = caller(2)
     while frame is not None and frame.f_code.co_filename.startswith(_OF_PATHS):
         look, frame = frame.f_code.co_name, frame.f_back
     return look in _ASKS_ALL
@@ -145,7 +146,7 @@ def _asks_all(look: str) -> bool:
 
 def _is_for_a_message(told: Listener) -> bool:
     """Python opens a source file to print a line of it beside a warning or an error."""
-    frame: types.FrameType | None = _frame(2)
+    frame: types.FrameType | None = caller(2)
     message = name = ""
     while frame is not None and (name := frame.f_code.co_filename).startswith(STANDARD_LIBRARY):
         if not message and name.endswith(_MESSAGES):
@@ -158,14 +159,14 @@ def _is_for_a_message(told: Listener) -> bool:
 
 def _is_for_a_line() -> bool:
     """Whether the project's own code asks where in its source it is."""
-    frame: types.FrameType | None = _frame(2)
+    frame: types.FrameType | None = caller(2)
     while frame is not None and frame.f_code.co_filename.endswith(_OF_LINES):
         frame = frame.f_back
     return frame is not None and is_of_project(frame.f_code.co_filename)
 
 
 def _is_import(depth: int = 2) -> bool:
-    return _frame(depth).f_code.co_filename.startswith(_IMPORTS)
+    return caller(depth).f_code.co_filename.startswith(_IMPORTS)
 
 
 def _hear(event: str, given: tuple[Any, ...]) -> None:
@@ -260,7 +261,7 @@ def _program(given: object) -> str:
 def _looked_for() -> str | None:
     """The program for which Python goes through `PATH` now, or nothing where it is about to start
     one, which is told then. None where somebody asks for `PATH` itself."""
-    frame: types.FrameType | None = _frame(2)
+    frame: types.FrameType | None = caller(2)
     while frame is not None and frame.f_code.co_filename.startswith(STANDARD_LIBRARY):
         if frame.f_code.co_name == "get_exec_path":
             return ""

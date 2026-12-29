@@ -11,7 +11,6 @@ import collections
 import itertools
 import os
 import posix
-import sys
 import tempfile
 import time
 from collections.abc import Iterable
@@ -380,7 +379,7 @@ def _find_askers(path: str) -> None:
     if _hooks.listener is None or path in _files or path in _dirs:
         return
     if not _places.is_installed(path + "/"):
-        _kept.asked_by(sys._getframe(3), _hooks.own)
+        _kept.asked_by(_hooks.caller(3), _hooks.own)
 
 
 def _start(root: str, scratch: str, aside: Iterable[str]) -> None:
