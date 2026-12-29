@@ -35,6 +35,33 @@
 // In a pass a process works on up to 32 sessions at once, and so it does on those that each reader brings, with
 // one act at a time on each session. Any number of processes of one owner may run the loop: each change of a
 // record and each write of a key is conditional on what was read.
+//
+// With 21,700 agents asleep, and 5 ms added to each look and to each read of the record, a pass took 25 of its 30
+// seconds. A pass loads each row three times, and a fourth time while complete is missing, so a record that never
+// answers takes 15 or 20 of them.
+//
+// # The order within an act
+//
+// The look comes before the session's turn, so that a store that gives no answer holds no wake of the session back.
+// Where the record has changed under a look, the loop judges the same value by the new record: another look could find
+// an older one, and a wake would be lost.
+//
+// The record of an agent that is suspending takes a new id before the store does, so that an answer to it is never one
+// to another mark. Each other record takes it after the store, so that the agent sleeps on under the old id until its
+// mark stands again.
+//
+// A missing or an older value counts only once a second look, begun 5 seconds after the first one, has found it again:
+// a server can be a moment behind. For the same reason the mark of an agent that is suspending is not written over a
+// value that is older than what this process has written since the last pass. For each other agent the store decides,
+// since a mark can be lost right after it was written. That the store refuses a write says something about the key only
+// where the key has changed, and not where a right is missing.
+//
+// A suspend that is given up ends its mark at once, but takes at most a second for it, since what the reader brings
+// next waits meanwhile, a wake of another session among it. The record owes the end, and the next pass makes it.
+//
+// The reader begins anew at the end of a pass, since right after a loss of the store that can take long to answer. The
+// complete key is written by what the records say and not by how the looks ended: a look can end well and leave a mark
+// to another process or to the next pass.
 package markowner
 
 import (

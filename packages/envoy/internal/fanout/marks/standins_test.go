@@ -145,10 +145,17 @@ type fakeSlice struct {
 	memory atomic.Int64
 }
 
-func (s *fakeSlice) Stores() marks.Stores { s.memory.Add(1); return s.stores }
+func (s *fakeSlice) Stores() marks.Stores {
+	s.memory.Add(1)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.stores
+}
 
 func (s *fakeSlice) Passed(_ string, end marks.Position) bool {
 	defer s.done("passed")
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	return end.Log == s.stores.Log && s.passed >= end.Number
 }
 
@@ -174,17 +181,20 @@ func (s *fakeSlice) states(list marks.List) {
 
 func (s *fakeSlice) LogEnd(ctx context.Context) (marks.Position, error) {
 	defer s.done("log end")
-	return s.end, s.call(ctx, "log end", "ses_b")
+	err := s.call(ctx, "log end", "ses_b")
+	return s.end, err
 }
 
 func (s *fakeSlice) FirstHeld(ctx context.Context) (rules.Copy, error) {
 	defer s.done("first held")
-	return s.firstHeld, s.call(ctx, "first held", "ses_b")
+	err := s.call(ctx, "first held", "ses_b")
+	return s.firstHeld, err
 }
 
 func (s *fakeSlice) LastOfList(ctx context.Context, session string) (marks.List, error) {
 	defer s.done("last of list")
-	return s.last, s.call(ctx, "last of list", session)
+	err := s.call(ctx, "last of list", session)
+	return s.last, err
 }
 
 func (s *fakeSlice) Record(ctx context.Context, session string) (marks.Record, error) {
@@ -197,7 +207,8 @@ func (s *fakeSlice) Record(ctx context.Context, session string) (marks.Record, e
 
 func (s *fakeSlice) IsServedByListener(ctx context.Context, session string) (bool, error) {
 	defer s.done("moves")
-	return s.served, s.call(ctx, "moves", session)
+	err := s.call(ctx, "moves", session)
+	return s.served, err
 }
 
 func (s *fakeSlice) Answered(ctx context.Context) ([]native.MarkKeyName, error) {
@@ -389,16 +400,24 @@ func (r *rig) takesFailures() []error {
 	return failures
 }
 
+// passes lets time go by. The lock that total takes orders what the test has changed before the calls that a timer
+// makes meanwhile.
+func (r *rig) passes(by time.Duration) {
+	_, _ = r.slice.total(), r.store.total()
+	time.Sleep(by)
+	synctest.Wait()
+}
+
 func (r *rig) worksAgain() {
 	r.Helper()
-	time.Sleep(time.Second)
+	r.passes(time.Second)
 	r.works()
 }
 
 // compares lets a comparison of every mark pass.
 func (r *rig) compares() {
 	r.Helper()
-	time.Sleep(marks.CompareEvery)
+	r.passes(marks.CompareEvery)
 	r.works()
 }
 

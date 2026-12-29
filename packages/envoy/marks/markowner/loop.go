@@ -21,12 +21,8 @@ import (
 // PassEvery is how often an owner looks at the keys of each agent that is not at rest.
 const PassEvery = 30 * time.Second
 
-// workers is how many sessions one part of the loop works on side by side. With 21,700 agents asleep, and 5 ms added to
-// each look and to each read of the record, a pass took 25 of its 30 seconds.
 const workers = 32
 
-// endAtOnceWithin bounds the end of a suspend that was given up, since the reader's next values wait for
-// it, a wake of another session among them. The record owes the end, so the next pass makes it otherwise.
 const endAtOnceWithin = time.Second
 
 const failuresNamed = 10
@@ -54,26 +50,21 @@ type Loop struct {
 	records Records
 	options Options
 
-	// next is, for each kind of key, the session whose look the last pass left out first.
 	next map[string]string
 
-	mu    sync.Mutex
-	store string
-	// turns holds a channel for each session on which a part of the process acts, closed at the end of the act.
+	mu      sync.Mutex
+	store   string
 	turns   map[string]chan struct{}
 	first   map[native.MarkKeyName]note
 	refused map[string]note
 	written map[string]write
 }
 
-// seen is a look, and when it began, or for a value of the reader, when the loop began to wait for it. Its act can come
-// much later, since it waits for the session's turn.
 type seen struct {
 	markstore.Look
 	began time.Time
 }
 
-// note is what an earlier look found under a key, and the mark and the store that the agent's record was about then.
 type note struct {
 	found  marks.Found
 	at     time.Time
@@ -81,7 +72,6 @@ type note struct {
 	store  string
 }
 
-// about returns what n found, or nil where it is not about this mark in this store.
 func (n *note) about(markID, store string) *marks.Found {
 	if n == nil || n.markID != markID || n.store != store {
 		return nil
@@ -89,7 +79,6 @@ func (n *note) about(markID, store string) *marks.Found {
 	return &n.found
 }
 
-// write is this process's last write of a mark's key.
 type write struct {
 	store    string
 	revision uint64
@@ -174,8 +163,6 @@ func (l *Loop) fails(ctx context.Context, err error) {
 	}
 }
 
-// silence counts the acts of several workers that ended one after the other without an answer of the store or of the
-// record. Each took until its deadline, so after two in a row the rest is left to the next pass.
 type silence struct{ inARow atomic.Int64 }
 
 const silentAt = 2
@@ -192,8 +179,6 @@ func (s *silence) isNoted() bool { return s.inARow.Load() >= silentAt }
 
 func never() bool { return false }
 
-// sideBySide does act for each of items in their order, on up to workers of them at once, and begins no more once
-// isOver. It returns how many it began, and what failed.
 func sideBySide[T any](ctx context.Context, items []T, isOver func() bool, act func(T) error) (int, error) {
 	begun := 0
 	slots := make(chan struct{}, workers)
@@ -222,8 +207,6 @@ func sideBySide[T any](ctx context.Context, items []T, isOver func() bool, act f
 	return begun, errors.Join(failures...)
 }
 
-// inTurn does one act on session while no other part of the process does. The look that the act judges comes before
-// the turn, so that a store that gives no answer holds no wake of the session back.
 func (l *Loop) inTurn(ctx context.Context, session string, act func() error) error {
 	done := make(chan struct{})
 	for {
@@ -251,7 +234,6 @@ func (l *Loop) inTurn(ctx context.Context, session string, act func() error) err
 	return act()
 }
 
-// unlessFirst is err, or nil where another process of the owner, or the program, did something first.
 func unlessFirst(err error) error {
 	if errors.Is(err, ErrChanged) || errors.Is(err, markstore.ErrChanged) {
 		return nil
@@ -259,9 +241,6 @@ func unlessFirst(err error) error {
 	return err
 }
 
-// pass looks at each key of each agent that is not at rest, the marks first, and then has the reader begin at its
-// first number again. The reader comes last, because right after a loss of the store its restart can take long to
-// answer.
 func (l *Loop) pass(ctx context.Context) error {
 	store, err := l.keys.Store(ctx)
 	l.mu.Lock()
@@ -283,8 +262,6 @@ func (l *Loop) pass(ctx context.Context) error {
 	return errors.Join(append(failures, l.keys.Restart(ctx))...)
 }
 
-// looksAtMarks looks at the mark of each session. Where complete does not name store, it tries each mark until
-// nothing is due there, and then writes complete.
 func (l *Loop) looksAtMarks(ctx context.Context, store string, sessions []string) error {
 	looks := func(session string, unanswered *silence) error {
 		return l.looks(ctx, native.MarkKindMark, session, nil, unanswered)
@@ -302,9 +279,6 @@ func (l *Loop) looksAtMarks(ctx context.Context, store string, sessions []string
 	return errors.Join(err, l.completes(ctx, store, complete))
 }
 
-// completes writes complete over what complete found, once every record allows it. The records decide and not how the
-// looks ended, since a look can end well and leave a mark to another process or to the next pass. A record that does
-// not allow it holds no other agent back.
 func (l *Loop) completes(ctx context.Context, store string, complete markstore.Look) error {
 	sessions, err := l.records.Sessions(ctx)
 	if err != nil {
@@ -329,8 +303,6 @@ func (l *Loop) completes(ctx context.Context, store string, complete markstore.L
 	return unlessFirst(err)
 }
 
-// isStillIn returns an error where store is no longer the store of marks, as for a process that stood still. It
-// wraps ErrChanged: what the process found is judged again by the store that is there.
 func (l *Loop) isStillIn(ctx context.Context, store string) error {
 	now, err := l.keys.Store(ctx)
 	if err != nil || now == store {
@@ -342,8 +314,6 @@ func (l *Loop) isStillIn(ctx context.Context, store string) error {
 	return fmt.Errorf("markowner: the store of marks is %s by now: %w", now, ErrChanged)
 }
 
-// looksAtEach does look for each session. It begins where the last pass stopped: keys that nobody answers would
-// otherwise hide those behind them in every pass.
 func (l *Loop) looksAtEach(ctx context.Context, kind string, sessions []string, look func(string, *silence) error) error {
 	at, _ := slices.BinarySearch(sessions, l.next[kind])
 	sessions = slices.Concat(sessions[at:], sessions[:at])
@@ -356,8 +326,6 @@ func (l *Loop) looksAtEach(ctx context.Context, kind string, sessions []string, 
 	return err
 }
 
-// putsRight looks at the mark of session again where another process of the owner, or the program, was first.
-// completes says whether the mark is right after that: one that nobody can read holds complete back until the next pass.
 func (l *Loop) putsRight(ctx context.Context, session string, unanswered *silence) error {
 	for range 3 {
 		look, err := l.finds(ctx, native.MarkKindMark, session)
@@ -372,7 +340,6 @@ func (l *Loop) putsRight(ctx context.Context, session string, unanswered *silenc
 	return nil
 }
 
-// hears waits for what the owner's reader brings, and judges the newest value of each key, which comes last.
 func (l *Loop) hears(ctx context.Context, kind string) error {
 	began := time.Now()
 	looks, err := l.keys.Changes(ctx, kind, l.options.PassEvery/6)
@@ -408,8 +375,6 @@ func (l *Loop) looksAgain(ctx context.Context, kind string) error {
 	return err
 }
 
-// firstLook takes the first look at key that waits for a second one, or returns nil. The first look can be another one
-// than when looksAgain began, and too young.
 func (l *Loop) firstLook(key native.MarkKeyName) *note {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -421,13 +386,10 @@ func (l *Loop) firstLook(key native.MarkKeyName) *note {
 	return &first
 }
 
-// isOld reports whether a look that begins at now may count as the second after first: a server that was behind has
-// caught up by then.
 func (l *Loop) isOld(first note, now time.Time) bool {
 	return now.Sub(first.at) >= l.options.SecondLookAfter
 }
 
-// looks looks at one key, and then takes the session's turn to do what is due.
 func (l *Loop) looks(ctx context.Context, kind, session string, before *note, unanswered *silence) error {
 	look, err := l.finds(ctx, kind, session)
 	if err == nil {
@@ -439,8 +401,6 @@ func (l *Loop) looks(ctx context.Context, kind, session string, before *note, un
 	return err
 }
 
-// judges does what is due after look. Where the record has changed under it, it judges the same value by the new
-// record: another look could find an older one, and a wake would be lost.
 func (l *Loop) judges(ctx context.Context, look seen, before *note) error {
 	err := l.judgesOnce(ctx, look, before)
 	for again := 0; again < 2 && errors.Is(err, ErrChanged); again++ {
@@ -486,8 +446,6 @@ func (l *Loop) loads(ctx context.Context, session string) (Row, marks.Agent, err
 	return row, row.Agent(), nil
 }
 
-// remembers notes the first of the two looks that a missing or an older value needs, and forgets it once a look
-// found another one.
 func (l *Loop) remembers(look seen, agent marks.Agent, act marks.Act) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -498,10 +456,6 @@ func (l *Loop) remembers(look seen, agent marks.Agent, act marks.Act) {
 	}
 }
 
-// isBehind reports whether look found an older value than one that this process wrote since the last pass, as from a
-// server that is a moment behind. The mark of an agent that is suspending is not written on such a value: its record
-// would take the new id, and then the store would refuse the mark. The next pass looks again. For each other agent the
-// store decides, since a mark can be lost right after it was written.
 func (l *Loop) isBehind(look seen, store string) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -557,9 +511,6 @@ func (l *Loop) judgesMark(ctx context.Context, look seen, before *note) error {
 	}
 }
 
-// sets writes the agent's mark over what look found. The record of an agent that is suspending takes the new id
-// before the store does, so that an answer to it is never one to another mark. Each other one takes it after
-// the store, so that the agent sleeps on under the old id until its mark stands again.
 func (l *Loop) sets(ctx context.Context, row Row, agent marks.Agent, look seen, store string) error {
 	if store == "" {
 		return nil
@@ -601,12 +552,8 @@ func (l *Loop) sets(ctx context.Context, row Row, agent marks.Agent, look seen, 
 	return row.Save(ctx, agent.Start(), why)
 }
 
-// isStoreRefusal reports whether the store refused a write because the key is not as the look found it. No other refusal
-// says anything about the key, as one for a missing right.
 func isStoreRefusal(err error) bool { return errors.Is(err, markstore.ErrChanged) }
 
-// refusal returns the look at the mark of session whose write the store refused, where one that began at now may count
-// as the second.
 func (l *Loop) refusal(session string, now time.Time) *note {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -617,7 +564,6 @@ func (l *Loop) refusal(session string, now time.Time) *note {
 	return &refused
 }
 
-// notesRefusal keeps the time of the first of several refusals of the same mark after looks that found nothing.
 func (l *Loop) notesRefusal(session string, refused note) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -634,7 +580,6 @@ func (l *Loop) forgetsRefusal(session string) {
 	delete(l.refused, session)
 }
 
-// ends ends the mark that look found over an agent that runs, or that the owner no longer has.
 func (l *Loop) ends(ctx context.Context, row Row, agent marks.Agent, look seen, store string) error {
 	reason := native.MarkEndResumed
 	switch {
@@ -655,8 +600,6 @@ func (l *Loop) ends(ctx context.Context, row Row, agent marks.Agent, look seen, 
 	return row.Save(ctx, agent, "")
 }
 
-// starts saves the agent that a look starts. One that was still suspending goes on working, and its mark is ended
-// at once.
 func (l *Loop) starts(ctx context.Context, row Row, agent marks.Agent, look seen, why string) error {
 	next, was := agent.Start(), row.Agent()
 	if next.State == was.State {

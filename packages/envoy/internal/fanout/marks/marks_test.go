@@ -56,7 +56,7 @@ func TestMarksAreReadAndAnsweredSideBySide(t *testing.T) {
 			r.has(session, 7)
 			r.sets(session, fmt.Sprintf("%032d", i))
 		}
-		time.Sleep(2 * time.Millisecond)
+		r.passes(2 * time.Millisecond)
 		r.works()
 		for i, session := range sessions {
 			require.Equal(r, r.none(fmt.Sprintf("%032d", i), 7), r.answerOf(session))
@@ -77,9 +77,9 @@ func TestAWakeGoesBeforeEveryOtherMarkThatIsDue(t *testing.T) {
 		for n := range 100 {
 			r.marks.MarkChanged(owner, fmt.Sprintf("ses_%d", n))
 		}
-		time.Sleep(500 * time.Millisecond)
+		r.passes(500 * time.Millisecond)
 		r.arrives()
-		time.Sleep(1600 * time.Millisecond)
+		r.passes(1600 * time.Millisecond)
 		r.works()
 		require.Equal(r, r.waits(first), r.answer())
 		require.Less(r, len(r.slice.looked), 30)
@@ -101,10 +101,10 @@ func TestACallThatHangsHoldsBackItsOwnMarkAlone(t *testing.T) {
 				r.works()
 				require.Equal(r, r.waits(first), r.answer(), "no time has passed")
 
-				time.Sleep(5 * time.Second)
+				r.passes(5 * time.Second)
 				r.failsWith(context.DeadlineExceeded)
 				r.slice.heals()
-				time.Sleep(7 * time.Second)
+				r.passes(7 * time.Second)
 				synctest.Wait()
 				require.Equal(r, r.none(second, 7), r.answerOf("ses_b"), "a call without an answer is tried again")
 			})
@@ -134,12 +134,12 @@ func TestACallThatNoOtherMarkMakesIsGivenUpAndTriedAgain(t *testing.T) {
 				r.slice.hang(call)
 				r.store.hang(call)
 				row.comes(r)
-				time.Sleep(5 * time.Second)
+				r.passes(5 * time.Second)
 				r.failsWith(context.DeadlineExceeded)
 				require.False(r, row.isDone(r))
 				r.slice.heals()
 				r.store.heals()
-				time.Sleep(7 * time.Second)
+				r.passes(7 * time.Second)
 				synctest.Wait()
 				require.True(r, row.isDone(r))
 			})
@@ -275,7 +275,7 @@ func TestAMarkThatFailsAfterItsWaitIsNotTriedWithEachMessageOfTheLog(t *testing.
 		r.slice.passed = 10
 		for range 20 {
 			r.marks.Progressed()
-			time.Sleep(10 * time.Millisecond)
+			r.passes(10 * time.Millisecond)
 		}
 		r.failsWith(errNoLeader)
 		require.LessOrEqual(r, r.slice.count("record"), 2)
@@ -416,7 +416,7 @@ func TestTheProjectsFollowTheListForAsLongAsTheMarkStands(t *testing.T) {
 					reaches(r)
 					want := row.answer(r)
 					row.change(r.slice)
-					time.Sleep(marks.CompareEvery)
+					r.passes(marks.CompareEvery)
 					r.works()
 					require.Equal(r, want, r.answer())
 					if row.projects == nil {
@@ -442,7 +442,7 @@ func TestAMarkUnderAWrongOwnerHasNoProjects(t *testing.T) {
 		late, err := native.EncodeProjects(native.Projects{ID: first, Projects: []string{"INFRA"}})
 		require.NoError(r, err)
 		r.stores(projectsOf(session), late)
-		time.Sleep(marks.JudgedAnewAfter * marks.CompareEvery)
+		r.passes(marks.JudgedAnewAfter * marks.CompareEvery)
 		r.works()
 		require.Nil(r, r.projects(), "a former owner of the slice wrote them late")
 		require.Equal(r, refused, r.answer())
@@ -489,7 +489,7 @@ func TestProjectsThatAreNotThoseOfTheListAreFound(t *testing.T) {
 			bubble(t, func(r *rig) {
 				r.frozen()
 				row.comes(r)
-				time.Sleep(row.within)
+				r.passes(row.within)
 				r.works()
 				r.shows(first, "INFRA")
 			})
@@ -592,7 +592,7 @@ func TestWhileTheStoreOfMarksIsSilentTheSlicesOwnAnswersWake(t *testing.T) {
 		},
 		"a list that has left the log": func(r *rig) {
 			r.slice.list = marks.List{}
-			time.Sleep(marks.CompareEvery)
+			r.passes(marks.CompareEvery)
 		},
 		"the end of the list": func(r *rig) {
 			r.slice.list = marks.List{IsEnded: true, Log: "log-1"}
@@ -680,7 +680,7 @@ func TestTheFirstMarkOfASilentStoreWakesOnceItsReadingFails(t *testing.T) {
 		r.frozen()
 		r.store.hang("read")
 		r.arrives()
-		time.Sleep(5 * time.Second)
+		r.passes(5 * time.Second)
 		r.failsWith(context.DeadlineExceeded)
 		require.Equal(r, r.waits(first), r.answer())
 	})
@@ -705,7 +705,7 @@ func TestAMarkThatIsReadyWhileTheStoreIsSilentWaitsForIt(t *testing.T) {
 				row.goes(r)
 				r.slice.passed = 10
 				r.marks.Progressed()
-				time.Sleep(time.Minute)
+				r.passes(time.Minute)
 				synctest.Wait()
 				require.LessOrEqual(r, r.slice.count("read mail"), row.tries)
 				require.Nil(r, r.answer(), "no new mark is answered in silence")
@@ -745,7 +745,7 @@ func TestAWriteThatLandsWithoutAnAnswerCountsAsWritten(t *testing.T) {
 		r.slice.landsUnheard = true
 		r.set(first)
 		r.failsWith(context.DeadlineExceeded)
-		time.Sleep(time.Second)
+		r.passes(time.Second)
 		r.failsWith(context.DeadlineExceeded)
 		r.worksAgain()
 		require.Equal(r, r.none(first, 7), r.answer())
@@ -800,7 +800,7 @@ func TestEachMarkIsJudgedAnewEveryTenMinutesAndReadNoOtherTime(t *testing.T) {
 		require.Equal(r, 1, r.store.count("read"))
 		require.Empty(r, r.slice.written)
 		r.slice.record.IsUnfinished = true
-		time.Sleep(marks.JudgedAnewAfter * marks.CompareEvery)
+		r.passes(marks.JudgedAnewAfter * marks.CompareEvery)
 		r.works()
 		require.Equal(r, r.waits(first), r.answer(), "of a mailbox that is unfinished again no event tells")
 	})

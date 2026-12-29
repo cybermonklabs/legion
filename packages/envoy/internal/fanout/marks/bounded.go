@@ -8,11 +8,8 @@ import (
 	"github.com/sjawhar/envoy/marks/markstore"
 )
 
-// answersWithin is the deadline of each call that waits for a server. A call that gets no answer holds up its own mark
-// and one worker until then.
 const answersWithin = 5 * time.Second
 
-// within makes call with that deadline.
 func within[T any](ctx context.Context, call func(context.Context) (T, error)) (T, error) {
 	ctx, cancel := context.WithTimeout(ctx, answersWithin)
 	defer cancel()
