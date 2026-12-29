@@ -53,7 +53,9 @@ var MyRepliesOwner = `
 var (
 	MyRepliesUnread    = MyRepliesOwner + ` and u.unread`
 	MyRepliesInbox     = MyRepliesOwner + ` and u.replied_at is not null and u.dismissed_at is null`
-	MyRepliesDismissed = MyRepliesOwner + ` and u.dismissed_at is not null`
+	MyRepliesDismissed = MyRepliesOwner + ` and u.dismissed_at is not null and u.thread_id in (
+		select c.thread_id from user_threads c where c.login = $1 and c.dismissed_at is not null
+		order by c.dismissed_at desc, c.thread_id desc limit 1000)`
 )
 
 // MyRepliesPageRestFor is what every state selects over the rows the cut kept. The unread count

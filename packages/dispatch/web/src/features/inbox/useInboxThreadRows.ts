@@ -255,7 +255,10 @@ export function useInboxThreadRows({
           ? `answers:${answerPages?.at(-1)?.offset ?? 0}`
           : (pages?.at(-1)?.next_cursor ?? undefined)
         : undefined,
-    showMore: done && behind !== undefined ? () => void more.fetchNextPage() : undefined,
+    showMore:
+      done && behind !== undefined && (pages?.length ?? 0) < 3
+        ? () => void more.fetchNextPage()
+        : undefined,
     showingMore: done && more.isFetchingNextPage,
   };
 }
