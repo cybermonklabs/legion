@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
+	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -106,16 +107,14 @@ type Deps struct {
 	// with no stream behind it leave it to. A nil reader reads no notice either. New bounds each
 	// of its calls at probeTimeout (boundedKeptLanes).
 	KeptLanes KeptLaneReader
-	// QueueSystemComment queues comment, written by actor, a system actor, in tx, once it has
-	// locked the comment's issue or document: the comment that says that no session took an event's
-	// copy for a role (commentUndelivered), written in the transaction that ends that copy. It
-	// answers model.ErrCommentDocumentDeleted for a deleted document, which leaves tx usable.
-	// cmd/dispatch passes the API server's own writer of a comment
-	// (api.Background.QueueSystemComment). It is set wherever KeptLanes is.
-	QueueSystemComment func(ctx context.Context, tx pgx.Tx, actor model.Actor, comment model.SystemComment) (model.CommitComment, error)
+	// QueueUndelivered queues, in tx, the comment about an event's copy or a kept delivery that this
+	// outbox ends undelivered in tx, and answers what commits both, or nil where no comment tells of
+	// that end. cmd/dispatch passes the API server's own (api.Background.QueueUndelivered). It is set
+	// wherever KeptLanes is.
+	QueueUndelivered func(ctx context.Context, tx pgx.Tx, end rolesend.End) (model.CommitComment, error)
 	// PostIssueMessage posts message, written by actor, a system actor, on the issue
 	// message.IssueKey names, under the id message.ID, and answers the id of the message it
-	// stored: the message about the events that the build before QueueSystemComment noted as
+	// stored: the message about the events that the build before QueueUndelivered noted as
 	// undelivered to a role (postUndeliveredNotes). A post made again under one id writes no
 	// second message. cmd/dispatch passes the API server's own writer of an issue message
 	// (api.Background.PostSystemMessage). A nil one posts nothing, and the notes wait.
@@ -2119,7 +2118,7 @@ func envelope(event model.Event, slug string, record *recordIssue) (contracts.En
 	} else {
 		return contracts.Envelope{}, fmt.Errorf("event requires an owner")
 	}
-	eventID := fmt.Sprintf("dispatch-%d", event.ID)
+	eventID := events.EnvelopeEventID(event.ID)
 	item := contracts.Envelope{
 		EventID:        eventID,
 		Source:         "dispatch",
