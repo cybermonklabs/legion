@@ -514,6 +514,7 @@ a {
   --app-text-disabled: var(--color-text-disabled);
   --app-accent: var(--color-accent);
   --app-danger: var(--color-danger);
+  --app-empty-state: var(--color-empty-state);
   --app-primary: var(--color-primary);
   --app-on-primary: var(--color-on-primary);
 }
@@ -529,6 +530,7 @@ a {
   --color-text-disabled: var(--color-page-quiet);
   --color-accent: var(--color-page-ink);
   --color-danger: var(--color-page-failed);
+  --color-empty-state: var(--color-page-quiet);
   --color-primary: var(--color-page-ink);
   --color-on-primary: var(--color-page-paper);
 }
@@ -544,6 +546,7 @@ a {
   --color-text-disabled: var(--app-text-disabled);
   --color-accent: var(--app-accent);
   --color-danger: var(--app-danger);
+  --color-empty-state: var(--app-empty-state);
   --color-primary: var(--app-primary);
   --color-on-primary: var(--app-on-primary);
 }
