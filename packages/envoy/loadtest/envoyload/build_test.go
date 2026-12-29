@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"context"
 	"crypto/sha256"
+	"debug/buildinfo"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -58,6 +59,73 @@ func TestOneCommitBuildsTheSameBinaryInAnyDirectory(t *testing.T) {
 	}
 	if hashes[0] != hashes[1] {
 		t.Errorf("one commit built in two directories has the hashes %q, want one", hashes)
+	}
+}
+
+func TestABuildKeepsItsCommitAndControlsWhateverItsGeneratorWrites(t *testing.T) {
+	t.Parallel()
+	repo := newBaselineRepo(t)
+	module := filepath.Join(repo.dir, "packages", "envoy")
+	writeBuildTestFile(t, filepath.Join(repo.dir, ".gitignore"), []byte("generated.go\n"))
+	writeBuildTestFile(t, filepath.Join(module, "go.mod"), []byte("module example.test/envoy\n\ngo 1.27\n"))
+	writeBuildTestFile(t, filepath.Join(module, "cmd", "listener", "main.go"), []byte("package main\n\nvar buildFlag = \"unset\"\nvar buildLabel = \"unset\"\nfunc main() { print(tracked, \" \", generated, \" \", buildFlag, \" \", buildLabel) }\n"))
+	writeBuildTestFile(t, filepath.Join(module, "cmd", "listener", "tracked.go"), []byte("package main\nconst tracked = \"committed\"\n"))
+	commit := repo.commit("the program")
+	control := filepath.Join(t.TempDir(), "control.patch")
+	writeBuildTestFile(t, control, []byte(`--- a/packages/envoy/cmd/listener/tracked.go
++++ b/packages/envoy/cmd/listener/tracked.go
+@@ -1,2 +1,2 @@
+ package main
+-const tracked = "committed"
++const tracked = "controlled"
+`))
+	environment := append(gitFixtureEnv(), "GIT_CONFIG_COUNT=0", "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_NOSYSTEM=1",
+		"GOWORK=off", "GOENV=off", "GOFLAGS=", "GOTOOLCHAIN=local", "CGO_ENABLED=0")
+	for _, row := range []struct {
+		name              string
+		controls          []string
+		printed, modified string
+	}{
+		{"the commit alone", nil, "committed generated flag linked", "false"},
+		{"a control", []string{control}, "controlled generated flag linked", "true"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			run := func(_ context.Context, dir string, args ...string) error {
+				switch {
+				case slices.Equal(args, []string{"bun", "run", "gen:go"}):
+					listener := filepath.Join(dir, "..", "envoy", "cmd", "listener")
+					writeBuildTestFile(t, filepath.Join(listener, "tracked.go"), []byte("package main\nconst tracked = \"drifted\"\n"))
+					writeBuildTestFile(t, filepath.Join(listener, "generated.go"), []byte("//go:build buildfixture\n\npackage main\nconst generated = \"generated\"\n"))
+				case args[0] != "bun":
+					profileControlCommand(t, dir, environment, args[0], args[1:]...)
+				}
+				return nil
+			}
+			builder := GitBuild{Repo: repo.dir, WorkDir: t.TempDir(), Run: run}
+			out := filepath.Join(t.TempDir(), programListener)
+			if err := builder.Build(t.Context(), BuildSpec{
+				Program: programListener, Commit: commit, Controls: row.controls,
+				Tags: []string{"buildfixture"}, LDFlags: []string{"-X main.buildLabel=linked"},
+				Flags: map[string]string{"buildFlag": "flag"},
+			}, out); err != nil {
+				t.Fatal(err)
+			}
+			if printed := string(profileControlCommand(t, filepath.Dir(out), environment, out)); printed != row.printed {
+				t.Errorf("the built program prints %q, want %q", printed, row.printed)
+			}
+			info, err := buildinfo.ReadFile(out)
+			if err != nil {
+				t.Fatal(err)
+			}
+			settings := map[string]string{}
+			for _, setting := range info.Settings {
+				settings[setting.Key] = setting.Value
+			}
+			if settings["vcs.revision"] != commit || settings["vcs.modified"] != row.modified {
+				t.Errorf("the binary records revision %q, modified %q, want revision %q, modified %q",
+					settings["vcs.revision"], settings["vcs.modified"], commit, row.modified)
+			}
+		})
 	}
 }
 
@@ -126,28 +194,20 @@ func TestABuildIsFetchedByDigestOrBuiltFromItsCommit(t *testing.T) {
 	})
 
 	for _, row := range []struct {
-		name   string
-		spec   BuildSpec
-		want   []string
-		target string
+		name string
+		spec BuildSpec
 	}{
 		{"from its commit", BuildSpec{
 			Program: "listener",
 			Tags:    []string{"envoyharnessfault", "envoy_observation_test"},
 			LDFlags: []string{"-s", "-w"},
 			Flags:   map[string]string{"presenceIntervalBuild": "1s", "maxWindowBuild": "2s"},
-		}, []string{
-			"go", "build", "-trimpath", "-tags", "envoyharnessfault,envoy_observation_test",
-			"-ldflags", "-s -w -X example.test/envoy/internal/window.maxWindowBuild=2s -X main.presenceIntervalBuild=1s",
-		}, "./cmd/listener"},
+		}},
 		{"the probe from cmd/envoy-probe", BuildSpec{
 			Program: "probe",
 			Tags:    []string{"envoy_observation_test"},
 			Flags:   map[string]string{"presenceIntervalBuild": "3s", "heartbeatBuild": "4s"},
-		}, []string{
-			"go", "build", "-trimpath", "-tags", "envoy_observation_test",
-			"-ldflags", "-X example.test/envoy/cmd/envoy-probe/probe.heartbeatBuild=4s -X main.presenceIntervalBuild=3s",
-		}, "./cmd/envoy-probe"},
+		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -161,14 +221,10 @@ func TestABuildIsFetchedByDigestOrBuiltFromItsCommit(t *testing.T) {
 				controls = append(controls, c)
 				refs = append(refs, PatchRef{Path: c, SHA256: hex.EncodeToString(s[:])})
 			}
-			var calls []buildCall
-			var checkout string
-			run := func(_ context.Context, dir string, args ...string) error {
-				calls = append(calls, buildCall{dir, slices.Clone(args)})
+			run := func(_ context.Context, _ string, args ...string) error {
 				switch {
 				case len(args) > 4 && args[1] == "worktree" && args[2] == "add":
-					checkout = args[4]
-					module := filepath.Join(checkout, "packages", "envoy")
+					module := filepath.Join(args[4], "packages", "envoy")
 					writeBuildTestFile(t, filepath.Join(module, "go.mod"), []byte("module example.test/envoy\n\ngo 1.27\n"))
 					writeBuildTestFile(t, filepath.Join(module, "internal", "window", "window.go"), []byte("package window\n\nvar maxWindowBuild = \"30s\"\n"))
 					writeBuildTestFile(t, filepath.Join(module, "cmd", "listener", "main.go"), []byte("package main\n\nvar presenceIntervalBuild string\n\nfunc main() {}\n"))
@@ -189,18 +245,6 @@ func TestABuildIsFetchedByDigestOrBuiltFromItsCommit(t *testing.T) {
 			}
 			if r.Error != nil {
 				t.Fatalf("build error: %s", *r.Error)
-			}
-			want := []buildCall{
-				{repo, []string{"git", "worktree", "add", "--detach", checkout, commit}},
-				{checkout, []string{"git", "apply", controls[0]}},
-				{checkout, []string{"git", "apply", controls[1]}},
-				{checkout, []string{"bun", "install", "--frozen-lockfile"}},
-				{filepath.Join(checkout, "packages", "contracts"), []string{"bun", "run", "gen:go"}},
-				{filepath.Join(checkout, "packages", "envoy"), append(slices.Clone(row.want), "-o", out, row.target)},
-				{repo, []string{"git", "worktree", "remove", "--force", checkout}},
-			}
-			if filepath.Dir(checkout) != work || !reflect.DeepEqual(calls, want) {
-				t.Errorf("commands\n%q\nwant\n%q", calls, want)
 			}
 			if r.Program != spec.Program || r.Requested != (BuildRequest{Kind: "commit", Value: commit}) || r.Commit == nil || *r.Commit != commit || r.Digest != nil ||
 				!reflect.DeepEqual(r.Tags, spec.Tags) || !reflect.DeepEqual(r.Controls, refs) || r.BinarySHA256 == nil || *r.BinarySHA256 != binarySHA ||

@@ -400,6 +400,11 @@ The driver sets `ENVOY_RELAY_LOG=1`, which turns on the delivery change's relay 
 
 `tags`, `ldflags`, `flags` and `controls` need a build from a commit, and are refused beside a `digest`.
 
+After generation, the builder restores tracked files to the requested commit and keeps untracked generated output.
+It applies the build's control patches after that restore, so a control still changes the program.
+A build without controls keeps its clean Go VCS stamp; a control build remains modified by design.
+None of the committed control patches changes a generator input.
+
 ### Phases
 
 | Field | Default | What it sets |

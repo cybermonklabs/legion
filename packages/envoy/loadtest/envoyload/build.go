@@ -287,9 +287,9 @@ func extractImageFile(image, name, out string) error {
 	}
 }
 
-// GitBuild builds a program from a commit of Repo, a git repository that holds it: a detached
-// worktree under WorkDir, each control applied with git apply, `bun install --frozen-lockfile`,
-// `bun run gen:go` in packages/contracts, then `go build` of the program's main package
+// GitBuild builds a program from a commit of Repo in a detached worktree under WorkDir:
+// `bun install --frozen-lockfile`, `bun run gen:go` in packages/contracts, restore tracked
+// files to the commit, apply each control with git apply, then `go build` of the main package
 // (programPackages: ./cmd/<program>, but ./cmd/envoy-probe for the probe) in packages/envoy with
 // the spec's tags and linker flags. Each flag is a `-X` at the linker path of its variable in the
 // code at the commit. Run is ExecRunner where nil. ServedSeries has a listener's build keep the
@@ -318,6 +318,15 @@ func (g GitBuild) Build(ctx context.Context, spec BuildSpec, out string) error {
 		return err
 	}
 	defer func() { _ = run(context.WithoutCancel(ctx), g.Repo, "git", "worktree", "remove", "--force", dir) }()
+	if err := run(ctx, dir, "bun", "install", "--frozen-lockfile"); err != nil {
+		return err
+	}
+	if err := run(ctx, filepath.Join(dir, "packages", "contracts"), "bun", "run", "gen:go"); err != nil {
+		return err
+	}
+	if err := run(ctx, dir, "git", "restore", "--source=HEAD", "--worktree", "--", "."); err != nil {
+		return err
+	}
 	for _, control := range spec.Controls {
 		patch, err := filepath.Abs(control)
 		if err != nil {
@@ -326,12 +335,6 @@ func (g GitBuild) Build(ctx context.Context, spec BuildSpec, out string) error {
 		if err := run(ctx, dir, "git", "apply", patch); err != nil {
 			return err
 		}
-	}
-	if err := run(ctx, dir, "bun", "install", "--frozen-lockfile"); err != nil {
-		return err
-	}
-	if err := run(ctx, filepath.Join(dir, "packages", "contracts"), "bun", "run", "gen:go"); err != nil {
-		return err
 	}
 	module := filepath.Join(dir, "packages", "envoy")
 	mainPackage := programPackages[spec.Program]
