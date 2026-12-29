@@ -267,7 +267,17 @@ The three share one module, which pins their dependency versions, and one image;
 
 - A check state is published from an answer, never from a failure to get one.
   When a read of CI returns an error, the settler keeps the last published state and tries again, since publishing `unknown` and then the same state again floods every reader of the event log.
+  When that read succeeds again and the state is the one last published, no event follows, so the web app reads a results answer that holds `ci_unread` again on a timer.
   A CI record that is missing or overflowed is an answer, and its `unknown` is published.
+
+- The check states settler commits a settle in transactions of at most 50 events, since every live reader of the event log waits for the oldest open event write.
+  Each transaction begins under the fence of the settler's lease and then takes the issue's owner lock, so a settler that takes the lease later waits at the lease's row for that commit before it reads what is published.
+  A transaction ends only where another event follows, so a head's set commits with the head's last event, and a settle that starts again publishes nothing more for that head.
+  After each transaction the stored rows say what readers were last told, since a settle publishes only what differs from them, whatever changed after an earlier one stopped.
+  So a transaction that ends inside a head whose list of checks changed, or was in no event yet, also stores the list that its events named, and storing a head's list deletes the rows of the checks that it does not name.
+  Such a transaction leaves the set's Verification stamp alone, since an empty stamp can be all that says that a settle is owed.
+  Only the last transaction deletes the rows of heads that left the issue.
+  Only it deletes the issue's marks and clears the issue's own owed stamps, since a settle that starts again reads from those what is still to do.
 
 - Dispatch delivers and retries a comment's mentions, role mentions included, so a sender adds no liveness check or relay.
 
@@ -498,6 +508,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   So is `launcherwire`, except its reader (`read.go`): the lines of the launcher's local connection, and the files of the requests that the `dispatch` command saves.
 
 - The daemon, another Go module, cannot import `internal/`, so a package it needs sits at this module's root, as `listenerwire` does, which every Go client of the listener's `/v1` API uses.
+  Public packages of aliases and forwarders stand for the listener's and the bus's internal code, so that Dispatch's tests and its load test need not import it, and each definition stays in the one place that describes it.
+  The test kits among them are for tests alone: a kit that hands out the bus's raw connection or opens the listener's stores is a `testonly` Bazel library, so no shipped binary links it.
 
 - `listenerwire/native` holds the wire contracts of native delivery (subjects, the context id, records, digests, frames, the role lease read, the calls of a role holder, the role service's chain request and answer, and the records of a session's mark) and imports the standard library alone.
   `presence` writes and reads presence records, and `positions` writes session positions, by a publish to the key's subject on a NATS connection and a read of its acknowledgement (`internal/kvpublish`), so a native session's account, which has no JetStream, writes through the same call.
