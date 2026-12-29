@@ -2,6 +2,7 @@ import {
   type ComponentPropsWithRef,
   createContext,
   type KeyboardEvent,
+  useCallback,
   useContext,
   useId,
   useLayoutEffect,
@@ -15,6 +16,7 @@ interface TabsState {
   readonly select: (value: string) => void;
   readonly stop: string;
   readonly setStop: (value: string) => void;
+  readonly leaveStop: (value: string) => void;
   readonly tabId: string | undefined;
   readonly setTabId: (id: string | undefined) => void;
   readonly panelId: string | undefined;
@@ -60,12 +62,17 @@ export function Tabs<Value extends string>({
   const [last, setLast] = useState({ selected, stop: selected });
   const stop = last.selected === selected ? last.stop : selected;
   const setStop = (next: string) => setLast({ selected, stop: next });
+  const leaveStop = useCallback((gone: string) => {
+    setLast((now) => (now.stop === gone ? { ...now, stop: now.selected } : now));
+  }, []);
   const select = (next: string) => {
     setChosen(next);
     onValueChange?.(next as Value);
   };
   return (
-    <TabsContext value={{ selected, select, stop, setStop, tabId, setTabId, panelId, setPanelId }}>
+    <TabsContext
+      value={{ selected, select, stop, setStop, leaveStop, tabId, setTabId, panelId, setPanelId }}
+    >
       <div {...props} />
     </TabsContext>
   );
@@ -110,11 +117,12 @@ export type TabProps = Omit<ComponentPropsWithRef<"button">, "disabled" | "type"
 };
 
 export function Tab({ className, id, onClick, onFocus, onKeyDown, value, ...props }: TabProps) {
-  const { panelId, select, selected, setStop, setTabId, stop } = useTabs();
+  const { leaveStop, panelId, select, selected, setStop, setTabId, stop } = useTabs();
   const ownId = useId();
   const tabId = id ?? ownId;
   const active = value === selected;
   useShownId(tabId, active, setTabId);
+  useLayoutEffect(() => () => leaveStop(value), [leaveStop, value]);
   return (
     <button
       aria-controls={active ? panelId : undefined}

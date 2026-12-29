@@ -71,6 +71,25 @@ test("the Tab key stops once, at the tab that had the focus last, and at another
   expect(stops()).toEqual(["Files"]);
 });
 
+test("the Tab key stops at the selected tab once the tab that had the focus last is gone", () => {
+  const Sections = ({ names }: { names: readonly string[] }) => (
+    <Tabs value="Comments">
+      <TabList aria-label="Sections">
+        {names.map((name) => (
+          <Tab key={name} value={name}>
+            {name}
+          </Tab>
+        ))}
+      </TabList>
+    </Tabs>
+  );
+  const { rerender } = render(<Sections names={["Comments", "Pinned"]} />);
+  act(() => tab("Pinned").focus());
+  expect([tab("Comments").tabIndex, tab("Pinned").tabIndex]).toEqual([-1, 0]);
+  rerender(<Sections names={["Comments"]} />);
+  expect(tab("Comments").tabIndex).toBe(0);
+});
+
 test("Space presses a tab once, when the key goes down, however long it is held", () => {
   let presses = 0;
   render(<Three onPress={() => presses++} />);
