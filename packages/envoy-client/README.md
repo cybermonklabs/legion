@@ -514,8 +514,9 @@ times a second by 1,100 of them rather than 550, and each one's next redial come
 the hub admitting again. A connection lost less than a minute after its last dial (for one that
 was admitted at once, the dial that opened it) keeps its place in the backoff: its first redial
 waits out the rest of the wait drawn at that dial. While the token's problem is `another_list`, each
-wait is the first one, 2-4 s: the hub's auth service looks for the connections of the session's other
-list as long as the token comes back at least every 4 s, and admits it once it has found none. A
+wait is the first one, 2-4 s, and a longer one that runs ends 2-4 s after the last dial: the hub's
+auth service looks for the connections of the session's other list and admits the token at the first
+try after it has found none. A
 token the connection has yet to present (a
 renewal, a session switch) goes out within about a second (`BROKER_REDIAL_POLL_MS`), in the middle
 of a wait too, once for each token, between the planned redials, whose schedule it does not move.

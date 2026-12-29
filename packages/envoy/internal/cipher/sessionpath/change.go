@@ -371,7 +371,7 @@ func (s Store) endPath(ctx context.Context, tx pgx.Tx, session, next string) (cu
 	case err != nil:
 		return nil, fmt.Errorf("sessionpath: read the path that ends: %w", err)
 	}
-	number, err := ends.Store{Schema: s.Schema}.Write(ctx, tx, "path", link, "path_changed")
+	number, err := ends.Store{Schema: s.Schema}.WritePath(ctx, tx, session, link)
 	if err != nil {
 		return nil, err
 	}
@@ -424,6 +424,9 @@ func (s Store) mendAnUnknownPath(ctx context.Context, tx pgx.Tx, r ChangeRequest
 func (s Store) setLink(ctx context.Context, tx pgx.Tx, session, link string, found bool, newest *RecordedChange) error {
 	if !found {
 		return s.setPath(ctx, tx, session, newest.To, link, newest.At)
+	}
+	if _, err := s.endPath(ctx, tx, session, link); err != nil {
+		return err
 	}
 	if _, err := tx.Exec(ctx, `update `+s.table("session_paths")+` set link = $2 where session = $1`, session, link); err != nil {
 		return fmt.Errorf("sessionpath: store the path's new link: %w", err)

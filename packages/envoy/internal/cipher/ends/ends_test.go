@@ -165,7 +165,7 @@ func TestAFinishedRowIsReadNoMore(t *testing.T) {
 	first, second := write(t, s, "path", link), write(t, s, "pod", podUID)
 	isFinished := func(number int64) bool {
 		t.Helper()
-		return value[bool](t, s, `select `+s.IsFinished("$1::bigint"), number)
+		return value[bool](t, s, `select finished_at is not null from nats_cuts where number = $1`, number)
 	}
 	open(t, s)
 	require.False(t, isFinished(first))
