@@ -30,8 +30,9 @@ import (
 )
 
 const (
-	childAdoptionCap  = 3
-	childAdoptionGate = "5b7c9e1a-3d2f-4a6b-8c0e-1f3a5b7d9e2c"
+	childAdoptionCap     = 3
+	childAdoptionSeedSeq = 1
+	childAdoptionGate    = "5b7c9e1a-3d2f-4a6b-8c0e-1f3a5b7d9e2c"
 )
 
 type childAdoptionLive struct {
@@ -40,7 +41,6 @@ type childAdoptionLive struct {
 	built               *built
 	tree, filler, spare string
 	architect           *childAdoptionArchitect
-	seq                 int64
 }
 
 //nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
@@ -65,13 +65,14 @@ func newChildAdoptionLive(t *testing.T) *childAdoptionLive {
 	rt.InPod = true
 	r := &childAdoptionLive{
 		liveProof: proof, rt: rt, built: &built{},
-		tree: proof.cfg.Project + "-1", filler: proof.cfg.Project + "-2", spare: proof.cfg.Project + "-24", seq: 1,
+		tree: proof.cfg.Project + "-1", filler: proof.cfg.Project + "-2", spare: proof.cfg.Project + "-24",
 	}
 	r.seedTrees()
 	proof.board.approve(childAdoptionGate, 1, 1)
 	o := fakeRuntime(r.rt, r.built)
 	o.workflowTokens = &workflowTokenRecorder{}
 	o.githubAPI = childAdoptionGitHub(t)
+	o.controllerTicks = make(chan time.Time)
 	r.d = startDaemonLogging(t, r.cfg, o, r.log())
 	r.architect = r.registerArchitect()
 	return r
@@ -113,7 +114,7 @@ func (r *childAdoptionLive) seedTrees() {
 			if _, err := seedIssueAt(ctx, tx, r.records, record.Issue{
 				Key: key, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: key, Project: r.cfg.Project,
 				Title: key, Phase: phase.Planning, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: fmt.Sprintf("A%d", i),
-				LastDispatchSeq: r.seq, HandedOver: true,
+				LastDispatchSeq: childAdoptionSeedSeq, HandedOver: true,
 			}, phase.Planning); err != nil {
 				return err
 			}
@@ -337,9 +338,9 @@ func (r *childAdoptionLive) queuedRootLeavesTheLine() {
 	r.waitWaiting(c)
 	r.publishIssue(c, "todo", r.tree, true)
 	r.note("drove %s's re-parent under %s: an issue.updated envelope, status todo, parent %s", c, r.tree, r.tree)
-	testwait.Eventually(t, "the daemon's record of "+c+" in the tree of "+r.tree, func() bool {
+	testwait.WithinPolling(t, 15*time.Second, 100*time.Millisecond, "the daemon to record "+c+" under "+r.tree+" after the re-parent", func() bool {
 		recorded := r.recorded(c)
-		return recorded != nil && recorded.Tree == r.tree
+		return recorded != nil && recorded.Tree == r.tree && recorded.Parent != nil && *recorded.Parent == r.tree
 	})
 	recorded := r.inTree(c, r.tree)
 	r.note("read back: the daemon records %s in the tree of %s at generation %d, parent %s", c, recorded.Tree, recorded.Generation, *recorded.Parent)
@@ -459,7 +460,7 @@ func (r *childAdoptionLive) ancestryHeldPastAParkedRootOnItsChain() {
 		_, err := seedIssueAt(ctx, tx, r.records, record.Issue{
 			Key: q, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: q, Project: r.cfg.Project,
 			Title: q, Phase: phase.Done, Generation: 1, Status: "backlog", DispatchStatus: "backlog", Rank: "E",
-			LastDispatchSeq: r.seq, HandedOver: true,
+			LastDispatchSeq: childAdoptionSeedSeq, HandedOver: true,
 		}, phase.Done)
 		return err
 	})
@@ -517,7 +518,7 @@ func (r *childAdoptionLive) ancestryHeldRootQueuesOnceARecordedAncestorLeaves() 
 		_, err := seedIssueAt(ctx, tx, r.records, record.Issue{
 			Key: q, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: tree, Project: r.cfg.Project,
 			Title: q, Parent: &tree, Phase: phase.Done, Generation: 1, Status: "backlog", DispatchStatus: "backlog", Rank: "D",
-			LastDispatchSeq: r.seq,
+			LastDispatchSeq: childAdoptionSeedSeq,
 		}, phase.Done)
 		return err
 	})
@@ -612,18 +613,48 @@ func (r *childAdoptionLive) publishIssue(key, status, parent string, handed bool
 
 func (r *childAdoptionLive) publishIssueBy(actor map[string]string, key, status, parent string, handed bool) {
 	r.t.Helper()
-	r.board.place(key, status, parent, handed)
-	r.seq++
-	var parentKey any
-	if parent != "" {
-		parentKey = parent
+	raw, id := r.storeIssueUpdate(actor, key, status, parent, handed)
+	r.publishEnvelope("notifications.dispatch.issue."+key+".issue.updated", "dispatch", id, string(raw))
+}
+
+func (r *childAdoptionLive) storeIssueUpdate(actor map[string]string, key, status, parent string, handed bool) (json.RawMessage, string) {
+	r.t.Helper()
+	b := r.board
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	issue, exists := b.issues[key]
+	seq := int64(1)
+	if exists {
+		seq = b.lastSeq(key) + 1
 	}
-	r.publishDispatch("notifications.dispatch.issue."+key+".issue.updated", map[string]any{
-		"issue_key": key, "project": r.cfg.Project, "seq": r.seq, "type": "issue.updated",
-		"actor": actor, "notify": true, "created_at": time.Now().UTC().Format(time.RFC3339Nano),
-		"payload": map[string]any{
-			"key": key, "status": status, "title": key, "parent": parentKey, "rank": "M",
-			"labels": liveDispatchLabels(handed), "last_seq": r.seq, "project": r.cfg.Project, "resolved_repo": liveRepo,
-		},
+	var changed []string
+	if issue.status != status {
+		changed = append(changed, "status")
+	}
+	if issue.parent != parent {
+		changed = append(changed, "parent")
+	}
+	if issue.handed != handed {
+		changed = append(changed, "labels")
+	}
+	issue.status, issue.parent, issue.handed, issue.listedSeq = status, parent, handed, seq
+	b.issues[key] = issue
+	if b.fed == nil {
+		b.fed = make(map[string]int64)
+	}
+	b.fed[key] = seq
+
+	eventID := b.nextEventIDLocked()
+	payload := b.issueBody(key)
+	payload["changed"] = changed
+	raw, err := json.Marshal(map[string]any{
+		"id": eventID, "issue_key": key, "project": r.cfg.Project, "seq": seq, "type": "issue.updated",
+		"actor": actor, "notify": true, "created_at": time.Now().UTC().Format(time.RFC3339Nano), "payload": payload,
 	})
+	if err != nil {
+		r.t.Fatalf("encode the Dispatch update of %s at %d: %v", key, seq, err)
+	}
+	b.putEvent(key, eventID, raw)
+	return raw, fmt.Sprintf("dispatch-%d", eventID)
 }
