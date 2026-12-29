@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -244,47 +246,85 @@ func TestAWaitingTypesInstallBetweenAStampsTwoWalksKeepsTheIdsAndDropsTheMapping
 	requireRoomOpen(t, service, id, "after the next pass")
 }
 
-// A second install while a settlement renders its version whole again, after the settlement wrote
-// the state of the ask it opened into the room, closes nothing: the settlement renders once more
-// under the schema served then and stores its version with the ask open, in the same pass.
-//
-//nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
-func TestASecondInstallDuringASettlementsVersionRenderAfterItsRepairsStoresTheVersion(t *testing.T) {
-	useCalloutKindUncreatable(t)
-	service, id := newResidentReadService(t, calloutsDocument+"\n:::ask{#ttl urgency=\"med\" multiple=\"false\"}\nWhich cache TTL?\n:::\n")
-	versions, _ := documentRowCounts(t, service, id)
-	var first, second bool
-	checksAfterFirst := 0
+func newUnreadableAskService(t *testing.T) (*Service, string) {
+	t.Helper()
+	service, id := newResidentReadService(t, calloutsDocument+"\n:::ask{#ttl urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich cache TTL?\n\n- Short: 60 seconds\n- Long: one hour\n:::\n")
+	editLiveTree(t, service, id, func(tree *pmdoc.Node) *pmdoc.Node {
+		tree.Children[4].Children[1].Children[0].Children[0].Children = []*pmdoc.Node{{Type: "text", Text: ": 60 seconds"}}
+		return tree
+	})
+	return service, id
+}
+
+func installAtSettlementVersionChecks(t *testing.T, service *Service, since map[int32]int) *atomic.Int32 {
+	t.Helper()
+	var first atomic.Bool
+	checks := new(atomic.Int32)
 	service.beforeSettleVersionRender = func(string, *pmdoc.Node, bool) {
-		if !first {
-			first = true
+		if first.CompareAndSwap(false, true) {
 			installRespellingSchema(t)
 		}
 	}
 	service.OnWriteSchemaCheckForTest(func() {
-		if !first || second {
+		if !first.Load() {
 			return
 		}
-		if checksAfterFirst++; checksAfterFirst == 2 {
-			second = true
-			if err := pmdoc.Install(pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1)); err != nil {
-				t.Errorf("install the first schema again: %v", err)
+		if from, installs := since[checks.Add(1)]; installs {
+			if err := pmdoc.Install(pmdoctest.CalloutKindCreatableSince(t, from)); err != nil {
+				t.Errorf("install the schema that makes callout's kind creatable from %d: %v", from, err)
 			}
 		}
 	})
 	testcleanup.Add(t, func() { service.OnWriteSchemaCheckForTest(nil) })
+	return checks
+}
+
+// A second install while a settlement renders its version whole again, after the settlement wrote
+// its repair of an unreadable ask block into the room, closes nothing: the settlement renders once
+// more under the schema served then and stores its version in the same pass.
+//
+//nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
+func TestASecondInstallDuringASettlementsVersionRenderAfterItsRepairsStoresTheVersion(t *testing.T) {
+	useCalloutKindUncreatable(t)
+	service, id := newUnreadableAskService(t)
+	versions, _ := documentRowCounts(t, service, id)
+	checks := installAtSettlementVersionChecks(t, service, map[int32]int{2: pmdoc.BuiltSchemaVersion() + 1})
 	settleCurrentGeneration(t, service, id)
-	if !second {
-		t.Fatal("no second install landed while the settlement rendered its version whole again")
+	if got := checks.Load(); got < 3 {
+		t.Fatalf("the settlement ran %d write checks after the first install, want a second try at its version", got)
 	}
 	requireRoomOpen(t, service, id, "after a second install during the version render of a settlement that wrote repairs")
 	if got, _ := documentRowCounts(t, service, id); got != versions+1 {
 		t.Errorf("the settlement left %d versions, want %d", got, versions+1)
 	}
-	if ask := blockAskOn(t, service, id, "ttl"); ask.State != "open" {
-		t.Errorf("the settlement left the ask %+v, want it open", ask)
-	}
 	if stored := latestVersionMarkdown(t, service, id); !strings.Contains(stored, "Which cache TTL?") {
 		t.Errorf("the settlement stored %q, want the ask", stored)
+	}
+}
+
+// Two installs during each of a settlement's two tries at its version, after the settlement wrote
+// its repair of an unreadable ask block into the room, fail the room as on main: the repair's
+// block.invalid event is decided by the repair changing the room, so a next pass that reads the
+// repaired room would append none, and the settlement cannot leave the repair for it.
+//
+//nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
+func TestTwoMovesInEachTryAtASettlementsVersionAfterItsRepairsFailTheRoom(t *testing.T) {
+	useCalloutKindUncreatable(t)
+	service, id := newUnreadableAskService(t)
+	versions, _ := documentRowCounts(t, service, id)
+	checks := installAtSettlementVersionChecks(t, service, map[int32]int{2: pmdoc.BuiltSchemaVersion() + 1, 3: 1, 4: pmdoc.BuiltSchemaVersion() + 1})
+	settleCurrentGeneration(t, service, id)
+	if got := checks.Load(); got < 4 {
+		t.Fatalf("the settlement ran %d write checks after the first install, want both tries checked twice", got)
+	}
+	state := service.room(id)
+	state.mu.Lock()
+	failed := state.failed
+	state.mu.Unlock()
+	if failed == nil {
+		t.Error("after two moves in each try at the version of a settlement that wrote repairs the room is open, want it failed")
+	}
+	if got, _ := documentRowCounts(t, service, id); got != versions {
+		t.Errorf("the settlement left %d versions, want the %d before it", got, versions)
 	}
 }
