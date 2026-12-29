@@ -1,0 +1,73 @@
+{
+  "team_run": "legion",
+  "import_id": "c0d1b5a0-7b1a-4a23-9b60-0f3b6a4f2d11",
+  "plan": {
+    "id": "4a4565f3-b292-5ec5-8d2b-19ffa150c510",
+    "generation": 4,
+    "source": "default",
+    "plan_group": "",
+    "artifact_id": null,
+    "version": null,
+    "tasks": [
+      {
+        "id": "default",
+        "role": "planner",
+        "needs": null,
+        "merges": true
+      }
+    ]
+  },
+  "attempts": [
+    {
+      "id": "5c897a43-a9c3-5f4f-9ade-afd4f4baaa34",
+      "task": "default",
+      "team_run": "legion",
+      "current": false,
+      "result": true,
+      "launches": [
+        {
+          "number": 1,
+          "session": "session-9633-implementer",
+          "retired": true,
+          "placement": {
+            "workspace": "issue",
+            "place_key": "default/default",
+            "repository": "theorem-labs/agent-infra",
+            "pull_request": 22004
+          },
+          "binding_id": "dcad6d1c-be3c-538f-9fbb-614016f8adac"
+        }
+      ],
+      "report": {
+        "id": "d8bb6753-0c02-51b8-8624-a626db80a817",
+        "issue": "LEGION-9633",
+        "run": "5c897a43-a9c3-5f4f-9ade-afd4f4baaa34",
+        "launch": 1,
+        "session": "session-9633-implementer",
+        "handoff_id": "896a18d6-b10d-4456-aec6-076d964832f8",
+        "status": "applied",
+        "summary": "",
+        "verdict": "pass",
+        "commit": "8f0ecfb8a1ee42b3e6378561532842befd2946a3",
+        "body": "",
+        "pull_request": {
+          "repository": "theorem-labs/agent-infra",
+          "number": 22004
+        }
+      },
+      "decision": "pass",
+      "role": "implementer",
+      "legacy_task": "default",
+      "legacy_place": 1
+    },
+    {
+      "id": "7f6f0a4e-2c91-4c2e-9d3b-1b0c2f5a8e41",
+      "task": "default",
+      "team_run": "legion",
+      "current": true,
+      "role": "planner",
+      "legacy_task": "default",
+      "legacy_place": 1
+    }
+  ]
+}

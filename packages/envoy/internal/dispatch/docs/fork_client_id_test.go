@@ -20,6 +20,10 @@ func (p *forkHistoryStore) Load(context.Context, string) (persistence.LoadResult
 	return persistence.LoadResult{Update: p.update, Version: 1}, nil
 }
 
+func (p *forkHistoryStore) LoadRoom(context.Context, string) (StoredLoad, error) {
+	return StoredLoad{Update: p.update, Version: 1}, nil
+}
+
 func TestAFirstForkTracksTheClientIDItsHistoryLeavesIt(t *testing.T) {
 	t.Parallel()
 	for _, cold := range []bool{false, true} {
@@ -36,7 +40,7 @@ func TestAFirstForkTracksTheClientIDItsHistoryLeavesIt(t *testing.T) {
 			var err error
 			if cold {
 				service.persistence = &forkHistoryStore{update: crdt.EncodeStateAsUpdateV1(room, nil)}
-				fork, err = service.coldFork(context.Background(), write, 1, 0)
+				fork, err = service.coldFork(context.Background(), write, historyHead{head: 1}, 0)
 			} else {
 				fork, err = service.warmFork(write, room)
 			}

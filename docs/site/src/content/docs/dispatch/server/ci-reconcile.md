@@ -79,6 +79,7 @@ With `ENVOY_CI_VERIFY` off, the default, a head that other webhooks recorded can
 
 - A whole read that `pull_request_heads.ci_read_whole_sha` asked for must not leave out its mark because its writes change nothing: an earlier pass can have written the record and stopped before its mark.
   Where GitHub refused the list of workflow runs, the pass keeps the request.
+  A pass that lost the lease `ci-reconcile` to another process must not clear the request or give the head up (`duty.BeginFenced`), because the other process's pass can have read the head since.
   The stamp of a read that no request asked for does not show that the facts of the head's suites were recorded.
 
 - GitHub counts no `304` against the primary rate limit, so a repeated read sends the `ETag` of the last answer that the client kept, unless it is `githubapp.Unconditional`.
@@ -128,3 +129,9 @@ With `ENVOY_CI_VERIFY` off, the default, a head that other webhooks recorded can
   A start write that a shutdown cancelled could also lose the id of a row that Postgres had already committed.
   The outcome `cancelled` keeps a later reader from taking a pass that a shutdown cut short for a finished one.
   No one signal shows that a pass with no end still runs: a killed process counts as live for a while, a session that the database has not closed still holds the lease, and neither shows that a later pass has started.
+
+- A pass also records in that row what it owed before it read any head: the event time of the oldest pull request head that still needed a CI read, and the number of such heads with no event time.
+  That read has no limit, so the pass's bounded selection cannot hide the oldest head.
+  `owed_read_at` stays null where a rate limit, an unbound CI record writer or a failed read prevented the measurement, so that such a pass never reads as one that owed nothing.
+  While the legacy readers answer, `envoy_dispatch_ci_oldest_unread_head_seconds` and `envoy_dispatch_ci_unread_undated_heads` come from the newest row that has it.
+  [Missing and stale samples](/legion/dispatch/server/metrics/#missing-and-stale-samples) says when each has no sample.
