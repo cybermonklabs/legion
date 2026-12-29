@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  In the agent live view, the turns no longer move up when the view's check for earlier turns
+  answers. Before, a disabled "Load earlier turns" button showed under "Waiting to check for
+  earlier turns." until the check answered. Where the session cannot send earlier turns, the
+  line and the button then gave way to one line, so the turns below moved up and a click made
+  as they moved could miss. After the session's replay, the waiting line now shows alone, with
+  the height of the "This session cannot send earlier turns." line that can replace it.
+time: 2026-12-29T06:18:27.756805342Z
+custom:
+    Issue: LINUX-2501
