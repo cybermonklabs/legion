@@ -112,6 +112,7 @@ beforeAll(async () => {
 
 beforeEach(() => {
   sockets = installFakeLiveSockets();
+  columnWidth(700);
 });
 
 afterEach(() => {
@@ -134,12 +135,16 @@ function Navigation(): null {
   return null;
 }
 
-function wide(): void {
-  width = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientWidth");
+function columnWidth(px: number): void {
+  width ??= Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientWidth");
   Object.defineProperty(HTMLElement.prototype, "clientWidth", {
     configurable: true,
-    get: () => 1_400,
+    get: () => px,
   });
+}
+
+function wide(): void {
+  columnWidth(1_400);
 }
 
 function subscription(socket: FakeLiveSocket, session = SESSION): string {

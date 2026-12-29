@@ -689,7 +689,7 @@ test("on a phone Tab from the subagents pill goes into an open list that holds t
 
 const CHILD_CURSOR = "child.AAAAAAAAAAAAAAAAAAAAAA";
 const LONG_SESSION = "The importer that reads each file in turn and keeps its header row";
-const LONG_TITLE = "Map every route the relay passes a history page through, with its checks";
+const LONG_CHILD_TITLE = "Map every route the relay passes a history page through, with its checks";
 const LONG_AGENT = "reviewer-with-a-long-agent-name";
 
 async function outside(view: Locator, box: Locator): Promise<string[]> {
@@ -826,7 +826,7 @@ test("at 390 px a subagent's transcript opens from the Subagents list and Back r
     const view = frontLiveView(page);
     const thread = view.getByTestId("agent-thread");
     await expectLongTurn(view);
-    await publishScout(agent.id, { agent: LONG_AGENT, title: LONG_TITLE });
+    await publishScout(agent.id, { agent: LONG_AGENT, title: LONG_CHILD_TITLE });
     const pill = view.getByRole("button", { name: "1 subagent · 1 running", exact: true });
     await expect(pill).toBeVisible();
     await readAcrossAGap(page, view);
@@ -836,7 +836,7 @@ test("at 390 px a subagent's transcript opens from the Subagents list and Back r
     const child = await openScout(
       view,
       page.getByRole("dialog", { name: "Subagents" }),
-      LONG_TITLE
+      LONG_CHILD_TITLE
     );
     await expect(view.getByTestId("agent-read-only")).not.toContainText("Esc");
     expect(await outside(view, child.getByTestId("agent-subagent-bar")), "the bar").toEqual([]);
