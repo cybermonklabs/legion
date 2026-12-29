@@ -64,6 +64,7 @@ function renderForm({
         <main>
           <section>{outside ? <button type="button">Outside</button> : null}</section>
           <section>
+            <h2>Delivery timeline</h2>
             <DeliverySettingsForm />
           </section>
         </main>
@@ -1363,6 +1364,53 @@ test.each(
       boxOf.mockRestore();
       if (ownScrollY === undefined) Reflect.deleteProperty(window, "scrollY");
       else Object.defineProperty(window, "scrollY", ownScrollY);
+      cleanup();
+      stopFocusFixup();
+      getDeliverySettings.mockRestore();
+      putDeliverySettings.mockRestore();
+    }
+  }
+);
+
+test.each([
+  ["503", () => new ApiError(503, { error: "down" })],
+  ["403", refusal],
+])(
+  "an error of the form in sight gives the focus to the form's own Save, not to a nearer button of another section, once the read after a %s answers",
+  async (_status, failure) => {
+    const user = userEvent.setup();
+    const stopFocusFixup = emulateChromiumFocusFixup();
+    const saved = { ...record, updated_at: "2026-10-10T00:00:00Z" };
+    const getDeliverySettings = spyOn(api, "getDeliverySettings")
+      .mockResolvedValueOnce(record)
+      .mockRejectedValueOnce(failure());
+    const putDeliverySettings = spyOn(api, "putDeliverySettings").mockResolvedValue(saved);
+    const tops: Record<string, number> = {
+      Outside: 100,
+      Retry: 200,
+      "Save delivery settings": 600,
+    };
+    const boxOf = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: Element
+    ) {
+      return this.matches("button, input, textarea")
+        ? new DOMRect(0, tops[this.textContent ?? ""] ?? 200, 100, 40)
+        : new DOMRect(0, 0, window.innerWidth, window.innerHeight);
+    });
+    try {
+      const client = renderForm({ inMain: true, outside: true });
+      await screen.findByDisplayValue("acme/widgets");
+      act(() => field("Deploy workflow").focus());
+      await user.keyboard("{Enter}");
+      const retry = await screen.findByRole("button", { name: "Retry" });
+      await waitFor(() => expect(retry).toHaveFocus());
+      getDeliverySettings.mockResolvedValue(saved);
+      await act(async () => client.invalidateQueries({ queryKey: ["delivery-settings"] }));
+      await waitFor(() => expect(retry).not.toBeInTheDocument());
+      await afterFrameAndTasks();
+      expect(screen.getByRole("button", { name: "Save delivery settings" })).toHaveFocus();
+    } finally {
+      boxOf.mockRestore();
       cleanup();
       stopFocusFixup();
       getDeliverySettings.mockRestore();
