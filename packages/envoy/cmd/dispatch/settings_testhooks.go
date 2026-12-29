@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -45,8 +44,6 @@ var testSettingRows = []setting{
 			" Each process with test hooks uses a separate PostgreSQL connection to receive test requests from " +
 			"its peers. A hook has a v1 path and a v2 path. For v2, remove `/api/v1` and `/_test` from its v1 " +
 			"path, then prefix `/api/v2/_test`. The v1 path stops serving when v1 ends."},
-	{Name: "DISPATCH_TEST_CUTOVER_HOLD_DIR", Required: "no",
-		Description: "Absolute directory for the delivery-rank proof's pre-commit hold. The announcer writes `arrived` after making the cutover and waits for `release` before commit."},
 	{Name: "DISPATCH_TEST_EXTRA_LEASE_CALLER", Required: "no",
 		Description: "Reserve one more lease caller with this name to test that startup refuses an undeclared caller."},
 	{Name: "DISPATCH_TEST_SETTLE_DELAY", Default: "`2s`", Required: "no",
@@ -333,14 +330,6 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 	budget, err := testHookPoolBudget(env)
 	problems.invalid("DISPATCH_TEST_POOL_BUDGET", err)
 	boot.PoolBudget = budget
-	const cutoverHold = "DISPATCH_TEST_CUTOVER_HOLD_DIR"
-	if dir := env.get(cutoverHold); dir != "" {
-		if !filepath.IsAbs(dir) {
-			problems.invalid(cutoverHold, fmt.Errorf("%s must name an absolute directory", cutoverHold))
-		} else {
-			boot.TestCutoverHoldDirectory = dir
-		}
-	}
 	if raw := strings.TrimSpace(env.get("DISPATCH_TEST_GOING_FROZEN_SEARCH")); raw != "" {
 		if search, err := api.LoadGoingFrozenSearch(raw); err != nil {
 			problems.invalid("DISPATCH_TEST_GOING_FROZEN_SEARCH", fmt.Errorf("DISPATCH_TEST_GOING_FROZEN_SEARCH=%q: %w", raw, err))

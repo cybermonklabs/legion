@@ -50,7 +50,7 @@ func (state *startupState) configureWakes() {
 	if runner.allows(jobSchemaInstaller) {
 		schemaWake = schemanodes.RegisterWake(listenerHub)
 	}
-	if natsClient != nil && appCtx.GitHub() != nil {
+	if natsClient != nil && state.deliveryGitHubReader() != nil {
 		settingsWake = wakeFor(jobDeliveryIntakes, delivery.SettingsChannel)
 	}
 	if natsClient != nil {
