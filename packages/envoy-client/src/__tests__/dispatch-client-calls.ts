@@ -22,6 +22,8 @@ const carry = {
 
 const AT = { asOf: "2026-11-10T12:00:00Z" };
 
+export const WORKFLOW_REPORT_REQUEST_KEY = "bound-report-attempt";
+
 export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unknown>> = {
   issue: (client) => client.issue({ project: "DSP", title: "A title", actor }),
   issuePlanPage: (client) => client.issuePlanPage("DSP-1", "next-page"),
@@ -132,7 +134,7 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
         body: "{}",
       },
       undefined,
-      "bound-report-attempt"
+      WORKFLOW_REPORT_REQUEST_KEY
     ),
   readWorkflowRunReportReceipt: (client) =>
     client.readWorkflowRunReportReceipt("DSP-1", "00000000-0000-4000-8000-000000000001", {

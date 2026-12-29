@@ -431,22 +431,26 @@ describe("a request", () => {
     expect(server.sent[1]?.headers.get("Content-Type")).toBeNull();
   });
 
-  // If this test fails because it is brittle, delete it.
   test.each([
-    ["a GET's 401", ["--path", "/api/v1/signed-out"], "NO_IDENTITY: unauthorized\n"],
-    [
-      "a write's 401",
-      ["--method", "DELETE", "--path", "/api/v1/signed-out"],
-      "NO_IDENTITY: unauthorized\n",
-    ],
-  ])("%s exits 1, printing Dispatch's error with its code, sent once", async (_, argv, printed) => {
-    const broker = stubBroker(300);
-    const server = stubDispatch();
-    const ran = await dispatch(["api", ...argv], jobEnvironment(broker.url, server.url, tempDir()));
-    expect(ran.code).toBe(1);
-    expect(ran.stdout).toBe(printed);
-    expect(server.sent).toHaveLength(1);
-  });
+    ["a GET's 401", ["--path", "/api/v1/signed-out"], false],
+    ["a write's 401", ["--method", "DELETE", "--path", "/api/v1/signed-out"], true],
+  ] as const)(
+    "%s exits 1, printing Dispatch's error with its code, sent once",
+    async (_, argv, uncertain) => {
+      const broker = stubBroker(300);
+      const server = stubDispatch();
+      const ran = await dispatch(["api", ...argv], jobEnvironment(broker.url, server.url, tempDir()));
+      expect(ran.code).toBe(1);
+      if (uncertain) {
+        expect(ran.stdout).toContain("NO_IDENTITY: unauthorized");
+        expect(ran.stdout).toMatch(/\bmay\b.*\btaken effect\b/i);
+        expect(ran.stdout).toMatch(/\bcheck\b.*\bbefore retrying\b/i);
+      } else {
+        expect(ran.stdout).toBe("NO_IDENTITY: unauthorized\n");
+      }
+      expect(server.sent).toHaveLength(1);
+    }
+  );
 
   test("a JSON answer with a code but no Dispatch error exits 1 naming the status, not its code", async () => {
     const broker = stubBroker(300);

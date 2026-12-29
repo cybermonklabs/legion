@@ -4,7 +4,12 @@ import { keyedLayer } from "../../test/keyed-layer";
 import { leastAnswerFor } from "../../test/route-answers";
 import { bearerCredential } from "../bearer";
 import { DISPATCH_WRITE_RETRY, DispatchClient } from "../dispatch-http";
-import { CALLS, type ClientMethod, clientMethodNames } from "./dispatch-client-calls";
+import {
+  CALLS,
+  type ClientMethod,
+  clientMethodNames,
+  WORKFLOW_REPORT_REQUEST_KEY,
+} from "./dispatch-client-calls";
 
 const NO_REQUEST_KEY_REASON =
   "its read-only route declares NoRequestKey, so Dispatch neither stores nor replays its answer";
@@ -16,8 +21,7 @@ const UNKEYED: Readonly<Partial<Record<ClientMethod, string>>> = {
 };
 const KEYED_PUT: ClientMethod = "acceptCommentDelivery";
 
-// If this test fails because it is brittle, delete it.
-test("every DispatchClient method reaches Dispatch through its one request function, every POST, PATCH and comment take keyed, every POST and PATCH answered", async () => {
+test("every DispatchClient method reaches Dispatch through its one request function, writes use their expected keys, every POST and PATCH answered", async () => {
   expect(clientMethodNames().sort()).toEqual(Object.keys(CALLS).sort());
   const global = spyOn(globalThis, "fetch");
   const keys: string[] = [];
@@ -52,7 +56,9 @@ test("every DispatchClient method reaches Dispatch through its one request funct
 
       expect({ name, requested: requests.length > 0 }).toEqual({ name, requested: true });
       for (const { method, key } of requests) {
-        if (
+        if (name === "reportWorkflowRun") {
+          expect({ method, key }).toEqual({ method: "PUT", key: WORKFLOW_REPORT_REQUEST_KEY });
+        } else if (
           name === KEYED_PUT ||
           ((method === "POST" || method === "PATCH") && UNKEYED[name as ClientMethod] === undefined)
         ) {
