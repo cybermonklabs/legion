@@ -532,7 +532,12 @@ func TestRelayIntentReportsEachSuccessfulSend(t *testing.T) {
 		refusal := errors.New("settlement refused")
 		observations, answered := 0, 0
 		_, err = served.background().RelayIntent(t.Context(), intents[0], nil, model.Fence{
-			Hold: func(context.Context, pgx.Tx) error { return refusal },
+			Hold: func(context.Context, pgx.Tx) error {
+				if answered == 0 {
+					return nil
+				}
+				return refusal
+			},
 			OnDelivered: func(destination string) {
 				observations++
 				if destination != "session" {
@@ -669,7 +674,12 @@ func TestRelayIntentReportsEachSuccessfulSend(t *testing.T) {
 			}
 			fake.Set(intents[0].DayEnd().Add(-time.Minute))
 			if tc.settleErr != nil {
-				fence.Hold = func(context.Context, pgx.Tx) error { return tc.settleErr }
+				fence.Hold = func(context.Context, pgx.Tx) error {
+					if answered == 0 {
+						return nil
+					}
+					return tc.settleErr
+				}
 			}
 			outcome, err := served.background().RelayIntent(context.Background(), intents[0], nil, fence)
 			if !errors.Is(err, tc.settleErr) {

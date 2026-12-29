@@ -3,7 +3,6 @@
 import {
   createComment,
   createIssue,
-  createMessage,
   createProject,
   getArtifactText,
   listComments,

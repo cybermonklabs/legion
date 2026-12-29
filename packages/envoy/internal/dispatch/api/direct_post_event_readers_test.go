@@ -18,10 +18,11 @@ import (
 )
 
 type directPostReader struct {
-	name   string
-	read   func(t *testing.T, path string) *httptest.ResponseRecorder
-	socket func(t *testing.T) http.Header
-	given  bool
+	name    string
+	read    func(t *testing.T, path string) *httptest.ResponseRecorder
+	socket  func(t *testing.T) http.Header
+	given   bool
+	outside bool
 }
 
 func (rig *directPostRig) appendMessageEvents(t *testing.T, message, text, answer, answerText string) {
@@ -64,12 +65,14 @@ func (rig *directPostRig) appendMessageEvents(t *testing.T, message, text, answe
 // a step's or a plan's record of a project it does not see, message.* events are redacted for nobody
 // (contracts.ProjectableDispatchEvent), and only a restricted member is refused, 403
 // RESTRICTED_MEMBER (sightUntilPrivate; testdata/access_cases.tsv, row 7). So the person who cannot
-// read the private project, whose read of the post by id is refused there, and the sessions outside
-// the conversation are given the events too.
+// read the private project, whose read of the post by id is refused there, and the same person's
+// other sessions are given the events too. Another person's session, whose token holds no person
+// scope, is given none of them (directConversationEventVisibleSQL).
 //
 // Production changes that fail it: an event log or a live socket that leaves a direct post's events
 // out, or that takes the text of the post that an answer quotes out of comment.answered, for a
-// caller outside the conversation; and a surface that answers the restricted member.
+// caller outside the conversation; one that gives them to another person's session; and a surface
+// that answers the restricted member.
 func TestTheEventLogAndTheLiveSocketGiveADirectPostsEventsAsADirectMessages(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -103,13 +106,15 @@ func TestTheEventLogAndTheLiveSocketGiveADirectPostsEventsAsADirectMessages(t *t
 	rig.broker.Says(bobsToken, bobs)
 	sToken := rig.sessionToken(directSession, false)
 	bob := browser("a person who cannot read the private project", "bob", true)
+	outsider := bearer("another person's session", bobsToken)
+	outsider.outside = true
 	readers := []directPostReader{
 		browser("the person who wrote the post", "alice", true),
 		bob,
 		browser("a restricted member", accessRestricted, false),
 		bearer("the session of the conversation", sToken),
 		bearer("another session of the same person", rig.sessionToken(strangerSession, false)),
-		bearer("another person's session", bobsToken),
+		outsider,
 		{name: "a credential with no session", given: true,
 			read: func(t *testing.T, path string) *httptest.ResponseRecorder {
 				return bearerRequest(t, rig.handler, http.MethodGet, path, nil)
@@ -188,10 +193,16 @@ func TestTheEventLogAndTheLiveSocketGiveADirectPostsEventsAsADirectMessages(t *t
 					t.Fatalf("the log holds no %s of the two posts, so the row shows nothing of it: %+v", kind, written)
 				}
 			}
-			requireGiven := func(t *testing.T, surface string, given []feedEvent) {
+			requireGiven := func(t *testing.T, surface string, reader directPostReader, given []feedEvent) {
 				t.Helper()
 				for _, event := range written {
 					at := slices.IndexFunc(given, func(one feedEvent) bool { return one.ID == event.ID })
+					if reader.outside {
+						if at >= 0 {
+							t.Errorf("%s gives the %s (event %d) of another person's session: %s", surface, event.Type, event.ID, given[at].Payload)
+						}
+						continue
+					}
 					if at < 0 {
 						t.Errorf("%s leaves out the %s (event %d)", surface, event.Type, event.ID)
 						continue
@@ -212,7 +223,7 @@ func TestTheEventLogAndTheLiveSocketGiveADirectPostsEventsAsADirectMessages(t *t
 							requireDirectRefusal(t, "GET "+log, reader.read(t, path), http.StatusForbidden, "RESTRICTED_MEMBER", text)
 							continue
 						}
-						requireGiven(t, "GET "+log, awaitHorizonRead(t, rig.database, path, func() []feedEvent {
+						requireGiven(t, "GET "+log, reader, awaitHorizonRead(t, rig.database, path, func() []feedEvent {
 							response := reader.read(t, path)
 							requireTaken(t, "GET "+path, response, http.StatusOK)
 							if log == "/api/v2/events" {
@@ -231,7 +242,7 @@ func TestTheEventLogAndTheLiveSocketGiveADirectPostsEventsAsADirectMessages(t *t
 						_, event := nextEvent(t, client, "events")
 						fed = append(fed, event)
 					}
-					requireGiven(t, "the live socket", fed)
+					requireGiven(t, "the live socket", reader, fed)
 				})
 			}
 		})

@@ -249,11 +249,6 @@ func TestAKeptRouteCopyOfACommentWithIntentsFollowsItsMentions(t *testing.T) {
 		{name: "through the role service, the Retry's stored key names the failed mention", sender: through, holder: session,
 			mentions: []mention{{roleTarget, "", "failed"}, {roleTarget, "", "failed"}}, want: unsent,
 			keys: map[string]string{session: "envoy.role.forward.publish." + mentionOf(roleTarget) + ":2"}},
-		{name: "through the role service, a later release alone sends the mention", sender: through, holder: holder,
-			mentions: []mention{{"session:" + session, session, "pending"}}, want: unsent,
-			arrange: `
-				insert into delivery_intents (post_kind, post_id, target, attempt, addressee, reason, delivery, dedupe_id)
-				select 'message', post_id, target, attempt, addressee, reason, delivery, dedupe_id from delivery_intents where post_id = $1`},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -794,7 +789,8 @@ func TestACopyBoundForASessionNoMentionCanNameAsksTheAttemptsNothing(t *testing.
 //
 // The fence the outbox hands the relay reads the attempt row inside the settle's own transaction
 // here, so what it reads says where in that transaction it ran: the settled state once the writes
-// are made, and `pending` where it ran before them.
+// are made, and `pending` where it ran before them. The relay also asks for the hold right before
+// its send, where the attempt is still pending.
 func TestTheRelaysSettleFencesItsHoldAfterItsWrites(t *testing.T) {
 	t.Parallel()
 	const session = "s-fence-order"
@@ -833,10 +829,10 @@ func TestTheRelaysSettleFencesItsHoldAfterItsWrites(t *testing.T) {
 
 	mu.Lock()
 	defer mu.Unlock()
-	if len(fenced) != 1 || fenced[0] != model.DeliveryStateSent {
-		t.Fatalf("the settle's fence read the attempt as %v, want [%s] once: the hold's lock is the last statement "+
-			"before the commit, so the attempt row is written by the time the fence runs",
-			fenced, model.DeliveryStateSent)
+	if want := []string{model.DeliveryStatePending, model.DeliveryStateSent}; !slices.Equal(fenced, want) {
+		t.Fatalf("the fences before the send and of the settle read the attempt as %v, want %v: the hold's lock is the "+
+			"last statement before the settle's commit, so the attempt row is written by the time its fence runs",
+			fenced, want)
 	}
 }
 

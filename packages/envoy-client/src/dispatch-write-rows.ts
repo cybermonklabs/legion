@@ -437,8 +437,8 @@ export const WRITE_ROWS = {
     writeObject({
       id: commentFields.id,
       body: commentFields.body,
-      reply_to: commentFields.reply_to,
-      answers: commentFields.answers,
+      reply_to: commentFields.reply_to.optional(),
+      answers: commentFields.answers.optional(),
       duplicate: z.boolean().optional(),
     })
   ),

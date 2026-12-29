@@ -233,6 +233,19 @@ func TestReleaseOneSendsAtOnceWhatAnOlderProcessOpened(t *testing.T) {
 	}
 }
 
+func holdLostAfterTheSend() model.Fence {
+	sent := false
+	return model.Fence{
+		OnAnswered: func() { sent = true },
+		Hold: func(context.Context, pgx.Tx) error {
+			if sent {
+				return errors.New("the publisher hold was lost")
+			}
+			return nil
+		},
+	}
+}
+
 // TestAnAttemptWithAnIntentOfEachKindIsPublishedOnce: an attempt that holds a comment-kind intent
 // and a message-kind intent is published once: the intent
 // committed first is published under its key, and the other settles with its outcome, sending
@@ -269,9 +282,7 @@ func TestAnAttemptWithAnIntentOfEachKindIsPublishedOnce(t *testing.T) {
 			message := rig.baseDirectMessage(t, session, "A moved post with an intent of each kind: "+row.name)
 			base := requireCommittedIntents(t, rig.database, message, 1)[0]
 			if row.tried {
-				if _, err := rig.relay(ctx, base, nil, model.Fence{
-					Hold: func(context.Context, pgx.Tx) error { return errors.New("the publisher hold was lost") },
-				}); err == nil {
+				if _, err := rig.relay(ctx, base, nil, holdLostAfterTheSend()); err == nil {
 					t.Fatalf("the message intent's first relay settled, want its settle fenced")
 				}
 				if sends := listener.sendsUnder(base.DedupeID); len(sends) != 1 || sends[0].answered != sendStored {

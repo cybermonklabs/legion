@@ -315,7 +315,7 @@ export async function approve(file: string): Promise<void> {
 
 interface AgentText {
   id: string;
-  kind: "message" | "comment" | "ask";
+  kind: "comment" | "ask";
   body: string;
   origin_session_title: string | null;
   created_at: string;

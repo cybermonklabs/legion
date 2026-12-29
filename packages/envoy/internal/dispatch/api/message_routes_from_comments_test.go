@@ -1256,10 +1256,15 @@ func TestAPersonsReplyThatNamesNoRecipientGoesToTheAgentOfItsThread(t *testing.T
 		ask := postID(t, sessionRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+rig.issue+"/asks", map[string]any{
 			"question": "Which approach?", "actor": sessionActorOf(strangerSession),
 		}))
-		asked := start(map[string]any{"body": "Say more.", "ask_id": ask})(t)
-		return createIssueMessage(t, rig.handler, rig.issue, map[string]any{
-			"body": "Do you know?", "in_reply_to": asked, "target": toS, "delivery": "aside",
+		asked := sendAs(t, rig.handler, comments, map[string]any{"body": "Say more.", "ask_id": ask})
+		if asked.Code != http.StatusCreated {
+			t.Fatalf("the person's reply to the ask: status=%d body=%s", asked.Code, asked.Body.String())
+		}
+		message := createIssueMessage(t, rig.handler, rig.issue, map[string]any{
+			"body": "Do you know?", "in_reply_to": postID(t, asked), "target": toS, "delivery": "aside",
 		}, "alice").ID
+		awaitIntentsSettled(t, rig.database, message)
+		return message
 	}
 	for _, row := range []struct {
 		name   string

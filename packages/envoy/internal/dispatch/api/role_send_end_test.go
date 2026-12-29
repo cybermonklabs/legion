@@ -37,7 +37,7 @@ func TestAPostThatTheRoleServiceEndedSaysWhatIsKnown(t *testing.T) {
 				}
 				const minute = "2006-01-02 15:04 UTC"
 				want := rig.issue + ": " + strings.NewReplacer(
-					"POST", "the "+kind+" dispatch://"+rig.issue+"/"+kind+"/"+post.ID, "ROLE", servedRole,
+					"POST", "the comment dispatch://"+rig.issue+"/comment/"+post.ID, "ROLE", servedRole,
 					"FIRST", intent.FirstTriedAt.UTC().Format(minute), "STOPPED", intent.SettledAt.UTC().Format(minute),
 				).Replace(row.want)
 				if comments := undeliveredComments(t, rig.database); len(comments) != 1 || comments[0] != want {

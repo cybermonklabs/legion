@@ -299,11 +299,8 @@ func TestEachTryOfAPostGoesUnderTheKeyOfItsIntent(t *testing.T) {
 				if len(intents) != 2 {
 					t.Fatalf("the post holds %+v, want both attempts' intents", intents)
 				}
-				firstKey, retryKey := intents[0].DedupeID, intents[0].DedupeID
-				if kind == listenerwire.DispatchPostComment {
-					firstKey = post.ID + ":role:" + servedRole + ":steer"
-					retryKey = firstKey + ":2"
-				}
+				firstKey := post.ID + ":role:" + servedRole + ":steer"
+				retryKey := firstKey + ":2"
 				if intents[0].DedupeID != firstKey || intents[1].DedupeID != retryKey {
 					t.Errorf("the intents keep %q and %q, want %q and %q", intents[0].DedupeID, intents[1].DedupeID, firstKey, retryKey)
 				}
@@ -524,11 +521,7 @@ func TestTheRelayRecordsWhatTheRoleServiceAnswered(t *testing.T) {
 			}, false); err != nil {
 				t.Fatalf("record the end of the copy %s: %v", envelope, err)
 			}
-			table, id := "comment_deliveries", "comment_id"
-			if post.Kind == listenerwire.DispatchPostMessage {
-				table, id = "message_deliveries", "message_id"
-			}
-			if _, err := tx.Exec(t.Context(), `update `+table+` set state = 'failed', envelope_id = null where `+id+` = $1 and state = 'queued'`, post.ID); err != nil {
+			if _, err := tx.Exec(t.Context(), `update comment_deliveries set state = 'failed', envelope_id = null where comment_id = $1 and state = 'queued'`, post.ID); err != nil {
 				t.Fatalf("settle the attempt that the copy was kept for: %v", err)
 			}
 			if err := tx.Commit(t.Context()); err != nil {

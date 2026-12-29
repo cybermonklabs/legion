@@ -10,8 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -211,9 +209,7 @@ func TestExpiredPreviouslyTriedMessageSettlesWithoutAnotherSend(t *testing.T) {
 	freshPost := rig.directMessage(t, freshSession, "A fresh message.")
 	expired := requireCommittedIntents(t, rig.database, expiredPost, 1)[0]
 	fresh := requireCommittedIntents(t, rig.database, freshPost, 1)[0]
-	outcome, err := rig.relay(t.Context(), expired, nil, model.Fence{
-		Hold: func(context.Context, pgx.Tx) error { return fmt.Errorf("the publisher hold was lost") },
-	})
+	outcome, err := rig.relay(t.Context(), expired, nil, holdLostAfterTheSend())
 	if err == nil || outcome.Settled {
 		t.Fatalf("the prior relay answered %+v, %v, want its settlement fenced", outcome, err)
 	}

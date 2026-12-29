@@ -53,13 +53,14 @@ test("a question inside a document holds nothing: the words end with the stream"
 
 test("each new frame is the words of the render it arrives in, before any effect runs", () => {
   const seen: (string | undefined)[] = [];
+  const first: Press = { frame: "Ship", holds: true, settled: undefined };
   const hook = renderHook(
     (press: Press) => {
       const reveal = useDraftReveal(press.frame, press.settled, press.holds);
       seen.push(reveal.markdown);
       return reveal;
     },
-    { initialProps: { frame: "Ship", holds: true, settled: undefined } as Press }
+    { initialProps: first }
   );
   const firstOf = (press: Press): string | undefined => {
     const before = seen.length;
@@ -76,13 +77,14 @@ test("each new frame is the words of the render it arrives in, before any effect
 
 test("a question that holds nothing draws no words in the render its stream ends", () => {
   const seen: (string | undefined)[] = [];
+  const first: Press = { frame: "Ship the rele", holds: false, settled: undefined };
   const hook = renderHook(
     (press: Press) => {
       const reveal = useDraftReveal(press.frame, press.settled, press.holds);
       seen.push(reveal.markdown);
       return reveal;
     },
-    { initialProps: { frame: "Ship the rele", holds: false, settled: undefined } as Press }
+    { initialProps: first }
   );
   const before = seen.length;
   hook.rerender({ frame: undefined, holds: false, settled: "Ship the release" });
