@@ -51,8 +51,8 @@ The handler declares another answer kind before header commitment:
   The bound is 130 s unless `DISPATCH_ISSUE_STREAM_BOUND` sets another.
   The whole-answer budget does not apply to it once it writes; an error it answers before its first write is a whole answer.
 
-- A socket upgrade's `101` has the whole-answer budget until the connection is handed to the socket.
-  From there `/ws/live` retains its 10 s per-write bound, and `/ws/doc/{room}` retains ygo's per-write bound.
+- A socket upgrade is a whole answer until the connection is handed to the socket.
+  Both sockets write their `101` after that, within 10 s; then `/ws/live` keeps its 10 s per-write bound, and `/ws/doc/{room}` keeps ygo's per-write bound.
 
 The last budget a download or an event stream set covers what net/http still sends after its handler returns, the end of a chunked body included.
 
