@@ -37,12 +37,14 @@ const (
 // its errors naming its type or its message. A body that is empty, cut off, past the inspection
 // limit, stops short of its JSON, or names no message and holds an error that names neither (an
 // empty error object) is a gap. A 422 is read by a 403's rate evidence and is a refusal on it
-// alone: a 422 of a validation failure, or of a permission's message, is no refusal, and one whose
-// body was cut off is a gap of the class its headers name, if any (the named revert:
-// githubrate-rule-drops-the-422-branch). NonRate is the kind of a 403's refusal of no rate, empty
-// for every other answer, any 422 among them. A 403's or a 422's top-level message that is one of
-// GitHub's non-rate messages comes first, as #13698's reader decides: the answer is no rate refusal,
-// whatever limit its errors array or its headers name, and a 403's NonRate is that message's kind.
+// alone, whatever its message: a 422 of a validation failure, or of a permission's message, with no
+// rate evidence is no refusal, one with X-RateLimit-Remaining 0, a Retry-After or a message that
+// names a limit is a refusal of that class, and one whose body was cut off is a gap of the class its
+// headers name, if any (the named revert: githubrate-rule-drops-the-422-branch). NonRate is the kind
+// of a 403's refusal of no rate, empty for every other answer, any 422 among them. A 403's top-level
+// message that is one of GitHub's non-rate messages comes first (rule (A): on a 403 alone): the
+// answer is no rate refusal, whatever limit its errors array or its headers name, and its NonRate is
+// that message's kind.
 // A non-rate message that an error alone carries makes no answer one of no rate: GitHub's documented
 // exclusion is of a 403's top-level message (rule (A)), so a 403 of no message whose one error is a
 // permission's message is a rate refusal of the kind its headers name, else unclassified. A
@@ -153,8 +155,12 @@ func TestTheRefusalRuleReadsEachAnswer(t *testing.T) {
 		{"a headerless 422 naming the installation's limit", http.StatusUnprocessableEntity, http.Header{}, rulePrimary, false, false, "primary", false, ""},
 		{"a 422 of a validation failure", http.StatusUnprocessableEntity, left, ruleValidation, false, false, "", false, ""},
 		{"a 422 of a permission's message with requests remaining", http.StatusUnprocessableEntity, left, rulePermission, false, false, "", false, ""},
-		{"a 422 of a permission's message whose errors name the secondary limit", http.StatusUnprocessableEntity, http.Header{}, beside("Resource not accessible by integration"), false, false, "", false, ""},
-		{"a 422 of a permission's message with no request remaining", http.StatusUnprocessableEntity, spent, rulePermission, false, false, "", false, ""},
+		// Rule (A): GitHub's non-rate messages count on a 403 alone, so a 422 of one is read by its
+		// rate evidence, as any 422 is.
+		{"a 422 of a permission's message whose errors name the secondary limit", http.StatusUnprocessableEntity, http.Header{}, beside("Resource not accessible by integration"), false, false, "secondary", false, ""},
+		{"a 422 of a permission's message with no request remaining", http.StatusUnprocessableEntity, spent, rulePermission, false, false, "primary", false, ""},
+		{"a 422 of a permission's message with Retry-After", http.StatusUnprocessableEntity, waited, rulePermission, false, false, "secondary", false, ""},
+		{"a 422 of a permission's message with no rate evidence", http.StatusUnprocessableEntity, http.Header{}, rulePermission, false, false, "", false, ""},
 		{"a 422 whose body was cut off", http.StatusUnprocessableEntity, http.Header{}, ruleValidation[:30], true, false, "", true, ""},
 		{"a 422 with no request remaining whose body was cut off", http.StatusUnprocessableEntity, spent, ruleValidation[:30], true, false, "primary", true, ""},
 		{"a 404", http.StatusNotFound, spent, rulePrimary, false, false, "", false, ""},

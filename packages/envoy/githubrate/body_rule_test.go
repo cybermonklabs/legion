@@ -18,9 +18,9 @@ import (
 // its body; a 403's body cut off is read from its headers alone and names a gap; a 422 with none
 // remaining is a primary refusal, and a 422 of a validation failure with requests remaining refused
 // nothing (the named revert: githubrate-rule-drops-the-422-branch); a 422 whose top-level message
-// is a permission's refused nothing and names no kind, with none remaining too, since a top-level
-// non-rate message comes first (the named revert: githubrate-rule-limit-words-before-non-rate); a
-// 404 and a 200 refused nothing. Each reading names what LogRefusal writes for the same answer:
+// is a permission's is read by its rate evidence alone and names no kind, so with none remaining it
+// is a primary refusal, since GitHub's non-rate messages count on a 403 alone (rule (A)); a 404 and
+// a 200 refused nothing. Each reading names what LogRefusal writes for the same answer:
 // the class of its github_quota_refusal line, the kind of its github_quota_non_rate_refusal line,
 // and its github_quota_inspection_gap line. Whether the rule reads the status (Read) and whether
 // the body mentions a rate limit (MentionsRateLimit) are held by
@@ -53,7 +53,8 @@ func TestReadBodyReadsAnAnswerAsLogRefusalWritesIt(t *testing.T) {
 		{"a 404 with none remaining", http.StatusNotFound, spent, `{"message":"Not Found"}`, true, BodyReading{}},
 		{"a 422 naming a wait with none remaining", http.StatusUnprocessableEntity,
 			http.Header{"Retry-After": {"60"}, "X-Ratelimit-Remaining": {"0"}}, `{"message":"Validation Failed"}`, true, BodyReading{Class: "primary"}},
-		{"a 422 of a permission's message with none remaining", http.StatusUnprocessableEntity, spent, permission, true, BodyReading{}},
+		// Rule (A): a non-rate message counts on a 403 alone, so this 422 is read by its headers.
+		{"a 422 of a permission's message with none remaining", http.StatusUnprocessableEntity, spent, permission, true, BodyReading{Class: "primary"}},
 		{"a 422 of a validation failure", http.StatusUnprocessableEntity, http.Header{"X-Ratelimit-Remaining": {"4000"}}, `{"message":"Validation Failed"}`, true, BodyReading{}},
 		{"a 200 with none remaining", http.StatusOK, spent, `{"token":"t"}`, true, BodyReading{}},
 	} {
