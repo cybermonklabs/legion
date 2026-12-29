@@ -237,10 +237,10 @@ type closeCheckRead struct {
 	basisRefused bool
 	comparisons  closeCheckComparisons
 	refusal      error
+	deploys      closeDeployReads
 }
 
 type closeCheckComparisons struct {
-	deploys    map[string]currentDeploysAnswer
 	commits    map[[3]string]comparedBranchCommit
 	defaults   map[string]defaultBranchAnswer
 	containing map[[2]string][]workflowstore.ContainingMerge
@@ -295,6 +295,9 @@ func (s *server) readCloseChecks(ctx context.Context, key string, edit *closeBas
 		return read, nil
 	}
 	read.comparisons = closeCheckComparisonsOf(reader)
+	if reader != nil {
+		read.deploys = checkedDeployReads(results.Checks, reader.deploys)
+	}
 	read.refusal = closeChecksRefusal(key, results)
 	return read, nil
 }
@@ -320,6 +323,9 @@ func (s *server) confirmCloseCheckRead(ctx context.Context, q queryer, key strin
 	if err := s.confirmCloseCheckComparisons(ctx, q, read.comparisons); err != nil {
 		return false, err
 	}
+	if err := read.deploys.confirm(ctx, q); err != nil {
+		return false, err
+	}
 	return recheck, read.refusal
 }
 
@@ -327,7 +333,7 @@ func closeCheckComparisonsOf(reader *comparisonReader) closeCheckComparisons {
 	if reader == nil {
 		return closeCheckComparisons{}
 	}
-	read := closeCheckComparisons{deploys: reader.deploys, commits: reader.commits, containing: reader.containingMerges}
+	read := closeCheckComparisons{commits: reader.commits, containing: reader.containingMerges}
 	if !reader.readOnly {
 		read.defaults = reader.defaults
 	}
@@ -343,18 +349,6 @@ func (s *server) confirmCloseCheckComparisons(ctx context.Context, q queryer, re
 		if !slices.EqualFunc(before, now, func(a, b workflowstore.ContainingMerge) bool {
 			return a.Pull == b.Pull && a.Head == b.Head && a.Finalized == b.Finalized && slices.Equal(a.Inputs, b.Inputs)
 		}) {
-			return errStaleCloseChecks
-		}
-	}
-	for repo, before := range read.deploys {
-		if before.err != nil {
-			continue
-		}
-		current, err := delivery.CurrentDeploys(ctx, q, repo)
-		if err != nil {
-			return err
-		}
-		if !slices.EqualFunc(before.deploys, current, func(a, b displaymodel.Deploy) bool { return a.ID == b.ID }) {
 			return errStaleCloseChecks
 		}
 	}

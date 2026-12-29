@@ -195,6 +195,7 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   For a live check with no program, the close also holds the sampled program's shared key when the repository has exactly one program, because an older recorder takes only that program's exclusive key before changing a deploy's commit and time.
   Such a check has no standing pass when the repository has no program or several programs.
   An older recorder can still insert a program that has never been recorded.
+  A PATCH that closes an issue holds the same keys, and so does each step of a status change for the issue that it closes.
 
 - **Query values and opaque tokens** (a cursor, a `kind`, an enum value in a query): reader-first.
   The release that reads a new value or token shape ships before the release that sends or mints it, so an older server does not have to guess what the new value means.

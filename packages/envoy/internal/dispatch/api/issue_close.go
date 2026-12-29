@@ -725,7 +725,7 @@ type verifiedCloseCheckRead struct {
 	inputs       closeCheckInputs
 	comparisons  closeCheckComparisons
 	exactCommits map[[3]string]delivery.BranchAnswer
-	deploys      map[string]closeDeployRead
+	deploys      closeDeployReads
 	checks       []displaymodel.CheckBlock
 }
 
@@ -799,7 +799,6 @@ func (s *server) readVerifiedCloseChecks(ctx context.Context, issueKey string) (
 	}
 	read.checks = checks
 	read.comparisons = closeCheckComparisonsOf(reader)
-	read.comparisons.deploys = nil
 	read.exactCommits = reader.exactCommits
 	read.deploys = checkedDeployReads(checks, reader.deploys)
 	return read, nil
@@ -836,6 +835,8 @@ type closeDeployRead struct {
 	implicit bool
 }
 
+type closeDeployReads map[string]closeDeployRead
+
 func (read closeDeployRead) selectPrograms(rows []displaymodel.Deploy) []displaymodel.Deploy {
 	if read.implicit {
 		return rows
@@ -846,11 +847,11 @@ func (read closeDeployRead) selectPrograms(rows []displaymodel.Deploy) []display
 }
 
 // The close owns the reader's deployment snapshot after comparison is complete.
-func checkedDeployReads(checks []displaymodel.CheckBlock, answers map[string]currentDeploysAnswer) map[string]closeDeployRead {
+func checkedDeployReads(checks []displaymodel.CheckBlock, answers map[string]currentDeploysAnswer) closeDeployReads {
 	if len(answers) == 0 {
 		return nil
 	}
-	reads := make(map[string]closeDeployRead, len(answers))
+	reads := make(closeDeployReads, len(answers))
 	for _, check := range checks {
 		if !readsTheLiveDeploy(check) {
 			continue
@@ -878,12 +879,9 @@ func checkedDeployReads(checks []displaymodel.CheckBlock, answers map[string]cur
 	return reads
 }
 
-func (read *verifiedCloseCheckRead) lockDeployInputs(ctx context.Context, tx pgx.Tx) error {
-	if read == nil {
-		return nil
-	}
-	for _, repo := range slices.Sorted(maps.Keys(read.deploys)) {
-		answer := read.deploys[repo]
+func (reads closeDeployReads) lock(ctx context.Context, tx pgx.Tx) error {
+	for _, repo := range slices.Sorted(maps.Keys(reads)) {
+		answer := reads[repo]
 		if err := delivery.LockCheckedDeploys(ctx, tx, repo, answer.programs); err != nil {
 			return err
 		}
@@ -891,6 +889,21 @@ func (read *verifiedCloseCheckRead) lockDeployInputs(ctx context.Context, tx pgx
 			if err := delivery.LockCheckedDeploys(ctx, tx, repo, []string{answer.before[0].Program}); err != nil {
 				return err
 			}
+		}
+	}
+	return nil
+}
+
+func (reads closeDeployReads) confirm(ctx context.Context, q queryer) error {
+	for repo, before := range reads {
+		current, err := delivery.CurrentDeploys(ctx, q, repo)
+		if err != nil {
+			return err
+		}
+		if !slices.EqualFunc(before.before, before.selectPrograms(current), func(a, b displaymodel.Deploy) bool {
+			return a.ID == b.ID && a.Commit == b.Commit && a.DeployedAt.Equal(b.DeployedAt)
+		}) {
+			return errStaleCloseChecks
 		}
 	}
 	return nil
@@ -909,16 +922,8 @@ func (s *server) verifiedCloseBlockers(ctx context.Context, q pgx.Tx, issue mode
 	if !read.inputs.equal(inputs) {
 		return nil, errStaleCloseChecks
 	}
-	for repo, before := range read.deploys {
-		current, err := delivery.CurrentDeploys(ctx, q, repo)
-		if err != nil {
-			return nil, err
-		}
-		if !slices.EqualFunc(before.before, before.selectPrograms(current), func(a, b displaymodel.Deploy) bool {
-			return a.ID == b.ID && a.Commit == b.Commit && a.DeployedAt.Equal(b.DeployedAt)
-		}) {
-			return nil, errStaleCloseChecks
-		}
+	if err := read.deploys.confirm(ctx, q); err != nil {
+		return nil, err
 	}
 	if err := s.confirmCloseCheckComparisons(ctx, q, read.comparisons); err != nil {
 		return nil, err
