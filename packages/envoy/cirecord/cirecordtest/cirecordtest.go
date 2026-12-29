@@ -82,6 +82,10 @@ func WithWatchScanIdleAfterFunc(after kvwatch.AfterFunc) WatchOption {
 	return kvwatch.WithScanIdleAfterFunc(after)
 }
 
+func WithWatchNow(now func() time.Time) WatchOption {
+	return kvwatch.WithNow(now)
+}
+
 func WithWatchStreamProbeInterval(interval time.Duration) WatchOption {
 	return kvwatch.WithStreamProbeInterval(interval)
 }

@@ -29,6 +29,8 @@ type (
 	KeyValue                = bus.KeyValue
 	CIConsumerState         = bus.CIConsumerState
 	NotificationStreamState = bus.NotificationStreamState
+	SequenceBinding         = bus.SequenceBinding
+	SequenceTarget          = bus.SequenceTarget
 )
 
 // The bus's durables, buckets, keys, prefixes and settings.
@@ -50,6 +52,8 @@ const (
 	ConnLockWait                  = bus.ConnLockWait
 	RequestTimeout                = bus.RequestTimeout
 )
+
+const SequenceUnknown = bus.SequenceUnknown
 
 // The bus's errors, each the same value as internal/bus's.
 var (

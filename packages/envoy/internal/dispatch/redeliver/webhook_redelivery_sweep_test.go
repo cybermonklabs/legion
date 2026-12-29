@@ -18,6 +18,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -154,28 +155,28 @@ func (r refusingRecorder) refuse(kind string) error {
 	return nil
 }
 
-func (r refusingRecorder) Record(context.Context, contracts.CIObservation) error {
-	return r.refuse("check")
+func (r refusingRecorder) Record(context.Context, contracts.CIObservation) (cirecord.Decision, error) {
+	return cirecord.DecisionNew, r.refuse("check")
 }
 
-func (r refusingRecorder) RecordSuite(context.Context, contracts.CIObservation) error {
-	return r.refuse("suite")
+func (r refusingRecorder) RecordSuite(context.Context, contracts.CIObservation) (cirecord.Decision, error) {
+	return cirecord.DecisionNew, r.refuse("suite")
 }
 
-func (r refusingRecorder) RecordSuiteEvent(context.Context, contracts.SuiteEventObservation) error {
-	return r.refuse("suite event")
+func (r refusingRecorder) RecordSuiteEvent(context.Context, contracts.SuiteEventObservation) (cirecord.Decision, error) {
+	return "", r.refuse("suite event")
 }
 
-func (r refusingRecorder) RecordSuiteEventHeld(context.Context, contracts.SuiteEventObservation) ([]contracts.CIHead, error) {
+func (r refusingRecorder) RecordSuiteEventHeld(context.Context, contracts.SuiteEventObservation) ([]cirecord.HeldRecord, error) {
 	return nil, r.refuse("suite event")
 }
 
-func (r refusingRecorder) RecordHeld(context.Context, contracts.CIObservation) ([]contracts.CIHead, error) {
+func (r refusingRecorder) RecordHeld(context.Context, contracts.CIObservation) ([]cirecord.HeldRecord, error) {
 	return nil, r.refuse("held")
 }
 
-func (r refusingRecorder) RecordStatusHeld(context.Context, contracts.StatusObservation) (int, error) {
-	return 0, r.refuse("status")
+func (r refusingRecorder) RecordStatusHeld(context.Context, contracts.StatusObservation) ([]cirecord.HeldRecord, error) {
+	return nil, r.refuse("status")
 }
 
 func hmacHex(secret, message string) string {
