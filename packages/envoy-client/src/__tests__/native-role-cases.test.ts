@@ -301,6 +301,31 @@ describe("reading", () => {
     expect(bench.hears()).toEqual(names(2, 17));
   });
 
+  test("R19: both answers from inside the call that hands the host the 16th", async () => {
+    for (const words of [
+      ["handled", "not-now"],
+      ["not-now", "handled"],
+    ] as const) {
+      const bench = await held();
+      let given = 0;
+      bench.host = () => {
+        given += 1;
+        if (given === 16)
+          for (const [at, word] of words.entries()) bench.answer(`m${at + 1}`, word);
+        return "open";
+      };
+      for (const name of names(1, 17)) bench.service.store(name);
+      await bench.run(1);
+      expect(bench.hears()).toEqual(names(1, 16));
+      const putOff = words[0] === "not-now" ? "m1" : "m2";
+      await bench.run(3);
+      expect(bench.hears()).toEqual([]);
+      for (const name of names(3, 16)) bench.answer(name, "not-now");
+      await bench.run(5.1);
+      expect(bench.hears()).toEqual([putOff, ...names(3, 17)]);
+    }
+  });
+
   test("R20", async () => {
     const bench = await heldWithOpen(...names(1, 3));
     bench.answer("m1", "handled");
@@ -405,6 +430,20 @@ describe("gaps", () => {
     program.comeBack();
     await cutOff.run(1);
     expect(cutOff.hears()).toContain("gap 100");
+  });
+
+  test("H2: the connection changes every 50 seconds", async () => {
+    const bench = await held();
+    bench.host = () => "not-now";
+    bench.service.store("m1");
+    for (let i = 0; i < 5; i += 1) {
+      await bench.run(49);
+      bench.program.break();
+      await bench.run(1);
+      bench.program.comeBack();
+    }
+    const lines = bench.logged.filter((line) => line.includes("its host"));
+    expect(lines).toHaveLength(1);
   });
 
   test("G4", async () => {
@@ -2322,6 +2361,22 @@ describe("the end", () => {
     }
   });
 
+  test("E1: an end that takes longer than the pause between two tries", async () => {
+    const bench = await held();
+    await bench.run(1);
+    const late = { answer: { lateBy: 300 } };
+    bench.forgetAsked().service.plan("end", late, late, late);
+    const start = bench.now;
+    let endedAt: number | undefined;
+    void bench.program.mail.close().then(() => {
+      endedAt = bench.now;
+    });
+    await bench.run(10);
+    expect((endedAt ?? Infinity) - start).toBeLessThan(1);
+    expect(bench.asked("end").length).toBeLessThan(4);
+    expect(bench.service.isLive(SESSION, "process-1")).toBe(false);
+  });
+
   test("E1: an end while the last heartbeat has no answer yet", async () => {
     for (const lateBy of [100, 500, 3_000]) {
       const bench = newBench();
@@ -2425,6 +2480,36 @@ describe("the end", () => {
       }
     });
   }
+
+  test("E3: a release that is taken back and said again without a connection", async () => {
+    const bench = await heldWithOpen("m1", "m2");
+    bench.service.plan("receipt", { request: "lost" }, { request: "lost" });
+    bench.answer("m1", "handled");
+    bench.answer("m2", "handled");
+    await bench.run(1);
+    bench.program.break();
+    void bench.program.mail.release(REVIEWER, "release");
+    await bench.run(1);
+    bench.program.mail.want(REVIEWER);
+    await bench.run(1);
+    void bench.program.mail.release(REVIEWER, "release");
+    await bench.run(1);
+    bench.forgetAsked().program.comeBack();
+    await bench.run(3);
+    const calls = bench.asked("receipt", "release", "claim").map((text) => text.split(" ")[0]);
+    expect(calls).toEqual(["receipt", "receipt", "release"]);
+    expect([isFree(bench), bench.service.waiting()]).toEqual([true, 0]);
+  });
+
+  test("E3: a release while the read for the host's question has no answer", async () => {
+    const bench = await held();
+    bench.service.isSilentTo = (text) => text.startsWith("read");
+    void bench.program.mail.holder(REVIEWER);
+    await bench.run(80);
+    void bench.program.mail.release(REVIEWER, "release");
+    await bench.run(5);
+    expect(isFree(bench)).toBe(true);
+  });
 
   test("E3: after a renewal that is under way the host's new wish still gets a claim of its own", async () => {
     const bench = await heldWithOpen("m1");
