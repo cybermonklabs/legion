@@ -258,7 +258,11 @@ func (s *server) openAsk(
 			return model.Ask{}, nil, nil, false
 		}
 	}
-	tx, err := s.begin(r.Context())
+	var status *string
+	tx, err := s.beginInTurn(r.Context(), func(ctx context.Context, tx pgx.Tx) (err error) {
+		status, err = s.requireOpenOwnerStatus(ctx, tx, owner)
+		return err
+	})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, nil, nil, false
@@ -266,11 +270,6 @@ func (s *server) openAsk(
 	defer tx.Rollback(r.Context())
 	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
 	defer ledger.Discard()
-	status, err := s.requireOpenOwnerStatus(r.Context(), tx, owner)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return model.Ask{}, nil, nil, false
-	}
 	var ask model.Ask
 	var issueSpec *string
 	if err := tx.QueryRow(r.Context(), `select gen_random_uuid()::text, now(), `+refs.IssueSpec(`$1::text`), owner.IssueKey).
@@ -515,7 +514,18 @@ func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAsk
 		return model.Ask{}, false
 	}
 
-	tx, err := s.begin(r.Context())
+	var unlockedAsk model.Ask
+	tx, err := s.beginInTurn(r.Context(), func(ctx context.Context, tx pgx.Tx) (err error) {
+		if unlockedAsk, err = s.loadAsk(ctx, tx, r.PathValue("id")); err != nil {
+			return err
+		}
+		if unlockedAsk.BlockID != nil {
+			if document, err := blockArtifactOf(unlockedAsk); err == nil {
+				s.pauseContentWrite(ctx, document)
+			}
+		}
+		return s.requireOpenOwner(ctx, tx, ownerOf(unlockedAsk.IssueKey, unlockedAsk.ArtifactID))
+	})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, false
@@ -523,20 +533,6 @@ func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAsk
 	defer tx.Rollback(r.Context())
 	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
 	defer ledger.Discard()
-	unlockedAsk, err := s.loadAsk(r.Context(), tx, r.PathValue("id"))
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return model.Ask{}, false
-	}
-	if unlockedAsk.BlockID != nil {
-		if document, err := blockArtifactOf(unlockedAsk); err == nil {
-			s.pauseContentWrite(r.Context(), document)
-		}
-	}
-	if err := s.requireOpenOwner(documentCtx, tx, ownerOf(unlockedAsk.IssueKey, unlockedAsk.ArtifactID)); err != nil {
-		s.writeHandlerError(w, r, err)
-		return model.Ask{}, false
-	}
 	ask, document, scope, err := s.readAskForTransition(documentCtx, tx, unlockedAsk.ID)
 	if err != nil {
 		s.writeHandlerError(w, r, err)

@@ -56,23 +56,29 @@ func (s *server) correctionActor(w http.ResponseWriter, r *http.Request, supplie
 	return s.requireActor(w, r, supplied)
 }
 
-func (s *server) lockedCommentForCorrection(
-	w http.ResponseWriter, r *http.Request, tx pgx.Tx, actor model.Actor, verb string,
-) (model.Comment, bool) {
-	comment, err := s.lockedCommentAllowingClosed(r.Context(), tx, r.PathValue("id"))
+func (s *server) beginCommentCorrection(
+	w http.ResponseWriter, r *http.Request, actor model.Actor, verb string,
+) (pgx.Tx, model.Comment, bool) {
+	var comment model.Comment
+	tx, err := s.beginInTurn(r.Context(), func(ctx context.Context, tx pgx.Tx) (err error) {
+		comment, err = s.lockedCommentAllowingClosed(ctx, tx, r.PathValue("id"))
+		return err
+	})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
-		return model.Comment{}, false
+		return nil, model.Comment{}, false
 	}
-	if !comment.Author.SameAs(actor) {
+	switch {
+	case !comment.Author.SameAs(actor):
+		_ = tx.Rollback(r.Context())
 		refuseNotTheAuthor(w, r, "comment", verb, comment.Author, actor)
-		return model.Comment{}, false
-	}
-	if comment.DeletedAt != nil {
+	case comment.DeletedAt != nil:
+		_ = tx.Rollback(r.Context())
 		s.writeHandlerError(w, r, deletedPostError(refs.ItemComment))
-		return model.Comment{}, false
+	default:
+		return tx, comment, true
 	}
-	return comment, true
+	return nil, model.Comment{}, false
 }
 
 // refuseNotTheAuthor answers 403 NOT_AUTHOR to a correction of a post - kind is "comment" or
@@ -121,7 +127,11 @@ func (s *server) reopenCommentAs(w http.ResponseWriter, r *http.Request, actor m
 	if !s.requireCommentReads(w, r) {
 		return
 	}
-	tx, err := s.begin(r.Context())
+	var comment model.Comment
+	tx, err := s.beginInTurn(r.Context(), func(ctx context.Context, tx pgx.Tx) (err error) {
+		comment, err = s.lockedComment(ctx, tx, r.PathValue("id"))
+		return err
+	})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -129,11 +139,6 @@ func (s *server) reopenCommentAs(w http.ResponseWriter, r *http.Request, actor m
 	defer tx.Rollback(r.Context())
 	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
 	defer ledger.Discard()
-	comment, err := s.lockedComment(r.Context(), tx, r.PathValue("id"))
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
 	if comment.ReplyTo != nil || comment.AskID != nil {
 		writeError(w, r, apicode.InvalidComment, "reopen the thread root")
 		return
@@ -227,18 +232,13 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 	if !s.requireCommentReads(w, r) {
 		return
 	}
-	tx, err := s.begin(r.Context())
-	if err != nil {
-		s.writeHandlerError(w, r, err)
+	tx, comment, ok := s.beginCommentCorrection(w, r, actor, "edit")
+	if !ok {
 		return
 	}
 	defer tx.Rollback(r.Context())
 	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
 	defer ledger.Discard()
-	comment, ok := s.lockedCommentForCorrection(w, r, tx, actor, "edit")
-	if !ok {
-		return
-	}
 	if match != nil {
 		present, err := commentBodyPrecondition(r.Context(), tx, comment, *match)
 		if err != nil {
@@ -496,24 +496,22 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 			return
 		}
 	}
-	tx, err := s.begin(r.Context())
+	mutation := goingMutation(r.Context())
+	var comment model.Comment
+	tx, err := s.beginInTurn(r.Context(), func(ctx context.Context, tx pgx.Tx) error {
+		err := mutation.prepareIssueWrite(ctx, tx)
+		if err == nil {
+			comment, err = s.lockedComment(ctx, tx, r.PathValue("id"))
+		}
+		return err
+	})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(r.Context())
-	mutation := goingMutation(r.Context())
-	if err := mutation.prepareIssueWrite(r.Context(), tx); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
 	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
 	defer ledger.Discard()
-	comment, err := s.lockedComment(r.Context(), tx, r.PathValue("id"))
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
 	var keep func(context.Context, pgx.Tx) error
 	if mutation != nil {
 		effect := mutation.reject
