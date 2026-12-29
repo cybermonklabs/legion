@@ -1,7 +1,6 @@
 package api
 
 import (
-	"cmp"
 	"slices"
 	"strings"
 
@@ -330,18 +329,10 @@ func newestResultStands(check displaymodel.CheckBlock, compared comparison) disp
 		stands.Answer, stands.Reason = model.PassStandsUnknown, model.PassStandsReasonNotPlaced
 		return branchStandsWithTies(stands, results)
 	}
-	var pass, fail, unplacedPass, unplacedFail string
+	var pass, fail string
 	var roles passRoles
 	for _, result := range results {
 		if result.CommitSHA != first.CommitSHA {
-			continue
-		}
-		if compared.unplacedResult(result) {
-			if result.Verdict == "pass" {
-				unplacedPass = cmp.Or(unplacedPass, result.ID)
-			} else {
-				unplacedFail = cmp.Or(unplacedFail, result.ID)
-			}
 			continue
 		}
 		if standingCommit(result) != model.CommitAtBasis {
@@ -360,14 +351,6 @@ func newestResultStands(check displaymodel.CheckBlock, compared comparison) disp
 	case pass != "" && fail != "":
 		stands.Answer, stands.Reason = model.PassStandsUnknown, model.PassStandsReasonPassAndFail
 		stands.Results = []string{pass, fail}
-		return stands
-	case fail == "" && unplacedFail != "":
-		stands.Answer, stands.Reason = model.PassStandsUnknown, model.PassStandsReasonNotPlaced
-		stands.Results = []string{unplacedFail}
-		return stands
-	case pass == "" && unplacedPass != "":
-		stands.Answer, stands.Reason = model.PassStandsUnknown, model.PassStandsReasonNotPlaced
-		stands.Results = []string{unplacedPass}
 		return stands
 	case fail != "":
 		stands.Answer, stands.Reason = model.PassStandsNo, model.PassStandsReasonFail
@@ -457,26 +440,9 @@ func liveResultStands(check displaymodel.CheckBlock, compared comparison) displa
 		answer.Reason = "deploy_not_merged"
 		return answer
 	}
-	var unplacedPass, unplacedFail string
 	for _, result := range check.Results {
-		if compared.unplacedResult(result) {
-			if result.Verdict == "fail" {
-				unplacedFail = cmp.Or(unplacedFail, result.ID)
-			} else {
-				unplacedPass = cmp.Or(unplacedPass, result.ID)
-			}
-			continue
-		}
 		if standingCommit(result) != model.CommitAtBasis {
 			continue
-		}
-		unplaced := unplacedFail
-		if result.Verdict == "fail" {
-			unplaced = unplacedPass
-		}
-		if unplaced != "" {
-			answer.Reason, answer.Results, answer.Commit = "not_placed", []string{unplaced}, result.CommitSHA
-			return answer
 		}
 		answer.Results, answer.Commit = []string{result.ID}, result.CommitSHA
 		if result.Verdict == "fail" {
@@ -495,8 +461,4 @@ func liveResultStands(check displaymodel.CheckBlock, compared comparison) displa
 	}
 	answer.Reason = "no_result_from_deploy"
 	return answer
-}
-
-func (c comparison) unplacedResult(result displaymodel.CheckResult) bool {
-	return c.unplaced[result.ID] && standingCommit(result) == model.CommitUnknown
 }

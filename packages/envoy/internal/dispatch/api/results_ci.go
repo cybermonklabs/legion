@@ -308,8 +308,7 @@ func (s *server) answerCI(ctx context.Context, source *ciSource, commit string, 
 			}
 			selected := at.answers[p.name]
 			listed := gate == nil && ordinaryHeads[key] && at.read.err == nil
-			listingMissed := errors.Is(at.read.err, errCloseFactMissing) && !cichecks.IsWholeSuiteJob(p.name)
-			if fallback && !event && at.mapErr == nil && !listingMissed {
+			if fallback && !event && at.mapErr == nil {
 				subject, found := bridgeSubjects[key]
 				if !found {
 					atHead[key] = bridgeUnreadCase(*p.check, p.name, head, "Dispatch has no verified listener record for this head in the requested read.", words, unreadCase).ci
@@ -619,7 +618,6 @@ func (s *server) readCIAtHeads(ctx context.Context, source *ciSource, commit str
 		answers := cichecks.Select(cichecks.Head{
 			Map: ciMaps[refs.RepoKey(head.Repo)], Runs: read.runs, Suites: recorded.Suites,
 			OpenCurrent: len(pulls.open) > 0, RunsWhole: true, Repo: head.Repo, Place: ciHeadPlace(head),
-			Unread: ciSuitesMissed(read.runs, recordErr),
 		}, asked)
 		if note := ciRecordNote(head, pulls.numbers, s.deps.CIRecords == nil, recorded, recordErr); note != "" {
 			for name, answer := range answers {
@@ -641,17 +639,6 @@ func (s *server) readCIAtHeads(ctx context.Context, source *ciSource, commit str
 		source.request.wantWholeRead(delivery.CIWholeRead{Repo: open.RowRepo(), Number: open.Number, SHA: head.HeadSHA})
 	}
 	return atHeads, nil
-}
-
-func ciSuitesMissed(runs []cichecks.Run, err error) func(name string, app int64) (string, bool) {
-	if !errors.Is(err, errCloseFactMissing) {
-		return nil
-	}
-	return func(name string, app int64) (string, bool) {
-		return err.Error(), app == cichecks.GitHubActionsAppID && slices.ContainsFunc(runs, func(run cichecks.Run) bool {
-			return run.Name == name && run.AppID == app
-		})
-	}
 }
 
 type ciPulls struct {

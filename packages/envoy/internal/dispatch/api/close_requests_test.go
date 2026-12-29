@@ -221,9 +221,9 @@ func TestARereadOfACloseAsksForNoCommitsPullRequestsTheRequestAsked(t *testing.T
 }
 
 // A read a close request takes again asks GitHub for no comparison of a commit with a branch the
-// request already made, even where storing that answer failed: every window reads again with the
-// request's comparison, and the close answers 503 once its windows run out, since storage never
-// holds what GitHub said.
+// request already made, even where storing that answer failed: the read again and the pre-run's
+// fill take the request's comparison, and the stored decision answers the branch from it, as the
+// read does, so the close is taken after a stale window with one comparison in the request.
 func TestARereadOfACloseComparesNoCommitWithABranchTheRequestCompared(t *testing.T) {
 	t.Parallel()
 	const (
@@ -254,19 +254,12 @@ func TestARereadOfACloseComparesNoCommitWithABranchTheRequestCompared(t *testing
 			}
 			compare := "/repos/" + closeCheckRepo + "/compare/main..." + descendant
 			before := closeRequestGets(counter, compare)
-			var confirmations atomic.Int64
-			served.closeConfirming = func(context.Context, string) func() {
-				confirmations.Add(1)
-				return nil
-			}
-			windows := int64(closeCheckAttempts)
-			if path.statusChange {
-				windows = statusChangeCloseConfirmations
-			}
+			confirmations := closeRequestStaleOnce(t, served, database, issue, 12)
+			reads := closeRequestLiveReads(served)
 
-			closeCheckRefusal(t, closeRequestClose(t, handler, issue, path.statusChange), closeChanged.status, closeChanged.code, closeChanged.names...)
-			if got := confirmations.Load(); got != windows {
-				t.Errorf("the close confirmed %d reads, want %d, one in each window", got, windows)
+			requireTaken(t, "the close on the "+path.name, closeRequestClose(t, handler, issue, path.statusChange), http.StatusOK)
+			if got := reads.Load(); got < 2 || confirmations.Load() < 2 {
+				t.Errorf("the close read %d times and confirmed %d times, want a read again after the stale confirmation", got, confirmations.Load())
 			}
 			if got := closeRequestGets(counter, compare) - before; got != 1 {
 				t.Errorf("the close compared %s with main %d times in one request, want once", descendant, got)
@@ -558,14 +551,14 @@ func (d closeRequestDocs) Text(ctx context.Context, artifact string) (string, er
 	return d.API.Text(ctx, artifact)
 }
 
-// The stored run reads a check unread where it misses the listener record of a pull request at
-// the check's head, rather than select GitHub's runs there with no facts of their suites: #11 and
-// #12 share the merged head H, where GitHub lists go-test's pass, and only #12's record holds the
-// facts of its suite, a workflow_dispatch run no pull request counts. The close reads while #12
-// belongs to another issue, and #12 is back before the close confirms, so the stored run asks for
-// #12's record, which the close never read. With go-test not known there, the close reads again,
-// sees the run excluded, and refuses.
-func TestTheStoredRunReadsACheckUnreadWhereItMissesAListenerRecordAtItsHead(t *testing.T) {
+// The stored run misses the listener record of a pull request at the check's head rather than
+// select GitHub's runs there with no facts of their suites: #11 and #12 share the merged head H,
+// where GitHub lists go-test's pass, and only #12's record holds the facts of its suite, a
+// workflow_dispatch run no pull request counts. The close reads while #12 belongs to another issue,
+// and #12 is back before the close confirms, so the stored run asks for #12's record, which the
+// close never read. With that record missing, the close reads again, sees the run excluded, and
+// refuses.
+func TestTheStoredRunMissesAListenerRecordAtItsHead(t *testing.T) {
 	t.Parallel()
 	const head = "4a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a"
 	for _, path := range closeRequestPaths {
@@ -612,11 +605,11 @@ func TestTheStoredRunReadsACheckUnreadWhereItMissesAListenerRecordAtItsHead(t *t
 	}
 }
 
-// The stored run reads a check whose agent result says its job is absent unread at a head whose
-// check runs it holds no listing of, where another check's job makes it list that head: the
-// listener's record there, which proves the job absent, decides nothing while GitHub's listing,
-// which may show the job, is missing.
-func TestTheStoredRunReadsAnAbsentJobUnreadWhereItMissesTheListingOfItsHead(t *testing.T) {
+// The stored run misses the listing of a head it holds none of, where another check's job makes
+// it list that head, though the listener's record there proves a check's job absent: the close
+// fills the listing and decides again rather than confirm a decision that GitHub's listing, which
+// may show the job, could change.
+func TestTheStoredRunMissesTheListingOfAHeadItHoldsNoneOf(t *testing.T) {
 	t.Parallel()
 	options, _ := resultsGitHubCountedOptions(t, map[string]bool{closeCheckRepo: true}, nil, "main", closeRequestDiverged)
 	options.ciRecords, options.stagedCI = &listenerBridgeFixture{}, true
@@ -637,16 +630,12 @@ func TestTheStoredRunReadsAnAbsentJobUnreadWhereItMissesTheListingOfItsHead(t *t
 		{check: &ordinary, name: "other", heads: []delivery.NewestHead{head}},
 	}
 
-	answers, err := served.answerCI(t.Context(), source, noCommitNamed, func(context.Context) ([]delivery.AttributedHead, error) {
+	if _, err := served.answerCI(t.Context(), source, noCommitNamed, func(context.Context) ([]delivery.AttributedHead, error) {
 		return []delivery.AttributedHead{{Repo: closeCheckRepo, Number: 70, HeadSHA: headCommit, Open: true}}, nil
-	}, "CLOSE-1", proved, nil)
-	if err != nil {
+	}, "CLOSE-1", proved, nil); err != nil {
 		t.Fatalf("the stored run's CI: %v", err)
 	}
 	if !source.missed {
 		t.Fatal("the stored run missed nothing, want the listing of the head it holds none of")
-	}
-	if got := answers["fixture"][ciHeadKeyOf(closeCheckRepo, headCommit)]; got == nil || got.State != model.CIStateUnread {
-		t.Errorf("the absent job's CI at the unlisted head = %+v, want unread", got)
 	}
 }

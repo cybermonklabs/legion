@@ -103,6 +103,10 @@ func (r *closeRequest) firstRefresh(row mergeRow) bool {
 	return true
 }
 
+func (r *closeRequest) refreshedRow(row mergeRow) bool {
+	return r != nil && r.refreshed[row]
+}
+
 func (r *closeRequest) ciAnswers() int {
 	return len(r.runs) + len(r.events) + len(r.records)
 }

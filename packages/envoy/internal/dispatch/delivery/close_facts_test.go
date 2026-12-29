@@ -211,9 +211,9 @@ func closeFactsMatchOneKeyReads(t *testing.T, ctx context.Context, q store.Query
 				}
 				continue
 			}
-			want, err := storedCommitHold(ctx, q, key.Repo, landing.HeadSHA, key.Merge)
+			want, err := StoredCommitHold(ctx, q, key.Repo, landing.HeadSHA, key.Merge)
 			if err != nil {
-				t.Fatalf("%s: storedCommitHold: %v", view, err)
+				t.Fatalf("%s: StoredCommitHold: %v", view, err)
 			}
 			if !looked || got != want {
 				t.Errorf("%s: the snapshot looked up whether %s's landing head %s holds %s: %t, answering %s; want it looked up, answering the stored %s",
@@ -252,9 +252,9 @@ func closeFactsMatchOneKeyReads(t *testing.T, ctx context.Context, q store.Query
 		}
 	}
 	for _, key := range queries.Holds {
-		want, err := storedCommitHold(ctx, q, key.Repo, key.Commit, key.Merge)
+		want, err := StoredCommitHold(ctx, q, key.Repo, key.Commit, key.Merge)
 		if err != nil {
-			t.Fatalf("%s: storedCommitHold: %v", view, err)
+			t.Fatalf("%s: StoredCommitHold: %v", view, err)
 		}
 		if got, looked := closeFactHold(facts, key.Repo, key.Commit, key.Merge); !looked || got != want {
 			t.Errorf("%s: the snapshot looked up whether %s holds %s: %t, answering %s; want it looked up, answering the stored %s",
