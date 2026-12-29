@@ -126,6 +126,13 @@ One for each clock minute, from the first that the reader reads whole, also for 
 
 A minute counts as read when `events_read` is above 0 and `events_dropped` is 0.
 
+The reader uses the pinned, unmodified NATS client.
+It registers the subscription's slow-consumer and active status changes before its initial drop sample.
+If the client refuses a count after close, a successful sample with no open overflow episode and no later slow-consumer status proves that the saved count still applies.
+Otherwise the reader subtracts taken and queued messages from that connection's received total, reporting only a previously unreported increase as a conservative bound.
+An empty status drain preserves the episode state; a drain of at least ten events is incomplete until a later nonempty, shorter drain ends active.
+Every undecided minute since the last successful sample receives a positive drop count when that bound rises.
+
 Both replicas can withhold the same minute, even when the hub is healthy.
 The stop alert can therefore mean that coverage is not established, rather than that a reader stopped.
 Both replicas can remain not ready and prevent the reader rollout and its dependent deployments from completing.
@@ -145,13 +152,6 @@ One or more for each disconnect, and one for each minute and cause in which even
 ### Losses that no line shows
 
 A deployment runs two readers or more, so that one covers losses within these limits: apart from the losses inside the hub, below, a running reader loses only seconds at a gap's start, after a new subscription or at a handover, and a killed or stopped reader loses at most the 10 seconds at the end of its last counted minute.
-
-The reader uses the pinned, unmodified NATS client.
-It registers the subscription's slow-consumer and active status changes before its initial drop sample.
-If the client refuses a count after close, a successful sample with no open overflow episode and no later slow-consumer status proves that the saved count still applies.
-Otherwise the reader subtracts taken and queued messages from that connection's received total, reporting only a previously unreported increase as a conservative bound.
-An empty status drain preserves the episode state; a drain of at least ten events is incomplete until a later nonempty, shorter drain ends active.
-Every undecided minute since the last successful sample receives a positive drop count when that bound rises.
 
 1. A connection is silent for less than 5 seconds and then closes, whatever closed it.
    Those seconds come before the gap's start.

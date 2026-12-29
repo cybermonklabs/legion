@@ -1,8 +1,5 @@
 # broker
 
-The broker's documentation, generated reference included, is the "Secrets Broker" section of the
-docs site, built from `docs/site/src/content/docs/broker/`.
-
 ## Build
 
 ```sh

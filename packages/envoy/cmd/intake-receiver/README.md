@@ -2,7 +2,6 @@
 
 `envoy-intake-receiver` checks GitHub and Slack webhook signatures and stores deliveries before answering.
 It runs independently of the session listener and the private processor.
-It has no GitHub client, CI store, hook inventory or administrative API.
 `--help` prints its settings without connecting to NATS.
 
 ## Settings
@@ -88,11 +87,18 @@ Before its signature checks, a GitHub refusal's `sender_id` holds at most the fi
 Each stored or duplicate GitHub delivery writes `intake stored` with `sender_id`, `outcome`, `time`, `X-GitHub-Hook-ID`, `X-GitHub-Hook-Installation-Target-Type` and `X-GitHub-Hook-Installation-Target-ID` exactly as received.
 For a Cloud Run deployment, read `run.googleapis.com/requests` and `run.googleapis.com/request_count` on the deployed revision and by response code.
 Before traffic, match each answered refusal to the request log of the component that answers. A frontend refusal does not increment the container count. Check the independent 401 in the platform records and the application counter.
+For missing-ID Slack objects and signed invalid or non-object JSON, refusal logs use the raw body's receipt token in `sender_id`.
+No raw request body is logged.
+Pre-body and signature failures have no validated Slack receipt identity and do not invent a token.
 Each run writes `intake receiver started`, `intake receiver heartbeat` every five seconds, and `intake receiver stopped` after a successful drain.
 A store-setting difference writes `intake store setting differs` at ERROR.
 A failed attempt-object cleanup writes `intake object cleanup failed`; the processor's reclaim can remove the orphan.
 
 The receiver also writes the measured event lines of `packages/envoy/eventline` to standard error, each one JSON line in Cloud Logging's form.
+Each delivery whose signature checks writes one `envoy.webhook` line with its route, event (GitHub's `X-GitHub-Event`, or the Slack kind, `mention` or `message`), action, hook, result (`stored`, `duplicate`, `refused`, or `ignored` for a `url_verification`) and body size; a delivery whose signature does not check writes none.
+No line holds a body, a header other than the event and the hook id, or a hook URL.
+A JetStream API request of the start, or of a body object's delete, whose answer carries an error code writes `envoy.jetstream_api_error` with its API family, the code and the function that handled it.
+A body object's put writes none: nats.go answers its chunk publishes and its meta read through one error, so no line could name the API answer alone.
 
 ## Shutdown
 
