@@ -116,6 +116,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 	},
 	"DISPATCH_TEST_HOOKS": func(t *testing.T) {
+		t.Parallel()
 		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1"}); !boot.TestHooksEnabled {
 			t.Error("DISPATCH_TEST_HOOKS=1: hooks off")
 		}

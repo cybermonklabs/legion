@@ -121,6 +121,7 @@ func writingSettingCases() map[string]func(t *testing.T) {
 	maps.Copy(cases, modelGroupCases(rewriteDefineModel, rewriteDefineGroup))
 	kind := cases[rewriteDefineModel+"KIND"]
 	cases[rewriteDefineModel+"KIND"] = func(t *testing.T) {
+		t.Parallel()
 		kind(t)
 		boot := resolveWith(t, nil)
 		rewriteDefine, err := newRewriteDefine(boot.Writing, modelpace.New(modelpace.Config{}))
