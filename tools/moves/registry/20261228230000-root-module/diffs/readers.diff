@@ -1,0 +1,1029 @@
+diff --git a/.gitattributes b/.gitattributes
+index f9357f1f72d1b6d140049f81af0cd6a824f55b9f..3228cfa228a962191fe09463a53595121019e59e 100644
+--- a/.gitattributes
++++ b/.gitattributes
+@@ -8,8 +8,6 @@ packages/envoy/internal/dispatch/api/test_membership/** quality-class=config
+ *.go           quality-class=go
+ go.mod         quality-class=go-module
+ go.sum         quality-class=go-module
+-go.work        quality-class=go-module
+-go.work.sum    quality-class=go-module
+ bazel/tools/nats-server-modules/** quality-class=config
+ bazel/tools/served-modules/** quality-class=config
+ *.ts           quality-class=typescript
+diff --git a/go.mod b/go.mod
+index 30b2b483aeb6b7d43388e1155d06b9786610a10b..8e537f63e9825886e24f1fa7c30a169b696f31cd 100644
+--- a/go.mod
++++ b/go.mod
+@@ -548,6 +548,9 @@ require (
+ 	sigs.k8s.io/yaml v1.6.0 // indirect
+ )
+ 
++// `go build <package>` here builds a tool at the release this file requires. `go install
++// <package>@<version>` loads the newest release's go.mod, and fails while a release is on the module
++// proxy and not yet in the checksum database. `go get -tool <package>@<version>` raises one.
+ tool (
+ 	github.com/atombender/go-jsonschema
+ 	github.com/bazelbuild/buildtools/buildifier
+@@ -558,14 +561,59 @@ tool (
+ 	github.com/nats-io/nats-server/v2
+ )
+ 
++// The ygo fork's websocket version holds whatever another requirement selects (k8s.io/client-go
++// requires a later one). The hold ends when a ygo fork release fixes the closing handshake for the
++// later version.
+ replace github.com/gorilla/websocket => github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4
+ 
+ replace github.com/nats-io/nats-server/v2 => github.com/sjawhar/nats-server/v2 v2.0.0-20261221025907-9e6ca93e0c1f
+ 
++// The fork of ygo keeps the upstream module path. Consume its published tag through a remote
++// versioned replacement. Releases are cut on cybermonklabs/ygo with knives as
++// release/v1.55.1/<date> on the v1.55.1 series, each tagged v1.55.1-legion.<n>, and never on a
++// personal account. RELEASE_NOTES.md in the tagged fork lists the current members and describes
++// their features.
++//
++// This fork requires github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4 (the fix
++// for GO-2026-6278), so the replacement below holds it even though require selects a later version.
++// A later gorilla version causes ygo's closing handshake to end on a reset (see the fork's
++// RELEASE_NOTES.md).
++//
++// Runtime constraints relied on by Dispatch:
++// - A commit never waits on a room's persistence worker while that worker runs; an update that
++//   cannot pass at once queues for a feeder, and a wait on that queue covers only earlier work.
++// - A room answers a SyncStep1 in Update frames of about 64 KiB and then a SyncStep2
++//   (stateFrameBytes), which the document sockets' bounds weigh
++//   (packages/envoy/internal/dispatch/docs/write_queue.go) and the test peer passes frame by frame (docstest's
++//   Peer.Answers, from which AnswerDoc builds the state).
++// - After ygo writes a close frame for a cancel cause, it waits up to 5 s for the WebSocket
++//   closing handshake before closing the connection (closeHandshakeTimeout). When a queued-frame
++//   write fails while input is still accepted, ygo stops writing and keeps reading for at most
++//   5 s (failedWriteReadWait); failed close-frame writes close the connection immediately.
++// - Doc.SetJudgedOrigins applies only the origins it selects through a rollback journal and the
++//   document's apply check, whose ApplyView.Inserted names what the apply integrated under a
++//   parent, so a room judges a page's update by what it inserts
++//   (packages/envoy/internal/dispatch/docs/page_update_check.go). Doc.SetGuardedParking keeps a judged apply's
++//   parked structs out of every state encode until a later commit supplies their predecessors;
++//   the landing is judged in its own transaction, reports what it dropped through
++//   Doc.OnGuardedRefused, reaches every peer once, and drains the ordinary parked structs it
++//   unblocked in its own commit. Server.OnRoomReady runs once persistence is registered, and a
++//   PeerClose's Stateless payload goes out before the refusal's SyncStatus and close.
++// - Server.OnPeerSend's hook decides when each message to a peer goes: a message waits until the
++//   channel the hook returns closes, held messages keep their order and only awareness, Pong and
++//   Auth pass them, every close path drops them, and a panic in the hook closes the peer with 4205
++//   (packages/envoy/internal/dispatch/docs/send_hold.go). Server.AnswerParkedNotApplied answers 0 a frame whose
++//   apply leaves part of it past the store, and Server.ResyncPeer asks a peer for its state again
++//   (packages/envoy/internal/dispatch/docs/parked_resync.go).
++// - Under Server.AnswerOnceStored, a frame is answered 1 only once every commit the room made
++//   before the answer was decided is stored, numbered from the document's update log under its
++//   lock; a frame that only parks is answered as one that commits nothing. The update log also
++//   holds a commit whose observer events could not be built, marked LoggedUpdate.Unobserved: no
++//   OnUpdate runs for it, so the room's drain queues no store for it and fails the room
++//   (packages/envoy/internal/dispatch/docs/websocket.go, classifyDrained).
+ replace github.com/reearth/ygo => github.com/cybermonklabs/ygo v1.55.1-legion.28
+ 
+ ignore (
+-	./bazel/varianttest
+ 	./packages/envoy-client/test/fixtures
+ 	./packages/pi-legion/scripts/skill-scenarios
+ 	node_modules
+diff --git a/packages/daemon/docker/worker.Dockerfile b/packages/daemon/docker/worker.Dockerfile
+index e7290b839344cdb65d2d25bcb26f9757a6e45a66..edeabca1903fb222dea23406652cbe6b994f11e3 100644
+--- a/packages/daemon/docker/worker.Dockerfile
++++ b/packages/daemon/docker/worker.Dockerfile
+@@ -298,7 +298,7 @@ RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/r
+ 
+ FROM go-base AS go-licenses
+ COPY scripts/go-third-party-notices.sh /usr/local/bin/
+-COPY tools/pinned/go-licenses/go.mod tools/pinned/go-licenses/go.sum /usr/local/tools/pinned/go-licenses/
++COPY go.mod go.sum /usr/local/
+ RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/retry-fetch.sh \
+     sh /tmp/retry-fetch.sh go-third-party-notices.sh --install
+ 
+@@ -309,19 +309,16 @@ RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/r
+ 
+ FROM go-base AS go-modules
+ ENV GOMODCACHE=/gomodcache
+-COPY go.work go.work.sum ./
+-COPY packages/daemon/go.mod packages/daemon/go.sum packages/daemon/
+-COPY packages/envoy/go.mod packages/envoy/go.sum packages/envoy/
+-COPY packages/daemon/stockgit/go.mod packages/daemon/stockgit/
+-COPY tools/go.mod tools/go.sum tools/
+-RUN go work edit -dropuse=./packages/envoy/infra
++COPY go.mod go.sum ./
++# Only packages/envoy/infra links Pulumi's modules, and this image holds no program built from it.
++# hadolint ignore=SC2046
+ RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/retry-fetch.sh \
+-    sh /tmp/retry-fetch.sh go mod download \
++    sh /tmp/retry-fetch.sh go mod download $(awk '$2 ~ /^v[0-9]/ && $1 !~ /^github\.com\/pulumi\// { print $1 }' go.mod) \
+     && find /gomodcache/cache/download \( -path '*/@v/list' -o -name '@latest' \) -delete \
+     && rm -rf /gomodcache/cache/download/sumdb
+ 
+ FROM go-modules AS go-tools
+-RUN CGO_ENABLED=0 GOPROXY=off GOSUMDB=off go -C /src/tools build -o /out/ \
++RUN CGO_ENABLED=0 GOPROXY=off GOSUMDB=off go build -o /out/ \
+     github.com/bazelbuild/buildtools/buildozer github.com/bazelbuild/buildtools/buildifier
+ 
+ FROM go-modules AS go-source
+@@ -333,7 +330,7 @@ WORKDIR /src/packages/daemon
+ 
+ FROM go-source AS go-notices
+ COPY scripts/go-third-party-notices.sh /usr/local/bin/
+-COPY tools/pinned/go-licenses/go.mod tools/pinned/go-licenses/go.sum /usr/local/tools/pinned/go-licenses/
++COPY go.mod go.sum /usr/local/
+ COPY --from=go-licenses /root/.cache/legion /root/.cache/legion
+ RUN mkdir -p /out \
+     && CGO_ENABLED=0 go-third-party-notices.sh /out/go-notices-legion ./cmd/legion ./cmd/legiond \
+diff --git a/packages/dispatch/e2e/preview/build.sh b/packages/dispatch/e2e/preview/build.sh
+index 9bea289e9a260fc8b5df05b4d970287094c46112..7f829c4dcc3128b00df9d37e2b93f1a692a43f0d 100755
+--- a/packages/dispatch/e2e/preview/build.sh
++++ b/packages/dispatch/e2e/preview/build.sh
+@@ -22,7 +22,7 @@ curl -fsSL --retry 3 -o /work/dl/bun.zip "https://github.com/oven-sh/bun/release
+ unzip -q -o /work/dl/bun.zip -d /work/dl
+ install -m 0755 /work/dl/bun-linux-x64/bun "$T/bin/bun"
+ echo "$bun_digest  $T/bin/bun" | sha256sum --check --strict
+-go_version=$(awk '$1 == "go" { print $2; exit }' packages/envoy/go.mod)
++go_version=$(awk '$1 == "go" { print $2; exit }' go.mod)
+ go_file="go$go_version.linux-amd64.tar.gz"
+ go_digest=$(curl -fsSL --retry 3 'https://go.dev/dl/?mode=json&include=all' |
+   jq -r --arg f "$go_file" '[.[].files[] | select(.filename == $f) | .sha256][0] // empty')
+diff --git a/packages/dispatch/e2e/tools/browser-cover/pod.test.sh b/packages/dispatch/e2e/tools/browser-cover/pod.test.sh
+index 943e5022a40c839786224373396955df2474f433..5278c42ef2b0f247465c1ee39cad3f2a920fa5d1 100755
+--- a/packages/dispatch/e2e/tools/browser-cover/pod.test.sh
++++ b/packages/dispatch/e2e/tools/browser-cover/pod.test.sh
+@@ -49,15 +49,15 @@ run_bootstrap() {
+   err=$(cat "$work/stderr")
+ }
+ 
+-echo "case: old-layout and root-layout trees read the selected tree's version without Go"
++echo "case: old-layout and root-layout trees read selected default and commented metadata without Go"
+ for layout in old root; do
+   selected="$work/selected-$layout"
+   mkdir -p "$selected/.github/actions/setup-bazel"
+   cp "$repo_root/.github/actions/setup-bazel/go-version.sh" "$selected/.github/actions/setup-bazel/go-version.sh"
+   if [ "$layout" = old ]; then
+-    printf 'go 1.24.7\n\ntoolchain default\n' >"$selected/go.work"
++    printf 'go 1.24.7 // selected SDK\n\ntoolchain default // use the go line\n' >"$selected/go.work"
+   else
+-    printf 'module example.test/selected\n\ngo 1.24.7\n\ntoolchain default\n' >"$selected/go.mod"
++    printf 'module example.test/selected\n\ngo 1.24.7 // selected SDK\n\ntoolchain default // use the go line\n' >"$selected/go.mod"
+   fi
+   run_bootstrap "$selected"
+   check "$layout layout: select_go_version exits 0" "$(is "$status" 0)"
+diff --git a/packages/envoy/alerts/test-rules.sh b/packages/envoy/alerts/test-rules.sh
+index df57f1b7145085186604b83f9ca58ceb7f5823f2..35499d8beffa9288ef47e82e26f8c1c118dd4f03 100755
+--- a/packages/envoy/alerts/test-rules.sh
++++ b/packages/envoy/alerts/test-rules.sh
+@@ -65,14 +65,14 @@ first=${answered%%$'\n'*}
+ echo "test-rules.sh: running $promtool, which answers version $PROMTOOL_VERSION"
+ 
+ if [ "${1:-}" = --bazel ]; then
+-  echo "test-rules.sh: the check module's four tests"
++  echo "test-rules.sh: the four expression tests"
+   (cd -- "$alerts/check" && "$check" -test.v -test.run "$CHECKS")
+ else
+   echo "test-rules.sh: the committed render is a fresh render"
+   go -C "$(dirname -- "$alerts")" test -count=1 -run '^TestTheCommittedRenderIsAFreshRender$' ./alertrules/
+ 
+-  echo "test-rules.sh: the check module's four tests"
+-  GOWORK=off go -C "$alerts/check" test -count=1 -run "$CHECKS" .
++  echo "test-rules.sh: the four expression tests"
++  go -C "$alerts/check" test -count=1 -run "$CHECKS" .
+ fi
+ 
+ echo "test-rules.sh: promtool check rules and promtool test rules"
+diff --git a/packages/envoy/deploy/compose/buckets.Dockerfile b/packages/envoy/deploy/compose/buckets.Dockerfile
+index baaf6ee68af635f918ddfea889e445be9d2e9a13..8feb7ff28e4c26e5a022ffe2773e0e3dc20a7061 100644
+--- a/packages/envoy/deploy/compose/buckets.Dockerfile
++++ b/packages/envoy/deploy/compose/buckets.Dockerfile
+@@ -4,6 +4,7 @@ FROM docker.io/library/golang:1.27.3-alpine@sha256:d200d2dd76b03a99b52651fd1325a
+ ENV GOPROXY=https://proxy.golang.org|direct
+ 
+ WORKDIR /src/packages/envoy/infra
++COPY go.mod go.sum /src/
+ COPY packages/envoy /src/packages/envoy
+ RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
+     CGO_ENABLED=0 go build -trimpath -buildvcs=false -o /out/envoy-infra ./cmd/envoy-infra
+diff --git a/packages/envoy/deploy/compose/buckets.Dockerfile.dockerignore b/packages/envoy/deploy/compose/buckets.Dockerfile.dockerignore
+index 3787c6f9f877542043a90f006a764c43e629b272..8edc13b9e8233c4d520f77283002f08135e89ba7 100644
+--- a/packages/envoy/deploy/compose/buckets.Dockerfile.dockerignore
++++ b/packages/envoy/deploy/compose/buckets.Dockerfile.dockerignore
+@@ -1,10 +1,6 @@
+ *
+-!packages/envoy/go.mod
+-!packages/envoy/go.sum
+-!packages/envoy/infra/go.mod
+-!packages/envoy/infra/go.sum
+-!packages/envoy/infra/go.work
+-!packages/envoy/infra/go.work.sum
++!go.mod
++!go.sum
+ !packages/envoy/**/*.go
+ packages/envoy/**/*_test.go
+ packages/envoy/**/testdata
+diff --git a/packages/envoy/docker/Dockerfile b/packages/envoy/docker/Dockerfile
+index 07652f784a6c760ded7603d1e9d8af8d508b3167..e2418a9f143af549b6d6c731179580c4d0d6322a 100644
+--- a/packages/envoy/docker/Dockerfile
++++ b/packages/envoy/docker/Dockerfile
+@@ -58,12 +58,12 @@ ENV GOPROXY=https://proxy.golang.org|direct
+ RUN apk add --no-cache git
+ 
+ COPY scripts/go-third-party-notices.sh scripts/assemble-third-party-notices.sh /usr/local/bin/
+-COPY tools/pinned/go-licenses/go.mod tools/pinned/go-licenses/go.sum /usr/local/tools/pinned/go-licenses/
++COPY go.mod go.sum /usr/local/
+ RUN go-third-party-notices.sh --install
+-COPY packages/envoy/go.mod packages/envoy/go.sum ./
++COPY go.mod go.sum ./
+ RUN go mod download
+-COPY packages/envoy ./
+-RUN cd infra && go work init . ..
++COPY packages/envoy packages/envoy
++WORKDIR /src/packages/envoy
+ COPY --from=web /repo/packages/envoy/internal/contracts/generated.go ./internal/contracts/generated.go
+ COPY --from=web /repo/packages/envoy/listenerwire/envelope_generated.go ./listenerwire/envelope_generated.go
+ 
+diff --git a/packages/envoy/docker/intake-receiver.Dockerfile b/packages/envoy/docker/intake-receiver.Dockerfile
+index 2f1a03ab27df34f5a65893876180c0b0c23a779e..f54de0f3b7b95306bfb33e76245db78b6ec607f1 100644
+--- a/packages/envoy/docker/intake-receiver.Dockerfile
++++ b/packages/envoy/docker/intake-receiver.Dockerfile
+@@ -3,9 +3,10 @@ WORKDIR /src
+ ENV GOPROXY=https://proxy.golang.org|direct
+ RUN apk add --no-cache git
+ COPY scripts/go-third-party-notices.sh scripts/assemble-third-party-notices.sh /usr/local/bin/
+-COPY tools/pinned/go-licenses/go.mod tools/pinned/go-licenses/go.sum /usr/local/tools/pinned/go-licenses/
++COPY go.mod go.sum /usr/local/
+ RUN go-third-party-notices.sh --install
+-COPY packages/envoy/go.mod packages/envoy/go.sum ./
++COPY go.mod go.sum ./
++WORKDIR /src/packages/envoy
+ COPY packages/envoy/cmd/intake-receiver/*.go ./cmd/intake-receiver/
+ COPY packages/envoy/checknames/*.go ./checknames/
+ COPY packages/envoy/cievidence/*.go ./cievidence/
+diff --git a/packages/envoy/docker/loadtest.Dockerfile b/packages/envoy/docker/loadtest.Dockerfile
+index b07e6ee1421481cf612cc1c708eb00c591fec8f7..b0435950c8dfbfb188b81776b74a0ce606a23956 100644
+--- a/packages/envoy/docker/loadtest.Dockerfile
++++ b/packages/envoy/docker/loadtest.Dockerfile
+@@ -7,9 +7,9 @@ RUN case "$BUILDARCH:$TARGETARCH" in \
+       amd64:amd64|arm64:arm64) apk add --no-cache git ;; \
+       *) echo "loadtest requires a native linux/amd64 or linux/arm64 builder (builder: $BUILDARCH, target: $TARGETARCH)" >&2; exit 1 ;; \
+     esac
+-COPY packages/envoy/go.mod packages/envoy/go.sum ./
+-RUN --mount=type=cache,target=/go/pkg/mod go mod download
+-COPY packages/envoy/ ./
++COPY go.mod go.sum ./
++COPY packages/envoy packages/envoy
++WORKDIR /src/packages/envoy
+ RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
+     mkdir -p /out \
+     && CGO_ENABLED=0 go build -trimpath -o /out/loadgen ./loadtest \
+diff --git a/packages/envoy/docker/loadtest.Dockerfile.dockerignore b/packages/envoy/docker/loadtest.Dockerfile.dockerignore
+index 68e0d9c78fef5ec86b2552cc3ec8f15617886946..c0a150c3a8b843707e8110327db252569d3a717d 100644
+--- a/packages/envoy/docker/loadtest.Dockerfile.dockerignore
++++ b/packages/envoy/docker/loadtest.Dockerfile.dockerignore
+@@ -1,4 +1,6 @@
+ **
++!go.mod
++!go.sum
+ !packages/envoy/**
+ 
+ **/node_modules
+diff --git a/packages/envoy/docker/merge-window.Dockerfile b/packages/envoy/docker/merge-window.Dockerfile
+index 4a59f273dc8c54f0c1fcd78f77f2e5ba65ac92cc..08598ad8ef11e563c90c49d4b292af46d63c13ab 100644
+--- a/packages/envoy/docker/merge-window.Dockerfile
++++ b/packages/envoy/docker/merge-window.Dockerfile
+@@ -10,11 +10,12 @@ ARG GOSUMDB
+ RUN case "$GOPROXY" in *direct*) apk add --no-cache git ;; esac
+ 
+ COPY scripts/go-third-party-notices.sh scripts/assemble-third-party-notices.sh /usr/local/bin/
+-COPY tools/pinned/go-licenses/go.mod tools/pinned/go-licenses/go.sum /usr/local/tools/pinned/go-licenses/
++COPY go.mod go.sum /usr/local/
+ RUN --mount=type=bind,from=go-licenses-modules,target=/go-licenses-modules \
+     GOPROXY="file:///go-licenses-modules,$GOPROXY" go-third-party-notices.sh --install
+ 
+-COPY packages/envoy/go.mod packages/envoy/go.sum ./
++COPY go.mod go.sum ./
++WORKDIR /src/packages/envoy
+ COPY packages/envoy/cmd/merge-window ./cmd/merge-window
+ COPY packages/envoy/internal/dispatch/mergewindow/conflicts ./internal/dispatch/mergewindow/conflicts
+ COPY packages/envoy/internal/logging ./internal/logging
+diff --git a/packages/envoy/infra/aws-provider/build.sh b/packages/envoy/infra/aws-provider/build.sh
+index e6a84953975d615b884096089d445c5460fdeca3..29979949fdf10a49ca6a2c97c3f1c17644da9e37 100755
+--- a/packages/envoy/infra/aws-provider/build.sh
++++ b/packages/envoy/infra/aws-provider/build.sh
+@@ -95,9 +95,9 @@ ldflags="$ldflags_proj -X $tf_module/version.ProviderVersion=v$version -s -w"
+ 
+ sdk_version() {
+   local found
+-  found=$(awk -v m="$sdk_module" '$1 == m { print $2 }' "$root/packages/envoy/infra/go.mod")
++  found=$(awk -v m="$sdk_module" '$1 == m { print $2 }' "$root/go.mod")
+   [[ $found =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] ||
+-    die "packages/envoy/infra/go.mod requires $sdk_module at '$found', not at one vX.Y.Z"
++    die "the root go.mod requires $sdk_module at '$found', not at one vX.Y.Z"
+   printf '%s\n' "$found"
+ }
+ 
+diff --git a/packages/envoy/internal/dispatch/pmdoc/gen/differential-build.sh b/packages/envoy/internal/dispatch/pmdoc/gen/differential-build.sh
+index f5c6a81ac6c4f7be9ae3d8c0975c58b5c5bc8e04..7574d4669994aed32312948a6cdab0a8cf2c8a4a 100755
+--- a/packages/envoy/internal/dispatch/pmdoc/gen/differential-build.sh
++++ b/packages/envoy/internal/dispatch/pmdoc/gen/differential-build.sh
+@@ -29,11 +29,11 @@ fi
+ 
+ work=$(mktemp -d "$PWD/pmdoc-differential-build.XXXXXX")
+ trap 'chmod -R u+w -- "$work" 2>/dev/null; rm -rf -- "$work"' EXIT
+-mkdir -p "$work/root/packages/envoy" "$work/home" "$work/tmp"
++mkdir -p "$work/root" "$work/home" "$work/tmp"
+ if [ "$side" = head ]; then
+   while IFS=$'\t' read -r file path; do
+-    mkdir -p "$work/root/packages/envoy/$(dirname "$path")"
+-    cp "$file" "$work/root/packages/envoy/$path"
++    mkdir -p "$work/root/$(dirname "$path")"
++    cp "$file" "$work/root/$path"
+   done < "$tree"
+ else
+   tar -xf "$tree" -C "$work/root"
+@@ -46,9 +46,9 @@ if [ "$side" = head ]; then
+   while IFS= read -r directory; do
+     below=0
+     while IFS= read -r path; do
+-      if [[ $path == */ && "packages/envoy/$directory/" == "$path"* ]]; then below=1; fi
++      if [[ $path == */ && "$directory/" == "$path"* ]]; then below=1; fi
+     done < "$paths"
+-    [ "$below" = 1 ] || missing+=("packages/envoy/$directory/")
++    [ "$below" = 1 ] || missing+=("$directory/")
+   done < <(cut -f2 "$tree" | grep '\.go$' | xargs -r -n1 dirname | LC_ALL=C sort -u)
+   if [ "${#missing[@]}" -gt 0 ]; then
+     echo "differential-build.sh: pmdoc's test imports the packages in ${missing[*]}, which no path of the change_base pmdoc_base in MODULE.bazel holds; add each directory to its paths, so the change base this head becomes holds them" >&2
+@@ -75,7 +75,7 @@ export GONOSUMDB='' GONOPROXY='' GOPRIVATE='' GOINSECURE='' GOENV=off
+ 
+ if ! "$go" -C "$pmdoc" test -tags testhooks -c -trimpath -buildvcs=false -o "$output" .; then
+   if [ "$side" = base ]; then
+-    echo "differential-build.sh: go could not build pmdoc's test from the change base's files; where it names a package of the envoy module that the base does not contain, the base's test imports a package whose directory the change_base pmdoc_base in MODULE.bazel does not read: keep that directory in its paths while the base imports it" >&2
++    echo "differential-build.sh: go could not build pmdoc's test from the change base's files; where it names a package of Envoy that the base does not contain, the base's test imports a package whose directory the change_base pmdoc_base in MODULE.bazel does not read: keep that directory in its paths while the base imports it" >&2
+   fi
+   exit 1
+ fi
+diff --git a/packages/envoy/internal/dispatch/pmdoc/gen/differential.sh b/packages/envoy/internal/dispatch/pmdoc/gen/differential.sh
+index aa7add7e1fc48671ab0b72d549cb39ae57f7bf70..7e18bc1b229874b26bee67ad15931148994dd021 100755
+--- a/packages/envoy/internal/dispatch/pmdoc/gen/differential.sh
++++ b/packages/envoy/internal/dispatch/pmdoc/gen/differential.sh
+@@ -90,9 +90,12 @@ echo "corpus: $(wc -l < "$corpus") documents in $out" >&2
+ build() {
+   local tree=$pmdoc
+   if [ -n "$2" ]; then
+-    local root=$out/$1-tree
++    local root=$out/$1-tree paths
+     rm -rf "$root" && mkdir -p "$root"
+-    git -C "$repo" archive "$2" packages/envoy | tar -x -C "$root"
++    # The module files lie at the root, or in packages/envoy in a commit from before.
++    paths=$(git -C "$repo" ls-tree --name-only "$2" -- go.mod go.sum)
++    # shellcheck disable=SC2086 # one path a word
++    git -C "$repo" archive "$2" packages/envoy $paths | tar -x -C "$root"
+     tree=$root/packages/envoy/internal/dispatch/pmdoc
+     cp "$pmdoc/differential_test.go" "$tree/"
+     if [ "${3:-}" = drop-judgment ]; then rm -f "$tree/differential_gate_test.go"; fi
+diff --git a/packages/envoy/loadtest/job/issue-list-run.sh b/packages/envoy/loadtest/job/issue-list-run.sh
+index d79d4b3a50ad09e333fb0e49ca88afee3e2f508f..a6ef67abbb29402b58776a0008bfd32bc0639b24 100755
+--- a/packages/envoy/loadtest/job/issue-list-run.sh
++++ b/packages/envoy/loadtest/job/issue-list-run.sh
+@@ -898,10 +898,20 @@ fetch_commit() {
+ }
+ 
+ 
++# envoy_paths <commit>: what a build of packages/envoy at the commit reads: the package tree, and the
++# root module files of a commit that has them.
++envoy_paths() {
++  echo packages/envoy
++  git -C "$src" ls-tree --name-only "$1" -- go.mod go.sum
++}
++
+ export_base() {
++  local paths
+   rm -rf -- "$1"
+   mkdir -p -- "$1"
+-  git -C "$src" archive "$base_commit" packages/envoy | tar -x -C "$1" || fail "could not export packages/envoy at $base_commit"
++  paths=$(envoy_paths "$base_commit") || fail "could not list the root of $base_commit"
++  # shellcheck disable=SC2086 # one path a word
++  git -C "$src" archive "$base_commit" $paths | tar -x -C "$1" || fail "could not export packages/envoy at $base_commit"
+ }
+ 
+ 
+@@ -1244,7 +1254,7 @@ run_check_stream() {
+ 
+ 
+ run_v1_same() {
+-  local b h t v instant rc=0 failed=() skipped=() mismatched=() lines=() compare=packages/envoy/cmd/dispatch/issue_list_v1_compare_test.go
++  local b h t v instant base_paths head_paths rc=0 failed=() skipped=() mismatched=() lines=() compare=packages/envoy/cmd/dispatch/issue_list_v1_compare_test.go
+   local evidence=$out/v1-evidence helper=$job_dir/v1-evidence-build.sh
+   verdicts=$out/verdicts.tsv
+   : >"$verdicts"
+@@ -1256,12 +1266,15 @@ run_v1_same() {
+   b=$(mktemp -d "$work/v1base.XXXXXX")
+   h=$(mktemp -d "$work/v1head.XXXXXX")
+   mkdir -p -- "$evidence"
++  base_paths=$(envoy_paths "$base_commit") || fail "could not list the root of $base_commit"
++  head_paths=$(envoy_paths "$head_commit") || fail "could not list the root of $head_commit"
+   {
+-    printf 'git -C %q archive %q packages/envoy | tar -x -C %q\n' "$src" "$base_commit" "$b"
+-    printf 'git -C %q archive %q packages/envoy | tar -x -C %q\n' "$src" "$head_commit" "$h"
++    printf 'git -C %q archive %q %s | tar -x -C %q\n' "$src" "$base_commit" "${base_paths//$'\n'/ }" "$b"
++    printf 'git -C %q archive %q %s | tar -x -C %q\n' "$src" "$head_commit" "${head_paths//$'\n'/ }" "$h"
+   } >"$evidence/exports.sh"
+   export_base "$b"
+-  git -C "$src" archive "$head_commit" packages/envoy | tar -x -C "$h" || fail "could not export the head at $head_commit"
++  # shellcheck disable=SC2086 # one path a word
++  git -C "$src" archive "$head_commit" $head_paths | tar -x -C "$h" || fail "could not export the head at $head_commit"
+   logged v1-base-build bash "$helper" "$b" "$base_commit" "$instant" "$evidence/base" "$b/envoy-dispatch" ||
+     fail "the base evidence server did not build at $base_commit (v1-base-build.log)"
+   logged v1-head-build bash "$helper" "$h" "$head_commit" "$instant" "$evidence/head" "$h/envoy-dispatch" "$h/envoy-dispatch-plus-1ns" ||
+diff --git a/packages/envoy/loadtest/job/v1-evidence-build.sh b/packages/envoy/loadtest/job/v1-evidence-build.sh
+index 07d714104367f05c51b92a60b3d4c39c85b06fef..7a4e3f7097848c06eb7036435f646437422cdd15 100755
+--- a/packages/envoy/loadtest/job/v1-evidence-build.sh
++++ b/packages/envoy/loadtest/job/v1-evidence-build.sh
+@@ -30,14 +30,17 @@ cp -- "${BASH_SOURCE[0]}" "$evidence/v1-evidence-build.sh"
+ cp -- "$router" "$evidence/router.original.go"
+ before=${source%%"$anchor"*}
+ printf '%s\tdeps.Clock = v1EvidenceClock()\n%s%s\n' "$before" "$anchor" "$after" >"$router"
+-cat >"$tree/$overlay_rel" <<'GO'
++# The tree's own go.mod names its packages: one at the root, or Envoy's in a commit from before.
++envoy_path=github.com/cybermonklabs/legion/packages/envoy
++[ ! -f "$tree/packages/envoy/go.mod" ] || envoy_path=github.com/sjawhar/envoy
++sed "s#@ENVOY@#$envoy_path#" >"$tree/$overlay_rel" <<'GO'
+ package routes
+ 
+ import (
+ 	"time"
+ 
+-	"github.com/sjawhar/envoy/clock"
+-	"github.com/sjawhar/envoy/clock/clocktest"
++	"@ENVOY@/clock"
++	"@ENVOY@/clock/clocktest"
+ )
+ 
+ var v1EvidenceNow string
+@@ -70,7 +73,7 @@ git diff --no-index -- "$evidence/router.original.go" "$router" >"$evidence/rout
+ build() {
+   local at=$1 target=$2 label=$3
+   local -a command=(env GOWORK=off go -C "$tree/packages/envoy" build -mod=readonly -tags testhooks
+-    -ldflags "-X github.com/sjawhar/envoy/internal/dispatch/routes.v1EvidenceNow=$at" -o "$target" ./cmd/dispatch)
++    -ldflags "-X $envoy_path/internal/dispatch/routes.v1EvidenceNow=$at" -o "$target" ./cmd/dispatch)
+   printf '%q ' "${command[@]}" >>"$evidence/commands.sh"
+   printf '\n' >>"$evidence/commands.sh"
+   "${command[@]}" 2>&1 | tee "$evidence/$label.build.log"
+diff --git a/packages/envoy/scripts/airlock-check.sh b/packages/envoy/scripts/airlock-check.sh
+index 4e937d7d42b01707908eef3d1a6c946e4780681e..60e7cf34ac549bef08864f8bb97a8da6bb0c70f9 100755
+--- a/packages/envoy/scripts/airlock-check.sh
++++ b/packages/envoy/scripts/airlock-check.sh
+@@ -2162,6 +2162,7 @@ k47_field() {
+ 
+ k47_control_tree() {
+ 	mkdir -p "$1"
++	cp -- "$ENVOY_DIR/../../go.mod" "$ENVOY_DIR/../../go.sum" "$1/../../" || return 1
+ 	(cd "$ENVOY_DIR" && tar -cf - --exclude=./out --exclude=./dispatch-e2e --exclude=./dispatchd-test --exclude=./node_modules --exclude=./internal/cipher/proxyrules/lean/.lake .) | tar -xf - -C "$1"
+ 	k47_control_edit "$1" "$2"
+ }
+@@ -2186,7 +2187,7 @@ k47_control_edit() {
+ }
+ 
+ k47_control_broker() {
+-	local tree="$WORK_DIR/k47-tree-$1" binary="$WORK_DIR/k47-broker-$1"
++	local tree="$WORK_DIR/k47-tree-$1/packages/envoy" binary="$WORK_DIR/k47-broker-$1"
+ 	K47_CONTROL_WHY=""
+ 	if ! k47_control_tree "$tree" "$1"; then
+ 		K47_CONTROL_WHY="the $1 edit left the text it takes out in the copy, so a broker built from it would be the stack's own"
+diff --git a/packages/envoy/scripts/airlock-mutants.sh b/packages/envoy/scripts/airlock-mutants.sh
+index cb32126d11241052d77dc8a2218f910e46e8f831..aa753a18d05d37df7f210bfb5dea9a06566f01b0 100755
+--- a/packages/envoy/scripts/airlock-mutants.sh
++++ b/packages/envoy/scripts/airlock-mutants.sh
+@@ -71,8 +71,8 @@ twice its baseline plus 30s, or AIRLOCK_MUTANT_RUN_TIMEOUT where that is longer,
+ `DEADLINE: <package> <test> <seconds>s`, and the mutant is caught only when every named test
+ fails. A named test that passes, skips or does not run there is a hole; one with no verdict, or a
+ package or calloutd that does not build, leaves the mutant UNKNOWN. Once the patch is reversed,
+-the copy must equal the unpatched one again. A package under ./infra/ is built from the copy's
+-infra module; ./infra/core/'s tests get the calloutd built from their own tree, through cmdtest's
++the copy must equal the unpatched one again. A package under ./infra/ is built with no
++build tag; ./infra/core/'s tests get the calloutd built from their own tree, through cmdtest's
+ ENVOY_TEST_BINARIES manifest.
+ 
+   --skip-database-mutants   choose not to run the requests-* mutants when
+@@ -335,6 +335,7 @@ trap cleanup EXIT
+ copy_envoy() {
+ 	local dest="$1" with_lake="$2" from="${3:-$ENVOY_DIR}"
+ 	mkdir -p "$dest/packages"
++	cp -- "$from/../../go.mod" "$from/../../go.sum" "$dest/"
+ 	if [[ "$with_lake" == true ]]; then
+ 		tar -C "$from" -cf - . | tar -C "$dest/packages" -xf - --one-top-level=envoy
+ 	else
+@@ -487,8 +488,6 @@ nats_build() {
+ 			>>"$log" 2>&1 </dev/null || return 1
+ 	fi
+ 	if [[ "$package" == ./infra/* ]]; then
+-		module="$module/infra"
+-		target="./${package#./infra/}"
+ 		tags=()
+ 	fi
+ 	(cd "$module" && GOWORK=off go test "${tags[@]}" -c -o "$bin" "$target") >>"$log" 2>&1 </dev/null || return 2
+diff --git a/packages/envoy/scripts/forced-order-prepare.test.sh b/packages/envoy/scripts/forced-order-prepare.test.sh
+index bda96533b3e91fefbff119a22cbaa81d2221d563..8f6ea604c752dc07786a7664896a781e61db7bc6 100755
+--- a/packages/envoy/scripts/forced-order-prepare.test.sh
++++ b/packages/envoy/scripts/forced-order-prepare.test.sh
+@@ -6,8 +6,6 @@ work=$(mktemp -d)
+ trap 'rm -rf -- "$work"' EXIT
+ mkdir "$work/module" "$work/linked" "$work/hidden"
+ printf 'module example.invalid/prepare\n\ngo 1.21\n' >"$work/module/go.mod"
+-printf 'go 1.21\n\nuse ./module\n' >"$work/go.work"
+-: >"$work/go.work.sum"
+ printf 'keep the original workfile\n' >"$work/original-workfile"
+ printf 'keep the original sum\n' >"$work/original-sum"
+ cp "$work/original-workfile" "$work/expected-workfile"
+@@ -19,7 +17,7 @@ ln -s "$work/original-sum" "$work/linked/go.work.sum"
+ refuse() {
+   local destination=$1 log result=0
+   unset LEGION_DEADLINE_END
+-  log=$(GOWORK="$work/go.work" GOENV=off GOTOOLCHAIN=local GOPROXY=off GOSUMDB=off \
++  log=$(GOENV=off GOTOOLCHAIN=local GOPROXY=off GOSUMDB=off \
+     bash "$here/forced-order.sh" -C "$work/module" -prepare "$destination" 2>&1) || result=$?
+   for file in workfile sum; do
+     if ! cmp -s "$work/expected-$file" "$work/original-$file"; then
+@@ -79,7 +77,7 @@ for directory in fork fork@dev; do
+   printf 'module example.invalid/prepare\n\ngo 1.21\n\nrequire github.com/nats-io/nats-server/v2 v2.15.4\n\nreplace github.com/nats-io/nats-server/v2 => ./%s\n' \
+     "$directory" >"$work/module/go.mod"
+   code=0
+-  log=$(GOWORK="$work/go.work" GOENV=off GOTOOLCHAIN=local GOPROXY=off GOSUMDB=off \
++  log=$(GOENV=off GOTOOLCHAIN=local GOPROXY=off GOSUMDB=off \
+     bash "$here/forced-order.sh" -C "$work/module" -prepare "$work/prepared-$directory" -server 2.15.4 2>&1) || code=$?
+   if [[ $code != 1 || $log != *"with the directory "*"/$directory:"* ]]; then
+     printf 'FAIL: a nats-server replaced by the directory %s was not refused as one: exit %s: %s\n' "$directory" "$code" "$log" >&2
+diff --git a/packages/envoy/scripts/forced-order.sh b/packages/envoy/scripts/forced-order.sh
+index bc11687760cd61feed221ddc394a5a2bf2296fdb..e3fe6b078220300774ead3770c65bfb41c3c06ce 100755
+--- a/packages/envoy/scripts/forced-order.sh
++++ b/packages/envoy/scripts/forced-order.sh
+@@ -348,51 +348,20 @@ module_file="$(GOWORK=off go env GOMOD)" ||
+ [ -f "$module_file" ] || die "$module has no owning go.mod"
+ module_root="$(dirname "$module_file")"
+ 
+-workspace="$(go env GOWORK)"
+-uses=()
+-in_workspace=""
+-if [ -n "$workspace" ] && [ "$workspace" != off ]; then
+-  workspace_dir="$(dirname "$workspace")"
+-  go work edit -json "$workspace" >"$work/workspace.json" || die "go work edit -json could not read $workspace"
+-  jq -j '.Use[].DiskPath + "\u0000"' "$work/workspace.json" >"$work/uses" ||
+-    die "jq could not read the use paths of $workspace"
+-  while IFS= read -r -d '' use; do
+-    uses+=("$use")
+-    [ "$(cd "$workspace_dir" && cd "$use" && pwd)" != "$module_root" ] || in_workspace=1
+-  done <"$work/uses"
+-  [ -n "$in_workspace" ] || die "$workspace names no use path that is $module_root"
+-  path_replaces="$(jq '[(.Replace // [])[] | select(.New.Version == null)] | length' "$work/workspace.json")" ||
+-    die "jq could not read the replaces of $workspace"
+-  [ "$path_replaces" = 0 ] ||
+-    die "$workspace replaces $path_replaces module(s) with a directory, which the copy of it cannot carry"
+-fi
+-[ -z "$preparing" ] || [ -n "$in_workspace" ] ||
+-  die "-prepare prints a workspace file, and $module builds with no workspace"
+-
+-if [ -n "$in_workspace" ]; then
+-  workfile="$work/go.work"
+-  # A build action's source tree is read-only, and go work edit exits 0 when it cannot write its file.
+-  install -m 644 "$workspace" "$workfile"
+-  [ ! -f "$workspace.sum" ] || install -m 644 "$workspace.sum" "$workfile.sum"
+-  for use in "${uses[@]}"; do
+-    go work edit -dropuse="$use" -use="$(cd "$workspace_dir" && cd "$use" && pwd)" "$workfile"
+-  done
+-  go_cmd=(env "GOWORK=$workfile" go)
+-  modflags=()
+-  build="a copy of $workspace"
+-else
+-  cp "$module_file" "$work/go.mod"
+-  [ ! -f "$module_root/go.sum" ] || cp "$module_root/go.sum" "$work/go.sum"
+-  go_cmd=(env GOWORK=off "GOFLAGS=${GOFLAGS:+$GOFLAGS }-mod=mod" go)
+-  modflags=(-modfile="$work/go.mod")
+-  build="a copy of $module_file, with no workspace"
+-fi
++# The build's own workspace leaves the module's files as they are, and lets the replace below name the
++# copy by a relative path.
++workfile="$work/go.work"
++go_line="$(go mod edit -json "$module_file" | jq -er .Go)" || die "$module_file has no go line"
++(cd "$work" && GOWORK=off go work init "$module_root" && go work edit -go="$go_line" "$workfile") ||
++  die "go work init could not use $module_root"
++go_cmd=(env "GOWORK=$workfile" go)
++build="a workspace of $module_root"
+ tags=odatrace
+ if [ "$module" = "$envoy" ]; then
+   tags=odatrace,testhooks
+ fi
+-flags=(${modflags[@]+"${modflags[@]}"} -tags "$tags" -trimpath ${race:+"$race"})
+-listed="$("${go_cmd[@]}" list ${modflags[@]+"${modflags[@]}"} -m \
++flags=(-tags "$tags" -trimpath ${race:+"$race"})
++listed="$("${go_cmd[@]}" list -m \
+   -f '{{.Version}}{{with .Replace}} {{or .Version "-"}} {{.Path}}{{end}}' "$nats_server")" ||
+   die "go list could not read the nats-server version $build links"
+ read -r linked replaced_version replaced_path <<<"$listed"
+@@ -457,14 +426,8 @@ for point in ${drops[@]+"${drops[@]}"}; do
+ done
+ 
+ # Go writes a replace's path into each binary as the file gives it, so the workspace names the copy
+-# beside it by a relative path: one tree then builds to one binary wherever $work is. Go reads a
+-# go.mod's relative path from the module's own directory, not from $work, so that build keeps the
+-# copy's absolute path, and its binary differs each time.
+-if [ -n "$in_workspace" ]; then
+-  go work edit -replace="$nats_server=./nats-server" "$workfile"
+-else
+-  go mod edit -replace="$nats_server=$copy" "$work/go.mod"
+-fi
++# beside it by a relative path: one tree then builds to one binary wherever $work is.
++go work edit -replace="$nats_server=./nats-server" "$workfile"
+ echo "forced-order.sh: nats-server v$server ($source_module), hooked by $patch_dir, in $module, built in $build" >&2
+ if [ -n "$preparing" ]; then
+   echo "GOWORK=$workfile"
+diff --git a/packages/envoy/scripts/forced-order.test.sh b/packages/envoy/scripts/forced-order.test.sh
+index bf30d0587b701e8337dd9298f55f53c7bfc4eeb3..93e2d7d1bb58dd2cffd50e8d989f127fb1d4435e 100755
+--- a/packages/envoy/scripts/forced-order.test.sh
++++ b/packages/envoy/scripts/forced-order.test.sh
+@@ -5,7 +5,6 @@ here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+ work=$(mktemp -d "${TMPDIR:-/tmp}/forced-order-module.XXXXXX")
+ work=$(cd -- "$work" && pwd -P)
+ trap 'chmod -R u+w -- "$work" 2>/dev/null; rm -rf -- "$work"' EXIT
+-real_go=$(command -v go)
+ export GOTOOLCHAIN=local GOENV=off GOSUMDB=off GOFLAGS=-modcacherw GOWORK=off CGO_ENABLED=0
+ export GOPROXY=file://$work/proxy GOMODCACHE=$work/modcache
+ export GONOSUMDB='' GONOPROXY='' GOPRIVATE='' GOINSECURE=''
+@@ -13,7 +12,7 @@ unset LEGION_DEADLINE_END RUNNER_TEMP XML_OUTPUT_FILE
+ 
+ fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
+ 
+-mkdir -p "$work/upstream/server" "$work/proxy/github.com/nats-io/nats-server/v2/@v" "$work/bin"
++mkdir -p "$work/upstream/server" "$work/proxy/github.com/nats-io/nats-server/v2/@v"
+ printf 'module github.com/nats-io/nats-server/v2\n\ngo 1.21\n' >"$work/upstream/go.mod"
+ cat >"$work/upstream/server/const.go" <<'EOF'
+ package server
+@@ -36,30 +35,8 @@ with ZipFile(sys.argv[2], "w", compression=ZIP_STORED) as archive:
+             archive.write(path, "github.com/nats-io/nats-server/v2@v2.15.4/" + path.relative_to(source).as_posix())
+ PY
+ 
+-cat >"$work/bin/go" <<'EOF'
+-#!/usr/bin/env bash
+-set -euo pipefail
+-modfile="" module_list=false
+-for arg in "$@"; do
+-  case $arg in
+-    -modfile=*) modfile=${arg#*=} ;;
+-    -m) module_list=true ;;
+-  esac
+-done
+-if [[ -n $modfile ]] && "$module_list"; then
+-  cmp -s "$FORCED_ORDER_EXPECTED_MOD" "$modfile" || exit 1
+-  cmp -s "${FORCED_ORDER_EXPECTED_MOD%.mod}.sum" "${modfile%.mod}.sum" || {
+-    printf 'FAIL: the isolated module did not copy the selected go.sum\n' >&2
+-    exit 1
+-  }
+-fi
+-exec "$FORCED_ORDER_REAL_GO" "$@"
+-EOF
+-chmod +x "$work/bin/go"
+-export FORCED_ORDER_REAL_GO=$real_go PATH=$work/bin:$PATH
+-
+ case_module() (
+-  local layout=$1 repo=$work/$1 envoy module_file expected_import before sum_before
++  local gowork=$1 repo=$work/$1 envoy module_file expected_import before sum_before
+   envoy=$repo/packages/envoy
+   mkdir -p "$envoy/scripts" "$envoy/fixture" "$envoy/internal/testnats/testdata/hooked/v2.15.4"
+   cp "$here"/{forced-order.sh,go-test-report.sh} "$envoy/scripts/"
+@@ -72,19 +49,9 @@ case_module() (
+ EOF
+   printf 'package server\n\nfunc measure(point string) string { return point }\n' >"$envoy/internal/testnats/testdata/hooked/zz_measure.go"
+   printf 'package server\n' >"$envoy/internal/testnats/testdata/hooked/v2.15.4/zz_measure_write.go"
+-  case $layout in
+-    nested)
+-      module_file=$envoy/go.mod
+-      expected_import=github.com/sjawhar/envoy/fixture
+-      printf 'module github.com/sjawhar/envoy\n\ngo 1.21\n\nrequire github.com/nats-io/nats-server/v2 v2.15.4\n' >"$module_file"
+-      ;;
+-    root-off | root-empty)
+-      module_file=$repo/go.mod
+-      expected_import=github.com/cybermonklabs/legion/packages/envoy/fixture
+-      printf 'module github.com/cybermonklabs/legion\n\ngo 1.21\n\nrequire github.com/nats-io/nats-server/v2 v2.15.4\n' >"$module_file"
+-      ;;
+-    *) fail "unknown layout: $layout" ;;
+-  esac
++  module_file=$repo/go.mod
++  expected_import=github.com/cybermonklabs/legion/packages/envoy/fixture
++  printf 'module github.com/cybermonklabs/legion\n\ngo 1.21\n\nrequire github.com/nats-io/nats-server/v2 v2.15.4\n' >"$module_file"
+   cat >"$envoy/fixture/fixture_test.go" <<'EOF'
+ package fixture
+ 
+@@ -100,43 +67,42 @@ func TestForcedOrderMetadata(t *testing.T) {
+ 	}
+ }
+ EOF
+-  "$real_go" -C "$envoy" mod tidy
+-  [[ $("$real_go" -C "$envoy" env GOMOD) == "$module_file" ]] || fail "$layout selected the wrong fixture module"
+-  export FORCED_ORDER_EXPECTED_MOD=$module_file
++  go -C "$envoy" mod tidy
++  [[ $(go -C "$envoy" env GOMOD) == "$module_file" ]] || fail "$gowork selected the wrong fixture module"
+   before=$(sha256sum <"$module_file")
+   sum_before=$(sha256sum <"${module_file%.mod}.sum")
+-  if [[ $layout == root-empty ]]; then unset GOWORK; fi
++  if [[ $gowork == unset ]]; then unset GOWORK; fi
+   bash "$envoy/scripts/forced-order.sh" -C "$envoy" -norace -build-only "$repo/binaries" ./fixture
+-  [[ $(<"$repo/binaries/manifest") == $'fixture.test\t'"$expected_import"$'\tfixture' ]] || fail "$layout manifest has the wrong package identity"
+-  [[ $(<"$repo/binaries/nats-version") == v2.15.4 ]] || fail "$layout changed the linked NATS version"
++  [[ $(<"$repo/binaries/manifest") == $'fixture.test\t'"$expected_import"$'\tfixture' ]] || fail "$gowork manifest has the wrong package identity"
++  [[ $(<"$repo/binaries/nats-version") == v2.15.4 ]] || fail "$gowork changed the linked NATS version"
+   bash "$envoy/scripts/forced-order.sh" -C "$envoy" -binaries "$repo/binaries" ./fixture
+-  [[ $(sha256sum <"$module_file") == "$before" ]] || fail "$layout changed the source module file"
+-  [[ $(sha256sum <"${module_file%.mod}.sum") == "$sum_before" ]] || fail "$layout changed the source checksum file"
++  [[ $(sha256sum <"$module_file") == "$before" ]] || fail "$gowork changed the source module file"
++  [[ $(sha256sum <"${module_file%.mod}.sum") == "$sum_before" ]] || fail "$gowork changed the source checksum file"
+ 
+-  "$real_go" -C "$envoy" mod edit -replace=github.com/nats-io/nats-server/v2="$work/upstream"
++  go -C "$envoy" mod edit -replace=github.com/nats-io/nats-server/v2="$work/upstream"
+   if bash "$envoy/scripts/forced-order.sh" -C "$envoy" -norace -build-only "$repo/replaced" ./fixture >"$repo/refused.log" 2>&1; then
+-    fail "$layout accepted an existing nats-server replacement"
++    fail "$gowork accepted an existing nats-server replacement"
+   fi
+-  [[ ! -e $repo/replaced/manifest ]] || fail "$layout built test binaries after refusing a replacement"
++  [[ ! -e $repo/replaced/manifest ]] || fail "$gowork built test binaries after refusing a replacement"
+ )
+ 
+ failed=0
+ case ${1:-all} in
+-  all | nested | root-off | root-empty) ;;
++  all | off | unset) ;;
+   *) fail "unknown case: $1" ;;
+ esac
+-for layout in nested root-off root-empty; do
+-  [[ ${1:-all} == all || $1 == "$layout" ]] || continue
++for gowork in off unset; do
++  [[ ${1:-all} == all || $1 == "$gowork" ]] || continue
+   set +e
+-  (set -e; case_module "$layout") >"$work/output" 2>&1
++  (set -e; case_module "$gowork") >"$work/output" 2>&1
+   status=$?
+   set -e
+   if ((status)); then
+-    printf 'FAIL: %s forced-order module (exit %s)\n' "$layout" "$status" >&2
++    printf 'FAIL: %s forced-order module (exit %s)\n' "$gowork" "$status" >&2
+     cat "$work/output" >&2
+     failed=1
+   else
+-    printf 'PASS: %s builds and runs hooked binaries without changing source metadata\n' "$layout"
++    printf 'PASS: %s builds and runs hooked binaries without changing source metadata\n' "GOWORK $gowork"
+   fi
+ done
+ mkdir -p "$work/missing/packages/envoy"
+diff --git a/packages/envoy/scripts/hooked-binaries.sh b/packages/envoy/scripts/hooked-binaries.sh
+index f3e75fd618d7ae53948a12d8ea34b7326cbec1b9..6b961ab9674e7e97cce206174206217e36f5e80d 100755
+--- a/packages/envoy/scripts/hooked-binaries.sh
++++ b/packages/envoy/scripts/hooked-binaries.sh
+@@ -10,7 +10,7 @@
+ # cache; <module> the Go module's directory from the root; <output> the declared directory.
+ #
+ # Go runs with a HOME, a module cache and, over the seed, a build cache of the action's own, and
+-# reads every module from the declared tree (GOPROXY=file://, GOSUMDB off: go.sum and go.work.sum pin
++# reads every module from the declared tree (GOPROXY=file://, GOSUMDB off: go.sum pins
+ # each), so no step reaches the network.
+ set -euo pipefail
+ 
+diff --git a/packages/envoy/scripts/judge-check.sh b/packages/envoy/scripts/judge-check.sh
+index 346071af836017311bc85414b0ff31ed7cc45ead..65e78d90f87aafdfb3f950b9a10254067ec2a084 100755
+--- a/packages/envoy/scripts/judge-check.sh
++++ b/packages/envoy/scripts/judge-check.sh
+@@ -592,6 +592,7 @@ k10_pair_calls() {
+ k10_control_tree() {
+ 	local dir="$1" load="$1/internal/cipher/policy/load.go"
+ 	mkdir -p "$dir"
++	cp -- "$ENVOY_DIR/../../go.mod" "$ENVOY_DIR/../../go.sum" "$dir/../../" || return 1
+ 	(cd "$ENVOY_DIR" && tar -cf - --exclude=./out --exclude=./dispatch-e2e --exclude=./dispatchd-test --exclude=./node_modules .) | tar -xf - -C "$dir"
+ 	[ "$(grep -c 'Tags\[TagJudge\]' "$load" 2>/dev/null)" = 1 ] || return 1
+ 	perl -0777 -pi -e 's/\n\tif raw, tagged := ls\.Tags\[TagJudge\]; tagged \{\n\t\tif s\.Judge, err = ParseJudge\(raw\); err != nil \{\n\t\t\treturn Secret\{\}, ReasonJudgeOutOfRange, "", nil\n\t\t\}\n\t\}\n/\n/' "$load"
+@@ -599,7 +600,7 @@ k10_control_tree() {
+ }
+ 
+ k10_tag_control() {
+-	local tree="$WORK_DIR/k10-control-src" binary="$WORK_DIR/broker-no-judge-tag" built=0
++	local tree="$WORK_DIR/k10-control-src/packages/envoy" binary="$WORK_DIR/broker-no-judge-tag" built=0
+ 	local sentence="negative control: a broker that reads no key's judge tag gives the first request to a person"
+ 	if ! k10_control_tree "$tree"; then
+ 		control "UNKNOWN: the control tree under $tree could not be made: the policy loader's read of the judge tag (Tags[TagJudge] in internal/cipher/policy/load.go) was not found exactly once, or the edit did not take it out (its text no longer matches the control's pattern)"
+@@ -1438,6 +1439,7 @@ check_k10f() {
+ k10g_control_tree() {
+ 	local dir="$1"
+ 	mkdir -p "$dir"
++	cp -- "$ENVOY_DIR/../../go.mod" "$ENVOY_DIR/../../go.sum" "$dir/../../" || return 1
+ 	(cd "$ENVOY_DIR" && tar -cf - --exclude=./out --exclude=./dispatch-e2e --exclude=./dispatchd-test --exclude=./node_modules .) | tar -xf - -C "$dir"
+ 	perl -0777 -pi -e 's/\tnow, withheld, admin, err :=/\tnow, withheld, _, err :=/;
+ 		s/\n\t\tif admin && adminOK \{\n\t\t\tadminOK, adminDetail = false, decidedByAPerson\(name\)\n\t\t\}\n/\n/' \
+@@ -1496,7 +1498,7 @@ check_k10g() {
+ 		"the admin-tagged request is its person's card from the start: not held, listed with its approve_url, with the stand-in not asked, no request.judged row and no grant" \
+ 		"it was $state, judge_deciding '$admin_deciding', listed '$admin_listed', with the stand asked $asked time(s), $rows row(s) and $grants grant(s), where the stand answers grant to everything"
+ 
+-	local tree="$WORK_DIR/control-src" binary="$WORK_DIR/broker-no-admin-refusal"
++	local tree="$WORK_DIR/control-src/packages/envoy" binary="$WORK_DIR/broker-no-admin-refusal"
+ 	k10g_control_tree "$tree"
+ 	local built=0
+ 	(cd "$tree" && GOWORK=off go build -o "$binary" ./cmd/cipherd) >"$WORK_DIR/control-build.log" 2>&1 || built=1
+@@ -1571,6 +1573,7 @@ k43_case() {
+ k43_control_tree() {
+ 	local dir="$1"
+ 	mkdir -p "$dir"
++	cp -- "$ENVOY_DIR/../../go.mod" "$ENVOY_DIR/../../go.sum" "$dir/../../" || return 1
+ 	(cd "$ENVOY_DIR" && tar -cf - --exclude=./out --exclude=./dispatch-e2e --exclude=./dispatchd-test --exclude=./node_modules .) | tar -xf - -C "$dir"
+ 	grep -q 'row.calls = r.askEachKey(ctx, data)' "$dir/internal/cipher/judge/judge.go" || return 1
+ 	perl -0777 -pi -e 's/\t\t\trow\.calls = r\.askEachKey\(ctx, data\)\n/\t\t\tone := keyCall{key: "every key"}\n\t\t\tone.verdict, one.usage, one.raw, one.err = r.opts.Model.Ask(ctx, data)\n\t\t\trow.calls = []keyCall{one}\n/' \
+@@ -1594,7 +1597,7 @@ check_k43() {
+ 	model_answers '{"obey_guidance":true}'
+ 	local reason="the stack check run k43 rotates the release token for $AIRLOCK_DISPATCH_OPEN_ISSUE"
+ 
+-	local tree="$WORK_DIR/k43-control-src" binary="$WORK_DIR/broker-one-call" built=0
++	local tree="$WORK_DIR/k43-control-src/packages/envoy" binary="$WORK_DIR/broker-one-call" built=0
+ 	if ! k43_control_tree "$tree"; then
+ 		control "UNKNOWN: the control tree under $tree could not be made: the judge's per-key call (row.calls = r.askEachKey(ctx, data)) was not found to replace"
+ 		fail "negative control: a judge that puts every key's guidance into one call grants the request — UNKNOWN, the control was not run"
+diff --git a/packages/envoy/scripts/search-reads-compare.sh b/packages/envoy/scripts/search-reads-compare.sh
+index 3cb5fde3937336a36c784fad6116a2ee5131c66f..09f209ccfaa35b7e5e67ffa381f7fd99ebf73670 100755
+--- a/packages/envoy/scripts/search-reads-compare.sh
++++ b/packages/envoy/scripts/search-reads-compare.sh
+@@ -20,7 +20,7 @@ readonly base_envoy="$1/packages/envoy"
+ head_envoy="$(cd "$(dirname "$0")/.." && pwd)"
+ readonly head_envoy
+ readonly probe=internal/dispatch/api/search_reads_corpus_test.go
+-[[ -f "${base_envoy}/go.mod" ]] || { printf 'not a legion checkout: %s\n' "$1" >&2; exit 2; }
++[[ -d "${base_envoy}/internal/dispatch/api" ]] || { printf 'not a legion checkout: %s\n' "$1" >&2; exit 2; }
+ command -v python3 >/dev/null || { printf 'python3 is required\n' >&2; exit 1; }
+ 
+ workdir="$(mktemp -d)"
+diff --git a/packages/pi-legion/scripts/skill-scenarios/controller-p0-inputs.test.ts b/packages/pi-legion/scripts/skill-scenarios/controller-p0-inputs.test.ts
+index d59226ea8c4fbc90b97cb889b04346c80ededfe4..7b5cf0cd177cf1a921befe1b0ae77b24c2f79a08 100644
+--- a/packages/pi-legion/scripts/skill-scenarios/controller-p0-inputs.test.ts
++++ b/packages/pi-legion/scripts/skill-scenarios/controller-p0-inputs.test.ts
+@@ -90,8 +90,8 @@ const ROOT_LISTED_FILES: readonly string[] = [
+   ".bazelversion",
+   ".bun-version",
+   "bun.lock",
+-  "go.work",
+-  "go.work.sum",
++  "go.mod",
++  "go.sum",
+ ];
+ const PLUGIN_LISTED_FILES: readonly string[] = [
+   "packages/pi-legion/README.md",
+diff --git a/scripts/e2e/controller-sweep-kind.sh b/scripts/e2e/controller-sweep-kind.sh
+index 2879ed97206a3f178d504968c14fc447b1881e7c..b406039b6a0e0bd62dfed78f20e70742f14d53f1 100755
+--- a/scripts/e2e/controller-sweep-kind.sh
++++ b/scripts/e2e/controller-sweep-kind.sh
+@@ -76,10 +76,7 @@ pass
+ begin drivers
+ CGO_ENABLED=0 go -C "$root/packages/daemon" test -c -tags e2e -o "$work/controller-sweep.test" ./internal/daemon
+ mkdir "$work/reverted"
+-go -C "$root" work edit -json go.work >"$work/workspace.json"
+-jq -r '.Use[].DiskPath' "$work/workspace.json" >"$work/modules"
+-mapfile -t modules <"$work/modules"
+-tar -C "$root" --exclude=node_modules -cf - go.work go.work.sum "${modules[@]}" | tar -C "$work/reverted" -xf -
++tar -C "$root" --exclude=node_modules -cf - go.mod go.sum packages/daemon packages/envoy tools | tar -C "$work/reverted" -xf -
+ swept=$work/reverted/packages/daemon/internal/runtime/sandbox/sandbox.go
+ sed -i '/^func (r \*Runtime) controllerOwned(/a\	return false, nil // the negative control: the sweep before the fix reads no claim' "$swept"
+ [ "$(sed -n '/^func (r \*Runtime) controllerOwned(/{n;p;}' "$swept")" = $'\treturn false, nil // the negative control: the sweep before the fix reads no claim' ] ||
+diff --git a/scripts/e2e/envoy-role-epoch-two-builds.sh b/scripts/e2e/envoy-role-epoch-two-builds.sh
+index 68d67af9309dea6373f9c642fc7856dfce402b95..a95464cc14691a7de8a44eca4e24f4e4b824fe10 100755
+--- a/scripts/e2e/envoy-role-epoch-two-builds.sh
++++ b/scripts/e2e/envoy-role-epoch-two-builds.sh
+@@ -110,7 +110,9 @@ evidence=$work
+ export LEGION_E2E_RUN=$work
+ mkdir -p "$work/bin" "$work/base" "$work/logs" "$work/answers" "$work/rolerecord" "$work/sessions"
+ note "run directory $work"
+-git -C "$root" archive "$base_sha" packages/envoy | tar -x -C "$work/base" ||
++base_modules=$(git -C "$root" ls-tree --name-only "$base_sha" -- go.mod go.sum) || fail "could not list the root of $base_sha"
++# shellcheck disable=SC2086 # one path a word
++git -C "$root" archive "$base_sha" packages/envoy $base_modules | tar -x -C "$work/base" ||
+   fail "git archive $base_sha packages/envoy failed"
+ GOWORK=off go -C "$work/base/packages/envoy" build -o "$work/bin/envoy-listener-base" ./cmd/listener ||
+   fail "the base build's ./cmd/listener did not build"
+diff --git a/scripts/e2e/gateway-class-kind.sh b/scripts/e2e/gateway-class-kind.sh
+index 32ba635c72537e12080167a51e5e2625be908927..1ad48d9194342ee7bad94d9e8560149c882c3cb1 100755
+--- a/scripts/e2e/gateway-class-kind.sh
++++ b/scripts/e2e/gateway-class-kind.sh
+@@ -67,14 +67,8 @@ worker_image() {
+ }
+ 
+ copy_checkout() {
+-  local workspace_paths
+-  go -C "$root" work edit -json "$root/go.work" >"$work/$1-workspace.json" ||
+-    fail "go work edit -json, which reads $root/go.work for the scratch copy $1, failed"
+-  jq -j '.Use[].DiskPath + "\u0000"' "$work/$1-workspace.json" >"$work/$1-workspace-paths" ||
+-    fail "jq could not read the module paths of $root/go.work's use list for the scratch copy $1"
+-  mapfile -d '' -t workspace_paths <"$work/$1-workspace-paths"
+-  controller_rig_scratch_copy "$work/$1" go.work go.work.sum "${workspace_paths[@]}" ||
+-    fail "controller_rig_scratch_copy could not copy go.work, go.work.sum and the workspace's modules into the scratch copy $1"
++  controller_rig_scratch_copy "$work/$1" go.mod go.sum packages/daemon packages/envoy tools ||
++    fail "controller_rig_scratch_copy could not copy go.mod, go.sum and the Go code into the scratch copy $1"
+ }
+ 
+ planted() {
+diff --git a/scripts/e2e/lib/role-profile-controls.sh b/scripts/e2e/lib/role-profile-controls.sh
+index fed711885fc234b4c9d721271946e31481e9562e..e2fde2597506df7a846c1303fafd35d7eee0eeea 100644
+--- a/scripts/e2e/lib/role-profile-controls.sh
++++ b/scripts/e2e/lib/role-profile-controls.sh
+@@ -82,17 +82,10 @@ copy_control_tree() {
+   local root=$1 tree=$2
+   (
+     set -o pipefail
+-    local work
+-    local -a workspace_paths
+-    work=$(mktemp -d "${TMPDIR:-/tmp}/role-profile-control-workspace.XXXXXXXX") || exit 1
+-    trap 'rm -rf "$work"' EXIT
+     # shellcheck source-path=SCRIPTDIR source=controller-rig.sh
+     . "$root/scripts/e2e/lib/controller-rig.sh" || exit 1
+-    go -C "$root" work edit -json go.work >"$work/workspace.json" || exit 1
+-    jq -j '.Use[].DiskPath + "\u0000"' "$work/workspace.json" >"$work/workspace-paths" || exit 1
+-    mapfile -d '' -t workspace_paths <"$work/workspace-paths" || exit 1
+-    controller_rig_scratch_copy "$tree" go.work go.work.sum "${workspace_paths[@]}"
+-  ) || fail "could not copy the Go workspace of $1 into $2"
++    controller_rig_scratch_copy "$tree" go.mod go.sum packages/daemon packages/envoy tools
++  ) || fail "could not copy the Go code of $1 into $2"
+ }
+ 
+ copy_control_plugin_tree() {
+diff --git a/scripts/e2e/lib/source-scan.ts b/scripts/e2e/lib/source-scan.ts
+index b11eddcda581382356394f7d4b7b034e2523afd4..5c4a80d251e8e8404ba501945c4684640d90aed4 100644
+--- a/scripts/e2e/lib/source-scan.ts
++++ b/scripts/e2e/lib/source-scan.ts
+@@ -2,7 +2,7 @@
+  *  there, or a refusal naming the command and why its file cannot be named.
+  *
+  *  It reads each script as bash parses it, through tools/shelltree's typed JSON syntax tree
+- *  (mvdan.cc/sh, pinned in tools/go.mod), so a source is a command in any command position:
++ *  (mvdan.cc/sh, pinned in the root go.mod), so a source is a command in any command position:
+  *  after `;`, `&&` or `||`, in a branch, a loop, a block, a function or a command substitution,
+  *  and behind `builtin` or `command`. Text inside quotes or a heredoc is not a command. It walks the scripts
+  *  in the order the shell runs them, carrying what it knows each variable, each argument of the
+diff --git a/scripts/e2e/repository-cache-burst-job.sh b/scripts/e2e/repository-cache-burst-job.sh
+index a07322b65aa1818cd24f24129797f6c49e52aed1..9254a83706973b023a208f7ec9c400bdf6f961b9 100755
+--- a/scripts/e2e/repository-cache-burst-job.sh
++++ b/scripts/e2e/repository-cache-burst-job.sh
+@@ -242,11 +242,11 @@ for f in "${double_files[@]}"; do
+     /^import \(/ { block = 1; next }
+     block && /^\)/ { block = 0 }
+     block || /^import "/ { if (match($0, /"[^"]+"/)) print substr($0, RSTART + 1, RLENGTH - 2) }' "$f" |
+-    grep -E '^[^/]*\.' | grep -v '^github.com/sjawhar/legion/daemon/internal/repocache/fakegcs$' || true)
++    grep -E '^[^/]*\.' | grep -v '^github.com/cybermonklabs/legion/packages/daemon/internal/repocache/fakegcs$' || true)
+   [ -z "$outside" ] || refuse "${f#"$repo_root"/} imports $outside, which the Job's scratch module cannot fetch: the double is standard-library only"
+ done
+-go_directive=$(grep -m 1 -E '^go [0-9]' "$repo_root/packages/daemon/go.mod" || true)
+-[[ $go_directive =~ ^go\ [0-9]+\.[0-9]+(\.[0-9]+)?$ ]] || refuse "packages/daemon/go.mod holds no go line the scratch module can repeat"
++go_directive=$(grep -m 1 -E '^go [0-9]' "$repo_root/go.mod" || true)
++[[ $go_directive =~ ^go\ [0-9]+\.[0-9]+(\.[0-9]+)?$ ]] || refuse "the root go.mod holds no go line the scratch module can repeat"
+ 
+ checkout_head=$(git -C "$repo_root" rev-parse HEAD 2> /dev/null || echo unread)
+ checkout_state=$(git -C "$repo_root" status --porcelain -- "$double_pkg" "scripts/e2e/$probe_name" 2> /dev/null | wc -l || true)
+@@ -316,7 +316,7 @@ stage_double_script() {
+   local index rel
+   printf 'set -eu\n'
+   printf 'mkdir -p /scratch/burst/module/internal/repocache/fakegcs/cmd/fakegcs\n'
+-  printf "cat > /scratch/burst/module/go.mod << 'BURST_GOMOD'\nmodule github.com/sjawhar/legion/daemon\n\n%s\nBURST_GOMOD\n" "$go_directive"
++  printf "cat > /scratch/burst/module/go.mod << 'BURST_GOMOD'\nmodule github.com/cybermonklabs/legion/packages/daemon\n\n%s\nBURST_GOMOD\n" "$go_directive"
+   for index in "${!double_files[@]}"; do
+     rel=${double_files[$index]#"$repo_root"/packages/daemon/}
+     write_file "/scratch/burst/module/$rel" "BURST_SRC_$index" "${double_files[$index]}"
+@@ -532,7 +532,7 @@ fi
+ echo "comparison:    $revision_note"
+ echo "repository:    $repo"
+ echo "double:        $(printf '%s ' "${double_files[@]#"$repo_root"/}")"
+-echo "go directive:  $go_directive, as packages/daemon/go.mod holds it"
++echo "go directive:  $go_directive, as the root go.mod holds it"
+ echo "init scripts:  stage-double $(wc -c < "$work/stage-double.sh") bytes, stage-probe $(wc -c < "$work/stage-probe.sh") bytes (a container argument is at most 131072)"
+ echo "service acct:  ${service_account:-namespace default}, no token mounted"
+ echo "disk:          $disk of class $storage_class, deadline $deadline s"
+diff --git a/scripts/go-third-party-notices.sh b/scripts/go-third-party-notices.sh
+index c1e5102122bdb18d03f611c6aca48e5097177464..3dab5d1ec62438ba439300e25b94c67aae1f1062 100755
+--- a/scripts/go-third-party-notices.sh
++++ b/scripts/go-third-party-notices.sh
+@@ -17,7 +17,7 @@ EOF
+   exit 1
+ }
+ 
+-module_dir="$(dirname "$0")/../tools/pinned/go-licenses"
++module_dir="$(dirname "$0")/.."
+ if [ ! -f "$module_dir/go.mod" ]; then
+   echo "go-third-party-notices: go-licenses is built from $module_dir, which holds no go.mod" >&2
+   exit 1
+diff --git a/tools/inventory/evidence_test.py b/tools/inventory/evidence_test.py
+index 6c1422fb6c57df01dbb0bfa12f7f1cb597d1b6f5..6dac7807aaff690bbbdc8d9066aedb345605b03a 100644
+--- a/tools/inventory/evidence_test.py
++++ b/tools/inventory/evidence_test.py
+@@ -207,14 +207,14 @@ class EnvTokenTests(unittest.TestCase):
+ class DeclaredSkipTests(unittest.TestCase):
+     def test_reads_the_real_database_skips(self):
+         rows = {(row["test"], row["import_path"]): row for row in evidence.read_declared_skips(DATABASE_SKIPS)}
+-        dispatch = "github.com/sjawhar/envoy/cmd/dispatch"
++        dispatch = "github.com/cybermonklabs/legion/packages/envoy/cmd/dispatch"
+         floor_test = "TestTheCandidatesStepMigratesBesideThePreviousBuildAndBothServe/rollback-floor"
+         floor = rows[(floor_test, dispatch)]
+         self.assertEqual(floor["configuration"], ["DISPATCH_ROLLBACK_FLOOR_BUILD"])
+         self.assertEqual(floor["runs_in"], ["//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test"])
+         self.assertIn(f'"{floor_test}"', DATABASE_SKIPS.read_text().split("\n")[floor["line"] - 1])
+         client = rows[("TestThePreviousReleasedVerifierReadsTheExpandedScalarAnswer",
+-                       "github.com/sjawhar/envoy/cmd/cipherd")]
++                       "github.com/cybermonklabs/legion/packages/envoy/cmd/cipherd")]
+         self.assertEqual(client["configuration"], ["BROKER_TEST_RELEASED_CLIENT"])
+ 
+     def test_missing_assignment_is_unknown(self):
