@@ -252,8 +252,8 @@ func leadsBelow(root, path string) bool {
 }
 
 // knowsPlace says whether these looks show that a test can know where the project is. The record names what it read there by the
-// path from the root, and in another checkout that is another file. Nobody can tell what a started program or a raw call did
-// with a whole path, so those count without one.
+// path from the root, and in another checkout that is another file. Nobody can tell where the whole path of a raw call led, or
+// whether a started program used one, so those always count.
 func knowsPlace(root string, looks []marks.Seen) bool {
 	return slices.ContainsFunc(looks, func(one marks.Seen) bool {
 		switch one[0] {
