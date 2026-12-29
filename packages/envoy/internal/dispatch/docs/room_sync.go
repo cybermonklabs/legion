@@ -31,6 +31,8 @@ const (
 	documentAnswerChannel    = "dispatch_doc_answer"
 )
 
+const awarenessOutageRenewal = 15 * time.Second
+
 const (
 	ListenerApplicationPrefix       = store.ListenerApplicationPrefix
 	roomSyncSenderApplicationPrefix = store.RoomSyncSenderApplicationPrefix
@@ -193,10 +195,20 @@ func (r *roomSync) watchRoomBus(ctx context.Context) {
 	bus := r.service.roomBus
 	changed := bus.ConnectionChanged()
 	for {
+		var renewal <-chan time.Time
+		stop := func() bool { return true }
+		if changed != nil && !bus.Connected() {
+			timer := r.service.clock.NewTimer(awarenessOutageRenewal)
+			renewal, stop = timer.C(), timer.Stop
+		}
 		select {
 		case <-ctx.Done():
-			return
 		case <-changed:
+		case <-renewal:
+		}
+		stop()
+		if ctx.Err() != nil {
+			return
 		}
 		changed = bus.ConnectionChanged()
 		r.service.roomBusConnectionChanged()

@@ -955,3 +955,147 @@ func TestUnnumberedAwarenessCanReturnAfterTheRecordBoundFrees(t *testing.T) {
 			held, state.Clock, relay.hearsRemote(room))
 	}
 }
+
+type switchedTransport struct {
+	roombus.Transport
+	mu       sync.Mutex
+	up       bool
+	changed  chan struct{}
+	watching chan struct{}
+}
+
+func (s *switchedTransport) Connected() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.up
+}
+
+func (s *switchedTransport) ConnectionChanged() <-chan struct{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.watching != nil {
+		close(s.watching)
+		s.watching = nil
+	}
+	return s.changed
+}
+
+func (s *switchedTransport) setConnected(up bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	close(s.changed)
+	s.up, s.changed = up, make(chan struct{})
+}
+
+type outageRelayHost struct {
+	hearingRelayHost
+	*switchedTransport
+	readers atomic.Bool
+	sent    chan string
+}
+
+const outageRoom = "00000000-0000-0000-0000-000000000008"
+
+func (h *outageRelayHost) roomBusDown() bool { return !h.Connected() }
+
+func (h *outageRelayHost) roomsWithReaders() []string {
+	if h.readers.Load() {
+		return []string{outageRoom}
+	}
+	return nil
+}
+
+func (h *outageRelayHost) notifyAwareness(_ context.Context, _ string, payloads ...string) error {
+	for _, payload := range payloads {
+		h.sent <- payload
+	}
+	return nil
+}
+
+func TestAnOutageMarkIsRenewedEvery15SecondsOfTheOutage(t *testing.T) {
+	t.Parallel()
+	for _, startsDown := range []bool{false, true} {
+		t.Run(fmt.Sprintf("the bus is down at the start: %t", startsDown), func(t *testing.T) {
+			t.Parallel()
+			now := clocktest.New(time.Unix(1_800_000_000, 0))
+			host := &outageRelayHost{
+				hearingRelayHost:  hearingRelayHost{clock: now},
+				switchedTransport: &switchedTransport{Transport: roombus.None(), up: !startsDown, changed: make(chan struct{}), watching: make(chan struct{})},
+				sent:              make(chan string, 16),
+			}
+			host.readers.Store(true)
+			relay := newAwarenessRelay(host)
+			watcher := newRoomSync(&Service{
+				clock: now, roomBus: roombus.New(host.switchedTransport, "cut-off-process", roombus.Options{}), awarenessRelay: relay,
+			})
+			ctx, stop := context.WithCancel(context.Background())
+			stopped := make(chan struct{})
+			watching := host.watching
+			go func() {
+				defer close(stopped)
+				watcher.watchRoomBus(ctx)
+			}()
+			testcleanup.Add(t, func() {
+				stop()
+				<-stopped
+				_ = relay.Close()
+			})
+			testwait.Receive(t, "the watcher to read the bus's connection state", watching)
+			requireQuery := func(outage bool, when string) {
+				t.Helper()
+				payload := testwait.Receive(t, "the process's query "+when, host.sent)
+				if message, mark := readAwarenessPayload(t, payload); !message.Query || message.Room != outageRoom || mark.Outage != outage {
+					t.Fatalf("%s, the process sent %s, want a query for the room with the outage mark %t", when, payload, outage)
+				}
+			}
+			requireNone := func(when string) {
+				t.Helper()
+				testwait.Eventually(t, "the process to end its queries "+when, func() bool { return relay.busChanges.Load() == 0 })
+				if len(host.sent) != 0 {
+					t.Fatalf("%s, the process sent %s, want nothing", when, <-host.sent)
+				}
+			}
+			renew := func() {
+				t.Helper()
+				due := now.Now().Add(15 * time.Second)
+				now.AwaitArmedAt(t, "the outage's next renewal", due)
+				now.Advance(15 * time.Second)
+				now.AwaitArmedAt(t, "the outage's following renewal", due.Add(15*time.Second))
+			}
+
+			if !startsDown {
+				if armed := now.Armed(); len(armed) != 0 {
+					t.Fatalf("with its bus up, the process armed timers at %v", armed)
+				}
+				host.setConnected(false)
+				requireQuery(true, "as its bus went down")
+			}
+			for range 4 {
+				renew()
+				requireQuery(true, "at a renewal")
+				requireNone("after a renewal's query")
+			}
+			host.readers.Store(false)
+			renew()
+			requireNone("at a renewal with no reader")
+			host.readers.Store(true)
+			renew()
+			requireQuery(true, "at a renewal once a reader is back")
+
+			host.setConnected(true)
+			requireQuery(false, "as its bus came back")
+			testwait.Eventually(t, "the renewals to end with the outage", func() bool { return len(now.Armed()) == 0 })
+			now.Advance(time.Minute)
+			requireNone("a minute after its bus came back")
+
+			host.setConnected(false)
+			requireQuery(true, "at the next outage")
+			now.AwaitArmedAt(t, "the next outage's first renewal", now.Now().Add(15*time.Second))
+			stop()
+			testwait.Receive(t, "the watch of the bus to end", stopped)
+			if armed := now.Armed(); len(armed) != 0 {
+				t.Fatalf("the ended watch left timers armed at %v", armed)
+			}
+		})
+	}
+}
