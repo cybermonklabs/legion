@@ -122,6 +122,7 @@ export function PressButton(all: PressButtonProps) {
     square,
     type = "button",
     onClick,
+    onKeyDown,
     "aria-describedby": describedBy,
     title,
     children,
@@ -151,6 +152,10 @@ export function PressButton(all: PressButtonProps) {
             return;
           }
           onClick?.(event);
+        }}
+        onKeyDown={(event) => {
+          onKeyDown?.(event);
+          if (event.repeat && event.key === "Enter") event.preventDefault();
         }}
         title={tooltips ? (reason?.words ?? title) : undefined}
         type={type}
