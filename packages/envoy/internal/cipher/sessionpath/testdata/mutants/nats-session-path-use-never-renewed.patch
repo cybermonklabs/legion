@@ -11,4 +11,4 @@
 +			kept, err = s.note(ctx, l.Session, stored, l.Holder, programs, l.Actor, false)
  		} else {
  			if path == "" {
- 				path, link = l.firstPath(), newLink()
+ 				path, link = l.firstPath(), logindb.NewID()

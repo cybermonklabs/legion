@@ -225,7 +225,8 @@ type ChangeRequest struct {
 // LoginLasts is the longest life of a session's login at the hub, from the hub's request on.
 const LoginLasts = 10 * time.Minute
 
-const reserveAfterALogin = 2 * time.Minute
+// ReserveAfterALogin is how much longer than a login can last what was decided for it is kept.
+const ReserveAfterALogin = 2 * time.Minute
 
 var fromPathLastsBuild string
 
@@ -233,7 +234,7 @@ var fromPathLasts = spanAfterAChange(fromPathLastsBuild)
 
 func spanAfterAChange(build string) time.Duration {
 	if build == "" {
-		return LoginLasts + reserveAfterALogin
+		return LoginLasts + ReserveAfterALogin
 	}
 	span, err := time.ParseDuration(build)
 	if err != nil || span <= 0 {

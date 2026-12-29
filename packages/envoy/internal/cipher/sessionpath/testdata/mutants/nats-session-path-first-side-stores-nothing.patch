@@ -10,7 +10,7 @@
  			return Standing{Path: StoredNone, Place: now.place(), Problem: TryAgain}, nil
  		case path == "":
  			path = Legacy
--			kept, err = s.storeFirst(ctx, l, path, newLink(), l.programs())
+-			kept, err = s.storeFirst(ctx, l, path, logindb.NewID(), l.programs())
  		case path == Legacy:
  			kept, err = s.note(ctx, l.Session, now.row, "", nil, false, true)
  		}
