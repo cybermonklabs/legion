@@ -516,49 +516,32 @@ func TestAKeyedCloseWhoseSettlementIsHeldOnTheIssuesOwnerLockEndsAtItsRunsBound(
 	}
 }
 
-type closeCommitHold struct {
-	docs.API
-	joins     atomic.Int32
-	committed chan struct{}
-	release   chan struct{}
-}
-
-func (h *closeCommitHold) Join(ctx context.Context, tx pgx.Tx) (context.Context, *docs.Ledger) {
-	if h.joins.Add(1) == 2 {
-		close(h.committed)
-		<-h.release
-	}
-	return h.API.Join(ctx, tx)
-}
-
 func TestAKeyedCloseWhoseSweepIsHeldOnTheIssuesOwnerLockEndsAtItsRunsBound(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(fakeClockEpoch)
-	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{clock: fake, settle: pastTheRun})
+	sweep := &statementHook{request: "the close", sql: "select closed_at is not null from issues where key = $1"}
+	handler, database, deps := newTestServer(t, testServerOptions{clock: fake, settle: pastTheRun, tracer: sweep})
 	issue := createInteractionIssue(t, handler, "TEST", "Swept while its row is held", "Context\n")
 	settleDocumentNow(t, deps.Docs.(*docs.Service), database, issue.PrimaryArtifactID)
 	ctx := context.Background()
-	hold := &closeCommitHold{API: deps.Docs, committed: make(chan struct{}), release: make(chan struct{})}
-	served.deps.Docs = hold
-	releaseHold := sync.OnceFunc(func() { close(hold.release) })
-	testcleanup.Add(t, releaseHold)
+	held := make(chan pgx.Tx, 1)
+	sweep.before = sync.OnceFunc(func() {
+		holder, err := database.Pool.Begin(ctx)
+		if err == nil {
+			err = store.LockOwner(ctx, holder, store.IssueOwner(issue.Key))
+		}
+		if err != nil {
+			t.Errorf("hold the issue's owner lock before the sweep: %v", err)
+		}
+		held <- holder
+	})
 
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
-		answered <- keyedRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{"status": "done"}, "alice", "close-swept")
+		answered <- keyedRequest(t, sweep.on(handler), http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{"status": "done"}, "alice", "close-swept")
 	}()
-	testwait.Receive(t, "the close to commit", hold.committed)
-	holder, err := database.Pool.Begin(ctx)
-	if err != nil {
-		releaseHold()
-		t.Fatalf("begin the holder's transaction: %v", err)
-	}
+	holder := testwait.Receive(t, "the close to commit and its sweep to begin", held)
 	defer func() { _ = holder.Rollback(ctx) }()
-	if err := store.LockOwner(ctx, holder, store.IssueOwner(issue.Key)); err != nil {
-		releaseHold()
-		t.Fatalf("hold the issue's owner lock: %v", err)
-	}
-	releaseHold()
 	waitForDatabaseLocks(t, holder, 1)
 	bound := fakeClockEpoch.Add(contracts.IdempotencyRunLimit)
 	fake.AwaitArmedAt(t, "the close's run bound", bound)
