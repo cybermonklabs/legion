@@ -12,11 +12,12 @@ import { type Conversation, sameConversation } from "./conversation-model";
 import { HandoffTurn } from "./HandoffTurn";
 import { HeldUntilNear } from "./held-until-near";
 import { useDrawnCount } from "./use-drawn-count";
+import type { PhoneThread } from "./usePhoneThread";
 
 export interface ConversationActions {
   readonly commentAction: (id: string, kind: CommentAction) => void;
   readonly openPhoneThread: (rootId: string) => void;
-  readonly phoneReply: (target: ReplyTarget) => boolean;
+  readonly phoneReply: PhoneThread["beginReply"];
   readonly pin: (id: string) => void;
   readonly reply: (target: ReplyTarget) => boolean;
   readonly retryCommentAction: () => void;

@@ -88,8 +88,8 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import * as postBody from "../refs/PostBody";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { userPreferenceStorageKey } from "../shell/userPreference";
-import { seedUnread } from "../threads/replies-fixture";
 import { useSelectionBarKeys } from "../threads/quote-reply";
+import { seedUnread } from "../threads/replies-fixture";
 import { SelectedWordsBar } from "../threads/SelectedWordsBar";
 import { writesOf } from "../writes/write-store";
 import { ConversationTab } from "./ConversationTab";
@@ -2275,128 +2275,147 @@ test.each([
   ["q", DESKTOP_WIDTH, true],
   ["Quote reply", PHONE_WIDTH, true],
   ["q", PHONE_WIDTH, true],
+  ["q across reply", DESKTOP_WIDTH, false],
+  ["q across reply", PHONE_WIDTH, true],
 ] as const)(
   "%s to the second reply in an agent's thread at width %s with deleted root %s names that reply and goes to the thread's agent in the newest mode",
   async (action, width, deletedRoot) => {
-  const user = userEvent.setup();
-  const restoreViewport = stubViewport(width);
-  const target = "session:planner-session";
-  const delivered = (delivery: string, created_at: string) => [
-    {
-      attempt: 1,
-      created_at,
-      delivery,
-      session_id: "planner-session",
-      state: "sent",
-      target,
-    } as never,
-  ];
-  const stub = stubLists({
-    comments: [
-      comment("comment-a", {
-        body: "Run the checks.",
-        created_at: "2026-09-20T00:00:00Z",
-        deliveries: delivered("steer", "2026-09-20T00:00:00Z"),
-        addressed_to: target,
-        ...(deletedRoot
-          ? { deleted_at: "2026-09-20T03:00:00Z", deleted_by: alice }
-          : {}),
-        mentions: [{ delivery: "steer", session_id: "planner-session", target }],
-      }),
-      comment("comment-b", {
-        body: "The slow ones too.",
-        created_at: "2026-09-20T01:00:00Z",
-        deliveries: delivered("btw", "2026-09-20T01:00:00Z"),
-        reply_to: "comment-a",
-      }),
-      comment("comment-c", {
-        author: { id: "planner-session", kind: "session" },
-        body: "All of them?",
-        created_at: "2026-09-20T02:00:00Z",
-        reply_to: "comment-a",
-      }),
-    ],
-  });
-  const createComment = spyOn(api, "createComment").mockReturnValue(new Promise(() => {}));
-  const view = render(
-    <>
-      {tab({ "CORE-1": issueState() }, true, newQueryClient())}
-      <QuoteSelectionControls />
-    </>
-  );
-  try {
-    const turn = await screen.findByTestId("margin-comment-comment-a");
-    await user.click(
-      within(turn.closest("[data-turn]") as HTMLElement).getByRole("button", {
-        name: "Expand thread",
-      })
-    );
-    const scope =
-      width === PHONE_WIDTH ? await screen.findByRole("dialog", { name: "Thread" }) : turn;
-    let words = await within(scope).findByText("All of them?");
-    const reply = words.closest<HTMLElement>("[data-reply]");
-    if (reply === null) throw new Error("expected the agent's reply in the card");
-    act(() => within(reply).getByRole("button", { name: "Reply" }).focus());
-    if (action === "Reply") {
-      await user.click(within(reply).getByRole("button", { name: "Reply" }));
-    } else if (action === "q to root") {
-      await user.click(within(reply).getByRole("button", { name: "Reply" }));
-      words = within(scope).getByText("Run the checks.");
-      act(() => within(reply).getByRole("button", { name: "Reply" }).focus());
-    }
-    if (action !== "Reply") {
-      const range = document.createRange();
-      range.selectNodeContents(words);
-      act(() => {
-        const selection = window.getSelection();
-        selection?.removeAllRanges();
-        selection?.addRange(range);
-        document.dispatchEvent(new Event("selectionchange"));
-      });
-      if (action !== "Quote reply") await user.keyboard("q");
-      else
-        await user.click(
-          await screen.findByRole("button", { name: /^Quote reply/ }, { timeout: 2000 })
-        );
-    }
-    const composer =
-      width === PHONE_WIDTH
-        ? within(scope).getByRole("form", { name: "Comment composer" })
-        : dockedComposer();
-    const field = within(composer).getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
-    await waitFor(
-      () =>
-        expect(field.value).toBe(
-          action === "Reply"
-            ? ""
-            : action === "q to root"
-              ? "> Run the checks.\n\n"
-              : "> All of them?\n\n"
-        ),
-      { timeout: 2000 }
-    );
-    await user.click(field);
-    await user.paste("Yes.");
-    await user.click(within(composer).getByRole("button", { name: "Send" }));
-    await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
-    expect(createComment.mock.calls[0]?.[1]).toEqual({
-      body:
-        action === "Reply"
-          ? "Yes."
-          : action === "q to root"
-            ? "> Run the checks.\n\nYes."
-            : "> All of them?\n\nYes.",
-      delivery: "btw",
-      mentions: [{ target }],
-      reply_to: action === "q to root" ? "comment-a" : "comment-c",
+    const user = userEvent.setup();
+    const restoreViewport = stubViewport(width);
+    const target = "session:planner-session";
+    const delivered = (delivery: string, created_at: string) => [
+      {
+        attempt: 1,
+        created_at,
+        delivery,
+        session_id: "planner-session",
+        state: "sent",
+        target,
+      } as never,
+    ];
+    const stub = stubLists({
+      comments: [
+        comment("comment-a", {
+          body: "Run the checks.",
+          created_at: "2026-09-20T00:00:00Z",
+          deliveries: delivered("steer", "2026-09-20T00:00:00Z"),
+          addressed_to: target,
+          ...(deletedRoot ? { deleted_at: "2026-09-20T03:00:00Z", deleted_by: alice } : {}),
+          mentions: [{ delivery: "steer", session_id: "planner-session", target }],
+        }),
+        comment("comment-b", {
+          body: "The slow ones too.",
+          created_at: "2026-09-20T01:00:00Z",
+          deliveries: delivered("btw", "2026-09-20T01:00:00Z"),
+          reply_to: "comment-a",
+        }),
+        comment("comment-c", {
+          author: { id: "planner-session", kind: "session" },
+          body: "All of them?",
+          created_at: "2026-09-20T02:00:00Z",
+          reply_to: "comment-a",
+          ...(action === "q across reply"
+            ? {
+                reply_block: {
+                  block_id: "b1",
+                  node: "comment/comment-b#b1",
+                  ref: "dispatch://CORE-1/comment/comment-b#b-b1",
+                  removed: false,
+                  text: "The slow ones too.",
+                },
+              }
+            : {}),
+        }),
+      ],
     });
-  } finally {
-    view.unmount();
-    createComment.mockRestore();
-    stub.restore();
-    restoreViewport();
-    window.getSelection()?.removeAllRanges();
-  }
+    const createComment = spyOn(api, "createComment").mockReturnValue(new Promise(() => {}));
+    const view = render(
+      <>
+        {tab({ "CORE-1": issueState() }, true, newQueryClient())}
+        <QuoteSelectionControls />
+      </>
+    );
+    try {
+      const turn = await screen.findByTestId("margin-comment-comment-a");
+      await user.click(
+        within(turn.closest("[data-turn]") as HTMLElement).getByRole("button", {
+          name: "Expand thread",
+        })
+      );
+      const scope =
+        width === PHONE_WIDTH ? await screen.findByRole("dialog", { name: "Thread" }) : turn;
+      let words = await within(scope).findByText("All of them?");
+      const reply = words.closest<HTMLElement>("[data-reply]");
+      if (reply === null) throw new Error("expected the agent's reply in the card");
+      act(() => within(reply).getByRole("button", { name: "Reply" }).focus());
+      if (action === "Reply") {
+        await user.click(within(reply).getByRole("button", { name: "Reply" }));
+      } else if (action === "q to root") {
+        await user.click(within(reply).getByRole("button", { name: "Reply" }));
+        words = within(scope).getByText("Run the checks.");
+        act(() => within(reply).getByRole("button", { name: "Reply" }).focus());
+      }
+      if (action !== "Reply") {
+        const range = document.createRange();
+        range.selectNodeContents(words);
+        if (action === "q across reply") {
+          const preview = await within(reply).findByText("— The slow ones too.");
+          range.setStartBefore(preview);
+        }
+        act(() => {
+          const selection = window.getSelection();
+          selection?.removeAllRanges();
+          selection?.addRange(range);
+          document.dispatchEvent(new Event("selectionchange"));
+        });
+        if (action !== "Quote reply") await user.keyboard("q");
+        else
+          await user.click(
+            await screen.findByRole("button", { name: /^Quote reply/ }, { timeout: 2000 })
+          );
+      }
+      const composer =
+        width === PHONE_WIDTH
+          ? within(scope).getByRole("form", { name: "Comment composer" })
+          : dockedComposer();
+      const field = within(composer).getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
+      await waitFor(
+        () =>
+          expect(field.value).toEqual(
+            action === "Reply"
+              ? ""
+              : action === "q to root"
+                ? "> Run the checks.\n\n"
+                : action === "q across reply"
+                  ? expect.stringContaining("> All of them?")
+                  : "> All of them?\n\n"
+          ),
+        { timeout: 2000 }
+      );
+      await user.click(field);
+      await user.paste("Yes.");
+      await user.click(within(composer).getByRole("button", { name: "Send" }));
+      await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
+      expect(createComment.mock.calls[0]?.[1]).toEqual({
+        body:
+          action === "Reply"
+            ? "Yes."
+            : action === "q to root"
+              ? "> Run the checks.\n\nYes."
+              : action === "q across reply"
+                ? expect.stringContaining("> All of them?\n\nYes.")
+                : "> All of them?\n\nYes.",
+        delivery: "btw",
+        mentions: [{ target }],
+        reply_to: action === "q to root" ? "comment-a" : "comment-c",
+      });
+    } finally {
+      view.unmount();
+      createComment.mockRestore();
+      stub.restore();
+      restoreViewport();
+      window.getSelection()?.removeAllRanges();
+    }
   }
 );
 
@@ -2864,12 +2883,13 @@ test.each(["Cancel reply", "Escape in the field", "Discard draft after a stopped
 );
 
 test.each([
-  ["comment-c", false],
-  ["comment-a", false],
-  ["comment-c", true],
+  ["comment-c", false, false],
+  ["comment-a", false, false],
+  ["comment-c", true, false],
+  ["comment-c", true, true],
 ] as const)(
-  "on a phone, closing a composer opened from %s returns focus to that post's Reply with a kept draft %s",
-  async (postId, kept) => {
+  "on a phone, closing a composer opened from %s returns focus to that post's Reply with a kept draft %s and a refused quote %s",
+  async (postId, kept, refusedQuote) => {
     const user = userEvent.setup();
     const queryClient = newQueryClient();
     const createComment = spyOn(api, "createComment").mockReturnValue(new Promise(() => {}));
@@ -2909,17 +2929,36 @@ test.each([
         }),
       ],
     });
-    const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
+    const view = render(
+      <>
+        {tab({ "CORE-1": issueState() }, true, queryClient)}
+        {refusedQuote ? <QuoteSelectionControls /> : null}
+      </>
+    );
     try {
       await screen.findByText("Run the checks.");
       await user.click(screen.getByRole("button", { name: "Expand thread" }));
       const dialog = await screen.findByRole("dialog", { name: "Thread" });
       await within(dialog).findByText("All of them?");
-      const opener = dialog.querySelector<HTMLButtonElement>(
-        `[data-comment-reply="${postId}"]`
-      );
+      const opener = dialog.querySelector<HTMLButtonElement>(`[data-comment-reply="${postId}"]`);
       if (opener === null) throw new Error(`expected ${postId}'s Reply button`);
       await user.click(opener);
+      if (refusedQuote) {
+        const words = within(dialog).getByText("Run the checks.");
+        act(() => opener.focus());
+        const range = document.createRange();
+        range.selectNodeContents(words);
+        act(() => {
+          const selection = window.getSelection();
+          selection?.removeAllRanges();
+          selection?.addRange(range);
+          document.dispatchEvent(new Event("selectionchange"));
+        });
+        await user.keyboard("q");
+        expect(
+          within(dialog).getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" }).value
+        ).toBe("A reply kept for the first reply");
+      }
       const field = await closeThreadComposer(user, dialog, kept ? "Discard draft" : null);
       await waitFor(() => expect(field.isConnected).toBe(false));
       await afterFrameAndTasks();
@@ -2929,6 +2968,7 @@ test.each([
       stub.restore();
       createComment.mockRestore();
       restoreViewport();
+      window.getSelection()?.removeAllRanges();
     }
   }
 );
