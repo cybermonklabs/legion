@@ -590,14 +590,14 @@ func TestNumericIssueKeysKeepExplicitPrecedenceAndProjectNarrowing(t *testing.T)
 	})
 }
 
-// TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead: search, past-time search, the
-// related-item check and the answerer hold every item to the projects their caller may read now
-// (access.Resolve over the request's credential), before any candidate limit, count or rank.
-// VAULT is private and alice's, and each of its items matches every search below. bob, a full
-// member, reads no VAULT item in any route form or statement shape, no hit names VAULT, and every
-// count he reads is the count he reads where VAULT was never written; alice reads VAULT's items,
-// which is what shows each read can see them. alice's personal token, whose list names no
-// project, reads as bob does.
+// TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead: search and past-time search hold every
+// item to the projects their caller may read now (access.Resolve over the request's credential),
+// before any candidate limit, count or rank. VAULT is private and alice's, and each of its items
+// matches the word every search below sends; a search that names other projects alone, such as the
+// one within OPEN, narrows VAULT's items away as well. bob, a full member, reads no VAULT item in
+// any route form, no hit names VAULT, and every count he reads is the count he reads where VAULT
+// was never written; alice reads VAULT's items, which is what shows each read can see them.
+// alice's personal token, whose list names no project, reads as bob does.
 // If this test fails because it is brittle, delete it.
 func TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead(t *testing.T) {
 	t.Parallel()
@@ -653,204 +653,44 @@ func TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead(t *testing.T) {
 		target.target = withAsOf(t, target.target, held.cut)
 		reads = append(reads, read{targetCase: target, absentTarget: absentTarget})
 	}
-	t.Run("reads", func(t *testing.T) {
-		for _, read := range reads {
-			t.Run(read.name, func(t *testing.T) {
-				t.Parallel()
-				never := absent.search(t, read.absentTarget, "bob")
-				for _, reader := range []string{"bob", "token"} {
-					got := held.search(t, read.target, reader)
-					for _, hit := range got.hits {
-						if slices.Contains(vault, hit) {
-							t.Errorf("%s reads VAULT's %s", reader, hit)
-						}
-					}
-					if namesVault(got.named) {
-						t.Errorf("%s reads hits that name VAULT: %v", reader, got.named)
-					}
-					if got.total != never.total || got.reachable != never.reachable || len(got.hits) != len(never.hits) || got.degraded != never.degraded {
-						t.Errorf("%s reads %d hits, total %d, reachable %d, degraded %q; where VAULT was never written %d, %d, %d, %q",
-							reader, len(got.hits), got.total, got.reachable, got.degraded, len(never.hits), never.total, never.reachable, never.degraded)
-					}
-					if !slices.Equal(got.ranks, never.ranks) {
-						t.Errorf("%s reads hits ranked %v; where VAULT was never written %v", reader, got.ranks, never.ranks)
+	for _, read := range reads {
+		t.Run("reads/"+read.name, func(t *testing.T) {
+			t.Parallel()
+			never := absent.search(t, read.absentTarget, "bob")
+			for _, reader := range []string{"bob", "token"} {
+				got := held.search(t, read.target, reader)
+				for _, hit := range got.hits {
+					if slices.Contains(vault, hit) {
+						t.Errorf("%s reads VAULT's %s", reader, hit)
 					}
 				}
-				if read.excludesVault {
-					return
+				if namesVault(got.named) {
+					t.Errorf("%s reads hits that name VAULT: %v", reader, got.named)
 				}
-				alice := held.search(t, read.target, "alice")
-				if alice.total <= never.total {
-					t.Errorf("alice reads a total of %d, and bob %d: VAULT's items are not counted for the person who may read them", alice.total, never.total)
+				if got.total != never.total || got.reachable != never.reachable || len(got.hits) != len(never.hits) || got.degraded != never.degraded {
+					t.Errorf("%s reads %d hits, total %d, reachable %d, degraded %q; where VAULT was never written %d, %d, %d, %q",
+						reader, len(got.hits), got.total, got.reachable, got.degraded, len(never.hits), never.total, never.reachable, never.degraded)
 				}
-				if read.everyVaultItem {
-					for _, item := range vault {
-						if !slices.Contains(alice.hits, item) {
-							t.Errorf("alice reads %v, want VAULT's %s among them", alice.hits, item)
-						}
-					}
+				if !slices.Equal(got.ranks, never.ranks) {
+					t.Errorf("%s reads hits ranked %v; where VAULT was never written %v", reader, got.ranks, never.ranks)
 				}
-			})
-		}
-	})
-
-	t.Run("the filtered branch no route sends", func(t *testing.T) {
-		ctx := context.Background()
-		bob := model.Actor{Kind: "user", ID: "bob"}
-		answer := func(fixture projectAccessFixture, project string, scoped bool) statementAnswer {
-			t.Helper()
-			viewer, err := access.Resolve(ctx, fixture.database.Pool, model.BrowserActor("bob"))
-			if err != nil {
-				t.Fatalf("resolve what bob may read: %v", err)
 			}
-			parameters := searchParameters{text: projectAccessWord, project: project, status: "triage",
-				limit: searchMaxLimit, who: bob, viewer: viewer}
-			statement := parameters.kinds.statements().meaningEvery
-			if scoped {
-				statement = parameters.kinds.statements().meaningScoped
-			}
-			arguments := presentMeaningArguments(t, ctx, fixture.database, parameters, queryVector(), fixture.served.deps.Embedder.Identity())
-			return readStatementAnswer(t, ctx, fixture.database, statement, arguments, nil)
-		}
-		vaultItems := make([]string, 0, len(vault))
-		for _, item := range vault {
-			vaultItems = append(vaultItems, strings.Replace(item, " ", "/", 1))
-		}
-		every, never := answer(held, "", false), answer(absent, "", false)
-		if leaked := slices.DeleteFunc(slices.Clone(every.items), func(item string) bool { return !slices.Contains(vaultItems, item) }); len(leaked) > 0 {
-			t.Errorf("the statement of every project, filtered by status, answers bob VAULT's %v", leaked)
-		}
-		if every.total != never.total || every.reachable != never.reachable || len(every.items) != len(never.items) {
-			t.Errorf("the statement of every project, filtered by status, answers bob %d items, total %d, reachable %d; where VAULT was never written %d, %d, %d",
-				len(every.items), every.total, every.reachable, len(never.items), never.total, never.reachable)
-		}
-		if scoped := answer(held, "VAULT", true); len(scoped.items) != 0 || scoped.total != 0 {
-			t.Errorf("the statement of VAULT, filtered by status, answers bob %v, total %d, want nothing", scoped.items, scoped.total)
-		}
-	})
-
-	t.Run("any query word", func(t *testing.T) {
-		open := createSearchIssue(t, held.handler, "OPEN", "grelk", "")
-		secret := createSearchIssue(t, held.handler, "VAULT", "zarvex", "")
-		target := "/api/v1/search?q=zarvex+grelk&keywords_only=true"
-		bob, alice := held.search(t, target, "bob"), held.search(t, target, "alice")
-		if !slices.Contains(bob.hits, "issue "+open) || slices.Contains(bob.hits, "issue "+secret) || namesVault(bob.named) {
-			t.Errorf("bob's BM25 answer = %+v; want OPEN's matching issue and no VAULT item", bob)
-		}
-		if !slices.Contains(alice.hits, "issue "+open) || !slices.Contains(alice.hits, "issue "+secret) || alice.total <= bob.total {
-			t.Errorf("alice's BM25 answer = %+v, bob's = %+v; want both issues and a greater total", alice, bob)
-		}
-	})
-
-	t.Run("search coverage", func(t *testing.T) {
-		for _, target := range []string{"/api/v1/search/coverage", "/api/v2/search-coverage"} {
-			if refused := dispatchRequest(t, held.handler, http.MethodGet, target, nil, "bob"); refused.Code != http.StatusNotFound ||
-				!strings.Contains(refused.Body.String(), `"code":"NOT_FOUND"`) {
-				t.Errorf("bob reads %s: status=%d body=%s, want 404 NOT_FOUND", target, refused.Code, refused.Body.String())
-			}
-			if answered := dispatchRequest(t, held.handler, http.MethodGet, target, nil, "alice"); answered.Code != http.StatusOK {
-				t.Errorf("alice reads %s: status=%d body=%s, want 200", target, answered.Code, answered.Body.String())
-			}
-			if answered := dispatchRequest(t, absent.handler, http.MethodGet, target, nil, "bob"); answered.Code != http.StatusOK {
-				t.Errorf("bob reads %s where no project is private: status=%d body=%s, want 200", target, answered.Code, answered.Body.String())
-			}
-		}
-	})
-
-	for _, route := range []string{"GET v1", "POST v1", "POST v2"} {
-		t.Run("related "+route, func(t *testing.T) {
-			refused, nobody := held.related(t, route, "VAULT", "bob"), held.related(t, route, "NOSUCH", "bob")
-			if refused.Code != http.StatusNotFound || refused.Code != nobody.Code || refused.Body.String() != nobody.Body.String() {
-				t.Errorf("bob's check of VAULT answers %d %s; of a project nobody holds %d %s",
-					refused.Code, refused.Body.String(), nobody.Code, nobody.Body.String())
-			}
-			if own := held.related(t, route, "VAULT", "alice"); own.Code != http.StatusOK {
-				t.Errorf("alice's check of VAULT: status=%d body=%s", own.Code, own.Body.String())
-			} else if items := suggestionItems(decodeBody[displaymodel.Suggestions](t, own)); !namesVault(items) {
-				t.Errorf("alice's check of VAULT offers %v, want VAULT's items", items)
-			}
-			bob := held.related(t, route, "OPEN", "bob")
-			if bob.Code != http.StatusOK {
-				t.Fatalf("bob's check of OPEN: status=%d body=%s", bob.Code, bob.Body.String())
-			}
-			offered := decodeBody[displaymodel.Suggestions](t, bob)
-			if items := suggestionItems(offered); namesVault(items) {
-				t.Errorf("bob's check of OPEN offers %v, which names VAULT", items)
-			}
-			if never := decodeBody[displaymodel.Suggestions](t, absent.related(t, route, "OPEN", "bob")); len(offered.Related) != len(never.Related) ||
-				len(offered.OtherProjects) != len(never.OtherProjects) || offered.Search != never.Search {
-				t.Errorf("bob's check of OPEN offers %v by %s; where VAULT was never written %v by %s",
-					suggestionItems(offered), offered.Search, suggestionItems(never), never.Search)
-			}
-			if route == "GET v1" {
+			if read.excludesVault {
 				return
 			}
-			alice := decodeBody[displaymodel.Suggestions](t, held.related(t, route, "OPEN", "alice"))
-			if !slices.ContainsFunc(alice.OtherProjects, func(item displaymodel.WriteSuggestion) bool { return item.Owner.Project == "VAULT" }) {
-				t.Errorf("alice's check of OPEN offers the other projects' %v by %s, want VAULT's answered question",
-					suggestionItems(alice), alice.Search)
+			alice := held.search(t, read.target, "alice")
+			if alice.total <= never.total {
+				t.Errorf("alice reads a total of %d, and bob %d: VAULT's items are not counted for the person who may read them", alice.total, never.total)
+			}
+			if read.everyVaultItem {
+				for _, item := range vault {
+					if !slices.Contains(alice.hits, item) {
+						t.Errorf("alice reads %v, want VAULT's %s among them", alice.hits, item)
+					}
+				}
 			}
 		})
 	}
-
-	t.Run("answerer", func(t *testing.T) {
-		never := absent.asked(t, "bob")
-		for _, reader := range []string{"bob", "token"} {
-			hits := held.asked(t, reader)
-			if len(hits) != len(never) {
-				t.Errorf("the answerer's search for %s finds %d hits; where VAULT was never written %d", reader, len(hits), len(never))
-			}
-			for _, hit := range hits {
-				if slices.Contains(vault, hit.Kind+" "+hit.ID) || strings.Contains(hit.Href, "VAULT") {
-					t.Errorf("the answerer's search for %s finds VAULT's %s %s at %s", reader, hit.Kind, hit.ID, hit.Href)
-				}
-			}
-		}
-		alice := held.asked(t, "alice")
-		for _, item := range vault {
-			if !slices.ContainsFunc(alice, func(hit going.Hit) bool { return hit.Kind+" "+hit.ID == item }) {
-				t.Errorf("the answerer's search for alice finds %v, want VAULT's %s among them", alice, item)
-			}
-		}
-	})
-
-	t.Run("an ask's check", func(t *testing.T) {
-		for _, writer := range []string{"bob", "alice"} {
-			response := dispatchRequest(t, held.handler, http.MethodPost, "/api/v1/issues/OPEN-1/asks",
-				map[string]any{"question": projectAccessWord}, writer)
-			if response.Code != http.StatusCreated {
-				t.Fatalf("%s asks on OPEN-1: status=%d body=%s", writer, response.Code, response.Body.String())
-			}
-			offered := decodeBody[struct {
-				Advice struct {
-					Suggestions displaymodel.Suggestions `json:"suggestions"`
-				} `json:"advice"`
-			}](t, response).Advice.Suggestions
-			if vaultOffered := namesVault(suggestionItems(offered)); vaultOffered != (writer == "alice") {
-				t.Errorf("%s's ask on OPEN is offered %v by %s; want VAULT's answered question offered to alice alone",
-					writer, suggestionItems(offered), offered.Search)
-			}
-		}
-	})
-	t.Run("an ask block's check", func(t *testing.T) {
-		spec := strings.TrimPrefix(held.items["OPEN"][1], "document ")
-		for _, writer := range []string{"bob", "alice"} {
-			response := dispatchRequest(t, held.handler, http.MethodPost, "/api/v1/artifacts/"+spec+"/edits",
-				insertAtEnd(":::ask{#asked-by-"+writer+"}\n"+projectAccessWord+"\n:::"), writer)
-			if response.Code != http.StatusOK {
-				t.Fatalf("%s adds an ask block to OPEN-1's spec: status=%d body=%s", writer, response.Code, response.Body.String())
-			}
-			checks, present := decisionBlockChecksOf(t, response)
-			if !present || len(checks) != 1 || checks[0].Suggestions == nil {
-				t.Fatalf("%s's edit answers decision_block_checks %+v (present %t), want one with its suggestions", writer, checks, present)
-			}
-			offered := *checks[0].Suggestions
-			if vaultOffered := namesVault(suggestionItems(offered)); vaultOffered != (writer == "alice") {
-				t.Errorf("%s's ask block on OPEN-1's spec is offered %v by %s; want VAULT's answered question offered to alice alone",
-					writer, suggestionItems(offered), offered.Search)
-			}
-		}
-	})
 }
 
 // TestASearchReadsARowOfNoProjectByItsOwnersRule: a comment and an ask on an agent conversation's

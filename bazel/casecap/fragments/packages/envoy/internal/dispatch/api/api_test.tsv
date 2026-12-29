@@ -3238,7 +3238,6 @@
 ["TestNoReadAnswersANodeTheActingPersonMayNotSee"]	300
 ["TestNoReadOfADeletedPostServesTheTreeOfItsOldText"]	300
 ["TestNoRootNamedCoversNothing"]	300
-["TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead"]	300
 ["TestNoTwoCommentListsShareAValidator"]	300
 ["TestNotConfiguredIsAnErrorFrameThenASnapshotOnceConfigured"]	300
 ["TestObjectBackedVersionIsNotEmptyMarkdown"]	300
