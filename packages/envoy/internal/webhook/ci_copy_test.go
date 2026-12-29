@@ -366,8 +366,11 @@ func TestCICopyRefreshesAZeroEpochBeforePublishing(t *testing.T) {
 		t.Fatalf("unavailable epoch wrote a record or did not read it: HTTP %d, reads %d", code, reads)
 	}
 	recoverCache = true
-	if code := send(); code != http.StatusOK || reads < 2 {
-		t.Fatalf("the later request did not recover a missed creation advisory: HTTP %d, reads %d", code, reads)
+	// This request reads the epoch twice: its cache holds 0, so it reads before the publish, and it
+	// reads again after the acknowledgement.
+	if code := send(); code != http.StatusOK || reads != 3 {
+		t.Fatalf("the later request did not recover a missed creation advisory: HTTP %d, reads %d; want 200 and 3 reads, one by the first request and two by this one",
+			code, reads)
 	}
 	receipts := rig.streamMessages(t, "ENVOY_CI_RECEIPTS")
 	if len(receipts) != 1 {
