@@ -256,7 +256,7 @@ readonly log_awk='
 
 # Bazel's successful writes enter the proxy's queue; the runner can exit once their uploads finish.
 pending_uploads() {
-  awk -v capture="${2:-}" "$log_awk"'
+  awk -v capture="${1:-}" "$log_awk"'
     # The blob a ByteStream resource name names: its one path segment of 64 hex digits.
     function blob(name,    part, n, i) {
       n = split(name, part, "/")
@@ -278,6 +278,7 @@ pending_uploads() {
     index($0, "GRPC AC PUT ") {
       split(after("GRPC AC PUT "), field, " ")
       if (field[2] == "OK" && hex64(field[1])) accepted["ac:" field[1]]++
+      else if (capture) ambiguous = 1
       next
     }
     index($0, "S3 UPLOAD ") {
@@ -285,6 +286,7 @@ pending_uploads() {
       key = object(field[2])
       if (key != "" && field[3] != "") {
         complete[key]++
+        if (capture && !ambiguous && key ~ /^ac:/ && action_upload_rows[$0]++) ambiguous = 1
         if (field[3] != "OK") failed++
       }
       next
@@ -298,10 +300,10 @@ pending_uploads() {
     index($0, "too many uploads queued") { dropped++ }
     END {
       for (key in accepted) if (accepted[key] > complete[key]) missing += accepted[key] - complete[key]
-      if (capture) print missing + 0, dropped + 0, failed + 0
+      if (capture) print missing + 0, dropped + 0, failed + 0, ambiguous + 0
       else print (missing > dropped ? missing - dropped : 0)
     }
-  ' "$1"
+  '
 }
 
 drain() {
@@ -316,7 +318,7 @@ drain() {
   read -r pid stamp < "$RUNNER_TEMP/bazel-remote.pid"
   deadline=$((SECONDS + 10#$seconds))
   while [ "$SECONDS" -lt "$deadline" ] && owned "$pid" "$stamp"; do
-    pending=$(pending_uploads "$log")
+    pending=$(pending_uploads < "$log")
     [ "$pending" -gt 0 ] || break
     sleep 0.2
   done
@@ -335,15 +337,17 @@ report() {
 
 capture() {
   require RUNNER_TEMP GITHUB_RUN_ID GITHUB_RUN_ATTEMPT GITHUB_JOB
-  local log="$RUNNER_TEMP/bazel-remote.log" output="$RUNNER_TEMP/bazel-bep" scope state pending dropped failed
+  local log="$RUNNER_TEMP/bazel-remote.log" output="$RUNNER_TEMP/bazel-bep" scope end state pending dropped failed ambiguous
   [ -r "$log" ] || return 0
   drain
-  state=$(pending_uploads "$log" capture)
-  read -r pending dropped failed <<< "$state"
+  end=$(stat -c '%s' -- "$log")
+  state=$(head -c "$end" -- "$log" | pending_uploads capture)
+  read -r pending dropped failed ambiguous <<< "$state"
   scope=$(cache_prefix)
   mkdir -p "$output"
   python3 "$(dirname "${BASH_SOURCE[0]}")/cache-access.py" "$log" "$output/cache-access.jsonl" \
-    "github:$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT:${1:-$GITHUB_JOB}" "${scope:-shared}" "$pending" "$dropped" "$failed"
+    "github:$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT:${1:-$GITHUB_JOB}" "${scope:-shared}" \
+    "$pending" "$dropped" "$failed" "$ambiguous" "$end"
 }
 
 verb=${1:-}

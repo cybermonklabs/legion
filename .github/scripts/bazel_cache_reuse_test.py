@@ -16,10 +16,12 @@ class CacheReuseTest(unittest.TestCase):
         self.command = [sys.executable, str(SCRIPT), "--day", "1970-01-01"]
 
     def trace(self, name, rows, *, run="github:1", job="1:ci", scope="shared", pending=0, dropped=0,
-              failed=0, truncated=False):
+              failed=0, truncated=False, ambiguous=False):
         path = Path(self.directory, name)
         header = {"format": 1, "run": run, "job": job, "scope": scope, "queue_pending": pending,
                   "dropped_uploads": dropped, "failed_uploads": failed, "truncated": truncated}
+        if ambiguous is not None:
+            header["action_upload_accounting_ambiguous"] = ambiguous
         path.write_text("".join(json.dumps(row) + "\n" for row in [header, *rows]))
         return path
 
@@ -144,6 +146,16 @@ class CacheReuseTest(unittest.TestCase):
         self.assertFalse(result["trace_inventory_complete_and_mature"])
         self.assertEqual(result["coverage"]["partial_files"], 1)
         self.assertEqual(result["decision"], "UNKNOWN")
+
+    def test_ambiguous_action_uploads_remain_diagnostic(self):
+        rows = [[1, "ac_put", A, None], [1, "ac_put", A, None]]
+        for ambiguous in (True, False, None):
+            with self.subTest(ambiguous=ambiguous):
+                trace = self.trace("action-cache", rows, ambiguous=ambiguous)
+                result = self.report(trace)
+                self.assertEqual(result["trace_inventory_complete_and_mature"], ambiguous is False)
+                self.assertEqual(result["cohort_ac_uploads"], 2)
+                self.assertEqual(result["decision"], "UNKNOWN")
 
     def test_expected_inventory_is_independent_of_trace_arrivals(self):
         writer = self.trace("writer", [[0, "size", A, 100], [1, "put", A, None]],

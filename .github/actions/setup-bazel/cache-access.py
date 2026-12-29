@@ -40,9 +40,8 @@ def event(message, scope):
     return None
 
 
-def capture(source, destination, run, job, scope, pending, dropped, failed):
+def capture(source, destination, run, job, scope, pending, dropped, failed, ambiguous, end):
     with source.open("rb") as log:
-        end = log.seek(0, 2)
         if not end:
             raise ValueError("the native cache access log is empty")
         log.seek(end - 1)
@@ -53,7 +52,8 @@ def capture(source, destination, run, job, scope, pending, dropped, failed):
             try:
                 print(json.dumps({"format": 1, "run": run, "job": job, "scope": scope,
                                   "queue_pending": pending, "dropped_uploads": dropped,
-                                  "failed_uploads": failed, "truncated": truncated}), file=output)
+                                  "failed_uploads": failed, "action_upload_accounting_ambiguous": ambiguous,
+                                  "truncated": truncated}), file=output)
                 previous = b""
                 while log.tell() < end:
                     row = log.readline(end - log.tell())
@@ -73,12 +73,14 @@ def capture(source, destination, run, job, scope, pending, dropped, failed):
 
 
 if __name__ == "__main__":
-    source, destination, run, job, scope, pending, dropped, failed = sys.argv[1:]
+    source, destination, run, job, scope, pending, dropped, failed, ambiguous, end = sys.argv[1:]
     if (not re.fullmatch(r"github:[1-9][0-9]*", run)
             or not re.fullmatch(r"[1-9][0-9]*:[A-Za-z0-9_-]+(?::[A-Za-z0-9_-]+)?", job)
-            or scope not in {"shared", "scratch"} or min(int(pending), int(dropped), int(failed)) < 0):
+            or scope not in {"shared", "scratch"} or ambiguous not in {"0", "1"}
+            or min(int(pending), int(dropped), int(failed), int(end)) < 0):
         raise SystemExit("invalid cache capture metadata")
     try:
-        capture(Path(source), Path(destination), run, job, scope, int(pending), int(dropped), int(failed))
+        capture(Path(source), Path(destination), run, job, scope, int(pending), int(dropped), int(failed),
+                ambiguous == "1", int(end))
     except (OSError, ValueError):
         raise SystemExit("could not sanitize the native cache access log") from None

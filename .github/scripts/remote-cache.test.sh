@@ -119,9 +119,19 @@ printf '2026/12/28 10:00:04 GRPC AC PUT %s OK\n' "$ac_hash" >> "$ac_log"
 printf '2026/12/28 10:00:05 S3 DOWNLOAD %s ac/cc/%s OK\n' "$LEGION_CACHE_R2_BUCKET" "$ac_hash" >> "$ac_log"
 RUNNER_TEMP="$ac_temp" bash "$cache" capture
 cp "$ac_temp/bazel-bep/cache-access.jsonl" "$work/ac-held.jsonl"
+cp "$ac_log" "$ac_temp/held.log"
 printf '2026/12/28 10:00:06 S3 UPLOAD %s ac/cc/%s OK\n' "$LEGION_CACHE_R2_BUCKET" "$ac_hash" >> "$ac_log"
 RUNNER_TEMP="$ac_temp" bash "$cache" capture
 cp "$ac_temp/bazel-bep/cache-access.jsonl" "$work/ac-complete.jsonl"
+cp "$ac_temp/held.log" "$ac_log"
+printf '2026/12/28 10:00:03 S3 UPLOAD %s ac/cc/%s OK\n' "$LEGION_CACHE_R2_BUCKET" "$ac_hash" >> "$ac_log"
+RUNNER_TEMP="$ac_temp" bash "$cache" capture
+cp "$ac_temp/bazel-bep/cache-access.jsonl" "$work/ac-identical.jsonl"
+printf '2026/12/28 10:00:01 GRPC AC PUT %s OK\n' "$ac_hash" > "$ac_log"
+printf '2026/12/28 10:00:02 GRPC AC PUT %s Failed to write inline output: unexpected EOF\n' "$ac_hash" >> "$ac_log"
+printf '2026/12/28 10:00:03 S3 UPLOAD %s ac/cc/%s OK\n' "$LEGION_CACHE_R2_BUCKET" "$ac_hash" >> "$ac_log"
+RUNNER_TEMP="$ac_temp" bash "$cache" capture
+cp "$ac_temp/bazel-bep/cache-access.jsonl" "$work/ac-rejected.jsonl"
 
 scratch="$work/scratch-proxy"
 mkdir "$scratch"
@@ -160,10 +170,14 @@ header, *events = map(json.loads, Path(work, "failed.jsonl").read_text().splitli
 assert header["failed_uploads"] == 1 and header["queue_pending"] == 0
 assert [op for _, op, _, _ in events].count("put") == 1
 
-for case, pending, uploads in (("download-only", 1, 0), ("held", 1, 1), ("complete", 0, 2)):
+for case, pending, uploads, ambiguous in (
+    ("download-only", 1, 0, False), ("held", 1, 1, False), ("complete", 0, 2, False),
+    ("identical", 0, 2, True), ("rejected", 0, 1, True),
+):
     header, *events = map(json.loads, Path(work, f"ac-{case}.jsonl").read_text().splitlines())
     assert header["queue_pending"] == pending, (case, header)
     assert header["failed_uploads"] == 0 and header["dropped_uploads"] == 0
+    assert header["action_upload_accounting_ambiguous"] is ambiguous, (case, header)
     assert [op for _, op, _, _ in events].count("ac_put") == uploads
 
 header, *events = map(json.loads, Path(work, "scratch.jsonl").read_text().splitlines())
