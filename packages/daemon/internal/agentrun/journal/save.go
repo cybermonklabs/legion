@@ -9,6 +9,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"syscall"
 	"time"
 
 	"github.com/sjawhar/envoy/launcherwire"
@@ -18,6 +19,7 @@ const (
 	version         = 1
 	fileName        = "state.json"
 	temporarySuffix = ".new"
+	lockName        = "lock"
 	messageLife     = 7 * 24 * time.Hour
 	confirmedEnds   = 1000
 )
@@ -78,7 +80,26 @@ func createPrivate(path string) (*os.File, error) {
 	return os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
 }
 
-func (j *Journal) load(dir string) error {
+func lock(path string, flock func(fd, how int) error) (*os.File, error) {
+	file, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	err = flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+	switch {
+	case err == nil:
+		return file, nil
+	case errors.Is(err, syscall.EWOULDBLOCK):
+		err = ErrInUse
+	case errors.Is(err, errors.ErrUnsupported), errors.Is(err, syscall.ENOLCK):
+		err = nil
+	default:
+		err = fmt.Errorf("lock %s: %w", path, err)
+	}
+	return nil, errors.Join(err, file.Close())
+}
+
+func (j *Journal) load(dir string, flock func(fd, how int) error) error {
 	err := os.Mkdir(dir, 0o700)
 	made := err == nil
 	if err != nil && !errors.Is(err, fs.ErrExist) {
@@ -91,6 +112,9 @@ func (j *Journal) load(dir string) error {
 		if err := j.syncDirectory(filepath.Dir(dir)); err != nil {
 			return err
 		}
+	}
+	if j.lock, err = lock(filepath.Join(dir, lockName), flock); err != nil {
+		return err
 	}
 	if err := os.Remove(j.path + temporarySuffix); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
@@ -110,6 +134,9 @@ func (j *Journal) load(dir string) error {
 func (j *Journal) change(apply func(s *state, now time.Time) error) error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
+	if j.closed {
+		return fmt.Errorf("change the journal %s: %w", j.path, os.ErrClosed)
+	}
 	next, err := decode(j.data)
 	if err != nil {
 		return err

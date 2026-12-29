@@ -6,8 +6,14 @@
 // restart it reads here which turn was open, which ends of turns the daemon has not confirmed, and
 // what it owes to each message.
 //
-// One agent has one journal, in a directory of its own, and one process has it open at a time. The
-// journal is one file. Each change writes all of it: to a temporary name in the same directory,
+// One agent has one journal, in a directory of its own. Open takes a lock on a second file there, and
+// refuses at once, with ErrInUse, a journal that is open already. The lock ends with Close, and with
+// the process, however it ends. No program that the process started keeps it. Where the file system
+// has no locks, Open works without one, Locked says so, and nothing keeps a second process away. The
+// lock keeps away the processes of the same kernel only: under gVisor, a process in another pod that
+// has the same volume opens the journal too.
+//
+// The journal is one file. Each change writes all of it: to a temporary name in the same directory,
 // which is synced and renamed, and then the directory is synced. A method that changes the journal
 // returns nil only after its change is on the disk. When the save fails, it returns the error, and
 // the journal answers as before the call. A process that is killed during a save leaves the state
@@ -25,6 +31,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/google/uuid"
@@ -32,6 +39,8 @@ import (
 )
 
 var (
+	// ErrInUse refuses to open a journal that is open already.
+	ErrInUse = errors.New("the journal is open already, in this process or in another one")
 	// ErrTurnOpen refuses to start a turn while another one is open.
 	ErrTurnOpen = errors.New("a turn is open")
 	// ErrNotOpen refuses a change of a turn that is not the open one.
@@ -170,26 +179,55 @@ type Journal struct {
 	now  func() time.Time
 	disk disk
 
-	mu    sync.Mutex
-	state state
-	data  []byte
-	saved bool
+	mu     sync.Mutex
+	lock   *os.File
+	closed bool
+	state  state
+	data   []byte
+	saved  bool
 }
 
 // Open opens the journal in the directory dir, and makes the directory when it is absent. Its parent
 // must exist. A directory without a journal gives an empty one. A file that Open cannot read, or that
-// has another version, is an error that names the file. Open removes what a killed save left behind.
-// now gives the times that the journal records.
+// has another version, is an error that names the file. A journal that is open already is refused with
+// ErrInUse. Open removes what a killed save left behind. now gives the times that the journal records.
 func Open(dir string, now func() time.Time) (*Journal, error) {
+	return open(dir, now, syscall.Flock)
+}
+
+func open(dir string, now func() time.Time, flock func(fd, how int) error) (*Journal, error) {
 	j := &Journal{
 		path: filepath.Join(dir, fileName),
 		now:  now,
 		disk: disk{create: createPrivate, sync: (*os.File).Sync, rename: os.Rename},
 	}
-	if err := j.load(dir); err != nil {
-		return nil, fmt.Errorf("open the journal %s: %w", j.path, err)
+	if err := j.load(dir, flock); err != nil {
+		return nil, fmt.Errorf("open the journal %s: %w", j.path, errors.Join(err, j.Close()))
 	}
 	return j, nil
+}
+
+// Close waits for a save that runs and gives the lock back, so that the journal can be opened again, in
+// this process or in another one. After it, each change is refused with os.ErrClosed, and the journal
+// still answers from what it had. A second Close does nothing.
+func (j *Journal) Close() error {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	held := j.lock
+	j.lock, j.closed = nil, true
+	if held == nil {
+		return nil
+	}
+	return errors.Join(syscall.Flock(int(held.Fd()), syscall.LOCK_UN), held.Close())
+}
+
+// Locked says whether the journal holds its lock. An open journal without one lies on a file system
+// that has no locks, and only the caller keeps a second process away from it. True says nothing about a
+// process of another kernel.
+func (j *Journal) Locked() bool {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.lock != nil
 }
 
 // Conversation gives the recorded conversation, or false when there is none.

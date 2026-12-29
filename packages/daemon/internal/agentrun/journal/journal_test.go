@@ -42,6 +42,9 @@ func (r *rig) must(err error) {
 
 func (r *rig) reopen() {
 	r.t.Helper()
+	if r.Journal != nil {
+		r.must(r.Close())
+	}
 	opened, err := Open(r.dir, func() time.Time { return r.at })
 	r.must(err)
 	opened.disk.sync = noSync
@@ -80,11 +83,12 @@ func (r *rig) wantMessage(when, message string, want Message) {
 	if got := r.Message(message); got != want {
 		r.t.Errorf("%s: %s is %+v, want %+v", when, message, got, want)
 	}
-	reopened, err := Open(r.dir, func() time.Time { return r.at })
+	reopened, err := Open(copyOf(r.t, r.dir), func() time.Time { return r.at })
 	r.must(err)
 	if got := reopened.Message(message); got != want {
 		r.t.Errorf("%s, opened again: %s is %+v, want %+v", when, message, got, want)
 	}
+	r.must(reopened.Close())
 }
 
 func turnsOf(ends []End) []string {
