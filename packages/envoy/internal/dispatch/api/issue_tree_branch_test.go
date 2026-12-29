@@ -916,3 +916,19 @@ func TestTreeLongDocumentCheckpointResumesThroughRoute(t *testing.T) {
 		}
 	})
 }
+
+func TestATreeCursorADeployedBuildIssuedIsTaken(t *testing.T) {
+	t.Parallel()
+	for name, issued := range map[string]struct {
+		who    model.Actor
+		reader string
+	}{
+		"a person":               {model.Actor{Kind: "user", ID: "alice"}, "05fe03c16337516e073abfaf44cfc070"},
+		"a credential of nobody": {model.Actor{}, "879752336dd135e976a27c70c84f68e1"},
+	} {
+		cursor := treeCursor{Issue: "TRBR-1", Branch: "b-1", Reader: issued.reader}
+		if _, err := parseIssueTreeQuery(issueTreeQuery{Cursor: *cursor.encode(nil)}, issued.who, "TRBR"); err != nil {
+			t.Errorf("%s: a cursor a deployed build issued is refused: %v", name, err)
+		}
+	}
+}
