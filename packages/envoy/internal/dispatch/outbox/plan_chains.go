@@ -47,9 +47,9 @@ package outbox
 // the event itself when it is due, whose back-off or release its outcome carries, and its
 // nextAttempt when it is not. A key the list names and the event has not reached chains as any
 // other, and a key the event already reached or had refused holds nothing back: such a
-// destination counts by the subject it recorded, not by its key now, so a role route reached names
-// its role topic and not the agent subject of whoever holds the role in this batch, a session the
-// failed read may yet name. The owner's topic comes before every read (eventDestinations), so the
+// destination counts by the subject it recorded, a published one in its old form (recordedSet), not
+// by its key now, so a role route reached names its role topic and not the agent subject of whoever
+// holds the role in this batch, a session the failed read may yet name. The owner's topic comes before every read (eventDestinations), so the
 // owner's topic family is never held this way, and the two holds add up: a later event is held
 // back from a session key by either. So a recipient read that fails holds back, until the retry of
 // the event that asked it, its owner's later session copies on the keys that event could still
