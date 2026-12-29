@@ -16,9 +16,16 @@ const GUIDES = [
   "CONTRIBUTING.md",
   "docs/kubernetes.md",
 ];
+const TESTING = "docs/testing";
 const KUBERNETES = "docs/kubernetes";
 const DISPATCH_GUIDES = "docs/site/src/content/docs/dispatch/server";
 const E2E_DOCS = "scripts/e2e/docs";
+
+function testingGuideFiles() {
+  const files = markdownFiles(REPO_ROOT, TESTING);
+  if (files.length === 0) throw new Error(`${TESTING} has no Markdown rules`);
+  return files;
+}
 
 function kubernetesGuideFiles() {
   const files = markdownFiles(REPO_ROOT, KUBERNETES);
@@ -41,6 +48,7 @@ function dispatchGuideFiles() {
 function guideFiles() {
   return [
     ...GUIDES,
+    ...testingGuideFiles(),
     ...kubernetesGuideFiles(),
     ...e2eDocFiles(),
     ...dispatchGuideFiles(),

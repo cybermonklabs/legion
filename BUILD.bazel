@@ -835,6 +835,7 @@ filegroup(
         "docs/kubernetes/*.md",
         "docs/rollbacks/*.md",
         "docs/rollbacks/sections/*.md",
+        "docs/testing/*.md",
     ]),
     visibility = ["//scripts:__pkg__"],
 )
@@ -868,6 +869,12 @@ workspace_sources(
 workspace_sources(
     name = "go_sleeps_tree",
     kind = "sleeps",
+)
+
+filegroup(
+    name = "testing_guides",
+    srcs = glob(["docs/testing/*.md"]),
+    visibility = ["//visibility:public"],
 )
 
 # keep
