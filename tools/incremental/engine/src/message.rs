@@ -233,6 +233,11 @@ pub struct Unit {
     /// it again. A unit that was alone in its request failed, and others are asked for again, each alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub time_ms: Option<u64>,
+    /// `"older": N`: the record of its next run also holds what the last N runs that have a complete record asked
+    /// themselves and this run did not ask, and it decides as what the run asked does. It is not carried on from there. For
+    /// work that takes another way from run to run. With 0, nothing is carried.
+    #[serde(rename = "older", default, skip_serializing_if = "is_zero")]
+    pub carry_runs: usize,
 }
 
 /// What is known to matter before a unit runs.
@@ -789,4 +794,8 @@ impl fmt::Display for Unplaced {
 
 fn is_false(value: &bool) -> bool {
     !value
+}
+
+fn is_zero(value: &usize) -> bool {
+    *value == 0
 }

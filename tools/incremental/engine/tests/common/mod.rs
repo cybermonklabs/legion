@@ -290,7 +290,16 @@ pub fn unit(name: &str) -> Unit {
 
 pub fn needs(name: &str, needs: &[&str]) -> Unit {
     let needs = needs.iter().map(|need| (*need).to_owned()).collect();
-    Unit { unit: name.to_owned(), asker: None, standpoint: None, needs, makes: false, beside: None, time_ms: None }
+    Unit {
+        unit: name.to_owned(),
+        asker: None,
+        standpoint: None,
+        needs,
+        makes: false,
+        beside: None,
+        time_ms: None,
+        carry_runs: 0,
+    }
 }
 
 pub fn asker(name: &str, asker: &str) -> Unit {

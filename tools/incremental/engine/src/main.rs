@@ -3,6 +3,7 @@
 use incremental::apart::{self, Opens};
 use incremental::drive::{End, Now, drive, rerun, status};
 use incremental::engine::Engine;
+use incremental::facts::Notes;
 use incremental::hidden::Key;
 use incremental::kit::{change_what_the_plug_in_read, in_another_place, unwaited};
 use incremental::message::Load;
@@ -12,7 +13,7 @@ use incremental::start::{PLUG_IN, Plain, Start, Watch, never_compared, recorder}
 use incremental::store::{Maker, Store, Withdrawal};
 use incremental::world::World;
 use incremental::{Error, Result, host, profile};
-use serde_json::json;
+use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs::File;
@@ -417,19 +418,23 @@ fn check(options: &Options) -> Result<bool> {
 fn show(options: &Options) -> Result<()> {
     let (_, store) = open(options)?;
     for record in options.units.iter().flat_map(|unit| store.records(unit)) {
-        let notes = record.notes.iter().flat_map(|list| list.iter()).map(|note| {
-            let note = store.facts.notes.get(*note);
-            (store.facts.questions.get(note.question), &note.answer)
-        });
-        let record = json!({
+        let (asked, carried) = record.asked_and_carried();
+        let facts = |lists: &[Notes]| -> Value {
+            let notes = lists.iter().flat_map(|list| list.iter()).map(|note| store.facts.notes.get(*note));
+            notes.map(|note| json!([store.facts.questions.get(note.question), &note.answer])).collect()
+        };
+        let mut shown = json!({
             "id": record.first(), "unit": record.unit, "at_ms": record.at_ms, "took_ms": record.took_ms,
             "by": record.maker.by, "plugin": [record.maker.plugin, record.maker.version], "ended": record.ended,
             "complete": record.complete, "observed_by": record.observed_by,
             "never_compared": never_compared(record.observed_by),
             "outputs": record.outputs,
-            "asked": notes.collect::<Vec<_>>(),
+            "asked": facts(asked),
         });
-        println!("{record}");
+        if record.carried {
+            shown["carried"] = facts(carried);
+        }
+        println!("{shown}");
     }
     Ok(())
 }
