@@ -15,7 +15,7 @@ import (
 func TestArtifactMultipartEligibilityDoesNotRetainFilePayload(t *testing.T) {
 	if os.Getenv(artifactMultipartEligibilityChild) != "payload-memory" {
 		t.Parallel()
-		setting := "multipartmaxparts=2000,multipartmaxheaders=20000"
+		setting := artifactMultipartRaisedCounts
 		runArtifactMultipartEligibilityProcess(t, "payload-memory", &setting)
 		return
 	}

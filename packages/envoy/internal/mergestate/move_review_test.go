@@ -95,7 +95,7 @@ func TestRereviewMoveBackMustBecomeReadable(t *testing.T) {
 		}
 	}
 	github := &afterInactiveTriggerGitHub{head: "new-head-after-return", mergeable: Conflicting}
-	reader := &Reader{Bucket: func() (Bucket, error) { return bucket, nil }, GitHub: github, Now: l.Now}
+	reader := &Reader{Bucket: func() (Bucket, error) { return bucket, nil }, GitHub: github, Installation: byOwner, Now: l.Now}
 	reader.Pass(t.Context())
 	now = now.Add(ConfirmWait)
 	reader.Pass(t.Context())

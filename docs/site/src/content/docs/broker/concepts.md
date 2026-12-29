@@ -86,8 +86,7 @@ grant: at this release Dispatch does not read a `public` token's list, so such a
 wherever a token that names no project may. A read entry, of `BROKER_EXCHANGE_READ_ACCOUNTS`, gives
 the pod's token a service and a fixed session instead, and no person and no project: the token holds
 the OAuth scope `read` alone.
-Dispatch serves the token on the GET routes it classes as reads and on caller-introspection routes, currently `GET /api/v2/openapi`.
-Other routes refuse it with `403 READ_ONLY_TOKEN`.
+The [HTTP API reference](/legion/dispatch/reference/api/#the-scopes-a-route-or-field-value-needs) says by what rule a route of Dispatch serves a read-only token and how the others refuse it.
 The Envoy listener refuses it with `401`, and the NATS auth service refuses a connection that presents it as `not_a_session`
 ([Operate](/legion/broker/operate/#what-to-run)). That token reads every read of Dispatch that
 needs no OAuth scope, for every project: each issue, closed and iceboxed ones included, with its
@@ -180,8 +179,10 @@ No live-pod lookup, guessed account or issuer, or session-name claim fills that 
 
 ### Read-only trades
 
-Any platform-identity trade but a job entry's may also ask for the OAuth scope `read` (`scope=read`),
-whatever its subject.
+A platform-identity trade may also ask for the OAuth scope `read` (`scope=read`), but for the trade
+of a job, a result or a deploy entry, of the actor-pilot account, for the approve placeholder and with `approve=true` or
+`launcher_credential=true`.
+A trade of a Dispatch sign-in's token may not, since that token keeps the scopes its person approved.
 Registered-session delegation accepts no `scope` field.
 Read-only trades include a pod's token under any other entry, an account entry that names no person
 among them, whose read token names its account as the service, a workflow run's token, a
@@ -189,14 +190,11 @@ machine's Google identity, a person's sign-in and a machine login. A job entry's
 for `read` is refused `invalid_request`: a job's token is minted whole, with no OAuth scope. The token keeps the session, the person or the service, and
 the projects that the same trade would have named, and it writes nothing. Its project scope is
 the narrowed word of the one it would have had: `read-named`, `read-person` or `read-none`. It
-holds `read`, and `person` beside it when it acts for a person, never `approve` and never
+holds `read`, and `person` beside it when its project scope is `read-person` and it acts for a person, never `approve` and never
 `legion-status`, so a Legion daemon's read token writes none of the daemon's records either. The trade may
 also name a cut (`as_of`), the past time the token reads at: an RFC 3339 time no later than the
 trade.
-Dispatch answers a token with a cut as of its cut on each `/api/v1` route that answers `as_of`.
-`GET /api/v1/whoami` and `GET /api/v2/me` name the cut, and caller-introspection routes answer with no cut.
-Every other read and `GET /ws/live` refuse the token with `403 AS_OF_TOKEN_NOT_SERVED`.
-No `/api/v2` route answers `as_of`.
+The [HTTP API reference](/legion/dispatch/reference/api/#the-scopes-a-route-or-field-value-needs) says how Dispatch answers a token with a cut.
 A trade that asks for no scope gets the token it always got (`packages/envoy/internal/cipher/oauth/exchange.go`, `decide`).
 
 A read trade makes, moves and extends no launcher credential, and its answer names none. A
@@ -1544,8 +1542,9 @@ answer, the approval, the decline and the hand-on to another person of that pers
 close of another session's approval request, `403 PERSON_POD_TOKEN`, since each is the person's
 own decision, and the person makes it from their own box.
 
-The pod's login enrolls that pod alone, and the pod states no session name, so it never takes over
-a session of the person's box. The routes that list and revoke the person's machine logins and
+The pod's login enrolls that pod alone, and the pod states no session name. It takes over
+a session of the person only where the cluster proves that the pod runs that session
+(`BROKER_PERSON_POD_ATTESTED_AFTER`). The routes that list and revoke the person's machine logins and
 grants refuse the login `PERSON_POD_LOGIN`, so the pod lists and revokes none of them. The routes a
 service calls as itself refuse the pod's account `PERSON_ACCOUNT`. Dispatch's machine-login page
 lists the login to the person alone, and only that person may revoke it, also while a roster
@@ -1692,7 +1691,8 @@ The broker evaluates every name
   `UNKNOWN_SECRET`, and nothing is recorded. A secret `agent-secrets secret create` made and has not
   yet filled, in the ten minutes it waits for its value, refuses the request with `PENDING_VALUE`
   instead, which is not final: ask again once its owner has stored the value. A source asked for
-  by its own name while a profile of another name uses it refuses the request with `403`
+  by its own name while a profile of another name serves it in its place (any profile but a login
+  alias, or a login alias with `replacesSource`) refuses the request with `403`
   `SERVED_ONLY_AS_PROFILES`, naming the profiles of it the broker serves, to ask for instead, or,
   where the broker refuses each of them, saying so and naming them. A refused profile, a dotted
   App served through access words, or an App with no profile or words returns `403 PROFILE_REFUSED`
@@ -2086,7 +2086,8 @@ own trades claim the name under.
 An enrollment that names no session belongs to no principal at all.
 
 Enrolling the same session name again under the same principal takes what every earlier enrollment
-of that pair still holds.
+of that pair still holds, except that only another pod takes from a pod whose enrollment is not
+revoked.
 Its grants move to the new enrollment, with the requests it is still waiting on a person for and the
 names its operator withheld from it, and the move revokes and cancels none of them
 (`enroll.go`, `adopt`).
@@ -2292,8 +2293,10 @@ under the account the launcher's own login proved, for a pod the Legion daemon e
 the role's claim token (`legion-<project>-<issue>-<role>`) for every generation and every
 replacement pod of the role; and the machine itself, by the subject its credential proved, for a
 machine's own session.
-Every project's daemon logs in as the same service under an account of its own, so a daemon whose
-pod states another project's claim token is another owner and takes nothing of that claim's.
+Every project's daemon logs in under an account of its own, as the service its
+`runtime.kubernetes.agent_secrets.launcher_service` names (`legion-daemon` where it names none), so
+a daemon whose pod states another project's claim token is another owner and takes nothing of that
+claim's.
 A pod that states no claim is its own pod's, and each slot of it, one claim's process of an issue
 pod, is its own slot's, so the claims of one pod read none of each other's requests.
 Any enrollment of the same owner can read a request (`agent-secrets status`). Status shows its
@@ -2342,7 +2345,8 @@ method and URL and nothing else
 So any holder of a launcher credential of the same person, or of the same Google account, can enrol
 under that session's name and take what the session holds.
 The session it takes from need not have ended: a carry takes from every enrollment of the pair that
-still holds something and has not been ended for good, a live one included
+still holds something and has not been ended for good, a live one included, but for that of
+a pod whose enrollment is not revoked, from which only another pod takes
 (`enroll.go`, `adopt`).
 The box it took from keeps its enrollment and loses the grant: the grant hangs off the new
 enrollment now, and the old enrollment's read of it is refused `NOT_YOURS`, or, for a grant of a
@@ -2352,7 +2356,8 @@ Taking a grant releases its values at once and asks nobody, where a request for 
 secret under a name of its own would wait for the person who owns the secret
 (`packages/envoy/internal/cipher/policy/policy.go`, `Evaluate`).
 So a holder of that person's or that account's credential who knows a session's name gets what that
-session was approved for, with no approval of its own.
+session was approved for, with no approval of its own, unless a pod whose enrollment is
+not revoked holds it.
 Within one principal what stands between a caller and a secret is the sign-in on a box, or the
 account, and never the session name.
 Three things bound it.

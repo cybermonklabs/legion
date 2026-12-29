@@ -149,10 +149,10 @@ const (
 	select b.id
 	  from (select id
 	          from search_items
-	         where (kind, id) > ($1, $2)
-	           and kind = $3
+	         where kind = $1
+	           and id > $2
 	         order by id
-	         limit $4) b
+	         limit $3) b
 	 order by b.id desc
 	 limit 1`
 	searchWordCountsCountQuery = `
@@ -161,8 +161,9 @@ const (
 	                                     pg_catalog.array_agg(1))
 	  from search_items s
 	  join search_word_projects p on p.project_key = s.project_key and p.listed
-	 where (s.kind, s.id) > ($1, $2)
-	   and (s.kind, s.id) <= ($3, $4)
+	 where s.kind = $1
+	   and s.id > $2
+	   and s.id <= $3
 	   and not public.search_word_counts_hold(p.listed, p.cursor_kind, p.cursor_id, s.kind, s.id)`
 	moveSearchWordCursorsQuery = `
 	update search_word_projects
@@ -214,15 +215,16 @@ func (s *Store) fillSearchWordCountsBatch(ctx context.Context, limit int) (searc
 		}
 		return searchWordCountsBatchResult{finished: true, held: s.clk().Now().Sub(locked), relisted: relisted}, nil
 	}
+	afterID := fromID
 	if kind != fromKind {
-		limit = 1
+		afterID, limit = "", 1
 	}
 	var endID string
-	if err := tx.QueryRow(ctx, searchWordCountsEndQuery, fromKind, fromID, kind, limit).Scan(&endID); err != nil {
+	if err := tx.QueryRow(ctx, searchWordCountsEndQuery, kind, afterID, limit).Scan(&endID); err != nil {
 		return searchWordCountsBatchResult{}, fmt.Errorf("read the end of a search word counts batch: %w", err)
 	}
 	var counted int64
-	if err := tx.QueryRow(ctx, searchWordCountsCountQuery, fromKind, fromID, kind, endID).Scan(&counted, nil); err != nil {
+	if err := tx.QueryRow(ctx, searchWordCountsCountQuery, kind, afterID, endID).Scan(&counted, nil); err != nil {
 		return searchWordCountsBatchResult{}, fmt.Errorf("count a batch of search items into the search word counts: %w", err)
 	}
 	if _, err := tx.Exec(ctx, moveSearchWordCursorsQuery, kind, endID); err != nil {
