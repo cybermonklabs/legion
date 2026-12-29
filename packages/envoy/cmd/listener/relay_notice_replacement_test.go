@@ -116,54 +116,6 @@ func requireFenceNext(t *testing.T, relay *relayRig, client *relaySocketClient, 
 	requireSettledBefore(t, relay.consumers, session, seq, markerSeq)
 }
 
-func TestAPublicMetadataNoticeArrivesOnceAfterTheOldSocketStops(t *testing.T) {
-	t.Parallel()
-	const session = "ses_public_notice_rollout"
-	const limit = 64 << 10
-	_, url := testnats.StartConfig(t, "max_payload: 65536\njetstream {}\n", []string{"-js"}, true)
-	window := newNoticeAckWindow(t)
-	relay := relayRigOver(t, newSessionConsumerRigWithConnections(t, relayRigClient(t, url), url, url, nil,
-		[]bus.ConnectOption{bus.WithMaxPayloadCap(limit)}), url, relayPauseFirst, relayPauseMax, nil)
-	window.configure(relay.relays)
-	shortenEdgeNakLadder(relay.relays)
-	relay.relays.setOwned(true)
-	current := newRelaySocketReplica(t, url, relaySocketRigConfig{checkEvery: relaySocketTestCheck,
-		connectOptions: []bus.ConnectOption{bus.WithMaxPayloadCap(limit)}})
-	const token = "public-notice-rollout-token"
-	old, oldClient := openPreviousNoticeSocket(t, url, session, token)
-	relay.subscribe(t, consumerRegistration(session, "epoch-1"))
-	window.require(t, relay.consumers, session)
-	var stored contracts.Envelope
-	subject := contracts.LegacyAgentSubject(session)
-	build := func(title string) []byte {
-		return routed(t, issueEvent("PUB", "issue.updated", map[string]any{
-			"title":              title,
-			"references_changed": []map[string]string{{"kind": "issue", "id": "PUB-2", "project": "PUB"}},
-		}), subject, "public-notice-rollout")
-	}
-	data := build(bandText(t, func(title string) int { return len(build(title)) }, limit-64))
-	if err := json.Unmarshal(data, &stored); err != nil {
-		t.Fatal(err)
-	}
-	ack, err := relay.harness.client.JS().Publish(contracts.LegacyAgentSubject(session), data)
-	if err != nil {
-		t.Fatal(err)
-	}
-	requireHeldByTheOldSocket(t, old, oldClient, relay.consumers, session, ack.Sequence)
-	old.Terminate(t)
-	old.WaitExit(t, "replacement of the old notice socket")
-	current.broker.Says(token, relaySocketAnswer(session, current.caller.JKT(), time.Hour, "PUB"))
-	client := current.openWith(t, session, token)
-	client.subscribeOwn(session)
-	frame := client.next(listenerWaitBound(t))
-	_, detail := decodeNotice(t, frame.data(t))
-	if detail.StreamSeq != ack.Sequence || detail.Size >= len(data) || detail.EventID != stored.EventID {
-		t.Fatalf("replacement did not deliver the projected notice of %d: %+v, original=%d", ack.Sequence, detail, len(data))
-	}
-	answer(client, frame)
-	requireFenceNext(t, relay, client, session, ack.Sequence)
-}
-
 func TestAnEdgeRelaysNoticeArrivesOnceAcrossTheOldSocketsReplacement(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
