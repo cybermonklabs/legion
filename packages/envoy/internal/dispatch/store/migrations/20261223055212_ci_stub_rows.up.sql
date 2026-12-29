@@ -1,5 +1,14 @@
 -- replaces: 20261223055212_ci_stub_rows.up.sql sha256:56b883ee386f80aa00c8fc7c78c9f59c79dddf1a6ae618a79622babe41e267d4
 -- replaces: 20261223055212_ci_stub_rows.up.sql sha256:702a8c90e7cb139f01b61fd9231254629eeeebf5253a3ddc151554efd2855d4d
+--
+-- Columns dropped to nullable, not valid checks, a column with a constant default, functions and a
+-- view: catalog changes alone, reading and rewriting no row. The release before this one writes no
+-- stub, so it rolls beside this one, and an image rollback past it leaves the schema: an earlier
+-- build writes every column and ignores the new ones. It reads a held row into a whole row,
+-- though, and refuses a stub's nulls, which parks each later delivery of that object; so before
+-- the image moves back past this release the operator removes the stub rows. Deleting those rows
+-- leaves the receipts and the evidence of raw-copy loss that RepairStep uses to select reads
+-- unchanged.
 alter table ci_check_runs add column stub boolean not null default false;
 
 alter table ci_check_suites add column stub boolean not null default false;
