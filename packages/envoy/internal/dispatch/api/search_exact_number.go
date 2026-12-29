@@ -51,7 +51,7 @@ select s.kind, s.id,
                               from public.issues i where i.key = s.id)
          when 'document' then (select array[a.name, a.slug, coalesce(` + body + `, '')]
                                  from public.artifacts a where a.id = ` + store.CanonicalUUID("s.id") + `)
-         when 'comment' then (select array[` + searchStatusCommentBodySQL("c.body", "c.author", "$2") + `]
+         when 'comment' then (select array[` + refs.StatusCommentBodySQL("c.body", "c.author", "$2") + `]
                                 from public.comments c where c.id = ` + store.CanonicalUUID("s.id") + `)
          when 'ask' then (select ` + askSearchPiecesOf("k") + ` from public.asks k where k.id = ` + store.CanonicalUUID("s.id") + `)
          when 'message' then (select array[m.body] from public.messages m where m.id = ` + store.CanonicalUUID("s.id") + `)
