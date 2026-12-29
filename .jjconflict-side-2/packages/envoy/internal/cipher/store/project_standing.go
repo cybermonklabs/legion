@@ -1,0 +1,70 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+)
+
+const MaxKeptMissingProjects = 10_000
+
+const keepProjectStandingSQL = `insert into project_standing (person, project, visibility, visible, asked_at) values ($1, $2, nullif($3, ''), $4, $5)
+	on conflict (person, project) do update set visibility = excluded.visibility, visible = excluded.visible, asked_at = excluded.asked_at
+	where project_standing.asked_at < excluded.asked_at`
+
+func (s *Store) KeepProjectStanding(ctx context.Context, person, project string, standing ProjectStanding) error {
+	if standing.Visibility != "" {
+		_, err := s.Pool.Exec(ctx, keepProjectStandingSQL, person, project, standing.Visibility, standing.Visible, standing.AskedAt)
+		return err
+	}
+	return pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtextextended($1, 0))`, keepMissingProjectLock); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, keepProjectStandingSQL, "", project, "", false, standing.AskedAt); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `delete from project_standing where project = $1 and person <> '' and asked_at < $2`, project, standing.AskedAt); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `with beyond as materialized (
+				select project from project_standing where person = '' and visibility is null
+				order by asked_at desc, project desc offset $1)
+			delete from project_standing missing using beyond
+			where missing.project = beyond.project and missing.person = '' and missing.visibility is null
+				and not exists (select 1 from project_standing hidden
+					where hidden.project = missing.project and hidden.person <> '' and hidden.asked_at < missing.asked_at)`,
+			MaxKeptMissingProjects)
+		return err
+	})
+}
+
+const keepMissingProjectLock = "project-standing:missing"
+
+type ProjectStanding struct {
+	Visibility string
+	Visible    bool
+	AskedAt    time.Time
+}
+
+func (s *Store) KeptProjectStanding(ctx context.Context, person, project string) (standing ProjectStanding, found bool, err error) {
+	err = s.Pool.QueryRow(ctx, `select coalesce(last.visibility, ''), last.visible, last.asked_at from (
+			select visibility, visible, asked_at from project_standing
+			where project = $2 and (person = $1 or (person = '' and visibility is null))
+			order by asked_at desc limit 1) last
+		where not exists (
+			select 1 from project_standing later
+			where later.project = $2 and later.asked_at >= last.asked_at
+				and case when last.visibility is null then later.visibility is not null
+					when last.visibility = 'public' then later.visibility = 'private'
+					else false end)`, person, project).Scan(&standing.Visibility, &standing.Visible, &standing.AskedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ProjectStanding{}, false, nil
+	}
+	if err != nil {
+		return ProjectStanding{}, false, err
+	}
+	return standing, true, nil
+}
