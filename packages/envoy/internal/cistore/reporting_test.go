@@ -351,7 +351,7 @@ func TestRunSummaryRequiresReadableNonemptyDetails(t *testing.T) {
 	if err := json.Unmarshal(raw, &wire); err != nil {
 		t.Fatal(err)
 	}
-	for _, counts := range []json.RawMessage{nil, json.RawMessage(`null`), json.RawMessage(`"unreadable"`), json.RawMessage(`{"passed":"unreadable"}`)} {
+	for _, counts := range []json.RawMessage{nil, json.RawMessage(`null`), json.RawMessage(`"unreadable"`), json.RawMessage(`{"passed":"unreadable"}`), json.RawMessage(`{"passed":2,"failed":0}`)} {
 		delete(wire, "run_counts")
 		if counts != nil {
 			wire["run_counts"] = counts
@@ -367,6 +367,9 @@ func TestRunSummaryRequiresReadableNonemptyDetails(t *testing.T) {
 		headline := settledPayloadSummary(sum)
 		if !strings.Contains(headline, "1 passed") || !strings.Contains(headline, "1 failed") {
 			t.Fatalf("readable pair with counts %s reads %q", counts, headline)
+		}
+		if sum.RunCounts == nil || *sum.RunCounts != (RunCounts{Passed: 1, Failed: 1}) {
+			t.Fatalf("readable pair with counts %s counts %+v", counts, sum.RunCounts)
 		}
 	}
 }
