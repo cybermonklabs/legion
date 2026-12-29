@@ -835,8 +835,9 @@ func testInvocationRequestHeaders(t *testing.T, version apiVersion, document map
 			if present != want {
 				t.Errorf("%s %s declares %s: %t, want %t", route.Method, route.Pattern, name, present, want)
 			}
-			if present && parameter["required"] == true {
-				t.Errorf("%s %s requires the optional %s header", route.Method, route.Pattern, name)
+			required := parameter["required"] == true
+			if want := route.RequiresRequestKey && name == contracts.IdempotencyKeyHeader; required != want {
+				t.Errorf("%s %s requires the %s header: %t, want %t", route.Method, route.Pattern, name, required, want)
 			}
 		}
 	}
