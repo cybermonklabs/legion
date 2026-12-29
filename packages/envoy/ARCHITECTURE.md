@@ -28,8 +28,14 @@ The three share one module, which pins their dependency versions, and one image;
 
 - `event-jobs code-survival` runs apart from the servers, reads GitHub pull request facts through the event store's scoped views, and from GitHub where the store lacks them, and writes counts from a replay of the default branch, not its patches.
 
-- `event-jobs git-facts`, in the same binary, also runs apart from the servers: it fetches each listed repository's default branch and pull request heads into a clone that its runs keep, and writes the merge, proof-file, conflict and review-fix facts that only git answers, and approval facts from GitHub's reviews.
+- `event-jobs git-facts`, in the same binary, also runs apart from the servers.
+  It keeps a clone of each listed repository and writes default-branch commits, forward merges, conflicts, review fixes and approvals.
   After a repository's first run, it reads pull request facts from the event store alone.
+
+- `event-jobs merge-proofs-job` alone writes `events.git_merge_proofs`.
+  It compares first-parent commits of each bound default branch through the tip of its last successful git-facts run.
+  It reads Lean declarations after elaboration with the pinned toolchain and joins exact merged closes by the bound repository's ID and the merge commit.
+  The job keeps retry attempts on its work volume and publishes proof rows for consumers to read through ClickHouse `FINAL`.
 
 - The audit reader (`cmd/audit-reader`, `internal/auditreader`) runs apart from the servers and stores nothing: it subscribes to the hub's JetStream audit events under a callout kind of its own and writes a line for each answer to a stream's create, update, delete or restore, with who asked and whether that client is one of the makers its deployment lists.
   It also writes one for each other request that the hub answers with "stream not found", with the store and who asked for it, since a server that asks once for a store that nobody made says nothing more; a `STREAM.MSG.GET` and an answer with no subject give none.
@@ -804,7 +810,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 ## Build and deploy
 
-- `docker/Dockerfile` builds the Envoy image (the servers, `agent-secrets`, `envoy-probe`, `event-jobs`, `envoy-audit-reader` and the web app), `docker/merge-window.Dockerfile` the conflict worker and `docker/intake-receiver.Dockerfile` the webhook intake receiver; `.github/workflows/release-envoy-listener.yaml` publishes all three from main.
+- `docker/Dockerfile` builds the Envoy image with the servers, `agent-secrets`, `envoy-probe`, `event-jobs`, `envoy-audit-reader` and the web app.
+  The conflict worker, webhook intake receiver and proof collector have separate images.
+  `.github/workflows/release-envoy-listener.yaml` publishes the Envoy image and those three images from main.
 
 - `deploy/README.md` runs the image under Docker Compose and holds the listener's settings and operations; `infra/README.md` deploys it with Pulumi.
 

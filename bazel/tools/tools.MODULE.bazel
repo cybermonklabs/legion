@@ -283,6 +283,24 @@ ci_tools_archive(
 )
 
 ci_tools_archive(
+    name = "lean_machcsl_r24_linux_amd64",
+    build_file_content = 'exports_files(["bin/lean", "bin/lake"])\nfilegroup(name = "toolchain", srcs = glob(["**"], exclude = ["BUILD.bazel", "ci_tools_row.txt"]), visibility = ["//visibility:public"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    pin_file = "//packages/envoy/cmd/event-jobs:leanreader/lean-toolchain",
+    pin_prefix = "theorem-labs/lean4:v",
+    row = "lean-machcsl-r24",
+    strip_prefix = "lean-v4.36-machcsl-r24-linux",
+)
+
+ci_tools_archive(
+    name = "lean_machcsl_r26_linux_amd64",
+    build_file_content = 'exports_files(["bin/lean", "bin/lake"])\nfilegroup(name = "toolchain", srcs = glob(["**"], exclude = ["BUILD.bazel", "ci_tools_row.txt"]), visibility = ["//visibility:public"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    row = "lean-machcsl-r26",
+    strip_prefix = "lean-v4.36-machcsl-r26-linux",
+)
+
+ci_tools_archive(
     name = "nats_server_2_10_29_linux_amd64",
     build_file_content = 'exports_files(["nats-server"])',
     ci_tools = "//:.github/ci-tools.yaml",

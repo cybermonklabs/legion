@@ -10,34 +10,34 @@ go_library(
         "gitfacts_github.go",
         "gitfacts_proofs.go",
         "gitfacts_store.go",
-        "lean.go",
-        "leangrammar.go",
-        "leanlake.go",
-        "leanmodules.go",
-        "leanpackages.go",
-        "leanparsers.go",
-        "leanplaceholders.go",
+        "leancommitplan.go",
+        "leanenv.go",
+        "leanread.go",
+        "leantoolchains.go",
         "main.go",
+        "mergeproofs.go",
+        "mergeproofsjob.go",
+        "mergeproofsjob_journal.go",
+        "mergeproofsjob_pending.go",
+        "mergeproofsjob_source.go",
+        "mergeproofsjob_store.go",
+        "mergeproofssourcecheck.go",
+        "sourcetoken.go",
     ],
-    embedsrcs = [
-        "leanpackages.txt",
-        "lean.go",
-        "leangrammar.go",
-        "leanlake.go",
-        "leanmodules.go",
-        "leanpackages.go",
-        "leantoolchain.txt",
-        "leanparsers.go",
-        "leanparsers.txt",
-        "leanplaceholders.go",
-    ],
+    embedsrcs = ["leanreader/Reader.lean"],
     importpath = "github.com/sjawhar/envoy/cmd/event-jobs",
     visibility = ["//visibility:private"],
     deps = [
         "//packages/envoy/internal/codesurvival",
         "//packages/envoy/internal/dispatch/telemetry",
-        "//packages/envoy/internal/gitblob",
+        "//packages/envoy/internal/procgroup",
+        "@com_github_google_go_containerregistry//pkg/name",
+        "@com_github_google_go_containerregistry//pkg/v1:pkg",
+        "@com_github_google_go_containerregistry//pkg/v1/google",
+        "@com_github_google_go_containerregistry//pkg/v1/remote",
+        "@com_github_google_go_containerregistry//pkg/v1/types",
         "@com_github_google_go_github_v93//github",
+        "@com_github_klauspost_compress//zstd",
     ],
 )
 
@@ -55,6 +55,67 @@ CONTAINER_PARTS = {
 
 CONTAINERS = [test for tests in CONTAINER_PARTS.values() for test in tests]
 
+# keep
+LEAN_TEST_PARTS = {
+    "leanreader_fixtures_1_test": ["TestLeanReaderMatchesLean1"],
+    "leanreader_fixtures_2_test": ["TestLeanReaderMatchesLean2"],
+    "leanreader_fixtures_3_test": ["TestLeanReaderMatchesLean3"],
+    "leanreader_fixtures_4_test": ["TestLeanReaderMatchesLean4"],
+    "leanreader_fixtures_5_test": ["TestLeanReaderMatchesLean5"],
+    "leanreader_fixtures_6_test": ["TestLeanReaderMatchesLean6"],
+    "leanreader_toolchain_import_test": ["TestLeanReaderToolchainImport"],
+    "mergeproofs_cli_changes_test": [
+        "TestBodyReproveDeletionAddsNoProof",
+        "TestBodyUnifHintDeletionAddsNoProof",
+        "TestLeanReadNotAModule",
+        "TestLeanReadStaleImportIsUncertain",
+        "TestRenameAndReplacementGiveSameTuple",
+        "TestRocqSideNotRead",
+    ],
+    "mergeproofs_cli_environment_test": [
+        "TestChildEnvironmentHasNoSecrets",
+        "TestEnvKeyIncludesPackagePins",
+        "TestLakePackagesMaterializedBeforeBuild",
+        "TestLayerRefusedWhenStaleListIsWider",
+        "TestLeanCheckoutPreservesPinnedPackage",
+        "TestLeanReadMatchesRegistryByGitHubOrigin",
+        "TestMissingLakePackageIsEnvironmentUnavailable",
+        "TestUncertainSideIsNullNotZero",
+    ],
+    "mergeproofs_cli_errors_test": [
+        "TestLayerRestoreSkipsSetupJSON",
+        "TestLeanReadCorruptBlobIsUnreadable",
+        "TestLeanReadDoesNotCompile",
+        "TestLeanReadImportMissing",
+        "TestLeanReadKilledReaderIsUncertain",
+        "TestLeanReadTimeout",
+        "TestLeanReadToolchainNotSupported",
+    ],
+    "mergeproofs_cli_placeholders_test": [
+        "TestLeanHiddenPlaceholdersReachTheRow",
+        "TestLeanHiddenPlaceholdersTerms",
+        "TestLeanImportedSorryAxTermIsCounted",
+        "TestLeanImportedSorriedTheoremNotCounted",
+    ],
+    "mergeproofs_cli_syntax_test": [
+        "TestLeanHiddenPlaceholdersNotation",
+        "TestLeanReadCustomCommandTheorem",
+        "TestLeanReadLemmaOptionOff",
+        "TestLeanReadRefusedShapes",
+    ],
+}
+
+# keep
+LEAN_FIXTURE_DATA = glob(
+    ["leanreader/testdata/**"],
+    exclude = [
+        "**/.lake/**",
+        "**/lake-manifest.json",
+    ],
+)
+
+exports_files(["leanreader/lean-toolchain"])
+
 go_test(
     name = "event-jobs_test",
     size = "small",
@@ -70,11 +131,21 @@ go_test(
         "gitfacts_live_test.go",
         "gitfacts_proofs_test.go",
         "gitfacts_test.go",
+        "leancheckout_test.go",
+        "leancommitplan_test.go",
+        "leanenv_test.go",
+        "leanread_test.go",
+        "leanreader_test.go",
         "main_test.go",
+        "mergeproofsjob_live_test.go",
+        "mergeproofsjob_old_writer_test.go",
+        "mergeproofsjob_precondition_test.go",
+        "mergeproofsjob_test.go",
+        "sourcetoken_test.go",
     ],
     args = [
         "-test.skip",
-        anchored(CONTAINERS),
+        anchored(CONTAINERS + [test for tests in LEAN_TEST_PARTS.values() for test in tests]),
     ],  # keep
     data = glob(["testdata/**"]),
     embed = [":event-jobs_lib"],
@@ -86,6 +157,35 @@ go_test(
         "@com_github_google_go_github_v93//github",
     ],
 )
+
+# keep
+[
+    go_test_part(
+        name = name,
+        size = "small",
+        timeout = "short",
+        of = "event-jobs_test",
+        args = [
+            "-test.run",
+            anchored(cases),
+        ] + (["-test.parallel=2"] if is_reader else []),
+        data = (["leanreader/Reader.lean"] if is_reader else []) + LEAN_FIXTURE_DATA,
+        tags = ["x86_64"],
+        target_compatible_with = [
+            "@platforms//cpu:x86_64",
+            "@platforms//os:linux",
+        ],
+        tools = [
+            "lean_machcsl_r24",
+            "lean_machcsl_r26",
+        ] if is_reader else [
+            "git",
+            "lean_machcsl_r24",
+        ],
+    )
+    for name, cases in LEAN_TEST_PARTS.items()
+    for is_reader in [name.startswith("leanreader_")]
+]
 
 # keep
 [
