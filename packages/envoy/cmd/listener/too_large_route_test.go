@@ -647,6 +647,8 @@ func TestAMessageNATSCannotTakeWholeIs413BeforeTheRouteDoesAnyBusWork(t *testing
 	t.Parallel()
 	rig := newQuietKnownSessionRig(t)
 	rig.deps.clock = clock.Real()
+	rig.deps.privateProjects = listedCopy()
+	rig.deps.privateProjects.stale = time.Hour
 	budgetsUntilTheDeadline(t, rig.deps)
 	wakesCtx, stopWakes := context.WithCancel(context.Background())
 	t.Cleanup(stopWakes)
@@ -753,7 +755,8 @@ func TestAMessageNATSCannotTakeWholeIs413BeforeTheRouteDoesAnyBusWork(t *testing
 	}
 	watch.through(t, conn)
 
-	stamp := senderStamp(context.Background(), rig.deps.clk(), rig.deps.registry, rig.deps.sessions, live)
+	stampRequest := authorizeMailRequest(httptest.NewRequest(http.MethodPost, publishRoute, nil), rig.deps)
+	stamp := senderStamp(stampRequest.Context(), rig.deps.clk(), rig.deps.registry, rig.deps.sessions, live)
 	if stamp == nil {
 		t.Fatalf("UNKNOWN: %s has no sender stamp, so the stamp band is empty", live)
 	}

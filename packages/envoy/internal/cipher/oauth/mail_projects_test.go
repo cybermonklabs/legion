@@ -3,6 +3,7 @@ package oauth_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -362,6 +363,100 @@ func TestSlowKeptReadsLeaveTimeForEveryHealthyLiveMailProject(t *testing.T) {
 	}
 }
 
+func TestMailKeepsARememberedRefusalAfterSlowKeptReadsSpendTheirTime(t *testing.T) {
+	t.Parallel()
+	for _, order := range []struct {
+		name, refused string
+		retained      []string
+	}{
+		{"refused_first", "AAA", []string{"BBB", "CCC", "DDD", "EEE"}},
+		{"refused_last", "EEE", []string{"AAA", "BBB", "CCC", "DDD"}},
+	} {
+		for _, batch := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/batch_%t", order.name, batch), func(t *testing.T) {
+				projects := []string{"AAA", "BBB", "CCC", "DDD", "EEE"}
+				rows := make(map[string]projectaccesstest.Row, len(projects))
+				for _, key := range projects {
+					rows[key] = projectaccesstest.Row{Visibility: "private", Owner: person}
+				}
+				d := newHoldDispatch(t, rows, person)
+				refusedAt := time.Now().Truncate(time.Millisecond)
+				now := refusedAt.Add(-2 * time.Minute)
+				remembering := projectaccess.New(d.standIn.URL, d.account, nil)
+				remembering.UseClock(func() time.Time { return now })
+				remembering.Keep(&mailSlowKeptReader{Keeper: d.store}, nil, nil)
+				for _, key := range projects {
+					if answer, _, err := projectaccess.LiveMailAccess(t.Context(), remembering, key, person); err != nil || !answer.Visible || !answer.AskedAt.Equal(now) {
+						t.Fatalf("initial authorization of %s = %+v, %v; want visible at %s", key, answer, err, now)
+					}
+				}
+				f := newExchangeFixture(t, func(c *oauth.Config) {
+					c.Exchange.Projects, c.Exchange.Hold = remembering, d.gate
+				})
+				scopes := [][]string{projects}
+				if batch {
+					scopes = [][]string{{"AAA"}, {"BBB"}, {"CCC"}, {"DDD"}, {"EEE"}}
+				}
+				tokens := make([]string, len(scopes))
+				for i, scope := range scopes {
+					session := fmt.Sprintf("spent-kept-%d", i)
+					token, err := f.provider.MintGrantToken(t.Context(), oauthstore.MintedGrant{
+						ID: session, Session: session, Principal: person, Subject: person,
+						ExpiresAt: time.Now().Add(time.Hour),
+						Claims:    oauthwire.Claims{Session: session, Person: person, ProjectScope: oauthwire.ProjectScopePerson, Projects: scope},
+					}, "mail-key")
+					if err != nil {
+						t.Fatal(err)
+					}
+					mailSetRequestedAt(t, f.fixture, token, now)
+					tokens[i] = token
+				}
+				mailRefuseStandingWrites(t, d.store)
+				d.standIn.SetRow(order.refused, projectaccesstest.Row{Visibility: "private", Owner: otherPerson})
+				now = refusedAt
+				if answer, _, err := projectaccess.LiveMailAccess(t.Context(), remembering, order.refused, person); err != nil || answer.Visible || !answer.AskedAt.Equal(refusedAt) {
+					t.Fatalf("live refusal = %+v, %v; want not visible at %s", answer, err, refusedAt)
+				}
+				if standing, found, err := d.store.KeptProjectStanding(t.Context(), person, order.refused); err != nil || !found || !standing.Visible || !standing.AskedAt.Equal(refusedAt.Add(-2*time.Minute)) {
+					t.Fatalf("standing after the failed refusal write = %+v, %t, %v; want the original authorization", standing, found, err)
+				}
+				now = refusedAt.Add(projectaccess.CacheTTL + time.Second)
+				spent, cancel := context.WithCancel(t.Context())
+				cancel()
+				if answer, err := projectaccess.KeptMailAccess(spent, remembering, order.refused, person); err != nil || answer.Visible || !answer.AskedAt.Equal(refusedAt) {
+					t.Fatalf("remembered refusal = %+v, %v; want not visible at %s", answer, err, refusedAt)
+				}
+				t.Run("dispatch_away", func(t *testing.T) {
+					d.standIn.SetProjectsDown(true)
+					for i, got := range mailIntrospect(t, f.provider, tokens, batch) {
+						want, checkedAt := order.retained, int64(0)
+						if batch {
+							want = scopes[i]
+							if projects[i] == order.refused {
+								want, checkedAt = []string{}, refusedAt.UnixMilli()
+							}
+						}
+						if got.Err != nil || !got.Answer.Active || got.Answer.Projects == nil || !slices.Equal(got.Answer.Projects, want) ||
+							got.Answer.ProjectsCheckedAt != checkedAt {
+							t.Errorf("mail position %d after the kept reads spent their time = %+v; want projects %v checked at %d", i, got, want, checkedAt)
+						}
+					}
+				})
+				t.Run("dispatch_shows_it_again", func(t *testing.T) {
+					d.standIn.SetRow(order.refused, projectaccesstest.Row{Visibility: "private", Owner: person})
+					d.standIn.SetProjectsDown(false)
+					for i, got := range mailIntrospect(t, f.provider, tokens, batch) {
+						if got.Err != nil || !got.Answer.Active || !slices.Equal(got.Answer.Projects, scopes[i]) ||
+							got.Answer.ProjectsCheckedAt != now.UnixMilli() {
+							t.Errorf("mail position %d while Dispatch shows every project = %+v; want projects %v checked at %d", i, got, scopes[i], now.UnixMilli())
+						}
+					}
+				})
+			})
+		}
+	}
+}
+
 func TestMailBatchKeepsEachProjectsIndependentOriginalTime(t *testing.T) {
 	t.Parallel()
 	d := newHoldDispatch(t, map[string]projectaccesstest.Row{
@@ -669,6 +764,59 @@ func TestMailComparesAStoredRefusalWithEachTokensOwnAuthorizationTime(t *testing
 				}
 			}
 			restore()
+		})
+	}
+}
+
+func TestMailKeepsAProjectOutAfterANoSuchProjectAnswerWasNotKept(t *testing.T) {
+	t.Parallel()
+	for _, batch := range []bool{false, true} {
+		t.Run(fmt.Sprintf("batch_%t", batch), func(t *testing.T) {
+			d := newHoldDispatch(t, map[string]projectaccesstest.Row{
+				project: {Visibility: "private", Owner: person},
+			}, person)
+			f := newExchangeFixture(t, d.configure)
+			f.registers(t, account, "before-missing-pod", "before-missing-mail")
+			before := f.exchanged(t, exchangeForm(f.podToken(t, "before-missing-pod", nil), oauthwire.SubjectTokenTypeKubernetes, "before-missing-mail"), newKey(t))
+			f.registers(t, account, "after-missing-pod", "after-missing-mail")
+			after := f.exchanged(t, exchangeForm(f.podToken(t, "after-missing-pod", nil), oauthwire.SubjectTokenTypeKubernetes, "after-missing-mail"), newKey(t))
+			missingAt := time.Now().Truncate(time.Microsecond)
+			mailSetRequestedAt(t, f.fixture, before, missingAt.Add(-time.Minute-time.Millisecond))
+			mailSetRequestedAt(t, f.fixture, after, missingAt.Add(-time.Minute))
+			dispatch := projectaccesstest.NewServer(t, nil, nil)
+			now := missingAt
+			remembering := projectaccess.New(dispatch.URL, dispatch.Account, nil)
+			remembering.Keep(d.store, nil, nil)
+			remembering.UseClock(func() time.Time { return now })
+			mailRefuseStandingWrites(t, d.store)
+			if answer, _, err := projectaccess.LiveMailAccess(t.Context(), remembering, project, person); !errors.Is(err, projectaccess.ErrProjectNotFound) {
+				t.Fatalf("live lookup of a project Dispatch does not hold = %+v, %v; want no such project", answer, err)
+			}
+			if standing, found, err := d.store.KeptProjectStanding(t.Context(), person, project); err != nil || !found || !standing.Visible || !standing.AskedAt.Before(missingAt) {
+				t.Fatalf("standing after the failed write = %+v, %t, %v; want the allow from before %s", standing, found, err, missingAt)
+			}
+			dispatch.SetProjectsDown(true)
+			now = missingAt.Add(projectaccess.CacheTTL + time.Second)
+			broker := mailReplica(t, f, d, remembering)
+			tokens := []string{before, after, before, after}
+			for i, got := range mailIntrospect(t, broker, tokens, batch) {
+				want, checkedAt := []string{}, missingAt.UnixMilli()
+				if i%2 == 1 {
+					want, checkedAt = []string{project}, 0
+				}
+				if got.Err != nil || !got.Answer.Active || got.Answer.Projects == nil || !slices.Equal(got.Answer.Projects, want) ||
+					got.Answer.ProjectsCheckedAt != checkedAt {
+					t.Errorf("mail position %d after an unkept no such project = %+v; want projects %v checked at %d", i, got, want, checkedAt)
+				}
+			}
+			dispatch.SetRow(project, projectaccesstest.Row{Visibility: "private", Owner: person})
+			dispatch.SetProjectsDown(false)
+			for i, got := range mailIntrospect(t, broker, tokens, batch) {
+				if got.Err != nil || !got.Answer.Active || !slices.Equal(got.Answer.Projects, []string{project}) ||
+					got.Answer.ProjectsCheckedAt != now.UnixMilli() {
+					t.Errorf("mail position %d once Dispatch shows the project again = %+v; want projects %v checked at %d", i, got, []string{project}, now.UnixMilli())
+				}
+			}
 		})
 	}
 }

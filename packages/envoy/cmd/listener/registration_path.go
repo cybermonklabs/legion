@@ -7,7 +7,6 @@ import (
 	"slices"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
@@ -100,7 +99,7 @@ func (d *listenerDeps) registerUnchanged(ctx context.Context, machineID string, 
 	}
 	entry = sessionEntryFromSubscribe(body, machineID, registered.delivery, projects, brokerToken, retained)
 	entry.ProjectsCheckedAt = projectsCheckedAt
-	entry.AdmissionToken = id.New()
+	entry.AdmissionToken = session.NewAdmissionToken(principal, keyThumbprint)
 	written, registeredAt, lost, err := d.sessions.PutAt(ctx, body.SessionID, entry, registered.entryRevision,
 		sentSeries(d.checkCounters.Registrations, "path", "unchanged"))
 	if lost || err != nil {

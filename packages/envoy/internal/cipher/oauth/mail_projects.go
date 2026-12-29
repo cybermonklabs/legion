@@ -75,10 +75,8 @@ func (p *Provider) mailProjects(ctx context.Context, answers []IntrospectionResu
 		kept.SetLimit(4)
 		for i, key := range distinct {
 			kept.Go(func() error {
-				if stored.Err() == nil {
-					answer, err := projectaccess.KeptMailAccess(stored, p.exchange.Projects, key.project, key.person)
-					settle(i, answer, err, false)
-				}
+				answer, err := projectaccess.KeptMailAccess(stored, p.exchange.Projects, key.project, key.person)
+				settle(i, answer, err, false)
 				return nil
 			})
 		}

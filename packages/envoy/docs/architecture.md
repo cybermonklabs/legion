@@ -310,6 +310,9 @@ Registration continuity is checked before a refused private-topic registration c
 While the known-session store is unavailable, a registration that would remove stored private scope is answered 503 with `Retry-After: 1`; other registrations keep the store warning.
 Unsubscribe and session or interest deletion treat a hidden session as unknown and leave it unchanged.
 A broker caller's own-session mutations require registration continuity; the shared bearer keeps administration of visible sessions.
+An unavailable optional known-session bucket permits own-session claims, unsubscribe and deletion as registration does, with the existing warning and no handover.
+A claim that would remove stored private scope, or whose scope loss cannot be judged, still answers 503, claims no role and keeps the stored projects; a late refusal retains the refresh's registration time and machine.
+A present unreadable record answers 503 and a mismatched key or person answers 403.
 A public send or publish names a hidden source with its session id alone, including a stored duplicate, and returns no older text on that source's authority alone.
 The listener beside Dispatch (`ENVOY_NO_SESSION_CONSUMER_GRANT`) reads no list and relays no session.
 Its start refuses broker authentication beside the setting, and its lists, role and session reads, claims, publishes and sends require Dispatch's verified identity.
@@ -783,18 +786,19 @@ route retries, because a holder that stopped answering keeps its claim and there
 a second read to see past. `store.Registry` bounds that claim read by the caller's context itself
 (`RoleClaim`), since nats.go's KV calls take none.
 
-A send and a publish stamp the envelope's `sender` from the sender's interest record and session
-entry (`senderStamp`, `cmd/listener/api.go`), whose cache misses are read through to their buckets
-within one second of the same budget (`senderStampReadTimeout`; `store.Registry.Get` bounds the
-bucket read alone, so a cache hit answers in the caller's goroutine). The `machine` and `cwd` are
-the interest record's, and the session entry's where that record is not found or not read, since
-each registration writes both; a sender whose entry is not read either, from this listener's cache
-or from the bucket within the same window, gets neither. The stamp is only enrichment: a read that
-does not answer leaves it the session id and what this listener's session cache holds, and the
-publish that follows meets the same silent bus and answers the 503 above inside the caller's
-attempt. The stamp's `roles` are the roles whose claims name the sender, from the claims view the
-session routes read; a view that is not complete (`store.ErrRoleViewNotReady`) leaves them out,
-and the send goes on.
+A send and a publish enrich the envelope's `sender` from the sender's interest record and session entry (`senderStamp`, `cmd/listener/api.go`), with metadata filtered before storage by the destination's allowed private projects.
+A project topic or role allows its project.
+A direct agent destination allows the projects that `mailScope` returns for the target's entry at send time, including its nine-minute original-check age.
+With no current mail scope, the direct message still arrives but allows no private sender metadata.
+A stopped Legion agent's handoff is stored on its project's subject and uses that subject's scope.
+Public and team topics and public roles allow no private project.
+Private roles outside that set are omitted, and a sender whose projects are all private and outside it is stored as its session id without title, machine or directory.
+An unusable private-project list also leaves only the session id.
+The publisher's HTTP response applies its own caller check independently; authored text is unchanged.
+The stored stamp follows every copy, redelivery, role forward and socket delivery without a new metadata decision at each reader.
+Interest and session cache misses share one second (`senderStampReadTimeout`), while `store.Registry.Get` also bounds the bucket read itself.
+The machine and directory come from the interest record, then from the session entry if the record cannot be read; if neither answers in that window, those fields are omitted.
+The stamp's roles come from the claims view; an incomplete view (`store.ErrRoleViewNotReady`) leaves roles out while sending continues.
 
 A publish whose caller's context has already ended puts nothing on the wire; on these two routes it
 is answered the 503 above, with one exception. The route's size check

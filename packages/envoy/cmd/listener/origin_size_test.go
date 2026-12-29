@@ -673,10 +673,10 @@ func privateRelays(sessions *session.SessionRegistry) *sessionRelays {
 
 func requireWithheldWithoutPRIV(t *testing.T, rig *sizedRig, holder string) {
 	t.Helper()
-	if err := rig.harness.sessions.Put(holder, session.SessionEntry{MachineID: "test-machine", Projects: []string{"INFRA"}, BrokerToken: true}); err != nil {
+	relays, on := privateRelays(rig.harness.sessions), contracts.LegacyAgentSubject(holder)
+	if err := rig.harness.sessions.Put(holder, session.SessionEntry{MachineID: "test-machine", Projects: []string{"INFRA"}, BrokerToken: true, ProjectsCheckedAt: relays.private.now().UnixMilli()}); err != nil {
 		t.Fatalf("register %s: %v", holder, err)
 	}
-	relays, on := privateRelays(rig.harness.sessions), contracts.LegacyAgentSubject(holder)
 	held := storedEnvelopes(t, rig.harness.client, on)
 	if len(held) == 0 {
 		t.Fatalf("UNKNOWN: %s holds no copy to judge", on)
@@ -787,16 +787,17 @@ func TestAPersonsHandedMessageThatLosesItsOriginReachesOnlyASuccessorOfEveryProj
 		entry session.SessionEntry
 		want  frameAction
 	}{
-		{"a successor of every project", session.SessionEntry{MachineID: "test-machine", Projects: []string{}}, framePass},
+		{"a successor of every project", session.SessionEntry{MachineID: "test-machine", Projects: []string{"INFRA", "PRIV"}, BrokerToken: true}, framePass},
 		{"a scoped successor", session.SessionEntry{MachineID: "test-machine", Projects: []string{"INFRA"}, BrokerToken: true}, frameDrop},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newSizedRig(t)
+			relays := privateRelays(rig.harness.sessions)
+			row.entry.ProjectsCheckedAt = relays.private.now().UnixMilli()
 			if err := rig.harness.sessions.Put(successor, row.entry); err != nil {
 				t.Fatalf("register %s: %v", successor, err)
 			}
-			relays := privateRelays(rig.harness.sessions)
 			handed := func(length int, header bool, want frameAction) *natsgo.RawStreamMsg {
 				t.Helper()
 				item := personsLongMessage(t, previous, sizedPayload(length))

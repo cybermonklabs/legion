@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -21,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -235,15 +237,9 @@ func TestAnUnreadKnownRecordCannotAuthorizePrivateCleanup(t *testing.T) {
 				mailAuthorizationClaimant(t, rig, "PRIV")
 				rig.makePrivate(t, "PRIV")
 				if unopened {
-					if err := rig.harness.client.JS().DeleteKeyValue(bus.KnownSessionBucket); err != nil {
-						t.Fatal(err)
-					}
+					mailAuthorizationKnownStore(t, rig, knownStoreGone)
 				} else {
-					reads := &knownLeaderReads{}
-					rig.deps.known = openKnownSessionsOn(t, rig.harness.client.Conn, time.Now, session.WithKnownSessionBucketWrap(reads.wrap))
-					reads.open(t, rig.url)
-					reads.arm(privOwner, func(context.Context, int) error { return errors.New("known leader read failed") }, nil)
-					rig.rebuildRoutes()
+					mailAuthorizationKnownStore(t, rig, knownStoreUnanswered)
 				}
 				before := mailAuthorizationState(t, rig, privOwner)
 				filters := mailAuthorizationFilters(t, rig, privOwner)
@@ -356,8 +352,10 @@ func TestPublicMailDoesNotReturnAnotherSessionsPrivateSenderMetadata(t *testing.
 			if member.Code != http.StatusOK && member.Code != http.StatusAccepted {
 				t.Fatalf("the member's public mail: %d %s", member.Code, member.Body.String())
 			}
-			if !strings.Contains(member.Body.String(), privRole) || !strings.Contains(member.Body.String(), "private claimant title") {
-				t.Fatalf("the member's stamp lacks its private metadata: %s", member.Body.String())
+			for _, hidden := range []string{privRole, "private claimant title", "/private/claimant"} {
+				if strings.Contains(member.Body.String(), hidden) {
+					t.Errorf("the member's public mail was stored with %q: %s", hidden, member.Body.String())
+				}
 			}
 			for _, unknown := range []bool{false, true} {
 				if unknown && route == "handoff" {
@@ -385,8 +383,13 @@ func TestPublicMailDoesNotReturnAnotherSessionsPrivateSenderMetadata(t *testing.
 				}
 			}
 			control := rig.callDispatch(t, http.MethodPost, path, string(data))
-			if control.Code != http.StatusOK && control.Code != http.StatusAccepted || !strings.Contains(control.Body.String(), privRole) {
-				t.Errorf("Dispatch lost access to the stored sender metadata: %d %s", control.Code, control.Body.String())
+			if control.Code != http.StatusOK && control.Code != http.StatusAccepted || !strings.Contains(control.Body.String(), "public words") {
+				t.Errorf("Dispatch lost access to the stored public mail: %d %s", control.Code, control.Body.String())
+			}
+			for _, hidden := range []string{privRole, "private claimant title", "/private/claimant"} {
+				if strings.Contains(control.Body.String(), hidden) {
+					t.Errorf("the stored public mail holds %q: %s", hidden, control.Body.String())
+				}
 			}
 		})
 	}
@@ -544,6 +547,58 @@ func authorizationMutations() []authorizationMutation {
 	}
 }
 
+const (
+	knownStoreOpen       = "open"
+	knownStoreGone       = "gone"
+	knownStoreNotOpen    = "not open"
+	knownStoreUnanswered = "unanswered"
+)
+
+func mailAuthorizationKnownStore(t *testing.T, rig *privateRig, state string) {
+	t.Helper()
+	switch state {
+	case knownStoreGone:
+		if err := rig.harness.client.JS().DeleteKeyValue(bus.KnownSessionBucket); err != nil {
+			t.Fatal(err)
+		}
+	case knownStoreNotOpen:
+		rig.deps.known = &session.KnownSessions{}
+	case knownStoreUnanswered:
+		reads := &knownLeaderReads{}
+		rig.deps.known = openKnownSessionsOn(t, rig.harness.client.Conn, time.Now, session.WithKnownSessionBucketWrap(reads.wrap))
+		reads.open(t, rig.url)
+		reads.arm(privOwner, func(context.Context, int) error { return errors.New("known leader read failed") }, nil)
+	}
+	rig.rebuildRoutes()
+}
+
+func requireAuthorizationMutation(t *testing.T, rig *privateRig, mutation authorizationMutation, answer *httptest.ResponseRecorder, asked string) {
+	t.Helper()
+	requireStatus(t, answer, mutation.status, asked)
+	switch mutation.name {
+	case "unsubscribe":
+		if !strings.Contains(answer.Body.String(), "notifications.team.authorization") {
+			t.Errorf("%s names no removed topic: %s", asked, answer.Body.String())
+		}
+		row, _, err := rig.deps.registry.FromLeader(testwait.Context(t), privOwner)
+		if err != nil || slices.Contains(row.Topics, "notifications.team.authorization") || !slices.Contains(row.Topics, privTopic) {
+			t.Errorf("%s left the stored interests %+v, %v; want only the named topic removed", asked, row, err)
+		}
+	case "delete interests":
+		if holder := rig.holder(t, privRole); holder != "" {
+			t.Errorf("%s did not release the private role: %q", asked, holder)
+		}
+		row, _, err := rig.deps.registry.FromLeader(testwait.Context(t), privOwner)
+		if err != nil || len(row.Topics) != 0 {
+			t.Errorf("%s left the stored interests %+v, %v; want no topic", asked, row, err)
+		}
+	case "delete session", "conditional delete session":
+		if _, found, err := rig.deps.sessions.StoredByWriter(testwait.Context(t), privOwner); err != nil || found {
+			t.Errorf("%s did not delete the session: found %t, %v", asked, found, err)
+		}
+	}
+}
+
 func TestASessionMutationTreatsAHiddenSessionAsUnknown(t *testing.T) {
 	t.Parallel()
 	for _, mutation := range authorizationMutations() {
@@ -552,23 +607,34 @@ func TestASessionMutationTreatsAHiddenSessionAsUnknown(t *testing.T) {
 			rig := newPrivateRig(t)
 			mailAuthorizationClaimant(t, rig, "PRIV")
 			rig.makePrivate(t, "PRIV")
-			for name, call := range rig.services(t) {
-				before := mailAuthorizationState(t, rig, privOwner)
-				filters := mailAuthorizationFilters(t, rig, privOwner)
-				unknown := call(mutation.method, mutation.path("ses_authorization_unknown"), mutation.body("ses_authorization_unknown"))
-				hidden := call(mutation.method, mutation.path(privOwner), mutation.body(privOwner))
-				requireStatus(t, unknown, mutation.status, name+" acting on an unknown session")
-				if hidden.Code != unknown.Code || hidden.Body.String() != unknown.Body.String() {
-					t.Errorf("%s gets hidden %d %s, unknown %d %s", name, hidden.Code, hidden.Body.String(), unknown.Code, unknown.Body.String())
-				}
-				if after := mailAuthorizationState(t, rig, privOwner); !reflect.DeepEqual(after, before) {
-					t.Errorf("%s changed the hidden session: before %+v, after %+v", name, before, after)
-				}
-				if after := mailAuthorizationFilters(t, rig, privOwner); !slices.Equal(after, filters) {
-					t.Errorf("%s changed the hidden consumer: %v -> %v", name, filters, after)
-				}
-				if holder := rig.holder(t, privRole); holder != privOwner {
-					t.Errorf("%s released the hidden session's private role: %q", name, holder)
+			for _, known := range []struct {
+				store  string
+				status int
+			}{
+				{knownStoreOpen, mutation.status},
+				{knownStoreGone, mutation.status},
+				{knownStoreNotOpen, http.StatusServiceUnavailable},
+			} {
+				mailAuthorizationKnownStore(t, rig, known.store)
+				for name, call := range rig.services(t) {
+					name += " with the known-session store " + known.store
+					before := mailAuthorizationState(t, rig, privOwner)
+					filters := mailAuthorizationFilters(t, rig, privOwner)
+					unknown := call(mutation.method, mutation.path("ses_authorization_unknown"), mutation.body("ses_authorization_unknown"))
+					hidden := call(mutation.method, mutation.path(privOwner), mutation.body(privOwner))
+					requireStatus(t, unknown, known.status, name+" acting on an unknown session")
+					if hidden.Code != unknown.Code || hidden.Body.String() != unknown.Body.String() {
+						t.Errorf("%s gets hidden %d %s, unknown %d %s", name, hidden.Code, hidden.Body.String(), unknown.Code, unknown.Body.String())
+					}
+					if after := mailAuthorizationState(t, rig, privOwner); !reflect.DeepEqual(after, before) {
+						t.Errorf("%s changed the hidden session: before %+v, after %+v", name, before, after)
+					}
+					if after := mailAuthorizationFilters(t, rig, privOwner); !slices.Equal(after, filters) {
+						t.Errorf("%s changed the hidden consumer: %v -> %v", name, filters, after)
+					}
+					if holder := rig.holder(t, privRole); holder != privOwner {
+						t.Errorf("%s released the hidden session's private role: %q", name, holder)
+					}
 				}
 			}
 		})
@@ -598,8 +664,41 @@ func TestASessionMutationChecksAVisibleBoundCallersContinuity(t *testing.T) {
 			if after := mailAuthorizationFilters(t, rig, privOwner); !slices.Equal(after, filters) {
 				t.Errorf("another key changed the visible consumer: %v -> %v", filters, after)
 			}
-			requireStatus(t, rig.call(t, mutation.method, owner, mutation.path(privOwner), mutation.body(privOwner)), mutation.status, "the registered owner's mutation")
+			open := rig.deps.known
+			mailAuthorizationKnownStore(t, rig, knownStoreUnanswered)
+			before = mailAuthorizationState(t, rig, privOwner)
+			unread := rig.call(t, mutation.method, owner, mutation.path(privOwner), mutation.body(privOwner))
+			requireStatus(t, unread, http.StatusServiceUnavailable, "the registered owner's mutation while its known record does not answer")
+			if unread.Header().Get("Retry-After") != "1" {
+				t.Errorf("the owner's unanswered mutation has Retry-After %q", unread.Header().Get("Retry-After"))
+			}
+			if after := mailAuthorizationState(t, rig, privOwner); !reflect.DeepEqual(after, before) {
+				t.Errorf("the owner's unanswered mutation changed its session: before %+v, after %+v", before, after)
+			}
+			if after := mailAuthorizationFilters(t, rig, privOwner); !slices.Equal(after, filters) {
+				t.Errorf("the owner's unanswered mutation changed its consumer: %v -> %v", filters, after)
+			}
+			rig.deps.known = open
+			rig.rebuildRoutes()
+			requireAuthorizationMutation(t, rig, mutation, rig.call(t, mutation.method, owner, mutation.path(privOwner), mutation.body(privOwner)), "the registered owner's mutation")
 		})
+	}
+}
+
+func TestASessionCanStillMutateItselfWhileTheKnownSessionStoreIsUnavailable(t *testing.T) {
+	t.Parallel()
+	for _, known := range []string{knownStoreGone, knownStoreNotOpen} {
+		for _, mutation := range authorizationMutations() {
+			t.Run(known+"/"+mutation.name, func(t *testing.T) {
+				t.Parallel()
+				rig := newPrivateRig(t)
+				owner, _ := mailAuthorizationClaimant(t, rig, "PRIV")
+				rig.makePrivate(t, "PRIV")
+				mailAuthorizationKnownStore(t, rig, known)
+				answer := rig.call(t, mutation.method, owner, mutation.path(privOwner), mutation.body(privOwner))
+				requireAuthorizationMutation(t, rig, mutation, answer, "the session's own mutation")
+			})
+		}
 	}
 }
 
@@ -612,20 +711,7 @@ func TestASharedKeyCanStillAdministerAVisibleSession(t *testing.T) {
 			mailAuthorizationClaimant(t, rig, "PUB")
 			rig.makePrivate(t, "PRIV")
 			answer := rig.callShared(t, mutation.method, mutation.path(privOwner), mutation.body(privOwner))
-			requireStatus(t, answer, mutation.status, "the shared administrator's visible-session mutation")
-			if mutation.name == "unsubscribe" {
-				if !strings.Contains(answer.Body.String(), "notifications.team.authorization") {
-					t.Errorf("the visible session was not unsubscribed: %s", answer.Body.String())
-				}
-			} else if mutation.name == "delete interests" {
-				if holder := rig.holder(t, privRole); holder != "" {
-					t.Errorf("the visible session's administrator did not release the private role: %q", holder)
-				}
-			} else if mutation.name == "delete session" {
-				if _, found, err := rig.deps.sessions.StoredByWriter(testwait.Context(t), privOwner); err != nil || found {
-					t.Errorf("the visible session was not deleted: found %t, %v", found, err)
-				}
-			}
+			requireAuthorizationMutation(t, rig, mutation, answer, "the shared administrator's visible-session mutation")
 		})
 	}
 }
@@ -692,5 +778,175 @@ func TestAPublicRegistrationCannotReplaceABrokerEntryWithoutItsKnownRecord(t *te
 				t.Errorf("the public registration released the private role: %q", holder)
 			}
 		})
+	}
+}
+
+func TestAPublicRoleClaimRechecksAReplacementPrincipalAfterItsRefresh(t *testing.T) {
+	t.Parallel()
+	for _, path := range []string{"/v1/roles/set", "/v1/roles/set-if-holder"} {
+		for _, pending := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/record_pending=%t", path, pending), func(t *testing.T) {
+				t.Parallel()
+				rig := newPrivateRig(t)
+				owner := rig.personToken(privOwner, "PRIV")
+				original := rig.call(t, http.MethodPost, owner, subscribeRoute, consumerRegistration(privOwner, "epoch-1", "notifications.team.authorization"))
+				requireStatus(t, original, http.StatusOK, "register the original claimant with public interest")
+				var registered listenerwire.SubscribeResponse
+				if err := json.Unmarshal(original.Body.Bytes(), &registered); err != nil || registered.RegistrationProof == "" {
+					t.Fatalf("the original registration issued no replacement proof: %v, %s", err, original.Body.String())
+				}
+				rig.makePrivate(t, "PRIV")
+				proxy := testnats.StartProxy(t, rig.url)
+				sessions, err := session.OpenSessionRegistry(t.Context(), setupPublishTestClientOn(t, proxy.URL()).Conn,
+					session.WithSessionReplicas(1),
+					session.WithSessionRequestWait(untilGiveUp(t)),
+					session.WithSessionClock(rig.harness.sessionClock.Now),
+					session.WithSessionTTL(2*session.GoneHorizon))
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(sessions.StopWatch)
+				testwait.Eventually(t, "the claiming listener to hold the claimant live", func() bool {
+					_, state := sessions.Lookup(privOwner)
+					return state == session.Live
+				})
+				claiming := *rig.deps
+				claiming.sessions = sessions
+				routes := http.NewServeMux()
+				registerV1Routes(routes, &claiming, "claim-machine", rig.harness.config.logger)
+				front := apiAuth(listenerAPIAuth{brokers: rig.brokers, logger: rig.harness.config.logger}, routes)
+				read := proxy.Withhold("$JS.API.STREAM.MSG.GET.KV_"+bus.SessionBucket, `"last_by_subj":"`+testnats.KVSubject(bus.SessionBucket, privOwner)+`"`)
+				t.Cleanup(read.Release)
+				body := fmt.Sprintf(`{"session_id":%q,"role":"_.authorization-replaced"}`, privOwner)
+				answered := serveOnItsOwn(front, brokerTokenRequest(t, rig.caller, http.MethodPost, path, owner, body))
+				testwait.UntilBeforeAnswer(t, "the claim's refresh to read the entry", "the claim", answered, func() (int, bool) {
+					return read.Requests(), read.Requests() > 0
+				})
+
+				replacement := ciphertokentest.NewCaller(t)
+				claims := sessionAnswer(privOwner, "replacement@example.com", replacement.JKT())
+				claims.Projects = []string{"OPEN"}
+				rig.broker.Says("authorization-replacement-person", claims)
+				registration := fmt.Sprintf(`{"session_id":%q,"topics":["notifications.team.authorization"],"registration_proof":%q,"delivery":{"consumer":true,"epoch":"epoch-1"}}`, privOwner, registered.RegistrationProof)
+				reached, resume := make(chan struct{}), make(chan struct{})
+				release := sync.OnceFunc(func() { close(resume) })
+				t.Cleanup(release)
+				if pending {
+					rig.deps.consumers.beforeAnswer = func() {
+						close(reached)
+						<-resume
+					}
+				}
+				replaced := serveOnItsOwn(rig.handler, brokerTokenRequest(t, replacement, http.MethodPost, subscribeRoute, "authorization-replacement-person", registration))
+				if pending {
+					testwait.Receive(t, "the replacement's entry before its known-record write", reached)
+				} else {
+					requireStatus(t, testwait.Receive(t, "the replacement registration to answer", replaced), http.StatusOK, "replace the registration with its current proof")
+				}
+				before := mailAuthorizationState(t, rig, privOwner)
+				entry, found, err := rig.deps.sessions.StoredByWriter(testwait.Context(t), privOwner)
+				if err != nil || !found || entry.AdmissionToken == "" || !slices.Equal(entry.Projects, []string{"OPEN"}) {
+					t.Fatalf("the replacement entry is %+v, found %t, %v; want OPEN under a new admission", entry, found, err)
+				}
+				read.Release()
+
+				answer := testwait.Receive(t, "the old caller's claim to answer", answered)
+				want := http.StatusForbidden
+				if pending {
+					want = http.StatusServiceUnavailable
+				}
+				requireStatus(t, answer, want, "the old caller's claim after a different principal and key replace its entry")
+				if pending && answer.Header().Get("Retry-After") != "1" {
+					t.Errorf("the unsettled registration's Retry-After is %q; want 1", answer.Header().Get("Retry-After"))
+				}
+				after := mailAuthorizationState(t, rig, privOwner)
+				for _, bucket := range []string{bus.InterestBucket, bus.KnownSessionBucket} {
+					if after[bucket] != before[bucket] {
+						t.Errorf("the old caller changed %s: before %+v, after %+v", bucket, before[bucket], after[bucket])
+					}
+				}
+				refreshed, found, err := rig.deps.sessions.StoredByWriter(testwait.Context(t), privOwner)
+				if err != nil || !found || refreshed.AdmissionToken != entry.AdmissionToken || !slices.Equal(refreshed.Projects, []string{"OPEN"}) {
+					t.Errorf("the old caller changed the replacement credential: %+v, found %t, %v", refreshed, found, err)
+				}
+				if holder := rig.holder(t, "authorization-replaced"); holder != "" {
+					t.Errorf("the old caller claimed the public role: %q", holder)
+				}
+				if pending {
+					release()
+					requireStatus(t, testwait.Receive(t, "the replacement registration to finish", replaced), http.StatusOK, "finish the replacement's known-record write")
+				}
+			})
+		}
+	}
+}
+
+func TestACanonicalOwnRoleClaimWithoutAPredecessorPreservesTheKnownStoreOutcome(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, store, registered, presented, list string
+		status                                   int
+		warn                                     bool
+	}{
+		{"open store", knownStoreOpen, "PUB", "PUB", "private", http.StatusOK, false},
+		{"not open without a private rule", knownStoreNotOpen, "PUB", "PUB", "none", http.StatusOK, true},
+		{"gone without a private rule", knownStoreGone, "PUB", "PUB", "none", http.StatusOK, true},
+		{"not open with no private project", knownStoreNotOpen, "PUB", "PUB", "empty", http.StatusOK, true},
+		{"gone with no private project", knownStoreGone, "PUB", "PUB", "empty", http.StatusOK, true},
+		{"not open with public scope", knownStoreNotOpen, "PUB", "PUB", "private", http.StatusOK, true},
+		{"gone with public scope", knownStoreGone, "PUB", "PUB", "private", http.StatusOK, true},
+		{"not open with retained private scope", knownStoreNotOpen, "PRIV", "PRIV", "private", http.StatusOK, true},
+		{"gone with retained private scope", knownStoreGone, "PRIV", "PRIV", "private", http.StatusOK, true},
+		{"not open with private scope loss", knownStoreNotOpen, "PRIV", "PUB", "private", http.StatusServiceUnavailable, false},
+		{"gone with private scope loss", knownStoreGone, "PRIV", "PUB", "private", http.StatusServiceUnavailable, false},
+		{"not open with unjudgeable scope", knownStoreNotOpen, "PRIV", "PUB", "unknown", http.StatusServiceUnavailable, false},
+		{"gone with unjudgeable scope", knownStoreGone, "PRIV", "PUB", "unknown", http.StatusServiceUnavailable, false},
+		{"present store does not answer", knownStoreUnanswered, "PUB", "PUB", "private", http.StatusServiceUnavailable, false},
+	} {
+		for _, path := range []string{"/v1/roles/set", "/v1/roles/set-if-holder"} {
+			t.Run(row.name+path, func(t *testing.T) {
+				t.Parallel()
+				rig := newPrivateRig(t)
+				mailAuthorizationClaimant(t, rig, row.registered)
+				rig.makePrivate(t, "PRIV")
+				claims := sessionAnswer(privOwner, "outside@example.com", rig.caller.JKT())
+				claims.Projects = []string{row.presented}
+				rig.broker.Says("authorization-canonical-claim", claims)
+				switch row.list {
+				case "none":
+					rig.deps.privateProjects = nil
+				case "empty":
+					rig.deps.privateProjects = listedCopy()
+				case "unknown":
+					rig.private.view.Store(nil)
+				}
+				mailAuthorizationKnownStore(t, rig, row.store)
+				before := mailAuthorizationState(t, rig, privOwner)
+				answer := rig.call(t, http.MethodPost, "authorization-canonical-claim", path, fmt.Sprintf(`{"session_id":%q,"role":"_.authorization-outage"}`, privOwner))
+				requireStatus(t, answer, row.status, "a canonical own-session claim with no predecessor")
+				if row.status != http.StatusOK {
+					if answer.Header().Get("Retry-After") != "1" {
+						t.Errorf("the refused claim's Retry-After is %q; want 1", answer.Header().Get("Retry-After"))
+					}
+					if after := mailAuthorizationState(t, rig, privOwner); !reflect.DeepEqual(after, before) {
+						t.Errorf("the refused claim changed stored state: before %+v, after %+v", before, after)
+					}
+					if holder := rig.holder(t, "authorization-outage"); holder != "" {
+						t.Errorf("the refused claim holds the role: %q", holder)
+					}
+					return
+				}
+				var result roleSetResponse
+				if err := json.Unmarshal(answer.Body.Bytes(), &result); err != nil {
+					t.Fatal(err)
+				}
+				if warned := slices.Contains(result.Warnings, knownBucketNotOpenRefusal); warned != row.warn {
+					t.Errorf("the claim's store warning is present %t in %q; want %t", warned, result.Warnings, row.warn)
+				}
+				if holder := rig.holder(t, "authorization-outage"); holder != privOwner {
+					t.Errorf("the accepted claim holds %q; want %s", holder, privOwner)
+				}
+			})
+		}
 	}
 }

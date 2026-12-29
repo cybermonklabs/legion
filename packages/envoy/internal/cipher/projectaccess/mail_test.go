@@ -3,6 +3,7 @@ package projectaccess_test
 import (
 	"context"
 	"errors"
+	"net/http"
 	"testing"
 	"time"
 
@@ -49,31 +50,120 @@ func TestMailKeepsTheTimeAndTheExplicitRefusalDuringAnOutage(t *testing.T) {
 
 func TestMailNeverRestoresAProjectAfterAnExplicitRefusalWasNotKept(t *testing.T) {
 	t.Parallel()
+	for _, refusal := range []struct {
+		name    string
+		missing bool
+		refuse  func(*projectaccesstest.Server)
+	}{
+		{"hidden", false, func(dispatch *projectaccesstest.Server) {
+			dispatch.SetRow("PRIV", projectaccesstest.Row{Visibility: "private", Owner: keptCarol})
+		}},
+		{"missing", true, func(dispatch *projectaccesstest.Server) {
+			dispatch.SetAnswer(http.StatusNotFound, `{"code":"PROJECT_NOT_FOUND","error":"no such project"}`)
+		}},
+	} {
+		t.Run(refusal.name, func(t *testing.T) {
+			t.Parallel()
+			st := storetest.Open(t)
+			dispatch := projectaccesstest.NewServer(t, keptProjects(), keptKinds())
+			r := keepingClientOf(dispatch, st)
+			r.readAll(t, map[string][]string{keptAda: {"PRIV"}})
+			refuseProjectKeeps(t, st)
+			r.clock.advance(projectaccess.CacheTTL)
+			if answer, _, err := projectaccess.LiveMailAccess(t.Context(), r.client, "PRIV", keptAda); err != nil || !answer.Visible {
+				t.Fatalf("live allow that was not kept = %+v, %v; want visible", answer, err)
+			}
+			refusal.refuse(dispatch)
+			r.clock.advance(projectaccess.CacheTTL)
+			refusedAt := r.clock.read()
+			refused := func(answer projectaccess.Answer, err error) bool {
+				if refusal.missing {
+					var missing *projectaccess.ProjectNotFoundError
+					return errors.As(err, &missing) && missing.AskedAt.Equal(refusedAt)
+				}
+				return err == nil && !answer.Visible && answer.AskedAt.Equal(refusedAt)
+			}
+			if answer, _, err := projectaccess.LiveMailAccess(t.Context(), r.client, "PRIV", keptAda); !refused(answer, err) {
+				t.Fatalf("live refusal = %+v, %v; want not visible at %v", answer, err, refusedAt)
+			}
+			dispatch.SetDown(true)
+			r.clock.advance(projectaccess.CacheTTL)
+			for range 2 {
+				if answer, err := projectaccess.KeptMailAccess(t.Context(), r.client, "PRIV", keptAda); !refused(answer, err) {
+					t.Fatalf("unkept refusal during outage = %+v, %v; want original refusal at %v", answer, err, refusedAt)
+				}
+			}
+			spent, cancel := context.WithCancel(t.Context())
+			cancel()
+			if answer, err := projectaccess.KeptMailAccess(spent, r.client, "PRIV", keptAda); !refused(answer, err) {
+				t.Fatalf("unkept refusal with no time to read = %+v, %v; want original refusal at %v", answer, err, refusedAt)
+			}
+			st.Close()
+			if answer, err := projectaccess.KeptMailAccess(t.Context(), r.client, "PRIV", keptAda); !refused(answer, err) {
+				t.Fatalf("unkept refusal with the database away = %+v, %v; want original refusal at %v", answer, err, refusedAt)
+			}
+		})
+	}
+}
+
+func TestMailAnUnkeptNoSuchProjectEndsEveryonesOlderAllow(t *testing.T) {
+	t.Parallel()
 	st := storetest.Open(t)
-	dispatch := projectaccesstest.NewServer(t, keptProjects(), keptKinds())
+	dispatch := projectaccesstest.NewServer(t, nil, keptKinds())
 	r := keepingClientOf(dispatch, st)
-	r.readAll(t, map[string][]string{keptAda: {"PRIV"}})
+	people := []string{keptAda, keptBob}
+	for _, person := range people {
+		if err := st.KeepProjectStanding(t.Context(), person, "ACME", store.ProjectStanding{
+			Visibility: projectaccess.VisibilityPrivate, Visible: true, AskedAt: r.clock.read(),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	refuseProjectKeeps(t, st)
-	dispatch.SetRow("PRIV", projectaccesstest.Row{Visibility: "private", Owner: keptCarol})
 	r.clock.advance(projectaccess.CacheTTL)
-	refusedAt := r.clock.read()
-	answer, _, err := projectaccess.LiveMailAccess(t.Context(), r.client, "PRIV", keptAda)
-	if err != nil || answer.Visible || !answer.AskedAt.Equal(refusedAt) {
-		t.Fatalf("live refusal = %+v, %v; want not visible at %v", answer, err, refusedAt)
+	missingAt := r.clock.read()
+	if answer, _, err := projectaccess.LiveMailAccess(t.Context(), r.client, "ACME", keptAda); !errors.Is(err, projectaccess.ErrProjectNotFound) {
+		t.Fatalf("live lookup of a project Dispatch does not hold = %+v, %v; want no such project", answer, err)
 	}
 	dispatch.SetDown(true)
 	r.clock.advance(projectaccess.CacheTTL)
-	for range 2 {
-		answer, err := projectaccess.KeptMailAccess(t.Context(), r.client, "PRIV", keptAda)
-		if err != nil || answer.Visible || !answer.AskedAt.Equal(refusedAt) {
-			t.Fatalf("unkept refusal during outage = %+v, %v; want original refusal at %v", answer, err, refusedAt)
+	for _, person := range people {
+		answer, err := projectaccess.KeptMailAccess(t.Context(), r.client, "ACME", person)
+		var missing *projectaccess.ProjectNotFoundError
+		if !errors.As(err, &missing) || !missing.AskedAt.Equal(missingAt) {
+			t.Errorf("%s's project after an unkept no such project = %+v, %v; want no such project at %v", person, answer, err, missingAt)
 		}
 	}
-	st.Close()
-	answer, err = projectaccess.KeptMailAccess(t.Context(), r.client, "PRIV", keptAda)
-	if err != nil || answer.Visible || !answer.AskedAt.Equal(refusedAt) {
-		t.Fatalf("unkept refusal with the database away = %+v, %v; want original refusal", answer, err)
+
+	dispatch.SetDown(false)
+	dispatch.SetRow("ACME", acmeRow)
+	if answer, _, err := projectaccess.LiveMailAccess(t.Context(), r.client, "ACME", keptAda); err != nil || !answer.Visible {
+		t.Fatalf("live project once it is made again = %+v, %v; want visible", answer, err)
 	}
+	dispatch.SetDown(true)
+	r.clock.advance(projectaccess.CacheTTL)
+	for _, person := range people {
+		if answer, err := projectaccess.KeptMailAccess(t.Context(), r.client, "ACME", person); !errors.Is(err, projectaccess.ErrUnchecked) {
+			t.Errorf("%s's project after an unkept answer that it exists again = %+v, %v; want an unanswered lookup", person, answer, err)
+		}
+	}
+
+	allowProjectKeeps(t, st)
+	dispatch.SetDown(false)
+	shownAt := r.clock.read()
+	if answer, _, err := projectaccess.LiveMailAccess(t.Context(), r.client, "ACME", keptAda); err != nil || !answer.Visible {
+		t.Fatalf("live project once writes are kept again = %+v, %v; want visible", answer, err)
+	}
+	dispatch.SetDown(true)
+	r.clock.advance(projectaccess.CacheTTL)
+	if answer, err := projectaccess.KeptMailAccess(t.Context(), r.client, "ACME", keptAda); err != nil || !answer.Visible || !answer.AskedAt.Equal(shownAt) {
+		t.Errorf("the project kept after the unkept no such project = %+v, %v; want visible at %v", answer, err, shownAt)
+	}
+	if answer, err := projectaccess.KeptMailAccess(t.Context(), r.client, "ACME", keptBob); !errors.Is(err, projectaccess.ErrUnchecked) {
+		t.Errorf("another person's older allow once the project is kept again = %+v, %v; want an unanswered lookup", answer, err)
+	}
+	r.shown(t, "ACME", keptAda, projectaccess.VisibilityPrivate, "while Dispatch is down, kept visible after the unkept no such project")
+	r.hidden(t, "ACME", keptBob, "while Dispatch is down, kept visible before the unkept no such project alone")
 }
 
 func TestMailWithNeitherDispatchNorAKeptAnswerHasNoVerdict(t *testing.T) {
@@ -107,6 +197,55 @@ func TestMailPrefersACurrentVerdictThatCouldNotBeKept(t *testing.T) {
 	answer, err := projectaccess.KeptMailAccess(t.Context(), r.client, "PRIV", keptBob)
 	if err != nil || !answer.Visible || !answer.AskedAt.Equal(allowedAt) {
 		t.Fatalf("mail before the live lookup = %+v, %v; want the current verdict at %v rather than the older kept refusal", answer, err, allowedAt)
+	}
+}
+
+type mailCountedKeptReads struct {
+	projectaccess.Keeper
+	reads int
+}
+
+func (k *mailCountedKeptReads) KeptProjectStanding(ctx context.Context, person, project string) (store.ProjectStanding, bool, error) {
+	k.reads++
+	return k.Keeper.KeptProjectStanding(ctx, person, project)
+}
+
+func TestMailAnswersFromMemoryWithoutAKeptReadOnceItsTimeIsSpent(t *testing.T) {
+	t.Parallel()
+	st := storetest.Open(t)
+	dispatch := projectaccesstest.NewServer(t, keptProjects(), keptKinds())
+	keeper := &mailCountedKeptReads{Keeper: st}
+	r := keepingClientOf(dispatch, keeper)
+	r.readAll(t, map[string][]string{keptAda: {"PRIV", "PUB"}})
+	refuseProjectKeeps(t, st)
+	dispatch.SetRow("PRIV", projectaccesstest.Row{Visibility: "private", Owner: keptCarol})
+	r.clock.advance(projectaccess.CacheTTL)
+	refusedAt := r.clock.read()
+	if answer, _, err := projectaccess.LiveMailAccess(t.Context(), r.client, "PRIV", keptAda); err != nil || answer.Visible {
+		t.Fatalf("live refusal = %+v, %v; want not visible", answer, err)
+	}
+	dispatch.SetDown(true)
+	r.clock.advance(projectaccess.CacheTTL)
+	allowProjectKeeps(t, st)
+	allowedAt := refusedAt.Add(time.Second)
+	if err := st.KeepProjectStanding(t.Context(), keptAda, "PRIV", store.ProjectStanding{
+		Visibility: projectaccess.VisibilityPrivate, Visible: true, AskedAt: allowedAt,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	spent, cancel := context.WithCancel(t.Context())
+	cancel()
+	if answer, err := projectaccess.KeptMailAccess(spent, r.client, "PRIV", keptAda); err != nil || answer.Visible || !answer.AskedAt.Equal(refusedAt) {
+		t.Errorf("remembered refusal with no time to read = %+v, %v; want not visible at %v", answer, err, refusedAt)
+	}
+	if answer, err := projectaccess.KeptMailAccess(spent, r.client, "PUB", keptAda); !errors.Is(err, projectaccess.ErrUnchecked) {
+		t.Errorf("kept answer with no time to read = %+v, %v; want an unanswered lookup", answer, err)
+	}
+	if keeper.reads != 0 {
+		t.Errorf("lookups with no time left read the store %d times, want none", keeper.reads)
+	}
+	if answer, err := projectaccess.KeptMailAccess(t.Context(), r.client, "PRIV", keptAda); err != nil || !answer.Visible || !answer.AskedAt.Equal(allowedAt) {
+		t.Errorf("newer kept answer with time to read = %+v, %v; want visible at %v", answer, err, allowedAt)
 	}
 }
 

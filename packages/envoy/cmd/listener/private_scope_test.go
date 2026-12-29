@@ -31,7 +31,7 @@ import (
 
 func listedCopy(projects ...string) *privateProjects {
 	copied := newPrivateProjects(nil, logging.New("test"))
-	copied.recordRead(projects, "")
+	copied.recordRead(projects, "", copied.now())
 	return copied
 }
 

@@ -980,3 +980,140 @@ func TestRowsOfOneScopeShareItAcrossAGarbageCollection(t *testing.T) {
 		})
 	}
 }
+
+func TestAClaimsKnownScopeStaysWithTheAuthorityItChecked(t *testing.T) {
+	t.Parallel()
+	const sessionID, principal, key = "ses_claim_authority", "person:ada@example.com", "ada-key"
+	for _, row := range []struct {
+		name, principal, key string
+		racing, writes       bool
+	}{
+		{"another principal before the scope write", "person:grace@example.com", "grace-key", false, false},
+		{"another principal during the scope write", "person:grace@example.com", "grace-key", true, false},
+		{"the same principal with another key", principal, "ada-new-key", false, false},
+		{"another principal keeping the same key", "person:grace@example.com", key, false, false},
+		{"the same authority with another token's scope", principal, key, false, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			now := time.Now()
+			known := openKnown(t, func() time.Time { return now })
+			ctx := testwait.Context(t)
+			record := scoped(sessionID, principal, []string{"PUB"})
+			record.KeyThumbprint = key
+			if err := register(t, known, record); err != nil {
+				t.Fatal(err)
+			}
+			authority, err := known.AdmitRegistration(ctx, sessionID, principal, nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			claim := (ClaimRegistration{AdmissionToken: "admission-a", UpdatedAt: 1000}).WithAuthority(authority)
+			replace := func() {
+				t.Helper()
+				replacement := scoped(sessionID, row.principal, []string{"OPEN"})
+				replacement.KeyThumbprint = row.key
+				if err := register(t, known, replacement); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if row.racing {
+				useKnownKV(t, known, &raceOnFirstWrite{KeyValue: known.watch().KV().Legacy(), before: replace})
+			} else {
+				replace()
+			}
+			live := func(context.Context) (SessionEntry, bool, error) {
+				return SessionEntry{AdmissionToken: claim.AdmissionToken, UpdatedAt: claim.UpdatedAt}, true, nil
+			}
+			if err := known.RecordClaimScopeWithin(ctx, sessionID, []string{"PRIV"}, claim, live, nil); err != nil {
+				t.Fatal(err)
+			}
+			stored, found, err := known.Read(ctx, sessionID)
+			if err != nil || !found {
+				t.Fatalf("read the claim's record: found %t, %v", found, err)
+			}
+			want := []string{"OPEN"}
+			if row.writes {
+				want = []string{"PRIV"}
+			}
+			if stored.Principal != row.principal || stored.KeyThumbprint != row.key || !stored.ScopeRecorded() || !slices.Equal(stored.ScopeProjects(), want) {
+				t.Errorf("the claim left principal %q, key %q, projects %v (recorded %t); want %q, %q, %v recorded",
+					stored.Principal, stored.KeyThumbprint, stored.ScopeProjects(), stored.ScopeRecorded(), row.principal, row.key, want)
+			}
+		})
+	}
+}
+
+func TestTouchWithinDoesNotReadAnUnopenedStoreClock(t *testing.T) {
+	t.Parallel()
+	var known KnownSessions
+	if err := known.TouchWithin(testwait.Context(t), "ses_unavailable_touch", nil); err != nil {
+		t.Fatalf("touch a session before its known store opens: %v", err)
+	}
+}
+
+func TestARefreshedClaimsAdmissionKeepsItsRegistrationAuthority(t *testing.T) {
+	t.Parallel()
+	const sessionID, principal, key = "ses_claim_bound_admission", "person:ada@example.com", "ada-key"
+	known := openKnown(t, time.Now)
+	record := scoped(sessionID, principal, []string{"PUB"})
+	record.KeyThumbprint = key
+	if err := register(t, known, record); err != nil {
+		t.Fatal(err)
+	}
+	authority, err := known.AdmitRegistration(testwait.Context(t), sessionID, principal, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token := NewAdmissionToken(principal, key)
+	for _, row := range []struct {
+		name, token, principal, key string
+		settled                     bool
+	}{
+		{"the registration the known record names", token, "person:grace@example.com", "grace-key", true},
+		{"the caller's registration before its known write", NewAdmissionToken("person:grace@example.com", "grace-key"), "person:grace@example.com", "grace-key", true},
+		{"the same principal on another key", token, principal, "ada-new-key", true},
+		{"the same key under another principal", NewAdmissionToken("person:grace@example.com", key), principal, key, true},
+		{"a different principal and key before its known write", NewAdmissionToken("person:grace@example.com", "grace-key"), principal, key, false},
+		{"an older random token", "0123456789abcdef0123456789abcdef", principal, key, true},
+		{"an older empty token", "", principal, key, true},
+		{"an incomplete binding", "a1:incomplete", principal, key, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			claim := ClaimRegistration{AdmissionToken: row.token}
+			if settled := claim.AuthoritySettled(authority, row.principal, row.key); settled != row.settled {
+				t.Errorf("the refreshed admission is settled %t; want %t", settled, row.settled)
+			}
+		})
+	}
+}
+
+func TestALegacyAdmissionTokenStaysUnboundThroughAClaim(t *testing.T) {
+	t.Parallel()
+	for _, token := range []string{"", "0123456789abcdef0123456789abcdef"} {
+		t.Run("token="+token, func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			registry := openBindingRegistry(t, setupNATS(t))
+			const sessionID = "ses_legacy_admission"
+			entry := SessionEntry{MachineID: "edge-a", AdmissionToken: token, BrokerToken: true, Projects: []string{"PUB"}}
+			if _, _, err := registry.PutWithin(ctx, sessionID, entry, nil); err != nil {
+				t.Fatal(err)
+			}
+			prior, own, claim, err := registry.PutClearingGap(ctx, sessionID, "edge-b", true)
+			if err != nil || !own || prior.AdmissionToken != token || claim.AdmissionToken != token {
+				t.Fatalf("refresh the old registration: prior %+v, own %t, claim %+v, %v", prior, own, claim, err)
+			}
+			if !claim.AuthoritySettled(Admission{}, "person:ada@example.com", "ada-key") {
+				t.Fatal("the persisted legacy token was treated as an identity binding")
+			}
+			if err := registry.ClaimCredentialWithin(ctx, sessionID, claim, []string{"OPEN"}, true, 0); err != nil {
+				t.Fatal(err)
+			}
+			stored, found, err := registry.StoredByWriter(ctx, sessionID)
+			if err != nil || !found || stored.AdmissionToken != token || !slices.Equal(stored.Projects, []string{"OPEN"}) {
+				t.Errorf("the legacy claim left %+v, found %t, %v; want the old token and OPEN", stored, found, err)
+			}
+		})
+	}
+}

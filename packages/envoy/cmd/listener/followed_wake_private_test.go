@@ -73,7 +73,7 @@ func unreadPrivateList(harness listenerDeliveryHarness) *privateProjects {
 
 func privateList(harness listenerDeliveryHarness, projects ...string) *privateProjects {
 	private := unreadPrivateList(harness)
-	private.recordRead(projects, "")
+	private.recordRead(projects, "", private.now())
 	return private
 }
 
@@ -195,7 +195,7 @@ func TestAFollowedWakeWaitsForTheListOfPrivateProjects(t *testing.T) {
 				t.Fatalf("with no list the handler sent %s, want a NAK asking the server to wait %s", held, durableRetryDelay)
 			}
 			rig.requireWoken(t, privEvent, wakeMember)
-			private.recordRead(row.private, "")
+			private.recordRead(row.private, "", private.now())
 			acks.redeliverNow(t, held)
 			if answer := acks.answer(t, run.consumer, run.seq, 2); !answer.acknowledged() {
 				t.Errorf("with the list the handler sent %s, want an acknowledgement", answer)

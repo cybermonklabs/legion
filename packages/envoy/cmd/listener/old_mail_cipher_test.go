@@ -14,6 +14,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
@@ -23,7 +24,9 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 type mailCipher struct {
@@ -40,8 +43,11 @@ type cipherMailRig struct {
 }
 
 const (
-	mailPerson   = "member@example.com"
-	mailOutsider = "outsider@example.com"
+	mailPerson         = "member@example.com"
+	mailOutsider       = "outsider@example.com"
+	cipherSenderTitle  = "Private sender title"
+	cipherSenderFolder = "/private/cipher-sender"
+	cipherSenderRole   = "legion-priv-priv-8-architect"
 )
 
 func startMailCipher(t *testing.T, now func() time.Time) *mailCipher {
@@ -130,8 +136,13 @@ func (r *cipherMailRig) mint(t *testing.T, sessionID string, person bool) string
 
 func (r *cipherMailRig) mintOutsider(t *testing.T, sessionID string, projects ...string) string {
 	t.Helper()
-	return r.mintFor(t, r.caller.JKT(), mailOutsider, oauthwire.Claims{
-		Session: sessionID, Person: mailOutsider,
+	return r.mintPerson(t, mailOutsider, sessionID, projects...)
+}
+
+func (r *cipherMailRig) mintPerson(t *testing.T, person, sessionID string, projects ...string) string {
+	t.Helper()
+	return r.mintFor(t, r.caller.JKT(), person, oauthwire.Claims{
+		Session: sessionID, Person: person,
 		ProjectScope: oauthwire.ProjectScopePerson, Projects: append([]string{}, projects...),
 	})
 }
@@ -158,6 +169,59 @@ func (r *cipherMailRig) at(t *testing.T, at time.Time) {
 func (r *cipherMailRig) register(t *testing.T, sessionID, token string) {
 	t.Helper()
 	requireStatus(t, r.subscribe(t, token, sessionID, issueWild), http.StatusOK, "registration through Cipher")
+}
+
+func (r *cipherMailRig) registerSender(t *testing.T, sessionID, token string, roles ...string) {
+	t.Helper()
+	registration := r.call(t, http.MethodPost, token, "/v1/interests/subscribe", marshalled(t, map[string]any{
+		"session_id": sessionID, "title": cipherSenderTitle, "dir": cipherSenderFolder, "topics": []string{},
+		"delivery": map[string]any{"consumer": true, "epoch": "epoch-1"},
+	}))
+	requireStatus(t, registration, http.StatusOK, sessionID+"'s registration as a sender")
+	for _, role := range roles {
+		requireStatus(t, r.claimAs(t, token, sessionID, role), http.StatusOK, sessionID+"'s claim of "+role)
+	}
+}
+
+func cipherSender(sessionID string, roles ...string) *contracts.EnvelopeSender {
+	return &contracts.EnvelopeSender{SessionID: sessionID, Machine: "test-machine", Cwd: cipherSenderFolder, Title: cipherSenderTitle, Roles: roles}
+}
+
+func (r *cipherMailRig) sendMail(t *testing.T, token, path, body, what string) string {
+	t.Helper()
+	answer := r.call(t, http.MethodPost, token, path, body)
+	requireStatus(t, answer, http.StatusOK, what)
+	var sent struct {
+		EventID string `json:"event_id"`
+	}
+	if err := json.Unmarshal(answer.Body.Bytes(), &sent); err != nil || sent.EventID == "" {
+		t.Fatalf("decode the event id of %s from %s: %v", what, answer.Body.String(), err)
+	}
+	return sent.EventID
+}
+
+func requireCipherSender(t *testing.T, where string, data []byte, eventID string, want *contracts.EnvelopeSender) {
+	t.Helper()
+	var item contracts.Envelope
+	if err := json.Unmarshal(data, &item); err != nil {
+		t.Fatalf("decode %s: %v", where, err)
+	}
+	if item.EventID != eventID || !reflect.DeepEqual(item.Sender, want) {
+		t.Errorf("%s holds event %q from %+v, want %q from %+v", where, item.EventID, item.Sender, eventID, want)
+	}
+}
+
+func (r *cipherMailRig) requireReceivedSender(t *testing.T, what, reader string, frame relayedFrame, eventID string, want *contracts.EnvelopeSender) {
+	t.Helper()
+	if frame.item.EventID != eventID {
+		t.Fatalf("%s received event %q on %s, want %s as %q", reader, frame.item.EventID, frame.item.Topic, what, eventID)
+	}
+	requireCipherSender(t, what+" as "+reader+" received it", frame.msg.Data, eventID, want)
+	stored, err := r.harness.client.JS().GetMsg(bus.Stream, frame.seq)
+	if err != nil {
+		t.Fatalf("read the stored copy of %s for %s: %v", what, reader, err)
+	}
+	requireCipherSender(t, what+" as stored for "+reader, stored.Data, eventID, want)
 }
 
 func (r *cipherMailRig) quote(t *testing.T) (contracts.Envelope, uint64) {
@@ -198,7 +262,10 @@ func TestFourWildcardFollowersThatRegisterAfterTheClickGetOnlyWhatTheyMaySee(t *
 	t.Parallel()
 	r := newCipherMailRigBeforeTheClick(t)
 	const member, sender, subscribe = "ses_mail_member", "ses_mail_sender", "/v1/interests/subscribe"
-	everything := []string{issueWild, "notifications.>"}
+	const mixed, twoPrivate = "ses_mail_mixed_sender", "ses_mail_two_private_sender"
+	const publicRole, teamTopic, projectTopic = "mail-public-role", "notifications.team.mail-senders", "notifications.legion.priv.notes"
+	const infraSenderRole = "legion-infra-infra-8-architect"
+	everything := []string{issueWild, "notifications.>", "notifications.team.>"}
 	memberToken, senderToken := r.mint(t, member, true), r.mint(t, sender, true)
 	nonmemberToken := r.mintOutsider(t, "ses_mail_nonmember", "INFRA")
 	followers := []struct {
@@ -219,8 +286,10 @@ func TestFourWildcardFollowersThatRegisterAfterTheClickGetOnlyWhatTheyMaySee(t *
 		stands[i] = startSessionStandIn(t, r.url, follower.id, answerDone)
 		requireStatus(t, follower.register(follower.id), http.StatusOK, follower.id+"'s wildcard registration before the click")
 	}
-	requireStatus(t, r.subscribe(t, senderToken, sender), http.StatusOK, "the sender's registration")
-	requireStatus(t, r.claimAs(t, memberToken, member, privRole), http.StatusOK, "the member's claim of PRIV's role")
+	r.registerSender(t, sender, senderToken, cipherSenderRole)
+	for _, role := range []string{privRole, publicRole} {
+		requireStatus(t, r.claimAs(t, memberToken, member, role), http.StatusOK, "the member's claim of "+role)
+	}
 
 	r.makePrivate(t, "PRIV")
 	r.at(t, r.clock.Now().Add(90*time.Second))
@@ -228,27 +297,22 @@ func TestFourWildcardFollowersThatRegisterAfterTheClickGetOnlyWhatTheyMaySee(t *
 		requireStatus(t, follower.register(follower.id), http.StatusOK, follower.id+"'s wildcard registration after the click")
 	}
 
-	send := func(path, body, what string) string {
-		t.Helper()
-		answer := r.call(t, http.MethodPost, senderToken, path, body)
-		requireStatus(t, answer, http.StatusOK, what)
-		var sent struct {
-			EventID string `json:"event_id"`
-		}
-		if err := json.Unmarshal(answer.Body.Bytes(), &sent); err != nil || sent.EventID == "" {
-			t.Fatalf("decode the event id of %s from %s: %v", what, answer.Body.String(), err)
-		}
-		return sent.EventID
-	}
 	issue, _ := r.storeEvent(t, privEvent)
-	role := send("/v1/messages/publish", fmt.Sprintf(`{"topic":%q,"message":"for PRIV's architect","source":"agent","source_session":%q}`,
+	role := r.sendMail(t, senderToken, publishRoute, fmt.Sprintf(`{"topic":%q,"message":"for PRIV's architect","source":"agent","source_session":%q}`,
 		contracts.RoleSubject("PRIV", privRole), sender), "the message to PRIV's role")
-	agent := send(sendRoute, fmt.Sprintf(`{"target_session":%q,"source_session":%q,"message":"for PRIV's agent"}`, member, sender), "the message to PRIV's agent")
+	agent := r.sendMail(t, senderToken, sendRoute, fmt.Sprintf(`{"target_session":%q,"source_session":%q,"message":"for PRIV's agent"}`, member, sender), "the message to PRIV's agent")
 	public, _ := r.storeEvent(t, infraEvent)
 
+	idAlone, whole := &contracts.EnvelopeSender{SessionID: sender}, cipherSender(sender, cipherSenderRole)
 	var got []string
 	for _, frame := range stands[0].receive(t, 4) {
 		got = append(got, frame.item.EventID)
+		switch frame.item.EventID {
+		case role:
+			r.requireReceivedSender(t, "the message to PRIV's role", member, frame, role, whole)
+		case agent:
+			r.requireReceivedSender(t, "the direct message to PRIV's agent", member, frame, agent, whole)
+		}
 	}
 	want := []string{issue.EventID, role, agent, public.EventID}
 	slices.Sort(got)
@@ -262,6 +326,53 @@ func TestFourWildcardFollowersThatRegisterAfterTheClickGetOnlyWhatTheyMaySee(t *
 	if withheld := r.withheld(t, withheldPrivateProject); withheld != 3 {
 		t.Errorf("private frames withheld = %d, want PRIV's issue message once from each of the three that may not see it", withheld)
 	}
+
+	r.dispatch.SetRow("OTHER", projectaccesstest.Row{Visibility: "private", Owner: mailPerson})
+	r.makePrivate(t, "OTHER")
+	mixedToken, twoPrivateToken := r.mintPerson(t, mailPerson, mixed, "INFRA", "PRIV"), r.mintPerson(t, mailPerson, twoPrivate, "OTHER", "PRIV")
+	r.registerSender(t, mixed, mixedToken, "legion-priv-priv-9-architect", infraSenderRole)
+	r.registerSender(t, twoPrivate, twoPrivateToken, "legion-other-other-8-architect")
+	everyone := []int{0, 1, 2, 3}
+	for _, row := range []struct {
+		what, token, source, path string
+		place                     map[string]any
+		readers                   []int
+		want                      *contracts.EnvelopeSender
+	}{
+		{"a private sender's message to a public topic", senderToken, sender, publishRoute, map[string]any{"topic": teamTopic}, everyone, idAlone},
+		{"a private sender's message to a public role", senderToken, sender, publishRoute, map[string]any{"topic": contracts.RoleTopicPrefix + publicRole}, []int{0}, idAlone},
+		{"a private sender's direct message to an outsider", senderToken, sender, sendRoute, map[string]any{"target_session": followers[1].id}, []int{1}, idAlone},
+		{"a public and private sender's message to a public topic", mixedToken, mixed, publishRoute, map[string]any{"topic": teamTopic}, everyone, cipherSender(mixed, infraSenderRole)},
+		{"a sender of another private project's message to PRIV's role", twoPrivateToken, twoPrivate, publishRoute, map[string]any{"topic": contracts.RoleSubject("PRIV", privRole)}, []int{0}, cipherSender(twoPrivate)},
+	} {
+		row.place["source_session"], row.place["message"] = row.source, row.what
+		eventID := r.sendMail(t, row.token, row.path, marshalled(t, row.place), row.what)
+		for _, reader := range row.readers {
+			r.requireReceivedSender(t, row.what, followers[reader].id, stands[reader].receive(t, 1)[0], eventID, row.want)
+		}
+	}
+
+	stopped := legionAgentEntry("ses_mail_stopped", "PRIV-31", "implementer")
+	stopped.LegionProject, stopped.RoleToken = "priv", legionclaim.RoleToken("priv", "PRIV-31", "implementer")
+	stateAnswering(t, withLegionAgent(t, r.deps, stopped), stopped.LegionProject, true)
+	r.rebuildRoutes()
+	stored := func(subject string) []byte {
+		t.Helper()
+		last, err := r.harness.client.JS().GetLastMsg(bus.Stream, subject)
+		if err != nil {
+			t.Fatalf("read the last message stored on %s: %v", subject, err)
+		}
+		return last.Data
+	}
+	noted := r.sendMail(t, senderToken, publishRoute, marshalled(t, map[string]any{
+		"topic": projectTopic, "source_session": sender, "message": "for PRIV's daemon",
+	}), "the message to PRIV's topic")
+	requireCipherSender(t, "the message stored on PRIV's topic", stored(projectTopic), noted, whole)
+	handed := r.sendMail(t, senderToken, sendRoute, marshalled(t, map[string]any{
+		"target_session": stopped.SessionID, "source_session": sender, "message": "for PRIV's stopped agent",
+	}), "the message to PRIV's stopped agent")
+	handoff := decodeHandoff(t, stored(listenerwire.LegionHandoffSubject(stopped.LegionProject, stopped.SessionID)))
+	requireCipherSender(t, "the hand-off that PRIV's daemon gets", handoff.Envelope, handed, whole)
 }
 
 func TestCipherRemovalStopsRegisteredSilentAndRoleOnlyMail(t *testing.T) {
@@ -284,6 +395,17 @@ func TestCipherRemovalStopsRegisteredSilentAndRoleOnlyMail(t *testing.T) {
 			for _, stand := range stands {
 				requireFrames(t, stand.receive(t, 2), initial, marker)
 			}
+			const sender = "ses_mail_project_sender"
+			senderToken := r.mint(t, sender, false)
+			r.registerSender(t, sender, senderToken, cipherSenderRole)
+			sendDirect := func(id string) string {
+				t.Helper()
+				return r.sendMail(t, senderToken, sendRoute, marshalled(t, map[string]any{
+					"target_session": id, "source_session": sender, "message": "from PRIV's agent",
+				}), "the direct message to "+id)
+			}
+			before := sendDirect(ids[1])
+			r.requireReceivedSender(t, "the direct message before the removal", ids[1], stands[1].receive(t, 1)[0], before, cipherSender(sender, cipherSenderRole))
 			r.removeMember()
 			r.dispatch.SetProjectsDown(outage)
 			for step := 1; step <= 20; step++ {
@@ -310,10 +432,16 @@ func TestCipherRemovalStopsRegisteredSilentAndRoleOnlyMail(t *testing.T) {
 			_, privateSeq := r.storeEvent(t, privEvent)
 			quote, _ := r.quote(t)
 			public, publicSeq := r.storeEvent(t, infraEvent)
+			directs := make([]string, len(ids))
+			for i, id := range ids {
+				directs[i] = sendDirect(id)
+			}
+			idAlone := &contracts.EnvelopeSender{SessionID: sender}
 			for i, id := range ids {
 				t.Run(id, func(t *testing.T) {
 					if outage || i == 1 {
 						requireMarkerFirst(t, id, stands[i], public)
+						r.requireReceivedSender(t, "the direct message at minute ten", id, stands[i].receive(t, 1)[0], directs[i], idAlone)
 						testwait.Until(t, "expired mail and its quote to remain unacknowledged", func() (*natsgo.ConsumerInfo, bool) {
 							info := consumerInfo(t, r.privateRig, id)
 							return info, info.AckFloor.Stream < privateSeq && info.NumAckPending >= 2 && info.Delivered.Stream >= publicSeq
@@ -325,6 +453,7 @@ func TestCipherRemovalStopsRegisteredSilentAndRoleOnlyMail(t *testing.T) {
 					if strings.Contains(frames[0].item.Payload, "Private words") || strings.Contains(frames[0].item.Payload, `"quote"`) || !strings.Contains(frames[0].item.Payload, "Public reply") {
 						t.Fatalf("fresh refusal delivered private reply text: %s", frames[0].item.Payload)
 					}
+					r.requireReceivedSender(t, "the direct message at minute ten", id, stands[i].receive(t, 1)[0], directs[i], idAlone)
 				})
 			}
 		})
@@ -360,21 +489,53 @@ func TestCipherOutageKeepsTopicsRolesAndWaitingMailUntilRegistration(t *testing.
 	r := newCipherMailRig(t)
 	base := r.clock.Now()
 	ids := []string{"ses_mail_outage_registering", "ses_mail_outage_late"}
+	roles := []string{"PRIV.mail-outage-0", "PRIV.mail-outage-1"}
+	topics := []string{issueWild, privTopic, privEvent}
 	tokens := make([]string, len(ids))
 	stands := make([]*sessionStandIn, len(ids))
+	register := func(i int) {
+		t.Helper()
+		requireStatus(t, r.subscribe(t, tokens[i], ids[i], topics...), http.StatusOK, "registration through Cipher with explicit private interests")
+	}
+	requireRetained := func(i int) {
+		t.Helper()
+		claim, err := r.deps.registry.RoleClaimFromLeader(t.Context(), roles[i])
+		if err != nil || claim.HolderSessionID != ids[i] {
+			t.Fatalf("outage registration lost %s's private role %s at %s: %+v, %v", ids[i], roles[i], r.clock.Now().Sub(base), claim, err)
+		}
+		row, _, err := r.deps.registry.FromLeader(t.Context(), ids[i])
+		if err != nil {
+			t.Fatalf("read %s's stored outage interests: %v", ids[i], err)
+		}
+		for _, topic := range topics {
+			if !slices.Contains(row.Topics, topic) {
+				t.Fatalf("outage registration lost %s's interest %s at %s: %+v", ids[i], topic, r.clock.Now().Sub(base), row)
+			}
+		}
+		entry := leaderEntry(t, r.privateRig, ids[i])
+		if entry.ProjectsCheckedAt != base.UnixMilli() || !slices.Equal(entry.Projects, []string{"PRIV"}) {
+			t.Fatalf("outage registration changed %s's original project check at %s: %+v, want PRIV checked at %d", ids[i], r.clock.Now().Sub(base), entry, base.UnixMilli())
+		}
+	}
 	for i, id := range ids {
 		tokens[i] = r.mint(t, id, true)
 		stands[i] = startSessionStandIn(t, r.url, id, answerDone)
-		r.register(t, id, tokens[i])
-		requireStatus(t, r.claimAs(t, tokens[i], id, fmt.Sprintf("mail-outage-%d", i)), http.StatusOK, "initial role claim")
+		register(i)
+		requireStatus(t, r.claimAs(t, tokens[i], id, roles[i]), http.StatusOK, "initial private role claim")
+		requireRetained(i)
 	}
 	r.dispatch.SetProjectsDown(true)
 	for step := 1; step <= 10; step++ {
 		r.at(t, base.Add(time.Duration(step)*90*time.Second))
-		r.register(t, ids[0], tokens[0])
+		register(0)
+		requireRetained(0)
 		if step == 8 {
-			r.register(t, ids[1], tokens[1])
+			register(1)
+			requireRetained(1)
 		}
+	}
+	for i := range ids {
+		requireRetained(i)
 	}
 	acks := watchAcks(t, r.url)
 	waiting, waitingSeq := r.storeEvent(t, privEvent)
@@ -394,7 +555,7 @@ func TestCipherOutageKeepsTopicsRolesAndWaitingMailUntilRegistration(t *testing.
 	r.dispatch.SetProjectsDown(false)
 	r.at(t, base.Add(15*time.Minute+10*time.Second))
 	for i, id := range ids {
-		r.register(t, id, tokens[i])
+		register(i)
 		frames := stands[i].receive(t, 2)
 		got := []string{frames[0].item.EventID, frames[1].item.EventID}
 		slices.Sort(got)
@@ -403,13 +564,18 @@ func TestCipherOutageKeepsTopicsRolesAndWaitingMailUntilRegistration(t *testing.
 		if !slices.Equal(got, want) || !strings.Contains(frames[0].item.Payload+frames[1].item.Payload, "Private words") {
 			t.Fatalf("recovered mail = %v, want both waiting frames with the member's quote", got)
 		}
-		claim, err := r.deps.registry.RoleClaim(t.Context(), fmt.Sprintf("mail-outage-%d", i))
+		claim, err := r.deps.registry.RoleClaim(t.Context(), roles[i])
 		if err != nil || claim.HolderSessionID != id {
 			t.Fatalf("outage lost %s's role: %+v, %v", id, claim, err)
 		}
 		row, err := r.deps.registry.Get(t.Context(), id)
 		if err != nil || !slices.Contains(row.Topics, issueWild) {
 			t.Fatalf("outage lost %s's wildcard: %+v, %v", id, row, err)
+		}
+		for _, topic := range []string{privTopic, privEvent} {
+			if !slices.Contains(row.Topics, topic) {
+				t.Fatalf("outage lost %s's explicit private interest %s: %+v", id, topic, row)
+			}
 		}
 		testwait.Until(t, "recovered mail to be acknowledged", func() (*natsgo.ConsumerInfo, bool) {
 			info := consumerInfo(t, r.privateRig, id)

@@ -462,6 +462,16 @@ func messageToSession(frame roleframe.Frame, subject, session string) bool {
 func handOverDirectFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, previous, successor string, frame roleframe.Frame, message bus.StoredMessage) error {
 	item := frame.Envelope()
 	handed := item
+	if item.Sender != nil {
+		var entry session.SessionEntry
+		hold := cfg.private.storageHold(nil)
+		if cfg.private != nil {
+			recipient, _ := cfg.sessions.Get(successor)
+			hold = cfg.private.storageHold(cfg.private.directReaders(recipient))
+			entry, _ = cfg.sessions.Get(item.Sender.SessionID)
+		}
+		handed.Sender = reduceSenderStamp(item.Sender, hold, cfg.sessions, cfg.known, entry)
+	}
 	handed.Topic = contracts.LegacyAgentSubject(successor)
 	handed.DedupeKey = takenFrameDedupeKey(item.DedupeKey, item.Source, message.Sequence)
 	if handed.EventID == "" {

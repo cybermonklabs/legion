@@ -6,6 +6,9 @@ body: |-
   Private mail waits when that check is missing or nine minutes old, and resumes after a fresh registration without acknowledging the waiting frames.
   Stopped followers are woken only for projects their last credential permits, without applying that mail age.
   The listener beside Dispatch serves its lists, role and session reads, claims, publishes and sends only to Dispatch's verified identity.
+  Private-list freshness counts from read start and expires on either monotonic or wall age.
+  Failed missing-project writes keep older saved allows invalid, and remembered refusals still apply after saved reads exhaust their budget.
+  Stored automatic sender metadata follows the destination's scope, and own-session mutations retain their unavailable-store exception without dropping private projects.
   Deploy Cipher and all listeners with this contract before enabling private-project switching.
 time: 2026-12-29T09:00:00Z
 custom:

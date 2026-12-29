@@ -574,8 +574,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Before its first synced listing, a listener treats a missing or unsynced bucket as absent and reads no project as private, because there is no complete list to enforce.
   With `ENVOY_STREAMS_OPERATOR_MADE=1` it is unknown instead, from the first read: the hub's operator makes the bucket, so its absence says nothing of which projects are private.
   A refused read is unknown even before that listing, and a missing, unsynced or refused bucket after it is unknown until another synced listing.
-  Other failed reads keep the last list for 30 seconds, after which the listener refuses acts for projects the token does not name.
-  The listener lists the bucket again within ten seconds of its last complete listing, even when the stream appears unchanged, so a lost update cannot preserve an old list indefinitely.
+  Other failed reads keep the last list for 30 seconds from the start of its read, after which the listener refuses acts for projects the token does not name.
+  The listener lists the bucket again within ten seconds from the start of its last complete listing, even when the stream appears unchanged, so a lost update cannot preserve an old list indefinitely.
+  Both ages use the greater of monotonic and wall time, so a slow read or a suspended process gives no list a younger age.
   A failed read after an absent reading, a missing or unsynced bucket before the first synced listing, leaves no list at once.
   The relay holds a session by its registration entry in the session registry, which every replica reads through its own watch-fed cache, never by what the replica that took the registration remembers, since one task relays every session consumer of a machine; a credential another replica writes takes effect on a replica once its cache receives it, and the registry is eventually consistent by design rather than fenced to the leader for each frame.
 
@@ -584,8 +585,17 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Wildcard interests remain accepted, and each frame is judged at delivery, so public mail continues while private mail waits.
   A stopped session's followed-topic wake uses its last recorded projects without the mail age, so a member can be woken to register again.
 
+- The listener filters automatic sender metadata before storage by the destination's allowed private projects.
+  A copy stored for a successor or daemon can remove more of the existing stamp for that destination, and never restores details the original stamp did not have.
+  A project topic or role allows its project; a direct agent destination allows the target's current mail scope, including its nine-minute check age; public and team topics allow none.
+  A stopped Legion agent's handoff uses its project's subject, and a direct destination with no current mail scope permits no private metadata while the message itself still arrives.
+  A sender working only for private projects outside that set, or whose scope cannot be judged, contributes only its session id; private roles outside the set are omitted.
+  The publisher's HTTP response applies its caller's visibility independently, and the message's authored text is unchanged.
+
 - An entry or a known-session record that records no scope, one an earlier build wrote or rewrote, is held as a private project's the token does not name while such a project exists, so a rolling deploy fails closed rather than open: each carries the time of the write that recorded its credential, which an earlier build's write leaves behind.
   A role claim records its credential only once it lands, on the entry and, for a broker token, on the known-session record, so a stopped session is judged by the token that last claimed with it; both writes land only while the entry carries the admission token and registration time of the claim's own refresh.
+  The late own-claim check judges the authority of the refreshed registration even when no private project is lost, and its known-scope write keeps that checked identity through compare-and-set retries.
+  New registration tokens bind their nonce to principal and registration key; old opaque tokens stay readable and keep their earlier authority behavior until a new listener replaces the registration.
   A registration refused for a private project's topic while the leader confirms the session's interest row missing narrows the entry's projects to those its token names before it answers, so every relay withholds such a project while the hold keeps its topic in the consumer's filter, and an entry it leaves with none reads as one whose scope nothing recorded, never as a token of no project's, which every token is shown; the write lands only while the entry carries the admission token, broker-token mark and projects its first read found, so a registration admitted since, or a role claim's credential naming other projects recorded since, keeps its own token's projects.
   A clean stop judges its conditions on one live revision, copies that revision's credential and admission token onto the record only while the leader still holds that revision, whatever registration the record names, and deletes that same revision, fenced on it, so the record always holds the scope of the revision deleted and never an older revision's over a newer registration's; a claim whose record write comes after that delete lands only where the record names its registration's token, so a newer registration keeps its own credential.
 
@@ -823,7 +833,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The answer keeps the verified identity in `issued_projects`, uses `projects` for authorization, and reports the oldest original Dispatch check among all issued projects, including refused ones, in `projects_checked_at`.
   A live Dispatch answer takes priority; a stored or remembered refusal removes a project only if its question time is more than one minute after the token's stored request time, since request setup, second rounding and broker clocks can obscure their order.
   An earlier refusal retains the project without a usable check time, so mail waits; a retained allow keeps its original time.
-  Stored reads share 250 milliseconds inside the one-second mail budget before live reads, with at most four readers in each phase; an unread answer remains uncertain.
+  Stored reads share 250 milliseconds inside the one-second mail budget before live reads, with at most four readers in each phase; every key still checks this broker's remembered verdict after that bound, while an unread answer with none remains uncertain.
+  A missing-project answer whose write failed invalidates older saved answers for everybody in this broker until a missing answer asked at the same time or later is stored, or the broker restarts.
+  A newer live answer still wins; once this broker knows the project exists again, another person's older saved answer is uncertain, never restored.
+  The current 30-second per-person cache is checked first; a failed missing write does not evict another person's cached answer.
   Only a token with no issued project or no person gets the present time without a Dispatch project check.
   Readers without the option keep the issued-project answer, so Cipher and listeners can roll independently before private switching is enabled.
 

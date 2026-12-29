@@ -733,6 +733,9 @@ func (s *KnownSessions) replacedRecord(ctx context.Context, kv bus.KeyValue, ses
 
 func (s *KnownSessions) RecordClaimScopeWithin(ctx context.Context, sessionID string, projects []string, registration ClaimRegistration, live func(context.Context) (SessionEntry, bool, error), sent kvchunk.Sent) error {
 	return s.rewriteScopeWithin(ctx, sessionID, "the claim's scope", true, live, func(record KnownSession, entry SessionEntry, found bool) (*KnownScope, error) {
+		if registration.authority != nil && *registration.authority != claimAuthorityOf(record) {
+			return nil, nil
+		}
 		switch {
 		case found && !registration.Holds(entry):
 			return nil, nil
@@ -874,7 +877,7 @@ func knownBucketGone(ctx context.Context, kv bus.KeyValue) bool {
 }
 
 func (s *KnownSessions) TouchWithin(ctx context.Context, sessionID string, sent kvchunk.Sent) error {
-	if s == nil {
+	if s.watch() == nil {
 		return nil
 	}
 	held, ok := s.cached(sessionID)

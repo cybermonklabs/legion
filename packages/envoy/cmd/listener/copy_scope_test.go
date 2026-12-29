@@ -26,7 +26,7 @@ func TestEveryJudgeReadsTheScopeTheFunctionDerives(t *testing.T) {
 	private.view.Store(&privateProjectsView{projects: []string{"PRIV"}, readAt: private.now(), known: true})
 	rig := newPrivateRig(t)
 	for sessionID, named := range projects {
-		if err := rig.deps.sessions.Put(sessionID, session.SessionEntry{MachineID: "test-machine", Projects: named, BrokerToken: true}); err != nil {
+		if err := rig.deps.sessions.Put(sessionID, session.SessionEntry{MachineID: "test-machine", Projects: named, BrokerToken: true, ProjectsCheckedAt: private.now().UnixMilli()}); err != nil {
 			t.Fatal(err)
 		}
 	}

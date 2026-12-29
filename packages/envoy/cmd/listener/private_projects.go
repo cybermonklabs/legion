@@ -239,9 +239,17 @@ func validateNoSessionConsumerGrant(cfg config.Service, broker listenerBrokerCon
 	return nil
 }
 
+func (p *privateProjects) age(at time.Time) time.Duration {
+	if at.IsZero() {
+		return time.Duration(1<<63 - 1)
+	}
+	now := p.now()
+	return max(now.Sub(at), now.Round(0).Sub(at.Round(0)))
+}
+
 func (p *privateProjects) fresh() *privateProjectsView {
 	view := p.view.Load()
-	if view == nil || !view.known || p.now().Sub(view.readAt) > p.stale {
+	if view == nil || !view.known || p.age(view.readAt) >= p.stale {
 		return nil
 	}
 	return view
@@ -284,8 +292,9 @@ func (p *privateProjects) refresh(ctx context.Context) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	defer p.reportUnknown()
+	readAt := p.now()
 	if p.static {
-		p.recordRead(nil, "the listener connects as a static NATS user, whose grant does not read the bucket")
+		p.recordRead(nil, "the listener connects as a static NATS user, whose grant does not read the bucket", readAt)
 		return
 	}
 	conn := p.conn()
@@ -294,16 +303,16 @@ func (p *privateProjects) refresh(ctx context.Context) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, bus.RequestTimeout)
 	defer cancel()
-	projects, err := p.read(ctx, conn)
+	projects, err := p.read(ctx, conn, readAt)
 	switch {
 	case err == nil:
 		p.seenSynced = true
-		p.recordRead(projects, "")
+		p.recordRead(projects, "", readAt)
 	case !p.seenSynced && !p.operatorMade && (bus.BucketMissing(err) || errors.Is(err, errPrivateProjectsUnsynced)):
 		if bus.BucketMissing(err) {
 			p.kv, p.kvConn, p.haveListed = bus.KeyValue{}, nil, false
 		}
-		p.recordAbsent(err)
+		p.recordAbsent(err, readAt)
 	case bus.BucketMissing(err):
 		p.kv, p.kvConn, p.haveListed = bus.KeyValue{}, nil, false
 		p.view.Store(nil)
@@ -337,9 +346,9 @@ func (p *privateProjects) failed(err error) {
 	p.failing = true
 }
 
-func (p *privateProjects) recordAbsent(err error) {
+func (p *privateProjects) recordAbsent(err error, readAt time.Time) {
 	last := p.view.Load()
-	p.view.Store(&privateProjectsView{readAt: p.now(), known: true, absent: true})
+	p.view.Store(&privateProjectsView{readAt: readAt, known: true, absent: true})
 	p.lastErr, p.failing = err, false
 	if last == nil || !last.absent {
 		p.logger.Warn(privateProjectsAbsentLine,
@@ -369,9 +378,9 @@ func (p *privateProjects) reportUnknown() {
 		slog.String("error", cause))
 }
 
-func (p *privateProjects) recordRead(projects []string, none string) {
+func (p *privateProjects) recordRead(projects []string, none string, readAt time.Time) {
 	last := p.view.Load()
-	p.view.Store(&privateProjectsView{projects: projects, readAt: p.now(), known: true})
+	p.view.Store(&privateProjectsView{projects: projects, readAt: readAt, known: true})
 	if (p.leftAbsent || (last != nil && last.absent)) && none == "" {
 		p.logger.Warn(privateProjectsFoundLine, slog.String("bucket", bus.PrivateProjectsBucket), slog.Int("private", len(projects)))
 	}
@@ -388,7 +397,7 @@ func (p *privateProjects) recordRead(projects []string, none string) {
 	p.none = none
 }
 
-func (p *privateProjects) read(ctx context.Context, conn *nats.Conn) ([]string, error) {
+func (p *privateProjects) read(ctx context.Context, conn *nats.Conn, readAt time.Time) ([]string, error) {
 	if conn == nil {
 		return nil, errors.New("the listener has no NATS connection")
 	}
@@ -408,10 +417,9 @@ func (p *privateProjects) read(ctx context.Context, conn *nats.Conn) ([]string, 
 		return nil, err
 	}
 	if view := p.view.Load(); p.haveListed && view != nil && state.Unchanged(p.listed) &&
-		p.now().Sub(p.listedAt) < 10*time.Second {
+		p.age(p.listedAt) < 10*time.Second {
 		return view.projects, nil
 	}
-	listedAt := p.now()
 	listed, entries, err := p.kv.HeldEntries(ctx, ">")
 	if err != nil {
 		return nil, err
@@ -430,7 +438,7 @@ func (p *privateProjects) read(ctx context.Context, conn *nats.Conn) ([]string, 
 		return nil, errPrivateProjectsUnsynced
 	}
 	slices.Sort(projects)
-	p.listed, p.listedAt, p.haveListed = listed, listedAt, true
+	p.listed, p.listedAt, p.haveListed = listed, readAt, true
 	return slices.Compact(projects), nil
 }
 

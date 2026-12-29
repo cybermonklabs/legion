@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/cipher/store"
 )
 
 // LiveMailAccess answers from Dispatch or its current cache without reading kept standing.
@@ -26,6 +27,7 @@ func LiveMailAccess(ctx context.Context, access Access, project, person string) 
 }
 
 // KeptMailAccess returns a project's last recorded verdict without waiting for Dispatch.
+// Once ctx has ended, it answers from this client's memory alone and starts no store read.
 func KeptMailAccess(ctx context.Context, access Access, project, person string) (Answer, error) {
 	if client, ok := access.(*Client); ok {
 		if answer, found := client.cachedAnswer(accessKey{project: project, person: record.CanonicalLogin(person)}); found {
@@ -46,12 +48,21 @@ func (c *Client) keptMailAccess(ctx context.Context, project, person string, cau
 		return Answer{}, cause
 	}
 	key := accessKey{project: project, person: record.CanonicalLogin(person)}
-	standing, found, readErr := c.kept.keeper.KeptProjectStanding(ctx, key.person, key.project)
+	var standing store.ProjectStanding
+	var found bool
+	readErr := ctx.Err()
+	if readErr == nil {
+		standing, found, readErr = c.kept.keeper.KeptProjectStanding(ctx, key.person, key.project)
+	}
 	c.mu.Lock()
 	unkept, remembered := c.kept.unkeptProjects[key]
+	missingAt, missingUnkept := c.kept.unkeptMissing[key.project]
 	exists, existsUnkept := c.kept.unkeptExists[key.project]
 	private, privateUnkept := c.kept.unkeptPrivate[key.project]
 	c.mu.Unlock()
+	if missingUnkept && (readErr != nil || !found || !missingAt.Before(standing.AskedAt)) {
+		standing, found, readErr = store.ProjectStanding{AskedAt: missingAt}, true, nil
+	}
 	if remembered && (readErr != nil || !found || !unkept.Before(standing.AskedAt)) {
 		return Answer{Project: project, Person: key.person, Visibility: VisibilityPrivate, AskedAt: unkept}, nil
 	}

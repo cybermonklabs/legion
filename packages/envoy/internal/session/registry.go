@@ -3,12 +3,16 @@ package session
 import (
 	"cmp"
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -1188,6 +1192,58 @@ type ClaimRegistration struct {
 	AdmissionToken string
 	UpdatedAt      int64
 	MachineID      string
+	authority      *claimAuthority
+}
+
+type claimAuthority struct {
+	principal string
+	key       string
+	holder    string
+	recorded  bool
+}
+
+func claimAuthorityOf(record KnownSession) claimAuthority {
+	return claimAuthority{principal: record.Principal, key: record.KeyThumbprint, holder: record.keyHolder(), recorded: record.PrincipalRecorded}
+}
+
+// WithAuthority keeps the claim's known scope tied to the authority its check read.
+func (c ClaimRegistration) WithAuthority(admission Admission) ClaimRegistration {
+	authority := claimAuthorityOf(leaderRegistration(admission.head))
+	c.authority = &authority
+	return c
+}
+
+// NewAdmissionToken binds a fresh registration token to its principal and recorded key.
+func NewAdmissionToken(principal, key string) string {
+	var random [16]byte
+	rand.Read(random[:])
+	nonce := hex.EncodeToString(random[:])
+	return "a1:" + nonce + ":" + admissionIdentity(nonce, "principal", principal) + ":" + admissionIdentity(nonce, "key", key)
+}
+
+func admissionIdentity(nonce, field, value string) string {
+	sum := sha256.Sum256([]byte(nonce + "\x00" + field + "\x00" + value))
+	return hex.EncodeToString(sum[:])
+}
+
+// AuthoritySettled checks whether a bound token names the caller or the checked record.
+// Legacy tokens stay unbound and follow the known-record continuity rule.
+func (c ClaimRegistration) AuthoritySettled(admission Admission, principal, key string) bool {
+	if !strings.HasPrefix(c.AdmissionToken, "a1:") {
+		return true
+	}
+	parts := strings.Split(c.AdmissionToken, ":")
+	if len(parts) != 4 {
+		return false
+	}
+	matches := func(field, value, digest string) bool {
+		return admissionIdentity(parts[1], field, value) == digest
+	}
+	if matches("principal", principal, parts[2]) || (key != "" && matches("key", key, parts[3])) {
+		return true
+	}
+	record := leaderRegistration(admission.head)
+	return matches("principal", record.Principal, parts[2]) && matches("key", record.KeyThumbprint, parts[3])
 }
 
 func claimRegistrationOf(entry SessionEntry) ClaimRegistration {

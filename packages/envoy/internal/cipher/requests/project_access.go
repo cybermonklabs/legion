@@ -664,10 +664,7 @@ func UnderJudgeDispatch(ctx context.Context) bool {
 // did not answer for, when any did not, a project no read answered being one; else true. So a
 // project Dispatch could not be asked about hides the row it is named by, failing closed, and
 // never shows it. A question that panics is that project's failure (recoverRead), so the row fails
-// closed in the same way. Each question is asked under projectaccess.OrKept: where Dispatch does
-// not answer, a project is answered from the answer the broker kept for that person and project
-// (project_standing), so a person Dispatch last showed a project keeps seeing its rows through an
-// outage, and one it never answered for that project still fails closed.
+// closed in the same way.
 func (m *Machine) maySee(ctx context.Context, login string, projects []string, reason string) (bool, time.Time, error) {
 	if m.Projects == nil {
 		return true, time.Time{}, nil

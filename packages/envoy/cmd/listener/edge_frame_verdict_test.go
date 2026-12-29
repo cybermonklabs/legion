@@ -34,7 +34,7 @@ func newRulesBothWays(t *testing.T, sessionID string) rulesBothWays {
 	if err := sessions.WaitForCacheReady(testwait.Context(t)); err != nil {
 		t.Fatalf("warm the session registry: %v", err)
 	}
-	if err := sessions.Put(sessionID, session.SessionEntry{MachineID: "test-machine", Projects: []string{"PRIV"}, BrokerToken: true}); err != nil {
+	if err := sessions.Put(sessionID, session.SessionEntry{MachineID: "test-machine", Projects: []string{"PRIV"}, BrokerToken: true, ProjectsCheckedAt: time.Now().UnixMilli()}); err != nil {
 		t.Fatalf("register %s: %v", sessionID, err)
 	}
 	return rulesBothWays{sessionID: sessionID, sessions: sessions}

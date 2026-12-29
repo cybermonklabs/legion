@@ -1090,6 +1090,7 @@ func TestTheDrainJudgesAKeptCopyByTheRulesEveryForwardPathApplies(t *testing.T) 
 func TestAKeptRoleMessageCarriesTheSenderThePublishStamped(t *testing.T) {
 	t.Parallel()
 	d, client, _ := heldSessionKeptRoleDeps(t)
+	d.privateProjects = listedCopy()
 	uri := testnats.URL(t)
 	const (
 		role   = "kept-sender-stamp"
