@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -539,12 +540,31 @@ func (r *taskRetryRig) endNoLaunch(launch claim.TaskLaunch) func() {
 
 func (r *taskRetryRig) rowSaid(id int64) []string {
 	var said []string
-	for _, line := range r.lines("outbox") {
-		if row, ok := line["row"].(float64); ok && int64(row) == id {
-			said = append(said, fmt.Sprintf("%v (%v)", line["msg"], line["error"]))
+	for line := range strings.Lines(r.logs.String()) {
+		entry := map[string]any{}
+		if json.Unmarshal([]byte(line), &entry) != nil {
+			continue
+		}
+		if row, ok := entry["row"].(float64); ok && int64(row) == id {
+			said = append(said, fmt.Sprintf("%v (%v)", entry["msg"], entry["error"]))
 		}
 	}
 	return said
+}
+
+func (r *taskRetryRig) diagSince(mark int) string {
+	var b strings.Builder
+	for line := range strings.Lines(r.logs.String()[mark:]) {
+		if strings.Contains(line, "healthz") {
+			continue
+		}
+		b.WriteString(line)
+	}
+	s := b.String()
+	if len(s) > 60<<10 {
+		s = s[len(s)-60<<10:]
+	}
+	return s
 }
 
 func (r *taskRetryRig) stopHeld(what string) {
@@ -826,14 +846,22 @@ func TestAnOperatorRetryOfAStoppedTaskWorkerStartsItsNextLaunch(t *testing.T) {
 		r.retry("the retry")
 		testwait.Receive(t, fmt.Sprintf("the reconcile of %s to bind launch %d after the retry", r.issue, r.took.Launch+1), heldBind)
 		waiting := r.claim(r.token)
+		holds, holdsErr := r.st.HasTaskClaim(r.ctx, r.token)
+		t.Logf("DIAG between row %d; claim state %s, last start row %d, stop mark %d, stop holds %v, pending %+v, session agent %q; store HasTaskClaim=%v (%v); %s",
+			between, waiting.State, waiting.LastStartRow, waiting.StoppedStartRow, waiting.StopHolds(), waiting.Pending, waiting.SessionAgent, holds, holdsErr,
+			r.say("between the bindings"))
 		if waiting.Pending != nil && waiting.Pending.TaskLaunch != nil {
 			t.Fatalf("the premise does not stand: the worker already holds the delivery %+v between the bindings, so no delivery-free window is under test. %s",
 				waiting.Pending, r.say("between the bindings"))
 		}
+		mark := r.mark()
 		r.rows.release(between)
 		if !testwait.Holds(taskRetryStart, testwait.Poll, func() bool { return r.rowRan(between) }) {
 			t.Fatalf("the phase start row %d of agent %s did not run between the bindings once released. %s", between, other, r.say("after its release"))
 		}
+		after := r.claim(r.token)
+		t.Logf("DIAG after row %d ran: claim state %s, last start row %d, pending %+v; row said %q; daemon log since its release:\n%s",
+			between, after.State, after.LastStartRow, after.Pending, r.rowSaid(between), r.diagSince(mark))
 		releaseBind()
 		next, successor := r.awaitNext("the retry")
 		if lost := testwait.Holds(taskRetryHold, testwait.Poll, func() bool { return !r.keeps(next, successor) }); lost {
