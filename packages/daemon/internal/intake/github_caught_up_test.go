@@ -39,11 +39,15 @@ func TestTheGitHubConsumerIsCaughtUpOnceItAcknowledgedWhatTheStreamHeld(t *testi
 			t.Fatalf("publish %s: %v", subject, err)
 		}
 	}
+	lastSequence := func() (int64, error) {
+		point, err := consumers.StreamPoint(ctx)
+		return int64(point.Seq), err
+	}
 	github := func(n int) string { return drainSubjectPrefix + ".pr." + strconv.Itoa(n) + ".synchronize" }
 	for n := 1; n <= 3; n++ {
 		publish(github(n))
 	}
-	atStart, err := consumers.DispatchTarget(ctx)
+	atStart, err := lastSequence()
 	if err != nil || atStart != 3 {
 		t.Fatalf("UNKNOWN: the stream's last sequence at the start is %d (%v), want 3: the case's premise", atStart, err)
 	}
@@ -87,7 +91,7 @@ func TestTheGitHubConsumerIsCaughtUpOnceItAcknowledgedWhatTheStreamHeld(t *testi
 	caughtUp(atStart, true, "with the three acknowledged and a fourth published since waiting")
 
 	publish("notifications.dispatch.issue." + nulProject + "." + nulIssue + ".issue.updated")
-	later, err := consumers.DispatchTarget(ctx)
+	later, err := lastSequence()
 	if err != nil || later != 5 {
 		t.Fatalf("UNKNOWN: the stream's last sequence is %d (%v), want 5: the case's premise", later, err)
 	}
@@ -119,7 +123,7 @@ func TestTheGitHubConsumerIsCaughtUpOnceItAcknowledgedWhatTheStreamHeld(t *testi
 		t.Fatalf("UNKNOWN: the GitHub consumer delivered %d messages, want the sixth: the case's premise", naked)
 	}
 	caughtUp(later, true, "with a GitHub message after the position naked for a retry")
-	latest, err := consumers.DispatchTarget(ctx)
+	latest, err := lastSequence()
 	if err != nil || latest != 6 {
 		t.Fatalf("UNKNOWN: the stream's last sequence is %d (%v), want 6: the case's premise", latest, err)
 	}
