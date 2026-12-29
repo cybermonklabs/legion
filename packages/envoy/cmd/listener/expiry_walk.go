@@ -48,7 +48,7 @@ func (m *sessionRelays) answeredExpiry(sessionID, streamID string) func(sequence
 	var answered []seqRanges
 	for record := range m.records {
 		if done := record.done[streamID]; record.sessionID == sessionID && done != nil {
-			answered = append(answered, slices.Clone(*done))
+			answered = append(answered, slices.Clone(done.answered))
 		}
 	}
 	return func(sequence uint64) bool {

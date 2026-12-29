@@ -288,6 +288,7 @@ type sessionRelays struct {
 	openReceipts, awaitingReceipts int
 	refusals                       map[string]map[relayRefusal]relayRefused
 	heldAnswers                    map[string]map[session.ExpiryKey]*heldRelayAnswer
+	stops                          map[string][]*stopEvidence
 	judgingAnswers                 map[string]bool
 	lines                          inflight
 	runStarts                      uint64
@@ -1527,14 +1528,13 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 			return m.storedFilterFailed(run, read, err)
 		}
 		start, kept, err := m.delivery.consumers.KeepListed(locked, sessionID, filter, listed)
+		var publish func()
 		if err == nil && kept {
-			run.restartedAt.Store(run.listedAt)
+			publish = m.restarted(run, run.listedAt, start, filter)
 		}
 		unlock()
 		if err == nil && kept {
-			run.consumerName, run.consumerCreated, run.filter = start.Name, start.CreatedAt, filter
-			m.consumerCounts().started(sessionID, start)
-			m.relayStarted(run, start)
+			publish()
 			if observeRelayAfterRestart(ctx, sessionID, observedBoundaryOf(start, true)) && ctx.Err() != nil {
 				return bus.SessionConsumerStart{}, nil, relayEnded
 			}
@@ -1600,8 +1600,9 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 	if err == nil || !consumerCallAnswered(err) {
 		holds, settleLost = m.settleFilter(locked, sessionID, revision)
 	}
+	var publish func()
 	if err == nil && settleLost == nil && !holds {
-		run.restartedAt.Store(at)
+		publish = m.restarted(run, at, start, filter)
 	}
 	unlock()
 	if err == nil && settleLost != nil {
@@ -1611,9 +1612,7 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 		return bus.SessionConsumerStart{}, nil, relayRetry
 	}
 	if err == nil {
-		run.consumerName, run.consumerCreated, run.filter, run.unfollowed = start.Name, start.CreatedAt, filter, false
-		m.consumerCounts().started(sessionID, start)
-		m.relayStarted(run, start)
+		publish()
 		if observeRelayAfterRestart(ctx, sessionID, observedBoundaryOf(start, false)) && ctx.Err() != nil {
 			return bus.SessionConsumerStart{}, nil, relayEnded
 		}
@@ -1650,6 +1649,13 @@ func (m *sessionRelays) recordLastFloor(ctx context.Context, sessionID string, s
 
 func relayRestartCallBudget() time.Duration {
 	return storeRequestWaitOr(sessionConsumerCallTimeout)
+}
+
+func (m *sessionRelays) restarted(run *relayRun, at uint64, start bus.SessionConsumerStart, filter []string) (publish func()) {
+	run.restartedAt.Store(at)
+	run.consumerName, run.consumerCreated, run.filter, run.unfollowed = start.Name, start.CreatedAt, filter, false
+	m.consumerCounts().started(run.sessionID, start)
+	return m.relayStarted(run, start)
 }
 
 func (m *sessionRelays) storedFilter(ctx context.Context, sessionID string) ([]string, uint64, rebuildRead, error) {
@@ -2964,7 +2970,7 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 		completed = session.ExpiryKey{StreamID: receipt.identity.key.streamID, Sequence: receipt.identity.key.seq}
 	}
 	if reply == bus.RelayReplyDone {
-		receipt.relay.expiryAnsweredLocked(completed)
+		m.expiryAnsweredLocked(receipt.relay, completed)
 	}
 	var write *answerWrite
 	if reply == bus.RelayReplyDone && m.expiryAnswerCounts(sessionID, completed) {

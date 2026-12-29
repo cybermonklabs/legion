@@ -129,6 +129,23 @@ func (a ExpiryAnswer) Prove(relay *ExpiryProgress, young uint64, old time.Time) 
 	return relay.judge(a.Position, young, old)
 }
 
+// ProveEach is what position proves alone and with each relay that the listener knew of. No proof passes a message that
+// last, the relay that started last, still waits for: the server moves a consumer past a message that was deleted, as if
+// it had been acknowledged. An older relay's wait limits its own proof alone, since the session can have answered to a
+// later one.
+func ProveEach(position bus.SessionPosition, relays []*ExpiryProgress, last *ExpiryProgress, young uint64, old time.Time) []ExpiryProof {
+	proofs := []ExpiryProof{ExpiryAnswer{Position: position}.Prove(nil, young, old)}
+	for _, relay := range relays {
+		proofs = append(proofs, ExpiryAnswer{Position: position, Relay: relay}.Prove(relay, young, old))
+	}
+	if last != nil && last.streamID == position.StreamID {
+		for i, proof := range proofs {
+			proofs[i] = last.limit(proof, old)
+		}
+	}
+	return proofs
+}
+
 // judge is what position proves together with the deliveries that the relay has taken. Each message after young was
 // stored after old. The proof ends at the position's last delivery, since a message can leave the stream between the
 // position and a later one, and at the server's floor while a delivery through that position is missing.
@@ -142,22 +159,25 @@ func (p *ExpiryProgress) judge(position bus.SessionPosition, young uint64, old t
 		}
 		p.join()
 	}
+	proof := ExpiryProof{From: p.from, Through: position.Floor, At: position.At}
+	if p.through >= position.Consumer {
+		proof.Through = max(proof.Through, position.Stream)
+		proof.CaughtUp = young > 0 && position.Stream >= young
+		if p.last <= position.Stream {
+			proof.StoredAt = p.lastAt
+			proof.CaughtUp = proof.CaughtUp || p.lastAt > old.UnixMilli()
+		}
+	}
+	return p.limit(proof, old)
+}
+
+func (p *ExpiryProgress) limit(proof ExpiryProof, old time.Time) ExpiryProof {
 	first := ExpiryCandidate{Sequence: math.MaxUint64}
-	waits := false
 	for sequence, message := range p.unanswered {
 		if sequence < first.Sequence {
 			first = message
 		}
-		waits = waits || message.StoredAt <= old.UnixMilli()
-	}
-	proof := ExpiryProof{From: p.from, Through: position.Floor, At: position.At}
-	if p.through >= position.Consumer {
-		proof.Through = max(proof.Through, position.Stream)
-		proof.CaughtUp = !waits && young > 0 && position.Stream >= young
-		if p.last <= position.Stream {
-			proof.StoredAt = p.lastAt
-			proof.CaughtUp = proof.CaughtUp || !waits && p.lastAt > old.UnixMilli()
-		}
+		proof.CaughtUp = proof.CaughtUp && message.StoredAt > old.UnixMilli()
 	}
 	if first.Sequence <= proof.Through+1 {
 		proof.Through, proof.StoredAt = first.Sequence-1, first.StoredAt

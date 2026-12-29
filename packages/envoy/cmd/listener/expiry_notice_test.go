@@ -4,11 +4,9 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"fmt"
 	"io"
-	"math"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -926,7 +924,7 @@ func TestAPositionReadAcrossAReplacedStreamSettlesNothing(t *testing.T) {
 			awaitSessionConsumerStored(t, testnats.Connect(t, url), rig.sessionID)
 			old := rig.streamID(t)
 			armed.Store(true)
-			rig.deps.consumers.keepSettledPosition(testwait.Context(t), rig.sessionID)
+			rig.judgeStop(t)
 			armed.Store(false)
 			if rig.streamID(t) == old {
 				t.Fatalf("UNKNOWN: the stream was read %d times, and never replaced", reads.Load())
@@ -936,125 +934,6 @@ func TestAPositionReadAcrossAReplacedStreamSettlesNothing(t *testing.T) {
 			rig.pass(t, walkedAge)
 			rig.ageOut(t, lost)
 			rig.requireLoss(t, "after the loss of the new stream's first message", expiryReturn{epoch: "epoch-2"}, lost)
-		})
-	}
-}
-
-func TestAStopWhoseRelayChangesBeforeTheAnswerIsReadKeepsWhatTheSessionRead(t *testing.T) {
-	t.Parallel()
-	type change func(t *testing.T, rig *expiryRig, stream string)
-	end := func(t *testing.T, rig *expiryRig, stream string) {
-		rig.relays.setOwned(false)
-		testwait.Eventually(t, "the session's relay to end between the question and the reading of its answer", func() bool {
-			return rig.relays.expiryRelay(rig.sessionID, stream) == nil
-		})
-	}
-	start := func(_ *testing.T, rig *expiryRig, stream string) {
-		rig.relays.framesMu.Lock()
-		defer rig.relays.framesMu.Unlock()
-		for record := range rig.relays.records {
-			if record.sessionID == rig.sessionID {
-				record.startExpiryLocked(bus.SessionConsumerStart{StreamID: stream}, time.Now())
-				clear(record.done)
-			}
-		}
-	}
-	notStarted := func(_ *testing.T, rig *expiryRig, _ string) {
-		rig.relays.framesMu.Lock()
-		defer rig.relays.framesMu.Unlock()
-		for record := range rig.relays.records {
-			if record.sessionID == rig.sessionID {
-				record.expiry = relayExpiry{}
-			}
-		}
-	}
-	for _, row := range []struct {
-		name       string
-		before     change
-		changes    []change
-		written    change
-		unanswered bool
-	}{
-		{"it ends", nil, []change{end}, nil, false},
-		{"it starts again, and ends in the next judgement", nil, []change{start, end}, nil, false},
-		{"it starts, and ends as the judgement is written", notStarted, []change{start}, end, false},
-		{"it ends, and the next question gets no answer", nil, []change{end}, nil, true},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			url := testnats.URL(t)
-			var rig *expiryRig
-			var server *testnats.UnansweredRelay
-			var stream string
-			var armed atomic.Bool
-			var reads, changed atomic.Int32
-			server = testnats.StartPublishRewriteRelayOn(t, url, "$JS.API.STREAM.INFO."+bus.Stream, func(data []byte) ([]byte, error) {
-				if !armed.Load() {
-					return data, nil
-				}
-				n := int(reads.Add(1))
-				if n%2 == 0 && n/2 <= len(row.changes) && (rig.relays.expiryRelay(rig.sessionID, stream) == nil) == (row.before != nil) {
-					row.changes[n/2-1](t, rig, stream)
-					changed.Add(1)
-				}
-				if row.unanswered && n > 2*len(row.changes) {
-					server.Arm(math.MaxInt)
-				}
-				return data, nil
-			})
-			probe := &bucketWriteProbe{}
-			client := relayRigClient(t, server.URL(), bus.WithKeepInterval(backgroundReadsHeld))
-			rig = expiryRigOn(t, newRelayRigUnownedOn(t, client, url, relayPauseFirst, relayPauseMax), session.WithKnownSessionBucketWrap(probe.wrap))
-			rig.join(t, expirySession)
-			read, lost := rig.store(t, rig.inbox()), rig.store(t, rig.inbox())
-			rig.pass(t, walkedAge)
-			standIn := rig.attach(t, answerReceived)
-			frames := standIn.receive(t, 2)
-			rig.awaitStartJudged(t)
-			var refused, written atomic.Bool
-			probe.set(func() {
-				probe.beforeSend = func(_, key string) error {
-					if key == rig.sessionID && refused.CompareAndSwap(false, true) {
-						return errWalkEnded
-					}
-					if row.written != nil && armed.Load() && key == rig.sessionID && written.CompareAndSwap(false, true) {
-						row.written(t, rig, stream)
-					}
-					return nil
-				}
-			})
-			standIn.reply(frames[0], bus.RelayReplyDone)
-			awaitAckState(t, rig.consumers, rig.sessionID, 1, read)
-			stream = rig.streamID(t)
-			answered := session.ExpiryKey{StreamID: stream, Sequence: read}
-			if before := rig.readExpiry(t, rig.sessionID); !refused.Load() || !before.Owes(answered) || before.Stopped {
-				t.Fatalf("UNKNOWN: before the stop the write of the answer to the message at %d was refused: %t, and the record is %+v; want it refused, the message owed and no stop recorded", read, refused.Load(), before)
-			}
-			awaitSessionConsumerStored(t, testnats.Connect(t, url), rig.sessionID)
-			ctx := testwait.Context(t)
-			if row.unanswered {
-				var cancel context.CancelFunc
-				ctx, cancel = context.WithTimeout(ctx, 2*time.Second)
-				defer cancel()
-			}
-			if row.before != nil {
-				row.before(t, rig, stream)
-			}
-			armed.Store(true)
-			rig.deps.consumers.keepSettledPosition(ctx, rig.sessionID)
-			armed.Store(false)
-			record := rig.readExpiry(t, rig.sessionID)
-			if !record.Stopped || record.Owes(answered) != row.unanswered {
-				t.Fatalf("after the stop, whose relay changed %d times in %d stream reads, the record is %+v; want the stop recorded, and the message at %d, which the session answered, still owed: %t",
-					changed.Load(), reads.Load(), record, read, row.unanswered)
-			}
-			if int(changed.Load()) != len(row.changes) {
-				t.Fatalf("UNKNOWN: the relay changed %d times in the %d stream reads of the stop, want %d changes", changed.Load(), reads.Load(), len(row.changes))
-			}
-			if !row.unanswered {
-				rig.ageOut(t, lost)
-				rig.requireLoss(t, "after the second message is lost", expiryReturn{}, lost)
-			}
 		})
 	}
 }

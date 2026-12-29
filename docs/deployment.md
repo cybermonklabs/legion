@@ -524,14 +524,11 @@ If the selected commit has the loadtest Dockerfile, the publisher requires both 
 If the selected commit requires the PostgreSQL fixture, the publisher checks its archive before pushing any tag.
 The PostgreSQL fixture uses `ghcr.io/cybermonklabs/legion/postgres-fixture`, separate from the NATS hub's `ci` package.
 Find the `Publish test images · build <run-id>` run for the build and use the image digest in its summary.
-Production releases run only on a push to `main`, and one whole run finishes, publication included, before the next one starts.
-While a run is under way, GitHub keeps only the newest push run that waits and cancels the one it replaces before any of its jobs starts.
-The run that starts next carries the changes of every run that was replaced, so a push run cancelled while it waited needs no retry.
-Retry only the newest push-triggered release, with `gh run rerun <run-id> --failed`: a rerun waits in the same group and replaces the run that waits there.
-A rerun uses its original workflow and source; the versioned publisher rechecks its reserved tag and newer public releases before writing.
-Within a run, each signer publishes in a queue of its own, so a slow publisher holds up no other signer, but the next release waits for it.
+Production releases run only on a push to `main`, one whole run after another.
+[How it is built](kubernetes/how-it-is-built--and-the-iteration-rule.md) says which push run waits, which changes it carries and which run to retry.
+Within a run, each signer publishes in a queue of its own, so a slow publisher holds up no other signer.
 A publishing job whose source a newer public release supersedes skips its versioned writes, and the run succeeds and names that release in the run summary; images tagged only with their commit may already be pushed.
-Manual chosen-commit builds use neither production planning nor the production lock, and each is in a concurrency group of its own, so none waits for a release or replaces one.
+Manual chosen-commit builds neither wait for a release nor replace one.
 
 In a pod, each call writes JSON lines to the `roles` container's log behind its role's prefix, and none of them to the caller.
 Each line has `msg: "legion_gh_calls"`, `time`, `started`, `pid`, `final`, `role`, `issue`, `command`, `counted`, `rest`, `graphql`, `other_hosts`, `charged`, `revalidated`, `refused`, `cache_errors` and `seconds`.

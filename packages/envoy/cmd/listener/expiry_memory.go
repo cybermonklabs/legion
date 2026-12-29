@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -69,18 +70,31 @@ func (m *sessionRelays) takeExpiry(run *relayRun, streamID string, msg bus.Sessi
 		return
 	}
 	record.expiry.taken = true
+	m.handedOutAgainLocked(run.sessionID, message.Key())
 	record.expiry.progress.Take(message, msg.ConsumerSeq)
 	if untold {
 		record.expiry.progress.Answer(msg.StreamSeq)
 	}
 }
 
+// handedOutAgainLocked ends what withholding the message under key had settled: the server delivers it once more where
+// its acknowledgement failed, and the session may see it by then. A message that the session answered stays answered.
+func (m *sessionRelays) handedOutAgainLocked(sessionID string, key session.ExpiryKey) {
+	for record := range m.expiryRecordsLocked(sessionID, key.StreamID) {
+		if done := record.done[key.StreamID]; done != nil && !done.all.contains(key.Sequence) {
+			done.answered.remove(key.Sequence)
+		}
+	}
+}
+
 func (m *sessionRelays) expirySettled(sessionID string, key session.ExpiryKey) {
 	m.framesMu.Lock()
 	defer m.framesMu.Unlock()
-	for record := range m.expiryRecordsLocked(sessionID, key.StreamID) {
+	records := slices.Collect(m.expiryRecordsLocked(sessionID, key.StreamID))
+	for _, record := range records {
 		record.expiry.progress.Answer(key.Sequence)
 	}
+	m.answeredLocked(sessionID, key, records...)
 }
 
 func (m *sessionRelays) expiryRecordsLocked(sessionID, streamID string) func(yield func(*relayRecord) bool) {
@@ -229,7 +243,7 @@ func (m *sessionRelays) expiryReadOf(sessionID string, look expiryLook) session.
 		break
 	}
 	if look.answer != nil {
-		read.Proof, read.Relay = look.answer.Prove(relay, young, old), relay
+		read.Proof = look.answer.Prove(relay, young, old)
 	}
 	return read
 }
@@ -255,8 +269,12 @@ func (m *sessionRelays) expiryGone(sessionID string, read session.ExpiryRead) {
 	}
 }
 
-func (record *relayRecord) expiryAnsweredLocked(key session.ExpiryKey) {
-	if record != nil && record.expiry.streamID == key.StreamID {
+func (m *sessionRelays) expiryAnsweredLocked(record *relayRecord, key session.ExpiryKey) {
+	if record == nil {
+		return
+	}
+	m.answeredLocked(record.sessionID, key, record)
+	if record.expiry.streamID == key.StreamID {
 		record.expiry.front.answered = true
 		if message, waited := record.expiry.progress.Answer(key.Sequence); waited {
 			record.expiry.answered = message
