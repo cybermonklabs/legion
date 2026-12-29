@@ -1,9 +1,7 @@
-//go:build codex_child_sandbox || codex_guard_routing
-
 package main
 
-// Shared fixture helpers for Codex bridge tests. Both codex_child_sandbox and
-// codex_guard_routing compile this file.
+// Shared fixture helpers for Codex bridge tests. Used by codex_child_sandbox
+// and codex_guard_routing tagged tests.
 
 import (
 	"bytes"
