@@ -34,7 +34,7 @@ import {
   runReportCommand,
   runStartTaskCommand,
 } from "../dispatch-launcher-cli";
-import { newIdempotencyKey, readSavedRequest, saveRequest } from "../dispatch-saved-request";
+import { readSavedRequest } from "../dispatch-saved-request";
 import type { LauncherWireLine } from "../launcher-client";
 import { LAUNCHER_SOCKET_VARIABLE } from "../launcher-client";
 import { brokerStandIns } from "./broker-stand-ins";
@@ -5067,73 +5067,106 @@ describe("saved request size limit (983040 bytes)", () => {
   });
 });
 
-describe("dispatch resend command removed", () => {
-  test("dispatch --help does not list resend", async () => {
-    const stdout: string[] = [];
-    const io: DispatchCliIo = {
-      stdout: (text) => stdout.push(text),
-      stderr: () => {},
-      readText: () => "",
-      cwd: "/tmp",
-    };
-    await runDispatchCli(["--help"], {}, io);
-    const output = stdout.join("");
-    expect(output).not.toMatch(/^\s*resend\s/m);
+describe("report resilience across failures", () => {
+  test("report 5xx: single PUT, saved request preserves the original body for later delivery", async () => {
+    const dir = tempDir();
+    const { socketPath } = mockLauncherSocket(dir);
+
+    let putCount = 0;
+    const { io, stdout } = collectIo();
+    io.fetchImpl = Object.assign(
+      async (_input: RequestInfo | URL, init?: RequestInit) => {
+        putCount++;
+        return echoKeyResponse(init, JSON.stringify({ code: "UNAVAILABLE" }), 503);
+      },
+      { preconnect(): void {} }
+    );
+
+    const reportBody = { outcome: "completed", summary: "run passed" };
+    const code = await runReportCommand(
+      ["--body", JSON.stringify(reportBody)],
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "tok",
+      },
+      io
+    );
+
+    expect(code).toBe(0);
+    expect(putCount).toBe(1);
+
+    // The saved request file must exist and preserve the original body
+    const savedFiles = readdirSync(dir).filter(
+      (f) => f.endsWith(".json") && !f.endsWith(".answer.json") && !f.endsWith(".lock")
+    );
+    expect(savedFiles.length).toBe(1);
+    const saved = readSavedRequest(join(dir, savedFiles[0]));
+    const recoveredBody = JSON.parse(saved.body);
+    expect(recoveredBody.outcome).toBe("completed");
+    expect(recoveredBody.summary).toBe("run passed");
+
+    // The original DISPATCH_TOKEN must not appear in the saved file
+    const rawBytes = readFileSync(join(dir, savedFiles[0]), "utf8");
+    expect(rawBytes).not.toContain("tok");
+
+    // stdout says saved
+    expect(stdout.join("")).toMatch(/saved/i);
   });
 
-  test("dispatch resend with valid saved record exits nonzero as unknown command", async () => {
+  test("shorter report succeeds after one exceeding the size limit", async () => {
     const dir = tempDir();
-    const key = newIdempotencyKey();
-    saveRequest(dir, {
-      key,
-      kind: "report",
-      method: "PUT",
-      path: "/api/v2/issues/INFRA-100/runs/attempt-1/reports",
-      body: JSON.stringify({ status: "DONE" }),
-      issue: "INFRA-100",
-      attempt: "attempt-1",
-      launch: 1,
-      binding_id: "bind-1",
-      session: "test-session-1",
-      saved_at: new Date().toISOString(),
-    });
+    const { socketPath } = mockLauncherSocket(dir);
 
-    const savedFile = join(dir, `${key}.json`);
-    const bytesBefore = readFileSync(savedFile);
-
-    let fetchCalled = false;
-    const stdout: string[] = [];
-    const stderr: string[] = [];
-    const fetchDouble = Object.assign(
-      async (_input: RequestInfo | URL, _init?: RequestInit): Promise<Response> => {
-        fetchCalled = true;
-        return new Response("{}", { status: 200 });
-      },
-      {
-        preconnect(_url: string | URL, _options?: { dns?: boolean; tcp?: boolean }): void {
-          fetchCalled = true;
-        },
-      }
+    // First: a report body that pushes the saved request past 983040 bytes
+    const bigBody = JSON.stringify({ outcome: "completed", padding: "x".repeat(983000) });
+    const { io: io1, stderr: stderr1 } = collectIo();
+    io1.fetchImpl = Object.assign(
+      async (_input: RequestInfo | URL, init?: RequestInit) =>
+        echoKeyResponse(init, JSON.stringify({ status: "accepted" }), 200),
+      { preconnect(): void {} }
     );
-    const io: DispatchCliIo = {
-      stdout: (text) => stdout.push(text),
-      stderr: (text) => stderr.push(text),
-      readText: () => "",
-      cwd: dir,
-      fetchImpl: fetchDouble,
-    };
-    const code = await runDispatchCli(["resend", join(dir, `${key}.json`)], {}, io);
-    expect(code).not.toBe(0);
-    expect(fetchCalled).toBe(false);
-    const outText = stdout.join("");
-    expect(outText).toContain("resend");
-    expect(outText).toContain("unknown command");
-    const bytesAfter = readFileSync(savedFile);
-    expect(bytesAfter).toEqual(bytesBefore);
-    const answerFiles = readdirSync(dir).filter((f) => f.endsWith(".answer.json"));
-    expect(answerFiles).toHaveLength(0);
-    const lockFiles = readdirSync(dir).filter((f) => f.endsWith(".lock"));
-    expect(lockFiles).toHaveLength(0);
+
+    const code1 = await runReportCommand(
+      ["--body", bigBody],
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "tok",
+      },
+      io1
+    );
+    expect(code1).toBe(1);
+    expect(stderr1.join("")).toContain("983040");
+    // No saved file from the oversized request
+    const savedAfterBig = readdirSync(dir).filter(
+      (f) => f.endsWith(".json") && !f.endsWith(".answer.json")
+    );
+    expect(savedAfterBig).toHaveLength(0);
+
+    // Second: a small report body that fits
+    const { io: io2, stdout: stdout2 } = collectIo();
+    io2.fetchImpl = Object.assign(
+      async (_input: RequestInfo | URL, init?: RequestInit) =>
+        echoKeyResponse(init, JSON.stringify({ status: "accepted" }), 200),
+      { preconnect(): void {} }
+    );
+
+    const code2 = await runReportCommand(
+      ["--body", JSON.stringify({ outcome: "completed" })],
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "tok",
+      },
+      io2
+    );
+    expect(code2).toBe(0);
+    const savedAfterSmall = readdirSync(dir).filter(
+      (f) => f.endsWith(".json") && !f.endsWith(".answer.json")
+    );
+    expect(savedAfterSmall.length).toBeGreaterThan(0);
+    expect(stdout2.join("")).not.toBe("");
   });
 });
 
