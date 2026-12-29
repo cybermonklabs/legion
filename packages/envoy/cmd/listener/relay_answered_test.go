@@ -672,6 +672,7 @@ func TestAListenerThatStopsTriesTheHeldWriteOnceMore(t *testing.T) {
 	rig.failWrites(1)
 	rig.standIn.reply(frame, bus.RelayReplyDone)
 	rig.awaitFailed(t, 1)
+	rig.requireHeld(t, 1, frame.seq)
 	rig.stopListener(t)
 	if !testwait.Holds(answerSoon, testwait.Poll, func() bool { return rig.consumer(t).NumAckPending == 0 }) {
 		t.Fatalf("%s after the listener's stop the answered message at %d is still not acknowledged", answerSoon, frame.seq)
