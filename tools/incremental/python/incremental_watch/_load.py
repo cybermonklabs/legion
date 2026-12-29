@@ -156,7 +156,6 @@ def load_goes_on() -> None:
     if _held is not None and _load.scratch is not None and _load.notes is None:
         try:
             _load.notes = _held.begin(_load.scratch)
-            _held.tables()
         except OSError as error:
             _missed[f"nobody watched the C code of the load: {error}"] = None
         importlib.machinery.ExtensionFileLoader.create_module = _create_module  # type: ignore[method-assign]

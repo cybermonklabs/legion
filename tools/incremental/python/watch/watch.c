@@ -2332,7 +2332,7 @@ OUT int watch_keep(const char *directory) {
 struct stand_in {
     const char *name;
     void *ours;
-    int interpreter;  // it goes into the interpreter's tables too: all but the looks, which are left out there anyway
+    int interpreter;  // it goes into the interpreter's tables too: all but the looks that no entry of os.scandir makes
 };
 
 void *watch_dlsym(void *, const char *);
@@ -2360,21 +2360,21 @@ __asm__(".text\n"
 
 #define STAND(name, interpreter) {#name, (void *)name, interpreter}
 static const struct stand_in stand_ins[] = {
-    STAND(__fxstatat, 0), STAND(__fxstatat64, 0), STAND(__lxstat, 0), STAND(__lxstat64, 0), STAND(__open, 1),
+    STAND(__fxstatat, 1), STAND(__fxstatat64, 1), STAND(__lxstat, 1), STAND(__lxstat64, 1), STAND(__open, 1),
     STAND(__open64, 1), STAND(__open64_2, 1), STAND(__open_2, 1), STAND(__openat64_2, 1), STAND(__openat_2, 1),
-    STAND(__realpath_chk, 0), STAND(__xstat, 0), STAND(__xstat64, 0), STAND(access, 0), STAND(canonicalize_file_name, 0),
+    STAND(__realpath_chk, 0), STAND(__xstat, 1), STAND(__xstat64, 1), STAND(access, 0), STAND(canonicalize_file_name, 0),
     STAND(chdir, 1), STAND(creat, 1), STAND(creat64, 1), STAND(dlmopen, 1), STAND(dlopen, 1),
     {"dlsym", (void *)watch_dlsym, 0}, STAND(eaccess, 0), STAND(euidaccess, 0),
     STAND(execl, 1), STAND(execle, 1), STAND(execlp, 1), STAND(execv, 1), STAND(execve, 1), STAND(execveat, 1),
     STAND(execvp, 1), STAND(execvpe, 1), STAND(faccessat, 0), STAND(fdopendir, 1), STAND(fexecve, 1), STAND(fopen, 1),
-    STAND(fopen64, 1), STAND(freopen, 1), STAND(freopen64, 1), STAND(fstatat, 0), STAND(fstatat64, 0),
+    STAND(fopen64, 1), STAND(freopen, 1), STAND(freopen64, 1), STAND(fstatat, 1), STAND(fstatat64, 1),
     STAND(fts64_read, 1), STAND(fts_read, 1), STAND(ftw, 1), STAND(ftw64, 1), STAND(getdents64, 1), STAND(getenv, 1),
-    STAND(glob, 1), STAND(glob64, 1), STAND(link, 1), STAND(linkat, 1), STAND(lstat, 0), STAND(lstat64, 0),
+    STAND(glob, 1), STAND(glob64, 1), STAND(link, 1), STAND(linkat, 1), STAND(lstat, 1), STAND(lstat64, 1),
     STAND(mkdir, 1), STAND(mkdirat, 1), STAND(nftw, 1), STAND(nftw64, 1), STAND(open, 1), STAND(open64, 1),
     STAND(openat, 1), STAND(openat64, 1), STAND(opendir, 1), STAND(popen, 1), STAND(posix_spawn, 1),
     STAND(posix_spawn_file_actions_addopen, 1), STAND(posix_spawnp, 1), STAND(readlink, 0), STAND(readlinkat, 0),
     STAND(realpath, 0), STAND(remove, 1), STAND(rename, 1), STAND(renameat, 1), STAND(renameat2, 1), STAND(rmdir, 1),
-    STAND(scandir, 1), STAND(scandir64, 1), STAND(scandirat, 1), STAND(secure_getenv, 1), STAND(stat, 0), STAND(stat64, 0),
+    STAND(scandir, 1), STAND(scandir64, 1), STAND(scandirat, 1), STAND(secure_getenv, 1), STAND(stat, 1), STAND(stat64, 1),
     STAND(statx, 0), STAND(symlink, 1), STAND(symlinkat, 1), STAND(syscall, 0), STAND(system, 1), STAND(unlink, 1),
     STAND(unlinkat, 1),
 };
@@ -2525,8 +2525,8 @@ static int put_in_tables(struct dl_phdr_info *info, size_t size, void *state) {
 }
 
 /// Puts this library's functions into the tables of each library that was loaded since the last call, for a process that
-/// was not started with it: the interpreter (main program and libpython) gets all but the looks, the C library, the loader
-/// and this library none. A call of `dlsym` for one of these names from such a library finds ours. How many libraries were
+/// was not started with it: the interpreter (main program and libpython) gets all but the looks that no entry of os.scandir
+/// makes, the C library, the loader and this library none. A call of `dlsym` for one of these names from such a library finds ours. How many libraries were
 /// changed, or -errno.
 OUT int watch_tables(void) {
     int before = errno;

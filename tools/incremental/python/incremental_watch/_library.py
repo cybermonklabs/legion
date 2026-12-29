@@ -38,7 +38,8 @@ _numbers = itertools.count()
 class Library:
     """The library as this process has it."""
 
-    def __init__(self, held: ctypes.CDLL) -> None:
+    def __init__(self, held: ctypes.CDLL, *, was_first: bool = True) -> None:
+        self._was_first = was_first
         self._begin, self._end = held.watch_begin, held.watch_end
         self._begin.argtypes, self._begin.restype = [ctypes.c_char_p], ctypes.c_int
         self._end.argtypes, self._end.restype = [], None
@@ -63,6 +64,8 @@ class Library:
                 os.makedirs(place, exist_ok=True)
             again = self._begin(os.fsencode(notes))
             if not again:
+                if not self._was_first:
+                    self.tables()
                 self._see_entries()
                 return notes
             error = error or again
@@ -154,7 +157,7 @@ def here() -> Library | None:
 
 def loaded(path: str) -> Library:
     """The library in a process that was not started with it (`Library.tables`)."""
-    return Library(ctypes.CDLL(path))
+    return Library(ctypes.CDLL(path), was_first=False)
 
 
 def read(notes: str) -> tuple[list[tuple[str, str]], int]:
