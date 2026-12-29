@@ -54,6 +54,7 @@ import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap } from "../shell/keymap";
 import { PHONE_VIEWPORT_QUERY } from "../shell/useDialog";
 import { ANSWER_PREVIEW_CHARS } from "./AskHitStatus";
+import { setSelectedIssues } from "./bar-scope";
 import { SearchPalette } from "./SearchPalette";
 import { searchAnswer } from "./search-fixture";
 import { optionId } from "./search-model";
@@ -3004,6 +3005,20 @@ test("on a phone an issue shows its first hit alone, so its title and at most on
   } finally {
     window.matchMedia = matchMedia;
     search.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+test("issues selected on a list are not named as what the bar acts on, since a run cannot carry them", () => {
+  setSelectedIssues(["LEGION-1", "LEGION-2"]);
+  const view = renderPalette({ entries: ["/projects/LEGION/issues"] });
+  try {
+    const scope = screen.getByTestId("search-scope").textContent;
+    expect(scope).toContain("Acting on the project LEGION");
+    expect(scope).not.toContain("LEGION-1");
+  } finally {
+    setSelectedIssues([]);
     view.unmount();
     view.queryClient.clear();
   }
