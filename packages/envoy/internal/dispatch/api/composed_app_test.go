@@ -8,8 +8,9 @@ import (
 )
 
 func init() {
-	api.SetComposition(app.MountAPI, func(deps api.Deps) []api.Route {
-		composed, faults := app.Compose(app.Modules(), deps)
+	modules := append(app.Modules(), app.Module{Name: "coverage-scratch", Bindings: api.CoverageScratchBindings})
+	api.SetComposition(app.MountModules(modules), func(deps api.Deps) []api.Route {
+		composed, faults := app.Compose(modules, deps)
 		if len(faults) > 0 {
 			panic("the composition refused the module list: " + strings.Join(faults, "; "))
 		}
