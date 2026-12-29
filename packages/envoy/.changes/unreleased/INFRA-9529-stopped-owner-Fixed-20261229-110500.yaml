@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  A message stored for a stopped session wakes it, whichever listener the session's interest row
+  names. Until now the other listeners left such a message to the listener in the row. So a session
+  that had stopped behind an edge listener, which reports no wake, or behind a listener that was
+  down, stayed asleep until its row lapsed about 15 minutes later. Each listener that can read
+  session consumers now decides a message whose session has no record, and the stream keeps one wake
+  of it. A message that the session took before it stopped still raises no wake.
+time: 2026-12-29T11:05:00Z
+custom:
+    Issue: INFRA-9529

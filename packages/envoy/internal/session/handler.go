@@ -17,13 +17,24 @@ const (
 	// wake when it did not (cmd/listener's decideConsumerCopy); otherwise it acknowledges the
 	// message and reports no wake.
 	AgentHasRecord AgentOutcome = iota
+	// AgentOwnedElsewhere is a session whose interest row names another listener, which decides
+	// the message. A listener that reads session consumers leaves it only while the session has a
+	// record.
 	AgentOwnedElsewhere
 	AgentNoRecord
 	AgentRecordUnread
 )
 
-func HandleAgentMessage(machineID string, interest *store.Interest, readErr error) AgentOutcome {
-	if interest != nil && interest.Owner() != "" && interest.Owner() != machineID {
+// HandleAgentMessage decides a message on a session's agent subject, or on one of its per-session
+// forms, for the listener machineID from interest, the session's row, and readErr, the answer of
+// the read of its record. readsConsumers answers whether that listener reads session consumers,
+// and is asked only where the read found no record and the row names another listener. A listener
+// that reads them decides the message, since the one in the row can be an edge listener, which
+// reports no wake, or one that is down. A listener that cannot read them cannot tell a message
+// that the session took before it stopped, so it leaves the message to the others.
+func HandleAgentMessage(machineID string, interest *store.Interest, readErr error, readsConsumers func() bool) AgentOutcome {
+	elsewhere := interest != nil && interest.Owner() != "" && interest.Owner() != machineID
+	if elsewhere && (readErr == nil || !readsConsumers()) {
 		return AgentOwnedElsewhere
 	}
 	switch {

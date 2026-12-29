@@ -839,7 +839,7 @@ It counts no receipt: a role forward counts `delivered` once the stream stored i
 | `handed_off` | A message the listener handed to a stopped Legion agent's daemon instead of a session: a message on the agent subject of a session with no record (`offerAgentDeliveryToLegion`), and a role publish whose role has no live holder (`roleSend.noHolder`) |
 | `wake_reported` | A message on the agent subject of a session with no record, or one the listener held for the session's consumer that the consumer did not take, once the stream stored the session's wake report, both its copies where the session's project is known ("Wake subjects" below), and the listener acknowledged the message. A report the stream never stored is the WARN `listener agent wake not stored`, which no label counts |
 | `unresponsive` | A message on a topic that an `unresponsive` session's interest row names, which `envoy_fanout_unresponsive_skipped_total` counts too: nothing is pushed to that session and nothing failed, since its own consumer holds the message and its relay delivers it when the session answers again |
-| `wake_left_to_shared` | A message an edge listener's durable delivers on the agent subject of a session with no record: the edge's grant may not publish the wake topic, so it reports no wake and acknowledges the message, and the shared listeners, which read the same message from their own durables, report the wake when no listener holds the session's interest row |
+| `wake_left_to_shared` | A message an edge listener's durable delivers on the agent subject of a session with no record: the edge's grant may not publish the wake topic, so it reports no wake and acknowledges the message, and the shared listeners, which read the same message from their own durables, report the wake, also where the session's interest row names the edge |
 
 `envoy_delivery_duration_seconds` carries the same label for the attempts it times.
 
@@ -2837,17 +2837,21 @@ server starts refusing it those calls gets the session's wake at its next delive
 the WARN `listener can no longer read the session's consumer, so the copy it holds reports the
 session's wake`.
 
-A message whose session's interest row names another listener is that listener's to decide, and
-this one acknowledges it. A message to a session with no record, or with a record past the gone
-horizon, waits once. Its first delivery is sent back for `ENVOY_UNPLACEABLE_RETRY_WINDOW` (default
+While a session has a record, a message to it whose interest row names another listener is that
+listener's to decide, and this one acknowledges it (`session.HandleAgentMessage`). A message to a
+session with no record, or with a record past the gone horizon, is decided by each listener whose
+user holds the session consumers' calls, whichever listener the row names. The row can name an edge
+listener, which reports no wake, or a listener that is down, and neither the row nor a record tells
+either. Such a message waits once. Its first delivery is sent back for `ENVOY_UNPLACEABLE_RETRY_WINDOW` (default
 60 s), counted from that delivery and not from the message's age in the stream, so a session that
 is only restarting registers again and gets the message from its consumer with no wake. When the
 session still has no record at the next delivery, the listener decides the message
 (`decideNoRecordAgentMessage`): a listener whose user holds the session consumers' calls reads the
 session's consumer first, and a message that consumer took before the session went is acknowledged
-and counted `skipped` with no wake. The listener beside envoy-dispatch makes no such read: it
-decides the message as below, so a message the session read before its stop still gets a wake from
-it and the role still resumes for it. Otherwise the listener
+and counted `skipped` with no wake. The listener beside envoy-dispatch makes no such read, so it
+leaves the message to the others where the row names another listener. Where the row names it or no
+listener, it decides the message as below, so a message the session read before its stop still gets
+a wake from it and the role still resumes for it. Otherwise the listener
 first offers the message to the session's Legion daemon
 (`offerAgentDeliveryToLegion`, under the rules of `handOffToLegion`: the Legion agent registry
 names the session, its project last said it answers, and the session bucket's leader holds no
@@ -2881,6 +2885,22 @@ decided at once under a wait at or below zero, on a core delivery, and on a dura
 metadata does not parse. A read that did not answer is decided at once only on the last two; under
 a wait at or below zero its message comes back with no delay until the last delivery.
 
+A message that a stopped session's Legion daemon takes raises no wake.
+For any other message to a stopped session, one with no record, who reports the wake depends on how the message came:
+
+| Message | Who reports the wake |
+| --- | --- |
+| A send to the session (`POST /v1/messages/send`) | The send route, as it answers. The listeners of the next row then decide the stored copy and report the same wake, which the stream already holds |
+| A copy that another writer stores on the session's agent subject, such as Dispatch's outbox | Each listener whose user holds the session consumers' calls, from its own durable, after the wait. The stream keeps one wake of the message |
+| A copy on one of the session's per-session forms: Dispatch's, the merge state's, the broker's wake or the notice lane | The same listeners, by the same rule |
+| A message on a topic the session follows | The rules of "Followed-topic wakes" below |
+
+The session's interest row changes nothing in the first three rows, so a session that stopped behind an edge listener wakes as any other does.
+
+A session that ended without a clean stop keeps its record for up to the gone horizon, one hour.
+While the record stands, the send route reports no wake, and only the listener that the interest row names holds a message for the session's consumer.
+So where that listener is an edge listener, which holds none, or is down, a message that arrives while the record stands and that the consumer never takes wakes nobody.
+
 At most 64 first deliveries wait at once, for the agent wait and for a session's consumer together
 — a quarter of the durable's 256 ack-pending slots, one
 of which a waiting message holds for its whole wait — and a first delivery that finds that cap
@@ -2896,6 +2916,7 @@ never sent back (an expired ack wait) frees nothing. A slot whose message never 
 (the stream dropped or purged it, or its redelivery reached another subscriber) expires after the
 wait plus two 60 s ack waits, 180 s at the default, the longest a waiting message can stay
 pending, so such slots cannot hold the budget for longer than that.
+Each listener that decides the messages of sessions with no record waits on those of sessions that stopped behind another listener too, so they take slots of its 64.
 
 A role lane publishes its exception on the attempt itself, since nothing redelivers a core message.
 No path NAKs a message because its exception could not be published. Such a failure logs ERROR
