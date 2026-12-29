@@ -139,6 +139,18 @@ func threadsTourSteps() []tourStep {
 			Setup: on("key", issueKey, nil, map[string]any{"body": "A comment the tour leaves on an issue."}, alice), Missing: issueMissing,
 		},
 		{
+			Method: http.MethodPost, Pattern: "/issues/{key}/notice-comments", Status: http.StatusCreated,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				issue := tour.issue(t)
+				project := projectOfKey(t, issue.Key)
+				request := outageByItsDaemon(t, tour, project, map[string]any{
+					"body": "A notice the tour leaves on an issue.\n\n<!-- legion-outbox:7 -->", "actor": daemonSessionOf(project),
+				})
+				request.Path["key"] = issue.Key
+				return request
+			},
+		},
+		{
 			Method: http.MethodGet, Pattern: "/messages/{id}", Status: http.StatusOK,
 			Setup: on("id", targeted, nil, nil, alice), Missing: messageMissing,
 		},

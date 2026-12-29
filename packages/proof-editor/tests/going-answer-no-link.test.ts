@@ -57,7 +57,7 @@ for (const { probe, answer, filtered } of fixture.answers) {
         `${renderer} reads ${found.join(", ")} out of the probe ${JSON.stringify(probe)}:\n` +
           `  the model wrote    ${JSON.stringify(answer)}\n` +
           `  the filter emitted ${JSON.stringify(filtered)}\n` +
-          "Regenerate the golden with `go test ./going " +
+          "Regenerate the golden with `go test -tags testhooks ./going " +
           "-run TestTheFilteredAnswersAreWhatTheFilterEmits -update` in packages/envoy after a " +
           "filter change."
       );

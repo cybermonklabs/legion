@@ -26,6 +26,8 @@ func TestAPrivateProjectsObjectAnswersAsAMissingObjectToAnotherProjectsToken(t *
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{})
 	private := rig.issue(t, privateTestProject, "A private project's issue", nil)
+	const heldReference = "acme/widgets#4711"
+	holder := rig.issue(t, privateTestProject, "A private project's import", map[string]any{"external": heldReference})
 	rig.makePrivate(t)
 
 	t.Run("withinProjectScope: a comment on the private project's issue", func(t *testing.T) {
@@ -58,6 +60,21 @@ func TestAPrivateProjectsObjectAnswersAsAMissingObjectToAnotherProjectsToken(t *
 			}
 		})
 	}
+
+	t.Run("readIssueCreate: an import of a reference that the private project holds", func(t *testing.T) {
+		importInto := func(token, project string) func() *httptest.ResponseRecorder {
+			return func() *httptest.ResponseRecorder {
+				return rig.send(t, token, http.MethodPost, "/api/v1/issues", map[string]any{"project": project, "external": heldReference})
+			}
+		}
+		rig.refusedAsMissing(t, []string{private, holder}, http.StatusNotFound, "NOT_FOUND", privateTestProject, missingProject,
+			importInto(scopedToken, privateTestProject), importInto(scopedToken, missingProject))
+		imported := importInto(namingToken, privateTestProject)()
+		requireTaken(t, "the import of the token that names the private project", imported, http.StatusOK)
+		if issue := decodeBody[model.Issue](t, imported); issue.Key != holder {
+			t.Fatalf("the import answered %s, want %s, which holds %s", issue.Key, holder, heldReference)
+		}
+	})
 
 	t.Run("createGoingRequest: a question of the private project", func(t *testing.T) {
 		ask := func(token, project string) func() *httptest.ResponseRecorder {

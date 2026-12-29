@@ -536,7 +536,7 @@ func theV2GoingTableIsTheSuccessorsOfTheV1Table(t *testing.T, routes []apiRoute)
 	t.Run("a v2 row naming a route of /api/v1 fails the build", func(t *testing.T) {
 		table := maps.Clone(v2)
 		table["dispatch_whoami"] = []goingtools.Route{{Method: http.MethodPost, Pattern: "/api/v1/projects", Path: map[string]string{}}}
-		_, err := buildGoingCatalogueFrom(routes, apiV2, table)
+		_, err := buildGoingCatalogueWith(routes, apiV2, table, nil)
 		if err == nil || !strings.Contains(err.Error(), "dispatch_whoami: POST /api/v1/projects is no row of the route table") {
 			t.Fatalf("the build answered %v, want the v1 row named as no row of the /api/v2 table", err)
 		}
@@ -546,7 +546,7 @@ func theV2GoingTableIsTheSuccessorsOfTheV1Table(t *testing.T, routes []apiRoute)
 		table["dispatch_search"] = []goingtools.Route{{
 			Method: http.MethodPost, Pattern: "/api/v2/projects", Path: map[string]string{}, Body: map[string]any{"query": "fixed"},
 		}}
-		_, err := buildGoingCatalogueFrom(routes, apiV2, table)
+		_, err := buildGoingCatalogueWith(routes, apiV2, table, nil)
 		if err == nil || !strings.Contains(err.Error(), `fixes the body member "query", which is an argument of the tool`) {
 			t.Fatalf("the build answered %v, want the fixed member refused", err)
 		}
@@ -576,21 +576,4 @@ func (d *handlerDoer) Do(request *http.Request) (*http.Response, error) {
 	answer := response.Result()
 	answer.Request = request
 	return answer, nil
-}
-
-func jsonMembersOf(body requestBody) map[string]bool {
-	members := map[string]bool{}
-	types := []any{body.Type}
-	for _, arm := range body.Arms {
-		types = append(types, arm)
-	}
-	for _, value := range types {
-		if value == nil {
-			continue
-		}
-		for name := range membersDeclaredBy(reflect.TypeOf(value)) {
-			members[name] = true
-		}
-	}
-	return members
 }

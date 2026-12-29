@@ -4,6 +4,7 @@ package api
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -11,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 func sightTourRig(tour *routeTour) *brokerTokenRig {
@@ -118,14 +120,12 @@ func seedHiddenReads(t *testing.T, tour *routeTour, f *sightFixture) {
 			t.Fatalf("correct %s: %d %s", path, edited.Code, edited.Body.String())
 		}
 	}
-	for _, seed := range sightWalkSeeds {
-		seed(t, tour, f)
-	}
+	seedHiddenAttestation(t, tour, f)
+	seedHiddenDesignGateChange(t, tour, f)
+	seedHiddenLabel(t, tour, f)
+	seedHiddenSnippet(t, tour, f)
+	seedHiddenWorkflowChange(t, tour, f)
 }
-
-var sightWalkSeeds []func(t *testing.T, tour *routeTour, f *sightFixture)
-
-func init() { sightWalkSeeds = append(sightWalkSeeds, seedHiddenSnippet) }
 
 func seedHiddenSnippet(t *testing.T, tour *routeTour, f *sightFixture) {
 	t.Helper()
@@ -147,4 +147,10 @@ func seedHiddenSnippet(t *testing.T, tour *routeTour, f *sightFixture) {
 		f.walkValues[route+" {owner}"] = owner
 		f.walkValues[route+" {repo}"] = repo
 	}
+}
+
+func sightHiddenDaemon(t *testing.T) string {
+	daemon := httptest.NewServer(http.NotFoundHandler())
+	testcleanup.Add(t, daemon.Close)
+	return daemon.URL
 }

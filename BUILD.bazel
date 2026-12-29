@@ -278,6 +278,7 @@ tool_harness_test(
     data = [
         ".github/scripts/test-target.py",
         ".github/scripts/test_target_cache_test.py",
+        "//bazel:change_base_staging_files",
     ],
     tags = ["block-network"],
     tools = ["git"],
@@ -528,6 +529,7 @@ tool_harness_test(
         "//packages/envoy:changelog",
         "//packages/pi-envoy:changelog",
         "//packages/pi-legion:changelog",
+        "//plugins/pi-dispatch:changelog",
     ],
     tools = ["changie"],
 )

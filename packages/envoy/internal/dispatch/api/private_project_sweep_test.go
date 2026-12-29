@@ -243,6 +243,12 @@ var sweepLeftOut = []struct {
 	},
 	{
 		sweeps: []string{publicSweep},
+		reason: "it admits a project's daemon alone, and refuses the sweep's token before the project check; " +
+			"TestANoticeRouteRequiresAProvenDaemon sends it the daemon of another project",
+		routes: []string{"POST /api/v2/issues/{key}/notice-comments"},
+	},
+	{
+		sweeps: []string{publicSweep},
 		reason: "it needs the person scope, which the sweep's token does not hold, and refuses that token before the project check",
 		routes: []string{
 			"DELETE /api/v1/artifacts/{id}",

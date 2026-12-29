@@ -500,16 +500,30 @@ type accessCaseReads struct {
 
 type accessCaseHandlerStatements struct{}
 
-func (reads *accessCaseReads) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+func (reads *accessCaseReads) record(ctx context.Context, sql string, args []any) {
 	if ctx.Value(accessCaseHandlerStatements{}) != nil {
 		reads.mu.Lock()
-		reads.sent = append(reads.sent, sentStatement{sql: data.SQL, args: data.Args})
+		reads.sent = append(reads.sent, sentStatement{sql: sql, args: args})
 		reads.mu.Unlock()
 	}
+}
+
+func (reads *accessCaseReads) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	reads.record(ctx, data.SQL, data.Args)
 	return ctx
 }
 
 func (reads *accessCaseReads) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (reads *accessCaseReads) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
+	return ctx
+}
+
+func (reads *accessCaseReads) TraceBatchQuery(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchQueryData) {
+	reads.record(ctx, data.SQL, data.Args)
+}
+
+func (reads *accessCaseReads) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
 func (reads *accessCaseReads) take() []sentStatement {
 	reads.mu.Lock()

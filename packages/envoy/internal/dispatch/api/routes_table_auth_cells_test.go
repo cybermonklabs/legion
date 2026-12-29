@@ -19,7 +19,7 @@ import (
 // neither the declaration nor GET /api/v1 can describe a route the server refuses (or admits)
 // differently. Every rule but callerNone refuses the anonymous request, and each kind is held to
 // what its caller gate does (gateCallerScopes, gateCallerRule, gateCallerRuleLate), each refusal
-// of a caller of a kind the rule does not admit under the rule's own code (callerRule.refusalCode):
+// of a caller of a kind the rule does not admit under the rule's own code (callerRuleRefusalCode):
 //
 //   - callerNone admits the anonymous request.
 //   - callerSignedIn and callerOwnSession admit the cookie, the shared token and a token holding
@@ -59,10 +59,13 @@ import (
 //   - callerFollower admits the cookie and the person's tokens, and the shared token naming the
 //     path's session in its body; it refuses the shared token naming another session with its
 //     code.
-//   - callerSubscriptionRemover admits the cookie and the person's tokens, and the shared token
-//     naming the path's session in its body. It refuses the shared token naming another session
-//     with its code on a document's removal; an issue's removal holds that caller to the issue it
-//     sees first, and the walk's TEST-1 is no issue, so the probe meets that issue's 404 there.
+//   - callerSubscriptionRemover admits the cookie and the person's tokens. It refuses the shared
+//     token, which proves no session, with its code on a document's removal, whichever session its
+//     body names; an issue's removal holds that caller to the issue it sees first, and the walk's
+//     TEST-1 is no issue, so the probe meets that issue's 404 there.
+//   - callerNamedSession refuses the cookie with its code, and admits the shared token and the
+//     person's tokens naming the path's session. It refuses the shared token whose body names
+//     another session with its code; a read takes no body, so there the probe names none.
 //   - callerBrowser refuses the shared token and the person's tokens with its code. Its admission
 //     of the cookie is the router test's to show (TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit):
 //     this walk's sign-in verifies no principal, and the one handler behind the rule refuses such a
@@ -70,8 +73,8 @@ import (
 //   - callerBrowserSignIn admits the cookie, a header sign-in at a browser, and refuses the shared
 //     token and the person's tokens with its code.
 //   - callerProvenSession, callerProjectRepositoryReader, callerAccessAccount, callerServiceAlone,
-//     callerExclusionRosterReader, callerSessionMoveConsumer, callerBoxSession and
-//     callerPrivacyStore refuse the cookie, the shared token and the person's tokens with their
+//     callerExclusionRosterReader, callerSessionMoveConsumer, callerBoxSession, callerPrivacyStore
+//     and callerNoticeDaemon refuse the cookie, the shared token and the person's tokens with their
 //     code: none is a proven session's broker token, none is a listed service account's token,
 //     none is the service-account token or the account entry's broker token the covered
 //     repositories admit, none is a session's own box sign-in token, and the walk's server lists
@@ -147,17 +150,17 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 		t.Helper()
 		response := probe(t, route, caller)
 		if refused, why := authRefusal(response, route.Caller); refused {
-			t.Fatalf("%s %s states %s but refuses the %s with %s: %s", route.Method, route.Pattern, route.Caller.Kind, caller.name, why, response.Body.String())
+			t.Fatalf("%s %s states %s but refuses the %s with %s: %s", route.Method, route.Pattern, callerKindName(route.Caller.Kind), caller.name, why, response.Body.String())
 		}
 		if caller.personless && response.Code == http.StatusInternalServerError {
-			t.Fatalf("%s %s states %s and answers the %s 500: %s", route.Method, route.Pattern, route.Caller.Kind, caller.name, response.Body.String())
+			t.Fatalf("%s %s states %s and answers the %s 500: %s", route.Method, route.Pattern, callerKindName(route.Caller.Kind), caller.name, response.Body.String())
 		}
 	}
 	expectRefused := func(t *testing.T, route apiRoute, caller authProbe) {
 		t.Helper()
 		response := probe(t, route, caller)
 		if refused, _ := authRefusal(response, route.Caller); !refused {
-			t.Fatalf("%s %s states %s but admits the %s: %d %s", route.Method, route.Pattern, route.Caller.Kind, caller.name, response.Code, response.Body.String())
+			t.Fatalf("%s %s states %s but admits the %s: %d %s", route.Method, route.Pattern, callerKindName(route.Caller.Kind), caller.name, response.Code, response.Body.String())
 		}
 	}
 	expectRefusedWith := func(t *testing.T, route apiRoute, caller authProbe, status int, code apicode.Code) {
@@ -168,7 +171,7 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 		}
 		_ = json.Unmarshal(response.Body.Bytes(), &body)
 		if response.Code != status || !answersCode(body.Code, code) {
-			t.Fatalf("%s %s states %s but answers the %s %d %s, want %d %s", route.Method, route.Pattern, route.Caller.Kind, caller.name,
+			t.Fatalf("%s %s states %s but answers the %s %d %s, want %d %s", route.Method, route.Pattern, callerKindName(route.Caller.Kind), caller.name,
 				response.Code, response.Body.String(), status, code)
 		}
 	}
@@ -200,42 +203,56 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 				expectAdmitted(t, route, personal)
 				expectAdmitted(t, route, withP0)
 			case callerBearer:
-				expectRefusedWith(t, route, cookie, http.StatusForbidden, rule.refusalCode())
+				expectRefusedWith(t, route, cookie, http.StatusForbidden, callerRuleRefusalCode(rule))
 				expectAdmitted(t, route, bearer)
 			case callerLegionDaemon, callerRoleHolderDaemon:
 				for _, caller := range []authProbe{cookie, personal, personOnly, withP0, bearer} {
-					expectRefusedWith(t, route, caller, http.StatusForbidden, rule.refusalCode())
+					expectRefusedWith(t, route, caller, http.StatusForbidden, callerRuleRefusalCode(rule))
 				}
 				expectAdmitted(t, route, daemon)
 			case callerStepWriter:
 				for _, caller := range []authProbe{cookie, personal, personOnly, withP0, daemon} {
 					expectAdmitted(t, route, caller)
 				}
-				expectRefusedWith(t, route, bearer, http.StatusForbidden, rule.refusalCode())
+				expectRefusedWith(t, route, bearer, http.StatusForbidden, callerRuleRefusalCode(rule))
 			case callerProjectDaemon, callerReportSession, callerReportDaemon:
-				expectRefusedWith(t, route, cookie, http.StatusForbidden, rule.refusalCode())
+				expectRefusedWith(t, route, cookie, http.StatusForbidden, callerRuleRefusalCode(rule))
 				for _, caller := range []authProbe{bearer, daemon, personal, withP0} {
 					expectRefusedWith(t, route, caller, http.StatusBadRequest, apicode.ActorKind)
 				}
 			case callerResultsToken:
 				for _, caller := range []authProbe{cookie, bearer, personal, withP0} {
-					expectRefusedWith(t, route, caller, http.StatusForbidden, rule.refusalCode())
+					expectRefusedWith(t, route, caller, http.StatusForbidden, callerRuleRefusalCode(rule))
 				}
 			case callerAuthor:
-				expectRefusedWith(t, route, bearer, http.StatusForbidden, rule.refusalCode())
+				expectRefusedWith(t, route, bearer, http.StatusForbidden, callerRuleRefusalCode(rule))
 				expectAdmitted(t, route, cookie)
 				expectAdmitted(t, route, personal)
 				expectAdmitted(t, route, withP0)
-			case callerFollower, callerSubscriptionRemover:
+			case callerFollower:
 				expectAdmitted(t, route, cookie)
 				expectAdmitted(t, route, personal)
 				expectAdmitted(t, route, withP0)
 				expectAdmitted(t, route, bearer)
-				if rule.Kind == callerFollower || !PatternNames(route.Pattern, "key") {
-					expectRefusedWith(t, route, another, http.StatusForbidden, rule.refusalCode())
+				expectRefusedWith(t, route, another, http.StatusForbidden, callerRuleRefusalCode(rule))
+			case callerSubscriptionRemover:
+				expectAdmitted(t, route, cookie)
+				expectAdmitted(t, route, personal)
+				expectAdmitted(t, route, withP0)
+				if !PatternNames(route.Pattern, "key") {
+					expectRefusedWith(t, route, bearer, http.StatusForbidden, callerRuleRefusalCode(rule))
+					expectRefusedWith(t, route, another, http.StatusForbidden, callerRuleRefusalCode(rule))
+				}
+			case callerNamedSession:
+				expectRefusedWith(t, route, cookie, http.StatusForbidden, callerRuleRefusalCode(rule))
+				for _, caller := range []authProbe{bearer, personal, withP0} {
+					expectAdmitted(t, route, caller)
+				}
+				if route.Method != http.MethodGet {
+					expectRefusedWith(t, route, another, http.StatusForbidden, callerRuleRefusalCode(rule))
 				}
 			case callerPersonalCredential:
-				expectRefusedWith(t, route, bearer, http.StatusForbidden, rule.refusalCode())
+				expectRefusedWith(t, route, bearer, http.StatusForbidden, callerRuleRefusalCode(rule))
 				expectAdmitted(t, route, cookie)
 				expectAdmitted(t, route, personal)
 				expectAdmitted(t, route, withP0)
@@ -246,17 +263,17 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 				}
 			case callerBrowser:
 				for _, caller := range []authProbe{bearer, personal, withP0} {
-					expectRefusedWith(t, route, caller, http.StatusForbidden, rule.refusalCode())
+					expectRefusedWith(t, route, caller, http.StatusForbidden, callerRuleRefusalCode(rule))
 				}
 			case callerBrowserSignIn:
 				expectAdmitted(t, route, cookie)
 				for _, caller := range []authProbe{bearer, personal, withP0} {
-					expectRefusedWith(t, route, caller, http.StatusForbidden, rule.refusalCode())
+					expectRefusedWith(t, route, caller, http.StatusForbidden, callerRuleRefusalCode(rule))
 				}
 			case callerProvenSession, callerProjectRepositoryReader, callerAccessAccount, callerServiceAlone, callerExclusionRosterReader,
-				callerSessionMoveConsumer, callerBoxSession, callerPrivacyStore:
+				callerSessionMoveConsumer, callerBoxSession, callerPrivacyStore, callerNoticeDaemon:
 				for _, caller := range []authProbe{cookie, bearer, personal, withP0} {
-					expectRefusedWith(t, route, caller, http.StatusForbidden, rule.refusalCode())
+					expectRefusedWith(t, route, caller, http.StatusForbidden, callerRuleRefusalCode(rule))
 				}
 			case callerUnscoped:
 				for _, caller := range []authProbe{cookie, bearer, personal, withP0} {
@@ -267,7 +284,7 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 					expectAdmitted(t, route, caller)
 				}
 				for _, caller := range []authProbe{bearer, daemon} {
-					expectRefusedWith(t, route, caller, http.StatusForbidden, rule.refusalCode())
+					expectRefusedWith(t, route, caller, http.StatusForbidden, callerRuleRefusalCode(rule))
 				}
 			case callerIssueCreator:
 				for _, caller := range []authProbe{cookie, bearer, personal, withP0} {
@@ -285,10 +302,10 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 					expectRefusedWith(t, route, personOnly, http.StatusForbidden, apicode.OAuthScopeRequired)
 				}
 				for _, caller := range []authProbe{cookie, personal, withP0} {
-					expectRefusedWith(t, route, caller, http.StatusForbidden, rule.refusalCode())
+					expectRefusedWith(t, route, caller, http.StatusForbidden, callerRuleRefusalCode(rule))
 				}
 			default:
-				t.Fatalf("%s %s states the caller rule %s, which this walk holds to nothing", route.Method, route.Pattern, rule.Kind)
+				t.Fatalf("%s %s states the caller rule %s, which this walk holds to nothing", route.Method, route.Pattern, callerKindName(rule.Kind))
 			}
 		})
 	}

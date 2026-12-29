@@ -48,6 +48,9 @@ func (token readOnlyWalkToken) presenting(t *testing.T, caller *brokerCaller, me
 func (token readOnlyWalkToken) probe(t *testing.T, caller *brokerCaller, route apiRoute) *http.Request {
 	t.Helper()
 	request := token.presenting(t, caller, route.Method, readOnlyProbePath(route.Pattern), routeProbePayload(route))
+	if slices.Contains(PatternWildcards(route.Pattern), "session_id") {
+		request.SetPathValue("session_id", routeProbePath("{session_id}"))
+	}
 	request.Header.Set(contracts.IdempotencyKeyHeader, readOnlyProbeKey)
 	return request
 }
@@ -78,7 +81,7 @@ func notTheGatesRefusal(response *httptest.ResponseRecorder, code, cut string) s
 }
 
 func notTheCallerRulesRefusal(response *httptest.ResponseRecorder, route apiRoute) string {
-	code, _ := renderCode(route.Version, route.Caller.refusalCode(), 0)
+	code, _ := renderCode(route.Version, callerRuleRefusalCode(route.Caller), 0)
 	return notTheGatesRefusal(response, code, "")
 }
 
@@ -203,7 +206,7 @@ func readOnlyAnswer(route apiRoute, token readOnlyWalkToken) string {
 			return contracts.DispatchReadOnlyToken
 		}
 	}
-	for _, scope := range route.Caller.scopes() {
+	for _, scope := range callerRuleScopes(route.Caller) {
 		if !token.credential.Holds(scope) {
 			return readWalkScopeCode
 		}
@@ -222,6 +225,10 @@ func readOnlyAnswer(route apiRoute, token readOnlyWalkToken) string {
 	case callerReportSession:
 		if token.personal {
 			return readWalkNoSession
+		}
+	case callerNamedSession:
+		if !token.personal {
+			return readWalkRuleRefusal
 		}
 	}
 	probe := &v2Request{}
@@ -324,7 +331,7 @@ func TestEveryRowAnswersEachReadOnlyTokenByItsClass(t *testing.T) {
 				}
 				if why := notTheCallerRulesRefusal(response, route); why != "" {
 					t.Errorf("%s: %s %s, want its caller rule's 403 %s with no challenge",
-						token.name, name, why, route.Caller.refusalCode())
+						token.name, name, why, callerRuleRefusalCode(route.Caller))
 				}
 			case readWalkNoSession:
 				if refusal := gateRefusalOf(response); ran != 0 || response.Code != http.StatusBadRequest || refusal.Code != apicode.ActorKind.Name() {
@@ -491,6 +498,25 @@ func TestRegisterRefusesARouteThatIsNotClassed(t *testing.T) {
 			refused(t, refusal, change.route)
 		}
 	})
+}
+
+// TestRegisterRefusesTargetsPathIssueOnARouteThatIsNoCommentCreate: a route that states
+// TargetsPathIssue and creates no comment on an issue (issueTargetRows) is refused at start, by name.
+// The sight gate leaves the issue of such a route to what runs behind the hidden-target check, and
+// only the comment creates ask there whether their caller sees it: a claim that stated the fact would
+// claim a private project's issue for a caller that does not see it.
+func TestRegisterRefusesTargetsPathIssueOnARouteThatIsNoCommentCreate(t *testing.T) {
+	t.Parallel()
+	for _, route := range []string{
+		"POST /api/v1/issues/{key}/claim", "GET /api/v1/issues/{key}/comments", "GET /api/v1/issues/{key}",
+		"POST /api/v1/projects/{key}/artifacts", "POST /api/v1/priorities",
+		"GET /api/v1/asks/{id}", "POST /api/v1/asks/{id}/answer", "PUT /api/v1/me/threads/{id}/read",
+	} {
+		refusal := plantedRefusal(t, routeChange{route, func(declaration *routeDecl) { declaration.TargetsPathIssue = true }})
+		if !strings.Contains(refusal, "states TargetsPathIssue") || !strings.Contains(refusal, route) {
+			t.Errorf("api.Register refused %q, want a refusal of a stated TargetsPathIssue naming %s", refusal, route)
+		}
+	}
 }
 
 func TestAReadOnlyTokenIsRefusedBeforeTheIdempotencyKey(t *testing.T) {

@@ -4,7 +4,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/absent"
 )
 
 type ReadWrites int
@@ -60,10 +60,10 @@ type Read struct {
 
 const docsCompactionNote = "Writes nothing itself. A cold read of a document whose stored history holds more than one doc_updates row queues the document on the document service's compaction queue (noteStoredUpdates), and the queue's worker compacts it later on its own context: it updates and deletes doc_updates and deletes doc_compaction_owed, as the hourly sweep does for every due document, whoever reads it. A compaction changes nothing a reader reads."
 
-func AsOfDescription(read Read, absent []asof.AbsentField) string {
+func AsOfDescription(read Read, fields []absent.Field) string {
 	switch read.AsOf {
 	case AsOfAnswers:
-		return " " + strings.Join([]string{read.AtACut, asOfAnswersDescription, asOfAbsentDescription(absent), asOfCutErrorDescription}, " ")
+		return " " + strings.Join([]string{read.AtACut, asOfAnswersDescription, asOfAbsentDescription(fields), asOfCutErrorDescription}, " ")
 	case AsOfCaller:
 		return " " + asOfCallerDescription
 	case AsOfNoHistory:
@@ -85,12 +85,12 @@ const asOfCutErrorDescription = "Dispatch dates each write by the start of its t
 	"In a sample of production's access log, the write requests of 2026-11-16 to 2026-11-19, the longest took 47 s. " +
 	"Production's event log held an event 249 s older than an event with a lower id."
 
-func asOfAbsentDescription(absent []asof.AbsentField) string {
-	if len(absent) == 0 {
+func asOfAbsentDescription(fields []absent.Field) string {
+	if len(fields) == 0 {
 		return "At a cut the answer leaves out no member."
 	}
-	pointers := make([]string, len(absent))
-	for index, field := range absent {
+	pointers := make([]string, len(fields))
+	for index, field := range fields {
 		pointers[index] = field.Pointer
 	}
 	return "At a cut the answer can leave out these members, because the records at the cut do not give them: " +
@@ -98,7 +98,6 @@ func asOfAbsentDescription(absent []asof.AbsentField) string {
 		" header, as RFC 6901 JSON Pointers in which * stands for each member of an array. It never writes such a member as null."
 }
 
-// read-only token that carries a cut (asOfGate, refuseLimitedToken).
 const asOfCallerDescription = "This route describes the caller now and keeps no history. " +
 	"It refuses as_of with 400 " + contracts.DispatchAsOfNotServed + ", except from a read-only token that carries a cut, whose as_of Dispatch does not read. " +
 	"It answers a read-only token that carries a cut, and its cut member names that cut. " +
@@ -112,12 +111,10 @@ const asOfMemberReadsDescription = "This route keeps no history of its own and a
 	"A read-only token that carries a cut reaches each single read named, which answers it as its own route answers that token: " +
 	"at the cut where that route answers as_of, otherwise 403 " + contracts.DispatchAsOfTokenNotServed + " in that member's body."
 
-// refuseLimitedToken).
 const asOfNoHistoryDescription = "This route keeps no history and answers the present only. " +
 	"It refuses as_of with 400 " + contracts.DispatchAsOfNotServed + ", and a read-only token that carries a cut with 403 " +
 	contracts.DispatchAsOfTokenNotServed + "."
 
-// history (asOfNoHistory), says of as_of and of a read-only token (asOfGate, refuseLimitedToken).
 const asOfNoHistoryWriteDescription = "This route keeps no history and answers the present only. " +
 	"It refuses as_of with 400 " + contracts.DispatchAsOfNotServed + ". " +
 	"As a GET that writes, it refuses every read-only token with 403 " + contracts.DispatchReadOnlyToken + ", a token that carries a cut too."
