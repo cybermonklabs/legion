@@ -6,6 +6,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/rolecaller"
 )
 
 // ErrNobodyListens is the server's answer to a RoleService request on a subject that no client
@@ -26,11 +27,11 @@ type RoleServiceAnswer struct {
 	Body         []byte
 }
 
-// RoleService owns a connection that asks one endpoint of the role service, and knows whether the
-// answers can arrive on it. Its methods may be called at once from many goroutines.
+// RoleService owns a connection that asks the role service, and knows whether the answers can arrive on
+// it. Its methods may be called at once from many goroutines.
 type RoleService struct {
-	requester *bus.RoleServiceRequester
-	subject   string
+	requester              *bus.Requester
+	subject, read, holders string
 }
 
 // RoleServiceOption changes what ConnectRoleService opens.
@@ -64,21 +65,26 @@ const (
 	RepliesRefused ReplyState = ReplyState(bus.RepliesRefused)
 )
 
-// ConnectRoleService opens a connection for requests on subject, in the background and with the
-// credentials in environment. It refuses every subject but the two endpoints with
-// ErrNotRoleServiceEndpoint, and an empty inboxPrefix, before it connects: the role service answers
-// under Dispatch's own prefix alone, so a request under the NATS library's would look unanswered. It
-// blocks for up to 5 seconds where the server takes the first connection and holds its handshake.
+// ConnectRoleService opens a connection for requests on subject and for the reads of the same caller,
+// in the background and with the credentials in environment. It refuses every subject but the two
+// endpoints with ErrNotRoleServiceEndpoint, and an empty inboxPrefix, before it connects: the role
+// service answers under Dispatch's own prefix alone, so a request under the NATS library's would look
+// unanswered. It blocks for up to 5 seconds where the server takes the first connection and holds its
+// handshake.
 func ConnectRoleService(name string, urls []string, environment func(string) (string, bool), inboxPrefix, subject string, options ...RoleServiceOption) (*RoleService, error) {
 	var opts roleServiceOptions
 	for _, option := range options {
 		option(&opts)
 	}
-	requester, err := bus.ConnectRoleServiceRequester(name, urls, environment, inboxPrefix, subject, bus.WithClock(opts.clock))
+	read, holders, err := bus.RoleServiceReads(subject)
 	if err != nil {
 		return nil, err
 	}
-	return &RoleService{requester: requester, subject: subject}, nil
+	requester, err := bus.ConnectRequester(name, urls, environment, inboxPrefix, bus.WithClock(opts.clock))
+	if err != nil {
+		return nil, err
+	}
+	return &RoleService{requester: requester, subject: subject, read: read, holders: holders}, nil
 }
 
 // Request publishes body at most once and returns the first answer. It reads neither body. It waits
@@ -105,9 +111,26 @@ func ConnectRoleService(name string, urls []string, environment func(string) (st
 // A body whose write had stalled when ctx ended can still reach the role service after Request has
 // returned, so the caller never changes body.
 func (s *RoleService) Request(ctx context.Context, body []byte) (RoleServiceAnswer, error) {
-	reply, answer, err := s.requester.Request(ctx, body)
+	return s.ask(ctx, s.subject, nil, body)
+}
+
+// Read asks who holds one role (native.RoleLeaseReadRequest). authority states the caller's scope
+// (native.EncodeRoleRequestAuthority), and the role service tells no holder to a caller that states none or
+// another one. Read's errors are those of Request, and a repeat is always safe.
+func (s *RoleService) Read(ctx context.Context, authority string, body []byte) (RoleServiceAnswer, error) {
+	return s.ask(ctx, s.read, map[string][]string{rolecaller.AuthorityHeader: {authority}}, body)
+}
+
+// Holders asks for one page of every role with its holder (native.RoleHoldersRequest). authority and its
+// errors are those of Read, and a repeat is always safe.
+func (s *RoleService) Holders(ctx context.Context, authority string, body []byte) (RoleServiceAnswer, error) {
+	return s.ask(ctx, s.holders, map[string][]string{rolecaller.AuthorityHeader: {authority}}, body)
+}
+
+func (s *RoleService) ask(ctx context.Context, subject string, header map[string][]string, body []byte) (RoleServiceAnswer, error) {
+	reply, answer, err := s.requester.RequestWithHeader(ctx, subject, header, body)
 	if err != nil {
-		return RoleServiceAnswer{}, fmt.Errorf("request to %s with reply_subject %s: %w", s.subject, reply, err)
+		return RoleServiceAnswer{}, fmt.Errorf("request to %s with reply_subject %s: %w", subject, reply, err)
 	}
 	headers := map[string][]string(answer.Header)
 	if headers == nil {

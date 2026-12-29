@@ -87,6 +87,10 @@ var (
 )
 
 var (
+	RoleHolderSuperseded = both("ROLE_HOLDER_SUPERSEDED", http.StatusConflict)
+)
+
+var (
 	RouteChanged = both("ROUTE_CHANGED", http.StatusConflict)
 )
 

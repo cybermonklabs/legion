@@ -22,6 +22,19 @@ type graphWrite struct {
 	nodes  []graphstore.Node
 	tuples []graphstore.Tuple
 	claims []graphstore.Claim
+	epochs []roleEpoch
+}
+
+type roleEpoch struct {
+	role  string
+	epoch uint64
+}
+
+func (w *graphWrite) dropHolder(role string) {
+	w.claims = slices.DeleteFunc(w.claims, func(claim graphstore.Claim) bool {
+		return claim.FromKind == graphstore.KindRole && claim.FromID == role && claim.Kind == graphstore.TupleHeldBy ||
+			claim.FromKind == graphstore.KindSession && claim.ToKind == graphstore.KindRole && claim.ToID == role
+	})
 }
 
 // resolvedRole is a role of a batch as its resolution left it: the event that first routed to it
@@ -34,8 +47,16 @@ type graphWrite struct {
 type resolvedRole struct {
 	event      int64
 	holder     string
+	epoch      uint64
 	resolved   bool
 	resolvedAt time.Time
+}
+
+func (r resolvedRole) follows(known resolvedRole) bool {
+	if r.epoch != 0 && known.epoch != 0 && r.epoch != known.epoch {
+		return r.epoch > known.epoch
+	}
+	return r.resolvedAt.After(known.resolvedAt)
 }
 
 // deliveredGraph is what the settled events of one record state about the people and agents of
@@ -126,15 +147,16 @@ func deliveredGraph(events []*batchEvent, reads *graphReads, at time.Time) graph
 			if dest.role == "" || dest.forward == nil {
 				continue
 			}
-			holder, at, resolved := resolvedHolder(dest.forward)
+			resolution := resolvedHolder(dest.forward)
 			known, held := roles[dest.role]
 			switch {
 			case !held:
-				roles[dest.role] = resolvedRole{event: cause, holder: holder, resolved: resolved, resolvedAt: at}
+				resolution.event = cause
+				roles[dest.role] = resolution
 				roleOrder = append(roleOrder, dest.role)
-			case resolved && at.After(known.resolvedAt):
-				known.holder, known.resolved, known.resolvedAt = holder, true, at
-				roles[dest.role] = known
+			case resolution.resolved && resolution.follows(known):
+				resolution.event = known.event
+				roles[dest.role] = resolution
 			}
 		}
 		kind, id, delivers := deliveredItem(event.event)
@@ -186,6 +208,9 @@ func deliveredGraph(events []*batchEvent, reads *graphReads, at time.Time) graph
 			ToKind: toKind, ToID: claim.holder,
 			At: claim.resolvedAt, Who: graphWriter, SourceEvent: claim.event,
 		})
+		if claim.epoch != 0 {
+			write.epochs = append(write.epochs, roleEpoch{role: role, epoch: claim.epoch})
+		}
 		// A session holds one role at a time, so the first role of this batch that resolved to
 		// it is the one it is part of; a second would state two parents from one read. The
 		// tuple alone, for the reason the node side states above: a holder this batch resolved
@@ -241,16 +266,16 @@ func deliveredGraph(events []*batchEvent, reads *graphReads, at time.Time) graph
 // read that failed (heldStateUnresolved) reached none, and the store is told nothing rather than that
 // the role is unclaimed; a holder that is not answering holds its claim still, which is the holder the
 // forward carries.
-func resolvedHolder(forward *roleForward) (string, time.Time, bool) {
+func resolvedHolder(forward *roleForward) resolvedRole {
 	if forward.heldState == heldStateUnresolved {
-		return "", forward.resolvedAt, false
+		return resolvedRole{resolvedAt: forward.resolvedAt}
 	}
 	if forward.service != nil {
 		if answered := forward.service.answered.Load(); answered != nil && answered.Holder != "" {
-			return answered.Holder, answered.at, true
+			return resolvedRole{holder: answered.Holder, epoch: answered.HolderEpoch, resolved: true, resolvedAt: answered.at}
 		}
 	}
-	return forward.holder, forward.resolvedAt, true
+	return resolvedRole{holder: forward.holder, resolved: true, resolvedAt: forward.resolvedAt}
 }
 
 // addressedRoles are the roles an event addresses by its payload, whether or not the batch routes
