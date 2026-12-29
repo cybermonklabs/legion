@@ -198,7 +198,7 @@ func receiptDisagreement(row displaymodel.Deploy, digest string, deploy displaym
 	switch {
 	case row.Commit != deploy.Commit:
 		return "commit"
-	case !row.DeployedAt.Equal(deploy.DeployedAt):
+	case !sameInstant(row.DeployedAt, deploy.DeployedAt):
 		return "Apply completion"
 	case row.URL != deploy.URL:
 		return "url"
@@ -213,6 +213,10 @@ func receiptDisagreement(row displaymodel.Deploy, digest string, deploy displaym
 }
 
 // receiptIncumbent reads the pair's current row and whether a receipt proves its Apply completion.
+func sameInstant(stored, posted time.Time) bool {
+	return stored.Equal(posted.Truncate(time.Microsecond))
+}
+
 func receiptIncumbent(ctx context.Context, tx pgx.Tx, repo, program string) (displaymodel.Deploy, bool, error) {
 	id, err := pointedDeploy(ctx, tx, repo, program)
 	if err != nil || id == 0 {
@@ -308,7 +312,7 @@ func adoptionRefusal(row, deploy displaymodel.Deploy, claimed bool) string {
 		return "it belongs to another repository and program"
 	case row.Commit != deploy.Commit:
 		return "it names another commit"
-	case !row.DeployedAt.Equal(deploy.DeployedAt):
+	case !sameInstant(row.DeployedAt, deploy.DeployedAt):
 		return "it names another deploy time"
 	case row.URL != deploy.URL:
 		return "it names another url"
@@ -317,6 +321,8 @@ func adoptionRefusal(row, deploy displaymodel.Deploy, claimed bool) string {
 		return "another writer recorded it"
 	case row.Generation != nil || row.ImageDigest != nil || row.ConfigFingerprint != nil:
 		return "it carries a generation, an image digest or a configuration fingerprint"
+	case deploy.Generation != nil || deploy.ImageDigest != nil || deploy.ConfigFingerprint != nil:
+		return "the post carries a generation, an image digest or a configuration fingerprint, which the row does not"
 	}
 	return ""
 }

@@ -301,7 +301,7 @@ func RecordProductionDeploys(ctx context.Context, pool *store.Pool, broker *even
 	owed := false
 	stored := make([]displaymodel.Deploy, 0, len(candidates))
 	for _, deploy := range candidates {
-		current, err := currentDeploy(ctx, tx, deploy.Repo, deploy.Program)
+		current, err := CurrentDeployByLatest(ctx, tx, deploy.Repo, deploy.Program)
 		if err != nil {
 			return 0, err
 		}
@@ -335,6 +335,15 @@ func RecordProductionDeploys(ctx context.Context, pool *store.Pool, broker *even
 	if err != nil {
 		return 0, err
 	}
+	idle := make([]int64, 0, len(stored))
+	for _, row := range stored {
+		if row.ID != pointer {
+			idle = append(idle, row.ID)
+		}
+	}
+	if _, err := tx.Exec(ctx, `update deploys set fanned_out_at = now() where id = any($1) and fanned_out_at is null`, idle); err != nil {
+		return 0, err
+	}
 	var written []model.Event
 	promoted := false
 	for _, row := range stored {
@@ -356,7 +365,7 @@ func RecordProductionDeploys(ctx context.Context, pool *store.Pool, broker *even
 		}
 		written = append(written, appended...)
 	}
-	if owed {
+	if owed && promoted {
 		if err := notifyDeployFanOut(ctx, tx); err != nil {
 			return 0, err
 		}
