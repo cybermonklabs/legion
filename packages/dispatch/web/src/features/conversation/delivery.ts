@@ -187,10 +187,7 @@ export const unknownReadFact = "Dispatch does not know whether the agent read th
 
 export const unknownReadText = `${unknownReadFact} ${runsTwice}`;
 
-export const closedBeforeSeenFact =
-  "The session reported that it closed before the agent saw this message.";
-
-export const closedBeforeSeenText = `${closedBeforeSeenFact} ${runsTwice}`;
+export const closedBeforeSeenText = `The session reported that it closed before the agent saw this message. ${runsTwice}`;
 
 export function answeredErrorText(error: string | null | undefined): string {
   return `The session answered: ${error ?? "the attempt failed"}`;

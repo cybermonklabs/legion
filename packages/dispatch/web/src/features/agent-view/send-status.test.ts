@@ -20,8 +20,7 @@ const ACCEPTED = "Accepted by this session (Send), not yet confirmed in its conv
 const RUNS_TWICE = "Sending it again may run it twice.";
 const UNKNOWN_ONLY = "Dispatch does not know whether the agent read this message.";
 const UNKNOWN = `${UNKNOWN_ONLY} ${RUNS_TWICE}`;
-const CLOSED_ONLY = "The session reported that it closed before the agent saw this message.";
-const CLOSED = `${CLOSED_ONLY} ${RUNS_TWICE}`;
+const CLOSED = `The session reported that it closed before the agent saw this message. ${RUNS_TWICE}`;
 const REFUSED = "The session answered: The session refused the turn";
 
 const accepted = { accepted_as: "user_turn", accepted_at: SENT } as const;
@@ -217,7 +216,7 @@ test.each([
     "an accept answered with the moved reply once the session is not listed, on a page with no loaded rows",
     [attempt({ ...accepted, reply_id: moved.id })],
     { ...ended, ...notSending },
-    { sendStatus: CLOSED_ONLY },
+    { sendAgainBody: BODY, sendStatus: CLOSED },
   ],
   ["a Stop's withdrawal", [attempt({ ...accepted, withdrawn_at: SENT })], ended, {}],
   [

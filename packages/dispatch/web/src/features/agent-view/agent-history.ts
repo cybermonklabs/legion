@@ -684,11 +684,15 @@ function directTop(top: HistoryTop): PageableTop | undefined {
 
 export function rowsSince(
   history: AgentHistory,
-  messages: readonly AgentStreamMessage[]
+  messages: readonly AgentStreamMessage[],
+  conversation: string | undefined,
+  sessionID: string
 ): number | undefined {
   if (history.beforeReplay !== undefined || history.pendingGap !== undefined) return undefined;
+  const first = conversation === `session:${sessionID}`;
+  if (!first && conversation?.startsWith("reset:") !== true) return undefined;
   let since: number | undefined =
-    history.top.kind === "start" ? Number.NEGATIVE_INFINITY : undefined;
+    first && history.top.kind === "start" ? Number.NEGATIVE_INFINITY : undefined;
   if (since === undefined) {
     for (const { at } of messages) since = since === undefined ? at : Math.min(since, at);
   }

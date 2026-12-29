@@ -504,13 +504,14 @@ If a different row holds focus, it keeps focus.
 
 - A message the session accepted as its own turn reads that the session accepted it and that it is not yet confirmed in its conversation.
   The page that sent it shows this line.
-  Another page shows it only while the conversation is live there and the rows it has loaded reach back to a minute before Dispatch stored the message, so that a row that carries the message would be loaded.
+  Another page shows it only while the conversation is live there and the rows it has loaded reach back to a minute before Dispatch stored the message.
+  Those rows count only for an Oh My Pi conversation that has not switched branches, and after `/clear` only the rows written since the clear count.
   The same rule holds for the page that sent it after a reload, or after you left the conversation for more than 30 seconds.
   If the session is no longer in the live session list, the line says that Dispatch does not know whether the agent read the message.
-  On a page that would show the accepted line, it adds that sending it again may run it twice, with **Send again**.
+  On the page that sent it, or on a page whose loaded rows count as above, it adds that sending it again may run it twice, with **Send again**.
   If the session accepted the message and then answered with an error, the line shows that answer.
-  If the session reported that it closed before the agent saw the message, and the session is no longer in the live session list, the line says so, with the same warning and **Send again** on the same pages.
-  Each of these lines goes once a row of the conversation carries the message.
+  If the session reported that it closed before the agent saw the message, and the session is no longer in the live session list, every page says so, with the same warning and **Send again**.
+  Each of these lines goes while a loaded row of the conversation carries the message, and stays gone in a tab that has shown such a row.
 
 - Each message you sent that Dispatch has not made yet shows as its own turn at the end of the
   thread: **Sending…**, then, past 30 seconds, **Still sending** with **Stop trying**. A refused or

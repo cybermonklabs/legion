@@ -838,7 +838,14 @@ test("the page that sent a Send says the session accepted it and that it is not 
 test("a page opened after the session accepted a Send says it is not yet confirmed, since its rows reach back past the Send", async ({
   browser,
 }) => {
-  await publishAgentStreamFrame(planner.session_id, replay, "replay");
+  await publishAgentStreamFrame(
+    planner.session_id,
+    {
+      ...replay,
+      conversation: { id: `session:${planner.session_id}`, kind: "conversation", seq: 0, v: 1 },
+    },
+    "replay"
+  );
   const body = `Start an agent on the cache costs ${crypto.randomUUID()}`;
   const stored = await createAgentMessage(
     planner.session_id,
