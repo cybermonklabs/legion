@@ -240,6 +240,18 @@ func miscTourSteps() []tourStep {
 			},
 		},
 		{
+			Method: http.MethodGet, Pattern: "/me/approval-mode", Status: http.StatusOK,
+			Setup: func(_ *testing.T, tour *routeTour) tourRequest {
+				return tourRequest{As: tourBearer(tour.personToken)}
+			},
+		},
+		{
+			Method: http.MethodPut, Pattern: "/me/approval-mode", Status: http.StatusOK,
+			Setup: func(_ *testing.T, tour *routeTour) tourRequest {
+				return tourRequest{Body: map[string]string{"mode": "auto_review"}, As: tourBearer(tour.personToken)}
+			},
+		},
+		{
 			Method: http.MethodGet, Pattern: "/going-runs/{id}", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
 				return tourRequest{Path: map[string]string{"id": tour.goingRun(t)}, As: tourBearer(tour.personToken)}
