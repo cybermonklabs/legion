@@ -267,8 +267,11 @@ func TestGeneralWindowAndStoredSendsDoNotReserveHypotheticalCopies(t *testing.T)
 	const subject, role = "notifications.agent.ses_accepted_mail", "accepted-mail"
 	item := contracts.MessageEnvelope(contracts.Message{Source: "dispatch", Text: "accepted"}, subject, strings.Repeat("k", 1_000))
 	item.Role = role
-	sizeEnvelopeJSON(t, &item, 4096-max(MessageBytes(&nats.Msg{Header: windowHeader(physicalMessageID(storageIDPrefix + strings.Repeat("a", 64)))}), RelayFrameHeaderBytes(subject)))
-	if err := client.RoleCopyAdmissionTooLarge(subject, item, Keep{}); !errors.Is(err, ErrTooLarge) {
+	sizeEnvelopeJSON(t, &item, 4096-max(MessageBytes(&nats.Msg{Header: withMsgID(windowHeader(), physicalMessageID(storageIDPrefix+strings.Repeat("a", 64)))}), RelayFrameHeaderBytes(subject)))
+	copy := item
+	copy.DedupeKey = TakenFrameDedupeKey(item.DedupeKey, item.Source, ^uint64(0))
+	identity := &KeptCopyIdentity{Key: item.DedupeKey, Role: role, Frame: ^uint64(0), Attempt: 1}
+	if err := client.KeyedKeptCopyTooLarge(KeptRoleSubject(role), copy, identity.LogicalID(), Keep{WriterCopy: identity}); !errors.Is(err, ErrTooLarge) {
 		t.Fatalf("control: explicit admission fits a future copy unexpectedly: %v", err)
 	}
 	first, err := client.PublishStoredAck(ctx, subject, item, StoredMsgID(item))
@@ -347,13 +350,263 @@ func TestAdmissionReservationIncludesTheStoredKeptAtHeader(t *testing.T) {
 	value := "1 1 18446744073709551615 0 " + "ZGlzcGF0Y2gta2VwdC1hdA"
 	header := nats.Header{nats.MsgIdHdr: {storageIDPrefix + strings.Repeat("a", 64)}, keptIdentityHeader: {value}, KeptSinceHeader: {"1800000000000"}}
 	sizeEnvelopeJSON(t, &copy, 4096-MessageBytes(&nats.Msg{Header: header}))
-	item.Payload = copy.Payload
-	if err := client.RoleCopyAdmissionTooLarge(subject, item, Keep{}); err != nil {
+	identity := &KeptCopyIdentity{Key: key, Role: role, Frame: ^uint64(0), Attempt: 1}
+	keep := Keep{Since: time.UnixMilli(keptAt), WriterCopy: identity}
+	if err := client.KeyedKeptCopyTooLarge(KeptRoleSubject(role), copy, identity.LogicalID(), keep); err != nil {
 		t.Fatalf("copy at the boundary with its kept-at header was refused: %v", err)
 	}
-	item.Payload += "p"
+	copy.Payload += "p"
 	var metadata *KeptMetadataTooLargeError
-	if err := client.RoleCopyAdmissionTooLarge(subject, item, Keep{}); !errors.As(err, &metadata) {
+	if err := client.KeyedKeptCopyTooLarge(KeptRoleSubject(role), copy, identity.LogicalID(), keep); !errors.As(err, &metadata) {
 		t.Fatalf("copy one byte past the kept-at boundary: %v", err)
+	}
+}
+
+func TestKeptCopyFormerPreservesLegacyMarkerSemantics(t *testing.T) {
+	t.Parallel()
+	const role = "former-legacy"
+	item := contracts.MessageEnvelope(contracts.Message{Source: "agent", Text: "body"}, contracts.RoleTopicPrefix+role, " \ncaller-key")
+	normalized := strings.ReplaceAll(MsgIDKey(item).String(), "\n", " ")
+	for _, row := range []struct {
+		name, logical string
+		former        bool
+	}{
+		{"ordinary", KeptMsgID(normalized, role), false},
+		{"taken frame with normalized whitespace", TakenFrameMsgID(normalized, role, 3), true},
+		{"repeat with normalized whitespace", KeptMsgID(normalized, role) + KeptAfterSeparator + "5", true},
+		{"taken frame with no key", TakenFrameMsgID("", role, 3), true},
+		{"repeat with no key", KeptMsgID("", role) + KeptAfterSeparator + "5", true},
+		{"legacy zero frame", TakenFrameMsgID(normalized, role, 0), true},
+		{"legacy zero repeat", KeptMsgID(normalized, role) + KeptAfterSeparator + "0", true},
+		{"legacy leading-zero frame", KeptMsgID(normalized, role) + keptFrameSeparator + "03", true},
+		{"legacy leading-zero repeat", KeptMsgID(normalized, role) + KeptAfterSeparator + "05", true},
+		{"other role", TakenFrameMsgID(normalized, "another-role", 3), false},
+		{"malformed frame", KeptMsgID(normalized, role) + keptFrameSeparator + "bad", false},
+		{"malformed repeat", KeptMsgID(normalized, role) + KeptAfterSeparator + "bad", false},
+		{"sender key contains repeat marker", KeptMsgID(normalized+KeptMsgID("", role)+KeptAfterSeparator+"5", role), false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			stored := StoredMessage{Subject: KeptRoleSubject(role), Sequence: 9, MsgID: row.logical, Keep: Keep{CopyInvalid: true}}
+			if got := KeptCopyFormer(stored, item, role); got != row.former {
+				t.Fatalf("former holder = %t, want %t for legacy ID %q", got, row.former, row.logical)
+			}
+		})
+	}
+	if _, _, ok := LegacyTakenFrameOf(TakenFrameMsgID("", role, 3), role); ok {
+		t.Fatal("the former-holder reader granted an empty original key to the takeover reader")
+	}
+	key, frame, ok := LegacyTakenFrameOf(KeptMsgID(normalized, role)+keptFrameSeparator+"03", role)
+	if !ok || key != normalized || frame != 3 {
+		t.Fatalf("legacy original frame changed: %q, %d, %t", key, frame, ok)
+	}
+}
+
+func TestKeptCopyFormerRequiresValidatedKeyedCoordinates(t *testing.T) {
+	t.Parallel()
+	const role = "former-keyed"
+	original := " \noriginal-key"
+	base := contracts.MessageEnvelope(contracts.Message{Source: "agent", Text: "body"}, contracts.RoleTopicPrefix+role, original)
+	for _, row := range []struct {
+		name     string
+		identity KeptCopyIdentity
+		former   bool
+	}{
+		{"ordinary", KeptCopyIdentity{Key: MsgIDKey(base).String(), Role: role, Attempt: 1}, false},
+		{"later attempt alone", KeptCopyIdentity{Key: MsgIDKey(base).String(), Role: role, Attempt: 3}, false},
+		{"repeat after a later attempt", KeptCopyIdentity{Key: MsgIDKey(base).String(), Role: role, Attempt: 3, After: 5}, true},
+		{"taken frame", KeptCopyIdentity{Key: original, Role: role, Frame: 3, Attempt: 1}, true},
+		{"taken frame after a repeat", KeptCopyIdentity{Key: original, Role: role, Frame: 3, Attempt: 1, After: 5}, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			item := base
+			identity := row.identity
+			if identity.Frame != 0 {
+				item.DedupeKey = TakenFrameDedupeKey(identity.Key, item.Source, identity.Frame)
+			} else {
+				identity.Key = ""
+			}
+			stored := StoredMessage{Subject: KeptRoleSubject(role), Sequence: 9, MsgID: storageIDPrefix + strings.Repeat("a", 64), Keep: Keep{Copy: &identity}}
+			if got := KeptCopyFormer(stored, item, role); got != row.former {
+				t.Fatalf("former holder = %t, want %t for keyed coordinates %+v", got, row.former, identity)
+			}
+			if !row.former {
+				return
+			}
+			for _, change := range []func(*StoredMessage){
+				func(s *StoredMessage) { s.Keep.Copy = nil },
+				func(s *StoredMessage) { s.Keep.CopyInvalid = true },
+				func(s *StoredMessage) { s.Subject = contracts.LegacyAgentSubject("ses_other") },
+				func(s *StoredMessage) {
+					bad := *s.Keep.Copy
+					bad.Role = "another-role"
+					s.Keep.Copy = &bad
+				},
+				func(s *StoredMessage) {
+					bad := *s.Keep.Copy
+					bad.Key = "unrelated"
+					s.Keep.Copy = &bad
+				},
+				func(s *StoredMessage) {
+					bad := *s.Keep.Copy
+					bad.After = s.Sequence
+					s.Keep.Copy = &bad
+				},
+			} {
+				bad := stored
+				change(&bad)
+				if KeptCopyFormer(bad, item, role) {
+					t.Errorf("invalid keyed coordinates claimed a former holder: %+v", bad)
+				}
+			}
+			wrongRole := item
+			wrongRole.Topic = contracts.RoleTopicPrefix + "another-role"
+			if KeptCopyFormer(stored, wrongRole, role) {
+				t.Fatal("a contradictory envelope claimed a former holder")
+			}
+		})
+	}
+}
+
+func TestKeyedTakeoverIdentityRoundTripsAnEmptyOriginalKey(t *testing.T) {
+	t.Parallel()
+	client, err := ConnectOwningStream([]string{testnats.URL(t)}, WithEnvironment(messageIDKeyTestLookup(messageIDKeyTestFile(t, messageIDKeyTestHex))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(client.Close)
+	ctx := testwait.Context(t)
+	const role = "empty-original-key"
+	item := contracts.MessageEnvelope(contracts.Message{Source: "agent", Text: "retained mail"}, contracts.RoleTopicPrefix+role, TakenFrameDedupeKey("", "agent", 7))
+	identity := &KeptCopyIdentity{Role: role, Frame: 7, Attempt: 1}
+	subject := KeptRoleSubject(role)
+	ack, err := client.PublishStoredAckKeptFor(ctx, subject, item, identity.LogicalID(), Keep{WriterCopy: identity})
+	if err != nil {
+		t.Fatalf("copy of an accepted empty-key frame was refused: %v", err)
+	}
+	stored, err := client.NextStoredMessage(ctx, subject, ack.Sequence)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := client.JS().GetMsg(Stream, ack.Sequence, nats.Context(ctx))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if value := raw.Header.Get(keptIdentityHeader); value != "1 1 7 0 =" {
+		t.Fatalf("the empty original key needs an explicit non-whitespace field: %q", value)
+	}
+	key, frame, valid := KeptFrameOriginal(stored, item, role)
+	if InvalidKeptIdentity(stored, item, role) || !valid || key != "" || frame != 7 {
+		t.Fatalf("keyless reader lost the empty original key: %q, %d, %t; %+v", key, frame, valid, stored.Keep)
+	}
+	item.DedupeKey = WithdrawnCopyPrefix + item.DedupeKey
+	if !WithdrawnKeptFrame(stored, item, role) {
+		t.Fatal("an empty original key made a keyed withdrawal deliverable")
+	}
+	for _, value := range []string{"1 1 7 0", "1 1 7 0 ", "1 1 7 0 ==", "1 1 0 0 ="} {
+		bad := stored
+		bad.Keep = KeepOf(subject, nats.Header{keptIdentityHeader: {value}})
+		if !InvalidKeptIdentity(bad, item, role) {
+			t.Errorf("malformed empty-key metadata acquired authority: %q", value)
+		}
+	}
+	ordinary := contracts.MessageEnvelope(contracts.Message{Source: "dispatch", Text: "ordinary keep"}, contracts.RoleTopicPrefix+role, "")
+	identity = &KeptCopyIdentity{Role: role, Attempt: 1}
+	ack, err = client.PublishStoredAckKeptFor(ctx, subject, ordinary, identity.LogicalID(), Keep{WriterCopy: identity})
+	if err != nil {
+		t.Fatalf("an accepted publisher's empty key was refused: %v", err)
+	}
+	stored, err = client.NextStoredMessage(ctx, subject, ack.Sequence)
+	attempt, _, valid := ValidatedKeptAttempt(stored, ordinary, role)
+	if err != nil || InvalidKeptIdentity(stored, ordinary, role) || !valid || attempt != 1 {
+		t.Fatalf("ordinary empty-key coordinates did not round trip: %+v, %d, %t, %v", stored.Keep, attempt, valid, err)
+	}
+}
+
+func TestKeyedKeptIdentityUsesTheFramesCanonicalRole(t *testing.T) {
+	t.Parallel()
+	client, err := ConnectOwningStream([]string{testnats.URL(t)}, WithEnvironment(messageIDKeyTestLookup(messageIDKeyTestFile(t, messageIDKeyTestHex))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(client.Close)
+	ctx := testwait.Context(t)
+	const role = "legion-infra-retained"
+	for _, marked := range []bool{false, true} {
+		item := contracts.MessageEnvelope(contracts.Message{Source: "agent", Text: "retained role"}, contracts.RoleTopicPrefix+"OTHER."+role, "retained")
+		frame := uint64(7)
+		if marked {
+			item.Topic, item.Role = contracts.LegacyAgentSubject("ses_retained_previous"), "OTHER."+role
+			frame = 8
+		}
+		item.DedupeKey = TakenFrameDedupeKey("retained", item.Source, frame)
+		identity := &KeptCopyIdentity{Key: "retained", Role: role, Frame: frame, Attempt: 1}
+		ack, err := client.PublishStoredAckKeptFor(ctx, KeptRoleSubject(role), item, identity.LogicalID(), Keep{WriterCopy: identity})
+		if err != nil {
+			t.Fatalf("canonical fallback role was refused (marked %t): %v", marked, err)
+		}
+		stored, err := client.NextStoredMessage(ctx, KeptRoleSubject(role), ack.Sequence)
+		if err != nil || InvalidKeptIdentity(stored, item, role) {
+			t.Fatalf("canonical fallback role was unreadable (marked %t): %+v, %v", marked, stored.Keep, err)
+		}
+		wrongLane := stored
+		wrongLane.Subject = KeptRoleSubject("OTHER." + role)
+		if !InvalidKeptIdentity(wrongLane, item, "OTHER."+role) {
+			t.Fatal("a wrong project prefix overruled the canonical role lane")
+		}
+	}
+}
+
+func TestExplicitKeptCoordinatesMatchTheirLogicalIDInBothModes(t *testing.T) {
+	t.Parallel()
+	for _, keyed := range []bool{false, true} {
+		t.Run(map[bool]string{false: "clear", true: "keyed"}[keyed], func(t *testing.T) {
+			t.Parallel()
+			env := func(string) (string, bool) { return "", false }
+			if keyed {
+				env = messageIDKeyTestLookup(messageIDKeyTestFile(t, messageIDKeyTestHex))
+			}
+			client, err := ConnectOwningStream([]string{testnats.URL(t)}, WithEnvironment(env))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(client.Close)
+			ctx := testwait.Context(t)
+			const role = "explicit-logical"
+			item := contracts.MessageEnvelope(contracts.Message{Source: "agent", Text: "body"}, contracts.RoleTopicPrefix+role, "key")
+			identity := &KeptCopyIdentity{Key: MsgIDKey(item).String(), Role: role, Attempt: 2}
+			for _, logical := range []string{"unrelated", KeptMsgID(identity.Key, role), identity.LogicalID() + KeptAfterSeparator + "3"} {
+				if _, err := client.PublishStoredAckKeptFor(ctx, KeptRoleSubject(role), item, logical, Keep{WriterCopy: identity}); !errors.Is(err, ErrInvalidKeptIdentity) {
+					t.Errorf("explicit coordinates accepted logical ID %q: %v", logical, err)
+				}
+			}
+			info, err := client.JS().StreamInfo(Stream, nats.Context(ctx))
+			if err != nil || info.State.Msgs != 0 {
+				t.Fatalf("contradictory coordinates reached storage: %+v, %v", info, err)
+			}
+			if !keyed {
+				if _, err := client.PublishStoredAck(ctx, KeptRoleSubject(role), item, identity.LogicalID()); err != nil {
+					t.Fatalf("missing coordinates changed the legacy writer contract: %v", err)
+				}
+			}
+		})
+	}
+}
+
+func TestMalformedReservedStorageIDsNeverAcquireKeptAuthority(t *testing.T) {
+	t.Parallel()
+	const role = "reserved-kept"
+	item := contracts.MessageEnvelope(contracts.Message{Source: "agent", Text: "body"}, contracts.RoleTopicPrefix+role, "key")
+	identity := &KeptCopyIdentity{Key: MsgIDKey(item).String(), Role: role, Attempt: 1, After: 3}
+	for _, msgID := range []string{storageIDPrefix, storageIDPrefix + "short", storageIDPrefix + strings.Repeat("A", 64), KeptMsgID(storageIDPrefix+"legacy-looking", role) + KeptAfterSeparator + "3", TakenFrameMsgID(storageIDPrefix+"legacy-frame", role, 3)} {
+		stored := StoredMessage{Subject: KeptRoleSubject(role), Sequence: 9, MsgID: msgID, Keep: Keep{Copy: identity}}
+		if !InvalidKeptIdentity(stored, item, role) || KeptCopyFormer(stored, item, role) {
+			t.Errorf("malformed reserved ID acquired kept authority: %q", msgID)
+		}
+		if _, _, valid := KeptFrameOriginal(stored, item, role); valid {
+			t.Errorf("malformed reserved ID acquired original-frame coordinates: %q", msgID)
+		}
+		if _, _, valid := ValidatedKeptAttempt(stored, item, role); valid {
+			t.Errorf("malformed reserved ID acquired an attempt: %q", msgID)
+		}
 	}
 }

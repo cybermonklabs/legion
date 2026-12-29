@@ -443,11 +443,11 @@ func TestEverySendRefusesAMessagePastTheMaxPayloadBeforeItWaitsOrReadsItsContext
 			}
 			return err
 		}, refusedFor(ErrWindowEndedBeforePublish), nil},
-		{"a publish window's send", "its deadline live", stored, windowHeader(physicalMessageID(storedID)), func(payload string) error {
+		{"a publish window's send", "its deadline live", stored, withMsgID(windowHeader(), physicalMessageID(storedID)), func(payload string) error {
 			lastWindow = freshWindow()
 			return <-lastWindow.PublishStoredAsync(stored, sizeEnvelope(stored, payload), storedID, nil)
 		}, sent, pinned},
-		{"a publish window's request", "its deadline live", core, windowHeader(physicalMessageID(forwardID)), func(payload string) error {
+		{"a publish window's request", "its deadline live", core, withMsgID(windowHeader(), physicalMessageID(forwardID)), func(payload string) error {
 			lastWindow = freshWindow()
 			return <-lastWindow.Request(holder, sizeEnvelope(core, payload), RequestOptions{MsgID: forwardID})
 		}, sent, pinned},

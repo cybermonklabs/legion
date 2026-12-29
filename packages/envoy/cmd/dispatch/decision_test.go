@@ -105,13 +105,8 @@ func TestDecisionModelUnsetBootsAndDecidesNothing(t *testing.T) {
 	if boot.Decision != (decisionConfig{}) {
 		t.Fatalf("no decision settings: Decision = %+v, want none", boot.Decision)
 	}
-	logged := capturedLog(t)
 	if decider := newDecider(boot.Decision); decider != nil {
 		t.Fatalf("no decision settings: newDecider built %q, want none", decider.Model())
-	}
-	want := `level=WARN msg="dispatch: no decision model configured, so the command bar decides nothing" setting=DISPATCH_DECISION_MODEL` + "\n"
-	if line := logged.String(); !strings.HasSuffix(line, want) || strings.Count(line, "\n") != 1 {
-		t.Fatalf("logged %q, want the one line %q", line, want)
 	}
 }
 

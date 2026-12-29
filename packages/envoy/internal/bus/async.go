@@ -176,7 +176,7 @@ func (w *window) send(subject string, item contracts.Envelope, msgID string, ide
 	if err != nil {
 		return nil, err
 	}
-	header, err := w.client.envelopeHeader(subject, item, msgID, identity, windowHeader(""))
+	header, err := w.client.envelopeHeader(subject, item, msgID, identity, windowHeader())
 	if err != nil {
 		return nil, err
 	}
@@ -305,12 +305,8 @@ func (w *window) lifeEnded() <-chan struct{} {
 	return w.life
 }
 
-func windowHeader(msgID physicalMessageID) nats.Header {
-	header := nats.Header{nats.ExpectedStreamHdr: []string{Stream}}
-	if msgID != "" {
-		header[nats.MsgIdHdr] = []string{string(msgID)}
-	}
-	return header
+func windowHeader() nats.Header {
+	return nats.Header{nats.ExpectedStreamHdr: []string{Stream}}
 }
 
 func (w *window) sendJetStream(msg *nats.Msg) (func() error, error) {
@@ -377,7 +373,7 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 	if err != nil {
 		return nil, err
 	}
-	header, err := w.client.envelopeHeader(subject, item, opts.MsgID, opts.KeptCopy, windowHeader(""))
+	header, err := w.client.envelopeHeader(subject, item, opts.MsgID, opts.KeptCopy, windowHeader())
 	if err != nil {
 		return nil, err
 	}

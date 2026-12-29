@@ -280,6 +280,13 @@ func (s *roleSend) noHolder(result roles.Resolution) {
 			s.keepFailed(refusal)
 			return
 		}
+		if keepsNothing(*s.d.delivery, s.role) == nil {
+			if err := keptRoleAdmissionTooLarge(s.d.client, s.role, s.item, bus.ForwardKeep(s.item.Topic, retention)); err != nil {
+				s.record.charge.keepFailed(err)
+				s.refused(err)
+				return
+			}
+		}
 	} else {
 		reportRoleWake(s.d, s.d.delivery.logger, s.role, false)
 	}
@@ -635,7 +642,7 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, pr
 				send.refused(err)
 				return
 			}
-			if err := d.client.RoleCopyAdmissionTooLarge(subject, attempt, keep); err != nil {
+			if err := roleCopyAdmissionTooLarge(d.client, role, attempt, keep); err != nil {
 				send.refused(err)
 				return
 			}

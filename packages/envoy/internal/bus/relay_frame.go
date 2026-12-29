@@ -19,6 +19,8 @@ const (
 	RelayHeaderStoredAt     = "Envoy-Stored-At"
 	RelayHeaderGap          = "Envoy-Gap"
 	RelayHeaderGapReason    = "Envoy-Gap-Reason"
+	RelayHeaderGapStreamID  = "Envoy-Gap-Stream-Id"
+	RelayHeaderGapStreamSeq = "Envoy-Gap-Stream-Seq"
 )
 
 type RelayGapReason uint8
@@ -136,7 +138,7 @@ func RelayFrameCopy(shown, scope string) (stored, origin string, writes bool) {
 		origin = shown
 	case ok && contracts.LegacyAgentSubject(form.Session) == shown:
 		stored = scope
-	case !originHeaderTrusted(shown):
+	case !listenerHeadersTrusted(shown):
 		return "", "", false
 	}
 	gotShown, gotScope := RelayFrameSubjects(stored, origin)

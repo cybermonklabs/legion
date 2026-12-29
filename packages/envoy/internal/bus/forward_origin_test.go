@@ -49,14 +49,14 @@ func TestTheOriginHeaderIsTheForwardersOwnAndTrustedOnlyOnTheListenersSubjects(t
 		}
 	})
 
-	t.Run("a value on any other subject is its publisher's, and the stored subject is the origin", func(t *testing.T) {
+	t.Run("listener headers on any other subject have no authority", func(t *testing.T) {
 		for _, subject := range []string{
 			"notifications.agent.EXAMPLE.ses_origin_holder",
 			"notifications.dispatch.agent.EXAMPLE.ses_origin_holder",
 			"notifications.role.EXAMPLE.architect",
 		} {
-			if got := KeepOf(subject, stored(forged)).Origin; got != subject {
-				t.Errorf("a message stored on %s whose publisher wrote Envoy-Origin-Subject %s reads origin %q, want %s", subject, forged, got, subject)
+			if got, want := KeepOf(subject, stored(forged)), (Keep{Origin: subject}); !reflect.DeepEqual(got, want) {
+				t.Errorf("a message stored on %s read untrusted keep or receipt fields: %+v, want %+v", subject, got, want)
 			}
 		}
 	})

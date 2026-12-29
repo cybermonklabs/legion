@@ -41,8 +41,10 @@ var errNoRoleReaders = errors.New("the outbox has no role-claim or session reade
 // roleForward is how a role route of one event reaches the role's holder: Dispatch resolves the
 // holder itself (roles.ResolveHolder, the one resolution the listener's role routes and its role
 // lane use) and forwards to the holder's agent subject, so nothing of Dispatch's crosses
-// notifications.role.*. Exactly one of four holds:
+// notifications.role.*. Exactly one of five holds:
 //
+//   - service is the copy's send through Envoy's role service, set wherever Deps.RoleSender is and
+//     none of skip and err holds;
 //   - keptFor names a role no claim holds, whose copy is kept on that role's kept lane for the
 //     holder that claims it next (keptOrSkipped, send), and is empty for every other forward;
 //   - skip names why the destination counts as reached with nothing sent: the holder is the
@@ -61,7 +63,7 @@ var errNoRoleReaders = errors.New("the outbox has no role-claim or session reade
 // holder is the claim's holder whenever it is known, so the destination's key is the holder's agent
 // subject (destination.key) even while it stays pending; a keep carries none, since it reaches no
 // session. settledKeys is the comment's settled mentions by session, a delivered mention's
-// included (decideKeptIntentCopy), which a keep stores on the copy it keeps so that whoever
+// included (decideRoleIntentCopy), which a keep stores on the copy it keeps so that whoever
 // forwards it to the role's next holder keys it by that holder's own mention (keep,
 // contracts.Envelope.MentionDedupeKeys). A keep of a comment's copy carries it, and so does the
 // keep the expiry pass makes again of such a copy (keepExpiredCopiesAgain); it is empty for every
@@ -82,6 +84,7 @@ type roleForward struct {
 	// batch's own keep, and the attempt after the one whose copy expired for a keep the expiry pass
 	// makes again (keepExpiredCopiesAgain). Every other forward ignores it.
 	keepAttempt int
+	service     *serviceSend
 }
 
 // errStaleRoleResolution is a forward whose resolution was roles.ForwardFenceAge old or older when
@@ -111,14 +114,19 @@ type roleResolution struct {
 	at         time.Time
 }
 
+func (r roleResolution) live() bool { return r.resolution.State == roles.Live }
+
 var errControllerVacant = errors.New("no live session holds the controller role")
 
-func eventRoleForward(eventType, role string, item contracts.Envelope, result roleResolution) *roleForward {
+func eventRoleForward(deps Deps, event model.Event, role string, item contracts.Envelope, result roleResolution) *roleForward {
 	forward := forwardOf(role, item, result.resolution, result.err, result.at)
-	if eventType == model.ControllerFeedEventType && forward.keptFor != "" {
+	if event.Type == model.ControllerFeedEventType && forward.keptFor != "" {
 		forward.keptFor = ""
 		forward.heldState = heldControllerVacant
 		forward.err = errControllerVacant
+	}
+	if deps.RoleSender != nil {
+		return throughRoleService(event, role, forward)
 	}
 	return forward
 }
@@ -190,7 +198,7 @@ func resolveRoleHolders(ctx context.Context, deps Deps, events []*batchEvent) {
 				continue
 			}
 			if result, ok := resolved[dest.role]; ok {
-				dest.forward = eventRoleForward(event.event.Type, dest.role, event.item, result)
+				dest.forward = eventRoleForward(deps, event.event, dest.role, event.item, result)
 			}
 		}
 	}
@@ -316,6 +324,9 @@ func keptOrSkipped(role, skipped string, resolvedAt time.Time) *roleForward {
 }
 
 func (f *roleForward) send(ctx context.Context, deps Deps, sender bus.Sender, item contracts.Envelope, handed *keptHandovers) <-chan error {
+	if f.service != nil {
+		return f.sendThroughRoleService(ctx, deps, item)
+	}
 	if f.keptFor != "" {
 		return f.keep(ctx, deps, sender, item, handed)
 	}
@@ -770,9 +781,9 @@ func (b boundedKeptLanes) StreamID(ctx context.Context) (string, error) {
 // moves no cursor, so the copies this batch has already delivered to that holder are still on
 // the lane in front of this one and would otherwise hold it back. The cursor is read first - a
 // lane no walk has written one for has none, and its first copy is the first past it
-// (bus.Client.ReadKeptRoleCursor) - and then the first copy stored after the further of the two,
-// so a caller's copy under the same raw key cannot stand in for this publisher's copy: the
-// envelope's bus.MsgIDKey keeps them separate regardless of its physical storage ID. A copy no
+// (bus.Client.ReadKeptRoleCursor) - and then the first copy stored after the further of the two
+// is compared with this copy by its envelope's bus.MsgIDKey, so a caller's copy under the same
+// raw key cannot stand in for this publisher's copy, regardless of its physical storage ID. A copy no
 // read can decode is not this one either - the lane takes the raw role publishes the listener
 // kept as well, and this copy was
 // decoded to be sent - so it is a lane this copy does not lead rather than a failure, and it is

@@ -6,9 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"math"
-	"strings"
-	"time"
 
 	"github.com/nats-io/nats.go"
 
@@ -95,52 +92,23 @@ func (c *Client) RelayFrameTooLarge(subject string, item contracts.Envelope, msg
 	return relayFrameTooLarge(size, subject, maxPayload)
 }
 
-// RoleCopyAdmissionTooLarge reserves a keyed takeover copy only while the original sender awaits acceptance.
-func (c *Client) RoleCopyAdmissionTooLarge(subject string, item contracts.Envelope, keep Keep) error {
-	if c.messageIDKey == nil || !strings.HasPrefix(subject, contracts.AgentTopicPrefix) {
+// KeyedKeptCopyTooLarge checks a supplied admission copy without changing keyless acceptance.
+func (c *Client) KeyedKeptCopyTooLarge(subject string, item contracts.Envelope, msgID string, keep Keep) error {
+	if c.messageIDKey == nil {
 		return nil
 	}
-	maxPayload := c.payloadLimit()
-	if maxPayload <= 0 {
+	size, maxPayload, measured := c.measured(item)
+	if !measured {
 		return nil
 	}
-	role := item.Role
-	if named, ok := strings.CutPrefix(item.Topic, contracts.RoleTopicPrefix); ok {
-		role = named
+	if _, _, kept := ParseKeptRoleSubject(subject); !kept {
+		return ErrInvalidKeptIdentity
 	}
-	claim, err := contracts.RoleClaimOf(role)
-	if role == "" || err != nil {
-		return nil
-	}
-	key := strings.TrimPrefix(item.DedupeKey, contracts.RoleForwardDedupePrefix)
-	copy := item
-	copy.DedupeKey = TakenFrameDedupeKey(key, item.Source, math.MaxUint64)
-	copy.HolderEpoch = nil
-	size, ok := encodedBytes(copy)
-	if !ok {
-		return nil
-	}
-	if keep.Since.IsZero() {
-		if item.KeptAt != nil {
-			keep.Since = time.UnixMilli(*item.KeptAt)
-		} else {
-			keep.Since = time.UnixMilli(math.MaxInt64)
-		}
-	}
-	keep.Receipt = KeptReceipt{}
-	if keep.Origin == "" {
-		keep.Origin = subject
-	}
-	keptSubject := KeptRoleSubject(claim.Key)
-	if keep.For > 0 {
-		keptSubject = KeptRoleForSubject(keep.For, claim.Key)
-	}
-	identity := &KeptCopyIdentity{Key: key, Role: claim.Key, Frame: math.MaxUint64, Attempt: 1}
-	header, err := c.envelopeHeader(keptSubject, copy, identity.LogicalID(), identity, keep.header())
+	header, err := c.envelopeHeader(subject, item, msgID, keep.WriterCopy, keep.header())
 	if err != nil {
 		return err
 	}
-	_, _, err = fitHeader(size, header, copy, maxPayload)
+	_, _, err = fitHeader(size, header, item, maxPayload)
 	return err
 }
 
@@ -198,7 +166,7 @@ const maxHeaderBytes = 65_535
 
 type MessageTooLargeError struct {
 	Size, Data, MaxPayload int64
-	HeaderBytes           int64
+	HeaderBytes            int64
 }
 
 func (e *MessageTooLargeError) Error() string {
