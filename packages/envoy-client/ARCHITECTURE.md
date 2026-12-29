@@ -117,7 +117,20 @@ The target `native_lint` refuses them the usual globals and imports that would, 
 `native-lease-orders.test.ts` plays every short order of events against the lease and a small role service.
 It does not ask how long the waits are, but for the first one of a pending role, nor that the mailbox is read again after the same epoch is granted once more.
 `RoleWire` is the one way out to the services.
-What stands behind it, the connection with its rights, is not written here yet.
+`RoleLinks` keeps the active NATS connection and replaces it when its sign-in changes.
+The replacement listens on its context's live and reply subjects before the first heartbeat and role claims.
+It reports the initial disconnected state before it dials, bounds a sign-in attempt to 20 seconds, and varies repeated pauses up to 30 seconds.
+The old connection keeps the session's heartbeat while a replacement sign-in waits, but sends no role call under ended rights.
+`brokerSignIn` binds authentication, authority and context to one broker token and key snapshot.
+It discards a dial that completes after that snapshot changed, and an old connection redials with its own snapshot until the replacement stands.
+Role calls carry the shared authority header and a context-bound role reply address.
+Heartbeats have no NATS reply subject: the service answers their request id on the context's catchup inbox.
+Replies enter the library asynchronously, never from inside a send.
+The wire records the capabilities of each presence it writes, not those of a later callback value.
+Presence text is made well-formed, stripped of control characters and cut at whole UTF-8 characters to fit the shared bounds.
+Only an invalid session or process identity prevents presence; logs name a changed field and its byte length, never its text.
+The hub tests use a driven clock and an in-memory NATS hub.
+`bun_test_native_roles_hub` exercises the native session grant against three pinned NATS servers, including a server loss and a change of rights.
 
 `step` has nine duties towards the lease, which the lease does not check:
 
