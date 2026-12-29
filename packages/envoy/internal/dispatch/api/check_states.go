@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"iter"
 	"log/slog"
 	"slices"
 	"strings"
@@ -1169,6 +1170,8 @@ func removalWakesFollowers(head headStates, before []string, published map[check
 	return false
 }
 
+var errSettleOver = errors.New("the settle of an issue's check states is over")
+
 type checkStatesSettled struct {
 	events, parts int
 	longest       time.Duration
@@ -1178,22 +1181,16 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 	var settled checkStatesSettled
 	owner := issueOwner(issue)
 	var tx pgx.Tx
-	defer func() {
-		if tx != nil {
-			_ = tx.Rollback(ctx)
-		}
-	}()
 	var began time.Time
 	var serial int64
 	var taskWorkflow bool
 	var part []model.Event
 	taskHeads := map[checkSetKey]bool{}
-	begin := func() error {
-		next, err := duty.BeginFenced(ctx, c.pool, pgx.TxOptions{})
-		if err != nil {
-			return fmt.Errorf("begin the settle of %s after %d events: %w", issue, settled.events, err)
+	opening := func(ctx context.Context, tx pgx.Tx, _ int) error {
+		began = time.Now()
+		if err := duty.CheckFence(ctx, tx); err != nil {
+			return err
 		}
-		tx, began = next, time.Now()
 		if err := store.LockDeliveryEvidence(ctx, tx); err != nil {
 			return err
 		}
@@ -1208,13 +1205,40 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 		}
 		if settled.parts > 0 {
 			if stored != serial {
-				return fmt.Errorf("stop the settle of %s after %d events: another settle moved its serial from %d to %d", issue, settled.events, serial, stored)
+				return fmt.Errorf("another settle moved its serial from %d to %d", serial, stored)
 			}
 			if taskWorkflow {
-				return fmt.Errorf("stop the settle of %s after %d events: a task workflow was selected", issue, settled.events)
+				return errors.New("a task workflow was selected")
 			}
 		}
 		serial = stored
+		return nil
+	}
+	nextPart, stop := iter.Pull2(func(yield func(pgx.Tx, error) bool) {
+		var giveWay time.Duration
+		for {
+			err := c.pool.InBackground(ctx, store.BackgroundStep{
+				Name: "check-states", Subject: issue, GiveWay: giveWay, Hold: -1,
+				Opening: opening,
+				Work: func(_ context.Context, tx pgx.Tx) error {
+					if !yield(tx, nil) {
+						return errSettleOver
+					}
+					return nil
+				},
+			})
+			if err != nil {
+				yield(nil, err)
+				return
+			}
+			giveWay = -1
+		}
+	})
+	defer stop()
+	begin := func() (err error) {
+		if tx, err, _ = nextPart(); err != nil {
+			return fmt.Errorf("stop the settle of %s after %d events: %w", issue, settled.events, err)
+		}
 		return nil
 	}
 	commit := func() error {
