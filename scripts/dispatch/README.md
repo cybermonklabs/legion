@@ -10,6 +10,13 @@ bun scripts/dispatch/ask-census.ts \
   --project LEGION
 ```
 
+The script resolves Dispatch as every command does, with `sessionDispatchSettings`
+(`packages/envoy-client/src/session-settings.ts`) over the envoy.json harness `command` reads: the
+file `ENVOY_CONFIG_FILE` names, else the omp profile's or `CLAUDE_CONFIG_DIR`'s (only under
+`CLAUDE_CODE_CHILD_SESSION=1`, as in a Claude Code shell), else `~/.config/legion/envoy.json`: the
+URL from `DISPATCH_URL`, else `dispatch.serverUrl` with `dispatch.enabled`; the token from
+`DISPATCH_TOKEN_FILE`, else `DISPATCH_TOKEN`, else `dispatch.token`.
+
 ## Cross-project basis census
 
 ```bash
@@ -82,12 +89,21 @@ bun scripts/dispatch/meaning-search-check.ts \
   --coverage-wait 600
 ```
 
+`--lexeme-database` takes a Postgres URL (`postgres://` or `postgresql://`) or the path of a
+server's `.s.PGSQL.5432` socket. Any Postgres 18 works, as production and CI run 18: the check uses only
+the built-in `english` configuration, in one statement per pair with every value bound, and
+reads or writes no table.
+
 ## Cases of an older plugin
 
 - `OLDER_PLUGIN_CASES_DATABASE_URL`: the URL of a read-only login to Dispatch's database that can
   read `comments`, `comment_mentions`, `comment_deliveries`, `messages`, `message_deliveries`,
   `delivery_intents` and `events`.
 - `tq` on the `PATH`, which reads the transcript store.
+- For a window after the release, the sessions of each hub, each a saved
+  `GET /v1/sessions?include=unresponsive`: `--sessions-attached` from before the release, which is
+  required, and `--sessions-now` from the time of the count, without which no session counts as
+  live. Each repeats, one file for each hub.
 
 ```bash
 # One working day before the release.
