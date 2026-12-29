@@ -402,10 +402,9 @@ async function expectAskHeaderAge(
 async function openIssuesTab(page: Page): Promise<void> {
   await page.goto("/projects/CORE/issues");
   await page.getByRole("button", { exact: true, name: "Columns" }).click();
-  await page
-    .getByRole("dialog", { name: "Columns" })
-    .getByRole("checkbox", { exact: true, name: "Updated" })
-    .check();
+  const columns = page.getByRole("dialog", { name: "Columns" });
+  await columns.getByText("Updated", { exact: true }).click();
+  await expect(columns.getByRole("checkbox", { exact: true, name: "Updated" })).toBeChecked();
   await page.keyboard.press("Escape");
   await expect(page.getByRole("columnheader", { name: /^Updated/ })).toBeVisible();
   await expect(page.getByRole("columnheader", { name: /^Created(?! by)/ })).toBeVisible();

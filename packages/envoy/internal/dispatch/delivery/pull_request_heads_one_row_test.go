@@ -71,12 +71,12 @@ func TestASecondSpellingWritesTheOneRowOfItsPullRequest(t *testing.T) {
 		{"the upsert alone", func(ctx context.Context, pool *store.Pool) error {
 			head := foldHead(second, number, formerH2)
 			head.EventAt = &later
-			_, err := upsertHeadRow(ctx, pool, head)
+			_, _, err := upsertHeadRow(ctx, pool, head)
 			return err
 		}, formerH2},
 		{"the insert before an attribution alone", func(ctx context.Context, pool *store.Pool) error {
 			_, err := pool.Exec(ctx, insertHeadForAttribution, second, number, formerH2, "legion/work", "main", "open",
-				later, later, AttributionRuleVersion, nil, "none")
+				later, later, AttributionRuleVersion, nil, "none", AttributionRuleVersion)
 			return err
 		}, formerH1},
 		{"the previous release's upsert alone", func(ctx context.Context, pool *store.Pool) error {

@@ -31,7 +31,8 @@ type taskSettlementFixture struct {
 }
 
 // newTaskSettlementFixture holds settlementRepo for the rig's issue (holdSettlementRepository)
-// before it selects tasks and stores the pull's open head.
+// before it selects tasks and stores the pull's open head, whose repository GitHub's read verified:
+// a review names a pull only at such a head (ReviewInputPull).
 func newTaskSettlementFixture(t *testing.T, tasks ...map[string]any) taskSettlementFixture {
 	t.Helper()
 	rig := newTaskWorkflowRig(t)
@@ -40,6 +41,7 @@ func newTaskSettlementFixture(t *testing.T, tasks ...map[string]any) taskSettlem
 		rig.setPlan(t, tasks...)
 	}
 	writeHead(t, rig.database, settlementRepo, settlementPull, taskWorkflowHead, "open", rig.issue.Key)
+	verifyFixturePullRepository(t, rig.database, settlementRepo, settlementPull)
 	return taskSettlementFixture{rig, newCheckStatesSettler(rig.served.deps, nil, checkStatesTestSchedule, checkStatesHooks{}), uuid.NewString()}
 }
 
@@ -1106,6 +1108,15 @@ func TestTaskCIActiveFixReceivesEachManualFinding(t *testing.T) {
 
 func relayTaskNoticeAtSendTurn(t *testing.T, f taskSettlementFixture, intent model.DeliveryIntent, whileHeld func()) {
 	t.Helper()
+	for _, statement := range []string{
+		`create table notice_claims (intent text not null)`,
+		`create function record_notice_claim() returns trigger language plpgsql as $$
+			begin insert into notice_claims values (new.id::text); return null; end $$`,
+		`create trigger record_notice_claim after update of claimed_at on delivery_intents
+			for each row execute function record_notice_claim()`,
+	} {
+		seedExec(t, f.database, "record each claim of a delivery intent", statement)
+	}
 	blocked := model.NewSendTurn(nil)
 	t.Cleanup(func() { blocked.Release(true) })
 	turn := model.NewSendTurn(blocked)
@@ -1116,8 +1127,10 @@ func relayTaskNoticeAtSendTurn(t *testing.T, f taskSettlementFixture, intent mod
 	}()
 	testwait.UntilBeforeAnswer(t, "the outbox to renew its claim for the prepared delivery", "the held relay", result, func() (bool, bool) {
 		var prepared bool
-		if err := f.database.Pool.QueryRow(t.Context(), `select coalesce(claimed_at > first_tried_at, false)
-			from delivery_intents where id = $1`, intent.ID).Scan(&prepared); err != nil {
+		// The relay claims the intent, renews the claim for the delivery it prepared, and then waits for
+		// its turn. It writes the first try only after that turn, so no column tells the two claims apart.
+		if err := f.database.Pool.QueryRow(t.Context(), `select count(*) >= 2 from notice_claims where intent = $1`,
+			intent.ID).Scan(&prepared); err != nil {
 			t.Fatal(err)
 		}
 		return prepared, prepared

@@ -90,6 +90,7 @@ fetch() {
       name: "role-skill-cache", private: true,
       dependencies: { superpowers, "compound-engineering": compound },
     }));'
+  printf 'Offline SDK fetch: starting seed at %ss\n' "$SECONDS" >&2
   BUN_INSTALL_CACHE_DIR="$work/seed-cache" bun install --cwd "$seed" --ignore-scripts
   seeded=0
   for dir in "$work/seed-cache"/@T@sha512-*@@@1; do
@@ -111,7 +112,9 @@ fetch() {
   fi
   grep -F 'ci-fault-proxy: pass CONNECT registry.npmjs.org:443' "$log"
   : > "$log"
+  printf 'Offline SDK fetch: starting frozen install at %ss\n' "$SECONDS" >&2
   http_proxy="$proxy" https_proxy="$proxy" bun install --frozen-lockfile --ignore-scripts || status=$?
+  printf 'Offline SDK fetch: finished frozen install at %ss\n' "$SECONDS" >&2
   stop_proxy
   tally "$log"
   if [ "$status" != 0 ] && [ "$refused" = 0 ]; then
@@ -120,8 +123,11 @@ fetch() {
   fi
   { printf '# proof-sdk-offline fetch: the cold frozen install exited %s\n' "$status"; cat "$log"; } > "$out"
   if [ "$status" = 0 ] && [ "$refused" = 0 ]; then
+    printf 'Offline SDK fetch: starting symlink pruning at %ss\n' "$SECONDS" >&2
     find "$cache" -type l -delete
+    printf 'Offline SDK fetch: starting empty-directory pruning at %ss\n' "$SECONDS" >&2
     find "$cache" -mindepth 1 -type d -empty -delete
+    printf 'Offline SDK fetch: finished pruning at %ss\n' "$SECONDS" >&2
   else
     find "$cache" -mindepth 1 -delete
   fi
