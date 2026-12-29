@@ -191,3 +191,20 @@ func TestMergedHeadsAreEveryMergedHeadTheIssuesRecordNames(t *testing.T) {
 		t.Fatalf("MergedHeads of acme's LEGION-801 = %q, %v; want none: legion records it", got, err)
 	}
 }
+
+func TestMergedHeadsReadsAHeadOfEitherFormat(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	r := mergedHeadsRecord{t: t, st: st}
+	const issue = "LEGION-821"
+	sha1, sha256 := mergedHead("9"), strings.Repeat("a", 64)
+	r.issue(issue, issue)
+	r.merged(issue, 7, sha256)
+	r.pullRequest(issue, "legion/"+issue+"-a", 1, sha1, record.PullRequestMerged)
+	r.pullRequest(issue, "legion/"+issue+"-b", 2, strings.Repeat("b", 63), record.PullRequestMerged)
+	r.pullRequest(issue, "legion/"+issue+"-c", 3, strings.Repeat("c", 65), record.PullRequestMerged)
+	got, err := st.MergedHeads(context.Background(), mergedHeadsProject, issue)
+	if want := []string{sha1, sha256}; err != nil || !slices.Equal(got, want) {
+		t.Fatalf("MergedHeads(%s) = %q, %v; want %q", issue, got, err, want)
+	}
+}

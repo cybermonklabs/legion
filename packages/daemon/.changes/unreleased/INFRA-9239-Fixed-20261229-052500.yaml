@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  `legion project release` no longer counts merged commits as unsaved work in a repository whose
+  Git objects are SHA-256. The daemon reads the merged heads of 64 digits, and it reads origin's
+  branches, tags and notes in origin's own object format. Before, such a pod was reported as
+  `deleted_lost` once its pull request had merged and the branch was deleted.
+time: 2026-12-29T05:25:00Z
+custom:
+  Issue: INFRA-9239

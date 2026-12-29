@@ -47,7 +47,7 @@ func NewOriginTips(start procgroup.Starter, origin GitOrigin, ca []byte, token f
 			return nil, fmt.Errorf("read origin's refs of %s: mint its token: %w", repository, err)
 		}
 		url := origin.URL(repository)
-		refs, err := lsRefs(ctx, client, url+"/git-upload-pack", secret)
+		refs, err := lsRefsInEitherFormat(ctx, client, url+"/git-upload-pack", secret)
 		if err != nil {
 			return nil, fmt.Errorf("read origin's refs of %s: %w", repository, err)
 		}
@@ -74,7 +74,14 @@ func readOriginNotes(ctx context.Context, start procgroup.Starter, url, token st
 	run := func(env []string, args ...string) (string, error) {
 		return RunCommand(ctx, start, budget, started, env, dir, nil, args)
 	}
-	if _, err := run(env, "git", "init", "--bare", "--quiet", "--template="); err != nil {
+	create := []string{"git", "init", "--bare", "--quiet", "--template="}
+	for id := range held {
+		if format, ok := objectFormatOf(id); ok {
+			create = append(create, "--object-format="+format)
+			break
+		}
+	}
+	if _, err := run(env, create...); err != nil {
 		return err
 	}
 	remote := stockgit.Remote{URL: url, Token: token}
@@ -109,12 +116,25 @@ type originRefs struct {
 	hasNotes bool
 }
 
-var lsRefsRequest = pktLine("command=ls-refs\n") + "0001" + pktLine("peel\n") +
-	pktLine("ref-prefix refs/heads/\n") + pktLine("ref-prefix refs/tags/\n") +
-	pktLine("ref-prefix refs/notes/\n") + "0000"
+func lsRefsRequest(capabilities string) string {
+	return pktLine("command=ls-refs\n") + capabilities + "0001" + pktLine("peel\n") +
+		pktLine("ref-prefix refs/heads/\n") + pktLine("ref-prefix refs/tags/\n") +
+		pktLine("ref-prefix refs/notes/\n") + "0000"
+}
 
-func lsRefs(ctx context.Context, client *http.Client, url, token string) (originRefs, error) {
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, url, strings.NewReader(lsRefsRequest))
+func lsRefsInEitherFormat(ctx context.Context, client *http.Client, url, token string) (originRefs, error) {
+	refs, refused := lsRefs(ctx, client, url, token, "")
+	if refused == nil {
+		return refs, nil
+	}
+	if refs, err := lsRefs(ctx, client, url, token, pktLine("object-format=sha256\n")); err == nil {
+		return refs, nil
+	}
+	return originRefs{}, refused
+}
+
+func lsRefs(ctx context.Context, client *http.Client, url, token, capabilities string) (originRefs, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, url, strings.NewReader(lsRefsRequest(capabilities)))
 	if err != nil {
 		return originRefs{}, err
 	}
