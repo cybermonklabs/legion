@@ -1,16 +1,8 @@
 import { expect, test } from "bun:test"
-import {
-  existsSync,
-  mkdirSync,
-  readdirSync,
-  readFileSync,
-  renameSync,
-  writeFileSync,
-} from "node:fs"
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { legacyAgentSubject } from "@legion/contracts"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
-import { commandLine } from "@legion/test-fixtures/process-end"
 import { acceptingCodexOwner } from "../src/codex/codex-owner"
 import { dispatchCommandEnv, runDispatchCommand } from "../src/codex/codex-server"
 import { callSharedCodexTool } from "../src/codex/codex-tool-link"
