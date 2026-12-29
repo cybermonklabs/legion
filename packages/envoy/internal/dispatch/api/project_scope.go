@@ -298,7 +298,7 @@ func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) ht
 				return
 			}
 			if answersDelivery(route) {
-				bySession, err := s.answeredBySession(r.Context(), r.PathValue("id"))
+				bySession, err := s.answeredBySession(r, r.PathValue("id"))
 				if err != nil {
 					s.writeHandlerError(w, r, err)
 					return

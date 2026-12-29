@@ -66,7 +66,7 @@ func TestWorkflowNoticesListCarriedAndNewCommentsOnce(t *testing.T) {
 			if row.mark != "" {
 				mark := row.mark + " = now()"
 				if row.mark == "accepted_at" {
-					mark += ", accepted_as = 'user'"
+					mark += ", accepted_as = 'user_turn'"
 				}
 				if _, err := pool.Exec(ctx, `update comment_deliveries set `+mark+` where comment_id = $1`, id); err != nil {
 					t.Fatal(err)

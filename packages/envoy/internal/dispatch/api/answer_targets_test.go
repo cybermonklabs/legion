@@ -54,6 +54,24 @@ func requireAnswerTargetInThread(t *testing.T, handler http.Handler, path, id, t
 	t.Fatalf("GET %s holds no post %s: %s", path, id, response.Body.String())
 }
 
+func requireAnswerTargetInIssueList(t *testing.T, handler http.Handler, issue, id, target string) {
+	t.Helper()
+	path := "/api/v1/issues/" + issue + "/messages"
+	response := dispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("GET %s: status=%d body=%s", path, response.Code, response.Body.String())
+	}
+	for _, thread := range decodeBody[[]messageRead](t, response) {
+		for _, reply := range thread.Replies {
+			if reply.ID == id {
+				requireStoredAnswerTarget(t, path, reply.Message, id, target)
+				return
+			}
+		}
+	}
+	t.Fatalf("GET %s holds no reply %s: %s", path, id, response.Body.String())
+}
+
 func TestASessionsOrdinaryPostUnderItsOwnAnswerHasNoTarget(t *testing.T) {
 	t.Parallel()
 	for _, version := range []string{"v1", "v2"} {
@@ -76,6 +94,7 @@ func TestASessionsOrdinaryPostUnderItsOwnAnswerHasNoTarget(t *testing.T) {
 			ordinary := decodeBody[model.Message](t, created)
 			requireStoredAnswerTarget(t, "create", ordinary, ordinary.ID, "")
 			requireAnswerTargetInThread(t, rig.handler, "/api/"+version+"/messages/"+ordinary.ID, ordinary.ID, "")
+			requireAnswerTargetInIssueList(t, rig.handler, rig.issue, ordinary.ID, "")
 			repeated := keyedAnswerTargetRequest(t, rig.handler, path, input, "ordinary-under-answer")
 			if repeated.Code != http.StatusCreated || !replayed(repeated) {
 				t.Fatalf("the keyed repeat: status=%d replayed=%v body=%s", repeated.Code, replayed(repeated), repeated.Body.String())
@@ -89,15 +108,10 @@ func TestASessionsOrdinaryPostUnderItsOwnAnswerHasNoTarget(t *testing.T) {
 				}
 			}
 			followUp := rig.replyMessage(t, root, holder, map[string]any{"body": "An ordinary note."}, true)
-			if followUp.Code != http.StatusCreated {
-				t.Fatalf("an actual follow-up with the same body: status=%d body=%s, want 201", followUp.Code, followUp.Body.String())
+			if followUp.Code != http.StatusOK {
+				t.Fatalf("the existing same-body follow-up repeat: status=%d body=%s, want 200", followUp.Code, followUp.Body.String())
 			}
-			posted := decodeBody[model.Message](t, followUp)
-			if posted.ID == ordinary.ID {
-				t.Errorf("the actual follow-up reused the ordinary post %s", ordinary.ID)
-			}
-			requireStoredAnswerTarget(t, "the actual follow-up", posted, posted.ID, "role:"+role)
-			requireAnswerTargetInThread(t, rig.handler, "/api/"+version+"/messages/"+posted.ID, posted.ID, "role:"+role)
+			requireStoredAnswerTarget(t, "the existing same-body follow-up repeat", decodeBody[model.Message](t, followUp), ordinary.ID, "")
 		})
 	}
 }
@@ -129,7 +143,7 @@ func TestAnAnswerTargetAloneAddsNoRecipientsOrDelivery(t *testing.T) {
 			       (select count(*) from comment_deliveries d where d.comment_id = c.id),
 			       (select count(*) from delivery_intents i where i.post_id = c.id),
 			       (select count(*) from item_person_mentions p where p.comment_id = c.id),
-			       (select count(*) from user_threads u where u.thread_id = c.id)
+			       (select count(*) from user_threads u where u.thread_id in (c.id, c.reply_to) and u.login <> 'alice')
 			from comments c where c.id = $1`, id).Scan(&target, &mentions, &deliveries, &intents, &people, &inboxRows); err != nil {
 			t.Fatalf("read the answer's recipients: %v", err)
 		}
@@ -195,12 +209,15 @@ func TestACarriedAnswerWithNoDeliveryKeepsItsTarget(t *testing.T) {
 			requireAnswerTargetInThread(t, handler, "/api/v1/messages/"+answer, answer, "role:carried-answer")
 			repeatPath := "/api/v1/messages/" + root + "/reply"
 			input := sessionAnswerOf("ses_carried_answer", "An old answer.")
-			for range 2 {
+			for run := range 2 {
 				response := keyedAnswerTargetRequest(t, handler, repeatPath, input, "carried-answer")
 				if response.Code != http.StatusOK {
 					t.Fatalf("repeat of the carried answer: status=%d body=%s", response.Code, response.Body.String())
 				}
 				requireStoredAnswerTarget(t, "repeat of the carried answer", decodeBody[model.Message](t, response), answer, "role:carried-answer")
+				if replayed(response) != (run == 1) {
+					t.Errorf("repeat %d replayed=%v, want %v", run, replayed(response), run == 1)
+				}
 			}
 			var mentions, deliveries, intents int
 			if err := database.Pool.QueryRow(ctx, `

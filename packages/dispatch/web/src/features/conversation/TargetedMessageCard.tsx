@@ -218,7 +218,7 @@ export function OtherModes({
         {otherModeLabel(mode, again)}
       </Button>
       {takes(capabilities, mode) ? null : (
-        <p className={`mt-1 text-xs ${textMutedOnSurface}`}>
+        <p className={`mt-1 text-xs any-pointer-coarse:mt-3 ${textMutedOnSurface}`}>
           <AgentParts
             parts={[
               targetName,
@@ -263,7 +263,7 @@ export function DeliveryRetry({
             Retry
           </Button>
           {takes(taken, mode) ? null : (
-            <p className={`mt-1 text-xs ${textMutedOnSurface}`}>
+            <p className={`mt-1 text-xs any-pointer-coarse:mt-3 ${textMutedOnSurface}`}>
               <AgentParts parts={[targetName, ` does not support ${MODE_LABELS[mode]}.`]} />
             </p>
           )}

@@ -54,7 +54,7 @@ func (p WorkflowPeople) ForRecipient(person, session, issueRoleRoute string, arc
 	return p
 }
 
-const workflowNotices = `
+var workflowNotices = `
 	select id, kind, recipient, session, attempt, source_id, event_id, event_seq, owed_at, state, thread_version, addressee, kept_for_role
 	from (
 		select c.id::text id, 'comment' kind, d.target recipient, coalesce(d.session_id, '') session, d.attempt,

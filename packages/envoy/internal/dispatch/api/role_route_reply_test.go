@@ -298,6 +298,8 @@ type roleRouteCommentReply struct {
 	ReplyTo *string     `json:"reply_to"`
 }
 
+// TestAReplyToARoleRouteAttemptComesFromTheRolesHolder checks that a role's current live holder
+// can answer an earlier holder's attempt without replacing its first answer.
 func TestAReplyToARoleRouteAttemptComesFromTheRolesHolder(t *testing.T) {
 	t.Parallel()
 	const holderA, holderB, other = "ses_role_a", "ses_role_b", "ses_role_other"
@@ -384,6 +386,7 @@ func TestAReplyToARoleRouteAttemptComesFromTheRolesHolder(t *testing.T) {
 		}
 		requireStoredAnswerTarget(t, "the new holder's follow-up", decodeBody[model.Message](t, followUp), posted.ID, "role:"+role)
 		requireAnswerTargetInThread(t, rig.handler, "/api/v1/messages/"+posted.ID, posted.ID, "role:"+role)
+		requireAnswerTargetInIssueList(t, rig.handler, rig.issue, posted.ID, "role:"+role)
 		underKey := keyedAnswerTargetRequest(t, rig.handler, followUpPath, followUpInput, "role-follow-up")
 		if underKey.Code != http.StatusCreated || !replayed(underKey) {
 			t.Fatalf("the follow-up repeated under its key: status=%d replayed=%v body=%s", underKey.Code, replayed(underKey), underKey.Body.String())
