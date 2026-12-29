@@ -62,6 +62,7 @@ class Listener(Protocol):
     def make(self, path: str) -> None: ...
     def remove(self, path: str) -> None: ...
     def variable(self, name: str, *, by_project: bool) -> None: ...
+    def set_variable(self, name: str) -> None: ...
     def named(self, name: str) -> None: ...
     def search(self, program: str) -> None: ...
     def all_variables(self) -> None: ...
@@ -313,7 +314,7 @@ def _is_passed(key: str | bytes) -> bool:
 
 def _put_before_variables() -> None:
     kind: Any = _kind_of_environment
-    get, each = kind.__getitem__, kind.__iter__
+    get, each, put = kind.__getitem__, kind.__iter__, kind.__setitem__
 
     def __getitem__(self: Any, key: Any) -> Any:
         told = listener
@@ -336,4 +337,9 @@ def _put_before_variables() -> None:
             _passed[object.__hash__(key)] = key
             yield key
 
-    kind.__getitem__, kind.__iter__ = __getitem__, __iter__
+    def __setitem__(self: Any, key: Any, value: Any) -> None:
+        put(self, key, value)
+        if listener is not None and _is_asked_by_project():
+            listener.set_variable(os.fsdecode(key))
+
+    kind.__getitem__, kind.__iter__, kind.__setitem__ = __getitem__, __iter__, __setitem__
