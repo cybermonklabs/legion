@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { explicitReviewChoices, reviewChoices, reviewContainsAnswer } from "./daily-review-choices.ts";
 import { approvalRepair } from "./daily-review-repair-approval.ts";
 import {
   type NoticeTarget,
@@ -104,15 +105,21 @@ function questionRepair(
     throw new RepairRefused("No matching confirmed answer at the judged Dispatch edit time");
   }
   const labels = Array.isArray(ask.options)
-    ? ask.options.map((option) => field(option, "label"))
+    ? ask.options.map((option) => field(option, "label")).filter(text)
     : [];
-  if (
-    replacement.selected.some((label) => !labels.includes(label)) ||
-    (ask.multiple !== true && replacement.selected.length > 1)
-  ) {
-    throw new RepairRefused("The replacement selects options the judged question does not accept");
+  const comment = String(correction.answer ?? "");
+  const explicit = explicitReviewChoices(comment).length > 0;
+  const selected =
+    explicit || replacement.selected.length
+      ? reviewChoices(comment, replacement.selected, labels)
+      : [];
+  const answerText = explicit ? undefined : replacement.text;
+  if (!selected || (ask.multiple !== true && selected.length > 1)) {
+    throw new RepairRefused("The owner's option choice is ambiguous on this question");
   }
-  if (answerContent(previous, replacement.selected, replacement.text ?? null)) {
+  if (answerText && !reviewContainsAnswer(comment, answerText))
+    throw new RepairRefused("The owner's replacement answer is ambiguous on this question");
+  if (answerContent(previous, selected, answerText ?? null)) {
     throw new RepairRefused("The correction repeats the confirmed answer");
   }
   return {
@@ -126,8 +133,8 @@ function questionRepair(
         body: {
           expected_edited_at: revision,
           expected_answer_at: previous.at,
-          selected: replacement.selected,
-          text: repairWords(replacement.text, key, true),
+          selected,
+          text: repairWords(answerText, key, true),
         },
       };
     },
@@ -151,13 +158,14 @@ function questionRepair(
         answer.at === previous.at ||
         Date.parse(answer.at) < Date.parse(correction.answered_at) ||
         !ownerAnswer(ctx, answer, session) ||
-        !answerContent(answer, replacement.selected, repairWords(replacement.text, key, true))
+        !answerContent(answer, selected, repairWords(answerText, key, true))
       )
         return;
       return {
         id: text(answer.id) ? answer.id : `${ask.id}:${answer.at}`,
         link: original.item,
         at: answer.at,
+        decision: [...selected, answerText].filter(Boolean).join(", "),
       };
     },
   };

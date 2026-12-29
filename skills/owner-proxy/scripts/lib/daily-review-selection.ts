@@ -1,3 +1,4 @@
+import { matchesPersonalDecision, personalDecision } from "./daily-answer-feedback.ts";
 import { actTime, inDailyWindow, inlineMarkdown, reportKinds, sourceLink } from "./daily-report.ts";
 import { type DailyReviewEvidence, parseDailyReviewEvidence } from "./daily-review-evidence.ts";
 import type { ProxyEntry } from "./entry.ts";
@@ -60,14 +61,13 @@ export function selectDailyReview(
       continue;
     }
     const matching = review.matching_owner_answer_id && byId.get(review.matching_owner_answer_id);
+    const decision = matching ? personalDecision(matching, ownerEmail) : undefined;
     if (
       matching &&
       matching.kind === entry.kind &&
-      matching.type === "owner_answer" &&
-      matching.actor === `person:${ownerEmail}` &&
-      Date.parse(matching.at) < Date.parse(entry.at) &&
-      typeof matching.answer === "string" &&
-      matching.answer.trim() === act.replace(/\s*The owner's proxy wrote this\.$/, "").trim()
+      decision &&
+      Date.parse(decision.at) < Date.parse(actTime(entry)) &&
+      matchesPersonalDecision(decision, act, entry.selected ?? verdict?.selected)
     ) {
       omitted.push({
         id: entry.id,

@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { effectiveMode, loadConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
 import { reconcileModeHolds } from "../../../skills/owner-proxy/scripts/lib/daily-mode-holds.ts";
+import "../../../skills/owner-proxy/scripts/lib/daily-schedule.ts";
 import { newEntry, type ProxyEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
 import { openLedger } from "../../../skills/owner-proxy/scripts/lib/ledger.ts";
 
@@ -67,14 +68,16 @@ credentials: {dispatch: TEST_READ}
     },
   };
 
-  async function confirmed(index: number, project: string) {
+  async function confirmed(index: number, project: string, modeScope?: "owner" | "project") {
     return append({
       type: "confirmed",
       state: "confirmed",
       kind: "questions",
       project,
       mode: "decide",
+      mode_scope: modeScope,
       judge_session: `judge-${index}`,
+      token_id: `token-${index}`,
       revision: null,
       item: `dispatch://${project}-7/ask/question-${index}`,
       at: "2026-11-04T01:00:00Z",
@@ -85,7 +88,8 @@ credentials: {dispatch: TEST_READ}
     at: string,
     nativeId: string,
     actor = `person:${owner}`,
-    previousSession = act.judge_session
+    previousSession = act.judge_session,
+    previousToken = act.token_id
   ) {
     return append({
       type: "owner_answer",
@@ -102,7 +106,9 @@ credentials: {dispatch: TEST_READ}
       at,
       source: nativeId.startsWith("comment") ? "daily_review" : "dispatch",
       ...(typeof previousSession === "string" && {
-        previous_answer: { act: { session: previousSession, session_proven: true } },
+        previous_answer: {
+          act: { session: previousSession, token_id: previousToken, session_proven: true },
+        },
       }),
       answer_event_id: nativeId,
       answer: "Overturn this answer",
@@ -162,6 +168,14 @@ test("two distinct confirmed acts overturned by the owner cap all decide project
     "event-reopened",
     `person:${owner}`,
     "unrelated-judge"
+  );
+  await f.correction(
+    second,
+    "2026-11-07T05:00:00Z",
+    "event-wrong-token",
+    `person:${owner}`,
+    second.judge_session,
+    first.token_id
   );
   await reconcileNow();
   expect(await mode()).toBe("decide");
@@ -230,4 +244,52 @@ test("an overturned shadow verdict and a confirmed act cannot make a mode hold",
     delivery: f.delivery,
   });
   expect((await f.ledger.readDays()).filter((row) => row.type === "mode_hold")).toHaveLength(0);
+});
+
+test("two later answers on unlisted acts hold only their measured project", async () => {
+  const f = fixture();
+  for (const project of [undefined, "OTHER"]) {
+    const round = await f.append({
+      type: "round",
+      kind: "questions",
+      project,
+      state: "met",
+      owner_answers: 25,
+      at: "2026-11-01T03:00:00Z",
+    });
+    await f.append({
+      type: "shadow_report",
+      kind: "questions",
+      project,
+      round_id: round.id,
+      answered_at: "2026-11-02T03:00:00Z",
+      at: "2026-11-02T03:00:00Z",
+    });
+  }
+  const listed = await f.confirmed(1, "TEST", "owner");
+  const first = await f.confirmed(2, "OTHER", "project");
+  const second = await f.confirmed(3, "OTHER", "project");
+  await f.append({
+    type: "daily_review",
+    kind: "proxy",
+    state: "sent",
+    entry_ids: [listed.id],
+    at: "2026-11-04T03:00:00Z",
+  });
+  await f.correction(first, "2026-11-05T03:00:00Z", "event-unlisted-first");
+  await f.correction(second, "2026-11-06T03:00:00Z", "event-unlisted-second");
+  await reconcileModeHolds({
+    config: f.config,
+    ledger: f.ledger,
+    session: "example-proxy",
+    now,
+    delivery: f.delivery,
+  });
+  const history = await f.ledger.readDays();
+  expect(history.filter((row) => row.type === "mode_hold")).toMatchObject([
+    { scope: "project", project: "OTHER", overturn_ids: [first.id, second.id] },
+  ]);
+  expect(effectiveMode(f.config, history, "questions", "OTHER")).toBe("shadow");
+  expect(effectiveMode(f.config, history, "questions", "TEST")).toBe("decide");
+  expect(effectiveMode(f.config, history, "questions", "QUIET")).toBe("off");
 });

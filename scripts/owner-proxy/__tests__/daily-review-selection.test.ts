@@ -1,5 +1,7 @@
 import { expect, test } from "bun:test";
+import { registerKind } from "../../../skills/owner-proxy/scripts/kinds/registry.ts";
 import type { ProxyConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
+import "../../../skills/owner-proxy/scripts/lib/daily-review-repair.ts";
 import { renderDailyReport } from "../../../skills/owner-proxy/scripts/lib/daily-report.ts";
 import { selectDailyReview } from "../../../skills/owner-proxy/scripts/lib/daily-review-selection.ts";
 import { newEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
@@ -76,6 +78,47 @@ test("the daily review covers four reasons in seven of twelve eligible cases and
   expect(selectDailyReview([own], from, to, owner).sections).toHaveLength(0);
 });
 
+test("the review and report recognize the native owner's decision without trusting a delegated one", async () => {
+  const source = entry(30, {
+    type: "owner_answer",
+    at: "2026-11-05T13:00:00Z",
+    actor: "agent:parent",
+    owner_answer: { user: owner, text: "Keep this setting", at: "2026-11-05T13:00:00Z" },
+  });
+  const delegated = entry(31, {
+    type: "owner_answer",
+    at: "2026-11-05T13:00:00Z",
+    actor: "agent:parent",
+    owner_answer: {
+      user: owner,
+      text: "Use the delegated setting",
+      act: { session: "someone-else" },
+    },
+  });
+  const matchesOwner = entry(32, {
+    act_text: "Keep this setting",
+    review: evidence("scope", 5, source.id),
+  });
+  const matchesDelegated = entry(33, {
+    act_text: "Use the delegated setting",
+    review: evidence("scope", 5, delegated.id),
+  });
+  const records = [source, delegated, matchesOwner, matchesDelegated];
+  const mixedCase = "Owner@Example.test";
+  expect(selectDailyReview(records, from, to, mixedCase).sections.map(({ id }) => id)).toEqual([
+    matchesDelegated.id,
+  ]);
+  const { body } = await renderDailyReport({
+    records,
+    config: { owner: { email: mixedCase, github: "example-owner" } } as ProxyConfig,
+    from,
+    to,
+    reviewWritten: true,
+  });
+  expect(body).toContain("Keep this setting");
+  expect(body).not.toContain("Use the delegated setting");
+});
+
 test("the report includes each confirmed act by act time even if the item arrived on an earlier day", async () => {
   const earlierArrival = entry(20, {
     type: "confirmed",
@@ -111,4 +154,150 @@ test("the report includes each confirmed act by act time even if the item arrive
   expect(body).not.toContain("item-22");
   expect(body).toMatch(/no daily review was written/i);
   expect(body).toContain("$0.1200");
+});
+
+test("the daily report lists a read-back correction by source time and excludes an advisory", async () => {
+  const original = entry(20, { type: "confirmed", at: "2026-11-04T02:00:00Z", mode: "decide" });
+  const correction = entry(20, {
+    type: "owner_answer",
+    actor: `person:${owner}`,
+    answer: "Choose green.",
+    owner_answer: { replacement: { kind: "question", text: "Choose green." } },
+  });
+  const repair = {
+    type: "review_repair_attempt",
+    repair_of: original.id,
+    correction_id: correction.id,
+    mode: "decide",
+  };
+  const receipt = {
+    id: "replacement",
+    link: "dispatch://TEST-7/answer/replacement",
+    at: "2026-11-06T02:59:59.567891Z",
+  };
+  const untouchedRun = "https://github.com/example/app/actions/runs/539";
+  const records = [
+    original,
+    correction,
+    entry(20, { ...repair, stage: "repair" }),
+    entry(20, { ...repair, stage: "repaired", receipt, at: "2026-11-06T03:04:00Z" }),
+    entry(20, { ...repair, stage: "done", repair: receipt }),
+    entry(21, {
+      ...repair,
+      repair_of: "unconfirmed-act",
+      correction_id: "unconfirmed-correction",
+      stage: "repair",
+    }),
+    entry(22, {
+      ...repair,
+      stage: "repaired",
+      kind: "deployments",
+      item: untouchedRun,
+      repair_of: "released-run",
+      correction_id: "notify-only",
+      receipt: { id: "539", link: untouchedRun, at },
+    }),
+  ];
+  const { body, acts } = await renderDailyReport({
+    records,
+    config: { owner: { email: owner, github: "example-owner" } } as ProxyConfig,
+    from,
+    to,
+    reviewWritten: true,
+  });
+  expect(acts).toBe(1);
+  expect(body).toContain(`Corrected act at ${receipt.at}`);
+  expect(body).toContain("Choose green.");
+  expect(body).toContain(receipt.link);
+  expect(body).not.toContain("item-21");
+  expect(body).not.toContain(untouchedRun);
+});
+
+test("an empty kind section receives the day covered by the report", async () => {
+  registerKind({
+    kind: "historical_kind",
+    source: {
+      async readWaiting() {
+        return { ok: true, count: 0, items: [] };
+      },
+      async readFull() {
+        return { ok: true, count: 0, items: [] };
+      },
+    },
+    async judge() {
+      throw new Error("A daily report must not judge a record");
+    },
+    reportSection(entries, _config, day?: string) {
+      return `Historical rows for ${day}: ${entries.length}`;
+    },
+  });
+  const { body } = await renderDailyReport({
+    records: [],
+    config: { owner: { email: owner, github: "example-owner" } } as ProxyConfig,
+    from,
+    to,
+    reviewWritten: false,
+  });
+  expect(body).toContain("Historical rows for 2026-11-06: 0");
+});
+
+test("the report uses the principle visible at its historical cutoff", async () => {
+  const first = entry(40, {
+    type: "principle_line",
+    line: "Earlier principle",
+    destination: "report",
+  });
+  const current = entry(41, {
+    type: "principle_line",
+    line: "Visible replacement",
+    destination: "report",
+    at: "2026-11-05T16:00:00Z",
+    replaces: first.id,
+  });
+  const future = entry(42, {
+    type: "principle_line",
+    line: "Later replacement",
+    destination: "report",
+    at: "2026-11-06T04:00:00Z",
+    replaces: current.id,
+  });
+  const { body } = await renderDailyReport({
+    records: [first, current, future],
+    config: { owner: { email: owner, github: "example-owner" } } as ProxyConfig,
+    from,
+    to,
+    reviewWritten: true,
+  });
+  expect(body).toContain("Visible replacement");
+  expect(body).not.toContain("Earlier principle");
+  expect(body).not.toContain("Later replacement");
+});
+
+test("follow-through elapsed time reports the observed decision range", async () => {
+  const run = "https://github.com/example/app/actions/runs/414";
+  const pending = "2026-11-05T05:00:00Z";
+  const reviewed = "2026-11-05T05:10:00Z";
+  const finished = "2026-11-05T05:30:00Z";
+  const followed = entry(50, {
+    type: "followed",
+    kind: "deployments",
+    item: run,
+    completed_at: finished,
+    duration_ms: 1_800_000,
+    evidence: `${run}/job/733`,
+    follow: {
+      step: "deployment_success",
+      since: pending,
+      decision: { at: pending, interval: { lower: pending, upper: reviewed } },
+    },
+  });
+  const { body } = await renderDailyReport({
+    records: [followed],
+    config: { owner: { email: owner, github: "example-owner" } } as ProxyConfig,
+    from,
+    to,
+    reviewWritten: false,
+  });
+  expect(body).toContain("20–30 minutes");
+  expect(body).toContain(`${run}/job/733`);
 });

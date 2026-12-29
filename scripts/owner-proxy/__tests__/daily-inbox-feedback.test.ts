@@ -29,7 +29,7 @@ credentials: {dispatch: TEST_READ}
 );
 const config = loadConfig(configPath);
 
-function act(id: string, project: string, kind: string, session: string) {
+function act(id: string, project: string, kind: string, judge: string, eventId: number, tokenId = `token-${judge}`) {
   return newEntry({
     type: "confirmed",
     kind,
@@ -38,16 +38,21 @@ function act(id: string, project: string, kind: string, session: string) {
     revision: null,
     item: `dispatch://${project}-1/ask/${id}`,
     at: answeredAt,
-    actor: `agent:${session}`,
-    session,
-    judge_session: session,
+    actor: "agent:recovery-worker",
+    session: "recovery-worker",
+    judge_session: judge,
+    token_id: tokenId,
+    source_event_id: eventId,
+    source_id: String(eventId),
+    source_id_kind: "event",
   });
 }
 
 const records = [
-  act(live, "LIVE", "questions", "judge-live"),
-  act(offProject, "QUIET", "questions", "judge-quiet"),
-  act(offKind, "LIVE", "approvals", "judge-off-kind"),
+  act(live, "LIVE", "questions", "judge-live", 743),
+  act(live, "LIVE", "questions", "judge-second", 746, "other-token"),
+  act(offProject, "QUIET", "questions", "judge-quiet", 800),
+  act(offKind, "LIVE", "approvals", "judge-off-kind", 801),
 ];
 
 test("daily counts read the recorded live ask without opening the off kind or project", async () => {
@@ -56,36 +61,60 @@ test("daily counts read the recorded live ask without opening the off kind or pr
     const url = new URL(path, "https://dispatch.example.test");
     paths.push(url.pathname);
     if (url.pathname === `/api/v2/asks/${live}/my-answers`) {
+      const candidates = [
+        {
+          event: 743,
+          time: answeredAt,
+          act: { session: "judge-live", token_id: "token-judge-live", session_proven: true },
+        },
+        {
+          event: 744,
+          time: "2026-11-05T10:16:00Z",
+          act: { session: "judge-live", token_id: "other-token", session_proven: true },
+        },
+        {
+          event: 745,
+          time: "2026-11-05T10:17:00Z",
+          act: { session: "judge-live", session_proven: true },
+        },
+        {
+          event: 747,
+          time: "2026-11-05T10:18:00Z",
+          act: { session: "judge-live", token_id: "token-judge-live", session_proven: true },
+        },
+      ];
       return {
         offset: 0,
-        total: 1,
+        total: 4,
         limit: 200,
-        items: [
-          {
-            kind: "answer",
-            event_id: 743,
-            ask_id: live,
-            ask_kind: "decision",
-            ref: `/issues/LIVE-1/asks/${live}`,
-            at: answeredAt,
-            owner: { issue: { key: "LIVE-1" } },
-            answer: {
-              user: config.owner.email,
-              selected: [],
-              text: "The recorded answer",
-              at: answeredAt,
-              act: { session: "judge-live", session_proven: true },
-            },
+        items: candidates.map((candidate) => ({
+          kind: "answer",
+          event_id: candidate.event,
+          ask_id: live,
+          ask_kind: "decision",
+          ref: `/issues/LIVE-1/asks/${live}`,
+          at: candidate.time,
+          owner: { issue: { key: "LIVE-1" } },
+          answer: {
+            user: config.owner.email,
+            selected: [],
+            text: "The recorded answer",
+            at: candidate.time,
+            act: candidate.act,
           },
-        ],
+        })),
       };
     }
     if (url.pathname === "/api/v1/me/agreements" && url.searchParams.get("ask") === live) {
       return {
         offset: 0,
-        total: 1,
+        total: 4,
         limit: 200,
-        rows: [{ ask_id: live, answer_event_id: 743, agreed_at: agreedAt }],
+        rows: [743, 744, 745, 747].map((event) => ({
+          ask_id: live,
+          answer_event_id: event,
+          agreed_at: agreedAt,
+        })),
       };
     }
     throw new Error(`Read outside the one live ask: ${path}`);
@@ -115,4 +144,17 @@ test("a deployed server without exact-ask history does not trigger a broader req
         path.includes(offProject) || path.includes(offKind) || path.startsWith("/api/v1/me/answers")
     )
   ).toBe(false);
+});
+
+test("no eligible confirmed Dispatch acts give zero feedback with no source reads", async () => {
+  const counts = await dailyFeedbackCounts(
+    config,
+    records.slice(2),
+    from,
+    to,
+    async (_config, path) => {
+      throw new Error(`Read feedback for a disabled scope: ${path}`);
+    }
+  );
+  expect(counts).toEqual({ agreements: 0, disagreements: 0 });
 });

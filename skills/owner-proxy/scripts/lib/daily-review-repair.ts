@@ -34,7 +34,12 @@ registerEntryType(journalType, () => undefined);
 function savedReceipt(value: unknown): ReviewRepairReceipt | undefined {
   const data = asObject(value);
   if (text(data?.id) && text(data.link) && time(data.at))
-    return { id: data.id, link: data.link, at: data.at };
+    return {
+      id: data.id,
+      link: data.link,
+      at: data.at,
+      ...(text(data.decision) && { decision: data.decision }),
+    };
 }
 
 function latestItem(records: ProxyEntry[], original: ProxyEntry) {

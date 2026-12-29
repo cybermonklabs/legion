@@ -2,6 +2,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ProxyConfig } from "./config.ts";
+import { explicitReviewChoices } from "./daily-review-choices.ts";
 import type { ProxyEntry } from "./entry.ts";
 import { modelsFileOf, prepareJudgeHome, resolveJudgeOmp, runJudge } from "./graph-judge.ts";
 import { answerOf, isolationFault } from "./graph-judge-output.ts";
@@ -18,6 +19,8 @@ export async function interpretReviewCorrection(
   entry: ProxyEntry,
   comment: string
 ): Promise<ReviewedCorrection> {
+  if (entry.kind === "questions" && explicitReviewChoices(comment).length)
+    return { overturn: true, replacement: { kind: "question" }, cost: 0 };
   const directory = await mkdtemp(join(tmpdir(), "owner-proxy-review-"));
   try {
     const omp = resolveJudgeOmp(process.env.OWNER_PROXY_OMP, process.env.PATH ?? "");

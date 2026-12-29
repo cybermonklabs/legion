@@ -7,16 +7,50 @@ export function selectionLabels(value: unknown) {
   return [...value].sort();
 }
 
+export function personalDecision(entry: ProxyEntry, email: string) {
+  if (entry.type !== "owner_answer" || entry.source === "daily_review") return;
+  const answer = asObject(entry.owner_answer);
+  if (answer) {
+    if (
+      answer.act != null ||
+      typeof answer.user !== "string" ||
+      answer.user.toLowerCase() !== email.toLowerCase()
+    )
+      return;
+  } else if (entry.actor.toLowerCase() !== `person:${email.toLowerCase()}`) return;
+  const text = answer?.text ?? entry.answer;
+  const at = answer?.at ?? entry.answered_at ?? entry.at;
+  const selected = selectionLabels(answer?.selected ?? entry.selected) ?? [];
+  return {
+    text: typeof text === "string" ? text : "",
+    at: typeof at === "string" ? at : entry.at,
+    selected,
+  };
+}
+
+export function matchesPersonalDecision(
+  owner: NonNullable<ReturnType<typeof personalDecision>>,
+  script: string,
+  selected: unknown
+) {
+  const labels = selectionLabels(selected);
+  if (owner.selected.length || labels?.length) return isDeepStrictEqual(owner.selected, labels);
+  return owner.text.trim() === script.replace(/\s*The owner's proxy wrote this\.$/, "").trim();
+}
+
 export function matchesConfirmedAnswer(entry: ProxyEntry, previous: Record<string, unknown>) {
   const receipt = asObject(entry.receipt);
   const answer = asObject(receipt?.answer) ?? asObject(entry.answer);
-  if (typeof previous.id === "string" && typeof answer?.id === "string")
-    return previous.id === answer.id;
+  const sourceId = entry.source_id ?? answer?.id;
+  if (typeof previous.id === "string" && typeof sourceId === "string")
+    return previous.id === sourceId;
   const act = asObject(previous.act);
   return (
     typeof entry.judge_session === "string" &&
-    act?.session_proven === true &&
-    act.session === entry.judge_session
+    typeof entry.token_id === "string" &&
+    entry.token_id !== "" &&
+    act?.session === entry.judge_session &&
+    act.token_id === entry.token_id
   );
 }
 

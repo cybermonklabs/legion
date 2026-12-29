@@ -1,4 +1,5 @@
 import type { ProxyConfig } from "./config.ts";
+import { explicitReviewChoices } from "./daily-review-choices.ts";
 import type { ReviewComment } from "./daily-review-dispatch.ts";
 import type { ProxyEntry } from "./entry.ts";
 import { asObject } from "./json.ts";
@@ -22,6 +23,7 @@ export interface ReviewRepairReceipt {
   id: string;
   link: string;
   at: string;
+  decision?: string;
 }
 
 export type ReviewRepairResult =
@@ -99,8 +101,11 @@ export function selectedLabels(value: unknown): value is string[] {
 
 export function replacementOf(correction: ProxyEntry): Replacement | undefined {
   const value = asObject(asObject(correction.owner_answer)?.replacement);
-  if (!value || !text(correction.answer)) return;
+  if (!text(correction.answer)) return;
   const comment = correction.answer.replace(/\r\n?/g, "\n");
+  if (correction.kind === "questions" && explicitReviewChoices(comment).length)
+    return { kind: "question", selected: [] };
+  if (!value) return;
   const excerpt = (raw: unknown) =>
     text(raw) && comment.includes(raw.replace(/\r\n?/g, "\n").trim());
   switch (value.kind) {
@@ -140,5 +145,21 @@ export function replacementOf(correction: ProxyEntry): Replacement | undefined {
       if (text(value.newer_run) && excerpt(value.newer_run))
         return { kind: "deployment", newer_run: value.newer_run.trim() };
       break;
+  }
+}
+
+export function repairDecision(correction: ProxyEntry | undefined): string {
+  const replacement = correction && replacementOf(correction);
+  switch (replacement?.kind) {
+    case "question":
+      return [...replacement.selected, replacement.text].filter(Boolean).join(", ");
+    case "approval":
+      return `${replacement.action}: ${replacement.reason}`;
+    case "pull_request":
+      return replacement.follow_up;
+    case "deployment":
+      return replacement.newer_run;
+    default:
+      return "Correction confirmed";
   }
 }

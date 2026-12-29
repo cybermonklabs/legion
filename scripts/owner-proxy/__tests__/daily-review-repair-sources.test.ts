@@ -53,6 +53,54 @@ function context(
   };
 }
 
+test.each([
+  { comment: "Do not choose red. I would choose green.", selected: ["red"], expected: null },
+  { comment: "Do not choose red. I would choose green.", selected: ["green"], expected: ["green"] },
+  { comment: "Choose red.\nSelect: green", selected: ["red"], expected: ["green"] },
+  { comment: "If the checks pass, choose red.", selected: ["red"], expected: null },
+  { comment: "Do not answer red.", selected: [], proposedText: "red", expected: null },
+])(
+  "a source write requires an affirmative option choice in $comment",
+  async ({ comment, selected, expected, ...input }) => {
+    const id = "55cd34d0-867b-43ad-96a3-dc04e8b82a63";
+    const previous = {
+      id: "confirmed-answer",
+      user: "owner@example.com",
+      at: acted,
+      selected: ["blue"],
+      act: { session: "judging" },
+    };
+    const ctx = context(
+      `dispatch://FIX-10/ask/${id}`,
+      { answer: previous },
+      null,
+      async ({ path }) => {
+        expect(path).toBe(`/api/v1/asks/${id}`);
+        return {
+          id,
+          issue_key: "FIX-10",
+          kind: "question",
+          state: "answered",
+          edited_at: null,
+          author: { kind: "user", id: "asker@example.com" },
+          answer: previous,
+          options: ["red", "green", "blue"].map((label) => ({ label })),
+        };
+      }
+    );
+    ctx.correction.answer = comment;
+    const prepare = () => dispatchRepair(ctx, {
+      kind: "question", selected, ...("proposedText" in input && { text: input.proposedText })
+    });
+    if (expected === null) {
+      await expect(prepare()).rejects.toThrow("ambiguous");
+    } else {
+      const operation = await prepare();
+      expect(operation.operation.write?.("fix").body?.selected).toEqual(expected);
+    }
+  }
+);
+
 test("approval is sent back at the judged document version and confirmed from its reviews", async () => {
   const id = "ae65ed3b-dfeb-4424-a68f-d021ba8eb994";
   const ask = "31aac5ba-7271-4dff-8402-b2523056eb44";
