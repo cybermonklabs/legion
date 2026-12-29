@@ -81,6 +81,7 @@ export interface RunModel {
   readonly note: string | undefined;
   readonly phase: RunPhase;
   readonly plan: ChangePlan | undefined;
+  readonly readable: boolean;
   readonly reply: string | undefined;
   readonly status: string;
   readonly steps: readonly string[];
@@ -742,7 +743,8 @@ function PlanFoot({
             refused={
               busy && model.busy !== "approve"
                 ? "Dispatch is answering."
-                : approveHeld(rows, model.ticks, model.edits)
+                : (approveHeld(rows, model.ticks, model.edits) ??
+                  (model.readable ? undefined : "Read the plan first."))
             }
             variant="primary"
           >

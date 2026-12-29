@@ -1,5 +1,5 @@
 import { onlineManager, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 
 import { ApiError } from "../../../api/client";
 import { useWrites } from "../../writes/write-store";
@@ -174,6 +174,7 @@ export interface Run extends Phase {
   readonly lost: boolean;
   readonly patch: (change: (current: RunLocal) => Partial<RunLocal>) => void;
   readonly plan: ChangePlan | undefined;
+  readonly readable: boolean;
   readonly reject: () => void;
   readonly reread: () => void;
   readonly run: ChangeRun | undefined;
@@ -290,12 +291,13 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
     id === undefined || plan?.state !== "waiting"
       ? undefined
       : `${id}:${plan.plan}:${plan.version}`;
-  const planShown = useRef<{ readonly at: number; readonly key: string } | undefined>(undefined);
+  const [readKey, setReadKey] = useState<string | undefined>(undefined);
   useEffect(() => {
-    if (planKey !== undefined && planShown.current?.key !== planKey) {
-      planShown.current = { at: Date.now(), key: planKey };
-    }
+    if (planKey === undefined) return;
+    const timer = setTimeout(() => setReadKey(planKey), PLAN_READ_MS);
+    return () => clearTimeout(timer);
   }, [planKey]);
+  const readable = planKey !== undefined && readKey === planKey;
 
   const failedWith = (forId: string, refusal: Refusal) => (error: unknown) => {
     patchOf(forId, () => ({ busy: undefined, note: refusalWords(error, refusal) }));
@@ -335,10 +337,7 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
   const approve = () => {
     if (id === undefined || plan?.state !== "waiting" || local.busy !== undefined) return;
     if (approveHeld(rows, local.ticks, local.edits) !== undefined) return;
-    const shown = planShown.current;
-    if (shown === undefined || shown.key !== planKey || Date.now() - shown.at < PLAN_READ_MS) {
-      return;
-    }
+    if (!readable) return;
     const shownPlan = plan;
     patchOf(id, () => ({ approved: shownPlan, busy: "approve", note: undefined, stuck: false }));
     reviewChangePlan(writes, id, reviewOf(plan, local.ticks, local.edits)).then(
@@ -439,6 +438,7 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
       if (id !== undefined) patchOf(id, change);
     },
     plan,
+    readable,
     reject,
     reread,
     run,

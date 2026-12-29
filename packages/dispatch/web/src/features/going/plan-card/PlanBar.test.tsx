@@ -589,6 +589,38 @@ test("every way to approve waits 600 ms after a plan or a new version of it show
   }
 });
 
+test("Approve says it is not ready until a plan or a new version of it has shown for 600 ms", async () => {
+  const bar = openBar();
+  bar.answers.set("PUT /api/v2/going-runs/run-1/plan-review", () =>
+    changePlan(
+      [
+        planRow(0, { before: { priority: 2, priority_from: null, resolved_priority: 2 } }),
+        ...threeRows.slice(1),
+      ],
+      { version: "v2" }
+    )
+  );
+  const refused = () =>
+    screen.getByRole("button", { name: "Approve 3 changes" }).getAttribute("aria-disabled");
+  try {
+    await startRun(bar);
+    await showPlan(bar, changePlan(threeRows));
+    expect(refused()).toBe("true");
+    await tick(300, 50);
+    expect(refused()).toBe("true");
+    await tick(200, 50);
+    expect(refused()).not.toBe("true");
+    await bar.user.click(screen.getByRole("button", { name: "Approve 3 changes" }));
+    await flush();
+    expect(planRowElement(0).textContent).toContain("Changed since the plan");
+    expect(refused()).toBe("true");
+    await tick(600, 100);
+    expect(refused()).not.toBe("true");
+  } finally {
+    bar.restore();
+  }
+});
+
 test("a held Enter does not approve, in the box or on a tick", async () => {
   const bar = openBar();
   try {
