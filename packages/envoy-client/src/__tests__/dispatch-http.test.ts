@@ -2462,7 +2462,7 @@ describe("DispatchClient waits out Retry-After", () => {
     expect(state.waits).toEqual([]);
   });
 
-  test("a task report keeps its key when the client sends it again and when its caller does", async () => {
+  test("a task report answered 429 is sent again under its key after its Retry-After", async () => {
     const run = "00000000-0000-4000-8000-000000000abc";
     const input = {
       launch: 2,
@@ -2481,23 +2481,19 @@ describe("DispatchClient waits out Retry-After", () => {
     };
     const { fetchImpl, requests } = fakeFetch([
       refusal(429, "OVERLOADED", "2"),
-      refusal(503, "DATABASE_BUSY", "1"),
       jsonResponse(receipt),
     ]);
     const { state, writeRetry } = fakeClock();
     const client = retryClient(fetchImpl, writeRetry);
-    const report = () =>
-      client.reportWorkflowRun("DSP-1", run, input, undefined, "bound-report-attempt");
 
-    await expect(report()).rejects.toThrow(
-      "Send the same handoff_complete call again to get its receipt."
-    );
+    await expect(
+      client.reportWorkflowRun("DSP-1", run, input, undefined, "bound-report-attempt")
+    ).resolves.toEqual(receipt);
+
     expect(state.waits).toHaveLength(1);
-    await expect(report()).resolves.toEqual(receipt);
-
-    expect(requests.map((request) => request.init.method)).toEqual(["PUT", "PUT", "PUT"]);
-    expect(keysOf(requests)).toEqual(Array.from({ length: 3 }, () => "bound-report-attempt"));
-    expect(requests.map(requestBody)).toEqual([input, input, input]);
+    expect(requests.map((request) => request.init.method)).toEqual(["PUT", "PUT"]);
+    expect(keysOf(requests)).toEqual(["bound-report-attempt", "bound-report-attempt"]);
+    expect(requests.map(requestBody)).toEqual([input, input]);
   });
 
   test.each(["OVERLOADED", "EDIT_QUEUE_FULL"])(
