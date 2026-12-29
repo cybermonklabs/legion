@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -31,7 +32,7 @@ type planBackend struct {
 	lookups    goingplan.Lookups
 	issues     map[string]model.Issue
 	holders    map[string]planHolder
-	unjudged   map[string]model.IssueClaim
+	unjudged   []planClaim
 }
 
 type planHolder struct {
@@ -39,8 +40,13 @@ type planHolder struct {
 	err    error
 }
 
+type planClaim struct {
+	issue  string
+	holder model.IssueClaim
+}
+
 type planClaimsUnjudged struct {
-	claims map[string]model.IssueClaim
+	claims []planClaim
 }
 
 func (planClaimsUnjudged) Error() string {
@@ -49,7 +55,7 @@ func (planClaimsUnjudged) Error() string {
 
 func (b *planBackend) build(ctx context.Context, run goingrun.Run, proposal agentwire.PlanProposal) (goingplan.Plan, error) {
 	plan, err := goingplan.Build(ctx, run, proposal, b)
-	if err == nil && len(b.unjudged) != 0 {
+	if len(b.unjudged) != 0 {
 		return goingplan.Plan{}, planClaimsUnjudged{claims: b.unjudged}
 	}
 	return plan, err
@@ -140,7 +146,9 @@ func (b *planBackend) Authorize(ctx context.Context, change agentwire.PlanChange
 		if change.Tool == "dispatch_claim" {
 			err := b.claimPermitted(ctx, issue, args.Release)
 			if errors.Is(err, errHolderUnjudged) && b.holders != nil {
-				b.unjudged[issue.Key] = *issue.Claim
+				if !slices.ContainsFunc(b.unjudged, func(claim planClaim) bool { return claim.issue == issue.Key }) {
+					b.unjudged = append(b.unjudged, planClaim{issue: issue.Key, holder: *issue.Claim})
+				}
 				return nil
 			}
 			return err
@@ -208,7 +216,7 @@ func (b *planBackend) claimPermitted(ctx context.Context, issue model.Issue, rel
 	if !release && issue.ClosedAt != nil {
 		return goingplan.Refusal{Reason: "a closed issue cannot be claimed"}
 	}
-	rule := planClaimRule(b.writer.credential, release)
+	rule := personRule{forcible: !release, override: release && b.writer.credential.Holds(model.ScopePerson)}
 	judge := judgement{holder: issue.Claim}
 	err := claimBlockedBy(issue.Claim, b.writer.actor, rule, judge, time.Now())
 	if errors.Is(err, errHolderUnjudged) {
@@ -226,53 +234,6 @@ func (b *planBackend) claimPermitted(ctx context.Context, issue model.Issue, rel
 		return goingplan.Refusal{Reason: "the issue's claim is held by someone else"}
 	}
 	return err
-}
-
-func planClaimRule(credential *model.Credential, release bool) personRule {
-	return personRule{forcible: !release, override: release && credential.Holds(model.ScopePerson)}
-}
-
-func (s *server) readPlanClaimHolders(ctx context.Context, actor model.Actor, proposal agentwire.PlanProposal, holders map[string]planHolder) error {
-	if goingplan.CheckProposal(proposal) != nil {
-		return nil
-	}
-	reader, err := s.goingPlanReader(ctx, s.deps.Store.Pool, actor)
-	if err != nil {
-		return err
-	}
-	for _, change := range proposal.Changes {
-		if change.Tool != "dispatch_claim" {
-			continue
-		}
-		var args struct {
-			Issue   string `json:"issue"`
-			Release bool   `json:"release"`
-		}
-		if json.Unmarshal(change.Arguments, &args) != nil {
-			continue
-		}
-		issue, err := reader.issue(ctx, args.Issue)
-		var refused goingplan.Refusal
-		if errors.As(err, &refused) {
-			continue
-		}
-		if err != nil {
-			return err
-		}
-		if _, read := holders[issue.Key]; read {
-			continue
-		}
-		judged := judgement{holder: issue.Claim}
-		if !errors.Is(claimBlockedBy(issue.Claim, actor, planClaimRule(actor.Credential, args.Release), judged, time.Now()), errHolderUnjudged) {
-			continue
-		}
-		judged.live, err = s.fetchHolderLiveness(ctx, *issue.Claim)
-		holders[issue.Key] = planHolder{judged: judged, err: err}
-		if err != nil {
-			return nil
-		}
-	}
-	return nil
 }
 
 func goingPlanPermission(err error) error {

@@ -51,7 +51,6 @@ type windowEvent struct {
 
 type legacyCheckRuns struct {
 	outcome   legacyRunsOutcome
-	repoErr   error
 	completed map[uint64]*time.Time
 }
 
@@ -60,13 +59,12 @@ type legacyRunsOutcome int
 const (
 	legacyRunsNoReader legacyRunsOutcome = iota
 	legacyRunsEventServing
-	legacyRunsRepoUnparsed
 	legacyRunsRead
 )
 
 var errWindowServingMoved = errors.New("event CI stopped serving after the checks' legacy records were left unread")
 
-func windowJournal(ctx context.Context, db windowDB, runs legacyCheckRuns, e windowEnvelope, formerBase string, queueAt *time.Time) ([]windowEvent, error) {
+func windowJournal(ctx context.Context, db pgx.Tx, runs legacyCheckRuns, e windowEnvelope, formerBase string, queueAt *time.Time) ([]windowEvent, error) {
 	switch e.p["kind"] {
 	case "pr":
 		return windowPullRequestEvents(e, formerBase, queueAt)
@@ -103,7 +101,7 @@ func RecordWindowEvents(ctx context.Context, pool *store.Pool, github *githubapp
 	if len(legacy) > 0 {
 		ci = legacy[0]
 	}
-	runs, err := windowLegacyCheckRuns(ctx, pool, ci, slog.Default(), p)
+	runs, err := windowLegacyCheckRuns(ctx, pool, ci, slog.Default(), p, fields)
 	if err != nil {
 		return err
 	}
@@ -124,7 +122,7 @@ func RecordWindowEvents(ctx context.Context, pool *store.Pool, github *githubapp
 	return tx.Commit(ctx)
 }
 
-func windowLegacyCheckRuns(ctx context.Context, q store.Queryer, ci CIRecords, log *slog.Logger, p map[string]string) (legacyCheckRuns, error) {
+func windowLegacyCheckRuns(ctx context.Context, q store.Queryer, ci CIRecords, log *slog.Logger, p map[string]string, fields map[string]json.RawMessage) (legacyCheckRuns, error) {
 	if ci == nil || p["kind"] != "checks" {
 		return legacyCheckRuns{outcome: legacyRunsNoReader}, nil
 	}
@@ -135,9 +133,12 @@ func windowLegacyCheckRuns(ctx context.Context, q store.Queryer, ci CIRecords, l
 	if event {
 		return legacyCheckRuns{outcome: legacyRunsEventServing}, nil
 	}
+	if _, err := decodeLegacyWindowSettlement(fields); err != nil {
+		return legacyCheckRuns{outcome: legacyRunsRead}, nil
+	}
 	owner, repo, err := refs.SplitGitHubRepo(p["repo"])
 	if err != nil {
-		return legacyCheckRuns{outcome: legacyRunsRepoUnparsed, repoErr: err}, nil
+		return legacyCheckRuns{}, err
 	}
 	state, readErr := readWindowCIRecord(ctx, log, ci, owner, repo, p["number"], p["sha"])
 	if readErr != nil {
@@ -159,7 +160,7 @@ func windowLegacyCheckRuns(ctx context.Context, q store.Queryer, ci CIRecords, l
 	return legacyCheckRuns{outcome: legacyRunsRead, completed: completed}, nil
 }
 
-func legacyWindowCheckRunEvents(ctx context.Context, db windowDB, runs legacyCheckRuns, e windowEnvelope) ([]windowEvent, error) {
+func legacyWindowCheckRunEvents(ctx context.Context, db pgx.Tx, runs legacyCheckRuns, e windowEnvelope) ([]windowEvent, error) {
 	number, err := e.number()
 	if err != nil {
 		return nil, err
@@ -180,9 +181,6 @@ func legacyWindowCheckRunEvents(ctx context.Context, db windowDB, runs legacyChe
 		return nil, nil
 	} else if err != nil {
 		return nil, err
-	}
-	if runs.outcome == legacyRunsRepoUnparsed {
-		return nil, runs.repoErr
 	}
 	var journal []windowEvent
 	for _, run := range windowAppRuns(view) {

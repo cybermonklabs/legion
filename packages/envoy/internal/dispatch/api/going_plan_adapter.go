@@ -18,14 +18,12 @@ import (
 
 var errPlanClaimContended = goingplan.Refusal{Reason: "the issue's claim changed while the plan was checked"}
 
-func (a *AgentListener) planCall(ctx context.Context, request agentwire.CallRequest, caller resolvedCaller) (agentwire.CallAnswer, *agentwire.Error) {
+func (a *AgentListener) planCall(ctx context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, *agentwire.Error) {
 	if request.Proposal == nil || request.Step < 1 || request.Row != nil {
 		return agentwire.CallAnswer{}, goingAgentRefusal(agentwire.CodeBadRequest, "a plan call needs a proposal and a positive step, not an approved row")
 	}
 	defer store.ReportDeadline(ctx, a.s.log(), goingCallTime, "the plan of a command run")
-	body, err := withClaimHolders(ctx, a.s, func(ctx context.Context, holders map[string]planHolder) error {
-		return a.s.readPlanClaimHolders(ctx, caller.actor, *request.Proposal, holders)
-	}, func(ctx context.Context, holders map[string]planHolder) ([]byte, error) {
+	body, err := withClaimHolders(ctx, a.s, func(ctx context.Context, holders map[string]planHolder) ([]byte, error) {
 		return a.storePlan(ctx, request, holders)
 	}, errPlanClaimContended)
 	if err != nil {
@@ -65,7 +63,7 @@ func (a *AgentListener) storePlan(ctx context.Context, request agentwire.CallReq
 		if err != nil {
 			return 0, err
 		}
-		backend.holders, backend.unjudged = holders, make(map[string]model.IssueClaim)
+		backend.holders = holders
 		var inserted bool
 		plan, inserted, err = goingplan.KeepPlan(ctx, tx, run.ID, login, request.Step, *request.Proposal, func() (goingplan.Plan, error) {
 			return backend.build(ctx, run, *request.Proposal)

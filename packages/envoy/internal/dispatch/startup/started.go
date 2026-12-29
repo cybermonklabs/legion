@@ -20,6 +20,7 @@ package startup
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sync/atomic"
@@ -428,15 +429,16 @@ func (a *Announcer) publish(ctx context.Context) (bool, error) {
 	}
 	var locked bool
 	if err := conn.QueryRow(ctx, `select pg_try_advisory_lock($1)`, announceLock).Scan(&locked); err != nil {
-		conn.Release()
-		return false, err
+		closeCtx, cancelClose := duty.LeaseCall()
+		defer cancelClose()
+		return false, errors.Join(err, conn.Hijack().Close(closeCtx))
 	}
 	if !locked {
 		conn.Release()
 		return false, nil
 	}
 	defer func() {
-		if err := duty.FreeSessionLock(conn, `select pg_advisory_unlock($1)`, announceLock); err != nil {
+		if err := duty.FreeSessionLock(conn, `select pg_advisory_unlock($1)`, announceLock); err != nil && !errors.Is(err, duty.ErrSessionClosed) {
 			slog.Warn("dispatch: release the announcement publisher's lock", "error", err)
 		}
 	}()

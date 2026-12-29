@@ -61,7 +61,7 @@ func (a *AgentListener) call(ctx context.Context, request agentwire.CallRequest)
 	case agentwire.KindBlock:
 		answer, refusal = a.blockCall(ctx, request, caller)
 	case agentwire.KindPlan:
-		return a.planCall(ctx, request, caller)
+		return a.planCall(ctx, request)
 	default:
 		return answer, goingAgentRefusal(agentwire.CodeBadRequest, "unsupported call kind %q", request.Kind)
 	}

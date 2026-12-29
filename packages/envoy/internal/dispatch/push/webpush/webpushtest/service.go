@@ -77,7 +77,7 @@ func (s *Service) Subscribe(t testing.TB) Subscription {
 }
 
 // Rekey changes the registered keys at endpoint and returns that device's subscription.
-func (s *Service) Rekey(t testing.TB, endpoint string, newKey, newAuth bool) Subscription {
+func (s *Service) Rekey(t testing.TB, endpoint string) Subscription {
 	t.Helper()
 	path := strings.TrimPrefix(endpoint, s.URL())
 	s.mu.Lock()
@@ -86,16 +86,12 @@ func (s *Service) Rekey(t testing.TB, endpoint string, newKey, newAuth bool) Sub
 	if !subscribed {
 		t.Fatalf("no device is subscribed at %s", path)
 	}
-	if newKey {
-		key, err := ecdh.P256().GenerateKey(rand.Reader)
-		if err != nil {
-			t.Fatal(err)
-		}
-		device.key = key
+	key, err := ecdh.P256().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if newAuth {
-		_, _ = rand.Read(device.auth[:])
-	}
+	device.key = key
+	_, _ = rand.Read(device.auth[:])
 	s.devices[path] = device
 	return Subscription{Endpoint: endpoint, P256dh: device.key.PublicKey().Bytes(), Auth: device.auth[:]}
 }

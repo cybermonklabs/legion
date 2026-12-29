@@ -3,6 +3,7 @@ package startup
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -161,5 +162,63 @@ func TestPublisherFailedUnlockDestroysItsSessionInsteadOfReusingIt(t *testing.T)
 	var granted bool
 	if err := tx.QueryRow(ctx, `select pg_try_advisory_xact_lock($1)`, announceLock).Scan(&granted); err != nil || !granted {
 		t.Fatalf("the announcement key after destruction: %t, %v", granted, err)
+	}
+}
+
+type publisherTryFailureTrace struct{ pid uint32 }
+
+func (f *publisherTryFailureTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if data.SQL == `select pg_try_advisory_lock($1)` {
+		f.pid = conn.PgConn().PID()
+	}
+	return ctx
+}
+
+func (*publisherTryFailureTrace) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func TestPublisherFailedTryDestroysTheSessionThatMayHoldItsLock(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := testwait.Context(t)
+	if _, err := database.Pool.Exec(ctx, `
+		create schema failed_publisher_try;
+		create function failed_publisher_try.pg_try_advisory_lock(bigint) returns boolean language plpgsql as $$
+		begin
+			perform pg_catalog.pg_try_advisory_lock($1);
+			raise exception 'the publisher try failed after taking its session lock';
+		end $$`); err != nil {
+		t.Fatal(err)
+	}
+	trace := &publisherTryFailureTrace{}
+	publishing := storetest.Reopened(t, database, func(config *pgxpool.Config) {
+		config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
+		config.ConnConfig.Tracer = trace
+		config.ConnConfig.RuntimeParams["search_path"] = "failed_publisher_try,pg_catalog,public"
+	})
+	publisher := &recordingPublisher{}
+	held, err := New(serving(publishing.Pool, publisher, c1)).publish(ctx)
+	if held || err == nil || !strings.Contains(err.Error(), "the publisher try failed after taking its session lock") {
+		t.Fatalf("the failed publisher try = held %t, %v; want its statement error", held, err)
+	}
+	if trace.pid == 0 || len(publisher.envelopes()) != 0 {
+		t.Fatalf("the failed try used backend %d and published %d envelopes", trace.pid, len(publisher.envelopes()))
+	}
+	var reusable bool
+	if err := publishing.Pool.QueryRow(ctx, `select pg_backend_pid() = $1`, trace.pid).Scan(&reusable); err != nil {
+		t.Fatal(err)
+	}
+	if reusable {
+		t.Fatal("the pool reused the publisher session after its lock try failed")
+	}
+	testwait.Until(t, "the failed publisher try's backend to close", func() (bool, bool) {
+		var alive bool
+		if err := database.Pool.QueryRow(ctx, `select exists(select from pg_stat_activity where pid = $1)`, trace.pid).Scan(&alive); err != nil {
+			t.Fatal(err)
+		}
+		return alive, !alive
+	})
+	var granted bool
+	if err := database.Pool.QueryRow(ctx, `select pg_try_advisory_xact_lock($1)`, announceLock).Scan(&granted); err != nil || !granted {
+		t.Fatalf("the announcement key after the failed try's destruction: %t, %v", granted, err)
 	}
 }

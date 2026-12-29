@@ -366,7 +366,7 @@ func windowQueueMoveAt(ctx context.Context, github *githubapp.Client, log *slog.
 }
 
 func applyWindowSource(ctx context.Context, pool *store.Pool, ci CIRecords, check mergewindow.ApprovalCheck, log *slog.Logger, source windowSource, queueAt *time.Time) error {
-	runs, err := windowLegacyCheckRuns(ctx, pool, ci, log, source.p)
+	runs, err := windowLegacyCheckRuns(ctx, pool, ci, log, source.p, source.fields)
 	if err != nil {
 		err = fmt.Errorf("%w: %w", errWindowNotRecorded, err)
 	} else {

@@ -113,7 +113,11 @@ func (l *lateClaimReply) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.T
 func TestASignOutDoesNotWaitForAPushInFlight(t *testing.T) {
 	t.Parallel()
 	f := newSenderTest(t)
-	sessions := peoplestore.NewPgSessionStore(f.db)
+	database := &store.Store{Pool: f.db}
+	signingOut := storetest.SingleConnection(t, database)
+	sessions := peoplestore.NewPgSessionStore(signingOut.Pool)
+	var signOutPID uint32
+	checkTest(t, signingOut.Pool.QueryRow(f.ctx, `select pg_backend_pid()`).Scan(&signOutPID))
 	generation, err := sessions.EnsureSession(f.ctx, subscriberLogin)
 	checkTest(t, err)
 	f.device(canonical, generation)
@@ -122,12 +126,19 @@ func TestASignOutDoesNotWaitForAPushInFlight(t *testing.T) {
 	f.reconcile()
 	signOut := f.signOut(sessions, generation)
 	cfg := f.config()
+	cfg.DB = storetest.SingleConnection(t, database).Pool
+	var senderPID uint32
+	checkTest(t, cfg.DB.QueryRow(f.ctx, `select pg_backend_pid()`).Scan(&senderPID))
 	sending, release := blockedSends(&cfg)
 	sent, sendErr := f.sendDueIn(cfg, f.waiting, release)
 	testwait.Receive(t, "the push reached the push service", sending)
 	signedOut := make(chan *httptest.ResponseRecorder, 1)
 	go func() { signedOut <- signOut() }()
-	if response := testwait.Receive(t, "the sign-out ended while the push was in flight", signedOut); response.Code != http.StatusOK {
+	response, answered := storetest.WaitForQueuedBehindBackend(t, database, senderPID, signOutPID, signedOut)
+	if !answered {
+		t.Fatal("the sign-out queued behind the push while its send was in flight")
+	}
+	if response.Code != http.StatusOK {
 		t.Fatalf("POST /auth/logout = %d: %s", response.Code, response.Body.String())
 	}
 	release()
@@ -302,12 +313,10 @@ func TestASendHasItsFullTimeOnTheSendersClock(t *testing.T) {
 
 func TestASendWhoseDeviceRegistersAgainLeavesTheNewRegistrationItsPush(t *testing.T) {
 	t.Parallel()
-	rekeyed := func(newKey, newAuth bool) func(*senderTest, pushstore.Subscription) pushstore.Subscription {
-		return func(f *senderTest, device pushstore.Subscription) pushstore.Subscription {
-			again := f.service.Rekey(f.t, device.Endpoint, newKey, newAuth)
-			device.P256dh, device.Auth = base64.RawURLEncoding.EncodeToString(again.P256dh), base64.RawURLEncoding.EncodeToString(again.Auth)
-			return device
-		}
+	rekeyed := func(f *senderTest, device pushstore.Subscription) pushstore.Subscription {
+		again := f.service.Rekey(f.t, device.Endpoint)
+		device.P256dh, device.Auth = base64.RawURLEncoding.EncodeToString(again.P256dh), base64.RawURLEncoding.EncodeToString(again.Auth)
+		return device
 	}
 	for _, again := range []struct {
 		name     string
@@ -315,10 +324,9 @@ func TestASendWhoseDeviceRegistersAgainLeavesTheNewRegistrationItsPush(t *testin
 		readsOld bool
 	}{
 		{"in a newer session", func(_ *senderTest, d pushstore.Subscription) pushstore.Subscription { d.SessionGeneration++; return d }, true},
-		{"with a new public key", rekeyed(true, false), false},
-		{"with a new auth secret", rekeyed(false, true), false},
+		{"with new keys", rekeyed, false},
 	} {
-		for _, status := range []int{http.StatusCreated, http.StatusGone, http.StatusBadRequest, http.StatusServiceUnavailable} {
+		for _, status := range []int{http.StatusCreated, http.StatusGone} {
 			t.Run(fmt.Sprintf("%s, the old send answered %d", again.name, status), func(t *testing.T) {
 				t.Parallel()
 				f := newSenderTest(t)

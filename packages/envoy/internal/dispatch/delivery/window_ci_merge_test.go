@@ -103,7 +103,7 @@ func TestAnEventModeWindowSettlementReadsNoLegacyRecords(t *testing.T) {
 			fields := map[string]json.RawMessage{"check_runs": json.RawMessage(`[{"name":"lint","id":700,"conclusion":"failure","app_id":15368}]`)}
 			p := map[string]string{"kind": "checks", "repo": repo, "number": "7", "sha": head}
 			cieventstest.ServeForTest(t, pool)
-			runs, err := windowLegacyCheckRuns(ctx, pool, unreadCIRecords{t}, slog.Default(), p)
+			runs, err := windowLegacyCheckRuns(ctx, pool, unreadCIRecords{t}, slog.Default(), p, fields)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -126,6 +126,24 @@ func TestAnEventModeWindowSettlementReadsNoLegacyRecords(t *testing.T) {
 				t.Fatalf("the unread settlement journalled %q, want no row", got)
 			}
 		})
+	}
+}
+
+func TestAMalformedWindowSettlementReadsNoLegacyRecords(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	const repo = "acme/widgets"
+	head := sha("e")
+	seedWindowLanePull(t, ctx, pool, []string{repo}, repo, 7, head, "lint")
+	p := map[string]string{"kind": "checks", "repo": repo, "number": "7", "sha": head}
+	fields := map[string]json.RawMessage{"check_runs": json.RawMessage(`"not a list"`)}
+	since := journalLastID(t, ctx, pool)
+	err := applyWindowSource(ctx, pool, unreadCIRecords{t}, mergewindow.ApprovalCheck{}, slog.Default(), windowSource{repo: repo, p: p, fields: fields}, nil)
+	if !errors.Is(err, errWindowMalformed) {
+		t.Fatalf("the malformed settlement answered %v, want malformed without reading legacy CI", err)
+	}
+	if got := journalRowsSince(t, ctx, pool, since); got != "" {
+		t.Fatalf("the malformed settlement journalled %q, want no row", got)
 	}
 }
 
@@ -208,6 +226,6 @@ func TestAServingModeMoveIsHandedBackPastItsDeliveries(t *testing.T) {
 type unreadCIRecords struct{ t *testing.T }
 
 func (r unreadCIRecords) Head(context.Context, string, string, string, string) (cirecord.State, bool, error) {
-	r.t.Error("the legacy CI records were read while event CI served")
+	r.t.Error("the legacy CI records were read despite an excluded or malformed settlement")
 	return cirecord.State{}, false, nil
 }

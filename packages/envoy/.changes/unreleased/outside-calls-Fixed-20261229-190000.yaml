@@ -4,8 +4,8 @@ body: |-
   places: when the command bar plans a change to an issue that a session has claimed, when you
   approve that plan, when the merge window reads a head's CI results, when a push notification is
   sent, and when the build that the servers run is announced. Signing out no longer waits for a
-  push that is being sent. If an issue's claim changes twice while a plan is checked, the plan is
-  refused and says so. A server that stops while it sends a push leaves it to be sent again after
+  push that is being sent. If an issue's claim changes twice while a plan or its approval is
+  checked, the change is refused and says so. A server that stops while it sends a push leaves it to be sent again after
   12 seconds. A plan or an approval that waited past the hour for which a sign-in is confirmed is
   now refused.
 time: 2026-12-29T19:00:00Z

@@ -199,6 +199,7 @@ The three share one module, which pins their dependency versions, and one image;
 
 - Build announcements publish under a session advisory lock that excludes the announcing transactions of every process.
   The publisher holds no transaction during a bus call and marks each acknowledgement on the connection that holds that lock.
+  A publish pass ends at the first failure so announcements reach the stream in their order.
 
 - A route that returns a credential declares `AnswerHoldsSecret` (`internal/dispatch/api/routes_table.go`), so the keyed-write layer keeps the credential out of the cached answer (`internal/dispatch/api/request_keys.go`).
 
