@@ -282,3 +282,28 @@ def in_a_process(root: pathlib.Path, program: str) -> str:
     )
     assert not done.returncode, done.stderr
     return done.stdout
+
+
+def test_a_look_for_the_installed_packages_is_no_look_for_a_module(root: pathlib.Path) -> None:
+    (root / "project.py").write_text("import importlib.metadata as m\nlist(m.distributions())\n")
+    ((found, _),), _ = load(root)
+    assert [path for path in found.get("link", []) if path.startswith("metadata")] == []
+
+
+def test_a_place_for_modules_that_is_a_link_into_the_project_counts(root: pathlib.Path) -> None:
+    (root / "code").mkdir()
+    (root / "code/part.py").write_text(
+        "import os\nopen(os.path.dirname(__file__) + '/part.txt').read()\n"
+    )
+    (root / "code/part.txt").write_text("old")
+    os.symlink(root / "code", root.parent / "linked")
+    (root / "project.py").write_text("import part\n")
+    program = f"""
+        import os, sys, incremental_watch as watch
+        sys.path[:0] = [os.getcwd(), {str(root.parent / "linked")!r}]
+        watch.load_begins(os.getcwd(), until=__file__)
+        import project
+        watch.load_is_over()
+        print([one["file"] for one in watch.questions()[0] if "file" in one])
+    """
+    assert "'code/part.txt'" in in_a_process(root, program)
