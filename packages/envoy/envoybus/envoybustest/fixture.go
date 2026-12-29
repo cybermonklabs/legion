@@ -15,6 +15,8 @@ type (
 	StoredRead      = bustest.StoredRead
 )
 
+type NoBatches = bustest.NoBatches
+
 const NextRead = bustest.NextRead
 
 func StartUnreadableReads(t testing.TB, target string) *UnreadableReads {

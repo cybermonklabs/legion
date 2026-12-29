@@ -16,11 +16,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
@@ -31,6 +33,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
+
+	"github.com/sjawhar/envoy/internal/bus"
 )
 
 func answered(err error) <-chan error {
@@ -39,7 +43,7 @@ func answered(err error) <-chan error {
 	return answer
 }
 
-type publishOnly struct{}
+type publishOnly struct{ bustest.NoBatches }
 
 func (publishOnly) Request(subject string, _ contracts.Envelope, _ envoybustest.RequestOptions) <-chan error {
 	return answered(fmt.Errorf("test publisher serves no Request (to %q)", subject))
@@ -58,6 +62,15 @@ func (publishOnly) ConnectionChanged() <-chan struct{} { return nil }
 type deadlineWindow struct {
 	envoybustest.Sender
 	deadline func() time.Time
+}
+
+func (w deadlineWindow) PublishBatchAsync(ctx context.Context, items []contracts.Envelope) bus.BatchSends {
+	if w.passed() {
+		answer := make(chan bus.BatchOutcome, 1)
+		answer <- bus.BatchOutcome{Err: fmt.Errorf("test window: %w", envoybustest.ErrWindowDeadline)}
+		return bustest.FanOutBatch(len(items), answer)
+	}
+	return w.Sender.PublishBatchAsync(ctx, items)
 }
 
 func (w deadlineWindow) passed() bool {
@@ -87,6 +100,16 @@ func (w deadlineWindow) PublishStoredAsync(subject string, item contracts.Envelo
 	return w.Sender.PublishStoredAsync(subject, item, msgID)
 }
 
+func relayBatch(sends bus.BatchSends, act func(bus.BatchOutcome)) bus.BatchSends {
+	outcome := make(chan bus.BatchOutcome, 1)
+	go func() {
+		answered := <-sends.Outcome
+		act(answered)
+		outcome <- answered
+	}()
+	return bus.BatchSends{Answers: sends.Answers, Outcome: outcome}
+}
+
 var fixtureTime = time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
 
 var (
@@ -98,7 +121,9 @@ type unfenced struct{}
 
 func (unfenced) Deadline() time.Time { return openDeadline }
 
-type resumedPastTheDeadline struct{}
+func (unfenced) TakeID() uuid.UUID { return uuid.Nil }
+
+type resumedPastTheDeadline struct{ unfenced }
 
 func (resumedPastTheDeadline) Deadline() time.Time { return passedDeadline }
 
@@ -891,7 +916,7 @@ func TestRunRoutesAskReplyToAuthorEvenWhenIssueRoutedElsewhere(t *testing.T) {
 	if items[0].Topic != "notifications.dispatch.issue.T-1.comment.created" {
 		t.Fatalf("issue topic = %q", items[0].Topic)
 	}
-	if items[1].Topic != "notifications.role.legion-controller-x" {
+	if items[1].Topic != "notifications.role.CONTROLLER.legion-controller-x" {
 		t.Fatalf("issue route topic = %q, want the issue's own route", items[1].Topic)
 	}
 	if items[2].Topic != "notifications.agent.session-asker" {
@@ -998,7 +1023,7 @@ func TestRunRoutesHumanAnsweredReplyToRouteAndMessageAuthor(t *testing.T) {
 	items := publisher.all()
 	wantTopics := []string{
 		"notifications.dispatch.issue.T-1.message.answered",
-		"notifications.role.legion-controller-x",
+		"notifications.role.CONTROLLER.legion-controller-x",
 		"notifications.agent.session-writer",
 		"notifications.dispatch.issue.TT.T-1.message.answered",
 	}
@@ -1248,7 +1273,7 @@ func TestRunRoutesAskResolutionToTheAskerAndHumanResolutionToTheRoute(t *testing
 		{
 			name:            "human resolution",
 			actor:           model.Actor{Kind: "user", ID: "alice"},
-			wantTopics:      []string{"notifications.dispatch.issue.T-1.ask.resolved", "notifications.role.legion-controller-x", "notifications.agent.session-asker", "notifications.dispatch.issue.TT.T-1.ask.resolved"},
+			wantTopics:      []string{"notifications.dispatch.issue.T-1.ask.resolved", "notifications.role.CONTROLLER.legion-controller-x", "notifications.agent.session-asker", "notifications.dispatch.issue.TT.T-1.ask.resolved"},
 			wantRouteNotify: true,
 		},
 		{
@@ -1383,7 +1408,7 @@ func TestADeclineTellsEveryFollowingSessionInDispatchsOwnWords(t *testing.T) {
 	})
 	wantTopics := []string{
 		"notifications.dispatch.issue.T-1.ask.resolved",
-		"notifications.role.legion-controller-x",
+		"notifications.role.CONTROLLER.legion-controller-x",
 		"notifications.agent.session-asker",
 		"notifications.agent.session-replier",
 		"notifications.dispatch.issue.TT.T-1.ask.resolved",
@@ -1426,7 +1451,7 @@ func TestRunAddsBoundRoutePublication(t *testing.T) {
 	for _, tc := range []struct {
 		name, route, wantTopic string
 	}{
-		{"role", "role:legion-controller-x", "notifications.role.legion-controller-x"},
+		{"role", "role:legion-controller-x", "notifications.role.CONTROLLER.legion-controller-x"},
 		{"session", "session:5a660655-04ad-4ce0-8a9b-93dd03c412b7", "notifications.agent.5a660655-04ad-4ce0-8a9b-93dd03c412b7"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1557,7 +1582,7 @@ func TestRunPublishesEveryEventButRoutesOnlyNotifyingEvents(t *testing.T) {
 			issueTopic = append(issueTopic, item)
 		case "notifications.dispatch.issue.TT.T-1.message.created":
 			projectTopic = append(projectTopic, item)
-		case "notifications.role.legion-controller-x":
+		case "notifications.role.CONTROLLER.legion-controller-x":
 			roleRoute = append(roleRoute, item)
 		}
 	}
@@ -1699,7 +1724,7 @@ func TestRunRetriesEventWhenRequiredRoleRouteFails(t *testing.T) {
 		IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
 		Payload: model.Message{ID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7", IssueKey: new("T-1"), Body: "Retry role delivery"},
 	})
-	publisher := &recordingPublisher{failTopic: "notifications.role.legion-controller-x"}
+	publisher := &recordingPublisher{failTopic: "notifications.role.CONTROLLER.legion-controller-x"}
 	stop, retryNow := startRetryTest(t, outboxOn(database, publisher, broker))
 	defer stop()
 
@@ -1718,8 +1743,8 @@ func TestRunRetriesEventWhenRequiredRoleRouteFails(t *testing.T) {
 	if items[0].Topic != "notifications.dispatch.issue.T-1.message.created" {
 		t.Fatalf("issue topic = %q, want notifications.dispatch.issue.T-1.message.created", items[0].Topic)
 	}
-	if items[2].Topic != "notifications.role.legion-controller-x" {
-		t.Fatalf("retried route topic = %q, want notifications.role.legion-controller-x", items[2].Topic)
+	if items[2].Topic != "notifications.role.CONTROLLER.legion-controller-x" {
+		t.Fatalf("retried route topic = %q, want notifications.role.CONTROLLER.legion-controller-x", items[2].Topic)
 	}
 }
 
@@ -2006,6 +2031,28 @@ func TestRunSettlesAPriorityEventPublishedWithoutASend(t *testing.T) {
 func run(t *testing.T, database *store.Store, publisher Publisher, broker *events.Broker) func() {
 	t.Helper()
 	return runOn(t, outboxOn(database, publisher, broker))
+}
+
+func scanOn(t *testing.T, database *store.Store, outbox *Outbox) func() {
+	t.Helper()
+	holdRow(t, database, outbox.instance)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { outbox.scan(ctx, unfenced{}); close(done) }()
+	return func() {
+		cancel()
+		testwait.Receive(t, "the outbox's scan to return once its context ended", done)
+	}
+}
+
+type takenOverPublisher struct {
+	Publisher
+	takeOver func()
+}
+
+func (p takenOverPublisher) WindowUntil(deadline func() time.Time) envoybustest.Sender {
+	p.takeOver()
+	return p.Publisher.WindowUntil(deadline)
 }
 
 func outboxOn(database *store.Store, publisher Publisher, broker *events.Broker) *Outbox {
