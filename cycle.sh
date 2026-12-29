@@ -40,7 +40,7 @@ migrate() { local tree=$1 dir=packages/envoy/internal/dispatch/store/migrations 
     grep -qx "$f" $S/applied 2>/dev/null && continue; q z_kept_$N -f /work/tmp/$tree/$dir/$f > /dev/null && echo "$f" >> $S/applied && echo "NAMED migration $f of $tree is applied" || { echo "PROVES NOTHING: migration $f"; return 1; }; done; }
 current() { local now=$(tip $BRANCH); [ ${#now} != 40 ] || [ "$now" = "$H" ] || { echo "NAMED MOVED: $BRANCH stands at $now, so the round of $H ends"; exit 0; }; }
 stage() { local s=$1; case " $WANT " in *" $s "*) ;; *) return 0;; esac; [ -e $(mark $s) ] && return 0; current; echo "NAMED STAGE $s of $T starts $(date -u +%T)"; local was=$rc; rc=0; do_$s; local c=$?
-  [ $c = 0 ] && [ $rc = 0 ] || { down 2>/dev/null; echo "PROVES NOTHING: stage $s of $T ended $c, rc $rc $(date -u +%T)"; touch $(mark $s); [ $s = trees ] || [ $s = load ] && exit 0; rc=1; return 1; }
+  [ $c = 0 ] && [ $rc = 0 ] || { down 2>/dev/null; echo "PROVES NOTHING: stage $s of $T ended $c, rc $rc $(date -u +%T)"; touch $(mark $s); [ $s = trees ] || [ $s = equal ] || [ $s = load ] && exit 0; rc=1; return 1; }
   touch $(mark $s); echo "NAMED STAGE $s of $T is done $(date -u +%T)"; rc=$was; }
 R=Z_REPLAY=$RP
 do_trees() { true; }
@@ -59,6 +59,10 @@ queries() { local name=$1; shift; run $name base TestTesterReplayBuild Z_DB=z_ke
 REACH=1; SHORT=; [ $N != Rs ] || { REACH=0.02; SHORT=1; }
 counted() { local d=$O/count-$N-f$F c; mkdir -p $d; ln -sf $RP $d/r.json; ln -sf $O/planted-$N-f$F.json $d/s.json; ln -sf $O/planted-$N-f$F.json.owed $d/s.json.owed; DSN="$(dsn)" REACH_SCALE=$REACH python3 $L/countback4.py $d $1 2>&1 | tr ';' '\n' | say $T-counted; c=${PIPESTATUS[0]}; [ $c = 0 ] || { [ $c = 3 ] && [ $N = Rs ]; }; }  # the small database may be short of texts, the measured one may not
 exactly() { serve exact exact 18204 $R || return 1; rm -f $O/$T-exact-$1.jsonl; TOGETHER=4 TURNS=1 python3 $L/replay.py time $RP $O/$T-exact-$1.jsonl exact=18204 > $O/$T-exact-$1.txt 2>&1; local c=$?; down; [ $c = 0 ] || tail -3 $O/$T-exact-$1.txt | say $T-exact-$1; return $c; }
+do_equal() { serve exact exact 18204 || return 1; rm -f $O/$T-equal.jsonl; AT="early,middle,recent,8 minutes" QUERIES=2 python3 $L/turns3.py same $O/places-$N.json $O/$T-equal.jsonl exact=18204 > $O/$T-equal.txt 2>&1; local c=$?; down; [ $c = 0 ] || { tail -3 $O/$T-equal.txt | say $T-equal; return 1; }
+  python3 $L/equal.py $L/old-pairs.json $O/$T-equal.jsonl 2>&1 | say $T-equal; [ ${PIPESTATUS[0]} = 0 ] || return 1
+  q z_kept_$N -c 'create table if not exists corpus.thread_was (id uuid primary key, issue_key text)' -c 'create table if not exists corpus.touched (tab text, id text, primary key (tab, id))' > /dev/null && q z_kept_$N -c "\\copy corpus.touched from '$L/old-touched.tsv'" > /dev/null || return 1
+  psql "$(dsn)" -XAtq -F ' ' -f $L/tables.sql > $O/tables-$N-built.txt || return 1; python3 $L/sametables.py <(grep ' built ' $L/old-tables.txt) <(grep ' built ' $O/tables-$N-built.txt) 2>&1 | say $T-equal; [ ${PIPESTATUS[0]} = 0 ]; }  # a rebuilt database is the old one, before anything is added to it
 do_load() { local try c; plans; export Z_RAISE=$O/raise-$N-f$F.json; [ $F != 0 ] || { echo "PROVES NOTHING: this kit measures a numbered fixture alone"; return 1; }
   if [ "$(cat $S/fixture 2>/dev/null)" != "$F" ]; then echo "NAMED FIXTURE $F of $N begins $(date -u +%T): what was measured before it is of another epoch"
     serve rank rank 18203 Z_NO_QUERIES=1 || return 1; python3 $L/fixture.py "$(dsn)" 18203 $SCALE 2>&1 | say $T-fixture; c=${PIPESTATUS[0]}; down; [ $c = 0 ] || return 1
@@ -109,9 +113,10 @@ do_hand() { plans
   q z_kept_$N -F ' ' -c "select 'NAMED COMPARED $N', kind, model, count(*), count(distinct project_key), min(embedded_at), max(embedded_at) from public.embeddings where kind in ('ask_part', 'issue', 'message_block') and embedding is not null and embedded_at <= clock_timestamp() group by 2, 3 order by 2" -c "select 'NAMED KEYWORD TEXTS $N', kind, count(*) from public.search_text_versions group by 2 order by 2"
   echo "NAMED HANDED $T: $(cd $O && ls plans-*.tar *-records.tsv *-steps.jsonl 2>/dev/null | xargs sha256sum | awk '{print $2"="$1}' | paste -sd' ')"; }  # prints what a round left on the disk and changes nothing
 do_base() { local t0=$SECONDS f; psql "$(dsn)" -XAtq -F ' ' -f $L/tables.sql > $O/tables-$N.txt 2> $O/tables-$N.err || { head -c 600 $O/tables-$N.err; echo 'PROVES NOTHING: the tables could not be hashed'; return 1; }
-  emit $O/tables-$N.txt; for f in replay-$N.json replay-$N-f$F.json planted-$N-f$F.json places-$N.json; do [ -s $O/$f ] && emit $O/$f; done
+  psql "$(dsn)" -XAtq -F $'\t' -v ON_ERROR_STOP=1 -f $L/touched.sql > $O/touched-$N.tsv || return 1; echo "NAMED BASE $N: $(wc -l < $O/touched-$N.tsv) rows of the generator were changed by the tester's scripts"
+  emit $O/tables-$N.txt $O/touched-$N.tsv; for f in replay-$N.json replay-$N-f$F.json planted-$N-f$F.json places-$N.json; do [ -s $O/$f ] && emit $O/$f; done
   echo "NAMED BASE $N: $(wc -l < $O/tables-$N.txt) tables, $(awk '{s+=$2} END {print s}' $O/tables-$N.txt) rows, hash of all $(sha256sum $O/tables-$N.txt | cut -c1-16), $((SECONDS - t0)) s; the queries of the answers are printed"; }  # what a rebuilt database is compared with; it changes nothing
 ready || { echo "PROVES NOTHING: the round of $T could not start"; for s in $WANT; do touch $(mark $s); done; exit 0; }
 CAND=rank; CPORT=18203; [ -z "$P" ] || { CAND=par; CPORT=18202; }  # the candidate is the parallel form while its branch stands apart
-for s in load five eight one same matrix lanes slow hand base; do stage $s; done
+for s in equal load five eight one same matrix lanes slow hand base; do stage $s; done
 echo "NAMED ROUND $T is over $(date -u +%T)"; exit 0

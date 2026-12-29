@@ -1,7 +1,7 @@
 """sametables.py <old.txt> <new.txt>: the tables of two databases of one generator and seed, each line of tables.sql against its other: rows, whole rows, and by name the columns that differ."""
 import sys
 def held(p): return {(l[0], l[1]): (int(l[2]), l[3], dict(x.rsplit('=', 1) for x in l[4:])) for l in (l.split() for l in open(p)) if len(l) > 4}
-old, new = map(held, sys.argv[1:3]); own = ('corpus.adds', 'corpus.branches', 'corpus.spans', 'corpus.fixture'); bad = same = 0
+old, new = map(held, sys.argv[1:3]); own = ('corpus.touched', 'corpus.adds', 'corpus.branches', 'corpus.spans', 'corpus.fixture'); bad = same = 0
 for key in sorted(set(old) | set(new)):
     if key[0] in own: continue
     a, b = old.get(key), new.get(key)
