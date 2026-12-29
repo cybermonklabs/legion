@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 type laneStateBatch struct {
@@ -406,35 +407,175 @@ func TestALaneBatchTimesEachEventOnceAlsoWhenItStops(t *testing.T) {
 	})
 }
 
-func TestATaskWakeGoesAloneAsItsOwnEnvelope(t *testing.T) {
+func laneStateWakes(count int) ([]contracts.Envelope, *chain) {
+	wakes, dests := make([]contracts.Envelope, count), make([]destination, count)
+	for index := range wakes {
+		wakes[index] = contracts.Envelope{
+			EventID: fmt.Sprintf("T-1-%d", index), SourceEventID: fmt.Sprint(index + 1),
+			DedupeKey: fmt.Sprintf("T-1-%d:dependency:T-9", index),
+			Topic:     contracts.LegacyDispatchIssueSubject("T-9", report.TaskDependencyChangedEvent),
+			Payload:   fmt.Sprintf(`{"id":%d,"issue_key":"T-9"}`, index+1),
+		}
+		dests[index] = destination{subject: wakes[index].Topic, id: "T-9", envelope: &wakes[index]}
+	}
+	return wakes, laneStateChainOf("T-1", dests...)
+}
+
+func TestATaskWakeGoesOutAsItsOwnEnvelope(t *testing.T) {
+	refused := fmt.Errorf("%w: past the max payload", bus.ErrRefused)
+	for _, row := range []struct {
+		name string
+		send func(t *testing.T, sender *laneStateSender, want []contracts.Envelope)
+	}{
+		{"in a run", func(t *testing.T, sender *laneStateSender, want []contracts.Envelope) {
+			batch := <-sender.batches
+			if len(sender.plain) != 0 || !reflect.DeepEqual(batch.items, want) {
+				t.Fatalf("the pass sent %+v in a batch and %+v alone, want %+v in the batch", batch.items, sender.plain, want)
+			}
+			batch.answer <- bus.BatchOutcome{Sent: len(want), Stored: len(want)}
+		}},
+		{"alone", func(t *testing.T, sender *laneStateSender, want []contracts.Envelope) {
+			for index := range want {
+				synctest.Wait()
+				if len(sender.batches) != 0 || len(sender.plain) != index+1 || !reflect.DeepEqual(sender.plain[index], want[index]) {
+					t.Fatalf("send %d: the pass opened %d batches and sent %+v, want no batch and %+v last", index, len(sender.batches), sender.plain, want[index])
+				}
+				var answer error
+				if index == 0 && len(want) == 4 {
+					answer = refused
+				}
+				sender.give(sender.singles[index], answer)
+			}
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				wakes, c := laneStateWakes(3)
+				rig := newTimedRig(clocktest.New(time.Date(2026, 12, 18, 9, 0, 0, 0, time.UTC)))
+				sender := &laneStateSender{batches: make(chan laneStateBatch, 1)}
+				want := []contracts.Envelope{standInEnvelope(wakes[0]), wakes[1], wakes[2]}
+				if row.name == "alone" {
+					rig.deps.LaneWindow = 1
+					want = append([]contracts.Envelope{wakes[0]}, want...)
+				} else {
+					sender.itemRefusals = []error{refused, nil, nil}
+				}
+				done := runChains(rig.deps, sender, []*chain{c})
+				row.send(t, sender, want)
+				<-done
+				for kind, count := range map[string]float64{sendTaskDependency: 3, sendOwnerTopic: 0, sendSession: 0} {
+					if got, _, _ := sendSeries(t, rig.registry, kind, "1"); got != count {
+						t.Errorf("%v sends are timed as %s, want %v", got, kind, count)
+					}
+				}
+			})
+		})
+	}
+}
+
+// A wake waits for the topic send of the event before it. The wakes whose topic sends are in go as a
+// run, and the rest of a run that stopped goes again one at a time, none past an unanswered one.
+func TestARunOfWakesHoldsOnlyThoseWhoseTopicSendsAreIn(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		wakes := make([]contracts.Envelope, 3)
-		dests := make([]destination, len(wakes))
-		for index := range wakes {
-			wakes[index] = contracts.Envelope{
-				EventID: fmt.Sprintf("T-1-%d", index), SourceEventID: fmt.Sprint(index + 1),
-				DedupeKey: fmt.Sprintf("T-1-%d:dependency:T-9", index),
-				Topic:     contracts.LegacyDispatchIssueSubject("T-9", report.TaskDependencyChangedEvent),
-				Payload:   fmt.Sprintf(`{"id":%d,"issue_key":"T-9"}`, index+1),
-			}
-			dests[index] = destination{subject: wakes[index].Topic, id: "T-9", envelope: &wakes[index]}
+		topics := laneStateChainOf("T-1", slices.Repeat([]destination{{subject: laneStateTopic("T-1")}}, 8)...)
+		_, wakes := laneStateWakes(8)
+		for index, send := range wakes.sends[1:] {
+			send.after = topics.sends[index]
 		}
-		sender := &laneStateSender{batches: make(chan laneStateBatch, 1)}
-		done := runChains(Deps{}, sender, []*chain{laneStateChainOf("T-1", dests...)})
-		want := []contracts.Envelope{wakes[0], standInEnvelope(wakes[0]), wakes[1], wakes[2]}
-		for index := range want {
+		sender := &laneStateSender{batches: make(chan laneStateBatch, 2)}
+		done := runChains(Deps{}, sender, []*chain{topics, wakes})
+		var sent []string
+		alone := func(after string, more ...string) {
+			t.Helper()
 			synctest.Wait()
-			if len(sender.batches) != 0 || len(sender.plain) != index+1 || !reflect.DeepEqual(sender.plain[index], want[index]) {
-				t.Fatalf("send %d: the pass opened %d batches and sent %+v, want no batch and %+v last", index, len(sender.batches), sender.plain, want[index])
+			sent = append(sent, more...)
+			var got []string
+			for _, item := range sender.plain {
+				kind := "topic "
+				if item.Topic == wakes.sends[0].dest.subject {
+					kind = "wake "
+				}
+				got = append(got, kind+item.SourceEventID)
 			}
-			var answer error
-			if index == 0 {
-				answer = fmt.Errorf("%w: past the max payload", bus.ErrRefused)
+			if !slices.Equal(got, sent) {
+				t.Fatalf("after %s the sends made alone are %q, want %q", after, got, sent)
 			}
-			sender.give(sender.singles[index], answer)
 		}
+		answer := func(index int) { sender.give(sender.single(t, index), nil) }
+
+		alone("the pass's start", "wake 1")
+		topicRun := <-sender.batches
+		sender.cover(topicRun, 5)
+		alone("five topic answers")
+		answer(0)
+		alone("the first wake's answer")
+		if len(sender.batches) != 1 {
+			t.Fatalf("with five topic sends in, the wakes behind them opened %d batches, want one", len(sender.batches))
+		}
+		wakeRun := <-sender.batches
+		if len(topicRun.items) != 8 || len(wakeRun.items) != 5 || wakeRun.items[0].SourceEventID != "2" {
+			t.Fatalf("the topic's run holds %d sends and the wakes' %+v, want 8 and wakes 2 to 6", len(topicRun.items), wakeRun.items)
+		}
+		topicRun.answer <- bus.BatchOutcome{Sent: 8, Stored: 5, Err: bus.ErrBatchStopped}
+		alone("the topic run's stop", "topic 6")
+		wakeRun.answer <- bus.BatchOutcome{Sent: 5, Stored: 1, Err: bus.ErrBatchStopped}
+		alone("the wakes' stop", "wake 3")
+		answer(2)
+		alone("wake 3's answer", "wake 4")
+		answer(3)
+		alone("wake 4's answer", "wake 5")
+		answer(4)
+		alone("wake 5's answer", "wake 6")
+		answer(5)
+		alone("wake 6's answer, with topic 6 still open")
+		answer(1)
+		alone("topic 6's answer", "topic 7", "wake 7")
+		answer(7)
+		alone("wake 7's answer, with topic 7 still open")
+		answer(6)
+		alone("topic 7's answer", "topic 8", "wake 8")
+		answer(8)
+		answer(9)
 		<-done
+		if len(sender.batches) != 0 {
+			t.Fatalf("the rest of the stopped runs opened %d more batches, want none", len(sender.batches))
+		}
 	})
+}
+
+func TestALaneRunEndsBeforeASendThatGoesAlone(t *testing.T) {
+	t.Parallel()
+	reader := contracts.LegacyAgentSubject("lane-reader")
+	otherForm, err := native.DispatchAgentSubject("TT", "lane-reader")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []struct {
+		name string
+		make func(send *chainSend)
+		want int
+	}{
+		{"a plain copy", func(*chainSend) {}, 6},
+		{"a copy whose topic send is in", func(send *chainSend) { send.after = &chainSend{state: reached} }, 6},
+		{"a copy whose topic send was refused for good", func(send *chainSend) { send.after = &chainSend{state: refused} }, 6},
+		{"a copy whose topic send has no answer", func(send *chainSend) { send.after = &chainSend{} }, 3},
+		{"a copy of an event that may have been sent", func(send *chainSend) { send.event.mayBeSent = true }, 3},
+		{"a role forward to the same session", func(send *chainSend) {
+			send.dest = destination{subject: contracts.RoleTopicPrefix + "reviewer", role: "reviewer", forward: &roleForward{holder: "lane-reader"}}
+		}, 3},
+		{"a delivery intent", func(send *chainSend) { send.dest.intent = &model.DeliveryIntent{} }, 3},
+		{"a copy decided behind a mention", func(send *chainSend) { send.dest.postIntentComment = "comment" }, 3},
+		{"a copy on another form of the session's name", func(send *chainSend) { send.dest.subject = otherForm }, 3},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			c := laneStateChainOf("T-1", slices.Repeat([]destination{{subject: reader}}, 6)...)
+			row.make(c.sends[3])
+			if got := len(laneRun(c, 200)); got != row.want {
+				t.Fatalf("the run holds %d sends with %s in the 4th place, want %d", got, row.name, row.want)
+			}
+		})
+	}
 }
 
 func TestALaneBatchSettlesItsOwnerWithoutWaitingForAnotherOwner(t *testing.T) {

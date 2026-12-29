@@ -36,7 +36,7 @@ func (p *priorSends) note(events []*batchEvent) {
 	defer p.mu.Unlock()
 	for _, event := range events {
 		for _, send := range event.sends {
-			if ownerTopicSend(send.dest) && send.sent() {
+			if send.sent() {
 				p.unmarked[event.event.ID] = struct{}{}
 			}
 		}

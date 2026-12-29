@@ -6,8 +6,8 @@ package outbox
 // family neither reached nor refused for good (below), or an earlier event whose list is incomplete
 // may still owe that key (below), in which case the event is held back from it (batchEvent.held).
 // Every destination key of every owner is a chain of its own, and a chain's sends reach their
-// destination in order (sendChains): one at a time, but for a run of the owner's topic family, which
-// goes as one fast batch the stream stores in order and never past a missing message - the listener
+// destination in order (sendChains): one at a time, but for a run of plain publishes, which goes as
+// one fast batch the stream stores in order and never past a missing message - the listener
 // sends of its intents one at a time too, while up to chainRelayWindow of those intents relay side by
 // side, each one's work before and after its send overlapping the sends beside it - so the order
 // holds per (owner, destination key): event N+1 of an owner reaches a destination only after every
