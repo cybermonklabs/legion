@@ -139,6 +139,16 @@ const (
 	callerReportDaemon = CallerReportDaemon
 	//go:fix inline
 	callerNamedSession = CallerNamedSession
+	//go:fix inline
+	callerIssuePlan = CallerIssuePlan
+	//go:fix inline
+	callerTaskExecutionDaemon = CallerTaskExecutionDaemon
+	//go:fix inline
+	callerTaskRelease = CallerTaskRelease
+	//go:fix inline
+	callerWorkflowWaitSession = CallerWorkflowWaitSession
+	//go:fix inline
+	callerIssueCloser = CallerIssueCloser
 
 	//go:fix inline
 	scopeProject = ScopeProject

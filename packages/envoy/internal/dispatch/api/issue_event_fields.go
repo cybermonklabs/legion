@@ -80,7 +80,18 @@ func buildIssueWriteEventPayload(ctx context.Context, tx pgx.Tx, before, after m
 	if err != nil {
 		return model.IssueEventPayload{}, err
 	}
-	return newIssueEventPayload(ctx, tx, after, edges, changed)
+	payload, err := newIssueEventPayload(ctx, tx, after, edges, changed)
+	if err != nil {
+		return model.IssueEventPayload{}, err
+	}
+	wasLabeled, isLabeled := carriesLegion(before.Labels), carriesLegion(after.Labels)
+	switch {
+	case wasLabeled && !isLabeled:
+		payload.LegionLabelChange = "removed"
+	case !wasLabeled && isLabeled:
+		payload.LegionLabelChange = "added"
+	}
+	return payload, nil
 }
 
 func (s *server) queueIssueChangeEvent(ledger *docs.Ledger, kind string, actor model.Actor, payload model.IssueEventPayload, logins *events.Logins) (*model.Event, error) {

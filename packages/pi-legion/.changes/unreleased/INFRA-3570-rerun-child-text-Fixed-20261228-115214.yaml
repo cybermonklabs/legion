@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  The `legion` tool's text for `rerun_child` says what the daemon does: the child restarts in the
+  architect's tree as a new generation, with its newest plan or default steps, whether or not its
+  work merged, and Legion reads no merge to decide it. It no longer says that a merged child
+  starts a next change, that a person can confirm that a child's work never merged, or that
+  Legion waits for a merge read.
+time: 2026-12-28T11:52:14Z
+custom:
+    Issue: INFRA-3570
