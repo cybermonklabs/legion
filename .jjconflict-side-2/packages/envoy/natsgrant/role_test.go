@@ -56,8 +56,7 @@ func TestARoleDispatchIsBoundToItsMachineID(t *testing.T) {
 }
 
 func TestOnlyACallersOwnGrantPublishesItsSend(t *testing.T) {
-	kinds := map[string]string{"RoleSession": "session", "RoleDispatch": "dispatch", "WithinProjects": "daemon"}
-	daemons := []string{"priv"}
+	kinds := map[string]string{"RoleSession": "session", "RoleDispatch": "dispatch"}
 	callers := map[string]bool{}
 	for name, grant := range grantTable(t) {
 		for _, entry := range grant.Publish {
@@ -66,18 +65,11 @@ func TestOnlyACallersOwnGrantPublishesItsSend(t *testing.T) {
 			}
 			builder, caller, _ := strings.Cut(strings.TrimSuffix(name, ")"), "(")
 			require.Contains(t, kinds, builder, "%s publishes a role send by %q", name, entry)
-			own := []string{strings.ReplaceAll(caller, ", ", ".")}
-			if builder == "WithinProjects" {
-				require.True(t, strings.HasPrefix(caller, "Daemon(), "), "%s publishes a role send by %q", name, entry)
-				own = daemons
-			}
-			require.Contains(t, own, strings.TrimPrefix(entry, "envoy.roles.v1.send."+kinds[builder]+"."), name)
+			require.Equal(t, "envoy.roles.v1.send."+kinds[builder]+"."+strings.ReplaceAll(caller, ", ", "."), entry, name)
 			callers[builder] = true
 		}
 	}
-	for _, builder := range []string{"RoleSession", "RoleDispatch"} {
-		require.True(t, callers[builder], "%s publishes its own send", builder)
-	}
+	require.Len(t, callers, len(kinds), "each caller kind of the table publishes its own send")
 }
 
 func TestOnlyRolePassListenerTakesTheHandOverAndOnlyInItsQueue(t *testing.T) {

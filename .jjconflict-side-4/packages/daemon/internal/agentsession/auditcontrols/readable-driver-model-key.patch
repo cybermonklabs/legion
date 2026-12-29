@@ -1,0 +1,9 @@
+--- a/packages/daemon/internal/agentsession/e2e/testdata/credential-fixtures.json
++++ b/packages/daemon/internal/agentsession/e2e/testdata/credential-fixtures.json
+@@ -3,5 +3,5 @@
+   "executor-boot-token": 384,
+   "driver-dsn": 384,
+   "driver-gateway-token": 384,
+-  "driver-model-key": 384
++  "driver-model-key": 420
+ }
