@@ -207,6 +207,7 @@ type planner struct {
 	settled        map[string]bool
 	edited         []string
 	documented     []documentRows
+	rewritten      []string
 }
 
 func (p *planner) plan() (*agentwire.PlanProposal, error) {
@@ -429,7 +430,7 @@ func (p *planner) summary() string {
 		}
 		_ = json.Unmarshal(change.Arguments, &arguments)
 		switch {
-		case change.Tool == "dispatch_suggest" || change.Tool == "dispatch_artifact":
+		case documentTools[change.Tool]:
 		case change.Tool == "dispatch_comment":
 			commented[arguments.Issue] = true
 		case change.Tool == "dispatch_send_to_agent":

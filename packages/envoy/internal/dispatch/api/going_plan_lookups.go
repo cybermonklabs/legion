@@ -49,7 +49,7 @@ func (s *server) goingPlanReader(ctx context.Context, q queryer, person model.Ac
 	b := &planBackend{server: s, q: q, viewer: viewer, visibility: access.VisibilityArgument(viewer),
 		writer: issueWriter{actor: person, credential: credential}, issues: make(map[string]model.Issue)}
 	b.lookups = goingplan.Lookups{Person: goingplan.Holder{Kind: person.Kind, ID: person.ID}, SessionID: credential.Session,
-		Read: b.read, Document: b.documentIDs, Words: b.words, Suggestion: b.suggestion}
+		Read: b.read, Document: b.documentIDs, Words: b.words, Suggestion: b.suggestion, Rewrite: b.rewrite}
 	return b, nil
 }
 
@@ -286,8 +286,9 @@ func (b *planBackend) document(ctx context.Context, issueRef, artifactRef string
 }
 
 type goingDocumentBase struct {
-	Token   string `json:"token"`
-	Version int    `json:"version"`
+	Token    string                    `json:"token"`
+	Version  int                       `json:"version"`
+	Approved *goingplan.VoidedApproval `json:"approved,omitempty"`
 }
 
 func (b *planBackend) observeDocument(ctx context.Context, change agentwire.PlanChange) (goingplan.Observation, error) {
@@ -316,7 +317,10 @@ func (b *planBackend) observeDocument(ctx context.Context, change agentwire.Plan
 	if base.Version == 0 {
 		return shown, goingplan.Refusal{Reason: "the document has no version to review", Plain: artifact.Name + " has no text yet, so I have nothing to change in it."}
 	}
-	if edits := blockEditsArguments(change.Arguments); change.Tool == "dispatch_suggest" && len(edits) != 0 {
+	if edits := blockEditsArguments(change.Arguments); len(edits) != 0 {
+		if change.Tool == "dispatch_doc_edit" {
+			return b.observeRewrite(ctx, issue, artifact, base, edits, args.Summary)
+		}
 		return b.observeBlockEdits(ctx, issue, artifact, base, edits, args.Body)
 	}
 	var before, after string

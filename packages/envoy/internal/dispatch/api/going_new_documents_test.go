@@ -16,10 +16,10 @@ func TestTheBarTakesOnlyAnUploadThatMadeANewDocument(t *testing.T) {
 	issue := "FERRY-1"
 	ctx := context.WithValue(t.Context(), goingMutationKey{}, &goingRouteMutation{post: "dispatch_artifact", item: issue})
 	target := artifactTarget{IssueKey: &issue}
-	if made, err := goingMadeDocument(ctx, true, "doc", target); err != nil || made == nil {
+	if made, err := goingMadeDocument(ctx, nil, true, "doc", target, model.Artifact{}, nil); err != nil || made == nil {
 		t.Fatalf("the upload of a new document was refused: %v", err)
 	}
-	if _, err := goingMadeDocument(ctx, false, "doc", target); !errors.Is(err, errGoingMutation) {
+	if _, err := goingMadeDocument(ctx, nil, false, "doc", target, model.Artifact{}, nil); !errors.Is(err, errGoingMutation) {
 		t.Fatalf("an upload that wrote a new version of another document of that name was taken: %v", err)
 	}
 }

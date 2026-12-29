@@ -768,7 +768,7 @@ func (s *server) storeArtifact(
 		}
 	}
 	artifact, created, converted := destination.artifact, destination.created, destination.converted
-	made, err := goingMadeDocument(r.Context(), created, kind, target)
+	made, err := goingMadeDocument(r.Context(), tx, created, kind, target, artifact, input.precondition)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

@@ -2,6 +2,7 @@ package goingplan
 
 import (
 	"encoding/json"
+	"reflect"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
@@ -56,5 +57,34 @@ func TestOnlyAnotherWritersChangeSendsARowBack(t *testing.T) {
 	row := Row{Number: 1, Class: goingtools.Field, Observation: seen(`{"status":"todo"}`, nil)}
 	if SameSinceShown(row, seen(`{"status":"in_progress"}`, nil), Plan{Number: 2}, []Landing{wrote("DEMO-1", "status", `"in_progress"`)}) {
 		t.Error("a write of an earlier plan, which the person saw, passed as this plan's own")
+	}
+}
+
+func TestADirectEditFollowsTheSuggestionsOfItsPlanAndKeepsTheApprovalItSaw(t *testing.T) {
+	t.Parallel()
+	const approved = `{"token":"t0","version":3,"approved":{"by":"alice@d.example","version":3}}`
+	suggested := func(found, left string) Landing {
+		return Landing{Plan: 1, Row: 0, Effect: &Effect{Kind: "suggestion", Artifact: "doc-1",
+			Before: map[string]json.RawMessage{"document": json.RawMessage(found)}, After: map[string]json.RawMessage{"document": json.RawMessage(left)}}}
+	}
+	row := Row{Number: 1, Class: goingtools.DocumentEdit, Observation: Observation{Item: "doc-1", Before: json.RawMessage(approved)}}
+	for _, tc := range []struct {
+		name    string
+		earlier []Landing
+		want    string
+	}{
+		{"the plan's suggestion moved the document", []Landing{suggested(`{"token":"t0","version":3}`, `{"token":"t1","version":4}`)},
+			`{"approved":{"by":"alice@d.example","version":3},"token":"t1","version":4}`},
+		{"the suggestion found what someone else wrote", []Landing{suggested(`{"token":"tx","version":3}`, `{"token":"t1","version":4}`)}, approved},
+		{"nothing landed", nil, approved},
+	} {
+		var got, want any
+		if err := json.Unmarshal(DocumentBaseSince(row, Plan{Number: 1}, tc.earlier), &got); err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		_ = json.Unmarshal([]byte(tc.want), &want)
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: base = %v, want %v", tc.name, got, want)
+		}
 	}
 }

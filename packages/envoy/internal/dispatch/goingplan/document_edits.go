@@ -3,8 +3,11 @@ package goingplan
 import (
 	"context"
 	"encoding/json"
+	"net/url"
+	"strings"
 
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 )
 
 // BlockEdit is one block of a suggestion row's edits: the block's id, its Markdown as the plan
@@ -27,16 +30,28 @@ type Suggestion struct {
 // document, its summary, and each edited block with its Markdown as it stands and after. Project
 // is the key of the project that holds the document, set only when no issue holds it.
 type BlockEditsAfter struct {
-	Title   string      `json:"title"`
-	Summary string      `json:"summary"`
-	Edits   []BlockEdit `json:"edits"`
-	Project string      `json:"project,omitempty"`
+	Title         string          `json:"title"`
+	Summary       string          `json:"summary"`
+	Edits         []BlockEdit     `json:"edits"`
+	Project       string          `json:"project,omitempty"`
+	VoidsApproval *VoidedApproval `json:"voids_approval,omitempty"`
 }
 
-func blockEditsProblem(args map[string]any) error {
-	for _, name := range []string{"quote", "replace_with", "occurrence"} {
+// VoidedApproval is the approval of a document that a direct edit of it ends: who gave it, and
+// the version it names.
+type VoidedApproval struct {
+	By      string `json:"by"`
+	Version int    `json:"version"`
+}
+
+func blockEditsProblem(tool string, args map[string]any) error {
+	what, others := "a suggestion", []string{"quote", "replace_with", "occurrence"}
+	if tool == "dispatch_doc_edit" {
+		what, others = "a direct edit", []string{"ops", "precondition"}
+	}
+	for _, name := range others {
 		if _, named := args[name]; named {
-			return refusal("a suggestion of block edits takes no %s", name)
+			return refusal("%s of block edits takes no %s", what, name)
 		}
 	}
 	edits, _ := args["edits"].([]any)
@@ -82,6 +97,55 @@ func blockEditsHeld(change agentwire.PlanChange, shown Observation) error {
 		}
 	}
 	return nil
+}
+
+// Rewrite is the write of a direct edit of a run of blocks: the document's name and the issue
+// or project that holds it, the whole text after the edit, and the token of the text it was read
+// on. Before and After are the run's Markdown, and Previous and Next the blocks beside it, empty
+// at either end of the document; Undo finds the run again by them.
+type Rewrite struct {
+	Name     string
+	Issue    string
+	Project  string
+	Markdown string
+	Token    string
+	Before   string
+	After    string
+	Previous string
+	Next     string
+}
+
+func rewriteCall(ctx context.Context, lookups Lookups, tool goingtools.Tool, artifact string, args map[string]any) (Call, error) {
+	raw, err := json.Marshal(args)
+	if err != nil {
+		return Call{}, err
+	}
+	edits, edited := blockEditsOf(raw)
+	if !edited || lookups.Rewrite == nil {
+		return Call{}, refusal("a plan lookup cannot read the document's blocks")
+	}
+	rewrite, err := lookups.Rewrite(ctx, artifact, edits)
+	if err != nil {
+		return Call{}, err
+	}
+	owner, value := "issue", rewrite.Issue
+	if value == "" {
+		owner, value = "project", rewrite.Project
+	}
+	body := pickFields(args, "summary")
+	body["name"], body["content"] = rewrite.Name, rewrite.Markdown
+	body["precondition"] = map[string]string{"document": rewrite.Token}
+	payload, err := json.Marshal(body)
+	if err != nil {
+		return Call{}, err
+	}
+	for _, route := range tool.Routes {
+		if route.Path["key"] == owner && value != "" {
+			path := strings.ReplaceAll(route.Pattern, "{key}", url.PathEscape(value))
+			return Call{Method: route.Method, Path: path, Body: payload, Rewrite: &rewrite}, nil
+		}
+	}
+	return Call{}, refusal("%q has no installed route for this document", tool.Spec.Name)
 }
 
 func suggestionAnchor(ctx context.Context, lookups Lookups, artifact string, args map[string]any) (anchor, suggestion map[string]any, err error) {

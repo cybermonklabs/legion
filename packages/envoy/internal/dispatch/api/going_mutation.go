@@ -34,6 +34,8 @@ type goingRouteMutation struct {
 	target        string
 	deletes       string
 	madeDocument  *goingplan.Effect
+	rewrite       *goingplan.Rewrite
+	restores      *goingplan.Effect
 }
 
 func goingMutation(ctx context.Context) *goingRouteMutation {

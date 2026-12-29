@@ -110,3 +110,40 @@ func TestBlockEditsThatNoSuggestionMakesExactlyAreRefused(t *testing.T) {
 		t.Fatalf("a refused suggestion changed the document: %q", got)
 	}
 }
+
+func TestBlockRewritesGiveTheTextAfterAndTheRunToFindAgain(t *testing.T) {
+	t.Parallel()
+	service, artifactID, ids := blockSuggestionService(t)
+	for _, test := range []struct {
+		name                                string
+		first                               int
+		afters                              []string
+		want, before, after, previous, next string
+	}{
+		{"one block", 1, []string{"Exports keep 30 days."}, strings.Replace(blockSuggestionDocument, "7 days", "30 days", 1),
+			"Exports keep 7 days.", "Exports keep 30 days.", "# Export service", "## Limits"},
+		{"two blocks, one taken out", 9, []string{"Ship on Monday.", ""}, strings.Replace(blockSuggestionDocument, "Ship on Friday.\n\nTell support first.\n", "Ship on Monday.\n", 1),
+			"Ship on Friday.\n\nTell support first.", "Ship on Monday.", "## Rollout", ""},
+		{"a block taken out", 9, []string{""}, strings.Replace(blockSuggestionDocument, "Ship on Friday.\n\n", "", 1),
+			"Ship on Friday.", "", "## Rollout", "Tell support first."},
+		{"the first block", 0, []string{"# Export service, version 2"}, strings.Replace(blockSuggestionDocument, "# Export service\n", "# Export service, version 2\n", 1),
+			"# Export service", "# Export service, version 2", "", "Exports keep 7 days."},
+	} {
+		t.Run(strings.ReplaceAll(test.name, " ", "_"), func(t *testing.T) {
+			rewrite, err := service.RewriteBlocks(context.Background(), artifactID, blockEdits(ids, test.first, test.afters...))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if rewrite.Markdown != test.want || rewrite.Before != test.before || rewrite.After != test.after ||
+				rewrite.Previous != test.previous || rewrite.Next != test.next || rewrite.Token == "" {
+				t.Fatalf("got %+v", rewrite)
+			}
+		})
+	}
+	if _, err := service.RewriteBlocks(context.Background(), artifactID, []BlockEdit{{Block: ids[1], After: "x"}, {Block: ids[3], After: "y"}}); err == nil {
+		t.Fatal("a rewrite of blocks that are not adjacent was not refused")
+	}
+	if got := documentText(t, service, artifactID); got != blockSuggestionDocument {
+		t.Fatalf("a rewrite changed the document: %q", got)
+	}
+}

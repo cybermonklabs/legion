@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 
@@ -39,19 +40,48 @@ func SameBefore(a, b Observation) bool {
 // DocumentBaseSince is the document a row of class DocumentEdit must find when it runs: the
 // document its person approved, moved on by each write of an earlier row of plan to the same
 // document that started from it. An earlier write records the document it found in its effect's
-// Before and the document it left in its After, both under "document".
+// Before and the document it left in its After, both under "document". The write started from the
+// row's document when each value it found is the row's, and what it left replaces those values; a
+// value it did not record, such as the approval the person saw, stays as the row has it.
 func DocumentBaseSince(row Row, plan Plan, landings []Landing) json.RawMessage {
-	base := row.Before
+	var base map[string]json.RawMessage
+	if err := json.Unmarshal(row.Before, &base); err != nil || base == nil {
+		return row.Before
+	}
+	moved := false
 	for _, landing := range landings {
 		effect := landing.Effect
 		if landing.Plan != plan.Number || landing.Row >= row.Number || effect == nil || effect.Artifact != row.Item {
 			continue
 		}
-		if found, left := effect.Before["document"], effect.After["document"]; found != nil && left != nil && SameValue(found, base) {
-			base = left
+		var found, left map[string]json.RawMessage
+		if json.Unmarshal(effect.Before["document"], &found) != nil || json.Unmarshal(effect.After["document"], &left) != nil ||
+			len(found) == 0 || len(left) == 0 {
+			continue
+		}
+		if !foundIn(found, base) {
+			continue
+		}
+		maps.Copy(base, left)
+		moved = true
+	}
+	if !moved {
+		return row.Before
+	}
+	out, err := json.Marshal(base)
+	if err != nil {
+		return row.Before
+	}
+	return out
+}
+
+func foundIn(found, base map[string]json.RawMessage) bool {
+	for key, value := range found {
+		if !SameValue(value, base[key]) {
+			return false
 		}
 	}
-	return base
+	return true
 }
 
 // SameSinceShown says whether a row's item still holds what its person approved. What the plan's

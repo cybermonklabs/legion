@@ -153,13 +153,24 @@ var fieldWrites = map[string]fieldWrite{
 				Relations: []string{"owned_by", "anchored_to", "mentions"},
 			},
 		},
-		extra: blockEditsFields, optional: []string{"quote", "replace_with"},
+		extra: blockEditsFields("quote and replace_with", "suggestion"), optional: []string{"quote", "replace_with"},
 	},
 	"dispatch_doc_edit": {
-		class: DocumentEdit, undo: NotUndone, event: "artifact.version",
-		routes: []Route{{
-			Method: http.MethodPost, Pattern: Document + "/edits", Path: map[string]string{"id": "artifact"},
-			Relations: []string{"mentions", "needs", "serves"},
-		}},
+		class: DocumentEdit, undo: RestoreDocument, event: "artifact.version",
+		routes: []Route{
+			{
+				Method: http.MethodPost, Pattern: Document + "/edits", Path: map[string]string{"id": "artifact"},
+				Relations: []string{"mentions", "needs", "serves"},
+			},
+			{
+				Method: http.MethodPost, Pattern: Issue + "/artifacts", Path: map[string]string{"key": "issue"},
+				Relations: []string{"mentions"}, UndoRoutes: []string{http.MethodPost + " " + Issue + "/artifacts"},
+			},
+			{
+				Method: http.MethodPost, Pattern: projectArtifacts, Path: map[string]string{"key": "project"},
+				Relations: []string{"mentions"}, UndoRoutes: []string{http.MethodPost + " " + projectArtifacts},
+			},
+		},
+		extra: blockEditsFields("ops and precondition", "edit"), optional: []string{"ops", "precondition"},
 	},
 }

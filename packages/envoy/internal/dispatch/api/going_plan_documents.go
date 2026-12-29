@@ -43,9 +43,17 @@ func (b *planBackend) observeBlockEdits(ctx context.Context, issue model.Issue, 
 	if isSpecDocument(artifact) {
 		title = "Suggest a change to the spec"
 	}
-	after := goingplan.BlockEditsAfter{Title: title, Summary: summary, Project: artifact.Project, Edits: make([]goingplan.BlockEdit, len(edits))}
+	after := goingplan.BlockEditsAfter{Title: title, Summary: summary, Project: artifact.Project}
+	return blockEditsShown(issue, artifact, base, edits, found.Now, after), nil
+}
+
+func blockEditsShown(issue model.Issue, artifact model.Artifact, base goingDocumentBase, edits []goingplan.BlockEdit, now []string,
+	after goingplan.BlockEditsAfter,
+) goingplan.Observation {
+	var shown goingplan.Observation
+	after.Edits = make([]goingplan.BlockEdit, len(edits))
 	for at, edit := range edits {
-		after.Edits[at] = goingplan.BlockEdit{Block: edit.Block, Before: found.Now[at], After: edit.After}
+		after.Edits[at] = goingplan.BlockEdit{Block: edit.Block, Before: now[at], After: edit.After}
 	}
 	shown.Item, shown.Issue = artifact.ID, issue.Key
 	shown.Fields = []string{string(goingtools.DocumentEdit)}
@@ -54,7 +62,7 @@ func (b *planBackend) observeBlockEdits(ctx context.Context, issue model.Issue, 
 	}
 	shown.Before = goingValue(base)
 	shown.After = goingValue(after)
-	return shown, nil
+	return shown
 }
 
 func (b *planBackend) suggestion(ctx context.Context, artifact string, edits []goingplan.BlockEdit) (goingplan.Suggestion, error) {

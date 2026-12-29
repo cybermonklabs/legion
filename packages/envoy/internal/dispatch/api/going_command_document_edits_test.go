@@ -1,0 +1,257 @@
+package api
+
+import (
+	"encoding/json"
+	"net/http"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+const (
+	commandDocEditTool = "dispatch_doc_edit"
+	editSummary        = "Exports keep 30 days."
+)
+
+func (f blocksFixture) edit(t *testing.T, block int, before, after string) agentwire.PlanChange {
+	t.Helper()
+	return agentwire.PlanChange{Tool: commandDocEditTool, Arguments: commandJSON(t, map[string]any{
+		"issue": f.issue, "artifact": f.artifact, "summary": editSummary,
+		"edits": []map[string]string{{"block": f.blocks[block], "before": before, "after": after}},
+	})}
+}
+
+func (f blocksFixture) upload(t *testing.T, content string) {
+	t.Helper()
+	requireCommandStatus(t, "Alice writes the spec", dispatchRequest(t, f.alice, http.MethodPost, "/api/v2/issues/"+f.issue+"/artifacts",
+		map[string]string{"name": "spec.md", "content": content}, ""), http.StatusCreated)
+}
+
+func requireEditRow(t *testing.T, row goingplan.Row, title string, voids *goingplan.VoidedApproval) {
+	t.Helper()
+	var after goingplan.BlockEditsAfter
+	if err := json.Unmarshal(row.After, &after); err != nil || after.Title != title || after.Summary != editSummary ||
+		after.Project != commandWitnessProject || len(after.Edits) != 1 || after.Edits[0].Before != blocksBefore || after.Edits[0].After != blocksAfter {
+		t.Fatalf("want an edit row %q with the summary and the one block %q -> %q, got %s (%v)", title, blocksBefore, blocksAfter, row.After, err)
+	}
+	if (after.VoidsApproval == nil) != (voids == nil) || voids != nil && *after.VoidsApproval != *voids {
+		t.Fatalf("the row says it ends the approval %+v, want %+v: %s", after.VoidsApproval, voids, row.After)
+	}
+}
+
+func requireOneUndoField(t *testing.T, res []byte, ok bool, message string) {
+	t.Helper()
+	var undo goingplan.Undo
+	if err := json.Unmarshal(res, &undo); err != nil || len(undo.Lines) != 1 || len(undo.Lines[0].Fields) != 1 ||
+		undo.Lines[0].Fields[0].Field != "document" || undo.Lines[0].Fields[0].OK != ok || !ok && undo.Lines[0].Fields[0].Message != message {
+		t.Fatalf("want one document line, ok %t, saying %q; got %s (%v)", ok, message, res, err)
+	}
+}
+
+func TestCommandBarEditsADocumentThatOnlyItsPersonUndoes(t *testing.T) {
+	t.Parallel()
+	f := seedBlocks(t)
+	path, client := f.propose(t, "edit the spec directly: exports keep 30 days, not 7", f.edit(t, 1, blocksBefore, blocksAfter))
+	plan := f.readPlan(t, path)
+	if len(plan.Rows) != 1 || plan.Rows[0].Class != "document" || plan.Rows[0].Item != f.artifact || plan.Rows[0].Issue != f.issue {
+		t.Fatalf("want one edit row on the spec of %s, got %+v", f.issue, plan.Rows)
+	}
+	requireEditRow(t, plan.Rows[0], "Edit the spec", nil)
+	if got := f.text(t); got != blocksDocument {
+		t.Fatalf("a plan wrote the document before approval: %q", got)
+	}
+	requireCommandStatus(t, "Alice approves her plan", f.review(t, path, plan, commandTick{Row: 0, Tick: true}), http.StatusOK)
+	applyCommandRows(t, client, plan.Run, []int{0})
+	edited := strings.Replace(blocksDocument, blocksBefore, blocksAfter, 1)
+	if got := f.text(t); got != edited {
+		t.Fatalf("the approved edit did not write the chosen block alone: %q", got)
+	}
+	if posted := f.suggestions(t); len(posted) != 0 {
+		t.Fatalf("a direct edit posted a suggestion: %+v", posted)
+	}
+	requireCommandStatus(t, "another person cannot undo", reverseCommand(f.bob, path), http.StatusNotFound)
+	if got := f.text(t); got != edited {
+		t.Fatalf("another person's Undo changed the document: %q", got)
+	}
+	res := reverseCommand(f.alice, path)
+	requireCommandStatus(t, "Alice undoes the run", res, http.StatusOK)
+	requireOneUndoField(t, res.Body.Bytes(), true, "")
+	if got := f.text(t); got != blocksDocument {
+		t.Fatalf("Undo did not put the old text back: %q", got)
+	}
+	if read := f.readPlan(t, path); read.Rows[0].Result != "undone" {
+		t.Fatalf("the plan does not show the row as undone: %+v", read.Rows[0])
+	}
+}
+
+func TestCommandBarEditsAProjectDocumentThatOnlyItsPersonUndoes(t *testing.T) {
+	t.Parallel()
+	w := newHeaderCommandWitness(t)
+	createInteractionIssue(t, w.alice, commandWitnessProject, "Exports", "# Exports\n")
+	uploaded := dispatchRequest(t, w.alice, http.MethodPost, "/api/v2/projects/"+commandWitnessProject+"/artifacts",
+		map[string]string{"name": "export-runbook.md", "content": blocksDocument}, "")
+	requireCommandStatus(t, "Alice writes a project document", uploaded, http.StatusCreated)
+	id := decodeBody[struct{ Artifact struct{ ID string } }](t, uploaded).Artifact.ID
+	f := blocksFixture{commandWitness: w, artifact: id, blocks: topLevelBlockIDs(t, w.alice, id)}
+	path, client := f.propose(t, "edit the export runbook directly: exports keep 30 days, not 7", agentwire.PlanChange{Tool: commandDocEditTool,
+		Arguments: commandJSON(t, map[string]any{"artifact": id, "summary": editSummary,
+			"edits": []map[string]string{{"block": f.blocks[1], "before": blocksBefore, "after": blocksAfter}}})})
+	plan := f.readPlan(t, path)
+	if len(plan.Rows) != 1 || plan.Rows[0].Class != "document" || plan.Rows[0].Item != id || plan.Rows[0].Issue != "" {
+		t.Fatalf("want one edit row on the project's document, got %+v", plan.Rows)
+	}
+	requireEditRow(t, plan.Rows[0], "Edit export-runbook.md", nil)
+	requireCommandStatus(t, "Alice approves her plan", f.review(t, path, plan, commandTick{Row: 0, Tick: true}), http.StatusOK)
+	applyCommandRows(t, client, plan.Run, []int{0})
+	edited := strings.Replace(blocksDocument, blocksBefore, blocksAfter, 1)
+	if got := f.text(t); got != edited {
+		t.Fatalf("the approved edit did not write the chosen block of the project's document alone: %q", got)
+	}
+	requireCommandStatus(t, "another person cannot undo", reverseCommand(f.bob, path), http.StatusNotFound)
+	res := reverseCommand(f.alice, path)
+	requireCommandStatus(t, "Alice undoes the run", res, http.StatusOK)
+	requireOneUndoField(t, res.Body.Bytes(), true, "")
+	if got := f.text(t); got != blocksDocument {
+		t.Fatalf("Undo did not put the old text of the project's document back: %q", got)
+	}
+}
+
+func TestCommandBarUndoesAnEditOnlyWhileItsTextStands(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		later, after string
+		ok           bool
+	}{
+		"someone changed the edited block": {later: blocksAfter, after: "Exports keep 60 days."},
+		"someone changed another block":    {later: "A file holds at most 10,000 rows.", after: "A file holds at most 5,000 rows.", ok: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := seedBlocks(t)
+			path, client := f.propose(t, "edit the spec directly: exports keep 30 days, not 7", f.edit(t, 1, blocksBefore, blocksAfter))
+			plan := f.readPlan(t, path)
+			requireCommandStatus(t, "Alice approves her plan", f.review(t, path, plan, commandTick{Row: 0, Tick: true}), http.StatusOK)
+			applyCommandRows(t, client, plan.Run, []int{0})
+			edited := strings.Replace(blocksDocument, blocksBefore, blocksAfter, 1)
+			changed := strings.Replace(edited, tc.later, tc.after, 1)
+			f.upload(t, changed)
+			res := reverseCommand(f.alice, path)
+			requireCommandStatus(t, "Alice undoes the run", res, http.StatusOK)
+			requireOneUndoField(t, res.Body.Bytes(), tc.ok, goingEditChanged)
+			want := changed
+			if tc.ok {
+				want = strings.Replace(changed, blocksAfter, blocksBefore, 1)
+			}
+			if got := f.text(t); got != want {
+				t.Fatalf("after Undo the document reads %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+func TestCommandBarSaysWhoseApprovalAnEditEnds(t *testing.T) {
+	t.Parallel()
+	f := seedBlocks(t)
+	approved := reviewDocument(t, f.bob, f.artifact, "", "approved", "")
+	voids := &goingplan.VoidedApproval{By: commandWitnessBob, Version: approved.Version}
+	path, client := f.propose(t, "edit the spec directly: exports keep 30 days, not 7", f.edit(t, 1, blocksBefore, blocksAfter))
+	plan := f.readPlan(t, path)
+	requireEditRow(t, plan.Rows[0], "Edit the spec", voids)
+	requireCommandStatus(t, "Alice approves her plan", f.review(t, path, plan, commandTick{Row: 0, Tick: true}), http.StatusOK)
+	applyCommandRows(t, client, plan.Run, []int{0})
+	if got := f.text(t); got != strings.Replace(blocksDocument, blocksBefore, blocksAfter, 1) {
+		t.Fatalf("the approved edit did not write the document: %q", got)
+	}
+}
+
+func TestCommandBarStopsAnEditWhenTheDocumentIsApprovedAfterThePlan(t *testing.T) {
+	t.Parallel()
+	f := seedBlocks(t)
+	path, client := f.propose(t, "edit the spec directly: exports keep 30 days, not 7", f.edit(t, 1, blocksBefore, blocksAfter))
+	plan := f.readPlan(t, path)
+	requireEditRow(t, plan.Rows[0], "Edit the spec", nil)
+	requireCommandStatus(t, "Alice approves her plan", f.review(t, path, plan, commandTick{Row: 0, Tick: true}), http.StatusOK)
+	approved := reviewDocument(t, f.bob, f.artifact, "", "approved", "")
+	run, step := claimCommandRows(t, client, plan.Run, []int{0})
+	row := run.Rows[0]
+	_, err := client.Call(t.Context(), agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken,
+		Step: step, Call: 1, Kind: agentwire.KindRoute, Row: &row.PlanRow, Tool: row.Tool, Arguments: row.Arguments})
+	requireAgentCode(t, err, agentwire.CodeRowWaits)
+	if got := f.text(t); got != blocksDocument {
+		t.Fatalf("an edit wrote over an approval given after the plan: %q", got)
+	}
+	again := f.readPlan(t, path)
+	if again.State != agentwire.StateWaiting || again.Rows[0].State != agentwire.StateWaiting {
+		t.Fatalf("want the plan and its row waiting for Alice again, got %+v", again)
+	}
+	requireEditRow(t, again.Rows[0], "Edit the spec", &goingplan.VoidedApproval{By: commandWitnessBob, Version: approved.Version})
+}
+
+func TestCommandBarStopsAnEditWhenTheDocumentIsApprovedWhileItsUploadWaits(t *testing.T) {
+	t.Parallel()
+	w := newHeaderCommandWitnessWithOptions(t, testServerOptions{testHooks: true, documentTestHooks: true})
+	issue := createInteractionIssue(t, w.alice, commandWitnessProject, "CSV export keeps files", blocksDocument)
+	f := blocksFixture{commandWitness: w, issue: issue.Key, artifact: issue.PrimaryArtifactID, blocks: topLevelBlockIDs(t, w.alice, issue.PrimaryArtifactID)}
+	path, client := f.propose(t, "edit the spec directly: exports keep 30 days, not 7", f.edit(t, 1, blocksBefore, blocksAfter))
+	plan := f.readPlan(t, path)
+	requireEditRow(t, plan.Rows[0], "Edit the spec", nil)
+	requireCommandStatus(t, "Alice approves her plan", f.review(t, path, plan, commandTick{Row: 0, Tick: true}), http.StatusOK)
+	pause := "/api/v1/artifacts/" + f.artifact + "/_test/write-pauses/after-read"
+	requireCommandStatus(t, "arm the upload's pause", dispatchRequest(t, f.alice, http.MethodPut, pause, nil, ""), http.StatusNoContent)
+	run, step := claimCommandRows(t, client, plan.Run, []int{0})
+	row := run.Rows[0]
+	called := make(chan error, 1)
+	go func() {
+		_, err := client.Call(t.Context(), agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken,
+			Step: step, Call: 1, Kind: agentwire.KindRoute, Row: &row.PlanRow, Tool: row.Tool, Arguments: row.Arguments})
+		called <- err
+	}()
+	if parked := dispatchRequest(t, f.alice, http.MethodGet, pause+"?wait=20s", nil, ""); parked.Code != http.StatusOK || !decodeBody[writePauseState](t, parked).Parked {
+		t.Fatalf("the edit's upload did not park: %d %s", parked.Code, parked.Body)
+	}
+	approved := reviewDocument(t, f.bob, f.artifact, "", "approved", "")
+	requireCommandStatus(t, "release the upload", dispatchRequest(t, f.alice, http.MethodDelete, pause, nil, ""), http.StatusOK)
+	requireAgentCode(t, testwait.Receive(t, "the edit's call", called), agentwire.CodeRowWaits)
+	if got := f.text(t); got != blocksDocument {
+		t.Fatalf("an edit wrote over an approval given while its upload waited: %q", got)
+	}
+	again := f.readPlan(t, path)
+	if again.Rows[0].State != agentwire.StateWaiting {
+		t.Fatalf("want the row waiting for Alice again, got %+v", again.Rows[0])
+	}
+	requireEditRow(t, again.Rows[0], "Edit the spec", &goingplan.VoidedApproval{By: commandWitnessBob, Version: approved.Version})
+}
+
+func TestRestoredTextFindsTheEditedRunOnlyWhereItStands(t *testing.T) {
+	t.Parallel()
+	run := goingEditRun{Before: "B old.", After: "B new.", Previous: "A.", Next: "C."}
+	for name, tc := range map[string]struct {
+		current, want string
+		run           goingEditRun
+		found         bool
+	}{
+		"the run as it was written":       {current: "A.\n\nB new.\n\nC.\n", want: "A.\n\nB old.\n\nC.\n", run: run, found: true},
+		"another block changed":           {current: "A2.\n\nB new.\n\nC.\n", want: "A2.\n\nB old.\n\nC.\n", run: run, found: true},
+		"the run changed":                 {current: "A.\n\nB newer.\n\nC.\n", run: run},
+		"the run is inside a block":       {current: "A.\n\nSay B new. here.\n\nC.\n", run: run},
+		"twice, told apart by neighbours": {current: "B new.\n\nA.\n\nB new.\n\nC.\n", want: "B new.\n\nA.\n\nB old.\n\nC.\n", run: run, found: true},
+		"twice, with the same neighbours": {current: "A.\n\nB new.\n\nC.\n\nA.\n\nB new.\n\nC.\n", run: run},
+		"a removed block comes back": {current: "A.\n\nC.\n", want: "A.\n\nB old.\n\nC.\n",
+			run: goingEditRun{Before: "B old.", Previous: "A.", Next: "C."}, found: true},
+		"a removed first block comes back": {current: "C.\n", want: "B old.\n\nC.\n",
+			run: goingEditRun{Before: "B old.", Next: "C."}, found: true},
+		"a removed last block comes back": {current: "A.\n", want: "A.\n\nB old.\n",
+			run: goingEditRun{Before: "B old.", Previous: "A."}, found: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			got, found := restoredText(tc.current, tc.run)
+			if found != tc.found || found && got != tc.want {
+				t.Fatalf("restoredText(%q) = %q, %t; want %q, %t", tc.current, got, found, tc.want, tc.found)
+			}
+		})
+	}
+}

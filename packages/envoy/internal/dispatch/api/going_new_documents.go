@@ -116,10 +116,17 @@ func (b *planBackend) newDocumentPermitted(ctx context.Context, words goingplan.
 	return nil
 }
 
-func goingMadeDocument(ctx context.Context, created bool, kind string, target artifactTarget) (func(context.Context, pgx.Tx, model.Artifact, string) error, error) {
+func goingMadeDocument(ctx context.Context, tx pgx.Tx, created bool, kind string, target artifactTarget, existing model.Artifact,
+	precondition *model.EditPrecondition,
+) (func(context.Context, pgx.Tx, model.Artifact, string) error, error) {
 	m := goingMutation(ctx)
-	if m == nil {
+	switch {
+	case m == nil:
 		return nil, nil
+	case m.rewrite != nil:
+		return goingRewroteDocument(ctx, tx, m, created, kind, existing, precondition)
+	case m.restores != nil:
+		return goingRestoredDocument(m, created, kind, existing)
 	}
 	owner, project := target.Project, target.Project != ""
 	if target.IssueKey != nil {

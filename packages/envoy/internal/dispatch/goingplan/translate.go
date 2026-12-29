@@ -24,6 +24,8 @@ type Lookups struct {
 	Words     func(ctx context.Context, tool string, args map[string]any) (Words, error)
 	// Suggestion reads the document as it stands and returns the suggestion that makes edits.
 	Suggestion func(ctx context.Context, artifact string, edits []BlockEdit) (Suggestion, error)
+	// Rewrite reads the document as it stands and returns the text that makes edits in it.
+	Rewrite func(ctx context.Context, artifact string, edits []BlockEdit) (Rewrite, error)
 }
 
 // Words is what a text or send row changes as the person sees it: the record it acts on, the
@@ -37,11 +39,13 @@ type Words struct {
 	Call   Call
 }
 
-// Call describes a request; Translate never sends it. A nil Body means no body.
+// Call describes a request; Translate never sends it. A nil Body means no body. Rewrite is set
+// on the call that writes a direct edit of a run of blocks.
 type Call struct {
-	Method string
-	Path   string
-	Body   json.RawMessage
+	Method  string
+	Path    string
+	Body    json.RawMessage
+	Rewrite *Rewrite
 }
 
 func wordsOf(ctx context.Context, lookups Lookups, tool string, args map[string]any) (Words, error) {
@@ -381,6 +385,9 @@ func translateDocument(ctx context.Context, lookups Lookups, name string, tool g
 	issue, artifact, err := documentTarget(ctx, lookups, args)
 	if err != nil {
 		return Call{}, err
+	}
+	if name == "dispatch_doc_edit" && args["edits"] != nil {
+		return rewriteCall(ctx, lookups, tool, artifact, args)
 	}
 	key, value := "id", artifact
 	var body map[string]any

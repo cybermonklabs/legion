@@ -40,67 +40,13 @@ type blockSuggestionTry struct {
 // block replaced by its After, and every other block as it is.
 func (s *Service) SuggestBlocks(ctx context.Context, artifactID string, edits []BlockEdit) (BlockSuggestion, error) {
 	var found BlockSuggestion
-	if len(edits) == 0 {
-		return found, &ErrInvalidOp{Field: "edits", Reason: "name at least one block"}
-	}
-	tree, _, err := s.loadTree(ctx, artifactID)
+	read, err := s.readBlockRun(ctx, artifactID, edits)
 	if err != nil {
 		return found, err
 	}
-	if tree == nil {
-		return found, &ErrInvalidOp{Field: "edits", Reason: "the document has no live content"}
-	}
-	valid, err := pmdoc.ValidateDocument(tree, "SuggestBlocks")
-	if err != nil {
-		return found, err
-	}
-	if found.Token, err = validToken(valid); err != nil {
-		return found, err
-	}
-	markdown, offsets, err := renderTreeWithOffsets(tree)
-	if err != nil {
-		return found, err
-	}
-	spans := make(map[string][2]int, len(offsets))
-	for _, offset := range offsets {
-		spans[offset.ID] = [2]int{offset.From, offset.To}
-	}
-	blockMarkdown := func(index int) string {
-		span := spans[tree.Children[index].ID()]
-		return markdown[span[0]:span[1]]
-	}
-	first := -1
-	written := make([]string, 0, len(edits))
-	for index, edit := range edits {
-		at := topLevelBlock(tree, edit.Block)
-		switch {
-		case at < 0:
-			return found, &ErrInvalidOp{Field: "edits", Reason: fmt.Sprintf("block %q is not a top-level block of the document", edit.Block)}
-		case index == 0:
-			first = at
-		case at != first+index:
-			return found, &ErrInvalidOp{Field: "edits", Reason: "the edited blocks must be adjacent and in document order"}
-		}
-		found.Now = append(found.Now, blockMarkdown(at))
-		written = append(written, strings.TrimSpace(pmdoc.LineFeeds(edit.After)))
-	}
-	last := first + len(edits) - 1
-	from, to := spans[edits[0].Block][0], spans[edits[len(edits)-1].Block][1]
-	head, tail := markdown[:from], markdown[to:]
-	run := joinedBlocks(written...)
-	if run == "" {
-		head, tail = strings.TrimRight(head, "\n"), strings.TrimLeft(tail, "\n")
-		if head != "" && tail != "" {
-			head += "\n\n"
-		}
-	}
-	expected, err := canonicalMarkdown(head + run + tail)
-	if err != nil {
-		return found, err
-	}
-	if !strings.HasPrefix(expected, head) || !strings.HasSuffix(expected, tail) || len(expected) < len(head)+len(tail) {
-		return found, &ErrInvalidOp{Field: "edits", Reason: "the edits would also change the blocks beside them"}
-	}
+	tree, valid, first, last, run := read.tree, read.valid, read.first, read.last, read.run
+	blockMarkdown, expected := read.blockMarkdown, read.expected
+	found.Token, found.Now = read.token, read.now
 	var tries []blockSuggestionTry
 	if inner, ok := innerReplacement(tree.Children[first].Type, run); ok && first == last {
 		tries = append(tries, blockSuggestionTry{first, last, inner})
@@ -146,6 +92,117 @@ func (s *Service) SuggestBlocks(ctx context.Context, artifactID string, edits []
 		return found, nil
 	}
 	return found, &ErrInvalidOp{Field: "edits", Reason: "no suggestion makes exactly these block changes"}
+}
+
+// BlockRewrite is the text that makes a run of block edits in the document itself: the whole
+// document after them, the token of the document they were read on, the Markdown of the edited
+// run before and after, and the Markdown of the blocks beside the run, empty at either end.
+type BlockRewrite struct {
+	Markdown string
+	Token    string
+	Before   string
+	After    string
+	Previous string
+	Next     string
+	Now      []string
+}
+
+// RewriteBlocks reads the live document and returns the text that makes edits of adjacent
+// top-level blocks, in document order, in the document itself. It refuses what SuggestBlocks
+// refuses before it looks for a suggestion: blocks that are not adjacent or not top-level, and
+// edits that would also change the blocks beside them.
+func (s *Service) RewriteBlocks(ctx context.Context, artifactID string, edits []BlockEdit) (BlockRewrite, error) {
+	read, err := s.readBlockRun(ctx, artifactID, edits)
+	if err != nil {
+		return BlockRewrite{}, err
+	}
+	rewrite := BlockRewrite{
+		Markdown: read.expected, Token: read.token, Now: read.now,
+		Before: read.markdown[read.from:read.to], After: read.expected[len(read.head) : len(read.expected)-len(read.tail)],
+	}
+	if read.first > 0 {
+		rewrite.Previous = read.blockMarkdown(read.first - 1)
+	}
+	if read.last < len(read.tree.Children)-1 {
+		rewrite.Next = read.blockMarkdown(read.last + 1)
+	}
+	return rewrite, nil
+}
+
+type blockRun struct {
+	tree                      *pmdoc.Node
+	valid                     pmdoc.ValidDocument
+	token, markdown           string
+	spans                     map[string][2]int
+	first, last, from, to     int
+	head, tail, run, expected string
+	now                       []string
+}
+
+func (r blockRun) blockMarkdown(index int) string {
+	span := r.spans[r.tree.Children[index].ID()]
+	return r.markdown[span[0]:span[1]]
+}
+
+func (s *Service) readBlockRun(ctx context.Context, artifactID string, edits []BlockEdit) (blockRun, error) {
+	var read blockRun
+	if len(edits) == 0 {
+		return read, &ErrInvalidOp{Field: "edits", Reason: "name at least one block"}
+	}
+	tree, _, err := s.loadTree(ctx, artifactID)
+	if err != nil {
+		return read, err
+	}
+	if tree == nil {
+		return read, &ErrInvalidOp{Field: "edits", Reason: "the document has no live content"}
+	}
+	read.tree = tree
+	if read.valid, err = pmdoc.ValidateDocument(tree, "SuggestBlocks"); err != nil {
+		return read, err
+	}
+	if read.token, err = validToken(read.valid); err != nil {
+		return read, err
+	}
+	markdown, offsets, err := renderTreeWithOffsets(tree)
+	if err != nil {
+		return read, err
+	}
+	read.markdown, read.spans = markdown, make(map[string][2]int, len(offsets))
+	for _, offset := range offsets {
+		read.spans[offset.ID] = [2]int{offset.From, offset.To}
+	}
+	read.first = -1
+	written := make([]string, 0, len(edits))
+	for index, edit := range edits {
+		at := topLevelBlock(tree, edit.Block)
+		switch {
+		case at < 0:
+			return read, &ErrInvalidOp{Field: "edits", Reason: fmt.Sprintf("block %q is not a top-level block of the document", edit.Block)}
+		case index == 0:
+			read.first = at
+		case at != read.first+index:
+			return read, &ErrInvalidOp{Field: "edits", Reason: "the edited blocks must be adjacent and in document order"}
+		}
+		read.now = append(read.now, read.blockMarkdown(at))
+		written = append(written, strings.TrimSpace(pmdoc.LineFeeds(edit.After)))
+	}
+	read.last = read.first + len(edits) - 1
+	read.from, read.to = read.spans[edits[0].Block][0], read.spans[edits[len(edits)-1].Block][1]
+	read.head, read.tail = markdown[:read.from], markdown[read.to:]
+	read.run = joinedBlocks(written...)
+	if read.run == "" {
+		read.head, read.tail = strings.TrimRight(read.head, "\n"), strings.TrimLeft(read.tail, "\n")
+		if read.head != "" && read.tail != "" {
+			read.head += "\n\n"
+		}
+	}
+	if read.expected, err = canonicalMarkdown(read.head + read.run + read.tail); err != nil {
+		return read, err
+	}
+	if !strings.HasPrefix(read.expected, read.head) || !strings.HasSuffix(read.expected, read.tail) || len(read.expected) < len(read.head)+len(read.tail) {
+		return read, &ErrInvalidOp{Field: "edits", Reason: "the edits would also change the blocks beside them"}
+	}
+	return read, nil
 }
 
 func joinedBlocks(blocks ...string) string {

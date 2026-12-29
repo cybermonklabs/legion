@@ -1,0 +1,5 @@
+kind: Added
+body: "The command bar edits a document itself when the request says so, such as \"edit the runbook directly\" or \"apply this to the spec now, no suggestion\". Any other request about a document's text stays a suggestion for the document's owner. Before approval, the row shows the change and, when the document is approved, whose approval the edit ends. When someone approves the document after the plan was approved, the row waits for the person again and does not end that approval. Undo puts the old text back while the edited text still stands, and otherwise keeps the edit and says why."
+time: 2026-12-29T09:46:23Z
+custom:
+  Issue: INFRA-1588

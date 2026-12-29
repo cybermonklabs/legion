@@ -249,6 +249,7 @@ func TestASuggestionAndAMessageToTheArchitectGoInOnePlan(t *testing.T) {
 	for name, tc := range map[string]struct {
 		words  string
 		create bool
+		direct bool
 		likely float64
 		body   string
 		first  string
@@ -260,12 +261,14 @@ func TestASuggestionAndAMessageToTheArchitectGoInOnePlan(t *testing.T) {
 			body: "Please finish the review today.", first: "dispatch_suggest"},
 		"a message that may tell of it": {words: "in the spec, say exports keep 30 days, and let the architect know", likely: 0.4,
 			body: "Exports keep 30 days.", first: "dispatch_suggest", needs: []int{0}},
+		"a message that tells of a direct edit": {words: "edit the spec directly so exports keep 30 days, and tell the architect", direct: true, likely: 1,
+			body: "I changed the spec so exports keep 30 days.", first: "dispatch_doc_edit", needs: []int{0}},
 		"a message that tells of a new document": {words: "write a one-page plan for the CSV fix and tell the architect it is there", create: true, likely: 1,
 			body: "I wrote a one-page plan for the CSV fix.", first: "dispatch_artifact", needs: []int{0}},
 	} {
 		source := exportPapers()
 		source.agents = map[string][]Agent{"DEMO-16": {architect}}
-		source.yes = map[string]bool{"op:document": !tc.create, "op:new_document": tc.create, "op:send": true, "pick:send:session-architect-01": true}
+		source.yes = map[string]bool{"op:document": !tc.create, "op:new_document": tc.create, "op:send": true, "pick:send:session-architect-01": true, "direct": tc.direct}
 		source.scores = map[string]float64{tells: tc.likely}
 		maps.Copy(source.choices, map[string]string{"do:1": "change", "owner": "DEMO-16", "val:send:session-architect-01:delivery": "aside"})
 		source.written = `{"parts":[{"id":"1","summary":"Exports keep 30 days.","blocks":[{"id":"b1","markdown":"Exports keep 30 days."}]}]}`
@@ -519,5 +522,53 @@ func TestAPlanningStepSaysWhatIsPlannedNotWhatIsWritten(t *testing.T) {
 				t.Fatalf("want the step %q and no step that says it wrote what is only planned, got %q", tc.want, notes)
 			}
 		})
+	}
+}
+
+func TestADirectEditIsPlannedOnlyWhenTheWordsAskForIt(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		direct float64
+		tool   string
+	}{
+		"the words ask for an edit":      {direct: 1, tool: "dispatch_doc_edit"},
+		"the words ask for no edit":      {direct: 0, tool: "dispatch_suggest"},
+		"the planner is in doubt":        {direct: 0.8, tool: "dispatch_suggest"},
+		"the planner is almost sure":     {direct: 0.9, tool: "dispatch_suggest"},
+		"the planner is sure of an edit": {direct: 0.95, tool: "dispatch_doc_edit"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			source := exportPapers()
+			maps.Copy(source.choices, map[string]string{"do:1": "change"})
+			source.scores = map[string]float64{"direct": tc.direct}
+			source.written = `{"parts":[{"id":"1","summary":"Exports keep 30 days.","blocks":[{"id":"b1","markdown":"Exports keep 30 days."}]}]}`
+			rows := suggested(t, source, Request{Words: "edit the spec directly: exports keep 30 days, not 7", Issue: "DEMO-16", Project: "DEMO"})
+			if len(rows) != 1 || rows[0]["tool"] != tc.tool || rows[0]["artifact"] != "spec-16" || rows[0]["issue"] != "DEMO-16" {
+				t.Fatalf("want one %s row on the spec of DEMO-16, got %+v", tc.tool, rows)
+			}
+			text := "body"
+			if tc.tool == "dispatch_doc_edit" {
+				text = "summary"
+			}
+			if rows[0][text] != "Exports keep 30 days." {
+				t.Fatalf("want the summary in %q, got %+v", text, rows[0])
+			}
+		})
+	}
+}
+
+func TestADirectEditOfMoreThanOnePlaceIsAskedAbout(t *testing.T) {
+	t.Parallel()
+	source := exportPapers()
+	maps.Copy(source.choices, map[string]string{"do:1": "change", "do:5": "change"})
+	source.scores = map[string]float64{"direct": 1}
+	source.written = `{"parts":[{"id":"1","summary":"Keep 30 days.","blocks":[{"id":"b1","markdown":"Exports keep 30 days."}]},{"id":"2","summary":"Ship Monday.","blocks":[{"id":"b5","markdown":"Ship on Monday."}]}]}`
+	outcome, err := Plan(t.Context(), source, Request{Words: "edit the spec: 30 days, and ship on Monday", Issue: "DEMO-16", Project: "DEMO"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if outcome.Proposal != nil || !strings.Contains(outcome.Question, "one place at a time") {
+		t.Fatalf("want a question about editing one place at a time, got proposal %+v question %q", outcome.Proposal, outcome.Question)
 	}
 }
