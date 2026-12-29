@@ -122,6 +122,7 @@ func TestNativeMergeWaitsForTheStandingAttestedJoin(t *testing.T) {
 		return slices.ContainsFunc(view.Tasks, func(slot dispatch.WorkflowTaskSlot) bool {
 			return slot.Role == "merger" && slot.Serves != nil && (slot.Ready || slot.Attempt != "")
 		})
+	}
 	view := func() dispatch.WorkflowSnapshot {
 		var current dispatch.WorkflowSnapshot
 		body := f.call("read-merge-eligibility", http.MethodGet, "/api/v2/issues/"+issue.Key+"/workflow", nil, http.StatusOK)
