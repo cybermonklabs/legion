@@ -193,7 +193,7 @@ func TestNatscredPrintsNoCredential(t *testing.T) {
 			_, err := natscred.Identity(notJSON)
 			return err
 		}, []string{"the token is not a JWT"}},
-		{"a token that names no expiry (expiry.go, expiryOf)", func(t *testing.T) error {
+		{"a token that names no expiry (expiry.go, ExpiryOf)", func(t *testing.T) error {
 			_, err := natscred.ExpiryOf(noExpiry)
 			return err
 		}, []string{"the token names no expiry"}},
