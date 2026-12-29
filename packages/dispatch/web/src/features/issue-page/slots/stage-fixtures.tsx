@@ -75,7 +75,7 @@ export function ViewRowAndStage({
   if (route === undefined) throw new Error(`${pathname} names no route`);
   return (
     <ProvidersSlot issue={issue} route={route}>
-      <ViewRowSlot issue={issue} route={route} />
+      <ViewRowSlot contentsPaned issue={issue} route={route} />
       <StageSlot issue={issue} route={route} views={views} />
       {children}
     </ProvidersSlot>

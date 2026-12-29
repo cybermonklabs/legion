@@ -142,12 +142,21 @@ func windowReadPending(e mergewindow.Evaluation, member Member, now func() time.
 
 func (b *Bot) readIssue(ctx context.Context, repo string, event bool, pr mergewindow.PullRequest, head, base string) (IssueResults, error) {
 	results, err := b.readIssueResults(ctx, repo, event, pr, head, base)
-	if err != nil || b.OwnCI == nil || !issueReadiness(results).Ready {
+	if err != nil {
 		return results, err
 	}
-	ci := b.OwnCI(githubrate.WithCaller(ctx, GitHubCaller), repo, pr.Number, head, pr.BaseRef)
-	results.CI = &ci
+	results.CI = b.ownCIFor(ctx, repo, pr, head, results, nil)
 	return results, nil
+}
+
+func (b *Bot) ownCIFor(ctx context.Context, repo string, pr mergewindow.PullRequest, head string, results IssueResults, kept *OwnCI) *OwnCI {
+	if b.OwnCI == nil || !issueReadiness(results).Ready {
+		return nil
+	}
+	if kept != nil {
+		return kept
+	}
+	return new(b.OwnCI(githubrate.WithCaller(ctx, GitHubCaller), repo, pr.Number, head, pr.BaseRef))
 }
 
 func (b *Bot) readIssueResults(ctx context.Context, repo string, event bool, pr mergewindow.PullRequest, head, base string) (IssueResults, error) {

@@ -78,7 +78,7 @@ func TestTheSweepWritesNoSecondStartForARootArchitectWhoseStartOfTheTreesRunIsQu
 	queueRootArchitect(t, pool, root, treeRunStart(root, 1))
 	raised := rootsNextChange(t, pool, root)
 
-	applySweep(t, pool, admission, "after-the-next-change")
+	applyFactPass(t, pool, admission, "after-the-next-change")
 	if starts := architectStartsOf(t, pool, root); len(starts) != 1 {
 		t.Fatalf("%s holds the architect starts %v after the sweep. Want only the one already queued on the tree's run %d. "+
 			"The root stands at generation %d, and a run read at that generation misses the queued start",

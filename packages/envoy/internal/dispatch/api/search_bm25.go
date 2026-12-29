@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"strconv"
@@ -15,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 const (
@@ -565,7 +567,7 @@ func searchBM25Legs(projects searchProjectScope, window searchWindow, kinds sear
     from q, unnest(q.own_keys) as named(key), issues i
    where i.key = named.key and ` + projects.ofReadable("i.project_key") +
 		searchRowFilters("i.status", "i.created_by", "i.updated_at", window) + `
-     and ` + searchNamedKeyMeets(`i.search @@ q.tsq`)
+     and ` + searchNamedKeyMeets(`exists (select from search_items s where s.kind = 'issue' and s.id = i.key and s.search @@ q.tsq)`)
 	document := `
   select 'document' as kind, b.list, a.issue_key, case when a.issue_key is null then a.id else null::uuid end, a.id, a.id::text, null::text,
          null::text, null::text[],
@@ -673,16 +675,18 @@ func searchIssueAddedFilters(window searchWindow) string {
 const searchIssueAboveItsDocument = 1e-9
 
 func searchBM25Totals(projects searchProjectScope, kinds searchKinds, p searchBM25Params, missing store.SearchIndexSet) string {
+	fusedWithItem := func(condition string) string {
+		return `exists (select from search_items s where s.kind = f.kind and s.id = f.id and (` + condition + ` or ` + searchBM25StatusItem(p) + `) offset 0)`
+	}
 	count := searchParam(p.count) + `::bigint`
 	if missing.Has(searchBM25CountIndex) {
 		count = `(select count(*) from fused_lists f
-    where f.kind = 'comment' or exists (select from search_items s where s.kind = f.kind and s.id = f.id and ` + searchBM25Counted(projects, kinds, p) + `))`
+    where ` + fusedWithItem(searchBM25Counted(projects, kinds, p)) + `)`
 	}
 	must := searchParam(p.must)
 	meets := searchBM25Matches(p) + ` and (` + must + ` = '' or s.search @@ ` + must + `::tsquery)`
 	unmatched := `(select count(*) from fused_lists f
-    where f.kind <> 'comment'
-      and not exists (select from search_items s where s.kind = f.kind and s.id = f.id and ` + meets + `))`
+    where not ` + fusedWithItem(meets) + `)`
 	return `counted as (select ` + count + ` as matched),
 totals as (
   select least((select matched from counted), ` + strconv.Itoa(searchTotalCap) + `) + ` + unmatched + ` as total,
@@ -709,7 +713,7 @@ func searchBM25Counted(projects searchProjectScope, kinds searchKinds, p searchB
 func searchBM25CountSQL(projects searchProjectScope, kinds searchKinds, p searchBM25Params) string {
 	matches := `select 1 from search_items s where ` + searchBM25Counted(projects, kinds, p)
 	if kinds&(1<<searchCommentKind) == 0 {
-		matches += ` and not (s.kind = 'comment' and ` + searchBM25StatusComment(searchParam(p.viewer)) + `)
+		matches += ` and not ` + searchBM25StatusItem(p) + `
   union all
   select 1 ` + searchBM25ProjectedComments(projects, p, "true") + `
    where ` + searchBM25MatchesOn(p, "projected.search") + searchBM25ProjectedCondition(p)
@@ -894,7 +898,7 @@ func searchBM25FilterArguments(parameters searchParameters, engine searchEngine)
 
 func searchBM25ReadArguments(parameters searchParameters, engine searchEngine, names bool) []any {
 	credential := refs.VisibilityArg(parameters.who)
-	if encoded, ok := credential.([]byte); ok {
+	if encoded, ok := credential.(json.RawMessage); ok {
 		credential = string(encoded)
 	}
 	arguments := append(append([]any{pgx.QueryExecModeSimpleProtocol}, searchBM25FilterArguments(parameters, engine)...),
@@ -906,8 +910,11 @@ func searchBM25ReadArguments(parameters searchParameters, engine searchEngine, n
 }
 
 func readBM25(ctx context.Context, tx pgx.Tx, parameters searchParameters, bound time.Duration) (searchBM25Read, error) {
+	return readBM25By(ctx, tx, parameters, parameters.boundClock().Now().Add(bound))
+}
+
+func readBM25By(ctx context.Context, tx pgx.Tx, parameters searchParameters, deadline time.Time) (searchBM25Read, error) {
 	boundClock := parameters.boundClock()
-	started := boundClock.Now()
 	var engine searchEngine
 	if parameters.engine != nil {
 		engine = *parameters.engine
@@ -923,14 +930,14 @@ func readBM25(ctx context.Context, tx pgx.Tx, parameters searchParameters, bound
 		return read, err
 	}
 	if broadened, ok := engine.broadened(); ok && ran && len(read.ids) == 0 {
-		if read, err = readBM25Broadened(ctx, tx, parameters, broadened, read, (bound-boundClock.Now().Sub(started))/2); err != nil {
+		if read, err = readBM25Broadened(ctx, tx, parameters, broadened, read, deadline.Sub(boundClock.Now())/2); err != nil {
 			return read, err
 		}
 	}
-	if _, err := tx.Exec(ctx, searchBM25ReadPlanReset+"; "+store.StatementTimeoutSetting(bound-boundClock.Now().Sub(started))); err != nil {
+	if _, err := tx.Exec(ctx, searchBM25ReadPlanReset+"; "+store.StatementTimeoutSetting(deadline.Sub(boundClock.Now()))); err != nil {
 		return searchBM25Read{path: read.path}, err
 	}
-	read.deadline = started.Add(bound)
+	read.deadline = deadline
 	return read, nil
 }
 
@@ -1107,19 +1114,11 @@ func searchBroadenedSnippetQuery(ranked string) string {
 	return strings.Join(words, " OR ")
 }
 
-func (s *server) prepareSearchOfThePresent(ctx context.Context) (store.SearchRead, error) {
-	read, err := s.searchRead(ctx)
-	if err != nil {
-		return store.SearchRead{}, err
-	}
-	return read, s.drainSearchItemsBeforeSearch(ctx)
-}
-
-func (s *server) searchRead(ctx context.Context) (store.SearchRead, error) {
+func (s *server) searchRead(ctx context.Context, reads store.Queryer) (store.SearchRead, error) {
 	if settled := s.searchReadSettled.Load(); settled != nil {
 		return *settled, nil
 	}
-	read, err := s.deps.Store.SearchRead(ctx, s.deps.Store.Pool)
+	read, err := s.deps.Store.SearchRead(ctx, reads)
 	if err != nil {
 		return store.SearchRead{}, err
 	}
@@ -1133,6 +1132,20 @@ func (s *server) drainSearchItemsBeforeSearch(ctx context.Context) error {
 	if s.deps.SearchItemsWorkerRuns {
 		return nil
 	}
-	_, err := s.deps.Store.DrainSearchItemsQueue(ctx, versions.HeadForm)
+	worker, stop := searchItemsWorkerContext(ctx)
+	defer stop()
+	_, err := s.deps.Store.DrainSearchItemsQueue(worker, versions.HeadForm)
+	if ended := ctx.Err(); err != nil && ended != nil {
+		return fmt.Errorf("%w: %v", ended, err)
+	}
 	return err
+}
+
+func searchItemsWorkerContext(ctx context.Context) (worker context.Context, stop context.CancelFunc) {
+	worker, cancel := context.WithCancel(poolguard.WithTransactionTracking(context.Background()))
+	unlink := context.AfterFunc(ctx, cancel)
+	return worker, func() {
+		unlink()
+		cancel()
+	}
 }

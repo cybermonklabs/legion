@@ -4,7 +4,10 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/decisionread"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -28,7 +31,16 @@ func (s *Service) DecisionHeading(ctx context.Context, q store.Queryer, artifact
 	if !standing {
 		return HeadingDecision{}, false, nil
 	}
-	tree, _, err := s.loadTree(ctx, artifactID)
+	var tree *pmdoc.Node
+	var err error
+	load := func() { tree, _, err = s.loadTree(ctx, artifactID) }
+	if tx, holds := q.(pgx.Tx); holds {
+		if lost := store.AllowIdleDuring(ctx, tx, coldReadTimeout, load); err == nil {
+			err = lost
+		}
+	} else {
+		load()
+	}
 	if err != nil || tree == nil {
 		return HeadingDecision{}, false, err
 	}

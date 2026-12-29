@@ -1,5 +1,6 @@
 import { ISSUE_TITLE_MAX } from "@legion/contracts/dispatch-api-constants";
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
+import { Button } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, type ReactNode, useId, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
@@ -7,10 +8,9 @@ import { useLocation, useNavigate } from "react-router-dom";
 import { ApiError, api, type WriteBounds } from "../../api/client";
 import { projectsQuery } from "../../api/queries";
 import type { CreateIssueInput, Issue } from "../../api/types";
-import { heldField, useHeldThroughAnswer } from "../../components/held-press";
+import { armHeldClick, heldField, useHeldThroughAnswer } from "../../components/held-press";
 import { MultiSelect } from "../../components/MultiSelect";
 import { QueryError } from "../../components/QueryError";
-import { RefusableButton } from "../../components/RefusableButton";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { textPrimaryOnSurface } from "../../theme/classes";
@@ -19,9 +19,6 @@ import {
   borderDefault,
   card,
   inputClasses,
-  secondaryButtonBorder,
-  secondaryButtonHoverBorder,
-  secondaryButtonText,
   textMutedOnSurface,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
@@ -95,6 +92,7 @@ export function CreateIssueDialog({
   const trimmedTitle = title.trim();
   const refusal =
     selectedProject === "" || trimmedTitle === "" ? "Pick a project and write a title." : null;
+  const refused = refusal === null ? undefined : { id: refusalId, words: refusal };
   const duplicate =
     mutation.error instanceof ApiError && mutation.error.code === "POSSIBLE_DUPLICATE"
       ? mutation.error
@@ -232,33 +230,28 @@ export function CreateIssueDialog({
             </p>
           )}
           <div className="flex items-center justify-end gap-2">
-            <button
-              className={`min-h-11 rounded-lg border px-3 py-2 text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}`}
-              onClick={onClose}
-              type="button"
-            >
-              Cancel
-            </button>
+            <Button onClick={onClose}>Cancel</Button>
             {showCreateAnyway ? (
-              <RefusableButton
-                busy={held ? "Creating…" : undefined}
-                look="secondary"
-                onPress={() => submit(true)}
-                refusal={refusal}
-                refusalShownBy={refusalId}
+              <Button
+                onClick={(event) => {
+                  armHeldClick(event);
+                  submit(true);
+                }}
+                pending={held}
+                refused={refused}
               >
-                Create anyway
-              </RefusableButton>
+                {held ? "Creating…" : "Create anyway"}
+              </Button>
             ) : null}
-            <RefusableButton
-              busy={held ? "Creating…" : undefined}
-              className="min-h-11"
-              refusal={refusal}
-              refusalShownBy={refusalId}
+            <Button
+              onClick={armHeldClick}
+              pending={held}
+              refused={refused}
               type="submit"
+              variant="primary"
             >
-              Create
-            </RefusableButton>
+              {held ? "Creating…" : "Create"}
+            </Button>
           </div>
         </form>
       </div>

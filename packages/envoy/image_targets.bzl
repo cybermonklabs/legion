@@ -22,7 +22,7 @@ _LISTENER = "//packages/envoy/cmd/listener"
 _DISPATCH = "//packages/envoy/cmd/dispatch"
 _INFRA = "//packages/envoy/infra/cmd/envoy-infra"
 _RDS = "docker/rds-global-bundle.pem"
-_TELEMETRY = "//packages/envoy/internal/dispatch/telemetry:reader/redpanda-connect.yaml"
+_TELEMETRY = "//packages/envoy/internal/dispatch/telemetry/reader:redpanda-connect.yaml"
 _STE = "//packages/envoy/internal/dispatch/specform/ste:LICENSE"
 _CHART = "//packages/envoy/infra/internal/natschart:LICENSE"
 _PLAIN_WORDS = "//packages/envoy/internal/dispatch/writingcheck/plainwords:skill/LICENSE"
@@ -80,6 +80,7 @@ def _notices(name, binaries, description):
 
 def _listener_and_dispatch_proof_images():
     binaries = {
+        "//packages/envoy/cmd/audit-reader": "envoy-audit-reader",
         "//packages/envoy/cmd/cipher": "agent-secrets",
         "//packages/envoy/cmd/cipherd": "envoy-broker",
         _DISPATCH: "envoy-dispatch",
@@ -120,7 +121,7 @@ def _listener_and_dispatch_proof_images():
             "$(location :smoke_infra_go_notices)",
             shell.quote("Packages and typefaces shipped with the Dispatch web application"),
             "$(location :smoke_web_notice)",
-            shell.quote("The plain-words rules embedded in envoy-dispatch (EveryInc/compound-engineering-plugin, ce-noslop)"),
+            shell.quote("The plain-words rules embedded in envoy-dispatch, adapted from ce-noslop (EveryInc/compound-engineering-plugin)"),
             "$(location %s)" % _PLAIN_WORDS,
         ]),
     )
@@ -168,7 +169,7 @@ def _listener_and_dispatch_proof_images():
         entrypoint = ["/usr/local/bin/envoy-listener"],
         exposed_ports = ["9020/tcp"],
         tars = layers + [":smoke_application"],
-        **image
+        **(image | {"labels": image["labels"] | {"org.cybermonklabs.envoy.login-levels": '{"levels":[{"level":0,"settings":{}},{"level":1,"settings":{}}]}'}})
     )
     oci_file(name = "shipped_combined_notice", image = ":smoke_image", path = "/usr/share/doc/legion/THIRD_PARTY_NOTICES")
     oci_file(name = "shipped_web_notice", image = ":smoke_image", path = "/srv/dispatch-web/" + _WEB_NOTICE)

@@ -7,7 +7,7 @@ ARG JJ_TOOL=github:sjawhar/jj@0.48.0-sami.20261222-110855
 
 ARG GH_TOOL=gh@2.98.0
 ARG GH_STACK_TOOL=github:github/gh-stack@0.3.0
-ARG OMP_SHA256=3789e6172d0a9002c8bfe6f43cfe2f714d79f2555ed1c08276da991a61376738
+ARG OMP_SHA256=8d360dad86906b95c3c19adfc39e4a98e7cbf365f27d0772e519df52598585b6
 
 ARG JJ_SHA256=2928a06abb81dbb1924b992792789f3b6851dd2d191fadba4852a9b05c1bdd3f
 
@@ -61,7 +61,7 @@ ARG MUSL_SHA256=d585fd3b613c66151fc3249e8ed44f77020cb5e6c1e635a616d3f9f82460512a
 
 FROM docker.io/oven/bun:1.4.4-slim@sha256:1846adf22496bd711036aae8be147e57bdebbaea2e5264e3e0b5af1db187d9a4 AS bun
 
-FROM bun AS plugin-deps
+FROM bun AS plugin-runtime-deps
 WORKDIR /repo
 # hadolint ignore=DL3008
 RUN apt-get update && apt-get install -y --no-install-recommends jq \
@@ -71,6 +71,7 @@ COPY patches patches
 COPY packages/contracts/package.json packages/contracts/package.json
 COPY packages/cipher-client/package.json packages/cipher-client/package.json
 COPY packages/envoy-client/package.json packages/envoy-client/package.json
+COPY packages/dispatch-client/package.json packages/dispatch-client/package.json
 COPY packages/pi-envoy/package.json packages/pi-envoy/package.json
 COPY packages/pi-legion/package.json packages/pi-legion/package.json
 COPY packages/pi-shared/package.json packages/pi-shared/package.json
@@ -93,6 +94,8 @@ RUN start=$(date +%s); \
       fi; \
       exit "$status"; \
     }
+
+FROM plugin-runtime-deps AS plugin-deps
 RUN --mount=type=bind,source=packages/daemon/docker/resolve-playwright-core.mjs,target=/tmp/resolve-playwright-core.mjs \
     set -eu; \
     core="$(bun /tmp/resolve-playwright-core.mjs /repo/packages/dispatch/package.json)"; \
@@ -124,7 +127,7 @@ RUN mkdir -p /out \
     && /out/codegraph/bin/codegraph --version \
     && /out/codegraph/node --version > /out/codegraph-node-version
 
-FROM plugin-deps AS plugin
+FROM plugin-runtime-deps AS plugin
 WORKDIR /repo
 COPY packages/contracts packages/contracts
 COPY packages/cipher-client packages/cipher-client
@@ -975,6 +978,60 @@ RUN --mount=type=bind,from=tar-checked,source=/out/openat2-enosys,target=/tmp/ta
     echo "tar-control: $(cat /out/marker)"; \
     rm -rf "$scratch"
 
+# List the variable trees at their producers, independently of the COPYs into the payload.
+FROM plugin AS dist-plugins
+ARG LEGION_REVISION
+RUN set -eu; \
+    printf '%s\n' "$LEGION_REVISION" | grep -Eqx '[0-9a-f]{40}'; \
+    for plugin in pi-envoy claude-envoy; do \
+      printf '%s\n' "$LEGION_REVISION" > "/out/$plugin/dist/build-commit"; \
+      chmod 0444 "/out/$plugin/dist/build-commit"; \
+    done; \
+    cd /out; \
+    find pi-envoy pi-dispatch pi-legion claude-envoy codex-envoy ! -type d -printf 'opt/legion/%p\n' > /plugin-inventory
+
+FROM codex AS dist-codex
+RUN cd /out && find codex ! -type d -printf 'opt/legion/%p\n' > /codex-inventory
+
+FROM tools AS dist-runtime
+ARG LEAK_CHECK_TAG
+RUN set -eu; \
+    cd /; find opt/omp ! -type d -print > /omp-inventory; \
+    printf 'LEGION_LEAK_CHECK_TAG=%s\n' "${LEAK_CHECK_TAG:?}" > /release-env; \
+    mkdir /bun-links; ln -s bun /bun-links/bunx
+
+FROM scratch AS dist-direct
+COPY --from=bun /usr/local/bin/bun /rootfs/usr/local/bin/bun
+COPY --from=dist-runtime /bun-links/ /rootfs/usr/local/bin/
+COPY --from=go /out/legion /out/legiond /out/legion-harness /out/legion-toolwrap /out/agent-secrets /out/legion-carry /rootfs/opt/legion/bin/
+COPY --chmod=0755 packages/daemon/docker/gh packages/daemon/docker/git packages/daemon/docker/jj /rootfs/opt/legion/bin/
+COPY --chmod=0755 packages/daemon/docker/githooks/pre-push packages/daemon/docker/githooks/prepush-check packages/daemon/docker/githooks/prepush-work /rootfs/opt/legion/githooks/
+COPY packages/daemon/docker/claude-code/package.json packages/daemon/docker/claude-code/package-lock.json /rootfs/opt/legion/claude-code/
+COPY --chmod=0555 packages/daemon/docker/gh-stock.sh /rootfs/usr/local/bin/gh
+COPY --chmod=0555 packages/daemon/docker/legion-testpg /rootfs/usr/local/bin/legion-testpg
+COPY --from=worker-notice-sources /bun-LICENSE.md /omp-LICENSE /omp-coding-agent-THIRD-PARTY-NOTICES.txt /omp-natives-THIRD-PARTY-NOTICES.txt /rootfs/usr/share/doc/legion-dist/
+COPY --from=go-notices /out/go-notices-legion /out/go-notices-legion-harness /out/go-notices-legion-toolwrap /out/go-notices-agent-secrets /out/go-notices-legion-carry /rootfs/usr/share/doc/legion-dist/
+COPY LICENSE /rootfs/usr/share/doc/legion-dist/LICENSE
+
+FROM dist-runtime AS dist-direct-inventory
+RUN --mount=type=bind,from=dist-direct,source=/rootfs,target=/direct \
+    cd /direct && find . ! -type d -printf '%P\n' > /direct-inventory
+
+FROM scratch AS dist-input
+COPY --from=dist-direct /rootfs/ /rootfs/
+COPY --from=dist-direct-inventory /direct-inventory /
+COPY --from=dist-plugins /plugin-inventory /
+COPY --from=dist-runtime /omp-inventory /
+COPY --from=dist-codex /codex-inventory /
+COPY --from=dist-runtime /release-env /
+COPY --from=dist-plugins /out/pi-envoy /rootfs/opt/legion/pi-envoy
+COPY --from=dist-plugins /out/pi-dispatch /rootfs/opt/legion/pi-dispatch
+COPY --from=dist-plugins /out/pi-legion /rootfs/opt/legion/pi-legion
+COPY --from=dist-plugins /out/claude-envoy /rootfs/opt/legion/claude-envoy
+COPY --from=dist-plugins /out/codex-envoy /rootfs/opt/legion/codex-envoy
+COPY --from=dist-codex /out/codex /rootfs/opt/legion/codex
+COPY --from=dist-runtime /opt/omp /rootfs/opt/omp
+
 FROM runtime-base AS runtime
 LABEL org.opencontainers.image.source=https://github.com/cybermonklabs/legion
 COPY --from=textsearch-build --chown=0:0 --chmod=0644 /install/usr/lib/postgresql/18/lib/pg_textsearch.so /usr/lib/postgresql/18/lib/
@@ -1379,4 +1436,9 @@ RUN --network=none \
     --mount=type=bind,source=packages/daemon/docker/gh-routing_test.sh,target=/tmp/gh-routing_test.sh \
     bash /tmp/gh-routing_test.sh
 USER 1000:1000
+COPY --chmod=0644 packages/daemon/docker/fonts/local.conf /etc/fonts/local.conf
+RUN --network=none \
+    --mount=type=tmpfs,target=/tmp/fontconfig-cache \
+    --mount=type=bind,source=packages/daemon/docker/fonts/check.sh,target=/tmp/fonts-check.sh \
+    XDG_CACHE_HOME=/tmp/fontconfig-cache sh /tmp/fonts-check.sh
 ENTRYPOINT ["legion"]

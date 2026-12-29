@@ -62,7 +62,7 @@ func TestEvaluatorPlansThePostOrder(t *testing.T) {
 	unread := map[string]bool{"i-unobserved": true}
 	stays := map[string][]int{"j-stay": {10}, "k-stay-unposted": {11}}
 
-	creates, patches, kept, withheld := planPosts(verdicts, rows, unread, stays)
+	creates, patches, kept, withheld, waiting := planPosts(verdicts, rows, unread, stays)
 	var got []string
 	for _, p := range installationOrder([]*publication{{member: &member{repo: "o/r"}, creates: creates}}) {
 		got = append(got, "create "+p.create.verdict.Conclusion+" "+p.create.verdict.Head)
@@ -87,8 +87,8 @@ func TestEvaluatorPlansThePostOrder(t *testing.T) {
 	if wantPatches := []string{"success f-20-patch", "success j-stay", "failure m-failure-patch"}; !slices.Equal(gotPatches, wantPatches) {
 		t.Fatalf("the patches are %q, want %q", gotPatches, wantPatches)
 	}
-	if kept != 1 || withheld != 1 {
-		t.Fatalf("the plan kept %d heads' runs and withheld %d, want one of each", kept, withheld)
+	if kept != 1 || withheld != 1 || waiting != 0 {
+		t.Fatalf("the plan kept %d heads' runs, withheld %d and left %d waiting for facts, want one, one and none", kept, withheld, waiting)
 	}
 	stay := patches[slices.IndexFunc(patches, func(p change) bool { return p.verdict.Head == "j-stay" })]
 	if stay.verdict.Title != rows["j-stay"].title || stay.summary != summarySHA(stay.verdict.Summary) || stay.verdict.Summary != queueStaySummary(at("j-stay"), []int{10}) {
@@ -102,7 +102,7 @@ func TestEvaluatorPlansThePostOrderOfAnInstallation(t *testing.T) {
 		return HeadVerdict{Head: head, Conclusion: conclusion, Title: conclusion + " of " + head, Summary: "the lines of " + head, Rank: rank}
 	}
 	planOf := func(repo string, rows map[string]verdictRow, verdicts ...HeadVerdict) *publication {
-		creates, _, _, _ := planPosts(verdicts, rows, nil, nil)
+		creates, _, _, _, _ := planPosts(verdicts, rows, nil, nil)
 		return &publication{member: &member{repo: repo}, creates: creates}
 	}
 	patched := verdict("b-10-patch", "success", plannedRank("ACME", 10))
@@ -285,7 +285,7 @@ func TestEvaluatorPlansNoPatchOfAGiveWaySummaryAlone(t *testing.T) {
 		"held-summary":     row(held, held.Title, summarySHA("the files #2 conflicted in before")),
 	}
 
-	creates, patches, _, _ := planPosts(verdicts, rows, nil, nil)
+	creates, patches, _, _, _ := planPosts(verdicts, rows, nil, nil)
 	if len(creates) != 0 {
 		t.Fatalf("the plan creates %d runs, want none: every head has a confirmed run of its conclusion", len(creates))
 	}

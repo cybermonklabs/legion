@@ -188,7 +188,7 @@ func (s *Server) Connz() (*natsserver.Connz, error) {
 	if srv == nil {
 		return nil, errors.New("the NATS server is stopped")
 	}
-	return srv.Connz(&natsserver.ConnzOptions{})
+	return srv.Connz(&natsserver.ConnzOptions{Username: true})
 }
 
 // Stop shuts the server down and keeps its store and URL for Start. A repeated stop joins any
@@ -678,7 +678,8 @@ func (s *Server) LameDuck() error {
 }
 
 // Start runs the server again on its store and configuration, at the same URL. It fails t if the
-// previous instance's shutdown is unfinished.
+// previous instance's shutdown is unfinished. A start that gives up is shut down only once nats-server's
+// Start has returned, because one that still runs goes on past a Shutdown and makes the store again.
 func (s *Server) Start(t testing.TB) {
 	t.Helper()
 	s.mu.Lock()
@@ -838,13 +839,14 @@ func (s *Server) Restart(t testing.TB, config string) {
 	})
 }
 
-func (s *Server) whileStopped(t testing.TB, change func()) {
+func (s *Server) whileStopped(t testing.TB, change func()) bool {
 	t.Helper()
 	if !s.stop(t) {
-		return
+		return false
 	}
 	change()
 	s.Start(t)
+	return true
 }
 
 func (s *Server) Log() string { return s.log.String() }
@@ -878,10 +880,17 @@ func (s *Server) CutStream(t testing.TB, stream string, keep func(size int64) in
 
 // FlipStored restarts s with one byte of each body changed in the stream's first message block on s's
 // own disk, so that s can read none of them, or, the second time, with each whole again. An
-// unfinished shutdown fails t without changing files.
+// unfinished shutdown fails t without changing files. It returns once every named client that s had is
+// connected to it again: a request made before the client reads that the restart closed its connection
+// is lost with that connection. A client with no name, such as Connect makes, never reconnects. A member
+// of a cluster must have no named client, which could move to another member.
 func (s *Server) FlipStored(t testing.TB, stream string, bodies ...[]byte) {
 	t.Helper()
-	s.whileStopped(t, func() {
+	var connected map[string]int
+	if s.running() {
+		connected = s.namedClients(t)
+	}
+	restarted := s.whileStopped(t, func() {
 		path := filepath.Join(s.store, "jetstream", "$G", "streams", stream, "msgs", "1.blk")
 		block, err := os.ReadFile(path)
 		if err != nil {
@@ -898,6 +907,33 @@ func (s *Server) FlipStored(t testing.TB, stream string, bodies ...[]byte) {
 			t.Fatalf("write the stream's first message block: %v", err)
 		}
 	})
+	if !restarted {
+		return
+	}
+	until(t, boundOf(t), fmt.Sprintf("the clients %v to connect again after the server at %s restarted", connected, s.url), func() (map[string]int, bool) {
+		again := s.namedClients(t)
+		for name, count := range connected {
+			if again[name] < count {
+				return again, false
+			}
+		}
+		return again, true
+	})
+}
+
+func (s *Server) namedClients(t testing.TB) map[string]int {
+	t.Helper()
+	connz, err := s.Connz()
+	if err != nil {
+		t.Fatalf("list the clients of the NATS server at %s: %v", s.url, err)
+	}
+	clients := map[string]int{}
+	for _, client := range connz.Conns {
+		if client.Name != "" {
+			clients[client.Name]++
+		}
+	}
+	return clients
 }
 
 func (s *Server) address() (string, error) {
@@ -948,6 +984,13 @@ func start(t testing.TB, config string, serverArgs []string) *Server {
 }
 
 func startIn(t testing.TB, parent, config string, serverArgs []string, options ...startSettings) *Server {
+	t.Helper()
+	server := newServerIn(t, parent, config, serverArgs, options...)
+	server.launch(t).write(t, server.id)
+	return server
+}
+
+func newServerIn(t testing.TB, parent, config string, serverArgs []string, options ...startSettings) *Server {
 	t.Helper()
 	var settings startSettings
 	if len(options) != 0 {
@@ -1003,7 +1046,6 @@ func startIn(t testing.TB, parent, config string, serverArgs []string, options .
 	if err := os.WriteFile(server.configPath, []byte(config), 0o600); err != nil {
 		t.Fatalf("write the server's configuration: %v", err)
 	}
-	server.launch(t).write(t, server.id)
 	return server
 }
 
@@ -1146,7 +1188,10 @@ func (s *Server) launch(t testing.TB) startTimes {
 		}
 		s.mu.Lock()
 		s.stopping = stop
-		stop.begin(shutdownServer.Shutdown)
+		stop.begin(func(srv shutdownServer) {
+			<-returned
+			srv.Shutdown()
+		})
 		s.mu.Unlock()
 		if end, description, bounded := testwait.BeforeDeadline(t); !stop.endedBy(end, bounded) {
 			t.Errorf("%s, at %s", stop.late(), description)

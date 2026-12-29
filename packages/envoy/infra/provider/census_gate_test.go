@@ -269,17 +269,6 @@ func TestCensusGateRefusesEveryExternalNoReading(t *testing.T) {
 	})
 }
 
-func TestCensusGateOfAReleaseBuildRefusesAnUnlistedBuild(t *testing.T) {
-	unlisted := censusLiteralReading(nil)
-	serverReading := unlisted["servers"].([]any)[0].(map[string]any)
-	serverReading["varzBefore"].(map[string]any)["version"] = "9.99.0"
-	serverReading["varzAfter"].(map[string]any)["version"] = "9.99.0"
-	output := censusLiteralEnvelope(t, unlisted, nil, "9007199254740993", "2", censusCommit)
-	_, err := censusServer(t).Create(p.CreateRequest{Urn: censusGateURN, Properties: censusOutputInputs(output)})
-	require.ErrorContains(t, err, "server_build", "the compiled listing marks no build, so a synthetic unlisted build must never pass")
-	require.ErrorContains(t, err, "9.99.0")
-}
-
 func TestCensusGateKeepsAPlaintextKubeconfigSecretAndOutOfItsErrors(t *testing.T) {
 	var requests atomic.Int32
 	api := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {

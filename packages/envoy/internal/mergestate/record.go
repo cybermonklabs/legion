@@ -21,7 +21,8 @@ const (
 	TopicKind       = "merge_state"
 
 	// UnresolvedWait is how long a topic that resolves to no installed repository waits before its
-	// next resolution. Only an installation of the App on the repository can change that answer.
+	// next resolution, and a pull request of a repository without the App before its next read. Only
+	// an installation of the App on the repository can change either answer.
 	UnresolvedWait = 10 * time.Minute
 )
 
@@ -84,6 +85,13 @@ type Record struct {
 	Closed        bool                `json:"closed,omitempty"`
 	ClosedAt      int64               `json:"closed_at,omitempty"`
 	Merged        bool                `json:"merged,omitempty"`
+	// Incarnation is set once, when a scan makes a topic record. Discovery marks a topic record
+	// resolved, or makes it wait, only while it still holds the incarnation discovery listed: a
+	// topic record removed and made again starts its OwedSeq at 1 again, so only this tells the new
+	// one from the one whose catalog discovery read. A process that does not know the field drops it
+	// when it writes the record; discovery then looks the topic up once more, and with no incarnation
+	// on either side it compares OwedSeq alone, as before the field.
+	Incarnation string `json:"incarnation,omitempty"`
 }
 
 // Answer is what GitHub answered for one pull request, or in Err why it answered nothing for this one
@@ -118,6 +126,8 @@ func RepositoryKeys(owner, repo string) string {
 }
 
 const AllKeys = ">"
+
+const pullKeys, topicKeys = KeyPrefix + ".>", topicKeyPrefix + ".>"
 
 func IsKey(key string) bool {
 	return (strings.HasPrefix(key, KeyPrefix+".") || strings.HasPrefix(key, topicKeyPrefix+".")) && strings.HasSuffix(key, "."+keySuffix) && strings.Count(key, ".") == 4
@@ -164,14 +174,8 @@ func (r *Record) Fail(now time.Time, wait time.Duration) {
 	r.NextReadAt = ms(now.Add(wait))
 }
 
-// GiveBack ends a claim whose query told nothing of the record, which stays due, or waits until next
-// where next is set and nothing owed it again since the claim.
-func (r *Record) GiveBack(claim Claim, next time.Time) {
-	r.Claim = nil
-	if !next.IsZero() && claim.Seq == r.OwedSeq {
-		r.NextReadAt = ms(next)
-	}
-}
+// GiveBack ends a claim whose query told nothing of the record, which stays due.
+func (r *Record) GiveBack() { r.Claim = nil }
 
 func (r Record) told(head string) bool { return slices.Contains(r.Told, head) }
 

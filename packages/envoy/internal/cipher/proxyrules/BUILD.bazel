@@ -62,7 +62,6 @@ with_tools_test(
     ],
     data = _GO_COMPARISON.data + _TEST_DATA + [
         ":proxyrules_test_inner",
-        ":test_files",
         "//:MODULE.bazel",
         "//bazel/go:test2json",
         "//tests/models:model_reads",
@@ -75,6 +74,7 @@ with_tools_test(
         "module": "packages/envoy",
         "package": "./internal/cipher/proxyrules",
         "run": anchored(MODEL_TESTS),
+        "tags": ["testhooks"],
         "test2json": "$(rlocationpath //bazel/go:test2json)",
     })},
     tags = [

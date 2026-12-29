@@ -1,0 +1,89 @@
+package api
+
+import (
+	"context"
+	"flag"
+	"net/http"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+)
+
+var requestKeysSweepOff = flag.Bool("request-keys-sweep-off", false,
+	"run no maintenance pass in TestAMaintenancePassKeepsOnlyTheRequestKeysInTheirWindow, which the test must fail")
+
+// A maintenance pass leaves request_keys and request_key_steps the rows of the keys younger than
+// contracts.IdempotencyKeyTTL, however many batches the older ones fill, which is what bounds the two
+// tables. A kept key then answers a repeat with its first answer, and a deleted key runs again, both
+// here and on a restore.
+func TestAMaintenancePassKeepsOnlyTheRequestKeysInTheirWindow(t *testing.T) {
+	t.Parallel()
+	rig := newKeyedRig(t, answerRun)
+	kept, first := []string{"kept-1", "kept-2"}, map[string]string{}
+	for _, key := range append([]string{"gone"}, kept...) {
+		response := rig.send(t, "a", nil, "alice", key)
+		if response.Code != http.StatusCreated || replayed(response) {
+			t.Fatalf("the first request under %s: status=%d replayed=%v, want a run of its own", key, response.Code, replayed(response))
+		}
+		first[key] = response.Body.String()
+	}
+	exec := func(statement string, args ...any) {
+		t.Helper()
+		if _, err := rig.database.Pool.Exec(context.Background(), statement, args...); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	exec(seedExpiredSweepKeys, maintenanceSweepBatch+1)
+	exec(`insert into request_key_steps (login, idempotency_key, entry) select login, idempotency_key, '{}' from request_keys`)
+	exec(`update request_keys
+		set created_at = now() - make_interval(hours => case when idempotency_key = any($1) then 23 else 25 end)`, kept)
+
+	if !*requestKeysSweepOff {
+		oneTickOfMaintenance(t, clocktest.New(time.Now()), rig.database.Pool, sweepLeases(t, rig.database))
+	}
+	for _, table := range []string{"request_keys", "request_key_steps"} {
+		rows, err := rig.database.Pool.Query(context.Background(), `select idempotency_key from `+table+` order by idempotency_key`)
+		if err != nil {
+			t.Fatalf("read %s: %v", table, err)
+		}
+		left, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatalf("read the keys of %s: %v", table, err)
+		}
+		if !slices.Equal(left, kept) {
+			t.Errorf("after a maintenance pass %s holds %d rows, want one for each of %v, the keys of 23 hours, and none of 25 hours", table, len(left), kept)
+		}
+	}
+	if t.Failed() {
+		return
+	}
+
+	restored := newKeyedRigWith(t, testServerOptions{store: storetest.Restore(t, rig.database)}, keyedRigPattern, answerRun)
+	restored.runs.Store(rig.runs.Load())
+	for _, side := range []struct {
+		name string
+		rig  *keyedRig
+	}{{"the database", rig}, {"its restore", restored}} {
+		runs := side.rig.runs.Load()
+		for _, key := range kept {
+			again := side.rig.send(t, "a", nil, "alice", key)
+			if again.Code != http.StatusCreated || !replayed(again) || again.Body.String() != first[key] {
+				t.Errorf("%s: a repeat under %s: status=%d replayed=%v body=%s, want its first answer %s",
+					side.name, key, again.Code, replayed(again), again.Body.String(), first[key])
+			}
+		}
+		if after := side.rig.runs.Load(); after != runs {
+			t.Errorf("%s: repeats under %v ran the request %d times, want none", side.name, kept, after-runs)
+		}
+		again := side.rig.send(t, "a", nil, "alice", "gone")
+		if after := side.rig.runs.Load(); again.Code != http.StatusCreated || replayed(again) || after != runs+1 {
+			t.Errorf("%s: a repeat under the deleted key: status=%d replayed=%v runs=%d, want one new run",
+				side.name, again.Code, replayed(again), after-runs)
+		}
+	}
+}

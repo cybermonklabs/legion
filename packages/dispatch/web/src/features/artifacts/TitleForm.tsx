@@ -1,3 +1,4 @@
+import { Button } from "@legion/design/ui";
 import {
   type FormEvent,
   type ReactNode,
@@ -8,9 +9,9 @@ import {
   useState,
 } from "react";
 
-import { RefusableButton } from "../../components/RefusableButton";
+import { armHeldClick } from "../../components/held-press";
 import { useFormFocusHandOff } from "../../hooks/useFocusHandOff";
-import { dangerText, inputClasses, linkHoverText, linkText } from "../../theme/shell-classes";
+import { dangerText, inputClasses } from "../../theme/shell-classes";
 
 interface TitleFieldsProps {
   readonly busyLabel: string;
@@ -87,23 +88,22 @@ function TitleFields({
           value={title ?? draft}
         />
       </label>
-      <RefusableButton
-        busy={pending ? busyLabel : undefined}
-        className="min-h-11 shrink-0"
-        refusal={refusal}
-        refusalShownBy={refusalShownBy}
+      <Button
+        onClick={armHeldClick}
+        pending={pending}
+        refused={
+          refusal !== null && refusalShownBy !== undefined
+            ? { id: refusalShownBy, words: refusal }
+            : (refusal ?? undefined)
+        }
         type="submit"
+        variant="primary"
       >
-        {submitLabel}
-      </RefusableButton>
-      <button
-        className={`min-h-11 shrink-0 text-sm font-medium ${linkText} ${linkHoverText}`}
-        disabled={pending}
-        onClick={onCancel}
-        type="button"
-      >
+        {pending ? busyLabel : submitLabel}
+      </Button>
+      <Button onClick={onCancel} pending={pending} variant="link">
         Cancel
-      </button>
+      </Button>
       {problem === undefined ? null : (
         <p className={`w-full text-sm ${dangerText}`} role="alert">
           {problem}

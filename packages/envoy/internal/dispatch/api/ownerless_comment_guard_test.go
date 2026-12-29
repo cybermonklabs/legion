@@ -352,7 +352,7 @@ func TestEveryCommentRouteRefusesAnOwnerlessComment(t *testing.T) {
 	thread := newOwnerlessThread(t)
 	walk := newOwnerlessWalk(t, thread)
 	walk.readEach(t)
-	requireBodyPolicy(t, thread, walk.steps)
+	requireBodyPolicy(t, thread, walk)
 	walk.refuseRepeat(t)
 
 	ownerlessBefore, walkFrom := thread.walkStart(t)
@@ -550,10 +550,29 @@ func TestADelegatedWriteOfAnOwnerlessCommentIsRefusedBeforeItsBody(t *testing.T)
 // records, on /api/v1 and /api/v2, that names it gives its single read's refusal. No answer holds
 // any text of the thread, and a comment on an issue and one on a project document, written as the
 // post is, read as they did under their own references and under the key no issue holds, each read
-// answering its own word.
+// answering its own word. That holds in each state the node store can hold the post's node and its
+// reply's in, and where they are visible to their author alone.
 func TestTheReferenceReadsSkipAnOwnerlessComment(t *testing.T) {
 	t.Parallel()
 	thread := newOwnerlessThread(t)
+	for _, stored := range []struct{ state, visibility string }{
+		{"live", "project"}, {"proposed", "project"}, {"settled", "project"}, {"overtaken", "project"}, {"gone", "project"},
+		{"live", "author"},
+	} {
+		t.Run(stored.state+" for the "+stored.visibility, func(t *testing.T) {
+			nodes, err := thread.database.Pool.Exec(context.Background(), `
+				update graph_nodes set state = $2, visibility = $3 where kind = 'comment' and id = any($1)
+			`, []string{thread.post, thread.reply}, stored.state, stored.visibility)
+			if err != nil || nodes.RowsAffected() != 2 {
+				t.Fatalf("store the nodes of the post and its reply: %d rows, %v, want 2", nodes.RowsAffected(), err)
+			}
+			thread.requireReferenceReadsSkipIt(t)
+		})
+	}
+}
+
+func (thread ownerlessThread) requireReferenceReadsSkipIt(t *testing.T) {
+	t.Helper()
 	post, tail := thread.ref(thread.post), refs.BlockRef(thread.ref(thread.post), thread.tailBlock)
 	kept, keptBlock := thread.ref(thread.kept), refs.BlockRef(thread.ref(thread.kept), thread.keptBlock)
 	unheld := thread.project + "-9999"
@@ -756,6 +775,35 @@ func TestAShortIDSkipsAnOwnerlessComment(t *testing.T) {
 				t.Errorf("%s as %s: status=%d body=%s, want 409 ID_AMBIGUOUS listing the two comments on the issue alone",
 					path, reader.name, ambiguous.Code, ambiguous.Body.String())
 			}
+		}
+	}
+}
+
+func TestBlockTextsLeavesOutAnOwnerlessCommentsBlock(t *testing.T) {
+	t.Parallel()
+	thread := newOwnerlessThread(t)
+	text := func(comment, block string) (string, bool) {
+		t.Helper()
+		var node string
+		if err := thread.database.Pool.QueryRow(context.Background(), `
+			select node_id from comment_blocks where comment_id = $1 and block_id = $2
+		`, comment, block).Scan(&node); err != nil {
+			t.Fatalf("read the node of block %s of comment %s: %v", block, comment, err)
+		}
+		target := refs.Target{Kind: refs.ItemComment.BlockKind(), ID: node}
+		texts, _, err := refs.BlockTexts(context.Background(), thread.database.Pool, recordedReader(t, thread.database.Pool, model.Actor{Kind: "user", ID: "alice"}), []refs.Target{target})
+		if err != nil {
+			t.Fatalf("read the text of block %s of comment %s: %v", block, comment, err)
+		}
+		read, answered := texts[target]
+		return read, answered
+	}
+	if read, answered := text(thread.post, thread.tailBlock); answered {
+		t.Errorf("the ownerless comment's block answers %q, want no text", read)
+	}
+	for _, control := range thread.controls {
+		if read, answered := text(control.id, control.tailBlock); !answered || !strings.Contains(read, control.marker) {
+			t.Errorf("the block of %s answers %q (answered %t), want its text", control.name, read, answered)
 		}
 	}
 }

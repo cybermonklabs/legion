@@ -146,7 +146,7 @@ stand for the 2026-11-29 base push that made #4206, #4230 and #6058 conflict at 
 | --- | --- |
 | GitHub webhook route, `internal/webhook/github.go` | Calls the observer installed by `WithMergeState` after publishing a webhook. Observer errors leave the delivery available for redelivery. |
 | Listener, `internal/mergestate/listener.go` | Records reads owed by head deliveries and base pushes. Every 30 seconds it scans live subscription rows, renews read interest, finds new sessions, and copies standing conflicts. |
-| Dispatch, `internal/mergestate/reader.go`, `run.go` | `Reader.Run` calls `Reader.Pass` in the one process that has the hold. `Reader.Pass` claims due records, reads up to 100 pull requests of one App installation in one GraphQL call, and applies answers with their claim generation. |
+| Dispatch, `internal/mergestate/reader.go`, `run.go`, `topics.go` | `Reader.Run` calls `Reader.Pass`, and `Reader.ResolveTopics` beside it, in the one process that has the hold. `Reader.ResolveTopics` finds the pull requests of each topic that owes a discovery. `Reader.Pass` claims due records, reads up to 100 pull requests of one App installation in one GraphQL call, and applies answers with their claim generation. |
 | Listener publisher | Sends a separate `merge_state` envelope to each interested session's existing inbox and records that session's sent identity. |
 | Session consumer | Receives its inbox message. The replay checks this receipt, not just a publication counter. |
 
@@ -245,6 +245,11 @@ counterexample. The model adds no periodic GitHub polling to repair a lost base 
   after the lease expires, including a session that leaves before the first scan.
 - A fresh session and a listener's first scan refresh an existing clean record. Confirmation
   of a returning conflict restores `Standing` even when that head's original session was told.
+  Discovery resolves a topic record only while it holds the incarnation discovery listed, so a
+  topic record made again during a discovery is looked up again
+  (`TestADiscoveryOfARemovedTopicRecordDoesNotResolveTheNewOne`); that costs one more lookup
+  and one more read of each clean record of the topic
+  (`TestAMainRewriteDuringDiscoveryCostsOneMoreDiscoveryAndRead`).
 - A close of a known pull request blocks its stale standing copy. With no subscriber, its
   cleanup read has an expired lease and makes no GitHub call until a later subscriber renews it.
 - A head or base push also updates a known record while no session subscribes. Its read has
@@ -253,10 +258,10 @@ counterexample. The model adds no periodic GitHub polling to repair a lost base 
   cancels the old close's retirement clock when no session subscribes.
 - A subject is not a GitHub repository name: `site.io` and `site_io` can both sanitize to
   `site_io`. Topic discovery has its own record. Dispatch reads an authoritative installation
-  and repository catalog snapshot, shared across that pass's discoveries, rather than the App
-  client's ten-minute cache. It durably records every matching canonical target and owes
-  reads where validation is needed before marking discovery complete. Its next pass reads
-  those records. A cached nonempty subset must
+  and repository catalog snapshot, shared across the discoveries of one `Reader.ResolveTopics`,
+  rather than the App client's ten-minute cache. It durably records every matching canonical
+  target and owes reads where validation is needed before marking discovery complete. The next
+  `Reader.Pass` that lists the records reads them. A cached nonempty subset must
   not hide a second repository forever. An empty match or failed catalog read never guesses a
   repository or settles discovery. Other App clients retain their existing TTL cache.
   Signed webhook metadata supplies a canonical name directly. Canonical record keys retain
@@ -530,7 +535,7 @@ Run the non-model Go checks from `packages/envoy`:
 
 ```sh
 go vet -p 2 ./internal/mergestate ./internal/webhook ./internal/cistore ./cmd/dispatch
-go test -count=1 -p 2 ./internal/mergestate ./internal/webhook ./internal/cistore ./cmd/dispatch
+go test -tags testhooks -count=1 -p 2 ./internal/mergestate ./internal/webhook ./internal/cistore ./cmd/dispatch
 go test -count=1 -p 2 ./cmd/listener -run '^TestMergeState'
 ```
 
