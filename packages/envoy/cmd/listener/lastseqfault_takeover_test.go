@@ -60,6 +60,12 @@ const (
 	lsfInFlightSkew = 3 * time.Second
 )
 
+func publishHandoverInWindow(ctx context.Context, cfg listenerDeliveryHandlerConfig, role, previous, successor string) error {
+	ctx, cancel := clock.WithShownTimeout(cfg.clk(), ctx, sendRequestBound(takeoverRecordWindow))
+	defer cancel()
+	return publishHandover(ctx, cfg, role, previous, successor)
+}
+
 // inFlightNoControl is why an in-flight control's planted reader holds nothing under fault, so the
 // control's outcome is none.
 func inFlightNoControl(fault lastseqfault.Fault) string {
@@ -215,7 +221,7 @@ func TestLastSeqFaultTheHandoverRecord(t *testing.T) {
 		Provision:          provisionLastSeqStream,
 		Contenders: func(t *testing.T, rig *lastseqfault.Rig, trial lastseqfault.Trial) (*lastseqfault.Contender, *lastseqfault.Contender) {
 			race = newTakeoverRace(t, rig, subject, lsfSuccessor)
-			reclaim := publishHandover
+			reclaim := publishHandoverInWindow
 			if lastSeqPlanted(trial) {
 				race.unguarded, reclaim = true, publishUnguardedHandover
 			}
@@ -225,7 +231,7 @@ func TestLastSeqFaultTheHandoverRecord(t *testing.T) {
 				Name: lastSeqFirstListener,
 				Write: func(ctx context.Context, _ func()) error {
 					return race.claimAndPass(ctx, func(ctx context.Context) error {
-						return publishHandover(ctx, race.first, lsfTakenRole, lsfPrevious, lsfSuccessor)
+						return publishHandoverInWindow(ctx, race.first, lsfTakenRole, lsfPrevious, lsfSuccessor)
 					})
 				},
 				Owns: func(data []byte) bool {
@@ -370,7 +376,7 @@ func TestLastSeqFaultTheHandoverRecordInFlight(t *testing.T) {
 				Name: lastSeqFirstListener,
 				Write: func(ctx context.Context, _ func()) error {
 					return race.claimOnly(ctx, func(ctx context.Context) error {
-						return publishHandover(ctx, race.first, lsfTakenRole, lsfPrevious, lsfSuccessor)
+						return publishHandoverInWindow(ctx, race.first, lsfTakenRole, lsfPrevious, lsfSuccessor)
 					})
 				},
 				Owns: func(data []byte) bool {
@@ -383,7 +389,7 @@ func TestLastSeqFaultTheHandoverRecordInFlight(t *testing.T) {
 				Name:         lastSeqSecondListener,
 				Write: func(ctx context.Context, answered func()) error {
 					return race.claimAndHandOver(ctx, func(ctx context.Context) error {
-						return publishHandover(ctx, race.second, lsfTakenRole, lsfPrevious, lsfSuccessor)
+						return publishHandoverInWindow(ctx, race.second, lsfTakenRole, lsfPrevious, lsfSuccessor)
 					}, answered, true)
 				},
 				Owns: func(data []byte) bool {

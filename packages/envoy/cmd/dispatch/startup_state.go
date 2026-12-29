@@ -58,6 +58,7 @@ type startupState struct {
 	serveErr     <-chan error
 	gate         *readinessGate
 	observer     *accesslog.Observer
+	accessLines  *accesslog.Lines
 	registration *processes.Registration
 
 	runner          jobRunner

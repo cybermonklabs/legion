@@ -560,6 +560,11 @@ func placements(step Step, storeAccounts []string) []Placement {
 		place(natsgrant.KindJSRead, natscred.ServiceUser, readers),
 		place(natsgrant.KindStepDown, natscred.StepDownUser, readers),
 	)
+	p = append(p,
+		place(natsgrant.KindAuditRead, natscred.ServiceUser, ClientsAccount),
+		place(natsgrant.KindAuditDrill, natscred.AuditDrillUser, ClientsAccount),
+		place(natsgrant.KindAuditDrillControl, natscred.AuditDrillControlUser, ClientsAccount),
+	)
 	for _, kind := range []string{
 		natsgrant.KindDispatch, natsgrant.KindListener, natsgrant.KindWebhookListener, natsgrant.KindDaemon,
 		natsgrant.KindMeasure, natsgrant.KindProofFrontier, natsgrant.KindOSSVFind, natsgrant.KindOSSVFindConsumers,

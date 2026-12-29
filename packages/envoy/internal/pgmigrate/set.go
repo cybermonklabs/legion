@@ -77,18 +77,16 @@ type Migration struct {
 // identifiers out, which migrationid.Check holds Dispatch's set to and
 // pgmigratetest.CheckNumberedOneToN the broker's, which is numbered throughout.
 //
-// A runner reads its set with LoadBuilt rather than this, and reads a marked migration's
+// A Postgres runner reads its set with LoadBuilt rather than this, and reads a marked migration's
 // statement when it applies it with this package's own scanner (ExecNonTransactional,
-// scanConcurrentIndex), not with the libpg_query parse this makes: LoadBuilt says why.
+// scanConcurrentIndex), not with the libpg_query parse this makes.
 func Load(fsys fs.FS, dir string) ([]Migration, error) {
 	return load(fsys, dir, true)
 }
 
-// LoadBuilt reads and validates a migration set as Load does, omitting only the libpg_query
-// WebAssembly parse of each marked non-transactional statement. Compiling that module costs about
-// 1.7 s of CPU and 220 MiB of heap per process; the CPU time is ten times that under -race.
-// Runners rely on the stores' tests running Load on their embedded sets and on
-// ExecNonTransactional's scanner at each marked migration's turn.
+// LoadBuilt does not parse a marked migration's statement, so in the Postgres stores one that Load
+// refuses fails only at its turn, when earlier pending migrations can have applied. Each store's tests
+// run Load on its embedded set to catch that first.
 func LoadBuilt(fsys fs.FS, dir string) ([]Migration, error) {
 	return load(fsys, dir, false)
 }
