@@ -179,8 +179,20 @@ session that subscribed to an issue's topic subscribed for exactly that activity
 hours the stream still holds shows no receipts.
 
 `lostAnswerNotice` (`@legion/envoy-client/lost-answer`) writes what a host tells its session when no
-try of an answer to a direct post is stored: the post, the answer's text and the command on the
-post's card. After a write that may have landed, it says to read the conversation first.
+try of an answer to a direct post, or to a message outside an issue, is stored: the post, the
+answer's text and the command that sends it. After a write that may have landed, it says to read the
+conversation first.
+
+`sendDispatchAnswer` (`@legion/envoy-client/host/dispatch-answer`) sends an answer for a host with
+records and tells the session: it waits 1 s after the first failed try, doubles each wait up to one
+minute, and ends when Dispatch stores the answer, refuses it for good, or the session ends. It gives
+`post` the options of a client that sends one request, for `postDeliveryReply` to take. It tells of
+an answer to any post of a person that is not stored (`unstoredAnswerNotice`), with the words of
+`lostAnswerNotice`. After ten minutes without an accepted sign-in, `waitingAnswerNotice` says once
+that the answer waits and is sent by itself. Each notice has an id made from the attempt and its
+recipient, since one comment can reach a session by its own name and by a role. Where `beforeRecord`
+is set, the host's `tell` ends only once the notice is on disk, because the caller records the
+answer next.
 
 ## Consumer delivery
 
@@ -206,18 +218,37 @@ another session or none, whatever the follows cover, and one stored before its t
 followed (`setFollowed`) are answered `done` and never handed over. A frame delivered
 before, or stored before the current epoch began, is `late`, and a host runs no side turn for it.
 `beginEpoch` starts a new epoch for each new NATS connection. `resumePoint` is the stream id and
-the sequence below which the session holds nothing unwritten; `snapshot` and `restore` carry it
-and the follow times across a restart, and the `persist` option is offered a snapshot whenever it
-changed, so a host writes only changes. A session with no resume point of its own has its first
-consumer created at the first message the stream holds on its own agent subject, and at the
-stream's end only when it holds none, so a message stored for it before it registered reaches it.
-A registration answer that reports a gap
-or names another stream, and a frame that carries `Envoy-Gap`, call the host's `gap` once. A gap
-answered to a resume point above the consumer's start on the same stream (the stream went back
-under it, as after a restore that keeps its id) lowers the resume point to that start less one, so
-the next heartbeat is not answered the same gap; a gap answered to a resume point on another
-stream is told only as `stream_recreated`. `close`
-answers every unsettled frame, and every later one, `nak`.
+the sequence below which the session holds nothing unwritten; `snapshot` and `restore` carry it,
+the follow times, any ended role-topic times (`ended`) and their pending drain state (`drain`)
+across a restart. `adoptFollows` adds listener-only topics with follow time 0 while keeping known
+times; `endFollowsAt` stops later posts on a topic while keeping older owed frames alive until a
+frame stored past the end arrives and every owed frame settles (`endedFollowsDrained`);
+`resumeFollows` cancels an end for an actual follow while keeping the first follow time;
+`setFollowed` neither cancels an end nor drops an undrained topic. The `persist` option receives
+changed snapshots and a notification after a durable gap confirmation becomes ready, even if that
+snapshot is unchanged.
+A session with no resume point of its own has its first consumer created at the first message
+the stream holds on its own agent subject, and at the stream's end only when it holds none, so
+a message stored for it before it registered reaches it.
+A registration answer that reports a gap or names another stream, and a frame that carries
+`Envoy-Gap`, call the host's `gap`. Keyless reports retain the legacy once-per-episode behavior.
+A gap answered to a resume point above the consumer's start on the same stream lowers that
+point to the start less one; a gap on another stream is told as `stream_recreated`.
+
+A notice's key is the listener's own (`stream_id` and `sequence`). The client compares it and sends
+it back, and reads no stream or message from it. One key can cover several losses, and messages
+that leave the stream after the notice and before the session's next answer are told by no notice
+of their own. So the words of a `retention_gap` say that more can be lost until the session takes
+its next message. A host that supplies `durableGap` advertises `confirms_gap`; it must resolve that
+callback only after the notice's conversation effect and gap record are durable.
+Reports with the same key join pending work; different keys remain distinct, even at lower
+sequences. Failure leaves the loss unconfirmed and eligible on its next report.
+The next registration carries `confirmed_gap`, and repeats it until an answer no longer
+names that loss. The following `persist` callback can request that registration; requesting it
+inside `durableGap` is too early. Snapshots contain no gap-completion authority.
+A host without `durableGap` confirms no loss. Its `gap` notice carries the `key` of a
+loss the listener names, so it can keep from telling that loss again. Closing the consumer invalidates unfinished gap
+callbacks, answers every unsettled frame `nak`, and answers every later frame `nak`.
 The delivery tells the listener why each frame is refused, and measures each refusal episode. A
 host names why it refuses with `nak(refusal)` and `close(refusal)`: `switch`, `shutdown`,
 `claim_release`, `startup_deferral` or `other` (a `nak`'s default; `close`'s is `switch`), and a
@@ -242,6 +273,82 @@ too. The listener judges each topic on a fresh read of the deployed stream's sub
 topic nothing captures yet in the session's row and its consumer's filter, with a warning. The one
 check on a client's own compiled list is `pi-envoy`'s refusal of a deployment role topic
 (`ENVOY_ROLE_TOPICS`) under no kind `STORED_TOPIC_KINDS` names.
+
+## Durable host records
+
+No plugin keeps these records yet. Each still answers a repeated frame from the delivery ledger of
+the next section.
+
+`@legion/envoy-client/host/records` defines the append-only record format and its indexed
+projection. `host/identity` owns repeat matching, `host/card-correlation` puts a message's names on
+its card as marks, `host/frame-identity` gives the identity that a
+relay frame carries, `host/record-delivery` owns delivery ordering,
+`host/follows` says whether mail is for the main conversation, `host/saved-follows` reads and writes
+the records of a session's follows, and `host/legacy-takeover` imports prior host records. Storage
+adapters implement `HostRecords`; they do not decide which messages are repeats.
+
+Two processes can serve one session, such as the server and a hook. So a `follow-change` record
+holds only what its process added and removed, and `savedFollows` merges the changes. Only a
+takeover replaces the whole list.
+
+A `Binding` names the original recipient session and journal. A conversation effect includes
+the exact entry or byte range and a receipt from that journal's current incarnation. Byte
+receipts include the canonical file id, start, end and digest of the complete row. A keeper
+receipt also names the launch generation and opening that saved it. Record-file prefix
+confirmation is separate from transcript-row confirmation.
+
+`createDeliveryCoordinator({records, ...})` returns `deliver({binding, identity, effect, ...})`.
+Each delivery has two promises: `admitted` releases the next harness handoff, and `effect`
+settles only after the effect and completion record are durable. Concurrent copies join the
+same handling. A later attempt waits for the outcome of the first one, and is admitted
+meanwhile, so it holds up no other message. A read, lookup, append or confirmation outage leaves
+handling pending rather than throwing into the relay's three-failure path. The relay continues
+progress while it waits.
+
+Adapters return `found`, `absent` or `unavailable` when reading records and looking up a
+conversation row. Only a complete successful search proves absence. An initialized missing
+file, corruption or unsupported required record is unavailable, not a fresh store.
+`findRow` finds the line of the message itself, and `findRepeat` any line that makes a new copy a
+repeat, such as the line of an earlier attempt. `confirmRow` proves that exact row is durable before a recovered
+effect suppresses a delivery. A committed completion remains handled even when a later rewind
+removes its row from the conversation.
+
+The projection retains records for the conversation's lifetime without count eviction.
+`repeats` in `host/identity` decides whether a copy is a repeat, from the names that `namesOf` gives.
+Source-bound event ids identify copies across delivery routes. A session publication also
+matches its sender and exact words. A person's exact attempt includes resource id, recipient,
+attempt and text version; older text does not reappear after a newer version was handled, except
+after a crash between the newer text's line and its record: a line cannot say which text is older. The mode is
+no part of it, since Dispatch can send one attempt again in another mode. It counts only where the
+attempt was passed over: nobody saw it and it started nothing, so a copy in another mode shows.
+An identity of a comment says `direct` where the comment is a direct post, which a host handles as
+a message, and not a mention.
+A different attempt with the same eligible key is suppressed for 72 hours after a shown effect
+or answered side question. A durably started or answered command never launches again, and no
+other text of its attempt launches either.
+Refused, withdrawn, failed and passed-over deliveries record no shown effect. A `withdrawn` one says
+`knownToDispatch` where Dispatch itself told of the withdrawal, so no later start asks about it.
+
+`createRecordProjection(binding)` incrementally reads committed suffixes. Its `prepare(batch)`
+validates a batch without exposing it; the adapter writes and confirms the bytes before
+calling the prepared batch's `commit()`. Optional unknown fields and record kinds retain their
+original bytes. Required unknown semantics stop handling. A build that adds an outcome, a mode or a
+follow operation gives that record the next `format`: an older build cannot read a new value in the
+format that it knows, and stops, also where the record says `required: false`.
+
+At startup, `computeLegacyTakeover` makes the records of confirmed legacy cards, exact person takes,
+command states and follows, and the host adds the relay position that it had saved. Acceptance alone
+does not prove that a person had a turn.
+A detected older-writer change after rollback triggers takeover again and replaces the
+follow list.
+
+Records with `capability: "unconfirmed-host"` are for a Pi host without both confirmation APIs. They
+use the same record format and matcher, but a normal write is not a durable receipt. A host selects
+its capability once, at startup, and one that has both APIs never falls back after a storage failure.
+
+`@legion/envoy-client/test/host-records-conformance` supplies the shared adapter suite. An adapter
+whose records are files also runs its cases for file mutation, a torn tail and a killed owner.
+Its deterministic entry fixture tests policy only.
 
 ## The delivery ledger
 
@@ -322,6 +429,69 @@ the session follows. That topic stays registered, and the listener still logs it
 function reads a warning as the uncaptured-topic warning only when it is the exact text
 `uncapturedTopicWarning` builds for its topic and the answer's `session_id`. A host registers on
 every subscribe call, so a caller that names a followed topic again is shown its warning again.
+
+## Role mail
+
+`RoleMail` (`src/native/role-mail.ts`) holds the roles of one session in one process.
+No host uses it yet.
+It reaches the services through a `RoleWire` that it is given; the one for the hub is not written yet.
+
+The host names a role with its project.
+`want` takes a role that nobody live has, and `take` takes one by force from the holder whose epoch `holder` gave.
+A session in which a process goes on names its last session as `previous` in its first `want`, since that one still counts as live and holds the role.
+The library names it in each claim until the role is held, and never after that.
+`holder` asks the service each time, and says `not-known` when 5 seconds bring no answer.
+`release` lets a role go once the host has answered its open calls and the service their receipts, or after 10 seconds.
+These 10 seconds start again where a late claim gives the session the role anew, since its receipts must go first.
+It answers `taken` once that release is through and the session cannot have the role by it any more, also where the host has asked for the role again meanwhile, and `going-on` where 11 seconds do not bring that.
+Of two calls of `release` the last one's mode counts, also for a release that goes again and for a role that a late claim gives.
+A `want` or a `take` before the release can have reached the service keeps the role, so none of its messages comes again.
+`close(withinMs)` ends the program's part within that time, 10 seconds where the host names none, and releases nothing.
+A role that is named after it is not claimed, and none is taken by force any more.
+The host's open calls have all of it but the last second, or about 40% of a shorter time, and then their receipts go.
+The end of the session's presence always keeps a share, since a start that comes while the last program still counts as live hears `pending` for its own roles.
+A `want` for a role that the session holds already gives no word, so the host keeps the last word itself.
+After the word `lost`, the library claims the role only when the host asks for it again.
+
+The library calls `RoleHost.give` with one item of a role, whose `kind` says what it is: a message (`copy`, with its decoded `envelope`), or the word that messages of the role expired or can have been lost, and when (`gap`).
+The calls of a role start in stored order, and at most 16 of them are open.
+The host answers each one through `answer`, once:
+
+| Answer | When the host gives it | What the library does |
+| --- | --- | --- |
+| `handled` | Its own record is durable | Confirms the message |
+| `handled-before` | Its record already says so | Confirms the message |
+| `{ never: reason }` | No session can ever take the message, and its record says so | Refuses it, so that its sender hears of it |
+| `not-now` | It has not shown the item and will not | Gives it again after 5 seconds, and each later one after it |
+
+A `give` that throws, or whose promise fails before an answer, counts as `not-now`, and the library logs the error with the role, once until that item is through or the role is lost.
+An error that comes after the answer is logged each time.
+
+A gap cannot be refused, so the type of its `answer` has no `never`.
+One that comes all the same counts as `not-now`: the gap comes again until the host has saved it, the role's later items wait behind it, and one error in the log says so.
+
+Two rules are the host's:
+
+- It never shows an item before an earlier one of the role that is open or that it put off.
+  So with a `not-now` it answers `not-now` for every later one that is open too, and it takes items back from its queue from the end.
+  What it is given after that is a fresh start.
+
+- It drops what it has not shown of a role once `tell` says that the role is lost, pending or not allowed, and answers `not-now` for it.
+
+`tell` gives each word at the moment at which the library knows it, also beside open calls:
+
+| Word | Meaning |
+| --- | --- |
+| `held`, `pending`, `lost`, `not-allowed` | Whether the session has the role. `pending` means that another process of the session still counts as live. `lost` names the holder where the service says it within 5 seconds, and comes again where the library then hears of another one |
+| `newer` | A message waits whose `format` only a newer release can read. It stays in the mailbox |
+| `silent` | For two minutes the role has had no connection, or one of its calls has had no definite answer, whatever the other calls have |
+| `answers` | After `silent`: neither is so any more |
+
+`tellSession` does the same for the heartbeat, a lost connection included: `presence-silent`, `presence-answers`, and `presence-refused` with the service's code.
+Where the service refuses the end of the presence, the close goes on, and one line in the log says that the session can look alive for 300 seconds.
+`presence-unfit` names a field of the presence that the service cannot take, such as a directory that is too long, and the session is not present until the host gives one that fits.
+None of these ends a role.
+Its word `no-rights` means that the session's sign-in states no rights: the library makes no call for a role any more, and the session's mail stays with the listener.
 
 ## NATS connection
 
@@ -428,7 +598,8 @@ the CONNECT fails, naming that and the setting to undo for that hub (`unset NATS
 reconnects the connection with each new token, so no CONNECT presents a lapsed token. It reconnects
 once the server has taken what the connection published, or after 5 s (`reconnectAfterFlush`,
 `src/nats-reconnect.ts`), since nats.js destroys the socket of a forced reconnect with all that
-still waits in it; a session switch does the same within a quarter of the time that it has left. It
+still waits in it; a session switch does the same. A renewal or a switch whose token a later one has
+replaced leaves the reconnect to that one. The reconnect
 flushes at most three times, so what a stream publishes during the last flush can still be lost. A renewal
 that fails is retried at 2 s doubling to a minute, while the token in hand is live no more than
 half of what is left of it apart, and warned about once, then every 30 minutes, never naming the
@@ -447,7 +618,9 @@ that is not the token the connection presented, reconnects and returns only once
 is back admitted with it, so a caller subscribes the new session's subjects after it, never
 before (the server refuses a subscribe the old session's user was not granted, and nats.js
 closes that subscription). It takes at most `boundMs`, `FOLLOW_DEADLINE_MS` (28 s) by default:
-the trade all of it but the connection's share, 8 s or half the bound.
+the trade all of it but the connection's share, 8 s or half the bound. A reconnect that waits for
+its flush when the bound ends still goes, unless the connection has closed, no longer needs it, or
+a later token has replaced its own.
 The module imports nats.js's types alone, since every bundle that reads `envoySettings` imports it.
 
 The plugins run nats.js 3 (`@nats-io/transport-node` and `@nats-io/nats-core`). The tests and the
@@ -2495,6 +2668,7 @@ of their `- picture:` lines, one line says how many are not written to a file, a
 credential is resolved goes to the ledger of the session the environment names. A refusal made
 after it goes to none, the same in a call and in its dry run: the call's own check of its
 arguments, its dry run's question to Dispatch, and Dispatch's refusals.
+`dispatch result --project` needs no host and no session either.
 
 `runDispatchCli` (`dispatch-cli.ts`) runs one call per process, or for `dispatch proxy` one proxy
 for the life of its command. The rest of this paragraph is not about `dispatch login` (above),
@@ -2518,7 +2692,9 @@ of a CI job's `dispatch result --project` with no Dispatch set (below). It exits
 on success. It exits 1 when Dispatch refused the call, Dispatch failed, the command could
 not reach Dispatch, its trade for a token at the secrets broker failed, or Dispatch kept no answer
 for a call that writes nothing. It exits 2 on a usage error or on a session or configuration it
-cannot use (above). A usage error
+cannot use (above). With Dispatch configured, `dispatch whoami` and `dispatch read --message`
+without a host and without `DISPATCH_SESSION_ID` are the exception: they print that refusal on standard output and exit 1.
+A usage error
 includes every refusal of the flags or arguments before any request but that of a text Dispatch
 cannot store or of an unreadable `--path` file (exit 1), and a corrupted `state.json`.
 Under Claude Code and Codex a call's result, but a dry run's and an answer of `dispatch api`, stays under 25,000 characters: the result text is cut to fit,

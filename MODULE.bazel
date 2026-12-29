@@ -141,12 +141,7 @@ baseline_history_repository = use_repo_rule(
 
 baseline_history_repository(
     name = "baseline_history_inputs",
-    depth = 11,
-    main = "055ea8883d68512432aa89faf5919e96b39781fa",
-    release = "b53a7a8dc62853ee41df9f9dcbaef6381964a919",
-    release_sha256 = "9bdcc6bc66b4e5af5deaae555084bcd04bf6942f9c619b59b9847b4605773826",
-    source = "7c48ad0bb8411ccfb5e97c869093519b7da4fb32",
-    source_sha256 = "dfe7bc8a9fbd7b034adb9fdba6a95b96a04be65c76bf06779e7c0e7da33e8a95",
+    pins = "//packages/envoy/internal/dispatch/store/cmd/baseline:history_pins.json",
 )
 
 go_deps = use_extension("@gazelle//:extensions.bzl", "go_deps")
@@ -224,7 +219,6 @@ use_repo(
     "com_github_go_logr_stdr",
     "com_github_google_go_github_v93",
     "com_github_google_pprof",
-    "com_github_google_shlex",
     "com_github_google_uuid",
     "com_github_googleapis_enterprise_certificate_proxy",
     "com_github_googleapis_gax_go_v2",
@@ -505,11 +499,18 @@ change_base(
 )
 
 change_base(
+    name = "login_level_records_base",
+    archive = True,
+    paths = ["packages/envoy/natslevel/records/"],
+)
+
+change_base(
     name = "pmdoc_base",
     archive = True,
     paths = [
         "packages/envoy/checknames/",
         "packages/envoy/cievidence/",
+        "packages/envoy/commitid/",
         "packages/envoy/dispatchbody/lineending/",
         "packages/envoy/go.mod",
         "packages/envoy/go.sum",

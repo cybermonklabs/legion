@@ -2,9 +2,6 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test")
 
 # gazelle:exclude settings_backend_count_test.go
 
-# keep
-filegroup(name = "test_files")
-
 go_library(
     name = "api",
     srcs = [
@@ -215,6 +212,7 @@ go_test(
         "//packages/envoy/cipherappops",
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
+        "//packages/envoy/githubrate",
         "//packages/envoy/internal/bus/signedrecord",
         "//packages/envoy/internal/cipher/answer",
         "//packages/envoy/internal/cipher/api/unreadablekeysettest",
