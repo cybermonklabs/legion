@@ -43,8 +43,9 @@ since `cases` finds a case's row by its test's label, or without --bep by the la
 from the report path. The one row a change may add is a move: it names, in its note, the row or
 target it replaces, which the same change removes, and each removed row has one destination, with
 no more seconds than the row it replaces. The row of a new target covers its _shard_<n> parts too,
-one for each further target above 60 s that the same change removes or cuts. A test that ci's test
-step runs is lifted only by a move from a test that ci ran at the change base.
+one for each further target above 60 s that the same change removes or cuts, by report path. A test
+that ci's test step runs is lifted only by a move from a test that ci ran at the change base, and a
+part only by one that ci ran.
 The static check also accepts the exact native Envoy refill declaration under its shared
 budget exception. That exception requires no row in this file.
 """
@@ -1144,15 +1145,35 @@ def check(graph, base_graph, head=None, base=None):
     for label in sorted(now.keys() & before.keys()):  # a test ci starts to run is new to ci
         if above(now[label]) and not lifted(label) and (why := entering(label, base_graph, label)):
             problems.append(runs_now(label, why))
-    added = {label for label, case in rows.keys() - base_rows.keys() if case == TARGET}
-    freed = sum(above(budget) and not (label in now and above(now[label]))
-                for label, budget in before.items() if label != NATIVE_REFILL) - len(added)
+    def take(spare, ci):
+        """Whether one test the change frees is left for a test that ci's test step runs (ci), which only a
+        test that ci ran pays for, or for another, which takes a test that ci did not run first."""
+        for ran in (True,) if ci else (False, True):
+            if spare[ran] > 0:
+                spare[ran] -= 1
+                return True
+        return False
+
+    def covered_shards():
+        """The new _shard_<n> parts that a row this change moves covers: each of a target that row lifts, with
+        the target's size, timeout and limit, while the change frees a test for it. A test is freed when it
+        was above 60 s at the change base and its report path holds no test above 60 s now; each row this
+        change adds, by report path, takes one first."""
+        spare = Counter(ci_runs(base_graph, label, budget) for label, budget in before.items()
+                        if label != NATIVE_REFILL and above(budget)
+                        and not (test_now.get(path_of(label)) in now and above(now[test_now[path_of(label)]])))
+        for path, case in sorted(rows_by_path - base_by_path.keys()):
+            if case == TARGET:
+                take(spare, (target := test_now.get(path)) is not None and ci_runs(graph, target, now[target]))
+        parts = [label for label in sorted(now.keys() - before.keys())
+                 if above(now[label]) and not lifted(label) and (whole := unshard(label)) != label and whole in now
+                 and now[whole] == now[label] and lifted(whole)]
+        ci = [label for label in parts if ci_runs(graph, label, now[label])]
+        return {label for label in ci + [label for label in parts if label not in ci] if take(spare, label in ci)}
+
+    covered = covered_shards()
     for label in sorted(now.keys() - before.keys()):  # a new test is lifted only by a row this change moves
-        if not above(now[label]) or lifted(label):
-            continue
-        whole = unshard(label)  # a moved target's row covers its shards, one for each further test freed
-        if whole != label and lifted(whole) and now.get(whole) == now[label] and freed > 0:
-            freed -= 1
+        if not above(now[label]) or lifted(label) or label in covered:
             continue
         same = test_before.get(path_of(label))  # the change base's test at its report path, in another package
         if (path_of(label), TARGET) in rows_by_path and same and same not in now and above(before[same]):

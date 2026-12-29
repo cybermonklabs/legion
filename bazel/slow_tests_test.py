@@ -1432,6 +1432,39 @@ class Limits(unittest.TestCase):
                 self.assertEqual(len(problems), 1, problems)
                 self.assertIn("//pkg:new_test_shard_3: a new test above 60 s", problems[0])
 
+    def test_a_shard_takes_a_test_that_the_change_frees_and_that_ci_ran_when_ci_runs_it(self):
+        # INFRA-9347: a part is covered by a test the change frees by report path, after each row it adds takes
+        # one; a part that ci runs only by a test that ci ran.
+        def slow(label, manual=False):
+            return rule(label, "small", "long", tags=("manual",) if manual else ())
+
+        def move(dest, source):
+            return f"{dest}\t-\t-\tmoved from {source}\n"
+
+        keep, whole, part = rule("//control:kept_test", "small", "short"), "//pkg:new_test", "//pkg:new_test_shard_2"
+        rows, refused = move(whole, "//pkg:old_test"), f"{part}: a new test above 60 s"
+        old, reserve = slow("//pkg:old_test"), slow("//pkg:old_test_shard_2")
+        for name, head_rules, base_rules, head_rows, base_rows, expected in (
+                ("tests that ci ran", [keep, slow(whole), slow(part)], [keep, old, reserve], rows, "", None),
+                ("a manual target and tests ci did not run", [keep, slow(whole, True), slow(part)],
+                 [keep, slow("//pkg:old_test", True), slow("//pkg:old_test_shard_2", True)], rows, "", refused),
+                ("the one test ci ran taken by the target", [keep, slow(whole), slow(part)],
+                 [keep, old, slow("//pkg:old_test_shard_2", True)], rows, "", refused),
+                ("a package move at one report path, which frees nothing",
+                 [keep, slow(whole), slow("//pkg/sub:source"), slow(part)], [keep, old, slow("//pkg:sub/source")],
+                 rows + move("//pkg:sub/source", "//pkg:previous_cut"), move("//pkg:sub/source", "//pkg:previous_cut"),
+                 refused),
+                ("a kept row respelled by its report path, which adds no row",
+                 [keep, slow(whole), slow(part), slow("//pkg/sub:kept")], [keep, old, reserve, slow("//pkg/sub:kept")],
+                 rows + move("//pkg/sub:kept", "//pkg:previous_cut"), move("//pkg:sub/kept", "//pkg:previous_cut"), None),
+                ("a part of a target that is not there", [keep, slow(part)], [keep, old, reserve], rows, "", refused)):
+            with self.subTest(name):
+                problems = self.check(head_rules, base_rules, {ROWS_FILE: LISTED + head_rows},
+                                      {ROWS_FILE: LISTED + base_rows})
+                self.assertEqual(problems, [] if expected is None else [problems[0]] if problems else [None])
+                if expected:
+                    self.assertIn(expected, problems[0])
+
     def test_a_test_timeout_raise_under_bazels_own_value_is_refused(self):
         problems = self.check([rule("//pkg:a_test", "small")], [rule("//pkg:a_test", "small")],
                               {".bazelrc": "test:ci --test_timeout=45,310,910,4300\n"},
