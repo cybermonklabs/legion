@@ -21,6 +21,8 @@ def _bounded_http_archive_impl(ctx):
             strip_prefix = ctx.attr.strip_prefix,
             auth = get_auth(ctx, [url]),
         )
+    for path in ctx.attr.delete:
+        ctx.delete(path)
     ctx.file("BUILD.bazel", ctx.attr.build_file_content, executable = False)
     return ctx.repo_metadata(reproducible = True)
 
@@ -89,6 +91,7 @@ bounded_http_archive = repository_rule(
     implementation = _bounded_http_archive_impl,
     attrs = {
         "build_file_content": attr.string(mandatory = True),
+        "delete": attr.string_list(doc = "Extracted paths to delete, such as a BUILD.bazel that would make a package of its directory."),
         "sha256": attr.string(mandatory = True),
         "strip_prefix": attr.string(mandatory = True),
         "url": attr.string(mandatory = True),

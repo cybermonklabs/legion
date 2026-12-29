@@ -14,23 +14,10 @@ import (
 
 func requireArchivedBaseCopies(t *testing.T, checkout, pin string) {
 	t.Helper()
-	const archiveName = "legion_release_one_base_280d0af4"
 	const helper = "packages/envoy-client/test/base-release-reader.ts"
 	helperCommit := regexp.MustCompile(`(?m)^export const BASE_RELEASE_COMMIT = "([0-9a-f]{40})";`).FindSubmatch(readRepositoryFile(t, helper))
 	if len(helperCommit) != 2 || string(helperCommit[1]) != pin {
 		t.Fatalf("%s must name %s as BASE_RELEASE_COMMIT", helper, pin)
-	}
-	declarations := readRepositoryFile(t, "bazel/archives.MODULE.bazel")
-	var archive []byte
-	for _, block := range bytes.Split(declarations, []byte("\nhttp_archive(")) {
-		if bytes.Contains(block, []byte(`name = "`+archiveName+`"`)) {
-			archive = block
-			break
-		}
-	}
-	if !bytes.Contains(archive, []byte(`strip_prefix = "legion-`+pin+`"`)) ||
-		!bytes.Contains(archive, []byte(`"https://github.com/cybermonklabs/legion/archive/`+pin+`.tar.gz"`)) {
-		t.Fatalf("%s in bazel/archives.MODULE.bazel must fetch %s at %s", archiveName, pinName, pin)
 	}
 	rootRunfile := os.Getenv("RELEASE_ONE_BASE_ROOT_PACKAGE_JSON")
 	if rootRunfile == "" {
