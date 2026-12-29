@@ -248,6 +248,8 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 		return LockSearchIndexBuild()
 	case &IndexRetirement:
 		return LockIndexRetirement()
+	case &SearchIndexCompaction:
+		return TrySearchIndexCompaction()
 	case &PullRequestLinkRead:
 		number, err := strconv.Atoi(in["number"])
 		must(t, err)

@@ -152,6 +152,7 @@ const (
 	ObservationsLockKey            int32 = 6901
 	SearchIndexLockKey             int64 = 0x5352434849445842
 	IndexRetirementKey             int64 = 0x5245544952454958
+	SearchIndexCompactionKey       int64 = 0x53524348434D5054
 	MeaningVectorsIndexLockKey     int64 = 0x4d56454349445842
 	MeaningVectorsPartitionKey     int64 = 0x4d56454350415254
 	TextTreePartitionLockKey       int64 = 0x5454524550415254
@@ -240,6 +241,7 @@ const (
 	searchIndexBuildUnlock   = `select pg_advisory_unlock($1)`
 	indexRetirementSQL       = `select pg_try_advisory_lock($1)`
 	indexRetirementUnlock    = `select pg_advisory_unlock($1)`
+	searchIndexCompactionSQL = `select pg_try_advisory_xact_lock($1)`
 	textTreePartitionSQL     = `select pg_advisory_xact_lock($1)`
 	textTreePartitionTry     = `select pg_try_advisory_lock($1)`
 	textTreePartitionUnlock  = `select pg_advisory_unlock($1)`
@@ -576,6 +578,13 @@ var (
 		KeyCapturedAt: "c610ad92",
 		Statements:    []Statement{{Tried, Session, indexRetirementSQL}}, unlockSQL: indexRetirementUnlock,
 	}
+	SearchIndexCompaction = Row{
+		Name: "search-index-compaction", Key: single(literal(SearchIndexCompactionKey)), Modes: Tried, Scopes: Transaction, Extent: Deployment,
+		Guards:        "One step that joins segments of a bm25 index of search_items.",
+		Why:           "A step reads and writes for minutes, so one runs at a time over all the indexes and all the processes; a process that finds the key held steps nothing and asks again at its next poll.",
+		KeyCapturedAt: "7dc9c07d",
+		Statements:    []Statement{{Tried, Transaction, searchIndexCompactionSQL}},
+	}
 	PullRequestLinkRead = Row{
 		Name: "pull-request-link-read", Key: single(extendedHash("pull-request-link-read:")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
 		Guards:        "A pull request's owed link read and its attribution against the write of its head: the head write, the park of owed link reads and the walk of stored merged pull requests (delivery.AttributePullRequests) each take it before they read the pull request's rows, so one commits before the other reads them.",
@@ -795,7 +804,7 @@ var Rows = []*Row{
 	&ProcessRegistry, &BuildAnnounce, &Migration, &DeliveryChangeLog,
 	&LegionObservations, &SearchItems, &SearchIndexBuild, &PullRequestLinkRead, &MergeWindowPostBudget, &PriorityMembers,
 	&MeaningVectorIndexBuild, &MeaningVectorPartition, &TextTreePartition, &MeaningVectorsOwner, &GitHubSnippetCache, &MergeBotStagingStart,
-	&CIMergedHead, &SessionMoves, &CILaneControls, &CILoss, &MergeWindowBase, &MergeWindowReadinessPolicy, &MergeWindowReadinessCheck, &PushWaits, &HNSWFreezeWork, &ClickHouseMigration, &IndexRetirement, &BacklinkCountsExpansion, &BacklinkCountsAsk,
+	&CIMergedHead, &SessionMoves, &CILaneControls, &CILoss, &MergeWindowBase, &MergeWindowReadinessPolicy, &MergeWindowReadinessCheck, &PushWaits, &HNSWFreezeWork, &ClickHouseMigration, &IndexRetirement, &SearchIndexCompaction, &BacklinkCountsExpansion, &BacklinkCountsAsk,
 	&GitHubGraphQLSlot, &DeferredIndexBuild, &GoingAgent, &GoingRuns, &GoingPlanWrites, &ExternalLink, &ProvenSessions, &EventIDsRaise,
 }
 
