@@ -1,0 +1,13 @@
+# nats-mailrules-equal-base-trusts-log-replacement: a read of the log overrides an equal-number replacement.
+# package: ./internal/catchup/mailrules/
+# must fail: TestAnEqualBaseNamesTheListInForceNotItsLogReplacement
+# must fail: TestAnEqualDifferentWriteNotesItsGapWithoutReadingTheLog/below_first
+--- a/packages/envoy/internal/catchup/mailrules/list_base.go
++++ b/packages/envoy/internal/catchup/mailrules/list_base.go
+@@ -138,5 +138,2 @@
+-	if base != nil && entry != nil && base.LogSeq == number && f.BaseWrite != listWriteName(*entry) {
+-		out.owedGap, out.BaseLost = unknownListGap(f.Now), true
+-	}
+-	if base != nil && base.LogSeq < number {
++	if base != nil && (base.LogSeq < number || base.LogSeq == number && entry != nil && f.BaseWrite != listWriteName(*entry)) {
+ 		switch status := readListBase(f.LogID, *base, f.BaseWrite, f.AtBase); status {

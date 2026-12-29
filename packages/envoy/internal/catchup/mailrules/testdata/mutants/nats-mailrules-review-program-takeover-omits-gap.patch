@@ -1,0 +1,10 @@
+# nats-mailrules-review-program-takeover-omits-gap: adopting a proved program list clears whole_wanted without returning its finishing gap.
+# package: ./internal/catchup/mailrules/
+# must fail: TestAProgramListTakeoverReturnsTheFinishingGap
+--- a/packages/envoy/internal/catchup/mailrules/reconcile.go
++++ b/packages/envoy/internal/catchup/mailrules/reconcile.go
+@@ -157,4 +157,3 @@
+ 		if since := WholeWantedGapSince(out.WholeWanted, finished, *out.Entry, f.ProgramList); since != nil {
+-			out.owedGap = out.owedGap.join(owedListGap{true, *since, false})
+ 			out.WholeWanted = nil
+ 		}

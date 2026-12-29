@@ -1,0 +1,10 @@
+# nats-mailrules-noted-loss-without-coverage: a noted_lost step can pass without the record covering its lost numbers.
+# package: ./internal/catchup/mailrules/
+# must fail: TestANotedLostStepRequiresCoverageOfItsWholeLoss
+--- a/packages/envoy/internal/catchup/mailrules/stretch.go
++++ b/packages/envoy/internal/catchup/mailrules/stretch.go
+@@ -62,3 +62,3 @@
+-			if step.Gap != nil || !GapAlreadyNoted(GapCauseFacts{MailboxID: mailboxID, RecordMailboxID: mailboxID, Previous: step.Before, LostThrough: step.Position.Seq, Place: after.Seq, NotedLost: notedLost}) {
++			if step.Gap != nil {
+ 				return Stretch{}, errors.New("mailrules: lost step is not covered by noted ranges")
+ 			}

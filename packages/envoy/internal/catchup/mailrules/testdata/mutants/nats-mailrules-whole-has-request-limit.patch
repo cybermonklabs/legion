@@ -1,0 +1,11 @@
+# nats-mailrules-whole-has-request-limit: whole requests use the non-whole per-field refusal.
+# package: ./internal/catchup/mailrules/
+# must fail: TestRequestTopicBytesAreCheckedBeforeTopicJudgment
+--- a/packages/envoy/internal/catchup/mailrules/list.go
++++ b/packages/envoy/internal/catchup/mailrules/list.go
+@@ -77,4 +77,4 @@
+ func CheckListRequestSize(r ListChange) string {
+-	if !r.Whole && (topicBytes(TopicList{Topics: r.Add}) > 64000 || topicBytes(TopicList{Topics: r.Remove}) > 64000 || topicBytes(TopicList{Topics: r.Saved}) > 64000) {
++	if topicBytes(TopicList{Topics: r.Add}) > 64000 || topicBytes(TopicList{Topics: r.Remove}) > 64000 || topicBytes(TopicList{Topics: r.Saved}) > 64000 {
+ 		return "list_too_large"
+ 	}

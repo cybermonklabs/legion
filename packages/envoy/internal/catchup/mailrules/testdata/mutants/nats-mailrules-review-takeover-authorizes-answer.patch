@@ -1,0 +1,11 @@
+# nats-mailrules-review-takeover-authorizes-answer: selecting a different finished copy authorizes a list answer without another reconciliation.
+# package: ./internal/catchup/mailrules/
+# must fail: TestTakingOverAListRequiresAnotherReconciliation
+--- a/packages/envoy/internal/catchup/mailrules/reconcile.go
++++ b/packages/envoy/internal/catchup/mailrules/reconcile.go
+@@ -162,2 +162,5 @@
+ 	out.Gap, out.GapSince, out.OpenStart = out.owedGap.present, out.owedGap.since, out.owedGap.openStart
++	if out.Status == "take_over" {
++		out.Status = "take"
++	}
+ 	return out

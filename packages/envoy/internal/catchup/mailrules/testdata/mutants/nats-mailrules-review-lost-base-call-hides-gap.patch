@@ -1,0 +1,10 @@
+# nats-mailrules-review-lost-base-call-hides-gap: a lost lower base is answered without the gap owed by each call.
+# package: ./internal/catchup/mailrules/
+# must fail: TestListGapIDsFollowEachCallsLossCause
+--- a/packages/envoy/internal/catchup/mailrules/list_base.go
++++ b/packages/envoy/internal/catchup/mailrules/list_base.go
+@@ -144,3 +144,3 @@
+ 		case "lost":
+-			out.owedGap, out.BaseLost = unknownListGap(f.Now), true
++			out.BaseLost = true
+ 		}

@@ -1,0 +1,12 @@
+# nats-mailrules-confirmed-loss-blocks-page: a confirmed noted loss still requires an open gap before later mail can be read.
+# package: ./internal/catchup/mailrules/
+# must fail: TestAGapOnlyReceiptAllowsAPagePastTheNotedLoss
+--- a/packages/envoy/internal/catchup/mailrules/stretch.go
++++ b/packages/envoy/internal/catchup/mailrules/stretch.go
+@@ -61,5 +61,3 @@
+ 		case "noted_lost":
+-			if step.Gap != nil || !GapAlreadyNoted(GapCauseFacts{MailboxID: mailboxID, RecordMailboxID: mailboxID, Previous: step.Before, LostThrough: step.Position.Seq, Place: after.Seq, NotedLost: notedLost}) {
+-				return Stretch{}, errors.New("mailrules: lost step is not covered by noted ranges")
+-			}
++			return Stretch{}, errors.New("mailrules: missing copy has no matching gap")
+ 		default:

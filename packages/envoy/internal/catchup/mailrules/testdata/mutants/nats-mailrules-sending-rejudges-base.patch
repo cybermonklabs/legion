@@ -1,0 +1,15 @@
+# nats-mailrules-sending-rejudges-base: sending discards a valid base when the copy alone proved its ceiling.
+# package: ./internal/catchup/mailrules/
+# must fail: TestAJudgedBaseKeepsItsFenceWhenOnlyTheCopyKnowsItsCeiling
+--- a/packages/envoy/internal/catchup/mailrules/list_write.go
++++ b/packages/envoy/internal/catchup/mailrules/list_write.go
+@@ -102,7 +102,8 @@
+ 			write.Above = max(write.Above, entry.Number, entry.FirstNumber)
+ 		}
+ 	}
+-	for _, position := range []*LogPosition{&f.Fanout, &f.Row, f.Base, f.Above} {
++	base, _ := normalizedListBase(ListBaseFacts{LogID: f.LogID, Base: f.Base, LogLast: f.LogLast, Newest: f.Finished, Before: f.Before, Fanout: f.Fanout, Row: f.Row})
++	for _, position := range []*LogPosition{&f.Fanout, &f.Row, base, f.Above} {
+ 		if position != nil && position.LogID == f.LogID {
+ 			write.Above = max(write.Above, position.LogSeq)
+ 		}

@@ -1,0 +1,10 @@
+# nats-mailrules-reconciliation-repeats-record-gap: a stop before copy adoption repeats the durable new-log gap.
+# package: ./internal/catchup/mailrules/
+# must fail: TestListReconciliationDoesNotRepeatTheRetainedEntrysRecordGap
+--- a/packages/envoy/internal/catchup/mailrules/reconcile.go
++++ b/packages/envoy/internal/catchup/mailrules/reconcile.go
+@@ -196,3 +196,3 @@
+-	if f.RecordLogID != f.LogID && ((f.Finished != nil && f.Finished.LogID != f.LogID) || (f.WholeWanted != nil && f.WholeWanted.Above.LogID != "" && f.WholeWanted.Above.LogID != f.LogID)) {
++	if f.Finished != nil && f.Finished.LogID != f.LogID {
+ 		out.owedGap = unknownListGap(f.Now)
+ 		if f.PreviousLogID != "" && f.PreviousLogID == f.RecordLogID {

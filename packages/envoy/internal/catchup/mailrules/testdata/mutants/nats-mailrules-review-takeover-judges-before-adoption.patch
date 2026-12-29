@@ -1,0 +1,10 @@
+# nats-mailrules-review-takeover-judges-before-adoption: judging losses before adopting a selected entry hides the required reconciliation boundary.
+# package: ./internal/catchup/mailrules/
+# must fail: TestTakingOverAListRequiresAnotherReconciliation
+--- a/packages/envoy/internal/catchup/mailrules/reconcile.go
++++ b/packages/envoy/internal/catchup/mailrules/reconcile.go
+@@ -243,3 +243,3 @@
+-	if selected != nil && (!f.RecordsCurrent || f.Finished == nil || *selected != *f.Finished) && selected.LogID == f.LogID && (!f.RecordsCurrent || f.Finished == nil || f.Finished.LogID != f.LogID || selected.Number > f.Finished.Number) {
++	if false {
+ 		out.Alarm = f.RecordsCurrent && !f.BothStoresChanged && f.Finished != nil && selected.WriteID != f.Finished.WriteID && selected.Count > f.Finished.Count
+ 		out.Status = "take_over"

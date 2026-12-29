@@ -1,0 +1,10 @@
+# nats-mailrules-missing-row-is-first-entry: a missing row suppresses predecessor and renewal loss witnesses.
+# package: ./internal/catchup/mailrules/
+# must fail: TestAMissingFanoutRowNeedsAFirstEntryWitness
+--- a/packages/envoy/internal/catchup/mailrules/list_write.go
++++ b/packages/envoy/internal/catchup/mailrules/list_write.go
+@@ -163,3 +163,3 @@
+ 	if rowID == "" {
+-		return next.BeforeID != "" || next.FirstNumber != 0
++		return false
+ 	}

@@ -1,0 +1,11 @@
+# nats-mailrules-whole-wanted-repeats-same-loss: the same lost number notes another gap.
+# package: ./internal/catchup/mailrules/
+# must fail: TestACoveredFanoutNumberNeverNotesAnotherGap
+# must fail: TestAFanoutListGapNeedsANewLostRowNumber
+--- a/packages/envoy/internal/catchup/mailrules/reconcile.go
++++ b/packages/envoy/internal/catchup/mailrules/reconcile.go
+@@ -273,3 +273,3 @@
+-			if f.WholeWanted == nil || f.WholeWanted.Above.LogID != f.LogID || lost.LogSeq > f.WholeWanted.Above.LogSeq {
++			if true {
+ 				out.owedGap = out.owedGap.join(unknownListGap(f.Now))
+ 			}

@@ -1,0 +1,66 @@
+package mailrules
+
+import "slices"
+
+// RefusalReservation keeps a notice's identity across every retry of its writes.
+type RefusalReservation struct {
+	Seq    uint64
+	Notice string
+}
+
+// RefusalFacts let the caller avoid a copy read until its number can count.
+type RefusalFacts struct {
+	MailboxID    string
+	Session      string
+	Read         bool
+	Place        uint64
+	Newest       uint64
+	CopySession  string
+	CopyState    string
+	Visibility   string
+	Reservations []RefusalReservation
+}
+
+// RefusalDecision distinguishes a needed read, a new reservation and a saved one.
+type RefusalDecision struct {
+	Status       string
+	Notice       string
+	Reservations []RefusalReservation
+}
+
+// JudgeRefusal reserves before either notice write; reserved does not mean those writes stood.
+func JudgeRefusal(f RefusalFacts, mailboxID string, seq uint64, random string) RefusalDecision {
+	if mailboxID != f.MailboxID {
+		return RefusalDecision{Status: "other_mailbox"}
+	}
+	if !f.Read || seq <= f.Place {
+		return RefusalDecision{Status: "not_here"}
+	}
+	if seq > f.Newest {
+		return RefusalDecision{Status: "later"}
+	}
+	for _, saved := range f.Reservations {
+		if saved.Seq == seq {
+			return RefusalDecision{Status: "reserved", Notice: saved.Notice, Reservations: slices.Clone(f.Reservations)}
+		}
+	}
+	if f.CopyState == "unread" {
+		return RefusalDecision{Status: "read"}
+	}
+	if f.CopyState == "ended" {
+		return RefusalDecision{Status: "not_here"}
+	}
+	if f.CopyState != "present" {
+		return RefusalDecision{Status: "later"}
+	}
+	if f.CopySession != f.Session || f.Visibility == "deny" {
+		return RefusalDecision{Status: "not_here"}
+	}
+	if f.Visibility != "allow" || len(f.Reservations) >= 256 {
+		return RefusalDecision{Status: "later"}
+	}
+	out := make([]RefusalReservation, len(f.Reservations)+1)
+	copy(out, f.Reservations)
+	out[len(f.Reservations)] = RefusalReservation{seq, random}
+	return RefusalDecision{Status: "reserve", Notice: random, Reservations: out}
+}

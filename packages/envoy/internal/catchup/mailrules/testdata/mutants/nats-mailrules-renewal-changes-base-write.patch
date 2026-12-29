@@ -1,0 +1,11 @@
+# nats-mailrules-renewal-changes-base-write: an age renewal changes the stable writing named by a base.
+# package: ./internal/catchup/mailrules/
+# must fail: TestAListWriteKeepsItsFirstWriteAcrossServiceCopies
+--- a/packages/envoy/internal/catchup/mailrules/list_write.go
++++ b/packages/envoy/internal/catchup/mailrules/list_write.go
+@@ -60,4 +60,4 @@
+ 	if f.Renewal && f.Finished.LogID == f.LogID {
+-		entry.FirstWrite = firstWrite(f.Finished)
++		entry.FirstWrite = f.WriteID
+ 		entry.OfWrite = f.Finished.OfWrite
+ 		entry.FirstNumber = f.Finished.FirstNumber

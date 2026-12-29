@@ -1,0 +1,10 @@
+# nats-mailrules-changed-uses-callers-rights: changed names the caller's context instead of the list's.
+# package: ./internal/catchup/mailrules/
+# must fail: TestAChangedListKeepsItsRightsAndANewWriteUsesItsOwn
+--- a/packages/envoy/internal/catchup/mailrules/list.go
++++ b/packages/envoy/internal/catchup/mailrules/list.go
+@@ -121,3 +121,3 @@
+ 		}
+-		return ListDecision{Status: "changed", List: &answer, ContextID: answer.ContextID, Lacks: Lacks(f.Rights, current, r.Base, f.FirstAfterMove), BaseLost: f.BaseLost, Gap: ListAnswerGap("changed", f.BaseLost, false, f.Gap)}
++		return ListDecision{Status: "changed", List: &answer, ContextID: f.ContextID, Lacks: Lacks(f.Rights, current, r.Base, f.FirstAfterMove), BaseLost: f.BaseLost, Gap: ListAnswerGap("changed", f.BaseLost, false, f.Gap)}
+ 	case "no_list":

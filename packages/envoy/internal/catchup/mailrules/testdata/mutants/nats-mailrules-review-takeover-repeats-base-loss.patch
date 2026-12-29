@@ -1,0 +1,10 @@
+# nats-mailrules-review-takeover-repeats-base-loss: identity adoption reports the base gap that its mandatory recheck must judge.
+# package: ./internal/catchup/mailrules/
+# must fail: TestATakenOverIdentityJudgesItsBaseOnlyAfterAdoption
+--- a/packages/envoy/internal/catchup/mailrules/reconcile.go
++++ b/packages/envoy/internal/catchup/mailrules/reconcile.go
+@@ -162,3 +162,4 @@
+ 	if out.Status == "take_over" {
+ 		out.BaseLost = false
++		out.owedGap = out.owedGap.join(out.baseGap)
+ 	} else {

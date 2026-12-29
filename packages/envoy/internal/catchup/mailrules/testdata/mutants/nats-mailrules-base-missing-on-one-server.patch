@@ -1,0 +1,11 @@
+# nats-mailrules-base-missing-on-one-server: one server's missing result claims a loss without asking the other two.
+# package: ./internal/catchup/mailrules/
+# must fail: TestALowerBaseUsesLeaderAndAllThreeServerEvidence/one_server_missing
+--- a/packages/envoy/internal/catchup/mailrules/list_base_read.go
++++ b/packages/envoy/internal/catchup/mailrules/list_base_read.go
+@@ -36,4 +36,4 @@
+-	if !read.AllServers {
++	if false {
+ 		return "read_base"
+ 	}
+ 	return "lost"
