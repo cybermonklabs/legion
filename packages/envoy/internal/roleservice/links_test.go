@@ -111,114 +111,50 @@ func TestTheChainFollowsTheSuspendMarkOfAReplacedSession(t *testing.T) {
 	}
 }
 
-func TestNothingWaitsIsSaidOnceTheLinksNameTheOwnerOfTheMark(t *testing.T) {
-	const key = "link.ses_b.ses_a"
-	former := rolelease.Link{Session: "ses_b", Replaced: "ses_a", Principal: "person-1", Owner: "owner-2", At: start.Add(-24 * time.Hour)}
-	ownerless, owned := former, former
-	ownerless.Owner, owned.Owner = "", markOfA.Owner
-	lost := func(s *passScene) {
-		s.Helper()
-		s.world.LoseMarks(markOfA.Owner)
-		if got := s.chain(chainOf("ses_b")); got.Outcome != native.RoleChainOutcomeUnavailable {
-			s.Errorf("after a loss of the marks the chain = %+v, want unavailable", got)
-		}
-	}
-	for what, before := range map[string]rolelease.Link{"another owner": former, "no owner": ownerless, "the owner": owned} {
-		t.Run("a link that names "+what, func(t *testing.T) {
-			s := newPassScene(t)
-			linkAt(t, s.world, before)
-			revision := record(t, &s.world.Links, key).Revision
-			s.quiet()
-			got := record(t, &s.world.Links, key)
-			if after, err := rolelease.DecodeLink(key, got.Value); err != nil || after != owned {
-				t.Errorf("the link = %+v (%v), want %+v", after, err, owned)
-			}
-			if before == owned && got.Revision != revision {
-				t.Error("a link that names the owner is written again")
-			}
-			lost(s)
-		})
-	}
-	for _, refused := range []string{"Links.Keys link.*.ses_a", "Links.Read " + key, "Links.Write " + key} {
-		t.Run("without "+refused, func(t *testing.T) {
-			s := newPassScene(t)
-			linkAt(t, s.world, former)
-			suspendedAgent(s)
-			if err := s.on(storetest.Around(s.world.Stores(), refuses(refused))).Pass(t.Context()); err == nil {
-				t.Error("the pass is whole")
-			}
-			s.hears("a link that may name another owner", "")
-			s.pass()
-			s.hears("the next pass", native.AnswerStateNone)
-			lost(s)
-		})
-	}
-	t.Run("a link that changes in between", func(t *testing.T) {
-		s := newPassScene(t)
-		linkAt(t, s.world, former)
-		suspendedAgent(s)
-		newer := former
-		newer.At = start
-		err := s.on(storetest.Around(s.world.Stores(), during("Links.Read "+key, func() { linkAt(t, s.world, newer) }))).Pass(t.Context())
-		if err == nil {
-			t.Error("the pass is whole")
-		}
-		s.hears("a link that another call wrote", "")
-		s.pass()
-		s.hears("the next pass", native.AnswerStateNone)
-		newer.Owner = markOfA.Owner
-		if after, err := rolelease.DecodeLink(key, record(t, &s.world.Links, key).Value); err != nil || after != newer {
-			t.Errorf("the link = %+v (%v), want %+v", after, err, newer)
-		}
-	})
-}
-
 func TestTheChainAfterALossOfTheSuspendMarks(t *testing.T) {
 	const gone, unresponsive = native.RoleChainStateGone, native.RoleChainStateUnresponsive
-	own, other := rolelease.MarkName{Owner: "owner-1", Session: "ses_a"}, rolelease.MarkName{Owner: "owner-2", Session: "ses_a"}
+	other := rolelease.MarkName{Owner: "owner-2", Session: "ses_a"}
+	ended := func(s *passScene) rolelease.Mark {
+		return rolelease.Mark{Stands: rolelease.No, EndedAt: s.world.Now().Add(-time.Hour)}
+	}
 	for _, row := range []struct {
-		what   string
-		silent time.Duration
-		marks  func(w *storetest.World)
-		want   string
+		what  string
+		marks func(s *passScene)
+		want  string
 	}{
-		{"its owner has not completed its marks", 2 * time.Hour, func(w *storetest.World) { w.LoseMarks("owner-1") }, ""},
-		{"another owner has not completed its marks", 2 * time.Hour, func(w *storetest.World) { w.LoseMarks("owner-2") }, gone},
-		{"its owner has not, and it is live", time.Minute, func(w *storetest.World) { w.LoseMarks("owner-1") }, native.RoleChainStateLive},
-		{"its owner has not, and a mark of another owner has ended", 2 * time.Hour, func(w *storetest.World) {
-			w.LoseMarks("owner-1")
-			w.Mark(other, rolelease.Mark{Stands: rolelease.No, EndedAt: start.Add(-time.Hour)})
+		{"its owner has not completed its marks", func(s *passScene) { s.world.LoseMarks("owner-1") }, ""},
+		{"its owner has not, and passes ran since", func(s *passScene) { s.world.LoseMarks("owner-1"); s.pass(); s.pass() }, ""},
+		{"its owner has not, and the leases are lost too", func(s *passScene) { s.world.LoseMarks("owner-1"); s.world.Leases.Lose(); s.pass() }, ""},
+		{"only another owner has not", func(s *passScene) { s.world.LoseMarks("owner-2") }, gone},
+		{"its owner has not, and it runs", func(s *passScene) { s.world.LoseMarks("owner-1"); s.world.Seen("ses_a", "p") }, native.RoleChainStateLive},
+		{"its owner has not, and a mark of another one has ended", func(s *passScene) { s.world.LoseMarks("owner-1"); s.world.Mark(other, ended(s)) }, ""},
+		{"its owner has not, and a mark of another one stands", func(s *passScene) { s.world.LoseMarks("owner-1"); s.world.Mark(other, standing) }, unresponsive},
+		{"its owner has not, but has written this mark", func(s *passScene) { s.world.LoseMarks("owner-1"); s.world.Mark(markOfA, standing) }, unresponsive},
+		{"its owner has not, but has ended this mark", func(s *passScene) { s.world.LoseMarks("owner-1"); s.world.Mark(markOfA, ended(s)) }, gone},
+		{"its owner has, with this mark", func(s *passScene) {
+			s.world.LoseMarks("owner-1")
+			s.world.Mark(markOfA, standing)
+			s.world.CompleteMarks("owner-1")
+		}, unresponsive},
+		{"its owner has, without this mark", func(s *passScene) { s.world.LoseMarks("owner-1"); s.world.CompleteMarks("owner-1") }, gone},
+		{"its owner has, without this mark, and another one has not", func(s *passScene) {
+			s.world.LoseMarks("owner-1", "owner-2")
+			s.world.CompleteMarks("owner-1")
+			s.pass()
+			if record(s.T, &s.world.Links, answerOfA).Found {
+				s.Error("the answer to a mark that is gone stands after a pass")
+			}
+		}, gone},
+		{"its owner has not, and nobody can list the answers", func(s *passScene) {
+			s.world.LoseMarks("owner-1")
+			s.engine = s.on(storetest.Around(s.world.Stores(), refuses("Links.Keys roles.*.ses_a")))
 		}, ""},
-		{"its owner has not, and a mark of another owner stands", 2 * time.Hour, func(w *storetest.World) {
-			w.LoseMarks("owner-1")
-			w.Mark(other, standing)
-		}, unresponsive},
-		{"its owner has written its mark again, and is not complete", 2 * time.Hour, func(w *storetest.World) {
-			w.LoseMarks("owner-1")
-			w.Mark(own, standing)
-		}, unresponsive},
-		{"its owner has ended its mark, and is not complete", 2 * time.Hour, func(w *storetest.World) {
-			w.LoseMarks("owner-1")
-			w.Mark(own, rolelease.Mark{Stands: rolelease.No, EndedAt: start.Add(-time.Hour)})
-		}, gone},
-		{"its owner has completed its marks, and this one is there", 2 * time.Hour, func(w *storetest.World) {
-			w.LoseMarks("owner-1")
-			w.Mark(own, standing)
-			w.CompleteMarks("owner-1")
-		}, unresponsive},
-		{"its owner has completed its marks, and has none for it", 2 * time.Hour, func(w *storetest.World) {
-			w.LoseMarks("owner-1")
-			w.CompleteMarks("owner-1")
-		}, gone},
 	} {
 		t.Run(row.what, func(t *testing.T) {
 			s := newPassScene(t)
-			s.world.Pass(start.Sub(s.world.Now()) - row.silent)
+			s.quiet()
 			link(t, s, "ses_b", "ses_a", "person-1")
-			s.world.Seen("ses_a", "p")
-			s.world.Pass(row.silent)
-			s.world.Mark(own, standing)
-			row.marks(s.world)
+			row.marks(s)
 			got := s.chain(chainOf("ses_b"))
 			want := native.RoleChainAnswer{Outcome: native.RoleChainOutcomePage, Rows: []native.RoleChainRow{{Successor: "ses_b", Predecessor: "ses_a", State: row.want}}}
 			if row.want == "" {
@@ -228,6 +164,36 @@ func TestTheChainAfterALossOfTheSuspendMarks(t *testing.T) {
 				t.Errorf("the chain = %+v, want %+v", got, want)
 			}
 		})
+	}
+	s := newPassScene(t)
+	link(t, s, "ses_b", "ses_a", "person-1")
+	s.world.LoseMarks("owner-1")
+	if got := s.chain(chainOf("ses_b")); got.Outcome != native.RoleChainOutcomePage || got.Rows[0].State != gone {
+		t.Errorf("a session that no owner has an answer for: the chain = %+v, want gone", got)
+	}
+}
+
+func TestALinkOfAClaimThatFailedHidesNoSuspendMark(t *testing.T) {
+	s := newPassScene(t)
+	s.world.Seen("ses_a", "p")
+	s.claimsUnder("owner-2", "reviewer")
+	late := agent("ses_b")
+	late.Principal, late.Context = agent("ses_a").Principal, strings.Repeat("c", 64)
+	s.world.Seen("ses_b", "p")
+	answer := s.on(storetest.Around(s.world.Stores(), during("Links.Read link.ses_b.ses_a", func() {
+		s.claimsUnder(markOfA.Owner, "reviewer")
+		s.marks("ses_a")
+		s.pass()
+		s.hears("between the read of the lease and the link", native.AnswerStateNone)
+	}))).Claim(t.Context(), late, native.RoleClaimRequest{
+		Role: "reviewer", Project: "ACME", ClientInstanceID: "p", Mode: native.RoleClaimModeSoft, PreviousSessionID: "ses_a",
+	})
+	if answer.Result == native.RoleClaimResultHeld || !record(t, &s.world.Links, "link.ses_b.ses_a").Found {
+		t.Fatalf("the late claim = %+v, want a refusal that leaves its link", answer)
+	}
+	s.world.LoseMarks(markOfA.Owner)
+	if got := s.chain(chainOf("ses_b")); got.Outcome != native.RoleChainOutcomeUnavailable {
+		t.Errorf("the chain = %+v, want unavailable", got)
 	}
 }
 

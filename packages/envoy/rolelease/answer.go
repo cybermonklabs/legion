@@ -13,6 +13,9 @@ const clocksApart = 10 * time.Second
 // AnswerKeys is the filter of the answers to all suspend marks, which stand under native.RolesKey.
 const AnswerKeys = native.MarkKindRoles + ".>"
 
+// AnswersOn is the filter of the answers to the marks of one session, one for each owner.
+func AnswersOn(session string) string { return native.MarkKindRoles + ".*." + session }
+
 // MarkName names a suspend mark: the session, and the owner that writes the mark.
 type MarkName struct{ Owner, Session string }
 

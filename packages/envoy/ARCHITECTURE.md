@@ -679,10 +679,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - The role service tells the owner of a suspend mark whether role mail waits, in the key `roles.<owner>.<session>` beside the keys of suspended roles.
   The owner freezes the agent on `none` and starts it on `waits`, so a doubt gives neither, and `waits` stays as long as its mark.
   A mark whose value cannot be read or decoded turns `none` into `waits`: its agent would else sleep on beside an old answer.
-  `none` rests on six things: each role of the session has a key that would keep it after a loss of the leases, each names the owner of the mark, so does each link that names the session as the replaced one, both groups are on the service's side and not about to leave it, no leases were lost within one live window, and the mark was set at least 10 seconds after the last restore of the mail or the links.
+  `none` rests on five things: each role of the session has a key that would keep it after a loss of the leases, each names the owner of the mark, both groups are on the service's side and not about to leave it, no leases were lost within one live window, and the mark was set at least 10 seconds after the last restore of the mail or the links.
   `waits` rests on the mail of the roles that name this owner alone: the time in it would else tell one owner when mail came for another one's agent.
   So a role that names another owner ends a `none` without a word of mail: nobody else would wake the agent for it.
-  A link that names another owner is written again before a `none`: after a loss of the marks its owner is the only word that the replaced session may be asleep.
+  The key of an answer stands before its agent sleeps and until its mark is known to be gone, so after a loss of the marks it is the word that a silent, replaced session may be asleep.
 
 - Whoever writes such an answer reads the old one first, then looks for mail, and writes over the revision that it read.
   A send and a claim store their record first and judge the answer again after it.

@@ -70,11 +70,6 @@ func (e *Engine) answerMark(ctx context.Context, name rolelease.MarkName, mark r
 		landed, stands := true, in.Given
 		switch next, do := rolelease.AnswerMark(in); do {
 		case rolelease.Write:
-			if !by.call && next.State == native.AnswerStateNone {
-				if err := e.ownLinks(ctx, name); err != nil {
-					return true, errors.Join(fmt.Errorf("the links to the session: %w", err), unread)
-				}
-			}
 			stands = &next
 			landed, err = e.writeAnswer(ctx, key, next, revision)
 		case rolelease.Delete:

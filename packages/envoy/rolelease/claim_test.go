@@ -253,7 +253,7 @@ func TestALinkNeedsTheLeaseAndOnePrincipal(t *testing.T) {
 		d := claim(row.f, row.by, row.process, row.mode, replacing(row.previous))
 		var want *rolelease.Link
 		if row.link {
-			want = &rolelease.Link{Session: "s2", Replaced: "s1", Principal: "ann", Owner: "watch-1", At: now}
+			want = &rolelease.Link{Session: "s2", Replaced: "s1", Principal: "ann", At: now}
 		}
 		if (d.Answer.Result == "held") != row.won || !reflect.DeepEqual(d.Link, want) {
 			t.Errorf("%s: %+v with link %+v", row.what, d.Answer, d.Link)
