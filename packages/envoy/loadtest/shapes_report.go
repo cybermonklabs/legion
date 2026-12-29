@@ -43,17 +43,18 @@ var shapeRunKinds = []shapeRunKind{shapeKindFirst, shapeKindSecond, shapeKindCon
 func (k shapeRunKind) control() bool { return k == shapeKindControl || k == shapeKindControlDelay }
 
 type shapeRunRecord struct {
-	DumpSnapshot  time.Time       `json:"dump_snapshot"`
-	Copy          string          `json:"copy"`
-	CloneOf       string          `json:"clone_of,omitempty"`
-	Wave          int             `json:"wave"`
-	Kind          shapeRunKind    `json:"kind"`
-	Layout        string          `json:"layout"`
-	ReplayStart   *time.Time      `json:"replay_start"`
-	ServerCommit  string          `json:"server_commit"`
-	HarnessCommit string          `json:"harness_commit"`
-	Fleet         json.RawMessage `json:"fleet,omitempty"`
-	SQLProxy      *shapeSQLProxy  `json:"sql_proxy"`
+	DumpSnapshot    time.Time       `json:"dump_snapshot"`
+	Copy            string          `json:"copy"`
+	CloneOf         string          `json:"clone_of,omitempty"`
+	Wave            int             `json:"wave"`
+	Kind            shapeRunKind    `json:"kind"`
+	Layout          string          `json:"layout"`
+	ReplayStart     *time.Time      `json:"replay_start"`
+	ServerCommit    string          `json:"server_commit"`
+	HarnessCommit   string          `json:"harness_commit"`
+	Fleet           json.RawMessage `json:"fleet,omitempty"`
+	SQLProxy        *shapeSQLProxy  `json:"sql_proxy"`
+	DataCacheWarmup *campaignWarmup `json:"data_cache_warmup,omitempty"`
 }
 
 const (
@@ -1234,12 +1235,16 @@ func judgeShapeRun(arg shapeRunArg, opts judgeOptions) (shapeRun, shapePrice, er
 			MixSHA256 string             `json:"mix_sha256"`
 			Schedule  *mixScheduleRecord `json:"schedule"`
 		} `json:"mix"`
+		Warmup warmupRecord `json:"warmup"`
 	}](filepath.Join(arg.Dir, summaryFileName), "summary", "a run summary", true)
 	if err != nil {
 		return run, price, where(err)
 	}
 	if replay.Mix != nil {
 		run.MixSHA256, run.Schedule = replay.Mix.MixSHA256, replay.Mix.Schedule
+	}
+	if run.Instance.DataCacheEnabled {
+		run.Record.DataCacheWarmup = dataCacheWarmupOf(run.Record.DataCacheWarmup, replay.Warmup)
 	}
 
 	run.CPU, run.Search = true, true
@@ -2890,7 +2895,7 @@ func renderShapesMarkdown(sum shapesSummary) string {
 		}
 		fmt.Fprintf(&b, "| %s | %s | %s | %s | %d | %s | %s | %s | %s | %s %s GB | %s | %s | %s | %s | %s | %s | %s | %s |\n", name, r.Dir, r.Record.Copy,
 			stamp(r.Record.DumpSnapshot), r.Record.Wave, r.Record.Kind, cmp.Or(r.Record.ServerCommit, "-"), cmp.Or(string(r.Record.Fleet), "-"),
-			r.Instance.Edition, r.Instance.DataDiskType, r.Instance.DataDiskSizeGb, yes(r.Instance.DataCacheEnabled), yes(r.Late), yes(r.Void),
+			r.Instance.Edition, r.Instance.DataDiskType, r.Instance.DataDiskSizeGb, r.dataCacheText(), yes(r.Late), yes(r.Void),
 			yes(r.Counted), yes(r.CPU), yes(r.Search), yes(r.Passes), why)
 	}
 	for _, s := range sum.Shapes {
@@ -3046,10 +3051,12 @@ func runShapesReport(args []string) error {
 		`Names the candidate Cloud SQL shape production should take, from each judged run of each shape.
 A run's directory holds cluster.sh shape's run.json (dump_snapshot, copy, wave, kind: first, second,
 control, control-delay, rerun or ladder, layout: A or A', replay_start, server_commit,
-harness_commit and fleet) and shape.json (its server settings, and index_upkeep, upkeep-lines' record
+harness_commit, fleet and, on a data cache, the campaign's data_cache_warmup) and shape.json (its
+server settings, and index_upkeep, upkeep-lines' record
 of the server's index upkeep over the run), the judge's report.json, the
 measured replay's summary.json (its mix's mix_sha256 and schedule, the replay's count of each
-minute of the schedule: none where the run replayed nothing or its replay ran no schedule), the
+minute of the schedule: none where the run replayed nothing or its replay ran no schedule; and its
+warmup, which says how a data cache's warm-up ended where run.json does not), the
 scratch instance's instance.json (the scratch tool's instance line), shape-price's price.json (none
 for a control), graph-walkable's graphs-warm.json, the prewarm's prewarm-log.txt, each
 prewarm-<step>.json, and, for a shared shape, the neighbour load's neighbour.json (neighbour-drive's)
@@ -3269,7 +3276,9 @@ and SHAPES.md,
 which a rehearsal's report opens with a line saying so, whose row for
 each shape also posts each counted run's verdict and CPU p95, its state and its stop's posted
 resolution, with the prices, the CPU p95s and the lines as stored and each run's index upkeep
-beside its lines, and exits 0
+beside its lines, and for each run on a data cache when its warm-up ended, settled or at its
+limit, with the cache's size and the time since that size's last step then (run.data_cache_warmup
+in shapes.json), and exits 0
 when a shape is named and 1 when
 none is.`)
 	out := fs.String("out", "", "the directory shapes.json and SHAPES.md are written to (required)")

@@ -1107,17 +1107,20 @@
 #       command). The measured replay's warm-up at the ten-times rate is --warmup, which shape
 #       refuses under 30 minutes.
 #       On a clone whose data cache is on (instance.json's dataCacheEnabled) it lasts until the
-#       cache grows by under 1% in 10 minutes, for at most 2 hours: the Job has no Google identity
-#       and reads no Cloud Monitoring series, so the campaign in the issue pod reads the cache's
-#       growth (cloudsql.googleapis.com/database/data_cache/bytes_used) and, once it holds, touches
-#       /work/steps/shape/warmup-done in the runner pod, the one pod of the Job <run's prefix>runner
-#       (kubectl -n NS get pod -l job-name=<run's prefix>runner; state.json's runner_pod, and a line
-#       of the run names it): kubectl -n NS exec <pod> -c runner -- touch
-#       /work/steps/shape/warmup-done. The measured replay's loadgen run and its neighbour load take
-#       -warmup 7200s -warmup-min <--warmup> -warmup-end-file that file, and end their warm-up at it,
-#       once --warmup has passed, or at 2 hours. shape.json's warmup gives whether the cache is on,
-#       that file (null without the cache), the warm-up's least and most seconds, and the measured
-#       replay's own record of it (summary.json's warmup: its start, its end and what ended it).
+#       cache settled, for at most 2 hours: the Job has no Google identity and reads no Cloud
+#       Monitoring series, so the campaign in the issue pod reads the cache's size
+#       (cloudsql.googleapis.com/database/data_cache/bytes_used), which moves in steps of 15 GiB.
+#       Once no step has come for 15,000 minutes over the size in GiB (27 minutes at 600 GB), which
+#       is a growth of under 1% in 10 minutes, the campaign touches /work/steps/shape/warmup-done in
+#       the runner pod, the one pod of the Job <run's prefix>runner (kubectl -n NS get pod -l
+#       job-name=<run's prefix>runner; state.json's runner_pod, and a line of the run names it).
+#       For a run without a campaign, read the size by minute and touch the file then by hand:
+#       kubectl -n NS exec <pod> -c runner -- touch /work/steps/shape/warmup-done. The measured
+#       replay's loadgen run and its neighbour load take -warmup 7200s -warmup-min <--warmup>
+#       -warmup-end-file that file, and end their warm-up at it, once --warmup has passed, or at 2
+#       hours. shape.json's warmup gives whether the cache is on, that file (null without the
+#       cache), the warm-up's least and most seconds, and the measured replay's own record of it
+#       (summary.json's warmup: its start, its end and what ended it).
 #       What follows the window follows the one loadgen run opened, as its meta.json gives it once
 #       written: a timed arm of the measured replay at or past --warmup waits for the window and
 #       fires that far past --warmup into it, and pg-statements and the neighbour load stop when the
