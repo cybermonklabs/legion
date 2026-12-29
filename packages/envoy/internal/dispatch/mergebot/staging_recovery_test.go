@@ -178,7 +178,7 @@ func TestMergeBotRecoveryTheThirdCancelNamesItsCause(t *testing.T) {
 	t.Parallel()
 	r := newStagingRig(t)
 	jobs := []mergebot.RunJob{
-		{Name: "z producer", Status: "completed", Conclusion: "cancelled"},
+		{Name: "z producer of PR #42", Status: "completed", Conclusion: "cancelled"},
 		{Name: "a consumer", Status: "completed", Conclusion: "failure", Steps: 2, FailedSteps: 1},
 		{Name: mergebot.CIOKCheck, Status: "completed", Conclusion: "failure", Steps: 1, FailedSteps: 1},
 	}
@@ -188,7 +188,7 @@ func TestMergeBotRecoveryTheThirdCancelNamesItsCause(t *testing.T) {
 		t.Fatalf("third cancellation has no departures: staging=%+v left=%+v", s, left)
 	}
 	for _, row := range left {
-		if row.Reason != mergebot.LeftCancelledThrice || row.Run != 300 || row.Test != "a consumer, z producer" {
+		if row.Reason != mergebot.LeftCancelledThrice || row.Run != 300 || row.Test != "a consumer, z producer of PR #42" || row.Named != nil {
 			t.Fatalf("departure has the wrong cause: %+v", row)
 		}
 	}

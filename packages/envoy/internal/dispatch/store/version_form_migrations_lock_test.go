@@ -27,7 +27,7 @@ var versionFormMigrations = []string{
 }
 
 // versionKeysVersion is the first migration that stops the reads of artifact_versions, for the columns that it adds there.
-const versionKeysVersion = 20261225192506
+const versionKeysVersion = 20261229080043
 
 var heldTables = []string{"artifact_versions", "server_processes"}
 
