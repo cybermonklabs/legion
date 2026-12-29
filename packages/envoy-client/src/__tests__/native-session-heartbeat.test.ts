@@ -13,7 +13,7 @@ import {
   Rig,
   reconnect,
   session,
-} from "./native-session.test";
+} from "../../test/native/session-bench";
 
 test("HB1: a stationary handled place does not itself request mail", () => {
   const rig = new Rig().start().answer("mail", page([copy(1), copy(2), copy(3)]));

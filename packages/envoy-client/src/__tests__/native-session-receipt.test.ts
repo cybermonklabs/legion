@@ -11,7 +11,7 @@ import {
   Rig,
   reconnect,
   session,
-} from "./native-session.test";
+} from "../../test/native/session-bench";
 
 function orders(left: readonly number[]): readonly (readonly number[])[] {
   return left.length === 0
@@ -233,6 +233,25 @@ for (const status of ["refused", "not_here", "future_status"]) {
     expect(rig.state.refusals.pending.size).toBe(0);
   });
 }
+
+test.each([
+  { what: "never", word: "never" as const, reason: { kind: "host_refused" } },
+  {
+    what: "a case",
+    word: { never: "other_session" as const },
+    reason: { kind: "agent_input_refused", case: "other_session" },
+  },
+  {
+    what: "a case on a value that can be called",
+    word: Object.assign(() => {}, { never: "other_session" as const }),
+    reason: { kind: "agent_input_refused", case: "other_session" },
+  },
+])("RC7: $what from the host goes out as a refusal with its reason", ({ word, reason }) => {
+  const rig = new Rig().start().answer("mail", page([copy(1)]));
+  rig.word("m1", word);
+  expect(rig.calls("receipt")).toHaveLength(0);
+  expect(rig.calls("refuse")).toMatchObject([{ request: { request: { reason } } }]);
+});
 
 test("RC8: last handled is told before any message, once at the start", () => {
   const rig = new Rig()

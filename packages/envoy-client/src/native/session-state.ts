@@ -16,7 +16,7 @@ import type {
   SessionRefuseRequest,
 } from "@legion/contracts/envoy-native";
 import type { Follows, ListCall } from "./follows";
-import type { RoleWord, SessionNotice } from "./host";
+import type { HostWord, SessionNotice } from "./host";
 import type { Mailbox, ReadCall } from "./mailbox";
 import type { Row } from "./row";
 import type { SessionNews, TopicChange } from "./session-news";
@@ -80,7 +80,7 @@ export type SessionEvent =
     }
   | { readonly kind: "answer"; readonly call: number; readonly answer: SessionAnswer }
   | { readonly kind: "malformed"; readonly call: number }
-  | { readonly kind: "word"; readonly call: number; readonly word: RoleWord }
+  | { readonly kind: "word"; readonly call: number; readonly word: HostWord }
   | { readonly kind: "failure"; readonly call: number; readonly error: unknown }
   | { readonly kind: "changes"; readonly changes: readonly TopicChange[] }
   | { readonly kind: "whole"; readonly words: readonly TopicChange[] | "not-known" }

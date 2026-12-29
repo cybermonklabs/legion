@@ -10,7 +10,7 @@ import {
   Rig,
   reconnect,
   session,
-} from "./native-session.test";
+} from "../../test/native/session-bench";
 
 const other = "01a2679b-d3f9-7552-956c-c99340dccb93";
 

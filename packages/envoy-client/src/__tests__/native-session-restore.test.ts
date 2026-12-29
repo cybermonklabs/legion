@@ -13,7 +13,7 @@ import {
   STORED,
   session,
   withOptions,
-} from "./native-session.test";
+} from "../../test/native/session-bench";
 
 test("LO1: an unanswered refusal follows its id to the restored number, not the reused old number", () => {
   const rig = new Rig().start().answer("mail", page([copy(5)]));

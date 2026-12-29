@@ -13,7 +13,7 @@ import {
   Rig,
   reconnect,
   session,
-} from "./native-session.test";
+} from "../../test/native/session-bench";
 
 test("GP1: gap heartbeats coalesce while held and stale pre-receipt gap answers count for nothing", () => {
   const rig = idle();

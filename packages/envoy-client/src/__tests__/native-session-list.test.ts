@@ -17,7 +17,7 @@ import {
   saveAll,
   saves,
   withOptions,
-} from "./native-session.test";
+} from "../../test/native/session-bench";
 
 test("FO1: presence readiness is followed by sign-in alone and then the first read", () => {
   const rig = new Rig().event({ kind: "time" });
@@ -431,4 +431,15 @@ test("FO4: a changed list below its own base asks the host for the whole list wi
       add: ["T"],
     },
   });
+});
+
+test("FO17: a restarted program signs in before retrying its unanswered later topic", () => {
+  const rig = withOptions({ isNew: false, changes: [{ id: "a", topic: "A", kind: "follow" }] });
+  rig.event({ kind: "up" }).run();
+  expect(rig.calls("list")).toHaveLength(1);
+  expect(rig.last("list").request).toMatchObject({ request: { start: true, add: [] } });
+  rig.answer("list", STORED).answer("mail", page());
+  rig.answer("list", { ...STORED, later: { topics: ["A"], retry_after_ms: 30_000 } });
+  rig.event({ kind: "live", own: true, live: { mailbox_id: "m1", copy: copy(1) } }).run();
+  expect(messages(rig)).toEqual(["m1"]);
 });

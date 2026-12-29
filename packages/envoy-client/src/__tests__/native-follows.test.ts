@@ -1008,6 +1008,43 @@ test.each([
   expect(nextList(state, 0)).toBeUndefined();
 });
 
+test.each([
+  { what: "a lower number", log: "l1" },
+  { what: "another log", log: "l2" },
+])("rule 13: a topic added again after $what is told as taken on, with the new list", ({ log }) => {
+  let state = answer(
+    forgotten(
+      newFollows({
+        changes: [follow("v", "V")],
+        isNew: false,
+        savedList: { at: { logId: "l1", listSeq: 9_000_000n }, topics: ["T", "U"] },
+      })
+    ),
+    { status: "changed", list: list(12, ["U", "remote"], log) }
+  );
+  expect(state.news).toEqual([]);
+  state = wholeList(state, [follow("t", "T"), follow("u", "U")]);
+  expect(state.news.flatMap(({ news }) => news.list ?? [])).toEqual([]);
+  state = answer(state, { status: "changed", list: list(12, ["U", "remote"], log) });
+  expect(state.news).toHaveLength(1);
+  expect(state.news[0]?.news).toMatchObject({
+    list: { at: { logId: log, listSeq: 12n }, topics: ["U", "remote"] },
+    takenOff: [],
+  });
+  expect(state.news[0]?.news.takenOn).toEqual([
+    { topic: "remote", reason: "changed_elsewhere" },
+    { topic: "T", reason: "changed_elsewhere" },
+  ]);
+  state = saved(state);
+  expect(nextList(state, 0)).toMatchObject({ start: true, base: { log_id: log, list_seq: 12n } });
+  state = answer(state, stored(list(13, ["U", "remote"], log)));
+  expect(state.news.flatMap(({ news }) => [...news.takenOn, ...news.takenOff])).toEqual([]);
+  state = saved(state);
+  expect(nextList(state, 0)?.add).toEqual(["T", "U", "V"]);
+  state = answer(state, stored(list(14, ["U", "remote", "T", "V"], log)));
+  expect(state.news.flatMap(({ news }) => [...news.takenOn, ...news.takenOff])).toEqual([]);
+});
+
 test("rule 13: a stored list with a lower number is taken as it is", () => {
   const known = newFollows({
     changes: [follow("v", "V")],

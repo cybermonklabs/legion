@@ -13,7 +13,7 @@ import {
   reconnect,
   session,
   zero,
-} from "./native-session.test";
+} from "../../test/native/session-bench";
 
 test("LV1: consecutive live copies are given without reading each one", () => {
   const rig = new Rig().start().answer("mail", page());

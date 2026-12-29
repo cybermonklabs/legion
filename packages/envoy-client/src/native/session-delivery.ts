@@ -5,10 +5,10 @@ import type {
   SessionRefuseReason,
 } from "@legion/contracts/envoy-native";
 import { gapSaved, signIn } from "./follows";
-import type { RoleWord } from "./host";
+import type { HostWord } from "./host";
 import { complete, cut, isNext, otherMailbox, reread, saveGap } from "./mailbox";
 import { readSessionCopy } from "./read-session-copy";
-import { forget, forgetFrom, giveNext, put, putNext, reached, takeWord } from "./row";
+import { forget, forgetFrom, giveNext, PUT_OFF_MS, put, putNext, reached, takeWord } from "./row";
 import { remember, restore as restoreRefusals, seen } from "./session-refusals";
 import { later, type Queued, type Session, type Turn, update } from "./session-state";
 
@@ -182,7 +182,7 @@ export function live(turn: Turn, copy: SessionLiveCopy, own: boolean, connection
   }
 }
 
-export function word(turn: Turn, call: number, answer: RoleWord): void {
+export function word(turn: Turn, call: number, answer: HostWord): void {
   const result = takeWord(
     turn.state.row,
     call,
@@ -200,23 +200,24 @@ export function word(turn: Turn, call: number, answer: RoleWord): void {
         follows: item.followsSlept ? gapSaved(turn.state.follows) : turn.state.follows,
       });
     else if (item.item.kind === "unreadable") refuse(turn, item.mail, item.store, item.item.reason);
-    else if (answer === "never" || typeof answer === "object")
+    else if (answer === "handled" || answer === "handled-before")
+      update(turn, { mailbox: complete(turn.state.mailbox, item.mail.message_id, true) });
+    else
       refuse(
         turn,
         item.mail,
         item.store,
-        typeof answer === "object"
-          ? { kind: "agent_input_refused", case: answer.never }
-          : { kind: "host_refused" }
+        typeof answer === "string"
+          ? { kind: "host_refused" }
+          : { kind: "agent_input_refused", case: answer.never }
       );
-    else update(turn, { mailbox: complete(turn.state.mailbox, item.mail.message_id, true) });
   } else if ("mail" in item && (goes === "read again" || turn.state.mailbox.reading !== "stands")) {
     update(turn, {
       mailbox: reread(turn.state.mailbox),
-      hostPause: turn.now + 5000,
+      hostPause: turn.now + PUT_OFF_MS,
       row: forgetFrom(turn.state.row, index, (entry) => "mail" in entry),
     });
-    later(turn, turn.now + 5000);
+    later(turn, turn.now + PUT_OFF_MS);
   }
 }
 

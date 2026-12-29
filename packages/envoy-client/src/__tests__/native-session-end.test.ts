@@ -11,7 +11,7 @@ import {
   Rig,
   reconnect,
   session,
-} from "./native-session.test";
+} from "../../test/native/session-bench";
 
 test("EN1: close waits for two host calls and an unanswered receipt, and leaves the list", () => {
   const rig = new Rig().start().answer("mail", page([copy(1), copy(2), copy(3)]));

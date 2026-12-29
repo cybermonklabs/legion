@@ -12,7 +12,7 @@ import {
   Rig,
   reconnect,
   session,
-} from "./native-session.test";
+} from "../../test/native/session-bench";
 
 test("RD1: exactly one page is buffered and each next page waits for delivery", () => {
   const rig = new Rig().start();

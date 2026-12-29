@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { copy, idle, list, messages, page, Rig, STORED } from "./native-session.test";
+import { copy, idle, list, messages, page, Rig, STORED } from "../../test/native/session-bench";
 
 const MINUTE = 60_000;
 

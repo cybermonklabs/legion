@@ -10,7 +10,7 @@ import {
   wholeList,
 } from "./follows";
 import { cut, isNext, newMailbox } from "./mailbox";
-import { EMPTY_ROW, forget, hostSince, markFailed } from "./row";
+import { EMPTY_ROW, forget, HOST_CALLS_MAX, hostSince, markFailed, PUT_OFF_MS } from "./row";
 import { answer, malformed } from "./session-answers";
 import { callEnds, callList, callRead, callReceipt, callRefusals } from "./session-calls";
 import { give, live, movedStore, restore, word } from "./session-delivery";
@@ -39,6 +39,9 @@ export type {
   SessionRequest,
 } from "./session-state";
 
+/** What the ends of the presence and of the list keep of the time that the host gives an ending. */
+const ENDS_MS = 2_000;
+
 export function newSession(inputs: {
   readonly session: string;
   readonly options: SessionMailOptions;
@@ -48,7 +51,7 @@ export function newSession(inputs: {
   return {
     name: inputs.session,
     capabilities: inputs.capabilities,
-    limits: { hostCalls: inputs.limits?.hostCalls ?? 16 },
+    limits: { hostCalls: inputs.limits?.hostCalls ?? HOST_CALLS_MAX },
     up: false,
     barred: false,
     version: 0,
@@ -296,7 +299,7 @@ function take(turn: Turn, event: SessionEvent): void {
       update(turn, { follows: wholeList(turn.state.follows, event.words), whole: undefined });
       return;
     case "whole-failed":
-      update(turn, { whole: { until: turn.now + 5000 } });
+      update(turn, { whole: { until: turn.now + PUT_OFF_MS } });
       return;
     case "saved":
       if (turn.state.saving?.id === event.id)
@@ -304,7 +307,7 @@ function take(turn: Turn, event: SessionEvent): void {
       return;
     case "save-failed":
       if (turn.state.saving?.id === event.id)
-        update(turn, { saving: { id: event.id, until: turn.now + 5000 } });
+        update(turn, { saving: { id: event.id, until: turn.now + PUT_OFF_MS } });
       return;
     case "heartbeat":
       heartbeat(turn, event);
@@ -312,7 +315,7 @@ function take(turn: Turn, event: SessionEvent): void {
     case "close":
     case "end": {
       const last = Math.min(turn.state.end?.last ?? Infinity, turn.now + event.withinMs);
-      const sendAt = Math.max(turn.now, last - 2000);
+      const sendAt = Math.max(turn.now, last - ENDS_MS);
       const end = turn.state.end;
       update(turn, {
         end:
