@@ -1,166 +1,187 @@
-/** @stack real The command bar runs a change request through the plan card: the Do row, the plan's
- *  rows, an unticked row, the approval, the rows that landed and Undo. The test stack plans with no
- *  model, so the page's network answers the capability and the run routes with one fixed run. */
-import type { Page, Route } from "@playwright/test";
-
-import { createIssue, createProject } from "./api";
+/** @stack real The command bar runs a change through the real server's planner, with stand-ins for
+ *  its two models: the plan's rows, an unticked row, the approval, each row's end, an Undo after
+ *  somebody else changed one value, and a follow-up. */
+import { createIssue, createProject, getIssue, patchIssue } from "./api";
+import { setDecisions } from "./fake-decider-helpers";
+import { pressOnceTheShellListens } from "./keyboard";
 import { modKey } from "./keyboard-palette";
-import { expect, test } from "./test";
+import { expect, type Locator, type Page, test } from "./test";
 
-const RUN = "run-plan-card";
-const words = "set the hull survey to P1 and the sextant work to P2";
+const LATENCY_MS = 200;
 
-interface Seeded {
-  readonly hull: string;
-  readonly sextant: string;
+function bar(page: Page): Locator {
+  return page.getByRole("dialog", { name: "Search" });
 }
 
-interface Answered {
-  readonly reviews: unknown[];
-  undos: number;
+function box(page: Page): Locator {
+  return bar(page).getByRole("combobox");
 }
 
-type Phase = "waiting" | "landed" | "undone";
-
-function rowsOf(seeded: Seeded, phase: Phase) {
-  return [seeded.hull, seeded.sextant].map((key, row) => ({
-    after: { priority: row + 1 },
-    arguments: {},
-    before: { priority: null, priority_from: null, resolved_priority: null },
-    class: "field",
-    fields: ["priority"],
-    issue: key,
-    item: key,
-    needs: [],
-    row,
-    state: phase === "waiting" ? "waiting" : row === 0 ? "done" : "skipped",
-    tool: "dispatch_update_issue",
-  }));
+function planRow(plan: Locator, key: string): Locator {
+  return plan.locator("[data-plan-row]").filter({ hasText: key });
 }
 
-function planOf(seeded: Seeded, phase: Phase) {
-  return {
-    mode: "ask",
-    plan: 1,
-    rows: rowsOf(seeded, phase),
-    run: RUN,
-    state: phase === "waiting" ? "waiting" : "done",
-    summary: "",
-    titles: { [seeded.hull]: "Hull plating survey", [seeded.sextant]: "Sextant calibration" },
-    version: "v1",
-  };
+async function priorityOf(key: string): Promise<number | null | undefined> {
+  return (await getIssue(key)).priority;
 }
 
-function runOf(seeded: Seeded, phase: Phase) {
-  return {
-    continues: null,
-    conversation: "conversation-plan-card",
-    created_at: "2026-12-28T00:00:00Z",
-    finished_at: null,
-    first_step_at: null,
-    first_text_at: null,
-    id: RUN,
-    issues: [],
-    level: "standard",
-    line: "do",
-    mode: "ask",
-    plan: planOf(seeded, phase),
-    state: phase === "waiting" ? "waiting" : "done",
-    stop_reason: null,
-    undoable: phase === "landed",
-    used: { calls: 1, tokens: 0, working_ms: 0 },
-    words,
-  };
+function runStart(page: Page): Promise<string | undefined> {
+  return page
+    .waitForResponse(
+      (response) =>
+        response.request().method() === "POST" &&
+        new URL(response.url()).pathname === "/api/v2/going-runs"
+    )
+    .then(async (response) => {
+      const body = (await response.json()) as { id?: string };
+      return body.id;
+    });
 }
 
-async function answerTheRun(page: Page, seeded: Seeded): Promise<Answered> {
-  const answered: Answered = { reviews: [], undos: 0 };
-  let phase: Phase = "waiting";
-  const json = (route: Route, body: unknown, status = 200) => route.fulfill({ json: body, status });
-  await page.route("**/api/v1/going/capability", (route) =>
-    json(route, {
-      answer: { configured: false, model: "" },
-      can_change: true,
-      model_configured: false,
-    })
-  );
-  await page.route("**/api/v2/going-runs", (route) => json(route, runOf(seeded, phase), 201));
-  await page.route(`**/api/v2/going-runs/${RUN}`, (route) => json(route, runOf(seeded, phase)));
-  await page.route(`**/api/v2/going-runs/${RUN}/events`, (route) =>
-    route.fulfill({
-      body:
-        route.request().headers()["last-event-id"] === undefined
-          ? `id: 1\nevent: call\ndata: {"label":"Read ${seeded.hull}"}\n\n` +
-            `id: 2\nevent: plan\ndata: {"plan":1,"state":"waiting"}\n\n`
-          : "",
-      contentType: "text/event-stream",
-    })
-  );
-  await page.route(`**/api/v2/going-runs/${RUN}/plan-review`, (route) => {
-    answered.reviews.push(route.request().postDataJSON());
-    phase = "landed";
-    return json(route, planOf(seeded, phase));
+async function recordPlanTexts(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const seen: string[] = [];
+    Reflect.set(window, "planTexts", seen);
+    const note = () => {
+      const run = document.querySelector('[data-testid="plan-run"]');
+      for (const shown of [
+        run?.querySelector('[role="status"]')?.textContent,
+        run?.querySelector("[data-plan-foot]")?.textContent,
+      ]) {
+        if (shown && !seen.includes(shown)) seen.push(shown);
+      }
+    };
+    note();
+    new MutationObserver(note).observe(document.body, {
+      characterData: true,
+      childList: true,
+      subtree: true,
+    });
   });
-  await page.route(`**/api/v2/going-runs/${RUN}/reversal`, (route) => {
-    answered.undos += 1;
-    phase = "undone";
-    return json(route, { lines: [], run: RUN });
-  });
-  return answered;
 }
 
-test("the bar runs a change: the Do row, the plan's rows, an unticked row, the approval, the landed row and Undo", async ({
+async function planTexts(page: Page): Promise<string[]> {
+  return page.evaluate(() => Reflect.get(window, "planTexts") as string[]);
+}
+
+test("the bar plans a change on the real server, lands the ticked rows, keeps a value somebody else changed on Undo, and takes a follow-up @phone", async ({
   page,
 }) => {
+  test.skip(
+    process.env.DISPATCH_E2E_MODELS !== "fake",
+    "the server makes changes only with a writing model: DISPATCH_E2E_MODELS=fake"
+  );
   await createProject({ key: "CORE", name: "Core" });
-  const seeded = {
-    hull: (await createIssue({ project: "CORE", title: "Hull plating survey" })).key,
-    sextant: (await createIssue({ project: "CORE", title: "Sextant calibration" })).key,
-  };
-  const answered = await answerTheRun(page, seeded);
+  const hull = (await createIssue({ project: "CORE", title: "Hull plating survey" })).key;
+  const sextant = (await createIssue({ project: "CORE", title: "Sextant calibration" })).key;
+  const rigging = (await createIssue({ project: "CORE", title: "Rigging inspection" })).key;
+  await setDecisions({
+    picks: {
+      [`priority:${hull}`]: "1",
+      [`priority:${rigging}`]: "1",
+      [`priority:${sextant}`]: "1",
+    },
+    yes: ["op:priority"],
+  });
+  const network = await page.context().newCDPSession(page);
+  const latency = (ms: number) =>
+    network.send("Network.emulateNetworkConditions", {
+      downloadThroughput: -1,
+      latency: ms,
+      offline: false,
+      uploadThroughput: -1,
+    });
 
   await page.goto("/projects/CORE/issues");
-  await expect(page.getByRole("link", { name: /Hull plating survey/u })).toBeVisible();
-  await page.locator("body").focus();
-  await page.keyboard.press(`${await modKey(page)}+k`);
-  const bar = page.getByRole("dialog", { name: "Search" });
-  await bar.getByRole("combobox", { name: "Search" }).fill(words);
-  const doRow = bar.getByRole("option").first();
-  await expect(doRow).toHaveId("search-option-do");
+  await expect(page.getByRole("link", { name: /Rigging inspection/u })).toBeVisible();
+  await pressOnceTheShellListens(page, `${await modKey(page)}+k`);
+  await expect(bar(page), "the bar after Ctrl+K").toBeVisible();
+  const words = `set ${hull}, ${sextant} and ${rigging} to P1`;
+  await box(page).fill(words);
+  const doRow = bar(page).getByRole("option").first();
+  await expect(doRow, "the first row of the bar for a change").toHaveId("search-option-do");
   await expect(doRow).toContainText(`Do: ${words}`);
-  await expect(doRow).toHaveAttribute("aria-selected", "true");
+  await expect(doRow, "the Do row chosen for Enter").toHaveAttribute("aria-selected", "true");
+  const firstStart = runStart(page);
   await page.keyboard.press("Enter");
+  const firstRun = await firstStart;
+  expect(firstRun, "the id of the run the bar started").toEqual(expect.any(String));
 
-  const plan = bar.getByRole("region", { name: "Plan" });
-  await expect(plan).toContainText("2 changes on 2 issues");
+  const plan = bar(page).getByRole("region", { name: "Plan" });
   const ticks = plan.getByRole("checkbox");
-  await expect(ticks).toHaveCount(2);
-  await expect(ticks.nth(0)).toHaveAccessibleName(
-    `Set the priority of “Hull plating survey” ${seeded.hull}`
-  );
-  await expect(ticks.nth(1)).toHaveAccessibleName(
-    `Set the priority of “Sextant calibration” ${seeded.sextant}`
-  );
-  await ticks.nth(1).click();
-  await expect(ticks.nth(1)).toHaveAttribute("aria-checked", "false");
-  await plan.getByRole("button", { name: "Approve 1" }).click();
+  await expect(ticks, "a tick for each row of the plan").toHaveCount(3);
+  await expect(plan).toContainText("3 changes on 3 issues");
+  for (const [key, title] of [
+    [hull, "Hull plating survey"],
+    [sextant, "Sextant calibration"],
+    [rigging, "Rigging inspection"],
+  ] as const) {
+    await expect(
+      plan.getByRole("checkbox", { name: `Set the priority of “${title}” ${key}` }),
+      `the row that sets the priority of ${key}`
+    ).toBeChecked();
+  }
+  const riggingTick = plan.getByRole("checkbox", { name: new RegExp(`${rigging}$`, "u") });
+  const riggingTickId = await riggingTick.getAttribute("id");
+  await plan.locator(`label[for="${riggingTickId}"]`).click();
+  await expect(riggingTick, "the rigging row after its tick is pressed").not.toBeChecked();
 
-  await expect(bar.getByTestId("plan-run").getByText("Made 1 change").first()).toBeVisible();
-  await expect(plan.locator('[data-plan-row="0"]')).toContainText("Done");
-  await expect(plan.locator('[data-plan-row="1"]')).toContainText("Skipped");
-  expect(answered.reviews).toEqual([
-    {
-      decision: "approve",
-      plan: 1,
-      rows: [
-        { row: 0, tick: true },
-        { row: 1, tick: false },
-      ],
-      version: "v1",
-    },
-  ]);
+  await recordPlanTexts(page);
+  await latency(LATENCY_MS);
+  const approveTwo = plan.getByRole("button", { name: "Approve 2 changes" });
+  await expect(approveTwo, "Approve once the plan can be read").toBeEnabled();
+  await approveTwo.click();
+  const run = bar(page).getByTestId("plan-run");
+  const spoken = run.getByRole("status");
+  const foot = run.locator("[data-plan-foot]");
+  await expect(foot, "the foot once the run is read after it ends").toContainText("Made 2 changes");
+  await latency(0);
+  await expect(planRow(plan, hull), "the hull row's end").toContainText("Done");
+  await expect(planRow(plan, sextant), "the sextant row's end").toContainText("Done");
+  await expect(planRow(plan, rigging), "the unticked rigging row's end").toContainText("Skipped");
+  await expect(spoken, "the spoken line once the rows landed").toHaveText("Made 2 changes");
+  expect
+    .soft(
+      (await planTexts(page)).filter((shown) => /Made 0 of/u.test(shown)),
+      "a count of changes shown before the run was read after its end"
+    )
+    .toEqual([]);
+  expect(await priorityOf(hull), "the hull issue's priority after the approval").toBe(1);
+  expect(await priorityOf(sextant), "the sextant issue's priority after the approval").toBe(1);
+  expect(await priorityOf(rigging), "the unticked rigging issue's priority").toBeNull();
 
-  await bar.getByRole("button", { name: "Undo" }).click();
-  await expect(bar.getByTestId("plan-run").getByText("Undone").first()).toBeVisible();
-  expect(answered.undos).toBe(1);
+  await patchIssue(hull, { priority: 3 }, { login: "bob" });
+  await bar(page).getByRole("button", { name: "Undo" }).click();
+  await expect(foot, "the foot after Undo").toContainText("Undone 1 of 2 changes");
+  await expect.soft(spoken, "the spoken line after Undo").toHaveText(/^Undone 1 of 2 changes/u);
+  await expect(planRow(plan, hull), "the hull row whose value bob changed").toContainText(
+    "it changed after this run"
+  );
+  await expect(planRow(plan, sextant), "the sextant row after Undo").toContainText("Undone");
+  await expect
+    .poll(() => priorityOf(sextant), { message: "the sextant issue's priority after Undo" })
+    .toBeNull();
+  expect(await priorityOf(hull), "the priority bob gave the hull issue").toBe(3);
+
+  await setDecisions({ picks: { [`priority:${rigging}`]: "2" }, yes: ["op:priority"] });
+  const started = page.waitForRequest(
+    (request) =>
+      request.method() === "POST" && new URL(request.url()).pathname === "/api/v2/going-runs"
+  );
+  await box(page).fill(`set ${rigging} to P2`);
+  await page.keyboard.press("Enter");
+  const followUp = (await started).postDataJSON() as { continues?: string; words?: string };
+  expect(followUp.words, "the follow-up's words").toBe(`set ${rigging} to P2`);
+  expect(followUp.continues, "the follow-up names the run it follows").toBe(firstRun);
+  await expect(ticks, "a tick for the follow-up's one row").toHaveCount(1);
+  await expect(planRow(plan, rigging), "the follow-up's row").toBeVisible();
+  const approveOne = plan.getByRole("button", { name: "Approve 1 change" });
+  await expect(approveOne, "Approve once the follow-up's plan can be read").toBeEnabled();
+  await approveOne.click();
+  await expect(foot, "the foot once the follow-up landed").toContainText("Made 1 change");
+  await expect
+    .poll(() => priorityOf(rigging), {
+      message: "the rigging issue's priority after the follow-up",
+    })
+    .toBe(2);
 });

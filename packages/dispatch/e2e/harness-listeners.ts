@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { fileURLToPath } from "node:url";
 
 import { usesFakeBroker } from "./harness-broker";
+import { usesFakeDecisions } from "./harness-decisions";
 import { usesFakeEmbedder } from "./harness-embedder";
 import { githubEventsRun } from "./harness-github-events";
 import type { HarnessListenerKey } from "./harness-ports";
@@ -208,6 +209,18 @@ export const harnessListeners: readonly HarnessListener[] = [
           key: "fakeEmbedder" as const,
           name: "the fake embedder",
           report: /^fake embedder listener on 127\.0\.0\.1:(\d+)$/,
+        },
+      ]
+    : []),
+  ...(usesFakeDecisions
+    ? [
+        {
+          argv: ["bun", script("fake-decider.ts")],
+          deployed: false,
+          id: "fake-decider",
+          key: "fakeDecider" as const,
+          name: "the stand-in decision model",
+          report: /^fake decider listener on 127\.0\.0\.1:(\d+)$/,
         },
       ]
     : []),
