@@ -75,6 +75,7 @@ type reportRun struct {
 	NamedChanges       []heldChange               `json:"named_changes,omitempty"`
 	Schedule           *mixScheduleRecord         `json:"schedule,omitempty"`
 	TopUp              *mixTopUpRecord            `json:"top_up,omitempty"`
+	Search             *searchRecord              `json:"search_text,omitempty"`
 	GraphQLPricing     *githubfake.GraphQLPricing `json:"graphql_pricing,omitempty"`
 }
 
