@@ -409,37 +409,44 @@ def compare_imported_rows(path, target, revisions, problems):
             if row["kind"] not in ("row", "hook") or row["table"] or row["registrationContext"] is not None:
                 continue
             for scope in caller_occurrences(row):
-                direct[row["kind"], suite_keys(scope)[1], row["registrationName"]].append(value)
+                native = row["resolved"]
+                direct[row["kind"], suite_keys(scope)[1], row["registrationName"]].append(value if native is None else native)
         return direct
 
-    def limits_at(direct, kind, scopes, names):
-        return [value for scope in scopes for name in names for value in direct.get((kind, scope, name), ())]
+    def take_direct_limits(direct, kind, scopes, names, count):
+        keys = dict.fromkeys((kind, scope, name) for scope in scopes for name in names)
+        buckets = [direct[key] for key in keys if key in direct]
+        limits = [value for bucket in buckets for value in bucket]
+        for bucket in buckets:
+            used = min(count, len(bucket))
+            del bucket[:used]
+            count -= used
+        return limits
+
+    def signature(entry):
+        rows, evidence, call = entry
+        return rows, evidence, call["evidence"], call["targets"]
 
     before, after = revisions
     prior = defaultdict(list)
     prior_direct, current_direct = direct_rows(before, True), direct_rows(after, False)
+    for key, limits in prior_direct.items():
+        prior_direct[key] = list((Counter(limits) - Counter(current_direct.get(key, ()))).elements())
     for key, entry in sites((*before, True)):
         prior[key].append(entry)
-    for key, (rows, evidence, call) in sites((*after, False)):
-        possibilities = prior.get(key, ())
+    pending = []
+    for key, entry in sites((*after, False)):
+        matches = prior[key]
+        retained = next((index for index, previous in enumerate(matches) if signature(previous) == signature(entry)), None)
+        if retained is None:
+            pending.append((key, entry))
+        else:
+            matches.pop(retained)
+    for key, (rows, evidence, call) in pending:
+        possibilities = tuple(prior[key])
+        if possibilities:
+            prior[key].pop(0)
         scopes = tuple(suite_keys(tuple(map(tuple, scope)))[1] for scope in call["scopes"])
-        direct_limits = {
-            (kind, identity): limits_at(prior_direct, kind, scopes, {None, identity[-1], call["name"]})
-            for kind, identity in rows
-        }
-        displaced_row = any(
-            scope in scopes and (call["name"] is None or name in (None, call["name"]))
-            and len(limits) > len(current_direct.get((kind, scope, name), ()))
-            for (kind, scope, name), limits in prior_direct.items()
-        )
-        if not possibilities and not any(direct_limits.values()) and not (None in evidence and displaced_row):
-            continue
-        if possibilities and all(
-            (old_rows, old_route, old_call["evidence"], old_call["targets"]) ==
-            (rows, evidence, call["evidence"], call["targets"])
-            for old_rows, old_route, old_call in possibilities
-        ):
-            continue
         bindings = ", ".join(
             f"{name} from {specifier or '<computed module>'!r}" for specifier, name in call["targets"]
         )
@@ -448,14 +455,12 @@ def compare_imported_rows(path, target, revisions, problems):
             problems.append(f"{where}: UNKNOWN: cannot bound the changed imported callback")
             continue
         for (kind, identity), limits in rows.items():
-            matched_direct = direct_limits[kind, identity]
+            matched_direct = take_direct_limits(prior_direct, kind, scopes, {None, identity[-1], call["name"]}, len(limits))
             matched_imports = [old_rows.get((kind, identity), ()) for old_rows, _, _ in possibilities]
             allowed = matched_direct + [min(values or [before[2]]) for values in matched_imports]
-            if not allowed:
-                continue
             matched_count = len(matched_direct) + min(map(len, matched_imports), default=0)
             new_occurrences = len(limits) - matched_count
-            ceiling = min(allowed)
+            ceiling = min(allowed, default=before[2])
             value = max(limits)
             if new_occurrences > 0 and limits[new_occurrences - 1] > before[2]:
                 ceiling, value = before[2], limits[new_occurrences - 1]

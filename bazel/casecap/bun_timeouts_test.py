@@ -597,6 +597,21 @@ class BunTimeoutTest(TestCase):
             "new hook": {path: importer, gate: 'export { withHook as run } from "./provider";', provider: declarations},
             "no rows or hooks": {path: importer, gate: 'export { noop as run } from "./provider";', provider: declarations},
             "hook only": {path: importer, gate: 'export { hookOnly as run } from "./provider";', provider: declarations},
+            "pending high": {
+                path: importer.replace("run();", ""),
+                gate: 'export { slow as run } from "./provider";',
+                provider: declarations,
+            },
+            "pending low": {
+                path: importer.replace("run();", ""),
+                gate: 'export { fast as run } from "./provider";',
+                provider: declarations,
+            },
+            "repeated import": {
+                path: importer.replace("run();", "run(); run();"),
+                gate: 'export { slow as run } from "./provider";',
+                provider: declarations,
+            },
         }
         ids = {
             (file, text): str(index)
@@ -608,14 +623,14 @@ class BunTimeoutTest(TestCase):
         facts = self.parse(sources, module_facts=True)
         parsed = self.parse(sources)
 
-        def revision(files):
+        def revision(files, default=5_000):
             entries = {file: ids[file, text] for file, text in files.items()}
             graph = RuntimeModules(
                 {target: {path}}, files.keys(), {},
                 lambda paths: {file: files[file] for file in paths},
                 lambda texts: {file: facts[entries[file]] for file in texts},
             )
-            return graph, {file: parsed[key] for file, key in entries.items()}, 5_000
+            return graph, {file: parsed[key] for file, key in entries.items()}, default
 
         before = revision(revisions["prior"])
         for label, pattern in (
@@ -652,6 +667,24 @@ class BunTimeoutTest(TestCase):
             with self.subTest(revision=label, prior="no rows or hooks"):
                 findings = []
                 compare_imported_rows(path, target, (before, revision(revisions[label])), findings)
+                if pattern:
+                    self.assertEqual(len(findings), 1)
+                    self.assertIn(pattern, findings[0])
+                else:
+                    self.assertEqual(findings, [])
+
+        for old, new, default, pattern in (
+            ("pending high", "increase", 5_000, "5000 to 20000 ms"),
+            ("pending high", "increase", 30_000, None),
+            ("pending low", "equal", 5_000, None),
+            ("increase", "repeated import", 5_000, "5000 to 20000 ms"),
+            ("repeated import", "increase", 5_000, None),
+        ):
+            with self.subTest(initial=old, final=new, default=default):
+                findings = []
+                compare_imported_rows(
+                    path, target, (revision(revisions[old], default), revision(revisions[new], default)), findings,
+                )
                 if pattern:
                     self.assertEqual(len(findings), 1)
                     self.assertIn(pattern, findings[0])
