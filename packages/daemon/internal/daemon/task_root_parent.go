@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"fmt"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -19,13 +18,9 @@ func (q *taskIssueQueue) applyRootParent(ctx context.Context, snapshot dispatch.
 	if err != nil || recorded == nil || recorded.Status == record.DoneStatus || !claim.IsTreeRoot(recorded.Key, recorded.Tree) {
 		return err
 	}
-	fact, err := intake.ReadTaskIssueFact(ctx, w.dispatch.IssueEvent, hint)
+	issue, err := w.readTaskIssueFact(ctx, hint)
 	if err != nil {
 		return err
-	}
-	issue, ok := fact.(intake.DispatchIssue)
-	if !ok {
-		return fmt.Errorf("Dispatch event %d of %s carries no issue", hint.Event, hint.Issue)
 	}
 	if issue.Status == record.DoneStatus {
 		return nil

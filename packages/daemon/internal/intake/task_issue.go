@@ -823,7 +823,7 @@ func ReadUnobservedTaskClose(ctx context.Context, read func(context.Context, str
 	return verified, nil
 }
 
-// HasUnobservedVerifiedClose also reads past a change of parent, where ReadUnobservedTaskClose stops.
+// HasUnobservedVerifiedClose checks verified closes with or without a parent and reads past parent edits.
 func HasUnobservedVerifiedClose(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, after, through int64) (bool, error) {
 	var verified bool
 	err := walkTaskIssueRange(ctx, read, issue, after, through, func(event dispatchEvent) error {

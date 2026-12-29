@@ -979,10 +979,7 @@ func (r *personHandoverRig) applied(event scratchEvent) {
 
 func (r *personHandoverRig) onTheBus(key string, event scratchEvent) {
 	r.t.Helper()
-	js, err := jetstream.New(testnats.Connect(r.t, r.cfg.NatsURLs[0]))
-	if err != nil {
-		r.t.Fatalf("open JetStream: %v", err)
-	}
+	js := r.bus()
 	ctx := testwait.Context(r.t)
 	stream, err := js.Stream(ctx, "ENVOY_NOTIFICATIONS")
 	if err != nil {
