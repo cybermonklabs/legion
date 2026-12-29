@@ -212,7 +212,8 @@ role. A new password, which comes with a new version of
 deployment of the service, whose tasks read the secret as they start. That Command does nothing when
 it is first made, so a new or adopted deployment starts no extra rollout.
 
-The administrator bootstrap also creates the `NOLOGIN`, `NOBYPASSRLS` roles `dispatch_app` (`NOINHERIT`) and `dispatch_row_limited` and grants `dispatch_app` to `databaseUser` with `SET TRUE, INHERIT FALSE`, so the service login stays `NOCREATEROLE`.
+The administrator bootstrap also creates the `NOLOGIN`, `NOBYPASSRLS` roles `dispatch_app` (`NOINHERIT`) and `dispatch_row_limited` where they are missing, so the service login stays `NOCREATEROLE`.
+It grants `dispatch_app` to `databaseUser` with `SET TRUE, INHERIT FALSE` where that login cannot switch into the role yet, and leaves an existing membership as it is.
 It refuses to continue if a pre-existing `dispatch_app` holds or can switch into `SUPERUSER`, `CREATEROLE`, `REPLICATION` or `BYPASSRLS`, rather than altering that role.
 Existing AWS deployments must run this bootstrap update before rolling a server image whose migrations require `dispatch_app`.
 
