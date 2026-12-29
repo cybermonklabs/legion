@@ -114,6 +114,13 @@ func (r *lateCompletionLive) seedTheReleaseBeforeLeft() {
 		values ($1, $2, $3, $3, 'implementer', 1, $4, $5, $6, $7::jsonb, 0, 0, 0, 0, $8, 1, 1, $9, '')`,
 		string(implementer), r.project, key, session, file, string(supervise.StateLaunching), string(held),
 		supervise.HashBootToken(boot), api.DaemonAPIVersion())
+	control := r.token(claim.RoleTester)
+	write("the tester's own claim on "+key, `insert into claims (token, project, tree, issue, role, generation, session,
+		session_file, state, launch_failures, prompt_failures, prompt_retires, uncertain_streak, boot_token_hash,
+		serving_generation, tree_epoch, plugin_contract, failure)
+		values ($1, $2, $3, $3, 'tester', 1, '', '', $4, 0, 0, 0, 0, $5, 1, 1, $6, '')`,
+		string(control), r.project, key, string(supervise.StateQueued),
+		supervise.HashBootToken(lateControlBoot(control)), api.DaemonAPIVersion())
 	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer, claim.RoleMerger, claim.RoleArchitect} {
 		writePrompt(t, r.cfg, r.token(role))
 	}
@@ -431,6 +438,57 @@ func (r *lateCompletionLive) stagedReports() []store.StagedTaskWorkflowReport {
 		r.t.Fatalf("read the reports of %s that still owe a Dispatch receipt: %v", r.key, err)
 	}
 	return pending
+}
+
+func lateControlBoot(token claim.Token) string {
+	return "the-release-before-left-no-import-for-" + string(token)
+}
+
+func (r *lateCompletionLive) daemonRefusesAnUnimportedClaim() {
+	t := r.t
+	token := r.token(claim.RoleTester)
+	session := "ses-late-control-" + strings.ToLower(string(r.project))
+	status, body := r.d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
+		BootToken: lateControlBoot(token), SessionID: session, OmpSessionFile: filepath.Join(r.cfg.StateDir, session+".jsonl"),
+		AgentID: "agent-" + session, PluginContract: api.DaemonAPIVersion(),
+	}, false)
+	if status != http.StatusOK {
+		t.Fatalf("the registration of %s, the claim the release before left with no import, = %d %s; want 200", token, status, body)
+	}
+	var registered claim.RegisterResponse
+	if err := json.Unmarshal(body, &registered); err != nil {
+		t.Fatalf("decode the registration of %s: %v", token, err)
+	}
+	status, body = r.d.request(http.MethodPost, "/legion/v1/grants",
+		api.GrantRequest{SessionID: session, Secret: registered.Secret, Tree: r.key, Issue: r.key}, false)
+	if status != http.StatusOK {
+		t.Fatalf("the grant of %s = %d %s; want 200", token, status, body)
+	}
+	var granted api.GrantResponse
+	if err := json.Unmarshal(body, &granted); err != nil {
+		t.Fatalf("decode the grant of %s: %v", token, err)
+	}
+	mark := time.Now()
+	status, body = r.d.request(http.MethodPost, "/legion/v1/handoff/complete", api.HandoffCompleteRequest{
+		GrantID: granted.GrantID, Summary: lateTestSummary, Verdict: "pass", Report: r.report("test"),
+	}, false)
+	var refusal api.Failure
+	if err := json.Unmarshal(body, &refusal); err != nil {
+		t.Fatalf("decode the daemon's answer to %s: %v", token, err)
+	}
+	for _, line := range r.answersSince(mark, token) {
+		r.note("daemon: %s", answeredLine(line))
+	}
+	if status != http.StatusConflict || refusal.Code != "HANDOFF_NO_RUN" {
+		t.Fatalf("the daemon answered the completion of %s, a claim no imported launch serves, %d %s: %s; want 409 HANDOFF_NO_RUN",
+			token, status, refusal.Code, refusal.Error)
+	}
+	if kept := r.keptReports(); kept != 1 {
+		t.Fatalf("the daemon's refusal of %s left %d staged reports of %s, want only the implementer's", token, kept, r.key)
+	}
+	r.note("read back: the daemon answered %s, the claim of the same role the release before left with no import, 409 %s at its own route, and wrote nothing: %s",
+		token, refusal.Code, refusal.Error)
+	r.sameReport("the implementer's", r.retained, r.implementReceipt)
 }
 
 func (r *lateCompletionLive) keptReports() int {

@@ -171,6 +171,9 @@ func (r *lateCompletionLive) proveLateCompletions() {
 	r.step("step4-the-tester-the-task-engine-launched-completes-testing-through-the-real-tool-naming-its-own-test-report", r.testerCompletes)
 	r.step("step5-the-finished-tester-calls-handoff-complete-again-and-writes-no-second-report", r.finishedTesterRepeats)
 	r.step("step6-each-answer-is-the-branchs-head-in-one-request", r.eachAnswerIsTheBranchs)
+	if r.twoTreeInputs == nil {
+		r.step("step7-the-daemon-itself-refuses-the-completion-of-a-claim-no-imported-launch-serves", r.daemonRefusesAnUnimportedClaim)
+	}
 }
 
 func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTreeInputs, subcase, homeRoot string) *lateCompletionLive {
@@ -321,7 +324,8 @@ func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTre
 	if backend == runtime.BackendClaude {
 		r.rt.claude = claude
 		r.rt.claimEnvironment = func(token claim.Token) []string {
-			return claudeEnvironments[r.drivenToken(token)]
+			return append(slices.Clone(claudeEnvironments[r.drivenToken(token)]),
+				"DISPATCH_HOST=claude", "DISPATCH_SESSION_ID="+string(token))
 		}
 	}
 	if inputs == nil {
