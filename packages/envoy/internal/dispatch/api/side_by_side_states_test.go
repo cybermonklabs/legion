@@ -53,11 +53,8 @@ var sideBySideStates = []sideBySideState{
 		return ""
 	}},
 	{name: sidebyside.StateDeletedPost, ready: deletedPostState, needs: func(mount callerMount) string {
-		switch kind := recordKind(mount.pattern); {
-		case kind != "comments" && kind != "messages":
+		if kind := recordKind(mount.pattern); kind != "comments" && kind != "messages" {
 			return "its path names no comment or message"
-		case !mount.writes():
-			return "a read's comment or message is the seed's, which later reads name"
 		}
 		return ""
 	}},
@@ -338,9 +335,35 @@ func twinRecordState(t *testing.T, w *callerWorld, mount callerMount, built call
 	}
 }
 
-// deletedPostState deletes the target as alice, whose the drives' comments and messages are.
+// besidePost answers the request for a comment or a message that alice posts beside the one it names, on the
+// same issue, or why there is none.
+func besidePost(t *testing.T, w *callerWorld, mount callerMount, built callerBuilt) (callerBuilt, string) {
+	t.Helper()
+	table := recordKind(mount.pattern)
+	issues := w.strings(t, `select issue_key from `+pgx.Identifier{table}.Sanitize()+` where id::text = $1 and issue_key is not null`,
+		mount.pathValues(built.send.target)["id"])
+	if len(issues) != 1 {
+		return built, "its drive's record is no issue's"
+	}
+	post := map[string]any{"body": "A post the run deletes."}
+	if table == "messages" {
+		post["target"], post["delivery"] = "session:"+w.session, "btw"
+	}
+	id := idOf(t, "post beside the one a read names", dispatchRequest(t, w.handler, http.MethodPost, "/api/v1/issues/"+issues[0]+"/"+table, post, "alice"))
+	return renamed(t, mount, built, func(named map[string]string) { named["id"] = id }), ""
+}
+
+// deletedPostState deletes the target as alice, whose the drives' comments and messages are. A read's is the
+// seed's, which later reads name, so a read names one made beside it.
 func deletedPostState(t *testing.T, w *callerWorld, mount callerMount, built callerBuilt) (callerBuilt, string, func(*testing.T)) {
 	t.Helper()
+	if !mount.writes() {
+		beside, refused := besidePost(t, w, mount, built)
+		if refused != "" {
+			return built, refused, nil
+		}
+		built = beside
+	}
 	target := "/api/v1/" + recordKind(mount.pattern) + "/" + mount.pathValues(built.send.target)["id"]
 	if deleted := dispatchRequest(t, w.handler, http.MethodDelete, target, nil, "alice"); deleted.Code/100 != 2 {
 		code, _ := refusalOf(t, deleted)

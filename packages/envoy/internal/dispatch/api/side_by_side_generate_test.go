@@ -423,7 +423,7 @@ func (rec *sideBySideRecording) recordRefusals(t *testing.T, tour *routeTour, st
 			continue
 		}
 		for _, refusal := range tourRefusals[step.Mount] {
-			rec.cannot(step.Mount, sidebyside.Unmade{Kind: sidebyside.KindRefusal, Detail: refusal.Name, Reason: step.Reason})
+			rec.cannot(step.Mount, sidebyside.Unmade{Kind: sidebyside.KindRefusal, Detail: refusal.Name, Reason: "a gap: " + step.Reason})
 		}
 	}
 	for _, route := range slices.Sorted(maps.Keys(steps)) {
@@ -560,8 +560,9 @@ func TestTheRecorderSendsEachKindOfRequestARouteDeclares(t *testing.T) {
 	}
 	const edits, asks, comments = "POST /api/v2/artifacts/{id}/edits", "POST /api/v1/issues/{key}/asks", "GET /api/v2/issues/{key}/comments"
 	const comment, runs, deletes = "PATCH /api/v2/comments/{id}", "POST /api/v2/going-runs", "DELETE /api/v2/artifacts/{id}"
+	const remark, message = "GET /api/v2/comments/{id}", "GET /api/v1/issues/{key}/messages/{id}"
 	lines := generated(newCallerWrites(t, callerServer{}, service, iap, callerQuiet), edits, asks, comment, runs, deletes)
-	lines = append(lines, generated(newCallerReads(t, callerServer{}, service, iap, callerQuiet), comments)...)
+	lines = append(lines, generated(newCallerReads(t, callerServer{}, service, iap, callerQuiet), comments, remark, message)...)
 	statuses := map[string][]int{}
 	kinds := map[string]map[sidebyside.Kind]bool{}
 	for _, line := range lines {
@@ -585,7 +586,7 @@ func TestTheRecorderSendsEachKindOfRequestARouteDeclares(t *testing.T) {
 			t.Errorf("%s: %s %s is answered 429, want no run left queued by the requests before", line.Mount, line.Method, line.Target)
 		}
 	}
-	for _, mount := range []string{edits, asks, comments, comment, runs, deletes} {
+	for _, mount := range []string{edits, asks, comments, comment, runs, deletes, remark, message} {
 		for _, kind := range append(slices.Clone(sidebyside.DeclaredKinds), sidebyside.KindCaller, sidebyside.KindCredential, sidebyside.KindRefusal, sidebyside.KindGuard) {
 			if !kinds[mount][kind] {
 				t.Errorf("%s: the recorder sent no request of the kind %q and named no reason", mount, kind)
@@ -615,9 +616,17 @@ func TestTheRecorderSendsEachKindOfRequestARouteDeclares(t *testing.T) {
 		deletes + ": " + string(sidebyside.KindKeyRepeated) + ": first":                                           http.StatusNoContent,
 		deletes + ": " + string(sidebyside.KindHeader) + ": Accept-Encoding: gzip":                                http.StatusNoContent,
 		asks + ": " + string(sidebyside.KindMissingRecord) + ": {key}":                                            http.StatusNotFound,
+		remark + ": " + string(sidebyside.KindRefusal) + ": " + sidebyside.StateDeletedPost:                       http.StatusOK,
+		message + ": " + string(sidebyside.KindRefusal) + ": " + sidebyside.StateDeletedPost:                      http.StatusOK,
 	} {
 		if got := statuses[at]; len(got) != 1 || got[0] != want {
 			t.Errorf("%s: answered %v, want %d once", at, got, want)
+		}
+	}
+	for _, line := range lines {
+		if (line.Mount == remark || line.Mount == message) && line.Sent() && line.Setup == 0 && line.Detail == sidebyside.StateDeletedPost &&
+			!strings.Contains(string(line.Answer.Body), `"deleted_at":"`) {
+			t.Errorf("%s: the read of a deleted post names no time of its delete: %s", line.Mount, line.Answer.Body)
 		}
 	}
 	for _, line := range lines {
