@@ -69,7 +69,7 @@
 --         join issues root on root.key = mark.part[1]
 --         where case when mark.part[3] ~ '^[0-9]+$' then mark.part[3]::numeric
 --           >= case when root.tree_generation > 0 then root.tree_generation else root.generation end end) owed
---     where owed.step <> 'decisions' group by owed.root having count(*) > 1) pair;
+--     where owed.step in ('criteria', 'spec') group by owed.root having count(*) > 1) pair;
 --   if refused is not null then
 --     raise exception 'the present run of these roots owed the approval of both steps, and the release before keeps one for a root and could lose the other: %. Keep this release running. The refusal ends for a root once it is admitted again and its new run does not owe both', refused;
 --   end if;

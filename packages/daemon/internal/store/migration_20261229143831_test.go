@@ -80,7 +80,7 @@ func TestTheKeptForgottenMigrationAndItsWayBackDropTheCompletenessMarksAlone(t *
 		values ('LEGION-2', 'LEGION-2', 'LEGION', 'A root in its third run', 'planning', 3, 'in_progress', 'B', 1, 0)`,
 		`insert into readmitted_approvals (issue, step, approved_version, latest_version) values ('LEGION-1', 'decisions', 1, 2), ('LEGION-2', 'criteria', 3, 4)`,
 		`insert into processed_events (source, event_id) values ('kept-approval-owed', 'LEGION-1 spec 5'), ('kept-approval-owed', 'LEGION-1 criteria 4'),
-			('kept-approval-owed', 'LEGION-2 criteria 3'), ('kept-approval-owed', 'LEGION-2 spec 2'), ('kept-approval-owed', 'LEGION-2 spec x')`)
+			('kept-approval-owed', 'LEGION-2 criteria 3'), ('kept-approval-owed', 'LEGION-2 spec 2'), ('kept-approval-owed', 'LEGION-2 spec x'), ('kept-approval-owed', 'LEGION-2 another 3')`)
 	for _, both := range []struct{ name, state, undo, want string }{
 		{"beside the row of the other", `insert into processed_events (source, event_id) values ('kept-approval-owed', 'LEGION-2 spec 3')`,
 			`delete from processed_events where event_id = 'LEGION-2 spec 3'`, "criteria and spec of LEGION-2"},
