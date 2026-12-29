@@ -237,20 +237,28 @@ func (m *sessionDelivery) expiryRelays() *sessionRelays {
 
 // keepSettledPosition judges a stopping session's record by its consumer, which is about to be deleted, and keeps what
 // that consumer settles of the mail that the walk has still to pass. Its losses are then due at the session's return.
-func (m *sessionDelivery) keepSettledPosition(ctx context.Context, sessionID string) {
+func (m *sessionDelivery) keepSettledPosition(ctx context.Context, sessions *session.SessionRegistry, sessionID string) (registered bool, unread error) {
 	relays := m.expiryRelays()
 	if relays == nil {
-		return
+		return false, nil
 	}
 	look, err := relays.lookAtOneExpiry(ctx, sessionID)
 	if err == nil && look.answer == nil {
-		return
+		return false, nil
 	}
 	if err == nil {
 		stream := look.stream
 		walk, _ := relays.expiryWalkOf(stream.StreamID)
 		read := relays.expiryReadOf(sessionID, look)
 		err = relays.updateExpiry(ctx, sessionID, func(record *session.KnownSession, _ uint64) error {
+			switch _, err := sessions.RefreshFromLeader(ctx, sessionID); {
+			case err == nil:
+				registered = true
+				return nil
+			case !errors.Is(err, nats.ErrKeyNotFound):
+				unread = err
+				return err
+			}
 			if record.Expiry == nil {
 				record.Expiry = &session.KnownExpiry{StreamID: stream.StreamID}
 			}
@@ -259,6 +267,9 @@ func (m *sessionDelivery) keepSettledPosition(ctx context.Context, sessionID str
 			record.Expiry.Stop()
 			return nil
 		})
+		if registered || unread != nil {
+			return registered, unread
+		}
 		if err == nil {
 			err = relays.expiryJudged(ctx, sessionID, read)
 		}
@@ -267,6 +278,7 @@ func (m *sessionDelivery) keepSettledPosition(ctx context.Context, sessionID str
 		m.logger.Warn("listener could not save a session's position before its consumer's delete; the session can be told of mail it had read",
 			slog.String("session_id", sessionID), slog.String("error", err.Error()))
 	}
+	return false, nil
 }
 
 func (m *sessionDelivery) registeredExpiry(body listenerwire.SubscribeRequest, outcome sessionDeliveryOutcome) *session.KnownExpiry {

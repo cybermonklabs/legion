@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	natsgo "github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -297,8 +299,10 @@ func TestAJudgementThatTheMachineSleptThroughLeavesTheSetOpen(t *testing.T) {
 			return err
 		}},
 		{"at a stop", false, func(t *testing.T, rig *expiryRig) error {
-			rig.deps.consumers.keepSettledPosition(testwait.Context(t), rig.sessionID)
-			return nil
+			entries := &bucketWriteProbe{readLeader: func(string) error { return natsgo.ErrKeyNotFound }}
+			stopped := newListenerDeliveryHarnessOn(t, rig.harness.client, session.WithSessionBucketWrap(entries.wrap)).sessions
+			_, err := rig.deps.consumers.keepSettledPosition(testwait.Context(t), stopped, rig.sessionID)
+			return err
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {

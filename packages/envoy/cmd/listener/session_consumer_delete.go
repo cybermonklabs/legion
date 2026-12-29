@@ -220,9 +220,21 @@ func (m *sessionDelivery) tryDelete(ctx context.Context, d *listenerDeps, sessio
 	locked := bus.WithLockHeld(ctx)
 	m.awaitCreate(ctx, sessionID)
 	for {
-		switch _, err := d.sessions.RefreshFromLeader(locked, sessionID); {
-		case errors.Is(err, nats.ErrKeyNotFound):
+		_, err := d.sessions.RefreshFromLeader(locked, sessionID)
+		registered := err == nil
+		if errors.Is(err, nats.ErrKeyNotFound) {
 			m.forgetKept(sessionID)
+			if m.beforeConsumerDelete != nil {
+				m.beforeConsumerDelete(sessionID)
+			}
+			registered, err = m.keepSettledPosition(locked, d.sessions, sessionID)
+		}
+		switch {
+		case registered:
+			m.logger.LogEvent(slog.LevelDebug, "session consumer kept: the session bucket holds a registration for it",
+				slog.String("session_id", sessionID))
+			m.failed.forget(sessionID)
+			return consumerHeld
 		case m.relockAfterReconnect(ctx, sessionID, &unlock, err):
 			continue
 		case err != nil:
@@ -230,16 +242,7 @@ func (m *sessionDelivery) tryDelete(ctx context.Context, d *listenerDeps, sessio
 				slog.String("session_id", sessionID), slog.String("error", err.Error()))
 			m.failed.keep(sessionID)
 			return consumerUnread
-		default:
-			m.logger.LogEvent(slog.LevelDebug, "session consumer kept: the session bucket holds a registration for it",
-				slog.String("session_id", sessionID))
-			m.failed.forget(sessionID)
-			return consumerHeld
 		}
-		if m.beforeConsumerDelete != nil {
-			m.beforeConsumerDelete(sessionID)
-		}
-		m.keepSettledPosition(locked, sessionID)
 		deleted, answered, err := m.consumers.DeleteAnswered(locked, sessionID, listed)
 		if deleted.Deleted {
 			m.outcomes.expired(expirySessionGone, deleted.Owed)
