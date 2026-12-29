@@ -43,12 +43,15 @@ import {
 import { installInboxApiMocks, selectWords } from "./inbox-fixture";
 import {
   address,
+  inPhoneLayoutByDefault,
   mockIssueReads,
   onChangeAnswer,
+  PHONE_LAYOUT_WIDTH,
   renderInbox,
   rowIds,
   setInboxViewport,
   shortRow,
+  widenToReadingPane,
 } from "./inbox-page-fixture";
 import { DISMISSED_STRIDE_PX, layDismissedRows } from "./inbox-window-fixture";
 import { clearReplyDraft } from "./reply-drafts";
@@ -58,6 +61,7 @@ beforeAll(async () => {
 });
 
 installInboxApiMocks();
+inPhoneLayoutByDefault();
 
 const restores: { mockRestore: () => void }[] = [];
 
@@ -68,16 +72,6 @@ beforeEach(() => {
 afterEach(() => {
   for (const mock of restores.splice(0)) mock.mockRestore();
 });
-
-function widenToReadingPane(): () => void {
-  const window_ = window as unknown as {
-    happyDOM: { setViewport(size: { width: number }): void };
-    innerWidth: number;
-  };
-  const was = window_.innerWidth;
-  window_.happyDOM.setViewport({ width: 1440 });
-  return () => window_.happyDOM.setViewport({ width: was });
-}
 
 function dismissedPage(rows: readonly MyReplyRow[]): MyRepliesResponse {
   return {
@@ -157,7 +151,19 @@ function row(id: string): HTMLElement {
   return shortRow(id);
 }
 
+function besideTheColumn(): () => void {
+  restores.push(
+    mockIssueReads(),
+    spyOn(api, "listComments").mockResolvedValue([]),
+    spyOn(api, "getAsk").mockImplementation(async (id) =>
+      askRead(answeredQuestion(SHIP_ANSWER, { id }), [SHIP_ANSWER])
+    )
+  );
+  return widenToReadingPane();
+}
+
 test("Done draws dismissed threads and answered asks with the Inbox's short row, newest handled first", async () => {
+  const restoreViewport = besideTheColumn();
   doneReads({
     answers: () =>
       answersPage([
@@ -228,10 +234,12 @@ test("Done draws dismissed threads and answered asks with the Inbox's short row,
     expect(document.querySelector('[data-inbox-show-more="done"]')).toBeNull();
   } finally {
     unmount();
+    restoreViewport();
   }
 });
 
 test("Answered by keeps the answers an agent made through the reader's approve token, under its chip", async () => {
+  const restoreViewport = besideTheColumn();
   doneReads({
     answers: () =>
       answersPage([
@@ -265,6 +273,7 @@ test("Answered by keeps the answers an agent made through the reader's approve t
     expect(screen.getAllByText("Answered by: you").length).toBeGreaterThan(0);
   } finally {
     you.unmount();
+    restoreViewport();
   }
 });
 
@@ -995,12 +1004,63 @@ test("a refused read of the Agree marks holds each Agree and says the read faile
       if (found === null) throw new Error("no line for the refused marks read");
       return found;
     });
-    expect(failed).toHaveAttribute("role", "alert");
-    expect(failed.textContent).toBe("Could not load your Agree marks: Dispatch is down");
+    expect(within(failed).getByRole("alert").querySelector("p")?.textContent).toBe(
+      "Could not load your Agree marks: Dispatch is down"
+    );
     const agree = within(row("ask-1")).getByRole("button", { name: "Agree" });
     expect(agree).toHaveAttribute("aria-disabled", "true");
     await user.click(agree);
     expect(agreements).not.toHaveBeenCalled();
+  } finally {
+    unmount();
+  }
+});
+
+test("a refused read of the Agree marks offers Retry, which reads the marks again", async () => {
+  const user = userEvent.setup();
+  let refuse = true;
+  restores.push(spyOn(api, "getInbox").mockResolvedValue([]));
+  restores.push(spyOn(api, "listMyReplies").mockResolvedValue(dismissedPage([])));
+  restores.push(mockIssueReads());
+  restores.push(
+    spyOn(api, "listMyAnswers").mockResolvedValue(answersPage([answerEntry({ event_id: 101 })]))
+  );
+  const marks = spyOn(api, "listMyAgreements").mockImplementation(async () => {
+    if (refuse) throw new Error("Dispatch is down");
+    return NO_MARKS;
+  });
+  restores.push(marks);
+  const { unmount } = renderInbox("/?show=done");
+  try {
+    await waitFor(() => expect(rowIds()).toEqual(["ask-1"]));
+    const line = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>("[data-done-marks-failed]");
+      if (found === null) throw new Error("no line for the refused marks read");
+      return found;
+    });
+    const reads = marks.mock.calls.length;
+    refuse = false;
+    await user.click(within(line).getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(document.querySelector("[data-done-marks-failed]")).toBeNull());
+    expect(marks.mock.calls.length).toBeGreaterThan(reads);
+  } finally {
+    unmount();
+  }
+});
+
+test("Done narrowed to another person waits for the answers read before it says that nothing matches", async () => {
+  const answers = Promise.withResolvers<MyAnswersResponse>();
+  const listMyAnswers = doneReads({ answers: () => answers.promise });
+  const { unmount } = renderInbox("/?show=done&assignee=bob");
+  try {
+    await waitFor(() => expect(listMyAnswers).toHaveBeenCalled());
+    await afterFrameAndTasks();
+    expect(screen.queryByText("Nothing matches these filters")).toBeNull();
+    await act(async () =>
+      answers.resolve(answersPage([answerEntry({ waiting_on_person: "bob" })]))
+    );
+    await waitFor(() => expect(rowIds()).toEqual(["ask-1"]));
+    expect(screen.queryByText("Nothing matches these filters")).toBeNull();
   } finally {
     unmount();
   }
@@ -1042,7 +1102,7 @@ test("a narrowing that leaves the loaded page empty keeps Show more and says onl
     });
     expect(rowIds()).toEqual([]);
     expect(screen.getByText("Nothing matches in what is loaded")).toBeTruthy();
-    expect(screen.queryByText("Nothing matches this filter")).toBeNull();
+    expect(screen.queryByText("Nothing matches these filters")).toBeNull();
     await user.click(more);
     await waitFor(() => expect(rowIds()).toEqual(["ask-token"]));
     expect(listMyAnswers).toHaveBeenLastCalledWith({ limit: 50, offset: 50 });
@@ -1122,7 +1182,7 @@ test.each<[string, "open" | "resolved", string]>([
   }
 );
 
-test("below 1280 px `o` on a focused answered row opens the ask's own page, not its owner", async () => {
+test("below the split width `o` on a focused answered row opens the ask's own page, not its owner", async () => {
   const user = userEvent.setup();
   const assign = spyOn(window.location, "assign").mockImplementation(() => undefined);
   restores.push(assign);
@@ -1312,7 +1372,7 @@ test("q and d act on the selected words of the card a Change answer opens, the f
   }
 });
 
-test.each([390, 1024])(
+test.each([390, PHONE_LAYOUT_WIDTH])(
   "Done's answered reading view at %d px marks the displayed owner as first-screen content",
   async (width) => {
     const restoreViewport = setInboxViewport({ width });
@@ -1324,9 +1384,7 @@ test.each([390, 1024])(
     try {
       const view = await screen.findByTestId("inbox-reading-view");
       const owner = await waitFor(() => {
-        const heading = view.querySelector<HTMLElement>(
-          width === 390 ? "[data-inbox-reading-title]" : "#inbox-pane > header"
-        );
+        const heading = view.querySelector<HTMLElement>("[data-inbox-reading-title]");
         if (heading === null) throw new Error("Done's reading view has drawn no owner");
         return within(heading).getByText("CORE-1");
       });

@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  Dispatch's lists load run (`loadtest/job/lists-run.sh` with `routes-INFRA-7293.txt`) pages `GET /api/v2/agents` by position, asks for display trees at half the rate of each route that builds them, and reads a roster whose synthetic sessions heartbeat every 90 s. A Dispatch that takes no `after` on that list answers two of its three reads 400, and the report then fails the route.
+  `stack.sh seed --corpus dispatch-seed` keeps the ten-times corpus with `LOADTEST_CORPUS_DUMP_OUT` and restores it with `LOADTEST_CORPUS_DUMP_IN`. Dump paths are checked before Dispatch stops or the seed is dropped; saving a dump from an existing seed requires `--force`. `LOADTEST_CORPUS_BOOT_SECONDS` sets how long it waits for Dispatch's two long starts.
+  `loadgen run` with a `token` route, `loadgen probe`, `loadgen seed-lists` and `loadgen seed-tokens` refuse every stack other than the resolved default `stack.json`, including a nested stack, without an explicit `-tokens` or `-tokens-out`, before they read the local tokens file or connect.
+  The route report of `loadgen accesslog -judge` refuses a window with no request and a summary that lacks the count of a mix line. The separate issue-list report keeps its existing missing-count behavior.
+  The Job of the lists run keeps the quiet-box gate, checks the roster that Dispatch stored since the window began, stops the stack before it archives the logs, and exits 4 for a harness or collection failure, whatever the routes' verdict. Dump settings apply only to its corpus seed, and it deletes or uploads only its own dump paths.
+time: 2026-12-29T07:00:00Z
+custom:
+  Issue: INFRA-7293

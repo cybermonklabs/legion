@@ -161,7 +161,9 @@ func TestATmuxArchitectPaneSetsItsTriageChildToTodoAsItsOwnSession(t *testing.T)
 	if tmuxPath, err = filepath.Abs(tmuxPath); err != nil {
 		t.Fatal(err)
 	}
-	r := newDispatchBrokerRig(t, 15*time.Minute)
+	r := newDispatchBrokerRigWith(t, 15*time.Minute, func(r *dispatchBrokerRig) {
+		r.createProject(rigP, "The rig's project P")
+	})
 	ctx := context.Background()
 
 	r.dispatch.stop()

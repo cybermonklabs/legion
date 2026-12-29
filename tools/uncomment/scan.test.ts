@@ -91,6 +91,115 @@ let x = 4;
 `,
   },
   {
+    path: "tags.ts",
+    source: `/** @import { Shape } from "./shape" */
+export const first = 1;
+
+/** Adds two numbers. */
+export function add(a: number, b: number): number {
+  return a + b;
+}
+
+/** @internal */
+export function hidden(): number {
+  return 0;
+}
+
+export interface Box {
+  /** @internal */
+  size: number;
+  /** The box's name. */
+  name: string;
+}
+
+/** @deprecated Use \`add\`. */
+export function plus(a: number, b: number): number {
+  return a + b;
+}
+
+/** @overload */
+export function pick(value: string): string;
+export function pick(value: string): string {
+  return value;
+}
+`,
+    want: `/** @import { Shape } from "./shape" */
+export const first = 1;
+
+export function add(a: number, b: number): number {
+  return a + b;
+}
+
+/** @internal */
+export function hidden(): number {
+  return 0;
+}
+
+export interface Box {
+  /** @internal */
+  size: number;
+  name: string;
+}
+
+/** @deprecated Use \`add\`. */
+export function plus(a: number, b: number): number {
+  return a + b;
+}
+
+/** @overload */
+export function pick(value: string): string;
+export function pick(value: string): string {
+  return value;
+}
+`,
+  },
+  {
+    path: "tags.js",
+    source: `export const first = 1;
+
+/** @internal */
+export function hidden() {
+  return 0;
+}
+
+/** Prose only. */
+export const second = 2;
+`,
+    want: `export const first = 1;
+
+/** @internal */
+export function hidden() {
+  return 0;
+}
+
+export const second = 2;
+`,
+  },
+  {
+    path: "Row.tsx",
+    source: `/** Groups, in order: title, then labels. */
+export function Row() {
+  return <div data-layout-group="title" />;
+}
+`,
+    want: `export function Row() {
+  return <div data-layout-group="title" />;
+}
+`,
+  },
+  {
+    path: "row.e2e.ts",
+    source: `import { test } from "@playwright/test";
+
+// Caret placement after a click in a cell.
+test("edits a cell @webkit", async () => {});
+`,
+    want: `import { test } from "@playwright/test";
+
+test("edits a cell @webkit", async () => {});
+`,
+  },
+  {
     path: "generated.ts",
     source: "// @generated\n// Leave this alone.\nexport const a = 1;\n",
     want: "// @generated\n// Leave this alone.\nexport const a = 1;\n",

@@ -1,3 +1,4 @@
+import { Button } from "@legion/design/ui";
 import { useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 import { useNavigate } from "react-router-dom";
@@ -6,7 +7,7 @@ import { api, apiErrorMessage } from "../../api/client";
 import type { Artifact } from "../../api/types";
 import type { BarActionProps, BarActionRefusal } from "../../components/BarAction";
 import { PLUS_GLYPH } from "../../components/bar-look";
-import { RefusableButton } from "../../components/RefusableButton";
+import { armHeldClick } from "../../components/held-press";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
@@ -33,7 +34,10 @@ function documentPath(owner: DocumentOwner, slug: string): string {
     : buildProjectPath({ kind: "document", project: owner.project, slug });
 }
 
-function documentHolding(documents: readonly Artifact[], title: string): Artifact | undefined {
+function documentHolding(
+  documents: readonly Pick<Artifact, "kind" | "name" | "slug">[],
+  title: string
+): Pick<Artifact, "kind" | "name" | "slug"> | undefined {
   return (
     documents.find((document) => document.slug === title) ??
     documents.find((document) => document.name === title)
@@ -53,13 +57,13 @@ function useDocumentCreate({
   refusal,
   refusalShownBy,
 }: {
-  readonly documents: readonly Artifact[];
+  readonly documents: readonly Pick<Artifact, "kind" | "name" | "slug">[];
   readonly owner: DocumentOwner;
   readonly refusal: string | null;
   readonly refusalShownBy: string | undefined;
 }): DocumentCreate {
   const [creating, setCreating] = useState(false);
-  const [takenBy, setTakenBy] = useState<Artifact | undefined>();
+  const [takenBy, setTakenBy] = useState<Pick<Artifact, "kind" | "name" | "slug"> | undefined>();
   const queryClient = useQueryClient();
   const submitGuard = useSubmitGuard();
   const navigate = useNavigate();
@@ -143,7 +147,7 @@ export function useNewDocument({
   owner,
   refusal,
 }: {
-  readonly documents: readonly Artifact[];
+  readonly documents: readonly Pick<Artifact, "kind" | "name" | "slug">[];
   readonly opener: () => HTMLElement | null;
   readonly owner: DocumentOwner;
   readonly refusal: BarActionRefusal | undefined;
@@ -169,13 +173,19 @@ export function CreateDocument({
   documents,
   owner,
 }: {
-  readonly documents: readonly Artifact[];
+  readonly documents: readonly Pick<Artifact, "kind" | "name" | "slug">[];
   readonly owner: DocumentOwner;
 }): ReactNode {
   const create = useDocumentCreate({ documents, owner, refusal: null, refusalShownBy: undefined });
   return create.form(
-    <RefusableButton look="secondary-compact" onPress={create.start} refusal={null}>
+    <Button
+      onClick={(event) => {
+        armHeldClick(event);
+        create.start();
+      }}
+      variant="secondary-compact"
+    >
       {NEW_DOCUMENT_LABEL}
-    </RefusableButton>
+    </Button>
   );
 }

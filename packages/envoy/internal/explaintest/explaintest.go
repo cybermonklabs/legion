@@ -281,6 +281,14 @@ func Nodes(t testing.TB, planJSON json.RawMessage) []Node {
 	return nodes
 }
 
+func RowsHandled(nodes []Node) float64 {
+	var rows float64
+	for _, node := range nodes {
+		rows += (node.Rows + node.RowsRemovedByFilter + node.RowsRemovedByJoinFilter + node.RowsRemovedByIndexRecheck) * node.Loops
+	}
+	return rows
+}
+
 func Children(nodes []Node) [][]int {
 	children := make([][]int, len(nodes))
 	for at, node := range nodes {

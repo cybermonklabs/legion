@@ -7,9 +7,6 @@ import (
 )
 
 func (s *server) forgetDatabase(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	s.runTestHookEverywhere(w, r, testHookCall{Hook: hookForgetDatabase})
 }
 
@@ -29,7 +26,7 @@ func (s *server) forgetDatabaseReads() {
 		s.questionBlocksCache.Clear()
 	}
 	s.owedVersionTexts.Clear()
-	s.sessionRecords.clear()
+	s.sessionRecords.forget()
 	if docs, ok := s.deps.Docs.(interface{ ForgetColdReads() }); ok {
 		docs.ForgetColdReads()
 	}

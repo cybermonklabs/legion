@@ -1,26 +1,71 @@
-//go:build leancopy && cgo
-
 package leanlink
 
 import (
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
+var (
+	axioms     string
+	copyAxioms = sync.OnceValue(func() error { return os.CopyFS(axioms, os.DirFS("testdata/axioms")) })
+)
+
+func TestMain(m *testing.M) {
+	dir, err := os.MkdirTemp("", "axioms")
+	if err != nil {
+		log.Fatal(err)
+	}
+	axioms = dir
+	if err := os.Setenv("LEGION_LEAN_BUILT", axioms); err != nil {
+		log.Fatal(err)
+	}
+	code := testwait.Run(m)
+	if err := os.RemoveAll(axioms); err != nil {
+		log.Print(err)
+	}
+	os.Exit(code)
+}
+
+func axiomsProject(t *testing.T) string {
+	t.Helper()
+	if err := copyAxioms(); err != nil {
+		t.Fatal(err)
+	}
+	return axioms
+}
+
+type oneLoad struct{ standard, unproved, primed *Theorems }
+
+var loadAxioms = sync.OnceValue(func() oneLoad {
+	return oneLoad{
+		standard: NewTheorems(axioms, "Axioms", "proved", "classical"),
+		unproved: NewTheorems(axioms, "Axioms", "unproved"),
+		primed:   NewTheorems(axioms, "Axioms", "proved'", "unproved'"),
+	}
+})
+
+func sharedLoad(t *testing.T) oneLoad {
+	t.Helper()
+	axiomsProject(t)
+	return loadAxioms()
+}
+
 func TestTheoremsRefusesAnAxiomOutsideTheThree(t *testing.T) {
-	th := &Theorems{Project: "testdata/axioms", Module: "Axioms", Names: []string{"proved", "classical", "unproved"}}
+	load := sharedLoad(t)
 	ctx := testwait.Context(t)
 	for _, name := range []string{"proved", "classical"} {
-		if err := th.Verify(ctx, name); err != nil {
+		if err := load.standard.Verify(ctx, name); err != nil {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
-	if err := th.Verify(ctx, "unproved"); err == nil || !strings.Contains(err.Error(), "sorryAx") {
+	if err := load.unproved.Verify(ctx, "unproved"); err == nil || !strings.Contains(err.Error(), "sorryAx") {
 		t.Errorf("unproved: got %v, want a refusal naming sorryAx", err)
 	}
 }
@@ -28,7 +73,7 @@ func TestTheoremsRefusesAnAxiomOutsideTheThree(t *testing.T) {
 // Lean prints a name that ends in a prime with the prime inside the quotes, then the closing quote. Each
 // such theorem still answers for its own axioms.
 func TestTheoremsReadsAPrimedName(t *testing.T) {
-	th := &Theorems{Project: "testdata/axioms", Module: "Axioms", Names: []string{"proved'", "unproved'"}}
+	th := sharedLoad(t).primed
 	ctx := testwait.Context(t)
 	if err := th.Verify(ctx, "proved'"); err != nil {
 		t.Errorf("proved': %v", err)
@@ -41,8 +86,8 @@ func TestTheoremsReadsAPrimedName(t *testing.T) {
 // Theorems that NewTheorems made for one project share one lake build and one Lean process, and each
 // still answers for its own theorems.
 func TestNewTheoremsShareOneLoad(t *testing.T) {
-	proved := NewTheorems("testdata/axioms", "Axioms", "proved", "classical")
-	unproved := NewTheorems("testdata/axioms", "Axioms", "unproved")
+	load := sharedLoad(t)
+	proved, unproved := load.standard, load.unproved
 	ctx := testwait.Context(t)
 	for _, name := range []string{"proved", "classical"} {
 		if err := proved.Verify(ctx, name); err != nil {
@@ -52,7 +97,7 @@ func TestNewTheoremsShareOneLoad(t *testing.T) {
 	if err := unproved.Verify(ctx, "unproved"); err == nil || !strings.Contains(err.Error(), "sorryAx") {
 		t.Errorf("unproved: got %v, want a refusal naming sorryAx", err)
 	}
-	if err := proved.Verify(ctx, "unproved"); err == nil || !strings.Contains(err.Error(), "is not one of") {
+	if err := proved.Verify(ctx, "unproved"); err == nil || !strings.Contains(err.Error(), "is not one of the theorems") {
 		t.Errorf("proved answered for another Theorems' name: %v", err)
 	}
 	if proved.batch != unproved.batch || proved.batch.found.names == nil {
@@ -65,14 +110,9 @@ func TestNewTheoremsShareOneLoad(t *testing.T) {
 // PATH fails without LEGION_LEAN_BUILT, and with it naming another project, as the lake build then
 // finds no lake: so the PATH does bite, and the variable covers the project it names alone.
 func TestTheoremsReadABuiltProjectWithoutLake(t *testing.T) {
-	t.Setenv("LEGION_LEAN_BUILT", "")
 	ctx := testwait.Context(t)
-	built := &Theorems{Project: "testdata/axioms", Module: "Axioms", Names: []string{"proved"}}
-	if err := built.Verify(ctx, "proved"); err != nil {
-		t.Fatal(err)
-	}
-	project, err := filepath.Abs("testdata/axioms")
-	if err != nil {
+	project := axiomsProject(t)
+	if err := sharedLoad(t).standard.Verify(ctx, "proved"); err != nil {
 		t.Fatal(err)
 	}
 	lean, err := exec.LookPath("lean")
@@ -90,14 +130,14 @@ func TestTheoremsReadABuiltProjectWithoutLake(t *testing.T) {
 
 	for _, named := range []string{"", t.TempDir()} {
 		t.Setenv("LEGION_LEAN_BUILT", named)
-		control := &Theorems{Project: "testdata/axioms", Module: "Axioms", Names: []string{"proved"}}
+		control := &Theorems{Project: project, Module: "Axioms", Names: []string{"proved"}}
 		if err := control.Verify(ctx, "proved"); err == nil || !strings.Contains(err.Error(), "lake build") {
 			t.Fatalf("LEGION_LEAN_BUILT=%q, no lake on PATH: got %v, want the lake build to fail", named, err)
 		}
 	}
 
 	t.Setenv("LEGION_LEAN_BUILT", project)
-	th := &Theorems{Project: "testdata/axioms", Module: "Axioms", Names: []string{"proved", "unproved"}}
+	th := &Theorems{Project: project, Module: "Axioms", Names: []string{"proved", "unproved"}}
 	if err := th.Verify(ctx, "proved"); err != nil {
 		t.Errorf("proved: %v", err)
 	}
@@ -110,7 +150,7 @@ func TestTheoremsReadABuiltProjectWithoutLake(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Rename(olean+".aside", olean) })
-	missing := &Theorems{Project: "testdata/axioms", Module: "Axioms", Names: []string{"proved"}}
+	missing := &Theorems{Project: project, Module: "Axioms", Names: []string{"proved"}}
 	if err := missing.Verify(ctx, "proved"); err == nil || !strings.Contains(err.Error(), "lake build") {
 		t.Errorf("Axioms.olean missing: got %v, want the check to run lake build", err)
 	}
@@ -130,7 +170,7 @@ func TestUnbuiltFollowsImports(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	write("P/A.lean", "-- a comment\nimport P.B\nimport Init.Data\n\n/-! doc -/\nimport P.Nope\n")
+	write("P/A.lean", "prelude\n-- a comment\nimport P.B\nimport Init.Data\n\n/-! doc -/\nimport P.Nope\n")
 	write("P/B.lean", "import P.C\n")
 	write("P/C.lean", "\n")
 	write(".lake/build/lib/lean/P/A.olean", "")

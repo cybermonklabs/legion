@@ -57,7 +57,7 @@ func TestAnEdgeListenerLeavesTheAgentWakeToTheSharedListeners(t *testing.T) {
 	absent := "ses_edge_absent_" + id.New()
 	item := listenerTestEnvelope(contracts.LegacyAgentSubject(absent), "edge-wake-"+id.New())
 
-	coreNATSDeliveryHandler(edge)(&natsgo.Msg{Data: marshalListenerEnvelope(t, item)})
+	coreNATSDeliveryHandler(edge)(&natsgo.Msg{Subject: item.Topic, Data: marshalListenerEnvelope(t, item)})
 	nothingHeardBefore(t, wakes, "a wake report from the edge, whose grant may not publish "+bus.LegionWakeTopic)
 	body := metricsBody(t, harness)
 	if got := counterValue(t, body, deliveredSeries("wake_left_to_shared")); got != 1 {

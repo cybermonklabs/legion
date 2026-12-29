@@ -103,7 +103,7 @@ func newPeerRig(t *testing.T) *peerRig {
 	pod := newGuardPod(t)
 	pod.addLauncher(exe, 0)
 	pod.add(
-		guardProcess{pid: peerInit, ppid: os.Getpid(), exe: exe, args: []string{"legion", "launcher", "role-init", "--role", "tester"}, ns: testerNamespace},
+		guardProcess{pid: peerInit, ppid: guardSelf, exe: exe, args: []string{"legion", "launcher", "role-init", "--role", "tester"}, ns: testerNamespace},
 		guardProcess{pid: peerShim, ppid: peerInit, exe: exe, args: []string{"legion", "worker-shim", "--connect", "tcp://daemon"}, ns: testerNamespace},
 		guardProcess{pid: peerAgent, ppid: peerShim, exe: agent, args: []string{agent, "--mode", "rpc"}, ns: testerNamespace},
 		guardProcess{pid: peerRenewer, ppid: peerShim, exe: "/usr/local/bin/agent-secrets", args: []string{"agent-secrets", "renew"}, ns: testerNamespace},
@@ -116,7 +116,7 @@ func newPeerRig(t *testing.T) *peerRig {
 	)
 	return &peerRig{
 		pod:     pod,
-		manager: &manager{cfg: launcherFor(t, Config{peerProc: pod.proc}), role: "tester", child: &child{generation: 4, pid: peerInit}},
+		manager: &manager{cfg: launcherFor(t, Config{peerProc: pod.proc, selfPID: guardSelf}), role: "tester", child: &child{generation: 4, pid: peerInit}},
 		start:   shimwire.LauncherStart{ID: "start-4", Generation: 4, Argv: []string{exe, shimArgument}, AgentExecutable: link},
 		agent:   agent,
 	}
@@ -157,7 +157,7 @@ func TestTheSessionPeerCheckAdmitsTheLauncherAndTheAgentAlone(t *testing.T) {
 			if err := check.admit(sessionproxy.Peer{PID: peerAgent}); err != nil {
 				t.Fatalf("the agent, pid %d, was refused after pid %d: %v", peerAgent, tc.pid, err)
 			}
-			if err := check.admit(sessionproxy.Peer{PID: os.Getpid()}); err != nil {
+			if err := check.admit(sessionproxy.Peer{PID: guardSelf}); err != nil {
 				t.Fatalf("the launcher was refused: %v", err)
 			}
 			if err := check.admit(sessionproxy.Peer{PID: tc.pid}); err == nil {
@@ -258,7 +258,7 @@ func TestTheSessionPeerCheckOfAClaudeCodeGenerationAdmitsOnlyTheLauncher(t *test
 			t.Errorf("pid %d was answered %v; want %q", pid, err, want)
 		}
 	}
-	if err := check.admit(sessionproxy.Peer{PID: os.Getpid()}); err != nil {
+	if err := check.admit(sessionproxy.Peer{PID: guardSelf}); err != nil {
 		t.Errorf("the launcher was refused: %v", err)
 	}
 }
@@ -296,7 +296,7 @@ func TestTheSessionPeerCheckRefusesWithoutItsGenerationItsTableItsShimOrItsAgent
 			if check.found {
 				t.Fatalf("the check pinned pid %d on a refusal", check.pid)
 			}
-			if err := check.admit(sessionproxy.Peer{PID: os.Getpid()}); err != nil {
+			if err := check.admit(sessionproxy.Peer{PID: guardSelf}); err != nil {
 				t.Fatalf("the launcher was refused: %v", err)
 			}
 		})
@@ -418,7 +418,7 @@ func TestTheLaunchersOwnSessionConnectionsPassTheWriterCheck(t *testing.T) {
 				t.Fatalf("the fake dialer saw %d dials before the resume lookup and %d after it; want more", before, after)
 			}
 			before = dialer.dials()
-			if _, err := sessionByID(context.Background(), tc.env, "01a1f5de-4835-7667-b005-e99e3e17edd3", clientURL, shortResumeLookup); !errors.Is(err, shimwire.SessionGone) {
+			if _, err := sessionByID(context.Background(), tc.env, "01a1f5de-4835-7667-b005-e99e3e17edd3", clientURL, shortResumeLookup, nil); !errors.Is(err, shimwire.SessionGone) {
 				t.Fatalf("the lookup of a session by its id answered %v; want the table's answer that it holds no such session", err)
 			}
 			if after := dialer.dials(); after <= before {
@@ -769,7 +769,8 @@ func writeFIFO(path, line string) error {
 type peerGeneration struct {
 	t *testing.T
 	*writerRig
-	exe string
+	exe, temp  string
+	generation uint64
 }
 
 func startPeerGeneration(t *testing.T, microVM bool, env ...string) *peerGeneration {
@@ -789,12 +790,13 @@ func startPeerGeneration(t *testing.T, microVM bool, env ...string) *peerGenerat
 			t.Fatal(err)
 		}
 	}
-	useRoleLayout(t, home, homeMounts, fixed)
-	g := &peerGeneration{t: t, writerRig: newWriterRig(t, writerDatabase, &sessionDialer{addr: echoUpstream(t)}), exe: exe}
+	temp := filepath.Join(scratch, "role-tmp")
+	useRoleLayout(t, home, homeMounts, fixed, temp)
+	g := &peerGeneration{t: t, writerRig: newWriterRig(t, writerDatabase, &sessionDialer{addr: echoUpstream(t)}), exe: exe, temp: temp, generation: 1}
 	g.m.cfg.MicroVM = microVM
 	t.Cleanup(g.m.stopActive)
 	plan, err := json.Marshal(peerPlan{
-		DSNFile:  filepath.Join(generationDir(filepath.Join(fixed, RolePrivateDir), 1), ompsessions.DSNFileName),
+		DSNFile:  filepath.Join(generationDir(filepath.Join(fixed, RolePrivateDir), g.generation), ompsessions.DSNFileName),
 		RolesDir: g.rolesDir,
 		End:      reentryEnd(t),
 	})
@@ -802,7 +804,7 @@ func startPeerGeneration(t *testing.T, microVM bool, env ...string) *peerGenerat
 		t.Fatal(err)
 	}
 	if got := g.m.start(context.Background(), shimwire.LauncherStart{
-		ID: "start-1", Generation: 1, Argv: []string{exe, shimArgument}, Env: append([]string{peerPlanEnv + "=" + string(plan)}, env...), AgentExecutable: exe,
+		ID: "start-1", Generation: g.generation, Argv: []string{exe, shimArgument}, Env: append([]string{peerPlanEnv + "=" + string(plan)}, env...), AgentExecutable: exe,
 	}, startMark{}); !got.OK {
 		t.Fatalf("start = %#v; the launcher's log: %s", got, g.log.String())
 	}
@@ -811,20 +813,32 @@ func startPeerGeneration(t *testing.T, microVM bool, env ...string) *peerGenerat
 }
 
 func (g *peerGeneration) roleTmp(name string) string {
-	return filepath.Join(g.rolesDir, RoleHomesDir, "tester", "tmp", name)
+	return filepath.Join(g.temp, "tester", "tmp", name)
 }
 
 func (g *peerGeneration) said(name string) string {
 	g.t.Helper()
-	var said string
-	if !testwait.Holds(waitBound(g.t), testwait.Poll, func() bool {
-		body, err := os.ReadFile(g.roleTmp(name))
-		said = string(body)
-		return err == nil
-	}) {
-		g.t.Fatalf("%s was never written; the launcher's log: %s", name, g.log.String())
+	said, err := g.saidWithin(name, waitBound(g.t))
+	if err != nil {
+		g.t.Fatalf("%v; the launcher's log: %s", err, g.log.String())
 	}
 	return said
+}
+
+func (g *peerGeneration) saidWithin(name string, bound time.Duration) (string, error) {
+	return awaitMarker(bound, name, func() (string, bool) {
+		body, err := os.ReadFile(g.roleTmp(name))
+		return string(body), err == nil
+	}, func() (shimwire.LauncherExit, bool) { return generationExit(g.m, g.generation) })
+}
+
+func generationExit(m *manager, generation uint64) (shimwire.LauncherExit, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.lastExit == nil || m.lastExit.Generation != generation {
+		return shimwire.LauncherExit{}, false
+	}
+	return *m.lastExit, true
 }
 
 func (g *peerGeneration) release() {

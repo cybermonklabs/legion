@@ -880,19 +880,59 @@ func TestAForwardIsHeldUntilTheRoleIsHeldAndReturnsWhenTheClaimStops(t *testing.
 	if q := r.only(); q.State != store.QuestionForwarded || q.ForwardDelivered || r.answerCount() != 0 {
 		t.Fatalf("question = %s, delivered %t; want a held forward, nothing answered", q.State, q.ForwardDelivered)
 	}
+	forwards := func() []string {
+		var keys []string
+		for _, published := range r.listener.posts() {
+			if published.Path == "/v1/messages/publish" {
+				keys = append(keys, fmt.Sprint(published.Body["dedupe_key"]))
+			}
+		}
+		return keys
+	}
 	if got := notices(); len(got) != 0 {
 		t.Fatalf("worker lane = %+v while the forward is held; want no notice for a message the listener did not take", got)
 	}
-	r.held = false
+	refused := forwards()
+	r.held, r.busDown = false, true
+	r.drain()
+	if q := r.only(); q.ForwardDelivered {
+		t.Fatalf("UNKNOWN: the forward was delivered while the listener's bus did not answer, so the 503 tests nothing")
+	}
+	r.busDown = false
 	r.drain()
 	q := r.only()
 	if !q.ForwardDelivered || len(r.dispatch.posts()) != 0 {
 		t.Fatalf("question = %s, delivered %t; want delivered to the agent alone", q.State, q.ForwardDelivered)
 	}
+	keys := forwards()
+	if len(refused) == 0 || len(keys) < len(refused)+2 {
+		t.Fatalf("forwards under %v, %d of them refused; want the refused ones, then at least one the 503 met and the delivered one", keys, len(refused))
+	}
+	base := "legion-answer:" + r.only().ID
+	for i, key := range keys {
+		want := fmt.Sprintf("%s:r%d", base, min(i, len(refused)))
+		if i == 0 {
+			want = base
+		}
+		if key != want {
+			t.Fatalf("forwards under %v; want the first under %s, each after a refusal under the count of the refusals before it, and each after the 503 under the key the 503 met", keys, base)
+		}
+	}
+	delivered := keys[len(keys)-1]
+	for _, tc := range []struct {
+		key string
+		own bool
+	}{{delivered, true}, {strings.TrimPrefix(delivered, "legion-"), false}} {
+		verdict, err := Classify(r.ctx, envoyHandoff(notify.RoleTopicPrefix+string(testerToken), "ses_tester", "evt-forward", tc.key, "A question for the tester"),
+			store.AgentConversation{Session: "ses_tester"}, reads{})
+		if err != nil || (verdict.Because == "the loop's own answer") != tc.own || (tc.own && verdict.Question != nil) {
+			t.Fatalf("a hand-off under %s is classified %+v (%v); want the loop's own forward: %t", tc.key, verdict, err, tc.own)
+		}
+	}
 	publishes := r.listener.posts()
-	delivered := publishes[len(publishes)-1]
+	last := publishes[len(publishes)-1]
 	want := workerevent.Event{Kind: workerevent.Notice, Issue: q.Issue, Role: string(claim.RoleTester), Session: "ses_tester",
-		Notice: "agent-question", Reason: "question forwarded", TextSHA256: workerevent.TextDigest(forwardedText(t, delivered))}
+		Notice: "agent-question", Reason: "question forwarded", TextSHA256: workerevent.TextDigest(forwardedText(t, last))}
 	if got := notices(); len(got) != 1 || got[0] != want {
 		t.Fatalf("worker lane = %+v; want the one notice %+v of the delivered forward", got, want)
 	}
@@ -1007,7 +1047,9 @@ func sessionTable(t *testing.T, prefix string, rows map[string]time.Time) (dsn, 
 		t.Fatal(err)
 	}
 	for path, at := range rows {
-		if _, err := ompsessions.Import(context.Background(), conn, path, []byte("{}\n"), at); err != nil {
+		stem := strings.TrimSuffix(filepath.Base(path), ".jsonl")
+		header := `{"type":"session","version":3,"id":"` + stem[strings.LastIndex(stem, "_")+1:] + `"}` + "\n"
+		if _, err := ompsessions.Import(context.Background(), conn, path, []byte(header), at); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1055,6 +1097,33 @@ func TestUnderADatabaseStoreTheEngineResumesTheSessionsNewestRow(t *testing.T) {
 		}
 		if q := r.only(); q.State != store.QuestionPosted {
 			t.Fatalf("question = %s; want posted", q.State)
+		}
+	})
+
+	t.Run("a session whose row only its name leads to", func(t *testing.T) {
+		dsn, dsnFile := sessionTable(t, "legion_answerloop_unlisted_test", map[string]time.Time{older: testNow})
+		admin, err := pgx.Connect(context.Background(), dsn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer admin.Close(context.Background())
+		if _, err := admin.Exec(context.Background(), "CREATE TABLE public.omp_session_files_ids (path TEXT PRIMARY KEY, session_id TEXT NOT NULL)"); err != nil {
+			t.Fatal(err)
+		}
+		r := newRig(t)
+		var logs bytes.Buffer
+		r.cfg.Log = slog.New(slog.NewTextHandler(&logs, nil))
+		r.cfg.Answers.ConversationStore.DSNFile = dsnFile
+		r.restart()
+		r.rowConversation(kept, older)
+		r.receive(messageHandoff(kept, "m-1", 1, "Why plum?"))
+		r.drain()
+		if r.answerCount() != 1 || r.requests[0].Store != (answer.Store{DSNFile: dsnFile, SessionFile: older}) {
+			t.Fatalf("the engine was handed %+v; want one request for %s", r.requests, older)
+		}
+		if logged := logs.String(); strings.Count(logged, "level=WARN msg=\"answers: the id table leads to no file of the session, which was found by its name\"") != 1 ||
+			!strings.Contains(logged, "session="+kept+" sessionFile="+older) {
+			t.Errorf("the loop logged %q; want one warning that names the session and its file", logged)
 		}
 	})
 

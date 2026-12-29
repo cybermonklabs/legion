@@ -226,8 +226,8 @@ func TestNewRefusesLaunchersItCannotRun(t *testing.T) {
 	if _, err := New(opts); err == nil || err.Error() != "tmux runtime: no launcher" {
 		t.Errorf("New with no launcher = %v", err)
 	}
-	opts.Launchers = map[runtime.Backend]Launcher{"codex": NewOmpLauncher(nil, "omp")}
-	if _, err := New(opts); err == nil || err.Error() != `tmux runtime: a launcher for "codex", which the tmux runtime does not launch` {
+	opts.Launchers = map[runtime.Backend]Launcher{"no-such-backend": NewOmpLauncher(nil, "omp")}
+	if _, err := New(opts); err == nil || err.Error() != `tmux runtime: a launcher for "no-such-backend", which the tmux runtime does not launch` {
 		t.Errorf("New with an unknown backend's launcher = %v", err)
 	}
 }

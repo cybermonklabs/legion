@@ -1,12 +1,6 @@
 {
   "$schema": "https://unpkg.com/knip@6/schema-jsonc.json",
-  "ignore": [
-    "docs/research/**",
-    "**/testdata/**",
-    "**/fixtures/**",
-    "**/__fixtures__/**",
-    "**/__recordings__/**"
-  ],
+  "ignore": ["**/testdata/**", "**/fixtures/**", "**/__fixtures__/**", "**/__recordings__/**"],
   "workspaces": {
     ".": {
       "entry": [
@@ -20,7 +14,9 @@
         "packages/envoy/scripts/approve/scan.ts",
         "packages/envoy/scripts/approve/session.ts",
         "packages/envoy/scripts/count-filters/run.ts",
-        "packages/envoy/scripts/count-filters/count-filters.ts"
+        "packages/envoy/scripts/count-filters/count-filters.ts",
+        // packages/envoy/scripts/e2e-merge-state.sh runs it.
+        "packages/envoy/scripts/e2e-merge-state.ts"
       ]
     },
     "scripts": {
@@ -31,7 +27,6 @@
         "e2e/codegraph-text.ts",
         "e2e/completion-head.ts",
         "e2e/dispatch-broker-clients.ts",
-        "e2e/dispatch-claimant-delivery.ts",
         "e2e/owner-steps-client.ts",
         "e2e/plan-pointer-drive.ts",
         "e2e/verification-results.ts",
@@ -39,13 +34,17 @@
         "e2e/claude-bridge-stop.ts",
         "e2e/claude-bridge-stop-probe.ts",
         "e2e/issue-create-receiver.ts",
+        "e2e/session-path-host.ts",
         "e2e/lib/dispatch-session-settings.ts",
+        "e2e/lib/recording-proxy.ts",
         "e2e/lib/dispatch-live-events.ts",
         "e2e/lib/nats-stream.ts",
         "e2e/lib/dispatch-keyed-comment.ts",
         "e2e/lib/dispatch-thread-pages.ts",
         "e2e/lib/h2-settings.ts",
         "github-apps/create.ts",
+        "plugin-start-memory/plugin-start-memory.ts",
+        "plugin-start-memory/probe.ts",
         "semantic-line-breaks.ts",
         "sessions/message-wait.ts"
       ]
@@ -139,15 +138,19 @@
         "test/stopping-session.ts"
       ]
     },
+    "plugins/pi-dispatch": {
+      "entry": ["src/extension.ts", "src/**/*.test.ts", "test/**/*.test.ts"],
+      "ignoreDependencies": ["@legion/envoy-client"]
+    },
     "packages/pi-legion": {
       "entry": [
+        "scripts/forward-count/forward-count.ts",
         "scripts/skill-scenarios/worker-pane.ts",
         "scripts/skill-scenarios/gh-standin.ts",
         "scripts/skill-scenarios/daemon-standin.ts",
         "scripts/skill-scenarios/dispatch-proxy.ts",
         "scripts/skill-scenarios/served-parsers.ts",
-        "test/host-stop-pane.ts",
-        "test/register-gate-basis-driver.ts"
+        "test/host-stop-pane.ts"
       ]
     },
     "packages/envoy-client": {

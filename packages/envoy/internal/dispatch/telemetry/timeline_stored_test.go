@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -24,14 +25,36 @@ const (
 	segmentsRefresh   = "visit_segment_rows_refresh"
 )
 
+const refreshFailed = 730
+
 func holdTimelineRefreshes(t *testing.T, store *telemetrytest.Store) {
 	t.Helper()
-	for _, view := range []string{timelineRefresh, timelineReconcile, ciRefresh, ciDue, segmentsRefresh} {
+	holdRefreshes(t, store, timelineRefresh, timelineReconcile, ciRefresh, ciDue, segmentsRefresh)
+}
+
+func holdRefreshes(t *testing.T, store *telemetrytest.Store, views ...string) {
+	t.Helper()
+	for _, view := range views {
 		if count(t, store, "SELECT count() FROM system.tables WHERE database = 'events' AND name = '"+view+"'") == 0 {
 			continue
 		}
-		if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "ALTER TABLE events."+view+" MODIFY REFRESH EVERY 1 YEAR APPEND"); err != nil {
+		admin := store.Client(telemetrytest.Admin)
+		if err := admin.Exec(t.Context(), "ALTER TABLE events."+view+" MODIFY REFRESH EVERY 50 YEAR APPEND"); err != nil {
 			t.Fatalf("hold events.%s's schedule: %v", view, err)
+		}
+		if err := admin.Exec(t.Context(), "SYSTEM WAIT VIEW events."+view); telemetry.IsCode(err, refreshFailed) {
+			runRefreshable(t, store, view)
+		} else if err != nil {
+			t.Fatalf("wait for events.%s's refresh: %v", view, err)
+		}
+	}
+}
+
+func stopRefreshes(t *testing.T, store *telemetrytest.Store, views ...string) {
+	t.Helper()
+	for _, view := range views {
+		if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "SYSTEM STOP VIEW events."+view); err != nil {
+			t.Fatalf("stop events.%s's refresh: %v", view, err)
 		}
 	}
 }
@@ -119,6 +142,26 @@ func refreshUntilStored(t *testing.T, store *telemetrytest.Store) int {
 	}
 	t.Fatalf("%d issues still stale after 50 refreshes", staleIssues(t, store))
 	return 0
+}
+
+func backdateTimelineChanges(t *testing.T, store *telemetrytest.Store) {
+	t.Helper()
+	const rows = "SELECT count() FROM events.timeline_changes"
+	before := count(t, store, rows)
+	first := store.Query(t, telemetrytest.Admin, "SELECT min(changed_at) FROM events.timeline_changes")
+	admin := store.Client(telemetrytest.Admin)
+	for _, statement := range []string{
+		"INSERT INTO events.timeline_changes (changed_at, project, issue_key, reconciled) " +
+			"SELECT changed_at - INTERVAL 1 HOUR, project, issue_key, reconciled FROM events.timeline_changes",
+		"DELETE FROM events.timeline_changes WHERE changed_at >= '" + first + "'",
+	} {
+		if err := admin.Exec(t.Context(), statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	if after := count(t, store, rows); after != before {
+		t.Fatalf("moving the timeline changes one hour back left %d of %d", after, before)
+	}
 }
 
 func settleTimeline(t *testing.T, store *telemetrytest.Store) {
@@ -311,18 +354,34 @@ func TestTheStoredTimelineFollowsEachChange(t *testing.T) {
 	}
 	restore()
 
-	const openEnd = "SELECT to_at > computed_at + INTERVAL 1 SECOND, abs(dateDiff('millisecond', to_at, now64(3, 'UTC'))) < 1000, " +
-		"abs(minutes - dateDiff('millisecond', from_at, to_at) / 60000) < 0.0001 FROM events.issue_timeline WHERE project = 'TL' AND issue_key = 'TL-5' AND open"
+	const openEnd = "SELECT to_at > computed_at + INTERVAL 1 SECOND, abs(minutes - dateDiff('millisecond', from_at, to_at) / 60000) < 0.0001, " +
+		"toUnixTimestamp64Milli(to_at) FROM events.issue_timeline WHERE project = 'TL' AND issue_key = 'TL-5' AND open"
+	readOpenEnd := func() (row string, endsInRead bool) {
+		const clock = "SELECT toUnixTimestamp64Milli(now64(3, 'UTC'))"
+		before := count(t, store, clock)
+		row = timelineRows(t, store, openEnd)
+		after := count(t, store, clock)
+		fields := strings.Split(row, "\t")
+		if len(fields) != 3 {
+			t.Fatalf("TL-5's stored open segments read %q, want one", row)
+		}
+		end, err := strconv.Atoi(fields[2])
+		if err != nil {
+			t.Fatalf("TL-5's stored open segment reads %q, want its end last", row)
+		}
+		t.Logf("TL-5's open segment ends %d ms after the clock before the read, and the read took %d ms", end-before, after-before)
+		return row, before <= end && end <= after
+	}
 	testwait.Until(t, "the server's clock a second past TL-5's refresh", func() (string, bool) {
 		got := store.Query(t, telemetrytest.Admin, "SELECT now64(3, 'UTC') > max(computed_at) + INTERVAL 1 SECOND FROM events.issue_timeline_rows WHERE project = 'TL' AND issue_key = 'TL-5'")
 		return got, got == "1"
 	})
-	if got := timelineRows(t, store, openEnd); got != "1\t1\t1" {
-		t.Errorf("TL-5's stored open segment (ends after its refresh, ends at the read, minutes to its end) reads %q, want 1 for each", got)
+	if row, endsInRead := readOpenEnd(); !endsInRead || !strings.HasPrefix(row, "1\t1\t") {
+		t.Errorf("TL-5's stored open segment (ends after its refresh, minutes to its end, its end) reads %q, want 1 for the first two and an end between the clock before the read and after it (%t)", row, endsInRead)
 	}
 	restore = changedView(t, store, "issue_timeline", "if(s.open, greatest(s.to_at, as_of), s.to_at) AS to_at", "s.to_at AS to_at")
-	if got := timelineRows(t, store, openEnd); got == "1\t1\t1" {
-		t.Errorf("control: TL-5's open segment at its stored end still reads %q", got)
+	if row, endsInRead := readOpenEnd(); endsInRead {
+		t.Errorf("control: TL-5's open segment at its stored end still ends in the read: %q", row)
 	}
 	restore()
 
@@ -410,12 +469,7 @@ FROM (SELECT number AS n FROM numbers(%[1]d)) ARRAY JOIN [0, 1] AS later`, issue
 func TestTimelineHistoryAndCredits(t *testing.T) {
 	store := migratedStore(t)
 	// The cases read live views and the insert-triggered change feed, not refreshed rows.
-	admin := store.Client(telemetrytest.Admin)
-	for _, view := range []string{timelineRefresh, timelineReconcile, ciRefresh, ciDue} {
-		if err := admin.Exec(t.Context(), "SYSTEM STOP VIEW events."+view); err != nil {
-			t.Fatalf("stop events.%s's refresh: %v", view, err)
-		}
-	}
+	stopRefreshes(t, store, timelineRefresh, timelineReconcile, ciRefresh, ciDue)
 	t.Run("TestALiveDispatchEventOutranksItsHistoryCopy", func(t *testing.T) {
 		liveDispatchEventOutranksItsHistoryCopy(t, store)
 	})

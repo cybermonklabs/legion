@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
@@ -22,8 +23,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -75,6 +76,15 @@ type sendOutcome struct {
 	refused     *ResolvedMention
 	reached     string
 	roleNotKept bool
+	notSent     bool
+	destination string
+	answer      *rolesend.Answer
+}
+
+func (outcome sendOutcome) observeDelivered(fence model.Fence) {
+	if outcome.destination != "" {
+		fence.Delivered(outcome.destination)
+	}
 }
 
 func refusedWith(answer *ResolvedMention) sendOutcome {
@@ -92,12 +102,29 @@ type resolvedDelivery struct {
 	frame          []byte
 	connectedOnly  bool
 	directSend     *listenerwire.DirectSend
+	project        string
+	deadline       func() time.Time
+	checked        bool
 }
 
-func (s *server) sendResolvedDelivery(ctx context.Context, d resolvedDelivery) sendOutcome {
+type preparedDelivery struct {
+	resolvedDelivery
+	throughRoleService bool
+}
+
+func (d preparedDelivery) sendLimitPassed() bool {
+	if d.deadline == nil {
+		return false
+	}
+	limit := d.deadline()
+	return !time.Now().Before(limit)
+}
+
+func (s *server) prepareDeliveryAudience(ctx context.Context, d resolvedDelivery) (preparedDelivery, sendOutcome) {
 	target := d.target
-	if target.ResolveError != "" {
-		return sendOutcome{failure: target.ResolveError}
+	throughRoleService := s.throughRoleService(d)
+	if target.ResolveError != "" && !throughRoleService {
+		return preparedDelivery{}, sendOutcome{failure: target.ResolveError}
 	}
 	session := ""
 	if routeRole(d.route) == "" && target.redirect == nil {
@@ -106,9 +133,17 @@ func (s *server) sendResolvedDelivery(ctx context.Context, d resolvedDelivery) s
 	frame, err := s.sessionAudienceFrame(ctx, d.frame, session)
 	if err != nil {
 		slog.Error("dispatch: filter session delivery audience", "error", err)
-		return sendOutcome{failure: "could not read the receiving session's audience"}
+		return preparedDelivery{}, sendOutcome{failure: "could not read the receiving session's audience"}
 	}
 	d.frame = frame
+	return preparedDelivery{resolvedDelivery: d, throughRoleService: throughRoleService}, sendOutcome{}
+}
+
+func (s *server) sendResolvedDelivery(ctx context.Context, d preparedDelivery) sendOutcome {
+	if d.throughRoleService {
+		return s.sendToRole(ctx, d)
+	}
+	target := d.target
 	if target.redirect != nil && target.redirect.keepForRole != "" {
 		return s.publishForRole(ctx, d)
 	}
@@ -122,7 +157,11 @@ func (s *server) sendResolvedDelivery(ctx context.Context, d resolvedDelivery) s
 		input.Role = routeRole(d.route)
 	}
 	input.DirectSend = d.directSend
+	input.LimitPassed = d.sendLimitPassed
 	send, err := s.deps.Envoy.Send(ctx, input)
+	if errors.Is(err, dispatchenvoy.ErrSendLimit) {
+		return sendOutcome{notSent: true}
+	}
 	if target.redirect != nil && errors.Is(err, dispatchenvoy.ErrNotFound) {
 		return refusedWith(&target.redirect.listenerAnswer)
 	}
@@ -130,13 +169,21 @@ func (s *server) sendResolvedDelivery(ctx context.Context, d resolvedDelivery) s
 		return sendOutcome{failure: listenerFailureText(err), roleNotKept: errors.Is(err, dispatchenvoy.ErrRoleNotKept)}
 	}
 	queued := send.State == dispatchenvoy.SendStateStopped
+	destination := "session"
+	if send.Kept {
+		destination = "role_kept"
+	} else if routeRole(d.route) != "" {
+		destination = "role_forward"
+	}
 	if target.redirect != nil && queued {
-		return refusedWith(&target.redirect.listenerAnswer)
+		outcome := refusedWith(&target.redirect.listenerAnswer)
+		outcome.destination = destination
+		return outcome
 	}
 	if send.Duplicate {
-		return sendOutcome{duplicate: true, queued: queued}
+		return sendOutcome{duplicate: true, queued: queued, destination: destination}
 	}
-	return sendOutcome{envelopeID: &send.EnvelopeID, queued: queued, kept: send.Kept}
+	return sendOutcome{envelopeID: &send.EnvelopeID, queued: queued, kept: send.Kept, destination: destination}
 }
 
 func keptForIssueRole(target ResolvedMention, issueKey *string) (kept ResolvedMention, ok bool) {
@@ -196,7 +243,7 @@ func deliveryExpectsReply(delivery string, wanted contracts.ExpectsReply) contra
 	return wanted
 }
 
-func (s *server) publishForRole(ctx context.Context, d resolvedDelivery) sendOutcome {
+func (s *server) publishForRole(ctx context.Context, d preparedDelivery) sendOutcome {
 	kept := d.target.redirect
 	if d.connectedOnly {
 		return refusedWith(&kept.listenerAnswer)
@@ -210,11 +257,20 @@ func (s *server) publishForRole(ctx context.Context, d resolvedDelivery) sendOut
 		IdempotencyKey: d.idempotencyKey,
 		Urgency:        deref(d.urgency),
 		ExpectsReply:   deliveryExpectsReply(d.target.Delivery, d.wanted),
+		LimitPassed:    d.sendLimitPassed,
 	})
+	if errors.Is(err, dispatchenvoy.ErrSendLimit) {
+		return sendOutcome{notSent: true}
+	}
 	if err != nil {
 		return sendOutcome{failure: listenerFailureText(err)}
 	}
-	return sendOutcome{envelopeID: &published.EnvelopeID, queued: published.Kept, reached: published.Session}
+	destination := "role_forward"
+	if published.Kept {
+		destination = "role_kept"
+	}
+	return sendOutcome{envelopeID: &published.EnvelopeID, queued: published.Kept, reached: published.Session,
+		destination: destination}
 }
 
 func keptRoleAttempt(target, sessionID, state string) bool {
@@ -289,7 +345,6 @@ type claimedCommentDelivery struct {
 	comment     model.Comment
 	mentionMode string
 	attemptClaim
-	pending *model.CommentDelivery
 }
 
 func openCommentDeliveryAttempt(
@@ -336,26 +391,8 @@ func (s *server) claimCommentDeliveryAttempt(
 	`, stored.ID, target.Target).Scan(&claimed.mentionMode); err != nil {
 		return claimedCommentDelivery{}, err
 	}
-	var takeable bool
-	pending, err := scanCommentDelivery(tx.QueryRow(ctx, `
-		select `+inboxsql.CommentDeliveryColumns+`, `+model.DeliveryClaimFreeSQL+`
-		from comment_deliveries
-		where comment_id = $1 and target = $2 and state = 'pending'
-		order by attempt
-		limit 1
-		for update
-	`, stored.ID, target.Target), &takeable)
-	switch {
-	case err != nil && !errors.Is(err, pgx.ErrNoRows):
+	if claimed.attemptClaim, err = openCommentDeliveryAttempt(ctx, tx, stored, target, requester); err != nil {
 		return claimedCommentDelivery{}, err
-	case err == nil && takeable:
-		if err := claimed.take(ctx, tx, &pending, requester); err != nil {
-			return claimedCommentDelivery{}, err
-		}
-	default:
-		if claimed.attemptClaim, err = openCommentDeliveryAttempt(ctx, tx, stored, target, requester); err != nil {
-			return claimedCommentDelivery{}, err
-		}
 	}
 	if err := retry(ctx, tx, claimed); err != nil {
 		return claimedCommentDelivery{}, err
@@ -364,21 +401,6 @@ func (s *server) claimCommentDeliveryAttempt(
 		return claimedCommentDelivery{}, err
 	}
 	return claimed, nil
-}
-
-func (claimed *claimedCommentDelivery) take(
-	ctx context.Context, tx pgx.Tx, pending *model.CommentDelivery, requester []byte,
-) error {
-	if err := tx.QueryRow(ctx, `
-		update comment_deliveries set claimed_at = now(), requested_by = $4
-		where comment_id = $1 and target = $2 and attempt = $3
-		returning claimed_at
-	`, pending.CommentID, pending.Target, pending.Attempt, requester).Scan(&claimed.claimedAt); err != nil {
-		return err
-	}
-	claimed.attempt = pending.Attempt
-	claimed.pending = pending
-	return nil
 }
 
 func commentDeliveryReceipt(
@@ -396,22 +418,37 @@ func commentDeliveryReceipt(
 	)
 }
 
-const mentionSupersededError = "not sent: a later attempt of this mention superseded it"
+const (
+	untriedSupersededText      = "not sent: a later attempt of this mention superseded it"
+	possiblySentSupersededText = "superseded by a later attempt of this mention; it may already have been delivered"
+)
+
+func mentionSupersededText(untried bool) string {
+	if untried {
+		return untriedSupersededText
+	}
+	return possiblySentSupersededText
+}
+
+const untriedCommentAttemptSQL = `exists (
+	select 1 from delivery_intents i
+	where i.post_kind = '` + model.IntentPostComment + `' and i.post_id = comment_deliveries.comment_id
+	  and i.target = comment_deliveries.target and i.attempt = comment_deliveries.attempt and i.first_tried_at is null
+)`
 
 func (s *server) supersedeCommentDelivery(
 	ctx context.Context, comment model.Comment, bound model.CommentDelivery, actor model.Actor, claim attemptClaim,
 ) (model.CommentDelivery, error) {
-	failed := bound
-	failed.State, failed.Error = deliveryOutcome(mentionSupersededError, false)
-	return settleDeliveryAttempt(ctx, s, failed,
+	return settleDeliveryAttempt(ctx, s, bound,
 		func(ctx context.Context, tx pgx.Tx) (model.CommentDelivery, error) {
 			return scanCommentDelivery(tx.QueryRow(ctx, `
-				update comment_deliveries set state = 'failed', error = $5, claimed_at = null
+				update comment_deliveries set state = 'failed', claimed_at = null,
+				       error = case when `+untriedCommentAttemptSQL+` then $5 else $6 end
 				where comment_id = $1 and target = $2 and attempt = $3 and state = 'pending'
 				  and (`+model.DeliveryClaimFreeSQL+` or `+model.DeliveryClaimSinceSQL("$4")+`)
-				  and `+model.MentionAttemptDeliveredLaterSQL("comment_deliveries")+`
+				  and `+model.MentionAttemptDeliveredLaterSQL("comment_deliveries")+` and not `+model.LaterReleaseCommentAttemptSQL("comment_deliveries")+`
 				returning `+inboxsql.CommentDeliveryColumns,
-				comment.ID, bound.Target, claim.attempt, claim.claimedAt, mentionSupersededError,
+				comment.ID, bound.Target, claim.attempt, claim.claimedAt, untriedSupersededText, possiblySentSupersededText,
 			))
 		},
 		func(ctx context.Context, tx pgx.Tx) (model.CommentDelivery, bool, *string, error) {
@@ -519,6 +556,50 @@ func (s *server) loadCommentCreatedEvent(ctx context.Context, q queryer, comment
 	return event, nil
 }
 
+func (s *server) commentFrameEvent(ctx context.Context, q queryer, comment model.Comment) (model.Event, error) {
+	created, err := s.loadCommentCreatedEvent(ctx, q, comment)
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return created, err
+	}
+	mentions, err := s.loadCommentMentions(ctx, q, []string{comment.ID})
+	if err != nil {
+		return model.Event{}, fmt.Errorf("load the mentions of comment %s: %w", comment.ID, err)
+	}
+	comment.Mentions = mentions[comment.ID]
+	artifactName, err := s.commentArtifactName(ctx, q, comment)
+	if err != nil {
+		return model.Event{}, fmt.Errorf("load the document comment %s is anchored in: %w", comment.ID, err)
+	}
+	owner := ownerOf(comment.IssueKey, comment.ArtifactID)
+	thread := commentThreadTarget{ReplyTo: comment.ReplyTo}
+	var waitingOn string
+	var sessions []string
+	if comment.AskID != nil {
+		if thread, err = s.describeAsk(ctx, q, owner, comment.AskID); err != nil {
+			return model.Event{}, fmt.Errorf("load the ask comment %s is in the thread of: %w", comment.ID, err)
+		}
+		followers, err := asks.Followers(ctx, q, *comment.AskID)
+		if err != nil {
+			return model.Event{}, err
+		}
+		sessions = askSessions(followers, thread.AskAuthorSession, comment.Author)
+		if thread.AskMoved || comment.Turn != nil {
+			waitingOn = thread.waitingOnAfter(comment.Turn)
+		}
+	}
+	payload, err := s.commentEventPayload(ctx, q, &comment, artifactName, thread.eventThread(waitingOn), model.ReferenceChanges{})
+	if err != nil {
+		return model.Event{}, err
+	}
+	payload.AskSessions = sessions
+	event := owner.event("comment.created", comment.Author, payload)
+	event.CreatedAt = comment.CreatedAt
+	if event.Project, _, err = graphstore.ScopeOf(ctx, q, comment.IssueKey, comment.ArtifactID); err != nil {
+		return model.Event{}, err
+	}
+	return event, nil
+}
+
 func commentEventOwner(comment model.Comment) (column, id string) {
 	switch {
 	case comment.IssueKey != nil:
@@ -543,11 +624,15 @@ func scanCommentDelivery(row pgx.Row, extra ...any) (model.CommentDelivery, erro
 }
 
 func loadCommentDelivery(ctx context.Context, q queryer, commentID, target string, attemptNumber int) (model.CommentDelivery, error) {
-	return scanCommentDelivery(q.QueryRow(ctx, `
+	attempt, err := scanCommentDelivery(q.QueryRow(ctx, `
 		select `+inboxsql.CommentDeliveryColumns+`
 		from comment_deliveries
 		where comment_id = $1 and target = $2 and attempt = $3
 	`, commentID, target, attemptNumber))
+	if err != nil {
+		return model.CommentDelivery{}, err
+	}
+	return timedCommentAttempt(ctx, q, attempt)
 }
 
 type createCommentDeliveryInput struct {
@@ -557,9 +642,8 @@ type createCommentDeliveryInput struct {
 }
 
 func (s *server) createCommentDelivery(w http.ResponseWriter, r *http.Request) {
-	actor, human, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	actor, human, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	var input createCommentDeliveryInput
@@ -568,7 +652,8 @@ func (s *server) createCommentDelivery(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !human {
-		if actor, err = bearerSessionActor(r, actor, input.Actor); err != nil {
+		var err error
+		if actor, err = s.bearerSessionActor(r, actor, input.Actor); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
@@ -583,7 +668,11 @@ func (s *server) retryCommentMention(w http.ResponseWriter, r *http.Request, act
 	}
 	comment, err := s.loadComment(r.Context(), s.deps.Store.Pool, r.PathValue("id"))
 	if err != nil {
-		writeError(w, r, apicode.CommentNotFound, "comment not found")
+		if unaddressed(err) {
+			writeError(w, r, apicode.CommentNotFound, "comment not found")
+			return
+		}
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	if comment.DeletedAt != nil {
@@ -636,7 +725,7 @@ func (s *server) retryCommentMention(w http.ResponseWriter, r *http.Request, act
 			return
 		}
 	}
-	created, err := s.loadCommentCreatedEvent(r.Context(), s.deps.Store.Pool, comment)
+	eventID, eventSeq, err := s.loadMentionRetryEvent(r.Context(), s.deps.Store.Pool, comment, target)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -647,7 +736,7 @@ func (s *server) retryCommentMention(w http.ResponseWriter, r *http.Request, act
 	if _, err := s.claimCommentDeliveryAttempt(r.Context(), comment, mention, actor,
 		func(ctx context.Context, tx pgx.Tx, claimed claimedCommentDelivery) error {
 			var err error
-			attempt, committed, err = s.commitMentionRetryIntent(ctx, tx, created, target, claimed)
+			attempt, committed, err = s.commitMentionRetryIntent(ctx, tx, eventID, eventSeq, target, claimed)
 			return err
 		},
 	); err != nil {
@@ -673,15 +762,11 @@ func intentsOfRetry(committed retriedIntent) []string {
 }
 
 func (s *server) commitMentionRetryIntent(
-	ctx context.Context, tx pgx.Tx, created model.Event, target string, claimed claimedCommentDelivery,
+	ctx context.Context, tx pgx.Tx, eventID *int64, eventSeq int64, target string, claimed claimedCommentDelivery,
 ) (model.CommentDelivery, retriedIntent, error) {
-	attempt := claimed.pending
-	if attempt == nil {
-		opened, err := loadCommentDelivery(ctx, tx, claimed.comment.ID, target, claimed.attempt)
-		if err != nil {
-			return model.CommentDelivery{}, retriedIntent{}, err
-		}
-		attempt = &opened
+	attempt, err := loadCommentDelivery(ctx, tx, claimed.comment.ID, target, claimed.attempt)
+	if err != nil {
+		return model.CommentDelivery{}, retriedIntent{}, err
 	}
 	committed, err := s.commitRetryIntent(ctx, tx, deliveryIntentInsert{
 		postKind:   model.IntentPostComment,
@@ -692,12 +777,12 @@ func (s *server) commitMentionRetryIntent(
 		addressee:  intentAddressee(target),
 		reason:     model.IntentReasonMention,
 		delivery:   attempt.Delivery,
-		dedupeID:   model.CommentMentionIdempotencyKey(claimed.comment.ID, target, claimed.mentionMode),
-	}, &created.ID, int64(created.Seq), claimed.claimedAt)
+		dedupeID:   model.CommentMentionIdempotencyKey(claimed.comment.ID, target, claimed.mentionMode, attempt.Attempt),
+	}, eventID, eventSeq, claimed.claimedAt)
 	if err != nil {
 		return model.CommentDelivery{}, retriedIntent{}, err
 	}
-	return *attempt, committed, nil
+	return attempt, committed, nil
 }
 
 type commentReplyInput struct {
@@ -757,10 +842,6 @@ func (s *server) planCommentReply(
 }
 
 func (s *server) replyComment(w http.ResponseWriter, r *http.Request) {
-	if strings.TrimSpace(r.Header.Get("Authorization")) == "" {
-		writeError(w, r, apicode.ReplyForbidden, "reply requires an agent bearer token")
-		return
-	}
 	var input commentReplyInput
 	if err := decodeJSON(r, &input); err != nil {
 		s.writeHandlerError(w, r, err)
@@ -779,7 +860,7 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		return
 	}
 	if input.Body != nil {
-		body := pmdoc.LineFeeds(*input.Body)
+		body := lineending.ToLF(*input.Body)
 		input.Body = &body
 		if strings.TrimSpace(*input.Body) == "" {
 			writeError(w, r, apicode.MentionInput, "comment body is required")
@@ -829,7 +910,7 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 	defer tx.Rollback(r.Context())
 	comment, err := s.lockedCommentAllowingClosed(r.Context(), tx, r.PathValue("id"))
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
+		if unaddressed(err) {
 			writeError(w, r, apicode.CommentNotFound, "comment not found")
 			return
 		}
@@ -901,7 +982,11 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		from comment_deliveries where comment_id = $1 and target = $2 and attempt = $3 for update
 	`, comment.ID, target, input.Attempt))
 	if err != nil {
-		writeError(w, r, apicode.CommentNotFound, "comment delivery not found")
+		if unaddressed(err) {
+			writeError(w, r, apicode.CommentNotFound, "comment delivery not found")
+			return
+		}
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	if kept.takes(attempt.Target, deref(attempt.SessionID), attempt.State, actor.ID) {
@@ -925,7 +1010,7 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 			if err := tx.QueryRow(r.Context(), `
 				select exists (
 					select 1 from delivery_intents
-					where post_kind = 'comment' and post_id = $1 and target = $2
+					where post_kind in ('comment', 'message', 'broadcast') and post_id = $1 and target = $2
 					  and attempt = $3 and addressee = $4
 				)
 			`, comment.ID, attempt.Target, input.Attempt, actor.ID).Scan(&intentNamesActor); err != nil {
@@ -969,6 +1054,10 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		return
 	}
 	if attempt.State == "failed" && input.Error != nil {
+		if attempt, err = timedCommentAttempt(r.Context(), tx, attempt); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 		if err := tx.Commit(r.Context()); err != nil {
 			s.writeHandlerError(w, r, err)
 			return

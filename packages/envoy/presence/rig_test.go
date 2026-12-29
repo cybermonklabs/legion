@@ -35,6 +35,7 @@ const subjectsPerPage = natsserver.JSMaxSubjectDetails
 const markerBatch = 2000
 
 type rig struct {
+	url     string
 	cluster *testnats.Cluster
 	conn    *natsgo.Conn
 	js      jetstream.JetStream
@@ -43,18 +44,38 @@ type rig struct {
 
 func startRig(t *testing.T, users ...testnats.StaticUser) *rig {
 	t.Helper()
-	_, adminKey := testnats.User(t)
-	admin := testnats.StaticUser{NKey: adminKey, Publish: []string{">"}, Subscribe: []string{">"}}
-	authorization := strings.TrimPrefix(testnats.GrantedUsersConfig(append([]testnats.StaticUser{admin}, users...)...), "jetstream {}\n")
-	cluster := testnats.StartClusterConfig(t, 3, authorization+fmt.Sprintf("no_auth_user: %q\n", adminKey))
+	cluster := testnats.StartClusterConfig(t, 3, strings.TrimPrefix(rigConfig(t, users...), "jetstream {}\n"))
 	conn := testnats.Connect(t, cluster.URL())
 	t.Cleanup(conn.Close)
 	cluster.CreateKeyValue(t, conn, &natsgo.KeyValueConfig{Bucket: native.PresenceBucket, Replicas: 3})
+	r := openRig(t, conn, cluster.URL())
+	r.cluster = cluster
+	return r
+}
+
+func startRigOnOneServer(t *testing.T, users ...testnats.StaticUser) *rig {
+	t.Helper()
+	_, url := testnats.StartConfig(t, rigConfig(t, users...), nil, true)
+	conn := testnats.Connect(t, url)
+	t.Cleanup(conn.Close)
+	testnats.CreateKeyValueOn(t, conn, &natsgo.KeyValueConfig{Bucket: native.PresenceBucket})
+	return openRig(t, conn, url)
+}
+
+func rigConfig(t *testing.T, users ...testnats.StaticUser) string {
+	t.Helper()
+	_, adminKey := testnats.User(t)
+	admin := testnats.StaticUser{NKey: adminKey, Publish: []string{">"}, Subscribe: []string{">"}}
+	return testnats.GrantedUsersConfig(append([]testnats.StaticUser{admin}, users...)...) + fmt.Sprintf("no_auth_user: %q\n", adminKey)
+}
+
+func openRig(t *testing.T, conn *natsgo.Conn, url string) *rig {
+	t.Helper()
 	js, err := jetstream.New(conn, testnats.RequestTimeout(t))
 	require.NoError(t, err)
 	kv, err := js.KeyValue(testnats.Context(t), native.PresenceBucket)
 	require.NoError(t, err)
-	return &rig{cluster: cluster, conn: conn, js: js, kv: kv}
+	return &rig{url: url, conn: conn, js: js, kv: kv}
 }
 
 func (r *rig) settle(t *testing.T) {
@@ -204,7 +225,7 @@ func infoPageIn(state streamState, total, offset, limit int, leader string, keys
 
 func (r *rig) connect(t *testing.T, seed string) (jetstream.JetStream, <-chan error) {
 	t.Helper()
-	conn, errs := connectSeed(t, r.cluster.URL(), seed)
+	conn, errs := connectSeed(t, r.url, seed)
 	js, err := jetstream.New(conn, testnats.RequestTimeout(t))
 	require.NoError(t, err)
 	return js, errs

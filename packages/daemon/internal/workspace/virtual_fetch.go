@@ -45,7 +45,7 @@ func (f *virtualFetch) advertise(ctx context.Context, run Runner, gitDir string)
 }
 
 func (f *virtualFetch) transfer(ctx context.Context, run Runner, gitDir, dir string, args ...string) error {
-	argv := slices.Concat(isolatedGit, []string{"--git-dir=" + gitDir, "fetch", "--no-tags", "--quiet"}, args)
+	argv := slices.Concat(isolatedGit, asPromisor(f.url), []string{"--git-dir=" + gitDir, "fetch", "--no-tags", "--quiet"}, args)
 	_, err := transferWithRetries(ctx, run, f.request, gitHubTransfer{verb: "fetch", argv: argv, dir: dir}, f.held, f.deadline)
 	return err
 }

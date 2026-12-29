@@ -17,7 +17,7 @@ const approvalDir = envoyDir + "/internal/cipher/approval"
 
 const varies = "(varies)"
 
-var refusalWriters = map[string]string{"writeError": "", "writePageRefusal": "pageRefusal", "writeHoldRefusal": "holdRefusal", "writeLifetimeRefusal": "lifetimeRefusal", "writeSuccessorRefusal": "successorRefusal", "writeSessionRefusal": "sessionRefusal"}
+var refusalWriters = map[string]string{"writeError": "", "writePageRefusal": "pageRefusal", "writeHoldRefusal": "holdRefusal", "writeHoldNoRow": "holdNoRow", "writePathRefusal": "pathRefusal", "writeLifetimeRefusal": "lifetimeRefusal", "writeSuccessorRefusal": "successorRefusal", "writeSessionRefusal": "sessionRefusal"}
 
 var pageAnswerers = map[string]string{"WriteRateLimited": approvalDir}
 
@@ -135,6 +135,8 @@ var credentialLabels = map[string]string{
 	"edgeListenerAuth":  "Edge listener identity token",
 	"signInAuth":        "Broker sign-in session",
 	"operatorAuth":      "NATS writer hold operator's platform token",
+	"sessionMoveAuth":   "Platform token of the operator or of a session-move entry",
+	"holdReadAuth":      "NATS writer hold operator or read-only Google caller",
 }
 
 func (g *graph) readAuthClasses(routes []route) ([]authClass, error) {
@@ -455,7 +457,7 @@ func (g *graph) collect(file *ast.File, body ast.Node, params *ast.FieldList) (f
 				}
 			case g.funcs.declares(fun.Name):
 				s.kind, s.callee = siteCall, fun.Name
-				if slices.Contains([]string{"readJSON", "readCarriedBody", "readHoldBody", "readIntrospectionBatchBody"}, fun.Name) && len(call.Args) > 2 {
+				if slices.Contains([]string{"readJSON", "readCarriedBody", "readHoldBody", "readPathBody", "readIntrospectionBatchBody"}, fun.Name) && len(call.Args) > 2 {
 					if u, ok := call.Args[2].(*ast.UnaryExpr); ok {
 						if id, ok := u.X.(*ast.Ident); ok {
 							s.bodyType = locals[id.Name]

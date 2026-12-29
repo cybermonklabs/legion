@@ -37,11 +37,12 @@ const readyLine = `"msg":"envoy-listener ready (NATS connected)"`
 // relay-before-pull holds its first wire-level pull request, which a tap of the consumer's pull
 // subject is sent only after the release, as the request's publish event follows the release's. A
 // hold armed by session and run id then holds that run's renewal, which the server's expiry of the
-// first request (30 s) brings; a new epoch cancels the run, its held renewal is never sent, and the
-// next request the server sees is the new run's first, which the old run's hold lets pass. For s2:
-// relay-before-move-heard sets aside the record that moves it to another machine while a third
-// session's record applies and the listener still lists s2 as its own and relays it, and applies
-// the record at the release; armed again, it ends canceled when s2's run ends at its clean stop.
+// first request (pacedPullExpires) brings; a new epoch cancels the run, its held renewal is never
+// sent, and the next request the server sees is the new run's first, which the old run's hold lets
+// pass. For s2: relay-before-move-heard sets aside the record that moves it to another machine
+// while a third session's record applies and the listener still lists s2 as its own and relays it,
+// and applies the record at the release; armed again, it ends canceled when s2's run ends at its
+// clean stop.
 // The process barriers: listener-before-health-check holds the self-health monitor's first probe;
 // with the durable deleted meanwhile, the probe's release has the real callers of setOwned set it
 // false and, once the rebuild's listener-before-bind is released, true, while
@@ -166,7 +167,7 @@ func observedListenerBarriers(t *testing.T) {
 	uri := testnats.URL(t)
 	const machineID, elsewhere = "observed-barriers", "observed-barriers-elsewhere"
 	const s1, s2, s3 = "ses_observed_one", "ses_observed_two", "ses_observed_three"
-	binary := listenertest.Binary(t, listenertest.Build{Tags: []string{listenertest.ObservationTag}, X: []string{"main.storeRequestWaitBuild=150s"}})
+	binary := pacedMoveListenerBinary(t)
 	started := listenertest.Start(t, listenertest.Options{
 		Binary: binary, NATSURL: uri, MachineID: machineID, Token: listenerTestToken,
 		Observe: true, Holds: []string{barrierListenerBeforeBind},
@@ -253,6 +254,7 @@ func observedListenerBarriers(t *testing.T) {
 	if firstPull.RunID != second.RunID || firstPull.Request == nil || firstPull.Request.Ordinal != 1 || firstPull.Request.Kind != "first" {
 		t.Fatalf("relay-before-pull held %+v, request %+v; want the first request of run %s", firstPull.Point, firstPull.Request, second.RunID)
 	}
+	renewHold := control.Arm(t, barrierRelayBeforePull, listenertest.Selector{SessionID: s1, RunID: second.RunID})
 	control.Release(t, pullHold.ID)
 	sent := control.Await(t, firstPull.Seq, "the first request's publish", func(event listenertest.Event) bool {
 		return event.Kind == listenertest.EventPullRequest && event.RunID == second.RunID && event.Request.Ordinal == 1
@@ -266,7 +268,6 @@ func observedListenerBarriers(t *testing.T) {
 	if frame := one.Next(t); !strings.Contains(string(frame.Msg.Data), heldMarker) {
 		t.Fatalf("after its restart's release s1 received %s, want its held marker %q", frame.Msg.Data, heldMarker)
 	}
-	renewHold := control.Arm(t, barrierRelayBeforePull, listenertest.Selector{SessionID: s1, RunID: second.RunID})
 
 	moveHold := control.Arm(t, barrierRelayBeforeMoveHeard, listenertest.Selector{SessionID: s2})
 	seq = control.Seq(t)

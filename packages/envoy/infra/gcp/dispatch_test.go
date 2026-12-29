@@ -102,7 +102,7 @@ func dispatchBrokerAndAppArgs(t *testing.T) *gcp.DispatchArgs {
 }
 
 const (
-	inClusterNatsURL       = "nats://envoy-hub.envoy.svc.cluster.local:4222"
+	inClusterNatsURL       = "nats://example-hub.envoy.svc.cluster.local:4222"
 	dispatchNatsReplicas   = 3
 	dispatchStreamMaxBytes = 64 << 20
 	dispatchSocks5Proxy    = "example-dispatch-tailnet.dispatch.svc.cluster.local:1055"
@@ -822,6 +822,10 @@ func TestDispatchRefusesAnNKeySeedInAPlainInput(t *testing.T) {
 		{"a seed inside the broker URL", "brokerUrl", func(a *gcp.DispatchArgs) { a.BrokerUrl = "https://" + lower + ".internal.example" }},
 		{"a seed inside the broker's proxy URL", "brokerProxyUrl", func(a *gcp.DispatchArgs) { a.BrokerProxyUrl = "http://" + lower + ".internal.example:3128" }},
 		{"a seed as the broker's certificate ConfigMap", "brokerCaConfigMap", func(a *gcp.DispatchArgs) { a.BrokerCaConfigMap = lower }},
+		{"a seed as the broker's service account", "brokerServiceAccount", func(a *gcp.DispatchArgs) {
+			a.BrokerUrl, a.BrokerProxyUrl, a.BrokerCaConfigMap = dispatchBrokerURL, dispatchBrokerProxyURL, dispatchBrokerConfigMap
+			a.BrokerServiceAccount = pulumi.StringRef(lower)
+		}},
 		{"a seed as the OIDC audience", "oidcAudience", func(a *gcp.DispatchArgs) { a.OidcAudience = seed }},
 		{"a seed inside the OIDC issuer", "oidcIssuer", func(a *gcp.DispatchArgs) {
 			a.OidcAudience, a.OidcIssuer = dispatchOidcAudience, "https://"+lower+".internal.example"
@@ -862,6 +866,9 @@ func TestDispatchRefusesAnNKeySeedInAPlainInput(t *testing.T) {
 			a.ConnectionBudget = &gcp.DispatchConnectionBudgetArgs{MaxConnections: 800, Roles: map[string]int{"server": 121}, OtherProcesses: []gcp.DispatchProcessArgs{
 				{Kind: "census", Count: 1, Connections: 2}, {Kind: "backfill-" + seed, Count: 1, Connections: 1},
 			}}
+		}},
+		{"a lowercase seed as a connection budget previousReplicas key", "connectionBudget.previousReplicas", func(a *gcp.DispatchArgs) {
+			a.ConnectionBudget = &gcp.DispatchConnectionBudgetArgs{MaxConnections: 800, Roles: map[string]int{"server": 121}, PreviousReplicas: map[string]int{lower: 1}}
 		}},
 		{"a lowercase seed inside the existing network's self link", "existingNetwork", func(a *gcp.DispatchArgs) {
 			a.ExistingCluster = exampleExistingCluster()
@@ -1774,7 +1781,7 @@ func dispatchNatsEnvs(t *testing.T, m *pulumitest.Mocks) map[string]map[string]a
 
 func dispatchNatsSettings(env map[string]any) map[string]any {
 	settings := map[string]any{}
-	for _, key := range []string{"NATS_URLS", "ENVOY_ALLOW_REMOTE_NATS", "ENVOY_NATS_SOCKS5_PROXY", "ENVOY_NATS_REPLICAS"} {
+	for _, key := range []string{"NATS_URLS", "ENVOY_ALLOW_REMOTE_NATS", "ENVOY_NATS_SOCKS5_PROXY", "ENVOY_NATS_REPLICAS", "ENVOY_MACHINE_ID"} {
 		if value, ok := env[key]; ok {
 			settings[key] = value
 		}
@@ -1835,16 +1842,21 @@ func TestDispatchAppAndListenerAgreeOnNats(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name     string
-		edit     func(*gcp.DispatchArgs)
+		args     func() *gcp.DispatchArgs
 		settings int
 	}{
-		{"through the front door's proxy", func(*gcp.DispatchArgs) {}, 4},
-		{"dialling the hub in the cluster", setInClusterNats, 3},
+		{"through the front door's proxy", dispatchArgs, 5},
+		{"dialling the hub in the cluster", func() *gcp.DispatchArgs {
+			args := dispatchArgs()
+			setInClusterNats(args)
+			return args
+		}, 4},
+		{"through the auth service", dispatchServiceIdentityArgs, 5},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			args := dispatchArgs()
-			row.edit(args)
+			args := row.args()
 			setNatsNumbers(args)
+			args.OwnReplyInbox = true
 			m, err := runDispatch(t, args, true)
 			require.NoError(t, err)
 

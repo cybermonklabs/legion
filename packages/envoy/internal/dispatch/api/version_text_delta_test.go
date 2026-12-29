@@ -492,7 +492,7 @@ func (w *deltaWorld) reads(t *testing.T, mux *http.ServeMux) []deltaRead {
 			later[a.id+"/"+strconv.Itoa(version.number)] = version.created.After(w.cut.Time())
 		}
 	}
-	answers := declaredReads()
+	answers := declaredReads(packageRegistries().declarations())
 	refused := map[string]bool{}
 	reads := slices.Clone(present)
 	for _, read := range present {
@@ -714,7 +714,7 @@ func TestADeltaRowReadsAsItsWholeRow(t *testing.T) {
 			goingHits = append(goingHits, going.Hit{Kind: "document", ID: artifact.id, Block: goingBlocks[artifact.id]})
 		}
 	}
-	goingWhole, goingWholeErr := goingItemText(t.Context(), rig.database.Pool, goingHits, contracts.GoingHitRuneMax)
+	goingWhole, _, goingWholeErr := goingItemText(t.Context(), rig.database.Pool, *model.ServerViewer, goingHits, contracts.GoingHitRuneMax)
 
 	for _, artifact := range world.artifacts {
 		if len(artifact.deltas) > 0 {
@@ -911,7 +911,7 @@ func TestADeltaRowReadsAsItsWholeRow(t *testing.T) {
 		if _, held := goingWhole[going.Hit{Kind: "issue", ID: world.issue}.Key()]; !held {
 			t.Errorf("the going items' text holds no text of the issue %s while every row was whole: %v", world.issue, goingWhole)
 		}
-		after, err := goingItemText(t.Context(), rig.database.Pool, goingHits, contracts.GoingHitRuneMax)
+		after, _, err := goingItemText(t.Context(), rig.database.Pool, *model.ServerViewer, goingHits, contracts.GoingHitRuneMax)
 		if err != nil {
 			t.Fatalf("goingItemText after the change: %v", err)
 		}

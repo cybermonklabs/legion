@@ -1,6 +1,6 @@
 import { type RefObject, useEffect, useLayoutEffect, useRef } from "react";
 
-import { useFocusLossOwner } from "../../components/focus-place";
+import { removalOf, useFocusLossOwner } from "../../components/focus-place";
 import { focusOnDocument } from "../shell/roving";
 import { DETAILS_ATTRIBUTE } from "./margin-slot";
 
@@ -72,15 +72,8 @@ function addedBy(records: readonly MutationRecord[]): HTMLElement[] {
 
 function placeOf(lost: HTMLElement, records: readonly MutationRecord[]): HTMLElement | null {
   if (lost.isConnected) return lost.parentElement;
-  let place: HTMLElement | null = null;
-  for (const record of records) {
-    const { target } = record;
-    if (!(target instanceof HTMLElement) || !target.isConnected) continue;
-    for (const removed of record.removedNodes) {
-      if (removed.contains(lost)) place = target;
-    }
-  }
-  return place;
+  const place = removalOf(lost, records)?.target;
+  return place instanceof HTMLElement && place.isConnected ? place : null;
 }
 
 function firstHolder(fallbacks: readonly FocusFallback[], loss: FocusLoss): HTMLElement | null {

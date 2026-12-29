@@ -1,4 +1,13 @@
-import { afterAll, afterEach, beforeEach, expect, jest, mock, setSystemTime } from "bun:test";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  expect,
+  jest,
+  mock,
+  setSystemTime,
+} from "bun:test";
 import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { Socket, type TcpSocketConnectOpts } from "node:net";
@@ -16,6 +25,7 @@ import { hostAgentRegistryMock, testAgentRoster } from "@legion/pi-shared/test/h
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { realTimeDeadline } from "@legion/test-fixtures/deadline";
 import { captureEnvironment, restoreEnvironment } from "@legion/test-fixtures/environment";
+import { turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { holdRefusedPort, type RefusedPort } from "@legion/test-fixtures/refused-port";
 import { settled, until } from "@legion/test-fixtures/wait";
 import type { UserInputBuiltinCommand } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/send-user-input-handler";
@@ -46,13 +56,13 @@ const clipboardState = {
   error: undefined as Error | undefined,
 };
 
-mock.module("@oh-my-pi/pi-coding-agent", () => ({
+mock.module("@oh-my-pi/pi-coding-agent/utils/clipboard", () => ({
   copyToClipboard: async (text: string) => {
     if (clipboardState.error !== undefined) throw clipboardState.error;
     clipboardState.copiedSessionIDs.push(text);
   },
-  ...hostAgentRegistryMock,
 }));
+mock.module("@oh-my-pi/pi-coding-agent/registry/agent-registry", () => hostAgentRegistryMock);
 export const hostBuiltins: UserInputBuiltinCommand[] = [];
 mock.module("@oh-my-pi/pi-coding-agent/extensibility/extensions/send-user-input-handler", () => ({
   listUserInputBuiltinCommands: () => hostBuiltins,
@@ -152,8 +162,10 @@ export let configDirectory = "";
 const restoreEntryLoad = captureEnvironment(["PATH", "DISPATCH_HOST", "ENVOY_CONFIG_FILE"]);
 const natsStandInEntry = "../extensions/envoy.ts?nats-stand-in";
 const {
+  resetListenerRetryDelayForTests,
   resetNatsConnectForTests,
   resetSessionRoleLoggedForTests,
+  setListenerRetryDelayForTests,
   setNatsConnectForTests: setNatsConnect,
 } = (await import(natsStandInEntry)) as typeof EnvoyEntry;
 restoreEntryLoad();
@@ -161,6 +173,11 @@ restoreEntryLoad();
 export function setNatsConnectForTests(...dialing: Parameters<typeof setNatsConnect>): void {
   if (fromEndedRow()) return;
   setNatsConnect(...dialing);
+}
+
+export function useListenerRetryDelay(delayMs: number): void {
+  beforeAll(() => setListenerRetryDelayForTests(delayMs));
+  afterAll(() => resetListenerRetryDelayForTests());
 }
 
 function setUpRow(): void {
@@ -615,6 +632,12 @@ export interface PassClock {
     withinMs: number,
     stepMs?: number
   ) => Promise<T>;
+  readonly steppingUntil: (
+    what: string,
+    done: () => boolean,
+    withinMs: number,
+    stepMs?: number
+  ) => Promise<void>;
   readonly now: () => number;
 }
 
@@ -701,6 +724,20 @@ export async function onPassClock<T>(body: (clock: PassClock) => Promise<T>): Pr
         throw new Error(`${what} did not settle within ${withinMs} ms of the test's clock`);
       }
       return await watch.promise;
+    },
+    steppingUntil: async (what, done, withinMs, stepMs = 10) => {
+      const at = `stepping the test's clock for ${what}`;
+      stillOn(ownRow, at);
+      await settleFor(at);
+      let moved = 0;
+      while (!done() && moved < withinMs) {
+        await advanceFor(at, stepMs);
+        moved += stepMs;
+      }
+      await turnsUntil(what, done, {
+        state: () => `the test's clock stepped ${moved} ms, then stood still`,
+        each: () => stillOn(ownRow, at),
+      });
     },
     now: () => Date.now(),
   };

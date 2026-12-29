@@ -14,9 +14,7 @@ import (
 )
 
 type deployedMention struct {
-	handler  http.Handler
 	database *store.Store
-	served   *server
 	listener *mentionListener
 	comment  string
 }
@@ -39,9 +37,7 @@ func handPreviousBuildsFrame(t *testing.T, listenerURL, session, body, key strin
 	}
 }
 
-func aMentionThePreviousBuildDelivered(
-	t *testing.T, body string, leave func(t *testing.T, database *store.Store, commentID string),
-) deployedMention {
+func aMentionThePreviousBuildDelivered(t *testing.T, body string) deployedMention {
 	t.Helper()
 	listener, state := newMentionListener(t)
 	state.dropRepeats()
@@ -59,9 +55,7 @@ func aMentionThePreviousBuildDelivered(
 		t.Fatal("the stopping process sent the mention itself, so the frame the previous build sent is not the test's")
 	}
 	handPreviousBuildsFrame(t, listener.URL, "s1", body, comment.ID+":session:s1:steer")
-	if leave != nil {
-		leave(t, database, comment.ID)
-	}
+	ageAttempts(t, database, comment.ID)
 	next, stopNext := context.WithCancel(t.Context())
 	mux := http.NewServeMux()
 	deployed := register(mux, next, deps)
@@ -71,76 +65,40 @@ func aMentionThePreviousBuildDelivered(
 		waitBackgroundOf(t, deployed)
 	})
 	return deployedMention{
-		handler: mux, database: database, served: deployed, listener: state, comment: comment.ID,
+		database: database, listener: state, comment: comment.ID,
 	}
 }
 
-// A mention the previous build delivered is handed to its session once, however this build
-// resends the attempt that build left behind: the resend goes under the key the frame that landed
-// went under, so the recipient's host drops it and the attempt records a duplicate.
+// A mention the previous build delivered is handed to its session once when this build's relay
+// adopts and resends the attempt that build left behind: the resend goes under the key the frame
+// that landed went under, so the recipient's host drops it and the attempt records a duplicate. The
+// attempt is old before the outbox starts: an outbox adopts when it takes its hold, and then once a
+// minute.
 func TestAMentionThePreviousBuildDeliveredIsDroppedAsARepeatAfterTheDeploy(t *testing.T) {
 	t.Parallel()
 	const body = "The build that sent this one is gone."
-	for _, tc := range []struct {
-		name   string
-		leave  func(t *testing.T, database *store.Store, commentID string)
-		resend func(t *testing.T, deployed deployedMention)
-	}{
-		{
-			name: "the relay's adoption resends the stranded attempt",
-			resend: func(t *testing.T, deployed deployedMention) {
-				ageAttempts(t, deployed.database, deployed.comment)
-				wakeTheRelay(t, deployed.database)
-			},
-		},
-		{
-			name: "a same-mode Retry resends the attempt whose receipt timed out",
-			leave: func(t *testing.T, database *store.Store, commentID string) {
-				t.Helper()
-				if _, err := database.Pool.Exec(context.Background(), `
-					update comment_deliveries set state = 'failed', error = $2, claimed_at = null
-					where comment_id = $1 and target = 'session:s1' and attempt = 1
-				`, commentID, receiptTimeoutText); err != nil {
-					t.Fatalf("leave the attempt as a receipt timeout: %v", err)
-				}
-			},
-			resend: func(t *testing.T, deployed deployedMention) {
-				retry := dispatchRequest(t, deployed.handler, http.MethodPost,
-					"/api/v1/comments/"+deployed.comment+"/deliveries", map[string]any{"delivery": "steer"}, "alice")
-				if retry.Code != http.StatusCreated {
-					t.Fatalf("retry the mention: status=%d body=%s", retry.Code, retry.Body.String())
-				}
-			},
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			deployed := aMentionThePreviousBuildDelivered(t, body, tc.leave)
+	deployed := aMentionThePreviousBuildDelivered(t, body)
+	waitForCommentDeliveries(t, deployed.database, deployed.comment, "no attempt pending", attemptsSettled)
 
-			tc.resend(t, deployed)
-			waitForCommentDeliveries(t, deployed.database, deployed.comment, "no attempt pending", attemptsSettled)
-
-			sends, keys, handedOver := framesOf(deployed.listener, "s1", body)
-			if handedOver != 1 {
-				t.Fatalf("s1 was handed %d frames of the comment, want the previous build's alone: this "+
-					"build's resend repeats its key and the host drops it", handedOver)
-			}
-			wantKey := model.CommentMentionIdempotencyKey(deployed.comment, "session:s1", "steer")
-			if sends != 2 || !slices.Equal(keys, []string{wantKey}) {
-				t.Fatalf("the listener took %d sends of the comment under keys %v, want the previous "+
-					"build's and this build's resend, both under the mention's key %q", sends, keys, wantKey)
-			}
-			var state string
-			var duplicate bool
-			if err := deployed.database.Pool.QueryRow(context.Background(), `
-				select state, duplicate from comment_deliveries
-				where comment_id = $1 and target = 'session:s1' order by attempt desc limit 1
-			`, deployed.comment).Scan(&state, &duplicate); err != nil {
-				t.Fatalf("read the attempt this build sent: %v", err)
-			}
-			if state != "sent" || !duplicate {
-				t.Fatalf("the attempt this build sent = %s/duplicate=%v, want it sent and recorded a "+
-					"duplicate of the frame the previous build delivered", state, duplicate)
-			}
-		})
+	sends, keys, handedOver := framesOf(deployed.listener, "s1", body)
+	if handedOver != 1 {
+		t.Fatalf("s1 was handed %d frames of the comment, want the previous build's alone: this "+
+			"build's resend repeats its key and the host drops it", handedOver)
+	}
+	wantKey := model.CommentMentionIdempotencyKey(deployed.comment, "session:s1", "steer", 1)
+	if sends != 2 || !slices.Equal(keys, []string{wantKey}) {
+		t.Fatalf("the listener took %d sends of the comment under keys %v, want the previous "+
+			"build's and this build's resend, both under the attempt's key %q", sends, keys, wantKey)
+	}
+	var state string
+	var duplicate bool
+	if err := deployed.database.Pool.QueryRow(context.Background(), `
+		select state, duplicate from comment_deliveries where comment_id = $1 and target = 'session:s1'
+	`, deployed.comment).Scan(&state, &duplicate); err != nil {
+		t.Fatalf("read the attempt this build sent: %v", err)
+	}
+	if state != "sent" || !duplicate {
+		t.Fatalf("the attempt this build sent = %s/duplicate=%v, want it sent and recorded a "+
+			"duplicate of the frame the previous build delivered", state, duplicate)
 	}
 }
