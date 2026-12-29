@@ -217,8 +217,9 @@ sql() {
 
 case "$leg" in
   uninstalled)
-    jq -cn --arg f "$fork" --arg p "$parent" --arg h "$h1" \
-      '{($f): {installation_id: 1, contents: "read", pull_requests: "read", visibility: "PUBLIC", commits: [$h], parent: $p},
+    jq -cn --arg f "$fork" --arg p "$parent" --arg h "$h1" --argjson id "$fork_id" \
+      '{($f): {installation_id: 1, contents: "read", pull_requests: "read", visibility: "PUBLIC", database_id: $id,
+               commits: [$h], parent: $p},
         ($p): {installation_missing: true, installation_id: 2, contents: "read", visibility: "PUBLIC"}}' \
       >"$work/fixture.json"
     ;;
@@ -303,6 +304,7 @@ send POST /api/v1/projects "$(jq -cn --arg k "$project" --arg l "$login" --argjs
   '{key: $k, name: "Parent pull requests", default_assignee: $l, actor: $a}')"
 want_status 201 setup "create the project $project"
 pass setup "created the project $project"
+record_fixture_repository_id "$project" "$fork" "$fork_id"
 
 printf 'The parent-pull-requests acceptance run of a pull request of a fork'"'"'s parent.\n' >"$work/spec.md"
 create_issue() {
@@ -370,10 +372,10 @@ print(hmac.new(os.environ["LISTENER_SECRET"].encode(), sys.stdin.buffer.read(), 
   lane_active
 else
   fake setup "the fake names $parent#7, headed at $h1 on $fork's branch $key-popup, for $fork's commit $h1" \
-    '.[$p].pulls = {"7": {head_sha: $h, state: "open", title: "Fix the popup", head_repo: $f,
+    '.[$p].pulls = {"7": {head_sha: $h, state: "open", title: "Fix the popup", head_repo: $f, head_repo_id: $id,
                           head_ref: $ref, base_ref: "main", updated_at: "2026-12-10T05:13:17Z"}}
      | .[$f].commit_pulls = {($h): ["\($p)#7"]}' \
-    --arg f "$fork" --arg p "$parent" --arg h "$h1" --arg ref "$key-popup"
+    --arg f "$fork" --arg p "$parent" --arg h "$h1" --arg ref "$key-popup" --argjson id "$fork_id"
 fi
 
 row_read_through_keys_parent() {
@@ -558,9 +560,9 @@ row_move_of_a_stored_fork_row() {
   local row="$1" moved
   fake "$row" "the fake answers $parent#8 merged at $m8, headed at $h8 on $fork's branch $key-second" \
     '.[$p].pulls["8"] = {head_sha: $h, state: "closed", merged: true, merged_at: $at, merge_commit_sha: $m,
-                         title: "Fix the menu", head_repo: $f, head_ref: $ref, base_ref: "main", updated_at: $at}' \
+                         title: "Fix the menu", head_repo: $f, head_repo_id: $id, head_ref: $ref, base_ref: "main", updated_at: $at}' \
     --arg f "$fork" --arg p "$parent" --arg h "$h8" --arg m "$m8" --arg ref "$key-second" \
-    --arg at "2026-12-12T09:00:00Z"
+    --arg at "2026-12-12T09:00:00Z" --argjson id "$fork_id"
   psql_run "$row" "store pull request 8 under $fork, as the release before stored a parent's pull request" \
     -v fork="$fork" -v sha="$h8" -v ref="$key-second" -v issue="$key" -v url="https://github.com/$parent/pull/8" \
     -v rule="$attribution_rule" <<'SQL'

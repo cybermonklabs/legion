@@ -167,6 +167,38 @@ func TestAPreviouslyCreditedForkWithoutARepositoryIDWaitsForRefresh(t *testing.T
 	}
 }
 
+// Current production leaves issue credit blank when the project's repository ID is missing.
+// INFRA-10289 tracks recovery for projects that reach attribution in that state.
+func TestAParentPullRequestWithNoRecordedProjectRepositoryIDHasNoCredit(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		projectID int64
+	}{
+		{"project ID missing", 0},
+		{"control: project recorded the fork ID", writerForkID},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newWriterRig(t, true)
+			seedProjectRepositoryID(t, r.ctx, r.pool, deliveryProject, forkRepo, tc.projectID)
+			p := r.serve(writerPull{number: 804, headRepo: forkRepo, headID: writerForkID, headRef: "legion/" + r.issue})
+			r.commitPulls[forkRepo+"@"+p.sha()] = []writerPull{p}
+			n, atHead, err := NewAttributor().ReadThroughCommitPulls(r.ctx, r.pool, r.client, events.NewBroker(), forkRepo, p.sha(), time.Now())
+			if err != nil || n != 1 || !atHead {
+				t.Fatalf("read the installed parent's pull request through its fork: wrote %d, at head %v, error %v", n, atHead, err)
+			}
+			want := ""
+			if tc.projectID != 0 {
+				want = r.issue
+			}
+			row := r.row(parentRepo, p.number)
+			if !row.found || row.headRepo != forkRepo || row.headRepoID != writerForkID || row.issue != want {
+				t.Fatalf("parent pull request with fork ID %d: got %+v, want a row under %s with issue credit %q", writerForkID, row, parentRepo, want)
+			}
+		})
+	}
+}
+
 func TestIndependentCompletedMergeWithUnknownForkDefersNewAttribution(t *testing.T) {
 	t.Parallel()
 	r := newWriterRig(t, true)

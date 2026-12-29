@@ -135,6 +135,7 @@ sign_in setup "$login" ", the project's default assignee"
 send POST /api/v1/projects "$(jq -cn --arg k "$project" --arg l "$login" --argjson a "$(actor)" \
   '{key: $k, name: "Parent pull requests through a roll", default_assignee: $l, actor: $a}')"
 want_status 201 setup "create the project $project"
+record_fixture_repository_id "$project" "$fork" "$fork_id"
 printf 'The move of a parent pull request through a roll.\n' >"$work/spec.md"
 run setup "create the issue" issue --project "$project" --title "A pull request of a fork's parent, through a roll" \
   --spec-file "$work/spec.md" --force
