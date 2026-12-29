@@ -302,17 +302,31 @@ Under `postgres` the pointer is what keeps the shim from exporting the mounted U
 A relaunch continues the transcript with `--resume <session id>`, the id read from the recorded path.
 
 **Where a Claude Code session lives across pods.**
-The transcript and the phase reminder's record are files on the pod's disk, which dies with the pod ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)), or, on a kept volume, with the issue's Sandbox ([A kept volume on a microVM pod](a-kept-volume-on-a-microvm-pod.md#a-kept-volume-on-a-microvm-pod)).
-So the pod's launcher keeps both in Oh My Pi's session table while the generation runs (`internal/launcher`, `claude.go`), in its manager of that role in the `roles` container:
+The transcript, claude-envoy's list of the sessions whose words it holds, and the phase reminder's record are files on the pod's disk, which dies with the pod ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)), or, on a kept volume, with the issue's Sandbox ([A kept volume on a microVM pod](a-kept-volume-on-a-microvm-pod.md#a-kept-volume-on-a-microvm-pod)).
+So the pod's launcher keeps all three in Oh My Pi's session table while the generation runs (`internal/launcher`, `claude.go`), in its manager of that role in the `roles` container:
 the agent's state home is on the issue's disk, which the container and the role's own namespaces see at the same path, so the launcher reads and restores the files where Claude Code writes them.
 Each Claude launch's start command carries `LEGION_CLAUDE_SESSION_ID`, the session its agent command starts or resumes, and nothing else carries it: no Oh My Pi role and no tmux pane.
 Each file is a row of `omp_session_files`, keyed by its absolute path and written as Oh My Pi writes its own:
-the transcript, `<CLAUDE_CONFIG_DIR>/projects/<dir>/<id>.jsonl`, and the record, `<CLAUDE_CONFIG_DIR>/legion-phase-stall-<id>.json`.
+the transcript, `<CLAUDE_CONFIG_DIR>/projects/<dir>/<id>.jsonl`, the list beside it, `<id>.envoy-sources.ndjson`, and the record, `<CLAUDE_CONFIG_DIR>/legion-phase-stall-<id>.json`.
 Every row has a `byte_len` and a `mtime_ms`, the file's mtime when it was saved, so the rows never stop an Oh My Pi process from loading its index.
 The launcher holds one connection to the session database for the generation, through the generation's proxy socket under `cloudsql-iam`.
 The keeper checks for changes on a two-second ticker.
 Each periodic save pass runs synchronously with a ten-second timeout.
-It saves the transcript only up to its last newline.
+Each pass takes the length of the transcript, saves the list, and then saves the transcript up to the last newline within that length, so no later pod finds a row of the transcript beside an older list that calls itself whole.
+The table holds the list in whole lines only, since claude-envoy would read a list that was cut at the end of a line as whole, and the launcher remembers what the list held:
+
+- A list that only grows is saved whole while each of its lines is a finished line of JSON.
+  While one is not, or while the list cannot be read, its row is empty, which claude-envoy reads as `incomplete`.
+
+- A list that has only the first of the lines it had leaves the saved one as it is, which names at least as much.
+
+- A list that is gone, is cut inside a line or goes on with other lines has lost a source that nobody can name now.
+  Its row is emptied and stays empty, in later pods too, whatever the disk holds then.
+
+- A session that never had a list gets no row, which reads as `incomplete` too, until its first list is saved.
+
+Only a save of the list that the database did not confirm leaves the transcript for the next pass.
+Where the launcher has stopped saving the list, it goes on with the transcript alone, since the conversation is worth more than the list.
 Each save is one transaction that appends the new bytes as a part, and only over what that launcher saved last; it opens, and is run again on a new connection, as the lookups' transactions are.
 When another writer has moved the row, the launcher stops saving that file and logs it.
 It never overwrites the row.
@@ -321,16 +335,23 @@ A save the database refuses is logged and tried again at the next save, and the 
 A resume looks the transcript's row up first, so the recreated-workspace notice below is decided from its last save.
 Then the launcher writes each row to its path, but only where the file is missing or holds part of the row:
 a longer file, which a relaunch into the same pod leaves, is not shortened.
+It reads the transcript's row before the list's, so where another pod's launcher saves between the two, the disk gets a list that names too much and never one that names too little.
+On a kept volume the transcript can hold rows that no save confirmed, and the saved list says nothing about them.
+So where the table does not hold the disk's transcript to its last byte, a list that is gone or has only the beginning of the saved one does not get the saved one back: the transcript stays, and the list counts as lost.
+A list that begins as the saved one does stays, since it is the disk's own beside the disk's own transcript.
+The launcher removes any other list, and any list beside a saved transcript whose own list was never saved or was emptied, since that list can be older than the transcript.
+No later list of such a session is saved, and its row is emptied before the transcript is saved again.
 The launcher reads a file there only as a regular file, and no further than one byte past its row, which is all that decision needs;
 it opens a file it saves, and writes the marker below, the same way.
 So a link, a fifo or anything else that is no regular file at one of those paths is refused at once in words naming it:
-a resume over it fails, and a save is tried again at the next save.
+a resume over it fails, and a save is tried again at the next save, while a list of sources has an empty row until it can be read.
 Then Claude Code starts.
 On a fresh session the launcher writes `<transcript>.legion-saved` beside the transcript once its first save has committed, and the claim boot of claude-envoy waits for that file as well as the transcript before it registers the session.
 A transcript the daemon has recorded is then always in the table: otherwise the next pod's resume finds no session, and the claim starts a fresh agent that has lost the conversation.
 After Claude Code exits, the launcher makes one last save before the generation's proxy closes.
 Its deadline is the stop's grace less the proxy's 1 s drain.
 This save is best effort: at the 6 s floor of `worker_stop_timeout_seconds`, a worker that spends its whole 5 s agent grace can leave it no time.
+A last save that cannot save the list leaves the transcript as the save before it did.
 A hard kill (a node lost, a SIGKILL) makes no last save.
 The table then holds what the last committed save left: the transcript up to a newline.
 Data written after that save can be lost.
