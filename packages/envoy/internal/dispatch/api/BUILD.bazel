@@ -298,8 +298,9 @@ go_test(
             _TEST_MEMBERSHIP["references_access_backlinks"] +
             _TEST_MEMBERSHIP["references_access_hidden_nodes"] +
             _TEST_MEMBERSHIP["references_access_reserved"] +
-            _TEST_MEMBERSHIP["unreadable_rows"] +
-            ["TestAnAgentViewRelaysTenTimesTheBusiestMinuteWithinASecond"],
+            _TEST_MEMBERSHIP["unreadable_rows"] + [
+                "TestAnAgentViewRelaysTenTimesTheBusiestMinuteWithinASecond",
+            ],
         ),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test.tsv",
