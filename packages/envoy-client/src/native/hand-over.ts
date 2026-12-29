@@ -159,7 +159,7 @@ export function takePage(
 } {
   if (state.owed && after !== 0n) {
     const row = [...state.row];
-    putGap(row, page.gap_at, state.savedGap);
+    putGap(row, page.gap_at, state.savedGap, after);
     return { state: { ...state, row, reading: false }, refusals: [], newer: [], unreadable: [] };
   }
   const end = page.more ? page.next : undefined;
@@ -194,7 +194,7 @@ export function takePage(
       }
     }
   }
-  putGap(row, page.gap_at, state.savedGap);
+  putGap(row, page.gap_at, state.savedGap, after);
   return {
     state: {
       ...state,
@@ -227,14 +227,17 @@ function put(row: Entry[], item: Extract<RoleItem, { kind: "copy" }>, paused: bo
   row.splice(at === -1 ? row.length : at, 0, entry);
 }
 
-function putGap(row: Entry[], at: number | null, saved: number): void {
+function putGap(row: Entry[], at: number | null, saved: number, after: bigint): void {
   if (at === null || at <= saved) return;
   if (row.some(({ item }) => item.kind === "gap" && item.at === at)) return;
   let older = -1;
   for (let index = 0; index < row.length; index += 1)
     if (row[index]?.item.kind === "gap") older = index;
   const before = row.findIndex(
-    ({ place }, index) => index > older && (place.kind === "waiting" || place.kind === "gone")
+    ({ item, place }, index) =>
+      index > older &&
+      (place.kind === "waiting" || place.kind === "gone") &&
+      (item.kind === "gap" || item.mail.seq > after)
   );
   row.splice(before === -1 ? row.length : before, 0, {
     item: { kind: "gap", at },
