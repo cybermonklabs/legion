@@ -1,0 +1,57 @@
+package pmdoc
+
+import (
+	"encoding/json"
+	"os"
+	"testing"
+
+	"github.com/reearth/ygo/crdt"
+)
+
+func TestHistoryCountControlWrites(t *testing.T) {
+	out, commit := os.Getenv("HISTORY_COUNT_CONTROL_OUT"), os.Getenv("HISTORY_COUNT_CONTROL_COMMIT")
+	if out == "" || commit == "" {
+		t.Fatal("HISTORY_COUNT_CONTROL_OUT and HISTORY_COUNT_CONTROL_COMMIT are required")
+	}
+	const server = 1_000_000
+	var state []byte
+	if from := os.Getenv("HISTORY_COUNT_CONTROL_FROM"); from != "" {
+		raw, err := os.ReadFile(from)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var previous commentTrials
+		if err := json.Unmarshal(raw, &previous); err != nil {
+			t.Fatal(err)
+		}
+		if previous.Set != "edges" || len(previous.Cases) != 1 || previous.Cases[0].Client != server {
+			t.Fatal("HISTORY_COUNT_CONTROL_FROM must hold the focused edges case with server 1000000")
+		}
+		state = previous.Cases[0].State
+	} else {
+		was := parseTrialText(t, "aa **old** zz")
+		state = crdt.EncodeStateAsUpdateV1(writeTrialTree(t, nil, 7, was), nil)
+	}
+	want := parseTrialText(t, "aa xx**yy** zz")
+	written := writeTrialTree(t, state, server, want)
+	trials := commentTrials{
+		Commit: commit,
+		Set:    "edges",
+		Cases: []commentCase{{
+			Client: server,
+			State:  state,
+			Write:  crdt.EncodeStateAsUpdateV1(written, trialDocument(t, state, 1).StateVector()),
+		}},
+		Rewritten: []rewrittenState{},
+	}
+	for seed := range commentTrialCases * commentTrialPagesPerCase {
+		trials.Trials = append(trials.Trials, commentTrial{Case: 0, Seed: seed})
+	}
+	encoded, err := json.Marshal(trials)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(out, encoded, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
