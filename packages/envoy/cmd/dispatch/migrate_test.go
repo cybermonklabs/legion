@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/dashboard"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -800,7 +801,13 @@ func TestMigrateNamesASettingItDoesNotKnowAtWarnAndGoesOn(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("migrate with %s set: exit %d, want 0:\n%s%s", unknown, code, out, errOut)
 	}
-	if warned := strings.Count(errOut, migrateUnknownSettingLine+" setting="+unknown+"\n"); warned != 1 {
+	warned := 0
+	for _, line := range dispatchlog.ServerLines(errOut) {
+		if migrateGoesOnPast.with("setting", unknown).holds(line) {
+			warned++
+		}
+	}
+	if warned != 1 {
 		t.Errorf("migrate named %s at WARN %d times, want once:\n%s", unknown, warned, errOut)
 	}
 	if strings.Contains(out+errOut, value) {
