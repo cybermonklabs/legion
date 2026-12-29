@@ -13,6 +13,13 @@ const REVIEWER = { role: "reviewer", project: "ACME" };
 const TESTER = { role: "tester", project: "ACME" };
 const HELD = { result: "held", holder_epoch: 7n } as const;
 const DONE = { result: "done" } as const;
+const ME = {
+  session: "s1",
+  client_instance_id: "p1",
+  holder_state: "live",
+  last_seen: null,
+  handed_back: false,
+} as const;
 
 interface Sent {
   readonly request: RoleRequest;
@@ -477,6 +484,127 @@ describe("the end of the program", () => {
     expect(rig.since()).toEqual(["receipt reviewer", ...again]);
     await rig.wait(MINUTE);
     expect(rig.since()).toEqual(["end", "end", "end"]);
+  });
+
+  for (const isLetGo of [false, true]) {
+    const what = isLetGo ? "a release and the end" : "the end";
+    test(`E1: with a claim that can have won, ${what} asks who has the role and sends what is owed`, async () => {
+      const rig = new Rig().holds(1);
+      void rig.mail.holder(REVIEWER);
+      rig.answer("read", { result: "no_lease" });
+      rig.given[0]?.answer("handled");
+      if (isLetGo) void rig.mail.release(REVIEWER, "release");
+      void rig.mail.close();
+      await rig.wait(5 * SECOND);
+      expect(rig.since()).toEqual(["read reviewer", "claim reviewer", "read reviewer"]);
+      rig.answer("read", { result: "lease", holder: ME, holder_epoch: 8n });
+      expect(rig.since()).toEqual(["receipt reviewer"]);
+      expect(rig.sent.at(-1)?.request.request).toMatchObject({ holder_epoch: 8n, copy: "m1" });
+      rig.answer("receipt", DONE);
+      if (isLetGo) {
+        expect(rig.since()).toEqual(["release reviewer"]);
+        rig.answer("release", DONE);
+      }
+      await rig.wait(1);
+      expect(rig.since()).toEqual(["end"]);
+    });
+  }
+
+  for (const mode of ["release", "hand_back"] as const) {
+    for (const within of [SECOND, 5 * SECOND, 10 * SECOND, undefined]) {
+      const bound = within === undefined ? "no bound" : `${within / SECOND} seconds`;
+      test(`E1: a ${mode} that waits for an open call goes out before the end, with ${bound} for it`, async () => {
+        const rig = new Rig().holds(1, 2);
+        rig.given[1]?.answer("handled");
+        rig.answer("receipt", DONE).since();
+        void rig.mail.release(REVIEWER, mode);
+        const from = rig.clock.now();
+        const closed = rig.mail.close(within).then(() => rig.clock.now() - from);
+        while (rig.seen.length === 0) await rig.wait(10);
+        expect(rig.since()).toEqual(["release reviewer"]);
+        expect(rig.sent.at(-1)?.request.request).toMatchObject({ holder_epoch: 7n, mode });
+        rig.answer("release", DONE);
+        await rig.wait(1);
+        expect(rig.since()).toEqual(["end"]);
+        rig.beats.at(-1)?.answer({ result: "ended" });
+        await rig.wait(1);
+        expect(await closed).toBeLessThan(within ?? 10 * SECOND);
+      });
+    }
+  }
+
+  for (const [what, claimOut] of [
+    [
+      "after lost leases",
+      (rig: Rig) => {
+        rig.holds();
+        void rig.mail.holder(REVIEWER);
+        rig.answer("read", { result: "no_lease" });
+      },
+    ],
+    [
+      "the first one",
+      (rig: Rig) => {
+        rig.mail.want(REVIEWER);
+        rig.mail.up();
+      },
+    ],
+  ] as const) {
+    for (const mode of ["release", "hand_back"] as const) {
+      test(`E1: a ${mode} and the end with nothing owed, while a claim can have won, ${what}`, async () => {
+        const rig = new Rig();
+        claimOut(rig);
+        rig.since();
+        void rig.mail.release(REVIEWER, mode);
+        await rig.wait(SECOND / 2);
+        void rig.mail.close();
+        await rig.wait(4.5 * SECOND);
+        expect(rig.since()).toEqual(["read reviewer"]);
+        rig.answer("read", { result: "lease", holder: ME, holder_epoch: 8n });
+        expect(rig.since()).toEqual(["release reviewer"]);
+        expect(rig.sent.at(-1)?.request.request).toMatchObject({ holder_epoch: 8n, mode });
+        rig.answer("release", DONE);
+        await rig.wait(1);
+        expect(rig.since()).toEqual(["end"]);
+      });
+    }
+  }
+
+  test("E1: a release waits for the receipt of a word that came late in the end", async () => {
+    const rig = new Rig().holds(1);
+    void rig.mail.release(REVIEWER, "release");
+    void rig.mail.close();
+    await rig.wait(8_950);
+    rig.given[0]?.answer("handled");
+    await rig.wait(300);
+    expect(rig.since()).toEqual(["receipt reviewer"]);
+    rig.answer("receipt", DONE);
+    expect(rig.since()).toEqual(["release reviewer"]);
+    await rig.wait(400);
+    expect(rig.since()).toEqual(["end", "end"]);
+  });
+
+  test("E1: a release without an answer goes again within the end", async () => {
+    const rig = new Rig().holds();
+    void rig.mail.release(REVIEWER, "release");
+    void rig.mail.close();
+    await rig.wait(5 * SECOND);
+    expect(rig.since()).toEqual(["release reviewer", "release reviewer"]);
+    rig.answer("release", DONE);
+    await rig.wait(1);
+    expect(rig.since()).toEqual(["end"]);
+  });
+
+  test("E1: a claim by force during it goes nowhere, and a claim without an answer holds it up no longer than its bound", async () => {
+    const rig = new Rig().holds(1);
+    void rig.mail.holder(REVIEWER);
+    rig.answer("read", { result: "no_lease" });
+    rig.given[0]?.answer("handled");
+    void rig.mail.close();
+    rig.mail.take(REVIEWER);
+    await rig.wait(MINUTE);
+    const asked = ["read reviewer", "claim reviewer", "read reviewer"];
+    expect(rig.since()).toEqual([...asked, "end", "end", "end"]);
   });
 
   test("a session that was never announced, or whose rights are gone, has nothing to wait for", async () => {

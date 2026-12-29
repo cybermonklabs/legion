@@ -60,6 +60,11 @@ class Desk {
     return this;
   }
 
+  loseLease(): this {
+    this.held = undefined;
+    return this;
+  }
+
   run(): this {
     for (let step = 0; ; step += 1) {
       if (step > 50) throw new Error("the lease goes round without a pause");
@@ -471,10 +476,10 @@ describe("a loss", () => {
     expect(desk.run().calls).toEqual(["claim soft", "release 1", "claim soft"]);
   });
 
-  test("a claim after claim_again that gives the same epoch lets the mail go on", () => {
-    const desk = new Desk().start();
+  test("a claim after claim_again gives a new epoch, and the mail goes on under it", () => {
+    const desk = new Desk().start().loseLease();
     desk.take(claimAgain(desk.lease, desk.now, least)).run();
-    expect([desk.lease.epoch, desk.lease.standing]).toEqual([1n, "held"]);
+    expect([desk.lease.epoch, desk.lease.standing]).toEqual([2n, "held"]);
     expect(desk.mail).toEqual(["hold", "hold"]);
   });
 
@@ -832,7 +837,7 @@ describe("the host's request", () => {
     const desk = new Desk().start();
     const waits: number[] = [];
     for (let i = 0; i < 7; i += 1) {
-      desk.take(claimAgain(desk.lease, desk.now, most));
+      desk.loseLease().take(claimAgain(desk.lease, desk.now, most));
       const { at = desk.now } = nextCall(desk.lease, desk.now, true);
       waits.push((at - desk.now) / SECOND);
       if (at - desk.now > MINUTE) {
@@ -891,7 +896,7 @@ describe("the host's request", () => {
       return desk.silent().answer(open).run();
     };
     const stale = renewing().beat();
-    stale.take(claimAgain(stale.lease, stale.now, least));
+    stale.loseLease().take(claimAgain(stale.lease, stale.now, least));
     expect(granted(stale).since()).toEqual([]);
     expect(nextCall(stale.lease, stale.now + MINUTE, true)).toEqual({});
     const passed = renewing();

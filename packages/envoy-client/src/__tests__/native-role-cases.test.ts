@@ -1152,7 +1152,11 @@ describe("claims", () => {
       const bench = newBench();
       bench.random = random;
       const lost = encodeRoleCatchupAnswer({ result: "claim_again" });
-      bench.service.instead = (verb) => (verb === "catchup" ? lost : undefined);
+      bench.service.instead = (verb) => {
+        if (verb !== "catchup") return undefined;
+        bench.service.loseLeases();
+        return lost;
+      };
       bench.start();
       await bench.run(5 * MINUTE);
       expect(waits(bench.askedAt("claim")).slice(0, 7)).toEqual(

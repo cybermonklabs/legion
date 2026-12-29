@@ -81,9 +81,9 @@ export function heartbeatStep(
     now
   );
   const isEnd = state.ending !== "no";
-  const regularAt = Math.max(state.nextAt, state.notBefore);
-  const isRegular = !isEnd && now >= regularAt;
   const again = state.againAt !== undefined && now >= state.againAt;
+  const regularAt = Math.max(state.nextAt, state.notBefore) - (again ? AGAIN_FIRST_MS : 0);
+  const isRegular = !isEnd && now >= regularAt;
   let send: HeartbeatStep["send"];
   if (state.up && state.ending !== "done" && (isRegular || again)) {
     const tries = state.tries + 1;

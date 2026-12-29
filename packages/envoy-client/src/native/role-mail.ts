@@ -11,7 +11,7 @@ import {
 import type { RoleHost, RoleName, SessionNotice } from "./host";
 import type { Definite } from "./lease";
 import { readRoleCopy } from "./read-copy";
-import { END_MS, isSettled, type Role } from "./role";
+import { END_MS, isGivenBack, isSettled, type Role } from "./role";
 import { RoleActor, type RoleActorOptions, type RoleLine } from "./role-actor";
 
 const RELEASED_WITHIN_MS = END_MS + 1_000;
@@ -147,13 +147,14 @@ export class RoleMail {
   async #sayTheEnd(withinMs: number): Promise<void> {
     const { host, receipts } = sharesOf(withinMs);
     const actors = [...this.#actors.values()];
-    for (const actor of actors) actor.on({ kind: "end" });
-    const settled = () => actors.every(({ role }) => isSettled(role));
     const start = this.#clock.now();
+    const until = { host: start + host, receipts: start + receipts };
+    for (const actor of actors) actor.on({ kind: "end", until });
+    const settled = () => actors.every(({ role }) => isGivenBack(role) && isSettled(role));
     const left = (ms: number) => start + ms - this.#clock.now();
     if (!(await this.#until(settled, left(host)))) {
       await this.#until(
-        () => actors.every(({ role }) => role.mail.endings.length === 0),
+        () => actors.every(({ role }) => isGivenBack(role) && role.mail.endings.length === 0),
         left(receipts)
       );
     }
