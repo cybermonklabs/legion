@@ -2,6 +2,7 @@ import { join } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
 import { messageFor } from "@legion/envoy-client/errors"
 import { recordTakenMessage } from "../taken-messages"
+import type { WriteReceipts } from "../write-receipts"
 import {
   type CodexCommand,
   type CodexQueueAdmission,
@@ -29,7 +30,11 @@ export interface CodexTakes {
   observe(event: CodexTranscriptEvent): void
 }
 
-export function codexTakes(stateDirectory: string, warn: (text: string) => void): CodexTakes {
+export function codexTakes(
+  stateDirectory: string,
+  warn: (text: string) => void,
+  receipts?: WriteReceipts,
+): CodexTakes {
   return {
     async queue(command, thread, item, transcriptPath, relay) {
       const argument = fitArgument(item.content, join(stateDirectory, "codex-long-messages"))
@@ -64,6 +69,9 @@ export function codexTakes(stateDirectory: string, warn: (text: string) => void)
       }
     },
     observe(event) {
+      if (event.kind === "user" && event.dispatchMessageId !== undefined) {
+        receipts?.written(event.dispatchMessageId)
+      } else if (event.kind === "turn-ended") receipts?.retry()
       if ((event.kind !== "user" && event.kind !== "event") || event.take === undefined) return
       void recordTakenMessage(stateDirectory, event.take).catch((error: unknown) => {
         warn(`could not record a Codex transcript take — ${messageFor(error)}`)
