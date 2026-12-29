@@ -4,7 +4,7 @@ body: |-
   restores the event store: its eight targets run on a test service of their own,
   `clickhouse_migrated_in_memory`, which keeps the server's files in `/dev/shm`, and the test
   ClickHouse services write table metadata without a disk sync.
-  Where `/dev/shm` has less than 24 MiB free, the server uses the disk and says so.
+  Where `/dev/shm` has no room for it, the server uses the disk and says so.
 time: 2026-12-26T22:51:36Z
 custom:
   Issue: INFRA-9932

@@ -19,8 +19,9 @@ import {
   stillRunningText,
 } from "@legion/envoy-client/dispatch-http"
 import { messageFor } from "@legion/envoy-client/errors"
+import { USER_TURN_ACCEPT_TIMEOUT_MS } from "@legion/pi-shared/accept-user-turn"
 import { typedInputReply } from "@legion/pi-shared/dispatch-user-turn"
-import { settledInRealTime } from "@legion/test-fixtures/fake-clock"
+import { settledInRealTime, turn } from "@legion/test-fixtures/fake-clock"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { until, settled as waitSettled } from "@legion/test-fixtures/wait"
 import {
@@ -36,6 +37,7 @@ import {
   type ModEvent,
   type ModRequestsBody,
   RECOVERY_MARKER_PREFIX,
+  WITHDRAWABLE_MESSAGE_LIMIT,
 } from "../hooks/mod-protocol"
 import type { ChannelNotifier } from "../src/envoy-channel-server"
 import { ModRequestUnansweredError, startModLink } from "../src/mod-link"
@@ -49,6 +51,7 @@ import {
   createUserTurnRouter,
   modelNotSet,
   modelPicked,
+  takeWithdrawn,
   thinkingPicked,
   type UserTurnRouter,
   type UserTurnRouterOptions,
@@ -60,8 +63,10 @@ import {
   userTurnStateFile,
 } from "../src/user-turn-state"
 import { settled, waitFor } from "./channel-session-harness"
+import { personPostFrame } from "./dispatch-frames"
 import { modSocketScratch } from "./mod-socket-scratch"
 import { recordedTakes } from "./recorded-takes"
+import { NO_TRANSCRIPT } from "./no-transcript"
 
 const SESSION = "ses_claude"
 const DIRECT = `notifications.agent.${SESSION}`
@@ -85,14 +90,16 @@ function personSends(
     readonly mode?: "aside" | "steer" | "btw"
     readonly attempt?: number
     readonly eventId?: string
+    readonly id?: string
   } = {},
 ): string {
+  const id = overrides.id ?? MESSAGE
   return JSON.stringify({
     event_id: overrides.eventId ?? "evt-send",
     source: "dispatch",
     source_event_id: "src-send",
     topic: DIRECT,
-    dedupe_key: `agent.${SESSION}.${MESSAGE}:${overrides.mode ?? "steer"}`,
+    dedupe_key: `agent.${SESSION}.${id}:${overrides.mode ?? "steer"}`,
     issued_at: 1_760_000_000_000,
     payload_summary: body,
     payload: JSON.stringify({
@@ -104,7 +111,7 @@ function personSends(
           body,
           created_at: "2026-09-30T00:00:00Z",
           deliveries: [],
-          id: MESSAGE,
+          id,
           in_reply_to: null,
           issue_key: null,
           target: `session:${SESSION}`,
@@ -158,8 +165,8 @@ function fakeMod(answers: { [N in ModCallName]?: Answer<N> } = {}): FakeMod {
 }
 
 interface Harness {
-  readonly router: Pick<UserTurnRouter, "prepare" | "idle"> & {
-    route(rendered: RenderInboundResult): Promise<boolean | "withdrawn" | "refused">
+  readonly router: Pick<UserTurnRouter, "answersPosted" | "prepare" | "idle"> & {
+    route(rendered: RenderInboundResult): Promise<boolean | "withdrawn" | "refused" | "waits">
   }
   readonly close: () => Promise<void>
   readonly session: ModSession
@@ -170,6 +177,8 @@ interface Harness {
   readonly replySessions: (string | undefined)[]
   readonly order: string[]
   readonly accepts: { readonly id: string; readonly attempt: number }[]
+  readonly takes: { readonly id: string; readonly attempt: number }[]
+  readonly dispatchBounds: number[]
   readonly observe: (event: ModEvent) => void
   readonly warnings: string[]
 }
@@ -191,6 +200,8 @@ async function harness(input: {
   readonly recordTakes?: boolean
   readonly taken?: UserTurnRouterOptions["taken"]
   readonly servesPicture?: boolean
+  readonly holdsRow?: (sessionId: string, rows: readonly string[]) => Promise<boolean>
+  readonly rowOnDisk?: (sessionId: string, rows: readonly string[]) => Promise<void>
 }): Promise<Harness> {
   const directory = input.directory ?? turnDirectory()
   const stateFile = userTurnStateFile(directory, SESSION)
@@ -199,6 +210,8 @@ async function harness(input: {
   const replySessions: Harness["replySessions"] = []
   const order: string[] = []
   const accepts: { id: string; attempt: number }[] = []
+  const takes: { id: string; attempt: number }[] = []
+  const dispatchBounds: number[] = []
   const warnings: string[] = []
   const session = modSession({
     link: input.link,
@@ -214,12 +227,21 @@ async function harness(input: {
         if (!input.recordTakes) return
         await recordTakenMessage(directory, take).catch((error) => warnings.push(String(error)))
       }),
-    dispatch: async () =>
-      ({
+    dispatch: async (ms) => {
+      dispatchBounds.push(ms)
+      return {
         acceptMessageDelivery: async (id: string, attempt: number) => {
           accepts.push({ id, attempt })
           if (input.accept === undefined) return { message_id: id, body: "", delivery: "steer" }
           return input.accept(id, attempt)
+        },
+        acceptCommentDelivery: async (id: string, attempt: number) => {
+          takes.push({ id, attempt })
+          const answer =
+            input.accept === undefined ? { body: "", delivery: "steer" } : input.accept(id, attempt)
+          return typeof answer === "object" && answer !== null
+            ? { ...answer, message_id: undefined, comment_id: id }
+            : answer
         },
         ...(input.servesPicture === true
           ? {
@@ -232,7 +254,8 @@ async function harness(input: {
               fileVersion: async () => ({ mime: "image/png", bytes: PNG }),
             }
           : {}),
-      }) as unknown as DispatchClient,
+      } as unknown as DispatchClient
+    },
     effortPicked: (effort) => order.push(`picked:${effort}`),
     refreshSettings: () => order.push("refresh"),
     reply: async (delivery, result, acceptingSessionId) => {
@@ -256,9 +279,13 @@ async function harness(input: {
     },
     ...(input.commandWaitingMs === undefined ? {} : { commandWaitingMs: input.commandWaitingMs }),
     ...(input.inbox === undefined ? {} : { inbox: input.inbox }),
+    holdsRow: input.holdsRow ?? NO_TRANSCRIPT.holdsRow,
+    rowOnDisk: input.rowOnDisk ?? NO_TRANSCRIPT.rowOnDisk,
   })
   return {
     accepts,
+    takes,
+    dispatchBounds,
     close: () => router.idle(),
     directory,
     observe: (event) => {
@@ -269,6 +296,7 @@ async function harness(input: {
     replies,
     replySessions,
     router: {
+      answersPosted: router.answersPosted,
       idle: router.idle,
       prepare: router.prepare,
       async route(rendered) {
@@ -279,7 +307,7 @@ async function harness(input: {
         )
         if (write === undefined) return false
         const outcome = await write.handoff()
-        if (typeof outcome === "object") return "withdrawn"
+        if (typeof outcome === "object") return "settlement" in outcome ? "waits" : "withdrawn"
         return outcome === "withdrawn" || outcome === "refused" ? outcome : true
       },
     },
@@ -436,11 +464,12 @@ test("a Send becomes the person's own message only once Dispatch has accepted th
 
     expect(took).toBe(true)
     expect(session.accepts).toEqual([{ id: MESSAGE, attempt: 1 }])
+    expect(session.dispatchBounds).toEqual([10_000])
     expect(mod.madeOf("session.message")).toEqual([
       {
         content: [{ type: "text", text: "ship it" }],
         eventId: "evt-send",
-        message: { kind: "person", messageId: MESSAGE, text: "ship it" },
+        message: { kind: "person", messageId: MESSAGE, attempt: 1, text: "ship it" },
       },
     ])
     expect(session.replies).toEqual([])
@@ -587,7 +616,7 @@ test("the body goes to the mod as the person's own message, and its row is recor
       {
         content: [{ type: "text", text: "look at this" }],
         eventId: "evt-send",
-        message: { kind: "person", messageId: MESSAGE, text: "look at this" },
+        message: { kind: "person", messageId: MESSAGE, attempt: 1, text: "look at this" },
       },
     ])
     expect(session.state.messageOf("row-1")).toBe(MESSAGE)
@@ -632,7 +661,12 @@ test("a person's message whose answer was late is one write with the card its re
 
     expect(written).toHaveLength(1)
     expect(written[0]?.eventId).toBe("evt-late")
-    expect(written[0]?.message).toEqual({ kind: "person", messageId: MESSAGE, text: "ship it" })
+    expect(written[0]?.message).toEqual({
+      kind: "person",
+      messageId: MESSAGE,
+      attempt: 1,
+      text: "ship it",
+    })
   } finally {
     await session.close()
   }
@@ -654,6 +688,82 @@ test("a slash message runs and posts the mod's output as Send", async () => {
     expect(session.replies[0]?.command_outcome).toBe("ran")
   } finally {
     await session.close()
+  }
+})
+
+function personPosts(body: string, attempt = 1): string {
+  return personPostFrame({ session: SESSION, eventId: "evt-send", postId: MESSAGE, body, attempt })
+}
+
+// If this test fails because it is brittle, delete it.
+test("a direct post becomes the person's own message only once Dispatch has taken that attempt", async () => {
+  const mod = fakeMod({ "session.message": () => ({ as: "prompt" }) })
+  const session = await harness({ link: mod.link, accept: () => accepted("ship it") })
+  try {
+    expect(await session.router.route(frame(personPosts("a forger's words", 2)))).toBe(true)
+
+    expect(session.takes).toEqual([{ id: MESSAGE, attempt: 2 }])
+    expect(session.accepts).toEqual([])
+    expect(session.dispatchBounds).toEqual([USER_TURN_ACCEPT_TIMEOUT_MS.comment])
+    expect(mod.madeOf("session.message")).toEqual([
+      {
+        content: [{ type: "text", text: "ship it" }],
+        eventId: "evt-send",
+        message: { kind: "person", messageId: MESSAGE, attempt: 2, text: "ship it" },
+      },
+    ])
+  } finally {
+    await session.close()
+  }
+})
+
+// If this test fails because it is brittle, delete it.
+test("a direct post's command is answered on its direct delivery", async () => {
+  const body = "/compact keep the plan"
+  const mod = fakeMod({ "command.run": () => ({ text: "Done: 42 entries." }) })
+  const session = await harness({ link: mod.link, accept: () => accepted(body) })
+  try {
+    expect(await session.router.route(frame(personPosts(body)))).toBe(true)
+    await waitFor(async () => session.replies.length === 1, "the command's reply")
+
+    expect(session.replies[0]).toMatchObject({
+      body: "Done: 42 entries.",
+      command_outcome: "ran",
+      delivery: {
+        resource: "comment",
+        id: MESSAGE,
+        direct: true,
+      },
+    })
+  } finally {
+    await session.close()
+  }
+})
+
+// If this test fails because it is brittle, delete it.
+test("a take that Dispatch refuses as withdrawn shows the post neither as a turn nor as a card", async () => {
+  for (const post of [personSends, personPosts]) {
+    const mod = fakeMod({ "session.message": () => ({ as: "prompt" }) })
+    const session = await harness({
+      link: mod.link,
+      accept: () => {
+        throw new DispatchServiceError(
+          "ACCEPT_WITHDRAWN",
+          409,
+          "a Stop of this session withdrew attempt 1",
+        )
+      },
+    })
+    try {
+      expect(await session.router.route(frame(post("ship it")))).toBe("withdrawn")
+
+      expect([...session.accepts, ...session.takes]).toEqual([{ id: MESSAGE, attempt: 1 }])
+      expect(mod.calls).toEqual([])
+      expect(session.replies).toEqual([])
+      expect(session.warnings).toEqual([takeWithdrawn(MESSAGE)])
+    } finally {
+      await session.close()
+    }
   }
 })
 
@@ -1287,35 +1397,42 @@ test("a reply still running on Dispatch is named on its line with its key", asyn
   }
 })
 
-test("a reply or a BTW answer Dispatch refused is said not posted, with Dispatch's code", async () => {
-  const refusal = new DispatchServiceError("ATTEMPT_SETTLED", 409, "attempt 1 is settled")
-  const mod = fakeMod({
-    "config.set": (args) => ({ value: args.value }),
-    "model.fork": () => ({ isAnswered: true as const, text: "It is the migration guard." }),
-  })
-  const session = await harness({
-    link: mod.link,
-    accept: () => accepted("/model anthropic/claude-opus-4-1"),
-    repliesFail: refusal,
-  })
-  try {
-    await session.router.route(frame(personSends("/model anthropic/claude-opus-4-1")))
-    await waitFor(async () => session.warnings.length === 1, "the reply's line")
-    expect(session.warnings[0]).toStartWith(`a reply to message ${MESSAGE} was not posted`)
-    expect(session.warnings[0]).toContain("ATTEMPT_SETTLED")
+for (const [what, refusal] of [
+  ["Dispatch refused", new DispatchServiceError("ATTEMPT_SETTLED", 409, "attempt 1 is settled")],
+  [
+    "a broker outage stopped",
+    new DispatchServiceError("BROKER_UNAVAILABLE", 503, "no token was checked"),
+  ],
+] as const) {
+  test(`a reply or a BTW answer ${what} is said not posted, with Dispatch's code`, async () => {
+    const mod = fakeMod({
+      "config.set": (args) => ({ value: args.value }),
+      "model.fork": () => ({ isAnswered: true as const, text: "It is the migration guard." }),
+    })
+    const session = await harness({
+      link: mod.link,
+      accept: () => accepted("/model anthropic/claude-opus-4-1"),
+      repliesFail: refusal,
+    })
+    try {
+      await session.router.route(frame(personSends("/model anthropic/claude-opus-4-1")))
+      await waitFor(async () => session.warnings.length === 1, "the reply's line")
+      expect(session.warnings[0]).toStartWith(`a reply to message ${MESSAGE} was not posted`)
+      expect(session.warnings[0]).toContain(messageFor(refusal))
 
-    await session.router.route(frame(personSends("what blocks it?", { mode: "btw" })))
-    await waitFor(async () => session.warnings.length === 2, "the BTW answer's line")
-    expect(session.order.slice(-2)).toEqual([
-      "reply:It is the migration guard.",
-      `reply:${messageFor(refusal)}`,
-    ])
-    expect(session.warnings[1]).toStartWith(`a BTW answer to message ${MESSAGE} was not posted`)
-    expect(session.warnings[1]).toContain("ATTEMPT_SETTLED")
-  } finally {
-    await session.close()
-  }
-})
+      await session.router.route(frame(personSends("what blocks it?", { mode: "btw" })))
+      await waitFor(async () => session.warnings.length === 2, "the BTW answer's line")
+      expect(session.order.slice(-2)).toEqual([
+        "reply:It is the migration guard.",
+        `reply:${messageFor(refusal)}`,
+      ])
+      expect(session.warnings[1]).toStartWith(`a BTW answer to message ${MESSAGE} was not posted`)
+      expect(session.warnings[1]).toContain(messageFor(refusal))
+    } finally {
+      await session.close()
+    }
+  })
+}
 
 for (const [name, failure] of [
   [
@@ -1485,9 +1602,7 @@ for (const when of ["before", "while"] as const) {
       })
       if (when === "while") recognise()
       await session.state.idle()
-      const turn = Promise.withResolvers<void>()
-      setImmediate(turn.resolve)
-      await turn.promise
+      await turn()
       expect(idled).toBe(false)
       held.resolve()
       await idle
@@ -1536,9 +1651,7 @@ test("the router's idle waits for the take of a recovered Send", async () => {
       idled = true
     })
     await session.state.idle()
-    const turn = Promise.withResolvers<void>()
-    setImmediate(turn.resolve)
-    await turn.promise
+    await turn()
     expect(idled).toBe(false)
     held.resolve()
     await idle
@@ -1631,6 +1744,189 @@ test("a recovered Dispatch Send does not answer the delivery before the exact Cl
   }
 })
 
+test("a later post with the words of one that a Stop withdrew, or that became a row, is recorded as itself", async () => {
+  const LATER = "77777777-7777-4777-8777-777777777777"
+  for (const end of ["withdrawn", "row"] as const) {
+    let waits = true
+    const mod = fakeMod({
+      "session.message": () => (waits ? { as: "prompt", waits: true } : { as: "prompt" }),
+    })
+    const session = await harness({
+      link: mod.link,
+      accept: (id) => ({ ...accepted("continue"), message_id: id }),
+    })
+    const row = (uuid: string, id: string): ModEvent => ({
+      kind: "append",
+      uuid,
+      door: "prompt",
+      origin: { kind: "plugin", name: "claude-envoy", asUser: true },
+      message: { type: "user", role: "user", content: [{ type: "text", text: "continue" }] },
+      wrote: "message",
+      dispatchMessageId: id,
+    })
+    try {
+      expect(await session.router.route(frame(personSends("continue")))).toBe("waits")
+      session.observe(
+        end === "row"
+          ? row("first-row", MESSAGE)
+          : {
+              kind: "turn-complete",
+              turnId: "turn",
+              stopReason: "aborted",
+              stop: { token: "stop", withdrawn: [MESSAGE] },
+            },
+      )
+      waits = false
+      expect(await session.router.route(frame(personSends("continue", { id: LATER })))).toBe(true)
+      const { dispatchMessageId: _, ...unstamped } = row("later-row", LATER) as Extract<
+        ModEvent,
+        { kind: "append" }
+      >
+      session.observe(unstamped)
+      await session.close()
+      expect(session.state.messageOf("later-row")).toBe(LATER)
+      expect(session.state.messageOf("first-row")).toBe(end === "row" ? MESSAGE : undefined)
+    } finally {
+      await session.close()
+    }
+  }
+})
+
+test("the kept text of a waiting post goes when a Stop withdraws it before its repeat is written, or the repeat is refused", async () => {
+  const directory = turnDirectory()
+  const kept = async () => (await readUserTurnState(userTurnStateFile(directory, SESSION))).waiting
+  for (const end of ["withdrawn", "refused"] as const) {
+    let answer: ModCallResults["session.message"] = { as: "prompt", waits: true }
+    const input = {
+      link: fakeMod({ "session.message": () => answer }).link,
+      accept: () => accepted("continue"),
+      directory,
+    }
+    const attempt = end === "withdrawn" ? 1 : 2
+    const post = () => frame(personSends("continue", { attempt }))
+    const first = await harness(input)
+    expect(await first.router.route(post())).toBe("waits")
+    await first.close()
+    expect(await kept()).toMatchObject([{ message_id: MESSAGE, body: "continue" }])
+
+    const resumed = await harness(input)
+    if (end === "withdrawn") {
+      resumed.observe({
+        kind: "turn-complete",
+        turnId: "turn",
+        stopReason: "aborted",
+        stop: { token: "stop", withdrawn: [MESSAGE] },
+      })
+    } else {
+      answer = { as: "prompt", deny: "This session already holds 100 queued messages." }
+      await resumed.router.route(post())
+    }
+    await resumed.close()
+    expect(await kept()).toBeUndefined()
+  }
+})
+
+test.each(["read", "withdrawn"] as const)(
+  "a Retry of a message that still waits joins it: one message, and both attempts end once it is %s",
+  async (end) => {
+    const mod = fakeMod({ "session.message": () => ({ as: "prompt", waits: true }) })
+    const disk = Promise.withResolvers<void>()
+    let looks = 0
+    const session = await harness({
+      link: mod.link,
+      accept: () => accepted("continue"),
+      rowOnDisk: async () => {
+        looks += 1
+        await disk.promise
+      },
+    })
+    const ends: unknown[] = []
+    try {
+      for (const attempt of [1, 2]) {
+        const write = await session.router.prepare(
+          frame(personSends("continue", { attempt })),
+          () => undefined,
+          () => undefined,
+        )
+        const outcome = await write?.handoff()
+        if (typeof outcome !== "object" || !("settlement" in outcome)) throw new Error("no wait")
+        void outcome.settlement.then((as) => ends.push([attempt, as]))
+      }
+      expect(mod.madeOf("session.message")).toHaveLength(1)
+      expect(session.accepts).toHaveLength(1)
+      expect(ends).toEqual([])
+      session.observe(
+        end === "read"
+          ? {
+              kind: "append",
+              uuid: "entered",
+              door: "delivery",
+              origin: { kind: "plugin", name: "claude-envoy", asUser: true },
+              message: {
+                content: [{ type: "text", text: "continue" }],
+                role: "user",
+                type: "user",
+              },
+              dispatchMessageId: MESSAGE,
+            }
+          : {
+              kind: "turn-complete",
+              turnId: "turn",
+              stopReason: "aborted",
+              stop: { token: "stop", withdrawn: [MESSAGE] },
+            },
+      )
+      if (end === "read") {
+        session.observe({ kind: "rows-read", uuids: ["entered"] })
+        await until("both looks at the transcript", () => looks === 2)
+        expect(ends).toEqual([])
+      }
+      disk.resolve()
+      await session.close()
+      const as = end === "read" ? "taken" : "withdrawn"
+      await until("both ends", () => ends.length === 2)
+      expect(ends).toContainEqual([1, as])
+      expect(ends).toContainEqual([2, as])
+    } finally {
+      await session.close()
+    }
+  },
+)
+
+test("one post more than the session can hold ends none of those that wait", async () => {
+  let held = 0
+  const mod = fakeMod({
+    "session.message": () =>
+      held++ < WITHDRAWABLE_MESSAGE_LIMIT
+        ? { as: "prompt", waits: true }
+        : { as: "prompt", deny: "This session already holds 100 queued messages." },
+  })
+  const session = await harness({
+    link: mod.link,
+    accept: (id) => ({ ...accepted("continue"), message_id: id }),
+  })
+  const idOf = (index: number) => `88888888-8888-4888-8888-${String(index).padStart(12, "0")}`
+  const ends: unknown[] = []
+  try {
+    for (let index = 0; index <= WITHDRAWABLE_MESSAGE_LIMIT; index += 1) {
+      const write = await session.router.prepare(
+        frame(personSends("continue", { id: idOf(index) })),
+        () => undefined,
+        () => undefined,
+      )
+      const outcome = await write?.handoff()
+      if (typeof outcome === "object" && "settlement" in outcome) {
+        void outcome.settlement.then((end) => ends.push([index, end]))
+      }
+    }
+    await session.close()
+    expect(held).toBe(WITHDRAWABLE_MESSAGE_LIMIT + 1)
+    expect(ends).toEqual([])
+  } finally {
+    await session.close()
+  }
+})
+
 test("after a tmux stop, a message with a picture enters as its text alone and its row carries the Dispatch message id", async () => {
   const mod = fakeMod({
     "session.message": () => ({ as: "prompt", deny: HOST_STOPPED }),
@@ -1671,7 +1967,7 @@ test("after a tmux stop, a message with a picture enters as its text alone and i
           },
         ],
         eventId: "evt-send",
-        message: { kind: "person", messageId: MESSAGE, text },
+        message: { kind: "person", messageId: MESSAGE, attempt: 1, text },
       },
     ])
     const recovery = mod.madeOf("composer.prepare")[0]?.recovery
@@ -1718,6 +2014,45 @@ test("only the exact stopped prompt refusal reaches the pane guard, and a failed
     } finally {
       await session.close()
     }
+  }
+})
+
+test("the error of a turn that Claude Code refused counts as an answer until Dispatch takes it", async () => {
+  const posting = Promise.withResolvers<void>()
+  const held = Promise.withResolvers<void>()
+  const mod = fakeMod({ "session.message": () => ({ as: "prompt", deny: HOST_STOPPED }) })
+  const session = await harness({
+    link: mod.link,
+    accept: () => accepted("do not type this"),
+    pane: {
+      verify: async () => {
+        throw new Error("the pane went into copy mode")
+      },
+      key: async () => {
+        throw new Error("no key may be sent")
+      },
+    },
+    beforeReply: () => {
+      posting.resolve()
+      return held.promise
+    },
+  })
+  try {
+    const routed = session.router.route(frame(personSends("do not type this")))
+    await waitSettled("the error to be sent", posting.promise)
+    let posted = false
+    const answers = session.router.answersPosted().then(() => {
+      posted = true
+    })
+    await turn()
+    expect(posted).toBe(false)
+    held.resolve()
+    await waitSettled("the error to be posted", answers)
+    expect(session.order).toContain("reply:the pane went into copy mode")
+    expect(await routed).toBe("refused")
+  } finally {
+    held.resolve()
+    await session.close()
   }
 })
 
@@ -2509,3 +2844,94 @@ for (const posted of ["success", "landed", "failed"] as const) {
     }
   })
 }
+
+for (const { holds, writes } of [
+  { holds: true, writes: 0 },
+  { holds: false, writes: 1 },
+]) {
+  test(`a waiting Send that comes again to a conversation that ${holds ? "holds" : "does not hold"} its row is written ${writes} times, and its kept text ends`, async () => {
+    const directory = turnDirectory()
+    const first = fakeMod({
+      "session.message": () => ({ as: "row", uuid: "row-1", waits: true }),
+    })
+    const before = await harness({ directory, link: first.link, accept: () => accepted("continue") })
+    expect(await before.router.route(frame(personSends("continue")))).toBe("waits")
+    await before.close()
+
+    const asked: unknown[] = []
+    const again = fakeMod({ "session.message": () => ({ as: "prompt" }) })
+    const after = await harness({
+      directory,
+      link: again.link,
+      holdsRow: async (session, rows) => {
+        asked.push({ session, rows })
+        return holds
+      },
+    })
+    expect(await after.router.route(frame(personSends("continue")))).toBe(true)
+    await after.close()
+
+    expect(asked).toEqual([{ session: SESSION, rows: ["row-1"] }])
+    expect(again.madeOf("session.message")).toHaveLength(writes)
+    expect(after.accepts).toEqual([])
+    expect((await readUserTurnState(after.stateFile)).waiting ?? []).toEqual([])
+  })
+}
+
+test("a Send that a request carried ends, and its kept text goes, once its row is on disk", async () => {
+  const mod = fakeMod({ "session.message": () => ({ as: "row", uuid: "row-1", waits: true }) })
+  const asked: unknown[] = []
+  const onDisk = Promise.withResolvers<void>()
+  const session = await harness({
+    link: mod.link,
+    accept: () => accepted("continue"),
+    rowOnDisk: async (id, rows) => {
+      asked.push({ session: id, rows })
+      await onDisk.promise
+    },
+  })
+  const kept = async () => {
+    await session.close()
+    return (await readUserTurnState(session.stateFile)).waiting ?? []
+  }
+  const write = await session.router.prepare(
+    frame(personSends("continue")),
+    () => undefined,
+    () => undefined,
+  )
+  const outcome = await write?.handoff()
+  if (typeof outcome !== "object" || !("settlement" in outcome)) throw new Error("no wait")
+  const ends: unknown[] = []
+  const ended = Promise.resolve(outcome.settlement).then((as) => ends.push(as))
+  session.observe({ kind: "rows-read", uuids: ["row-1"] })
+  await until("the look at the transcript", () => asked.length === 1)
+
+  expect(asked).toEqual([{ session: SESSION, rows: ["row-1"] }])
+  expect(ends).toEqual([])
+  expect(await kept()).toHaveLength(1)
+  onDisk.resolve()
+  await ended
+  expect(ends).toEqual(["taken"])
+  expect(await kept()).toEqual([])
+})
+
+test("a Retry that joined a message fails with it, so that its own frame comes again", async () => {
+  const refusal = Promise.withResolvers<ModCallResults["session.message"]>()
+  const mod = fakeMod({ "session.message": () => refusal.promise })
+  const session = await harness({ link: mod.link, accept: () => accepted("continue") })
+  const prepared = async (attempt: number) =>
+    await session.router.prepare(
+      frame(personSends("continue", { attempt })),
+      () => undefined,
+      () => undefined,
+    )
+  const first = Promise.resolve((await prepared(1))?.handoff()).catch(() => undefined)
+  await until("the first write", () => mod.madeOf("session.message").length === 1)
+  const joined = await (await prepared(2))?.handoff()
+  if (typeof joined !== "object" || !("settlement" in joined)) throw new Error("no wait")
+  refusal.reject(new Error("the mod went away"))
+
+  await expect(joined.settlement).rejects.toThrow("the mod went away")
+  await first
+  await session.close()
+})

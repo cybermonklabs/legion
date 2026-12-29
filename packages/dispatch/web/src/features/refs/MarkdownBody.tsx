@@ -464,6 +464,7 @@ function PaintedBody({
       data-markdown-fallback={isFallback || undefined}
       data-markdown-pending={isPending || undefined}
       data-markdown-source={isSource || undefined}
+      data-markdown-body={editor === undefined ? undefined : ""}
       {...{
         [INBOX_OPEN_BODY_ATTRIBUTE]: inboxOpenTiming === undefined ? undefined : "",
         elementtiming: elementTiming,

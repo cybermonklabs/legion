@@ -8,6 +8,7 @@ _LANE_DATA = glob(["**"]) + [
     "//packages/envoy-client:test_support",
     "//packages/test-fixtures:srcs",
     "//scripts:pi-plugin-prepack.sh",
+    "//scripts:plugin-skills.ts",
     "//skills:tree",
 ]
 
@@ -79,8 +80,3 @@ exports_files(
 all_files()
 
 workspace_sources(name = "tree")
-
-exports_files(
-    ["ARCHITECTURE.md"],
-    visibility = ["//scripts:__pkg__"],
-)

@@ -1,10 +1,8 @@
 #!/usr/bin/env bash
 # capture.sh takes again the model gateway's answers that modelfake's contract tests hold the
 # stand-in to (README.md beside this file says what each one is). Run it on a Google VM whose
-# service account the gateway accepts (skill://calling-the-model-gateway, steps 1 and 2), with
-# GATEWAY and AUDIENCE set as theorem-labs/agent-infra model-gateway/README.md gives them: GATEWAY
-# the https:// address of "The cluster gateway's tailnet door", AUDIENCE the audience of a Google
-# service account's identity token in "How a caller signs in".
+# service account the gateway accepts, with GATEWAY set to the operator's HTTPS gateway endpoint
+# and AUDIENCE to the value accepted by that endpoint for the VM's Google identity token.
 #
 # No key exists on this path. Each request's credential is the VM's Google identity token, fetched
 # from the metadata server inside that request's own pipe: it is never printed, never written to a

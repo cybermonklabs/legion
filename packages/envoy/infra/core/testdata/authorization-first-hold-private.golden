@@ -51,6 +51,7 @@ accounts {
       {"accounts": ["CLIENTS"], "service": "$KV.envoy_private_projects.>"}
       {"accounts": ["CLIENTS"], "service": "$KV.envoy_session_consumers.>"}
       {"accounts": ["CLIENTS"], "service": "$KV.envoy_consumer_repairs.>"}
+      {"accounts": ["BROKER_WAKE"], "service": "notifications.envoy.brokerwake.*"}
       {"accounts": ["FANOUT"], "service": "notifications.envoy.mailbox.session.>"}
       {"accounts": ["FANOUT"], "service": "notifications.envoy.mailbox.fence.>"}
       {"accounts": ["FANOUT"], "service": "notifications.envoy.fanout.>"}
@@ -222,6 +223,12 @@ accounts {
       {"service": {"account": "JETSTREAM", "subject": "$O.envoy_intake_bodies.M.>"}}
     ]
   }
+  # The broker's wake publisher alone, so no other identity can publish its wake lane. It has no JetStream and imports only that lane.
+  BROKER_WAKE {
+    imports: [
+      {"service": {"account": "JETSTREAM", "subject": "notifications.envoy.brokerwake.*"}}
+    ]
+  }
 }
 authorization {
   auth_callout {
@@ -230,6 +237,7 @@ authorization {
     auth_users: ["UD5BKU3BU7COAOUCXHGXWOSLNVLL4TEXCWPJHDUQE4C47ZNOYFOZVKUN"]
     xkey: "XBVCTZK3PV5Y7TBIVYTDZBP3O2YGHUUL7MMENN4DTZIREJCPGLTAF6EL"
   }
+  timeout: 2
 }
 # a replica of the auth service that answers nothing is dropped from the callout's queue group within 80 s
 ping_interval: "20s"

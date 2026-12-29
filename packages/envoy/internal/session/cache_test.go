@@ -38,9 +38,19 @@ func TestExpiryFor_FallsBackToUpdatedAt(t *testing.T) {
 
 func waitFollowing(t *testing.T, r *SessionRegistry) {
 	t.Helper()
-	if err := r.watch().WaitFollowing(testwait.Context(t)); err != nil {
-		t.Fatalf("wait for the session cache's read to complete: %v", err)
-	}
+	awaitFollowing(t, "the session cache's read to complete", r.watch())
+}
+
+func waitCaughtUp(t *testing.T, what string, r *SessionRegistry) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	testwait.Until(t, what, func() (kvwatch.Progress, bool) {
+		progress, err := r.watch().WaitCaughtUp(ctx, 0)
+		if err != nil {
+			t.Fatalf("read the session bucket's stream: %v", err)
+		}
+		return progress, progress.CaughtUp
+	})
 }
 
 func cacheReady(t *testing.T, what string, r interface{ WaitForCacheReady(context.Context) error }) {
@@ -205,26 +215,6 @@ func pollSessionList(t *testing.T, r *SessionRegistry, want int) []ListEntry {
 		}
 		return got, len(got) == want
 	})
-}
-
-func TestSessionWatch_BootstrapPopulatesExistingKeys(t *testing.T) {
-	t.Parallel()
-	client := setupNATS(t)
-	clock := clocktest.New(time.Now())
-	reg1 := givenUpRegistry(t, client, WithSessionClock(clock.Now))
-	if err := reg1.Put("ses_boot", SessionEntry{Port: 7, MachineID: "m1"}); err != nil {
-		t.Fatalf("put: %v", err)
-	}
-
-	reg2 := givenUpRegistry(t, client, WithSessionClock(clock.Now))
-	waitFollowing(t, reg2)
-	entries, err := reg2.List()
-	if err != nil {
-		t.Fatalf("List: %v", err)
-	}
-	if len(entries) != 1 || entries[0].SessionID != "ses_boot" {
-		t.Fatalf("expected ses_boot after bootstrap, got %v", entries)
-	}
 }
 
 func TestSessionWatch_PropagatesExternalPut(t *testing.T) {

@@ -78,7 +78,7 @@ const issue: IssueDetails = {
   primary_artifact_id: "artifact-1",
   verification_artifact_id: "",
   project: "CORE",
-  referenced_by_count: 0,
+  referenced_by_count: null,
   route: null,
   repo: null,
   resolved_repo: null,
@@ -555,7 +555,7 @@ test("IssuePage restores the previous priority after a failed save", async () =>
       save.reject(new Error("offline"));
     });
     await screen.findByRole("alert");
-    expect(priority).toHaveAccessibleName("Priority of CORE-1 Priority");
+    expect(priority).toHaveAccessibleName("Priority of CORE-1 No priority");
     expect(priority).not.toHaveAttribute("aria-disabled");
     expect((priority as HTMLButtonElement).disabled).toBe(false);
   } finally {

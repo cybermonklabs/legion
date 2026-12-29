@@ -164,6 +164,7 @@
       "labels.e2e.ts": 5.31,
       "layout.e2e.ts": 3.43,
       "legion.e2e.ts": 2.45,
+      "links.e2e.ts": 4.47,
       "list-tab.e2e.ts": 2.41,
       "live-socket.e2e.ts": 5.04,
       "live.e2e.ts": 2.4,
@@ -282,6 +283,7 @@
       "keyboard-session-pickers.e2e.ts": 4.48,
       "keyed-send.e2e.ts": 5.63,
       "keyed-writes.e2e.ts": 7.54,
+      "links.e2e.ts": 6.44,
       "live-socket.e2e.ts": 5.99,
       "markdown-table-width.e2e.ts": 18.65,
       "mermaid.e2e.ts": 5.83,
@@ -362,6 +364,7 @@
       "issues-table.e2e.ts": 5.71,
       "keyed-send.e2e.ts": 6.55,
       "labels.e2e.ts": 3.34,
+      "links.e2e.ts": 3.05,
       "live-socket.e2e.ts": 6.39,
       "live.e2e.ts": 1.77,
       "machines.e2e.ts": 1.83,
@@ -1134,7 +1137,7 @@
         "a question handed on names who handed it on and when, and whose turn it is": 2.59,
         "an approval request's chevron opens Ask back, Hand this question to and Define; r does nothing, n opens New message, and d defines": 3.59,
         "b sends the box as a comment at once, and the action's own send takes either modified Enter": 3.47,
-        "in the Inbox 1 to 8 pick each option of a question with eight, and 9 picks none": 3.07,
+        "in the Inbox 1 to 8 pick each option of a question with eight, and 9 picks Other": 3.07,
         "inside the answer box the card's keys type text": 2.31,
         "on an issue page 2 picks the card's second option with the card in hand, and sets the priority without it": 3.27,
         "on the conversation the card's one split button holds every action, and its keys act": 6.48,
@@ -1145,7 +1148,7 @@
         "on the reading pane the card's one split button holds every action, and its keys act": 7.14,
         "on the reply thread the card's one split button holds every action, and its keys act": 7.12,
         "on the thread record the card's one split button holds every action, and its keys act": 6.86,
-        "the chevron beside the asking agent's name opens the Reaches list, whose Unfollow and Unsubscribe take a session off": 3.23,
+        "the chevron beside the asking agent's name opens the Reaches list, whose Unfollow takes a session off and whose Unsubscribe marks one": 3.23,
         "the shortcut help lists the card's keys under one heading, and the command bar lists them for the card in hand": 4.63,
         "with a definition open, Escape closes the definition, then goes back to the row": 2.58,
         "with the card in hand on the conversation, Enter puts the cursor in the answer box": 2.95,
@@ -1619,7 +1622,7 @@
       },
       "followers.e2e.ts": {
         "the ask card lists every session that wrote to the ask and a human can unfollow one": 2.79,
-        "the ask card lists the issue's subscribers and removing one cuts the issue subscription": 2.24
+        "the ask card lists the issue's subscribers and marks one whose unsubscribe is requested": 2.24
       },
       "foot-sweep.e2e.ts": {
         "a float over a sticky column leaves body without end room and the Navigation on the screen, and a box that scrolls only sideways keeps its height under a float @foot": 6.76,
@@ -2146,7 +2149,7 @@
         "t v at 390 px with the history's log read leaves its heading at the top of Details' view when a row above it shrinks as the key lands": 3.18,
         "t v from a load with Details shut opens Details with the history's heading at the top of its view": 4.72,
         "the Legion block and the history follow a change with no reload": 24.82,
-        "the People section counts the subscribed agents and unsubscribes one after Confirm": 2.38,
+        "the People section counts the subscribed agents and requests the unsubscribe of one after Confirm": 2.38,
         "the address of a long agents' turn lands on its head": 2.42,
         "the address of a short reply under a long agents' turn keeps the reply in Details' view, the turn above it drawn whole": 6.17,
         "the conversation is the outline and the history is in the panel": 13.81,
@@ -2169,7 +2172,6 @@
         "the history reads the bodies of the entries near the view and keeps the reader in place @phone": 24.25,
         "the history says a task of the plan has no run yet in place of its runs, and draws a plan none of whose steps ran rather than None": 4.09,
         "the history says when the runs fail to read, with a Retry": 11.89,
-        "the new page's margin draws Referenced by as a button for a nonzero count and as text for zero @phone": 5.45,
         "the panel lists an issue's people and its Legion agents, running or not": 3.83,
         "the panel lists the issue's Legion agents while the Envoy listener is unreachable": 2.59,
         "what references the focused row names a code block that quotes it by the first line of its code, as code": 3.53,
@@ -2284,7 +2286,7 @@
       "issue.e2e.ts": {
         "Details stays as the reader left it, open or closed, from one issue to the next": 4.54,
         "Enter in the title's editor, and a click outside it, close it and leave the next key to the page @firefox @webkit": 2.79,
-        "a human can unsubscribe an agent from an issue and the session is told": 3.08,
+        "a human can request an agent's unsubscribe from an issue and the session is told": 3.08,
         "a quote-anchored ask identifies its document in the margin and Conversation": 2.72,
         "a subscriber no longer live shows its last heartbeat, not its subscription's last write": 2.31,
         "an answered ask remains in the issue conversation": 2.91,
@@ -2501,6 +2503,24 @@
       "legion.e2e.ts": {
         "the Settings page names a project's Legion daemon @legion": 2.91,
         "the Settings page refuses a state URL that is not a daemon's, and its Remove stops the reading @legion": 2
+      },
+      "links.e2e.ts": {
+        "k-link-click: a comment's Plan and Conversation links use their own routes in both tabs @firefox": 2,
+        "k-link-click: a pinned new tab has no opener and loads its version after a later same-tab choice @firefox": 1.07,
+        "k-link-click: a same-site web title opens its reference preview and keeps the exact page address @firefox": 1.42,
+        "k-link-click: in a folded comment on the Conversation tab and in the spec's margin, a click on its web link opens a new page, a click on its dispatch:// link or its key's title moves the page to the other issue, and a Ctrl+click and a middle click on its key's title open it in a new page, the comment staying folded and the pressed link in the page @firefox": 28.42,
+        "k-link-click: in a folded comment on the Conversation tab and in the spec's margin, a press on a link leaves the comment folded and the link in the page, and a Ctrl+click and a middle click open its dispatch:// link in a new page @firefox": 13.59,
+        "k-link-click: in the comment, a plain click opens each link @firefox": 1.78,
+        "k-link-click: in the past version, a plain click opens each link @firefox": 2.12,
+        "k-link-click: in the plan the reader edits and in its past version, a plain click on a task's serves link moves the page to the spec with no new load of the application @firefox": 1.55,
+        "k-link-click: in the reading pane, a plain click opens each link @firefox": 2.39,
+        "k-link-click: in the spec the reader edits and in a project document, a plain click on a link opens it after a Ctrl+click on that link opened it in a new tab @firefox": 2.63,
+        "k-link-click: in the spec the reader edits and in a project document, one plain click on a link inside text the reader selected opens it @firefox": 1.84,
+        "k-link-click: in the spec the reader edits, a plain click opens each link, a pointer over one shows no Open link card, and Ctrl and a middle click open a new tab @firefox": 5.32,
+        "k-link-keys: an existing editor gives its bare key a Tab stop when it becomes read-only @firefox": 1.32,
+        "k-link-keys: in the past version, Tab reaches each link, the key's title included, and Enter opens it @firefox": 1.75,
+        "k-link-keys: in the reading pane, Tab reaches each link, the key's title included, and Enter opens it @firefox": 2.07,
+        "k-link-keys: in the spec the reader edits, Alt+Enter with the caret in a link or beside a key's title opens it and changes no text @firefox": 2.19
       },
       "list-tab.e2e.ts": {
         "Shift+Tab keeps later siblings under the outdented item: first nested bullet": 2.36,
@@ -3567,6 +3587,24 @@
         "a write whose key has expired stops and offers a new write @webkit @firefox": 5.09,
         "the issue header's pin pressed during an outage survives a reload and lands once the network is back @webkit @firefox": 4.38
       },
+      "links.e2e.ts": {
+        "k-link-click: a comment's Plan and Conversation links use their own routes in both tabs @firefox": 3.39,
+        "k-link-click: a pinned new tab has no opener and loads its version after a later same-tab choice @firefox": 1.83,
+        "k-link-click: a same-site web title opens its reference preview and keeps the exact page address @firefox": 2.58,
+        "k-link-click: in a folded comment on the Conversation tab and in the spec's margin, a click on its web link opens a new page, a click on its dispatch:// link or its key's title moves the page to the other issue, and a Ctrl+click and a middle click on its key's title open it in a new page, the comment staying folded and the pressed link in the page @firefox": 36.34,
+        "k-link-click: in a folded comment on the Conversation tab and in the spec's margin, a press on a link leaves the comment folded and the link in the page, and a Ctrl+click and a middle click open its dispatch:// link in a new page @firefox": 15.51,
+        "k-link-click: in the comment, a plain click opens each link @firefox": 3.01,
+        "k-link-click: in the past version, a plain click opens each link @firefox": 3.78,
+        "k-link-click: in the plan the reader edits and in its past version, a plain click on a task's serves link moves the page to the spec with no new load of the application @firefox": 2.85,
+        "k-link-click: in the reading pane, a plain click opens each link @firefox": 3.49,
+        "k-link-click: in the spec the reader edits and in a project document, a plain click on a link opens it after a Ctrl+click on that link opened it in a new tab @firefox": 4.96,
+        "k-link-click: in the spec the reader edits and in a project document, one plain click on a link inside text the reader selected opens it @firefox": 3.06,
+        "k-link-click: in the spec the reader edits, a plain click opens each link, a pointer over one shows no Open link card, and Ctrl and a middle click open a new tab @firefox": 9.39,
+        "k-link-keys: an existing editor gives its bare key a Tab stop when it becomes read-only @firefox": 2.36,
+        "k-link-keys: in the past version, Tab reaches each link, the key's title included, and Enter opens it @firefox": 3.25,
+        "k-link-keys: in the reading pane, Tab reaches each link, the key's title included, and Enter opens it @firefox": 3.81,
+        "k-link-keys: in the spec the reader edits, Alt+Enter with the caret in a link or beside a key's title opens it and changes no text @firefox": 3.46
+      },
       "live-socket.e2e.ts": {
         "a rotation loses no event and makes no extra read of the issue @phone @firefox": 7.99,
         "a tab holds one live socket for every live view @webkit @firefox": 3.98
@@ -3956,8 +3994,7 @@
         "on a phone, a reply sent from a turn of the daemon's thread in the history reopens Details on the history and lands on the reply, focused @phone @phone-only": 3.5,
         "the history draws each run of each task as its record holds it, whole at every width @phone": 4.4,
         "the history is the one timeline: each run holds the handoff it reported @phone": 8.05,
-        "the history reads the bodies of the entries near the view and keeps the reader in place @phone": 25.85,
-        "the new page's margin draws Referenced by as a button for a nonzero count and as text for zero @phone": 4.33
+        "the history reads the bodies of the entries near the view and keeps the reader in place @phone": 25.85
       },
       "issue-page-n-header.e2e.ts": {
         "the header fits its labels within 50 ms of a load @phone": 63.86,
@@ -4024,6 +4061,9 @@
       },
       "labels.e2e.ts": {
         "the label controls keep touch-sized targets and the filtered list fits the screen @phone @phone-only": 3.34
+      },
+      "links.e2e.ts": {
+        "k-link-click: on a phone, a tap on a dispatch:// link in the spec the reader edits and in a past version moves the page to the other issue with no new load of the application @phone-only": 3.05
       },
       "live-socket.e2e.ts": {
         "a rotation loses no event and makes no extra read of the issue @phone @firefox": 6.39

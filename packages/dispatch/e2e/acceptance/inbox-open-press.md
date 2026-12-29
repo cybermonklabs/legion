@@ -58,8 +58,8 @@ The modes:
   Its percentiles hold the profiler's and the trace's own work, so the report prints them as not gating; its other gates decide as in a gate run.
 
 - `production` runs the expert-path reader with `--inbox-repair "$INBOX_REPAIR"` and the arguments
-  after `--`, as `packages/dispatch/README.md` ("Expert-path timing report") runs it and describes
-  the repair manifest, keeps its record in `$OUT/production.md`, and prints its two cohort verdict
+  after `--`, as "Judge repaired Inbox opens with the expert-path reader" below runs it and
+  describes the repair manifest, keeps its record in `$OUT/production.md`, and prints its two cohort verdict
   lines (`Inbox open configured verdict:`, `Inbox open all verdict:`), its
   `Inbox open speed condition:` line and its Inbox open rows.
   It exits 0 when the speed condition is `pass.`, 1 when it is `miss.`, 3 when it is `unknown.` or
@@ -67,7 +67,7 @@ The modes:
 
 `SEED=small` writes small owners for a loop run.
 `RUNNER_CLASS` and `RUNNER_IMAGE` only name the runner in the report's head.
-`PG_DIAG=1` keeps, in `$OUT/postgres`, the stack's Postgres log with its lock waits past 50 ms, its statements of 100 ms or more, its autovacuums and its checkpoints, and a sample of its activity every 20 ms (`DISPATCH_E2E_PG_DIAG`, `e2e/README.md`), for a passing run too; no gate reads them.
+`PG_DIAG=1` keeps, in `$OUT/postgres`, the stack's Postgres log with its lock waits past 50 ms, its statements of 100 ms or more, its autovacuums and its checkpoints, and a sample of its activity every 20 ms (`DISPATCH_E2E_PG_DIAG`, "The Postgres diagnostics a press run keeps" below), for a passing run too; no gate reads them.
 `PROBE=insertion`, allowed in `gate` and `profile`, runs the insertion probe, which adds no profiler or trace: from before the first paint it tags, at insertion and inside the result, each element that `web/src/lib/inbox-open-end.ts`'s `INBOX_OPEN_HOLDER_KINDS` names for the run's build and that carries no `elementtiming`, with identifiers of its own, and records the insertions, the paints, the in-view demanded set at each mark with that mark's moment and, on the candidate, at its arming and in each frame in which that set changed, and what the page's layout moved into view (`watchMoves`, `e2e/inbox-open-press-record.ts`): for each element of the result painted out of view, its entering records, each kept only where the element showed as the record found it, and the time of every animation frame from the first such paint on.
 Every run, the candidate gates included, also keeps the read-only record of each press's result (`LAYOUT_MOVE_SCRIPT`), which writes nothing to the page: its element paints, the insertions of their elements and the same entering records and frame times.
 The build is the one `TIMING_SIDE` names (`candidate` or `base`), which `timing-job-launch.sh` exports, and the spec refuses a probe run without it; the eligibility control runs on the candidate side.
@@ -813,3 +813,240 @@ TIMING_KUBECONFIG=<manager kubeconfig> \
   (cd packages/dispatch && bun e2e/acceptance/timing-record-check.ts \
     --head <head> <dir>/out/press/run.json)
 ```
+
+## The open's timing record, the report formats and the production judgement
+
+`main`'s #15881 cut `packages/dispatch/README.md` and `e2e/README.md` to how to build, test and
+deploy. What follows is this change's own description of the code it ships, kept here beside the
+drivers that run it rather than in those files.
+
+### What a mark carries when no native paint ended the open
+
+An Inbox open's frame estimate also carries `missed_paint`, the page's record of why no native paint ended the open, in two cases.
+Where the page measured `element_timing: "supported"`, its native wait ran and ended at the estimate, as it does where the wait's decision step failed, where the open stopped being current during the wait (another row pressed, the tab hidden, a navigation), where the page gave its read up, and where the page stopped its watch with the result drawn.
+Where the result was drawing again when the open stopped being current, the record names the hold still holding, and its lower bound is the moment the watch ended the open, under that hold, as for any hold still holding at the mark: leaving while the result draws never bounds the open below staying.
+An open that ended because it was no longer current carries `left`, the reader having left it: `holding: true` where a hold still held then, so its lower bound is the moment the watch ended it, at or after the leaving, and `holding: false` where the result was complete but for its native paint.
+An open the page ended while it was still current, its read given up among them, carries no `left`; the page makes no judgement of the 200 ms target there.
+A selection that moves with no press, such as a filter that takes the selected row away or an answered row whose id changes, stops the open's watch while the open is still current, so its record carries no `left` and it stays in the population as any other missing observation does: never left out, though its reader left it.
+An estimate the page would take at the 15 s bound or after it ends the open over its bound instead.
+Where support is `unknown`, no native wait ran, and the record still names the open's lower bound.
+It names the commit that armed the result watch (`commit_ms`), the completion check the watch's last pass stopped at (`incomplete`: `pending_markdown`, `picture_loading`, `body_without_target`, `no_body`, `later_shown`, `names_pending`, `target_unpainted` or `nothing_in_view`, a pass that got past every hold with no element demanded in view) and that pass's time (`checked_ms`), and the visible timed targets the pass found (`targets`), with the identifiers of those that had no accepted paint (`unpainted`).
+`moved_unpainted` names those of them that Chromium painted out of view and the page's own layout then moved into view in a frame that painted no entry of the open, so no paint of that frame can time it.
+A picture that has not finished loading and whose box lies in view stops the pass at `picture_loading`, as pending Markdown does, whatever its size: Chromium makes no entry for an image until it has loaded, and a picture nothing sizes lays out 0 × 0 until then, so no frame estimate is taken while one loads; a loading picture whose box lies outside the view holds nothing.
+Markdown still formatting holds the same way, at `pending_markdown`, where its box is placed in view: a body, or a part of one such as an option's label, that waits for its engine stands empty at no size until it is drawn, and no frame estimate is taken meanwhile.
+`names_pending` is a result with a session's byline in view whose session the agent registry has not yet settled (`data-inbox-open-naming`): its bodies' paints are kept, none of them completes the open until that session settles, and no frame estimate is taken while the byline holds (an estimate taken before it began to hold stands).
+A byline out of view, or in a folded reply, holds nothing.
+Where settling changes what a byline in view draws, its name or its state mark, the byline draws its name as a new element, whose paint the open's end counts; no body is drawn again.
+An answer always turns the state mark from the dashed unknown to a known state, so a session the registry answers for always repaints its byline in view; a failed read leaves both as drawn until a later read answers.
+`entries` lists each element entry the page's observer received from the press: its identifier after the open's own prefix (`id`), its `renderTime` from the press (`render_ms`), the first check of the result watch it failed or `accepted` (`check`), and `before_watch` where it arrived before the watch armed. `checks` counts every entry by its check.
+`changes` lists the open's timed targets the watch saw put in or taken out of the page, or gain or lose their identifier, and `layout_changes` counts the page changes the watch counted.
+`lower_bound` names the time from the press to the release of the last hold that kept the result from being complete (`ms`), that hold (`hold`, one of the completion checks above; a pass that stops at a missing body while a stand-in or an unsettled byline is in view holds at that stand-in's `later_shown` or that byline's `names_pending`), and whether it kept that part of the view from being shown (`kept_view: true`) or only delayed the mark (`kept_view: false`).
+`reader_scroll` names the time (`at_ms`) of the reader's latest scroll of a scroller around an element in view that Chromium had painted out of view, made after that paint and before completion: a scroll that follows their wheel, touch, scroll key or scrollbar, or any scroll of the reading column the page did not write, such as find-in-page, a link to a block, an assistive tool or another script.
+The page's own scrolls of the column, the browser's clamp of a column whose content got shorter and its scroll anchoring are the page's, never the reader's.
+The page tells anchoring apart by what the column shows: anchoring moves the column by as far as what it showed moved down its content, so that stands where it stood in the view.
+`ambiguous_scroll` names, in place of `reader_scroll`, the latest such scroll of the column that the page did not write and could not tell from anchoring (`at_ms`), and the limit it hit (`limit`): `mixed_frame`, where what the column showed moved down its content by another distance than the column scrolled; `text_anchor`, where the deepest box it showed that is still in the page changed height with its top still, so the browser may have anchored to text inside it or to a box put in it in place of one that left; `first_scroll`, where the page held nothing the column showed before the scroll and no reader's input came before it.
+`reader_resize` names the time of the reader's latest resize of the window (`at_ms`) made after Chromium painted an element in view out of view and before completion.
+Chromium makes no later entry for such an element, so an act after that paint is why the open has no measured time, and an act before it cannot have brought the element into view.
+Where no act of a kind came after that paint, its field names the latest one before it instead, marked `before_paint: true`: that act explains nothing, and a field without `before_paint` names an act after the paint.
+Times are ms from the press. Each list keeps at most 20 items, and its `_more` field counts the rest.
+A native mark, a bound mark and an estimate whose support is `unsupported` carry none.
+`web/src/lib/timing-contract.ts` (`InboxOpenMissedPaint`) names each check.
+
+Chromium makes no new entry for an element it painted out of view that the page's own layout then moves into view, so the end rule credits such an element with the frame that moved it: the presentation of an entry of the open painted in that frame, placed by the element's first entering-view record after that paint and the animation frame that held it, and never for a move a reader's scroll or resize could have made.
+A native mark whose end took such a credit carries `moved_into_view`: for each credited element, its identifier (`id`), when it entered the view (`entered_ms`), and the entry painted in that frame whose presentation the open took (`paint_id`, `render_ms`), at most 20 items, with `moved_into_view_more` counting the rest (`InboxOpenMovedIntoView`).
+
+### The mark's request fields
+
+The mark's request fields depend on how the run ends:
+
+1. An Inbox open whose read answers on its first attempt names that request's `request_id`,
+   `request_route` and `request_ms`. A decision question, whose facts come in its row, times its
+   block's readiness read (`GET /api/v2/artifacts/{id}/blocks/{block_id}/readiness`): its mark
+   names that read where its early form is drawn from the answer, and at the bound names it as
+   case 3 names a read, with `request_pending: true` while it is still out.
+2. An Inbox open whose read fails and whose retry answers and draws the result names the
+   answering attempt's `request_id`, `request_route` and `request_ms`, and `request_attempts`, the
+   number of attempts the read took. Its whole step runs from the original press; its browser
+   request and any server part are those of the attempt that answered.
+3. An Inbox open whose result still waits at the bound for its thread's own read, while that read
+   is out, sends its mark at the bound with `request_pending: true` and that read's
+   `request_route`. Its own read is the ask, the comment thread, the issue-message conversation
+   or the session's messages the open reads. That read can be one that was already out before the
+   press, or the refetch of a list the cache held without the thread's root. Only a read the
+   result still needs can be pending: a refetch made after the result had its data is not that
+   read, even while it is still out at the bound. A document read the result also waits on is
+   never named.
+4. A measured Inbox open served by the cache or an untimed read names no request field. Untimed
+   reads include one already out before the press and a refetch of a cached list. A read of the
+   thread that a document's view sent in the page's read of several records
+   (`GET /api/v1/reference-reads`), with no answer yet, never serves the open: the press takes it
+   back and sends the open's own read, timed. A measured open whose own read's first attempt
+   answered with no timing ID also names no request field. It never names another read's timing ID.
+5. An open that has not sent its mark stops without one when its query finally fails. This
+   applies to a cached-list refetch, whether the thread's root is missing or the result already
+   has its data. An open whose page is hidden or left before its result draws and before its
+   bound sends no mark. An open whose watch already took its frame estimate ends at that estimate
+   instead, with its `missed_paint`.
+6. A named write (an answer, a comment or a live-view Send) whose attempt fails and whose keyed
+   retry succeeds and draws is one press. Its mark names the answering attempt's request fields
+
+### The report formats
+
+Current reports use `Timing report format: 7.` and include `Server GET /api/v1/comments/{id}`
+and `Server GET /api/v1/issues/{key}/messages/{id}` for Inbox opens.
+The checker still accepts formats 3–5 without either row and format 6 without the issue-message row.
+The Inbox open's R1 production record uses `Timing report format: 8.`, which also times
+`Server GET /api/v2/artifacts/{id}/blocks/{block_id}/readiness`.
+
+### Judge repaired Inbox opens with the expert-path reader
+
+`--inbox-repair FILE` opts into the Inbox-open production measure.
+Without it, the reader keeps the existing deployment-asset selection, join rules and day anchor.
+This mode reads RUM and request logs alone.
+Omit `--dispatch-url` and `--tq`; the reader refuses them and ignores an inherited `DISPATCH_URL`.
+It starts no browser, reads no private bodies, sends nothing to RUM intake and writes nothing to production.
+Its Datadog POST is the read-only events-search API.
+Keep source-query and verdict evidence in the full Markdown record.
+
+```bash
+bun packages/dispatch/scripts/expert-path/expert-path-timing.ts \
+  --rum --inbox-repair ./inbox-repair.json --merge "$REPAIR_SHA" \
+  --deployments ./deployments.json --to "$LAST_COMPLETED_UTC_MIDNIGHT" \
+  --rum-site "$DISPATCH_RUM_SITE" --rum-application "$DISPATCH_RUM_APPLICATION_ID" \
+  --rum-environment "$DISPATCH_RUM_ENV" \
+  --login "$EXPERT_LOGIN" --issue-a "$ISSUE_A" --issue-b "$ISSUE_B" \
+  --log-file ./dispatch-requests.jsonl
+```
+
+The repair manifest fixes the repair commit and the first instant it served throughout.
+`since` is read from the serving metadata linked by `proof`, not from a later unrelated deployment.
+The window starts at the next UTC midnight, or at `since` when it is midnight.
+The deployment file must cover that fixed window without a gap.
+The reader checks the serving builds' repair ancestry separately from client provenance.
+The window grows one completed day at a time until both cohorts hold 20 judged events, at most seven days.
+An unrelated roll cannot reset this anchor.
+Only a deployed repair of this press, linked to a cause in the preceding failed or unknown record, can start a new window.
+Keep all preceding windows and their original verdicts in `previous` and retain their original records.
+
+```json
+{
+  "commit": "<40-digit repair commit>",
+  "since": "2026-01-01T15:00:00Z",
+  "proof": "https://release.example.test/repair-serving-metadata",
+  "cause": {
+    "record": "https://records.example.test/preceding-failed-or-unknown-record",
+    "cause": "The selected content had no native paint observation",
+    "evidence": "https://profiles.example.test/repair-cause"
+  },
+  "assets": [
+    {
+      "browser": "/assets/index-Example.js",
+      "commit": "<40-digit client build commit>",
+      "buildRecord": "./independent-build-record.json",
+      "buildRecordSha256": "<64-digit SHA-256 of that record's bytes>",
+      "buildEvidence": "https://ci.example.test/immutable-build-artifact"
+    }
+  ],
+  "previous": [],
+  "bounds": [],
+  "external": []
+}
+```
+
+An independent build artifact has this shape:
+`{"commit":"<40-digit client build commit>","assets":[{"path":"/assets/index-Example.js","sha256":"<64-digit asset SHA-256>"}]}`.
+Read that artifact from the build system's immutable output, not from an assertion written for this measurement.
+`buildRecord` is relative to the repair manifest.
+The reader compares the build record's byte digest and build commit with the manifest, requires exactly one matching asset path and a 64-digit lowercase hexadecimal asset `sha256`, then checks the build commit's ancestry against the repair.
+It does not read or hash the asset's bytes.
+The independent artifact and its evidence link establish the asset-to-build association; Git establishes ancestry, not that association.
+Neither a `--release-proof` URL nor the current entry chunk proves client provenance.
+Missing, inconsistent or unknown provenance stays unknown evidence.
+
+The RUM query includes every Inbox-open asset in the fixed window.
+Every proven repaired asset is pooled from its original readings, including a tab loaded before an unrelated server roll and an asset absent from the current deployment entries.
+Known pre-repair opens have diagnostic counts only.
+Each qualifying client asset has its own cohort counts, median, p90 and maximum, with no figure below 20 judged events.
+Other steps keep the selected deployment assets and their existing rules.
+
+Native element paints and actual bound runs supply judged times.
+A native end whose page credited an element its layout moved into view (`moved_into_view`) is a native time like any other; each cohort's `credited ends` line gives how many of its native ends took such a credit, so a credited end is never hidden among direct ones, and a mark whose credit record is out of its shape has unusable timing, never a direct end.
+Bounds rank above native durations, never as a measured 15,000 ms paint.
+Frame-bound opens have unknown result times.
+A mark sent after the 15 s bound by a watch that waited for the native paint keeps an end that came before the bound: its `duration_ms` below 15,000 ms counts as it would in a mark sent before the bound.
+Only `element_timing: "unsupported"` establishes an unsupported-browser estimate.
+For frame-bound opens, supported, absent, invalid and unknown support records classify a missing observation instead.
+The report counts these classes separately using the mark's page-measured support and RUM's available browser/version fields.
+Those browser/version fields describe Dispatch's forwarding client, not the person's browser.
+They cannot identify the person's platform or establish browser shares, even when present.
+Support is measured on the page independently of entry success; absent or invalid support remains unknown and does not invalidate an otherwise valid native time.
+An estimate or browser measurement limitation is never an external latency cause.
+`request_start_ms` and `estimate_ms` have separate diagnostic rows and decide nothing.
+A missing observation keeps its mark's `missed_paint` in the record's event evidence and gives one `Inbox missing observation` line, and a record out of its shape is left out.
+So is a record whose `lower_bound` breaks the page's rule: its `kept_view` is not the one its hold has (`KEPT_VIEW` in `web/src/lib/timing-contract.ts`), or its `ms` lies before the press or after the mark's `press_to_mark_ms`.
+Only its lower bound and its `left` decide anything, whatever the page measured of its support, `unknown` included: a missing observation whose `lower_bound` has `kept_view: true` and `ms` over 200 counts above the 200 ms target in the p90 verdict alone, never as a measured time, and stays out of the judged count.
+A valid `unsupported` estimate carries no `missed_paint` and stays unknown time.
+A lower bound of 200 ms or less, or one whose hold only delayed the mark, leaves the open's time unknown.
+The exception is an open whose reader left it while a hold still held (`left.holding: true`), with a lower bound of 200 ms or less: they waited no longer than the target for a result not yet complete, which is evidence neither way, so it is no open of the population.
+It counts in no p90 and in no cohort total, judged or eligible count, though its rows in the Server GET, frame-estimate and coverage counts stay; each cohort's `opens left before the target` line gives how many there are, and its own line says so.
+Every other left open is judged as any missing observation is: above the target where its lower bound kept the view past 200 ms, and of unknown time otherwise.
+A `missed_paint` with no `left`, from a page before the field, is judged as it was before.
+An open of uncertain provenance whose lower bound passes 200 ms counts above the target in the miss-favouring p90 alone, and a known pre-repair open's bound decides nothing; its line says which.
+An open that carries `reader_scroll`, `reader_resize` or `ambiguous_scroll` stays counted with unknown time and is never dropped for that act, so a verdict such opens could change is unknown.
+Each cohort's `lower bounds and view changes` line gives the number of missing observations counted by their lower bound and the shares of the cohort's eligible opens that carry `reader_scroll`, `reader_resize` and `ambiguous_scroll` without `before_paint`, an act made before the out-of-view paint being no cause; the verdict line's `bound` counts only runs over the 15 s bound.
+`--check-record` refuses an event whose `support` contradicts its observation: an `unsupported` observation needs `unsupported` support, and a missing observation cannot have it.
+It also refuses a `missed_paint` that is not whole or stands on another observation than a missing one, and a `moved_into_view` that is not whole or stands on another than a native end.
+It reads a format 8 record without the `lower bounds and view changes` lines, without the `credited ends` lines where none of its ends is credited, and without the `opens left before the target` lines where none of its opens is left out.
+An element-sourced mark supplies no draw-estimate width.
+
+A valid repaired whole-press timing survives a missing, ambiguous or mismatched server join.
+Only a successful exact join supplies a handler sample.
+Unusable own timing remains unknown-time evidence, never a favourable exclusion.
+The report assesses uncertain eligibility, provenance and result time together, counting an event once.
+It compares nearest-rank p90 under pass-favouring and miss-favouring assignments.
+Required unknown times are placed fastest or slowest.
+Uncertain-membership events join or leave those assignments according to which side of 200 ms favours that outcome.
+These assignments bound the pass/fail answer, not necessarily the numerical p90 extrema.
+Different answers leave the verdict unknown.
+Fewer than 20 judged events or no native draw leaves it pending.
+The report never averages row percentiles.
+
+`bounds` entries name an exact RUM `event`, a `classification` of `late-content`, `missing-observation` or `unknown`, and an HTTPS `evidence` link.
+Exact proof that content was visible before the bound adds `visibleBeforeBound: true` and `visibleAtMs`, the evidenced elapsed time below 15,000 ms.
+That observation failure has unknown time instead of a bound ranking.
+A timeout, unsupported browser or unevidenced assertion never supplies that exception.
+An unexplained current bound, or an owner-list comment read that a mark's `request_route` names, joined to its log line or not, leaves the speed condition pending.
+
+Each `previous` entry retains `repair`, UTC `from` and `to`, `verdict` (`miss`, `unknown` or `pending`), and its HTTPS `record` link.
+Each `external` entry names one `cohort` (`configured` or `all`), `kind: "external-latency"`, `cause`, `owner`, an HTTPS latency `evidence` link, `whyUnchangeable`, and HTTPS `unchangeableEvidence`.
+Only that cohort's decided numeric miss can use this alternative.
+The report still says the cohort missed 200 ms.
+Unknown timing, measurement limitations and changeable work do not qualify.
+An evidence link is a source to review, not automated proof that the described cause is external.
+
+The reader prints these exact standalone prefixes:
+`Inbox open configured verdict:`, `Inbox open all verdict:`, `Inbox open configured lower bounds and view changes:`, `Inbox open all lower bounds and view changes:`, `Inbox open configured credited ends:`, `Inbox open all credited ends:` and `Inbox open speed condition:`.
+The speed line is exactly `Inbox open speed condition: pass.`, `Inbox open speed condition: miss.`, `Inbox open speed condition: unknown.` or `Inbox open speed condition: pending.`.
+The reader exits 0 after generating a valid report even for a miss or an unknown result; invalid input or a failed read exits 2.
+An acceptance wrapper must distinguish report generation from a speed pass: pass maps to 0, miss to 1, unknown or pending to 3, and reader failure to 2.
+Format 8 retains event-level verdict evidence so `--check-record` recomputes joint uncertainty and refuses a contradictory verdict, lower-bound count, or reader-scroll, reader-resize or ambiguous-scroll share, a dropped judged press or an invented server split.
+Formats 3, 4 and 5 retain their original five Inbox server parts, so published records keep their own contracts.
+
+### The Postgres diagnostics a press run keeps
+
+`DISPATCH_E2E_PG_DIAG`, a directory, makes the binaries provider start each
+stack's Postgres with what a run needs to say why a statement was slow: each
+statement of 100 ms or more, each lock wait past 50 ms (`log_lock_waits` at
+`deadlock_timeout=50ms`), every autovacuum and autoanalyze with its I/O time,
+and every checkpoint, stamped in UTC. Each stack's server writes that log into
+the directory as `postgres-<i>.log` rather than under the run's own directory,
+and a psql named `dispatch-e2e-pg-activity` samples `pg_stat_activity` there
+every 20 ms into `pg-activity-<i>.tsv` (its script is `pg-activity.sql`): each
+backend that is not idle and each server process that is not resting, with its
+wait event and, for a lock, the backends that block it, beside the sampler's
+own row, whose gaps are time the sampler got no CPU. Every line of that file is
+a row: psql's own words, such as the "Cancel request sent" the run's stop can
+make it say, go to `pg-activity-<i>.log`. The directory outlives the
+run, red or green. A run that sets it without `DISPATCH_E2E_PG_BIN` is refused.
+`e2e/acceptance/inbox-open-press.sh` sets it to `$OUT/postgres` with
+`PG_DIAG=1`.

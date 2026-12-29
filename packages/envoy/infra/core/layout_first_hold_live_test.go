@@ -19,12 +19,15 @@ import (
 	"github.com/nats-io/nats.go/micro"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/natslayout/reviewed"
+	"github.com/sjawhar/envoy/natslayout/verify"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -412,6 +415,11 @@ func judgeFamilyWriters(t *testing.T, step natslayout.Step) {
 	writers[reviewed.IdentityIntakeReceiver] = familyWriter{map[string]*rigClient{natslayout.IntakeAccount: connectStatic(t, r.s.url, intake)}, func(f reviewed.Family) []string {
 		return crossingSubjects(string(step), f, []string{natsgrant.KindIntakeReceiver})
 	}}
+	broker, err := service(t, r.s.url, natsgrant.KindBrokerWake, "", "")
+	require.NoError(t, err)
+	writers[reviewed.IdentityBrokerWake] = familyWriter{map[string]*rigClient{natslayout.BrokerWakeAccount: broker}, func(f reviewed.Family) []string {
+		return crossingSubjects(string(step), f, []string{natsgrant.KindBrokerWake})
+	}}
 	held := familyWriter{map[string]*rigClient{}, func(f reviewed.Family) []string { return []string{instance(f.Pattern)} }}
 	for _, f := range reviewed.Families() {
 		if !slices.Contains(f.Writers, reviewed.IdentityHeldOperator) {
@@ -789,8 +797,10 @@ func TestOnlyServingsLiveFramesReachASession(t *testing.T) {
 	}
 	session := &rigStatic{name: "fixture-session", account: natslayout.ClientsAccount, grant: natsgrant.Permissions{Publish: []string{"_INBOX.>"}, Subscribe: []string{native.CatchupPrefix + ">"}}}
 	r := startStepRig(t, natslayout.StepFirstHold, &in, "", append(added, session)...)
-	sub, err := static(t, r.s.url, session.name, session.seed).SubscribeSync(native.CatchupPrefix + "p1.live.>")
+	client := static(t, r.s.url, session.name, session.seed)
+	sub, err := client.SubscribeSync(native.CatchupPrefix + "p1.live.>")
 	require.NoError(t, err)
+	require.NoError(t, client.FlushWithContext(testnats.Context(t)))
 	for _, account := range []string{natslayout.CatchupStoreAccount, natslayout.FanoutAccount} {
 		t.Run(strings.ToLower(account), func(t *testing.T) {
 			requireNoRespondersTo(t, static(t, r.s.url, publishers[account].name, publishers[account].seed).Conn, frame, []byte(account))
@@ -807,8 +817,10 @@ func TestOnlyServingsLiveFramesReachASession(t *testing.T) {
 		none := newRigHub(t, natslayout.StepFirstHold)
 		publisher := publisherIn(natslayout.ServingAccount)
 		s := startRigServer(t, "layout-no-live", "", withStatic(t, none.text(t, none.layout(t, nil)), publisher, session))
-		_, err := static(t, s.url, session.name, session.seed).SubscribeSync(native.CatchupPrefix + "p1.live.>")
+		client := static(t, s.url, session.name, session.seed)
+		_, err := client.SubscribeSync(native.CatchupPrefix + "p1.live.>")
 		require.NoError(t, err)
+		require.NoError(t, client.FlushWithContext(testnats.Context(t)))
 		requireNoRespondersTo(t, static(t, s.url, publisher.name, publisher.seed).Conn, frame, []byte("no pattern"))
 	})
 }
@@ -957,13 +969,8 @@ func anyTarget(account, operation string) (anyStream, anyConsumer bool) {
 
 func elsewhereState(t *testing.T, s jetstream.Stream, consumer string) string {
 	t.Helper()
-	var names []string
-	lister := s.ConsumerNames(rigContext(t))
-	for name := range lister.Name() {
-		names = append(names, name)
-	}
-	require.NoError(t, lister.Err())
-	slices.Sort(names)
+	names, err := consumerNames(rigContext(t), s)
+	require.NoError(t, err)
 	state := fmt.Sprintf("%d messages, consumers %v", streamMsgs(t, s), names)
 	if consumer != "" && slices.Contains(names, consumer) {
 		c, err := s.Consumer(rigContext(t), consumer)
@@ -1000,7 +1007,7 @@ func requireElsewhereRefused(t *testing.T, c, admin *natsgo.Conn, operation, sub
 	case operation == "DIRECT.GET" && get == "":
 		body = []byte(`{"last_by_subj":"` + sample + `"}`)
 	case operation == "CONSUMER.MSG.NEXT":
-		body = []byte(`{"batch":1,"no_wait":true}`)
+		body = pullUntilDelivered(t)
 	}
 	before := elsewhereState(t, s, consumer)
 	requireRefusedBeside(t, c, subject, body, natsgo.ErrNoResponders, func(t *testing.T) {
@@ -1010,9 +1017,15 @@ func requireElsewhereRefused(t *testing.T, c, admin *natsgo.Conn, operation, sub
 		requireStepDownAnswer(t, admin, subject)
 		return
 	}
-	requireAPIAnswer(t, admin, subject, body)
-	if operation == "CONSUMER.CREATE" {
+	if operation == "CONSUMER.MSG.NEXT" {
+		body = pullUntilDelivered(t)
+	}
+	answer := requireAPIAnswer(t, admin, subject, body)
+	switch operation {
+	case "CONSUMER.CREATE":
 		require.NoError(t, rigJetStream(t, admin).DeleteConsumer(rigContext(t), name, consumer))
+	case "CONSUMER.MSG.NEXT":
+		requireDeliveredBy(t, name, consumer, answer)
 	}
 }
 
@@ -1030,8 +1043,8 @@ func requireElsewhereAckRefused(t *testing.T, c, admin *natsgo.Conn, s jetstream
 		})
 	}
 	storeOn(t, admin, sample, "elsewhere")
-	delivered := requireAPIAnswer(t, admin, "$JS.API.CONSUMER.MSG.NEXT."+name+"."+elsewhereConsumer, []byte(`{"batch":1,"no_wait":true}`))
-	require.True(t, strings.HasPrefix(delivered.Reply, "$JS.ACK."+name+"."+elsewhereConsumer+"."), "%s's pull delivered %s (reply %s)", elsewhereConsumer, delivered.Subject, delivered.Reply)
+	delivered := requireAPIAnswer(t, admin, "$JS.API.CONSUMER.MSG.NEXT."+name+"."+elsewhereConsumer, pullUntilDelivered(t))
+	requireDeliveredBy(t, name, elsewhereConsumer, delivered)
 	acks := func(t *testing.T) [2]uint64 {
 		t.Helper()
 		consumer, err := s.Consumer(rigContext(t), elsewhereConsumer)
@@ -1113,7 +1126,7 @@ func TestEachImportCarriesOnlyItsDeclaredOperation(t *testing.T) {
 			probes := map[string]*rigStatic{}
 			for _, a := range l.Accounts {
 				if a.JetStream == nil {
-					probes[a.Name] = &rigStatic{name: "fixture-import-probe-" + strings.ToLower(a.Name), account: a.Name, grant: natsgrant.Permissions{Publish: []string{"$JS.API.>", "$JS.ACK.>"}, Subscribe: []string{"_INBOX.>"}}}
+					probes[a.Name] = &rigStatic{name: "fixture-import-probe-" + strings.ToLower(a.Name), account: a.Name, grant: natsgrant.Permissions{Publish: []string{"$JS.API.>", "$JS.ACK.>", native.BrokerWakePrefix + "*"}, Subscribe: []string{"_INBOX.>"}}}
 					added = append(added, probes[a.Name])
 				}
 			}
@@ -1152,7 +1165,7 @@ func TestEachImportCarriesOnlyItsDeclaredOperation(t *testing.T) {
 				var subjects []string
 				switch {
 				case stream == bus.Stream:
-					subjects = bus.StreamCarriedSubjects()
+					subjects = append(bus.StreamCarriedSubjects(), native.BrokerWakePrefix+">")
 				case strings.HasPrefix(stream, "KV_"):
 					subjects = []string{"$KV." + strings.TrimPrefix(stream, "KV_") + ".>"}
 				case strings.HasPrefix(stream, "OBJ_"):
@@ -1306,10 +1319,8 @@ func TestEachImportCarriesOnlyItsDeclaredOperation(t *testing.T) {
 							}
 						case "CONSUMER.MSG.NEXT":
 							storeOn(t, admin, samples[stream], "import")
-							body = []byte(`{"batch":1,"no_wait":true}`)
-							read = func(t *testing.T, msg *natsgo.Msg) {
-								require.True(t, strings.HasPrefix(msg.Reply, "$JS.ACK."+stream+"."+consumer+"."), "%s's pull delivered %s (reply %s)", consumer, msg.Subject, msg.Reply)
-							}
+							body = pullUntilDelivered(t)
+							read = func(t *testing.T, msg *natsgo.Msg) { requireDeliveredBy(t, stream, consumer, msg) }
 						case "CONSUMER.CREATE":
 							body = []byte(`{"stream_name":"` + stream + `","config":{"durable_name":"` + consumer + `","ack_policy":"explicit"}}`)
 							read = func(t *testing.T, _ *natsgo.Msg) { require.True(t, consumerExists(t, streams[stream], consumer)) }
@@ -1409,22 +1420,24 @@ func TestEachImportCarriesOnlyItsDeclaredOperation(t *testing.T) {
 			require.NoError(t, err)
 			require.NoError(t, v.Flush())
 			info := "$JS.API.STREAM.INFO." + bus.Stream
-			aimers := []struct {
+			type aimer struct {
 				name, request string
 				conn          *rigClient
-			}{{"clients", info, static(t, r.s.url, requester.name, requester.seed)}}
+				stores        uint64
+			}
+			aimers := []aimer{{"clients", info, static(t, r.s.url, requester.name, requester.seed), 0}}
 			for _, account := range slices.Sorted(maps.Keys(probeConns)) {
 				if account == natslayout.ClientsAccount {
 					continue
 				}
-				request := aims[account]
-				if request == "" {
-					request = "$JS.API.INFO"
+				a := aimer{strings.ToLower(account), aims[account], probeConns[account], 0}
+				switch {
+				case account == natslayout.BrokerWakeAccount:
+					a.request, a.stores = native.BrokerWakePrefix+"aimed", 1
+				case a.request == "":
+					a.request = "$JS.API.INFO"
 				}
-				aimers = append(aimers, struct {
-					name, request string
-					conn          *rigClient
-				}{strings.ToLower(account), request, probeConns[account]})
+				aimers = append(aimers, a)
 			}
 			stored := func(t *testing.T) [3]uint64 {
 				return [3]uint64{streamMsgs(t, notifications), streamMsgs(t, bucket), streamMsgs(t, excluded)}
@@ -1440,6 +1453,7 @@ func TestEachImportCarriesOnlyItsDeclaredOperation(t *testing.T) {
 					for _, a := range aimers {
 						require.NoError(t, a.conn.PublishRequest(a.request, target.subject, nil))
 						require.NoError(t, a.conn.Flush())
+						before[0] += a.stores
 					}
 					testwait.Span(t, noAnswer, "a refused answer never comes, so the test listens for the wait before it reads what was stored")
 					require.Equal(t, before, stored(t), "an answer aimed at %s was stored: the counts of %s, %s and LAYOUT_ROUTE_EXCLUSION", target.subject, bus.Stream, kvStream(bus.ListenerStateBucket))
@@ -1450,6 +1464,10 @@ func TestEachImportCarriesOnlyItsDeclaredOperation(t *testing.T) {
 			}
 			for _, a := range aimers {
 				t.Run("aimed/twin/"+a.name, func(t *testing.T) {
+					if a.stores > 0 {
+						requireStored(t, a.conn.Conn, notifications, a.request)
+						return
+					}
 					answer := requireAPIAnswer(t, a.conn.Conn, a.request, nil)
 					if a.request == info {
 						require.Equal(t, bus.Stream, streamInfoName(t, answer.Data))
@@ -1545,4 +1563,65 @@ func requireCrosses(t *testing.T, sender, receiver *rigClient, subject string) {
 func operatorUserIn(t *testing.T, url, account string) (*rigClient, error) {
 	t.Helper()
 	return service(t, url, natsgrant.KindOperator, natslayout.OperatorUser(account), "")
+}
+
+// nats-server fills in a placeholder that a name holds, so each layout here carries catch-up's
+// session subjects while no name in it is one: a request on a renamed import whose subject holds $1
+// is served as ses_a's, and a message published on an ordinary subject arrives on ses_a's through a
+// prefix that holds $1 and through a mapping that holds $01. The verifier refuses each layout, and
+// the render's check each text; UnverifiedRender asks neither. The receiver of the streams
+// subscribes above the import: nats-server v2.15.4 stops with a nil pointer on a subscription that
+// meets such an import without covering it.
+func TestAPlaceholderInANameCarriesACatchupSession(t *testing.T) {
+	t.Parallel()
+	const all, own = "envoy.catchup.v1.>", "envoy.catchup.v1.ses_a.session."
+	serving, fanout := natslayout.ServingAccount, natslayout.FanoutAccount
+	stream := func(local natslayout.Local) func(*testing.T, *natslayout.Layout) {
+		return func(t *testing.T, l *natslayout.Layout) {
+			layoutStreamImport(t, l, serving, fanout, "ordinary.*", local)
+		}
+	}
+	for _, row := range []struct {
+		name               string
+		change             func(*testing.T, *natslayout.Layout)
+		rule               verify.Rule
+		account, subject   string
+		published, arrives string
+	}{
+		{name: "imported-subject", change: func(t *testing.T, l *natslayout.Layout) {
+			layoutServiceImport(t, l, fanout, serving, "envoy.catchup.v1.*.$1.>", "")
+			importer := layoutAccount(t, l, fanout)
+			importer.ServiceImports = append(importer.ServiceImports, natslayout.ServiceImport{Subject: "envoy.catchup.v1.*.$1.>", From: serving, Alias: "ordinary.*.*.>"})
+		}, rule: verify.RuleNamePlaceholder, account: fanout, subject: "envoy.catchup.v1.*.$1.>", published: "ordinary.ses_a.session.read", arrives: own + "read"},
+		{name: "prefix", change: stream(natslayout.WithPrefix("envoy.catchup.v1.ses_a.$1")),
+			rule: verify.RuleNamePlaceholder, account: serving, subject: "envoy.catchup.v1.ses_a.$1", published: "ordinary.session", arrives: own + "ordinary.session"},
+		{name: "mapping", change: stream(natslayout.MapTo("envoy.catchup.v1.ses_a.$01.read")),
+			rule: verify.RuleImportMapping, account: serving, subject: "envoy.catchup.v1.ses_a.$01.read", published: "ordinary.session", arrives: own + "read"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			h := newRigHub(t, natslayout.StepFirstHold)
+			l := h.layout(t, nil)
+			row.change(t, &l)
+			require.True(t, slices.ContainsFunc(verify.Check(verify.InputFor(l, nil)), func(r verify.Refusal) bool {
+				return r.Rule == row.rule && r.Account == row.account && r.Subject == row.subject
+			}), "the verifier passes %s in %s", row.subject, row.account)
+			text := h.text(t, l)
+			requireDeliveryFault(t, core.DeliveryRefusal(text, deliveryInputsOf(l)), row.rule, string(row.rule), row.account, row.subject)
+
+			everything := natsgrant.Permissions{Publish: []string{">"}, Subscribe: []string{">"}}
+			receiver := &rigStatic{name: "example-receiver", account: serving, grant: everything}
+			sender := &rigStatic{name: "example-sender", account: fanout, grant: everything}
+			s := startRigServer(t, "layout-placeholder", "", withStatic(t, text, receiver, sender))
+			to := static(t, s.url, receiver.name, receiver.seed)
+			sub, err := to.SubscribeSync(all)
+			require.NoError(t, err)
+			require.NoError(t, to.Flush())
+			from := static(t, s.url, sender.name, sender.seed)
+			require.NoError(t, from.Publish(row.published, []byte("sentinel")))
+			msg, err := sub.NextMsg(testwait.UntilGiveUp(t))
+			require.NoError(t, err, "%s reached no %s", row.published, serving)
+			require.Equal(t, row.arrives, msg.Subject)
+		})
+	}
 }

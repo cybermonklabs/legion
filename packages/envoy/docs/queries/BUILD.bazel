@@ -1,0 +1,28 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "queries",
+    srcs = ["queries.go"],
+    embedsrcs = [
+        "absent_population.sql",
+        "deliveries.sql",
+        "deregistrations.sql",
+        "durable_acks.sql",
+        "empty_instance.sql",
+        "fanout_bytes.sql",
+        "jetstream_api_errors.sql",
+        "line_gaps.sql",
+        "live_sessions.sql",
+        "recipients.sql",
+        "record_gaps_tails.sql",
+        "registrations_accepted.sql",
+        "role_sends.sql",
+        "roles_held.sql",
+        "session_starts_ends.sql",
+        "stored_messages.sql",
+        "topics_per_session.sql",
+        "webhooks.sql",
+    ],
+    importpath = "github.com/sjawhar/envoy/docs/queries",
+    visibility = ["//visibility:public"],
+)

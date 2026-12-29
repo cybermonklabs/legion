@@ -143,8 +143,6 @@ type countedMeasurement struct {
 	Bytes                   uint64
 	Stages                  countedStages
 	Outcome                 string
-	StdImported             []string                    `json:",omitempty"`
-	StdImports              map[string][]string         `json:",omitempty"`
 	StdSources              map[string]countedStdSource `json:",omitempty"`
 	Checks                  map[string]stdCheckResult   `json:",omitempty"`
 	NativeFamilies          map[string][]string         `json:",omitempty"`
@@ -228,7 +226,7 @@ func buildCounted(t *testing.T) error {
 		}
 		return countedStdLive(t, countedBuild.binary)
 	}
-	listed, err := countedCommand(t, "list the packages to count", nil, "go", "list", "-race=false", "-deps",
+	listed, err := countedCommand(t, "list the packages to count", nil, "go", "list", "-tags", testcheckout.Tags, "-race=false", "-deps",
 		"-f", "{{if not .Standard}}{{.ImportPath}} {{with .Module}}{{.Path}}{{end}}{{end}}", ".")
 	if err != nil {
 		return err
@@ -251,7 +249,7 @@ func buildCounted(t *testing.T) error {
 	if err != nil {
 		return err
 	}
-	if _, err := countedCommand(t, "build the counted pmdoc test binary", toolchain.env, toolchain.binary, "test", "-c", "-race=false",
+	if _, err := countedCommand(t, "build the counted pmdoc test binary", toolchain.env, toolchain.binary, "test", "-c", "-tags", testcheckout.Tags, "-race=false",
 		"-overlay="+toolchain.overlay, "-cover", "-covermode=count", "-coverpkg="+strings.Join(slices.Concat(packages, countedStdPackages), ","),
 		"-o", countedBuild.binary, "."); err != nil {
 		return err

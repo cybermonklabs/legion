@@ -35,8 +35,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -54,6 +53,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/testlimits"
@@ -84,6 +84,19 @@ func signInEnvironment(overrides map[string]string) map[string]string {
 		values[name] = value
 	}
 	return values
+}
+
+func TestResolveBootConfigRunsAllWithNoRolesAndRefusesAnUnknownWord(t *testing.T) {
+	t.Parallel()
+	unset := resolveWith(t, nil)
+	all := resolveWith(t, map[string]string{"DISPATCH_ROLES": "all"})
+	if unset.Roles != roles.All || !reflect.DeepEqual(unset, all) {
+		t.Errorf("unset roles = %v, explicit all = %v, want identical boot configs with all roles", unset.Roles, all.Roles)
+	}
+	if boot := resolveWith(t, map[string]string{"DISPATCH_ROLES": "api,rooms"}); boot.Roles != roles.Of(roles.API, roles.Rooms) {
+		t.Errorf("DISPATCH_ROLES=api,rooms: roles = %v", boot.Roles)
+	}
+	refusedWith(t, map[string]string{"DISPATCH_ROLES": "web"}, `DISPATCH_ROLES: unknown role "web"`)
 }
 
 func headerIdentityEnvironment(overrides map[string]string) map[string]string {
@@ -483,7 +496,7 @@ func TestResolveBootConfigRejectsAgentSecretsURLWithPathOrBadScheme(t *testing.T
 		"DISPATCH_IDENTITY_HEADER_TRUSTED":          "1",
 		"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": "/var/run/secrets/broker/token",
 	}
-	for _, badURL := range []string{"broker.internal:9090", "https://broker.internal/v1"} {
+	for _, badURL := range []string{"broker.internal:9090", "https://broker.internal/v1", "http://LOCALHOST:9090"} {
 		env := map[string]string{}
 		for key, value := range base {
 			env[key] = value
@@ -905,7 +918,7 @@ func TestDispatchHandlerReportsDisabledNATS(t *testing.T) {
 func TestDispatchHandlerReportsDisconnectedNATS(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	handler := dispatchHandler(http.NewServeMux(), metrics.New(), database, nil, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{client: &bus.Client{}, presence: newStreamPresence(streamUnknown)}, nil, nil, "", nil, nil, issuers{}, nil)
+	handler := dispatchHandler(http.NewServeMux(), metrics.New(), database, nil, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{client: &envoybustest.Client{}, presence: newStreamPresence(streamUnknown, nil)}, nil, nil, "", nil, nil, issuers{}, nil)
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 
@@ -933,14 +946,14 @@ func TestHealthzNamesAMissingStream(t *testing.T) {
 		want     string
 	}{
 		{"NATS disabled", nil, "null"},
-		{"unknown", newStreamPresence(streamUnknown), "null"},
-		{"present", newStreamPresence(streamPresent), "[]"},
-		{"missing", newStreamPresence(streamMissing), `["ENVOY_NOTIFICATIONS"]`},
+		{"unknown", newStreamPresence(streamUnknown, nil), "null"},
+		{"present", newStreamPresence(streamPresent, nil), "[]"},
+		{"missing", newStreamPresence(streamMissing, nil), `["ENVOY_NOTIFICATIONS"]`},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			var client *bus.Client
+			var client *envoybustest.Client
 			if row.presence != nil {
-				client = &bus.Client{}
+				client = &envoybustest.Client{}
 			}
 			for _, db := range []struct {
 				store  *store.Store
@@ -966,7 +979,7 @@ func TestHealthzNamesAMissingStream(t *testing.T) {
 func TestTheStreamMetricFollowsPresence(t *testing.T) {
 	t.Parallel()
 	const family = "envoy_dispatch_nats_stream_missing"
-	presence := newStreamPresence(streamUnknown)
+	presence := newStreamPresence(streamUnknown, nil)
 	registry := metrics.New()
 	registerStreamMetric(registry, presence)
 	disabled := metrics.New()
@@ -1302,7 +1315,7 @@ func jsonObjectKeys(t *testing.T, raw json.RawMessage) []string {
 func TestHealthzReportsWhetherThisProcessPublishesTheOutbox(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
-	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 	database := storetest.Open(t)
 	type process struct {
 		outbox  *outbox.Outbox
@@ -1311,7 +1324,7 @@ func TestHealthzReportsWhetherThisProcessPublishesTheOutbox(t *testing.T) {
 	}
 	start := func(database *store.Store, stoodBy func()) *process {
 		t.Helper()
-		client, err := bus.Connect([]string{url})
+		client, err := envoybustest.Connect([]string{url})
 		if err != nil {
 			t.Fatalf("connect NATS: %v", err)
 		}
@@ -1329,7 +1342,7 @@ func TestHealthzReportsWhetherThisProcessPublishesTheOutbox(t *testing.T) {
 		go func() { publisher.Run(ctx); close(done) }()
 		stop := func() { cancel(); <-done }
 		t.Cleanup(stop)
-		return &process{outbox: publisher, handler: dispatchHandler(http.NewServeMux(), metrics.New(), database, nil, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{client: client, presence: newStreamPresence(streamUnknown)}, publisher, nil, "", nil, nil, issuers{}, nil), stop: stop}
+		return &process{outbox: publisher, handler: dispatchHandler(http.NewServeMux(), metrics.New(), database, nil, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{client: client, presence: newStreamPresence(streamUnknown, nil)}, publisher, nil, "", nil, nil, issuers{}, nil), stop: stop}
 	}
 	probe := func(p *process) bool {
 		t.Helper()
@@ -1752,9 +1765,13 @@ func TestMain(m *testing.M) {
 		os.Exit(0)
 	}
 	lazyTemplates, set := os.LookupEnv(lazyTemplatesEnv)
-	if set && lazyTemplates != "1" {
-		fmt.Fprintf(os.Stderr, "%s=%q is invalid; set 1 or leave it unset\n", lazyTemplatesEnv, lazyTemplates)
+	if set && lazyTemplates != "1" && lazyTemplates != "filled" {
+		fmt.Fprintf(os.Stderr, "%s=%q is invalid; set 1 or filled, or leave it unset\n", lazyTemplatesEnv, lazyTemplates)
 		os.Exit(1)
+	}
+	eager, filled := !set, []storetest.Filled{restoreTemplate}
+	if lazyTemplates == "filled" {
+		eager, filled = true, nil
 	}
 	if dispatchTestParallelism > 0 {
 		if err := flag.Set("test.parallel", strconv.Itoa(dispatchTestParallelism)); err != nil {
@@ -1762,13 +1779,14 @@ func TestMain(m *testing.M) {
 		}
 	}
 	flag.Parse()
+	storetest.LetStoresSitIdle()
 	os.Exit(cmdtest.Run(func() int {
 		wait := startDispatchEarlyBuilds()
 		code := mergewindowtest.Run(func() int {
 			return storetest.RunProcesses(testlimits.MaxProcessesAtOnce, testlimits.FewestProcesses, func(processes int) int {
 				dispatchSlots = newProcessSlots(processes)
 				return testwait.Run(m)
-			}, !set, issueSessionsBootTemplate, restoreTemplate)
+			}, eager, filled...)
 		})
 		wait()
 		if dir := newerBuildOverlay.dir; dir != "" {
@@ -2703,6 +2721,22 @@ func TestExplainMigrateErrorNamesTheDeploymentBootstrapOnAVectorPermissionDenial
 	}
 	if !strings.Contains(explained.Error(), "deployment's bootstrap") {
 		t.Errorf("explainMigrateError(%v) = %v, want it to name the deployment bootstrap", original, explained)
+	}
+}
+
+func TestExplainMigrateErrorNamesTheDeploymentBootstrapOnAReadRolePermissionDenial(t *testing.T) {
+	t.Parallel()
+	pgErr := &pgconn.PgError{Code: pgerrcode.InsufficientPrivilege, Message: "permission denied to create role",
+		Detail: "Only roles with the CREATEROLE attribute may create roles."}
+	original := fmt.Errorf("apply migration 20261224052013: execute migration: migration 20261224052013_dispatch_reader_columns.up.sql: %w", pgErr)
+	explained := explainMigrateError(original)
+	if !errors.Is(explained, original) {
+		t.Fatalf("explainMigrateError does not wrap the original error (errors.Is fails)")
+	}
+	for _, want := range []string{"dispatch_reader", "deployment's bootstrap"} {
+		if !strings.Contains(explained.Error(), want) {
+			t.Errorf("explainMigrateError(%v) = %v, want it to name %s", original, explained, want)
+		}
 	}
 }
 

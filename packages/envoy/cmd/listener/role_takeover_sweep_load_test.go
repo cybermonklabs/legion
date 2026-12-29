@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -18,6 +19,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+const projectAgentLane = contracts.AgentTopicPrefix + "*."
+
+var mailLanes = append([]string{projectAgentLane}, formLanes[:]...)
+
 type takeoverWire struct {
 	t        *testing.T
 	messages chan *natsgo.Msg
@@ -25,10 +30,12 @@ type takeoverWire struct {
 }
 
 type takeoverReads struct {
-	previous, records, walks, walkBounds, readBacks int
-	consumers, consumerLists, claims, all           int
-	heads                                           map[string]int
-	nexts                                           []nextRead
+	previous, records, walks, walkBounds  int
+	consumers, consumerLists, claims, all int
+	formLists, leaders                    int
+	formReads                             map[string]int
+	heads                                 map[string]int
+	nexts                                 []nextRead
 }
 
 type nextRead struct {
@@ -68,7 +75,7 @@ func (w *takeoverWire) countAfter(publishMark func() error) takeoverReads {
 		w.t.Fatalf("publish the wire mark: %v", err)
 	}
 	what := "the wire mark " + w.mark + ", published after the requests the count is of"
-	reads := takeoverReads{heads: map[string]int{}}
+	reads := takeoverReads{heads: map[string]int{}, formReads: map[string]int{}}
 	for {
 		msg := testwait.Receive(w.t, what, w.messages)
 		if msg.Subject == w.mark {
@@ -87,19 +94,36 @@ func (w *takeoverWire) countAfter(publishMark func() error) takeoverReads {
 			reads.claims++
 			continue
 		}
-		if msg.Subject != "$JS.API.STREAM.MSG.GET."+bus.Stream {
+		if msg.Subject == "$JS.API.STREAM.INFO."+bus.Stream && string(msg.Data) == "{}" {
+			reads.leaders++
+		}
+		info := msg.Subject == "$JS.API.STREAM.INFO."+bus.Stream && len(msg.Data) != 0
+		if !info && msg.Subject != "$JS.API.STREAM.MSG.GET."+bus.Stream {
 			continue
 		}
 		var read struct {
-			Seq  uint64 `json:"seq"`
-			Next string `json:"next_by_subj"`
-			Last string `json:"last_by_subj"`
+			Seq      uint64 `json:"seq"`
+			Next     string `json:"next_by_subj"`
+			Last     string `json:"last_by_subj"`
+			Subjects string `json:"subjects_filter"`
 		}
 		if err := json.Unmarshal(msg.Data, &read); err != nil {
 			w.t.Fatalf("decode a stored-message read %q: %v", msg.Data, err)
 		}
 		if read.Next != "" {
 			reads.nexts = append(reads.nexts, nextRead{seq: read.Seq, filter: read.Next})
+		}
+		named := read.Next + read.Last + read.Subjects
+		if named == projectAgentLane+"*" || slices.ContainsFunc(formLanes[:], func(lane string) bool { return named == lane+">" }) {
+			reads.formLists++
+			continue
+		}
+		if lane := slices.IndexFunc(mailLanes, func(lane string) bool { return strings.HasPrefix(named, lane) }); lane >= 0 {
+			reads.formReads[mailLanes[lane]]++
+			continue
+		}
+		if info {
+			continue
 		}
 		switch {
 		case read.Seq > 0 && strings.HasPrefix(read.Next, "notifications.agent."):
@@ -108,8 +132,6 @@ func (w *takeoverWire) countAfter(publishMark func() error) takeoverReads {
 			reads.records++
 		case read.Last == bus.KeptTopicPrefix+">":
 			reads.walkBounds++
-		case read.Next == bus.KeptTopicPrefix+">" && reads.walkBounds == 0:
-			reads.readBacks++
 		case read.Next == bus.KeptTopicPrefix+">":
 			reads.walks++
 		default:
@@ -281,6 +303,12 @@ func TestASweepPassReadsNoPreviousHolderOfARecordPastItsLife(t *testing.T) {
 		if third.records != 0 {
 			t.Fatalf("the third pass read %d takeover records, want none: each finished record was read once, by the second", third.records)
 		}
+		for _, lane := range mailLanes {
+			if first.formReads[lane] != records || second.formReads[lane] != 0 || third.formReads[lane] != 0 {
+				t.Errorf("the passes read the former holders' mail on %s %d, %d and %d times, want that of each of the %d records once in the first, which ends the records, and none after it",
+					lane, first.formReads[lane], second.formReads[lane], third.formReads[lane], records)
+			}
+		}
 		listed, err := cfg.client.TakeoverRecords(testwait.Context(t), "")
 		if err != nil || len(listed) != records {
 			t.Fatalf("read %d finished records: got %d records, error %v", records, len(listed), err)
@@ -302,6 +330,9 @@ func TestASweepPassReadsNoPreviousHolderOfARecordPastItsLife(t *testing.T) {
 		t.Logf("API requests of the pass at %d young records: %+v", records, reads)
 		if reads.previous < 2*records {
 			t.Fatalf("the pass read %d previous holders' subjects, want at least %d: the forward and the end of each", reads.previous, 2*records)
+		}
+		if reads.formLists != len(mailLanes) || len(reads.formReads) != 0 {
+			t.Errorf("the pass listed the lanes of mail %d times and read the mail %v, want each of the %d lanes listed once and none read, since none holds a message", reads.formLists, reads.formReads, len(mailLanes))
 		}
 		copies := 0
 		for _, role := range names {

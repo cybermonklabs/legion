@@ -39,10 +39,18 @@ import {
   DocumentNotFoundError,
   dispatchAnswered,
   refuseMissingOfRef,
+  refuseMissingPost,
   throughPostCorrections,
 } from "./failures";
 import { planViewRead } from "./plan-view";
-import { messageIdOf, refOwnerName, refTarget, refuseItemOffRef, resolveIdPrefix } from "./refs";
+import {
+  messageIdOf,
+  normalizeUUID,
+  refOwnerName,
+  refTarget,
+  refuseItemOffRef,
+  resolveIdPrefix,
+} from "./refs";
 import {
   askPartNoun,
   blockLines,
@@ -60,7 +68,7 @@ import {
   liveAgents,
   logSummary,
   olderServerWarnings,
-  referencedByReadsEveryEdgeIn,
+  readIssueReferences,
   routeHeldBySession,
   STRUCTURAL_EDGES_IN,
 } from "./render-issue";
@@ -72,6 +80,7 @@ import {
   optionText,
   postHistorySummary,
 } from "./render-item";
+import { ownerOfComment } from "./results";
 
 export async function readCommand(
   context: ReadingContext<CommandContext>
@@ -119,6 +128,37 @@ export async function readCommand(
       details: {
         message: thread.message.id,
         ...(issueKey === null ? {} : { issue: issueKey }),
+      },
+      ...showImages(pictures),
+    };
+  }
+  const comment = optionalString(args, "comment");
+  if (comment !== undefined) {
+    const id = normalizeUUID(comment) as string;
+    const thread = await client
+      .getComment(id, cut, undefined, sessionId || undefined)
+      .catch((error: unknown) => {
+        throw refuseMissingPost(error, { kind: "comment", id });
+      });
+    const owner = await ownerOfComment(client, thread.comment, cut);
+    const ownerRef =
+      owner.kind === "issue"
+        ? dispatchIssueRef(owner.issue)
+        : owner.kind === "document"
+          ? dispatchDocumentRef(owner.artifact.project, owner.artifact.slug)
+          : undefined;
+    const [pictures, graph] = await Promise.all([
+      picturesOf(datedBodies([thread.comment, ...(thread.replies ?? [])])),
+      ownerRef === undefined
+        ? []
+        : graphSections(client, dispatchChildRef(ownerRef, "comment", id), cut),
+    ]);
+    return {
+      text: commentSummary(thread, [...pictures.lines, ...graph], cut?.asOf),
+      details: {
+        comment: id,
+        ...(owner.kind === "issue" ? { issue: owner.issue } : {}),
+        ...(owner.kind === "document" ? { project: owner.artifact.project } : {}),
       },
       ...showImages(pictures),
     };
@@ -330,7 +370,10 @@ export async function readCommand(
   }
   const projectOwner = documentOwner();
   if (projectOwner.kind === "project" && optionalString(args, "artifact") === undefined) {
-    const documents = await client.listProjectArtifacts(projectOwner.project, true, cut);
+    const documents =
+      cut === undefined
+        ? await client.listProjectDocuments(projectOwner.project)
+        : await client.listProjectArtifacts(projectOwner.project, true, cut);
     return {
       text: [
         `Project: ${projectOwner.project}`,
@@ -358,7 +401,7 @@ export async function readCommand(
           ? []
           : [`Issue: ${resolved.issue.key} [${resolved.issue.status}] ${resolved.issue.title}`]),
         `Reference: ${documentRef}`,
-        `Versions: ${(artifact.versions ?? []).length}`,
+        `Versions: ${"version_count" in artifact ? artifact.version_count : (artifact.versions ?? []).length}`,
         ...(resolved.retired === true ? [retiredLine(resolved)] : []),
         ...(approval === undefined ? [] : [approval]),
         ...(await graphSections(client, documentRef, cut)),
@@ -421,16 +464,13 @@ export async function readCommand(
     ]),
     issueCoverageOrReason(client, read.issue.key, cut),
   ]);
-  const incoming = referencedByReadsEveryEdgeIn(references)
-    ? await graphReferences(client, { to: issueRef }, cut)
-    : structuralIn;
   return {
     text: issueSummary(
       read.issue,
       read.events,
-      references,
+      await readIssueReferences(client, issueRef, references, structuralIn, cut),
       pictures.lines,
-      { incoming, outgoing },
+      outgoing,
       linkBase,
       coverage,
       agents,

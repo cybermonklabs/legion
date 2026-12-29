@@ -3,7 +3,11 @@ import { generateKeyPairSync } from "node:crypto"
 import { chmod, mkdir, readFile, stat, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { ROLE_KEY_FILE } from "@legion/cipher-client/environment"
-import { SUBJECT_TOKEN_TYPE_KUBERNETES, TOKEN_PATH } from "@legion/cipher-client/wire"
+import {
+  SUBJECT_TOKEN_TYPE_KUBERNETES,
+  SUBJECT_TOKEN_TYPE_PANE,
+  TOKEN_PATH,
+} from "@legion/cipher-client/wire"
 import { daemonContract } from "@legion/contracts/daemon-contract"
 import { LegionWaitNewsRequest, LegionWaitRequest } from "@legion/contracts/legion-api"
 import { createEnvoyClient, type SetRoleInput } from "@legion/envoy-client/transport"
@@ -35,6 +39,7 @@ import {
   codexRoleFixture,
   dispatchMessageId,
   entry,
+  neverEnds,
   registration,
   startPhaseFixture,
   threadId,
@@ -358,6 +363,217 @@ esac
     await daemon.stop(true)
   }
 })
+
+test.each(["pod", "pane"] as const)(
+  "Codex submits a bound task report only as the native parent (%s)",
+  async (kind) => {
+    const root = scratch()
+    const launch = 3
+    const marker = join(root, `thread-${launch}.json`)
+    const tokenFile = join(root, "boot-token")
+    const projectedFile = join(root, "projected-token")
+    const paneReceipt = join(root, "pane-receipt.json")
+    const configFile = join(root, "envoy.json")
+    const legion = join(root, "legion")
+    const { privateKey } = generateKeyPairSync("ec", { namedCurve: "P-256" })
+    const subject = kind === "pod" ? fixtureSecret("proj") : "fixture-pane-registrar"
+    const subjectType = kind === "pod" ? SUBJECT_TOKEN_TYPE_KUBERNETES : SUBJECT_TOKEN_TYPE_PANE
+    const brokerToken = fixtureSecret("dsp")
+    await writeFile(
+      join(root, ROLE_KEY_FILE),
+      privateKey.export({ type: "pkcs8", format: "pem" }),
+      {
+        mode: 0o600,
+      },
+    )
+    await writeFile(tokenFile, `${bootToken}\n`, { mode: 0o600 })
+    await writeFile(
+      marker,
+      JSON.stringify({ threadId, transcriptPath: join(root, "sessions", `${threadId}.jsonl`) }),
+      { mode: 0o600 },
+    )
+    await writeFile(legion, `#!/bin/sh\nprintf '%s\\n' '${head}'\n`, { mode: 0o700 })
+    if (kind === "pod") {
+      await writeFile(projectedFile, `${subject}\n`, { mode: 0o600 })
+    } else {
+      await writeFile(
+        paneReceipt,
+        JSON.stringify({ session: threadId, generation: launch, registrar: subject }),
+        { mode: 0o600 },
+      )
+    }
+
+    const run = "00000000-0000-4000-8000-000000000101"
+    const binding = "00000000-0000-4000-8000-000000000102"
+    const afterReceipt = "00000000-0000-4000-8000-000000000103"
+    const body = JSON.stringify({ head, note: "The change is ready for testing." })
+    const receipt = {
+      id: "00000000-0000-4000-8000-000000000104",
+      issue: "LEGION-208",
+      run,
+      launch,
+      session: threadId,
+      summary: "Implemented and pushed the change",
+      commit: head,
+      body,
+      status: "accepted",
+    }
+    const reportPath = `/api/v2/issues/LEGION-208/runs/${run}/reports`
+    const calls: string[] = []
+    let submitted: unknown
+    const server = Bun.serve({
+      port: 0,
+      hostname: loopbackHost(),
+      async fetch(request) {
+        const call = `${request.method} ${new URL(request.url).pathname}`
+        calls.push(call)
+        switch (call) {
+          case "POST /legion/v1/claims/register":
+            return Response.json(registration)
+          case "POST /legion/v1/claims/ready":
+            return new Response(null, { status: 204 })
+          case `POST ${TOKEN_PATH}`: {
+            const trade = new URLSearchParams(await request.text())
+            if (
+              trade.get("session") !== threadId ||
+              trade.get("subject_token") !== subject ||
+              trade.get("subject_token_type") !== subjectType ||
+              trade.has("actor_token")
+            ) {
+              return Response.json({ error: "invalid_grant" }, { status: 400 })
+            }
+            return Response.json({
+              access_token: brokerToken,
+              issued_token_type: "urn:ietf:params:oauth:token-type:access_token",
+              token_type: "DPoP",
+              expires_in: 600,
+              credential_id: "fixture-broker-credential",
+            })
+          }
+          case `PUT ${reportPath}`:
+            if (
+              request.headers.get("Authorization") !== `DPoP ${brokerToken}` ||
+              !request.headers.has("DPoP")
+            ) {
+              return new Response(null, { status: 403 })
+            }
+            submitted = await request.json()
+            return Response.json(receipt)
+          default:
+            return new Response(null, { status: 404 })
+        }
+      },
+    })
+    const env = {
+      ...NO_TRANSPILER_CACHE,
+      HOME: root,
+      CODEX_HOME: root,
+      LEGION_CODEX_THREAD_FILE: marker,
+      LEGION_CODEX_CLAIM_FILE: join(root, "claim.json"),
+      LEGION_BOOT_TOKEN_FILE: tokenFile,
+      LEGION_DAEMON_URL: server.url.origin,
+      LEGION_GENERATION: String(launch),
+      LEGION_ISSUE: registration.issue,
+      LEGION_ROLE: registration.role,
+      LEGION_WORKSPACE: root,
+      LEGION_CODEX_LEGION_BINARY: legion,
+      DISPATCH_STATE_DIR: join(root, "dispatch-state"),
+      DISPATCH_TOKEN_BROKER: "1",
+      DISPATCH_TOKEN: fixtureSecret("unused"),
+      AGENT_SECRETS_URL: server.url.origin,
+      AGENT_SECRETS_KEY_DIR: root,
+      AGENT_SECRETS_SESSION: childId,
+      ...(kind === "pod"
+        ? {
+            DISPATCH_URL: server.url.origin,
+            AGENT_SECRETS_MACHINE_IDENTITY: "kubernetes",
+            AGENT_SECRETS_MACHINE_TOKEN_FILE: projectedFile,
+          }
+        : {
+            ENVOY_CONFIG_FILE: configFile,
+            AGENT_SECRETS_MACHINE_IDENTITY: "pane",
+            LEGION_CODEX_PANE_RECEIPT: paneReceipt,
+          }),
+    }
+    const client = new Client({ name: "codex-app-server-fixture", version: "0" })
+    const commandArgs = ["--no-env-file", "--config=/dev/null", entry]
+    try {
+      if (kind === "pane") {
+        await writeFile(configFile, JSON.stringify({ dispatch: { serverUrl: server.url.origin } }))
+      }
+      const register = Bun.spawn([process.execPath, ...commandArgs, "register"], {
+        cwd: root,
+        env,
+        stderr: "pipe",
+      })
+      const [code, stderr] = await Promise.all([
+        register.exited,
+        new Response(register.stderr).text(),
+      ])
+      expect({ code, stderr }).toEqual({ code: 0, stderr: "" })
+      expect(calls).toEqual(["POST /legion/v1/claims/register", "POST /legion/v1/claims/ready"])
+      calls.length = 0
+      await client.connect(
+        new StdioClientTransport({ command: process.execPath, args: commandArgs, cwd: root, env }),
+      )
+      const args = {
+        op: "handoff_complete",
+        summary: receipt.summary,
+        report: body,
+        task_report: {
+          run,
+          launch,
+          binding_id: binding,
+          report_write_route: "reports",
+          after_receipt: afterReceipt,
+          phase: "implementing",
+        },
+      }
+      await expect(
+        client.callTool({
+          name: "legion",
+          arguments: { ...args, threadId },
+          _meta: { threadId: childId },
+        }),
+      ).rejects.toThrow("native parent thread")
+      expect(calls).toEqual([])
+      await expect(
+        client.callTool({
+          name: "legion",
+          arguments: { ...args, report: JSON.stringify({ head: "b".repeat(40) }) },
+          _meta: { threadId },
+        }),
+      ).rejects.toThrow(`workspace stands on, ${head}`)
+      expect(calls).toEqual([])
+      const listed = await client.listTools()
+      expect(listed.tools.find((tool) => tool.name === "legion")?.description).toContain(
+        "Open or reuse a pull request only when the assignment calls for one",
+      )
+      const answer = await client.callTool({
+        name: "legion",
+        arguments: args,
+        _meta: { threadId },
+      })
+      const content = answer.content
+      expect(content).toEqual([{ type: "text", text: expect.any(String) }])
+      const reply = Array.isArray(content) ? content[0] : undefined
+      if (typeof reply?.text !== "string") throw new Error("Expected a task report receipt")
+      expect(JSON.parse(reply.text)).toEqual(receipt)
+      expect(calls).toEqual([`POST ${TOKEN_PATH}`, `PUT ${reportPath}`])
+      expect(submitted).toEqual({
+        launch,
+        binding_id: binding,
+        after_receipt: afterReceipt,
+        summary: receipt.summary,
+        commit: head,
+        body,
+      })
+    } finally {
+      await client.close()
+      await server.stop(true)
+    }
+  },
+)
 
 test("the marked parent attaches its Envoy role when the bridge publishes the receipt late", async () => {
   const home = scratch()
@@ -784,7 +1000,13 @@ test("the shared zero-fence receipt preserves the host's exact observed wait", a
   const sharedObservation = await readFile(
     new URL("../../contracts/fixtures/codex-phase/observed-wait-7", import.meta.url),
   )
-  const source = { home, sessionID: threadId, claimToken: registration.claimToken, generation: 7 }
+  const source = {
+    home,
+    sessionID: threadId,
+    claimToken: registration.claimToken,
+    generation: 7,
+    retryLockedUntil: neverEnds,
+  }
   const previous = { ...source, generation: 6 }
   writeCodexObservedWait(previous, "previous-generation-wait")
   writeCodexObservedWait(source, observedWaitId)
@@ -867,6 +1089,7 @@ test("Codex lifecycle confirms only the matching shared host-hook event", async 
         sessionID: threadId,
         claimToken: registration.claimToken,
         generation: registration.generation,
+        retryLockedUntil: neverEnds,
       }
       const item = {
         content: "Example delivery",
@@ -894,7 +1117,7 @@ test("Codex lifecycle confirms only the matching shared host-hook event", async 
       for (const excluded of [{ ...matching.event, turnId: childId }, conflicting.event]) {
         await role.send(excluded)
         await role.handled()
-        expect(await hasConfirmedCodexHookTake(home, threadId, inbox, inboxEntry)).toBe(false)
+        expect(await hasConfirmedCodexHookTake(source, inbox, inboxEntry)).toBe(false)
         expect(await recordedTakes(home, threadId)).toEqual(new Set())
         expect(reports).toEqual([])
         expect(state.wait?.id).toBe(waitId)
@@ -902,7 +1125,7 @@ test("Codex lifecycle confirms only the matching shared host-hook event", async 
 
       await role.send(matching.event)
       await role.handled()
-      expect(await hasConfirmedCodexHookTake(home, threadId, inbox, inboxEntry)).toBe(true)
+      expect(await hasConfirmedCodexHookTake(source, inbox, inboxEntry)).toBe(true)
       expect(await recordedTakes(home, threadId)).toEqual(new Set([dispatchMessageId]))
       expect(reports).toEqual([
         {

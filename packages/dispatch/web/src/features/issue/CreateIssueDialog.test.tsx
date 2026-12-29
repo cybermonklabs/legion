@@ -7,6 +7,7 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
+import { disarm } from "../../__tests__/armed-press";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { pressHeld } from "../../__tests__/held-press";
 import { listOf, panelOf, pickNamed, textBoxes } from "../../__tests__/list-picks";
@@ -14,6 +15,7 @@ import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import type { CreateIssueInput, Issue, Project } from "../../api/types";
+import { pressIsArmedOwn } from "../../components/focus-place";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
@@ -202,9 +204,15 @@ test.each([
       await screen.findByRole("button", { name });
     }
     const pressed = screen.getByRole(role, { name });
+    disarm();
+    expect(pressIsArmedOwn(pressed)).toBe(false);
     await pressHeld(view.user, pressed, { name, press, sent: () => sent.length });
+    expect(pressIsArmedOwn(pressed)).toBe(true);
     expect(sent[0]?.force).toBe(force ? true : undefined);
-    if (role === "button") expect(pressed).toHaveTextContent("Creating…");
+    if (role === "button") {
+      expect(pressed).toHaveTextContent("Creating…");
+      expect(pressed).toHaveAttribute("aria-busy", "true");
+    }
   } finally {
     const input = sent[0];
     if (input !== undefined) {
@@ -389,6 +397,45 @@ test("a possible duplicate names the candidate and Create anyway forces the crea
     );
     expect(calls.map((call) => call.force)).toEqual([undefined, true]);
   } finally {
+    view.unmount();
+  }
+});
+
+test("Cancel closes the dialog and files nothing, and it is not held while a create is out", async () => {
+  const answer = Promise.withResolvers<Issue>();
+  const calls: CreateIssueInput[] = [];
+  let closed = 0;
+  const view = renderDialog(
+    userEvent.setup(),
+    async (input) => {
+      calls.push(input);
+      return answer.promise;
+    },
+    "/",
+    () => (closed += 1)
+  );
+  try {
+    await projectPicked();
+    await view.user.click(screen.getByRole("textbox", { name: "Title" }));
+    await view.user.paste("Astrolabe calibration");
+    const cancel = screen.getByRole("button", { name: "Cancel" });
+    await view.user.click(cancel);
+    expect(closed).toBe(1);
+    expect(calls).toEqual([]);
+
+    await view.user.click(screen.getByRole("button", { name: "Create" }));
+    expect(await screen.findByRole("button", { name: "Creating…" })).toHaveAttribute(
+      "aria-disabled",
+      "true"
+    );
+    expect(cancel).not.toHaveAttribute("aria-disabled");
+    expect(cancel).not.toHaveAttribute("aria-busy");
+    await view.user.click(cancel);
+    expect(closed).toBe(2);
+    expect(calls).toHaveLength(1);
+  } finally {
+    const input = calls[0];
+    if (input !== undefined) await act(async () => answer.resolve(issue(input, "CORE-2")));
     view.unmount();
   }
 });
@@ -613,6 +660,8 @@ test("Create refused by an empty draft keeps focus, sends nothing and says why",
     expect(calls).toEqual([]);
     expect(document.activeElement).toBe(create);
     expect(refusalOf(create)).toBe("Pick a project and write a title.");
+    expect(create).toHaveAttribute("title", "Pick a project and write a title.");
+    expect(screen.getAllByText("Pick a project and write a title.")).toHaveLength(1);
   } finally {
     view.unmount();
   }
@@ -644,6 +693,8 @@ test("Create anyway refused by a cleared title keeps focus, sends nothing and sa
     expect(calls).toHaveLength(1);
     expect(document.activeElement).toBe(anyway);
     expect(refusalOf(anyway)).toBe("Pick a project and write a title.");
+    expect(anyway).toHaveAttribute("title", "Pick a project and write a title.");
+    expect(screen.getAllByText("Pick a project and write a title.")).toHaveLength(1);
   } finally {
     view.unmount();
   }

@@ -11,8 +11,9 @@ import (
 )
 
 const (
-	staleContract   = PodUpdateContract
-	refreshContract = PodUpdateContract + 1
+	podUpdateContract = 46
+	staleContract     = podUpdateContract
+	refreshContract   = podUpdateContract + 1
 )
 
 func refreshParked(t *testing.T) (*harness, WakeWaiting) {

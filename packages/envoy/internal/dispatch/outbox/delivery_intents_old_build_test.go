@@ -22,10 +22,11 @@ import (
 // build before delivery intents left pending (dispatch://INFRA-7343, R3, "the new relay finishes
 // once each attempt an old build left"; plan v9, W1 and W6's adoption). A comment's mention of
 // s-old and a message to s-old are seeded as that build writes them: the post, its event, which
-// that build's outbox published, and attempt 1, pending, its claim lapsed and opened more than
-// model.DeliveryClaimLapse ago (the sweep owes it), with no delivery intent. The relay's intent
-// pass adopts each: an intent of attempt 1 carrying the attempt's own idempotency key, the
-// mention's and the message's in its mode. It sends each once under that key and settles it sent;
+// that build's outbox published, and an attempt, pending, its claim lapsed and opened more than
+// model.DeliveryClaimLapse ago (the sweep owes it), with no delivery intent: the message's first,
+// and the mention's second, a Retry's after a first that failed. The relay's intent pass adopts
+// each: an intent of that attempt carrying the attempt's own idempotency key, the mention's with
+// its number and the message's in its mode. It sends each once under that key and settles it sent;
 // a later pass, which a later event of the issue wakes, sends nothing more and adopts nothing
 // again.
 func TestAPendingAttemptAnOldBuildLeftIsFinishedOnce(t *testing.T) {
@@ -45,6 +46,7 @@ func TestAPendingAttemptAnOldBuildLeftIsFinishedOnce(t *testing.T) {
 			Mentions: []model.Mention{{Target: "session:" + session, Delivery: "steer", SessionID: new(session)}},
 		}},
 	})
+	seedDelivery(t, rig.database, comment, "session:"+session, session, "failed")
 	seedDelivery(t, rig.database, comment, "session:"+session, session, "resumed")
 
 	messageBody := "A message an old build left pending."
@@ -79,8 +81,9 @@ func TestAPendingAttemptAnOldBuildLeftIsFinishedOnce(t *testing.T) {
 	}
 
 	_, atRest := rig.runRelay(t, clocktest.New(time.Time{}))
+	attempts := map[string]int{comment: 2, message: 1}
 	keys := map[string]string{
-		comment: model.CommentMentionIdempotencyKey(comment, "session:"+session, "steer"),
+		comment: model.CommentMentionIdempotencyKey(comment, "session:"+session, "steer", 2),
 		message: message + ":steer",
 	}
 	adopted := map[string]model.DeliveryIntent{}
@@ -89,9 +92,9 @@ func TestAPendingAttemptAnOldBuildLeftIsFinishedOnce(t *testing.T) {
 			intents := intentsOfPost(t, rig.database, post)
 			return intents, len(intents) > 0
 		})
-		if len(intents) != 1 || intents[0].Attempt != 1 || intents[0].DedupeID != key || intents[0].Target != "session:"+session {
-			t.Fatalf("the relay adopted %+v for %s, want one intent of attempt 1 to session:%s carrying the attempt's own key %q",
-				intents, post, session, key)
+		if len(intents) != 1 || intents[0].Attempt != attempts[post] || intents[0].DedupeID != key || intents[0].Target != "session:"+session {
+			t.Fatalf("the relay adopted %+v for %s, want one intent of attempt %d to session:%s carrying the attempt's own key %q",
+				intents, post, attempts[post], session, key)
 		}
 		adopted[post] = awaitIntentSettled(t, rig.database, intents[0].ID)
 	}
@@ -103,8 +106,8 @@ func TestAPendingAttemptAnOldBuildLeftIsFinishedOnce(t *testing.T) {
 			t.Fatalf("the adopted intent of %s settled as %+v, want sent", post, intent)
 		}
 	}
-	if attempt := commentAttempt(t, rig.database, comment, "session:"+session, 1); attempt.state != model.DeliveryStateSent {
-		t.Fatalf("the mention's attempt 1 reads %s (error %v), want sent", attempt.state, attempt.failure)
+	if attempt := commentAttempt(t, rig.database, comment, "session:"+session, 2); attempt.state != model.DeliveryStateSent {
+		t.Fatalf("the mention's attempt 2 reads %s (error %v), want sent", attempt.state, attempt.failure)
 	}
 	if attempt := messageAttempt(t, rig.database, message, 1); attempt.state != model.DeliveryStateSent {
 		t.Fatalf("the message's attempt 1 reads %s (error %v), want sent", attempt.state, attempt.failure)
@@ -255,7 +258,7 @@ func TestAnAttemptAnOldBuildLeftIsAdoptedOnceItsClaimLapses(t *testing.T) {
 		return !held
 	})
 	keys := map[string]string{
-		comment: model.CommentMentionIdempotencyKey(comment, target, "steer"),
+		comment: model.CommentMentionIdempotencyKey(comment, target, "steer", 1),
 		message: message + ":steer",
 	}
 	awaitFiring(t, timers, "the pass's own timer to adopt and send both attempts once their claims lapsed",
@@ -473,14 +476,14 @@ func TestAFailedAdoptionRunsAgainSoonAndHoldsUpNoSend(t *testing.T) {
 	old := seedMessageAttempt(t, rig.database, oldSession, 2*model.DeliveryClaimLapse)
 	due := seedMessageAttempt(t, rig.database, newSession, 2*model.DeliveryClaimLapse)
 
-	// The adoption's read names artifacts, and the relay of a message does not.
+	// The adoption's read names comment_mentions. Neither the send of a message nor its settle does.
 	rename := func(from, to string) {
 		t.Helper()
 		if _, err := rig.database.Pool.Exec(t.Context(), `alter table `+from+` rename to `+to); err != nil {
 			t.Fatalf("rename %s: %v", from, err)
 		}
 	}
-	rename("artifacts", "artifacts_away")
+	rename("comment_mentions", "comment_mentions_away")
 
 	timers := clocktest.New(time.Time{})
 	deps := rig.deps(t)
@@ -513,14 +516,15 @@ func TestAFailedAdoptionRunsAgainSoonAndHoldsUpNoSend(t *testing.T) {
 	`, due, "session:"+newSession, newSession, due+":steer"); err != nil {
 		t.Fatalf("seed the intent that is due: %v", err)
 	}
-	waitFor(t, "the due intent to be sent while the adoption fails", func() bool {
-		return len(listener.sendsUnder(due+":steer")) == 1
-	})
+	awaitIntentSettled(t, rig.database, intentsOfPost(t, rig.database, due)[0].ID)
+	if sends := listener.sendsUnder(due + ":steer"); len(sends) != 1 {
+		t.Fatalf("the stand-in took %v for the due intent while the adoption fails, want one send", sends)
+	}
 	if got := intentsOfPost(t, rig.database, old); len(got) != 0 {
 		t.Fatalf("the old attempt has the intents %+v while the adoption cannot read, want none", got)
 	}
 
-	rename("artifacts_away", "artifacts")
+	rename("comment_mentions_away", "comment_mentions")
 	timers.StepWall(adoptRetry - retry.BaseDelay)
 	outbox.signalIntents()
 	waitFor(t, "the old attempt to be adopted adoptRetry after the failure", func() bool {

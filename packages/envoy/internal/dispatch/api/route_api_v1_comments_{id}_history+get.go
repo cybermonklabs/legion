@@ -6,6 +6,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 )
 
 var _ = declareRoute(routeDecl{
@@ -20,9 +21,10 @@ var _ = declareRoute(routeDecl{
 		"COMMENT_NOT_FOUND.",
 		contracts.PostHistoryPageLimit,
 	),
-	Handler:   (*server).getCommentHistory,
-	Successor: successorIs(http.MethodGet, "/comments/{id}/corrections"),
-	ID:        &idRoute{Kind: "comment", NotFound: apicode.NotFound},
-	Read:      readEntry{Writes: readWritesNothing, AsOf: asOfAnswers, AtACut: asOfPostHistoryAtACut("comment")},
-	Shape:     routeShape{Status: http.StatusOK, Response: postHistoryRead{}, Params: postHistoryQuery{}},
+	Handler:      (*server).getCommentHistory,
+	Successor:    successorIs(http.MethodGet, "/comments/{id}/corrections"),
+	ID:           &idRoute{Kind: "comment", NotFound: apicode.NotFound},
+	Read:         readEntry{Writes: readWritesNothing, AsOf: asOfAnswers, AtACut: asOfPostHistoryAtACut("comment")},
+	Shape:        routeShape{Status: http.StatusOK, Response: postHistoryRead{}, Params: postHistoryQuery{}},
+	AbsentFields: []asof.AbsentField{},
 })

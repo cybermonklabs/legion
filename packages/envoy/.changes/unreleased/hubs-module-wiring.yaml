@@ -1,0 +1,3 @@
+kind: Changed
+body: Keep each module's part of Dispatch's API dependencies and server state in files of its own.
+time: 2026-12-26T03:20:00Z

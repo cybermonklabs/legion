@@ -11,6 +11,9 @@ import { heldPress } from "./held-press";
 export const PANEL_FRAME =
   "flex max-h-[min(20rem,calc(100dvh-16px))] w-64 max-w-[calc(100vw-16px)] flex-col overflow-y-auto rounded-lg border shadow-lg";
 
+export const FIELDS_FRAME =
+  "flex max-h-[calc(100dvh-16px)] w-[294px] max-w-[calc(100vw-16px)] flex-col overflow-y-auto rounded-lg border p-1 shadow-lg";
+
 export type PanelTriggerAppearance =
   | { readonly kind: "bar"; readonly look: BarLook }
   | { readonly kind: "class"; readonly className: string };
@@ -25,6 +28,7 @@ export interface PanelTriggerProps {
   readonly count?: number;
   readonly describedBy?: string;
   readonly focusOnOpen?: boolean;
+  readonly fields?: boolean;
   readonly handOffOnPress?: boolean;
   // biome-ignore lint/plugin/free-element-prop: INFRA-8370 R4 legacy: main's element prop; a typed design place would change this component's callers outside LINUX-3826
   readonly label: ReactNode;
@@ -50,6 +54,7 @@ export function PanelTrigger({
   control = CONTROL.panelTrigger,
   count,
   describedBy,
+  fields = false,
   focusOnOpen,
   handOffOnPress = true,
   label,
@@ -109,7 +114,8 @@ export function PanelTrigger({
       </>
     );
   }
-  const tone: BarTone = look?.filled === true ? "filled" : counted ? "tint" : "quiet";
+  const tone: BarTone =
+    look?.filled === true ? "filled" : counted ? "tint" : fields && open ? "pressed" : "quiet";
   const corners = look?.joined === true ? "rounded-l-lg" : "rounded-lg";
   const className =
     look !== undefined
@@ -155,7 +161,9 @@ export function PanelTrigger({
           anchorRef={trigger}
           className={
             panelClassName ??
-            `${PANEL_FRAME} text-sm font-normal ${stacked ? "items-start gap-2 p-2" : "p-1"} ${card}`
+            (fields
+              ? `${FIELDS_FRAME} text-sm font-normal ${card}`
+              : `${PANEL_FRAME} text-sm font-normal ${stacked ? "items-start gap-2 p-2" : "p-1"} ${card}`)
           }
           focusOnOpen={focusOnOpen}
           label={title ?? panelLabel ?? (typeof label === "string" ? label : undefined)}

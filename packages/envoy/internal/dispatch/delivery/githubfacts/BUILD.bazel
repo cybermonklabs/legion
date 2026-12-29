@@ -21,7 +21,7 @@ go_test(
         "githubfacts_test.go",
         "main_test.go",
     ],
-    services = ["postgres"],
+    services = ["postgres_dispatch"],
     deps = [
         ":githubfacts",
         "//packages/envoy/internal/dispatch/auth",

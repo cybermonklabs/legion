@@ -1,6 +1,7 @@
-import { movePageFocus } from "../../components/focus-place";
 import { type KeyBinding, type KeymapScope, useKeymap } from "../shell/keymap";
 import { quoteReplyKey, quoteSelection } from "../threads/quote-reply";
+import { focusAnswerField } from "./answer-place";
+import { ASK_OPTION_KEYS, askOptionForKey } from "./option-digits";
 
 export interface AskCardActions {
   rewrite?: () => void;
@@ -37,12 +38,10 @@ export function askCardLeadKeys(card: () => Element | null): KeyBinding[] {
     {
       effect: "moves nothing",
       id: "option",
-      keys: ["1", "2", "3", "4", "5", "6", "7", "8", "9"],
+      keys: ASK_OPTION_KEYS,
       label: "Pick an option",
-      run: (event) => {
-        const options = card()?.querySelectorAll<HTMLElement>("[data-ask-option]");
-        options?.[Number(event.key) - 1]?.click();
-      },
+      suppressRepeat: true,
+      run: (event) => askOptionForKey(card(), event.key)?.click(),
       when: () => card()?.querySelector("[data-ask-option]") != null,
     },
     {
@@ -50,13 +49,17 @@ export function askCardLeadKeys(card: () => Element | null): KeyBinding[] {
       id: "answer",
       keys: "Enter",
       label: "Put the cursor in the answer box",
-      run: () => {
-        const box = card()?.querySelector<HTMLElement>("[data-ask-answer]");
-        if (box !== null && box !== undefined) movePageFocus(box);
-      },
+      suppressRepeat: true,
+      run: () => focusAnswerField(card()?.querySelector<HTMLElement>("[data-ask-answer]")),
       when: () => {
         const held = card();
-        return held !== null && document.activeElement === held;
+        const focus = document.activeElement;
+        return (
+          held !== null &&
+          (focus === held ||
+            (focus?.matches("[data-ask-option], [data-ask-option-key]") === true &&
+              held.contains(focus)))
+        );
       },
     },
   ];
@@ -70,7 +73,7 @@ export function useAskCardKeys(
   scope: KeymapScope = "ask"
 ): void {
   const actions = () => askCardActions(card());
-  const options = () => card()?.querySelectorAll<HTMLElement>("[data-ask-option]");
+  const realOptions = () => card()?.querySelectorAll<HTMLElement>("[data-ask-option]");
   useKeymap(scope, [
     ...lead,
     ...OPTION_PLACES.map(
@@ -79,8 +82,8 @@ export function useAskCardKeys(
         id: `option-${place}`,
         keys: [],
         label: `Pick option ${place}`,
-        run: () => options()?.[place - 1]?.click(),
-        when: () => (options()?.length ?? 0) >= place,
+        run: () => realOptions()?.[place - 1]?.click(),
+        when: () => (realOptions()?.length ?? 0) >= place,
       })
     ),
     {

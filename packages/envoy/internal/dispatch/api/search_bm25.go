@@ -2,7 +2,7 @@ package api
 
 import (
 	"context"
-	"errors"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"strconv"
@@ -13,7 +13,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
@@ -332,7 +331,11 @@ var searchConditionWordsBudgetLiteral = fmt.Sprintf(`'%d milliseconds'::interval
 const searchConditionWordsFunction = "search_condition_words"
 
 func searchBM25ConditionWordsQuery(must string) string {
-	return `regexp_replace(` + must + `, '<[0-9]*->|<[0-9]+>', '&', 'g')::tsquery`
+	return searchBM25ConditionPositive(must) + `::tsquery`
+}
+
+func searchBM25ConditionPositive(must string) string {
+	return `querytree(regexp_replace(` + must + `, '<[0-9]*->|<[0-9]+>', '&', 'g')::tsquery)`
 }
 
 func searchBM25CandidatesOf(kind string) string {
@@ -346,7 +349,7 @@ func searchBM25ConditionGate(must string, limit int) string {
 }
 
 func searchBM25ConditionBounded(must string) string {
-	return fmt.Sprintf(`%[1]s <> '' and strpos(%[1]s, '!') = 0`, must)
+	return fmt.Sprintf(`%[1]s <> '' and %[2]s <> 'T'`, must, searchBM25ConditionPositive(must))
 }
 
 func searchBM25RescoredScan(scan string, depth int) string {
@@ -892,7 +895,7 @@ func searchBM25FilterArguments(parameters searchParameters, engine searchEngine)
 
 func searchBM25ReadArguments(parameters searchParameters, engine searchEngine, names bool) []any {
 	credential := refs.VisibilityArg(parameters.who)
-	if encoded, ok := credential.([]byte); ok {
+	if encoded, ok := credential.(json.RawMessage); ok {
 		credential = string(encoded)
 	}
 	arguments := append(append([]any{pgx.QueryExecModeSimpleProtocol}, searchBM25FilterArguments(parameters, engine)...),
@@ -1105,12 +1108,7 @@ func searchBroadenedSnippetQuery(ranked string) string {
 	return strings.Join(words, " OR ")
 }
 
-var searchItemsNotFilledRefusal = apicode.Refusal{Condition: apicode.SearchItemsUnfilled, Code: apicode.SearchItemsNotFilled}
-
 func (s *server) prepareSearchOfThePresent(ctx context.Context) (store.SearchRead, error) {
-	if err := s.searchItemsReady(ctx); err != nil {
-		return store.SearchRead{}, err
-	}
 	read, err := s.searchRead(ctx)
 	if err != nil {
 		return store.SearchRead{}, err
@@ -1132,40 +1130,10 @@ func (s *server) searchRead(ctx context.Context) (store.SearchRead, error) {
 	return read, nil
 }
 
-func (s *server) searchItemsReady(ctx context.Context) error {
-	if s.searchItemsFilled.Load() {
-		return nil
-	}
-	done, err := s.deps.Store.SearchItemsFillDone(ctx)
-	if errors.Is(err, store.ErrSearchItemsFillGone) {
-		slog.ErrorContext(ctx, searchItemsFillGoneLine, "error", err)
-		return errorf(apicode.SearchItemsNotFilled,
-			"search is not ready: the search table's fill has no record of its progress, so whether the table holds every item is unknown")
-	}
-	if err != nil {
-		return err
-	}
-	if !done {
-		return errorf(apicode.SearchItemsNotFilled,
-			"search is not ready: the search table is still filling with the items written before it existed; try again in a few minutes")
-	}
-	s.searchItemsFilled.Store(true)
-	return nil
-}
-
-const searchItemsFillGoneLine = "dispatch: search refused: the search items fill has no record, so search cannot tell whether search_items holds every item"
-
 func (s *server) drainSearchItemsBeforeSearch(ctx context.Context) error {
 	if s.deps.SearchItemsWorkerRuns {
 		return nil
 	}
-	for {
-		taken, err := s.deps.Store.DrainSearchItemsQueue(ctx, versions.HeadForm)
-		if err != nil {
-			return err
-		}
-		if taken < store.SearchItemsQueueBatch {
-			return nil
-		}
-	}
+	_, err := s.deps.Store.DrainSearchItemsQueue(ctx, versions.HeadForm)
+	return err
 }

@@ -1,3 +1,4 @@
+import { Button } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import type { Ref, RefObject } from "react";
 import { type ReactNode, useId, useState } from "react";
@@ -267,7 +268,7 @@ function Excerpt({
   rendered: boolean;
   source: TextSource | undefined;
   text: string;
-  tokens: { readonly excerpt: string; readonly link: string };
+  tokens: { readonly excerpt: string };
   tree: DisplayTree | undefined;
   whole?: boolean;
   wholeText: boolean;
@@ -333,15 +334,15 @@ function Excerpt({
         </ExcerptTitle>
       )}
       {clampable ? (
-        // biome-ignore lint/plugin/native-control: The design Button has no className prop for the excerpt control's layout.
-        <button
-          aria-expanded={expanded}
-          className={`min-h-11 text-xs font-medium ${tokens.link}`}
-          onClick={() => setExpanded((open) => !open)}
-          type="button"
-        >
-          {expanded ? "Show less" : "Show more"}
-        </button>
+        <div className="mt-1 flex items-center xl:any-pointer-coarse:min-h-11">
+          <Button
+            aria-expanded={expanded}
+            onClick={() => setExpanded((open) => !open)}
+            variant="link"
+          >
+            {expanded ? "Show less" : "Show more"}
+          </Button>
+        </div>
       ) : null}
     </>
   );
@@ -369,27 +370,12 @@ export function ReferencedByToggle({
   expanded: boolean;
   onToggle: () => void;
 }): ReactNode {
-  if (count === 0) {
-    return (
-      <span
-        className={`inline-flex min-h-11 shrink-0 items-center px-2 py-1 text-sm ${textMutedOnSurface}`}
-      >
-        Referenced by (0)
-      </span>
-    );
-  }
-
   return (
-    // biome-ignore lint/plugin/native-control: The design Button has no className prop for the references toggle's layout.
-    <button
-      aria-controls={controls}
-      aria-expanded={expanded}
-      className={`flex min-h-11 shrink-0 items-center gap-2 rounded-lg px-2 py-1 text-sm font-medium ${linkText} ${linkHoverText}`}
-      onClick={onToggle}
-      type="button"
-    >
-      {count === undefined ? "Referenced by" : `Referenced by (${count})`}
-    </button>
+    <div className="flex items-center xl:any-pointer-coarse:min-h-11">
+      <Button aria-controls={controls} aria-expanded={expanded} onClick={onToggle} variant="link">
+        {count === undefined ? "Referenced by" : `Referenced by (${count})`}
+      </Button>
+    </div>
   );
 }
 

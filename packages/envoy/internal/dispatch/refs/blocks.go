@@ -1353,20 +1353,20 @@ type blockState struct {
 // when none of them changed therefore leaves every row's vector, attempts and wait as they
 // stand, and an owner left with no block loses every window it had.
 //
-// The whole write is one statement, so a document of fifty windows costs one round trip, and the
-// marker that listed the owner is settled in that same round trip, an item's and a document's
-// alike (clearItemWindowsOwed, WriteDocumentWindows). It is the last statement of the
-// transaction that sends it, and everything it writes was decided before it, so the transaction
-// takes its transaction id here and holds it only to the commit (WriteDocumentWindows,
-// WriteItemWindows). The windows go through jsonb_to_recordset in the top-level select; the
-// state query, the stamp of what it returns and the delete are common table expressions, and
-// Postgres runs a data-modifying one exactly once and to completion whether or not the select
-// reads it. The delete cannot race the enqueue: it names only ids the new set does not hold, and
-// the enqueue writes only ids it does.
+// The write is one statement, sent with the lock before it (lockWindows), so a document of fifty
+// windows costs one round trip, and the marker that listed the owner is settled in that same
+// round trip, an item's and a document's alike (clearItemWindowsOwed, WriteDocumentWindows). It is
+// the last statement of the transaction that sends it, and everything it writes was decided before
+// the lock, so the transaction takes its transaction id here and holds it only to the commit
+// (WriteDocumentWindows, WriteItemWindows). The windows go through jsonb_to_recordset in the
+// top-level select; the state query, the stamp of what it returns and the delete are common table
+// expressions, and Postgres runs a data-modifying one exactly once and to completion whether or not
+// the select reads it. The delete cannot race the enqueue: it names only ids the new set does not
+// hold, and the enqueue writes only ids it does.
 //
-// The delete names the kind twice, as the parameter and in the literal list of every window
-// kind, because a generic plan knows nothing of what the parameter holds: the literal list is
-// what lets the planner prove embeddings_window_owner's partial predicate and read the owner's
+// The lock and the delete name the kind twice, as the parameter and in the literal list of every
+// window kind, because a generic plan knows nothing of what the parameter holds: the literal list
+// is what lets the planner prove embeddings_window_owner's partial predicate and read the owner's
 // rows through that index.
 func writeWindows(ctx context.Context, tx pgx.Tx, kind, ownerKey string, windows []itemblocks.Window, state blockState) error {
 	statement, args, err := windowsStatement(kind, ownerKey, windows, state)
@@ -1374,6 +1374,7 @@ func writeWindows(ctx context.Context, tx pgx.Tx, kind, ownerKey string, windows
 		return err
 	}
 	batch := &pgx.Batch{}
+	store.QueueLockWait(batch, "", lockWindows, kind, ownerKey)
 	restore := store.QueueStatementTimeout(batch, windowsStatementTimeout)
 	batch.Queue(statement, args...)
 	restore()
@@ -1385,20 +1386,27 @@ func writeWindows(ctx context.Context, tx pgx.Tx, kind, ownerKey string, windows
 
 const windowsStatementTimeout = 150 * time.Second
 
-// queueWindows is writeWindows' one statement queued on a write phase's batch, for a writer that
-// decides the windows before it writes anything and sends its writes as one batch: the delete of
-// a post, whose item is left with no block and so with no window (TombstoneItem).
+const lockWindows = `
+	select from embeddings
+	where kind = $1 and kind in ` + WindowKinds + ` and split_part(id, '#', 1) = $2
+	order by kind, id
+	for update`
+
+// queueWindows is writeWindows' lock and statement queued on a write phase's batch, for a writer
+// that decides the windows before it writes anything and sends its writes as one batch: the delete
+// of a post, whose item is left with no block and so with no window (TombstoneItem).
 func queueWindows(b *store.WriteBatch, kind, ownerKey string, windows []itemblocks.Window, state blockState) error {
 	statement, args, err := windowsStatement(kind, ownerKey, windows, state)
 	if err != nil {
 		return err
 	}
+	b.QueueLockWait(fmt.Sprintf("lock the windows of %s %s", kind, ownerKey), lockWindows, kind, ownerKey)
 	b.Queue(fmt.Sprintf("write the windows of %s %s", kind, ownerKey), statement, args...)
 	return nil
 }
 
-// windowsStatement is the one statement writeWindows sends and queueWindows queues, with its
-// arguments.
+// windowsStatement is the write that writeWindows sends and queueWindows queues behind the lock,
+// with its arguments.
 func windowsStatement(kind, ownerKey string, windows []itemblocks.Window, state blockState) (string, []any, error) {
 	type row struct {
 		Suffix string   `json:"suffix"`
@@ -2007,10 +2015,14 @@ func BlockTargets(
 		own[node.ID] = node.Type
 	}
 	found := make(map[string]pmdoc.BlockTarget, len(pointers))
-	var elsewhere, qualified []string
+	var elsewhere, qualified, issues []string
 	for _, pointer := range pointers {
 		target := pointer.Target
 		nodeID := text.TargetID(target)
+		if target.Kind == "issue" {
+			issues = append(issues, nodeID)
+			continue
+		}
 		// A ref_key holds no '#', so the node id's document part ends at its first one.
 		if document, _, _ := strings.Cut(nodeID, "#"); document != writing.Document {
 			elsewhere = append(elsewhere, nodeID)
@@ -2019,6 +2031,11 @@ func BlockTargets(
 			}
 		} else if typ, ok := own[target.Block]; ok {
 			found[nodeID] = pmdoc.BlockTarget{Types: []string{typ}, Document: writing.Document, Issue: writing.Issue}
+		}
+	}
+	if len(issues) != 0 && writing.Issue != "" && actor.Credential != nil {
+		if err := issueNeedTargets(ctx, q, actor, issues, found); err != nil {
+			return pmdoc.BlockWriting{}, nil, err
 		}
 	}
 	if len(elsewhere) == 0 {
@@ -2092,9 +2109,31 @@ func BlockTargets(
 	return writing, found, nil
 }
 
+func issueNeedTargets(ctx context.Context, q store.Queryer, actor model.Actor, issues []string, found map[string]pmdoc.BlockTarget) error {
+	viewer, err := access.Resolve(ctx, q, actor)
+	if err != nil {
+		return err
+	}
+	rows, err := q.Query(ctx, `select i.key from issues i where i.key = any($1) and `+
+		access.ProjectClause("i.project_key", "$2")+` and `+VisibleKind("issue", "i.key", "$3"),
+		issues, access.VisibilityArgument(viewer), VisibilityArg(actor))
+	if err != nil {
+		return fmt.Errorf("read the issues the plan needs: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var issue string
+		if err := rows.Scan(&issue); err != nil {
+			return err
+		}
+		found[issue] = pmdoc.BlockTarget{Issue: issue}
+	}
+	return rows.Err()
+}
+
 // blockFirstVersion is a left join lateral, aliased alias, over the first version that held block
 // block of document artifact (SQL expressions of the outer row): F, the lowest version
-// document_block_texts records a text of the block in, as alias.version, and F's authors and
+// document_block_history records a text of the block in, as alias.version, and F's authors and
 // time as alias.authors and alias.created_at. alias.known is whether Dispatch knows the block was
 // made in F (madeThereSQL). A block first seen when its document was first indexed, or after a
 // version no block-aware build indexed, may be older than F. A block with no recorded text leaves
@@ -2103,9 +2142,9 @@ func blockFirstVersion(alias, artifact, block string) string {
 	return `left join lateral (
 		select t.version, ` + madeThereSQL("t.artifact_id", "t.version") + ` as known,
 		       v.authors, v.created_at
-		from document_block_texts t
+		from document_block_history t
 		left join artifact_versions v on v.artifact_id = t.artifact_id and v.number = t.version
-		where t.artifact_id = ` + artifact + ` and t.block_id = ` + block + ` and t.text is not null
+		where t.artifact_id = ` + artifact + ` and t.block_id = ` + block + ` and t.present
 		order by t.version limit 1
 	) ` + alias + ` on true`
 }
@@ -2210,7 +2249,8 @@ func RemovedBlockNode(ctx context.Context, q store.Queryer, document model.Graph
 // OwedBlock is a block of a document whose block index is owed, as OwedBlockNode reads it for a
 // reader.
 type OwedBlock struct {
-	// Seen is whether the reader may see the document, by its kind's predicate (VisibleKind).
+	// Seen is whether the reader may see the document, by its kind's predicate (VisibleKind) and,
+	// where the reader's viewer does not see every row, its access rule (nodeKind.access).
 	// Nothing else is read of a document the reader may not see, and every other field is then
 	// empty.
 	Seen bool
@@ -2253,6 +2293,11 @@ type OwedBlock struct {
 // that document, as Node answers a node reserved for another author (visibility.go).
 func OwedBlockNode(ctx context.Context, q store.Queryer, who model.Actor, nodeID string) (block OwedBlock, owed bool, err error) {
 	refKey, blockID, addressed := strings.Cut(nodeID, "#")
+	args := []any{nodeID, refKey, VisibilityArg(who), blockID}
+	readable, err := heldAccess(&args, who, graphstore.KindArtifact, "a.ref_key", true)
+	if err != nil {
+		return OwedBlock{}, false, err
+	}
 	if !addressed {
 		return OwedBlock{}, false, nil
 	}
@@ -2270,7 +2315,7 @@ func OwedBlockNode(ctx context.Context, q store.Queryer, who model.Actor, nodeID
 	// built here, at the read, since VisibleKind reads the registry this package's init builds.
 	err = q.QueryRow(ctx, `
 		select `+documentColumns("a")+`,
-		       `+VisibleKind(graphstore.KindArtifact, "a.ref_key", "$3")+`,
+		       `+VisibleKind(graphstore.KindArtifact, "a.ref_key", "$3")+readable+`,
 		       owed.number, owed.created_at, owed.authors, `+madeThereSQL("a.id", "owed.number")+`,
 		       `+blockFirstColumns("first")+`,
 		       coalesce(stated.held, false), `+StoredColumnsOf("stated")+`
@@ -2283,7 +2328,7 @@ func OwedBlockNode(ctx context.Context, q store.Queryer, who model.Actor, nodeID
 			where n.kind = '`+BlockNodeKind+`' and n.id = $1 and `+writeStatedBlock("n")+` and `+VisibleKind(BlockNodeKind, "$1", "$3")+`
 		) stated on true
 		where a.ref_key = $2 and `+blockIndexOwedSQL("a", "owed.number"),
-		nodeID, refKey, VisibilityArg(who), blockID).Scan(targets...)
+		args...).Scan(targets...)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return OwedBlock{}, false, nil
 	}

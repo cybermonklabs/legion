@@ -75,6 +75,7 @@ import { keptInputSettled, recordShownDocument } from "../kept-edits/kept-rows";
 import { useMargin } from "../margin/margin-context";
 import type { MarginOwner } from "../margin/useMarginItems";
 import { blockFragment } from "../refs/block-reference";
+import { canOpenLink, useLinkOpener } from "../refs/link-open";
 import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
 import { PlainText } from "../refs/plain-text";
 import { ReadTogether } from "../refs/reference-reads-together";
@@ -97,7 +98,7 @@ import { type ConnectionState, colorForLogin, type ShownPending } from "./connec
 import { DocumentInsertions } from "./DocumentInsertions";
 import { DocumentRefPicker } from "./DocumentRefPicker";
 import { defineKey, documentPlace, useDocumentDefine } from "./document-define";
-import { DocumentReferences, useReferenceClick } from "./document-references";
+import { DocumentReferences } from "./document-references";
 import type { EditorConstruction, EditorHandle, EditorOptions } from "./editor";
 import type { Highlight } from "./highlight";
 import { useKeptServedAsks } from "./kept-served-asks";
@@ -418,7 +419,7 @@ export function ProofDocument({
     () => documentSourceOf(artifact.id, artifact.issue_key),
     [artifact.id, artifact.issue_key]
   );
-  const followReference = useReferenceClick();
+  const openLink = useLinkOpener();
   const { hash: routedHash } = useLocation();
   const documentRef = buildDispatchReference(documentRoute(artifact));
   const tooltips = useTooltips();
@@ -742,6 +743,23 @@ export function ProofDocument({
             run: () => editorRef.current?.commentOnSelection(),
             when: editingSelection,
           },
+          {
+            effect: "moves the reader" as const,
+            id: "open-link",
+            inEditable: true,
+            keys: "Alt+Enter",
+            label: "Open the link at the caret",
+            palette: false,
+            run: (event: KeyboardEvent) => {
+              if (!event.repeat) editorRef.current?.openLinkAtCaret();
+            },
+            when: () => {
+              const editor = editorRef.current;
+              if (editor?.view.hasFocus() !== true) return false;
+              const target = editor.linkAtCaret();
+              return target !== null && canOpenLink(target);
+            },
+          },
         ]
       : []),
     ...(page && definable
@@ -904,6 +922,9 @@ export function ProofDocument({
       if (page) {
         marginRef.current.registerDocument({
           artifactId: artifact.id,
+          focusComment: (anchor) => {
+            if (bound) handle.focusComment(anchor);
+          },
           focusBlock: (blockId) => {
             requestAnimationFrame(() => {
               if (bound) focusInEditor((reveal) => handle.focusBlock(blockId, { reveal }));
@@ -1120,6 +1141,8 @@ export function ProofDocument({
                 onFirstText: (hasWords: boolean) => onFirstTextRef.current?.(hasWords),
                 heatMapMode: "hidden",
                 onAskBlockHosts: setAskBlockHosts,
+                openLink,
+                caretShortcutInHost: page,
                 onDefine: definable ? define : undefined,
                 onMarkAction: (action) => {
                   switch (action.kind) {
@@ -1246,6 +1269,7 @@ export function ProofDocument({
     hasRequirementSlots,
     liveAccess,
     loadTransport,
+    openLink,
     page,
     pendingWaiter,
     queryClient,
@@ -1454,8 +1478,6 @@ export function ProofDocument({
           owner={uploadOwner}
         />
       ) : null}
-      {/* biome-ignore lint/a11y/useKeyWithClickEvents: dispatch:// link clicks bubble here; the
-      editor already handles keyboard activation of its own links. */}
       <article
         aria-label="Document"
         // biome-ignore lint/plugin/literal-style: only documents with a reference rail reserve room for it.
@@ -1463,7 +1485,6 @@ export function ProofDocument({
         {...{ [DOCUMENT_DRAWN_ATTRIBUTE]: editorHandle !== undefined || undefined }}
         data-read-only={isClosed || schemaReadOnly}
         hidden={version !== undefined || admissionHidesEditor}
-        onClick={followReference}
       >
         <div ref={root} />
         {anchoredThread === undefined || anchoredHost === undefined

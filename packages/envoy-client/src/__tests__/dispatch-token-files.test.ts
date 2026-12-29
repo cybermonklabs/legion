@@ -558,14 +558,15 @@ describe("the dispatch command's token files", () => {
         ENVOY_URL: listener.url,
         ...changed.env,
       });
-      const { code, stdout } = await run(["projects"], env, cwd);
+      const { code, stdout, stderr } = await run(["projects"], env, cwd);
       const sent = dispatch.presented.length + listener.presented.length - heard;
       const wrong = [
         code === 2 ? [] : [`exits ${code}`],
-        stdout.includes(TOKEN_FILE) && stdout.includes(KEY_FILE) ? [] : ["names no token file"],
-        stdout.includes(wordsOf(named, copy, cwd)) ? [] : [`does not say "${named}"`],
+        stdout === "" ? [] : ["prints on standard output"],
+        stderr.includes(TOKEN_FILE) && stderr.includes(KEY_FILE) ? [] : ["names no token file"],
+        stderr.includes(wordsOf(named, copy, cwd)) ? [] : [`does not say "${named}"`],
         REFUSED.filter(
-          (other) => other.named !== named && stdout.includes(wordsOf(other.named, copy, cwd))
+          (other) => other.named !== named && stderr.includes(wordsOf(other.named, copy, cwd))
         ).map((other) => `also says "${other.named}"`),
         sent === 0 ? [] : [`sends ${sent} requests`],
         changed.ranNothing?.() === false ? ["runs the envoy.json's command"] : [],
@@ -583,17 +584,17 @@ describe("the dispatch command's token files", () => {
       dispatch.url,
       Object.assign({}, ...changes.map((changed) => changed.env ?? {}))
     );
-    const { code, stdout } = await run(["projects"], env, cwd);
-    expect(code).toBe(2);
-    for (const { named } of together) expect(stdout).toContain(wordsOf(named, copy, cwd));
+    const { code, stdout, stderr } = await run(["projects"], env, cwd);
+    expect({ code, stdout }).toEqual({ code: 2, stdout: "" });
+    for (const { named } of together) expect(stderr).toContain(wordsOf(named, copy, cwd));
 
     const broken = path.join(copy.dir, "broken-checkout");
     mkdirSync(path.join(broken, ".envoy"), { recursive: true });
     writeFileSync(path.join(broken, ".envoy", "envoy.json"), "{ not json");
     const unread = await run(["projects"], commandEnvironment(copy, dispatch.url), broken);
-    expect(unread.code).toBe(2);
-    expect(unread.stdout).toContain(`${path.join(broken, ".envoy", "envoy.json")}: invalid JSON`);
-    expect(unread.stdout).toContain("so whether it sets dispatch.token cannot be told");
+    expect({ code: unread.code, stdout: unread.stdout }).toEqual({ code: 2, stdout: "" });
+    expect(unread.stderr).toContain(`${path.join(broken, ".envoy", "envoy.json")}: invalid JSON`);
+    expect(unread.stderr).toContain("so whether it sets dispatch.token cannot be told");
     expect(dispatch.presented).toEqual([]);
   });
 
@@ -712,9 +713,9 @@ describe("the dispatch command's token files", () => {
       copy.dir
     );
     expect([broker.trades, dispatch.presented, listener.presented]).toEqual([[], [], []]);
-    expect(refused.code).toBe(2);
-    expect(refused.stdout).toContain("AGENT_SECRETS_URL is set");
-    expect(refused.stdout).toContain("AGENT_SECRETS_MACHINE_IDENTITY is set");
+    expect({ code: refused.code, stdout: refused.stdout }).toEqual({ code: 2, stdout: "" });
+    expect(refused.stderr).toContain("AGENT_SECRETS_URL is set");
+    expect(refused.stderr).toContain("AGENT_SECRETS_MACHINE_IDENTITY is set");
 
     const env = commandEnvironment(copy, dispatch.url, { ENVOY_URL: listener.url });
     expect((await run(["projects"], env, copy.dir)).code).toBe(0);

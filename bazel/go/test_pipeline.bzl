@@ -74,9 +74,9 @@ def _service_go_test(name, inner, src, args, data, tags, tools, cacheable, deadl
     run_data = merge_data(run_data, data)
     env_inherit = public.get("env_inherit", [])
     if tools or images or race_memory_limit_kb != None:
-        declared = tool_attributes(tools)
-        capped = race_memory_attributes(race_memory_limit_kb)
         loaded = image_attributes(images)
+        declared = tool_attributes(tools + [tool for tool in loaded.tools if tool not in tools])
+        capped = race_memory_attributes(race_memory_limit_kb)
         run_env.update(declared.env)
         run_env.update(capped.env)
         run_env.update(loaded.env)
@@ -100,6 +100,8 @@ def _service_go_test(name, inner, src, args, data, tags, tools, cacheable, deadl
     service_name = name + "_service" if deadline != None else name
     service_data_files = merge_data(data, run_data)
     run_attrs = {attr: public[attr] for attr in _SERVICE_RUN_ATTRS + ["visibility"] if attr in public}
+    if deadline == None and run_attrs.get("size") == None:
+        run_attrs["size"] = "medium"
     if target_compatible_with != None:
         run_attrs["target_compatible_with"] = target_compatible_with
     service_rule = service_test

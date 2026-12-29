@@ -24,6 +24,7 @@ import { MarginProvider, useMargin, useMarginHover } from "../features/margin/ma
 import type { MarginOwner, MarkPlacement } from "../features/margin/useMarginItems";
 import { RefPreviewHost } from "../features/refs/RefPreview";
 import { type FakeDocumentRuntime, fakeDocumentRuntime } from "./document-runtime";
+import { onRealTurns } from "./fake-clock";
 
 export const artifact: Artifact = {
   created_at: "2026-09-09T00:00:00Z",
@@ -157,6 +158,7 @@ interface RedrawnProofDocument {
 
 interface RenderedProofDocument extends FakeDocumentRuntime {
   margin: { current: ProbedMargin | undefined };
+  placed(): Promise<void>;
   rerender(next: RedrawnProofDocument): void;
   sync(): Promise<void>;
   toolbar: { current: DocumentToolbar | undefined };
@@ -250,6 +252,11 @@ export function renderProofDocument({
   return {
     ...fake,
     margin,
+    placed: () =>
+      onRealTurns(
+        () => margin.current?.placementsReported === true,
+        "the margin's initial placement report"
+      ),
     rerender(next: RedrawnProofDocument) {
       view.rerender(renderDocument(next));
     },

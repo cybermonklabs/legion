@@ -1,6 +1,7 @@
 package nuljson
 
 import (
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -45,5 +46,29 @@ func TestNulInJSONFindsTheFirstStringHoldingANulWhereverItStands(t *testing.T) {
 		if place, value, found := NulInJSON("", []byte(data)); found {
 			t.Errorf("NulInJSON(%s) = %q, %q, true; want nothing found", data, place, value)
 		}
+	}
+}
+
+// Not parallel: it reads the memory that the whole process allocated.
+func TestNulInJSONHoldsEachOpenLevelsOwnNameAlone(t *testing.T) {
+	const depth, maxAllocated = 1000, 1 << 20
+	name := strings.Repeat("k", 16<<10)
+	for _, row := range []struct{ kind, open, shut, step string }{
+		{kind: "arrays", open: "[", shut: "]", step: "[0]"},
+		{kind: "objects", open: `{"m":`, shut: "}", step: ".m"},
+	} {
+		t.Run(row.kind, func(t *testing.T) {
+			data := []byte(`{"` + name + `":` + strings.Repeat(row.open, depth) + `"a\u0000"` + strings.Repeat(row.shut, depth) + `}`)
+			var before, after runtime.MemStats
+			runtime.ReadMemStats(&before)
+			place, value, found := NulInJSON("", data)
+			runtime.ReadMemStats(&after)
+			if want := name + strings.Repeat(row.step, depth); !found || place != want || value != "a\x00" {
+				t.Errorf("NulInJSON found %t, %q at a place of %d bytes; want true, %q at the member's own place of %d bytes", found, value, len(place), "a\x00", len(want))
+			}
+			if allocated := after.TotalAlloc - before.TotalAlloc; allocated > maxAllocated {
+				t.Errorf("NulInJSON allocated %d bytes for %d bytes of JSON under one long name; want at most %d", allocated, len(data), maxAllocated)
+			}
+		})
 	}
 }

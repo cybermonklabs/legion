@@ -31,6 +31,7 @@ import {
   pressAsInputMethod,
   pressInputMethodKey,
 } from "../../__tests__/input-method-keys";
+import { stubKnownSessions } from "../../__tests__/known-sessions-stub";
 import {
   BELOW_VIEW_AT,
   COLUMN_PLACES,
@@ -327,7 +328,7 @@ beforeEach(() => {
   usersRead = spyOn(api, "listUsers").mockResolvedValue([]);
   architectureRead = spyOn(api, "getArchitecture").mockResolvedValue(architectureTree());
   searchRead = spyOn(api, "search").mockResolvedValue(searchResponse([]));
-  knownRead = spyOn(api, "getKnownSessions").mockResolvedValue({ sessions: [] });
+  knownRead = stubKnownSessions();
   summaryRead = spyOn(api, "getIssueSummary").mockImplementation((key) =>
     Promise.resolve(summaryOf(key))
   );
@@ -536,8 +537,9 @@ test("pills the draft's reading draws while a press is down wait until that pres
     expect(screen.queryByRole("region", { name: "References" })).toBeNull();
     // The same press's release, fired as its start is.
     fireEvent.pointerUp(send);
+    await jump(50);
     expect(screen.queryByRole("region", { name: "References" })).toBeNull();
-    await jump(1);
+    await jump(50);
     expect(pillsDrawn(screen.getByRole("region", { name: "References" }))).toEqual([CORE_2]);
   } finally {
     realClock();
@@ -545,7 +547,7 @@ test("pills the draft's reading draws while a press is down wait until that pres
   }
 });
 
-test("a press whose context menu takes its pointerup lets go of the pills a task after the menu", async () => {
+test("a press whose context menu takes its pointerup lets go of the pills 100 ms after the menu", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
   const { view } = renderComposer();
@@ -561,8 +563,9 @@ test("a press whose context menu takes its pointerup lets go of the pills a task
     expect(screen.queryByRole("region", { name: "References" })).toBeNull();
     // The same press's menu, fired as its start is.
     fireEvent.contextMenu(field, { button: 2 });
+    await jump(50);
     expect(screen.queryByRole("region", { name: "References" })).toBeNull();
-    await jump(1);
+    await jump(50);
     expect(pillsDrawn(screen.getByRole("region", { name: "References" }))).toEqual([CORE_2]);
   } finally {
     realClock();

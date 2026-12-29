@@ -2478,6 +2478,11 @@ func TestStartListenerSubscriptionMigratesLegacyDurableConsumer(t *testing.T) {
 	if consumerInfo.Config.FilterSubject != "" || !slices.Equal(consumerInfo.Config.FilterSubjects, bus.StreamSubjects()) {
 		t.Fatalf("migrated consumer filters = %#v", consumerInfo.Config)
 	}
+	for _, lane := range []string{"notifications.envoy.brokerwake.>", "notifications.envoy.notice.>"} {
+		if !slices.Contains(consumerInfo.Config.FilterSubjects, lane) {
+			t.Fatalf("migrated consumer filters = %q, want %s among them: the listener's durable names each envoy lane before the stream captures it", consumerInfo.Config.FilterSubjects, lane)
+		}
+	}
 	if consumerInfo.Config.InactiveThreshold != consumerInactiveThreshold {
 		t.Fatalf("migrated consumer inactive threshold = %v, want %v", consumerInfo.Config.InactiveThreshold, consumerInactiveThreshold)
 	}
@@ -2622,7 +2627,7 @@ func TestListenerDeliveryHandler_RoleLaneForwardsToAHolderItsSessionCacheHasNotS
 		t.Fatalf("flush exception probe: %v", err)
 	}
 
-	coreNATSDeliveryHandler(cfg)(&natsgo.Msg{Data: marshalListenerEnvelope(t, item)})
+	coreNATSDeliveryHandler(cfg)(&natsgo.Msg{Subject: item.Topic, Data: marshalListenerEnvelope(t, item)})
 	cfg.roleForwards.settled(t)
 	if len(forwardedTo) != 1 || forwardedTo[0] != contracts.LegacyAgentSubject(holderID) {
 		t.Fatalf("the role message was forwarded to %v, want once to %s", forwardedTo, contracts.LegacyAgentSubject(holderID))
@@ -2650,7 +2655,7 @@ func TestListenerDeliveryHandler_RoleForwardPublishErrorEmitsDeliveryFailed(t *t
 		return errors.New("nats: connection closed")
 	})
 	cfg = wireTestRoleForwarder(t, cfg)
-	handler := coreNATSDeliveryHandler(cfg)
+	handler := coreTestHandler(t, cfg)
 	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "forward-publish-error")
 	item.Payload = `{"type":"worker-queued"}`
 	data := marshalListenerEnvelope(t, item)
@@ -2700,7 +2705,7 @@ func TestListenerDeliveryHandler_RoleForwardRefusesUnadvertisedDeliveryMode(t *t
 		return nil
 	})
 	cfg = wireTestRoleForwarder(t, cfg)
-	handler := coreNATSDeliveryHandler(cfg)
+	handler := coreTestHandler(t, cfg)
 	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "refuse-unadvertised-mode")
 	item.Payload = `{"event":{"id":0,"issue_key":"CORE-1"},"delivery":{"attempt":1,"mode":"btw"}}`
 	data := marshalListenerEnvelope(t, item)
@@ -2747,7 +2752,7 @@ func TestListenerDeliveryHandler_RoleForwardDedupeSkipsCapabilityRecheckOnRedeli
 		return nil
 	})
 	cfg = wireTestRoleForwarder(t, cfg)
-	handler := coreNATSDeliveryHandler(cfg)
+	handler := coreTestHandler(t, cfg)
 	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "dedupe-before-guard")
 	item.Payload = `{"event":{"id":0,"issue_key":"CORE-1"},"delivery":{"attempt":1,"mode":"btw"}}`
 	data := marshalListenerEnvelope(t, item)
@@ -2822,7 +2827,7 @@ func TestListenerDeliveryHandler_RoleForwardFailureIsAlwaysDeliveryFailed(t *tes
 			cfg := harness.config
 			cfg.forwardRole = inlineForward(func(string, contracts.Envelope, string, time.Duration) error { return tc.forwardErr })
 			cfg = wireTestRoleForwarder(t, cfg)
-			handler := coreNATSDeliveryHandler(cfg)
+			handler := coreTestHandler(t, cfg)
 			item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "forward-error-kind-"+role)
 			item.Payload = `{"type":"worker-queued"}`
 			probe, err := harness.client.Conn.SubscribeSync("notifications.envoy.exceptions." + item.Topic)
@@ -3154,6 +3159,7 @@ type listenerDeliveryHarness struct {
 	handler      natsgo.MsgHandler
 	coreHandler  natsgo.MsgHandler
 	logs         *cmdtest.LockedBuffer
+	clock        *heldBounds
 	config       listenerDeliveryHandlerConfig
 }
 
@@ -3209,8 +3215,10 @@ func newListenerDeliveryHarnessOver(t *testing.T, client *bus.Client, interests 
 			t.Logf("listener log:\n%s", logs.String())
 		}
 	})
+	held := heldBoundsToTheGiveUp(t)
 	deliveryConfig := listenerDeliveryHandlerConfig{
 		client:                client,
+		clock:                 held,
 		forwardRole:           startRoleForward(client, clock.Real()),
 		registry:              registry,
 		sessions:              sessions,
@@ -3224,6 +3232,9 @@ func newListenerDeliveryHarnessOver(t *testing.T, client *bus.Client, interests 
 		deliveryDuration:      met.NewHistogram("test_delivery_duration", "test", metrics.DefaultBuckets),
 		roleKeptExpired:       met.NewCounter("test_role_kept_expired", "test"),
 		roleDeadLetters:       met.NewCounter("test_role_dead_letters", "test"),
+		laneRefused:           newLaneRefusedCounter(met),
+		originCopiesTooLarge:  newOriginCopiesTooLargeCounter(met),
+		originsDropped:        newOriginsDroppedCounter(met),
 		roleReceipts:          met.NewCounter("test_role_receipts", "test"),
 		roleKeptExpiryNotices: met.NewCounter("test_role_kept_expiry_notices", "test"),
 		roleKeptUndecodable:   met.NewCounter("test_role_kept_undecodable", "test"),
@@ -3252,21 +3263,29 @@ func newListenerDeliveryHarnessOver(t *testing.T, client *bus.Client, interests 
 		sessionClock: sessionClock,
 		metrics:      met,
 		handler:      durableTestHandler(t, deliveryConfig),
-		coreHandler:  coreNATSDeliveryHandler(deliveryConfig),
+		coreHandler:  coreTestHandler(t, deliveryConfig),
 		logs:         logs,
+		clock:        held,
 		config:       deliveryConfig,
 	}
 }
 
 func durableTestHandler(t *testing.T, cfg listenerDeliveryHandlerConfig) natsgo.MsgHandler {
-	handler := jetStreamDeliveryHandler(cfg)
+	return onItsTopic(t, jetStreamDeliveryHandler(cfg))
+}
+
+func coreTestHandler(t *testing.T, cfg listenerDeliveryHandlerConfig) natsgo.MsgHandler {
+	return onItsTopic(t, coreNATSDeliveryHandler(cfg))
+}
+
+func onItsTopic(t *testing.T, handler natsgo.MsgHandler) natsgo.MsgHandler {
 	return func(msg *natsgo.Msg) {
 		if msg.Subject == "" {
 			var stored struct {
 				Topic string `json:"topic"`
 			}
 			if err := json.Unmarshal(msg.Data, &stored); err != nil {
-				t.Errorf("read the topic of the message handed to the durable: %v", err)
+				t.Errorf("read the topic of the message handed to the listener: %v", err)
 			}
 			msg.Subject = stored.Topic
 		}
@@ -3438,15 +3457,11 @@ func TestHealthzConsumerLag(t *testing.T) {
 
 	consumerName := "listener-test-machine"
 	_ = client.JS().DeleteConsumer(bus.Stream, consumerName)
-	_, err = client.Subscribe(
-		"",
-		func(msg *natsgo.Msg) { _ = msg.Ack() },
-		natsgo.BindStream(bus.Stream),
-		natsgo.ConsumerFilterSubjects(bus.StreamSubjects()...),
-		natsgo.Durable(consumerName),
-		natsgo.AckExplicit(),
-		natsgo.ManualAck(),
-	)
+	durable := natsgo.ConsumerConfig{Durable: consumerName, DeliverSubject: client.Connection().NewInbox(), AckPolicy: natsgo.AckExplicitPolicy, FilterSubjects: bus.StreamSubjects()}
+	if _, err := client.JS().AddConsumer(bus.Stream, &durable); err != nil {
+		t.Fatalf("failed to create the consumer: %v", err)
+	}
+	_, err = client.Subscribe("", bus.Stream, consumerName, func(msg *natsgo.Msg) { _ = msg.Ack() }, natsgo.ManualAck())
 	if err != nil {
 		t.Fatalf("failed to create subscription: %v", err)
 	}

@@ -4,7 +4,9 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"slices"
 
+	"github.com/sjawhar/envoy/internal/dispatch/checkapply"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -22,7 +24,7 @@ func (s *server) checkBlocksAtTheCut(ctx context.Context, artifact model.Artifac
 	if err != nil {
 		return nil, err
 	}
-	stored, _, recorded, err := s.versionAtTheCut(ctx, artifact.ID, version, true)
+	stored, _, texts, err := s.versionAtTheCut(ctx, artifact.ID, version, checkTextsAtTheCutStatement)
 	if err != nil {
 		return nil, fmt.Errorf("read the checks of %s at the cut: %w", artifact.ID, err)
 	}
@@ -30,7 +32,7 @@ func (s *server) checkBlocksAtTheCut(ctx context.Context, artifact model.Artifac
 	if err != nil {
 		return nil, fmt.Errorf("read the check blocks of document %s: %w", artifact.ID, err)
 	}
-	checks := checkBlocksOfTree(artifact.ID, tree, recorded, trees)
+	checks := checkBlocksOfTree(artifact.ID, tree, texts, trees)
 	if len(checks) == 0 {
 		return []displaymodel.CheckBlock{}, nil
 	}
@@ -52,6 +54,9 @@ func checkBlocksOfTree(artifactID string, tree *pmdoc.Node, texts map[string]str
 	visitTypedBlocks(tree, "check", texts, trees != nil, func(node *pmdoc.Node, _ string, tree typedBlockTree) {
 		check := docs.CheckBlockOf(node)
 		check.ArtifactID, check.Text, check.Results = artifactID, blockWords(node), []displaymodel.CheckResult{}
+		if check.When == docs.CheckWhenBeforeMerge {
+			check.RequiredWords = checkapply.RequiredWords(node)
+		}
 		checks = append(checks, check)
 		if trees != nil {
 			typedTrees = append(typedTrees, tree)
@@ -63,25 +68,36 @@ func checkBlocksOfTree(artifactID string, tree *pmdoc.Node, texts map[string]str
 	return checks
 }
 
-func checksAtTheCut(ctx context.Context, checks []displaymodel.CheckBlock) {
-	at := elementsOf("/checks")
-	for index := range checks {
-		check := &checks[index]
-		place := at(index)
-		leaveOut(ctx, place+"/version", place+"/sha256")
-		leaveOut(ctx, place+"/compared_with", place+"/compared_nothing", place+"/pass_stands")
-		leaveOut(ctx, place+"/repo")
-		if validCICheck(*check, hasOrdinaryResult(check.Results)) {
-			leaveOut(ctx, place+"/ci")
-		}
-		resultAt := elementsOf(place + "/results")
-		live := readsTheLiveDeploy(*check)
-		for number := range check.Results {
-			result := resultAt(number)
-			leaveOut(ctx, result+"/commit_stands", result+"/currency", result+"/check_words_moved")
-			if live {
-				leaveOut(ctx, result+"/not_counted")
-			}
+func checkAtTheCut(ctx context.Context, check *displaymodel.CheckBlock, index int, ci bool) {
+	place := elementsOf("/checks")(index)
+	leaveOut(ctx, place+"/version", place+"/sha256")
+	leaveOut(ctx, place+"/compared_with", place+"/compared_nothing", place+"/pass_stands")
+	leaveOut(ctx, place+"/repo")
+	if ci {
+		leaveOut(ctx, place+"/ci", place+"/ci_unread")
+	}
+	resultAt := elementsOf(place + "/results")
+	for number := range check.Results {
+		result := resultAt(number)
+		leaveOut(ctx, result+"/commit_stands", result+"/currency", result+"/check_words_moved")
+		if qualificationLeftOut(check, &check.Results[number]) {
+			leaveOut(ctx, result+"/not_counted")
 		}
 	}
+}
+
+func keepResultsThatMayStand(check *displaymodel.CheckBlock) {
+	count := len(check.Results)
+	check.ResultCount = &count
+	if count == 0 {
+		return
+	}
+	newest := check.Results[0].ID
+	check.Results = slices.DeleteFunc(check.Results, func(result displaymodel.CheckResult) bool {
+		return result.NotCounted != "" && result.ID != newest
+	})
+}
+
+func qualificationLeftOut(check *displaymodel.CheckBlock, result *displaymodel.CheckResult) bool {
+	return !ciResultRoleRefused(result) && (result.CIAbsent || readsTheLiveDeploy(*check))
 }

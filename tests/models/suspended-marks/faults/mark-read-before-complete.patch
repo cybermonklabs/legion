@@ -1,0 +1,14 @@
+A reader reads the mark first and `complete` after it.
+--- a/tests/models/suspended-marks/suspended_marks.qnt
++++ b/tests/models/suspended-marks/suspended_marks.qnt
+@@ -458,8 +458,8 @@
+     if (not(x.lease.get(s).held)) x
+     else begin(x, "claim", { ...IDLE, kind: "claim", s: s, n: x.lease.get(s).rev })
+   pure def claimStep(x: World, op: Op): World = {
+-    if (op.at == 1) go(x, "claim", { ...op, complete: x.complete.get(op.s) })
+-    else if (op.at == 2) go(x, "claim", { ...op, mark: x.marks.get(op.s), serial: x.serial })
++    if (op.at == 2) go(x, "claim", { ...op, complete: x.complete.get(op.s) })
++    else if (op.at == 1) go(x, "claim", { ...op, mark: x.marks.get(op.s), serial: x.serial })
+     else if (op.at == 3) (if (x.silent.get(op.s) and x.beat.get(op.s) <= op.serial) go(x, "claim", op) else drop(x, "claim"))
+     else if (keeps(op.mark, op.complete, x.ids.get("marks")) or op.n != x.lease.get(op.s).rev) drop(x, "claim")
+     else {

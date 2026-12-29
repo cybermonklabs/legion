@@ -1,5 +1,11 @@
 [
   {
+    "kind": "broker-wake",
+    "operation": "stored-publish",
+    "subject": "notifications.envoy.brokerwake.s1",
+    "crosses": true
+  },
+  {
     "kind": "listener",
     "operation": "stored-publish",
     "subject": "notifications.agent.p1.s1",
@@ -403,91 +409,13 @@
   {
     "kind": "listener",
     "operation": "stored-publish",
-    "subject": "notifications.envoy.kept.session.p1.s1",
-    "crosses": false
-  },
-  {
-    "kind": "listener",
-    "operation": "stored-publish",
-    "subject": "notifications.envoy.kept.daemon.p1.r1",
-    "crosses": false
-  },
-  {
-    "kind": "listener",
-    "operation": "stored-publish",
-    "subject": "notifications.envoy.mailbox.session.s1",
-    "crosses": false
-  },
-  {
-    "kind": "listener",
-    "operation": "stored-publish",
-    "subject": "notifications.envoy.mailbox.fence.p0",
-    "crosses": false
-  },
-  {
-    "kind": "listener",
-    "operation": "stored-publish",
-    "subject": "notifications.envoy.mailbox.role.p1.r1",
-    "crosses": false
-  },
-  {
-    "kind": "listener",
-    "operation": "stored-publish",
     "subject": "notifications.envoy.mailbox.hold.barrier",
     "crosses": false
   },
   {
     "kind": "listener",
     "operation": "stored-publish",
-    "subject": "notifications.envoy.fanout.p0",
-    "crosses": false
-  },
-  {
-    "kind": "listener",
-    "operation": "stored-publish",
-    "subject": "notifications.envoy.authority.pass",
-    "crosses": false
-  },
-  {
-    "kind": "listener",
-    "operation": "stored-publish",
-    "subject": "notifications.envoy.retire.s1",
-    "crosses": false
-  },
-  {
-    "kind": "listener",
-    "operation": "stored-publish",
-    "subject": "notifications.envoy.deadletter.s1.c1",
-    "crosses": false
-  },
-  {
-    "kind": "listener",
-    "operation": "stored-publish",
-    "subject": "notifications.envoy.deadletter.r.p1.r1",
-    "crosses": false
-  },
-  {
-    "kind": "listener",
-    "operation": "stored-publish",
-    "subject": "notifications.envoy.catchup.visibility",
-    "crosses": false
-  },
-  {
-    "kind": "listener",
-    "operation": "stored-publish",
-    "subject": "notifications.envoy.agentinput.cut",
-    "crosses": false
-  },
-  {
-    "kind": "listener",
-    "operation": "stored-publish",
     "subject": "notifications.envoy.hold.barrier",
-    "crosses": false
-  },
-  {
-    "kind": "listener",
-    "operation": "stored-publish",
-    "subject": "notifications.envoy.context.p1",
     "crosses": false
   },
   {
@@ -1248,7 +1176,7 @@
   {
     "kind": "edge-listener",
     "operation": "core-publish",
-    "subject": "notifications.role.p1.r1",
+    "subject": "notifications.role.P1.r1",
     "crosses": false
   },
   {
@@ -1467,6 +1395,18 @@
   {
     "kind": "topology",
     "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.KV_envoy_merge_state",
+    "crosses": true
+  },
+  {
+    "kind": "topology",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.KV_envoy_webhook_redelivery",
+    "crosses": true
+  },
+  {
+    "kind": "topology",
+    "operation": "request",
     "subject": "$JS.API.STREAM.INFO.ENVOY_INTAKE_DELIVERIES",
     "crosses": true,
     "steps": ["first-hold"]
@@ -1475,6 +1415,13 @@
     "kind": "topology",
     "operation": "request",
     "subject": "$JS.API.STREAM.INFO.OBJ_envoy_intake_bodies",
+    "crosses": true,
+    "steps": ["first-hold"]
+  },
+  {
+    "kind": "topology",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.KV_envoy_presence",
     "crosses": true,
     "steps": ["first-hold"]
   },
@@ -1630,7 +1577,28 @@
   {
     "kind": "topology",
     "operation": "request",
+    "subject": "$JS.API.STREAM.CREATE.KV_envoy_merge_state",
+    "crosses": true,
+    "steps": ["first-hold"]
+  },
+  {
+    "kind": "topology",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.CREATE.KV_envoy_presence",
+    "crosses": true,
+    "steps": ["first-hold"]
+  },
+  {
+    "kind": "topology",
+    "operation": "request",
     "subject": "$JS.API.STREAM.CREATE.KV_envoy_private_projects",
+    "crosses": true,
+    "steps": ["first-hold"]
+  },
+  {
+    "kind": "topology",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.CREATE.KV_envoy_webhook_redelivery",
     "crosses": true,
     "steps": ["first-hold"]
   },
@@ -1693,7 +1661,28 @@
   {
     "kind": "topology",
     "operation": "request",
+    "subject": "$JS.API.STREAM.UPDATE.KV_envoy_merge_state",
+    "crosses": true,
+    "steps": ["first-hold"]
+  },
+  {
+    "kind": "topology",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.UPDATE.KV_envoy_presence",
+    "crosses": true,
+    "steps": ["first-hold"]
+  },
+  {
+    "kind": "topology",
+    "operation": "request",
     "subject": "$JS.API.STREAM.UPDATE.KV_envoy_private_projects",
+    "crosses": true,
+    "steps": ["first-hold"]
+  },
+  {
+    "kind": "topology",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.UPDATE.KV_envoy_webhook_redelivery",
     "crosses": true,
     "steps": ["first-hold"]
   },

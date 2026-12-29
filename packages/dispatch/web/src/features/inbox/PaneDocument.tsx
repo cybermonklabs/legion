@@ -84,11 +84,13 @@ import {
 } from "./pane-geometry";
 import { holdSection, type SectionHold } from "./pane-placement";
 import { ThreadAlone } from "./ThreadAlone";
-import { ThreadBody } from "./ThreadBody";
+import { ThreadBody, type TurnActions } from "./ThreadBody";
 
 export const EARLY_READ_GRACE_MS = 200;
 
 export const FIRST_DRAW_WAIT_MS = 15_000;
+
+export const PANE_DOCUMENT_LOADING_SELECTOR = "[data-inbox-document-loading]";
 
 export const artifactQueryOptions = (artifactId: string) =>
   queryOptions({
@@ -214,7 +216,7 @@ export function PaneFrame({
             />
           )}
           {}
-          <div className="pl-3" data-inbox-pane-content="" ref={content}>
+          <div className={sectionBar === undefined ? "xl:pl-3" : "pl-3"} data-inbox-pane-content="" ref={content}>
             {children}
           </div>
         </div>
@@ -561,6 +563,7 @@ export interface PaneThread {
   readonly body: "ask" | "document";
   readonly markId: string | null;
   readonly row: MyReplyThreadRow;
+  readonly turnActions?: TurnActions;
 }
 
 export interface DocumentPaneProps {
@@ -1147,7 +1150,9 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
                 user={user}
               />
             ) : (
-              <LoadingSkeleton label={`Opening ${loadingName}`} />
+              <div data-inbox-document-loading="">
+                <LoadingSkeleton label={`Opening ${loadingName}`} />
+              </div>
             )}
           </div>
         ) : null}
@@ -1156,7 +1161,12 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
         ? createPortal(
             <DocumentThreadPlacementContext value={placement}>
               <InboxOpenPaintScope threadId={item}>
-                <ThreadBody openAtFirstUnread={!underBlock} quote={fallsBack} thread={thread.row} />
+                <ThreadBody
+                  openAtFirstUnread={!underBlock}
+                  quote={fallsBack}
+                  thread={thread.row}
+                  turnActions={thread.turnActions}
+                />
               </InboxOpenPaintScope>
             </DocumentThreadPlacementContext>,
             host

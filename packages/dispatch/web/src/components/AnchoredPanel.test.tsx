@@ -955,6 +955,17 @@ test("a panel the page cannot scroll far enough to show at its least height is c
   ]);
 });
 
+test("a panel whose button stands below or above the window opens whole inside the window", async () => {
+  const placed = [
+    await openFloored({ height: 900, pageEnd: 1200, top: 1000 }),
+    await openFloored({ height: 360, pageEnd: 400, top: -100 }),
+  ];
+  expect(placed).toEqual([
+    ["240px", "none", 0],
+    ["8px", "344px", 0],
+  ]);
+});
+
 test("a scroll of the reader's that leaves an open panel less room than its least height cuts it to that room, and the page stays where the reader put it", async () => {
   const user = userEvent.setup();
   const view = render(<FlooredPanel parts />);

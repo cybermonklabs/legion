@@ -119,7 +119,7 @@ import { PANE_SCROLLER_SELECTOR } from "./ReadingView";
 import { replyDraft } from "./reply-drafts";
 import { ThreadOn } from "./ThreadOn";
 
-interface ThreadTurn {
+export interface ThreadTurn {
   readonly id: string;
   readonly author: Actor;
   readonly body: string;
@@ -133,6 +133,8 @@ interface ThreadTurn {
   // biome-ignore lint/plugin/free-element-prop: INFRA-8370 R4 legacy: main's element prop; a typed design place would change this component's callers outside LINUX-3826
   readonly note?: ReactNode;
 }
+
+export type TurnActions = (turn: ThreadTurn) => ReactNode;
 
 function ThreadQuote({ thread }: { thread: MyReplyRow }): ReactNode {
   if (thread.kind === "agent") return null;
@@ -152,13 +154,16 @@ const ThreadTurnView = memo(function ThreadTurnView({
   first,
   threadOn,
   turn,
+  turnActions,
   unread,
 }: {
   first?: boolean;
   threadOn: OpenAskOwner | null;
   turn: ThreadTurn;
+  turnActions: TurnActions | undefined;
   unread: boolean;
 }): ReactNode {
+  const actions = turnActions?.(turn);
   return (
     <div
       className={`rounded-lg p-2 text-sm ${surfaceMutedBg}`}
@@ -180,6 +185,11 @@ const ThreadTurnView = memo(function ThreadTurnView({
             New
           </span>
         ) : null}
+        {actions == null ? null : (
+          <span className="ml-auto flex shrink-0 items-center gap-1" data-inbox-turn-actions="">
+            {actions}
+          </span>
+        )}
       </p>
       <div className={textPrimaryOnSurfaceMuted}>
         <PostBody
@@ -258,6 +268,7 @@ function ThreadTurns({
   root,
   threadId,
   threadOn,
+  turnActions,
   unread,
 }: {
   // biome-ignore lint/plugin/free-element-prop: INFRA-8370 R4 legacy: main's element prop; a typed design place would change this component's callers outside LINUX-3826
@@ -270,6 +281,7 @@ function ThreadTurns({
   root: ThreadTurn | undefined;
   threadId: string;
   threadOn: OpenAskOwner | null;
+  turnActions: TurnActions | undefined;
   unread: ReadonlySet<string>;
 }): ReactNode {
   const [order] = useThreadOrder();
@@ -321,6 +333,7 @@ function ThreadTurns({
           first={turn.id === firstUnreadId}
           threadOn={threadOn}
           turn={turn}
+          turnActions={turnActions}
           unread={unread.has(turn.id)}
         />
       </div>
@@ -451,6 +464,7 @@ function QuotableReplyThread({
   root,
   sending,
   thread,
+  turnActions,
 }: {
   // biome-ignore lint/plugin/free-element-prop: INFRA-8370 R4 legacy: main's element prop; a typed design place would change this component's callers outside LINUX-3826
   composer: ReactNode;
@@ -461,6 +475,7 @@ function QuotableReplyThread({
   root: ThreadTurn | undefined;
   sending: boolean;
   thread: MyReplyThreadRow;
+  turnActions: TurnActions | undefined;
 }): ReactNode {
   return (
     <QuotableText
@@ -479,6 +494,7 @@ function QuotableReplyThread({
         root={root}
         threadId={thread.thread_id}
         threadOn={threadOwner(thread)}
+        turnActions={turnActions}
         unread={unreadWrites(thread, [...(root === undefined ? [] : [root]), ...replies])}
       />
     </QuotableText>
@@ -490,11 +506,13 @@ function CommentThreadBody({
   openAtFirstUnread,
   owner: given,
   thread,
+  turnActions,
 }: {
   documentProject?: string;
   openAtFirstUnread: boolean;
   owner: ThreadOwner | undefined;
   thread: MyReplyThreadRow;
+  turnActions: TurnActions | undefined;
 }): ReactNode {
   const { sending } = useSending(threadSendKey(thread.thread_id));
   const options = inboxCommentQuery(thread.thread_id);
@@ -570,6 +588,7 @@ function CommentThreadBody({
         )
       }
       dataAt={comments.dataUpdatedAt}
+      turnActions={turnActions}
       {...issueThreadTurns(
         thread,
         commentTurn(root),
@@ -589,7 +608,7 @@ function issueThreadTurns(
   markNewest: DwellRef,
   openAtFirstUnread: boolean,
   sending: boolean
-): Omit<Parameters<typeof QuotableReplyThread>[0], "composer" | "dataAt"> {
+): Omit<Parameters<typeof QuotableReplyThread>[0], "composer" | "dataAt" | "turnActions"> {
   return {
     markNewest,
     openAtFirstUnread,
@@ -635,10 +654,12 @@ function MessageThreadBody({
   issueKey,
   openAtFirstUnread,
   thread,
+  turnActions,
 }: {
   issueKey: string;
   openAtFirstUnread: boolean;
   thread: MyReplyThreadRow;
+  turnActions: TurnActions | undefined;
 }): ReactNode {
   const { sending } = useSending(threadSendKey(thread.thread_id));
   const markNewest = useThreadRead(thread, { issue: issueKey });
@@ -695,6 +716,7 @@ function MessageThreadBody({
         )
       }
       dataAt={messages.dataUpdatedAt}
+      turnActions={turnActions}
       {...issueThreadTurns(thread, rootTurn, replies, markNewest, openAtFirstUnread, sending)}
     />
   );
@@ -775,6 +797,7 @@ const AgentThreadView = memo(function AgentThreadView({
   openAtFirstUnread,
   read: answered,
   thread,
+  turnActions,
 }: {
   dataAt: number;
   live: AgentList<AgentRow>;
@@ -782,6 +805,7 @@ const AgentThreadView = memo(function AgentThreadView({
   openAtFirstUnread: boolean;
   read: MessageRead | undefined;
   thread: MyReplyAgentRow;
+  turnActions: TurnActions | undefined;
 }): ReactNode {
   const read = useE2EDrawnValue(answered);
   const sessionId = thread.session.id;
@@ -862,6 +886,7 @@ const AgentThreadView = memo(function AgentThreadView({
           root={turns[0]}
           threadId={thread.thread_id}
           threadOn={null}
+          turnActions={turnActions}
           unread={unreadWrites(thread, turns)}
         />
       </QuotableText>
@@ -890,9 +915,11 @@ const AgentThreadView = memo(function AgentThreadView({
 function AgentThreadBody({
   openAtFirstUnread,
   thread,
+  turnActions,
 }: {
   openAtFirstUnread: boolean;
   thread: MyReplyAgentRow;
+  turnActions: TurnActions | undefined;
 }): ReactNode {
   const sessionId = thread.session.id;
   const client = useQueryClient();
@@ -1041,6 +1068,7 @@ function AgentThreadBody({
       openAtFirstUnread={openAtFirstUnread}
       read={read}
       thread={thread}
+      turnActions={turnActions}
     />
   );
 }
@@ -1051,6 +1079,7 @@ export interface ThreadBodyProps {
   openAtFirstUnread?: boolean;
   quote?: boolean;
   thread: MyReplyRow;
+  turnActions?: TurnActions;
 }
 
 function ownReads(row: MyReplyThreadRow | MyReplyAgentRow): readonly QueryKey[] {
@@ -1073,6 +1102,7 @@ export function ThreadBody({
   openAtFirstUnread = false,
   quote = false,
   thread,
+  turnActions,
 }: ThreadBodyProps): ReactNode {
   const row = inboxThreadRow(thread);
   const [, ownReadsRef] = useQueriesOnScreen(ownReads(row));
@@ -1086,7 +1116,13 @@ export function ThreadBody({
   const artifactId = anchor?.artifact_id ?? artifact.data?.id;
   const body = (): ReactNode => {
     if (row.kind === "agent") {
-      return <AgentThreadBody openAtFirstUnread={openAtFirstUnread} thread={row} />;
+      return (
+        <AgentThreadBody
+          openAtFirstUnread={openAtFirstUnread}
+          thread={row}
+          turnActions={turnActions}
+        />
+      );
     }
     if (row.kind === "ask") {
       return <AskThreadBody artifactId={artifactId} thread={row} />;
@@ -1094,7 +1130,12 @@ export function ThreadBody({
     const issueKey = row.issue?.key;
     if (row.kind === "message") {
       return issueKey === undefined ? null : (
-        <MessageThreadBody issueKey={issueKey} openAtFirstUnread={openAtFirstUnread} thread={row} />
+        <MessageThreadBody
+          issueKey={issueKey}
+          openAtFirstUnread={openAtFirstUnread}
+          thread={row}
+          turnActions={turnActions}
+        />
       );
     }
     if (issueKey !== undefined) {
@@ -1103,6 +1144,7 @@ export function ThreadBody({
           openAtFirstUnread={openAtFirstUnread}
           owner={{ issueKey, kind: "issue" }}
           thread={row}
+          turnActions={turnActions}
         />
       );
     }
@@ -1117,6 +1159,7 @@ export function ThreadBody({
             : { artifactId, kind: "artifact", project: document.project }
         }
         thread={row}
+        turnActions={turnActions}
       />
     );
   };

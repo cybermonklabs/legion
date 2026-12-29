@@ -113,9 +113,12 @@ test("failed reader blocks can retry while a success draws before a slow block f
   }
 });
 
-test.each([false, true])(
-  "an overdue highlight restores successful grammar history (abandoned=%s)",
-  async (abandoned) => {
+test.each([
+  ["a kept", false],
+  ["an abandoned", true],
+] as const)(
+  "an overdue highlight restores the grammar history of %s body",
+  async (_body, abandoned) => {
     await onFakeClock(async () => {
       const warm = body("warmed");
       warm.querySelector("pre")?.setAttribute("data-language", "python");

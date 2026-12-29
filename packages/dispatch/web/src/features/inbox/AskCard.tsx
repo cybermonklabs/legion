@@ -1,6 +1,7 @@
 import type { MutationKey } from "@tanstack/react-query";
 import {
   createContext,
+  memo,
   type ReactNode,
   useCallback,
   useContext,
@@ -54,6 +55,7 @@ export interface AskCardProps {
   initialThread?: AskRead;
   initialThreadUpdatedAt?: number;
   documentLink?: boolean;
+  showHighUrgency?: boolean;
   onAnswered?: AskAnswered;
   mode?: "answer" | "change";
   takeInitialChangeFocus?: () => boolean;
@@ -65,7 +67,7 @@ export interface AskCardProps {
   sourceRetired?: boolean;
 }
 
-export function AskCard({
+export const AskCard = memo(function AskCard({
   artifactSlug,
   ask,
   owner,
@@ -76,6 +78,7 @@ export function AskCard({
   initialThread,
   initialThreadUpdatedAt,
   documentLink = true,
+  showHighUrgency = false,
   onAnswered,
   mode = "answer",
   takeInitialChangeFocus,
@@ -238,6 +241,7 @@ export function AskCard({
       renderText={markdownText}
       rewritable={!sourceRetired}
       rewrite={rewriteAsk}
+      showHighUrgency={showHighUrgency}
       thread={completed === null ? threadNode : undefined}
     />
   );
@@ -286,4 +290,4 @@ export function AskCard({
       {keepsAnswer ? <div aria-hidden="true" ref={setRoomBelow} /> : null}
     </>
   );
-}
+});

@@ -3,15 +3,13 @@ package store
 import (
 	"context"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/lockwaittest"
-	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/record"
+
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -31,26 +29,22 @@ func TestTheFinishOfAnActFinishesEveryRecordOfItsTarget(t *testing.T) {
 			t.Fatalf("record %s: %v", r.Operation, err)
 		}
 	}
-	notice := workspaceTaken(t, nil)
 
-	finish, err := st.FinishPodReplacement(ctx, "legion", rootIssue, "launch-1", nil, notice)
-	if err != nil || !finish.Found || !finish.Told {
-		t.Fatalf("the finish of launch-1 = %+v, %v; want its record finished and its notice queued", finish, err)
+	finish, err := st.FinishPodReplacement(ctx, "legion", rootIssue, "launch-1", false)
+	if err != nil || !finish.Found || len(finish.Took) != 2 {
+		t.Fatalf("finish of launch-1 = %+v, %v, want both records of pod-a", finish, err)
 	}
 	if standing := operationsStanding(t, st); !slices.Equal(standing, []string{"launch-2", "launch-3"}) {
 		t.Errorf("records standing once launch-1's act on pod-a is finished = %v, want the two records of the Sandbox's volume: round-1's record of pod-a goes with launch-1's", standing)
 	}
-	finish, err = st.FinishPodReplacement(ctx, "legion", rootIssue, "round-1", nil, notice)
-	if err != nil || finish.Found || finish.Told {
-		t.Errorf("the later finish of round-1 = %+v, %v; want no record found and nothing queued", finish, err)
-	}
-	if queued := workspaceTakenQueued(t, st); queued != 1 {
-		t.Errorf("workspace-taken notices queued = %d, want one for the one act on pod-a", queued)
+	finish, err = st.FinishPodReplacement(ctx, "legion", rootIssue, "round-1", false)
+	if err != nil || finish.Found || len(finish.Took) != 0 {
+		t.Errorf("second finish = %+v, %v, want no record found", finish, err)
 	}
 
-	finish, err = st.FinishPodReplacement(ctx, "legion", rootIssue, "launch-2", nil, nil)
-	if err != nil || !finish.Found || finish.Told {
-		t.Fatalf("the finish of launch-2 with no notice = %+v, %v; want its record finished and nothing queued", finish, err)
+	finish, err = st.FinishPodReplacement(ctx, "legion", rootIssue, "launch-2", false)
+	if err != nil || !finish.Found || len(finish.Took) != 2 {
+		t.Fatalf("finish of launch-2 = %+v, %v, want both records of the volume", finish, err)
 	}
 	if standing := operationsStanding(t, st); len(standing) != 0 {
 		t.Errorf("records standing once launch-2's delete of the Sandbox is finished = %v, want none: launch-3's record of the same Sandbox goes with it", standing)
@@ -80,7 +74,7 @@ func TestTheFinishOfAVolumeActWithItsPodFinishesThatPodsRecords(t *testing.T) {
 					t.Fatalf("record %s: %v", r.Operation, err)
 				}
 			}
-			if finish, err := st.FinishPodReplacement(ctx, "legion", rootIssue, "launch-volume", nil, nil); err != nil || !finish.Found {
+			if finish, err := st.FinishPodReplacement(ctx, "legion", rootIssue, "launch-volume", false); err != nil || !finish.Found {
 				t.Fatalf("the finish of launch-volume = %+v, %v; want its record finished", finish, err)
 			}
 			if standing := operationsStanding(t, st); !slices.Equal(standing, tc.standing) {
@@ -122,21 +116,7 @@ func TestTheFinishOfAnActTakesTheRecordsOfEveryTargetItTook(t *testing.T) {
 					t.Fatalf("record %s: %v", r.Operation, err)
 				}
 			}
-			var handed []PodReplacement
-			moved := []byte(`{"moved": "round-a"}`)
-			var onto []string
-			var yield func(onto PodReplacement, both []PodReplacement) ([]byte, error)
-			if tc.yield {
-				yield = func(to PodReplacement, both []PodReplacement) ([]byte, error) {
-					names := make([]string, 0, len(both))
-					for _, r := range both {
-						names = append(names, r.Operation)
-					}
-					onto = append(onto, to.Operation+"<-"+strings.Join(names, ","))
-					return moved, nil
-				}
-			}
-			finish, err := st.FinishPodReplacement(ctx, "legion", rootIssue, tc.operation, yield, workspaceTaken(t, &handed))
+			finish, err := st.FinishPodReplacement(ctx, "legion", rootIssue, tc.operation, tc.yield)
 			if err != nil || !finish.Found {
 				t.Fatalf("the finish of %s = %+v, %v; want its record found", tc.operation, finish, err)
 			}
@@ -144,29 +124,12 @@ func TestTheFinishOfAnActTakesTheRecordsOfEveryTargetItTook(t *testing.T) {
 			for _, r := range finish.Took {
 				took = append(took, r.Operation)
 			}
-			if yielded := len(tc.took) == 0; !slices.Equal(took, tc.took) || finish.Yielded != yielded || finish.Told == yielded {
-				t.Errorf("the finish of %s took %v, yielded %t and told %t; want it to take %v, yield %t and tell %t",
-					tc.operation, took, finish.Yielded, finish.Told, tc.took, yielded, !yielded)
-			}
-			if len(handed) != len(finish.Took) || len(handed) > 0 && handed[0].Operation != took[0] {
-				t.Errorf("the notice was asked for with %d records, want every record the finish took, %v, oldest first", len(handed), took)
+			if yielded := len(tc.took) == 0; !slices.Equal(took, tc.took) || finish.Yielded != yielded {
+				t.Errorf("finish of %s took %v and yielded %t, want %v and %t",
+					tc.operation, took, finish.Yielded, tc.took, yielded)
 			}
 			if standing := operationsStanding(t, st); !slices.Equal(standing, tc.standing) {
 				t.Errorf("records standing once %s is finished = %v, want %v", tc.operation, standing, tc.standing)
-			}
-			if queued, want := workspaceTakenQueued(t, st), len(tc.took) > 0; (queued == 1) != want || queued > 1 {
-				t.Errorf("workspace-taken notices queued = %d, want one only where the finish took its records", queued)
-			}
-			wantOnto := []string(nil)
-			if finish.Yielded {
-				wantOnto = []string{"launch-volume<-launch-volume," + tc.operation}
-				var record string
-				if err := st.Pool().QueryRow(ctx, `select record::text from pod_replacements where operation = 'launch-volume'`).Scan(&record); err != nil || record != `{"moved": "round-a"}` {
-					t.Errorf("the record of launch-volume after the yield = %q, %v; want the record the yield answered, %s", record, err, moved)
-				}
-			}
-			if !slices.Equal(onto, wantOnto) {
-				t.Errorf("the yield was asked %v, want %v", onto, wantOnto)
 			}
 		})
 	}
@@ -204,7 +167,7 @@ func TestTwoFinishesOfOneIssueAtOnceBothCommit(t *testing.T) {
 	}
 	finished := make(chan result, 1)
 	go func() {
-		finish, err := st.FinishPodReplacement(ctx, "legion", rootIssue, "round-b", nil, nil)
+		finish, err := st.FinishPodReplacement(ctx, "legion", rootIssue, "round-b", false)
 		finished <- result{finish, err}
 	}()
 	awaitLockWait(t, st)
@@ -247,31 +210,6 @@ func awaitLockWaitUnless(t *testing.T, st *Store, ended <-chan error, failed str
 			t.Fatal("no session waited on a lock within 10s")
 		}
 	}
-}
-
-func workspaceTaken(t *testing.T, handed *[]PodReplacement) func([]PodReplacement) (*IdleReleaseRow, error) {
-	t.Helper()
-	row, err := record.NewOutboxRow(rootIssue, record.Notice{Kind: record.WorkspaceTakenNotice, Role: claim.RoleArchitect,
-		Reason: "The pod is gone."}, time.Now())
-	if err != nil {
-		t.Fatal(err)
-	}
-	return func(took []PodReplacement) (*IdleReleaseRow, error) {
-		if handed != nil {
-			*handed = took
-		}
-		return &IdleReleaseRow{Kind: string(row.Kind), Payload: row.Payload}, nil
-	}
-}
-
-func workspaceTakenQueued(t *testing.T, st *Store) int {
-	t.Helper()
-	var queued int
-	if err := st.Pool().QueryRow(context.Background(), `select count(*) from outbox where issue = $1 and kind = 'notice' and payload->>'kind' = 'workspace-taken'`,
-		rootIssue).Scan(&queued); err != nil {
-		t.Fatal(err)
-	}
-	return queued
 }
 
 func operationsStanding(t *testing.T, st *Store) []string {

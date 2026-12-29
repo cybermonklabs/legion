@@ -18,12 +18,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -83,7 +83,7 @@ func (s *server) createMessage(w http.ResponseWriter, r *http.Request) {
 func (s *server) postIssueMessage(w http.ResponseWriter, r *http.Request, actor model.Actor, human bool, input createMessageInput) {
 	var err error
 	if !human {
-		if actor, err = bearerSessionActor(r, actor, input.Actor); err != nil {
+		if actor, err = s.bearerSessionActor(r, actor, input.Actor); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
@@ -94,6 +94,10 @@ func (s *server) postIssueMessage(w http.ResponseWriter, r *http.Request, actor 
 		return
 	}
 	issueKey := r.PathValue("key")
+	if err := s.refuseMissingIssueOnPool(r.Context(), issueKey); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	var people []string
 	input.mentionPeople = &people
 	message, advice, err := s.createStoredMessage(r.Context(), "", &issueKey, input, delivery, false, actor)
@@ -173,12 +177,19 @@ func noteAgentSend(ctx context.Context, message *model.Message) {
 
 type messageRecovery struct {
 	MessageID string `json:"message_id"`
+	CommentID string `json:"comment_id,omitempty"`
 	Delivery  string `json:"delivery"`
 	LiveView  bool   `json:"live_view,omitempty"`
 }
 
 func (s *server) recoveredMessage(ctx context.Context, who model.Actor, point messageRecovery) (model.Message, error) {
+	if point.MessageID == "" && point.CommentID != "" {
+		return model.Message{}, laterBuildRecovery()
+	}
 	message, err := s.loadMessage(ctx, s.deps.Store.Pool, "", point.MessageID)
+	if errors.Is(err, pgx.ErrNoRows) && point.MessageID != "" {
+		return model.Message{}, laterBuildRecovery()
+	}
 	if err != nil {
 		return model.Message{}, err
 	}
@@ -189,6 +200,11 @@ func (s *server) recoveredMessage(ctx context.Context, who model.Actor, point me
 		return model.Message{}, err
 	}
 	return message, nil
+}
+
+func laterBuildRecovery() error {
+	return errorf(apicode.RecoveryUnreadable,
+		"the write under this %s made a post this server does not read: send it again under the same key", contracts.IdempotencyKeyHeader)
 }
 
 func (s *server) replayAgentMessage(w http.ResponseWriter, r *http.Request, point messageRecovery, _ []byte) {
@@ -252,7 +268,11 @@ func (s *server) rereadMessageReply(w http.ResponseWriter, r *http.Request, id s
 		return
 	}
 	reply, err := s.freshMessage(r.Context(), who, id)
-	if errors.Is(err, pgx.ErrNoRows) && s.replayDefinitionAnswer(w, r, id, status, stored) {
+	if errors.Is(err, pgx.ErrNoRows) {
+		if !s.replayDefinitionAnswer(w, r, id, status, stored) {
+			w.Header().Del(contracts.IdempotencyReplayedHeader)
+			s.sendOnToTheLaterBuild(w, r)
+		}
 		return
 	}
 	if err != nil {
@@ -389,7 +409,7 @@ func (s *server) createStoredMessage(
 	}
 	cites := issueKey != nil
 	var referenceChanges model.ReferenceChanges
-	var indexWrite docs.WriteStep
+	var indexWrite writequeue.Step
 	if !cites && input.InReplyTo == nil && chosenID == "" {
 		plan, err := refs.PlanNewItemIndex(refs.ItemMessage, input.Body, s.deps.Origins, nil)
 		if err != nil {
@@ -827,33 +847,54 @@ func (s *server) readableMessageThread(w http.ResponseWriter, r *http.Request) (
 	if !requireUUIDPath(w, r, "message", apicode.MessageIDInput) {
 		return messageRead{}, false
 	}
-	return s.readableThreadAs(w, r, r.PathValue("id"), strings.TrimSpace(r.URL.Query().Get("session")))
+	return s.readableThreadAs(w, r, r.PathValue("id"), requestSession(r))
+}
+
+func (s *server) refuseNamedConversationSession(ctx context.Context, caller model.Actor, session string) error {
+	if credentialProvesSession(caller) && caller.ID == session {
+		return nil
+	}
+	return s.refuseSessionOfAnotherPerson(ctx, caller.Owner, session)
 }
 
 func (s *server) readableThreadAs(w http.ResponseWriter, r *http.Request, id, session string) (messageRead, bool) {
+	ctx := r.Context()
 	var rootID string
-	if err := s.deps.Store.Pool.QueryRow(r.Context(), messageThreadCTE+`
+	if err := s.deps.Store.Pool.QueryRow(ctx, messageThreadCTE+`
 		select id::text from thread where in_reply_to is null
 	`, id).Scan(&rootID); err != nil {
 		s.writeHandlerError(w, r, err)
 		return messageRead{}, false
 	}
-	read, err := s.readMessage(r.Context(), s.requestReader(r), "", rootID, wantsDisplayTrees(r))
+	root, err := s.loadMessage(ctx, s.deps.Store.Pool, "", rootID)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return messageRead{}, false
 	}
-	if !s.callerHoldsScope(r, model.ScopePerson) && read.Message.IssueKey == nil {
+	caller, _, ok := s.admittedCaller(w, r)
+	if !ok {
+		return messageRead{}, false
+	}
+	needsParticipant := !caller.Credential.Holds(model.ScopePerson) && root.IssueKey == nil
+	if needsParticipant {
 		if session == "" {
 			writeError(w, r, apicode.SessionRequired,
 				"a direct conversation is read as a session in it: name yours in ?session=")
 			return messageRead{}, false
 		}
+		if err := s.refuseNamedConversationSession(r.Context(), caller, session); err != nil {
+			s.writeHandlerError(w, r, err)
+			return messageRead{}, false
+		}
+	}
+	reads, err := s.hydrateMessageThreads(ctx, s.requestReader(r), []model.Message{root}, wantsDisplayTrees(r))
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return messageRead{}, false
+	}
+	read := reads[0]
+	if needsParticipant {
 		if !read.hasSession(session) {
-			caller, _, ok := s.admittedCaller(w, r)
-			if !ok {
-				return messageRead{}, false
-			}
 			replaced, err := s.threadReplacedSession(r, read, session, caller)
 			if err != nil {
 				s.writeHandlerError(w, r, err)

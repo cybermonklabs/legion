@@ -52,6 +52,11 @@ func stopBy(sig syscall.Signal) error {
 	return nil
 }
 
+func sendToSelf(sig syscall.Signal) (pending bool) {
+	_ = unix.Kill(unix.Getpid(), sig)
+	return true
+}
+
 func quitWithoutCore() error {
 	return setDefaultAction(syscall.SIGQUIT)
 }

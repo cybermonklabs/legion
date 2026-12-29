@@ -275,12 +275,18 @@ interface LogFields {
   entry: Record<string, unknown> | undefined;
 }
 
+function messageAsMsg(fields: Record<string, unknown>): Record<string, unknown> {
+  return fields.msg === undefined && typeof fields.message === "string"
+    ? { ...fields, msg: fields.message }
+    : fields;
+}
+
 function unwrapLog(raw: unknown): LogFields {
   const entry = record(raw);
   const line = typeof raw === "string" ? raw : entry?.textPayload;
-  const fields =
-    typeof line === "string" ? slogFields(line.trim()) : (record(entry?.jsonPayload) ?? entry);
-  return { fields, entry };
+  if (typeof line === "string") return { fields: slogFields(line.trim()), entry };
+  const json = record(entry?.jsonPayload) ?? entry;
+  return { fields: json === undefined ? undefined : messageAsMsg(json), entry };
 }
 
 function logPod(entry: Record<string, unknown> | undefined): string | undefined {
@@ -367,6 +373,12 @@ function requestLog({ fields, entry }: LogFields): RequestRow | undefined {
           issuePattern
         );
         if (issue === undefined) return;
+        break;
+      }
+      case ROUTES.issueMessage: {
+        const [, key, id] = /^\/api\/v1\/issues\/([^/]+)\/messages\/([^/]+)$/.exec(path) ?? [];
+        issue = text(key?.toUpperCase(), issuePattern);
+        if (issue === undefined || !text(id, uuidPattern)) return;
         break;
       }
       case ROUTES.live:

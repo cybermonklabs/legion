@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -227,17 +228,68 @@ func aSessionMessageIsDeliveredWithNoClaimRead(t *testing.T, rig *delivererRig, 
 	})
 }
 
-const relayCopyLine = "listener session relay copied a role message to the role's kept lane: another session holds the role, or none does"
-
 func requireOneCopyLine(t *testing.T, rig *delivererRig, session, role, holder string, seq uint64) {
 	t.Helper()
-	lines := linesIn(rig.harness.logs.String(), relayCopyLine, map[string]any{"session_id": session, "stream_seq": float64(seq)})
+	lines := linesIn(rig.harness.logs.String(), relayCopiedLine, map[string]any{"session_id": session, "stream_seq": float64(seq)})
 	if len(lines) != 1 {
 		t.Errorf("the listener logged %d copy lines for session %s's message at %d, want exactly one: %v", len(lines), session, seq, lines)
 		return
 	}
 	if lines[0]["role"] != role || lines[0]["holder"] != holder {
 		t.Errorf("the copy line for session %s's message at %d names role %v and holder %v, want %s and %q: %v", session, seq, lines[0]["role"], lines[0]["holder"], role, holder, lines[0])
+	}
+}
+
+func TestTheRelaySaysItCopiedARoleMessageOnlyWhereItStoredTheCopy(t *testing.T) {
+	t.Parallel()
+	const reader, seq = "ses_relay_stored_reader", 7
+	for _, row := range []struct {
+		name, line        string
+		withdrawn, resent bool
+	}{
+		{"a first copy", relayCopiedLine, false, false},
+		{"a first copy sent again after its acknowledgement was lost", relayCopiedLine, false, true},
+		{"a copy whose id a withdrawal mark took first", relayNotCopiedLine, true, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			harness, role := newListenerDeliveryHarness(t), "relay-stored-"+id.New()[:8]
+			ctx, cfg := testwait.Context(t), harness.config
+			item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "relay-stored-"+id.New())
+			if row.withdrawn {
+				if withdrawn, err := withdrawLateForward(ctx, cfg, role, reader, item, seq, bus.Keep{}); err != nil || !withdrawn {
+					t.Fatalf("store the withdrawal mark: %t, %v", withdrawn, err)
+				}
+			}
+			if publish := cfg.keepPublish; row.resent {
+				cfg.keepPublish = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, keep bus.Keep) (bus.StoredAck, error) {
+					if _, err := publish(ctx, subject, item, msgID, keep); err != nil {
+						return bus.StoredAck{}, err
+					}
+					ack, err := publish(ctx, subject, item, msgID, keep)
+					ack.Resent = true
+					return ack, err
+				}
+			}
+			before := len(storedEnvelopes(t, harness.client, bus.KeptRoleSubject(role)))
+			relays := &sessionRelays{cfg: cfg, logger: cfg.logger}
+			taken := relays.takeOverFrame(ctx, reader, "stream-1", bus.SessionMessage{Subject: contracts.LegacyAgentSubject(reader), Data: marshalListenerEnvelope(t, item),
+				StreamSeq: seq, Delivered: 1, StoredAt: time.Now(), SessionAcker: &failingAcker{}}, nil)
+			if !taken.handled || taken.ended {
+				t.Fatalf("the relay handled the message %t and acknowledged it %t, want it handled and its acknowledgement refused", taken.handled, taken.ended)
+			}
+			if stored := len(storedEnvelopes(t, harness.client, bus.KeptRoleSubject(role))) - before; stored != map[bool]int{false: 1, true: 0}[row.withdrawn] {
+				t.Fatalf("the relay stored %d copies on the role's kept lane, want one only where no mark took its id", stored)
+			}
+			for _, line := range []string{relayCopiedLine, relayNotCopiedLine} {
+				if lines := linesIn(harness.logs.String(), line, map[string]any{"level": "INFO", "event_id": item.EventID}); len(lines) != map[bool]int{true: 1}[line == row.line] {
+					t.Errorf("the relay logged %v, want one line, saying %q", lines, row.line)
+				}
+			}
+			if lines := linesIn(harness.logs.String(), relayUnacknowledgedLine, map[string]any{"event_id": item.EventID, "copied": !row.withdrawn}); len(lines) != 1 {
+				t.Errorf("the relay logged %v for its refused acknowledgement, want one line with copied %t", lines, !row.withdrawn)
+			}
+		})
 	}
 }
 

@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package main
 
 import (
@@ -36,7 +38,7 @@ func requireOnNewestRow(t *testing.T, c *causeCase, s *causeSession, what string
 	if err != nil {
 		t.Fatalf("read the interest row of %s: %v", s.id, err)
 	}
-	want := bus.SessionConsumerFilters(sessionConsumerFilter(s.id, row.Topics))
+	want := bus.SessionConsumerFilters(bus.SessionOwnSubjects(s.id), sessionConsumerFilter(s.id, row.Topics))
 	slices.Sort(want)
 	if got := c.a.filters(t, s.id); !slices.Equal(got, want) {
 		t.Errorf("%s: the consumer of %s filters on %v, want the newest row's %v (topics %v)", what, s.id, got, want, row.Topics)
@@ -98,7 +100,7 @@ func TestAFreshPlanThatDiffersFromTheKeptRowTakesTheFullPath(t *testing.T) {
 	if slices.Contains(topics, causeControllerLane) {
 		t.Errorf("after the freed claim the interest row of %s holds %v, want the lane %s gone from it", s.id, topics, causeControllerLane)
 	}
-	for _, filter := range bus.SessionConsumerFilters([]string{causeControllerLane}) {
+	for _, filter := range bus.SessionConsumerFilters(nil, []string{causeControllerLane}) {
 		if slices.Contains(c.a.filters(t, s.id), filter) {
 			t.Errorf("after the freed claim the consumer of %s still filters on %s, the lane %s", s.id, filter, causeControllerLane)
 		}
@@ -279,7 +281,7 @@ func anotherTaskRepairError(t *testing.T) {
 	if faulted.Load() == 0 {
 		t.Fatalf("the plant did not take: the second listener's repair made no consumer call for %s", r.s.id)
 	}
-	r.next(t, "a second listener's repair whose consumer call the server refused", true, nil)
+	r.next(t, "a second listener's repair whose consumer call the server refused", true, func() { awaitPulled(t, r.a.consumers, []string{r.s.id}) })
 }
 
 func anotherTaskRepairUnanswered(t *testing.T) {
@@ -315,7 +317,7 @@ func anotherTaskRepairUnanswered(t *testing.T) {
 	if relay.Sent() == 0 {
 		t.Fatalf("the plant did not take: the second listener's repair sent no create of the consumer of %s", r.s.id)
 	}
-	r.next(t, "a second listener's repair whose consumer create went unanswered", true, nil)
+	r.next(t, "a second listener's repair whose consumer create went unanswered", true, func() { awaitPulled(t, r.a.consumers, []string{r.s.id}) })
 }
 
 func TestATaskWithoutTheDurableBindingRunsTheFullPath(t *testing.T) {

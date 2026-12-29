@@ -30,11 +30,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/internal/webhook"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 func TestEachPathOfAWaitingSenderAnswersABandMessageByItsRule(t *testing.T) {
 	t.Parallel()
-	client, url := recordSizeBus(t, 0, answeredRequests(t))
+	client, url := recordSizeBus(t, 0, answeredRequests(t), answeredPublishes(t))
 	rig := newKnownSessionRigOn(t, client, url)
 	relay := startUnownedRelayRig(t, rig.sessionConsumerRig, rig.url, nil)
 	relay.relays.clock = clocktest.New(time.Unix(0, 0))
@@ -99,12 +100,15 @@ func TestEachPathOfAWaitingSenderAnswersABandMessageByItsRule(t *testing.T) {
 			if answer.Code != row.status {
 				t.Fatalf("calibration: status %d, want %d; body %.400s", answer.Code, row.status, answer.Body.String())
 			}
-			overhead, headerBytes := 0, 0
+			overhead, headerBytes, originBytes := 0, 0, 0
 			subject := row.subject
 			if subject != "" {
 				stored := inventoryLastStored(t, rig.harness.client, subject)
 				overhead = len(stored.Data) - len(calibration)
-				headerBytes = inventoryMessageBytes(&natsgo.Msg{Header: stored.Header})
+				withoutOrigin := maps.Clone(stored.Header)
+				withoutOrigin.Del(native.HeaderOriginSubject)
+				headerBytes = inventoryMessageBytes(&natsgo.Msg{Header: withoutOrigin})
+				originBytes = inventoryMessageBytes(&natsgo.Msg{Header: stored.Header}) - headerBytes
 				if stored.Header.Get(natsgo.MsgIdHdr) == "" {
 					t.Fatal("the stored calibration has no Nats-Msg-Id")
 				}
@@ -177,8 +181,12 @@ func TestEachPathOfAWaitingSenderAnswersABandMessageByItsRule(t *testing.T) {
 						t.Fatalf("stored count on %s = %d, want %d", row.subject, after, before+1)
 					}
 					stored := inventoryLastStored(t, rig.harness.client, row.subject)
-					if len(stored.Data) != probe.data || inventoryMessageBytes(&natsgo.Msg{Data: stored.Data, Header: stored.Header}) != probe.data+headerBytes {
-						t.Fatalf("stored calibration drift: data %d, physical %d; want %d, %d", len(stored.Data), inventoryMessageBytes(&natsgo.Msg{Data: stored.Data, Header: stored.Header}), probe.data, probe.data+headerBytes)
+					wantBytes := probe.data + headerBytes
+					if wantBytes+originBytes <= maxPayload {
+						wantBytes += originBytes
+					}
+					if storedBytes := inventoryMessageBytes(&natsgo.Msg{Data: stored.Data, Header: stored.Header}); len(stored.Data) != probe.data || storedBytes != wantBytes {
+						t.Fatalf("stored calibration drift: data %d, physical %d; want %d, %d", len(stored.Data), storedBytes, probe.data, wantBytes)
 					}
 					var response contracts.Envelope
 					if err := json.Unmarshal(answer.Body.Bytes(), &response); err != nil {
@@ -887,8 +895,13 @@ func TestARoleSendWhoseEarlierForwardMayBeStoredIsMaybeStoredAheadOfALaterSizeRe
 		t.Fatalf("a send whose first forward went out unacknowledged answered %d with code %q (%.400s), want 503 %s: that forward may still reach %s",
 			answer.Code, body.Code, answer.Body.String(), listenerwire.CodeMaybeStored, first)
 	}
-	if !strings.Contains(answer.Body.String(), longer) {
-		t.Fatalf("the answer %.400s names no %s: the send did not reach the holder whose frame has no room, so it proves nothing", answer.Body.String(), longer)
+	if lines := linesIn(rig.harness.logs.String(), "listener publish", map[string]any{"holder": longer}); len(lines) != 1 {
+		t.Fatalf("the listener recorded %d publishes with holder %s, want the send's: it did not reach the holder whose frame has no room, so it proves nothing", len(lines), longer)
+	}
+	for _, holder := range []string{first, longer} {
+		if strings.Contains(answer.Body.String(), holder) {
+			t.Fatalf("the answer %.400s names %s; want no holder: the one the forward went to may have left", answer.Body.String(), holder)
+		}
 	}
 	if want := []string{contracts.LegacyAgentSubject(first)}; !slices.Equal(sent, want) {
 		t.Fatalf("the send forwarded to %v, want once to %s and never to %s, whose frame does not fit", sent, want[0], longer)

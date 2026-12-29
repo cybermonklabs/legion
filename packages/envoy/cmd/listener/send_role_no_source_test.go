@@ -1,17 +1,16 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -20,7 +19,7 @@ const noSourceSessionSendRefusal = "; nothing was kept, because the send names n
 
 func TestAMarkedSendThatNamesNoSourceSessionIsKeptOnlyForALiveHolder(t *testing.T) {
 	t.Parallel()
-	rig := newKnownSessionRig(t)
+	rig := newKnownSessionRig(t, answeredPublishes(t))
 	const principal = "system:serviceaccount:dispatch:example-dispatch"
 	useDispatchPrincipal(rig.deps, principal)
 	wakes := reportWakes(t, rig.deps)
@@ -66,9 +65,7 @@ func TestAMarkedSendThatNamesNoSourceSessionIsKeptOnlyForALiveHolder(t *testing.
 		role := "no-source-lapsed-" + id.New()
 		holder := "ses_no_source_gone_" + id.New()
 		claimRole(t, rig.deps, holder, role)
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		if err := rig.deps.sessions.Delete(ctx, holder); err != nil {
+		if err := rig.deps.sessions.Delete(testwait.Context(t), holder); err != nil {
 			t.Fatalf("end %s's session: %v", holder, err)
 		}
 		sendRefused(t, role, "are you there?", "holder_lapsed", holder)
@@ -111,6 +108,16 @@ func TestAMarkedSendThatNamesNoSourceSessionIsKeptOnlyForALiveHolder(t *testing.
 			}
 			return false
 		})
+	})
+
+	t.Run("changed: a send to a target that is no session id is refused 400 before its live role is looked up", func(t *testing.T) {
+		role := "no-source-target-" + id.New()
+		claimRole(t, rig.deps, "ses_no_source_target_live_"+id.New(), role)
+		for _, malformed := range []string{"PRIV.ses_*", "PRIV.ses_target", "ses_*", "ses_>", "ses target"} {
+			answer := sendMarkedByDispatch(t, rig.mux, principal, malformed, role, "for the holder of the role")
+			requireRefusalNaming(t, "a send to "+malformed, answer.status, answer.raw, http.StatusBadRequest, "target_session")
+		}
+		assertNothingKept(t, client, role)
 	})
 
 	t.Run("preserved: a send that names a source session is kept for the role's next holder, 202 kept", func(t *testing.T) {

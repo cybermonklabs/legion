@@ -1,6 +1,7 @@
+import json
 import re
 
-from bazel_patterns import bazel_args, flag_value, path_of, values
+from bazel_patterns import bazel_args, built_gotags, flag_value, named_test_args, path_of, values
 from casecap.graph import env_of
 
 
@@ -24,7 +25,24 @@ def go_inputs(graph, label):
     return [source for child in inputs for source in go_inputs(graph, child)]
 
 
+GO_BINARIES = {"go_test", "go_test_binary"}
+
+
+def go_binaries(graph, chain):
+    """The Go test binaries the chain names in its srcs or data. A chain that names none runs no
+    Go test binary of this repository, whatever its case-cap tags declare."""
+    return {
+        child
+        for rule in chain
+        for attr in ("srcs", "data")
+        for child in graph.values(rule, attr)
+        if child in graph.rules and graph.rules[child].kind in GO_BINARIES
+    }
+
+
 def go_request(graph, label, chain, architecture):
+    """The variant a public target runs. The model manifest selects the tests of a model target,
+    which repeats that selection as the `run` of its MODELS_GO_TEST_BINARY."""
     rule_args = {}
     try:
         for rule in chain:
@@ -32,17 +50,15 @@ def go_request(graph, label, chain, architecture):
     except ValueError as error:
         raise ValueError(f"{label}: Bazel cannot tokenize its args: {error}") from None
     args = tuple(arg for rule in chain for arg in rule_args[rule])
+    model = next((json.loads(env["MODELS_GO_TEST_BINARY"]) for rule in chain
+                  if "MODELS_GO_TEST_BINARY" in (env := env_of(graph, rule))), {})
     data = {child for rule in chain for attr in ("srcs", "data") for child in graph.values(rule, attr)}
-    if "//bazel/go:shard-partition-check.sh" in data or flag_value(args, "-test.fuzz"):
+    if "//bazel/go:shard-partition-check.sh" in data:
         return None
     if graph.rules[label].kind == "go_test":
         executable = label
     else:
-        kinds = {
-            candidate
-            for candidate in data
-            if candidate in graph.rules and graph.rules[candidate].kind in {"go_test", "go_test_binary"}
-        }
+        kinds = go_binaries(graph, chain)
         launch = set()
         for rule in chain:
             launch.update(graph.values(rule, "srcs"))
@@ -57,6 +73,11 @@ def go_request(graph, label, chain, architecture):
         if len(kinds) != 1:
             raise ValueError(f"{label}: cannot identify the canonical test binary from {sorted(kinds)}")
         executable = next(iter(kinds))
+    named = []
+    for rule in chain:
+        for at, word in enumerate(rule_args[rule]):
+            if reference(rule, word) == executable:
+                named.extend(named_test_args(rule_args[rule][:at]))
     shard, shards, tag = 0, 1, ""
     if "--shard" in args:
         offset = args.index("--shard")
@@ -66,9 +87,9 @@ def go_request(graph, label, chain, architecture):
     return {
         "Label": label,
         "Files": list(dict.fromkeys(map(path_of, go_inputs(graph, executable)))),
-        "Tags": list(graph.values(executable, "gotags")),
+        "Tags": list(built_gotags(graph.values(executable, "gotags"))),
         "Arch": architecture,
-        "Run": flag_value(args, "-test.run") or "",
+        "Run": flag_value((*named, *args), "-test.run") or model.get("run", "").replace("$$", "$"),
         "Skip": flag_value(args, "-test.skip") or "",
         "ExactTag": tag,
         "Shard": shard,

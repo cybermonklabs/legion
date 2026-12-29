@@ -552,7 +552,7 @@ interface MentionComposerProps {
   // biome-ignore lint/plugin/free-element-prop: INFRA-8370 R4 legacy: main's element prop; a typed design place would change this component's callers outside LINUX-3826
   readonly notice?: ReactNode;
   readonly onCancelReply?: (draft: SentDraft) => void;
-  readonly onClose: (byReader: boolean) => void;
+  readonly onClose: (byReader: boolean, emptyEscape?: boolean) => void;
   readonly onSent: (answer: unknown) => unknown;
   readonly outline?: OutlineLook;
   readonly owner: ComposerOwner;
@@ -875,8 +875,8 @@ export function MentionComposer({
   cancelReplyNow.current = cancelReply;
   const endTargetNow = useRef(endTarget);
   endTargetNow.current = endTarget;
-  const closeOrAskNow = useRef(closeOrAsk);
-  closeOrAskNow.current = closeOrAsk;
+  const closeOrAskNow = useRef(() => closeOrAsk("escape"));
+  closeOrAskNow.current = () => closeOrAsk("escape");
   const appendToField = useAppendToField(field, setBody, previousBody);
   const homes = useDraftHomes(owner, hostEdit !== undefined, appendToField);
   const { upload } = homes;
@@ -1030,6 +1030,7 @@ export function MentionComposer({
     outlineReason
   );
   const { heldFieldset, landed } = createHeldSend({
+    client: queryClient,
     clearDraft,
     finishingRetry,
     formRef,
@@ -1157,7 +1158,13 @@ export function MentionComposer({
       offered={offered}
       onDiscardChanged={discard}
       onDropGone={dropAway}
-      onDropOffered={dropOffered}
+      onDropOffered={() => {
+        if (box === "margin-composer") {
+          setConfirmingDiscard(false);
+          field.current?.textarea()?.focus({ preventScroll: true });
+        }
+        dropOffered();
+      }}
       onTakeChanged={newerRead && keptEdit !== "unchecked" ? takeChanged : undefined}
       onTakeGone={takeAway}
       refusedKind={refusedKind}
@@ -1346,7 +1353,7 @@ export function MentionComposer({
             urgency,
           }}
           cancelReply={cancelReply}
-          closeOrAsk={closeOrAsk}
+          closeOrAsk={() => closeOrAsk()}
           compact={compact}
           controls={controls}
           docked={docked}

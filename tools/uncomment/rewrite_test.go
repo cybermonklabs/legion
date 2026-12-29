@@ -2,6 +2,9 @@ package main
 
 import (
 	"bytes"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -112,7 +115,7 @@ func Example() {
 	// literal output
 }
 `
-	checkRewrite(t, "example_test.go", src, want)
+	checkRewrite(t, "example.go", src, want)
 }
 
 func TestCgoPreamble(t *testing.T) {
@@ -267,14 +270,208 @@ func TestKeepsBrittleTestMarker(t *testing.T) {
 func TestRepositoryCommentConsumers(t *testing.T) {
 	t.Parallel()
 	checkRewrite(t, "packages/daemon/internal/api/contract_20261222000000_sample.go", "// Contract fixture.\n", "// Contract fixture.\n")
-	checkRewrite(t, "packages/envoy/internal/dispatch/api/sample.go",
-		"package api\n\n// Delete.\n// Calls refuseClosed here.\nfunc sample() {}\n",
-		"package api\n\n// Calls refuseClosed here.\nfunc sample() {}\n")
 	checkRewrite(t, "packages/envoy/internal/session/sample.go",
 		"package session\n\n// Repair on the next\n// registration.\nfunc sample() {\n\t// Delete.\n}\n",
 		"package session\n\n// Repair on the next\n// registration.\nfunc sample() {\n}\n")
 	checkRewrite(t, "scripts/daemon-contract.sh", "#!/usr/bin/env bash\n# Help printed by the command.\nset -eu\n# Delete.\ntrue\n",
 		"#!/usr/bin/env bash\n# Help printed by the command.\nset -eu\ntrue\n")
+	checkRewrite(t, "packages/envoy/natsholdwire/read.go",
+		"package natsholdwire\n\ntype Row struct {\n\t// The signed generation.\n\tGen int64 `json:\"gen\"`\n}\n\nfunc private() {\n\t// Delete.\n}\n",
+		"package natsholdwire\n\ntype Row struct {\n\t// The signed generation.\n\tGen int64 `json:\"gen\"`\n}\n\nfunc private() {\n}\n")
+}
+
+func TestGoCommandDocumentationIsNotAFileHeader(t *testing.T) {
+	t.Parallel()
+	const src = "// Command example prints a probe result.\npackage main\n"
+	checkRewrite(t, "main.go", src, src)
+	const named = "// legiond runs the Legion daemon.\npackage main\n\nfunc main() {}\n"
+	checkRewrite(t, "entry.go", named, named)
+}
+
+func TestGoPackageClauseKeepsFileDirectivesWithoutKeepingHeaders(t *testing.T) {
+	t.Parallel()
+	const boundary = "//envoyboundary:allow import github.com/sjawhar/envoy/internal/roles dispatch://INFRA-1\n"
+	const other = "//custom:check package\n"
+	const pkg = "package main\n"
+	checkRewrite(t, "boot_config.go", "// Remove this file header.\n\n"+boundary+other+pkg, boundary+other+pkg)
+}
+
+func TestKeepsPackageOverviewInPrimarySource(t *testing.T) {
+	t.Parallel()
+	const overview = "// Observations fold into a per-commit record before its summary is published.\npackage sample\n"
+	checkRewrite(t, "sample.go", overview, overview)
+}
+
+func TestKeepsDocumentationForATestOnlyPackage(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("BUILD_WORKSPACE_DIRECTORY", root)
+	const name = "rules_test.go"
+	const doc = "// Alert expression tests compare subscriptions against persisted rules.\npackage rules\n"
+	if err := os.WriteFile(filepath.Join(root, name), []byte(doc), 0600); err != nil {
+		t.Fatal(err)
+	}
+	const fixture = "parser_fixture.go"
+	const data = "parser_data.go"
+	files := map[string]string{
+		fixture:          "this fixture intentionally has no Go package clause\n",
+		data:             "this input intentionally has no Go package clause\n",
+		".gitattributes": data + " quality-class=test-data\n",
+	}
+	for path, src := range files {
+		if err := os.WriteFile(filepath.Join(root, path), []byte(src), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, args := range [][]string{{"init", "-q"}, {"add", "--", name, fixture, data, ".gitattributes"}} {
+		if _, err := command(root, nil, "git", args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var out bytes.Buffer
+	if err := run([]string{"-check", name}, &out); err != nil || out.Len() != 0 {
+		t.Fatalf("check %s = %q, %v; want its package documentation kept", name, out.String(), err)
+	}
+}
+
+func TestKeepsDocumentationForExternalTestPackage(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("BUILD_WORKSPACE_DIRECTORY", root)
+	files := map[string]string{
+		"sample.go":        "// Package sample implements the example.\npackage sample\n",
+		"api_test.go":      "// Package sample_test documents the public API checks.\npackage sample_test\n",
+		"overview_test.go": "// Read-only clients traverse the public API without a lease.\npackage sample_test\n",
+		"helper_test.go":   "// Package sample_test documents the public API checks.\npackage sample_test\n",
+		"example_test.go":  "// Package sample implements the example.\npackage sample\n",
+	}
+	for name, src := range files {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(src), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, args := range [][]string{{"init", "-q"}, {"add", "--", "."}} {
+		if _, err := command(root, nil, "git", args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, keep := range []string{"sample.go", "api_test.go", "overview_test.go", "helper_test.go", "example_test.go"} {
+		var out bytes.Buffer
+		if err := run([]string{"-check", keep}, &out); err != nil || out.Len() != 0 {
+			t.Errorf("check %s = %q, %v; want its package documentation kept", keep, out.String(), err)
+		}
+	}
+}
+
+func TestKeepsPackageDocsForSeparateTestTargets(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("BUILD_WORKSPACE_DIRECTORY", root)
+	const doc = "// Package main verifies the source guard.\npackage main\n"
+	const build = `load("//bazel/go:defs.bzl", "go_test")
+go_test(name = "bounds_test", srcs = ["bound_test.go"])
+go_test(name = "scanner_test", srcs = ["cifiles_test.go"])
+`
+	for name, src := range map[string]string{"bound_test.go": doc, "cifiles_test.go": doc, "BUILD.bazel": build} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(src), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, args := range [][]string{{"init", "-q"}, {"add", "--", "."}} {
+		if _, err := command(root, nil, "git", args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var out bytes.Buffer
+	if err := run([]string{"-check", "bound_test.go", "cifiles_test.go"}, &out); err != nil || out.Len() != 0 {
+		t.Fatalf("separate-target docs = %q, %v; both targets need their own copy", out.String(), err)
+	}
+}
+
+func TestGoGateCitationKeepsTheWholeCommentBlock(t *testing.T) {
+	t.Parallel()
+	const src = `package api
+
+type fixture struct {
+	// A restricted reader sees their own private
+	// project alone, a public one of another included: the project check (withinProjectScope)
+	// applies before the fixture reads its rows.
+	ask string
+}
+`
+	for _, check := range []string{"withinProjectScope", "refuseClosed"} {
+		citation := strings.ReplaceAll(src, "withinProjectScope", check)
+		checkRewrite(t, "packages/envoy/internal/dispatch/api/example_test.go", citation, citation)
+		checkRewrite(t, "packages/envoy/internal/dispatch/elsewhere/example_test.go", citation,
+			"package api\n\ntype fixture struct {\n\task string\n}\n")
+	}
+}
+
+func TestGoPackageDocumentationAndRemovableFileHeaders(t *testing.T) {
+	for _, tt := range []struct {
+		name, constraint string
+		doc              bool
+	}{
+		{"with doc.go", "", true},
+		{"without doc.go", "", false},
+		{"with build-constrained doc.go", "//go:build windows\n\n", true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			root := t.TempDir()
+			t.Setenv("BUILD_WORKSPACE_DIRECTORY", root)
+			if err := os.Mkdir(filepath.Join(root, "sample"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			const common = "// Package sample implements the example.\npackage sample\n"
+			files := map[string]string{
+				"sample/a.go":              common,
+				"sample/z.go":              common,
+				"sample/helper.go":         "// An implementation note without package attachment.\n\npackage sample\n",
+				"sample/example_test.go":   common,
+				"sample/horizon.go":        "// # Safe horizon\n//\n// Readers stop at the last completed event.\npackage sample\n",
+				"sample/named_test.go":     "//go:build basebuild\n\n// The named builds share fixture IDs and keep both responses.\npackage sample\n",
+				"sample/doc_windows.go":    "// Package sample documents Windows behavior.\npackage sample\n",
+				"sample/parser_fixture.go": "this fixture intentionally has no Go package clause\n",
+			}
+			if tt.doc {
+				files["sample/doc.go"] = tt.constraint + common
+			}
+			for name, text := range files {
+				if err := os.WriteFile(filepath.Join(root, name), []byte(text), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, args := range [][]string{{"init", "-q"}, {"add", "--", "sample"}} {
+				if _, err := command(root, nil, "git", args...); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			var checks bytes.Buffer
+			const helper = "sample/helper.go"
+			if err := run([]string{"-check", helper}, &checks); err == nil || checks.String() != helper+"\n" {
+				t.Errorf("check %s = %q, %v; want its detached header reported as removable", helper, checks.String(), err)
+			}
+			var out bytes.Buffer
+			if err := run([]string{"sample"}, &out); err != nil {
+				t.Fatal(err)
+			}
+			for name, original := range files {
+				want := original
+				if name == helper {
+					want = "package sample\n"
+				}
+				got, err := os.ReadFile(filepath.Join(root, name))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if string(got) != want {
+					t.Errorf("%s = %q; want %q", name, got, want)
+				}
+			}
+			out.Reset()
+			if err := run([]string{"-check", "sample"}, &out); err != nil || out.Len() != 0 {
+				t.Fatalf("second check = %q, %v; want the retained documentation unchanged", out.String(), err)
+			}
+		})
+	}
 }
 
 func TestPreservesShellLineNumbersAndStarlarkLineEndings(t *testing.T) {

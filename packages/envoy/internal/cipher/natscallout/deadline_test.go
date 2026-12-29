@@ -64,7 +64,10 @@ func TestTheServiceRefusesAVerifierThatUsesTheDecisionBudget(t *testing.T) {
 			testwait.Receive(t, "slow verifier to enter", entered)
 			fake.Advance(decideBudget)
 			require.ErrorIs(t, testwait.Receive(t, "the authorization refusal", result), nats.ErrAuthorization)
-			testwait.Eventually(t, "a decision to be counted", func() bool { return decisionCounts(t, registry) != "" })
+			testwait.Until(t, "a decision to be counted", func() (string, bool) {
+				counts := decisionCounts(t, registry)
+				return counts, counts != ""
+			})
 			require.Equal(t, 1, refusedFor(t, registry, labelBudget))
 		})
 	}

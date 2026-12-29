@@ -5,6 +5,8 @@ import { mermaidDrawsWaiting } from "../refs/mermaid-diagrams";
 import { AnchoringHold } from "../shell/native-anchoring";
 import { COLUMN_LIMIT_MS, COLUMN_QUIET_MS } from "./column-limit";
 
+export const PANE_READER_MOVE = "inbox:reader-scroll";
+
 const STILL_FRAMES = 2;
 
 export interface SectionHold {
@@ -56,7 +58,7 @@ function holdsOn(column: HTMLElement): Set<() => void> {
     }
     letGo();
   };
-  for (const type of READER_ACTS) {
+  for (const type of [...READER_ACTS, PANE_READER_MOVE]) {
     column.addEventListener(type, acted, { capture: true, passive: true });
   }
   column.addEventListener("scroll", scrolled, { passive: true });

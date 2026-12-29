@@ -62,7 +62,6 @@ Transcripts: --tq (requires --dispatch-url)
 
 Read credentials: DISPATCH_TOKEN_FILE or DISPATCH_TOKEN for the event journal and historical issue ask lists.
 DATADOG_DISPATCH_RUM_READ is required only with --rum. --check-record reads only FILE or stdin (-).
-See the Dispatch README for the deployment file, explicit environment settings and source query commands.
 `;
 
 const stringFlags = [

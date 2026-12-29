@@ -19,7 +19,7 @@ import {
   layOutColumn,
   watchMoves,
 } from "../../__tests__/laid-out-rows";
-import { textBoxes } from "../../__tests__/list-picks";
+import { rows, textBoxes } from "../../__tests__/list-picks";
 import { architectureTree, issueCollaborators, plannerAgent } from "../../__tests__/search-fixture";
 import {
   answerAskAnswers,
@@ -1366,8 +1366,8 @@ test("the hand-on action is on an open question and on no closed one", async () 
     await user.click(await card.findByRole("button", { name: "More actions" }));
     const page = within(document.body);
     await user.click(await page.findByRole("menuitem", { name: /^Hand this question to/ }));
-    expect(await page.findByRole("textbox", { name: "Hand this question to" })).toBeTruthy();
-    expect(await page.findByRole("button", { name: /^alice/ })).toBeInTheDocument();
+    expect(await page.findByRole("dialog", { name: "Hand this question to" })).toBeTruthy();
+    expect(await page.findByRole("option", { name: "alice" })).toBeInTheDocument();
   } finally {
     view.unmount();
     listUsers.mockRestore();
@@ -1435,7 +1435,7 @@ test("a hand-on reads the ask's thread again, so a card reading that thread foll
     await user.click(await card.findByRole("button", { name: "More actions" }));
     const page = within(document.body);
     await user.click(await page.findByRole("menuitem", { name: /^Hand this question to/ }));
-    const bob = await page.findByRole("button", { name: "bob" });
+    const bob = await page.findByRole("option", { name: "bob" });
     const before = threadReads;
     await user.click(bob);
     await waitFor(() => expect(handAskTo).toHaveBeenCalled());
@@ -1477,26 +1477,22 @@ test("the hand-on list holds a text box that narrows its people, and a pick hand
     await user.click(more);
     await user.click(await page.findByRole("menuitem", { name: /^Hand this question to/ }));
     const picker = await page.findByRole("dialog", { name: "Hand this question to" });
-    await within(picker).findByRole("button", { name: /^bob/ });
+    await within(picker).findByRole("option", { name: "bob" });
     const own = textBoxes().filter((box) => !before.has(box));
     expect(own, "the hand-on list holds no text box of its own").toHaveLength(1);
-    expect(
-      within(within(picker).getByRole("button", { name: /^alice/ })).getByRole("img", {
-        name: "Asked of now",
-      })
-    ).toBeTruthy();
+    expect(within(picker).getByRole("option", { selected: true })).toHaveTextContent("alice");
     await user.type(own[0] as HTMLElement, "car");
     await waitFor(() =>
       expect(
-        within(picker).queryAllByRole("button", { name: /^bob/ }),
+        within(picker).queryAllByRole("option", { name: "bob" }),
         `"car" leaves bob in the hand-on list`
       ).toHaveLength(0)
     );
     expect(
-      within(picker).queryAllByRole("button", { name: /^alice/ }),
+      within(picker).queryAllByRole("option", { name: "alice" }),
       `"car" leaves alice in the hand-on list`
     ).toHaveLength(0);
-    await user.click(within(picker).getByRole("button", { name: /^carol/ }));
+    await user.click(within(picker).getByRole("option", { name: "carol" }));
     await waitFor(() =>
       expect(handAskTo).toHaveBeenCalledWith("ask-1", { asked_of: "carol" }, keyedAttempt)
     );
@@ -1635,7 +1631,7 @@ test("the hand-on list says the people could not be loaded when their read fails
     await user.click(await page.findByRole("menuitem", { name: /^Hand this question to/ }));
     const picker = await page.findByRole("dialog", { name: "Hand this question to" });
     expect(await within(picker).findByText("Could not load the people list.")).toBeTruthy();
-    expect(within(picker).queryAllByRole("button")).toHaveLength(0);
+    expect(rows(picker), "only the person asked now").toEqual(["✓alice"]);
   } finally {
     view.unmount();
     getAsk.mockRestore();
@@ -2022,8 +2018,8 @@ test("Define is offered over a selection from an open ask's question into its fi
     const question = await view.findByText(openQuestion.question);
     const threadElement = view.getByTestId("thread-ask-1");
     const option = view.getByText("Ship");
-    expect(precedes(question, threadElement)).toBe(true);
-    expect(precedes(threadElement, option)).toBe(true);
+    expect(precedes(question, option)).toBe(true);
+    expect(precedes(option, threadElement)).toBe(true);
     await expectDefineOffered(view, question, option, option.childNodes.length);
   } finally {
     view.unmount();
@@ -2228,6 +2224,38 @@ test("an answer to an ask block outside an Inbox hands the focus to the form's n
     await user.click(send);
     await act(async () => out.resolve(answeredAsk()));
     await waitFor(() => expect(send).not.toBeInTheDocument());
+    expect(view.getByTestId("document-ask-block")).toHaveFocus();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("keyboard Send from a decision option outside Inbox hands focus back to its block", async () => {
+  const user = userEvent.setup();
+  const out = Promise.withResolvers<Ask>();
+  const open = answeredAsk({ answer: null, state: "open" });
+  const send = answerAskAnswers().mockReturnValue(out.promise);
+  const { view } = renderCard(
+    <KeymapProvider>
+      <div data-testid="document-ask-block" tabIndex={-1}>
+        <AskCard
+          ask={open}
+          frame="block"
+          getAskThread={async () => thread(open)}
+          initialThread={thread(open)}
+          onAnswered={() => {}}
+        />
+      </div>
+    </KeymapProvider>
+  );
+  try {
+    const choice = await view.findByRole("radio", { name: "Ship" });
+    await user.click(choice);
+    expect(choice).toHaveFocus();
+    await user.keyboard("{Control>}{Enter}{/Control}");
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+    await act(async () => out.resolve(answeredAsk()));
+    await waitFor(() => expect(choice).not.toBeInTheDocument());
     expect(view.getByTestId("document-ask-block")).toHaveFocus();
   } finally {
     view.unmount();

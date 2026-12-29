@@ -56,7 +56,10 @@ func seedProjectAccessWithAnswerer(t *testing.T, vault bool, custom Answerer) pr
 	if custom != nil {
 		answering = custom
 	}
-	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder, answerer: answering})
+	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{
+		embedder: embedder, answerer: answering, slotWait: pastTheRun, relatedBound: meaningVerdictBound(t),
+	})
+	served.searchBound = pastTheRun
 	database.TextVersionsReachMargin = asOfReachMargin
 	fixture := projectAccessFixture{handler: handler, database: database, served: served, answerer: answerer,
 		items: map[string][]string{}}
@@ -310,8 +313,8 @@ type accessTransitionAnswerer struct {
 }
 
 func (a *accessTransitionAnswerer) Run(ctx context.Context, request going.Request, emit func(going.Event) error) error {
-	hits, err := request.Search(ctx, projectAccessWord)
-	a.first <- accessTransitionResult{hits: hits, err: err}
+	found, err := request.Search(ctx, projectAccessWord)
+	a.first <- accessTransitionResult{hits: found.Hits, err: err}
 	if err != nil {
 		return err
 	}
@@ -320,8 +323,8 @@ func (a *accessTransitionAnswerer) Run(ctx context.Context, request going.Reques
 	case <-ctx.Done():
 		return ctx.Err()
 	}
-	hits, err = request.Search(ctx, projectAccessWord)
-	a.second <- accessTransitionResult{hits: hits, err: err}
+	found, err = request.Search(ctx, projectAccessWord)
+	a.second <- accessTransitionResult{hits: found.Hits, err: err}
 	if err != nil {
 		return err
 	}
@@ -740,8 +743,6 @@ func TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead(t *testing.T) {
 	})
 
 	t.Run("search coverage", func(t *testing.T) {
-		fillCoverageCounts(t, held.database)
-		fillCoverageCounts(t, absent.database)
 		for _, target := range []string{"/api/v1/search/coverage", "/api/v2/search-coverage"} {
 			if refused := dispatchRequest(t, held.handler, http.MethodGet, target, nil, "bob"); refused.Code != http.StatusNotFound ||
 				!strings.Contains(refused.Body.String(), `"code":"NOT_FOUND"`) {
@@ -943,7 +944,7 @@ func TestTheOtherProjectsLegOffersNoQuestionReservedForItsAuthor(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	embedder := &fakeEmbedder{vectors: map[string][]float32{projectAccessWord: queryVector()}}
-	handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{embedder: embedder})
+	handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{embedder: embedder, relatedBound: meaningVerdictBound(t)})
 	createInteractionIssue(t, handler, "HOME", "Home notes", "Notes on the home.")
 	side := createInteractionIssue(t, handler, "SIDE", "Side notes", "Notes on the side.")
 	shared := createSearchAsk(t, handler, side.Key, "Where is the "+projectAccessWord+" kept?", "North shed", "South shed")
@@ -1034,8 +1035,8 @@ func TestAWritesCheckReadsItsCallersAccessWithinItsAllowance(t *testing.T) {
 }
 
 // TestAnUnlabelledVectorOfAProjectTheCallerMayNotReadTakesNoCandidatePlace: the issue arm's walk
-// takes labelled vectors of the projects its caller may read, and the vectors the label fill has
-// not reached are read through their issue before a limit of their own (meaning_issue_unlabelled),
+// takes labelled vectors of the projects its caller may read, and the vectors that name no project
+// are read through their issue before a limit of their own (meaning_issue_unlabelled),
 // so 101 issues of VAULT whose vectors are nearer the query than OPEN's issue and carry no label
 // push nothing out of bob's answer: bob reads the same items and the same total with them
 // unlabelled as with them labelled, OPEN-1 among them, in a generic plan and in a custom one.

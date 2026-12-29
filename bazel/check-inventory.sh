@@ -1,14 +1,16 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if (( $# != 0 )); then
-  echo 'usage: bazel/check-inventory.sh' >&2
+base_rules=
+if (( $# == 2 )) && [[ $1 == --base-rules && $2 == /* && -s $2 ]]; then
+  base_rules=$2
+elif (( $# != 0 )); then
+  echo 'usage: bazel/check-inventory.sh [--base-rules ABSOLUTE_FILE]' >&2
   exit 2
 fi
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 readonly COMPLETE='test inventory: complete'
-readonly LEGACY_INVENTORY=1a6cc7f95d18d1afc543820a2b5284c86caba3cd
 base=$(git rev-parse --verify "${LEGION_BASE_SHA:?Missing CI comparison base}^{commit}")
 head=$(git rev-parse --verify 'HEAD^{commit}')
 export LEGION_BASE_SHA=$base
@@ -55,8 +57,7 @@ import re
 import sys
 from pathlib import Path
 
-record_format, status, log, records, scratch, checkout, bazel = sys.argv[1:]
-annotation = re.compile(r"::error(?: file=(.+?))?::(.*)")
+status, records, scratch, checkout, bazel = sys.argv[1:]
 
 
 def unique_fields(pairs):
@@ -67,22 +68,6 @@ def unique_fields(pairs):
 
 
 def read_findings():
-    if record_format == "legacy":
-        with Path(log).open(encoding="utf-8") as stream:
-            for line in stream:
-                if line.startswith(("::error::", "::error ")):
-                    match = annotation.fullmatch(line.rstrip("\n"))
-                    if match is None:
-                        raise ValueError("malformed legacy error annotation")
-                    file, message = match.groups()
-                    message = re.sub(
-                        r"^(\d+) of \d+ (test files are in no Bazel test target "
-                        r"\(Go \d+, Bun \d+, shell \d+, Python \d+\)); \d+ more are excluded with a reason$",
-                        r"\1 \2",
-                        message,
-                    )
-                    yield {"file": file or "", "message": message}
-        return
     with Path(records).open(encoding="utf-8") as stream:
         for number, line in enumerate(stream, 1):
             try:
@@ -121,11 +106,14 @@ PY
 }
 
 run_inventory() {
-  local tree=$1 where=$2 name=$3 format=$4 result_dir=$5 status=0 started=$SECONDS
-  shift 5
+  local tree=$1 where=$2 name=$3 result_dir=$4 status=0 started=$SECONDS
+  shift 4
   local log=$result_dir/$name.log records=$result_dir/$name.jsonl
+  local -a timeout_flags=(--kill-after=10s)
+  # The warm workflow owns this process group and reaps it on cancellation or failure.
+  if [[ -n $base_rules ]]; then timeout_flags+=(--foreground); fi
   (cd "$tree" && TMPDIR=$result_dir LEGION_INVENTORY_FINDINGS=$records PYTHONSAFEPATH=1 \
-    timeout --kill-after=10s 360 bash bazel/test-inventory.sh "$@") > "$log" 2>&1 || status=$?
+    timeout "${timeout_flags[@]}" 360 bash bazel/test-inventory.sh "$@") > "$log" 2>&1 || status=$?
   printf '::group::Test inventory on %s, exit %s, elapsed %s s\n' "$where" "$status" "$((SECONDS - started))"
   if [[ $name == head ]]; then
     cat "$log"
@@ -137,7 +125,7 @@ run_inventory() {
     printf '::error::Inventory on %s is UNKNOWN: expected "%s" and exit 0 or 1, got exit %s.\n' "$where" "$COMPLETE" "$status" >&2
     exit 1
   fi
-  if ! inventory_findings "$format" "$status" "$log" "$records" > "$result_dir/$name-errors"; then
+  if ! inventory_findings "$status" "$records" > "$result_dir/$name-errors"; then
     printf '::error::Inventory on %s is UNKNOWN: invalid completed result (exit %s).\n' "$where" "$status" >&2
     exit 1
   fi
@@ -239,23 +227,10 @@ SH
   base_blob=$(git rev-parse --verify "$base:bazel/test-inventory.sh") ||
     unknown "the inventory of $base has no committed script"
   git cat-file blob "$base_blob" > "$scratch/base-inventory" || unknown "could not read the inventory of $base"
-  base_format=legacy
-  if [[ $base_blob == "$LEGACY_INVENTORY" ]]; then
-    [[ "$(grep -cxF 'exit "$failed"' "$scratch/base-inventory")" == 1 &&
-      "$(tail -n 1 "$scratch/base-inventory")" == 'exit "$failed"' ]] ||
-      unknown "the audited legacy inventory of $base has no final status"
-    for tree in "$head_tree" "$base_tree"; do
-      [[ "$(git hash-object "$tree/bazel/test-inventory.sh")" == "$base_blob" ]] ||
-        unknown "the replay does not contain the audited legacy inventory of $base"
-      sed -i "\$s/^exit \"\\\$failed\"\$/echo \"$COMPLETE\"\\nexit \"\$failed\"/" "$tree/bazel/test-inventory.sh"
-    done
-  else
-    grep -qxF "echo \"$COMPLETE\"" "$scratch/base-inventory" ||
-      unknown "the inventory of $base has no trusted completion marker"
-    if grep -qF 'LEGION_INVENTORY_FINDINGS' "$scratch/base-inventory"; then
-      base_format=json
-    fi
-  fi
+  grep -qxF "echo \"$COMPLETE\"" "$scratch/base-inventory" ||
+    unknown "the inventory of $base has no trusted completion marker"
+  grep -qF 'LEGION_INVENTORY_FINDINGS' "$scratch/base-inventory" ||
+    unknown "the inventory of $base writes no finding records"
 fi
 readonly checker_changed
 
@@ -265,10 +240,10 @@ if [[ $checker_changed == true ]]; then
   if grep -qF -- '--base-rules)' "$scratch/base-inventory"; then
     replay_base=(--base-rules "$graph_for_base")
   fi
-  run_inventory "$head_tree" 'the candidate tree using the base checker' base-checker-tree "$base_format" "$scratch" \
+  run_inventory "$head_tree" 'the candidate tree using the base checker' base-checker-tree "$scratch" \
     --rules "$graph_for_head" "${replay_base[@]}" > "$scratch/base-checker-tree.output" 2>&1 &
   replay_pids+=("$!")
-  BAZEL=$base_bazel run_inventory "$base_tree" 'the comparison tree using the base checker' base-checker-base "$base_format" "$scratch" \
+  BAZEL=$base_bazel run_inventory "$base_tree" 'the comparison tree using the base checker' base-checker-base "$scratch" \
     --rules "$graph_for_base" "${replay_base[@]}" > "$scratch/base-checker-base.output" 2>&1 &
   replay_pids+=("$!")
   replay_failed=0
@@ -278,13 +253,28 @@ if [[ $checker_changed == true ]]; then
   new_findings=$(LC_ALL=C comm -23 "$scratch/base-checker-tree-errors" "$scratch/base-checker-base-errors")
 fi
 readonly new_findings
+
+candidate_matches_head() {
+  local extra
+  [[ $(git rev-parse --verify HEAD) == "$head" ]] &&
+    git diff --quiet "$head" -- &&
+    extra=$(git ls-files --others --exclude=node_modules --exclude=/.jj --exclude=/.worktrees \
+      --exclude='**/__pycache__/*.pyc') && [[ -z $extra ]]
+}
+
 candidate_scratch=$(mktemp -d)
 head_arguments=()
-if [[ $checker_changed == true && $graph_compatible == true ]]; then
+if [[ $checker_changed == true && $graph_compatible == true ]] && candidate_matches_head; then
   mv -- "$graph_for_head" "$graph_for_base" "$candidate_scratch/"
   head_arguments=(--rules "$candidate_scratch/candidate.rules" --base-rules "$candidate_scratch/comparison.rules")
+elif [[ $checker_changed == false && -n $base_rules ]]; then
+  head_arguments=(--base-rules "$base_rules")
 fi
-run_inventory "$PWD" 'the candidate tree' head json "$candidate_scratch" "${head_arguments[@]}"
+run_inventory "$PWD" 'the candidate tree' head "$candidate_scratch" "${head_arguments[@]}"
+if [[ ${head_arguments[0]:-} == --rules ]] && ! candidate_matches_head; then
+  echo '::error::The candidate changed during inventory. Run the check again.' >&2
+  exit 1
+fi
 head_status=$inventory_status
 if [[ $checker_changed == false ]]; then
   printf 'test inventory: the checker is unchanged; elapsed %s s\n' "$((SECONDS - start))"
