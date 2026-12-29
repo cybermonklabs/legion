@@ -18,7 +18,10 @@ body: |-
   An `envoy_unsubscribe` refused that way answers its topics as `refused`, keeps them followed, and
   is sent again only when it is called again: no heartbeat sends it. A heartbeat's release of a
   registered topic the session does not follow, or a Dispatch subscription removal's, that is
-  refused that way follows the topic, and stderr says so.
+  refused that way follows the topic, and stderr says so. A refused unsubscribe that named a short
+  registry key of a canonical topic follows that topic again. A refusal follows again only the
+  topics whose newest removal is the refused one: it never undoes an unsubscribe still queued
+  behind it.
 time: 2026-12-28T10:30:00Z
 custom:
   Issue: INFRA-9352

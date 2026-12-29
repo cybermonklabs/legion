@@ -2836,6 +2836,7 @@ function installRelay(
   }
 
   const followedTopics: ChannelTopics = createChannelTopics(() => vars.connection)
+  const unfollowing = new Map<string, symbol>()
 
   function unfollowRemovedTopics(topics: readonly string[]): void {
     dropFromTopicsAndRegistry(topics).catch((error: unknown) => {
@@ -2867,17 +2868,28 @@ function installRelay(
     }
     if (unregistered.length === 0 && exactShortKeys.length === 0) return Promise.resolve()
     const sessionID = identity.id
+    const subjects =
+      exactShortKeys.length === 0
+        ? topics
+        : [...topics, ...exactShortKeys.map(normalizeSubscriptionTopic)]
+    const intent = Symbol()
+    for (const topic of subjects) unfollowing.set(topic, intent)
     return serialized(async () => {
-      if (exactShortKeys.length > 0 && identity.id !== sessionID) {
-        throw new LoggableError("the session changed before unsubscribing")
-      }
       try {
+        if (exactShortKeys.length > 0 && identity.id !== sessionID) {
+          throw new LoggableError("the session changed before unsubscribing")
+        }
         await releaseAtListener(unregistered, exactShortKeys)
       } catch (error) {
+        const restored = subjects.filter((topic) => unfollowing.get(topic) === intent)
+        for (const topic of restored) unfollowing.delete(topic)
         if (isInterestOrderSuperseded(error) && identity.id === sessionID) {
-          await followAgain(topics, exactShortKeys)
+          await followAgain(restored, exactShortKeys)
         }
         throw error
+      }
+      for (const topic of subjects) {
+        if (unfollowing.get(topic) === intent) unfollowing.delete(topic)
       }
     })
   }
@@ -2886,13 +2898,15 @@ function installRelay(
     topics: readonly string[],
     shortKeys: readonly string[] = [],
   ): Promise<void> {
-    for (const topic of topics) {
+    const restored = topics.filter((topic) => !unfollowing.has(topic))
+    const settled = shortKeys.filter((key) => !unfollowing.has(normalizeSubscriptionTopic(key)))
+    for (const topic of restored) {
       userTopics.add(topic)
       followedTopics.follow(topic)
     }
-    if (topics.length > 0) setRelayFollowed()
+    if (restored.length > 0) setRelayFollowed()
     await ledger.followedChanged()
-    if (shortKeys.length > 0) await ledger.released([], shortKeys)
+    if (settled.length > 0) await ledger.released([], settled)
   }
 
   async function releaseAtListener(

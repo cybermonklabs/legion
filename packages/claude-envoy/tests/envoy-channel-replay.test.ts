@@ -408,6 +408,126 @@ test.each([
   150_000,
 )
 
+test.each(["superseded", "ordinary failure"] as const)(
+  "a registry-only second removal after an ordinary failure keeps canonical recovery correct (%s)",
+  async (outcome) => {
+    const directory = scratchState()
+    await writeReplayState(replayStateFile(directory, SESSION), {
+      ledger: [],
+      state: { topics: [`${SHORT_PR}.>`] },
+    })
+    const canonical = [FULL_PR, `${FULL_PR}.>`]
+    const exact = [SHORT_PR, `${SHORT_PR}.>`]
+    const registry = registryClient([DIRECT, ...exact])
+    const wire: string[][] = []
+    let secondAnswered = false
+    let registrations = 0
+    const client = createEnvoyClient({
+      baseUrl: "http://listener",
+      fetch: async (url, init) => {
+        const request =
+          url instanceof Request ? new Request(url, init) : new Request(String(url), init)
+        const body = (await request.json()) as { session_id: string; topics: string[] }
+        wire.push(body.topics)
+        if (!secondAnswered && body.topics.join() === exact.join()) {
+          secondAnswered = true
+          return outcome === "superseded"
+            ? Response.json(
+                {
+                  error: "envoy: this session's interest record stores a newer interest order",
+                  reason: "interest_order_superseded",
+                },
+                { status: 409 },
+              )
+            : Response.json({ error: "the listener is down" }, { status: 400 })
+        }
+        if (!secondAnswered) {
+          return Response.json({ error: "the listener is down" }, { status: 400 })
+        }
+        await registry.client.unsubscribe({ sessionID: body.session_id, topics: body.topics })
+        return Response.json({ removed: body.topics })
+      },
+    })
+    const identity = new SessionIdentity(SESSION, "/tmp")
+    const start = () =>
+      startChannelSession(
+        sessionOptions(identity, directory, {
+          connection: new FakeNats(),
+          heartbeatMs: 20,
+          client: {
+            ...registry.client,
+            subscribe: (input) => {
+              registrations += 1
+              return registry.client.subscribe(input)
+            },
+            unsubscribe: client.unsubscribe,
+          },
+        }),
+      )
+    const first = await start()
+    let afterSecond = 0
+    let refused: unknown
+    let followed: readonly string[] = []
+    try {
+      expect(first.topics()).toEqual([DIRECT, ...canonical])
+      const runtime = { identity, client, session: first, clientInstanceID: "x" }
+      const failed = await executeEnvoyTool(runtime, "envoy_unsubscribe", {
+        topics: [`${FULL_PR}.>`],
+      })
+      expect(failed).toMatchObject({ removed: canonical, registrationError: expect.any(String) })
+      refused = await executeEnvoyTool(runtime, "envoy_unsubscribe", { topics: [`${FULL_PR}.>`] })
+      afterSecond = wire.length
+      followed = first.topics()
+      const before = registrations
+      await waitFor(
+        async () => registrations >= before + 2,
+        "two heartbeats after the registry-only removal",
+      )
+    } finally {
+      await first.shutdown()
+    }
+    const afterHeartbeats = wire.length
+    const replays = wire.slice(afterSecond)
+    const registered = registry.topicsOf(SESSION)
+    const resumed = await start()
+    try {
+      expect({
+        refused,
+        followed,
+        replays,
+        registryKeeps: [...canonical, ...exact].every((topic) => registered.includes(topic)),
+        atResume: wire.slice(afterHeartbeats),
+        resumed: resumed.topics(),
+      }).toEqual(
+        outcome === "superseded"
+          ? {
+              refused: {
+                removed: [],
+                kept: [],
+                refused: canonical,
+                registrationError: expect.stringContaining("interest_order_superseded"),
+              },
+              followed: [DIRECT, ...canonical],
+              replays: [],
+              registryKeeps: true,
+              atResume: [],
+              resumed: [DIRECT, ...canonical],
+            }
+          : {
+              refused: { removed: [], kept: [], registrationError: expect.any(String) },
+              followed: [DIRECT],
+              replays: [[...canonical, ...exact]],
+              registryKeeps: false,
+              atResume: [],
+              resumed: [DIRECT],
+            },
+      )
+    } finally {
+      await resumed.shutdown()
+    }
+  },
+)
+
 test("a short registry key without a replay-file follow is not adopted", async () => {
   const registry = registryClient([DIRECT, `${SHORT_PR}.>`])
   registry.refusingRegistration = true

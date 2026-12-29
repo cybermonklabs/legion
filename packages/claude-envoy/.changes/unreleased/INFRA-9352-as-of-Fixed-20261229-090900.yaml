@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  `dispatch read --as-of` describes omitted plan dependencies in the "Left out at" line
+  instead of printing their raw field paths.
+time: 2026-12-29T09:09:00Z
+custom:
+  Issue: INFRA-9352

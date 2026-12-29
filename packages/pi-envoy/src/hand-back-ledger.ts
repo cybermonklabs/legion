@@ -98,19 +98,20 @@ export function createHandBackLedger(deps: HandBackLedgerDeps): HandBackLedger {
 
     settleEnded: async (acting, adopt) => {
       let restored = false;
-      const failed: Hold[] = [];
+      const failed = new Set<string>();
       for (const [key, hold] of pending) {
         if (!acting()) break;
+        if (failed.has(key)) continue;
         pending.delete(key);
         if (adopt(hold)) {
           restored = true;
           continue;
         }
         await handBack(hold, { topic: hold.topic, sessionID: hold.id }, (refused) => {
-          failed.push(refused);
+          failed.add(key);
+          abandoned.set(key, refused);
         });
       }
-      for (const hold of failed) abandoned.set(keyOf(hold.topic, hold.id), hold);
       return restored;
     },
 

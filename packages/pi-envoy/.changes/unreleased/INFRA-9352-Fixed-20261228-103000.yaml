@@ -19,7 +19,12 @@ body: |-
   session's or a task subagent's, says in its text that the listener refused it, keeps its topics
   followed, and is sent again only when it is called again: no resume, parent heartbeat or
   registration sends it. A resume's release of an unfollowed topic, or a subscription removal's,
-  that is refused that way follows the topic again. A role move whose hand-back of the old role is
+  that is refused that way follows the topic again. That includes the canonical topic of a short
+  registry key the unsubscribe named, and the topic keeps the follow time it had: while the removal
+  waits for its answer, a heartbeat keeps the topic in the relay's follows, so no message stored
+  since the original follow is dropped. A refusal that arrives after the session moved to another
+  session restores nothing there. A task subagent's topic kept after a refused removal is not
+  released by the parent's next resume. A role move whose hand-back of the old role is
   refused that way says the old role was not released, and only the stop's hand-back names that
   role again. The stop hands back every role of a session in one unsubscribe that names each of its
   lanes and this process, a role whose ordinary hand-back is still queued or unanswered included,

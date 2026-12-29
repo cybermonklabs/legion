@@ -28,6 +28,7 @@ claude-envoy is the same design for Claude Code.
 
 - A removal refused as `interest_order_superseded` stays followed, and no heartbeat or resume resends it: only a later explicit removal may do so.
   A resume's own refused release restores the topic as followed, so it cannot later remove a newer process's interest.
+  Each restore puts back exactly what the refused call removed, and only in the visit that made the call: the canonical topic of each short registry key it named, the follow time the relay and the parent's delivery held, and a task subagent's topic, without making that topic resume debt.
   An ordinary role hand-back stays in the ledger while queued or unanswered, and the stop names every hold not handed back.
   A superseded hand-back stays separate from abandoned holds: settlement does not resend it, and the stop still names it.
 

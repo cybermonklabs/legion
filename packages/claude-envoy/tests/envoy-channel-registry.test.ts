@@ -1531,6 +1531,86 @@ test("a Dispatch subscription removal whose registry write the listener refuses 
   }
 })
 
+test("an unsubscribe queued behind a heartbeat whose release of the topic the listener refuses as superseded stays unfollowed, and later heartbeats register it nowhere", async () => {
+  const topic = "notifications.dispatch.issue.DSP-16"
+  const entry = new Set([directSubject])
+  const removals: (readonly string[])[] = []
+  let registrations = 0
+  let refusals = 2
+  let holding = false
+  let held = false
+  const open = Promise.withResolvers<void>()
+  const client = recordingClient([], {
+    getInterest: async (sessionID) => {
+      if (holding) {
+        holding = false
+        held = true
+        await open.promise
+      }
+      return { ...noInterest(sessionID), topics: [...entry] }
+    },
+    subscribe: async (input) => {
+      registrations += 1
+      for (const subscribed of input.topics) entry.add(subscribed)
+      return { ...noInterest(input.sessionID), topics: [...entry] }
+    },
+    unsubscribe: async (input) => {
+      removals.push([...input.topics])
+      if (refusals > 0) {
+        refusals -= 1
+        throw supersededRemoval()
+      }
+      for (const released of input.topics) entry.delete(released)
+    },
+  })
+  const identity = new SessionIdentity("ses_claude", "/tmp")
+  const session = await startChannelSession(
+    sessionOptions(identity, scratchState(), { client, heartbeatMs: 20 }),
+  )
+  try {
+    await session.follow([topic])
+    holding = true
+    await waitFor(async () => held, "a heartbeat's read of the interests")
+    const runtime = toolRuntime(identity, client, session)
+    const first = executeEnvoyTool(runtime, "envoy_unsubscribe", { topics: [topic] })
+    await waitFor(async () => !session.topics().includes(topic), "the first unsubscribe's drop")
+    const following = session.follow([topic])
+    await waitFor(
+      async () => session.topics().includes(topic),
+      "the follow between the unsubscribes",
+    )
+    const second = executeEnvoyTool(runtime, "envoy_unsubscribe", { topics: [topic] })
+    await waitFor(async () => !session.topics().includes(topic), "the second unsubscribe's drop")
+    open.resolve()
+    const answers = [await first, await second]
+    await following
+    const before = registrations
+    await waitFor(async () => registrations >= before + 2, "two heartbeats after the unsubscribes")
+
+    expect({
+      removals,
+      answers,
+      followed: session.topics().includes(topic),
+      registered: entry.has(topic),
+    }).toEqual({
+      removals: [[topic], [topic], [topic]],
+      answers: [
+        {
+          removed: [],
+          kept: [],
+          refused: [topic],
+          registrationError: expect.stringContaining("interest_order_superseded"),
+        },
+        { removed: [topic], kept: [] },
+      ],
+      followed: false,
+      registered: false,
+    })
+  } finally {
+    await session.shutdown()
+  }
+})
+
 test("a topic unfollowed before the first good read of the interests is not adopted back by that read", async () => {
   const stateDirectory = scratchState()
   const topic = "notifications.dispatch.issue.DSP-9"

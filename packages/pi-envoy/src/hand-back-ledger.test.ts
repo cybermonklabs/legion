@@ -64,9 +64,15 @@ const REGISTRATION: SubscribeInput = {
   clientInstanceID: PROCESS,
 };
 
-function sessionListener(options: { readonly supersedes?: (call: number) => boolean } = {}) {
+function sessionListener(
+  options: {
+    readonly supersedes?: (call: number) => boolean;
+    readonly refuses?: (call: number) => boolean;
+    readonly lanes?: readonly string[];
+  } = {}
+) {
   let stopping = false;
-  const claims = new Map([[LANE_A, PROCESS]]);
+  const claims = new Map((options.lanes ?? [LANE_A]).map((lane) => [lane, PROCESS] as const));
   const calls: { readonly path: string; readonly topics: readonly string[] }[] = [];
   const gates = new Map<number, Promise<void>>();
   const arrivals = new Map<number, PromiseWithResolvers<void>>();
@@ -106,6 +112,9 @@ function sessionListener(options: { readonly supersedes?: (call: number) => bool
         { status: 409 }
       );
     }
+    if (options.refuses?.(call) === true) {
+      return Response.json({ error: "envoy: refused" }, { status: 400 });
+    }
     for (const topic of body.topics) {
       if (claims.get(topic) === body.client_instance_id) claims.delete(topic);
     }
@@ -134,14 +143,15 @@ describe("handBackAll", () => {
       [LANE_A, PROCESS],
       [LANE_B, PROCESS],
     ]);
-    const { removals, client } = listener(async (removal) => {
-      const answered = Promise.withResolvers<void>();
-      setTimeout(answered.resolve, ANSWER_MS);
-      await answered.promise;
-      for (const topic of removal.topics) {
-        if (claims.get(topic) === removal.instance) claims.delete(topic);
-      }
-      return Response.json({ removed: removal.topics });
+    const { removals, client } = listener((removal) => {
+      const answer = Promise.withResolvers<Response>();
+      setTimeout(() => {
+        for (const topic of removal.topics) {
+          if (claims.get(topic) === removal.instance) claims.delete(topic);
+        }
+        answer.resolve(Response.json({ removed: removal.topics }));
+      }, ANSWER_MS);
+      return answer.promise;
     });
     const warned: string[] = [];
     const ledger = createHandBackLedger({
@@ -158,13 +168,15 @@ describe("handBackAll", () => {
       });
 
     await turnsUntil("the stop's first removal reaches the listener", () => removals.length > 0);
+    const beforeAnswer = { ended, claims: [...claims.keys()] };
     jest.advanceTimersByTime(SHUTDOWN_RELEASE_MS);
     await turnsUntil(
       "the stop's hand-back ends, or sends another removal",
       () => ended || removals.length > 1
     );
 
-    expect({ ended, removals, claims: [...claims.keys()], warned }).toEqual({
+    expect({ beforeAnswer, ended, removals, claims: [...claims.keys()], warned }).toEqual({
+      beforeAnswer: { ended: false, claims: [LANE_A, LANE_B] },
       ended: true,
       removals: [{ sessionID: SESSION, topics: [LANE_A, LANE_B], instance: PROCESS }],
       claims: [],
@@ -308,6 +320,121 @@ describe("handBackAll", () => {
         claims: [],
       },
       warned: [],
+    });
+  });
+});
+
+describe("settleEnded", () => {
+  test("the stop names and frees both holds after the first hand-back fails and the second stays unanswered", async () => {
+    const listener = sessionListener({
+      lanes: [LANE_A, LANE_B],
+      refuses: (call) => call === 0,
+    });
+    const warned: string[] = [];
+    const ledger = createHandBackLedger({
+      client: () => listener.client,
+      clientInstanceID: PROCESS,
+      warn: (message) => warned.push(message),
+    });
+    const releaseSecond = listener.hold(1);
+    ledger.recordEndedHold(LANE_A, SESSION);
+    ledger.recordEndedHold(LANE_B, SESSION);
+    const settling = ledger.settleEnded(
+      () => true,
+      () => false
+    );
+    await settled("the second hand-back reaches the listener", listener.reached(1));
+    listener.stop();
+    await settled(
+      "the stop's hand-back",
+      ledger.handBackAll(undefined, (message) => warned.push(message))
+    );
+    const atStop = { calls: [...listener.calls], claims: [...listener.claims.keys()] };
+    releaseSecond();
+    const restored = await settled("the ended holds settle", settling);
+
+    expect({ atStop, restored, warnings: warned.length }).toEqual({
+      atStop: {
+        calls: [
+          { path: UNSUBSCRIBE_PATH, topics: [LANE_A] },
+          { path: UNSUBSCRIBE_PATH, topics: [LANE_B] },
+          { path: UNSUBSCRIBE_PATH, topics: [LANE_A, LANE_B] },
+        ],
+        claims: [],
+      },
+      restored: false,
+      warnings: 1,
+    });
+  });
+
+  test("adopting during settlement retries an ordinary failure only on the next settle and never replays a superseded hold", async () => {
+    const listener = sessionListener({
+      lanes: [LANE_A, LANE_B],
+      refuses: (call) => call === 0,
+      supersedes: (call) => call === 1,
+    });
+    const warned: string[] = [];
+    const ledger = createHandBackLedger({
+      client: () => listener.client,
+      clientInstanceID: PROCESS,
+      warn: (message) => warned.push(message),
+    });
+    const releaseSecond = listener.hold(1);
+    ledger.recordEndedHold(LANE_A, SESSION);
+    ledger.recordEndedHold(LANE_B, SESSION);
+    const settling = ledger.settleEnded(
+      () => true,
+      () => false
+    );
+    await settled("the second hand-back reaches the listener", listener.reached(1));
+    ledger.adoptFor(SESSION);
+    releaseSecond();
+    const restored = await settled("the first settle ends", settling);
+    const afterFirst = [...listener.calls];
+    ledger.adoptFor(SESSION);
+    await settled(
+      "the next settle retries the ordinary failure",
+      ledger.settleEnded(
+        () => true,
+        () => false
+      )
+    );
+    const afterNext = { calls: [...listener.calls], claims: [...listener.claims.keys()] };
+    listener.stop();
+    await settled(
+      "the stop's hand-back",
+      ledger.handBackAll(undefined, (message) => warned.push(message))
+    );
+
+    expect({
+      restored,
+      afterFirst,
+      afterNext,
+      calls: listener.calls,
+      claims: [...listener.claims.keys()],
+      warnings: warned.length,
+    }).toEqual({
+      restored: false,
+      afterFirst: [
+        { path: UNSUBSCRIBE_PATH, topics: [LANE_A] },
+        { path: UNSUBSCRIBE_PATH, topics: [LANE_B] },
+      ],
+      afterNext: {
+        calls: [
+          { path: UNSUBSCRIBE_PATH, topics: [LANE_A] },
+          { path: UNSUBSCRIBE_PATH, topics: [LANE_B] },
+          { path: UNSUBSCRIBE_PATH, topics: [LANE_A] },
+        ],
+        claims: [LANE_B],
+      },
+      calls: [
+        { path: UNSUBSCRIBE_PATH, topics: [LANE_A] },
+        { path: UNSUBSCRIBE_PATH, topics: [LANE_B] },
+        { path: UNSUBSCRIBE_PATH, topics: [LANE_A] },
+        { path: UNSUBSCRIBE_PATH, topics: [LANE_B] },
+      ],
+      claims: [],
+      warnings: 2,
     });
   });
 });

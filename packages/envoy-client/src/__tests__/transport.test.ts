@@ -1428,31 +1428,37 @@ describe("EnvoyClient", () => {
     });
 
     test("a call let out of the queue only after its deadline has passed is not sent, and throws EnvoyUnreachedError", async () => {
-      const listener = fencedListener();
-      const client = createEnvoyClient({
-        baseUrl: "http://listener",
-        fetch: listener.fetch,
-        timeoutMs: 20,
-        retry: false,
-      });
-      const release = listener.hold(0);
+      const monotonicNow = performance.now();
+      const clock = jest.spyOn(performance, "now").mockReturnValue(monotonicNow);
+      try {
+        const listener = fencedListener();
+        const client = createEnvoyClient({
+          baseUrl: "http://listener",
+          fetch: listener.fetch,
+          timeoutMs: 20,
+          retry: false,
+        });
+        const release = listener.hold(0);
 
-      const head = outcomeOf(client.subscribe(naming([TOPIC, OTHER])));
-      await settled("the subscribe reaches the listener", listener.reached(0));
-      const late = outcomeOf(client.unsubscribe(removing([OTHER])));
-      await turn();
-      Bun.sleepSync(40);
-      release();
+        const head = outcomeOf(client.subscribe(naming([TOPIC, OTHER])));
+        await settled("the subscribe reaches the listener", listener.reached(0));
+        const late = outcomeOf(client.unsubscribe(removing([OTHER])));
+        await turn();
+        clock.mockReturnValue(monotonicNow + 40);
+        release();
 
-      expect({
-        head: await settled("the subscribe ends", head),
-        late: await settled("the removal ends", late),
-        arrived: listener.arrived(),
-      }).toEqual({
-        head: "resolved",
-        late: expect.stringMatching(/^threw EnvoyUnreachedError/),
-        arrived: 1,
-      });
+        expect({
+          head: await settled("the subscribe ends", head),
+          late: await settled("the removal ends", late),
+          arrived: listener.arrived(),
+        }).toEqual({
+          head: "resolved",
+          late: expect.stringMatching(/^threw EnvoyUnreachedError/),
+          arrived: 1,
+        });
+      } finally {
+        clock.mockRestore();
+      }
     });
 
     for (const first of ["subscribe", "unsubscribe"] as const) {
