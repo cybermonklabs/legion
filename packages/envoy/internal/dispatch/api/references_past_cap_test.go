@@ -187,8 +187,8 @@ func TestAKindPastTheCapIsNamedToAFullMemberForItsPublicItems(t *testing.T) {
 }
 
 // TestAGuessedKeyInANewSpecCountsAsOneOfNoIssue: an outsider files an issue whose spec names as many visible issues as an
-// event lists, and one key more. Whether that key is of a hidden issue or of none, the event lists the visible ones. The
-// same spec by a member passes the cap.
+// event lists, and one key more. Whether that key is of a hidden issue or of none, the outsider's event lists the visible
+// ones. A member's also names the hidden issue, whose page the link changes. The same spec by a member passes the cap.
 func TestAGuessedKeyInANewSpecCountsAsOneOfNoIssue(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{})
@@ -204,12 +204,18 @@ func TestAGuessedKeyInANewSpecCountsAsOneOfNoIssue(t *testing.T) {
 			"spec": "# Spec\n\n" + readKeys(append(slices.Clone(visible), key)...) + "\n",
 		}, writer)).Key
 	}
-	for what, key := range map[string]string{"a hidden issue": hidden, "no issue": privateTestProject + "-9999"} {
-		issue := file(outsider, key)
-		for _, reader := range []string{outsider, brokerTestPerson} {
-			if named := referencesNamedBy(t, rig, reader, "v1", issue, "issue.created", ""); named.Cut || !slices.Equal(named.issues(), visible) {
-				t.Errorf("an outsider's guess at %s: %s gets the kinds %v past the cap and %d issues, want none and the %d visible ones",
-					what, reader, named.CutKinds, len(named.issues()), len(visible))
+	for what, guess := range map[string]struct {
+		key    string
+		member []string
+	}{
+		"a hidden issue": {hidden, slices.Sorted(slices.Values(append(slices.Clone(visible), hidden)))},
+		"no issue":       {privateTestProject + "-9999", visible},
+	} {
+		issue := file(outsider, guess.key)
+		for reader, listed := range map[string][]string{outsider: visible, brokerTestPerson: guess.member} {
+			if named := referencesNamedBy(t, rig, reader, "v1", issue, "issue.created", ""); named.Cut || !slices.Equal(named.issues(), listed) {
+				t.Errorf("an outsider's guess at %s: %s gets the kinds %v past the cap and %d issues, want none and %d",
+					what, reader, named.CutKinds, len(named.issues()), len(listed))
 			}
 		}
 	}

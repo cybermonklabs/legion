@@ -283,7 +283,7 @@ func replaceVersionRefs(ctx context.Context, tx pgx.Tx, artifactID string, versi
 			}
 		}
 	}
-	changes, err = refs.CountedChanges(ctx, tx, counted)
+	changes, err = refs.CountedChanges(ctx, tx, store.OwnerWritesTextReferences, counted)
 	if err != nil {
 		return model.ReferenceChanges{}, nil, err
 	}
@@ -425,7 +425,7 @@ func planReplaceCounted(
 	if err != nil {
 		return model.ReferenceChanges{}, nil, err
 	}
-	changes, err := refs.CountedChanges(ctx, tx, slices.Concat(replacement.Changed(), moved))
+	changes, err := refs.CountedChanges(ctx, tx, store.OwnerWritesTextReferences, slices.Concat(replacement.Changed(), moved))
 	if err != nil {
 		return model.ReferenceChanges{}, nil, err
 	}
@@ -505,7 +505,7 @@ func planAskPartsCounted(
 	}
 	if questionReconciled {
 		indexing = indexing.SettlingForms()
-		counted, err := refs.CountedChanges(ctx, tx, indexing.Moved())
+		counted, err := refs.CountedChanges(ctx, tx, store.OwnerWritesTextReferences, indexing.Moved())
 		if err != nil {
 			return model.ReferenceChanges{}, nil, err
 		}
@@ -518,7 +518,7 @@ func planAskPartsCounted(
 	if err != nil {
 		return model.ReferenceChanges{}, nil, err
 	}
-	counted, err := refs.CountedChanges(ctx, tx, slices.Concat(indexing.Moved(), question.Changed()))
+	counted, err := refs.CountedChanges(ctx, tx, store.OwnerWritesTextReferences, slices.Concat(indexing.Moved(), question.Changed()))
 	if err != nil {
 		return model.ReferenceChanges{}, nil, err
 	}

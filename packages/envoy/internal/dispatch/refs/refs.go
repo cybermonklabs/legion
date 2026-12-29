@@ -78,22 +78,32 @@ func PlanReplace(ctx context.Context, q store.Queryer, fromKind, fromID string, 
 	return PlanReplaceFrom(held, fromKind, fromID, found, insertedAt), nil
 }
 
+// HeldTargets reads as the tables' owner: a link to a row that its writer may not see is hidden from the writer too, and
+// the event of the write names it for those who may. The answer to the writer must not.
 func HeldTargets(ctx context.Context, q store.Queryer, fromKind, fromID string) ([]Target, error) {
-	held, err := scanTargets(q.Query(ctx, heldTargetsStatement, fromKind, fromID, nodeKinds))
+	var held []Target
+	err := store.AsOwnerIn(ctx, q, store.OwnerWritesTextReferences, func(q store.Queryer) error {
+		var err error
+		held, err = scanTargets(q.Query(ctx, heldTargetsStatement, fromKind, fromID, nodeKinds))
+		return err
+	})
 	if err != nil {
 		return nil, fmt.Errorf("read references: %w", err)
 	}
 	return held, nil
 }
 
-func QueueHeldTargets(b *pgx.Batch, fromKind, fromID string, held *[]Target) {
-	b.Queue(heldTargetsStatement, fromKind, fromID, nodeKinds).Query(func(rows pgx.Rows) error {
-		targets, err := scanTargets(rows, nil)
-		if err != nil {
-			return fmt.Errorf("read references: %w", err)
-		}
-		*held = targets
-		return nil
+// QueueHeldTargets is HeldTargets in a batch that its caller sends on tx.
+func QueueHeldTargets(ctx context.Context, tx pgx.Tx, b *pgx.Batch, fromKind, fromID string, held *[]Target) error {
+	return store.QueueReadAsOwner(ctx, tx, b, store.OwnerWritesTextReferences, func(b *pgx.Batch) {
+		b.Queue(heldTargetsStatement, fromKind, fromID, nodeKinds).Query(func(rows pgx.Rows) error {
+			targets, err := scanTargets(rows, nil)
+			if err != nil {
+				return fmt.Errorf("read references: %w", err)
+			}
+			*held = targets
+			return nil
+		})
 	})
 }
 
@@ -386,7 +396,41 @@ const CountedChangeLimit = contracts.CountedReferenceLimit
 
 var countedKinds = [...]string{"issue", "ask", "artifact", "block"}
 
-func CountedChanges(ctx context.Context, q store.Queryer, changed []Target) (model.ReferenceChanges, error) {
+// CountedChanges names the changed targets for the event of a write, whose readers each get those that they see. The writer
+// may not see them all, so it finds them as the tables' owner, under rule, the rule of the write. A list past the limit is
+// cut by what the request's own role finds: a cut that a hidden target alone brings about tells the writer that it exists.
+func CountedChanges(ctx context.Context, q store.Queryer, rule store.OwnerRule, changed []Target) (model.ReferenceChanges, error) {
+	var changes model.ReferenceChanges
+	var references []model.ChangedReference
+	if err := store.AsOwnerIn(ctx, q, rule, func(q store.Queryer) error {
+		var err error
+		references, err = changedReferences(ctx, q, changed)
+		return err
+	}); err != nil {
+		return changes, err
+	}
+	named := make(map[string]int, len(countedKinds))
+	for _, reference := range references {
+		named[reference.Kind]++
+	}
+	if !slices.ContainsFunc(countedKinds[:], func(kind string) bool { return named[kind] > CountedChangeLimit }) {
+		changes.Targets = append(changes.Targets, references...)
+		return changes, nil
+	}
+	shown, err := changedReferences(ctx, q, changed)
+	if err != nil {
+		return changes, err
+	}
+	err = store.AsOwnerIn(ctx, q, rule, func(q store.Queryer) error {
+		var err error
+		changes, err = withinLimit(ctx, q, references, named, shown)
+		return err
+	})
+	return changes, err
+}
+
+// changedReferences finds the changed targets that the role of q sees, each with its project.
+func changedReferences(ctx context.Context, q store.Queryer, changed []Target) ([]model.ChangedReference, error) {
 	type counted struct{ target, lookup Target }
 	lookups := map[string][]string{}
 	ordered := make([]counted, 0, len(changed))
@@ -409,7 +453,7 @@ func CountedChanges(ctx context.Context, q store.Queryer, changed []Target) (mod
 	}
 	issueKeys, err := resolveIssueTargets(ctx, q, lookups["issue"])
 	if err != nil {
-		return model.ReferenceChanges{}, err
+		return nil, err
 	}
 	issues := make(map[string]resolvedTarget, len(issueKeys))
 	for key := range issueKeys {
@@ -417,19 +461,19 @@ func CountedChanges(ctx context.Context, q store.Queryer, changed []Target) (mod
 	}
 	asks, err := resolveAskTargets(ctx, q, lookups["ask"])
 	if err != nil {
-		return model.ReferenceChanges{}, err
+		return nil, err
 	}
 	artifacts, err := resolveArtifactTargets(ctx, q, lookups["artifact"])
 	if err != nil {
-		return model.ReferenceChanges{}, err
+		return nil, err
 	}
 	comments, err := resolveItemIssues(ctx, q, ItemComment, lookups["comment"])
 	if err != nil {
-		return model.ReferenceChanges{}, err
+		return nil, err
 	}
 	messages, err := resolveItemIssues(ctx, q, ItemMessage, lookups["message"])
 	if err != nil {
-		return model.ReferenceChanges{}, err
+		return nil, err
 	}
 	resolved := map[string]map[string]resolvedTarget{
 		"issue": issues, "ask": asks, "artifact": artifacts, "comment": comments, "message": messages,
@@ -464,22 +508,24 @@ func CountedChanges(ctx context.Context, q store.Queryer, changed []Target) (mod
 		issuesNamed[owner] = struct{}{}
 		references = append(references, model.ChangedReference{Kind: "issue", ID: owner, Project: referenceIssueProject(owner)})
 	}
-	return withinLimit(ctx, q, references)
+	return references, nil
 }
 
-func withinLimit(ctx context.Context, q store.Queryer, references []model.ChangedReference) (model.ReferenceChanges, error) {
-	named := make(map[string]int, len(countedKinds))
-	for _, reference := range references {
-		named[reference.Kind]++
-	}
+// withinLimit cuts references, named by kind more often than the limit allows. shown are those that the request's own role
+// finds.
+func withinLimit(ctx context.Context, q store.Queryer, references []model.ChangedReference, named map[string]int, shown []model.ChangedReference) (model.ReferenceChanges, error) {
 	changes := model.ReferenceChanges{}
-	if !slices.ContainsFunc(countedKinds[:], func(kind string) bool { return named[kind] > CountedChangeLimit }) {
-		changes.Targets = append(changes.Targets, references...)
-		return changes, nil
+	found := make(map[[2]string]struct{}, len(shown))
+	for _, reference := range shown {
+		found[[2]string{reference.Kind, reference.ID}] = struct{}{}
 	}
-	writersSee, err := seenByEach(ctx, q, writersOf(ctx))
+	eachSees, err := seenByEach(ctx, q, writersOf(ctx))
 	if err != nil {
 		return model.ReferenceChanges{}, err
+	}
+	writersSee := func(reference model.ChangedReference) bool {
+		_, finds := found[[2]string{reference.Kind, reference.ID}]
+		return finds && eachSees(reference)
 	}
 	everybodySees, err := seenByEach(ctx, q, []model.Actor{{}})
 	if err != nil {

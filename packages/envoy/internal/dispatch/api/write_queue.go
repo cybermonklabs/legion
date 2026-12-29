@@ -201,7 +201,7 @@ func planFoundReferences(ctx context.Context, tx pgx.Tx, fromKind, fromID string
 
 func planHeldReferences(ctx context.Context, tx pgx.Tx, held []refs.Target, fromKind, fromID string, found []text.Ref, moved []refs.Target) (refs.Replacement, model.ReferenceChanges, error) {
 	replacement := refs.PlanReplaceFrom(held, fromKind, fromID, found, nil)
-	changes, err := refs.CountedChanges(ctx, tx, slices.Concat(replacement.Changed(), moved))
+	changes, err := refs.CountedChanges(ctx, tx, store.OwnerWritesTextReferences, slices.Concat(replacement.Changed(), moved))
 	if err != nil {
 		return refs.Replacement{}, model.ReferenceChanges{}, err
 	}

@@ -152,6 +152,12 @@ The three share one module, which pins their dependency versions, and one image;
   Message graph parties retain the thread's author and target addresses; content access reads the people stored on the message instead.
   The readers of a direct message can read the replies to it, and a reply on an issue takes no key from its message.
 
+- An authenticated limited member, through a credential that names that member, also reads the shared lens catalogue: its live deployment-owned entries, the live sources those entries currently name, their current values and their current `constrained_by` relations.
+  Each admitted row has explicit deployment ownership, no project or author restriction and no content copied from a project, person or session; missing keys establish no ownership.
+  This grants no write of a catalogue row.
+  A relation the member may otherwise read or write can end at an entry or source while that target belongs to the catalogue; its own home, author, other targets and copied content retain their conditions.
+  An entry added by an operator takes the same rule at once, and a lens's single-kind invariant counts kinds its writer cannot read without disclosing them.
+
 - A conversation file's current text follows its newest version, while older versions keep their own protection.
   A file from a writer who may not see the session keeps its writer's own project, or has none, and is answered as one to an unknown session.
   Its slug ends in a part of its own id, because the next free number would count the files that its writer may not see.
@@ -295,6 +301,7 @@ The three share one module, which pins their dependency versions, and one image;
   The two pools divide the one size `DISPATCH_POOL_SIZE_SHARED`, and a process opens both whatever its roles are, so nothing in a `worker` can answer a reader from the owner's pool (`store/README.md`).
   Each transaction asks the database, after its viewer settings, for the name of the request role by the step of its build (`public.dispatch_role_for_build`, `buildStep` in `store/viewer.go`), so that a release which takes a right from `dispatch_app` or puts a policy on another table can have the servers of an earlier step work as the tables' owner while it rolls out; that release raises the step and replaces the function.
   A release that changes a right or a policy of `dispatch_app` on a table which the release before it uses takes the next step number, and brings its text of the function in a migration numbered below the first such change.
+  It takes no new number while every release that can still serve asks by step 1: since migration `20261225163010` the function gives that step the tables' owner while nothing is hidden.
   `dispatch_open` has the rights of `dispatch_app` and no policy hides a row from it. It is no member of `dispatch_app`, whose policies would then reach it: the migration runner gives it the same rights in the transaction of each migration that changes one (`internal/dispatch/store/request_role_rights.go`). The function names it for a server of this release only while the row security switch is off, a reader is set, and nothing is private, being made private or limited; a server of an earlier step gets the owner's role under the same facts, but for the reader.
   The transaction keeps its answer in `dispatch.request_role`, and a step that ran as the owner gives back that role without asking again (`keptRoleSQL`). Nothing else keeps it, so the next transaction on the same connection or live socket asks anew.
   The migration after that one waits for each transaction that began under the old name, for at most 30 seconds, and warns in the log of any that it went past.
@@ -306,6 +313,7 @@ The three share one module, which pins their dependency versions, and one image;
   A request that must read or write past row security uses `store.AsOwner`, `store.AsOwnerIn` or `store.QueueAsOwner` under an `OwnerRule` its route declares (`OwnerRules`), and any undeclared rule is refused at run time; the run of the API package's tests fails where a request of it was refused one.
   A command-bar plan is judged by what its run's own credential sees, also where the person who reviews it sees more.
   Raw ancestor traversal is owner-only; the request-readable inheritance function returns derived values for currently readable subjects and withholds inaccessible source identities.
+  It names a strategic priority only where the policy on `priority_nodes` shows it.
   A request's own climb ends at a parent it cannot see, so each read that resolves a priority takes the value from above that parent through that function, in the terms of `refs.IssuePriorityReadTerms` or by a call of its own, and the request pool refuses a statement that calls it on a route that does not declare `OwnerReadsIssueInheritance`.
   Under a policy, an index serves a request only for a leakproof comparison, so a request computes a key before it compares it, and where no such comparison exists it takes the keys of readable rows from an owner-run function (the store's README, "A policy also changes which index a request can search").
   A lateral read of one row by its key keeps its `offset 0` or `limit 1`, because without it PostgreSQL can join the table instead and read all of it.
@@ -313,6 +321,16 @@ The three share one module, which pins their dependency versions, and one image;
   A table whose policy admits `dispatch_app` to no row gives that role no `SELECT`, `INSERT`, `UPDATE` or `DELETE` either, so a request that names it fails instead of reading nothing, and the right is never granted back.
   PostgreSQL applies a partitioned table's policy only to a statement that names that table, so each partition carries the same policy and revoke from the transaction that makes it.
   Every view in schema `public` sets `security_invoker = on`, and every owner-run function pins `search_path = pg_catalog, public, pg_temp` and revokes `EXECUTE` from `PUBLIC`.
+  A graph-view presence wrapper runs as its caller and invokes the private presence helper only as the request role; other database readers receive no existence fact.
+
+- A stored row about a GitHub repository, such as a deploy, a run, a merge-queue record or a pull request, belongs to no project of its own.
+  Its reader must see every project whose issues claim a pull request that the row is about.
+  A pull request is claimed by each issue that links it and by each existing issue that its own words name, whichever issue attribution chose.
+  Where no own word names an issue, or those words are not read yet, the reader must also be a full member to whom the repository is not closed.
+  A repository is closed to a reader when a project that they cannot see names it and no project that they see holds it as its default repository, a source or an issue's repository.
+  The closed repositories come from the live links, read as the owner once for each statement, so a changed link needs no rewrite of the rows.
+  Each row stores its target projects and two flags of the rule; a null flag means that the row is not filled, and full members alone read it.
+  A viewer given as SQL expressions brings its own two repository lists, and the renderer refuses one without them: the functions that read the transaction's settings answer an empty list there, which would admit a hidden row.
 
 - For a role under row security PostgreSQL leaves the key out of the detail of a unique violation and shows no statistics in `pg_stats`.
   So a write that has to name a taken key reads it in its own statement, and the server reads statistics as the tables' owner.
@@ -348,8 +366,10 @@ The three share one module, which pins their dependency versions, and one image;
   Both rankings read one table, `search_items`, and differ in one statement, so a move copies no data; what follows the candidate read does not know which ranking ran.
 
 - `issue_last_event`, each issue's newest event id, is written by the statement triggers on `events`, the event append's upsert and the release pass `issue-last-event-fill` alone (`internal/dispatch/store/README.md`); `changed_after=` reads it, and no column of `issues` carries it, so the append's update of `issues` stays heap-only.
+  The triggers' functions run as the tables' owner, since a writer may not see an issue's newest event and an id kept as the writer would be too low.
   The upsert is part of the append's statement and so runs in that statement's role: `lockEventOwner` refuses a request's append on an issue its writer may not see, and an event the server derives there is appended whole as the owner, under the rule that names it (`OwnerDerivesIssueEvents`, `OwnerRepairsIssueTree`).
   `issue_folds`, each issue's key and title folded as the Board's `q=` matches them, and `issues_never_appended`, the issues at `last_seq` 0, are written by `ENABLE ALWAYS` row triggers on `issues` alone, in the writing transaction, and each is filled by its migration in one transaction with its triggers; the append, which writes `last_seq` from one value above 0 to another, runs neither trigger's function.
+  Their functions run as the owner too, so that no policy withholds from the writer a row that these tables have to keep.
 
 - An issue's key is its project's key, a hyphen and its number: the create path makes it at the insert from the project's key and its `next_number`, and no server write changes an existing issue's `key` or `project_key`; a project's key holds no hyphen (`contracts.ProjectKeyPattern`).
   The trigger `issues_key_has_project_prefix` guards it in the database: an update of either column of `issues` that leaves a key outside its project's key fails with `check_violation`, whatever the statement's form.

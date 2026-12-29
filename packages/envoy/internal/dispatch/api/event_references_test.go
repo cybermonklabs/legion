@@ -63,7 +63,7 @@ func TestEventReferencesUseTheSameProjectionOnListsReplayAndLive(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(t.Context())
-	changes, err := refs.CountedChanges(t.Context(), tx, []refs.Target{{Kind: "issue", ID: hidden}, {Kind: "issue", ID: issue}, {Kind: "ask", ID: ask.ID}})
+	changes, err := refs.CountedChanges(t.Context(), tx, store.OwnerWritesTextReferences, []refs.Target{{Kind: "issue", ID: hidden}, {Kind: "issue", ID: issue}, {Kind: "ask", ID: ask.ID}})
 	if err != nil {
 		t.Fatal(err)
 	}

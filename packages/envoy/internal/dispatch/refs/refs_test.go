@@ -652,7 +652,7 @@ func TestCountedChangesNamesCitedDocumentsWithinTheCap(t *testing.T) {
 		t.Fatalf("create agent artifact: %v", err)
 	}
 
-	changes, err := CountedChanges(ctx, tx, []Target{
+	changes, err := CountedChanges(ctx, tx, store.OwnerWritesTextReferences, []Target{
 		{Kind: "artifact", ID: runbookKey},
 		{Kind: "issue", ID: "CORE-1"},
 		{Kind: "artifact", ID: specKey},
@@ -683,7 +683,7 @@ func TestCountedChangesNamesCitedDocumentsWithinTheCap(t *testing.T) {
 		documents = append(documents, Target{Kind: "artifact", ID: key})
 	}
 	for _, count := range []int{25, CountedChangeLimit} {
-		named, err := CountedChanges(ctx, tx, documents[:count])
+		named, err := CountedChanges(ctx, tx, store.OwnerWritesTextReferences, documents[:count])
 		if err != nil {
 			t.Fatalf("resolve %d documents: %v", count, err)
 		}
@@ -691,7 +691,7 @@ func TestCountedChangesNamesCitedDocumentsWithinTheCap(t *testing.T) {
 			t.Fatalf("%d documents named %d (truncated kinds %v), want every one", count, len(named.Targets), named.TruncatedKinds)
 		}
 	}
-	pastCap, err := CountedChanges(ctx, tx, append(documents[:CountedChangeLimit+1:CountedChangeLimit+1],
+	pastCap, err := CountedChanges(ctx, tx, store.OwnerWritesTextReferences, append(documents[:CountedChangeLimit+1:CountedChangeLimit+1],
 		Target{Kind: "issue", ID: "CORE-1"}, Target{Kind: "block", ID: specKey + "#ship_it"}))
 	if err != nil {
 		t.Fatalf("resolve targets past the cap: %v", err)
@@ -757,7 +757,7 @@ func TestCountedChangesNameTheIssueOfAChangedContentTarget(t *testing.T) {
 		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			changes, err := CountedChanges(ctx, tx, []Target{test.target})
+			changes, err := CountedChanges(ctx, tx, store.OwnerWritesTextReferences, []Target{test.target})
 			if err != nil {
 				t.Fatalf("name what a change of %s %s moved: %v", test.target.Kind, test.target.ID, err)
 			}
@@ -796,7 +796,7 @@ func TestCountedChangesNameTheIssueOfAChangedContentTarget(t *testing.T) {
 		if len(targets) != CountedChangeLimit+1 {
 			t.Fatalf("wrote %d comments; want one on each of %d issues", len(targets), CountedChangeLimit+1)
 		}
-		changes, err := CountedChanges(ctx, tx, targets)
+		changes, err := CountedChanges(ctx, tx, store.OwnerWritesTextReferences, targets)
 		if err != nil {
 			t.Fatalf("name what a change of %d comments moved: %v", len(targets), err)
 		}
@@ -877,7 +877,7 @@ func TestCountedChangesRecordsADocumentAsksPlacement(t *testing.T) {
 		values ($1::uuid, $2::uuid, '{"kind":"user","id":"alice"}', 'Public?')`, ask, document); err != nil {
 		t.Fatal(err)
 	}
-	changes, err := CountedChanges(ctx, tx, []Target{{Kind: "ask", ID: ask}})
+	changes, err := CountedChanges(ctx, tx, store.OwnerWritesTextReferences, []Target{{Kind: "ask", ID: ask}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -917,7 +917,7 @@ func TestCountedChangesOfUnfilledRowsNameTheProjectThatTheirKeysWould(t *testing
 		{Kind: "artifact", ID: specKey}, {Kind: "block", ID: specKey + "#b1"}, {Kind: "artifact", ID: runbookKey},
 		{Kind: "artifact", ID: fileKey}, {Kind: "ask", ID: onIssue}, {Kind: "ask", ID: onDocument},
 	}
-	filled, err := CountedChanges(ctx, tx, targets)
+	filled, err := CountedChanges(ctx, tx, store.OwnerWritesTextReferences, targets)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -931,7 +931,7 @@ func TestCountedChangesOfUnfilledRowsNameTheProjectThatTheirKeysWould(t *testing
 			t.Fatalf("%s: %v", statement, err)
 		}
 	}
-	unfilled, err := CountedChanges(ctx, tx, targets)
+	unfilled, err := CountedChanges(ctx, tx, store.OwnerWritesTextReferences, targets)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1036,7 +1036,7 @@ func TestPastTheCapOnlyWhatEveryWriterSeesIsCounted(t *testing.T) {
 				targets = append(targets, Target{Kind: "issue", ID: "OPEN-" + strconv.Itoa(number+1)})
 			}
 			for index, writers := range test.writers {
-				changes, err := CountedChanges(WithWriters(ctx, writers), tx, targets)
+				changes, err := CountedChanges(WithWriters(ctx, writers), tx, store.OwnerWritesTextReferences, targets)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -1071,7 +1071,7 @@ func TestCountedChangesRecordsTheProjectOfADocumentsAsk(t *testing.T) {
 		values ($1::uuid, $2::uuid, '{"kind":"user","id":"alice"}', 'Public?')`, ask, document); err != nil {
 		t.Fatal(err)
 	}
-	changes, err := CountedChanges(ctx, tx, []Target{{Kind: "ask", ID: ask}})
+	changes, err := CountedChanges(ctx, tx, store.OwnerWritesTextReferences, []Target{{Kind: "ask", ID: ask}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1118,7 +1118,7 @@ func TestCountedChangesRecordsTheProjectOfARowWithoutKeys(t *testing.T) {
 		+ (select count(*) from artifacts where coalesce(subject_project, '') = '')`).Scan(&keyless); err != nil || keyless != 4 {
 		t.Fatalf("the stored key alone gives %d of the 4 targets an empty project (%v), so this test proves nothing", keyless, err)
 	}
-	changes, err := CountedChanges(ctx, tx, []Target{
+	changes, err := CountedChanges(ctx, tx, store.OwnerWritesTextReferences, []Target{
 		{Kind: "ask", ID: onIssue}, {Kind: "ask", ID: onDocument}, {Kind: "artifact", ID: specKey}, {Kind: "artifact", ID: runbookKey},
 	})
 	if err != nil {

@@ -18,10 +18,6 @@ import (
 // closedByAnotherIssue names the relations whose class declares no request and on which requests still hold rights, by
 // the issue that takes the rights away.
 var closedByAnotherIssue = map[string][]string{
-	"INFRA-10020": {
-		"merge_bot_judgements", "merge_bot_outcome_claims", "merge_bot_staging_claims", "merge_bot_tree_claims",
-		"merge_window_passes", "pull_request_texts",
-	},
 	"INFRA-10022": {
 		"check_run_post_attempts", "check_run_verdicts", "ci_event_parked", "ci_receipt_uncovered", "delivery_owed_envelopes",
 		"merge_bot_runner_events", "merge_bot_runner_events_parked", "merge_group_cancel_calls",
@@ -32,6 +28,31 @@ var closedByAnotherIssue = map[string][]string{
 		"merge_window_verdicts", "pull_request_closes", "refs_one_source_seed_cursor",
 	},
 }
+
+// openServerTables gives, for each table of the server's own work that is still open to every request, what a request does
+// there and what it asks first. Without an entry, a table has to be closed.
+var openServerTables = map[string]string{
+	"agent_tokens":                    "a statement names the caller's own tokens, or one token by its hash. INFRA-10019 closes it",
+	"ci_lane_head_holds":              "no request uses it as itself: lanesOf reads it as the owner, and the CI intake writes it",
+	"ci_reconcile_passes":             "GET /ci-reconcile-passes answers counts and no repository, and is closed to outsiders once a project is private",
+	"delivery_rank_issue_revisions":   "a read of an issue takes its count of changes. INFRA-10022 closes it",
+	"delivery_rank_project_revisions": "a read of a project takes its count of changes. INFRA-10022 closes it",
+	"delivery_reconcile_progress":     "no request uses it as itself: a save of the delivery settings empties it as the owner, and the reconcile reads it",
+	"github_read_attempts":            "no request uses it: the server's loops write it and copy it",
+	"github_read_claims":              snippetAuthority,
+	"github_reader_proofs":            snippetAuthority,
+	"github_repository_generations":   snippetAuthority,
+	"github_repository_visibility":    snippetAuthority,
+	"github_snippet_files":            snippetAuthority,
+	"github_snippet_refs":             snippetAuthority,
+	"issue_facts_computed":            "no request uses it: the worker of the Legion facts reads and writes it",
+	"merge_window_dispatch_changes":   "no request uses it as itself: triggers write it as their owner, and the merge window reads it",
+	"new_issue_settings":              "it is one row, the label and the session of new issues. INFRA-10022 closes it",
+	"pull_request_moves_owed":         "no request uses it as itself: a trigger writes it as its owner, and the reconcile reads it",
+	"task_progress_owed":              "no request uses it as itself: triggers write it as their owner, and the worker of task progress reads it",
+}
+
+const snippetAuthority = "the snippet route answers a file's lines only where GitHub has said that the caller may read the repository. INFRA-10022 closes it"
 
 // openRoleRules are the policies that reach dispatch_open, by name or as a member of another role.
 const openRoleRules = withClosedRelations + `, reached as (
@@ -71,8 +92,17 @@ func openRoleFaults(t *testing.T, tx pgx.Tx) []string {
 	named := slices.Concat(slices.Collect(maps.Values(closedByAnotherIssue))...)
 	for _, name := range held {
 		class := RowSecurityClasses[name]
-		if class.Class == RowSecurityServer && !class.Requests && !slices.Contains(named, name) {
+		switch {
+		case class.Class != RowSecurityServer || slices.Contains(named, name):
+		case !class.Requests:
 			faults = append(faults, name+" keeps a right that its class does not declare")
+		case openServerTables[name] == "":
+			faults = append(faults, name+" is open to every request, and openServerTables gives no reason")
+		}
+	}
+	for name := range openServerTables {
+		if !slices.Contains(held, name) || slices.Contains(closed, name) {
+			faults = append(faults, name+" is closed by now, and openServerTables still names it")
 		}
 	}
 	for _, name := range named {
@@ -165,6 +195,10 @@ func TestTheOpenRoleReachesWhatARequestMayAndNoMore(t *testing.T) {
 			[]string{"dpop_proofs keeps a right that its class does not declare"}},
 		{"a table that its issue has closed by now", `revoke all on public.merge_window_verdicts from dispatch_app, dispatch_open`,
 			[]string{"merge_window_verdicts is closed by now, and closedByAnotherIssue still names it"}},
+		{"a queue that a new right opens again", `grant select on public.refs_forms_owed to dispatch_app, dispatch_open`,
+			[]string{"refs_forms_owed is open to every request, and openServerTables gives no reason"}},
+		{"a table with a reason that is closed by now", `revoke all on public.task_progress_owed from dispatch_app, dispatch_open`,
+			[]string{"task_progress_owed is closed by now, and openServerTables still names it"}},
 		{"a right that dispatch_open alone has", `grant select on public.session_tuple_marks to dispatch_open`,
 			[]string{"session_tuple_marks keeps a right that its class does not declare", "the roles differ on session_tuple_marks/SELECT"}},
 		{"one column of a closed table", `grant select (session_id) on public.session_tuple_marks to dispatch_open`,

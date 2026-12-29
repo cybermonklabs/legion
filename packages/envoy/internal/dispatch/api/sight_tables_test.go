@@ -498,7 +498,7 @@ func (world hiddenTableWorld) requestExcuses(t *testing.T) tableExcuses {
 		"pull_request_heads", "refs", "workflow_nodes", "workflow_tuples"} {
 		waiting[table] = "no migration installs the row security that its class declares"
 	}
-	for _, table := range []string{"backlink_marks", "backlink_pending", "delivery_rank_issue_revisions", "delivery_rank_project_revisions", "refs_grammar_owed"} {
+	for _, table := range []string{"backlink_marks", "backlink_pending", "delivery_rank_issue_revisions", "delivery_rank_project_revisions"} {
 		waiting[table] = "it holds the server's own work, and a request keeps its right on it while one still reads or writes it"
 	}
 	withoutRows := map[string]string{}

@@ -96,6 +96,23 @@ func keyFillFixtureOf(fill keyFill, place int) keyFillFixture {
 		fixture.dearest = map[string]string{"actor": `jsonb_build_object('kind', 'session', 'id', 'fill-timing-' || n, 'act', jsonb_build_object('session', 'fill-timing-act-' || n))`}
 		fixture.sources = 2
 		fixture.repairs = 2
+	case "decision_link_signers":
+		const versions = 1000
+		address := `'KEYCASE-1/source-' || n || '#d1'`
+		fixture.row = map[string]string{"kind": `'block'`, "id": address, "supertag": `'decision'`}
+		decided := map[string]string{
+			"seq": `4000000 + n`, "from_kind": `'block'`, "from_id": address, "kind": `'decided_by'`, "to_kind": `'session'`, "to_id": `'fill-decider'`,
+			"who": `'{"kind":"system","id":"fill"}'::jsonb`, "asserted": `true`,
+		}
+		version := map[string]string{
+			"id": keyFillID("decision-version", "n"), "artifact_id": keyFillSource("artifacts", "n"), "number": `2`,
+			"authors": `'[{"kind":"session","id":"fill-decider","project":"SEEDA"}]'::jsonb`,
+		}
+		held := map[string]string{"artifact_id": keyFillSource("artifacts", "n"), "block_id": `'d1'`, "version": `2`, "text": keyFillWords}
+		fixture.beside = []keyFillClone{{relation: "graph_tuples", row: decided}, {relation: "artifact_versions", row: version}, {relation: "document_block_texts", row: held}}
+		later := maps.Clone(version)
+		later["id"], later["artifact_id"], later["number"] = keyFillID("decision-later", "n"), keyFillSource("artifacts", fmt.Sprint(place)), `2 + n`
+		fixture.named = []keyFillClone{{relation: "artifact_versions", rows: versions, row: later}}
 	case "agent_sessions_projects":
 		const silent = 1000
 		placed := fmt.Sprintf(`'fill-placed-%d'`, place)
@@ -147,9 +164,9 @@ func keyFillFixtureOf(fill keyFill, place int) keyFillFixture {
 		fixture.row = map[string]string{"issue": keyFillIssue}
 	case "embedding_issue_sources", "search_coverage_issues":
 		fixture.row = map[string]string{"key": keyFillIssue}
-	case "issues_never_appended":
+	case "issue_folds", "issue_last_event", "issues_never_appended":
 		fixture.row = map[string]string{"key": keyFillIssue}
-		fixture.clear = fmt.Sprintf(`delete from public.issues_never_appended held using generate_series(1, %d) n where held.key = %s`, keyFillDearest, keyFillIssue)
+		fixture.clear = fmt.Sprintf(`delete from public.%s held using generate_series(1, %d) n where held.key = %s`, fill.table, keyFillDearest, keyFillIssue)
 	case "workflow_run_reports":
 		fixture.row = map[string]string{"run_id": keyFillID("workflow_run_reports-run", "n")}
 	case "comment_watermarks":

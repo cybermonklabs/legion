@@ -104,7 +104,9 @@ func seedStampSources(t *testing.T, database *Store) {
 		}
 	}
 	contentExec(t, database, `delete from going_requests where id = $1`, unusedID)
-	contentExec(t, database, `delete from search_coverage_issues where key = 'KEYCASE-2'`)
+	for _, table := range []string{"search_coverage_issues", "issue_folds", "issue_last_event"} {
+		contentExec(t, database, `delete from `+table+` where key = 'KEYCASE-2'`)
+	}
 	// Migrations wrote nodes and facts before any stamp was there.
 	changeRow(t, database, `update graph_nodes set kind = kind where subject_project is null and owner is null;
 		update graph_tuples set kind = kind where project_key is null and owner is null`)

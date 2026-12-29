@@ -347,6 +347,25 @@ func timingSummaryStates(series string) string {
 	where message_id in (select ` + timingSummary + ` from ` + series + `)`
 }
 
+// timingDecisions stores what the step of the signers reads for each decision: its document, the version that holds it, and
+// its link, which another actor signed.
+func timingDecisions(series string) string {
+	const address = `'KEYCASE-1/fill-decided-' || n`
+	return `with documents as (
+		insert into public.artifacts (id, issue_key, project_key, subject_project, ref_key, slug, name, kind, created_by)
+		select md5('fill-decided-' || n)::uuid, 'KEYCASE-1', 'SEEDA', 'SEEDA', ` + address + `, 'fill-decided-' || n, 'fill-decided-' || n || '.md', 'doc',
+			'{"kind":"user","id":"carol"}' from ` + series + `
+	), versions as (
+		insert into public.artifact_versions (artifact_id, number, markdown, authors)
+		select md5('fill-decided-' || n)::uuid, 1, ` + timingWords + `, '[{"kind":"session","id":"fill-decider","project":"SEEDA"}]' from ` + series + `
+	), texts as (
+		insert into public.document_block_texts (artifact_id, block_id, version, text)
+		select md5('fill-decided-' || n)::uuid, 'd1', 1, ` + timingWords + ` from ` + series + `
+	)
+	insert into public.graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+	select 'block', ` + address + ` || '#d1', 'decided_by', 'session', 'fill-decider', now(), '{"kind":"system","id":"fill"}', n from ` + series
+}
+
 func timingDeliveredHeads(series string) string {
 	return `insert into public.delivery_pull_requests (repo, number, title, url, author, issue_key)
 	select 'acme/widgets', (select max(number) from public.pull_request_heads) + n, ` + timingWords + `,
@@ -577,6 +596,13 @@ func keyFillRowsOf(t *testing.T, database *Store, fill keyFill, series string) t
 		return timingRows{
 			identity: `'id', nextval('events_id_seq'), 'seq', (select coalesce(max(seq), 0) from public.events) + n`,
 			payload:  `'actor', jsonb_build_object('kind', 'session', 'id', 'fill-timing-' || n), 'created_at', '2020-01-01'::timestamptz, 'payload', jsonb_build_object('title', 'Key fill measurement', 'body', ` + timingWords + `)`,
+		}
+	case "graph_nodes":
+		return timingRows{
+			identity: `'kind', 'block', 'id', 'KEYCASE-1/fill-decided-' || n || '#d1'`,
+			payload:  `'supertag', 'decision', 'made_by', jsonb_build_object('kind', 'user', 'id', ` + timingWords + `)`,
+			before:   timingDecisions,
+			filled:   `exists (select from public.graph_tuples link where link.from_kind = 'block' and link.from_id = t.id and link.kind = 'decided_by' and link.who ->> 'id' = link.to_id)`,
 		}
 	case "request_keys":
 		return timingRows{identity: `'idempotency_key', 'fill-timing-' || n`, payload: `'path', '/api/v2/messages/' || ` + timingWords}

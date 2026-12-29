@@ -536,10 +536,5 @@ func TestTheFunctionsWithATimeBoundFindNothingAfterIt(t *testing.T) {
 }
 
 func TestEventKeyMigrationMatchesItsGenerator(t *testing.T) {
-	up, err := RowSecurityEventKeySQL(RowSecurityClasses)
-	if err != nil {
-		t.Fatal(err)
-	}
-	matchContentMigration(t, "migrations/20261227102204_event_keys.up.sql", up)
-	matchContentMigration(t, "migrations/20261227102204_event_keys.down.sql", RowSecurityEventKeyDownSQL())
+	matchContentReaders(t, "20261227102204_event_keys", RowSecurityEventKeySQL, RowSecurityEventKeyDownSQL())
 }

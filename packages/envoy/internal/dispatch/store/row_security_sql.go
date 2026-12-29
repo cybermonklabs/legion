@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
 	"slices"
@@ -32,7 +33,11 @@ type RowSecurityViewer struct {
 	// FewRows is set for a statement that finds its rows by their ids. It compares each with the list itself, since what
 	// PostgreSQL would make of the list to compare many rows would serve that one call.
 	FewRows bool
-	// Anonymous excludes caller-owned search history without requiring owner-run helper privileges.
+	// ClosedRepositories and HiddenNamedRepositories yield, as text[], the repositories that the source rule closes to
+	// this viewer and those that a project hidden from it names. A table that takes the source rule needs both.
+	ClosedRepositories, HiddenNamedRepositories string
+	// Anonymous excludes caller-owned search history, and each row that needs a repository list, without requiring
+	// owner-run helper privileges.
 	Anonymous bool
 }
 
@@ -81,7 +86,7 @@ func RowSecurityColumns(classes RowSecurityList, name string) []RowSecurityColum
 		if name == table.PartiesColumn() || name == "target_project_keys" || name == "target_parties" {
 			kind = "text[]"
 		}
-		if name == "target_owner_required" {
+		if name == "target_owner_required" || name == "source_rule_required" || name == "words_unread" {
 			kind = "boolean"
 		}
 		result[i] = RowSecurityColumn{Name: name, Type: kind}
@@ -95,7 +100,7 @@ func RowSecurityPredicate(classes RowSecurityList, name, alias string, viewer Ro
 	if !found {
 		return "", fmt.Errorf("row security: unknown table %q", name)
 	}
-	if table.TargetOnly {
+	if table.TargetOnly && !table.sourceRuled() {
 		return "", fmt.Errorf("row security: %s has no installed home protection", name)
 	}
 	if len(table.CustomKeyColumns) != 0 && name != "search_records" && name != "search_opened_hits" {
@@ -119,6 +124,15 @@ func RowSecurityPredicate(classes RowSecurityList, name, alias string, viewer Ro
 		}
 		return pgx.Identifier{alias, name}.Sanitize()
 	}
+	if table.Class == RowSecurityBeside {
+		return besidePredicate(name, alias, table.Beside, viewer), nil
+	}
+	if table.SourceRule && !viewer.Anonymous && (viewer.ClosedRepositories == "" || viewer.HiddenNamedRepositories == "") {
+		return "", fmt.Errorf("row security: %s takes the source rule of its repository: supply the viewer's closed and hidden-named repositories", name)
+	}
+	if table.sourceRuled() {
+		return sourceRulePredicate(table, name, column, viewer), nil
+	}
 	key := column(table.KeyColumn())
 	home := viewer.seesProject(key)
 	if classes.HoldsOwner(name) {
@@ -127,10 +141,18 @@ func RowSecurityPredicate(classes RowSecurityList, name, alias string, viewer Ro
 	} else {
 		home += " or (" + key + " is null and (" + viewer.Open + "))"
 	}
-	if !table.HasTargets() {
-		return "(" + home + ")", nil
+	rule := "(" + home + ")"
+	if table.NamedProjects != "" {
+		rule += " and coalesce(" + ofRow(table.NamedProjects, column) + ", '{}') <@ (" + viewer.Projects + ")::text[]"
 	}
-	return "(" + home + ") and " + rowSecurityTargetPredicate(table, column, viewer), nil
+	if !table.HasTargets() {
+		return rule, nil
+	}
+	rule += " and " + rowSecurityTargetPredicate(table, column, viewer)
+	if table.SourceRuleFor != "" {
+		rule += " and " + sourceRulePredicate(table, name, column, viewer)
+	}
+	return rule, nil
 }
 
 // RowSecurityTargetPredicate renders only installed stored-target protection, without home or reader checks.
@@ -155,6 +177,19 @@ func RowSecurityTargetPredicate(classes RowSecurityList, name, alias string, vie
 		return pgx.Identifier{alias, name}.Sanitize()
 	}
 	return rowSecurityTargetPredicate(table, column, viewer), nil
+}
+
+// besidePredicate is whether the reader reads the row that a row of name is about. It asks with the reader's own rights, so
+// the policy of beside.Table decides. A reader who sees every project also reads a row about one that is not stored.
+func besidePredicate(name, alias string, beside RowSecurityParent, viewer RowSecurityViewer) string {
+	// Inside the subquery a bare column would be the other row's.
+	outer := cmp.Or(alias, name)
+	column := func(column string) string { return pgx.Identifier{outer, column}.Sanitize() }
+	everything := "(" + viewer.Open + ") and (select public.dispatch_projects_cover_all((" + viewer.Projects + ")::text[]))"
+	if viewer.AllPublic != "" {
+		everything = viewer.AllPublic + " or " + everything
+	}
+	return "(" + everything + " or exists (select from public." + beside.Table + " p where " + ofRow(beside.On, column) + "))"
 }
 
 func rowSecurityTargetPredicate(table RowSecurityTable, column func(string) string, viewer RowSecurityViewer) string {
@@ -234,8 +269,11 @@ func RowSecuritySourcePredicate(classes RowSecurityList, name, alias string, vie
 // RowSecurityKeyCheck describes the later-release completeness check without installing it.
 func RowSecurityKeyCheck(classes RowSecurityList, name string) (checkName, expression string, ok bool) {
 	table, found := classes[name]
-	if !found || !table.Keyed() || table.TargetOnly || len(table.CustomKeyColumns) != 0 {
+	if !found || !table.Keyed() || table.TargetOnly && !table.sourceRuled() || len(table.CustomKeyColumns) != 0 {
 		return "", "", false
+	}
+	if table.sourceRuled() {
+		return name + "_row_security_key_check", sourceRuleKeyCheck(table), true
 	}
 	key := pgx.Identifier{table.KeyColumn()}.Sanitize()
 	expression = key + " is not null and " + key + " <> ''"
@@ -252,6 +290,12 @@ func RowSecurityKeyCheck(classes RowSecurityList, name string) (checkName, expre
 		if table.EachTarget {
 			expression += " and array_position(" + target + ", null) is null and not ('' = any(" + target + "))"
 		}
+	}
+	if known := liveRowSecuritySourcesKnown(name, table, ""); known != "" {
+		expression = "(" + expression + ") and " + known
+	}
+	if table.SourceRuleFor != "" {
+		expression = "(" + expression + ") and not (" + classes.lacksSourceRule(name, bareColumn) + ")"
 	}
 	return name + "_row_security_key_check", expression, true
 }
@@ -360,7 +404,7 @@ func readerColumnGrantsSQL(grants string) string {
 
 func rowSecurityPolicySQL(classes RowSecurityList, name string) (string, error) {
 	table := classes[name]
-	if table.TargetOnly {
+	if table.TargetOnly && !table.sourceRuled() {
 		return "", nil
 	}
 	relation := pgx.Identifier{"public", name}.Sanitize()
@@ -427,6 +471,7 @@ var contentWriterColumns = map[string][]RowSecurityColumn{
 type RowSecurityMigration struct {
 	Name string
 	Up   string
+	Down string
 }
 
 // contentStampedLater are the tables whose stamp needs what a later migration makes, and which that migration stamps.
@@ -468,7 +513,8 @@ func RowSecurityContentMigrations() ([]RowSecurityMigration, error) {
 	if err != nil {
 		return nil, err
 	}
-	goingLocks, err := rowSecurityGoingLocksSQL(classes)
+	// This stage has the same text on every branch. The joined stage installs the guarded form.
+	goingLocks, err := rowSecurityGoingLocks(classes, false)
 	if err != nil {
 		return nil, err
 	}

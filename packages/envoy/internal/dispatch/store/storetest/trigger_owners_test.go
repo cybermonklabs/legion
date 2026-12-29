@@ -11,22 +11,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-const ownerWithTheKeptCounts = "migration 20261225210000_kept_count_request_reader makes it run as its owner and has every stored count made anew once, " +
-	"and no project can be private before that"
-
 // callersTriggers holds the reason of each trigger function that touches a table with row security
 // and yet runs with the rights of the request whose write fires it.
 var callersTriggers = map[string]string{
 	"asks_normalize_approved_carries_version": "it copies a value of a review into the saved question, which names the document itself: " +
 		"as its owner it could show the writer a value of a hidden document. This build writes the value with the question, " +
 		"so the trigger reads a review only for a row of an earlier build, which writes as the tables' owner",
-	"backlink_mark_ask_block_refs":     ownerWithTheKeptCounts,
-	"backlink_mark_ask_blocks":         ownerWithTheKeptCounts,
-	"backlink_mark_block_refs":         ownerWithTheKeptCounts,
-	"backlink_mark_comment_block_refs": ownerWithTheKeptCounts,
-	"backlink_mark_graph_tuples":       ownerWithTheKeptCounts,
-	"backlink_mark_message_block_refs": ownerWithTheKeptCounts,
-	"backlink_mark_refs":               ownerWithTheKeptCounts,
 	"role_holders_mirror": "it reads no other row, and writes the saved row's holder into a table that has the same policy; " +
 		"a write of this build turns it off and fills both tables itself",
 }
@@ -49,9 +39,17 @@ func callersTriggerFaults(found map[string][]string) []string {
 	return faults
 }
 
-func callersTriggersOf(t *testing.T, tx pgx.Tx) map[string][]string {
+const (
+	policedTables     = `select relname::text from pg_class where relnamespace = 'public'::regnamespace and relrowsecurity`
+	withheldFunctions = `select proname::text from pg_proc where pronamespace = 'public'::regnamespace
+		and prorettype <> 'trigger'::regtype and not has_function_privilege($1::name, oid, 'EXECUTE')`
+)
+
+// callersTriggersOf gives, for each trigger function that a request's write fires with the caller's
+// rights, the names of the query sought that it reaches (namedWithCallersRights).
+func callersTriggersOf(t *testing.T, tx pgx.Tx, sought string) map[string][]string {
 	t.Helper()
-	var functions, policed []string
+	var functions, names []string
 	if err := tx.QueryRow(t.Context(), `select
 		array(select distinct p.proname::text from pg_trigger t join pg_proc p on p.oid = t.tgfoid
 			where p.pronamespace = 'public'::regnamespace and not p.prosecdef and not t.tgisinternal
@@ -59,9 +57,9 @@ func callersTriggersOf(t *testing.T, tx pgx.Tx) map[string][]string {
 					or t.tgtype & 8 <> 0 and has_table_privilege($1::name, t.tgrelid, 'DELETE')
 					or t.tgtype & 16 <> 0 and has_any_column_privilege($1::name, t.tgrelid, 'UPDATE')
 					or t.tgtype & 32 <> 0 and has_table_privilege($1::name, t.tgrelid, 'TRUNCATE'))),
-		array(select relname::text from pg_class where relnamespace = 'public'::regnamespace and relrowsecurity)`,
-		store.RequestRole).Scan(&functions, &policed); err != nil {
-		t.Fatalf("read the trigger functions and the tables with row security: %v", err)
+		array(`+sought+`)`,
+		store.RequestRole).Scan(&functions, &names); err != nil {
+		t.Fatalf("read the trigger functions and the names they are searched for: %v", err)
 	}
 	bodies, err := readBodies(t.Context(), tx)
 	if err != nil {
@@ -69,16 +67,16 @@ func callersTriggersOf(t *testing.T, tx pgx.Tx) map[string][]string {
 	}
 	found := map[string][]string{}
 	for _, function := range functions {
-		if tables := tablesWithCallersRights(bodies, policed, function); len(tables) > 0 {
-			found[function] = tables
+		if reached := namedWithCallersRights(bodies, names, function); len(reached) > 0 {
+			found[function] = reached
 		}
 	}
 	return found
 }
 
-// tablesWithCallersRights gives the tables of policed that function names, or that a function or a
+// namedWithCallersRights gives the names of sought that function names, or that a function or a
 // view below it names. It stops at a function that runs as its owner, which no policy judges.
-func tablesWithCallersRights(bodies map[string]catalogBody, policed []string, function string) []string {
+func namedWithCallersRights(bodies map[string]catalogBody, sought []string, function string) []string {
 	seen, reached := map[string]bool{function: true}, map[string]bool{}
 	for pending := []string{function}; len(pending) > 0; pending = pending[1:] {
 		body := bodies[pending[0]]
@@ -87,7 +85,7 @@ func tablesWithCallersRights(bodies map[string]catalogBody, policed []string, fu
 			names = bodyWord.FindAllString(body.Text, -1)
 		}
 		for _, name := range names {
-			if slices.Contains(policed, name) {
+			if slices.Contains(sought, name) {
 				reached[name] = true
 			}
 			if below, known := bodies[name]; known && !below.OwnerRun && !seen[name] {
@@ -110,7 +108,7 @@ func TestATriggerThatTouchesATableWithRowSecurityRunsAsItsOwner(t *testing.T) {
 	}
 	defer func() { _ = tx.Rollback(t.Context()) }()
 
-	for _, fault := range callersTriggerFaults(callersTriggersOf(t, tx)) {
+	for _, fault := range callersTriggerFaults(callersTriggersOf(t, tx, policedTables)) {
 		t.Error(fault)
 	}
 
@@ -120,7 +118,7 @@ func TestATriggerThatTouchesATableWithRowSecurityRunsAsItsOwner(t *testing.T) {
 		create trigger probe_derives after insert on issues for each row execute function probe_derives()`); err != nil {
 		t.Fatal(err)
 	}
-	found := callersTriggersOf(t, tx)
+	found := callersTriggersOf(t, tx, policedTables)
 	if got := found["probe_derives"]; !slices.Equal(got, []string{"comments"}) {
 		t.Errorf("a new trigger that reads comments through a function is found with %q, want comments", got)
 	}
@@ -129,11 +127,35 @@ func TestATriggerThatTouchesATableWithRowSecurityRunsAsItsOwner(t *testing.T) {
 	if _, err := tx.Exec(t.Context(), `alter function probe_derives() security definer; alter function role_holders_mirror() security definer`); err != nil {
 		t.Fatal(err)
 	}
-	found = callersTriggersOf(t, tx)
+	found = callersTriggersOf(t, tx, policedTables)
 	if got := found["probe_derives"]; got != nil {
 		t.Errorf("the same trigger as its owner is found with %q, want nothing", got)
 	}
 	requireCallersTriggerFault(t, found, "role_holders_mirror")
+}
+
+// TestATriggerThatARequestFiresCallsNoFunctionWithheldFromIt: such a call ends the request's write
+// with an error, although the request may write the table.
+func TestATriggerThatARequestFiresCallsNoFunctionWithheldFromIt(t *testing.T) {
+	t.Parallel()
+	tx, err := Open(t).Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(t.Context()) }()
+
+	found := callersTriggersOf(t, tx, withheldFunctions)
+	for _, function := range slices.Sorted(maps.Keys(found)) {
+		t.Errorf("a request's write fires %s with the caller's rights, and it calls %s, which a request may not run: run it as its owner, as migration 20261228140000_pull_request_follow_up_owners does for others",
+			function, strings.Join(found[function], ", "))
+	}
+
+	if _, err := tx.Exec(t.Context(), `alter function check_states_owe_former_head() security invoker`); err != nil {
+		t.Fatal(err)
+	}
+	if got := callersTriggersOf(t, tx, withheldFunctions)["check_states_owe_former_head"]; !slices.Equal(got, []string{"check_states_owe_pull_request"}) {
+		t.Errorf("a trigger with the caller's rights that calls check_states_owe_pull_request is found with %q", got)
+	}
 }
 
 func requireCallersTriggerFault(t *testing.T, found map[string][]string, function string) {

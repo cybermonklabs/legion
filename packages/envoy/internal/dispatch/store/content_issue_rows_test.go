@@ -202,7 +202,7 @@ func TestOrphanTaskRulesStayUnplacedAndCannotVouchForAnIssue(t *testing.T) {
 	}
 }
 
-func TestIssueLinksRequireBothEndpointsAndReplaceTheirTargetProtection(t *testing.T) {
+func TestIssueLinksRequireBothEndpointsWhenTargetLinkIsReplaced(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	seedContentProjects(t, database)

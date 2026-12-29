@@ -134,28 +134,40 @@ const queueRecordExcerptsStatement = `
 		       ` + freshnessBelowVersion + ` as unchecked
 	),` + recordRuleWrites
 
-func ExcerptsMoved(ctx context.Context, q store.Queryer, fromID string, version int, held []Target, excerpts map[Target]model.GraphExcerpt) ([]Target, error) {
-	type storedExcerpt struct {
-		version     *int
-		block, text *string
-	}
-	rows, err := q.Query(ctx, excerptsMovedQuery, fromID, version)
-	if err != nil {
-		return nil, fmt.Errorf("read the reference excerpts of %s: %w", fromID, err)
-	}
-	defer rows.Close()
-	stored := make(map[Target]storedExcerpt)
-	unchecked, owedWhole := false, false
-	for rows.Next() {
-		var target Target
-		var row storedExcerpt
-		if err := rows.Scan(&target.Kind, &target.ID, &row.version, &row.block, &row.text, &unchecked, &owedWhole); err != nil {
-			return nil, fmt.Errorf("scan a reference excerpt of %s: %w", fromID, err)
+type storedExcerpt struct {
+	version     *int
+	block, text *string
+}
+
+// storedExcerpts reads as the tables' owner, as HeldTargets does.
+func storedExcerpts(ctx context.Context, q store.Queryer, fromID string, version int) (stored map[Target]storedExcerpt, unchecked, owedWhole bool, err error) {
+	stored = make(map[Target]storedExcerpt)
+	err = store.AsOwnerIn(ctx, q, store.OwnerWritesTextReferences, func(q store.Queryer) error {
+		rows, err := q.Query(ctx, excerptsMovedQuery, fromID, version)
+		if err != nil {
+			return err
 		}
-		stored[target] = row
+		defer rows.Close()
+		for rows.Next() {
+			var target Target
+			var row storedExcerpt
+			if err := rows.Scan(&target.Kind, &target.ID, &row.version, &row.block, &row.text, &unchecked, &owedWhole); err != nil {
+				return err
+			}
+			stored[target] = row
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		return nil, false, false, fmt.Errorf("read the reference excerpts of %s: %w", fromID, err)
 	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read the reference excerpts of %s: %w", fromID, err)
+	return stored, unchecked, owedWhole, nil
+}
+
+func ExcerptsMoved(ctx context.Context, q store.Queryer, fromID string, version int, held []Target, excerpts map[Target]model.GraphExcerpt) ([]Target, error) {
+	stored, unchecked, owedWhole, err := storedExcerpts(ctx, q, fromID, version)
+	if err != nil {
+		return nil, err
 	}
 	servedFrom := func(row storedExcerpt) (model.GraphExcerpt, bool) {
 		if row.version == nil || row.text == nil {

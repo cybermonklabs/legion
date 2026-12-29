@@ -427,12 +427,17 @@ func (w *KeptCounts) count(ctx context.Context, tx pgx.Tx, asks []string) error 
 		if err != nil {
 			return err
 		}
+		var restricted bool
+		if err := tx.QueryRow(ctx, keptSourceRestrictedSQL, ask).Scan(&restricted); err != nil {
+			return fmt.Errorf("read source restrictions of ask %s: %w", ask, err)
+		}
 		if _, err := tx.Exec(ctx, `
-			insert into backlink_counts (target_kind, target_id, definition, storage, count, keys, deltas, counted_at)
-			values ('ask', $1, $2, $3, $4, $5, $6, now())
+			insert into backlink_counts (target_kind, target_id, definition, storage, count, keys, deltas, counted_at, source_restricted)
+			values ('ask', $1, $2, $3, $4, $5, $6, now(), $7)
 			on conflict (target_kind, target_id) do update set definition = excluded.definition, storage = excluded.storage,
-				count = excluded.count, keys = excluded.keys, deltas = excluded.deltas, counted_at = excluded.counted_at`,
-			ask, definition, storage, count, keys, deltas); err != nil {
+				count = excluded.count, keys = excluded.keys, deltas = excluded.deltas, counted_at = excluded.counted_at,
+				source_restricted = excluded.source_restricted`,
+			ask, definition, storage, count, keys, deltas, restricted); err != nil {
 			return fmt.Errorf("store the kept backlink count of ask %s: %w", ask, err)
 		}
 	}
@@ -579,6 +584,8 @@ func keptPendingReach(taken string) string {
 		block := kind.BlockKind()
 		linked = append(linked,
 			`select r.to_kind, r.to_id from pending_node n join `+tables.refs+` r on n.kind = '`+block+`' and r.from_node = n.id`,
+			`select r.to_kind, r.to_id from pending_node n join `+tables.refs+` r on n.kind = '`+string(kind)+`'
+				and r.`+tables.item+` = `+store.CastableUUID("n.id"),
 			`select r.to_kind, r.to_id from pending_item i join `+tables.refs+` r on i.kind = '`+block+`_row'
 				and r.`+tables.item+` = i.item::uuid and r.block_id = i.block`,
 		)
