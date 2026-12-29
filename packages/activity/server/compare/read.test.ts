@@ -482,6 +482,313 @@ describe("readComparison", () => {
     expect(find(answer, "proofs_per_dollar").verdict).toBe("too_small_to_tell");
   });
 
+  for (const [form, changeAt] of [
+    ["before_after", beforeAfter.changeAt],
+    ["two_selections", null],
+  ] as const) {
+    test(`equal proofs per dollar in each period give zero spread with large decimal costs (${form})`, async () => {
+      const periods = [
+        [9, 3_600_000_000.000144],
+        [10, 4_000_000_000.00016],
+        [10, 4_000_000_000.00016],
+        [11, 4_400_000_000.000176],
+      ] as const;
+      const answer = await readComparison(
+        async (_ref, from, to) => {
+          const compared = from >= beforeAfter.compared.from;
+          const start = compared ? beforeAfter.compared.from : beforeAfter.baseline.from;
+          const inputs =
+            to - from === 4 * hour
+              ? ([40, 16_000_000_000.00064] as const)
+              : periods[(from - start) / hour];
+          if (inputs === undefined)
+            throw new Error(`Unexpected comparison window ${from} to ${to}`);
+          const [proofs, usd] = inputs;
+          return item(from, to, {
+            delivered: { proofs: compared ? 2 * proofs : proofs, reason: null },
+            cost: {
+              usd,
+              usd_unknown: null,
+              ...(to - from === 4 * hour ? { usd_decimal: "16000000000.00064" } : {}),
+            },
+          });
+        },
+        { ...beforeAfter, changeAt }
+      );
+      const rate = find(answer, "proofs_per_dollar");
+      expect(answer.form).toBe(form);
+      expect(rate).toMatchObject({
+        difference: null,
+        spread: 0,
+        spread_reason: null,
+        verdict: "not_verifiable",
+      });
+      expect(rate.reason).toContain("exact model cost");
+    });
+
+    for (const [mode, wholeExact, periodExact] of [
+      ["exact costs", true, true],
+      ["numeric periods", true, false],
+      ["numeric whole windows", false, true],
+    ] as const) {
+      test(`costs beyond the numeric range with ${mode} (${form})`, async () => {
+        const periods = [
+          [6, "3798231814.492868"],
+          [18, "11394695443.478604"],
+          [24, "15192927257.971472"],
+          [6, "3798231814.492868"],
+        ] as const;
+        const answer = await readComparison(
+          async (_ref, from, to) => {
+            const compared = from >= beforeAfter.compared.from;
+            const start = compared ? beforeAfter.compared.from : beforeAfter.baseline.from;
+            const whole = to - from === 4 * hour;
+            const exact = whole ? wholeExact : periodExact;
+            const inputs = whole
+              ? ([54, "34184086330.435812"] as const)
+              : periods[(from - start) / hour];
+            if (!inputs) throw new Error(`Unexpected comparison window ${from} to ${to}`);
+            const [proofs, amount] = inputs;
+            return item(from, to, {
+              delivered: { proofs: compared ? 2 * proofs : proofs, reason: null },
+              cost: {
+                usd: Number(amount),
+                usd_unknown: null,
+                ...(exact ? { usd_decimal: amount } : {}),
+              },
+            });
+          },
+          { ...beforeAfter, changeAt }
+        );
+        const rate = find(answer, "proofs_per_dollar");
+        expect(answer.form).toBe(form);
+        expect(typeof answer.selections[0].usd).toBe("number");
+        expect(rate.verdict).toBe("not_verifiable");
+        expect(rate.baseline).toBeNull();
+        expect(rate.baseline_reason).toContain("exact model cost");
+        expect(rate.spread).toBeNull();
+        expect(rate.spread_reason).toContain("exact model cost");
+      });
+    }
+
+    test(`proof rates use the same rounded USD amount shown for each period (${form})`, async () => {
+      const costs = [1.0000004, 0.9999996, 1, 1];
+      const answer = await readComparison(
+        async (_ref, from, to) => {
+          const compared = from >= beforeAfter.compared.from;
+          const whole = to - from === 4 * hour;
+          const usd = whole ? 4 : costs[((from - t0) / hour) % 4];
+          if (usd === undefined) throw new Error(`Unexpected comparison window ${from} to ${to}`);
+          return item(from, to, {
+            delivered: { proofs: (compared ? 20 : 10) * (whole ? 4 : 1), reason: null },
+            cost: { usd, usd_unknown: null },
+          });
+        },
+        { ...beforeAfter, changeAt }
+      );
+      for (const selection of answer.selections) {
+        expect(selection.usd).toBe(4);
+        expect(selection.periods.map((period) => period.usd)).toEqual([1, 1, 1, 1]);
+      }
+      const rate = find(answer, "proofs_per_dollar");
+      expect(rate).toMatchObject({
+        baseline: 10,
+        compared: 20,
+        spread: 0,
+        verdict: "not_verifiable",
+      });
+      expect(rate.reason).toContain("The spread is 0");
+    });
+
+    for (const [first, second] of [
+      ["8589934592.000001", "8589934592.000002"],
+      ["10000000000.000001", "10000000000.000002"],
+    ] as const) {
+      test(`adjacent costs ${first} and ${second} give the precision reason (${form})`, async () => {
+        const answer = await readComparison(
+          async (_ref, from, to) => {
+            const compared = from >= beforeAfter.compared.from;
+            const whole = to - from === 4 * hour;
+            const usd_decimal = from === t0 ? first : second;
+            return item(from, to, {
+              delivered: { proofs: (compared ? 20 : 10) * (whole ? 4 : 1), reason: null },
+              cost: { usd: Number(usd_decimal), usd_unknown: null, usd_decimal },
+            });
+          },
+          { ...beforeAfter, changeAt }
+        );
+        for (const selection of answer.selections) {
+          expect(selection.usd).toBe(Number(second));
+          expect(selection.periods.map((period) => period.usd)).toEqual(
+            Array(4).fill(Number(second))
+          );
+        }
+        const rate = find(answer, "proofs_per_dollar");
+        expect(rate).toMatchObject({
+          baseline: null,
+          compared: null,
+          spread: null,
+          verdict: "not_verifiable",
+        });
+        for (const reason of [
+          rate.reason,
+          rate.baseline_reason,
+          rate.compared_reason,
+          rate.spread_reason,
+        ]) {
+          expect(reason).toContain("8,589,934,592 USD");
+        }
+      });
+    }
+  }
+
+  test("a finite negative cost gives a signed proof rate", async () => {
+    for (const cost of [
+      { usd: -1, usd_unknown: null },
+      { usd: -1, usd_unknown: null, usd_decimal: "-1.000000" },
+    ]) {
+      const answer = await readComparison(
+        async (_ref, from, to) => item(from, to, { cost }),
+        beforeAfter
+      );
+      expect(find(answer, "proofs_per_dollar")).toMatchObject({
+        baseline: -20,
+        baseline_reason: null,
+        compared: -20,
+        compared_reason: null,
+        spread: 2,
+        verdict: "too_small_to_tell",
+      });
+    }
+  });
+
+  test("the numeric USD precision limit applies with or without a matching decimal", async () => {
+    for (const [usd, hasRate, usd_decimal] of [
+      [8_589_934_591.999999, true, undefined],
+      [-8_589_934_591.999999, true, "-8589934591.999999"],
+      [8_589_934_592, false, undefined],
+      [8_589_934_592, false, "8589934592"],
+      [-8_589_934_592, false, "-8589934592"],
+    ] as const) {
+      const answer = await readComparison(
+        async (_ref, from, to) => item(from, to, { cost: { usd, usd_unknown: null, usd_decimal } }),
+        beforeAfter
+      );
+      const rate = find(answer, "proofs_per_dollar");
+      expect(rate.baseline !== null).toBe(hasRate);
+      if (!hasRate) {
+        expect(rate.verdict).toBe("not_verifiable");
+        expect(rate.reason).toContain("8,589,934,592 USD");
+      }
+    }
+  });
+
+  test("an invalid exact decimal cost gives a reason instead of using the displayed cost", async () => {
+    for (const usd_decimal of [
+      "invalid",
+      "1e3",
+      "+1",
+      ".5",
+      "1.",
+      " 1",
+      "",
+      "1x",
+      "x1",
+      1,
+      null,
+      "1.0000004",
+    ]) {
+      const answer = await readComparison(
+        async (_ref, from, to) =>
+          item(from, to, {
+            cost: { usd: 1, usd_unknown: null, usd_decimal: usd_decimal as string },
+          }),
+        beforeAfter
+      );
+      const rate = find(answer, "proofs_per_dollar");
+      expect(rate).toMatchObject({ baseline: null, verdict: "not_verifiable" });
+      expect(rate.reason).toContain("invalid exact decimal model cost");
+    }
+  });
+
+  test("invalid decimal syntax takes precedence over the numeric precision limit", async () => {
+    const answer = await readComparison(
+      async (_ref, from, to) =>
+        item(from, to, {
+          cost: { usd: 8_589_934_592, usd_unknown: null, usd_decimal: "8589934592.0000001" },
+        }),
+      beforeAfter
+    );
+    const rate = find(answer, "proofs_per_dollar");
+    expect(rate.verdict).toBe("not_verifiable");
+    expect(rate.reason).toContain("invalid exact decimal model cost");
+  });
+
+  test("conflicting exact costs give a reason and leave the displayed cost numeric", async () => {
+    for (const [usd, usd_decimal] of [
+      [1, "2"],
+      [2, "1"],
+    ] as const) {
+      const answer = await readComparison(
+        async (_ref, from, to) => item(from, to, { cost: { usd, usd_unknown: null, usd_decimal } }),
+        beforeAfter
+      );
+      expect(answer.selections[0].usd).toBe(usd);
+      const rate = find(answer, "proofs_per_dollar");
+      expect(rate).toMatchObject({ baseline: null, verdict: "not_verifiable" });
+      expect(rate.reason).toContain("does not match");
+      expect(rate.reason).toContain("six decimal places");
+    }
+  });
+
+  test("half a micro-dollar rounds away from zero for both signs", async () => {
+    for (const [usd, usd_decimal] of [
+      [0.0000005, "0.000001"],
+      [-4.0000005, "-4.000001"],
+    ] as const) {
+      const answer = await readComparison(
+        async (_ref, from, to) => item(from, to, { cost: { usd, usd_unknown: null, usd_decimal } }),
+        beforeAfter
+      );
+      const displayed = Number(usd_decimal);
+      expect(answer.selections[0].usd).toBe(displayed);
+      expect(find(answer, "proofs_per_dollar").baseline).toBeCloseTo(20 / displayed, 12);
+    }
+  });
+
+  test("a matching short decimal uses the same units as the displayed cost", async () => {
+    const answer = await readComparison(
+      async (_ref, from, to) =>
+        item(from, to, { cost: { usd: 2.5, usd_unknown: null, usd_decimal: "2.5" } }),
+      beforeAfter
+    );
+    expect(answer.selections[0].usd).toBe(2.5);
+    expect(find(answer, "proofs_per_dollar").baseline).toBe(8);
+  });
+
+  test("nullable, non-finite and stale model costs keep their source reasons with decimal text", async () => {
+    const calls = source(t0 + 6 * hour, "the store's model calls are behind");
+    for (const [usd, expected] of [
+      [null, "COST-NOT-IN-STORE"],
+      [Infinity, "finite"],
+      [1, "the store's model calls are behind"],
+    ] as const) {
+      const answer = await readComparison(
+        async (_ref, from, to) =>
+          item(from, to, {
+            cost: { usd, usd_unknown: usd === null ? expected : null, usd_decimal: "2" },
+            sources: sources(usd === 1 ? { calls } : {}),
+          }),
+        beforeAfter
+      );
+      const rate = find(answer, "proofs_per_dollar");
+      expect(rate.verdict).toBe("not_verifiable");
+      const reason = usd === 1 ? rate.compared_reason : rate.baseline_reason;
+      expect(reason).toContain(expected);
+      expect(reason).not.toContain("exact model cost");
+    }
+  });
+
   test("a measure with no hours minimum gives that reason before an unknown agent time, which stays its value's reason", async () => {
     // Case 3 for a time-split measure (framework and API design, "The comparison"): the measure
     // has no smallest agent time open for the form, then a selection's agent time open is

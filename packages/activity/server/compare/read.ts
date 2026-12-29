@@ -1,6 +1,7 @@
 import {
   type Comparison,
   type ComparisonRequest,
+  canonicalCost,
   checkRequest,
   compare,
   type Design,
@@ -100,7 +101,12 @@ export interface ItemNumbers {
     tools_work_unknown: string | null;
   };
   roles: { role: string; parts: ItemParts; parts_unknown: PartReason[] }[];
-  cost: { usd: number | null; usd_unknown: string | null };
+  cost: {
+    usd: number | null;
+    usd_unknown: string | null;
+    /** Optional decimal text of the same amount rounded to six places for display. */
+    usd_decimal?: string;
+  };
   sources: ItemSources;
 }
 
@@ -265,7 +271,8 @@ function joined(reasons: (string | null)[]): string | null {
 
 /**
  * One window of the item answer, read once: its numbers for the measures and its numbers as the
- * answer shows them. Each number stays as read when it is a finite number, else it is null, with
+ * answer shows them. The cost is rounded once for display and comparison. Other numbers stay
+ * as read when they are finite. An unknown number is null with
  * the reason the item route gives (a fixed text when the route gives none, or an empty one, so that
  * no null number goes without a reason), and with the short read of its source: the session records
  * give the agent time open, the parts, the tools and each role's work; the model calls the cost;
@@ -322,6 +329,8 @@ function windowOf(answer: ItemNumbers, from: number, to: number) {
       return left && workUnknown !== null ? null : work.unknown;
     }),
   ]);
+  const usd = routeNumber(cost.usd, cost.usd_unknown, "model cost");
+  const canonical = usd.value === null ? undefined : canonicalCost(usd.value, cost.usd_decimal);
   const measured: WindowNumbers = {
     from,
     to,
@@ -329,7 +338,11 @@ function windowOf(answer: ItemNumbers, from: number, to: number) {
       ...routeNumber(delivered.proofs, delivered.reason, "delivered proofs"),
       short: merges,
     },
-    usd: { ...routeNumber(cost.usd, cost.usd_unknown, "model cost"), short: calls },
+    usd: {
+      ...usd,
+      short: calls,
+      canonical,
+    },
     openMs: {
       ...routeNumber(total.open_ms, total.open_ms_unknown, "agent time"),
       short: sessions,
@@ -349,7 +362,7 @@ function windowOf(answer: ItemNumbers, from: number, to: number) {
     proofs_reason: reasonOf(measured.proofs, "delivered proofs"),
     work_ms: work.value,
     work_ms_reason: reasonOf({ ...work, short: sessions }, "agent work"),
-    usd: measured.usd.value,
+    usd: canonical?.displayed ?? usd.value,
     usd_reason: reasonOf(measured.usd, "model cost"),
     open_ms: measured.openMs.value,
     open_ms_unknown:

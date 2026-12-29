@@ -134,8 +134,8 @@ export interface WindowNumbers {
   to: number;
   /** The delivered proofs, from the merge facts. */
   proofs: SourceNumber;
-  /** The model cost in USD, from the model calls. */
-  usd: SourceNumber;
+  /** The model cost in USD, with the item's canonical amount when the reader computed it. */
+  usd: SourceNumber & { canonical?: CanonicalCost };
   /**
    * The agent time that the sessions were open, in ms, from the session records: the divisor of
    * each part and tool share.
@@ -277,11 +277,9 @@ function exact(x: number): Ratio {
 }
 
 /**
- * A number of the design (the margin, an hours minimum) as the decimal a person writes for it (1,
- * 1.1, 1.25), read from the shortest decimal that gives back the same double. The double itself is
- * not that decimal: 1.2 as a double is a little less than 6/5, so a difference of exactly 1.2 times
- * the spread would read "real"; 1.1 as a double is a little more than 11/10, so exactly 1.1 hours
- * would read as under a minimum of 1.1 hours.
+ * A cost, margin or hours minimum as the shortest decimal that gives back the same double.
+ * Treating 1.2 as the exact value of its double would make a difference of exactly 1.2 times the
+ * spread read "real". Treating 1.1 that way would make exactly 1.1 hours read as under its minimum.
  */
 function decimal(x: number): Ratio {
   const parts = /^(\d+)(?:\.(\d+))?(?:e([+-]\d+))?$/.exec(String(x));
@@ -311,12 +309,67 @@ const said = (v: Value) => (v.value === null ? v.reasons.join(" ") : null);
 /**
  * The number `what` as a measure's input: unknown, with each of its reasons (`reasonsOf`), when the route
  * gives it as null, when it is not finite, or when its source was read short (case 4); else its
- * exact value, by `exactly`.
+ * exact value.
  */
-function operand(n: SourceNumber, what: string, exactly: (x: number) => Ratio = exact): Value {
+function operand(n: SourceNumber, what: string): Value {
   const reasons = reasonsOf(n, what);
   if (reasons.length > 0 || n.value === null) return { value: null, reasons };
-  return { value: exactly(n.value), reasons: null };
+  return { value: exact(n.value), reasons: null };
+}
+
+type CanonicalCost = { displayed: number } & (
+  | { micros: bigint; reason: null }
+  | { micros: null; reason: string }
+);
+
+const microDollars = 1_000_000n;
+const numericCostLimit = 2n ** 33n * microDollars;
+
+/** Round the item's cost to six decimal places, half away from zero, for display and comparison. */
+export function canonicalCost(usd: number, claimed?: string): CanonicalCost {
+  const amount = decimal(Math.abs(usd));
+  const magnitude = (2n * amount.n * microDollars + amount.d) / (2n * amount.d);
+  const negative = usd < 0 && magnitude > 0n;
+  const micros = negative ? -magnitude : magnitude;
+  const whole = magnitude / microDollars;
+  const fraction = String(magnitude % microDollars).padStart(6, "0");
+  const displayed = Number(`${negative ? "-" : ""}${whole}.${fraction}`);
+
+  const parts = typeof claimed === "string" ? /^(-?)(\d+)(?:\.(\d{1,6}))?$/.exec(claimed) : null;
+  if (claimed !== undefined && parts === null)
+    return {
+      displayed,
+      micros: null,
+      reason: "The item route gives an invalid exact decimal model cost.",
+    };
+
+  if (magnitude >= numericCostLimit)
+    return {
+      displayed,
+      micros: null,
+      reason:
+        "The exact model cost cannot be shown to six decimal places at a magnitude of at least 8,589,934,592 USD.",
+    };
+
+  if (parts !== null) {
+    const [, sign = "", dollars = "0", tail = ""] = parts;
+    if (BigInt(`${sign}${dollars}${tail.padEnd(6, "0")}`) !== micros)
+      return {
+        displayed,
+        micros: null,
+        reason: "The exact model cost does not match the model cost rounded to six decimal places.",
+      };
+  }
+  return { displayed, micros, reason: null };
+}
+
+function costOperand(cost: WindowNumbers["usd"]): Value {
+  const reasons = reasonsOf(cost, "model cost");
+  if (cost.value === null || reasons.length > 0) return { value: null, reasons };
+  const amount = cost.canonical ?? canonicalCost(cost.value);
+  return amount.micros === null
+    ? { value: null, reasons: [amount.reason] }
+    : { value: ratio(amount.micros, microDollars), reasons: null };
 }
 
 /** `name`'s number in `split`, with the split's short read; `absent` when the split has no `name`. */
@@ -324,11 +377,7 @@ function entry(split: Split, name: string, absent: RouteNumber): SourceNumber {
   return { ...(split.ms.get(name) ?? absent), short: split.short };
 }
 
-/**
- * A window with the inputs that its measures share, each converted once. The route rounds each
- * cost to 6 decimal places, so the cost is a whole number of micro-dollars; the double for a
- * decimal such as 0.14 is not that decimal.
- */
+/** A window with the inputs that its measures share, each converted once. */
 interface Operands {
   window: WindowNumbers;
   proofs: Value;
@@ -355,7 +404,7 @@ function operandsOf(w: WindowNumbers): Operands {
   return {
     window: w,
     proofs: operand(w.proofs, "delivered proofs"),
-    usd: operand(w.usd, "model cost", (usd) => ratio(BigInt(Math.round(usd * 1e6)), 1_000_000n)),
+    usd: costOperand(w.usd),
     openMs: operand(w.openMs, "agent time"),
     work,
     workHours:
