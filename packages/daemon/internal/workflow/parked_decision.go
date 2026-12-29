@@ -220,7 +220,8 @@ func (e *Engine) HandOverKept(ctx context.Context, tx pgx.Tx, from int64, now ti
 // ReturnUnreadKept settles a catch-up of issue, sent at generation, that nobody read. With owe it
 // owes again what the catch-up named, and with catchUp it queues a new one for what is owed and no
 // queued catch-up names. An earlier end of the same catch-up has owed it already, and a later
-// catch-up can have told it since, so a second end passes no owe. The approval comes back only in the
+// catch-up can have told it since, so a second end passes no owe. Nor does the end of a catch-up that
+// was never told: it forgot nothing that it could give back. The approval comes back only in the
 // run of the tree that sent the catch-up. An issue that moved under another root has left that tree,
 // and the other root has no part in its approval. A new admission keeps the approval that stands by
 // itself, and clears the gates that could say whether a newer one replaced this one.
