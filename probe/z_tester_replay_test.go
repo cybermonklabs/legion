@@ -592,7 +592,8 @@ func zFit(t *testing.T, conn *pgx.Conn, one *zReplayed, project string, random *
 			most += windows
 		}
 	}
-	// both is how many of the texts near the chosen vector the words of the row find too.
+	// both is how many of the texts near the chosen vector the words of the row find too. A search at a
+	// past time passes over a text that changed since, and takes the next one.
 	both := func() int {
 		total := 0
 		for kind, texts := range map[string]string{"issue": "issue", "ask": "ask_part", "message": "message_block"} {
@@ -605,7 +606,9 @@ func zFit(t *testing.T, conn *pgx.Conn, one *zReplayed, project string, random *
 			}
 			var held int
 			if err := conn.QueryRow(t.Context(), `select count(distinct nearest.text) from (select split_part(id, '#', 1) as text, embedding <=> $1::vector as distance from public.embeddings
-				where kind = '`+texts+`' and embedding is not null and model = $2 and embedded_at <= $3`+where+` order by (embedding <=> $1::vector) + 0 limit `+strconv.Itoa(limit[kind])+`) nearest
+				where kind = '`+texts+`' and embedding is not null and model = $2 and embedded_at <= $3`+where+`
+					and not exists (select from public.search_text_versions later where later.kind = '`+kind+`' and later.id = split_part(embeddings.id, '#', 1) and later.started_at > $3)
+				order by (embedding <=> $1::vector) + 0 limit `+strconv.Itoa(limit[kind])+`) nearest
 				where nearest.distance <= $4 and exists (select from public.search_text_versions v where v.kind = '`+kind+`' and v.id = nearest.text
 					and v.search @@ websearch_to_tsquery('english', `+strings.ReplaceAll(searchWebsearchText, "$1", "$5")+`))`, args...).Scan(&held); err != nil {
 				t.Fatal(err)
@@ -631,7 +634,5 @@ func zFit(t *testing.T, conn *pgx.Conn, one *zReplayed, project string, random *
 		}
 	}
 	one.Vector = lean(chosen)
-	if draws > 0 {
-		fmt.Printf("ZZDRAWN row %s: %d of its %d texts by meaning were found by its words too; after %d more directions %d are\n", one.N, first, most, draws, twice)
-	}
+	fmt.Printf("ZZDRAWN row %s: %d of its %d texts by meaning were found by its words too; after %d more directions %d are\n", one.N, first, most, draws, twice)
 }
