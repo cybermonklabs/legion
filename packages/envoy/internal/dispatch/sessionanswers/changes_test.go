@@ -301,6 +301,32 @@ func TestAnAfterReadCarriesARowTheCatchUpPassWroteAfterTheCursor(t *testing.T) {
 	}
 }
 
+// A holder that settles an event at its first read writes the mark and the rows after the commit, so
+// a cursor taken between the two is past the event with no item of it.
+func TestAnAfterReadCarriesARowSettledAfterTheCursor(t *testing.T) {
+	t.Parallel()
+	f := afterReadFixture(t)
+	at := time.Now().Add(-time.Second)
+	comment := f.comment(fixtureComment{issue: "AN-1", author: alice, body: "The queue is drained.", at: at})
+	f.writeEvent(recipientsEvent{owner: comment.owner, eventType: "comment.created", actor: alice, payload: f.commentPayload(comment), at: at})
+	f.send()
+	event := f.newest(t)
+	ref := model.SessionAnswerRef{Kind: model.SessionAnswerKindComment, ID: comment.ID}
+	if _, listed := f.rendered(t, answersReader)[ref]; listed {
+		t.Fatal("control: the reader's list holds the comment before anything records the reader as its recipient")
+	}
+	cursor := f.position(t)
+
+	storetest.SettleWithRows(t, f.database, event, model.PersonWordsEventTypesSQL, []storetest.RecipientRow{
+		{Kind: model.RecipientKindSession, Addressee: answersReader, Reason: model.RecipientReasonRoute, Place: 1},
+	})
+	change := f.changesSince(t, answersReader, cursor)
+	f.requireChanged(t, answersReader, change.Changed, ref)
+	if len(change.Removed) != 0 {
+		t.Errorf("the delta after the settling removes %v, want no removals", change.Removed)
+	}
+}
+
 // A row the write recorded at its event's commit was read with its event by the read that took the
 // cursor. So while the catch-up pass has not yet passed a published event, which holds the
 // position's Unsettled at it, an after read does not read that row again: idle after reads name

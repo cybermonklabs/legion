@@ -161,6 +161,15 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 			problems.invalid("DISPATCH_MIGRATE_STEP", fmt.Errorf("DISPATCH_MIGRATE_STEP=%q (expected on or off)", step))
 		}
 	}
+	if recipients, set := env.lookup("DISPATCH_RECIPIENTS_AT_COMMIT"); set {
+		switch recipients {
+		case "off":
+		case "on":
+			boot.RecipientsAtCommit = true
+		default:
+			problems.invalid("DISPATCH_RECIPIENTS_AT_COMMIT", fmt.Errorf("DISPATCH_RECIPIENTS_AT_COMMIT=%q (expected on or off)", recipients))
+		}
+	}
 	boot.ParentStatusRuleProjects, err = parentStatusRuleProjects(env)
 	problems.invalid("DISPATCH_PARENT_STATUS_RULE_PROJECTS", err)
 	identityMode := strings.TrimSpace(env.get("DISPATCH_IDENTITY"))

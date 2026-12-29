@@ -1,10 +1,10 @@
 // Package sessionanswers is the read model of what people wrote that Dispatch addressed to one
 // session: the read of GET /api/v1/agents/{session_id}/answers and of GET
 // /api/v2/agents/{session_id}/answers alike (List), which the outbox's tests read back through
-// too. It lists an item from the commit of the write that addressed it: the rows of
-// event_recipients that the write records at its commit, and those that the outbox's lookup path
-// records for an event an older build wrote once a copy reached the session, or that the catch-up
-// pass records for an event an older build wrote or published; and the delivery intents that a
+// too. It lists an item from the rows of event_recipients: those that a marked event's write
+// records at its commit, those that the outbox's lookup path records for an event with no mark once
+// a copy reached the session, and those that the catch-up pass records for an event that an older
+// build wrote or published. It lists it from the commit of its write by the delivery intents that a
 // mention's or a message's own write commits to the session, until an attempt's receipt decides
 // them, a message's through a Retry in another mode (attemptKind.unsettled). The
 // read finds the session's rows in the window through the partial index event_recipients_session,
@@ -58,7 +58,7 @@ const ownsAsk = `((a.author->>'kind' = 'session' and a.author->>'id' = $1) is tr
 // it holds (no statistics hold actor->>'kind'), so it would read every person's event through
 // that index and look up each one's rows, rather than read the session's rows and their events.
 // A row the write wrote at the event's commit counts from that commit. At the present a row the
-// outbox's lookup path or the catch-up pass wrote for an older build's event counts from its write,
+// outbox's lookup path or the catch-up pass wrote counts from its own write,
 // since each records a copy that reached the session: the lookup path writes a session's row once
 // its copy reached the session (outbox.recordBatch), and the catch-up pass one for each session
 // subject an older build's outbox recorded as reached. Such rows never leave the list, so the arm
@@ -352,7 +352,7 @@ func receiptPost(receipt string) string {
 //     declines alone (an ask a person chose not to answer) - created since the window's start,
 //     of which event_recipients holds a row that addresses the session: the route, claimant,
 //     credit, author, follower and answer-party rows the write records at the event's commit,
-//     and the rows the outbox's lookup path records for an event an older build wrote once the
+//     and the rows the outbox's lookup path records for an event with no mark once the
 //     session's copy reached the session and those the catch-up pass records for an event an
 //     older build wrote or published, each of which records a copy that reached the session. A
 //     role's row names no session, so the list never holds what an issue's role: route

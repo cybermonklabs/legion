@@ -124,7 +124,7 @@ func fromMicroseconds(us int64) time.Time {
 //     through the outbox's own index of the events it has not published (events_outbox_owner,
 //     which holds every unpublished event that is no pending subscription command, migration
 //     20261101143203), a handful where the outbox keeps up: the outbox's lookup path writes a
-//     session's row of an older build's event once that copy reached the session, at a record of
+//     session's row of an event with no mark once that copy reached the session, at a record of
 //     an attempt while the event still owes others (outbox.recordBatch), and the catch-up pass
 //     records the rows of an older build's unpublished events too.
 //   - A person's published event of the five types at or below it that the catch-up pass has not

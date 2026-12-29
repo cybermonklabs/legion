@@ -73,7 +73,7 @@ func TestTheStaticIntentsCommitAndRollBackWithTheirEvent(t *testing.T) {
 	if _, err := database.Pool.Exec(ctx, `update issues set route = $1 where key = 'PP-1'`, "session:"+routed); err != nil {
 		t.Fatalf("route PP-1 to %s: %v", routed, err)
 	}
-	broker := NewBroker()
+	broker := NewBroker().RecordRecipients()
 	comment := func(id string) model.Event {
 		return model.Event{
 			IssueKey: new("PP-1"), Type: "comment.created", Actor: model.Actor{Kind: "user", ID: "alice"},
@@ -130,7 +130,7 @@ func TestAnEventOnAnIssueWhoseRouteDoesNotParseWarnsAtItsWrite(t *testing.T) {
 		t.Fatalf("route PP-1 to %q and PP-2 to a session: %v", unparsed, err)
 	}
 	logged := &storetest.LockedLog{}
-	broker := NewBroker()
+	broker := NewBroker().RecordRecipients()
 	broker.logger = slog.New(slog.NewTextHandler(logged, nil))
 
 	var unrouted model.Event
