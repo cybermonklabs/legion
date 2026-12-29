@@ -169,7 +169,7 @@ func fenceCIFetchLedger(ctx context.Context, tx pgx.Tx, at time.Time) error {
 			cutoff = s.clock
 		}
 		if _, _, err := InsertCIGap(ctx, tx, CIGapRow{Epoch: s.epoch, First: uint64(s.first), Last: uint64(s.last),
-			From: time.UnixMicro(s.epoch), To: cutoff, Unmeasured: true, Reason: CIGapFetchLedgerUnverified}); err != nil {
+			From: time.UnixMicro(s.epoch), To: time.UnixMicro(s.epoch), Unmeasured: true, Reason: CIGapFetchLedgerUnverified}); err != nil {
 			return err
 		}
 	}
