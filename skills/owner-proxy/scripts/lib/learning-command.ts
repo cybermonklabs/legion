@@ -10,7 +10,12 @@ import { stopIsCurrent } from "./judge-work.ts";
 import { learnEntry } from "./learning.ts";
 import { observeGitHubLearning } from "./learning-github-answer.ts";
 import { reconcileLearning } from "./learning-ledger.ts";
-import { answerText, dispatchLesson, learningAnswer } from "./learning-records.ts";
+import {
+  activePrincipleLines,
+  answerText,
+  dispatchLesson,
+  learningAnswer,
+} from "./learning-records.ts";
 import { type Ledger, openLedger } from "./ledger.ts";
 import { registerDispatchDecisionObserver, registerWakeHooks } from "./wake-hooks.ts";
 import type { WakeScope, WakeState } from "./wake-state.ts";
@@ -53,12 +58,14 @@ export async function pendingLearningWork(
   const retired = new Set(
     records.filter((entry) => entry.type === "principle_retired").map((entry) => entry.principle_id)
   );
+  const active = new Set(activePrincipleLines(records).map((entry) => entry.id));
   const finished = new Set(
     records.flatMap((entry) =>
       entry.type === "learning_skipped" ||
       (entry.type === "principle_line" &&
         (!entry.replaces || retired.has(entry.replaces)) &&
-        (entry.destination === "report" ||
+        (!active.has(entry.id) ||
+          entry.destination === "report" ||
           records.some(
             (update) => update.type === "principle_update" && update.principle_id === entry.id
           )))
@@ -85,7 +92,7 @@ export async function pendingLearningWork(
         entry_id: entry.id,
         revision: entry.revision as JsonValue,
         reason: "teach",
-        arrived: String(entry.answered_at),
+        arrived: String(entry.answered_at ?? entry.observed_at),
         free_at: now.toISOString(),
         project: entry.project,
         mode,

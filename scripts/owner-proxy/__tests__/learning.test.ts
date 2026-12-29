@@ -46,6 +46,27 @@ test("an attributable native answer provides the exact answer link and can teach
   ).toBeUndefined();
 });
 
+test("an answer to a learning review uses the same ask ID in a slug or UUID reference", () => {
+  const id = "e1bac3ee-2220-40cc-baff-058ae2ea24cc";
+  const observed = {
+    ...event,
+    item: {
+      ...event.item,
+      item: `dispatch://TEST/artifact/0359ad00-6e4d-4ed9-933e-84bf404de406/ask/${id}`,
+    },
+  };
+  const publication = {
+    ...prior,
+    type: "principle_update",
+    review_ask: `dispatch://TEST/artifact/principles-md/ask/${id}`,
+  };
+  expect(dispatchLesson(observed, "questions", owner, [])).toMatchObject({ trigger: "direct" });
+  expect(dispatchLesson(observed, "questions", owner, [publication])).toBeUndefined();
+  expect(dispatchLesson(event, "questions", owner, [publication])).toMatchObject({
+    trigger: "direct",
+  });
+});
+
 test("an agreeing sample never falls through to the direct-answer trigger", () => {
   const sample = { ...prior, type: "verdict", verdict: "act", sample: true, selected: ["Keep"] };
   expect(dispatchLesson(event, "questions", owner, [sample])).toBeUndefined();

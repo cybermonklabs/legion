@@ -3,9 +3,13 @@ import { effectiveMode, type ProxyConfig } from "./config.ts";
 import { newEntry, type ProxyEntry } from "./entry.ts";
 import { asObject } from "./json.ts";
 import { stopIsCurrent } from "./judge-work.ts";
+import { deploymentAnswerLink, observeDeploymentLearning } from "./learning-deployment.ts";
 import { github } from "./learning-github-api.ts";
+import { coverHadStopped, type DecisionInterval } from "./learning-times.ts";
 import { decisionAction } from "./learning-types.ts";
 import type { Ledger } from "./ledger.ts";
+
+export { coverHadStopped } from "./learning-times.ts";
 
 export interface GitHubOwnerDecision {
   kind: "code_owner_reviews" | "deployments";
@@ -18,45 +22,9 @@ export interface GitHubOwnerDecision {
   at: string;
   body: string;
   proxyAct: boolean;
-}
-
-export function coverHadStopped(
-  records: readonly ProxyEntry[],
-  decision: Pick<GitHubOwnerDecision, "kind" | "project" | "at">
-) {
-  const projectKey = /^[A-Z][A-Z0-9]*$/;
-  if (!projectKey.test(decision.project)) return false;
-  const eventAt = Date.parse(decision.at);
-  if (!Number.isFinite(eventAt)) return false;
-  const scopes = new Set<string | undefined>();
-  let stopped = false;
-  for (const entry of records) {
-    if (entry.type !== "cover_cutoff" || entry.kind !== decision.kind) continue;
-    const { actor, project, session, retained_projects } = entry;
-    const cutoffAt = Date.parse(entry.at);
-    const retained = retained_projects === undefined ? [] : retained_projects;
-    if (
-      actor !== "manual_cover" ||
-      typeof session !== "string" ||
-      !session.trim() ||
-      !Number.isFinite(cutoffAt) ||
-      new Date(cutoffAt).toISOString() !== entry.at ||
-      (project !== undefined && (!projectKey.test(project) || retained_projects !== undefined)) ||
-      !Array.isArray(retained) ||
-      !retained.every((key) => typeof key === "string" && projectKey.test(key)) ||
-      scopes.has(project)
-    )
-      return false;
-    scopes.add(project);
-    if (
-      cutoffAt < eventAt &&
-      (project === decision.project ||
-        (project === undefined && !retained.includes(decision.project)))
-    ) {
-      stopped = true;
-    }
-  }
-  return stopped;
+  interval?: DecisionInterval;
+  sourceEntry?: string;
+  auditReceipt?: string;
 }
 
 export async function recordGitHubLearning(
@@ -67,6 +35,8 @@ export async function recordGitHubLearning(
   if (decision.proxyAct || decision.login.toLowerCase() !== config.owner.github.toLowerCase())
     return;
   if (
+    (decision.kind !== "deployments" ||
+      decision.link !== deploymentAnswerLink(decision.item, decision.revision)) &&
     !decision.link.startsWith(`${decision.item}#`) &&
     !decision.link.startsWith(`${decision.item}/`) &&
     decision.link !== decision.item
@@ -93,11 +63,22 @@ export async function recordGitHubLearning(
     (entry) =>
       entry.kind === decision.kind &&
       entry.item === decision.item &&
-      isDeepStrictEqual(entry.revision, decision.revision) &&
-      Date.parse(entry.at) <= eventAt
+      isDeepStrictEqual(entry.revision, decision.revision)
   );
-  const verdict = sameItem.findLast((entry) => entry.type === "verdict");
-  const confirmed = sameItem.findLast((entry) => entry.type === "confirmed");
+  const upper = decision.interval?.upper;
+  if (
+    upper !== undefined &&
+    sameItem.some(
+      (entry) =>
+        ["verdict", "sending", "sent", "confirmed", "unknown"].includes(entry.type) &&
+        Date.parse(entry.at) > eventAt &&
+        Date.parse(entry.at) <= Date.parse(upper)
+    )
+  )
+    return;
+  const earlier = sameItem.filter((entry) => Date.parse(entry.at) <= eventAt);
+  const verdict = earlier.findLast((entry) => entry.type === "verdict");
+  const confirmed = earlier.findLast((entry) => entry.type === "confirmed");
   const proposal = typeof verdict?.action === "string" ? decisionAction(verdict.action) : undefined;
   const action = decisionAction(decision.action);
   const priorLink = confirmed?.link ?? confirmed?.act_link;
@@ -126,7 +107,11 @@ export async function recordGitHubLearning(
       actor: `person:${config.owner.email.toLowerCase()}`,
       session,
       source: "github",
-      answered_at: new Date(eventAt).toISOString(),
+      answered_at: decision.interval ? undefined : new Date(eventAt).toISOString(),
+      observed_at: decision.interval?.upper,
+      decision_interval: decision.interval,
+      source_entry: decision.sourceEntry,
+      audit_receipt: decision.auditReceipt,
       link: decision.link,
       answer: decision.body.trim() || decision.action,
       trigger,
@@ -140,6 +125,7 @@ export async function observeGitHubLearning(
   ledger: Ledger,
   records: ProxyEntry[]
 ) {
+  await observeDeploymentLearning(config, ledger, records, recordGitHubLearning);
   const found = records.filter(
     (entry) => entry.type === "decision_observed" && entry.kind === "code_owner_reviews"
   );

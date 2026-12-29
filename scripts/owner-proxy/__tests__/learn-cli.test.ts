@@ -101,6 +101,7 @@ kinds:
         answer_id: replacementAnswer.id,
         answer_link: replacementAnswer.link,
         answer_links: [link, replacementAnswer.link],
+        answer_text: replacementAnswer.answer,
         replaces: previous.id,
       })
     );
@@ -124,6 +125,37 @@ kinds:
     ]);
     expect(reportablePrinciples(recovered).map((entry) => entry.id)).toEqual([replacement.id]);
     expect(await pendingLearningWork(loadConfig(config), ledger, new Date())).toEqual([]);
+
+    await ledger.append(
+      newEntry({
+        kind: "proxy",
+        type: "principle_retired",
+        actor: "agent:fixture",
+        session: "fixture",
+        principle_id: replacement.id,
+        reason: "owner_rejected_pull_request",
+      })
+    );
+    const sameSource = await ledger.append(newEntry({ ...replacementAnswer, id: undefined }));
+    const retried = command(sameSource.id);
+    expect(retried.exitCode).toBe(0);
+    expect(JSON.parse(retried.stdout.toString())).toMatchObject({
+      skipped: true,
+      principle: replacement.id,
+    });
+    const differentSource = await ledger.append(
+      newEntry({
+        ...replacementAnswer,
+        id: undefined,
+        link: `${item}#b-4`,
+      })
+    );
+    const different = command(differentSource.id);
+    expect(different.exitCode).toBe(0);
+    expect(JSON.parse(different.stdout.toString()).destination).toBe("report");
+    expect(reportablePrinciples(await ledger.readDays())).toMatchObject([
+      { answer_id: differentSource.id, answer_link: differentSource.link },
+    ]);
     expect(await readFile(config, "utf8")).toBe(configText);
   } finally {
     await rm(dir, { recursive: true, force: true });
@@ -177,6 +209,69 @@ test("a standalone ledger reader accepts learning receipts and rejects a malform
     const malformed = read();
     expect(malformed.exitCode).toBe(1);
     expect(malformed.stderr.toString()).toContain("learning_skipped needs reason");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}, 20_000);
+
+test("an unreadable GitHub destination leaves a usable same-day lesson and pending publication", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "owner-proxy-learning-outage-"));
+  try {
+    const path = join(dir, "ledger.md");
+    const config = join(dir, "owner-proxy.yaml");
+    await writeFile(
+      config,
+      `owner:\n  email: owner@example.test\n  github: example-owner\nmodel: example/model\nledger: ${path}\nkinds:\n  approvals: off\n  questions: off\n  code_owner_reviews: shadow\n  deployments: off\n`
+    );
+    const ledger = openLedger(path);
+    const item = "https://github.com/example/service/pull/4";
+    const answer = await ledger.append(
+      newEntry({
+        type: "owner_answer",
+        actor: "person:owner@example.test",
+        session: "fixture",
+        kind: "code_owner_reviews",
+        item,
+        revision: "corrected-head",
+        project: "EX",
+        mode: "shadow",
+        trigger: "direct",
+        source: "github",
+        answered_at: new Date().toISOString(),
+        answer: "Verify recovery from a snapshot before shipping.",
+        link: `${item}#pullrequestreview-25`,
+      })
+    );
+    const line = "Verify recovery from a snapshot before shipping.";
+    await writeFile(
+      join(dir, "omp"),
+      `#!/bin/sh\ncat > /dev/null\nprintf '%s\\n' '${JSON.stringify({ line })}'\n`,
+      { mode: 0o700 }
+    );
+    await writeFile(
+      join(dir, "gh"),
+      `#!/bin/sh\nprintf 'HTTP/2.0 503 Service Unavailable\\n\\n{}\\n'\nexit 1\n`,
+      { mode: 0o700 }
+    );
+    const attempt = () =>
+      Bun.spawnSync([process.execPath, argv, "learn", "--config", config, "--entry", answer.id], {
+        env: { PATH: `${dir}:/usr/bin:/bin`, OMP_SESSION_ID: "fixture", XDG_STATE_HOME: dir },
+      });
+    const first = attempt();
+    expect(first.exitCode).toBe(1);
+    expect(first.stdout.toString() + first.stderr.toString()).toContain("503");
+    const records = await ledger.readDays();
+    const saved = records.filter((row) => row.type === "principle_line");
+    expect(saved).toMatchObject([{ answer_id: answer.id, answer_link: answer.link, line }]);
+    expect(records.filter((row) => row.type === "principle_update")).toEqual([]);
+    const cfg = loadConfig(config);
+    await writeJudgeInstructions(dir, cfg, "EX", records);
+    expect((await Bun.file(join(dir, "instructions.json")).json()).learned).toEqual(saved);
+    expect(
+      (await pendingLearningWork(cfg, ledger, new Date())).map((work) => work.entry_id)
+    ).toEqual([answer.id]);
+    expect(attempt().exitCode).toBe(1);
+    expect((await ledger.readDays()).filter((row) => row.type === "principle_line")).toEqual(saved);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

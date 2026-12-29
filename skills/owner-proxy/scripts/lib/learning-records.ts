@@ -93,11 +93,14 @@ export function dispatchLesson(
     throw new Error(`The owner answer on ${event.item.item} has no valid time`);
   const answeredAt = new Date(at).toISOString();
   const ref = event.item.item;
+  const ask = /\/ask\/[a-f\d-]+$/i.exec(ref)?.[0]?.toLowerCase();
   if (
     records.some(
       (entry) =>
         (entry.event_id === event.id && entry.type === "owner_answer") ||
-        (entry.type === "principle_update" && entry.review_ask === ref)
+        (entry.type === "principle_update" &&
+          ask !== undefined &&
+          answerText(entry.review_ask)?.toLowerCase().endsWith(ask))
     )
   )
     return;
@@ -159,7 +162,7 @@ export function learningAnswer(entry: ProxyEntry, owner: string): boolean {
     Boolean(
       answerText(entry.answer) &&
         answerText(entry.link) &&
-        answerText(entry.answered_at) &&
+        answerText(entry.answered_at ?? entry.observed_at) &&
         entry.item &&
         entry.project
     )

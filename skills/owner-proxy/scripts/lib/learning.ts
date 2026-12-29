@@ -1,14 +1,10 @@
 import type { ProxyConfig } from "./config.ts";
 import { newEntry, type ProxyEntry } from "./entry.ts";
-import { type DirectReceipt, publishDirect } from "./learning-direct.ts";
-import { checkGitHub, type GitHubReceipt, publishGitHub } from "./learning-github.ts";
-import {
-  actorFields,
-  latestPublication,
-  reconcileLearning,
-  requireLearningLive,
-} from "./learning-ledger.ts";
-import { draftLearning, learningDestination, sourceIssue } from "./learning-plan.ts";
+import { publishDirect } from "./learning-direct.ts";
+import { publishGitHub } from "./learning-github.ts";
+import { actorFields, latestPublication, requireLearningLive } from "./learning-ledger.ts";
+import { draftLearning, sourceIssue } from "./learning-plan.ts";
+import { planPublication } from "./learning-publication.ts";
 import { activePrincipleLines, answerText, learningAnswer } from "./learning-records.ts";
 import type { Destination, Lesson } from "./learning-types.ts";
 import type { Ledger } from "./ledger.ts";
@@ -27,10 +23,8 @@ async function recordLesson(
   const live = { ...answer, ...scope };
   const active = activePrincipleLines(records).filter((entry) => matchingLine(answer, entry));
   const sameAnswer = (entry: ProxyEntry) =>
-    (Array.isArray(entry.answer_links) && entry.answer_links.includes(answer.link)) ||
-    (answer.trigger === "correction" &&
-      entry.trigger === answer.trigger &&
-      entry.answer_text === answer.answer);
+    entry.answer_id === answer.id ||
+    (Array.isArray(entry.answer_links) && entry.answer_links.includes(answer.link));
   const rejected = records.find(
     (entry) =>
       entry.type === "principle_line" &&
@@ -55,28 +49,18 @@ async function recordLesson(
       })
     );
   }
-  const { target, architecture } = await learningDestination(config, answer);
-  const draft = await draftLearning(config, answer, active, architecture);
-  const destination: Destination =
-    target.kind === "github" && architecture.length && draft.path
-      ? { ...target, path: draft.path }
-      : target;
+  const principles = config.projects[answer.project ?? ""]?.principles ?? config.principles;
+  const destination = principles?.text
+    ? "report"
+    : principles?.document
+      ? "document"
+      : principles?.path
+        ? "file"
+        : "github";
+  const draft = await draftLearning(config, answer, active);
   const previous = active.find((entry) => entry.id === draft.replaces || entry.line === draft.line);
-  const review = previous && latestPublication(records, previous.id);
-  const sameDestination =
-    previous && JSON.stringify(previous.target) === JSON.stringify(destination);
-  let publicationId = answer.id;
-  if (sameDestination && review?.destination === "github" && review.receipt) {
-    const state = await checkGitHub(review.receipt as GitHubReceipt, config.owner);
-    if (state.state === "active" && state.open) publicationId = String(previous.publication_id);
-  }
-  const earlierLinks =
-    sameDestination && Array.isArray(previous.answer_links) ? previous.answer_links : [];
+  const earlierLinks = Array.isArray(previous?.answer_links) ? previous.answer_links : [];
   const answerLinks = [...new Set([...earlierLinks, answer.link])];
-  const priorLine =
-    sameDestination && review?.receipt
-      ? answerText((review.receipt as GitHubReceipt | DirectReceipt).publishedLine)
-      : undefined;
   await requireLearningLive(config, ledger, live);
   return ledger.append(
     newEntry({
@@ -89,11 +73,9 @@ async function recordLesson(
       answer_links: answerLinks,
       answer_text: answer.answer,
       trigger: answer.trigger,
-      publication_id: publicationId,
-      destination: destination.kind,
-      target: destination,
+      destination,
+      principles: destination === "report" ? undefined : principles,
       replaces: previous?.id,
-      previous_line: priorLine,
     })
   );
 }
@@ -112,7 +94,6 @@ export async function learnEntry(config: ProxyConfig, ledger: Ledger, id: string
     throw new Error("The owner answer has no supported source link");
   }
   const live = { ...answer, answer_kind: answer.kind };
-  await reconcileLearning(config, ledger, records, answer.project);
   await requireLearningLive(config, ledger, live);
   const existing = records.find(
     (entry) => ["principle_line", "learning_skipped"].includes(entry.type) && entry.answer_id === id
@@ -142,17 +123,21 @@ export async function learnEntry(config: ProxyConfig, ledger: Ledger, id: string
       })
     );
   }
-  const target = line.target as Destination;
-  if (target.kind === "report") return { principle: line.id, destination: "report" };
+  if (line.destination === "report") return { principle: line.id, destination: "report" };
   const prior = latestPublication(records, line.id);
   if (prior) return { principle: line.id, destination: prior.destination, link: prior.link };
+  if (existing && !activePrincipleLines(records).some((entry) => entry.id === line.id))
+    return { skipped: true, reason: "lesson_inactive", principle: line.id };
+  const plan = await planPublication(config, ledger, records, answer, line, stop);
+  const target = plan.target as Destination;
+  if (target.kind === "report") return { principle: line.id, destination: "report" };
   const lesson: Lesson = {
-    id: String(line.publication_id),
+    id: String(plan.publication_id),
     project: String(answer.project),
     issue: sourceIssue(config, answer),
     owner: config.owner,
     line: String(line.line),
-    previousLine: answerText(line.previous_line),
+    previousLine: answerText(plan.previous_line),
     answerLinks: line.answer_links as string[],
   };
   const receipt =
@@ -166,7 +151,9 @@ export async function learnEntry(config: ProxyConfig, ledger: Ledger, id: string
       type: "principle_update",
       principle_id: line.id,
       destination: target.kind,
-      receipt,
+      receipt: Object.fromEntries(
+        Object.entries(receipt).filter(([, value]) => value !== undefined)
+      ),
       link: receipt.link,
       review_ask: "reviewAsk" in receipt ? receipt.reviewAsk : undefined,
     })
