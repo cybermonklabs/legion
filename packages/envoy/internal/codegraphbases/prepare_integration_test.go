@@ -302,7 +302,7 @@ func TestSecondRecoveryWaitsAndReusesInstalledBase(t *testing.T) {
 		installationLock.Close()
 		t.Fatal(err)
 	}
-	if err := install(repoDir, fixture.entry, first.dir, nil); err != nil {
+	if err := install(repoDir, fixture.entry, first.dir); err != nil {
 		installationLock.Close()
 		t.Fatal(err)
 	}

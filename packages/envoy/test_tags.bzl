@@ -36,6 +36,7 @@ _TESTHOOKS = {
     "packages/envoy/cmd/dispatch": True,
     "packages/envoy/cmd/listener": True,
     "packages/envoy/internal/bus": True,
+    "packages/envoy/internal/codegraphbases": True,
     "packages/envoy/internal/session": True,
     "packages/envoy/loadtest": True,
 }

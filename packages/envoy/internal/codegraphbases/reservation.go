@@ -279,7 +279,7 @@ func (c Consumer) tryRemote(ctx context.Context, checkout, repo, engine string, 
 	if err := c.register(checkout, repo, engine, best.id); err != nil {
 		return Prepared{}, false, err
 	}
-	if err := install(repoDir, best.entry, stage.dir, c.installBoundary); err != nil {
+	if err := install(repoDir, best.entry, stage.dir); err != nil {
 		return Prepared{}, false, err
 	}
 	if err := c.advanceNewest(repo, engine, best); err != nil {
@@ -339,7 +339,7 @@ func baseReadLease(ctx context.Context, base string) (*os.File, error) {
 	return file, nil
 }
 
-func install(repoDir string, entry Entry, staging string, boundary func(staging, base string, renamed bool)) error {
+func install(repoDir string, entry Entry, staging string) error {
 	if err := writeSelection(staging, entry); err != nil {
 		return err
 	}
@@ -348,15 +348,11 @@ func install(repoDir string, entry Entry, staging string, boundary func(staging,
 		return err
 	}
 	base := filepath.Join(bases, entry.Generation)
-	if boundary != nil {
-		boundary(staging, base, false)
-	}
+	reachInstallBoundary(staging, base, false)
 	if err := os.Rename(staging, base); err != nil {
 		return err
 	}
-	if boundary != nil {
-		boundary(staging, base, true)
-	}
+	reachInstallBoundary(staging, base, true)
 	return errors.Join(syncDirectory(repoDir), syncDirectory(bases), syncDirectory(filepath.Dir(staging)))
 }
 
@@ -420,7 +416,7 @@ func (c Consumer) fetchEntry(ctx context.Context, bucket, repo, engine string, e
 	if err != nil {
 		return Prepared{}, err
 	}
-	if err := install(repoDir, entry, stage.dir, nil); err != nil {
+	if err := install(repoDir, entry, stage.dir); err != nil {
 		return Prepared{}, err
 	}
 	return Prepared{Generation: entry.Generation, Store: store, DownloadedBytes: count}, nil

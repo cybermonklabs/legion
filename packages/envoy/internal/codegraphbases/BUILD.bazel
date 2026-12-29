@@ -1,5 +1,7 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+# gazelle:build_tags testhooks
+
 # keep
 filegroup(
     name = "run_result_schema",
@@ -16,6 +18,8 @@ go_library(
         "download.go",
         "fixture.go",
         "gate.go",
+        "install_notesthooks.go",  # keep
+        "install_testhooks.go",
         "lifecycle.go",
         "marks.go",
         "model.go",
@@ -54,6 +58,7 @@ go_test(
         "objects_test.go",
         "prepare_contract_test.go",
         "prepare_integration_test.go",
+        "prepare_rename_test.go",
         "prepare_test.go",
         "publish_test.go",
         "retire_test.go",
