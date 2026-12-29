@@ -573,7 +573,7 @@ func (s *runServer) vars() (docs.RoomFigures, error) {
 	if err != nil {
 		return docs.RoomFigures{}, err
 	}
-	defer answer.Body.Close()
+	defer func() { _ = answer.Body.Close() }()
 	var vars struct {
 		Rooms *docs.RoomFigures `json:"dispatch_rooms"`
 	}
@@ -605,7 +605,7 @@ func (s *runServer) profileHeap(collect bool) (heapProfile, error) {
 	if err != nil {
 		return heapProfile{}, err
 	}
-	defer answer.Body.Close()
+	defer func() { _ = answer.Body.Close() }()
 	if answer.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(answer.Body)
 		return heapProfile{}, fmt.Errorf("GET %s: %d %.300s", address, answer.StatusCode, body)

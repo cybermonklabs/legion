@@ -36,6 +36,9 @@ const (
 	heapEditPause = 250 * time.Millisecond
 	// heapWatch is how often the load asks the server for a heap profile after a collection.
 	heapWatch = 500 * time.Millisecond
+	// heapDecisionDelay is how long the fake model holds each decision of the measured round
+	// before the barrier: without it the round ends within one pass of the edits.
+	heapDecisionDelay = 250 * time.Millisecond
 )
 
 // heapControlEnv, set to a number of rows, runs c26's negative control: the roster holds that
@@ -174,7 +177,7 @@ func TestTheServerHeapWithEveryRunPlaceInUse(t *testing.T) { //nolint:parallelte
 	}
 	before := s.rest(t)
 
-	s.model.set(0, runBoundsPlaces)
+	s.model.set(heapDecisionDelay, runBoundsPlaces)
 	var peak heapPeak
 	var watchErr, editErr error
 	roundErr := s.round(t, func(stop <-chan struct{}) {
