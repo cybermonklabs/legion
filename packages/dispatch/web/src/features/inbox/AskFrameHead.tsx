@@ -735,7 +735,7 @@ export function AskFrameHead({
   ]);
 
   return (
-    <div className="@container/askhead">
+    <div className="relative @container/askhead">
       <div
         className={`relative grid items-start gap-x-2 rounded-t-lg px-4 py-2 max-md:px-3 ${showIssue ? "grid-cols-[minmax(0,1fr)_auto_auto] @max-[44rem]/askhead:grid-cols-[minmax(0,1fr)_auto] @max-[44rem]/askhead:gap-y-1 @max-[44rem]/askhead:pointer-coarse:pt-1 @max-[44rem]/askhead:pointer-coarse:pb-0" : "grid-cols-[minmax(0,1fr)_auto]"} ${inReadingView ? "min-h-9 max-md:py-0" : ""} ${dsCardHead}`}
         data-ask-card-actions=""
@@ -886,9 +886,13 @@ export function AskFrameHead({
         >
           <KindLabel compact={compactKind} compactInTightHead={!showIssue} kind={kind} />
         </span>
-        <span className="col-span-full min-w-0 empty:hidden" ref={setRefusalHost} />
         {reads}
       </div>
+      <span
+        className={`absolute top-full right-0 left-0 z-30 min-w-0 rounded-md border p-2 empty:hidden ${pageHairBorder} ${pagePaperBg}`}
+        data-ask-head-refusal=""
+        ref={setRefusalHost}
+      />
     </div>
   );
 }

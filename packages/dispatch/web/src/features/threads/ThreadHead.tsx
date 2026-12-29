@@ -7,7 +7,7 @@ import type { InboxThreadType, MyReplyRow, OpenAskOwner } from "../../api/types"
 import { PriorityControl } from "../../components/list/priority";
 import { StatusGlyph } from "../../components/list/status";
 import { RefusalHost } from "../../components/refusal-host";
-import { dsCardHead } from "../../theme/classes";
+import { dsCardHead, pageHairBorder, pagePaperBg } from "../../theme/classes";
 import { pageInkText, pageMutedText } from "../../theme/shell-classes";
 import { AskMoreMenu, IssueUnit, KindLabel } from "../inbox/AskFrameHead";
 import { DismissControl } from "../inbox/DismissControl";
@@ -60,7 +60,7 @@ export function ThreadHead({
     priority ?? (issueRead.data === undefined ? undefined : issuePriority(issueRead.data));
   const [refusalHost, setRefusalHost] = useState<HTMLSpanElement | null>(null);
   return (
-    <div className="@container/askhead">
+    <div className="relative @container/askhead">
       <div
         className={`grid items-center gap-x-2 rounded-t-lg px-4 py-2 max-md:px-3 ${
           showOwner
@@ -163,8 +163,12 @@ export function ThreadHead({
         >
           <KindLabel kind={kind} />
         </span>
-        <span className="col-span-full min-w-0 empty:hidden" ref={setRefusalHost} />
       </div>
+      <span
+        className={`absolute top-full right-0 left-0 z-30 min-w-0 rounded-md border p-2 empty:hidden ${pageHairBorder} ${pagePaperBg}`}
+        data-ask-head-refusal=""
+        ref={setRefusalHost}
+      />
     </div>
   );
 }

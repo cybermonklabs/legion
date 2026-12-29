@@ -1,0 +1,90 @@
+import { beforeAll, expect, test } from "bun:test";
+import { within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import type { ReactNode } from "react";
+
+import { pickIn, signedInHolding } from "../../__tests__/issue-picks";
+import { answerAskSnoozes, answerIssuePatches } from "../../__tests__/send-answers";
+import { ApiError } from "../../api/client";
+import { inboxQuery } from "../../api/queries";
+import type { Ask } from "../../api/types";
+import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { AskCard } from "./AskCard";
+import { installAskCardApiMocks, openAsk, renderCard, thread } from "./ask-card-fixture";
+import { AskSnoozeWritesProvider } from "./useAskSnooze";
+
+installAskCardApiMocks();
+beforeAll(warmMarkdownRenderer);
+
+function headCard(ask: Ask): ReactNode {
+  return (
+    <AskSnoozeWritesProvider>
+      <AskCard
+        ask={ask}
+        head={{
+          actions: { snoozes: true },
+          issue: { status: "todo", title: "Flag rollout" },
+          priority: { priority: 1, priority_from: null, resolved_priority: null },
+        }}
+        initialThread={thread(ask)}
+      />
+    </AskSnoozeWritesProvider>
+  );
+}
+
+function drawnHeadParts(head: HTMLElement): number {
+  return [...head.children].filter(
+    (part) => (part.textContent ?? "") !== "" || part.childElementCount > 0
+  ).length;
+}
+
+function openHead() {
+  const open = openAsk();
+  const client = signedInHolding([inboxQuery().queryKey, []]);
+  const drawn = renderCard(headCard(open), client);
+  const head = drawn.view.container.querySelector<HTMLElement>("[data-ask-card-head]");
+  if (head === null) throw new Error("the card drew no head band");
+  return { ...drawn, head, open };
+}
+
+test("a Snooze Dispatch refuses says so with Retry and adds no row to the card head", async () => {
+  const user = userEvent.setup();
+  const snoozeAsk = answerAskSnoozes().mockRejectedValue(
+    new ApiError(422, { error: "Dispatch refused this snooze." })
+  );
+  const { head, view } = openHead();
+  try {
+    const parts = drawnHeadParts(head);
+    await pickIn(user, () => within(head).getByLabelText(/^Snooze /u), "Tomorrow");
+    const alert = await within(view.container).findByRole("alert");
+    expect(alert).toHaveTextContent("Dispatch refused this snooze.");
+    expect(within(alert).getByRole("button", { name: "Retry" })).toBeTruthy();
+    expect(drawnHeadParts(head)).toBe(parts);
+  } finally {
+    view.unmount();
+    snoozeAsk.mockRestore();
+  }
+});
+
+test("a priority pick Dispatch refuses says so with Retry and adds no row to the card head", async () => {
+  const user = userEvent.setup();
+  const patchIssue = answerIssuePatches().mockRejectedValue(
+    new ApiError(409, { code: "ISSUE_CLOSED", error: "CORE-1 is closed" })
+  );
+  const { head, view } = openHead();
+  try {
+    const parts = drawnHeadParts(head);
+    await pickIn(
+      user,
+      () => within(head).getByRole("button", { name: /^Priority of CORE-1/u }),
+      "P0"
+    );
+    const alert = await within(view.container).findByRole("alert");
+    expect(alert).toHaveTextContent("Could not update the priority of CORE-1.");
+    expect(within(alert).getByRole("button", { name: "Retry" })).toBeTruthy();
+    expect(drawnHeadParts(head)).toBe(parts);
+  } finally {
+    view.unmount();
+    patchIssue.mockRestore();
+  }
+});
