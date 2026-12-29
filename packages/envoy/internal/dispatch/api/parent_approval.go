@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
@@ -66,9 +65,7 @@ func (links *parentApprovalLinks) UnmarshalJSON(raw []byte) error {
 	return json.Unmarshal(raw, (*map[string]parentApprovalLink)(links))
 }
 
-var _ routing.JSONBodyValidator = (*parentApprovalInput)(nil)
-
-func (input *parentApprovalInput) ValidateJSONBody(_ []byte) error {
+func (input *parentApprovalInput) validateJSONBody(_ []byte) error {
 	if input.SpecVersion == 0 && input.VerificationVersion == 0 {
 		return errorf(apicode.InvalidJSON, "Give spec_version, verification_version, or both.")
 	}

@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -282,9 +281,7 @@ type (
 	}
 )
 
-var _ routing.SessionAddressing = agentMarkV2Input{}
-
-func (agentMarkV2Input) SessionsAddressed(r *http.Request) []string {
+func (agentMarkV2Input) sessionsAddressed(r *http.Request) []string {
 	return []string{r.PathValue("id")}
 }
 
@@ -294,9 +291,7 @@ type marksPatchV2Input struct {
 	Set    *markSetV2          `json:"set"`
 }
 
-var _ routing.SessionAddressing = marksPatchV2Input{}
-
-func (body marksPatchV2Input) SessionsAddressed(*http.Request) []string {
+func (body marksPatchV2Input) sessionsAddressed(*http.Request) []string {
 	var sessions []string
 	for _, item := range body.Items {
 		if item.Kind == "agent" {
