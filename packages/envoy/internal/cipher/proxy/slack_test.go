@@ -19,6 +19,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
@@ -563,12 +564,12 @@ func directMessages(t *testing.T) []slackRow {
 // of it reaches Slack, every other call: a post to anything but a C id, every other method, a
 // method named by an argument, an argument a read does not document, a post body it does not read
 // one way, another host and another method. A grant of any other secret carries every one of
-// those requests as before. A post goes only once Slack's conversations.info, asked with the real
-// token, calls its channel a channel: a group direct message or a direct message with a C id, and
-// an answer the proxy cannot read, post nothing, and a second post to a channel asks nothing
-// again. A Limited grant of the token is held to both rules and asks Slack too, so a group direct
-// message its owner listed by a C id posts nothing, and a binding of the token that is no header
-// swap carries nothing.
+// those requests as before. Every post that carries the grant's placeholder goes only once Slack's
+// conversations.info, asked with the real token, calls its channel a channel: a group direct message
+// or a direct message with a C id, and an answer the proxy cannot read, post nothing, and a second
+// post to a channel asks nothing again. A Limited grant of the token is held to both rules and asks
+// Slack too, so a group direct message its owner listed by a C id posts nothing, and a binding of the
+// token that is no header swap carries nothing.
 // If this test fails because it is brittle, delete it.
 func TestTheLegionSlackBotTokenPostsOnlyInChannels(t *testing.T) {
 	t.Parallel()
@@ -607,6 +608,7 @@ func TestTheLegionSlackBotTokenPostsOnlyInChannels(t *testing.T) {
 		for _, c := range []struct{ name, body, words string }{
 			{"a key of no meaning before a body that breaks off", `{"unknown":1,`, `"unknown" is no argument conversations.history documents`},
 			{"a documented key given twice before a body that breaks off", `{"limit":1,"limit":2,`, "the JSON body carries a key twice"},
+			{"a key longer than a refusal repeats", `{"` + strings.Repeat("k", answer.FieldBytes+1) + `":1}`, `"` + strings.Repeat("k", answer.FieldBytes) + `" is no argument conversations.history documents`},
 		} {
 			p := on(slackAPIHost, slackPost{method: http.MethodPost, path: "/api/conversations.history", header: [][2]string{{"Content-Type", slackJSON}}, body: c.body})
 			got := sendSlack(t, r, channelsOnlyClient, channelsOnlyPlaceholder, p)
