@@ -79,11 +79,13 @@ func startRulesServerEvent(t *testing.T) *rulesServerEvent {
 	bustest.ProvisionURL(t, natsURL, 1)
 	env := githubAppEnv(t, githubURL)
 	env["DISPATCH_TEST_HOOKS"] = "1"
+	env["DISPATCH_TEST_CI_RECEIPT_FETCH_WAIT"] = "100ms"
 	process := startDispatchProcessWith(t, databaseURL, dispatchOptions{NATSURL: natsURL, Env: env, SigningKey: rulesSigningKeyEvent})
 	logOutputOnFailureEvent(t, "envoy-dispatch", process)
 	process.waitHealthy(t)
 	cieventstest.ServeForTest(t, database.Pool)
-	listener := startRulesListenerFromEvent(t, natsURL, "", "results-rules")
+	listener := startRulesListenerFromEvent(t, database.Pool, natsURL, "", "results-rules")
+	listener.awaitCIReceiptCoverage(t)
 	publisher, err := bus.Connect([]string{natsURL})
 	if err != nil {
 		t.Fatalf("connect the publisher: %v", err)

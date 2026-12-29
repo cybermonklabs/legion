@@ -369,6 +369,7 @@ _LIVE_TESTS = {
     "results_rules_control_test": [
         "TestResultsRulesRefuseAPassWithNoNegativeControl",
         "TestResultsRulesRefuseAPassWithNoNegativeControlInEventMode",
+        "TestResultsRulesFixtureWaitsForTheReceiptConsumer",
     ],
     "results_rules_cost_event_test": ["TestResultsRulesCostNoRequestAndOneStatementInEventMode"],
     "results_rules_cost_test": ["TestResultsRulesCostNoRequestAndOneStatement"],

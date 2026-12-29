@@ -50,9 +50,20 @@ func CIIntakeDuties() []string {
 	return names
 }
 
+type CIIntakeOption func(*CIIntake)
+
+// WithTestReceiptFetchWait shortens the receipt intake's fetch window in a test process.
+func WithTestReceiptFetchWait(wait time.Duration) CIIntakeOption {
+	return func(intake *CIIntake) {
+		if wait > 0 && intake.stream == cievidence.ReceiptsStream {
+			intake.tuning.fetchWait = wait
+		}
+	}
+}
+
 // StartDedicatedCIIntake starts the copy, receipt and repair consumers, each with its own
 // hold and position. After ctx ends the returned function joins all three and closes the client.
-func StartDedicatedCIIntake(ctx context.Context, connect func(name string) (*bus.Client, error), pool *store.Pool, leases DurableLeases, met *metrics.Registry, window CIWindow) (stop func(), err error) {
+func StartDedicatedCIIntake(ctx context.Context, connect func(name string) (*bus.Client, error), pool *store.Pool, leases DurableLeases, met *metrics.Registry, window CIWindow, options ...CIIntakeOption) (stop func(), err error) {
 	client, err := connect(ciIntakeConnectionName)
 	if err != nil {
 		return nil, fmt.Errorf("connect the CI intake: %w", err)
@@ -66,6 +77,9 @@ func StartDedicatedCIIntake(ctx context.Context, connect func(name string) (*bus
 		intake := newCILane(newCIIntakeTuning(), client, pool, leases, registry, lane.stream, lane.durable, lane.positionKey)
 		if lane.stream != cievidence.ReceiptsStream {
 			intake.window = window
+		}
+		for _, option := range options {
+			option(intake)
 		}
 		intakes = append(intakes, intake)
 	}

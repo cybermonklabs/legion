@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -21,11 +22,17 @@ import (
 	"testing"
 	"time"
 
+	natsgo "github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -39,17 +46,18 @@ const rulesDispatchAppID = "4242"
 var rulesDeliveriesEvent atomic.Int64
 
 type rulesListenerEvent struct {
-	process  *cmdtest.Process
-	port     int
-	ci       *bus.Client
-	ciStream string
+	process       *cmdtest.Process
+	port          int
+	ci            *bus.Client
+	ciStream      string
+	receiptReader cievents.StoreReader
 }
 
-func startRulesListenerFromEvent(t *testing.T, natsURL, binary, machineID string) *rulesListenerEvent {
-	return startRulesListenerOnEvent(t, natsURL, binary, machineID, cievidence.CopiesStream)
+func startRulesListenerFromEvent(t *testing.T, pool *store.Pool, natsURL, binary, machineID string) *rulesListenerEvent {
+	return startRulesListenerOnEvent(t, pool, natsURL, binary, machineID, cievidence.CopiesStream)
 }
 
-func startRulesListenerOnEvent(t *testing.T, natsURL, binary, machineID, stream string) *rulesListenerEvent {
+func startRulesListenerOnEvent(t *testing.T, pool *store.Pool, natsURL, binary, machineID, stream string) *rulesListenerEvent {
 	t.Helper()
 	if binary == "" {
 		binary = cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-listener", Dir: "../listener"})
@@ -74,7 +82,10 @@ func startRulesListenerOnEvent(t *testing.T, natsURL, binary, machineID, stream 
 		"ENVOY_NOTIFICATIONS_ALLOW_MSG_TTL=true",
 	}
 	held.Pass(cmd, "ENVOY_LISTEN_FD")
-	listener := &rulesListenerEvent{process: cmdtest.Start(t, "the listener "+machineID, cmd), port: held.Port, ci: ci, ciStream: stream}
+	listener := &rulesListenerEvent{
+		process: cmdtest.Start(t, "the listener "+machineID, cmd), port: held.Port, ci: ci, ciStream: stream,
+		receiptReader: cievents.NewServingReader(pool, ci),
+	}
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("the output of the listener:\n%s", listener.process.Output.String())
@@ -137,9 +148,129 @@ func (l *rulesListenerEvent) sendGitHubWebhook(t *testing.T, event string, paylo
 	}
 }
 
-func (l *rulesListenerEvent) awaitCIApplied(t *testing.T) {
+func (l *rulesListenerEvent) awaitCIApplied(t testing.TB) {
 	t.Helper()
 	testnats.AwaitConsumed(t, l.ci.JS(), l.ciStream, bus.DispatchCIDurable, "Dispatch's CI intake to apply every CI copy the stream holds")
+	l.awaitCIReceiptCoverage(t)
+}
+
+func (l *rulesListenerEvent) awaitCIReceiptCoverage(t testing.TB) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	testwait.Until(t, "Dispatch's CI intake to apply every CI receipt and record its checkpoint", func() (string, bool) {
+		_, covered, err := l.receiptReader.AtReceiptBoundary(ctx)
+		return fmt.Sprintf("receipt coverage=%t, err=%v", covered, err), covered && err == nil
+	})
+}
+
+type rulesCIWaitFailure string
+
+type rulesCIWaitProbe struct {
+	testing.TB
+	deadline time.Time
+}
+
+func (p rulesCIWaitProbe) Deadline() (time.Time, bool) { return p.deadline, true }
+
+func (p rulesCIWaitProbe) Fatalf(format string, args ...any) {
+	panic(rulesCIWaitFailure(fmt.Sprintf(format, args...)))
+}
+
+func (p rulesCIWaitProbe) failure(l *rulesListenerEvent) (text string) {
+	defer func() {
+		if value := recover(); value != nil {
+			if failure, ok := value.(rulesCIWaitFailure); ok {
+				text = string(failure)
+				return
+			}
+			panic(value)
+		}
+	}()
+	l.awaitCIApplied(p)
+	return ""
+}
+
+func TestResultsRulesFixtureWaitsForTheReceiptConsumer(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.Start(t)
+	client, err := bus.Connect([]string{url})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(client.Close)
+	js := client.JS()
+	if err := bustest.ProvisionCIEvidence(js, 1); err != nil {
+		t.Fatal(err)
+	}
+	pool := storetest.Open(t).Pool
+	stream, err := client.CIStreamInfo(t.Context(), cievidence.ReceiptsStream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	consumer, err := client.CIConsumerInfoOn(t.Context(), cievidence.ReceiptsStream, cievidence.ReceiptsDurable)
+	if err != nil || !consumer.Exists {
+		t.Fatalf("read the receipt consumer: %+v, err=%v", consumer, err)
+	}
+	if _, err := pool.Exec(t.Context(), `insert into ci_event_positions
+		(durable, worker, stream_epoch, consumer_created, last_applied_seq, last_applied_published_at, last_commit_at)
+		values ($1, 0, $2, $3, 0, now(), now())`, cievidence.ReceiptsDurable, stream.Epoch, consumer.Created); err != nil {
+		t.Fatal(err)
+	}
+	listener := &rulesListenerEvent{
+		ci: client, ciStream: cievidence.CopiesStream, receiptReader: cievents.NewServingReader(pool, client),
+	}
+	receiptSubject := cievidence.ReceiptsSubjectPrefix + "acme.widgets.check_run.completed"
+	receipt, err := js.Publish(receiptSubject, []byte("the receipt that intake still owes"))
+	if err != nil || receipt == nil || receipt.Stream != cievidence.ReceiptsStream {
+		t.Fatalf("publish the held receipt: ack=%+v, err=%v", receipt, err)
+	}
+
+	requireWaitFailure := func(what string) {
+		t.Helper()
+		probe := rulesCIWaitProbe{TB: t, deadline: testwait.DeadlineGivingUpAt(time.Now().Add(500 * time.Millisecond))}
+		got := probe.failure(listener)
+		if !strings.Contains(got, "apply every CI receipt") {
+			t.Errorf("%s: wait returned %q, want a receipt wait failure", what, got)
+		} else {
+			t.Logf("%s: %s", what, got)
+		}
+	}
+	info, err := js.ConsumerInfo(cievidence.ReceiptsStream, cievidence.ReceiptsDurable)
+	if err != nil || info.AckFloor.Stream >= receipt.Sequence {
+		t.Fatalf("the receipt must be pending: info=%+v, receipt=%+v, err=%v", info, receipt, err)
+	}
+	requireWaitFailure("while the receipt is still pending")
+
+	sub, err := js.PullSubscribe(cievidence.ReceiptsSubjects, "", natsgo.Bind(cievidence.ReceiptsStream, cievidence.ReceiptsDurable))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = sub.Unsubscribe() }()
+	held, err := sub.Fetch(1, natsgo.Context(testwait.Context(t)))
+	if err != nil || len(held) != 1 || held[0].Subject != receiptSubject {
+		t.Fatalf("fetch the held receipt: messages=%d, err=%v", len(held), err)
+	}
+	if err := held[0].AckSync(); err != nil {
+		t.Fatal(err)
+	}
+	info, err = js.ConsumerInfo(cievidence.ReceiptsStream, cievidence.ReceiptsDurable)
+	if err != nil || info.AckFloor.Stream != receipt.Sequence {
+		t.Fatalf("the broker must have acknowledged the receipt: info=%+v, receipt=%+v, err=%v", info, receipt, err)
+	}
+	requireWaitFailure("after acknowledgement while the committed checkpoint still lags")
+	if tag, err := pool.Exec(t.Context(), `update ci_event_positions set last_applied_seq = $1
+		where durable = $2 and worker = 0`, int64(receipt.Sequence), cievidence.ReceiptsDurable); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("advance the committed receipt checkpoint: tag=%v, err=%v", tag, err)
+	}
+	listener.awaitCIApplied(t)
+
+	if err := js.DeleteConsumer(cievidence.ReceiptsStream, cievidence.ReceiptsDurable); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := js.ConsumerInfo(cievidence.ReceiptsStream, cievidence.ReceiptsDurable); !errors.Is(err, natsgo.ErrConsumerNotFound) {
+		t.Fatalf("look up the removed receipt consumer: %v", err)
+	}
+	requireWaitFailure("with the receipt consumer missing")
 }
 
 func (l *rulesListenerEvent) send(ctx context.Context, event string, payload any) (int, []byte, error) {
