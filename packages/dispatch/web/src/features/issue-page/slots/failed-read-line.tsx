@@ -2,8 +2,8 @@ import { createContext, type ReactNode, useCallback, useContext, useState } from
 
 import { RETRYING } from "../../../components/QueryError";
 import { type ButtonRead, ownRead, useReadButton } from "../../../components/read-button";
-import { pageFailedText, pageHeaderControl } from "../../../theme/classes";
-import { pageChrome } from "../page-structure";
+import { pageFailedText } from "../../../theme/classes";
+import { PageButton } from "../PageButton";
 import { CONTROL_LABELS } from "../page-words";
 
 export const FailedLineLeaves = createContext<(() => void) | undefined>(undefined);
@@ -59,15 +59,9 @@ export function FailedReadLine({
       >
         {message}
       </p>
-      <button
-        aria-busy={retrying || undefined}
-        className={`${pageHeaderControl} aria-busy:opacity-50`}
-        {...retry.props}
-        type="button"
-        {...pageChrome}
-      >
+      <PageButton {...retry.props} pending={retry.out}>
         {retry.label}
-      </button>
+      </PageButton>
     </div>
   );
 }

@@ -5,7 +5,6 @@ import {
   pageDecisionText,
   pageFailedText,
   pageHairBorder,
-  pageHeaderControl,
   pageInkBorder,
   pagePaperBg,
 } from "../../theme/classes";
@@ -21,6 +20,7 @@ import { buildIssuePath } from "../refs/page-routes";
 import { useMediaQuery } from "../shell/useDialog";
 import { FILTER_ROW_ATTRIBUTE, HEADER_SCROLLS_QUERY } from "./identity-block";
 import { presetPath } from "./issue-address";
+import { PageButton } from "./PageButton";
 import { authorText, pageChrome } from "./page-structure";
 import {
   CONTROL_LABELS,
@@ -98,9 +98,7 @@ export function IssuePresets({
 
   const keys =
     openKeys === undefined ? null : (
-      <button className={pageHeaderControl} onClick={showKeys} type="button" {...pageChrome}>
-        {CONTROL_LABELS.keys}
-      </button>
+      <PageButton onClick={showKeys}>{CONTROL_LABELS.keys}</PageButton>
     );
   const atTheEnd = <div className="flex shrink-0 items-center gap-2">{keys}</div>;
   const filterRow = { [FILTER_ROW_ATTRIBUTE]: "" };
