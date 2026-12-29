@@ -1,6 +1,7 @@
 package procchildren
 
 import (
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -12,8 +13,10 @@ import (
 
 func TestOfFindsAChildThisTestStarted(t *testing.T) {
 	t.Parallel()
-	if _, err := os.ReadFile("/proc/self/stat"); err != nil {
-		t.Skipf("no /proc here: %v", err)
+	if _, err := os.ReadFile("/proc/self/stat"); errors.Is(err, fs.ErrNotExist) {
+		t.Skipf("this test requires Linux process information in /proc: %v", err)
+	} else if err != nil {
+		t.Fatal(err)
 	}
 	child := exec.Command("/bin/sh", "-c", "read _")
 	hold, err := child.StdinPipe()
@@ -41,8 +44,10 @@ func TestOfFindsAChildThisTestStarted(t *testing.T) {
 
 func TestReadNamesAChildOnceWhenTheProcListingRepeatsNames(t *testing.T) {
 	t.Parallel()
-	if _, err := os.ReadFile("/proc/self/stat"); err != nil {
-		t.Skipf("no /proc here: %v", err)
+	if _, err := os.ReadFile("/proc/self/stat"); errors.Is(err, fs.ErrNotExist) {
+		t.Skipf("this test requires Linux process information in /proc: %v", err)
+	} else if err != nil {
+		t.Fatal(err)
 	}
 	child := exec.Command("/bin/sh", "-c", "read _")
 	hold, err := child.StdinPipe()
@@ -91,6 +96,8 @@ func TestReadTakesTheKernelsListsWhereTheyExist(t *testing.T) {
 		"/proc/7/task/7/children":  "8 9 ",
 		"/proc/7/task/10/children": "11",
 		"/proc/12/status":          "Name:\tsh\nPPid:\t7\n",
+		"/proc/9/status":           "Name:\tsh\nPPid:\t7\n",
+		"/proc/10/status":          "Name:\tsh\nPPid:\t7\n",
 	}
 	readFile := func(path string) ([]byte, error) {
 		body, ok := files[path]
@@ -104,7 +111,7 @@ func TestReadTakesTheKernelsListsWhereTheyExist(t *testing.T) {
 		case "/proc/7/task":
 			return []string{"7", "10"}, nil
 		case "/proc":
-			return []string{"self", "7", "12"}, nil
+			return []string{"self", "7", "12", "9", "10", "9"}, nil
 		}
 		return nil, fs.ErrNotExist
 	}
@@ -113,7 +120,7 @@ func TestReadTakesTheKernelsListsWhereTheyExist(t *testing.T) {
 	}
 	delete(files, "/proc/7/task/7/children")
 	delete(files, "/proc/7/task/10/children")
-	if got, err := Read(7, readFile, readDirNames); err != nil || !slices.Equal(got, []int{12}) {
-		t.Errorf("the children of 7 with no list = (%v, %v), want 12 by its PPid line", got, err)
+	if got, err := Read(7, readFile, readDirNames); err != nil || !slices.Equal(got, []int{12, 9, 10}) {
+		t.Errorf("the children of 7 with no list = (%v, %v), want each child once in directory order: 12, 9 and 10", got, err)
 	}
 }

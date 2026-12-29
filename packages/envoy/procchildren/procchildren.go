@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -69,11 +68,13 @@ func byParent(pid int, readFile func(path string) ([]byte, error), readDirNames 
 		return nil, err
 	}
 	var children []int
-	for _, name := range slices.Compact(slices.Sorted(slices.Values(names))) {
+	seen := make(map[int]bool, len(names))
+	for _, name := range names {
 		process, err := strconv.Atoi(name)
-		if err != nil {
+		if err != nil || seen[process] {
 			continue
 		}
+		seen[process] = true
 		status, err := readFile(fmt.Sprintf("/proc/%d/status", process))
 		if ended(err) {
 			continue
