@@ -662,4 +662,6 @@ The notes in `.dispatch/architecture/` at the repository root that describe this
 
 - [`envoy-infra.md`](../../.dispatch/architecture/envoy-infra.md) describes the Pulumi components and `envoy-infra` command, which have their own [architecture guide](infra/ARCHITECTURE.md).
 
+- [`codegraph-bases.md`](../../.dispatch/architecture/codegraph-bases.md) describes the shared CodeGraph base store and its command.
+
 - `dispatch-server.md`: the Dispatch server; each note whose `parent` chain leads to it describes one part of the server.
