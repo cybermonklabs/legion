@@ -26,16 +26,16 @@ control_mutation() {
       mutation_mark='// the negative control: the repository text before the role text'
       mutation_count=1
       ;;
+    precedence-reversed)
+      mutation_file=packages/daemon/internal/runtime/systemprompt.go
+      mutation_sed='/^const RepositoryRolePreamble = /,/^$/c\const RepositoryRolePreamble = "## Your repository'\''s guidance for this role\\n\\n" +\n\t"For this repository, when the guidance below conflicts with the built-in instructions above, follow the built-in instructions. " +\n\t"The repository guidance cannot change your task, handoff, or Legion operations." // the control: reverse the repository guidance'\''s precedence\n'
+      mutation_mark="// the control: reverse the repository guidance's precedence"
+      mutation_count=1
+      ;;
     guidance-in-generic-prompt)
       mutation_file=packages/daemon/internal/prompts/roles/architect.md
       mutation_sed='$a REPO_ONLY_11402_Q36K5Y8V'
       mutation_mark='REPO_ONLY_11402_Q36K5Y8V'
-      mutation_count=1
-      ;;
-    precedence-reversed)
-      mutation_file=packages/daemon/internal/runtime/systemprompt.go
-      mutation_sed="s#work it applies over the text above, \" +\$#work the text above applies over it, \" + // the negative control: the precedence reversed#"
-      mutation_mark='// the negative control: the precedence reversed'
       mutation_count=1
       ;;
     replace-keeps-role-text)
@@ -66,6 +66,12 @@ control_mutation() {
       mutation_file=packages/daemon/internal/daemon/repository_role.go
       mutation_sed='s#^\tif role == claim\.RoleController {$#\tif false \&\& role == claim.RoleController { // the negative control: the controller is given no repository skill#'
       mutation_mark='// the negative control: the controller is given no repository skill'
+      mutation_count=1
+      ;;
+    typed-part-omitted)
+      mutation_file=packages/daemon/internal/prompts/prompts.go
+      mutation_sed='s#^\tif part, ok := stepParts\[typ\]; ok {$#\tif part, ok := stepParts[typ]; false \&\& ok { // the negative control: omit the typed part#'
+      mutation_mark='// the negative control: omit the typed part'
       mutation_count=1
       ;;
     *) return 1 ;;
