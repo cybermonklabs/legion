@@ -128,7 +128,7 @@ func newWorkingCopyCommand(stdout io.Writer, ws workspaceProcess) *cobra.Command
 			} else if start.Base != "" {
 				reportWorkingCopyStart(cmd.ErrOrStderr(), dir, start.Branch, at)
 			}
-			fmt.Fprintln(stdout, copyDir)
+			fmt.Fprintln(stdout, dir)
 			return nil
 		},
 	}
