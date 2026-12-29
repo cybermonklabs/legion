@@ -690,6 +690,18 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 	marker := readNativeBridgeMarker(t, filepath.Join(home, "thread-1.json"))
 	sessionID := marker["threadId"]
 
+	// The PostToolUse hook's managedParent function reads the role binding
+	// file (thread-1.json.role) beside the bridge marker. Without it, the
+	// hook throws ENOENT and exits 0 without processing the inbox.
+	roleBinding, _ := json.Marshal(map[string]string{
+		"threadId":   sessionID,
+		"claimToken": "guard-fixture-" + randomHex(8),
+	})
+	roleBindingPath := filepath.Join(home, "thread-1.json.role")
+	if err := os.WriteFile(roleBindingPath, roleBinding, 0o600); err != nil {
+		t.Fatalf("write role binding: %v", err)
+	}
+
 	// Write the diagnostic extractor script now that session_id is known.
 	// This must exist before the first PostToolUse fires (tools phase).
 	writeDiagScript(t, dataProbe, sessionID, payload)
