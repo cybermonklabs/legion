@@ -56,6 +56,17 @@ module suspended_marks_operator_test {
   run operatorsEndKeepsItsMarkTest = from(asleep).then(do(forgotten(w)))
     .then(whole(operatorEnds(w, "a"), "O")).then(asks("P", "mark")).then(answers("F"))
     .expect(w.marks.get("a").word == 0 and w.mail.get("a").st == "missing" and w.roles.get("a").st == "missing")
+  // P is about to write the first mark of a suspend over the owner's last end. The servers lose that end without a word, and give its
+  // number to an operator's end. The mark lands on that one, so the suspend goes on. It is one like any other.
+  run markOnTheNumberOfAnOperatorsEndTest = from(asleep).then(resumesFrom("P")).then(clears("P")).expect(isAtRest(w.records.get("a")))
+    .then(do(suspend(w, "P"))).then(do(forward(ownerLook(w, "P", "mark"), "P", 1)))
+    .expect(w.ops.get("P").verdict == "mark").then(do(loseQuietly(w, "a"))).then(whole(operatorEnds(w, "a"), "O"))
+    .expect(w.marks.get("a").st == "ended" and w.marks.get("a").rev == w.ops.get("P").mark.rev).then(do(through(w, "P")))
+    .expect(w.marks.get("a").st == "stands" and w.marks.get("a").id == w.records.get("a").id).then(rests).expect(w.broken == Set())
+  // The same, and Q has read and saved the operator's end before the mark lands on it. The suspend is over all the same.
+  run savedEndOutlastsAMarkOnItsNumberTest = from(asleep).then(resumesFrom("P")).then(clears("P"))
+    .then(do(suspend(w, "P"))).then(do(forward(ownerLook(w, "P", "mark"), "P", 1))).then(do(loseQuietly(w, "a"))).then(whole(operatorEnds(w, "a"), "O"))
+    .then(asks("Q", "mark")).then(do(through(w, "P"))).expect(w.marks.get("a").st == "stands" and w.mustEnd.contains("a")).then(rests).expect(w.broken == Set())
   // The operator ends a suspend that has no mark yet: before any process has looked, and while one has its first mark to write.
   run operatorEndsBeforeTheFirstMarkTest = from(ready).then(do(suspend(w, "P"))).then(whole(operatorEnds(w, "a"), "O")).then(asks("P", "mark"))
     .expect(isOwed(w.records.get("a")) and w.marks.get("a").st == "ended")

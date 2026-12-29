@@ -103,11 +103,15 @@ func TestTheOwnerJudgesItsMarkByItsRecord(t *testing.T) {
 		row{"somebody else has", ended, marks.ActAnswer})
 	expect(atRest, row{"its last mark stands", stands, marks.ActAdopt})
 	expect(over, row{"its last mark stands", stands, marks.ActEnd})
+	expect(over.Delete(), row{"its last mark stands", stands, marks.ActEnd})
 	for _, deleted := range []marks.Agent{atRest.Delete(), over.Delete()} {
-		expect(deleted,
-			row{"its last mark stands", stands, marks.ActEnd},
-			row{"a mark that it does not name", otherStands, marks.ActEnd},
-			row{"a mark that cannot be decoded", later, marks.ActEnd})
+		for _, found := range []marks.Found{otherStands, later} {
+			expect(deleted, row{"a mark that it does not name", found, marks.ActAdopt})
+			adopts := deleted.Adopts(found)
+			require.Empty(t, adopts.ReportID, "one that is deleted gives no report")
+			require.False(t, adopts.IsAtRest())
+			expect(adopts, row{"that mark, once it is noted", found, marks.ActEnd})
+		}
 	}
 	for _, by := range []string{"", native.MarkEndOperator} {
 		expect(marks.Agent{State: marks.AgentRunning, MarkID: own, MarkStore: here, MarkEndedAs: by},
@@ -709,4 +713,57 @@ func TestARecordKeepsAnAgentAsWords(t *testing.T) {
 	require.ErrorContains(t, json.Unmarshal([]byte(`{"state":"asleep"}`), &read), `"asleep" is no state`)
 	_, err := json.Marshal(marks.Agent{State: 9})
 	require.ErrorContains(t, err, "AgentState(9) is no state")
+}
+
+// Fan-out has ended the mark, and its owner's write of that end was refused, since an operator has ended the mark as well. The owner writes
+// both: the end of fan-out with its reason, and one with a reason of its own, which answers the operator.
+func TestAnEndOfFanoutAnswersNoOperator(t *testing.T) {
+	t.Parallel()
+	moved := native.Mark{ID: own, State: native.MarkStateEnded, Reason: native.MarkEndMoved, At: noon}
+	record := marks.Agent{State: marks.AgentStarting, MarkID: own, MarkStore: here, SuspendedAt: noon}.Ended(moved, "")
+	operators := native.Mark{ID: own, State: native.MarkStateEnded, Reason: native.MarkEndOperator, At: noon.Add(time.Minute)}
+	record = reports(record.FoundSuspended()).Ended(operators, "")
+	data, err := native.EncodeMark(native.Mark{ID: own, State: native.MarkStateEnded, Reason: native.MarkEndOperator, At: operators.At, Host: "h", Title: "t"})
+	require.NoError(t, err)
+	found := marks.Found{Data: data, Revision: 7}
+	for _, reason := range []string{native.MarkEndMoved, native.MarkEndResumed} {
+		require.False(t, record.IsOver() || record.IsAtRest(), "before the end as %s", reason)
+		require.Equal(t, marks.Ending{Step: marks.EndGoes, ID: own, Reason: reason}, record.OwnEnd(found, nil, nil))
+		record = record.Over(own, reason)
+		found = endedAs(t, reason, own)
+		found.Expires = true
+	}
+	require.True(t, record.IsOver())
+	require.Empty(t, record.OwedEnds)
+}
+
+func TestAnEndThatIsReadIsNoted(t *testing.T) {
+	t.Parallel()
+	moved := func(id string) marks.Found { return endedAs(t, native.MarkEndMoved, id) }
+	owes := func(id string) []marks.OwedEnd { return []marks.OwedEnd{{ID: id, As: native.MarkEndMoved}} }
+	for name, row := range map[string]struct {
+		record marks.Agent
+		found  marks.Found
+		want   marks.AgentState
+		owed   []marks.OwedEnd
+	}{
+		"it ends the present suspend":                        {marks.Agent{State: marks.AgentSuspended, MarkID: own, MarkStore: here}, moved(own), marks.AgentStarting, owes(own)},
+		"it is that of an earlier mark, and the agent rests": {marks.Agent{State: marks.AgentSuspended, MarkID: own, MarkStore: here}, moved(older), marks.AgentSuspended, owes(older)},
+		"it is that of an earlier mark of a suspend that has its own": {
+			marks.Agent{State: marks.AgentSuspending, MarkID: own, MarkStore: here}, moved(older), marks.AgentSuspending, owes(older)},
+		"that suspend has yet to get its mark": {marks.Agent{State: marks.AgentSuspending}, moved(older), marks.AgentRunning, owes(older)},
+	} {
+		noted, isNew := row.record.Notes(row.found, own)
+		require.True(t, isNew, name)
+		require.Equal(t, row.want, noted.State, name)
+		require.Equal(t, row.owed, noted.OwedEnds, name)
+		_, isNew = noted.Notes(row.found, own)
+		require.False(t, isNew, "%s: the record has it now", name)
+	}
+	_, isNew := marks.Agent{}.Notes(markOf(t, native.MarkStateStands, own), own)
+	require.False(t, isNew, "a mark that stands")
+	written := moved(own)
+	written.Expires = true
+	_, isNew = marks.Agent{}.Notes(written, own)
+	require.False(t, isNew, "the owner has written that end")
 }

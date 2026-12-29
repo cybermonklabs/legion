@@ -1,0 +1,11 @@
+--- a/packages/envoy/marks/markowner/loop.go
++++ b/packages/envoy/marks/markowner/loop.go
+@@ -925,7 +925,7 @@
+ }
+ 
+ // goesSoon reports whether an end of the owner's has less than half of its time left.
+-func goesSoon(end native.Mark) bool { return time.Since(end.At) >= native.MarkEndedTTL/2 }
++func goesSoon(native.Mark) bool { return false }
+ 
+ func (l *Loop) storeNow() string {
+ 	l.mu.Lock()

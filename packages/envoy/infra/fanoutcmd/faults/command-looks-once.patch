@@ -1,0 +1,11 @@
+--- a/packages/envoy/infra/fanoutcmd/marks.go
++++ b/packages/envoy/infra/fanoutcmd/marks.go
+@@ -164,7 +164,7 @@
+ 		return call.fail(fmt.Errorf("%w. Each end that is shown was written, and nobody has looked at it again", ctx.Err()))
+ 	}
+ 	for _, session := range ended {
+-		code = max(code, looksAgain(ctx, call, call.words[0], session))
++		_ = session
+ 	}
+ 	return code
+ }

@@ -1,3 +1,4 @@
+load("//bazel:controls.bzl", "control_inventory_test", "go_control_run_test")
 load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
 
 # gazelle:build_tags natslive
@@ -49,4 +50,36 @@ go_tagged_test(
     of = "fanoutcmd_test",
     deadline = 60,
     tag = "natslive",
+)
+
+_FAULTS = {
+    "command-looks-once": ("TestMarksEndLooksAtEachKeyOnceMore", "the command says nothing of a mark that stands again"),
+}
+
+[
+    go_control_run_test(
+        name = "control_" + fault.replace("-", "_"),
+        size = "small",
+        deadline = 60,
+        filter = test,
+        library = ":fanoutcmd",
+        message = message,
+        patch = "faults/%s.patch" % fault,
+        test = ":fanoutcmd_natslive_test",
+        test_args = [
+            "-test.run=^%s$" % test,
+            "-test.v",
+            "-test.count=1",
+            "-test.timeout=50s",
+        ],
+    )
+    for fault, (test, message) in _FAULTS.items()
+]
+
+control_inventory_test(
+    name = "control_inventory_test",
+    size = "small",
+    controls = [":control_" + fault.replace("-", "_") for fault in _FAULTS],
+    patches = glob(["faults/*.patch"]),
+    roots = [package_name() + "/"],
 )

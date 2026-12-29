@@ -1,6 +1,6 @@
 --- a/packages/envoy/marks/markcheck/roles.go
 +++ b/packages/envoy/marks/markcheck/roles.go
-@@ -97,6 +97,11 @@
+@@ -113,6 +113,11 @@
  		return marks.Unknown, err
  	}
  	standing, mark := reading.Judge(bothOwners)
@@ -9,6 +9,6 @@
 +			standing = marks.Unknown
 +		}
 +	}
- 	r.mu.Lock()
- 	defer r.mu.Unlock()
- 	switch {
+ 	if standing == marks.Ended && reading.Mark.Stored.IsZero() {
+ 		standing = marks.Unknown
+ 	}

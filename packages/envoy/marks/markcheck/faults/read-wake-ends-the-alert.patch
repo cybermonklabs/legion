@@ -1,6 +1,6 @@
 --- a/packages/envoy/marks/markowner/loop.go
 +++ b/packages/envoy/marks/markowner/loop.go
-@@ -1043,6 +1043,11 @@
+@@ -1187,6 +1187,11 @@
  
  func (l *Loop) starts(ctx context.Context, row Row, agent marks.Agent, look seen, why string) error {
  	next, was := agent.Start(), row.Agent()
@@ -11,4 +11,4 @@
 +	}
  	if next.State == was.State {
  		why = ""
- 		if next.MarkEndedAs == was.MarkEndedAs && next.UnmarkedIn == was.UnmarkedIn && next.MarkID == was.MarkID && next.MarkStore == was.MarkStore && next.OpenID == was.OpenID {
+ 		if next.MarkEndedAs == was.MarkEndedAs && next.OperatorEndedAt.Equal(was.OperatorEndedAt) && next.UnmarkedIn == was.UnmarkedIn && next.MarkID == was.MarkID && next.MarkStore == was.MarkStore && next.OpenID == was.OpenID {

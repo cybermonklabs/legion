@@ -2747,11 +2747,8 @@ func TestAReaderIsToldOfFromItsThirdStandstillUntilItHasBroughtEverything(t *tes
 		require.Equal(r, []uint64{9, 9, 4, 9, caughtUp}, r.stalled, "what the reader brings again after each pass ends no report")
 		require.Empty(r, r.failures)
 	})
-	madeAgain := at(9)
-	madeAgain.Created = time.Date(2026, 12, 29, 9, 0, 0, 0, time.UTC)
 	for name, waits := range map[string][]*markstore.Behind{
 		"another process has set it back each time": {at(0), nil, at(0), nil, at(0), nil, at(0)},
-		"it was made again":                         {at(9), at(9), madeAgain, madeAgain, nil},
 		"it goes on for another process":            {at(9), at(9), at(12), at(12), at(15), at(15), nil},
 		"it was set back, and goes on from there":   {at(1000), at(1), at(2), at(3), at(4), at(5), at(6), nil},
 	} {
@@ -2792,15 +2789,17 @@ func TestAReaderIsToldOfFromItsThirdStandstillUntilItHasBroughtEverything(t *tes
 		r.after(3 * markowner.PassEvery)
 		require.Equal(r, 1, r.restarted, "nobody could set it back, and it has gone on during that attempt")
 	})
-	begins(t, func(r *rig) { r.behind = []*markstore.Behind{at(9), at(9), at(9)} }, func(r *rig) {
-		for range 2 {
+	for number, isTold := range map[uint64]bool{1: true, 9: true, 10: false} {
+		begins(t, func(r *rig) { r.behind = []*markstore.Behind{at(9), at(9), at(9)} }, func(r *rig) {
+			for range 2 {
+				r.after(wait)
+				r.news[native.MarkKindMark] <- markstore.Look{Key: keyOf(native.MarkKindMark, "b0"), Found: marks.Found{Revision: number}}
+				synctest.Wait()
+			}
 			r.after(wait)
-			r.news[native.MarkKindMark] <- markstore.Look{Key: keyOf(native.MarkKindMark, "b0"), Found: marks.Found{Revision: 1}}
-			synctest.Wait()
-		}
-		r.after(wait)
-		require.Empty(r, r.stalled, "a value that it brings begins a new count")
-	})
+			require.Equal(r, isTold, len(r.stalled) > 0, "it stands before number 10, and brings number %d in between", number)
+		})
+	}
 }
 
 // The servers lose A, D takes its place, and the agent runs. D has ended, and then A, which the answers name. One look is

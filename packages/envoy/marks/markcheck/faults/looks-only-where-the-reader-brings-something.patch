@@ -1,6 +1,6 @@
 --- a/packages/envoy/marks/markowner/loop.go
 +++ b/packages/envoy/marks/markowner/loop.go
-@@ -64,6 +64,7 @@
+@@ -65,6 +65,7 @@
  	store   string
  	turns   map[string]chan struct{}
  	first   map[native.MarkKeyName]note
@@ -8,7 +8,7 @@
  	refused map[string]note
  	written map[string]write
  	// sighted is the newest number that this process has seen of each mark and answer in the last two passes, for as long as a
-@@ -294,6 +295,7 @@
+@@ -320,6 +321,7 @@
  	store, err := l.keys.Store(ctx)
  	l.mu.Lock()
  	l.isIn(store)
@@ -16,7 +16,7 @@
  	maps.DeleteFunc(l.first, func(_ native.MarkKeyName, first note) bool {
  		return first.left != nil && time.Since(first.at) >= 2*l.options.PassEvery
  	})
-@@ -406,8 +408,15 @@
+@@ -525,8 +527,15 @@
  }
  
  func (l *Loop) looksAtMarks(ctx context.Context, store string, sessions []string, complete markstore.Look, isNamed bool) error {
@@ -32,15 +32,15 @@
  			return l.looks(ctx, native.MarkKindMark, session, nil, unanswered)
  		})
  	}
-@@ -547,6 +556,11 @@
- 	err = l.follows(kind, still, brought, err)
- 	newest := map[string]seen{}
- 	for _, look := range brought.Looks {
+@@ -686,6 +695,11 @@
+ 			continue
+ 		}
+ 		l.sees(look)
 +		if kind == native.MarkKindMark {
 +			l.mu.Lock()
 +			l.brought[look.Key.Session] = true
 +			l.mu.Unlock()
 +		}
- 		if look.Key.Kind == kind {
- 			l.sees(look)
- 			newest[look.Key.Session] = seen{look, began}
+ 		newest[look.Key.Session] = seen{look, at.began, at.order}
+ 	}
+ 	_, failed := sideBySide(ctx, slices.Collect(maps.Values(newest)), never, func(look seen) error {

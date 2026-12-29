@@ -1,6 +1,6 @@
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -458,7 +458,7 @@
+@@ -469,7 +469,7 @@
        }
        else if (isIts and (store == 0 or itsStore == store))
          drop(if (op.mark.id == r.open and store > 0) setRecord(x, op.s, inForce(r)) else x, p)

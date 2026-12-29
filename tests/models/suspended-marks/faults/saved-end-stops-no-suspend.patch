@@ -1,0 +1,11 @@
+--- a/tests/models/suspended-marks/suspended_marks.qnt
++++ b/tests/models/suspended-marks/suspended_marks.qnt
+@@ -461,7 +461,7 @@
+       else if (r.st == "running") drop(owesFor(x, op.s, left, op.mark), p)
+       else if (r.isEnded) drop(x, p)
+       else if (isEndedBy(r, op.mark)) {
+-        val z = named(wake(x, op.s), op.s, op.mark)
++        val z = named(x, op.s, op.mark)
+         val told = z.records.get(op.s)
+         drop(setRecord({ ...z, told: x.told.union(Set(op.s)) }, op.s,
+           { ...(if (isOthers(op.mark)) owesOthers(told, op.mark) else hears(told)), isEnded: true, isOver: false, id: if (r.open > 0 and op.mark.id == r.open) r.open else ownId(told), open: 0, openStore: 0,

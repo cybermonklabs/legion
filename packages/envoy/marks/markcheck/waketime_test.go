@@ -32,7 +32,15 @@ const (
 )
 
 //nolint:paralleltest // it measures times, which another case beside it would change
-func TestWakeTime1AtTenTimesTodaysLoad(t *testing.T) {
+func TestWakeTime1AtTenTimesTodaysLoad(t *testing.T) { wakesBeside(t, busiest) }
+
+//nolint:paralleltest // it measures times, which another case beside it would change
+func TestWakeTime1AtTenTimesTodaysBusiestHour(t *testing.T) { wakesBeside(t, busiestHour) }
+
+// wakesBeside sends 1,000 sleeping agents one message each over ten seconds, and another 1,000 at once, beside so many messages a second to
+// other sessions.
+func wakesBeside(t *testing.T, beside int) {
+	t.Helper()
 	w := startWorldOnDisk(t)
 	w.ages.minute, w.comparesEachMinute, w.readsAnew = time.Minute, true, true
 	w.fresh()
@@ -59,17 +67,14 @@ func TestWakeTime1AtTenTimesTodaysLoad(t *testing.T) {
 
 	js, err := jetstream.New(w.connect(adminName), jetstream.WithPublishAsyncMaxPending(wokenAtOnce))
 	require.NoError(t, err)
-	w.publishes(directPrefix+c.sessions[3*wokenAtOnce], "first")
+	w.publishes(directPrefix+c.sessions[2*wokenAtOnce], "first")
 	first := report.serves(8, "one agent has started", func(sample map[string]float64) bool {
 		return sample[standingSeries] == standingMarks-1
 	})
 
-	rounds := []struct {
-		beside int
-		over   time.Duration
-	}{{busiestHour, 5 * time.Second}, {busiest, 5 * time.Second}, {busiest, 0}}
-	for i, round := range rounds {
-		l, over := w.startLoad(round.beside, messageBytes), round.over
+	rounds := []time.Duration{10 * time.Second, 0}
+	for i, over := range rounds {
+		l := w.startLoad(beside, messageBytes)
 		sessions := c.sessions[i*wokenAtOnce : (i+1)*wokenAtOnce]
 		start := time.Now()
 		for n, session := range sessions {
@@ -98,7 +103,7 @@ func TestWakeTime1AtTenTimesTodaysLoad(t *testing.T) {
 		}
 		l.ends()
 		require.Zero(t, l.refused.Load())
-		require.InDelta(t, round.beside, l.perSecond(), float64(round.beside)/20)
+		require.InDelta(t, beside, l.perSecond(), float64(beside)/20)
 	}
 	woken := len(rounds) * wokenAtOnce
 	testwait.Eventually(t, "no mark of a started agent stands", func() bool { return c.stillMarked(c.sessions[:woken]) == 0 })

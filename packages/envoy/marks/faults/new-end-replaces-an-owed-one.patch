@@ -1,6 +1,6 @@
 --- a/packages/envoy/marks/agent.go
 +++ b/packages/envoy/marks/agent.go
-@@ -309,7 +309,7 @@
+@@ -326,7 +326,7 @@
  		a.OperatorEndedAt, a.MarkEndedAs = end.At, end.Reason
  	case !isOwnReason(end.Reason):
  		if owed := (OwedEnd{end.ID, end.Reason}); !slices.Contains(a.OwedEnds, owed) {
@@ -8,4 +8,4 @@
 +			a.OwedEnds = []OwedEnd{owed}
  		}
  		if !isOfRecord {
- 			if a.State == AgentSuspending {
+ 			if a.State == AgentSuspending && !a.isMarkOwed() {

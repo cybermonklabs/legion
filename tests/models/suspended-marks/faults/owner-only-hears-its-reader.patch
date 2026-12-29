@@ -1,6 +1,6 @@
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -1014,7 +1014,7 @@
+@@ -1026,7 +1026,7 @@
      startAgent(through(completes(seen, p), p), p)
    }
    // In each pass the owner asks for the key itself, and not only for what its reader brings.

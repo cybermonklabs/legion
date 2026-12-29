@@ -71,7 +71,7 @@ The records are those of `packages/contracts/src/envoy-native-marks.ts`.
   Both processes begin acts, in any order, and either can begin one while the other pauses within its own.
   TLC visits every state that these steps reach, and takes states as one that differ only in what no later step reads.
   That merging takes one thing for granted: ids and revisions are compared only for being the same, never as higher or lower.
-  Six properties cannot break there, since it lacks the acts that they judge: `workingKeepsRole`, `endHolds`, `lateEndHarmless`, `listStays`, `wakesTold` and `othersEndStays`.
+  Five properties cannot break there, since it lacks the acts that they judge: `workingKeepsRole`, `lateEndHarmless`, `listStays`, `wakesTold` and `othersEndStays`.
 
 - **By chance:** everything else.
   A search takes random orders of steps from the start states in `WORLDS`, each with the acts that `SCENES` allows it.
@@ -140,14 +140,18 @@ While the owner's reader stands still, the mark and the answers to it stay.
 The model does not count that as proved: it names such sessions in `strays`, and demands the end as soon as the reader goes on.
 A mark that stands beside such a record for any other reason breaks the property at once.
 
-`othersEndStays` says nothing in two cases:
+The servers can lose the last value of a key without a word, and give its number to an end by somebody else.
+A write of the owner that was on its way over the lost value then lands over that end, which it has not read.
 
-- **A write that had read another value.**
-  The servers lose the last value of a key without a word, and give its number to an end by somebody else.
-  A write of the owner that was on its way over the lost value then lands over that end, and nobody has seen it.
-  This is a limit that is still open, not one that is accepted.
+- **`endHolds` sets aside an operator's end that no process of the owner had saved before that.**
+  The mark stands then, and the suspend goes on.
+  Each other property still has to hold for such an order.
+  This is a limit that is still open, not one that is accepted: `endAboutToBeLostUnsaved` counts it by itself.
+  Each other end counts although a mark has gone over it: the suspend is over once every part runs.
 
-- **A record that comes back from before the owner noted such an end.**
+- **`othersEndStays` does not ask for the reason of an end that the owner's own end has replaced so.**
+
+`othersEndStays` also says nothing of an end that a record had noted, once that record comes back from before it.
 
 ### The record and the runtime
 

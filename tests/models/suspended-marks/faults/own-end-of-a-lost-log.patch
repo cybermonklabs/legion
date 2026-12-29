@@ -1,6 +1,6 @@
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -656,7 +656,7 @@
+@@ -667,7 +667,7 @@
      val isNone = op.answer.st == "none"
      if (about(op) == 0 or (op.serial >= 0 and op.answer.st != "missing" and isProvenEnd(op, x.ids.get("marks")))) "missing"
      else if (op.serial >= 0 and op.mark.st == "damaged") (if (isNone) "waits" else op.answer.st)

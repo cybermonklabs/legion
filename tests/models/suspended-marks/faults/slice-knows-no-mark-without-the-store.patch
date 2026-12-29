@@ -1,6 +1,6 @@
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -579,7 +579,7 @@
+@@ -590,7 +590,7 @@
    }
    // The slice lists its own answers too. Each one counts as a standing mark until the end of that mark is found.
    pure def known(x: World, f: str): Set[str] = SESSIONS.filter(s =>

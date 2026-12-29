@@ -1,6 +1,6 @@
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -463,7 +463,7 @@
+@@ -474,7 +474,7 @@
        // suspend that has no mark yet is given up, since that end comes first.
        else if (isNews(r, op.mark)) drop(setRecord(x, op.s, { ...owesOthers(r, op.mark), st: if (r.st == "suspending") "running" else r.st }), p)
        else if (store == 0 or store != x.ids.get("marks")) drop(x, p)

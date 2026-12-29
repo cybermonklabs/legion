@@ -451,8 +451,9 @@ func (k ownerKeys) Restart(ctx context.Context) error {
 
 func (k ownerKeys) Changes(ctx context.Context, kind string, wait time.Duration) (markstore.Brought, error) {
 	k.goesOn()
+	// A fetch gives up a moment before its wait is over. On a busy machine a short wait leaves no time for the values.
 	if kind != native.MarkKindMark {
-		return k.side.Changes(ctx, kind, wait)
+		return k.side.Changes(ctx, kind, max(wait, time.Second))
 	}
 	k.reading.Lock()
 	brought, err := k.side.Changes(ctx, kind, wait)

@@ -441,7 +441,7 @@ func (w *walk) after(is marks.Agent, at look, act marks.Act, lefts func() []mark
 		for _, ending := range endings(is, at, lefts) {
 			if ending.Step == marks.EndOwes {
 				owes := is.Owes(ending.ID, true)
-				add(": an answer waits for the end that is there", owes, always(drops(is, owes)), func(t *truth) { t.canBeAnswered, t.isEndTaken = true, false })
+				add(": an answer waits for the end that is there", owes, always(drops(is, owes)), func(t *truth) { t.canBeAnswered, t.isEndTaken, t.endedAs = true, false, "" })
 			}
 			if ending.Step != marks.EndGoes {
 				continue
@@ -449,13 +449,19 @@ func (w *walk) after(is marks.Agent, at look, act marks.Act, lefts func() []mark
 			id := cmp.Or(ending.ID, another(is))
 			over := is.Over(id, ending.Reason)
 			lost := marks.Agent{OwedEnds: slices.DeleteFunc(slices.Clone(is.OwedEnds), func(owed marks.OwedEnd) bool { return owed == marks.OwedEnd{ID: id, As: ending.Reason} })}
-			wrong := func(t truth) string { return cmp.Or(endsTooSoon(is)(t), drops(lost, over), spoils(at, ending)) }
+			unanswered := ""
+			if is.MarkEndedAs == native.MarkEndOperator && !is.IsMarkOver && over.IsMarkOver && ending.Reason == native.MarkEndSession {
+				unanswered = "an end with the reason of somebody else counts as the answer to an operator"
+			}
+			wrong := func(t truth) string {
+				return cmp.Or(endsTooSoon(is)(t), drops(lost, over), spoils(at, ending), unanswered)
+			}
 			add(": taken", over, wrong, func(t *truth) { t.canStand, t.isEndTaken = false, t.isEndTaken || over.IsMarkOver })
 			add(": taken, and not noted", is, wrong, func(t *truth) { t.canStand, t.isEndTaken = false, t.isEndTaken || id == is.MarkID })
 		}
 	case marks.ActAdopt:
 		adopts, wrong := is.Adopts(at.found), ""
-		if adopts.ReportID == is.ReportID {
+		if adopts.ReportID == is.ReportID && !is.IsDeleted {
 			wrong = "a report from before that mark was found counts"
 		}
 		add("", adopts, always(cmp.Or(wrong, drops(is, adopts))), func(t *truth) { t.canStand, t.canBeAnswered, t.isUnheard = true, true, true })
@@ -465,33 +471,31 @@ func (w *walk) after(is marks.Agent, at look, act marks.Act, lefts func() []mark
 		} else {
 			add(": refused two times", is.Unmarked(here).Start(), nil, func(t *truth) { t.isRefused = true })
 		}
-	case marks.ActEnded:
-		add("", is.Ended(at.mark, another(is)).Start(), nil, func(t *truth) {
-			t.isEndTaken = false
-			if t.canBeAnswered = true; at.mark.Reason != native.MarkEndResumed {
-				t.endedAs = at.mark.Reason
-			}
-			if at.mark.Reason == native.MarkEndOperator {
-				t.answered = at.mark.At
-			}
-		})
 	case marks.ActClear:
 		if at.mark.Reason == "" || at.mark.Reason == native.MarkEndResumed {
 			moves = append(moves, w.clears(is, at)...)
 		}
-	case marks.ActAnswer:
-		ended := is.Ended(at.mark, another(is))
-		add("", ended, always(drops(is, ended)), func(t *truth) {
-			t.canBeAnswered, t.isEndTaken = true, t.isEndTaken && ended.IsMarkOver
-			if is.State != marks.AgentRunning && !is.HasMark(at.mark.ID) {
-				return
-			}
-			if t.endedAs = at.mark.Reason; at.mark.Reason == native.MarkEndOperator {
-				t.answered = at.mark.At
-			}
-		})
+	}
+	if noted, isNew := is.Notes(at.found, another(is)); isNew {
+		moves = append(moves, notes(is, at, noted))
+	} else if act == marks.ActEnded || act == marks.ActAnswer {
+		add("", is, always("an end by somebody else is judged as new, and the record has it"), func(*truth) {})
 	}
 	return moves
+}
+
+// notes is the record that takes an end by somebody else. The loop takes each one that it has read, whatever its key holds by then.
+func notes(is marks.Agent, at look, noted marks.Agent) move {
+	return move{name: at.name + ": noted", to: noted, needs: isFit(is), wrong: always(drops(is, noted)), does: func(t *truth) {
+		t.canBeAnswered, t.isEndTaken = true, t.isEndTaken && noted.IsMarkOver
+		isOfSuspend := is.HasMark(at.mark.ID) || is.State == marks.AgentRunning && cmp.Or(is.MarkID, is.OpenID) == ""
+		if at.mark.Reason != native.MarkEndOperator && !isOfSuspend {
+			return
+		}
+		if t.endedAs = at.mark.Reason; at.mark.Reason == native.MarkEndOperator {
+			t.answered = at.mark.At
+		}
+	}}
 }
 
 func isByAnother(at look) bool {
@@ -524,12 +528,18 @@ func (w *walk) lefts(is marks.Agent) []marks.Left {
 	return lefts
 }
 
-// pairs are looks at both answers that can find one, or one each.
+// pairs are looks at both answers that can find one, or one each: to one mark or to two, of which the record can know none.
 func (w *walk) pairs(is marks.Agent) []marks.Left {
-	pairs := w.lefts(is)
+	pairs, first, second := w.lefts(is), another(is), ""
+	for n := range names {
+		if id := idOf(n + 1); id != first && !knows(is, id) {
+			second = id
+			break
+		}
+	}
 	for mail, none := range w.none {
 		for roles, other := range w.none {
-			if !isAlike(is, mail) && !isAlike(is, roles) && mail != roles {
+			if isTwoUnknown := mail == second && roles == first; isTwoUnknown || !isAlike(is, mail) && !isAlike(is, roles) {
 				pairs = append(pairs, marks.Left{Mail: none, Roles: other})
 			}
 		}

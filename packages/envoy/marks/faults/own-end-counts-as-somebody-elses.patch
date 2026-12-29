@@ -1,8 +1,8 @@
 --- a/packages/envoy/marks/agent.go
 +++ b/packages/envoy/marks/agent.go
-@@ -245,7 +245,7 @@
+@@ -248,7 +248,7 @@
  	if end.Reason == native.MarkEndOperator {
- 		return a.isUnanswered(end)
+ 		return a.IsUnanswered(end)
  	}
 -	return a.isEndOf(end) && !isOwnReason(end.Reason)
 +	return a.isEndOf(end)

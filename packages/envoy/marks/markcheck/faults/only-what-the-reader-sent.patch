@@ -1,6 +1,6 @@
 --- a/packages/envoy/marks/markowner/loop.go
 +++ b/packages/envoy/marks/markowner/loop.go
-@@ -311,6 +311,9 @@
+@@ -337,6 +337,9 @@
  	}
  	for _, kind := range []string{native.MarkKindMail, native.MarkKindRoles} {
  		failures = append(failures, l.looksAtEach(ctx, kind, sessions, func(session string, unanswered *silence) error {

@@ -1,6 +1,6 @@
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -405,7 +405,7 @@
+@@ -416,7 +416,7 @@
    }
    pure def leftOf(x: World, s: str): int = if (x.mail.get(s).st != "missing") x.mail.get(s).id else x.roles.get(s).id
    pure def markStep(from: World, p: str, op: Op): World = {
@@ -9,7 +9,7 @@
      val shown = if (op.at == 1 and not(isUnsure(x, op.s))) stranger(x, op) else 0
      val y = judgeMark(if (shown > 0) { ...x, strange: x.strange.set(op.s, shown) } else x, p, op)
      breaks(y, "foundEndsAfterAReport", op.at == 1 and y.strange.get(op.s) > 0 and Set("end", "over", "again").contains(y.ops.get(p).verdict))
-@@ -424,6 +424,7 @@
+@@ -435,6 +435,7 @@
      val y = if (isNameless) { ...x, nextId: x.nextId + 1 } else x
      if (op.at == 1) {
        if (isUnsure(x, op.s)) drop(x, p)

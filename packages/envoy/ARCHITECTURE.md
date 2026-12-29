@@ -705,6 +705,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The proof that no answer is left is two looks for one question in the record, and each answer that any process finds takes the question away: what one process has not seen proves nothing against what another has.
   No start, deletion or later mark takes one of them away, but for the report: an agent that its owner deletes gives none.
   An answer that is found for an agent at rest, or for a session without a row, is noted in a row before anybody acts on it, since its reader brings each value once and no pass goes through such a session.
+  An end that somebody else has written goes into the record before the process writes at that key, keeps an answer or freezes the agent, and the process keeps the end until the record has that very one: what the key holds by then says nothing about it, since a write that was on its way can land over an end that nobody has saved.
   The key of a mark holds one end, so the owner writes the one that an answer can wait for, also over another mark that stands there, and the next one only once that answer has gone.
   `marks.Agent.OwnEnd` is the one rule for an end that the owner writes: whether it may go out, and under which mark's name.
   No end goes out while the record waits for a report, whatever a look finds, since the agent can sleep under a mark that the record does not name.

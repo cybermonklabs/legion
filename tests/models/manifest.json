@@ -2385,6 +2385,11 @@
           "depths": ["ci"]
         },
         {
+          "name": "endAboutToBeLostUnsaved",
+          "kind": "witness",
+          "depths": ["deep"]
+        },
+        {
           "name": "frozenBesideAnOldEnd",
           "kind": "witness",
           "depths": ["deep"]
@@ -2530,6 +2535,12 @@
           "patch": "tests/models/suspended-marks/faults/operators-end-counts-twice.patch",
           "violates": "holdsInEachRun",
           "tests": ["operatorsEndCountsOnceTest"]
+        },
+        {
+          "name": "saved-end-stops-no-suspend",
+          "patch": "tests/models/suspended-marks/faults/saved-end-stops-no-suspend.patch",
+          "violates": "holdsInEachRun",
+          "tests": ["savedEndOutlastsAMarkOnItsNumberTest"]
         },
         {
           "name": "operators-end-is-not-noted",
@@ -2843,7 +2854,8 @@
                 "own-end-keeps-the-operators-reason",
                 "operators-end-at-rest-is-left",
                 "second-end-names-no-mark",
-                "own-end-takes-a-new-id"
+                "own-end-takes-a-new-id",
+                "saved-end-stops-no-suspend"
               ]
             },
             {

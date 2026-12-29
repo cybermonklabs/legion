@@ -1,8 +1,8 @@
 --- a/packages/envoy/marks/agent.go
 +++ b/packages/envoy/marks/agent.go
-@@ -735,7 +735,7 @@
+@@ -759,7 +759,7 @@
  		return a.judgeOwedEnd(found, isKnown, mark, before)
- 	case a.MarkEndedAs != "":
+ 	case a.MarkEndedAs != "" && !(isKnown && a.IsUnanswered(mark)):
  		return ActNone
 -	case isKnown && a.isEndedBy(mark):
 +	case isKnown && mark.State == native.MarkStateEnded:

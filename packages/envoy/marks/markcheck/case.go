@@ -398,7 +398,7 @@ func (c *rigCase) operates(args ...string) string {
 // operatorEnds ends the mark of session. The end holds as soon as the command has answered.
 func (c *rigCase) operatorEnds(session string) {
 	c.t.Helper()
-	c.operates("marks", "end", ownerA, session)
+	c.operates("marks", "end", "--look-again-after", "0s", ownerA, session)
 	standing, mark := c.standing(ownerA, session)
 	require.Equal(c.t, marks.Ended, standing)
 	require.Equal(c.t, native.MarkEndOperator, mark.Reason)

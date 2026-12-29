@@ -369,11 +369,14 @@ func TestAReplayThatGoesOnIsNotToldAsAStandstill(t *testing.T) {
 func TestNoFirstMarkBesideAnAnswerSeenWhileTheStoreIsAsked(t *testing.T) {
 	t.Parallel()
 	mail := keyOf(native.MarkKindMail, session)
-	for name, isBrought := range map[string]bool{"an answer comes then": true, "nothing comes": false} {
+	for name, number := range map[string]uint64{"an answer comes then": 20, "one comes from a store that was made again": 3, "one comes with the last number of all": 9, "nothing comes": 0} {
+		isBrought := number > 0
 		t.Run(name, func(t *testing.T) {
 			var keys *process
 			begins(t, func(r *rig) {
 				r.keepsAnswers = true
+				r.revision = 9
+				r.values[mail] = marks.Found{Revision: 9}
 				keys = &process{hub: r.hub}
 				r.loop = r.loopOf(keys)
 			}, func(r *rig) {
@@ -389,7 +392,7 @@ func TestNoFirstMarkBesideAnAnswerSeenWhileTheStoreIsAsked(t *testing.T) {
 						}
 						r.hub.mu.Lock()
 						r.revision++
-						r.values[mail] = marks.Found{Data: r.waitsFor(orderC), Revision: r.revision}
+						r.values[mail] = marks.Found{Data: r.waitsFor(orderC), Revision: number}
 						r.news[native.MarkKindMail] <- markstore.Look{Key: mail, Found: r.values[mail]}
 						r.hub.mu.Unlock()
 						time.Sleep(200 * time.Millisecond)
@@ -738,4 +741,470 @@ func TestAnAgentStartsWhereAnOldEndHasReplacedTheOneOfItsMark(t *testing.T) {
 			})
 		})
 	}
+}
+
+// The agent sleeps. The reader brings that mail waits, or an end by somebody else, and the record cannot be written just then. From then
+// on no server can read that key, and after such an end none of the session's keys. The owner goes by what it has heard.
+func TestAWakeThatNoRecordTookOutlivesItsKey(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{native.MarkKindMail, native.MarkKindRoles, native.MarkKindMark} {
+		begins(t, nil, func(r *rig) {
+			r.freezes()
+			key := keyOf(kind, session)
+			r.set(func() {
+				r.record.saveErr = errors.New("no database")
+				r.silent = func(at native.MarkKeyName) bool { return at == key || kind == native.MarkKindMark }
+				r.revision++
+			})
+			data := r.waitsFor(r.record.get().MarkID)
+			if kind == native.MarkKindMark {
+				data = r.markData(r.record.get().MarkID, native.MarkStateEnded, native.MarkEndMoved)
+			}
+			r.news[kind] <- markstore.Look{Key: key, Found: marks.Found{Data: data, Revision: r.revision}}
+			r.after(time.Second)
+			require.Equal(r, marks.AgentSuspended, r.record.get().State)
+			r.set(func() { r.record.saveErr = nil })
+			r.after(3 * markowner.PassEvery)
+			r.failures = nil
+			require.Equal(r, marks.AgentStarting, r.record.get().State, "the owner goes by what it has read under the key of %s", kind)
+		})
+	}
+}
+
+// No record can be read since the reader has brought that mail waits, and the key is empty by now, or since a look has found an end by
+// somebody else, which stays at its key. A pass asks for the record no more often than for a session of which nobody has heard anything.
+func TestAPassTriesWhatNoRecordTookOnce(t *testing.T) {
+	t.Parallel()
+	loads := map[string]int{}
+	for _, what := range []string{"nothing", "a wake", "an end"} {
+		begins(t, nil, func(r *rig) {
+			r.freezes()
+			r.after(markowner.PassEvery)
+			count := 0
+			r.set(func() {
+				r.record.loadErr = errors.New("no database")
+				r.record.before = func(call, _ string) {
+					if call == "load" {
+						count++
+					}
+				}
+				id := r.record.agents[session].MarkID
+				r.revision++
+				switch what {
+				case "a wake":
+					r.news[native.MarkKindMail] <- markstore.Look{Key: keyOf(native.MarkKindMail, session), Found: marks.Found{Data: r.waitsFor(id), Revision: r.revision}}
+				case "an end":
+					r.values[keyOf(native.MarkKindMark, session)] = marks.Found{Data: r.markData(id, native.MarkStateEnded, native.MarkEndMoved), Revision: r.revision}
+				}
+			})
+			r.removes(native.MarkKindMail)
+			r.after(time.Second)
+			r.set(func() { count = 0 })
+			r.after(3 * markowner.PassEvery)
+			r.set(func() { loads[what] = count })
+			r.failures = nil
+		})
+	}
+	require.NotZero(t, loads["nothing"])
+	require.Equal(t, map[string]int{"nothing": loads["nothing"], "a wake": loads["nothing"], "an end": loads["nothing"]}, loads)
+}
+
+// The reader brings an answer to D, and the record of the agent at rest cannot be read. An older value of the same key comes late, one
+// that names no mark. The answer to D is still noted once the record can be read.
+func TestALateValueWithoutAMarkTakesNoAnswerAway(t *testing.T) {
+	t.Parallel()
+	roles := keyOf(native.MarkKindRoles, session)
+	begins(t, func(r *rig) { r.keepsAnswers = true; r.record.agents[session] = marks.Agent{} }, func(r *rig) {
+		r.after(time.Second)
+		r.set(func() {
+			r.record.loadErr = errors.New("no database")
+			r.revision = 9
+			r.values[roles] = marks.Found{Data: r.waitsFor(orderD), Revision: 9}
+		})
+		r.news[native.MarkKindRoles] <- markstore.Look{Key: roles, Found: r.values[roles]}
+		r.after(time.Second)
+		r.news[native.MarkKindRoles] <- markstore.Look{Key: roles, Found: marks.Found{Data: r.encoded(native.Answer{ID: native.UndecodableMarkID, State: native.AnswerStateNone}), Revision: 7}}
+		r.after(time.Second)
+		r.set(func() { r.record.loadErr = nil })
+		r.tenMinutes()
+		id, _ := r.endStored()
+		r.failures = nil
+		require.Equal(r, orderD, id, "the answer to D waits for its end")
+	})
+}
+
+// A process is about to write the first mark of a suspend. The servers lose the value that it goes over without a word, and give its
+// number to an operator's end. This process of the owner reads that end, and then the mark lands on it. The suspend is given up all the
+// same, whatever stands there, and also where no record could be read just then.
+func TestAnOperatorsEndCountsOnceItIsRead(t *testing.T) {
+	t.Parallel()
+	mark := keyOf(native.MarkKindMark, session)
+	for name, row := range map[string]struct {
+		isLook, isDown bool
+		between        time.Duration
+	}{
+		"the reader brings it, and then the mark":                {between: time.Second},
+		"the reader brings both at once":                         {},
+		"the reader brings both at once, and no record is there": {isDown: true},
+		"a look finds it, and no record is there":                {isLook: true, isDown: true, between: time.Second},
+	} {
+		t.Run(name, func(t *testing.T) {
+			begins(t, func(r *rig) { r.isDeaf = true }, func(r *rig) {
+				r.after(time.Second)
+				r.set(func() {
+					r.record.agents[session] = marks.Agent{State: marks.AgentSuspending, OpenID: orderC, OpenStore: "one", SuspendedAt: time.Now(), MayHaveAnswers: true}
+					r.record.version[session]++
+					if row.isDown {
+						r.record.loadErr = errors.New("no database")
+					}
+				})
+				end := marks.Found{Data: r.markData(native.UndecodableMarkID, native.MarkStateEnded, native.MarkEndOperator), Revision: 9}
+				lands := marks.Found{Data: r.markData(orderC, native.MarkStateStands, ""), Revision: 10}
+				put := func(found marks.Found) { r.set(func() { r.values[mark], r.revision = found, found.Revision }) }
+				put(end)
+				if row.isLook {
+					_ = r.loop.Look(r.Context(), session)
+				} else {
+					r.hub.mu.Lock()
+					r.news[native.MarkKindMark] <- markstore.Look{Key: mark, Found: end}
+					if row.between == 0 {
+						r.news[native.MarkKindMark] <- markstore.Look{Key: mark, Found: lands}
+					}
+					r.hub.mu.Unlock()
+				}
+				r.after(row.between)
+				put(lands)
+				if !row.isLook && row.between > 0 {
+					r.news[native.MarkKindMark] <- markstore.Look{Key: mark, Found: lands}
+				}
+				r.after(time.Second)
+				r.set(func() { r.record.loadErr = nil })
+				r.after(markowner.PassEvery + 10*time.Second)
+				require.NotEqual(r, marks.AgentSuspending, r.record.get().State, "the suspend is over")
+				require.False(r, r.record.get().OperatorEndedAt.IsZero())
+				r.tenMinutes()
+				ended, _ := native.DecodeMark(r.hub.values[mark].Data)
+				r.failures = nil
+				require.Equal(r, []string{orderC, native.MarkStateEnded}, []string{ended.ID, ended.State}, "no mark stands over an agent at work")
+			})
+		})
+	}
+}
+
+// A mark D stands for a session without an agent and without a row. The row that owes its end is there before that end goes out: the save
+// after it can fail, and then nothing else says that an answer to D can be left.
+func TestTheRowOfASessionWithoutAnAgentComesBeforeItsEnd(t *testing.T) {
+	t.Parallel()
+	mark, roles := keyOf(native.MarkKindMark, session), keyOf(native.MarkKindRoles, session)
+	begins(t, func(r *rig) {
+		r.keepsAnswers = true
+		r.record.agents = map[string]marks.Agent{}
+	}, func(r *rig) {
+		r.after(time.Second)
+		isRow := false
+		r.set(func() {
+			r.revision = 9
+			r.values[mark] = marks.Found{Data: r.markData(orderD, native.MarkStateStands, ""), Revision: 9}
+			r.values[roles] = marks.Found{Data: r.encoded(native.Answer{ID: orderD, State: native.AnswerStateNone}), Revision: 7}
+			r.overtakes = func(string, markstore.Look, native.Mark) {
+				r.record.mu.Lock()
+				defer r.record.mu.Unlock()
+				_, isRow = r.record.agents[session]
+				r.record.saveErr = errors.New("no database")
+			}
+		})
+		r.news[native.MarkKindMark] <- markstore.Look{Key: mark, Found: r.values[mark]}
+		r.after(time.Second)
+		require.True(r, isRow, "the row is there when the end goes out")
+		r.set(func() { r.record.saveErr, r.overtakes = nil, nil })
+		r.tenMinutes()
+		id, reason := r.endStored()
+		require.Equal(r, []string{orderD, native.MarkEndDeleted}, []string{id, reason})
+		require.False(r, r.record.get().IsAtRest(), "the answer to D is there")
+		r.set(func() { delete(r.values, roles) })
+		r.keeps(false)
+		r.after(4 * markowner.PassEvery)
+		r.failures = nil
+		require.True(r, r.record.get().IsAtRest())
+	})
+}
+
+// The owner's own end of C stays while an answer waits for it at a service that is away for three days and more, and the end of D by
+// somebody else waits behind it. The end of C must not go by its age before that service is back, and D's comes then.
+func TestAnEndThatStaysIsRenewedInTime(t *testing.T) {
+	t.Parallel()
+	mark, mail := keyOf(native.MarkKindMark, session), keyOf(native.MarkKindMail, session)
+	begins(t, func(r *rig) { r.keepsAnswers = true }, func(r *rig) {
+		r.after(time.Second)
+		away := 0
+		var last time.Time
+		longest := time.Duration(0)
+		r.set(func() {
+			last = time.Now()
+			r.delay = 20 * time.Millisecond
+			r.overtakes = func(string, markstore.Look, native.Mark) {
+				away++
+				longest, last = max(longest, time.Since(last)), time.Now()
+			}
+			r.revision = 9
+			r.values[mark] = marks.Found{Data: r.markData(orderC, native.MarkStateEnded, native.MarkEndResumed), Revision: 9, Expires: true}
+			r.values[mail] = marks.Found{Data: r.waitsFor(orderC), Revision: 7}
+			r.record.agents[session] = marks.Agent{MarkID: orderC, MarkStore: "one", IsMarkOver: true, MayHaveAnswers: true, OwedEnds: []marks.OwedEnd{{ID: orderD, As: native.MarkEndMoved}}}
+			r.record.version[session]++
+		})
+		r.after(native.MarkEndedTTL + 4*markowner.PassEvery)
+		longest = max(longest, time.Since(last))
+		require.LessOrEqual(r, away, 3)
+		r.set(func() { delete(r.values, mail) })
+		r.after(4 * markowner.PassEvery)
+		id, reason := r.endStored()
+		r.failures = nil
+		require.Less(r, longest, native.MarkEndedTTL, "the end of C goes by its age while an answer waits for it")
+		require.Equal(r, []string{orderD, native.MarkEndMoved}, []string{id, reason})
+		require.True(r, r.record.get().IsAtRest())
+	})
+}
+
+// An operator ends a suspend, and the owner reads that end. The store has lost an earlier value and has given its number out again, so
+// the first mark of the suspend, which had read that value, lands over the operator's end. The end that the owner has read counts all
+// the same: the suspend is given up, and nobody sleeps under that mark.
+func TestAnOperatorsEndThatTheOwnerHasReadCounts(t *testing.T) {
+	t.Parallel()
+	mark := keyOf(native.MarkKindMark, session)
+	for name, row := range map[string]struct {
+		isAsleep, isRead, byLook, isAnswered bool
+	}{
+		"suspending, the reader brings it": {isRead: true},
+		"suspending, a look finds it":      {isRead: true, byLook: true},
+		"asleep, the reader brings it":     {isAsleep: true, isRead: true},
+		"asleep, a look finds it":          {isAsleep: true, isRead: true, byLook: true},
+		"suspending, its time is answered": {isRead: true, isAnswered: true},
+		"suspending, nobody reads it":      {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			begins(t, nil, func(r *rig) {
+				if row.isAsleep {
+					r.freezes()
+				} else {
+					r.suspends()
+				}
+				m := r.record.get().MarkID
+				stands := r.hub.values[mark]
+				at := time.Now().UTC().Truncate(time.Millisecond)
+				if row.isAnswered {
+					r.set(func() {
+						a := r.record.agents[session]
+						a.OperatorEndedAt = at
+						r.record.agents[session] = a
+						r.record.version[session]++
+					})
+				}
+				data, err := native.EncodeMark(native.Mark{State: native.MarkStateEnded, ID: m, At: at, Reason: native.MarkEndOperator})
+				require.NoError(r, err)
+				// Nobody but the one that has read the end hears of what the key holds before the first mark is over it.
+				r.set(func() {
+					r.revision++
+					ended := marks.Found{Data: data, Revision: r.revision}
+					r.revision++
+					r.values[mark] = marks.Found{Data: stands.Data, Revision: r.revision}
+					switch {
+					case row.isRead && row.byLook:
+						r.next[mark] = []marks.Found{ended}
+					case row.isRead:
+						r.news[native.MarkKindMark] <- markstore.Look{Key: mark, Found: ended}
+					}
+				})
+				if row.byLook {
+					_ = r.loop.Look(r.Context(), session)
+				}
+				r.after(time.Second)
+				for _, kind := range []string{native.MarkKindMail, native.MarkKindRoles} {
+					if r.record.get().State == marks.AgentSuspending {
+						r.answers(kind, native.Answer{ID: m, State: native.AnswerStateNone})
+					}
+				}
+				r.after(2 * markowner.PassEvery)
+				later := r.record.get().State
+				r.failures = nil
+				require.Equal(r, row.isRead && !row.isAnswered, later != marks.AgentSuspended, "whether the suspend is given up")
+			})
+		})
+	}
+}
+
+// The same while the first mark is still under way: the record has it as open, the key does not. The end is of an earlier mark, or of
+// one that nobody can name. Then the first mark lands. It does not stand on, and the next suspend gets its mark.
+func TestAnOperatorsEndThatIsReadWhileTheFirstMarkIsUnderWay(t *testing.T) {
+	t.Parallel()
+	mark := keyOf(native.MarkKindMark, session)
+	for name, row := range map[string]struct {
+		id     string
+		byLook bool
+	}{
+		"of an earlier mark, the reader brings it": {id: orderC},
+		"of an earlier mark, a look finds it":      {id: orderC, byLook: true},
+		"of no mark that has a name":               {id: native.UndecodableMarkID},
+	} {
+		t.Run(name, func(t *testing.T) {
+			begins(t, nil, func(r *rig) {
+				r.after(time.Second)
+				at := time.Now().UTC().Truncate(time.Millisecond)
+				data, err := native.EncodeMark(native.Mark{State: native.MarkStateEnded, ID: row.id, At: at, Reason: native.MarkEndOperator})
+				require.NoError(r, err)
+				r.set(func() {
+					r.revision = 12
+					ended := marks.Found{Data: data, Revision: 11}
+					r.values[mark] = marks.Found{Data: r.markData(orderD, native.MarkStateStands, ""), Revision: 12}
+					r.record.agents[session] = marks.Agent{State: marks.AgentSuspending, OpenID: orderD, OpenStore: "one", MayHaveAnswers: true, SuspendedAt: at}
+					r.record.version[session]++
+					if row.byLook {
+						r.next[mark] = []marks.Found{ended}
+					} else {
+						r.news[native.MarkKindMark] <- markstore.Look{Key: mark, Found: ended}
+					}
+				})
+				if row.byLook {
+					_ = r.loop.Look(r.Context(), session)
+				}
+				r.after(time.Second)
+				first := r.record.get().State
+				for range 6 {
+					r.after(markowner.PassEvery)
+					r.record.changes(reportsBack)
+				}
+				key, _ := native.DecodeMark(r.hub.values[mark].Data)
+				isAtRest := r.record.get().IsAtRest()
+				r.failures = nil
+				require.NotEqual(r, marks.AgentSuspended, first)
+				require.True(r, isAtRest)
+				require.Equal(r, native.MarkStateEnded, key.State)
+				r.freezes()
+			})
+		})
+	}
+}
+
+// The owner reads an end by somebody else and cannot save it at first. The process runs on. Meanwhile the first mark of the suspend
+// lands over that end. The owner judges that very end before anything else: it writes nothing at the key, keeps no answer and does not
+// freeze the agent before the record has it. Once it can save, the suspend is over.
+func TestAnEndThatCouldNotBeSavedIsJudgedFirst(t *testing.T) {
+	t.Parallel()
+	mark := keyOf(native.MarkKindMark, session)
+	for name, row := range map[string]struct {
+		isAsleep, byLook, isOverwritten, isConflict bool
+	}{
+		"suspending, by the reader, and the save fails":                 {isOverwritten: true},
+		"suspending, by a look, and the save fails":                     {isOverwritten: true, byLook: true},
+		"asleep, by the reader, and the save fails":                     {isOverwritten: true, isAsleep: true},
+		"asleep, by a look, and the save fails":                         {isOverwritten: true, isAsleep: true, byLook: true},
+		"suspending, by the reader, and another process is faster once": {isOverwritten: true, isConflict: true},
+		"suspending, by the reader, and the end stays at the key":       {},
+	} {
+		for _, reason := range []string{native.MarkEndOperator, native.MarkEndMoved} {
+			t.Run(name+", "+reason, func(t *testing.T) {
+				begins(t, nil, func(r *rig) {
+					if row.isAsleep {
+						r.freezes()
+					} else {
+						r.suspends()
+					}
+					m := r.record.get().MarkID
+					stands := r.hub.values[mark]
+					at := time.Now().UTC().Truncate(time.Millisecond)
+					data, err := native.EncodeMark(native.Mark{State: native.MarkStateEnded, ID: m, At: at, Reason: reason})
+					require.NoError(r, err)
+					early, tooSoon := 0, 0
+					hasIt := func(a marks.Agent) bool {
+						return a.OperatorEndedAt.Equal(at) || slices.Contains(a.OwedEnds, marks.OwedEnd{ID: m, As: reason}) || a.MarkEndedAs == reason
+					}
+					was := r.record.get()
+					watches := func() {
+						if now := r.record.agents[session]; !hasIt(now) && (now.State != was.State && now.State == marks.AgentSuspended || now.Mail.Revision != was.Mail.Revision || now.Roles.Revision != was.Roles.Revision) {
+							tooSoon++
+						}
+					}
+					r.set(func() {
+						if row.isConflict {
+							r.record.busy = 1
+						} else {
+							r.record.saveErr = errors.New("no database")
+						}
+						r.overtakes = func(string, markstore.Look, native.Mark) {
+							if !hasIt(r.record.get()) {
+								early++
+							}
+						}
+						r.record.before = func(string, string) {
+							r.record.mu.Lock()
+							defer r.record.mu.Unlock()
+							watches()
+						}
+						r.revision++
+						ended := marks.Found{Data: data, Revision: r.revision}
+						r.values[mark] = ended
+						if row.isOverwritten {
+							r.revision++
+							r.values[mark] = marks.Found{Data: stands.Data, Revision: r.revision}
+						}
+						if row.byLook {
+							r.next[mark] = []marks.Found{ended}
+						} else {
+							r.news[native.MarkKindMark] <- markstore.Look{Key: mark, Found: ended}
+						}
+					})
+					if row.byLook {
+						_ = r.loop.Look(r.Context(), session)
+					}
+					r.after(3 * time.Second)
+					r.set(func() { r.record.saveErr = nil })
+					for _, kind := range []string{native.MarkKindMail, native.MarkKindRoles} {
+						if r.record.get().State == marks.AgentSuspending {
+							r.answers(kind, native.Answer{ID: m, State: native.AnswerStateNone})
+						}
+					}
+					r.after(3 * markowner.PassEvery)
+					r.set(watches)
+					g := r.record.get()
+					r.failures = nil
+					require.Zero(r, early, "the owner writes at the key before it has saved the end")
+					require.Zero(r, tooSoon, "the owner keeps an answer or freezes the agent before it has saved the end")
+					require.NotEqual(r, marks.AgentSuspended, g.State, "the end that the owner has read is dropped")
+				})
+			})
+		}
+	}
+}
+
+// A kept end whose time the record has answered by then ends no later suspend.
+func TestAKeptEndThatIsAnsweredEndsNoLaterSuspend(t *testing.T) {
+	t.Parallel()
+	mark := keyOf(native.MarkKindMark, session)
+	begins(t, nil, func(r *rig) {
+		r.freezes()
+		m := r.record.get().MarkID
+		at := time.Now().UTC().Truncate(time.Millisecond)
+		data, err := native.EncodeMark(native.Mark{State: native.MarkStateEnded, ID: m, At: at, Reason: native.MarkEndOperator})
+		require.NoError(r, err)
+		r.set(func() {
+			r.record.saveErr = errors.New("no database")
+			r.revision++
+			r.values[mark] = marks.Found{Data: data, Revision: r.revision}
+			r.news[native.MarkKindMark] <- markstore.Look{Key: mark, Found: r.values[mark]}
+		})
+		r.after(3 * time.Second)
+		// Another process has saved that end and brought the agent to rest, and the program suspends it again.
+		r.set(func() {
+			r.record.saveErr = nil
+			r.record.agents[session] = marks.Agent{OperatorEndedAt: at}
+			r.record.version[session]++
+			r.revision++
+			r.values[mark] = marks.Found{Data: r.markData(m, native.MarkStateEnded, native.MarkEndResumed), Revision: r.revision, Expires: true}
+		})
+		r.removes(native.MarkKindMail)
+		r.removes(native.MarkKindRoles)
+		r.freezes()
+		r.after(3 * markowner.PassEvery)
+		r.failures = nil
+		require.Equal(r, marks.AgentSuspended, r.record.get().State)
+	})
 }

@@ -23,7 +23,8 @@ body: |-
   for them stands (`marks.Agent.RestID`), and each answer that any process finds takes it away (`marks.Agent.Hears`).
   An end that somebody else has written is owed as well (`marks.Agent.OwedEnds`), also one of a mark that the record of a
   sleeping agent does not name: the owner writes it again under the same id and reason, and `marks.Found.Expires` tells
-  which end the store will drop by itself.
+  which end the store will drop by itself. A process that has read such an end keeps it until the record has it
+  (`marks.Agent.Notes`), whatever the key holds by then.
   For a session that has no agent, `markowner.Records.Load` gives a row that `Save` makes. The loop asks for one where an
   answer for that session is left, so that another process goes on with it. The program removes it once it is at rest.
   An end by an operator or by fan-out (`markstore.Store.End`) no longer goes after 72 hours. It stays until the owner

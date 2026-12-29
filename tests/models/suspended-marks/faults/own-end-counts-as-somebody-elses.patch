@@ -1,6 +1,6 @@
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -177,7 +177,7 @@
+@@ -178,7 +178,7 @@
    // owner has answered says nothing any more.
    pure def isUnanswered(r: Record, mark: Mark): bool = mark.st == "ended" and mark.word > 0 and mark.word != r.word
    pure def isEndedBy(r: Record, mark: Mark): bool =

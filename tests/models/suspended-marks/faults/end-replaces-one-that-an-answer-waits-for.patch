@@ -1,6 +1,6 @@
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -441,7 +441,7 @@
+@@ -452,7 +452,7 @@
          else go(setRecord(z, op.s, answers), p, { ...op, was: endId(answers), id: endId(answers), verdict: "over" })
        }
        // The last end that the store has taken stays there while an answer waits for it.

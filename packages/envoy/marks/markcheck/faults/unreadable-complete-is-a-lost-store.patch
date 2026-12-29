@@ -1,6 +1,6 @@
 --- a/packages/envoy/marks/markowner/loop.go
 +++ b/packages/envoy/marks/markowner/loop.go
-@@ -412,6 +412,12 @@
+@@ -531,6 +531,12 @@
  		})
  	}
  	err := l.looksAtEach(ctx, native.MarkKindMark, sessions, func(session string, unanswered *silence) error {

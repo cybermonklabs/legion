@@ -3,8 +3,10 @@
 package markstore_test
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"strings"
 	"testing"
 	"time"
@@ -164,6 +166,8 @@ func TestTheStoreOnThreeServers(t *testing.T) {
 		require.Equal(t, marks.Ended, standing)
 		require.Equal(t, native.UndecodableMarkID, mark.ID, "the servers can have lost the mark that he means")
 	})
+
+	t.Run("each reading says when the store took the entry", func(t *testing.T) { readingsSayWhen(t, r) })
 
 	t.Run("a full store refuses a mark", func(t *testing.T) {
 		ctx := testwait.Context(t)
@@ -445,6 +449,77 @@ func TestTheStoreOnThreeServers(t *testing.T) {
 		_, err := r.store.Set(testwait.Context(t), empty, standsAs(first))
 		require.ErrorAs(t, err, &outage)
 	})
+}
+
+// Session a's mark is ended and dated an hour back, and the mark of session b was removed.
+func readingsSayWhen(t *testing.T, r rig) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	r.make(t, "identity-a", 0)
+	r.set(t, "ses_a", first)
+	_, err := r.store.End(ctx, r.read(t, "ses_a"), native.MarkEndMoved, time.Now().Add(-time.Hour))
+	require.NoError(t, err)
+	took := map[string]time.Time{}
+	for _, session := range []string{"ses_a", "ses_b"} {
+		key, err := native.MarkKey(owner, session)
+		require.NoError(t, err)
+		subject := "$KV." + native.MarksBucket + "." + key
+		if session == "ses_b" {
+			removal := nats.NewMsg(subject)
+			removal.Header.Set("KV-Operation", "DEL")
+			_, err = r.js.PublishMsg(removal)
+			require.NoError(t, err)
+		}
+		stored, err := r.js.GetLastMsg(stream, subject)
+		require.NoError(t, err)
+		took[session] = stored.Time
+	}
+	same := func(_, answer []byte) []byte { return answer }
+	// The server cannot open what holds the marks, so only its index names them.
+	listedAlone := func(request, answer []byte) []byte {
+		if bytes.Contains(request, []byte("next_by_subj")) {
+			return []byte(`{"type":"io.nats.jetstream.api.v1.stream_msg_get_response","error":{"code":404,"err_code":10037,"description":"no message found"}}`)
+		}
+		return answer
+	}
+	reads := map[string]func(*markstore.Store) (map[string]time.Time, error){
+		"Read": func(store *markstore.Store) (map[string]time.Time, error) {
+			a, err := store.Read(ctx, owner, "ses_a")
+			if err != nil {
+				return nil, err
+			}
+			b, err := store.Read(ctx, owner, "ses_b")
+			return map[string]time.Time{"ses_a": a.Mark.Stored, "ses_b": b.Mark.Stored}, err
+		},
+		"Since": func(store *markstore.Store) (map[string]time.Time, error) {
+			news, err := store.Since(ctx, markstore.Position{})
+			return timesOf(news.Entries), err
+		},
+		"MarksOf": func(store *markstore.Store) (map[string]time.Time, error) {
+			entries, err := store.MarksOf(ctx, owner)
+			return timesOf(entries), err
+		},
+	}
+	for name, read := range reads {
+		for way, answers := range map[string]func(_, _ []byte) []byte{"": same, ", by the index alone": listedAlone} {
+			got, err := read(over(t, testnats.Connect(t, testnats.StartRewritingAnswers(t, r.conn, answers), nats.ReconnectBufSize(-1))))
+			require.NoError(t, err, name+way)
+			want := maps.Clone(took)
+			if way != "" && name != "Read" {
+				delete(want, "ses_b")
+			}
+			require.Equal(t, want, got, name+way)
+		}
+	}
+	require.Zero(t, r.read(t, "ses_c").Mark, "a key that is missing")
+}
+
+func timesOf(entries []markstore.Entry) map[string]time.Time {
+	times := map[string]time.Time{}
+	for _, entry := range entries {
+		times[entry.Session] = entry.Stored
+	}
+	return times
 }
 
 func TestNewRefusesAConnectionThatSendsAgain(t *testing.T) {

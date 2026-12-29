@@ -1,11 +1,11 @@
 --- a/packages/envoy/marks/agent.go
 +++ b/packages/envoy/marks/agent.go
-@@ -503,7 +503,7 @@
+@@ -525,7 +525,7 @@
  }
  
  func (a Agent) finds(id string, number uint64) Agent {
--	a.FoundID, a.FoundNumber = id, number
-+	a.MarkID, a.OpenID, a.FoundID, a.FoundNumber = "", "", id, number
+-	if a.FoundID, a.FoundNumber = id, number; a.IsDeleted {
++	if a.MarkID, a.OpenID, a.FoundID, a.FoundNumber = "", "", id, number; a.IsDeleted {
+ 		return a.Hears()
+ 	}
  	return a.Hears().asks()
- }
- 

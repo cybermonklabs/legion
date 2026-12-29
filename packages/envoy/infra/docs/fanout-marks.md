@@ -28,6 +28,11 @@ Where the store has no room for the end, or the key has changed before the write
 Where the owner has set the next mark before the key is read back, that mark stands.
 In each of these cases the command says what the store holds, goes on with the next session and exits 1 at the end: run it again.
 
+Ten seconds after its last write, the command looks at each of these keys once more.
+The servers can lose an end without a word, and a mark that was already on its way can then land in its place.
+Where a mark stands again, the command says so and exits 1: run it again.
+An end that is lost later than that, before its owner has saved it, leaves the mark standing, and nothing tells of it.
+
 An end takes the answers of fan-out and the role service along that name the mark.
 An answer to another mark of the session stays until the owner has ended that one too, or until an operator says that the owner is gone.
 

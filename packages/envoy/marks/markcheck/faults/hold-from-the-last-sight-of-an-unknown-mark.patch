@@ -1,9 +1,9 @@
 --- a/packages/envoy/marks/markcheck/roles.go
 +++ b/packages/envoy/marks/markcheck/roles.go
-@@ -104,8 +104,6 @@
- 		r.counted[session] = time.Now()
- 	case standing == marks.Ended && mark.At.After(r.counted[session]):
- 		r.counted[session] = mark.At
+@@ -127,8 +127,6 @@
+ 				r.counted[session] = at
+ 			}
+ 		}
 -	case standing == marks.Absent && r.counts[session]:
 -		r.counted[session] = time.Now()
  	}

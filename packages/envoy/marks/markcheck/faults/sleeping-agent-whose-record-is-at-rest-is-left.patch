@@ -1,6 +1,6 @@
 --- a/packages/envoy/marks/agent.go
 +++ b/packages/envoy/marks/agent.go
-@@ -523,7 +523,7 @@
+@@ -547,7 +547,7 @@
  // id: the owner's own end of the last suspend says nothing about this one. An answer to a mark that the record does not know
  // can be left as well.
  func (a Agent) FoundSuspended() Agent {

@@ -140,6 +140,11 @@ module suspended_marks_test {
     .then(whole(renew(w, "a"), "renew")).then(do(expireEntry(w, "a")))
     .expect(listStays)
 
+  // This start is reached as its description says: P's end of the first mark is under way, and two marks have come after that one.
+  run overtakenBeginsAsItSaysTest = from(overtaken).expect(w.ops.get("P").at == 2 and w.ops.get("P").id == 1 and w.marks.get("a").st == "stands" and
+    w.marks.get("a").id == 3 and w.mail.get("a").st == "none" and w.mail.get("a").id == 3 and w.roles.get("a").st == "none" and w.roles.get("a").id == 3 and
+    w.oldMarks.get("a").filter(m => m.st == "ended").map(m => m.id) == Set(1, 2))
+
   // The same, and nobody can decode the mark.
   run renewalKeepsAListBesideADamagedMarkTest = from(asleep).then(do(ageList(damage(w, "a"), "a"))).then(whole(renew(w, "a"), "renew"))
     .then(do(expireEntry(w, "a"))).expect(listStays)

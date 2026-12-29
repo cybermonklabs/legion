@@ -42,10 +42,11 @@ module suspended_marks_small {
   // Answers of one content are told apart by their order alone.
   pure def plainAnswer(answers: Set[S::Answer], a: S::Answer): S::Answer =
     { ...a, rev: answers.filter(b => b.rev < a.rev and { ...b, rev: a.rev } == a).size() }
-  // An older answer counts for something only while the owner suspends the agent, and only one to a mark that its record
-  // names, or to the open mark of an agent that is away.
+  // An older answer counts for something while the owner suspends the agent, and only one to a mark that its record names, or to the open
+  // mark of an agent that is away. Beside an agent that runs, any one takes away the question for rest, whatever it says.
   pure def older(r: S::Record, answers: Set[S::Answer]): Set[S::Answer] =
-    answers.filter(a => r.st != "running" and a.st != "missing" and S::names(r, a.id) and (r.st == "suspending" or a.id == r.open))
+    if (r.st == "running" and (r.asks or not(r.drains)) and answers.exists(a => a.st != "missing")) Set({ ...S::NO_ANSWER, st: "waits" })
+    else answers.filter(a => r.st != "running" and a.st != "missing" and S::names(r, a.id) and (r.st == "suspending" or a.id == r.open))
   // An operator's ends are told apart by their time, and each time by its place in their order.
   // Of the answers on which an agent slept that runs again, only the mark that they are about counts.
   pure def frozenOn(r: S::Record): S::Answer = {
@@ -73,9 +74,10 @@ module suspended_marks_small {
     val roles = oldRoles.union(Set(x.roles.get("a"), r.roles))
     val ids = mails.union(roles).map(a => a.id).union(Set(r.id, r.open, r.found, m.id, b.id)).union(r.debts).union(x.replaced.get("a")).union(stale.map(l => l.id))
       .union(Set("P", "Q").map(t => ops.get(t).id)).union(Set("P", "Q").map(t => ops.get(t).was)).union(Set("P", "Q").map(t => ops.get(t).mark.id))
-      .filter(i => i > 0 and i != S::DAMAGED)
+      .filter(i => i > 0 and i < S::DAMAGED)
     val words = Set(r.word, m.word, b.word).union(stale.map(l => l.word)).union(Set("P", "Q").map(t => ops.get(t).mark.word)).filter(i => i > 0)
-    pure def named(id: int): int = if (id == S::DAMAGED) id else place(ids, id)
+    // Of the values that nobody can decode, only the one that is there differs from the others.
+    pure def named(id: int): int = if (id >= S::DAMAGED) S::DAMAGED + (if (id == S::DAMAGED + m.rev) 2 else 1) else place(ids, id)
     pure def word(mark: S::Mark): int = place(words, mark.word)
     pure def answer(answers: Set[S::Answer], a: S::Answer): S::Answer = { ...plainAnswer(answers, a), id: place(ids, a.id) }
     { ...x,
@@ -177,6 +179,9 @@ module suspended_marks_small {
   observation bothWriteOneRepair = S::w.records.get("a").open > 0 and Set("suspended", "starting").contains(S::w.records.get("a").st) and
     Set("P", "Q").forall(p => S::w.ops.get(p).at == 2 and S::w.ops.get(p).verdict == "mark")
   observation frozenBesideAnOldEnd = Set("P", "Q").exists(p => Set("end", "over").contains(S::w.ops.get(p).verdict)) and S::w.records.get("a").st == "suspended" and S::w.marks.get("a").st == "stands"
+  // A mark is about to go over an operator's end that nobody has saved, on a number that the servers have given out twice.
+  observation endAboutToBeLostUnsaved = Set("P", "Q").exists(p => S::w.ops.get(p).verdict == "mark" and S::w.ops.get(p).at == 2 and
+    S::isOnAnotherValue(S::w, S::w.ops.get(p)) and S::isUnsaved(S::w, "a"))
   observation asleepAgainstItsRecord = S::frozen(S::w, "a") and S::isAtRest(S::w.records.get("a"))
   observation frozenAfterTheLoss = S::w.losses > 0 and S::w.records.get("a").st == "suspended" and S::w.marks.get("a").st == "stands"
 }

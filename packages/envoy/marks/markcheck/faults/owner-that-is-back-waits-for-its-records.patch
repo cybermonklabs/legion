@@ -1,6 +1,6 @@
 --- a/packages/envoy/marks/markowner/loop.go
 +++ b/packages/envoy/marks/markowner/loop.go
-@@ -391,10 +391,7 @@
+@@ -510,10 +510,7 @@
  		return complete, true, nil
  	}
  	complete, err = l.keys.Look(ctx, native.MarkKindComplete, "")

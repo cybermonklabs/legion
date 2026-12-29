@@ -1,6 +1,6 @@
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -443,7 +443,7 @@
+@@ -454,7 +454,7 @@
        // The last end that the store has taken stays there while an answer waits for it.
        else if (isOwed(r) and op.mark.st == "ended" and op.mark.id != nextEnd(r) and isAwaited(x, op.s, op.mark.id))
          drop(if (r.isOver and op.mark.id == r.id) x else setRecord(x, op.s, owesKnown(r, op.mark.id)), p)

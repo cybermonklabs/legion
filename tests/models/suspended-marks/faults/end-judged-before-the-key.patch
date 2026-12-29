@@ -1,6 +1,6 @@
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -220,7 +220,8 @@
+@@ -221,7 +221,8 @@
    // brings is one of these too, and says nothing about a key that it does not bring. The owner judges each value
    // by its record alone, and holds no key in memory.
    pure def lookAtMark(x: World, p: str, seen: Mark): World =
@@ -10,7 +10,7 @@
    pure def lookAtAnswer(x: World, p: str, key: str, seen: Answer): World =
      begin(x, p, { ...IDLE, kind: key, s: sessionOf(p), answer: seen })
    pure def answerOf(x: World, s: str, key: str): Answer = if (key == "mail") x.mail.get(s) else x.roles.get(s)
-@@ -424,6 +425,7 @@
+@@ -435,6 +436,7 @@
      val y = if (isNameless) { ...x, nextId: x.nextId + 1 } else x
      if (op.at == 1) {
        if (isUnsure(x, op.s)) drop(x, p)

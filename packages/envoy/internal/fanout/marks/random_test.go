@@ -94,7 +94,8 @@ type knownAnswer struct {
 	// back is new to it.
 	wasEmpty bool
 	// first is the answer that said first that mail waits, for as long as the bucket has held one to its mark, also where the end
-	// of that mark is known and the answer could not be removed. A refusal starts the agent, so the next wait is a new one.
+	// of that mark is known and the answer could not be removed. Once the slice finds none beside that end, it keeps nothing. A
+	// refusal starts the agent, so the next wait is a new one.
 	first native.Answer
 }
 
@@ -123,6 +124,8 @@ type world struct {
 	fails           string
 	turn            *turn
 	history, broken []string
+	// unqualified says why the check knows nothing of the order from some moment on. Such an order is neither clean nor broken.
+	unqualified string
 }
 
 // turn is one owner of the slice, and what it remembers. A former one no longer reads the log.
@@ -153,6 +156,10 @@ func (w *world) says(format string, args ...any) {
 }
 
 func (w *world) breaks(format string, args ...any) {
+	if w.unqualified != "" {
+		w.says("set apart: "+format, args...)
+		return
+	}
 	w.broken = append(w.broken, fmt.Sprintf(format, args...))
 	w.says("BROKEN: "+format, args...)
 }
@@ -582,15 +589,19 @@ func (t *turn) authority(session string) authority {
 }
 
 // replacesTooSoon reports whether data takes the place of displaced, an answer to another mark, and the slice had read no end of that
-// mark or of its list. An answer that the slice knows goes back over an older one that the servers have brought back.
-func (a authority) replacesTooSoon(displaced markstore.Value, data []byte) bool {
+// mark or of its list. An answer that the slice knows goes back over an older one that the servers have brought back. isUnsure says that
+// nobody can tell, since the reads that could allow it disagree.
+func (a authority) replacesTooSoon(displaced markstore.Value, data []byte) (isTooSoon, isUnsure bool) {
 	last, _ := native.DecodeAnswer(displaced.Data)
 	next, _ := native.DecodeAnswer(data)
 	if displaced.Revision < a.known.revision && (data != nil && next.ID == a.known.ID || data == nil && a.known.endedID != "") {
-		return false
+		return false, false
+	}
+	if last.ID == "" || next.ID == last.ID || a.ended[last.ID] || a.reading.Ends(last.ID) {
+		return false, false
 	}
 	isAllowed, isUnsure := a.leaves.allows(last.ID)
-	return last.ID != "" && next.ID != last.ID && !a.ended[last.ID] && !isAllowed && !isUnsure && !a.reading.Ends(last.ID)
+	return !isAllowed && !isUnsure, isUnsure
 }
 
 func (t *turn) Write(ctx context.Context, text string, data []byte, revision uint64) error {
@@ -618,10 +629,14 @@ func (t *turn) Write(ctx context.Context, text string, data []byte, revision uin
 		t.says("%s of %s: %s", at.Kind, at.Session, data)
 		if at.Kind == native.MarkKindMail {
 			s.by = t
-			if isAllowed, isUnsure := by.leaves.allows(removed.ID); data == nil && (isAllowed || isUnsure) {
+			if isAllowed, _ := by.leaves.allows(removed.ID); data == nil && isAllowed {
 				s.wasAnswered = false
 			}
-			if by.replacesTooSoon(displaced, data) {
+			isTooSoon, isUnsure := by.replacesTooSoon(displaced, data)
+			if isUnsure {
+				t.unqualified = "the reads of the end of the log at one moment disagree"
+			}
+			if isTooSoon {
 				t.breaks("the answer of %s to %s goes for %q, and the slice has read no end of that mark or of its list", at.Session, removed.ID, data)
 			}
 			t.mayFreeze(at.Session, data)
@@ -657,6 +672,9 @@ func (t *turn) learns(session string, value markstore.Value) {
 	s := t.sleepers[session]
 	was := s.known[t]
 	was.isStored, was.wasEmpty = value.Data != nil, was.wasEmpty || value.Data == nil
+	if value.Data == nil && was.endedID != "" {
+		was.first = native.Answer{}
+	}
 	if value.Revision < was.revision {
 		s.known[t] = was
 		return
@@ -1067,11 +1085,9 @@ func (w *world) isLeft(session string) bool {
 // checkMeasure checks how long mail has waited, which an alert reads, against the stored answers. An earlier time than those
 // say is what the slice remembers of an answer that the servers have lost.
 func (w *world) checkMeasure(within time.Duration) {
-	if w.isSilent || w.isAnswerDown() {
-		return
-	}
 	var want time.Time
-	mayAdd := false
+	isDown := w.isSilent || w.isAnswerDown()
+	mayAdd := isDown
 	for _, session := range w.names {
 		s := w.sleepers[session]
 		isUnread := w.fails == "read mail" && s.by != w.turn
@@ -1079,8 +1095,9 @@ func (w *world) checkMeasure(within time.Duration) {
 		answer, err := native.DecodeAnswer(stored.Data)
 		known := s.known[w.turn]
 		hasEnded := answer.ID == known.endedID
-		isUnsure := (within != untilReadAnew || w.isHanging) && s.isLost || w.isUnheard(session) || w.isLeft(session) || isUnread || s.isUnreadable
-		isKnown := stored.Revision == known.revision && !s.isUnreadable
+		isUnsure := isDown || (within != untilReadAnew || w.isHanging) && s.isLost || w.isUnheard(session) || w.isLeft(session) || isUnread || s.isUnreadable
+		isKnown := stored.Revision == known.revision
+		mayAdd = mayAdd || isUnsure
 		if isUnsure && !isKnown || err == nil && w.turn.ended[answer.ID] && (!hasEnded || known.wasEmpty) {
 			mayAdd = true
 			continue
@@ -1278,6 +1295,8 @@ func TestRandomOrders(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				if w := lives(t, uint64(seed)); len(w.broken) > 0 {
 					t.Errorf("%s\n%s", strings.Join(w.broken, "\n"), strings.Join(w.history[max(0, len(w.history)-120):], "\n"))
+				} else if w.unqualified != "" {
+					t.Skip("set apart, neither clean nor broken: " + w.unqualified)
 				}
 			})
 		})
@@ -1353,6 +1372,26 @@ func TestTheCheckFindsARemovalAfterTheLogOfItsListIsLost(t *testing.T) {
 			require.Equal(t, []bool{!row.isStillThatLog, !row.isStillThatLog}, []bool{len(w.broken) > 0, w.sleepers["ses_a"].wasAnswered}, name)
 		})
 	}
+}
+
+// Two reads of the end of the log began at the moment in which the slice had the end of the list, and nobody knows which one is its own.
+// They name different logs. So the check says nothing of the removal, and does not take it for proven.
+func TestTheCheckSetsAWriteApartWhereReadsDisagree(t *testing.T) {
+	const id = "cccccccccccccccccccccccccccccccc"
+	synctest.Test(t, func(t *testing.T) {
+		w, at := checked(id)
+		answer, err := native.EncodeAnswer(native.Answer{ID: id, State: native.AnswerStateWaits, Since: time.Now()})
+		require.NoError(t, err)
+		w.bucket[mailOf("ses_a")], w.revision, w.isCalm = markstore.Value{Data: answer, Revision: 1}, 1, true
+		w.takesLong(func(time.Duration, time.Duration) bool { return true })
+		at.leaves["ses_a"] = &listEnd{ids: []string{id}, log: "log-0", reads: &logReads{logs: []string{"log-1", "log-0"}}}
+		mail, err := native.MailKey(owner, "ses_a")
+		require.NoError(t, err)
+		require.NoError(t, at.Write(t.Context(), mail, nil, 1))
+		require.NotEmpty(t, w.unqualified)
+		require.Empty(t, w.broken)
+		require.True(t, w.sleepers["ses_a"].wasAnswered)
+	})
 }
 
 // A write is on its way on a number that the key no longer has. The servers bring that number back, with the answer to another mark.

@@ -83,6 +83,7 @@ go_test(
         "//packages/envoy/alertrules",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/marks",
@@ -122,7 +123,7 @@ go_test(
     ],  # keep
     embed = [":markcheck"],
     env = _REPORT_ENV,  # keep
-    shards = 2,  # keep
+    shards = 3,  # keep
     tags = _WAKETIME_TAGS,
     deps = [
         "//packages/envoy/alertrules",
@@ -145,6 +146,7 @@ test_suite(
         ":cases_test",
         ":waketime_cases_test",
         ":waketime_cases_test_shard_2",
+        ":waketime_cases_test_shard_3",
     ] + [":cases_test_shard_%d" % n for n in _LATER_SHARDS],
 )
 
@@ -246,6 +248,18 @@ _FAULTS = [
         "//packages/envoy/marks/markowner",
         "TestEnds7AHeldFirstWriteStoresNothingOnceItsConnectionAndTheEndAreGone",
         "the mark of a1 has ended",
+    ),
+    (
+        "end-of-unknown-age-frees-its-role",
+        ":markcheck",
+        "TestEnds12AnEndOfUnknownAgeFreesNoRole",
+        "the role of a1 is kept",
+    ),
+    (
+        "grace-counts-from-the-ends-own-time",
+        ":markcheck",
+        "TestEnds11AnOlderEndFreesNoRoleEarly",
+        "the role is kept for its whole time from the newer end",
     ),
     (
         "end-at-the-agents-connection",

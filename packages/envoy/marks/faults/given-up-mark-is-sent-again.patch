@@ -1,6 +1,6 @@
 --- a/packages/envoy/marks/agent.go
 +++ b/packages/envoy/marks/agent.go
-@@ -606,7 +606,6 @@
+@@ -630,7 +630,6 @@
  func (a Agent) Start() Agent {
  	switch a.State {
  	case AgentSuspending:

@@ -159,14 +159,13 @@ func (st *stage) looks(s scene, at look) (turns []turn) {
 	if act := is.JudgeMark(here, at.found, &at.found); act != acts[0] {
 		acts = append(acts, act)
 	}
+	if noted, isNew := is.Notes(at.found, st.unused(s)); isNew {
+		add("note", noted, nil)
+	}
 	for _, act := range acts {
 		switch act {
 		case marks.ActAdopt:
 			add("adopt", is.Adopts(at.found), func(to *scene) { to.isUnheard = true })
-		case marks.ActAnswer:
-			add("note", is.Ended(at.mark, st.unused(s)), nil)
-		case marks.ActEnded:
-			add("ended", is.Ended(at.mark, st.unused(s)).Start(), nil)
 		case marks.ActMarked:
 			add("marked", marked(is), nil)
 		case marks.ActStart:
@@ -307,7 +306,10 @@ func (st *stage) others(s scene) (turns []turn) {
 		return &turns[len(turns)-1]
 	}
 	if s.isResting {
-		add("that none is left is saved", func(to *scene) { to.record, to.isResting = is.Rest(), false })
+		saves := add("that none is left is saved", func(to *scene) { to.record, to.isResting = is.Rest(), false })
+		if (s.mail != "" || s.roles != "") && !s.isBrought {
+			saves.wrong = "the record comes to rest beside an answer that nobody brings any more"
+		}
 	}
 	if is.State == marks.AgentRunning && s.mail == "" && s.at.found.Data == nil {
 		add("a late answer comes", func(to *scene) { to.mail, to.isBrought = newer, true }).isBad = true

@@ -6,6 +6,6 @@
  	case id == "" || id == a.MarkID:
 -	case a.HasMark(id) || isEnded || a.IsDeleted || frozenOn.MarkID(id) == id:
 +	case a.HasMark(id) || isEnded || a.IsDeleted || id != "":
- 		other := a.MarkID
- 		a = a.withoutMark()
- 		a.MarkID, a.OpenID, a.Mail, a.Roles = id, other, frozenOn.Mail, frozenOn.Roles
+ 		other := cmp.Or(a.MarkID, a.OpenID)
+ 		if id == a.OpenID {
+ 			other = a.MarkID

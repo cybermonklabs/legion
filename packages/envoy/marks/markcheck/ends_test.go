@@ -2,6 +2,7 @@ package markcheck
 
 import (
 	"math"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -10,6 +11,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/marks"
@@ -405,4 +407,79 @@ func TestEnds10AnAgentRestsOnceBothItsAnswersAreGone(t *testing.T) {
 	c.rests("a1")
 	require.Nil(t, c.mail(ownerA, "a1"))
 	c.freezes("a1")
+}
+
+// The agent sleeps, and its owner does not run. Fan-out ends its mark as moved. An older end of the same mark, with the time at which
+// it was decided, lands over that one, as after a loss on a number that the store gives again. The role is kept for its whole time
+// from the end that was replaced, by a role service that runs all along and by one that starts after that.
+func TestEnds11AnOlderEndFreesNoRoleEarly(t *testing.T) {
+	t.Parallel()
+	for name, row := range map[string]struct{ isReplaced, restarts bool }{
+		"moved stays": {},
+		"moved stays, and the role service starts anew": {restarts: true},
+		"it is replaced": {isReplaced: true},
+		"it is replaced, and the role service starts anew": {isReplaced: true, restarts: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			c := begin(t)
+			c.sleepers("a1")
+			c.owner.ends()
+			c.fanout.ends()
+			_, mark := c.standing(ownerA, "a1")
+			lands := func() {
+				text, err := native.EncodeMark(mark)
+				require.NoError(t, err)
+				c.puts(markKey(ownerA, "a1"), string(text))
+			}
+			time.Sleep(c.ages.silence + c.ages.pass)
+			moved := time.Now()
+			mark.State, mark.At, mark.Reason = native.MarkStateEnded, moved, native.MarkEndMoved
+			lands()
+			if row.isReplaced {
+				mark.At, mark.Reason = moved.Add(-c.ages.hold/3), native.MarkEndGaveUp
+				lands()
+			}
+			if row.restarts {
+				c.roles.ends()
+				c.roles = c.startRoles("roles-2")
+			}
+			var err error
+			took := time.Duration(0)
+			for took == 0 {
+				if err = c.softClaim(roleOf("a1"), claimer); err == nil {
+					took = time.Since(moved)
+				} else {
+					require.Less(t, time.Since(moved), 4*c.ages.hold, "%v", err)
+					time.Sleep(20 * time.Millisecond)
+				}
+			}
+			require.GreaterOrEqual(t, took, c.ages.hold, "the role is kept for its whole time from the newer end")
+		})
+	}
+}
+
+// The end of the agent's mark is dated long before today, and the server does not say when the store took it. No service knows then how
+// long that end has stood, so the role is kept until a server says it.
+func TestEnds12AnEndOfUnknownAgeFreesNoRole(t *testing.T) {
+	t.Parallel()
+	c := begin(t)
+	c.sleepers("a1")
+	c.owner.ends()
+	c.fanout.ends()
+	c.roles.ends()
+	_, mark := c.standing(ownerA, "a1")
+	mark.State, mark.At, mark.Reason = native.MarkStateEnded, time.Now().Add(-time.Hour), native.MarkEndMoved
+	text, err := native.EncodeMark(mark)
+	require.NoError(t, err)
+	c.puts(markKey(ownerA, "a1"), string(text))
+	url := testnats.StartRewritingAnswers(t, c.connect(adminName), func(_, answer []byte) []byte {
+		return regexp.MustCompile(`,"time":"[^"]+"`).ReplaceAll(answer, nil)
+	})
+	c.roles = c.startRolesOn("roles-2", testnats.Connect(t, url, nats.ReconnectBufSize(-1)))
+	time.Sleep(c.ages.silence + c.ages.hold + 2*c.ages.pass)
+	c.keepsRoles(errMarked, "a1")
+	c.roles.ends()
+	c.roles = c.startRoles("roles-3")
+	testwait.Eventually(t, "the role is free", func() bool { return c.softClaim(roleOf("a1"), claimer) == nil })
 }

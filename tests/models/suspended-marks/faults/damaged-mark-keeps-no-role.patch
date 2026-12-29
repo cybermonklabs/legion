@@ -1,6 +1,6 @@
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -145,7 +145,7 @@
+@@ -146,7 +146,7 @@
    pure def isOn(mark: Mark): bool = mark.st == "stands" or mark.st == "damaged"
    // What a reader concludes from the mark and `complete`, read in the store `store`.
    pure def keeps(mark: Mark, complete: Complete, store: int): bool =

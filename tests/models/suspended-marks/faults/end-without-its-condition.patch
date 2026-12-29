@@ -1,6 +1,6 @@
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -473,7 +473,7 @@
+@@ -484,7 +484,7 @@
      else if (op.at == 2) {
        val isLate = op.n != x.ids.get("marks")
        if (op.n == CLOSED or (op.verdict == "mark" and not(isLate) and store != op.n)) drop(x, p)

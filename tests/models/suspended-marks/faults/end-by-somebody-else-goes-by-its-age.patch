@@ -1,6 +1,6 @@
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -828,7 +828,7 @@
+@@ -839,7 +839,7 @@
    // Only the owner's own end goes by its age. It lasts far longer than a connection. So once it goes by its age, no write goes out any more that rests on a
    // value from before it.
    pure def expireEnd(x: World, s: str): World =

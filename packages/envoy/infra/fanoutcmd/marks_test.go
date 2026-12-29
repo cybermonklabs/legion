@@ -33,6 +33,8 @@ type hub struct {
 	url, seedFile string
 	conn          *nats.Conn
 	store         *markstore.Store
+	// again is how long after its write the command looks at each key once more.
+	again time.Duration
 }
 
 func startHub(t *testing.T) hub {
@@ -67,7 +69,11 @@ func makeStore(t *testing.T, conn *nats.Conn) {
 func (h hub) run(t *testing.T, args ...string) (code int, stdout, stderr string) {
 	t.Helper()
 	var out, errs bytes.Buffer
-	args = append([]string{"marks", args[0], "--servers", h.url, "--seed-file", h.seedFile}, args[1:]...)
+	flags := []string{"marks", args[0], "--servers", h.url, "--seed-file", h.seedFile}
+	if args[0] == "end" {
+		flags = append(flags, "--look-again-after", h.again.String())
+	}
+	args = append(flags, args[1:]...)
 	code = fanoutcmd.Command(testwait.Context(t), args, &out, &errs)
 	return code, out.String(), errs.String()
 }
@@ -124,6 +130,30 @@ func TestMarksEndEndsEachMarkAlsoAfterOneThatFails(t *testing.T) {
 	}
 	standing, _ := h.standing(t, "alpha", "ses_d")
 	require.Equal(t, marks.Stands, standing, "a session that the call does not name")
+}
+
+// The end of ses_a is gone some time after the command has read it back, and a mark stands in its place.
+func TestMarksEndLooksAtEachKeyOnceMore(t *testing.T) {
+	h := startHub(t)
+	h.again = 2 * time.Second
+	for _, session := range []string{"ses_a", "ses_b"} {
+		h.mark(t, "alpha", session, "11111111111111111111111111111111")
+	}
+	overwritten := make(chan struct{})
+	go func() {
+		defer close(overwritten)
+		testwait.Eventually(t, "both ends are there", func() bool {
+			standing, _ := h.standing(t, "alpha", "ses_b")
+			return standing == marks.Ended
+		})
+		h.mark(t, "alpha", "ses_a", "22222222222222222222222222222222")
+	}()
+	code, stdout, stderr := h.run(t, "end", "alpha", "ses_a", "ses_b")
+	<-overwritten
+	require.Equal(t, 1, code, "the command says nothing of a mark that stands again")
+	require.Contains(t, stdout, "the store holds: mark.alpha.ses_a, ended at ")
+	require.Contains(t, stderr, "ses_a is suspended again: 2s after the end, the store holds mark.alpha.ses_a, stands since ")
+	require.NotContains(t, stderr, "ses_b")
 }
 
 // The agent is suspended again right after the command has written the end.

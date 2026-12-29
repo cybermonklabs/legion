@@ -1,6 +1,6 @@
 --- a/packages/envoy/marks/markowner/loop.go
 +++ b/packages/envoy/marks/markowner/loop.go
-@@ -605,7 +605,14 @@
+@@ -741,7 +741,14 @@
  }
  
  func (l *Loop) looks(ctx context.Context, kind, session string, before *note, unanswered *silence) error {

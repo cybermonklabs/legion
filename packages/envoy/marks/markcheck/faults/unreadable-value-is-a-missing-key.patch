@@ -1,11 +1,11 @@
 --- a/packages/envoy/marks/markstore/store.go
 +++ b/packages/envoy/marks/markstore/store.go
-@@ -131,7 +131,7 @@
+@@ -140,7 +140,7 @@
  func (s *Store) value(ctx context.Context, key string) (Value, error) {
  	stored, err := bus.LastValue(ctx, s.api, stream, keySubject+key, s.writer)
  	if errors.Is(err, bus.ErrUnreadableSubject) {
 -		return Value{IsUnreadable: true}, nil
 +		return Value{}, nil
  	}
- 	return Value{Data: stored.Data, Revision: stored.Seq}, err
+ 	return valueOf(stored), err
  }

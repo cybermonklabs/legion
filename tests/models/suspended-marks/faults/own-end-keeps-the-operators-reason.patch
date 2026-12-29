@@ -1,6 +1,6 @@
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -477,7 +477,7 @@
+@@ -488,7 +488,7 @@
          drop(if (op.verdict == "mark" and op.mark.st == "missing") withoutMark(x, op, store) else x, p)
        else if (op.verdict == "end") go(putEnded(x, op.s, op.mark, "resumed"), p, op)
        else if (op.verdict == "again") go(keepsFreed(x, putEnded(x, op.s, op.mark, "resumed"), op.s), p, op)

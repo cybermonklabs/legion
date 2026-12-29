@@ -52,11 +52,16 @@ type roles struct {
 }
 
 func (w *world) startRoles(name string) *roles {
+	return w.startRolesOn(name, w.connect(adminName))
+}
+
+// startRolesOn starts a role service that reads the marks over the connection marksOver.
+func (w *world) startRolesOn(name string, marksOver *nats.Conn) *roles {
 	w.t.Helper()
 	r := &roles{w: w, name: name, conn: w.connect(adminName), counted: map[string]time.Time{}, counts: map[string]bool{}}
 	r.api = bus.JetStreamAPI{Requests: r.conn}
 	var err error
-	r.store, err = markstore.New(r.conn, name, nil)
+	r.store, err = markstore.New(marksOver, name, nil)
 	require.NoError(w.t, err)
 	r.process = w.start(w.ages.pass, r.pass)
 	return r
@@ -108,13 +113,20 @@ func (r *roles) standing(ctx context.Context, owner, session string) (marks.Stan
 		return marks.Unknown, err
 	}
 	standing, mark := reading.Judge(bothOwners)
+	if standing == marks.Ended && reading.Mark.Stored.IsZero() {
+		standing = marks.Unknown
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	switch {
 	case standing.Counts():
 		r.counted[session] = time.Now()
-	case standing == marks.Ended && mark.At.After(r.counted[session]):
-		r.counted[session] = mark.At
+	case standing == marks.Ended:
+		for _, at := range []time.Time{mark.At, reading.Mark.Stored} {
+			if at.After(r.counted[session]) {
+				r.counted[session] = at
+			}
+		}
 	case standing == marks.Absent && r.counts[session]:
 		r.counted[session] = time.Now()
 	}
