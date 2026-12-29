@@ -55,8 +55,8 @@ func keyHoldsAnotherMessage(ctx context.Context, cfg listenerDeliveryHandlerConf
 	if err != nil {
 		return false, err
 	}
-	return held.EventID != forward.EventID && (held.Source != forward.Source || held.SourceSession != forward.SourceSession ||
-		held.Topic != forward.Topic || held.PayloadSummary != forward.PayloadSummary || held.Payload != forward.Payload), nil
+	return held.EventID != forward.EventID && (held.SourceSession != forward.SourceSession || held.Topic != forward.Topic ||
+		!sameMessage(forward, held)), nil
 }
 
 func forwardPastLateFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, role, holder string, walked bus.Keep, forward contracts.Envelope, msgID string, seq uint64) error {

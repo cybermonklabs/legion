@@ -35,6 +35,7 @@ var (
 	errRolePassRefused    = errors.New("role pass subscription refused")
 	errRolePassUnanswered = errors.New("role pass subscription not confirmed")
 	errRolePassUnguarded  = errors.New("the NATS server asks its clients for no credential, so anyone could publish a hand-over")
+	errRolePassOvertaken  = fmt.Errorf("%w: a reconnect overtook the role pass subscription", errRolePassUnanswered)
 )
 
 type rolePass struct {
@@ -43,8 +44,6 @@ type rolePass struct {
 	logger   *logging.Logger
 	slots    chan struct{}
 	running  inflight
-	sub      *nats.Subscription
-	closed   chan struct{}
 	stands   *atomic.Bool
 
 	stopping context.Context
@@ -52,6 +51,34 @@ type rolePass struct {
 
 	settling                    sync.Mutex
 	settled, unanswered, asking bool
+
+	mu         sync.Mutex
+	sub        *nats.Subscription
+	closed     chan struct{}
+	installing chan struct{}
+	lifetime   rolePassLifetime
+}
+
+type rolePassLifetime struct {
+	conn       *nats.Conn
+	reconnects uint64
+}
+
+func guardedRolePassLifetime(client *bus.Client) (rolePassLifetime, error) {
+	conn := client.Connection()
+	lifetime := rolePassLifetime{conn: conn, reconnects: conn.Stats().Reconnects}
+	guarded := conn.AuthRequired()
+	if !lifetime.current(client) {
+		return rolePassLifetime{}, errRolePassOvertaken
+	}
+	if !guarded {
+		return rolePassLifetime{}, errRolePassUnguarded
+	}
+	return lifetime, nil
+}
+
+func (l rolePassLifetime) current(client *bus.Client) bool {
+	return client.Connection() == l.conn && l.conn.Stats().Reconnects == l.reconnects
 }
 
 func newRolePassGauge(met *metrics.Registry) *atomic.Bool {
@@ -69,7 +96,7 @@ func newRolePassGauge(met *metrics.Registry) *atomic.Bool {
 
 func newRolePass(deps *listenerDeps, stands *atomic.Bool, requests *metrics.Counter, logger *logging.Logger) *rolePass {
 	stopping, stop := context.WithCancel(context.Background())
-	return &rolePass{deps: deps, stands: stands, requests: requests, logger: logger, slots: make(chan struct{}, rolePassMaxInFlight), closed: make(chan struct{}),
+	return &rolePass{deps: deps, stands: stands, requests: requests, logger: logger, slots: make(chan struct{}, rolePassMaxInFlight),
 		stopping: stopping, stop: stop}
 }
 
@@ -79,11 +106,11 @@ func startRolePass(deps *listenerDeps, environment func(string) (string, bool), 
 		return nil
 	}
 	pass := newRolePass(deps, stands, requests, logger)
-	pass.settle(pass.subscribe)
-	deps.client.AddReconnectHook(func(_ context.Context, conn *nats.Conn) error {
-		pass.settle(func() error { return pass.confirm(conn) })
+	deps.client.AddReconnectHook(func(context.Context, *nats.Conn) error {
+		pass.settle(pass.subscribe)
 		return nil
 	})
+	pass.settle(pass.subscribe)
 	return pass
 }
 
@@ -100,6 +127,7 @@ func (p *rolePass) settleLocked(ask func() error) {
 	}
 	first := !p.unanswered
 	if p.unanswered = errors.Is(err, errRolePassUnanswered); p.unanswered {
+		p.stands.Store(false)
 		if first {
 			p.logger.Warn("role pass not confirmed: NATS did not say whether this listener has its subscription for the role service's sends; the listener asks again until it does",
 				slog.String("subject", native.RolePassSubject), slog.String("queue", native.RolePassQueue), slog.Duration("pause", rolePassConfirmPause), slog.String("error", err.Error()))
@@ -121,7 +149,7 @@ func (p *rolePass) askAgain() (unanswered bool) {
 	p.settling.Lock()
 	defer p.settling.Unlock()
 	if p.unanswered {
-		p.settleLocked(func() error { return p.confirm(p.deps.client.Connection()) })
+		p.settleLocked(p.subscribe)
 	}
 	p.asking = p.unanswered
 	return p.asking
@@ -166,17 +194,57 @@ func takesNoRolePass(deps *listenerDeps, environment func(string) (string, bool)
 }
 
 func (p *rolePass) subscribe() error {
-	conn := p.deps.client.Connection()
-	sub, err := p.deps.client.SubscribeCore(native.RolePassSubject, p.take, native.RolePassQueue)
+	lifetime, err := guardedRolePassLifetime(p.deps.client)
 	if err != nil {
 		return err
 	}
-	sub.SetClosedHandler(func(string) { close(p.closed) })
-	p.sub = sub
-	return p.confirm(conn)
+	if err := p.receiveOn(lifetime); err != nil {
+		return err
+	}
+	return p.confirm(lifetime.conn)
+}
+
+func (p *rolePass) receiveOn(lifetime rolePassLifetime) error {
+	p.mu.Lock()
+	if err := p.stopping.Err(); err != nil {
+		p.mu.Unlock()
+		return err
+	}
+	if p.lifetime == lifetime && p.sub.IsValid() {
+		p.mu.Unlock()
+		return nil
+	}
+	p.installing = make(chan struct{})
+	p.mu.Unlock()
+	defer func() {
+		p.mu.Lock()
+		close(p.installing)
+		p.installing = nil
+		p.mu.Unlock()
+	}()
+	sub, err := p.deps.client.SubscribeCore(native.RolePassSubject, p.receive(lifetime), native.RolePassQueue)
+	if err != nil {
+		return err
+	}
+	closed := make(chan struct{})
+	sub.SetClosedHandler(func(string) { close(closed) })
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.sub, p.closed, p.lifetime = sub, closed, lifetime
+	if err := p.stopping.Err(); err != nil {
+		p.drainLocked()
+		return err
+	}
+	return nil
 }
 
 func (p *rolePass) confirm(conn *nats.Conn) error {
+	p.mu.Lock()
+	lifetime := p.lifetime
+	p.mu.Unlock()
+	if lifetime.conn != conn || !lifetime.current(p.deps.client) {
+		return errRolePassOvertaken
+	}
 	if !conn.AuthRequired() {
 		return errRolePassUnguarded
 	}
@@ -184,6 +252,9 @@ func (p *rolePass) confirm(conn *nats.Conn) error {
 	defer cancel()
 	if err := conn.FlushWithContext(ctx); err != nil {
 		return fmt.Errorf("%w: %w", errRolePassUnanswered, err)
+	}
+	if !lifetime.current(p.deps.client) {
+		return errRolePassOvertaken
 	}
 	if last := conn.LastError(); errors.Is(last, nats.ErrPermissionViolation) && strings.Contains(last.Error(), strconv.Quote(native.RolePassSubject)) {
 		return fmt.Errorf("%w: %w", errRolePassRefused, last)
@@ -198,10 +269,15 @@ func (p *rolePass) drain() {
 	if p == nil {
 		return
 	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	p.stop()
-	if p.sub == nil {
-		return
+	if p.sub != nil {
+		p.drainLocked()
 	}
+}
+
+func (p *rolePass) drainLocked() {
 	if !p.sub.IsValid() || p.sub.Drain() != nil {
 		p.sub = nil
 		p.running.CloseAdmission()
@@ -212,9 +288,31 @@ func (p *rolePass) await(ctx context.Context) bool {
 	if p == nil {
 		return true
 	}
-	drained := p.sub == nil || closedWithin(ctx, p.closed)
+	p.mu.Lock()
+	for p.installing != nil {
+		installing := p.installing
+		p.mu.Unlock()
+		if !closedWithin(ctx, installing) {
+			p.running.CloseAdmission()
+			return false
+		}
+		p.mu.Lock()
+	}
+	sub, closed := p.sub, p.closed
+	p.mu.Unlock()
+	drained := sub == nil || closedWithin(ctx, closed)
 	p.running.CloseAdmission()
 	return p.running.wait(ctx) && drained
+}
+
+func (p *rolePass) receive(lifetime rolePassLifetime) nats.MsgHandler {
+	return func(msg *nats.Msg) {
+		if strings.HasPrefix(msg.Reply, natsgrant.RoleServiceInbox+".") && !lifetime.current(p.deps.client) {
+			p.refuse(msg, "the NATS connection that this listener took role sends on has ended; try again in a moment")
+			return
+		}
+		p.take(msg)
+	}
 }
 
 func (p *rolePass) take(msg *nats.Msg) {

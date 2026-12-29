@@ -1,6 +1,8 @@
 package main
 
 import (
+	"encoding/json"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -13,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -176,6 +179,51 @@ func TestAKeptMessageUnderAnIDThatAnotherMessageTookReachesTheHolder(t *testing.
 	}
 }
 
+func TestAKeptMessageWithDifferentMetadataReachesTheHolder(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		change func(*contracts.Envelope)
+	}{
+		{"in_reply_to", func(item *contracts.Envelope) { item.InReplyTo = "another-event" }},
+		{"supersedes", func(item *contracts.Envelope) { item.Supersedes = "another-event" }},
+		{"urgency", func(item *contracts.Envelope) { item.Urgency = "low" }},
+		{"expects_reply", func(item *contracts.Envelope) { item.ExpectsReply = contracts.ExpectsReplyRequired }},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newPassRig(t)
+			rig.claimed(t, passHolder, passRole, "INFRA")
+			taken := passEnvelope(passRole, "agent", passSender, "own-key-"+id.New(), "the same words")
+			taken.InReplyTo, taken.Supersedes = "earlier-event", "older-event"
+			taken.Urgency, taken.ExpectsReply = "high", contracts.ExpectsReplyOptional
+			first := rig.send(t, passOf(t, passSession(passSender, "INFRA"), taken)).require(t, "the first message", http.StatusOK)
+			rig.goesSilent()
+			other := taken
+			other.EventID = id.New()
+			row.change(&other)
+			kept := rig.send(t, passOf(t, passSession(passSender, "INFRA"), other)).require(t, "the metadata-only change", http.StatusAccepted)
+			awaitKeptHandoversIdle(t, rig.deps.delivery, passRole)
+			cold := newListenerDeliveryHarnessOn(t, setupPublishTestClientOn(t, rig.url))
+			claimRoleFor(t, cold.registry, cold.sessions, passHolder, passRole, nil)
+			if err := drainKeptRole(testwait.Context(t), cold.config, passRole, time.Now); err != nil {
+				t.Fatalf("drain from a second listener: %v", err)
+			}
+			forwards := rig.forwards(t, passHolder)
+			if len(forwards) != 2 || forwards[0].EventID != first.taken.EventID || forwards[1].EventID != kept.taken.EventID {
+				t.Fatalf("the holder's copies are %+v, want both the original %s and the changed %s", forwards, first.taken.EventID, kept.taken.EventID)
+			}
+			got := forwards[1]
+			if got.InReplyTo != other.InReplyTo || got.Supersedes != other.Supersedes || got.Urgency != other.Urgency || got.ExpectsReply != other.ExpectsReply {
+				t.Fatalf("the second forward's metadata is %+v, want %+v", got, other)
+			}
+			if head, err := readKeptLaneHead(testwait.Context(t), cold.client, keptLane{role: passRole}); err != nil || head.left {
+				t.Fatalf("the second listener left the lane %+v (%v), want it drained after both deliveries", head, err)
+			}
+		})
+	}
+}
+
 func TestAKeptMessageThatDoesNotFitUnderItsCallersKeyReachesTheHolder(t *testing.T) {
 	t.Parallel()
 	const role, holder = "long-key-role", "ses_long_key_holder"
@@ -202,5 +250,108 @@ func TestAKeptMessageThatDoesNotFitUnderItsCallersKeyReachesTheHolder(t *testing
 	subject := contracts.LegacyAgentSubject(holder)
 	if forwarded := rawCopy(t, rig.harness.client, subject, item.EventID); forwarded.Header.Get(natsgo.MsgIdHdr) != bus.ForwardMsgID(item.EventID, subject) {
 		t.Fatalf("the forward has the id %.80s, want the one of its event", forwarded.Header.Get(natsgo.MsgIdHdr))
+	}
+}
+
+func TestAKeptMessageAtTheSizeLimitIsNotLostWhenRetried(t *testing.T) {
+	t.Parallel()
+	role := "sized-repeat-" + strings.Repeat("r", 180)
+	client, url := recordSizeBus(t, 0, answeredRequests(t), answeredPublishes(t))
+	limit := int(client.Conn.MaxPayload())
+	sessionClock := clocktest.New(time.Now())
+	open := func(client *bus.Client) *sizedRig {
+		harness := newListenerDeliveryHarnessAt(t, client, sessionClock.Now, nil)
+		harness.config.known = openKnownSessionsOn(t, client.Conn, sessionClock.Now)
+		return &sizedRig{harness: harness, cfg: harness.config, writer: client}
+	}
+	publish := func(deps *listenerDeps, item contracts.Envelope, what string, status int) passedAs {
+		t.Helper()
+		recorder, _ := publishThrough(deps, routedBody(t, item, nil))
+		return readRouted(t, recorder).require(t, what, status)
+	}
+	payloadOf := func(raw *natsgo.RawStreamMsg, want string) {
+		t.Helper()
+		var item contracts.Envelope
+		if err := json.Unmarshal(raw.Data, &item); err != nil || item.Payload != want {
+			t.Fatalf("the stored payload has %d bytes (%v), want the full %d-byte payload", len(item.Payload), err, len(want))
+		}
+	}
+	key := func() string { return "own-key-" + strings.Repeat("k", limit/64) + id.New() }
+	rig := open(client)
+	deps := rig.harness.publishDeps(t)
+	claimRoleFor(t, rig.harness.registry, rig.harness.sessions, sizedHolder, role, nil)
+	sessionClock.Advance(session.LiveWindow + time.Second)
+
+	calibration := passEnvelope(role, "agent", sizedSender, key(), "a whole kept message")
+	calibration.Payload = "m"
+	first := publish(deps, calibration, "the calibration for a silent holder", http.StatusAccepted)
+	lane := bus.KeptRoleSubject(role)
+	raw := rawCopy(t, client, lane, first.taken.EventID)
+	if raw.Header.Get(bus.KeptKeyedHeader) != "true" || raw.Header.Get(originWire) != calibration.Topic {
+		t.Fatalf("the calibration has headers %v, want its keyed mark and origin", raw.Header)
+	}
+	header := maps.Clone(raw.Header)
+	header.Del(bus.KeptKeyedHeader)
+	header.Del(originWire)
+	room := limit - storedBytes(header, raw.Data) + len(calibration.Payload)
+	if room <= 0 {
+		t.Fatalf("the server's %d-byte limit leaves no payload room", limit)
+	}
+	item := calibration
+	item.DedupeKey, item.Payload = key(), sizedPayload(room)
+	kept := publish(deps, item, "the full message for the silent holder", http.StatusAccepted)
+	raw = rawCopy(t, client, lane, kept.taken.EventID)
+	payloadOf(raw, item.Payload)
+	if size := storedBytes(raw.Header, raw.Data); size != limit {
+		t.Fatalf("the kept frame occupies %d bytes, want the server's %d-byte limit", size, limit)
+	}
+	if raw.Header.Get(bus.KeptKeyedHeader) != "" {
+		t.Fatalf("the kept frame carries its keyed mark, want the size-limited frame without it")
+	}
+	if got, want := raw.Header.Get(natsgo.MsgIdHdr), keptRoleMsgID(role, kept.taken.Envelope); got != want {
+		t.Fatalf("the kept frame has id %q, want the existing storage id %q", got, want)
+	}
+	subject := contracts.LegacyAgentSubject(sizedHolder)
+	forward := kept.taken.Envelope
+	forward.DedupeKey = roleForwardDedupePrefix + item.DedupeKey
+	forward.HolderEpoch = envelopeHolderEpoch(epochLeaderClaim(t, rig.harness.registry, role).HolderEpoch())
+	if err := client.RelayFrameTooLarge(subject, forward, bus.KeyedMsgID(forward, subject), bus.ForwardKeep(item.Topic, bus.Keep{})); err != nil {
+		t.Fatalf("the message does not fit as a live keyed forward: %v", err)
+	}
+	following := passEnvelope(role, "agent", sizedSender, key(), "the message behind the full frame")
+	following.Payload = "the following payload"
+	next := publish(deps, following, "the following message for the silent holder", http.StatusAccepted)
+	nextRaw := rawCopy(t, client, lane, next.taken.EventID)
+	awaitKeptHandoversIdle(t, deps.delivery, role)
+	client.Close()
+
+	cold := open(setupPublishTestClientOn(t, url))
+	claimRoleFor(t, cold.harness.registry, cold.harness.sessions, sizedHolder, role, nil)
+	if err := drainKeptRole(testwait.Context(t), cold.cfg, role, time.Now); err != nil {
+		t.Fatalf("the cold listener's drain: %v", err)
+	}
+	payloadOf(rawCopy(t, cold.harness.client, subject, kept.taken.EventID), item.Payload)
+	payloadOf(rawCopy(t, cold.harness.client, subject, next.taken.EventID), following.Payload)
+	cursor, err := cold.harness.client.ReadKeptRoleCursor(testwait.Context(t), role)
+	if err != nil || cursor.Cursor.Kept < nextRaw.Sequence {
+		t.Fatalf("the drained cursor is %+v (%v), want it past the following message at %d", cursor.Cursor, err, nextRaw.Sequence)
+	}
+	cold.harness.client.Close()
+
+	restarted := open(setupPublishTestClientOn(t, url))
+	publish(restarted.harness.publishDeps(t), item, "the same-holder retry after restart", http.StatusOK)
+	copies := 0
+	for _, held := range storedEnvelopes(t, restarted.harness.client, subject) {
+		if strings.TrimPrefix(held.item.DedupeKey, roleForwardDedupePrefix) != item.DedupeKey {
+			continue
+		}
+		copies++
+		if held.item.Payload != item.Payload || held.item.PayloadSummary != item.PayloadSummary {
+			t.Errorf("a forward has %d payload bytes and summary %q, want the full %d bytes and %q",
+				len(held.item.Payload), held.item.PayloadSummary, len(item.Payload), item.PayloadSummary)
+		}
+	}
+	if copies == 0 {
+		t.Error("the same-holder retry left no full forward of the kept message")
 	}
 }

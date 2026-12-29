@@ -6,6 +6,8 @@ The module `github.com/sjawhar/envoy` in `packages/envoy` holds the transport, t
 The module `github.com/sjawhar/envoy/infra` in `packages/envoy/infra` holds the Pulumi components that deploy them.
 `ARCHITECTURE.md` holds the components, their dependency rules and their architecture notes, and `AGENTS.md` holds the local checks and the traps of a change here.
 
+A kept message at the size limit can arrive twice if its sender sends it again.
+
 ## The programs that ship
 
 | Program | Built from | Shipped in |

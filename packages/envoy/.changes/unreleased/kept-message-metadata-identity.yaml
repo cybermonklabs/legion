@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A kept role message is not mistaken for an earlier forward when only its reply target,
+  superseded message, urgency or reply expectation changed. A second listener compares
+  the reply metadata as well as the message text before treating a stored forward
+  as the kept message.
+time: 2026-12-29T09:29:00Z
+custom:
+    Issue: INFRA-9913

@@ -29,6 +29,9 @@ It takes role sends within 15 minutes of an upgrade of the auth service, when it
 It loses them within the same time after the auth service goes back a release.
 At each sign-in to NATS the listener also reads whether the server asks its clients for a credential.
 Where the server does not, anyone could publish a hand-over, so it takes none, answers those that reach it as unavailable, and logs `role pass stopped`, until it is back on a server that asks for one.
+Each reconnect ends the authority of the subscription for these sends, since a message that waited in it can have come over a server that asked for no credential.
+The listener makes a new one after each reconnect to a server that asks for one, and answers a role send that comes before that with `503`.
+An unanswered subscription confirmation keeps `envoy_listener_role_pass_subscribed` at 0 while the listener asks NATS again every five seconds.
 At a stop it takes no new one and answers each that runs.
 
 ## Core pieces
@@ -826,7 +829,7 @@ A kept role message records `accepted` because the listener answers 202.
 `role_unclaimed` and `role_lapsed` name sends that the listener could not keep or deliver.
 `role_no_source_session` names a publish or role-marked send that named no source session and was not kept.
 
-A send that the role service hands over gets a record too, with `credential` `role_pass`: its `outcome` is one of publish's, or `role_pass_busy` where the listener already serves as many of them as it takes at once.
+A send that the role service hands over gets a record too, with `credential` `role_pass`: its `outcome` is one of publish's, or `role_pass_busy` where the listener already serves as many of them as it takes at once, is stopping, or received it through a subscription of an earlier NATS connection lifetime.
 As on the publish route, a refusal that would hide a forward that may be stored is `503` with that forward's outcome, `bus_unavailable` or `earlier_attempt_in_process`.
 At a hand-over the same holds for a success answer that would hide another sender's copy.
 Where the stream holds the message and no copy of it can be read, its answer always has the code `maybe_stored`.
@@ -1791,15 +1794,7 @@ cannot read (`bus.ErrUnreadableSubject`) ends its walk instead, so the role's lo
 lanes do not wait for it: one retry for each role waits outside the lock and walks the lanes again on
 the same cadence, for the handover's ten minutes (`retryUnreadLanes`). The listener keeps how far
 the search of such a lane got, and its next handover of the lane goes on from there, so that a retry
-does not read the same part of the stream again (`roleKeepGuards.takeSearch`). A copy that the publish route
-or a hand-over keeps is marked with `Envoy-Keep-Keyed` (`bus.Keep.Keyed`), and a walk forwards one
-from a sender other than Dispatch under the id that the route forwards its sender's key under, so a
-repeat under that key is the same stored message. Where the holder's subject has another message
-under that id, with another sender, topic or text, or where the copy is past the server's max payload
-under it, the walk forwards the copy under its own event id. A copy the role lane keeps has no
-mark and goes out under its event id, as the lane's own forwards do, since two messages published
-straight onto NATS can share a key. A copy that only the mark takes past the server's max payload is
-kept without it, before it would lose its origin (`fitHeader`). The role's cursor,
+does not read the same part of the stream again (`roleKeepGuards.takeSearch`). The role's cursor,
 `notifications.envoy.kept.cursor.<role>`, carries the lane's progress and one walk's claim of it,
 so two listeners walking one lane do not forward a copy twice. A copy a walk ends in one cursor
 write with no claim - one it sends nothing for, or one whose dead letter the stream would refuse
