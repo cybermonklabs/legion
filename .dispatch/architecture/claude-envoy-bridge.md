@@ -6,5 +6,7 @@ depends_on:
   contracts: build
   envoy-client: build
   pi-shared: build
+  release-engineering: build
+  test-fixtures: build
 paths: [packages/claude-envoy]
 ---

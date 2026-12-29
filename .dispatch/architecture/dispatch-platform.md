@@ -4,11 +4,28 @@ parent: dispatch-server
 depends_on:
   clock: build
   contracts: build
+  dispatch-agents: build
+  dispatch-architecture: build
+  dispatch-asks: build
   dispatch-auth: build
+  dispatch-checks: build
+  dispatch-delivery: build
+  dispatch-deploys: build
+  dispatch-documents: build
   dispatch-duty: build
   dispatch-events: build
+  dispatch-github: build
+  dispatch-going: build
+  dispatch-graph: build
+  dispatch-identity: build
+  dispatch-issues: build
+  dispatch-legion: build
   dispatch-lib: build
   dispatch-pmdoc: build
+  dispatch-posts: build
+  dispatch-priorities: build
+  dispatch-projects: build
+  dispatch-search: build
   dispatch-store: build
   dispatch-text: build
   dispatch-versions: build

@@ -6,7 +6,6 @@ depends_on:
   dispatch-auth: build
   dispatch-lib: build
   dispatch-platform: build
-  dispatch-refs: build
   dispatch-store: build
   dispatch-text: build
   envoy: build

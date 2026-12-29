@@ -2,6 +2,7 @@
 title: Dispatch web
 parent: legion
 depends_on:
+  broker-client: build
   contracts: build
   design: build
   dispatch-agent-conversations: build
@@ -10,5 +11,6 @@ depends_on:
   dispatch-server: runtime
   envoy-client: build
   proof-editor: build
+  test-fixtures: build
 paths: [packages/dispatch]
 ---
