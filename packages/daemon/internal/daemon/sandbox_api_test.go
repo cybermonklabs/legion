@@ -9,7 +9,6 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"reflect"
 	"strings"
 	"sync"
@@ -558,9 +557,7 @@ func (a *issueSandboxAPI) projectQueued(through uint64) {
 		a.queuedProjections = a.queuedProjections[1:]
 		project := a.onSecret
 		a.mu.Unlock()
-		began := time.Now()
 		project(next.pod, next.slot, next.data)
-		fmt.Fprintf(os.Stderr, "rig kube API probe: projected %s/%s with the API lock free in %s\n", next.pod, next.slot, time.Since(began))
 	}
 }
 
