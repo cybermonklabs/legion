@@ -878,6 +878,9 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
             gapRestored = false;
             gapDisplayQueued = true;
           }
+        } else if (replacedTold) {
+          gapPending = true;
+          gapRestored = true;
         }
         gapTold = true;
       } else {

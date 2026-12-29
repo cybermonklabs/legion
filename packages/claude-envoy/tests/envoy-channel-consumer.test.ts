@@ -2651,10 +2651,7 @@ test("retention gap: stream recreation at same floor produces different eventId"
   }
 })
 
-test("retention gap: gap:true on recreation with all subsequent gap:false is known loss", async () => {
-  // When the stream switch response itself carries gap:true, replacedTold blocks
-  // retention_gap in that answered() call. If every later registration reports gap:false,
-  // the gap is never told — known loss. Only stream_recreated is shown.
+test("retention gap: gap:true on recreation preserved through gap:false and retold", async () => {
   const directory = scratchState()
   await writeReplayState(replayStateFile(directory, SESSION), {
     ledger: [],
@@ -2682,7 +2679,6 @@ test("retention gap: gap:true on recreation with all subsequent gap:false is kno
     }),
   )
   try {
-    // Gap told on stream-1 at floor 150.
     await waitFor(async () => held.written.length >= 1, "first gap status written")
     held.pending[0]?.resolve()
     await waitFor(async () => {
@@ -2690,7 +2686,6 @@ test("retention gap: gap:true on recreation with all subsequent gap:false is kno
       return s.consumer?.gap_floor === 150
     }, "gap_floor settled")
 
-    // Stream switch with gap:true — stream_recreated is told, retention_gap blocked.
     currentStream = "stream-2"
     gapAnswer = { gap: true, consumer_start: 151 }
     session.capabilitiesChanged()
@@ -2698,21 +2693,22 @@ test("retention gap: gap:true on recreation with all subsequent gap:false is kno
     await waitFor(async () => held.written.length >= 2, "stream_recreated written")
     held.pending[1]?.resolve()
 
-    // All subsequent registrations report gap:false — the gap is lost.
     gapAnswer = { gap: false }
     const before = registrations.length
     session.capabilitiesChanged()
     await waitFor(async () => registrations.length > before, "gap:false registration completed")
 
-    // No third write: the gap from the switch response was never told.
-    expect(held.written).toHaveLength(2)
+    await waitFor(async () => held.written.length >= 3, "retold retention gap written")
+    expect(held.written[2]?.content).toContain("72 hours")
+    expect(held.written[2]?.eventId).toBe("retention-gap:stream-2")
 
+    held.pending[2]?.resolve()
     await settled()
-    session.observe({ kind: "turn-start", turnId: "turn-after-known-loss" })
+    session.observe({ kind: "turn-start", turnId: "turn-after-retell" })
     await waitFor(async () => {
       const s = await readReplayState(replayStateFile(directory, SESSION))
       return s.consumer?.gap_pending === undefined
-    }, "gap_pending cleared")
+    }, "gap_pending cleared after display")
   } finally {
     for (const write of held.pending) write.resolve()
     await session.shutdown()
