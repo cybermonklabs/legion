@@ -16,6 +16,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policyrev"
 	"github.com/sjawhar/envoy/internal/cipher/store"
@@ -43,6 +44,7 @@ type replicaStore interface {
 type policyReplica struct {
 	store   replicaStore
 	serving context.Context
+	held    func() bool
 	writes  sync.Mutex
 	row     store.PolicyReplica
 	live    bool
@@ -89,7 +91,21 @@ func (r *policyReplica) write(ctx context.Context, announce bool, change func(*s
 	return r.row, r.store.BeatPolicyReplica(ctx, r.row)
 }
 
+func (r *policyReplica) offers() bool {
+	r.writes.Lock()
+	defer r.writes.Unlock()
+	return r.row.SnapshotDigest != ""
+}
+
 func (r *policyReplica) Announce(ctx context.Context, candidacy policy.Candidacy) error {
+	for r.held != nil && r.held() {
+		if r.offers() {
+			return policy.ErrPrepareAgain
+		}
+		if err := clock.Real().Sleep(ctx, time.Second); err != nil {
+			return err
+		}
+	}
 	if _, err := r.write(ctx, true, func(row *store.PolicyReplica) {
 		row.ProfileGeneration, row.ProfileFileDigest, row.ConfigurationDigest, row.SnapshotDigest =
 			candidacy.Generation, candidacy.ProfileFile, candidacy.Configuration, candidacy.Snapshot
@@ -128,6 +144,9 @@ func (r *policyReplica) Wait(ctx context.Context, candidacy policy.Candidacy) er
 		}
 		if head.Revision != candidacy.Base {
 			return nil
+		}
+		if r.held != nil && r.held() {
+			return policy.ErrPrepareAgain
 		}
 		waiting, err := r.store.ActivationWaiting(ctx, candidate)
 		if err != nil {
