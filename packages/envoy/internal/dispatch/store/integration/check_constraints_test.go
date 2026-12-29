@@ -185,8 +185,8 @@ var checkKinds = map[string]checkClass{
 	},
 	"comment_deliveries.comment_deliveries_write_receipt_check": {
 		kind: predicate, reason: "model.WriteReceipts, the values api.takeCommentDeliveryLocked and api.recordCommentWritten write",
-		rows: writeReceiptRows, unmirroredClause: "write_receipt/write_receipt_at null pairing and non-null accepted_at for a stored receipt",
-		clauseReason: "the take writes pending, its time and accepted_at in one statement, and a receipt writes written with its time only on a taken attempt; no Go predicate checks stored timestamp coherence",
+		rows: writeReceiptRows, unmirroredClause: "write_receipt/write_receipt_at/write_receipt_promised_at null pairing, write_receipt_promised_at at or before write_receipt_at, and non-null accepted_at for a stored receipt",
+		clauseReason: "the take writes pending, its two times and accepted_at in one statement, and a receipt writes written with its time only on a taken attempt, leaving the promise's time as it is; no Go predicate checks stored timestamp coherence",
 	},
 	"comment_deliveries.comment_deliveries_delivery_check": testedIn("api.validDelivery", "api.TestTheCheckRowsAgreeWithValidDelivery"),
 	"comment_deliveries.comment_deliveries_urgency_check":  testedIn("api.validMessageUrgency", "api.TestTheCheckRowsAgreeWithValidMessageUrgency"),
@@ -648,26 +648,32 @@ func commandOutcomeRows() []storetest.CheckRow {
 func writeReceiptRows() []storetest.CheckRow {
 	receipts := []string{model.WriteReceiptPending, model.WriteReceiptWritten, "", "unknown", "Written", model.WriteReceiptWritten + "\n"}
 	at := time.Unix(0, 0).UTC()
-	rows := make([]storetest.CheckRow, 0, 4*(len(receipts)+1))
+	after := at.Add(time.Second)
+	rows := make([]storetest.CheckRow, 0, 12*(len(receipts)+1))
 	for _, receiptAt := range []any{nil, at} {
 		for _, acceptedAt := range []any{nil, at} {
-			acceptsNull := receiptAt == nil
-			rows = append(rows, storetest.CheckRow{
-				Name:   fmt.Sprintf("null receipt_at=%t accepted_at=%t", receiptAt != nil, acceptedAt != nil),
-				Values: map[string]any{"write_receipt": nil, "write_receipt_at": receiptAt, "accepted_at": acceptedAt},
-				Go:     true, Clause: &acceptsNull,
-			})
-			for _, receipt := range receipts {
-				row := storetest.CheckRow{
-					Name:   fmt.Sprintf("%q receipt_at=%t accepted_at=%t", receipt, receiptAt != nil, acceptedAt != nil),
-					Values: map[string]any{"write_receipt": receipt, "write_receipt_at": receiptAt, "accepted_at": acceptedAt},
-					Go:     slices.Contains(model.WriteReceipts, receipt),
+			for _, promisedAt := range []any{nil, at, after} {
+				coherent := promisedAt == nil || (receiptAt != nil && promisedAt != after)
+				acceptsNull := receiptAt == nil && promisedAt == nil
+				rows = append(rows, storetest.CheckRow{
+					Name: fmt.Sprintf("null receipt_at=%t accepted_at=%t promised=%v", receiptAt != nil, acceptedAt != nil, promisedAt),
+					Values: map[string]any{"write_receipt": nil, "write_receipt_at": receiptAt, "accepted_at": acceptedAt,
+						"write_receipt_promised_at": promisedAt},
+					Go: true, Clause: &acceptsNull,
+				})
+				for _, receipt := range receipts {
+					row := storetest.CheckRow{
+						Name: fmt.Sprintf("%q receipt_at=%t accepted_at=%t promised=%v", receipt, receiptAt != nil, acceptedAt != nil, promisedAt),
+						Values: map[string]any{"write_receipt": receipt, "write_receipt_at": receiptAt, "accepted_at": acceptedAt,
+							"write_receipt_promised_at": promisedAt},
+						Go: slices.Contains(model.WriteReceipts, receipt),
+					}
+					if receiptAt == nil || acceptedAt == nil || !coherent {
+						refused := false
+						row.Clause = &refused
+					}
+					rows = append(rows, row)
 				}
-				if receiptAt == nil || acceptedAt == nil {
-					refused := false
-					row.Clause = &refused
-				}
-				rows = append(rows, row)
 			}
 		}
 	}

@@ -498,15 +498,20 @@ const (
 var WriteReceipts = []string{WriteReceiptPending, WriteReceiptWritten}
 
 // WriteReceiptStepSQL is the one rule by which a write moves comment_deliveries.write_receipt:
-// the assignments of write_receipt and write_receipt_at for an update of that table that proposes
-// the SQL value proposed, a text or null. A receipt only goes forward, from null to pending to
-// written, so a proposal at or below the stored step, null included, leaves both columns as they
-// are, and one above it stores it with the transaction's now(). Two builds that write one attempt
-// during a roll therefore never take a receipt back.
+// the assignments of write_receipt, write_receipt_at and write_receipt_promised_at for an update
+// of that table that proposes the SQL value proposed, a text or null. A receipt only goes forward,
+// from null to pending to written, so a proposal at or below the stored step, null included,
+// leaves the columns as they are, and one above it stores it with the transaction's now(). Two
+// builds that write one attempt during a roll therefore never take a receipt back.
+// write_receipt_promised_at holds the time of the pending step alone, which the written step does
+// not overwrite, so a read of an earlier moment still answers pending for an attempt that stood
+// pending then. A receipt that was never promised leaves it null.
 func WriteReceiptStepSQL(proposed string) string {
 	advances := "(" + writeReceiptStep("("+proposed+")::text") + " > " + writeReceiptStep("write_receipt") + ")"
+	promises := "(" + advances + " and (" + proposed + ")::text = '" + WriteReceiptPending + "')"
 	return "write_receipt = case when " + advances + " then (" + proposed + ")::text else write_receipt end, " +
-		"write_receipt_at = case when " + advances + " then now() else write_receipt_at end"
+		"write_receipt_at = case when " + advances + " then now() else write_receipt_at end, " +
+		"write_receipt_promised_at = case when " + promises + " then now() else write_receipt_promised_at end"
 }
 
 func writeReceiptStep(value string) string {
