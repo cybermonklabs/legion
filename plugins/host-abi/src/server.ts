@@ -134,7 +134,7 @@ function isWatchRequest(msg: unknown): msg is WatchRequest {
   );
 }
 
-function socketFd(socket: Socket): number {
+export function socketFd(socket: Socket): number {
   const sock: unknown = socket;
   if (
     sock !== null &&
