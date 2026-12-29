@@ -180,6 +180,8 @@ Every serving process and the oldest permitted rollback release must hold those 
 Confirm completed activation and refill before recording historical activation.
 Deploy compatible restore tooling and a nightly producer that exports every allowlisted table from one PostgreSQL snapshot before the schema records a switch.
 An embeddings-only export cannot preserve an edit whose text waits only in `embedding_queue`.
+Restore one complete night from the changed coherent producer before schema preparation merges.
+After preparation, restore one complete night from that prepared schema before the conditional-function change merges.
 
 `20261229073000_embedding_window_restore` restores current text, hash and incoming block IDs before deleting satisfied window work.
 It preserves retry state when only block membership changes and leaves unchanged rows untouched.

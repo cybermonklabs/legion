@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
 	"os/exec"
 	"path"
 	"slices"
@@ -20,10 +21,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/dbcompare"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func checkDownFiles(t *testing.T, ctx context.Context, migrations []pgmigrate.Migration, ladder *templateLadder, start, end int) (ran []string, failures []error) {
+func checkDownFiles(t *testing.T, ctx context.Context, migrations []pgmigrate.Migration, ladder *templateLadder, start, end int, report func(error)) (ran []string, failures []error) {
 	t.Helper()
+	fail := func(err error) {
+		failures = append(failures, err)
+		report(err)
+	}
 	if _, err := exec.LookPath("pg_dump"); err != nil {
 		testdb.SkipOutsideCI(t, "pg_dump is not on PATH: install PostgreSQL 18's client (postgresql-client-18)")
 	}
@@ -33,7 +39,7 @@ func checkDownFiles(t *testing.T, ctx context.Context, migrations []pgmigrate.Mi
 	applyAgain := func(through int) {
 		for _, pending := range migrations[next:through] {
 			if err := store.applyMigration(ctx, migrations, pending); err != nil {
-				failures = append(failures, fmt.Errorf("after %s ran, applying %s fails: %w", migrations[next].DownName, pending.Name, err))
+				fail(fmt.Errorf("after %s ran, applying %s fails: %w", migrations[next].DownName, pending.Name, err))
 				store.Pool.Close()
 				store = nil
 				return
@@ -68,9 +74,9 @@ func checkDownFiles(t *testing.T, ctx context.Context, migrations []pgmigrate.Mi
 		_ = conn.Close(ctx)
 		ran = append(ran, migration.DownName)
 		if applied != nil {
-			failures = append(failures, fmt.Errorf("%s, applied right after %s, fails: %w", migration.DownName, migration.Name, applied))
+			fail(fmt.Errorf("%s, applied right after %s, fails: %w", migration.DownName, migration.Name, applied))
 		} else if diff := dbcompare.SchemaDiff(before, schemaDump(t, databaseURL)); diff != "" {
-			failures = append(failures, fmt.Errorf(
+			fail(fmt.Errorf(
 				"%s does not restore the schema that stood before %s; the schema before %s (-) against the schema after it and %s (+):\n%s",
 				migration.DownName, migration.Name, migration.Name, migration.DownName, diff))
 		} else {
@@ -168,12 +174,13 @@ func downRanges(migrations []pgmigrate.Migration, parts int) []downRange {
 			down = append(down, i)
 		}
 	}
-	size := (len(down) + parts - 1) / parts
+	parts = min(parts, len(down))
 	var ranges []downRange
-	for first := 0; first < len(down); first += size {
-		r := downRange{start: down[first], last: down[min(first+size, len(down))-1], end: len(migrations)}
-		if next := first + size; next < len(down) {
-			r.end = down[next]
+	for part := range parts {
+		first, after := part*len(down)/parts, (part+1)*len(down)/parts
+		r := downRange{start: down[first], last: down[after-1], end: len(migrations)}
+		if after < len(down) {
+			r.end = down[after]
 		}
 		ranges = append(ranges, r)
 	}
@@ -214,10 +221,33 @@ func applyForTemplate(store *Store, ctx context.Context, migrations []pgmigrate.
 	return pgmigrate.ResetSession(ctx, conn.Conn())
 }
 
-func TestEveryDownFileRestoresTheSchemaBeforeItsUp(t *testing.T) {
+func TestEveryDownFileBelongsToExactlyOneRange(t *testing.T) {
 	t.Parallel()
-	if _, err := exec.LookPath("pg_dump"); err != nil {
-		testdb.SkipOutsideCI(t, "pg_dump is not on PATH: install PostgreSQL 18's client (postgresql-client-18)")
+	binary, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	list := exec.CommandContext(testwait.Context(t), binary,
+		"-test.list=^TestEveryDownFileRestoresTheSchemaBeforeItsUpPart[0-9]+$", "-test.timeout=45s")
+	list.Env = append(os.Environ(), "GO_TEST_WRAP=0", "XML_OUTPUT_FILE=", "LEGION_GO_CASE_RECORD=",
+		"TEST_TOTAL_SHARDS=0", "TESTBRIDGE_TEST_ONLY=")
+	output, err := list.CombinedOutput()
+	if err != nil {
+		t.Fatalf("list the compiled down-file parts: %v\n%s", err, output)
+	}
+	var gotParts, wantParts []string
+	for _, name := range strings.Fields(string(output)) {
+		if strings.HasPrefix(name, "TestEveryDownFileRestoresTheSchemaBeforeItsUpPart") {
+			gotParts = append(gotParts, name)
+		}
+	}
+	for part := 1; part <= downFileParts; part++ {
+		wantParts = append(wantParts, fmt.Sprintf("TestEveryDownFileRestoresTheSchemaBeforeItsUpPart%d", part))
+	}
+	slices.Sort(gotParts)
+	slices.Sort(wantParts)
+	if !slices.Equal(gotParts, wantParts) {
+		t.Fatalf("compiled down-file parts are %v, want %v", gotParts, wantParts)
 	}
 	migrations, err := pgmigrate.LoadBuilt(migrationFiles, "migrations")
 	if err != nil {
@@ -247,51 +277,16 @@ func TestEveryDownFileRestoresTheSchemaBeforeItsUp(t *testing.T) {
 	}
 	t.Logf("parsed down-file modes: ordinary=%d concurrent-drop=%d file-owned=%d; files with top-level LOCK TABLE=%d",
 		modes[downInOneTransaction], modes[downOutsideATransaction], modes[downOwnTransaction], topLevelLocks)
-	ranges := downRanges(migrations, 8)
-	if len(ranges) == 0 {
-		t.Fatal("the loaded migration set contains no down files")
+	ranges := downRanges(migrations, downFileParts)
+	if len(ranges) != downFileParts {
+		t.Fatalf("the loaded migration set supplies %d nonempty ranges, want %d", len(ranges), downFileParts)
 	}
-	ladder := newDownFileLadder(t, migrations)
-	admin := adminDatabaseURL(t)
-	for _, r := range ranges {
-		var predecessor int
-		if r.start > 0 {
-			predecessor = migrations[r.start-1].Version
-		}
-		ladder.template(t, admin, predecessor)
-	}
-	results := make([][]string, len(ranges))
-	selected := make([]bool, len(ranges))
-	t.Run("migration ranges", func(t *testing.T) {
-		for part, r := range ranges {
-			t.Run(fmt.Sprintf("%d–%d", migrations[r.start].Version, migrations[r.last].Version), func(t *testing.T) {
-				selected[part] = true
-				t.Parallel()
-				ran, failures := checkDownFiles(t, t.Context(), migrations, ladder, r.start, r.end)
-				results[part] = ran
-				for _, failure := range failures {
-					t.Error(failure)
-				}
-			})
-		}
-	})
-	selectedRanges := 0
-	for part, ran := range results {
-		if !selected[part] {
-			continue
-		}
-		selectedRanges++
-		if ran == nil {
-			t.Fatal("a range stopped before its last down file, as its failure above says, so the walk's inventory is not checked")
-		}
-	}
-	ran := slices.Concat(results...)
-	for _, name := range ran {
-		t.Logf("ran %s", name)
-	}
-	if selectedRanges != len(ranges) {
-		t.Logf("ran %d of %d migration ranges; whole-directory inventory is not checked in a filtered run", selectedRanges, len(ranges))
-		return
+	var ran []string
+	for part, r := range ranges {
+		names := downNames(migrations[r.start:r.end])
+		ran = append(ran, names...)
+		t.Logf("part %d checks %d down files, %d through %d, then reapplies through %s",
+			part+1, len(names), migrations[r.start].Version, migrations[r.last].Version, migrations[r.end-1].Name)
 	}
 	paths, err := fs.Glob(migrationFiles, "migrations/*.down.sql")
 	if err != nil {
@@ -301,19 +296,389 @@ func TestEveryDownFileRestoresTheSchemaBeforeItsUp(t *testing.T) {
 	for _, p := range paths {
 		want = append(want, path.Base(p))
 	}
-	for _, name := range want {
-		if !slices.Contains(ran, name) {
-			t.Errorf("the walk did not run %s, a down file of the migrations directory", name)
+	counts := make(map[string]int, len(ran))
+	for _, name := range ran {
+		counts[name]++
+		if !slices.Contains(want, name) {
+			t.Errorf("the partition includes %s, which is no *.down.sql file of the migrations directory", name)
 		}
 	}
-	for _, name := range ran {
-		if !slices.Contains(want, name) {
-			t.Errorf("the walk ran %s, which is no *.down.sql file of the migrations directory", name)
+	for _, name := range want {
+		if counts[name] != 1 {
+			t.Errorf("the partition assigns %s to %d ranges, want exactly one", name, counts[name])
 		}
 	}
 	if len(ran) != len(want) {
-		t.Errorf("the walk ran %d down files, want %d", len(ran), len(want))
+		t.Errorf("the partition assigns %d down files, want %d", len(ran), len(want))
 	}
+}
+
+const downFileParts = 64
+
+func downNames(migrations []pgmigrate.Migration) []string {
+	var names []string
+	for _, migration := range migrations {
+		if migration.DownName != "" {
+			names = append(names, migration.DownName)
+		}
+	}
+	return names
+}
+
+func checkDownFilePart(t *testing.T, part int) {
+	t.Helper()
+	if want := fmt.Sprintf("TestEveryDownFileRestoresTheSchemaBeforeItsUpPart%d", part); t.Name() != want {
+		t.Fatalf("down-file part %d was selected by %s, want %s", part, t.Name(), want)
+	}
+	migrations, err := pgmigrate.LoadBuilt(migrationFiles, "migrations")
+	if err != nil {
+		t.Fatalf("load the set the down files belong to: %v", err)
+	}
+	ranges := downRanges(migrations, downFileParts)
+	if part < 1 || part > len(ranges) {
+		t.Fatalf("down-file part %d has no range in the loaded migration set", part)
+	}
+	r := ranges[part-1]
+	selected := false
+	t.Run("migration ranges", func(t *testing.T) {
+		t.Run(fmt.Sprintf("%d–%d", migrations[r.start].Version, migrations[r.last].Version), func(t *testing.T) {
+			selected = true
+			t.Parallel()
+			ladder := newDownFileLadder(t, migrations)
+			ran, _ := checkDownFiles(t, t.Context(), migrations, ladder, r.start, r.end, func(failure error) { t.Error(failure) })
+			want := downNames(migrations[r.start:r.end])
+			if !slices.Equal(ran, want) {
+				t.Fatalf("part %d ran %v, want %v", part, ran, want)
+			}
+			for _, name := range ran {
+				t.Logf("ran %s", name)
+			}
+		})
+	})
+	if !selected {
+		t.Fatal("no migration range was selected; the down-file walk did not run")
+	}
+	t.Logf("selected part %d of %d; whole-directory coverage requires every part and the partition inventory", part, downFileParts)
+}
+
+func TestEveryDownFileRestoresTheSchemaBeforeItsUpPart1(t *testing.T) {
+	t.Parallel()
+	checkDownFilePart(t, 1)
+}
+
+func TestEveryDownFileRestoresTheSchemaBeforeItsUpPart2(t *testing.T) {
+	t.Parallel()
+	checkDownFilePart(t, 2)
+}
+
+func TestEveryDownFileRestoresTheSchemaBeforeItsUpPart3(t *testing.T) {
+	t.Parallel()
+	checkDownFilePart(t, 3)
+}
+
+func TestEveryDownFileRestoresTheSchemaBeforeItsUpPart4(t *testing.T) {
+	t.Parallel()
+	checkDownFilePart(t, 4)
+}
+
+func TestEveryDownFileRestoresTheSchemaBeforeItsUpPart5(t *testing.T) {
+	t.Parallel()
+	checkDownFilePart(t, 5)
+}
+
+func TestEveryDownFileRestoresTheSchemaBeforeItsUpPart6(t *testing.T) {
+	t.Parallel()
+	checkDownFilePart(t, 6)
+}
+
+func TestEveryDownFileRestoresTheSchemaBeforeItsUpPart7(t *testing.T) {
+	t.Parallel()
+	checkDownFilePart(t, 7)
+}
+
+func TestEveryDownFileRestoresTheSchemaBeforeItsUpPart8(t *testing.T) {
+	t.Parallel()
+	checkDownFilePart(t, 8)
+}
+
+func TestEveryDownFileRestoresTheSchemaBeforeItsUpPart9(t *testing.T) {
+	t.Parallel()
+	checkDownFilePart(t, 9)
+}
+
+func TestEveryDownFileRestoresTheSchemaBeforeItsUpPart10(t *testing.T) {
+	t.Parallel()
+	checkDownFilePart(t, 10)
+}
+
+func TestEveryDownFileRestoresTheSchemaBeforeItsUpPart11(t *testing.T) {
+	t.Parallel()
+	checkDownFilePart(t, 11)
+}
+
+func TestEveryDownFileRestoresTheSchemaBeforeItsUpPart12(t *testing.T) {
+	t.Parallel()
+	checkDownFilePart(t, 12)
+}
+
+func TestEveryDownFileRestoresTheSchemaBeforeItsUpPart13(t *testing.T) {
+	t.Parallel()
+	checkDownFilePart(t, 13)
+}
+
+func TestEveryDownFileRestoresTheSchemaBeforeItsUpPart14(t *testing.T) {
+	t.Parallel()
+	checkDownFilePart(t, 14)
+}
+
+func TestEveryDownFileRestoresTheSchemaBeforeItsUpPart15(t *testing.T) {
+	t.Parallel()
+	checkDownFilePart(t, 15)
+}
+
+func TestEveryDownFileRestoresTheSchemaBeforeItsUpPart16(t *testing.T) {
+	t.Parallel()
+	checkDownFilePart(t, 16)
+}
+
+func TestEveryDownFileRestoresTheSchemaBeforeItsUpPart17(t *testing.T) {
+	t.Parallel()
+	checkDownFilePart(t, 17)
+}
+
+func TestEveryDownFileRestoresTheSchemaBeforeItsUpPart18(t *testing.T) {
+	t.Parallel()
+	checkDownFilePart(t, 18)
+}
+
+func TestEveryDownFileRestoresTheSchemaBeforeItsUpPart19(t *testing.T) {
+	t.Parallel()
+	checkDownFilePart(t, 19)
+}
+
+func TestEveryDownFileRestoresTheSchemaBeforeItsUpPart20(t *testing.T) {
+	t.Parallel()
+	checkDownFilePart(t, 20)
+}
+
+func TestEveryDownFileRestoresTheSchemaBeforeItsUpPart21(t *testing.T) {
+	t.Parallel()
+	checkDownFilePart(t, 21)
+}
+
+func TestEveryDownFileRestoresTheSchemaBeforeItsUpPart22(t *testing.T) {
+	t.Parallel()
+	checkDownFilePart(t, 22)
+}
+
+func TestEveryDownFileRestoresTheSchemaBeforeItsUpPart23(t *testing.T) {
+	t.Parallel()
+	checkDownFilePart(t, 23)
+}
+
+func TestEveryDownFileRestoresTheSchemaBeforeItsUpPart24(t *testing.T) {
+	t.Parallel()
+	checkDownFilePart(t, 24)
+}
+
+func TestEveryDownFileRestoresTheSchemaBeforeItsUpPart25(t *testing.T) {
+	t.Parallel()
+	checkDownFilePart(t, 25)
+}
+
+func TestEveryDownFileRestoresTheSchemaBeforeItsUpPart26(t *testing.T) {
+	t.Parallel()
+	checkDownFilePart(t, 26)
+}
+
+func TestEveryDownFileRestoresTheSchemaBeforeItsUpPart27(t *testing.T) {
+	t.Parallel()
+	checkDownFilePart(t, 27)
+}
+
+func TestEveryDownFileRestoresTheSchemaBeforeItsUpPart28(t *testing.T) {
+	t.Parallel()
+	checkDownFilePart(t, 28)
+}
+
+func TestEveryDownFileRestoresTheSchemaBeforeItsUpPart29(t *testing.T) {
+	t.Parallel()
+	checkDownFilePart(t, 29)
+}
+
+func TestEveryDownFileRestoresTheSchemaBeforeItsUpPart30(t *testing.T) {
+	t.Parallel()
+	checkDownFilePart(t, 30)
+}
+
+func TestEveryDownFileRestoresTheSchemaBeforeItsUpPart31(t *testing.T) {
+	t.Parallel()
+	checkDownFilePart(t, 31)
+}
+
+func TestEveryDownFileRestoresTheSchemaBeforeItsUpPart32(t *testing.T) {
+	t.Parallel()
+	checkDownFilePart(t, 32)
+}
+
+func TestEveryDownFileRestoresTheSchemaBeforeItsUpPart33(t *testing.T) {
+	t.Parallel()
+	checkDownFilePart(t, 33)
+}
+
+func TestEveryDownFileRestoresTheSchemaBeforeItsUpPart34(t *testing.T) {
+	t.Parallel()
+	checkDownFilePart(t, 34)
+}
+
+func TestEveryDownFileRestoresTheSchemaBeforeItsUpPart35(t *testing.T) {
+	t.Parallel()
+	checkDownFilePart(t, 35)
+}
+
+func TestEveryDownFileRestoresTheSchemaBeforeItsUpPart36(t *testing.T) {
+	t.Parallel()
+	checkDownFilePart(t, 36)
+}
+
+func TestEveryDownFileRestoresTheSchemaBeforeItsUpPart37(t *testing.T) {
+	t.Parallel()
+	checkDownFilePart(t, 37)
+}
+
+func TestEveryDownFileRestoresTheSchemaBeforeItsUpPart38(t *testing.T) {
+	t.Parallel()
+	checkDownFilePart(t, 38)
+}
+
+func TestEveryDownFileRestoresTheSchemaBeforeItsUpPart39(t *testing.T) {
+	t.Parallel()
+	checkDownFilePart(t, 39)
+}
+
+func TestEveryDownFileRestoresTheSchemaBeforeItsUpPart40(t *testing.T) {
+	t.Parallel()
+	checkDownFilePart(t, 40)
+}
+
+func TestEveryDownFileRestoresTheSchemaBeforeItsUpPart41(t *testing.T) {
+	t.Parallel()
+	checkDownFilePart(t, 41)
+}
+
+func TestEveryDownFileRestoresTheSchemaBeforeItsUpPart42(t *testing.T) {
+	t.Parallel()
+	checkDownFilePart(t, 42)
+}
+
+func TestEveryDownFileRestoresTheSchemaBeforeItsUpPart43(t *testing.T) {
+	t.Parallel()
+	checkDownFilePart(t, 43)
+}
+
+func TestEveryDownFileRestoresTheSchemaBeforeItsUpPart44(t *testing.T) {
+	t.Parallel()
+	checkDownFilePart(t, 44)
+}
+
+func TestEveryDownFileRestoresTheSchemaBeforeItsUpPart45(t *testing.T) {
+	t.Parallel()
+	checkDownFilePart(t, 45)
+}
+
+func TestEveryDownFileRestoresTheSchemaBeforeItsUpPart46(t *testing.T) {
+	t.Parallel()
+	checkDownFilePart(t, 46)
+}
+
+func TestEveryDownFileRestoresTheSchemaBeforeItsUpPart47(t *testing.T) {
+	t.Parallel()
+	checkDownFilePart(t, 47)
+}
+
+func TestEveryDownFileRestoresTheSchemaBeforeItsUpPart48(t *testing.T) {
+	t.Parallel()
+	checkDownFilePart(t, 48)
+}
+
+func TestEveryDownFileRestoresTheSchemaBeforeItsUpPart49(t *testing.T) {
+	t.Parallel()
+	checkDownFilePart(t, 49)
+}
+
+func TestEveryDownFileRestoresTheSchemaBeforeItsUpPart50(t *testing.T) {
+	t.Parallel()
+	checkDownFilePart(t, 50)
+}
+
+func TestEveryDownFileRestoresTheSchemaBeforeItsUpPart51(t *testing.T) {
+	t.Parallel()
+	checkDownFilePart(t, 51)
+}
+
+func TestEveryDownFileRestoresTheSchemaBeforeItsUpPart52(t *testing.T) {
+	t.Parallel()
+	checkDownFilePart(t, 52)
+}
+
+func TestEveryDownFileRestoresTheSchemaBeforeItsUpPart53(t *testing.T) {
+	t.Parallel()
+	checkDownFilePart(t, 53)
+}
+
+func TestEveryDownFileRestoresTheSchemaBeforeItsUpPart54(t *testing.T) {
+	t.Parallel()
+	checkDownFilePart(t, 54)
+}
+
+func TestEveryDownFileRestoresTheSchemaBeforeItsUpPart55(t *testing.T) {
+	t.Parallel()
+	checkDownFilePart(t, 55)
+}
+
+func TestEveryDownFileRestoresTheSchemaBeforeItsUpPart56(t *testing.T) {
+	t.Parallel()
+	checkDownFilePart(t, 56)
+}
+
+func TestEveryDownFileRestoresTheSchemaBeforeItsUpPart57(t *testing.T) {
+	t.Parallel()
+	checkDownFilePart(t, 57)
+}
+
+func TestEveryDownFileRestoresTheSchemaBeforeItsUpPart58(t *testing.T) {
+	t.Parallel()
+	checkDownFilePart(t, 58)
+}
+
+func TestEveryDownFileRestoresTheSchemaBeforeItsUpPart59(t *testing.T) {
+	t.Parallel()
+	checkDownFilePart(t, 59)
+}
+
+func TestEveryDownFileRestoresTheSchemaBeforeItsUpPart60(t *testing.T) {
+	t.Parallel()
+	checkDownFilePart(t, 60)
+}
+
+func TestEveryDownFileRestoresTheSchemaBeforeItsUpPart61(t *testing.T) {
+	t.Parallel()
+	checkDownFilePart(t, 61)
+}
+
+func TestEveryDownFileRestoresTheSchemaBeforeItsUpPart62(t *testing.T) {
+	t.Parallel()
+	checkDownFilePart(t, 62)
+}
+
+func TestEveryDownFileRestoresTheSchemaBeforeItsUpPart63(t *testing.T) {
+	t.Parallel()
+	checkDownFilePart(t, 63)
+}
+
+func TestEveryDownFileRestoresTheSchemaBeforeItsUpPart64(t *testing.T) {
+	t.Parallel()
+	checkDownFilePart(t, 64)
 }
 
 func TestWindowGitHubReadinessDownAllowsReapply(t *testing.T) {
@@ -337,6 +702,57 @@ func TestWindowGitHubReadinessDownAllowsReapply(t *testing.T) {
 	}
 	if !tableExists(t, store, table) {
 		t.Fatalf("%s is missing after reapplying: the down migration left the version recorded", table)
+	}
+}
+
+func TestTheDownFileWalkReportsFailuresBeforeAnInterruption(t *testing.T) {
+	t.Parallel()
+	if os.Getenv("DISPATCH_DOWN_FILES_CONTROL") == "interruption" {
+		migrations, err := pgmigrate.LoadBuilt(fstest.MapFS{
+			"migrations/0001_t.up.sql":   {Data: []byte("create table t (a integer)")},
+			"migrations/0002_b.up.sql":   {Data: []byte("alter table t add column b integer")},
+			"migrations/0002_b.down.sql": {Data: []byte("select 1")},
+			"migrations/0003_c.up.sql":   {Data: []byte("alter table missing_down_control add column c integer")},
+			"migrations/0003_c.down.sql": {Data: []byte("select 1")},
+		}, "migrations")
+		if err != nil {
+			t.Fatal(err)
+		}
+		ladder := newDownFileLadder(t, migrations)
+		checkDownFiles(t, t.Context(), migrations, ladder, 1, len(migrations), func(failure error) { t.Error(failure) })
+		t.Fatal("the walk returned after a forward migration that cannot apply")
+	}
+	binary, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout, stderr, err := testwait.RunChild(t, binary, 45*time.Second,
+		"^TestTheDownFileWalkReportsFailuresBeforeAnInterruption$", "DISPATCH_DOWN_FILES_CONTROL=interruption",
+		"GO_TEST_WRAP=0", "XML_OUTPUT_FILE=", "LEGION_GO_CASE_RECORD=", "TESTBRIDGE_TEST_ONLY=", "TEST_TOTAL_SHARDS=0")
+	if exit, ok := errors.AsType[*exec.ExitError](err); !ok || exit.ExitCode() != 1 {
+		t.Fatalf("interrupted walk exited with %v, want exit 1:\n%s\nstderr:\n%s", err, stdout, stderr)
+	}
+	failure := strings.Index(stdout, "0002_b.down.sql does not restore the schema")
+	interruption := strings.Index(stdout, "migrate through 0003_c.up.sql:")
+	if failure < 0 || interruption < 0 || failure >= interruption {
+		t.Fatalf("the schema failure was not reported before the fatal interruption:\n%s\nstderr:\n%s", stdout, stderr)
+	}
+}
+
+func TestTheDownFileWalkRefusesAFilterThatSelectsNoRange(t *testing.T) {
+	t.Parallel()
+	binary, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout, stderr, err := testwait.RunChild(t, binary, 45*time.Second,
+		"^TestEveryDownFileRestoresTheSchemaBeforeItsUpPart1$/^migration_ranges$/^no_such_range$",
+		"GO_TEST_WRAP=0", "XML_OUTPUT_FILE=", "LEGION_GO_CASE_RECORD=", "TESTBRIDGE_TEST_ONLY=", "TEST_TOTAL_SHARDS=0")
+	if exit, ok := errors.AsType[*exec.ExitError](err); !ok || exit.ExitCode() != 1 {
+		t.Fatalf("unmatched range filter exited with %v, want exit 1:\n%s\nstderr:\n%s", err, stdout, stderr)
+	}
+	if !strings.Contains(stdout, "no migration range was selected") {
+		t.Fatalf("the unmatched filter did not report its empty selection:\n%s\nstderr:\n%s", stdout, stderr)
 	}
 }
 
@@ -408,7 +824,7 @@ func checkCraftedDownFiles(t *testing.T, ctx context.Context, fsys fs.FS, parts 
 	}
 	ladder := newDownFileLadder(t, migrations)
 	for _, part := range downRanges(migrations, parts) {
-		partRan, partFailures := checkDownFiles(t, ctx, migrations, ladder, part.start, part.end)
+		partRan, partFailures := checkDownFiles(t, ctx, migrations, ladder, part.start, part.end, func(failure error) { t.Log(failure) })
 		ran = append(ran, partRan...)
 		failures = append(failures, partFailures...)
 	}

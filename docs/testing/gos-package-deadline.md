@@ -112,10 +112,22 @@ Envoy's Go tests run the same way: each package's tests are the targets of its `
 The `go_test` targets of `internal/dispatch/delivery` and `internal/dispatch/store` set `race = "on"`; a part such as `delivery_alone_test` runs the rows the race build cannot judge in a plain build.
 `bazel/test-inventory.sh` checks that every test file has a target and that each declared deadline fits its Bazel timeout and runner.
 
-To check the store race tests as CI does, use the remote runner for all 30 shards plus `store_down_files_test`, `store_drop_index_wait_test`, `store_bm25_ranker_test` and `store_builtin_ranker_test`, which run separately.
+To check the store race tests as CI does, use the remote runner for all 30 shards plus the `store_down_files_test` suite, `store_drop_index_wait_test`, `store_bm25_ranker_test` and `store_builtin_ranker_test`, which run separately.
 `store_test` runs shard 1; `store_test_shard_2` through `store_test_shard_30` each run one of the other shards.
 Set `shard_count` to the `shards` value in `packages/envoy/internal/dispatch/store/BUILD.bazel`.
-Each target starts its own PostgreSQL server.
+Each runnable database target starts its own PostgreSQL server.
+`store_down_files_test` contains `store_down_files_test_part_1` through `store_down_files_test_part_64`, `store_down_files_controls_test` and `store_down_files_inventory_test`.
+Each part runs `TestEveryDownFileRestoresTheSchemaBeforeItsUpPart<N>` in its own process with a 60-second deadline.
+The parts divide the ordered down files into 64 balanced, nonempty ranges.
+Each down file is compared with the schema before its up file, then reapplied through the migration before the next range; the final range reapplies through the end of the migration set.
+The inventory target checks that the compiled binary lists all 64 parts and every `*.down.sql` belongs to exactly one range.
+It also parses every file's operator transaction mode without a database.
+The controls target checks failure reporting before a later fatal interruption and refusal of a range filter that selects nothing.
+The existing crafted schema, reapplication and transaction-mode controls remain in the `store_test` shards.
+One part or a filtered run proves only its selected range, not the whole directory.
+Each part's result checker requires that part's passing database-range event; a filter that selects no test or no range fails.
+Whole-directory qualification requires the inventory, the controls and every part at the same commit.
+The remote runner takes runnable test labels, not the suite label; expand the suite as the command below does.
 `store_builtin_ranker_test` runs a plain build on PostgreSQL 17; the other targets run under the race detector on PostgreSQL 18.
 The whole-package `--go packages/envoy ./internal/dispatch/store --race` command instead runs the store tests in one process under Go's package deadline.
 Keep `--go` with `--run` for a named test.
@@ -134,7 +146,12 @@ Set `owner` to the login or team responsible for the run.
     set -- "$@" "store_test_shard_$shard"
     shard=$((shard + 1))
   done
-  for target in "$@" store_down_files_test store_drop_index_wait_test store_bm25_ranker_test store_builtin_ranker_test; do
+  part=1
+  while [ "$part" -le 64 ]; do
+    set -- "$@" "store_down_files_test_part_$part"
+    part=$((part + 1))
+  done
+  for target in "$@" store_down_files_inventory_test store_down_files_controls_test store_drop_index_wait_test store_bm25_ranker_test store_builtin_ranker_test; do
     "$LEGION_REMOTE_TEST" --project "$project" --owner "$owner" --ref "$sha" --arch arm64 \
       --bazel "//packages/envoy/internal/dispatch/store:$target"
   done

@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Down-migration qualification runs independent balanced ranges in separate bounded test processes rather than sharing one case deadline. It reports a schema failure before any later interruption and refuses a filter that executes no range. A separate inventory assigns each down file exactly once; whole-directory qualification still requires every range.
+time: 2026-12-29T14:00:00Z
+custom:
+  Issue: INFRA-7301
