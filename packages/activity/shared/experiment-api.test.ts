@@ -37,8 +37,9 @@ const parts = {
   cause_unknown: 180_000,
 };
 const states = { model: 6_300_000, tool: 2_700_000, waiting: 3_600_000 };
-// `ms` is the open time of the class's calls, `work_ms` its share of the tool work.
-const tools = [{ class: "build", ms: 120_000, work_ms: 90_000, starts: 3 }];
+// `ms` is the open time of the class's calls, `work_ms` its share of the tool work; each is exact to
+// the nanosecond.
+const tools = [{ class: "build", ms: 120_000.000001, work_ms: 90_000.5, starts: 3 }];
 // The session hours' source: its `published_at` is the instant its `version` names.
 const source = {
   observed_at: at,
@@ -176,6 +177,7 @@ function item() {
       {
         role: "prover",
         sessions: 1,
+        sessions_unknown: null,
         hours: 4,
         hours_unknown: null,
         parts,
@@ -628,6 +630,8 @@ describe("the item's answer", () => {
     ["cost", cost, "usd_unknown"],
     ["cost", cost, "calls_unknown"],
     ["others", others, "sessions_unknown"],
+    ["a role", role, "sessions"],
+    ["a role", role, "sessions_unknown"],
     ["per_proof", perProof, "work_ms_reason"],
     ["per_proof", perProof, "usd_reason"],
   ] as const)("%s's %s is never left out, also while its number is known", (_, object, member) => {
@@ -692,6 +696,47 @@ describe("the item's answer", () => {
     expect(accepts(object.schema, object.with({ usd: 7.6543219 }))).toBe(false);
   });
 
+  // The server computes each duration in integer nanoseconds and sends the exact decimal number of
+  // milliseconds: 1 ns is 0.000001 ms.
+  test.each([
+    ["total.open_ms", total, (ms: number) => ({ open_ms: ms })],
+    ["a part of total", total, (ms: number) => ({ parts: { ...parts, idle: ms } })],
+    ["a session row's open_ms", sessionRow, (ms: number) => ({ open_ms: ms })],
+    ["a part of a role", role, (ms: number) => ({ parts: { ...parts, work: ms } })],
+    ["a session row's state", sessionRow, (ms: number) => ({ states: { ...states, model: ms } })],
+    ["a role's state", role, (ms: number) => ({ states: { ...states, tool: ms } })],
+    ["a tool's ms", others, (ms: number) => ({ tools: [{ ...tools[0], ms }] })],
+    ["a tool's work_ms", topSession, (ms: number) => ({ tools: [{ ...tools[0], work_ms: ms }] })],
+    ["a comparison selection's work_ms", aSelection, (ms: number) => ({ work_ms: ms })],
+    ["a comparison period's open_ms", aPeriod, (ms: number) => ({ open_ms: ms })],
+    [
+      "a comparison period role's work_ms",
+      holder(
+        experimentComparisonSchema,
+        () => comparison([]),
+        (answer) => answer.selections[0]?.periods[0]?.roles[0]
+      ),
+      (ms: number) => ({ work_ms: ms }),
+    ],
+  ] as const)(
+    "%s is exact to the nanosecond: milliseconds with at most 6 decimal places",
+    (_, object, members) => {
+      for (const [ms, valid] of [
+        [0.000001, true],
+        [1_234.567891, true],
+        [9_000_000, true],
+        [1_234.5678912, false],
+        [-0.000001, false],
+      ] as const)
+        expect([ms, accepts(object.schema, object.with(members(ms)))]).toEqual([ms, valid]);
+    }
+  );
+
+  test("per_proof.work_ms keeps its round-down to a whole millisecond", () => {
+    expect(accepts(perProof.schema, perProof.with({ work_ms: 9_000_001 }))).toBe(true);
+    expect(accepts(perProof.schema, perProof.with({ work_ms: 9_000_000.5 }))).toBe(false);
+  });
+
   test("numbers that share one reason are null together", () => {
     const why = "The store refused the read of the sessions.";
     for (const members of [
@@ -736,9 +781,59 @@ describe("the item's answer", () => {
     expect(accepts(experimentItemSchema, besideUsd)).toBe(true);
   });
 
-  test("a role's unmeasured count is known: a failed read of the sessions gives no roles", () => {
-    const answer = changed(item(), (whole) => whole.roles[0], { unmeasured: null });
-    expect(accepts(experimentItemSchema, answer)).toBe(false);
+  describe("a role whose session count is not known", () => {
+    const uncertain = {
+      reason: "uncertain_session",
+      detail: "1 session of the role has a second live tie that is not resolved.",
+    };
+    const counted = (members: object) => {
+      const answer = changed(item(), (whole) => whole.roles[0], members);
+      return [answer.roles.map((each) => each.role), accepts(experimentItemSchema, answer)];
+    };
+
+    test("keeps its place in roles, with a null count and its reason", () => {
+      expect(counted({ sessions: null, sessions_unknown: uncertain })).toEqual([["prover"], true]);
+      expect(counted({ sessions: null, sessions_unknown: null })).toEqual([["prover"], false]);
+      expect(counted({ sessions_unknown: uncertain })).toEqual([["prover"], false]);
+      const unsaid = changed(item(), (whole) => whole.roles[0], { sessions: null });
+      Reflect.deleteProperty(unsaid.roles[0] ?? {}, "sessions_unknown");
+      expect(accepts(experimentItemSchema, unsaid)).toBe(false);
+      for (const wrong of [
+        uncertain.detail,
+        { reason: uncertain.reason },
+        { detail: uncertain.detail },
+        { ...uncertain, reason: "" },
+        { ...uncertain, detail: "" },
+        { ...uncertain, extra: 1 },
+      ])
+        expect([wrong, counted({ sessions: null, sessions_unknown: wrong })]).toEqual([
+          wrong,
+          [["prover"], false],
+        ]);
+    });
+
+    test("has its unmeasured count null under the same reason, and only then", () => {
+      const unknown = { sessions: null, sessions_unknown: uncertain };
+      expect(counted({ ...unknown, unmeasured: null })).toEqual([["prover"], true]);
+      expect(counted({ unmeasured: null })).toEqual([["prover"], false]);
+      expect(counted({ ...unknown, unmeasured: null, sessions_unknown: null })).toEqual([
+        ["prover"],
+        false,
+      ]);
+    });
+
+    test("stays in roles beside a total that a partial read leaves unknown", () => {
+      const why = "1 session of the experiment has a second live tie that is not resolved.";
+      const partial = changed(
+        changed(item(), (whole) => whole.roles[0], { sessions: null, sessions_unknown: uncertain }),
+        ({ total }) => total,
+        { sessions: null, unmeasured: null, sessions_unknown: why, hours: null, hours_unknown: why }
+      );
+      expect([
+        partial.roles.map((each) => each.role),
+        accepts(experimentItemSchema, partial),
+      ]).toEqual([["prover"], true]);
+    });
   });
 
   test("each source gives its read time, the newest publication read, that publication's time, and why it is behind", () => {
@@ -832,18 +927,12 @@ describe("the item's answer", () => {
     expect(accepts(experimentItemSchema, { ...item(), label: null })).toBe(true);
   });
 
-  test("when the read of the sessions fails, roles is empty and total.hours is not known", () => {
+  test("when the read of the sessions fails, total.hours is not known", () => {
     const why = "The store refused the read of the sessions.";
     const failed = { sessions: null, unmeasured: null, sessions_unknown: why };
     const noHours = { ...failed, hours: null, hours_unknown: why };
     const noRoles = changed({ ...item(), roles: [] }, ({ total }) => total, noHours);
     expect(accepts(experimentItemSchema, noRoles)).toBe(true);
-    expect(
-      accepts(
-        experimentItemSchema,
-        changed(item(), ({ total }) => total, noHours)
-      )
-    ).toBe(false);
     const hoursKnown = changed({ ...item(), roles: [] }, ({ total }) => total, failed);
     expect(accepts(experimentItemSchema, hoursKnown)).toBe(false);
   });
@@ -1146,6 +1235,10 @@ const nullNumbers: NullCase[] = [
   })),
   nullIn("others.usd, by usd_unknown", others, (why) => ({ usd: null, usd_unknown: why })),
   nullIn("a role's hours, by hours_unknown", role, (why) => ({ hours: null, hours_unknown: why })),
+  nullIn("a role's sessions, by sessions_unknown", role, (why) => ({
+    sessions: null,
+    sessions_unknown: why === null ? null : { reason: "uncertain_session", detail: why },
+  })),
   [
     "a session row's hours, by hours_unknown",
     experimentItemSchema,

@@ -13,7 +13,18 @@ import { listSchema } from "./list";
  */
 
 const count = z.int().nonnegative();
-const milliseconds = z.int().nonnegative();
+/**
+ * A duration in milliseconds. The server counts in whole nanoseconds and sends that count exactly,
+ * so 1 ns is 0.000001 ms and a whole millisecond stays integral; a number with more decimal places
+ * names a duration the server cannot have counted. A JSON number is read as a double: from about
+ * 2^29 ms (6 days) doubles lie more than a tenth of a nanosecond apart, so the check lets some
+ * seventh decimal places through, and from 2^33 ms (99 days) more than a nanosecond apart, so it
+ * sees none and two adjacent nanoseconds can read as one number.
+ */
+const milliseconds = z
+  .number()
+  .nonnegative()
+  .refine((ms) => Number(ms.toFixed(6)) === ms, "a duration is exact to the nanosecond");
 /** The server rounds each USD value to 6 decimal places, half away from zero, before it sends it. */
 const dollars = z
   .number()
@@ -203,7 +214,12 @@ const sessionSchema = withReasons(
 const roleSchema = withReasons(
   z.strictObject({
     role: name,
-    sessions: count,
+    /**
+     * Null while the returned evidence cannot establish the count: the role keeps its place in
+     * `roles`, and `sessions_unknown` gives a code and the words that explain it.
+     */
+    sessions: count.nullable(),
+    sessions_unknown: z.strictObject({ reason: name, detail: name }).nullable(),
     /** Null when any tied session of the role has no publication (checked on the item). */
     hours: count.nullable(),
     hours_unknown: reason,
@@ -219,12 +235,14 @@ const roleSchema = withReasons(
     usd: dollars.nullable(),
     usd_unknown: reason,
     unpriced: count.nullable(),
-    /** Known: a failed read of the sessions gives no roles, so this count has no reason member. */
-    unmeasured: count,
+    /** The read that counts the role's sessions gives this count, so `sessions_unknown` is its reason too. */
+    unmeasured: count.nullable(),
     /** The 8 sessions of the role with the most `parts.work`, most first, then by `session_id`. */
     top: z.array(sessionSchema).max(8),
   }),
   [
+    { reason: "sessions_unknown", numbers: ["sessions"], exactly: true },
+    { reason: "sessions_unknown", numbers: ["unmeasured"] },
     { reason: "hours_unknown", numbers: ["hours"], exactly: true },
     {
       reason: "calls_unknown",
@@ -513,7 +531,8 @@ const itemMembers = z.strictObject({
    */
   per_proof: withReasons(
     z.strictObject({
-      work_ms: milliseconds.nullable(),
+      /** `total.parts.work` over `proofs`, rounded down to a whole millisecond. */
+      work_ms: z.int().nonnegative().nullable(),
       work_ms_reason: reason,
       usd: dollars.nullable(),
       usd_reason: reason,
@@ -584,9 +603,8 @@ export const experimentItemSchema = itemMembers
   .superRefine((item, ctx) => {
     const refuse = (path: (string | number)[], message: string) =>
       ctx.addIssue({ code: "custom", path, message });
-    // A failed read of the sessions, or one with no eligible tie, gives no roles and no hours.
-    if (item.total.sessions === null && item.roles.length > 0)
-      refuse(["roles"], "roles is empty while total.sessions is not known");
+    // A failed read of the sessions, or one with no eligible tie, gives no hours; a partial read
+    // keeps the roles it knows.
     if (item.total.sessions === null && item.total.hours !== null)
       refuse(["total", "hours"], "total.hours is null while total.sessions is");
     // A role's hours are not known while one of its tied sessions has no published hour.
