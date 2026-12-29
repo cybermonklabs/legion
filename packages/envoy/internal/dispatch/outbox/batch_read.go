@@ -202,11 +202,12 @@ func readRows(ctx context.Context, deps Deps, inFlight []string) (pending []pend
 				var decodeErr error
 				item.event.Payload, decodeErr = model.DecodeEventPayload(item.event.Type, payload)
 				if decodeErr != nil {
-					deps.log().Error("dispatch outbox: decode event payload", "event_id", item.event.ID, "event_type", item.event.Type, "error", decodeErr)
+					if item.due {
+						deps.log().Error("dispatch outbox: decode event payload", "event_id", item.event.ID, "event_type", item.event.Type, "error", decodeErr)
+					}
 					item.event.Payload = model.UndecodedEventPayload(payload)
-				} else {
-					item.event, item.asksUnfollow = asPublished(item.event)
 				}
+				item.event, item.asksUnfollow = asPublished(item.event)
 				if refused != nil {
 					if err := json.Unmarshal(refused, &item.refused); err != nil {
 						item.failure = fmt.Errorf("decode event refused destinations: %w", err)

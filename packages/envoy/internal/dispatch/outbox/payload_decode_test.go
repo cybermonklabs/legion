@@ -236,3 +236,40 @@ func TestUndecodedIssueUpdateWakesDependentsWithoutReadingChanged(t *testing.T) 
 		if wakes!=tc.wakes || own || (wakes && source!="TEST-1") { t.Errorf("%s: source=%q wakes=%v own=%v, want wakes=%v",tc.name,source,wakes,own,tc.wakes) }
 	}
 }
+
+func TestUndecodedPayloadSummaryNamesNoMember(t *testing.T) {
+	t.Parallel()
+	for kind, want := range map[string]string{
+		"handoff.recorded": "TEST-1 handoff recorded",
+		"plan.recorded":    "TEST-1 plan recorded",
+		"step.recorded":    "TEST-1 step recorded",
+	} {
+		item, err := envelope(model.Event{ID: 42, Type: kind, IssueKey: new("TEST-1"), Project: "TEST", Payload: model.UndecodedEventPayload(`{"version":1e400}`)}, "", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if item.PayloadSummary != want {
+			t.Errorf("%s summary = %q, want %q", kind, item.PayloadSummary, want)
+		}
+	}
+}
+
+func TestUndecodedUnsubscribeRequestGoesOutAsTheRemovalToItsOwnerAlone(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	seedIssue(t, database, "TT-1", new("session:router"))
+	request := appendEvent(t, database, events.NewBroker(), model.Event{IssueKey: new("TT-1"), Type: "subscription.remove_requested",
+		Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: map[string]any{"session_id": "planner"}})
+	if _, err := database.Pool.Exec(t.Context(), `update events set payload = payload || '{"future":1e400}'::jsonb where id = $1`, request.ID); err != nil {
+		t.Fatal(err)
+	}
+	publisher := &recordingPublisher{}
+	deps := Deps{Store: database, Publisher: publisher, Logger: slog.New(&logtest.Recorder{})}
+	if _, err := scanBatch(t.Context(), deps, unfenced{}, holding(t, deps).instance); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"notifications.dispatch.issue.TT-1.subscription.removed", "notifications.dispatch.issue.TT.TT-1.subscription.removed"}
+	if got := topicsOf(publisher.all()); !reflect.DeepEqual(got, want) {
+		t.Fatalf("undecoded request went out on %q, want only %q", got, want)
+	}
+}
