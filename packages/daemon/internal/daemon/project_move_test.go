@@ -346,12 +346,26 @@ func (m *projectMove) checkStarts(t *testing.T, cluster *issueSandboxAPI, rd *mo
 			t.Errorf("the claim whose task Dispatch gave work under the release was given that work %d times, want once", given)
 		}
 	}
-	turn := rd.before[r.token(m.turn)]
-	if turn.pending == "" {
+	turnToken := r.token(m.turn)
+	turn := rd.before[turnToken]
+	switch {
+	case turn.pending == "":
 		t.Errorf("the claim in a turn held no task when the %s release cut its turn", rd.name)
-	} else {
-		moveEventually(t, "the claim whose turn the release cut given that turn's task again", func() bool {
-			return idleRigCount(r.agents.prompts(m.turn.key, string(m.turn.role))[turn.prompts:], turn.pendingTask) > 0
+	case rd.turnAttempt == "":
+		t.Errorf("the claim in a turn held no open task launch when the %s release cut its turn", rd.name)
+	default:
+		var holds string
+		defer func() {
+			if t.Failed() && holds != "" {
+				t.Logf("the claim whose turn the %s release cut holds %s", rd.name, holds)
+			}
+		}()
+		moveEventually(t, "the claim whose turn the release cut holding that turn's task again", func() bool {
+			if idleRigCount(r.agents.prompts(m.turn.key, string(m.turn.role))[turn.prompts:], turn.pendingTask) > 0 {
+				return true
+			}
+			holds = m.taskLaunchRows(t, turnToken)
+			return m.holdsTaskAttempt(t, turnToken, rd.turnAttempt)
 		})
 	}
 	if asks := m.askCounts(); !maps.Equal(asks, rd.asksAfter) {

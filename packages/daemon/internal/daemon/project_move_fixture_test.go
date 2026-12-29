@@ -525,6 +525,7 @@ type moveRelease struct {
 	arrived     string
 	arrivedText string
 	heldThrough int64
+	turnAttempt string
 	retried     map[claim.Token]idleRigStart
 	waited      map[claim.Token]idleRigStart
 }
@@ -544,8 +545,38 @@ func (m *projectMove) beginRelease(t *testing.T, name string) *moveRelease {
 			rd.stopped = append(rd.stopped, token)
 		}
 	}
+	rd.turnAttempt = m.openTaskAttempt(t, r.token(m.turn))
 	slices.Sort(rd.stopped)
 	return rd
+}
+
+func (m *projectMove) openTaskAttempt(t *testing.T, token claim.Token) string {
+	t.Helper()
+	attempt := ""
+	err := m.rig.pool.QueryRow(t.Context(), `select attempt::text from task_agent_launches
+		where claim_token = $1 and ended_at is null order by launch desc limit 1`, string(token)).Scan(&attempt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ""
+	}
+	if err != nil {
+		t.Fatalf("read the open task launch of %s: %v", token, err)
+	}
+	return attempt
+}
+
+func (m *projectMove) holdsTaskAttempt(t *testing.T, token claim.Token, attempt string) bool {
+	t.Helper()
+	generation := m.claimsNow()[token].generation
+	if generation == 0 {
+		return false
+	}
+	var held int
+	if err := m.rig.pool.QueryRow(t.Context(), `select count(*) from task_agent_launches
+		where claim_token = $1 and attempt::text = $2 and process_generation = $3 and ended_at is null`,
+		string(token), attempt, int64(generation)).Scan(&held); err != nil {
+		t.Fatalf("read the task launch holding the attempt %s of %s: %v", attempt, token, err)
+	}
+	return held > 0
 }
 
 func moveStarting(state string) bool { return state == string(api.ClaimStarting) }
