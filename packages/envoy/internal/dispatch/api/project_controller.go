@@ -16,6 +16,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 )
 
 const projectControllerChanged = "project.controller_changed"
@@ -186,7 +188,7 @@ func controllerSessionInput(r *http.Request, field string, raw json.RawMessage) 
 		return nil, false
 	}
 	if session != nil {
-		warnOfALoneCR(r, field, *session)
+		apiform.WarnLoneCR(r.Context(), field, *session)
 		trimmed := strings.TrimSpace(*session)
 		if trimmed == "" || trimmed != *session {
 			return nil, false

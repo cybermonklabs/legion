@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -141,7 +142,7 @@ func TestACloseMadeForARunSettlesTheIssuesDocumentsForNoRun(t *testing.T) {
 
 	retracted := readBlockAsk(t, handler, ask)
 	if resolution := retracted.Resolution; retracted.State != "resolved" || resolution == nil || resolution.Kind != "retracted" ||
-		!resolution.Actor.SameAs(docs.SettlementActor) || !strings.HasPrefix(resolution.Reason, docs.SettlementRetractionReason) {
+		!resolution.Actor.SameAs(docs.SettlementActor) || !strings.HasPrefix(resolution.Reason, asks.SettlementRetractionReason) {
 		t.Fatalf("the decision whose block the browser deleted reads %s with %+v after the close, want retracted by %+v: the close's settlement did not save the update",
 			retracted.State, resolution, docs.SettlementActor)
 	}

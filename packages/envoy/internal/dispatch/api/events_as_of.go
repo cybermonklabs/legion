@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -27,7 +28,7 @@ func eventPageAtTheCut(ctx context.Context, events []model.Event) error {
 	if !atCut {
 		return nil
 	}
-	at := elementsOf("")
+	at := asof.ElementsOf("")
 	for index := range events {
 		kind := events[index].Type
 		_, carriesBody := refs.EventPostKinds[kind]
@@ -47,7 +48,7 @@ func eventPageAtTheCut(ctx context.Context, events []model.Event) error {
 				return fmt.Errorf("decode %s payload: %w", kind, err)
 			}
 			if deletedSinceTheCut(mark.DeletedAt, cut) {
-				leaveOut(ctx, place+"/body")
+				asof.LeaveOut(ctx, place+"/body")
 			}
 			continue
 		}
@@ -58,19 +59,8 @@ func eventPageAtTheCut(ctx context.Context, events []model.Event) error {
 		if err := json.Unmarshal(raw, &ask); err != nil {
 			return fmt.Errorf("decode %s payload: %w", kind, err)
 		}
-		leaveOut(ctx, place+"/"+model.ReferencedByCountKey)
-		leaveOutAskParts(ctx, place, len(ask.Options), ask.Answer != nil)
+		asof.LeaveOut(ctx, place+"/"+model.ReferencedByCountKey)
+		asks.LeaveOutParts(ctx, place, len(ask.Options), ask.Answer != nil)
 	}
 	return nil
-}
-
-func leaveOutAskParts(ctx context.Context, place string, options int, answered bool) {
-	leaveOut(ctx, place+"/revision")
-	option := elementsOf(place + "/options")
-	for index := range options {
-		leaveOut(ctx, option(index)+"/id")
-	}
-	if answered {
-		leaveOut(ctx, place+"/answer/id")
-	}
 }

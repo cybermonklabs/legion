@@ -50,7 +50,7 @@ func (c *askCountCapture) TraceBatchQuery(_ context.Context, _ *pgx.Conn, data p
 	case c.follow:
 		c.sql, c.args = data.SQL, data.Args
 	default:
-		c.follow = data.SQL == localSettingSQL && len(data.Args) > 0 && data.Args[0] == "plan_cache_mode"
+		c.follow = data.SQL == store.LocalSettingSQL && len(data.Args) > 0 && data.Args[0] == "plan_cache_mode"
 	}
 }
 

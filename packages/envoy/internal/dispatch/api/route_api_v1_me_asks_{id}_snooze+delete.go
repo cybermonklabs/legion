@@ -2,6 +2,8 @@ package api
 
 import (
 	"net/http"
+
+	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 )
 
 var _ = declareRoute(routeDecl{
@@ -10,7 +12,7 @@ var _ = declareRoute(routeDecl{
 	Caller:      callerRule{Kind: callerPerson},
 	Sight:       sightUntilPrivate,
 	Description: "Un-snooze an inbox row for the caller.",
-	Handler:     (*server).deleteAskSnooze,
+	Handler:     askRoute((*askroutes.Routes).DeleteSnooze),
 	GoingExempt: goingWriteNoToolYet,
 	Successor:   successorIs(http.MethodPatch, "/me/marks/{kind}/{id}", "kind=ask"),
 	WriteClass:  scopeSession,

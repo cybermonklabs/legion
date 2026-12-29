@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 )
 
@@ -29,5 +30,5 @@ var routePatchV1CommentsId = declareRoute(routeDecl{
 	WriteClass: scopeProject,
 	ID:         &idRoute{Kind: "comment", NotFound: apicode.NotFound},
 	HidesRow:   missingRowV1,
-	Shape:      routeShape{Status: http.StatusOK, Response: shapedComment{}, Request: editCommentInput{}},
+	Shape:      routeShape{Status: http.StatusOK, Response: displaymodel.ShapedComment{}, Request: editCommentInput{}},
 })

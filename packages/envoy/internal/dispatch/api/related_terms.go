@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"golang.org/x/sync/singleflight"
 
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
@@ -39,7 +40,7 @@ with q as (select $1::tsquery as tsq, $4::text as term, '{}'::text[] as own_keys
 `, seen+1)
 }
 
-const searchTermItemsSQL = `
+var searchTermItemsSQL = `
 select i.search from issues i where i.project_key = {project}
 union all
 select d.search from document_search d
@@ -51,7 +52,7 @@ select c.search from comments c
   left join artifacts a on a.id = c.artifact_id
  where coalesce(i.project_key, a.project_key) = {project}
 union all
-select k.search from asks k
+select k.search from ` + askrows.Unchecked(askrows.IssueKey, askrows.ArtifactID, askrows.BlockArtifactID, askrows.Search) + ` k
   left join issues i on i.key = k.issue_key
   left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
  where coalesce(i.project_key, a.project_key) = {project}
@@ -74,7 +75,7 @@ const searchTermQueueProjectSQL = `coalesce(
 
 const searchTermQueueItemKeySQL = `coalesce(item_id::text, issue_key, artifact_id::text)`
 
-const searchTermQueuedItemSQL = `
+var searchTermQueuedItemSQL = `
     select i.search, true as present from issues i
      where it.kind = 'issue' and i.key = it.issue_key and i.project_key = $1
     union all
@@ -87,7 +88,7 @@ const searchTermQueuedItemSQL = `
       left join artifacts a on a.id = c.artifact_id
      where it.kind = 'comment' and c.id = it.item_id and coalesce(i.project_key, a.project_key) = $1
     union all
-    select k.search, true from asks k
+    select k.search, true from ` + askrows.Unchecked(askrows.ID, askrows.IssueKey, askrows.ArtifactID, askrows.BlockArtifactID, askrows.Search) + ` k
       left join issues i on i.key = k.issue_key
       left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
      where it.kind = 'ask' and k.id = it.item_id and coalesce(i.project_key, a.project_key) = $1
@@ -96,7 +97,7 @@ const searchTermQueuedItemSQL = `
       join issues i on i.key = m.issue_key
      where it.kind = 'message' and m.id = it.item_id and i.project_key = $1`
 
-const searchTermStatsStep = `
+var searchTermStatsStep = `
 with snapshot as materialized (
   select pg_current_snapshot() as taken, statement_timestamp() as at
 ),
@@ -360,7 +361,7 @@ own_items as (
    where (c.issue_key = $3 or c.artifact_id = $4::uuid) and coalesce(i.project_key, a.project_key) = $1
      and c.created_at <= t.refreshed_at
   union all
-  select k.search from asks k cross join totals t
+  select k.search from ` + askrows.Judged(askrows.IssueKey, askrows.ArtifactID, askrows.BlockArtifactID, askrows.CreatedAt, askrows.Search) + ` k cross join totals t
     left join issues i on i.key = k.issue_key
     left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
    where (k.issue_key = $3 or coalesce(k.artifact_id, k.block_artifact_id) = $4::uuid)
@@ -398,7 +399,7 @@ select l.lexeme, l.tf, quote_literal(l.lexeme),
   left join own_counts o on o.lexeme = l.lexeme
   left join surfaces sf on sf.lexeme = l.lexeme`
 
-const relatedProbeSQL = `
+var relatedProbeSQL = `
 with probe as (
   select l.lexeme, quote_literal(l.lexeme)::tsquery as tq from unnest($2::text[]) l(lexeme)
 )
@@ -415,7 +416,7 @@ select p.lexeme from probe p
                  left join artifacts a on a.id = c.artifact_id
                 where c.search @@ p.tq and coalesce(i.project_key, a.project_key) = $1
                   and c.issue_key is distinct from $3 and ($4::uuid is null or c.artifact_id is distinct from $4::uuid))
-    or exists (select 1 from asks k
+    or exists (select 1 from ` + askrows.Judged(askrows.IssueKey, askrows.ArtifactID, askrows.BlockArtifactID, askrows.Search) + ` k
                  left join issues i on i.key = k.issue_key
                  left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
                 where k.search @@ p.tq and coalesce(i.project_key, a.project_key) = $1

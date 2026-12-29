@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 )
 
 func documentRowOf(route apiRoute) projectPath {
@@ -82,7 +83,7 @@ func (s *server) seenDocumentSocket(socket documentSocket) http.HandlerFunc {
 			writeError(w, r, apicode.DocSocketCredentialRefused, docSocketCredentialRefusal)
 			return
 		}
-		if canonicalUUID(r.PathValue("room")) && !s.roomReadBy(r, reader.actor) {
+		if apiform.CanonicalUUID(r.PathValue("room")) && !s.roomReadBy(r, reader.actor) {
 			if !s.refusedBySocketCheck(w, r) {
 				socket.RefuseHiddenDocument(w)
 			}
@@ -152,7 +153,7 @@ func (s *server) callerReads(ctx context.Context, caller model.Actor, project st
 	if err != nil {
 		return false, err
 	}
-	return viewerReads(viewer, project), nil
+	return viewer.Reads(project), nil
 }
 
 func (s *server) callerReadsIssue(ctx context.Context, caller model.Actor, key string) (bool, error) {
@@ -184,7 +185,7 @@ func (s *server) hiddenDocuments(ctx context.Context, documents []string) (map[s
 	}
 	hidden := map[string]bool{}
 	for _, object := range projects {
-		if !viewerReads(reads, object.Project) {
+		if !reads.Reads(object.Project) {
 			hidden[object.Key] = true
 		}
 	}

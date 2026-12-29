@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 func (s *server) getArchitectureTree(w http.ResponseWriter, r *http.Request) {
@@ -39,7 +40,7 @@ func (s *server) getArchitectureTree(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
+	reader := s.readDisplayTrees(r.Context(), texttrees.Wanted(r))
 	issues, err := loadTreeIssues(r.Context(), pool, project)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -71,7 +72,7 @@ func (s *server) getArchitectureTree(w http.ResponseWriter, r *http.Request) {
 			tree.Totals.ComponentsWithoutWork++
 		}
 		shaped[index].ArchitectureTreeComponent = *component
-		reader.text(&shaped[index].ProseTree, component.Prose)
+		reader.Text(&shaped[index].ProseTree, component.Prose)
 	}
 	for _, issue := range issues {
 		tree.Totals.IssuesTotal++
@@ -102,9 +103,9 @@ func (s *server) getArchitectureTree(w http.ResponseWriter, r *http.Request) {
 	notArchitectural := make([]architectureTreeNoneRead, len(tree.NotArchitectural))
 	for index, row := range tree.NotArchitectural {
 		notArchitectural[index].ArchitectureTreeNone = row
-		reader.text(&notArchitectural[index].ReasonTree, row.Reason)
+		reader.Text(&notArchitectural[index].ReasonTree, row.Reason)
 	}
-	reader.resolve()
+	reader.Resolve()
 	WriteJSON(w, http.StatusOK, architectureTreeRead{
 		ArchitectureTree: tree,
 		NotArchitectural: notArchitectural,

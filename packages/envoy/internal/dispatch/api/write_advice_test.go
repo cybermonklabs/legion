@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -37,14 +38,14 @@ type testAdviceAsk struct {
 }
 
 type testWriteAdvice struct {
-	IssueStatus             string                `json:"issue_status"`
-	SessionWritesSinceHuman int                   `json:"session_writes_since_human"`
-	YourOpenAsks            []testAdviceAsk       `json:"your_open_asks"`
-	DecisionBlocks          *int                  `json:"decision_blocks"`
-	DecisionBlocksAdded     *int                  `json:"decision_blocks_added"`
-	SupersededApproval      *supersededApproval   `json:"superseded_approval"`
-	MovedApprovalRequest    *movedApprovalRequest `json:"moved_approval_request"`
-	LegionManagedStatus     *bool                 `json:"legion_managed_status"`
+	IssueStatus             string                             `json:"issue_status"`
+	SessionWritesSinceHuman int                                `json:"session_writes_since_human"`
+	YourOpenAsks            []testAdviceAsk                    `json:"your_open_asks"`
+	DecisionBlocks          *int                               `json:"decision_blocks"`
+	DecisionBlocksAdded     *int                               `json:"decision_blocks_added"`
+	SupersededApproval      *displaymodel.SupersededApproval   `json:"superseded_approval"`
+	MovedApprovalRequest    *displaymodel.MovedApprovalRequest `json:"moved_approval_request"`
+	LegionManagedStatus     *bool                              `json:"legion_managed_status"`
 	UnparsedOpeners         *struct {
 		Count    int      `json:"count"`
 		Examples []string `json:"examples"`
@@ -181,8 +182,8 @@ func TestWriteAdviceOmitsDecisionBlocksWhenMarkdownCannotBeParsed(t *testing.T) 
 	if blocks != nil {
 		t.Fatalf("invalid markdown document blocks = %#v, want absent", blocks)
 	}
-	encoded, err := json.Marshal(withAdvice(map[string]bool{"ok": true}, &writeAdvice{
-		IssueStatus: "triage", YourOpenAsks: []adviceAsk{}, documentBlocks: blocks,
+	encoded, err := json.Marshal(displaymodel.WithAdvice(map[string]bool{"ok": true}, &displaymodel.WriteAdvice{
+		IssueStatus: "triage", YourOpenAsks: []displaymodel.AdviceAsk{}, DocumentBlocks: blocks,
 	}))
 	if err != nil {
 		t.Fatalf("marshal advice: %v", err)
@@ -214,13 +215,13 @@ func TestAnAdvisedResponseWritesTheAdviceAfterThePayloadsOwnFields(t *testing.T)
 		{"fields", map[string]any{"key": "ACME-1", "ok": true}, `{"key":"ACME-1","ok":true,"advice":{"decision_blocks":2}}`},
 		{"no field", struct{}{}, `{"advice":{"decision_blocks":2}}`},
 	} {
-		encoded, err := json.Marshal(withRawAdvice(row.payload, advice))
+		encoded, err := json.Marshal(displaymodel.WithRawAdvice(row.payload, advice))
 		if err != nil || string(encoded) != row.want {
 			t.Errorf("%s: %s, %v; want %s", row.name, encoded, err, row.want)
 		}
 	}
 	for _, payload := range []any{[]int{1}, "text", nil} {
-		if encoded, err := json.Marshal(withRawAdvice(payload, advice)); err == nil {
+		if encoded, err := json.Marshal(displaymodel.WithRawAdvice(payload, advice)); err == nil {
 			t.Errorf("payload %#v: %s, want a refusal", payload, encoded)
 		}
 	}

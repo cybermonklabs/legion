@@ -12,7 +12,7 @@ type graphTestOptions struct {
 	referencesBound     time.Duration
 	questionMapETagKeys [][]byte
 	questionBlocksCache *refs.QuestionBlocksCache
-	questionMapHooks    *questionMapReadHooks
+	questionMapHooks    *refs.QuestionHooks
 	graphExcerptLogs    *slog.Logger
 }
 

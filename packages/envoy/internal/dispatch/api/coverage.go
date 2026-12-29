@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 const (
@@ -35,17 +36,17 @@ func (s *server) getIssueCoverage(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	trees := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
+	trees := s.readDisplayTrees(r.Context(), texttrees.Wanted(r))
 	coverage, err := s.issueCoverage(r.Context(), s.deps.Store.Pool, who, issueKey, trees)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	trees.resolve()
+	trees.Resolve()
 	WriteJSON(w, http.StatusOK, coverage)
 }
 
-func (s *server) issueCoverage(ctx context.Context, q queryer, who model.Actor, issueKey string, trees *displayTreeReader) (displaymodel.IssueCoverage, error) {
+func (s *server) issueCoverage(ctx context.Context, q queryer, who model.Actor, issueKey string, trees *texttrees.Reader) (displaymodel.IssueCoverage, error) {
 	coverage := displaymodel.IssueCoverage{Issue: issueKey, Requirements: []displaymodel.RequirementCoverage{}, Gaps: []string{}}
 	var specRefKey string
 	err := q.QueryRow(ctx, `
@@ -152,7 +153,7 @@ func missingCheckGaps(coverage displaymodel.IssueCoverage) []string {
 	return gaps
 }
 
-func (s *server) requirementBlocksIn(ctx context.Context, artifactID string, trees *displayTreeReader) ([]displaymodel.RequirementCoverage, error) {
+func (s *server) requirementBlocksIn(ctx context.Context, artifactID string, trees *texttrees.Reader) ([]displaymodel.RequirementCoverage, error) {
 	var requirements []displaymodel.RequirementCoverage
 	var typedTrees []typedBlockTree
 	err := s.typedBlocksIn(ctx, artifactID, "requirement", trees != nil, func(node *pmdoc.Node, id string, tree typedBlockTree) {

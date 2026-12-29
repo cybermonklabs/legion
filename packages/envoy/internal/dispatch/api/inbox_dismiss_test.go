@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -387,7 +388,7 @@ func TestDismissLeavesAnAskThreadWhoseAnswerChanged(t *testing.T) {
 			drawn.lastReply, ask.ID)
 	}
 
-	answeredAt := timestampValue(first.Answer.At)
+	answeredAt := apiform.Timestamp(first.Answer.At)
 	answerAskForChange(t, handler, ask.ID, "bob", "Hold", &answeredAt)
 	changed := threadRowWrites(t, database, "alice", ask.ID)
 	if changed.lastReply != drawn.lastReply {

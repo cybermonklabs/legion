@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
@@ -21,7 +22,7 @@ func TestEveryWriterOfAnAnswerWritesItOnTheNode(t *testing.T) {
 		answered := createChangeableAsk(t, handler, issue.Key)
 		first := answerAskForChange(t, handler, answered.ID, "alice", "Ship", nil)
 		requireTheAnswerOnTheNode(t, database, "the answer route", answered.ID, "ask.answered")
-		firstAt := timestampValue(first.Answer.At)
+		firstAt := apiform.Timestamp(first.Answer.At)
 		answerAskForChange(t, handler, answered.ID, "alice", "Hold", &firstAt)
 		requireTheAnswerOnTheNode(t, database, "a change of the answer", answered.ID, "ask.answered")
 
@@ -57,7 +58,7 @@ func TestEveryWriterOfAnAnswerWritesItOnTheNode(t *testing.T) {
 		}
 		state("PUT /api/v2/asks/{id}/state answered, a change", answeredV2.ID, map[string]any{
 			"state": "answered", "selected": []string{"Hold"}, "expected_edited_at": nil,
-			"expected_answer_at": timestampValue(firstV2.Answer.At),
+			"expected_answer_at": apiform.Timestamp(firstV2.Answer.At),
 		})
 		requireTheAnswerOnTheNode(t, database, "PUT /api/v2/asks/{id}/state answered, a change", answeredV2.ID, "ask.answered")
 		resolvedV2 := createChangeableAsk(t, handler, issue.Key)

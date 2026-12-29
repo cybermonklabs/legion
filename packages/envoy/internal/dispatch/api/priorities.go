@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 const priorityIDMax = contracts.PriorityIDMax
@@ -72,23 +73,23 @@ func priorityFrom(node prioritystore.Node) displaymodel.Priority {
 }
 
 func priorityAnswer(priority displaymodel.Priority, trees bool) displaymodel.Priority {
-	shapeBuilt(trees, func(reader *displayTreeReader) {
-		reader.textExact(&priority.DescriptionTree, &priority.DescriptionTreeExact, priority.Description)
+	texttrees.ShapeBuilt(trees, func(reader *texttrees.Reader) {
+		reader.TextExact(&priority.DescriptionTree, &priority.DescriptionTreeExact, priority.Description)
 	})
 	return priority
 }
 
 func (s *server) readPriorityTrees(r *http.Request, rows []displaymodel.PriorityRow) {
-	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
+	reader := s.readDisplayTrees(r.Context(), texttrees.Wanted(r))
 	for index := range rows {
 		row := &rows[index]
-		reader.textExact(&row.DescriptionTree, &row.DescriptionTreeExact, row.Description)
+		reader.TextExact(&row.DescriptionTree, &row.DescriptionTreeExact, row.Description)
 	}
-	reader.resolve()
+	reader.Resolve()
 }
 
 func (s *server) readPriorityReferences(r *http.Request, rows []displaymodel.PriorityRow) {
-	if !wantsDisplayTrees(r) {
+	if !texttrees.Wanted(r) {
 		return
 	}
 	cited := make([][]string, len(rows))
@@ -118,7 +119,7 @@ func (s *server) readPriorityReferences(r *http.Request, rows []displaymodel.Pri
 	if ok {
 		trees := s.readDisplayTrees(r.Context(), true)
 		if answers, err = s.referenceTargets(r.Context(), actor, actor.Reader(), distinct, trees); err == nil {
-			trees.resolve()
+			trees.Resolve()
 		}
 	}
 	if err != nil {
@@ -284,7 +285,7 @@ func (s *server) createPriorityFrom(w http.ResponseWriter, r *http.Request, inpu
 		State:       prioritystore.StateLive,
 		MadeAt:      at,
 		MadeBy:      actor,
-	}, wantsDisplayTrees(r))
+	}, texttrees.Wanted(r))
 	s.storeDisplayTrees(r.Context(), id, input.Description)
 	WriteJSON(w, http.StatusCreated, answer)
 }
@@ -443,7 +444,7 @@ func (s *server) patchPriorityFrom(w http.ResponseWriter, r *http.Request, input
 		return
 	}
 	s.publish(r.Context(), event)
-	answer := priorityAnswer(priorityFrom(node), wantsDisplayTrees(r))
+	answer := priorityAnswer(priorityFrom(node), texttrees.Wanted(r))
 	if input.Description != nil {
 		s.storeDisplayTrees(r.Context(), id, *input.Description)
 	}
@@ -575,9 +576,9 @@ func (s *server) priorityHistory(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
+	reader := s.readDisplayTrees(r.Context(), texttrees.Wanted(r))
 	shapePriorityActs(reader, acts)
-	reader.resolve()
+	reader.Resolve()
 	WriteJSON(w, http.StatusOK, acts)
 }
 
@@ -593,10 +594,10 @@ func priorityActsOf(ctx context.Context, q store.Queryer, id string) ([]displaym
 	return acts, nil
 }
 
-func shapePriorityActs(reader *displayTreeReader, acts []displaymodel.PriorityAct) {
+func shapePriorityActs(reader *texttrees.Reader, acts []displaymodel.PriorityAct) {
 	for index := range acts {
 		if acts[index].Field == prioritystore.AttributeDescription {
-			reader.text(&acts[index].ValueTree, acts[index].Value)
+			reader.Text(&acts[index].ValueTree, acts[index].Value)
 		}
 	}
 }

@@ -2303,7 +2303,7 @@ func TestAStreamShapesItsFinalComponentReasonBeforeReleasingItsTransaction(t *te
 		t.Fatalf("new stream request: %v", err)
 	}
 	req.Header.Set("X-Dispatch-User", "alice")
-	req.Header.Set(displayTreesHeader, "1")
+	req.Header.Set(texttrees.Header, "1")
 	req.Header.Set("Accept-Encoding", "identity")
 	go func() {
 		response, err := client.Do(req)
@@ -3282,7 +3282,7 @@ func TestEveryStreamedListingAnswersTheUnpagedStatementsBytes(t *testing.T) {
 		req := httptest.NewRequestWithContext(context.WithValue(t.Context(), countedRead{}, true), http.MethodGet, target, nil)
 		req.Header.Set("X-Dispatch-User", corpus.PinnedBy)
 		if trees {
-			req.Header.Set(displayTreesHeader, "1")
+			req.Header.Set(texttrees.Header, "1")
 		}
 		return req
 	}

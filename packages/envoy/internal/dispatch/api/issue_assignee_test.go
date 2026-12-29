@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -317,7 +318,7 @@ func TestPatchMovingStatusAndAssigneeNamesBothMovesLogins(t *testing.T) {
 		t.Fatalf("begin: %v", err)
 	}
 	defer tx.Rollback(context.Background())
-	query, args := events.IssueLoginsOf(issue.Key, movedLogins(nil, "alice", "carol")...).SQL(1)
+	query, args := events.IssueLoginsOf(askrows.RowOpenAsksUnchecked, issue.Key, events.MovedLogins(nil, "alice", "carol")...).SQL(1)
 	logins := []string{}
 	if err := tx.QueryRow(context.Background(), query, args...).Scan(&logins); err != nil {
 		t.Fatalf("read the write's logins: %v", err)
