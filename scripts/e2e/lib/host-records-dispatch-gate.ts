@@ -33,6 +33,7 @@ export type DispatchState =
   | "may-have-stored"
   | "silent"
   | "signed-out"
+  | "unavailable"
   | "proxy-refuses"
   | "tunnel-refused";
 
@@ -208,6 +209,10 @@ export class DispatchGate {
     if (state === "signed-out") {
       say(answer, 401, "UNAUTHORIZED", "invalid bearer token");
       return ended("signed out");
+    }
+    if (state === "unavailable") {
+      say(answer, 503, "UNAVAILABLE", "the proof's route to Dispatch is not available");
+      return ended("not available");
     }
     if (state === "proxy-refuses") {
       say(
