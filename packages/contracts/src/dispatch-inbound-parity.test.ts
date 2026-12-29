@@ -1513,8 +1513,8 @@ describe("the inbound parsers read every recorded frame as they did", () => {
       return unlike === null ? null : `${kind}: ${unlike}`;
     });
     expect(found.filter((unlike) => unlike !== null)).toEqual([]);
-    expect(recordedDirectPostFrames.map(({ kind }) => kind).toSorted()).toEqual(
-      Object.keys(DIRECT_POST_BASES).toSorted()
+    expect(recordedDirectPostFrames.map(({ kind }) => kind).sort()).toEqual(
+      Object.keys(DIRECT_POST_BASES).sort()
     );
   });
 });

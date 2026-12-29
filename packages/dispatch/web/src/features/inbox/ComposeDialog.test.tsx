@@ -766,10 +766,10 @@ test.each([
     const user = userEvent.setup();
     const word = "Status, please.";
     const sessions = ["planner-session", "reviewer-session"].slice(0, count);
-    const one = Promise.withResolvers<Message>();
+    const one = Promise.withResolvers<CommentWithTrees>();
     const many = Promise.withResolvers<BroadcastCreated>();
-    const createAgentMessage = spyOn(api, "createAgentMessage").mockReturnValue(one.promise);
-    const getMessageThread = spyOn(api, "getMessageThread").mockReturnValue(new Promise(() => {}));
+    const createDirectPost = spyOn(api, "createDirectPost").mockReturnValue(one.promise);
+    const getComment = spyOn(api, "getComment").mockReturnValue(new Promise(() => {}));
     const createBroadcast = spyOn(api, "createBroadcast").mockReturnValue(many.promise);
     const getBroadcast = spyOn(api, "getBroadcast").mockReturnValue(new Promise(() => {}));
     const dialog = renderDialog();
@@ -786,7 +786,7 @@ test.each([
       await user.click(place);
       expect(place).toHaveFocus();
       await act(async () => {
-        one.resolve(message("planner-session", word, []));
+        one.resolve(directPost("planner-session", word, []));
         many.resolve(broadcast(word, sessions, () => []));
       });
       await screen.findByRole("region", { name: "Where your message went" });
@@ -794,8 +794,8 @@ test.each([
       expect(screen.getByRole("button", { name: "Done" })).toHaveFocus();
     } finally {
       dialog.restore();
-      createAgentMessage.mockRestore();
-      getMessageThread.mockRestore();
+      createDirectPost.mockRestore();
+      getComment.mockRestore();
       createBroadcast.mockRestore();
       getBroadcast.mockRestore();
     }
