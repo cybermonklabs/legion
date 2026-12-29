@@ -1,6 +1,7 @@
 package sidebyside
 
 import (
+	"net/http"
 	"regexp"
 	"slices"
 	"strings"
@@ -85,7 +86,7 @@ func (valid Template) WithText(text string) Template {
 	}
 	return withForm(func(parts []formPart) []formPart {
 		for k := range parts {
-			if strings.Contains(parts[k].header.Get("Content-Disposition"), "filename=") {
+			if strings.Contains(http.Header(parts[k].header).Get("Content-Disposition"), "filename=") {
 				parts[k].content = []byte(text)
 			}
 		}
