@@ -1261,6 +1261,7 @@ What each part is for:
   decimals allowed. The merge puts the issue in `verifying`, and the issue closes when its checks
   pass, as [the close](/legion/legion/concepts/#the-close) says),
   `goal_check_interval_minutes` (60: how many minutes apart the daemon wakes a root's architect for a goal check while the root's goal is open; positive decimals allowed),
+  `stalled_tree_notice_hours` (a positive number of hours without movement before the daemon tells the registered controller, default 6),
   `pod_update_max_open_rounds` (how many issues may hold an open pod-update round at once) and
   `pod_update_rounds_per_minute` (how many rounds one sweep opens), each a positive integer whose
   absent key is no limit at all, `controller_wake_interval_seconds` (3600), and the supervision
@@ -1434,7 +1435,6 @@ What each part is for:
 - **`controller_turn_bound_minutes`** is accepted and ignored: the daemon logs one line naming it.
 - **`worker_silence_minutes`** is accepted and ignored: the daemon logs one line naming it.
 - **`worker_background_hours`** is accepted and ignored: the daemon logs one line naming it.
-- **`stalled_tree_notice_hours`** is accepted and ignored: the daemon logs one line naming it.
 
 The loader refuses any key it does not know, naming it, and refuses `omp_invocation` and
 `omp_launch_prefix` under Kubernetes, since every pod runs the image's Oh My Pi.
