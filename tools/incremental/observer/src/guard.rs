@@ -10,6 +10,8 @@
 //! noted why the call ended (`ERESTARTSYS`). The guard changes that into the note for a call that the kernel makes again
 //! after each handler (`ERESTARTNOINTR`). For the program the signal then came just before its call. Beside its signals and its
 //! forks nothing of such a process stops for the guard.
+//!
+//! Only one can trace a thread, so the guard is also the one that reads what the kernel gave for a call ([`Guard::tells`]).
 
 use crate::filter::{ARCH_X86_64, Filter, RET_USER_NOTIF};
 use crate::mem;
@@ -49,6 +51,29 @@ enum Order {
     Hold(i32),
     /// Trace this process no more. Says whether it did. The answer comes at once, or once each thread is let go.
     LetGo(i32, bool),
+    /// Stop this thread when its call has ended. Says whether it will.
+    Tell(i32, Asked),
+}
+
+/// Who waits for what the kernel gives for a call.
+struct Asked {
+    /// The number of the call, and where the program goes on after it.
+    call: (i32, u64),
+    gave: Sender<i64>,
+    goes_on: Receiver<()>,
+}
+
+/// What the kernel gives for a call. The thread stands still behind that call until this is dropped.
+pub struct Told {
+    gave: Receiver<i64>,
+    _goes_on: Sender<()>,
+}
+
+impl Told {
+    /// Waits for it. There is none where the thread died in the call.
+    pub fn gave(&self) -> Option<i64> {
+        self.gave.recv().ok()
+    }
 }
 
 struct Shared {
@@ -101,6 +126,17 @@ impl Guard {
         self.is_on() && self.ask(|| Order::LetGo(mem::group(pid), waits), Some(WITHIN))
     }
 
+    /// What the kernel will give for this call, in which the recorder holds the thread. Nothing where the kernel refuses to
+    /// trace the thread, as where another process does.
+    ///
+    /// The thread has a signal from here to its stop, or what the kernel takes for one. So the call has to be one that
+    /// waits for nothing, and on a hasty kernel the answer has to come after [`crate::notify`]'s `hold_fast`.
+    pub fn tells(&self, tid: i32, nr: i32, next: u64) -> Option<Told> {
+        let ((say, gave), (lets, goes_on)) = (channel(), channel());
+        let asked = Asked { call: (nr, next), gave: say, goes_on };
+        self.ask(|| Order::Tell(tid, asked), None).then_some(Told { gave, _goes_on: lets })
+    }
+
     /// The recorder has taken this call and lets it go on. Says whether it can wait.
     pub fn takes(&self, tid: i32, nr: i32, args: [u64; 6], next: u64) -> bool {
         let nr_ = c_long::from(nr);
@@ -119,13 +155,13 @@ impl Guard {
             let ((orders, ordered), (say, said), shared) = (channel(), channel(), self.shared.clone());
             let thread = std::thread::spawn(move || {
                 let _ = say.send(unsafe { gettid() });
-                Tracer { shared, leaving: HashSet::new(), awaited: Vec::new() }.serve(&ordered);
+                Tracer { shared, leaving: HashSet::new(), awaited: Vec::new(), asked: HashMap::new() }.serve(&ordered);
             });
             Running { orders, tid: said.recv().unwrap_or(0), thread: Some(thread) }
         })
     }
 
-    fn ask(&self, order: impl Fn() -> Order, within: Option<Duration>) -> bool {
+    fn ask(&self, order: impl FnOnce() -> Order, within: Option<Duration>) -> bool {
         let running = self.running();
         let (say, said) = channel();
         if running.orders.send((order(), say)).is_err() {
@@ -163,6 +199,8 @@ struct Tracer {
     leaving: HashSet<i32>,
     /// Who waits for that, each with the threads.
     awaited: Vec<(HashSet<i32>, Sender<bool>)>,
+    /// The threads whose next stop is behind a call that counts.
+    asked: HashMap<i32, Asked>,
 }
 
 impl Tracer {
@@ -172,7 +210,7 @@ impl Tracer {
             let next = if has_any { orders.try_recv() } else { orders.recv().map_err(|_| TryRecvError::Disconnected) };
             match next {
                 Ok((order, say)) => {
-                    self.obey(&order, say);
+                    self.obey(order, say);
                     has_any = true;
                     continue;
                 }
@@ -190,15 +228,31 @@ impl Tracer {
         }
     }
 
-    fn obey(&mut self, order: &Order, say: Sender<bool>) {
-        match *order {
+    fn obey(&mut self, order: Order, say: Sender<bool>) {
+        match order {
             Order::Hold(pid) => {
                 self.shared.is_on.store(true, SeqCst);
                 let is_held = seize(pid);
                 if is_held {
                     lock(&self.shared.held).insert(pid);
+                    // One that was traced for its call alone stays so.
+                    for tid in mem::threads(pid).filter(|tid| self.asked.contains_key(tid)) {
+                        self.leaving.remove(&tid);
+                    }
                 }
                 let _ = say.send(is_held);
+            }
+            Order::Tell(tid, asked) => {
+                let is_held = is_own(tid);
+                let is_traced = is_held || trace(tid);
+                if is_traced {
+                    unsafe { ptrace(PTRACE_INTERRUPT, tid, 0, 0) };
+                    self.asked.insert(tid, asked);
+                    if !is_held {
+                        self.leaving.insert(tid);
+                    }
+                }
+                let _ = say.send(is_traced);
             }
             Order::LetGo(pid, waits) => {
                 lock(&self.shared.held).remove(&pid);
@@ -221,7 +275,16 @@ impl Tracer {
             mem::heard(tid, status);
             lock(&self.shared.held).remove(&tid);
             lock(&self.shared.taken).remove(&tid);
+            self.asked.remove(&tid);
             return self.left(tid);
+        }
+        if let Some(asked) = self.asked.remove(&tid) {
+            let mut regs: user_regs_struct = unsafe { std::mem::zeroed() };
+            let is_read = unsafe { ptrace(PTRACE_GETREGS, tid, 0, &raw mut regs) } == 0;
+            if is_read && (regs.orig_rax as i32, regs.rip) == asked.call {
+                let _ = asked.gave.send(regs.rax.cast_signed());
+                let _ = asked.goes_on.recv(); // comes back once nobody has the other end
+            }
         }
         let (signal, event) = (WSTOPSIG(status), status >> 16);
         let mut deliver = 0;
@@ -313,13 +376,18 @@ fn is_own(tid: i32) -> bool {
     mem::status(tid, "TracerPid") == Some(unsafe { gettid() })
 }
 
+/// Traces a thread, with all that it starts. Says whether the kernel lets it.
+fn trace(tid: i32) -> bool {
+    let options = PTRACE_O_TRACECLONE | PTRACE_O_TRACEFORK | PTRACE_O_TRACEVFORK | PTRACE_O_TRACEEXEC;
+    unsafe { ptrace(PTRACE_SEIZE, tid, 0, c_ulong::from(options as u32)) == 0 }
+}
+
 /// Traces every thread of a process, also those that it makes meanwhile.
 fn seize(pid: i32) -> bool {
-    let options = PTRACE_O_TRACECLONE | PTRACE_O_TRACEFORK | PTRACE_O_TRACEVFORK | PTRACE_O_TRACEEXEC;
     loop {
         let mut is_new = false;
         for tid in mem::threads(pid) {
-            if unsafe { ptrace(PTRACE_SEIZE, tid, 0, c_ulong::from(options as u32)) } == 0 {
+            if trace(tid) {
                 is_new = true;
             } else if !is_own(tid) && !mem::is_dead(tid) {
                 return false;

@@ -32,6 +32,7 @@ use std::sync::{Mutex, MutexGuard, OnceLock};
 const EMPTY: u64 = AT_EMPTY_PATH as u64;
 const RESOLVE_IN_ROOT: u64 = 0x10;
 /// A call that stopped.
+#[derive(Clone, Copy)]
 pub struct Call {
     /// The thread that made it.
     pub tid: i32,
@@ -94,6 +95,10 @@ struct State {
     bound: BTreeMap<Peer, usize>,
     own_ports: HashMap<u16, usize>,
     own_sockets: HashMap<u64, usize>,
+    /// The addresses that the work gave its sockets.
+    addresses: HashMap<u64, Peer>,
+    /// The calls that ask for an address right now, by their threads, each with the address ([`World::awaits`]).
+    asks: HashMap<i32, (Call, Peer)>,
     /// Whether the one look came that only the recorder knows of.
     canary: bool,
     /// Whether the work ever made a netlink socket.
@@ -140,6 +145,8 @@ impl World {
             bound: BTreeMap::new(),
             own_ports: HashMap::new(),
             own_sockets: HashMap::new(),
+            addresses: HashMap::new(),
+            asks: HashMap::new(),
             canary: false,
             has_netlink: false,
             timers: HashSet::new(),
@@ -1068,8 +1075,26 @@ impl World {
     /// read.
     pub fn take(&self, call: &Call) {
         self.calls.fetch_add(1, Relaxed);
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.read(call)))
+        self.surely(call, || self.read(call));
+    }
+
+    fn surely(&self, call: &Call, what: impl FnOnce()) {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(what))
             .unwrap_or_else(|_| self.blind(format!("the recorder failed at call {}", call.nr)));
+    }
+
+    /// Whether what the kernel gives for this call counts, which [`World::take`] has just read. Then [`World::ended`] has to
+    /// hear of it before the thread goes on.
+    pub fn awaits(&self, tid: i32, nr: i32) -> bool {
+        [SYS_bind, SYS_listen].contains(&nr.into()) && self.state().asks.contains_key(&tid)
+    }
+
+    /// What the kernel gave for the call that [`World::awaits`] names, or nothing where nobody could see that.
+    pub fn ended(&self, tid: i32, gave: Option<i64>) {
+        let asked = self.state().asks.remove(&tid);
+        if let Some((call, peer)) = asked {
+            self.surely(&call, || self.asked(&call, peer, gave));
+        }
     }
 
     /// A signal can end a call of this process before the recorder has taken it, and nothing makes it again. Such a call says
@@ -1346,7 +1371,15 @@ impl World {
                 }
                 Err(error) => self.unread(call, error),
             },
-            SYS_listen => self.bound(call, None), // a socket that no bind named: the kernel picks its address
+            SYS_listen => {
+                self.bound(call, None); // a socket that no bind named: the kernel picks its address
+                // Several can have an address until one of them listens, and then the others are refused.
+                let inode = mem::socket_inode(tid, args[0] as i32);
+                let mut state = self.state();
+                let peer = inode.and_then(|inode| state.addresses.get(&inode).cloned());
+                state.asks.remove(&tid);
+                state.asks.extend(peer.map(|peer| (tid, (*call, peer))));
+            }
             // Nearly every program that makes one asks for the interfaces, and it can do so with a call that never stops.
             // What else it asks is seen when it is sent.
             SYS_socket if args[0] == AF_NETLINK as u64 && args[2] == NETLINK_ROUTE as u64 => {
@@ -1428,34 +1461,47 @@ impl World {
 
     /// The work gives a socket an address.
     fn bind(&self, call: &Call, peer: Option<Peer>) {
-        let tid = call.tid;
-        let is_free = match &peer {
+        self.state().asks.remove(&call.tid); // of a thread with this number that died in its call
+        match &peer {
             Some(Peer::Unix(path)) => {
                 // The call makes the path, and it is refused where anything is there.
                 let is_free = answer::stat(path, false).is_err_and(|error| error == ENOENT);
-                self.make(tid, path, false);
-                is_free
+                self.make(call.tid, path, false);
+                if is_free {
+                    self.bound(call, peer);
+                }
             }
-            Some(peer) => match self.holders(call, peer) {
-                Ok(who) => {
-                    let state = self.state();
-                    who.iter().all(|one| state.own_sockets.contains_key(one))
-                }
-                Err(EAGAIN) => {
-                    let what = format!("{}: {}", self.named_peer(peer), net::why(EAGAIN));
-                    return self.gap(tid, "network", what);
-                }
+            Some(Peer::Inet(address)) if address.port() == 0 => self.bound(call, peer), // the kernel picks a free one
+            None => self.bound(call, None),
+            Some(_) => {
+                self.bound(call, None); // the socket is the work's own, whatever it gets
+                self.state().asks.extend(peer.map(|peer| (call.tid, (*call, peer))));
+            }
+        }
+    }
+
+    /// The work asked for this address, and `gave` is what it got. No look at who has it can stand in for that: the kernel
+    /// lists no TCP socket that does not listen, and whoever is there at a look can come or go before the call.
+    fn asked(&self, call: &Call, peer: Peer, gave: Option<i64>) {
+        let why = match gave {
+            Some(0) => return self.bound(call, Some(peer)),
+            Some(gave) if gave == -i64::from(EADDRINUSE) => match self.holders(call, &peer) {
+                // It can be one that the kernel does not list, or one that has gone since.
+                Ok(who) if !who.is_empty() && self.are_own(&who) => return,
+                Ok(_) => "somebody else has the address that the work asks for".to_owned(),
+                Err(EAGAIN) => net::why(EAGAIN),
                 Err(error) => return self.unread(call, error),
             },
-            None => true,
+            Some(_) => return,
+            None if mem::is_dead(call.tid) => return,
+            None => "nobody could see whether the work got the address that it asks for".to_owned(),
         };
-        if is_free {
-            return self.bound(call, peer);
-        }
-        if let Some(peer @ (Peer::Abstract(_) | Peer::Inet(_))) = &peer {
-            let what = format!("{}: somebody else has the address that the work asks for", self.named_peer(peer));
-            self.gap(tid, "network", what);
-        }
+        self.gap(call.tid, "network", format!("{}: {why}", self.named_peer(&peer)));
+    }
+
+    fn are_own(&self, sockets: &[u64]) -> bool {
+        let state = self.state();
+        sockets.iter().all(|one| state.own_sockets.contains_key(one))
     }
 
     /// Where the kernel lists the sockets of the network that this thread is in.
@@ -1471,7 +1517,6 @@ impl World {
             Peer::Abstract(name) => {
                 Ok(net::abstracts(&self.tables(call), name)?.into_iter().map(|(inode, _)| inode).collect())
             }
-            Peer::Inet(address) if address.port() == 0 => Ok(Vec::new()), // the kernel picks a free one
             Peer::Inet(address) => self.sockets(call, *address, net::holders),
         }
     }
@@ -1503,6 +1548,9 @@ impl World {
         let mut state = self.state();
         let target = state.spans.target(call.tid);
         state.own_sockets.extend(inode.map(|inode| (inode, target)));
+        if let (Some(inode), Some(peer @ (Peer::Inet(_) | Peer::Abstract(_)))) = (inode, &peer) {
+            state.addresses.insert(inode, peer.clone());
+        }
         match peer {
             Some(Peer::Inet(address)) => drop(state.own_ports.insert(address.port(), target)),
             Some(Peer::Unix(path)) => {
