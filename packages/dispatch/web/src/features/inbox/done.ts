@@ -22,14 +22,10 @@ export function newestAnswer(entries: readonly MyAnswerRow[]): MyAnswerRow | und
   return entries.find((entry) => entry.kind === "answer");
 }
 
-export function answeredThroughApproveToken(entry: MyAnswerRow | undefined): boolean {
-  return entry?.through_token?.scopes?.includes("approve") === true;
-}
-
 export function answerAgent(entry: MyAnswerRow | undefined): MyAnswerToken | undefined {
   const act = entry?.answer?.act;
   const token = entry?.through_token;
-  if (act == null) return answeredThroughApproveToken(entry) ? token : undefined;
+  if (act == null) return token ?? undefined;
   return {
     scopes: act.scopes ?? token?.scopes ?? null,
     session: act.session ?? token?.session,

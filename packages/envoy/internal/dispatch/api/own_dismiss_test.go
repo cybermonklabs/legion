@@ -36,6 +36,7 @@ func TestTheWritersOwnAnswerOrDeclineDismissesTheThreadAndTheirReplyKeepsIt(t *t
 				switch {
 				case row.dismisses:
 					requireOwnDismissal(t, f, written)
+					requireOwnDismissalReceipt(t, f, written)
 					written.person = "bob"
 				case row.keeps:
 					requireOwnReplyKeeps(t, f, written)
@@ -66,6 +67,42 @@ func TestTheWritersOwnAnswerOrDeclineDismissesTheThreadAndTheirReplyKeepsIt(t *t
 	t.Run("the census reads zero differences", func(t *testing.T) {
 		requireStoreCensusZero(t, f.database, "after own answers, declines and replies")
 	})
+}
+
+func TestNativeAnswerDismissalRejectsAnotherAsksReceipt(t *testing.T) {
+	t.Parallel()
+	f := newOwnDismissFixture(t)
+	earlier := f.answer("v1")(t)
+	answered := f.answer("v1")(t)
+	if earlier.rootID == answered.rootID || earlier.dismissalEvent == answered.dismissalEvent {
+		t.Fatalf("the two answer writes must name distinct asks and events: earlier %+v, target %+v", earlier, answered)
+	}
+	requireOwnDismissalReceipt(t, f, answered)
+
+	replacement := dispatchRequest(t, f.handler, http.MethodPost, "/api/v1/asks/"+answered.rootID+"/answer", map[string]any{
+		"selected": []string{"Hold"}, "expected_edited_at": nil, "expected_answer_at": answered.at,
+	}, "alice")
+	requireOwnWriteStatus(t, replacement, http.StatusOK)
+	replacementEvent := inboxDismissalEventsWritten(t, replacement, 1)[0]
+	if replacementEvent == answered.dismissalEvent {
+		t.Fatalf("the replacement reused the original receipt %d", replacementEvent)
+	}
+	answered.dismissalEvent = replacementEvent
+	requireOwnDismissalReceipt(t, f, answered)
+
+	seedExec(t, f.database, "point the dismissal at Alice's earlier answer on the same issue", `
+		update user_threads set dismissal_event_id = $1
+		where login = 'alice' and thread_id = $2`, earlier.dismissalEvent, answered.rootID)
+	if dismissal, listed := inboxDismissalHistory(t, f.handler, "alice")[answered.rootID]; !listed || dismissal != nil {
+		t.Fatalf("dismissal with another ask's receipt %d = %+v (listed %v), want unknown provenance", earlier.dismissalEvent, dismissal, listed)
+	}
+
+	seedExec(t, f.database, "leave the dismissed ask without a receipt like a legacy mark", `
+		update user_threads set dismissal_event_id = null
+		where login = 'alice' and thread_id = $1`, answered.rootID)
+	if dismissal, listed := inboxDismissalHistory(t, f.handler, "alice")[answered.rootID]; !listed || dismissal != nil {
+		t.Fatalf("dismissal without a receipt = %+v (listed %v), want unknown provenance", dismissal, listed)
+	}
 }
 
 type ownDismissFixture struct {
@@ -100,10 +137,11 @@ func newOwnDismissFixture(t *testing.T) *ownDismissFixture {
 }
 
 type ownWrite struct {
-	person string
-	rootID string
-	at     time.Time
-	agent  bool
+	person         string
+	rootID         string
+	at             time.Time
+	agent          bool
+	dismissalEvent int64
 }
 
 type ownDismissRow struct {
@@ -402,15 +440,17 @@ func (f *ownDismissFixture) answer(version string) func(*testing.T) ownWrite {
 	return func(t *testing.T) ownWrite {
 		ask := f.createAsk(t, "bob", "v1")
 		f.seedAskWithReaderThread(t, f.issue, ask.ID)
-		if version == "v1" {
-			answerAskForChange(t, f.handler, ask.ID, "alice", "Ship", nil)
-		} else {
-			response := dispatchRequest(t, f.handler, http.MethodPut, "/api/v2/asks/"+ask.ID+"/state", map[string]any{
-				"state": "answered", "selected": []string{"Ship"}, "expected_edited_at": ask.EditedAt,
-			}, "alice")
-			requireOwnWriteStatus(t, response, http.StatusOK)
+		method, path := http.MethodPost, "/api/v1/asks/"+ask.ID+"/answer"
+		body := map[string]any{"selected": []string{"Ship"}, "expected_edited_at": ask.EditedAt}
+		if version == "v2" {
+			method, path = http.MethodPut, "/api/v2/asks/"+ask.ID+"/state"
+			body["state"] = "answered"
 		}
-		return f.answeredWrite(t, ask.ID)
+		response := dispatchRequest(t, f.handler, method, path, body, "alice")
+		requireOwnWriteStatus(t, response, http.StatusOK)
+		written := f.answeredWrite(t, ask.ID)
+		written.dismissalEvent = inboxDismissalEventsWritten(t, response, 1)[0]
+		return written
 	}
 }
 
@@ -424,17 +464,27 @@ func (f *ownDismissFixture) review(project, version, state string) func(*testing
 		assignIssue(t, f.handler, issue.Key, "bob")
 		request := requestApproval(t, f.handler, issue.PrimaryArtifactID)
 		f.seedAskWithReaderThread(t, issue.Key, request.ID)
-		if version == "v1" {
-			reviewDocument(t, f.handler, issue.PrimaryArtifactID, "alice", state, reason)
-		} else {
-			body := map[string]any{"state": state, "version": 1}
-			if reason != "" {
-				body["reason"] = reason
-			}
-			response := dispatchRequest(t, f.handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/reviews", body, "alice")
-			requireOwnWriteStatus(t, response, http.StatusCreated)
+		body := map[string]any{"state": state}
+		if reason != "" {
+			body["reason"] = reason
 		}
-		return f.answeredWrite(t, request.ID)
+		if version == "v2" {
+			body["version"] = 1
+		}
+		response := dispatchRequest(t, f.handler, http.MethodPost, "/api/"+version+"/artifacts/"+issue.PrimaryArtifactID+"/reviews", body, "alice")
+		requireOwnWriteStatus(t, response, http.StatusCreated)
+		receipts := inboxDismissalEventsWritten(t, response, 2)
+		answers := dispatchRequest(t, f.handler, http.MethodGet, "/api/v2/asks/"+request.ID+"/my-answers", nil, "alice")
+		requireOwnWriteStatus(t, answers, http.StatusOK)
+		written := f.answeredWrite(t, request.ID)
+		for _, row := range decodeBody[page[myAnswerRowRead]](t, answers).Items {
+			if row.Current && row.AskID == request.ID && row.EventID > 0 && slices.Contains(receipts, row.EventID) {
+				written.dismissalEvent = row.EventID
+				return written
+			}
+		}
+		t.Fatalf("review of approval ask %s named events %v, want the receipt for its current answer", request.ID, receipts)
+		return ownWrite{}
 	}
 }
 
@@ -455,7 +505,10 @@ func (f *ownDismissFixture) decline(version string) func(*testing.T) ownWrite {
 		if declined.State != "resolved" || declined.Resolution == nil || declined.Resolution.Kind != model.AskResolutionDeclined {
 			t.Fatalf("ask %s = state %q resolution %#v, want alice's decline", ask.ID, declined.State, declined.Resolution)
 		}
-		return ownWrite{person: "alice", rootID: ask.ID, at: declined.Resolution.At.Truncate(time.Microsecond)}
+		return ownWrite{
+			person: "alice", rootID: ask.ID, at: declined.Resolution.At.Truncate(time.Microsecond),
+			dismissalEvent: inboxDismissalEventsWritten(t, response, 1)[0],
+		}
 	}
 }
 
@@ -623,6 +676,14 @@ func requireOwnDismissal(t *testing.T, f *ownDismissFixture, written ownWrite) {
 		}
 	}
 	t.Errorf("%s's Dismissed view does not list %s after their own write", written.person, written.rootID)
+}
+
+func requireOwnDismissalReceipt(t *testing.T, f *ownDismissFixture, written ownWrite) {
+	t.Helper()
+	dismissal := inboxDismissalHistory(t, f.handler, written.person)[written.rootID]
+	if written.dismissalEvent <= 0 || dismissal == nil || dismissal.EventID != written.dismissalEvent || dismissal.Act != nil {
+		t.Errorf("%s's native dismissal of %s = %+v, want receipt %d with no delegation", written.person, written.rootID, dismissal, written.dismissalEvent)
+	}
 }
 
 func requireNoOwnDismissal(t *testing.T, f *ownDismissFixture, written ownWrite) {

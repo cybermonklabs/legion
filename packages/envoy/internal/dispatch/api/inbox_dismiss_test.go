@@ -239,8 +239,13 @@ func TestDismissedHistoryNamesTheEventThatDismissedEachThread(t *testing.T) {
 
 	ownerEvent := inboxDismissalReceipt(t, postInboxDismiss(t, handler, "alice",
 		dismissBody(t, database, "alice", []string{direct})), 1)[0]
-	proxyEvents := inboxDismissalReceipt(t, agentRequest(t, handler, http.MethodPost, path,
-		dismissBody(t, database, "alice", []string{reply, agent}), token.Token), 2)
+	replyEvent := inboxDismissalReceipt(t, agentRequest(t, handler, http.MethodPost, path,
+		dismissBody(t, database, "alice", []string{reply}), token.Token), 1)[0]
+	agentEvent := inboxDismissalReceipt(t, agentRequest(t, handler, http.MethodPost, path,
+		dismissBody(t, database, "alice", []string{agent}), token.Token), 1)[0]
+	if replyEvent == agentEvent {
+		t.Fatalf("the two dismissals share receipt %d, want one receipt from each write", replyEvent)
+	}
 	rows := inboxDismissalHistory(t, handler, "alice")
 	if len(rows) != 3 {
 		t.Fatalf("Alice's dismissed history = %v, want exactly three threads", rows)
@@ -248,24 +253,16 @@ func TestDismissedHistoryNamesTheEventThatDismissedEachThread(t *testing.T) {
 	if owner := rows[seed.second]; owner == nil || owner.EventID != ownerEvent || owner.Act != nil {
 		t.Fatalf("the owner's dismissal = %+v, want event %d with no delegation", owner, ownerEvent)
 	}
-	for _, row := range []struct{ thread, eventType string }{
-		{seed.first, "user_thread_state.updated"},
-		{seed.agent, "user_agent_state.updated"},
-	} {
-		dismissal := rows[row.thread]
-		if dismissal == nil || !slices.Contains(proxyEvents, dismissal.EventID) {
-			t.Fatalf("delegated dismissal of %s = %+v, want an event in %v", row.thread, dismissal, proxyEvents)
-		}
-		requireActingToken(t, row.thread, dismissal.Act, "s1", token, model.ScopePerson, model.ScopeApprove)
-		var eventType string
-		if err := database.Pool.QueryRow(t.Context(), `
-			select type from events where id = $1`, dismissal.EventID).Scan(&eventType); err != nil {
-			t.Fatalf("read dismissal event %d: %v", dismissal.EventID, err)
-		}
-		if eventType != row.eventType {
-			t.Fatalf("dismissal event %d for %s has type %s, want %s", dismissal.EventID, row.thread, eventType, row.eventType)
-		}
+	replyDismissal := rows[seed.first]
+	if replyDismissal == nil || replyDismissal.EventID != replyEvent {
+		t.Fatalf("delegated Reply dismissal = %+v, want receipt %d", replyDismissal, replyEvent)
 	}
+	requireActingToken(t, seed.first, replyDismissal.Act, "s1", token, model.ScopePerson, model.ScopeApprove)
+	agentDismissal := rows[seed.agent]
+	if agentDismissal == nil || agentDismissal.EventID != agentEvent {
+		t.Fatalf("delegated Agent dismissal = %+v, want receipt %d", agentDismissal, agentEvent)
+	}
+	requireActingToken(t, seed.agent, agentDismissal.Act, "s1", token, model.ScopePerson, model.ScopeApprove)
 	if bob := inboxDismissalHistory(t, handler, "bob"); len(bob) != 0 {
 		t.Fatalf("Bob's dismissed history = %v, want no rows from Alice's Inbox", bob)
 	}
@@ -308,6 +305,20 @@ func TestDismissedHistoryNamesTheEventThatDismissedEachThread(t *testing.T) {
 	}
 	if legacy, found := inboxDismissalHistory(t, handler, "alice")[seed.first]; !found || legacy != nil {
 		t.Fatalf("legacy dismissal = %+v (listed %v), want a listed row with unknown provenance", legacy, found)
+	}
+
+	seedExec(t, database, "swap the Reply and Agent dismissal receipts", `
+		with reply as (
+			update user_threads set dismissal_event_id = $2 where login = 'alice' and thread_id = $1
+		)
+		update user_agent_thread_dismissed set dismissal_event_id = $4 where login = 'alice' and message_id = $3
+	`, seed.first, agentEvent, seed.agent, replyEvent)
+	wrong := inboxDismissalHistory(t, handler, "alice")
+	if dismissal, listed := wrong[seed.first]; !listed || dismissal != nil {
+		t.Fatalf("Reply dismissal with Agent receipt %d = %+v (listed %v), want unknown provenance", agentEvent, dismissal, listed)
+	}
+	if dismissal, listed := wrong[seed.agent]; !listed || dismissal != nil {
+		t.Fatalf("Agent dismissal with Reply receipt %d = %+v (listed %v), want unknown provenance", replyEvent, dismissal, listed)
 	}
 }
 

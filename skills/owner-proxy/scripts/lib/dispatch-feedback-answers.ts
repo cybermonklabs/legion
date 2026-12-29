@@ -59,7 +59,6 @@ function readAnswer(row: JsonObject, sources: DispatchFeedbackSources): AnswerRo
   const legacyToken = act === null ? readAct(row.through_token) : null;
   const user = text(answer.user, "answer user");
   const eventId = integer(row.event_id, "answer event_id");
-  const sourceId = answer.id == null ? undefined : text(answer.id, "answer id");
   return {
     eventId,
     askId: text(row.ask_id, "answer ask_id"),
@@ -77,8 +76,7 @@ function readAnswer(row: JsonObject, sources: DispatchFeedbackSources): AnswerRo
     },
     stamp: {
       at: text(row.at, "answer event time"),
-      actor:
-        legacyToken === null ? feedbackActor(user, act, sources, { eventId, sourceId }) : "other",
+      actor: legacyToken === null ? feedbackActor(user, act, sources, { eventId }) : "other",
       act: act ?? legacyToken,
     },
   };
@@ -142,20 +140,21 @@ export async function readAnswerFeedback(
   }
 
   const byAskAndTime = new Map<string, AnswerRow>();
-  const earlierAsks = new Set<string>();
+  const latestByAsk = new Map<string, AnswerRow>();
   const needEvents: AnswerRow[] = [];
   const ordered = [...answers.values()].sort((left, right) =>
     left.answerInstant.localeCompare(right.answerInstant)
   );
   for (const answer of ordered) {
+    const latest = latestByAsk.get(answer.askId);
     if (
-      answer.stamp.act === null &&
-      (earlierAsks.has(answer.askId) || agreements.has(answer.eventId))
+      (answer.stamp.act === null && (latest !== undefined || agreements.has(answer.eventId))) ||
+      (latest !== undefined && sameAnswer(answer.answer, latest.answer))
     ) {
       needEvents.push(answer);
     }
     byAskAndTime.set(answerKey(answer.askId, answer.answerInstant), answer);
-    earlierAsks.add(answer.askId);
+    latestByAsk.set(answer.askId, answer);
   }
 
   const replacements: { changed: AnswerRow; original: AnswerRow }[] = [];
@@ -175,8 +174,13 @@ export async function readAnswerFeedback(
     ) {
       throw new Error(`Dispatch answer event ${changed.eventId} does not match its answer row`);
     }
-    changed.stamp = actorStamp(changed.stamp.at, eventActor, sources);
-    if (changed.stamp.actor !== "owner" || payload.previous_answer == null) continue;
+    changed.stamp = actorStamp(
+      changed.stamp.at,
+      { ...eventActor, act: eventActor.act ?? eventAnswer.act },
+      sources,
+      { eventId: changed.eventId }
+    );
+    if (payload.previous_answer == null) continue;
     const previous = object(payload.previous_answer, "previous answer");
     const previousInstant = instant(previous.at, "previous answer time");
     const prior = byAskAndTime.get(answerKey(changed.askId, previousInstant));
@@ -192,7 +196,22 @@ export async function readAnswerFeedback(
       unchangedFrom.set(changed.eventId, original);
       continue;
     }
-    replacements.push({ changed, original });
+    if (changed.stamp.actor === "owner") replacements.push({ changed, original });
+  }
+
+  for (const [id, stamp] of agreements) {
+    const original = unchangedFrom.get(id);
+    if (original === undefined) continue;
+    agreements.delete(id);
+    const existing = agreements.get(original.eventId);
+    if (
+      existing === undefined ||
+      (existing.actor !== "owner" && stamp.actor === "owner") ||
+      (existing.actor === stamp.actor &&
+        instant(stamp.at, "agreement time") < instant(existing.at, "agreement time"))
+    ) {
+      agreements.set(original.eventId, stamp);
+    }
   }
 
   const feedback: (DispatchAgreement | DispatchDisagreement)[] = [];

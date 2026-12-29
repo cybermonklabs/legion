@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -63,6 +64,36 @@ func (s *server) putAnswerAgreement(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, agreement)
 }
 
+const agreementSameValue = `
+	e.payload->'previous_answer'->>'at' is not null
+	and coalesce(nullif(e.payload#>'{answer,selected}', 'null'::jsonb), '[]'::jsonb)
+	    @> coalesce(nullif(e.payload#>'{previous_answer,selected}', 'null'::jsonb), '[]'::jsonb)
+	and coalesce(nullif(e.payload#>'{previous_answer,selected}', 'null'::jsonb), '[]'::jsonb)
+	    @> coalesce(nullif(e.payload#>'{answer,selected}', 'null'::jsonb), '[]'::jsonb)
+	and nullif(regexp_replace(e.payload#>>'{answer,text}', '^[[:space:]]*$', ''), '')
+	    is not distinct from
+	    nullif(regexp_replace(e.payload#>>'{previous_answer,text}', '^[[:space:]]*$', ''), '')`
+
+func agreementAnswerHistory(filter string) string {
+	return answerEventsQuery(`e.id as event_id, (e.payload#>>'{answer,at}')::timestamptz as at,
+		e.actor, e.payload#>>'{answer,user}' as login,
+		(e.payload#>>'{previous_answer,at}')::timestamptz as previous_at,
+		e.payload#>>'{previous_answer,user}' as previous_login,
+		(`+agreementSameValue+`) as same_value`, `events e`, filter)
+}
+
+var agreementLineage = `
+	with recursive history as materialized (
+		` + agreementAnswerHistory(`e.payload->>'id' = $1`) + `
+	), equivalent as (
+		select * from history where at = $2 and login = $3
+		union all
+		select prior.* from equivalent newer join history prior
+		    on prior.at = newer.previous_at and prior.login = newer.previous_login
+		where newer.same_value and prior.at < newer.at
+	)
+	select array_agg(event_id order by at, event_id), min(at) from equivalent`
+
 func (s *server) writeAnswerAgreement(ctx context.Context, login string, act *model.ActorAct, askID string, eventID int64, agreed bool) (answerAgreement, error) {
 	if hidesID(ctx, askID) {
 		return answerAgreement{}, errorf(apicode.NotFound, "no ask %s", askID)
@@ -84,41 +115,50 @@ func (s *server) writeAnswerAgreement(ctx context.Context, login string, act *mo
 		return answerAgreement{}, ownerInvalid()
 	}
 	var askState string
-	var markedAt *string
-	var markedAnswer, askAnswer, nodeAnswer []byte
+	var askAnswer, nodeAnswer []byte
+	var found *int64
 	err = store.LockOwnerAndRead(ctx, tx, *owner, `
-		select x.answer, x.answer->>'at', a.state, a.answer, `+asks.NodeAnswerColumn("a")+`
+		select x.event_id, a.state, a.answer, `+asks.NodeAnswerColumn("a")+`
 		from asks a
 		left join (
-			`+answerEventsQuery(`e.id as event_id, e.payload->'answer' as answer`, `events e`, `e.payload->>'id' = $2`)+`
+			`+answerEventsQuery(`e.id as event_id`, `events e`, `e.payload->>'id' = $2`)+`
 		) x on x.event_id = $3
 		where a.id = $1
-	`, []any{askID, askID, eventID}, &markedAnswer, &markedAt, &askState, &askAnswer, &nodeAnswer)
+	`, []any{askID, askID, eventID}, &found, &askState, &askAnswer, &nodeAnswer)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return answerAgreement{}, errorf(apicode.NotFound, "no ask %s", askID)
 	}
 	if err != nil {
 		return answerAgreement{}, err
 	}
-	if markedAnswer == nil || markedAt == nil {
+	if found == nil {
 		return answerAgreement{}, errorf(apicode.AnswerNotFound,
 			"event %d records no answer of ask %s: name the event_id GET /api/v1/me/answers carries on the answer's row", eventID, askID)
-	}
-	var marked model.AskAnswer
-	if err := json.Unmarshal(markedAnswer, &marked); err != nil {
-		return answerAgreement{}, fmt.Errorf("decode the answer event %d records: %w", eventID, err)
 	}
 	ask, err := asks.ReadAnswer(askID, askState, askAnswer, nodeAnswer)
 	if err != nil {
 		return answerAgreement{}, err
 	}
-	if !answerIsCurrent(marked.At, ask) {
+	var equivalent []int64
+	var originalAt *time.Time
+	if ask.State == asks.StateAnswered && ask.Answer != nil {
+		if err := tx.QueryRow(ctx, agreementLineage, askID, ask.Answer.At, ask.Answer.User).Scan(&equivalent, &originalAt); err != nil {
+			return answerAgreement{}, fmt.Errorf("read the answer lineage of ask %s: %w", askID, err)
+		}
+	}
+	if originalAt == nil || !slices.Contains(equivalent, eventID) {
 		return answerAgreement{}, errorf(apicode.AnswerNotCurrent,
 			"the answer event %d records is no longer the answer of ask %s: a mark endorses the answer the ask holds now", eventID, askID)
 	}
+	eventID = equivalent[0]
 	result := answerAgreement{AskID: askID, AnswerEventID: eventID, Agreed: agreed}
 	tokenID, session := agreementMaker(act)
 	if agreed {
+		if len(equivalent) > 1 {
+			if err := foldAgreementAliases(ctx, tx, login, askID, equivalent, *originalAt); err != nil {
+				return answerAgreement{}, fmt.Errorf("move the mark to original answer event %d: %w", eventID, err)
+			}
+		}
 		var agreedAt time.Time
 		var storedToken, storedSession, tokenName *string
 		if err := tx.QueryRow(ctx, `
@@ -142,7 +182,7 @@ func (s *server) writeAnswerAgreement(ctx context.Context, login string, act *mo
 			select m.agreed_at, m.token_id, m.session, t.name
 			from mark m
 			left join agent_tokens t on t.id::text = m.token_id
-		`, login, askID, eventID, *markedAt, tokenID, session).Scan(&agreedAt, &storedToken, &storedSession, &tokenName); err != nil {
+		`, login, askID, eventID, *originalAt, tokenID, session).Scan(&agreedAt, &storedToken, &storedSession, &tokenName); err != nil {
 			return answerAgreement{}, fmt.Errorf("mark the answer event %d records: %w", eventID, err)
 		}
 		result.AgreedAt = new(timestampValue(agreedAt))
@@ -152,13 +192,15 @@ func (s *server) writeAnswerAgreement(ctx context.Context, login string, act *mo
 		err := tx.QueryRow(ctx, `
 			with removed as (
 				delete from answer_agreements
-				where login = $1 and answer_event_id = $2 and ask_id = $3
+				where login = $1 and answer_event_id = any($2::bigint[]) and ask_id = $3
 				  and ($4::boolean or token_id is not null or session is not null)
 			)
 			select agreed_at from answer_agreements
-			where login = $1 and answer_event_id = $2 and ask_id = $3
+			where login = $1 and answer_event_id = any($2::bigint[]) and ask_id = $3
 			  and not $4::boolean and token_id is null and session is null
-		`, login, eventID, askID, tokenID == nil && session == nil).Scan(&kept)
+			order by agreed_at
+			limit 1
+		`, login, equivalent, askID, tokenID == nil && session == nil).Scan(&kept)
 		switch {
 		case errors.Is(err, pgx.ErrNoRows):
 		case err != nil:
@@ -171,6 +213,26 @@ func (s *server) writeAnswerAgreement(ctx context.Context, login string, act *mo
 		return answerAgreement{}, err
 	}
 	return result, nil
+}
+
+// Earlier servers could write a mark on a same-value continuation.
+func foldAgreementAliases(ctx context.Context, tx pgx.Tx, login, askID string, equivalent []int64, originalAt time.Time) error {
+	_, err := tx.Exec(ctx, `
+		with aliases as (
+			delete from answer_agreements
+			where login = $1 and ask_id = $2 and answer_event_id = any($3::bigint[]) and answer_event_id <> $4
+			returning token_id, session, agreed_at
+		)
+		insert into answer_agreements as g (login, ask_id, answer_event_id, answer_at, token_id, session, agreed_at)
+		select $1, $2, $4, $5, token_id, session, agreed_at from aliases
+		order by (token_id is not null or session is not null), agreed_at
+		limit 1
+		on conflict (login, answer_event_id) do update
+		set token_id = excluded.token_id, session = excluded.session, agreed_at = excluded.agreed_at
+		where ((excluded.token_id is not null or excluded.session is not null), excluded.agreed_at)
+		    < ((g.token_id is not null or g.session is not null), g.agreed_at)
+	`, login, askID, equivalent, equivalent[0], originalAt)
+	return err
 }
 
 func agreementMaker(act *model.ActorAct) (tokenID, session *string) {
@@ -271,10 +333,14 @@ func (s *server) readMyAgreements(ctx context.Context, login string, askIDs []st
 		left join lateral (
 			select x.event_id, x.at, x.actor
 			from (
-				`+answerEventsQuery(`e.id as event_id, (e.payload->'answer'->>'at')::timestamptz as at, e.actor as actor`,
-		`events e`, `e.payload->>'id' = g.ask_id::text`)+`
+				select history.*, lag(at) over ordered as prior_at, lag(login) over ordered as prior_login
+				from (`+agreementAnswerHistory(`e.payload->>'id' = g.ask_id::text`)+`) history
+				window ordered as (order by at, event_id)
 			) x
-			where x.at > g.answer_at
+			where x.at > g.answer_at and (
+				not x.same_value or x.previous_at is distinct from x.prior_at
+				or x.previous_login is distinct from x.prior_login
+			)
 			order by x.at, x.event_id
 			limit 1
 		) change on true
@@ -311,6 +377,9 @@ func (s *server) readMyAgreements(ctx context.Context, login string, askIDs []st
 			return model.MyAgreementsResponse{}, err
 		}
 		row.Current = answerIsCurrent(markedAt, ask)
+		if !row.Current && markedAnswer != nil && ask.State == asks.StateAnswered && ask.Answer != nil {
+			row.Current = ask.Answer.At.After(markedAt) && (changeAt == nil || changeAt.After(ask.Answer.At))
+		}
 		if changeID != nil {
 			change := &model.MyAgreementChange{AnswerEventID: *changeID, At: *changeAt}
 			if err := json.Unmarshal(changedBy, &change.By); err != nil {

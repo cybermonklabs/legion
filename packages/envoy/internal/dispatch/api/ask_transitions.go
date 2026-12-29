@@ -502,8 +502,10 @@ func (s *server) closeAskTx(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger,
 	if err != nil {
 		return model.Ask{}, nil, err
 	}
-	if login := directPersonLogin(actor); login != "" {
-		var closedAt *time.Time
+	login := directPersonLogin(actor)
+	var closedAt *time.Time
+	var dismissalWritten bool
+	if login != "" {
 		switch {
 		case transition.EventType == "ask.answered" && ask.Answer != nil && login == model.CanonicalLogin(ask.Answer.User):
 			closedAt = &ask.Answer.At
@@ -512,7 +514,7 @@ func (s *server) closeAskTx(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger,
 		}
 		if closedAt != nil {
 			if err := ledger.Queue(func(b *store.WriteBatch) error {
-				queueOwnReplyDismissal(ctx, b, login, ask.ID, *closedAt)
+				queueOwnReplyDismissal(ctx, b, login, ask.ID, *closedAt, &dismissalWritten)
 				return nil
 			}); err != nil {
 				return model.Ask{}, nil, err
@@ -534,6 +536,16 @@ func (s *server) closeAskTx(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger,
 	), events.ThreadLoginsOf(ask.ID), "ask", ask.ID)
 	if err != nil {
 		return model.Ask{}, nil, err
+	}
+	if closedAt != nil {
+		if err := ledger.AfterWrites(func(b *store.WriteBatch) error {
+			if dismissalWritten {
+				queueOwnReplyDismissalEvent(b, login, ask.ID, *closedAt, event.ID)
+			}
+			return nil
+		}); err != nil {
+			return model.Ask{}, nil, err
+		}
 	}
 	if err := ledger.Queue(func(b *store.WriteBatch) error {
 		graphstore.QueueCaused(b, held, graphstore.LatestEvent)

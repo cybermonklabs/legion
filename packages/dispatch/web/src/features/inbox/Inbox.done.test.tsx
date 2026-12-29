@@ -219,12 +219,10 @@ test("Done draws dismissed threads and answered asks with the Inbox's short row,
     const handled = (id: string) => row(id).querySelector("[data-done-handled]");
     expect(handled("ask-reply")?.textContent).toBe("Replied");
     expect(handled("ask-1")?.textContent).toBe("Answered");
-    expect(handled("ask-plain")?.textContent).toBe("Answered");
-    expect(handled("ask-token")).toHaveAttribute("data-done-token", "");
-    expect(handled("ask-token")?.textContent).toContain("answered through your token");
-    expect(
-      rowIds().filter((id) => row(id).textContent?.includes("through your token") === true)
-    ).toEqual(["ask-token"]);
+    expect(rowIds().filter((id) => handled(id)?.hasAttribute("data-done-token"))).toEqual([
+      "ask-token",
+      "ask-plain",
+    ]);
     const line = row("ask-1").querySelector<HTMLElement>("[data-done-act-line]") as HTMLElement;
     expect(within(line).getByRole("button", { name: "Agree" })).toHaveAttribute(
       "aria-pressed",
@@ -291,8 +289,8 @@ test("Done offers and filters by the stable token on a dismissal-only row", asyn
     await waitFor(() =>
       expect(rowIds().sort()).toEqual(["reply:cover", "reply:legacy", "reply:owner", "reply:proxy"])
     );
-    expect(row("reply:proxy").textContent).toContain("dismissed through your token");
-    expect(row("reply:owner").textContent).not.toContain("dismissed through your token");
+    expect(row("reply:proxy").querySelector("[data-done-token]")).toHaveTextContent("Same name");
+    expect(row("reply:owner").querySelector("[data-done-token]")).toBeNull();
     await user.click(screen.getByRole("button", { name: "Filter" }));
     await user.click(screen.getByRole("button", { name: "Filter by answered by" }));
     await user.click(screen.getByRole("option", { name: "Same name · token xy-token, 1 rows" }));
@@ -327,7 +325,6 @@ test("Done shows and filters the delegated dismissal of an ask the owner answere
     const marked = row("reply:ask-1");
     const attribution = marked.querySelector("[data-done-token]");
     expect(attribution).toHaveTextContent("Owner proxy");
-    expect(attribution).toHaveTextContent("dismissed through your token");
     expect(within(marked).getByRole("button", { name: "Agree" })).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "Filter" }));
     await user.click(screen.getByRole("button", { name: "Filter by answered by" }));
@@ -339,7 +336,7 @@ test("Done shows and filters the delegated dismissal of an ask the owner answere
   }
 });
 
-test("Answered by keeps the answers an agent made through the reader's approve token, under its chip", async () => {
+test("Answered by puts answers through personal tokens under the agent chip", async () => {
   const restoreViewport = besideTheColumn();
   doneReads({
     answers: () =>
@@ -363,14 +360,14 @@ test("Answered by keeps the answers an agent made through the reader's approve t
   restores.push(spyOn(api, "listAgents").mockResolvedValue([]));
   const { unmount } = renderInbox("/?show=done&answered_by=agent");
   try {
-    await waitFor(() => expect(rowIds()).toEqual(["ask-token"]));
+    await waitFor(() => expect(rowIds()).toEqual(["ask-token", "ask-plain"]));
     expect(screen.getAllByText("Answered by: an agent").length).toBeGreaterThan(0);
   } finally {
     unmount();
   }
   const you = renderInbox("/?show=done&answered_by=you");
   try {
-    await waitFor(() => expect(rowIds()).toEqual(["ask-1", "ask-plain"]));
+    await waitFor(() => expect(rowIds()).toEqual(["ask-1"]));
     expect(screen.getAllByText("Answered by: you").length).toBeGreaterThan(0);
   } finally {
     you.unmount();

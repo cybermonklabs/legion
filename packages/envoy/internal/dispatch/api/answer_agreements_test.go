@@ -37,8 +37,9 @@ type doneRow struct {
 	Project         *string    `json:"project"`
 	Root            *string    `json:"root"`
 	Answer          *struct {
-		At       time.Time `json:"at"`
-		Selected []string  `json:"selected"`
+		At       time.Time       `json:"at"`
+		Selected []string        `json:"selected"`
+		Act      *model.ActorAct `json:"act"`
 	} `json:"answer"`
 	Reply *struct {
 		ID string `json:"id"`
@@ -166,7 +167,10 @@ func TestTheAnswersReadNamesThePersonalTokenAnAnswerWasMadeThrough(t *testing.T)
 		t.Fatalf("narrow the approve token: %v", err)
 	}
 	for _, restated := range []struct{ askID, statement string }{
-		{legacyAsk, `update events set actor = actor #- '{act,scopes}' where type = 'ask.answered' and payload->>'id' = $1`},
+		{legacyAsk, `update events set
+			actor = jsonb_set(actor #- '{act,scopes}', '{act,session_proven}', 'true'),
+			payload = payload #- '{answer,act}'
+			where type = 'ask.answered' and payload->>'id' = $1`},
 		{goneAsk, `update events set actor = jsonb_set(actor #- '{act,scopes}', '{act,token_id}', '"00000000-0000-4000-8000-00000000dead"')
 			where type = 'ask.answered' and payload->>'id' = $1`},
 	} {
@@ -194,6 +198,24 @@ func TestTheAnswersReadNamesThePersonalTokenAnAnswerWasMadeThrough(t *testing.T)
 	legacyRow := doneRowOf(t, page, legacyAsk, "answer")
 	requireThroughToken(t, "the answer whose act recorded no scopes", legacyRow, "session-legacy", "legacy",
 		[]string{model.ScopePerson, model.ScopeApprove})
+	requireLegacyAct := func(where string, act *model.ActorAct) {
+		t.Helper()
+		if act == nil || act.TokenID != legacy.ID || act.Session != "session-legacy" || !act.SessionProven {
+			t.Fatalf("%s: answer act = %+v, want the token id and proved session kept on the event", where, act)
+		}
+	}
+	requireLegacyAct("wide history", legacyRow.Answer.Act)
+	scoped := dispatchRequest(t, handler, http.MethodGet, "/api/v2/asks/"+legacyAsk+"/my-answers", nil, "alice")
+	if scoped.Code != http.StatusOK {
+		t.Fatalf("read the legacy ask's scoped history: status=%d body=%s", scoped.Code, scoped.Body.String())
+	}
+	exact := decodeBody[struct {
+		Items []doneRow `json:"items"`
+	}](t, scoped).Items
+	if len(exact) != 1 || exact[0].Answer == nil {
+		t.Fatalf("scoped history = %+v, want one answer", exact)
+	}
+	requireLegacyAct("scoped history", exact[0].Answer.Act)
 	goneRow := doneRowOf(t, page, goneAsk, "answer")
 	requireThroughToken(t, "the answer through a token no row holds", goneRow, "session-gone", "helper", []string{})
 
@@ -662,6 +684,65 @@ func TestAnAgreeMarkStaysOnTheAnswerItEndorsedWhenTheAnswerChanges(t *testing.T)
 			}
 		})
 	}
+}
+
+func TestAgreementFollowsSameValueWritesToTheOriginalReceipt(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	issue := createInteractionIssue(t, handler, "SAME", "Repeated answer", "A spec")
+	askID := openAskAs(t, handler, issue.Key, "session-asking", "Which transport?")
+	token := mintPersonalToken(t, handler, "alice", "owner-proxy", []string{model.ScopePerson})
+	tokenAnswer(t, handler, askID, token.Token, "session-proxy", "Yes")
+	first := doneRowOf(t, doneAnswers(t, handler, "alice"), askID, "answer")
+	original := answerEventIDsOf(t, database, askID)[0]
+	agreeWith(t, handler, "alice", askID, original, true)
+
+	current := func() doneRow {
+		t.Helper()
+		rows := doneRowsOf(doneAnswers(t, handler, "alice"), askID, "answer")
+		index := slices.IndexFunc(rows, func(row doneRow) bool { return row.Current })
+		if index == -1 {
+			t.Fatalf("no current answer in history of ask %s: %+v", askID, rows)
+		}
+		return rows[index]
+	}
+	delegated := answerAsToken(t, handler, askID, token.Token, "session-delegated", map[string]any{
+		"selected": []string{"Yes"}, "expected_answer_at": first.Answer.At,
+	})
+	if delegated.Code != http.StatusOK {
+		t.Fatalf("repeat through a token: status=%d body=%s", delegated.Code, delegated.Body.String())
+	}
+	second := current()
+	browserAnswer(t, handler, askID, "alice", "Yes", &second.Answer.At)
+	third := current()
+	events := answerEventIDsOf(t, database, askID)
+	if len(events) != 3 || third.EventID == nil || *third.EventID != events[2] {
+		t.Fatalf("answer events = %v, want the original and two distinct same-value writes", events)
+	}
+	marks := agreementsOf(t, handler, "alice", "?ask="+askID).Rows
+	if len(marks) != 1 || !marks[0].Current || marks[0].Change != nil || marks[0].AnswerEventID != original {
+		t.Fatalf("after repeated answers, marks = %+v, want the current mark on original event %d", marks, original)
+	}
+	agreeWith(t, handler, "alice", askID, original, false)
+	if cleared := agreementsOf(t, handler, "alice", "?ask="+askID); len(cleared.Rows) != 0 {
+		t.Fatalf("removing the original mark left %+v", cleared.Rows)
+	}
+	response := putAgreement(t, handler, "alice", askID, events[2], true)
+	if response.Code != http.StatusOK || decodeBody[agreementWrite](t, response).AnswerEventID != original {
+		t.Fatalf("mark from latest receipt %d: status=%d body=%s, want original receipt %d", events[2], response.Code, response.Body.String(), original)
+	}
+	browserAnswer(t, handler, askID, "alice", "No", &third.Answer.At)
+	changed := answerEventIDsOf(t, database, askID)
+	marks = agreementsOf(t, handler, "alice", "?ask="+askID).Rows
+	if len(changed) != 4 || len(marks) != 1 || marks[0].Current || marks[0].Change == nil || marks[0].Change.AnswerEventID != changed[3] {
+		t.Fatalf("after a different answer, marks = %+v, want only the genuine change", marks)
+	}
+	requireAgreementRefusal(t, "mark after a different answer", putAgreement(t, handler, "alice", askID, original, true),
+		http.StatusConflict, "ANSWER_NOT_CURRENT")
+	changedAnswer := current()
+	browserAnswer(t, handler, askID, "alice", "Yes", &changedAnswer.Answer.At)
+	requireAgreementRefusal(t, "mark after changing back to the original value", putAgreement(t, handler, "alice", askID, original, true),
+		http.StatusConflict, "ANSWER_NOT_CURRENT")
 }
 
 var myAnswersHeadFixture = filepath.Join("..", "..", "..", "..", "contracts", "fixtures", "dispatch-api", "my-answers-head.json")

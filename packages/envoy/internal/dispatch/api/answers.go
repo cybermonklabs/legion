@@ -182,6 +182,7 @@ func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offse
 			if err != nil {
 				return displaymodel.MyAnswersResponse{}, fmt.Errorf("decode the act of answer event %d: %w", *eventID, err)
 			}
+			row.Answer.Act = token.act
 			row.ThroughToken = token.answer
 			if token.answer != nil && len(token.answer.Scopes) == 0 {
 				unscoped[len(response.Rows)] = token.id
@@ -232,6 +233,7 @@ func answerIsCurrent(answeredAt time.Time, ask model.Ask) bool {
 }
 
 type recordedToken struct {
+	act    *model.ActorAct
 	answer *model.MyAnswerToken
 	id     string
 }
@@ -240,14 +242,15 @@ func answerToken(act []byte) (recordedToken, error) {
 	if len(act) == 0 {
 		return recordedToken{}, nil
 	}
-	var recorded model.ActorAct
+	var recorded *model.ActorAct
 	if err := json.Unmarshal(act, &recorded); err != nil {
 		return recordedToken{}, err
 	}
-	if recorded.TokenID == "" {
-		return recordedToken{}, nil
+	if recorded == nil || recorded.TokenID == "" {
+		return recordedToken{act: recorded}, nil
 	}
 	return recordedToken{
+		act:    recorded,
 		answer: &model.MyAnswerToken{Session: recorded.Session, TokenName: recorded.TokenName, Scopes: recorded.Scopes},
 		id:     recorded.TokenID,
 	}, nil

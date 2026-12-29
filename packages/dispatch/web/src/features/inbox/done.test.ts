@@ -3,8 +3,8 @@ import { expect, test } from "bun:test";
 import type { MyAnswerRow, MyReplyRow } from "../../api/types";
 import { replyRow } from "../threads/replies-fixture";
 import {
+  answerAgent,
   answeredBy,
-  answeredThroughApproveToken,
   doneRows,
   handledWord,
   inAnsweredByFilter,
@@ -296,18 +296,11 @@ test.each([
   expect(unchangeableReason(answerEntry(overrides))).toBe(reason);
 });
 
-test("an answer through a personal token is marked only where the token holds approve", () => {
-  expect(answeredThroughApproveToken(answerEntry())).toBe(false);
-  expect(answeredThroughApproveToken(undefined)).toBe(false);
-  expect(
-    answeredThroughApproveToken(answerEntry({ through_token: throughToken(["person", "approve"]) }))
-  ).toBe(true);
-  expect(
-    answeredThroughApproveToken(answerEntry({ through_token: throughToken(["person"]) }))
-  ).toBe(false);
-  expect(answeredThroughApproveToken(answerEntry({ through_token: throughToken(null) }))).toBe(
-    false
-  );
+test("a personal token supplies the legacy answer badge regardless of its scopes", () => {
+  for (const scopes of [["person", "approve"], ["person"], null]) {
+    const token = throughToken(scopes);
+    expect(answerAgent(answerEntry({ through_token: token }))).toEqual(token);
+  }
 });
 
 test("Answered by names the newest answer's maker and leaves legacy dismissals unattributed", () => {
@@ -332,7 +325,7 @@ test("Answered by names the newest answer's maker and leaves legacy dismissals u
     answerEntry({ ask_id: "ask-replied", through_token: throughToken(["approve"]) }),
   ]);
   expect(answeredBy(approveToken)).toBe("agent");
-  expect(answeredBy(plainToken)).toBe("you");
+  expect(answeredBy(plainToken)).toBe("agent");
   expect(answeredBy(browser)).toBe("you");
   expect(answeredBy(replyOnly)).toBeUndefined();
   expect(answeredBy(changedByYou)).toBe("you");
@@ -350,8 +343,8 @@ test("Answered by names the newest answer's maker and leaves legacy dismissals u
     rows.filter((row) => inAnsweredByFilter(row, chosen)).map((row) => rowId(row));
   expect(kept(undefined)).toEqual(["ask-agent", "ask-token", "ask-you", "ask-reply", "reply:c1"]);
   expect(kept([])).toEqual(["ask-agent", "ask-token", "ask-you", "ask-reply", "reply:c1"]);
-  expect(kept(["agent"])).toEqual(["ask-agent"]);
-  expect(kept(["you"])).toEqual(["ask-token", "ask-you"]);
+  expect(kept(["agent"])).toEqual(["ask-agent", "ask-token"]);
+  expect(kept(["you"])).toEqual(["ask-you"]);
   expect(kept(["agent", "you"])).toEqual(["ask-agent", "ask-token", "ask-you"]);
 });
 

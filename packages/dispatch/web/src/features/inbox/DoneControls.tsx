@@ -114,10 +114,16 @@ function AgreeControl({ answer }: { answer: MyAnswerRow & { event_id: number } }
       agreementRequest(press.askId, { agreed: press.agreed, answer_event_id: press.eventId }),
     target: (press) => `agreement:${press.askId}`,
   });
-  const stood = view?.marks.byEvent.get(answer.event_id)?.current === true;
-  const agreed = write.isPending && write.variables !== undefined ? write.variables.agreed : stood;
+  const marks = view?.marks.byEvent;
+  const current = marks?.get(answer.event_id);
+  const mark = current?.current
+    ? current
+    : [...(marks?.values() ?? [])].find((row) => row.ask_id === answer.ask_id && row.current);
+  const agreementEventId = mark?.answer_event_id ?? answer.event_id;
+  const agreed =
+    write.isPending && write.variables !== undefined ? write.variables.agreed : mark !== undefined;
   const press = heldPress(write.isPending || view?.marks.known === false, () =>
-    write.mutate({ agreed: !agreed, askId: answer.ask_id, eventId: answer.event_id })
+    write.mutate({ agreed: !agreed, askId: answer.ask_id, eventId: agreementEventId })
   );
   return (
     <>
@@ -125,7 +131,7 @@ function AgreeControl({ answer }: { answer: MyAnswerRow & { event_id: number } }
         aria-disabled={press["aria-disabled"]}
         aria-pressed={agreed}
         className={`${ACT_CONTROL} flex items-center gap-1 ${agreed ? surfaceMutedBg : ""}`}
-        data-done-agree={answer.event_id}
+        data-done-agree={agreementEventId}
         onClick={press.onClick}
         type="button"
       >

@@ -71,7 +71,21 @@ const inboxDismissalHistoryQuery = `
 	select t.thread_id::text, false, e.id, e.actor->'act'
 	from user_threads t join events e on e.id = t.dismissal_event_id
 	where t.login = $1 and t.thread_id = any($2::uuid[]) and t.dismissed_at is not null
-	  and e.type = 'user_thread_state.updated' and e.payload->>'login' = $1
+	  and (
+	    (e.type = 'user_thread_state.updated' and e.payload->>'login' = $1)
+	    or (
+	      t.kind = 'ask' and e.payload->>'id' = t.thread_id::text
+	      and e.issue_key is not distinct from t.issue_key
+	      and e.artifact_id is not distinct from t.artifact_id
+	      and e.actor->>'kind' = 'user' and user_threads_login(e.actor->>'id') = t.login
+	      and e.actor->>'act' is null
+	      and (
+	        (e.type = 'ask.answered' and e.payload->'restored' is distinct from 'true'::jsonb
+	          and user_threads_login(e.payload#>>'{answer,user}') = t.login)
+	        or (e.type = 'ask.resolved' and e.payload#>>'{resolution,kind}' = 'declined')
+	      )
+	    )
+	  )
 	union all
 	select t.message_id::text, true, e.id, e.actor->'act'
 	from user_agent_thread_dismissed t join events e on e.id = t.dismissal_event_id
