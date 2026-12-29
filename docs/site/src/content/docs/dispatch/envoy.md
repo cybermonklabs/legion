@@ -876,6 +876,18 @@ It is on the event's issue, or on the issue of the document the event is about, 
 document. An event whose project document is deleted gets no comment, only a line in the server's
 log. Dispatch writes the comment itself, so the comment notifies no route and is not sent to the
 role either.
+A role of another project than the comment's is "a role of another project" there, and an event that
+tells of another project's issue, such as `child.status` or a check's result, is "an event" without its times and reason:
+the server's log has the rest.
+
+A comment or a message to a role gets such a comment too when it ends undelivered: when Envoy keeps it
+for the role and no session takes it in time, and when Dispatch gives it up with no final answer from
+Envoy. The comment is on the issue or the project document that the post is on. It names the post and
+the role, says when Dispatch first tried to send the post, when it stopped and why, and what to do.
+Where one of the tries may have arrived, the comment says that Dispatch does not know whether the post
+reached the role. Dispatch writes none for a post that was deleted, for a mention that an edit took
+out, and for a post whose later attempt is on its way or arrived. A role of another project is not
+named in this comment either.
 
 ### What a restored session gets
 

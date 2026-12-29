@@ -79,7 +79,7 @@ func TestAForwardNoticeReadAfterTheExpirySettlesTheAttemptSentToTheHolder(t *tes
 			other := seedRolePost(t, rig.database, kind.post, role)
 			otherKept := keepDelivery(t, rig, role, other)
 			seedQueuedKeptAttempt(t, rig.database, other, role, envelopeOf(t, otherKept).EventID)
-			outbox := holding(t, rig.deps())
+			outbox := holding(t, rig.withIssueMessages(t, rig.deps()))
 
 			expire(t, rig.client, role, kept)
 			expire(t, rig.client, role, otherKept)

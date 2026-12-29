@@ -125,7 +125,7 @@ func TestTheForwardReadDoesNotGoOnFromTheExpiryReadsSearch(t *testing.T) {
 	lanes := startKeptLanes(t)
 	rig := newRoleRigOn(t, lanes.reads.URL(), lanes.client, testnats.Connect(t, lanes.reads.URL()))
 	reads := &forwardReads{KeptLaneReader: lanes.client}
-	deps := rig.deps()
+	deps := rig.withIssueMessages(t, rig.deps())
 	deps.KeptLanes = reads
 	outbox := holding(t, deps)
 	alice := model.Actor{Kind: "user", ID: "alice"}
@@ -255,7 +255,7 @@ func TestAKeptDeliverysForwardNoticeSettlesItsAttemptsDelivered(t *testing.T) {
 				}
 				untouched := roleAttempt{attempt: 9, delivery: "aside", session: kind.unpinned, envelope: envelope, state: model.DeliveryStateQueued, failure: sqlNull, expiryEnvelope: sqlNull}
 				seedRoleAttempts(t, rig.database, untouchedPost, untouchedRole, untouched)
-				deps := rig.deps()
+				deps := rig.withIssueMessages(t, rig.deps())
 				reader := &unreadForwardNotices{KeptLaneReader: rig.client}
 				deps.KeptLanes = reader
 				outbox := holding(t, deps)
@@ -364,7 +364,7 @@ func TestAKeptDeliverysForwardNoticeSettlesItsAttemptsDelivered(t *testing.T) {
 			kept := keepDelivery(t, rig, role, post)
 			carried := roleAttempt{attempt: 1, delivery: "aside", session: kind.unpinned, envelope: envelopeOf(t, kept).EventID, state: model.DeliveryStateQueued, failure: sqlNull, expiryEnvelope: sqlNull}
 			seedRoleAttempts(t, rig.database, post, role, carried)
-			outbox := holding(t, rig.deps())
+			outbox := holding(t, rig.withIssueMessages(t, rig.deps()))
 			want := []roleAttempt{carried}
 
 			const otherRole = "kept-delivery-other-role"
