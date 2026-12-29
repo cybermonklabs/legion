@@ -563,13 +563,14 @@ async function oldCLI() {
   }
   await unrelated();
 }
-async function screenshot(name: string, target: Locator): Promise<void> {
+async function screenshot(name: string, target: Locator, secret?: Locator): Promise<void> {
   const activePage = page;
   need(activePage, "browser-cookie-context-for-screenshot");
+  if (secret) need((await secret.count()) === 1, `one-secret-field-to-mask-for-${name}`);
   const image = await target.screenshot({
     animations: "disabled",
     mask: [
-      activePage.locator("#machine-code"),
+      ...(secret ? [secret] : []),
       activePage.locator("code, pre"),
       activePage.locator("td").filter({ hasText: /dsp_/ }),
     ],
@@ -669,7 +670,8 @@ async function consent() {
     consentEnv,
     async (code) => {
       await activePage.goto("/credentials/machine");
-      await activePage.getByLabel("Code shown on the machine").fill(code);
+      const typed = activePage.getByLabel("Code shown on the machine");
+      await typed.fill(code);
       const lookup = activePage.waitForResponse(
         (response) =>
           new URL(response.url()).pathname === "/api/v1/credential-requests/machine-lookup" &&
@@ -700,7 +702,8 @@ async function consent() {
         "machine-consent",
         activePage.locator("section").filter({
           has: activePage.getByRole("heading", { name: "Enter machine login code", exact: true }),
-        })
+        }),
+        typed
       );
       const approving = activePage.waitForResponse(
         (response) =>
