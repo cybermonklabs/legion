@@ -270,7 +270,10 @@ func TestGateFindsEachLostPartOfAConvertedPolicy(t *testing.T) {
 			`Person::"ada@example.com"`: shown, `Person::"bob@example.com"`: silent, `principal in [Service::"example-service"]`: silent,
 		}}},
 		{name: "a list without the owner", tags: listed(bob), some: true, policies: map[string]outcomes{first: {`(principal in [Person::"bob@example.com"])`: shown}}},
-		{name: "a shared App with a list", owner: policy.OwnerShared, tags: listed(bob, "group:"+decisionGroup, decisionService), some: true, policies: map[string]outcomes{first: {
+		// The fixture's own directory cannot list a group's members, so with it the gate would say that the group was not read.
+		{name: "a shared App with a list", owner: policy.OwnerShared, tags: listed(bob, "group:"+decisionGroup, decisionService), change: func(in *Inputs) {
+			in.Groups = fixtureDirectory{groups: map[string][]string{decisionGroup: {decisionOwner}}}
+		}, some: true, policies: map[string]outcomes{first: {
 			`(principal in [Person::"bob@example.com"] || principal in [Group::"eng@example.com"] || principal in [Service::"example-service"])`: shown,
 			`principal in [Person::"bob@example.com"]`: shown, `principal in [Group::"eng@example.com"]`: shown, `principal in [Service::"example-service"]`: shown,
 			automatic: silent,
@@ -337,6 +340,10 @@ func TestGateFindsEachLostPartOfAConvertedPolicy(t *testing.T) {
 					if got != expected && !(expected == stopped && got != silent) {
 						t.Errorf("%s without %s: %s, want %s: %+v", id, p.name, got, expected, report.Differences)
 					}
+					// An answer that nobody could read is not a loss that shows, and not one that stays silent.
+					if len(report.Unknown) != 0 {
+						t.Errorf("%s without %s: %s, and unknown %q", id, p.name, got, report.Unknown)
+					}
 				}
 			}
 			for id, want := range tc.policies {
@@ -361,7 +368,7 @@ func TestGateFindsALostLongestGrant(t *testing.T) {
 		without.Policies = slices.Clone(rows.Policies)
 		changePolicy(t, &without, id, "@maxGrant(\"3600s\")\n", "")
 		changePolicy(t, &without, id, ` && (!context.session && context.lifetime <= duration("3600s"))`, "")
-		if got, report := lostPart(t, in, without); got != shown {
+		if got, report := lostPart(t, in, without); got != shown || len(report.Unknown) != 0 {
 			t.Errorf("%s without its longest grant: %s, unknown %q", id, got, report.Unknown)
 		}
 	}
