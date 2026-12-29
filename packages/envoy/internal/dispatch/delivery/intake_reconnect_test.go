@@ -205,10 +205,10 @@ func handlerFinishedDuringTheOutage(t *testing.T, replaceConnection bool) {
 	proxy.Restore()
 
 	waitFor(t, func() bool {
-		return keeperFetches.Load() >= 1 && deliveryAckPending(keeperClient) == 0
+		return deliveryAckPending(keeperClient) == 0
 	}, func() string {
-		return fmt.Sprintf("the process that keeps the durable fetched the pull request %d time(s) and the durable has %d message(s) outstanding, want the keeper's redo and nothing left outstanding (the holder fetched it %d time(s))",
-			keeperFetches.Load(), deliveryAckPending(keeperClient), holderFetches.Load())
+		return fmt.Sprintf("the durable has %d message(s) outstanding, want the keeper's redo acknowledged and nothing left outstanding (the holder fetched the pull request %d time(s), the keeper %d)",
+			deliveryAckPending(keeperClient), holderFetches.Load(), keeperFetches.Load())
 	})
 	awaitAcknowledged(t, keeperClient)
 	requireHolderHandlesNothingMore(t, pool, holder, keeper, keeperClient)
@@ -216,8 +216,8 @@ func handlerFinishedDuringTheOutage(t *testing.T, replaceConnection bool) {
 	if holderHandled := holderFetches.Load(); holderHandled != 1 {
 		t.Errorf("the process cut off fetched the pull request %d time(s), want the one handling it finished during the outage", holderHandled)
 	}
-	if keeperHandled := keeperFetches.Load(); keeperHandled != 1 {
-		t.Errorf("the process that keeps the durable fetched the pull request %d time(s), want the one redo the take-over hands it: its acknowledgement was refused over the dead link, so the message is the next holder's",
+	if keeperHandled := keeperFetches.Load(); keeperHandled != 0 {
+		t.Errorf("the process that keeps the durable fetched the pull request %d time(s), want none: its acknowledgement was refused over the dead link, so the message is the next holder's to redo, and the holder's finished handling claimed the delivery's receipt (effectPullRequest), so the redo reads nothing from GitHub",
 			keeperHandled)
 	}
 	if rows := storedPullRequests(t, ctx, pool, handlerFinishedNumber); rows != 1 {
