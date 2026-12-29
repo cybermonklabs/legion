@@ -125,6 +125,7 @@ go_test(
     name = "launcher_test",
     size = "medium",  # keep
     srcs = [
+        "agentanswer_test.go",
         "agentrun_test.go",
         "claude_opening_test.go",
         "claude_test.go",
