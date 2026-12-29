@@ -38,6 +38,7 @@ go_test(
     embed = [":codegraph-bases_lib"],
     deps = [
         "//packages/envoy/internal/codegraphbases",
+        "//packages/envoy/internal/codegraphbases/jobspec",
         "//packages/envoy/internal/codegraphbases/testguard",
     ],
 )

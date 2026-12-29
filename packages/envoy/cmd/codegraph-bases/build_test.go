@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/codegraphbases/jobspec"
 )
 
 // Not parallel: the Google clients read their emulator endpoints from the environment.
@@ -66,7 +68,7 @@ func TestBuildRefusesProductionMarkerBeforeWritesAndRecordsTermination(t *testin
 			t.Setenv("POD_NAMESPACE", "example-builds")
 			t.Setenv("POD_SERVICE_ACCOUNT", "example-builder")
 
-			request := `{"repo":"github.com/example/input","repositoryId":1234,"attempt":1,"engine":{"hash":"` + strings.Repeat("1", 64) + `"},"sources":{"revision":1,"sources":[]},"test":true,"buckets":` + tc.buckets + `,"testBuckets":{"example-east":"east-test","example-west":"west-test"},"productionBuckets":{"example-east":"east-production","example-west":"west-production"}}`
+			request := `{"run":"00000000-0000-4000-8000-000000000031","attempt":1,"sources":{"revision":1,"sources":[]},"test":true,"buckets":` + tc.buckets + `,"testBuckets":{"example-east":"east-test","example-west":"west-test"},"productionBuckets":{"example-east":"east-production","example-west":"west-production"}}`
 			termination := filepath.Join(t.TempDir(), "termination-log")
 			err := runBuildWithTerminationLog(t.Context(), []string{"list", "--request", request}, io.Discard, io.Discard, termination)
 			if err == nil || reads.Load() != tc.reads || writes.Load() != 0 || identityReads.Load() != 0 {
@@ -84,8 +86,7 @@ func TestBuildRefusesProductionMarkerBeforeWritesAndRecordsTermination(t *testin
 
 func TestBuildBucketFlagsReachTheBuilderAndCannotOverrideAnExplicitPair(t *testing.T) {
 	t.Parallel()
-	req := `{"repo":"github.com/example/input","repositoryId":1234,"attempt":1,"engine":{"hash":"` + strings.Repeat("1", 64) +
-		`"},"sources":{"revision":1,"sources":[]},"test":true,"buckets":{"west":"fixture-west","central":"fixture-central"}}`
+	req := `{"run":"00000000-0000-4000-8000-000000000031","attempt":1,"sources":{"revision":1,"sources":[]},"test":true,"buckets":{"west":"fixture-west","central":"fixture-central"}}`
 	args := []string{
 		"render", "--kind", "list", "--request", req, "--job-name", "example-list",
 		"--namespace", "builds", "--image", "example.test/builder@sha256:" + strings.Repeat("0", 64),
@@ -117,6 +118,29 @@ func TestBuildBucketFlagsReachTheBuilderAndCannotOverrideAnExplicitPair(t *testi
 	want := "--test-buckets central=fixture-central,west=fixture-west --production-buckets central=fixture-central-prod,west=fixture-west-prod --required-disk-bytes=1073741824"
 	if len(argv) != 9 || strings.Join(argv[4:], " ") != want {
 		t.Fatalf("rendered builder args = %q", argv)
+	}
+	var renderedRequest map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(argv[3]), &renderedRequest); err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{"repo", "repositoryId", "engine"} {
+		if _, present := renderedRequest[field]; present {
+			t.Errorf("rendered list request includes %s: %s", field, argv[3])
+		}
+	}
+	for _, field := range []string{`"repo":null`, `"repositoryId":0`, `"engine":{}`} {
+		payload := req[:len(req)-1] + "," + field + "}"
+		renderArgs := append([]string(nil), args...)
+		renderArgs[4] = payload
+		manifest.Reset()
+		if err := run(t.Context(), append([]string{"build"}, renderArgs...), &manifest, &stderr); err == nil ||
+			!strings.Contains(err.Error(), "requires no repository or engine") || manifest.Len() != 0 {
+			t.Fatalf("render did not refuse %s before applying the bucket flags: %v", field, err)
+		}
+		if err := run(t.Context(), []string{"build", "list", "--request", payload}, io.Discard, &stderr); err == nil ||
+			!strings.Contains(err.Error(), "requires no repository or engine") {
+			t.Fatalf("runtime did not refuse %s before starting storage: %v", field, err)
+		}
 	}
 	argv[5] = "central=fixture-central,west=unexpected-fixture"
 	err := runBuild(t.Context(), argv[1:], io.Discard, io.Discard)
@@ -172,10 +196,18 @@ func TestRenderFetchProbePinsWorkerWithNativeSpotPlacement(t *testing.T) {
 func writeDiskProfile(t *testing.T, mode, class string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "build-disk-profile.json")
-	body := `{"version":1,"repositoryId":1234,"engineHash":"` + strings.Repeat("1", 64) +
-		`","mode":"` + mode + `","computeClass":"` + class +
-		`","requestBytes":2147483648,"limitBytes":3221225472,"requiredBytes":1073741824,"availableBytes":4294967296}`
-	if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+	profile := jobspec.DiskProfile{
+		Version: 1, Mode: jobspec.Kind(mode), ComputeClass: class,
+		RequestBytes: 2147483648, LimitBytes: 3221225472, RequiredBytes: 1073741824, AvailableBytes: 4294967296,
+	}
+	if mode != string(jobspec.List) {
+		profile.RepositoryID, profile.EngineHash = 1234, strings.Repeat("1", 64)
+	}
+	body, err := json.Marshal(profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, body, 0600); err != nil {
 		t.Fatal(err)
 	}
 	return path

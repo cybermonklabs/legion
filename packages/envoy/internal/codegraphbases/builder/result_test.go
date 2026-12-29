@@ -11,19 +11,10 @@ import (
 	"github.com/sjawhar/envoy/internal/codegraphbases/jobspec"
 )
 
-func TestEachBuilderModeWritesTheRunSchema(t *testing.T) {
+func TestEachRepositoryModeWritesTheRunSchema(t *testing.T) {
 	t.Parallel()
-	compiler := jsonschema.NewCompiler()
-	compiler.AssertFormat()
-	file, err := filepath.Abs("../testdata/run-result.schema.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	schema, err := compiler.Compile(file)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, kind := range []jobspec.Kind{jobspec.Full, jobspec.Update, jobspec.List, jobspec.Withdraw, jobspec.BucketGC, jobspec.Retire, jobspec.FetchProbe} {
+	schema := receiptSchema(t, "run-result.schema.json")
+	for _, kind := range []jobspec.Kind{jobspec.Full, jobspec.Update, jobspec.Withdraw, jobspec.BucketGC, jobspec.Retire, jobspec.FetchProbe} {
 		t.Run(string(kind), func(t *testing.T) {
 			j := testBuildJob(kind)
 			j.result.Job = "builder-job-from-worker"
@@ -55,6 +46,21 @@ func TestEachBuilderModeWritesTheRunSchema(t *testing.T) {
 			}
 		})
 	}
+}
+
+func receiptSchema(t *testing.T, name string) *jsonschema.Schema {
+	t.Helper()
+	compiler := jsonschema.NewCompiler()
+	compiler.AssertFormat()
+	file, err := filepath.Abs(filepath.Join("..", "testdata", name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	schema, err := compiler.Compile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return schema
 }
 
 func resultJSON(t *testing.T, result codegraphbases.RunResult) map[string]any {
