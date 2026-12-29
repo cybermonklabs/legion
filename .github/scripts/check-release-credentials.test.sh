@@ -33,6 +33,13 @@ check() {
   if ((part_owns_run)); then lib_check "$@"; fi
 }
 
+# contains and line_of feed only check's arguments, so after a run this part
+# does not make they answer at once and start no grep: that check is not made.
+eval "lib_$(declare -f contains)"
+contains() {
+  if ((part_owns_run)); then lib_contains "$@"; else echo false; fi
+}
+
 # Every fixture is a copy of the green tree, which is written once before the
 # first case.
 green="$work/.green"
@@ -66,6 +73,9 @@ run_check() {
 # one before it. Bash string operations, not a program per call: the cases
 # make about 260 changes.
 mutate() {
+  # Byte strings, not characters: about twice as fast, and the same offsets for
+  # every operation below.
+  local LC_ALL=C
   local path=$1 old=$2 new=$3 nth=${4:-0} text rest count start=-1 i
   # read answers 0 only when it stops at a NUL byte. A bash string holds no NUL,
   # so such a file is refused rather than written back cut short.
@@ -96,7 +106,7 @@ mutate() {
 }
 
 line_of() {
-  grep -n -m1 -- "$2" "$1" | cut -d: -f1
+  if ((part_owns_run)); then grep -n -m1 -- "$2" "$1" | cut -d: -f1; else echo 0; fi
 }
 
 SHA=3d3c42e5aac5ba805825da76410c181273ba90b1
