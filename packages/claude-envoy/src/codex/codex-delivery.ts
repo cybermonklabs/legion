@@ -77,6 +77,12 @@ export interface CodexDeliveryOptions {
     deliveryKey?: string,
     handoff?: CodexInboxHandoff,
   ) => Promise<void>
+  /** Waits until a message that Codex's own queue was given is shown, or is Codex's no more. */
+  readonly isWithCodex?: (
+    sessionId: string,
+    item: CodexInboxItem,
+    waits: () => void,
+  ) => Promise<boolean>
   readonly warn: (text: string) => void
   readonly pollMs?: number
 }
@@ -217,6 +223,12 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
       )
     }
     const sessionId = options.sessionId()
+    const requireSession = (): void => {
+      requireOpen()
+      if (options.sessionId() !== sessionId) {
+        throw new Error("the Codex session changed while a message waited in its queue")
+      }
+    }
     const directory = options.inboxDirectory(sessionId)
     if (item.status === true) {
       await putInbox(directory, { ...item, content: fitStatusLine(item.content) })
@@ -235,6 +247,15 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
         : card === undefined
           ? undefined
           : await options.resumeManagedHandoff?.(directory, card)
+    const isWithCodex =
+      managed === undefined &&
+      deliveryKey === undefined &&
+      (await options.isWithCodex?.(sessionId, item, () => {
+        requireSession()
+        placed()
+      })) === true
+    if (isWithCodex) return
+    requireSession()
     if (managed === undefined && !running) await handOver()
     requireOpen()
     if (bindingCurrent !== undefined && !bindingCurrent()) {

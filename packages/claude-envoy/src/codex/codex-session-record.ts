@@ -3,11 +3,18 @@ import { access, mkdir, readdir, readFile, rename, rm, utimes, writeFile } from 
 import { homedir } from "node:os"
 import { basename, dirname, join } from "node:path"
 import { hasErrnoCode } from "@legion/envoy-client/errors"
+import type { HostRecordPayloads } from "@legion/envoy-client/host/records"
 import { z } from "zod"
 import { processExists, processReads } from "../session-identity"
 import { pruneStateDirectory, writeAtomicStateFile } from "../session-state"
 import { codexServersDirectory, withSharedCodexMutation } from "./codex-owner"
-import { type PsOutcome, processStarted, psLater, psNow } from "./codex-process-reads"
+import {
+  type PsOutcome,
+  processStarted,
+  processStartedLater,
+  psLater,
+  psNow,
+} from "./codex-process-reads"
 import { threadIdShape } from "./codex-thread-id"
 
 export const CodexSessionRecord = z.object({
@@ -326,6 +333,23 @@ export async function markSessionEnded(
   await writeFile(marker, "", { mode: 0o600 })
   const now = new Date()
   await utimes(codexSessionRecordFile(stateDirectory, pid), now, now)
+}
+
+/** Whether the Codex process that had the thread has exited or has unloaded the thread. */
+export async function codexThreadGone(
+  stateDirectory: string,
+  thread: string,
+  { pid, started, generation }: HostRecordPayloads["queued-input"]["process"],
+): Promise<boolean> {
+  const now = await processStartedLater(pid)
+  if (now === undefined ? !processExists(pid) : started !== undefined && now !== started)
+    return true
+  return generation === undefined
+    ? await sessionEnded(codexEndedFile(stateDirectory, pid, thread))
+    : !(await sharedCodexRecordActive(
+        sharedCodexRecordFile(stateDirectory, pid, thread),
+        generation,
+      ))
 }
 
 export function watchRecord(

@@ -61,7 +61,9 @@ In a registered pod only the app server of the Codex whose process ID the launch
 It uses `AGENT_SESSION_OMP_ID` to sign in through Cipher, as do the Codex hooks and the `dispatch` tool, including in a second Codex process.
 One loaded thread receives the pod's messages at a time; its Codex id still selects its transcript, inbox and delivery into Codex.
 A new thread in a registered pod, also by `/new`, goes on with the pod's session: its record, its role and its follows.
-It gets what still waits for the older thread.
+It gets what still waits for the older thread, except what Codex already has in that thread's own queue: Codex runs that there, within about ten seconds, while it keeps the thread loaded.
+If a person interrupted the older thread's last turn, Codex runs nothing there by itself, so the new thread gets that message too. So it does once Codex has unloaded the older thread.
+Outside a registered pod, such a message stays with the older thread, and shows there once a person resumes it.
 Codex asks again for each new version of the plugin. When Codex installs a newer version, it deletes
 the old version's directory, and a session started from the old version puts it back within a second
 or two, so the hooks of a turn that is running go on. A terminal session starts its next turn on the

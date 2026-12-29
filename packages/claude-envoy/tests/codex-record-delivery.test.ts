@@ -25,6 +25,10 @@ import {
   type RelayedFrame,
   recordFaults,
   toolResultRow,
+  turnEnded,
+  turnInterrupted,
+  turnLeftOpen,
+  turnRunsAhead,
   turnStarted,
   typedRows,
   userRow,
@@ -40,6 +44,7 @@ const SECOND_SEND = "019c0000-0000-7000-8000-000000000002"
 const THIRD_SEND = "019c0000-0000-7000-8000-000000000003"
 
 const QUIET_MS = 1_000
+const LOOKS_MS = 4_000
 const NO_ANSWER_COMES = "an answer that must not come leaves no later fact to wait for"
 
 test("a card is answered once its row is in the rollout, not when codex queue returns", async () => {
@@ -130,6 +135,168 @@ test.each(ANSWERED)(
   },
 )
 
+const HELD: readonly [string, (run: Run) => RelayedFrame][] = [
+  ["a session's message", (run) => run.mail("evt-held", "the build is green")],
+  ["a person's message", (run) => run.person(FIRST_SEND, "Ship it.")],
+  ["a direct post", (run) => run.person(FIRST_SEND, "Ship it.", { post: true })],
+]
+test.each(HELD)(
+  "%s that waits in Codex's queue when its server ends is not given to Codex again by the next one, also during a turn",
+  async (_, made) => {
+    const run = open(THREAD)
+    const journal = run.rollout({ made: 1 })
+    await run.start(journal)
+    const frame = { ...made(run), seq: 1, storedAt: new Date().toISOString() }
+    const sent = run.send(frame)
+    const queued = await run.nextRun()
+    queued.end()
+    await run.end()
+    expect(sent.answers()).toContain("nak")
+
+    await run.start(journal)
+    const idle = run.send({ ...frame, delivered: 2 })
+    await span(QUIET_MS, NO_ANSWER_COMES)
+    expect(idle.answers()).not.toContain("done")
+    expect(run.queuedRuns()).toBe(1)
+    await run.end()
+
+    journal.append(turnStarted)
+    await run.start(journal)
+    const busy = run.send({ ...frame, delivered: 3 })
+    await span(QUIET_MS, NO_ANSWER_COMES)
+    expect([run.queuedRuns(), run.waiting()]).toEqual([1, 0])
+
+    journal.append(...inputRows(queued.message, queued.clientId))
+    await run.until("the shown message's answer", () => busy.answers().includes("done"))
+    expect(run.completions()).toHaveLength(1)
+  },
+)
+
+test.each([
+  {
+    state: "whose turn a kill ended before its line",
+    isTaken: true,
+    turns: () => [turnLeftOpen(), turnStarted, turnEnded],
+    again: true,
+  },
+  { state: "whose turn runs", isTaken: true, turns: () => [turnRunsAhead()], again: false },
+  {
+    state: "still in the queue",
+    isTaken: false,
+    turns: () => [turnLeftOpen(), turnStarted, turnEnded],
+    again: false,
+  },
+])(
+  "after a kill during a turn, a message $state is given to Codex again: $again",
+  async ({ isTaken, turns, again }) => {
+    const run = open(THREAD)
+    const journal = run.rollout({ made: 1 })
+    await run.start(journal)
+    const frame = run.mail("evt-taken", "the build is green")
+    run.send(frame)
+    const queued = await run.nextRun()
+    queued.end()
+    if (isTaken) queued.take()
+    journal.append(...turns())
+    await run.kill()
+
+    const readable = run.breakQueueReads()
+    await run.start(journal, { preload: run.clockAhead() })
+    const sent = run.send(frame)
+    await span(LOOKS_MS, NO_ANSWER_COMES)
+    expect({ runs: run.queuedRuns(), answers: sent.answers() }).toMatchObject({ runs: 1 })
+    expect(sent.answers()).not.toContain("nak")
+
+    readable()
+    let shown = queued
+    if (again) {
+      shown = await run.nextRun()
+      expect(shown.message).toBe(queued.message)
+      shown.end()
+    } else {
+      await span(LOOKS_MS, NO_ANSWER_COMES)
+      expect(run.queuedRuns()).toBe(1)
+    }
+    journal.append(...inputRows(shown.message, shown.clientId))
+    await run.until("the shown message's answer", () => sent.answers().includes("done"))
+    expect(run.completions()).toHaveLength(1)
+  },
+)
+
+test.each([
+  ["shows, is answered by that line, and Codex does not get it", true, "done"],
+  ["has lost without a line, is given to Codex itself", false, "queued"],
+] as const)(
+  "after a kill, a Retry that finds the first attempt in Codex's queue, which Codex then %s",
+  async (_, isShown, fate) => {
+    const run = open(THREAD)
+    const journal = run.rollout({ made: 1 })
+    await run.start(journal)
+    run.send(run.person(FIRST_SEND, "Ship it."))
+    const queued = await run.nextRun()
+    queued.end()
+    await run.kill()
+
+    await run.start(journal)
+    const retry = run.relay(run.person(FIRST_SEND, "Ship it.", { attempt: 2 }))
+    await span(QUIET_MS, NO_ANSWER_COMES)
+    expect(run.queuedRuns()).toBe(1)
+    queued.take()
+    if (isShown) journal.append(...inputRows(queued.message, queued.clientId))
+    expect(await retry).toBe(fate)
+  },
+)
+
+test.each(["before", "after"] as const)(
+  "a Retry shows where Codex lost the first attempt from its queue %s the Retry came, also without a restart",
+  async (order) => {
+    const run = open(THREAD)
+    const journal = run.rollout({ made: 1 })
+    await run.start(journal)
+    run.send(run.person(FIRST_SEND, "Ship it."))
+    const queued = await run.nextRun()
+    queued.end()
+    if (order === "before") queued.take()
+    const retry = run.relay(run.person(FIRST_SEND, "Ship it.", { attempt: 2 }))
+    await span(QUIET_MS, NO_ANSWER_COMES)
+    if (order === "after") queued.take()
+    expect(await retry).toBe("queued")
+  },
+)
+
+test.each(["the same", "a new"] as const)(
+  "outside a pod, a message in the queue of an interrupted thread stays there at a /new, and shows once when that thread is resumed in %s plugin process",
+  async (resumedIn) => {
+    const run = open(THREAD)
+    const first = run.rollout({ made: 1 })
+    await run.start(first)
+    first.append(turnStarted, turnInterrupted)
+    const frame = run.mail("evt-interrupted", "the build is green")
+    const sent = run.send(frame)
+    const queued = await run.nextRun()
+    queued.end()
+
+    await run.record(run.rollout({ thread: NEXT, made: 2 }))
+    await run.until("the next session to register", run.subscribed)
+    expect(sent.answers()).not.toContain("done")
+    expect(queued.waits()).toBe(true)
+
+    if (resumedIn === "a new") {
+      await run.end()
+      await run.start(first)
+    } else {
+      await run.record(first)
+      await run.until("the first session to register again", run.subscribed)
+    }
+    const again = run.relay(frame)
+    await span(LOOKS_MS, NO_ANSWER_COMES)
+    expect({ runs: run.queuedRuns(), waits: queued.waits() }).toEqual({ runs: 1, waits: true })
+    first.append(...inputRows(queued.message, queued.clientId))
+    expect(await again).toBe("done")
+    expect(run.queuedRuns()).toBe(1)
+  },
+)
+
 test("the lines of an outage start no turn and leave no record, and a restart that finds them waiting holds up no message", async () => {
   const run = open(THREAD)
   const journal = run.rollout({ made: 1 })
@@ -170,8 +337,9 @@ test.each([
     const queued = await run.nextRun()
     queued.end()
     await run.end()
+    queued.take()
     if (isWritten) journal.append(...inputRows(queued.message, queued.clientId))
-    await run.start(journal)
+    await run.start(journal, { preload: run.clockAhead() })
     expect(await run.relay(card)).toBe(fate)
   },
 )

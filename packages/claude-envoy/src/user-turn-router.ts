@@ -18,12 +18,7 @@ import { personInputUuid } from "@legion/envoy-client/host/card-correlation"
 import { deliveryTarget } from "@legion/envoy-client/host/frame-identity"
 import { attemptKey, type HandledIdentity, wordsKey } from "@legion/envoy-client/host/identity"
 import { decideCommand } from "@legion/envoy-client/host/legacy-takeover"
-import type {
-  ConfirmedOutcome,
-  DeliveryWork,
-  DispatchAnswer,
-  RecordView,
-} from "@legion/envoy-client/host/records"
+import type { ConfirmedOutcome, DeliveryWork, RecordView } from "@legion/envoy-client/host/records"
 import { lostAnswers } from "@legion/envoy-client/lost-answer"
 import {
   type AcceptedUserTurnDelivery,
@@ -776,6 +771,10 @@ export function createModUserTurnRouter<Effort>(
         runtime.answer(delivery, result, (client) =>
           reply(delivery, result, acceptingSessionId, client),
         )
+      const answerOnce = (result: DeliveryReplyArgs): Promise<ConfirmedOutcome> =>
+        runtime.answerOnce(identity, delivery, result, (sent, client) =>
+          reply(delivery, sent, acceptingSessionId, client),
+        )
       const withdrawn = (): ConfirmedOutcome => ({
         kind: "withdrawn",
         shown: false,
@@ -802,18 +801,12 @@ export function createModUserTurnRouter<Effort>(
                 ? mod.fork(delivery.body)
                 : Promise.reject(new Error("this session has no link to Claude Code"))
               admit()
-              let body: string
-              try {
-                body = await asking
-              } catch (error) {
-                const reason = messageFor(error)
-                await postFinal({ error: reason })
-                return { kind: "failed", shown: false, reason }
-              }
-              const answer = await postFinal({ body })
-              return "refused" in answer
-                ? { kind: "failed", shown: false, reason: answer.refused }
-                : { kind: "answered-side-question", shown: true, answer }
+              return await answerOnce(
+                await asking.then(
+                  (body) => ({ body }),
+                  (error: unknown) => ({ error: messageFor(error) }),
+                ),
+              )
             }),
         }
       }
@@ -947,37 +940,27 @@ export function createModUserTurnRouter<Effort>(
               waiting.unref()
               let said: string
               let told: DeliveryReplyArgs["command_outcome"]
-              let commandOutcome: NonNullable<DispatchAnswer["commandOutcome"]>
               try {
                 const output = await launched
                 const invalid = mod.commandRefused(name, output)
                 said = output.trim() === "" ? commandPrintedNothing(`/${name}`) : output
                 told = invalid ? "refused" : "ran"
-                commandOutcome = invalid ? "failed" : "completed"
               } catch (error) {
                 told = mod.errorOutcome(error)
-                const unanswered = told === undefined
-                said = unanswered
-                  ? `The outcome of /${name} is not known: ${messageFor(error)}`
-                  : (typedInputReply(body, { error: messageFor(error) }) ?? messageFor(error))
-                commandOutcome = unanswered ? "not-known" : "failed"
+                said =
+                  told === undefined
+                    ? `The outcome of /${name} is not known: ${messageFor(error)}`
+                    : (typedInputReply(body, { error: messageFor(error) }) ?? messageFor(error))
               } finally {
                 running = false
                 clearTimeout(waiting)
                 options.refreshSettings()
               }
-              const answer = await postFinal({
+              return await answerOnce({
                 body: said,
                 followUp: true,
                 ...(told === undefined ? {} : { command_outcome: told }),
               })
-              return "refused" in answer
-                ? { kind: "failed", shown: false, reason: answer.refused }
-                : {
-                    kind: "answered-command",
-                    shown: false,
-                    answer: { ...answer, body: said, commandOutcome },
-                  }
             }),
         }
       }

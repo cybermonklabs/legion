@@ -18,7 +18,9 @@ import {
 import { type CodexTakeRecords, codexTakes } from "../src/codex/codex-takes"
 import { transcriptReader } from "../src/codex/codex-transcript"
 import { hostFileSteps, withHostFileLock } from "../src/host-file-records"
-import { codexConversations, inputRows, NO_ANSWER } from "./codex-record-fixture"
+import { StartupDeferral } from "../src/startup-deferral"
+import { queueAppServer } from "./codex-queue-standin"
+import { codexConversations, inputRows, NO_ANSWER, writeRollout } from "./codex-record-fixture"
 import { recordedTakes } from "./recorded-takes"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
@@ -113,6 +115,7 @@ const NO_PERSON_RUNS: CodexTakeRecords = {
     throw new Error("the run of a card asked for the records")
   },
   hold: () => undefined,
+  process: () => ({ pid: process.pid }),
   signal: new AbortController().signal,
 }
 
@@ -169,6 +172,7 @@ test("a queue run whose record waits when the session ends saves nothing and que
     sessionOf: (thread) => thread,
     of: () => records,
     hold: () => undefined,
+    process: () => ({ pid: process.pid }),
     signal: stopping.signal,
   })
     .queue(codex.command, thread, {
@@ -239,6 +243,7 @@ test("a queue run waits while another call of its session gets no answer from th
         return hold.ask(question, until)
       },
     }),
+    process: () => ({ pid: process.pid }),
     signal: new AbortController().signal,
   }).queue(codex.command, thread, {
     content: "a person's words",
@@ -356,6 +361,7 @@ test("a person's queue run in a pod's thread is saved under the pod's session", 
         return records
       },
       hold: () => undefined,
+      process: () => ({ pid: process.pid }),
       signal: new AbortController().signal,
     }).queue(codex.command, HOOK_THREAD, {
       content: "Ship it.",
@@ -541,6 +547,87 @@ writeFileSync(${JSON.stringify(kept)}, JSON.stringify({ argument, clientId, reco
     })
   }
 }
+
+test("a message of the session that a thread's switch has just named waits until the plugin follows that thread", async () => {
+  const directory = scratch()
+  const asked = codexTakes(directory, refuseWarnings, NO_PERSON_RUNS).isWithCodex(
+    { executable: join(directory, "codex"), codexHome: directory, env: {} },
+    HOOK_THREAD,
+    {
+      content: "words",
+      cardIdentity: { sessionId: "the-resumed-thread", source: "github", eventId: "evt-early" },
+    },
+    () => undefined,
+  )
+  await expect(asked).rejects.toBeInstanceOf(StartupDeferral)
+})
+
+test("a message that is recorded as handled while the plugin waits for Codex's queue is not handed over again", async () => {
+  const directory = scratch()
+  const calls = join(directory, "calls")
+  await mkdir(join(calls, "1"), { recursive: true })
+  await writeFile(
+    join(calls, "1", "args"),
+    ["queue", "--thread", HOOK_THREAD, "--message=words"].join("\0"),
+  )
+  const executable = join(directory, "codex")
+  await writeFile(executable, `#!/bin/sh\n${queueAppServer(calls)}\n`, { mode: 0o700 })
+  const binding = { sessionId: HOOK_THREAD, journalId: HOOK_THREAD }
+  const records = createCodexHostRecords({
+    binding,
+    codexHome: directory,
+    stateDirectory: directory,
+    steps: hostFileSteps(),
+  })
+  const identity = {
+    sessionId: HOOK_THREAD,
+    source: "agent",
+    eventId: "evt-held",
+    sender: "ses_peer",
+    words: "words",
+  }
+  const host = { pid: process.pid }
+  const rollout = writeRollout(directory, { thread: HOOK_THREAD, made: 1 })
+  const warnings: string[] = []
+  try {
+    await records.recordHeld(identity, "words", HOOK_THREAD, host)
+    const waits = Promise.withResolvers<void>()
+    const asked = codexTakes(directory, (text) => warnings.push(text), {
+      sessionOf: (thread) => thread,
+      of: () => records,
+      hold: () => undefined,
+      process: () => host,
+      signal: new AbortController().signal,
+    }).isWithCodex(
+      { executable, codexHome: directory, env: {} },
+      HOOK_THREAD,
+      { content: "words", cardIdentity: identity },
+      waits.resolve,
+    )
+    await Promise.race([waits.promise, asked])
+    const saved = await records.append(binding, [
+      {
+        format: 1,
+        required: true,
+        ...binding,
+        id: "handled-elsewhere",
+        recordedAt: Date.now(),
+        kind: "completion",
+        payload: {
+          identity,
+          confirmation: "confirmed",
+          outcome: { kind: "passed-over", shown: false, reason: "another process handled it" },
+        },
+      },
+    ])
+    expect(saved.kind).toBe("committed")
+    await expect(asked).rejects.toBeInstanceOf(StartupDeferral)
+    expect(warnings).toEqual([])
+  } finally {
+    rollout.close()
+    await records.close()
+  }
+})
 
 test("recovers a delayed completed client id after restart", async () => {
   const run = openConversation("01a2b5d3-56bd-7681-b489-339810d0ce49")

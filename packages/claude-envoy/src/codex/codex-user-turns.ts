@@ -1,4 +1,4 @@
-import type { DispatchDelivery } from "@legion/envoy-client/delivery"
+import type { DeliveryReplyArgs, DispatchDelivery } from "@legion/envoy-client/delivery"
 import type { DispatchClient } from "@legion/envoy-client/dispatch-http"
 import { messageFor } from "@legion/envoy-client/errors"
 import { attemptKey } from "@legion/envoy-client/host/identity"
@@ -59,9 +59,9 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
           throw new Error("the original Dispatch recipient visit ended")
         }
       }
-      const postFinal = (result: Parameters<UserTurnRouterOptions["reply"]>[1]) =>
-        runtime.answer(delivery, result, (client) =>
-          options.reply(delivery, result, acceptingSessionId, client),
+      const answerOnce = (result: DeliveryReplyArgs): Promise<ConfirmedOutcome> =>
+        runtime.answerOnce(identity, delivery, result, (sent, client) =>
+          options.reply(delivery, sent, acceptingSessionId, client),
         )
       const work = (
         effect: (admit: () => void) => Promise<ConfirmedOutcome>,
@@ -80,18 +80,12 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
               start()
               const asking = options.ask(delivery.body)
               admit()
-              let body: string
-              try {
-                body = await asking
-              } catch (error) {
-                const reason = messageFor(error)
-                await postFinal({ error: reason })
-                return { kind: "failed", shown: false, reason }
-              }
-              const answer = await postFinal({ body })
-              return "refused" in answer
-                ? { kind: "failed", shown: false, reason: answer.refused }
-                : { kind: "answered-side-question", shown: true, answer }
+              return await answerOnce(
+                await asking.then(
+                  (body) => ({ body }),
+                  (error: unknown) => ({ error: messageFor(error) }),
+                ),
+              )
             }),
         }
       }
@@ -114,14 +108,7 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
             if (body === undefined) {
               return { kind: "refused", shown: false, reason: CODEX_COMMAND_REFUSAL }
             }
-            const answer = await postFinal({ body, command_outcome: "refused" })
-            return "refused" in answer
-              ? { kind: "failed", shown: false, reason: answer.refused }
-              : {
-                  kind: "answered-command",
-                  shown: false,
-                  answer: { ...answer, body, commandOutcome: "failed" },
-                }
+            return await answerOnce({ body, command_outcome: "refused" })
           }),
       })
       if (key !== undefined && view.attempts.has(key)) {

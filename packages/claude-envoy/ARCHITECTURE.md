@@ -119,8 +119,21 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   A person can paste or quote a card, so words typed at the terminal are no card, and after a person's words in a hook context only a card's own mark counts.
   A queued post is no card either: a run names its message, and only the plugin's own card of that message prints the message's ID. The takeover reads an earlier release's runs before it reads the cards.
   A Codex delivery holds its place from the call that hands it over, so the next message does not wait for its row, and the cards of one turn share a hook.
+  What Codex's own queue is given is on record first, so a server that starts later looks for it there before it gives the message again.
+  A Retry waits for its first attempt in the same way, also in the server that gave it: the first attempt's line answers for both, and the Retry goes to Codex only once Codex has the first no more and wrote no line of it.
   A message that finds the turn over, by its own look at the transcript or while it is prepared, first hands Codex what waited in that turn, so no message goes before an earlier one.
   A hook takes at most `HOOK_CONTEXT_MAX_BYTES` of cards, since Codex cuts the middle out of a longer context, and no row then shows a message that was cut.
+
+- One place has a message at each moment, and Codex's own queue is one of them, so the records name the thread and the Codex process that a `codex queue` run gives a message to, before the run.
+  A server that gets such a message again asks Codex, not a clock, who has it: the thread's queue first, then its latest turn, then its lines.
+  That order follows Codex, which starts the turn, then deletes the input from its queue, then writes the line, so an input that moves meanwhile is seen.
+  Where one of the three cannot be read, the message stays open and nothing is queued.
+  A loaded thread keeps what its queue holds, also once a newer thread of a pod's session has the mail.
+  The plugin takes the message out of the queue (`thread/queue/delete`) only where Codex runs nothing there by itself: the thread is gone, or a person interrupted its last turn.
+  The delete can succeed although a turn has the message already, so only a second look that finds the message nowhere gives it to the next thread.
+  A turn that a kill left open has no end in the rollout, so a turn counts as running only if it started after the process that has the thread.
+  The reader is an app server of its own, which loads no thread and so runs no queue.
+  Codex refuses to list or change the queue of an archived thread, so a message that waits there shows in the next thread, and once more if a person unarchives and resumes the old one.
 
 - File-backed records use an OS advisory lock on a stable sidecar inode.
   The lock protects short read, repair, append and sync operations, and ends with its process.

@@ -734,7 +734,7 @@ function relayedSession(
   const started: string[] = []
   const reply = async (
     _target: unknown,
-    result: DeliveryReplyArgs,
+    { key: _, ...result }: DeliveryReplyArgs,
     from?: string,
   ): Promise<void> => {
     told.push({ result, from })
@@ -1252,7 +1252,7 @@ test.each([
     if (prepared === undefined) throw new Error("expected a command")
     const outcome = await f.runtime.deliver({ identity: f.identity, effect: () => prepared.work() })
       .effect
-    expect(replies).toEqual([told])
+    expect(replies).toEqual([{ ...told, key: expect.any(String) }])
     expect(outcome).toMatchObject({ kind: "answered-command", answer: { commandOutcome } })
   },
 )
@@ -1293,50 +1293,65 @@ test("a command sent before the upgrade is answered once as not known and never 
   ])
 })
 
-test.each(["Claude Code", "Codex"] as const)(
+const HOSTS = ["Claude Code", "Codex"] as const
+
+function sideQuestionsOn(
+  host: (typeof HOSTS)[number],
+  f: Awaited<ReturnType<typeof fixture>>,
+  runtime: ClaudeRecordRuntime,
+  options: {
+    readonly ask: () => Promise<string>
+    readonly reply: UserTurnRouterOptions["reply"]
+  },
+) {
+  const { ask, reply } = options
+  const unused = async () => {
+    throw new Error("a side question must only ask")
+  }
+  const router =
+    host === "Claude Code"
+      ? routerOn(f, runtime, { fork: ask, reply })
+      : createCodexUserTurnRouter({
+          records: runtime,
+          sessionId: () => sessionId,
+          ask,
+          deliver: unused,
+          dispatch: unused,
+          reply,
+          warn: () => undefined,
+        })
+  return createClaudeRecordDelivery({
+    identity: new SessionIdentity(sessionId, "/tmp"),
+    runtime: () => runtime,
+    notifier: {
+      async notification() {
+        throw new Error("a side question must not become a card")
+      },
+    },
+    router: () => router,
+    reply,
+    stderr: () => undefined,
+  })
+}
+
+test.each([...HOSTS])(
   "on %s, a side question is done only once Dispatch has its answer, and a repeat asks nothing, also after a restart",
   async (host) => {
     const f = await fixture("what blocks it?", { mode: "btw" })
     const posted = Promise.withResolvers<void>()
     let asked = 0
     let answered = 0
-    const ask = async () => {
-      asked++
-      return "the migration guard"
-    }
-    const reply = async () => {
-      answered++
-      await posted.promise
-    }
-    const unused = async () => {
-      throw new Error("a side question must only ask")
-    }
-    const deliveryOn = (runtime: ClaudeRecordRuntime) => {
-      const router =
-        host === "Claude Code"
-          ? routerOn(f, runtime, { fork: ask, reply })
-          : createCodexUserTurnRouter({
-              records: runtime,
-              sessionId: () => sessionId,
-              ask,
-              deliver: unused,
-              dispatch: unused,
-              reply,
-              warn: () => undefined,
-            })
-      return createClaudeRecordDelivery({
-        identity: new SessionIdentity(sessionId, "/tmp"),
-        runtime: () => runtime,
-        notifier: {
-          async notification() {
-            throw new Error("a side question must not become a card")
-          },
+    const deliveryOn = (runtime: ClaudeRecordRuntime) =>
+      sideQuestionsOn(host, f, runtime, {
+        ask: async () => {
+          asked++
+          return "the migration guard"
         },
-        router: () => router,
-        reply: async () => undefined,
-        stderr: () => undefined,
+        reply: async () => {
+          answered++
+          await posted.promise
+        },
       })
-    }
     const delivery = deliveryOn(f.runtime)
     const pending = delivery.enqueue({ subject, raw: f.raw }, openDelivery)
     await until("the side question's answer starts posting", () => answered > 0)
@@ -1361,3 +1376,27 @@ test.each(["Claude Code", "Codex"] as const)(
     })
   },
 )
+
+test("a /clear refuses no side question whose saved answer still has to be sent", async () => {
+  const f = await fixture("which file?", { mode: "btw" })
+  await f.runtime.append([
+    {
+      ...f.runtime.record("owed", {
+        identity: f.identity,
+        debt: { kind: "answer", key: "the-first-key", reply: { body: "the saved answer" } },
+      }),
+      required: false,
+    },
+  ])
+  const accept = heldStep()
+  const session = relayedSession(f, f.runtime, { accepts: accept.wait })
+  const first = session.send(behindIt("77777777-7777-4777-8777-777777777777", "ship it"))
+  await accept.reached
+  const question = session.send(f.raw)
+  session.clear()
+  const answer = question.answer()
+  accept.release()
+  expect(await answer).toBe("nak")
+  await first.ended
+  expect(session.told.filter(({ result }) => result.error !== undefined)).toEqual([])
+})

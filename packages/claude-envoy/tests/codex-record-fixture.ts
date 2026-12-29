@@ -14,7 +14,7 @@ import {
   writeFileSync,
   writeSync,
 } from "node:fs"
-import { join, resolve } from "node:path"
+import { basename, join, resolve } from "node:path"
 import { ROLE_KEY_FILE } from "@legion/cipher-client/environment"
 import { TOKEN_PATH } from "@legion/cipher-client/wire"
 import { legacyAgentSubject } from "@legion/contracts"
@@ -39,6 +39,7 @@ import { confirmCodexHookTake, readCodexPhaseNews } from "../src/legion/codex-ph
 import { codexRoleBindingPath } from "../src/legion/codex-role-binding"
 import { sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
 import { runStops, type Stop } from "./cleanup-sequence"
+import { holdFiles, queueAppServer, queuedCalls, takeCall } from "./codex-queue-standin"
 import {
   ISSUE_MESSAGE_TOPIC,
   issueMessageFrame,
@@ -51,8 +52,10 @@ import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const channelEntry = resolve(import.meta.dir, "..", "bin", "envoy-channel.ts")
 const toolHookEntry = resolve(import.meta.dir, "..", "hooks", "codex-tool-hook.ts")
+const sessionHookEntry = resolve(import.meta.dir, "..", "hooks", "codex-hook.ts")
 
 const TURN = "01a2b5d3-57b1-79e1-b2ff-a59d8d977e16"
+const CLOCK_AHEAD_MS = 60_000
 const MANAGED_ROLE = "managed-codex-role"
 
 export interface HistoryBase {
@@ -225,6 +228,25 @@ export const turnStarted: RolloutRow = {
   payload: { type: "task_started", turn_id: TURN, root_turn_id: TURN },
 }
 
+export const turnEnded: RolloutRow = {
+  type: "event_msg",
+  payload: { type: "task_complete", turn_id: TURN, last_agent_message: null },
+}
+
+/** A turn that a kill left open: it began before the Codex of this fixture did. */
+export const turnLeftOpen = (): RolloutRow => ({ ...turnStarted, at: Date.now() - 60 * 60_000 })
+
+/** A turn that runs, by the clock of a server started with `clockAhead`. */
+export const turnRunsAhead = (): RolloutRow => ({
+  ...turnStarted,
+  at: Date.now() + CLOCK_AHEAD_MS,
+})
+
+export const turnInterrupted: RolloutRow = {
+  type: "event_msg",
+  payload: { type: "turn_aborted", turn_id: TURN, reason: "interrupted" },
+}
+
 export const compacted: RolloutRow = {
   type: "compacted",
   payload: {
@@ -258,6 +280,9 @@ export interface QueueRun {
   readonly clientId: string
   readonly pid: number
   end(exit?: QueueExit): void
+  /** Codex takes the stored input out of its queue, as at the start of its turn. */
+  take(): void
+  waits(): boolean
 }
 
 export interface RelayedFrame {
@@ -456,6 +481,7 @@ export function codexConversations() {
     writeFileSync(
       codex,
       `#!/bin/sh
+${queueAppServer(queue)}
 n=1
 until mkdir '${queue}'/$n 2>/dev/null; do
   [ -d '${queue}' ] || exit 1
@@ -492,6 +518,8 @@ exit "$(cat "$call/exit")"
             writeFileSync(join(call, "exit.part"), String(code))
             renameSync(join(call, "exit.part"), join(call, "exit"))
           },
+          take: () => takeCall(queue, basename(call)),
+          waits: () => queuedCalls(queue).some(({ id }) => id === basename(call)),
         })
       }
     }
@@ -740,6 +768,24 @@ exit "$(cat "$call/exit")"
       return JSON.parse(printed).hookSpecificOutput.additionalContext
     }
 
+    /** A preload for a server whose clock is a minute ahead, so that no queue run of an earlier one can still be under way. */
+    const clockAhead = (): string => {
+      const preload = join(root, "clock-ahead.ts")
+      const source = `const now = Date.now\nDate.now = () => now() + ${CLOCK_AHEAD_MS}\n`
+      writeFileSync(preload, source)
+      return preload
+    }
+
+    const unload = async (unloaded: string): Promise<void> => {
+      const hook = Bun.spawn([process.execPath, sessionHookEntry, "session-end"], {
+        env: { PATH: process.env["PATH"] ?? "", PLUGIN_DATA: state, ...NO_TRANSPILER_CACHE },
+        stdin: new TextEncoder().encode(JSON.stringify({ session_id: unloaded })),
+        stdout: "ignore",
+        stderr: "inherit",
+      })
+      if ((await hook.exited) !== 0) throw new Error("the SessionEnd hook failed")
+    }
+
     const confirmHookTakes = async (): Promise<void> => {
       const source = {
         home,
@@ -767,7 +813,29 @@ exit "$(cat "$call/exit")"
         return [{ attempt, kind: outcome.kind, ...(row === undefined ? {} : { row }) }]
       })
 
+    const holdQueueReads = () => {
+      const { hold, held } = holdFiles(queue)
+      writeFileSync(hold, "")
+      return {
+        arrived: () => waitUntil("a reading of Codex's queue", () => existsSync(held)),
+        release: (): void => {
+          rmSync(held, { force: true })
+          rmSync(hold)
+        },
+      }
+    }
+
+    const breakQueueReads = (): (() => void) => {
+      const broken = `${queue}.broken`
+      writeFileSync(broken, "")
+      return () => rmSync(broken)
+    }
+
     return {
+      holdQueueReads,
+      breakQueueReads,
+      clockAhead,
+      unload,
       root,
       home,
       state,

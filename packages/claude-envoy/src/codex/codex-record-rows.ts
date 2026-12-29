@@ -40,6 +40,25 @@ export interface CodexRecordRow extends Readonly<Omit<ShownInput, "start" | "end
   readonly reference: RowReference
 }
 
+export interface CodexTurn {
+  readonly state: "running" | "interrupted" | "ended"
+  readonly at: number
+}
+
+function turnState(row: Readonly<Record<string, unknown>>): CodexTurn["state"] | undefined {
+  if (row["type"] !== "event_msg") return undefined
+  switch (jsonObject(row["payload"])?.["type"]) {
+    case "task_started":
+      return "running"
+    case "task_complete":
+      return "ended"
+    case "turn_aborted":
+      return "interrupted"
+    default:
+      return undefined
+  }
+}
+
 interface ReadRollout {
   readonly stamp: Stats
   readonly complete: number
@@ -49,6 +68,7 @@ interface ReadRollout {
   readonly ordinals: (number | undefined)[]
   readonly firstUnread: number | undefined
   readonly inputs: ShownInput[]
+  readonly turn: CodexTurn | undefined
 }
 
 interface HeldRollout {
@@ -148,6 +168,7 @@ export function createCodexRecordRows(options: {
     const ordinals = grown?.ordinals ?? []
     const inputs = grown?.inputs ?? []
     let head = grown?.head
+    let turn = grown?.turn
     let firstUnread: number | undefined
     let start = 0
     for (let end = bytes.indexOf(10); end !== -1; end = bytes.indexOf(10, start)) {
@@ -160,6 +181,8 @@ export function createCodexRecordRows(options: {
       else {
         if (from + start === 0) head = rolloutHead(row)
         const at = Date.parse(String(row["timestamp"]))
+        const state = turnState(row)
+        if (state !== undefined) turn = { state, at: Number.isFinite(at) ? at : 0 }
         for (const shown of shownInputs(row)) {
           const mate =
             shown.clientId === undefined
@@ -190,7 +213,7 @@ export function createCodexRecordRows(options: {
     const complete = from + start
     const anchorLength = Math.min(ANCHOR_BYTES, complete)
     const anchor = await readExactly(file, complete - anchorLength, anchorLength)
-    const content = { stamp, complete, anchor, head, ends, ordinals, firstUnread, inputs }
+    const content = { stamp, complete, anchor, head, ends, ordinals, firstUnread, inputs, turn }
     rollout.content = content
     return content
   }
@@ -378,10 +401,21 @@ export function createCodexRecordRows(options: {
     return new Map([...shown].map(([key, { at }]) => [key, at]))
   }
 
-  const inTurn = <T>(work: () => Promise<T>): Promise<HostRead<T>> => {
+  async function latestTurn(thread: string): Promise<CodexTurn | undefined> {
+    if (closed) throw new Error("the Codex session has let go of its rollouts")
+    await placeOwn()
+    const newest = [...held.values()]
+      .filter(({ owner, placed }) => placed && owner === thread)
+      .sort((left, right) => (basename(left.path) < basename(right.path) ? -1 : 1))
+      .at(-1)
+    return newest === undefined ? undefined : (await contentOf(newest)).turn
+  }
+
+  type Answer<T> = Exclude<HostRead<T>, { readonly kind: "absent" }>
+  const inTurn = <T>(work: () => Promise<T>): Promise<Answer<T>> => {
     const result = lane.then(work).then(
-      (value): HostRead<T> => ({ kind: "found", value }),
-      (error: unknown): HostRead<T> => ({ kind: "unavailable", reason: messageFor(error) }),
+      (value): Answer<T> => ({ kind: "found", value }),
+      (error: unknown): Answer<T> => ({ kind: "unavailable", reason: messageFor(error) }),
     )
     lane = result
     return result
@@ -390,6 +424,7 @@ export function createCodexRecordRows(options: {
   return {
     rows: (recorded: readonly RowReference[]) => inTurn(() => rowsWith(recorded)),
     sync: (wanted: readonly RowReference[]) => inTurn(() => sync(wanted)),
+    latestTurn: (thread: string) => inTurn(() => latestTurn(thread)),
     journal: async (): Promise<HostRead<JournalIdentity>> => ({
       kind: "found",
       value: { journalId: binding.journalId, incarnation: `codex-thread:${binding.sessionId}` },

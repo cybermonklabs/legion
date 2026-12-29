@@ -180,6 +180,7 @@ import {
 import {
   type ClaudeRecordDelivery,
   type ClaudeRecordRuntime,
+  type ClaudeRecordRuntimeOptions,
   claudeRecordLifetime,
   claudeRecordTurnState,
   createClaudeRecordDelivery,
@@ -1124,7 +1125,11 @@ type HostRecordsOptions =
   | {
       readonly hostRecords:
         | ClaudeRecordsConfig
-        | { readonly open: OpenHostRecords; readonly file: (sessionId: string) => string }
+        | {
+            readonly open: OpenHostRecords
+            readonly file: (sessionId: string) => string
+            readonly isLost: NonNullable<ClaudeRecordRuntimeOptions["isLost"]>
+          }
       readonly router?: BuildRouter<UserTurnRouter, [records: ClaudeRecordRuntime]>
     }
 
@@ -3600,6 +3605,7 @@ function installRecordRestore(
       refused: (answer) => outage.refused(answer, file),
       answered: outage.answered,
       tell: (notice) => tellAnswer(notice, sessionId),
+      ...("isLost" in config ? { isLost: config.isLost } : {}),
     })
     vars.recorded = active
     recordRuntimes.add(active)
