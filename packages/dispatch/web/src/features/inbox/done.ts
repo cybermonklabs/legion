@@ -1,12 +1,10 @@
-import type { MyAnswerRow, MyReplyRow } from "../../api/types";
+import type { MyAnswerRow, MyAnswerToken, MyReplyRow } from "../../api/types";
 import { compareTimestamps } from "../../lib/timestamps";
 import type { InboxAnsweredBy } from "../refs/routes";
 import { DONE_WORDS } from "./done-words";
 import { type AnsweredAsk, type InboxListRow, rowId, rowLastActivityAt } from "./list-row";
 
 export const REQUEST_CHANGES = "Request changes";
-
-const APPROVE_SCOPE = "approve";
 
 function orderId(row: InboxListRow): string {
   if (row.kind === "thread") return row.thread.thread_id;
@@ -24,14 +22,30 @@ export function newestAnswer(entries: readonly MyAnswerRow[]): MyAnswerRow | und
   return entries.find((entry) => entry.kind === "answer");
 }
 
-export function answeredThroughApproveToken(entry: MyAnswerRow | undefined): boolean {
-  return entry?.through_token?.scopes?.includes(APPROVE_SCOPE) === true;
+export function answerAgent(entry: MyAnswerRow | undefined): MyAnswerToken | undefined {
+  const act = entry?.answer?.act;
+  const token = entry?.through_token;
+  if (act == null) return token;
+  return {
+    scopes: act.scopes ?? token?.scopes ?? null,
+    session: act.session ?? token?.session,
+    token_name: act.token_name ?? token?.token_name,
+  };
 }
 
-export function answeredBy(answered: AnsweredAsk): InboxAnsweredBy | undefined {
+export function answeredBy(answered: AnsweredAsk): "agent" | "you" | undefined {
   const answer = newestAnswer(answered.entries);
   if (answer === undefined) return undefined;
-  return answeredThroughApproveToken(answer) ? "agent" : "you";
+  return answerAgent(answer) === undefined ? "you" : "agent";
+}
+
+export function answerSources(answered: AnsweredAsk): readonly InboxAnsweredBy[] {
+  const act = newestAnswer(answered.entries)?.answer?.act;
+  if (act == null) return [];
+  const sources: InboxAnsweredBy[] = [];
+  if (act.session_proven === true && act.session) sources.push(`session:${act.session}`);
+  if (act.token_id) sources.push(`token:${act.token_id}`);
+  return sources;
 }
 
 export function inAnsweredByFilter(
@@ -41,7 +55,10 @@ export function inAnsweredByFilter(
   if (chosen === undefined || chosen.length === 0) return true;
   if (row.kind !== "answered") return false;
   const by = answeredBy(row.answered);
-  return by !== undefined && chosen.includes(by);
+  return (
+    (by !== undefined && chosen.includes(by)) ||
+    answerSources(row.answered).some((source) => chosen.includes(source))
+  );
 }
 
 export function handledWord(answered: AnsweredAsk): string {

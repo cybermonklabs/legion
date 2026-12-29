@@ -975,6 +975,44 @@ test("Show more reads the next page of answers and draws it", async () => {
   }
 });
 
+test("filtering Done by an acting session keeps its answers and no others", async () => {
+  const restoreViewport = besideTheColumn();
+  doneReads({
+    answers: () =>
+      answersPage([
+        answerEntry({
+          answer: {
+            ...SHIP_ANSWER,
+            act: { session: "proxy-session", session_proven: true },
+          },
+          ask_id: "ask-proxy",
+          event_id: 401,
+          question: "Ship the proxy’s review?",
+        }),
+        answerEntry({
+          answer: {
+            ...SHIP_ANSWER,
+            act: { session: "cover-session", session_proven: true },
+          },
+          ask_id: "ask-cover",
+          event_id: 402,
+          question: "Ship the cover’s review?",
+        }),
+        answerEntry({ ask_id: "ask-owner", event_id: 403 }),
+      ]),
+    dismissed: [replyRow("dismissed", { dismissed_at: "2026-10-08T00:00:00Z" })],
+  });
+  const { unmount } = renderInbox("/?show=done&answered_by=session%3Aproxy-session");
+  try {
+    await waitFor(() => row("ask-proxy"));
+    expect(rowIds()).toEqual(["ask-proxy"]);
+    expect(row("ask-proxy").querySelector("[data-done-token]")).not.toBeNull();
+  } finally {
+    unmount();
+    restoreViewport();
+  }
+});
+
 test("Done with nothing in it says what comes here", async () => {
   doneReads({ answers: () => answersPage([]) });
   const { unmount } = renderInbox("/?show=done");

@@ -20,7 +20,7 @@ import { ASK_CHANGE_ANSWER_SELECTOR } from "../ask-body/AskCompletionCard";
 import { AgentName } from "../refs/AgentName";
 import { refusedNote, useKeyedWrite } from "../writes/useKeyedWrite";
 import {
-  answeredThroughApproveToken,
+  answerAgent,
   handledWord,
   newestAnswer,
   REQUEST_CHANGES,
@@ -189,10 +189,13 @@ export function DoneActLine({
 }
 
 export function throughTokenWords(answer: MyAnswerRow): string {
-  if (answer.ask_kind !== "approval") return DONE_WORDS.forYou.answered;
-  return (answer.answer?.selected ?? []).includes(REQUEST_CHANGES)
-    ? DONE_WORDS.forYou.changes
-    : DONE_WORDS.forYou.approved;
+  const verb =
+    answer.ask_kind !== "approval"
+      ? "answered"
+      : (answer.answer?.selected ?? []).includes(REQUEST_CHANGES)
+        ? "requested changes"
+        : "approved";
+  return `${verb} ${answer.answer?.act?.token_id || answer.through_token ? "through your token" : "for you"}`;
 }
 
 export function TokenAgent({ token }: { token: MyAnswerToken }): ReactNode {
@@ -206,8 +209,8 @@ export function TokenAgent({ token }: { token: MyAnswerToken }): ReactNode {
 
 export function DoneActWords({ answered }: { answered: AnsweredAsk }): ReactNode {
   const answer = newestAnswer(answered.entries);
-  const token = answer?.through_token;
-  if (answer === undefined || token === undefined || !answeredThroughApproveToken(answer)) {
+  const token = answerAgent(answer);
+  if (answer === undefined || token === undefined) {
     return (
       <span className={`shrink-0 text-sm ${textSecondaryOnCanvas}`} data-done-handled="">
         {handledWord(answered)}

@@ -14,7 +14,6 @@ import {
 } from "../../lib/page-address";
 import { INBOX_FILTER_FIELDS, type InboxFilterField } from "../refs/page-routes";
 import {
-  INBOX_ANSWERED_BY,
   INBOX_FILTER_VOCABULARY,
   INBOX_GROUP_BYS,
   INBOX_SHOWS,
@@ -24,6 +23,7 @@ import {
   type InboxShow,
   type InboxSort,
   inboxFilterType,
+  isInboxAnsweredBy,
 } from "../refs/routes";
 import { EVERYONE_FILTER_VALUE } from "./sections";
 
@@ -104,8 +104,8 @@ function inboxRouteOf(params: URLSearchParams): InboxRoute {
     const answeredBy: InboxAnsweredBy[] = [];
     for (const list of REPEATED.read(params, "answered_by")) {
       for (const part of list.split(",")) {
-        const value = INBOX_ANSWERED_BY.find((word) => word === part.trim());
-        if (value !== undefined && !answeredBy.includes(value)) answeredBy.push(value);
+        const value = part.trim();
+        if (isInboxAnsweredBy(value) && !answeredBy.includes(value)) answeredBy.push(value);
       }
     }
     if (answeredBy.length > 0) route.answeredBy = answeredBy;

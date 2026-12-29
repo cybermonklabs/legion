@@ -105,6 +105,7 @@ import {
   type InboxGroupBy,
   type InboxShow,
   type InboxSort,
+  isInboxAnsweredBy,
   NO_FILTER_VALUE,
 } from "../refs/routes";
 import { WHOLE_TEXT } from "../refs/task-comments";
@@ -179,7 +180,13 @@ import {
   DismissedWindow,
   type DismissedWindowHandle,
 } from "./dismissed-window";
-import { answeredBy as answeredByOf, inAnsweredByFilter } from "./done";
+import {
+  answerAgent,
+  answeredBy as answeredByOf,
+  answerSources,
+  inAnsweredByFilter,
+  newestAnswer,
+} from "./done";
 import { DONE_WORDS } from "./done-words";
 import { changedInboxViewFields, inboxEntryState, inboxSignInAddress } from "./entry-state";
 import {
@@ -1664,6 +1671,30 @@ function InboxBody({
   );
   // The thread side of this list: the Inbox, or Done's dismissed threads and answered asks.
   const threads = useInboxThreadRows({ asksOnly, keptAt, listRef, show });
+  const answerSourceNames = useMemo(() => {
+    const names = new Map<InboxAnsweredBy, string | undefined>();
+    for (const row of done ? threads.rows : []) {
+      if (row.kind !== "answered") continue;
+      const name = answerAgent(newestAnswer(row.answered.entries))?.token_name;
+      for (const source of answerSources(row.answered)) names.set(source, name);
+    }
+    return names;
+  }, [done, threads.rows]);
+  const answerByOptions = [
+    ...new Set([...INBOX_ANSWERED_BY, ...answerSourceNames.keys(), ...answeredByChosen]),
+  ];
+  const answerSourceLabel = (value: string): string | undefined => {
+    if (value === "agent" || value === "you") return DONE_WORDS.answeredBy[value];
+    if (!isInboxAnsweredBy(value)) return undefined;
+    const id = value.slice(value.indexOf(":") + 1);
+    const name = answerSourceNames.get(value);
+    const shortId = id.slice(-8);
+    return value.startsWith("session:")
+      ? `${agentText.sessionText(id, name)} · session ${shortId}`
+      : name === undefined
+        ? `Token ${shortId}`
+        : `${name} · token ${shortId}`;
+  };
   // A list that can hold a thread waits for its read before selecting a row or saying it is empty.
   const threadRowsPending = !threads.ready && canListThreadRows(filters, selection, viewer ?? "");
   /** Every row this list could hold before its five fields narrow it: what the bar counts. */
@@ -3909,7 +3940,7 @@ function InboxBody({
     changeView({ ...filter, assignees }, { assignees });
   /** Done's **Answered by**, in the vocabulary's own order, and absent once nothing is chosen. */
   const chooseAnsweredBy = (next: readonly string[]) => {
-    const chosen = INBOX_ANSWERED_BY.filter((word) => next.includes(word));
+    const chosen = answerByOptions.filter((word) => next.includes(word));
     changeFilter({ ...filter, answeredBy: chosen.length === 0 ? undefined : chosen });
   };
 
@@ -3938,7 +3969,9 @@ function InboxBody({
     for (const row of done ? candidates : []) {
       if (row.kind !== "answered" || !matchesOtherFields(row, "answered-by")) continue;
       const by = answeredByOf(row.answered);
-      if (by !== undefined) answeredByCounts.set(by, (answeredByCounts.get(by) ?? 0) + 1);
+      for (const source of by === undefined ? [] : [by, ...answerSources(row.answered)]) {
+        answeredByCounts.set(source, (answeredByCounts.get(source) ?? 0) + 1);
+      }
     }
     // A login equal to either reserved word would be a row that means the filter rather than
     // the person, so neither is offered among the people.
@@ -4034,9 +4067,6 @@ function InboxBody({
         >
           {assigneeTriggerText(selection, viewer)}
         </MultiSelect>
-        {/* Done's **Answered by** (R2): the answered asks an agent answered through an
-            approve-scoped token of the reader's, and the rest. Either choice keeps answered asks
-            alone; a dismissed thread has no answer anyone made. */}
         {done ? (
           <MultiSelect
             {...filterPanel("answered-by")}
@@ -4049,10 +4079,8 @@ function InboxBody({
             optionDetailLabel={(value) =>
               answersCounted ? `${answeredByCounts.get(value) ?? 0} rows` : undefined
             }
-            optionLabel={(value) =>
-              value === "agent" ? DONE_WORDS.answeredBy.agent : DONE_WORDS.answeredBy.you
-            }
-            options={[...INBOX_ANSWERED_BY]}
+            optionLabel={answerSourceLabel}
+            options={answerByOptions}
             searchLabel="Search choices"
             selected={answeredByChosen}
             triggerAriaLabel={`Filter by ${DONE_WORDS.answeredBy.label.toLowerCase()}`}
@@ -4079,7 +4107,11 @@ function InboxBody({
   for (const value of answeredByChosen) {
     tokens.push({
       key: `answered-by:${value}`,
-      label: `${DONE_WORDS.answeredBy.label}: ${DONE_WORDS.answeredBy.chip[value]}`,
+      label: `${DONE_WORDS.answeredBy.label}: ${
+        value === "agent" || value === "you"
+          ? DONE_WORDS.answeredBy.chip[value]
+          : answerSourceLabel(value)
+      }`,
       remove: () => chooseAnsweredBy(answeredByChosen.filter((current) => current !== value)),
     });
   }
