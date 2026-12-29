@@ -36,7 +36,6 @@ type landing struct {
 	s         Staging
 	merged    map[string]bool
 	restReady bool
-	restsOnCI map[int]bool
 }
 
 func (b *Bot) landStaging(ctx context.Context, s Staging) (bool, error) {
@@ -49,7 +48,7 @@ func (b *Bot) landStaging(ctx context.Context, s Staging) (bool, error) {
 		if err != nil || !found || current.ID != s.ID {
 			return err
 		}
-		return (&landing{b: b, store: store, reads: reads, writes: writes, s: current, restsOnCI: map[int]bool{}}).step(ctx)
+		return (&landing{b: b, store: store, reads: reads, writes: writes, s: current}).step(ctx)
 	})
 	return false, err
 }
@@ -301,21 +300,22 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 	if err != nil || input != seen.evaluation.InputFingerprint {
 		return false, "", err
 	}
-	members := rest
-	if l.restReady {
-		members = slices.DeleteFunc(slices.Clone(unit), func(m Member) bool { return !l.restsOnCI[m.Number] })
+	// Before its first merge the landing reads every member it has left; before each later merge it
+	// reads that unit's members again ("Readiness facts" and R16: readiness is read again just before
+	// each merge), so a fact that stopped passing after an earlier merge stops this one.
+	membersToCheck := unit
+	if !l.restReady {
+		membersToCheck = rest
 	}
 	wait := false
-	for _, m := range members {
-		restsOnCI, err := l.b.landingMemberReady(ctx, l.s, seen, m)
-		if err != nil {
+	for _, m := range membersToCheck {
+		if _, err := l.b.landingMemberReady(ctx, l.s, seen, m); err != nil {
 			if errors.Is(err, errPeerReadPending) {
 				wait = true
 				continue
 			}
 			return false, "", l.failFor(ctx, m, err.Error())
 		}
-		l.restsOnCI[m.Number] = restsOnCI
 	}
 	if wait {
 		return false, "", nil
