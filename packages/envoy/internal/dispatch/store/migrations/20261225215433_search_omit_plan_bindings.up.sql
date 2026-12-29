@@ -120,4 +120,5 @@ with rebuilt as (
 delete from public.search_text_versions_spec compact using rebuilt
  where compact.id = rebuilt.id and compact.event_seq = rebuilt.event_seq;
 
+-- squawk-ignore ban-drop-view
 drop view pg_temp.plan_binding_version_text;

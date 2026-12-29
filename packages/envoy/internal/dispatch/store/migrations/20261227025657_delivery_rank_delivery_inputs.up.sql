@@ -6,6 +6,7 @@ set local lock_timeout = '500ms';
 create function issue_planned_blocker_delivery_enabled() returns boolean
   language sql immutable parallel safe as $$ select false $$;
 
+-- squawk-ignore renaming-object
 alter function issue_unmet_blockers(jsonb) rename to issue_unmet_planned_blockers;
 
 create function issue_unmet_blockers(blocker_facts jsonb)
