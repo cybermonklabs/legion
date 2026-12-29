@@ -79,6 +79,9 @@ itself, `….stream.*.merge_conflict` and
 `….readiness`. While its NATS grant refuses those filters, Dispatch's intake uses the one filter
 `notifications.github.>`; it then receives the `body` copies too and acknowledges each without
 decoding it, so a copy changes no merge window.
+A Legion daemon with `scoped_nats_intake: true` always uses that one filter. It then receives the
+`ci`, `readiness` and `body` copies and the events of every repository, and acknowledges what the
+topics of its own repositories do not name without handling it.
 
 With `ENVOY_GITHUB_BODIES=on`, pull request, review and push envelopes carry `github_event` and
 `github_body`. The body keeps the fields Dispatch decodes and uses to check the delivery's identity.
