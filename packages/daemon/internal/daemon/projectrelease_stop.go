@@ -174,7 +174,7 @@ func (w *workflowRuntime) resumeProjectTaskReleases(ctx context.Context, client 
 			continue
 		}
 		receipt, owned, err := closeOwnedTaskGrant(ctx, client, snapshot.Issue, slot, slot.ReleaseID)
-		if taskCustodyRefusal(err) || err == nil && !owned {
+		if err == nil && !owned {
 			w.releaseStopped.leaveClosed(slot.ReleaseID)
 			continue
 		}
