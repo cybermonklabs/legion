@@ -550,7 +550,7 @@ export function ThreadCard({
     !expanded &&
     !decidedWithNoSend &&
     (heldReply?.status === "refused" || unsentReply) ? (
-      <div className={`mt-2 flex flex-wrap items-center gap-3 ${pressClearance}`}>
+      <div className="mt-2 flex flex-wrap items-center gap-3">
         <p className={`text-sm ${textMutedOnSurfaceMuted}`} role="status">
           <KeptReply actor={root.author} press={reopenControl ?? "Reply"} />
         </p>

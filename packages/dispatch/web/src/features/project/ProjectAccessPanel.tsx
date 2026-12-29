@@ -21,7 +21,6 @@ import {
   borderDefault,
   card,
   dangerText,
-  pressClearance,
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
@@ -349,7 +348,7 @@ export function ProjectAccessPanel({
           <ul className={`rounded-lg border ${card} ${borderDefault}`}>
             {people.map((email) => (
               <li
-                className={`flex flex-wrap items-center justify-between gap-2 border-b p-3 last:border-0 ${pressClearance} ${borderDefault}`}
+                className={`flex flex-wrap items-center justify-between gap-2 border-b p-3 last:border-0 ${borderDefault}`}
                 key={email}
               >
                 <div className={wrap}>

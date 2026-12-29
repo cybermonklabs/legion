@@ -45,6 +45,7 @@ import { textMutedOnCanvas } from "../../theme/classes";
 import {
   dangerText,
   pressClearance,
+  pressClearanceAbove,
   pressClearanceStack,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
@@ -786,7 +787,7 @@ export function IssuesTable({
                 {...HAND_OFF_CONTAINER}
               >
                 <p>{interruptedDescription}</p>
-                <div className="flex gap-2">
+                <div className={`flex gap-2 ${pressClearanceAbove}`}>
                   <Button onClick={finish}>Finish</Button>
                   <Button onClick={dismiss}>Dismiss</Button>
                 </div>
