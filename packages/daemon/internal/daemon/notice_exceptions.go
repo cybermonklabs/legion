@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -185,8 +184,7 @@ func (r *outbox) noticeUnread(ctx context.Context, row record.OutboxRow, payload
 			if err != nil {
 				return err
 			}
-			source := cmp.Or(payload.ResendOf, row.ID)
-			if err := r.records.ReleaseNoticeClaims(ctx, tx, row.Issue, source, *payload.CatchUp.Kept); err != nil || !first {
+			if _, err := r.records.ReleaseKeptClaims(ctx, tx, row.ID); err != nil || !first {
 				return err
 			}
 			forgotten, err := r.forgottenFor(ctx, tx, row.Issue, key, *payload.CatchUp)
