@@ -30,7 +30,12 @@ func TestBrokerCredentialMintGuardTimesOutBeforeStoring(t *testing.T) {
 	if _, err := lock.Exec(ctx, `select 1 from people where email = $1 for update`, brokerTestPerson); err != nil {
 		t.Fatal(err)
 	}
-	request := s.withResolvedCaller(rig.caller.presenting(t, http.MethodPost, "/api/v1/me/agent-tokens", rig.person, nil).WithContext(ctx))
+	request := rig.caller.presenting(t, http.MethodPost, "/api/v1/me/agent-tokens", rig.person, nil).WithContext(ctx)
+	caller, human, err := s.optionalActor(request)
+	if err != nil {
+		t.Fatalf("resolve the test broker token as %s while its people row is locked: %v", brokerTestPerson, err)
+	}
+	request = admitCaller(request, resolvedCaller{actor: caller, human: human})
 	authResult := httptest.NewRecorder()
 	actor, ok := s.actingPerson(authResult, request)
 	if !ok || actor.ID != brokerTestPerson {
