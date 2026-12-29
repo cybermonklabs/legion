@@ -11,6 +11,16 @@ var ErrUnknownBlockType = errors.New("unknown typed block")
 var ErrBlockNotRetypable = errors.New("block cannot be retyped")
 
 func RetypeBlock(doc *Node, blockID, typeName string, attributes map[string]any) (*Node, error) {
+	return retypeBlock(doc, blockID, typeName, attributes, func(out *Node) error { return validateTransformed(out, doc) })
+}
+
+// RetypeBlock is RetypeBlock over d's validated tree: it validates only the top-level blocks the
+// retype changed, and takes the elements of d's unread blocks from d's layout.
+func (d ValidDocument) RetypeBlock(blockID, typeName string, attributes map[string]any) (*Node, error) {
+	return retypeBlock(d.doc, blockID, typeName, attributes, d.validateChangedTransform)
+}
+
+func retypeBlock(doc *Node, blockID, typeName string, attributes map[string]any, validate func(out *Node) error) (*Node, error) {
 	if doc == nil || doc.Type != "doc" {
 		return nil, fmt.Errorf("%w: RetypeBlock wants a doc", ErrSchema)
 	}
@@ -48,7 +58,7 @@ func RetypeBlock(doc *Node, blockID, typeName string, attributes map[string]any)
 	retyped := &Node{Type: typeName, Attrs: Attrs{BlockID: Some(blockID), Block: attrs}, Children: children}
 	out, parent := pathCopy(doc, targetPath[:len(targetPath)-1])
 	parent.Children[targetPath[len(targetPath)-1]] = retyped
-	if err := validateTransformed(out, doc); err != nil {
+	if err := validate(out); err != nil {
 		return nil, err
 	}
 	return out, nil
