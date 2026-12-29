@@ -76,8 +76,8 @@ func TestTheKeptForgottenMigrationAndItsWayBackDropTheCompletenessMarksAlone(t *
 			t.Fatalf("the kept approvals %s are %q, want %q", when, got, want)
 		}
 	}
-	execAll(t, st, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
-		values ('LEGION-2', 'LEGION-2', 'LEGION', 'A root in its third run', 'planning', 3, 'in_progress', 'B', 1)`,
+	execAll(t, st, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, tree_generation)
+		values ('LEGION-2', 'LEGION-2', 'LEGION', 'A root in its third run', 'planning', 3, 'in_progress', 'B', 1, 0)`,
 		`insert into readmitted_approvals (issue, step, approved_version, latest_version) values ('LEGION-1', 'decisions', 1, 2), ('LEGION-2', 'criteria', 3, 4)`,
 		`insert into processed_events (source, event_id) values ('kept-approval-owed', 'LEGION-1 spec 5'), ('kept-approval-owed', 'LEGION-1 criteria 4'),
 			('kept-approval-owed', 'LEGION-2 criteria 3'), ('kept-approval-owed', 'LEGION-2 spec 2'), ('kept-approval-owed', 'LEGION-2 spec x')`)
