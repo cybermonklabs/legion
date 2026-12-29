@@ -58,18 +58,19 @@ func noLiveSession(sessions *session.SessionRegistry, sessionID string, entry se
 	return refusal
 }
 
-// stoppedRecord is the known-session record of a session that has no entry: this listener's copy of
-// it, or where the copy holds none, what the bucket's leader answers. An error says that the record
-// could not be read, so its caller may not answer the session as unknown. A store that is not open
-// holds no records, and neither does an id no key can carry.
-func stoppedRecord(ctx context.Context, clk clock.Timeouts, known *session.KnownSessions, sessionID string) (session.KnownSession, bool, error) {
-	if record, recorded := known.Get(sessionID); recorded {
-		return record, true, nil
+// leaderRecord is what the leader of the known-session bucket answers for a session that has no entry
+// and no record in this listener's copy. An error says that the record could not be read, so its
+// caller may not answer the session as unknown. A store that is not open holds no records, and
+// neither does an id no key can carry. A record that does not decode is none, as in the copy.
+func (d *listenerDeps) leaderRecord(ctx context.Context, hold *privateHold, sessionID string) (session.KnownSession, bool, error) {
+	read := d.known.Read
+	if hold.mayHide() {
+		read = d.known.ReadWithIndex
 	}
-	readCtx, cancel := clock.WithShownTimeout(clk, ctx, sendRequestBound(sendSessionReadTimeout))
+	readCtx, cancel := clock.WithShownTimeout(d.clk(), ctx, sendRequestBound(sendSessionReadTimeout))
 	defer cancel()
-	record, recorded, err := known.Read(readCtx, sessionID)
-	if errors.Is(err, session.ErrKnownSessionsUnavailable) || errors.Is(err, bus.ErrRefused) {
+	record, recorded, err := read(readCtx, sessionID)
+	if errors.Is(err, session.ErrKnownSessionsUnavailable) || errors.Is(err, bus.ErrRefused) || errors.Is(err, session.ErrMalformedKnownSession) {
 		return session.KnownSession{}, false, nil
 	}
 	return record, recorded, err
@@ -695,7 +696,10 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			item.HolderEpoch = envelopeHolderEpoch(holderEpoch)
 		}
 		// A send with a keep time goes on to resolveMarkedKeepSend, which reads the leaders itself.
-		readTarget := d.sessions.RefreshConfirmed
+		hold := d.privateProjects.holdOf(r)
+		readTarget := func(ctx context.Context, id string) (session.SessionEntry, error) {
+			return d.sessions.RefreshConfirmed(ctx, id, hold.shownEntry())
+		}
 		if keep.For > 0 {
 			readTarget = d.sessions.Refresh
 		}
@@ -707,10 +711,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			record.refuseWith(w, http.StatusNotFound, outcomeNoLiveSession, unknownSession(targetSession))
 			return
 		}
-		hold := d.privateProjects.holdOf(r)
-		sought, err := d.sought(hold, recipientSession, found, foundState, err, func(id string) (session.KnownSession, bool, error) {
-			return stoppedRecord(ctx, d.clk(), d.known, id)
-		})
+		sought, err := d.soughtConfirmed(ctx, hold, recipientSession, found, foundState, err)
 		if err != nil && !errors.Is(err, nats.ErrKeyNotFound) {
 			record.refuseBusUnavailable(w, err)
 			return
@@ -1479,7 +1480,10 @@ func sessionsHandler(clk clock.Timeouts, registry *store.Registry, sessions *ses
 const sessionRegistrationView = "registration"
 
 func writeSessionRegistration(ctx context.Context, w http.ResponseWriter, r *http.Request, d *listenerDeps, sessionID string) {
-	found, err := bucketSessionEntry(ctx, d.clk(), d.sessions, sessionID, sendRequestBound(roleHolderReadTimeout))
+	hold := d.privateProjects.holdOf(r)
+	readCtx, cancel := clock.WithShownTimeout(d.clk(), ctx, sendRequestBound(roleHolderReadTimeout))
+	defer cancel()
+	found, err := d.sessions.RefreshFromLeaderFor(readCtx, sessionID, hold.shownEntry())
 	hidden, hideErr := edgeScopeOf(r, nil).hidesConfirmed(ctx, d.sessions, sessionID, found, err)
 	switch {
 	case errors.Is(err, bus.ErrRefused):
@@ -1492,7 +1496,6 @@ func writeSessionRegistration(ctx context.Context, w http.ResponseWriter, r *htt
 		writeJSON(w, http.StatusNotFound, unknownSession(sessionID))
 		return
 	}
-	hold := d.privateProjects.holdOf(r)
 	sought, err := d.sought(hold, sessionID, found, session.Gone, err, d.copiedRecord)
 	entry := sought.entry
 	_, needsList := sought.withAgent(legionEntryRead{}, hold)

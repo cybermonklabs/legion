@@ -195,7 +195,9 @@ func TestExpectEmptyWritesUseTheGuard(t *testing.T) {
 		for i, read := range []struct {
 			name string
 			call func(context.Context, string) (SessionEntry, error)
-		}{{"RefreshFromLeader", reg.RefreshFromLeader}, {"RefreshConfirmed", reg.RefreshConfirmed}} {
+		}{{"RefreshFromLeader", reg.RefreshFromLeader}, {"RefreshConfirmed", func(ctx context.Context, sessionID string) (SessionEntry, error) {
+			return reg.RefreshConfirmed(ctx, sessionID, nil)
+		}}} {
 			entry, err := read.call(testwait.Context(t), sessionID)
 			if errors.Is(err, natsgo.ErrKeyNotFound) || !errors.Is(err, bus.ErrUnreadableSubject) {
 				t.Fatalf("%s of a subject the leader lists and cannot read answered %+v, %v; want ErrUnreadableSubject, never a missing session", read.name, entry, err)

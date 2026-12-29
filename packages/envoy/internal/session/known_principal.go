@@ -19,13 +19,30 @@ import (
 
 var ErrKnownSessionsUnavailable = errors.New("session: the known-session store does not answer: its bucket is not open")
 
+// ErrMalformedKnownSession is a read of a known-session record that this build cannot decode. The
+// watched copy holds none for such a session.
+var ErrMalformedKnownSession = errors.New("malformed known-session record")
+
 func (s *KnownSessions) Read(ctx context.Context, sessionID string) (KnownSession, bool, error) {
+	return s.read(ctx, sessionID, false)
+}
+
+// ReadWithIndex is Read for a caller who may not learn that a session has a record: the leader gets
+// the same two requests whether it holds one or not.
+func (s *KnownSessions) ReadWithIndex(ctx context.Context, sessionID string) (KnownSession, bool, error) {
+	return s.read(ctx, sessionID, true)
+}
+
+func (s *KnownSessions) read(ctx context.Context, sessionID string, index bool) (KnownSession, bool, error) {
 	watcher := s.watch()
 	if watcher == nil {
 		return KnownSession{}, false, ErrKnownSessionsUnavailable
 	}
 	kv, _ := watcher.Handle()
 	entry, err := s.readConfirmed(ctx, kv, sessionID)
+	if err == nil && index && entry.Kind != bus.LeaderAbsent {
+		err = readIndex(ctx, s.subjectGuard(kv), kv, sessionID)
+	}
 	if err != nil {
 		if knownBucketGone(ctx, kv) {
 			return KnownSession{}, false, ErrKnownSessionsUnavailable
@@ -37,7 +54,7 @@ func (s *KnownSessions) Read(ctx context.Context, sessionID string) (KnownSessio
 	}
 	var record KnownSession
 	if err := json.Unmarshal(entry.Value, &record); err != nil {
-		return KnownSession{}, false, fmt.Errorf("session: decode the known-session record of %s: %w", sessionID, err)
+		return KnownSession{}, false, fmt.Errorf("session: decode the known-session record of %s: %w: %w", sessionID, ErrMalformedKnownSession, err)
 	}
 	if record.LastSeen < s.cutoff() {
 		return KnownSession{}, false, nil

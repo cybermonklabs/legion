@@ -737,6 +737,26 @@ func (d *listenerDeps) sought(hold *privateHold, sessionID string, entry session
 	return soughtSession{entry: entry, state: state, known: known, recorded: recorded, unread: unread}, err
 }
 
+// soughtConfirmed is sought for a caller that acts on an absence: where this listener's copy holds no
+// record, the bucket's leader is asked for one. It is asked the same of a session the private rule
+// hides, so that the reads do not tell a hidden session from a missing one.
+func (d *listenerDeps) soughtConfirmed(ctx context.Context, hold *privateHold, sessionID string, entry session.SessionEntry, state session.State, err error) (soughtSession, error) {
+	sought, soughtErr := d.sought(hold, sessionID, entry, state, err, d.copiedRecord)
+	if !errors.Is(soughtErr, nats.ErrKeyNotFound) || sought.recorded {
+		return sought, soughtErr
+	}
+	record, recorded, unread := d.leaderRecord(ctx, hold, sessionID)
+	if sought.unseen != nil {
+		if unread != nil {
+			return soughtSession{}, unread
+		}
+		return sought, soughtErr
+	}
+	return d.sought(hold, sessionID, entry, state, err, func(string) (session.KnownSession, bool, error) {
+		return record, recorded, unread
+	})
+}
+
 func (d *listenerDeps) copiedRecord(sessionID string) (session.KnownSession, bool, error) {
 	record, recorded := d.known.Get(sessionID)
 	return record, recorded, nil
@@ -748,6 +768,15 @@ func (h *privateHold) mayHide() bool {
 	}
 	unnamed, err := h.unnamed()
 	return err != nil || len(unnamed) > 0
+}
+
+// shownEntry says of an entry whether the rule shows its session to the caller. It is nil where the
+// rule hides no session from him.
+func (h *privateHold) shownEntry() func(session.SessionEntry) bool {
+	if !h.mayHide() {
+		return nil
+	}
+	return func(entry session.SessionEntry) bool { return h.unseen(entryScope(entry)) == nil }
 }
 
 func (h *privateHold) hidesScope(scopes ...sessionScope) (bool, error) {

@@ -983,6 +983,13 @@ func confirmAbsent(ctx context.Context, api bus.JetStreamAPI, kv bus.KeyValue, k
 	return nil
 }
 
+// readIndex makes, of a key that holds a record, the request that confirmAbsent makes of one that
+// holds none.
+func readIndex(ctx context.Context, api bus.JetStreamAPI, kv bus.KeyValue, key string) error {
+	_, err := bus.ListSubjects(ctx, api, "KV_"+kv.Bucket(), "$KV."+kv.Bucket()+"."+key)
+	return err
+}
+
 func (r *SessionRegistry) writeEntryAt(ctx context.Context, kv bus.KeyValue, epoch uint64, sessionID string, entry SessionEntry, priorUpdatedAt, priorWrittenAt int64, revision uint64, sent bus.Sent) (written uint64, lost bool, err error) {
 	entry.WrittenAt = priorWrittenAt
 	if entry.UpdatedAt != priorUpdatedAt {
@@ -1478,28 +1485,43 @@ func (r *SessionRegistry) Refresh(ctx context.Context, sessionID string) (Sessio
 
 // RefreshConfirmed is Refresh for a caller that acts on an absence. Any server of the stream answers
 // Refresh's direct get, so where it finds no entry the session is missing (nats.ErrKeyNotFound) only
-// if the stream's leader holds none.
-func (r *SessionRegistry) RefreshConfirmed(ctx context.Context, sessionID string) (SessionEntry, error) {
+// if the stream's leader holds none. An entry that shown refuses is read as RefreshFromLeaderFor reads
+// it; a nil shown refuses none.
+func (r *SessionRegistry) RefreshConfirmed(ctx context.Context, sessionID string, shown func(SessionEntry) bool) (SessionEntry, error) {
 	entry, err := r.Refresh(ctx, sessionID)
-	if errors.Is(err, nats.ErrKeyNotFound) {
-		return r.RefreshFromLeader(ctx, sessionID)
+	if errors.Is(err, nats.ErrKeyNotFound) || err == nil && shown != nil && !shown(entry) {
+		return r.RefreshFromLeaderFor(ctx, sessionID, shown)
 	}
 	return entry, err
 }
 
 func (r *SessionRegistry) RefreshFromLeader(ctx context.Context, sessionID string) (SessionEntry, error) {
+	return r.RefreshFromLeaderFor(ctx, sessionID, nil)
+}
+
+// RefreshFromLeaderFor is RefreshFromLeader for a caller who may not see every session: shown says
+// which entries he may see. The leader gets the same two requests for a session he may not see and
+// for one with no entry, so that they do not tell him which it is.
+func (r *SessionRegistry) RefreshFromLeaderFor(ctx context.Context, sessionID string, shown func(SessionEntry) bool) (SessionEntry, error) {
 	kv, epoch := r.watcher.Handle()
-	got, answered, err := bus.BoundedOn(ctx, kv, func() (nats.KeyValueEntry, error) { return r.getFromLeader(ctx, kv, sessionID) })
+	got, answered, err := bus.BoundedOn(ctx, kv, func() (nats.KeyValueEntry, error) { return r.getFromLeader(ctx, kv, sessionID, shown != nil) })
 	if !answered {
 		return SessionEntry{}, fmt.Errorf("read session %s from the bucket: %w", sessionID, err)
 	}
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return SessionEntry{}, fmt.Errorf("read session %s from the bucket: %w", sessionID, err)
 	}
-	return r.applyRead(sessionID, epoch, got, err)
+	entry, err := r.applyRead(sessionID, epoch, got, err)
+	if got == nil || shown == nil || err == nil && shown(entry) {
+		return entry, err
+	}
+	if indexErr := readIndex(ctx, r.subjectGuard(kv), kv, sessionID); indexErr != nil {
+		return SessionEntry{}, fmt.Errorf("read session %s from the bucket: %w", sessionID, indexErr)
+	}
+	return entry, err
 }
 
-func (r *SessionRegistry) getFromLeader(ctx context.Context, kv bus.KeyValue, sessionID string) (nats.KeyValueEntry, error) {
+func (r *SessionRegistry) getFromLeader(ctx context.Context, kv bus.KeyValue, sessionID string, indexMarker bool) (nats.KeyValueEntry, error) {
 	newest, err := kv.NewestFromLeader(ctx, sessionID)
 	switch {
 	case errors.Is(err, nats.ErrKeyNotFound):
@@ -1510,6 +1532,11 @@ func (r *SessionRegistry) getFromLeader(ctx context.Context, kv bus.KeyValue, se
 	case err != nil:
 		return nil, err
 	case newest.Operation() != nats.KeyValuePut:
+		if indexMarker {
+			if indexErr := readIndex(ctx, r.subjectGuard(kv), kv, sessionID); indexErr != nil {
+				return nil, fmt.Errorf("read session %s from the bucket: %w", sessionID, indexErr)
+			}
+		}
 		return nil, nats.ErrKeyNotFound
 	}
 	return newest, nil
