@@ -270,3 +270,52 @@ test("Escape with a hand-drawn dialog open inside a package dialog closes only t
   expect(view.getByRole("dialog", { name: "Rename" })).toBeTruthy();
   view.unmount();
 });
+
+function bodyButton(name: string, notices: boolean) {
+  const holder = document.createElement("div");
+  if (notices) {
+    holder.dataset.appNotices = "";
+    holder.setAttribute("aria-live", "off");
+  }
+  const button = document.createElement("button");
+  button.type = "button";
+  button.textContent = name;
+  let presses = 0;
+  button.addEventListener("click", () => {
+    presses += 1;
+  });
+  holder.append(button);
+  document.body.append(holder);
+  return { button, holder, presses: () => presses };
+}
+
+test("a press outside a package dialog closes it only on its backdrop, so the app's notices stay pressable", async () => {
+  const retry = bodyButton("Retry", true);
+  const elsewhere = bodyButton("Elsewhere", false);
+  let closes = 0;
+  const view = render(
+    <KeymapProvider>
+      <Page onClose={() => (closes += 1)} />
+    </KeymapProvider>
+  );
+  try {
+    const user = await openRename(view);
+    await user.click(retry.button);
+    await user.click(elsewhere.button);
+    await act(afterFrameAndTasks);
+    expect([retry.presses(), elsewhere.presses(), closes]).toEqual([1, 1, 0]);
+    expect(view.getByRole("dialog", { name: "Rename" })).toBeTruthy();
+    const backdrop = [...document.querySelectorAll<HTMLElement>("body *")].find((element) =>
+      element.classList.contains("bg-text/25")
+    );
+    expect(backdrop, "the dialog drew no backdrop").toBeDefined();
+    await user.click(backdrop as HTMLElement);
+    await act(afterFrameAndTasks);
+    expect(closes).toBe(1);
+    expect(view.queryByRole("dialog")).toBeNull();
+  } finally {
+    view.unmount();
+    retry.holder.remove();
+    elsewhere.holder.remove();
+  }
+});
