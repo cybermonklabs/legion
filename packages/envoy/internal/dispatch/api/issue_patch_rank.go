@@ -29,10 +29,6 @@ type closeLockRetry struct {
 }
 
 func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWriteResult, error) {
-	return s.writeIssueReadAgain(ctx, call, nil)
-}
-
-func (s *server) writeIssueReadAgain(ctx context.Context, call issueWriteCall, readAgain func(context.Context) (*closeCheckRead, error)) (issueWriteResult, error) {
 	ctx = withCloseRequest(ctx)
 	retry := &closeLockRetry{}
 	if call.close != nil {
@@ -54,11 +50,6 @@ func (s *server) writeIssueReadAgain(ctx context.Context, call issueWriteCall, r
 					return closeCheckInputsChanged(call.key)
 				}
 				var err error
-				if read == nil && readAgain != nil {
-					if read, err = readAgain(ctx); err != nil {
-						return err
-					}
-				}
 				call.closeRead = read
 				written, err = s.writeIssueWithRank(ctx, call)
 				if !errors.Is(err, errCloseLocksContended) {
