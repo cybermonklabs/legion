@@ -52,6 +52,8 @@ func TestAReviewChangesTheWordsOfAPostButNotWhereItGoes(t *testing.T) {
 	t.Parallel()
 	send := Row{Tool: "dispatch_send_to_agent", Class: "send", Arguments: json.RawMessage(`{"issue":"DSP-2","session":"s1","delivery":"aside","body":"Hi."}`)}
 	comment := Row{Tool: "dispatch_comment", Class: "text", Arguments: json.RawMessage(`{"issue":"DSP-2","body":"Hi."}`)}
+	broadcast := Row{Tool: "dispatch_send_to_agent", Class: "send",
+		Arguments: json.RawMessage(`{"sessions":["s1","s2"],"delivery":"aside","body":"Hi."}`)}
 	for name, tc := range map[string]struct {
 		row     Row
 		values  map[string]json.RawMessage
@@ -62,6 +64,9 @@ func TestAReviewChangesTheWordsOfAPostButNotWhereItGoes(t *testing.T) {
 		"a comment on another issue":   {comment, map[string]json.RawMessage{"issue": json.RawMessage(`"DSP-3"`)}, `"issue" cannot be changed in a review`},
 		"a comment that reads $20":     {comment, map[string]json.RawMessage{"body": json.RawMessage(`"$20"`)}, ""},
 		"a message that reads $0":      {send, map[string]json.RawMessage{"body": json.RawMessage(`"$0"`)}, ""},
+		"a broadcast to other agents": {broadcast, map[string]json.RawMessage{"sessions": json.RawMessage(`["s3"]`)},
+			`"sessions" cannot be changed in a review`},
+		"a broadcast that reads $0": {broadcast, map[string]json.RawMessage{"body": json.RawMessage(`"$0"`)}, ""},
 	} {
 		edited, err := editRow(tc.row, tc.values, nil)
 		switch {

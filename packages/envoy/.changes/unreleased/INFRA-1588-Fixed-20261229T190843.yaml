@@ -1,0 +1,5 @@
+kind: Fixed
+body: "A review of a command bar plan cannot change the agents that a broadcast row sends to."
+time: 2026-12-29T19:08:43Z
+custom:
+  Issue: INFRA-1588
