@@ -73,7 +73,14 @@ func earlyFamilyName(label string) string {
 	case "HeldAPI(Measure())", "HeldAPI(JSRead())", "HeldAPI(StepDown())", "WithFlowControlDeny(HoldProbe())", "WithRoleLeaseKeyDeny(HoldProbe())":
 		return strings.Replace(label, "())", ")", 1)
 	}
-	name, _, _ := strings.Cut(label, "(")
+	name, arguments, _ := strings.Cut(label, "(")
+	switch name {
+	case "WithinProjects":
+		return "WithinProjects(Daemon)"
+	case "DaemonGenerationGrant":
+		connection := arguments[strings.LastIndex(arguments, " ")+1:]
+		return name + "(" + strings.TrimSuffix(connection, "/"+tableGeneration+")") + ")"
+	}
 	return name
 }
 
@@ -133,7 +140,7 @@ func TestEarlyFamilyGrants(t *testing.T) {
 	require.Equal(t, pinned.PublishDeny, earlyFamilyBuilder(t, "Edge").PublishDeny)
 	require.Equal(t, []string{"notifications.envoy.resume.>"}, natsgrant.Dispatch(machine).PublishDeny, "a pin rule compares the builder's own list")
 
-	grants, err := natsgrant.Grants("ses_a", []string{machine}, []string{"PRIV"})
+	grants, err := natsgrant.Grants("ses_a", []string{machine}, []string{"FIXTURE"}, tableDaemonAccount, tableGeneration)
 	require.NoError(t, err)
 	for label, grant := range grants {
 		name := earlyFamilyName(label)
@@ -186,11 +193,20 @@ func TestEarlyFamilyExports(t *testing.T) {
 		names = append(names, builder.Name)
 	}
 	require.Equal(t, []string{
-		"CaptureRead", "ClickHouse", "ConsumerAge", "ConsumerDrill", "Daemon", "Dispatch", "Edge",
+		"AuditDrill", "AuditDrillControl", "AuditRead",
+		"CaptureRead", "ClickHouse", "ConsumerAge", "ConsumerDrill", "Daemon",
+		"DaemonGenerationGrant(legion-go-FIXTURE-dispatch)", "DaemonGenerationGrant(legion-go-FIXTURE-github)",
+		"DaemonGenerationGrant(legion-go-FIXTURE-kept)",
+		"DaemonGenerationGrant(legion-go-FIXTURE-private-dispatch)", "DaemonGenerationGrant(legion-go-FIXTURE-private-project)",
+		"DaemonGenerationGrant(legion-go-FIXTURE-private-wake)", "DaemonGenerationGrant(legion-go-FIXTURE-project)",
+		"DaemonGenerationGrant(legion-go-FIXTURE-project-access)", "DaemonGenerationGrant(legion-go-FIXTURE-wake)",
+		"DaemonGenerationGrant(legion-go-FIXTURE-wake-project)", "DaemonGenerationGrant(legion-go-fixture-answers)",
+		"Dispatch", "Edge",
 		"HeldAPI(JSRead)", "HeldAPI(Measure)", "HeldAPI(StepDown)", "HeldDaemon", "HeldSession", "HoldCensus", "HoldProbe", "Host",
 		"IntakeReceiver", "JSRead", "Listener", "ListenerHost", "Measure", "OSSVFind", "OSSVFindConsumers",
 		"Operator(held)", "Operator(prepare)", "Operator(released)", "OperatorHeldIn", "ProofFrontier", "Session", "SessionPattern",
 		"StepDown", "Topology", "WebhookListener", "WebhookListenerHost", "WithFlowControlDeny(HoldProbe)", "WithRoleLeaseKeyDeny(HoldProbe)",
+		"WithinProjects(Daemon)",
 	}, names)
 	for _, row := range earlyFamilyRows() {
 		for _, builder := range builders {
@@ -230,7 +246,7 @@ func TestEarlyFamilyExports(t *testing.T) {
 		require.Equal(t, row.passes, natsgrant.PassesFamily(grant, row.capture), row.name)
 	}
 
-	grants, err := natsgrant.Grants("ses_a", []string{"m"}, []string{"PRIV"})
+	grants, err := natsgrant.Grants("ses_a", []string{"m"}, []string{"PRIV"}, tableDaemonAccount, tableGeneration)
 	require.NoError(t, err)
 	listed := make(map[string]bool)
 	for label := range grants {

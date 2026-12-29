@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/lookpath"
 	"github.com/sjawhar/legion/daemon/internal/podsafety"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
@@ -67,6 +68,86 @@ func newReviewStagePlan(t *testing.T) reviewStagePlan {
 
 var customReviewStageRoles = []string{"security-reviewer", "critic"}
 
+func TestAnAuthenticatedReviewerStartReadsTheRecordedComparison(t *testing.T) {
+	t.Parallel()
+	requireRoleNamespaces(t)
+	plan := newReviewStagePlan(t)
+	root := t.TempDir()
+	ws, err := workspace.Location(root, ghrepo.MustParse("acme/widgets"), "ACME-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(ws.Clone, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	git := fixturegit.CompiledGit(t)
+	run := fixturegit.Isolated(t, t.TempDir())
+	init := fixturegit.InitWorkTree("", "main")
+	run.Run(ws.Clone, append([]string{git}, init[1:]...)...)
+	commit := func(body string) string {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(ws.Clone, "notes.txt"), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		run.Run(ws.Clone, git, "add", "notes.txt")
+		run.Run(ws.Clone, git, "commit", "-qm", body)
+		return run.Run(ws.Clone, git, "rev-parse", "HEAD")
+	}
+	ancestor := commit("root\n")
+	base := commit("target\n")
+	run.Run(ws.Clone, git, "checkout", "--quiet", "--detach", ancestor)
+	middle := commit("middle\n")
+	head := commit("reviewed\n")
+	want := run.Out(ws.Clone, git, "diff", "--full-index", "--no-renames", ancestor, head)
+	if !strings.Contains(want, "\n-root\n+reviewed\n") {
+		t.Fatalf("stock Git did not read the full comparison: %s", want)
+	}
+	run.Run(ws.Clone, git, "worktree", "add", "--quiet", "--detach", ws.Dir, head)
+	if err := os.Remove(filepath.Join(ws.Clone, ".git", "objects", middle[:2], middle[2:])); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := run.Try(ws.Clone, git, "merge-base", base, head); err == nil {
+		t.Fatal("stock Git still traversed the missing intervening commit")
+	}
+	f := newFleetOf(t, Config{StopGrace: 10 * time.Second, MicroVM: true}, "reviewer")
+	reviewer := f.role("reviewer")
+	for n, label := range []string{"agent-authenticated-legacy", "agent-authenticated-recorded"} {
+		env := []string{"PATH=" + filepath.Dir(git) + ":" + plan.Path, "LEGION_WORKSPACE=" + ws.Dir,
+			"LEGION_ISSUE=ACME-1", workspace.ReviewBaseEnv + "=" + base, workspace.ReviewHeadEnv + "=" + head,
+			workspace.GitBaseURLVariable + "=https://127.0.0.1:1", reviewAgentEnv + "=" + label + " " + root}
+		if n == 1 {
+			env = append(env, fmt.Sprintf(`%s={"repository":"acme/widgets","repository_id":47,"pull_request":9,"base":%q,"head":%q,"merge_base":%q,"state":"proved"}`,
+				workspace.ReviewComparisonEnv, base, head, ancestor))
+		}
+		generation := uint64(n + 1)
+		offset := len(f.stderr.String())
+		start := reviewer.start(shimwire.LauncherStart{ID: label, Generation: generation,
+			Argv: append([]string{plan.Self}, reentry(t, "TestReviewAgentHelper")...), Env: env})
+		if !start.OK {
+			t.Fatalf("%s did not start: %+v\n%s", label, start, f.stderr.String())
+		}
+		exit := reviewer.awaitExit(generation)
+		log := f.stderr.String()[offset:]
+		if n == 0 {
+			if exit.Code == 0 || !strings.Contains(log, "incomplete review ancestry") {
+				t.Fatalf("legacy control exited %+v:\n%s", exit, log)
+			}
+		} else if exit.Code != 0 || exit.Signal != "" || strings.Contains(log, "merge-base took") {
+			t.Fatalf("recorded review exited %+v:\n%s", exit, log)
+		}
+	}
+	output := reported(strings.ReplaceAll(f.stderr.String(), "\nreviewer: ", "\n"))
+	for key, want := range map[string]string{
+		"agent-authenticated-recorded pwd": ws.Dir, "agent-authenticated-recorded workspace": ws.Dir,
+		"agent-authenticated-recorded file": strconv.Quote("reviewed\n"), "agent-authenticated-recorded base-file": strconv.Quote("target\n"),
+		"agent-authenticated-recorded comparison-from": ancestor, "agent-authenticated-recorded comparison-patch": strconv.Quote(want),
+	} {
+		if output[key] != want {
+			t.Errorf("%s = %q, want %q\n%s", key, output[key], want, f.stderr.String())
+		}
+	}
+}
+
 func TestAReviewerRoleReadsTheRecordedHeadInTheIssueWorkspace(t *testing.T) {
 	t.Parallel()
 	requireRoleNamespaces(t)
@@ -90,6 +171,12 @@ func TestAReviewerRoleReadsTheRecordedHeadInTheIssueWorkspace(t *testing.T) {
 	report := reported(string(output))
 	for _, want := range []struct{ key, value, why string }{
 		{"stage tmpdir-before", "absent", "nothing made the roles' TMPDIR on the volume before the reviewer, the first role, started"},
+		{"stage divergent status", "0", "the reviewer starts with only the recorded snapshots"},
+		{"agent-divergent file", `"base\nfirst\n"`, "the reviewer reads its head independently of the merge base"},
+		{"agent-divergent base-file", `"divergent base\n"`, "the reviewer reads the actual recorded base tip"},
+		{"stage recorded-comparison status", "0", "the reviewer starts and requests the diff without the intervening commit"},
+		{"agent-recorded-comparison comparison-from", report["stage base"], "the reader uses the recorded comparison basis"},
+		{"agent-recorded-comparison comparison-content", "true", "the diff contains the whole change from that basis"},
 		{"stage reviewer status", "0", "the reviewer starts"},
 		{"agent-reviewer pwd", report["stage workspace"], "the reviewer starts in the issue workspace"},
 		{"agent-reviewer workspace", report["stage workspace"], "the reviewer is told the issue workspace"},
@@ -102,6 +189,11 @@ func TestAReviewerRoleReadsTheRecordedHeadInTheIssueWorkspace(t *testing.T) {
 		{"agent-reviewer2 pwd", report["stage workspace"], "the next reviewer starts in the issue workspace"},
 		{"agent-reviewer2 file", `"base\nfirst\nsecond\n"`, "the next reviewer reads the newer pinned file"},
 		{"agent-reviewer2 reviews", "0", "the next reviewer sees no retired review clone"},
+		{"stage checkout-only status", "0", "a checkout-only task starts at its available head"},
+		{"agent-checkout-only file", `"base\nfirst\n"`, "the task reads the recorded head even with an unavailable compatibility base"},
+		{"stage branch-only status", "0", "a review starts with its exact head and a branch label"},
+		{"agent-branch-only file", `"base\nfirst\n"`, "the review reads the selected head"},
+		{"agent-branch-only base-ref", "main", "the review keeps the recorded base branch label"},
 		{"stage reviewer3 status", "none", "a missing review commit stops the launch"},
 		{"stage review-kept", "present", "the retired review clone stays on the volume, under every role's cover"},
 		{"stage checkout", report["stage first"], "the implementer's checkout does not move"},
@@ -113,24 +205,20 @@ func TestAReviewerRoleReadsTheRecordedHeadInTheIssueWorkspace(t *testing.T) {
 	if pwd, ran := report["agent-reviewer3 pwd"]; ran {
 		t.Errorf("the reviewer's shim ran in %s at a head the shared clone does not hold\n%s", pwd, output)
 	}
+	if base, found := report["agent-branch-only base-file"]; found {
+		t.Errorf("the branch-only review received an exact base snapshot: %s\n%s", base, output)
+	}
 	for _, start := range []struct{ name, head string }{{"first", report["stage first"]}, {"second", report["stage second"]}} {
 		want := "role-init: recorded review commits verified in " + report["stage workspace"] + ": head " + start.head + ", base " + report["stage base"] + "\n"
 		if start.head == "" || !strings.Contains(string(output), want) {
 			t.Errorf("the %s start logged no verified launch commits %q\n%s", start.name, want, output)
 		}
 	}
-	mergeBaseLogs := 0
-	for line := range strings.Lines(string(output)) {
-		if value, ok := strings.CutPrefix(line, "review preparation: merge-base took "); ok {
-			if _, err := time.ParseDuration(strings.TrimSpace(value)); err != nil {
-				t.Errorf("invalid merge-base duration %q: %v", value, err)
-			}
-			mergeBaseLogs++
-		}
+	if strings.Contains(string(output), "merge-base took ") {
+		t.Errorf("reviewer startup walked commit history:\n%s", output)
 	}
-	if mergeBaseLogs < 2 {
-		t.Errorf("the two reviewer starts logged %d merge-base durations, want at least two\n%s", mergeBaseLogs, output)
-	}
+	t.Logf("divergent reviewer status %s, head file %s, base file %s",
+		report["stage divergent status"], report["agent-divergent file"], report["agent-divergent base-file"])
 	if third := report["stage third"]; third == "" || strings.Contains(string(output), ": head "+third+", base ") {
 		t.Errorf("the refused start logged a verified head %q\n%s", third, output)
 	}
@@ -253,7 +341,8 @@ func layOutReviewStage(t *testing.T, plan reviewStagePlan, copies ...string) (*r
 	}
 	s := &reviewStage{
 		self: self, state: state, origin: filepath.Join(plan.Mount, "origin"), review: review, gitPath: gitPath,
-		cover:   RoleCover{RolesDir: rolesDir, Home: home, HomeMounts: homeMounts, FixedRoot: fixedRoot, TempDir: filepath.Join(plan.Mount, "role-tmp")},
+		cover: RoleCover{RolesDir: rolesDir, Home: home, HomeMounts: homeMounts, FixedRoot: fixedRoot, TempDir: filepath.Join(plan.Mount, "role-tmp"),
+			HomeLayers: filepath.Join(plan.Mount, "role-homes", "pod")},
 		located: located, runner: fixturegit.Runner{TB: t, Env: env},
 	}
 	if err := os.MkdirAll(s.origin, 0o755); err != nil {
@@ -336,12 +425,12 @@ func runReviewStage(t *testing.T, plan reviewStagePlan) error {
 		return err
 	}
 	fmt.Printf("stage workspace=%s\nstage base=%s\nstage first=%s\nstage tmpdir-before=%s\n", s.located.Dir, s.base, s.first, presence(s.tmp))
-	generation := func(role, label, workspaceDir, head string) error {
+	generation := func(role, label, workspaceDir, head string, extra ...string) error {
 		process, err := newRoleProcess(RoleInitConfig{
 			RoleCover: s.cover, Role: role, Generation: 1,
 			Argv:   []string{s.self, "-test.run=^TestReviewAgentHelper$"},
 			launch: roleInitHelperLaunch(t, s.self),
-		}, s.roleEnv(workspaceDir, head, reviewAgentEnv+"="+label+" "+workspace.ReviewRoot(s.state)), os.Stdout, os.Stdout)
+		}, s.roleEnv(workspaceDir, head, append(extra, reviewAgentEnv+"="+label+" "+workspace.ReviewRoot(s.state))...), os.Stdout, os.Stdout)
 		if err != nil {
 			return err
 		}
@@ -360,6 +449,71 @@ func runReviewStage(t *testing.T, plan reviewStagePlan) error {
 		fmt.Printf("stage %s-planted=%s\n", strings.TrimPrefix(label, "agent-"), presence(filepath.Join(workspace.ReviewRoot(s.state), "planted-by-"+label)))
 		return nil
 	}
+	if _, err := s.git(s.origin, "checkout", "--quiet", "-b", "divergent", s.base); err != nil {
+		return err
+	}
+	divergent, err := s.commit("divergent base\n", "divergent")
+	if err != nil {
+		return err
+	}
+	if _, err := s.git(s.origin, "checkout", "--quiet", workspace.Bookmark("ACME-1")); err != nil {
+		return err
+	}
+	if _, err := s.git(s.located.Clone, "fetch", "--quiet", "origin", divergent); err != nil {
+		return err
+	}
+	ancestor := s.base
+	object := filepath.Join(s.located.Clone, ".git", "objects", ancestor[:2], ancestor[2:])
+	hidden := filepath.Join(plan.Mount, "absent-ancestor")
+	if err := os.Rename(object, hidden); err != nil {
+		return err
+	}
+	s.base = divergent
+	if err := generation("reviewer", "agent-divergent", s.located.Dir, s.first); err != nil {
+		return err
+	}
+	s.base = ancestor
+	if err := os.Rename(hidden, object); err != nil {
+		return err
+	}
+	if _, err := s.git(s.origin, "checkout", "--quiet", "--detach", s.first); err != nil {
+		return err
+	}
+	tip, err := s.commit("base\nfirst\nfinished\n", "finish the review")
+	if err != nil {
+		return err
+	}
+	if _, err := s.git(s.origin, "checkout", "--quiet", workspace.Bookmark("ACME-1")); err != nil {
+		return err
+	}
+	if _, err := s.git(s.located.Clone, "fetch", "--quiet", "--no-write-fetch-head", "origin", tip); err != nil {
+		return err
+	}
+	intervening := filepath.Join(s.located.Clone, ".git", "objects", s.first[:2], s.first[2:])
+	hiddenMiddle := filepath.Join(plan.Mount, "absent-review-intervening-commit")
+	if err := os.Rename(intervening, hiddenMiddle); err != nil {
+		return err
+	}
+	if _, err := s.git(s.located.Clone, "cat-file", "-e", s.first); err == nil {
+		return fmt.Errorf("the comparison control still holds the intervening commit %s", s.first)
+	}
+	s.base = divergent
+	evidence := fmt.Sprintf(`{"repository":"acme/widgets","repository_id":47,"pull_request":9,"base":%q,"head":%q,"merge_base":%q,"state":"proved"}`, divergent, tip, ancestor)
+	if err := generation("reviewer", "agent-recorded-comparison", s.located.Dir, tip, workspace.ReviewComparisonEnv+"="+evidence); err != nil {
+		return err
+	}
+	if err := os.Rename(hiddenMiddle, intervening); err != nil {
+		return err
+	}
+	s.base = strings.Repeat("f", 40)
+	if err := generation("reviewer", "agent-checkout-only", s.located.Dir, s.first, "LEGION_REVIEW_CHECKOUT_ONLY=1"); err != nil {
+		return err
+	}
+	s.base = ""
+	if err := generation("reviewer", "agent-branch-only", s.located.Dir, s.first, workspace.ReviewBaseRefEnv+"=main"); err != nil {
+		return err
+	}
+	s.base = ancestor
 	if err := generation("reviewer", "agent-reviewer", s.located.Dir, s.first); err != nil {
 		return err
 	}
@@ -424,6 +578,26 @@ func TestReviewAgentHelper(t *testing.T) {
 			t.Fatal(err)
 		}
 		fmt.Printf("%s file=%q\n", label, data)
+	}
+	if base := os.Getenv(workspace.ReviewBaseEnv); base != "" {
+		data, err := workspace.ReadReviewFile(t.Context(), procgroup.NoReaper, os.Getenv(workspace.ReviewGitExecEnv), told, base, "notes.txt")
+		if err != nil {
+			t.Fatal(err)
+		}
+		fmt.Printf("%s base-file=%q\n", label, data)
+	}
+	if ref := os.Getenv(workspace.ReviewBaseRefEnv); ref != "" {
+		fmt.Printf("%s base-ref=%s\n", label, ref)
+	}
+	if os.Getenv(workspace.ReviewComparisonEnv) != "" || label == "agent-authenticated-legacy" {
+		diff, err := workspace.ReadWorkerReviewPullDiff(t.Context(), procgroup.NoReaper, os.Getenv(workspace.ReviewGitExecEnv), told,
+			os.Getenv(workspace.ReviewBaseEnv), os.Getenv(workspace.ReviewHeadEnv), "", os.Environ())
+		if err != nil {
+			t.Fatal(err)
+		}
+		fmt.Printf("%s comparison-from=%s\n", label, diff.From)
+		fmt.Printf("%s comparison-patch=%q\n", label, diff.Patch)
+		fmt.Printf("%s comparison-content=%t\n", label, strings.Contains(string(diff.Patch), "\n base\n+first\n+finished\n"))
 	}
 	entries, err := os.ReadDir(reviews)
 	if err != nil {

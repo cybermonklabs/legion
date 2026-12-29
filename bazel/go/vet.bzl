@@ -1,14 +1,14 @@
 """Go vet as rules_go's nogo, with supplemental vet checks for specific platforms and tags.
 
-MODULE.bazel's go_sdk.nogo makes //bazel/go:nogo, the analyzers of the SDK's cmd/vet (VET_ANALYZERS)
-and packages/envoy's code rules (//packages/envoy/internal/lint:analyzers.bzl), run beside each
-compile of a Go package in the configured modules as a validation action:
+MODULE.bazel's go_sdk.nogo makes //bazel/go:nogo, the analyzers of the SDK's cmd/vet (VET_ANALYZERS),
+run beside each compile of a Go package in the configured modules as a validation action:
 a finding fails that target's build, and Bazel keeps each package's result until its sources, the
-files its build constraints leave out among them, or the facts and export data of its imports
-change, so a change re-vets the packages it changes and those whose imports' export data changed,
-nothing else. Every other Go package is analyzed only for the facts those packages import, as go
-vet does a package's dependencies. A code rule reports only in packages/envoy's own files
-(nogo_config.bzl).
+files its build constraints leave out among them, or the facts file of an import changes. The
+analysis of a package writes its facts, its types and their positions to that file
+(rules_go-nogo-types-in-facts.patch), so a change re-vets the packages it changes and, up to the
+first facts file that stays the same, their importers. A vet needs a package's compile only for the
+Go files that cgo generates. Every other Go package is analyzed only for the facts those packages
+import, as go vet does a package's dependencies.
 
 A vet test reads nogo's findings under each requested platform and tag set.
 Its vet twins keep the test's build inputs without its runfiles, race flag or tags;
@@ -91,6 +91,7 @@ def vet_twin(name, attrs):
 
 _PLATFORMS = "//command_line_option:platforms"
 _TAGS = "@rules_go//go/config:tags"
+_ORIGINAL_TAGS = "@rules_go//go/private/rules:original_tags"
 _RACE = "@rules_go//go/config:race"
 
 _PLATFORM_LABELS = {
@@ -101,17 +102,24 @@ def _variants_impl(settings, attr):
     configurations = {}
     for platform, tag_sets in attr.variants.items():
         for tags in tag_sets:
+            effective_tags = sorted(tags.split(",")) if tags else []
+            original_tags = settings[_ORIGINAL_TAGS]
+            if platform == "host" and effective_tags and not settings[_TAGS] and not original_tags:
+                # Match a tagged Go target from the untagged host configuration.
+                # rules_go restores these tags on edges such as generated sources and runfiles.
+                original_tags = json.encode(settings[_TAGS])
             configurations[platform + ":" + tags] = {
                 _PLATFORMS: settings[_PLATFORMS] if platform == "host" else [_PLATFORM_LABELS[platform]],
                 _RACE: False,
-                _TAGS: sorted(tags.split(",")) if tags else [],
+                _TAGS: effective_tags,
+                _ORIGINAL_TAGS: original_tags,
             }
     return configurations
 
 _variants = transition(
     implementation = _variants_impl,
-    inputs = [_PLATFORMS],
-    outputs = [_PLATFORMS, _RACE, _TAGS],
+    inputs = [_PLATFORMS, _TAGS, _ORIGINAL_TAGS],
+    outputs = [_PLATFORMS, _RACE, _TAGS, _ORIGINAL_TAGS],
 )
 
 _VetInputs = provider(fields = ["findings"])
@@ -313,9 +321,7 @@ def _go_vet_suite_test_impl(ctx):
         template = ctx.file._check,
         output = executable,
         substitutions = {
-            "@@CODE_RULES@@": ctx.executable.code_rules.short_path,
             "@@NOGO@@": ctx.executable.nogo.short_path,
-            "@@NOGO_RACE@@": ctx.executable.nogo_race.short_path,
             "@@SDK_VET@@": vet[0].short_path,
         },
         is_executable = True,
@@ -323,22 +329,20 @@ def _go_vet_suite_test_impl(ctx):
     return [DefaultInfo(
         executable = executable,
         runfiles = ctx.runfiles(
-            files = [vet[0], ctx.executable.code_rules, ctx.executable.nogo, ctx.executable.nogo_race] + ctx.files.data,
+            files = [vet[0], ctx.executable.nogo] + ctx.files.data,
         ),
     )]
 
 go_vet_suite_test = rule(
     implementation = _go_vet_suite_test_impl,
     attrs = {
-        "code_rules": attr.label(mandatory = True, cfg = "target", executable = True),
         "data": attr.label_list(allow_files = True),
         "nogo": attr.label(mandatory = True, cfg = "exec", executable = True),
-        "nogo_race": attr.label(mandatory = True, cfg = "exec", executable = True),
         "_check": attr.label(default = ":vet-suite-check.sh", allow_single_file = True),
     },
     test = True,
     toolchains = ["@rules_go//go:toolchain"],
-    doc = "Compares the analyzers in the built nogo tools with cmd/vet and cmd/code-rules.",
+    doc = "Compares the analyzers in the built nogo tool with cmd/vet's.",
 )
 
 nogo_test_findings = go_test_nogo_rule()

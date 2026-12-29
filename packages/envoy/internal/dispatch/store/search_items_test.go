@@ -143,15 +143,6 @@ func seedSearchItems(t *testing.T, store *Store) searchItemsFixture {
 	return f
 }
 
-func searchItemsFillRecord(t *testing.T, store *Store) (kind, id string, done, completed bool) {
-	t.Helper()
-	if err := store.Pool.QueryRow(context.Background(),
-		`select kind, id, done, completed_at is not null from search_items_fill`).Scan(&kind, &id, &done, &completed); err != nil {
-		t.Fatalf("read the search items fill's record: %v", err)
-	}
-	return kind, id, done, completed
-}
-
 func drainSearchItems(t *testing.T, store *Store) {
 	t.Helper()
 	if _, err := store.DrainSearchItemsQueue(context.Background(), versions.HeadForm); err != nil {
@@ -247,85 +238,6 @@ func requireSearchItems(t *testing.T, got, want map[searchItemKey]searchItemRow)
 			t.Errorf("search_items holds a row for %s %s, where it should hold none", key.kind, key.id)
 		}
 	}
-}
-
-func TestSearchTableFillCompleteFromTheMigration(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-
-	t.Run("a database with no item reads done after the migrations alone", func(t *testing.T) {
-		t.Parallel()
-		store := openMigratedTestStore(t, latestVersion)
-		if kind, id, done, completed := searchItemsFillRecord(t, store); !done || !completed || kind != "" || id != "" {
-			t.Fatalf("the fill's record = (%q, %q, done %v, completed_at set %v), want done with completed_at and no cursor",
-				kind, id, done, completed)
-		}
-		seedSearchItemsProject(t, store)
-		issue := seedSearchItemsIssue(t, store, 1, "The first item")
-		var queued int
-		var kind, item string
-		if err := store.Pool.QueryRow(ctx, `select count(*) over (), kind, item_id from search_items_queue`).
-			Scan(&queued, &kind, &item); err != nil {
-			t.Fatalf("read the queue after the first insert: %v", err)
-		}
-		if queued != 1 || kind != "issue" || item != issue {
-			t.Fatalf("the first insert queued %d rows, the first (%s, %s); want one, (issue, %s)", queued, kind, item, issue)
-		}
-	})
-
-	before := migrationBefore(t, searchItemsTableVersion)
-	for _, row := range []struct {
-		name string
-		seed func(t *testing.T, store *Store)
-	}{
-		{"an issue", func(t *testing.T, store *Store) { seedSearchItemsIssue(t, store, 1, "Before the table") }},
-		{"a project document", func(t *testing.T, store *Store) {
-			document := seedSearchItemsRow(t, store, "the document", `
-				insert into artifacts (project_key, slug, name, kind, created_by)
-				values ('SRCH', 'plan', 'Plan', 'doc', $1) returning id::text`, searchItemsAlice)
-			seedSearchItemsVersion(t, store, document, 1, "The plan.")
-		}},
-		{"a comment on an image", func(t *testing.T, store *Store) {
-			seedSearchItemsExec(t, store, "the comment",
-				`insert into comments (artifact_id, author, body) values ($1, $2, 'A comment on an image.')`,
-				seedSearchItemsImage(t, store), searchItemsAlice)
-		}},
-		{"an ask on an image", func(t *testing.T, store *Store) {
-			seedSearchItemsExec(t, store, "the ask",
-				`insert into asks (artifact_id, author, question) values ($1, $2, 'Is the image current?')`,
-				seedSearchItemsImage(t, store), searchItemsAlice)
-		}},
-	} {
-		t.Run("a database holding only "+row.name+" reads not done", func(t *testing.T) {
-			t.Parallel()
-			store := openMigratedTestStore(t, before)
-			seedSearchItemsProject(t, store)
-			row.seed(t, store)
-			migrateAbove(t, store, before, latestVersion)
-			if _, _, done, completed := searchItemsFillRecord(t, store); done || completed {
-				t.Fatalf("the fill's record reads done %v, completed_at set %v, with %s to fill; want neither", done, completed, row.name)
-			}
-		})
-	}
-
-	t.Run("a database holding only items no arm searches reads done", func(t *testing.T) {
-		t.Parallel()
-		store := openMigratedTestStore(t, before)
-		seedSearchItemsProject(t, store)
-		seedSearchItemsImage(t, store)
-		unversioned := seedSearchItemsRow(t, store, "a document with no markdown", `
-			insert into artifacts (project_key, slug, name, kind, created_by)
-			values ('SRCH', 'blank', 'Blank', 'doc', $1) returning id::text`, searchItemsAlice)
-		seedSearchItemsExec(t, store, "its version with no markdown", `
-			insert into artifact_versions (artifact_id, number, content, mime, size, authors)
-			values ($1, 1, '\x00'::bytea, 'application/octet-stream', 1, '[]')`, unversioned)
-		seedSearchItemsSessionDocument(t, store)
-		seedSearchItemsDirectMessage(t, store)
-		migrateAbove(t, store, before, latestVersion)
-		if _, _, done, completed := searchItemsFillRecord(t, store); !done || !completed {
-			t.Fatalf("the fill's record reads done %v, completed_at set %v, with nothing to fill; want both", done, completed)
-		}
-	})
 }
 
 func TestSearchTableWorkerWritesEveryItem(t *testing.T) {

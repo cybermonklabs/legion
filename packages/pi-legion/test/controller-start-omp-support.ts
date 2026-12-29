@@ -23,7 +23,8 @@ import {
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { endsWhole, type Writer, writtenLines } from "@legion/test-fixtures/transcript-lines";
 import { until } from "@legion/test-fixtures/wait";
-import { connect, headers as natsHeaders, StringCodec } from "nats";
+import { headers as natsHeaders } from "@nats-io/nats-core";
+import { connect } from "@nats-io/transport-node";
 import { z } from "zod";
 import pkg from "../package.json";
 
@@ -629,7 +630,7 @@ async function controllerInbound(
   const connection = await connect({ servers: nats });
   cleanup.push(() => connection.close());
   await deleteRelayCapturingStreams(connection);
-  const codec = StringCodec();
+  const encoder = new TextEncoder();
   let sequence = 0;
   const store = (
     subject: string,
@@ -638,7 +639,7 @@ async function controllerInbound(
   ): StoredMessage => {
     const seq = ++sequence;
     const storedAt = new Date().toISOString();
-    const frame = codec.encode(
+    const frame = encoder.encode(
       JSON.stringify({ ...envelope, topic: subject, payload_summary: summary })
     );
     return {

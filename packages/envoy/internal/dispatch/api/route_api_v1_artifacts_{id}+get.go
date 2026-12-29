@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 )
 
 var _ = declareRoute(routeDecl{
@@ -21,9 +22,10 @@ var _ = declareRoute(routeDecl{
 		"Artifact reads and lists, including issue and reference reads, report size for each version. Version " +
 		"write responses and events also give size. It is the byte count of a file, image or stored Markdown. " +
 		"Metadata reads use the row's length without rendering the Markdown or reading document history.",
-	Handler:   (*server).getArtifact,
-	Successor: successorIs(http.MethodGet, "/artifacts/{id}"),
-	ID:        &idRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound},
-	Read:      readEntry{Writes: readWritesNothing, AsOf: asOfAnswers, AtACut: asOfDocumentAtACut},
-	Shape:     routeShape{Status: http.StatusOK, Response: artifactRead{}, Params: asOfQuery{}},
+	Handler:      (*server).getArtifact,
+	Successor:    successorIs(http.MethodGet, "/artifacts/{id}"),
+	ID:           &idRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound},
+	Read:         readEntry{Writes: readWritesNothing, AsOf: asOfAnswers, AtACut: asOfDocumentAtACut},
+	Shape:        routeShape{Status: http.StatusOK, Response: artifactRead{}, Params: asOfQuery{}},
+	AbsentFields: asof.DocumentFields(""),
 })

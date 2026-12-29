@@ -2,6 +2,7 @@ package delivery
 
 import (
 	"context"
+	"encoding/binary"
 	"fmt"
 	"hash/fnv"
 	"strings"
@@ -18,12 +19,26 @@ const CommitPullReadStaleAfter = 5 * time.Minute
 
 const CommitPullSettledFor = time.Hour
 
-const CommitPullHeldMost = 24 * time.Hour
+// CommitPullHeldMost bounds the hold of an answer that names no pull request headed at its
+// commit: each hold ends between half of it and all of it after its claim, spread by the commit
+// and the claim (CommitPullHeldUntil), so 36 h or more and under 72 h. The next day's results
+// sweep finds such a commit still held and asks GitHub nothing about it; with 12 to 24 h, a sweep
+// 15 h or more after the last asked about most result commits again, 5,599 to 7,240 calls on one
+// installation (INFRA-3663). A head stored at the commit ends the hold at once
+// (upsertPullRequestHeadInTx's endCommitPullReads). A stored ETag cannot replace the hold: each
+// pull request in GitHub's answer embeds its repository's pushed_at, so the answer and its ETag
+// change at every push to the repository.
+const CommitPullHeldMost = 72 * time.Hour
 
 const commitPullHeldSpread = uint32(CommitPullHeldMost / 2 / time.Second)
 
+// CommitPullHeldUntil spreads the end of a hold by the commit and the second of its claim, so a
+// commit held again draws a new length. Spread by the commit alone, each commit kept its length,
+// and daily sweeps brought the commits due every second day and those due every third day due
+// together at every sixth day's sweep.
 func CommitPullHeldUntil(sha string, claimed time.Time) time.Time {
 	hash := fnv.New32a()
+	_, _ = hash.Write(binary.BigEndian.AppendUint64(nil, uint64(claimed.Unix())))
 	_, _ = hash.Write([]byte(sha))
 	return claimed.Add(CommitPullHeldMost/2 + time.Duration(hash.Sum32()%commitPullHeldSpread)*time.Second)
 }
@@ -54,6 +69,12 @@ type CommitPullReads struct {
 	mu          sync.Mutex
 	holds       map[commitPullKey]commitPullEntry
 	completions uint64
+}
+
+func (c *CommitPullReads) CacheState() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return fmt.Sprintf("holds=%+v completions=%d", c.holds, c.completions)
 }
 
 type commitPullEntry struct {

@@ -134,7 +134,11 @@ export async function bootConsumer(
     const url = new URL(input.toString());
     if (url.pathname.endsWith("/reply")) {
       dispatchReplies.push(url.pathname);
-      return options.respond?.(url, init) ?? response({});
+      const answer = options.respond?.(url, init);
+      if (answer !== undefined) return answer;
+      const answered = await options.dispatch?.(url, init);
+      if (answered !== undefined) return answered;
+      return response({});
     }
     if (url.pathname === "/v1/interests/subscribe") {
       const body = JSON.parse(init?.body?.toString() ?? "{}") as {
@@ -326,6 +330,7 @@ export async function bootConsumer(
         readonly subject?: string;
         readonly delivered?: number;
         readonly storedAt?: Date;
+        readonly streamID?: string;
       } = {}
     ): string => {
       stillOn(ownRow, `relaying stored message ${seq}`);
@@ -336,7 +341,7 @@ export async function bootConsumer(
       controls.push(data, inbox, {
         [RelayHeader.subject]: frame.subject ?? AGENT,
         [RelayHeader.streamSeq]: String(seq),
-        [RelayHeader.streamID]: STREAM,
+        [RelayHeader.streamID]: frame.streamID ?? STREAM,
         [RelayHeader.delivered]: String(frame.delivered ?? 1),
         [RelayHeader.storedAt]: (frame.storedAt ?? new Date()).toISOString(),
       });

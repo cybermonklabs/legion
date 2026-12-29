@@ -66,8 +66,10 @@ export {
   Textarea,
   type TextareaProps,
 } from "./Field";
+export { GrowingTextarea, type GrowingTextareaProps } from "./GrowingTextarea";
 export { Icon } from "./Icon";
 export { IconButton, type IconButtonProps } from "./IconButton";
+export { InlineTextarea, type InlineTextareaProps } from "./InlineTextarea";
 export { ICON_NAMES, type IconName } from "./icons";
 export { Kbd } from "./Kbd";
 export {
@@ -107,6 +109,7 @@ export {
   MenuTrigger,
   type MenuTriggerProps,
 } from "./Menu";
+export { PaletteScope, type PaletteScopeProps } from "./PaletteScope";
 export {
   Popover,
   type PopoverChangeEventDetails,

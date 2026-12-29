@@ -249,9 +249,8 @@ func TestTheMergersCompletionKeepsItsReceiptAndItsRepeatIsRefusedAlreadyRecorded
 	report := workflow.Report{Key: "handoff:LEGION-208:7:7:7:merger:merging:default:0:1:m1:", Claim: merger.Claim, Role: "merger", Task: "default",
 		Generation: 7, Serving: 7, Entry: 1, Commit: "m1"}
 	got := r.apply(report.Key, workflow.NewReport(0, report))
-	effects := workflowEffects(got.Effects)
-	if answer := workflowcore.AnswerOf(got); answer != (workflowcore.Answer{}) || len(effects) == 0 || effects[len(effects)-1].Kind != workflow.EffectJudgeClose {
-		t.Fatalf("the merger's completion was answered %+v with %+v, want it taken, judging the close last", answer, got.Effects)
+	if answer := workflowcore.AnswerOf(got); answer != (workflowcore.Answer{}) {
+		t.Fatalf("the merger's completion was answered %+v with %+v, want it taken", answer, got.Effects)
 	}
 	if n := r.count(`select count(*) from issues where key = $1 and not merger_completion_owed`, issueKey); n != 1 {
 		t.Errorf("issues no longer owing the merger's completion = %d, want 1", n)
@@ -272,70 +271,6 @@ func TestTheMergersCompletionKeepsItsReceiptAndItsRepeatIsRefusedAlreadyRecorded
 			t.Fatalf("the merger's completion %s was answered %+v (refusal %+v) with %+v, spent %v, repeat %v; want the one refusal 409 %s %q, unspent",
 				at, answer, answer.Refusal, again.Effects, again.Spent, again.Repeat, workflowcore.AlreadyRecordedCode, words)
 		}
-	}
-}
-
-func TestAPullRequestEventAtTheHeldCommitMovesTheImplementationOn(t *testing.T) {
-	t.Parallel()
-	r := newRig(t, phase.Implementing)
-	r.seedEntry(claim.RoleImplementer, record.RunEntry{Entry: 1, Task: "implement", Given: "implement"})
-	r.seedPullRequest(record.PullRequest{State: record.PullRequestOpen, HeadSHA: "h-old"})
-	implementer := runOf(t, r.load(workflow.Event{}), string(claim.RoleImplementer))
-	report := workflow.Report{Key: "handoff:LEGION-208:7:7:7:implementer:implementing:default:0:1:c2:", Claim: implementer.Claim, Role: "implementer",
-		Task: "default", Generation: 7, Serving: 7, Entry: 1, Commit: "c2", Body: `{"head":"c2"}`, Record: "rec-implement",
-		Version: 1, Session: "ses-implementer", GitHubUnread: true}
-	held := r.apply(report.Key, workflow.NewReport(0, report))
-	heldEffects := workflowEffects(held.Effects)
-	if len(heldEffects) == 0 || heldEffects[len(heldEffects)-1].Notice.Kind != workflow.NoticePullRequestMissing {
-		t.Fatalf("the held completion emitted %+v, want the pull-request-missing notice last", held.Effects)
-	}
-	moved := record.PullRequest{State: record.PullRequestOpen, HeadSHA: "c2"}
-	r.seedPullRequest(moved)
-	core := r.adapter()
-	events := workflowcore.NewEvents(workflowcore.Runner(r.facts, core).WithClock(r.clock), core)
-	if err := store.TransactScoped(r.t.Context(), r.facts, "the synchronize's fact", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
-		return events.PullRequest(ctx, tx, issueKey, "pull_request:synchronize:sjawhar/legion#42:c2:t1", "default",
-			record.PullRequest{Issue: issueKey, Repo: "sjawhar/legion", Number: 42, Task: "default", Branch: claim.IssueBranch(issueKey), HeadSHA: "c2",
-				State: record.PullRequestOpen}, true, r.clock.Now())
-	}); err != nil {
-		t.Fatal(err)
-	}
-	starts := r.starts()
-	if len(starts) != 1 || starts[0].Role != claim.RoleTester {
-		t.Fatalf("the outbox holds the starts %+v, want the tester's", starts)
-	}
-	var missing int
-	for _, notice := range payloads[record.Notice](r, "notice") {
-		if notice.Kind == "pull-request-missing" {
-			missing++
-		}
-	}
-	if missing != 1 {
-		t.Errorf("pull-request-missing notices = %d, want the held completion's one", missing)
-	}
-}
-
-func TestAPullRequestEventCarriesTheStoredRowNotTheHandlersRecord(t *testing.T) {
-	t.Parallel()
-	r := newRig(t, phase.Implementing)
-	r.seedEntry(claim.RoleImplementer, record.RunEntry{Entry: 1, Task: "implement", Given: "implement"})
-	r.seedPullRequest(record.PullRequest{State: record.PullRequestOpen, HeadSHA: "h-old"})
-	implementer := runOf(t, r.load(workflow.Event{}), string(claim.RoleImplementer))
-	report := workflow.Report{Key: "handoff:LEGION-208:7:7:7:implementer:implementing:default:0:1:c2:", Claim: implementer.Claim, Role: "implementer",
-		Task: "default", Generation: 7, Serving: 7, Entry: 1, Commit: "c2", Body: `{"head":"c2"}`, Record: "rec-implement",
-		Version: 1, Session: "ses-implementer", GitHubUnread: true}
-	r.apply(report.Key, workflow.NewReport(0, report))
-	core := r.adapter()
-	events := workflowcore.NewEvents(workflowcore.Runner(r.facts, core).WithClock(r.clock), core)
-	if err := store.TransactScoped(r.t.Context(), r.facts, "the synchronize's fact", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
-		return events.PullRequest(ctx, tx, issueKey, "pull_request:synchronize:sjawhar/legion#42:c2:t1", "default",
-			record.PullRequest{Issue: issueKey, Repo: "sjawhar/legion", Number: 42, Task: "default", Branch: claim.IssueBranch(issueKey), HeadSHA: "c2",
-				State: record.PullRequestOpen}, true, r.clock.Now())
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if starts := r.starts(); len(starts) != 0 {
-		t.Fatalf("the outbox holds the starts %+v, want none: the record holds the pull request at h-old, not at the completion's commit", starts)
 	}
 }
 

@@ -1,6 +1,5 @@
 ["TestRigLaunch"]	300
 ["TestRigPlanCheck"]	300
-["TestRigWorld"]	300
 ["packages/pi-legion/extensions/controller-start-omp-handover.test.ts","RPC abort interrupts the first card's turn and a fresh Envoy card still reaches the model"]	300
 ["packages/pi-legion/extensions/controller-start-omp-handover.test.ts","an addressed card is read once after the controller's registration recovers"]	300
 ["packages/pi-legion/extensions/controller-start-omp-handover.test.ts","the operator can start the first turn when the start claim never answers"]	300

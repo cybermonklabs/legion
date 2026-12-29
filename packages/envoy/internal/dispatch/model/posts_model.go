@@ -8,19 +8,17 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// RoleUndeliveredEventType is the event Dispatch's outbox appends on an event's own owner when its
-// copy for a role reached no session: every copy the outbox kept for the role on the role's kept
-// lane ended its hour with no session holding the role (RoleUndeliveredExpired), or Envoy no longer
-// held the last copy to keep it again (RoleUndeliveredCopyGone). The outbox writes it as a system
-// actor, so it wakes no route and reaches no role (events.Broker.Notify); a person reads it in the
-// owner's history, and a session that follows the owner's topic is sent it.
+// RoleUndeliveredEventType is the event that Dispatch's outbox appended on an event's own owner in
+// builds before the comment about an UndeliveredSend, when the event's copy for a role reached no
+// session. No build appends one now. The histories still hold them, so each reader still reads
+// them, and one that is not published yet still goes to its owner's topic and to no role.
 const RoleUndeliveredEventType = "role.undelivered"
 
 // SystemMessage is a message Dispatch itself writes on an issue, as one of its own system actors
 // (api.Background.PostSystemMessage): ID is the id it is stored under, which its writer chooses so
 // that a post made again writes no second message, IssueKey the issue it is posted on, and Body
-// its markdown. Dispatch's outbox posts the message that names the events a role did not take
-// with it.
+// its markdown. Dispatch's outbox posts the message about the events that an older build noted as
+// undelivered to a role with it.
 type SystemMessage struct {
 	ID       string
 	IssueKey string
@@ -31,9 +29,8 @@ type SystemMessage struct {
 const (
 	// RoleUndeliveredExpired: each of the copy's keeps ended its hour with no session taking it.
 	RoleUndeliveredExpired = "expired"
-	// RoleUndeliveredCopyGone: the stream no longer held the copy that expired - its retention
-	// passed it, or a stream created again since holds another message at its sequence - so the
-	// outbox had nothing to keep again.
+	// RoleUndeliveredCopyGone: the stream no longer held the copy that expired, so those builds,
+	// which kept the stored copy again and not the event, had nothing to keep again.
 	RoleUndeliveredCopyGone = "copy_gone"
 )
 
@@ -112,9 +109,8 @@ func MessageIdempotencyKey(messageID, mode string) string {
 // back, since a send is bounded by the listener client's own window and the short transaction that
 // records its outcome. The API's writers and claim transactions, its relay, and the outbox's
 // mention rule read it through the delivery predicates below, so they agree on it: each predicate
-// reads it as DeliveryClaimLapseInterval. Go-side reads of the lease - the outbox's renewal of the
-// claims of pending intents (intentClaimRenewEvery, a sixth of it) and its unnamedForwardBound -
-// read this constant itself.
+// reads it as DeliveryClaimLapseInterval. The outbox's renewal of the claims of pending intents
+// (intentClaimRenewEvery, a sixth of it) reads this constant itself.
 const DeliveryClaimLapse = time.Minute
 
 // DeliveryClaimLapseSetting is the database setting DeliveryClaimLapseInterval reads first.
@@ -138,7 +134,7 @@ var DeliveryClaimLapseInterval = fmt.Sprintf(
 // session now, and a queued one waits in that session's own consumer until it runs again,
 // within the 72 hours the stream keeps it. Every reader that asks whether the listener took a
 // message counts the two alike - the outbox publishes no second copy of a comment
-// (outbox.mentionDeliveryQuery), a later attempt that took the comment supersedes an earlier one
+// (outbox.decidePostIntentCopy), a later attempt that took the comment supersedes an earlier one
 // (MentionAttemptDeliveredLaterSQL), the delivery sweep resumes neither and settles neither
 // failed, the session's answers list holds both (sessionanswers.query), and the session may
 // accept either as its own turn (api.acceptDelivery).
@@ -149,15 +145,20 @@ const (
 	DeliveryStateFailed  = "failed"
 )
 
+// MessageSupersededByModeChange is the error of a message's attempt that a Retry in another mode
+// superseded, in its row and in its message.delivery receipt: the message is still on its way, by a
+// later attempt, where every other failure ends its delivery (sessionanswers.pendingIntents). Two
+// builds serve one store while a release rolls, so its words are a stored format.
+const MessageSupersededByModeChange = "superseded by a retry in another mode; it may already have been delivered"
+
 // DeliveryStates are the states a comment or message delivery attempt may hold.
 var DeliveryStates = []string{DeliveryStatePending, DeliveryStateSent, DeliveryStateQueued, DeliveryStateFailed}
 
 // MentionSweepWindow is how far back the delivery sweep resumes an owed mention attempt
 // (OwedMentionAttemptSQL): the window in which a repeat of a send is still recognised as a
 // duplicate (contracts.DeliveryDuplicateWindow), so a resend of one that did land is dropped
-// rather than delivered twice. Past it the sweep sends nothing, and the outbox counts the attempt
-// abandoned as soon as no sender holds it (MentionAbandonedSQL) and resumed while one does
-// (MentionResumedSQL): either way it waits on it no longer.
+// rather than delivered twice. Past it the sweep sends nothing, and the attempt reads abandoned as
+// soon as no sender holds it (MentionAbandonedSQL).
 const MentionSweepWindow = contracts.DeliveryDuplicateWindow
 
 // MentionSweepWindowInterval is MentionSweepWindow as a Postgres interval literal in whole
@@ -218,9 +219,7 @@ func MentionAttemptDeliveredLaterSQL(row string) string {
 
 // MentionAttemptIsTheMentionsSQL is true of a pending attempt the delivery sweep owes, or will owe
 // once its first minute passes: one no later attempt stands in the place of
-// (MentionAttemptStandsSQL), created within MentionSweepWindow. Its send is the mention's, live or
-// resumed, so the outbox holds the mentioned session's copy back from the comment's own event and
-// keeps it as a comment_fallback_copies row instead.
+// (MentionAttemptStandsSQL), created within MentionSweepWindow.
 func MentionAttemptIsTheMentionsSQL(row string) string {
 	return `(` + MentionAttemptStandsSQL(row) + ` and ` + row + `.created_at > now() - ` + MentionSweepWindowInterval + `)`
 }
@@ -255,30 +254,17 @@ func mentionAttemptPastClaimLapseSQL(row string) string {
 // attempt its own process opened is left to that process for its first minute. An attempt a build
 // before the delivery intents left with no intent of its own is adopted by the outbox's intent
 // pass, which gives it the intent the relay sends it under (adoptOldBuildAttempts in
-// internal/dispatch/outbox); the delivery sweep's settle passes read it too, and the outbox counts
-// it resumed beside every other pending attempt past that same lease that is not abandoned, which
-// it cannot tell from it (MentionResumedSQL).
+// internal/dispatch/outbox); the delivery sweep's settle passes read it too.
 func OwedMentionAttemptSQL(row string) string {
 	return `(` + mentionAttemptPastClaimLapseSQL(row) + ` and ` + DeliveryClaimFreeRowSQL(row) + `)`
 }
 
-// MentionResumedSQL is true of a pending mention attempt the outbox waits for no longer: it was
-// created more than DeliveryClaimLapse ago - the lease an attempt is left to the process that
-// opened it for - and is not abandoned (MentionAbandonedSQL). That is one of three sends the
-// outbox cannot tell apart: the mention's own, held by no sender, which the relay sends once the
-// intent pass has adopted it (OwedMentionAttemptSQL) under the mention's one idempotency key,
-// which the listener drops as a repeat when an earlier send landed; one a sender holds still, a
-// send queued behind a lane held longer than a lease, whose claim its process writes again every
-// mentionClaimRefresh; and one a later attempt overtook while its sender held it, which that
-// sender sends when its lane reaches it - a later attempt that failed may have landed, and this
-// send repeats its key if it did, so this one stands (MentionAttemptStandsSQL) - or settles
-// superseded, once a later attempt has been sent. The outbox waits for none of them, whoever
-// holds the attempt and whether or not a retry overtook it: it holds that session's copy as a
-// comment_fallback_copies row, which the fallback pass publishes should the send fail and settles
-// with nothing sent once it lands.
-func MentionResumedSQL(row string) string {
-	return `(` + row + `.created_at < now() - ` + DeliveryClaimLapseInterval +
-		` and not ` + MentionAbandonedSQL(row) + `)`
+// OwnerlessCommentSQL is true of the comments row named alias when it has no issue and no
+// document: a post a later release writes to one session, which this build answers no comment route
+// of and resolves no node of. Each Dispatch statement that tells such a comment apart spells it
+// here, so none of them can come to a different answer.
+func OwnerlessCommentSQL(alias string) string {
+	return `(` + alias + `.issue_key is null and ` + alias + `.artifact_id is null)`
 }
 
 // MentionAbandonedSQL is true of a pending mention attempt no send is coming for while it reads
@@ -287,32 +273,16 @@ func MentionResumedSQL(row string) string {
 // within DeliveryClaimLapse. The delivery sweep sends no such attempt; it settles the overtaken
 // ones superseded once that later attempt has been sent (MentionAttemptDeliveredLaterSQL,
 // settleSupersededMentions in internal/dispatch/api), and leaves the ones past the window. The
-// outbox settles such an attempt failed before it publishes the copy in the mention's place; a
-// claim that commits first leaves the attempt live until that claim lapses, so the sender and the
-// outbox never both act on it.
+// outbox counts such an attempt among those that did not reach their session when a comment is
+// edited (loadFailedMentionSessions), and holds no copy back for one of a role whose holder it
+// cannot read (copyWaitsForIntentAttempt).
 //
 // Reading abandoned is not final. The attempt a lane stood down from while a Retry of its mention
 // was in flight (claimCommentDeliveryAttempt in internal/dispatch/api) is claim-free and
 // overtaken, so it reads abandoned for as long as that Retry stays pending; once the Retry fails
-// the attempt stands again and is the sweep's to send (OwedMentionAttemptSQL). Whichever comes
-// first decides it: an outbox pass that settles it failed takes it from the sweep, and a sweep
-// that sends it leaves the outbox nothing to settle.
+// the attempt stands again and is the sweep's to send (OwedMentionAttemptSQL).
 func MentionAbandonedSQL(row string) string {
 	return `(not ` + MentionAttemptIsTheMentionsSQL(row) + ` and ` + DeliveryClaimFreeRowSQL(row) + `)`
-}
-
-// MentionLiveSQL is true of a pending mention attempt whose send is live and the outbox still
-// waits on: neither past the lease a send is waited out for (MentionResumedSQL) nor abandoned
-// (MentionAbandonedSQL), which is to say created within DeliveryClaimLapse and claimed, or
-// unclaimed and the mention's still. That is the mention's own attempt in the DeliveryClaimLapse
-// after its comment committed - claimed, which the comment's write does as it commits the attempt
-// beside its delivery intent and the outbox's claim renewal keeps doing while the intent is
-// pending, or unclaimed, the shape of an attempt whose send an older build's sender refused - and,
-// within that same lease, an attempt a later one overtook while a sender holds it. The outbox holds
-// a mentioned session's copy back while
-// its attempt is live, so that wait is bounded by the lease, whoever holds the attempt.
-func MentionLiveSQL(row string) string {
-	return `(not ` + MentionResumedSQL(row) + ` and not ` + MentionAbandonedSQL(row) + `)`
 }
 
 // OwedTopicFamily and OwedAnySession are the two words of events.owed_keys that name no subject:
@@ -331,6 +301,8 @@ const (
 	OwedTopicFamily = "topic-family"
 	OwedAnySession  = "any-session"
 )
+
+const readByABatchSQL = `n.published_at is distinct from n.created_at and (n.payload ->> 'pending') is distinct from 'true'`
 
 // MentionCopyHolderSQL reads the earlier event a copy of a mention waits behind before it reaches
 // the session it is bound for - its id and its publish_error, the reason its last publish attempt
@@ -358,13 +330,17 @@ const (
 // that read that event writes it again, whatever that write was and whether its own event is
 // published yet: the comment's own event moves last_seq too, so a copy waits for a record made
 // after its comment of each earlier event still unpublished. The newest event is read as the
-// owner's newest that is no pending subscription command (api/subscribers.go): such a command
-// moves last_seq too, but makes no session a destination and no batch reads it, so counting it
-// would hold a copy until the earlier event's own back-off ended
-// (TestAPendingSubscriptionCommandLeavesAnEarlierEventsRecordCurrent). The record that writes owed_keys
-// writes owed_seq beside it, under the same hold; a record that writes neither - one made after
-// its process lost the publisher hold, or one of the release before this one - leaves both as
-// they were, and the copy waits on them.
+// owner's newest that a batch has read or will read. Two kinds of event are neither: a pending
+// subscription command (a subscription.remove_requested with `pending: true`, which only an
+// earlier build writes), and an event stored as already published - a program's report of an
+// unsubscribe, a message's withdrawal (events.Broker.QueueAppendWithLogins) - whose published_at
+// is its created_at, both the now() of the transaction that appended it, where the outbox
+// publishes an event in a later one. Such an event moves last_seq too, but makes no session a
+// destination and no batch reads it, so counting it would hold a copy until the earlier event's
+// own back-off ended (TestAPendingSubscriptionCommandLeavesAnEarlierEventsRecordCurrent). The
+// record that writes owed_keys writes owed_seq beside it, under the same hold; a record that
+// writes neither - one made after its process lost the publisher hold, or one of the release
+// before this one - leaves both as they were, and the copy waits on them.
 //
 // An event the outbox has not recorded yet (owed_keys and owed_seq null) owes its topic family at
 // least, the first destination of every event, so it holds every copy. It must: a new event has
@@ -374,29 +350,28 @@ const (
 // of its owner's later comments until it is published or recorded again, as one that owes its
 // topic family would.
 //
-// It is the order the outbox keeps for its own sends (planChains), asked by the two roads a
-// mention's copy takes outside the outbox's chains: the relay's lane of delivery intents
-// (relayIntentLane) and the outbox's fallback pass
-// (decideFallbackCopy), each through copyrule.Holder and MentionCopyRuleSQL. The read walks the
-// partial index events_outbox_owner, whose predicate the query's own clauses spell, so it reads
-// the owner's unpublished events and no other, and the owner's newest seq backwards over its
-// unique (owner, seq) index, once: the newest-seq subquery ends with offset 0, which keeps the
-// planner from pulling it up into the filter on the earlier events, where it ran once for each of
-// them and read the newest event's payload each time. The exhaustive model of this order
+// It is the order the outbox keeps for its own sends (planChains), asked by the road a mention
+// takes outside the outbox's chains, the relay's lane of delivery intents (relayIntentLane),
+// through copyrule.Holder and MentionCopyRuleSQL. The read walks the partial index
+// events_outbox_owner, whose predicate the query's own clauses spell, so it reads the owner's
+// unpublished events and no other, and the owner's newest seq backwards over its unique (owner,
+// seq) index, once: the newest-seq subquery ends with offset 0, which keeps the planner from
+// pulling it up into the filter on the earlier events, where it ran once for each of them and read
+// the newest event's payload each time. The exhaustive model of this order
 // (TestTheMentionCopyOrderModel in internal/dispatch/outbox) holds this rule, and
 // TestTheModelsCopyRuleIsTheSQLRule runs both on the same rows, through copyrule.Holder. It is a
-// constant so that a rule reading a statement's SQL can read it (the code-rule analyzer
-// keyedwrite, internal/lint/keyedwrite).
+// constant so that a rule reading a statement's SQL can read it (the code-rule analyzer keyedwrite,
+// internal/lint/keyedwrite).
 const MentionCopyHolderSQL = `select k.id, k.publish_error
 		from events c
 		cross join lateral (
 			select coalesce(
 				(select n.seq from events n where n.issue_key = c.issue_key
-				   and (n.payload ->> 'pending') is distinct from 'true' order by n.seq desc limit 1),
+				   and ` + readByABatchSQL + ` order by n.seq desc limit 1),
 				(select n.seq from events n where n.artifact_id = c.artifact_id
-				   and (n.payload ->> 'pending') is distinct from 'true' order by n.seq desc limit 1),
+				   and ` + readByABatchSQL + ` order by n.seq desc limit 1),
 				(select n.seq from events n where n.project_key = c.project_key
-				   and (n.payload ->> 'pending') is distinct from 'true' order by n.seq desc limit 1)
+				   and ` + readByABatchSQL + ` order by n.seq desc limit 1)
 			) as last_seq offset 0
 		) o
 		join events k on coalesce(k.issue_key, k.artifact_id::text, k.project_key) = coalesce(c.issue_key, c.artifact_id::text, c.project_key)
@@ -416,9 +391,9 @@ const MentionCopyHolderSQL = `select k.id, k.publish_error
 // publish_error, the comment's comment.created event's id being $1. Its rows are the earlier
 // events MentionCopyHolderSQL cannot judge: each holds a copy bound for the role's holder, and
 // only the caller can read who that is now (copyrule.Holder's holds, which the relay's lane of
-// delivery intents and the outbox's fallback pass each give it). It reads the same owner's
-// unpublished events as MentionCopyHolderSQL, through events_outbox_owner, and answers no row -
-// the usual case - when none of them owes a role route.
+// delivery intents gives it). It reads the same owner's unpublished events as MentionCopyHolderSQL,
+// through events_outbox_owner, and answers no row - the usual case - when none of them owes a role
+// route.
 const MentionCopyRolesSQL = `select distinct on (owed.owed_key) owed.owed_key, k.id, k.publish_error
 		from events c
 		join events k on coalesce(k.issue_key, k.artifact_id::text, k.project_key) = coalesce(c.issue_key, c.artifact_id::text, c.project_key)
@@ -437,8 +412,8 @@ const MentionCopyRolesSQL = `select distinct on (owed.owed_key) owed.owed_key, k
 // session's own key - a route moved to the session, which a batch then records - and the second
 // statement would find no role owed while the first found no key: the copy would pass an event
 // that each read alone holds it behind (TestTheCopyRuleReadsAnEarlierEventsRecordInOneSnapshot in
-// internal/dispatch/outbox). Its one reader is copyrule.Holder, which both roads of a copy call
-// (the code-rule analyzer copyrule, internal/lint/copyrule).
+// internal/dispatch/outbox). Its one reader is copyrule.Holder (the code-rule analyzer copyrule,
+// internal/lint/copyrule).
 const MentionCopyRuleSQL = `with holder as materialized (` + MentionCopyHolderSQL + `)
 	select ''::text as role_topic, id, publish_error from holder
 	union all
@@ -452,14 +427,6 @@ type MentionCopyHolder struct {
 	EventID      int64
 	PublishError *string
 }
-
-// MentionCopyHeldWarnAfter is how long a copy of a mention waits behind an earlier event before
-// the road that holds it logs one WARN naming the owner, that event and its last publish error.
-// It is a claim lease (DeliveryClaimLapse), the longest the outbox waits on a live mention before
-// it holds that mention's copy as a fallback row: a copy normally waits the milliseconds the
-// outbox takes to publish an event, and one waiting a lease waits on an earlier event whose
-// publish has failed, by then about six times on the outbox's back-off (retry.Delay).
-const MentionCopyHeldWarnAfter = DeliveryClaimLapse
 
 // MentionSession is the one session a mention attempt counts under, ok false when it counts under
 // none: sessionID, the session the mention is pinned to ("" when it is pinned to none), or else
@@ -523,6 +490,9 @@ type MessageDelivery struct {
 	AcceptedAt  *time.Time `json:"accepted_at"`
 	AcceptedAs  *string    `json:"accepted_as"`
 	WithdrawnAt *time.Time `json:"withdrawn_at,omitempty"`
+
+	FirstTriedAt *time.Time `json:"first_tried_at,omitempty" description:"When Dispatch first tried to send this failed attempt; a try includes looking up the session. Left out where Dispatch never tried it, and wherever stopped_at is."`
+	StoppedAt    *time.Time `json:"stopped_at,omitempty" description:"When Dispatch gave up sending this failed attempt. Left out where the attempt has not failed, where Dispatch had recorded it as sent or kept before it failed, and where Dispatch did not keep the time."`
 }
 
 const connectedOnlyMark = "connected_only"

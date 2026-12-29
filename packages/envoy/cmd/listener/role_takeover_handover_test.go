@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/rolenotice"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -229,7 +230,7 @@ func TestASecretRequestReceiptStaysWithTheSessionItReached(t *testing.T) {
 	dropped.SourceSession = handoverOld
 	letter, _ := keptRoleDeadLetter(handoverRole, bus.StoredMessage{
 		Sequence: 1, Time: now.Add(-time.Hour),
-	}, dropped, now, keptRoleDrop{reason: deadLetterExpired})
+	}, dropped, now, rolenotice.Drop{Reason: rolenotice.Expired})
 	if _, err := rig.harness.client.JS().Publish(letter.Topic, marshalListenerEnvelope(t, letter)); err != nil {
 		t.Fatalf("store the dead letter for the enrolled session: %v", err)
 	}

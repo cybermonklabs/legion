@@ -60,7 +60,7 @@ go_test(
     },
     services = ["postgres"],
     tools = [
-        "go",
+        "go_legion_release",
         "source_tree",
         "tmux",
     ],  # keep
@@ -68,7 +68,6 @@ go_test(
         "//packages/daemon/internal/api",
         "//packages/daemon/internal/control",
         "//packages/daemon/internal/execfile",
-        "//packages/daemon/internal/fixtureenv",
         "//packages/daemon/internal/registry",
         "//packages/daemon/internal/runtime/workerbin",
         "//packages/daemon/internal/statelock",
@@ -78,6 +77,7 @@ go_test(
         "//packages/daemon/internal/testpg",
         "//packages/daemon/internal/testtmp",
         "//packages/daemon/internal/testwait",
+        "//packages/envoy/fixtureenv",
         "//packages/envoy/programfile",
         "//packages/envoy/testcheckout",
     ],

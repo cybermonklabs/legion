@@ -38,6 +38,7 @@ import {
   putAgentState,
   putIssueState,
 } from "./api";
+import { clicksDelivered } from "./board-drag";
 import { connectedDot, documentEditor } from "./editor";
 import { openWithFloats, routeFloats, seedRefusedMove } from "./foot-floats";
 import { expectStillOnBody, nextFrames, scrollOffsets, settledScrollTop } from "./frames";
@@ -458,11 +459,11 @@ test("ordinary agent links preserve the other pane and Back returns to the sourc
 test("document and issue row agent links replace the last focused pane", async ({ page }) => {
   const [first, second, third, fourth] = await seedWorkspaceAgents(4);
   const reference = `dispatch://agent/${third.id}`;
-  const editableHref = `${dashboardOrigin}${liveAddress(third)}`;
+  const pageHref = `${dashboardOrigin}${liveAddress(second)}`;
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({
     project: "CORE",
-    spec: `[Keep editing](${editableHref})\n\n[Open from the document](${reference})`,
+    spec: `[Open by its page](${pageHref})\n\n[Open from the document](${reference})`,
     title: "Agent links in an issue",
   });
   const comment = await createComment(issue.key, {
@@ -504,17 +505,26 @@ test("document and issue row agent links replace the last focused pane", async (
       selection.removeAllRanges();
       return { intercepted, selected };
     })
-  ).toEqual({ intercepted: false, selected: "Open from the comment" });
-  await expect(page).toHaveURL(`/issues/${issue.key}/conversation`);
+  ).toEqual({ intercepted: true, selected: "Open from the comment" });
+  await expect(page).toHaveURL(liveAddress(first, fourth));
+  await expectPane(left, first);
+  await expectPane(right, fourth);
+  await expect(right).toBeFocused();
 
+  await issueLink.click();
   await tabs.getByRole("tab", { exact: true, name: "Spec" }).click();
   const editor = documentEditor(page);
   await expect(connectedDot(page)).toHaveText("connected");
-  const editableLink = editor.getByRole("link", { exact: true, name: "Keep editing" });
-  await expect(editableLink).toHaveAttribute("href", editableHref);
-  await editableLink.click();
-  await expect(editor).toBeFocused();
-  await expect(page).toHaveURL(`/issues/${issue.key}/spec`);
+  const pageLink = editor.getByRole("link", { exact: true, name: "Open by its page" });
+  await expect(pageLink).toHaveAttribute("href", pageHref);
+  await pageLink.click();
+  await expect(page).toHaveURL(liveAddress(first, second));
+  await expectPane(right, second);
+  await expect(right).toBeFocused();
+
+  await issueLink.click();
+  await tabs.getByRole("tab", { exact: true, name: "Spec" }).click();
+  await expect(connectedDot(page)).toHaveText("connected");
   const documentLink = editor.getByRole("link", { exact: true, name: "Open from the document" });
   await expect(documentLink).toHaveAttribute("data-dispatch-href", reference);
   await documentLink.click();
@@ -1759,6 +1769,7 @@ test("c6 the phone sheet reorders by touch and omits pane commands @phone @phone
   const from = await centerOf(rowHandle(sheet, third));
   const to = await centerOf(openRow(sheet, first));
   await touchDrag(page, from, to, 200);
+  await clicksDelivered(page);
   await expectOrder(sheet, [third, first, second]);
   await expect(sheet.getByRole("button", { name: /to the side/ })).toHaveCount(0);
   await sheet.getByRole("button", { name: "Close open agents", exact: true }).tap();

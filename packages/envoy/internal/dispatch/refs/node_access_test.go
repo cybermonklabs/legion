@@ -35,8 +35,12 @@ const (
 
 	accessPrivateComment      = "acce5500-0000-4000-8000-000000000101"
 	accessPublicComment       = "acce5500-0000-4000-8000-000000000102"
+	accessPrivateDocComment   = "acce5500-0000-4000-8000-000000000103"
+	accessPublicDocComment    = "acce5500-0000-4000-8000-000000000104"
 	accessPrivateAsk          = "acce5500-0000-4000-8000-000000000201"
 	accessPublicAsk           = "acce5500-0000-4000-8000-000000000202"
+	accessPrivateDocAsk       = "acce5500-0000-4000-8000-000000000203"
+	accessPublicDocAsk        = "acce5500-0000-4000-8000-000000000204"
 	accessPrivateMessage      = "acce5500-0000-4000-8000-000000000301"
 	accessPublicMessage       = "acce5500-0000-4000-8000-000000000302"
 	accessDirectMessage       = "acce5500-0000-4000-8000-000000000303"
@@ -60,6 +64,8 @@ const (
 	accessPublicOwed          = "acce5500-0000-4000-8000-000000000606"
 	accessPublicChecks        = "acce5500-0000-4000-8000-000000000607"
 	accessPrivateChecks       = "acce5500-0000-4000-8000-000000000608"
+	accessPrivateProjectDoc   = "acce5500-0000-4000-8000-000000000609"
+	accessPublicProjectDoc    = "acce5500-0000-4000-8000-000000000610"
 )
 
 func seedNodeAccess(t *testing.T, ctx context.Context, pool *store.Pool) {
@@ -83,7 +89,9 @@ func seedNodeAccess(t *testing.T, ctx context.Context, pool *store.Pool) {
 			('` + accessPrivateOwed + `', 'PRIV-1', 'PRIV', null, 'owed', 'owed', 'doc', ` + alice + `),
 			('` + accessPublicOwed + `', 'PUB-1', 'PUB', null, 'owed', 'owed', 'doc', ` + alice + `),
 			('` + accessPublicChecks + `', 'PUB-1', 'PUB', null, 'checks', 'checks', 'doc', ` + alice + `),
-			('` + accessPrivateChecks + `', 'PRIV-1', 'PRIV', null, 'checks', 'checks', 'doc', ` + alice + `)`},
+			('` + accessPrivateChecks + `', 'PRIV-1', 'PRIV', null, 'checks', 'checks', 'doc', ` + alice + `),
+			('` + accessPrivateProjectDoc + `', null, 'PRIV', null, 'charter', 'charter', 'doc', ` + alice + `),
+			('` + accessPublicProjectDoc + `', null, 'PUB', null, 'charter', 'charter', 'doc', ` + alice + `)`},
 		{"version the documents", `insert into artifact_versions (artifact_id, number, authors, markdown)
 			select id, 1, '[{"kind":"user","id":"alice"}]', case when slug = 'owed' then E'# Owed\n\nAn owed block.\n' end from artifacts`},
 		{"index the documents' blocks", `insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at)
@@ -95,18 +103,24 @@ func seedNodeAccess(t *testing.T, ctx context.Context, pool *store.Pool) {
 		{"create the comments", `insert into comments (id, issue_key, author, body) values
 			('` + accessPrivateComment + `', 'PRIV-1', ` + alice + `, 'A comment of PRIV that cites PUB-1'),
 			('` + accessPublicComment + `', 'PUB-1', ` + alice + `, 'A comment of PUB')`},
+		{"create the comments of the projects' documents", `insert into comments (id, artifact_id, author, body) values
+			('` + accessPrivateDocComment + `', '` + accessPrivateProjectDoc + `', ` + alice + `, 'A comment on a document of PRIV'),
+			('` + accessPublicDocComment + `', '` + accessPublicProjectDoc + `', ` + alice + `, 'A comment on a document of PUB')`},
 		{"cite the issue from PRIV's comment", `insert into refs (from_kind, from_id, to_kind, to_id) values ('comment', '` + accessPrivateComment + `', 'issue', '` + accessIssue + `')`},
 		{"index the comments' blocks", `insert into comment_blocks (comment_id, block_id, node_id, position, type, text_sha256, excerpt, changed_revision, changed_at, removed_at)
 			select c.id, b.block_id, 'comment/' || c.id || '#' || b.block_id, b.position, 'paragraph', 'sha', 'Block of a comment', 1, now(),
 				case when b.position is null then now() end
 			from comments c cross join (values ('b1', 0), ('b2', null)) b (block_id, position)
-			where c.id in ('` + accessPrivateComment + `', '` + accessPublicComment + `')`},
+			where c.id in ('` + accessPrivateComment + `', '` + accessPublicComment + `', '` + accessPrivateDocComment + `', '` + accessPublicDocComment + `')`},
 		{"create the asks", `insert into asks (id, issue_key, author, question) values
 			('` + accessPrivateAsk + `', 'PRIV-1', ` + alice + `, 'An ask of PRIV'),
 			('` + accessPublicAsk + `', 'PUB-1', ` + alice + `, 'An ask of PUB')`},
+		{"create the asks of the projects' documents", `insert into asks (id, artifact_id, author, question) values
+			('` + accessPrivateDocAsk + `', '` + accessPrivateProjectDoc + `', ` + alice + `, 'An ask on a document of PRIV'),
+			('` + accessPublicDocAsk + `', '` + accessPublicProjectDoc + `', ` + alice + `, 'An ask on a document of PUB')`},
 		{"index the asks' blocks", `insert into ask_blocks (ask_id, block_id, node_id, position, type, text_sha256, excerpt, changed_revision, changed_at)
 			select id, 'b1', 'ask/' || id || '#b1', 0, 'paragraph', 'sha', 'Block of an ask', 1, now() from asks
-			where id in ('` + accessPrivateAsk + `', '` + accessPublicAsk + `')`},
+			where id in ('` + accessPrivateAsk + `', '` + accessPublicAsk + `', '` + accessPrivateDocAsk + `', '` + accessPublicDocAsk + `')`},
 		{"create the messages", `insert into messages (id, issue_key, target, author, body) values
 			('` + accessPrivateMessage + `', 'PRIV-1', null, ` + alice + `, 'A message of PRIV'),
 			('` + accessPublicMessage + `', 'PUB-1', null, ` + alice + `, 'A message of PUB'),
@@ -170,10 +184,12 @@ func nodeAccessCases() []nodeAccessCase {
 		{kind: "artifact", byRefKey: true, hidden: []string{"PRIV-1/secret", "agent/" + accessPrivateSession + "/notes"}, readable: []string{"PUB-1/open"}},
 		{kind: "artifact", hidden: []string{accessPrivateDocument, accessConversationFile}, readable: []string{accessPublicDocument}},
 		{kind: "block", hidden: []string{"PRIV-1/secret#b1"}, readable: []string{"PUB-1/open#b1"}},
-		{kind: "ask", hidden: []string{accessPrivateAsk}, readable: []string{accessPublicAsk}},
-		{kind: "ask_block", hidden: []string{itemBlock("ask", accessPrivateAsk)}, readable: []string{itemBlock("ask", accessPublicAsk)}},
-		{kind: "comment", hidden: []string{accessPrivateComment}, readable: []string{accessPublicComment}},
-		{kind: "comment_block", hidden: []string{itemBlock("comment", accessPrivateComment)}, readable: []string{itemBlock("comment", accessPublicComment)}},
+		{kind: "ask", hidden: []string{accessPrivateAsk, accessPrivateDocAsk}, readable: []string{accessPublicAsk, accessPublicDocAsk}},
+		{kind: "ask_block", hidden: []string{itemBlock("ask", accessPrivateAsk), itemBlock("ask", accessPrivateDocAsk)},
+			readable: []string{itemBlock("ask", accessPublicAsk), itemBlock("ask", accessPublicDocAsk)}},
+		{kind: "comment", hidden: []string{accessPrivateComment, accessPrivateDocComment}, readable: []string{accessPublicComment, accessPublicDocComment}},
+		{kind: "comment_block", hidden: []string{itemBlock("comment", accessPrivateComment), itemBlock("comment", accessPrivateDocComment)},
+			readable: []string{itemBlock("comment", accessPublicComment), itemBlock("comment", accessPublicDocComment)}},
 		{kind: "message", hidden: []string{accessPrivateMessage, accessDirectMessage}, readable: []string{accessPublicMessage}},
 		{kind: "message_block", hidden: []string{itemBlock("message", accessPrivateMessage)}, readable: []string{itemBlock("message", accessPublicMessage)}},
 		{kind: "component", hidden: []string{"PRIV/vault"}, readable: []string{"PUB/gate"}},

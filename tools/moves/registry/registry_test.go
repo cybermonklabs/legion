@@ -15,6 +15,10 @@ import (
 const main = "origin/main"
 
 func TestRegistryMoves(t *testing.T) {
+	if out := os.Getenv("LEGION_REGISTRY_FORMAT_REPORT_OUT"); out != "" {
+		writeFormatReport(t, out)
+		return
+	}
 	if os.Getenv("TEST_SRCDIR") != "" {
 		checkDeclared(t)
 		return

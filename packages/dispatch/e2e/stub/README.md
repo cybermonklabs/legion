@@ -16,13 +16,13 @@ a clock. A stubbed row skips only inside its own body: a `describe`-level skip w
 reads a worker fixture is seen by neither the row map nor the replay (`e2e/tools/row-map.ts`).
 
 The replay answers a bounded set of URLs, `REPLAYED_ROUTES` (`e2e/stub/recording.ts`): every
-`/api/v1`, `/api/github` and `/auth/whoami` request, and the Board's
-`/api/v2/projects/{key}/issues`. Within that set `recordable()` keeps every GET and refuses a
-write under `/api/v2`. A request the replay takes and the recording does not answer is aborted,
-and the row fails at teardown in every stub project, naming each such request in `requestKey`'s
-form (`e2e/stub/known-misses.ts`): the method, the path, the query with its names sorted and each
-repeated name in the order the page sent it, and, for a write, `body:` and the SHA-256 of the
-body, so no body text is written down. The ids in that form are the
+`/api/v1`, `/api/github` and `/auth/whoami` request, the Board's `/api/v2/projects/{key}/issues`
+and the project's documents, `/api/v2/projects/{key}/artifacts`. Within that set `recordable()`
+keeps every GET and refuses a write under `/api/v2`. A request the replay takes and the recording
+does not answer is aborted, and the row fails at teardown in every stub project, naming each such
+request in `requestKey`'s form (`e2e/stub/known-misses.ts`): the method, the path, the query with
+its names sorted and each repeated name in the order the page sent it, and, for a write, `body:`
+and the SHA-256 of the body, so no body text is written down. The ids in that form are the
 ones the committed recording holds, so they stand until the row is recorded again; an entry for a
 row that mints an id each run may write `{uuid}` in that one place, which stands for one id there
 and matches nothing else.
@@ -100,5 +100,6 @@ WebKit directories in place; use `bun run e2e:stub:record` to refresh their reco
 
 `e2e/stub/recordings-contract.test.ts` wants a display tree for each stored text of a recorded
 answer. Two reads may leave out the `Dispatch-Trees: 1` header, and their answers then hold no
-tree: an issue's `coverage`, and its `results` with `results=standing&comparisons=none`. A page that
-reads one of the two without the header must draw none of its texts. The test does not check that.
+tree: an issue's `coverage`, and its `results` with exactly `results=standing&comparisons=none`. A
+page that reads one of the two without the header must draw none of its texts. The test does not
+check that.
