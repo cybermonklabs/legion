@@ -20,6 +20,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsconn"
 )
 
@@ -75,8 +76,8 @@ func (s *pipeServer) connect(options ...nats.Option) (*nats.Conn, error) {
 		}
 		return nil
 	}
-	return natsconn.Connect("wss://example.com", append(options, nats.SetCustomDialer(natsconn.DialFunc(s.dial)), nats.SkipHostLookup(),
-		nats.Secure(&tls.Config{RootCAs: s.roots, VerifyConnection: verify}), nats.Timeout(handshakeTimeout), nats.PingInterval(time.Hour))...)
+	return natsconn.Connect("wss://example.com", append([]nats.Option{nats.SetCustomDialer(natsconn.DialFunc(s.dial)), nats.SkipHostLookup(),
+		nats.Secure(&tls.Config{RootCAs: s.roots, VerifyConnection: verify}), nats.Timeout(handshakeTimeout), nats.PingInterval(time.Hour)}, options...)...)
 }
 
 func (s *pipeServer) secure(conn net.Conn) (*tls.Conn, *http.Request, error) {
@@ -201,29 +202,28 @@ func TestConnectKeepsAConnectionWhoseHandshakeCameThrough(t *testing.T) {
 func TestTwoClientsWithTheSameOptionsKeepTheirOwnConnections(t *testing.T) {
 	t.Parallel()
 	server := newPipeServer(t, func(s *pipeServer, _ int32, conn net.Conn) { s.upgrade(conn, 0, serverInfo, "PONG\r\n") })
-	synctest.Test(t, func(t *testing.T) {
-		server.ctx = t.Context()
-		first, err := server.connect()
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer first.Close()
-		second, err := natsconn.Connect("", func(o *nats.Options) error {
-			*o = first.Opts
-			return nil
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer second.Close()
-		if err := second.ForceReconnect(); err != nil {
-			t.Fatal(err)
-		}
-		time.Sleep(time.Minute)
-		synctest.Wait()
-		if first.Reconnects != 0 || !first.IsConnected() || second.Reconnects != 1 || !second.IsConnected() || server.open.Load() != 2 {
-			t.Errorf("the first client is %s after %d reconnects and the second %s after %d, with %d connections open, want both connected, the first with no reconnect",
-				first.Status(), first.Reconnects, second.Status(), second.Reconnects, server.open.Load())
-		}
+	server.ctx = testwait.Context(t)
+	first, err := server.connect(nats.Timeout(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.Close()
+	reconnected := make(chan struct{}, 1)
+	second, err := natsconn.Connect("", func(o *nats.Options) error {
+		*o = first.Opts
+		o.ReconnectedCB = func(*nats.Conn) { reconnected <- struct{}{} }
+		return nil
 	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer second.Close()
+	if err := second.ForceReconnect(); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Receive(t, "the second client to connect again", reconnected)
+	if again := first.Stats().Reconnects; again != 0 || !first.IsConnected() || !second.IsConnected() || server.open.Load() != 2 {
+		t.Errorf("the first client is %s after %d reconnects and the second %s, with %d connections open, want both connected, the first with no reconnect",
+			first.Status(), again, second.Status(), server.open.Load())
+	}
 }

@@ -74,17 +74,19 @@ func (d *ClientDialer) ForAnotherClient() nats.CustomDialer { return d.dial }
 var errOwnHandshake = errors.New("natsconn: a dialer that makes the TLS handshake itself cannot reach a wss:// server, since nats.go then never reads from the connection")
 
 func (d *ClientDialer) serve(o *nats.Options) error {
+	own, ok := o.CustomDialer.(interface{ SkipTLSHandshake() bool })
+	ownHandshake := ok && own.SkipTLSHandshake()
 	if one, ok := o.CustomDialer.(interface{ ForAnotherClient() nats.CustomDialer }); ok {
 		o.CustomDialer = one.ForAnotherClient()
 	}
 	if !overTLSWebSocket(o.Url) && !slices.ContainsFunc(o.Servers, overTLSWebSocket) {
 		return nil
 	}
+	if ownHandshake {
+		return errOwnHandshake
+	}
 	timeout := cmp.Or(o.Timeout, nats.DefaultTimeout)
 	if custom := o.CustomDialer; custom != nil {
-		if own, ok := custom.(interface{ SkipTLSHandshake() bool }); ok && own.SkipTLSHandshake() {
-			return errOwnHandshake
-		}
 		d.dial = WithHandshakeDeadline(func(_ context.Context, network, address string) (net.Conn, error) {
 			return custom.Dial(network, address)
 		}, timeout)

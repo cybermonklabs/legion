@@ -60,6 +60,10 @@ type ownHandshakeDialer struct{ natsconn.DialFunc }
 
 func (ownHandshakeDialer) SkipTLSHandshake() bool { return true }
 
+type ownHandshakeClientDialer struct{ *natsconn.ClientDialer }
+
+func (ownHandshakeClientDialer) SkipTLSHandshake() bool { return true }
+
 // The peer has hung up before the handshake, so each connect ends at once and the first deadline
 // of its connection is the one it began the handshake with.
 func TestConnectBeginsAHandshakeWithItsTimeoutOnTheCallersOwnDialer(t *testing.T) {
@@ -133,18 +137,31 @@ func TestConnectLeavesTheDialerOfAServerWithoutAWebSocket(t *testing.T) {
 
 func TestConnectRefusesAWSSServerForADialerThatMakesTheHandshakeItself(t *testing.T) {
 	t.Parallel()
-	dialled := false
-	own := ownHandshakeDialer{func(context.Context, string, string) (net.Conn, error) {
-		dialled = true
-		return nil, errors.New("no server")
-	}}
-	conn, err := natsconn.Connect("wss://nats.example.test", nats.SetCustomDialer(own), nats.SkipHostLookup(), nats.RetryOnFailedConnect(true))
-	if err == nil {
-		conn.Close()
-		t.Fatal("the connect was taken, want it refused")
-	}
-	if dialled {
-		t.Fatalf("the connect dialled the server before it ended with %v", err)
+	for _, row := range []struct {
+		name string
+		own  func(natsconn.DialFunc) nats.CustomDialer
+	}{
+		{"a dialer of its own", func(dial natsconn.DialFunc) nats.CustomDialer { return ownHandshakeDialer{dial} }},
+		{"a dialer that embeds a ClientDialer", func(dial natsconn.DialFunc) nats.CustomDialer {
+			return ownHandshakeClientDialer{natsconn.NewClientDialer(dial)}
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			dialled := false
+			own := row.own(func(context.Context, string, string) (net.Conn, error) {
+				dialled = true
+				return nil, errors.New("no server")
+			})
+			conn, err := natsconn.Connect("wss://nats.example.test", nats.SetCustomDialer(own), nats.SkipHostLookup(), nats.RetryOnFailedConnect(true), nats.ReconnectWait(time.Hour))
+			if err == nil {
+				conn.Close()
+				t.Fatal("the connect was taken, want it refused")
+			}
+			if dialled {
+				t.Fatalf("the connect dialled the server before it ended with %v", err)
+			}
+		})
 	}
 }
 

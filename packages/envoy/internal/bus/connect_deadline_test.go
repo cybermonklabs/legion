@@ -115,9 +115,7 @@ func TestAClientWhoseLoginIsRefusedAtEachReconnectHoldsOneConnection(t *testing.
 func TestAClientMadeFromTheOptionsOfAnotherLeavesItsConnection(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
-	reconnected := make(chan struct{}, 1)
-	first, err := connectTrying(testwait.Context(t), 1, 0, clock.Real(), newCallbackLines(slog.Default(), "first"), "first", []string{url}, nil, nil,
-		connectCallbacks{reconnected: func(*nats.Conn) { reconnected <- struct{}{} }}, nil)
+	first, err := connectTrying(testwait.Context(t), 1, 0, clock.Real(), newCallbackLines(slog.Default(), "first"), "first", []string{url}, nil, nil, connectCallbacks{}, nil)
 	require.NoError(t, err)
 	t.Cleanup(first.Close)
 	second, err := natsconn.Connect("", func(o *nats.Options) error {
@@ -128,7 +126,7 @@ func TestAClientMadeFromTheOptionsOfAnotherLeavesItsConnection(t *testing.T) {
 	t.Cleanup(second.Close)
 	require.NoError(t, first.FlushWithContext(testwait.Context(t)))
 	require.NoError(t, second.FlushWithContext(testwait.Context(t)))
-	require.Empty(t, reconnected, "the first client had to connect again")
+	require.Zero(t, first.Stats().Reconnects, "the first client had to connect again")
 }
 
 type deadlineConn struct {
