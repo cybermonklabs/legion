@@ -27,11 +27,12 @@ f-string from its start token to its end token, or null when `tokenize` raises.
 `write` regenerates the rows, computes the running version's `runs` and `tokens`, keeps the other
 versions' fields of a row whose text is unchanged, refuses to write when a declared answer is
 false against a run (a stated-limit row must be false), and formats the file with Biome. Run it
-under CPython 3.11, 3.12, 3.13 and 3.14. `check` first observes a positive control cell and a
-planted fault (an answer that drops the order rule must be found false), then recomputes the
-running version's fields and compares them with the file. It prints one line per difference and
-the counters, and exits 1 on a difference, 2 when the control or the planted fault fails, and 3
-when a counter is 0.
+under CPython 3.11, 3.12, 3.13 and 3.14. `check` first compares the file's rows with the declared
+rows; when they differ, it prints each difference and exits 1 before any cell runs. Then it
+observes a positive control cell and a planted fault (an answer that drops the order rule must be
+found false), runs the declared cells, and compares the running version's fields with the file.
+It prints one line per difference and the counters, and exits 1 on a difference, 2 when the
+control or the planted fault fails, and 3 when a counter is 0.
 """
 
 import concurrent.futures
@@ -998,11 +999,12 @@ def write():
 
 
 def check():
-    controls()
-    stored = {row["id"]: row for row in load()}
-    differences, shadowed, corpus = [], 0, []
-    expected = rows()
-    for row in expected:
+    stored, differences, shadowed, pairs = {}, [], 0, []
+    for row in load():
+        if row["id"] in stored:
+            differences.append({"id": row["id"], "more than once in the corpus": True})
+        stored[row["id"]] = row
+    for row in rows():
         old = stored.pop(row["id"], None)
         if old is None:
             differences.append({"id": row["id"], "missing from the corpus": True})
@@ -1010,8 +1012,17 @@ def check():
         for k in DECLARED_FIELDS:
             if old.get(k) != row.get(k):
                 differences.append({"id": row["id"], "field": k, "corpus": old.get(k), "declared": row.get(k)})
-        corpus.append(old)
-    for old, (run, spans, rewrote) in zip(corpus, computed(corpus)):
+        pairs.append((row, old))
+    for id_ in stored:
+        differences.append({"id": id_, "not declared": True})
+    if differences:
+        for item in differences:
+            print(json.dumps({"difference": item}))
+        print(json.dumps({"stopped": "the file's rows are not the declared rows, so no cell runs"}))
+        sys.exit(1)
+    controls()
+    corpus = [old for _, old in pairs]
+    for old, (run, spans, rewrote) in zip(corpus, computed([row for row, _ in pairs])):
         shadowed += rewrote > 0
         if old["runs"].get(VERSION, "absent") != run:
             differences.append({"id": old["id"], "field": f"runs.{VERSION}", "corpus": old["runs"].get(VERSION, "absent"), "now": run})
@@ -1019,8 +1030,6 @@ def check():
             differences.append({"id": old["id"], "field": f"tokens.{VERSION}", "corpus": old["tokens"].get(VERSION, "absent"), "now": spans})
         if verdict(old, VERSION) in ("wrong", "limit not held"):
             differences.append({"id": old["id"], "declared answer false": old["runs"].get(VERSION)})
-    for id_ in stored:
-        differences.append({"id": id_, "not declared": True})
     for item in differences:
         print(json.dumps({"difference": item}))
     counts = counters(corpus, shadowed)
