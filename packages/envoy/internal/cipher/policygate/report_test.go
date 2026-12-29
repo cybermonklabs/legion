@@ -19,7 +19,7 @@ import (
 
 func TestPolicyGateSummaryIsCanonicalAndReportsUnknown(t *testing.T) {
 	r := Report{
-		Sources: map[string]Count{"z": 1, "a": 2}, Unknown: []string{"persons group people@example.com"},
+		Sources: map[string]Count{"z": 1, "a": 2, "credentials": 2}, Unknown: []string{"persons group people@example.com"},
 		ExpectedDifferences: []Difference{{Gate: "decisions", Before: "person by anyone for 1s", After: "person by ada@example.com for 1s"}},
 		Unserved:            []Case{{Credential: "PENDING_APP", Before: "pending", After: "pending"}},
 	}
@@ -34,7 +34,7 @@ func TestPolicyGateSummaryIsCanonicalAndReportsUnknown(t *testing.T) {
 	if err := json.Unmarshal(b, &decoded); err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Contains(b, []byte(`"sources":{"a":2,"z":1}`)) || bytes.ContainsRune(b, '\n') || !strings.Contains(string(b), `"unknown":["persons group people@example.com"]`) {
+	if !bytes.Contains(b, []byte(`"sources":{"credentials":2}`)) || bytes.ContainsRune(b, '\n') || !strings.Contains(string(b), `"unknown":["persons group people@example.com"]`) {
 		t.Fatalf("summary lost source evidence or is not canonical: %s", b)
 	}
 	if decoded["differences"] != float64(0) || decoded["expected_differences"] != float64(1) || decoded["unserved"] != float64(1) {

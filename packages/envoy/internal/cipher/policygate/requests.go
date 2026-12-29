@@ -1,7 +1,6 @@
 package policygate
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -144,7 +143,9 @@ type requestCase struct {
 	req              ghrequest.Request
 	variant, account string
 	body             string
+	query            string // the raw query, which no report prints: a row may ask for an exact one
 	headers          [][2]string
+	row              string // the allow row that the case is written to meet, if it is
 }
 
 func todayProxyAdmits(profile requestProfile, c requestCase) routeAnswer {
@@ -155,41 +156,54 @@ func todayProxyAdmits(profile requestProfile, c requestCase) routeAnswer {
 	if err != nil {
 		path = c.req.Path
 	}
-	if len(profile.rules.Names) != 0 {
-		_, why := proxyrules.Admit(profile.rules, proxyrules.Grant{Secret: profile.name, Placeholder: "request-probe"}, &proxyrules.Request{
-			ConnectHost: c.req.Host, ConnectPort: 443, SNI: c.req.Host, HostHeader: c.req.Host, Method: c.req.Method, Path: path, RawPath: c.req.Path, Body: c.body, Headers: c.headers,
-		})
-		if why != "" {
-			return routeRefusal(403, "AIRLOCK_NOT_ALLOWED", why)
-		}
+	if why := proxyRefusal(profile, c, path); why != "" {
+		return routeRefusal(403, "AIRLOCK_NOT_ALLOWED", why)
 	}
 	if profile.scope.Value == githubname.ValueApp {
 		return routeAnswer{status: 200, credential: profile.source, appID: profile.appID}
 	}
-	if repositoryPath, ok := strings.CutPrefix(path, "/repos/"); ok {
-		pathOwner, _, _ := githubname.SplitEntry(repositoryPath)
-		for _, header := range c.headers {
-			if !strings.EqualFold(header[0], proxyrules.CipherRepositoryHeader) {
-				continue
-			}
-			headerOwner, _, ok := githubname.SplitEntry(strings.TrimSpace(header[1]))
-			if ok && !strings.EqualFold(pathOwner, headerOwner) {
-				return routeRefusal(400, "GITHUB_ACCOUNTS_MIXED", "")
-			}
+	names := accountsNamed(c, path)
+	for _, name := range names {
+		if name != names[0] {
+			return routeRefusal(400, "GITHUB_ACCOUNTS_MIXED", "")
 		}
 	}
-	if !slices.ContainsFunc(profile.scope.Accounts, func(a string) bool { return strings.EqualFold(a, c.account) }) {
+	account := c.account
+	// The proxy picks one of a grant's installations by the account a request names. A grant of one token
+	// has nothing to pick, so there the names choose nothing.
+	if profile.scope.Value == githubname.ValueInstallations {
+		if len(names) == 0 {
+			return routeRefusal(400, "GITHUB_ACCOUNT_UNNAMED", "")
+		}
+		account = names[0]
+	}
+	if !profile.serves(account) {
 		return routeRefusal(403, "GITHUB_REPOSITORY_NOT_SERVED", "")
 	}
 	return routeAnswer{status: 200, credential: profile.source, appID: profile.appID}
 }
 
-func newProxyAdmits(profile requestProfile, c requestCase, snap *cedarpolicy.Snapshot, p policy.Requester, groups record.Groups, grant ghrequest.Grant) routeAnswer {
+// proxyRefusal is why the proxy rules of profile refuse c, whose decoded path is path, and "" where they do not.
+func proxyRefusal(profile requestProfile, c requestCase, path string) string {
+	if len(profile.rules.Names) == 0 {
+		return ""
+	}
+	_, why := proxyrules.Admit(profile.rules, proxyrules.Grant{Secret: profile.name, Placeholder: "request-probe"}, &proxyrules.Request{
+		ConnectHost: c.req.Host, ConnectPort: 443, SNI: c.req.Host, HostHeader: c.req.Host, Method: c.req.Method, Path: path, RawPath: c.req.Path, Query: c.query, Body: c.body, Headers: c.headers,
+	})
+	return why
+}
+
+func (p requestProfile) serves(account string) bool {
+	return p.scope != nil && slices.ContainsFunc(p.scope.Accounts, func(a string) bool { return strings.EqualFold(a, account) })
+}
+
+func newProxyAdmits(profile requestProfile, c requestCase, snap *cedarpolicy.Snapshot, p policy.Requester, groups record.Groups, grant ghrequest.Grant, decider ghrequest.Decider) routeAnswer {
 	out := todayProxyAdmits(profile, c)
 	if out.status != 200 || profile.scope.Value == githubname.ValueApp {
 		return out
 	}
-	result := ghrequest.Decide(snap, p, groups, grant, c.req)
+	result := decider.Decide(snap, p, groups, grant, c.req)
 	if !result.Allowed {
 		return cedarRefusal("GITHUB_REQUEST_NOT_ALLOWED", result)
 	}
@@ -216,7 +230,9 @@ type requestGrant struct {
 
 type reportedGrant struct {
 	principal      string
+	sort           string // principalSort
 	representative int
+	variant        string // how the variants of its cases start: how it differs from the grant of today's settings
 }
 
 type grantClass struct {
@@ -224,20 +240,118 @@ type grantClass struct {
 	grant    ghrequest.Grant
 }
 
-func compareRequests(ctx context.Context, in Inputs, snapshot *cedarpolicy.Snapshot, principals []policy.Requester, report *Report) error {
+// cedarQuestions is the repositories that the converted policy was asked about for one case, each in lower
+// case, and "" for a question that names none. Several workers ask at once.
+type cedarQuestions struct {
+	mu    sync.Mutex
+	asked map[string]bool
+}
+
+func (q *cedarQuestions) add(repository string) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.asked == nil {
+		q.asked = map[string]bool{}
+	}
+	q.asked[repository] = true
+}
+
+// take reports whether every one of repositories was asked about, and starts again with none.
+func (q *cedarQuestions) take(repositories []string) bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	asked := q.asked
+	q.asked = nil
+	if len(repositories) == 0 {
+		return asked[""]
+	}
+	return !slices.ContainsFunc(repositories, func(r string) bool { return !asked[strings.ToLower(r)] })
+}
+
+// requestSides is one profile as each side holds a request to it, and the requests to compare.
+type requestSides struct {
+	before, after requestProfile
+	cases         []requestCase
+}
+
+// requestComparison is what the comparison of requests reads for every profile.
+type requestComparison struct {
+	in          Inputs
+	snapshot    *cedarpolicy.Snapshot
+	groups      record.Groups
+	rows        map[string]policyrev.ProfileRow
+	appIDs      map[string]string
+	credentials map[string]policyrev.CredentialAttributes
+	samples     map[[2]string][]string
+}
+
+func newRequestComparison(in Inputs, snapshot *cedarpolicy.Snapshot) *requestComparison {
 	converted := snapshot.Rows()
-	rows, ids := convertedRequestProfiles(converted)
-	credentials := make(map[string]policyrev.CredentialAttributes, len(converted.Credentials))
+	q := &requestComparison{in: in, snapshot: snapshot, groups: in.Groups, credentials: make(map[string]policyrev.CredentialAttributes, len(converted.Credentials)), samples: map[[2]string][]string{}}
+	q.rows, q.appIDs = convertedRequestProfiles(converted)
 	for _, row := range converted.Credentials {
-		credentials[row.Name] = row.Attributes
+		q.credentials[row.Name] = row.Attributes
+	}
+	if q.groups != nil {
+		q.groups = &requestGroupSnapshot{groups: q.groups, facts: map[[2]string][2]bool{}}
+	}
+	return q
+}
+
+// sides is the profile that secret is served as today. It is false where there is nothing to compare, and
+// report then says why.
+func (q *requestComparison) sides(ctx context.Context, secret policy.Secret, report *Report) (requestSides, bool, error) {
+	name, app := secret.Name, secret.Profile.Source
+	if secret.Profile.GitHub == nil {
+		report.missingPopulation("GitHub scope for profile " + name)
+		return requestSides{}, false, nil
+	}
+	rules, err := todayRules(q.in, name, secret.Proxy, secret.Profile.Allow)
+	if err != nil {
+		return requestSides{}, false, err
+	}
+	s := requestSides{before: requestProfile{name: name, source: app, appID: q.in.AppIDs[app], scope: secret.Profile.GitHub, rules: rules}, after: requestProfile{name: name}}
+	if row, ok := q.rows[name]; ok {
+		s.after.source = row.Credential
+		if q.in.Served(row.Credential) {
+			s.after.appID = q.appIDs[row.Credential]
+		}
+		if len(row.GitHub) != 0 {
+			if err := json.Unmarshal(row.GitHub, &s.after.scope); err != nil {
+				return requestSides{}, false, fmt.Errorf("profile %s GitHub scope: %w", name, err)
+			}
+		}
+		var allow []proxyrules.Allow
+		if len(row.Allow) != 0 {
+			if err := json.Unmarshal(row.Allow, &allow); err != nil {
+				return requestSides{}, false, fmt.Errorf("profile %s proxy rules: %w", name, err)
+			}
+		}
+		s.after.rules = convertedRules(q.in, row, q.credentials[row.Credential], allow)
+	}
+	s.cases = requestCases(ctx, q.in, s.before, s.after, q.samples, report)
+	if len(s.cases) == 0 {
+		report.missingPopulation("requests for GitHub profile " + name)
+	}
+	return s, len(s.cases) != 0, nil
+}
+
+func (q *requestComparison) today(s requestSides, c requestCase) routeAnswer {
+	return recordRequestMint(q.in, s.before, c, todayProxyAdmits(s.before, c), false)
+}
+
+func (q *requestComparison) converted(s requestSides, c requestCase, g requestGrant, decider ghrequest.Decider) routeAnswer {
+	return recordRequestMint(q.in, s.after, c, newProxyAdmits(s.after, c, q.snapshot, g.principal, q.groups, g.grant, decider), true)
+}
+
+func compareRequests(ctx context.Context, in Inputs, snapshot *cedarpolicy.Snapshot, principals []policy.Requester, report *Report) error {
+	q := newRequestComparison(in, snapshot)
+	held, err := q.heldGrants(ctx, report)
+	if err != nil {
+		return err
 	}
 	oldProfiles := legacyAppProfiles(in)
-	cache := map[[2]string][]string{}
-	groups := in.Groups
-	if groups != nil {
-		groups = &requestGroupSnapshot{groups: groups, facts: map[[2]string][2]bool{}}
-	}
-	_, identityClasses := snapshot.Compiled().PrincipalClasses(principals, groups)
+	_, identityClasses := snapshot.Compiled().PrincipalClasses(principals, q.groups)
 	totalProfiles := 0
 	for _, name := range slices.Sorted(maps.Keys(oldProfiles)) {
 		if err := ctx.Err(); err != nil {
@@ -252,129 +366,165 @@ func compareRequests(ctx context.Context, in Inputs, snapshot *cedarpolicy.Snaps
 		if !in.Served(app) {
 			continue
 		}
-		if secret.Profile.GitHub == nil {
-			report.missingPopulation("GitHub scope for profile " + name)
-			continue
-		}
-		before := requestProfile{name: name, source: app, appID: in.AppIDs[app], scope: secret.Profile.GitHub}
-		rules, err := todayRules(in, name, secret.Proxy, secret.Profile.Allow)
+		sides, ok, err := q.sides(ctx, secret, report)
 		if err != nil {
 			return err
 		}
-		before.rules = rules
-		after := requestProfile{name: name}
-		if row, ok := rows[name]; ok {
-			after.source = row.Credential
-			if in.Served(row.Credential) {
-				after.appID = ids[row.Credential]
-			}
-			if len(row.GitHub) != 0 {
-				if err := json.Unmarshal(row.GitHub, &after.scope); err != nil {
-					return fmt.Errorf("profile %s GitHub scope: %w", name, err)
-				}
-			}
-			var allow []proxyrules.Allow
-			if len(row.Allow) != 0 {
-				if err := json.Unmarshal(row.Allow, &allow); err != nil {
-					return fmt.Errorf("profile %s proxy rules: %w", name, err)
-				}
-			}
-			after.rules = convertedRules(in, row, credentials[row.Credential], allow)
-		}
-		cases := requestCases(ctx, in, before, cache, report)
-		if len(cases) == 0 {
+		if !ok {
 			continue
 		}
-		var grants []reportedGrant
-		var reps []requestGrant
-		seen := map[grantClass]int{}
-		for i, principal := range principals {
-			decision, err := legacyDecision(in.Set, secret, principal, decisionLifetime{}, in.JudgeEnabled)
-			if err == nil && decision.Kind == "" && decision.MaxSeconds > 0 {
-				// A profile can refuse the unsigned default but admit a signed grant at its cap.
-				decision, err = legacyDecision(in.Set, secret, principal, decisionLifetime{seconds: decision.MaxSeconds}, in.JudgeEnabled)
-			}
-			if err != nil {
-				return fmt.Errorf("profile %s, requester %s: %w", name, principalLabel(principal), err)
-			}
-			if decision.Kind == "" {
-				continue
-			}
-			if decision.Kind == "judge" && in.Set.Withholds(principal, name) {
-				decision.Kind = "person"
-			}
-			grant := ghrequest.Grant{Name: name, Kind: decision.Kind, Lifetime: policy.Lifetime{Seconds: decision.Seconds, Session: decision.Session}}
-			id := i
-			if identityClasses != nil {
-				id = identityClasses[i]
-			}
-			class := grantClass{id, grant}
-			index, ok := seen[class]
-			g := requestGrant{principal, grant}
-			if !ok {
-				index = len(reps)
-				seen[class] = index
-				reps = append(reps, g)
-			}
-			grants = append(grants, reportedGrant{principal: principalLabel(principal), representative: index})
+		grants, reps, err := requestGrants(in, snapshot, secret, principals, identityClasses)
+		if err != nil {
+			return err
 		}
 		if len(grants) == 0 {
 			report.missingPopulation("admitted principals for GitHub profile " + name)
 			continue
 		}
-		first := grants[0]
-		release := reps[first.representative]
-		releaseCase := Case{Profile: name, Credential: app, Principal: first.principal, Variant: "pre-conversion-grant"}
-		if in.skipLegacyRelease {
-			report.missingPopulation("legacy release answer for pre-conversion grant " + name)
-			continue
-		}
-		prior, err := in.Set.Evaluate(name, release.principal)
-		if err != nil || prior.Outcome == "" {
-			report.missingPopulation(fmt.Sprintf("legacy release answer for pre-conversion grant %s: %v", name, err))
-			continue
-		}
-		current := snapshot.Compiled().Authorize(cedarpolicy.Request{
-			Action: policy.ActionUse, Name: name, ResourceType: "Profile", Requester: release.principal, Groups: groups,
-			Lifetime: release.grant.Lifetime, Decision: release.grant.Kind, Withheld: snapshot.Withholds(release.principal, name),
-		})
-		legacyAllowed := prior.Outcome == policy.Automatic || prior.Outcome == policy.Approval
-		cedarAllowed := current.Kind == release.grant.Kind && current.Err == nil && len(current.Errors) == 0
-		if !legacyAllowed || !cedarAllowed {
-			report.Differences = append(report.Differences, Difference{Gate: requestsRoute, Case: releaseCase, Before: prior.Outcome, After: fmt.Sprintf("%s (%v)", current.Kind, current.Err)})
-		}
-		report.expect(requestsRoute, name, (len(grants)+1)*len(cases))
-		if after.scope == nil {
+		report.expect(requestsRoute, name, len(grants)*len(sides.cases))
+		if sides.after.scope == nil {
 			report.Differences = append(report.Differences, Difference{Gate: requestsRoute, Case: Case{Profile: name, Credential: app}, Before: "served profile", After: "no converted GitHub profile"})
 			continue
 		}
-		answers := make([]routeAnswer, len(reps))
-		run, closeWorkers := requestWorkers(reps, answers, min(runtime.GOMAXPROCS(0), len(reps)), func(c requestCase, g requestGrant) routeAnswer {
-			return recordRequestMint(in, after, c, newProxyAdmits(after, c, snapshot, g.principal, groups, g.grant), true)
-		})
-		for _, c := range cases {
-			if err := ctx.Err(); err != nil {
-				closeWorkers()
-				return err
-			}
-			if in.omitRequestCase != nil && in.omitRequestCase(Case{Profile: name, Credential: app, Request: c.req, Variant: c.variant}) {
-				continue
-			}
-			old := recordRequestMint(in, before, c, todayProxyAdmits(before, c), false)
-			run(c)
-			for _, g := range grants {
-				report.count(requestsRoute, name)
-				test := Case{Principal: g.principal, Credential: app, Profile: name, Request: c.req, Variant: c.variant}
-				report.compare(requestsRoute, test, old, answers[g.representative], c.variant == "invalid-path")
-			}
-			report.count(requestsRoute, name)
-			test := Case{Principal: first.principal, Credential: app, Profile: name, Request: c.req, Variant: "pre-conversion-grant/" + c.variant}
-			report.compare(requestsRoute, test, old, answers[first.representative], c.variant == "invalid-path")
+		if err := q.compare(ctx, sides, grants, reps, report); err != nil {
+			return err
 		}
-		closeWorkers()
+		if err := q.compareHeldRequests(ctx, sides, held[name], report); err != nil {
+			return err
+		}
 	}
 	if totalProfiles == 0 && in.controlCredential == "" && !hasConfiguredAppProfile(in) {
 		report.missingPopulation("GitHub profiles and access words")
+	}
+	return nil
+}
+
+// requestGrants is the grant that today's policy gives each principal for secret, under each setting of
+// the judge, and one more for the first principal who gets one while withholding the name. A person's
+// grant and a judge's can meet different forbids, and a withheld name is a person's to give also where the
+// App is otherwise served at once. A principal whose session does not name the App's private project is asked
+// as if it did: otherwise only a recorded session could get a grant of it, and the result would say that
+// there is one. Principals whom no policy tells apart share a representative in reps.
+func requestGrants(in Inputs, snapshot *cedarpolicy.Snapshot, secret policy.Secret, principals []policy.Requester, identityClasses []int) (grants []reportedGrant, reps []requestGrant, err error) {
+	seen := map[grantClass]int{}
+	add := func(principal policy.Requester, identity int, grant ghrequest.Grant, variant string) {
+		class := grantClass{identity, grant}
+		index, ok := seen[class]
+		if !ok {
+			index = len(reps)
+			seen[class] = index
+			reps = append(reps, requestGrant{principal, grant})
+		}
+		grants = append(grants, reportedGrant{principal: principalLabel(principal), sort: principalSort(principal), representative: index, variant: variant})
+	}
+	ways := judgeWays(in, snapshot, secret.Name)
+	for i, principal := range principals {
+		identity := i
+		if identityClasses != nil {
+			identity = identityClasses[i]
+		}
+		asks := inOwnProject(principal, secret)
+		if len(asks.Projects) != len(principal.Projects) {
+			identity = -2 - identity // Principals of one class stay alike when each is given the same project.
+		}
+		var given []ghrequest.Grant
+		for _, way := range ways {
+			grant, ok, err := admittedGrant(in, secret, asks, way.judge)
+			if err != nil {
+				return nil, nil, err
+			}
+			if !ok || slices.Contains(given, grant) {
+				continue
+			}
+			given = append(given, grant)
+			add(asks, identity, grant, way.variant)
+		}
+	}
+	for _, principal := range principals {
+		if principal.Restricted || in.Set.Withholds(principal, secret.Name) {
+			continue
+		}
+		principal = inOwnProject(principal, secret)
+		principal.Withheld = append(slices.Clone(principal.Withheld), secret.Name)
+		grant, ok, err := admittedGrant(in, secret, principal, in.JudgeEnabled)
+		if err != nil {
+			return nil, nil, err
+		}
+		if ok {
+			add(principal, -1, grant, withheldVariant(true))
+			break
+		}
+	}
+	return grants, reps, nil
+}
+
+// inOwnProject is r with secret's project given to its session, where that project is private and it is not.
+func inOwnProject(r policy.Requester, secret policy.Secret) policy.Requester {
+	if secret.Project == "" || r.ProjectStates[secret.Project] != policy.ProjectPrivate || slices.Contains(r.Projects, secret.Project) {
+		return r
+	}
+	return inProjects(r, []string{secret.Project}, policy.ProjectPrivate, true)
+}
+
+// admittedGrant is the grant that today's policy gives principal for secret, and false for none.
+func admittedGrant(in Inputs, secret policy.Secret, principal policy.Requester, judge bool) (ghrequest.Grant, bool, error) {
+	decision, err := legacyDecision(in.Set, secret, principal, decisionLifetime{}, judge)
+	if err == nil && decision.Kind == "" && decision.MaxSeconds > 0 {
+		// A profile can refuse the unsigned default but admit a signed grant at its cap.
+		decision, err = legacyDecision(in.Set, secret, principal, decisionLifetime{seconds: decision.MaxSeconds}, judge)
+	}
+	if err != nil {
+		return ghrequest.Grant{}, false, fmt.Errorf("profile %s, asked by %s: %w", secret.Name, principalSort(principal), err)
+	}
+	if decision.Kind == "judge" && in.Set.Withholds(principal, secret.Name) {
+		decision.Kind = "person"
+	}
+	return ghrequest.Grant{Name: secret.Name, Kind: decision.Kind, Lifetime: policy.Lifetime{Seconds: decision.Seconds, Session: decision.Session}}, decision.Kind != "", nil
+}
+
+// compare asks both sides for each case. Two equal refusals say nothing of the converted policy, so the
+// profile is unknown where a request that today's side admits did not reach that policy for each
+// repository it names, where today's side refuses the request an allow row was written for, and where it
+// admits no request at all.
+func (q *requestComparison) compare(ctx context.Context, sides requestSides, grants []reportedGrant, reps []requestGrant, report *Report) error {
+	name, app := sides.before.name, sides.before.source
+	var questions cedarQuestions
+	answers := make([]routeAnswer, len(reps))
+	run, closeWorkers := requestWorkers(reps, answers, min(runtime.GOMAXPROCS(0), len(reps)), func(c requestCase, g requestGrant) routeAnswer {
+		return q.converted(sides, c, g, ghrequest.Decider{AfterAnswer: questions.add})
+	})
+	defer closeWorkers()
+	// The App's own value signs no request, so none of it reaches a policy; compareDecisions holds its release.
+	exercised := sides.before.scope.Value == githubname.ValueApp
+	for _, c := range sides.cases {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if q.in.omitRequestCase != nil && q.in.omitRequestCase(Case{Profile: name, Credential: app, Request: c.req, Variant: c.variant}) {
+			continue
+		}
+		old := q.today(sides, c)
+		run(c)
+		reached, found := questions.take(c.req.Repositories), len(report.Differences)
+		for _, g := range grants {
+			report.count(requestsRoute, name)
+			test := Case{Principal: g.principal, sort: g.sort, Credential: app, Profile: name, Request: c.req, Variant: g.variant + c.variant}
+			report.compare(requestsRoute, test, old, answers[g.representative], c.variant == invalidPath)
+		}
+		switch {
+		case old.status != 200:
+			if c.row != "" {
+				report.missingPopulation(fmt.Sprintf("requests for GitHub profile %s: today's rules refuse the one that %s is for", name, c.row))
+			}
+		case sides.before.scope.Value == githubname.ValueApp, c.variant == invalidPath:
+		case reached:
+			exercised = true
+		case len(report.Differences) == found:
+			report.missingPopulation(fmt.Sprintf("requests for GitHub profile %s: the converted policy was not asked about each repository of case %q", name, c.variant))
+		}
+	}
+	if !exercised {
+		report.missingPopulation("requests for GitHub profile " + name + ": today's side admits none that asks the converted policy")
 	}
 	return nil
 }
@@ -389,11 +539,13 @@ func hasConfiguredAppProfile(in Inputs) bool {
 	return false
 }
 
-func requestCases(ctx context.Context, in Inputs, p requestProfile, cache map[[2]string][]string, report *Report) []requestCase {
+const invalidPath = "invalid-path"
+
+func requestCases(ctx context.Context, in Inputs, p, converted requestProfile, cache map[[2]string][]string, report *Report) []requestCase {
 	// The stand-in host where the local stack names one, so a proxied profile's cases reach a
 	// decision instead of stopping at the kind's host check. A production start names none and
 	// uses githubname.APIHost, the only host a deployment's rules bind.
-	host := cmp.Or(in.RequestHost, githubname.APIHost)
+	host := in.apiHost()
 	newRequest := func(method, path string, repos ...string) ghrequest.Request {
 		return ghrequest.Request{APIHost: true, Host: host, Method: method, Path: path, Repositories: repos}
 	}
@@ -405,29 +557,30 @@ func requestCases(ctx context.Context, in Inputs, p requestProfile, cache map[[2
 		return nil
 	}
 	repo := repositories[0]
-	owner, name, _ := githubname.SplitEntry(repo)
+	owner, _, _ := githubname.SplitEntry(repo)
 	out := make([]requestCase, 0, len(repositories)+5)
 	for _, r := range repositories {
 		account, _, _ := githubname.SplitEntry(r)
 		out = append(out, requestCase{req: newRequest("GET", "/repos/"+r, r), account: account, variant: "repository"})
 	}
 	out = append(out, requestCase{req: newRequest("GET", "/orgs/"+owner+"/actions/runners"), account: owner, variant: "owner-only"})
-	gql := newRequest("POST", "/graphql", repo)
-	gql.GraphQL = &ghrequest.GraphQLOperation{Readable: true, Type: "query", RootFields: []string{"repository"}}
-	body, _ := json.Marshal(map[string]string{"query": fmt.Sprintf(`query { repository(owner: %q, name: %q) { id } }`, owner, name)})
-	out = append(out, requestCase{req: gql, body: string(body), account: owner, variant: "graphql"})
+	gql := requestCase{req: newRequest("POST", graphQLPath), account: owner, variant: "graphql"}
+	gql.readInGraphQL(repo)
+	out = append(out, gql)
 	other := "gate-other-owner"
 	if other == owner {
 		other += "-2"
 	}
-	return append(out,
+	out = append(out,
 		requestCase{
 			req: newRequest("GET", "/repos/"+repo, repo, other+"/other"), account: owner, variant: "mixed-accounts",
 			headers: [][2]string{{proxyrules.CipherRepositoryHeader, other + "/other"}},
 		},
-		requestCase{req: newRequest("GET", "/repos/"+repo+"/pulls%5C1", repo), account: owner, variant: "invalid-path"},
+		requestCase{req: newRequest("GET", "/repos/"+repo+"/pulls%5C1", repo), account: owner, variant: invalidPath},
 		requestCase{req: newRequest("GET", "/repos/"+repo+"/pulls/1", repo), account: owner, variant: "readable-path"},
 	)
+	out = append(out, pairCases(in, p, repositories)...)
+	return append(out, rowCases(in, p, converted, repositories, report)...)
 }
 
 func transportRepositories(ctx context.Context, in Inputs, p requestProfile, samples map[[2]string][]string, report *Report) []string {

@@ -12,13 +12,13 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func publishDelivery(t *testing.T, natsClient *bus.Client, topic, delivery string, fields map[string]string) {
+func publishDelivery(t *testing.T, natsClient *envoybustest.Client, topic, delivery string, fields map[string]string) {
 	t.Helper()
 	payload, err := json.Marshal(fields)
 	if err != nil {
@@ -120,13 +120,13 @@ func TestADeliverySeenAgainWritesNoSecondEffect(t *testing.T) {
 	startIntake(t, intake)
 	awaitBoundDurable(t, natsClient)
 
-	merge := map[string]string{
+	merge := withTestIDs(map[string]string{
 		"kind": "pr", "action": "closed", "merged": "true", "repo": "acme/widgets", "number": "42",
 		"title": issue + ": a widget", "author": "octocat", "url": "https://github.com/acme/widgets/pull/42",
 		"head_repo": "acme/widgets", "head_ref": "topic/widget", "base_ref": "main",
 		"head_sha": fmt.Sprintf("%040x", 4241), "merge_commit_sha": fmt.Sprintf("%040x", 4242),
 		"updated_at": "2024-01-01T02:00:00Z", "merged_at": "2024-01-01T02:00:00Z",
-	}
+	}, "acme/widgets", 42)
 	run := map[string]string{
 		"kind": "workflow", "action": "completed", "repo": "acme/widgets", "path": settings.DeployWorkflowPath, "run_id": "78",
 	}

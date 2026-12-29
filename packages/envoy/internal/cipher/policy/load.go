@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -369,25 +368,20 @@ func ValidGroupOwner(owner string) bool {
 }
 
 type OwnerProblem struct {
-	Name, Reason, Value string
+	Name, Reason string
 }
 
+// DiagnosticName is the name as a message may print it. A key of the owner table that does not read as a
+// credential's name can be anything that somebody wrote there, an address too, so it gives only its length.
 func (p OwnerProblem) DiagnosticName() string {
 	const limit = 160
-	if len(p.Name) > limit {
-		return fmt.Sprintf("<omitted %d bytes>", len(p.Name))
-	}
-	for _, r := range p.Name {
-		if !(r >= 'A' && r <= 'Z' || r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || strings.ContainsRune("_.:/-", r)) {
-			quoted := strconv.QuoteToASCII(p.Name)
-			if len(quoted) > limit {
-				return fmt.Sprintf("<omitted %d bytes>", len(p.Name))
-			}
-			return quoted
-		}
-	}
 	if p.Name == "" {
 		return `""`
+	}
+	if len(p.Name) > limit || strings.ContainsFunc(p.Name, func(r rune) bool {
+		return !(r >= 'A' && r <= 'Z' || r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || strings.ContainsRune("_.:/-", r))
+	}) {
+		return fmt.Sprintf("<omitted %d bytes>", len(p.Name))
 	}
 	return p.Name
 }

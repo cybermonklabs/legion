@@ -178,6 +178,37 @@ func TestGateComparesWhatEachFloorLeavesOpen(t *testing.T) {
 	}
 }
 
+// An App that today's broker refuses keeps its floor in the converted rows: it holds a profile that somebody
+// adds to the App later.
+func TestGateComparesTheFloorOfAnAppNobodyIsServed(t *testing.T) {
+	in := decisionFixture(t, decisionOwner, policy.TierHuman, nil, policytest.ProfilesFile(decisionProfile))
+	in.Unserved = map[string]string{decisionApp: "refused in this test"}
+	in.Served = func(string) bool { return false }
+	for _, lost := range []bool{false, true} {
+		rows := decisionRows(t, in)
+		var want []string
+		if lost {
+			dropPolicy(t, &rows, "converted/EXAMPLE_APP/floor")
+			want = []string{"", laterProfile(decisionApp)}
+		}
+		report := Report{Sources: map[string]Count{}}
+		if err := compareFloors(t.Context(), in, decisionSnapshot(t, rows), nil, &report); err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, d := range report.Differences {
+			if d.Case.Credential != decisionApp {
+				t.Errorf("floor lost %t: a difference of another App: %+v", lost, d)
+			}
+			got = append(got, d.Case.Profile)
+		}
+		slices.Sort(got)
+		if got = slices.Compact(got); !slices.Equal(got, want) || report.Sources["floors"] != 3 {
+			t.Errorf("floor lost %t: differences of the profiles %q over %d names, want %q over the App, a later profile and a later App", lost, got, report.Sources["floors"], want)
+		}
+	}
+}
+
 // TestRunMakesTheChecksNoDecisionShows: what these checks read changes no request and no decision of
 // today, so only a whole run shows that each of them is made.
 func TestRunMakesTheChecksNoDecisionShows(t *testing.T) {

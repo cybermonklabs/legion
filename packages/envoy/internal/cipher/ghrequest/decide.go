@@ -44,11 +44,13 @@ func (d Decider) Decide(snap *cedarpolicy.Snapshot, principal policy.Requester, 
 	}
 	repos := canonicalRepositories(req.Repositories)
 	if grant.Kind == "" {
-		return refused(revision, repos, target.RequestType, "error", nil)
+		out := refused(revision, repos, target.RequestType, "error", nil)
+		out.Err = errors.New("the grant records no decision kind")
+		return out
 	}
 	return d.authorize(snap, cedarpolicy.Request{
 		Action: policy.ActionUse, Name: grant.Name, ResourceType: "Profile", Requester: principal, Groups: groups,
-		Project: grant.Project, Issue: grant.Issue, Decision: grant.Kind, Lifetime: grant.Lifetime, Withheld: snap.Withholds(principal, grant.Name), Target: target,
+		Project: grant.Project, Issue: grant.Issue, Held: grant.Kind, Lifetime: grant.Lifetime, Withheld: snap.Withholds(principal, grant.Name), Target: target,
 	}, repos)
 }
 
@@ -76,28 +78,41 @@ func (d Decider) DecideAppOperation(snap *cedarpolicy.Snapshot, account policy.R
 func (d Decider) authorize(snap *cedarpolicy.Snapshot, req cedarpolicy.Request, repositories []string) Outcome {
 	var permits, forbids, failures []string
 	var noPermit, evaluationError bool
+	var failure error
 	for i := range max(1, len(repositories)) {
 		if len(repositories) != 0 {
 			req.Target.Repository = repositories[i]
 		}
 		a := snap.Compiled().Authorize(req)
+		if a.Kind == "" && a.Err == nil && len(a.Errors) == 0 && req.Held != "" {
+			// The refusal names what forbids the grant's own kind. A policy that forbids only what is given
+			// at once does not refuse what a person or the judge decided.
+			own := req
+			own.Decision = req.Held
+			a = snap.Compiled().Authorize(own)
+		}
 		if d.AfterAnswer != nil {
 			d.AfterAnswer(req.Target.Repository)
 		}
 		if a.Err != nil || len(a.Errors) != 0 {
 			evaluationError = true
 			failures = append(failures, a.Errors...)
+			if failure == nil {
+				failure = a.Err
+			}
 		}
-		forbids = append(forbids, a.Forbids...)
-		if a.Kind != req.Decision {
+		if a.Kind == "" {
 			noPermit = true
+			forbids = append(forbids, a.Forbids...)
 		} else {
 			permits = append(permits, a.Policies...)
 		}
 	}
 	switch {
 	case evaluationError:
-		return refused(snap.Revision(), repositories, req.Target.RequestType, "error", sortedUnique(failures))
+		out := refused(snap.Revision(), repositories, req.Target.RequestType, "error", sortedUnique(failures))
+		out.Err = failure
+		return out
 	case len(forbids) != 0:
 		return refused(snap.Revision(), repositories, req.Target.RequestType, "forbid", sortedUnique(forbids))
 	case noPermit:

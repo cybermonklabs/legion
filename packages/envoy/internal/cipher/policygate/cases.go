@@ -3,7 +3,6 @@ package policygate
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"maps"
 	"regexp"
 	"slices"
@@ -258,34 +257,26 @@ func gateOutsiders(people, services, workloads map[string]bool) map[string]strin
 	}
 }
 
+// projectFacts is r with the state of each of projects, and false where it cannot be read, which report then
+// says once for each reason.
+func projectFacts(ctx context.Context, in Inputs, r policy.Requester, projects []string, report *Report) (policy.Requester, bool) {
+	if in.Projects == nil {
+		return r, true
+	}
+	r, err := in.Projects(ctx, r, projects)
+	if err != nil {
+		report.missingPopulation("project facts: " + err.Error())
+	}
+	return r, err == nil
+}
+
 func gatePrincipals(ctx context.Context, in Inputs, rows policyrev.Rows, report *Report) []policy.Requester {
 	people, services, workloads := principalPopulations(in, rows)
-	keys := make(map[string]bool)
-	for _, row := range rows.Credentials {
-		// Nobody is served an unserved App, so no comparison reads its project's state.
-		if _, unserved := in.Unserved[row.Name]; !unserved && row.Attributes.Project != "" {
-			keys[row.Attributes.Project] = true
-		}
-	}
-	for _, s := range in.Set.Secrets {
-		if s.Profile != nil && policy.ActsAsGitHubApp(s.Type()) && s.Project != "" {
-			keys[s.Project] = true
-		}
-	}
+	keys := appProjects(in, rows.Credentials)
 	projects := slices.Sorted(maps.Keys(keys))
 	var principals []policy.Requester
 	seen := map[string]bool{}
-	resolve := func(r policy.Requester) (policy.Requester, bool) {
-		if in.Projects == nil {
-			return r, true
-		}
-		p, err := in.Projects(ctx, r, projects)
-		if err != nil {
-			report.Unknown = append(report.Unknown, fmt.Sprintf("project facts for %s: %v", r.Holder, err))
-			return p, false
-		}
-		return p, true
-	}
+	resolve := func(r policy.Requester) (policy.Requester, bool) { return projectFacts(ctx, in, r, projects, report) }
 	appendKnown := func(p policy.Requester) {
 		key := p
 		if key.Person && key.Operator != "" {
@@ -345,7 +336,7 @@ func gatePrincipals(ctx context.Context, in Inputs, rows policyrev.Rows, report 
 			continue
 		}
 		// A session can name some other private project without naming the App's project.
-		marker := unusedPrincipal("policy-gate-private-context", keys)
+		marker := privateContext(keys)
 		private := make(map[string]policy.ProjectState, len(p.ProjectStates)+1)
 		maps.Copy(private, p.ProjectStates)
 		private[marker] = policy.ProjectPrivate

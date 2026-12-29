@@ -263,6 +263,8 @@ export const NODE_REFERENCES_WORDS = joinWords("NODE_REFERENCES_WORDS", {
     component: "component",
     issue: "issue",
     message: "message",
+    person: "person",
+    role: "role",
     session: "agent",
   },
   what_references: "What references this row",
@@ -321,8 +323,6 @@ export const STATE_LINES = joinWords("STATE_LINES", {
   closed: "This issue is closed.",
   no_pull_request_on_branches: NO_PULL_REQUEST_ON_BRANCHES_REASON,
   github_unreadable: "Details are unavailable for this repository.",
-  subscription_wider:
-    "Its subscription covers other issues and documents too, so it cannot be unsubscribed from this one alone.",
   names_unreadable: "Could not load the names this issue's rows cite.",
   coverage_unreadable: "Could not load which checks serve each statement.",
   issue_decisions_unreadable: "Could not load this issue's decisions.",
@@ -575,6 +575,7 @@ export const CONTROL_LABELS = joinWords("CONTROL_LABELS", {
 
 export const BLOCK_ATTRIBUTE_LABELS = joinWords("BLOCK_ATTRIBUTE_LABELS", {
   about: "about",
+  agent: "agent",
   answer: "answer",
   answered_at: "answered at",
   answered_by: "answered by",
@@ -588,6 +589,7 @@ export const BLOCK_ATTRIBUTE_LABELS = joinWords("BLOCK_ATTRIBUTE_LABELS", {
   decided_by: "decided by",
   difference: "difference",
   docs: "documents",
+  fixes_defect: "fixes defect",
   from_ask: "from question",
   invalid: "problem",
   issue: "source workflow",
@@ -610,6 +612,7 @@ export const BLOCK_ATTRIBUTE_LABELS = joinWords("BLOCK_ATTRIBUTE_LABELS", {
   pull_request: "pull request",
   removes: "removes",
   replaced: "replaced",
+  role: "role",
   run: "run",
   runner: "runner",
   selected: "selected",

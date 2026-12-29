@@ -5,6 +5,7 @@ go_test(
     size = "small",  # keep
     srcs = [
         "convert_test.go",
+        "names_test.go",
         "request_machine_test.go",
     ],
     check = "//packages/envoy/scripts:database_skips_check",  # keep

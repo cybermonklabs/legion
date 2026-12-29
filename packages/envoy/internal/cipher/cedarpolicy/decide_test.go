@@ -236,7 +236,7 @@ func TestCedarAuthorityAndAppField(t *testing.T) {
 	const actions = `[Action::"introspect", Action::"login", Action::"enrol", Action::"register", Action::"operate", Action::"connect"]`
 	c := compiledFor(t, appRows(
 		permit("authority", `permit(principal == Workload::"account:operator", action in `+actions+`, resource == Broker::"cipher");`),
-		permit("admin", `permit(principal == Person::"bob@example.com", action == Action::"administer", resource == Broker::"cipher");`),
+		permit("admin", `permit(principal == Person::"bob@example.com", action == Action::"administer", resource in Credential::"github.a");`),
 		permit("app-op", `permit(principal == Workload::"account:operator", action == Action::"app-operation", resource == Credential::"github.a") when {context.target has operation && context.target.operation == "installations"};`),
 		permit("field", `permit(principal == Person::"bob@example.com", action == Action::"app-field", resource == Credential::"github.b");`),
 	))
@@ -251,7 +251,7 @@ func TestCedarAuthorityAndAppField(t *testing.T) {
 				r.ResourceType, r.Name, r.Target.Operation = "Credential", "github.a", "installations"
 				id = "app-op"
 			case "administer":
-				r.Requester = bob
+				r.ResourceType, r.Name, r.Requester = "Credential", "github.a", bob
 				id = "admin"
 			}
 			checkAnswer(t, c, r, "automatic", id)
@@ -265,6 +265,10 @@ func TestCedarAuthorityAndAppField(t *testing.T) {
 			checkAnswer(t, c, r, "")
 		})
 	}
+	administer := Request{Action: "administer", ResourceType: "Profile", Name: "github.a.read", Requester: bob}
+	checkAnswer(t, c, administer, "automatic", "admin")
+	administer.Requester = policy.Requester{Person: true, Operator: "other@example.com"}
+	checkAnswer(t, c, administer, "")
 	r := Request{Action: policy.ActionAppField, Name: "github.b", Requester: bob}
 	checkAnswer(t, c, r, "automatic", "field")
 	r.Requester.Operator = "other@example.com"
@@ -350,6 +354,7 @@ func TestLabelOrder(t *testing.T) {
 	}{
 		{Answer{Kind: "person"}, policy.ReasonProjectNotNamed},
 		{Answer{StaleWouldAllow: true}, policy.ReasonRequesterGroupUnread},
+		{Answer{Kind: "person", StaleWouldAllow: true}, policy.ReasonProjectNotNamed},
 		{Answer{}, policy.ReasonNoPolicyPermits},
 	} {
 		f.Open = &tc.open

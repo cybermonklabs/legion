@@ -91,7 +91,7 @@ func TestRequestGateIgnoresRepositoryCase(t *testing.T) {
 	report := requestGateReport(t, in, func(rows *policyrev.Rows) {
 		changeScope(t, rows, "FIRST_APP_READ", func(g *policy.GitHubBlock) { g.Repositories = []string{"acme/widgets"} })
 	}, requestPrincipal)
-	if report.ExitCode() != 0 || report.Sources[requestsRoute] != 12 {
+	if report.ExitCode() != 0 || report.Sources[requestsRoute] != 12 || !asksWithholding(t, in) {
 		t.Fatalf("case-equivalent fixture: %+v", report)
 	}
 }
@@ -121,7 +121,7 @@ func TestRequestGateUsesLiveRepositoriesForUnscopedProfile(t *testing.T) {
 		return RepositorySample{Names: []string{"acme/widgets", "acme/gadgets"}, Total: 2}, nil
 	}
 	r := requestGateReport(t, in, nil, requestPrincipal)
-	if r.ExitCode() != 0 || calls != 1 || r.Sources[requestsRoute] != 14 {
+	if r.ExitCode() != 0 || calls != 1 || r.Sources[requestsRoute] != 18 {
 		t.Fatalf("live census: calls %d report %+v", calls, r)
 	}
 	in.Repositories = func(context.Context, string, string) (RepositorySample, error) {
@@ -193,10 +193,10 @@ func TestRequestGateBuildsItsCasesForTheServedHost(t *testing.T) {
 		in.RequestHost = host
 		return in
 	}
-	// The kind binds the stand-in alone, so the default host is refused by the rules before
-	// either side reads a policy: both answers are the same refusal and the gate reports none.
+	// The kind binds the stand-in alone, so the rules refuse the default host before either side
+	// reads a policy. Both answers are the same refusal, and the gate says that it compared nothing.
 	blind := requestGateReport(t, fixture(t, ""), nil, requestPrincipal)
-	if blind.ExitCode() != 0 || len(blind.Differences) != 0 {
+	if blind.ExitCode() != 3 || len(blind.Differences) != 0 {
 		t.Fatalf("the default host against a stand-in kind: %+v", blind)
 	}
 	// With the served host the same cases are admitted, so a converted fault has somewhere to
@@ -213,11 +213,11 @@ func TestRequestGateBuildsItsCasesForTheServedHost(t *testing.T) {
 	}) {
 		t.Fatalf("a converted fault on the served host went unreported: %+v", r)
 	}
-	// The same fault with the default host is invisible, which is the whole finding.
+	// The same fault with the default host shows as no difference, so the run must not pass.
 	if blindFault := requestGateReport(t, fixture(t, ""), func(rows *policyrev.Rows) {
 		changeProfile(t, rows, "FIRST_APP_READ", func(p *policyrev.ProfileRow) { p.Allow = json.RawMessage(`[]`) })
-	}, requestPrincipal); blindFault.ExitCode() != 0 || len(blindFault.Differences) != 0 {
-		t.Fatalf("the default host saw a fault it cannot reach: %+v", blindFault)
+	}, requestPrincipal); blindFault.ExitCode() != 3 || len(blindFault.Differences) != 0 {
+		t.Fatalf("the default host cannot reach the fault, and the gate did not say so: %+v", blindFault)
 	}
 }
 
@@ -241,7 +241,7 @@ func TestRequestGateTwoAccountsRequest(t *testing.T) {
 	in := requestFixture(t, "FIRST_APP")
 	profile := requestProfile{name: "FIRST_APP_READ", source: "FIRST_APP", appID: "321", scope: in.Set.Secrets["FIRST_APP_READ"].Profile.GitHub}
 	r := Report{Sources: map[string]Count{}}
-	cases := requestCases(t.Context(), in, profile, nil, &r)
+	cases := requestCases(t.Context(), in, profile, profile, nil, &r)
 	i := slices.IndexFunc(cases, func(c requestCase) bool { return c.variant == "mixed-accounts" })
 	if i < 0 {
 		t.Fatal("no two-account witness")
@@ -250,7 +250,7 @@ func TestRequestGateTwoAccountsRequest(t *testing.T) {
 	witness := cases[i]
 	witness.variant = "renamed-for-report"
 	old := todayProxyAdmits(profile, witness)
-	new := newProxyAdmits(profile, witness, snap, requestPrincipal, nil, ghrequest.Grant{Name: profile.name, Kind: policy.Automatic})
+	new := newProxyAdmits(profile, witness, snap, requestPrincipal, nil, ghrequest.Grant{Name: profile.name, Kind: policy.Automatic}, ghrequest.Decider{})
 	want := routeRefusal(400, "GITHUB_ACCOUNTS_MIXED", "")
 	if old.status != want.status || old.code != want.code || new.status != want.status || new.code != want.code {
 		t.Fatalf("two-account decisions: %s versus %s", old, new)
@@ -265,24 +265,15 @@ func TestRequestGateTwoAccountsRequest(t *testing.T) {
 	}
 }
 
-func TestRequestGatePreConversionGrant(t *testing.T) {
-	in := requestFixture(t, "FIRST_APP")
-	if r := requestGateReport(t, in, nil, requestPrincipal); r.ExitCode() != 0 || r.ProfileCases["requests/FIRST_APP_READ"] != 12 {
-		t.Fatalf("missing release replay or request cases: %+v", r)
-	}
+// asksWithholding reports whether in's profiles are also asked for as somebody who withholds them. The
+// totals alone do not say it.
+func asksWithholding(t *testing.T, in Inputs) bool {
+	t.Helper()
 	r := requestGateReport(t, in, func(rows *policyrev.Rows) {
-		rows.Policies = slices.DeleteFunc(rows.Policies, func(row policyrev.PolicyRow) bool {
-			return row.Effect == "permit" && strings.Contains(row.Text, `Action::"use"`)
-		})
+		rows.Policies = append(rows.Policies, policyrev.PolicyRow{ID: "control/withheld", Effect: "forbid",
+			Text: `forbid (principal, action == Action::"use", resource) when { context.withheld };`})
 	}, requestPrincipal)
-	if r.ExitCode() != 1 || !slices.ContainsFunc(r.Differences, func(d Difference) bool { return d.Case.Variant == "pre-conversion-grant" }) {
-		t.Fatalf("lost pre-conversion release escaped: %+v", r)
-	}
-	in.skipLegacyRelease = true
-	r = requestGateReport(t, in, nil, requestPrincipal)
-	if r.ExitCode() != 3 || !slices.Contains(r.Unknown, "legacy release answer for pre-conversion grant FIRST_APP_READ") {
-		t.Fatalf("skipped release escaped: %+v", r)
-	}
+	return r.ExitCode() == 1 && !slices.ContainsFunc(r.Differences, func(d Difference) bool { return !strings.HasPrefix(d.Case.Variant, "withheld ") })
 }
 
 func TestRequestGateAppValueProfile(t *testing.T) {
@@ -310,7 +301,7 @@ func TestRequestGateReadsMinterAsk(t *testing.T) {
 func TestGateCountsAndEmptyPopulation(t *testing.T) {
 	in := requestFixture(t, "FIRST_APP")
 	r := requestGateReport(t, in, nil, requestPrincipal)
-	if r.ExpectedCases["requests"] != 12 || r.ProfileCases["requests/FIRST_APP_READ"] != 12 {
+	if r.ExpectedCases["requests"] != 12 || r.ProfileCases["requests/FIRST_APP_READ"] != 12 || !asksWithholding(t, in) {
 		t.Fatalf("request census: %+v", r)
 	}
 	empty := requestFixture(t)
@@ -423,8 +414,9 @@ func TestRequestGateEvaluationErrorNeverAgreesWithALegacyRefusal(t *testing.T) {
 		return report
 	}
 	quiet := gate(t, `forbid(principal, action == Action::"use", resource) when { context.target has path };`)
-	if quiet.ExitCode() != 0 || len(quiet.Differences) != 0 {
-		t.Fatalf("a legacy refusal and a Cedar refusal of the same case must agree: %+v", quiet)
+	// Today's side admits nothing here, so the two refusals agree and the profile is still unknown.
+	if quiet.ExitCode() != 3 || len(quiet.Differences) != 0 || len(quiet.Unknown) != 1 || !strings.Contains(quiet.Unknown[0], "today's side admits none") {
+		t.Fatalf("a legacy refusal and a Cedar refusal of the same case must agree, and say nothing of the policy: %+v", quiet)
 	}
 	r := gate(t, `forbid(principal, action == Action::"use", resource) when { context.target has path && (9223372036854775807 + 1) == 0 };`)
 	if r.ExitCode() != 1 || !slices.ContainsFunc(r.Differences, func(d Difference) bool {

@@ -134,7 +134,7 @@ func TestGateCatchesEachChangedLimitOfAPrivateKind(t *testing.T) {
 		unasked     bool // no request case reaches the change, so only the field comparison can see it
 	}{
 		{name: "a host more", field: "hosts", change: func(k *proxyrules.Kind) { k.Hosts = append(k.Hosts, "gist.github.com") }, unasked: true},
-		{name: "a host less", field: "hosts", change: func(k *proxyrules.Kind) { k.Hosts = k.Hosts[:1] }, unasked: true},
+		{name: "a host less", field: "hosts", change: func(k *proxyrules.Kind) { k.Hosts = k.Hosts[:1] }},
 		{name: "a header more", field: "headers", change: func(k *proxyrules.Kind) { k.Headers = append(k.Headers, "X-Token") }, unasked: true},
 		{name: "no header", field: "headers", change: func(k *proxyrules.Kind) { k.Headers = []string{} }, unasked: true},
 		{name: "a way more", field: "ways", change: func(k *proxyrules.Kind) { k.Ways = append(k.Ways, proxyrules.WaySign) }, unasked: true},
@@ -284,7 +284,10 @@ func TestGateCatchesEachChangedFieldOfAProfilesRow(t *testing.T) {
 	if report := differences(t, func(*policyrev.ProfileRow) {}); len(report.Differences) != 0 {
 		t.Fatalf("the row as converted differs: %+v", report.Differences)
 	}
-	covered := map[string]bool{"name": true} // the row's key: TestRunMakesTheChecksNoDecisionShows adds one
+	// The name is the row's key (TestRunMakesTheChecksNoDecisionShows adds one). The fingerprint that the
+	// conversion records decides no request: it is what live grants are held to, and
+	// TestGateHoldsAGrantToTheFingerprintOfItsConvertedRow changes it.
+	covered := map[string]bool{"name": true, "converted_digest": true, "converted_content": true}
 	for field, tc := range map[string]struct {
 		change func(*policyrev.ProfileRow)
 		want   string // the variant of the difference

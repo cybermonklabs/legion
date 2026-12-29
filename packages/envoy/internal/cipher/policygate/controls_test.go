@@ -123,7 +123,7 @@ func TestPolicyGateWitnessDoesNotReplaceOccupiedBindings(t *testing.T) {
 	}
 	out, _, account, err := addControlWitness(t.Context(), Inputs{Inputs: cedarconvert.Inputs{
 		Set: policy.NewSet(nil), Legacy: config.LegacyGitHubInputs{AppOperations: bindings},
-	}}, nil, nil)
+	}}, nil, nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -203,7 +203,8 @@ func requirePolicyGateControls(t *testing.T, got Report, requireFallback bool) {
 			}
 		}
 	}
-	want := []string{"widen-repository", "widen-account", "use-target", "change-requester", "admit-unseen-outsider", "automatic-to-owner-approval", "skip-pre-conversion-evaluation", "omit-request-profile", "change-installation", "change-mint-permission", "refuse-readable-pair"}
+	want := []string{"widen-repository", "widen-account", "use-target", "change-requester", "admit-unseen-outsider", "automatic-to-owner-approval", "omit-request-profile", "change-installation", "change-mint-permission", "refuse-readable-pair",
+		"lose-person-approval", "lose-held-grant", "forbid-second-repository"}
 	if !slices.Equal(names, want) {
 		t.Fatalf("controls = %v, want %v", names, want)
 	}
@@ -233,7 +234,7 @@ func TestControlWitnessTakesAGroupTheDeploymentDoesNotName(t *testing.T) {
 		Inputs: cedarconvert.Inputs{Owners: map[string]string{"THEIR_APP": record.GroupPrefix + controlGroupBase}},
 		Groups: directory,
 	}
-	out, name, _, err := addControlWitness(t.Context(), base, nil, nil)
+	out, name, _, err := addControlWitness(t.Context(), base, nil, nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -260,7 +261,7 @@ func TestControlWitnessTakesAGroupTheDeploymentDoesNotName(t *testing.T) {
 // one and not the other: a policy references the witness's base address while nothing else does.
 func TestControlWitnessTakesAGroupNoPolicyNames(t *testing.T) {
 	base := Inputs{Groups: groupstest.New()}
-	out, name, _, err := addControlWitness(t.Context(), base, nil, []string{record.GroupPrefix + controlGroupBase})
+	out, name, _, err := addControlWitness(t.Context(), base, nil, []string{record.GroupPrefix + controlGroupBase}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -269,7 +270,7 @@ func TestControlWitnessTakesAGroupNoPolicyNames(t *testing.T) {
 	}
 	// The near miss: a policy naming some other group leaves the base address available, so the
 	// witness is not pushed off it for nothing.
-	plain, plainName, _, err := addControlWitness(t.Context(), base, nil, []string{record.GroupPrefix + "unrelated@example.invalid"})
+	plain, plainName, _, err := addControlWitness(t.Context(), base, nil, []string{record.GroupPrefix + "unrelated@example.invalid"}, false)
 	if err != nil {
 		t.Fatal(err)
 	}

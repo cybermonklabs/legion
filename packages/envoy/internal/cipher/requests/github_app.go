@@ -324,11 +324,6 @@ func (m *Machine) narrowedRelease(ctx context.Context, checked grantRelease, nar
 		return "", gitHubAppFieldRefused("the field narrows a grant of one secret")
 	}
 	g := checked.granted[0]
-	served := checked.set.Secrets[g.name]
-	source := g.name
-	if served.Profile != nil {
-		source = served.Profile.Source
-	}
 	if !g.gitHubAppField || g.gitHubAppReadOnly == nil {
 		return "", gitHubAppFieldRefused("this grant was not made from a github_app field, so its release is the profile's own: ask again with the field, or release it without one")
 	}
@@ -342,17 +337,30 @@ func (m *Machine) narrowedRelease(ctx context.Context, checked grantRelease, nar
 	if err != nil {
 		return "", err
 	}
-	candidates, err := m.checkGitHubAppField(checked.set, source, requester)
+	return m.narrowedSource(checked.set, g.name, requester, checked.reason)
+}
+
+// narrowedSource is what a narrowed release asks of the settings and of the policy for name, a grant's one
+// name: the one gate answers its stored secret for this requester, name is one of the profiles the field
+// may be served as, and the policy still grants it at once. It answers that stored secret, whose name the
+// value is handed over as. AnswersHeldName asks it too, so that the policy gate compares this rule and no
+// copy of it.
+func (m *Machine) narrowedSource(set *policy.Set, name string, requester policy.Requester, reason string) (string, error) {
+	source := name
+	if served := set.Secrets[name]; served.Profile != nil {
+		source = served.Profile.Source
+	}
+	candidates, err := m.checkGitHubAppField(set, source, requester)
 	if err != nil {
 		return "", err
 	}
-	if !slices.Contains(candidates, g.name) {
-		return "", gitHubAppFieldRefused(g.name + " is no github-app profile the field may narrow")
+	if !slices.Contains(candidates, name) {
+		return "", gitHubAppFieldRefused(name + " is no github-app profile the field may narrow")
 	}
-	if e, err := m.evaluate(checked.set, []string{g.name}, requester, checked.reason); err != nil {
+	if e, err := m.evaluate(set, []string{name}, requester, reason); err != nil {
 		return "", err
 	} else if e.state != "granted" {
-		return "", gitHubAppFieldRefused(g.name + " is no longer granted to this requester at once")
+		return "", gitHubAppFieldRefused(name + " is no longer granted to this requester at once")
 	}
 	return source, nil
 }

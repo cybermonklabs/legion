@@ -41,6 +41,8 @@ func compile(revision int64, rows policyrev.Rows) (*Compiled, map[types.EntityUI
 		policies:            make(cedar.PolicyMap, len(rows.Policies)),
 		resourceViews:       make(map[resourceKey]cedar.PolicyMap, len(rows.Credentials)+len(rows.Profiles)),
 		principalIdentities: make(map[types.EntityUID]bool),
+		policyGroups:        make(map[types.PolicyID][]types.EntityUID),
+		reach:               make(map[string]tokenReach),
 	}
 	for _, row := range rows.Credentials {
 		if _, exists := c.credentials[row.Name]; exists || row.Name == "" {
@@ -51,6 +53,7 @@ func compile(revision int64, rows policyrev.Rows) (*Compiled, map[types.EntityUI
 			c.resourceViews[resourceKey{uid("Action", string(policy.ActionUse)), uid("Credential", row.Name)}] = make(cedar.PolicyMap)
 		}
 	}
+	listed := make(map[string]tokenReach)
 	for _, row := range rows.Profiles {
 		if _, exists := c.profiles[row.Name]; exists || row.Name == "" {
 			return nil, nil, fmt.Errorf("revision %d: invalid or duplicate profile name %q", revision, row.Name)
@@ -59,6 +62,9 @@ func compile(revision int64, rows policyrev.Rows) (*Compiled, map[types.EntityUI
 			return nil, nil, fmt.Errorf("revision %d: profile %q has no credential %q", revision, row.Name, row.Credential)
 		}
 		c.profiles[row.Name] = row
+		if repositories, released := policy.TokenRepositories(row, c.credentials[row.Credential].Attributes); len(repositories) != 0 {
+			listed[row.Name] = tokenReach{use: repositories, field: repositories, released: released}
+		}
 		if c.credentials[row.Credential].Attributes.Kind == policy.TypeGitHubApp {
 			action := policy.ActionUse
 			if row.BindingAppID != "" {
@@ -68,12 +74,10 @@ func compile(revision int64, rows policyrev.Rows) (*Compiled, map[types.EntityUI
 		}
 	}
 	groups := make(map[types.EntityUID]string)
-	rememberGroup := func(id types.EntityUID) {
-		if id.Type == "Group" {
-			groups[id] = groupAddress(id.ID)
-		}
-	}
 	limits := make(map[types.EntityUID]bounds)
+	use, field := uid("Action", string(policy.ActionUse)), uid("Action", string(policy.ActionAppField))
+	handing := []types.EntityUID{use, field}
+	var byRepository []Policy
 	for _, row := range rows.Policies {
 		id := types.PolicyID(row.ID)
 		if _, exists := c.policies[id]; exists {
@@ -103,14 +107,30 @@ func compile(revision int64, rows policyrev.Rows) (*Compiled, map[types.EntityUI
 			}
 			view[id] = p.cedar
 		}
-		rememberGroup(scopedEntity(p.tree().Principal))
-		for _, condition := range p.tree().Conditions {
-			xast.Inspect(xast.NewNode(condition.Body), func(n xast.IsNode) bool {
-				if id, ok := literal[types.EntityUID](n); ok {
-					rememberGroup(id)
-				}
-				return true
-			})
+		if named := groupsNamed(p.tree()); len(named) != 0 {
+			c.policyGroups[id] = named
+			for _, group := range named {
+				groups[group] = groupAddress(group.ID)
+			}
+		}
+		if len(listed) != 0 && slices.ContainsFunc(handing, func(action types.EntityUID) bool { return scopeCovers(p.tree().Action, action, types.EntityUID{}) }) &&
+			slices.Contains(p.RequestFields(), "repository") {
+			byRepository = append(byRepository, p)
+		}
+	}
+	for name, reach := range listed {
+		repositories, credential := reach.use, uid("Credential", c.profiles[name].Credential)
+		read := func(action, resource, parent types.EntityUID) []string {
+			if slices.ContainsFunc(byRepository, func(p Policy) bool {
+				return scopeCovers(p.tree().Action, action, types.EntityUID{}) && scopeCovers(p.tree().Resource, resource, parent)
+			}) {
+				return repositories
+			}
+			return nil
+		}
+		reach.use, reach.field = read(use, uid("Profile", name), credential), read(field, credential, types.EntityUID{})
+		if reach.use != nil || reach.field != nil {
+			c.reach[name] = reach
 		}
 	}
 	for id, address := range groups {
@@ -214,8 +234,36 @@ func (s *Snapshot) credentialName(name string) string {
 	return name
 }
 
+// decidedAt is the repositories an action is decided at, which are those the token it hands over
+// reaches, and none for an action that is one question. A target outside the profile's list is given no
+// token (requests' gitHubScope), and here it narrows nothing.
+func (s *Snapshot) decidedAt(action policy.Action, name string, target policy.Target) []string {
+	var listed []string
+	switch action {
+	case policy.ActionUse:
+		if reach := s.compiled.reach[name]; reach.released || target.Handed {
+			listed = reach.use
+		}
+	case policy.ActionAppField:
+		listed = s.compiled.reach[target.Profile].field
+	}
+	if narrowed := policy.NarrowedRepositories(listed, target.Narrowed); narrowed != nil {
+		return narrowed
+	}
+	return listed
+}
+
+// Decide answers no Source: where a secret is kept is the listing's to say and never the row's. An
+// action that names no operation and no repository, and hands the session a token that GitHub holds to
+// listed repositories, is decided at each one the token reaches where a policy that applies reads the
+// repository, and once otherwise (tokenReach, decidedAt, decideReach).
 func (s *Snapshot) Decide(action policy.Action, name string, r policy.Requester, l policy.Lifetime, target policy.Target, judgeAsked bool, groups record.Groups) (policy.Decision, error) {
-	request := Request{Action: action, Name: name, Requester: r, Lifetime: l, Target: Target{Operation: target.Operation, Repository: target.Repository}, JudgeAsked: judgeAsked, Groups: groups}
+	if target.Operation == "" && target.Repository == "" {
+		if repositories := s.decidedAt(action, name, target); len(repositories) != 0 {
+			return s.decideReach(action, repositories, name, r, l, target.Held, judgeAsked, groups)
+		}
+	}
+	request := Request{Action: action, Name: name, Requester: r, Lifetime: l, Target: Target{Operation: target.Operation, Repository: target.Repository}, Held: target.Held, JudgeAsked: judgeAsked, Groups: groups}
 	resource, row, err := s.compiled.resource(request)
 	if err != nil {
 		return policy.Decision{}, err
@@ -226,12 +274,9 @@ func (s *Snapshot) Decide(action policy.Action, name string, r policy.Requester,
 		return policy.Decision{}, a.Err
 	}
 	if len(a.Errors) > 0 {
-		return policy.Decision{Policies: a.Errors}, fmt.Errorf("Cedar evaluation failed for policies %s", strings.Join(a.Errors, ", "))
+		return policy.Decision{Policies: a.Errors}, fmt.Errorf("Cedar evaluation failed for policies %s", strings.Join(a.ErrorTexts, "; "))
 	}
 	d := policy.Decision{Kind: a.Kind, Policies: a.Policies}
-	if row.StoreID != "" {
-		d.Source = policy.TypeSource(cmp.Or(row.Attributes.Legacy[policy.TagType], row.Attributes.Kind), row.StoreID)
-	}
 	switch a.Kind {
 	case policy.Automatic:
 		d.Outcome = policy.Automatic
@@ -255,6 +300,53 @@ func (s *Snapshot) Decide(action policy.Action, name string, r policy.Requester,
 		d.Reason = Label(a, facts)
 	}
 	return d, nil
+}
+
+// decideReach decides an action that hands a token to the session at each of repositories, which are
+// all that GitHub lets it reach. Cipher sees no request made with it, so a policy that limits a request
+// by its repository is held here or nowhere. The answer is the strictest one: a repository that no
+// policy permits refuses the token, and is named, and one that needs a person or the judge has the
+// whole grant need them. Nothing else of a request is known, and nothing else is given: a method, a
+// path or a type is no limit on a token.
+func (s *Snapshot) decideReach(action policy.Action, repositories []string, name string, r policy.Requester, l policy.Lifetime, kind string, judgeAsked bool, groups record.Groups) (policy.Decision, error) {
+	var strictest policy.Decision
+	for i, repository := range repositories {
+		d, err := s.Decide(action, name, r, l, policy.Target{Repository: repository, Held: kind}, judgeAsked, groups)
+		if err != nil {
+			return d, err
+		}
+		switch at, held := strictness(d), strictness(strictest); {
+		case at == refusedForGood:
+			if d.Reason == policy.ReasonNoPolicyPermits {
+				d.Repository = repository
+			}
+			return d, nil
+		case i == 0 || at > held:
+			strictest = d
+		case at == held:
+			strictest.Policies = orderedUnique(slices.Concat(strictest.Policies, d.Policies))
+		}
+	}
+	return strictest, nil
+}
+
+// refusedForGood is the strictness of a denial that no fresh read of a group can lift.
+const refusedForGood = 4
+
+// strictness orders the answers a grant can get: at once, by the judge, by a person, refused while a
+// group is unread, and refused.
+func strictness(d policy.Decision) int {
+	switch {
+	case d.Kind == policy.Automatic:
+		return 0
+	case d.Kind == "judge":
+		return 1
+	case d.Kind == "person":
+		return 2
+	case d.Reason == policy.ReasonRequesterGroupUnread:
+		return 3
+	}
+	return refusedForGood
 }
 
 func (s *Snapshot) nameBounds(name string) bounds {
@@ -283,6 +375,9 @@ func (c *Compiled) addBounds(limits map[types.EntityUID]bounds, p Policy, b boun
 		return
 	}
 	b.uncapped = b.judge == 0 && b.grant == 0
+	if b.grant == 0 { // the judge's permit covers no lifetime past its seconds, so without a cap they are its cap
+		b.grant = time.Duration(b.judge) * time.Second
+	}
 	add := func(id types.EntityUID) {
 		current := limits[id]
 		limits[id] = bounds{

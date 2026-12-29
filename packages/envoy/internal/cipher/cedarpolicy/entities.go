@@ -18,6 +18,7 @@ type Request struct {
 	Requester      policy.Requester
 	Lifetime       policy.Lifetime
 	Decision       string // An exact decision kind, or empty to try kinds in order.
+	Held           string // The kind that decided a live grant (policy.Target.Held), or empty.
 	Target         Target
 	JudgeAsked     bool
 	Groups         record.Groups
@@ -130,22 +131,26 @@ func (c *Compiled) resource(req Request) (types.EntityUID, policyrev.CredentialR
 		switch req.Action {
 		case "introspect", "login", "enrol", "register", "operate", "connect":
 			typ = "Broker"
-		case "administer":
-			if req.Name == "cipher" {
-				typ = "Broker"
-			}
 		}
 		if typ == "" {
-			if _, ok := c.profiles[req.Name]; ok && req.Action != policy.ActionAppField {
+			// administer is the credential's own action: the converted permit names
+			// Credential::"APP", so a name an App and a profile of it share must resolve to the
+			// credential, or an administrator who is not the owner is refused.
+			_, isCredential := c.credentials[req.Name]
+			_, isProfile := c.profiles[req.Name]
+			switch {
+			case isCredential && req.Action == "administer":
+				typ = "Credential"
+			case isProfile && req.Action != policy.ActionAppField:
 				typ = "Profile"
-			} else {
+			default:
 				typ = "Credential"
 			}
 		}
 	}
 	id := types.NewEntityUID(types.EntityType(typ), types.String(req.Name))
 	switch typ {
-	case "Broker", "TrustRules":
+	case "Broker":
 		return id, policyrev.CredentialRow{}, nil
 	case "Profile":
 		if p, ok := c.profiles[req.Name]; ok {

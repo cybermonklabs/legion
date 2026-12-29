@@ -11,6 +11,11 @@ func disjunction(terms []string) string {
 	return "(" + strings.Join(terms, " || ") + ")"
 }
 
+// guarded is term where the request's target has field, and true where it has none. An App
+// operation that names no repository is therefore allowed whatever repositories its permit lists.
+// That holds only while an operation that acts on a repository names it: one does today, and appops
+// refuses it when it names none. A new operation that acts on a repository must set
+// namesRepository in the appops table, or its permit's repository list restricts nothing.
 func guarded(field, term string) string {
 	return "(if " + target + " has " + field + " then (" + term + ") else true)"
 }

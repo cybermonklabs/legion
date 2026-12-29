@@ -126,7 +126,7 @@ func appOutsiders(in Inputs, rows policyrev.Rows, known map[string]bool, report 
 					continue
 				}
 				report.Differences = append(report.Differences, Difference{Gate: appOperationsRoute,
-					Case:   Case{Principal: spelling, Variant: outsiderVariant(kind)},
+					Case:   Case{Principal: spelling, sort: accountOfSettings, Variant: outsiderVariant(kind)},
 					Before: "no account of this route, refused where it looks its caller up",
 					After:  "an account " + apiAccountsSetting + " can name, so a caller can be of this kind and this gate compares none"})
 			}
@@ -258,7 +258,7 @@ func compareAppOperations(ctx context.Context, in Inputs, snap *cedarpolicy.Snap
 		report.Sources["app-operations outsiders/"+kind] = Count(kindCases[kind])
 		if askedPolicy && kindCases[kind] == 0 {
 			report.Differences = append(report.Differences, Difference{Gate: appOperationsRoute,
-				Case:   Case{Principal: kind, Variant: outsiderVariant(kind)},
+				Case:   Case{Principal: kind, sort: accountOfSettings, Variant: outsiderVariant(kind)},
 				Before: "an outsider principal of this kind refused, as today",
 				After:  "no case compared",
 			})
@@ -312,7 +312,7 @@ func operationCases(in Inputs, credential, profile string, bound []string, princ
 			}
 			for _, variant := range variants {
 				owner, repo, _ := githubname.SplitEntry(variant.repository)
-				c := Case{Principal: account, Credential: credential, Profile: profile, Operation: operation, Repository: variant.repository, Variant: variant.kind}
+				c := Case{Principal: account, sort: accountOfSettings, Credential: credential, Profile: profile, Operation: operation, Repository: variant.repository, Variant: variant.kind}
 				isBound := slices.Contains(bound, account)
 				switch {
 				case p.kind != "":

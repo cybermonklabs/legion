@@ -83,7 +83,7 @@ func compareFloors(ctx context.Context, in Inputs, snapshot *cedarpolicy.Snapsho
 						}
 					}
 					if !slices.Equal(left, want) {
-						c.Principal = principalLabel(r)
+						c.Principal, c.sort = principalLabel(r), principalSort(r)
 						addDecisionDifference(report, c, strings.Join(want, ", "), strings.Join(left, ", "))
 						break asked // the rest would mostly repeat it
 					}

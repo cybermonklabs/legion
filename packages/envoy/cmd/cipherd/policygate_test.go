@@ -123,6 +123,35 @@ func (f gateFixture) profiles(t *testing.T, generation int64) policy.Profiles {
 	return policytest.Profiles(t, text)
 }
 
+// collected is the report before it is printed, with its real totals and principals.
+func (f gateFixture) collected(t *testing.T, controls bool) policygate.Report {
+	t.Helper()
+	getenv := func(k string) string { return f.env[k] }
+	cfg, err := config.LoadGateInputs(getenv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	report, err := collectPolicyGate(t.Context(), cfg, controls, "", "", getenv, f.deps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return report
+}
+
+// evidence is what the gate reads of the database.
+func (f gateFixture) evidence(t *testing.T) gateEvidence {
+	t.Helper()
+	cfg, err := config.LoadGateInputs(func(k string) string { return f.env[k] })
+	if err != nil {
+		t.Fatal(err)
+	}
+	evidence, err := readGateEvidence(t.Context(), f.db, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return evidence
+}
+
 func (f gateFixture) run(t *testing.T, want int, args ...string) string {
 	t.Helper()
 	var out, errs bytes.Buffer
@@ -148,8 +177,8 @@ func TestPolicyGateEquivalentControlsAndCanonicalReport(t *testing.T) {
 	}
 	full, err := os.ReadFile(report)
 	var receipt policygate.Report
-	if err != nil || json.Unmarshal(full, &receipt) != nil || len(receipt.Controls) != 11 {
-		t.Fatalf("report = %s, %v; want all eleven controls", full, err)
+	if err != nil || json.Unmarshal(full, &receipt) != nil || len(receipt.Controls) != 13 {
+		t.Fatalf("report = %s, %v; want all thirteen controls", full, err)
 	}
 	if !strings.Contains(line, `"not_compared":0`) {
 		t.Fatalf("summary did not count zero skipped comparisons: %s", line)
@@ -163,6 +192,8 @@ func TestPolicyGateEquivalentControlsAndCanonicalReport(t *testing.T) {
 		if !c.Caught {
 			t.Errorf("control %d was not caught", i)
 		}
+	}
+	for _, c := range f.collected(t, true).Controls {
 		if c.Name == "widen-repository" && (c.Fixture || !slices.ContainsFunc(c.Differences, func(d policygate.Difference) bool {
 			return d.Case.Operation != "" && d.Case.Credential == "WIDGETS_APP"
 		})) {
@@ -237,8 +268,8 @@ func TestPolicyGateRejectsMissingAndInvalidOwnersBeforeReadingValues(t *testing.
 	if !slices.Equal(names, []string{"BAD_GROUP_APP", "CHANGED_APP", "EMPTY_APP", "ME_APP", "MISSING_APP", "REFUSED_APP", "SERVICE_APP", "SHARED_APP"}) {
 		t.Fatalf("reported owner problems = %v", summary.Unknown)
 	}
-	if !strings.Contains(summary.Unknown[0], "Group:ENG@example.com") {
-		t.Fatalf("refusal omitted the invalid owner: %v", summary.Unknown)
+	if !strings.Contains(summary.Unknown[0], "group:<lowercase email>") || strings.Contains(out, "Group:ENG@example.com") {
+		t.Fatalf("the refusal does not give its reason, or prints the invalid owner: %v", summary.Unknown)
 	}
 	if !slices.ContainsFunc(summary.Unknown, func(problem string) bool {
 		return strings.HasPrefix(problem, "CHANGED_APP: owner-table-differs")
@@ -368,7 +399,7 @@ func TestPolicyGateTellsNoHistoryFromAnUnreadInput(t *testing.T) {
 		{"persons group", func(t *testing.T, f *gateFixture) { f.directory(t, answerMembers) }, ""},
 		{"persons group refused", func(t *testing.T, f *gateFixture) { f.directory(t, refuse) }, "persons group people@example.com: no members read"},
 		{"project facts", func(t *testing.T, f *gateFixture) { f.projectAccess(t) }, ""},
-		{"project facts refused", func(t *testing.T, f *gateFixture) { f.projectAccess(t).SetDown(true) }, "project facts for "},
+		{"project facts refused", func(t *testing.T, f *gateFixture) { f.projectAccess(t).SetDown(true) }, "project facts: "},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := policyGateFixture(t)
@@ -382,8 +413,8 @@ func TestPolicyGateTellsNoHistoryFromAnUnreadInput(t *testing.T) {
 					f.record(t)
 				}
 				report := fullReport(t, f.run(t, want))
-				if history := report.Sources["request decisions"] + report.Sources["live grants"]; (history != 0) != recorded {
-					t.Fatalf("the run read %d stored decisions and live grants; recorded history: %t", history, recorded)
+				if history := f.evidence(t).decisions; (history != 0) != recorded {
+					t.Fatalf("the run read stored decisions: %t; recorded history: %t", history != 0, recorded)
 				}
 				named := slices.ContainsFunc(report.Unknown, func(u string) bool { return tc.unread != "" && strings.HasPrefix(u, tc.unread) })
 				if named != (tc.unread != "") || tc.unread == "" && len(report.Unknown) != 0 {
@@ -494,12 +525,64 @@ func TestPolicyGateHoldsTheAppFieldToItsSpecifiedAnswers(t *testing.T) {
 				f.deps.convert = changed
 				report = fullReport(t, f.run(t, 1))
 				if !slices.ContainsFunc(report.Differences, func(d policygate.Difference) bool {
-					return d.Case.Operation == string(policy.ActionAppField) && d.Case.Credential == app && strings.HasSuffix(d.Case.Principal, person) && d.Before == before && d.After == after
+					return d.Case.Operation == string(policy.ActionAppField) && d.Case.Credential == app && d.Case.Principal == "a person" && d.Before == before && d.After == after
 				}) {
 					t.Fatalf("recorded history %t: the changed conversion of %s for %s is not named: %+v", recorded, app, person, report.Differences)
 				}
 			}
 		})
+	}
+}
+
+// A container log can lose, repeat or reorder lines, and neither the summary nor the exit code says so.
+// A report printed as numbered lines is read back from the log whole or not at all, with no setting of
+// the broker.
+func TestPolicyGateNumberedReportIsReadBackFromItsLog(t *testing.T) {
+	t.Parallel()
+	f := policyGateFixture(t)
+	log := filepath.Join(t.TempDir(), "log")
+	for _, args := range [][]string{
+		{"--numbered", "--report", log}, {"--numbered", "--owners-only"},
+		{"--read-log", log, "--controls"}, {"--read-log", ""},
+	} {
+		if out := f.run(t, 2, args...); out != "" {
+			t.Errorf("%v printed %q", args, out)
+		}
+	}
+	printed := f.run(t, 0, "--numbered")
+	read := func(contents string, want int) string {
+		t.Helper()
+		if err := os.WriteFile(log, []byte(contents), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var out, errs bytes.Buffer
+		code := runPolicyGate(t.Context(), []string{"gate", "github-apps", "--read-log", log}, &out, &errs, func(k string) string {
+			t.Errorf("reading a log read the setting %s", k)
+			return ""
+		}, gateDependencies{})
+		if code != want {
+			t.Fatalf("exit %d, want %d; stdout %s; stderr %s", code, want, &out, &errs)
+		}
+		return out.String()
+	}
+	summary, numbered, _ := strings.Cut(printed, "\n")
+	var whole policygate.Report
+	if err := json.Unmarshal([]byte(read("another line\n"+printed, 0)), &whole); err != nil {
+		t.Fatal(err)
+	}
+	var line struct {
+		Sources map[string]policygate.Count `json:"sources"`
+	}
+	if err := json.Unmarshal([]byte(summary), &line); err != nil {
+		t.Fatal(err)
+	}
+	if len(whole.Sources) == 0 || !maps.Equal(whole.Sources, line.Sources) || whole.ExitCode() != 0 {
+		t.Errorf("the report read back counts %v and exits %d; the summary is %s", whole.Sources, whole.ExitCode(), summary)
+	}
+	for name, lost := range map[string]string{"every line": summary + "\n", "the end of a line": summary + "\n" + numbered[:len(numbered)/2] + "\n"} {
+		if out := read(lost, 3); out != "" {
+			t.Errorf("a log that lost %s printed %q", name, out)
+		}
 	}
 }
 
@@ -631,7 +714,9 @@ func TestGateNotComparedKeepsAppID(t *testing.T) {
 	}
 }
 
-func TestPolicyGateComparesJudgeCapOnlyWhenServingJudgeIsEnabled(t *testing.T) {
+// The judge is asked about whether the deployment has it on or not, so a changed cap shows before the day
+// that somebody turns it on.
+func TestPolicyGateComparesTheJudgeCapWithTheJudgeOnAndOff(t *testing.T) {
 	t.Parallel()
 	f := policyGateFixture(t)
 	app := policytest.TypeSecret("WIDGETS_APP", "ada@example.com", policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp))
@@ -666,18 +751,21 @@ func TestPolicyGateComparesJudgeCapOnlyWhenServingJudgeIsEnabled(t *testing.T) {
 		}
 		return dec
 	}
-	checkJudgeSummary(f.run(t, 0), 0)
-	f.env["BROKER_JUDGE_MODEL_URL"] = "https://model.example"
-	summaryAndReport := checkJudgeSummary(f.run(t, 1), 1)
-	var report policygate.Report
-	if err := summaryAndReport.Decode(&report); err != nil {
-		t.Fatal(err)
-	}
-	if !slices.ContainsFunc(report.Differences, func(d policygate.Difference) bool {
-		return d.Case.Profile == "WIDGETS_APP" && d.Case.Variant == "601s" &&
-			d.Before == "lifetime bound 600s" && d.After == "judge by ada@example.com for 601s"
-	}) {
-		t.Fatalf("judge cap change produced no 601s mismatch: %+v", report.Differences)
+	for _, tc := range []struct {
+		url, variant string
+		enabled      int
+	}{{"", "with a judge 601s", 0}, {"https://model.example", "601s", 1}} {
+		f.env["BROKER_JUDGE_MODEL_URL"] = tc.url
+		var report policygate.Report
+		if err := checkJudgeSummary(f.run(t, 1), tc.enabled).Decode(&report); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.ContainsFunc(report.Differences, func(d policygate.Difference) bool {
+			return d.Case.Profile == "WIDGETS_APP" && d.Case.Variant == tc.variant &&
+				d.Before == "lifetime bound 600s" && d.After == "judge by ada@example.com for 601s"
+		}) {
+			t.Fatalf("judge enabled %d: the changed cap produced no mismatch %q: %+v", tc.enabled, tc.variant, report.Differences)
+		}
 	}
 }
 
@@ -750,7 +838,7 @@ func TestPolicyGateGroupPersonsAndConvertedGroup(t *testing.T) {
 		fmt.Fprint(w, `{"members":[{"email":"ada@example.com","type":"USER","status":"ACTIVE","role":"MEMBER"}]}`)
 	})
 	line := f.run(t, 0)
-	if people.Load() == 0 || reviewers.Load() == 0 || !strings.Contains(line, `"persons":1`) || !strings.Contains(line, `"groups":2`) {
+	if people.Load() == 0 || reviewers.Load() == 0 || f.collected(t, false).Sources["persons"] != 1 || !strings.Contains(line, `"groups":2`) {
 		t.Fatalf("read persons group %d times and converted group %d times: %s", people.Load(), reviewers.Load(), line)
 	}
 }
@@ -808,8 +896,9 @@ func TestPolicyGatePersonsRecords(t *testing.T) {
 	if err := f.db.Pool.QueryRow(t.Context(), `select (select count(*) from request_secrets), (select count(*) from seeded_request_secrets)`).Scan(&hidden, &seeded); err != nil || hidden != 0 || seeded != 1 {
 		t.Fatalf("read-write control printed %d visible of %d seeded, %v; want zero of one", hidden, seeded, err)
 	}
-	if out := f.run(t, 0); !strings.Contains(out, `"persons":1`) || !strings.Contains(out, `"named_services":1`) {
-		t.Fatalf("recorded person or service not counted: %s", out)
+	f.run(t, 0)
+	if got := f.collected(t, false).Sources; got["persons"] != 1 || got["named_services"] != 1 {
+		t.Fatalf("recorded person or service not counted: %v", got)
 	}
 	f.env["BROKER_DIRECTORY_ACCOUNT"] = "directory@fixture-project.iam.gserviceaccount.com"
 	f.run(t, 2)
@@ -850,8 +939,9 @@ func TestPolicyGateReplaysRecordedVMServiceAndEnumeratesRegisteredServices(t *te
 		}
 	}
 	read("vm-runner")
-	if out := f.run(t, 0); !strings.Contains(out, `"named_services":2`) {
-		t.Fatalf("registered settings services missing from census: %s", out)
+	f.run(t, 0)
+	if services := f.collected(t, false).Sources["named_services"]; services != 2 {
+		t.Fatalf("the census holds %d services, want the recorded one and the one of the settings", services)
 	}
 	for _, subject := range []string{
 		"removed@fixture-project.iam.gserviceaccount.com#fixture-key",
@@ -874,14 +964,9 @@ func TestPolicyGateRecordsOutsidersCoverProjects(t *testing.T) {
 	f := policyGateFixture(t)
 	f.record(t)
 	dispatch := f.projectAccess(t)
-	report := filepath.Join(t.TempDir(), "gate.json")
-	line := f.run(t, 0, "--report", report)
-	var summary struct{ Sources map[string]int }
-	if err := json.Unmarshal([]byte(line), &summary); err != nil {
-		t.Fatal(err)
-	}
-	if summary.Sources["outsiders"] < 10 || dispatch.Calls() == 0 {
-		t.Fatalf("project variants or live Dispatch reads absent: %s, calls %d", line, dispatch.Calls())
+	f.run(t, 0)
+	if outsiders := f.collected(t, false).Sources["outsiders"]; outsiders < 10 || dispatch.Calls() == 0 {
+		t.Fatalf("project variants or live Dispatch reads absent: %d outsiders, calls %d", outsiders, dispatch.Calls())
 	}
 }
 

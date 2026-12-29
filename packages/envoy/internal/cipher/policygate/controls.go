@@ -3,6 +3,7 @@ package policygate
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -18,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policyrev"
 	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 )
 
@@ -34,6 +36,7 @@ func runControls(ctx context.Context, in Inputs, rows policyrev.Rows, snapshot *
 }
 
 func runControlsWithCensus(ctx context.Context, in Inputs, rows policyrev.Rows, snapshot *cedarpolicy.Snapshot, principals []policy.Requester, report *Report, census func(policyrev.Rows) []policyPrincipal) error {
+	in.HeldGrants = nil // The comparison has asked about them, and lose-held-grant plants its own.
 	type fault struct {
 		name    string
 		matches func(string) bool
@@ -88,7 +91,7 @@ func runControlsWithCensus(ctx context.Context, in Inputs, rows policyrev.Rows, 
 			return nil
 		}
 		var err error
-		augmented, witnessApp, witnessAccount, err = addControlWitness(ctx, in, rows.Credentials, snapshot.Groups())
+		augmented, witnessApp, witnessAccount, err = addControlWitness(ctx, in, rows.Credentials, snapshot.Groups(), false)
 		if err != nil {
 			return err
 		}
@@ -216,18 +219,10 @@ func runControlsWithCensus(ctx context.Context, in Inputs, rows policyrev.Rows, 
 	if err := prepare(); err != nil {
 		return err
 	}
-	skipped := augmented
-	skipped.controlCredential, skipped.skipLegacyRelease = witnessApp, true
-	witness := Report{Sources: make(map[string]Count)}
-	if err := compareRequests(ctx, skipped, augmentedSnapshot, []policy.Requester{{Operator: controlPerson, Person: true}}, &witness); err != nil {
-		return fmt.Errorf("control for pre-conversion grant: %w", err)
-	}
-	report.Controls = append(report.Controls, ControlResult{
-		Name: "skip-pre-conversion-evaluation", Fixture: true,
-		Caught:  witness.ExitCode() == 3 && slices.Contains(witness.Unknown, "legacy release answer for pre-conversion grant "+witnessApp),
-		Unknown: witness.Unknown,
-	})
 	if err := requestFaultControls(ctx, in, rows, principals, augmented, augmentedRows, augmentedSnapshot, witnessApp, report); err != nil {
+		return err
+	}
+	if err := releaseControls(ctx, in, rows.Credentials, snapshot.Groups(), report); err != nil {
 		return err
 	}
 	ownerInput, ownerRows := in, rows
@@ -318,6 +313,93 @@ func requestFaultControls(ctx context.Context, in Inputs, rows policyrev.Rows, p
 	return nil
 }
 
+// releaseControls loses what only a release, a judge turned off or a request for two repositories shows. The
+// witness is an App of its own, which its person is served at once unless he withholds it.
+func releaseControls(ctx context.Context, in Inputs, credentials []policyrev.CredentialRow, policyGroups []string, report *Report) error {
+	witness, name, _, err := addControlWitness(ctx, in, credentials, policyGroups, true)
+	if err != nil {
+		return err
+	}
+	change, err := in.Convert(witness.Inputs)
+	if err != nil {
+		return fmt.Errorf("convert deployment with the witness of the release controls: %w", err)
+	}
+	rows := change.Put
+	untouched, err := cedarpolicy.NewSnapshot(in.Revision, rows)
+	if err != nil {
+		return err
+	}
+	witness.controlCredential, witness.controlJudgeWays = name, true
+	witness.Projects = nil // The witness is in no project, and nobody can answer for its made-up person.
+	person := policy.Requester{Operator: controlPerson, Holder: "person:" + controlPerson, Person: true}
+	withholding := person
+	withholding.Withheld = []string{name}
+	served, seconds := witness.Set.Secrets[name], 60
+	approved := requests.HeldName{Name: name, Source: served.Source, ProfileDigest: served.ProfileDigest, Lifetime: &seconds,
+		Decision: policy.Approval, DecidedBy: controlPerson}
+	narrowed, readOnly := approved, false
+	narrowed.Decision, narrowed.DecidedBy, narrowed.GitHubAppField, narrowed.GitHubAppReadOnly = policy.Automatic, "", true, &readOnly
+	holding := witness
+	holding.HeldGrants = []HeldGrant{{withholding, []requests.HeldName{approved}}, {person, []requests.HeldName{narrowed}}}
+
+	personPermit := func(p policyrev.PolicyRow) bool {
+		return p.Effect == "permit" && strings.Contains(p.Text, `action == Action::"use", resource == Profile::`+strconv.Quote(name)) &&
+			strings.Contains(p.Text, `context.decision == "person"`)
+	}
+	fieldPermit := func(p policyrev.PolicyRow) bool {
+		return p.Effect == "permit" && strings.Contains(p.Text, `action == Action::"app-field", resource == Credential::`+strconv.Quote(name))
+	}
+	judgeless := "" // How the variant of a question with no judge starts.
+	if in.JudgeEnabled {
+		judgeless = "without a judge "
+	}
+	second := witness.Set.Secrets[name].Profile.GitHub.Repositories[1]
+	for _, fault := range []struct {
+		name    string
+		lost    func(policyrev.PolicyRow) bool
+		gained  string
+		in      Inputs
+		compare comparison
+		shown   []func(Case) bool // Each must hold for one of the differences.
+	}{
+		{"lose-person-approval", personPermit, "", witness, compareDecisions,
+			[]func(Case) bool{func(c Case) bool { return strings.HasPrefix(c.Variant, judgeless+withheldVariant(true)) }}},
+		{"lose-held-grant", func(p policyrev.PolicyRow) bool { return personPermit(p) || fieldPermit(p) }, "", holding, compareHeldGrants,
+			[]func(Case) bool{
+				func(c Case) bool { return strings.HasPrefix(c.Variant, heldGrant) },
+				func(c Case) bool { return strings.HasPrefix(c.Variant, heldNarrowedGrant) },
+			}},
+		{"forbid-second-repository", func(policyrev.PolicyRow) bool { return false },
+			`forbid (principal, action == Action::"use", resource == Profile::` + strconv.Quote(name) + `) when { context.target has graphqlType && context.target has repository && ` +
+				`context.target.repository == GitHubRepository::` + strconv.Quote(second) + ` };`, witness, compareRequests,
+			[]func(Case) bool{func(c Case) bool { return strings.HasSuffix(c.Variant, pairByGraphQL) }}},
+	} {
+		faulty := rows
+		faulty.Policies = slices.DeleteFunc(slices.Clone(rows.Policies), fault.lost)
+		if fault.gained != "" {
+			faulty.Policies = append(faulty.Policies, policyrev.PolicyRow{ID: "control/" + fault.name, Effect: "forbid", Text: fault.gained})
+		}
+		changed, err := cedarpolicy.NewSnapshot(in.Revision, faulty)
+		if err != nil {
+			return fmt.Errorf("compile control %s: %w", fault.name, err)
+		}
+		before, err := controlDifferences(ctx, fault.compare, fault.in, untouched, []policy.Requester{person})
+		if err != nil {
+			return fmt.Errorf("control %s baseline: %w", fault.name, err)
+		}
+		after, err := controlDifferences(ctx, fault.compare, fault.in, changed, []policy.Requester{person})
+		if err != nil {
+			return fmt.Errorf("control %s: %w", fault.name, err)
+		}
+		differences := newControlDifferences(before, after)
+		report.Controls = append(report.Controls, ControlResult{Name: fault.name, Fixture: true, Differences: differences,
+			Caught: !slices.ContainsFunc(fault.shown, func(shows func(Case) bool) bool {
+				return !slices.ContainsFunc(differences, func(d Difference) bool { return shows(d.Case) })
+			})})
+	}
+	return nil
+}
+
 func addMutatedPrincipals(principals []policy.Requester, original map[policyPrincipal]bool, mutated []policyPrincipal, states map[string]policy.ProjectState) []policy.Requester {
 	tested := principals
 	for _, p := range mutated {
@@ -364,7 +446,7 @@ func ownerTableControls(in Inputs, rows policyrev.Rows, usingFixture bool) []Own
 			refused.RejectOwners(owners.Problems)
 			control.Unknown = refused.Unknown
 			control.Caught = len(owners.Problems) == 1 && owners.Problems[0].Name == name &&
-				owners.Problems[0].Reason == fault.reason && (owners.Problems[0].Value != "") == (i == 1) &&
+				owners.Problems[0].Reason == fault.reason &&
 				reflect.DeepEqual(change, policyrev.PolicyChange{})
 		}
 		results = append(results, control)
@@ -503,7 +585,7 @@ func changeRequester(text, outsider string) string {
 }
 
 func fixtureControlInputs(ctx context.Context, base Inputs) (Inputs, error) {
-	in, _, _, err := addControlWitness(ctx, base, nil, nil)
+	in, _, _, err := addControlWitness(ctx, base, nil, nil, false)
 	return in, err
 }
 
@@ -515,8 +597,10 @@ func withControlEntry[K comparable, V any](original map[K]V, key K, value V) map
 }
 
 // Add the witness only to the gate's copy; the converter and comparisons still see the
-// deployment's other credentials, profiles, principals and existing bindings.
-func addControlWitness(ctx context.Context, base Inputs, credentials []policyrev.CredentialRow, policyGroups []string) (Inputs, string, string, error) {
+// deployment's other credentials, profiles, principals and existing bindings. With forReleases the App also
+// has a judge, a second repository and the github_app field, which releaseControls needs. The other controls
+// would read another answer with them.
+func addControlWitness(ctx context.Context, base Inputs, credentials []policyrev.CredentialRow, policyGroups []string, forReleases bool) (Inputs, string, string, error) {
 	const prefix = "policy-gate/agent-secrets/"
 	name := strings.ReplaceAll(freshProbeName("POLICY_GATE_CONTROL_APP", func(name string) bool {
 		name = strings.ReplaceAll(name, "-", "_")
@@ -536,11 +620,22 @@ func addControlWitness(ctx context.Context, base Inputs, credentials []policyrev
 		return false
 	})
 	const appID = "321"
+	repositories := []string{owner + "/widgets"}
+	tags := map[string]string{policy.TagType: policy.TypeGitHubAppKMS, policy.TagOwner: policy.OwnerShared,
+		policy.TagTier: policy.TierAgent, policy.TagGitHubOwners: owner, policy.TagRequesters: controlPerson}
+	if forReleases {
+		repositories = append(repositories, owner+"/gadgets")
+		tags[policy.TagJudge] = "600"
+	}
+	listed, err := json.Marshal(repositories)
+	if err != nil {
+		return Inputs{}, "", "", err
+	}
 	profiles, err := policy.ParseProfiles([]byte(fmt.Sprintf(`{"profiles":[{
 		"name":%[1]q,"source":%[1]q,
-		"github":{"accounts":[%[2]q],"repositories":["%[2]s/widgets"],
+		"github":{"accounts":[%[2]q],"repositories":%[3]s,
 		          "permissions":{"metadata":"read","pull_requests":"read"},"value":"token"}
-	}]}`, name, owner)))
+	}]}`, name, owner, listed)))
 	if err != nil {
 		return Inputs{}, "", "", err
 	}
@@ -549,8 +644,7 @@ func addControlWitness(ctx context.Context, base Inputs, credentials []policyrev
 	sources, err := loader.LoadListed(ctx, []secretstore.Listing{{
 		ID: id, Source: id, HasCurrentValue: true,
 		OnKey: func(context.Context) (bool, error) { return true, nil },
-		Tags: map[string]string{policy.TagType: policy.TypeGitHubAppKMS, policy.TagOwner: policy.OwnerShared,
-			policy.TagTier: policy.TierAgent, policy.TagGitHubOwners: owner, policy.TagRequesters: controlPerson},
+		Tags:  tags,
 	}})
 	if err != nil {
 		return Inputs{}, "", "", err
@@ -561,6 +655,12 @@ func addControlWitness(ctx context.Context, base Inputs, credentials []policyrev
 	group := controlGroupAddress(base, policyGroups)
 	out.Owners = withControlEntry(base.Owners, name, record.GroupPrefix+group)
 	out.Groups = controlGroups{base: base.Groups, group: group}
+	if forReleases {
+		// A person as the owner, since the group above lists nobody and so admits no approval.
+		out.Owners[name] = controlPerson
+		out.Legacy.FieldSecrets = append(slices.Clone(base.Legacy.FieldSecrets), name)
+		out.Legacy.FieldRequesters = append(slices.Clone(base.Legacy.FieldRequesters), controlPerson)
+	}
 	out.AppIDs = withControlEntry(base.AppIDs, name, appID)
 	out.Served = func(credential string) bool {
 		return credential == name || base.Served != nil && base.Served(credential)

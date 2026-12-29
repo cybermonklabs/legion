@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
-	"github.com/sjawhar/envoy/internal/dispatch/startup"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -161,19 +160,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			}
 		})
 	},
-	"DISPATCH_TEST_CUTOVER_HOLD_DIR": func(t *testing.T) {
-		const name = "DISPATCH_TEST_CUTOVER_HOLD_DIR"
-		dir := t.TempDir()
-		refusedWith(t, map[string]string{name: dir}, "DISPATCH_TEST_HOOKS=1 required")
-		if !startup.CutoverTestHooks {
-			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: dir}, "requires a build with the testhooks tag")
-			return
-		}
-		refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "relative"}, "must name an absolute directory")
-		if got := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: dir}).TestCutoverHoldDirectory; got != dir {
-			t.Errorf("cutover hold directory = %q, want %q", got, dir)
-		}
-	},
 	"DISPATCH_TEST_EXTRA_LEASE_CALLER": func(t *testing.T) {
 		const name = "DISPATCH_TEST_EXTRA_LEASE_CALLER"
 		boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "extra test caller"})
@@ -273,6 +259,63 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 		refusedWith(t, map[string]string{name: "none"}, "DISPATCH_TEST_HOOKS=1 required with "+name)
 	},
+	"DISPATCH_TEST_DB_SAMPLE_INTERVAL": func(t *testing.T) {
+		if boot := resolveWith(t, nil); boot.DBSampleInterval != 0 {
+			t.Errorf("DISPATCH_TEST_DB_SAMPLE_INTERVAL unset: DBSampleInterval = %v, want zero", boot.DBSampleInterval)
+		}
+		const quick = 2 * time.Second
+		boot := resolveWith(t, map[string]string{
+			"DISPATCH_TEST_HOOKS":              "1",
+			"DISPATCH_TEST_DB_SAMPLE_INTERVAL": quick.String(),
+		})
+		if boot.DBSampleInterval != quick {
+			t.Errorf("DISPATCH_TEST_DB_SAMPLE_INTERVAL: DBSampleInterval = %v, want %v", boot.DBSampleInterval, quick)
+		}
+		for _, invalid := range []string{"not-a-duration", "-1s", "0s"} {
+			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_DB_SAMPLE_INTERVAL": invalid},
+				fmt.Sprintf("DISPATCH_TEST_DB_SAMPLE_INTERVAL=%q (expected a positive Go duration)", invalid))
+		}
+		refusedWith(t, map[string]string{"DISPATCH_TEST_DB_SAMPLE_INTERVAL": "1s"}, "DISPATCH_TEST_HOOKS=1 required")
+	},
+	"DISPATCH_TEST_DB_SIZE_INTERVAL": func(t *testing.T) {
+		if boot := resolveWith(t, nil); boot.DBSizeInterval != 0 {
+			t.Errorf("DISPATCH_TEST_DB_SIZE_INTERVAL unset: DBSizeInterval = %v, want zero", boot.DBSizeInterval)
+		}
+		const quick = 2 * time.Second
+		boot := resolveWith(t, map[string]string{
+			"DISPATCH_TEST_HOOKS":            "1",
+			"DISPATCH_TEST_DB_SIZE_INTERVAL": quick.String(),
+		})
+		if boot.DBSizeInterval != quick {
+			t.Errorf("DISPATCH_TEST_DB_SIZE_INTERVAL: DBSizeInterval = %v, want %v", boot.DBSizeInterval, quick)
+		}
+		for _, invalid := range []string{"not-a-duration", "-1s", "0s"} {
+			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_DB_SIZE_INTERVAL": invalid},
+				fmt.Sprintf("DISPATCH_TEST_DB_SIZE_INTERVAL=%q (expected a positive Go duration)", invalid))
+		}
+		refusedWith(t, map[string]string{"DISPATCH_TEST_DB_SIZE_INTERVAL": "1s"}, "DISPATCH_TEST_HOOKS=1 required")
+	},
+	"DISPATCH_TEST_DB_SIZE_RETRY": func(t *testing.T) {
+		const name = "DISPATCH_TEST_DB_SIZE_RETRY"
+		if boot := resolveWith(t, nil); boot.DBSizeRetry != 0 {
+			t.Errorf("%s unset: DBSizeRetry = %v, want zero for the production default", name, boot.DBSizeRetry)
+		}
+		for _, valid := range []time.Duration{time.Second, time.Minute} {
+			boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: valid.String()})
+			if boot.DBSizeRetry != valid {
+				t.Errorf("%s=%s: DBSizeRetry = %v", name, valid, boot.DBSizeRetry)
+			}
+			if boot.DBSizeInterval != 0 {
+				t.Errorf("%s changed the ordinary size interval to %s", name, boot.DBSizeInterval)
+			}
+		}
+		for _, invalid := range []string{"not-a-duration", "-1s", "0s"} {
+			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: invalid},
+				fmt.Sprintf("%s=%q (expected a positive Go duration)", name, invalid))
+		}
+		refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "61s"}, "expected at most 1m0s")
+		refusedWith(t, map[string]string{name: "1s"}, "DISPATCH_TEST_HOOKS=1 required with "+name)
+	},
 	"DISPATCH_TEST_DELIVERY_RECONCILE_PASS_DEADLINE": func(t *testing.T) {
 		const name = "DISPATCH_TEST_DELIVERY_RECONCILE_PASS_DEADLINE"
 		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1"}); !boot.DeliveryReconcilePassDeadline.IsZero() {
@@ -312,6 +355,20 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 	},
 	"DISPATCH_TEST_ROOM_QUERY_DEADLINE": func(t *testing.T) {
 		refusedWith(t, map[string]string{"DISPATCH_TEST_ROOM_QUERY_DEADLINE": "none"}, "DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_ROOM_QUERY_DEADLINE")
+	},
+	"DISPATCH_TEST_STORE_DELIVERY_LIMIT": func(t *testing.T) {
+		const name = "DISPATCH_TEST_STORE_DELIVERY_LIMIT"
+		for raw, want := range map[string]time.Duration{"": 0, "90s": 90 * time.Second} {
+			boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: raw})
+			if got := documentDeps(boot, "https://dispatch.example", docs.Deps{}).StoreDeliveryLimit; got != want {
+				t.Errorf("%s=%q: the document service's StoreDeliveryLimit = %s, want %s", name, raw, got, want)
+			}
+		}
+		for _, invalid := range []string{"0", "-1s", "soon"} {
+			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: invalid},
+				fmt.Sprintf("%s=%q (expected a positive Go duration)", name, invalid))
+		}
+		refusedWith(t, map[string]string{name: "90s"}, "DISPATCH_TEST_HOOKS=1 required with "+name)
 	},
 	"DISPATCH_TEST_ENVOY_CALL_DEADLINE": func(t *testing.T) {
 		refusedWith(t, map[string]string{"DISPATCH_TEST_ENVOY_CALL_DEADLINE": "none"}, "DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_ENVOY_CALL_DEADLINE")

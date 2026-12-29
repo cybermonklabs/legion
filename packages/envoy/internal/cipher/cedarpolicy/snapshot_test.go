@@ -3,6 +3,7 @@ package cedarpolicy
 import (
 	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -138,6 +139,10 @@ func TestApplicablePolicyErrorNeverPermits(t *testing.T) {
 	if a.Kind != "" || !slices.Equal(a.Errors, []string{"fault"}) {
 		t.Fatalf("invalid evaluation: %+v", a)
 	}
+	// The ID and Cedar's text are apart: a decision that failed is recorded with the ID alone.
+	if len(a.ErrorTexts) != 1 || !strings.HasPrefix(a.ErrorTexts[0], "fault: ") || a.ErrorTexts[0] == "fault: " {
+		t.Fatalf("the failed policy's text is %q; want its ID and what Cedar said of it", a.ErrorTexts)
+	}
 	r.Lifetime.Seconds = 1
 	checkAnswer(t, c, r, "automatic", "would-allow")
 }
@@ -222,4 +227,33 @@ func TestUncappedAlternativeDoesNotPreRefuseLifetime(t *testing.T) {
 	checkAnswer(t, s.Compiled(), r, "")
 	r.Requester.Operator = "other@example.com"
 	checkAnswer(t, s.Compiled(), r, "automatic", "uncapped")
+}
+
+// TestTheJudgesSecondsCapAGrantWithNoOtherCap: a permit for the judge that has no @maxGrant covers a grant of its
+// @judgeSeconds and no longer one, so the longest grant of the name counts them.
+func TestTheJudgesSecondsCapAGrantWithNoOtherCap(t *testing.T) {
+	judge := permit("judge", `@judgeSeconds("900") permit(principal, action == Action::"use", resource in Credential::"github.a") when { context.decision == "judge" && context.lifetime <= duration("900s") };`)
+	person := func(limit string) policyrev.PolicyRow {
+		return permit("person", `@maxGrant("`+limit+`") permit(principal, action == Action::"use", resource in Credential::"github.a") when { context.decision == "person" && (!context.session && context.lifetime <= duration("`+limit+`")) };`)
+	}
+	for _, tc := range []struct {
+		what    string
+		permits []policyrev.PolicyRow
+		want    time.Duration
+	}{
+		{"the judge's permit is the only one", []policyrev.PolicyRow{judge}, 15 * time.Minute},
+		{"a person's permit has a lower cap", []policyrev.PolicyRow{judge, person("600s")}, 15 * time.Minute},
+		{"a person's permit has a higher cap", []policyrev.PolicyRow{judge, person("1200s")}, 20 * time.Minute},
+		{"a person's permit has no cap", []policyrev.PolicyRow{judge, permit("person", `permit(principal, action == Action::"use", resource in Credential::"github.a") when { context.decision == "person" };`)}, 0},
+	} {
+		s, err := NewSnapshot(12, appRows(tc.permits...))
+		if err != nil {
+			t.Fatalf("%s: %v", tc.what, err)
+		}
+		for _, name := range []string{"github.a", "github.a.read"} {
+			if got := s.MaxGrant(name); got != tc.want {
+				t.Errorf("%s: MaxGrant(%s) = %v; want %v", tc.what, name, got, tc.want)
+			}
+		}
+	}
 }

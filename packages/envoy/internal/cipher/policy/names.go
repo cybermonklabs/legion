@@ -6,6 +6,8 @@ import (
 	"regexp"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/sjawhar/envoy/internal/cipher/policyrev"
 )
 
 // namePattern is an uppercase name a session asks for: an environment variable's name. Its slug,
@@ -168,4 +170,14 @@ func slugOf(name string) string {
 		return strings.ReplaceAll(name, ".", "_")
 	}
 	return strings.ReplaceAll(strings.ToLower(name), "_", "-")
+}
+
+// sameName reports whether the broker takes a and b for one name. It looks a name up by its text, and
+// folds a text onto another in two places: the slug a secret is stored under (slugOf) has no case and
+// takes a hyphen for an underscore, and the kind of its own a profile is served behind
+// (policyrev.PrivateKindName) has no case and leaves out a character no name holds. NameToSlug takes one
+// text of each such pair at most, and a row of the policy store can hold any. An uppercase name and a
+// dotted one are two names in both places, so github.acme is not GITHUB_ACME.
+func sameName(a, b string) bool {
+	return a == b || slugOf(a) == slugOf(b) || policyrev.PrivateKindName(a) == policyrev.PrivateKindName(b)
 }

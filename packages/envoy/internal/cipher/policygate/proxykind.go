@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/cipher/policy"
@@ -78,7 +79,14 @@ func compareProxyKind(in Inputs, c Case, today string, row policyrev.ProfileRow,
 		// refuses for a kind nothing declares, which the converted row is refused for too.
 		if after != nil || (err == nil) != (today == "") {
 			c.Variant = "proxy kind"
-			addDecisionDifference(report, c, "no proxy kind", fmt.Sprintf("kind %+v, error %v", after, err))
+			now := "no proxy kind"
+			switch {
+			case err != nil:
+				now = err.Error()
+			case after != nil:
+				now = "the kind " + after.Name
+			}
+			addDecisionDifference(report, c, "no proxy kind", now)
 		}
 		return nil
 	}
@@ -104,6 +112,16 @@ func compareFields(c Case, prefix string, was, is reflect.Value, report *Report)
 		if reflect.DeepEqual(old, now) {
 			continue
 		}
+		field, _, _ := strings.Cut(was.Type().Field(i).Tag.Get("json"), ",")
+		if rows, ok := old.([]proxyrules.Allow); ok {
+			before, after, query, err := allowTexts(rows, now.([]proxyrules.Allow))
+			if err != nil {
+				return err
+			}
+			c.Variant = prefix + field + query
+			addDecisionDifference(report, c, before, after)
+			continue
+		}
 		oldText, err := json.Marshal(old)
 		if err != nil {
 			return err
@@ -112,9 +130,43 @@ func compareFields(c Case, prefix string, was, is reflect.Value, report *Report)
 		if err != nil {
 			return err
 		}
-		field, _, _ := strings.Cut(was.Type().Field(i).Tag.Get("json"), ",")
 		c.Variant = prefix + field
 		addDecisionDifference(report, c, string(oldText), string(nowText))
 	}
 	return nil
+}
+
+// allowTexts is two lists of allow rows as a report prints them. An exact query can hold what nobody
+// outside the broker may read, so it reads "omitted", and query then says whether one differs. The rows
+// themselves are compared raw before this is asked.
+func allowTexts(was, is []proxyrules.Allow) (before, after, query string, err error) {
+	text := func(rows []proxyrules.Allow) (string, error) {
+		rows = slices.Clone(rows)
+		for i := range rows {
+			if _, set := rows[i].QueryExact.Value(); set {
+				rows[i].QueryExact = proxyrules.NewExactQuery("omitted")
+			}
+		}
+		b, err := json.Marshal(rows)
+		return string(b), err
+	}
+	if before, err = text(was); err != nil {
+		return "", "", "", err
+	}
+	if after, err = text(is); err != nil {
+		return "", "", "", err
+	}
+	for i := range max(len(was), len(is)) {
+		var old, now proxyrules.ExactQuery
+		if i < len(was) {
+			old = was[i].QueryExact
+		}
+		if i < len(is) {
+			now = is[i].QueryExact
+		}
+		if old != now {
+			return before, after, ", with another exact query", nil
+		}
+	}
+	return before, after, "", nil
 }

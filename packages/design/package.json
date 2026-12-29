@@ -4,6 +4,7 @@
   "private": true,
   "license": "Apache-2.0",
   "type": "module",
+  "sideEffects": ["**/*.css"],
   "exports": {
     "./checks": "./checks/index.ts",
     "./compositions": "./src/compositions/index.ts",
@@ -16,7 +17,7 @@
   },
   "scripts": {
     "typecheck": "bun x --no-install tsgo --noEmit",
-    "test": "bun scripts/instrument-builds.ts dist && bun test --timeout 60000",
+    "test": "bun test --timeout 60000",
     "consumer": "vite --config consumer/vite.config.ts"
   },
   "dependencies": {

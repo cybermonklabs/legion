@@ -22,6 +22,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/cipher/cedarconvert"
 	"github.com/sjawhar/envoy/internal/cipher/config"
+	"github.com/sjawhar/envoy/internal/cipher/dispatchread"
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/groups"
@@ -31,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policyrev"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/backends"
@@ -38,7 +40,7 @@ import (
 	"golang.org/x/oauth2"
 )
 
-const policyGateForm = "policy gate github-apps [--controls] [--report <file>] | policy gate github-apps --owners-only [--listing <file>]"
+const policyGateForm = "policy gate github-apps [--controls] [--report <file> | --numbered] | policy gate github-apps --owners-only [--listing <file>] | policy gate github-apps --read-log <file>"
 const policyGateTermination = "/dev/termination-log"
 
 type gateDependencies struct {
@@ -54,6 +56,8 @@ func runPolicyGate(ctx context.Context, args []string, stdout, stderr io.Writer,
 	flags.Usage = func() { fmt.Fprintln(stderr, "broker: usage: envoy-broker "+policyGateForm) }
 	controls := flags.Bool("controls", false, "run the fault controls")
 	reportFile := flags.String("report", "", "write the full report to this file")
+	numbered := flags.Bool("numbered", false, "print the full report as numbered lines that --read-log reads back from a log")
+	readLog := flags.String("read-log", "", "print the full report that a run with --numbered left in this log, if the log holds all of it")
 	ownersOnly := flags.Bool("owners-only", false, "check the owner table without connecting to the broker")
 	listingFile := flags.String("listing", "", "check owners against agent-secrets secret list --json output")
 	if len(args) < 2 || args[0] != "gate" || args[1] != "github-apps" {
@@ -72,13 +76,17 @@ func runPolicyGate(ctx context.Context, args []string, stdout, stderr io.Writer,
 	}
 	emptyFlag := false
 	flags.Visit(func(f *flag.Flag) {
-		if (f.Name == "report" || f.Name == "listing") && f.Value.String() == "" {
+		if (f.Name == "report" || f.Name == "listing" || f.Name == "read-log") && f.Value.String() == "" {
 			emptyFlag = true
 		}
 	})
-	if emptyFlag || (!*ownersOnly && *listingFile != "") || (*ownersOnly && (*controls || *reportFile != "")) {
+	if emptyFlag || (!*ownersOnly && *listingFile != "") || (*ownersOnly && (*controls || *reportFile != "" || *numbered)) ||
+		(*numbered && *reportFile != "") || (*readLog != "" && flags.NFlag() != 1) {
 		flags.Usage()
 		return 2
+	}
+	if *readLog != "" {
+		return readPolicyGateLog(stdout, stderr, *readLog)
 	}
 	if *ownersOnly {
 		return runGateOwnersOnly(stdout, stderr, getenv, *listingFile)
@@ -118,7 +126,7 @@ func runPolicyGate(ctx context.Context, args []string, stdout, stderr io.Writer,
 		}
 	}
 	report.Duration = time.Since(started)
-	if err := writePolicyGateReport(stdout, *reportFile, deps.termination, requireReceipt, report); err != nil {
+	if err := writePolicyGateReport(stdout, *reportFile, *numbered, deps.termination, requireReceipt, report); err != nil {
 		fmt.Fprintf(stderr, "policy gate: %v\n", err)
 		if errors.Is(err, errGateReportAliasesTermination) {
 			return 2
@@ -126,6 +134,27 @@ func runPolicyGate(ctx context.Context, args []string, stdout, stderr io.Writer,
 		return 3
 	}
 	return report.ExitCode()
+}
+
+// readPolicyGateLog prints the report that a run with --numbered left in a log. It exits 0 only for a
+// whole report, whatever that report says: its verdict is its own exit_code, in the summary line.
+func readPolicyGateLog(stdout, stderr io.Writer, name string) int {
+	log, err := os.Open(name)
+	if err != nil {
+		fmt.Fprintln(stderr, "policy gate: cannot read the log file")
+		return 3
+	}
+	defer log.Close()
+	report, err := policygate.ReadReportLines(log)
+	if err != nil {
+		fmt.Fprintf(stderr, "policy gate: %v\n", err)
+		return 3
+	}
+	if _, err := stdout.Write(report); err != nil {
+		fmt.Fprintf(stderr, "policy gate: write the full report: %v\n", err)
+		return 3
+	}
+	return 0
 }
 
 func runGateOwnersOnly(stdout, stderr io.Writer, getenv func(string) string, listingFile string) int {
@@ -207,7 +236,8 @@ func runGateOwnersOnly(stdout, stderr io.Writer, getenv func(string) string, lis
 
 var errGateReportAliasesTermination = errors.New("the full report and the termination log must be separate files")
 
-func writePolicyGateReport(stdout io.Writer, reportFile, termination string, requireReceipt bool, report policygate.Report) error {
+func writePolicyGateReport(stdout io.Writer, reportFile string, numbered bool, termination string, requireReceipt bool, report policygate.Report) error {
+	report = report.Printed()
 	line, err := report.Summary()
 	if err != nil {
 		return fmt.Errorf("encode the summary: %w", err)
@@ -235,7 +265,17 @@ func writePolicyGateReport(stdout io.Writer, reportFile, termination string, req
 		return fmt.Errorf("write the summary: %w", err)
 	}
 	if reportFile == "" {
-		if err := json.NewEncoder(stdout).Encode(report); err != nil {
+		full, err := json.Marshal(report)
+		if err != nil {
+			return fmt.Errorf("encode the full report: %w", err)
+		}
+		full = append(full, '\n')
+		if numbered {
+			err = policygate.WriteReportLines(stdout, full)
+		} else {
+			_, err = stdout.Write(full)
+		}
+		if err != nil {
 			return fmt.Errorf("write the full report: %w", err)
 		}
 	}
@@ -429,11 +469,16 @@ func collectPolicyGate(ctx context.Context, cfg config.GateInputs, controls bool
 		GitHubAppFieldOff:  cfg.Configuration.GitHubAppFieldOff,
 		Revision:           evidence.head.Revision, Groups: groupSource, Principals: evidence.principals,
 		RosterGroups: loader.Rosters,
-		SourcesCount: map[string]policygate.Count{"request decisions": evidence.decisions, "live grants": evidence.grants,
+		HeldGrants:   evidence.held,
+		SourcePrefix: cfg.Configuration.SourcePrefix, SecondSourcePrefix: cfg.Configuration.SecondSourcePrefix,
+		SourcesCount: map[string]policygate.Count{"request decisions": evidence.decisions,
 			"stored credentials": policygate.Count(stored), "moved credentials": policygate.Count(len(sources))},
 		Convert:     deps.convert,
 		Served:      func(credential string) bool { return served[credential] },
 		NotCompared: apps.notCompared,
+	}
+	if evidence.heldUnread {
+		in.Unknown = append(in.Unknown, "the names of each live grant")
 	}
 	if stored == 0 {
 		in.Unknown = append(in.Unknown, "secret listing returned no credentials")
@@ -451,10 +496,11 @@ func collectPolicyGate(ctx context.Context, cfg config.GateInputs, controls bool
 		in.Projects = gateProjectReader(projectAccessClient(cfg.ProjectAccessURL, tokenFile, 0))
 	}
 	var tokens policygate.Tokens
-	in.Repositories = gateRepositoryReader(github, raw.Secrets, apps.values, &tokens)
+	var sampling policygate.Sampling
+	in.Repositories = gateRepositoryReader(github, raw.Secrets, apps.values, &tokens, &sampling)
 	report, err = policygate.Run(ctx, in, controls)
 	slices.Sort(tokens.Failures)
-	report.Tokens = tokens
+	report.Tokens, report.Sampling = tokens, sampling
 	report.ConfigurationDifferences = changes
 	return report, err
 }
@@ -542,10 +588,76 @@ func gateConfigurationChanges(head policyrev.Head, profiles policy.Profiles, cfg
 }
 
 type gateEvidence struct {
-	head              policyrev.Head
-	decisions, grants policygate.Count
-	principals        []policy.Requester
-	persons           []string
+	head       policyrev.Head
+	decisions  policygate.Count
+	principals []policy.Requester
+	persons    []string
+	held       []policygate.HeldGrant
+	heldUnread bool // Whether the names of some live grant were not read.
+}
+
+// gateRequester is who the session of an enrollment acts as.
+func gateRequester(cfg config.GateInputs, kind, holder, person, subject, launcherSubject, launcherService string) policy.Requester {
+	r := policy.Requester{Holder: cmp.Or(holder, subject, launcherSubject, person), Operator: record.CanonicalLogin(person)}
+	r.Person = kind == "session" && r.Operator != "" && launcherSubject == ""
+	if subject != "" && launcherService != "" {
+		switch kind {
+		case "pod":
+			r.Service, _ = enroll.PodService(cfg.ServicesByAccount, cfg.ServiceEnrollers, launcherService, subject)
+		case "session":
+			if cfg.ServiceBindings.MachineService(subject) == launcherService {
+				r.Service = launcherService
+			}
+		}
+	}
+	return r
+}
+
+// readHeldGrants reads the names of each live grant, in the order a release reads them, and answers those
+// that name a GitHub App and how many live grants it read. The type comes from the source that the
+// request recorded, so that a name which is served no more is not missed.
+func readHeldGrants(ctx context.Context, tx pgx.Tx, cfg config.GateInputs, live string) ([]policygate.HeldGrant, policygate.Count, error) {
+	rows, err := tx.Query(ctx, `select g.id::text, e.kind, coalesce(e.owner,''), coalesce(e.operator,''), coalesce(e.subject,''), coalesce(c.subject,''), coalesce(c.service,''),
+			e.projects, array(select w.name from withheld_secrets w where w.enrollment_id = e.id order by w.name),
+			coalesce(s.name,''), coalesce(s.source,''), coalesce(s.decision,''), coalesce(s.airlock_digest,''), s.airlock_kind, coalesce(s.github_app_field,false), s.github_app_read_only,
+			coalesce(s.target_account,''), s.target_repositories, coalesce(r.decided_by,''), r.lifetime_seconds
+		from grants g join requests r on r.id = g.request_id join enrollments e on e.id = g.enrollment_id join launcher_credentials c on c.id = e.launcher_credential_id
+		left join request_secrets s on s.request_id = g.request_id and s.decision <> 'deny'
+		where `+live+` order by g.id, s.name`)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	var held []policygate.HeldGrant
+	var read policygate.Count
+	last, started := "", ""
+	for rows.Next() {
+		var id, kind, holder, person, subject, launcherSubject, launcherService string
+		var projects, withheld []string
+		var name requests.HeldName
+		if err := rows.Scan(&id, &kind, &holder, &person, &subject, &launcherSubject, &launcherService, &projects, &withheld,
+			&name.Name, &name.Source, &name.Decision, &name.ProfileDigest, &name.Kind, &name.GitHubAppField, &name.GitHubAppReadOnly,
+			&name.Target.Account, &name.Target.Repositories, &name.DecidedBy, &name.Lifetime); err != nil {
+			return nil, 0, err
+		}
+		if id != last {
+			last = id
+			read++
+		}
+		source := policy.Secret{Source: name.Source}
+		if !policy.ActsAsGitHubApp(source.Type()) {
+			continue
+		}
+		if id != started {
+			started = id
+			r := gateRequester(cfg, kind, holder, person, subject, launcherSubject, launcherService)
+			r.Named, r.Withheld = projects, withheld
+			held = append(held, policygate.HeldGrant{Requester: r})
+		}
+		grant := &held[len(held)-1]
+		grant.Names = append(grant.Names, name)
+	}
+	return held, read, rows.Err()
 }
 
 func readGateEvidence(ctx context.Context, st *store.Store, cfg config.GateInputs) (gateEvidence, error) {
@@ -564,9 +676,15 @@ func readGateEvidence(ctx context.Context, st *store.Store, cfg config.GateInput
 		}
 		const live = `g.revoked_at is null and (g.expires_at is null or g.expires_at > now())
 			and exists (select 1 from enrollments e where e.id = g.enrollment_id and e.revoked_at is null and enrollment_lease_live(e.lease_expires_at))`
-		if err := tx.QueryRow(ctx, `select (select count(*) from request_secrets), (select count(*) from grants g where `+live+`)`).Scan(&found.decisions, &found.grants); err != nil {
+		var grants policygate.Count
+		if err := tx.QueryRow(ctx, `select (select count(*) from request_secrets), (select count(*) from grants g where `+live+`)`).Scan(&found.decisions, &grants); err != nil {
 			return err
 		}
+		held, read, err := readHeldGrants(ctx, tx, cfg, live)
+		if err != nil {
+			return err
+		}
+		found.held, found.heldUnread = held, read != grants
 		rows, err := tx.Query(ctx, `with recorded as (
 			select r.id as request_id, r.enrollment_id from requests r where exists (select 1 from request_secrets s where s.request_id = r.id)
 			union select g.request_id, g.enrollment_id from grants g where `+live+`
@@ -586,19 +704,9 @@ func readGateEvidence(ctx context.Context, st *store.Store, cfg config.GateInput
 			if err := rows.Scan(&kind, &holder, &person, &subject, &launcherSubject, &launcherService, &r.Named, &r.Withheld, &decisionPerson, &decisionService); err != nil {
 				return err
 			}
-			r.Holder = cmp.Or(holder, subject, launcherSubject, person)
-			r.Operator = record.CanonicalLogin(person)
-			r.Person = kind == "session" && r.Operator != "" && launcherSubject == ""
-			if subject != "" && launcherService != "" {
-				switch kind {
-				case "pod":
-					r.Service, _ = enroll.PodService(cfg.ServicesByAccount, cfg.ServiceEnrollers, launcherService, subject)
-				case "session":
-					if cfg.ServiceBindings.MachineService(subject) == launcherService {
-						r.Service = launcherService
-					}
-				}
-			}
+			named, withheld := r.Named, r.Withheld
+			r = gateRequester(cfg, kind, holder, person, subject, launcherSubject, launcherService)
+			r.Named, r.Withheld = named, withheld
 			if r.Operator != "" {
 				found.persons = append(found.persons, r.Operator)
 			}
@@ -690,12 +798,27 @@ func preReadGateApps(ctx context.Context, sources map[string]policy.Secret, unse
 	return apps, nil
 }
 
+// gateProjectError is why a project fact could not be read, in fixed words: the gate prints it, and what the
+// project directory answers can quote a person's login.
+func gateProjectError(what string, err error) error {
+	reason := "the answer cannot be read"
+	switch {
+	case errors.Is(err, projectaccess.ErrUnknownMemberKind), errors.Is(err, projectaccess.ErrUnknownVisibility):
+		reason = "the answer is one this broker does not know"
+	case errors.Is(err, dispatchread.ErrBrokerRefused):
+		reason = "the broker's own account was refused"
+	case projectaccess.Unanswered(err), errors.Is(err, context.Canceled):
+		reason = "there was no answer"
+	}
+	return fmt.Errorf("%s: %s", what, reason)
+}
+
 func gateProjectReader(access *projectaccess.Client) func(context.Context, policy.Requester, []string) (policy.Requester, error) {
 	return func(ctx context.Context, r policy.Requester, projects []string) (policy.Requester, error) {
 		if r.Operator != "" && !r.Restricted {
 			restricted, err := projectaccess.Restricted(ctx, access, r.Operator)
 			if err != nil {
-				return r, err
+				return r, gateProjectError("whether a person is a restricted member", err)
 			}
 			r.Restricted = restricted
 		}
@@ -707,7 +830,7 @@ func gateProjectReader(access *projectaccess.Client) func(context.Context, polic
 		}
 		answers, err := access.States(ctx, keys)
 		if err != nil {
-			return r, err
+			return r, gateProjectError("the state of the projects", err)
 		}
 		r.ProjectStates = make(map[string]policy.ProjectState, len(keys))
 		r.Projects = nil
@@ -726,17 +849,17 @@ func gateProjectReader(access *projectaccess.Client) func(context.Context, polic
 				if err := projectaccess.Visible(ctx, access, r.Operator, []string{key}); err == nil {
 					r.Projects = append(r.Projects, key)
 				} else if !errors.Is(err, projectaccess.ErrNotVisible) {
-					return r, err
+					return r, gateProjectError("whether a person sees a private project", err)
 				}
 			default:
-				return r, fmt.Errorf("%w: %s", projectaccess.ErrUnknownVisibility, key)
+				return r, gateProjectError("the state of the projects", projectaccess.ErrUnknownVisibility)
 			}
 		}
 		return r, nil
 	}
 }
 
-func gateRepositoryReader(github secrets.GitHubApp, sources map[string]policy.Secret, values map[string]string, tokens *policygate.Tokens) func(context.Context, string, string) (policygate.RepositorySample, error) {
+func gateRepositoryReader(github secrets.GitHubApp, sources map[string]policy.Secret, values map[string]string, tokens *policygate.Tokens, sampling *policygate.Sampling) func(context.Context, string, string) (policygate.RepositorySample, error) {
 	type lookup struct{ credential, owner string }
 	type sample struct {
 		value policygate.RepositorySample
@@ -748,13 +871,24 @@ func gateRepositoryReader(github secrets.GitHubApp, sources map[string]policy.Se
 		if s, ok := held[key]; ok {
 			return s.value, s.err
 		}
+		sampling.Asked++
 		source, ok := sources[credential]
 		if !ok {
-			return policygate.RepositorySample{}, fmt.Errorf("no GitHub App credential named %s", credential)
+			err := fmt.Errorf("no GitHub App credential named %s", credential)
+			held[key] = sample{err: err}
+			return policygate.RepositorySample{}, err
 		}
 		app := github
+		app.ObserveInstallationRequest = func(_ int64, outcome secrets.InstallationRequest) {
+			tokens.Attempted++
+			switch outcome {
+			case secrets.InstallationIssued:
+				tokens.Minted++
+			case secrets.InstallationUncertain:
+				tokens.Uncertain++
+			}
+		}
 		app.ObserveInstallationCleanup = func(id int64, err error) {
-			tokens.Minted++
 			if err != nil {
 				tokens.Failures = append(tokens.Failures, fmt.Sprintf("%s: installation %d (%s): %v", credential, id, owner, err))
 				return
@@ -763,6 +897,11 @@ func gateRepositoryReader(github secrets.GitHubApp, sources map[string]policy.Se
 		}
 		listing, err := sampleGateRepositories(ctx, app, source, values[credential], owner)
 		held[key] = sample{listing, err}
+		if err == nil {
+			sampling.Read++
+			sampling.Repositories += len(listing.Names)
+			sampling.Held += listing.Total
+		}
 		return listing, err
 	}
 }

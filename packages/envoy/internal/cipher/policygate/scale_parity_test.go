@@ -34,7 +34,7 @@ func TestRequestWorkersPreserveSerialDecisions(t *testing.T) {
 	}
 	p := requestProfile{name: "FIRST_APP_READ", source: "FIRST_APP", appID: "321", scope: in.Set.Secrets["FIRST_APP_READ"].Profile.GitHub}
 	evaluate := func(c requestCase, g requestGrant) routeAnswer {
-		return newProxyAdmits(p, c, snapshot, g.principal, nil, g.grant)
+		return newProxyAdmits(p, c, snapshot, g.principal, nil, g.grant, ghrequest.Decider{})
 	}
 	actual, serial := make([]routeAnswer, len(grants)), make([]routeAnswer, len(grants))
 	parallelBatch, closeWorkers := requestWorkers(grants, actual, 3, evaluate)

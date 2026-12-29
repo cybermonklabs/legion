@@ -12,7 +12,6 @@ entity Workload in [WorkloadGroup, Service, Person] = {
   listsPrivate: Bool,
 };
 entity Broker;
-entity TrustRules;
 entity GitHubAccount;
 entity GitHubRepository in [GitHubAccount];
 entity Credential = {
@@ -69,7 +68,7 @@ action approve appliesTo {
 };
 action administer appliesTo {
   principal: [Person],
-  resource: [Credential, Profile, Broker, TrustRules],
+  resource: [Credential, Profile],
   context: {
     decision: String, lifetime: __cedar::duration, session: Bool, withheld: Bool,
     project?: String, issue?: String,

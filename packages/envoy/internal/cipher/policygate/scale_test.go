@@ -37,9 +37,9 @@ func productionShapeInputs(t testing.TB, recordedProjects bool) Inputs {
 		profiles = append(profiles, fmt.Sprintf(`{"name":"FILE_%d","source":%q,"github":{"accounts":[%q],"repositories":["%s/widgets"],"permissions":{"metadata":"read","pull_requests":"read"},"value":"token"}}`, i, name, account, account))
 		appIDs[name], owners[name] = fmt.Sprint(321+i), tableOwner
 	}
-	// Production serves this shape with a directory account, so the group the owner table names
-	// is one the gate reads. It lists nobody here, as the fixture's people hold their Apps by
-	// name: the gate knows the group's members rather than assuming it has none.
+	// This fixture uses a directory reader for the owner group. It lists nobody, as the fixture's
+	// people hold their Apps by name: the gate knows the group's members rather than assuming it
+	// has none.
 	directory := fixtureDirectory{groups: map[string][]string{"scale@example.invalid": nil}}
 	loader := policytest.Loader(memory.New(stored...))
 	loader.Groups = directory
@@ -125,7 +125,7 @@ func benchmarkPolicyGateProductionShape(b *testing.B, in Inputs) {
 	for b.Loop() {
 		report, err := Run(b.Context(), in, true)
 		if err != nil || report.ExitCode() != 0 || len(report.Differences) != 0 || report.Sources["principals"] < 300 ||
-			report.Sources[requestsRoute] == 0 || len(report.Controls) != 11 || len(report.OwnerControls) != 2 {
+			report.Sources[requestsRoute] == 0 || len(report.Controls) != 13 || len(report.OwnerControls) != 2 {
 			b.Fatalf("gate exit %d, unknown %v, %d differences, %d controls, err %v", report.ExitCode(), report.Unknown, len(report.Differences), len(report.Controls), err)
 		}
 		b.ReportMetric(float64(report.Sources["principals"]), "principals/op")

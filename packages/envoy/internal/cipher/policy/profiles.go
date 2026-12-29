@@ -86,8 +86,17 @@ type Profile struct {
 	// LoginAlias makes the profile a second name of its source, a person's own slack-login or
 	// google-login secret served by its own name and behind no kind (Profiles.ProxyFaults). The
 	// alias sets no policy of its own and takes all of it from the source: its tier, requesters,
-	// owner, approver and maximum grant. The source stays served by its own name beside it.
+	// owner, approver and maximum grant. The source stays served by its own name beside it, unless
+	// ReplacesSourceName is set.
 	LoginAlias bool `json:"loginAlias,omitempty"`
+	// ReplacesSourceName, written replacesSource and only on a login alias, makes the alias take
+	// its source's name: the source is no longer served by its own name, only by the names of its
+	// profiles (Profiles.ReplacesSource), and a request of that name is refused with the profiles to
+	// ask for (ErrServedOnlyAsProfiles). The release still reads the source's stored value and
+	// mints it under the source's own name, so a Slack login keeps its one refresh chain, which is
+	// keyed by that name (secrets.SlackLogin). It renames a person's login for every caller
+	// without moving its stored secret.
+	ReplacesSourceName bool `json:"replacesSource,omitempty"`
 	// Proxy is the profile's proxy block of kind dpop, the one block a kinds file still serves (a
 	// capability the broker mints for a grant of its own and holds), and nil for every other
 	// profile. It is transitional: it goes, with each branch that reads it, once the broker's
@@ -183,6 +192,8 @@ type profileEntry struct {
 	Proxy      *proxyField        `json:"proxy"`
 	Allow      []proxyrules.Allow `json:"allow"`
 	LoginAlias bool               `json:"loginAlias"`
+	// ReplacesSource is replacesSource, which ParseProfiles takes on a login alias alone.
+	ReplacesSource bool `json:"replacesSource"`
 	// written is the name of each member the file writes for the profile, as written, whatever
 	// its value (writtenMembers). A null reads as no value into the fields above, so only this
 	// tells a member written null from one left out.
@@ -315,14 +326,15 @@ func readProfiles(kinds []proxyrules.Kind, entries []profileEntry, namespaces []
 	declared, blocks := len(kinds), readsBlocks(kinds)
 	for i, e := range entries {
 		p := Profile{
-			Name:       e.Name,
-			Source:     cmp.Or(e.Source, e.Name),
-			Tier:       e.Tier,
-			Requesters: sortedOnce(e.Requesters),
-			GitHub:     e.GitHub.read(),
-			Google:     e.Google.read(),
-			Allow:      e.Allow,
-			LoginAlias: e.LoginAlias,
+			Name:               e.Name,
+			Source:             cmp.Or(e.Source, e.Name),
+			Tier:               e.Tier,
+			Requesters:         sortedOnce(e.Requesters),
+			GitHub:             e.GitHub.read(),
+			Google:             e.Google.read(),
+			Allow:              e.Allow,
+			LoginAlias:         e.LoginAlias,
+			ReplacesSourceName: e.ReplacesSource,
 		}
 		switch {
 		case e.Proxy == nil:
@@ -514,6 +526,9 @@ func (e profileEntry) check(i int, seen map[string]int, kinds []proxyrules.Kind)
 			}
 		}
 	}
+	if !e.LoginAlias && e.writes("replacesSource") {
+		return refuse("replacesSource", "is written on a profile that is no login alias: only a login alias may take its source's name, and a profile of another name that is no alias replaces its source's name already")
+	}
 	if e.Tier != "" && e.Tier != TierAgent && e.Tier != TierHuman {
 		return refuse("tier", fmt.Sprintf("%q is neither %s nor %s", e.Tier, TierAgent, TierHuman))
 	}
@@ -658,6 +673,20 @@ func (e profileEntry) checkMinted(refuse func(field, why string) error) error {
 		}
 	}
 	return nil
+}
+
+// Mints reports whether name is a capability's: the broker mints its credential for a grant of its own
+// and holds it, so no stored credential may be asked for by that name, and a conversion makes no row of it.
+//
+// A deployment makes a name a capability's by giving it a proxy block of kind dpop, so p's own bindings
+// are the answer. The results capability, oauthwire.AirlockResultsName, is one whatever p holds, as the
+// file's parser has it (checkMinted). name is a capability's in every spelling the broker takes for the
+// same name (sameName).
+func (p Profiles) Mints(name string) bool {
+	return sameName(name, oauthwire.AirlockResultsName) ||
+		slices.ContainsFunc(p.fileRules.Names, func(binding proxyrules.Binding) bool {
+			return binding.Way == proxyrules.WayDPoP && binding.Inline != nil && sameName(name, binding.Name)
+		})
 }
 
 // judgeFields refuses a dpop block that sets judge or guidance, a JSON null among them: a block of
@@ -939,10 +968,18 @@ func (p Profiles) Of(source string) []string {
 	return p.of[source]
 }
 
-// ReplacesSource reports whether a profile of another name that is no login alias uses source,
-// so the stored secret source is served through such profiles and not by its own name. A login
-// alias leaves its source served by its own name.
+// ReplacesSource reports whether a profile of another name serves source in its own name's place:
+// one that is no login alias, or a login alias written with replacesSource (ReplacesSourceName).
+// The stored secret source is then served through the profiles of other names and not by its own
+// name. Any other login alias leaves its source served by its own name.
 func (p Profiles) ReplacesSource(source string) bool {
+	return slices.ContainsFunc(p.Of(source), func(name string) bool {
+		profile := p.Lookup(name)
+		return !profile.LoginAlias || profile.ReplacesSourceName
+	})
+}
+
+func (p Profiles) proxiesSource(source string) bool {
 	return slices.ContainsFunc(p.Of(source), func(name string) bool {
 		return !p.Lookup(name).LoginAlias
 	})
@@ -1060,6 +1097,12 @@ type servedAs struct {
 	narrowed  bool
 	judge     uint32
 	scopes    string
+	// privateKind is the kind whole, as policyrev.EncodePrivateKind writes it, for a profile
+	// served behind a kind of its own that its policy row carries, and "" for every other
+	// profile, a file's included. Such a kind is in no file, so nothing else fingerprints its
+	// hosts, headers, ways or max grant. A change of any of it must end the grants decided under
+	// what it replaced, as an edit of the proxy block it was made from did before the conversion.
+	privateKind string
 }
 
 // fileServed is how profile, an entry of p, is served by its file alone: behind the kind its own
@@ -1145,12 +1188,13 @@ func digestOf(profile Profile, served servedAs) string {
 	// written before the kinds wrote, and the fields after it are new.
 	form := struct {
 		Profile
-		Proxy     any                 `json:"proxy,omitempty"`
-		Judge     *uint32             `json:"judge,omitempty"`
-		Narrowed  bool                `json:"proxyNarrowed,omitempty"`
-		Allow     *[]proxyrules.Allow `json:"allow,omitempty"`
-		KindAllow json.RawMessage     `json:"kindAllow,omitempty"`
-		Scopes    string              `json:"scopes,omitempty"`
+		Proxy       any                 `json:"proxy,omitempty"`
+		Judge       *uint32             `json:"judge,omitempty"`
+		Narrowed    bool                `json:"proxyNarrowed,omitempty"`
+		Allow       *[]proxyrules.Allow `json:"allow,omitempty"`
+		KindAllow   json.RawMessage     `json:"kindAllow,omitempty"`
+		Scopes      string              `json:"scopes,omitempty"`
+		PrivateKind json.RawMessage     `json:"privateKind,omitempty"`
 	}{Profile: profile, Narrowed: served.narrowed, Scopes: served.scopes}
 	var judge *uint32
 	if served.judge != 0 {
@@ -1165,6 +1209,9 @@ func digestOf(profile Profile, served servedAs) string {
 		form.Proxy, form.Judge = served.kind, judge
 		if served.kindAllow != "" {
 			form.KindAllow = json.RawMessage(served.kindAllow)
+		}
+		if served.privateKind != "" {
+			form.PrivateKind = json.RawMessage(served.privateKind)
 		}
 	}
 	if profile.Allow != nil {

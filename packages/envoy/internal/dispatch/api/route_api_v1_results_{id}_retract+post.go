@@ -6,7 +6,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-var _ = declareRoute(routeDecl{
+var routePostV1ResultsIdRetract = declareRoute(routeDecl{
 	Method:      http.MethodPost,
 	Pattern:     "/api/v1/results/{id}/retract",
 	Caller:      callerRule{Kind: callerSignedIn},
@@ -16,6 +16,7 @@ var _ = declareRoute(routeDecl{
 	Successor:   successorIs(http.MethodPut, "/results/{id}/state"),
 	WriteClass:  scopeProject,
 	ID:          &idRoute{Reason: "a check result id"},
+	HidesRow:    missingResultV1,
 	Shape: routeShape{
 		Status: http.StatusCreated, Response: model.CheckResultRetraction{},
 		Request: checkResultRetractionInput{},

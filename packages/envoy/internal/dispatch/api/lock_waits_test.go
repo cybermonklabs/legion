@@ -94,6 +94,11 @@ func TestTheRequestWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 		})
 	}
 	sessionMoves := func(ctx context.Context, tx pgx.Tx) error { return lockSessionMoves(ctx, tx, "ses_lock_waits") }
+	externalCreate := func(ctx context.Context, tx pgx.Tx) error {
+		return lockExternalIssueCreation(ctx, tx, "acme/widgets#47")
+	}
+	provenSessions := func(ctx context.Context, tx pgx.Tx) error { return lockProvenSessions(ctx, tx, "WAIT") }
+	provenSessionsShared := func(ctx context.Context, tx pgx.Tx) error { return lockProvenSessionsShared(ctx, tx, "WAIT") }
 	githubLink := func(ctx context.Context, tx pgx.Tx) error {
 		return lockGitHubIssueLinks(ctx, tx, []string{"acme/widgets#1"})
 	}
@@ -115,6 +120,9 @@ func TestTheRequestWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 		{Name: "the caller's Agent thread dismissals (lockInboxAgentThreads)", Hold: agentThreads, Wait: agentThreads},
 		{Name: "the caller's Inbox threads (lockInboxThreads)", Hold: threads, Wait: threads},
 		{Name: "a session's moves (lockSessionMoves)", Hold: sessionMoves, Wait: sessionMoves},
+		{Name: "a GitHub reference during issue creation (lockExternalIssueCreation)", Hold: externalCreate, Wait: externalCreate},
+		{Name: "a project's proven-sessions setting, exclusive (lockProvenSessions)", Hold: provenSessions, Wait: provenSessions},
+		{Name: "a project's proven-sessions setting, shared behind its writer (lockProvenSessionsShared)", Hold: provenSessions, Wait: provenSessionsShared},
 		{
 			Name: "an issue's owner and the issues a PATCH names (lockIssueOwners)",
 			Hold: func(ctx context.Context, tx pgx.Tx) error {
@@ -183,12 +191,12 @@ func TestASessionMovesLockSentWithAPlainExecIsCutAtTheRolesDefault(t *testing.T)
 // request succeed and mark the thread. The test records, inside public.owner_lock, the
 // statement_timeout that request's owner lock runs under, and wants exactly the Inbox's own.
 //
-//nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault), and each statement of the mark-all that is to succeed has to end inside the 5 s longerBound, a wall-clock bound parallel tests' load could push past.
+//nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault), and each statement of the mark-all that is to succeed has to end inside longerBound, two thirds of the role's 30 s (store.RoleStatementTimeout), a wall-clock bound parallel tests' load could push past.
 func TestTheInboxsLockWaitsKeepItsOwnBound(t *testing.T) {
 	ctx := context.Background()
 	const (
 		shortBound  = 200 * time.Millisecond
-		longerBound = 5 * time.Second
+		longerBound = store.RoleStatementTimeout * 2 / 3
 	)
 	t.Run("ends at the Inbox's own bound while the owner lock is held", func(t *testing.T) {
 		handler, database, _ := newTestServer(t, testServerOptions{
@@ -227,14 +235,14 @@ func TestTheInboxsLockWaitsKeepItsOwnBound(t *testing.T) {
 	t.Run("succeeds when the holder lets go before the bound", func(t *testing.T) {
 		database := storetest.Open(t)
 		if _, err := database.Pool.Exec(ctx, `
-			create table shared_owner_locks (keys text[] not null);
+			create table shared_owner_locks ();
 			alter function public.owner_lock(text, integer, text[], double precision, double precision) rename to owner_lock_itself;
 			create function public.owner_lock(lock_mode text, lock_namespace integer, lock_keys text[],
 				legacy_window_secs double precision, mark_window_secs double precision)
 			returns table (locked_key text, legacy_fleet boolean) language plpgsql as $$
 			begin
 				if lock_mode = 'shared' then
-					insert into shared_owner_locks (keys) values (lock_keys);
+					insert into shared_owner_locks default values;
 				end if;
 				return query select * from public.owner_lock_itself(lock_mode, lock_namespace, lock_keys, legacy_window_secs, mark_window_secs);
 			end $$

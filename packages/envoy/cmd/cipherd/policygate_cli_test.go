@@ -103,8 +103,8 @@ func TestPolicyGateOwnersOnly(t *testing.T) {
 		{"only-deleted-app", `[{"name":"DELETED_APP","type":"github-app-kms","deleted":"2026-01-01T00:00:00Z"}]`, `{}`, 3, []string{noApps}},
 		{"unresolved", listing, `{"TAG_APP":"eng@example.com","OTHER":"ada@example.com","TYPO":"ada@example.com","DELETED_APP":"ada@example.com"}`, 3,
 			[]string{"TAG_APP (owner-table-differs", "TABLE_APP (missing from the owner table)", "OTHER (owner table key", "TYPO (owner table key", "DELETED_APP (owner table key"}},
-		{"refused-owner", listing, `{"TAG_APP":"group:eng@example.com","TABLE_APP":"shared"}`, 3, []string{"TABLE_APP (shared is not an owner", `"shared"`}},
-		{"noncanonical-group", listing, `{"TAG_APP":"Group:ENG@example.com","TABLE_APP":"ada@example.com"}`, 3, []string{"TAG_APP", "Group:ENG@example.com"}},
+		{"refused-owner", listing, `{"TAG_APP":"group:eng@example.com","TABLE_APP":"shared"}`, 3, []string{"TABLE_APP (shared is not an owner"}},
+		{"noncanonical-group", listing, `{"TAG_APP":"Group:ENG@example.com","TABLE_APP":"ada@example.com"}`, 3, []string{"TAG_APP", "group:<lowercase email>"}},
 		{"duplicate-listing-name", `[{"name":"TAG_APP","type":"github-app"},{"name":"TAG_APP","type":"github-app"}]`, `{}`, 3, []string{"TAG_APP"}},
 		{"missing-listing", "missing", `{}`, 3, []string{"listing"}},
 		{"missing-owner-table", listing, "", 3, []string{"BROKER_POLICY_GATE_OWNERS"}},
@@ -274,7 +274,7 @@ func TestPolicyGateUnwritableReportDoesNotPublishReceipt(t *testing.T) {
 	dir := t.TempDir()
 	termination := filepath.Join(dir, "termination")
 	var out bytes.Buffer
-	err := writePolicyGateReport(&out, dir, termination, true, policygate.Report{})
+	err := writePolicyGateReport(&out, dir, false, termination, true, policygate.Report{})
 	if err == nil || !strings.Contains(err.Error(), "write the full report") {
 		t.Fatalf("report error = %v, want full report write failure", err)
 	}
@@ -345,7 +345,7 @@ func TestPolicyGateStdoutReportPrecedesTerminationReceipt(t *testing.T) {
 		t.Run(fmt.Sprintf("fail-full-report=%t", failFullReport), func(t *testing.T) {
 			termination := filepath.Join(t.TempDir(), "termination")
 			out := gateStdout{failFullReport: failFullReport}
-			err := writePolicyGateReport(&out, "", termination, true, policygate.Report{})
+			err := writePolicyGateReport(&out, "", false, termination, true, policygate.Report{})
 			if failFullReport {
 				if !errors.Is(err, os.ErrPermission) {
 					t.Errorf("stdout error = %v, want full report write failure", err)
@@ -375,18 +375,20 @@ func TestPolicyGateStdoutReportPrecedesTerminationReceipt(t *testing.T) {
 func gateReceipt(t *testing.T, summary []byte) string {
 	t.Helper()
 	var s struct {
-		ExitCode    int               `json:"exit_code"`
-		Differences int               `json:"differences"`
-		Unknown     []string          `json:"unknown"`
-		Controls    int               `json:"controls"`
-		Caught      int               `json:"controls_caught"`
-		Tokens      policygate.Tokens `json:"tokens"`
+		ExitCode    int                 `json:"exit_code"`
+		Differences int                 `json:"differences"`
+		Unknown     []string            `json:"unknown"`
+		Controls    int                 `json:"controls"`
+		Caught      int                 `json:"controls_caught"`
+		Tokens      policygate.Tokens   `json:"tokens"`
+		Sampling    policygate.Sampling `json:"sampling"`
 	}
 	if err := json.Unmarshal(summary, &s); err != nil {
 		t.Fatalf("summary %q: %v", summary, err)
 	}
-	return fmt.Sprintf(`{"controls":%d,"controls_caught":%d,"differences":%d,"exit_code":%d,"failed_revocations":%d,"minted":%d,"revoked":%d,"unknowns":%d}`+"\n",
-		s.Controls, s.Caught, s.Differences, s.ExitCode, len(s.Tokens.Failures), s.Tokens.Minted, s.Tokens.Revoked, len(s.Unknown))
+	return fmt.Sprintf(`{"attempted":%d,"controls":%d,"controls_caught":%d,"differences":%d,"exit_code":%d,"failed_revocations":%d,"minted":%d,"revoked":%d,"samples":%d,"samples_read":%d,"uncertain":%d,"unknowns":%d}`+"\n",
+		s.Tokens.Attempted, s.Controls, s.Caught, s.Differences, s.ExitCode, len(s.Tokens.Failures), s.Tokens.Minted, s.Tokens.Revoked,
+		s.Sampling.Asked, s.Sampling.Read, s.Tokens.Uncertain, min(len(s.Unknown), 1))
 }
 
 // Kubernetes truncates a pod's termination message after 4096 bytes, so the receipt must be whole
@@ -412,14 +414,15 @@ func TestPolicyGateReceiptIsWholeHoweverLongTheSummary(t *testing.T) {
 		{"a summary longer than the message", 1, true, policygate.Report{
 			ProfileCases: cases, ExpectedCases: cases, Unknown: unknown, Differences: make([]policygate.Difference, 300),
 			Controls: []policygate.ControlResult{{Name: "caught", Caught: true}, {Name: "missed"}},
-			Tokens:   policygate.Tokens{Minted: 600, Revoked: 100, Failures: failures},
+			Tokens:   policygate.Tokens{Attempted: 610, Minted: 600, Revoked: 100, Uncertain: 3, Failures: failures},
+			Sampling: policygate.Sampling{Asked: 610, Read: 590, Repositories: 1100, Held: 9000},
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			termination := filepath.Join(dir, "termination")
 			var out bytes.Buffer
-			if err := writePolicyGateReport(&out, filepath.Join(dir, "report.json"), termination, true, tc.report); err != nil {
+			if err := writePolicyGateReport(&out, filepath.Join(dir, "report.json"), false, termination, true, tc.report); err != nil {
 				t.Fatal(err)
 			}
 			summary, err := tc.report.Summary()

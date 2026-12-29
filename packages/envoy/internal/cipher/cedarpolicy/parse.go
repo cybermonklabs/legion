@@ -40,6 +40,11 @@ func parsePolicy(id, text string, validate func(string, *xast.Policy) error) (Po
 	if err := p.cedar.UnmarshalCedar([]byte(text)); err != nil {
 		return Policy{}, fmt.Errorf("policy %q: %w", id, err)
 	}
+	// UnmarshalCedar reads the first policy and leaves what follows it unread, so a reader of the text would
+	// take a second one for a rule that holds.
+	if all, err := cedar.NewPolicyListFromBytes("", []byte(text)); err != nil || len(all) != 1 {
+		return Policy{}, fmt.Errorf("policy %q: its text goes on after the end of the policy; write one policy for each id", id)
+	}
 	for _, a := range p.tree().Annotations {
 		if a.Key == "id" {
 			return Policy{}, fmt.Errorf("policy %q must not declare @id", id)

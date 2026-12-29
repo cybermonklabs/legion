@@ -53,10 +53,6 @@ func (e *InvalidOwnersError) Error() string {
 		message.WriteString(" (")
 		message.WriteString(problem.Reason)
 		message.WriteByte(')')
-		if problem.Value != "" {
-			message.WriteString(", value ")
-			message.WriteString(problem.Value)
-		}
 	}
 	return message.String()
 }
@@ -66,7 +62,7 @@ func CheckOwnerTableValues(owners map[string]string) error {
 	var problems []policy.OwnerProblem
 	for name, value := range owners {
 		if reason := ownerTableValueProblem(value, policy.CanonicalConversionOwner(value)); reason != "" {
-			problems = append(problems, policy.OwnerProblem{Name: name, Reason: reason, Value: describeOwnerValue(value)})
+			problems = append(problems, policy.OwnerProblem{Name: name, Reason: reason})
 		}
 	}
 	return invalidOwners(problems)
@@ -89,18 +85,12 @@ func CheckOwners(in Inputs) error {
 			reason = "owner-table-differs"
 		}
 		if reason != "" {
-			problem := policy.OwnerProblem{Name: name, Reason: reason}
-			if listed {
-				problem.Value = describeOwnerValue(value)
-			}
-			problems = append(problems, problem)
+			problems = append(problems, policy.OwnerProblem{Name: name, Reason: reason})
 		}
 	}
-	for name, value := range in.Owners {
+	for name := range in.Owners {
 		if !policy.ActsAsGitHubApp(in.Sources[name].Type()) {
-			problems = append(problems, policy.OwnerProblem{
-				Name: name, Reason: "owner table key does not name a listed GitHub App", Value: describeOwnerValue(value),
-			})
+			problems = append(problems, policy.OwnerProblem{Name: name, Reason: "owner table key does not name a listed GitHub App"})
 		}
 	}
 	return invalidOwners(problems)
@@ -123,16 +113,6 @@ func invalidOwners(problems []policy.OwnerProblem) error {
 	}
 	slices.SortFunc(problems, func(a, b policy.OwnerProblem) int { return cmp.Compare(a.Name, b.Name) })
 	return &InvalidOwnersError{Problems: problems}
-}
-
-func describeOwnerValue(value string) string {
-	const displayLimit = 256
-	if len(value) <= displayLimit {
-		if quoted := strconv.Quote(value); len(quoted) <= displayLimit {
-			return quoted
-		}
-	}
-	return fmt.Sprintf("<%d bytes omitted>", len(value))
 }
 
 type conversion struct {
@@ -181,8 +161,9 @@ func Convert(in Inputs) (policyrev.PolicyChange, error) {
 	}
 	for _, name := range in.Profiles.Names() {
 		// Only the applied set can confer access. Keep the file entry's row when it was refused,
-		// but do not give it any permits. An entry whose name does not stand for its source gets no row.
-		if _, served := c.profiles[name]; served {
+		// but do not give it any permits. An entry whose name does not stand for its source gets no
+		// row. A capability's entry moves no credential: it names none, and its source reads as its own name.
+		if _, served := c.profiles[name]; served || in.Profiles.Mints(name) {
 			continue
 		}
 		p := in.Profiles.Lookup(name)
@@ -217,6 +198,9 @@ func Convert(in Inputs) (policyrev.PolicyChange, error) {
 	c.addAdministration()
 	for _, name := range slices.Sorted(maps.Keys(c.profiles)) {
 		c.rows.Profiles = append(c.rows.Profiles, c.profiles[name])
+	}
+	if err := c.addProvenance(in); err != nil {
+		return policyrev.PolicyChange{}, err
 	}
 	slices.SortFunc(c.rows.Policies, func(a, b policyrev.PolicyRow) int { return cmp.Compare(a.ID, b.ID) })
 	for i, row := range c.rows.Policies {
@@ -267,6 +251,9 @@ func credentialRow(name string, s policy.Secret, owner, appID string, unserved b
 	}}, nil
 }
 
+// addProfile writes one profile row. Its provenance, the pair that keeps its live grants, is
+// stamped once every row is written (addProvenance), because the hash it records also reads the
+// converted policies.
 func (c *conversion) addProfile(p *policy.Profile, proxy string, profiles policy.Profiles) error {
 	if _, exists := c.profiles[p.Name]; exists {
 		return duplicateProfile(p.Name)
@@ -284,6 +271,40 @@ func (c *conversion) addProfile(p *policy.Profile, proxy string, profiles policy
 		return fmt.Errorf("profile %s: %w", p.Name, err)
 	}
 	c.profiles[p.Name] = policyrev.ProfileRow{Name: p.Name, Credential: p.Source, GitHub: github, Allow: allow, ProxyKind: proxy, PrivateKind: private, Tier: p.Tier}
+	return nil
+}
+
+// addProvenance records, on each profile row the profiles file served with a fingerprint, the
+// pair that keeps its live grants: that fingerprint (policy.Secret.ProfileDigest, "" for a file
+// entry the applied set refuses, which serves no grant) and the hash of the effective inputs the
+// row is written from (policy.ProfileContent). The recorded fingerprint is the profile's while the
+// row still hashes to that content (policy.ProfileFingerprint), so an equivalent conversion ends no
+// live grant, and the profile is fingerprinted from its own inputs once anything it reads changes.
+// The two are written together or not at all.
+//
+// The hash reads the judge seconds of the converted policies, and never the judge tag they were
+// written from: the converter writes no
+// judge permit for an admin, a service-owned or an unjudged name, so a profile of one carries no
+// judge seconds after the conversion however its source was tagged. Hashing the tag instead would
+// leave such a profile's recorded content unreachable and end every live grant of it.
+func (c *conversion) addProvenance(in Inputs) error {
+	snapshot, err := cedarpolicy.NewSnapshot(0, c.rows)
+	if err != nil {
+		return fmt.Errorf("compile the converted policies: %w", err)
+	}
+	for i := range c.rows.Profiles {
+		row := &c.rows.Profiles[i]
+		served, ok := in.Set.Secrets[row.Name]
+		if !ok || served.ProfileDigest == "" {
+			continue
+		}
+		judge, _ := snapshot.JudgeSeconds(row.Name)
+		content, err := policy.ProfileContent(*row, c.servedCredentials[row.Credential].Attributes, in.Profiles, judge)
+		if err != nil {
+			return fmt.Errorf("profile %s content: %w", row.Name, err)
+		}
+		row.ConvertedDigest, row.ConvertedContent = served.ProfileDigest, content
+	}
 	return nil
 }
 

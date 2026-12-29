@@ -38,13 +38,20 @@ type Inputs struct {
 	// proxied profile stops at that kind's host check before either side decides anything.
 	RequestHost        string
 	RegisteredServices []string
-	Projects           func(context.Context, policy.Requester, []string) (policy.Requester, error)
-	Repositories       func(ctx context.Context, credential, owner string) (RepositorySample, error)
-	Convert            func(cedarconvert.Inputs) (policyrev.PolicyChange, error)
-	controlCredential  string
-	changeMint         func(mintAsk) mintAsk
-	omitRequestCase    func(Case) bool
-	skipLegacyRelease  bool
+	// Projects answers a requester with what the project directory says of the projects it is given. The
+	// report prints its error, so that names no person.
+	Projects     func(context.Context, policy.Requester, []string) (policy.Requester, error)
+	Repositories func(ctx context.Context, credential, owner string) (RepositorySample, error)
+	Convert      func(cedarconvert.Inputs) (policyrev.PolicyChange, error)
+	HeldGrants   []HeldGrant // The live grants of GitHub Apps.
+	// SourcePrefix and SecondSourcePrefix are requests.Machine's: which recorded source of a held grant is
+	// still the one that is served.
+	SourcePrefix, SecondSourcePrefix string
+
+	controlCredential string
+	controlJudgeWays  bool // The control asks under each setting of the judge (judgeWays).
+	changeMint        func(mintAsk) mintAsk
+	omitRequestCase   func(Case) bool
 }
 
 type RepositorySample struct {
@@ -64,6 +71,8 @@ type Case struct {
 	Before     string            `json:"before,omitempty"`
 	After      string            `json:"after,omitempty"`
 	Variant    string            `json:"variant,omitempty"`
+
+	sort string // What Printed prints for Principal (principalSort, accountOfSettings). Without it, it prints none.
 }
 
 type Difference struct {
@@ -115,10 +124,26 @@ func CredentialOwner(owner, tag string) Owner {
 	return Owner{Owner: policy.CanonicalConversionOwner(owner), Source: source}
 }
 
+// Tokens counts the installation tokens the gate asked GitHub for. Attempted is every request.
+// Minted is the ones GitHub said it granted, and Uncertain the ones it may have granted: the request
+// went out and no answer says. GitHub granted none of the rest.
 type Tokens struct {
-	Minted   int      `json:"minted"`
-	Revoked  int      `json:"revoked"`
-	Failures []string `json:"failures,omitempty"`
+	Attempted int      `json:"attempted"`
+	Minted    int      `json:"minted"`
+	Revoked   int      `json:"revoked"`
+	Uncertain int      `json:"uncertain"`
+	Failures  []string `json:"failures,omitempty"`
+}
+
+// Sampling counts the repository samples the gate asked for, at most one for each App and account, and
+// those it read. A sample names at most two repositories, however many the
+// installation holds: Repositories is how many the read samples named, and Held how many GitHub said
+// those installations hold.
+type Sampling struct {
+	Asked        int `json:"asked"`
+	Read         int `json:"read"`
+	Repositories int `json:"repositories"`
+	Held         int `json:"held"`
 }
 
 type Report struct {
@@ -130,11 +155,13 @@ type Report struct {
 	Unserved                 []Case               `json:"unserved"`
 	NotCompared              []ComparisonRefusal  `json:"not_compared"`
 	NotConverted             []UnconvertedProfile `json:"not_converted,omitempty"`
+	UnreachableRows          []UnreachableRow     `json:"unreachable_rows,omitempty"`
 	ProfileCases             map[string]Count     `json:"profile_cases"`
 	ExpectedCases            map[string]Count     `json:"expected_cases"`
 	Controls                 []ControlResult      `json:"controls"`
 	OwnerControls            []OwnerControlResult `json:"owner_controls,omitempty"`
 	Tokens                   Tokens               `json:"tokens"`
+	Sampling                 Sampling             `json:"sampling"`
 	Unknown                  []string             `json:"unknown"`
 	ConfigurationDifferences []string             `json:"configuration_differences,omitempty"`
 	Duration                 time.Duration        `json:"duration_ns"`
@@ -152,11 +179,7 @@ type Report struct {
 
 func (r *Report) RejectOwners(problems []policy.OwnerProblem) {
 	for _, p := range problems {
-		reason := p.DiagnosticName() + ": " + p.Reason
-		if p.Value != "" {
-			reason += " (value " + p.Value + ")"
-		}
-		r.Unknown = append(r.Unknown, reason)
+		r.Unknown = append(r.Unknown, p.DiagnosticName()+": "+p.Reason)
 	}
 }
 
@@ -186,24 +209,30 @@ func (r Report) controlsCaught() int {
 // Kubernetes truncates that message after 4096 bytes, and Summary names profiles, groups and
 // unknown inputs, so its length grows with the deployment. Nothing here is a name or a list: every
 // run has the same keys, and the length depends on no input. What each number counts, and why the
-// exit code is what it is, stay in Summary and in the full report.
+// exit code is what it is, stay in Summary and in the full report. Differences and unknowns are 1 or 0,
+// since both can grow with the grants that the database holds (Printed).
 func (r Report) Receipt() ([]byte, error) {
 	return policy.CanonicalJSON(map[string]int{
-		"exit_code": r.ExitCode(), "differences": len(r.Differences), "unknowns": len(r.Unknown),
+		"exit_code": r.ExitCode(), "differences": min(len(r.Differences), 1), "unknowns": min(len(r.Unknown), 1),
 		"controls": len(r.Controls), "controls_caught": r.controlsCaught(),
-		"minted": r.Tokens.Minted, "revoked": r.Tokens.Revoked, "failed_revocations": len(r.Tokens.Failures),
+		"attempted": r.Tokens.Attempted, "minted": r.Tokens.Minted, "uncertain": r.Tokens.Uncertain,
+		"revoked": r.Tokens.Revoked, "failed_revocations": len(r.Tokens.Failures),
+		"samples": r.Sampling.Asked, "samples_read": r.Sampling.Read,
 	})
 }
 
+// Summary is the one line that says what r found, as Printed has it.
 func (r Report) Summary() ([]byte, error) {
+	r = r.Printed()
 	return policy.CanonicalJSON(map[string]any{
-		"revision": r.Revision, "sources": r.Sources, "differences": len(r.Differences),
-		"expected_differences": len(r.ExpectedDifferences), "unserved": len(r.Unserved),
-		"not_compared": len(r.NotCompared), "not_converted": len(r.NotConverted), "controls": len(r.Controls),
+		"revision": r.Revision, "sources": r.Sources, "differences": min(len(r.Differences), 1),
+		"expected_differences": min(len(r.ExpectedDifferences), 1), "unserved": len(r.Unserved),
+		"not_compared": len(r.NotCompared), "not_converted": len(r.NotConverted), "unreachable_rows": len(r.UnreachableRows), "controls": len(r.Controls),
 		"profile_cases": r.ProfileCases, "expected_cases": r.ExpectedCases,
 		"controls_caught": r.controlsCaught(),
 		"owner_controls":  r.OwnerControls,
 		"tokens":          r.Tokens,
+		"sampling":        r.Sampling,
 		"unknown":         r.Unknown, "unread_groups": r.UnreadGroups,
 		"app_operation_kinds_not_compared": r.AppOperationKindsNotCompared,
 		"configuration_differences":        r.ConfigurationDifferences,
@@ -280,6 +309,9 @@ func Run(ctx context.Context, in Inputs, controls bool) (report Report, err erro
 		return report, fmt.Errorf("compile converted GitHub Apps: %w", err)
 	}
 	nameUnconvertedProfiles(in, change.Put, &report)
+	if err := comparePermitHeads(change.Put, &report); err != nil {
+		return report, err
+	}
 	in.Persons = append(slices.Clone(in.Persons), readGroups(ctx, in, snapshot.Groups(), &report)...)
 	principals := gatePrincipals(ctx, in, change.Put, &report)
 	for _, gate := range []comparison{compareCredentialRows, compareFloors, compareRequests, compareAppOperations, compareDecisions} {
@@ -376,7 +408,7 @@ func unservedApprovals(ctx context.Context, compiled *cedarpolicy.Compiled, grou
 				}
 				if answer.Kind == kind {
 					differences = append(differences, Difference{Gate: "unserved", Case: Case{
-						Credential: app.Name, Principal: principalLabel(principal), Operation: string(policy.ActionUse),
+						Credential: app.Name, Principal: principalLabel(principal), sort: principalSort(principal), Operation: string(policy.ActionUse),
 					}, Before: reason, After: kind})
 					break
 				}
@@ -431,7 +463,7 @@ func (r *Report) checkCounts() {
 		if got != want {
 			r.Differences = append(r.Differences, Difference{
 				Gate: "case-census", Case: Case{Profile: key},
-				Before: fmt.Sprint(want), After: fmt.Sprint(got),
+				Before: "every case compared", After: "another number of cases compared",
 			})
 		}
 	}

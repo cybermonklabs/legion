@@ -3,6 +3,7 @@ package cedarconvert
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
@@ -172,19 +173,20 @@ func TestOwnerTableRejectsNoncanonicalGroupSpellings(t *testing.T) {
 			in.Owners[testApp] = value
 			err := CheckOwners(in)
 			if err == nil || !strings.Contains(err.Error(), testApp) ||
-				!strings.Contains(err.Error(), `"`+value+`"`) || !strings.Contains(err.Error(), "group:<lowercase email>") {
-				t.Fatalf("owner check = %v; want credential, rejected spelling, and group syntax", err)
+				strings.Contains(err.Error(), value) || !strings.Contains(err.Error(), "group:<lowercase email>") {
+				t.Fatalf("owner check = %v; want the credential and the group syntax, and not the rejected spelling", err)
 			}
 		})
 	}
 }
 
-func TestOwnerTableDiagnosticsQuoteAndBoundRejectedValues(t *testing.T) {
-	for _, tc := range []struct{ name, value, want, forbidden string }{
-		{name: "empty", want: `(owner table value is empty), value ""`},
-		{name: "shortcut", value: "me", want: `"me"`},
-		{name: "embedded newline", value: "not\nan owner", want: `"not\nan owner"`, forbidden: "\n"},
-		{name: "long value", value: strings.Repeat("not-an-owner", 1024), want: "bytes", forbidden: "not-an-owner"},
+// An owner value can be anything that somebody wrote in the table, so no message holds it.
+func TestOwnerTableDiagnosticsLeaveOutRejectedValues(t *testing.T) {
+	for _, tc := range []struct{ name, value, want string }{
+		{name: "empty", want: "(owner table value is empty)"},
+		{name: "shortcut", value: "me-myself"},
+		{name: "embedded newline", value: "not\nan owner"},
+		{name: "long value", value: strings.Repeat("not-an-owner", 1024)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			in := fixture(policy.OwnerShared)
@@ -198,27 +200,33 @@ func TestOwnerTableDiagnosticsQuoteAndBoundRejectedValues(t *testing.T) {
 			message := err.Error()
 			if !strings.Contains(message, testApp) || !strings.Contains(message, tc.want) ||
 				strings.Contains(message, "stored-value-do-not-print") ||
-				(tc.forbidden != "" && strings.Contains(message, tc.forbidden)) || len(message) > 512 {
+				(tc.value != "" && strings.Contains(message, tc.value)) || len(message) > 512 {
 				t.Errorf("unsafe or incomplete diagnostic (%d bytes): %.128q", len(message), message)
 			}
 		})
 	}
 }
 
-func TestOwnerTableDiagnosticsTreatUnknownKeysAsData(t *testing.T) {
-	for _, tc := range []struct{ key, want string }{
-		{"not\nan App", `"not\nan App"`},
-		{strings.Repeat("unknown-name", 1024), ""},
+// A key of the table is printed only where it reads as a credential's name.
+func TestOwnerTableDiagnosticsNameOnlyKeysThatReadAsCredentials(t *testing.T) {
+	for _, tc := range []struct {
+		key     string
+		printed bool
+	}{
+		{"UNKNOWN_APP", true},
+		{"not\nan App", false},
+		{"ada@example.com", false},
+		{strings.Repeat("unknown-name", 1024), false},
 	} {
 		in := fixture(policy.OwnerShared)
-		in.Owners[tc.key] = "ada@example.com"
+		in.Owners[tc.key] = "bob@example.com"
 		err := CheckOwners(in)
 		if err == nil {
 			t.Fatal("owner check accepted unknown key")
 		}
 		message := err.Error()
-		if !strings.Contains(message, tc.want) || !strings.Contains(message, `value "ada@example.com"`) ||
-			strings.Contains(message, tc.key) || len(message) > 512 {
+		if strings.Contains(message, tc.key) != tc.printed || strings.Contains(message, "bob@example.com") ||
+			!tc.printed && !strings.Contains(message, fmt.Sprintf("<omitted %d bytes>", len(tc.key))) || len(message) > 512 {
 			t.Errorf("unsafe or incomplete diagnostic (%d bytes): %.128q", len(message), message)
 		}
 	}
@@ -964,8 +972,11 @@ func TestConvertedUseAgreesWithLegacyPolicy(t *testing.T) {
 					}
 					wantApprover = tableOwner
 				}
-				if err != nil || got.Outcome != old.Outcome || got.Approver != wantApprover || got.Source != old.Source {
+				if err != nil || got.Outcome != old.Outcome || got.Approver != wantApprover {
 					t.Fatalf("%s: legacy = %+v, Cedar = %+v (%v); want approver %q", name, old, got, err, wantApprover)
+				}
+				if got.Source != "" {
+					t.Fatalf("%s: the rows' own decision names the source %q; where a secret is kept is the store's listing to say", name, got.Source)
 				}
 			}
 		})
@@ -980,18 +991,19 @@ func TestOnlyCredentialOwnerCanAdminister(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			for _, target := range []struct{ name, typ string }{{testApp, "Credential"}, {"cipher", "Broker"}} {
-				for _, person := range []string{"ada@example.com", "outside@example.com"} {
-					a := snap.Compiled().Authorize(cedarpolicy.Request{
-						Action: "administer", Name: target.name, ResourceType: target.typ,
-						Requester: policy.Requester{Operator: person, Person: true},
-						Groups:    administrationTestGroups{}, Decision: "automatic",
-					})
-					want := target.typ == "Credential" && person == "ada@example.com"
-					if a.Err != nil || len(a.Errors) != 0 || (a.Kind == "automatic") != want ||
-						(want && len(a.Policies) != 1) || (!want && len(a.Policies) != 0) {
-						t.Errorf("%s on %s for %s: %+v, want one owner's permit: %t", owner, target.typ, person, a, want)
-					}
+			// administer applies to Credential and Profile alone: no person administers Broker::"cipher",
+			// and the schema refuses the request itself, which cedarpolicy's TestAdministerOnBrokerRefused
+			// pins.
+			for _, person := range []string{"ada@example.com", "outside@example.com"} {
+				a := snap.Compiled().Authorize(cedarpolicy.Request{
+					Action: "administer", Name: testApp, ResourceType: "Credential",
+					Requester: policy.Requester{Operator: person, Person: true},
+					Groups:    administrationTestGroups{}, Decision: "automatic",
+				})
+				want := person == "ada@example.com"
+				if a.Err != nil || len(a.Errors) != 0 || (a.Kind == "automatic") != want ||
+					(want && len(a.Policies) != 1) || (!want && len(a.Policies) != 0) {
+					t.Errorf("%s on Credential for %s: %+v, want one owner's permit: %t", owner, person, a, want)
 				}
 			}
 		})

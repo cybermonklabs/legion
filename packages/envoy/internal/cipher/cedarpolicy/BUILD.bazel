@@ -10,6 +10,7 @@ go_library(
         "label.go",
         "parse.go",
         "principalclasses.go",
+        "rows.go",
         "schema.go",
         "snapshot.go",
     ],
@@ -36,12 +37,16 @@ go_test(
     size = "small",  # keep
     srcs = [
         "decide_test.go",
+        "decide_unread_test.go",
+        "export_test.go",
         "parse_test.go",
         "schema_test.go",
         "snapshot_test.go",
+        "token_reach_test.go",
     ],
     embed = [":cedarpolicy"],
     deps = [
+        "//packages/envoy/internal/cipher/cedarconvert",
         "//packages/envoy/internal/cipher/policy",
         "//packages/envoy/internal/cipher/policyrev",
         "//packages/envoy/internal/cipher/record",

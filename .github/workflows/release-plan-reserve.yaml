@@ -14,6 +14,8 @@ on:
         value: ${{ jobs.reserve_releases.outputs.pi_envoy_state }}
       pi_legion_state:
         value: ${{ jobs.reserve_releases.outputs.pi_legion_state }}
+      pi_dispatch_state:
+        value: ${{ jobs.reserve_releases.outputs.pi_dispatch_state }}
       claude_envoy_state:
         value: ${{ jobs.reserve_releases.outputs.claude_envoy_state }}
       envoy_infra_state:
@@ -41,95 +43,43 @@ jobs:
       contents: read
       actions: read
     outputs:
-      planned: ${{ steps.admission.outputs.planned }}
+      planned: ${{ steps.admission.outputs.admitted }}
       plan: ${{ steps.plan.outputs.plan }}
       legion_notes: ${{ steps.plan.outputs.legion_notes }}
       legion_envoy_notes: ${{ steps.plan.outputs.legion_envoy_notes }}
       pi_envoy_notes: ${{ steps.plan.outputs.pi_envoy_notes }}
       pi_legion_notes: ${{ steps.plan.outputs.pi_legion_notes }}
+      pi_dispatch_notes: ${{ steps.plan.outputs.pi_dispatch_notes }}
       claude_envoy_notes: ${{ steps.plan.outputs.claude_envoy_notes }}
       envoy_infra_notes: ${{ steps.plan.outputs.envoy_infra_notes }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: release-admission
+          persist-credentials: false
+          sparse-checkout: .github/scripts/release-admission.sh
+          sparse-checkout-cone-mode: false
       - name: Admit this source before planning
         id: admission
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          test "$GITHUB_EVENT_NAME" = push
-          test "$GITHUB_REF" = refs/heads/main
-          test "$GITHUB_WORKFLOW_REF" = "$GITHUB_REPOSITORY/.github/workflows/release.yaml@refs/heads/main"
-          [[ $GITHUB_SHA =~ ^[0-9a-f]{40}$ && $GITHUB_RUN_ID =~ ^[1-9][0-9]*$ ]]
-          page=1
-          own_run=false
-          while :; do
-            runs=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/release.yaml/runs?event=push&branch=main&per_page=100&page=$page")
-            jq -e --arg repo "$GITHUB_REPOSITORY" '
-              (.total_count | type == "number" and . >= 0 and floor == .) and
-              (.workflow_runs | type == "array" and length <= 100) and
-              .total_count >= (.workflow_runs | length) and
-              all(.workflow_runs[];
-                (.id | type == "number" and . > 0 and floor == .) and
-                .event == "push" and .head_branch == "main" and
-                .path == ".github/workflows/release.yaml" and .head_repository.full_name == $repo and
-                (.head_sha | type == "string" and test("^[0-9a-f]{40}$")) and
-                (.status | IN("queued", "in_progress", "completed", "waiting", "requested", "pending")))
-            ' <<< "$runs" >/dev/null
-            records=$(jq -r '.workflow_runs[] | [.id, .head_sha, .status] | @tsv' <<< "$runs")
-            while IFS=$'\t' read -r run candidate state; do
-              [ -n "$run" ] || continue
-              if [ "$run" = "$GITHUB_RUN_ID" ]; then
-                [ "$candidate" = "$GITHUB_SHA" ]
-                own_run=true
-                break
-              fi
-              if [ "$run" -lt "$GITHUB_RUN_ID" ]; then
-                printf '::error::Workflow run list passed this run without identifying it.\n' >&2
-                exit 1
-              fi
-              if [ "$state" = completed ] || [ "$candidate" = "$GITHUB_SHA" ]; then
-                continue
-              fi
-              comparison=$(gh api --method GET "repos/$GITHUB_REPOSITORY/compare/$GITHUB_SHA...$candidate?per_page=1")
-              status=$(jq -er --arg base "$GITHUB_SHA" '
-                select(.base_commit.sha == $base and
-                  (.merge_base_commit.sha | type == "string" and test("^[0-9a-f]{40}$")) and
-                  (.ahead_by | type == "number" and . >= 0 and floor == .) and
-                  (.behind_by | type == "number" and . >= 0 and floor == .) and
-                  (.status | IN("ahead", "behind", "diverged", "identical"))) |
-                if .status == "ahead" then
-                  select(.ahead_by > 0 and .behind_by == 0 and .merge_base_commit.sha == $base) | .status
-                else .status end
-              ' <<< "$comparison")
-              if [ "$status" = ahead ]; then
-                printf 'planned=false\n' >> "$GITHUB_OUTPUT"
-                printf 'Release source %s waits for active descendant %s; no plan or tag was created.\n' "$GITHUB_SHA" "$candidate" >> "$GITHUB_STEP_SUMMARY"
-                exit 0
-              fi
-            done <<< "$records"
-            [ "$own_run" = false ] || break
-            count=$(jq -r '.workflow_runs | length' <<< "$runs")
-            if [ "$count" -lt 100 ]; then
-              printf '::error::Workflow run list ended without identifying this run.\n' >&2
-              exit 1
-            fi
-            page=$((page + 1))
-          done
-          printf 'planned=true\n' >> "$GITHUB_OUTPUT"
+        run: '"$GITHUB_WORKSPACE/release-admission/.github/scripts/release-admission.sh"'
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: steps.admission.outputs.planned == 'true'
+        if: steps.admission.outputs.admitted == 'true'
         with:
           ref: ${{ github.sha }}
           fetch-depth: 1
           filter: blob:none
           persist-credentials: false
       - name: Read main history for release planning
-        if: steps.admission.outputs.planned == 'true'
+        if: steps.admission.outputs.admitted == 'true'
         run: git fetch --quiet --no-tags --unshallow --filter=blob:none origin +refs/heads/main:refs/remotes/origin/main
       - uses: ./.github/actions/install-changie
-        if: steps.admission.outputs.planned == 'true'
+        if: steps.admission.outputs.admitted == 'true'
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        if: steps.admission.outputs.planned == 'true'
+        if: steps.admission.outputs.admitted == 'true'
         with:
           go-version-file: packages/envoy/infra/go.mod
           go-download-base-url: https://go.dev/dl
@@ -137,7 +87,7 @@ jobs:
           cache: false
       - name: Plan every release
         id: plan
-        if: steps.admission.outputs.planned == 'true'
+        if: steps.admission.outputs.admitted == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -168,6 +118,7 @@ jobs:
           plan_family legion_envoy legion-envoy-v packages/envoy
           plan_family pi_envoy pi-envoy-v packages/pi-envoy
           plan_family pi_legion pi-legion-v packages/pi-legion
+          plan_family pi_dispatch pi-dispatch-v plugins/pi-dispatch
           plan_family claude_envoy claude-envoy-v packages/claude-envoy
           record_plan envoy_infra env RUNNER_TEMP="$notes/envoy_infra" .github/scripts/release-plan-envoy-infra.sh
           printf 'plan=%s\n' "$plans" >> "$GITHUB_OUTPUT"
@@ -196,6 +147,12 @@ jobs:
           path: ${{ runner.temp }}/release-notes/pi_legion/release-notes.md
           if-no-files-found: error
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.plan.outputs.pi_dispatch_notes == 'true'
+        with:
+          name: pi-dispatch-notes
+          path: ${{ runner.temp }}/release-notes/pi_dispatch/release-notes.md
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: steps.plan.outputs.claude_envoy_notes == 'true'
         with:
           name: claude-envoy-notes
@@ -208,7 +165,7 @@ jobs:
           path: ${{ runner.temp }}/release-notes/envoy_infra/release-notes.md
           if-no-files-found: error
       - name: Check this job holds no credential (tripwire)
-        if: steps.admission.outputs.planned == 'true'
+        if: steps.admission.outputs.admitted == 'true'
         run: .github/scripts/release-push.sh no-credential
 
   reserve_releases:
@@ -227,6 +184,7 @@ jobs:
       legion_envoy_state: ${{ steps.reserve.outputs.legion_envoy_state }}
       pi_envoy_state: ${{ steps.reserve.outputs.pi_envoy_state }}
       pi_legion_state: ${{ steps.reserve.outputs.pi_legion_state }}
+      pi_dispatch_state: ${{ steps.reserve.outputs.pi_dispatch_state }}
       claude_envoy_state: ${{ steps.reserve.outputs.claude_envoy_state }}
       envoy_infra_state: ${{ steps.reserve.outputs.envoy_infra_state }}
       worker_any_reserved: ${{ steps.reserve.outputs.worker_any_reserved }}
@@ -246,7 +204,7 @@ jobs:
           test "$GITHUB_EVENT_NAME" = push
           test "$GITHUB_REF" = refs/heads/main
           plan=$PLAN
-          for family in legion legion_envoy pi_envoy pi_legion claude_envoy envoy_infra; do
+          for family in legion legion_envoy pi_envoy pi_legion pi_dispatch claude_envoy envoy_infra; do
             superseded=$(jq -er --arg family "$family" '.[$family].superseded' <<< "$plan")
             skip=$(jq -er --arg family "$family" '.[$family].skip' <<< "$plan")
             tag=$(jq -r --arg family "$family" '.[$family].tag' <<< "$plan")
@@ -275,6 +233,6 @@ jobs:
               all((.state == "reserved" or .state == "skipped") and
                 (.resolved_version | type == "string" and length > 0))) |
             .worker_any_reserved = ((.legion.state == "reserved" and .legion_embed_ready) or
-              ([.pi_envoy.state, .pi_legion.state, .claude_envoy.state] | any(. == "reserved")))
+              ([.pi_envoy.state, .pi_legion.state, .pi_dispatch.state, .claude_envoy.state] | any(. == "reserved")))
           ' <<< "$plan")
           printf 'plan=%s\nworker_any_reserved=%s\n' "$plan" "$(jq -r .worker_any_reserved <<< "$plan")" >> "$GITHUB_OUTPUT"

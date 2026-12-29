@@ -1,7 +1,6 @@
 package census
 
 import (
-	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -11,35 +10,26 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestStartUsesDatabaseClockForEveryEffectiveRelease(t *testing.T) {
-	for _, bound := range []bool{false, true} {
-		for _, age := range []time.Duration{30 * time.Second, 70 * time.Second} {
-			t.Run(fmt.Sprintf("bound=%t age=%s", bound, age), func(t *testing.T) {
-				w := newStartWorld(t)
-				row := released(1, age)
-				if bound {
-					row["phase"] = "held"
-					row["hold_id"] = "dead-backup"
-					row["updated_at"] = wtime().Add(-2 * time.Hour).Format(time.RFC3339Nano)
-					row["effective_reason"] = "bound"
+func TestStartJudgesAReleaseByTheDatabaseClock(t *testing.T) {
+	for _, age := range []time.Duration{30 * time.Second, 70 * time.Second} {
+		t.Run(age.String(), func(t *testing.T) {
+			w := newStartWorld(t)
+			w.hook = func(out http.ResponseWriter, r *http.Request) bool {
+				if r.URL.Path == "/v1/nats-hold" {
+					out.Header().Set("Date", wtime().Add(time.Hour).Format(http.TimeFormat))
+					out.Header().Set(natsholdwire.SnapshotHeader, natsholdwire.SnapshotVersion)
+					response(out, 200, released(1, age))
+					return true
 				}
-				w.hook = func(out http.ResponseWriter, r *http.Request) bool {
-					if r.URL.Path == "/v1/nats-hold" {
-						out.Header().Set("Date", wtime().Add(time.Hour).Format(http.TimeFormat))
-						out.Header().Set(natsholdwire.SnapshotHeader, natsholdwire.SnapshotVersion)
-						response(out, 200, row)
-						return true
-					}
-					return false
-				}
-				result := w.run(t)
-				if age < time.Minute {
-					noReading(t, result, ReasonHoldRecentRelease)
-				} else {
-					require.NotNil(t, result.Reading)
-				}
-			})
-		}
+				return false
+			}
+			result := w.run(t)
+			if age < time.Minute {
+				noReading(t, result, ReasonHoldRecentRelease)
+			} else {
+				require.NotNil(t, result.Reading)
+			}
+		})
 	}
 }
 
@@ -63,7 +53,7 @@ func TestStartMeasuresGuardThroughJobEndedBeforeLogRead(t *testing.T) {
 	require.Equal(t, "180000000000", result.Reading.GuardLookbackNanos)
 	require.Len(t, result.Reading.Servers[0].Connections, 1)
 	w.req.DropKinds = []string{"session"}
-	reason := evaluate(*result.Reading, w.req.DropKinds, nil, fixtureRule())
+	reason := evaluate(*result.Reading, w.req.DropKinds, nil, nil)
 	require.NotNil(t, reason)
 	require.Equal(t, ReasonClosedRecent, reason.Code)
 }

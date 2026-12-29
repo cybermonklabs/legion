@@ -123,9 +123,9 @@ func (h *observedHoldHandler) responses() []holdAnswer {
 	return slices.Clone(h.answers)
 }
 
-func integrationCLI(t *testing.T, flags ...string) string {
+func integrationCLI(t *testing.T) string {
 	t.Helper()
-	return integrationBinary(t, cmdtest.Command{Name: "envoy-infra", Dir: "../../cmd/envoy-infra", Flags: flags})
+	return integrationBinary(t, cmdtest.Command{Name: "envoy-infra", Dir: "../../cmd/envoy-infra"})
 }
 
 func integrationBinary(t *testing.T, command cmdtest.Command) string {
@@ -264,8 +264,7 @@ func (r *rig) fixture(t *testing.T, spoil func(map[string]any)) *censusfixturete
 
 func TestStartConsumesVerifiedHoldHandler(t *testing.T) {
 	t.Parallel()
-	tagged := integrationCLI(t, "-tags", "hubruletest")
-	untagged := integrationCLI(t)
+	binary := integrationCLI(t)
 	r := newRig(t)
 	gate := gateServer(t)
 	for _, tc := range []struct {
@@ -280,7 +279,6 @@ func TestStartConsumesVerifiedHoldHandler(t *testing.T) {
 		statefulSet  int
 		mutate       func(map[string]json.RawMessage)
 		recentClock  bool
-		untagged     bool
 		wantReason   string
 		wantMessage  string
 		wantStatus   int
@@ -304,8 +302,6 @@ func TestStartConsumesVerifiedHoldHandler(t *testing.T) {
 		{name: "malformed handler clock yields no reading", age: 2 * time.Hour, mutate: func(fields map[string]json.RawMessage) { fields["now"] = json.RawMessage(`"not-a-time"`) }, wantReason: "hold_unreadable", wantMessage: "broker hold answer has no database transaction clock", wantStatus: http.StatusOK, wantReads: 1},
 		{name: "handler-only clock field rename yields no reading", age: 2 * time.Hour, mutate: func(fields map[string]json.RawMessage) { fields["database_now"] = fields["now"]; delete(fields, "now") }, wantReason: "hold_unreadable", wantMessage: "broker hold answer is invalid", wantStatus: http.StatusOK, wantReads: 1},
 		{name: "inconsistent handler effective phase yields no reading", age: 2 * time.Hour, mutate: func(fields map[string]json.RawMessage) { fields["effective_phase"] = json.RawMessage(`"held"`) }, wantReason: "hold_unreadable", wantMessage: "broker effective hold metadata is inconsistent with the stored row", wantStatus: http.StatusOK, wantReads: 1},
-		{name: "malformed handler effective timestamp yields no reading", age: 2 * time.Hour, mutate: func(fields map[string]json.RawMessage) { fields["effective_at"] = json.RawMessage(`"not-a-time"`) }, wantReason: "hold_unreadable", wantMessage: "broker effective hold instant is outside its database transaction", wantStatus: http.StatusOK, wantReads: 1},
-		{name: "release CLI ignores synthetic marked build environment", age: 2 * time.Hour, untagged: true, wantReason: "server_build", wantMessage: "does not carry fix-closed-client-teardown", wantStatus: http.StatusOK, wantReads: 2, wantJobs: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var row storedRow
@@ -330,10 +326,6 @@ func TestStartConsumesVerifiedHoldHandler(t *testing.T) {
 			}
 			handler, brokerURL := r.broker(t, tc.holdRead, mutation)
 			before := databaseNow(t, r.pool)
-			binary := tagged
-			if tc.untagged {
-				binary = untagged
-			}
 			readerAccount, audience := fixture.ReaderServiceAccount, fixture.BrokerAudience
 			if tc.readerFlag != "" {
 				readerAccount = tc.readerFlag

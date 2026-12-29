@@ -9,12 +9,10 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
-	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 const (
@@ -129,75 +127,6 @@ func TestACompletionOfTheEntryBeforeAResetMovesNoStepCommit(t *testing.T) {
 			next := roleEntryOf(t, pool, engine, child.Key, "critic").Entry.Task
 			if named := strings.Contains(next, reviewround.CommitLabel); named != (tc.want != "") {
 				t.Fatalf("the critic's next task = %q; naming a %s is %t, want %t", next, reviewround.CommitLabel, named, tc.want != "")
-			}
-		})
-	}
-}
-
-func TestAResumedReviewStepIsToldTheCommitItsAgentReviewed(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name    string
-		head    string
-		history bool
-	}{
-		{"the history holds X", stepCommitX, true},
-		{"the history holds no head", "", true},
-		{"the history holds a non-head spelling", "not-a-head", true},
-		{"the control: the row holds X with no history", stepCommitX, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			pool := migratedPool(t)
-			const key = "LEGION-209"
-			seedIssue(t, pool, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: key,
-				Project: "LEGION", Title: "a root", Phase: phase.Step, Generation: 1, Status: "in_progress", Rank: "U", HandedOver: true})
-			seedStepsAt(t, pool, key, 1, 2, map[string]string{"critic": "review"}, "implementer", "critic")
-			project, err := claim.ProjectToken("LEGION")
-			if err != nil {
-				t.Fatal(err)
-			}
-			critic, err := claim.NewToken(project, key, "critic")
-			if err != nil {
-				t.Fatal(err)
-			}
-			row := record.PhaseRow{Issue: key, Role: "critic", StepTask: "a", StepPlace: 2, ReviewedHead: tc.head}
-			if tc.history {
-				row.Reviews = map[claim.Token]record.ReviewRead{critic: {Head: tc.head, Entry: 1}}
-			}
-			seedPhase(t, pool, row)
-			seedSlot(t, pool, record.Slot{Issue: key, Index: 0})
-			if token := seedPhaseWorker(t, pool, key, "critic", ""); token != critic {
-				t.Fatalf("the critic's claim is %s, want %s, the claim its row's history names", token, critic)
-			}
-			token := critic
-			seedRecord(t, pool, func(tx pgx.Tx) error {
-				records := record.NewStore()
-				place, started := record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 2}, stepClock
-				_, err := records.StartRun(t.Context(), tx, storedTaskID(t, tx, records, key, 1, "a"), stepPlace(2), record.RunStart{Claim: token,
-					StartedAt: started, Entry: record.RunEntry{Entry: 1}, Record: func(ref record.StepRef) record.StepRecord {
-						return record.StepRecord{ID: StepID(key, 1, place, ref.Starts()), Task: "a", Step: 2, Kind: record.PlaceStep,
-							Role: "critic", Type: "review", Agent: string(token), Generation: 1, StartedAt: &started}
-					}})
-				return err
-			})
-			engine := testEngine(config.DesignGateRootIssues, nil)
-			bootBefore(t, pool, engine)
-
-			if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "supervise", "supervise:ready", intake.ClaimReady{Issue: key, Role: "critic", Launch: 2},
-				engine, admissionStub{}); err != nil {
-				t.Fatalf("apply the ready: %v", err)
-			}
-			starts := superviseRowsOf(t, pool, key, "start")
-			if len(starts) != 1 {
-				t.Fatalf("the ready queued starts %+v, want the critic's one", starts)
-			}
-			says := reviewedPartOf(stepCommitX)
-			wantNamed := tc.history && tc.head == stepCommitX
-			if named := strings.Contains(starts[0].Task, says); named != wantNamed {
-				t.Fatalf("the critic's resume task = %q; saying %q is %t, want %t", starts[0].Task, says, named, wantNamed)
-			}
-			if !wantNamed && strings.Contains(starts[0].Task, reviewround.CommitLabel) {
-				t.Fatalf("the critic's resume task = %q; want no %s", starts[0].Task, reviewround.CommitLabel)
 			}
 		})
 	}

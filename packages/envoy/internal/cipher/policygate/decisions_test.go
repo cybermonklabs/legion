@@ -462,6 +462,47 @@ func TestDecisionGateHoldsTheAppFieldToTheBrokersAnswer(t *testing.T) {
 	}
 }
 
+// forbidField is a policy that refuses the github_app field of decisionApp for a token that reaches repository.
+func forbidField(repository string) policyrev.PolicyRow {
+	return policyrev.PolicyRow{ID: "control/forbid-field", Effect: "forbid",
+		Text: `forbid (principal, action == Action::"app-field", resource == Credential::"` + decisionApp + `") when { ` +
+			`context.target has repository && context.target.repository == GitHubRepository::"` + repository + `" };`}
+}
+
+// The permit of the github_app field is the App's own, and it is answered for the token of one profile. So
+// a policy that reads a repository can change the answer for one profile and leave the App's own as it was.
+func TestDecisionGateAsksTheAppFieldForTheTokenOfEachProfile(t *testing.T) {
+	const github = `,"source":"EXAMPLE_APP","github":{"value":"token","accounts":["acme"],"permissions":{"metadata":"read"},"repositories":`
+	in := decisionFixture(t, decisionOwner, policy.TierAgent, nil, policytest.ProfilesFile(
+		`{"name":"EXAMPLE_READ"`+github+`["acme/gadgets","acme/widgets"]}}`, `{"name":"EXAMPLE_ONE"`+github+`["acme/gadgets"]}}`))
+	in.Legacy.FieldSecrets = []string{decisionApp}
+	owner, other := policy.Requester{Person: true, Operator: decisionOwner}, policy.Requester{Person: true, Operator: bob}
+	if untouched := decided(t, in, decisionRows(t, in), owner, other); len(untouched.Differences) != 0 {
+		t.Fatalf("the conversion as it is differs: %+v", untouched.Differences)
+	}
+	for _, tc := range []struct {
+		name          string
+		policy        policyrev.PolicyRow
+		profile       string
+		before, after bool
+	}{
+		{"a repository of one profile refused", forbidField("acme/widgets"), decisionRead, true, false},
+		{"one repository given to somebody else", policyrev.PolicyRow{ID: "control/app-field", Effect: "permit",
+			Text: `permit (principal in Person::"` + bob + `", action == Action::"app-field", resource == Credential::"EXAMPLE_APP") when { ` +
+				`context.decision == "automatic" && context.target has repository && context.target.repository == GitHubRepository::"acme/gadgets" };`}, "EXAMPLE_ONE", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rows := decisionRows(t, in)
+			rows.Policies = append(rows.Policies, tc.policy)
+			got := decided(t, in, rows, owner, other).Differences
+			if len(got) != 1 || got[0].Case.Profile != tc.profile || got[0].Case.Operation != string(policy.ActionAppField) ||
+				got[0].Before != automaticWord(tc.before) || got[0].After != automaticWord(tc.after) {
+				t.Fatalf("got %+v, want the field of %s alone, %s before and %s after", got, tc.profile, automaticWord(tc.before), automaticWord(tc.after))
+			}
+		})
+	}
+}
+
 // TestDecisionGateAsksWithTheAppItselfWithheld: the load refuses an entry named as the dotted App
 // github.first, so that name withholds github.first and nothing else. With a converted row for the entry
 // it would withhold github.second instead, and an owner who withholds github.first would still be served

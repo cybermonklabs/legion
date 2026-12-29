@@ -74,6 +74,9 @@ type Decision struct {
 	// decision: a caller tells a session why it was refused without reading the policy itself.
 	Reason   string
 	Policies []string // the deciding policy IDs; empty for the tag evaluator
+	// Repository is where no policy permits a grant that was decided at each repository its token
+	// reaches, and empty for every other decision.
+	Repository string
 }
 
 const ReasonNoPolicyPermits = "no-policy-permits"
@@ -91,11 +94,30 @@ type Lifetime struct {
 	Session bool
 }
 
-// Target is what an App operation names; the by-name route and the app-field read
-// pass the zero Target.
+// Target is what an App operation names, or what the token a decision hands over can reach. A grant
+// asked for whole passes the zero Target.
 type Target struct {
 	Operation  string
 	Repository string // lowercase owner/name, or empty if there is no repository
+	// Profile is the profile whose token an app-field decision hands over. The resource of that action
+	// is the credential, which can have several.
+	Profile string
+	// Held is the one kind, "judge" or "person", that decided a live grant or is to decide a request, and
+	// empty where any may. The answer is then given at once or by that kind, and by no other. The judge's
+	// is asked for also on a deployment that runs no judge now.
+	Held string
+	Token
+}
+
+// Token is how the token of one grant goes out.
+type Token struct {
+	// Narrowed is the account or the repositories it is to reach (agent-secrets --target), and zero for
+	// all its profile gives.
+	Narrowed record.Target
+	// Handed is whether a release hands it to the session even where its profile is behind a proxy kind,
+	// as one that carries an earlier agent-secrets' github_app field does. The token of a profile behind
+	// no kind goes to the session either way.
+	Handed bool
 }
 
 // ReasonRestrictedMember is the Reason of a Deny for a requester whose person Dispatch calls a

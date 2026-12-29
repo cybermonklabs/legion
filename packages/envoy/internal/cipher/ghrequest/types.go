@@ -35,4 +35,9 @@ type Outcome struct {
 	RequestType []string
 	Revision    int64
 	Refusal     *Refusal
+	// Err is why Cedar could not be asked, and nil for every decision it made: a policy that failed
+	// to evaluate is named in Refusal.Policies. It is for the log alone, so Refusal, which the caller
+	// reads, does not hold it: it can quote the whole context of the request, its path among it. No
+	// input of a decision holds a credential's value.
+	Err error
 }

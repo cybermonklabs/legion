@@ -27,8 +27,9 @@ func Label(answer Answer, facts LabelFacts) string {
 		return policy.ReasonRestrictedMember
 	}
 	// A group the broker could not read may name the requester, so the request pauses rather than
-	// ends, whether the permit that would allow it is anybody's or its owner's alone (unscoped).
-	if answer.StaleWouldAllow || facts.Open != nil && facts.Open.StaleWouldAllow {
+	// ends, whether the permit that would allow it is anybody's or its owner's alone (unscoped). Where
+	// Open allows a kind, a rule names the requester already, and the group could give only a freer kind.
+	if answer.StaleWouldAllow || facts.Open != nil && facts.Open.Kind == "" && facts.Open.StaleWouldAllow {
 		return policy.ReasonRequesterGroupUnread
 	}
 	reason := projectReason(facts)

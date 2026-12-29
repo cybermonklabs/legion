@@ -4,11 +4,13 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"reflect"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/cedarpolicy"
@@ -74,12 +76,22 @@ func (d decisionResult) String() string {
 	return fmt.Sprintf("%s for %ds", answer, d.Seconds)
 }
 
+// evaluateToday is what the policy of today answers. Its error for a project whose state nobody read names
+// that project, which no report may print, so the error is given without the name.
+func evaluateToday(set *policy.Set, name string, r policy.Requester) (policy.Decision, error) {
+	d, err := set.Evaluate(name, r)
+	if errors.Is(err, policy.ErrNoProjectState) {
+		err = policy.ErrNoProjectState
+	}
+	return d, err
+}
+
 func legacyDecision(set *policy.Set, secret policy.Secret, r policy.Requester, requested decisionLifetime, judgeEnabled bool) (decisionResult, error) {
 	life := requested.effective(secret)
 	maxSeconds := int(secret.MaxGrant / time.Second)
 	judge := false
 	if seconds, ok := set.JudgeSeconds(secret.Name); judgeEnabled && ok && !secret.PersonApprovesEveryRelease() {
-		pre, err := set.Evaluate(secret.Name, r)
+		pre, err := evaluateToday(set, secret.Name, r)
 		if err != nil {
 			return decisionResult{}, err
 		}
@@ -99,7 +111,7 @@ func legacyDecision(set *policy.Set, secret policy.Secret, r policy.Requester, r
 	if _, over := requests.OverMaxGrant(set, secret.Name, signed); over {
 		return decisionResult{MaxSeconds: maxSeconds}, nil
 	}
-	d, err := set.Evaluate(secret.Name, r)
+	d, err := evaluateToday(set, secret.Name, r)
 	if err != nil {
 		return decisionResult{}, err
 	}
@@ -114,7 +126,7 @@ func convertedDecision(snapshot *cedarpolicy.Snapshot, groups record.Groups, sec
 		// Pre-evaluation decides who may approve, independently of the requested lifetime.
 		pre, err := snapshot.Decide(policy.ActionUse, secret.Name, r, policy.Lifetime{Seconds: 1}, policy.Target{}, true, groups)
 		if err != nil {
-			return decisionResult{}, err
+			return decisionResult{}, cedarDecisionError(pre, err)
 		}
 		if pre.Kind == "judge" {
 			if limited, refused := applyJudgeBound(life, requested, int(seconds), maxSeconds); refused != 0 {
@@ -129,7 +141,7 @@ func convertedDecision(snapshot *cedarpolicy.Snapshot, groups record.Groups, sec
 	}
 	d, err := snapshot.Decide(policy.ActionUse, secret.Name, r, life, policy.Target{}, judgeEnabled && hasJudge, groups)
 	if err != nil {
-		return decisionResult{}, err
+		return decisionResult{}, cedarDecisionError(d, err)
 	}
 	return asDecisionResult(d, life, false), nil
 }
@@ -183,6 +195,7 @@ func compareDecisions(ctx context.Context, in Inputs, snapshot *cedarpolicy.Snap
 	}
 	report.Sources["by-name cases"] = 0
 	report.Sources["authority cases"] = 0
+	private := privateContext(appProjects(in, rows.Credentials))
 	legacy := legacyAppProfiles(in)
 	for _, name := range slices.Sorted(maps.Keys(legacy)) {
 		secret := legacy[name]
@@ -203,29 +216,46 @@ func compareDecisions(ctx context.Context, in Inputs, snapshot *cedarpolicy.Snap
 		converted.SessionDefault = attr.Legacy[policy.TagDefaultGrant] == policy.DefaultGrantSession
 		// An empty row tier inherits the converted credential's, as Profiles.serve does.
 		converted.Tier = cmp.Or(convertedProfile.Tier, attr.Tier)
+		asked := decisionPair{today: secret, converted: converted, tableOwner: policy.CanonicalConversionOwner(in.Owners[credential]),
+			convertedServed: convertedServed, ways: judgeWays(in, snapshot, name)}
 		lifetimes := decisionLifetimes(secret, snapshot)
-		tableOwner := policy.CanonicalConversionOwner(in.Owners[credential])
+		projects := secretProjects(secret.Project, attr.Project)
 		for _, r := range principals {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			c := Case{Principal: principalLabel(r), Credential: credential, Profile: name, Operation: string(policy.ActionUse)}
+			c := Case{Principal: principalLabel(r), sort: principalSort(r), Credential: credential, Profile: name, Operation: string(policy.ActionUse)}
 			if convertedServed && convertedSource != credential {
 				addDecisionDifference(report, c, credential, convertedSource)
 			}
 			withheld := in.Set.Withholds(r, name)
-			if err := compareProfileDecisions(in, snapshot, c, secret, converted, tableOwner, convertedServed, r, lifetimes, withheldVariant(withheld), report); err != nil {
+			if err := asked.compare(in, snapshot, c, r, lifetimes, "", withheldVariant(withheld), report); err != nil {
 				return err
 			}
-			if r.Restricted || withheld {
+			if r.Restricted {
 				continue
 			}
-			// The App's own name is withheld too: it can also be an entry of the profiles file, and then
-			// each side must agree on which App it withholds.
-			variants := []string{withheldVariant(true), "source withheld "}
-			for i, own := range slices.Compact([]string{name, credential}) {
-				r.Withheld = []string{own}
-				if err := compareProfileDecisions(in, snapshot, c, secret, converted, tableOwner, convertedServed, r, lifetimes, variants[i], report); err != nil {
+			further := furtherQuestions(r, projects, private)
+			if !withheld {
+				// The App's own name is withheld too: it can also be an entry of the profiles file, and then
+				// each side must agree on which App it withholds.
+				variants := []string{withheldVariant(true), "source withheld "}
+				for i, own := range slices.Compact([]string{name, credential}) {
+					r.Withheld = []string{own}
+					if err := asked.compare(in, snapshot, c, r, lifetimes, "", variants[i], report); err != nil {
+						return err
+					}
+				}
+			}
+			for _, q := range further {
+				if err := asked.compare(in, snapshot, c, q.r, oneSecond, q.variant, withheldVariant(withheld), report); err != nil {
+					return err
+				}
+				if withheld {
+					continue
+				}
+				q.r.Withheld = []string{name}
+				if err := asked.compare(in, snapshot, c, q.r, oneSecond, q.variant, withheldVariant(true), report); err != nil {
 					return err
 				}
 			}
@@ -249,14 +279,15 @@ func compareDecisions(ctx context.Context, in Inputs, snapshot *cedarpolicy.Snap
 			converted.Tier = attr.Tier
 		}
 		_, convertedServed := profiles[name]
+		asked := decisionPair{today: secret, converted: converted, tableOwner: policy.CanonicalConversionOwner(in.Owners[name]),
+			convertedServed: convertedServed, ways: judgeWays(in, snapshot, name)}
 		lifetimes := decisionLifetimes(secret, snapshot)
-		tableOwner := policy.CanonicalConversionOwner(in.Owners[name])
 		for _, r := range principals {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			c := Case{Principal: principalLabel(r), Credential: name, Profile: name, Operation: string(policy.ActionUse)}
-			if err := compareProfileDecisions(in, snapshot, c, secret, converted, tableOwner, convertedServed, r, lifetimes, withheldVariant(in.Set.Withholds(r, name)), report); err != nil {
+			c := Case{Principal: principalLabel(r), sort: principalSort(r), Credential: name, Profile: name, Operation: string(policy.ActionUse)}
+			if err := asked.compare(in, snapshot, c, r, lifetimes, "", withheldVariant(in.Set.Withholds(r, name)), report); err != nil {
 				return err
 			}
 		}
@@ -287,13 +318,17 @@ func compareDecisions(ctx context.Context, in Inputs, snapshot *cedarpolicy.Snap
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			d, err := snapshot.Decide(policy.ActionUse, name, r, policy.Lifetime{Seconds: 1}, policy.Target{}, in.JudgeEnabled, in.Groups)
-			if err != nil {
-				return fmt.Errorf("converted-only profile %s for %s: %w", name, principalLabel(r), err)
-			}
 			report.Sources["by-name cases"]++
-			if d.Outcome != policy.Deny {
-				addDecisionDifference(report, Case{Principal: principalLabel(r), Credential: credential, Profile: name, Operation: string(policy.ActionUse)}, policy.Deny, d.Kind)
+			// Each kind on its own, so that one permit does not hide another.
+			for _, kind := range []string{policy.Automatic, "judge", "person"} {
+				a := snapshot.Compiled().Authorize(cedarpolicy.Request{Action: policy.ActionUse, Name: name, ResourceType: "Profile", Requester: r,
+					Groups: in.Groups, Lifetime: policy.Lifetime{Seconds: 1}, Decision: kind, Withheld: snapshot.Withholds(r, name)})
+				if err := cedarAnswerError(a); err != nil {
+					return fmt.Errorf("converted-only profile %s for %s: %w", name, principalSort(r), err)
+				}
+				if a.Kind == kind {
+					addDecisionDifference(report, Case{Principal: principalLabel(r), sort: principalSort(r), Credential: credential, Profile: name, Operation: string(policy.ActionUse)}, policy.Deny, kind)
+				}
 			}
 		}
 	}
@@ -312,38 +347,48 @@ func withheldVariant(withheld bool) string {
 	return ""
 }
 
-// compareProfileDecisions compares one requester's answers for one profile. variant starts the variant of
-// each case, before the lifetime.
-func compareProfileDecisions(in Inputs, snapshot *cedarpolicy.Snapshot, c Case, legacy, converted policy.Secret, tableOwner string, convertedServed bool, r policy.Requester, lifetimes []decisionLifetime, variant string, report *Report) error {
-	for _, lifetime := range lifetimes {
-		before, err := legacyDecision(in.Set, legacy, r, lifetime, in.JudgeEnabled)
-		if err != nil {
-			return fmt.Errorf("legacy decision for %s on %s: %w", c.Principal, c.Profile, err)
-		}
-		after := decisionResult{Reason: policy.ReasonNoPolicyPermits}
-		if convertedServed {
-			after, err = convertedDecision(snapshot, in.Groups, converted, r, lifetime, in.JudgeEnabled)
+// decisionPair is one profile as each side serves it, and the settings of the judge it is asked under.
+type decisionPair struct {
+	today, converted policy.Secret
+	tableOwner       string
+	convertedServed  bool
+	ways             []judgeWay
+}
+
+// compare compares one requester's answers for the profile, under each setting of the judge and for each
+// lifetime. The variant of a case is question, the setting, withheld and the lifetime, in that order.
+func (p decisionPair) compare(in Inputs, snapshot *cedarpolicy.Snapshot, c Case, r policy.Requester, lifetimes []decisionLifetime, question, withheld string, report *Report) error {
+	for _, way := range p.ways {
+		for _, lifetime := range lifetimes {
+			before, err := legacyDecision(in.Set, p.today, r, lifetime, way.judge)
 			if err != nil {
-				return fmt.Errorf("converted decision for %s on %s: %w", c.Principal, c.Profile, err)
+				return fmt.Errorf("legacy decision for %s on %s: %w", c.sort, c.Profile, err)
 			}
-		}
-		report.Sources["by-name cases"]++
-		shouldRoute := legacy.Owner == policy.OwnerShared && before.Approver == record.AnyoneApprover
-		if !shouldRoute && before == after {
-			continue
-		}
-		c.Variant = variant + lifetime.String()
-		d := Difference{Gate: "decisions", Case: c, Before: before.String(), After: after.String()}
-		if shouldRoute {
-			want := before
-			want.Approver = tableOwner
-			if after != before && after == want {
-				report.ExpectedDifferences = append(report.ExpectedDifferences, d)
+			after := decisionResult{Reason: policy.ReasonNoPolicyPermits}
+			if p.convertedServed {
+				after, err = convertedDecision(snapshot, in.Groups, p.converted, r, lifetime, way.judge)
+				if err != nil {
+					return fmt.Errorf("converted decision for %s on %s: %w", c.sort, c.Profile, err)
+				}
+			}
+			report.Sources["by-name cases"]++
+			shouldRoute := p.today.Owner == policy.OwnerShared && before.Approver == record.AnyoneApprover
+			if !shouldRoute && before == after {
 				continue
 			}
-			d.Expected = want.String()
+			c.Variant = question + way.variant + withheld + lifetime.String()
+			d := Difference{Gate: "decisions", Case: c, Before: before.String(), After: after.String()}
+			if shouldRoute {
+				want := before
+				want.Approver = p.tableOwner
+				if after != before && after == want {
+					report.ExpectedDifferences = append(report.ExpectedDifferences, d)
+					continue
+				}
+				d.Expected = want.String()
+			}
+			report.Differences = append(report.Differences, d)
 		}
-		report.Differences = append(report.Differences, d)
 	}
 	return nil
 }
@@ -374,12 +419,12 @@ func compareDecisionScope(in Inputs, legacy policy.Secret, converted policyrev.P
 		}
 	}
 	if !reflect.DeepEqual(legacy.Profile.Allow, allow) {
-		before, err := json.Marshal(legacy.Profile.Allow)
+		before, after, query, err := allowTexts(legacy.Profile.Allow, allow)
 		if err != nil {
 			return err
 		}
-		c.Variant = "proxy allow"
-		addDecisionDifference(report, c, string(before), string(converted.Allow))
+		c.Variant = "proxy allow" + query
+		addDecisionDifference(report, c, before, after)
 	}
 	if legacy.Profile.Tier != converted.Tier {
 		c.Variant = "tier"
@@ -429,7 +474,15 @@ func compareAuthorityDecisions(ctx context.Context, in Inputs, snapshot *cedarpo
 	compiled := snapshot.Compiled()
 	// Today's answer to the github_app field comes from the broker's own checks of it, under the
 	// deployment's settings. A copy of them here could miss a condition the converter misses too.
-	field := &requests.Machine{GitHubAppFieldOff: in.GitHubAppFieldOff, GitHubAppFieldRequesters: in.Legacy.FieldRequesters, GitHubAppFieldSecrets: in.Legacy.FieldSecrets}
+	//
+	// With the field off neither side answers it, and the conversion writes the same permits all the same.
+	// So both are then asked as if it were on, and the variant says so.
+	field := &requests.Machine{GitHubAppFieldRequesters: in.Legacy.FieldRequesters, GitHubAppFieldSecrets: in.Legacy.FieldSecrets}
+	fieldVariant := ""
+	if in.GitHubAppFieldOff {
+		fieldVariant = fieldAsIfOn
+	}
+	converted := snapshot.Rows().Profiles
 	for _, name := range slices.Sorted(maps.Keys(credentials)) {
 		served := in.Served(name)
 		_, unserved := in.Unserved[name]
@@ -438,58 +491,71 @@ func compareAuthorityDecisions(ctx context.Context, in Inputs, snapshot *cedarpo
 		if hadSource && tableOwner != credentials[name].Owner {
 			addDecisionDifference(report, Case{Credential: name, Variant: "owner"}, tableOwner, credentials[name].Owner)
 		}
+		tokens := fieldProfiles(in, snapshot, converted, name, credentials[name])
 		for _, r := range principals {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
 			for _, row := range []struct {
-				action policy.Action
-				before bool
+				action  policy.Action
+				before  bool
+				variant string
 			}{
 				// The set still serves an App whose value the run could not use. The report names such an
-				// App with its own reason, so the route is not asked for it. While the field is on, the
-				// converted policy is asked for every App in Unserved, whatever the reason there, since it
-				// must hold no permit for one. A restricted member is denied every profile, so the route
-				// has none to answer the field from.
-				{policy.ActionAppField, served && !unserved && !r.Restricted && field.AnswersGitHubAppField(in.Set, name, r)},
-				{"administer", hadSource && administers(in.Groups, tableOwner, r)},
+				// App with its own reason, so the route is not asked for it. The converted policy is asked
+				// for every App in Unserved, whatever the reason there, since it must hold no permit for
+				// one. A restricted member is denied every profile, so the route has none to answer the
+				// field from.
+				{policy.ActionAppField, served && !unserved && !r.Restricted && field.AnswersGitHubAppField(in.Set, name, r), fieldVariant},
+				{"administer", hadSource && administers(in.Groups, tableOwner, r), ""},
 			} {
 				var after bool
 				if credentials[name].Kind != "" && !r.Restricted &&
-					(row.action != policy.ActionAppField || (served || unserved) && !in.GitHubAppFieldOff) &&
+					(row.action != policy.ActionAppField || served || unserved) &&
 					(row.action != "administer" || r.Person) {
 					a := compiled.Authorize(cedarpolicy.Request{Action: row.action, Name: name, ResourceType: "Credential", Requester: r, Decision: policy.Automatic, Groups: in.Groups})
 					if err := cedarAnswerError(a); err != nil {
-						return fmt.Errorf("%s on %s for %s: %w", row.action, name, principalLabel(r), err)
+						return fmt.Errorf("%s on %s for %s: %w", row.action, name, principalSort(r), err)
 					}
 					after = a.Kind == policy.Automatic
 				}
 				report.Sources["authority cases"]++
 				if row.before != after {
-					addDecisionDifference(report, Case{Principal: principalLabel(r), Credential: name, Operation: string(row.action)}, automaticWord(row.before), automaticWord(after))
+					addDecisionDifference(report, Case{Principal: principalLabel(r), sort: principalSort(r), Credential: name, Operation: string(row.action), Variant: row.variant}, automaticWord(row.before), automaticWord(after))
+					continue
+				}
+				if row.action != policy.ActionAppField || !served || r.Restricted {
+					continue
+				}
+				for _, profile := range tokens {
+					d, err := snapshot.Decide(policy.ActionAppField, name, r, policy.Lifetime{Seconds: 1}, policy.Target{Profile: profile, Token: policy.Token{Handed: true}}, false, in.Groups)
+					if err != nil {
+						return fmt.Errorf("%s on %s for %s: %w", row.action, profile, principalSort(r), cedarDecisionError(d, err))
+					}
+					report.Sources["authority cases"]++
+					if given := d.Outcome == policy.Automatic; row.before != given {
+						addDecisionDifference(report, Case{Principal: principalLabel(r), sort: principalSort(r), Credential: name, Profile: profile, Operation: string(row.action), Variant: row.variant}, automaticWord(row.before), automaticWord(given))
+					}
 				}
 			}
 		}
 	}
-	if len(credentials) != 0 {
-		for _, r := range principals {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			if !r.Person || r.Restricted {
-				continue
-			}
-			a := compiled.Authorize(cedarpolicy.Request{Action: "administer", Name: "cipher", ResourceType: "Broker", Requester: r, Decision: policy.Automatic, Groups: in.Groups})
-			if err := cedarAnswerError(a); err != nil {
-				return fmt.Errorf("administer broker for %s: %w", principalLabel(r), err)
-			}
-			report.Sources["authority cases"]++
-			if a.Kind == policy.Automatic {
-				addDecisionDifference(report, Case{Principal: principalLabel(r), Operation: "administer", Variant: "broker"}, automaticWord(false), automaticWord(true))
-			}
+	return nil
+}
+
+// fieldProfiles is each profile of app whose token both sides may hand over with the github_app field. The
+// permit of the field is the App's own. Where a policy that applies reads the repository, the converted side
+// answers it at each repository that the token of one profile reaches, so an App with one answer can have
+// another for a profile. Where one side alone refuses the profile itself, compareCredentialRows and
+// compareDecisionScope name the field of the row that changed.
+func fieldProfiles(in Inputs, snapshot *cedarpolicy.Snapshot, converted []policyrev.ProfileRow, app string, credential policyrev.CredentialAttributes) []string {
+	var names []string
+	for _, row := range converted {
+		if row.Credential == app && requests.GitHubAppFieldNarrows(in.Set.Secrets[row.Name], app) && fieldNarrows(in, snapshot, row, credential) {
+			names = append(names, row.Name)
 		}
 	}
-	return nil
+	return names
 }
 
 func administers(groups record.Groups, owner string, r policy.Requester) bool {
@@ -512,6 +578,15 @@ func principalLabel(r policy.Requester) string {
 
 func addDecisionDifference(report *Report, c Case, before, after string) {
 	report.Differences = append(report.Differences, Difference{Gate: "decisions", Case: c, Before: before, After: after})
+}
+
+// cedarDecisionError is what a report says of a failed Snapshot.Decide: the IDs of the policies that Cedar
+// could not evaluate, where it names any. Cedar's own words can quote an entity, such as a person's login.
+func cedarDecisionError(d policy.Decision, err error) error {
+	if len(d.Policies) == 0 {
+		return err
+	}
+	return fmt.Errorf("Cedar evaluation failed for policies %s", strings.Join(d.Policies, ", "))
 }
 
 func cedarAnswerError(a cedarpolicy.Answer) error {

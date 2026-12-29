@@ -1,6 +1,8 @@
 package ghrequest
 
 import (
+	"encoding/json"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -27,7 +29,10 @@ func requestSnapshot(t *testing.T, texts ...string) *cedarpolicy.Snapshot {
 		Profiles:    []policyrev.ProfileRow{{Name: "P", Credential: "A"}, {Name: "P2", Credential: "A"}, {Name: "Q", Credential: "B"}},
 	}
 	for i, text := range texts {
-		effect := strings.Fields(text)[0]
+		effect := "permit" // which an annotation can stand before
+		if strings.HasPrefix(text, "forbid") {
+			effect = "forbid"
+		}
 		rows.Policies = append(rows.Policies, policyrev.PolicyRow{ID: string(rune('a' + i)), Effect: effect, Text: text})
 	}
 	snapshot, err := cedarpolicy.NewSnapshot(42, rows)
@@ -93,6 +98,72 @@ func TestDecideAtGrantKind(t *testing.T) {
 	requireRefusal(t, Decide(s, person, nil, automatic, req), "forbid", "b")
 }
 
+// TestAHeldGrantIsAllowedAtOnceOrByItsOwnKind: a request on a grant that a person or the judge decided is
+// allowed for each repository that the policy gives at once or permits that decision for. What forbids
+// the kind that did not decide neither refuses the request nor is named. Where neither kind is allowed,
+// the refusal names what forbids the grant's own. A policy that cannot be evaluated for either kind refuses
+// the request, and a permit for a group that was not read allows nothing.
+func TestAHeldGrantIsAllowedAtOnceOrByItsOwnKind(t *testing.T) {
+	const widgets, gadgets = "acme/widgets", "acme/gadgets"
+	use := func(effect, condition string) string {
+		return effect + ` (principal, action == Action::"use", resource == Profile::"P") when { ` + condition + ` };`
+	}
+	of := func(repository string) string {
+		return `context.target has repository && context.target.repository == GitHubRepository::"` + repository + `"`
+	}
+	const atOnce, byPerson = `context.decision == "automatic"`, `context.decision == "person"`
+	byJudge := `@judgeSeconds("900") ` + use("permit", `context.decision == "judge" && context.lifetime <= duration("900s")`)
+	toAGroup := strings.Replace(use("permit", byPerson), "(principal,", `(principal in Group::"approvers@example.com",`, 1)
+	req := apiRequest("POST", "/graphql", widgets, gadgets)
+	req.GraphQL = &GraphQLOperation{Readable: true, Type: "query", RootFields: []string{"repository"}}
+	for _, row := range []struct {
+		name     string
+		kind     string   // the grant's
+		policies []string // with the ids a, b and so on
+		reason   string   // of the refusal, and "" where the request is allowed
+		ids      []string
+	}{
+		{"a person's, given at once since", "person", []string{use("permit", atOnce)}, "", []string{"a"}},
+		{"the judge's, given at once since", "judge", []string{use("permit", atOnce)}, "", []string{"a"}},
+		{"a person's, by its own permit", "person", []string{use("permit", byPerson)}, "", []string{"a"}},
+		{"a person's, one repository each way", "person",
+			[]string{use("permit", atOnce+" && "+of(widgets)), use("permit", byPerson+" && "+of(gadgets))}, "", []string{"a", "b"}},
+		{"a person's, with a forbid on what is given at once", "person",
+			[]string{use("permit", byPerson), use("forbid", atOnce)}, "", []string{"a"}},
+		{"a person's given at once, with a forbid on a person's", "person",
+			[]string{use("permit", atOnce), use("forbid", byPerson)}, "", []string{"a"}},
+		{"the judge's, by its own permit", "judge", []string{byJudge}, "", []string{"a"}},
+		{"a person's, on a withheld name", "person",
+			[]string{use("permit", byPerson), use("forbid", `context.withheld && context.decision != "person"`)}, "", []string{"a"}},
+
+		{"a person's, by a permit for a group that was not read", "person", []string{toAGroup}, "none", nil},
+		{"a person's, with a policy that fails for what is given at once", "person",
+			[]string{use("permit", byPerson), use("permit", atOnce+" && 9223372036854775807 + 1 > 0")}, "error", []string{"b"}},
+		{"the judge's, on a withheld name", "judge",
+			[]string{byJudge, use("forbid", `context.withheld && context.decision != "person"`)}, "forbid", []string{"b"}},
+		{"a person's, with a forbid on both", "person",
+			[]string{use("permit", atOnce), use("permit", byPerson), use("forbid", atOnce+" || "+byPerson)}, "forbid", []string{"c"}},
+		{"a person's, with a forbid at one repository", "person", []string{use("permit", atOnce), use("forbid", of(gadgets))}, "forbid", []string{"b"}},
+		{"a person's, with no permit and a forbid on what is given at once", "person", []string{use("forbid", atOnce)}, "none", nil},
+		{"the judge's, by a person's permit", "judge", []string{use("permit", byPerson)}, "none", nil},
+		{"one given at once, by a person's permit", "automatic", []string{use("permit", byPerson)}, "none", nil},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			snapshot, grant, session := requestSnapshot(t, row.policies...), automatic, person
+			grant.Kind = row.kind
+			if strings.Contains(row.name, "withheld") {
+				session.Withheld = []string{"P"}
+			}
+			out := Decide(snapshot, session, nil, grant, req) // with no reader, no group is read
+			if row.reason == "" {
+				requireAllowed(t, out, row.ids...)
+			} else {
+				requireRefusal(t, out, row.reason, row.ids...)
+			}
+		})
+	}
+}
+
 func TestDecidePassesGrantProjectAndIssue(t *testing.T) {
 	s := requestSnapshot(t, `permit (principal, action == Action::"use", resource == Profile::"P") when { context has project && context.project == "alpha" && context has issue && context.issue == "ALPHA-1" };`)
 	req := apiRequest("GET", "/rate_limit")
@@ -128,6 +199,50 @@ func TestDecideErrorRefusesFirst(t *testing.T) {
 	requireRefusal(t, Decide(s, person, nil, automatic, req), "none")
 	req.Repositories = []string{"acme/widgets"}
 	requireRefusal(t, Decide(requestSnapshot(t, overflow, allowP, `forbid (principal, action == Action::"use", resource == Profile::"P");`), person, nil, automatic, req), "error", "a")
+}
+
+// TestDecideSaysWhyCedarFailedOutsideTheRefusal: a decision Cedar could not be asked for says why
+// in Outcome.Err, and the refusal its caller reads says "error" and none of those words. The
+// controls are a policy that failed to evaluate, which the refusal names and Err does not, and a
+// decision that was made.
+func TestDecideSaysWhyCedarFailedOutsideTheRefusal(t *testing.T) {
+	const overflow = `forbid (principal, action == Action::"use", resource == Profile::"P2") when { 9223372036854775807 + 1 > 0 };`
+	s := requestSnapshot(t, allowP, overflow)
+	account := policy.Requester{Holder: "google:caller@example.com"}
+	gone, kindless := automatic, automatic
+	gone.Name, kindless.Kind = "GONE", ""
+	for _, row := range []struct {
+		name string
+		out  Outcome
+		is   error
+		says string
+	}{
+		{"a profile no row holds", Decide(s, person, nil, gone, apiRequest("GET", "/rate_limit")), policy.ErrUnknownSecret, policy.ErrUnknownSecret.Error()},
+		{"an App operation on such a profile", DecideAppOperation(s, account, nil, "GONE", "getApp", ""), policy.ErrUnknownSecret, policy.ErrUnknownSecret.Error()},
+		{"a repository after one that was decided", Decide(s, person, nil, automatic, apiRequest("GET", "/rate_limit", "acme/widgets", "widgets")), nil, "invalid GitHub repository"},
+		{"a grant of no kind", Decide(s, person, nil, kindless, apiRequest("GET", "/rate_limit")), nil, "no decision kind"},
+	} {
+		requireRefusal(t, row.out, "error")
+		if row.out.Err == nil || !strings.Contains(row.out.Err.Error(), row.says) || row.is != nil && !errors.Is(row.out.Err, row.is) {
+			t.Errorf("%s: Err = %v; want it to say %q", row.name, row.out.Err, row.says)
+		}
+		body, err := json.Marshal(row.out.Refusal)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(body), row.says) {
+			t.Errorf("%s: the caller reads %s, which says why Cedar failed", row.name, body)
+		}
+	}
+	unevaluated := automatic
+	unevaluated.Name = "P2"
+	failed := Decide(s, person, nil, unevaluated, apiRequest("GET", "/rate_limit"))
+	requireRefusal(t, failed, "error", "b")
+	allowed := Decide(s, person, nil, automatic, apiRequest("GET", "/rate_limit"))
+	requireAllowed(t, allowed, "a")
+	if failed.Err != nil || allowed.Err != nil {
+		t.Errorf("Err = %v for a policy that failed to evaluate and %v for an allowed request; want none for either", failed.Err, allowed.Err)
+	}
 }
 
 func TestDecideRequestTypeForbid(t *testing.T) {

@@ -11,6 +11,29 @@ func TestSchemaPassesItsOwnCheck(t *testing.T) {
 	}
 }
 
+// TestAdministerOnBrokerRefused holds the rule that no person administers the broker itself or
+// the trust rules: administer applies to a Credential and a Profile alone, and the schema declares
+// no TrustRules entity. The control is the same text through the parser with its validation
+// dropped, which accepts each one: so each refusal below is the strict validator's and not a
+// syntax error, and a credential's administer permit, the case that must keep working, passes
+// through both.
+func TestAdministerOnBrokerRefused(t *testing.T) {
+	const broker = `permit (principal, action == Action::"administer", resource == Broker::"cipher");`
+	const rules = `permit (principal, action == Action::"administer", resource == TrustRules::"all");`
+	const credential = `permit (principal == Person::"ada@example.com", action == Action::"administer", resource == Credential::"GITHUB_APP");`
+	for _, text := range []string{broker, rules} {
+		if _, err := ParsePolicy("administer", text); err == nil {
+			t.Errorf("accepted %s", text)
+		}
+		if _, err := parsePolicy("administer", text, nil); err != nil {
+			t.Errorf("with validation dropped, %s was refused by something other than the validator: %v", text, err)
+		}
+	}
+	if _, err := ParsePolicy("administer", credential); err != nil {
+		t.Errorf("refused a credential's administer permit: %v", err)
+	}
+}
+
 func TestSchemaCheckRefusesEnumEntity(t *testing.T) {
 	checkBadSchema(t, `entity Color enum ["red"];`, "enum")
 }
