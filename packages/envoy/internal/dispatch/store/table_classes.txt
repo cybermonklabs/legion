@@ -400,6 +400,7 @@ user_sessions none issues
 user_threads project content
 word_questions link content
 word_records_cursor server content
+workflow_launch_task_texts project repositories
 workflow_merge_inclusions open repositories
 workflow_nodes owned repositories
 workflow_people_waits open repositories
