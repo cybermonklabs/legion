@@ -133,9 +133,9 @@ func (e *Engine) answersOver(ctx context.Context, marks map[rolelease.MarkName]r
 }
 
 func (e *Engine) passAnswers(ctx context.Context, marks map[rolelease.MarkName]rolelease.Mark, over map[rolelease.MarkName]uint64, held []rolelease.Lease, roles []markedRole, whole bool) error {
-	keys, err := twice(func() ([]string, error) { return e.stores.Links.Keys(ctx, rolelease.AnswerKeys) })
-	if err != nil {
-		return fmt.Errorf("list the answers to the suspend marks: %w", err)
+	keys, listErr := twice(func() ([]string, error) { return e.stores.Links.Keys(ctx, rolelease.AnswerKeys) })
+	if listErr != nil {
+		listErr = fmt.Errorf("list the answers to the suspend marks: %w", listErr)
 	}
 	names := map[rolelease.MarkName]bool{}
 	for name, mark := range marks {
@@ -167,7 +167,7 @@ func (e *Engine) passAnswers(ctx context.Context, marks map[rolelease.MarkName]r
 			of[h.Session] = append(of[h.Session], markedRole{role: lease.Role, holder: *h})
 		}
 	}
-	return errors.Join(errors.Join(foreign...), e.each(ctx, len(all), func(i int) error {
+	return errors.Join(listErr, errors.Join(foreign...), e.each(ctx, len(all), func(i int) error {
 		name, by := all[i], answering{noMarks: marks == nil}
 		if whole {
 			by.over = over[name]

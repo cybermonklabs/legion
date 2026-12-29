@@ -106,13 +106,20 @@ func (s *Signals) sideOf(group string, side Side) {
 	}
 }
 
-func (s *Signals) heldBack(marks AllMarks, held []rolelease.Lease) {
-	roles := map[string]int{}
+func (s *Signals) heldBack(marks AllMarks, held []rolelease.Lease, suspended []markedRole) {
+	holders := map[rolelease.Role]rolelease.Holder{}
+	for _, r := range suspended {
+		holders[r.role] = r.holder
+	}
 	for _, lease := range held {
 		if h := lease.Holder; h != nil {
-			if _, read := marks.Marks[markOf(*h)]; !read {
-				roles[h.Owner]++
-			}
+			holders[lease.Role] = *h
+		}
+	}
+	roles := map[string]int{}
+	for _, h := range holders {
+		if _, read := marks.Marks[markOf(h)]; !read {
+			roles[h.Owner]++
 		}
 	}
 	for _, owner := range s.owners {

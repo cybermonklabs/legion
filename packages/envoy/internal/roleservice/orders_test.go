@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"maps"
 	"math/rand/v2"
 	"slices"
 	"strings"
@@ -25,7 +26,7 @@ import (
 
 var (
 	orderSeed  = flag.Uint64("order-seed", 0, "run this seed of TestTwoEnginesInEveryOrder alone, and print its order")
-	orderSeeds = flag.Uint64("order-seeds", 10_000, "how many seeds TestTwoEnginesInEveryOrder plays, and TestTheLeasesAreLostUnderWay a tenth of them")
+	orderSeeds = flag.Uint64("order-seeds", 10_000, "how many seeds TestTwoEnginesInEveryOrder plays beside those of rareOrders, and TestTheLeasesAreLostUnderWay a tenth of them")
 )
 
 const (
@@ -40,6 +41,9 @@ const (
 //
 // Every project stays public, so no order of its reads changes an answer, and they are no steps: as steps they would
 // move all seeds whenever a call asks once more.
+//
+// A seed that rareOrders names is played too: a planted fault that is found there shows nothing of an engine that never
+// plays it.
 func TestTwoEnginesInEveryOrder(t *testing.T) {
 	if seed := *orderSeed; seed != 0 {
 		problem, order := playSeed(t, seed, nil)
@@ -53,16 +57,17 @@ func TestTwoEnginesInEveryOrder(t *testing.T) {
 		}
 		return
 	}
+	pinned := slices.DeleteFunc(slices.Sorted(maps.Values(rareOrders)), func(seed uint64) bool { return seed <= *orderSeeds })
 	for part := uint64(1); part <= orderParts; part++ {
 		t.Run(fmt.Sprintf("part %d", part), func(t *testing.T) {
-			if seed, problem, order := firstProblem(t, nil, 1, part, orderParts); seed != 0 {
+			if seed, problem, order := firstProblem(t, nil, 1, part, orderParts, pinned...); seed != 0 {
 				t.Fatalf("seed %d: %s\n%s\nrun it again with -order-seed=%d", seed, problem, strings.Join(order[max(0, len(order)-60):], "\n"), seed)
 			}
 		})
 	}
 }
 
-func firstProblem(t *testing.T, plant planted, from, part, parts uint64) (seed uint64, problem string, order []string) {
+func firstProblem(t *testing.T, plant planted, from, part, parts uint64, pinned ...uint64) (seed uint64, problem string, order []string) {
 	var found sync.Once
 	var over atomic.Bool
 	var taken atomic.Uint64
@@ -72,10 +77,13 @@ func firstProblem(t *testing.T, plant planted, from, part, parts uint64) (seed u
 				t.Parallel()
 				for !over.Load() {
 					at := part - 1 + (taken.Add(1)-1)*parts
-					if at >= *orderSeeds {
-						return
-					}
 					next := from + at
+					if at >= *orderSeeds {
+						if at -= *orderSeeds; at >= uint64(len(pinned)) {
+							return
+						}
+						next = pinned[at]
+					}
 					if p, o := playSeed(t, next, plant); p != "" {
 						found.Do(func() { seed, problem, order = next, p, o })
 						over.Store(true)

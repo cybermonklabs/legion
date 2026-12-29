@@ -13,6 +13,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -23,13 +24,6 @@ const (
 
 const kvOperationHeader = "KV-Operation"
 
-// readSession reads each key of the session at the stream's leader. A session that changes its process
-// stores the new process's record before the old one's is stopped. So where a key was stopped, or left,
-// after the keys were listed, the session may hold a newer record under a key that the list does not
-// name, or that was read before it was stored: the keys are listed again, and each is read again. A
-// marker up to the list's last sequence calls for no new list, since the stream's info takes that
-// sequence before it takes the keys. It answers the entries that it read beside an error about another
-// key, since a stop needs the stopped process's own record alone.
 func readSession(ctx context.Context, js jetstream.JetStream, sid, op string) ([]PresenceEntry, error) {
 	if !native.ValidNativeSessionID(sid) {
 		return nil, &Refused{Op: op, Err: fmt.Errorf("%q is not a session id of the native path", sid)}
@@ -103,16 +97,10 @@ func withinDefault(ctx context.Context, js jetstream.JetStream) (context.Context
 
 const leaderGetsInFlight = 32
 
-var errOtherSubject = errors.New("the stream's leader answered for another subject")
-
 func lastOn(ctx context.Context, legacy nats.JetStreamContext, subject string) (*nats.RawStreamMsg, error) {
-	for range 2 {
-		message, err := legacy.GetLastMsg(presenceStream, subject, nats.Context(ctx))
-		if err != nil || message.Subject == subject {
-			return message, err
-		}
-	}
-	return nil, errOtherSubject
+	return bus.AskTwice(func() (*nats.RawStreamMsg, error) {
+		return legacy.GetLastMsg(presenceStream, subject, nats.Context(ctx))
+	}, func(message *nats.RawStreamMsg) bool { return message.Subject == subject })
 }
 
 func leaderMessages(ctx context.Context, legacy nats.JetStreamContext, subjects []string) ([]*nats.RawStreamMsg, error) {
@@ -225,7 +213,9 @@ func processSubjects(ctx context.Context, conn *nats.Conn, request, filter strin
 		if err != nil {
 			return nil, 0, err
 		}
-		page, err := leaderPage(ctx, conn, request, body)
+		page, err := bus.AskTwice(func() (streamInfoPage, error) {
+			return leaderPage(ctx, conn, request, body)
+		}, func(page streamInfoPage) bool { return bus.SubjectContainsAll(filter, page.State.Subjects) })
 		if err != nil {
 			return nil, 0, err
 		}

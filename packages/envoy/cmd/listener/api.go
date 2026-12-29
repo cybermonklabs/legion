@@ -1223,7 +1223,14 @@ func publishMessage(w http.ResponseWriter, r *http.Request, d *listenerDeps, log
 		defer cancel()
 		keep := bus.KeepFor(keepFor, item.DedupeKey)
 		keep.Receipts = daemonSendsAsItself(r, item)
-		sendToRole(ctx, w, edgeScopeOf(r, nil), d.privateProjects.holdOf(r), record, d, item, senderOf(r, item), request, role, arrived, warnings, keep, vouched)
+		receiptProject := ""
+		if item.SourceSession == "" && contracts.IsLegionOutboxKey(request.DedupeKey) && (request.Keep == nil || *request.Keep) {
+			project, _, _ := contracts.CanonicalRole(role)
+			if proved := provedDaemonProject(r); proved == project {
+				receiptProject = proved
+			}
+		}
+		sendToRole(ctx, w, edgeScopeOf(r, nil), d.privateProjects.holdOf(r), record, d, item, senderOf(r, item), request, role, arrived, warnings, keep, receiptProject, vouched)
 		return
 	}
 	jetStream := d.client.PublishTakesJetStream(ctx, item.Topic)

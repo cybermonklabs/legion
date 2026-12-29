@@ -374,7 +374,7 @@ subject of the Legion task bucket `legion_tasks`.
 The topology service keeps the stream's info, create and update calls because its table declares
 the store (see [Topology](topology.md)).
 
-The topology provisioner creates `envoy_private_projects`, which holds one key per private Dispatch project and the completion marker `synced`.
+The topology provisioner creates `envoy_private_projects`, which holds one key per Dispatch project that is private or turns private, and the completion marker `synced`.
 Dispatch binds it and writes keys; its auth-service grant (`natsgrant.PrivateProjectsWrite`) contains the five listener reads and `$KV.envoy_private_projects.>` for puts and deletes, but no stream create or update.
 The topology service receives the stream's info, create and update calls from the table.
 The auth service grants listeners and webhook listeners the five reads (`natsgrant.PrivateProjectsRead`); an edge listener receives neither grant.
@@ -1232,10 +1232,10 @@ It publishes `envoy.live.session.*.*`, the live subject of each session, to tell
 It asks the server with `$SYS.REQ.USER.INFO` when its own login ends.
 It holds no JetStream request and no notification topic.
 
-Three other grants of the auth service name its subjects, and no static user that Envoy itself makes holds any of them.
+Four other grants of the auth service name its subjects, and no static user that Envoy itself makes holds any of them.
 A deployment can write the rules of a static user itself.
 One whose rules admit these subjects can send, and hand a send over, in any caller's name, so keep `envoy.roles.v1.>` and `_INBOX_envoy.role-service.>` out of such rules.
-The three grants:
+The four grants:
 
 - `natsgrant.RoleSession` adds to a session's grant the publish of its own send subject, `envoy.roles.v1.send.session.<session>.<context id>`, and of the same subject under each of the six calls of a role's holder; and the subscribe of its own role replies, `_INBOX_envoy.session.<session>.<context id>.roles.>`, and of its own live subject, `envoy.live.session.<session>.<context id>`, on which the role service says that mail waits.
   A session whose id holds a character outside `-/_=A-Za-z0-9`, such as `ses:a`, gets none of these, and neither does a session about which the broker's answer names no authority.
@@ -1246,7 +1246,10 @@ The three grants:
 
 - `natsgrant.RolePassListener()` adds to a `listener` or `webhook-listener` entry of every project the subscribe of `envoy.roles.v1.pass.send`, in the queue `envoy-role-pass` alone, and the publish of `_INBOX_envoy.role-service.>`, where it answers.
 
-A `daemon` entry gets none of these grants, so a Legion daemon cannot send to the role service.
+- `natsgrant.WithinProjects` adds to a `daemon/-/-` entry, for each project of the daemon's account, the publish of its send subject, `envoy.roles.v1.send.daemon.<project token>`, and of its question who holds a role, `envoy.roles.v1.read.daemon.<project token>`, and the subscribe of its role replies, `_INBOX_envoy.daemon.<project token>.roles.>`.
+  This release of the role service answers no such question.
+
+A `daemon/-/*` entry gets none of these grants, so its daemon cannot send to the role service.
 Two `dispatch` entries may name one machine id, for example while Dispatch moves to another account: both accounts are that Dispatch, and each sends as it.
 
 To go back to a release from before the role service, follow [the way back in its guide](../../cmd/role-service/README.md#move-to-the-role-service-and-back).

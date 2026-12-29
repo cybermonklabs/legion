@@ -69,11 +69,10 @@ type Held struct {
 	ByKey     bool
 }
 
-// State is how a process counts at this time, empty if nobody can say. It leaves ReadServiceAway to whoever knows
-// the holder.
+// State is how a process of a native session counts at this time, empty if nobody can say.
 func (p Presence) State(now time.Time) native.HolderState {
 	switch age := now.Sub(p.Seen); {
-	case !p.Read, p.Seen.IsZero() && now.Sub(p.Since) <= sessiontiming.LiveWindow, p.WriterAway && age > sessiontiming.LiveWindow:
+	case !p.Read, p.Seen.IsZero() && now.Sub(p.Since) <= sessiontiming.LiveWindow, (p.WriterAway || p.ReadServiceAway) && age > sessiontiming.LiveWindow:
 		return ""
 	case p.Seen.IsZero(), age > goneAfter:
 		return native.HolderGone
@@ -81,6 +80,16 @@ func (p Presence) State(now time.Time) native.HolderState {
 		return native.HolderUnresponsive
 	}
 	return native.HolderLive
+}
+
+// Shown is how a native session counts for everybody else at this time, without regard to a role, empty if nobody
+// can say. A session whose suspend mark stands is not gone, however long it is silent.
+func Shown(p Presence, m Mark, now time.Time) native.HolderState {
+	if p.State(now) == "" {
+		return ""
+	}
+	f := Facts{Lease: Lease{Holder: &Holder{}}, Mark: m, Presence: p, Now: now}
+	return Held{State: f.state(), Suspended: m.Stands}.shown()
 }
 
 // WantsKey says that the key of a suspended role decides who holds the role: there is no lease, or the mark is
@@ -91,7 +100,7 @@ func (f Facts) WantsKey() bool {
 
 func (f Facts) seenAs() native.HolderState {
 	p, holder := f.Presence, f.Named()
-	p.WriterAway = p.WriterAway || p.ReadServiceAway && holder != nil && (holder.Context != "" || f.Lease.None())
+	p.ReadServiceAway = p.ReadServiceAway && holder != nil && (holder.Context != "" || f.Lease.None())
 	return p.State(f.Now)
 }
 

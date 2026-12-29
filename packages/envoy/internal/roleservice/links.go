@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"slices"
+	"sync"
 
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/rolelease"
@@ -13,6 +14,9 @@ import (
 
 // Chain names every session that a session replaced, directly or through another. A page goes on after
 // the row whose replaced session the continuation names. If that row is gone, the caller starts again.
+//
+// A suspend mark on a replaced session counts under whatever owner, since a link names none. So a mark that is
+// missing from a store that was lost does not count: nobody can say whose it was.
 func (e *Engine) Chain(ctx context.Context, ask native.RoleChainRequest) native.RoleChainAnswer {
 	rows, sizes, err := e.chain(ctx, ask.Session)
 	if err != nil {
@@ -51,8 +55,9 @@ func (e *Engine) chain(ctx context.Context, session string) (rows []native.RoleC
 	for process := range known {
 		processes[process.Session] = append(processes[process.Session], process.ID)
 	}
+	marks := sync.OnceValues(func() (AllMarks, error) { return e.stores.Marks.All(ctx) })
 	for _, link := range links {
-		state, err := e.stateOf(ctx, link.Replaced, processes[link.Replaced])
+		state, err := e.stateOf(ctx, link.Replaced, processes[link.Replaced], marks)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -94,7 +99,21 @@ func (e *Engine) link(ctx context.Context, key string) (*rolelease.Link, uint64,
 	return &link, record.Revision, e.decoded(err)
 }
 
-func (e *Engine) stateOf(ctx context.Context, session string, processes []string) (native.HolderState, error) {
+func (a AllMarks) on(session string) rolelease.Mark {
+	found := rolelease.Mark{Stands: rolelease.No}
+	for name, mark := range a.Marks {
+		switch {
+		case name.Session != session:
+		case mark.Stands == rolelease.Yes:
+			return mark
+		case mark.Stands == rolelease.Unknown, found.Stands == rolelease.No && mark.EndedAt.After(found.EndedAt):
+			found = mark
+		}
+	}
+	return found
+}
+
+func (e *Engine) stateOf(ctx context.Context, session string, processes []string, marks func() (AllMarks, error)) (native.HolderState, error) {
 	if len(processes) == 0 {
 		processes = []string{""}
 	}
@@ -109,7 +128,15 @@ func (e *Engine) stateOf(ctx context.Context, session string, processes []string
 			last = presence
 		}
 	}
-	state := last.State(e.now())
+	now := e.now()
+	state := last.State(now)
+	if state != "" && state != native.HolderLive {
+		all, err := marks()
+		if err != nil {
+			return "", fmt.Errorf("read the suspend marks: %w", err)
+		}
+		state = rolelease.Shown(last, all.on(session), now)
+	}
 	if state == "" {
 		return "", fmt.Errorf("nobody can say whether session %s runs", session)
 	}

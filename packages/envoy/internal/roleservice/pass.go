@@ -62,7 +62,7 @@ func (e *Engine) Pass(ctx context.Context) error {
 	roles, keysErr, rolesErr := e.passSuspended(ctx, marks.Marks, held)
 	err := errors.Join(noteErr, mailErr, marksErr, overErr, heldErr, keysErr, rolesErr, e.passGaps(ctx, held))
 	if marks.Marks != nil {
-		e.signals.heldBack(marks, held)
+		e.signals.heldBack(marks, held, roles)
 	}
 	err = errors.Join(err, e.passAnswers(ctx, marks.Marks, over, held, roles, heldErr == nil && keysErr == nil))
 	if ctx.Err() == nil && e.signals.tidyIsDue(e.now()) {
@@ -182,7 +182,7 @@ func (e *Engine) passMailbox(ctx context.Context, group Group, role rolelease.Ro
 	}
 	switch {
 	case group.Side == SideListener:
-		box = rolemailbox.Mailbox{}
+		box = rolemailbox.Mailbox{Unreadable: box.Unreadable}
 	case ends:
 		var err error
 		if box, err = e.mailboxOf(ctx, role); err != nil {

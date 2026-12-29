@@ -56,26 +56,26 @@ func LastValue(ctx context.Context, api JetStreamAPI, stream, subject, writer st
 }
 
 func lastStored(ctx context.Context, api JetStreamAPI, stream, subject string) (StreamValue, error) {
-	for range 2 {
-		stored, err := storedValue(ctx, api, stream, lastStoredMessageRequest{LastFor: subject})
-		if err != nil {
-			return StreamValue{}, fmt.Errorf("bus: read stream %s's last message on %s: %w", stream, subject, err)
-		}
-		if stored.Subject == subject {
-			return stored, nil
-		}
+	stored, err := AskTwice(func() (StreamValue, error) {
+		return storedValue(ctx, api, stream, lastStoredMessageRequest{LastFor: subject})
+	}, func(stored StreamValue) bool { return stored.Subject == subject })
+	if err != nil {
+		return StreamValue{}, fmt.Errorf("bus: read stream %s's last message on %s: %w", stream, subject, err)
 	}
-	return StreamValue{}, fmt.Errorf("bus: read stream %s's last message on %s: %w", stream, subject, ErrOtherSubject)
+	return stored, nil
 }
 
 // NextValue reads the first message at or after seq whose subject filter matches, from the leader of
 // stream. It answers ErrNoMessage where the leader returns none, which proves nothing: a value that the
-// server cannot read hides all behind it. A caller settles that by ListSubjects.
+// server cannot read hides all behind it. A caller settles that by ListSubjects. Two answers in a row
+// for a subject outside filter are ErrOtherSubject.
 func NextValue(ctx context.Context, api JetStreamAPI, stream, filter string, seq uint64) (StreamValue, error) {
-	stored, err := storedValue(ctx, api, stream, struct {
-		Seq     uint64 `json:"seq"`
-		NextFor string `json:"next_by_subj"`
-	}{seq, filter})
+	stored, err := AskTwice(func() (StreamValue, error) {
+		return storedValue(ctx, api, stream, struct {
+			Seq     uint64 `json:"seq"`
+			NextFor string `json:"next_by_subj"`
+		}{seq, filter})
+	}, func(stored StreamValue) bool { return SubjectContains(filter, stored.Subject) })
 	if errors.Is(err, jetstream.ErrMsgNotFound) {
 		return StreamValue{}, fmt.Errorf("%w: stream %s, %s from sequence %d", ErrNoMessage, stream, filter, seq)
 	}
@@ -86,14 +86,12 @@ func NextValue(ctx context.Context, api JetStreamAPI, stream, filter string, seq
 }
 
 // ListSubjects returns the subjects under filter that the leader of stream lists, in order. The index
-// lists a message also where the server cannot read it.
+// lists a message also where the server cannot read it. Two pages in a row that name a subject outside
+// filter are ErrOtherSubject.
 func ListSubjects(ctx context.Context, api JetStreamAPI, stream, filter string) ([]string, error) {
 	subjects := map[string]struct{}{}
 	for offset := 0; ; {
-		info, err := leaderInfo(ctx, api, stream, struct {
-			SubjectsFilter string `json:"subjects_filter"`
-			Offset         int    `json:"offset,omitempty"`
-		}{filter, offset})
+		info, err := listedUnder(ctx, api, stream, filter, offset)
 		if err != nil {
 			return nil, fmt.Errorf("bus: read stream %s's index of %s: %w", stream, filter, err)
 		}

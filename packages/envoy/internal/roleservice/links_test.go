@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/roleservice/storetest"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/rolelease"
 )
 
 func chainOf(session string) native.RoleChainRequest {
@@ -57,6 +58,9 @@ func TestAChainThatNobodyKnowsWholeIsUnavailable(t *testing.T) {
 		{"the links cannot be listed", func(s *passScene) { s.engine = s.on(storetest.Around(s.world.Stores(), refuses("Links.Keys"))) }},
 		{"the presences cannot be read", func(s *passScene) { s.engine = s.on(storetest.Around(s.world.Stores(), refuses("Presence.Known"))) }},
 		{"the presences were lost", func(s *passScene) { s.world.LosePresence() }},
+		{"the read service is away", func(s *passScene) { s.world.ReadServiceAway(true) }},
+		{"the listeners are away", func(s *passScene) { s.world.WriterAway(true) }},
+		{"the suspend marks cannot be read", func(s *passScene) { s.engine = s.on(storetest.Around(s.world.Stores(), refuses("Marks.All"))) }},
 	} {
 		t.Run(row.what, func(t *testing.T) {
 			s := newPassScene(t)
@@ -65,6 +69,43 @@ func TestAChainThatNobodyKnowsWholeIsUnavailable(t *testing.T) {
 			row.prepare(s)
 			if got := s.chain(chainOf("ses_c")); got.Outcome != native.RoleChainOutcomeUnavailable {
 				t.Errorf("the chain = %+v, want unavailable", got)
+			}
+		})
+	}
+}
+
+func TestTheChainFollowsTheSuspendMarkOfAReplacedSession(t *testing.T) {
+	ended := func(ago time.Duration) rolelease.Mark {
+		return rolelease.Mark{Stands: rolelease.No, EndedAt: start.Add(-ago)}
+	}
+	for _, row := range []struct {
+		what   string
+		silent time.Duration
+		mark   rolelease.Mark
+		want   string
+	}{
+		{"a silent one whose mark stands", 2 * time.Hour, standing, native.RoleChainStateUnresponsive},
+		{"a live one whose mark stands", time.Minute, standing, native.RoleChainStateLive},
+		{"a silent one whose mark nobody can read", 2 * time.Hour, rolelease.Mark{Spoiled: true}, ""},
+		{"a live one whose mark nobody can read", time.Minute, rolelease.Mark{Spoiled: true}, native.RoleChainStateLive},
+		{"a silent one whose mark ended a minute ago", 2 * time.Hour, ended(time.Minute), ""},
+		{"a silent one whose mark ended an hour ago", 2 * time.Hour, ended(time.Hour), native.RoleChainStateGone},
+	} {
+		t.Run(row.what, func(t *testing.T) {
+			s := newPassScene(t)
+			s.world.Pass(start.Sub(s.world.Now()) - row.silent)
+			link(t, s, "ses_b", "ses_a", "person-1")
+			s.world.Seen("ses_a", "p")
+			s.world.Pass(row.silent)
+			s.world.Mark(rolelease.MarkName{Owner: "owner-2", Session: "ses_a"}, row.mark)
+			s.world.Mark(rolelease.MarkName{Owner: "owner-2", Session: "ses_b"}, standing)
+			want := native.RoleChainAnswer{Outcome: native.RoleChainOutcomePage, Rows: []native.RoleChainRow{{Successor: "ses_b", Predecessor: "ses_a", State: row.want}}}
+			got := s.chain(chainOf("ses_b"))
+			if row.want == "" {
+				want = native.RoleChainAnswer{Outcome: native.RoleChainOutcomeUnavailable, RetryAfterMs: got.RetryAfterMs}
+			}
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("the chain = %+v, want %+v", got, want)
 			}
 		})
 	}
