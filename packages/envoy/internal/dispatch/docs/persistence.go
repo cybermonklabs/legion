@@ -248,7 +248,7 @@ func (p *PgVersioned) AppendParkedUpdate(ctx context.Context, room string, updat
 		return 0, err
 	}
 	deletes := len(ids.Deletes.Clients()) > 0
-	return p.appendUpdates(ctx, room, []BrowserUpdate{{Update: update, ContentChanged: deletes}}, deletes)
+	return p.appendUpdates(ctx, room, []BrowserUpdate{{Update: update, ContentChanged: deletes && false}}, false)
 }
 
 func (p *PgVersioned) AppendUpdateTx(ctx context.Context, tx pgx.Tx, room string, update []byte, contentChanged bool) (persistence.Version, error) {
