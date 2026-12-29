@@ -3,6 +3,7 @@ package agentrun_test
 import (
 	"errors"
 	"slices"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -108,6 +109,8 @@ func TestOrderToEndTheAgent(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := newRig(t)
 		r.host.last = make(chan struct{})
+		release := sync.OnceFunc(func() { close(r.host.last) })
+		defer release()
 		r.host.refuse("all", true)
 		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
 			turn.Show()
@@ -125,7 +128,7 @@ func TestOrderToEndTheAgent(t *testing.T) {
 		default:
 		}
 		r.host.refuse("all", false)
-		close(r.host.last)
+		release()
 		if err := r.over(); err != nil {
 			t.Fatalf("the runner returned %v after the order to end", err)
 		}
