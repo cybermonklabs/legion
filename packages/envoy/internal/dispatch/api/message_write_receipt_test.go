@@ -350,3 +350,37 @@ func TestAReceiptAlreadyWrittenStaysWrittenAfterAnotherPromisingAccept(t *testin
 		t.Fatalf("message.written events = %d, want the one receipt", len(events))
 	}
 }
+
+// A receipt for an attempt the relay failed after the accept answers with the two times every
+// read of that attempt gives, the first receipt and its repeat alike.
+func TestTheWrittenAnswerCarriesAFailedAttemptsTimes(t *testing.T) {
+	t.Parallel()
+	handler, database, root, _, _ := directConversationFrom(t, "alice")
+	accepted := putDeliveryState(t, handler, root.ID, 1, map[string]any{
+		"state": "accepted", "actor": receiptActor("s1"), "write_receipt": "required",
+	})
+	if accepted.Code != http.StatusOK {
+		t.Fatalf("accept: status=%d body=%s", accepted.Code, accepted.Body.String())
+	}
+	for _, failed := range []struct{ statement, state string }{
+		{`update message_deliveries set state = $2, error = 'refused' where message_id = $1 and attempt = 1`, model.DeliveryStateFailed},
+		{`update delivery_intents set state = $2, attempt_count = 1, last_error = 'refused',
+		         first_tried_at = '2026-01-02T03:04:05Z', settled_at = '2026-01-02T03:04:06Z'
+		  where post_id = $1 and attempt = 1`, model.IntentFailed},
+	} {
+		tag, err := database.Pool.Exec(context.Background(), failed.statement, root.ID, failed.state)
+		if err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("%s: %v, %d rows, want one", failed.statement, err, tag.RowsAffected())
+		}
+	}
+	const want = "first try 2026-01-02T03:04:05Z, stop 2026-01-02T03:04:06Z"
+	for _, call := range []string{"the receipt", "the receipt again"} {
+		answer := putDeliveryState(t, handler, root.ID, 1, map[string]any{"state": "written", "actor": receiptActor("s1")})
+		if answer.Code != http.StatusOK {
+			t.Fatalf("%s: status=%d body=%s", call, answer.Code, answer.Body.String())
+		}
+		if got := attemptTimes(t, decodeBody[map[string]any](t, answer)); got != want {
+			t.Fatalf("%s answered %q, want %q", call, got, want)
+		}
+	}
+}
