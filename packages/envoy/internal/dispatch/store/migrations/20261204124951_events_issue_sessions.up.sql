@@ -1,46 +1,5 @@
--- 20261204124951_events_issue_sessions.up.sql
---
--- Keeps 20261204124950's issue_sessions in step with events (dispatch://INFRA-7766): one row per
--- (issue_key, session_id) pair that an event matching legion's `sessionWrote` predicate
--- (legion.sessionWrote: issue_key is not null and actor->>'kind' = 'session' and
--- actor->>'id' is not null) names, holding the earliest created_at of that pair's events.
---
--- Deferred constraint triggers and ordering: each row trigger is a constraint trigger deferred to
--- the transaction's commit (deferrable initially deferred), so Postgres runs a transaction's
--- queued events at commit after every statement of the transaction has taken its locks, never
--- holding a lock on issue_sessions while the transaction waits for another owner's lock. Every
--- trigger name here starts with events_issue_sessions_, which sorts before events_session_title
--- (20261117100015): deferred triggers on one row fire in name order, so a commit that triggers
--- both takes its lock on issue_sessions (and waits for any fill batch) before it takes a row lock
--- on session_titles.
---
--- The gate with the boot fill: each batch of store.FillIssueSessions takes
--- `lock table issue_sessions in exclusive mode nowait` at its start. Every trigger's first
--- statement on issue_sessions takes ROW EXCLUSIVE, which conflicts with EXCLUSIVE: the insert
--- trigger's upsert, recompute_issue_session's first statement (creating or locking the pair's row
--- in one statement), and the truncate trigger's delete. Readers take ACCESS SHARE, which
--- EXCLUSIVE allows. When a writer commits while a batch holds EXCLUSIVE, its first deferred
--- trigger waits for that batch; when the batch commits, Postgres grants ROW EXCLUSIVE to the
--- waiting writer, so a later batch's nowait fails with 55P03 and the writer waits for at most one
--- batch whatever issues and sessions it touches. Because a fill batch takes all its table locks
--- with nowait and waits for no lock after them, no wait cycle forms between writers and the fill.
---
--- Write cost and production paths: the insert trigger runs one guarded upsert on
--- issue_sessions_pkey (where excluded.first_at < public.issue_sessions.first_at), reading at most
--- one row and writing none when an event is later than the stored first_at (R4). The update
--- trigger is restricted to `after update of issue_key, actor, created_at` with a `when` clause
--- checking `(old.issue_key, old.actor, old.created_at) is distinct from (new.issue_key, new.actor,
--- new.created_at)` and that at least one side satisfies sessionWrote, so payload-only updates,
--- outbox publish updates (published_at and published_destinations), no-op updates (`set actor =
--- actor`), and updates of project or person events run no part of any trigger. No production path
--- updates issue_key, actor or created_at, deletes an event or truncates events, so production runs
--- only the insert trigger; the update, delete and truncate triggers keep issue_sessions exact for
--- seeds and tests.
---
--- This migration has only create function and create trigger statements; none reads an events
--- row. create trigger takes SHARE ROW EXCLUSIVE on events under the runner's lock_timeout,
--- waiting only for in-flight writers of events.
 -- replaces: 20261204124951_events_issue_sessions.up.sql sha256:715a4415c9d525731e5a8c096c005875f53315efaee20135b4b78b0aefb3364b
+-- replaces: 20261204124951_events_issue_sessions.up.sql sha256:a0f5153c1982a22f06e03a58121830ee70ce8336cca497e46c995bb0938f06b2
 create function recompute_issue_session(p_issue_key text, p_session_id text) returns void language plpgsql as $$
 declare
   earliest timestamptz;

@@ -80,13 +80,22 @@ export function InboxRowShell({
   );
 }
 
-export type ShortRowPart = "approval" | "check" | "kind" | "title" | "owner" | "text" | "after";
+export type ShortRowPart =
+  | "approval"
+  | "check"
+  | "kind"
+  | "title"
+  | "end"
+  | "owner"
+  | "text"
+  | "after";
 
 export function ShortRowFrame({
   age,
   ageWords,
   at,
   children,
+  context = true,
   group: groupKey,
   id,
   onRelease,
@@ -100,6 +109,7 @@ export function ShortRowFrame({
   ageWords?: string;
   at: string;
   children: (part: ShortRowPart) => ReactNode;
+  context?: boolean;
   group: string;
   id: string;
   onRelease: (() => void) | undefined;
@@ -135,16 +145,19 @@ export function ShortRowFrame({
           ) : (
             <Timestamp at={at} className={AGE_CLASS} elementTiming="inbox-content" />
           )}
+          {children("end")}
         </div>
-        <div
-          className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1 pl-6"
-          data-inbox-row-context=""
-        >
-          {children("approval")}
-          <PriorityTag priority={priority} tooltip />
-          <UrgencyBadge urgency={urgency} />
-          <div className="flex min-w-0 grow items-baseline gap-2">{children("owner")}</div>
-        </div>
+        {context ? (
+          <div
+            className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1 pl-6"
+            data-inbox-row-context=""
+          >
+            {children("approval")}
+            <PriorityTag priority={priority} tooltip />
+            <UrgencyBadge urgency={urgency} />
+            <div className="flex min-w-0 grow items-baseline gap-2">{children("owner")}</div>
+          </div>
+        ) : null}
         {text == null ? null : (
           <div className="min-w-0 pl-6 text-sm" data-inbox-row-text="">
             {text}
