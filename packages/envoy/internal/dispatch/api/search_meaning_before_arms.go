@@ -272,7 +272,7 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScop
          null::jsonb as anchor, w.item as id, null::text as block_id, w.window_id, w.covers,
          null::text as owner_project, null::text as owner_slug, null::text as owner_name`,
 		searchAsOfPostWindows("ask_part", cut, scope,
-			searchAsOfVisibleItem("ask", windowItemUUIDOf("x")+"::text", seen), `
+			searchAsOfVisibleItem("ask", windowItemUUID+"::text", seen), `
                 select jsonb_build_object('issue_key', k.issue_key, 'created_at', k.created_at)
                 from public.asks k
                 join `+searchAsOfVersionThen("ask", "k", cut)+`
@@ -282,7 +282,7 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScop
 ` + searchMeaningAskProjection
 	message := searchAsOfWalkedIssues("message", cut, `w.kept->>'issue_key' as issue_key, w.item as id, w.window_id, w.covers`,
 		searchAsOfPostWindows("message_block", cut, scope,
-			searchAsOfVisibleItem("message", windowItemUUIDOf("x")+"::text", seen), `
+			searchAsOfVisibleItem("message", windowItemUUID+"::text", seen), `
                 select jsonb_build_object('issue_key', m.issue_key, 'created_at', m.created_at)
                 from public.messages m
                 join `+searchAsOfVersionThen("message", "m", cut)+` on v.body = m.body, q
@@ -295,31 +295,22 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScop
 		searchMeaningRankedPage(searchAsOfKeywordLegs(cut, ranksFirst, kinds), searchFusedSQL, exclude, searchAsOfTexts, searchAsOfShown, seen, arms)
 }
 
-const searchComparedDistance = "(x.embedding <=> $9::vector) + 0"
-
 func searchAsOfWindows(kind, cut, item string, scope meaningProjectScope, windowFilter, visible, kept, check, limit string) string {
-	walk := ""
+	project, filter := "null", ""
 	if scope == meaningOneProject {
-		walk = " and x.project_key = $2"
+		project = "$2"
 	}
 	if windowFilter != "" {
-		walk += " and " + windowFilter
+		filter = `
+           where ` + windowFilter
 	}
-	windows := `
-              select x.id, x.covers, ` + searchComparedDistance + ` as distance
-                from embeddings x
-               where x.kind = '` + kind + `' and x.embedding is not null and x.model = $11 and x.embedded_at <= ` + cut + walk + `
-               order by ` + searchComparedDistance + `
-              offset 0`
 	return `(
       select tested.window_id, tested.covers, tested.item, tested.distance, tested.kept
         from (
           select e.id as window_id, e.covers, ` + item + ` as item, e.distance,
                  case when ` + visible + ` then (select ` + kept + check + `
                    limit 1) end as kept
-            from (` + windows + `
-            ) e
-           where e.distance < 'NaN'
+            from public.search_texts_nearest('` + kind + `', $11, ` + cut + `, ` + project + `, $9::vector) e` + filter + `
           offset 0
         ) tested
        where tested.kept is not null

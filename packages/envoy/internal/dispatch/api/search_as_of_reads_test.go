@@ -61,37 +61,55 @@ func TestASearchAtACutWalksNoVectorIndex(t *testing.T) {
 	t.Parallel()
 	built := newCutReadsCorpus(t, cutReadsCounts, false)
 	at := store.TextVersions{Cut: built.cut.Time()}
-	unsorted := append(slices.Clone(searchMeaningScan), "set local enable_sort = off")
-	walked := func(project string, ranksFirst bool, sql string) []string {
+	identity := (&fakeEmbedder{}).Identity()
+	walked := func(statement explaintest.Statement) []string {
 		t.Helper()
-		bound, err := asof.Bind(sql, built.cut)
-		if err != nil {
-			t.Fatal(err)
-		}
-		parameters := searchParameters{text: searchAtCutQuery, project: project, limit: searchDefaultLimit,
-			who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer}
-		args := searchMeaningArgumentsAtACut(t, built.database, built.cut, parameters, ranksFirst, (&fakeEmbedder{}).Identity())
 		var indexes []string
 		for _, node := range explaintest.Nodes(t, searchPlanAtTheCut(t, built.database, explaintest.Statement{SQL: bound, Args: args}, unsorted, "costs")) {
 			if strings.HasPrefix(node.Index, "embeddings_cosine") {
 				indexes = append(indexes, node.Index)
 			}
 		}
-		slices.Sort(indexes)
-		return slices.Compact(indexes)
+		return indexes
 	}
-	walks := []string{"embeddings_cosine_ask_part", "embeddings_cosine_issue", "embeddings_cosine_message_block"}
 	for _, project := range []string{"", built.project} {
 		for _, ranksFirst := range []bool{true, false} {
 			sql := searchAsOfMeaningQuery(at, ranksFirst, 0)
 			if project != "" {
 				sql = searchAsOfMeaningScopedQuery(at, ranksFirst, 0)
 			}
-			if got := walked(project, ranksFirst, sql); len(got) != 0 {
+			bound, err := asof.Bind(sql, built.cut)
+			if err != nil {
+				t.Fatal(err)
+			}
+			parameters := searchParameters{text: searchAtCutQuery, project: project, limit: searchDefaultLimit,
+				who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer}
+			args := searchMeaningArgumentsAtACut(t, built.database, built.cut, parameters, ranksFirst, identity)
+			if got := walked(explaintest.Statement{SQL: bound, Args: args}); len(got) != 0 {
 				t.Errorf("with no sort a search of the project %q that ranks first %t walks %v, want no vector index: the walk is approximate and can miss a text", project, ranksFirst, got)
 			}
-			if got := walked(project, ranksFirst, strings.ReplaceAll(sql, searchComparedDistance, "x.embedding <=> $9::vector")); !slices.Equal(got, walks) {
-				t.Errorf("the control, a search of the project %q that ranks first %t and orders by the distance alone, walks %v, want %v", project, ranksFirst, got, walks)
+		}
+	}
+
+	var body string
+	if err := built.database.Pool.QueryRow(t.Context(), `select prosrc from pg_proc where oid = 'public.search_texts_nearest(text, text, timestamptz, text, vector)'::regprocedure`).Scan(&body); err != nil {
+		t.Fatalf("read the comparison's own query: %v", err)
+	}
+	_, query, begun := strings.Cut(body, "return query")
+	query, _, ended := strings.Cut(query, ";")
+	if !begun || !ended {
+		t.Fatalf("search_texts_nearest answers no single query:\n%s", body)
+	}
+	query = strings.NewReplacer("p_kind", "$1", "p_model", "$2", "p_by", "$3::timestamptz", "p_project", "$4::text", "p_query", "$5::vector").Replace(query)
+	alone := strings.ReplaceAll(query, "(x.embedding <=> $5::vector) + 0", "x.embedding <=> $5::vector")
+	for kind, index := range map[string]string{"issue": "embeddings_cosine_issue", "ask_part": "embeddings_cosine_ask_part", "message_block": "embeddings_cosine_message_block"} {
+		for _, project := range []*string{nil, &built.project} {
+			args := []any{kind, identity, built.cut.Time(), project, embed.Literal(queryVector())}
+			if got := walked(explaintest.Statement{SQL: query, Args: args}); len(got) != 0 {
+				t.Errorf("with no sort the comparison of the texts of %s walks %v, want no vector index", kind, got)
+			}
+			if got := walked(explaintest.Statement{SQL: alone, Args: args}); !slices.Equal(got, []string{index}) {
+				t.Errorf("the control, the texts of %s ordered by the distance alone, walks %v, want %s", kind, got, index)
 			}
 		}
 	}
@@ -861,7 +879,7 @@ func (sampler cutReadsSampler) armBlocks(t *testing.T, statement explaintest.Sta
 	t.Helper()
 	const warmups, countedRuns = 1, 2
 	database := sampler.database
-	plan, catalogReads := explainSearchSamplesWithPlannerFence(t, database, statement, searchMeaningScan, "analyze, buffers, timing off", "meaning statement", warmups, countedRuns, sampler.inputsHeld)
+	plan, catalogReads := explainSearchSamplesWithPlannerFence(t, database, statement, searchMeaningScan, "analyze, buffers, verbose, timing off", "meaning statement", warmups, countedRuns, sampler.inputsHeld)
 	tree := newSearchPlanTree(t, plan)
 	catalog := newPlanIndexCatalog(database)
 	arms, found := tree.meaningArms(t, catalog)
@@ -870,7 +888,7 @@ func (sampler cutReadsSampler) armBlocks(t *testing.T, statement explaintest.Sta
 	}
 	walkLevel := func(at int) bool {
 		node := tree.nodes[at]
-		return node.Type == "Subquery Scan" && cutReadsWalkLevel.MatchString(node.Alias)
+		return (node.Type == "Subquery Scan" || node.FunctionName == searchTextsNearest) && cutReadsWalkLevel.MatchString(node.Alias)
 	}
 	read := make(map[string]cutReadsArm, len(arms))
 	for kind, nodes := range arms {
