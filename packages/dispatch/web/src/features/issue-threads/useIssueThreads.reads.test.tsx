@@ -1209,7 +1209,10 @@ test("a held row takes the height of the rows drawn at the list's new width once
 test("a scroll draws the held rows on the screen and two screens above it before it returns and leaves the scroller where the reader put it, a scroll that reached the end keeps the end in view, and Home and End go to the top and the end at once", async () => {
   const control = installIntersectionObserver();
   const measure = Element.prototype.getBoundingClientRect;
-  const tall = (element: Element) => (element.hasAttribute("data-inbox-row-held") ? 40 : 73);
+  const tall = (element: Element) => {
+    if (element.hasAttribute("data-issue-threads-read")) return 0;
+    return element.hasAttribute("data-inbox-row-held") ? 40 : 73;
+  };
   const scrollerOf = () => document.querySelector<HTMLElement>("[data-issue-threads-scroller]");
   Element.prototype.getBoundingClientRect = function (this: Element) {
     if (this.hasAttribute("data-issue-threads-scroller")) return new DOMRect(0, 0, 800, 100);
@@ -1385,4 +1388,89 @@ test("away from the top of the list, Jump to latest counts the rows since the is
   await waitFor(() =>
     expect(screen.queryByRole("button", { name: /^Jump to latest/u })).toBeNull()
   );
+});
+
+test("while one read of the list has failed, All draws no read mark and marks nothing read", async () => {
+  const viewport = installIntersectionObserver();
+  const missing = spyOn(api, "listCommentThreads").mockRejectedValue(absent());
+  const putIssueState = answerIssueStates().mockImplementation(async (_key, input) =>
+    issueState(input.last_read_seq ?? 0)
+  );
+  try {
+    const client = seededClient({});
+    client.removeQueries({ queryKey: issueCommentThreadsQuery(ISSUE.key).queryKey });
+    client.setQueryData(
+      issueMessageThreadsQuery(ISSUE.key, { person: "in" }).queryKey,
+      page(AGENT_MESSAGES, false)
+    );
+    client.setQueryData(userStateQuery().queryKey, { [ISSUE.key]: issueState(1) });
+    client.setQueryData(["events", ISSUE.key, "head"], [issueEvent(7, "2026-11-26T12:05:00Z")]);
+    client.setQueryData(["events", ISSUE.key, "unread-boundary", 1], []);
+    client.setQueryData(["events", ISSUE.key, "unread-boundary", 7], []);
+    drawThreads(client);
+    expect(await screen.findByText("Couldn't load some of this issue's threads.")).toBeTruthy();
+    const mark = document.querySelector("[data-issue-threads-read]");
+    if (mark !== null) {
+      await waitFor(() => expect(viewport.observed()).toContain(mark));
+      jest.useFakeTimers();
+      try {
+        await dwellOn(viewport, mark, { height: 1 });
+        await jump(1_000);
+      } finally {
+        realClock();
+      }
+    }
+    expect(mark).toBeNull();
+    expect(putIssueState).not.toHaveBeenCalled();
+  } finally {
+    missing.mockRestore();
+    putIssueState.mockRestore();
+    viewport.restore();
+  }
+});
+
+test("sorted by Type, the read mark stands at the newest thread's row and Jump to latest takes the reader there", async () => {
+  const client = seededClient({
+    comments: [commentThread("newest-comment", 5), commentThread("old-comment", 3)],
+  });
+  const read = askBody as unknown as AskRead;
+  client.setQueryData(
+    issueAskThreadsQuery(ISSUE.key).queryKey,
+    page(
+      [
+        {
+          ...read.ask,
+          approval: undefined,
+          block_artifact: undefined,
+          id: "older-ask",
+          issue_key: ISSUE.key,
+          last_activity_at: "2026-11-26T12:04:00Z",
+          last_reply: null,
+          thread: { ...read, replies: [] },
+        },
+      ],
+      false
+    )
+  );
+  drawThreads(client, "&sort=type");
+  await waitFor(() =>
+    expect(document.querySelectorAll("[data-issue-threads-list] [data-inbox-row]")).toHaveLength(3)
+  );
+  const drawn = [...document.querySelectorAll("[data-issue-threads-list] [data-inbox-row]")];
+  expect(drawn[0]?.getAttribute("data-inbox-row")).toBe("older-ask");
+  const newest = document.querySelector<HTMLElement>('[data-inbox-row="reply:newest-comment"]');
+  await waitFor(() =>
+    expect(document.querySelector("[data-issue-threads-read]")?.nextElementSibling).toBe(newest)
+  );
+
+  const scroller = document.querySelector<HTMLElement>("[data-issue-threads-scroller]");
+  if (scroller === null) throw new Error("the tab has no list scroller");
+  scroller.scrollTo = (() => undefined) as typeof scroller.scrollTo;
+  Object.defineProperty(scroller, "scrollTop", { configurable: true, value: 600 });
+  act(() => {
+    scroller.dispatchEvent(new Event("scroll"));
+  });
+  const jumpTo = await screen.findByRole("button", { name: /^Jump to latest/u });
+  act(() => jumpTo.click());
+  expect(document.activeElement).toBe(newest);
 });

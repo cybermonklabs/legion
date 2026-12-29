@@ -2,6 +2,7 @@ import { Button } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import {
   createContext,
+  Fragment,
   memo,
   type ReactNode,
   use,
@@ -92,8 +93,6 @@ const LIST_SCROLLER = "[data-issue-threads-scroller]";
 
 const LIST = "[data-issue-threads-list]";
 
-const SCROLLER = "[data-issue-threads-scroller]";
-
 const AWAY_PX = 48;
 
 function useAwayFromTop(box: HTMLElement | null): boolean {
@@ -101,7 +100,7 @@ function useAwayFromTop(box: HTMLElement | null): boolean {
   useEffect(() => {
     if (box === null) return;
     const scrolled = (event: Event) => {
-      if (!(event.target instanceof HTMLElement) || !event.target.matches(SCROLLER)) return;
+      if (!(event.target instanceof HTMLElement) || !event.target.matches(LIST_SCROLLER)) return;
       setAway(event.target.scrollTop > AWAY_PX);
     };
     box.addEventListener("scroll", scrolled, { capture: true, passive: true });
@@ -558,11 +557,13 @@ export default function ThreadsTab({
     },
     undefined
   )?.id;
+  const newestShown = shown.some((row) => threadsRowId(row) === newestId);
   const readsNewest =
     view.section === "all" &&
     !list.pending &&
-    shown[0] !== undefined &&
-    threadsRowId(shown[0]) === newestId;
+    !list.partFailed &&
+    !list.detailFailed &&
+    newestShown;
   const markRead = useIssueReadMark(issueKey, readsNewest);
   const unreadFrom = useUnreadFrom(issueKey);
   const fresh =
@@ -648,22 +649,31 @@ export default function ThreadsTab({
           const rowRecord = recordOf(id);
           const selected = rowRecord !== undefined && rowRecord === record;
           return (
-            <ThreadsListRow
-              age={row.kind === "handoff" ? undefined : compactInboxRowAge(atOf(row), clock)}
-              always={index === 0 || selected || id === inFocus}
-              cards={cards}
-              first={index < FIRST_CARDS}
-              heights={heights}
-              issueKey={issueKey}
-              key={id}
-              list={listElement}
-              onSelect={select}
-              phone={!columns}
-              row={row}
-              section={row.kind === "ask" ? (sectionOf(row, clock) ?? "human") : "human"}
-              selected={selected}
-              viewer={viewer ?? ""}
-            />
+            <Fragment key={id}>
+              {readsNewest && id === newestId ? (
+                <li
+                  aria-hidden="true"
+                  className="-mb-3 h-0"
+                  data-issue-threads-read=""
+                  ref={markRead}
+                />
+              ) : null}
+              <ThreadsListRow
+                age={row.kind === "handoff" ? undefined : compactInboxRowAge(atOf(row), clock)}
+                always={index === 0 || selected || id === inFocus}
+                cards={cards}
+                first={index < FIRST_CARDS}
+                heights={heights}
+                issueKey={issueKey}
+                list={listElement}
+                onSelect={select}
+                phone={!columns}
+                row={row}
+                section={row.kind === "ask" ? (sectionOf(row, clock) ?? "human") : "human"}
+                selected={selected}
+                viewer={viewer ?? ""}
+              />
+            </Fragment>
           );
         })}
       </HeldHeightOf>
@@ -672,9 +682,6 @@ export default function ThreadsTab({
   );
   const listRows = (
     <div data-issue-threads-list="" tabIndex={-1}>
-      {readsNewest ? (
-        <div aria-hidden="true" className="-mb-px h-px" data-issue-threads-read="" ref={markRead} />
-      ) : null}
       {shown.length === 0 ? (
         <div className="flex flex-col gap-3">
           <p className={`text-sm ${textMutedOnCanvas}`} data-issue-threads-empty="">
@@ -724,10 +731,16 @@ export default function ThreadsTab({
             <Button
               data-issue-threads-jump=""
               onClick={() => {
-                box?.querySelector<HTMLElement>(SCROLLER)?.scrollTo({ top: 0 });
-                box
-                  ?.querySelector<HTMLElement>(`${LIST} [data-inbox-row]`)
-                  ?.focus({ preventScroll: true });
+                const drawn = [
+                  ...(box?.querySelectorAll<HTMLElement>(`${LIST} [data-inbox-row]`) ?? []),
+                ];
+                const newest = drawn.find((row) => row.dataset.inboxRow === newestId);
+                if (newest === undefined || newest === drawn[0]) {
+                  box?.querySelector<HTMLElement>(LIST_SCROLLER)?.scrollTo({ top: 0 });
+                  drawn[0]?.focus({ preventScroll: true });
+                  return;
+                }
+                newest.focus();
               }}
               variant="primary"
             >
