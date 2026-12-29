@@ -16,6 +16,10 @@ func TestStoreContract(t *testing.T) {
 		TestBucket(t, open)
 		TestDeletes(t, open)
 	})
+	t.Run("the links say which store they are", func(t *testing.T) {
+		w := world()
+		TestIdentity(t, func(*testing.T) roleservice.LinkStore { return w.Stores().Links }, func(*testing.T) { w.Links.Lose() })
+	})
 	t.Run("groups", func(t *testing.T) {
 		TestGroups(t, func(*testing.T) (roleservice.GroupRecords, func(roleservice.Groups)) {
 			w := world()

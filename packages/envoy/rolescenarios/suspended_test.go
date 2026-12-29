@@ -59,6 +59,33 @@ func (r *rig) resumes(agents ...*agent) {
 	}
 }
 
+// answersAreGone is what an owner waits for before it suspends an agent again: another mark gets no answer beside one
+// that stands.
+func (r *rig) answersAreGone(when string, agents ...*agent) {
+	r.t.Helper()
+	for _, a := range agents {
+		if answer, stored := a.told(); answer != nil || stored != nil {
+			r.t.Errorf("%s: an answer to the mark of %s stands: %s", when, a.by.identity, stored.Data)
+		}
+	}
+}
+
+// endsMark writes the end of a mark that is not there any more, as an owner does that finds its answer.
+func (r *rig) endsMark(a *agent, mark string) {
+	r.t.Helper()
+	key, err := native.MarkKey(owner, a.by.identity)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	value, err := native.EncodeMark(native.Mark{
+		State: native.MarkStateEnded, ID: mark, At: r.clock.Now().UTC().Truncate(time.Second), Host: "host", Title: "agent", Reason: native.MarkEndResumed,
+	})
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	rolestoretest.Put(r.t, r.admin, native.MarksBucket, key, value)
+}
+
 func (r *rig) spoilsMark(a *agent) {
 	r.t.Helper()
 	key, err := native.MarkKey(owner, a.by.identity)
@@ -733,6 +760,9 @@ func TestASuspendedHolderIsWoken(t *testing.T) {
 			fresh.ownerHears(doubt.what, mailWaits)
 			r.serve(groupOf(service), groupOf(service))
 			r.clock.Pass(11 * time.Second)
+			r.resumes(told, fresh)
+			r.awaitWholePass()
+			r.answersAreGone("after "+doubt.what, told, fresh)
 		}
 	})
 }
@@ -781,7 +811,11 @@ func TestASuspendedHolderIsWokenWithinTwoSeconds(t *testing.T) {
 			took = append(took, stored.Time.Sub(message.Time))
 			mu.Unlock()
 			a.handles()
+			r.resumes(a)
 		})
+		if err := r.replicas[round%2].engine.Pass(testwait.Context(t)); err != nil {
+			t.Fatal(err)
+		}
 		if t.Failed() {
 			return
 		}

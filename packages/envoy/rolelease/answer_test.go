@@ -58,6 +58,10 @@ func TestWhatTheOwnerOfAMarkHears(t *testing.T) {
 	restored := func(age time.Duration) func(*rolelease.AnswerInput) {
 		return func(in *rolelease.AnswerInput) { in.RestoredAt = ago(age) }
 	}
+	undecodable := func(names *native.Answer) func(*rolelease.AnswerInput) {
+		return func(in *rolelease.AnswerInput) { in.Given, in.Undecodable = names, true }
+	}
+	named := &native.Answer{ID: firstMark}
 	for _, row := range []struct {
 		what   string
 		change []func(*rolelease.AnswerInput)
@@ -114,6 +118,22 @@ func TestWhatTheOwnerOfAMarkHears(t *testing.T) {
 		{"mail waits, and the owner is said to be gone", []func(*rolelease.AnswerInput){ownerGone, mail}, rolelease.Write, firstMark, ago(minute)},
 		{"nothing waited, and the owner is said to be gone", []func(*rolelease.AnswerInput){given(none), ownerGone}, rolelease.Keep, "", time.Time{}},
 		{"nothing waited, the owner is said to be gone, and mail comes", []func(*rolelease.AnswerInput){given(none), ownerGone, mail}, rolelease.Write, firstMark, ago(minute)},
+		{"nobody can decode the answer to the mark", []func(*rolelease.AnswerInput){undecodable(named)}, rolelease.Keep, "", time.Time{}},
+		{"nobody can decode the answer to the mark, and mail waits", []func(*rolelease.AnswerInput){undecodable(named), mail}, rolelease.Write, firstMark, ago(minute)},
+		{"nobody can decode the answer to the mark, and a role names another owner", []func(*rolelease.AnswerInput){undecodable(named), has(empty, foreign)}, rolelease.Write, firstMark, now},
+		{"nobody can decode the answer to the mark, and the mail was restored", []func(*rolelease.AnswerInput){undecodable(named), restored(minute)}, rolelease.Write, firstMark, ago(minute)},
+		{"a call finds a role that it cannot look into beside an answer that nobody can decode", []func(*rolelease.AnswerInput){undecodable(named), has(empty, unsure), fresh}, rolelease.Write, firstMark, now},
+		{"nobody can decode an answer, nor read the mark, and mail waits", []func(*rolelease.AnswerInput){undecodable(named), unknown, mail}, rolelease.Write, firstMark, ago(minute)},
+		{"nobody can decode an answer whose mark ended", []func(*rolelease.AnswerInput){undecodable(named), ended}, rolelease.Delete, "", time.Time{}},
+		{"nobody can decode an answer, and another mark ended", []func(*rolelease.AnswerInput){undecodable(named), other(rolelease.No)}, rolelease.Keep, "", time.Time{}},
+		{"nobody can decode an answer, and another mark stands", []func(*rolelease.AnswerInput){undecodable(named), other(rolelease.Yes)}, rolelease.Keep, "", time.Time{}},
+		{"nobody can decode an answer whose mark is missing", []func(*rolelease.AnswerInput){undecodable(named), missing}, rolelease.Keep, "", time.Time{}},
+		{"nobody can decode an answer whose mark is missing, and a group left", []func(*rolelease.AnswerInput){undecodable(named), missing, notServed}, rolelease.Write, firstMark, now},
+		{"an answer names no mark, and one stands", []func(*rolelease.AnswerInput){undecodable(nil)}, rolelease.Write, firstMark, now},
+		{"an answer names no mark, and one ended", []func(*rolelease.AnswerInput){undecodable(nil), ended}, rolelease.Delete, "", time.Time{}},
+		{"an answer names no mark, and none is there", []func(*rolelease.AnswerInput){undecodable(nil), missing}, rolelease.Delete, "", time.Time{}},
+		{"an answer names no mark, and nobody can read the mark", []func(*rolelease.AnswerInput){undecodable(nil), unknown, mail, fresh}, rolelease.Keep, "", time.Time{}},
+		{"an answer names no mark, and the mark is spoiled", []func(*rolelease.AnswerInput){undecodable(nil), spoiled}, rolelease.Keep, "", time.Time{}},
 		{"the mark ended", []func(*rolelease.AnswerInput){given(waits), ended}, rolelease.Delete, "", time.Time{}},
 		{"the mark ended without an answer, and mail waits", []func(*rolelease.AnswerInput){ended, mail}, rolelease.Keep, "", time.Time{}},
 		{"nobody can read the mark", []func(*rolelease.AnswerInput){unknown}, rolelease.Keep, "", time.Time{}},
@@ -131,6 +151,8 @@ func TestWhatTheOwnerOfAMarkHears(t *testing.T) {
 		{"a call finds a role without a key and an unknown mark beside the answer to no mark", []func(*rolelease.AnswerInput){given(noMark), unknown, keyless, fresh}, rolelease.Write, rolelease.NoMark, ago(2 * minute)},
 		{"a call finds a role without a key and an unknown mark, and nothing waited", []func(*rolelease.AnswerInput){given(none), unknown, keyless, fresh}, rolelease.Write, firstMark, time.Time{}},
 		{"a call finds a role without a key", []func(*rolelease.AnswerInput){given(none), keyless, fresh}, rolelease.Write, firstMark, time.Time{}},
+		{"a call finds a role that it cannot look into, and nothing waited", []func(*rolelease.AnswerInput){given(none), has(empty, unsure), fresh}, rolelease.Write, firstMark, time.Time{}},
+		{"a call finds a role that it cannot look into beside the answer to no mark", []func(*rolelease.AnswerInput){given(noMark), has(empty, unsure), fresh}, rolelease.Write, rolelease.NoMark, ago(2 * minute)},
 		{"a call finds an unknown mark, and no doubt", []func(*rolelease.AnswerInput){given(none), unknown, fresh}, rolelease.Keep, "", time.Time{}},
 		{"a call finds mail, as the owner has heard", []func(*rolelease.AnswerInput){given(waits), mail, fresh}, rolelease.Keep, "", time.Time{}},
 		{"the mark is spoiled", []func(*rolelease.AnswerInput){spoiled}, rolelease.Keep, "", time.Time{}},

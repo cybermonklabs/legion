@@ -496,6 +496,8 @@ func TestTheWholeHubComesBack(t *testing.T) {
 	early.ownerHears("before the backup", nothingWaits)
 	r.resumes(early)
 	r.send(sender, early.role, "before the backup", "before the backup")
+	r.pass()
+	r.answersAreGone("before the next mark", early)
 	r.suspends(early)
 	r.pass()
 	early.ownerHears("mail before the backup", mailWaits)
@@ -561,10 +563,13 @@ func TestTheWholeHubComesBack(t *testing.T) {
 		t.Errorf("the former holder claims and hears %+v", got)
 	}
 
+	lost := early.mark
 	r.suspends(early)
 	r.marks.Complete(owner)
 	steals("its owner wrote its marks again")
 	r.awaitWholePass()
+	early.ownerHears("the answer to the lost mark stands", noAnswer)
+	early.mark = lost
 	early.ownerHears("the mail of the backup waits", mailWaits)
 	r.clock.Pass(2 * time.Hour)
 	thief.beat()
@@ -572,6 +577,7 @@ func TestTheWholeHubComesBack(t *testing.T) {
 	steals("two hours later")
 
 	r.resumes(early)
+	r.endsMark(early, lost)
 	steals("just after its mark")
 	if got := early.claim(soft); got.Result != native.RoleClaimResultHeld || got.HolderEpoch <= earlyBefore {
 		t.Errorf("the suspended agent claims again and hears %+v, its epoch was %d", got, earlyBefore)
@@ -582,6 +588,8 @@ func TestTheWholeHubComesBack(t *testing.T) {
 	}
 	worker.beat()
 	holder.beat()
+	r.pass()
+	r.answersAreGone("after the end of the lost mark", early)
 	for _, a := range []*agent{early, worker, holder} {
 		a.reads()
 		if a.gapAt == 0 {

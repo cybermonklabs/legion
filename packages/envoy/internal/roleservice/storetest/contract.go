@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/roleservice"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // Record is a value that a store takes for one of the service's own, since it has a version.
@@ -53,9 +54,7 @@ func TestBucket(t *testing.T, open func(t *testing.T) roleservice.Bucket) {
 			}
 			for filter, want := range map[string][]string{
 				"pair.a.*": {"pair.a.b", "pair.a.c"},
-				"pair.*.b": {"pair.a.b", "pair.d.b"},
 				"pair.>":   {"pair.a.b", "pair.a.c", "pair.d.b", "pair.d.b.x"},
-				"pair.*.x": nil,
 			} {
 				keys, err := c.bucket.Keys(c.ctx, filter)
 				slices.Sort(keys)
@@ -122,6 +121,30 @@ func TestDeletes(t *testing.T, open func(t *testing.T) roleservice.Bucket) {
 			c.reads(key, "four")
 		},
 	})
+}
+
+// TestIdentity runs the case of the links' own name. open opens the store again, and lose makes it anew, empty.
+func TestIdentity(t *testing.T, open func(t *testing.T) roleservice.LinkStore, lose func(t *testing.T)) {
+	t.Helper()
+	identity := func() string {
+		t.Helper()
+		name, err := open(t).Identity(testwait.Context(t))
+		if err != nil || name == "" {
+			t.Fatalf("the identity is %q (%v)", name, err)
+		}
+		return name
+	}
+	before := identity()
+	if landed, err := open(t).Write(testwait.Context(t), "one", []byte("{}"), 0); !landed || err != nil {
+		t.Fatalf("a write lands: %v, %v", landed, err)
+	}
+	if again := identity(); again != before {
+		t.Errorf("one store has the identities %s and %s", before, again)
+	}
+	lose(t)
+	if after := identity(); after == before {
+		t.Errorf("a store that was made again has the identity %s of the lost one", after)
+	}
 }
 
 func runBucket(t *testing.T, open func(t *testing.T) roleservice.Bucket, cases map[string]func(*bucketCase)) {

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -25,6 +26,16 @@ const Links = linkPrefix + ">"
 
 // Key is where the link stands.
 func (l Link) Key() string { return linkPrefix + l.Session + "." + l.Replaced }
+
+// ParseLinkKey reads the two sessions from the key of a link, and answers false for every other text.
+func ParseLinkKey(key string) (session, replaced string, ok bool) {
+	names, isLink := strings.CutPrefix(key, linkPrefix)
+	session, replaced, _ = strings.Cut(names, ".")
+	if !isLink || !native.ValidNativeSessionID(session) || !native.ValidNativeSessionID(replaced) {
+		return "", "", false
+	}
+	return session, replaced, true
+}
 
 // LinksOf is the filter of the links to the sessions that this one replaced.
 func LinksOf(session string) string { return linkPrefix + session + ".*" }

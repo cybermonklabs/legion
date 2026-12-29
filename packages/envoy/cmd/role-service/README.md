@@ -292,7 +292,7 @@ While nobody can read it and its owner has the answer `none`, a claim of one mor
 A role that the agent has handed back is free again once the mark has ended and 5 minutes have passed since the hand-back.
 In the answer of `successors` a session whose mark stands is `unresponsive` once it is silent, and never `gone`.
 The whole answer is `unavailable` while nobody can read such a mark, and after a loss of the marks until the owner of the silent session has completed its marks again.
-Nobody knows then whose marks are missing, so the service goes by its own answers: a session with no answer below counts as never suspended, and one with an answer as suspended until its mark ends.
+Nobody knows then whose marks are missing, so the service goes by its own answers: a session with no answer below counts as never suspended, and for one with an answer the chain hears `unavailable` until its mark ends.
 That holds only if a pass has given each mark its answer since the bucket `envoy_role_succession` was made, and since the last `restored_at`; the pass notes it in the key `answered` of that bucket.
 Until then every chain with a silent session hears `unavailable` as long as one owner in `ENVOY_MARK_OWNERS` has not completed its marks.
 
@@ -307,7 +307,8 @@ The service answers each mark that stands under `roles.<owner>.<session>` in the
 An owner hears of no mail that waits at a role under another owner: such a role only keeps it from the answer `none`, or ends it.
 `waits` stays until the mark ends, also once the message has ended.
 
-An answer goes with the end of the mark whose id it names, and with nothing else.
+An answer goes with the end of the mark whose id it names.
+Only an operator's word and the clean-up, both below, take it away without that.
 Where that mark is missing, or the key holds another mark or the end of another one, the answer stays and its agent counts as asleep.
 What turns `none` into `waits` in the table does so here too, under the id of the answer.
 Where the mark is missing, any `restored_at` counts as later than it, so such an agent can be started once for nothing.
@@ -319,6 +320,16 @@ An owner that is back writes `complete.<owner>` without it.
 Without that word the hourly clean-up deletes such an answer once no role, no key of a suspended role and no link names its session.
 `envoy_role_service_answers_without_mark` counts them.
 An answer whose id is 32 zeros answers no mark, and an owner ignores it.
+
+A value under `roles.<owner>.<session>` that this release cannot decode is judged by its `id`:
+
+- With the id of a mark it is an answer like the others: a later release can have written it.
+  Only the end of that mark takes it away, and what turns `none` into `waits` turns it too.
+  Until then `envoy_role_service_unreadable_records_total` counts it.
+
+- Without one the last good value of the key comes back.
+  Where none of the three kept values is good, the key is deleted once its mark has ended or is missing, and holds `waits` under the id of a mark that stands.
+  `envoy_role_service_foreign_messages_total` counts both.
 
 The bucket keeps older values of a key: the newest one counts.
 
@@ -340,7 +351,7 @@ Before the first owner sets a mark on a stack:
    From then on a session of this owner without a mark counts as possibly suspended whenever its marks are not complete, for example after a loss of the bucket.
 
 Take an owner out of `ENVOY_MARK_OWNERS` only once it sets no marks any more and no answer to one of its marks is left: neither `roles.<owner>.<session>` here nor fan-out's `mail.<owner>.<session>`.
-An answer can outlive its mark, and only the owner takes such an answer away, or an operator's word that the owner is gone.
+An answer can outlive its mark: the owner's end of that mark takes it away, an operator's word that the owner is gone, or the hourly clean-up.
 
 Go back to a release that does not read the marks only once this holds for every owner, and 65 minutes after the last mark has ended.
 By then this service has deleted the last key of a suspended role.
@@ -406,13 +417,13 @@ The engine has these series, and each replica reports its own:
 | `envoy_role_service_pass_completed_timestamp_seconds` | When the last whole minute pass ended. It stands still while a pass fails, and the log says why. Watch it for each replica: one that is ready (`envoy_role_service_ready` is 1) and whose last whole pass is older than 5 minutes still takes calls, and the others hide it. |
 | `envoy_role_service_oldest_unread_seconds` | The age of the oldest unread role message. |
 | `envoy_role_service_live_oldest_unread_seconds` | The age of the oldest one that a holder that runs may see. Above an hour, that agent's library is stuck, or the session does not know that it holds the role. |
-| `envoy_role_service_suspended_oldest_unread_seconds` | The age of the oldest one that a suspended holder may see, or one whose answer stands without its mark. A message counts also while Dispatch does not say whether its project is private. The owner of the agent reads `waits` and starts the agent, so above a few minutes, look at the owner. Above an hour the alert `envoy_suspended_role_mail_waits` fires (`alerts/README.md`). |
+| `envoy_role_service_suspended_oldest_unread_seconds` | The age of the oldest one that a suspended holder may see, or one whose answer stands without its mark or cannot be read. A message counts also while Dispatch does not say whether its project is private. The owner of the agent reads `waits` and starts the agent, so above a few minutes, look at the owner. Above an hour the alert `envoy_suspended_role_mail_waits` fires (`alerts/README.md`). |
 | `envoy_role_service_answers_without_mark` | Answers whose mark is missing and is not known to have ended ("A suspended agent"). Each agent counts as asleep until its owner writes the end of that mark. It keeps its last value while a pass cannot read them all. |
 | `envoy_role_service_marks_read` | 1 while the last pass could read every suspend mark, else 0. The log names each mark that cannot be read. |
 | `envoy_role_service_roles_held_back` | How many held roles no soft claim can take, since the marks of the holder's `owner` are not complete. A role whose lease is lost counts by the key that keeps it for its suspended holder. Above 0 for 10 minutes: let that owner complete its marks, or do it for an owner that is gone (`envoy-infra fanout marks complete`). |
 | `envoy_role_service_unreadable_copies` | Role messages that cannot be read. Each keeps its place until an operator deletes it, and the log names its role. |
-| `envoy_role_service_unreadable_records_total` | Reads of a lease, a link, a suspended role's key, an outcome or a group's record that the store cannot return, that has no good value left, or that this release cannot decode, and reads of [an older lease](#an-older-lease) or [an older record of a group](#an-older-record-of-a-group). Every act on that role hears `unavailable` until an operator deletes the key, which the log names. An older lease can also come right by itself. |
-| `envoy_role_service_foreign_messages_total` | Messages that this service did not store: replaced by the last good value of a record, or deleted from a mailbox. Look in NATS for the client that has answers of the server sent to these subjects. |
+| `envoy_role_service_unreadable_records_total` | Reads of a lease, a link, a suspended role's key, an answer to a suspend mark, an outcome or a group's record that the store cannot return, that has no good value left, or that this release cannot decode, and reads of [an older lease](#an-older-lease) or [an older record of a group](#an-older-record-of-a-group). Every act on that role hears `unavailable` until an operator deletes the key, which the log names. An older lease can also come right by itself. |
+| `envoy_role_service_foreign_messages_total` | Messages that this service did not store: replaced by the last good value of a record or by `waits`, or deleted. Look in NATS for the client that has answers of the server sent to these subjects. |
 | `envoy_role_service_unplaced_messages_total` | Messages that were stored though their projects cannot be read, so that nobody gets them. The alert `envoy_role_message_unplaced` fires at once (`alerts/README.md`). |
 | `envoy_role_service_copies_passed_over_total` | How often a page left such a message out. |
 | `envoy_role_service_messages_ended_total` | Messages that ended, by `how`: `receipt`, `refusal` or `age`. |

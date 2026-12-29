@@ -130,7 +130,7 @@ func TestASeedGivesTheSameOrderAgain(t *testing.T) {
 }
 
 var rareOrders = map[string]uint64{
-	"a pass that reads the leases before the marks":        42737,
+	"a pass that reads the leases before the marks":        62954,
 	"a send that judges by the mark from before its store": 7792,
 	"an answer without its revision":                       28191,
 }

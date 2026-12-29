@@ -207,7 +207,7 @@ func (e *Engine) stateOf(ctx context.Context, session string, processes []string
 		}
 		mark, err := e.markOn(ctx, all, answers, session)
 		if err != nil {
-			return "", fmt.Errorf("say whose the missing marks of session %s are: %w", session, err)
+			return "", fmt.Errorf("say whether session %s can be asleep: %w", session, err)
 		}
 		state = rolelease.Shown(last, mark, now)
 	}
