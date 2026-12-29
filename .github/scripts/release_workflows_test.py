@@ -1443,11 +1443,6 @@ tar -cf "${{prefix}}bin/bazel/images/worker-notice-sources.tar" notice
     machine.chmod(0o755)
 
     class RepositoryShape(yaml.SafeDumper):
-        """Rows at `  - ` and fields at four spaces, as .github/ci-tools.yaml writes them, and every
-        string in double quotes, which Bazel's line reader (bazel/ci_tools.bzl) strips as YAML does.
-        PyYAML's own shape puts rows at column 0 and writes '' and a string of digits in single
-        quotes, which that reader keeps."""
-
         def increase_indent(self, flow=False, indentless=False):
             return super().increase_indent(flow, False)
 

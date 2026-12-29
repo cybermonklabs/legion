@@ -524,17 +524,16 @@ tool_harness_test(
     data = [
         ".github/ci-tools.yaml",
         ".github/scripts/ci-tools.sh",
-        "@jj_archive_linux_amd64//:archive",
-        "@jj_archive_linux_arm64//:archive",
+        "@jj_pin//:archives",
+        "@jj_pin//:decision.json",
         "@jj_pin_base//:base",
     ] + glob(
         [".github/ci-tools-attestations/**"],
         allow_empty = True,
     ),
     env = {
-        "JJ_PIN_ARCHIVE_JJ": "$(rlocationpath @jj_archive_linux_amd64//:archive)",
-        "JJ_PIN_ARCHIVE_JJ_AARCH64": "$(rlocationpath @jj_archive_linux_arm64//:archive)",
         "JJ_PIN_BASE_STATE": "$(rlocationpath @jj_pin_base//:base)",
+        "JJ_PIN_DECISION": "$(rlocationpath @jj_pin//:decision.json)",
     },
     tags = ["block-network"],
     tools = [

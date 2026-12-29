@@ -246,18 +246,12 @@ ci_tools_archive(
     row = "jj-aarch64",
 )
 
-ci_tools_primary_archive = use_repo_rule("//bazel:ci_tools.bzl", "ci_tools_primary_archive")
+jj_pin = use_repo_rule("//bazel:jj_pin.bzl", "jj_pin")
 
-ci_tools_primary_archive(
-    name = "jj_archive_linux_amd64",
+jj_pin(
+    name = "jj_pin",
+    base = "@jj_pin_base//:state",
     ci_tools = "//:.github/ci-tools.yaml",
-    row = "jj",
-)
-
-ci_tools_primary_archive(
-    name = "jj_archive_linux_arm64",
-    ci_tools = "//:.github/ci-tools.yaml",
-    row = "jj-aarch64",
 )
 
 ci_tools_archive(

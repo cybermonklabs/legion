@@ -243,10 +243,11 @@ tools:
   # jj, the fork the worker image ships, pinned by `ARG JJ_TOOL`. The version is the part of it in
   # packages/daemon/docker/worker.Dockerfile after the `@`, and the release tag carries a leading
   # `v` that tool spec does not.
-  # bazel/ci_tools.bzl fetches `primary`, as the worker image's tools stage fetches the same
-  # archive: ci_tools_archive keeps its `primary_member` for the tests that run jj, and
-  # ci_tools_primary_archive keeps it whole for //:jj_pin_attestation, which verifies a moved pin's
-  # archives against their committed attestations, held to `signer_workflow` and `source_ref`.
+  # bazel/ci_tools.bzl's ci_tools_archive fetches `primary`, as the worker image's tools stage
+  # fetches the same archive, and keeps its `primary_member` for the tests that run jj.
+  # bazel/jj_pin.bzl compares this row and the next, whole, with the change base's; where one
+  # moved, it keeps that row's `primary` whole for //:jj_pin_attestation, which verifies it against
+  # its committed attestation, held to `signer_workflow` and `source_ref`.
   # The image holds it to its own `ARG JJ_SHA256`, which is this row's `primary_digest`: the digest
   # of the tarball the primary serves, which bazel/ci_tools.bzl and .github/scripts/ci-tools.sh
   # each check before they take `primary_member` out.

@@ -264,8 +264,8 @@ ci_tools__manifest() {
   printf '%s\n' "$here/../ci-tools.yaml"
 }
 
-# ci_tools_line_reader: every reader below runs it first, and jj-pin-attestation.sh runs it alone,
-# under python3 -I, so that no PyYAML is imported where it decides what moved.
+# ci_tools_line_reader: every reader below runs it first, so that each holds PyYAML's reading of the
+# manifest to Bazel's.
 IFS= read -r -d '' ci_tools_line_reader <<'PY' || true
 import re
 

@@ -2,7 +2,7 @@
 set -euo pipefail
 shopt -s inherit_errexit
 
-unset GH_TOKEN GITHUB_TOKEN JJ_PIN_BASE_STATE JJ_PIN_ARCHIVE_JJ JJ_PIN_ARCHIVE_JJ_AARCH64
+unset GH_TOKEN GITHUB_TOKEN JJ_PIN_BASE_STATE JJ_PIN_DECISION
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 fixtures="$script_dir/testdata/jj-pin-attestation"
@@ -294,15 +294,69 @@ bundle() {
     > "$1/.github/ci-tools-attestations/sha256-$2.jsonl"
 }
 
+line_reader=$(bash -c '. "$1" && printf "%s" "$ci_tools_line_reader"' _ "$script_dir/ci-tools.sh")
+IFS= read -r -d '' stand_in <<'PY' || true
+import json
+import os
+import shutil
+import sys
+
+exec(os.environ["CI_TOOLS_LINE_READER"])
+
+head_path, base, out, case, row_edit = sys.argv[1:]
+
+
+def read(path):
+    with open(path, encoding="utf-8") as handle:
+        return handle.read()
+
+
+def rows(text):
+    found = {}
+    for _, fields in bazel_rows(text):
+        found.setdefault(fields.get("name"), fields)
+    return found
+
+
+os.makedirs(out)
+state = read(f"{base}/state").strip() if os.path.exists(f"{base}/state") else "missing"
+decision = {"state": state}
+manifest = f"{base}/files/.github/ci-tools.yaml"
+if state == "base" and os.path.exists(manifest):
+    kind = read(f"{base}/base_kind").strip() if os.path.exists(f"{base}/base_kind") else None
+    head_text, base_text = read(head_path), read(manifest)
+    head, base_rows = rows(head_text), rows(base_text)
+    if row_edit:
+        row, field, value = row_edit.split(" ", 2)
+        head[row][field] = value
+    pins = [{"base": base_rows.get(name), "head": head.get(name), "moved": head.get(name) != base_rows.get(name), "row": name}
+            for name in ("jj", "jj-aarch64")]
+    tools = [name for name in ("gh", "gh-aarch64", "jq", "jq-aarch64", "pyyaml") if head.get(name) != base_rows.get(name)]
+    if bazel_registry(head_text) != bazel_registry(base_text):
+        tools.append("registry")
+    fetch = [pin["row"] for pin in pins if pin["moved"] and pin["head"] is not None]
+    if kind not in ("pull-request", "merged-range") or (kind == "pull-request" and tools):
+        fetch = []
+    for pin in pins:
+        if pin["row"] in fetch:
+            pin["archive"] = f"{pin['row']}/{pin['head'].get('primary', '').rpartition('/')[2]}"
+            if read(f"{case}/archives").strip() == "present":
+                os.makedirs(f"{out}/{pin['row']}")
+                shutil.copy(read(f"{case}/archive-{pin['row']}").strip(), f"{out}/{pin['archive']}")
+    decision.update(fetch=fetch, pins=pins, tools=tools)
+with open(f"{out}/decision.json", "w", encoding="latin-1") as handle:
+    handle.write(json.dumps(decision, ensure_ascii=False) + "\n")
+PY
+
 run_case() {
-  local name=$1 bundles=$2 checkout runfiles base arch other repository variable file digest
+  local name=$1 bundles=$2 checkout runfiles base arch other row file digest
   shift 2
   checkout="$work/$name/checkout"
   runfiles="$work/$name/runfiles"
   base="$runfiles/jj_pin_base"
   mkdir -p "$checkout/.github/scripts" "$checkout/.github/ci-tools-attestations" "$base"
   cp "$script_dir/jj-pin-attestation.sh" "$script_dir/ci-tools.sh" "$checkout/.github/scripts/"
-  local -a env=("TEST_SRCDIR=$runfiles")
+  local -a env=("TEST_SRCDIR=$runfiles" JJ_PIN_DECISION=jj_pin/decision.json)
   if [ "${state:-base}" != missing ]; then
     printf '%s\n' "${state:-base}" > "$base/state"
     env+=(JJ_PIN_BASE_STATE=jj_pin_base/state)
@@ -322,18 +376,16 @@ run_case() {
   if [ -n "${head_root:-}" ]; then
     printf '%s\n' "$head_root" > "$checkout/.github/ci-tools-attestations/trusted-root.jsonl"
   fi
+  printf '%s\n' "${archives:-present}" > "$work/$name/archives"
+  printf '%s\n' "${bazel_row_edit:-}" > "$work/$name/bazel-row-edit"
   for arch in x86_64 aarch64; do
     if [ "$arch" = x86_64 ]; then
-      other=aarch64 repository=jj_archive_linux_amd64 variable=JJ_PIN_ARCHIVE_JJ
+      other=aarch64 row=jj
     else
-      other=x86_64 repository=jj_archive_linux_arm64 variable=JJ_PIN_ARCHIVE_JJ_AARCH64
+      other=x86_64 row=jj-aarch64
     fi
     file=$(archive "$6" "$7" "$arch" "$8")
-    if [ "${archives:-present}" = present ]; then
-      mkdir -p "$runfiles/$repository"
-      cp "$file" "$runfiles/$repository/"
-    fi
-    env+=("$variable=$repository/${file##*/}")
+    printf '%s\n' "$file" > "$work/$name/archive-$row"
     read -r digest < "$file.sha256"
     case $bundles in
       none) ;;
@@ -346,10 +398,14 @@ run_case() {
 }
 
 run_script() {
-  local name=$1
+  local name=$1 row_edit
   shift
   local -a env
   mapfile -t env < "$work/$name/env"
+  read -r row_edit < "$work/$name/bazel-row-edit" || true
+  rm -rf "$work/$name/runfiles/jj_pin"
+  CI_TOOLS_LINE_READER=$line_reader python3 -I -c "$stand_in" "$work/$name/checkout/.github/ci-tools.yaml" \
+    "$work/$name/runfiles/jj_pin_base" "$work/$name/runfiles/jj_pin" "$work/$name" "$row_edit"
   : > "$work/gh-calls"
   set +e
   out=$(cd "$work" && env "${env[@]}" "$@" PATH="$work/bin:$PATH" \
@@ -448,15 +504,36 @@ x86=$(archive_of cli/cli 2.98.0 x86_64 released)
 arm=$(archive_of cli/cli 2.98.0 aarch64 released)
 x86_binary=$(binary_of cli/cli 2.98.0 x86_64)
 
-echo "case: an unchanged jj pin reads no archive and no trusted root, and passes"
+echo "case: jj rows identical to the base's read no archive and no trusted root, and pass"
 archives=absent no_root=1 run_case unchanged genuine \
-  sjawhar/jj 0.46.0-sami.20261128-120945 released - - \
+  sjawhar/jj 0.46.0-sami.20261128-120945 released "${jj_from[@]}" \
   sjawhar/jj 0.46.0-sami.20261128-120945 released "${jj_from[@]}"
 check "exits 0" "$(is "$status" 0)"
 check "says the jj pin did not change" "$(contains "$out" "^jj-pin-attestation: the jj pin did not change from the change base's, so no archive and no attestation is read$")"
-check "and names each row's pin as the line reader reads it" \
-  "$(contains "$out" '^  jj-aarch64: version 0.46.0-sami.20261128-120945, digest [0-9a-f]\{64\}, primary_source github-release, primary https://github.com/sjawhar/jj/releases/download/v0.46.0-sami.20261128-120945/jj-v0.46.0-sami.20261128-120945-aarch64-unknown-linux-musl.tar.gz, primary_digest [0-9a-f]\{64\}, primary_member ./jj, second_source ghcr-mirror, mirror_from https://github.com/sjawhar/jj/releases/download/v0.46.0-sami.20261128-120945/jj-v0.46.0-sami.20261128-120945-aarch64-unknown-linux-musl.tar.gz, mirror_member ./jj$')"
+check "and names each row's pin as Bazel's row reader reads it, every field of the row" \
+  "$(contains "$out" '^  jj-aarch64: version 0.46.0-sami.20261128-120945, digest [0-9a-f]\{64\}, digest_of the jj binary itself, the ./jj member of the release tarball, primary_source github-release, primary https://github.com/sjawhar/jj/releases/download/v0.46.0-sami.20261128-120945/jj-v0.46.0-sami.20261128-120945-aarch64-unknown-linux-musl.tar.gz, primary_digest [0-9a-f]\{64\}, primary_digest_of the release tarball, whole, primary_member ./jj, second_source ghcr-mirror, max_time 7, mirror_from https://github.com/sjawhar/jj/releases/download/v0.46.0-sami.20261128-120945/jj-v0.46.0-sami.20261128-120945-aarch64-unknown-linux-musl.tar.gz, mirror_member ./jj, signer_workflow .github/workflows/sami-build.yml, source_ref refs/heads/sami$')"
 check "and asks gh nothing" "$(is "$gh_calls" "")"
+
+moved_verified() {
+  check "$1: exits 0" "$(is "$status" 0)"
+  check "and asks gh to verify each archive, held to the row's identity $2 and ref $3" \
+    "$(is "$(grep -c -- "--cert-identity $2 --source-ref $3 --deny-self-hosted-runners | " <<<"$gh_calls")" 2)"
+  check "and does not say the pin did not change" "$(is "$(contains "$out" 'did not change')" false)"
+}
+
+echo "case: a change to only the signer workflow of the jj rows is a moved pin, and is verified"
+run_case signer-only genuine cli/cli 2.98.0 released .github/workflows/release.yml refs/heads/trunk \
+  cli/cli 2.98.0 released "${cli_from[@]}"
+moved_verified "only signer_workflow moved" "$cli_identity" refs/heads/trunk
+
+echo "case: a change to only the source ref of the jj rows is a moved pin, and is verified"
+run_case ref-only genuine cli/cli 2.98.0 released .github/workflows/deployment.yml refs/heads/release \
+  cli/cli 2.98.0 released "${cli_from[@]}"
+moved_verified "only source_ref moved" "$cli_identity" refs/heads/trunk
+
+echo "case: jj rows that gain the signer workflow and source ref the base's lack are a moved pin, and are verified"
+run_case gains-signer genuine cli/cli 2.98.0 released - - cli/cli 2.98.0 released "${cli_from[@]}"
+moved_verified "signer_workflow and source_ref added" "$cli_identity" refs/heads/trunk
 
 echo "case: a run with no change base staged, unset or the no-base fact, refuses before any read"
 state=unset archives=absent run_case unstaged genuine "${old[@]}" cli/cli 2.98.0 released "${cli_from[@]}"
@@ -510,6 +587,18 @@ attestation verify jj-v2.98.0-aarch64-unknown-linux-musl.tar.gz --bundle .github
 check "and says each attestation verifies, made by that workflow on that ref" \
   "$(contains "$out" "^jj-pin-attestation: jj-aarch64: the attestation of jj-v2.98.0-aarch64-unknown-linux-musl.tar.gz (sha256 $arm) in .github/ci-tools-attestations/sha256-$arm.jsonl verifies for cli/cli, made by $cli_identity on refs/heads/trunk$")"
 check "and refuses nothing" "$(is "$(contains "$out" '::error::')" false)"
+
+echo "case: a moved row that Bazel's row reader reads otherwise than ci-tools.sh does is refused by name before gh is asked"
+bazel_row_edit='jj digest_of the binary Bazel reads' run_case bazel-reads-otherwise genuine "${old[@]}" cli/cli 2.98.0 released "${cli_from[@]}"
+check "a field no other check reads: exits 1" "$(is "$status" 1)"
+check "and names both readings of the field" \
+  "$(contains "$out" "^::error::jj-pin-attestation: jj: Bazel's row reader (bazel/ci_tools.bzl), which decided the pin moved and fetches the row, reads its digest_of as 'the binary Bazel reads', and ci-tools.sh reads it as 'the jj binary itself, the ./jj member of the release tarball', so this check would verify another row than the one Bazel fetches$")"
+check "and gh asked nothing" "$(is "$gh_calls" "")"
+bazel_row_edit='jj version "2.98.0"' run_case bazel-reads-version genuine "${old[@]}" cli/cli 2.98.0 released "${cli_from[@]}"
+check "the version: exits 1" "$(is "$status" 1)"
+check "and names both readings of the field" \
+  "$(contains "$out" "^::error::jj-pin-attestation: jj: Bazel's row reader (bazel/ci_tools.bzl), which decided the pin moved and fetches the row, reads its version as '\"2.98.0\"', and ci-tools.sh reads it as '2.98.0', so this check would verify another row than the one Bazel fetches$")"
+check "and gh asked nothing" "$(is "$gh_calls" "")"
 
 echo "case: a row whose prose ends in a character of more than one byte reads alike to both readers, and its moved pin is verified"
 edit='s|^\(    digest_of: .*\)$|\1, voilà|' run_case voila genuine "${old[@]}" cli/cli 2.98.0 released "${cli_from[@]}"
@@ -661,7 +750,7 @@ run_script tool-moves "PYTHONPATH=$work/planted-site:$work/planted-yaml${PYTHONP
   "PLANTED_MARK=$work/planted-yaml/imported" "PLANTED_SITE_MARK=$work/planted-site/started"
 co_move_refused pyyaml
 check "and a PyYAML on PYTHONPATH was never imported" "$(is "$(ls "$work/planted-yaml")" yaml)"
-check "and the decision ran isolated, so no sitecustomize on PYTHONPATH ran at its start" "$(is "$(ls "$work/planted-site")" sitecustomize.py)"
+check "and no Python started before the refusal, so no sitecustomize on PYTHONPATH ran" "$(is "$(ls "$work/planted-site")" sitecustomize.py)"
 printf 'merged-range\n' > "$work/tool-moves/runfiles/jj_pin_base/base_kind"
 run_script tool-moves
 check "on a merged range, with the pyyaml row moved: exits 0" "$(is "$status" 0)"
@@ -780,8 +869,10 @@ unchanged "the old pin on the last lines of repeated keys"
 echo "case: a new pin only on lines indented past four spaces, which the line reader passes over as Bazel's fetch does, reads as the old pin, so nothing moved is read"
 hide_rows field-names notes
 unchanged "the new pin in a block scalar of a row before the old pin's"
+
+echo "case: the key of a folded scalar in the old pin's row is a field of that row, so the pin moved, and YAML reads that field otherwise"
 hide field-names folded
-unchanged "the new pin in a folded scalar of the old pin's row"
+refused "the new pin in a folded scalar of the old pin's row" "jj: line [0-9]* of .* starts a row where $bazel_reads the field 'note' as '>-' and YAML reads the field 'note' as 'version: 2.98.0 .*'"
 
 echo "case: a manifest whose rows Bazel's line reader reads otherwise than YAML fails before any read, so no fetch takes a pin the check does not read"
 hide_rows field-names repeated

@@ -11,9 +11,6 @@ manifest=.github/ci-tools.yaml
 CI_TOOLS_MANIFEST=$manifest
 bundles=.github/ci-tools-attestations
 trusted_root=$bundles/trusted-root.jsonl
-rows=(jj jj-aarch64)
-verifier_rows=(gh gh-aarch64 jq jq-aarch64 pyyaml)
-declare -A archives=([jj]=${JJ_PIN_ARCHIVE_JJ:-} [jj-aarch64]=${JJ_PIN_ARCHIVE_JJ_AARCH64:-})
 
 state=${TEST_SRCDIR:-}/${JJ_PIN_BASE_STATE:-}
 if [ -z "${TEST_SRCDIR:-}" ] || [ -z "${JJ_PIN_BASE_STATE:-}" ] || [ ! -f "$state" ]; then
@@ -56,11 +53,24 @@ first_line() {
   printf '%s\n' "${line//$'\r'/ }"
 }
 
+decision=$TEST_SRCDIR/${JJ_PIN_DECISION:-}
+if [ -z "${JJ_PIN_DECISION:-}" ] || [ ! -f "$decision" ]; then
+  echo "::error::jj-pin-attestation: no decision of @jj_pin at $decision; run bazel test //:jj_pin_attestation" >&2
+  exit 2
+fi
+if [ ! -f "$base_root/files/$manifest" ]; then
+  echo "::error::jj-pin-attestation: this run cannot read $base_root/files/$manifest (the change base holds no $manifest)" >&2
+  exit 1
+fi
+
+bazel_field() {
+  jq -r --arg row "$1" --arg field "$2" '.pins[] | select(.row == $row) | .head[$field] // ""' "$decision"
+}
+
 github_repo() {
-  local row=$1 version field address
-  version=$(ci_tools_field "$row" version) || return 1
+  local row=$1 version=$2 field address
   for field in primary mirror_from; do
-    address=$(ci_tools_field "$row" "$field" 2>/dev/null) || continue
+    address=$(bazel_field "$row" "$field")
     [[ $address =~ ^https://github\.com/([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)/releases/download/([^/]+)/[^/]+$ ]] || continue
     if [ "${BASH_REMATCH[2]}" != "v$version" ]; then
       echo "::error::jj-pin-attestation: $row: the row's $field names the tag ${BASH_REMATCH[2]}, and its version is $version, whose tag is v$version" >&2
@@ -73,68 +83,43 @@ github_repo() {
   return 1
 }
 
-field_of() {
-  ci_tools_field "$1" "$2" 2>/dev/null || true
+same_reading() {
+  local row=$1 field value read_back said
+  while IFS= read -r -d '' field && IFS= read -r -d '' value; do
+    said=''
+    read_back=$(ci_tools_field "$row" "$field" 2>/dev/null) || said='reads no such field'
+    [ -n "$said" ] || [ "$read_back" != "$value" ] || continue
+    echo "::error::jj-pin-attestation: $row: Bazel's row reader (bazel/ci_tools.bzl), which decided the pin moved and fetches the row, reads its $field as '$value', and ci-tools.sh ${said:-reads it as '$read_back'}, so this check would verify another row than the one Bazel fetches" >&2
+    return 1
+  done < <(jq -j --arg row "$row" '.pins[] | select(.row == $row) | .head | to_entries[] | "\(.key)\u0000\(.value)\u0000"' "$decision")
 }
 
-decision=$(CI_TOOLS_LINE_READER="$ci_tools_line_reader" python3 -I - "$manifest" "$base_root/files/$manifest" "${rows[*]}" "${verifier_rows[*]}" <<'PY'
-import os
-import sys
-
-exec(os.environ["CI_TOOLS_LINE_READER"])
-
-head_path, base_path, pin_rows, tool_rows = sys.argv[1:]
-
-
-def manifest(path):
-    try:
-        with open(path, encoding="utf-8") as handle:
-            text = handle.read()
-    except (OSError, ValueError) as error:
-        sys.stderr.write(f"::error::jj-pin-attestation: this run cannot read {path} ({error})\n")
-        raise SystemExit(1)
-    rows = {}
-    for _, fields in bazel_rows(text):
-        rows.setdefault(fields.get("name"), fields)
-    return rows, bazel_registry(text)
-
-
-(head, head_registry), (base, base_registry) = manifest(head_path), manifest(base_path)
-pin_fields = (
-    "version", "digest", "primary_source", "primary", "primary_digest", "primary_member",
-    "second_source", "second_url", "second_member", "second_digest", "mirror_from", "mirror_member",
-)
-for row in pin_rows.split():
-    if row not in head:
-        sys.stderr.write(f"::error::jj-pin-attestation: {head_path} holds no {row} row, which pins the jj the tests and the worker image run\n")
-        raise SystemExit(1)
-    pin = [head[row].get(field, "") for field in pin_fields]
-    held = row in base and [base[row].get(field, "") for field in pin_fields] == pin
-    shown = ", ".join(f"{field} {as_written(head[row][field])}" for field in pin_fields if field in head[row])
-    print("pin", row, "held" if held else "moved", shown, sep="\t")
-for row in tool_rows.split():
-    if head.get(row) != base.get(row):
-        print("tool", row, sep="\t")
-if head_registry != base_registry:
-    print("tool", "registry", sep="\t")
-PY
-)
+read_status=0
+pins=$(jq -r '.pins | if type == "array" and length > 0 then .[] else error("no pins") end
+  | [.row, (if .head == null then "absent" elif .moved then "moved" else "held" end),
+     ([.head // {} | to_entries[] | select(.key != "name") | "\(.key) \(.value | tojson | .[1:-1])"] | join(", "))]
+  | join("\t")' "$decision" 2>/dev/null) || read_status=$?
+if [ "$read_status" -ne 0 ]; then
+  echo "::error::jj-pin-attestation: $decision, the decision of @jj_pin, names no jj row of the head and the base" >&2
+  exit 2
+fi
+tools=$(jq -r '.tools // [] | .[]' "$decision")
 changed=()
 moved=()
-pins=()
-while IFS=$'\t' read -r what row how pin; do
-  case $what in
-    pin)
-      pins+=("$row: $pin")
-      [ "$how" = held ] || changed+=("$row")
-      ;;
-    tool) moved+=("$row") ;;
-  esac
-done <<<"$decision"
+shown=()
+while IFS=$'\t' read -r row how pin; do
+  if [ "$how" = absent ]; then
+    echo "::error::jj-pin-attestation: $manifest holds no $row row, which pins the jj the tests and the worker image run" >&2
+    exit 1
+  fi
+  shown+=("$row: $pin")
+  [ "$how" = held ] || changed+=("$row")
+done <<<"$pins"
+[ -z "$tools" ] || mapfile -t moved <<<"$tools"
 
 if [ "${#changed[@]}" -eq 0 ]; then
   echo "jj-pin-attestation: the jj pin did not change from the change base's, so no archive and no attestation is read"
-  printf '  %s\n' "${pins[@]}"
+  printf '  %s\n' "${shown[@]}"
   exit 0
 fi
 if [ "${#moved[@]}" -gt 0 ]; then
@@ -145,16 +130,19 @@ if [ "${#moved[@]}" -gt 0 ]; then
   echo "jj-pin-attestation: this merged range moves the jj pin (${changed[*]}) and the manifest's entries for the tools this check runs (${moved[*]}), which only a pull request is refused for, so its archives are verified with the tools it moved"
 fi
 
-declare -A repos=() versions=() workflows=() refs=() members=() digests=()
+declare -A repos=() versions=() workflows=() refs=() members=() digests=() primaries=() archives=()
 missing=0
 for row in "${changed[@]}"; do
   ci_tools_row "$row"
-  repos[$row]=$(github_repo "$row")
-  versions[$row]=$(ci_tools_field "$row" version)
-  workflows[$row]=$(field_of "$row" signer_workflow)
-  refs[$row]=$(field_of "$row" source_ref)
-  members[$row]=$(field_of "$row" primary_member)
-  digests[$row]=$(ci_tools_digest "$row")
+  same_reading "$row" || exit 1
+  versions[$row]=$(bazel_field "$row" version)
+  repos[$row]=$(github_repo "$row" "${versions[$row]}")
+  workflows[$row]=$(bazel_field "$row" signer_workflow)
+  refs[$row]=$(bazel_field "$row" source_ref)
+  members[$row]=$(bazel_field "$row" primary_member)
+  digests[$row]=$(bazel_field "$row" digest)
+  primaries[$row]=$(bazel_field "$row" primary)
+  archives[$row]=$(jq -r --arg row "$row" '.pins[] | select(.row == $row) | .archive // ""' "$decision")
   if [[ ! ${workflows[$row]} =~ ^\.github/workflows/[A-Za-z0-9._-]+$ ]]; then
     echo "::error::jj-pin-attestation: $row: the row's signer_workflow is '${workflows[$row]}', and a changed pin's row names the path of the workflow that attests its releases, .github/workflows/<file>, so no archive and no attestation is read" >&2
     missing=1
@@ -300,10 +288,15 @@ for row in "${changed[@]}"; do
   ref=${refs[$row]}
   tool="github:$repo@$version"
   identity="https://github.com/$repo/${workflows[$row]}@$ref"
-  primary=$(ci_tools_field "$row" primary)
+  primary=${primaries[$row]}
   asset=${primary##*/}
-  archive=$TEST_SRCDIR/${archives[$row]}
+  archive=${decision%/*}/${archives[$row]}
   echo "jj-pin-attestation: $row now pins $tool; reading its archive $asset, held to an attestation by $identity on $ref"
+  if [ -z "${archives[$row]}" ] || [ ! -f "$archive" ]; then
+    echo "::error::jj-pin-attestation: $row: @jj_pin holds no archive of the row, which moved, at ${archives[$row]:-no path}: Bazel fetches the primary archive of each moved row" >&2
+    failed=1
+    continue
+  fi
   sha256=$(sha256sum < "$archive")
   sha256=${sha256%% *}
   bundle="$bundles/sha256-$sha256.jsonl"
