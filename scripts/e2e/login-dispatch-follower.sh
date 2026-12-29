@@ -45,19 +45,13 @@ evidence=$(cd "$evidence" && pwd -P)
 [ ! -e "$evidence/events.jsonl" ] || refuse 'the evidence directory already contains events.jsonl'
 work=$(mktemp -d "${TMPDIR:-/tmp}/login-dispatch-follower.XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT
-mkdir -p "$work/baseline" "$work/patch/packages/envoy/cmd/cipherd" "$work/patch/packages/envoy/internal/cipher/natscallout" "$work/patch/packages/envoy/internal/cipher/logindb" "$work/generated" "$work/bin"
+mkdir -p "$work/baseline" "$work/patch/packages/envoy/internal/cipher/logindb" "$work/generated" "$work/bin"
 target_go_dir=$work/target-go
 candidate=$(git -C "$root" rev-parse HEAD)
 git -C "$root" cat-file -e "$baseline^{commit}" 2>/dev/null || git -C "$root" fetch --no-tags origin "$baseline"
 git -C "$root" archive "$baseline" | tar -x -C "$work/baseline"
 printf '%s\n' "$candidate" >"$evidence/candidate-commit"
 printf '%s\n' "$baseline" >"$evidence/baseline-commit"
-cp "$root/scripts/e2e/lib/login-dispatch-binding.patch" "$evidence/binding.patch"
-git -C "$root" apply --check "$evidence/binding.patch" || refuse 'the candidate binding patch does not apply; inspect the production binding before measuring'
-for file in packages/envoy/cmd/cipherd/session_paths_boot.go packages/envoy/internal/cipher/natscallout/stored_path.go; do
-  cp "$root/$file" "$work/patch/$file"
-done
-patch --batch --forward --fuzz=0 -p1 -d "$work/patch" <"$evidence/binding.patch"
 if [ "$mode" = distance ]; then
   cp "$root/scripts/e2e/lib/login-dispatch-unprepared.patch" "$evidence/unprepared.patch"
   git -C "$root" apply --check "$evidence/unprepared.patch" || refuse 'the preparation control patch does not apply'
@@ -65,7 +59,6 @@ if [ "$mode" = distance ]; then
   patch --batch --forward --fuzz=0 -p1 -d "$work/patch" <"$evidence/unprepared.patch"
 fi
 target_go_materialize "$root" \
-  "$root/scripts/e2e/lib/login-dispatch-binding.go.txt" "$work/generated/binding.go" \
   "$root/scripts/e2e/lib/login-dispatch-driver.go.txt" "$work/generated/driver_test.go" \
   "$root/scripts/e2e/lib/login-dispatch-measure.go.txt" "$work/generated/measure_test.go" \
   "$root/scripts/e2e/lib/login-dispatch-network.go.txt" "$work/generated/network_test.go"
@@ -78,22 +71,17 @@ import json
 import pathlib
 import sys
 root, work = map(pathlib.Path, sys.argv[1:])
-production = {str(root / name): str(work / "patch" / name) for name in (
-    "packages/envoy/cmd/cipherd/session_paths_boot.go",
-    "packages/envoy/internal/cipher/natscallout/stored_path.go")}
-production[str(root / "packages/envoy/cmd/cipherd/zz_follower_binding.go")] = str(work / "generated/binding.go")
-(work / "binding.json").write_text(json.dumps({"Replace": production}))
+production = {}
 if (work / "patch/packages/envoy/internal/cipher/logindb/logindb.go").exists():
-    unprepared = dict(production)
-    unprepared[str(root / "packages/envoy/internal/cipher/logindb/logindb.go")] = str(work / "patch/packages/envoy/internal/cipher/logindb/logindb.go")
-    (work / "unprepared.json").write_text(json.dumps({"Replace": unprepared}))
+    production[str(root / "packages/envoy/internal/cipher/logindb/logindb.go")] = str(work / "patch/packages/envoy/internal/cipher/logindb/logindb.go")
+    (work / "unprepared.json").write_text(json.dumps({"Replace": production}))
 tests = {str(root / ("packages/envoy/cmd/cipherd/zz_follower_" + name + "_test.go")):
          str(work / ("generated/" + name + "_test.go")) for name in ("driver", "measure", "network")}
 tests[str(root / "packages/envoy/internal/testnats/zz_follower_direct.go")] = str(work / "generated/direct.go")
 (work / "driver.json").write_text(json.dumps({"Replace": tests}))
 PY
 flags=(-tags cipher_test_time_unit,testhooks -ldflags '-X main.nativeGrantBuild=test.native.SESSION.>,_INBOX.>')
-go -C "$root/packages/envoy" build -buildvcs=true -overlay "$work/binding.json" "${flags[@]}" -o "$work/bin/candidate" ./cmd/cipherd
+go -C "$root/packages/envoy" build -buildvcs=true "${flags[@]}" -o "$work/bin/candidate" ./cmd/cipherd
 go -C "$work/baseline/packages/envoy" build -buildvcs=false "${flags[@]}" -o "$work/bin/baseline" ./cmd/cipherd
 go -C "$root/packages/envoy" test -tags testhooks -overlay "$work/driver.json" -c -o "$work/bin/driver.test" ./cmd/cipherd
 binaries=(candidate baseline driver.test)
@@ -103,7 +91,7 @@ if [ "$mode" = distance ]; then
 fi
 for binary in "${binaries[@]}"; do sha256sum "$work/bin/$binary"; go version -m "$work/bin/$binary" >"$evidence/$binary-buildinfo.txt"; done
 cp "$work/generated/"* "$evidence/"
-printf '%s\n' 'binding=overlay qualifying=false'
+printf '%s\n' 'binding=production'
 if [ "$compile_only" = 1 ]; then printf '%s\n' 'Compiled both auth services and the driver; no load result.'; exit 0; fi
 [ -n "${LEGION_TEST_PG_DSN:-}" ] || refuse 'LEGION_TEST_PG_DSN must name an isolated PostgreSQL server'
 host=''
