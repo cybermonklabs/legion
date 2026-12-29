@@ -32,6 +32,7 @@ function entry(over: Partial<GraphEntry>): GraphEntry {
     sha_after: null,
     sha_expected: null,
     reverse: null,
+    cause: null,
     ...over,
   };
 }

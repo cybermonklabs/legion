@@ -191,6 +191,7 @@ function entry(id: string, item: string, at: string): GraphEntry {
     sha_after: null,
     sha_expected: null,
     reverse: null,
+    cause: null,
   };
 }
 

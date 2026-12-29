@@ -69,7 +69,12 @@ async function perform(given: unknown, stub: Stub = {}) {
         if (argv[0] === "read") return { code, json: { sha256: ITEM.revision, ...json } };
         if (argv.at(-1) === "--dry-run") {
           order[order.length - 1] = "plan";
-          return stub.plan ?? { code: 0, json: { result: "planned", sha_expected: AFTER } };
+          return (
+            stub.plan ?? {
+              code: 0,
+              json: { result: "planned", sha_expected: AFTER, reverse: "undo" },
+            }
+          );
         }
         sent.write = argv;
         return stub.write ?? { code: 0, json: { sha_after: AFTER, reverse: "undo" } };
@@ -195,8 +200,12 @@ test("a dispatch issue that exits 2 gives a retry entry", async () => {
 test("a dispatch issue that exits 0 and names nothing it made gives an unknown entry", async () => {
   const r = await perform(HAND_ON, { dispatch: { code: 0, stdout: "a near copy\n" } });
   expect(r.order).toEqual(["read", "unknown", "issue", "unknown"]);
-  expect(r.last).toMatchObject({ state: "unknown", sha_expected: ITEM.revision });
-  expect(r.last.reason).toContain("a near copy");
+  expect(r.last).toMatchObject({
+    state: "unknown",
+    sha_expected: ITEM.revision,
+    reason: "Tracked.",
+  });
+  expect(r.last.cause).toContain("a near copy");
   expect(r.write).toEqual([]);
 });
 
@@ -225,23 +234,35 @@ test.each([3, 5])(
   }
 );
 
-test.each([2, 4])(
-  "exit %d of the write of a made act parks the act for a person, not a wake",
-  async (code) => {
-    const { last } = await perform(HAND_ON, {
-      write: { code, json: { findings: ["bad status"] } },
-    });
-    expect(last).toMatchObject({
-      state: "unknown",
-      act: { url: MADE },
-      verdict: "hand_on",
-      sha_expected: ITEM.revision,
-    });
-    expect(last.reason.includes("bad status")).toBe(code === 4);
+test("exit 4 of the write of a made act parks the act for a person, not a wake", async () => {
+  const { last } = await perform(HAND_ON, {
+    write: { code: 4, json: { findings: ["bad status"] } },
+  });
+  expect(last).toMatchObject({
+    state: "unknown",
+    act: { url: MADE },
+    verdict: "hand_on",
+    sha_expected: ITEM.revision,
+    reason: "Tracked.",
+  });
+  expect(last.cause).toContain("bad status");
+});
+
+test.each([
+  ["a made act", HAND_ON],
+  ["an act Dispatch never saw", LINK.act],
+])(
+  "any other exit of the write of %s may come after the put, so it is unknown with the plan",
+  async (_, act) => {
+    for (const code of [1, 2, 7]) {
+      const { last } = await perform(act, { write: { code, json: {} } });
+      expect(last).toMatchObject({ state: "unknown", sha_expected: AFTER, reverse: "undo" });
+      expect(last.cause).toBe(`graph.ts write exited ${code}, so the write may have landed`);
+    }
   }
 );
 
-test.each([2, 3, 4, 5])(
+test.each([3, 4, 5])(
   "exit %d of the write of an act Dispatch never saw gives a retry entry",
   async (code) => {
     const { last } = await perform(LINK.act, { write: { code, json: {} } });
@@ -291,7 +312,8 @@ test.each([
       state: "unknown",
       act,
       sha_expected: ITEM.revision,
-      reason: CALLED,
+      reason: "Tracked.",
+      cause: CALLED,
     });
   }
 );
@@ -332,6 +354,6 @@ test("a comment that fails is not said to have named what it made", async () => 
   const said = "NOT_FOUND: issue not found\n";
   const r = await perform(COMMENT, { dispatch: { code: 1, stdout: said } });
   expect(r.last.state).toBe("unknown");
-  expect(r.last.reason).not.toContain("named what it made");
-  expect(r.last.reason).toContain("issue not found");
+  expect(r.last.cause).not.toContain("named what it made");
+  expect(r.last.cause).toContain("issue not found");
 });

@@ -39,6 +39,9 @@ export interface GraphEntry {
   sha_after: string | null;
   sha_expected: string | null;
   reverse: string | null;
+  // Why a row that keeps an act for a later step has its state. Such a row keeps the
+  // judgement's reason, which the act's note and issue text are made from.
+  cause: string | null;
 }
 
 const ROLES: readonly Role[] = ["owner", "waiting_on"];
@@ -86,6 +89,7 @@ export function parseGraphEntry(value: unknown): GraphEntry {
     sha_after: nullableOf(raw.sha_after, (v) => hashOf(v, "entry.sha_after")),
     sha_expected: shaExpected,
     reverse: nullableOf(raw.reverse, (v) => stringOf(v, "entry.reverse")),
+    cause: nullableOf(raw.cause ?? null, (v) => stringOf(v, "entry.cause")),
   };
 }
 
@@ -94,6 +98,7 @@ export const RECORD_SECTION = "graph_records";
 
 export function renderGraphEntry(entry: GraphEntry): string {
   let tag = `${entry.verdict ?? entry.state} (${entry.mode}) · ${codeSpan(entry.reason)}`;
+  if (entry.cause !== null) tag += ` · ${codeSpan(entry.cause)}`;
   if (entry.reverse !== null) tag += ` · reverse: ${codeSpan(entry.reverse)}`;
   const note =
     entry.state === "unknown"

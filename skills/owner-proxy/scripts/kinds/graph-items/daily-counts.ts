@@ -68,7 +68,7 @@ export interface UnknownWrite {
 
 export function unknownWrites(entries: readonly GraphEntry[]): UnknownWrite[] {
   return [...latestEntries(entries).values()]
-    .filter((e) => e.state === "unknown")
+    .filter((e) => e.state === "unknown" || (e.state === "in_progress" && e.sha_expected !== null))
     .map((e) => ({ item: e.item, entry: e.id, at: e.at }))
     .sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
 }

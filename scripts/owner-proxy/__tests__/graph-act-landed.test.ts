@@ -2,63 +2,23 @@
 // write, and a resume after a lost final row writes nothing again.
 import { expect, test } from "bun:test";
 import { performAct } from "../../../skills/owner-proxy/scripts/kinds/graph-items/act.ts";
-import {
-  type GraphAct,
-  type GraphEntry,
-  type GraphVerdict,
-  parseGraphEntry,
+import type {
+  GraphAct,
+  GraphEntry,
 } from "../../../skills/owner-proxy/scripts/kinds/graph-items/entry.ts";
 import { sha256Hex } from "../../../skills/owner-proxy/scripts/kinds/graph-items/frontmatter.ts";
+import {
+  H,
+  HAND_ON,
+  ITEM,
+  judgedOf,
+  NEW_LINK,
+  OPTIONS,
+  PATH,
+  world,
+} from "./fixtures/graph-act-world.ts";
 import { cli, fakeCtx, RECORD } from "./fixtures/graph-cli.ts";
-import { CLOSE, config, entry, LINK, NOW, work } from "./fixtures/graph-kind.ts";
-
-const PATH = "q/a.md";
-const H = sha256Hex(RECORD);
-const ITEM = work(PATH, { mode: "decide", revision: H });
-const MADE = "https://dispatch.example/issues/REC-9";
-const HAND_ON = { type: "hand_on", via: "issue", url: "", to: "legion", tracked_by: "" };
-const NEW_LINK = { type: "link", urls: ["https://dispatch.example/issues/ACME-4"] };
-const judgedOf = (act: GraphAct) =>
-  entry({
-    id: ITEM.entry_id,
-    item: PATH,
-    mode: "decide",
-    verdict: act.type as GraphVerdict,
-    act,
-    evidence: ["slack:C1/1"],
-    reason: "Tracked.",
-  });
-
-// One record behind the real writer; the first final row's append fails.
-function world(put: Parameters<typeof fakeCtx>[1] = {}) {
-  const ctx = fakeCtx({ [PATH]: RECORD }, put);
-  const calls: string[] = [];
-  const rows: GraphEntry[] = [];
-  let lose = true;
-  const deps = {
-    graph: async (argv: string[]) => {
-      calls.push(argv.at(-1) === "--dry-run" ? "plan" : `graph ${argv[0]}`);
-      const { code, json } = await cli(argv, ctx);
-      return { code, json };
-    },
-    dispatch: async (argv: string[]) => {
-      calls.push(`dispatch ${argv[0]}`);
-      return { code: 0, stdout: `Created REC-9: Renew a → ${MADE}\n` };
-    },
-    appendEntry: async (e: GraphEntry) => {
-      if (e.state === "final" && lose) {
-        lose = false;
-        calls.push("final lost");
-        throw new Error("the day document refused the append");
-      }
-      calls.push(e.state);
-      rows.push(parseGraphEntry(e));
-    },
-    now: () => NOW,
-    repoProjects: new Map<string, string>(),
-  };
-  return { ctx, calls, rows, deps };
-}
+import { CLOSE, config, LINK } from "./fixtures/graph-kind.ts";
 
 test.each([
   ["link", NEW_LINK, ["--remove-tracked-by"]],
@@ -69,7 +29,7 @@ test.each([
   async (_, given, undoes) => {
     const act = given as GraphAct;
     const { ctx, calls, rows, deps } = world();
-    const options = { dryRunAsks: false };
+    const options = OPTIONS;
     const run = performAct(judgedOf(act), ITEM, config(), deps, options);
     await expect(run).rejects.toThrow("refused");
     const landed = ctx.text(PATH);
@@ -98,7 +58,7 @@ test.each([
 
 test("a link the record already holds ends in a final row and makes no write", async () => {
   const { ctx, calls, rows, deps } = world();
-  const options = { dryRunAsks: false };
+  const options = OPTIONS;
   await expect(
     performAct(judgedOf(LINK.act as GraphAct), ITEM, config(), deps, options)
   ).rejects.toThrow();
@@ -108,15 +68,21 @@ test("a link the record already holds ends in a final row and makes no write", a
 });
 
 test("a resumed plan whose write did not land is planned again, and a write that fails again leaves no plan in its row", async () => {
-  const { ctx, calls, rows, deps } = world({ put: { timedOut: true }, showAfter: RECORD });
+  const { ctx, calls, rows, plans, deps } = world({ put: { timedOut: true }, showAfter: RECORD });
   const act = NEW_LINK as GraphAct;
   const old = { sha_expected: "d".repeat(64), reverse: "graph.ts reverse --path q/a.md" };
-  const intent = { ...judgedOf(act), state: "in_progress" as const, ...old };
+  const intent = { ...judgedOf(act), state: "in_progress" as const, revision: H, ...old };
   const resumed = { ...ITEM, reason: "resume" as const, previous: intent };
-  const last = await performAct(intent, resumed, config(), deps, { dryRunAsks: false });
+  const last = await performAct(intent, resumed, config(), deps, OPTIONS);
   expect(calls).toEqual(["graph read", "plan", "in_progress", "graph write", "in_progress"]);
   expect(ctx.puts).toHaveLength(1);
-  expect(rows[0]?.sha_expected).not.toBe(old.sha_expected);
+  // The hash the same act's write really makes, read from a world whose put lands.
+  const landed = world();
+  await expect(performAct(judgedOf(act), ITEM, config(), landed.deps, OPTIONS)).rejects.toThrow(
+    "refused"
+  );
+  expect(plans).toEqual([sha256Hex(landed.ctx.text(PATH))]);
+  expect(rows[0]).toMatchObject({ state: "in_progress", revision: H, sha_expected: plans[0] });
   expect(last).toMatchObject({ state: "in_progress", act, sha_expected: null, reverse: null });
 });
 

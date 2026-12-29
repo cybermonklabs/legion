@@ -292,6 +292,7 @@ function finalAsk(path: string, askId: string, project: string): GraphEntry {
     sha_after: null,
     sha_expected: null,
     reverse: null,
+    cause: null,
   };
 }
 

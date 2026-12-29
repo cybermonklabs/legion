@@ -58,6 +58,7 @@ function widestBytes(fields: Pick<GraphEntry, "state" | "reason"> & Partial<Grap
     sha_after: null,
     sha_expected: null,
     reverse: null,
+    cause: null,
     ...fields,
   };
   return Buffer.byteLength(renderGraphEntry(entry), "utf8");

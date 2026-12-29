@@ -32,7 +32,14 @@ const MADE = "https://dispatch.example/issues/REC-9";
 const HELD = "https://dispatch.example/issues/ACME-3";
 const REVERSE = "graph.ts reverse --path q/a.md --expect-sha256 x --entry e1 --status open";
 const unknownEntry = (over: Record<string, unknown> = {}) =>
-  entry({ id: "e1", item: "q/a.md", state: "unknown", sha_expected: sha256Hex(AFTER), ...over });
+  entry({
+    id: "e1",
+    item: "q/a.md",
+    state: "unknown",
+    revision: H,
+    sha_expected: sha256Hex(AFTER),
+    ...over,
+  });
 
 test("read answers the record's hash, its facts and the ask marker", async () => {
   const r = await cli(["read", "--path", "q/a.md"], fakeCtx({ "q/a.md": RECORD }));
@@ -235,6 +242,8 @@ test("settle-unknown keeps an entry whose act Dispatch already holds, so no seco
     act: { url: MADE },
     sha_expected: null,
     reverse: null,
+    reason: "Grace holds it.",
+    cause: "write did not land; the next wake writes the act this entry holds again",
   });
 });
 
@@ -252,7 +261,7 @@ test("settle-unknown reads no unconfirmed act as a confirmed write", async () =>
     sha_expected: H,
     verdict: "hand_on",
     act: { type: "hand_on", via: "comment", url: HELD, to: "grace", tracked_by: HELD },
-    reason: "dispatch comment exited 0 and named nothing it made",
+    cause: "dispatch comment exited 0 and named nothing it made",
   });
   const ctx = fakeCtx({ "q/a.md": RECORD }, {}, { entries: [unconfirmed] });
   const r = await cli(["settle-unknown", "--entry", "e1"], ctx);
@@ -267,7 +276,8 @@ test("settle-unknown --made records the act Dispatch holds, so the next wake wri
     sha_expected: H,
     verdict: "hand_on",
     act: { type: "hand_on", via: "issue", url: "", to: "legion", tracked_by: "" },
-    reason: "dispatch issue exited 0 and named nothing it made",
+    reason: "Legion should hold it.",
+    cause: "dispatch issue exited 0 and named nothing it made",
   });
   const ctx = fakeCtx({ "q/a.md": RECORD }, {}, { entries: [unconfirmed] });
   const r = await cli(["settle-unknown", "--entry", "e1", "--made", MADE], ctx);
@@ -276,6 +286,8 @@ test("settle-unknown --made records the act Dispatch holds, so the next wake wri
     state: "in_progress",
     act: { url: MADE, tracked_by: MADE },
     sha_expected: null,
+    reason: "Legion should hold it.",
+    cause: "the act is made; the next wake writes its link",
   });
   const bad = await cli(
     ["settle-unknown", "--entry", "e1", "--made", "ACME-12"],
@@ -302,7 +314,7 @@ test("settle-unknown --not-made judges the item again with no act", async () => 
     sha_expected: H,
     verdict: "ask",
     act,
-    reason: "dispatch ask exited 0 and named nothing it made",
+    cause: "dispatch ask exited 0 and named nothing it made",
   });
   const ctx = fakeCtx({ "q/a.md": RECORD }, {}, { entries: [unconfirmed] });
   const r = await cli(["settle-unknown", "--entry", "e1", "--not-made"], ctx);
@@ -324,7 +336,8 @@ test("settle-unknown --not-made refuses a parked entry, whose act Dispatch is kn
     sha_expected: H,
     verdict: "hand_on",
     act: { type: "hand_on", via: "issue", url: MADE, to: "legion", tracked_by: MADE },
-    reason: "the graph refused the write: bad status; the act Dispatch holds waits for a person",
+    reason: "Legion should hold it.",
+    cause: "the graph refused the write: bad status; the act Dispatch holds waits for a person",
   });
   const ctx = fakeCtx({ "q/a.md": RECORD }, {}, { entries: [parked] });
   const r = await cli(["settle-unknown", "--entry", "e1", "--not-made"], ctx);

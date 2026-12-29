@@ -85,6 +85,7 @@ function entryOf(work: GraphWorkItem, deps: JudgingDeps, over: Partial<GraphEntr
     sha_after: null,
     sha_expected: null,
     reverse: null,
+    cause: null,
     ...over,
   };
 }

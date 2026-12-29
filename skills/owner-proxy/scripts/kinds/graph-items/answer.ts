@@ -25,6 +25,7 @@ const WIDEST: Omit<GraphEntry, "item" | "state" | "verdict" | "act" | "evidence"
   sha_after: null,
   sha_expected: null,
   reverse: null,
+  cause: null,
 };
 export interface Search {
   query: string;

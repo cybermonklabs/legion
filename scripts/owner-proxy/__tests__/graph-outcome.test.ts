@@ -131,6 +131,7 @@ function shadowFinal(item: string, verdict: GraphVerdict, at: string): GraphEntr
     sha_after: null,
     sha_expected: null,
     reverse: null,
+    cause: null,
   };
 }
 

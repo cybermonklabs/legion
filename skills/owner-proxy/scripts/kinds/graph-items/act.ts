@@ -27,6 +27,8 @@ export class ActHeld extends Error {
 
 export const PARKED = "the act Dispatch holds waits for a person";
 const CALLED = "dispatch was called and its answer is not recorded";
+const CHANGED =
+  "the record changed after a planned write: it reads neither the revision the write was planned on nor sha_expected, so nothing is written over the change";
 
 export function isDispatchAct(act: GraphAct | null): boolean {
   return act !== null && (act.type === "hand_on" || act.type === "ask");
@@ -43,24 +45,26 @@ export async function performAct(
   let made = answer.state === "in_progress" ? judged : null;
   const record = async (over: Partial<GraphEntry>): Promise<GraphEntry> => {
     const at = deps.now().toISOString();
-    const clear = { sha_after: null, sha_expected: null, reverse: null };
+    const clear = { sha_after: null, sha_expected: null, reverse: null, cause: null };
     const entry = { ...answer, at, revision: item.revision, ...clear, ...over };
     await deps.appendEntry(entry);
     return entry;
   };
-  const unfinished = (reason: string) =>
+  // A row that keeps the act keeps the judgement's reason and gives its cause apart; a
+  // retry row, which is judged again, gives its cause as its reason.
+  const unfinished = (cause: string) =>
     made === null
-      ? record({ state: "retry", verdict: null, act: null, reason })
-      : record({ state: "in_progress", verdict: made.type, act: made, reason });
-  const parked = (reason: string) =>
+      ? record({ state: "retry", verdict: null, act: null, reason: cause })
+      : record({ state: "in_progress", verdict: made.type, act: made, cause });
+  const parked = (cause: string) =>
     made === null
-      ? record({ state: "retry", verdict: null, act: null, reason })
+      ? record({ state: "retry", verdict: null, act: null, reason: cause })
       : record({
           state: "unknown",
           verdict: made.type,
           act: made,
           sha_expected: item.revision,
-          reason: `${reason}; ${PARKED}`,
+          cause: `${cause}; ${PARKED}`,
         });
   // When the gate holds the write, a verdict nothing was made for is kept as a shadow one
   // on a change to shadow; an intent row already written is replaced by a true row.
@@ -91,15 +95,22 @@ export async function performAct(
   if (read.code !== 0) return unfinished(`graph.ts read exited ${read.code}`);
   const sha = stringField(read.json, "sha256");
   if (sha !== item.revision) return unfinished("the record changed after it was listed");
-  // The record reads the hash this in_progress row planned: its write landed, and the
-  // final row was lost.
-  if (answer.state === "in_progress" && answer.sha_expected === sha) {
-    const { revision, reverse } = answer;
-    return record({ state: "final", act: judged, revision, sha_after: sha, reverse });
+  // A resumed plan: when the record reads its hash, the write landed and the final row was
+  // lost; when it reads neither hash, someone changed it after the write, and no write goes
+  // over that change.
+  if (answer.state === "in_progress" && answer.sha_expected !== null) {
+    const { revision, sha_expected, reverse } = answer;
+    if (sha === sha_expected) {
+      return record({ state: "final", act: judged, revision, sha_after: sha, reverse });
+    }
+    if (sha !== revision) {
+      const kept = { revision, sha_expected, reverse, cause: CHANGED };
+      return record({ state: "unknown", act: judged, ...kept });
+    }
   }
 
   const calling = () =>
-    rows.ready({ state: "unknown", act: judged, sha_expected: item.revision, reason: CALLED });
+    rows.ready({ state: "unknown", act: judged, sha_expected: item.revision, cause: CALLED });
   let act = judged;
   try {
     const project = itemProjectOf(
@@ -119,7 +130,7 @@ export async function performAct(
         state: "unknown",
         act: judged,
         sha_expected: item.revision,
-        reason: `${error.message}; nothing was written, so look for the act in Dispatch before settle-unknown judges the item again`,
+        cause: `${error.message}; nothing was written, so look for the act in Dispatch before settle-unknown judges the item again`,
       });
     }
     if (!(error instanceof ActRefused)) throw error;

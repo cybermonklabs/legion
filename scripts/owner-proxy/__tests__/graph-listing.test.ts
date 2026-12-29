@@ -59,6 +59,7 @@ function entryOf(
     sha_after: null,
     sha_expected: state === "unknown" ? H2 : null,
     reverse: null,
+    cause: null,
     ...over,
   };
 }

@@ -76,23 +76,23 @@ export async function writeAct(
   const plan = await graph([...argv, "--dry-run"]);
   if (plan.code !== 0) return failed(plan.code, plan.json, rows);
   if (stringField(plan.json, "result") === "unchanged") return rows.record({ state: "final", act });
-  const sha_expected = stringField(plan.json, "sha_expected");
-  await rows.ready({
-    state: "in_progress",
-    act,
-    sha_expected,
+  const planned = {
+    sha_expected: stringField(plan.json, "sha_expected"),
     reverse: stringField(plan.json, "reverse") || null,
-  });
+  };
+  await rows.ready({ state: "in_progress", act, ...planned });
   const { code, json } = await graph(argv);
   const reverse = stringField(json, "reverse") || null;
   if (code === 0) {
     return rows.record({ state: "final", act, sha_after: stringField(json, "sha_after"), reverse });
   }
-  if (code !== 6) return failed(code, json, rows);
+  if (code === 3 || code === 4 || code === 5) return failed(code, json, rows);
+  // Any other exit may come after the put: keep the plan, so settle-unknown can read it.
   return rows.record({
     state: "unknown",
     act,
-    sha_expected: stringField(json, "sha_expected"),
-    reverse,
+    sha_expected: stringField(json, "sha_expected") || planned.sha_expected,
+    reverse: reverse ?? planned.reverse,
+    cause: `graph.ts write exited ${code}, so the write may have landed`,
   });
 }

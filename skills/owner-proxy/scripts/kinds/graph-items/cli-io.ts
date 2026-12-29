@@ -23,6 +23,7 @@ export const EXIT: Record<string, number> = {
   unchanged: 0,
   planned: 0,
   confirmed: 0,
+  kept: 0,
   requeued: 0,
   usage: 2,
   stale: 3,
