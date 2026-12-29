@@ -311,6 +311,24 @@ tool_harness_test(
 
 # keep
 tool_harness_test(
+    name = "ci_select_affected_test",
+    size = "small",
+    src = ".github/scripts/ci-select-affected.test.sh",
+    data = [
+        ".github/scripts/ci-selection-inputs.py",
+        ".github/workflows/ci.yaml",
+        "//bazel:bazel_patterns.py",
+        "//bazel/sh:test-lib.sh",
+    ],
+    tags = ["block-network"],
+    tools = [
+        "git",
+        "pyyaml",
+    ],
+)
+
+# keep
+tool_harness_test(
     name = "ci_trusted_helpers_test",
     size = "small",
     src = ".github/scripts/ci-trusted-helpers.test.sh",

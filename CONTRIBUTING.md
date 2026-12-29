@@ -38,6 +38,12 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   It can miss package defaults such as `package(features = ...)` and source-file visibility changes, such as a narrower `exports_files` entry.
   The full suite checks these cases after each merge.
   A change to shared Bazel configuration, or configuration whose inputs cannot be determined, selects all targets.
+  To compare a change that repairs unloadable packages, `ci` reads the base with those packages empty.
+  It selects their targets and every target that depends on them.
+  A warning names those packages.
+  The inventory check compares their budgets with the base's exception lists.
+  The case-cap and slow test checks use the repaired rules for these packages.
+  A base that Bazel cannot read for another reason, such as a failed download, still fails the job.
   Tests that run outside the sandbox must also declare every input they read.
   The merge bot tests a group by pushing it to `automation/merge-bot/<staging>/<n>`; `ci` runs on that push and compares the group with the `main` commit the group is built on.
   For a push to `main`, the `select` job of `main-cache.yaml` compares the new tip with the latest successful run of that workflow in its first-parent history that has the inventory inputs.

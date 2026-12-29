@@ -369,13 +369,17 @@ jobs:
       - name: Check test inventory against the comparison base
         id: inventory
         timeout-minutes: 6
-        run: |
+        run: &comparison-inventory |
           set -euo pipefail
-          if [[ -n ${LEGION_PACKAGE_TESTS:-} ]]; then
+          if [[ -n ${LEGION_PACKAGE_TESTS:-} && ${LEGION_REQUIRED_RECOVERY:-} != true ]]; then
             echo 'Main cache checks the test inventory on pushes to main.'
             exit 0
           fi
           : "${LEGION_BASE_SHA:?Missing CI comparison base}"
+          export LEGION_PROBE_COMPARISON_HELPER="$GITHUB_WORKSPACE/.github/scripts/ci-comparison.sh"
+          if [[ ${LEGION_MAIN_COMPARISON:-} == true ]]; then
+            LEGION_PROBE_COMPARISON_HELPER="$RUNNER_TEMP/main-comparison.sh"
+          fi
           if [[ "$GITHUB_EVENT_NAME" != pull_request && ${LEGION_MAIN_COMPARISON:-} != true ]]; then
             exec bash bazel/check-inventory.sh
           fi
@@ -430,7 +434,7 @@ jobs:
             inventory_bazel=$comparison_bazel
             source "$RUNNER_TEMP/main-comparison.sh"
           fi
-          if declare -F ci_comparison_matches > /dev/null &&
+          if [[ ${LEGION_REQUIRED_RECOVERY:-} != true ]] && declare -F ci_comparison_matches > /dev/null &&
              BAZEL="$comparison_bazel" LEGION_TARGET_BAZEL="$comparison_target_bazel" ci_comparison_matches; then
             git diff --no-renames --name-only -z "$LEGION_BASE_SHA" "$TESTED_SHA" -- bazel/ |
               LC_ALL=C sort -zu > "$scratch/changed"
@@ -480,6 +484,9 @@ jobs:
             export BAZEL="$scratch/inventory-bazel"
             exec bash bazel/check-inventory.sh
           )
+          if [[ ${LEGION_REQUIRED_RECOVERY:-} == true ]]; then
+            printf 'LEGION_SELECTION_COMPLETE=%s\n' "$TESTED_SHA" >> "$GITHUB_ENV"
+          fi
 
       - name: Select affected targets with bazel-diff
         id: affected
@@ -500,8 +507,16 @@ jobs:
                 exit 1
               fi
             fi
-            python3 -I "$GITHUB_WORKSPACE/.github/scripts/ci-required.py" "$LEGION_BASE_SHA" "$TESTED_SHA" "$LEGION_PACKAGE_TESTS" > "$RUNNER_TEMP/affected-targets.txt"
-            printf 'LEGION_SELECTION_COMPLETE=%s\n' "$TESTED_SHA" >> "$GITHUB_ENV"
+            recovery=$(mktemp -d "$RUNNER_TEMP/required-comparison.XXXXXXXX")/source
+            LEGION_REQUIRED_RECOVERY_FILE="$recovery" \
+              python3 -I "$GITHUB_WORKSPACE/.github/scripts/ci-required.py" "$LEGION_BASE_SHA" "$TESTED_SHA" \
+              "$LEGION_PACKAGE_TESTS" > "$RUNNER_TEMP/affected-targets.txt"
+            if [[ -f $recovery ]]; then
+              [[ $(<"$recovery") == "$LEGION_BASE_SHA $TESTED_SHA" ]]
+              printf 'LEGION_REQUIRED_RECOVERY=true\n' >> "$GITHUB_ENV"
+            else
+              printf 'LEGION_SELECTION_COMPLETE=%s\n' "$TESTED_SHA" >> "$GITHUB_ENV"
+            fi
             exit 0
           fi
           if [[ ${LEGION_MAIN_COMPARISON:-} == true ]]; then
@@ -548,7 +563,7 @@ jobs:
               local tree=$1
               shift
               if [[ ${LEGION_MAIN_COMPARISON:-} == true ]]; then
-                ci_comparison_verify_bazel
+                ci_comparison_verify_bazel || exit $?
               fi
               "$@" generate-hashes --workspacePath "$tree" --bazelPath "$bazel_bin" \
                 --bazelStartupOptions=--batch --bazelStartupOptions="--output_base=$scratch/base-output" \
@@ -572,7 +587,18 @@ jobs:
                 trap remove_base_tree EXIT
                 trap 'exit 130' INT
                 trap 'exit 143' TERM
-                base_hashes "$base_tree" bazel-diff
+                if ! base_hashes "$base_tree" bazel-diff; then
+                  # An independent Bazel query must identify packages the change repairs before
+                  # hashing the scratch base with those packages empty.
+                  rm -f -- "$scratch/base.json"
+                  tested_tree=$PWD
+                  unloaded=$(cd "$base_tree" && BAZEL="$bazel_bin" python3 -I "$GITHUB_WORKSPACE/bazel/bazel_patterns.py" \
+                    empty-unloaded "$tested_tree" --batch --output_base="$scratch/base-output")
+                  [[ -n $unloaded ]]
+                  base_hashes "$base_tree" bazel-diff
+                  printf '::warning::The comparison base %s does not load %s; select every target there and all that need them.\n' \
+                    "$LEGION_BASE_SHA" "$(paste -sd ' ' <<< "$unloaded")"
+                fi
               )
             fi
             if [[ ${LEGION_MAIN_COMPARISON:-} == true ]]; then
@@ -610,6 +636,11 @@ jobs:
             if [[ ${LEGION_MAIN_COMPARISON:-} == true ]]; then ci_comparison_verify_bazel; fi
             printf 'LEGION_SELECTION_COMPLETE=%s\n' "$TESTED_SHA" >> "$GITHUB_ENV"
           fi
+
+      - name: Check inventory for the repaired comparison base
+        if: env.LEGION_REQUIRED_RECOVERY == 'true'
+        timeout-minutes: 6
+        run: *comparison-inventory
 
       - name: Release the comparison Bazel server
         if: ${{ always() && env.LEGION_CI_COMPARISON != '' }}
