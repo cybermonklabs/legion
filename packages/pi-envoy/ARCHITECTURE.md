@@ -10,7 +10,8 @@ claude-envoy is the same design for Claude Code.
 - The extension: the session's registration and role state at the listener, inbound delivery, a person's turns from Dispatch, and the model-request context.
   It publishes the plugin interface from its factory.
 
-- `bin/dispatch`, on the session's `PATH`: a forwarder that runs the `bin/dispatch` of the `@sjawhar/pi-dispatch` beside this plugin, until a later release removes it. The Dispatch skills ship in `@sjawhar/pi-dispatch`; the `dispatch-first` text the extension injects is built into `dist/envoy.js`.
+- `bin/dispatch`, on the session's `PATH`: a forwarder that runs the `bin/dispatch` of the `@sjawhar/pi-dispatch` beside this plugin, until a later release removes it.
+  The Dispatch skills ship in `@sjawhar/pi-dispatch`; the `dispatch-first` text the extension injects is built into `dist/envoy.js`.
   The extension registers no Dispatch tool, so every host reaches Dispatch through one executor.
 
 ## Invariants
