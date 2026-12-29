@@ -260,7 +260,7 @@ export const reached = (host: ReturningHost): number =>
 
 export type RecordedTestHost = Awaited<ReturnType<typeof bootRecordedHost>>;
 
-export const ANOTHER = "55555555-5555-4555-8555-555555555555";
+const ANOTHER = "55555555-5555-4555-8555-555555555555";
 
 export async function queueAnotherFirst(host: RecordedTestHost): Promise<void> {
   host.relay(9, personMail({ message: ANOTHER, event: "dispatch-another", body: "First this." }));

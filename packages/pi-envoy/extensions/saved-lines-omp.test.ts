@@ -10,7 +10,7 @@ import {
   spawnRpc,
   writeStandinProfile,
 } from "@legion/pi-shared/test/omp-harness";
-import { span } from "@legion/test-fixtures/wait";
+import { settled, span } from "@legion/test-fixtures/wait";
 
 const binary = process.env.LEGION_TEST_OMP;
 const onActions = process.env.GITHUB_ACTIONS === "true";
@@ -116,7 +116,7 @@ async function startSession(
       steps.push({ id, step, line });
       wake.resolve();
       wake = Promise.withResolvers<void>();
-      return Promise.race([said.promise, rpc.closed]);
+      return settled(`Oh My Pi to answer ${step}`, Promise.race([said.promise, rpc.closed]));
     },
   };
   return { database, session };
@@ -165,8 +165,7 @@ test.skipIf(binary === undefined && !onActions)(
     await held;
     expect(await session.ask("confirm")).toBe("saved");
     expect(copiesIn(database, "second line")).toBe(1);
-  },
-  120_000
+  }
 );
 
 test.skipIf(binary === undefined && !onActions)(
@@ -182,6 +181,5 @@ test.skipIf(binary === undefined && !onActions)(
     expect(files).toHaveLength(1);
     const journal = await readFile(path.join(session.sessions, files[0] ?? ""), "utf8");
     expect(journal.split('"first line"')).toHaveLength(2);
-  },
-  120_000
+  }
 );
