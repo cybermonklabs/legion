@@ -44,6 +44,7 @@ interface Snapshot extends AnchorRow, Place {
 }
 
 interface PressedRow {
+  mark?: Element;
   row: Element;
   top: number;
 }
@@ -665,6 +666,7 @@ export class ViewportAnchor extends Component<
     window.removeEventListener("pointerup", this.pressEnded, true);
     window.removeEventListener("pointercancel", this.pressEnded, true);
     window.removeEventListener("blur", this.clearMarkedPress);
+    this.clearMarkedPress();
     claimHearers.delete(this.claimHeard);
     if (this.owns !== null) {
       window.removeEventListener("pointermove", this.pointerMoved, true);
@@ -741,13 +743,24 @@ export class ViewportAnchor extends Component<
     this.pressEnds = undefined;
     this.pressedOn = event.target instanceof Node ? event.target : null;
     const { pointerMark } = this.props;
-    if (pointerMark !== undefined && event.isPrimary && event.button === 0) {
-      const mark = event.target instanceof Element ? event.target.closest(pointerMark) : null;
-      this.markedPress = mark === null ? null : { pointerId: event.pointerId, mark };
+    if (pointerMark === undefined || !event.isPrimary || event.button !== 0) return;
+    this.clearMarkedPress();
+    const mark = event.target instanceof Element ? event.target.closest(pointerMark) : null;
+    if (mark === null) return;
+    this.markedPress = { pointerId: event.pointerId, mark };
+    if (event.pointerType === "mouse") {
+      // Pointerup waits for the last button. Mouseup also fires when the first button lifts.
+      window.addEventListener("mouseup", this.mouseReleased, true);
     }
   };
 
+  private readonly mouseReleased = (event: MouseEvent): void => {
+    if (event.button === 0) this.clearMarkedPress();
+  };
+
   private readonly clearMarkedPress = (): void => {
+    if (this.markedPress === null) return;
+    window.removeEventListener("mouseup", this.mouseReleased, true);
     this.markedPress = null;
   };
 
@@ -763,6 +776,7 @@ export class ViewportAnchor extends Component<
 
   private readonly setRoot = (node: HTMLElement | null): void => {
     if (this.root !== null) {
+      this.clearMarkedPress();
       this.root.removeEventListener("pointerover", this.pointerOver);
       this.root.removeEventListener("pointerout", this.pointerOut);
       this.root.removeEventListener("focusin", this.focusMoved);
@@ -1036,9 +1050,14 @@ export class ViewportAnchor extends Component<
     if (this.boxClaimed()) return null;
     if (this.props.pointerMark !== undefined) {
       const root = this.root;
-      const row =
-        root === null ? null : rowWithin(root, `[${this.props.item}]`, this.markedPress?.mark ?? null);
-      return row === null ? null : { row, top: row.getBoundingClientRect().top };
+      const mark = this.markedPress?.mark;
+      if (root === null || mark === undefined) return null;
+      const row = rowWithin(root, `[${this.props.item}]`, mark);
+      if (row === null || mark.getClientRects().length === 0) {
+        this.clearMarkedPress();
+        return null;
+      }
+      return { mark, row, top: row.getBoundingClientRect().top };
     }
     const pressed = this.pressedRow();
     if (pressed !== null) return pressed;
@@ -1116,8 +1135,12 @@ export class ViewportAnchor extends Component<
     if ((pressMoved && snapshot.via === "focus") || wholeBefore) this.showFocused(element);
   }
 
-  private keepPressedRow({ row, top }: PressedRow): void {
+  private keepPressedRow({ mark, row, top }: PressedRow): void {
     this.keepPlace(null);
+    if (mark !== undefined && (!row.contains(mark) || mark.getClientRects().length === 0)) {
+      this.clearMarkedPress();
+      return;
+    }
     if (!row.isConnected) return;
     const delta = row.getBoundingClientRect().top - top;
     if (delta !== 0) this.moveBy(delta);
