@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """From the tested checkout, run the base's ci-required.py BASE_SHA TESTED_SHA."""
 
+import json
 import os
 import re
 import subprocess
@@ -90,7 +91,8 @@ def owners(base, head):
     fields = iter(files.split('\0')[:-1])
     for status, path in zip(fields, fields, strict=True):
         parents = [parent.as_posix() if parent.parts else '' for parent in PurePosixPath(path).parents]
-        for tree in ([after] if status == 'A' else [before, after]):
+        boundary = PurePosixPath(path).name in ('BUILD', 'BUILD.bazel')
+        for tree in ([after] if status == 'A' and not boundary else [before, after]):
             package = next((parent for parent in parents if parent in tree), None)
             if package is None or tree[package] not in ('100644', '100755'):
                 sys.exit(f'No regular BUILD file owns {path!r}')
@@ -109,23 +111,28 @@ def tests(packages):
     patterns = ' '.join(f'//{package}:*' for package in sorted(packages))
     query = (
         f'let pool = set({patterns}) in '
-        'let tests = kind(".*_test rule$", $pool) in '
-        r'($tests except attr(tags, "(\[|, )manual(,|\])", $tests)) '
+        'kind(".*_test rule$", $pool) '
         r'union filter(":BUILD(\.bazel)?$", $pool)'
     )
     rows = subprocess.check_output([
-        os.environ.get('BAZEL') or 'bazel', 'query', '--nokeep_going', '--order_output=no', '--output=label_kind', query,
+        os.environ.get('BAZEL') or 'bazel', 'query', '--package_path=%workspace%', '--nokeep_going',
+        '--order_output=no', '--output=streamed_jsonproto', '--proto:output_rule_attrs=tags',
+        '--noproto:rule_inputs_and_outputs', query,
     ], text=True)
     loaded, labels = set(), set()
     for row in rows.splitlines():
-        kind, _, label = row.rpartition(' ')
+        entry = json.loads(row)
+        rule = entry.get('rule')
+        label = (rule or entry['sourceFile'])['name']
         package, _, target = label.removeprefix('//').partition(':')
         if not label.startswith('//') or package not in packages or not re.fullmatch(r'[^\s:*]+', target):
             sys.exit(f'Unexpected Bazel result: {row!r}')
-        if kind == 'source file' and target in ('BUILD', 'BUILD.bazel'):
+        if entry['type'] == 'SOURCE_FILE' and target in ('BUILD', 'BUILD.bazel'):
             loaded.add(package)
-        elif kind.endswith('_test rule'):
-            labels.add(label)
+        elif entry['type'] == 'RULE' and rule['ruleClass'].endswith('_test'):
+            tags = [attr for attr in rule.get('attribute', []) if attr['name'] == 'tags']
+            if not any('manual' in attr.get('stringListValue', []) for attr in tags):
+                labels.add(label)
         else:
             sys.exit(f'Unexpected Bazel target: {row!r}')
     if packages != loaded:

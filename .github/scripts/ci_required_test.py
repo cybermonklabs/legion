@@ -1,3 +1,4 @@
+import json
 import os
 import subprocess
 import sys
@@ -42,8 +43,20 @@ class RequiredTest(unittest.TestCase):
         self.git('commit', '-qm', 'fixture')
         return self.git('rev-parse', 'HEAD')
 
-    def select(self, head, rows='', *, fails=False):
-        self.write('results', rows)
+    def results(self, rows, tags=None):
+        entries = []
+        for line in rows.splitlines():
+            kind, _, label = line.rpartition(' ')
+            if kind == 'source file':
+                entry = {'type': 'SOURCE_FILE', 'sourceFile': {'name': label}}
+            else:
+                attrs = [{'name': 'tags', 'stringListValue': (tags or {}).get(label, [])}]
+                entry = {'type': 'RULE', 'rule': {'name': label, 'ruleClass': kind.removesuffix(' rule'), 'attribute': attrs}}
+            entries.append(json.dumps(entry))
+        self.write('results', '\n'.join(entries))
+
+    def select(self, head, rows='', *, fails=False, tags=None):
+        self.results(rows, tags)
         result = subprocess.run([sys.executable, '-I', SCRIPT, self.base, head], env=self.env,
                                 cwd=self.root, capture_output=True, text=True)
         if fails:
@@ -74,7 +87,7 @@ sh_test rule //pkg/nested:unit
         query = (self.root / 'query').read_text()
         self.assertIn('set(//:* //pkg:* //pkg/nested:* //scripts:*)', query)
         self.assertNotIn('attr(size,', query)
-        self.assertIn('except attr(tags,', query)
+        self.assertIn('--package_path=%workspace%', query)
         self.assertNotIn('//...', query)
         self.assertNotIn(':all', query)
 
@@ -103,7 +116,8 @@ service_test rule //packages/envoy/sub:smoke
 
     def test_non_small_shards_stay_selected(self):
         self.write('packages/envoy/internal/dispatch/api/BUILD.bazel')
-        result = self.select(self.commit(), '''source file //packages/envoy/internal/dispatch/api:BUILD.bazel
+        result = self.select(self.commit(), '''source file //:BUILD.bazel
+source file //packages/envoy/internal/dispatch/api:BUILD.bazel
 go_test rule //packages/envoy/internal/dispatch/api:api_test_shard_44
 go_test rule //packages/envoy/internal/dispatch/api:api_alone_test
 ''')
@@ -116,13 +130,20 @@ go_test rule //packages/envoy/internal/dispatch/api:api_alone_test
         self.write('pkg/promoted/old')
         self.base = self.commit()
         self.write('pkg/promoted/BUILD.bazel')
-        (self.root / 'pkg/promoted/old').unlink()
         result = self.select(self.commit(), '''source file //pkg:BUILD.bazel
 source file //pkg/promoted:BUILD.bazel
 sh_test rule //pkg:parent
 sh_test rule //pkg/promoted:child
 ''')
         self.assertEqual(['//pkg/promoted:child', '//pkg:parent'], result.stdout.splitlines())
+
+    def test_only_the_exact_manual_tag_excludes_a_test(self):
+        self.write('pkg/new')
+        result = self.select(self.commit(), '''source file //pkg:BUILD.bazel
+sh_test rule //pkg:manual
+sh_test rule //pkg:similar
+''', tags={'//pkg:manual': ['cpu:2', 'manual'], '//pkg:similar': ['[manual]']})
+        self.assertEqual(['//pkg:similar'], result.stdout.splitlines())
 
     def test_incomplete_or_unexpected_query_cannot_pass(self):
         self.write('pkg/new')
@@ -163,7 +184,7 @@ sh_test rule //pkg/promoted:child
         select, = [step for step in steps if step.get('name') == 'Select affected targets with bazel-diff']
         self.write('.github/scripts/ci-required.py', 'print("//:candidate")')
         head = self.commit()
-        self.write('results', 'source file //:BUILD.bazel\nsh_test rule //:trusted\n')
+        self.results('source file //:BUILD.bazel\nsh_test rule //:trusted\n')
         runner = self.root / 'runner'
         runner.mkdir()
         for status in ('7', '0'):
