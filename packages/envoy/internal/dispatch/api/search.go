@@ -624,6 +624,7 @@ type searchStatements struct {
 	bm25CountSeveral          string
 	bm25CountUntil            string
 	bm25CountSeveralUntil     string
+	exactNumber               *searchStatements
 }
 
 var searchStatementsByKinds [int(searchNoKind) + 1]searchStatements
@@ -663,14 +664,11 @@ func (p searchParameters) statements() *searchStatements {
 func (pair *searchStatements) build(k searchKinds, missing store.SearchIndexSet, builtin bool) {
 	exclude := k.exclusion()
 	k = k.candidateKinds()
-	keyword := func(projects searchProjectScope, window searchWindow, seen int) string {
-		return searchQOpenerIn(9, window, false, projects) +
-			searchBM25QueryBody(projects, window, k, exclude, searchBM25ParamsFor(9, seen, window), missing)
+	pair.buildPages(k, exclude, missing, false)
+	if k == 0 {
+		pair.exactNumber = &searchStatements{}
+		pair.exactNumber.buildPages(k, exclude, missing, true)
 	}
-	pair.keyword = keyword(searchOneProject, searchSince, searchSeenParam)
-	pair.keywordSeveral = keyword(searchSeveralProjects, searchSince, searchSeenParam)
-	pair.keywordUntil = keyword(searchOneProject, searchUntil, searchSeenParamUntil)
-	pair.keywordSeveralUntil = keyword(searchSeveralProjects, searchUntil, searchSeenParamUntil)
 	if builtin {
 		for projects := range pair.builtinRead {
 			for window := range pair.builtinRead[projects] {
@@ -695,10 +693,35 @@ func (pair *searchStatements) build(k searchKinds, missing store.SearchIndexSet,
 	pair.bm25CountSeveral = count(searchSeveralProjects, searchSince)
 	pair.bm25CountUntil = count(searchOneProject, searchUntil)
 	pair.bm25CountSeveralUntil = count(searchSeveralProjects, searchUntil)
+}
+
+func (pair *searchStatements) buildPages(k searchKinds, exclude string, missing store.SearchIndexSet, exactNumber bool) {
+	keyword := func(projects searchProjectScope, window searchWindow, seen int) string {
+		p := searchBM25ParamsFor(9, seen, window)
+		var body string
+		if exactNumber {
+			body = searchBM25KeywordCandidates(projects, window, k, exclude, p) +
+				searchExactNumberCandidatesSQL(projects, window, k, p, missing)
+		} else {
+			body = searchBM25QueryBody(projects, window, k, exclude, p, missing)
+		}
+		return searchQOpenerIn(9, window, false, projects) + body
+	}
+	pair.keyword = keyword(searchOneProject, searchSince, searchSeenParam)
+	pair.keywordSeveral = keyword(searchSeveralProjects, searchSince, searchSeenParam)
+	pair.keywordUntil = keyword(searchOneProject, searchUntil, searchSeenParamUntil)
+	pair.keywordSeveralUntil = keyword(searchSeveralProjects, searchUntil, searchSeenParamUntil)
 	meaning := func(projects searchProjectScope, window searchWindow, seen int, scope meaningProjectScope) string {
 		meaningKinds := k | searchMeaningUnindexedKinds
-		return searchQOpenerIn(12, window, true, projects) + searchMeaningArms(seen, scope, window, meaningKinds) +
-			searchBM25MeaningPage(projects, window, k, meaningKinds, exclude, searchBM25ParamsFor(12, seen, window), missing)
+		p := searchBM25ParamsFor(12, seen, window)
+		var body string
+		if exactNumber {
+			body = searchBM25MeaningCandidates(projects, window, k, meaningKinds, exclude, p) +
+				searchExactNumberCandidatesSQL(projects, window, k, p, missing)
+		} else {
+			body = searchBM25MeaningPage(projects, window, k, meaningKinds, exclude, p, missing)
+		}
+		return searchQOpenerIn(12, window, true, projects) + searchMeaningArms(seen, scope, window, meaningKinds) + body
 	}
 	pair.meaningEvery = meaning(searchOneProject, searchSince, searchMeaningSeenParam, meaningEveryProject)
 	pair.meaningScoped = meaning(searchOneProject, searchSince, searchMeaningSeenParam, meaningOneProject)
@@ -707,6 +730,14 @@ func (pair *searchStatements) build(k searchKinds, missing store.SearchIndexSet,
 	pair.meaningSeveralJoined = meaning(searchSeveralProjects, searchSince, searchMeaningSeenParam, meaningSeveralProjectsJoined)
 	pair.meaningJoinedUntil = meaning(searchOneProject, searchUntil, searchMeaningSeenParamUntil, meaningOneProjectJoined)
 	pair.meaningSeveralJoinedUntil = meaning(searchSeveralProjects, searchUntil, searchMeaningSeenParamUntil, meaningSeveralProjectsJoined)
+}
+
+func (p searchParameters) pageStatements() *searchStatements {
+	statements := p.statements()
+	if p.versions == nil && p.listsWordsFirst() {
+		return statements.exactNumber
+	}
+	return statements
 }
 
 func searchParam(number int) string {
@@ -805,7 +836,7 @@ func (e *endedSearchStatement) Error() string { return e.err.Error() }
 func (e *endedSearchStatement) Unwrap() error { return e.err }
 
 func searchEndedAt(err error, bound time.Duration) error {
-	if !searchStatementEnded(err) {
+	if !searchStatementEnded(err) && !errors.Is(err, errSearchTimedOut) {
 		return err
 	}
 	return &endedSearchStatement{bound: bound, err: err}
@@ -1966,9 +1997,10 @@ func (s *server) runKeywordSearch(ctx context.Context, parameters searchParamete
 	statement := parameters.keywordStatement()
 	arguments := searchQueryArguments(ctx, parameters)
 	broadened := false
+	var read searchBM25Read
 	if parameters.versions == nil {
 		step := searchTraceOf(ctx).startBM25()
-		read, err := readBM25(ctx, tx, parameters, bound)
+		read, err = readBM25(ctx, tx, parameters, bound)
 		step.finishBM25(ctx, searchFailed(ctx, searchEndedAt(err, bound)), read.path)
 		if err != nil {
 			return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
@@ -1979,7 +2011,7 @@ func (s *server) runKeywordSearch(ctx context.Context, parameters searchParamete
 		arguments = searchBM25StatementArguments(arguments, read, s.deps.SearchAddedIssues)
 		broadened = read.broadened
 	}
-	rows, err := tx.Query(ctx, statement, arguments...)
+	rows, err := querySearchPage(ctx, tx, parameters, read, statement, arguments)
 	if err != nil {
 		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 	}
@@ -2001,7 +2033,7 @@ func (p searchParameters) keywordStatement() string {
 	if p.versions != nil {
 		return searchAsOfQuery(*p.versions, p.ranksFirstAtACut(), p.kinds)
 	}
-	statements := p.statements()
+	statements := p.pageStatements()
 	switch several, until := p.projectScope() == searchSeveralProjects, p.until != nil; {
 	case several && until:
 		return statements.keywordSeveralUntil
@@ -2035,7 +2067,7 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 		statement, shape = meaningStatementAtACut(parameters)
 	} else {
 		filtered := parameters.filtered()
-		statements := parameters.statements()
+		statements := parameters.pageStatements()
 		several := parameters.projectScope() == searchSeveralProjects
 		statement, shape = meaningStatementFor(statements, parameters.project, filtered)
 		if several {
@@ -2074,14 +2106,14 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 		arguments = searchMeaningQueryArguments(ctx, parameters, vector, s.deps.Embedder.Identity())
 	}
 	if waited {
-		if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(time.Until(read.deadline))); err != nil {
+		if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(read.deadline.Sub(parameters.boundClock().Now()))); err != nil {
 			return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 		}
 	}
 	if parameters.versions == nil {
 		arguments = searchBM25StatementArguments(arguments, read, s.deps.SearchAddedIssues)
 	}
-	rows, err := tx.Query(ctx, statement, arguments...)
+	rows, err := querySearchPage(ctx, tx, parameters, read, statement, arguments)
 	if err != nil {
 		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 	}

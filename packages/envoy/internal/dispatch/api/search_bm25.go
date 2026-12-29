@@ -38,11 +38,11 @@ const (
 const searchTotalCap = contracts.SearchTotalCap
 
 type searchBM25Params struct {
-	words, must, status, author, since, until, seen, viewer, top, addIssue, wordsFirst, count int
+	words, must, status, author, since, until, seen, viewer, top, addIssue, count int
 }
 
 func searchBM25ParamsFor(base, seen int, window searchWindow) searchBM25Params {
-	p := searchBM25Params{status: base + 1, author: base + 2, since: base + 3, seen: seen, viewer: seen + 1, words: seen + 4, must: seen + 5, top: seen + 6, addIssue: seen + 10, wordsFirst: seen + 11, count: seen + 12}
+	p := searchBM25Params{status: base + 1, author: base + 2, since: base + 3, seen: seen, viewer: seen + 1, words: seen + 4, must: seen + 5, top: seen + 6, addIssue: seen + 10, count: seen + 11}
 	if window == searchUntil {
 		p.until = base + 4
 	}
@@ -544,9 +544,9 @@ func searchBM25Top(p searchBM25Params) string {
     from unnest($%[1]d::text[], $%[2]d::text[], $%[3]d::text[], $%[4]d::timestamptz[]) with ordinality as t(list, kind, id, written_at, at)
 ),
 placement as (
-  select $%[5]d::boolean as add_issue, $%[6]d::boolean as words_first
+  select $%[5]d::boolean as add_issue
 ),
-`, p.top, p.top+1, p.top+2, p.top+3, p.addIssue, p.wordsFirst)
+`, p.top, p.top+1, p.top+2, p.top+3, p.addIssue)
 }
 
 func searchBM25Legs(projects searchProjectScope, window searchWindow, kinds searchKinds) string {
@@ -624,6 +624,10 @@ func searchNamedKeyMeets(matches string) string {
 }
 
 func searchBM25Fused(addIssues bool, window searchWindow) string {
+	return searchBM25FusedAs(addIssues, window, "fused")
+}
+
+func searchBM25FusedAs(addIssues bool, window searchWindow, fused string) string {
 	added := ""
 	if addIssues {
 		added = fmt.Sprintf(`
@@ -653,7 +657,7 @@ documents_best as (
    where d.kind = 'document' and l.issue_key is not null
    order by l.issue_key, d.score desc, l.id
 ),
-fused_unplaced as (
+%[4]s as (
   select f.kind, f.id, f.own_lead,
          case when f.kind = 'issue'
               then greatest(f.score, coalesce(b.score + %[2]g, 0))
@@ -663,14 +667,7 @@ fused_unplaced as (
     from fused_lists f
     left join documents_best b on f.kind = 'issue' and b.issue_key = f.id%[3]s
 ),
-`, searchOwnKeyScoreSQL, searchIssueAboveItsDocument, added) + searchLiteralItemsSQL + fmt.Sprintf(`fused as (
-  select f.kind, f.id, f.own_lead,
-         f.score + case when l.literal and not f.own_lead then %[1]g else 0 end as score,
-         f.passage_id,
-         f.passage_score + case when l.literal and not f.own_lead then %[1]g else 0 end as passage_score
-    from fused_unplaced f join literal_items l using (kind, id)
-),
-`, searchWordsFirstLead)
+`, searchOwnKeyScoreSQL, searchIssueAboveItsDocument, added, fused)
 }
 
 func searchIssueAddedFilters(window searchWindow) string {
@@ -754,6 +751,10 @@ func countBM25(ctx context.Context, tx pgx.Tx, parameters searchParameters, read
 }
 
 func searchBM25QueryBody(projects searchProjectScope, window searchWindow, kinds searchKinds, exclude string, p searchBM25Params, missing store.SearchIndexSet) string {
+	return searchBM25KeywordCandidates(projects, window, kinds, exclude, p) + searchBM25FusedPage(projects, window, kinds, p, missing)
+}
+
+func searchBM25KeywordCandidates(projects searchProjectScope, window searchWindow, kinds searchKinds, exclude string, p searchBM25Params) string {
 	return searchBM25Top(p) + searchKindsCTE(searchBM25Legs(projects, window, kinds), exclude, p.seen) + `ranked as (
   select *, row_number() over (partition by kind, list order by own desc, r desc, updated_at desc, id) as pos
     from kinds
@@ -761,7 +762,7 @@ func searchBM25QueryBody(projects searchProjectScope, window searchWindow, kinds
 legs as (
   select * from ranked where pos <= $7
 ),
-` + searchBM25FusedPage(projects, window, kinds, p, missing)
+`
 }
 
 func searchBM25FusedPage(projects searchProjectScope, window searchWindow, kinds searchKinds, p searchBM25Params, missing store.SearchIndexSet) string {
@@ -785,6 +786,10 @@ const searchBM25LegsUnique = `legs_unique as (
 `
 
 func searchBM25MeaningPage(projects searchProjectScope, window searchWindow, kinds, meaningKinds searchKinds, exclude string, p searchBM25Params, missing store.SearchIndexSet) string {
+	return searchBM25MeaningCandidates(projects, window, kinds, meaningKinds, exclude, p) + searchBM25FusedPage(projects, window, kinds, p, missing)
+}
+
+func searchBM25MeaningCandidates(projects searchProjectScope, window searchWindow, kinds, meaningKinds searchKinds, exclude string, p searchBM25Params) string {
 	var arms strings.Builder
 	arms.WriteString(searchBM25Legs(projects, window, kinds))
 	for index, kind := range searchIndexedKinds {
@@ -802,7 +807,7 @@ func searchBM25MeaningPage(projects searchProjectScope, window searchWindow, kin
                   where s.kind = k.kind and s.id = k.id
                     and s.search @@ ` + must + `::tsquery)
 ),
-` + searchOwnWindowLegs(kinds, p.seen, "issue_author") + searchBM25FusedPage(projects, window, kinds, p, missing)
+` + searchOwnWindowLegs(kinds, p.seen, "issue_author")
 }
 
 const searchFlagWordsText = `regexp_replace($1, '(?<=^[^"]*(?:"[^"]*"[^"]*)*)(^|[ \t\n\r\f\v(!&|<])(--[-]*[!&|()<]*[^- \t\n\r\f\v"!&|()<](?:[^ \t\n\r\f\v"]*[^ \t\n\r\f\v"!&|()<])?)([()!&|<]*)(?=[ \t\n\r\f\v"]|$)', '\1"\2"\3', 'g')`
@@ -885,7 +890,6 @@ type searchBM25Read struct {
 	deadline          time.Time
 	matched           *int64
 	broadened         bool
-	wordsFirst        bool
 	path              string
 }
 
@@ -940,7 +944,6 @@ func readBM25(ctx context.Context, tx pgx.Tx, parameters searchParameters, bound
 		return searchBM25Read{path: read.path}, err
 	}
 	read.deadline = started.Add(bound)
-	read.wordsFirst = parameters.listsWordsFirst()
 	return read, nil
 }
 
@@ -1102,7 +1105,7 @@ func searchBM25StatementArguments(arguments []any, read searchBM25Read, addedIss
 		arguments[0] = searchBroadenedSnippetQuery(read.engine.ranked)
 	}
 	addIssue := addedIssues && !read.broadened && read.engine.conditions == ""
-	arguments = append(arguments, read.engine.ranked, read.engine.conditions, lists, kinds, ids, written, addIssue, read.wordsFirst)
+	arguments = append(arguments, read.engine.ranked, read.engine.conditions, lists, kinds, ids, written, addIssue)
 	if read.matched != nil {
 		arguments = append(arguments, *read.matched)
 	}
