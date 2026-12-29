@@ -972,7 +972,12 @@ type readAsBeforeListener struct {
 	keys       map[string]bool
 	successors map[string]readAsBeforeSuccessors
 	registries map[string]string
-	nextReads  map[string][]string
+	nextReads  map[string][]readAsBeforeRead
+}
+
+type readAsBeforeRead struct {
+	registry string
+	after    time.Duration
 }
 
 type readAsBeforeSuccessors struct {
@@ -988,9 +993,15 @@ func (l *readAsBeforeListener) answerRegistry(session, registry string) {
 }
 
 func (l *readAsBeforeListener) answerNextReads(session string, registries ...string) {
+	for _, registry := range registries {
+		l.answerNextReadAfter(session, registry, 0)
+	}
+}
+
+func (l *readAsBeforeListener) answerNextReadAfter(session, registry string, after time.Duration) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.nextReads[session] = append(l.nextReads[session], registries...)
+	l.nextReads[session] = append(l.nextReads[session], readAsBeforeRead{registry: registry, after: after})
 }
 
 func (l *readAsBeforeListener) nameSuccessors(session string, answer readAsBeforeSuccessors) {
@@ -1008,7 +1019,7 @@ type readAsBeforeStall struct {
 func newReadAsBeforeListener(t *testing.T, sessions map[string]readAsBeforeSession, roles map[string]string) *readAsBeforeListener {
 	t.Helper()
 	listener := &readAsBeforeListener{sessions: sessions, roles: roles, gates: map[string]chan struct{}{}, keys: map[string]bool{},
-		successors: map[string]readAsBeforeSuccessors{}, registries: map[string]string{}, nextReads: map[string][]string{}}
+		successors: map[string]readAsBeforeSuccessors{}, registries: map[string]string{}, nextReads: map[string][]readAsBeforeRead{}}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer listener.calls.took()()
 		if r.Method == http.MethodGet {
@@ -1066,11 +1077,15 @@ func (l *readAsBeforeListener) writeRegistry(w http.ResponseWriter, r *http.Requ
 	if registry, set := l.registries[id]; set {
 		session.registry, known = registry, true
 	}
+	var after time.Duration
 	if next := l.nextReads[id]; len(next) > 0 && !withStopped {
-		session.registry, known = next[0], true
+		session.registry, known, after = next[0].registry, true, next[0].after
 		l.nextReads[id] = next[1:]
 	}
 	l.mu.Unlock()
+	if after > 0 {
+		testwait.Within(r.Context().Done(), after)
+	}
 	switch {
 	case session.registry == readAsBeforeUnreadable:
 		w.WriteHeader(http.StatusServiceUnavailable)

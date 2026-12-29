@@ -180,9 +180,9 @@ func TestASettlementBoundIsTheTimeLeftRoundedUp(t *testing.T) {
 		{time.Millisecond, 0, "1", "1"},
 		{time.Nanosecond, 0, "1", "1"},
 		{1999 * time.Millisecond, 0, "1999", "1999"},
-		{MaintenanceSweepInterval, writeReceiptSettleLockWait, "500", "60000"},
+		{MaintenanceSweepInterval, WriteReceiptSettleLockWait, "500", "60000"},
 		{1999 * time.Millisecond, 1500 * time.Microsecond, "2", "1999"},
-		{300 * time.Millisecond, writeReceiptSettleLockWait, "300", "300"},
+		{300 * time.Millisecond, WriteReceiptSettleLockWait, "300", "300"},
 	} {
 		ticks := clocktest.New(time.Now())
 		recorded := &boundRecordingTx{}

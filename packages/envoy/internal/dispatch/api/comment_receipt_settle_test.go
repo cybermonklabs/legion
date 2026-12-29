@@ -182,6 +182,29 @@ func TestAPromiseOfASessionThatCameBackDuringThePassStaysPending(t *testing.T) {
 	}
 }
 
+// The settle acts on a gone answer only while it is fresh. The pass notes when it asked the
+// listener, and where that answer is older than WriteReceiptSettleLockWait once the settle holds the
+// post's lock, the settle asks again there: a session that came back in that time leaves its
+// promise pending. Here the listener takes longer than the bound to answer that S is gone, and
+// answers that S is running after.
+func TestAGoneAnswerOlderThanTheBoundIsAskedAgainBeforeTheSettle(t *testing.T) {
+	t.Parallel()
+	rig := newDirectPostRig(t)
+	post := rig.promisedPost(t)
+	rig.receiptDatedBack(t, post, "1 hour")
+	rig.listener.answerNextReadAfter(directSession, readAsBeforeEnded, WriteReceiptSettleLockWait+200*time.Millisecond)
+	if err := rig.served.settleCommentReceipts(context.Background()); err != nil {
+		t.Fatalf("settle the write receipts: %v", err)
+	}
+	if got := receiptOf(rig.readAttempt(t, post)); got != "pending" {
+		t.Fatalf("the promise of S, which came back while the answer that it was gone grew older than %s, reads %s, want pending",
+			WriteReceiptSettleLockWait, got)
+	}
+	if events := rig.receiptEvents(t, post); events != "[]" {
+		t.Fatalf("comment.written events = %s, want none", events)
+	}
+}
+
 // The session's own report that the post is not in its conversation reads not_written. Only the
 // session that took the attempt reports it, and it only goes forward: a written report after it
 // answers not_written as stored and writes nothing, and no settling pass replaces it.
@@ -251,6 +274,41 @@ func TestAReceiptAfterTheSettleMovesTheUnconfirmedPromiseToWritten(t *testing.T)
 	}
 	if events := rig.receiptEvents(t, post); events != "[unconfirmed written]" {
 		t.Fatalf("comment.written events = %s, want unconfirmed then written", events)
+	}
+}
+
+// The session's own report after Dispatch settled its promise unconfirmed replaces unconfirmed,
+// whichever it says, at either version of the route: written and not_written both go forward from
+// unconfirmed, and the database lets both through.
+func TestTheSessionsReportAfterTheSettleReplacesUnconfirmedEitherWay(t *testing.T) {
+	t.Parallel()
+	rig := newDirectPostRig(t)
+	type report struct{ version, state, post string }
+	reports := []report{{"v1", "written", ""}, {"v1", "not_written", ""}, {"v2", "written", ""}, {"v2", "not_written", ""}}
+	for i := range reports {
+		reports[i].post = rig.promisedPost(t)
+		rig.receiptDatedBack(t, reports[i].post, "1 hour")
+	}
+	rig.listener.answerRegistry(directSession, readAsBeforeEnded)
+	rig.settleReceipts(t)
+	rig.listener.answerRegistry(directSession, "")
+	for _, sent := range reports {
+		settled := rig.readAttempt(t, sent.post)
+		if receiptOf(settled) != "unconfirmed" {
+			t.Fatalf("before S's %s report at %s the promise reads %s, want unconfirmed", sent.state, sent.version, receiptOf(settled))
+		}
+		reported := rig.reportReceipt(t, sent.version, sent.post, sent.state, directSession)
+		if got := decodeBody[receiptAttempt](t, reported); reported.Code != http.StatusOK || receiptOf(got) != sent.state ||
+			got.WriteReceiptAt == nil || got.WriteReceiptAt.Before(*settled.WriteReceiptAt) {
+			t.Fatalf("S's %s report at %s after the settle: status=%d body=%s, want 200 %s at or after %v",
+				sent.state, sent.version, reported.Code, reported.Body.String(), sent.state, settled.WriteReceiptAt)
+		}
+		if got := receiptOf(rig.readAttempt(t, sent.post)); got != sent.state {
+			t.Fatalf("after S's %s report at %s alice reads the post as %s", sent.state, sent.version, got)
+		}
+		if events, want := rig.receiptEvents(t, sent.post), "[unconfirmed "+sent.state+"]"; events != want {
+			t.Fatalf("after S's %s report at %s the comment.written events = %s, want %s", sent.state, sent.version, events, want)
+		}
 	}
 }
 
@@ -361,7 +419,7 @@ func TestASettleThatMeetsALockedAttemptLetsThePostGoSoon(t *testing.T) {
 			err = within("the settle", func() error {
 				_, err := rig.served.settleCommentReceipt(passContext(), openWriteReceipt{
 					commentID: post, target: "session:" + directSession, attempt: 1, sessionID: directSession,
-				})
+				}, time.Now())
 				return err
 			})
 			if pgErr := (*pgconn.PgError)(nil); !errors.As(err, &pgErr) || pgErr.Code != pgerrcode.LockNotAvailable {

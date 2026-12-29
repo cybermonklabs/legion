@@ -18,9 +18,25 @@ import (
 
 const writeReceiptGrace = 5 * time.Minute
 
-const writeReceiptSettleLockWait = 500 * time.Millisecond
+// WriteReceiptSettleLockWait bounds how long a settle of a write receipt waits while it holds or
+// takes the post's lock. Each lock wait of the settle ends there, and so does the listener's
+// answer the settle asks for again, with the post's lock held, when the gone answer the pass acted
+// on is older than this: that ask is the cost of settling only on a fresh gone, and this cap is
+// what bounds it. An answer that does not come inside it, or comes as an error, is not gone, and
+// the promise stays pending.
+const WriteReceiptSettleLockWait = 500 * time.Millisecond
 
 var writeReceiptSettleActor = model.Actor{Kind: "system", ID: "write-receipt-settle"}
+
+var errListenerUnanswered = errors.New("the listener did not say in time whether the session is gone")
+
+type receiptSettle int
+
+const (
+	receiptLeft receiptSettle = iota
+	receiptSettled
+	receiptSessionRunning
+)
 
 type openWriteReceipt struct {
 	commentID string
@@ -50,6 +66,7 @@ func (s *server) settleCommentReceipts(ctx context.Context) error {
 			if alive[receipt.sessionID] {
 				continue
 			}
+			asked := s.clock().Now()
 			sessionGone, err := s.sessionGone(ctx, receipt.sessionID)
 			if err != nil {
 				slog.Warn("dispatch: the listener could not say whether a session is gone; its write receipts wait",
@@ -60,10 +77,15 @@ func (s *server) settleCommentReceipts(ctx context.Context) error {
 				alive[receipt.sessionID] = true
 				continue
 			}
-			settled, err := s.settleCommentReceipt(ctx, receipt)
+			settled, err := s.settleCommentReceipt(ctx, receipt, asked)
 			if err != nil {
 				if settlementBoundHit(ctx, err) {
 					return errSweepCutoff
+				}
+				if errors.Is(err, errListenerUnanswered) {
+					slog.Warn("dispatch: the listener could not say whether a session is gone; its write receipts wait",
+						"session", receipt.sessionID, "error", err)
+					return nil
 				}
 				if store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
 					slog.Warn("dispatch: a write receipt's post or attempt was locked past the settle's bound; it waits for the next pass",
@@ -74,8 +96,11 @@ func (s *server) settleCommentReceipts(ctx context.Context) error {
 					"target", receipt.target, "attempt", receipt.attempt, "session", receipt.sessionID, "error", err)
 				continue
 			}
-			if settled {
+			switch settled {
+			case receiptSettled:
 				total++
+			case receiptSessionRunning:
+				alive[receipt.sessionID] = true
 			}
 		}
 		if len(open) < s.sweepBatchSize() {
@@ -124,24 +149,35 @@ func (s *server) sessionGone(ctx context.Context, sessionID string) (bool, error
 	return session.State == dispatchenvoy.StateGone, nil
 }
 
-func (s *server) settleCommentReceipt(ctx context.Context, receipt openWriteReceipt) (bool, error) {
+func (s *server) settleCommentReceipt(ctx context.Context, receipt openWriteReceipt, goneAsked time.Time) (receiptSettle, error) {
 	if sweepStopped(ctx) {
-		return false, errSweepCutoff
+		return receiptLeft, errSweepCutoff
 	}
 	comment, err := s.loadComment(ctx, s.deps.Store.Pool, receipt.commentID)
 	if err != nil {
-		return false, err
+		return receiptLeft, err
 	}
 	tx, err := s.beginDeliverySettlement(ctx)
 	if err != nil {
-		return false, err
+		return receiptLeft, err
 	}
 	defer tx.Rollback(ctx)
-	if err := boundSettlementLocks(ctx, tx, writeReceiptSettleLockWait); err != nil {
-		return false, err
+	if err := boundSettlementLocks(ctx, tx, WriteReceiptSettleLockWait); err != nil {
+		return receiptLeft, err
 	}
 	if _, err := s.lockOwnerOfComment(ctx, tx, comment.ID); err != nil {
-		return false, err
+		return receiptLeft, err
+	}
+	if s.clock().Now().Sub(goneAsked) > WriteReceiptSettleLockWait {
+		asking, cancel := s.clock().WithTimeout(ctx, WriteReceiptSettleLockWait)
+		gone, err := s.sessionGone(asking, receipt.sessionID)
+		cancel()
+		if err != nil {
+			return receiptLeft, fmt.Errorf("%w: %w", errListenerUnanswered, err)
+		}
+		if !gone {
+			return receiptSessionRunning, nil
+		}
 	}
 	settled, err := scanCommentDelivery(tx.QueryRow(ctx, `
 		update comment_deliveries set `+model.WriteReceiptStepSQL("'"+model.WriteReceiptUnconfirmed+"'")+`
@@ -149,21 +185,21 @@ func (s *server) settleCommentReceipt(ctx context.Context, receipt openWriteRece
 		returning `+inboxsql.CommentDeliveryColumns,
 		comment.ID, receipt.target, receipt.attempt))
 	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
+		return receiptLeft, nil
 	}
 	if err != nil {
-		return false, err
+		return receiptLeft, err
 	}
 	appended, err := s.appendEvent(ctx, tx, commentOwner(comment).event("comment.written", writeReceiptSettleActor, model.CommentWrittenEventPayload{
 		CommentID: comment.ID, Attempt: receipt.attempt, SessionID: deref(settled.SessionID), Target: settled.Target,
 		DirectSessionID: deref(comment.DirectSessionID), WriteReceipt: model.WriteReceiptUnconfirmed, WriteReceiptAt: *settled.WriteReceiptAt,
 	}))
 	if err != nil {
-		return false, err
+		return receiptLeft, err
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return false, err
+		return receiptLeft, err
 	}
 	s.publish(ctx, appended)
-	return true, nil
+	return receiptSettled, nil
 }
