@@ -306,41 +306,36 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 			return
 		}
 	}
-	tx, err := s.begin(ctx)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	defer tx.Rollback(ctx)
 	var waiting removedTaskWaits
 	var eligibility []model.Event
-	if taskForm || textEdit {
+	tx, err := s.beginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) (err error) {
+		waiting, eligibility = nil, nil
+		if !taskForm && !textEdit {
+			project, err = lockRecordedIssue(ctx, tx, key)
+			return err
+		}
 		if graphWrite {
 			if err := lockIssueDependencyWrite(ctx, tx, project, writer.callerProject, issueWaitsInput{}, ""); err != nil {
-				s.writeHandlerError(w, r, err)
-				return
+				return err
 			}
 			current, err := workflowstore.NewestPlan(ctx, tx, key)
 			if err != nil {
-				s.writeHandlerError(w, r, err)
-				return
+				return err
 			}
-			current.CarryTaskSlotKeys(planID, input.Source, input.Generation, tasks)
-			_ = current.TransferTaskSlotKeys(tasks, input.Transfers)
-			waiting, err = planRemovalWaiters(ctx, tx, current, tasks)
+			preview := slices.Clone(tasks)
+			current.CarryTaskSlotKeys(planID, input.Source, input.Generation, preview)
+			_ = current.TransferTaskSlotKeys(preview, input.Transfers)
+			waiting, err = planRemovalWaiters(ctx, tx, current, preview)
 			if err != nil {
-				s.writeHandlerError(w, r, err)
-				return
+				return err
 			}
 		} else if taskForm {
 			if err := store.LockDeliveryEvidence(ctx, tx); err != nil {
-				s.writeHandlerError(w, r, err)
-				return
+				return err
 			}
 		}
 		if err := pullReads.lock(ctx, tx); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
+			return err
 		}
 		owners := []store.Owner{store.IssueOwner(key)}
 		if holder.TeamIssue != "" && holder.TeamIssue != key {
@@ -355,21 +350,28 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 		if taskForm {
 			eligibility, err = events.IssueEligibilityNotices(ctx, tx, []string{key}, issueEligibilityActor)
 			if err != nil {
-				s.writeHandlerError(w, r, err)
-				return
+				return err
 			}
 			for _, notice := range eligibility {
 				owners = append(owners, store.IssueOwner(*notice.IssueKey))
 			}
 		}
-		err = store.LockOwnersAndRead(ctx, tx, owners,
+		return store.LockOwnersAndRead(ctx, tx, owners,
 			`select project_key from issues where key = $1`, []any{key}, &project)
-		if err == nil {
-			var locked taskPlanHolder
-			locked, err = readTaskPlanHolder(ctx, tx, key)
-			if err == nil && locked != holder {
-				err = errReportStale
-			}
+	})
+	if err != nil {
+		if !taskForm && !textEdit {
+			err = issueNotFoundOf(err, key)
+		}
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	defer tx.Rollback(ctx)
+	if taskForm || textEdit {
+		locked, holderErr := readTaskPlanHolder(ctx, tx, key)
+		err = holderErr
+		if err == nil && locked != holder {
+			err = errReportStale
 		}
 		if err == nil {
 			err = requireTaskPlanSelection(ctx, tx, writer, key, project, input.PlanAttempt, input.ArchitectSession)
@@ -389,11 +391,6 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 			return
 		}
 	} else {
-		project, err = lockRecordedIssue(ctx, tx, key)
-		if err != nil {
-			s.writeHandlerError(w, r, issueNotFoundOf(err, key))
-			return
-		}
 		if err := s.refuseLegacyPlanWrite(r, tx, key, project, input.Actor); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -512,7 +509,6 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 		s.commitPlanWithNotices(w, r, tx, actor, written, set, selected, waiting, eligibility)
 		return
 	}
-	// A plan's plan.recorded is a record about its issue that no issue owns, so it moves no issue's sequence.
 	s.commitRecordWrite(w, r, tx, nil, actor, set, model.PlanRecordedEventType, func(changed []string) any {
 		return model.PlanRecordedEventPayload{PlanRecord: record, Changed: changed}
 	}, record, eligibility...)
