@@ -1954,7 +1954,7 @@ export function createChannelDelivery(input: ChannelDeliveryInput): ChannelDeliv
           if (input.notifier.card !== undefined) {
             await input.notifier.card({ content, status: true })
           } else {
-            await input.notifier.notification({ content, status: true, eventId })
+            await input.notifier.notification({ content, status: true, ...(eventId !== undefined ? { eventId } : undefined) })
           }
         } catch (error) {
           if (gap === true) {
