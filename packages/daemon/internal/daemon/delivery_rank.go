@@ -50,8 +50,10 @@ func (w *workflowRuntime) readDeliveryRank(ctx context.Context) {
 			}
 		}
 		if !retryFilters.IsZero() && !clock.Now().Before(retryFilters) {
-			heard = w.updateRankProjects(ctx, setProjects, heard, projects)
 			retryFilters = time.Time{}
+			if heard = w.updateRankProjects(ctx, setProjects, heard, projects); heard.unknown {
+				retryFilters = clock.Now().Add(rankRetryBase)
+			}
 		}
 		if !expires.IsZero() && !clock.Now().Before(expires) {
 			id := fmt.Sprintf("delivery-rank-expired:%s:%s:%d", w.dispatchProject, w.bootID, expiryID)
