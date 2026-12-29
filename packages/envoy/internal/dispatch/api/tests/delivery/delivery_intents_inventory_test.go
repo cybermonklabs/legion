@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 // TestEveryWriterOfADeliveryCommitsItsIntentsInItsOwnTransaction is the inventory of the writes
@@ -127,7 +128,7 @@ func deliveryWriteRoutes() map[string]string {
 func routeRequestTypes(route core.ApiRouteForTest) []reflect.Type {
 	var requests []any
 	switch route.Body.Kind {
-	case core.BodyStateUnionForTest, core.BodyKindUnionForTest:
+	case routing.BodyStateUnion, routing.BodyKindUnion:
 		for _, arm := range slices.Sorted(maps.Keys(route.Body.Arms)) {
 			requests = append(requests, route.Body.Arms[arm])
 		}

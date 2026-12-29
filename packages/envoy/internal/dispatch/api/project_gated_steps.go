@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"context"
 	"fmt"
 	"net/http"
@@ -56,7 +57,7 @@ func (s *server) putProjectGatedSteps(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if event == nil {
-		core.WriteJSON(w, http.StatusOK, projectGatedSteps{Project: project.Key, Steps: steps})
+		routing.WriteJSON(w, http.StatusOK, projectGatedSteps{Project: project.Key, Steps: steps})
 		return
 	}
 	if err := tx.Commit(r.Context()); err != nil {
@@ -64,7 +65,7 @@ func (s *server) putProjectGatedSteps(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.Publish(r.Context(), *event)
-	core.WriteJSON(w, http.StatusOK, projectGatedSteps{Project: project.Key, Steps: project.GatedSteps})
+	routing.WriteJSON(w, http.StatusOK, projectGatedSteps{Project: project.Key, Steps: project.GatedSteps})
 }
 
 func validGatedSteps(w http.ResponseWriter, r *http.Request, member string, sent *[]string) ([]string, bool) {

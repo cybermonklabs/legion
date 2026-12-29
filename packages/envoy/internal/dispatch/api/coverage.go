@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"context"
 
 	"log/slog"
@@ -30,7 +31,7 @@ func (s *server) getIssueCoverage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	trees.Resolve()
-	core.WriteJSON(w, http.StatusOK, coverage)
+	routing.WriteJSON(w, http.StatusOK, coverage)
 }
 
 func noCheckGap(blockID string) string {

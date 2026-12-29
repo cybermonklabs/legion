@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"context"
 
 	"errors"
@@ -113,7 +114,7 @@ func (s *server) getNearCopyChecks(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, page)
+	routing.WriteJSON(w, http.StatusOK, page)
 }
 
 func (s *server) getNearCopyCheck(w http.ResponseWriter, r *http.Request) {
@@ -135,7 +136,7 @@ func (s *server) getNearCopyCheck(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, check)
+	routing.WriteJSON(w, http.StatusOK, check)
 }
 
 func readNearCopyCheck(ctx context.Context, q store.Queryer, id string) (model.NearCopyCheck, error) {

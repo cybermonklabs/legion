@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"context"
 	"encoding/json"
 	"errors"
@@ -45,7 +46,7 @@ func (s *server) writeItemBlocks(w http.ResponseWriter, r *http.Request, kind re
 		return
 	}
 	s.withItemBlockTrees(r, &answer)
-	core.WriteJSON(w, http.StatusOK, answer)
+	routing.WriteJSON(w, http.StatusOK, answer)
 }
 
 func (s *server) itemBlocks(ctx context.Context, q core.Queryer, who model.Actor, kind refs.ItemKind, id string) (displaymodel.ItemBlocks, error) {

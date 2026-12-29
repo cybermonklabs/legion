@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"context"
 	"net/http"
 	"strings"
@@ -88,7 +89,7 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 	}
 	accesslog.NoteInboxGated(ctx, gated)
 	accesslog.NoteInboxQuoted(ctx, 0)
-	core.WriteJSON(w, http.StatusOK, asks)
+	routing.WriteJSON(w, http.StatusOK, asks)
 }
 
 func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, credential []byte, project, assigneeMode, assigneeLogin string, trees bool, reader *core.DisplayTreeReader) ([]core.InboxAskRead, error) {

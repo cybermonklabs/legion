@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 // The documents are committed artifacts and a generator's input, so two runs on one tree must
@@ -131,7 +132,7 @@ func TestARefusalStatusAlsoAnswersThePlainErrorBody(t *testing.T) {
 		tree, _ := testserver.ReadOpenAPITreeOf(t, version)
 		documents[version], _ = tree.(map[string]any)["paths"].(map[string]any)
 	}
-	plain := api.SchemaPrefix + "ErrorBody"
+	plain := routing.SchemaPrefix + "ErrorBody"
 	checked := 0
 	for _, route := range api.ServerRoutesForTest((api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooksEnabled: true}}))) {
 		paths := documents[route.Version]
@@ -141,7 +142,7 @@ func TestARefusalStatusAlsoAnswersThePlainErrorBody(t *testing.T) {
 			operation, _ := paths[pattern].(map[string]any)[strings.ToLower(method)].(map[string]any)
 			response, _ := operation["responses"].(map[string]any)[status].(map[string]any)
 			schema, _ := response["content"].(map[string]any)["application/json"].(map[string]any)["schema"].(map[string]any)
-			if _, plainOnly := refusal.Body.(core.ErrorBodyForTest); plainOnly {
+			if _, plainOnly := refusal.Body.(routing.ErrorBody); plainOnly {
 				if schema["$ref"] != plain && !slices.Contains(openAPIAnyOfRefs(schema), plain) {
 					t.Errorf("%s answers %s with %v, want %s", name, status, schema, plain)
 				}
@@ -168,7 +169,7 @@ func TestARefusalStatusAlsoAnswersThePlainErrorBody(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{api.SchemaPrefix + "ForeignChildOpenError", plain} {
+	for _, want := range []string{routing.SchemaPrefix + "ForeignChildOpenError", plain} {
 		if !strings.Contains(string(encoded), `"`+want+`"`) {
 			t.Errorf("PATCH /api/v1/issues/{key} answers 409 with %s, which does not name %s", encoded, want)
 		}
@@ -184,7 +185,7 @@ func TestARefusalStatusAlsoAnswersThePlainErrorBody(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestAnUndeclaredQueryKeyStatusAlsoAnswersThePlainErrorBody(t *testing.T) {
 	t.Parallel()
-	unknown, plain := api.SchemaPrefix+"QueryKeyUnknownBody", api.SchemaPrefix+"ErrorBody"
+	unknown, plain := routing.SchemaPrefix+"QueryKeyUnknownBody", routing.SchemaPrefix+"ErrorBody"
 	testserver.EachOpenAPIVersion(t, func(t *testing.T, version core.ApiVersionForTest) {
 		tree, _ := testserver.ReadOpenAPITreeOf(t, version)
 		paths, _ := tree.(map[string]any)["paths"].(map[string]any)
@@ -370,7 +371,7 @@ func TestTheV2CreateOfAProjectAnswersTheItemItsListPages(t *testing.T) {
 			if !names {
 				return schema
 			}
-			schema = apitest.OpenAPIAt(document, "components", "schemas", strings.TrimPrefix(reference, api.SchemaPrefix))
+			schema = apitest.OpenAPIAt(document, "components", "schemas", strings.TrimPrefix(reference, routing.SchemaPrefix))
 		}
 	}
 	answer := func(method, status string) map[string]any {
@@ -413,7 +414,7 @@ func TestTheIssueBodiesDescribeTheDueDateAsANullableDay(t *testing.T) {
 				if !ok {
 					return schema
 				}
-				schema = apitest.OpenAPIAt(document, "components", "schemas", strings.TrimPrefix(ref, api.SchemaPrefix))
+				schema = apitest.OpenAPIAt(document, "components", "schemas", strings.TrimPrefix(ref, routing.SchemaPrefix))
 			}
 		}
 		prefix := core.VersionPrefixForTest(version)
@@ -551,11 +552,11 @@ func TestWriteRecipientObjectSchemasKeepTheirNames(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		name := strings.TrimPrefix(original["$ref"].(string), api.SchemaPrefix)
+		name := strings.TrimPrefix(original["$ref"].(string), routing.SchemaPrefix)
 		components := api.OpenAPIEmitterReflectorForTest(emitter).SpecEns().ComponentsEns()
 		want := maps.Clone(components.Schemas[name])
 		properties := maps.Clone(want["properties"].(map[string]any))
-		properties["write_recipients"] = map[string]any{"$ref": api.SchemaPrefix + "WriteRecipients"}
+		properties["write_recipients"] = map[string]any{"$ref": routing.SchemaPrefix + "WriteRecipients"}
 		want["properties"] = properties
 		for attempt := range 3 {
 			answer, err := api.OpenAPIEmitterRecipientAnswerForTest(emitter, original)

@@ -3,6 +3,7 @@
 package documents_test
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"bytes"
 	"encoding/json"
 	"errors"
@@ -453,7 +454,7 @@ func TestARepeatFoundInFlightIsJudgedOnceItsBodyHasArrived(t *testing.T) {
 			close(first.running)
 			<-first.release
 			if first.fails {
-				core.WriteJSON(w, http.StatusServiceUnavailable, core.ErrorBodyForTest{Code: "BROKEN", Error: "the first run failed"})
+				routing.WriteJSON(w, http.StatusServiceUnavailable, routing.ErrorBody{Code: "BROKEN", Error: "the first run failed"})
 				return
 			}
 		}

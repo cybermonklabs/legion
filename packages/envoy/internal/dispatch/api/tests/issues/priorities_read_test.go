@@ -3,6 +3,7 @@
 package issues_test
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -526,7 +527,7 @@ func walkedPrioritiesBytes(t *testing.T, database *store.Store, projects []strin
 		api.PriorityReadAnswerFillForTest(answer, &body, at)
 	}
 	response := httptest.NewRecorder()
-	core.WriteJSON(response, http.StatusOK, body)
+	routing.WriteJSON(response, http.StatusOK, body)
 	return response.Body.Bytes()
 }
 

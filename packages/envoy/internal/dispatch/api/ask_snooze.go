@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"context"
 	"net/http"
 	"time"
@@ -55,7 +56,7 @@ func (s *server) putAskSnooze(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, core.UserAskSnooze{SnoozedUntil: core.TimestampValue(stored)})
+	routing.WriteJSON(w, http.StatusOK, core.UserAskSnooze{SnoozedUntil: core.TimestampValue(stored)})
 }
 
 func (s *server) snoozeAskIn(ctx context.Context, tx pgx.Tx, actor model.Actor, askID string, snoozedUntil time.Time) (time.Time, *model.Event, error) {

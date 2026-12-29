@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"cmp"
 	"context"
 	"errors"
@@ -78,7 +79,7 @@ func (s *server) listUnsubscribeRequestsV2(w http.ResponseWriter, r *http.Reques
 			})
 		}
 	}
-	core.WriteJSON(w, http.StatusOK, core.PageOf(open, core.V2Query[unsubscribeRequestsV2Query](r).PageQuery))
+	routing.WriteJSON(w, http.StatusOK, core.PageOf(open, core.V2Query[unsubscribeRequestsV2Query](r).PageQuery))
 }
 
 func (s *server) putUnsubscribeRequestReportV2(w http.ResponseWriter, r *http.Request) {

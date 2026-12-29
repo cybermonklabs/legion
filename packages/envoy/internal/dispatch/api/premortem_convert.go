@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -746,5 +747,5 @@ func (s *server) convertPremortemRoute(w http.ResponseWriter, r *http.Request) {
 	if !report.DryRun {
 		s.StoreDisplayTrees(ctx, r.PathValue("key"), core.WalkedTexts(report.texts)...)
 	}
-	core.WriteJSON(w, http.StatusOK, report)
+	routing.WriteJSON(w, http.StatusOK, report)
 }

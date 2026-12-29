@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"fmt"
 	"net/http"
 
@@ -366,10 +367,14 @@ func buildGoingCatalogue(routes []core.ApiRoute, version core.ApiVersion) (core.
 }
 
 func resolveGoingToolRoutes(routes []core.ApiRoute, version core.ApiVersion, table map[string][]goingToolRoute) (map[string][]goingtools.Route, []string) {
-	served := make(map[core.RouteRef]core.ApiRoute, len(routes))
+	served, replaced := make(map[core.RouteRef]core.ApiRoute, len(routes)), map[core.RouteRef]core.ApiRoute{}
 	for _, route := range routes {
-		if route.Version == version {
-			served[route.Ref] = route
+		if route.Version != version {
+			continue
+		}
+		served[route.Ref] = route
+		if route.Replaces != (core.RouteRef{}) {
+			replaced[route.Replaces] = route
 		}
 	}
 	resolved := make(map[string][]goingtools.Route, len(table))
@@ -379,7 +384,12 @@ func resolveGoingToolRoutes(routes []core.ApiRoute, version core.ApiVersion, tab
 		for index, row := range rows {
 			route, held := served[row.Route]
 			if !held {
-				refusals = append(refusals, fmt.Sprintf("%s: its row %d names no route the table serves at %s", tool, index+1, core.VersionPrefix(version)))
+				why := "names no route the table serves at " + core.VersionPrefix(version)
+				if operation, moved := replaced[row.Route]; moved {
+					why = fmt.Sprintf("names the row of package api that %s %s, an operation of module %s, replaces: give the row that operation's reference (core.OperationRouteRef)",
+						operation.Method, operation.Pattern, operation.Ref.Module)
+				}
+				refusals = append(refusals, fmt.Sprintf("%s: its row %d %s", tool, index+1, why))
 				continue
 			}
 			bound = append(bound, goingtools.Route{
@@ -499,7 +509,7 @@ type goingCatalogueBody struct {
 
 func (s *server) getGoingCatalogue(w http.ResponseWriter, r *http.Request) {
 	actions := s.Going.Actions()
-	core.WriteJSON(w, http.StatusOK, goingCatalogueBody{Total: len(actions), Actions: actions})
+	routing.WriteJSON(w, http.StatusOK, goingCatalogueBody{Total: len(actions), Actions: actions})
 }
 
 func goingActionsV2(catalogue core.GoingCatalogue) []core.GoingActionV2 {

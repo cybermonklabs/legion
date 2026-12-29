@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 type approveRoute struct {
@@ -56,10 +57,10 @@ func ApplyApprovePolicy(table []ApiRoute, list []approveRoute) []string {
 		}
 		body := table[row].Body
 		switch {
-		case entry.state == "" && body.Kind == BodyStateUnionForAPI:
+		case entry.state == "" && body.Kind == routing.BodyStateUnion:
 			faults = append(faults, entry.v1+" names no state, and its successor "+target+" takes several operations by state, which the list would all admit")
 			continue
-		case entry.state != "" && body.Kind != BodyStateUnionForAPI:
+		case entry.state != "" && body.Kind != routing.BodyStateUnion:
 			faults = append(faults, fmt.Sprintf("%s names the state %s, and its successor %s takes no state", entry.v1, entry.state, target))
 			continue
 		case entry.state != "" && !table[row].Decoded():

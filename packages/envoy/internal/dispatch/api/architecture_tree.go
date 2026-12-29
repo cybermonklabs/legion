@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -106,7 +107,7 @@ func (s *server) getArchitectureTree(w http.ResponseWriter, r *http.Request) {
 		reader.Text(&notArchitectural[index].ReasonTree, row.Reason)
 	}
 	reader.Resolve()
-	core.WriteJSON(w, http.StatusOK, core.ArchitectureTreeRead{
+	routing.WriteJSON(w, http.StatusOK, core.ArchitectureTreeRead{
 		ArchitectureTree: tree,
 		NotArchitectural: notArchitectural,
 		RetiredLinks:     tree.RetiredLinks,

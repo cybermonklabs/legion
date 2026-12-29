@@ -1,6 +1,7 @@
 package github
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"errors"
 	"fmt"
 	"net/http"
@@ -25,10 +26,10 @@ func (s *Server) getAppInstallation(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, githubapp.ErrNoAppKey):
 		core.WriteError(w, r, apicode.GitHubAppUnconfigured, err.Error())
 	case errors.Is(err, githubapp.ErrInstallationSuspended):
-		core.WriteJSON(w, http.StatusOK, appInstallationResponse{Installed: false})
+		routing.WriteJSON(w, http.StatusOK, appInstallationResponse{Installed: false})
 	case err != nil:
 		core.WriteError(w, r, apicode.GitHubUnreadable, fmt.Sprintf("read the GitHub App's installation on %s/%s: %s", owner, name, core.GitHubReason(err)))
 	default:
-		core.WriteJSON(w, http.StatusOK, appInstallationResponse{Installed: installed})
+		routing.WriteJSON(w, http.StatusOK, appInstallationResponse{Installed: installed})
 	}
 }

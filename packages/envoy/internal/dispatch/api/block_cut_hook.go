@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"context"
 	"errors"
 	"fmt"
@@ -58,7 +59,7 @@ func (s *server) seedBlockCut(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		s.WriteHandlerError(w, r, err)
 	default:
-		core.WriteJSON(w, http.StatusOK, blockCutAnswer{BlockID: input.BlockID, TextSHA256: sum})
+		routing.WriteJSON(w, http.StatusOK, blockCutAnswer{BlockID: input.BlockID, TextSHA256: sum})
 	}
 }
 

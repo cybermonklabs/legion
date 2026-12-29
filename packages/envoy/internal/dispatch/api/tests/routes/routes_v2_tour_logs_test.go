@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 type logAnswer struct {
@@ -221,7 +222,7 @@ func TestV2LogPositions(t *testing.T) {
 		for _, entry := range apitest.DecodeBody[api.RouteIndexV2ForTest](t, response).Items {
 			entries[entry.Method+" "+entry.Path] = entry
 		}
-		for route, want := range map[string]api.RouteIndexPositionForTest{
+		for route, want := range map[string]routing.RouteIndexPosition{
 			"GET /api/v2/issues/{key}/events":       {Field: "seq", Type: "integer"},
 			"GET /api/v2/artifacts/{id}/events":     {Field: "seq", Type: "integer"},
 			"GET /api/v2/events":                    {Field: "id", Type: "integer"},
@@ -234,7 +235,7 @@ func TestV2LogPositions(t *testing.T) {
 			switch {
 			case !listed:
 				t.Errorf("the index lists no %s", route)
-			case entry.Position == nil || *entry.Position != want || entry.Kind != string(core.KindLogForTest):
+			case entry.Position == nil || *entry.Position != want || entry.Kind != string(routing.KindLog):
 				t.Errorf("%s: kind %q, position %+v, want a log read by %+v", route, entry.Kind, entry.Position, want)
 			}
 		}

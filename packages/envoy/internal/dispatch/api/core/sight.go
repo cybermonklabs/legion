@@ -16,42 +16,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-type SightClass int
 
-const (
-	SightUnset SightClass = iota
-	SightPath
-	SightFiltered
-	SightUntilPrivate
-	SightOpenOnly
-	SightOwn
-	SightDeployment
-	SightProjectSettings
-)
 
-// String is the class as a route's declaration names it, for a refusal of the table and a test's
-// message.
-func (class SightClass) String() string {
-	switch class {
-	case SightPath:
-		return "sightPath"
-	case SightFiltered:
-		return "sightFiltered"
-	case SightUntilPrivate:
-		return "sightUntilPrivate"
-	case SightOpenOnly:
-		return "sightOpenOnly"
-	case SightOwn:
-		return "sightOwn"
-	case SightDeployment:
-		return "sightDeployment"
-	case SightProjectSettings:
-		return "sightProjectSettings"
-	}
-	return "sightUnset"
-}
 
 func ViewerFrom(ctx context.Context) (model.Viewer, bool) {
 	return cachedViewerFrom(ctx, true)
@@ -358,15 +327,15 @@ var (
 	sightResultStatement   = `select ` + access.ResultClause("c", "$2") + ` from check_results c where c.id = $1`
 )
 
-var SightStatements = map[ProjectPathForAPI]sightRow{
-	ProjectPathIssueForAPI:    {value: "key", code: apicode.IssueNotFound, noun: "issue", statement: sightIssueStatement},
-	ProjectPathProjectForAPI:  {value: "key", code: apicode.ProjectNotFound, noun: "project", statement: sightProjectStatement},
-	ProjectPathArtifactForAPI: {value: "id", kind: "artifact", code: apicode.ArtifactNotFound, noun: "document", statement: sightArtifactStatement},
-	ProjectPathAskForAPI:      {value: "id", kind: "ask", code: apicode.NotFound, noun: "ask", statement: sightAskStatement},
-	ProjectPathCommentForAPI:  {value: "id", kind: "comment", code: apicode.CommentNotFound, noun: "comment", statement: sightCommentStatement},
-	ProjectPathMessageForAPI:  {value: "id", kind: "message", code: apicode.MessageNotFound, noun: "message", statement: sightMessageStatement},
-	ProjectPathSessionForAPI:  {value: "session_id", code: apicode.NotFound, noun: "session", statement: sightSessionStatement},
-	ProjectPathResultForAPI:   {value: "id", code: apicode.ResultNotFound, noun: "result", statement: sightResultStatement},
+var SightStatements = map[routing.ProjectPath]sightRow{
+	routing.ProjectPathIssue:    {value: "key", code: apicode.IssueNotFound, noun: "issue", statement: sightIssueStatement},
+	routing.ProjectPathProject:  {value: "key", code: apicode.ProjectNotFound, noun: "project", statement: sightProjectStatement},
+	routing.ProjectPathArtifact: {value: "id", kind: "artifact", code: apicode.ArtifactNotFound, noun: "document", statement: sightArtifactStatement},
+	routing.ProjectPathAsk:      {value: "id", kind: "ask", code: apicode.NotFound, noun: "ask", statement: sightAskStatement},
+	routing.ProjectPathComment:  {value: "id", kind: "comment", code: apicode.CommentNotFound, noun: "comment", statement: sightCommentStatement},
+	routing.ProjectPathMessage:  {value: "id", kind: "message", code: apicode.MessageNotFound, noun: "message", statement: sightMessageStatement},
+	routing.ProjectPathSession:  {value: "session_id", code: apicode.NotFound, noun: "session", statement: sightSessionStatement},
+	routing.ProjectPathResult:   {value: "id", code: apicode.ResultNotFound, noun: "result", statement: sightResultStatement},
 }
 
 type sightRow struct {
@@ -376,7 +345,7 @@ type sightRow struct {
 	statement   string
 }
 
-func SightNotFound(of ProjectPath, ids *IDRoute) (apicode.Code, string) {
+func SightNotFound(of routing.ProjectPath, ids *routing.IDRoute) (apicode.Code, string) {
 	row, held := SightStatements[of]
 	if !held {
 		return apicode.NotFound, "row not found"
@@ -391,7 +360,7 @@ func SightNotFound(of ProjectPath, ids *IDRoute) (apicode.Code, string) {
 	return code, message
 }
 
-func (s *Server) SightOf(of ProjectPathForAPI) (sightResolver, bool) {
+func (s *Server) SightOf(of routing.ProjectPath) (sightResolver, bool) {
 	read, held := SightStatements[of]
 	if !held {
 		return nil, false

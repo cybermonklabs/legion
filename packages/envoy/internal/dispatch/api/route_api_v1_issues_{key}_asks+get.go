@@ -6,13 +6,14 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodGet,
 	Pattern: "/api/v1/issues/{key}/asks",
-	Caller:  core.CallerRule{Kind: core.CallerSignedInForAPI},
-	Sight:   core.SightPathForAPI,
+	Caller:  routing.Caller{Kind: routing.CallerSignedIn},
+	Sight:   routing.SightPath,
 	Description: "List an issue's asks, each with its newest reply; ?state= filters, and ?thread=1 adds each ask's thread (replies, edits, answers, followers, claimant, route, route_holder). " + core.ThreadPageDescription(
 		"An ask's thread is the ask, each comment whose ask_id names it, and the answer and the resolution the ask holds now (a person's decline among them), each written by its actor at its own at; an answer or a resolution a later one replaced is no entry. Its row is the list's row with last_activity_at, and ?state= and ?thread=1 filter and shape the page as they filter and shape the list.",
 		"The route takes no ?person=.") +
@@ -24,10 +25,10 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		(&server{Server: apiMoveServer}).listIssueAsks(arg0, arg1)
 	},
 	Successor: core.SuccessorIs(http.MethodGet, "/issues/{key}/asks"),
-	Read:      core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfAnswersForAPI, AtACut: "At a cut the route lists the asks that existed then, each at its newest state event at or before the cut, with its newest reply at the cut. ?thread=1 gives each thread as it stood at the cut. " + core.AsOfThreadPageAtACut},
+	Read:      routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfAnswers, AtACut: "At a cut the route lists the asks that existed then, each at its newest state event at or before the cut, with its newest reply at the cut. ?thread=1 gives each thread as it stood at the cut. " + core.AsOfThreadPageAtACut},
 	Shape: core.RouteShape{
 		Status: http.StatusOK, Response: []core.IssueAskRow{}, Params: issueAsksQuery{},
-		Also: []core.RouteAnswer{{Status: http.StatusOK, Body: askThreadPage{}}},
+		Also: []routing.StatusBody{{Status: http.StatusOK, Body: askThreadPage{}}},
 	},
 	AbsentFields: slices.Concat(asof.AskFields("/*"), asof.RouteReachFields("/*/thread"), asof.CommentFields("/*/thread/replies/*")),
 })

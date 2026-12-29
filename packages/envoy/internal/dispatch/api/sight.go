@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 func holdListedProject(ctx context.Context, viewer model.Viewer, listed string) {
@@ -83,21 +84,21 @@ func (s *server) holdToSight(route core.ApiRoute, next http.HandlerFunc) http.Ha
 }
 
 func holdsEveryCaller(route core.ApiRoute) bool {
-	return route.Method == http.MethodGet || route.Scope != core.ScopeProjectForAPI || route.Sight == core.SightOwnForAPI || route.Sight == core.SightDeploymentForAPI
+	return route.Method == http.MethodGet || route.Scope != routing.ScopeProject || route.Sight == routing.SightOwn || route.Sight == routing.SightDeployment
 }
 
 func (s *server) holdToSightClass(route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
 	name := route.Method + " " + route.Pattern
 	switch route.Sight {
-	case core.SightOwnForAPI, core.SightDeploymentForAPI:
+	case routing.SightOwn, routing.SightDeployment:
 		return next
-	case core.SightFilteredForAPI:
+	case routing.SightFiltered:
 		return s.carryViewer(next)
-	case core.SightUntilPrivateForAPI:
+	case routing.SightUntilPrivate:
 		return s.holdUntilPrivate(name, s.RequestViewerOf, s.WriteAuthenticationError, next)
-	case core.SightOpenOnlyForAPI:
+	case routing.SightOpenOnly:
 		return s.HoldOpenViewer(name+" is served to no restricted member", next)
-	case core.SightPathForAPI, core.SightProjectSettingsForAPI:
+	case routing.SightPath, routing.SightProjectSettings:
 		if s.heldByTheHiddenTargetCheck(route) {
 			// The hidden-target check outside (withinSeenTarget) holds the row this path names to
 			return s.carryViewer(next)
@@ -105,7 +106,7 @@ func (s *server) holdToSightClass(route core.ApiRoute, next http.HandlerFunc) ht
 		read, addressed := s.SightOf(route.ProjectOf)
 		if !addressed {
 			return func(w http.ResponseWriter, r *http.Request) {
-				s.WriteHandlerError(w, r, fmt.Errorf("%s is classed %s and its path names no row", name, core.SightPathForAPI))
+				s.WriteHandlerError(w, r, fmt.Errorf("%s is classed %s and its path names no row", name, routing.SightPath))
 			}
 		}
 		notFound, noun := core.SightNotFound(route.ProjectOf, route.IDs)
@@ -188,23 +189,23 @@ func sightClassRefusals(routes []core.ApiRoute) []string {
 	for _, route := range routes {
 		name := route.Method + " " + route.Pattern
 		_, addressed := core.SightStatements[route.ProjectOf]
-		pathHeld := route.Sight == core.SightPathForAPI || route.Sight == core.SightProjectSettingsForAPI
+		pathHeld := route.Sight == routing.SightPath || route.Sight == routing.SightProjectSettings
 		switch {
-		case route.Sight == sightUnset:
+		case route.Sight == routing.SightUnset:
 			refused = append(refused, name+": no sight class (its declaration's Sight)")
-		case route.Sight == core.SightProjectSettingsForAPI && (route.Method == http.MethodGet || route.ProjectOf != core.ProjectPathProjectForAPI):
+		case route.Sight == routing.SightProjectSettings && (route.Method == http.MethodGet || route.ProjectOf != routing.ProjectPathProject):
 			refused = append(refused, name+": classed sightProjectSettings, but is not a write addressed to a project")
 		case pathHeld && !addressed:
 			refused = append(refused, name+": classed "+route.Sight.String()+", and its path names no row whose sight is read (ProjectOf)")
-		case core.CallerKindFactsOf(route.Caller.Kind).NoCredential && route.Sight != core.SightDeploymentForAPI:
+		case core.CallerKindFactsOf(route.Caller.Kind).NoCredential && route.Sight != routing.SightDeployment:
 			refused = append(refused, name+": a public route answers a caller with no credential, which sees no project's row, and states "+
 				route.Sight.String()+", where sightDeployment is the one class it may state")
-		case route.Method != http.MethodGet && route.Scope == core.ScopeProjectForAPI && !pathHeld:
+		case route.Method != http.MethodGet && route.Scope == routing.ScopeProject && !pathHeld:
 			refused = append(refused, name+": a project's write states "+route.Sight.String()+
 				", which does not hold the row its path names to its caller (sightPath)")
-		case addressed && (route.Sight == core.SightOwnForAPI || route.Sight == core.SightDeploymentForAPI):
+		case addressed && (route.Sight == routing.SightOwn || route.Sight == routing.SightDeployment):
 			refused = append(refused, name+": its path names a project's row, which no "+route.Sight.String()+" route reads")
-		case addressed && (route.Sight == core.SightOpenOnlyForAPI || route.Sight == core.SightFilteredForAPI):
+		case addressed && (route.Sight == routing.SightOpenOnly || route.Sight == routing.SightFiltered):
 			refused = append(refused, name+": its path names a row, which "+route.Sight.String()+
 				" serves without reading whether its caller sees that row (sightPath)")
 		case route.AdminsReach && !slices.Contains(adminsReachRows, reachPath(route)):
@@ -213,7 +214,7 @@ func sightClassRefusals(routes []core.ApiRoute) []string {
 		case route.AccessAccountsReach && !slices.Contains(accessAccountsReachRows, reachPath(route)):
 			refused = append(refused, name+": AccessAccountsReach lets a caller reach a project it does not see, "+
 				"and this route is not a project's membership answer (accessAccountsReachRows)")
-		case route.PrivacyStoresReach && (route.Caller.Kind != core.CallerPrivacyStoreForAPI || !rowHeld(privacyStoresReachRows, route.Method, reachPath(route))):
+		case route.PrivacyStoresReach && (route.Caller.Kind != routing.CallerPrivacyStore || !rowHeld(privacyStoresReachRows, route.Method, reachPath(route))):
 			refused = append(refused, name+": PrivacyStoresReach is permitted only on the read of a project's privacy state and the write of an acknowledgement "+
 				"(privacyStoresReachRows) whose caller kind is callerPrivacyStore")
 		}
@@ -234,7 +235,7 @@ func rowHeld(rows map[string]string, method, path string) bool {
 
 func reachPath(route core.ApiRoute) string {
 	path, ok := strings.CutPrefix(route.Pattern, core.VersionPrefix(route.Version))
-	if !ok || route.Sight != core.SightPathForAPI || route.ProjectOf != core.ProjectPathProjectForAPI {
+	if !ok || route.Sight != routing.SightPath || route.ProjectOf != routing.ProjectPathProject {
 		return ""
 	}
 	return path

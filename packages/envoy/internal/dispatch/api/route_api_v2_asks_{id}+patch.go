@@ -5,12 +5,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPatch, Pattern: "/asks/{id}", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightPathForAPI,
+		Method: http.MethodPatch, Pattern: "/asks/{id}", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Sight: routing.SightPath,
 		Description: "Change an open ask: reword it, " +
 			"its author or a credential holding the person scope (another session's ask is 403 NOT_AUTHOR otherwise), a " +
 			"block ask's `:::ask` block rewritten with it; or hand it to another person asked_of, the email of somebody " +
@@ -24,11 +25,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"Answers the ask as GET /api/v2/asks/{id} reads it. An ask that is not open is 409 ASK_NOT_OPEN, an approval " +
 			"request's wording 409 ASK_KIND_FIXED, an ask on a closed issue 409 ISSUE_CLOSED; 404 ASK_NOT_FOUND.",
 		Handler:  (&server{Server: s}).editAskV2,
-		Resource: "asks", Kind: core.KindItemForAPI, Key: "{id}",
-		Body:        core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: editAskV2Input{}},
+		Resource: "asks", Kind: routing.KindItem, Key: "{id}",
+		Body:        routing.RequestBody{Kind: routing.BodyJSON, Type: editAskV2Input{}},
 		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.AskWriteV2{}},
-		Authorities: []core.AuthorityRuleForAPI{askAskedOfAuthority},
-		Scope:       core.ScopeProjectForAPI, ProjectOf: core.ProjectPathAskForAPI, HidesRow: missingAskV2,
+		Authorities: []routing.AuthorityRule{askAskedOfAuthority},
+		Scope:       routing.ScopeProject, ProjectOf: routing.ProjectPathAsk, HidesRow: missingAskV2,
 		WritesContent: true,
 		IDs:           v2AskIDs(),
 		Refusals: core.DocumentRefusals(

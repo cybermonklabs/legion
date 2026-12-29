@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"errors"
 	"net/http"
 	"strings"
@@ -33,7 +34,7 @@ func (s *server) renameArtifact(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, core.VisibleArtifactAttribution(r.Context(), renamed))
+	routing.WriteJSON(w, http.StatusOK, core.VisibleArtifactAttribution(r.Context(), renamed))
 }
 
 func (s *server) renameArtifactTo(w http.ResponseWriter, r *http.Request, actor model.Actor, input renameArtifactInput) (model.Artifact, bool) {

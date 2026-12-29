@@ -3,6 +3,7 @@
 package testserver
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -17,7 +18,7 @@ func MountMadeUpRows(served *api.ServerForTest, runs *atomic.Int32, rows ...core
 	mux := http.NewServeMux()
 	for _, row := range rows {
 		row.Handler = func(w http.ResponseWriter, _ *http.Request) {
-			core.WriteJSON(w, http.StatusOK, map[string]int32{"run": runs.Add(1)})
+			routing.WriteJSON(w, http.StatusOK, map[string]int32{"run": runs.Add(1)})
 		}
 		for _, route := range api.MountRowForTest(row) {
 			mux.HandleFunc(route.Method+" "+route.Pattern, api.ServerRouteHandlerForTest(served, route))

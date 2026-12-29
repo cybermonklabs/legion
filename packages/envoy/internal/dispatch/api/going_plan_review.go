@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -145,7 +146,7 @@ func (s *server) reviewGoingPlan(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 	default:
 		s.GoingRunEvents.NotifyRunChanged(id)
-		core.WriteJSON(w, http.StatusOK, plan)
+		routing.WriteJSON(w, http.StatusOK, plan)
 	}
 }
 

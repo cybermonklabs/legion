@@ -19,19 +19,20 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var (
-	eventIDPosition   = core.PositionFieldForAPI{Field: "id", Type: core.PositionInteger}
-	sourceSeqPosition = core.PositionFieldForAPI{Field: "source_seq", Type: core.PositionInteger}
-	dismissedPosition = core.PositionFieldForAPI{Field: "dismissed_at,thread_id", Type: core.PositionTimeAndID}
+	eventIDPosition   = routing.PositionField{Field: "id", Type: routing.PositionInteger}
+	sourceSeqPosition = routing.PositionField{Field: "source_seq", Type: routing.PositionInteger}
+	dismissedPosition = routing.PositionField{Field: "dismissed_at,thread_id", Type: routing.PositionTimeAndID}
 )
 
 type eventLogV2Query struct {
 	core.PageQuery `dispatch:"private"`
 	After          *string        `query:"after"`
 	Before         *string        `query:"before"`
-	Sort           core.QuerySort `query:"sort" enum:"id" default:"id"`
+	Sort           routing.QuerySort `query:"sort" enum:"id" default:"id"`
 }
 
 type referencesV2Query struct {
@@ -42,7 +43,7 @@ type referencesV2Query struct {
 	DependencyKind string         `query:"dependency_kind" enum:"build,runtime"`
 	After          *string        `query:"after"`
 	Before         *string        `query:"before"`
-	Sort           core.QuerySort `query:"sort" enum:"created_at,source_seq" default:"-created_at"`
+	Sort           routing.QuerySort `query:"sort" enum:"created_at,source_seq" default:"-created_at"`
 }
 
 type referencesV2 struct {
@@ -106,7 +107,7 @@ func (s *server) listEventLogV2(w http.ResponseWriter, r *http.Request) {
 	reader := s.ReadDisplayTrees(r.Context(), core.WantsDisplayTrees(r))
 	core.AttachEventTrees(events, reader)
 	reader.Resolve()
-	core.WriteJSON(w, http.StatusOK, core.LogPage[model.Event]{Items: events, Total: nil, Limit: query.Limit, Offset: query.Offset})
+	routing.WriteJSON(w, http.StatusOK, core.LogPage[model.Event]{Items: events, Total: nil, Limit: query.Limit, Offset: query.Offset})
 }
 
 const eventFeedV2Route = http.MethodGet + " /api/v2/issues/{key}/events"
@@ -182,7 +183,7 @@ func (s *server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
 	reader.Resolve()
 	if limited {
 		w.Header().Set("Cache-Control", "private, no-store")
-		core.WriteJSON(w, http.StatusOK, core.ScopedEventPage(events))
+		routing.WriteJSON(w, http.StatusOK, core.ScopedEventPage(events))
 		return
 	}
 	encoded, err := core.EncodeListAnswer(core.ScopedEventPage(events))
@@ -224,7 +225,7 @@ func (s *server) listArtifactEventsV2(w http.ResponseWriter, r *http.Request) {
 	if _, limited := core.RestrictedPersonViewer(r.Context()); limited {
 		w.Header().Set("Cache-Control", "private, no-store")
 	}
-	core.WriteJSON(w, http.StatusOK, core.ScopedEventPage(events))
+	routing.WriteJSON(w, http.StatusOK, core.ScopedEventPage(events))
 }
 
 func (s *server) listReferencesV2(w http.ResponseWriter, r *http.Request) {
@@ -255,10 +256,10 @@ func (s *server) listReferencesV2(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	sortReferenceEdges(edges, core.LogOrder(r, query.Sort, sourceSeqPosition.Field, positions))
-	core.WriteJSON(w, http.StatusOK, referencesV2{Node: answer.Node, UnknownKinds: answer.UnknownKinds, Page: core.PageOf(edges, query.PageQuery)})
+	routing.WriteJSON(w, http.StatusOK, referencesV2{Node: answer.Node, UnknownKinds: answer.UnknownKinds, Page: core.PageOf(edges, query.PageQuery)})
 }
 
-func sortReferenceEdges(edges []core.GraphEdgeRead, sort core.QuerySort) {
+func sortReferenceEdges(edges []core.GraphEdgeRead, sort routing.QuerySort) {
 	switch {
 	case sort.Field == "created_at" && !sort.Descending:
 		slices.Reverse(edges)
@@ -328,7 +329,7 @@ func (s *server) listMyThreadsV2(w http.ResponseWriter, r *http.Request) {
 	if query.State != myRepliesStateDismissed {
 		answer.Total = &response.Total
 	}
-	core.WriteJSON(w, http.StatusOK, answer)
+	routing.WriteJSON(w, http.StatusOK, answer)
 }
 
 func dismissedThreadPosition(name, raw string) (*myRepliesCursor, error) {

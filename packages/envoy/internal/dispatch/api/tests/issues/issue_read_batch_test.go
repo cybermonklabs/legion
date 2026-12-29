@@ -3,6 +3,7 @@
 package issues_test
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -237,7 +238,7 @@ func TestTheIssueRowReadAnswersTheRowAndRunsNoOtherStatement(t *testing.T) {
 		t.Fatalf("load %s as PATCH's answer reads it: %v", fixture.Key, err)
 	}
 	loaded := httptest.NewRecorder()
-	core.WriteJSON(loaded, http.StatusOK, issue)
+	routing.WriteJSON(loaded, http.StatusOK, issue)
 	want := apitest.DecodeBody[map[string]json.RawMessage](t, loaded)
 	for _, member := range slices.Sorted(maps.Keys(want)) {
 		if got, held := row[member]; !held || !bytes.Equal(got, want[member]) {

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"cmp"
 	"context"
 	"fmt"
@@ -199,7 +200,7 @@ func (s *server) markInboxReadUnder(
 		return
 	}
 	s.Publish(r.Context(), events...)
-	core.WriteJSON(w, http.StatusOK, inboxReadResponse{Marked: marked})
+	routing.WriteJSON(w, http.StatusOK, inboxReadResponse{Marked: marked})
 }
 
 // markInboxReadThreads is the one transaction: it reads the threads, takes their owners, writes

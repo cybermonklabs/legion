@@ -1,6 +1,7 @@
 package core
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"bytes"
 	"context"
 
@@ -119,7 +120,7 @@ func (s *Server) WriteRefreshed(w http.ResponseWriter, r *http.Request, status i
 			current["write_recipients"], _ = json.Marshal(recipients)
 		}
 	}
-	WriteJSON(w, status, current)
+	routing.WriteJSON(w, status, current)
 }
 
 func KeyedMethod(route ApiRoute) bool {
@@ -218,18 +219,6 @@ func RequestKeyHeader(r *http.Request) (key string, present bool, err error) {
 
 const ServiceLoginPrefix = "service:"
 
-func PatternWildcards(pattern string) []string {
-	var names []string
-	for segment := range strings.SplitSeq(pattern, "/") {
-		if len(segment) < 3 || segment[0] != '{' || segment[len(segment)-1] != '}' {
-			continue
-		}
-		if name := strings.TrimSuffix(segment[1:len(segment)-1], "..."); name != "$" {
-			names = append(names, name)
-		}
-	}
-	return names
-}
 
 type KeyedBody struct {
 	Head  []byte   `json:"-" dispatch:"private"`

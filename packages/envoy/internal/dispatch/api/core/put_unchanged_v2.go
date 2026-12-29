@@ -3,6 +3,7 @@ package core
 import (
 	"reflect"
 	"time"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 type PutSetter struct {
@@ -24,7 +25,7 @@ func PutChangesNothing[T any](sent, current T, setter PutSetter, caller string) 
 }
 
 func sameMembers(sent, current reflect.Value) bool {
-	if sent.Type() == TimeType() {
+	if sent.Type() == routing.TimeType() {
 		return sent.Interface().(time.Time).Equal(current.Interface().(time.Time))
 	}
 	switch sent.Kind() {
@@ -39,7 +40,7 @@ func sameMembers(sent, current reflect.Value) bool {
 	case reflect.Struct:
 		for index := range sent.NumField() {
 			field := sent.Type().Field(index)
-			if (PublicWireField(field) || field.Anonymous) && !sameMembers(sent.Field(index), current.Field(index)) {
+			if (routing.PublicWireField(field) || field.Anonymous) && !sameMembers(sent.Field(index), current.Field(index)) {
 				return false
 			}
 		}

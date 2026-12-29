@@ -1,6 +1,7 @@
 package core
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"bytes"
 	"context"
 	"errors"
@@ -142,7 +143,7 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 	var formRefusal *specFormRefusal
 	if errors.As(err, &formRefusal) {
 		code, status := RefusalPair(r, apicode.SpecForm)
-		WriteJSON(w, status, formRefusal.body(code))
+		routing.WriteJSON(w, status, formRefusal.body(code))
 		return
 	}
 	var apiErr *ApiError
@@ -166,27 +167,27 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 	var conflict *ParentStatusConflict
 	if errors.As(err, &conflict) {
 		code, status := RefusalPair(r, apicode.ParentStatusConflict)
-		WriteJSON(w, status, conflict.Body(code))
+		routing.WriteJSON(w, status, conflict.Body(code))
 		return
 	}
 	var fileBase *fileBaseMismatch
 	if errors.As(err, &fileBase) {
 		body, status := fileUploadPreconditionBody(r, fileBase.kind, fileBase.name, fileBase.named, fileBase.standing)
-		WriteJSON(w, status, body)
+		routing.WriteJSON(w, status, body)
 		return
 	}
 	var deleted *ArtifactDeletedRefusal
 	if errors.As(err, &deleted) {
 		code, status := RefusalPair(r, apicode.ArtifactDeleted)
 		w.Header().Set("Cache-Control", "no-store")
-		WriteJSON(w, status, deleted.body(code))
+		routing.WriteJSON(w, status, deleted.body(code))
 		return
 	}
 	// (refuseOpenForeignChildren in issue_parent.go).
 	var open openForeignChildrenError
 	if errors.As(err, &open) {
 		code, status := RefusalPair(r, apicode.ForeignChildOpen)
-		WriteJSON(w, status, open.body(code))
+		routing.WriteJSON(w, status, open.body(code))
 		return
 	}
 	documentCode, documentError := documentErrorCode(err)
@@ -224,7 +225,7 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 	var preconditionFailed *docs.ErrPreconditionFailed
 	if errors.As(err, &preconditionFailed) {
 		body, status := editPreconditionBody(r, preconditionFailed)
-		WriteJSON(w, status, body)
+		routing.WriteJSON(w, status, body)
 		return
 	}
 	var lostEdit *docs.ErrEditLost
@@ -241,7 +242,7 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 		} else {
 			body.LostOps = &lostEdit.Ops
 		}
-		WriteJSON(w, status, body)
+		routing.WriteJSON(w, status, body)
 		return
 	}
 	var invalidPrecondition *docs.ErrInvalidPrecondition
@@ -397,9 +398,24 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 	}
 }
 
+type errorSiteKey struct{}
+
+// WithErrorSite is ctx with site as the place that the server's error line names, for an error that
+// the server writes once no frame of its handler is left on the stack.
+func WithErrorSite(ctx context.Context, site string) context.Context {
+	return context.WithValue(ctx, errorSiteKey{}, site)
+}
+
 func (s *Server) logHandlerError(r *http.Request, level slog.Level, message string, err error, args ...any) {
 	args = append(args, "error", docs.LoggedFault(err))
-	if site := handlerSite(); site != "" {
+	site := ""
+	if r != nil {
+		site, _ = r.Context().Value(errorSiteKey{}).(string)
+	}
+	if site == "" {
+		site = handlerSite()
+	}
+	if site != "" {
 		args = append(args, "site", site)
 	}
 	if r != nil {
@@ -463,7 +479,7 @@ type AmbiguousTargetError struct {
 
 func writeAmbiguousTarget(w http.ResponseWriter, r *http.Request, message string, candidates []pmdoc.Candidate) {
 	code, status := RefusalPair(r, apicode.TargetAmbiguous)
-	WriteJSON(w, status, AmbiguousTargetError{
+	routing.WriteJSON(w, status, AmbiguousTargetError{
 		Candidates: candidates,
 		Code:       code,
 		Error:      message,

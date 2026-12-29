@@ -6,15 +6,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var (
 	handoffBodyLimit = core.BodyLimitOf(handoffRequestLimit, errHandoffTooLarge)
 )
 
-const (
-	PartPath core.RequestPart = "path"
-)
 
 func v1Route(s *server, declaration core.RouteDecl) core.ApiRoute {
 	row := core.RouteRow{
@@ -56,7 +54,7 @@ func v1Route(s *server, declaration core.RouteDecl) core.ApiRoute {
 func mountRow(row core.RouteRow) []core.ApiRoute {
 	row.ProjectOf = core.ProjectPathOf(row.ProjectOf, row.Pattern)
 	versions := []core.ApiVersion{core.ApiV1, core.ApiV2}
-	if row.Versions == core.OnlyV2 {
+	if row.Versions == routing.OnlyV2 {
 		versions = []core.ApiVersion{core.ApiV2}
 	}
 	routes := make([]core.ApiRoute, 0, len(versions))
@@ -75,7 +73,7 @@ func mountRow(row core.RouteRow) []core.ApiRoute {
 func testHookRoutes(s *server, hook core.RouteDecl) []core.ApiRoute {
 	atV1 := v1Route(s, hook)
 	atV2 := atV1
-	atV2.Pattern = core.TestHookV2Pattern(hook.Pattern)
+	atV2.Pattern = routing.TestHookV2Pattern(hook.Pattern)
 	atV2.Version = core.ApiV2
 	atV1.Successor = core.Successor{Method: hook.Method, Pattern: strings.TrimPrefix(atV2.Pattern, "/api/v2")}
 	return []core.ApiRoute{atV1, atV2}

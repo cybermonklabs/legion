@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -182,7 +183,7 @@ func (s *server) listPriorities(w http.ResponseWriter, r *http.Request) {
 	}
 	s.readPriorityTrees(r, body.Priorities)
 	s.readPriorityReferences(r, body.Priorities)
-	core.WriteJSON(w, http.StatusOK, body)
+	routing.WriteJSON(w, http.StatusOK, body)
 }
 
 type createPriorityInput struct {
@@ -273,7 +274,7 @@ func (s *server) createPriorityFrom(w http.ResponseWriter, r *http.Request, inpu
 		MadeBy:      actor,
 	}, core.WantsDisplayTrees(r))
 	s.StoreDisplayTrees(r.Context(), id, input.Description)
-	core.WriteJSON(w, http.StatusCreated, answer)
+	routing.WriteJSON(w, http.StatusCreated, answer)
 }
 
 type patchPriorityInput struct {
@@ -434,7 +435,7 @@ func (s *server) patchPriorityFrom(w http.ResponseWriter, r *http.Request, input
 	if input.Description != nil {
 		s.StoreDisplayTrees(r.Context(), id, *input.Description)
 	}
-	core.WriteJSON(w, http.StatusOK, answer)
+	routing.WriteJSON(w, http.StatusOK, answer)
 }
 
 func patchExpected(input patchPriorityInput) (map[string][]string, string) {
@@ -565,7 +566,7 @@ func (s *server) priorityHistory(w http.ResponseWriter, r *http.Request) {
 	reader := s.ReadDisplayTrees(r.Context(), core.WantsDisplayTrees(r))
 	shapePriorityActs(reader, acts)
 	reader.Resolve()
-	core.WriteJSON(w, http.StatusOK, acts)
+	routing.WriteJSON(w, http.StatusOK, acts)
 }
 
 func priorityActsOf(ctx context.Context, q store.Queryer, id string) ([]displaymodel.PriorityAct, error) {

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"context"
 	"crypto/ecdh"
 	"crypto/sha256"
@@ -27,7 +28,7 @@ func (s *server) getPush(w http.ResponseWriter, _ *http.Request) {
 	if s.Deps.PushPublicKey != "" {
 		key = &s.Deps.PushPublicKey
 	}
-	core.WriteJSON(w, http.StatusOK, pushPublicKeyAnswer{PublicKey: key})
+	routing.WriteJSON(w, http.StatusOK, pushPublicKeyAnswer{PublicKey: key})
 }
 
 type pushSubscriptionKeys struct {
@@ -124,7 +125,7 @@ func (s *server) postPushSubscription(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	digest := sha256.Sum256([]byte(body.Endpoint))
-	core.WriteJSON(w, http.StatusOK, pushSubscriptionRegistration{ID: pushBase64.EncodeToString(digest[:])})
+	routing.WriteJSON(w, http.StatusOK, pushSubscriptionRegistration{ID: pushBase64.EncodeToString(digest[:])})
 }
 
 func (s *server) currentBrowserSession(r *http.Request, login string, generation int64, found bool) bool {

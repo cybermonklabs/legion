@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"errors"
 	"fmt"
 	"net/http"
@@ -71,7 +72,7 @@ func (s *server) listProjects(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, projects)
+	routing.WriteJSON(w, http.StatusOK, projects)
 }
 
 type createProjectInput struct {
@@ -93,7 +94,7 @@ func (s *server) createProject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if created, ok := s.createProjectFrom(w, r, input); ok {
-		core.WriteJSON(w, http.StatusCreated, created)
+		routing.WriteJSON(w, http.StatusCreated, created)
 	}
 }
 

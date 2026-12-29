@@ -4,12 +4,13 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPost, Pattern: "/artifacts/{id}/asks", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightPathForAPI,
+		Method: http.MethodPost, Pattern: "/artifacts/{id}/asks", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Sight: routing.SightPath,
 		Description: "Open a question ask on a project document, a " +
 			"bearer naming its session in actor: at most 8 options with unique labels, urgency low, med (the default), high " +
 			"or blocking. asked_of names a signed-in person's email; otherwise the project default receives the ask. " +
@@ -21,13 +22,13 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"ASK_KIND_INPUT for a question it refuses, 400 CAP_EXCEEDED past a bound, 400 ARTIFACT_LINKED for an issue's " +
 			"document, 400 ARTIFACT_AGENT_OWNED for a conversation's file, 404 ARTIFACT_NOT_FOUND.",
 		Handler:  (&server{Server: s}).createArtifactAskV2,
-		Resource: "asks", Kind: core.KindCollectionForAPI, Key: "{id}",
-		Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.CreateAskInput{}},
+		Resource: "asks", Kind: routing.KindCollection, Key: "{id}",
+		Body: routing.RequestBody{Kind: routing.BodyJSON, Type: core.CreateAskInput{}},
 		Shape: core.RouteShape{
 			Status: http.StatusCreated, Response: core.AskWriteV2{}, Advice: core.WriteAdvice{},
 			OtherAdvice: []any{core.SuggestionsOnlyAdvice{}}, Refusals: core.AnchorRefusalAnswers(),
 		},
-		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathArtifactForAPI,
+		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathArtifact,
 		IDs:      v2DocumentIDs(),
 		Refusals: core.AskOpenRefusals(projectDocumentRefusals()...),
 

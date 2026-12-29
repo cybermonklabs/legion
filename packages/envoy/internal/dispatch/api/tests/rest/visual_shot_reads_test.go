@@ -13,6 +13,7 @@
 package rest_test
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -444,7 +445,7 @@ func TestTheVisualShotReadsWriteOnlyTheirCaches(t *testing.T) {
 		if r.Method != http.MethodGet || r.URL.Path != "/v1/interests/" {
 			return false
 		}
-		core.WriteJSON(w, http.StatusOK, []map[string]any{})
+		routing.WriteJSON(w, http.StatusOK, []map[string]any{})
 		return true
 	})
 	broker := apitest.NewFakeBrokerRig(t)

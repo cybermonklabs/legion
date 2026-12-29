@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"net/http"
 
 	"github.com/jackc/pgx/v5"
@@ -51,7 +52,7 @@ func (s *server) listArtifactAsks(w http.ResponseWriter, r *http.Request) {
 	reader := s.ReadDisplayTrees(r.Context(), trees)
 	reads := shapedAsks(asks, reader)
 	reader.Resolve()
-	core.WriteJSON(w, http.StatusOK, reads)
+	routing.WriteJSON(w, http.StatusOK, reads)
 }
 
 func queueDocumentAskOwner(b *pgx.Batch, r *http.Request) (string, error) {
@@ -126,5 +127,5 @@ func (s *server) listArtifactEvents(w http.ResponseWriter, r *http.Request) {
 	if _, limited := core.RestrictedPersonViewer(r.Context()); limited {
 		w.Header().Set("Cache-Control", "private, no-store")
 	}
-	core.WriteJSON(w, http.StatusOK, core.ScopedEvents(events))
+	routing.WriteJSON(w, http.StatusOK, core.ScopedEvents(events))
 }

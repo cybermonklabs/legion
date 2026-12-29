@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 type TourStep struct {
@@ -76,9 +77,9 @@ func (missing TourMissing) Naming(t *testing.T, tour *RouteTour, route core.ApiR
 	return request
 }
 
-func JudgesItsWriterByBody(kind core.CallerKindForTest) bool {
+func JudgesItsWriterByBody(kind routing.CallerKind) bool {
 	switch kind {
-	case core.CallerLegionDaemonForTest, core.CallerRoleHolderDaemonForTest, core.CallerStepWriterForTest, core.CallerIssuePlanForTest:
+	case routing.CallerLegionDaemon, routing.CallerRoleHolderDaemon, routing.CallerStepWriter, routing.CallerIssuePlan:
 		return true
 	}
 	return false
@@ -103,7 +104,7 @@ func (tour *RouteTour) Send(t *testing.T, route core.ApiRouteForTest, request To
 func (tour *RouteTour) Request(t *testing.T, route core.ApiRouteForTest, request TourRequest, key string) *http.Request {
 	t.Helper()
 	target := route.Pattern
-	for _, name := range core.PatternWildcards(route.Pattern) {
+	for _, name := range routing.PatternWildcards(route.Pattern) {
 		value, named := request.Path[name]
 		if !named {
 			t.Fatalf("the request names no {%s} of %s", name, route.Pattern)
@@ -188,22 +189,29 @@ type tourContract struct {
 
 func NewTourContract(t *testing.T) *tourContract {
 	t.Helper()
+	return NewTourContractOver(t, CommittedOpenAPIOf(t, core.ApiV2ForTest))
+}
+
+// NewTourContractOver takes its document, since the committed one states no route of a module that a
+// test composes.
+func NewTourContractOver(t *testing.T, rendered []byte) *tourContract {
+	t.Helper()
 	location, err := filepath.Abs(filepath.Join("../../..", "..", "..", "..", "..", filepath.FromSlash(api.OpenAPIV2DocumentPath)))
 	if err != nil {
 		t.Fatal(err)
 	}
-	read, err := jsonschema.UnmarshalJSON(bytes.NewReader(CommittedOpenAPIOf(t, core.ApiV2ForTest)))
+	read, err := jsonschema.UnmarshalJSON(bytes.NewReader(rendered))
 	if err != nil {
-		t.Fatalf("read the committed /api/v2 document: %v", err)
+		t.Fatalf("read the /api/v2 document: %v", err)
 	}
 	document, isObject := read.(map[string]any)
 	if !isObject {
-		t.Fatalf("the committed /api/v2 document is no JSON object")
+		t.Fatalf("the /api/v2 document is no JSON object")
 	}
 	compiler := jsonschema.NewCompiler()
 	compiler.DefaultDraft(jsonschema.Draft2020)
 	if err := compiler.AddResource(location, document); err != nil {
-		t.Fatalf("load the committed /api/v2 document: %v", err)
+		t.Fatalf("load the /api/v2 document: %v", err)
 	}
 	return &tourContract{location: location, Document: document, compiler: compiler, compiled: map[string]*jsonschema.Schema{}}
 }

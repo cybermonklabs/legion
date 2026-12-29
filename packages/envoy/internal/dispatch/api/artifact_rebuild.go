@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"context"
 	"errors"
 	"net/http"
@@ -97,7 +98,7 @@ func (s *server) rebuildDocument(w http.ResponseWriter, r *http.Request, actor m
 		return
 	}
 	s.Publish(r.Context(), core.AppendedEvents(published...)...)
-	core.WriteJSON(w, http.StatusOK, report)
+	routing.WriteJSON(w, http.StatusOK, report)
 }
 
 func (s *server) injectArtifactSchemaFailure(w http.ResponseWriter, r *http.Request) {

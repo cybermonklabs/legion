@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"context"
 	"errors"
 	"fmt"
@@ -66,12 +67,12 @@ func (s *server) getIssueMap(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(rows.nodes) > s.IssueMapWalkLimit {
 		code, status := core.RefusalPair(r, apicode.MapTooLarge)
-		core.WriteJSON(w, status, issueMapTooLarge{Code: code,
+		routing.WriteJSON(w, status, issueMapTooLarge{Code: code,
 			Error: fmt.Sprintf("issue map walk found %d issues, above the limit of %d", len(rows.nodes), s.IssueMapWalkLimit),
 			Found: len(rows.nodes), Limit: s.IssueMapWalkLimit})
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, layoutIssueMap(key, rows.nodes, rows.links, rows.outside))
+	routing.WriteJSON(w, http.StatusOK, layoutIssueMap(key, rows.nodes, rows.links, rows.outside))
 }
 
 func (s *server) readIssueMap(ctx context.Context, key string) (issueMapRows, error) {

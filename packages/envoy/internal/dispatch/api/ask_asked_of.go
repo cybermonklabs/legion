@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"net/http"
 	"time"
 
@@ -33,7 +34,7 @@ func (s *server) putAskAskedOf(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, core.NewShapedAsk(answer, core.WantsDisplayTrees(r)))
+	routing.WriteJSON(w, http.StatusOK, core.NewShapedAsk(answer, core.WantsDisplayTrees(r)))
 }
 
 func (s *server) handAskOn(w http.ResponseWriter, r *http.Request, actor model.Actor, askID, named string, readBack core.AskReadBack) (model.Ask, bool) {

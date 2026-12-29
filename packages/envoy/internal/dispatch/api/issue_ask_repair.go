@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -263,7 +264,7 @@ func (s *server) repairIssueAsksHook(w http.ResponseWriter, r *http.Request) {
 	if opened == nil {
 		opened = []string{}
 	}
-	core.WriteJSON(w, http.StatusOK, askRepairHookAnswer{Opened: opened})
+	routing.WriteJSON(w, http.StatusOK, askRepairHookAnswer{Opened: opened})
 }
 
 func latestIssueEventActor(ctx context.Context, tx pgx.Tx, query, issueKey string) (model.Actor, bool, error) {

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"errors"
 
 	"net/http"
@@ -35,5 +36,5 @@ func (s *server) getLegionBoard(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, core.ErrProjectNotFound())
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, core.LegionBoardCompute(population, now))
+	routing.WriteJSON(w, http.StatusOK, core.LegionBoardCompute(population, now))
 }

@@ -94,6 +94,9 @@ type WriteDestinationResolver func(ctx context.Context, ids []int64) ([]model.Wr
 
 // Deps are the API's application dependencies. A module's new field goes in its part, in
 // deps_<module>.go.
+//
+// JoinOpenAPI is the served /api/v2 document with the modules' operations in it, given the one of
+// the server's own rows; nil serves the rows' alone.
 type Deps struct {
 	ProcessRoles roles.Set
 
@@ -127,8 +130,9 @@ type Deps struct {
 	// mounts the API with no router leaves it, wraps nothing.
 	ReferenceReadGate func(http.Handler) http.Handler
 	Routes            []Route
-	Reads             func(name string) Read
+	Reads             func(name string) routing.Read
 	BoundHandlers     map[HandlerKey]http.HandlerFunc
+	JoinOpenAPI       func(rendered []byte) ([]byte, error)
 	// Embedder embeds a search request's query for meaning search (LEGION-549), and its Identity
 	// is the only one search compares queries with (INFRA-393); nil means Dispatch has no
 	// embedder, and search answers keyword-only on every request, always setting
@@ -1106,13 +1110,13 @@ func MissingScopeError(scope, message string) *ApiError {
 }
 
 func (s *Server) RefuseLimitedToken(route ApiRoute, next http.HandlerFunc) http.HandlerFunc {
-	read := route.Read.Writes == ReadWritesNothingForAPI
+	read := route.Read.Writes == routing.ReadWritesNothing
 	name := route.Method + " " + route.Pattern
 	// A cut holds no answer on a route that refuses it, either socket's, nor on a read that holds no
 	// history (asOfNoHistory). whoami and GET /api/v2/me (asOfCaller) name the cut, and a row of
 	// kind answers answers at it. The reads of several records (asOfMemberReads) leave each single
 	// read to answer that token.
-	refusesACut := route.RefusesCut || (read && route.Read.AsOf == AsOfNoHistoryForAPI)
+	refusesACut := route.RefusesCut || (read && route.Read.AsOf == routing.AsOfNoHistory)
 	noPastAnswer := "; " + name + " holds no past answer"
 	introspection, resultsScope, approveOnly, deploysScope := route.CallerIntrospection, route.ResultsScope, route.ApproveOnly, route.DeploysScope
 	createsCredential, refuseReadOnly := route.CreatesCredential, route.Read.RefuseReadOnly
@@ -1575,24 +1579,7 @@ func invalidJSONBody(err error) error {
 	return Errorf(apicode.InvalidJSON, "invalid JSON body: %v", err)
 }
 
-// WriteJSON writes body as the JSON response with the given status.
-func WriteJSON(w http.ResponseWriter, status int, body any) {
-	if writer, ok := w.(routing.JSONWriter); ok {
-		writer.WriteJSON(status, body)
-		return
-	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	if err := json.NewEncoder(w).Encode(body); err != nil {
-		slog.Warn("dispatch: write json failed", "error", err)
-	}
-}
 
-// errorBody is the body of every refusal writeError answers, on every route.
-type ErrorBody struct {
-	Code  string `json:"code"`
-	Error string `json:"error"`
-}
 
 // writeError is the error writer of both API versions: it answers code as the version the
 // mount put on the request names it (requestAPIVersion), with its v1 name and status on a
@@ -1619,7 +1606,7 @@ func writeErrorAt(w http.ResponseWriter, r *http.Request, code apicode.Code, sta
 // the call's status for a code that takes one, and 0 for every other.
 func WriteVersionedError(w http.ResponseWriter, version ApiVersion, code apicode.Code, status int, message string) {
 	name, answered := renderCode(version, code, status)
-	WriteJSON(w, answered, ErrorBody{Code: name, Error: message})
+	routing.WriteJSON(w, answered, routing.ErrorBody{Code: name, Error: message})
 }
 
 // refusalPair is the name and status the request's version answers code with, for a refusal

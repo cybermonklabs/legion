@@ -1,6 +1,7 @@
 package github
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"errors"
 	"net/http"
 	"strconv"
@@ -140,7 +141,7 @@ func (s *Server) getGitHubAuthority(w http.ResponseWriter, r *http.Request) {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		core.WriteJSON(w, http.StatusOK, githubAuthorityAnswer{Generation: &generation})
+		routing.WriteJSON(w, http.StatusOK, githubAuthorityAnswer{Generation: &generation})
 		return
 	}
 	var validated time.Time
@@ -170,5 +171,5 @@ func (s *Server) getGitHubAuthority(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ms := validated.UnixMilli()
-	core.WriteJSON(w, http.StatusOK, githubAuthorityAnswer{ValidatedAtMS: &ms})
+	routing.WriteJSON(w, http.StatusOK, githubAuthorityAnswer{ValidatedAtMS: &ms})
 }

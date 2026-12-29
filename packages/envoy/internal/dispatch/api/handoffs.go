@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"context"
 	"encoding/json"
 
@@ -70,7 +71,7 @@ func (s *server) recordHandoffInput(w http.ResponseWriter, r *http.Request, acto
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusCreated, handoff)
+	routing.WriteJSON(w, http.StatusCreated, handoff)
 }
 
 func handoffBodyText(body *string) (string, error) {
@@ -169,7 +170,7 @@ func (s *server) listHandoffs(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, handoffs)
+	routing.WriteJSON(w, http.StatusOK, handoffs)
 }
 
 func (s *server) getLatestHandoff(w http.ResponseWriter, r *http.Request) {

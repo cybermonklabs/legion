@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"context"
 
 	"errors"
@@ -60,7 +61,7 @@ func (s *server) getComment(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, read)
+	routing.WriteJSON(w, http.StatusOK, read)
 }
 
 func (s *server) commentDeliveryPredecessor(r *http.Request, caller model.Actor, comment core.ShapedComment) (string, error) {

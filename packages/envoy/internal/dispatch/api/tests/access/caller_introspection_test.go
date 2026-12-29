@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 const (
@@ -37,7 +38,7 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 	t.Run("fourth-route", func(t *testing.T) {
 		getIssues := introspectionRoute(t, table, "GET /api/v2/issues")
 		postIssues := introspectionRoute(t, table, "POST /api/v2/issues")
-		deletion := api.MountRowForTest(core.RouteRowForTest{Method: http.MethodDelete, Pattern: "/openapi", Versions: core.OnlyV2ForTest})[0]
+		deletion := api.MountRowForTest(core.RouteRowForTest{Method: http.MethodDelete, Pattern: "/openapi", Versions: routing.OnlyV2})[0]
 		bothVersions := core.ApiRouteRouteRowForTest(&future[1])
 		bothVersions.Versions = 0
 		bothVersions.Pattern = strings.TrimPrefix(bothVersions.Pattern, "/api/v2")
@@ -218,12 +219,12 @@ func introspectionRoute(t *testing.T, table []core.ApiRouteForTest, name string)
 
 func futureIntrospectionRoutes() []core.ApiRouteForTest {
 	check := api.MountRowForTest(core.RouteRowForTest{
-		Method: http.MethodPost, Pattern: "/me/capability-checks", Caller: core.CallerRuleForTest{Kind: core.CallerSignedInForTest}, Versions: core.OnlyV2ForTest,
-		Resource: "capability-checks", Kind: core.KindComputationForTest, CallerIntrospection: true,
+		Method: http.MethodPost, Pattern: "/me/capability-checks", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Resource: "capability-checks", Kind: routing.KindComputation, CallerIntrospection: true,
 	})[0]
 	read := api.MountRowForTest(core.RouteRowForTest{
-		Method: http.MethodGet, Pattern: "/me/invocations/{id}", Caller: core.CallerRuleForTest{Kind: core.CallerSignedInForTest}, Versions: core.OnlyV2ForTest,
-		Resource: "invocations", Kind: core.KindItemForTest, Key: "{id}", Read: core.ReadNoHistoryForTest, CallerIntrospection: true,
+		Method: http.MethodGet, Pattern: "/me/invocations/{id}", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Resource: "invocations", Kind: routing.KindItem, Key: "{id}", Read: core.ReadNoHistoryForTest, CallerIntrospection: true,
 	})[0]
 	return []core.ApiRouteForTest{check, read}
 }

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"context"
 	"encoding/json"
 	"errors"
@@ -642,7 +643,7 @@ type handlerRefusal struct {
 func (s *server) handlerRefusalOf(err error) handlerRefusal {
 	answer := &core.ErrorAnswer{HeaderForAPI: http.Header{}, Status: http.StatusOK}
 	s.WriteHandlerError(answer, nil, err)
-	var body core.ErrorBody
+	var body routing.ErrorBody
 	if decodeErr := json.Unmarshal(answer.Body.Bytes(), &body); decodeErr != nil {
 		return handlerRefusal{status: http.StatusInternalServerError, code: apicode.InternalError.V1Name(), message: err.Error()}
 	}

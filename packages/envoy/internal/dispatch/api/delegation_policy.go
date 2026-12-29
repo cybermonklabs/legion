@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 func bodyNamesDeliveredParty(body []text.Located) bool {
@@ -100,7 +101,7 @@ func (s *server) gateDelegatedWrite(route core.ApiRoute, decoder *v2Decoder, nex
 			}
 			r.Body = io.NopCloser(bytes.NewReader(data))
 			var members map[string]json.RawMessage
-			if len(data) != 0 || route.Delegation != core.DelegationResolveForAPI {
+			if len(data) != 0 || route.Delegation != routing.DelegationResolve {
 				if err := json.Unmarshal(data, &members); err != nil {
 					s.WriteHandlerError(w, r, core.Errorf(apicode.InvalidJSON, "invalid JSON body"))
 					return
@@ -121,7 +122,7 @@ func (s *server) gateDelegatedWrite(route core.ApiRoute, decoder *v2Decoder, nex
 
 func (s *server) delegationTargets(r *http.Request, route core.ApiRoute, data []byte) error {
 	switch route.Delegation {
-	case core.DelegationIssueCommentForAPI, core.DelegationDocumentCommentForAPI:
+	case routing.DelegationIssueComment, routing.DelegationDocumentComment:
 		var input core.CommentInput
 		if route.Decoded() {
 			input = core.V2Body[core.CommentInput](r)
@@ -143,7 +144,7 @@ func (s *server) delegationTargets(r *http.Request, route core.ApiRoute, data []
 		}
 		if input.Anchor != nil {
 			var owner core.Owner
-			if route.Delegation == core.DelegationIssueCommentForAPI {
+			if route.Delegation == routing.DelegationIssueComment {
 				owner.IssueKey = new(r.PathValue("key"))
 			} else {
 				owner.ArtifactID = new(r.PathValue("id"))
@@ -167,7 +168,7 @@ func (s *server) delegationTargets(r *http.Request, route core.ApiRoute, data []
 				return core.DelegationRefusal("the anchor does not resolve within this write's project")
 			}
 		}
-	case core.DelegationIssueMessageForAPI:
+	case routing.DelegationIssueMessage:
 		var input core.CreateMessageInput
 		if route.Decoded() {
 			input = core.V2Body[core.CreateMessageInput](r)
@@ -177,7 +178,7 @@ func (s *server) delegationTargets(r *http.Request, route core.ApiRoute, data []
 		if input.InReplyTo != nil {
 			return s.delegationTarget(r, messageProject, strings.TrimSpace(*input.InReplyTo))
 		}
-	case core.DelegationMessageReplyForAPI:
+	case routing.DelegationMessageReply:
 		var input messageReplyInput
 		if route.Decoded() {
 			input = core.V2Body[messageReplyInput](r)

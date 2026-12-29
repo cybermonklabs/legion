@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"context"
 	"errors"
 	"fmt"
@@ -190,7 +191,7 @@ func (s *server) listCommentThreadFollowers(w http.ResponseWriter, r *http.Reque
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, commentThreadFollowers{Followers: followers})
+	routing.WriteJSON(w, http.StatusOK, commentThreadFollowers{Followers: followers})
 }
 
 const commentIssueReachQuery = `

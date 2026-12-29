@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -157,5 +158,5 @@ func (s *server) listPriorityPage(w http.ResponseWriter, r *http.Request, priori
 	if more && len(issues) > 0 {
 		answer.NextAfter = priorityPageCursorOf(issues[len(issues)-1])
 	}
-	core.WriteJSON(w, http.StatusOK, answer)
+	routing.WriteJSON(w, http.StatusOK, answer)
 }

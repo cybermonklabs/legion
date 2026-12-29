@@ -14,11 +14,12 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 func (s *Server) gateDaemonWriter(route ApiRoute, next http.HandlerFunc) http.HandlerFunc {
 	rule, limit, optional, path := route.Caller, route.BodyLimit, route.Shape.OptionalRequest, CallerKindFactsOf(route.Caller.Kind).Path
-	personWrites := rule.Kind == CallerStepWriterForAPI
+	personWrites := rule.Kind == routing.CallerStepWriter
 	return func(w http.ResponseWriter, r *http.Request) {
 		caller, human, ok := s.AdmittedCaller(w, r)
 		if !ok {
@@ -79,7 +80,7 @@ func (s *Server) gatePathSession(route ApiRoute, next http.HandlerFunc) http.Han
 
 func (s *Server) gateSubscriptionRemover(route ApiRoute, next http.HandlerFunc) http.HandlerFunc {
 	rule, limit, optional, sessionPath := route.Caller, route.BodyLimit, route.Shape.OptionalRequest, CallerKindFactsOf(route.Caller.Kind).Path
-	issue, decoded := PatternNames(route.Pattern, "key"), route.Decoded()
+	issue, decoded := routing.PatternNames(route.Pattern, "key"), route.Decoded()
 	return func(w http.ResponseWriter, r *http.Request) {
 		caller, human, ok := s.AdmittedCaller(w, r)
 		if !ok {
@@ -322,14 +323,14 @@ func (s *Server) executesOutsideTask(r *http.Request, route ApiRoute, writer Iss
 		return false, nil
 	}
 	switch kind := route.Caller.Kind; {
-	case kind == CallerReportDaemonForAPI && route.Resource == "take":
+	case kind == routing.CallerReportDaemon && route.Resource == "take":
 		decoded, read := DecodedV2(r)
 		if !read || !decoded.BodyRead {
 			return false, nil
 		}
 		take, ok := decoded.Body.(report.TaskTake)
 		return ok && take.TeamIssue != "" && take.TeamIssue != issue && LegionProjectOf(take.TeamIssue) == project, nil
-	case kind == CallerReportDaemonForAPI && route.Resource == "launches" &&
+	case kind == routing.CallerReportDaemon && route.Resource == "launches" &&
 		(route.Method == http.MethodPut || route.Method == http.MethodDelete):
 		target, err := RunReportTargetOf(r)
 		if err != nil {
@@ -341,7 +342,7 @@ func (s *Server) executesOutsideTask(r *http.Request, route ApiRoute, writer Iss
 		}
 		executing, _, err := TaskRunAuthority(ctx, pool, target.Issue, target.Run)
 		return err == nil && executing == project, err
-	case kind == CallerTaskReleaseForAPI:
+	case kind == routing.CallerTaskRelease:
 		pool, err := s.ReadyPool()
 		if err != nil {
 			return false, err
@@ -354,7 +355,7 @@ func (s *Server) executesOutsideTask(r *http.Request, route ApiRoute, writer Iss
 	return false, nil
 }
 
-func (s *Server) bodyActor(w http.ResponseWriter, r *http.Request, limit RouteBodyLimit, optional bool) (supplied *model.Actor, ok bool) {
+func (s *Server) bodyActor(w http.ResponseWriter, r *http.Request, limit routing.BodyLimit, optional bool) (supplied *model.Actor, ok bool) {
 	var body struct {
 		Actor *model.Actor `json:"actor"`
 	}

@@ -3,6 +3,7 @@
 package testserver
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -133,7 +134,7 @@ func WantCloseRefused(t *testing.T, response *httptest.ResponseRecorder, code ap
 
 func WantCloseError(t *testing.T, response *httptest.ResponseRecorder, code apicode.Code) {
 	t.Helper()
-	body := apitest.DecodeBody[core.ErrorBodyForTest](t, response)
+	body := apitest.DecodeBody[routing.ErrorBody](t, response)
 	if response.Code != code.Status() || body.Code != code.Name() {
 		t.Fatalf("the close answered %d %s, want %d %s", response.Code, response.Body.String(), code.Status(), code.Name())
 	}

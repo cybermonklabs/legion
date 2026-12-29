@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 func canonicalizeUUIDPath(r *http.Request, name string) {
@@ -69,7 +70,7 @@ func (s *server) resolveIDPrefixes(route core.ApiRoute, handler http.HandlerFunc
 			if entry.WithinIssue {
 				scope.IssueKey = r.PathValue("key")
 			}
-			if !s.resolvePathValue(w, r, "id", entry.Kind, scope, id, who, viewer, itemNotFound(entry, id)) {
+			if !s.resolvePathValue(w, r, route.Hooks.ID, "id", entry.Kind, scope, id, who, viewer, itemNotFound(entry, id)) {
 				return
 			}
 		}
@@ -81,7 +82,7 @@ func (s *server) resolveIDPrefixes(route core.ApiRoute, handler http.HandlerFunc
 			}
 			if document != "" {
 				scope := refs.Scope{Document: document}
-				if !s.resolvePathValue(w, r, "block_id", "block", scope, blockID, who, viewer, prefixNotFound{code: entry.BlockNotFound}) {
+				if !s.resolvePathValue(w, r, route.Hooks.ID, "block_id", "block", scope, blockID, who, viewer, prefixNotFound{code: entry.BlockNotFound}) {
 					return
 				}
 			}
@@ -99,6 +100,7 @@ type prefixNotFound struct {
 func (s *server) resolvePathValue(
 	w http.ResponseWriter,
 	r *http.Request,
+	hook func(ctx context.Context, r *http.Request, hole, prefix string) (string, error),
 	name, kind string,
 	scope refs.Scope,
 	prefix string,
@@ -106,7 +108,13 @@ func (s *server) resolvePathValue(
 	viewer refs.Viewer,
 	notFound prefixNotFound,
 ) bool {
-	whole, err := s.WholeID(r.Context(), kind, scope, prefix, who, viewer)
+	var whole string
+	var err error
+	if hook != nil {
+		whole, err = hook(r.Context(), r, name, prefix)
+	} else {
+		whole, err = s.WholeID(r.Context(), kind, scope, prefix, who, viewer)
+	}
 	if err != nil {
 		s.WriteIDPrefixError(w, r, err)
 		return false
@@ -126,7 +134,7 @@ func (s *server) resolvePathValue(
 	return true
 }
 
-func itemNotFound(entry core.IdRoute, prefix string) prefixNotFound {
+func itemNotFound(entry routing.IDRoute, prefix string) prefixNotFound {
 	if entry.NoNotFound || !refs.CanStartUUID(prefix) {
 		return prefixNotFound{none: true}
 	}

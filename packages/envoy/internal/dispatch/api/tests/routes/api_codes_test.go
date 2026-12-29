@@ -3,6 +3,7 @@
 package routes_test
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -27,7 +28,7 @@ func writeUnder(t *testing.T, version core.ApiVersionForTest, write http.Handler
 	}
 	response := httptest.NewRecorder()
 	handler(response, httptest.NewRequest(http.MethodPost, "/api/scratch", nil))
-	var body core.ErrorBodyForTest
+	var body routing.ErrorBody
 	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
 		t.Fatalf("decode %s: %v", response.Body.String(), err)
 	}

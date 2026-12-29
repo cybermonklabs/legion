@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"fmt"
 	"net/http"
 
@@ -43,7 +44,7 @@ func (s *server) getDesignGateChanges(w http.ResponseWriter, r *http.Request) {
 	for i := range changes {
 		changes[i].ChangedAt = changes[i].ChangedAt.UTC()
 	}
-	core.WriteJSON(w, http.StatusOK, designGateChangesV2{Changes: changes})
+	routing.WriteJSON(w, http.StatusOK, designGateChangesV2{Changes: changes})
 }
 
 func readVisibleDay[T any](s *server, w http.ResponseWriter, r *http.Request, dayText, statement string) (rows []T, ok bool) {

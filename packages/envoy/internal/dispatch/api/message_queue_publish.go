@@ -2,6 +2,7 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"context"
 	"errors"
 	"fmt"
@@ -167,5 +168,5 @@ func (s *server) listQueuedMessages(w http.ResponseWriter, r *http.Request) {
 			Urgency:        envelope.Urgency,
 		}
 	}
-	core.WriteJSON(w, http.StatusOK, queuedMessages{Queued: queued})
+	routing.WriteJSON(w, http.StatusOK, queuedMessages{Queued: queued})
 }

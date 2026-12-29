@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 // TestAskReadsAtProductionSize explains the SQL from the route stages, not another version
@@ -196,7 +197,7 @@ func (b *readSize) issueAskLists(call askSizeCall) {
 	for _, form := range []struct {
 		thread bool
 		limit  int
-	}{{false, fallback}, {true, core.IncludedPageDefaultForTest(core.V2AskListForTest)}} {
+	}{{false, fallback}, {true, routing.IncludedPageDefault(core.V2AskListForTest)}} {
 		call.route = apitest.V2IssueAsksRoute
 		if form.thread {
 			call.route += "?include=thread"
@@ -357,7 +358,7 @@ func (b *readSize) inboxReads(call askSizeCall, open []string) {
 		}
 		call.route = apitest.V2AsksRoute + "?state=open&include=thread"
 		call.subject = "first page"
-		read := *core.NewAskV2ReadForTest(core.AskV2ReadFieldsForTest{Order: api.AskListOrderForTest(core.QuerySort{}), ScopeFor: &call.who})
+		read := *core.NewAskV2ReadForTest(core.AskV2ReadFieldsForTest{Order: api.AskListOrderForTest(routing.QuerySort{}), ScopeFor: &call.who})
 		core.AskV2ReadWhereForTest(&read, core.AskStateConditionForTest("open", true))
 		if mode == "me" {
 			call.route += "&waiting_on=me"
@@ -366,7 +367,7 @@ func (b *readSize) inboxReads(call askSizeCall, open []string) {
 		core.AskV2ReadWhereForTest(&read, inboxsql.InboxAskVisible(access.ResolveArgumentSQL(core.AskV2ReadArgumentForTest(&read, string(credential)))))
 		b.Stage(call, "askSnapshotV2Query", api.AskSnapshotV2QueryForTest)
 		b.Stage(call, "askV2Read.countsQuery("+mode+")", core.AskV2ReadCountsQueryForTest(read), core.AskV2ReadArgumentsForTest(&read)...)
-		ids := b.v2AskPage(call, mode, read, core.IncludedPageDefaultForTest(core.V2AskListForTest))
+		ids := b.v2AskPage(call, mode, read, routing.IncludedPageDefault(core.V2AskListForTest))
 		b.askDetails(call, ids)
 		b.listedAskThreads(call, ids, true)
 	}

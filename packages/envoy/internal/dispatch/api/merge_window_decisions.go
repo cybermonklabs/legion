@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"net/http"
 	"time"
 
@@ -68,5 +69,5 @@ func (s *server) getMergeWindowDecisions(w http.ResponseWriter, r *http.Request)
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, mergeWindowDecisionsV2{Events: events})
+	routing.WriteJSON(w, http.StatusOK, mergeWindowDecisionsV2{Events: events})
 }

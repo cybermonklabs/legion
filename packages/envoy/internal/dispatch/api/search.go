@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -169,7 +170,7 @@ func (s *server) search(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	response.Filters = searchAppliedFilters(parameters)
-	core.WriteJSON(w, http.StatusOK, response)
+	routing.WriteJSON(w, http.StatusOK, response)
 }
 
 func searchTextProblem(searchText string) *core.ApiError {

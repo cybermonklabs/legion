@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -97,7 +98,7 @@ func readCommentBody(ctx context.Context, q core.Queryer, id string) (commentBod
 
 func writeCommentBody(w http.ResponseWriter, answer commentBodyV2) {
 	w.Header().Set("ETag", answer.etag())
-	core.WriteJSON(w, http.StatusOK, answer)
+	routing.WriteJSON(w, http.StatusOK, answer)
 }
 
 func (s *server) getCommentBodyV2(w http.ResponseWriter, r *http.Request) {
@@ -118,7 +119,7 @@ func (s *server) getCommentBodyV2(w http.ResponseWriter, r *http.Request) {
 	if core.AnswerNotModified(w, r, answer.etag()) {
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, answer)
+	routing.WriteJSON(w, http.StatusOK, answer)
 }
 
 func (s *server) putCommentBodyV2(w http.ResponseWriter, r *http.Request) {

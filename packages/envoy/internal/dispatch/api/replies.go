@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"context"
 	"encoding/json"
 	"errors"
@@ -313,7 +314,7 @@ func (s *server) listMyReplies(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	noteInboxRead(r.Context(), state, from != nil || offset > 0, response.Rows)
-	core.WriteJSON(w, http.StatusOK, response)
+	routing.WriteJSON(w, http.StatusOK, response)
 }
 
 func noteInboxRead(ctx context.Context, state string, past bool, rows []displaymodel.MyReplyRow) {

@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 func RoundTripStatementNames(t *testing.T, cut asof.Cut) (names map[string]string, descriptions map[string]bool) {
@@ -154,7 +155,7 @@ func RoundTripStatementNames(t *testing.T, cut asof.Cut) (names map[string]strin
 	}
 	for _, filter := range []string{"all", "me"} {
 		for _, projects := range [][]string{nil, {"RINB"}} {
-			read := *core.NewAskV2ReadForTest(core.AskV2ReadFieldsForTest{Order: api.AskListOrderForTest(core.QuerySort{}), Conditions: []string{core.AskStateConditionForTest("open", true)}, ScopeFor: &model.Actor{}})
+			read := *core.NewAskV2ReadForTest(core.AskV2ReadFieldsForTest{Order: api.AskListOrderForTest(routing.QuerySort{}), Conditions: []string{core.AskStateConditionForTest("open", true)}, ScopeFor: &model.Actor{}})
 			if projects != nil {
 				core.AskV2ReadWhereForTest(&read, inboxsql.AskOwnerProject+" = any("+core.AskV2ReadArgumentForTest(&read, projects)+"::text[])")
 			}

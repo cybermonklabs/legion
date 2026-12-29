@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var (
@@ -97,7 +98,7 @@ func UploadBodyRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	}, more...)
 }
 
-var V2ArtifactList = ListBoundsForAPI{}
+var V2ArtifactList = routing.ListBounds{}
 
 type ArtifactV2 struct {
 	ID                string                                 `json:"id"`
@@ -264,7 +265,7 @@ func (s *Server) AnswerArtifactList(w http.ResponseWriter, r *http.Request, list
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, NewPage(items, total, query))
+	routing.WriteJSON(w, http.StatusOK, NewPage(items, total, query))
 }
 
 func (s *Server) RequireArtifactV2(w http.ResponseWriter, r *http.Request, id string) bool {
@@ -340,7 +341,7 @@ type ArtifactUploadV2 struct {
 	Version  model.Version `json:"version"`
 }
 
-func formUploadInput(body JsonArtifactUpload, file *UploadFile) (artifactUploadInput, error) {
+func formUploadInput(body JsonArtifactUpload, file *routing.UploadFile) (artifactUploadInput, error) {
 	switch {
 	case body.Primary != nil:
 		return artifactUploadInput{}, Errorf(apicode.ArtifactInput, "primary is fixed at issue creation")

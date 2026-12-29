@@ -3,6 +3,7 @@
 package testserver
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -60,7 +61,7 @@ func NewRewriteListener(t *testing.T, capabilities ...string) (string, *apitest.
 				listener.LookupsHeld--
 				listener.Mu.Unlock()
 			}
-			core.WriteJSON(w, http.StatusOK, map[string]any{
+			routing.WriteJSON(w, http.StatusOK, map[string]any{
 				"session_id": apitest.AskWriter, "state": state, "machine_id": "m1", "host": "m1",
 				"capabilities": listener.Capabilities, "roles": []string{},
 			})
@@ -81,7 +82,7 @@ func NewRewriteListener(t *testing.T, capabilities ...string) (string, *apitest.
 				case <-r.Context().Done():
 				}
 			}
-			core.WriteJSON(w, http.StatusOK, map[string]any{"event_id": fmt.Sprintf("env-%d", count), "recipient": body["target_session"]})
+			routing.WriteJSON(w, http.StatusOK, map[string]any{"event_id": fmt.Sprintf("env-%d", count), "recipient": body["target_session"]})
 		default:
 			forward.ServeHTTP(w, r)
 		}

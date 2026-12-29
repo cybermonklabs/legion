@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"context"
 	"errors"
 	"fmt"
@@ -97,7 +98,7 @@ func (s *server) answerRelated(w http.ResponseWriter, r *http.Request, request c
 		Trees:         core.WantsDisplayTrees(r),
 		Viewer:        fixedRelatedViewer(viewer),
 	})
-	core.WriteJSON(w, http.StatusOK, suggestions)
+	routing.WriteJSON(w, http.StatusOK, suggestions)
 }
 
 func (s *server) requireProjectIssue(r *http.Request, project, key string) error {
@@ -222,7 +223,7 @@ func (s *server) getRelatedChecks(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, report)
+	routing.WriteJSON(w, http.StatusOK, report)
 }
 
 func (s *server) relatedChecksReportOf(ctx context.Context, report *model.RelatedChecksReport, projects []string) error {

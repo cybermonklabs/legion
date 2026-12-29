@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"context"
 	"net/http"
 	"time"
@@ -39,7 +40,7 @@ func (s *server) getMergeBotTreeChecks(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, answer)
+	routing.WriteJSON(w, http.StatusOK, answer)
 }
 
 func mergeBotTreeCheckDay(ctx context.Context, reads core.MergeBotTreeCheckReads, repo string, day time.Time) (mergeBotTreeChecksV2, error) {

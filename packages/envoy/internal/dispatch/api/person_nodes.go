@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"net/http"
 	"slices"
 	"strings"
@@ -33,7 +34,7 @@ func (s *server) listPersonNodes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	core.PersonNodeTitleTrees(read.Rows, core.WantsDisplayTrees(r))
-	core.WriteJSON(w, http.StatusOK, read)
+	routing.WriteJSON(w, http.StatusOK, read)
 }
 
 type personNodesV2Query struct {
@@ -73,5 +74,5 @@ func (s *server) listPersonNodesV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	core.PersonNodeTitleTrees(read.Rows, core.WantsDisplayTrees(r))
-	core.WriteJSON(w, http.StatusOK, core.NewPage(read.Rows, read.Total, query.PageQuery))
+	routing.WriteJSON(w, http.StatusOK, core.NewPage(read.Rows, read.Total, query.PageQuery))
 }

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"net/http"
 	"strings"
 
@@ -29,7 +30,7 @@ func (s *server) getProjectAccessAnswer(w http.ResponseWriter, r *http.Request) 
 		s.writeAccessError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, answer)
+	routing.WriteJSON(w, http.StatusOK, answer)
 }
 
 func (s *server) getPersonAccessAnswer(w http.ResponseWriter, r *http.Request) {
@@ -50,5 +51,5 @@ func (s *server) getPersonAccessAnswer(w http.ResponseWriter, r *http.Request) {
 	}
 	held := false
 	answer.Held = &held
-	core.WriteJSON(w, http.StatusOK, answer)
+	routing.WriteJSON(w, http.StatusOK, answer)
 }

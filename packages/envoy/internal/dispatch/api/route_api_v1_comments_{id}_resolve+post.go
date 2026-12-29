@@ -5,13 +5,14 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var routePostV1CommentsIdResolve = core.DeclareRoute(core.RouteDecl{
 	Method:      http.MethodPost,
 	Pattern:     "/api/v1/comments/{id}/resolve",
-	Caller:      core.CallerRule{Kind: core.CallerSignedInForAPI},
-	Sight:       core.SightPathForAPI,
+	Caller:      routing.Caller{Kind: routing.CallerSignedIn},
+	Sight:       routing.SightPath,
 	Description: "Resolve a comment thread.",
 	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&server{Server: apiMoveServer}).resolveComment(arg0, arg1)
@@ -20,10 +21,10 @@ var routePostV1CommentsIdResolve = core.DeclareRoute(core.RouteDecl{
 		(&server{Server: apiMoveServer}).rereadComment(arg0, arg1, arg2, arg3, arg4)
 	},
 	Successor:       core.SuccessorIs(http.MethodPut, "/comments/{id}/state"),
-	WriteClass:      core.ScopeProjectForAPI,
-	Delegation:      core.DelegationResolveForAPI,
+	WriteClass:      routing.ScopeProject,
+	Delegation:      routing.DelegationResolve,
 	DelegationState: "resolved",
-	ID:              &core.IdRoute{Kind: "comment", NotFound: apicode.NotFound},
+	ID:              &routing.IDRoute{Kind: "comment", NotFound: apicode.NotFound},
 	HidesRow:        core.MissingRowV1,
 	Shape:           core.RouteShape{Status: http.StatusOK, Response: core.ShapedComment{}, Request: core.ActorInput{}, OptionalRequest: true},
 })

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"context"
 	"errors"
 	"net/http"
@@ -228,7 +229,7 @@ func (s *server) writeWorkflowWait(w http.ResponseWriter, r *http.Request, write
 	if event != nil {
 		s.Publish(ctx, *event)
 	}
-	core.WriteJSON(w, http.StatusOK, answer)
+	routing.WriteJSON(w, http.StatusOK, answer)
 }
 
 func (s *server) putWorkflowWait(w http.ResponseWriter, r *http.Request) {

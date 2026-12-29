@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 func (s *server) withinSeenTarget(route core.ApiRoute, handler http.HandlerFunc) http.HandlerFunc {
@@ -115,7 +116,7 @@ func markedByID(handler, missing http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-func missingAskAnswer(ids core.IdRoute) http.HandlerFunc {
+func missingAskAnswer(ids routing.IDRoute) http.HandlerFunc {
 	if ids.NoNotFound {
 		return noContentAnswer
 	}

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"context"
 	"fmt"
 	"net/http"
@@ -50,7 +51,7 @@ func (s *server) setProjectProvenSessions(w http.ResponseWriter, r *http.Request
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, project)
+	routing.WriteJSON(w, http.StatusOK, project)
 }
 
 func (s *server) storeProjectProvenSessions(ctx context.Context, key string, actor model.Actor, on bool) error {

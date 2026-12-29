@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"errors"
 	"net/http"
 
@@ -28,7 +29,7 @@ func (s *server) listMembers(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, core.NewPage(members, total, query))
+	routing.WriteJSON(w, http.StatusOK, core.NewPage(members, total, query))
 }
 
 func (s *server) putMember(w http.ResponseWriter, r *http.Request) {
@@ -68,7 +69,7 @@ func (s *server) putMember(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, member)
+	routing.WriteJSON(w, http.StatusOK, member)
 }
 
 func (s *server) writeMemberOwns(w http.ResponseWriter, r *http.Request, owns *access.MemberOwns) {

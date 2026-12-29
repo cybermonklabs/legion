@@ -138,6 +138,8 @@ func WithDocumentService(t testing.TB, input api.DepsInput) api.DepsInput {
 	return input
 }
 
+type RegisterServer func(mux api.RouteMux, lifetime context.Context, deps core.Deps) *api.ServerForTest
+
 type TestServerOptions struct {
 	TestHooks              bool
 	ServedOrigins          []string
@@ -181,6 +183,9 @@ type TestServerOptions struct {
 	ListenerRosterUncached bool
 	Notices                *pglisten.Hub
 	OutboxPublisher        outbox.Publisher
+	// Register is nil for a server of package api's table alone. This package imports no module list,
+	// so a test of a module's routes gives the mount of its own composition.
+	Register RegisterServer
 	apitest.IssuesTestOptions
 	deploysTestOptions
 	apitest.DocumentsTestOptions
@@ -383,7 +388,11 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 	if notices != nil {
 		registered.Notices = notices.Hub
 	}
-	served := api.RegisterForTest(apitest.RouteCounting{ServeMux: mux, Own: options.routeRequests}, lifetime, registered)
+	register := options.Register
+	if register == nil {
+		register = api.RegisterForTest
+	}
+	served := register(apitest.RouteCounting{ServeMux: mux, Own: options.routeRequests}, lifetime, registered)
 	maps.Copy(api.ServerLiveKindsForTest(served), options.LiveKinds)
 	issuesTestServed(options.IssuesTestOptions, served)
 	graphTestServed(options.GraphTestOptions, served)

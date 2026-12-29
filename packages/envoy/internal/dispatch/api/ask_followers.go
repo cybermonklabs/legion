@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"context"
 
 	"net/http"
@@ -61,7 +62,7 @@ func (s *server) listAskFollowers(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, askFollowersRead{Followers: followers})
+	routing.WriteJSON(w, http.StatusOK, askFollowersRead{Followers: followers})
 }
 
 func (s *server) followAsk(w http.ResponseWriter, r *http.Request) {

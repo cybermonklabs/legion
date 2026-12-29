@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -54,7 +55,7 @@ func (s *server) editAsk(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, core.NewShapedAsk(ask, core.WantsDisplayTrees(r)))
+	routing.WriteJSON(w, http.StatusOK, core.NewShapedAsk(ask, core.WantsDisplayTrees(r)))
 }
 
 func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAskInput, readBack core.AskReadBack) (model.Ask, bool) {
@@ -503,7 +504,7 @@ func (s *server) listOpenAsks(w http.ResponseWriter, r *http.Request) {
 		reader.Text(&asks[index].QuestionTree, asks[index].Question)
 	}
 	reader.Resolve()
-	core.WriteJSON(w, http.StatusOK, response)
+	routing.WriteJSON(w, http.StatusOK, response)
 }
 
 // no page (refuseThreadPageAtCut), and its rows leave out what queueListedAsksAtTheCut names.
@@ -546,7 +547,7 @@ func (s *server) listIssueAsks(w http.ResponseWriter, r *http.Request) {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		core.WriteJSON(w, http.StatusOK, result)
+		routing.WriteJSON(w, http.StatusOK, result)
 		return
 	}
 	ctx, trees := r.Context(), core.WantsDisplayTrees(r)
@@ -571,7 +572,7 @@ func (s *server) listIssueAsks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rows := s.shapeIssueAskRows(ctx, asks, lastReplies, threads, trees)
-	core.WriteJSON(w, http.StatusOK, rows)
+	routing.WriteJSON(w, http.StatusOK, rows)
 }
 
 func (s *server) readDocumentIssueAskRows(ctx context.Context, who model.Actor, key, document, state string, withOpen bool) ([]model.Ask, map[string]model.AskLastReply, error) {
@@ -664,7 +665,7 @@ func (s *server) getAsk(w http.ResponseWriter, r *http.Request) {
 	read.Ask.Ask = ask
 	read.Ask.Shape(reader)
 	reader.Resolve()
-	core.WriteJSON(w, http.StatusOK, read)
+	routing.WriteJSON(w, http.StatusOK, read)
 }
 
 func (s *server) loadAskAnswersByAsk(ctx context.Context, q core.Queryer, askIDs []string) (map[string][]model.AskAnswer, error) {

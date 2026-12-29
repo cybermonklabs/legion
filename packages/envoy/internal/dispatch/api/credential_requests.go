@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"encoding/json"
 
 	"io"
@@ -68,7 +69,7 @@ func (s *server) listCredentialPending(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.Deps.AgentSecrets == nil {
-		core.WriteJSON(w, http.StatusOK, nil)
+		routing.WriteJSON(w, http.StatusOK, nil)
 		return
 	}
 	body, err := s.Deps.AgentSecrets.Pending(r.Context(), login)

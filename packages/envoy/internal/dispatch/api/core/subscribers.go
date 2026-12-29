@@ -1,6 +1,7 @@
 package core
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"cmp"
 	"context"
 	"errors"
@@ -373,7 +374,7 @@ func (s *Server) UnsubscribeSession(
 				"session_id", sessionID, "event_id", request.ID, "topics", listed, "error", err)
 		}
 	}
-	WriteJSON(w, http.StatusAccepted, UnsubscribeAnswer{})
+	routing.WriteJSON(w, http.StatusAccepted, UnsubscribeAnswer{})
 }
 
 func (s *Server) unlistUnlessReported(ctx context.Context, own Owner, requestID int64, sessionID string, topics []string) error {

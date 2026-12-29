@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"context"
 	"encoding/json"
 	"errors"
@@ -186,7 +187,7 @@ func (s *server) reverseGoingRun(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		s.WriteHandlerError(w, r, err)
 	default:
-		core.WriteJSON(w, http.StatusOK, undone)
+		routing.WriteJSON(w, http.StatusOK, undone)
 	}
 }
 

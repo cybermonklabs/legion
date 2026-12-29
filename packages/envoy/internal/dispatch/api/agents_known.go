@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -16,7 +17,7 @@ func (s *server) listKnownSessions(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, knownSessions{Sessions: sessions})
+	routing.WriteJSON(w, http.StatusOK, knownSessions{Sessions: sessions})
 }
 
 type knownSessionsV2Query struct {
@@ -31,5 +32,5 @@ func (s *server) listKnownSessionsV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, core.PageOf(sessions, query.PageQuery))
+	routing.WriteJSON(w, http.StatusOK, core.PageOf(sessions, query.PageQuery))
 }

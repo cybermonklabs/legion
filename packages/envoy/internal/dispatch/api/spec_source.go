@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -101,7 +102,7 @@ func (s *server) putSpecSource(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.Publish(r.Context(), event)
-	core.WriteJSON(w, http.StatusOK, source)
+	routing.WriteJSON(w, http.StatusOK, source)
 }
 
 func (s *server) listProjectSpecSources(w http.ResponseWriter, r *http.Request) {
@@ -127,7 +128,7 @@ func (s *server) listProjectSpecSources(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 	}
-	core.WriteJSON(w, http.StatusOK, sources)
+	routing.WriteJSON(w, http.StatusOK, sources)
 }
 
 func (s *server) deleteSpecSource(w http.ResponseWriter, r *http.Request) {

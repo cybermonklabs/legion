@@ -20,7 +20,6 @@ var BearerSessionActorForTest = BearerSessionActor
 
 var BeginSearchTermRefreshForTest = beginSearchTermRefresh
 
-const BodyUploadForTest = BodyUploadForAPI
 
 const BroadcastResolveTimeoutForTest = broadcastResolveTimeout
 
@@ -30,7 +29,6 @@ const CheckWhenAfterMergeForTest = CheckWhenAfterMerge
 
 const CheckWhenDefaultBranchForTest = CheckWhenDefaultBranch
 
-type CliBindingForTest = cliBinding
 
 var CommentThreadPageQueryForTest = commentThreadPageQuery
 
@@ -38,7 +36,6 @@ func CommitUnknownErrorErrForTest(v *CommitUnknownError) error { return v.Err }
 
 type CommitUnknownErrorForTest = CommitUnknownError
 
-type DataCheckForTest = dataCheck
 
 var DecodedV2ForTest = DecodedV2
 
@@ -48,7 +45,6 @@ const DefinitionAgentUnansweredForTest = definitionAgentUnanswered
 
 const DefinitionDefinedForTest = DefinitionDefined
 
-const DelegationResolveForTest = DelegationResolveForAPI
 
 var DuplicateNamesAnotherIssueForTest = duplicateNamesAnotherIssue
 

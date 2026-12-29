@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 func TestIssueActivityRespectsTheChildsProject(t *testing.T) {
@@ -854,7 +855,7 @@ func TestKeptConflictMasksAnIssueNamedOnlyInItsReason(t *testing.T) {
 		t.Fatal("the generated fixture must carry the hidden address only in its reason")
 	}
 	route := core.NewMountForTest(core.MountFieldsForTest{Route: core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Shape: core.RouteShapeForTest{
-		Refusals: []core.RouteAnswerForTest{{Status: http.StatusConflict, Body: core.ParentStatusConflictBodyForTest{}}},
+		Refusals: []routing.StatusBody{{Status: http.StatusConflict, Body: core.ParentStatusConflictBodyForTest{}}},
 	}}})})
 	ctx := context.WithValue(t.Context(), core.MountKeyForTest{}, route)
 	for _, authorized := range []bool{true, false} {

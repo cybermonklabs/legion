@@ -26,7 +26,6 @@ var AskThreadPageQueryOpenForTest = askThreadPageQueryOpen
 
 var BeginSuggestionPageForTest = beginSuggestionPage
 
-type BodyKindForTest = bodyKind
 
 var BoundIssueReadAtCutForTest = boundIssueReadAtCut
 
@@ -175,9 +174,6 @@ var ReadPreparedOpenPullForTest = readPreparedOpenPull
 
 var ReceiptErrorForTest = receiptError
 
-type RequestPartForTest = requestPart
-
-var RouteFromPolicyForTest = routeFromPolicy
 
 var RunIndexRetirementOnForTest = runIndexRetirementOn
 

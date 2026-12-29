@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"context"
 	"encoding/json"
 	"errors"
@@ -53,7 +54,7 @@ func (s *server) getUserState(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, state)
+	routing.WriteJSON(w, http.StatusOK, state)
 }
 
 type userIssueStateInput struct {
@@ -94,14 +95,14 @@ func (s *server) putUserState(w http.ResponseWriter, r *http.Request) {
 	var stale *userStateStale
 	if errors.As(err, &stale) {
 		code, status := core.RefusalPair(r, apicode.StateStale)
-		core.WriteJSON(w, status, userStateStaleError{Code: code, Error: stale.Error(), State: stale.state})
+		routing.WriteJSON(w, status, userStateStaleError{Code: code, Error: stale.Error(), State: stale.state})
 		return
 	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, value)
+	routing.WriteJSON(w, http.StatusOK, value)
 }
 
 func lastReadSeqRefusal(seq *int) error {
@@ -216,7 +217,7 @@ func (s *server) getUserAgentState(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, states)
+	routing.WriteJSON(w, http.StatusOK, states)
 }
 
 func parseAgentStateCutoff(now time.Time, name string, value *string) (*time.Time, error) {
@@ -268,7 +269,7 @@ func (s *server) putUserAgentState(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, state)
+	routing.WriteJSON(w, http.StatusOK, state)
 }
 
 func (s *server) writeUserAgentState(ctx context.Context, actor model.Actor, sessionID string, write userAgentStateWrite) (core.UserAgentState, error) {

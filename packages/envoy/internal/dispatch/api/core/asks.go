@@ -1,6 +1,7 @@
 package core
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -162,7 +163,7 @@ func (s *Server) CreateAskFor(w http.ResponseWriter, r *http.Request, owner Owne
 	if !ok {
 		return
 	}
-	WriteJSON(w, http.StatusCreated, WithSuggestions(AskMentionResponse{
+	routing.WriteJSON(w, http.StatusCreated, WithSuggestions(AskMentionResponse{
 		ShapedAsk: NewShapedAsk(ask, WantsDisplayTrees(r)), People: people,
 	}, advice, suggestions))
 }

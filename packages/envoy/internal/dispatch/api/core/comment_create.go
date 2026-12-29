@@ -1,6 +1,7 @@
 package core
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"context"
 	"errors"
 	"fmt"
@@ -890,7 +891,7 @@ func (s *Server) WriteComment(w http.ResponseWriter, r *http.Request, owner Owne
 		s.StoreBodyDisplayTrees(r.Context(), comment.ID, input.Body)
 	}
 	comment.Deliveries = attempts
-	WriteJSON(w, http.StatusCreated, WithAdvice(CommentWriteResponse{
+	routing.WriteJSON(w, http.StatusCreated, WithAdvice(CommentWriteResponse{
 		ShapedComment: NewShapedComment(comment, WantsDisplayTrees(r)), AskWaitingOn: waitingOn, People: people,
 		JoinedThread: joinedThread,
 	}, advice))

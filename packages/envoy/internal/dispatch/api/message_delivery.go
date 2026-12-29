@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"context"
 	"encoding/json"
 	"errors"
@@ -87,7 +88,7 @@ func (s *server) retryMessageDelivery(w http.ResponseWriter, r *http.Request, ac
 		attempt = settled
 		return settled.State != model.DeliveryStatePending, nil
 	})
-	core.WriteJSON(w, http.StatusCreated, attempt)
+	routing.WriteJSON(w, http.StatusCreated, attempt)
 }
 
 func (s *server) commitMessageRetryIntent(
@@ -433,7 +434,7 @@ func (s *server) acceptDeliveryLocked(w http.ResponseWriter, r *http.Request, ac
 		}
 	}
 	s.Publish(ctx, appended)
-	core.WriteJSON(w, http.StatusOK, core.AcceptedDelivery{MessageDelivery: accepted, Body: message.Body})
+	routing.WriteJSON(w, http.StatusOK, core.AcceptedDelivery{MessageDelivery: accepted, Body: message.Body})
 }
 
 func lockDeliveredMessage(ctx context.Context, tx pgx.Tx, id string) error {
@@ -966,7 +967,7 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 		return
 	}
 	s.Publish(r.Context(), events...)
-	core.WriteJSON(w, status, response)
+	routing.WriteJSON(w, status, response)
 }
 
 func (s *server) keptMessageReplier(ctx context.Context, messageID string, attempt int) (keptRoleReplier, error) {

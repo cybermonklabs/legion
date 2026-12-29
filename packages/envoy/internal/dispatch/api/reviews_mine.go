@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -31,7 +32,7 @@ func (s *server) listMyReviews(w http.ResponseWriter, r *http.Request) {
 		response.Rows[index].Shape(reader)
 	}
 	reader.Resolve()
-	core.WriteJSON(w, http.StatusOK, response)
+	routing.WriteJSON(w, http.StatusOK, response)
 }
 
 func (s *server) readMyReviews(r *http.Request, caller model.Actor, limit, offset int) (core.MyReviewsRead, error) {

@@ -1,6 +1,7 @@
 package github
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"net/http"
 	"strconv"
 
@@ -72,5 +73,5 @@ func (s *Server) githubAccount(w http.ResponseWriter, r *http.Request, disconnec
 			status.GitHubUserID, status.GitHubLogin = &id, &connection.Login
 		}
 	}
-	core.WriteJSON(w, http.StatusOK, status)
+	routing.WriteJSON(w, http.StatusOK, status)
 }

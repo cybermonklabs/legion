@@ -175,7 +175,6 @@ type ParentStatusConflictIssueForTest = parentStatusConflictIssue
 
 var ProjectKeptIssueKeysForTest = ProjectKeptIssueKeys
 
-const ProjectPathSessionForTest = ProjectPathSessionForAPI
 
 var ReadCreateParentForTest = readCreateParent
 
@@ -183,7 +182,6 @@ var ReadNoHistoryForTest = ReadNoHistory
 
 const RelationParentForTest = relationParent
 
-type RouteAnswerForTest = RouteAnswer
 
 const SearchFallbackKeywordForTest = searchFallbackKeyword
 
@@ -203,15 +201,11 @@ func SessionRecordsOrderForTest(v *sessionRecords) *list.List { return &v.order 
 
 var SessionRecordsRememberForTest = (*sessionRecords).remember
 
-type SightClassForTest = sightClass
 
-const SightDeploymentForTest = SightDeploymentForAPI
 
-const SightOwnForTest = SightOwnForAPI
 
 func SightRowValueForTest(v *sightRow) string { return v.value }
 
-const SightUntilPrivateForTest = SightUntilPrivateForAPI
 
 var SpecFormAnswerForForTest = SpecFormAnswerFor
 
@@ -229,4 +223,3 @@ var WantsDisplayTreesForTest = WantsDisplayTrees
 
 var WriteBlockedByForTest = writeBlockedBy
 
-type WriteScopeForTest = writeScope

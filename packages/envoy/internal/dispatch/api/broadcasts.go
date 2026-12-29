@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"context"
 	"encoding/json"
 	"errors"
@@ -138,7 +139,7 @@ func (s *server) sendBroadcast(w http.ResponseWriter, r *http.Request, actor mod
 	}
 	s.Publish(r.Context(), events...)
 	core.ShapeBuilt(core.WantsDisplayTrees(r), created.attachTrees)
-	core.WriteJSON(w, http.StatusCreated, broadcastCreated{broadcastRead: created, Excluded: excluded})
+	routing.WriteJSON(w, http.StatusCreated, broadcastCreated{broadcastRead: created, Excluded: excluded})
 }
 
 func validateBroadcastInput(body, delivery string, sessionIDs []string) ([]string, error) {
@@ -197,7 +198,7 @@ func (s *server) replayBroadcast(w http.ResponseWriter, r *http.Request, point c
 	if excluded == nil {
 		excluded = []core.BroadcastExclusion{}
 	}
-	core.WriteJSON(w, http.StatusCreated, broadcastCreated{broadcastRead: read, Excluded: excluded})
+	routing.WriteJSON(w, http.StatusCreated, broadcastCreated{broadcastRead: read, Excluded: excluded})
 }
 
 func (s *server) laterBuildBroadcast(ctx context.Context, id string) error {
@@ -380,7 +381,7 @@ func (s *server) listBroadcasts(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, summaries)
+	routing.WriteJSON(w, http.StatusOK, summaries)
 }
 
 func (s *server) broadcastSummaries(ctx context.Context, trees bool, limit, offset int) ([]broadcastSummary, error) {
@@ -447,7 +448,7 @@ func (s *server) getBroadcast(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, read)
+	routing.WriteJSON(w, http.StatusOK, read)
 }
 
 func (s *server) readBroadcast(ctx context.Context, who model.Actor, id string, trees bool, scopeFor *model.Actor) (broadcastRead, error) {

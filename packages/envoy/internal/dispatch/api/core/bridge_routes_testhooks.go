@@ -33,9 +33,7 @@ func ArtifactUploadPreparationInputForTest(v *ArtifactUploadPreparation) *artifa
 	return &v.Input
 }
 
-const AsOfCallerForTest = AsOfCallerForAPI
 
-const AsOfMemberReadsForTest = AsOfMemberReadsForAPI
 
 var AttachEventTreesForTest = AttachEventTrees
 
@@ -53,11 +51,8 @@ const BrokerNotFoundCodeForTest = brokerNotFoundCode
 
 type BrokerRefusalV2ForTest = brokerRefusalV2
 
-const CallerAuthorForTest = CallerAuthorForAPI
 
-const CallerIssueCloserForTest = CallerIssueCloserForAPI
 
-const CallerIssueCreatorForTest = CallerIssueCreatorForAPI
 
 func CallerKindFactsAuthForTest(v *callerKindFacts) string { return v.Auth }
 
@@ -101,25 +96,15 @@ func CallerKindFactsSocketGateForTest(v *callerKindFacts) func(s *Server, next h
 	return v.SocketGate
 }
 
-const CallerPageOrBrokerTokenForTest = callerPageOrBrokerToken
 
-const CallerProjectControllerForTest = CallerProjectControllerForAPI
 
-const CallerSettingsForTest = CallerSettingsForAPI
 
-const CallerSignInApproveForTest = CallerSignInApproveForAPI
 
-const CallerSignInPersonForTest = CallerSignInPersonForAPI
 
-const CallerSubscriptionRemoverForTest = CallerSubscriptionRemoverForAPI
 
-const CallerTaskExecutionDaemonForTest = CallerTaskExecutionDaemonForAPI
 
-const CallerTaskReleaseForTest = CallerTaskReleaseForAPI
 
-const CallerThePersonForTest = CallerThePersonForAPI
 
-const CallerUndeclaredForTest = CallerUndeclaredForAPI
 
 const CanonicalWriteValueHeaderForTest = canonicalWriteValueHeader
 
@@ -159,7 +144,6 @@ func HeldRequestKeyStatusForTest(v *HeldRequestKey) **int { return &v.Status }
 
 var HeldRequestKeyStoredSuccessForTest = HeldRequestKey.StoredSuccess
 
-type IdRouteForTest = IdRoute
 
 var IfNoneMatchMatchesForTest = IfNoneMatchMatches
 
@@ -182,7 +166,6 @@ func KeyedAnswerRecipientsForTest(v *KeyedAnswer) *model.WriteRecipients { retur
 
 const KeyedBookkeepingForTest = KeyedBookkeeping
 
-const KindLogForTest = KindLogForAPI
 
 var LeaveOutForTest = LeaveOut
 

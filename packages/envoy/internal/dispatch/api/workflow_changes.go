@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"net/http"
 	"time"
 
@@ -41,5 +42,5 @@ func (s *server) getWorkflowChanges(w http.ResponseWriter, r *http.Request) {
 	for i := range changes {
 		changes[i].ChangedAt = changes[i].ChangedAt.UTC()
 	}
-	core.WriteJSON(w, http.StatusOK, workflowChangesV2{Changes: changes})
+	routing.WriteJSON(w, http.StatusOK, workflowChangesV2{Changes: changes})
 }

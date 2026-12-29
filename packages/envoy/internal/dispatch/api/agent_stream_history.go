@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"context"
 	"errors"
 	"fmt"
@@ -61,7 +62,7 @@ func (s *server) getAgentStreamHistory(w http.ResponseWriter, r *http.Request) {
 	if before == contracts.AgentStreamHistoryProbe && optsInToUnsupportedProbe(r) {
 		supported := false
 		w.Header().Set("Cache-Control", "private, no-store")
-		core.WriteJSON(w, http.StatusOK, agentStreamHistoryResponse{
+		routing.WriteJSON(w, http.StatusOK, agentStreamHistoryResponse{
 			Version: contracts.AgentStreamProtocol, Kind: "history", SessionID: sessionID,
 			Frames: []any{}, Supported: &supported,
 		})

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -222,5 +223,5 @@ func (s *server) appendTestEvent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.Publish(ctx, event)
-	core.WriteJSON(w, http.StatusCreated, event)
+	routing.WriteJSON(w, http.StatusCreated, event)
 }

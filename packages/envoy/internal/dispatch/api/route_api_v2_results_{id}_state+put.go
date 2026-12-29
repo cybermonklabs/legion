@@ -6,12 +6,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPut, Pattern: "/results/{id}/state", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightPathForAPI,
+		Method: http.MethodPut, Pattern: "/results/{id}/state", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Sight: routing.SightPath,
 		Description: "Retract one recorded result, with the reason it is wrong, a bearer " +
 			"naming its session in actor. The retraction is a record of its own: the result is neither updated nor " +
 			"deleted, and both stay readable. Three callers are admitted and every other is 403 RETRACTION_FORBIDDEN: " +
@@ -22,11 +23,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"any other retraction of a retracted result is 409 RESULT_RETRACTED. A blank reason is 400 " +
 			"RETRACTION_INPUT, any other state 400 STATE_INVALID; 404 RESULT_NOT_FOUND for an id no result has.",
 		Handler:  (&server{Server: s}).putResultStateV2,
-		Resource: "state", Kind: core.KindStateForAPI,
-		Body:  core.RequestBodyForAPI{Kind: core.BodyStateUnionForAPI, Arms: map[string]any{"retracted": retractResultStateInput{}}},
+		Resource: "state", Kind: routing.KindState,
+		Body:  routing.RequestBody{Kind: routing.BodyStateUnion, Arms: map[string]any{"retracted": retractResultStateInput{}}},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: displaymodel.CheckResult{}},
-		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathResultForAPI, HidesRow: core.MissingResultV2,
-		IDs: &core.IdRoute{Reason: "a check result id"},
+		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathResult, HidesRow: core.MissingResultV2,
+		IDs: &routing.IDRoute{Reason: "a check result id"},
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, resultMissingRefusal,
 			{Condition: apicode.ResultRetractedBefore, Code: apicode.ResultRetracted},

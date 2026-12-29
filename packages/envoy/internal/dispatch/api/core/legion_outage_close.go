@@ -1,6 +1,7 @@
 package core
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"context"
 	"fmt"
 	"net/http"
@@ -63,5 +64,5 @@ func (s *Server) OutageEnd(w http.ResponseWriter, r *http.Request, project strin
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, LegionOutageRecord{Project: project, Item: input.Item, Issue: issue, Ended: true})
+	routing.WriteJSON(w, http.StatusOK, LegionOutageRecord{Project: project, Item: input.Item, Issue: issue, Ended: true})
 }

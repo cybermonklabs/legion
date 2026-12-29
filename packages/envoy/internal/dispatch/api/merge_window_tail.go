@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"net/http"
 	"slices"
 	"strings"
@@ -26,5 +27,5 @@ func (s *server) getMergeWindowTail(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, tail)
+	routing.WriteJSON(w, http.StatusOK, tail)
 }

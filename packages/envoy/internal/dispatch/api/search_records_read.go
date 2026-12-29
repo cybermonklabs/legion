@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var realCallerClientPrefixes = []string{"dispatch/", "pi-envoy/", "claude-envoy/", "codex-envoy/", "Bun/"}
@@ -61,9 +62,9 @@ func searchRecordSeenSQL(alias, viewerParam string) string {
 		else false end))`
 }
 
-var searchRecordsList = core.ListBoundsForAPI{Default: 100, Max: 500}
+var searchRecordsList = routing.ListBounds{Default: 100, Max: 500}
 
-var searchedAtPosition = core.PositionFieldForAPI{Field: "searched_at,id", Type: core.PositionTimeAndID}
+var searchedAtPosition = routing.PositionField{Field: "searched_at,id", Type: routing.PositionTimeAndID}
 
 const searchRecordsWindowMax = 24 * time.Hour
 
@@ -221,7 +222,7 @@ func (s *server) listSearchRecords(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, core.NewPage(records, total, query.PageQuery))
+	routing.WriteJSON(w, http.StatusOK, core.NewPage(records, total, query.PageQuery))
 }
 
 func (s *server) searchRecordsReach(r *http.Request, raw string, after searchedPosition, viewer model.Viewer) error {

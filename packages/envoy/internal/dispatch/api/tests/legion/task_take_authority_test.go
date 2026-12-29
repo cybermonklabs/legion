@@ -3,6 +3,7 @@
 package legion_test
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"encoding/json"
 	"net/http"
 	"testing"
@@ -943,7 +944,7 @@ func checkOutsideReportAfterSourceParks(t *testing.T, revoke bool) {
 	response := source.Submit(t, grant.Attempt, binding, worker, facts)
 	if revoke {
 		apitest.RequireRefused(t, response, http.StatusConflict, "RUN_REPORT_CONFLICT")
-		if refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, response); refusal.Error != core.ApiErrorMessageForTest(core.ErrReportStaleForTest) {
+		if refusal := apitest.DecodeBody[routing.ErrorBody](t, response); refusal.Error != core.ApiErrorMessageForTest(core.ErrReportStaleForTest) {
 			t.Fatalf("released outside worker received %+v, want the stale team refusal", refusal)
 		}
 		after := source.Snapshot(t)

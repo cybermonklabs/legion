@@ -3,6 +3,7 @@
 package routes_test
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"bytes"
 	"context"
 	"errors"
@@ -159,7 +160,7 @@ func TestOnlyAVerdictIsStored(t *testing.T) {
 		t.Run(fmt.Sprint(status), func(t *testing.T) {
 			rig := testserver.NewKeyedRig(t, func(run int32, w http.ResponseWriter, r *http.Request) {
 				if run == 1 {
-					core.WriteJSON(w, status, core.ErrorBodyForTest{Code: "SOMETHING", Error: "this attempt"})
+					routing.WriteJSON(w, status, routing.ErrorBody{Code: "SOMETHING", Error: "this attempt"})
 					return
 				}
 				testserver.AnswerRun(run, w, r)
@@ -179,7 +180,7 @@ func TestOnlyAVerdictIsStored(t *testing.T) {
 	for _, status := range []int{http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound, http.StatusConflict} {
 		t.Run(fmt.Sprint(status), func(t *testing.T) {
 			rig := testserver.NewKeyedRig(t, func(_ int32, w http.ResponseWriter, _ *http.Request) {
-				core.WriteJSON(w, status, core.ErrorBodyForTest{Code: "REFUSED", Error: "refused"})
+				routing.WriteJSON(w, status, routing.ErrorBody{Code: "REFUSED", Error: "refused"})
 			})
 			first := rig.Send(t, "a", nil, "alice", "k")
 			again := rig.Send(t, "a", nil, "alice", "k")
@@ -206,7 +207,7 @@ func TestTheKeyedLayerKeeps503CheckStatesUnsettledAndReleasesAnyOther503(t *test
 	} {
 		rig := testserver.NewKeyedRig(t, func(run int32, w http.ResponseWriter, r *http.Request) {
 			if run == 1 {
-				core.WriteJSON(w, http.StatusServiceUnavailable, core.ErrorBodyForTest{Code: row.code, Error: "the first attempt"})
+				routing.WriteJSON(w, http.StatusServiceUnavailable, routing.ErrorBody{Code: row.code, Error: "the first attempt"})
 				return
 			}
 			testserver.AnswerRun(run, w, r)
@@ -353,7 +354,7 @@ func TestEveryKeyedAnswerNamesItsKey(t *testing.T) {
 	rig := testserver.NewKeyedRig(t, func(run int32, w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.PathValue("thing") == "broken":
-			core.WriteJSON(w, http.StatusInternalServerError, core.ErrorBodyForTest{Code: "BROKEN", Error: "the handler's own failure"})
+			routing.WriteJSON(w, http.StatusInternalServerError, routing.ErrorBody{Code: "BROKEN", Error: "the handler's own failure"})
 		case r.PathValue("thing") == "empty":
 			w.WriteHeader(http.StatusNoContent)
 		case r.PathValue("thing") == "large":
@@ -558,7 +559,7 @@ func TestAFailureAfterACommittedWriteIsAnsweredCommitted(t *testing.T) {
 		if err := write(r.Context(), nil); err != nil {
 			t.Errorf("write: %v", err)
 		}
-		core.WriteJSON(w, http.StatusInternalServerError, core.ErrorBodyForTest{Code: "AFTER_THE_WRITE", Error: "failed after the write"})
+		routing.WriteJSON(w, http.StatusInternalServerError, routing.ErrorBody{Code: "AFTER_THE_WRITE", Error: "failed after the write"})
 	})
 	if first := rig.Send(t, "a", nil, "alice", "half"); first.Code != http.StatusInternalServerError {
 		t.Fatalf("first: status=%d, want 500", first.Code)
@@ -732,7 +733,7 @@ func TestAMultipartRetryUnderANewBoundaryIsARepeat(t *testing.T) {
 		if err != nil {
 			t.Errorf("read the body: %v", err)
 		}
-		core.WriteJSON(w, http.StatusCreated, map[string]any{"run": run, "bytes": len(data)})
+		routing.WriteJSON(w, http.StatusCreated, map[string]any{"run": run, "bytes": len(data)})
 	})
 	content := bytes.Repeat([]byte("0123456789abcdef"), (api.KeyedBodyInMemoryForTest/16)*2)
 	upload := func(boundary string, file []byte) *httptest.ResponseRecorder {

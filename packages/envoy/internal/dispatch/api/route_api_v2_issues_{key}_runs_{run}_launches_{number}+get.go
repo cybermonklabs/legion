@@ -6,16 +6,17 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/issues/{key}/runs/{run}/launches/{number}", Caller: core.CallerRule{Kind: core.CallerReportSessionForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightPathForAPI, Read: core.ReadNoHistory,
+		Method: http.MethodGet, Pattern: "/issues/{key}/runs/{run}/launches/{number}", Caller: routing.Caller{Kind: routing.CallerReportSession}, Versions: routing.OnlyV2,
+		Sight: routing.SightPath, Read: core.ReadNoHistory,
 		Description: "Check an exact confirmed task launch. The executing project daemon sends X-Dispatch-Task-Session, " +
 			"X-Dispatch-Task-Team and X-Dispatch-Task-Binding together to check whether the worker may receive work. " +
 			"The bound worker proves its own session and omits those headers when receiving notices about its launch.",
-		Handler: (&server{Server: s}).getTaskLaunch, Resource: "launches", Kind: core.KindItemForAPI, Key: "{run}/{number}",
+		Handler: (&server{Server: s}).getTaskLaunch, Resource: "launches", Kind: routing.KindItem, Key: "{run}/{number}",
 		Query: report.TaskLaunchQuery{}, Shape: core.RouteShape{Status: http.StatusOK, Response: report.TaskLaunchEligibility{}},
 		NoCommand: "program-only:task-workflow",
 		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, core.IssueMissingRefusal, runReportInputRefusal, runReportForbiddenRefusal,

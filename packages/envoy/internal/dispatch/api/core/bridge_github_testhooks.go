@@ -38,4 +38,3 @@ func GitHubSnippetFilesUndrawableForTest(v *GitHubSnippetFiles) *bytelru.Cache[s
 	return v.undrawable
 }
 
-const MaxListLimitForTest = MaxListLimitForAPI

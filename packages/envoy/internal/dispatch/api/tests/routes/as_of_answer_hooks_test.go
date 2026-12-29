@@ -3,6 +3,7 @@
 package routes_test
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -145,7 +146,7 @@ func TestAPastTimeAnswerNamesItsCutAndItsAbsentFields(t *testing.T) {
 			defer func() { refused = recover() }()
 			api.ServeAtCutForTest(recorder, request, route, testserver.DeclaredAbsent(route), cut, accesslog.CutFromAsOf, func(w http.ResponseWriter, r *http.Request) {
 				core.LeaveOutForTest(r.Context(), "/route_status", "/title")
-				core.WriteJSON(w, http.StatusOK, map[string]string{"title": "Name the cut"})
+				routing.WriteJSON(w, http.StatusOK, map[string]string{"title": "Name the cut"})
 			})
 			return nil
 		}()

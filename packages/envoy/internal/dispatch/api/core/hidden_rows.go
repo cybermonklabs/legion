@@ -9,11 +9,12 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 func MissingRowV1(string) error { return pgx.ErrNoRows }
 
-func (s *Server) RequireCallerReads(w http.ResponseWriter, r *http.Request, missing error, of ProjectPathForAPI) bool {
+func (s *Server) RequireCallerReads(w http.ResponseWriter, r *http.Request, missing error, of routing.ProjectPath) bool {
 	caller, _, ok := s.AdmittedCaller(w, r)
 	if !ok {
 		return false
@@ -33,7 +34,7 @@ func (s *Server) RequireCallerReads(w http.ResponseWriter, r *http.Request, miss
 	return true
 }
 
-func (s *Server) RequireReadV2(w http.ResponseWriter, r *http.Request, id string, missing error, of ProjectPathForAPI) bool {
+func (s *Server) RequireReadV2(w http.ResponseWriter, r *http.Request, id string, missing error, of routing.ProjectPath) bool {
 	if !s.RequireCallerReads(w, r, missing, of) {
 		return false
 	}
@@ -44,7 +45,7 @@ func (s *Server) RequireReadV2(w http.ResponseWriter, r *http.Request, id string
 	return true
 }
 
-func (s *Server) callerReadsRow(r *http.Request, caller model.Actor, of ProjectPathForAPI) (bool, error) {
+func (s *Server) callerReadsRow(r *http.Request, caller model.Actor, of routing.ProjectPath) (bool, error) {
 	viewer, err := s.RequestViewer(RequestWithViewer(r, caller).Context())
 	if err != nil {
 		return false, err

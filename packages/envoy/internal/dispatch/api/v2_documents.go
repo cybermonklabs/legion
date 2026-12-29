@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var (
@@ -67,8 +68,8 @@ const artifactChangesText = "both versions read " +
 	"its document order, a moved unit where the later version holds it, then what only the earlier holds, in its " +
 	"order."
 
-func v2DocumentIDs() *core.IdRoute {
-	return &core.IdRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound}
+func v2DocumentIDs() *routing.IDRoute {
+	return &routing.IDRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound}
 }
 
 type artifactReadV2Query struct {
@@ -84,7 +85,7 @@ type artifactListV2Query struct {
 
 type projectArtifactsV2Query struct {
 	core.PageQuery `dispatch:"private"`
-	Issue          core.QueryFilter[string] `query:"issue"`
+	Issue          routing.QueryFilter[string] `query:"issue"`
 	Slug           string                   `query:"slug"`
 	Reference      *string                  `query:"reference"`
 	IncludeDeleted bool                     `query:"include_deleted"`
@@ -96,8 +97,8 @@ type agentArtifactsV2Query struct {
 	Slug           string `query:"slug"`
 }
 
-var agentArtifactListAuthority = core.AuthorityRuleForAPI{
-	Where: core.AuthorityWhereForAPI{In: core.PartQueryForAPI, Name: "slug"}, Absent: true, Scopes: core.RouteScopeSet{model.ScopePerson},
+var agentArtifactListAuthority = routing.AuthorityRule{
+	Where: routing.AuthorityWhere{In: routing.PartQuery, Name: "slug"}, Absent: true, Scopes: routing.Scopes{model.ScopePerson},
 }
 
 func (s *server) listAgentArtifactsV2(w http.ResponseWriter, r *http.Request) {
@@ -207,7 +208,7 @@ func (s *server) getArtifactV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, rows[0])
+	routing.WriteJSON(w, http.StatusOK, rows[0])
 }
 
 func (s *server) renameArtifactV2(w http.ResponseWriter, r *http.Request) {
@@ -230,7 +231,7 @@ func (s *server) renameArtifactV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, rows[0])
+	routing.WriteJSON(w, http.StatusOK, rows[0])
 }
 
 func (s *server) requestArtifactApprovalV2(w http.ResponseWriter, r *http.Request) {
@@ -254,7 +255,7 @@ func (s *server) requestArtifactApprovalV2(w http.ResponseWriter, r *http.Reques
 		}
 		reply.Ask = &ask
 	}
-	core.WriteJSON(w, status, reply)
+	routing.WriteJSON(w, status, reply)
 }
 
 type approvalRequestV2 struct {
@@ -314,7 +315,7 @@ func (s *server) listArtifactAsksV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, core.NewPage(rows, total, query.PageQuery))
+	routing.WriteJSON(w, http.StatusOK, core.NewPage(rows, total, query.PageQuery))
 }
 
 func (s *server) createArtifactAskV2(w http.ResponseWriter, r *http.Request) {
@@ -332,7 +333,7 @@ func (s *server) createArtifactAskV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusCreated, core.WithSuggestions(row, advice, suggestions))
+	routing.WriteJSON(w, http.StatusCreated, core.WithSuggestions(row, advice, suggestions))
 }
 
 func (s *server) getArtifactBlockPathV2(w http.ResponseWriter, r *http.Request) {
@@ -355,7 +356,7 @@ func (s *server) getArtifactBlockPathV2(w http.ResponseWriter, r *http.Request) 
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, path)
+	routing.WriteJSON(w, http.StatusOK, path)
 }
 
 type artifactCommentsV2Query struct {
@@ -514,7 +515,7 @@ func (s *server) listArtifactReferencesV2(w http.ResponseWriter, r *http.Request
 			reader.TextIn(texttrees.ModeOfKind(row.Kind), &row.ExcerptTree, row.Excerpt)
 		}
 	})
-	core.WriteJSON(w, http.StatusOK, listed)
+	routing.WriteJSON(w, http.StatusOK, listed)
 }
 
 type artifactReviewsV2Query struct {
@@ -537,7 +538,7 @@ func (s *server) listArtifactReviewsV2(w http.ResponseWriter, r *http.Request) {
 	reader := s.ReadDisplayTrees(r.Context(), core.WantsDisplayTrees(r))
 	reads := artifactReviewReads(listed.Items, reader)
 	reader.Resolve()
-	core.WriteJSON(w, http.StatusOK, core.NewPage(reads, listed.Total, query))
+	routing.WriteJSON(w, http.StatusOK, core.NewPage(reads, listed.Total, query))
 }
 
 type artifactReviewV2Input struct {
@@ -575,7 +576,7 @@ func (s *server) listArtifactSubscribersV2(w http.ResponseWriter, r *http.Reques
 	if !ok {
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, core.PageOf(subscribers, core.V2Query[artifactSubscribersV2Query](r).PageQuery))
+	routing.WriteJSON(w, http.StatusOK, core.PageOf(subscribers, core.V2Query[artifactSubscribersV2Query](r).PageQuery))
 }
 
 func (s *server) unsubscribeArtifactSessionV2(w http.ResponseWriter, r *http.Request) {
@@ -592,7 +593,7 @@ func (s *server) unsubscribeArtifactSessionV2(w http.ResponseWriter, r *http.Req
 
 type artifactVersionsV2Query struct {
 	core.PageQuery `dispatch:"private"`
-	Sort           core.QuerySort `query:"sort" enum:"number" default:"number"`
+	Sort           routing.QuerySort `query:"sort" enum:"number" default:"number"`
 }
 
 func (s *server) listArtifactVersionsV2(w http.ResponseWriter, r *http.Request) {
@@ -632,7 +633,7 @@ func (s *server) listArtifactVersionsV2(w http.ResponseWriter, r *http.Request) 
 		versions[i].Authors = core.VisibleVersionAuthors(ctx, artifact.Project, versions[i].Authors)
 	}
 	model.StateFileTokens(artifact.Kind, versions)
-	core.WriteJSON(w, http.StatusOK, core.NewPage(versions, total, query.PageQuery))
+	routing.WriteJSON(w, http.StatusOK, core.NewPage(versions, total, query.PageQuery))
 }
 
 func (s *server) createNamedVersionV2(w http.ResponseWriter, r *http.Request) {

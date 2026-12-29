@@ -10,32 +10,44 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-func (s *server) resolverOf(of core.ProjectPathForAPI) (core.ProjectResolver, bool) {
+func (s *server) resolverOf(of routing.ProjectPath) (core.ProjectResolver, bool) {
 	switch of {
-	case core.ProjectPathIssueForAPI:
+	case routing.ProjectPathIssue:
 		return s.projectOfIssue, true
-	case core.ProjectPathProjectForAPI:
+	case routing.ProjectPathProject:
 		return s.projectOfProject, true
-	case core.ProjectPathArtifactForAPI:
+	case routing.ProjectPathArtifact:
 		return s.projectOfArtifact, true
-	case core.ProjectPathAskForAPI:
+	case routing.ProjectPathAsk:
 		return s.projectOfAsk, true
-	case core.ProjectPathCommentForAPI:
+	case routing.ProjectPathComment:
 		return s.projectOfComment, true
-	case core.ProjectPathMessageForAPI:
+	case routing.ProjectPathMessage:
 		return s.projectOfMessage, true
-	case core.ProjectPathResultForAPI:
+	case routing.ProjectPathResult:
 		return s.projectOfCheckResult, true
-	case core.ProjectPathMarkedDocument:
+	case routing.ProjectPathMarkedDocument:
 		return s.projectOfMarkedDocument, true
 	}
 	return nil, false
 }
 
+func (s *server) projectResolverFor(route core.ApiRoute) (core.ProjectResolver, bool) {
+	if hook := route.Hooks.Project; hook != nil {
+		return hookResolver(hook), true
+	}
+	return s.resolverOf(route.ProjectOf)
+}
+
+func hookResolver(hook func(context.Context, *http.Request) (string, bool, error)) core.ProjectResolver {
+	return func(ctx context.Context, _ core.Queryer, r *http.Request) (string, bool, error) { return hook(ctx, r) }
+}
+
 func (s *server) secondProjectResolverFor(route core.ApiRoute) core.ProjectResolver {
-	if route.ProjectOf == core.ProjectPathResultForAPI {
+	if route.ProjectOf == routing.ProjectPathResult {
 		return projectOfRetractedCheck
 	}
 	return nil
@@ -124,8 +136,8 @@ func (s *server) projectOfCheckResult(ctx context.Context, q core.Queryer, r *ht
 
 func (s *server) withinProjectScope(route core.ApiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	switch route.Scope {
-	case core.ScopeProjectForAPI:
-		resolve, addressed := s.resolverOf(route.ProjectOf)
+	case routing.ScopeProject:
+		resolve, addressed := s.projectResolverFor(route)
 		second := s.secondProjectResolverFor(route)
 		namesDocumentByID := readsDocumentByID(route, documentRowOf(route))
 		if !addressed {
@@ -190,7 +202,7 @@ func (s *server) withinProjectScope(route core.ApiRoute, handler http.HandlerFun
 			}
 			handler(w, r)
 		}
-	case core.ScopeDeploymentForAPI:
+	case routing.ScopeDeployment:
 		return func(w http.ResponseWriter, r *http.Request) {
 			covers, scoped, err := s.CallerProject(r)
 			if err != nil {
@@ -260,9 +272,9 @@ func (s *server) undecidableWrites(routes []core.ApiRoute) []string {
 		}
 		name := route.Method + " " + route.Pattern
 		switch route.Scope {
-		case core.ScopeSessionForAPI, core.ScopeDeploymentForAPI, core.ScopeProjectInBodyForAPI, core.ScopeNoWriteForAPI:
-		case core.ScopeProjectForAPI:
-			if _, addressed := s.resolverOf(route.ProjectOf); !addressed {
+		case routing.ScopeSession, routing.ScopeDeployment, routing.ScopeProjectInBody, routing.ScopeNoWrite:
+		case routing.ScopeProject:
+			if _, addressed := s.projectResolverFor(route); !addressed {
 				undecidable = append(undecidable, name+": classed as a project's write, but its address names no object whose project can be resolved")
 			}
 		default:

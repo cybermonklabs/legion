@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"net/http"
 	"strings"
 	"time"
@@ -44,5 +45,5 @@ func (s *server) getReaderWords(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, core.NewPage(words, total, query.PageQuery))
+	routing.WriteJSON(w, http.StatusOK, core.NewPage(words, total, query.PageQuery))
 }

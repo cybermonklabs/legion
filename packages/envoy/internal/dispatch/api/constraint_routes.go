@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"errors"
 	"fmt"
 	"net/http"
@@ -185,7 +186,7 @@ func (s *server) writeConstraint(w http.ResponseWriter, r *http.Request) {
 	}
 	core.ShapeBuilt(core.WantsDisplayTrees(r), answer.shape)
 	s.StoreDisplayTrees(ctx, id, core.WalkedTexts(answer.texts)...)
-	core.WriteJSON(w, http.StatusCreated, answer)
+	routing.WriteJSON(w, http.StatusCreated, answer)
 }
 
 var issueConstraintsQuery = `
@@ -256,5 +257,5 @@ func (s *server) listIssueConstraints(w http.ResponseWriter, r *http.Request) {
 		read.Constraints[index].shape(trees)
 	}
 	trees.Resolve()
-	core.WriteJSON(w, http.StatusOK, read)
+	routing.WriteJSON(w, http.StatusOK, read)
 }

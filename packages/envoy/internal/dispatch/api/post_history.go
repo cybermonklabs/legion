@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -227,7 +228,7 @@ func (s *server) writePostHistory(w http.ResponseWriter, r *http.Request, kind r
 		reader.Body(&read.Entries[index].BodyTree, read.Entries[index].Body)
 	}
 	reader.Resolve()
-	core.WriteJSON(w, http.StatusOK, read)
+	routing.WriteJSON(w, http.StatusOK, read)
 }
 
 type postHistoryWindow struct {

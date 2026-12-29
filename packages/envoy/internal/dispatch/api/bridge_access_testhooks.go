@@ -90,7 +90,6 @@ type SessionMoveConsumedForTest = sessionMoveConsumed
 
 var SightClassRefusalsForTest = sightClassRefusals
 
-const SightUnsetForTest = sightUnset
 
 const StoredFilePickerUploadForTest = storedFilePickerUpload
 

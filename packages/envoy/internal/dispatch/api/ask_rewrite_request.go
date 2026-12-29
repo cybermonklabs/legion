@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"bytes"
 	"encoding/json"
 	"io"
@@ -144,7 +145,7 @@ func (s *server) serveAskRewrite(w http.ResponseWriter, r *http.Request, person 
 	core.ShapeBuilt(core.WantsDisplayTrees(r), func(reader *core.DisplayTreeReader) {
 		answer.Rewrite.Register(reader, start.rewrite.Original)
 	})
-	core.WriteJSON(w, http.StatusAccepted, answer)
+	routing.WriteJSON(w, http.StatusAccepted, answer)
 }
 
 func rewriteInstructions(given string) (string, error) {

@@ -1,6 +1,7 @@
 package core
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"context"
 	"encoding/json"
 	"errors"
@@ -167,7 +168,7 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 		if len(outcome.Refuse) > 0 {
 			if s.recordNearCopyRefusal(r.Context(), nearCopyRecord, outcome.Check) {
 				code, status := RefusalPair(r, apicode.PossibleDuplicate)
-				WriteJSON(w, status, IssueDuplicateError{
+				routing.WriteJSON(w, status, IssueDuplicateError{
 					Candidates: outcome.Refuse,
 					Code:       code,
 					Error:      fmt.Sprintf("possible duplicate of %s: %s", outcome.Refuse[0].Key, outcome.Refuse[0].Title),
@@ -590,7 +591,7 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 		s.Publish(r.Context(), *outageComment)
 	}
 	if outage != nil {
-		WriteJSON(w, http.StatusOK, LegionOutageRecord{Project: input.Project, Item: outage.Item, Issue: key})
+		routing.WriteJSON(w, http.StatusOK, LegionOutageRecord{Project: input.Project, Item: outage.Item, Issue: key})
 		return
 	}
 	if !recordInTx {
@@ -612,7 +613,7 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 	suggestions.LikelyDuplicate = outcome.LikelyDuplicate
 	suggestions.NearCopyCheck = outcome.NearCopyCheck
 	ProjectWrittenIssue(r.Context(), s.Deps.Store.Pool, &issue)
-	WriteJSON(w, http.StatusCreated, WithSuggestions(issue, advice, suggestions))
+	routing.WriteJSON(w, http.StatusCreated, WithSuggestions(issue, advice, suggestions))
 }
 
 // readCreateParent reads, under a create's locks, the parent that the create names: the project
@@ -850,7 +851,7 @@ func (s *Server) respondWithExistingExternalIssue(
 		record:  true,
 	}, RelatedReasonAlreadyExists, "Dispatch already holds this issue; nothing was created")
 	ProjectWrittenIssue(r.Context(), s.Deps.Store.Pool, &existing)
-	WriteJSON(w, http.StatusOK, WithSuggestions(existing, advice, suggestions))
+	routing.WriteJSON(w, http.StatusOK, WithSuggestions(existing, advice, suggestions))
 }
 
 func IsUniqueViolation(err error) bool {

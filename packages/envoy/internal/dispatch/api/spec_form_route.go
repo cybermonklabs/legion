@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -59,7 +60,7 @@ func (s *server) getArtifactSpecForm(w http.ResponseWriter, r *http.Request) {
 	}
 	findings := held[:min(len(held), core.SpecFormFindingsHeld)]
 	refuses := document.InScope() && len(held) > 0
-	core.WriteJSON(w, http.StatusOK, specFormRead{
+	routing.WriteJSON(w, http.StatusOK, specFormRead{
 		ArtifactID:      artifact.ID,
 		Name:            artifact.Name,
 		Version:         version,

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"context"
 	"crypto/subtle"
 	"encoding/json"
@@ -130,7 +131,7 @@ func (s *server) mutateRunReportPrepared(w http.ResponseWriter, r *http.Request,
 	if len(events) != 0 {
 		s.Publish(ctx, events...)
 	}
-	core.WriteJSON(w, http.StatusOK, answer)
+	routing.WriteJSON(w, http.StatusOK, answer)
 }
 
 func (s *server) commitRunReport(write runReportWrite, daemonOnly bool, run func(*runReportWrite) (any, error)) (any, []model.Event, error) {
@@ -911,7 +912,7 @@ func (s *server) replayRunReportDecision(w http.ResponseWriter, r *http.Request,
 	var submitter, keptDigest, receipt string
 	var originalReply []byte
 	var refusalStatus int
-	var refusalBody core.ErrorBody
+	var refusalBody routing.ErrorBody
 	err = pool.QueryRow(r.Context(), `
 		select issue_key, run_id::text, launch, submitter_session, request_digest, status, code, reason, '', null::bytea
 		from workflow_run_report_refusals where key_owner = $1 and request_key = $2
@@ -954,7 +955,7 @@ func (s *server) replayRunReportDecision(w http.ResponseWriter, r *http.Request,
 		s.replayRunReport(w, r, core.RunReportRecovery{Receipt: receipt}, originalReply)
 		return true
 	}
-	core.WriteJSON(w, refusalStatus, refusalBody)
+	routing.WriteJSON(w, refusalStatus, refusalBody)
 	return true
 }
 
@@ -1345,7 +1346,7 @@ func (s *server) readRunReport(w http.ResponseWriter, r *http.Request, point cor
 		}
 		receipt = *point.Answer
 	}
-	core.WriteJSON(w, http.StatusOK, receipt)
+	routing.WriteJSON(w, http.StatusOK, receipt)
 }
 
 func checkReportReplayBinding(ctx context.Context, pool *store.Pool, input report.Submission, receipt report.Receipt) error {

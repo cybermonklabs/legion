@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -49,7 +50,7 @@ func (s *server) writeIssueChildBranch(w http.ResponseWriter, r *http.Request, w
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, answer)
+	routing.WriteJSON(w, http.StatusOK, answer)
 }
 
 func (s *server) issueChildBranch(r *http.Request, who model.Actor, key string, asked treeQuery) (displaymodel.IssueTreeRead, error) {

@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 func approveOnlyRefusalFor(routes []core.ApiRoute) string {
@@ -81,7 +82,7 @@ func (s *server) gateCredentialCreationStates(route core.ApiRoute, next http.Han
 				return
 			}
 			if slices.ContainsFunc(states, func(state string) bool {
-				return holdsFor(core.AuthorityRuleForAPI{Where: core.AuthorityWhereForAPI{In: core.PartBodyForAPI, Name: "state"}, Value: state}, decoded)
+				return holdsFor(routing.AuthorityRule{Where: routing.AuthorityWhere{In: routing.PartBody, Name: "state"}, Value: state}, decoded)
 			}) {
 				writeCredentialNeedsBrowser(w, r)
 				return

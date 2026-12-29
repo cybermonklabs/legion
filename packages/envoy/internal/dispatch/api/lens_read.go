@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"cmp"
 	"context"
 	"errors"
@@ -716,5 +717,5 @@ func (s *server) answerLenses(w http.ResponseWriter, r *http.Request, address st
 	reader := s.ReadDisplayTrees(r.Context(), core.WantsDisplayTrees(r))
 	answer.shape(reader)
 	reader.Resolve()
-	core.WriteJSON(w, http.StatusOK, answer)
+	routing.WriteJSON(w, http.StatusOK, answer)
 }

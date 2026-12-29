@@ -5,14 +5,15 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var plainRewriteBodyRefusal = apicode.Refusal{Condition: apicode.RewriteBodyGiven, Code: apicode.InvalidJSON}
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPost, Pattern: "/asks/{id}/rewrites", Caller: core.CallerRule{Kind: core.CallerPersonForAPI},
-		Sight: core.SightPathForAPI,
+		Method: http.MethodPost, Pattern: "/asks/{id}/rewrites", Caller: routing.Caller{Kind: routing.CallerPerson},
+		Sight: routing.SightPath,
 		Description: "Rewrite an open question for its reader: answers 202 at once with {ask_id, started, " +
 			"rewrite} and rewrites in the background. rewrite is {state, by, at, original, reason?, instructions?} as every " +
 			"ask read carries it: rewriting while the rewrite runs. A Rewrite with the person's own instructions is POST " +
@@ -40,10 +41,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"TEST_MODEL_REFUSED but on a server with its test hooks that lists the model it names (DISPATCH_TEST_MODELS).",
 		Handler:     (&server{Server: s}).rewriteAsk,
 		GoingExempt: core.GoingWriteNoToolYet,
-		Resource:    "rewrites", Kind: core.KindCollectionForAPI,
+		Resource:    "rewrites", Kind: routing.KindCollection,
 		Shape: core.RouteShape{Status: http.StatusAccepted, Response: askRewriteAnswer{}},
-		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathAskForAPI,
-		IDs: &core.IdRoute{Kind: "ask", NotFound: apicode.NotFound},
+		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathAsk,
+		IDs: &routing.IDRoute{Kind: "ask", NotFound: apicode.NotFound},
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, core.ActingSessionMismatchRefusal, core.TestModelRefusal, rewriteModelRefusal,
 			rewriteNotOpenRefusal, rewriteApprovalRefusal, core.DocumentDeletedRefusal, plainRewriteBodyRefusal,

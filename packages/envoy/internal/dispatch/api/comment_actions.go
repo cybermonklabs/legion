@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 func (s *server) lockedComment(ctx context.Context, tx pgx.Tx, id string) (model.Comment, error) {
@@ -43,7 +44,7 @@ func (s *server) lockedCommentAllowingClosed(ctx context.Context, tx pgx.Tx, id 
 }
 
 func (s *server) requireCommentReads(w http.ResponseWriter, r *http.Request) bool {
-	return s.RequireCallerReads(w, r, pgx.ErrNoRows, core.ProjectPathCommentForAPI)
+	return s.RequireCallerReads(w, r, pgx.ErrNoRows, routing.ProjectPathComment)
 }
 
 func (s *server) lockedCommentForCorrection(
@@ -172,7 +173,7 @@ func (s *server) reopenCommentAs(w http.ResponseWriter, r *http.Request, actor m
 		return
 	}
 	s.Publish(r.Context(), *event)
-	core.WriteJSON(w, http.StatusOK, core.NewShapedComment(comment, core.WantsDisplayTrees(r)))
+	routing.WriteJSON(w, http.StatusOK, core.NewShapedComment(comment, core.WantsDisplayTrees(r)))
 }
 
 type editCommentInput struct {
@@ -414,7 +415,7 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 	}
 	s.Publish(r.Context(), *event)
 	s.StoreBodyDisplayTrees(r.Context(), comment.ID, input.Body)
-	core.WriteJSON(w, http.StatusOK, core.NewShapedComment(comment, core.WantsDisplayTrees(r)))
+	routing.WriteJSON(w, http.StatusOK, core.NewShapedComment(comment, core.WantsDisplayTrees(r)))
 }
 
 // (deleteComment), each made for a run (store.WithRun, which withinGoingRun puts on a request
@@ -522,7 +523,7 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 				s.WriteHandlerError(w, r, err)
 				return
 			}
-			core.WriteJSON(w, http.StatusOK, core.NewShapedComment(comment, core.WantsDisplayTrees(r)))
+			routing.WriteJSON(w, http.StatusOK, core.NewShapedComment(comment, core.WantsDisplayTrees(r)))
 			return
 		}
 		if comment.Anchor.ArtifactID != effect.Artifact || comment.Anchor.MarkID != comment.ID {
@@ -622,7 +623,7 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 						s.WriteHandlerError(w, r, err)
 						return
 					}
-					core.WriteJSON(w, http.StatusOK, core.NewShapedComment(comment, core.WantsDisplayTrees(r)))
+					routing.WriteJSON(w, http.StatusOK, core.NewShapedComment(comment, core.WantsDisplayTrees(r)))
 					return
 				}
 				if !errors.Is(markErr, docs.ErrAnchorOrphaned) {
@@ -762,10 +763,10 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 			gone := len(lost) > 0
 			accepted.Lost = &gone
 		}
-		core.WriteJSON(w, http.StatusOK, accepted)
+		routing.WriteJSON(w, http.StatusOK, accepted)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, core.NewShapedComment(comment, core.WantsDisplayTrees(r)))
+	routing.WriteJSON(w, http.StatusOK, core.NewShapedComment(comment, core.WantsDisplayTrees(r)))
 }
 
 func acceptedVersionName(body, quote, replaceWith string) string {

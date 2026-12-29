@@ -1,6 +1,7 @@
 package core
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -353,7 +354,7 @@ func (s *Server) RunTestHookEverywhere(w http.ResponseWriter, r *http.Request, c
 		status, body = s.TestHooks.call(r.Context(), call)
 	}
 	if status == http.StatusOK {
-		WriteJSON(w, http.StatusOK, TestHookOK{OK: true})
+		routing.WriteJSON(w, http.StatusOK, TestHookOK{OK: true})
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -405,7 +406,7 @@ func (s *Server) runTestHook(ctx context.Context, call TestHookCall) (int, []byt
 }
 
 func testHookFailure(status int, code, message string) (int, []byte) {
-	body, _ := json.Marshal(ErrorBody{Code: code, Error: message})
+	body, _ := json.Marshal(routing.ErrorBody{Code: code, Error: message})
 	return status, body
 }
 

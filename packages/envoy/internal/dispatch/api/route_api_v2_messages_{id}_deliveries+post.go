@@ -6,12 +6,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPost, Pattern: "/messages/{id}/deliveries", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightPathForAPI,
+		Method: http.MethodPost, Pattern: "/messages/{id}/deliveries", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Sight: routing.SightPath,
 		Description: "Retry delivering a targeted message delivery: btw, aside or steer (400 MESSAGE_INPUT otherwise); a " +
 			"bearer names its session in actor. It resumes the attempt a stopped send left owed, carrying that attempt's " +
 			"urgency: in the same mode, or in any mode where no session had been resolved for it. An owed attempt already " +
@@ -20,10 +21,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"does when none is owed. Answers 201 the attempt as the relay settled it within a second, " +
 			"or pending. A message that targets nobody is 404 MESSAGE_NOT_FOUND, as is an id no message has.",
 		Handler:  (&server{Server: s}).createMessageDeliveryV2,
-		Resource: "deliveries", Kind: core.KindCollectionForAPI, Key: "{attempt}",
-		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: createDeliveryInput{}},
+		Resource: "deliveries", Kind: routing.KindCollection, Key: "{attempt}",
+		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: createDeliveryInput{}},
 		Shape: core.RouteShape{Status: http.StatusCreated, Response: model.MessageDelivery{}},
-		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathMessageForAPI,
+		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathMessage,
 		IDs: v2MessageIDs(),
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, core.MessageMissingRefusal, core.MessageInputRefusal, core.PostDeletedRefusal,

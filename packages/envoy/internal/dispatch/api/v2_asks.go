@@ -22,20 +22,21 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 
 	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var (
-	askWaitingOnMeAuthority = core.AuthorityRuleForAPI{
-		Where: core.AuthorityWhereForAPI{In: core.PartQueryForAPI, Name: "waiting_on"}, Value: "me", Scopes: core.RouteScopeSet{model.ScopePerson},
+	askWaitingOnMeAuthority = routing.AuthorityRule{
+		Where: routing.AuthorityWhere{In: routing.PartQuery, Name: "waiting_on"}, Value: "me", Scopes: routing.Scopes{model.ScopePerson},
 	}
-	askAskedOfAuthority = core.AuthorityRuleForAPI{
-		Where: core.AuthorityWhereForAPI{In: core.PartBodyForAPI, Name: "asked_of"}, Scopes: core.RouteScopeSet{model.ScopePerson},
+	askAskedOfAuthority = routing.AuthorityRule{
+		Where: routing.AuthorityWhere{In: routing.PartBody, Name: "asked_of"}, Scopes: routing.Scopes{model.ScopePerson},
 	}
-	askAnsweredAuthority = core.AuthorityRuleForAPI{
-		Where: core.AuthorityWhereForAPI{In: core.PartBodyForAPI, Name: "state"}, Value: "answered", Scopes: core.RouteScopeSet{model.ScopePerson},
+	askAnsweredAuthority = routing.AuthorityRule{
+		Where: routing.AuthorityWhere{In: routing.PartBody, Name: "state"}, Value: "answered", Scopes: routing.Scopes{model.ScopePerson},
 	}
-	askDeclinedAuthority = core.AuthorityRuleForAPI{
-		Where: core.AuthorityWhereForAPI{In: core.PartBodyForAPI, Name: "state"}, Value: "declined", Scopes: core.RouteScopeSet{model.ScopePerson},
+	askDeclinedAuthority = routing.AuthorityRule{
+		Where: routing.AuthorityWhere{In: routing.PartBody, Name: "state"}, Value: "declined", Scopes: routing.Scopes{model.ScopePerson},
 	}
 )
 
@@ -49,19 +50,19 @@ var (
 	followOfAnotherSessionRefusal = apicode.Refusal{Condition: apicode.FollowOfAnotherSession, Code: apicode.FollowerForbidden}
 )
 
-func v2AskIDs() *core.IdRoute { return &core.IdRoute{Kind: "ask", NotFound: apicode.AskNotFound} }
+func v2AskIDs() *routing.IDRoute { return &routing.IDRoute{Kind: "ask", NotFound: apicode.AskNotFound} }
 
 type askListV2Query struct {
 	core.PageQuery `dispatch:"private"`
 	State          string                   `query:"state" enum:"open,answered,resolved,all"`
 	Project        []string                 `query:"project"`
-	WaitingOn      core.QueryFilter[string] `query:"waiting_on"`
+	WaitingOn      routing.QueryFilter[string] `query:"waiting_on"`
 	AuthorSession  string                   `query:"author_session"`
 	Source         string                   `query:"source"`
 	From           *time.Time               `query:"from"`
 	To             *time.Time               `query:"to"`
 	Include        []string                 `query:"include,comma" enum:"thread,mark" renders:"thread"`
-	Sort           core.QuerySort           `query:"sort" enum:"priority,created_at" default:"priority"`
+	Sort           routing.QuerySort           `query:"sort" enum:"priority,created_at" default:"priority"`
 }
 
 type askListV2 struct {
@@ -161,7 +162,7 @@ func (s *server) readAskV2(r *http.Request, who model.Actor, id string, include 
 func missingAskV2(id string) error { return core.AskNotFoundV2(id) }
 
 func (s *server) requireReadAskV2(w http.ResponseWriter, r *http.Request, id string) bool {
-	return s.RequireReadV2(w, r, id, missingAskV2(id), core.ProjectPathAskForAPI)
+	return s.RequireReadV2(w, r, id, missingAskV2(id), routing.ProjectPathAsk)
 }
 
 func queueIssueHeldV2(ctx context.Context, b *pgx.Batch, key string) error {
@@ -181,7 +182,7 @@ func queueIssueHeldV2(ctx context.Context, b *pgx.Batch, key string) error {
 	return nil
 }
 
-func askListOrder(sort core.QuerySort) string {
+func askListOrder(sort routing.QuerySort) string {
 	switch {
 	case sort.Field == "created_at" && sort.Descending:
 		return "a.created_at desc, a.id desc"
@@ -341,7 +342,7 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 	answer.AsOf = core.TimestampValue(asOf)
 	if questions == nil {
 		answer.Page = core.NewPage(rows, answer.Count, query.PageQuery)
-		core.WriteJSON(w, http.StatusOK, answer)
+		routing.WriteJSON(w, http.StatusOK, answer)
 		return
 	}
 	blocks := map[string][]string{}
@@ -367,7 +368,7 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 	answer.Page = core.PageOf(items, query.PageQuery)
 	answer.Count = answer.Total
 	answer.Document = &questions.Document
-	core.WriteJSON(w, http.StatusOK, answer)
+	routing.WriteJSON(w, http.StatusOK, answer)
 }
 
 func (s *server) getAskV2(w http.ResponseWriter, r *http.Request) {
@@ -394,7 +395,7 @@ func (s *server) getAskV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, row)
+	routing.WriteJSON(w, http.StatusOK, row)
 }
 
 func (s *server) editAskV2(w http.ResponseWriter, r *http.Request) {
@@ -570,7 +571,7 @@ func (s *server) followAskV2(w http.ResponseWriter, r *http.Request) {
 	}) {
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, answer)
+	routing.WriteJSON(w, http.StatusOK, answer)
 }
 
 func (s *server) unfollowAskV2(w http.ResponseWriter, r *http.Request) {
@@ -624,7 +625,7 @@ func (s *server) listIssueAsksV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, core.NewPage(rows, total, query.PageQuery))
+	routing.WriteJSON(w, http.StatusOK, core.NewPage(rows, total, query.PageQuery))
 }
 
 func (s *server) createIssueAskV2(w http.ResponseWriter, r *http.Request) {
@@ -642,5 +643,5 @@ func (s *server) createIssueAskV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusCreated, core.WithSuggestions(row, advice, suggestions))
+	routing.WriteJSON(w, http.StatusCreated, core.WithSuggestions(row, advice, suggestions))
 }

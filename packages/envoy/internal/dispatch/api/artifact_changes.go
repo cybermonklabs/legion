@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"context"
 	"fmt"
 	"net/http"
@@ -97,7 +98,7 @@ func (s *server) writeArtifactChanges(w http.ResponseWriter, r *http.Request, ar
 		return
 	}
 	changes.ArtifactID, changes.From, changes.To = artifactID, from, to
-	core.WriteJSON(w, http.StatusOK, changes)
+	routing.WriteJSON(w, http.StatusOK, changes)
 }
 
 func (s *server) twoVersions(ctx context.Context, artifactID string, from, to int) (versions.Stored, versions.Stored, error) {

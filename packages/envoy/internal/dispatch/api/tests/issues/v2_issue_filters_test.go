@@ -43,6 +43,7 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 //go:embed testdata/listing-v2-main-20f7ea15-paged.sql
@@ -2363,7 +2364,7 @@ func TestTheV2IssueListServesNoReadAtACut(t *testing.T) {
 					q = f.query + "&" + q
 				}
 				resp := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, route.path+"?"+q, nil, corpus.Owner)
-				var body core.QueryKeyUnknownBody
+				var body routing.QueryKeyUnknownBody
 				if err := json.Unmarshal(resp.Body.Bytes(), &body); err != nil {
 					t.Fatalf("decode as_of refusal: %v body=%s", err, resp.Body.String())
 				}

@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 const fieldPatch = "PATCH /api/v2/issues/{key}"
@@ -40,7 +41,7 @@ func TestEveryWriteToolNamesItsRoutes(t *testing.T) {
 	t.Parallel()
 	mounted := map[string]bool{}
 	for _, route := range api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})) {
-		if route.Method != http.MethodGet && route.Read.Writes != core.ReadWritesNothingForTest {
+		if route.Method != http.MethodGet && route.Read.Writes != routing.ReadWritesNothing {
 			mounted[route.Method+" "+route.Pattern] = true
 		}
 	}

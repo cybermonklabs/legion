@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -169,7 +170,7 @@ func (s *server) createSessionMove(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	core.WriteJSON(w, http.StatusCreated, answer)
+	routing.WriteJSON(w, http.StatusCreated, answer)
 }
 
 func lockSessionMoves(ctx context.Context, tx pgx.Tx, session string) error {
@@ -261,7 +262,7 @@ func (s *server) consumeSessionMove(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	core.WriteJSON(w, http.StatusOK, consumed)
+	routing.WriteJSON(w, http.StatusOK, consumed)
 }
 
 var (
@@ -424,5 +425,5 @@ func (s *server) assignSessionMove(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	core.WriteJSON(w, http.StatusOK, assignment)
+	routing.WriteJSON(w, http.StatusOK, assignment)
 }

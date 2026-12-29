@@ -1,6 +1,7 @@
 package core
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -27,7 +28,7 @@ func (s *Server) WriteHandoff(w http.ResponseWriter, r *http.Request, missing, q
 	}
 	read.HandoffSummary = summary
 	ShapeBuilt(WantsDisplayTrees(r), read.Shape)
-	WriteJSON(w, http.StatusOK, read)
+	routing.WriteJSON(w, http.StatusOK, read)
 }
 
 func ScanHandoff(row pgx.Row, extra ...any) (model.HandoffSummary, error) {

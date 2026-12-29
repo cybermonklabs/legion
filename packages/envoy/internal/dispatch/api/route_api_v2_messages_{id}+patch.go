@@ -6,12 +6,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPatch, Pattern: "/messages/{id}", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightPathForAPI,
+		Method: http.MethodPatch, Pattern: "/messages/{id}", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Sight: routing.SightPath,
 		Description: "Edit an issue message's body: its author alone (403 NOT_AUTHOR). A session names " +
 			"itself in actor where its credential proves none; a person's own credential - a browser cookie, or a " +
 			"personal token holding the person scope - is that person and names nothing, as the comment edit reads it. " +
@@ -21,10 +22,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"Answers the message and appends message.edited. 400 INVALID_MESSAGE for an empty body, 400 CAP_EXCEEDED " +
 			"past a bound, 404 MESSAGE_NOT_FOUND.",
 		Handler:  (&server{Server: s}).editMessageV2,
-		Resource: "messages", Kind: core.KindItemForAPI, Key: "{id}",
-		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: editMessageInput{}},
+		Resource: "messages", Kind: routing.KindItem, Key: "{id}",
+		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: editMessageInput{}},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: model.Message{}},
-		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathMessageForAPI, HidesRow: core.MissingMessageV2,
+		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathMessage, HidesRow: core.MissingMessageV2,
 		IDs: v2MessageIDs(),
 		Reread: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request, arg2 string, arg3 int, arg4 []byte) {
 			(&server{Server: apiMoveServer}).rereadMessage(arg0, arg1, arg2, arg3, arg4)

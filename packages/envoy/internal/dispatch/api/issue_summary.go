@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"errors"
 	"net/http"
 	"time"
@@ -36,7 +37,7 @@ func (s *server) getIssueSummary(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, summary)
+	routing.WriteJSON(w, http.StatusOK, summary)
 }
 
 func (s *server) getProjectDocumentSummary(w http.ResponseWriter, r *http.Request) {
@@ -80,5 +81,5 @@ func (s *server) getProjectDocumentSummary(w http.ResponseWriter, r *http.Reques
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, summary)
+	routing.WriteJSON(w, http.StatusOK, summary)
 }

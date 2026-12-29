@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"context"
 	"encoding/json"
 	"errors"
@@ -437,10 +438,10 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 	}
 	s.shapeComponentsReasons(r, issues)
 	if page == nil {
-		core.WriteJSON(w, http.StatusOK, issues)
+		routing.WriteJSON(w, http.StatusOK, issues)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, page.holding(issues, total))
+	routing.WriteJSON(w, http.StatusOK, page.holding(issues, total))
 }
 
 func (s *server) finishIssueListing(w http.ResponseWriter, r *http.Request, issues []displaymodel.IssueSummary, paged bool, roster *core.RouteRoster) bool {
@@ -880,7 +881,7 @@ func (s *server) getIssue(w http.ResponseWriter, r *http.Request) {
 		read.IssueRouteReach = roster.Reach(read.Route)
 		read.IssueClaimLiveness = roster.ClaimLiveness(read.Claim, time.Now())
 	}
-	core.WriteJSON(w, http.StatusOK, read)
+	routing.WriteJSON(w, http.StatusOK, read)
 }
 
 type issueReadParts struct {

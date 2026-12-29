@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"context"
 	"fmt"
 	"maps"
@@ -188,7 +189,7 @@ func (s *server) dismissInboxUnder(
 		return
 	}
 	s.Publish(r.Context(), events...)
-	core.WriteJSON(w, http.StatusOK, inboxDismissResponse{Dismissed: dismissed})
+	routing.WriteJSON(w, http.StatusOK, inboxDismissResponse{Dismissed: dismissed})
 }
 
 func (s *server) dismissInboxThreads(

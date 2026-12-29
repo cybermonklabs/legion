@@ -3,6 +3,7 @@
 package testserver
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"net/http"
 	"testing"
 
@@ -38,7 +39,7 @@ func AnswerListRefilling(w http.ResponseWriter, retryAfter string) {
 	if retryAfter != "" {
 		w.Header().Set("Retry-After", retryAfter)
 	}
-	core.WriteJSON(w, http.StatusServiceUnavailable, map[string]string{
+	routing.WriteJSON(w, http.StatusServiceUnavailable, map[string]string{
 		"error": "envoy: the agent list is refilling; try again in a moment", "code": "refilling",
 	})
 }

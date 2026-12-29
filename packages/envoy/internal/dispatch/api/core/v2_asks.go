@@ -18,11 +18,12 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var (
-	AskMarkAuthority = AuthorityRuleForAPI{
-		Where: AuthorityWhereForAPI{In: PartQueryForAPI, Name: "include"}, Value: "mark", Scopes: RouteScopeSet{model.ScopePerson},
+	AskMarkAuthority = routing.AuthorityRule{
+		Where: routing.AuthorityWhere{In: routing.PartQuery, Name: "include"}, Value: "mark", Scopes: routing.Scopes{model.ScopePerson},
 	}
 )
 
@@ -42,7 +43,7 @@ const AskRowText = "The ask's own fields at top level, ref (its dispatch:// addr
 	"\"\" for an ask no address names); include=thread adds its thread and include=mark (the person scope) the " +
 	"caller's mark on it."
 
-var V2AskList = ListBoundsForAPI{}
+var V2AskList = routing.ListBounds{}
 
 type AskWriteV2 struct {
 	ShapedAsk       `dispatch:"private"`
@@ -336,7 +337,7 @@ func (written *writtenAskV2) Write(w http.ResponseWriter, r *http.Request, statu
 		written.server.WriteHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, status, row)
+	routing.WriteJSON(w, status, row)
 }
 
 func (written *writtenAskV2) WriteUnchanged(w http.ResponseWriter, r *http.Request, status int, id string) {

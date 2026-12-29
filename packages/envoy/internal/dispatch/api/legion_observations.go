@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -128,7 +129,7 @@ func (s *server) listLegionObservations(w http.ResponseWriter, r *http.Request) 
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, core.NewPage(items, total, core.PageQuery{Limit: query.Limit, Offset: query.Offset}))
+	routing.WriteJSON(w, http.StatusOK, core.NewPage(items, total, core.PageQuery{Limit: query.Limit, Offset: query.Offset}))
 }
 
 func readLegionObservations(ctx context.Context, q store.Queryer, count, page string, query legionObservationsQuery, window []any, sight ...any) ([]legionObservationItem, int, error) {

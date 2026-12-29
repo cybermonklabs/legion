@@ -15,6 +15,8 @@ import (
 // What the tests of routes alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
+var AnswerSetOfForTest = answerSetOf
+
 const AsOfCallerRowForTest = asOfCallerRow
 
 const AsOfCallerV2RowForTest = asOfCallerV2Row
@@ -23,9 +25,7 @@ const AsOfMemberReadsRowForTest = asOfMemberReadsRow
 
 const AsOfMemberReadsV2RowForTest = asOfMemberReadsV2Row
 
-const AsOfUnsetForTest = asOfUnset
 
-const BodyNoneForTest = bodyNone
 
 type BoundaryMaskFieldsForTest struct {
 	Boundary []byte
@@ -62,7 +62,6 @@ var CallerRuleRefusalsForTest = callerRuleRefusals
 
 var ComposedRoutesForTest = composedRoutes
 
-const DocumentOwnerNoneForTest = documentOwnerNone
 
 type DocumentSocketForTest = documentSocket
 
@@ -72,7 +71,6 @@ const HorizonLagSecondsForTest = horizonLagSeconds
 
 const HorizonObserveEveryForTest = horizonObserveEvery
 
-const IncludedPageMaxForTest = includedPageMax
 
 const KeyedLeaseRenewalForTest = keyedLeaseRenewal
 
@@ -102,6 +100,10 @@ func OpenAPIEmitterReflectorForTest(v *openAPIEmitter) *openapi31.Reflector { re
 
 var OpenAPIEmitterSchemaForTest = (*openAPIEmitter).schema
 
+var OpenAPIHookRoutesForTest = openAPIHookRoutes
+
+var OpenAPIRoutesForTest = openAPIRoutes
+
 var OpenAPITimestampForTest = openAPITimestamp
 
 const PremortemConvertRouteForTest = premortemConvertRoute
@@ -116,7 +118,6 @@ type RawFieldKeyOfForTest = rawFieldKeyOf
 
 var RawFieldMatchForTest = rawFieldMatch
 
-type ReadWritesForTest = readWrites
 
 type ReferenceRowV2ForTest = referenceRowV2
 
@@ -132,7 +133,6 @@ var RouteIndexEntriesForTest = routeIndexEntries
 
 type RouteIndexForTest = routeIndex
 
-type RouteIndexPositionForTest = routeIndexPosition
 
 var RouteIndexV2EntriesForTest = routeIndexV2Entries
 
@@ -161,6 +161,8 @@ func ServerGetMeV2FuncForTest(v *server) func(w http.ResponseWriter, r *http.Req
 var ServerGoingPlanBackendForTest = (*server).GoingPlanBackend
 
 var ServerNameWriteRecipientsForTest = (*server).NameWriteRecipients
+
+func ServerOperationsForTest(v *server) map[string]core.ApiRoute { return v.operations }
 
 var ServerPrepareKeyedRequestForTest = (*server).prepareKeyedRequest
 

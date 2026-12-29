@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var (
@@ -35,12 +36,12 @@ func IssueListRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	), more...)...)
 }
 
-var IssuePinnedAuthority = AuthorityRuleForAPI{
-	Where: AuthorityWhereForAPI{In: PartQueryForAPI, Name: "pinned"}, Value: "true", Scopes: RouteScopeSet{model.ScopePerson},
+var IssuePinnedAuthority = routing.AuthorityRule{
+	Where: routing.AuthorityWhere{In: routing.PartQuery, Name: "pinned"}, Value: "true", Scopes: routing.Scopes{model.ScopePerson},
 }
 
-var IssueUnreadAuthority = AuthorityRuleForAPI{
-	Where: AuthorityWhereForAPI{In: PartQueryForAPI, Name: "unread"}, Value: "true", Scopes: RouteScopeSet{model.ScopePerson},
+var IssueUnreadAuthority = routing.AuthorityRule{
+	Where: routing.AuthorityWhere{In: routing.PartQuery, Name: "unread"}, Value: "true", Scopes: routing.Scopes{model.ScopePerson},
 }
 
 var IssueListText = fmt.Sprintf("Only issues of projects the reader may see are listed or counted, and no row names or "+
@@ -110,22 +111,22 @@ var IssueListText = fmt.Sprintf("Only issues of projects the reader may see are 
 	"include=billing_owner_email adds the assignee's email or the project default for an unassigned issue. "+
 	"The billing owner is null for private issues or when there is no assignee or default.",
 	refs.IssueDepthCap, contracts.MaxIssuePageLimit, contracts.MaxIssuePageLimit, changedAfterExamined,
-	IssuePriorityFields, MaxListLimitForAPI, MaxListLimitForAPI, MaxListLimitForAPI, MaxListLimitForAPI, MaxListLimitForAPI, 2*MaxListLimitForAPI,
-	MaxListLimitForAPI, DefaultListLimitForAPI)
+	IssuePriorityFields, routing.MaxListLimit, routing.MaxListLimit, routing.MaxListLimit, routing.MaxListLimit, routing.MaxListLimit, 2*routing.MaxListLimit,
+	routing.MaxListLimit, routing.DefaultListLimit)
 
 const IssueListTotalText = " total counting every readable issue the filters match (null under changed_after). This " +
 	"route does not read at a past cut: it refuses an undeclared query key, as_of among them, with 400 " +
 	"QUERY_KEY_UNKNOWN, and a read-only token that carries a cut with 403 " + contracts.DispatchAsOfTokenNotServed + "."
 
 var (
-	V2IssueList  = ListBoundsForAPI{Default: contracts.DefaultIssuePageLimit, Max: contracts.MaxIssuePageLimit}
+	V2IssueList  = routing.ListBounds{Default: contracts.DefaultIssuePageLimit, Max: contracts.MaxIssuePageLimit}
 	V2IssueTimes = []string{"updated_at", "closed_at"}
 )
 
 type IssueFiltersV2 struct {
 	PageQuery `dispatch:"private"`
 	issuelist.BoardFilters
-	Sort         QuerySort  `query:"sort" enum:"status,rank" default:"status"`
+	Sort         routing.QuerySort  `query:"sort" enum:"status,rank" default:"status"`
 	Status       []string   `query:"status"`
 	Parent       string     `query:"parent"`
 	Label        []string   `query:"label"`
@@ -251,7 +252,7 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 	}
 	filterSet.ChangedAfter = filters.ChangedAfter != nil
 	if filterSet.Key && len(keySet) == 0 && !filterSet.ChangedAfter {
-		WriteJSON(w, http.StatusOK, newIssueListPageV2(nil, 0, filters.PageQuery))
+		routing.WriteJSON(w, http.StatusOK, newIssueListPageV2(nil, 0, filters.PageQuery))
 		return
 	}
 	noProjectSeen := false
@@ -343,7 +344,7 @@ func MissingResultV2(id string) error {
 }
 
 func (s *Server) RequireResultV2(w http.ResponseWriter, r *http.Request, id string) bool {
-	return s.RequireReadV2(w, r, id, MissingResultV2(id), ProjectPathResultForAPI)
+	return s.RequireReadV2(w, r, id, MissingResultV2(id), routing.ProjectPathResult)
 }
 
 func PlanHeld(sent PlanRecordInput, stored workflowstore.Plan) PlanRecordInput {

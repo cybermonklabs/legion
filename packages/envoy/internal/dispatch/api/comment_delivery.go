@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"context"
 	"encoding/json"
 	"errors"
@@ -728,7 +729,7 @@ func (s *server) retryCommentMention(w http.ResponseWriter, r *http.Request, act
 		attempt = settled
 		return settled.State != model.DeliveryStatePending, nil
 	})
-	core.WriteJSON(w, http.StatusCreated, attempt)
+	routing.WriteJSON(w, http.StatusCreated, attempt)
 }
 
 func intentsOfRetry(committed retriedIntent) []string {
@@ -1027,7 +1028,7 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		core.WriteJSON(w, http.StatusOK, reply)
+		routing.WriteJSON(w, http.StatusOK, reply)
 		return
 	}
 	if attempt.State == "failed" && input.Error != nil {
@@ -1039,7 +1040,7 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		core.WriteJSON(w, http.StatusOK, attempt)
+		routing.WriteJSON(w, http.StatusOK, attempt)
 		return
 	}
 	if input.Error != nil {
@@ -1065,7 +1066,7 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 			return
 		}
 		s.Publish(r.Context(), event)
-		core.WriteJSON(w, http.StatusOK, attempt)
+		routing.WriteJSON(w, http.StatusOK, attempt)
 		return
 	}
 	author, err := json.Marshal(actor)
@@ -1178,7 +1179,7 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 	}
 	s.Publish(r.Context(), event)
 	s.StoreBodyDisplayTrees(r.Context(), reply.ID, reply.Body)
-	core.WriteJSON(w, http.StatusCreated, core.CommentWriteResponse{ShapedComment: core.NewShapedComment(reply, core.WantsDisplayTrees(r)), AskWaitingOn: waitingOn})
+	routing.WriteJSON(w, http.StatusCreated, core.CommentWriteResponse{ShapedComment: core.NewShapedComment(reply, core.WantsDisplayTrees(r)), AskWaitingOn: waitingOn})
 }
 
 type answeredDelivery struct {

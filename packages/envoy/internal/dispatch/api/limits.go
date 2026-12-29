@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -10,11 +11,11 @@ import (
 )
 
 func (s *server) getLimits(w http.ResponseWriter, r *http.Request) {
-	core.WriteJSON(w, http.StatusOK, dispatchLimits())
+	routing.WriteJSON(w, http.StatusOK, dispatchLimits())
 }
 
 func (s *server) getLimitSet(w http.ResponseWriter, r *http.Request) {
-	core.WriteJSON(w, http.StatusOK, model.DispatchLimitSet{
+	routing.WriteJSON(w, http.StatusOK, model.DispatchLimitSet{
 		DispatchLimits: dispatchLimits(),
 		FileBytes:      files.MaxObjectSize,
 		FileTooLarge:   core.UploadTooLarge(s.Deps.LargeFileStorage).Message,

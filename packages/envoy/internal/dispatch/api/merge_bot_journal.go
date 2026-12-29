@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"net/http"
 	"strings"
 	"time"
@@ -88,5 +89,5 @@ func (s *server) getMergeBotJournal(w http.ResponseWriter, r *http.Request) {
 			answer.Entries[i].DrainID = a.DrainID
 		}
 	}
-	core.WriteJSON(w, http.StatusOK, answer)
+	routing.WriteJSON(w, http.StatusOK, answer)
 }

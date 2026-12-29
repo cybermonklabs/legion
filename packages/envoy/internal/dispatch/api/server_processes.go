@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -26,5 +27,5 @@ func (s *server) listServerProcesses(w http.ResponseWriter, r *http.Request) {
 	for index, process := range live {
 		items[index] = serverProcess{ID: process.ID, Commit: process.Commit}
 	}
-	core.WriteJSON(w, http.StatusOK, core.PageOf(items, core.V2Query[serverProcessesQuery](r).PageQuery))
+	routing.WriteJSON(w, http.StatusOK, core.PageOf(items, core.V2Query[serverProcessesQuery](r).PageQuery))
 }

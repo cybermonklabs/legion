@@ -3,6 +3,7 @@
 package testserver
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -93,10 +94,20 @@ func (tour *RouteTour) ExpectedTie(token string) string {
 
 func NewRouteTour(t *testing.T) *RouteTour {
 	t.Helper()
-	return NewRouteTourTracing(t, nil)
+	return newRouteTourOn(t, nil, nil)
+}
+
+func NewRouteTourServing(t *testing.T, register RegisterServer) *RouteTour {
+	t.Helper()
+	return newRouteTourOn(t, nil, register)
 }
 
 func NewRouteTourTracing(t *testing.T, queryTracer pgx.QueryTracer) *RouteTour {
+	t.Helper()
+	return newRouteTourOn(t, queryTracer, nil)
+}
+
+func newRouteTourOn(t *testing.T, queryTracer pgx.QueryTracer, register RegisterServer) *RouteTour {
 	t.Helper()
 	fakeURL, listener := NewFakeListener(t, nil, nil)
 	listenerURL := TourDeliveryListener(t, fakeURL)
@@ -148,6 +159,7 @@ func NewRouteTourTracing(t *testing.T, queryTracer pgx.QueryTracer) *RouteTour {
 		CiStamps:                 StampedCIStamps{},
 		PushPublicKey:            apitest.PushTestPublicKey,
 		routeRequests:            requests,
+		Register:                 register,
 	})
 	principals.Header = apitest.HeaderIdentity(database)
 	tour := &RouteTour{
@@ -324,7 +336,7 @@ func TourDeliveryListener(t *testing.T, upstream string) string {
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/registry/"):
 			apitest.WriteSessionRecord(t, w, recipients, strings.TrimPrefix(r.URL.Path, "/v1/registry/"))
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
-			core.WriteJSON(w, http.StatusOK, map[string]string{"event_id": "tour-envelope-" + uuid.NewString(), "recipient": apitest.TourRecipient})
+			routing.WriteJSON(w, http.StatusOK, map[string]string{"event_id": "tour-envelope-" + uuid.NewString(), "recipient": apitest.TourRecipient})
 		default:
 			forward.ServeHTTP(w, r)
 		}

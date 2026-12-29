@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/ratelimit"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 func isDispatchJudge(r *http.Request) bool {
@@ -27,7 +28,7 @@ func isDispatchJudge(r *http.Request) bool {
 	return ok && actor.Kind == "session" && actor.Service != nil && *actor.Service == oauthwire.DispatchJudge
 }
 
-func judgeAdmits(admission *JudgeAdmission, r *http.Request) bool {
+func judgeAdmits(admission *routing.JudgeAdmission, r *http.Request) bool {
 	credential := ResolvedCredential(r.Context())
 	if admission == nil || r.Method != http.MethodGet || credential == nil || !credential.ReadOnly ||
 		credential.ProjectScope != ciphertoken.ProjectScopeNone || len(credential.Projects) != 0 {

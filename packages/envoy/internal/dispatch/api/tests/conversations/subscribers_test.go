@@ -46,6 +46,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/testnatsstream"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 func TestListIssueSubscribersFiltersEnrichesAndSortsByLastSeen(t *testing.T) {
@@ -1000,7 +1001,7 @@ func TestAnUnsubscribeFromAPageThatPredatesRequestsIsRefused(t *testing.T) {
 			capabilities: contracts.WebCapabilityDocumentDelete + ", " + webcaps.UnsubscribeRequest,
 		},
 		{name: "a caller that names no page"},
-		{name: "a caller that names no page and prefers the recipients", prefer: core.RecipientPreference},
+		{name: "a caller that names no page and prefers the recipients", prefer: routing.RecipientPreference},
 	} {
 		for index, place := range rig.places {
 			t.Run(sender.name+"/"+place.name, func(t *testing.T) {

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"cmp"
 	"context"
 	"fmt"
@@ -103,7 +104,7 @@ func (s *server) getIssueCollaborators(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, collaborators)
+	routing.WriteJSON(w, http.StatusOK, collaborators)
 }
 
 func (s *server) issueCollaboratorsOf(ctx context.Context, key string) (issueCollaborators, error) {

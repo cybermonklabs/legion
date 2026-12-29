@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"context"
 
 	"fmt"
@@ -65,7 +66,7 @@ func (s *server) listArtifactReviews(w http.ResponseWriter, r *http.Request) {
 	reader := s.ReadDisplayTrees(r.Context(), core.WantsDisplayTrees(r))
 	reads := artifactReviewReads(reviews, reader)
 	reader.Resolve()
-	core.WriteJSON(w, http.StatusOK, reads)
+	routing.WriteJSON(w, http.StatusOK, reads)
 }
 
 type createArtifactReviewInput struct {
@@ -212,7 +213,7 @@ func (s *server) recordReview(w http.ResponseWriter, r *http.Request, actor mode
 	if reason != nil {
 		s.StoreDisplayTrees(r.Context(), artifact.ID, *reason)
 	}
-	core.WriteJSON(w, http.StatusCreated, *review)
+	routing.WriteJSON(w, http.StatusCreated, *review)
 }
 
 type approvalRequestInput struct {
@@ -237,7 +238,7 @@ func (s *server) requestArtifactApproval(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	if status, answer, ok := s.requestApproval(w, r, input, nil); ok {
-		core.WriteJSON(w, status, answer)
+		routing.WriteJSON(w, status, answer)
 	}
 }
 
@@ -802,7 +803,7 @@ func (s *server) recordPlanReview(w http.ResponseWriter, r *http.Request, input 
 		return
 	}
 	s.Publish(r.Context(), *reviewEvent)
-	core.WriteJSON(w, http.StatusCreated, review)
+	routing.WriteJSON(w, http.StatusCreated, review)
 }
 
 func planReviewDocumentRefusal(artifact model.Artifact) error {

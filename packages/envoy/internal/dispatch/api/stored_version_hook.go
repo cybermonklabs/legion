@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"errors"
 	"net/http"
 
@@ -53,6 +54,6 @@ func (s *server) seedStoredVersion(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		s.WriteHandlerError(w, r, err)
 	default:
-		core.WriteJSON(w, http.StatusOK, storedVersionAnswer{Version: version})
+		routing.WriteJSON(w, http.StatusOK, storedVersionAnswer{Version: version})
 	}
 }

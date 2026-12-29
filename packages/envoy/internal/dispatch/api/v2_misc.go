@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -44,7 +45,7 @@ func (s *server) listAgentsV2(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, core.PageOf(rows, core.V2Query[agentsV2Query](r).PageQuery))
+	routing.WriteJSON(w, http.StatusOK, core.PageOf(rows, core.V2Query[agentsV2Query](r).PageQuery))
 }
 
 type sessionAnswersV2Query struct {
@@ -108,7 +109,7 @@ func (s *server) listSessionAnswersV2(w http.ResponseWriter, r *http.Request) {
 	reader := s.ReadDisplayTrees(r.Context(), core.WantsDisplayTrees(r))
 	shapeSessionAnswers(reader, answer.Items)
 	reader.Resolve()
-	core.WriteJSON(w, http.StatusOK, answer)
+	routing.WriteJSON(w, http.StatusOK, answer)
 }
 
 type blockLinksV2Query struct {
@@ -144,7 +145,7 @@ func (s *server) getBlockLinksV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, blockLinksV2{From: documents[0], To: documents[1], Page: core.PageOf(links, query.PageQuery)})
+	routing.WriteJSON(w, http.StatusOK, blockLinksV2{From: documents[0], To: documents[1], Page: core.PageOf(links, query.PageQuery)})
 }
 
 type referenceTargetsV2Query struct {
@@ -169,7 +170,7 @@ func (s *server) listReferenceTargetsV2(w http.ResponseWriter, r *http.Request) 
 	if core.AnswerNotModified(w, r, referenceTargetsV2ETag(answer)) {
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, answer)
+	routing.WriteJSON(w, http.StatusOK, answer)
 }
 
 func referenceTargetsV2ETag(answer core.Page[displaymodel.ReferenceTarget]) string {
@@ -292,7 +293,7 @@ func (s *server) searchResultsV2(w http.ResponseWriter, r *http.Request) {
 	if parameters.Until != nil {
 		filters.To = parameters.Until.Format(time.RFC3339Nano)
 	}
-	core.WriteJSON(w, http.StatusOK, searchResultsV2{
+	routing.WriteJSON(w, http.StatusOK, searchResultsV2{
 		Page:      core.NewPage(response.Results, response.Total, query.PageQuery),
 		Reachable: response.Reachable, TotalCapped: response.TotalCapped, TookMS: response.TookMS, Degraded: response.Degraded,
 		Query: response.Query, Filters: filters, SearchID: response.SearchID,
@@ -349,7 +350,7 @@ type goingActionsV2Query struct {
 }
 
 func (s *server) listGoingActionsV2(w http.ResponseWriter, r *http.Request) {
-	core.WriteJSON(w, http.StatusOK, core.PageOf(s.GoingV2.ActionsV2, core.V2Query[goingActionsV2Query](r).PageQuery))
+	routing.WriteJSON(w, http.StatusOK, core.PageOf(s.GoingV2.ActionsV2, core.V2Query[goingActionsV2Query](r).PageQuery))
 }
 
 func (s *server) createGoingRequestV2(w http.ResponseWriter, r *http.Request) {
@@ -370,7 +371,7 @@ func (s *server) listUsersV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, core.PageOf(users, core.V2Query[usersV2Query](r).PageQuery))
+	routing.WriteJSON(w, http.StatusOK, core.PageOf(users, core.V2Query[usersV2Query](r).PageQuery))
 }
 
 type dashboardBuildsV2Query struct {
@@ -392,7 +393,7 @@ func (s *server) listDashboardBuildsV2(w http.ResponseWriter, r *http.Request) {
 	for index, entry := range entries {
 		builds[index] = dashboardBuildV2{Entry: entry, Serving: entry == s.Deps.DashboardEntry}
 	}
-	core.WriteJSON(w, http.StatusOK, core.PageOf(builds, core.V2Query[dashboardBuildsV2Query](r).PageQuery))
+	routing.WriteJSON(w, http.StatusOK, core.PageOf(builds, core.V2Query[dashboardBuildsV2Query](r).PageQuery))
 }
 
 func (s *server) postMarkdownRoundTripV2(w http.ResponseWriter, r *http.Request) {
@@ -424,5 +425,5 @@ func (s *server) listCIReconcilePassesV2(w http.ResponseWriter, r *http.Request)
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, core.PageOf(passes, query.PageQuery))
+	routing.WriteJSON(w, http.StatusOK, core.PageOf(passes, query.PageQuery))
 }

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -133,7 +134,7 @@ func (s *server) listMyInboxV2(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set(contracts.DispatchAsOfHeader, page.AsOf.UTC().Format(time.RFC3339Nano))
 	if page.Absent != nil {
 		core.LeaveOut(ctx, page.Absent...)
-		core.WriteJSON(w, http.StatusOK, body)
+		routing.WriteJSON(w, http.StatusOK, body)
 		return
 	}
 	s.writeMeInbox(w, r, body)

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"errors"
 	"net/http"
 	"net/url"
@@ -93,7 +94,7 @@ func (s *server) listSessionAnswers(w http.ResponseWriter, r *http.Request) {
 		if items, err = sessionanswers.List(r.Context(), s.Deps.Store.Pool, viewer, session, since, commandOutcomes); err != nil {
 			if errors.Is(err, sessionanswers.ErrPublicationAtCutUnknown) {
 				core.LeaveOut(r.Context(), "/items", "/total")
-				core.WriteJSON(w, http.StatusOK, displaymodel.SessionAnswersResponse{SessionID: session, Since: since})
+				routing.WriteJSON(w, http.StatusOK, displaymodel.SessionAnswersResponse{SessionID: session, Since: since})
 				return
 			}
 			s.WriteHandlerError(w, r, err)
@@ -115,7 +116,7 @@ func (s *server) listSessionAnswers(w http.ResponseWriter, r *http.Request) {
 	reader := s.ReadDisplayTrees(r.Context(), trees)
 	shapeSessionAnswers(reader, response.Items)
 	reader.Resolve()
-	core.WriteJSON(w, http.StatusOK, response)
+	routing.WriteJSON(w, http.StatusOK, response)
 }
 
 func shapeSessionAnswers(reader *core.DisplayTreeReader, items []displaymodel.SessionAnswerWithTrees) {
@@ -159,7 +160,7 @@ func (s *server) listSessionAnswerChanges(w http.ResponseWriter, r *http.Request
 		SessionID: session, Cursor: after.Cursor(), Changed: []displaymodel.SessionAnswerWithTrees{}, Removed: []model.SessionAnswerRef{},
 	}
 	if _, atCut := asof.CutFrom(r.Context()); atCut {
-		core.WriteJSON(w, http.StatusOK, answer)
+		routing.WriteJSON(w, http.StatusOK, answer)
 		return
 	}
 	horizon, err := s.SinceHorizon(r.Context(), core.ReferencesSinceWait)
@@ -187,7 +188,7 @@ func (s *server) listSessionAnswerChanges(w http.ResponseWriter, r *http.Request
 	reader := s.ReadDisplayTrees(r.Context(), core.WantsDisplayTrees(r))
 	shapeSessionAnswers(reader, answer.Changed)
 	reader.Resolve()
-	core.WriteJSON(w, http.StatusOK, answer)
+	routing.WriteJSON(w, http.StatusOK, answer)
 }
 
 func parseSessionAnswersSince(query url.Values, now time.Time, atCut bool) (time.Time, error) {

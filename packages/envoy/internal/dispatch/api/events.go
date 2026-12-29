@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"context"
 	"crypto/sha256"
 
@@ -91,7 +92,7 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 	reader.Resolve()
 	if limited {
 		w.Header().Set("Cache-Control", "private, no-store")
-		core.WriteJSON(w, http.StatusOK, core.ScopedEvents(events))
+		routing.WriteJSON(w, http.StatusOK, core.ScopedEvents(events))
 		return
 	}
 	encoded, err := core.EncodeListAnswer(core.ScopedEvents(events))
@@ -195,7 +196,7 @@ func (s *server) listEventLog(w http.ResponseWriter, r *http.Request) {
 	reader := s.ReadDisplayTrees(r.Context(), core.WantsDisplayTrees(r))
 	core.AttachEventTrees(events, reader)
 	reader.Resolve()
-	core.WriteJSON(w, http.StatusOK, events)
+	routing.WriteJSON(w, http.StatusOK, events)
 }
 
 var childEventFeedDescription = " The feed leaves out child events (" + strings.Join(contracts.DispatchChildEventTypes(), ", ") +

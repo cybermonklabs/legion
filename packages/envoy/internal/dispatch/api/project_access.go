@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"context"
 	"errors"
 	"net/http"
@@ -41,7 +42,7 @@ func (s *server) getProjectAccess(w http.ResponseWriter, r *http.Request) {
 	if viewer.Restricted {
 		answer = limitedAccessRecord(answer, viewer.Person)
 	}
-	core.WriteJSON(w, http.StatusOK, answer)
+	routing.WriteJSON(w, http.StatusOK, answer)
 }
 
 func limitedAccessRecord(record model.ProjectAccess, person string) model.ProjectAccess {
@@ -201,7 +202,7 @@ func (s *server) writeProjectAccess(w http.ResponseWriter, r *http.Request, by m
 		return
 	}
 	s.Publish(ctx, appended...)
-	core.WriteJSON(w, http.StatusOK, answer)
+	routing.WriteJSON(w, http.StatusOK, answer)
 }
 
 func (s *server) writeAccessError(w http.ResponseWriter, r *http.Request, err error) {

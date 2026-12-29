@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 type issueListItemV2 struct {
@@ -77,7 +78,7 @@ func (s *Server) writeIssueListPageV2(w http.ResponseWriter, r *http.Request, pa
 		}
 		reader.Resolve()
 	}
-	WriteJSON(w, http.StatusOK, page)
+	routing.WriteJSON(w, http.StatusOK, page)
 }
 
 func (s *Server) addListedIssueSteps(w http.ResponseWriter, r *http.Request, items []issueListItemV2) bool {
@@ -91,7 +92,7 @@ func (s *Server) addListedIssueSteps(w http.ResponseWriter, r *http.Request, ite
 		return false
 	}
 	for index := range items {
-		first := PageOf(StepRecordsOf(read[items[index].Key].Tasks), PageQuery{Limit: MaxListLimitForAPI})
+		first := PageOf(StepRecordsOf(read[items[index].Key].Tasks), PageQuery{Limit: routing.MaxListLimit})
 		items[index].Steps, items[index].StepCount = &first.Items, &first.Total
 	}
 	return true
@@ -179,7 +180,7 @@ const (
 
 var v2Orders = []v2Order{v2OrderStatus, v2OrderStatusReversed, v2OrderRank, v2OrderRankReversed}
 
-func v2OrderOf(sort QuerySort) v2Order {
+func v2OrderOf(sort routing.QuerySort) v2Order {
 	switch {
 	case sort.Field == issuelist.SortRank && sort.Descending:
 		return v2OrderRankReversed

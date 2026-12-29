@@ -5,12 +5,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/repositories/{owner}/{repo}/app-installation", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightOpenOnlyForAPI,
+		Method: http.MethodGet, Pattern: "/repositories/{owner}/{repo}/app-installation", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Sight: routing.SightOpenOnly,
 		Read:  s.DeclaredRead("GET /api/v1/github/app-installation/{owner}/{repo}"),
 		Description: "Whether Dispatch's GitHub App, which GitHub sends the repository's webhook events through, is " +
 			"installed on the repository, read from GitHub on every call: installed, false when GitHub answers 404, " +
@@ -19,7 +20,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"than 100 characters (a trailing .git trimmed). 503 GITHUB_APP_UNCONFIGURED when Dispatch holds no App " +
 			"key, 502 GITHUB_UNREADABLE naming the repository and GitHub's error on any other failure.",
 		Handler:  (&Server{Server: s}).getAppInstallation,
-		Resource: "app-installation", Kind: core.KindSingletonForAPI,
+		Resource: "app-installation", Kind: routing.KindSingleton,
 		Shape:    core.RouteShape{Status: http.StatusOK, Response: appInstallationResponse{}},
 		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, core.RepositoryPathInvalidRefusal, core.GitHubAppKeyMissingRefusal, core.GitHubReadFailedRefusal},
 	}

@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 type unreadableRowCallers struct {
@@ -441,7 +442,7 @@ func TestEachHandlerOfARouteThatHidesRowsAsksForTheRowWithNoGateBeforeIt(t *test
 		if route.HidesRow == nil {
 			continue
 		}
-		route.Sight = core.SightFilteredForTest
+		route.Sight = routing.SightFiltered
 		if api.ServerHeldByTheHiddenTargetCheckForTest(rig.Served, route) {
 			ids := *route.IDs
 			ids.Kind = ""

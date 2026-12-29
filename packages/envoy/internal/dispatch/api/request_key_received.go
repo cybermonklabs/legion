@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"fmt"
 
 	"net/http"
@@ -37,5 +38,5 @@ func (s *server) getRequestKeyReceived(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, r, apicode.KeyNotReceiving, "this Dispatch process is reading no body of yours under that key")
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, requestKeyReceived{Received: read, Length: length})
+	routing.WriteJSON(w, http.StatusOK, requestKeyReceived{Received: read, Length: length})
 }

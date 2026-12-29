@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -38,5 +39,5 @@ func (s *server) getMergeBotGroups(w http.ResponseWriter, r *http.Request) {
 	for k, group := range groups {
 		answer.Groups[k] = mergeBotGroupV2Of(group, viewer)
 	}
-	core.WriteJSON(w, http.StatusOK, answer)
+	routing.WriteJSON(w, http.StatusOK, answer)
 }

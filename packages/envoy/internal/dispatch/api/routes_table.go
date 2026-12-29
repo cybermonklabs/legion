@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 func hasIDWildcard(pattern string) bool {
@@ -86,38 +87,38 @@ func readClassRefusals(routes []core.ApiRoute) []string {
 			}
 		}
 		if route.Method != http.MethodGet {
-			if entry != (core.ReadEntry{}) {
+			if entry != (routing.Read{}) {
 				refused = append(refused, name+": a route that is not a GET states a read class, and a write is no read")
 			}
 			continue
 		}
 		switch {
-		case entry.Writes == core.ReadWritesUnset:
+		case entry.Writes == routing.ReadWritesUnset:
 			refused = append(refused, name+": a GET route stating no read class")
-		case entry.Writes != core.ReadWritesNothingForAPI && entry.Writes != core.ReadWritesStateForAPI:
+		case entry.Writes != routing.ReadWritesNothing && entry.Writes != routing.ReadWritesState:
 			refused = append(refused, name+": its read class is "+strconv.Itoa(int(entry.Writes))+", which is neither readWritesNothing nor readWritesState")
-		case entry.Writes == core.ReadWritesStateForAPI && strings.TrimSpace(entry.WriteNote) == "":
+		case entry.Writes == routing.ReadWritesState && strings.TrimSpace(entry.WriteNote) == "":
 			refused = append(refused, name+": a GET that writes (readWritesState) stating no WriteNote naming what it writes")
 		}
 		switch entry.AsOf {
-		case core.AsOfAnswersForAPI, core.AsOfNoHistoryForAPI:
-		case core.AsOfCallerForAPI:
+		case routing.AsOfAnswers, routing.AsOfNoHistory:
+		case routing.AsOfCaller:
 			if !asOfCallerRows(name) {
 				refused = append(refused, name+": its read class's AsOf is asOfCaller, which only "+asOfCallerRow+" and "+asOfCallerV2Row+" may hold: the route would answer a read-only token's cut with the present")
 			}
-		case core.AsOfMemberReadsForAPI:
+		case routing.AsOfMemberReads:
 			if !asOfMemberReadsRows(name) {
 				refused = append(refused, name+": its read class's AsOf is asOfMemberReads, which only "+asOfMemberReadsRow+" and "+asOfMemberReadsV2Row+" may hold: the route must leave each single read to answer a read-only token's cut")
 			}
-		case asOfUnset:
+		case routing.AsOfUnset:
 			refused = append(refused, name+": a GET route whose read class leaves AsOf unset")
 		default:
 			refused = append(refused, name+": its read class's AsOf is "+strconv.Itoa(int(entry.AsOf))+", which is neither asOfAnswers, asOfNoHistory, asOfCaller nor asOfMemberReads")
 		}
 		switch {
-		case entry.AsOf == core.AsOfAnswersForAPI && strings.TrimSpace(entry.AtACut) == "":
+		case entry.AsOf == routing.AsOfAnswers && strings.TrimSpace(entry.AtACut) == "":
 			refused = append(refused, name+": a route of kind asOfAnswers whose read class has no AtACut saying what it answers at a cut")
-		case entry.AsOf != core.AsOfAnswersForAPI && entry.AtACut != "":
+		case entry.AsOf != routing.AsOfAnswers && entry.AtACut != "":
 			refused = append(refused, name+": its read class has an AtACut, and the route is not of kind asOfAnswers")
 		}
 	}
@@ -163,6 +164,26 @@ func referenceBlockIndexOwedDescription() string {
 }
 
 func (s *server) routes() []core.ApiRoute {
+	operations := composedOperations(s.Deps.Routes)
+	served := make(map[string]int, len(operations))
+	for index, operation := range operations {
+		served[operation.Method+" "+operation.Pattern] = index
+	}
+	table := slices.DeleteFunc(s.tableRoutes(), func(row core.ApiRoute) bool {
+		index, moved := served[row.Method+" "+row.Pattern]
+		if moved {
+			operations[index].Replaces = row.Ref
+		}
+		return moved
+	})
+	routes := append(table, operations...)
+	if faults := stampRoutes(routes, s.Registries()); len(faults) > 0 {
+		panic(strings.Join(faults, "; "))
+	}
+	return routes
+}
+
+func (s *server) tableRoutes() []core.ApiRoute {
 	declared := s.Registries().SortedDeclarations()
 	rows := s.registeredRows()
 	size := 2 * len(rows)
@@ -188,36 +209,43 @@ func (s *server) routes() []core.ApiRoute {
 			}
 		}
 	}
-	computations := map[string]bool{}
 	for _, row := range rows {
-		if row.Row.Kind == core.KindComputationForAPI {
-			computations[row.Row.Method+" "+row.Row.Pattern] = true
-		}
 		for _, route := range mountRow(row.Row) {
 			route.Ref = row.Ref
 			routes = append(routes, route)
 		}
 	}
+	return routes
+}
+
+func stampRoutes(routes []core.ApiRoute, registries core.RouteRegistries) []string {
+	computations := map[string]bool{}
+	for _, route := range routes {
+		if route.Columns && route.Version == core.ApiV2 && route.Kind == routing.KindComputation {
+			computations[route.Method+" "+strings.TrimPrefix(route.Pattern, core.VersionPrefix(core.ApiV2))] = true
+		}
+	}
 	for index, route := range routes {
-		routes[index].StoresNothing = route.Kind == core.KindComputationForAPI ||
+		routes[index].StoresNothing = route.Kind == routing.KindComputation ||
 			(!route.Columns && computations[route.Successor.Method+" "+route.Successor.Pattern])
-		if route.Sight == core.SightProjectSettingsForAPI {
+		if route.Sight == routing.SightProjectSettings {
 			routes[index].Description += " A limited member, including one using a personal agent token, gets 403 RESTRICTED_MEMBER and changes nothing."
 		}
 		if !route.Decoded() {
-			routes[index].Description += core.AsOfDescription(route.Read, route.AbsentFields)
+			routes[index].Description += routing.AsOfDescription(route.Read, route.AbsentFields)
 		}
-		if callerRuleAlternative(route.Caller) == core.ControllerRuleForAPI {
+		if callerRuleAlternative(route.Caller) == routing.ControllerRule {
 			routes[index].Description += core.ControllerRuleText
 		}
 	}
+	declared := registries.SortedDeclarations()
 	if faults := core.ApplyApprovePolicy(routes, core.ApproveList(declared)); len(faults) > 0 {
-		panic("api: the route table's approve list is an invalid mapping: " + strings.Join(faults, "; "))
+		return []string{"api: the route table's approve list is an invalid mapping: " + strings.Join(faults, "; ")}
 	}
 	if faults := core.ApplyDelegationPolicy(routes, declared); len(faults) > 0 {
-		panic("api: the route table's delegation list is an invalid mapping: " + strings.Join(faults, "; "))
+		return []string{"api: the route table's delegation list is an invalid mapping: " + strings.Join(faults, "; ")}
 	}
-	return routes
+	return nil
 }
 
 func (s *server) registeredRows() []core.RegisteredRow {
@@ -274,5 +302,5 @@ func routeIndexBody(entries []core.RouteIndexEntry) routeIndex {
 }
 
 func (s *server) getRouteIndex(w http.ResponseWriter, _ *http.Request) {
-	core.WriteJSON(w, http.StatusOK, routeIndexBody(s.RouteIndex))
+	routing.WriteJSON(w, http.StatusOK, routeIndexBody(s.RouteIndex))
 }

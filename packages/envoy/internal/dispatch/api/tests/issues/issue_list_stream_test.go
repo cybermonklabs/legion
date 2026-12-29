@@ -3,6 +3,7 @@
 package issues_test
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"bufio"
 	"bytes"
 	"cmp"
@@ -3368,7 +3369,7 @@ func finishMainsAnswer(t *testing.T, served *api.ServerForTest, issues []display
 		})
 	}
 	api.ServerShapeComponentsReasonsForTest(served, request, issues)
-	core.WriteJSON(answer, http.StatusOK, issues)
+	routing.WriteJSON(answer, http.StatusOK, issues)
 	return answer
 }
 

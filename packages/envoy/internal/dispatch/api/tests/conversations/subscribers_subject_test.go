@@ -3,6 +3,7 @@
 package conversations_test
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -45,9 +46,9 @@ func TestASubscriberListFromAListenerThatIgnoresIdsIsRefused(t *testing.T) {
 			default:
 				t.Errorf("listener received subject %q, want %q or %q", subject, wantSubject, wantProject)
 			}
-			core.WriteJSON(w, http.StatusOK, rows)
+			routing.WriteJSON(w, http.StatusOK, rows)
 		case "GET /v1/sessions":
-			core.WriteJSON(w, http.StatusOK, []listenerwire.SessionInfo{
+			routing.WriteJSON(w, http.StatusOK, []listenerwire.SessionInfo{
 				{SessionID: "live", Title: "planner", LastSeen: 1800000000000},
 				{SessionID: "elsewhere", Title: "another issue's follower", LastSeen: 1800000000001},
 			})

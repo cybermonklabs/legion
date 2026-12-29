@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"crypto/sha256"
 	"encoding/hex"
 
@@ -33,7 +34,7 @@ func (s *server) getReferenceTargets(w http.ResponseWriter, r *http.Request) {
 	if core.AnswerNotModified(w, r, etag) {
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, displaymodel.ReferenceTargets{Targets: targets})
+	routing.WriteJSON(w, http.StatusOK, displaymodel.ReferenceTargets{Targets: targets})
 }
 
 func referenceTargetsETag(targets []displaymodel.ReferenceTarget) string {

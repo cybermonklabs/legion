@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -24,7 +25,7 @@ func (s *server) writeIssuePlan(w http.ResponseWriter, r *http.Request, key stri
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, answer)
+	routing.WriteJSON(w, http.StatusOK, answer)
 }
 
 func issuePlanPage(r *http.Request, source *issuetree.StoreSource, key string, query treeQuery) (displaymodel.IssueTreeRead, error) {
