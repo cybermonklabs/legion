@@ -756,7 +756,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - The secrets broker keeps for good what each session's access tokens were issued for: the session, the person, the service, the person a machine's token is held for, the project scope and the projects.
   While a token has a row, that row says it, ended or not; `oauth_token_facts` says it once the row is deleted.
-  So a reader reads both token tables and `oauth_token_facts`, in one statement.
+  So a reader reads both token tables and `oauth_token_facts` in one statement.
+  The transaction that deletes a row keeps its facts, so every snapshot of the database holds the row or the facts.
+  Two statements take two snapshots, and one that reads the facts first misses a token deleted between them.
   Triggers of the database keep the facts, not the broker's code, because a cascade and a broker of the release before delete rows too.
   They run with the rights of their owner, the broker's own login since it runs the migrations, so a role that may only delete tokens keeps their facts as well.
 
@@ -770,7 +772,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - The triggers on a deletion run as its transaction commits, and each first takes the one advisory lock they share.
   It is the last lock a deleting transaction waits for, so two that delete tokens of the same sessions in opposite order cannot deadlock.
   A migration that deletes tokens runs `set constraints all immediate` after it: PostgreSQL refuses to alter a table with a trigger pending, and the broker applies its pending migrations in one transaction.
-  No statement of the broker changes a token's stored request, which holds these facts; one that did would keep the facts it replaces at once, not at the commit.
+  The broker writes a token's stored request again when a program names its mail paths, and that request holds these facts.
+  Such a write runs no trigger and waits for no lock while it leaves the facts and the time of the request as they were.
+  One that changes any of them keeps the ones that it replaces at once, not at the commit.
 
 - `sessions_before_token_facts` holds the sessions the broker knew when it began to keep facts, since a token of theirs can be gone without one.
   Its sources are the tables that had a column for a session's name when the migration ran, and the three token tables, whose stored request holds one.
@@ -781,6 +785,12 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Every trade binds the session it names before it commits, so a session that had a token in the last 90 days is among them, whichever kind of token or grant it got.
   It keeps every principal that a source named for the session: a binding goes 90 days after the session's last token, and it keeps only the last of two paired accounts that held the name.
   `envoy-broker old-sessions` counts them.
+
+- `POST /v1/oauth/token-facts` answers up to 4,096 session names with these facts, to Dispatch's server alone, by a right that opens no other route.
+  Dispatch shows a session's output only once it knows every use of the session, so it relies on this read beginning after its request arrived: the broker keeps no answer and lets no request share another's read.
+  An answer tells apart what the broker cannot vouch for: a session from before the records, whose uses can lack one, and a name that it does not know, which is no proof that nobody used it.
+  A restored database is a third case that the broker cannot see: it answers from the backup, and the uses since then are gone.
+  The answer names persons and projects, so no log line and no audit row of the broker holds any of it.
 
 ## Decisions
 

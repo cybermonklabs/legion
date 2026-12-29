@@ -6,6 +6,8 @@ import (
 	"time"
 )
 
+const TokenFactsQuery = tokenFactsQuery
+
 func SetSweepBatch(t *testing.T, n int) {
 	old := sweepBatch
 	sweepBatch = n

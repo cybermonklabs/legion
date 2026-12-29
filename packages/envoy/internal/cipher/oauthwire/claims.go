@@ -13,9 +13,11 @@ import (
 // grant's extra column hold. Only Claims.WriteExtra writes them and only ReadClaims reads them.
 // The SQL that reads a stored claim by its path (oauthstore.KeyHoldsReadToken, the store's
 // endSignInTokensSQL, the triggers of migration 0048 that keep a token's account and
-// creation time unchanged, and keep_oauth_token_facts of migration 0075) spells the same keys, so
+// creation time unchanged, keep_oauth_token_facts of migration 0075, the condition of its update
+// triggers in 0076 and the read of token facts, oauthstore.Store.TokenFacts) spells the same keys, so
 // none of them changes. keep_oauth_token_facts keeps what a deleted token was issued for, so a new
-// claim that says who used a token, or for which person, service or projects, needs a new version of it.
+// claim that says who used a token, or for which person, service or projects, needs a new version of
+// it, of that condition and of that read.
 const (
 	// ClaimSession is the session the token's writes are recorded as.
 	ClaimSession = "session"

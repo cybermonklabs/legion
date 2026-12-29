@@ -141,7 +141,7 @@ type Deps struct {
 	// edge-listener classes, and the approval and sign-in routes per source address.
 	// It is spent before verification or page reads. Nil means DefaultAccountLimit.
 	AccountLimit *ratelimit.Limit
-	// IntrospectionLimit bounds routes declaring readsTokensBack per source address.
+	// IntrospectionLimit bounds routes declaring readsTokensBack or readsTokenFacts per source address.
 	// It is spent once before caller verification. Nil means DefaultIntrospectionLimit.
 	IntrospectionLimit *ratelimit.Limit
 	// TrustedProxyHeader names a request header (e.g. "X-Forwarded-For") the rate limiters'
@@ -444,8 +444,8 @@ const (
 // the NATS writer hold's and a session path's routes. A route a ServiceAccount token authenticates —
 // one a listed caller's token does (accountAuth), one a service's own login token does (serviceAuth)
 // and one an edge listener's token does (edgeListenerAuth) — first spends its source address's
-// bucket. A route declaring readsTokensBack spends DefaultIntrospectionLimit, and the other
-// classes spend DefaultAccountLimit. Either bucket's refusal is 429 RATE_LIMITED with Retry-After.
+// bucket. A route declaring readsTokensBack or readsTokenFacts spends DefaultIntrospectionLimit, and
+// the others spend DefaultAccountLimit. Either bucket's refusal is 429 RATE_LIMITED with Retry-After.
 // Forged tokens past the bucket cost no verification and no fetch of the issuer's keys.
 // A listed caller must then hold the power its row declares, a service's token must name an
 // account BROKER_SERVICE_LOGINS lists and BROKER_POD_OPERATORS does not map (serviceCaller), and

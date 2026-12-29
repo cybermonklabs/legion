@@ -48,6 +48,7 @@ func TestARouteStalledPastItsBoundFailsBeforeItsCallerGivesUp(t *testing.T) {
 		{"a session's reread whose store does not answer", func(t *testing.T) []stalledCall { return []stalledCall{stalledReread(t)} }},
 		{"a read of the pending list whose store does not answer", func(t *testing.T) []stalledCall { return []stalledCall{stalledPendingList(t)} }},
 		{"a grant's revoke whose store does not answer", func(t *testing.T) []stalledCall { return []stalledCall{stalledGrantRevoke(t)} }},
+		{"a read of token facts whose store does not answer", func(t *testing.T) []stalledCall { return []stalledCall{stalledTokenFacts(t)} }},
 		{"a device authorization and a token request whose store does not answer", func(t *testing.T) []stalledCall {
 			return []stalledCall{stalledDeviceAuthorization(t), stalledTokenRequest(t)}
 		}},
@@ -438,6 +439,24 @@ func stalledGrantRevoke(t *testing.T) stalledCall {
 		line: "broker: revoke grant failed", status: http.StatusInternalServerError,
 		send: func(ctx context.Context) (int, error) {
 			return sendOn(ctx, client, http.MethodPost, target, ts.dispatchHeader(true), string(body))
+		},
+		reached: probe.reached,
+		stalled: probe.stalled,
+		reset:   probe.reset,
+	}
+}
+
+func stalledTokenFacts(t *testing.T) stalledCall {
+	clk := newArmedClock(time.Now())
+	ts := newTestServerOf(t, "", clk, nil, func(*api.Deps) {})
+	probe := newLockProbe(t, ts, "oauth_token_facts")
+	tr := newStartedTransport(nil)
+	client := &http.Client{Timeout: relayedCallerTimeout, Transport: tr}
+	return stalledCall{
+		what: "POST " + tokenFactsPath, ts: ts, clk: clk, bound: wire.RelayedDeadline, callerTimeout: relayedCallerTimeout, transport: tr,
+		line: "broker: read token facts failed", status: http.StatusServiceUnavailable,
+		send: func(ctx context.Context) (int, error) {
+			return sendOn(ctx, client, http.MethodPost, ts.URL+tokenFactsPath, ts.dispatchHeader(true), `{"sessions":["a-session"]}`)
 		},
 		reached: probe.reached,
 		stalled: probe.stalled,

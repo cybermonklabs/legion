@@ -52,11 +52,13 @@ var DefaultTokenLimit = ratelimit.Limit{Every: 500 * time.Millisecond, Burst: 60
 // The trusted proxy header selects the source address for this bucket and introspection's.
 var DefaultAccountLimit = ratelimit.Limit{Every: 20 * time.Millisecond, Burst: 200}
 
-// DefaultIntrospectionLimit bounds routes declaring readsTokensBack, independently of
-// DefaultAccountLimit: 2,800 requests a second, burst 22,400, per source address and process.
+// DefaultIntrospectionLimit bounds routes declaring readsTokensBack or readsTokenFacts,
+// independently of DefaultAccountLimit: 2,800 requests a second, burst 22,400, per source address and process.
 // A request spends once before caller verification, even with a forged token.
 // The burst is eight seconds of refill. The rate covers twice the projected per-process
 // demand when 21,700 live tokens are checked once every eight seconds across two processes.
+// Dispatch reads token facts one call after another while a session's output waits on them, which
+// can pass DefaultAccountLimit's fifty a second and would then spend its approval traffic's bucket.
 var DefaultIntrospectionLimit = ratelimit.PerSecond(2800, 22400)
 
 const DefaultRereadBurst = 30
@@ -261,12 +263,12 @@ func (s *server) accountAddressAllows(r *http.Request) bool {
 }
 
 // refuseAccountAddress spends the pre-verification bucket selected by the route's declared
-// power. Token-reading routes share introspection's bucket, not the approval bucket.
+// power. Routes reading tokens or their facts share introspection's bucket, not the approval bucket.
 // Every bearer class answers the same JSON refusal. Browser routes use accountAddressAllows
 // and write their own HTML refusal, while public sign-in status writes address-only JSON.
 func (s *server) refuseAccountAddress(w http.ResponseWriter, r *http.Request, needs power) bool {
 	limiter := s.accountLimiter
-	if needs == readsTokensBack {
+	if needs == readsTokensBack || needs == readsTokenFacts {
 		limiter = s.introspectionLimiter
 	}
 	if limiter.AllowAt(s.address(r), time.Now()) {

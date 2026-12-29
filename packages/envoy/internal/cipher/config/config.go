@@ -177,7 +177,9 @@ type Config struct {
 	// as they are in BROKER_VM_SERVICES, since a token from one proves nothing about which machine is
 	// asking. The caller's name decides what the account may do, and the broker knows five: dispatch
 	// reaches every one of those routes but the grant log, the ten Dispatch's server relays a
-	// person's decisions and reads through as well as introspection and every App operation;
+	// person's decisions and reads through as well as introspection, every App operation and POST
+	// /v1/oauth/token-facts, which it alone reaches and which answers the persons, services and
+	// projects that a named session's tokens were issued for;
 	// listener reaches introspection alone, since the Envoy listener reads a token back and relays
 	// no decision; access-review reaches GET /v1/grant-log alone, which answers every audit row of a
 	// closed period, so whoever runs the quarterly review reads the whole trail and can decide
