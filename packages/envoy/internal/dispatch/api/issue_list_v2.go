@@ -932,7 +932,7 @@ var issueKeyedSummaryJoins = `left join (
 		), unmet_links as materialized (
 			select u.link
 			from unnest(issue_unmet_blockers((
-				select jsonb_object_agg(pl.issue_key || ' ' || pl.target_key, ` + store.IssueBlockerFact("pt", "pt", "pl.issue_key") + `)
+				select jsonb_object_agg(pl.target_key, ` + store.IssueBlockerFact("pt", "pt", "pl.issue_key") + `)
 				from page_links pl
 				join page_targets pt on pt.key = pl.target_key
 			))) as u(link)
@@ -943,7 +943,7 @@ var issueKeyedSummaryJoins = `left join (
 		         || case when bool_or(not pt.seen and u.link is not null) then array[null::text] else '{}' end as unmet
 		from page_links pl
 		join page_targets pt on pt.key = pl.target_key
-		left join unmet_links u on u.link = pl.issue_key || ' ' || pl.target_key
+		left join unmet_links u on u.link = pl.target_key
 		group by pl.issue_key
 	) blockers on blockers.issue_key = i.key
 	left join lateral (
