@@ -82,6 +82,7 @@ export function heldMessageRows(
 ): Set<string> {
   const wanted = new Set(marks.map((mark) => mark.message_id));
   const held = new Set<string>();
+  const tagged = new Set<string>();
   const untaggedRows = new Map<string, number>();
   const takes: { readonly messageId: string; readonly key: string }[] = [];
   for (const entry of entries) {
@@ -90,25 +91,28 @@ export function heldMessageRows(
       const data = custom(entry, MESSAGE_TAKEN_ENTRY);
       if (data === undefined) continue;
       const taken = takenRow.safeParse(data);
-      if (taken.success && wanted.has(taken.data.message_id)) {
+      if (taken.success) {
         takes.push({ messageId: taken.data.message_id, key: taken.data.message_key });
       }
       continue;
     }
     const tag = rowTag(entry);
     if (tag !== undefined) {
+      tagged.add(tag);
       if (wanted.has(tag)) held.add(tag);
     } else if (entry.type === "message" && "message" in entry) {
       const key = messageKey(entry.message);
       untaggedRows.set(key, (untaggedRows.get(key) ?? 0) + 1);
     }
   }
+  const credited = new Set<string>();
   for (const take of takes) {
-    if (held.has(take.messageId)) continue;
+    if (tagged.has(take.messageId) || credited.has(take.messageId)) continue;
     const rows = untaggedRows.get(take.key) ?? 0;
     if (rows === 0) continue;
     untaggedRows.set(take.key, rows - 1);
-    held.add(take.messageId);
+    credited.add(take.messageId);
+    if (wanted.has(take.messageId)) held.add(take.messageId);
   }
   return held;
 }
@@ -175,10 +179,13 @@ export class WriteReceipts {
     try {
       await this.#flush(session, record);
     } catch (error) {
-      this.#host.warn("envoy: Send write receipts could not be checked; they are checked again", {
-        error: messageFor(error),
-        sessionID: session,
-      });
+      this.#host.warn(
+        "envoy: Send write receipts could not be checked; they are checked again at the session's next message",
+        {
+          error: messageFor(error),
+          sessionID: session,
+        }
+      );
     }
   }
 

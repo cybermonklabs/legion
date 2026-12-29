@@ -1,14 +1,18 @@
 kind: Added
 body: |-
   A session that has a session file now asks Dispatch for a write receipt when it accepts a
-  person's Send that is not a command. Once Dispatch answers `pending`, the session sends
+  person's message Send that is not a command. Once Dispatch answers `pending`, the session sends
   `written` only after its entries hold the Send's row and the host's store confirms the write
   (`ensureOnDisk()`, then `flush()`). A session without a file, a write the store refuses, and a
-  row the store takes back send no receipt. A Send that starts with `/` and that the host takes as
-  a prompt or a skill sends the receipt although Dispatch did not ask for it. A final refusal is
-  not sent again; any other failure is sent again after 5 s, with the wait doubled each time up
-  to 10 minutes. A restart on the same file sends the receipt for a row it finds there. Against a
+  row the store takes back send no receipt. A message Send that starts with `/` and that the host
+  takes as a prompt or a skill sends the receipt although Dispatch did not ask for it, once the
+  host answers, also on an idle session whose run ended first; a process that ends before the
+  host answers sends none for it. A direct comment gets no receipt. A row found by a take
+  record's key credits one take only, also across later checks. A final refusal is not sent
+  again; any other failure is sent again after 5 s, with the wait doubled each time up to 10
+  minutes. A restart on the same file sends the receipt for a row it finds there. Against a
   Dispatch that answers no `write_receipt`, the session sends no receipt that was asked for.
+  Dispatch serves the receipt as an API field; no page shows it yet.
 time: 2026-12-29T01:56:17Z
 custom:
   Issue: INFRA-10057

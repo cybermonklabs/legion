@@ -2704,11 +2704,14 @@ function installPersonTurns(
             if (submitted) {
               typedPictures.inputPassed(turn.messageId);
               unwritten.turnSubmitted(turn.messageId);
+              const manager = vars.activeSessionContext?.sessionManager;
               if (
+                delivery.resource === "message" &&
                 commandKind(turn.body) === "slash" &&
-                vars.activeSessionContext?.sessionManager.getSessionFile() !== undefined
+                manager?.getSessionFile() !== undefined
               ) {
                 writeReceipts.unasked(replySessionID, turn.messageId, delivery.attempt);
+                void writeReceipts.flush(replySessionID, manager);
               }
               logger.info("envoy: typed input submitted", {
                 messageID: turn.messageId,

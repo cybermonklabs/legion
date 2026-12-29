@@ -286,10 +286,13 @@ reads the `message.created` event and names that attempt first can prevent the p
 A session that has a session file asks Dispatch for a write receipt when it accepts a Send that is not a command (`/`, or `!` on a host with `sendUserInput`).
 When Dispatch answers `write_receipt: pending`, Pi records the promise in the session file.
 Pi sends `{state: written}` only when both of these hold:
-the session's entries hold the Send's row, found by its tag or by the take record's key;
+the session's entries hold the Send's row, found by its tag or by the take record's key, where each take record uses up one row of its key;
 the host's store confirms the write, which means `ensureOnDisk()` and then `flush()` both resolve.
 Pi checks for the row at the end of each message, at the end of each run, at each retry, and when a process starts again on the same file.
-A Send that starts with `/` and that the host takes as a prompt or a skill also gets this receipt, although Dispatch did not ask for one.
+A message Send that starts with `/` and that the host takes as a prompt or a skill also gets this receipt, although Dispatch did not ask for one.
+Pi notes it when the host answers, which on an idle session is after the run ends, and checks for the row at once.
+If the process ends before the host answers, nothing notes that Send, so it gets no receipt and its attempt keeps no receipt value.
+A direct comment gets no write receipt.
 Pi does not send the receipt again after a final refusal:
 `WRITE_RECEIPT_UNACCEPTED`, `ACCEPT_FORBIDDEN`, `DELIVERY_NOT_FOUND` or `MESSAGE_NOT_FOUND`,
 or `STATE_INVALID` for a receipt that Dispatch did not ask for.

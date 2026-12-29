@@ -276,6 +276,37 @@ describe("a Send's write receipt", () => {
     expect(held.size).toBe(1);
   });
 
+  test("a row one take used up credits no later take of its key, on a later check either", async () => {
+    const { receipts, record, sent } = rig({
+      entries: [take("msg-a", 9), take("msg-b", 9), textRow(9)],
+    });
+    receipts.promised(SESSION, "msg-a", 1);
+    receipts.promised(SESSION, "msg-b", 1);
+    await receipts.flush(SESSION, record);
+    await receipts.flush(SESSION, record);
+    expect(sent.map((mark) => mark.message_id)).toEqual(["msg-a"]);
+  });
+
+  test("a take whose own row is tagged, or a take repeated, uses up no other take's row", () => {
+    const marks = ["msg-a", "msg-b"].map(
+      (message) =>
+        ({ session_id: SESSION, message_id: message, attempt: 1, state: "promised" }) as const
+    );
+    const ownRowTagged = {
+      type: "message",
+      message: { role: "user", content: "hello", timestamp: 9, tag: "msg-a" },
+    };
+    expect(
+      heldMessageRows([take("msg-a", 9), take("msg-b", 9), ownRowTagged, textRow(9)], marks)
+    ).toEqual(new Set(["msg-a", "msg-b"]));
+    expect(
+      heldMessageRows(
+        [take("msg-a", 9), take("msg-a", 9), take("msg-b", 9), textRow(9), textRow(9)],
+        marks
+      )
+    ).toEqual(new Set(["msg-a", "msg-b"]));
+  });
+
   test("a row tagged for another message does not credit a take of the same key", () => {
     const mark = {
       session_id: SESSION,

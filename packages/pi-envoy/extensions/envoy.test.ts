@@ -27832,6 +27832,17 @@ describe("a Send's write receipt", () => {
             }
           : { code: "ACCEPT_ALREADY_ACCEPTED", status: 409 },
       dispatch: (url, init) => {
+        if (url.pathname === `/api/v2/comments/${DIRECT_MESSAGE_ID}/deliveries/1/state`) {
+          return Response.json({
+            ...storedAttempt(1, "steer"),
+            message_id: undefined,
+            comment_id: DIRECT_MESSAGE_ID,
+            target: "session:ses_delivery",
+            accepted_as: "user_turn",
+            accepted_at: "2026-09-30T00:00:02Z",
+            body: options.body ?? DIRECT_MESSAGE_BODY,
+          });
+        }
         if (url.pathname !== RECEIPT_PATH || init?.method !== "PUT") return undefined;
         receipts.push({
           body: JSON.parse(init.body?.toString() ?? "null"),
@@ -28024,6 +28035,50 @@ describe("a Send's write receipt", () => {
       expect(receipts).toHaveLength(sent);
     });
   }
+
+  test("a slash-shaped Send the host answers only after its run ended still sends its receipt", async () => {
+    const body = "/work/src/foo.ts is broken, please fix it";
+    const saved: unknown[] = [];
+    const answered = Promise.withResolvers<UserInputResult>();
+    const { agent, context, delivered, fixture, receipts } = await bootReceipts(
+      "write-receipt-slash-idle",
+      { body, saved, sendUserInput: () => answered.promise }
+    );
+    agent.push(directDispatchEnvelope("steer", "write-receipt-slash-idle", { body }));
+    await settled("the Send to be handed to the host", delivered(1));
+    const row = { ...taggedRow, content: [{ text: body, type: "text" }] };
+    await fixture.handlers.get("message_start")?.({ message: row }, context);
+    saved.push({ type: "message", id: "row-1", message: row });
+    await fixture.handlers.get("message_end")?.({ message: row }, context);
+    await runEnds(fixture, context);
+    expect(receipts).toEqual([]);
+
+    answered.resolve({ handled: "prompt" });
+    await until("the written receipt", () => receipts.length === 1);
+  });
+
+  test("a slash-shaped direct comment sends no message receipt", async () => {
+    const body = "/work/src/foo.ts is broken, please fix it";
+    const saved: unknown[] = [];
+    const { agent, context, delivered, fixture, receipts } = await bootReceipts(
+      "write-receipt-slash-comment",
+      { body, saved, sendUserInput: async (): Promise<UserInputResult> => ({ handled: "prompt" }) }
+    );
+    agent.push(
+      commentEnvelope("steer", "write-receipt-slash-comment", { body }),
+      "",
+      DIRECT_SEND_RELAY_HEADERS
+    );
+    await settled("the comment to be handed to the host", delivered(1));
+    await settle();
+    const row = { ...taggedRow, content: [{ text: body, type: "text" }] };
+    await fixture.handlers.get("message_start")?.({ message: row }, context);
+    saved.push({ type: "message", id: "row-1", message: row });
+    await fixture.handlers.get("message_end")?.({ message: row }, context);
+    await runEnds(fixture, context);
+    expect(receipts).toEqual([]);
+    expect(marks(fixture.entries)).toEqual([]);
+  });
 
   for (const [label, file, sent] of [
     [
