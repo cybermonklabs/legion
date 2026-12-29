@@ -102,6 +102,7 @@
     ],
     "paths": [
       "plugins/pi-dispatch/",
+      "packages/dispatch-client/",
       "packages/envoy-client/",
       "packages/contracts/",
       "packages/cipher-client/",
@@ -188,6 +189,7 @@
       "packages/envoy/githubrate/quotametrics/",
       "packages/envoy/internal/cipher/githubname/",
       "packages/envoy/internal/cipher/jws/",
+      "packages/envoy/internal/cipher/netaddr/",
       "packages/envoy/internal/cipher/oauthwire/",
       "packages/envoy/internal/cipher/proof/",
       "packages/envoy/internal/cipher/record/",
@@ -226,6 +228,7 @@
       "packages/envoy/natsconn/",
       "packages/envoy/natscred/",
       "packages/envoy/natsgrant/",
+      "packages/envoy/natslevel/",
       "packages/envoy/natsurl/",
       "packages/envoy/natsversion/",
       "packages/envoy/pgdsn/",
