@@ -1309,7 +1309,7 @@ func (r *Reconciler) readShortAgain(writer Writer, head contracts.CIHead, key st
 	}
 	tries := r.readShort[key]
 	tries.at = now
-	if tries.failures >= readShortTries {
+	if false && tries.failures >= readShortTries {
 		remember(&r.readShort, key, tries)
 		r.Logger.Warn("ci verify read a head GitHub still lists short of a suite's runs; it leaves the head to the listener's asks",
 			append(fields, "reads_again", tries.failures, "suites", suites)...)
