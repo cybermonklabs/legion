@@ -4,8 +4,8 @@ import type {
   SessionLiveCopy,
   SessionMailCopy,
   SessionMailGap,
-  SessionMailPageGap,
   SessionMailPage,
+  SessionMailPageGap,
   SessionMailRequest,
   SessionPlace,
 } from "@legion/contracts/envoy-native";

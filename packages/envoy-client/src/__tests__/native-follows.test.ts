@@ -1100,6 +1100,25 @@ test("rule 13: what the host names after its list is no longer asked for still g
   expect(state.news.flatMap(({ news }) => news.answered)).toEqual(["t"]);
 });
 
+test.each([
+  { what: "its list", words: [follow("t", "T")] },
+  { what: "that it does not know", words: "not-known" as const },
+])(
+  "FO5: what the host names once its mark is over ends the mark that it sets with that: $what",
+  ({ words }) => {
+    const savedList = { at: { logId: "l1", listSeq: 10n }, topics: ["T"] };
+    let state = forgotten(newFollows({ changes: [], isNew: false, savedList }));
+    state = saved(answer(state, stored(list(11, ["T"]))));
+    const { state: page, followsSlept } = firstPage(state, true);
+    expect(followsSlept).toBe(true);
+    state = gapSaved(page);
+    expect(state.news).toEqual([]);
+    state = wholeList(state, words);
+    expect(state.news.map(({ news }) => news.listAskIsOver)).toEqual([true]);
+    expect(saved(state).listWasAsked).toBe(false);
+  }
+);
+
 test("rule 13: a topic that the host has ended since is not told as added again", () => {
   const savedList = { at: { logId: "l1", listSeq: 9_000_000n }, topics: ["T", "U"] };
   let state = answer(
@@ -1269,7 +1288,7 @@ test("rule 10: an unfollow alone cannot explain a topic newly present in another
   expect(state.news[0]?.news.takenOn).toEqual([{ topic: "X", reason: "changed_elsewhere" }]);
 });
 
-test("rule 10: only a matching pending wish explains a removed topic", () => {
+test("rule 10: a topic that is gone is not told while a wish of the host on it is open, whichever it is", () => {
   const savedList = { at: { logId: "l1", listSeq: 10n }, topics: ["X"] };
   const unanswered = answer(
     newFollows({
@@ -1279,7 +1298,7 @@ test("rule 10: only a matching pending wish explains a removed topic", () => {
     }),
     changed(list(11))
   );
-  expect(unanswered.news[0]?.news.takenOff).toEqual([{ topic: "X", reason: "changed_elsewhere" }]);
+  expect(unanswered.news[0]?.news.takenOff).toEqual([]);
   const explained = answer(
     newFollows({
       changes: [unfollow("end-x", "X"), follow("follow-x", "X")],
@@ -1578,6 +1597,32 @@ test("FO7: a follow that is too long alone is told and stays away at the next st
   const kept = saved(state);
   expect(nextList(kept, 0)).toBeUndefined();
   expect(nextList(signed([...kept.changes.values()]), 0)).toBeUndefined();
+});
+
+test("FO17: a restored topic that has to wait stays a change, though an earlier follow of it whose answer waits for its save", () => {
+  const savedList = { at: { logId: "l1", listSeq: 10n }, topics: [] };
+  const changes = [follow("t", "T")];
+  let state = newFollows({ changes, isNew: false, savedList, listWasAsked: true });
+  state = answer(saved(answer(state, stored(list(11)))), stored(list(12, ["T"])));
+  expect(state.news.map(({ news }) => news.answered)).toEqual([["t"]]);
+  state = heartbeat(state, state.listAnswers, knownMail({ log_id: "l1", list_seq: null }));
+  state = answer(state, { status: "no_list" });
+  expect(nextList(state, 0)).toMatchObject({ whole: true, add: ["T"] });
+  const later = { topics: ["T"], retry_after_ms: 30_000 };
+  state = answer(state, { status: "stored", list: list(13), added: [], refused: [], later });
+  expect(state.news.at(-1)?.news.changes).toMatchObject([{ topic: "T", kind: "follow" }]);
+  state = saved(state);
+  expect(nextList(state, 29_000)).toBeUndefined();
+  expect(nextList(state, 30_000)?.add).toEqual(["T"]);
+});
+
+test("rule 10: a topic that an open change of the host adds is not told as gone", () => {
+  const savedList = { at: { logId: "l1", listSeq: 10n }, topics: ["T", "U"] };
+  let state = newFollows({ changes: [follow("t", "T")], isNew: false, savedList });
+  state = answer(state, changed(list(3, [], "l2")));
+  expect(state.news.at(-1)?.news.takenOff).toEqual([{ topic: "U", reason: "changed_elsewhere" }]);
+  state = saved(answer(saved(state), stored(list(4, [], "l2"))));
+  expect(nextList(state, 0)?.add).toEqual(["T"]);
 });
 
 test("FO12: a word whose heartbeat answer was lost comes once with a later list", () => {
