@@ -587,10 +587,12 @@ func (in *Intake) deliver(m delivery.HeldMessage) {
 		}
 		return
 	}
-	m.Ack()
 	if attempt.released {
+		m.GiveUp()
 		in.logger().Warn(releasedLine, append([]any{"project", message.Project, "streamSeq", attempt.seq, "delivery", attempt.delivered,
 			"handBacks", attempt.holds}, sequences...)...)
+	} else {
+		m.Ack()
 	}
 	if refusal := attempt.refusal; refusal != nil {
 		in.logger().Warn(refusedLine, append([]any{"project", message.Project, "sqlstate", refusal.Code, "error", refusal.Message},

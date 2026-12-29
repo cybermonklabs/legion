@@ -38,6 +38,7 @@ type checkStatePullRequest struct {
 	isFormer  bool
 	rowRepo   string
 	wholeRead string
+	wholeAsks int64
 }
 
 type checkStateCI struct {
@@ -63,7 +64,13 @@ type prExpiry struct {
 }
 
 type ciWholeReads struct {
-	ask, clear []checkStatePRRow
+	ask   []checkStatePRRow
+	clear []checkStateAnsweredRead
+}
+
+type checkStateAnsweredRead struct {
+	checkStatePRRow
+	asks int64
 }
 
 type checkStatesRead struct {
@@ -233,7 +240,7 @@ func checkStatesListenerCIAt(ctx context.Context, records delivery.CIRecords, he
 		row := checkStatePRRow{repo: pr.rowRepo, number: pr.number}
 		switch {
 		case settled && pr.wholeRead == head.sha:
-			whole.clear = append(whole.clear, row)
+			whole.clear = append(whole.clear, checkStateAnsweredRead{checkStatePRRow: row, asks: pr.wholeAsks})
 		case !settled && needsRead && pr.wholeRead != head.sha:
 			whole.ask = append(whole.ask, row)
 		}
