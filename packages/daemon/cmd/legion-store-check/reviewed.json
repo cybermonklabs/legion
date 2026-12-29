@@ -1,0 +1,2074 @@
+{
+  "migrations": [
+    {
+      "name": "obsolete_holds",
+      "sha256": "a59e023f63405a58b3cf490ce3a249d204df01755c2c64500d278269e32006cd",
+      "effect": [
+        "outbox.resting-root",
+        "outbox.retro-held",
+        "processed_events.sinks-held",
+        "plan_tasks.released",
+        "issues.released",
+        "outbox.start-named",
+        "core_obligation_tables.owed",
+        "core_subjects.minted"
+      ]
+    },
+    {
+      "name": "messages",
+      "sha256": "509d013807c9d79f334b05f1d8934b997b51686ddef3034a8ba77ee82ed65601",
+      "effect": "adds"
+    },
+    {
+      "name": "daemon_task_writes_removed",
+      "sha256": "4fd6b25c23a82cc9ee2a2a02d3a913780fe23b5c2ffa6cb7925fc29f9687c873",
+      "effect": [
+        "outbox.issue_branch",
+        "outbox.task_pull_requests_close",
+        "outbox.task_copy_remove",
+        "outbox.branch-refused",
+        "outbox.task-join-failed",
+        "outbox.base-merged",
+        "outbox.task_branch",
+        "branch_refusals",
+        "close_comments"
+      ]
+    },
+    {
+      "name": "task_preparation_removed",
+      "sha256": "75d308b4e846cdc5470da699204ba712e05769e8f35766170a386646f341e563",
+      "effect": [
+        "outbox.task_branch-verifier"
+      ]
+    },
+    {
+      "name": "worker_event_ids",
+      "sha256": "c182b3657df2f65b19cfbe76d0d346caad7bd0da7ecaeb9b66dce63f92b1e6bc",
+      "effect": "adds"
+    },
+    {
+      "name": "agent_conversations_start_estimated",
+      "sha256": "5f6fb610b96087472d5cf25cc3cf81034ebf8e4b50746a6fc9404cbbe2b48c13",
+      "effect": "adds"
+    },
+    {
+      "name": "worker_message_fences",
+      "sha256": "b1f8ac07d2a690249f9545b6cc4f3518388ea6b352bd2980ff41c13b3f5d4834",
+      "effect": "adds"
+    },
+    {
+      "name": "check_states_serial",
+      "sha256": "0ac63e5b2eda51d1329b533b6e6892880c4a8688d258cce4d6202f5e7422f8fe",
+      "effect": "adds"
+    },
+    {
+      "name": "goal_checks",
+      "sha256": "839b4627d8ba84813c8576a766148e704e6e3f91872fafc6153fe6dcacb35327",
+      "effect": "adds"
+    },
+    {
+      "name": "delivery_answered_failures",
+      "sha256": "f38acd93ee4672576e36e4c1ebb2434b7cc14810dcb82525b7e14a1314ba929f",
+      "effect": "adds"
+    },
+    {
+      "name": "ended_unmerged",
+      "sha256": "28ac2496a92a838f8f5a9b68612287a1ca84a45a91f9f279ab2f5e3877d7e65c",
+      "effect": "adds"
+    },
+    {
+      "name": "verifying_over",
+      "sha256": "548e9db2d1b2ea0bb4b17adbbc3f0f785936aad549f66011c32cc4ba14fe3bbc",
+      "effect": "adds"
+    },
+    {
+      "name": "carried_task_attestations",
+      "sha256": "c744aeb1383704672f18db809922f08597cc4f7e04e6727e075b47fd62b671cd",
+      "effect": "adds"
+    },
+    {
+      "name": "review_heads_sha256",
+      "sha256": "52589c93edec29fee69bbfac8f69d5950588b761cf0f0cce739daf36374e6838",
+      "effect": "adds"
+    },
+    {
+      "name": "idle_release_removed",
+      "sha256": "3d7a917210e2b3c40b2766224828d4310f2f5e971236917a8d8f8c4181d9c8a0",
+      "effect": [
+        "outbox.release-stop",
+        "outbox.workspace-check-idle",
+        "outbox.issue_release-idle",
+        "outbox.start-unmarked",
+        "outbox.close-check-fields",
+        "pod_release_give_ups",
+        "pod_resumes",
+        "pod_wake_backstops.fired",
+        "pod_wake_backstops.armed",
+        "listener_reports",
+        "project_pause_pod_holds",
+        "pod_replacements.pause_hold_id"
+      ]
+    },
+    {
+      "name": "suspension_removed",
+      "sha256": "bf910c0afc0f7bbf73b365c06f62a5e82ebf464f03e275d74b1fdd0b87effa2f",
+      "effect": [
+        "claims.stopped_at",
+        "pod_holds.unowned"
+      ]
+    },
+    {
+      "name": "backstop_wakes_removed",
+      "sha256": "27ff703f23f4e1aec2e88b38901dc992cda5a2500a6325df9ddf68d26facc7c5",
+      "effect": [
+        "outbox.backstop-start"
+      ]
+    },
+    {
+      "name": "claim_suspension_removed",
+      "sha256": "3af31f90030b713e8dad75ea614550fae3349930bb1b3a1e13aff0474caeb77b",
+      "effect": [
+        "outbox.exit-unmarked",
+        "outbox.end_session",
+        "claims.suspended",
+        "claims.suspended-by-a-person",
+        "claims.suspended_by",
+        "claims.step_suspended"
+      ]
+    },
+    {
+      "name": "pause_stops_of_the_controller",
+      "sha256": "bb8e68880286af26f8ee57846e4cb1b29754f3284a8d5f5236d891273dbb2c35",
+      "effect": "adds"
+    },
+    {
+      "name": "stop_rule_marks_removed",
+      "sha256": "ed851420dc22024afcac6e68d50840d6c3b312844754ca5645cd2cbd34a1d3e1",
+      "effect": [
+        "claims.retired_at_write_mark",
+        "outbox.write_mark"
+      ]
+    },
+    {
+      "name": "claims_over",
+      "sha256": "13a08af3df63bc5d6cf013de22b4903f6d301c9952ed99181728d394ba5537d3",
+      "effect": [
+        "claims.retired",
+        "claims.launch_uncertain"
+      ]
+    },
+    {
+      "name": "claims_end_kept_task",
+      "sha256": "203e4443db658def46e416b09f7419180df2c99cb69c671de2c6316a08bffb36",
+      "effect": "adds"
+    },
+    {
+      "name": "claims_release_stopped",
+      "sha256": "a2de9f7683ec5808c24e44c24d8b59d908f5cabdc8d8ddeccc1514fc69586616",
+      "effect": "adds"
+    },
+    {
+      "name": "controller_provider_notices_dropped",
+      "sha256": "fda0da763a672ef6ce421c18a1ea42dcd9567aa6b64ce8b86cc208691e68a430",
+      "effect": [
+        "outbox.provider-errors",
+        "outbox.provider-errors-architect"
+      ]
+    },
+    {
+      "name": "unowned_release_removed",
+      "sha256": "b7b287d341056bc0176d98af09330c4f1ecc7470f3d79a7edc3c041238181d16",
+      "effect": [
+        "outbox.workspace-check",
+        "outbox.issue_release",
+        "issue_releases",
+        "issue_release_worker_sessions",
+        "pod_releases"
+      ]
+    },
+    {
+      "name": "agent_conversations_codex",
+      "sha256": "526d7f09fc406ca5e87f6b1eaaa65cb9079a014ca52bf7e6aacba962661671ef",
+      "effect": "adds"
+    },
+    {
+      "name": "refusal_keys",
+      "sha256": "4e4e2b98b2b8755b3eb8fb3100509a50d6afba0bdea0d9ee4a5e6d5f1f2428fd",
+      "effect": "adds"
+    },
+    {
+      "name": "obligation_timers_removed",
+      "sha256": "5fc7bceeb9e5a264ab81d78fe776d3c0d84a6f4043e79b1949057c741b454bff",
+      "effect": [
+        "outbox.core_point",
+        "outbox.core_outage",
+        "outbox.core-obligation-owner",
+        "outbox.core-obligation-alert",
+        "outbox.obligation-message",
+        "core_outage_origins",
+        "core_obligation_tables.untimed"
+      ]
+    },
+    {
+      "name": "role_epochs",
+      "sha256": "7a66e49fa5a5363b07a364548352bb455931032882a0e91c8265fdf7de9409af",
+      "effect": "adds"
+    },
+    {
+      "name": "outbox_send_fault",
+      "sha256": "acbfafcd89c61c1bbadec059daa6afd5f18e998591915d4365c0cc4899fed5dc",
+      "effect": "adds"
+    },
+    {
+      "name": "task_workflow_imports",
+      "sha256": "f1c8482225acc0701cef1e73a800c10181159662a94def57aaba3fb069d4ce3c",
+      "effect": "adds"
+    },
+    {
+      "name": "explicit_non_merging_tasks",
+      "sha256": "fb41b1a79cc0dd3361c7e9e2a0a387533a54e73eb5e7907c620624eb16018d21",
+      "effect": "adds"
+    },
+    {
+      "name": "task_retros",
+      "sha256": "aa4875cee4540411d93154f8246e8ec7b47aa245885c6a2a32c49a66af3f18ab",
+      "effect": [
+        "outbox.retro_bound-task"
+      ]
+    },
+    {
+      "name": "workflow_report_launches",
+      "sha256": "bbd4420f00c0bf25704ba1b10d4a3cb0aa5dcc12e5dc424421ae515b7fbc445c",
+      "effect": "adds"
+    },
+    {
+      "name": "task_launch_custody",
+      "sha256": "f67d5910d795a1f506a48e55a37bdc5771822a04c2ca965c0082714f8fe88456",
+      "effect": "adds"
+    },
+    {
+      "name": "issue_stopped_by",
+      "sha256": "ca5d8ff0fc41382699f22e599851b02ad6914336fe94e5c4d3f3954ee1b91546",
+      "effect": "adds"
+    },
+    {
+      "name": "retained_task_history",
+      "sha256": "91394f16f06d70b4f27436aa86bcfdaae217a5d35bcf2edd4ee21d5a48fe81af",
+      "effect": "adds"
+    },
+    {
+      "name": "outside_task_custody",
+      "sha256": "458baa36c3232558003a95c0429ec819732b85dfcc9139105b5280c60c51a85a",
+      "effect": "adds"
+    },
+    {
+      "name": "merge_head_confirmation",
+      "sha256": "6e15b373422865bff8fcf8626bbc887450b1584bf76726c712f1b7f072deaed2",
+      "effect": "adds"
+    },
+    {
+      "name": "task_take_basis",
+      "sha256": "99c6eefdffe694c305985041faa5e9bac4010a7ff9fe8aff632a9c0af9ef259c",
+      "effect": "adds"
+    },
+    {
+      "name": "task_launch_execution",
+      "sha256": "4d0dab79e9ea209041a401785a261ac325eb6a48d60d6632bff3ce69218316f5",
+      "effect": "adds"
+    },
+    {
+      "name": "issue_stopped_by",
+      "sha256": "dd089139dc77076237e6fe3ce29f53a7f1519b50c4f622625943254ba83446e5",
+      "effect": "adds"
+    },
+    {
+      "name": "outside_task_request_history",
+      "sha256": "c0219ca2b540c02db07a6fd74bdc09f0cdf964ba8fa750213b4a1adafcc881aa",
+      "effect": "adds"
+    },
+    {
+      "name": "outside_task_release_receipts",
+      "sha256": "823894a8159fd673ad52571a0d8453e8bd30dce7bb2ac0e889daabca78731959",
+      "effect": "adds"
+    },
+    {
+      "name": "github_read_rows_removed",
+      "sha256": "87cbe74d7501724f74c7b06a094aef42b006b41f0a52de227f2b9955ecd08e8d",
+      "effect": [
+        "outbox.task_branch-attests",
+        "outbox.task_attestation_read",
+        "outbox.merge_read",
+        "outbox.close_read",
+        "outbox.close_wait_publish",
+        "outbox.merge_queue_read",
+        "outbox.merge_queue_removal",
+        "outbox.conflict_confirm",
+        "outbox.forward_merge_read",
+        "outbox.pull_request_link_read",
+        "outbox.pull_request_branch_read",
+        "pull_requests.forward_read",
+        "blocker_merge_reads",
+        "blocker_merge_acceptances"
+      ]
+    },
+    {
+      "name": "production_check_retry_floor",
+      "sha256": "5b2185c8b5e23c7935cc047ca40151a804b9c077821f3f229f7b34fac18ea80a",
+      "effect": "adds"
+    },
+    {
+      "name": "outside_task_grant_fence",
+      "sha256": "09ae0cbf743ae611722c21aeb4f45f3354fd08758c3a1e2ef71190d47bdbaf13",
+      "effect": "adds"
+    },
+    {
+      "name": "task_launch_recovery_notice",
+      "sha256": "562ae05e7247e3d2b9899cb98427ffcf89c590b5b12a8f990a06bc694380b653",
+      "effect": "adds"
+    },
+    {
+      "name": "legacy_prepared_join_inputs",
+      "sha256": "52d2b870a59780983bea4c6aa13a30a53f1055f2c1aa1e3fe55b41fce9e735b4",
+      "effect": [
+        "plan_tasks.joined_inputs"
+      ]
+    },
+    {
+      "name": "dispatch_cancelled_close_seq",
+      "sha256": "110834ceafdb0b6c69c92f33ed09d59c7a176edf6d1fc605ed5238a4d75f97f2",
+      "effect": [
+        "dispatch_issue_refills.marked"
+      ]
+    },
+    {
+      "name": "admission_slot_reservations",
+      "sha256": "32bac1aa770bb1cdb53acff3fe96aab05fbb8b764b2e401320a017c6f17c5443",
+      "effect": "adds"
+    },
+    {
+      "name": "issue_stops_seen",
+      "sha256": "19f66e4ff9fa2db93d157eff7ede653bae66d92a55ef5cdf84e65a6bdd950fa7",
+      "effect": "adds"
+    },
+    {
+      "name": "round_and_close_read_nothing",
+      "sha256": "83f53fb0fe2f66877ad003bec4bc11e45d5ed4774a939450817284cb591ba944",
+      "effect": "adds"
+    },
+    {
+      "name": "task_scope_end",
+      "sha256": "b9c51b6ced5277cc208c298c6d8d9cf4aa7912d1a551ee2f339072d13ebf306a",
+      "effect": "adds"
+    },
+    {
+      "name": "published_notice_key_payload",
+      "sha256": "9efe4b8afaa4681f4da0c17ce1d2818dbb3f1c736fe67643f612e98c5dfb198d",
+      "effect": "adds"
+    },
+    {
+      "name": "issue_todo_move_seq",
+      "sha256": "ae40f2164e8f6ccf4ac6720097b532816def46a0154726b64d891cef931a8708",
+      "effect": "adds"
+    },
+    {
+      "name": "closed_check_controller_notices_dropped",
+      "sha256": "0da03a05f10920e266c780f5385a46b711fae6bb4957388cfde3629e89d8594f",
+      "effect": [
+        "outbox.closed-check-failed"
+      ]
+    },
+    {
+      "name": "issue_stop_seq",
+      "sha256": "6fd28f94363ff3f9876bc7cf8b01dddf83d0c0fa50a258fa761e32b760ee753e",
+      "effect": "adds"
+    },
+    {
+      "name": "engine_timer_notices_dropped",
+      "sha256": "9df4414666a44df0698eb289db10c2747aad7ecb6e8cb0fe9638de4c0ba8e89c",
+      "effect": [
+        "outbox.check_look-ended",
+        "outbox.check_look-open",
+        "outbox.retro_bound-ended",
+        "outbox.retro_bound-open",
+        "run_retros.ended_by"
+      ]
+    },
+    {
+      "name": "claims_native_task_start_binding",
+      "sha256": "0ab665448c4ae99e87c31f214ed1a6ea03d2ceee0aaef6ee021802b47546eca5",
+      "effect": "adds"
+    },
+    {
+      "name": "close_request_status_rows",
+      "sha256": "97942def29dd5ea0a9212d5832bb75e6344c2404e5160871629a50dab8c90ae9",
+      "effect": [
+        "outbox.status-reassert",
+        "outbox.status-next-change-todo",
+        "outbox.status-reasserted",
+        "status_write_ids"
+      ]
+    },
+    {
+      "name": "admission_timer_notices_dropped",
+      "sha256": "0c6fd981fea752f3ca392c54b8e1277fc1668271dc776e0e7fec7d06736d2046",
+      "effect": [
+        "outbox.design-gate-overdue",
+        "outbox.tree-stalled",
+        "outbox.tick"
+      ]
+    },
+    {
+      "name": "check_states_dropped",
+      "sha256": "e67c55905f003c25dd03dd30c8a0b42df76df952af042892bda55f8935ebc947",
+      "effect": [
+        "check_states",
+        "check_state_sets"
+      ]
+    },
+    {
+      "name": "linger_spared",
+      "sha256": "4e2d3adb11a507640c212e47ccc038851231f9a6c8cf0841fdb48f44a95f018c",
+      "effect": "adds"
+    },
+    {
+      "name": "issue_stop_actor",
+      "sha256": "a3a0603fbcacd87955066617d8300bf1a9a4f12722d6a103c7d0f3d7671b1de1",
+      "effect": "adds"
+    },
+    {
+      "name": "task_take_outbox_position",
+      "sha256": "3a0aa73959739df2093eb2b6defe9c15b20b5df2700ed4e621c9980c6d66056b",
+      "effect": "adds"
+    },
+    {
+      "name": "open_check_claims_over",
+      "sha256": "df3cd74857ebfd289e3a3a57d1f7f8419df4051b262273b48f17b77c967e6899",
+      "effect": "adds"
+    }
+  ],
+  "maps": {
+    "tables": {
+      "plan_steps": "retained_task_roles"
+    },
+    "columns": {
+      "plan_steps.position": "(member).position",
+      "plan_steps.together": "(member).together",
+      "plan_tasks.position": "(progress).position",
+      "plan_tasks.join_reported": "(progress).join_reported",
+      "plan_tasks.join_return_to": "(progress).join_return_to",
+      "phases.step_task": "(source).step_task",
+      "phases.step_place": "(source).step_place",
+      "step_starts.place": "(attempt).place",
+      "step_starts.starts": "(attempt).starts"
+    }
+  },
+  "tables": {
+    "outbox": {
+      "groups": [
+        {
+          "name": "kind",
+          "column": "kind"
+        },
+        {
+          "name": "op",
+          "column": "payload",
+          "expr": "payload->>'op'"
+        },
+        {
+          "name": "notice",
+          "column": "payload",
+          "expr": "payload->>'kind'"
+        },
+        {
+          "name": "point",
+          "column": "payload",
+          "expr": "case when kind = 'core_point' then payload->>'point' end"
+        },
+        {
+          "name": "action",
+          "column": "payload",
+          "expr": "case when kind = 'core_outage' then payload->>'action' end"
+        },
+        {
+          "name": "wake",
+          "column": "payload",
+          "expr": "payload->>'wakeKind'"
+        },
+        {
+          "name": "close",
+          "column": "payload",
+          "expr": "case when kind = 'issue_bundle' then payload->>'close' is not distinct from 'true' or jsonb_typeof(payload->'closeRoles') is not distinct from 'array' and payload->'closeRoles' <> '[]' end"
+        },
+        {
+          "name": "attests",
+          "column": "payload",
+          "expr": "case when kind = 'task_branch' then payload->>'readAttestations' is not distinct from 'true' end"
+        },
+        {
+          "name": "architect",
+          "column": "payload",
+          "expr": "case when payload->>'kind' = 'provider-errors' then payload->>'role' is not distinct from 'architect' end"
+        },
+        {
+          "name": "alert",
+          "column": "payload",
+          "expr": "case when kind = 'dispatch_message' then payload->>'body' like 'Obligation % remains open at its alert point; no agent carries it%' end"
+        },
+        {
+          "name": "kept_pod",
+          "column": "payload",
+          "expr": "case when kind = 'role_message' then payload->>'body' like 'The daemon did not close this issue''s pod. Its workspace holds work that no branch or tag on origin holds.%' end"
+        },
+        {
+          "name": "open",
+          "column": "payload",
+          "expr": "case kind when 'check_look' then exists (select from production_checks c where c.issue = outbox.issue and c.closed_at is null and c.look_open and c.looks::text = outbox.payload->>'look') when 'retro_bound' then exists (select from run_retros r where r.issue = outbox.issue and r.generation::text = outbox.payload->>'generation' and r.opened_at is not null and r.ended_at is null) end"
+        }
+      ]
+    },
+    "claims": {
+      "groups": [
+        {
+          "name": "state",
+          "column": "state"
+        },
+        {
+          "name": "suspended_by",
+          "column": "suspended_by"
+        }
+      ]
+    },
+    "issues": {
+      "issue": "key",
+      "groups": [
+        {
+          "name": "phase",
+          "column": "phase"
+        },
+        {
+          "name": "hold_reason",
+          "column": "hold_reason"
+        }
+      ]
+    },
+    "plan_tasks": {
+      "groups": [
+        {
+          "name": "state",
+          "column": "state"
+        },
+        {
+          "name": "running_kind",
+          "column": "running_kind"
+        },
+        {
+          "name": "step_wait",
+          "column": "step_wait"
+        },
+        {
+          "name": "hold_reason",
+          "column": "hold_reason"
+        }
+      ]
+    },
+    "pod_resumes": {
+      "groups": [
+        {
+          "name": "open",
+          "column": "closed_at",
+          "expr": "closed_at is null"
+        },
+        {
+          "name": "held",
+          "column": "pause_id",
+          "expr": "pause_id is not null"
+        }
+      ]
+    },
+    "pod_wake_backstops": {
+      "groups": [
+        {
+          "name": "fired",
+          "column": "fired"
+        }
+      ]
+    },
+    "issue_releases": {
+      "groups": [
+        {
+          "name": "kind",
+          "column": "kind"
+        },
+        {
+          "name": "committed",
+          "column": "committed"
+        }
+      ]
+    },
+    "pod_holds": {
+      "groups": [
+        {
+          "name": "reason",
+          "column": "reason"
+        }
+      ]
+    },
+    "processed_events": {
+      "groups": [
+        {
+          "name": "source",
+          "column": "source"
+        }
+      ]
+    },
+    "run_retros": {
+      "groups": [
+        {
+          "name": "ended_by",
+          "column": "ended_by"
+        }
+      ]
+    },
+    "production_checks": {
+      "groups": [
+        {
+          "name": "open",
+          "column": "closed_at",
+          "expr": "closed_at is null"
+        }
+      ]
+    },
+    "blocker_merge_acceptances": {
+      "groups": [
+        {
+          "name": "kind",
+          "column": "kind"
+        }
+      ]
+    },
+    "step_starts": {
+      "groups": [
+        {
+          "name": "kind",
+          "column": "kind"
+        },
+        {
+          "name": "run",
+          "column": "run"
+        }
+      ]
+    },
+    "project_pause_pod_holds": {
+      "groups": [
+        {
+          "name": "open",
+          "column": "ended_at",
+          "expr": "ended_at is null"
+        }
+      ]
+    },
+    "pending_task_deliveries": {
+      "issue": "select c.issue from claims c where c.token = pending_task_deliveries.claim_token"
+    },
+    "dispatch_issues": {
+      "issue": "key"
+    },
+    "dispatch_claims": {
+      "issue": "key"
+    },
+    "core_subjects": {
+      "issue": "subject"
+    },
+    "core_effects": {
+      "issue": "subject"
+    },
+    "core_events": {
+      "issue": "subject"
+    },
+    "tree_lifecycles": {
+      "issue": "tree"
+    }
+  },
+  "words": [
+    "agent-decision",
+    "agent-question",
+    "architect-escalation",
+    "architect-stalled",
+    "attestation_record",
+    "awaiting-children",
+    "base_merge_read",
+    "base_recheck",
+    "base_settlement",
+    "basis-changes-requested",
+    "basis-ended",
+    "carried-gate-opened",
+    "catch-up",
+    "check-failed",
+    "check-unknown",
+    "checks-red",
+    "checks-unapproved",
+    "child-closed",
+    "child-not-recorded",
+    "child-release-stalled",
+    "child-status",
+    "children-first",
+    "claim-write-refused",
+    "close-refused",
+    "close-wait-no-result",
+    "close-wait-standing",
+    "close-waits",
+    "core-obligation-controller",
+    "defect-reported",
+    "design-approved",
+    "design-changes-requested",
+    "false",
+    "goal-check",
+    "hook-prompt-undelivered",
+    "intake-gave-up",
+    "launch",
+    "launch-held",
+    "memory-guard-kill",
+    "merge-unread",
+    "message-refused",
+    "next-change",
+    "next-change-workspace",
+    "owner-step",
+    "parked-decision",
+    "phase-finished",
+    "plan-not-taken",
+    "plugin-refresh",
+    "pod-wait-held",
+    "pr-closed-others-open",
+    "pr-closed-unmerged",
+    "pr-holds-close",
+    "pr-link-refused",
+    "pr-merged",
+    "production-check-held",
+    "project-paused",
+    "project-resumed",
+    "pull-request-missing",
+    "refresh-held",
+    "report_read",
+    "review-stuck",
+    "session-forgotten",
+    "session-lost",
+    "session-store-fault",
+    "slot-free",
+    "stall-stopped",
+    "task_launch_execution",
+    "true",
+    "update-stalled",
+    "verification-branch-entry",
+    "volume-near-full",
+    "worker-died",
+    "worker-restarts-stopped",
+    "worker-stalled",
+    "worker_event",
+    "workspace-kept",
+    "workspace-no-reader",
+    "workspace-taken"
+  ],
+  "changes": [
+    {
+      "id": "outbox.resting-root",
+      "table": "outbox",
+      "difference": "deleted",
+      "match": {
+        "kind": "notice",
+        "notice": "resting-root"
+      },
+      "migration": "obsolete_holds",
+      "reason": "It told the architect of an ancestor that a root which rests on its document no longer waits. The new daemon has no such notice, and it is unclear who tells that architect.",
+      "verdict": "UNSURE"
+    },
+    {
+      "id": "outbox.retro-held",
+      "table": "outbox",
+      "difference": "deleted",
+      "match": {
+        "kind": "notice",
+        "notice": "retro-held"
+      },
+      "migration": "obsolete_holds",
+      "reason": "It told an agent that its retro was held. The same migration ends every such hold, so the notice is no longer true.",
+      "verdict": "no longer needed"
+    },
+    {
+      "id": "processed_events.sinks-held",
+      "table": "processed_events",
+      "difference": "deleted",
+      "match": {
+        "source": "sinks-held-worker-lost"
+      },
+      "migration": "obsolete_holds",
+      "reason": "It marked a worker lost under the hold for a plan's unrecorded needs. That hold no longer exists, and no code of the new daemon reads the mark.",
+      "verdict": "no longer needed"
+    },
+    {
+      "id": "plan_tasks.released",
+      "table": "plan_tasks",
+      "difference": "changed",
+      "columns": [
+        "state",
+        "hold_reason",
+        "hold_origin_unknown",
+        "step_wait",
+        "step_wait_since",
+        "agent_wait_effect"
+      ],
+      "match": {
+        "state": "held",
+        "hold_reason": [
+          "none",
+          "escalated",
+          "children"
+        ]
+      },
+      "to": {
+        "state": [
+          "running",
+          "waiting"
+        ],
+        "hold_reason": "none"
+      },
+      "migration": "obsolete_holds",
+      "reason": "The task was held. The new daemon has no such hold, so the task runs or waits again at the place that it keeps.",
+      "verdict": "kept elsewhere"
+    },
+    {
+      "id": "issues.released",
+      "table": "issues",
+      "difference": "changed",
+      "columns": [
+        "phase",
+        "held_from",
+        "hold_reason",
+        "observed_step_role"
+      ],
+      "migration": "obsolete_holds",
+      "reason": "The issue's phase is a copy of where its tasks stand. The migration computes it again after it ends the holds; the tasks keep their places.",
+      "verdict": "kept elsewhere"
+    },
+    {
+      "id": "outbox.start-named",
+      "table": "outbox",
+      "difference": "changed",
+      "columns": [
+        "payload.owedEffect",
+        "payload.obligation",
+        "payload.obligationGeneration",
+        "payload.resendEntry",
+        "payload.planTask",
+        "payload.resumeTask",
+        "payload.ruleResume"
+      ],
+      "match": {
+        "kind": "supervise",
+        "op": "start"
+      },
+      "migration": "obsolete_holds",
+      "reason": "The start stays queued. It now names the obligation that it settles, so that it is sent again with the entry of the held step.",
+      "verdict": "kept elsewhere"
+    },
+    {
+      "id": "core_obligation_tables.owed",
+      "table": "core_obligation_tables",
+      "difference": "changed",
+      "columns": [
+        "state.Table",
+        "now"
+      ],
+      "migration": "obsolete_holds",
+      "reason": "The table gains the obligation of each step that a hold had stopped. Its other entries stay.",
+      "verdict": "kept elsewhere"
+    },
+    {
+      "id": "core_subjects.minted",
+      "table": "core_subjects",
+      "difference": "changed",
+      "columns": [
+        "now",
+        "minted"
+      ],
+      "migration": "obsolete_holds",
+      "reason": "The issue's counter moves past the number that a new obligation took.",
+      "verdict": "kept elsewhere"
+    },
+    {
+      "id": "outbox.issue_branch",
+      "table": "outbox",
+      "difference": "deleted",
+      "match": {
+        "kind": "issue_branch"
+      },
+      "migration": "daemon_task_writes_removed",
+      "reason": "It had the daemon create the issue's branch on GitHub. In the new build the agent that produces the work creates its branch (roles/planner.md). The row stays whole in daemon_task_writes_removed, which only a rollback reads.",
+      "verdict": "no longer needed"
+    },
+    {
+      "id": "outbox.task_pull_requests_close",
+      "table": "outbox",
+      "difference": "deleted",
+      "match": {
+        "kind": "task_pull_requests_close"
+      },
+      "migration": "daemon_task_writes_removed",
+      "reason": "It had the daemon close the other open pull requests of an issue's tasks after its merge. The merger closes one only if its assignment says so (roles/merger.md), so it is unclear who closes these. The row stays whole in daemon_task_writes_removed, which only a rollback reads.",
+      "verdict": "UNSURE"
+    },
+    {
+      "id": "outbox.task_copy_remove",
+      "table": "outbox",
+      "difference": "deleted",
+      "match": {
+        "kind": "task_copy_remove"
+      },
+      "migration": "daemon_task_writes_removed",
+      "reason": "It removed the working copy of a finished task from disk. No work depends on it. The row stays whole in daemon_task_writes_removed, which only a rollback reads.",
+      "verdict": "no longer needed"
+    },
+    {
+      "id": "outbox.branch-refused",
+      "table": "outbox",
+      "difference": "deleted",
+      "match": {
+        "kind": [
+          "notice",
+          "controller_notice"
+        ],
+        "notice": "branch-refused"
+      },
+      "migration": "daemon_task_writes_removed",
+      "reason": "It told the architect that GitHub refused the daemon's write of the issue's branch. The new daemon writes no branch; the agent creates it and sees a refusal itself. The row stays whole in daemon_task_writes_removed, which only a rollback reads.",
+      "verdict": "no longer needed"
+    },
+    {
+      "id": "outbox.task-join-failed",
+      "table": "outbox",
+      "difference": "deleted",
+      "match": {
+        "kind": [
+          "notice",
+          "controller_notice"
+        ],
+        "notice": "task-join-failed"
+      },
+      "migration": "daemon_task_writes_removed",
+      "reason": "It told the architect that the daemon could not join the inputs of a task. The new daemon joins nothing. The task keeps its wait, and the boot settles it (workflow.recoverLegacyJoinWaits). The row stays whole in daemon_task_writes_removed, which only a rollback reads.",
+      "verdict": "no longer needed"
+    },
+    {
+      "id": "outbox.base-merged",
+      "table": "outbox",
+      "difference": "deleted",
+      "match": {
+        "kind": [
+          "notice",
+          "controller_notice"
+        ],
+        "notice": "base-merged"
+      },
+      "migration": "daemon_task_writes_removed",
+      "reason": "It told an architect that the pull request under its own merged, so that its own stands on a merged branch. The new daemon has no such notice, and it is unclear how that architect learns it. The row stays whole in daemon_task_writes_removed, which only a rollback reads.",
+      "verdict": "UNSURE"
+    },
+    {
+      "id": "outbox.task_branch",
+      "table": "outbox",
+      "difference": "deleted",
+      "match": {
+        "kind": "task_branch",
+        "attests": "false"
+      },
+      "migration": "daemon_task_writes_removed",
+      "reason": "It had the daemon join the inputs of a task on a branch. The task keeps its wait and gets the inputs that this row had saved (plan_tasks.joined_inputs and the task's import); the boot settles the wait. The row stays whole in a side table.",
+      "verdict": "kept elsewhere"
+    },
+    {
+      "id": "outbox.task_branch-verifier",
+      "table": "outbox",
+      "difference": "deleted",
+      "match": {
+        "kind": "task_branch",
+        "attests": "false"
+      },
+      "migration": "task_preparation_removed",
+      "reason": "It had the daemon join the inputs of a task on a branch. The task keeps its wait and gets the inputs that this row had saved (plan_tasks.joined_inputs and the task's import); the boot settles the wait. The row stays whole in a side table.",
+      "verdict": "kept elsewhere"
+    },
+    {
+      "id": "outbox.task_branch-attests",
+      "table": "outbox",
+      "difference": "deleted",
+      "match": {
+        "kind": "task_branch",
+        "attests": "true"
+      },
+      "migration": "github_read_rows_removed",
+      "reason": "It had the daemon read from GitHub whether a tested or reviewed head contains the work of a task. The new daemon does not read this, and it is unclear what ends the wait of a task that stands at step_wait=attestation for the answer.",
+      "verdict": "UNSURE"
+    },
+    {
+      "id": "outbox.task_attestation_read",
+      "table": "outbox",
+      "difference": "deleted",
+      "match": {
+        "kind": "task_attestation_read"
+      },
+      "migration": "github_read_rows_removed",
+      "reason": "It had the daemon read from GitHub whether a tested or reviewed head contains the work of a task. The new daemon does not read this, and it is unclear what ends the wait of a task that stands at step_wait=attestation for the answer.",
+      "verdict": "UNSURE"
+    },
+    {
+      "id": "branch_refusals",
+      "table": "branch_refusals",
+      "difference": "table_dropped",
+      "migration": "daemon_task_writes_removed",
+      "reason": "It kept why GitHub refused the daemon's write of a branch. The new daemon writes no branch.",
+      "verdict": "no longer needed"
+    },
+    {
+      "id": "close_comments",
+      "table": "close_comments",
+      "difference": "table_dropped",
+      "migration": "daemon_task_writes_removed",
+      "reason": "It kept the daemon from posting the comment on a closed pull request twice. The new daemon posts no such comment.",
+      "verdict": "no longer needed"
+    },
+    {
+      "id": "plan_tasks.joined_inputs",
+      "table": "plan_tasks",
+      "difference": "changed",
+      "columns": [
+        "joined_inputs"
+      ],
+      "match": {
+        "state": "running",
+        "step_wait": "join"
+      },
+      "migration": "legacy_prepared_join_inputs",
+      "reason": "The task gets the input heads that its archived join row had saved.",
+      "verdict": "kept elsewhere"
+    },
+    {
+      "id": "outbox.release-stop",
+      "table": "outbox",
+      "difference": "deleted",
+      "match": {
+        "kind": "supervise",
+        "op": "release"
+      },
+      "migration": "idle_release_removed",
+      "reason": "It was the step of an idle release that stopped an agent. The new daemon releases no pod that an agent holds, so the agent keeps its pod.",
+      "verdict": "no longer needed"
+    },
+    {
+      "id": "outbox.workspace-check-idle",
+      "table": "outbox",
+      "difference": "deleted",
+      "match": {
+        "kind": "issue_bundle",
+        "close": "false"
+      },
+      "migration": "idle_release_removed",
+      "reason": "It checked a workspace before an idle or unowned release of a pod. The new daemon makes no such release, and the pod stays.",
+      "verdict": "no longer needed"
+    },
+    {
+      "id": "outbox.workspace-check",
+      "table": "outbox",
+      "difference": "deleted",
+      "match": {
+        "kind": "issue_bundle",
+        "close": "false"
+      },
+      "migration": "unowned_release_removed",
+      "reason": "It checked a workspace before an idle or unowned release of a pod. The new daemon makes no such release, and the pod stays.",
+      "verdict": "no longer needed"
+    },
+    {
+      "id": "outbox.issue_release-idle",
+      "table": "outbox",
+      "difference": "deleted",
+      "match": {
+        "kind": "issue_release"
+      },
+      "migration": "idle_release_removed",
+      "reason": "It was the teardown of an idle or unowned release. The new daemon makes no such release; the next start of the issue makes its pod again.",
+      "verdict": "no longer needed"
+    },
+    {
+      "id": "outbox.issue_release",
+      "table": "outbox",
+      "difference": "deleted",
+      "match": {
+        "kind": "issue_release"
+      },
+      "migration": "unowned_release_removed",
+      "reason": "It was the teardown of an idle or unowned release. The new daemon makes no such release; the next start of the issue makes its pod again.",
+      "verdict": "no longer needed"
+    },
+    {
+      "id": "outbox.backstop-start",
+      "table": "outbox",
+      "difference": "deleted",
+      "match": {
+        "kind": "supervise",
+        "op": "start",
+        "wake": "backstop"
+      },
+      "migration": "backstop_wakes_removed",
+      "reason": "It was a timed start of an agent that an idle release had stopped. The agent's row stays, queued with its session, and the import of the issue carries the step that it runs; the read step checks that each running step gets an attempt.",
+      "verdict": "kept elsewhere"
+    },
+    {
+      "id": "outbox.start-unmarked",
+      "table": "outbox",
+      "difference": "changed",
+      "columns": [
+        "payload.releaseResume"
+      ],
+      "match": {
+        "kind": "supervise"
+      },
+      "migration": "idle_release_removed",
+      "reason": "The start stays queued and loses only the mark that it came from a cancelled release.",
+      "verdict": "kept elsewhere"
+    },
+    {
+      "id": "outbox.exit-unmarked",
+      "table": "outbox",
+      "difference": "changed",
+      "columns": [
+        "payload.exitWake"
+      ],
+      "match": {
+        "kind": "supervise"
+      },
+      "migration": "claim_suspension_removed",
+      "reason": "The start stays queued and loses only the mark that it wakes an agent which its own exit had stopped.",
+      "verdict": "kept elsewhere"
+    },
+    {
+      "id": "outbox.end_session",
+      "table": "outbox",
+      "difference": "changed",
+      "columns": [
+        "payload.op"
+      ],
+      "match": {
+        "kind": "supervise",
+        "op": "suspend"
+      },
+      "to": {
+        "op": "end_session"
+      },
+      "migration": "claim_suspension_removed",
+      "reason": "The queued stop of a session keeps its meaning under the new name end_session.",
+      "verdict": "kept elsewhere"
+    },
+    {
+      "id": "outbox.close-check-fields",
+      "table": "outbox",
+      "difference": "changed",
+      "columns": [
+        "payload.allHeads"
+      ],
+      "match": {
+        "kind": "issue_bundle",
+        "close": "true"
+      },
+      "migration": "idle_release_removed",
+      "reason": "The queued check of a left pod stays and loses a field that nothing reads. The boot turns it into the pod's close.",
+      "verdict": "kept elsewhere"
+    },
+    {
+      "id": "claims.suspended",
+      "table": "claims",
+      "difference": "changed",
+      "columns": [
+        "state",
+        "locator"
+      ],
+      "match": {
+        "state": "suspended",
+        "suspended_by": [
+          "none",
+          "unknown",
+          "daemon",
+          "exit",
+          "released",
+          "project_release"
+        ]
+      },
+      "to": {
+        "state": "queued"
+      },
+      "migration": "claim_suspension_removed",
+      "reason": "No agent is suspended any more. The agent is queued with its session kept, so its next start resumes that session; a project release's stop is kept as claims.release_stopped.",
+      "verdict": "kept elsewhere"
+    },
+    {
+      "id": "claims.suspended-by-a-person",
+      "table": "claims",
+      "difference": "changed",
+      "columns": [
+        "state",
+        "locator"
+      ],
+      "match": {
+        "state": "suspended",
+        "suspended_by": [
+          "operator",
+          "controller"
+        ]
+      },
+      "to": {
+        "state": "queued"
+      },
+      "migration": "claim_suspension_removed",
+      "reason": "A person or the controller had stopped this agent. The step stops refuses the store while the issue is in the workflow; for an issue out of it, the issue's status keeps the agent stopped.",
+      "verdict": "no longer needed"
+    },
+    {
+      "id": "claims.retired",
+      "table": "claims",
+      "difference": "changed",
+      "columns": [
+        "state"
+      ],
+      "match": {
+        "state": "retired"
+      },
+      "to": {
+        "state": "queued"
+      },
+      "migration": "claims_over",
+      "reason": "No agent is stored as retired any more. The agent is queued with its session and its kept task (claims.end_kept_task), and claims_queued_from_retired records that it was retired.",
+      "verdict": "kept elsewhere"
+    },
+    {
+      "id": "claims.launch_uncertain",
+      "table": "claims",
+      "difference": "changed",
+      "columns": [
+        "state"
+      ],
+      "match": {
+        "state": "launch_uncertain"
+      },
+      "to": {
+        "state": "launching"
+      },
+      "migration": "claims_over",
+      "reason": "A launch whose outcome was not seen is stored as launching. The boot ends such an unfinished launch.",
+      "verdict": "kept elsewhere"
+    },
+    {
+      "id": "claims.suspended_by",
+      "table": "claims",
+      "difference": "column_dropped",
+      "columns": [
+        "suspended_by"
+      ],
+      "migration": "claim_suspension_removed",
+      "reason": "It said who suspended an agent, and no agent is suspended any more. The step stops judges the stops of a person and of the controller, and claims.release_stopped keeps those of a project release.",
+      "verdict": "no longer needed"
+    },
+    {
+      "id": "claims.step_suspended",
+      "table": "claims",
+      "difference": "column_dropped",
+      "columns": [
+        "step_suspended"
+      ],
+      "migration": "claim_suspension_removed",
+      "reason": "It said that the preparation of a step had suspended the agent. No agent is suspended any more.",
+      "verdict": "no longer needed"
+    },
+    {
+      "id": "claims.stopped_at",
+      "table": "claims",
+      "difference": "column_dropped",
+      "columns": [
+        "stopped_at"
+      ],
+      "migration": "suspension_removed",
+      "reason": "The time of a stop, which only the report of stranded agents read. The new daemon has no such report.",
+      "verdict": "no longer needed"
+    },
+    {
+      "id": "claims.retired_at_write_mark",
+      "table": "claims",
+      "difference": "column_dropped",
+      "columns": [
+        "retired_at_write_mark"
+      ],
+      "migration": "stop_rule_marks_removed",
+      "reason": "It ordered a person's stop against queued starts. The step stops refuses the store while such a stop stands on an issue in the workflow.",
+      "verdict": "no longer needed"
+    },
+    {
+      "id": "outbox.write_mark",
+      "table": "outbox",
+      "difference": "column_dropped",
+      "columns": [
+        "write_mark"
+      ],
+      "migration": "stop_rule_marks_removed",
+      "reason": "A number from a sequence that ordered queued starts against a person's stop. That rule no longer exists; the row itself stays.",
+      "verdict": "no longer needed"
+    },
+    {
+      "id": "pod_holds.unowned",
+      "table": "pod_holds",
+      "difference": "deleted",
+      "match": {
+        "reason": "unowned_operator_suspended"
+      },
+      "migration": "suspension_removed",
+      "reason": "It counted how long an unowned pod was kept because a person had suspended its agent. The new daemon releases no unowned pod.",
+      "verdict": "no longer needed"
+    },
+    {
+      "id": "issue_releases",
+      "table": "issue_releases",
+      "difference": "table_dropped",
+      "migration": "unowned_release_removed",
+      "reason": "The mark of an idle or unowned release of a pod. The new daemon makes no such release.",
+      "verdict": "no longer needed"
+    },
+    {
+      "id": "issue_release_worker_sessions",
+      "table": "issue_release_worker_sessions",
+      "difference": "table_dropped",
+      "migration": "unowned_release_removed",
+      "reason": "The sessions that a release of a pod had stopped. Each agent's row keeps its session.",
+      "verdict": "no longer needed"
+    },
+    {
+      "id": "pod_releases",
+      "table": "pod_releases",
+      "difference": "table_dropped",
+      "migration": "unowned_release_removed",
+      "reason": "The history of released pods. No work depends on it.",
+      "verdict": "no longer needed"
+    },
+    {
+      "id": "pod_release_give_ups",
+      "table": "pod_release_give_ups",
+      "difference": "table_dropped",
+      "migration": "idle_release_removed",
+      "reason": "The history of teardowns that gave up. No work depends on it.",
+      "verdict": "no longer needed"
+    },
+    {
+      "id": "pod_resumes",
+      "table": "pod_resumes",
+      "difference": "table_dropped",
+      "migration": "idle_release_removed",
+      "reason": "The timing record of an agent's wake. The queued start that wakes the agent is a row of the outbox, and it stays.",
+      "verdict": "no longer needed"
+    },
+    {
+      "id": "pod_wake_backstops.fired",
+      "table": "pod_wake_backstops",
+      "difference": "table_dropped",
+      "match": {
+        "fired": "true"
+      },
+      "migration": "idle_release_removed",
+      "reason": "A timed wake that had already run.",
+      "verdict": "no longer needed"
+    },
+    {
+      "id": "pod_wake_backstops.armed",
+      "table": "pod_wake_backstops",
+      "difference": "table_dropped",
+      "match": {
+        "fired": "false"
+      },
+      "migration": "idle_release_removed",
+      "reason": "A timed wake of an agent that an idle release had stopped. The agent's row stays, queued with its session, and the import of the issue carries the step that it runs; the read step checks that each running step gets an attempt.",
+      "verdict": "kept elsewhere"
+    },
+    {
+      "id": "listener_reports",
+      "table": "listener_reports",
+      "difference": "table_dropped",
+      "migration": "idle_release_removed",
+      "reason": "The time of the listener's last sign of life, which only the timed wakes read.",
+      "verdict": "no longer needed"
+    },
+    {
+      "id": "project_pause_pod_holds",
+      "table": "project_pause_pod_holds",
+      "difference": "table_dropped",
+      "migration": "idle_release_removed",
+      "reason": "It kept pods from an idle release during a pause. The pause itself and its stops stay in their own tables.",
+      "verdict": "no longer needed"
+    },
+    {
+      "id": "pod_replacements.pause_hold_id",
+      "table": "pod_replacements",
+      "difference": "column_dropped",
+      "columns": [
+        "pause_hold_id"
+      ],
+      "migration": "idle_release_removed",
+      "reason": "It named the pause's hold of a pod. The pause holds no pod any more; the replacement stays.",
+      "verdict": "no longer needed"
+    },
+    {
+      "id": "outbox.provider-errors",
+      "table": "outbox",
+      "difference": "deleted",
+      "match": {
+        "kind": "controller_notice",
+        "notice": "provider-errors",
+        "architect": "false"
+      },
+      "migration": "controller_provider_notices_dropped",
+      "reason": "The controller's copy of a run of provider errors. The architect's own notice was queued with it in one transaction (daemon.providerErrorRunReached), and it stays.",
+      "verdict": "no longer needed"
+    },
+    {
+      "id": "outbox.provider-errors-architect",
+      "table": "outbox",
+      "difference": "deleted",
+      "match": {
+        "kind": "controller_notice",
+        "notice": "provider-errors",
+        "architect": "true"
+      },
+      "migration": "controller_provider_notices_dropped",
+      "reason": "The run of provider errors is an architect's. For the architect of a tree the controller was the only one told, and it is unclear who learns it now.",
+      "verdict": "UNSURE"
+    },
+    {
+      "id": "outbox.closed-check-failed",
+      "table": "outbox",
+      "difference": "deleted",
+      "match": {
+        "kind": "controller_notice",
+        "notice": "closed-check-failed"
+      },
+      "migration": "closed_check_controller_notices_dropped",
+      "reason": "It is the old daemon's only record that a check failed after its issue was closed. The new daemon keeps such a failure as a defect only when the event arrives, so it is unclear who acts on this one.",
+      "verdict": "UNSURE"
+    },
+    {
+      "id": "outbox.design-gate-overdue",
+      "table": "outbox",
+      "difference": "deleted",
+      "match": {
+        "kind": [
+          "notice",
+          "controller_notice"
+        ],
+        "notice": "design-gate-overdue"
+      },
+      "migration": "admission_timer_notices_dropped",
+      "reason": "A reminder about a document that waits for approval. The gate itself stays in design_gates.",
+      "verdict": "no longer needed"
+    },
+    {
+      "id": "outbox.tree-stalled",
+      "table": "outbox",
+      "difference": "deleted",
+      "match": {
+        "kind": [
+          "notice",
+          "controller_notice"
+        ],
+        "notice": "tree-stalled"
+      },
+      "migration": "admission_timer_notices_dropped",
+      "reason": "A reminder that no agent of a tree works. The issues, tasks and agents of the tree stay as they are, and the new daemon has no such timer.",
+      "verdict": "no longer needed"
+    },
+    {
+      "id": "outbox.tick",
+      "table": "outbox",
+      "difference": "changed",
+      "columns": [
+        "payload.silent",
+        "payload.stalledMerges"
+      ],
+      "match": {
+        "kind": "controller_notice",
+        "notice": "tick"
+      },
+      "migration": "admission_timer_notices_dropped",
+      "reason": "The controller's tick stays queued without its lists of silent agents and stalled merges, which were reminders of the same timers.",
+      "verdict": "no longer needed"
+    },
+    {
+      "id": "outbox.core_point",
+      "table": "outbox",
+      "difference": "deleted",
+      "match": {
+        "kind": "core_point",
+        "point": [
+          "work",
+          "alert",
+          "outage"
+        ]
+      },
+      "migration": "obligation_timers_removed",
+      "reason": "A timer of an obligation. The new daemon times none; the obligation stays in core_obligation_tables.",
+      "verdict": "no longer needed"
+    },
+    {
+      "id": "outbox.core_outage",
+      "table": "outbox",
+      "difference": "deleted",
+      "match": {
+        "kind": "core_outage",
+        "action": [
+          "join",
+          "end"
+        ]
+      },
+      "migration": "obligation_timers_removed",
+      "reason": "It opened or ended an outage item in Dispatch for an obligation that was overdue. The new daemon opens none, and the migration keeps the end of each item that was opened.",
+      "verdict": "no longer needed"
+    },
+    {
+      "id": "outbox.core-obligation-owner",
+      "table": "outbox",
+      "difference": "deleted",
+      "match": {
+        "kind": "notice",
+        "notice": "core-obligation-owner"
+      },
+      "migration": "obligation_timers_removed",
+      "reason": "A reminder from a timer of an obligation. The new daemon has no such timer; the obligation stays in core_obligation_tables.",
+      "verdict": "no longer needed"
+    },
+    {
+      "id": "outbox.core-obligation-alert",
+      "table": "outbox",
+      "difference": "deleted",
+      "match": {
+        "kind": "controller_notice",
+        "notice": "core-obligation-alert"
+      },
+      "migration": "obligation_timers_removed",
+      "reason": "An alert from a timer of an obligation. The new daemon has no such timer; the obligation stays in core_obligation_tables.",
+      "verdict": "no longer needed"
+    },
+    {
+      "id": "outbox.obligation-message",
+      "table": "outbox",
+      "difference": "deleted",
+      "match": {
+        "kind": "dispatch_message",
+        "alert": "true"
+      },
+      "migration": "obligation_timers_removed",
+      "reason": "A message on the issue that an obligation is overdue and that an outage item follows. No item follows any more; the obligation stays in core_obligation_tables.",
+      "verdict": "no longer needed"
+    },
+    {
+      "id": "core_outage_origins",
+      "table": "core_outage_origins",
+      "difference": "table_dropped",
+      "migration": "obligation_timers_removed",
+      "reason": "It named the issue that opened an outage item, which only the end of that item read. The migration queues that end first.",
+      "verdict": "no longer needed"
+    },
+    {
+      "id": "core_obligation_tables.untimed",
+      "table": "core_obligation_tables",
+      "difference": "changed",
+      "columns": [
+        "state.Table"
+      ],
+      "migration": "obligation_timers_removed",
+      "reason": "Each obligation stays and loses only its times and its alert marks.",
+      "verdict": "kept elsewhere"
+    },
+    {
+      "id": "outbox.merge_read",
+      "table": "outbox",
+      "difference": "deleted",
+      "match": {
+        "kind": "merge_read"
+      },
+      "migration": "github_read_rows_removed",
+      "reason": "A person or an architect had set a closed issue to todo again, and this read of its merge decided whether a new change starts. For the root of a tree the new daemon takes the todo up again if Dispatch's event log proves the move (admit.continueChange). For a child issue it is unclear whether anything takes the request up.",
+      "verdict": "UNSURE"
+    },
+    {
+      "id": "outbox.close_read",
+      "table": "outbox",
+      "difference": "deleted",
+      "match": {
+        "kind": "close_read"
+      },
+      "migration": "github_read_rows_removed",
+      "reason": "It read whether every check of a merged issue passed, so that the issue could close. The new daemon does not read this, and it is unclear what closes an issue that waited for it.",
+      "verdict": "UNSURE"
+    },
+    {
+      "id": "outbox.close_wait_publish",
+      "table": "outbox",
+      "difference": "deleted",
+      "match": {
+        "kind": "close_wait_publish"
+      },
+      "migration": "github_read_rows_removed",
+      "reason": "It published a text in Dispatch that says what an issue's close waits for. The new daemon publishes no such text, and the wait itself is no part of the row.",
+      "verdict": "no longer needed"
+    },
+    {
+      "id": "outbox.merge_queue_read",
+      "table": "outbox",
+      "difference": "deleted",
+      "match": {
+        "kind": "merge_queue_read"
+      },
+      "migration": "github_read_rows_removed",
+      "reason": "A pull request had left the merge queue, and this read came before the word to its merger. The new daemon has neither, and it is unclear how a merger that waits learns it.",
+      "verdict": "UNSURE"
+    },
+    {
+      "id": "outbox.merge_queue_removal",
+      "table": "outbox",
+      "difference": "deleted",
+      "match": {
+        "kind": "merge_queue_removal"
+      },
+      "migration": "github_read_rows_removed",
+      "reason": "It is the word to a merger that its pull request left the merge queue. It is unclear how a merger that waits learns it now.",
+      "verdict": "UNSURE"
+    },
+    {
+      "id": "outbox.conflict_confirm",
+      "table": "outbox",
+      "difference": "deleted",
+      "match": {
+        "kind": "conflict_confirm"
+      },
+      "migration": "github_read_rows_removed",
+      "reason": "It read a pull request again to confirm a merge conflict before an agent was told. The new daemon does not read this, and it is unclear who finds the conflict.",
+      "verdict": "UNSURE"
+    },
+    {
+      "id": "outbox.forward_merge_read",
+      "table": "outbox",
+      "difference": "deleted",
+      "match": {
+        "kind": "forward_merge_read"
+      },
+      "migration": "github_read_rows_removed",
+      "reason": "In merging, it read whether a push only merged the base, so that an approval could stand. No code of the new build waits for that answer. The approval stays in the store; a review can be done again.",
+      "verdict": "no longer needed"
+    },
+    {
+      "id": "outbox.pull_request_link_read",
+      "table": "outbox",
+      "difference": "deleted",
+      "match": {
+        "kind": "pull_request_link_read"
+      },
+      "migration": "github_read_rows_removed",
+      "reason": "It read a linked pull request that the store holds no row of. The new daemon skips such a link (workflow.linkAdded), and it is unclear whether an issue still waits for that pull request.",
+      "verdict": "UNSURE"
+    },
+    {
+      "id": "outbox.pull_request_branch_read",
+      "table": "outbox",
+      "difference": "deleted",
+      "match": {
+        "kind": "pull_request_branch_read"
+      },
+      "migration": "github_read_rows_removed",
+      "reason": "The last open pull request of an issue had closed without a merge, and this read decided what the issue does next. It is unclear what moves that issue now.",
+      "verdict": "UNSURE"
+    },
+    {
+      "id": "pull_requests.forward_read",
+      "table": "pull_requests",
+      "difference": "column_dropped",
+      "columns": [
+        "forward_read"
+      ],
+      "migration": "github_read_rows_removed",
+      "reason": "The answer of the last read of a forward merge. No code of the new build waits for it.",
+      "verdict": "no longer needed"
+    },
+    {
+      "id": "blocker_merge_reads",
+      "table": "blocker_merge_reads",
+      "difference": "table_dropped",
+      "migration": "github_read_rows_removed",
+      "reason": "A copy of what GitHub said about a blocker's merge. The new daemon decides a blocker by its status in Dispatch (blockers.completedByClose).",
+      "verdict": "no longer needed"
+    },
+    {
+      "id": "blocker_merge_acceptances",
+      "table": "blocker_merge_acceptances",
+      "difference": "table_dropped",
+      "migration": "github_read_rows_removed",
+      "reason": "It let a dependent issue start after its blocker had merged but before it was done. The new daemon frees the dependent when the blocker is done in Dispatch, so a dependent that has not started can wait longer; it loses no work.",
+      "verdict": "no longer needed"
+    },
+    {
+      "id": "outbox.check_look-ended",
+      "table": "outbox",
+      "difference": "deleted",
+      "match": {
+        "kind": "check_look",
+        "open": "false"
+      },
+      "migration": "engine_timer_notices_dropped",
+      "reason": "The two-hour limit of a look at a production check, and that look has already ended.",
+      "verdict": "no longer needed"
+    },
+    {
+      "id": "outbox.check_look-open",
+      "table": "outbox",
+      "difference": "deleted",
+      "match": {
+        "kind": "check_look",
+        "open": "true"
+      },
+      "migration": "engine_timer_notices_dropped",
+      "reason": "The two-hour limit of a look that is still open. The new daemon ends a look only at its agent's report, the failure of its agent or the check's close, and check_bound waits while a look is open. The old boot gave an open look a new task (workflow.RepairOpenChecks); the new boot does not call it. So it is unclear what ends this look if its agent has no queued start and no pending task.",
+      "verdict": "UNSURE"
+    },
+    {
+      "id": "outbox.retro_bound-ended",
+      "table": "outbox",
+      "difference": "deleted",
+      "match": {
+        "kind": "retro_bound",
+        "open": "false"
+      },
+      "migration": "engine_timer_notices_dropped",
+      "reason": "The one-day limit of a retro, and that retro has already ended.",
+      "verdict": "no longer needed"
+    },
+    {
+      "id": "outbox.retro_bound-open",
+      "table": "outbox",
+      "difference": "deleted",
+      "match": {
+        "kind": "retro_bound",
+        "open": "true"
+      },
+      "migration": "engine_timer_notices_dropped",
+      "reason": "The one-day limit of a retro that is still open. The new daemon ends a retro only at its report, the failure of its agent or a move of the issue, and nothing in the boot starts the agent of an open retro except after a project release. So it is unclear what ends this retro if its agent has no queued start.",
+      "verdict": "UNSURE"
+    },
+    {
+      "id": "outbox.retro_bound-task",
+      "table": "outbox",
+      "difference": "changed",
+      "columns": [
+        "payload.task"
+      ],
+      "match": {
+        "kind": "retro_bound"
+      },
+      "migration": "task_retros",
+      "reason": "The limit of a retro gains the name of its task.",
+      "verdict": "kept elsewhere"
+    },
+    {
+      "id": "run_retros.ended_by",
+      "table": "run_retros",
+      "difference": "changed",
+      "columns": [
+        "ended_by"
+      ],
+      "match": {
+        "ended_by": "bound"
+      },
+      "to": {
+        "ended_by": "agent_gone"
+      },
+      "migration": "engine_timer_notices_dropped",
+      "reason": "A retro that ended at its time limit is recorded as ended with its agent gone, which is the word that the new daemon has for it.",
+      "verdict": "kept elsewhere"
+    },
+    {
+      "id": "outbox.status-reassert",
+      "table": "outbox",
+      "difference": "deleted",
+      "match": {
+        "kind": "dispatch_status",
+        "notice": "reassert"
+      },
+      "migration": "close_request_status_rows",
+      "reason": "It set an issue's status in Dispatch back to what the daemon had recorded. The new daemon takes the status that Dispatch accepted.",
+      "verdict": "no longer needed"
+    },
+    {
+      "id": "outbox.status-next-change-todo",
+      "table": "outbox",
+      "difference": "deleted",
+      "match": {
+        "kind": "dispatch_status",
+        "notice": "next-change-todo"
+      },
+      "migration": "close_request_status_rows",
+      "reason": "It set an issue to todo in Dispatch when its next change started. The store shows the change as running, and it is unclear whether the new daemon runs it while Dispatch still shows the earlier status.",
+      "verdict": "UNSURE"
+    },
+    {
+      "id": "outbox.status-reasserted",
+      "table": "outbox",
+      "difference": "deleted",
+      "match": {
+        "kind": [
+          "notice",
+          "controller_notice"
+        ],
+        "notice": "status-reasserted"
+      },
+      "migration": "close_request_status_rows",
+      "reason": "It told an architect that another session had set the status of its issue and that the daemon had set it back. The status in Dispatch already shows that.",
+      "verdict": "no longer needed"
+    },
+    {
+      "id": "status_write_ids",
+      "table": "status_write_ids",
+      "difference": "table_dropped",
+      "migration": "close_request_status_rows",
+      "reason": "The identity of each write of a next change's todo, which kept a repeated write from counting twice. The new daemon makes no such write.",
+      "verdict": "no longer needed"
+    },
+    {
+      "id": "check_states",
+      "table": "check_states",
+      "difference": "table_dropped",
+      "migration": "check_states_dropped",
+      "reason": "A copy of the state of each check. Dispatch holds the state, and the new daemon reads it there.",
+      "verdict": "no longer needed"
+    },
+    {
+      "id": "check_state_sets",
+      "table": "check_state_sets",
+      "difference": "table_dropped",
+      "migration": "check_states_dropped",
+      "reason": "A copy of the list of checks at a commit. Dispatch holds it, and the new daemon reads it there.",
+      "verdict": "no longer needed"
+    },
+    {
+      "id": "dispatch_issue_refills.marked",
+      "table": "dispatch_issue_refills",
+      "difference": "changed",
+      "columns": [
+        "refilled_at"
+      ],
+      "migration": "dispatch_cancelled_close_seq",
+      "reason": "The project is marked so that its next boot fills its copy of Dispatch's issues again.",
+      "verdict": "kept elsewhere"
+    },
+    {
+      "id": "boot.outbox.workspace-notices",
+      "table": "outbox",
+      "difference": "deleted",
+      "match": {
+        "kind": [
+          "notice",
+          "controller_notice"
+        ],
+        "notice": [
+          "workspace-kept",
+          "workspace-taken",
+          "workspace-no-reader"
+        ]
+      },
+      "migration": "boot: RetireObsoleteWorkAtBoot",
+      "reason": "It told an agent that a pod was kept because its workspace holds work that is on no branch. The new daemon reads no workspace and closes such a pod, so it is unclear who saves that work before the issue's workspace is removed.",
+      "verdict": "UNSURE"
+    },
+    {
+      "id": "boot.outbox.kept-pod-message",
+      "table": "outbox",
+      "difference": "deleted",
+      "match": {
+        "kind": "role_message",
+        "kept_pod": "true"
+      },
+      "migration": "boot: RetireObsoleteWorkAtBoot",
+      "reason": "It told an agent that a pod was kept because its workspace holds work that is on no branch. The new daemon reads no workspace and closes such a pod, so it is unclear who saves that work before the issue's workspace is removed.",
+      "verdict": "UNSURE"
+    },
+    {
+      "id": "boot.outbox.pod-wait-held",
+      "table": "outbox",
+      "difference": "deleted",
+      "match": {
+        "kind": [
+          "notice",
+          "controller_notice"
+        ],
+        "notice": "pod-wait-held"
+      },
+      "migration": "boot: RetireObsoleteWorkAtBoot",
+      "reason": "It told an agent that a start waits because the workspace of its pod could not be read. The new daemon reads no workspace, so the start no longer waits for that.",
+      "verdict": "no longer needed"
+    },
+    {
+      "id": "boot.outbox.issue_bundle",
+      "table": "outbox",
+      "difference": "deleted",
+      "match": {
+        "kind": "issue_bundle"
+      },
+      "migration": "boot: RetireObsoleteWorkAtBoot",
+      "reason": "The check of a pod whose issue left the workflow. The boot queues the pod's close in its place, or leaves it to the pass that closes left pods (daemon.closeLeftPods).",
+      "verdict": "kept elsewhere"
+    },
+    {
+      "id": "boot.outbox.merge_forward",
+      "table": "outbox",
+      "difference": "deleted",
+      "match": {
+        "kind": "merge_forward"
+      },
+      "migration": "boot: RetireObsoleteWorkAtBoot",
+      "reason": "It asked an agent to merge the base into its branch, for example because of a conflict. The new daemon has no such request, and it is unclear who tells that agent.",
+      "verdict": "UNSURE"
+    },
+    {
+      "id": "boot.pull_requests.merge_forward",
+      "table": "pull_requests",
+      "difference": "changed",
+      "columns": [
+        "merge_forward"
+      ],
+      "migration": "boot: RetireObsoleteWorkAtBoot",
+      "reason": "The state of a request to merge the base into a branch. The queued request itself is judged on its own.",
+      "verdict": "no longer needed"
+    },
+    {
+      "id": "boot.outbox.phase_ended",
+      "table": "outbox",
+      "difference": "changed",
+      "columns": [
+        "payload.mergeForward"
+      ],
+      "match": {
+        "kind": "phase_ended"
+      },
+      "migration": "boot: RetireObsoleteWorkAtBoot",
+      "reason": "The message that a phase ended stays queued without the part about a request to merge the base.",
+      "verdict": "kept elsewhere"
+    },
+    {
+      "id": "boot.pod_holds",
+      "table": "pod_holds",
+      "difference": "changed",
+      "columns": [
+        "ended"
+      ],
+      "match": {
+        "reason": [
+          "unpushed_work",
+          "workspace_unread",
+          "workspace_no_reader",
+          "unowned_unpushed_work",
+          "unowned_workspace_unread",
+          "unowned_workspace_no_reader"
+        ]
+      },
+      "migration": "boot: RetireObsoleteWorkAtBoot",
+      "reason": "A count of how long a pod was kept for its workspace. The new daemon reads no workspace and keeps no such count.",
+      "verdict": "no longer needed"
+    },
+    {
+      "id": "boot.pod_replacements",
+      "table": "pod_replacements",
+      "difference": "changed",
+      "columns": [
+        "record.at",
+        "record.role",
+        "record.head",
+        "record.changed",
+        "record.commits",
+        "record.count",
+        "record.failed",
+        "record.confirmed"
+      ],
+      "migration": "boot: RetireObsoleteWorkAtBoot",
+      "reason": "What the last read of a workspace found before its pod was replaced. The new daemon reads no workspace; the replacement itself stays.",
+      "verdict": "no longer needed"
+    },
+    {
+      "id": "boot.project_releases",
+      "table": "project_releases",
+      "difference": "changed",
+      "columns": [
+        "ended_at",
+        "ended_by"
+      ],
+      "migration": "boot: EndProjectReleasesAtBoot",
+      "reason": "The boot ends an open project release, and starts the agents that it had stopped.",
+      "verdict": "kept elsewhere"
+    },
+    {
+      "id": "boot.leader",
+      "table": "leader",
+      "difference": "changed",
+      "columns": [
+        "epoch",
+        "boot"
+      ],
+      "migration": "boot: TakeEpoch",
+      "reason": "Every boot takes the next leader epoch and names itself as the leader.",
+      "verdict": "kept elsewhere"
+    },
+    {
+      "id": "boot.design_gates",
+      "table": "design_gates",
+      "difference": "changed",
+      "columns": [
+        "carried",
+        "latest_digest_version",
+        "approval_current",
+        "latest_digest",
+        "latest_digest_seq",
+        "latest_digest_at",
+        "approved_digest",
+        "told_open",
+        "basis_root_version"
+      ],
+      "migration": "boot: RecordWorkflowBoot",
+      "reason": "After a boot of another release the daemon clears its copies of a document's digests and queues a read of each closed gate, which fills them again from Dispatch. The approved version stays.",
+      "verdict": "kept elsewhere"
+    }
+  ],
+  "unread": [
+    {
+      "name": "base_merge_read_outcomes",
+      "reason": "The answer of a finished read of a pull request after its base moved. A target with an answer must not be asked again. The new daemon knows neither this row nor what reads it, and nobody has decided what becomes of it.",
+      "verdict": "UNSURE"
+    },
+    {
+      "name": "base_merge_read.outcome",
+      "reason": "The same answer, stored inside the queued read itself. The new daemon knows neither this row nor what reads it, and nobody has decided what becomes of it.",
+      "verdict": "UNSURE"
+    },
+    {
+      "name": "base_merge_read",
+      "reason": "A queued read of pull requests whose base moved. The new build cannot decode it. The new daemon knows neither this row nor what reads it, and nobody has decided what becomes of it.",
+      "verdict": "UNSURE"
+    },
+    {
+      "name": "base_recheck",
+      "reason": "It finds the pull requests that a moved base makes stale, and queues their read. The new build cannot decode it. The new daemon knows neither this row nor what reads it, and nobody has decided what becomes of it.",
+      "verdict": "UNSURE"
+    },
+    {
+      "name": "base_settlement",
+      "reason": "It settles an issue again after the base of its pull request moved. The new build cannot decode it. The new daemon knows neither this row nor what reads it, and nobody has decided what becomes of it.",
+      "verdict": "UNSURE"
+    }
+  ]
+}

@@ -1,0 +1,341 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	_ "embed"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+)
+
+//go:embed testdata/old-store.sql
+var oldStoreSQL string
+
+//go:embed testdata/base-reads.sql
+var baseReadsSQL string
+
+//go:embed testdata/seed.sql
+var seedSQL string
+
+const (
+	runAsProgram     = "LEGION_STORE_CHECK_TEST_RUN"
+	manifestOverride = "LEGION_STORE_CHECK_TEST_MANIFEST"
+	planted          = "sk-PLANTED-7f3a91-do-not-print"
+	plantedKey       = "plantedletters"
+	oldStoreVersion  = 20261223125516
+)
+
+var templates struct {
+	sync.Mutex
+	made map[string]string
+}
+
+func TestMain(m *testing.M) {
+	if os.Getenv(runAsProgram) != "" {
+		if path := os.Getenv(manifestOverride); path != "" {
+			changed, err := os.ReadFile(path)
+			if err != nil {
+				panic(err)
+			}
+			reviewedJSON = changed
+		}
+		main()
+		return
+	}
+	code := testwait.Run(m)
+	stopServers()
+	os.Exit(code)
+}
+
+func programCopyRefusal() error {
+	if os.Getenv(runAsProgram) != "" {
+		return errors.New("a copy of the test binary that runs as the program starts no copy")
+	}
+	return nil
+}
+
+func databaseName(t *testing.T, what string) string {
+	t.Helper()
+	var suffix [6]byte
+	if _, err := rand.Read(suffix[:]); err != nil {
+		t.Fatal(err)
+	}
+	return what + "_" + hex.EncodeToString(suffix[:])
+}
+
+func template(t *testing.T, what string, sql ...string) string {
+	t.Helper()
+	stores := storesServer(t)
+	templates.Lock()
+	defer templates.Unlock()
+	if name, ok := templates.made[what]; ok {
+		return name
+	}
+	name := databaseName(t, what)
+	if err := stores.execute("postgres", "create database "+name+" template template0"); err != nil {
+		t.Fatalf("create the %s template: %v", what, err)
+	}
+	if templates.made == nil {
+		templates.made = map[string]string{}
+	}
+	templates.made[what] = name
+	for i, statements := range sql {
+		if err := stores.execute(name, statements); err != nil {
+			t.Fatalf("fill the %s template, part %d: %v", what, i+1, err)
+		}
+	}
+	return name
+}
+
+func emptyStore(t *testing.T) string { return copyOf(t, template(t, "empty", oldStoreSQL)) }
+
+func seededStore(t *testing.T) string {
+	return copyOf(t, template(t, "seeded", oldStoreSQL, seedSQL))
+}
+
+func copyOf(t *testing.T, from string) string {
+	t.Helper()
+	name := databaseName(t, "store")
+	templates.Lock()
+	defer templates.Unlock()
+	if err := storesServer(t).execute("postgres", "create database "+name+" template "+from+" strategy file_copy"); err != nil {
+		t.Fatalf("copy the template: %v", err)
+	}
+	return name
+}
+
+func alter(t *testing.T, store string, sql string, args ...any) {
+	t.Helper()
+	err := storesServer(t).on(store, func(ctx context.Context, conn *pgx.Conn) error {
+		if len(args) == 0 {
+			_, err := conn.PgConn().Exec(ctx, sql).ReadAll()
+			return err
+		}
+		_, err := conn.Exec(ctx, sql, args...)
+		return err
+	})
+	if err != nil {
+		t.Fatalf("change the store: %v", err)
+	}
+}
+
+func dumpOf(t *testing.T, store string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "store.dump")
+	output, err := exec.Command(postgresProgram(t, "pg_dump"), "-Fc", "--no-owner", "-f", path, storesServer(t).address(store)).CombinedOutput()
+	if err != nil {
+		t.Fatalf("pg_dump: %v: %s", err, output)
+	}
+	return path
+}
+
+type outcome struct {
+	code           int
+	stdout, stderr string
+	markdown, json string
+}
+
+type options struct {
+	record      func(map[string]any)
+	noRecord    bool
+	manifest    func(map[string]any)
+	dsn         string
+	path        string
+	environment []string
+	during      func(*os.Process, *server)
+}
+
+func rowCounts(t *testing.T, store string) (map[string]int64, []int64) {
+	t.Helper()
+	rows := map[string]int64{}
+	var versions []int64
+	err := storesServer(t).on(store, func(ctx context.Context, conn *pgx.Conn) error {
+		names, err := conn.Query(ctx, `select tablename::text from pg_tables where schemaname = 'public'`)
+		if err != nil {
+			return err
+		}
+		tables, err := pgx.CollectRows(names, pgx.RowTo[string])
+		if err != nil {
+			return err
+		}
+		for _, table := range tables {
+			var count int64
+			if err := conn.QueryRow(ctx, "select count(*) from "+pgx.Identifier{table}.Sanitize()).Scan(&count); err != nil {
+				return err
+			}
+			rows["public."+table] = count
+		}
+		found, err := conn.Query(ctx, `select version::bigint from schema_version order by version`)
+		if err != nil {
+			return err
+		}
+		versions, err = pgx.CollectRows(found, pgx.RowTo[int64])
+		return err
+	})
+	if err != nil {
+		t.Fatalf("count the store's rows: %v", err)
+	}
+	return rows, versions
+}
+
+func checkStore(t *testing.T, store string, o options) outcome {
+	t.Helper()
+	dump := dumpOf(t, store)
+	rows, versions := rowCounts(t, store)
+	content, err := os.ReadFile(dump)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(content)
+	record := map[string]any{"project": "FIX", "name": "seeded", "sha256": hex.EncodeToString(sum[:]), "versions": versions, "rows": rows}
+	if o.record != nil {
+		o.record(record)
+	}
+	return checkDump(t, dump, record, o)
+}
+
+func checkDump(t *testing.T, dump string, record map[string]any, o options) outcome {
+	t.Helper()
+	if err := programCopyRefusal(); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	environment := append([]string{runAsProgram + "=1", "SNAPSHOT_DUMP=" + dump, "CHECK_ARTIFACTS=" + dir,
+		"PATH=" + os.Getenv("PATH"), "HOME=" + dir}, o.environment...)
+	var scratch *server
+	if o.dsn == "" {
+		scratch = scratchServer(t)
+		o.dsn = scratch.dsn
+	}
+	environment = append(environment, "SCRATCH_DSN="+o.dsn)
+	if o.path != "" {
+		environment = append(environment, "PATH="+o.path)
+	}
+	if !o.noRecord {
+		encoded, err := json.Marshal(record)
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(t.TempDir(), "record.json")
+		if err := os.WriteFile(path, encoded, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		environment = append(environment, "SNAPSHOT_RECORD="+path)
+	}
+	if added := unreviewedMigrations(t); o.manifest != nil || len(added) > 0 {
+		var changed map[string]any
+		if err := json.Unmarshal(reviewedJSON, &changed); err != nil {
+			t.Fatal(err)
+		}
+		changed["migrations"] = append(changed["migrations"].([]any), added...)
+		if o.manifest != nil {
+			o.manifest(changed)
+		}
+		encoded, err := json.Marshal(changed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(t.TempDir(), "reviewed.json")
+		if err := os.WriteFile(path, encoded, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		environment = append(environment, manifestOverride+"="+path)
+	}
+	program, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, program)
+	cmd.Env = environment
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start the check: %v", err)
+	}
+	if o.during != nil {
+		o.during(cmd.Process, scratch)
+	}
+	runErr := cmd.Wait()
+	var exit *exec.ExitError
+	if runErr != nil && !errors.As(runErr, &exit) {
+		t.Fatalf("run the check: %v", runErr)
+	}
+	result := outcome{code: cmd.ProcessState.ExitCode(), stdout: stdout.String(), stderr: stderr.String()}
+	for name, into := range map[string]*string{"report.md": &result.markdown, "report.json": &result.json} {
+		content, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			t.Errorf("the check wrote no %s: %v", name, err)
+		}
+		*into = string(content)
+	}
+	t.Logf("exit %d\n%s%s", result.code, result.stdout, result.stderr)
+	if scratch != nil {
+		if left := scratch.databases(t); len(left) != 3 {
+			t.Errorf("the check left databases behind: %q", left)
+		}
+	}
+	return result
+}
+
+func (o outcome) step(name string) string {
+	for line := range strings.Lines(o.stdout) {
+		if strings.HasPrefix(line, "step "+name+": ") {
+			return strings.TrimSpace(line)
+		}
+	}
+	return ""
+}
+
+func (o outcome) last() string {
+	lines := strings.Split(strings.TrimSpace(o.stdout), "\n")
+	return lines[len(lines)-1]
+}
+
+func (o outcome) everything() string {
+	return o.stdout + o.stderr + o.markdown + o.json
+}
+
+func requireOK(t *testing.T, o outcome) {
+	t.Helper()
+	if o.code != 0 || !strings.HasPrefix(o.last(), "legion-store-check: OK: FIX seeded") {
+		t.Errorf("exit %d, last line %q; want exit 0 and OK", o.code, o.last())
+	}
+}
+
+func requireRefused(t *testing.T, o outcome, step string, names ...string) {
+	t.Helper()
+	if o.code != 3 || !strings.HasPrefix(o.last(), "legion-store-check: REFUSED: ") {
+		t.Errorf("exit %d, last line %q; want exit 3 and REFUSED", o.code, o.last())
+	}
+	if !strings.HasPrefix(o.step(step), fmt.Sprintf("step %s: FAIL", step)) {
+		t.Errorf("step line %q; want step %s to FAIL", o.step(step), step)
+	}
+	found := false
+	for line := range strings.Lines(o.stdout) {
+		named := strings.HasPrefix(line, "  finding: ")
+		for _, name := range names {
+			named = named && strings.Contains(line, name)
+		}
+		found = found || named
+	}
+	if !found {
+		t.Errorf("no finding line names all of %q", names)
+	}
+}
