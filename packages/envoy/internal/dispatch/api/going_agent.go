@@ -482,6 +482,10 @@ func (a *AgentListener) end(ctx context.Context, req agentwire.EndRequest) (agen
 		err := goingrun.ParkPlan(ctx, a.s.deps.Store.Pool, req.Run, req.LeaseToken)
 		return agentwire.EndAnswer{}, goingWorkerError(agentwire.CallEnd, req.Run, err)
 	}
+	if req.State == agentwire.StateUnfinished {
+		err := goingrun.ReleaseUnfinished(a.storeContext(ctx), a.s.deps.Store.Pool, req.Run, req.LeaseToken)
+		return agentwire.EndAnswer{}, goingWorkerError(agentwire.CallEnd, req.Run, err)
+	}
 	if !goingrun.Ended(req.State) {
 		return agentwire.EndAnswer{}, goingAgentRefusal(agentwire.CodeBadRequest, "an end names a terminal run state")
 	}
