@@ -1,0 +1,138 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+)
+
+func TestASearchFirstTryIsRecordedBeforeTheKeyAndSurvivesAnotherStore(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"search_items_kind_written_at", "search_items_bm25_comment"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			database := openTestStore(t)
+			ctx := context.Background()
+			otherTaskExec(t, database, "drop index "+name)
+			free := holdKey(t, database, SearchIndexLockKey, false)
+			defer free()
+			index := searchIndexNamed(t, name)
+			if _, err := database.buildSearchIndexes(ctx, []SearchIndex{index}); !errors.Is(err, ErrSearchIndexBuildHeld) {
+				t.Fatalf("the first held pass = %v, want ErrSearchIndexBuildHeld", err)
+			}
+			row := firstTryRow(t, database, name)
+			if row.version != 0 || row.table != "search_items" {
+				t.Fatalf("first try = %+v, want version 0 on search_items", row)
+			}
+			if _, err := database.Pool.Exec(ctx, "update index_build_declarations set owed_since = now() - interval '7 hours' where index_name = $1", name); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := database.buildSearchIndexes(ctx, []SearchIndex{index}); !errors.Is(err, ErrSearchIndexBuildHeld) {
+				t.Fatalf("the later held pass = %v, want ErrSearchIndexBuildHeld", err)
+			}
+			earlier := openStoreAt(t, database.Pool.Config().ConnString())
+			rows, err := earlier.DeclaredIndexes(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, row := range rows {
+				if row.Index == name && row.Age > 6*time.Hour && row.Version == 0 {
+					return
+				}
+			}
+			t.Fatalf("another store reads %v, want %s overdue from its first try", rows, name)
+		})
+	}
+}
+
+func TestAMeaningVectorFirstTryRecordsEveryMissingGraphBeforeTheKey(t *testing.T) {
+	t.Parallel()
+	database := openLabelTestStore(t)
+	ctx := context.Background()
+	otherTaskExec(t, database, "insert into projects (key, name, default_assignee) values ('LATE', 'Later', 'alice@example.test')")
+	if err := database.EnsureMeaningVectorPartitions(ctx); err != nil {
+		t.Fatal(err)
+	}
+	otherTaskExec(t, database, "update meaning_vectors_fill set done = true, paused = false, requires_backup = false")
+	free := holdKey(t, database, meaningVectorsIndexLockKey, false)
+	defer free()
+	if _, err := database.BuildMeaningVectorIndexes(ctx); !errors.Is(err, ErrMeaningVectorIndexBuildHeld) {
+		t.Fatalf("the held vector pass = %v, want ErrMeaningVectorIndexBuildHeld", err)
+	}
+	for _, name := range []string{"meaning_vectors_p_labl_hnsw", "meaning_vectors_p_late_hnsw"} {
+		row := firstTryRow(t, database, name)
+		if row.version != 0 || row.table+"_hnsw" != name {
+			t.Fatalf("first try of %s = %+v, want version 0 and its partition", name, row)
+		}
+	}
+}
+
+func TestACompletedBackgroundBuildClearsItsFirstTryAndALaterDropStartsAnother(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	ctx := context.Background()
+	index := searchIndexNamed(t, "search_items_kind_written_at")
+	otherTaskExec(t, database, "drop index "+index.Name)
+	free := holdKey(t, database, SearchIndexLockKey, false)
+	if _, err := database.buildSearchIndexes(ctx, []SearchIndex{index}); !errors.Is(err, ErrSearchIndexBuildHeld) {
+		t.Fatal(err)
+	}
+	before := firstTryRow(t, database, index.Name).since
+	free()
+	if _, err := database.buildSearchIndexes(ctx, []SearchIndex{index}); err != nil {
+		t.Fatal(err)
+	}
+	requireNoFirstTry(t, database, index.Name)
+	otherTaskExec(t, database, "drop index "+index.Name)
+	free = holdKey(t, database, SearchIndexLockKey, false)
+	defer free()
+	if _, err := database.buildSearchIndexes(ctx, []SearchIndex{index}); !errors.Is(err, ErrSearchIndexBuildHeld) {
+		t.Fatal(err)
+	}
+	if after := firstTryRow(t, database, index.Name).since; !after.After(before) {
+		t.Fatalf("the new first try %s is not after the completed try %s", after, before)
+	}
+}
+
+func TestTheDeclarationsReadDeletesOnlyBuiltFirstTries(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	ctx := context.Background()
+	otherTaskExec(t, database, `insert into index_build_declarations (version, schema, table_name, index_name, owed_since) values
+		(0, 'public', 'search_items', 'search_items_kind_written_at', now()),
+		(1, 'public', 'search_items', 'search_items_search', now()) on conflict do nothing`)
+	if _, err := database.DeclaredIndexes(ctx); err != nil {
+		t.Fatal(err)
+	}
+	requireNoFirstTry(t, database, "search_items_kind_written_at")
+	if row := firstTryRow(t, database, "search_items_search"); row.version != 1 {
+		t.Fatalf("a migration's declaration changed: %+v", row)
+	}
+}
+
+type firstTryDeclaration struct {
+	version int64
+	table   string
+	since   time.Time
+}
+
+func firstTryRow(t *testing.T, database *Store, name string) firstTryDeclaration {
+	t.Helper()
+	var row firstTryDeclaration
+	if err := database.Pool.QueryRow(context.Background(), "select version, table_name, owed_since from index_build_declarations where schema = 'public' and index_name = $1", name).Scan(&row.version, &row.table, &row.since); err != nil {
+		t.Fatalf("read the first try of %s: %v", name, err)
+	}
+	return row
+}
+
+func requireNoFirstTry(t *testing.T, database *Store, name string) {
+	t.Helper()
+	var version int64
+	err := database.Pool.QueryRow(context.Background(), "select version from index_build_declarations where schema = 'public' and index_name = $1 and version = 0", name).Scan(&version)
+	if !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatalf("the first try of %s = %d (%v), want no row", name, version, err)
+	}
+}

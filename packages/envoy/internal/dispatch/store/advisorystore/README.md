@@ -2,6 +2,7 @@
 
 `advisorystore` holds one row for each advisory lock that Dispatch takes (`rows.go`), and a Go call on its row takes its lock through that row's take (`take.go`).
 Until every caller moves onto its row, callers in `store` and elsewhere still take the same keys through their older functions.
+The previous release's `INBOXIDX` key is only read as a build guard now; this release takes no lock under it.
 This file publishes the order in which a transaction takes those locks, and says how a take in a batch is timed.
 The doc comments of `rows.go`, `take.go`, `batch.go`, `lockwait.go`, `timers.go`, `writeclock.go`, `recorder.go` and `order.go` say how a row, a take, a wait, a timer, the write clock and a record work.
 
@@ -140,7 +141,8 @@ The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`o
 - `meaning-vectors-owner`
 - `priority-members`
 - `clickhouse-migration`
-- `deferred-index-build`
+- `owed-index-build`
+- `migration-run`
 - `github-graphql-slot`
 <!-- end of advisory lock order -->
 

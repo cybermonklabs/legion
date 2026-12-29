@@ -1,0 +1,101 @@
+package store
+
+import (
+	"context"
+	"fmt"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/pgmigrate"
+)
+
+var firstTryBuiltSQL = `exists (select from pg_namespace n join pg_class t on t.relnamespace = n.oid
+	join pg_index i on i.indrelid = t.oid join pg_class x on x.oid = i.indexrelid
+	where n.nspname = d.schema and t.relname = d.table_name and x.relname = d.index_name
+	and ` + pgmigrate.BuiltIndexSQL("i", "d.unique_build") + `)`
+
+func clearBuiltFirstTries(ctx context.Context, q *Pool) error {
+	_, err := q.Exec(ctx, `delete from public.index_build_declarations d where d.version = 0 and `+firstTryBuiltSQL)
+	if err != nil {
+		return fmt.Errorf("clear the first tries of built indexes: %w", err)
+	}
+	return nil
+}
+
+func (s *Store) searchFirstTries(ctx context.Context, indexes []SearchIndex) error {
+	ranking, err := s.SearchRanking(ctx, s.Pool)
+	if err != nil {
+		return err
+	}
+	names := make([]string, 0, len(indexes))
+	for _, index := range ranking.needs(indexes) {
+		names = append(names, index.Name)
+	}
+	if err := s.clearSearchFirstTries(ctx, ranking); err != nil {
+		return err
+	}
+	_, err = s.Pool.Exec(ctx, `insert into public.index_build_declarations
+		(version, schema, table_name, index_name, unique_build, owed_since)
+		select 0, 'public', 'search_items', name, false, now() from unnest($1::text[]) name
+		where not exists (select from pg_index i join pg_class c on c.oid = i.indexrelid
+			where i.indrelid = to_regclass('public.search_items') and c.relname = name and `+searchIndexReadable+`)
+		on conflict do nothing`, names)
+	if err != nil {
+		return fmt.Errorf("record search index first tries: %w", err)
+	}
+	return nil
+}
+
+// ClearSearchIndexFirstTries removes first-try rows for search indexes that are valid or no longer
+// needed by this process's ranking. A worker calls it at start even when it needs no build pass.
+func (s *Store) ClearSearchIndexFirstTries(ctx context.Context) error {
+	ranking, err := s.SearchRanking(ctx, s.Pool)
+	if err != nil {
+		return err
+	}
+	return s.clearSearchFirstTries(ctx, ranking)
+}
+
+func (s *Store) clearSearchFirstTries(ctx context.Context, ranking SearchRanking) error {
+	var names []string
+	for _, index := range ranking.needs(searchIndexes) {
+		names = append(names, index.Name)
+	}
+	_, err := s.Pool.Exec(ctx, `delete from public.index_build_declarations d
+		where d.version = 0 and d.schema = 'public' and d.table_name = 'search_items'
+		and (not (d.index_name = any($1::text[])) or `+firstTryBuiltSQL+`)`, names)
+	return err
+}
+
+func (s *Store) meaningVectorFirstTries(ctx context.Context, record bool) error {
+	if _, err := s.Pool.Exec(ctx, `delete from public.index_build_declarations d
+		where d.version = 0 and d.schema = 'public' and d.index_name = d.table_name || '_hnsw'
+		and starts_with(d.table_name, 'meaning_vectors_')
+		and (`+firstTryBuiltSQL+` or not exists (select from pg_inherits h
+			join pg_class c on c.oid = h.inhrelid join pg_namespace n on n.oid = c.relnamespace
+			join public.projects p on c.relname = public.meaning_vectors_partition_name(p.key)
+			where h.inhparent = 'public.meaning_vectors'::regclass and n.nspname = d.schema and c.relname = d.table_name))`); err != nil {
+		return fmt.Errorf("clear settled meaning-vector first tries: %w", err)
+	}
+	if !record {
+		return nil
+	}
+	_, err := s.Pool.Exec(ctx, `insert into public.index_build_declarations
+		(version, schema, table_name, index_name, unique_build, owed_since)
+		select 0, 'public', c.relname, c.relname || '_hnsw', false, now()
+		from pg_inherits h join pg_class c on c.oid = h.inhrelid join pg_namespace n on n.oid = c.relnamespace
+		join public.projects p on c.relname = public.meaning_vectors_partition_name(p.key)
+		where h.inhparent = 'public.meaning_vectors'::regclass and n.nspname = 'public'
+		and not exists (select from pg_index i join pg_class x on x.oid = i.indexrelid
+			where i.indrelid = c.oid and x.relname = c.relname || '_hnsw' and `+searchIndexReadable+`)
+		on conflict do nothing`)
+	if err != nil {
+		return fmt.Errorf("record meaning-vector first tries: %w", err)
+	}
+	return nil
+}
+
+func deleteFirstTry(ctx context.Context, conn *pgx.Conn, schema, index string) error {
+	_, err := conn.Exec(ctx, `delete from public.index_build_declarations where version = 0 and schema = $1 and index_name = $2`, schema, index)
+	return err
+}

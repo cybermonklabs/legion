@@ -272,12 +272,16 @@ func dropOwableIndexes(ctx context.Context, database *store.Store) error {
 }
 
 func dropOwableIndexesIn(databaseURL string) error {
-	return throughStore(databaseURL, func(ctx context.Context, database *store.Store) error {
+	err := throughStore(databaseURL, func(ctx context.Context, database *store.Store) error {
 		if err := dropOwableIndexes(ctx, database); err != nil {
 			return err
 		}
 		return database.CheckNoOwableIndexStandsForTest(ctx)
 	})
+	if err != nil {
+		return fmt.Errorf("drop the owable indexes of the clone of the snapshot's template: %w", err)
+	}
+	return nil
 }
 
 // partitionTemplate makes the text_trees partition of this build's display-tree version on the
@@ -2048,8 +2052,7 @@ func adminApplicationName() string {
 }
 
 func databaseURL(server url.URL, database string) string {
-	server.Path = "/" + database
-	return server.String()
+	return testdb.DatabaseURL(server, database)
 }
 
 func randomSuffix() (string, error) {

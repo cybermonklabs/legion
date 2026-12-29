@@ -54,6 +54,9 @@ func (s *Store) BuildMeaningVectorIndexes(ctx context.Context) (built []string, 
 	if defaultRows != 0 {
 		slog.Warn("dispatch: meaning vector default partition contains rows; use an exact scan", "rows", defaultRows)
 	}
+	if err := s.meaningVectorFirstTries(ctx, ready && pending); err != nil {
+		return nil, err
+	}
 	if !ready || !pending {
 		return nil, nil
 	}
@@ -177,12 +180,15 @@ func (s *Store) createMeaningVectorIndex(ctx context.Context, pooled *pgxpool.Co
 	}
 	start := time.Now()
 	slog.Info("dispatch: building a meaning vector index", "index", name, "leftover", state == searchIndexLeftover)
-	outlived, err := s.buildOutlivingContext(ctx, pooled, name, table, nil, nil, func(sent func()) error {
+	outlived, err := s.buildOutlivingContext(ctx, pooled, name, table, nil, func(sent, _ func()) error {
 		return locking.ExecIndexBuildOutlivingCancel(ctx, conn, build, nil, sent)
 	})
 	if err != nil {
-		return meaningVectorIndexResult{outlived: outlived}, fmt.Errorf("build meaning vector index %s: %w", name, err)
+		return meaningVectorIndexResult{outlived: outlived}, fmt.Errorf("build meaning vector index %s: %w", name, backgroundGiveWay(err))
 	}
 	slog.Info("dispatch: built a meaning vector index", "index", name, "took", time.Since(start).String())
+	if err := deleteFirstTry(ctx, conn, "public", name); err != nil {
+		return meaningVectorIndexResult{created: true}, err
+	}
 	return meaningVectorIndexResult{created: true, outlived: outlived}, nil
 }

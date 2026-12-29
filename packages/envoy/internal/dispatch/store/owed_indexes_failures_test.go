@@ -42,6 +42,10 @@ func TestAUniqueBuildOverSharedKeysFailsForGoodAndDropsItsIndex(t *testing.T) {
 	if !failure.SQLState.Is(pgerrcode.UniqueViolation) {
 		t.Errorf("the failure's SQLState is %+v, want 23505", failure.SQLState)
 	}
+	if pgErr := failure.SQLState.PgError(); pgErr == nil || pgErr.Detail == "" || !strings.Contains(failure.Err.Error(), pgErr.Detail) ||
+		!strings.Contains(failure.Err.Error(), "delete or change the rows that share a key first") {
+		t.Errorf("the failure's error %v lost the duplicate key's detail or repair", failure.Err)
+	}
 	t.Logf("the failure: %v", err)
 	if _, _, found := indexValidity(t, store, "u_k"); found {
 		t.Fatal("an INVALID u_k stands once the failed call answered, want it dropped at once")

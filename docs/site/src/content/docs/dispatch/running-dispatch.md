@@ -1197,10 +1197,12 @@ A server process that runs `all` at the default pool sizes has a ceiling of `Con
 The HNSW freeze runs in `worker`, and uses one lease reservation and those direct work connections.
 Those direct connections and the background index builds' pool remain unscaled even in a budgeted test process, and the lease pool's test minimum is four.
 Count serving, surge and terminating Dispatch processes together when sizing a roll, and with `DISPATCH_MIGRATE_STEP=on` the `envoy-dispatch migrate` process beside them.
-Two kinds of connection are outside `ConnectionsPerProcess`, four at most across the deployment.
-While a process migrates a pending version, the migration runner's lock watch dials one of them beside the migration's own connection; one process migrates at a time.
+Three kinds of connection are outside `ConnectionsPerProcess`.
+The migration runner's lock watch uses one connection beside the migration's own connection; one migration applies at a time.
 A concurrent index build that a stopping process leaves running keeps its backend past the process: at most one for each of the search, meaning-vector and owed index builds.
-A PostgreSQL instance permits as many Dispatch processes at this ceiling as `ConnectionsPerProcess` fits whole into `max_connections` less `superuser_reserved_connections` and those four: `floor((max_connections - superuser_reserved_connections - 4) / ConnectionsPerProcess)`.
+Each concurrent migration run also holds a dedicated session through its retry pauses, with a 60-second idle timeout renewed every 20 seconds, so another `bm25` build does not start between its attempts.
+Count one such session for each migrate Job that can overlap, or, with the migrate step off, each new pod that can migrate during a roll.
+For `N` such runs the process ceiling is `floor((max_connections - superuser_reserved_connections - 4 - N) / ConnectionsPerProcess)`.
 
 What a reader sees while two servers are serving:
 
@@ -1708,7 +1710,7 @@ gives the commands.
 
 Dispatch has no pre-deploy migration census: `envoy-dispatch census` with no flag exits 2. CI
 lints each migration a change adds with Squawk, a maintained PostgreSQL migration linter.
-Dispatch applies each migration but an optional index's build under a lock timeout.
+Dispatch bounds each migration's lock waits; a marked concurrent build on a table larger than the size bound is recorded as owed instead of built in the run.
 Each transactional migration also runs under a five-minute statement timeout, which it can change
 with `SET LOCAL statement_timeout`.
 A migration that declares a statement timeout for a concurrent index build is refused; a migration
@@ -1723,16 +1725,22 @@ The two builds whose indexes migrations `20261124011837` and `20261124011838` dr
 while either drop is still pending in the run, the run builds them whatever their table's size.
 It builds an index on a smaller table within one 30-second budget that the run's builds share, and
 records a build that the budget ends, and each later one, as owed too.
-Every server reads the owed index builds as soon as its database is open, a step-on server while it
-waits for its release prerequisites too, and then each hour, and logs
-`dispatch: an index build is overdue` for each index owed for more than 6 hours.
+Every server starts its owed-index check after its database is open: after migration with the step off, and after registration while it waits for release prerequisites with the step on.
+It reads at once and then each hour, and logs `dispatch: an index build is overdue` for each index owed for more than 6 hours.
+Search and meaning-vector tasks also record each missing index at their first try, before checking advisory keys or other builds.
+The overdue check counts six hours from that first try, across later tries and process restarts.
+Those rows go once their index is valid, while migration declarations stay until retirement.
+A search build other than `bm25`, a meaning-vector build and an index retirement give way to a migration that needs their table and retry at a later pass.
+A `bm25` scan cannot be cancelled before its table scan ends, so a migration that uses up its tries fails naming that build and the other `bm25` builds still owed; the running version keeps serving.
+Start the release again after the named builds finish, or immediately if the running build can finish within the next run's approximately three minutes of tries.
+While that run tries, no next `bm25` build starts.
 
 Migration `20261224031500_role_statement_timeout` gives the server's database role a default `statement_timeout` of 30 seconds.
 
-Every server whose roles include `worker` starts four background repairs, and a step-on one a fifth; none of them holds up serving. With the step on, the
-server registers before it starts background work, and the decisions loop and the leased repairs
-wait until its gate opens; with the step off, they start once the listener is bound and the
-server is registered. Three run in order on one lease-pool reservation, each under a lease of its own: `retire-plain-refresh-tokens`, `restore-decided-wordings` and `fill-review-content-hashes`.
+Every server whose roles include `worker` starts four background repairs, and a step-on one a fifth; none of them holds up serving.
+The decisions loop and the leased repairs wait until a step-on server's gate opens; with the step off, they start once the listener is bound and the server is registered.
+The overdue check starts earlier, while a step-on server waits for release prerequisites.
+Three repairs run in order on one lease-pool reservation, each under a lease of its own: `retire-plain-refresh-tokens`, `restore-decided-wordings` and `fill-review-content-hashes`.
 On a step-on server, the parent status repair runs first on the same reservation, under the lease
 `parent-status-repair-once-ready`, with a project in `DISPATCH_PARENT_STATUS_RULE_PROJECTS`.
 Each attempt stops after 30 seconds. A repair that fails, or finds its

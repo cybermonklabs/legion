@@ -446,8 +446,8 @@ func ReadRecords(dir string) ([]Record, map[string]bool, error) {
 // comparison and an enrollment's seed of them (pushstore.LockWaits), a storetest binary's claim of
 // its run and a sweep's try of an ended run's key (storetest's claimRun, sweepOrphans), the meaning
 // vector partition's attach, the display tree partitions' ensure and repair, the meaning vector
-// index build, the index retirement, the optional index builds and the ClickHouse migration runner
-// take their lock with no other; the kept backlink counts' worker tries the expansion's key, or the
+// index build, the index retirement, the owed index job, the migration run's shared-key session
+// and the ClickHouse migration runner take their lock with no other; the kept backlink counts' worker tries the expansion's key, or the
 // keys of the asks it
 // counts, with no other lock; an HNSW freeze pass tries its work guard under its duty lease, on a
 // connection of its own; a move between equal neighbours tries its issue rank keys after its owner
@@ -548,6 +548,7 @@ var Order = []string{
 	MeaningVectorsOwner.Name,
 	PriorityMembers.Name,
 	ClickHouseMigration.Name,
-	DeferredIndexBuild.Name,
+	OwedIndexBuild.Name,
+	MigrationRun.Name,
 	GitHubGraphQLSlot.Name,
 }

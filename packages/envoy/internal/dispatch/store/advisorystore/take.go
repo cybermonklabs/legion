@@ -339,8 +339,12 @@ func LockClickHouseMigration() Take {
 	return take(&ClickHouseMigration, Tried, Session, "", ClickHouseMigrationKey)
 }
 
-func LockDeferredIndexBuild() Take {
-	return take(&DeferredIndexBuild, Tried, Session, "", DeferredIndexKey)
+func LockOwedIndexBuild() Take {
+	return take(&OwedIndexBuild, Tried, Session, "", OwedIndexKey)
+}
+
+func LockMigrationRun() Take {
+	return take(&MigrationRun, Shared, Session, "", MigrationRunKey)
 }
 
 // LockPullRequestLinkRead takes the link-read lock of pull request number of repo, as its head

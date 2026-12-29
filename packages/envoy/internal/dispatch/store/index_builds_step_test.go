@@ -241,8 +241,8 @@ func TestTheStepBuildsAMarkedBuildOnASmallTable(t *testing.T) {
 // build: S, a session of the job's application_name that holds OwedIndexLockKey, as the job's
 // session does, builds an index of t and waits for H's snapshot, holding SHARE UPDATE EXCLUSIVE on
 // t, and the run's alter table t add column d int waits for it at its first lock. The run's lock
-// watch gives way to S (pgmigrate.Locking.GiveWayTo and GiveWayKey, IndexBuildApplication and
-// OwedIndexLockKey on the run's Locking), so Migrate returns nil within 5 s and S's statement
+// watch gives way to S (pgmigrate.Locking.GiveWayTo and GiveWayKeys, IndexBuildApplication and
+// OwedIndexLockKey among the run's keys), so Migrate returns nil within 5 s and S's statement
 // fails with 57014. The control is a run whose Locking gives way to nobody, whose first lock times
 // out at each attempt behind S until the test's bound ends the run.
 //

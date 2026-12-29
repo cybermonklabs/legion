@@ -6,8 +6,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -117,11 +115,7 @@ func TestTheMeaningVectorIndexBuildWaitsForAPartialIndexBuild(t *testing.T) {
 func TestTheMeaningVectorIndexBuildSaysWhoHoldsItsKey(t *testing.T) {
 	requireThePassWaitsBeside(t, "MVHELD", meaningVectorIndexBuildHeldLine, func(database *store.Store) func() {
 		ctx := context.Background()
-		holder, err := pgx.ConnectConfig(ctx, database.Pool.Config().ConnConfig)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { holder.Close(context.Background()) })
+		holder := connectOwn(t, database)
 		if _, err := holder.Exec(ctx, "select pg_advisory_lock($1)", store.MeaningVectorsIndexLockKeyForTest); err != nil {
 			t.Fatalf("hold the meaning vector index build's key: %v", err)
 		}

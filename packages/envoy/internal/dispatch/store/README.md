@@ -215,6 +215,8 @@ The marked builds of `20261118011208` and `20261118011258` are built in the step
 In the transaction that records each marked build, built in the step or owed, the step writes the build's row of `index_build_declarations` ([Background index builds](background-index-builds.md)), unless the set it runs retires the index.
 Where another process recorded the version after the run read it as not recorded, as a process of the build before this one can during the roll onto it, recording an index it built itself, the record meets the version table's own key (SQLSTATE 23505): the run reads the recorded row's identity as the runner reads a recorded version (`pgmigrate.RecheckRecorded`), takes the version as recorded, as if its read had found it, only where this build's file accepts that row, writes no row, logs `dispatch: another process recorded the migration's version first; the run takes it as recorded` (`migration`, `index`, `table`), and goes on; a row of another name or checksum fails the migration with the runner's refusal (`check migration: …`).
 
+A read that needs a new non-unique index on a large table for its speed ships after the release that declares the index, or its release waits until the catalog reads that index valid.
+
 **A unique index on a large table is built concurrently too.**
 `CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS`, in a migration of its own with the same first line, takes `SHARE UPDATE EXCLUSIVE` on the table, which no ordinary read or write waits on, where a build inside a transaction takes `SHARE` and holds off every write for the whole build.
 A unique build can fail with SQLSTATE `23505` and leave an INVALID index; remove the duplicate keys before retrying, or each build can fail again.
@@ -224,6 +226,7 @@ Where the background job builds it, a unique violation is a failure no retry fix
 Whatever its table's size, a marked unique build can be recorded as owed, by its size or by the budget, so two rules hold for every one.
 The release before the one that declares it writes no duplicate of its key: that release serves during the roll, and the build refuses a duplicate write from its second scan on (the same documentation).
 Code that relies on the index, such as an `on conflict` whose target is its key, keeps its earlier path until the catalog reads the index valid, and ships after the release that declares it.
+Under one writer, code can instead use `insert … select … where not exists … on conflict do nothing` with no conflict target, so the same statement works before and after the index is valid; `mergebotstore.JournalDrained` uses this form under the merge bot's single writer lease.
 A migration does not rely on it either, since a migration of any later release can run before the build ends, and PostgreSQL 18 takes no INVALID unique index as a foreign key's target or a conflict's arbiter.
 So three statements run in a task of the store once the catalog reads the index valid: a foreign key whose referenced key a marked build's unique index covers, a constraint `using index` it, and an `insert … on conflict` whose conflict target that index covers, through a view of its table included, which fails with SQLSTATE 42P10 while the index is not valid.
 `TestTheEmbeddedSetAppliesWithItsMarkedBuildsOwed` fails on such a migration ([Background index builds](background-index-builds.md), "A later migration leaves a marked build's index alone"), so this rule covers only a function body, or a branch of a `do` body, that no migration runs on an empty database.
@@ -412,6 +415,10 @@ Before its first build it tries, on that session, the keys that [Background inde
 Before each build it also reads whether another session of the database builds a partial or expression index, whose table scan the build's last wait would wait for, and reads it again right before the build's statement, once the runner has set the session up and dropped any leftover (`pgmigrate.ExecOptions.Before`).
 Where any of these tries or reads finds such a session, it builds nothing more and answers `store.ErrIndexBuildDeferred`.
 It frees its lock, `store.SearchIndexLockKey`, and the keys it took before it closes the connection: a close frees them only once Postgres has ended the backend, which pgx's close does not wait for, so a retirement or a meaning-vector build that the same process starts next would find them held.
+Its session carries `dispatch-index-build` for each non-`bm25` build and every INVALID-leftover drop, so a migration that needs the table cancels that work and the next pass starts it again.
+Before each `bm25` statement it sets `dispatch-search-bm25-build` and reads the migration run's shared session key: a run keeps that key through its retry pauses, so no next `bm25` build starts while it tries.
+A failed migration that still meets a `bm25` build names that build and the other `bm25` builds still owed; [Background index builds](background-index-builds.md), "The other tasks give way, except each BM25 scan", describes the retry.
+Before checking keys or other builds, each pass records its missing indexes' first tries in `index_build_declarations`; the overdue check counts from that time across retries and restarts, and the row goes once its index is valid or the ranking no longer needs it.
 
 Where the builds would wait behind another session's index build (`store.ErrIndexBuildDeferred`), or another session holds `store.SearchIndexLockKey` (`store.ErrSearchIndexBuildHeld`), a step-off boot logs `dispatch: the search index builds would wait behind another session's index build; building them in the background while this process serves` at INFO, with why, serves at once, and leaves them to the background task (`api.RunSearchIndexBuild`).
 A process whose roles do not include `worker` runs no such task: the line reads `a worker process builds` in place of `building`, and a worker process's task builds the indexes (`buildSearchIndexesAtBoot` in `cmd/dispatch/startup_search_indexes.go`).
@@ -474,14 +481,15 @@ Before each drop the retirement also reads whether a session holds `store.Search
 The search key's read follows the rule of [Background index builds](background-index-builds.md), "The job defers to other builds and gives way to a migration run": a search index build's last wait would wait for the snapshot a queued drop holds.
 While a session holds that key, the retirement's WARN line `dispatch: the retirement of an index is deferred behind maintenance of its table or an unavailable replacement; trying again later` names it in its why.
 The retirement writes `dispatch: another session holds the index retirement's advisory lock …` at INFO while another process retires the same indexes, or while a search index build runs, since that build holds the retirement's key (`store.IndexRetirementLockKey`) while it builds.
+The retirement's session carries `dispatch-index-build`, so a migration that needs its table cancels the drop and the retirement tries it again at its next pass.
 
 Only retirement takes a marked build's index out of the owed set ([Background index builds](background-index-builds.md)).
 `store.RetiredIndexes` lists, beside `embeddings_cosine`, the four indexes of marked builds that landed migrations drop, each with the migration that drops it (`droppedBy`): `issues_in_flight` (built by `20261206010103`, dropped by `20261207080201`), `delivery_run_jobs_failed` (`20261126203311`, dropped by `20261211125128`), `embeddings_window_embedded` (`20261118011208`, dropped by `20261124011837`) and `embeddings_window_unembedded` (`20261118011258`, dropped by `20261124011838`).
 So the background job builds none of them again.
-It also lists the narrow Inbox indexes `user_threads_unread` and `user_threads_dismissed`, which no marked build makes: each names its covering replacement, and the retirement drops it only once that replacement matches its definition and is valid, ready and live ([Retire the narrow Inbox indexes](#retire-the-narrow-inbox-indexes)).
+The narrow Inbox indexes are retired under the replacement rule in [Retire the narrow Inbox indexes](#retire-the-narrow-inbox-indexes).
 During the roll of a release that retires an owed index, the release before still owes it: its job builds the index again, and its overdue check can write the overdue line, until its processes stop.
 Where the retiring release also drops the index's column or table, that build fails, and the job of the release before writes `dispatch: an index build failed` in place of the build.
-An index built again in that way stands until a later process start retires it, since each process retires the listed indexes once, after it starts to serve.
+An index built again in that way stands until a later start of a process whose roles include `worker` retires it after it starts to serve.
 A test retires a marked build of its own extra migrations with `store.WithRetiredIndexes("schema.table.index")`, beside the list; `store.CheckRetiredIndexes` refuses an entry written otherwise, as that option's open does.
 
 <a name="index-retirement-evidence-scope"></a>
@@ -700,7 +708,10 @@ The queue uses `embedqueue.commitChunkRows` because a 96-row statement took 26.5
 Index the stored column `embedding_prefix` with no predicate, because other concurrent index builds in the database can wait for one on an expression or with a predicate.
 Before each build of a partition's graph, the task that builds them (`api.RunMeaningVectorIndexBuild`) reads, on its build session, the keys that [Background index builds](background-index-builds.md), "The job defers to other builds and gives way to a migration run", names for the meaning-vector build, and whether another session of the database builds a partial or expression index, and it reads the second again right before the build's statement once the runner has set the session up and dropped any leftover (`pgmigrate.IndexBuild.Before`).
 Where either read finds such a session, the task sends no build and logs `dispatch: the meaning vector index build waits for another session's index build; trying again at the next pass` at INFO.
-Each minute's pass takes its build session under the meaning-vector build's key: a pass that finds that key held builds nothing and logs `dispatch: another session holds the meaning vector index build's advisory lock …` at INFO, since another process's meaning-vector build holds it, as a search index build does while it builds.
+A minute's pass that finds a partition awaiting its graph takes its build session under the meaning-vector build's key: a pass that finds that key held builds nothing and logs `dispatch: another session holds the meaning vector index build's advisory lock …` at INFO, since another process's meaning-vector build holds it, as a search index build does while it builds.
+The task records each missing graph's first try before checking its key or other builds, and removes the row once the graph is valid or its partition is gone.
+The overdue check counts from that first try across retries and restarts.
+The build session carries `dispatch-index-build`, so a migration that needs its partition cancels the build and the task starts it again at its next pass.
 Dispatch builds a partition's graph only where no valid one stands, so do not let a meaning arm read these graphs before a rebuilder exists.
 Before shipping it, provide the embeddings cleanup, a 104 GiB database tier and the startup prewarming the cold path needs.
 The stored prefix adds 2,052 bytes a row to the 3,076 of the full vector.

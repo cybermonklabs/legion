@@ -157,7 +157,8 @@ const (
 	TextTreePartitionLockKey       int64 = 0x5454524550415254
 	MigrationKey                   int64 = 8150001
 	ClickHouseMigrationKey         int64 = 0x4348534348454D41
-	DeferredIndexKey               int64 = 0x494e424f58494458
+	OwedIndexKey                   int64 = 0x4f57454449445842
+	MigrationRunKey                int64 = 0x4d49475241544553
 	SessionOwnerName                     = "dispatch-session-owner"
 	DashboardAssetsName                  = "dispatch-dashboard-assets"
 )
@@ -230,8 +231,10 @@ const (
 	migrationUnlock          = "select pg_advisory_unlock($1)"
 	clickHouseKeySQL         = "select pg_try_advisory_lock($1)"
 	clickHouseKeyUnlock      = "select pg_advisory_unlock($1)"
-	deferredIndexSQL         = "select pg_try_advisory_lock($1)"
-	deferredIndexUnlock      = "select pg_advisory_unlock($1)"
+	owedIndexSQL             = "select pg_try_advisory_lock($1)"
+	owedIndexUnlock          = "select pg_advisory_unlock($1)"
+	migrationRunSQL          = "select pg_advisory_lock_shared($1::bigint)"
+	migrationRunUnlock       = "select pg_advisory_unlock_shared($1::bigint)"
 	deliveryChangeLogSQL     = `select pg_advisory_xact_lock(6900, 0)`
 	deliveryChangesDrainSQL  = `select delivery_changes_drain($1)`
 	legionObservationsSQL    = `select pg_advisory_xact_lock($1, 0)`
@@ -532,12 +535,19 @@ var (
 		KeyCapturedAt: "055ea888",
 		Statements:    []Statement{{Tried, Session, clickHouseKeySQL}}, unlockSQL: clickHouseKeyUnlock,
 	}
-	DeferredIndexBuild = Row{
-		Name: "deferred-index-build", Key: single(literal(DeferredIndexKey)), Modes: Tried, Scopes: Session, Extent: Deployment,
-		Guards:        "The optional index migrations a serving process builds once it has started (store.MigrateDeferredIndexes): each concurrent build and the record of its version.",
-		Why:           "Two processes must not build one optional index together, and a key apart from Migration's lets another server prepare the version table and start while a build runs.",
-		KeyCapturedAt: "eebcf0e7",
-		Statements:    []Statement{{Tried, Session, deferredIndexSQL}}, unlockSQL: deferredIndexUnlock,
+	OwedIndexBuild = Row{
+		Name: "owed-index-build", Key: single(literal(OwedIndexKey)), Modes: Tried, Scopes: Session, Extent: Deployment,
+		Guards:        "The owed index job's builds and drops on their own session, including a build whose backend outlives its process.",
+		Why:           "Only one process builds the owed set at a time, and a later process must leave a still-running backend alone.",
+		KeyCapturedAt: "5f21fe95",
+		Statements:    []Statement{{Tried, Session, owedIndexSQL}}, unlockSQL: owedIndexUnlock,
+	}
+	MigrationRun = Row{
+		Name: "migration-run", Key: single(literal(MigrationRunKey)), Modes: Shared, Scopes: Session, Extent: Deployment,
+		Guards:        "Every migration run, through its retry pauses, on a dedicated session with a renewed idle timeout.",
+		Why:           "A BM25 build reads the key before each statement so it starts no next build between a waiting migration's attempts; shared mode lets concurrent runs both hold it.",
+		KeyCapturedAt: "worktree-sha256-a687becbbf00b37ced3a62fd29b12d92ff506601a96fae84dfc4b2660c0c1a9d",
+		Statements:    []Statement{{Shared, Session, migrationRunSQL}}, unlockSQL: migrationRunUnlock,
 	}
 	// The change log's SQL functions take DeliveryChangeLog's key (SQLFunctions), and so does Go,
 	// ahead of a session-group write (delivery's queueLockChanges): it is a row with a take, and
@@ -796,7 +806,7 @@ var Rows = []*Row{
 	&LegionObservations, &SearchItems, &SearchIndexBuild, &PullRequestLinkRead, &MergeWindowPostBudget, &PriorityMembers,
 	&MeaningVectorIndexBuild, &MeaningVectorPartition, &TextTreePartition, &MeaningVectorsOwner, &GitHubSnippetCache, &MergeBotStagingStart,
 	&CIMergedHead, &SessionMoves, &CILaneControls, &CILoss, &MergeWindowBase, &MergeWindowReadinessPolicy, &MergeWindowReadinessCheck, &PushWaits, &HNSWFreezeWork, &ClickHouseMigration, &IndexRetirement, &BacklinkCountsExpansion, &BacklinkCountsAsk,
-	&GitHubGraphQLSlot, &DeferredIndexBuild, &GoingAgent, &GoingRuns, &GoingPlanWrites, &ExternalLink, &ProvenSessions, &EventIDsRaise,
+	&GitHubGraphQLSlot, &OwedIndexBuild, &MigrationRun, &GoingAgent, &GoingRuns, &GoingPlanWrites, &ExternalLink, &ProvenSessions, &EventIDsRaise,
 }
 
 // SQLFunctions names every live migration function that directly takes an advisory lock.

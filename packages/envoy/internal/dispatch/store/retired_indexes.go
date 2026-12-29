@@ -157,7 +157,7 @@ func (s *Store) RetireIndexes(ctx context.Context) (dropped []string, err error)
 		gone, err := retireIndex(ctx, conn, locking, index, s.retirementHooks)
 		dropped = append(dropped, gone...)
 		if err != nil {
-			return dropped, err
+			return dropped, backgroundGiveWay(err)
 		}
 	}
 	return dropped, nil

@@ -267,6 +267,7 @@ func PoolConfig(databaseURL string) (*pgxpool.Config, error) {
 	if err != nil {
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
 	}
+	observeIndexBuildErrors(&config.ConnConfig.Config)
 	config.AfterConnect = scanTimestampsInUTC
 	config.ConnConfig.AfterConnect = recordDefaultStatementTimeout
 	applySessionSettings(config.ConnConfig)
@@ -278,6 +279,7 @@ func ConnConfig(databaseURL string) (*pgx.ConnConfig, error) {
 	if err != nil {
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
 	}
+	observeIndexBuildErrors(&config.Config)
 	config.AfterConnect = recordDefaultStatementTimeout
 	applySessionSettings(config)
 	return config, nil
@@ -526,11 +528,15 @@ func (s *Store) loadSet(load func() ([]pgmigrate.Migration, error)) ([]pgmigrate
 
 func (s *Store) migrationRun() pgmigrate.Locking {
 	run := s.locking.ForRun()
-	run.GiveWayTo, run.GiveWayKey = IndexBuildApplication, OwedIndexLockKey
+	run.GiveWayTo = IndexBuildApplication
+	run.GiveWayKeys = []int64{OwedIndexLockKey, SearchIndexLockKey, meaningVectorsIndexLockKey, IndexRetirementLockKey}
+	run.GiveWayDeadlockTo = []string{SearchBM25BuildApplication}
 	return run
 }
 
 func (s *Store) applyPending(ctx context.Context, migrations []pgmigrate.Migration, selected func(int) bool) ([]int, error) {
+	ctx, endRun := s.guardMigrationRun(ctx)
+	defer endRun()
 	run := s.migrationRun()
 	recorded, err := s.prepareVersionTableWith(ctx, run, migrations)
 	if err != nil {
@@ -608,6 +614,7 @@ func (s *Store) lockMigrations(ctx context.Context, conn *pgx.Conn) error {
 const migrationLockName = "the migration advisory lock"
 
 func (s *Store) pollSessionKey(ctx context.Context, conn *pgx.Conn, key int64, name string) error {
+	ensureMigrationRunKey(ctx)
 	started := time.Now()
 	pause := migrationLockBackoff.Next(0)
 	waited := false
@@ -771,10 +778,10 @@ func (s *Store) applyMigrationWith(ctx context.Context, locking pgmigrate.Lockin
 	}
 	if migration.Name == documentBlockPositionMigration {
 		err := locking.RetryTableLockTimeouts(ctx, "migration "+migration.Name, "document_blocks", attempt)
-		return ran, err
+		return ran, s.bm25BuildHoldingTable(ctx, migration, err)
 	}
 	err := locking.RetryLockTimeouts(ctx, migration.Name, attempt)
-	return ran, err
+	return ran, s.bm25BuildHoldingTable(ctx, migration, err)
 }
 
 func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Locking, migrations []pgmigrate.Migration, migration pgmigrate.Migration, step *indexBuildStep) (bool, error) {

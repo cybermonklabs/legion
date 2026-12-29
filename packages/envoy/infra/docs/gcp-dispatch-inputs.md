@@ -601,7 +601,7 @@ Its fields:
   The matching budget is required for each Deployment and renders as `DISPATCH_CONNECTION_BUDGET`. A budget with no matching Deployment counts only against the instance.
   A non-API entry cannot be named `server` when `connectionBudget` is set: that key is reserved for the API entry.
 
-- `otherProcesses`, optional: one entry for each other kind of Dispatch process that opens connections to the database, with its `kind`, the `count` that hold connections at one time and the `connections` one of them opens, each at least 1, such as the migration runner's lock watch and a file backfill Job.
+- `otherProcesses`, optional: one entry for each other kind of Dispatch process that opens connections to the database, with its `kind`, the `count` that hold connections at one time and the `connections` one of them opens, each at least 1, such as the migration runner's lock watch, each migration run's shared-key session and a file backfill Job.
 
 - `previousReplicas`, optional: under the key that `roles` gives a Deployment, the replicas that an apply lowering that Deployment's replicas lowers from, at least 1; for an autoscaled entry, the maximum it lowers from.
   Set it in such an apply: the Deployment's old pods in their grace period are counted at the larger of the two counts.
@@ -626,24 +626,27 @@ Unset, neither variable renders and nothing is checked, and `clusterOnly` refuse
 An example deployment, whose instance has `max_connections` 800 with 3 reserved for a superuser, counts each process that connects at the most connections it is configured to open:
 the other databases keep 165, four Legion daemons at a pool of 32 each, the secrets broker's 33 during its roll (two replicas and a surge pod, each at 10 pooled connections and one `LISTEN`) and 1 for its lock watch, and 3 of `cloudsqladmin`.
 The app runs 2 replicas rolled with a `maxSurge` of 1, so 5 pods hold connections at one time, and `roles.server` is 5 times `dispatchConnectionsPerPod`: raise it with that constant.
-This account assumes `migrateStep` off: with it on, the two migrate Jobs are a sixth and a seventh process, `roles.server` is 7 times `dispatchConnectionsPerPod`, 973 in this build, the account and the `maxConnections` that covers it each grow by two `dispatchConnectionsPerPod`, and the app pods and the migrate Job render `DISPATCH_CONNECTION_PROCESSES=7`.
-The other Dispatch processes in this baseline are the migration runner's lock watch (1), the backend of each concurrent index build that runs on after its worker process stopped (3: the search index build, the meaning-vector index build and the owed index build, each kept to one at a time by the advisory key its backend holds), `versions` (1) and the operator's read login (2), which are 7 together, and two Jobs, each while it is declared: `backfill-files`, during a file move or restore, and `backfill-graph-store`, during the graph-store backfill.
-Each migrates the database before it runs, as `keyword-versions-restore` does below, so its shared pool of 45 (`store.sharedPoolSize` less `store.IndexBuildConnections`, the default of a store opened with every role, as each operator command opens its own) and two GitHub GraphQL lanes of 4 (`store.githubGraphQLLanePoolSize`), which open only if it calls GitHub's GraphQL API, one detached migration connection and one lock watch total at most 55, though `backfill-files`'s loop holds about 2 of the pool, and nothing stops the deployment from declaring both in one apply.
+This account assumes `migrateStep` off: with it on, the two migrate Jobs are a sixth and a seventh process, `roles.server` is 7 times `dispatchConnectionsPerPod`, 973 in this build, and the app pods and the migrate Job render `DISPATCH_CONNECTION_PROCESSES=7`.
+The other Dispatch connections in this step-off baseline are the migration runner's lock watch (1), each migration run's shared-key session (3, one for each new or surge pod), the backend of each concurrent index build that runs on after its worker process stopped (3: search, meaning-vector and owed), `versions` (1) and the operator's read login (2), which are 10 together.
+With the migrate step on, replace the shared-key session count with 2, for the two migrate Jobs.
+Each shared-key session has a 60-second idle timeout renewed every 20 seconds and ends when the run finishes.
+Also count two Jobs, each while declared: `backfill-files`, during a file move or restore, and `backfill-graph-store`, during the graph-store backfill.
+Each migrates the database before it runs, as `keyword-versions-restore` does below, so its shared pool of 45 (`store.sharedPoolSize` less `store.IndexBuildConnections`, the default of a store opened with every role, as each operator command opens its own) and two GitHub GraphQL lanes of 4 (`store.githubGraphQLLanePoolSize`), which open only if it calls GitHub's GraphQL API, one detached migration connection, one lock watch and one migration-run-key session total at most 56, though `backfill-files`'s loop holds about 2 of the pool, and nothing stops the deployment from declaring both in one apply.
 
 The transition operators `restore-answered-asks` and `convert-decisions` also connect as the server's role.
 Declare each concurrently running operator in `otherProcesses`, with its command as `kind` and its process count.
 Use one conservative bound for each command's modes: 68 connections, the sum of shared 45, the two GitHub GraphQL lanes' 8, rooms 4, room-appends 8, compaction 2 and one dedicated room-sync sender.
 Reserve the sender even when a run sends no room notification.
-The migration phase ends before the document service starts; that phase's shared pool and lanes, one detached migration connection and one lock watch total at most 55, within the same 68 bound.
+The migration phase ends before the document service starts; that phase's shared pool and lanes, one detached migration connection, one lock watch and one migration-run-key session total at most 56, within the same 68 bound.
 The command starts no block-index reconciliation loop, so it opens no separate block-index horizon pool; the decision step's own horizon uses the shared pool.
 For example, one `restore-answered-asks` process adds `- { kind: restore-answered-asks, count: 1, connections: 68 }`; keep the same bound when using `--dry-run`.
-`keyword-versions-restore` can open only the shared pool, the lanes and the migration-phase connections, so declare it with `connections: 55`.
+`keyword-versions-restore` can open only the shared pool, the lanes and the migration-phase connections, so declare it with `connections: 56`.
 It starts no document service or permanent listener.
 `lens-kind-add` and `premortem-convert` can open only the shared pool and the lanes and migrate nothing, so declare each with `connections: 53`, though each holds one connection for its one transaction.
 These operators are not included in the baseline below; declare them before running them and make the account fit, as for a backfill Job.
 
 The instance's budget is 800 less 165 less 3, 632.
-With no backfill Job or restore/conversion operator declared the account holds 5 × `dispatchConnectionsPerPod` + 7, which this build's constant puts above 632, so at that `max_connections` the component refuses the account until `maxConnections` covers it (below).
+With no backfill Job or restore/conversion operator declared the account holds 5 × `dispatchConnectionsPerPod` + 10, which this build's constant puts above 632, so at that `max_connections` the component refuses the account until `maxConnections` covers it (below).
 A block of this shape, with `roles.server` at 5 × `dispatchConnectionsPerPod` and a `maxConnections` that covers the account, is accepted:
 
 ```yaml
@@ -654,14 +657,15 @@ connectionBudget:
     server: 695 # 5 × dispatchConnectionsPerPod
   otherProcesses:
     - { kind: migration-lock-watch, count: 1, connections: 1 }
+    - { kind: migration-run-key, count: 3, connections: 1 }
     - { kind: outlived-index-build, count: 3, connections: 1 }
     - { kind: versions, count: 1, connections: 1 }
     - { kind: dispatch-read, count: 1, connections: 2 }
 ```
 
-With one of the two Jobs declared, `- { kind: backfill-files, count: 1, connections: 55 }` or `- { kind: backfill-graph-store, count: 1, connections: 55 }` adds 55 to the account, and with both 110; the preview refuses each account that passes the instance's budget, naming each kind with its count and connections, the total and the budget.
+With one of the two Jobs declared, `- { kind: backfill-files, count: 1, connections: 56 }` or `- { kind: backfill-graph-store, count: 1, connections: 56 }` adds 56 to the account, and with both 112; the preview refuses each account that passes the instance's budget, naming each kind with its count and connections, the total and the budget.
 The other databases' backends also pass 165 while the daemons roll: over 24 hours the four daemon databases each reached 53 to 63 and all the other databases together 193, which at 800 leaves a budget of 604.
-So the deployment either raises the instance's `max_connections` to cover the account beside the other databases' backends and PostgreSQL's 3, with each declared Job's 55 on top;
+So the deployment either raises the instance's `max_connections` to cover the account beside the other databases' backends and PostgreSQL's 3, with each declared Job's 56 on top;
 or lowers the app's shared pool with `roles` and an entry's `poolSizes` ([Dispatch role Deployments](gcp-dispatch.md#dispatch-role-deployments)), setting `shared` to the `requests` pool's peak that a measurement under the deployment's own load reads, plus `store.IndexBuildConnections` in an entry whose roles include `worker`, while the `leases` pool stays at its entry's lease callers, its floor;
 or does both.
 Keeping the daemons' pools within the 165 keeps the other databases' backends within what `otherDatabases` declares; it does not change the account.

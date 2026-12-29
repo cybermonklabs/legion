@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/url"
 	"slices"
+	"strings"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -237,17 +238,8 @@ func TestTheOwedIndexBuildWritesTheFailedLineOnceAndLeavesTheIndexAlone(t *testi
 		t.Fatalf("the loop ran a sixth round (last %q); want the failed round, the one at once and three retries", last)
 	default:
 	}
-	failed := linesOf(records, slog.LevelError, indexBuildFailedLine)
-	if len(failed) != 1 {
-		t.Fatalf("the loop wrote %d failed lines; want 1", len(failed))
-	}
-	want := map[string]string{"index": "public.u.k", "table": "public.u", "sqlstate": "23505"}
-	for key, value := range want {
-		if got, ok := attrOf(failed[0], key); !ok || got.String() != value {
-			t.Errorf("the failed line's %s is %v (present %t); want %q", key, got, ok, value)
-		}
-	}
-	if value, ok := attrOf(failed[0], "error"); !ok || !store.ReadSQLState(errorOf(value)).Is(pgerrcode.UniqueViolation) {
+	failed := requireOneUniqueFailedLine(t, records, "the unique build")
+	if value, ok := attrOf(failed, "error"); !ok || !store.ReadSQLState(errorOf(value)).Is(pgerrcode.UniqueViolation) {
 		t.Errorf("the failed line's error is %v (present %t); want the build's SQLSTATE 23505", value, ok)
 	}
 	if building := linesFor(linesOf(records, slog.LevelInfo, "dispatch: building an owed index"), "public.u.k"); len(building) != 1 {
@@ -317,15 +309,7 @@ func TestTheOwedIndexBuildWritesTheFailedLineOfARoundTheStopEnds(t *testing.T) {
 		<-ctx.Done()
 		return nil, &store.IndexBuildFailure{Index: ibX, Table: "public.t", Err: errors.New("the test's build fails for good")}
 	}
-	ctx, stop := context.WithCancel(context.Background())
-	t.Cleanup(stop)
-	serving := make(chan struct{})
-	close(serving)
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		runOwedIndexBuildOn(ctx, clocktest.New(time.Now()), build, time.Minute, serving)
-	}()
+	stop, done := stoppableOwedIndexBuild(t, build)
 	testwait.Receive(t, "the loop's first round", inRound)
 	stop()
 	testwait.Receive(t, "the loop to end once stopped", done)
@@ -350,11 +334,11 @@ func TestTheOwedIndexBuildWritesTheFailedLineOfAnAnswerTheStopFollows(t *testing
 	later, proxy := proxiedOwingStore(t, uniqueOwedBuild)
 	records := &logtest.Recorder{}
 	logtest.SetDefault(t, records)
-	proxy.holdMessageAfterStatement(uniqueOwedStatement)
+	proxy.afterStatement.arm(uniqueOwedStatement)
 	stop, done := stoppableOwedIndexBuild(t, later.BuildOwedIndexes)
-	testwait.Receive(t, "the proxy to hold the first message the build's session sends after its statement", proxy.messageHeld)
+	testwait.Receive(t, "the proxy to hold the first message the build's session sends after its statement", proxy.afterStatement.held)
 	stop()
-	close(proxy.heldReleased)
+	close(proxy.afterStatement.released)
 	testwait.Receive(t, "the loop to end once stopped", done)
 	requireOneUniqueFailedLine(t, records, "the build the stop followed")
 }
@@ -371,16 +355,54 @@ func TestAnOwedBuildThatOutlivesTheStopWritesTheFailedLineOfItsError(t *testing.
 	later, proxy := proxiedOwingStore(t, uniqueOwedBuild)
 	records := &logtest.Recorder{}
 	logtest.SetDefault(t, records)
-	proxy.holdReadyAfterErrorOf(uniqueOwedStatement)
+	proxy.readyAfterError.arm(uniqueOwedStatement)
 	stop, done := stoppableOwedIndexBuild(t, later.BuildOwedIndexes)
-	testwait.Receive(t, "the proxy to hold the ReadyForQuery after the build's error", proxy.readyHeld)
+	testwait.Receive(t, "the proxy to hold the ReadyForQuery after the build's error", proxy.readyAfterError.held)
 	stop()
 	testwait.Receive(t, "the loop to end while the build's ReadyForQuery is held, the build outliving it", done)
-	close(proxy.readyReleased)
+	close(proxy.readyAfterError.released)
 	testwait.Until(t, "an ERROR line once the outlived build's statement returns", func() (struct{}, bool) {
 		return struct{}{}, slices.ContainsFunc(records.Records(), func(record slog.Record) bool { return record.Level == slog.LevelError })
 	})
 	requireOneUniqueFailedLine(t, records, "the build that outlived the stop")
+}
+
+//nolint:paralleltest // logtest.SetDefault changes the process logger.
+func TestAnOwedBuildReportsItsErrorBeforeReadyForQueryOrRestore(t *testing.T) {
+	later, proxy := proxiedOwingStore(t, uniqueOwedBuild)
+	records := &logtest.Recorder{}
+	logtest.SetDefault(t, records)
+	proxy.readyAfterError.arm(uniqueOwedStatement)
+	stop, done := stoppableOwedIndexBuild(t, later.BuildOwedIndexes)
+	defer stop()
+	defer func() {
+		select {
+		case <-proxy.readyAfterError.released:
+		default:
+			close(proxy.readyAfterError.released)
+		}
+	}()
+	testwait.Receive(t, "the error's ReadyForQuery to be held", proxy.readyAfterError.held)
+	testwait.Until(t, "the permanent error's failed line while ReadyForQuery is held", func() (bool, bool) {
+		found := len(linesOf(records, slog.LevelError, indexBuildFailedLine)) != 0
+		return found, found
+	})
+	failed := requireOneUniqueFailedLine(t, records, "the error before ReadyForQuery")
+	if failure, ok := attrOf(failed, "error"); !ok {
+		t.Fatal("the failed line has no error")
+	} else {
+		err, ok := failure.Any().(error)
+		pgErr := store.ReadSQLState(err).PgError()
+		if !ok || pgErr == nil || pgErr.Detail == "" || !strings.Contains(err.Error(), pgErr.Detail) {
+			t.Errorf("the failed line's error %v lost the duplicate key's detail", failure)
+		}
+		if !strings.Contains(fmt.Sprint(err), "delete or change the rows that share a key first") {
+			t.Errorf("the failed line's error %v lost the duplicate-key remedy", failure)
+		}
+	}
+	stop()
+	testwait.Receive(t, "the stopped build loop", done)
+	close(proxy.readyAfterError.released)
 }
 
 var uniqueOwedBuild = map[string]string{
@@ -393,13 +415,16 @@ const uniqueOwedStatement = `create unique index concurrently if not exists "u.k
 func proxiedOwingStore(t *testing.T, files map[string]string) (*store.Store, *postgresProxy) {
 	t.Helper()
 	earlier := storetest.Open(t)
-	proxy := newPostgresProxy(t, Deps{Store: earlier})
+	proxy := newPostgresProxy(t, earlier)
 	proxied, err := url.Parse(earlier.Pool.Config().ConnString())
 	if err != nil {
 		t.Fatalf("read the test database's URL: %v", err)
 	}
 	proxied.Host = proxy.listener.Addr().String()
 	query := proxied.Query()
+	query.Del("port")
+	query.Del("host")
+	query.Del("hostaddr")
 	query.Set("sslmode", "disable")
 	proxied.RawQuery = query.Encode()
 	return owingStoreAt(t, proxied.String(), files), proxy
@@ -419,7 +444,7 @@ func stoppableOwedIndexBuild(t *testing.T, build ownedBuild) (func(), <-chan str
 	return stop, done
 }
 
-func requireOneUniqueFailedLine(t *testing.T, records *logtest.Recorder, of string) {
+func requireOneUniqueFailedLine(t *testing.T, records *logtest.Recorder, of string) slog.Record {
 	t.Helper()
 	failed := linesOf(records, slog.LevelError, indexBuildFailedLine)
 	if len(failed) != 1 {
@@ -431,6 +456,7 @@ func requireOneUniqueFailedLine(t *testing.T, records *logtest.Recorder, of stri
 			t.Errorf("the failed line's %s is %v (present %t); want %q", key, got, ok, value)
 		}
 	}
+	return failed[0]
 }
 
 // The loop tries nothing until the process serves: with serving open it calls no build. Once

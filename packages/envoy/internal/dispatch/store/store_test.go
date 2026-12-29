@@ -1535,7 +1535,7 @@ func adminDatabaseURL(t *testing.T) url.URL {
 		// url.Parse's error, and the error it wraps, can quote the URL's password, so none of it is printed.
 		t.Fatal("the test database URL does not parse")
 	}
-	admin.Path = "/postgres"
+	admin, _ = url.Parse(testdb.DatabaseURL(*admin, "postgres"))
 	return *admin
 }
 
@@ -1682,8 +1682,7 @@ func copyOfTemplate(t *testing.T, admin url.URL, template string) string {
 
 // databaseOn is the server admin names with its path set to database.
 func databaseOn(admin url.URL, database string) string {
-	admin.Path = "/" + database
-	return admin.String()
+	return testdb.DatabaseURL(admin, database)
 }
 
 // adminExec runs one statement on a connection of its own to the admin database: neither create
@@ -1752,7 +1751,7 @@ func TestMain(m *testing.M) {
 	started := time.Now()
 	code := testwait.Run(m)
 	if admin, err := url.Parse(os.Getenv("DISPATCH_TEST_DATABASE_URL")); err == nil {
-		admin.Path = "/postgres"
+		admin, _ = url.Parse(testdb.DatabaseURL(*admin, "postgres"))
 		// Each template the drop failed on is a line of its own.
 		if err := migratedTemplates.dropAll(*admin, testdb.TeardownDeadline(started)); err != nil {
 			fmt.Fprintln(os.Stderr, err)

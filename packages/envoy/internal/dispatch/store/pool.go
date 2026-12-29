@@ -1110,15 +1110,13 @@ const HealthRetirementConnections = healthRetirementAllowance
 // DISPATCH_TEST_POOL_BUDGET opens at most that budget instead (ScaledPoolSizes). The server's
 // start check multiplies ConnectionsFor of its roles at its pool sizes by
 // DISPATCH_CONNECTION_PROCESSES and refuses to start when the product passes
-// DISPATCH_CONNECTION_BUDGET (cmd/dispatch, collectConnectionBudget). Two kinds of connection are
-// not in it. While a migration runs, the migration runner's lock watch (pgmigrate's
-// Locking.watchExec) dials a connection of its own beside the migration's, to read what the
-// migration's backend waits for, and closes it when the migration's statement returns. And a
-// concurrent index build that a stopping worker process leaves running keeps its backend past the
-// process (buildOutlivingContext): one for each of the search, meaning-vector and owed index
-// builds, each kept to one at a time by the key the backend holds. So the infra component's
-// connection budget counts each kind as a process kind of its own, beside the server's processes:
-// the lock watch once, since one migration runs at a time, and the outlived builds three times.
+// DISPATCH_CONNECTION_BUDGET (cmd/dispatch, collectConnectionBudget). Three kinds of connection are
+// outside it: the migration runner's lock watch, the concurrent index builds that outlive a
+// stopping worker, and the migration run's shared-key session. The watch runs beside the current
+// migration and closes after its statement. Each of the search, meaning-vector and owed builds
+// can leave one backend running, kept to one by its advisory key. Each concurrent migration run
+// holds one shared-key session through its retry pauses (MigrationRunLockKey). The deployment's
+// connection budget counts these separately from serving processes.
 const ConnectionsPerProcess = workerSharedPoolSize + RoomsPoolSize + roomAppendsPoolSize + healthPoolSize + healthRetirementAllowance + LeasePoolSize + outboxPoolSize + relayPoolSize + compactionPoolSize + textTreePoolSize + registryPoolSize + horizonPoolSize + ListenerConnections + HNSWFreezeConnections + IndexBuildConnections + 2*githubGraphQLLanePoolSize
 
 // PoolLimits is how many connections each of a Dispatch process's own pools may hold: the shared

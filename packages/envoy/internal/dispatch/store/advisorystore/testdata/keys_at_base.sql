@@ -506,10 +506,13 @@ select pg_try_advisory_lock(0x4348534348454D41) \g /dev/null
 select 'clickhouse-migration', 'tried', 'session', '', * from fixture_advisory_locks;
 select pg_advisory_unlock_all() \g /dev/null
 
--- eebcf0e7 internal/dispatch/store/store.go:374,1087, the try of the optional index builds' key
-select pg_try_advisory_lock(0x494e424f58494458) \g /dev/null
-\echo '# captured at eebcf0e7 (internal/dispatch/store/store.go:1087)'
-select 'deferred-index-build', 'tried', 'session', '', * from fixture_advisory_locks;
+select pg_try_advisory_lock(0x4f57454449445842) \g /dev/null
+\echo '# captured at 5f21fe95 (internal/dispatch/store/owed_indexes.go)'
+select 'owed-index-build', 'tried', 'session', '', * from fixture_advisory_locks;
+select pg_advisory_unlock_all() \g /dev/null
+select pg_advisory_lock_shared(0x4d49475241544553) \g /dev/null
+\echo '# captured at worktree-sha256-a687becbbf00b37ced3a62fd29b12d92ff506601a96fae84dfc4b2660c0c1a9d (internal/dispatch/store/migration_run_key.go)'
+select 'migration-run', 'shared', 'session', '', * from fixture_advisory_locks;
 select pg_advisory_unlock_all() \g /dev/null
 
 -- c610ad92 internal/dispatch/store/retired_indexes.go:98,160 and search_indexes.go:258, the try of

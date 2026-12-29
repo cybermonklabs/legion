@@ -121,7 +121,7 @@ func ExecNonTransactional(ctx context.Context, conn *pgx.Conn, migration Migrati
 // migration's own table; the next attempt drops that leftover with DROP INDEX CONCURRENTLY and
 // builds the index again, so a timed-out or killed build does not stop every later boot. A unique
 // build also fails, leaving the same leftover, when two rows of its table share a key; its error
-// then names that key (uniqueBuildError), and the next attempt fails the same way until the rows
+// then names that key (UniqueBuildError), and the next attempt fails the same way until the rows
 // no longer share it. A relation of that name that is not an index on the target table is refused
 // instead (*IndexNameTakenError), because the runner did not build it and IF NOT EXISTS would skip
 // over it, and so, for a unique build, is a valid index of that name there that is not unique.
@@ -171,12 +171,12 @@ type ExecOptions struct {
 	// longer cancels the statement, which runs on in its backend, and the settings restore runs on
 	// ctx without its cancellation. A drop ignores it.
 	Sent func()
-	// Answered, where set, is called once Postgres has answered the build's statement, with success
-	// or an error, and before the settings restore; it is not called where the statement was never
+	// Answered, where set, is called with Postgres's answer to the build's statement, nil or its
+	// error, and before the settings restore; it is not called where the statement was never
 	// sent or its connection broke before an answer. So a caller that lets a build outlive ctx (Sent)
 	// tells a build still running in its backend from one with only that restore left, which then
 	// runs under diagnosisCleanupTimeout or l's Deadline. A drop ignores it.
-	Answered func()
+	Answered func(error)
 	// Before, where set, runs on conn's session right before the statement: after the pin, the
 	// statement's bounds, the build settings and the leftover's drop or deferral. Its error comes
 	// back unchanged, with the statement unsent; settings are restored on every return, so a setting
@@ -353,7 +353,7 @@ func (l Locking) execConcurrent(ctx context.Context, conn *pgx.Conn, migration M
 		timedOut.Drop = true
 	}
 	if statement.Build.Unique {
-		return uniqueBuildError(execErr, statement.Build)
+		return UniqueBuildError(execErr, statement.Build.Idxname)
 	}
 	return execErr
 }
@@ -364,7 +364,9 @@ func (m Migration) buildStatementTimeout(override time.Duration) time.Duration {
 
 const uniqueViolation = "23505"
 
-func uniqueBuildError(err error, index indexStatement) error {
+// UniqueBuildError adds the duplicate key's detail and repair to a unique build's failure.
+// Other errors are returned unchanged.
+func UniqueBuildError(err error, index string) error {
 	var pgErr *pgconn.PgError
 	if !errors.As(err, &pgErr) || pgErr.Code != uniqueViolation {
 		return err
@@ -373,7 +375,7 @@ func uniqueBuildError(err error, index indexStatement) error {
 	if detail != "" {
 		detail += " "
 	}
-	return fmt.Errorf("%w: %sThe build left the index %s INVALID, and the next attempt drops it and builds it again: delete or change the rows that share a key first", err, detail, pgx.Identifier{index.Idxname}.Sanitize())
+	return fmt.Errorf("%w: %sThe build left the index %s INVALID, and the next attempt drops it and builds it again: delete or change the rows that share a key first", err, detail, pgx.Identifier{index}.Sanitize())
 }
 
 // IndexNameTakenError is each of dropOwnLeftover's three refusals: a relation of the index's name

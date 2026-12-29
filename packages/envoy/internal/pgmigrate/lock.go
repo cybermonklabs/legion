@@ -108,9 +108,9 @@ const (
 
 const queryCanceled = "57014"
 
-// Locking.GiveWayTo and Locking.GiveWayKey name the sessions the lock watch cancels: a session of
-// the current database whose application_name is GiveWayTo and that holds GiveWayKey, a
-// session-level advisory key taken with pg_advisory_lock(bigint), granted in that database.
+// Locking.GiveWayTo and Locking.GiveWayKeys name the sessions the lock watch cancels: a session of
+// the current database whose application_name is GiveWayTo and that holds a key of GiveWayKeys, an
+// advisory key taken with pg_advisory_lock(bigint), granted in that database.
 // GiveWayTo "" cancels none, as cipherd's runner does, which sets neither. The name alone does not
 // make a session give way, since a role's or a database's default application_name gives it to
 // every session of that role or database. Under GiveWayTo, each reading of the watch, from its
@@ -120,13 +120,16 @@ const queryCanceled = "57014"
 // the migration, the index, the table, its pid and the mode waited for. A wait of any other
 // locktype cancels nobody. The watch signs in as the runner does, so the runner's login must be
 // that session's role or a member of pg_signal_backend; where it may not cancel, Postgres refuses
-// the reading and the wait keeps its own bound. A migration attempt's deadlock, transactional or
-// not and its first lock's included, while a session of GiveWayTo stands in the current database,
-// holding GiveWayKey or not, or with one that has ended, comes back as a *GiveWayDeadlockError,
-// which names those sessions; RetryLockTimeouts tries every attempt that lost a deadlock again, by
-// one rule (lostDeadlock), whether or not its error names one. Only the session that runs a
-// runner's background builds and drops may hold GiveWayKey under that application_name: the watch
-// cancels whatever such a session runs.
+// the reading and the wait keeps its own bound. RetryLockTimeouts tries every attempt that lost a
+// deadlock again, by one rule (lostDeadlock), whatever session it deadlocked with. A migration
+// attempt's deadlock, transactional or not and its first lock's included, while a session of
+// GiveWayTo, or of a name GiveWayDeadlockTo lists, stands in the current database, holding a key of
+// GiveWayKeys or not, or with one that has ended, comes back as a *GiveWayDeadlockError, which names
+// those sessions and keeps the lock bound of the statement that deadlocked. GiveWayDeadlockTo names
+// sessions that the watch never cancels and whose deadlock the runner still names, such as a
+// background build that no cancel can end. Only the session that runs a runner's background builds
+// and drops may hold a key of GiveWayKeys under GiveWayTo: the watch cancels whatever such a session
+// runs.
 type Locking struct {
 	Timeout           time.Duration
 	IndexBuildTimeout time.Duration
@@ -136,7 +139,8 @@ type Locking struct {
 	Clock             clock.Clock
 	WatchConn         func(ctx context.Context) (conn *pgx.Conn, release func(), err error)
 	GiveWayTo         string
-	GiveWayKey        int64
+	GiveWayKeys       []int64
+	GiveWayDeadlockTo []string
 	watchOptions      []watchOption
 	run               *runBudget
 }
@@ -667,7 +671,7 @@ func (l Locking) takeFirstLocks(ctx context.Context, tx pgx.Tx, migration Migrat
 	return nil
 }
 
-func (l Locking) execWatched(ctx context.Context, conn *pgx.Conn, migration Migration, signIn func(context.Context, *pgx.ConnConfig) error, sent, answered func(), opts ...watchOption) error {
+func (l Locking) execWatched(ctx context.Context, conn *pgx.Conn, migration Migration, signIn func(context.Context, *pgx.ConnConfig) error, sent func(), answered func(error), opts ...watchOption) error {
 	timeout := l.timeout()
 	if migration.NonTransactional {
 		timeout = l.indexBuildTimeout()
@@ -687,7 +691,7 @@ func (l Locking) execWatched(ctx context.Context, conn *pgx.Conn, migration Migr
 			}
 			_, err = conn.Exec(statementCtx, migration.SQL)
 			if _, fromPostgres := errors.AsType[*pgconn.PgError](err); answered != nil && (err == nil || fromPostgres) {
-				answered()
+				answered(err)
 			}
 		} else {
 			_, err = conn.Exec(ctx, migration.SQL)
@@ -724,7 +728,7 @@ func (l Locking) watchExec(ctx context.Context, conn *pgx.Conn, bound LockTimeou
 	cut, cuts := l.budgetCut()
 	opts = slices.Clip(opts)
 	if l.GiveWayTo != "" {
-		opts = append(opts, withGiveWay(bound.Migration, l.GiveWayTo, l.GiveWayKey))
+		opts = append(opts, withGiveWay(bound.Migration, l.GiveWayTo, l.GiveWayKeys))
 	}
 	opts = append(opts, l.watchOptions...)
 	watch := startWatch(ctx, l.clock(), watchInterval(bound.Timeout), dial, conn.PgConn().PID(), cut, cuts, l.deadline(), opts...)
@@ -1342,9 +1346,9 @@ func (w *watch) reading(pid uint32, pin *time.Time, cancels bool) (string, []any
 	case w.giveWay == nil:
 		return lockWaitQuery, []any{pid}
 	case cancels:
-		return giveWayCancelWaitQuery, []any{pid, pin, w.giveWay.application, w.giveWay.key}
+		return giveWayCancelWaitQuery, []any{pid, pin, w.giveWay.application, w.giveWay.keys}
 	default:
-		return giveWayLockWaitQuery, []any{pid, w.giveWay.application, w.giveWay.key}
+		return giveWayLockWaitQuery, []any{pid, w.giveWay.application, w.giveWay.keys}
 	}
 }
 

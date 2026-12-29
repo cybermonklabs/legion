@@ -1,0 +1,23 @@
+kind: Changed
+body: |-
+  Dispatch's background search index builds, meaning-vector index builds and retired-index drops
+  give way to release migrations that need their table, then retry at a later pass. The migration
+  watch requires the build application name and any of the four background-task advisory keys.
+  A BM25 scan uses its own application name and is never cancelled by the watch. Every migration
+  run holds a shared advisory key on a dedicated connection through its retry pauses, so no next
+  BM25 build starts while it tries. The session renews every 20 seconds and expires after 60 idle
+  seconds. When a migration uses up its tries behind a BM25 build, its error names that build,
+  its backend and the other BM25 builds still owed, while the running version keeps serving.
+  Search and meaning-vector tasks record each missing index at its first try, before checking
+  advisory keys or other builds. The existing overdue line counts six hours from that time across
+  later tries and process restarts. A completed or no-longer-needed task index loses its first-try
+  row; a migration declaration stays until retirement. The deployment's connection account must
+  include one migration-run-key connection per concurrent migrate Job, or per new migrating pod
+  with the migrate step off. The per-process pooled connection constants do not change.
+  An owed build's received permanent error is reported before ReadyForQuery and settings restore,
+  once, and a settings-restore failure after a successful statement no longer reports the index
+  as permanently failed. Partial advisory-key acquisition reports the keys already taken even
+  when the statement fails, so cleanup can unlock them before closing the session.
+time: 2026-12-29T08:00:00Z
+custom:
+  Issue: INFRA-9383

@@ -143,7 +143,7 @@ func (s *Store) acquireIndexBuildSession(ctx context.Context, conns connAcquirer
 	if err := s.locking.PinSession(ctx, conn); err != nil {
 		return nil, errors.Join(err, s.freeKeyThenClose(ctx, pooled, key, "the index build lock"))
 	}
-	if _, err := conn.Exec(ctx, `set client_connection_check_interval = 0`); err != nil {
+	if _, err := conn.Exec(ctx, `select set_config('client_connection_check_interval', '0', false), set_config('application_name', $1, false)`, pgx.QueryExecModeExec, IndexBuildApplication); err != nil {
 		return nil, errors.Join(err, s.freeKeyThenClose(ctx, pooled, key, "the index build lock"))
 	}
 	return pooled, nil
@@ -164,6 +164,9 @@ func (s *Store) BuildSearchIndexesOn(ctx context.Context, c clock.Clock, lockTim
 }
 
 func (s *Store) buildSearchIndexes(ctx context.Context, indexes []SearchIndex) (built []string, err error) {
+	if err := s.searchFirstTries(ctx, indexes); err != nil {
+		return nil, err
+	}
 	conns, err := s.backgroundBuildConns()
 	if err != nil {
 		return nil, err
@@ -231,9 +234,25 @@ func (s *Store) buildSearchIndexes(ctx context.Context, indexes []SearchIndex) (
 		started := time.Now()
 		slog.Info("dispatch: building a search index", "index", index.Name, "leftover", state == searchIndexLeftover)
 		var buildErr error
-		outlived, buildErr = s.buildOutlivingContext(ctx, pooled, index.Name, "search_items", nil, nil, func(sent func()) error {
+		outlived, buildErr = s.buildOutlivingContext(ctx, pooled, index.Name, "search_items", nil, func(sent, _ func()) error {
 			migration := pgmigrate.Migration{Name: "search index " + index.Name, SQL: index.Statement, NonTransactional: true}
-			return locking.ExecNonTransactionalWith(ctx, conn, migration, nil, pgmigrate.ExecOptions{Sent: sent, Before: deferToPartialIndexBuilds})
+			before := func(ctx context.Context, conn *pgx.Conn) error {
+				if err := deferToPartialIndexBuilds(ctx, conn); err != nil {
+					return err
+				}
+				if bm25 {
+					if _, err := conn.Exec(ctx, `select set_config('application_name', $1, false)`, pgx.QueryExecModeExec, SearchBM25BuildApplication); err != nil {
+						return err
+					}
+					return deferBM25ToMigration(ctx, conn)
+				}
+				return nil
+			}
+			err := locking.ExecNonTransactionalWith(ctx, conn, migration, nil, pgmigrate.ExecOptions{Sent: sent, Before: before})
+			restore, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+			defer cancel()
+			_, restoreErr := conn.Exec(restore, `select set_config('application_name', $1, false)`, pgx.QueryExecModeExec, IndexBuildApplication)
+			return errors.Join(err, restoreErr)
 		})
 		if buildErr != nil {
 			if outlived {
@@ -246,10 +265,13 @@ func (s *Store) buildSearchIndexes(ctx context.Context, indexes []SearchIndex) (
 				return built, buildErr
 			}
 			failedIndex = index.Name
-			return built, buildErr
+			return built, backgroundGiveWay(buildErr)
 		}
 		slog.Info("dispatch: built a search index", "index", index.Name, "took", time.Since(started).String())
 		built = append(built, index.Name)
+		if err := deleteFirstTry(ctx, conn, "public", index.Name); err != nil {
+			return built, err
+		}
 		if bm25 && heldRows {
 			logBM25Repack(ranking.version, index.Name)
 		}
@@ -257,12 +279,12 @@ func (s *Store) buildSearchIndexes(ctx context.Context, indexes []SearchIndex) (
 	return built, nil
 }
 
-func (s *Store) buildOutlivingContext(ctx context.Context, pooled *pgxpool.Conn, name, table string, answered <-chan struct{}, reportFailure func(error) (reported bool), exec func(func()) error) (outlived bool, err error) {
+func (s *Store) buildOutlivingContext(ctx context.Context, pooled *pgxpool.Conn, name, table string, reportFailure func(error) (reported bool), exec func(sent, answered func()) error) (outlived bool, err error) {
 	conn := pooled.Conn()
 	backend := conn.PgConn().PID()
-	sent := make(chan struct{})
+	sent, answered := make(chan struct{}), make(chan struct{})
 	done := make(chan error, 1)
-	go func() { done <- exec(func() { close(sent) }) }()
+	go func() { done <- exec(func() { close(sent) }, func() { close(answered) }) }()
 	select {
 	case err := <-done:
 		return false, err

@@ -23,10 +23,13 @@ import (
 // dbcompare.RestrictKey besides (dbcompare.Dump), which pg_dump refuses for an archive: PostgreSQL
 // 18's pg_dump opens a plain dump with `\restrict <key>` and draws a random key where none is given,
 // which two dumps of one database would differ on.
-var dumpFlags = []string{
-	"--no-owner", "--no-privileges", "--no-comments", "--no-statistics", "--column-inserts",
-	"--exclude-table=public.schema_migrations", "--exclude-table=public." + declarationsTable,
-}
+var dumpFlags = func() []string {
+	flags := []string{"--no-owner", "--no-privileges", "--no-comments", "--no-statistics", "--column-inserts"}
+	for _, table := range runnerTables {
+		flags = append(flags, "--exclude-table=public."+table)
+	}
+	return flags
+}()
 
 const declarationsTable = "index_build_declarations"
 

@@ -84,16 +84,22 @@ const searchIndexesReadFailedLine = "dispatch: reading whether the search indexe
 const searchIndexesOnceReadyLine = "dispatch: the search indexes are missing; this process builds them in the background now that it is ready"
 
 func (startup *startupState) startSearchIndexBuild() {
-	if !startup.searchIndexesInBackground {
-		return
-	}
 	startup.runner.startJob(jobSearchIndexBuild, func() {
+		if err := startup.database.ClearSearchIndexFirstTries(startup.ctx); err != nil {
+			slog.Error("dispatch: clearing settled search index first tries failed", "error", err)
+		}
+		if !startup.searchIndexesInBackground {
+			return
+		}
 		api.RunSearchIndexBuild(startup.ctx, startup.database, startup.searchIndexBuildRetry())
 	})
 }
 
 func (startup *startupState) startSearchIndexBuildOnceReady() {
 	startup.runner.startJob(jobSearchIndexBuild, func() {
+		if err := startup.database.ClearSearchIndexFirstTries(startup.ctx); err != nil {
+			slog.Error("dispatch: clearing settled search index first tries failed", "error", err)
+		}
 		ready, err := startup.database.SearchIndexesReady(startup.ctx)
 		switch {
 		case startup.ctx.Err() != nil:

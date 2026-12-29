@@ -28,6 +28,8 @@ func runSearchIndexBuildOn(ctx context.Context, c clock.Clock, database *store.S
 			return
 		case errors.Is(err, store.ErrSearchIndexBuildHeld):
 			slog.Info(searchIndexBuildHeldLine, "retry", retry.String())
+		case errors.Is(err, store.ErrIndexBuildGaveWay):
+			slog.Info("dispatch: the search index build gave way to a migration; trying again later", "built", built, "retry", retry.String())
 		case errors.Is(err, store.ErrIndexBuildDeferred):
 			slog.Info(searchIndexBuildDeferredLine, "why", err, "built", built, "retry", retry.String())
 		default:
