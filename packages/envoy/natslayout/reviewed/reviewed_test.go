@@ -379,6 +379,7 @@ func TestTheReviewedKindsAreNatsgrantKinds(t *testing.T) {
 		natsgrant.KindOperator, natsgrant.KindProbe, natsgrant.KindConsumerAge, natsgrant.KindConsumerDrill,
 		natsgrant.KindCaptureRead, natsgrant.KindRoleService, natsgrant.KindRoleStorage, natsgrant.KindClickHouse, natsgrant.KindFanout, natsgrant.KindCatchupStore,
 		natsgrant.KindCatchupAnswer, natsgrant.KindCatchupCensus, natsgrant.KindIntakeReceiver,
+		natsgrant.KindBrokerWake,
 		natsgrant.KindAuditRead, natsgrant.KindAuditDrill, natsgrant.KindAuditDrillControl,
 	}
 	placeable := append(slices.Clone(kinds), "session", "static")

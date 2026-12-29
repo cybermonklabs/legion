@@ -31,6 +31,59 @@ PACKAGES = {
 }
 
 
+class MainGroupsTest(unittest.TestCase):
+    def test_cold_builds_do_not_share_a_job_with_their_parent_packages(self):
+        packages = {
+            'packages/daemon': 'daemon',
+            'packages/daemon/internal/agentsession/e2e': 'sessions',
+            'packages/envoy': 'envoy',
+            'packages/envoy/internal/bus': 'libraries',
+            'packages/envoy/internal/dispatch/api': 'dispatch',
+            'packages/envoy/scripts': 'scenarios',
+            'packages/envoy/cmd/dispatch': 'server',
+            'packages/envoy/cmd/dispatch-seed': 'programs',
+            'packages/envoy/infra/gcp': 'infra',
+            'tools/moves/cmd/legion-carry': 'infra',
+            'packages/pi-legion': 'clients',
+            'packages/dispatch': 'web',
+            'bazel/tools': 'rest',
+        }
+        for package, group in packages.items():
+            self.assertEqual(MODULE['part_of'](f'@@//{package}:test'), group, package)
+
+    def test_layout_and_its_shards_stay_together_without_expanding_individual_labels(self):
+        for prefix in ('', '@', '@@'):
+            for target in ('e2e_layout', 'e2e_layout_shard_24'):
+                self.assertEqual(MODULE['part_of'](f'{prefix}//packages/dispatch:{target}'), 'layout')
+        self.assertEqual(MODULE['part_of']('//packages/dispatch:e2e_layout_shard_24_data'), 'web')
+        self.assertEqual(MODULE['part_of']('@external//packages/dispatch:e2e_layout'), 'rest')
+
+    def test_web_expands_once_and_keeps_each_nonmanual_rule(self):
+        web = MODULE['WEB']
+        rows = [json.dumps({'rule': {'name': web + name, 'attribute': [{'name': 'tags', 'stringListValue': tags}]}})
+                for name, tags in [('e2e_layout', []), ('e2e_layout_shard_1', ['browser']), ('build', []),
+                                   ('regular', ['not-manual']), ('ignored', ['manual'])]]
+        with tempfile.TemporaryDirectory() as directory:
+            selection = Path(directory, 'selection')
+            selection.write_text(f'{web}all\n{web}build\n//other:test\n')
+            parts = Path(directory, 'parts')
+            with patch.object(subprocess, 'check_output', return_value='\n'.join(rows)) as query:
+                MODULE['divide'](selection, parts)
+                query.assert_called_once()
+            self.assertEqual((parts / 'layout.txt').read_text().split(), [web + 'e2e_layout', web + 'e2e_layout_shard_1'])
+            self.assertEqual((parts / 'web.txt').read_text().split(), [web + 'build', web + 'regular'])
+            self.assertEqual((parts / 'rest.txt').read_text().split(), ['//other:test'])
+
+    def test_broken_web_query_cannot_produce_a_smaller_selection(self):
+        for output in ('', '{"rule":{"name":"//elsewhere:test"}}', '{"rule":{"name":"//packages/dispatch:all"}}'):
+            with self.subTest(output=output), patch.object(subprocess, 'check_output', return_value=output):
+                with self.assertRaises(SystemExit):
+                    MODULE['web_rules']()
+        with patch.object(subprocess, 'check_output', side_effect=subprocess.CalledProcessError(1, 'bazel')):
+            with self.assertRaises(subprocess.CalledProcessError):
+                MODULE['web_rules']()
+
+
 class MainCachePartsTest(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch.dict(MODULE["PARTS"], DIVISION, clear=True))
@@ -55,7 +108,7 @@ class MainCachePartsTest(unittest.TestCase):
 
     def refusal(self, directory):
         with self.assertRaises(SystemExit) as refused:
-            MODULE["check"](self.selection, directory)
+            MODULE["check"](MODULE["targets"](self.selection), directory)
         return refused.exception.code.splitlines()
 
     def test_every_target_puts_each_tracked_package_in_the_part_of_its_deepest_directory(self):
@@ -96,7 +149,7 @@ class MainCachePartsTest(unittest.TestCase):
             directory = self.temp / into
             with self.subTest(selected=into):
                 self.divide(*selected, into=into)
-                MODULE["check"](self.selection, directory)
+                MODULE["check"](MODULE["targets"](self.selection), directory)
                 rest = directory / "rest.txt"
                 text = rest.read_text()
                 rest.write_text(text.replace(f"//:{name}\n", ""))
