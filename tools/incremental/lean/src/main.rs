@@ -13,6 +13,7 @@ use leanplug::graph::Graph;
 use leanplug::plug::{Compiler, Lake, Lean};
 use leanplug::project::Project;
 use leanplug::taken::Taken;
+use std::io::Write as _;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Instant;
@@ -112,10 +113,10 @@ fn run(options: Options) -> Result<bool> {
     profile::note("answers_from_layers", counts.kept as u64);
     profile::note("questions_to_the_plug_in", counts.asked as u64);
     profile::note("paths_looked_at", engine.paths_looked_at() as u64);
-    drop(engine);
-    for (unit, end) in &ends {
-        println!("{}", line(unit, end, ""));
-    }
+    // All is written, and the process ends soon: that gives the memory back at once, and not part by part.
+    std::mem::forget(engine);
+    let lines: String = ends.iter().map(|(unit, end)| line(unit, end, "") + "\n").collect();
+    std::io::stdout().write_all(lines.as_bytes()).on("what became of each module")?;
     let is_for_toolchain = |end: &&End| match end {
         End::Ran(Why::Changed { question: Question::Own(kind, _), .. }, _) => kind == "toolchain",
         _ => false,
@@ -130,7 +131,9 @@ fn run(options: Options) -> Result<bool> {
     if let Some(first) = doubtful.first() {
         eprintln!("leanplug: the records of {} modules do not say all, such as that of {first}", doubtful.len());
     }
-    Ok(ends.values().all(End::is_good))
+    let is_good = ends.values().all(End::is_good);
+    std::mem::forget((plugin, ends));
+    Ok(is_good)
 }
 
 fn main() -> ExitCode {
