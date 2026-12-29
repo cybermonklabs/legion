@@ -351,10 +351,10 @@ for (const [how, leave] of Object.entries({
   });
 }
 
-function Card({ top = 40 }: { top?: number }) {
+function Card({ height = 20, top = 40 }: { height?: number; top?: number }) {
   const box = useRef<HTMLDivElement>(null);
   const [anchor] = useState(() => {
-    const at = new DOMRect(40, top, 300, 20);
+    const at = new DOMRect(40, top, 300, height);
     return { getBoundingClientRect: () => at };
   });
   return (
@@ -407,8 +407,16 @@ for (const [when, wait] of Object.entries({
     const { innerHeight } = window;
     Object.defineProperty(window, "innerHeight", { configurable: true, value: 160 });
     try {
-      for (const top of [-60, 0, 40, 69, 70, 110, 200]) {
-        const view = render(<Card top={top} />, { wrapper: MemoryRouter });
+      for (const [top, height] of [
+        [-60, 20],
+        [0, 20],
+        [69, 20],
+        [70, 20],
+        [200, 20],
+        [10, 120],
+        [30, 120],
+      ] as const) {
+        const view = render(<Card height={height} top={top} />, { wrapper: MemoryRouter });
         await wait();
         const { style } = screen.getByRole("dialog", { name: "What it means" });
         const near = Number.parseFloat(style.top || style.bottom);
