@@ -1,0 +1,18 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "blockedBy": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "issue": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "issue"
+  ],
+  "type": "object"
+}

@@ -1,0 +1,18 @@
+# nats-first-hold-edge-root-export-dropped: at the first hold JETSTREAM exports no Edge inbox root _INBOX_envoy_edge_<machine>.> to CLIENTS, so an Edge listener's push consumers deliver to no client.
+# package: ./infra/core/
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/first-hold/service-edge-listener/push/ENVOY_NOTIFICATIONS
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/first-hold/service-edge-listener/push/KV_envoy_interests
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/first-hold/service-edge-listener/push/KV_envoy_roles
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/first-hold/service-edge-listener/push/KV_envoy_ci_state
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -283,6 +283,9 @@
+ 
+ 	roots := []string{strings.TrimSuffix(nats.InboxPrefix, "."), natsgrant.ReplyRoot}
+ 	for _, machine := range in.EdgeMachines {
++		if step == StepFirstHold {
++			continue
++		}
+ 		roots = append(roots, natsgrant.EdgeInboxPrefix(machine))
+ 	}
+ 	for _, root := range roots {

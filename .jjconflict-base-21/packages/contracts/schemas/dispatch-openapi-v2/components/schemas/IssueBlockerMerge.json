@@ -1,0 +1,30 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "generation": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "number": {
+      "type": "integer"
+    },
+    "repo": {
+      "type": "string"
+    },
+    "started_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "task": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "generation",
+    "task",
+    "repo",
+    "number",
+    "started_at"
+  ],
+  "type": "object"
+}

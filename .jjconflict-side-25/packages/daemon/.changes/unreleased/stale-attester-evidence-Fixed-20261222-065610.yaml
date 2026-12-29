@@ -1,0 +1,7 @@
+kind: Fixed
+body: >-
+  A task no longer waits for an attestation head from a step that the current plan does not name
+  as an attester for its input. The daemon keeps the earlier attestation in the record.
+time: 2026-12-22T06:56:10Z
+custom:
+    Issue: INFRA-6532

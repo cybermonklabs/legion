@@ -1,0 +1,49 @@
+package daemon
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+)
+
+const roundBreakingDrift = "[breaks the pod] image legion-worker:v22.16.2, now legion-worker:v22.17.0"
+
+func TestARoundOverADriftThatBreaksThePodSaysWhatItTook(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		work  bool
+		notes int
+	}{
+		{name: "over_a_workspace_that_holds_an_unpushed_commit", work: true, notes: 1},
+		{name: "control:_over_a_clean_workspace", notes: 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
+			rig.rt.ScriptWorkspaceWork(podUpdateIssue, roundClean)
+			if tc.work {
+				rig.rt.ScriptWorkspaceWork(podUpdateIssue, roundUnpushed)
+			}
+			rig.answerRound(roundBreakingDrift, claim.RoleImplementer, claim.RoleTester)
+
+			rig.awaitReplacement(1, "of a round over a drift that breaks the pod")
+			for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester} {
+				rig.awaitClaim(role, "its round to end with the replacement", func(c supervise.Claim) bool { return c.UpdateRound == "" })
+			}
+			if reads := rig.rt.CallsOf("WorkspaceWork"); len(reads) != 1 {
+				t.Fatalf("the round read the workspace %d times, want once before the replacement", len(reads))
+			}
+			told := rig.architectNotices(record.WorkspaceTakenNotice)
+			if len(told) != tc.notes || (tc.notes == 1 && !strings.Contains(told[0].Reason, passedOverCommit)) {
+				t.Fatalf("the architect was told %+v, want %d workspace-taken notice(s), naming the commit %s", told, tc.notes, passedOverCommit)
+			}
+			if reason, _ := rig.keptReason(); reason != "" {
+				t.Fatalf("the breaking round recorded a decline %q, want none: it kept no pod", reason)
+			}
+		})
+	}
+}

@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The known-session store's test over a bucket that its user may not open now also calls
+  `WaitForCacheReady` under a context that has already ended, beside its call under a live one. So a
+  gate that waits there, and answers its context's error when that ends first, fails the test.
+time: 2026-12-27T14:25:00Z
+custom:
+    Issue: INFRA-8445

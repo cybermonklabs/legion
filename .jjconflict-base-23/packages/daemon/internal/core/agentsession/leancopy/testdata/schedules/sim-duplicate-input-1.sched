@@ -1,0 +1,13 @@
+# TestSimulation/saved/duplicate-input: what driver d2 fed Step after its acquire.
+opened ""
+input 1 wake
+recovered live exited missing
+checkpoint 2 0
+input 3 wake
+turn_started 4 1
+reply 5 1 1 final none "t1s1_call_1" executor
+tool_planned 6 "t1s1_call_1"
+tool_started 7 "t1s1_call_1"
+tool_result 8 "t1s1_call_1" ok
+reply 9 1 2 final none
+turn_ended 10 1 done

@@ -1,0 +1,30 @@
+diff --git a/packages/dispatch/web/src/features/steps/StepsTab.tsx b/packages/dispatch/web/src/features/steps/StepsTab.tsx
+--- a/packages/dispatch/web/src/features/steps/StepsTab.tsx
++++ b/packages/dispatch/web/src/features/steps/StepsTab.tsx
+@@ -400,11 +400,14 @@
+       for (const timer of timers) {
+         window.clearTimeout(timer);
+       }
+     };
++    let started = false;
+     const start = () => {
+       stop();
+       owner.read();
++      if (started) return;
++      started = true;
+       timers = CATCH_UP_READS_MS.map((ms) => window.setTimeout(owner.read, ms));
+     };
+     const owner = ownQuery(queryClient, issueStepsQuery(issueKey).queryKey, start);
+     start();
+diff --git a/packages/dispatch/web/src/features/issue-page/LegionBlock.tsx b/packages/dispatch/web/src/features/issue-page/LegionBlock.tsx
+--- a/packages/dispatch/web/src/features/issue-page/LegionBlock.tsx
++++ b/packages/dispatch/web/src/features/issue-page/LegionBlock.tsx
+@@ -218,7 +218,7 @@
+     if (revision === undefined) return;
+     const last = seen.current;
+     seen.current = { issue: issueKey, revision };
+-    if (last === undefined || last.issue !== issueKey || last.revision === revision) return;
++    if (last === undefined || last.issue !== issueKey || last.revision !== revision) return;
+     refreshQueries(queryClient, [{ exact: true, queryKey: issueStepsQuery(issueKey).queryKey }]);
+   }, [issueKey, queryClient, revision]);
+   return null;

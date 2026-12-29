@@ -1,0 +1,3 @@
+["TestAPriorityListAnswersWhileAWriterHoldsItsTables"]	300
+["TestAPriorityListAnswersWithinItsBoundOnEveryPlan"]	300
+["TestTheListsBufferBoundFailsEachPlantedRead"]	300

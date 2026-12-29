@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  The tests that have the event store's stream deliver each message again (TestOneRecord,
+  TestOneRecordThroughTheListener and the event-store boot test) stop the merges, hold the
+  reader's acknowledgements and read the insert times once for each case, not once for each
+  publish. The deliveries and the stores are still counted for each publish.
+time: 2026-12-27T16:33:57Z
+custom:
+  Issue: INFRA-9932

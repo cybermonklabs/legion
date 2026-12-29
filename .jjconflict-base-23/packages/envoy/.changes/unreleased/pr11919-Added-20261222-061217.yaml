@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+  The generated `dispatch_config` tool contract, which `dispatch config` reads, replaces the
+  retired `dispatch_project_update` tool and the add and remove actions of
+  `dispatch_spec_source` and `dispatch_architecture_source`.
+  `PUT` and `DELETE /api/v1` and `/api/v2/settings/new-issue` store the search bar's new-issue
+  label and session as a deployment setting, or remove it; until a pair is stored, each process
+  reads its environment default (`DISPATCH_NEW_ISSUE_LABEL`, `DISPATCH_NEW_ISSUE_SESSION`).
+  Removing a project's Legion daemon setting accepts an acting session from a bearer caller whose
+  credential proves no session. A caller that proves a session keeps its identity: an empty body,
+  or a body naming that session, is current, and any other body is ignored and logged.
+time: 2026-12-22T06:12:17Z
+custom:
+  Issue: pr11919

@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+    An off-production Oh My Pi worker can save its exact composed launch prompt and raw end-of-turn
+    records in the session PostgreSQL database. The Kubernetes setting `capture_session_evidence`
+    is off by default. It requires the PostgreSQL session store and a broker exchange audience,
+    which gives the launch a native session ID. Leave the setting off in production.
+time: 2026-12-21T23:37:04Z
+custom:
+    Issue: INFRA-3570

@@ -1,0 +1,18 @@
+# nats-second-dispatch-refused: the settings refuse a second dispatch entry with one machine id, so an auth service that lists Dispatch's old and new account does not start.
+# package: ./internal/cipher/natscallout/
+# must fail: TestTwoAccountsOfOneDispatchLoadAndEachGetsItsRights
+# must fail: TestTwoAccountsOfOneDispatchEachSendAndHearTheirAnswer
+--- a/packages/envoy/internal/cipher/config/nats_services.go
++++ b/packages/envoy/internal/cipher/config/nats_services.go
+@@ -129,6 +129,11 @@
+ 		}
+ 		if other, twice := kinds[entry.Kind]; twice && onlyOne(entry.Kind) {
+ 			return nil, fmt.Errorf("%s lists a second %s entry, %q, beside %q; a deployment has one %s identity, so list one", NATSServicesVariable, entry.Kind, text, other, entry.Kind)
++		}
++		if entry.Kind == NATSDispatch && slices.ContainsFunc(services, func(other NATSService) bool {
++			return other.Kind == entry.Kind && other.MachineID == entry.MachineID
++		}) {
++			return nil, fmt.Errorf("%s names the machine id %q in two dispatch entries", NATSServicesVariable, entry.MachineID)
+ 		}
+ 		for _, user := range users {
+ 			seen[asked{user, entry.Account.Address}] = text

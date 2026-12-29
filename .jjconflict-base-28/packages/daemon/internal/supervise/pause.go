@@ -1,0 +1,123 @@
+package supervise
+
+import (
+	"context"
+	"fmt"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/wakepace"
+)
+
+func (m *Machine) pauseHolds() (int64, bool) {
+	return pauseHolding(&m.deps, claim.IsController(m.claim.Role, m.claim.Issue, m.claim.Tree))
+}
+
+func pauseHolding(deps *Deps, controller bool) (int64, bool) {
+	paused := deps.Paused
+	if controller {
+		paused = deps.PausedController
+	}
+	if paused == nil {
+		return 0, false
+	}
+	pause, open := paused()
+	return pause, open && pause > 0
+}
+
+func (m *Machine) launchMet() bool { return m.wake != nil || m.relaunch != nil }
+
+func (m *Machine) pauseGate(ctx context.Context, waiting *wake, pause int64) error {
+	waiting.pause = pause
+	m.disarm(TimerWake)
+	m.arm(TimerPause, 0, "")
+	m.log.Info("supervise: the project is paused; its gate holds this claim's launch, and the claim's session is ended for the pause",
+		"pause", pause, "kind", waiting.kind, "state", m.claim.State)
+	return m.waitOnMachine(ctx, waiting)
+}
+
+func (m *Machine) pauseHeldTry(ctx context.Context, l launchTry, pause int64) error {
+	m.stopLetGo(ctx, "the project's pause to end")
+	return m.pauseGate(ctx, m.heldTryWake(l, ""), pause)
+}
+
+func pauseStopDue(m *Machine, ctx context.Context, _ Event) error {
+	waiting := m.wake
+	if waiting == nil || waiting.pause == 0 {
+		return nil
+	}
+	pause, holds := m.pauseHolds()
+	if !holds {
+		m.log.Info("supervise: the pause the gate held this claim's launch for has ended; the launch goes to the wake pacing",
+			"pause", waiting.pause, "kind", waiting.kind)
+		return m.letOutHeldLaunch(ctx)
+	}
+	waiting.pause = pause
+	m.log.Info("supervise: the project is paused and its gate held this claim's launch; ending the claim's session",
+		"pause", pause, "state", m.claim.State, "process", m.claim.Locator != nil)
+	if m.claim.State == StateWorking {
+		if err := m.interrupted(ctx, "the project's pause ended the claim's session, whose relaunch its gate held", ordinaryEnd); err != nil {
+			m.arm(TimerPause, m.deps.Timeouts.Probe, "")
+			return fmt.Errorf("take back the task of %s before the pause's end of its session: %w", m.claim.Token, err)
+		}
+	}
+	if _, holds := m.pauseHolds(); !holds {
+		m.log.Info("supervise: the pause ended before the gate's end of this claim; the launch goes to the wake pacing",
+			"pause", pause, "kind", waiting.kind)
+		return m.letOutHeldLaunch(ctx)
+	}
+	if err := m.endNow(ctx, daemonEnd); err != nil {
+		if m.wake == waiting {
+			m.arm(TimerPause, m.deps.Timeouts.Probe, "")
+		}
+		return err
+	}
+	return nil
+}
+
+func (m *Machine) letOutHeldLaunch(ctx context.Context) error {
+	waiting := m.wake
+	waiting.pause = 0
+	m.disarm(TimerPause)
+	if waiting.paid {
+		m.wake = nil
+		return m.runWake(ctx, waiting, true)
+	}
+	now := m.deps.Clock.Now()
+	if !gatePaces(&m.deps, claim.IsController(m.claim.Role, m.claim.Issue, m.claim.Tree)) {
+		waiting.joined = now
+		m.wake = nil
+		return m.runWake(ctx, waiting, false)
+	}
+	waiting.place, waiting.paid = m.placeFor(nil, now), true
+	if let, out := m.bindWake(waiting.place); out {
+		waiting.joined = let.JoinedAt
+		m.wake = nil
+		m.endKeptPlace()
+		if waiting.place.Joined().Waited {
+			m.wakeQueued(waiting, "the project's pause ended and the launch it held joined the pacing, and its turn came before it was bound")
+		}
+		return m.runWake(ctx, waiting, true)
+	}
+	waiting.joined = waiting.place.JoinedAt()
+	m.wakeQueued(waiting, "the project's pause ended and the launch it held joined the pacing")
+	return m.waitOnMachine(ctx, waiting)
+}
+
+func resumePause(m *Machine, ctx context.Context, ev Event) error {
+	pause := ev.(ResumePause).Pause
+	if pause <= 0 {
+		return fmt.Errorf("supervise: the resume reaching %s names pause %d, which is no pause's id", m.claim.Token, pause)
+	}
+	if w := m.wake; w != nil && w.pause == pause {
+		if _, holds := m.pauseHolds(); holds {
+			m.arm(TimerPause, 0, "")
+		} else if err := m.letOutHeldLaunch(ctx); err != nil {
+			return err
+		}
+	}
+	return m.sendPending(ctx)
+}
+
+func (m *Machine) endKeptPlace() {
+	m.keptPlace = wakepace.KeptPlace{}
+}

@@ -1,0 +1,7 @@
+--- a/bazel/controltest/fixture/fixture_test.go
++++ b/bazel/controltest/fixture/fixture_test.go
+@@ -12,2 +12,2 @@
+-	if got := answer(); got != 42 {
+-		t.Fatalf("the fixture answer changed: got %d", got)
++	if got := answer(); got != 43 {
++		t.Fatalf("the fixture test source changed: got %d", got)

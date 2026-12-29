@@ -1,0 +1,26 @@
+{
+  "answers": [],
+  "routes": [
+    {
+      "route": "POST /legion/v1/stall/stopped",
+      "change": "add",
+      "addFieldPaths": [
+        "exits",
+        "grantId",
+        "stop",
+        "tool",
+        "toolCallId"
+      ]
+    }
+  ],
+  "answerRows": [
+    {
+      "id": "empty-object",
+      "routes": [
+        "POST /legion/v1/stall/stopped"
+      ],
+      "noBody": false
+    }
+  ],
+  "enumeratedRows": []
+}

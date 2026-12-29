@@ -1,0 +1,11 @@
+--- a/packages/envoy/cmd/cipherd/judge_dispatch_check.go
++++ b/packages/envoy/cmd/cipherd/judge_dispatch_check.go
+@@ -50,7 +50,7 @@ func judgeDispatch(settings config.JudgeDispatchSettings, brokerURL string, exch
+ 		Subject: cipherclient.NewProjectedToken(settings.JudgeDispatchExchangeTokenFile),
+ 		Session: oauthwire.DispatchJudge, NoLauncherCredential: true,
+ 		HTTP: judgeHTTP(exchange, client.timers),
+-	}, client.timers)
++	}, nil)
+ 	if err != nil {
+ 		return nil, err
+ 	}

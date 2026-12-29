@@ -1,0 +1,12 @@
+diff --git a/tests/models/stall-notice-envoy/stall_notice_envoy.qnt b/tests/models/stall-notice-envoy/stall_notice_envoy.qnt
+--- a/tests/models/stall-notice-envoy/stall_notice_envoy.qnt
++++ b/tests/models/stall-notice-envoy/stall_notice_envoy.qnt
+@@ -698,7 +698,7 @@
+     val names=resolveCanonical(n.catalog.map(entry => (entry._1,entry._2)),n.normalized)
+     val selected=n.catalog.filter(entry => entry._1==n.normalized and names.contains(entry._2))
+     val targets=selected.map(entry => entry._3)
+-    val bindings=PRS.mapBy(i => selected.filter(entry => entry._3==i).fold("",(_,entry) => entry._2))
++    val bindings=PRS.mapBy(i => if (targets.contains(i)) n.normalized else "")
+     all {
+     env'={...env,namespace:{...n,resolved:true,targets:targets,bindings:bindings}},
+     rec'=PRS.mapBy(i => if (targets.contains(i)) {...owe(rec.get(i)),interest:3,observed:Set(session.get(i))} else rec.get(i)),

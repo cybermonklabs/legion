@@ -1,0 +1,471 @@
+{
+  "apiVersion": "v1",
+  "kind": "List",
+  "metadata": {
+    "resourceVersion": ""
+  },
+  "items": [
+    {
+      "apiVersion": "v1",
+      "kind": "ConfigMap",
+      "metadata": {
+        "name": "example-nats-config",
+        "namespace": "example-hub"
+      },
+      "data": {
+        "auth.conf": "AUTH_CONF",
+        "nats.conf": "include auth.conf\n"
+      }
+    },
+    {
+      "apiVersion": "apps/v1",
+      "kind": "StatefulSet",
+      "metadata": {
+        "name": "example-nats",
+        "namespace": "example-hub",
+        "generation": 2
+      },
+      "spec": {
+        "replicas": 3,
+        "selector": {
+          "matchLabels": {
+            "app.kubernetes.io/instance": "example-nats",
+            "app.kubernetes.io/name": "nats"
+          }
+        },
+        "template": {
+          "metadata": {
+            "annotations": {
+              "envoy-infra.sjawhar.dev/deny-render": "DENY_RENDER_OF_AUTH_CONF"
+            },
+            "labels": {
+              "app.kubernetes.io/instance": "example-nats",
+              "app.kubernetes.io/name": "nats"
+            }
+          }
+        }
+      },
+      "status": {
+        "availableReplicas": 3,
+        "currentReplicas": 3,
+        "currentRevision": "example-nats-7b9f8c6d5a",
+        "observedGeneration": 2,
+        "readyReplicas": 3,
+        "replicas": 3,
+        "updateRevision": "example-nats-7b9f8c6d5a",
+        "updatedReplicas": 3
+      }
+    },
+    {
+      "apiVersion": "apps/v1",
+      "kind": "ControllerRevision",
+      "metadata": {
+        "name": "example-nats-6c8e7b5d49",
+        "namespace": "example-hub",
+        "labels": {
+          "app.kubernetes.io/instance": "example-nats",
+          "app.kubernetes.io/name": "nats",
+          "controller.kubernetes.io/hash": "6c8e7b5d49"
+        },
+        "ownerReferences": [
+          {
+            "apiVersion": "apps/v1",
+            "kind": "StatefulSet",
+            "name": "example-nats",
+            "controller": true
+          }
+        ]
+      },
+      "revision": 1,
+      "data": {
+        "spec": {
+          "template": {
+            "$patch": "replace",
+            "metadata": {
+              "annotations": {
+                "envoy-infra.sjawhar.dev/deny-render": "DENY_RENDER_OF_EARLIER_RENDER"
+              },
+              "labels": {
+                "app.kubernetes.io/instance": "example-nats",
+                "app.kubernetes.io/name": "nats"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "apiVersion": "apps/v1",
+      "kind": "ControllerRevision",
+      "metadata": {
+        "name": "example-nats-7b9f8c6d5a",
+        "namespace": "example-hub",
+        "labels": {
+          "app.kubernetes.io/instance": "example-nats",
+          "app.kubernetes.io/name": "nats",
+          "controller.kubernetes.io/hash": "7b9f8c6d5a"
+        },
+        "ownerReferences": [
+          {
+            "apiVersion": "apps/v1",
+            "kind": "StatefulSet",
+            "name": "example-nats",
+            "controller": true
+          }
+        ]
+      },
+      "revision": 2,
+      "data": {
+        "spec": {
+          "template": {
+            "$patch": "replace",
+            "metadata": {
+              "annotations": {
+                "envoy-infra.sjawhar.dev/deny-render": "DENY_RENDER_OF_AUTH_CONF"
+              },
+              "labels": {
+                "app.kubernetes.io/instance": "example-nats",
+                "app.kubernetes.io/name": "nats"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "Pod",
+      "metadata": {
+        "name": "example-nats-0",
+        "namespace": "example-hub",
+        "labels": {
+          "app.kubernetes.io/instance": "example-nats",
+          "app.kubernetes.io/name": "nats",
+          "apps.kubernetes.io/pod-index": "0",
+          "controller-revision-hash": "example-nats-7b9f8c6d5a",
+          "statefulset.kubernetes.io/pod-name": "example-nats-0"
+        },
+        "ownerReferences": [
+          {
+            "apiVersion": "apps/v1",
+            "kind": "StatefulSet",
+            "name": "example-nats",
+            "controller": true
+          }
+        ]
+      },
+      "status": {
+        "phase": "Running",
+        "startTime": "2026-11-02T10:05:00Z",
+        "containerStatuses": [
+          {
+            "name": "nats",
+            "imageID": "registry.example/nats@sha256:9999999999999999999999999999999999999999999999999999999999999999",
+            "state": {
+              "running": {
+                "startedAt": "2026-11-02T10:05:04Z"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "Pod",
+      "metadata": {
+        "name": "example-nats-1",
+        "namespace": "example-hub",
+        "labels": {
+          "app.kubernetes.io/instance": "example-nats",
+          "app.kubernetes.io/name": "nats",
+          "apps.kubernetes.io/pod-index": "1",
+          "controller-revision-hash": "example-nats-7b9f8c6d5a",
+          "statefulset.kubernetes.io/pod-name": "example-nats-1"
+        },
+        "ownerReferences": [
+          {
+            "apiVersion": "apps/v1",
+            "kind": "StatefulSet",
+            "name": "example-nats",
+            "controller": true
+          }
+        ]
+      },
+      "status": {
+        "phase": "Running",
+        "startTime": "2026-11-02T10:06:00Z",
+        "containerStatuses": [
+          {
+            "name": "nats",
+            "imageID": "registry.example/nats@sha256:9999999999999999999999999999999999999999999999999999999999999999",
+            "state": {
+              "running": {
+                "startedAt": "2026-11-02T10:06:04Z"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "Pod",
+      "metadata": {
+        "name": "example-nats-2",
+        "namespace": "example-hub",
+        "labels": {
+          "app.kubernetes.io/instance": "example-nats",
+          "app.kubernetes.io/name": "nats",
+          "apps.kubernetes.io/pod-index": "2",
+          "controller-revision-hash": "example-nats-7b9f8c6d5a",
+          "statefulset.kubernetes.io/pod-name": "example-nats-2"
+        },
+        "ownerReferences": [
+          {
+            "apiVersion": "apps/v1",
+            "kind": "StatefulSet",
+            "name": "example-nats",
+            "controller": true
+          }
+        ]
+      },
+      "status": {
+        "phase": "Running",
+        "startTime": "2026-11-02T10:07:00Z",
+        "containerStatuses": [
+          {
+            "name": "nats",
+            "imageID": "registry.example/nats@sha256:9999999999999999999999999999999999999999999999999999999999999999",
+            "state": {
+              "running": {
+                "startedAt": "2026-11-02T10:07:04Z"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "apps/v1",
+      "kind": "Deployment",
+      "metadata": {
+        "name": "example-auth",
+        "namespace": "example-auth",
+        "generation": 7,
+        "annotations": {
+          "deployment.kubernetes.io/revision": "7"
+        }
+      },
+      "spec": {
+        "replicas": 2,
+        "selector": {
+          "matchLabels": {
+            "app": "example-auth"
+          }
+        },
+        "template": {
+          "metadata": {
+            "labels": {
+              "app": "example-auth"
+            }
+          },
+          "spec": {
+            "containers": [
+              {
+                "name": "example-auth",
+                "image": "registry.example/envoy@sha256:1111111111111111111111111111111111111111111111111111111111111111"
+              }
+            ],
+            "terminationGracePeriodSeconds": 90
+          }
+        }
+      },
+      "status": {
+        "availableReplicas": 2,
+        "conditions": [
+          {
+            "lastTransitionTime": "2026-08-01T00:00:00Z",
+            "lastUpdateTime": "2026-11-02T10:00:00Z",
+            "message": "ReplicaSet \"example-auth-5d7f9b8c6\" has successfully progressed.",
+            "reason": "NewReplicaSetAvailable",
+            "status": "True",
+            "type": "Progressing"
+          },
+          {
+            "lastTransitionTime": "2026-11-02T09:59:00Z",
+            "lastUpdateTime": "2026-11-02T09:59:00Z",
+            "message": "Deployment has minimum availability.",
+            "reason": "MinimumReplicasAvailable",
+            "status": "True",
+            "type": "Available"
+          }
+        ],
+        "observedGeneration": 7,
+        "readyReplicas": 2,
+        "replicas": 2,
+        "updatedReplicas": 2
+      }
+    },
+    {
+      "apiVersion": "apps/v1",
+      "kind": "ReplicaSet",
+      "metadata": {
+        "name": "example-auth-4c6e8a7b5",
+        "namespace": "example-auth",
+        "labels": {
+          "app": "example-auth",
+          "pod-template-hash": "4c6e8a7b5"
+        },
+        "annotations": {
+          "deployment.kubernetes.io/desired-replicas": "2",
+          "deployment.kubernetes.io/max-replicas": "3",
+          "deployment.kubernetes.io/revision": "6"
+        },
+        "ownerReferences": [
+          {
+            "apiVersion": "apps/v1",
+            "kind": "Deployment",
+            "name": "example-auth",
+            "controller": true
+          }
+        ]
+      },
+      "spec": {
+        "replicas": 0,
+        "template": {
+          "spec": {
+            "containers": [
+              {
+                "name": "example-auth",
+                "image": "registry.example/envoy@sha256:0000000000000000000000000000000000000000000000000000000000000000"
+              }
+            ],
+            "terminationGracePeriodSeconds": 90
+          }
+        }
+      },
+      "status": {
+        "observedGeneration": 4,
+        "replicas": 0
+      }
+    },
+    {
+      "apiVersion": "apps/v1",
+      "kind": "ReplicaSet",
+      "metadata": {
+        "name": "example-auth-5d7f9b8c6",
+        "namespace": "example-auth",
+        "labels": {
+          "app": "example-auth",
+          "pod-template-hash": "5d7f9b8c6"
+        },
+        "annotations": {
+          "deployment.kubernetes.io/desired-replicas": "2",
+          "deployment.kubernetes.io/max-replicas": "3",
+          "deployment.kubernetes.io/revision": "7"
+        },
+        "ownerReferences": [
+          {
+            "apiVersion": "apps/v1",
+            "kind": "Deployment",
+            "name": "example-auth",
+            "controller": true
+          }
+        ]
+      },
+      "spec": {
+        "replicas": 2,
+        "template": {
+          "spec": {
+            "containers": [
+              {
+                "name": "example-auth",
+                "image": "registry.example/envoy@sha256:1111111111111111111111111111111111111111111111111111111111111111"
+              }
+            ],
+            "terminationGracePeriodSeconds": 90
+          }
+        }
+      },
+      "status": {
+        "availableReplicas": 2,
+        "observedGeneration": 3,
+        "readyReplicas": 2,
+        "replicas": 2
+      }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "Pod",
+      "metadata": {
+        "name": "example-auth-5d7f9b8c6-q8m3z",
+        "namespace": "example-auth",
+        "labels": {
+          "app": "example-auth",
+          "pod-template-hash": "5d7f9b8c6"
+        },
+        "ownerReferences": [
+          {
+            "apiVersion": "apps/v1",
+            "kind": "ReplicaSet",
+            "name": "example-auth-5d7f9b8c6",
+            "controller": true
+          }
+        ]
+      },
+      "status": {
+        "phase": "Running",
+        "startTime": "2026-11-02T09:57:00Z",
+        "containerStatuses": [
+          {
+            "name": "example-auth",
+            "image": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+            "imageID": "registry.example/envoy@sha256:1111111111111111111111111111111111111111111111111111111111111111",
+            "state": {
+              "running": {
+                "startedAt": "2026-11-02T09:57:06Z"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "Pod",
+      "metadata": {
+        "name": "example-auth-5d7f9b8c6-x2k4p",
+        "namespace": "example-auth",
+        "labels": {
+          "app": "example-auth",
+          "pod-template-hash": "5d7f9b8c6"
+        },
+        "ownerReferences": [
+          {
+            "apiVersion": "apps/v1",
+            "kind": "ReplicaSet",
+            "name": "example-auth-5d7f9b8c6",
+            "controller": true
+          }
+        ]
+      },
+      "status": {
+        "phase": "Running",
+        "startTime": "2026-11-02T09:58:30Z",
+        "containerStatuses": [
+          {
+            "name": "example-auth",
+            "image": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+            "imageID": "registry.example/envoy@sha256:1111111111111111111111111111111111111111111111111111111111111111",
+            "state": {
+              "running": {
+                "startedAt": "2026-11-02T09:58:36Z"
+              }
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

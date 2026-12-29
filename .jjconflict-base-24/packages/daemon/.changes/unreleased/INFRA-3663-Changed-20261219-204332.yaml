@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+    The daemon's GitHub consumer no longer receives the copies of CI deliveries the Envoy listener
+    publishes on GitHub's lane (`notifications.github.<owner>.<repo>.ci.>`), which no daemon fact
+    reads: for each repository it hears, it filters on each other kind of GitHub's lane in place of
+    the repository's whole lane. Every subject it read before still reaches it. Its lag reading
+    reads the oldest waiting message on those filters, eight at a time, within the same one-second
+    bound, so one filter whose read does not answer no longer leaves the oldest unknown when
+    another filter holds the message right after the ack floor.
+time: 2026-12-19T20:43:32Z
+custom:
+    Issue: INFRA-3663

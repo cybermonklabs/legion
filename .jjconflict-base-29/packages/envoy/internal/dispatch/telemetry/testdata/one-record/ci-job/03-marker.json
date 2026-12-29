@@ -1,0 +1,27 @@
+{
+  "route": "github-ci",
+  "event": "workflow_job",
+  "delivery": "0a1b2c3d-4b5a-11f1-8000-000000000003",
+  "body_bytes": 1100000,
+  "marker": "too large to publish whole: a payload of 1100000 bytes against the server's max payload of 1048576 bytes",
+  "body": {
+    "action": "completed",
+    "repository": { "full_name": "acme/gadgets" },
+    "workflow_job": {
+      "id": 77002,
+      "run_id": 5500,
+      "run_attempt": 2,
+      "name": "build",
+      "workflow_name": "CI",
+      "head_branch": "legion/GD-3",
+      "head_sha": "89abcdef0123456789abcdef0123456789abcdef",
+      "status": "completed",
+      "conclusion": "success",
+      "labels": ["ubuntu-24.04"],
+      "runner_name": "runner-8",
+      "created_at": "2026-12-16T06:00:00Z",
+      "started_at": "2026-12-16T06:03:00Z",
+      "completed_at": "2026-12-16T06:30:00Z"
+    }
+  }
+}

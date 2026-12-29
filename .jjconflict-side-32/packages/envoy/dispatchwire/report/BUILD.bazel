@@ -1,0 +1,12 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "report",
+    srcs = ["report.go"],
+    importpath = "github.com/sjawhar/envoy/dispatchwire/report",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//packages/envoy/dispatchbody/lineending",
+        "//packages/envoy/internal/contracts",
+    ],
+)

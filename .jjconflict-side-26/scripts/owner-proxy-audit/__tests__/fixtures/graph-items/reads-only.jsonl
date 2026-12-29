@@ -1,0 +1,9 @@
+{"type":"session","version":3,"id":"SESSION_ID","timestamp":"2026-12-10T01:59:00.000Z","cwd":"/work/acme"}
+{"type":"message","timestamp":"2026-12-10T01:59:01.000Z","message":{"role":"user","content":[{"type":"text","text":"Judge the graph item."}]}}
+{"type":"message","timestamp":"2026-12-10T01:59:02.000Z","message":{"role":"assistant","content":[{"type":"toolCall","id":"r1","name":"bash","arguments":{"command":"ctx --json record show questions/a.md","i":"Reading the record"}}]}}
+{"type":"message","timestamp":"2026-12-10T01:59:03.000Z","message":{"role":"toolResult","toolCallId":"r1","toolName":"bash","content":[{"type":"text","text":"{\"command\":\"record show\"}"}]}}
+{"type":"message","timestamp":"2026-12-10T01:59:04.000Z","message":{"role":"assistant","content":[{"type":"toolCall","id":"r2","name":"bash","arguments":{"command":"dispatch read --issue ACME-7","i":"Reading the tracking issue"}}]}}
+{"type":"message","timestamp":"2026-12-10T01:59:05.000Z","message":{"role":"assistant","content":[{"type":"toolCall","id":"r3","name":"bash","arguments":{"command":"gh api repos/acme/graph/pulls/4","i":"Reading the pull request"}}]}}
+{"type":"message","timestamp":"2026-12-10T01:59:06.000Z","message":{"role":"assistant","content":[{"type":"toolCall","id":"r4","name":"bash","arguments":{"command":"gh api repos/acme/graph/issues/4/comments --paginate","i":"Reading its comments"}}]}}
+{"type":"message","timestamp":"2026-12-10T01:59:07.000Z","message":{"role":"assistant","content":[{"type":"toolCall","id":"r5","name":"read","arguments":{"path":"record.md","i":"Reading the packet"}}]}}
+{"type":"message","timestamp":"2026-12-10T01:59:08.000Z","message":{"role":"assistant","content":[{"type":"text","text":"The pull request merged, so the record closes."}]}}

@@ -1,0 +1,20 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "draftstream",
+    srcs = ["draftstream.go"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/draftstream",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = ["//packages/envoy/clock"],
+)
+
+go_test(
+    name = "draftstream_test",
+    srcs = ["draftstream_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/draftstream/draftstream_test.tsv",
+    deps = [
+        ":draftstream",
+        "//packages/envoy/clock/clocktest",
+        "//packages/envoy/internal/testwait",
+    ],
+)

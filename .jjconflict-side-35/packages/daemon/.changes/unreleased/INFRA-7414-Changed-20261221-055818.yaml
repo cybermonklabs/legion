@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  The daemon renews its own broker token once half the life it had when it landed has passed: a
+  900 s token at 450 s, where it was 600 s. While that token is still live, the renewal retries a
+  trade that failed at most half of what is left of the token apart, and never less than 1 s
+  apart, unless a 503's Retry-After asks for longer, which wins. So a broker the daemon cannot
+  reach for minutes no longer lets the token lapse where the wait the renewal takes after a failed
+  trade, such a Retry-After included, and a trade the broker answers both fit in what the token
+  has left.
+time: 2026-12-21T05:58:18Z
+custom:
+  Issue: INFRA-7414
