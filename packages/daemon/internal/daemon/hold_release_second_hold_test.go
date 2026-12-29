@@ -22,7 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-func holdPollRig(t *testing.T, reader *failingPositionReader) (w *workflowRuntime, hold func(seq int64)) {
+func holdPollRig(t *testing.T, reader *failingPositionReader) (w *workflowRuntime, hold func(seq, target int64)) {
 	t.Helper()
 	pool := isolatedOutboxPool(t)
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -37,11 +37,11 @@ func holdPollRig(t *testing.T, reader *failingPositionReader) (w *workflowRuntim
 	}); err != nil {
 		t.Fatalf("seed root: %v", err)
 	}
-	hold = func(seq int64) {
+	hold = func(seq, target int64) {
 		t.Helper()
 		reconcileAdmission(t, pool, admission, []dispatch.IssueSummary{
 			{Key: "LEGION-EDGE", ResolvedRepo: "sjawhar/legion", Title: "edge", Status: "todo", Rank: "A", HandedOver: true, LastSeq: seq},
-		}, 5, intake.DispatchConsumerPosition{AckFloorStream: 0, Idle: false})
+		}, target, intake.DispatchConsumerPosition{AckFloorStream: 0, Idle: false})
 		if !admission.Held() {
 			t.Fatalf("Held() = false after a listing at sequence %d behind the stream, want it held", seq)
 		}
@@ -61,7 +61,7 @@ func TestPollHoldReleaseReleasesASecondHoldTheSamePositionReaches(t *testing.T) 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan struct{})
-	hold(2)
+	hold(2, 5)
 	go func() { w.pollHoldReleaseWith(ctx, reader); close(done) }()
 	testwait.Eventually(t, "the first hold released", func() bool { return !admission.Held() })
 	testwait.Eventually(t, "the poll's closing pass after the first release", func() bool {
@@ -74,40 +74,58 @@ func TestPollHoldReleaseReleasesASecondHoldTheSamePositionReaches(t *testing.T) 
 	})
 
 	release := reader.park()
-	hold(3)
+	hold(3, 5)
 	release()
 	testwait.Eventually(t, "the second hold released by the same position", func() bool { return !admission.Held() })
 	cancel()
 	testwait.Receive(t, "the hold-release poll to return after its cancel", done)
 }
 
-func TestPollHoldReleaseKeepsAHoldThatBeganDuringAnIdleRead(t *testing.T) {
+func TestPollHoldReleaseUsesOnlyAcknowledgementsForAReplacementHoldBegunDuringARead(t *testing.T) {
 	t.Parallel()
-	reader := &failingPositionReader{position: intake.DispatchConsumerPosition{AckFloorStream: 4, Idle: true}}
-	w, hold := holdPollRig(t, reader)
-	reads := func() int {
-		reader.mu.Lock()
-		defer reader.mu.Unlock()
-		return reader.calls
+	const replacementTarget = 6
+	for _, tc := range []struct {
+		name     string
+		position intake.DispatchConsumerPosition
+		held     bool
+	}{
+		{name: "idle", position: intake.DispatchConsumerPosition{AckFloorStream: 4, Idle: true}, held: true},
+		{name: "busy lanes beside idle lanes", position: intake.DispatchConsumerPosition{AckFloorStream: 4, CoveredThrough: 6}, held: true},
+		{name: "sufficient acknowledgement", position: intake.DispatchConsumerPosition{AckFloorStream: 6, CoveredThrough: 7}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reader := &failingPositionReader{position: tc.position}
+			w, hold := holdPollRig(t, reader)
+			reads := func() int {
+				reader.mu.Lock()
+				defer reader.mu.Unlock()
+				return reader.calls
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			done := make(chan struct{})
+			hold(2, 5)
+			original, _ := w.admission.HoldTarget()
+			first := reader.park()
+			go func() { w.pollHoldReleaseWith(ctx, reader); close(done) }()
+			testwait.Eventually(t, "the first read begun", func() bool { return reads() == 1 })
+			hold(3, replacementTarget)
+			replacement, target := w.admission.HoldTarget()
+			if replacement == original || target != replacementTarget {
+				t.Fatalf("replacement hold = (%d, %d), want a new version at target %d", replacement, target, replacementTarget)
+			}
+			second := reader.park()
+			first()
+			testwait.Eventually(t, "the first position applied", func() bool {
+				return reads() == 2 || !w.admission.Held()
+			})
+			if held := w.admission.Held(); held != tc.held {
+				t.Fatalf("after position %+v for the replaced hold, Held() = %t, want %t", tc.position, held, tc.held)
+			}
+			second()
+			testwait.Eventually(t, "the hold released", func() bool { return !w.admission.Held() })
+			cancel()
+			testwait.Receive(t, "the hold-release poll to return after its cancel", done)
+		})
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	done := make(chan struct{})
-	hold(2)
-	first := reader.park()
-	go func() { w.pollHoldReleaseWith(ctx, reader); close(done) }()
-	testwait.Eventually(t, "the first read begun", func() bool { return reads() == 1 })
-	hold(3)
-	second := reader.park()
-	first()
-	testwait.Eventually(t, "the second read begun", func() bool {
-		if !w.admission.Held() {
-			t.Fatal("a read that found the consumer idle released a hold that began after it")
-		}
-		return reads() == 2
-	})
-	second()
-	testwait.Eventually(t, "the hold released by a read that began after it", func() bool { return !w.admission.Held() })
-	cancel()
-	testwait.Receive(t, "the hold-release poll to return after its cancel", done)
 }

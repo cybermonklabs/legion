@@ -813,8 +813,8 @@ func (c *Consumers) readSharedDispatchLast(ctx context.Context, name string, con
 func (c *Consumers) scopedDispatchPosition(ctx context.Context, reconcile bool) (DispatchConsumerPosition, error) {
 	var group errgroup.Group
 	var mu sync.Mutex
-	var idleFloor, busyFloor int64
-	var hasIdle, hasBusy bool
+	var ackFloor, covered int64
+	var hasLane, hasBusy bool
 	for i := range c.lanes {
 		lane := &c.lanes[i]
 		if !lane.dispatch {
@@ -827,12 +827,11 @@ func (c *Consumers) scopedDispatchPosition(ctx context.Context, reconcile bool) 
 			}
 			mu.Lock()
 			defer mu.Unlock()
-			if position.Idle {
-				if !hasIdle || position.AckFloorStream < idleFloor {
-					idleFloor, hasIdle = position.AckFloorStream, true
-				}
-			} else if !hasBusy || position.AckFloorStream < busyFloor {
-				busyFloor, hasBusy = position.AckFloorStream, true
+			if !hasLane || position.AckFloorStream < ackFloor {
+				ackFloor, hasLane = position.AckFloorStream, true
+			}
+			if !position.Idle && (!hasBusy || position.CoveredThrough < covered) {
+				covered, hasBusy = position.CoveredThrough, true
 			}
 			return nil
 		})
@@ -840,10 +839,7 @@ func (c *Consumers) scopedDispatchPosition(ctx context.Context, reconcile bool) 
 	if err := group.Wait(); err != nil {
 		return DispatchConsumerPosition{}, err
 	}
-	if hasBusy {
-		return DispatchConsumerPosition{AckFloorStream: busyFloor}, nil
-	}
-	return DispatchConsumerPosition{AckFloorStream: idleFloor, Idle: hasIdle}, nil
+	return DispatchConsumerPosition{AckFloorStream: ackFloor, CoveredThrough: covered, Idle: hasLane && !hasBusy}, nil
 }
 
 func (c *Consumers) dispatchLanePosition(ctx context.Context, name string, reconcile bool) (DispatchConsumerPosition, error) {
@@ -879,7 +875,7 @@ func (c *Consumers) busyLanePosition(ctx context.Context, position DispatchConsu
 		c.spec.Logger.Warn("intake: a scoped Dispatch consumer's first open message could not be read, so its position is its ack floor, which can hold the roots longer",
 			"consumer", info.Name, "error", err)
 	case first != 0:
-		position.AckFloorStream = int64(first) - 1
+		position.CoveredThrough = int64(first) - 1
 	}
 	return position, nil
 }
@@ -890,7 +886,8 @@ func (c *Consumers) consumerPosition(ctx context.Context, name, label string) (p
 		return DispatchConsumerPosition{}, 0, nil, nil, fmt.Errorf("read %s consumer info: %w", label, err)
 	}
 	waiting = info.NumPending + uint64(info.NumAckPending)
-	position = DispatchConsumerPosition{AckFloorStream: int64(info.AckFloor.Stream), Idle: waiting == 0}
+	floor := int64(info.AckFloor.Stream)
+	position = DispatchConsumerPosition{AckFloorStream: floor, CoveredThrough: floor, Idle: waiting == 0}
 	if !position.Idle {
 		return position, waiting, info, nil, nil
 	}
