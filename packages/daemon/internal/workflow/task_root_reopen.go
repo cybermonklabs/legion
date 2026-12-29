@@ -15,14 +15,11 @@ import (
 
 // NeedsTaskRootReopen reports whether the stored verified close requires an authorized Dispatch reopen.
 func (e *Engine) NeedsTaskRootReopen(issue record.Issue) bool {
-	return taskSynchronize && issue.VerifiedClosedRoot()
+	return issue.VerifiedClosedRoot()
 }
 
 // TaskRootStatusWaitsForHistory reports whether admission or stop needs its preceding Dispatch events.
 func (e *Engine) TaskRootStatusWaitsForHistory(issue record.Issue, fact intake.DispatchIssue) bool {
-	if !taskSynchronize {
-		return false
-	}
 	// An actorless listing must leave the person's status event available.
 	if fact.Type == "" && fact.Status == "todo" && parkedVerificationRoot(issue) && !personMovesToTodo(issue, fact) {
 		return true
@@ -81,7 +78,7 @@ func (e *Engine) StartRequestedChange(ctx context.Context, tx pgx.Tx, key string
 	if err != nil || issue == nil {
 		return nil, err
 	}
-	if !taskSynchronize || issue.ClosedOnChecksAt == nil || issue.Parent != nil || !claim.IsTreeRoot(issue.Key, issue.Tree) {
+	if issue.ClosedOnChecksAt == nil || issue.Parent != nil || !claim.IsTreeRoot(issue.Key, issue.Tree) {
 		return nil, nil
 	}
 	if record.OnNextChange(*issue) && issue.Phase != phase.Done {
