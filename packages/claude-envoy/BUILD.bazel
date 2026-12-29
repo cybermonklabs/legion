@@ -405,6 +405,7 @@ bun_test(
     tmpdir_left_empty = True,
     tools = ["envoy_stack"],
 )
+
 filegroup(
     name = "reads_scripts_e2e_lib",
     srcs = [

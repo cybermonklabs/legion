@@ -12,6 +12,7 @@ PLUGIN_SOURCES = [
     "//packages/pi-legion:tree",
     "//packages/pi-shared:tree",
     "//patches:tree",
+    "//plugins/host-abi:tree",
     "//scripts:bundled-dependencies.ts",
     "//scripts:daemon-contract.sh",
     "//scripts/e2e/lib:pack-plugin.sh",
