@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -139,13 +140,38 @@ func TestTopologyFirstConnectEndsATLSHandshakeTheServerNeverAnswers(t *testing.T
 	listener, err := testport.ListenLoopback()
 	require.NoError(t, err)
 	defer listener.Close()
-	dialer := acquisitionDialer{state: newAcquisition(testwait.Context(t)), dialer: net.Dialer{Timeout: 100 * time.Millisecond}}
+	dialer := newAcquisition(testwait.Context(t)).dialer(net.Dialer{Timeout: 100 * time.Millisecond})
 	returned := make(chan error, 1)
 	go func() {
-		_, err := nats.Connect("wss://"+listener.Addr().String(), nats.SetCustomDialer(&dialer), nats.SkipHostLookup())
+		_, err := nats.Connect("wss://"+listener.Addr().String(), nats.SetCustomDialer(dialer), nats.SkipHostLookup())
 		returned <- err
 	}()
 	var timeout net.Error
 	require.ErrorAs(t, testwait.Receive(t, "the connect to give up on a server that never answers the handshake", returned), &timeout)
 	assert.True(t, timeout.Timeout())
+}
+
+func TestTopologyHoldsNoFailedConnectionWhileItDialsTheNextServer(t *testing.T) {
+	t.Parallel()
+	first, err := testport.ListenLoopback()
+	require.NoError(t, err)
+	defer first.Close()
+	second, err := testport.ListenLoopback()
+	require.NoError(t, err)
+	defer second.Close()
+	var sockets []syscall.RawConn
+	var open []int
+	dialer := newAcquisition(testwait.Context(t)).dialer(net.Dialer{Timeout: 100 * time.Millisecond, Control: func(_, _ string, socket syscall.RawConn) error {
+		held := 0
+		for _, earlier := range sockets {
+			if earlier.Control(func(uintptr) {}) == nil {
+				held++
+			}
+		}
+		sockets, open = append(sockets, socket), append(open, held)
+		return nil
+	}})
+	_, err = nats.Connect("wss://"+first.Addr().String()+",wss://"+second.Addr().String(), nats.SetCustomDialer(dialer), nats.SkipHostLookup())
+	require.Error(t, err)
+	assert.Equal(t, []int{0, 0}, open, "the earlier connections that are open at each dial")
 }

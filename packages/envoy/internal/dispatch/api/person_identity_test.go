@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -114,10 +115,13 @@ func TestAPersonAndTheirProvedSessionAreOneNodeAndSeeOnlyTheirOwn(t *testing.T) 
 				"body": "Written under " + presented + ".", "actor": map[string]any{"kind": "session", "id": tokenSessions[presented]},
 			}))
 	}
-	claimed := rig.created(t, "the claim of another person's session", bearerTokenRequest(t, rig.handler, http.MethodPost,
-		"/api/v1/issues/"+issue+"/comments", tokens["the token alicf holds"], map[string]any{
-			"body": "Written as a session alicf does not own.", "actor": map[string]any{"kind": "session", "id": brokerTestSession},
-		}))
+	claimed := bearerTokenRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+issue+"/comments", tokens["the token alicf holds"], map[string]any{
+		"body": "Written as a session alicf does not own.", "actor": map[string]any{"kind": "session", "id": brokerTestSession},
+	})
+	if claimed.Code != http.StatusForbidden || !strings.Contains(claimed.Body.String(), "ACTOR_SESSION_MISMATCH") {
+		t.Fatalf("%s's token naming %s's proved session: status=%d body=%s, want 403 ACTOR_SESSION_MISMATCH",
+			identityTwin, brokerTestPerson, claimed.Code, claimed.Body.String())
+	}
 	rig.publish(t, issue)
 
 	resolve := func(row identityRow) string {
@@ -187,8 +191,8 @@ func TestAPersonAndTheirProvedSessionAreOneNodeAndSeeOnlyTheirOwn(t *testing.T) 
 
 	if sessionAliases := rig.currentOut(t, graphstore.KindSession, brokerTestSession, graphstore.TupleAliasOf); len(sessionAliases) != 1 ||
 		sessionAliases[0].ToID != brokerTestPerson {
-		t.Errorf("the proved session is an alias of %+v, want of %s alone after %s claimed it in comment %s",
-			sessionAliases, brokerTestPerson, identityTwin, claimed)
+		t.Errorf("the proved session is an alias of %+v, want of %s alone after %s's token named it and was refused",
+			sessionAliases, brokerTestPerson, identityTwin)
 	}
 	if twinAliases := rig.currentIn(t, graphstore.KindPerson, identityTwin, graphstore.TupleAliasOf); len(twinAliases) != 0 {
 		t.Errorf("%s, who only claimed a session, carries the aliases %+v", identityTwin, twinAliases)
