@@ -1,0 +1,17 @@
+# nats-session-path-successor-by-the-names-holder: a replaced session's person is read from the record of who holds its name, which names the way of the sign-in.
+# package: ./internal/cipher/sessionpath/
+# must fail: TestASuccessorStartsWhereTheSessionThatItReplacesIs/same-person
+# must fail: TestASuccessorStartsWhereTheSessionThatItReplacesIs/same-person-by-another-sign-in
+# package: ./internal/cipher/oauth/
+# must fail: TestAPersonsNextSessionStartsWhereTheOlderOneIsWhateverWayTheySignIn/a-dispatch-sign-in/then-a-machine-login
+--- a/packages/envoy/internal/cipher/sessionpath/store.go
++++ b/packages/envoy/internal/cipher/sessionpath/store.go
+@@ -225,7 +225,7 @@
+ 	}
+ 	names = names[:min(len(names), ReplacesLimit)]
+ 	rows, err := s.Pool.Query(ctx, `select p.session, p.path from `+s.table("session_paths")+` p
+-		where p.session = any($1) and p.holder = $2 and `+counts, names, holder)
++		where p.session = any($1) and $2 = (select b.principal from `+s.table("oauth_session_bindings")+` b where b.session = p.session) and `+counts, names, holder)
+ 	if err != nil {
+ 		return "", fmt.Errorf("sessionpath: read the replaced sessions: %w", err)
+ 	}

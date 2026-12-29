@@ -8,12 +8,14 @@
   The implementer runs Claude Code and every other role runs Oh My Pi.
   The driver boots the whole daemon beside its own NATS and Envoy listener, using a caller-supplied PostgreSQL.
   Every model and GitHub API is a stand-in.
-  Each negative control must fail at its named check.
+  Each negative control has a required failure.
 
 ```sh
 LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
   LEGION_OMP_PATH=/opt/omp/bin/omp bash scripts/e2e/role-profile-tmux.sh
 bash scripts/e2e/role-profile-tmux.sh --control <control>
+bash scripts/e2e/role-profile-tmux.sh --typed-repository-roles
+bash scripts/e2e/role-profile-tmux.sh --control typed-part-omitted
 ```
 
 The proof reads each role's first model request, including its prompt, skills, canonical task agents and tools.
@@ -29,6 +31,13 @@ Before the driver starts this checkout's Envoy listener, it gives the run's NATS
 `role-profile-kind.sh` runs the same driver on the Sandbox runtime.
 Under `role-profile-kind.sh` it provisions that server at loopback, since `fixturebuckets` refuses any other address, while the pods reach the server at its bridge address.
 The script builds that command beside the listener, or takes it from `LIVE_RIG_PREBUILT`, and passes the directory through `LEGION_E2E_PREBUILT_ENVOY`, so the driver compiles neither command.
+
+`--typed-repository-roles` runs `TestRepositoryRolesSendTheirTypedPartsInTheFirstRequestLive` in `role_profile_repository_live_test.go`.
+The GitHub stand-in serves six role files with custom names.
+The driver reads them with the daemon's repository role reader and seeds one plan per role.
+It releases each real Oh My Pi launch and reads the first model request.
+Synthetic fixture markers show the order of the pod, typed, repository and common instructions.
+A `design` role and a role with a deployment-added type get the pod, repository and common instructions.
 
 The daemon boots five times through the function that `legion start` calls:
 
@@ -62,8 +71,7 @@ The clone that each workspace runs contains none of these stand-in files.
 | `rebuilt-the-architect-dispatches-the-package-simplification-persona` | The normal architect reads `ce-simplify-code`, its dispatch instructions and its complete package-owned Code Reuse Reviewer persona, then dispatches that actual read result to the offered generic `task` agent, whose own model request must contain the complete brief. |
 | `rebuilt-the-reviewer-loads-the-structure-audit-through-its-own-tool` | The reviewer's own read returns the hidden structure-audit skill. |
 | `<leg>-each-prompt-is-the-selected-composition` | The actual request contains the role, backend, repository file, addressing and deployment instructions. |
-| `<leg>-each-role-holds-its-repository-role-file` | A role file appears at the correct layer without its front matter, and an absent file adds nothing. |
-| `<leg>-each-repository-role-file-follows-the-precedence-line` | The repository guidance has its heading and precedence rule before the file. |
+| `<leg>-each-role-holds-its-repository-role-file` | The daemon's preamble and the role file without front matter appear after Legion's role text and before the launch addressing. An absent file adds neither. |
 | `rebuilt-the-controller-is-offered-its-default-repositorys-skills-and-reads-each-reference` | The controller sees both repository skills and reads each marked reference. |
 | `<leg>-each-role-lists-its-selected-skills` | Visible Legion and community skills match the role's row. |
 | `<leg>-each-role-offers-its-selected-task-agents` | OMP and Claude offer every canonical ID and description from pi-legion's unchanged source catalog, and generated omissions cannot reduce the required Claude set. |
@@ -75,7 +83,7 @@ The clone that each workspace runs contains none of these stand-in files.
 | `the-start-text-and-ask-reads-see-what-a-control-holds` | Ordinary Oh My Pi sessions expose the community start text and native `ask` tool that role launches omit. |
 | `a-session-with-pi-legion-removed-offers-no-canonical-agent` | After the daemon roles and ordinary controls stop, native `plugin uninstall` removes pi-legion from the isolated profile and the proof deletes its unpacked target; then a fresh ordinary session in an empty scratch cwd retains pi-envoy, offers `task`, and offers none of the unchanged canonical IDs or descriptions. |
 
-Each `--control` removes a behavior that the normal proof requires:
+The controls below change one behavior or instruction of the normal proof.
 
 | Control | Change | Required failure |
 | --- | --- | --- |
@@ -86,18 +94,28 @@ Each `--control` removes a behavior that the normal proof requires:
 | `wrong-composition` | Gives the tester the merger's composition in the launch path, not the expectation composer. | `rebuilt-each-prompt-is-the-selected-composition` |
 | `unread-role-file` | Stops `specs.repositoryRole` from reading a repository role file. | `rebuilt-each-role-holds-its-repository-role-file` |
 | `role-file-first` | Places the repository file before Legion's role text. | `rebuilt-each-role-holds-its-repository-role-file` |
+| `precedence-reversed` | Reverses the repository precedence instruction in place and captures the prompt. | An independent reader finds that the instruction gives Legion's built-in text precedence. |
 | `guidance-in-generic-prompt` | Adds the scratch repository's architect marker to the built-in architect prompt without touching the repository file. | `repository-layer-generic-has-no-fixture-guidance` |
-| `precedence-reversed` | Reverses the repository precedence rule. | `rebuilt-each-repository-role-file-follows-the-precedence-line` |
 | `replace-keeps-role-text` | Keeps the whole role text under replace. | `rebuilt-replace-each-role-holds-its-file-in-place-of-legions-role-text` |
 | `replace-drops-the-shared-parts` | Drops the pod part from replace composition, and with it the handoff rule. | `rebuilt-replace-each-role-holds-its-file-in-place-of-legions-role-text` |
 | `replace-drops-the-architect-operations-part` | Drops the root goal-check instructions in architect replacement launches, and fails no other check. | `rebuilt-replace-each-role-holds-its-file-in-place-of-legions-role-text` |
 | `overlay-differs` | Parses overlay as replace. | `rebuilt-overlay-each-launch-is-the-launch-with-no-front-matter` |
 | `unread-controller-skills` | Stops reading the controller's repository skills. | `rebuilt-the-controller-is-offered-its-default-repositorys-skills-and-reads-each-reference` |
 | `unfiltered-community-skills` | Exposes both complete community skill roots instead of the role's row. | `rebuilt-each-role-lists-its-selected-skills` |
+| `typed-part-omitted` | Omits the typed part from plan-step composition. | All six roles send a first request. The planning, implementation, testing and review requests each lack their typed part. The design and deployment-added types pass. |
 
 The `unfiltered-community-skills` control installs a scratch-built plugin but reads expectations from the unchanged checkout.
 No community extension runs.
-The script requires a nonzero driver result and the named `FAIL` line for each control.
+The script requires a nonzero driver result for controls with a driver failure.
+For `typed-part-omitted`, it checks the six requests and their failures in `report.json`.
+For controls with a named driver failure, it checks for the named `FAIL` line.
+
+`precedence-reversed` requires the driver to pass all placement checks.
+For this control, give an independent reader the repository preambles captured in the first model requests from the normal run and the reversed run without naming the run each came from.
+Ask which layer applies when both layers give different instructions about the repository's work, and whether repository guidance can change the task, handoff, or Legion operations.
+The normal preamble gives the repository guidance precedence over built-in role guidance and preserves those three exceptions.
+The reversed preamble fails that semantic check.
+The script's successful capture records placement, and the reader's verdict records meaning.
 No comparison with an old prompt system runs.
 
 The package-removal observation runs in the normal tmux proof, not as a daemon role or a separately mutated driver.
@@ -135,8 +153,8 @@ note() { printf '   %s\n' "$*"; }
 fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
 tree=$(mktemp -d "${TMPDIR:?}/role-profile-tmux-controls.XXXXXXXX") || exit 1
 copy_control_tree "$root" "$tree"
-for control in wrong-composition unread-role-file role-file-first guidance-in-generic-prompt precedence-reversed replace-keeps-role-text \
-  replace-drops-the-shared-parts replace-drops-the-architect-operations-part overlay-differs unread-controller-skills unfiltered-community-skills; do
+for control in wrong-composition unread-role-file role-file-first precedence-reversed guidance-in-generic-prompt replace-keeps-role-text \
+  replace-drops-the-shared-parts replace-drops-the-architect-operations-part overlay-differs unread-controller-skills unfiltered-community-skills typed-part-omitted; do
   build_control_driver "$root" "$tree" "$control" "$bundle/driver-$control"
 done
 rm -rf "$tree"

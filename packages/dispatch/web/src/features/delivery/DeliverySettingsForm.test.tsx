@@ -263,6 +263,27 @@ test("with no record the fields are empty and their placeholders say what each h
   }
 });
 
+test("a box is described by its own hint, and the optional pipeline jobs by the hint they share", async () => {
+  const getDeliverySettings = spyOn(api, "getDeliverySettings").mockResolvedValue(record);
+
+  try {
+    renderForm();
+
+    await screen.findByRole("button", { name: "Save delivery settings" });
+    for (const label of ["Staging end-to-end job", "Staging deploy job", "PR checks roll-up job"]) {
+      expect(field(label)).toHaveAccessibleDescription(
+        "Leave empty if the pipeline has no such step."
+      );
+    }
+    expect(field("Excluded repositories")).toHaveAccessibleDescription(
+      "Repositories whose merged pull requests never count, as GitHub spells each owner/repo, capitals included."
+    );
+  } finally {
+    cleanup();
+    getDeliverySettings.mockRestore();
+  }
+});
+
 test("Save sends the fields trimmed and each list split into its entries", async () => {
   const user = userEvent.setup();
   const getDeliverySettings = spyOn(api, "getDeliverySettings").mockResolvedValue(null);

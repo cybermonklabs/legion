@@ -9,7 +9,7 @@
 // latest mode keeps for a document. The column is a smallint with no check on its value, so the
 // third mode needed no migration: a body's row is simply a row of mode 2.
 //
-// It is a package of its own, depending on store, pmdoc and model and on nothing else of the
+// It is a package of its own, depending on store and pmdoc and on nothing else of the
 // server, because api is not the only package that writes the table: the architecture importer,
 // which api imports, and the background fill (texttreefill) write it too. Everything each of them
 // needs is here, so each reaches the table the same way, and the one walk of an ask's stored texts
@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -281,12 +282,21 @@ func (t Table) ReadKeys(ctx context.Context, keys []Key) (map[Key]json.RawMessag
 		sums = append(sums, key.Sum[:])
 		modes = append(modes, mode)
 	}
-	rows, err := t.pool.Query(ctx, ReadStatement, pmdoc.DisplayTreeVersionNow(), sums, modes)
-	if err != nil {
+	var batch pgx.Batch
+	var stored map[Key]json.RawMessage
+	batch.Queue(ReadStatement, pmdoc.DisplayTreeVersionNow(), sums, modes).Query(func(rows pgx.Rows) error {
+		var err error
+		stored, err = scanReadKeys(rows, len(seen))
+		return err
+	})
+	if err := t.pool.SendBatchInOneTrip(ctx, &batch).Close(); err != nil {
 		return nil, fmt.Errorf("read %d display trees: %w", len(keys), err)
 	}
-	defer rows.Close()
-	stored := make(map[Key]json.RawMessage, len(seen))
+	return stored, nil
+}
+
+func scanReadKeys(rows pgx.Rows, keys int) (map[Key]json.RawMessage, error) {
+	stored := make(map[Key]json.RawMessage, keys)
 	for rows.Next() {
 		var sum pgtype.DriverBytes
 		var mode int16
@@ -303,8 +313,5 @@ func (t Table) ReadKeys(ctx context.Context, keys []Key) (map[Key]json.RawMessag
 		key := Key{Sum: [32]byte(sum), Mode: pmdoc.DisplayMode(mode)}
 		stored[key] = append(json.RawMessage(nil), tree...)
 	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read %d display trees: %w", len(keys), err)
-	}
-	return stored, nil
+	return stored, rows.Err()
 }

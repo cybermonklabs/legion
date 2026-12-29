@@ -142,11 +142,14 @@ export class FakeNatsServer {
     return `nats://${this.listener.hostname}:${this.listener.port}`
   }
 
-  deliver(subject: string, payload: string): void {
+  deliver(subject: string, payload: string, reply?: string): void {
+    const answerOn = reply === undefined ? "" : ` ${reply}`
     for (const socket of this.clients) {
       for (const [sid, pattern] of socket.data.subscriptions) {
         if (!matches(pattern, subject)) continue
-        socket.write(`MSG ${subject} ${sid} ${Buffer.byteLength(payload)}\r\n${payload}\r\n`)
+        socket.write(
+          `MSG ${subject} ${sid}${answerOn} ${Buffer.byteLength(payload)}\r\n${payload}\r\n`,
+        )
       }
     }
   }

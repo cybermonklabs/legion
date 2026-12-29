@@ -377,6 +377,35 @@ test("the author can edit a comment and an edited comment carries its marker", a
   }
 });
 
+test("Resolve is held while a write on its card is out: it keeps the focus, says it is busy and sends nothing", async () => {
+  const user = userEvent.setup();
+  const actions: string[] = [];
+  const onAction = (_id: string, action: string) => actions.push(action);
+  const held = renderCard(undefined, { onAction, pendingAction: true });
+  try {
+    const resolve = screen.getByRole("button", { name: "Resolve" });
+    expect(resolve).toHaveAttribute("aria-disabled", "true");
+    expect(resolve).toHaveAttribute("aria-busy", "true");
+    act(() => resolve.focus());
+    await user.keyboard("{Enter}");
+    await user.click(resolve);
+    expect(resolve).toHaveFocus();
+    expect(actions).toEqual([]);
+  } finally {
+    held.unmount();
+  }
+
+  const idle = renderCard(undefined, { onAction });
+  try {
+    const resolve = screen.getByRole("button", { name: "Resolve" });
+    expect(resolve).not.toHaveAttribute("aria-disabled");
+    await user.click(resolve);
+    expect(actions).toEqual(["resolve"]);
+  } finally {
+    idle.unmount();
+  }
+});
+
 test("a saving comment edit hides every Edit control across the card", () => {
   const idle = renderCard(undefined, { savingCommentEditId: undefined });
   try {

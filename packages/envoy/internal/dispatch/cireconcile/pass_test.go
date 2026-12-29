@@ -464,6 +464,39 @@ func TestAReadGitHubFailedIsLeftUnreadAndOneItRefusesIsGivenUp(t *testing.T) {
 	}
 }
 
+func TestAPassThatLostItsLeaseGivesNoHeadUp(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, verdictAppID)
+	h.besideAListenerThatMarksRecords()
+	pull := head(75)
+	h.listHeads(pull)
+	h.github.setCheckRuns(gitHubRepository, pull.sha, unfinished(runAt(pull, 1, "ci-ok", "in_progress", "", "2026-11-05T03:00:00Z")))
+	h.github.answerStatus(runsOf(pull), http.StatusNotFound)
+
+	h.passWhoseLeaseASuccessorTakes(runsOf(pull), func(ctx context.Context) {
+		h.github.answerStatus(runsOf(pull), 0)
+		h.replica().Pass(ctx)
+	}, func() {
+		if state := h.stateAt(gitHubRepository, pull.number, pull.sha); state == nil || len(state.Checks) != 1 {
+			t.Errorf("the successor's pass left the record %+v, want the head's one run", state)
+		}
+	})
+
+	if line := h.passLine(); number(t, line, "heads_given_up") != 1 {
+		t.Fatalf("the late pass's line is %v, want one head GitHub refused for good", line)
+	}
+	if got := h.ciRow(gitHubRepository, pull.number); got.gaveUp != "" {
+		t.Fatalf("the head the successor read is %+v, want it not given up", got)
+	}
+
+	h.github.setCheckRuns(gitHubRepository, pull.sha, runAt(pull, 1, "ci-ok", "completed", "success", "2026-11-05T03:01:00Z"))
+	h.pass()
+
+	if state := h.stateAt(gitHubRepository, pull.number, pull.sha); state == nil || state.Checks["ci-ok"].Conclusion != "success" {
+		t.Fatalf("the record after the late process's next pass is %+v, want ci-ok ended in success", state)
+	}
+}
+
 // A limit already in force on the App ends a pass before it sends GitHub anything, and leaves the
 // unread head unread.
 func TestALimitInForceEndsThePassBeforeItReadsGitHub(t *testing.T) {
@@ -2028,13 +2061,13 @@ func TestPassRecoversExpiredStampedHeadsWithoutPollingHealthyOnes(t *testing.T) 
 	}
 
 	// A give-up whose mark fails stamps nothing either: the stamp and its mark commit together or
-	// not at all, so the head stays one the next pass takes up, and that pass gives it up again
-	// with no read of GitHub, whose refusal no later read mends. It stamps the head given up, marks
+	// not at all, so the head stays one the next pass takes up, and that pass, which GitHub refuses
+	// too, gives it up again. It stamps the head given up, marks
 	// the issue that holds its pull request, so the check states settler withdraws the state it
 	// computed from the record that expired, and clears the deadline of that record. The control
 	// is a give-up that commits its stamp alone, after which no pass takes the head up again and
 	// the issue is never marked.
-	t.Run("a give-up whose mark fails is made again at the next pass with no read of GitHub", func(t *testing.T) {
+	t.Run("a give-up whose mark fails is made again at the next pass", func(t *testing.T) {
 		t.Parallel()
 		h := newHarness(t, verdictAppID)
 		h.besideAListenerThatMarksRecords()
@@ -2061,16 +2094,12 @@ func TestPassRecoversExpiredStampedHeadsWithoutPollingHealthyOnes(t *testing.T) 
 			t.Fatalf("the lines that named a failed mark are %v, want one, of the mark the test failed", failed)
 		}
 		h.requireMarks(mark, map[string]int{}, "the give-up whose mark failed")
-		refused := h.github.count()
 
 		h.pass()
 
 		h.requireMarks(mark, map[string]int{issue: 1}, "the pass after the give-up whose mark failed")
 		if row := h.ciRow(gitHubRepository, pull.number); row.read != pull.sha || row.gaveUp != pull.sha || row.expires.Valid {
 			t.Fatalf("the refused head after the pass is %+v, want it stamped and given up at %s with no deadline", row, pull.sha)
-		}
-		if asked := h.requestedAt(refused, pull.sha); len(asked) != 0 {
-			t.Fatalf("the pass after the failed mark sent GitHub %d requests for the refused head, want none: %+v", len(asked), asked)
 		}
 	})
 

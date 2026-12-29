@@ -213,7 +213,7 @@ func TestAgentSocketGenericFailureKeepsUpstreamTextOutOfFrameAndLog(t *testing.T
 	mux, _, _, served := newRegisteredTestServer(t, testServerOptions{store: db,
 		logger: slog.New(slog.NewTextHandler(logged, nil)),
 		identity: identity.CookieIdentity{SigningKey: testSigningKey, Sessions: sessions,
-			Membership: &identity.Membership{People: faulty, Sessions: sessions}},
+			Membership: &identity.Membership{People: faulty}},
 	})
 	if err := people.SignIn(t.Context(), commandWitnessAlice, "fixture-refresh-token", "Alice"); err != nil {
 		t.Fatal(err)

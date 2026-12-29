@@ -1,4 +1,7 @@
-import { DELETED_POST_DELIVERY_ERROR } from "@legion/contracts/dispatch-api-constants";
+import {
+  DELETED_POST_DELIVERY_ERROR,
+  sendNeverTried,
+} from "@legion/contracts/dispatch-api-constants";
 import { MENTION_SIGN } from "@legion/contracts/dispatch-mention-sign";
 import { isMentionWords } from "@legion/contracts/dispatch-mentions";
 import { type MutationKey, useQueryClient } from "@tanstack/react-query";
@@ -78,18 +81,20 @@ import {
   deliveryMode,
   duplicateText,
   endedByDeleteText,
+  failedSendWords,
   failureGuidance,
   isSafeRetry,
   keptForRole,
   MODE_LABELS,
   queuedAttemptParts,
   resendable,
+  takenLater,
   withGuidance,
 } from "./delivery";
 import { ReplyButton } from "./ReplyButton";
 import { ReplyTurn, ThreadReplies, TurnActions } from "./ReplyTurn";
 import type { SaveCommentEdit } from "./send-request";
-import { capabilitiesForTarget, TargetedMessageCard } from "./TargetedMessageCard";
+import { capabilitiesForTarget, RoleTarget, TargetedMessageCard } from "./TargetedMessageCard";
 import { useTabAgents, useUnread } from "./tab-values";
 import { phoneThreadComposerKey, threadReplySendKey } from "./usePhoneThread";
 
@@ -361,7 +366,7 @@ function MessageByline({
   return (
     <p className={`${layout} text-sm ${textSecondaryOnSurface}`}>
       <AgentName actor={message.author} className="font-semibold" inline />
-      {}
+      <RoleTarget target={message.target} />
       <span {...firstScreen}>
         <Timestamp at={message.created_at} />
         <EditedMark at={message.edited_at} deleted={postDeletion(message)} />
@@ -556,7 +561,7 @@ function CommentDeliveryList({
   return (
     <ul
       aria-label="Mention deliveries"
-      className={`mt-2 space-y-1 text-xs ${textSecondaryOnSurface}`}
+      className={`mt-2 space-y-1 text-xs [overflow-wrap:anywhere] ${textSecondaryOnSurface}`}
     >
       {deliveries.map((delivery) => {
         const capabilities = capabilitiesForTarget(delivery.target, agents);
@@ -566,12 +571,16 @@ function CommentDeliveryList({
           duplicate: delivery.duplicate,
           answeredWithError: delivery.answeredWithError,
           error: delivery.error,
+          neverTried: sendNeverTried(delivery),
+          takenLater: takenLater(delivery, deliveries),
         };
         const safeRetry = offered && isSafeRetry(outcome);
         const canRetry = capabilities === undefined || capabilities.includes(delivery.delivery);
         const guidance = offered ? failureGuidance(outcome, "mention") : undefined;
         const recipient = targetPart(delivery.target, mentionTitles);
         const ended = delivery.state === "failed" && delivery.error === DELETED_POST_DELIVERY_ERROR;
+        const failure =
+          delivery.error === null || ended ? undefined : failedSendWords(delivery.error, delivery);
         return (
           <li
             className="flex flex-wrap items-center gap-x-2"
@@ -593,9 +602,9 @@ function CommentDeliveryList({
               ) : (
                 delivery.state
               )}
-              {delivery.error === null || ended
+              {failure === undefined
                 ? ""
-                : ` · ${guidance === undefined ? delivery.error : withGuidance(delivery.error, guidance)}`}
+                : ` · ${guidance === undefined ? failure : withGuidance(failure, guidance)}`}
               {delivery.error === null && guidance !== undefined ? ` · ${guidance}` : ""}
             </span>
             {!canRetry || !safeRetry ? null : (

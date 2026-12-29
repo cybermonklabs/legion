@@ -363,7 +363,7 @@ def _score(args):
         _public_score(query_set, runs, scored, failure_counts, args.compare)
     else:
         for label, side in scored.items():
-            print(f"{label}: degraded {side.degraded}, failed {side.failed}")
+            print(f"{label}: degraded {side.degraded}, rerank_fallback {side.rerank_fallback}, failed {side.failed}")
             failures = query_half_summary(query_set, side.failed_queries.keys())
             print(f"  Failed queries, tuning: {', '.join(failures['tuning']) or 'none'}")
             if query_set.half == "all":
@@ -423,7 +423,8 @@ def _public_score(query_set, runs, scored, failure_counts, compare):
 
     for label in labels:
         side = scored[label]
-        writer.line(message("{}: degraded {}, failed {}", labels[label], side.degraded, side.failed))
+        writer.line(message("{}: degraded {}, rerank_fallback {}, failed {}", labels[label],
+                            side.degraded, side.rerank_fallback, side.failed))
         failures = query_half_summary(query_set, side.failed_queries)
         writer.line(message("  Failed queries, tuning: {}", tuning_ids_text(failures["tuning"])))
         if query_set.half == "all":

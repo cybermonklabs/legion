@@ -50,13 +50,18 @@ func WithConditionalReads(reads *ConditionalReads) Option {
 
 type unconditionalKey struct{}
 
+// Unconditional returns a context whose GET requests bypass the client's
+// conditional read cache: they send no kept validator and keep no answer.
+// Installation lookups made while resolving a token clear the marker so they
+// still revalidate.
 func Unconditional(ctx context.Context) context.Context {
 	return context.WithValue(ctx, unconditionalKey{}, true)
 }
 
 func (c *Client) conditionalRoundTrip(call *restCall, base http.RoundTripper, request *http.Request) (*http.Response, error) {
 	_, ownValidator := request.Header["If-None-Match"]
-	if request.Method != http.MethodGet || call.scope == "" || ownValidator || request.Context().Value(unconditionalKey{}) != nil {
+	unconditional, _ := request.Context().Value(unconditionalKey{}).(bool)
+	if request.Method != http.MethodGet || call.scope == "" || ownValidator || unconditional {
 		return base.RoundTrip(request)
 	}
 	reads := c.conditional

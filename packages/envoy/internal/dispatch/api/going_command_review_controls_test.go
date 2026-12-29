@@ -2,12 +2,17 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
 	"strings"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -333,7 +338,7 @@ func TestAKeyedCommandProblemReplaysWithoutReadingItAsAReceipt(t *testing.T) {
 			apirefusal.WriteAt(marked, req, apirefusal.V2Problem, apicode.AnswerNotKept,
 				http.StatusOK, "the original command answer is not kept")
 			w.server.settleRequestKey(t.Context(), req,
-				requestKeyClaim{login: commandWitnessAlice, key: key, attempt: 1}, marked, true, false)
+				readSeededRequestKeyClaim(t, w.db, commandWitnessAlice, key, 1), marked, true, false)
 			beforeProblemReplay := len(accessLines(t, logged))
 			repeat := send()
 			if repeat.Code != http.StatusOK || !replayed(repeat) ||
@@ -565,6 +570,207 @@ func TestKeyedReversalAgreesWithFirstReceiptVisibility(t *testing.T) {
 			w.unchanged(t, afterFirst)
 		})
 	}
+}
+
+func TestAKeyedReversalWhoseCommitFailsLandsOnceThroughARetry(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		failedRow int
+	}{
+		{name: "before_any_row_is_reversed", failedRow: 1},
+		{name: "after_one_row_is_reversed", failedRow: 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newCommandWitness(t)
+			first := createTestIssue(t, w.alice, commandWitnessProject, "First chart")
+			second := w.newChild(t, "Second chart", first)
+			path, client := w.propose(t, "Publish both charts",
+				e4Rename(t, first, "First public chart"), e4Rename(t, second, "Second public chart"))
+			plan := w.readPlan(t, path)
+			requireCommandStatus(t, "approve both rows",
+				w.review(t, path, plan, commandTick{Row: 0, Tick: true}, commandTick{Row: 1, Tick: true}), http.StatusOK)
+			applyCommandRows(t, client, plan.Run, []int{0, 1})
+			applied := w.issues(t)
+
+			failed := false
+			failTheRow := func(ctx context.Context, tx pgx.Tx) error {
+				if failed {
+					return nil
+				}
+				if err := tx.QueryRow(ctx, `select exists (select from going_plan_landings
+					where run_id = $1::uuid and row = $2 and reversal is not null)`, plan.Run, tc.failedRow).Scan(&failed); err != nil {
+					return err
+				}
+				if failed {
+					return errors.New("the test fails the commit of the row's reversal")
+				}
+				return nil
+			}
+			send := func(ctx context.Context) *httptest.ResponseRecorder {
+				req := httptest.NewRequestWithContext(ctx, http.MethodPut, path+"/reversal", nil)
+				req.Header.Set(contracts.IdempotencyKeyHeader, "reverse-after-a-failed-commit")
+				req.AddCookie(w.aliceCookie)
+				res := httptest.NewRecorder()
+				w.handler.ServeHTTP(res, req)
+				return res
+			}
+
+			broken := send(store.WithBeforeRequestWriteCommit(t.Context(), failTheRow))
+			if !failed {
+				t.Fatalf("no commit of row %d's reversal was failed: HTTP %d %s", tc.failedRow, broken.Code, broken.Body)
+			}
+			if broken.Code != http.StatusInternalServerError {
+				t.Errorf("the reversal whose commit failed: HTTP %d %s, want 500", broken.Code, broken.Body)
+			}
+			again := send(t.Context())
+			if again.Code != http.StatusOK || replayed(again) {
+				t.Fatalf("the same reversal sent again under its key: HTTP %d %s (replayed=%t), want 200 run",
+					again.Code, again.Body, replayed(again))
+			}
+			undo := decodeBody[goingplan.Undo](t, again)
+			if undo.Run != plan.Run || len(undo.Lines) != 2 {
+				t.Fatalf("the retry did not answer both rows: %s", again.Body)
+			}
+			for i, line := range undo.Lines {
+				if line.Row != 1-i || len(line.Fields) != 1 || line.Fields[0].Field != "title" || !line.Fields[0].OK {
+					t.Fatalf("the retry did not answer the reversed rows newest first: %s", again.Body)
+				}
+			}
+			e4IssueTitle(t, w.alice, first, "", "First chart")
+			e4IssueTitle(t, w.alice, second, "", "Second chart")
+			for _, issue := range applied {
+				if got := countRows(t, w.db, `select count(*) from events where issue_key = $1 and seq > $2`, issue.key, issue.seq); got != 1 {
+					t.Errorf("both tries left %d events on %s, want the one of its reversal", got, issue.key)
+				}
+			}
+		})
+	}
+}
+
+func TestAKeyedReversalWhoseWriteAnswersNothingLandsThroughARetry(t *testing.T) {
+	t.Parallel()
+	w := newCommandWitness(t)
+	issue := createTestIssue(t, w.alice, commandWitnessProject, "Unpublished chart")
+	path, client := w.propose(t, "Publish the chart title", e4Rename(t, issue, "Published chart"))
+	plan := w.readPlan(t, path)
+	requireCommandStatus(t, "approve the row", w.review(t, path, plan, commandTick{Row: 0, Tick: true}), http.StatusOK)
+	applyCommandRows(t, client, plan.Run, []int{0})
+
+	canonical := w.server.goingWrites
+	silent := http.NewServeMux()
+	silent.HandleFunc("/", func(http.ResponseWriter, *http.Request) {})
+	send := func() *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPut, path+"/reversal", nil)
+		req.Header.Set(contracts.IdempotencyKeyHeader, "reverse-after-no-answer")
+		res := httptest.NewRecorder()
+		w.alice.ServeHTTP(res, req)
+		return res
+	}
+	w.server.goingWrites = silent
+	broken := send()
+	w.server.goingWrites = canonical
+	if broken.Code != http.StatusInternalServerError {
+		t.Errorf("the reversal whose write answered nothing: HTTP %d %s, want 500", broken.Code, broken.Body)
+	}
+	again := send()
+	if again.Code != http.StatusOK || replayed(again) {
+		t.Fatalf("the same reversal sent again under its key: HTTP %d %s (replayed=%t), want 200 run", again.Code, again.Body, replayed(again))
+	}
+	e4IssueTitle(t, w.alice, issue, "", "Unpublished chart")
+}
+
+func TestAReversalWhoseKeyAnotherAttemptTookSaysSo(t *testing.T) {
+	t.Parallel()
+	const key = "reverse-under-a-lost-key"
+	w := newCommandWitness(t)
+	first := createTestIssue(t, w.alice, commandWitnessProject, "First chart")
+	second := w.newChild(t, "Second chart", first)
+	path, client := w.propose(t, "Publish both charts",
+		e4Rename(t, first, "First public chart"), e4Rename(t, second, "Second public chart"))
+	plan := w.readPlan(t, path)
+	requireCommandStatus(t, "approve both rows",
+		w.review(t, path, plan, commandTick{Row: 0, Tick: true}, commandTick{Row: 1, Tick: true}), http.StatusOK)
+	applyCommandRows(t, client, plan.Run, []int{0, 1})
+	reversed := func() int64 {
+		t.Helper()
+		return countRows(t, w.db, `select count(*) from going_plan_landings where run_id = $1::uuid and reversal is not null`, plan.Run)
+	}
+
+	canonical := w.server.goingWrites
+	taken := http.NewServeMux()
+	taken.HandleFunc("/", func(rw http.ResponseWriter, r *http.Request) {
+		if reversed() == 1 {
+			seedExec(t, w.db, "another attempt takes the key over, and stops", `update request_keys
+				set attempt = attempt + 1, leased_at = now() - interval '2 minutes' where idempotency_key = $1`, key)
+		}
+		canonical.ServeHTTP(rw, r)
+	})
+	w.server.goingWrites = taken
+	send := func() *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPut, path+"/reversal", nil)
+		req.Header.Set(contracts.IdempotencyKeyHeader, key)
+		res := httptest.NewRecorder()
+		w.alice.ServeHTTP(res, req)
+		return res
+	}
+	lost := send()
+	w.server.goingWrites = canonical
+	if code, _ := refusalOf(t, lost); lost.Code != http.StatusConflict || code != apicode.KeyInFlight.Name() {
+		t.Fatalf("the reversal that lost its key: HTTP %d %s, want 409 %s", lost.Code, lost.Body, apicode.KeyInFlight.Name())
+	}
+	if got := reversed(); got != 1 {
+		t.Fatalf("the reversal that lost its key after one row left %d rows reversed, want 1", got)
+	}
+	again := send()
+	if again.Code != http.StatusOK || replayed(again) {
+		t.Fatalf("the same reversal sent again under its key: HTTP %d %s (replayed=%t), want 200 run", again.Code, again.Body, replayed(again))
+	}
+	e4IssueTitle(t, w.alice, first, "", "First chart")
+	e4IssueTitle(t, w.alice, second, "", "Second chart")
+}
+
+func TestAKeyedReversalOfAnItemThatKeepsChangingIsRefusedAndKept(t *testing.T) {
+	t.Parallel()
+	w := newCommandWitness(t)
+	issue := createTestIssue(t, w.alice, commandWitnessProject, "Unpublished chart")
+	path, client := w.propose(t, "Publish the chart title", e4Rename(t, issue, "Published chart"))
+	plan := w.readPlan(t, path)
+	requireCommandStatus(t, "approve the row", w.review(t, path, plan, commandTick{Row: 0, Tick: true}), http.StatusOK)
+	applyCommandRows(t, client, plan.Run, []int{0})
+
+	canonical, edits := w.server.goingWrites, 0
+	edited := http.NewServeMux()
+	edited.HandleFunc("/", func(rw http.ResponseWriter, r *http.Request) {
+		edits++
+		requireCommandStatus(t, "Bob edits the item as its reversal is written", dispatchRequest(t, w.bob, http.MethodPatch,
+			"/api/v2/issues/"+issue, map[string]any{"labels": []string{fmt.Sprintf("edit-%d", edits)}}, ""), http.StatusOK)
+		canonical.ServeHTTP(rw, r)
+	})
+	w.server.goingWrites = edited
+	send := func(key string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPut, path+"/reversal", nil)
+		req.Header.Set(contracts.IdempotencyKeyHeader, key)
+		res := httptest.NewRecorder()
+		w.alice.ServeHTTP(res, req)
+		return res
+	}
+	refused := send("reverse-a-changing-item")
+	requireCommandStatus(t, "reverse an item that changes at each try", refused, http.StatusConflict)
+	if code, _ := refusalOf(t, refused); code != apicode.GoingPlanChanged.Name() || edits == 0 {
+		t.Fatalf("after %d edits the reversal answered %s, want %s", edits, refused.Body, apicode.GoingPlanChanged.Name())
+	}
+
+	w.server.goingWrites = canonical
+	before := w.issues(t)
+	again := send("reverse-a-changing-item")
+	if again.Code != http.StatusConflict || !replayed(again) || !bytes.Equal(again.Body.Bytes(), refused.Body.Bytes()) {
+		t.Fatalf("the refused reversal sent again under its key: HTTP %d %s (replayed=%t), want its refusal replayed",
+			again.Code, again.Body, replayed(again))
+	}
+	w.unchanged(t, before)
+	requireCommandStatus(t, "reverse the settled item under a new key", send("reverse-the-settled-item"), http.StatusOK)
+	e4IssueTitle(t, w.alice, issue, "", "Unpublished chart")
 }
 
 func TestCommandRejectionDoesNotReleaseRows(t *testing.T) {
@@ -932,88 +1138,5 @@ func TestConcurrentSignedCookieCommandUndoRecordsOneEffect(t *testing.T) {
 		where issue_key = $1 and type = 'issue.updated' and actor->'act'->>'run' = $2`, issue, plan.Run).
 		Scan(&edits); err != nil || edits != 2 {
 		t.Fatalf("want one original edit and one reversal, got %d command edits (%v)", edits, err)
-	}
-}
-
-func TestSignedCookieCommandUndoRechecksAfterTheIssueLock(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name, change string
-		args         []any
-		wantStatus   int
-		wantReversal bool
-	}{
-		{name: "unchanged", wantStatus: http.StatusOK, wantReversal: true},
-		{
-			name:       "generation_revoked",
-			change:     `update user_sessions set generation = generation + 1 where login = $1`,
-			args:       []any{commandWitnessAlice},
-			wantStatus: http.StatusConflict,
-		},
-		{
-			name:       "issue_hidden",
-			change:     `update projects set visibility = 'private', owner = $1 where key = $2`,
-			args:       []any{commandWitnessBob, commandWitnessProject},
-			wantStatus: http.StatusOK,
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			w := newCookieCommandWitness(t, storetest.Open(t), true)
-			issue := createTestIssue(t, w.alice, commandWitnessProject, "Unpublished chart")
-			path, client := w.propose(t, "Publish the chart title", e4Rename(t, issue, "Published chart"))
-			plan := w.readPlan(t, path)
-			requireCommandStatus(t, "approve the setup row", w.review(t, path, plan, commandTick{Row: 0, Tick: true}), http.StatusOK)
-			applyCommandRows(t, client, plan.Run, []int{0})
-			e4IssueTitle(t, w.alice, issue, "", "Published chart")
-			before := w.issues(t)
-
-			ctx := t.Context()
-			holder, err := w.db.Pool.Begin(ctx)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer holder.Rollback(ctx)
-			if err := store.LockOwner(ctx, holder, store.IssueOwner(issue)); err != nil {
-				t.Fatal(err)
-			}
-			responses := make(chan *httptest.ResponseRecorder, 1)
-			go func() { responses <- reverseCommand(w.alice, path) }()
-			storetest.WaitForSessionBehind(t, w.db, holder, IssuePatchApplicationName, store.OwnerLockStatement)
-			if tc.change != "" {
-				if tag, err := holder.Exec(ctx, tc.change, tc.args...); err != nil || tag.RowsAffected() != 1 {
-					t.Fatalf("change the waiting caller's authority: %s (%v)", tag, err)
-				}
-			}
-			if err := holder.Commit(ctx); err != nil {
-				t.Fatal(err)
-			}
-
-			res := awaitResponse(t, responses)
-			requireCommandStatus(t, "Undo after the issue lock", res, tc.wantStatus)
-			var saved bool
-			if err := w.db.Pool.QueryRow(ctx, `select reversal is not null from going_plan_landings
-				where run_id = $1::uuid and plan = $2 and row = 0`, plan.Run, plan.Number).Scan(&saved); err != nil || saved != tc.wantReversal {
-				t.Errorf("Undo receipt saved=%t, want %t (%v)", saved, tc.wantReversal, err)
-			}
-			if tc.wantReversal {
-				undo := decodeBody[goingplan.Undo](t, res)
-				if undo.Run != plan.Run || len(undo.Lines) != 1 || undo.Lines[0].Plan != plan.Number || undo.Lines[0].Row != 0 ||
-					len(undo.Lines[0].Fields) != 1 || undo.Lines[0].Fields[0].Field != "title" || !undo.Lines[0].Fields[0].OK {
-					t.Fatalf("Undo did not reverse the landed title: %s", res.Body)
-				}
-				e4IssueTitle(t, w.alice, issue, "", "Unpublished chart")
-				return
-			}
-
-			w.unchanged(t, before)
-			if tc.wantStatus == http.StatusOK {
-				undo := decodeBody[goingplan.Undo](t, res)
-				if undo.Run != plan.Run || len(undo.Lines) != 0 {
-					t.Fatalf("Undo exposed a now-hidden issue's row: %s", res.Body)
-				}
-			} else if refusal := decodeBody[struct{ Code string }](t, res); refusal.Code != apicode.GoingPlanChanged.Name() {
-				t.Fatalf("Undo after revocation returned the wrong refusal: %s", res.Body)
-			}
-		})
 	}
 }

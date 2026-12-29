@@ -136,6 +136,62 @@ func TestACloseStaysTheSessionsWhereItIsNoPersonsActOnAnothersAsk(t *testing.T) 
 	})
 }
 
+func TestAskResolutionKeepsVersionAndActorValidationOrder(t *testing.T) {
+	t.Parallel()
+	rig := newLegionStatusRig(t)
+	const missing = "00000000-0000-4000-8000-000000000145"
+	path := "/api/v1/asks/" + missing + "/resolve"
+	for _, caller := range []struct {
+		name       string
+		inputFirst bool
+	}{
+		{name: legionBrowserSignIn, inputFirst: true},
+		{name: legionSharedToken, inputFirst: true},
+		{name: "a personal token holding person"},
+		{name: legionPersonScopedToken},
+	} {
+		t.Run(caller.name, func(t *testing.T) {
+			credential := rig.credential(t, caller.name)
+			for _, input := range []struct {
+				name, kind, reason, message string
+			}{
+				{name: "invalid kind", kind: " answered ", reason: "Settled in the call.",
+					message: `resolution kind must be "retracted" or "resolved", not "answered"`},
+				{name: "blank resolved reason", kind: "resolved", reason: " \r\n\t ",
+					message: "resolution requires a kind and reason"},
+				{name: "blank retracted reason", kind: "retracted", reason: " \r\n\t ",
+					message: "resolution requires a kind and reason"},
+			} {
+				t.Run(input.name, func(t *testing.T) {
+					status, code, message := http.StatusNotFound, "NOT_FOUND", "not found"
+					if caller.inputFirst {
+						status, code, message = http.StatusBadRequest, "INVALID_RESOLUTION", input.message
+					}
+					answer := credential.send(t, http.MethodPost, path, map[string]any{"kind": input.kind, "reason": input.reason})
+					requireRefused(t, answer, status, code)
+					if refusal := decodeBody[refusalAnswer](t, answer); refusal.Error != message {
+						t.Errorf("the resolution refusal = %q, want %q", refusal.Error, message)
+					}
+				})
+			}
+			t.Run("valid resolution", func(t *testing.T) {
+				answer := credential.send(t, http.MethodPost, path, askCloses[0].body)
+				requireRefused(t, answer, http.StatusNotFound, "NOT_FOUND")
+				if refusal := decodeBody[refusalAnswer](t, answer); refusal.Error != "not found" {
+					t.Errorf("the resolution refusal = %q, want %q", refusal.Error, "not found")
+				}
+			})
+			t.Run("v2 blank reason", func(t *testing.T) {
+				answer := credential.send(t, http.MethodPut, "/api/v2/asks/"+missing+"/state", map[string]any{"state": "resolved", "reason": " \r\n\t "})
+				requireRefused(t, answer, http.StatusNotFound, "ASK_NOT_FOUND")
+				if refusal := decodeBody[refusalAnswer](t, answer); refusal.Error != "no ask has the id "+missing {
+					t.Errorf("the resolution refusal = %q, want %q", refusal.Error, "no ask has the id "+missing)
+				}
+			})
+		})
+	}
+}
+
 func TestAPodsRewordOfAnotherSessionsAskStaysItsSessions(t *testing.T) {
 	t.Parallel()
 	rig := newLegionStatusRig(t)

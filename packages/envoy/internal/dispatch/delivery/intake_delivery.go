@@ -106,13 +106,8 @@ func (d *intakeDelivery) settledBeforeRelease() bool {
 }
 
 func subscribeDurable(client *bus.Client, wanted natsgo.ConsumerConfig, deliverSubject string, deliver natsgo.MsgHandler) (*natsgo.Subscription, error) {
-	options := []natsgo.SubOpt{
-		natsgo.Bind(bus.Stream, wanted.Durable),
-		natsgo.ManualAck(),
-		natsgo.DeliverSubject(deliverSubject),
-		natsgo.SkipConsumerLookup(),
-	}
-	return client.Subscribe(wanted.FilterSubject, deliver, options...)
+	return client.Subscribe(wanted.FilterSubject, bus.Stream, wanted.Durable, deliver,
+		natsgo.ManualAck(), natsgo.DeliverSubject(deliverSubject), natsgo.SkipConsumerLookup())
 }
 
 const intakeStopBudget = 15 * time.Second
@@ -417,7 +412,7 @@ func (d *intakeDelivery) checkMissed(msg *natsgo.Msg) {
 }
 
 func (d *intakeDelivery) holdCovers() bool {
-	return d.hold == nil || d.holdClock.Now().Before(d.hold.Deadline())
+	return (d.hold == nil || d.holdClock.Now().Before(d.hold.Deadline())) && !fencedOut(d.handling)
 }
 
 func (d *intakeDelivery) mayAnswer() bool {

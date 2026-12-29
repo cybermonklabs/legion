@@ -14,6 +14,14 @@ func OwningArchitect(project string, tree map[string]Issue, issue Issue, fromPar
 	return claim.NewToken(project, OwningIssue(project, tree, issue, fromParent, runs), claim.RoleArchitect)
 }
 
+func OwningAncestorArchitect(project string, tree map[string]Issue, issue Issue, runs func(claim.Token) bool) (claim.Token, error) {
+	key := owningIssue(project, tree, issue, true, "", runs)
+	if key == "" {
+		return "", nil
+	}
+	return claim.NewToken(project, key, claim.RoleArchitect)
+}
+
 func OwnerClaim(issue Issue) (claim.Token, error) {
 	project, err := claim.ProjectToken(issue.Project)
 	if err != nil {
@@ -33,25 +41,32 @@ func NoticeStartsAtParent(kind NoticeKind, role claim.Role) bool {
 }
 
 func OwningIssue(project string, tree map[string]Issue, issue Issue, fromParent bool, runs func(claim.Token) bool) string {
+	return owningIssue(project, tree, issue, fromParent, issue.Tree, runs)
+}
+
+func owningIssue(project string, tree map[string]Issue, issue Issue, fromParent bool, fallback string, runs func(claim.Token) bool) string {
 	if !claim.IsIssueKey(issue.Key) {
-		return issue.Tree
+		return fallback
 	}
 	current := issue
 	seen := map[string]bool{}
 	if fromParent {
 		if issue.Parent == nil || claim.IsTreeRoot(issue.Key, issue.Tree) {
-			return issue.Tree
+			return fallback
 		}
 		parent, ok := tree[*issue.Parent]
 		if !ok {
-			return issue.Tree
+			return fallback
 		}
 		seen[issue.Key] = true
 		current = parent
 	}
 	for {
 		if claim.IsTreeRoot(current.Key, current.Tree) {
-			return issue.Tree
+			if current.Key == issue.Tree {
+				return current.Key
+			}
+			return fallback
 		}
 		token, err := claim.NewToken(project, current.Key, claim.RoleArchitect)
 		if err != nil || runs(token) {
@@ -59,11 +74,11 @@ func OwningIssue(project string, tree map[string]Issue, issue Issue, fromParent 
 		}
 		seen[current.Key] = true
 		if current.Parent == nil || seen[*current.Parent] {
-			return issue.Tree
+			return fallback
 		}
 		parent, ok := tree[*current.Parent]
 		if !ok {
-			return issue.Tree
+			return fallback
 		}
 		current = parent
 	}

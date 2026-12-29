@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package api
 
 import (
@@ -348,7 +350,7 @@ func apiIssueRefusalRows(t *testing.T, rows apiRefusalRows, handler http.Handler
 
 	live := &liveRegistry{}
 	live.set("session-one", "session-two")
-	claimHandler, claimDB, _ := claimHandlerOn(t, live, testServerOptions{store: database, claimWalkBound: pastTheRun})
+	claimHandler, claimDB, _ := claimHandlerOn(t, live, testServerOptions{store: database, issuesTestOptions: issuesTestOptions{claimWalkBound: pastTheRun}})
 	seedExec(t, claimDB, "an existing claim at a fixed time", `update issues set claimed_by = '{"kind":"session","id":"session-one"}', claimed_at = $1 where key = $2`, refusalFixtureTime, parent)
 	rows.record(t, "v1/issue-claimed", "ISSUE_CLAIMED", 409, bearerRequest(t, claimHandler, http.MethodPost, "/api/v1/issues/"+parent+"/claim", map[string]any{
 		"actor": claimActorBody("session-two", "Second agent"),
@@ -411,7 +413,7 @@ func apiDocumentRefusalRows(t *testing.T, rows apiRefusalRows, handler http.Hand
 
 func apiSpecFormRefusalRows(t *testing.T, rows apiRefusalRows, database *store.Store) {
 	t.Helper()
-	form := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", clock: clocktest.New(refusalFixtureTime), store: database})
+	form := newSpecFormTree(t, testServerOptions{documentsTestOptions: documentsTestOptions{specRoots: "ACME-1"}, clock: clocktest.New(refusalFixtureTime), store: database})
 	seedExec(t, form.database, "an issue under the spec root",
 		`insert into issues (key, project_key, number, title, parent_key, created_by, rank)
 		 values ('ACME-3', 'ACME', 3, 'A document that breaks the form', $1, $2, 'Z')`,
@@ -435,7 +437,7 @@ const (
 func apiBrokerRefusalRows(t *testing.T, rows apiRefusalRows, database *store.Store) {
 	t.Helper()
 	broker := newRefusingBroker(t)
-	handler, _, _ := newTestServer(t, testServerOptions{agentSecretsURL: broker.server.URL, clock: clocktest.New(refusalFixtureTime), store: database})
+	handler, _, _ := newTestServer(t, testServerOptions{identityTestOptions: identityTestOptions{agentSecretsURL: broker.server.URL}, clock: clocktest.New(refusalFixtureTime), store: database})
 	const declared, undeclared = refusalBrokerDeclared, refusalBrokerUndeclared
 	for _, row := range []struct {
 		name, method, target, body, code string
@@ -477,7 +479,11 @@ func apiBrokerRefusalRows(t *testing.T, rows apiRefusalRows, database *store.Sto
 func apiBoxSignInRefusalRows(t *testing.T, rows apiRefusalRows, database *store.Store) {
 	t.Helper()
 	credentials := newFakeBrokerRig(t)
-	rig := newBrokerTokenRigOn(t, testServerOptions{agentSecretsURL: credentials.server.URL, admins: []string{brokerTestPerson}, store: database})
+	rig := newBrokerTokenRigOn(t, testServerOptions{
+		identityTestOptions: identityTestOptions{agentSecretsURL: credentials.server.URL},
+		projectsTestOptions: projectsTestOptions{admins: []string{brokerTestPerson}},
+		store:               database,
+	})
 	caller := newBrokerCaller(t)
 	const token = "confirmed-box-with-approve"
 	rig.broker.Says(token, signInApproveAnswer(caller.jkt))
@@ -514,9 +520,11 @@ func apiLinkedReadRefusalRows(t *testing.T, rows apiRefusalRows, database *store
 		_, _ = io.WriteString(w, `{"message":"Server Error"}`)
 	})
 	linked, _, _ := newTestServer(t, testServerOptions{
-		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: fixtureAppPEM(t)},
-		githubAPIBase: githubtest.Server(t, githubtest.Spec{Handle: github.ServeHTTP}),
-		store:         database,
+		githubTestOptions: githubTestOptions{
+			app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: fixtureAppPEM(t)},
+			githubAPIBase: githubtest.Server(t, githubtest.Spec{Handle: github.ServeHTTP}),
+		},
+		store: database,
 	})
 	issue := issueInRepository(t, linked, "RELL", "acme/widgets", "A linked read that did not answer").Key
 	uploadDocument(t, linked, "/api/v1/issues/"+issue, "verification.md", twoChecks)
@@ -612,8 +620,9 @@ func apiSubscriberRefusalRows(t *testing.T, rows apiRefusalRows, database *store
 	key := createTestIssue(t, subscribers, "TEST", "Remove a subscription")
 	subscription := "notifications.dispatch.issue." + key + ".>"
 	topic.Store(&subscription)
-	rows.record(t, "v1/unsubscribe-failed", "ENVOY_UNSUBSCRIBE_FAILED", http.StatusBadGateway,
-		dispatchRequest(t, subscribers, http.MethodDelete, "/api/v1/issues/"+key+"/subscribers/planner", nil, "alice"))
+	removal := newDispatchRequest(t, http.MethodDelete, "/api/v1/issues/"+key+"/subscribers/planner", nil, "alice")
+	removal.Header.Set(contracts.DispatchWebBuildHeader, earlierPageBuild)
+	rows.record(t, "v1/unsubscribe-earlier-page", "EARLIER_PAGE_REFUSED", http.StatusConflict, serveRefusalRequest(subscribers, removal))
 	rows.record(t, "v1/agents-envoy-unavailable", "ENVOY_UNAVAILABLE", http.StatusServiceUnavailable,
 		dispatchRequest(t, agentsHandlerWithStore(t, listener.URL, database), http.MethodGet, "/api/v1/agents", nil, "alice"))
 }
@@ -688,7 +697,7 @@ func apiContendedClaimRefusalRows(t *testing.T, rows apiRefusalRows, database *s
 
 func apiIssueMapRefusalRows(t *testing.T, rows apiRefusalRows, database *store.Store) {
 	t.Helper()
-	tree := newIssueMapFixtureWithOptions(t, testServerOptions{issueMapWalkLimit: 1, store: database})
+	tree := newIssueMapFixtureWithOptions(t, testServerOptions{issuesTestOptions: issuesTestOptions{issueMapWalkLimit: 1}, store: database})
 	root := tree.create(t, "Root", "", "")
 	tree.create(t, "First child", "Root", "")
 	tree.create(t, "Second child", "Root", "")
@@ -748,7 +757,7 @@ func apiOutsideSchemaRefusalRows(t *testing.T, rows apiRefusalRows, database *st
 
 func apiAgentStopRefusalRows(t *testing.T, rows apiRefusalRows, database *store.Store) {
 	t.Helper()
-	handler, _, _ := newTestServer(t, testServerOptions{agentStream: agentstream.NewMemory(), store: database})
+	handler, _, _ := newTestServer(t, testServerOptions{agentsTestOptions: agentsTestOptions{agentStream: agentstream.NewMemory()}, store: database})
 	for _, version := range []string{"v1", "v2"} {
 		rows.record(t, version+"/agent-no-answer", "AGENT_NO_ANSWER", http.StatusConflict,
 			dispatchRequest(t, handler, http.MethodPost, "/api/"+version+interruptTestPath, agentInterruptInput{TurnID: "absent"}, "alice"))
@@ -813,7 +822,7 @@ func apiMessageReplyRefusalRows(t *testing.T, rows apiRefusalRows, database *sto
 func apiLimitedTokenRefusalRows(t *testing.T, rows apiRefusalRows, database *store.Store) {
 	t.Helper()
 	rig := newApproveOnlyRig(t, testServerOptions{
-		deployRecorderRows: mustDeployRecorderRows(t, deploysTokenService+"="+deploysTokenSession+"=acme/widgets=worker"),
+		deploysTestOptions: deploysTestOptions{deployRecorderRows: mustDeployRecorderRows(t, deploysTokenService+"="+deploysTokenSession+"=acme/widgets=worker")},
 		store:              database,
 	})
 	const results, read, deploys = "refusal-results-token", "refusal-read-token", "refusal-deploys-token"

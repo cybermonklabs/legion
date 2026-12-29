@@ -55,7 +55,7 @@ refuses relative links (`errorOnRelativeLinks`, its default) or, with that off, 
 | `generators/` | The reference generators: `<section>-<name>.ts` or `.sh`, run by `scripts/generate.ts`. |
 | `scripts/generate.ts` | Runs every generator before the build, under the contract it documents. |
 | `BUILD.bazel` | Builds the reference generators' inputs: the Go binaries and the broker's source-derived pages. |
-| `media/` | The scripts that make screenshots and narrated walkthroughs, and the walkthroughs' sources, with a README saying how to run and extend them. A section with a rig of its own keeps its scripts and sources in `media/<section>/` with a README of its own (`media/broker/`). Nothing here is published. |
+| `media/` | The scripts that make screenshots and narrated walkthroughs, and the walkthroughs' sources, with a README saying how to run them. A section with a rig of its own keeps its scripts and sources in `media/<section>/` with a README of its own (`media/broker/`). Nothing here is published. |
 | `public/media/` | Where those scripts' output goes, served at `/legion/media/`: the screenshots, which CI takes before every build (the broker's are committed), and the finished videos. |
 | `astro.config.mjs` | Site URL and base, sidebar, and plugins (Mermaid, the link validator, sidebar labels). |
 

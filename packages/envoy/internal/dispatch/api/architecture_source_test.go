@@ -13,9 +13,13 @@ import (
 	"reflect"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
@@ -52,6 +56,7 @@ type fakeArchitectureRepo struct {
 	files         map[string]string
 	ciChecks      *string
 	branchMissing bool
+	treeStatus    int
 }
 
 func (f *fakeGitHubApp) repo(r *http.Request) *fakeArchitectureRepo {
@@ -165,6 +170,10 @@ func (f *fakeGitHubApp) handler(t *testing.T) http.Handler {
 		repo := f.repo(r)
 		if repo == nil {
 			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		if repo.treeStatus != 0 {
+			w.WriteHeader(repo.treeStatus)
 			return
 		}
 		names := make([]string, 0, len(repo.files))
@@ -989,6 +998,23 @@ func TestArchitectureSourceSyncRoute(t *testing.T) {
 		t.Fatalf("front matter NUL key response: %s", key)
 	}
 
+	arch.treeStatus = http.StatusInternalServerError
+	syncUnderAKey := func() *httptest.ResponseRecorder {
+		return keyedRequest(t, handler, http.MethodPost, sourcePath("CORE", "legion/arch")+"/sync", nil, "alice", "sync-while-github-fails")
+	}
+	unread := syncUnderAKey()
+	if unread.Code != http.StatusOK {
+		t.Fatalf("sync while GitHub fails: status=%d body=%s", unread.Code, unread.Body.String())
+	}
+	failed := decodeStrict[architectureSourceWrite](t, unread)
+	if failed.LastError == nil || !strings.Contains(*failed.LastError, "status 500") || failed.LastCommit == nil || *failed.LastCommit != shaOne {
+		t.Fatalf("sync while GitHub fails: %s; want GitHub's failure on the row", failed)
+	}
+	arch.treeStatus = 0
+	if again := syncUnderAKey(); again.Code != http.StatusOK || !replayed(again) || decodeStrict[architectureSourceWrite](t, again).String() != failed.String() {
+		t.Fatalf("the same sync sent again under its key: status=%d replayed=%t body=%s; want %s replayed", again.Code, replayed(again), again.Body.String(), failed)
+	}
+
 	arch.branchMissing = true
 	blocked := dispatchRequest(t, handler, http.MethodPost, sourcePath("CORE", "legion/arch")+"/sync", nil, "alice")
 	if blocked.Code != http.StatusConflict || decodeBody[map[string]string](t, blocked)["code"] != "SOURCE_ACCESS" {
@@ -1002,6 +1028,98 @@ func TestArchitectureSourceSyncRoute(t *testing.T) {
 	}
 	if got, want := listSources(t, handler, "CORE")[1].String(), "CORE acme/infra@main enabled=true commit=- error=- components=0"; got != want {
 		t.Fatalf("acme/infra after legion/arch's syncs = %s, want %s", got, want)
+	}
+}
+
+func TestASyncWhoseCommitFailsLandsOnceThroughARetry(t *testing.T) {
+	t.Parallel()
+	const v2 = "/api/v2/projects/CORE/architecture-syncs"
+	both := []string{"legion/arch", "acme/infra"}
+	for _, route := range []struct {
+		name, target string
+		body         any
+		imports      []string
+	}{
+		{"one source", sourcePath("CORE", "acme/infra") + "/sync", nil, []string{"acme/infra"}},
+		{"every source", "/api/v1/projects/CORE/architecture-sources/sync", nil, both},
+		{"every source for an older client", "/api/v1/projects/CORE/architecture-source/sync", nil, both},
+		{"every source at v2", v2, map[string]any{}, both},
+		{"named sources at v2", v2, map[string]any{"repos": both}, both},
+	} {
+		for _, commit := range []struct{ name, wrote string }{
+			{"of the installation", `select installation_id = 77 from architecture_sources where repo = 'acme/infra'`},
+			{"of the import", `select exists (select from components where id = 'deploy')`},
+		} {
+			t.Run(route.name+", the commit "+commit.name, func(t *testing.T) {
+				t.Parallel()
+				handler, database := newArchitectureSourceServer(t, twoSourceFake())
+				createTestProject(t, handler, "CORE")
+				putSource(t, handler, "CORE", "legion/arch", "main")
+				putSource(t, handler, "CORE", "acme/infra", "main")
+				seedExec(t, database, "installations that GitHub has replaced", `update architecture_sources set installation_id = 1`)
+				send := func(ctx context.Context) *httptest.ResponseRecorder {
+					request := newDispatchRequest(t, http.MethodPost, route.target, route.body, "alice").WithContext(ctx)
+					request.Header.Set(contracts.IdempotencyKeyHeader, "sync-after-a-failed-commit")
+					response := httptest.NewRecorder()
+					handler.ServeHTTP(response, request)
+					return response
+				}
+
+				var failed atomic.Bool
+				broken := send(store.WithBeforeRequestWriteCommit(t.Context(), func(ctx context.Context, tx pgx.Tx) error {
+					var wrote bool
+					if err := tx.QueryRow(ctx, commit.wrote).Scan(&wrote); err != nil {
+						return err
+					}
+					if wrote {
+						failed.Store(true)
+						return fmt.Errorf("the test fails the commit %s", commit.name)
+					}
+					return nil
+				}))
+				if !failed.Load() {
+					t.Fatalf("no commit %s was failed: %d %s", commit.name, broken.Code, broken.Body)
+				}
+				if broken.Code != http.StatusInternalServerError {
+					t.Errorf("the sync whose commit failed: %d %s, want 500", broken.Code, broken.Body)
+				}
+				for _, source := range listSources(t, handler, "CORE") {
+					if source.LastError != nil {
+						t.Errorf("the failed commit is recorded as the result of a sync: %s", source)
+					}
+				}
+				again := send(t.Context())
+				if again.Code != http.StatusOK || replayed(again) {
+					t.Fatalf("the same sync sent again under its key: %d %s (replayed=%t), want 200 run", again.Code, again.Body, replayed(again))
+				}
+				want := []string{
+					"CORE legion/arch@main enabled=true commit=- error=- components=0",
+					"CORE acme/infra@main enabled=true commit=" + shaInfra + " error=- components=1",
+				}
+				if len(route.imports) == 2 {
+					want[0] = "CORE legion/arch@main enabled=true commit=" + shaArch + " error=- components=2"
+				}
+				if got := sourceStrings(listSources(t, handler, "CORE")); !reflect.DeepEqual(got, want) {
+					t.Errorf("both tries left the sources %q, want %q", got, want)
+				}
+				rows, err := database.Pool.Query(t.Context(), `
+					select type || ' ' || (payload->>'repo') from events where type like 'architecture.%' order by id`)
+				if err != nil {
+					t.Fatalf("read the events of the imports: %v", err)
+				}
+				events, err := pgx.CollectRows(rows, pgx.RowTo[string])
+				if err != nil {
+					t.Fatalf("read the events of the imports: %v", err)
+				}
+				synced := make([]string, len(route.imports))
+				for index, repo := range route.imports {
+					synced[index] = "architecture.synced " + repo
+				}
+				if !reflect.DeepEqual(events, synced) {
+					t.Errorf("both tries left the events %q, want %q", events, synced)
+				}
+			})
+		}
 	}
 }
 

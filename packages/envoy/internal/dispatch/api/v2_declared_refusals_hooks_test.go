@@ -102,7 +102,7 @@ func holdStep(t *testing.T, tour *routeTour, route apiRoute, step tourStep) {
 	})
 	for _, missing := range step.Missing {
 		t.Run("{"+missing.Param+"} naming no stored object", func(t *testing.T) {
-			refuseHeld(t, tour, route, missing.naming(route, setup), missing.Code)
+			refuseHeld(t, tour, route, missing.naming(t, tour, route, setup), missing.Code)
 		})
 	}
 	if route.Caller.Kind != callerNone {

@@ -69,10 +69,7 @@ func TestADeployIsRecordedOnceForEachProductionRunAndMovedByItsReRun(t *testing.
 	pass(1)
 	current(fmt.Sprintf("%040d", 300), base.Add(3*time.Hour))
 	countEvents(1)
-	seedDeployRun(t, ctx, pool, 100, base, base.Add(4*time.Hour), DeliveryJobConclusionSuccess)
-	if _, err := pool.Exec(ctx, `update delivery_runs set run_attempt = 2 where repo = 'acme/widgets' and run_id = 100`); err != nil {
-		t.Fatal(err)
-	}
+	seedDeployRunAttempt(t, ctx, pool, 100, new(2), base, base.Add(4*time.Hour), DeliveryJobConclusionSuccess)
 	pass(1)
 	current(fmt.Sprintf("%040d", 100), base.Add(4*time.Hour))
 	countEvents(2)
@@ -80,7 +77,7 @@ func TestADeployIsRecordedOnceForEachProductionRunAndMovedByItsReRun(t *testing.
 	if err := pool.QueryRow(ctx, `select run_attempt from deploys where source = 'delivery_run' and run_id = 100`).Scan(&attempt); err != nil || attempt == nil || *attempt != 2 {
 		t.Fatalf("rerun attempt = %v, %v, want 2", attempt, err)
 	}
-	seedDeployRun(t, ctx, pool, 100, base, base.Add(5*time.Hour), DeliveryJobConclusionSuccess)
+	seedDeployRunAttempt(t, ctx, pool, 100, new(3), base, base.Add(5*time.Hour), DeliveryJobConclusionSuccess)
 	pass(1)
 	current(fmt.Sprintf("%040d", 100), base.Add(4*time.Hour))
 	countEvents(2)

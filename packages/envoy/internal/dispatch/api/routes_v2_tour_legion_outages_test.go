@@ -28,19 +28,6 @@ func legionOutagesTourSteps() []tourStep {
 	}
 }
 
-func outageByItsDaemon(t *testing.T, tour *routeTour, key string, body map[string]any) tourRequest {
-	t.Helper()
-	caller := newBrokerCaller(t)
-	token := "a-tour-outage-daemon-token-" + key
-	answer := liveDaemonTokenOf(caller.jkt, key)
-	tour.brokerSays(token, answer)
-	return tourRequest{
-		Path: map[string]string{"key": key},
-		Body: body,
-		As:   tourCaller{Token: token, Broker: caller},
-	}
-}
-
 func outageJoinThenEnd(t *testing.T, tour *routeTour, request tourRequest) (apiRoute, *httptest.ResponseRecorder, tourRequest) {
 	t.Helper()
 	route := tour.requireMounted(t, http.MethodPost, "/projects/{key}/legion-outages")

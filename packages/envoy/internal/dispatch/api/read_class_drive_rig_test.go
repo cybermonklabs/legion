@@ -386,9 +386,10 @@ const (
 )
 
 type driveGitHub struct {
-	mu      sync.Mutex
-	pulls   func(repo, sha string) string
-	compare func(base, head string) string
+	mu                sync.Mutex
+	pulls             func(repo, sha string) string
+	compare           func(base, head string) string
+	installationReads map[string]bool
 }
 
 func (g *driveGitHub) answersPulls(body func(repo, sha string) string) {
@@ -410,10 +411,19 @@ func (g *driveGitHub) serve(t *testing.T) string {
 		installations: map[string]string{architectureRepo: "read"},
 		repos:         map[string]*fakeArchitectureRepo{architectureRepo: {commit: shaArch, files: archFiles()}},
 	}).handler(t)
-	installed := map[string]bool{"acme/widgets": true, architectureRepo: true}
+	installed := map[string]bool{architectureRepo: true}
+	for i := range v1SampleSize {
+		owner, repo := driveRepository(i)
+		installed[owner+"/"+repo] = true
+	}
 	repoOf := func(r *http.Request) string { return r.PathValue("owner") + "/" + r.PathValue("repo") }
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /repos/{owner}/{repo}/installation", func(w http.ResponseWriter, r *http.Request) {
+		g.mu.Lock()
+		if g.installationReads != nil {
+			g.installationReads[repoOf(r)] = true
+		}
+		g.mu.Unlock()
 		if !installed[repoOf(r)] {
 			w.WriteHeader(http.StatusNotFound)
 			fmt.Fprint(w, `{"message":"Not Found"}`)
@@ -440,7 +450,7 @@ func (g *driveGitHub) serve(t *testing.T) string {
 			fmt.Fprint(w, `{"message":"Not Found"}`)
 			return
 		}
-		fmt.Fprintf(w, `{"full_name":%q,"default_branch":"main"}`, repoOf(r))
+		fmt.Fprintf(w, `{"id":%d,"full_name":%q,"default_branch":"main"}`, testRepositoryIDOf(repoOf(r)), repoOf(r))
 	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{ref}", func(w http.ResponseWriter, r *http.Request) {
 		if repoOf(r) == architectureRepo {
@@ -511,7 +521,17 @@ func driveListener(t *testing.T, sessionsJSON string, interests map[string][]str
 		subject := r.URL.Query().Get("subject")
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/sessions":
-			_, _ = w.Write([]byte(sessionsJSON))
+			var rows []map[string]json.RawMessage
+			if err := json.Unmarshal([]byte(sessionsJSON), &rows); err != nil {
+				t.Errorf("decode the drive's sessions: %v", err)
+			}
+			if ids := r.URL.Query().Get("ids"); ids != "" {
+				asked := strings.Split(ids, ",")
+				rows = slices.DeleteFunc(rows, func(row map[string]json.RawMessage) bool {
+					return !slices.Contains(asked, strings.Trim(string(row["session_id"]), `"`))
+				})
+			}
+			WriteJSON(w, http.StatusOK, rows)
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/registry/"):
 			writeSessionRecord(t, w, sessionsJSON, strings.TrimPrefix(r.URL.Path, "/v1/registry/"))
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/interests/":

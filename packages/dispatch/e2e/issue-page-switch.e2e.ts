@@ -160,6 +160,7 @@ test("a reader turns the new issue page on in Settings and off again, by links a
   await openSettings(page);
   const preview = page.getByRole("region", { name: "Preview" });
   const checkbox = preview.getByRole("checkbox", { exact: true, name: "New issue page" });
+  const words = preview.getByText("New issue page", { exact: true });
   await expect(checkbox).not.toBeChecked();
   await expect(preview.getByText(note, { exact: true })).toBeVisible();
   await expect(checkbox).toHaveAccessibleDescription(note);
@@ -173,7 +174,8 @@ test("a reader turns the new issue page on in Settings and off again, by links a
   expect(await main.innerText()).not.toMatch(/\b(outline|tabs)\b/i);
   expect(outlineChunks).toEqual([]);
 
-  await checkbox.check();
+  await words.click();
+  await expect(checkbox).toBeChecked();
   expect(await storedChoice(page, "alice")).toBe("outline");
   await openIssue(page, issue.key);
   await expectNewPageAlone(page, issue);
@@ -206,7 +208,8 @@ test("a reader turns the new issue page on in Settings and off again, by links a
   await setMarker(page);
   await openSettings(page);
   await expect(checkbox).toBeChecked();
-  await checkbox.uncheck();
+  await words.click();
+  await expect(checkbox).not.toBeChecked();
   expect(await storedChoice(page, "alice")).toBe("tabs");
   await openIssue(page, issue.key);
   await expectTodaysPage(page);
@@ -232,16 +235,18 @@ test("a second tab of the same login follows the setting with no reload @phone",
   await setMarker(second);
 
   await openSettings(page);
-  const checkbox = page
-    .getByRole("region", { name: "Preview" })
-    .getByRole("checkbox", { exact: true, name: "New issue page" });
-  await checkbox.check();
+  const preview = page.getByRole("region", { name: "Preview" });
+  const checkbox = preview.getByRole("checkbox", { exact: true, name: "New issue page" });
+  const words = preview.getByText("New issue page", { exact: true });
+  await words.click();
+  await expect(checkbox).toBeChecked();
   await expect(newPageHeading(second)).toHaveText(issue.title);
   await expect(second.getByRole("tab", { exact: true, name: "Spec" })).toHaveCount(0);
   expect(await marked(second)).toBe(true);
   if (isPhone) await assertPageFits(second);
 
-  await checkbox.uncheck();
+  await words.click();
+  await expect(checkbox).not.toBeChecked();
   await expectTodaysPage(second);
   expect(await marked(second)).toBe(true);
   if (isPhone) {

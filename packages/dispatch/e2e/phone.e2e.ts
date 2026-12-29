@@ -21,6 +21,7 @@ import {
   barAction,
   connectedDot,
   documentEditor,
+  marginCard,
   needsYouCards,
   selectEditorText,
 } from "./editor";
@@ -409,6 +410,47 @@ test("a phone can open a project document's Comments margin sheet @phone @phone-
     await page.getByRole("button", { name: /Open review panel/ }).click();
     await expect(page.getByRole("tab", { name: "Comments" })).toBeVisible();
     await expect(page.getByRole("tab", { name: "Pinned" })).toHaveCount(0);
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): twelve comments seeded, and a thread opened and closed twice.
+test("on a phone, closing a thread gives the focus back to the card that opened it, in sight @phone @phone-only", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const words = Array.from({ length: 12 }, (_, index) => `word${index + 1}`);
+  const issue = await createIssue({
+    project: "CORE",
+    spec: words.map((word) => `Here is ${word} alone.`).join("\n\n"),
+    title: "Thread opened from its card",
+  });
+  const comments: string[] = [];
+  for (const word of words) {
+    const comment = await createComment(issue.key, {
+      anchor: { artifact: "spec", quote: `${word} alone` },
+      body: `About ${word}`,
+    });
+    comments.push(comment.id);
+  }
+  const alice = await asUser(browser, "alice");
+
+  try {
+    const page = await alice.newPage();
+    await page.goto(`/issues/${issue.key}/spec`);
+    await page.getByRole("button", { name: /^Open review panel/ }).tap();
+    const card = marginCard(page, comments.at(-1) ?? "").getByRole("button", { expanded: false });
+    const thread = page.getByRole("dialog", { name: "Thread" });
+    for (const close of ["Back", "Escape"]) {
+      await card.tap();
+      await expect(thread.getByRole("textbox", { name: "Reply" })).toBeFocused();
+      if (close === "Back") await thread.getByRole("button", { name: "Back" }).tap();
+      else await page.keyboard.press("Escape");
+      await expect(thread).toHaveCount(0);
+      await expect(card, `${close} lost the card`).toBeFocused();
+      await expect(card, `${close} left the card out of sight`).toBeInViewport({ ratio: 1 });
+    }
   } finally {
     await alice.close();
   }

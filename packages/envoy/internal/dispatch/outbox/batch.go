@@ -12,9 +12,11 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 )
 
 // destination is one subject an event is sent to, named by label and id in what a failure reports
@@ -24,11 +26,12 @@ import (
 // role's holder (resolveRoleHolders), nil for every other destination, which is published to
 // subject itself.
 type destination struct {
-	subject string
-	label   string
-	id      string
-	role    string
-	forward *roleForward
+	subject  string
+	label    string
+	id       string
+	role     string
+	forward  *roleForward
+	envelope *contracts.Envelope
 	// intent is non-nil for a delivery intent destination of this event (attempt 1, pending,
 	// not waiting under D2's newest rule). intentHolder is the resolved role holder when the
 	// intent targets a role (resolveRoleHolders), empty otherwise.
@@ -53,23 +56,25 @@ const ownerTopicKey = "owner"
 // destinationKey names the family a subject belongs to (planChains). The outbox keeps an owner's
 // events in order within each family. Each notifications.agent.<session> subject is one family,
 // whichever route reaches it: the issue's session route, an author or follower route, a previous
-// claimant's notice. Dispatch's form of a session's copy (dispatchFormSession) is that session's
-// family too, read before the owner's topic family though it is under notifications.dispatch., so
-// it joins its session's chain and holds back no owner's chain. Every other subject under
+// claimant's notice. Every other form of that subject (subjectnames.OldForm), Dispatch's form
+// included, is that session's family too, read before the owner's topic family, so it joins its
+// session's chain and holds back no owner's chain. Every other subject under
 // notifications.dispatch. belongs to that owner's topic family, including both forms of an
-// issue's subject and every event type. A role route's key is its holder's (destination.key). The
+// issue's subject, except a task dependency wake, which goes to an issue that does not own the
+// event and so is a family of its own. A role route's key is its holder's (destination.key). The
 // topic family is the one key that reaches sessions the outbox does not name, every session that
 // follows the owner, so a send to it that has not gone holds back the owner's later events on
 // every key, where a send to any other key holds back that key alone (planChains,
 // chainSend.after).
 func destinationKey(subject string) string {
-	if key, ok := dispatchFormKey(subject); ok {
-		return key
-	}
-	if strings.HasPrefix(subject, dispatchTopicPrefix) {
+	return recordedKeyLane(subjectnames.OldForm(subject))
+}
+
+func recordedKeyLane(key string) string {
+	if strings.HasPrefix(key, dispatchTopicPrefix) && !strings.HasSuffix(key, "."+report.TaskDependencyChangedEvent) {
 		return ownerTopicKey
 	}
-	return subject
+	return key
 }
 
 // key is the destination's key (destinationKey). A role route's forward goes to its holder's agent
@@ -93,7 +98,8 @@ func (d destination) key() string {
 
 type batchEvent struct {
 	pendingEvent
-	item contracts.Envelope
+	item          contracts.Envelope
+	reachesNobody bool
 	// delivered is the set of the event's published_destinations and of its refused_destinations
 	// (recordedSet): every subject the event sends nothing to again.
 	// destinationsOf are every destination the event has; resolveErr is why the list ends short,
@@ -174,7 +180,8 @@ const (
 	// deliveryaudit, deliveredGraph), and this copy was sent to nobody. The chain goes on past
 	// it (chainSend.passed).
 	skipped
-	// waiting: the batch made no send to this destination because a mention of this comment is
+	// waiting: the controller feed met no running controller (errNoRunningController), or the batch
+	// made no send to this destination because a mention of this comment is
 	// still being sent to that session, and the copy behind it cannot be decided until that
 	// mention settles (decidePostIntentCopy, errIntentCopyWaits, D4). Nothing was offered to
 	// NATS and nothing failed, so the event settles blocked rather than backed off (settleEvent):
@@ -222,6 +229,14 @@ type chainSend struct {
 	// its owner is settled at the batch's end and not before (settleOwner, in publishBatch).
 	turn          *model.SendTurn
 	launchedAhead bool
+	published     string
+}
+
+func (s *chainSend) envelope() contracts.Envelope {
+	if s.dest.envelope != nil {
+		return *s.dest.envelope
+	}
+	return s.event.item
 }
 
 // chainRelayWindow is how many intents of one chain relay at once, in a batch's chain of one
@@ -264,6 +279,11 @@ func (s *chainSend) heldByHolder() *roleForward {
 		return forward
 	}
 	return nil
+}
+
+func (s *chainSend) awaitsRoleService() bool {
+	var wait roleServiceWait
+	return errors.As(s.err, &wait)
 }
 
 // chain is the sends of one owner's events to one destination key, in id order. Its next send is
@@ -428,8 +448,8 @@ func planChains(events []*batchEvent) []*chain {
 				}
 				hold.named[dest.key()] = struct{}{}
 			}
-			for subject := range event.delivered {
-				hold.named[destinationKey(subject)] = struct{}{}
+			for key := range event.delivered {
+				hold.named[recordedKeyLane(key)] = struct{}{}
 			}
 			unknown[event.owner] = append(unknown[event.owner], hold)
 		}
@@ -490,6 +510,9 @@ func planChains(events []*batchEvent) []*chain {
 // holder (keptHandovers, handOverKept), made here because it is this batch's: a handover writes
 // no cursor, and keptHandovers' doc holds what the record is for.
 func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, sender bus.Sender, chains []*chain, settled func(owner string)) {
+	if hold != nil {
+		deps.holdDeadline = hold.Deadline
+	}
 	handed := newKeptHandovers()
 	stopped := false
 	var inflight []*chain
@@ -561,7 +584,7 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 			launchAhead(c)
 			return
 		}
-		routed := send.event.item
+		routed := send.envelope()
 		if send.standIn != nil {
 			routed = *send.standIn
 		}
@@ -597,7 +620,7 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 		}
 		switch forward := send.dest.forward; {
 		case forward == nil:
-			send.answer = sender.PublishAsync(routed)
+			send.answer, send.published = publishCopy(sender, routed), plainSendKind(routed.Topic)
 		case forward.err != nil:
 			send.answer = failedAnswer(forward.err)
 		default:
@@ -672,6 +695,10 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 				break
 			}
 			deps.countPublishFailure("refused")
+			if _, final := endedForGood(err); final {
+				send.state = refused
+				break
+			}
 			slog.Error("dispatch outbox: destination refused", "event_id", send.event.event.ID, "topic", send.dest.subject, "error", err)
 			// An event whose payload NATS will not take still has readers waiting on it, so the
 			// same event goes out once more with that payload left out (standInEnvelope): the
@@ -682,7 +709,7 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 				send.state = lost
 				break
 			}
-			standIn := standInEnvelope(send.event.item)
+			standIn := standInEnvelope(send.envelope())
 			send.standIn = &standIn
 			issue(c)
 			return
@@ -698,6 +725,8 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 			stopped = true
 		case lostToContextEnd(ctx, err):
 			send.state = lost
+		case errors.Is(err, errNoRunningController):
+			send.state = waiting
 		default:
 			// Counted under the reason the send came to (countPublishFailure): a send the server
 			// refused under this connection's own publish permissions is a denial; a forward NATS
@@ -714,6 +743,8 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 				deps.countPublishFailure("denied")
 			case hold != nil:
 				deps.countRoleForwardHeld(hold.heldState)
+			case send.awaitsRoleService():
+				deps.countPublishFailure("role_service")
 			case forwardUnanswered(send.dest.forward != nil, err):
 				deps.countPublishFailure("unanswered")
 			default:
@@ -739,7 +770,11 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 	// if it was launched ahead.
 	received := func(index int, err error) {
 		c := inflight[index]
-		c.sends[c.next].launchedAhead = false
+		send := c.sends[c.next]
+		send.launchedAhead = false
+		if err == nil && send.published != "" {
+			deps.observeSend(send.published, eventCreatedAt(send.event.item), deps.now())
+		}
 		settle(index, err)
 	}
 	for _, c := range chains {
@@ -885,4 +920,12 @@ func standInEnvelope(item contracts.Envelope) contracts.Envelope {
 // follows_thread, from which the recipient's card says why it got the comment.
 func followerFrame(frame string) string {
 	return strings.TrimSuffix(frame, "}") + `,"follows_thread":true}`
+}
+
+func publishCopy(sender bus.Sender, item contracts.Envelope) <-chan error {
+	old := item
+	if old.Topic = subjectnames.OldForm(item.Topic); old.Topic != item.Topic {
+		return sender.PublishStoredAsync(item.Topic, item, bus.StoredMsgID(old))
+	}
+	return sender.PublishAsync(item)
 }

@@ -74,6 +74,7 @@ const DRAWS_ROWS: Readonly<Record<CodexTranscriptEvent["kind"], boolean>> = {
   paths: false,
   reasoning: true,
   settings: false,
+  subagent: false,
   "tool-call": true,
   "tool-result": true,
   "turn-ended": false,
@@ -130,7 +131,7 @@ function picked(
 }
 
 export class CodexRollout implements AgentStreamHistorySource<CodexHistoryEntry, CodexRowMessage> {
-  readonly #path: string
+  readonly path: string
   readonly #inboxDirectory: string
   readonly #warn: (text: string) => void
   readonly #withFile: TranscriptFollower["withFile"]
@@ -146,7 +147,7 @@ export class CodexRollout implements AgentStreamHistorySource<CodexHistoryEntry,
     warn: (text: string) => void,
     withFile: TranscriptFollower["withFile"],
   ) {
-    this.#path = path
+    this.path = path
     this.#inboxDirectory = inboxDirectory
     this.#warn = warn
     this.#withFile = withFile
@@ -225,7 +226,7 @@ export class CodexRollout implements AgentStreamHistorySource<CodexHistoryEntry,
   #change(reason: string): void {
     if (this.#changed !== undefined) return
     this.#changed = reason
-    this.#warn(`the Codex live view reads no more earlier turns from ${this.#path}: ${reason}`)
+    this.#warn(`the Codex live view reads no more earlier turns from ${this.path}: ${reason}`)
   }
 
   #refuse(reason: string): void {
@@ -319,9 +320,10 @@ export function followRollout(options: RolloutFollowing): TranscriptFollower {
   const { path, stream, warn } = options
   const read = transcriptReader(inboxDeliveries(options.inboxDirectory))
   let rollout: CodexRollout | undefined
+  let caughtUp: (() => void) | undefined
   if (stream !== undefined) {
     rollout = new CodexRollout(path, options.inboxDirectory, warn, (use) => follower.withFile(use))
-    stream.attachRollout(rollout)
+    caughtUp = stream.attachRollout(rollout)
   }
   const follower = followTranscript(
     path,
@@ -330,10 +332,14 @@ export function followRollout(options: RolloutFollowing): TranscriptFollower {
       const where = rollout?.line(at, events)
       for (const event of events) {
         options.onEvent?.(event)
-        stream?.event(event, where)
+        stream?.event(event, where, rollout)
       }
     },
-    { warn, ...(options.pollMs === undefined ? {} : { pollMs: options.pollMs }) },
+    {
+      warn,
+      ...(options.pollMs === undefined ? {} : { pollMs: options.pollMs }),
+      ...(caughtUp === undefined ? {} : { caughtUp }),
+    },
   )
   return follower
 }

@@ -62,8 +62,7 @@ func TestFirstMessageInIssuePod(t *testing.T) {
 	r.cfg.Runtime = podConfig.Runtime
 	r.cfg.DaemonURL = podURLForward(t, host, r.cfg.DaemonURL)
 	r.cfg.EnvoyURL = podURLForward(t, host, r.front.url)
-	r.cfg.DispatchURL, r.cfg.DispatchTokenBroker, r.cfg.DispatchTokenFile = podURLForward(t, host, r.scratch.base), true, ""
-	r.scratch.acceptProofsAt(r.cfg.DispatchURL)
+	taskClient := firstMessageTaskClient(t, r, podURLForward(t, host, r.scratch.base))
 	r.cfg.NatsURLs = []string{podURLForward(t, host, r.nats.url)}
 	storeURL, err := url.Parse(r.cfg.PostgresDSN)
 	if err != nil {
@@ -97,10 +96,8 @@ func TestFirstMessageInIssuePod(t *testing.T) {
 	configureFirstMessagePodModel(t, r, client, host, r.standin.url)
 	leakAPI := serveLiveLeakCheck(t)
 
-	seedFirstMessagePod(t, r, issue)
+	seedFirstMessageTasks(t, r, taskClient, issue, firstMessagePodRepository, false)
 	implementer, tester, reviewer := r.token(issue, claim.RoleImplementer), r.token(issue, claim.RoleTester), r.token(issue, claim.RoleReviewer)
-	seedFirstMessagePlan(t, r, issue, implementer)
-	assertFirstMessageClaimVisible(t, r, implementer)
 	for _, token := range []claim.Token{tester, reviewer} {
 		if _, found := firstMessageRecordedClaim(t, r, token); found {
 			t.Fatalf("claim %s exists before boot", token)
@@ -166,40 +163,38 @@ func TestFirstMessageInIssuePod(t *testing.T) {
 			return false
 		}
 		inputs := sessionsReadTranscript(body).inputs
-		return len(inputs) > 0 && strings.Contains(inputs[0], "Implement the issue.")
+		return len(inputs) > 0 && strings.Contains(inputs[0], " as implementer.")
 	})
 	firstMessagePodSessionCount(t, r, 1)
 
-	text := "FIRST-POD-ENVOY-" + issue
+	text, comment := "FIRST-POD-ENVOY-"+issue, "FIRST-POD-DISPATCH-"+issue
+	testWake := firstMessageLastWake(r, tester, true)
+	reviewWake := firstMessageLastWake(r, reviewer, true)
 	for range 2 {
 		if err := rigPublishKept(ctx, r.front.url, r.listenerToken, "notifications.role."+string(tester), text, nil, "first-pod-"+issue, rigLaunchSession); err != nil {
 			t.Fatal(err)
 		}
 	}
-	firstMessagePodInput(t, r, sessions, tester, text, pod)
-	firstMessagePodOneProcess(t, r, kubeconfig, kubecontext, tester, pod)
-	firstMessagePodSessionCount(t, r, 2)
-
-	recordFirstMessagePullRequest(t, r, issue, firstMessagePodRepository)
-	comment := "FIRST-POD-DISPATCH-" + issue
 	postFirstMessageComment(t, r.scratch.base, issue, reviewer, comment)
+	firstMessageAwaitWakeAck(t, r, tester, true, testWake)
+	firstMessageAwaitWakeAck(t, r, reviewer, true, reviewWake)
+	roles = firstMessagePodRoles(t, kubeconfig, kubecontext, pod.Namespace, pod.Name)
+	if roles["implementer"] != 1 || roles["tester"] != 0 || roles["reviewer"] != 0 {
+		t.Fatalf("the kept messages started a worker before Dispatch made its task ready: %v", roles)
+	}
+	firstMessagePodSessionCount(t, r, 1)
+
+	firstMessageMakeChecksReady(t, r, taskClient, issue, firstMessagePodRepository.head)
+	_, testLaunch := firstMessageTaskAttempt(t, r, taskClient, issue, claim.RoleTester)
+	_, reviewLaunch := firstMessageTaskAttempt(t, r, taskClient, issue, claim.RoleReviewer)
+	firstMessagePodInput(t, r, sessions, tester, text, pod)
 	firstMessagePodInput(t, r, sessions, reviewer, comment, pod)
+	firstMessagePodOneProcess(t, r, kubeconfig, kubecontext, tester, pod)
 	firstMessagePodOneProcess(t, r, kubeconfig, kubecontext, reviewer, pod)
-	if got := r.issue(issue).Phase; got != phase.Implementing {
-		t.Fatalf("issue %s advanced to %s before its implementer completed, want implementing", issue, got)
+	if r.claim(tester).Session != testLaunch.Session || r.claim(reviewer).Session != reviewLaunch.Session {
+		t.Fatal("the issue pod did not deliver the messages to the sessions Dispatch authorized")
 	}
 	firstMessagePodSessionCount(t, r, 3)
-}
-
-func firstMessagePodSessionCount(t *testing.T, r *rig, want int) {
-	t.Helper()
-	var count int
-	if err := r.st.Pool().QueryRow(testwait.Context(t), "select count(*) from public.omp_session_files").Scan(&count); err != nil {
-		t.Fatalf("count pod sessions: %v", err)
-	}
-	if count != want {
-		t.Fatalf("pod session count = %d, want %d", count, want)
-	}
 }
 
 func seedFirstMessagePod(t *testing.T, r *rig, issue string) {
@@ -229,6 +224,17 @@ func seedFirstMessagePod(t *testing.T, r *rig, issue string) {
 		t.Fatal(err)
 	}
 	writePrompt(t, r.cfg, token)
+}
+
+func firstMessagePodSessionCount(t *testing.T, r *rig, want int) {
+	t.Helper()
+	var count int
+	if err := r.st.Pool().QueryRow(testwait.Context(t), "select count(*) from public.omp_session_files").Scan(&count); err != nil {
+		t.Fatalf("count pod sessions: %v", err)
+	}
+	if count != want {
+		t.Fatalf("pod session count = %d, want %d", count, want)
+	}
 }
 
 func firstMessagePodClaim(t *testing.T, r *rig, token claim.Token) supervise.Claim {

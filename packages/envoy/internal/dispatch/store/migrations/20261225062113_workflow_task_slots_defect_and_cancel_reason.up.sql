@@ -1,0 +1,15 @@
+-- What a task slot records for the verified close's defect rule (api/issue_close.go):
+--
+--   workflow_task_slots.fixes_defect   the receipt of the defect report the slot's task fixes, as
+--                                      the newest plan version that held the task named it, null
+--                                      where that version named none. A version that removes the
+--                                      task leaves it, so a cancelled task still names its defect.
+--   workflow_task_slots.cancel_reason  the reason the plan version that removed the task named for
+--                                      it in its cancellations, null for a slot no such version
+--                                      cancelled and for one cancelled without a reason.
+--
+-- A defect is answered once a slot that names it is delivered, or cancelled with a reason.
+--
+-- Nullable columns the release before neither reads nor writes, so it rolls beside this one
+-- (internal/dispatch/store/README.md, "Rolling releases").
+alter table workflow_task_slots add column fixes_defect uuid, add column cancel_reason text;

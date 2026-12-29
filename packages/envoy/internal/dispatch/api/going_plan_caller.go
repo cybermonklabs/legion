@@ -161,7 +161,11 @@ func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.C
 		return denied("this row is not approved for execution")
 	}
 	if err := a.s.confirmGoingApproval(ctx, guard, request.Run, plan.Number, caller.actor.ID); err != nil {
-		return denied("the reviewer's sign-in is no longer current")
+		var ended *apiError
+		if goingApprovalDenied(err) || errors.As(err, &ended) {
+			return denied("the reviewer's sign-in is no longer current")
+		}
+		return none, goingAgentRefusal(apicode.AgentCallFailed, "the server could not check the approved row")
 	}
 	for _, earlier := range plan.Rows[:row.Number] {
 		if earlier.State == "approved" {

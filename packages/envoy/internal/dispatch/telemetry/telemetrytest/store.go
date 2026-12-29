@@ -131,7 +131,7 @@ func Start(t testing.TB, options Options) *Store {
 		t.Fatalf("connect to the store's NATS at %s: %v", natsURL, err)
 	}
 	t.Cleanup(conn.Close)
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
@@ -388,15 +388,19 @@ func (s *Store) SettleBy(t testing.TB, deadline time.Time) {
 func (s *Store) settle(t testing.TB, deadline time.Time) {
 	t.Helper()
 	for stream, name := range s.durables {
-		info := testwait.Until(t, "the reader to take and acknowledge every message of "+name, func() (*nats.ConsumerInfo, bool) {
+		newest, err := testnats.NewestMatched(s.JS, stream, name)
+		if err != nil {
+			t.Fatalf("read the newest message %s takes: %v", name, err)
+		}
+		info := testwait.Until(t, fmt.Sprintf("the reader to take and acknowledge every message of %s through stream sequence %d", name, newest), func() (*nats.ConsumerInfo, bool) {
 			info, err := s.JS.ConsumerInfo(stream, name)
 			if err != nil {
 				t.Fatalf("read durable %s: %v", name, err)
 			}
-			return info, info.NumPending == 0 && info.NumAckPending == 0 || !deadline.IsZero() && !time.Now().Before(deadline)
+			return info, info.AckFloor.Stream >= newest && info.NumAckPending == 0 || !deadline.IsZero() && !time.Now().Before(deadline)
 		})
-		if info.NumPending != 0 || info.NumAckPending != 0 {
-			t.Fatalf("the reader did not take and acknowledge every message of %s by %s: %d unread, %d unacknowledged", name, deadline.Format(time.RFC3339), info.NumPending, info.NumAckPending)
+		if info.AckFloor.Stream < newest || info.NumAckPending != 0 {
+			t.Fatalf("the reader did not take and acknowledge every message of %s by %s: acknowledged through stream sequence %d of %d, %d unacknowledged", name, deadline.Format(time.RFC3339), info.AckFloor.Stream, newest, info.NumAckPending)
 		}
 	}
 }

@@ -628,6 +628,12 @@ func clone(t testing.TB, template string, again func() (string, error)) *store.S
 	if err != nil {
 		t.Fatalf("open isolated database: %v", err)
 	}
+	if limit := idleLimit(); limit != store.IdleTransactionTimeout {
+		database.Pool.Close()
+		return Reopened(t, database, func(config *pgxpool.Config) {
+			config.ConnConfig.RuntimeParams["idle_in_transaction_session_timeout"] = strconv.FormatInt(limit.Milliseconds(), 10)
+		})
+	}
 	closeThroughTheSharedWait(t, "the test's database pool", database.Pool)
 	return withTestDeadline(t, database)
 }
@@ -1450,9 +1456,9 @@ func Main(m *testing.M) int { return Run(func() int { return testwait.Run(m) }) 
 
 // Run is Main for a package whose tests also need another harness's Main, which runs the tests
 // itself, through testwait.Run: run runs the package's tests through that Main, and Run does what
-// Main does before and after them. internal/dispatch/delivery shares one NATS server across its
-// tests (testnats.Main):
-// func TestMain(m *testing.M) { os.Exit(storetest.Run(func() int { return testnats.Main(m) })) }.
+// Main does before and after them. internal/dispatch/delivery shares one merge-window origin across
+// its tests (mergewindowtest.Main):
+// func TestMain(m *testing.M) { os.Exit(storetest.Run(func() int { return mergewindowtest.Main(m) })) }.
 //
 // Before run, where a test could ask for a database (eagerServer), it takes the binary's slots
 // of the test connection budget of the server DISPATCH_TEST_DATABASE_URL names (testdb.MainSlots,

@@ -11,7 +11,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -47,7 +47,7 @@ func TestAHandBackPendingWhenTheHoldIsLostNeverReachesTheStandbysDurable(t *test
 			}
 			reset := make(chan struct{})
 			var resetOnce sync.Once
-			t.Cleanup(bus.AfterSeverResetForTest(func() { resetOnce.Do(func() { close(reset) }) }))
+			t.Cleanup(envoybustest.AfterSeverResetForTest(func() { resetOnce.Do(func() { close(reset) }) }))
 			row.holder.leases.cut.Store(true)
 			loseHoldUntilSevered(t, row.holdClock, row.holder.intake,
 				"the lost hold's sever to reset the sockets of the connection that carries the pending hand-back (a finalizer that returns at the loss severs nothing)",

@@ -112,7 +112,9 @@ func TestARecordedIssuesRepositoryFollowsDispatchToARepositoryLegionServes(t *te
 	seedAt(t, pool, record.Issue{Key: "LEGION-209", Repo: "acme/tools", DefaultBranch: "release/v7.1", GitHubRepo: "acme/tools", Tree: "LEGION-208", Project: "LEGION", Title: "child", Parent: &parent,
 		Phase: phase.Done, Generation: 1, Status: "backlog", DispatchStatus: "backlog", Rank: "V", LastDispatchSeq: 2}, phase.Done)
 	apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
-	apply("child-back-to-todo-elsewhere", readAt(childTodo(3, "acme/widgets"), "acme/widgets", "trunk"))
+	reopened := readAt(childTodo(3, "acme/widgets"), "acme/widgets", "trunk")
+	reopened.StatusChanged, reopened.PersonActor = true, "smoke"
+	apply("child-back-to-todo-elsewhere", reopened)
 	edited := childTodo(4, "acme/widgets")
 	edited.Title = "child, renamed"
 	apply("child-renamed", edited)
@@ -376,6 +378,7 @@ func TestARetainedEventIsAppliedWithTheRecordsRepositoryAndNeverRecordsAnUnreadO
 		Phase: phase.Done, Generation: 1, Status: "backlog", DispatchStatus: "backlog", Rank: "V", LastDispatchSeq: 2}, phase.Done)
 	engine := testEngine(config.DesignGateRootIssues, nil)
 	retained := childTodo(3, "")
+	retained.StatusChanged, retained.PersonActor = true, "smoke"
 	retained.ResolvedRepoMissing = true
 	applyFacts(t, pool, engine)("retained-reopen", retained)
 	if child := issueRecord(t, pool, "LEGION-209"); child.Repo != "acme/tools" || child.Generation != 2 {
