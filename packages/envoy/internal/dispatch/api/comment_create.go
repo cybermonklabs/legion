@@ -249,7 +249,7 @@ type commentRecovery struct {
 }
 
 type replayedComment struct {
-	model.Comment
+	shapedComment
 	JoinedThread string `json:"joined_thread,omitempty"`
 }
 
@@ -272,7 +272,9 @@ func (s *server) replayComment(w http.ResponseWriter, r *http.Request, point com
 	if comment.DirectSessionID != nil {
 		accesslog.NoteDirectMessage(ctx, comment.ID, point.LiveView && hasLiveViewMessageSource(r))
 	}
-	s.writeRefreshed(w, r, http.StatusCreated, stored, replayedComment{Comment: hydrated[0], JoinedThread: point.JoinedThread})
+	s.writeRefreshed(w, r, http.StatusCreated, stored, replayedComment{
+		shapedComment: newShapedComment(hydrated[0], wantsDisplayTrees(r)), JoinedThread: point.JoinedThread,
+	})
 }
 
 func (s *server) normalizeCommentThreadTarget(

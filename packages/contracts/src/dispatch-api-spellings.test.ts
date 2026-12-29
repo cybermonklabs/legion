@@ -68,7 +68,7 @@ const SPELLED_TWICE = Object.entries(SCHEMAS)
   })
   .sort((left, right) => left.name.localeCompare(right.name));
 
-const READ_OF_A_COMMENT = ["moved"];
+const READ_OF_A_COMMENT = ["addressed_to", "moved"];
 
 const BUS_ONLY: Record<string, readonly string[]> = {
   Ask: ["issue", "document", "last_reply"],

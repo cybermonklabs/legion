@@ -796,6 +796,10 @@ func (s *server) retryCommentMention(w http.ResponseWriter, r *http.Request, act
 			return
 		}
 		comment = answered[0]
+		if input.Target, err = s.messageMention(r.Context(), comment.ID); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 	}
 	target, err := retryTargetOf(r, comment, input.Target)
 	if err != nil {
@@ -833,7 +837,7 @@ func (s *server) retryCommentMention(w http.ResponseWriter, r *http.Request, act
 
 func retryTargetOf(r *http.Request, comment model.Comment, target *string) (string, error) {
 	if onMessageRoute(r.Context()) {
-		if target = messageMentionOf(comment); target == nil {
+		if target == nil {
 			return "", errorf(apicode.CommentNotFound, "the message names no target")
 		}
 		return *target, nil

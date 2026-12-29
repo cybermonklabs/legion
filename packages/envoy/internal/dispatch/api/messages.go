@@ -147,7 +147,7 @@ func (s *server) threadDelivery(ctx context.Context, key, id string) (*string, s
 		with head as (select coalesce(c.reply_to, c.id) as id from comments c where c.id = $1 and c.issue_key = $2),
 		thread as (
 			select head.id,
-			       (select min(m.target) from comment_mentions m where m.comment_id = head.id and m.added_at is null having count(*) = 1) as target
+			       `+messageMentionSQL("head.id")+` as target
 			from head)
 		select thread.target,
 		       (select d.delivery from comment_deliveries d join comments t on t.id = d.comment_id

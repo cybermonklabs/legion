@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"time"
 
@@ -138,10 +139,23 @@ func messageTargetOfComment(comment model.Comment) *string {
 }
 
 func messageMentionOf(comment model.Comment) *string {
+	if sent := comment.AddressedTo(); sent != "" {
+		return &sent
+	}
 	if written := comment.WrittenTo(); written != nil {
 		return written
 	}
 	return comment.AnswerTarget
+}
+
+// messageMentionSQL is messageMentionOf in SQL for the post whose id is the expression post, but for
+// an agent's answer, whose target answerTargets reads.
+func messageMentionSQL(post string) string {
+	return `coalesce(
+		(select min(sent.target) from comment_deliveries sent
+		 where sent.comment_id = ` + post + ` and sent.queues_unknown_session having count(distinct sent.target) = 1),
+		(select min(written.target) from comment_mentions written
+		 where written.comment_id = ` + post + ` and written.added_at is null having count(*) = 1))`
 }
 
 func (s *server) messageMention(ctx context.Context, id string) (*string, error) {
@@ -149,12 +163,12 @@ func (s *server) messageMention(ctx context.Context, id string) (*string, error)
 	if err != nil {
 		return nil, nil
 	}
-	mentions, err := s.loadCommentMentions(ctx, s.deps.Store.Pool, []string{post.String()})
-	if err != nil {
-		return nil, err
+	var target *string
+	if err := s.deps.Store.Pool.QueryRow(ctx, `select `+messageMentionSQL("$1::uuid"), post).Scan(&target); err != nil {
+		return nil, fmt.Errorf("read the recipient of post %s: %w", post, err)
 	}
-	if written := messageMentionOf(model.Comment{Mentions: mentions[post.String()]}); written != nil {
-		return written, nil
+	if target != nil {
+		return target, nil
 	}
 	targets, err := answerTargets(ctx, s.deps.Store.Pool, []string{post.String()})
 	if err != nil {

@@ -101,7 +101,6 @@ func TestARoleMessageAndMentionWhoseRoleReadSaysItsProjectAnswersArePublishedFor
 		publishAnswer                                     int32
 		wantState, wantSession, wantFailure, wantEnvelope string
 		published                                         bool
-		mentionKept                                       bool
 	}{
 		{
 			name: "the listener kept it for the role (its 202)", role: unstartedRole,
@@ -124,8 +123,8 @@ func TestARoleMessageAndMentionWhoseRoleReadSaysItsProjectAnswersArePublishedFor
 			wantState: model.DeliveryStateFailed, wantFailure: "no holder for role legion-test-test-2-planner",
 		},
 		{
-			name: "its project not answering, a role of the comment's own issue", role: handedOffRole, notAnswering: true,
-			wantState: model.DeliveryStateFailed, wantFailure: "no holder for role " + handedOffRole, mentionKept: true,
+			name: "its project not answering, a role of the post's own issue", role: handedOffRole, notAnswering: true,
+			wantState: model.DeliveryStateQueued, wantEnvelope: "kept-", published: true,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -142,10 +141,6 @@ func TestARoleMessageAndMentionWhoseRoleReadSaysItsProjectAnswersArePublishedFor
 				}
 				return envelope != nil && strings.HasPrefix(*envelope, prefix)
 			}
-			mentionState, mentionFailure, mentionEnvelope := tc.wantState, tc.wantFailure, tc.wantEnvelope
-			if tc.mentionKept {
-				mentionState, mentionFailure, mentionEnvelope = model.DeliveryStateQueued, "", "kept-"
-			}
 
 			message := createIssueMessage(t, handler, issue.Key, map[string]any{
 				"body": "Who holds this?", "target": roleTarget, "delivery": "aside",
@@ -160,17 +155,16 @@ func TestARoleMessageAndMentionWhoseRoleReadSaysItsProjectAnswersArePublishedFor
 			}
 
 			comment := decodeMentionedComment(t, postMentionedComment(t, handler, issue.Key, map[string]any{
-				"body": "Can the role explain this?", "delivery": "btw",
-				"mentions": []map[string]any{{"target": roleTarget}},
+				"body": "[@role](dispatch://role/" + tc.role + ") can you explain this?", "delivery": "btw",
 			}))
 			settled := settledCommentDeliveries(t, database, comment.ID)
-			if len(settled) != 1 || settled[0].State != mentionState || deref(settled[0].SessionID) != tc.wantSession ||
-				deref(settled[0].Error) != mentionFailure || !envelopeLike(settled[0].EnvelopeID, mentionEnvelope) {
+			if len(settled) != 1 || settled[0].State != tc.wantState || deref(settled[0].SessionID) != tc.wantSession ||
+				deref(settled[0].Error) != tc.wantFailure || !envelopeLike(settled[0].EnvelopeID, tc.wantEnvelope) {
 				t.Fatalf("the role mention's attempts = %#v, want one %s attempt to %q failing %q with an envelope %q",
-					settled, mentionState, tc.wantSession, mentionFailure, mentionEnvelope)
+					settled, tc.wantState, tc.wantSession, tc.wantFailure, tc.wantEnvelope)
 			}
 			if row, want := commentAttemptRow(t, database, comment.ID, roleTarget, 1),
-				mentionState+"/"+mentionFailure+"//"+tc.wantSession; row != want {
+				tc.wantState+"/"+tc.wantFailure+"//"+tc.wantSession; row != want {
 				t.Fatalf("the role mention's attempt row = %q, want %q", row, want)
 			}
 
@@ -179,7 +173,7 @@ func TestARoleMessageAndMentionWhoseRoleReadSaysItsProjectAnswersArePublishedFor
 			if tc.published {
 				wants = append(wants, wantPublish{key: model.CommentMentionIdempotencyKey(message.ID, roleTarget, "aside", 1), expectsReply: "optional", mode: "aside", postKind: "comment", postID: message.ID})
 			}
-			if tc.published || tc.mentionKept {
+			if tc.published {
 				wants = append(wants, wantPublish{key: model.CommentMentionIdempotencyKey(comment.ID, roleTarget, "btw", 1), expectsReply: "required", mode: "btw", postKind: "comment", postID: comment.ID})
 			}
 			published := listener.published()

@@ -1156,6 +1156,85 @@ func TestACommentsReadNamesTheOneAgentItWasSentToAsAMessageIs(t *testing.T) {
 	}
 }
 
+func TestAPostToOneAgentWhoseTextNamesAnotherIsThatAgentsMessageOnEveryRoute(t *testing.T) {
+	t.Parallel()
+	rig := newMessageRouteRig(t)
+	comments, messages, target := "/api/v1/issues/"+rig.issue+"/comments", "/api/v1/issues/"+rig.issue+"/messages", "session:"+directSession
+	key, input := uuid.NewString(), map[string]any{
+		"body": "Ask [@T](dispatch://agent/" + strangerSession + ") as well.", "delivery": "btw",
+		"mentions": []map[string]any{{"target": target}},
+	}
+	first := rig.sendKeyed(t, http.MethodPost, comments, input, key, nil)
+	if first.Code != http.StatusCreated {
+		t.Fatalf("the post to S: status=%d body=%s", first.Code, first.Body.String())
+	}
+	id := postID(t, first)
+	awaitIntentsSettled(t, rig.database, id)
+	for what, answer := range map[string]*httptest.ResponseRecorder{
+		"the create": first, "its repeat under one key": rig.sendKeyed(t, http.MethodPost, comments, input, key, nil),
+	} {
+		if post := decodeBody[map[string]any](t, answer); post["id"] != id || post["addressed_to"] != target {
+			t.Errorf("%s answers %d for post %v addressed to %v, want post %s to %s", what, answer.Code, post["id"], post["addressed_to"], id, target)
+		}
+	}
+
+	requireMessage := func(what string, answer *httptest.ResponseRecorder, status int, post string) {
+		t.Helper()
+		found := postNamed(decodeBody[any](t, answer), post)
+		if answer.Code != status || found == nil || found["target"] != target {
+			t.Errorf("%s: status=%d, message %v, want %d with %s as its target: %s", what, answer.Code, found, status, target, answer.Body.String())
+			return
+		}
+		for _, attempt := range found["deliveries"].([]any) {
+			if session := attempt.(map[string]any)["session_id"]; session != directSession {
+				t.Errorf("%s holds an attempt to %v, want %s's alone", what, session, directSession)
+			}
+		}
+	}
+	for _, path := range []string{
+		"/api/v1/messages/" + id, messages + "/" + id, messages, "/api/v2/messages/" + id, "/api/v2/issues/" + rig.issue + "/messages",
+	} {
+		requireMessage("GET "+path, dispatchRequest(t, rig.handler, http.MethodGet, path, nil, "alice"), http.StatusOK, id)
+	}
+
+	reply := dispatchRequest(t, rig.handler, http.MethodPost, messages, map[string]any{"body": "And the slow checks.", "in_reply_to": id}, "alice")
+	requireMessage("a reply that names nobody", reply, http.StatusCreated, postID(t, reply))
+	replied := decodeBody[model.Message](t, reply)
+	if len(replied.Deliveries) != 1 || replied.Deliveries[0].Delivery != "btw" {
+		t.Errorf("a reply that names nobody opens %#v, want one attempt in the thread's mode btw", replied.Deliveries)
+	}
+
+	retry := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/messages/"+id+"/deliveries", map[string]any{"delivery": "steer"}, "alice")
+	if retry.Code != http.StatusCreated || decodeBody[model.MessageDelivery](t, retry).Attempt != 2 {
+		t.Errorf("the message Retry: status=%d body=%s, want attempt 2", retry.Code, retry.Body.String())
+	}
+	answered := bearerRequest(t, rig.handler, http.MethodPost, "/api/v1/messages/"+id+"/reply", sessionAnswer(directSession, "They pass."))
+	if answered.Code != http.StatusCreated || decodeBody[model.Message](t, answered).InReplyTo == nil {
+		t.Errorf("S's answer to its message: status=%d body=%s, want 201", answered.Code, answered.Body.String())
+	}
+}
+
+func postNamed(answer any, id string) map[string]any {
+	switch value := answer.(type) {
+	case map[string]any:
+		if _, targeted := value["target"]; targeted && value["id"] == id {
+			return value
+		}
+		for _, member := range value {
+			if found := postNamed(member, id); found != nil {
+				return found
+			}
+		}
+	case []any:
+		for _, member := range value {
+			if found := postNamed(member, id); found != nil {
+				return found
+			}
+		}
+	}
+	return nil
+}
+
 // TestAConfirmedSuccessorsReadOfADirectPostNamesTheSessionItReplaced: GET /api/v1/comments/{id}
 // and GET /api/v1/messages/{id} on a direct post of S, each read with ?session= naming the session
 // the listener confirms as S's successor, answer the post with replaced_session S, so a controller

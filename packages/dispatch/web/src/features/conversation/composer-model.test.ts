@@ -37,8 +37,16 @@ test.each([
   ["sent to a session", { addressed_to: "session:a" }, "session:a"],
   ["sent to a role", { addressed_to: "role:b" }, "role:b"],
   ["of a direct conversation", { direct_session_id: "a" }, "session:a"],
-  ["that only mentions an agent", { mentions: [written("session:a")] }, undefined],
-  ["that was a message to nobody", { mentions: [added("session:a")], moved: true }, undefined],
+  [
+    "that only mentions an agent",
+    { direct_session_id: null, mentions: [written("session:a")] },
+    undefined,
+  ],
+  [
+    "that was a message to nobody",
+    { direct_session_id: null, mentions: [added("session:a")], moved: true },
+    undefined,
+  ],
 ])("the thread of a post %s has that party or none", (_name, root, party) => {
   expect(agentThreadOf(root, [])?.target).toBe(party);
 });
