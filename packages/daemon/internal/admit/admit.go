@@ -2460,6 +2460,13 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 			}
 			takes := slotFor(candidate, facts)
 			if reason := a.capHold(candidate, held, facts, gate); !reserved && reason != "" {
+				if read, known := knownTaskAdmission(ctx, issue); known && read.err == nil && read.status == "in_progress" && candidate.Kind == record.LineQueuedRoot {
+					if err := a.engine.EnqueueNaming(ctx, tx, issue.Key, issue.Tree, record.SuperviseRequest{
+						Op: "start", Tree: issue.Tree, Role: claim.RoleArchitect, Generation: issue.Generation,
+					}, nil, a.now()); err != nil {
+						return admitted, released, err
+					}
+				}
 				if takes && rule.StartsOutsideCap(issue) {
 					a.logOnCommit(ctx, P0BoundRefusalLine, "issue", issue.Key, "p0_holders", held.P0, "p0_bound", boundWords(gate.p0Bound),
 						"other_holders", held.Capped, "cap", a.cap)
