@@ -6,9 +6,11 @@ it beside the browser. The archives keep Playwright's directory layout. Each bro
 launches with the declared Debian libraries and font configuration; only the platform's glibc and
 ELF loader are needed at runtime, and for WebKit also the machine's bash, with its libtinfo, and
 dirname, readlink and uname, which Playwright's pw_run.sh and the archive's MiniBrowser script run.
-A launcher reads no inherited fontconfig variable, so the host's fonts never reach a page. A test
-that draws without the declared fonts names its own file in LEGION_TEST_FONTCONFIG_FILE, the one
-variable a launcher takes a fontconfig file from.
+A launcher gives the browser the declared fonts and ignores FONTCONFIG_FILE, FONTCONFIG_PATH and
+FONTCONFIG_SYSROOT from its caller, so the host's fonts draw no page. The one exception is the
+file a test names in LEGION_BROWSER_FONTCONFIG_FILE, for a test that draws without the declared
+fonts; a launcher refuses a name it cannot read rather than let fontconfig fall back to the
+host's configuration.
 Fetching a repository never runs a host command or reads the host's libraries or fonts.
 """
 
@@ -48,7 +50,12 @@ set -eu
 dir=$(CDPATH= cd -P -- "${{0%/*}}" && pwd)
 root=${{dir%/*/*}}
 export LD_LIBRARY_PATH="$dir:$root/runtime/usr/lib/x86_64-linux-gnu:$root/runtime/lib/x86_64-linux-gnu"
-export FONTCONFIG_FILE="${{LEGION_TEST_FONTCONFIG_FILE:-$root/fonts.conf}}"
+named=${{LEGION_BROWSER_FONTCONFIG_FILE:-}}
+if [ -n "$named" ] && [ ! -r "$named" ]; then
+  echo "{binary}: LEGION_BROWSER_FONTCONFIG_FILE names no readable file: $named" >&2
+  exit 2
+fi
+export FONTCONFIG_FILE="${{named:-$root/fonts.conf}}"
 unset FONTCONFIG_PATH FONTCONFIG_SYSROOT
 {env}exec "$dir/{binary}.real" "$@"
 """

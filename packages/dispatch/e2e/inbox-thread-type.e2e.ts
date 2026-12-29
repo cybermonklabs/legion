@@ -232,7 +232,7 @@ test("each thread type's mark draws in a browser that has no font installed", as
   const fontless = await playwright[browserName].launch({
     ...launchOptions,
     channel,
-    env: { ...env, FONTCONFIG_FILE: conf, LEGION_TEST_FONTCONFIG_FILE: conf },
+    env: { ...env, FONTCONFIG_FILE: conf, LEGION_BROWSER_FONTCONFIG_FILE: conf },
     headless,
   });
   try {
