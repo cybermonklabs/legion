@@ -318,6 +318,9 @@ A fenced CronJob in the deployment repository dumps production's `dispatch` data
 each replica holds its own workflow plans and runs. *copy.json* records the dump, restore start, multiple and its rule, and ready time.
 On an unrestored database outside the pod, `--recovery-point` and `--build-start` supply the snapshot and build start;
 `start --reuse-copy` restarts a finished copy.
+Before its scrub's first write, a copy records digests of the scrub's code and rules, its seed and its `--private-projects`.
+A resumed or reused copy whose scrub left no such record, or was made with others, is refused: restore the dump afresh and copy it under a new copy id.
+Any change to the scrub's code or kept words, other than to a comment, makes earlier copies refuse; `start --reuse-copy` names no private projects, so it compares the rules and the seed alone.
 When the Dispatch image's migrate step has already completed, `loadgen copy -image-migrated -after-copy-fill search_items` checks compatibility before writing and does not run its compiled migrations.
 It requires the complete version/name/checksum ledger of a supported server, a copy rule for every public table or its partitioned parent, and the triggers and functions that maintain the tables no longer filled by boot work.
 The recognized migration ledgers are `084016198` and `f860341665d982f7cabc517f5904162d4977b4d6`; recognizing a ledger does not bypass the table-rule or behavior checks.
