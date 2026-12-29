@@ -52,6 +52,7 @@ type AgentListener struct {
 	rowTime      time.Duration
 	renewed      atomic.Int64
 	health       atomic.Pointer[agentwire.Health]
+	stepsOnly    bool
 }
 
 func (s *server) listenAgentAtItsDirectory(runtime string) (*AgentListener, error) {
@@ -285,7 +286,11 @@ func (a *AgentListener) claim(ctx context.Context, request agentwire.ClaimReques
 }
 
 func (a *AgentListener) claimOne(ctx context.Context, instance string) (*agentwire.ClaimedRun, error) {
-	run, err := goingrun.Claim(ctx, a.s.deps.Store.Pool, instance, a.leaseSlots.Load())
+	take := goingrun.Claim
+	if a.stepsOnly {
+		take = goingrun.ClaimSteps
+	}
+	run, err := take(ctx, a.s.deps.Store.Pool, instance, a.leaseSlots.Load())
 	if err != nil || run == nil {
 		return nil, err
 	}
@@ -294,7 +299,7 @@ func (a *AgentListener) claimOne(ctx context.Context, instance string) (*agentwi
 	if refusal != nil {
 		return nil, a.finishRefusedClaim(ctx, run, refusal)
 	}
-	if len(run.History) != 0 {
+	if len(run.History) != 0 && !a.stepsOnly {
 		checked := make(map[string]bool)
 		for i := range run.History {
 			step := &run.History[i]
@@ -335,6 +340,9 @@ func (a *AgentListener) claimOne(ctx context.Context, instance string) (*agentwi
 					return nil, a.finishRefusedClaim(ctx, run, refusal)
 				}
 				roster = saved.Body
+			}
+			if saved, err := agentwire.ReadSavedResult(step.Body); err == nil && saved.Status/100 != 2 {
+				continue
 			}
 			if refusal := a.checkSavedRead(ctx, caller, run.ID, tool, args, roster, checked); refusal != nil {
 				return nil, a.finishRefusedClaim(ctx, run, refusal)

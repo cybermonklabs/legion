@@ -52,7 +52,7 @@ func (s *server) runChangePlanner(ctx context.Context) {
 
 func (s *server) changePlanner(ctx context.Context) *AgentListener {
 	a := &AgentListener{s: s, ctx: ctx, cancel: func() {}, slots: make(chan struct{}, goingCallSlots),
-		decisionTime: changeDecisionTime, rowTime: changeRowTime}
+		decisionTime: changeDecisionTime, rowTime: changeRowTime, stepsOnly: true}
 	a.leaseSlots.Store(changeRunSlots)
 	return a
 }
