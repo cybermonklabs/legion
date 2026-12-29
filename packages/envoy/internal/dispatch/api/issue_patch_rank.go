@@ -20,7 +20,7 @@ const closeCheckAttempts = 3
 func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWriteResult, error) {
 	ctx = withCloseRequest(ctx)
 	var written issueWriteResult
-	err := s.closeWindows(ctx, []string{call.key}, map[string]*closeCheckRead{call.key: call.closeRead}, closeCheckAttempts,
+	err := s.closeWindows(ctx, []string{call.key}, map[string]*closeCheckRead{call.key: call.closeRead}, closeCheckAttempts, newCloseWindowCounts(),
 		func(ctx context.Context, _ string, read *closeCheckRead) error {
 			var err error
 			call.closeRead = read

@@ -211,13 +211,13 @@ func (a HoldAnswer) String() string {
 // stored nowhere and answers HoldUnknown, so the next read asks GitHub again: a 403 or a 404 (the
 // App cannot read the repository, or the repository does not hold one of the commits) as a rate
 // limit, a 5xx or a timeout does. The repository is lowercased in the key, as branch_commits keys
-// its own (readBranchCommit), since one repository reaches here under GitHub's spelling and under
-// the lowercased one an issue's repository is stored under.
+// the lowercased one an issue's repository is stored under. It also returns whether it stored the
+// answer.
 func (c *Branches) CommitHolds(
 	ctx context.Context, pool *store.Pool, client *githubapp.Client, repoFull, commit, merge string, now time.Time, readOnly bool,
-) HoldAnswer {
-	answer, _ := c.commitHolds(ctx, pool, client, repoFull, commit, merge, now, readOnly)
-	return answer
+) (HoldAnswer, bool) {
+	answer, stored, _ := c.commitHolds(ctx, pool, client, repoFull, commit, merge, now, readOnly)
+	return answer, stored
 }
 
 func storedCommitHold(ctx context.Context, q store.Queryer, repoFull, commit, merge string) (HoldAnswer, error) {
@@ -237,11 +237,11 @@ func storedCommitHold(ctx context.Context, q store.Queryer, repoFull, commit, me
 
 func (c *Branches) commitHolds(
 	ctx context.Context, pool *store.Pool, client *githubapp.Client, repoFull, commit, merge string, now time.Time, readOnly bool,
-) (HoldAnswer, error) {
+) (HoldAnswer, bool, error) {
 	if answer, err := storedCommitHold(ctx, pool, repoFull, commit, merge); err != nil {
 		slog.Warn("dispatch: read whether a commit holds a merge", "repo", repoFull, "commit", commit, "merge", merge, "error", err)
 	} else if answer != HoldUnknown {
-		return answer, nil
+		return answer, false, nil
 	}
 	var holds bool
 	owner, repo, token, err := repositoryRead(ctx, client, repoFull)
@@ -252,27 +252,28 @@ func (c *Branches) commitHolds(
 		if !cannotSeeRepository(err) {
 			slog.Warn("dispatch: ask whether a commit holds a merge", "repo", repoFull, "commit", commit, "merge", merge, "error", err)
 		}
-		return HoldUnknown, err
+		return HoldUnknown, false, err
 	}
 	if readOnly {
-		return holdAnswerOf(holds), nil
+		return holdAnswerOf(holds), false, nil
 	}
-	storeCommitHolds(ctx, pool, repoFull, commit, merge, holds, now)
-	return holdAnswerOf(holds), nil
+	return holdAnswerOf(holds), storeCommitHolds(ctx, pool, repoFull, commit, merge, holds, now), nil
 }
 
 func pairFailure(err error) bool {
 	return errors.Is(err, githubapp.ErrCompareNotFound)
 }
 
-func storeCommitHolds(ctx context.Context, pool *store.Pool, repoFull, commit, merge string, holds bool, now time.Time) {
+func storeCommitHolds(ctx context.Context, pool *store.Pool, repoFull, commit, merge string, holds bool, now time.Time) bool {
 	if err := execDiscoveryWrite(ctx, pool, `
 		insert into commit_holds (repo, commit_sha, merge_sha, holds, checked_at)
 		values (lower($1), $2, $3, $4, $5)
 		on conflict (repo, commit_sha, merge_sha) do nothing
 	`, repoFull, commit, merge, holds, now); err != nil {
 		slog.Warn("dispatch: record whether a commit holds a merge", "repo", repoFull, "commit", commit, "merge", merge, "holds", holds, "error", err)
+		return false
 	}
+	return true
 }
 
 func holdAnswerOf(holds bool) HoldAnswer {
