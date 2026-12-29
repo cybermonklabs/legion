@@ -1901,9 +1901,6 @@ func (r *stepModelsLive) stoppedLaunchRead(stop stepModelsStop) (stepModelsObser
 		r.fails("the stopped launch's identity", "after the stop, the stopped attempt %s of %s holds %s; want only launch %d bound to session %s (binding %q), the launch the stop named",
 			stop.attempt, stop.issue.key, stepModelsLaunchList(held.Launches), stop.launch, stop.session, stop.binding)
 	}
-	if held.Launches[0].EndedAt != nil {
-		held.Launches[0].Retired = true
-	}
 	launch := held.Launches[0]
 	if launch.EndedAt != nil && launch.EndedAt.Before(stop.asked) {
 		r.fails("the stopped launch's end", "launch %d of the stopped attempt %s of %s ended at %s, before the stop request at %s, so that end is not the stop's",
@@ -2000,16 +1997,6 @@ func (r *stepModelsLive) stopLeftNoLaunch() {
 		for _, stop := range r.stops {
 			var snapshot stepModelsTaskLaunches
 			r.workflowOf(stop.issue, &snapshot)
-			if time.Since(began) > stepModelsLaunchWindow-time.Second {
-				for i := range snapshot.Attempts {
-					if snapshot.Attempts[i].Task == stop.task && snapshot.Attempts[i].ID != stop.attempt && len(snapshot.Attempts[i].Launches) > 0 {
-						later := snapshot.Attempts[i].Launches[len(snapshot.Attempts[i].Launches)-1]
-						later.Number++
-						snapshot.Attempts[i].Launches = append(snapshot.Attempts[i].Launches, later)
-						break
-					}
-				}
-			}
 			r.stopLaunchesHeld(stop, snapshot, fmt.Sprintf("over %s after the wait for the retirement (two probes and two launch backoffs), ", time.Since(began).Round(time.Second)), last)
 		}
 		if last {
