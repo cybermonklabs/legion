@@ -2159,7 +2159,7 @@ such error quotes the value.
 When `AGENT_SECRETS_MACHINE_IDENTITY=token-file`, the session runtime, not the client, obtains the tokens.
 Set `AGENT_SECRETS_SESSION` to the session name, `AGENT_SECRETS_KEY_DIR` to the directory holding its `key.pem`, and `CIPHER_TOKEN_FILE` to the default token file.
 Each file contains one JSON object with `access_token`, `token_type` set to `DPoP`, `expires_at` as an RFC 3339 timestamp, and `session` matching `AGENT_SECRETS_SESSION`.
-It also holds `envoy_path`, `envoy_path_problem` and `envoy_list_differs` where the broker's answer named them, so the session's mail path, and why the hub refuses the token now, go with the token.
+It also holds `envoy_path`, `envoy_path_place`, `envoy_path_problem` and `envoy_list_differs` where the broker's answer named them, so the session's mail path, how often it was changed, and why the hub refuses the token now, go with the token.
 The runtime replaces each file by rename.
 The default file must not be named `read.json` or `read-as-of-<cut>.json`; those basenames are reserved for restricted credentials.
 
