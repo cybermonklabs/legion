@@ -71,11 +71,13 @@ func checkWaitHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc 
 			if d.repositories == nil {
 				return errRepositoriesUnknown
 			}
-			repositories, err := d.repositories.readFresh(ctx, projects)
-			if err == nil && !repositoryNamed(repositories, owner, repo) {
-				return errCheckWaitRepository
-			}
-			return err
+			return waitForCheckAuthorization(ctx, func() error {
+				repositories, err := d.repositories.readFresh(ctx, projects)
+				if err == nil && !repositoryNamed(repositories, owner, repo) {
+					return errCheckWaitRepository
+				}
+				return err
+			})
 		}
 		var payload string
 		err := authorized()
@@ -112,6 +114,27 @@ func checkWaitHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc 
 			w.Header().Set("Cache-Control", "no-store")
 			_, _ = w.Write([]byte(payload))
 		}
+	}
+}
+
+func waitForCheckAuthorization(ctx context.Context, check func() error) error {
+	if cause := context.Cause(ctx); cause != nil {
+		return cause
+	}
+	checked := make(chan error, 1)
+	go func() {
+		if ctx.Err() == nil {
+			checked <- check()
+		}
+	}()
+	select {
+	case err := <-checked:
+		if cause := context.Cause(ctx); cause != nil {
+			return cause
+		}
+		return err
+	case <-ctx.Done():
+		return context.Cause(ctx)
 	}
 }
 

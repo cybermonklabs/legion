@@ -21,6 +21,7 @@ _GROUP4_RECONNECT = ["TestFirstRegistrationsAfterAHeldHubReconnectAnswer200"]
 _CI_WAIT = [
     "TestCIWaitChecksTheExactRepositoryNameAtTheEdge",
     "TestCIWaitDeletesConsumerAfterCreateReplyIsLost",
+    "TestCIWaitDrainsHTTPWhenAnAccountReadStalls",
     "TestCIWaitMatchesStoredHeadAndNeverReportsAnAbsentHead",
     "TestCIWaitOrdersSettlementsForOneSHA",
     "TestCIWaitPreservesDeliveryLossWhenCleanupRunsPastTheDeadline",

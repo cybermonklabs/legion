@@ -230,7 +230,8 @@ type checkWaitCredentialRefreshKey struct{}
 func revalidateCheckWaitCredential(r *http.Request) error {
 	refresh, _ := r.Context().Value(checkWaitCredentialRefreshKey{}).(func(context.Context) error)
 	if refresh != nil {
-		return refresh(r.Context())
+		ctx := r.Context()
+		return waitForCheckAuthorization(ctx, func() error { return refresh(ctx) })
 	}
 	if _, broker := brokerCaller(r); broker {
 		return errors.New("the admitted broker credential has no refresh check")
