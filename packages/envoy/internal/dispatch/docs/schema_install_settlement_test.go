@@ -1,5 +1,3 @@
-//go:build testhooks
-
 package docs
 
 import (
@@ -115,11 +113,6 @@ func awaitSettledVersion(t *testing.T, service *Service, id, what string, holds 
 	})
 }
 
-// A second install while a settlement renders its version whole again, with a page open, closes
-// nothing: the settlement stores the ids its stamp wrote with the text the page typed, keeps the
-// document owed and counts no failure, and the pass it schedules itself stores the version with
-// no further edit.
-//
 //nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
 func TestASecondInstallDuringASettlementsVersionRenderWithAPageOpenStoresTheStampAndSettlesOnTheNextPass(t *testing.T) {
 	useCalloutKindUncreatable(t)
@@ -167,10 +160,6 @@ func TestASecondInstallDuringASettlementsVersionRenderWithAPageOpenStoresTheStam
 	requireRoomOpen(t, service, id, "after the next pass")
 }
 
-// An install that lands after a settlement read the document and before it stamps the page's
-// block ids stores nothing: no ids, no version, the document still owed and no failure counted;
-// the pass the settlement schedules itself settles the document under the installed schema.
-//
 //nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
 func TestAnInstallBeforeASettlementsStampStoresNothingAndItsNextPassSettles(t *testing.T) {
 	useCalloutKindUncreatable(t)
@@ -207,11 +196,6 @@ func TestAnInstallBeforeASettlementsStampStoresNothingAndItsNextPassSettles(t *t
 	requireRoomOpen(t, service, id, "after the next pass")
 }
 
-// An install that changes which block types wait, landing between a settlement's two walks of the
-// ask blocks around its stamp, keeps the ids the stamp minted and drops its ask mapping: nothing
-// panics, the ids are stored, the document stays open and owed with no failure counted, and the
-// pass the settlement schedules itself settles it.
-//
 //nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
 func TestAWaitingTypesInstallBetweenAStampsTwoWalksKeepsTheIdsAndDropsTheMapping(t *testing.T) {
 	pmdoctest.UseBlockSchema(t, installedSchema(t))
@@ -279,10 +263,6 @@ func installAtSettlementVersionChecks(t *testing.T, service *Service, since map[
 	return checks
 }
 
-// A second install while a settlement renders its version whole again, after the settlement wrote
-// its repair of an unreadable ask block into the room, closes nothing: the settlement renders once
-// more under the schema served then and stores its version in the same pass.
-//
 //nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
 func TestASecondInstallDuringASettlementsVersionRenderAfterItsRepairsStoresTheVersion(t *testing.T) {
 	useCalloutKindUncreatable(t)
@@ -302,11 +282,6 @@ func TestASecondInstallDuringASettlementsVersionRenderAfterItsRepairsStoresTheVe
 	}
 }
 
-// Two installs during each of a settlement's two tries at its version, after the settlement wrote
-// its repair of an unreadable ask block into the room, fail the room as on main: the repair's
-// block.invalid event is decided by the repair changing the room, so a next pass that reads the
-// repaired room would append none, and the settlement cannot leave the repair for it.
-//
 //nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
 func TestTwoMovesInEachTryAtASettlementsVersionAfterItsRepairsFailTheRoom(t *testing.T) {
 	useCalloutKindUncreatable(t)

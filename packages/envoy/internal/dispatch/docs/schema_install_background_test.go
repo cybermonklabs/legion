@@ -1,5 +1,3 @@
-//go:build testhooks
-
 package docs
 
 import (
@@ -23,9 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A scope whose re-index an install overtakes stays owed through the block index tick it ran in,
-// and the next tick re-indexes its source.
-//
 //nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv), and it sets refs' re-index hook for the whole process (refs.OnReindexPlanForTest).
 func TestAScopeAnInstallOvertakesStaysOwedForTheNextTick(t *testing.T) {
 	useCalloutKindUncreatable(t)
@@ -69,9 +64,6 @@ func TestAScopeAnInstallOvertakesStaysOwedForTheNextTick(t *testing.T) {
 	assertRef(t, database, "comment", comment, "ask", ask, refsGrammarWritten)
 }
 
-// A document's block index that an install overtakes before it commits is not committed and the
-// document stays owed; the next tick indexes it.
-//
 //nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
 func TestADocumentIndexAnInstallOvertakesLeavesTheDocumentOwedForTheNextTick(t *testing.T) {
 	useCalloutKindUncreatable(t)
@@ -99,9 +91,6 @@ func TestADocumentIndexAnInstallOvertakesLeavesTheDocumentOwedForTheNextTick(t *
 	}
 }
 
-// A window pass and a document index whose read two installs overtake leave the document for the
-// next pass and fail nothing.
-//
 //nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
 func TestBlockIndexReadsTwoInstallsOvertakeLeaveTheDocumentWithNoFailure(t *testing.T) {
 	useCalloutKindUncreatable(t)
@@ -131,9 +120,6 @@ func TestBlockIndexReadsTwoInstallsOvertakeLeaveTheDocumentWithNoFailure(t *test
 	}
 }
 
-// A margin commit, the first after an install, renders the document whole under the installed
-// schema and changes no content.
-//
 //nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
 func TestAMarginCommitFirstAfterAnInstallChangesNoContent(t *testing.T) {
 	useCalloutKindUncreatable(t)
@@ -166,10 +152,6 @@ func TestAMarginCommitFirstAfterAnInstallChangesNoContent(t *testing.T) {
 	}
 }
 
-// An install that changes which block types wait, landing right after a room's load checked its
-// rendering, leaves the room's ask blocks those of the load: the room observes and notes the asks
-// of the schema it was loaded under.
-//
 //nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
 func TestTheAskBlocksARoomHoldsAtItsLoadAreTheLoadsOwn(t *testing.T) {
 	pmdoctest.UseBlockSchema(t, installedSchema(t))
@@ -199,9 +181,6 @@ func TestTheAskBlocksARoomHoldsAtItsLoadAreTheLoadsOwn(t *testing.T) {
 	}
 }
 
-// A resident read that renders the document whole under an installed schema keeps that rendering
-// in its own entry and writes nothing back into the room's rendering.
-//
 //nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
 func TestAResidentReadAfterAnInstallWritesNothingBackIntoTheRoomsRendering(t *testing.T) {
 	useCalloutKindUncreatable(t)
@@ -314,11 +293,6 @@ func insertStoredVersion(ctx context.Context, t *testing.T, tx pgx.Tx, id string
 	}
 }
 
-// Each kind of schema-dependent write step, the joined writes main added among them, changes
-// nothing its write shares before its check: neither the transaction's rows nor its queued writes,
-// unsent asks, held removals, whole texts or live writes. Each step's first run is overtaken by an
-// install at its check, so its second run is checked as well.
-//
 //nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
 func TestEachKindOfWriteStepChangesNothingSharedBeforeItsCheck(t *testing.T) {
 	useCalloutKindUncreatable(t)
@@ -415,5 +389,69 @@ func TestEachKindOfWriteStepChangesNothingSharedBeforeItsCheck(t *testing.T) {
 				t.Errorf("the %s ran %d checks of its steps, want a step checked once and once more after the install at its first check", kind.name, watch.checked)
 			}
 		})
+	}
+}
+
+//nolint:paralleltest // It installs block schemas for the whole process (pmdoctest.UseBlockSchema).
+func TestAnExcerptReadTwoInstallsOvertakeStaysOwedWithoutBackoffAndItsNextPassSucceeds(t *testing.T) {
+	useCalloutKindUncreatable(t)
+	service, id := newResidentReadService(t, "Read dispatch://DOC-1 here.\n")
+	newRoomPeer(t, service, id, 1, reuseAlice, nil)
+	settleCurrentGeneration(t, service, id)
+	version, _ := newestVersion(t, service, id)
+	for _, statement := range []string{
+		`update refs set excerpt_version = null where from_kind = 'artifact' and from_id = $1`,
+		`delete from reference_excerpt_freshness where artifact_id = $1::uuid`,
+		`delete from reference_excerpt_backoff where artifact_id = $1::uuid`,
+	} {
+		if _, err := service.store.Pool.Exec(t.Context(), statement, id); err != nil {
+			t.Fatalf("leave the document's excerpts owed: %v", err)
+		}
+	}
+	if !isOwed(t, service.store, id) {
+		t.Fatal("the document holds no owed mention before the pass")
+	}
+	if err := pmdoc.Install(pmdoctest.CalloutKindCreatableSince(t, 1)); err != nil {
+		t.Fatalf("invalidate the resident entry before the excerpt read: %v", err)
+	}
+	builds := 0
+	service.OnResidentBuildForTest(func(room string) {
+		if room != id {
+			return
+		}
+		builds++
+		since := pmdoc.BuiltSchemaVersion() + 1
+		if builds == 2 {
+			since = 1
+		}
+		if err := pmdoc.Install(pmdoctest.CalloutKindCreatableSince(t, since)); err != nil {
+			t.Errorf("install the schema of excerpt read %d: %v", builds, err)
+		}
+	})
+	testcleanup.Add(t, func() { service.OnResidentBuildForTest(nil) })
+	if documents, full, err := service.ReconcileReferenceExcerpts(t.Context()); err != nil || documents != 0 || full {
+		t.Fatalf("the excerpt pass two installs overtook = %d documents, full %t (%v), want no record and no failure", documents, full, err)
+	}
+	if builds != 2 {
+		t.Fatalf("the excerpt read built %d times, want the read and its one retry", builds)
+	}
+	if !isOwed(t, service.store, id) || excerptFreshnessOf(t, service.store, id) != nil {
+		t.Error("the excerpt pass two installs overtook cleared its owed mention or recorded freshness")
+	}
+	if version, attempts := backoffAttempts(t, service.store, id); version != 0 || attempts != 0 {
+		t.Errorf("the excerpt pass two installs overtook left backoff version %d, attempts %d, want no backoff", version, attempts)
+	}
+	service.OnResidentBuildForTest(nil)
+	if documents, full, err := service.ReconcileReferenceExcerpts(t.Context()); err != nil || documents != 1 || full {
+		t.Fatalf("the next unchanged excerpt pass = %d documents, full %t (%v), want one record with no failure", documents, full, err)
+	}
+	if isOwed(t, service.store, id) {
+		t.Error("the next unchanged excerpt pass left the document owed")
+	}
+	if freshness := excerptFreshnessOf(t, service.store, id); freshness == nil || *freshness != version {
+		t.Errorf("the next unchanged excerpt pass recorded freshness %v, want version %d", freshness, version)
+	}
+	if version, attempts := backoffAttempts(t, service.store, id); version != 0 || attempts != 0 {
+		t.Errorf("the next unchanged excerpt pass left backoff version %d, attempts %d, want no backoff", version, attempts)
 	}
 }
