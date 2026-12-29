@@ -235,7 +235,13 @@ func (s *Scheduler) startDue(ctx context.Context, now time.Time) error {
 	return errors.Join(errs...)
 }
 
-func (s *Scheduler) reconcile(ctx context.Context, attempt attemptRow, exists bool, now time.Time, ownsLease func() error) error {
+func (s *Scheduler) reconcile(ctx context.Context, attempt attemptRow, listed bool, now time.Time, ownsLease func() error) error {
+	job, observeErr := s.ports.AdoptJob(ctx, attempt.request, ownsLease)
+	exists := !errors.Is(observeErr, ErrJobMissing)
+	if listed && !exists {
+		// Reconcile on the next tick when both reads agree that the Job is gone.
+		return nil
+	}
 	canSubmit := !exists && attempt.jobCreated == nil && now.Before(attempt.created.Add(uncreatedLimit))
 	if !canSubmit && !s.cancelBundleStage(attempt.request.Name) {
 		return nil
@@ -248,9 +254,8 @@ func (s *Scheduler) reconcile(ctx context.Context, attempt attemptRow, exists bo
 		return s.settle(ctx, attempt, nil, "disabled", now, ownsLease)
 	}
 	if exists {
-		job, err := s.ports.AdoptJob(ctx, attempt.request, ownsLease)
-		if err != nil {
-			return s.submissionError(ctx, attempt, err, now, ownsLease)
+		if observeErr != nil {
+			return s.submissionError(ctx, attempt, observeErr, now, ownsLease)
 		}
 		if err := s.markJobCreated(ctx, attempt, now); err != nil || !job.Finished {
 			return err

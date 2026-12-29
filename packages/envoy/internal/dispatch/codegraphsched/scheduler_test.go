@@ -48,6 +48,8 @@ type fakePorts struct {
 	probePrepareErr   error
 	probeCreateErr    error
 	adoptErr          error
+	adoptHook         func(JobRequest) error
+	omitListedJob     string
 	afterList         func()
 	beforeCreate      func(JobRequest)
 }
@@ -93,6 +95,9 @@ func (f *fakePorts) ReadState(_ context.Context, chain Chain) ([2]BucketState, e
 func (f *fakePorts) ListJobs(context.Context) (map[string]struct{}, error) {
 	jobs := make(map[string]struct{}, len(f.jobs))
 	for name := range f.jobs {
+		if name == f.omitListedJob {
+			continue
+		}
 		jobs[name] = struct{}{}
 	}
 	if f.afterList != nil {
@@ -104,7 +109,14 @@ func (f *fakePorts) ListJobs(context.Context) (map[string]struct{}, error) {
 }
 
 func (f *fakePorts) AdoptJob(_ context.Context, request JobRequest, _ func() error) (Job, error) {
-	return f.jobs[request.Name], f.adoptErr
+	job, exists := f.jobs[request.Name]
+	if !exists {
+		return Job{}, ErrJobMissing
+	}
+	if f.adoptHook != nil {
+		return job, f.adoptHook(request)
+	}
+	return job, f.adoptErr
 }
 
 func (f *fakePorts) PrepareProbe(ctx context.Context, request JobRequest) (JobRequest, error) {
@@ -209,6 +221,58 @@ func TestAdoptionUsesStatusFromTheVerifiedJob(t *testing.T) {
 	requireOK(t, f.db.QueryRow(f.ctx, `select job_created_at, finished_at from codegraph_attempts where job_name = $1`, job.Name).Scan(&created, &finished))
 	if created == nil || finished != nil {
 		t.Fatalf("reconciled from deleted Job's terminal status: created=%v finished=%v", created, finished)
+	}
+}
+
+func TestJobOmittedByListStillNeedsVerificationBeforeReceipt(t *testing.T) {
+	f := setup(t)
+	f.add(true, engineA)
+	requireOK(t, f.scheduler().Tick(f.ctx))
+	job := f.latest()
+	f.ports.finish(t, job, &Result{Outcome: "source"})
+	f.restart()
+	f.ports.omitListedJob = job.Name
+	f.ports.adoptErr = fmt.Errorf("%w: Job exists with another owner", ErrJobRefused)
+	if err := f.scheduler().Tick(f.ctx); !errors.Is(err, f.ports.adoptErr) {
+		t.Fatalf("the result was trusted for a Job omitted by the list filter: %v", err)
+	}
+	var outcome string
+	requireOK(t, f.db.QueryRow(f.ctx, `select outcome from codegraph_attempts where job_name = $1`, job.Name).Scan(&outcome))
+	if outcome != "refused" {
+		t.Fatalf("attempt was closed from an unverified receipt: outcome=%q", outcome)
+	}
+}
+
+func TestLostMismatchDeleteResponseCannotRecreateAnAttempt(t *testing.T) {
+	f := setup(t)
+	f.add(true, engineA)
+	f.ports.stop = "after-create"
+	if err := f.scheduler().Tick(f.ctx); !errors.Is(err, errStop) {
+		t.Fatalf("did not reproduce a lost create response: %v", err)
+	}
+	job := f.latest()
+	f.restart()
+	errLost := errors.New("mismatched Job deleted but the response was lost")
+	f.ports.adoptHook = func(request JobRequest) error {
+		delete(f.ports.jobs, request.Name)
+		f.ports.adoptHook = nil
+		return errLost
+	}
+	if err := f.scheduler().Tick(f.ctx); !errors.Is(err, errLost) {
+		t.Fatalf("did not reproduce a lost mismatch DELETE response: %v", err)
+	}
+	f.restart()
+	_ = f.scheduler().Tick(f.ctx)
+	var creates int
+	for _, created := range f.ports.builds() {
+		if created.Name == job.Name {
+			creates++
+		}
+	}
+	var outcome string
+	requireOK(t, f.db.QueryRow(f.ctx, `select outcome from codegraph_attempts where job_name = $1`, job.Name).Scan(&outcome))
+	if creates != 1 || outcome != "refused" {
+		t.Fatalf("mismatched attempt after restart: creates=%d outcome=%q, want one create and refusal", creates, outcome)
 	}
 }
 

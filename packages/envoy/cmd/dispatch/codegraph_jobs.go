@@ -115,6 +115,9 @@ func (t codegraphLeaseTransport) RoundTrip(request *http.Request) (*http.Respons
 			}
 			return nil, err
 		}
+		// Default HTTP/2 can otherwise replay the body below this guard after GOAWAY.
+		request = request.Clone(request.Context())
+		request.GetBody = nil
 	}
 	return t.base.RoundTrip(request)
 }
@@ -364,25 +367,32 @@ func (b *codegraphBackend) CreateJob(ctx context.Context, request codegraphsched
 	if !apierrors.IsAlreadyExists(err) {
 		return err
 	}
-	_, err = b.adoptJob(create, job, ownsLease)
+	existing, err := b.jobs.Get(create, job.Name, metav1.GetOptions{})
+	if err != nil {
+		return err
+	}
+	_, err = b.adoptJob(create, job, existing, ownsLease)
 	return err
 }
 
 func (b *codegraphBackend) AdoptJob(ctx context.Context, request codegraphsched.JobRequest, ownsLease func() error) (codegraphsched.Job, error) {
+	read, cancel := context.WithTimeout(ctx, codegraphIOTimeout)
+	defer cancel()
+	existing, err := b.jobs.Get(read, request.Name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return codegraphsched.Job{}, codegraphsched.ErrJobMissing
+	}
+	if err != nil {
+		return codegraphsched.Job{}, err
+	}
 	job, err := b.render(request, false)
 	if err != nil {
 		return codegraphsched.Job{}, err
 	}
-	read, cancel := context.WithTimeout(ctx, codegraphIOTimeout)
-	defer cancel()
-	return b.adoptJob(read, job, ownsLease)
+	return b.adoptJob(read, job, existing, ownsLease)
 }
 
-func (b *codegraphBackend) adoptJob(ctx context.Context, job *batchv1.Job, ownsLease func() error) (codegraphsched.Job, error) {
-	existing, err := b.jobs.Get(ctx, job.Name, metav1.GetOptions{})
-	if err != nil {
-		return codegraphsched.Job{}, err
-	}
+func (b *codegraphBackend) adoptJob(ctx context.Context, job, existing *batchv1.Job, ownsLease func() error) (codegraphsched.Job, error) {
 	if existing.Name != job.Name || existing.Namespace != job.Namespace ||
 		existing.Labels[jobspec.ChainLabel] != job.Labels[jobspec.ChainLabel] ||
 		existing.Labels[jobspec.AttemptLabel] != job.Labels[jobspec.AttemptLabel] ||

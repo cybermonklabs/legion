@@ -1,9 +1,12 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -17,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/codegraphbases/builder"
 	"github.com/sjawhar/envoy/internal/codegraphbases/jobspec"
 	"github.com/sjawhar/envoy/internal/dispatch/codegraphsched"
+	"golang.org/x/net/http2"
 	"google.golang.org/api/option"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -281,15 +285,112 @@ func TestCodegraphCreateDoesNotRetryAfterLeaseLoss(t *testing.T) {
 	}
 }
 
+func TestCodegraphCreateDoesNotReplayInsideHTTP2Transport(t *testing.T) {
+	type connectionKey struct{}
+	backend, request := codegraphManagerFixture(t)
+	var posts atomic.Int32
+	var leaseLost atomic.Bool
+	manager := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.ProtoMajor != 2 || r.Method != http.MethodPost || r.URL.Path != "/apis/batch/v1/namespaces/fixture-builds/jobs" {
+			t.Errorf("unexpected manager request %s %s %s", r.Proto, r.Method, r.URL)
+			http.NotFound(w, r)
+			return
+		}
+		var job batchv1.Job
+		if err := json.NewDecoder(r.Body).Decode(&job); err != nil {
+			t.Error(err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if posts.Add(1) == 1 {
+			leaseLost.Store(true)
+			conn := r.Context().Value(connectionKey{}).(net.Conn)
+			if err := http2.NewFramer(conn, nil).WriteGoAway(0, http2.ErrCodeNo, nil); err != nil {
+				t.Error(err)
+			}
+			panic(http.ErrAbortHandler)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(job)
+	}))
+	manager.EnableHTTP2 = true
+	manager.Config.ConnContext = func(ctx context.Context, conn net.Conn) context.Context {
+		return context.WithValue(ctx, connectionKey{}, conn)
+	}
+	manager.StartTLS()
+	defer manager.Close()
+	config := &rest.Config{
+		Host:          manager.URL,
+		ContentConfig: rest.ContentConfig{ContentType: "application/json"},
+		TLSClientConfig: rest.TLSClientConfig{
+			CAData: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: manager.Certificate().Raw}),
+		},
+	}
+	httpClient, err := codegraphManagerHTTPClient(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, err := batchclient.NewForConfigAndClient(config, httpClient)
+	if err != nil {
+		t.Fatal(err)
+	}
+	backend.jobs = client.Jobs(backend.config.namespace)
+	err = backend.CreateJob(t.Context(), request, func() error {
+		if leaseLost.Load() {
+			return errors.New("test lease lost after HTTP/2 GOAWAY")
+		}
+		return nil
+	})
+	if err == nil || posts.Load() != 1 {
+		t.Fatalf("create returned %v and sent %d HTTP/2 POSTs, want failure and one POST", err, posts.Load())
+	}
+}
+
+func TestCodegraphAdoptsInFlightJobAfterBuilderPinChanges(t *testing.T) {
+	backend, request := codegraphManagerFixture(t)
+	existing, err := backend.render(request, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	existing.UID, existing.ResourceVersion = "before-rollout", "123"
+	var deletes atomic.Int32
+	manager := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.Method + " " + r.URL.Path {
+		case "GET /apis/batch/v1/namespaces/fixture-builds/jobs/" + request.Name:
+			_ = json.NewEncoder(w).Encode(existing)
+		case "DELETE /apis/batch/v1/namespaces/fixture-builds/jobs/" + request.Name:
+			deletes.Add(1)
+			_, _ = w.Write([]byte(`{"kind":"Status","apiVersion":"v1","status":"Success","code":200}`))
+		default:
+			t.Errorf("unexpected manager request %s %s", r.Method, r.URL)
+			http.NotFound(w, r)
+		}
+	}))
+	defer manager.Close()
+	client, err := batchclient.NewForConfig(&rest.Config{Host: manager.URL, ContentConfig: rest.ContentConfig{ContentType: "application/json"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	backend.jobs = client.Jobs(backend.config.namespace)
+	backend.config.image = "example.invalid/builder:after-rollout"
+	if _, err := backend.AdoptJob(t.Context(), request, func() error { return nil }); err != nil || deletes.Load() != 0 {
+		t.Fatalf("new builder pin invalidated an existing matching Job: %v, deletes=%d", err, deletes.Load())
+	}
+}
+
 func TestCodegraphAdoptionUsesOnlyAdmissionFromTheOwnedWorkload(t *testing.T) {
 	for _, tc := range []struct {
 		name          string
 		prebuilt      bool
 		admitted      bool
+		pending       bool
 		refused       bool
 		workloadOwner string
 	}{
 		{name: "admitted", admitted: true, workloadOwner: "fixture-job-uid"},
+		{name: "quota reserved before admission", admitted: true, pending: true, workloadOwner: "fixture-job-uid"},
 		{name: "unrelated workload", admitted: true, refused: true, workloadOwner: "someone-elses-job"},
 		{name: "unrequested prebuilt workload", prebuilt: true, refused: true},
 	} {
@@ -303,14 +404,20 @@ func TestCodegraphAdoptionUsesOnlyAdmissionFromTheOwnedWorkload(t *testing.T) {
 			if tc.prebuilt {
 				job.Labels["kueue.x-k8s.io/prebuilt-workload-name"] = "missing-workload"
 			}
+			admission := "True"
+			if tc.pending {
+				admission = "False"
+			}
 			if tc.admitted {
-				job.Spec.Suspend = new(false)
+				job.Spec.Suspend = new(tc.pending)
 				job.Spec.ManagedBy = new("kueue.x-k8s.io/multikueue")
 				job.Spec.Template.Annotations = map[string]string{"kueue.x-k8s.io/workload": "fixture-admitted-workload"}
 				job.Spec.Template.Labels["kueue.x-k8s.io/podset"] = "main"
 				job.Spec.Template.Labels["kueue.x-k8s.io/local-queue-name"] = "fixture-queue"
 				job.Spec.Template.Labels["kueue.x-k8s.io/cluster-queue-name"] = "fixture-cluster-queue"
-				job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}
+				if !tc.pending {
+					job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}
+				}
 			}
 			var deletes atomic.Int32
 			manager := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -319,7 +426,7 @@ func TestCodegraphAdoptionUsesOnlyAdmissionFromTheOwnedWorkload(t *testing.T) {
 				case "GET /apis/batch/v1/namespaces/fixture-builds/jobs/" + request.Name:
 					_ = json.NewEncoder(w).Encode(job)
 				case "GET /apis/kueue.x-k8s.io/v1beta2/namespaces/fixture-builds/workloads/fixture-admitted-workload":
-					_, _ = fmt.Fprintf(w, `{"apiVersion":"kueue.x-k8s.io/v1beta2","kind":"Workload","metadata":{"name":"fixture-admitted-workload","namespace":"fixture-builds","ownerReferences":[{"apiVersion":"batch/v1","kind":"Job","name":%q,"uid":%q,"controller":true}]},"spec":{"queueName":"fixture-queue","podSets":[{"name":"main","count":1}]},"status":{"admission":{"clusterQueue":"fixture-cluster-queue","podSetAssignments":[{"name":"main","count":1}]},"conditions":[{"type":"Admitted","status":"True"}]}}`, request.Name, tc.workloadOwner)
+					_, _ = fmt.Fprintf(w, `{"apiVersion":"kueue.x-k8s.io/v1beta2","kind":"Workload","metadata":{"name":"fixture-admitted-workload","namespace":"fixture-builds","ownerReferences":[{"apiVersion":"batch/v1","kind":"Job","name":%q,"uid":%q,"controller":true}]},"spec":{"queueName":"fixture-queue","podSets":[{"name":"main","count":1}]},"status":{"admission":{"clusterQueue":"fixture-cluster-queue","podSetAssignments":[{"name":"main","count":1}]},"conditions":[{"type":"Admitted","status":%q}]}}`, request.Name, tc.workloadOwner, admission)
 				case "DELETE /apis/batch/v1/namespaces/fixture-builds/jobs/" + request.Name:
 					deletes.Add(1)
 					var options metav1.DeleteOptions
@@ -347,6 +454,12 @@ func TestCodegraphAdoptionUsesOnlyAdmissionFromTheOwnedWorkload(t *testing.T) {
 			backend.jobs = client.Jobs(backend.config.namespace)
 			backend.workloads = workloads.Resource(codegraphWorkloadResource).Namespace(backend.config.namespace)
 			got, err := backend.AdoptJob(t.Context(), request, func() error { return nil })
+			if tc.pending {
+				if err == nil || errors.Is(err, codegraphsched.ErrJobRefused) || deletes.Load() != 0 {
+					t.Fatalf("adoption during quota reservation returned %v and sent %d deletes, want a retryable result without deletion", err, deletes.Load())
+				}
+				return
+			}
 			if tc.refused {
 				if !errors.Is(err, codegraphsched.ErrJobRefused) || deletes.Load() != 1 {
 					t.Fatalf("adoption returned %v and sent %d deletes, want refusal and one delete", err, deletes.Load())

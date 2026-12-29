@@ -26,6 +26,7 @@ var (
 	ErrNotFound   = errors.New("CodeGraph scheduler record not found")
 	ErrConflict   = errors.New("CodeGraph scheduler operation conflicts with the current state")
 	ErrJobRefused = errors.New("CodeGraph scheduler job permanently refused")
+	ErrJobMissing = errors.New("CodeGraph scheduler Job absent from the manager")
 )
 
 type queries interface {
