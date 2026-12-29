@@ -69,7 +69,7 @@ for await (const chunk of entries) {
     const text = JSON.stringify({ verdict: "act", action: "answer", selected: [first ? "Keep" : "Remove"],
       evidence: [{ link: ${JSON.stringify(ref)}, quote: "The cache needs 3 GiB." }],
       act_text: first ? "Keep the cache." : "Remove the cache.",
-      ...(first ? {} : { new_fact: ${JSON.stringify(late)} }) });
+      ...(first ? {} : { new_fact: ${JSON.stringify(late)}, new_fact_span: ${JSON.stringify(late)} }) });
     console.log(JSON.stringify({type: "message_end", message: { role: "assistant", content: [{type: "text", text}] }}));
     console.log(JSON.stringify({type: "prompt_result", id: frame.id, status: "completed"}));
   }
