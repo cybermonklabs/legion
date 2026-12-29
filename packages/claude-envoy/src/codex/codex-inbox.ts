@@ -1,5 +1,13 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto"
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs"
 import { lstat, mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises"
 import { basename, join } from "node:path"
 import { hasErrnoCode, messageFor } from "@legion/envoy-client/errors"
@@ -30,8 +38,10 @@ export type CodexInboxTaker = "hook" | "server"
 
 const TAKEN_DIRECTORY: Record<CodexInboxTaker, string> = { hook: "taken", server: "queued" }
 
+const INBOXES = "codex-inbox"
+
 export function codexInboxDirectory(stateDirectory: string, sessionId: string): string {
-  return join(stateDirectory, "codex-inbox", encodeURIComponent(sessionId))
+  return join(stateDirectory, INBOXES, encodeURIComponent(sessionId))
 }
 
 let lastOrder = 0
@@ -207,6 +217,10 @@ export async function itemsWithHooks(
 export function retryHookTake(directory: string, name: string): void {
   rmSync(join(directory, "takes", name), { recursive: true, force: true })
   renameSync(join(directory, TAKEN_DIRECTORY.hook, name), join(directory, "waiting", name))
+}
+
+export function returnServerTake(directory: string, name: string): void {
+  renameSync(join(directory, TAKEN_DIRECTORY.server, name), join(directory, "waiting", name))
 }
 
 export async function discardWaiting(
@@ -574,22 +588,42 @@ export function uuidV7Time(id: string): number | undefined {
   return Number.parseInt(hex, 16)
 }
 
+function indexedContext(
+  directory: string,
+  digest: string,
+  text: string,
+): readonly CodexInboxItem[] | undefined {
+  const items = record(readRecord(join(directory, "contexts", `${digest}.json`)))?.["items"]
+  if (!Array.isArray(items)) return undefined
+  const read: CodexInboxItem[] = []
+  for (const item of items) {
+    const fields = record(item)
+    if (typeof fields?.["content"] !== "string") return undefined
+    read.push(fields as unknown as CodexInboxItem)
+  }
+  return inboxContext(read) === text ? read : undefined
+}
+
+/** A context that a fork copied is indexed only in the inbox of the thread whose hook printed it. */
+export function contextOfAnyThread(
+  stateDirectory: string,
+  text: string,
+): readonly CodexInboxItem[] | undefined {
+  const inboxes = join(stateDirectory, INBOXES)
+  if (!existsSync(inboxes)) return undefined
+  const digest = digestOf(text)
+  return readdirSync(inboxes)
+    .values()
+    .map((name) => indexedContext(join(inboxes, name), digest, text))
+    .find((items) => items !== undefined)
+}
+
 export function inboxDeliveries(directory: string): CodexDeliveries {
   return {
-    context(text) {
-      if (!text.startsWith(INBOX_CONTEXT_HEADER)) return undefined
-      const items = record(readRecord(join(directory, "contexts", `${digestOf(text)}.json`)))?.[
-        "items"
-      ]
-      if (!Array.isArray(items)) return undefined
-      const read: CodexInboxItem[] = []
-      for (const item of items) {
-        const fields = record(item)
-        if (typeof fields?.["content"] !== "string") return undefined
-        read.push(fields as unknown as CodexInboxItem)
-      }
-      return inboxContext(read) === text ? read : undefined
-    },
+    context: (text) =>
+      text.startsWith(INBOX_CONTEXT_HEADER)
+        ? indexedContext(directory, digestOf(text), text)
+        : undefined,
     queued(text, clientId) {
       const made = clientId === undefined ? undefined : uuidV7Time(clientId)
       if (made === undefined) return undefined

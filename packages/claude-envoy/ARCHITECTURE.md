@@ -64,6 +64,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   Codex writes an input's client ID in a row of its own, after the input, and gives words typed at its terminal an ID that is no UUIDv7.
   It takes its queue in order, so an input without a client ID belongs to the oldest open run of its words.
   A person can paste or quote a card, so words typed at the terminal are no card, and after a person's words in a hook context only a card's own mark counts.
+  The record that a hook kept of its context settles which parts of it are cards, also in a fork's copy: the fork reads the record in the inbox of the thread that the hook ran in.
   A queued post is no card either: a run names its message, and only the plugin's own card of that message prints the message's ID.
   The takeover reads an earlier release's runs before it reads the cards.
   A Codex delivery holds its place from the call that hands it over, so the next message does not wait for its row, and the cards of one turn share a hook.
@@ -71,6 +72,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   A Retry waits for its first attempt in the same way, also in the server that gave it:
   the first attempt's line answers for both, and the Retry goes to Codex only once Codex has the first no more and wrote no line of it.
   A message that finds the turn over, by its own look at the transcript or while it is prepared, first hands Codex what waited in that turn, so no message goes before an earlier one.
+  After a move to another session, a sweep that finds the role not known puts a message that it took back in its inbox, and a later sweep decides again.
   A hook takes at most `HOOK_CONTEXT_MAX_BYTES` of cards, since Codex cuts the middle out of a longer context, and no row then shows a message that was cut.
   Before a hook takes a card, it notes its own process, the Codex process that runs it, the turn and the `tool_use_id`.
   Its last act, after its whole output, is a note that it finished.

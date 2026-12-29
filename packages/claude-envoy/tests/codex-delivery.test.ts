@@ -42,6 +42,7 @@ import {
   takenBy,
 } from "../src/codex/codex-inbox"
 import { codexCardNotifier } from "../src/codex/codex-server"
+import { StartupDeferral } from "../src/startup-deferral"
 import { settled } from "./channel-session-harness"
 import { takenIsShown, takenIsShownIn } from "./taken-is-shown"
 
@@ -1299,6 +1300,47 @@ describe("createCodexDelivery", () => {
     expect(waitingLines(older)).toBe(1)
     await delivery.stop()
     await expect(written).rejects.toThrow("delivery stopped before the message was taken")
+  })
+
+  test("a line taken for the new session as the role's move begins goes back to its inbox, and is passed on once the role is held", async () => {
+    const base = join(root, String(count++))
+    let session = "old"
+    let role: "held" | "not known" = "held"
+    let hasBegun = false
+    const decided = takenIsShownIn(() => ({ isPod: false, role }))
+    const passed: string[] = []
+    const delivery = createCodexDelivery({
+      answer: async (...asked) => {
+        const answer = await decided(...asked)
+        if (!hasBegun) role = "not known"
+        hasBegun = true
+        return answer
+      },
+      inboxDirectory: (id) => codexInboxDirectory(base, id),
+      passOn: ({ content, cardIdentity }) => {
+        if (cardIdentity === undefined || cardIdentity.sessionId === session) return undefined
+        if (role !== "held") throw new StartupDeferral("the role is not known")
+        passed.push(content)
+        return Promise.resolve()
+      },
+      pollMs: 3_600_000,
+      queue: async () => undefined,
+      sessionId: () => session,
+      warn: () => undefined,
+    })
+    delivery.turnStarted()
+    const written = delivery.deliver(cardOf("old", "waiting"))
+    written.catch(() => undefined)
+    const older = codexInboxDirectory(base, "old")
+    await untilWaiting(older)
+    session = "new"
+    await delivery.rebind()
+    expect({ passed, waiting: waitingLines(older) }).toEqual({ passed: [], waiting: 1 })
+    role = "held"
+    await delivery.rebind()
+    await written
+    expect({ passed, waiting: waitingLines(older) }).toEqual({ passed: ["waiting"], waiting: 0 })
+    await delivery.stop()
   })
 
   test("a sweep that fails is tried again, and the write still settles", async () => {

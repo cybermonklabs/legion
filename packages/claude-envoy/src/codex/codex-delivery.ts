@@ -19,6 +19,7 @@ import {
   putInbox,
   readWaiting,
   retryHookTake,
+  returnServerTake,
   takeInbox,
   takenBy,
   withdrawWaiting,
@@ -168,6 +169,15 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
         const handoff = { inbox: directory, entry: name }
         const waiter = waiting.get(name)
         const item = waiter?.managed === false ? waiter.item : file
+        let passedOn: Promise<void> | undefined
+        try {
+          passedOn = options.passOn?.(item)
+        } catch (error) {
+          if (!(error instanceof StartupDeferral)) throw error
+          // The role can turn unknown between the check that forwarded this line and the take.
+          returnServerTake(directory, name)
+          continue
+        }
         if (waiter?.managed !== true) waiting.delete(name)
         const failed = (error: unknown): void => {
           const failure = error instanceof Error ? error : new Error(messageFor(error))
@@ -175,12 +185,11 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
             options.warn(`a waiting message could not be queued: ${failure.message}`)
           } else waiter.reject(failure)
         }
+        if (passedOn !== undefined) {
+          void passedOn.then(() => waiter?.resolve(), failed)
+          continue
+        }
         try {
-          const passedOn = options.passOn?.(item)
-          if (passedOn !== undefined) {
-            void passedOn.then(() => waiter?.resolve(), failed)
-            continue
-          }
           await options.queue(item, undefined, handoff)
           if (waiter?.managed !== true) waiter?.resolve()
         } catch (error) {

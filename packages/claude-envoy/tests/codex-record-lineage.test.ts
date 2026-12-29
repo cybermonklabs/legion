@@ -1,10 +1,14 @@
 import { expect, test } from "bun:test"
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { basename, join } from "node:path"
+import { addCardMarks } from "@legion/envoy-client/host/card-correlation"
+import { identityFromCard } from "@legion/envoy-client/host/legacy-takeover"
 import { span } from "@legion/test-fixtures/wait"
+import { codexInboxDirectory, inboxContext, putInbox, takeInbox } from "../src/codex/codex-inbox"
 import {
   codexConversations,
   compacted,
+  hookContextRow,
   inputRows,
   NO_ANSWER,
   type RelayedFrame,
@@ -86,23 +90,40 @@ test("a fork is not shown what it inherited, and is shown what its source got la
   const messages = {
     early: run.mail("evt-early", "shown before the source went back"),
     recent: run.mail("evt-recent", "shown after the source went back"),
+    marked: run.mail("evt-marked", "shown to the source with its marks"),
+    hooked: run.mail("evt-hooked", "shown to the source by a hook, after a person's words"),
     later: run.topicPost("evt-later", "shown to the source after the fork"),
     takenBack: run.mail("evt-taken-back", "rewound in the source before the fork"),
+    quoted: run.mail("evt-quoted", "only quoted by that person"),
   }
+  const sourceCard = (frame: RelayedFrame): string => run.card(frame).replaceAll(FORK, THREAD)
   const source = run.rollout({ thread: THREAD, made: 1 })
   source.append(...inputRows(run.card(messages.early)))
   const kept = source.here()
   source.append(...inputRows(run.card(messages.takenBack)))
   const back = run.rollout({ thread: THREAD, made: 2, suffix: BACK_ONCE, base: kept })
   back.append(...inputRows(run.card(messages.recent)))
+  const marked = sourceCard(messages.marked)
+  const named = identityFromCard({ sessionId: THREAD, journalId: THREAD }, marked)
+  if (named === undefined) throw new Error("the source's card names no message")
+  back.append(...inputRows(addCardMarks(marked, named, "the source's secret")))
+  const inbox = codexInboxDirectory(run.state, THREAD)
+  const words = `Is this one yours?\n\n${sourceCard(messages.quoted)}`
+  await putInbox(inbox, { content: words, dispatchMessageId: SEND })
+  await putInbox(inbox, { content: sourceCard(messages.hooked), eventId: "evt-hooked" })
+  const taken = await takeInbox(inbox, "hook")
+  back.append(hookContextRow(inboxContext(taken.map(({ item }) => item))))
   const fork = run.rollout({ made: 3, base: back.here(), forkedFrom: THREAD })
   back.append(...inputRows(run.card(messages.later)))
   await run.start(fork)
   expect(await run.fates(messages)).toEqual({
     early: "done",
     recent: "done",
+    marked: "done",
+    hooked: "done",
     later: "queued",
     takenBack: "queued",
+    quoted: "queued",
   })
 })
 

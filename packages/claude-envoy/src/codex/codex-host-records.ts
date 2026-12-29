@@ -43,6 +43,7 @@ import {
   type CodexDeliveries,
   type CodexInboxItem,
   codexInboxDirectory,
+  contextOfAnyThread,
   DISPATCH_ITEM_PREFIX,
   type DispatchItemLabel,
   INBOX_CONTEXT_HEADER,
@@ -293,6 +294,7 @@ export function createCodexHostRecords(options: CodexHostRecordsOptions): CodexH
   let threads: readonly string[] = [thread]
   const rollouts = createCodexRecordRows({ ...options, thread, threads: () => threads })
   const contexts = new Map<string, readonly CodexInboxItem[]>()
+  const copiedContexts = new Map<string, readonly CodexInboxItem[] | undefined>()
   const spills = resolve(options.stateDirectory, "codex-long-messages")
 
   const indexed = <Found>(read: (kept: CodexDeliveries) => Found | undefined): Found | undefined =>
@@ -305,6 +307,14 @@ export function createCodexHostRecords(options: CodexHostRecordsOptions): CodexH
     const items = contexts.get(text) ?? indexed((kept) => kept.context(text))
     if (items !== undefined) contexts.set(text, items)
     return items
+  }
+
+  /** Only for the cards in a context: the identities in another thread's index name that thread. */
+  function copiedItems(text: string): readonly CodexInboxItem[] | undefined {
+    if (!copiedContexts.has(text)) {
+      copiedContexts.set(text, contextOfAnyThread(options.stateDirectory, text))
+    }
+    return copiedContexts.get(text)
   }
 
   function wholeInput(text: string): string {
@@ -359,15 +369,16 @@ export function createCodexHostRecords(options: CodexHostRecordsOptions): CodexH
       const typed = row.clientId !== undefined && uuidV7Time(row.clientId) === undefined
       return typed || !row.text.startsWith("envoy:\n") ? [] : [wholeInput(row.text)]
     }
+    const cardsOf = (items: readonly CodexInboxItem[]): readonly string[] =>
+      items.flatMap((item) => (item.dispatchMessageId === undefined ? [item.content] : []))
     const items = hookItems(row.text)
-    if (items !== undefined) {
-      return items.flatMap((item) => (item.dispatchMessageId === undefined ? [item.content] : []))
-    }
+    if (items !== undefined) return cardsOf(items)
     const blocks = contextBlocks(row.text)
     const person = blocks.findIndex((block) => block.startsWith(DISPATCH_ITEM_PREFIX))
-    return blocks.filter(
-      (block, index) => person === -1 || index < person || readCardMarks(block) !== undefined,
-    )
+    if (person === -1) return blocks
+    const copied = copiedItems(row.text)
+    if (copied !== undefined) return cardsOf(copied)
+    return blocks.filter((block, index) => index < person || readCardMarks(block) !== undefined)
   }
 
   function shownCards(
