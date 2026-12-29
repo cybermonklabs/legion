@@ -177,6 +177,89 @@ func Static(x Item) { x.idle() }
 	}
 }
 
+// A program that asks where a call stands sees what no key holds. So the lines are a part of their own.
+func TestTheLinesOfADeclarationStandBesideItsKey(t *testing.T) {
+	const before, asks, after = "package p\n\nfunc Before() int { return 1 }\n\n", "func Asks() int {\n\tx := 1\n\treturn x\n}\n\nvar Held = func() int {\n\treturn 2\n}\n", "\nfunc After() {}\n"
+	s, _ := check(t, nil, "p", map[string]string{"p.go": before + asks + after})
+	for name, c := range map[string]struct {
+		source string
+		moves  bool
+	}{
+		"nothing":                        {before + asks + after, false},
+		"a comment after it":             {before + asks + "\n// new\n" + after, false},
+		"a comment at the end of a line": {before + strings.ReplaceAll(asks, "\treturn x", "\treturn x // new"), false},
+		"a line before it":               {"\n" + before + asks + after, true},
+		"a comment within it":            {before + strings.ReplaceAll(strings.ReplaceAll(asks, "\treturn x", "\t// new\n\treturn x"), "\treturn 2", "\t// new\n\treturn 2") + after, true},
+		"a line directive before it":     {strings.Replace(before, "\n\nfunc", "\n\n//line other.go:7\nfunc", 1) + asks + after, true},
+	} {
+		now, _ := check(t, nil, "p", map[string]string{"p.go": c.source})
+		for _, id := range []string{"p.Asks", "p.Held"} {
+			was, is := decl(t, s, id), decl(t, now, id)
+			if moved := was.Place.Key() != is.Place.Key(); moved != c.moves {
+				t.Errorf("%s: the lines of %s moved: %t, want %t", name, id, moved, c.moves)
+			}
+			if !strings.Contains(name, "directive") && was.Local != is.Local {
+				t.Errorf("%s: %s is another declaration", name, id)
+			}
+		}
+	}
+	if at := decl(t, s, "p.Held").Place; at.File != "p.go" || at.From != 10 || at.To != 12 {
+		t.Errorf("p.Held stands at %+v", at)
+	}
+}
+
+// A function with no name of its own is numbered, and its number is a part of what a program is told of a place.
+func TestAPlaceHoldsTheNumberOfAFunctionWithoutAName(t *testing.T) {
+	const last = "package p\n\nfunc init() { F() }\n\nvar V = func() int { return 1 }\n\nvar W = 2\n\nfunc F() {}\n"
+	before, _ := check(t, nil, "p", map[string]string{"a.go": "package p\n", "b.go": last})
+	for id, c := range map[string]struct {
+		first string
+		moved []string
+	}{
+		"an init function":        {"package p\n\nfunc init() {}\n", []string{"p.init#b.go#0"}},
+		"a variable's literal":    {"package p\n\nvar U = func() {}\n", []string{"p.V", "p.W"}},
+		"a function of some name": {"package p\n\nfunc G() { _ = func() {} }\n", nil},
+	} {
+		after, _ := check(t, nil, "p", map[string]string{"a.go": c.first, "b.go": last})
+		var moved []string
+		for _, one := range []string{"p.F", "p.V", "p.W", "p.init#b.go#0"} {
+			if decl(t, before, one).Place.Key() != decl(t, after, one).Place.Key() {
+				moved = append(moved, one)
+			}
+		}
+		if !slices.Equal(moved, c.moved) {
+			t.Errorf("%s in the file before moves %v, want %v", id, moved, c.moved)
+		}
+	}
+}
+
+func TestADeclarationSaysThatItReadsTheEntryOfAFrame(t *testing.T) {
+	_, runtime := check(t, nil, "runtime", map[string]string{"x.go": "package runtime\n\ntype Frame struct {\n\tPC, Entry uintptr\n}\n\ntype Func struct{}\n\nfunc (*Func) Entry() uintptr { return 0 }\n"})
+	s, _ := check(t, pkgs{"runtime": runtime}, "p", map[string]string{"p.go": `package p
+
+import "runtime"
+
+type Own struct{ Entry int }
+
+type Holds struct{ runtime.Frame }
+
+func Reads(f runtime.Frame) uintptr { return f.PC - f.Entry }
+
+func Embeds(h Holds) uintptr { return h.Entry }
+
+func PC(f runtime.Frame) uintptr { return f.PC }
+
+func Mine(o Own) int { return o.Entry }
+
+func Calls(f *runtime.Func) uintptr { return f.Entry() }
+`})
+	for id, want := range map[string]bool{"p.Reads": true, "p.Embeds": true, "p.PC": false, "p.Mine": false, "p.Calls": false} {
+		if got := decl(t, s, id).Entry; got != want {
+			t.Errorf("%s reads the entry of a frame: %t, want %t", id, got, want)
+		}
+	}
+}
+
 func TestAnInitializerRunsUnlessItIsOnTheListOfInertForms(t *testing.T) {
 	_, q := check(t, nil, "q", map[string]string{"q.go": "package q\n\nfunc F() int { return 1 }\n\nvar V = 1\n"})
 	for expr, runs := range map[string]bool{
@@ -275,5 +358,145 @@ func Compare() bool { return ptr == nil }
 	}
 	if !decl(t, s, "p.(box).set").Mutates || decl(t, s, "p.(box).get").Mutates {
 		t.Error("set writes through its receiver and get does not, and the summary says otherwise")
+	}
+}
+
+var testingSource = map[string]string{"testing.go": `package testing
+
+type T struct{}
+
+func (*T) Run(name string, f func(*T)) bool { return true }
+
+func (*T) Log(args ...any) {}
+
+func (*T) Cleanup(f func()) {}
+`}
+
+func items(list []Item) string {
+	var out []string
+	for _, it := range list {
+		text := it.Name
+		if it.Call != "" {
+			text = "call " + it.Call
+		}
+		if it.Escaping {
+			text += "!"
+		}
+		if len(it.Items) > 0 {
+			text += "(" + items(it.Items) + ")"
+		}
+		out = append(out, text)
+	}
+	return strings.Join(out, " ")
+}
+
+func TestAScopeHoldsTheSubtestsOfItsConstantNames(t *testing.T) {
+	_, testingPkg := check(t, nil, "testing", testingSource)
+	_, q := check(t, pkgs{"testing": testingPkg}, "q", map[string]string{"q.go": `package q
+
+import "testing"
+
+func Elsewhere(t *testing.T) {
+	t.Run("elsewhere", func(t *testing.T) {})
+}
+`})
+	s, _ := check(t, pkgs{"testing": testingPkg, "q": q}, "p", map[string]string{"p.go": `package p
+
+import (
+	"testing"
+
+	"q"
+)
+
+const First = "first"
+
+const Second = "second"
+
+func Value() int { return 1 }
+
+func Other() int { return 2 }
+
+func runner(t *testing.T) {}
+
+type holder struct{ t *testing.T }
+
+func TestSiblings(t *testing.T) {
+	t.Run(First, func(t *testing.T) { _ = Value() })
+	t.Run("sec"+"ond", func(t *testing.T) { _ = Other() })
+}
+
+func TestNested(t *testing.T) {
+	t.Run("one", func(t *testing.T) {
+		t.Run("two", func(t *testing.T) {})
+	})
+}
+
+func TestUnnamed(t *testing.T) {
+	name := First
+	t.Run(name, func(t *testing.T) {})
+	for range 2 {
+		t.Run("looped", func(t *testing.T) {})
+	}
+	t.Run("value", runner)
+	t.Run("kept", func(t *testing.T) {})
+}
+
+func TestHelpers(t *testing.T) {
+	Local(t)
+	q.Elsewhere(t)
+}
+
+func TestEscapes(t *testing.T) {
+	box := holder{t: t}
+	t.Run("held", func(t *testing.T) { _ = box })
+}
+
+func TestWrites(t *testing.T) {
+	n := 0
+	t.Run("writes", func(t *testing.T) { n++ })
+	t.Run("reads", func(t *testing.T) { _ = n })
+}
+
+func Local(t *testing.T) {
+	t.Run("local", func(t *testing.T) {})
+}
+
+func NoScope(t *testing.T) { t.Log("plain") }
+`})
+	for id, want := range map[string]string{
+		"p.TestSiblings": "first second",
+		"p.TestNested":   "one(two)",
+		"p.TestUnnamed":  "kept",
+		"p.TestHelpers":  "call p.Local call q.Elsewhere",
+		"p.TestEscapes":  "held",
+		"p.TestWrites":   "writes reads",
+		"p.Local":        "local",
+		"p.NoScope":      "",
+	} {
+		if got := items(decl(t, s, id).Items); got != want {
+			t.Errorf("%s registers %q, want %q", id, got, want)
+		}
+	}
+	if !decl(t, s, "p.TestEscapes").Escaping || decl(t, s, "p.TestSiblings").Escaping {
+		t.Error("a scope that puts its *testing.T in a struct escapes and one that only registers does not, and the summary says otherwise")
+	}
+	for _, id := range []string{"p.TestSiblings#self", "p.TestSiblings#run#0", "p.TestSiblings#run#1", "p.TestNested#run#0#self", "p.TestNested#run#0#run#0"} {
+		decl(t, s, id)
+	}
+	if i := slices.IndexFunc(s.Decls, func(d Decl) bool { return strings.HasPrefix(d.ID, "p.NoScope#") }); i >= 0 {
+		t.Errorf("a function that registers nothing has the node %s", s.Decls[i].ID)
+	}
+	for id, want := range map[string][]string{
+		"p.TestSiblings#self":  {"p.First"},
+		"p.TestSiblings#run#0": {"p.Value"},
+		"p.TestSiblings#run#1": {"p.Other"},
+		"p.TestUnnamed#self":   {"p.First", "p.runner"},
+		"p.TestHelpers#self":   {"p.Local", "q.Elsewhere"},
+		"p.TestHelpers":        {"p.Local", "q.Elsewhere"},
+		"p.TestWrites#self":    {"p.TestWrites#run#0", "p.TestWrites#run#1"},
+	} {
+		if got := decl(t, s, id).Refs; !slices.Equal(got, want) {
+			t.Errorf("%s mentions %v, want %v", id, got, want)
+		}
 	}
 }

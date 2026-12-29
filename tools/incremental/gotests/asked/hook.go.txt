@@ -1,0 +1,15 @@
+package PACKAGE
+
+import "runtime"
+
+func init() {
+	late = func() (seen []Seen) {
+		if runtime.LegionMasked() {
+			seen = append(seen, Seen{"mask", ""})
+		}
+		if runtime.LegionRaw() {
+			seen = append(seen, Seen{"raw", ""})
+		}
+		return seen
+	}
+}

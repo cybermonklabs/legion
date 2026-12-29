@@ -1,0 +1,775 @@
+package main
+
+import (
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+)
+
+// Here the engine watches each test (--watch), and nobody vouches for anything. So whatever is kept is kept for what
+// the engine saw and for the declarations that the plug-in names.
+
+const root = "example.com/project "
+
+// watching is the engine with its recorder over a project of these files.
+type watching struct {
+	*host
+	program, store string
+}
+
+func watch(t *testing.T, files map[string]string) *watching {
+	t.Helper()
+	return &watching{host: only(t, files), program: program(t), store: t.TempDir()}
+}
+
+// run gives each test with the line that the engine says of it.
+func (w *watching) run() map[string]string {
+	w.t.Helper()
+	lines, _ := w.lines(w.program, w.store)
+	return byTest(lines)
+}
+
+// byTest gives what these lines of the engine say of each test, in whichever package it is.
+func byTest(lines []string) map[string]string {
+	out := map[string]string{}
+	for _, line := range lines {
+		word, rest, _ := strings.Cut(line, " ")
+		_, rest, _ = strings.Cut(rest, strings.TrimSpace(root))
+		_, rest, _ = strings.Cut(rest, " ")
+		test, why, _ := strings.Cut(rest, " ")
+		if test = strings.TrimSuffix(test, ":"); test == "" || out[test] != "" {
+			panic("no test, or a second one of its name: " + line)
+		}
+		out[test] = word + " " + why
+	}
+	return out
+}
+
+func (w *watching) ran() []string {
+	w.t.Helper()
+	return thatRan(w.run())
+}
+
+func thatRan(all map[string]string) (out []string) {
+	for test, said := range all {
+		if !strings.HasPrefix(said, "kept ") {
+			out = append(out, test)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// settled runs the engine until it keeps all, so that a later run is one for the edit.
+func (w *watching) settled() {
+	w.t.Helper()
+	var said map[string]string
+	for range 4 {
+		if said = w.run(); !slices.ContainsFunc(w.words(said), func(s string) bool { return !strings.HasPrefix(s, "kept ") }) {
+			return
+		}
+	}
+	_, warned, _ := w.try("run", w.program, w.store)
+	w.t.Fatalf("with no edit the engine does not keep all:\n%s\n%s", strings.Join(w.words(said), "\n"), warned)
+}
+
+func (w *watching) words(said map[string]string) (out []string) {
+	for test, one := range said {
+		out = append(out, one+"   ("+test+")")
+	}
+	slices.Sort(out)
+	return out
+}
+
+func (w *watching) expect(what string, tests ...string) {
+	w.t.Helper()
+	said := w.run()
+	if ran := thatRan(said); !slices.Equal(ran, tests) {
+		w.t.Errorf("after %s these ran: %v, want %v\n%s", what, ran, tests, strings.Join(w.words(said), "\n"))
+	}
+}
+
+const lookers = `package project
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"syscall"
+	"testing"
+)
+
+func TestDouble(t *testing.T) { t.Log(Double(2)) }
+
+func TestTriple(t *testing.T) { t.Log(Triple(2)) }
+
+func TestProgram(t *testing.T) {
+	out, err := exec.Command("/bin/cat", "program.txt").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Log(string(out))
+}
+
+func TestLink(t *testing.T) {
+	to, err := os.Readlink("link")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Log(to)
+}
+
+func TestRaw(t *testing.T) {
+	fd, err := syscall.Open("raw.txt", syscall.O_RDONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer syscall.Close(fd)
+	data := make([]byte, 100)
+	n, err := syscall.Read(fd, data)
+	t.Log(string(data[:n]), err)
+}
+
+func TestTemporary(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "x"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.ReadDir(dir); err != nil {
+		t.Fatal(err)
+	}
+}
+`
+
+// lookersIn is a project whose tests each use one thing, most of them in a way of which Go's logger says nothing.
+func lookersIn(t *testing.T) *watching {
+	t.Helper()
+	w := watch(t, map[string]string{
+		"p.go":        "package project\n\nfunc Double(n int) int { return 2 * n }\n\nfunc Triple(n int) int { return 3 * n }\n",
+		"p_test.go":   lookers,
+		"program.txt": "one", "raw.txt": "one", "one.txt": "1", "two.txt": "2",
+	})
+	if err := os.Symlink("one.txt", filepath.Join(w.root, "link")); err != nil {
+		t.Fatal(err)
+	}
+	return w
+}
+
+func TestTheEngineSeesWhatNoLoggerOfGoTells(t *testing.T) {
+	w := lookersIn(t)
+	link := filepath.Join(w.root, "link")
+	w.settled()
+	w.expect("no edit")
+
+	w.edit("p.go", "2 * n", "n + n")
+	w.expect("an edit to a function that one test runs", "TestDouble")
+	w.write("program.txt", "two")
+	w.expect("an edit to a file that a started program reads", "TestProgram")
+	w.write("raw.txt", "two")
+	w.expect("an edit to a file that a test reads by a raw call", "TestRaw")
+	if err := os.Remove(link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("two.txt", link); err != nil {
+		t.Fatal(err)
+	}
+	w.expect("another target of a link", "TestLink")
+	w.expect("no further edit")
+}
+
+// A run that is not watched, and in which nobody vouches, makes no record, and uses those of the watched runs.
+func TestARunThatIsNotWatchedUsesTheRecordsOfWatchedOnes(t *testing.T) {
+	w := lookersIn(t)
+	w.settled()
+	w.blind = true
+	if said := w.run(); slices.ContainsFunc(w.words(said), func(s string) bool { return !strings.HasPrefix(s, "kept ") }) {
+		t.Errorf("with no edit and nobody watching:\n%s", strings.Join(w.words(said), "\n"))
+	}
+	w.write("raw.txt", "two")
+	for range 2 {
+		w.expect("an edit that nobody sees tested", "TestRaw")
+	}
+}
+
+// The plug-in gets only the variables that the client gives. So where the list grows, the go command can build another
+// binary, though the engine itself had the same variables all the time.
+func TestAVariableThatIsNewlyGivenBuildsAnotherBinary(t *testing.T) {
+	w := watch(t, map[string]string{
+		"p.go":       "package project\n\nfunc Name() string { return name }\n",
+		"plain.go":   "//go:build !special\n\npackage project\n\nconst name = \"plain\"\n",
+		"special.go": "//go:build special\n\npackage project\n\nconst name = \"special\"\n",
+		"p_test.go":  "package project\n\nimport \"testing\"\n\nfunc TestName(t *testing.T) {\n\tif Name() != \"plain\" {\n\t\tt.Fatal(Name())\n\t}\n}\n",
+	})
+	w.unset = append(w.unset, "GOFLAGS")
+	w.env = append(w.env, "GOFLAGS=-tags=special")
+	w.withheld = "GOFLAGS"
+	w.settled()
+	w.withheld = ""
+	if lines, _, _ := w.try("run", w.program, w.store); !strings.HasPrefix(lines[0], "failed ") {
+		t.Errorf("GOFLAGS now reaches the go command, the test fails with it, and the engine says %q", lines)
+	}
+}
+
+// In one process nobody can tell which test used what, so each use counts for all.
+func TestAWatchedProcessOfManyTestsSharesWhatItUsed(t *testing.T) {
+	w := lookersIn(t)
+	w.args = append(w.args, "-together")
+	w.settled()
+	w.edit("p.go", "2 * n", "n + n")
+	w.expect("an edit to a function that one test runs", "TestDouble")
+	w.settled()
+	w.write("raw.txt", "two")
+	if ran := w.ran(); !slices.Contains(ran, "TestRaw") {
+		t.Errorf("after an edit to a file that one test reads %v ran", ran)
+	}
+}
+
+// The first is the example of tools/incremental/observer/README.md.
+func TestTheNameInAMarkIsWrittenAsTheRecorderReadsIt(t *testing.T) {
+	for unit, want := range map[string]string{
+		"//pkg:target":          "/marks/begin/%2F%2Fpkg%3Atarget",
+		"a.b/c_d-e[race] TestÜ": "/marks/begin/a.b%2Fc_d-e%5Brace%5D%20Test%C3%9C",
+		"%2F":                   "/marks/begin/%252F",
+	} {
+		if got := markAt("/marks", "begin", unit); got != want {
+			t.Errorf("the mark of %q is %s, want %s", unit, got, want)
+		}
+	}
+}
+
+// What a named pipe gives is in no record, so a test that opens one always runs.
+func TestATestThatOpensAPipeIsNotKept(t *testing.T) {
+	w := watch(t, map[string]string{
+		"p.go":      "package project\n",
+		"p_test.go": "package project\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestPipe(t *testing.T) {\n\tfile, err := os.OpenFile(\"pipe\", os.O_RDWR, 0)\n\tif err != nil {\n\t\tt.Fatal(err)\n\t}\n\tfile.Close()\n}\n\nfunc TestNoPipe(t *testing.T) {}\n",
+	})
+	if err := syscall.Mkfifo(filepath.Join(w.root, "pipe"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	w.run()
+	for range 2 {
+		w.expect("no edit", "TestPipe")
+	}
+}
+
+// The free space of the disk is in no record, and the plug-in does not answer for it.
+func TestATestThatAsksForFreeSpaceIsNotKept(t *testing.T) {
+	w := watch(t, map[string]string{
+		"p.go": "package project\n",
+		"p_test.go": `package project
+
+import (
+	"syscall"
+	"testing"
+)
+
+func TestSpace(t *testing.T) {
+	var s syscall.Statfs_t
+	if err := syscall.Statfs(t.TempDir(), &s); err != nil {
+		t.Fatal(err)
+	}
+	t.Log(s.Bavail)
+}
+`,
+	})
+	w.run()
+	w.run()
+	if said := w.run()["TestSpace"]; strings.HasPrefix(said, "kept ") || !strings.Contains(said, "space") {
+		t.Errorf("the engine says %q", said)
+	}
+}
+
+// The Go runtime counts the processors of its container from files that are other ones in each container. The count is
+// what matters to a test, and with the files in it no record would hold on another machine. A test that read one of them
+// itself has that one in its record.
+func TestARecordNamesTheCountOfProcessorsAndNotTheContainer(t *testing.T) {
+	w := watch(t, map[string]string{
+		"p.go": "package project\n",
+		"p_test.go": `package project
+
+import (
+	"os"
+	"os/exec"
+	"runtime"
+	"syscall"
+	"testing"
+)
+
+const file = "/proc/self/mountinfo"
+
+func TestCount(t *testing.T) {
+	// Another file of the same place is nothing to these.
+	_, err := os.ReadFile("/proc/self/stat")
+	t.Log(runtime.GOMAXPROCS(0), err)
+}
+
+func TestReads(t *testing.T) {
+	if _, err := os.ReadFile(file); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestStarts(t *testing.T) {
+	if err := exec.Command("/bin/cat", file).Run(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCalls(t *testing.T) {
+	fd, err := syscall.Open(file, syscall.O_RDONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer syscall.Close(fd)
+	if _, err := syscall.Read(fd, make([]byte, 10)); err != nil {
+		t.Fatal(err)
+	}
+}
+`,
+	})
+	w.settled()
+	for test, reads := range map[string]bool{"TestCount": false, "TestReads": true, "TestStarts": true, "TestCalls": true} {
+		out, err := exec.Command(w.program, "show", "--store", w.store, root+test).Output()
+		if err != nil || !strings.Contains(string(out), `"processors"`) {
+			t.Fatalf("the record of %s does not name the processors: %v\n%s", test, err, out)
+		}
+		for _, name := range []string{"/proc/self/cgroup", "/proc/self/mountinfo", "/sys/fs/cgroup/"} {
+			want := reads && name == "/proc/self/mountinfo"
+			if got := strings.Contains(string(out), `{"file":"`+name); got != want {
+				t.Errorf("the record of %s names %s: %t, want %t", test, name, got, want)
+			}
+		}
+	}
+}
+
+// Some libraries read those files as the program starts, before the recorder's hook is there, and count for themselves.
+// A package of the project is rewritten and starts after the hook, so only one of another module can do that.
+func TestARecordNamesTheContainerWhereAPackageReadItAtTheStart(t *testing.T) {
+	w := watch(t, map[string]string{
+		"p.go":      "package project\n\nimport \"example.com/early\"\n\nfunc Limit() int { return early.Limit }\n",
+		"p_test.go": "package project\n\nimport \"testing\"\n\nfunc TestLimit(t *testing.T) { t.Log(Limit()) }\n",
+	})
+	w.proxy("example.com/early", "v1.0.0", map[string]string{
+		"go.mod":   "module example.com/early\n\ngo 1.24\n",
+		"early.go": "package early\n\nimport \"os\"\n\nvar Limit = read()\n\nfunc read() int {\n\tdata, _ := os.ReadFile(\"/proc/self/mountinfo\")\n\treturn len(data)\n}\n",
+	})
+	w.write("go.mod", module+"\nrequire example.com/early v1.0.0\n")
+	w.settled()
+	out, err := exec.Command(w.program, "show", "--store", w.store, root+"TestLimit").Output()
+	if err != nil || !strings.Contains(string(out), `{"file":"/proc/self/mountinfo`) {
+		t.Errorf("the record does not name what the package read: %v\n%.600s", err, out)
+	}
+}
+
+// A ".." after a link leads to the parent of what the link names, and not to where the text says.
+func TestAPathThroughALinkNamesTheFileThatWasRead(t *testing.T) {
+	w := watch(t, map[string]string{
+		"p.go":         "package project\n",
+		"p_test.go":    "package project\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestThroughALink(t *testing.T) {\n\tdata, err := os.ReadFile(\"link/../said.txt\")\n\tif err != nil {\n\t\tt.Fatal(err)\n\t}\n\tt.Log(string(data))\n}\n",
+		"far/deep/x":   "x",
+		"far/said.txt": "one",
+		"said.txt":     "another file",
+	})
+	if err := os.Symlink(filepath.Join("far", "deep"), filepath.Join(w.root, "link")); err != nil {
+		t.Fatal(err)
+	}
+	w.settled()
+	w.write("said.txt", "still another file")
+	w.expect("an edit to a file that the test did not read")
+	w.write("far/said.txt", "two")
+	w.expect("an edit to the file that it read", "TestThroughALink")
+}
+
+// A process makes such a value once, and the marks of that are the first test's alone.
+func TestAValueThatIsMadeOnceCountsForEachTestThatIsGivenIt(t *testing.T) {
+	w := watch(t, map[string]string{
+		"once.go":      "package project\n\nimport (\n\t\"os\"\n\t\"sync\"\n)\n\nvar said = sync.OnceValue(func() string { return load() })\n\nfunc load() string {\n\tdata, _ := os.ReadFile(\"said.txt\")\n\treturn \"said \" + string(data)\n}\n\nfunc Said() string { return said() }\n",
+		"once_test.go": "package project\n\nimport \"testing\"\n\nfunc TestFirst(t *testing.T) { t.Log(Said()) }\n\nfunc TestSecond(t *testing.T) { t.Log(Said()) }\n",
+		"said.txt":     "one",
+	})
+	w.args = append(w.args, "-together")
+	w.settled()
+	w.edit("once.go", `return "said "`, `return "it said "`)
+	w.expect("an edit to the function that makes the value", "TestFirst", "TestSecond")
+	w.settled()
+	w.write("said.txt", "two")
+	w.expect("an edit to the file that it is made from", "TestFirst", "TestSecond")
+}
+
+// A package can have external tests and nothing else. Its directory has no package of that name then.
+func TestATestStartsInTheDirectoryOfItsPackage(t *testing.T) {
+	reads := "import (\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestReads%s(t *testing.T) {\n\ttext, err := os.ReadFile(\"said.txt\")\n\tif err != nil {\n\t\tt.Fatal(err)\n\t}\n\tt.Log(string(text), os.Getenv(\"PWD\"))\n}\n"
+	w := watch(t, map[string]string{
+		"p.go":            "package project\n",
+		"in/in_test.go":   "package in\n\n" + fmt.Sprintf(reads, "In"),
+		"in/said.txt":     "one",
+		"out/out_test.go": "package out_test\n\n" + fmt.Sprintf(reads, "Out"),
+		"out/said.txt":    "one",
+	})
+	w.args = append(w.args, "./in", "./out")
+	w.settled()
+	w.write("out/said.txt", "two")
+	w.expect("an edit to a file beside the external test", "TestReadsOut")
+	w.write("in/said.txt", "two")
+	w.expect("an edit to a file beside the other test", "TestReadsIn")
+}
+
+// Many programs share the directory for temporary files, and what they do there is nothing to a test that only makes a
+// directory of its own in it and asks where that is.
+func TestATestThatResolvesItsTemporaryDirectoryIsKept(t *testing.T) {
+	w := watch(t, map[string]string{
+		"p.go":      "package project\n",
+		"p_test.go": "package project\n\nimport (\n\t\"os\"\n\t\"path/filepath\"\n\t\"testing\"\n)\n\nfunc TestResolves(t *testing.T) {\n\tdir, err := filepath.EvalSymlinks(t.TempDir())\n\tif err != nil {\n\t\tt.Fatal(err)\n\t}\n\tif _, err := os.Stat(filepath.Dir(filepath.Dir(dir))); err != nil {\n\t\tt.Fatal(err)\n\t}\n}\n",
+	})
+	temporary := t.TempDir()
+	w.env = append(w.env, "TMPDIR="+temporary)
+	w.settled()
+	if err := os.WriteFile(filepath.Join(temporary, "another program's"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	w.expect("a file of another program in the directory for temporary files")
+}
+
+// Some programs list each directory above the one they work in, and what another test has there is nothing to them.
+func TestATestThatListsWhatIsAboveItsTemporaryDirectoryIsKept(t *testing.T) {
+	w := watch(t, map[string]string{
+		"p.go":        "package project\n",
+		"p_test.go":   "package project\n\nimport (\n\t\"os\"\n\t\"path/filepath\"\n\t\"testing\"\n)\n\nfunc TestLists(t *testing.T) {\n\tfor at := os.TempDir(); at != filepath.Dir(at); at = filepath.Dir(at) {\n\t\t_, err := os.ReadDir(at)\n\t\tt.Log(at, err)\n\t\tif at == os.Getenv(\"PROJECT_ROOT\") {\n\t\t\treturn\n\t\t}\n\t}\n}\n",
+		"b/b_test.go": "package b\n\nimport \"testing\"\n\nfunc TestOne(t *testing.T) {}\n",
+	})
+	w.args = append(w.args, ".", "./b")
+	temporary := t.TempDir()
+	w.env = append(w.env, "TMPDIR="+temporary, "PROJECT_ROOT="+temporary)
+	w.settled()
+	w.write("b/b_test.go", "package b\n\nimport \"testing\"\n\nfunc TestTwo(t *testing.T) {}\n")
+	if lines, _ := w.lines(w.program, w.store); !strings.HasPrefix(byTest(lines)["TestLists"], "kept ") {
+		t.Errorf("another test has a directory of its own:\n%s", strings.Join(lines, "\n"))
+	}
+	if err := os.WriteFile(filepath.Join(temporary, "another program's"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if said := w.run()["TestLists"]; strings.HasPrefix(said, "kept ") {
+		t.Errorf("a new file in a directory that it lists: %s", said)
+	}
+}
+
+// Each go command counts itself in files that all go commands of the user share.
+func TestATestThatStartsTheGoCommandIsKept(t *testing.T) {
+	w := watch(t, map[string]string{
+		"p.go": "package project\n",
+		"p_test.go": `package project
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"testing"
+)
+
+func TestStartsGo(t *testing.T) {
+	if out, err := exec.Command("go", "list", "-deps", ".").CombinedOutput(); err != nil {
+		t.Fatal(err, string(out))
+	}
+}
+
+func TestReadsTheCounters(t *testing.T) {
+	files, err := filepath.Glob(filepath.Join(os.Getenv("HOME"), ".config/go/telemetry/local/go@*.count"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range files {
+		if _, err := os.ReadFile(file); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+`,
+	})
+	home := t.TempDir()
+	w.unset = append(w.unset, "XDG_CONFIG_HOME")
+	for _, name := range []string{"GOCACHE", "GOMODCACHE"} {
+		out, err := exec.Command("go", "env", name).Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		w.env = append(w.env, name+"="+strings.TrimSpace(string(out)))
+	}
+	w.env = append(w.env, "HOME="+home)
+	if ran := w.ran(); len(ran) != 2 {
+		t.Fatalf("at first these ran: %v", ran)
+	}
+	// The plug-in starts the go command itself and counts there. So the second test may run each time, and the first not.
+	if said := w.run()["TestStartsGo"]; !strings.HasPrefix(said, "kept ") {
+		t.Errorf("a test that starts the go command: %s", said)
+	}
+	cmd := exec.Command("go", "version")
+	cmd.Env = append(os.Environ(), "HOME="+home, "XDG_CONFIG_HOME=")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatal(err, string(out))
+	}
+	if counted, err := filepath.Glob(filepath.Join(home, ".config/go/telemetry/local/go@*.count")); err != nil || len(counted) == 0 {
+		t.Fatalf("the go command did not count itself: %v, %v", counted, err)
+	}
+	said := w.run()
+	if !strings.HasPrefix(said["TestStartsGo"], "kept ") {
+		t.Errorf("somebody else started the go command: %s", said["TestStartsGo"])
+	}
+	if strings.HasPrefix(said["TestReadsTheCounters"], "kept ") {
+		t.Errorf("another counter in a file that it reads: %s", said["TestReadsTheCounters"])
+	}
+}
+
+// An earlier record counts only if it holds each question that a later run asked. So nothing that this plug-in does for a
+// test may ask of a name that is new in each run.
+func TestAnEditThatIsTakenBackKeepsTheTests(t *testing.T) {
+	w := lookersIn(t)
+	w.settled()
+	w.write("program.txt", "two")
+	w.write("raw.txt", "two")
+	if ran := w.ran(); !slices.Contains(ran, "TestProgram") || !slices.Contains(ran, "TestRaw") {
+		t.Fatalf("after an edit to the files that two tests read %v ran", ran)
+	}
+	w.write("program.txt", "one")
+	w.write("raw.txt", "one")
+	w.expect("the edit was taken back")
+}
+
+func TestTwoProcessesOfOneTestHaveTwoHomes(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+	units := []string{"example.com/project TestOne"}
+	first, leave, err := claim(units)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := first.make(); err != nil {
+		t.Fatal(err)
+	}
+	second, leaveSecond, err := claim(units)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first == second || !first.holds(first.temp()) || first.holds(string(second)) {
+		t.Errorf("while one process has %s, another gets %s", first, second)
+	}
+	if _, err := os.Stat(first.temp()); err != nil {
+		t.Errorf("the second took what the first has: %v", err)
+	}
+	leaveSecond()
+	leave()
+	// As after a process that was killed.
+	if err := os.MkdirAll(first.marks(), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	third, leave, err := claim(units)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if third != first {
+		t.Errorf("the first run has %s, and a later one %s", first, third)
+	}
+	if err := third.make(); err != nil {
+		t.Errorf("what a killed process left is in the way: %v", err)
+	}
+	leave()
+	// The place itself stays. Nobody can list it, so that is changed here first.
+	where := filepath.Dir(string(first))
+	if err := os.Chmod(where, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if left, err := os.ReadDir(where); err != nil || len(left) > 0 {
+		t.Errorf("left behind: %v, %v", left, err)
+	}
+}
+
+// Once a day the go command starts a process that looks for counters to send, and does not wait for it. A new directory for
+// the counters looks like a new day.
+func TestAGoCommandLeavesNothingRunning(t *testing.T) {
+	h := home(filepath.Join(t.TempDir(), "home"))
+	if err := h.make(); err != nil {
+		t.Fatal(err)
+	}
+	// Where this directory is there, the go command opens a log in it for the process that it is about to start.
+	log := filepath.Join(h.counters(), "debug", "sidecar.log")
+	if err := os.Mkdir(filepath.Dir(log), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	starts := func() bool {
+		t.Helper()
+		cmd := exec.Command("go", "version")
+		cmd.Env = append(os.Environ(), counters+"="+h.counters())
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatal(err, string(out))
+		}
+		_, err := os.Stat(log)
+		return err == nil
+	}
+	if starts() {
+		t.Error("the go command started a process that it does not wait for")
+	}
+	if err := os.Remove(filepath.Join(h.counters(), "local", "upload.token")); err != nil {
+		t.Fatal(err)
+	}
+	if !starts() {
+		t.Error("without a token it started none either, so this shows nothing")
+	}
+}
+
+// The binary has another path in each build, so what it is made from stands for it.
+func TestATestThatUsesItsOwnBinaryIsKeptUntilTheBinaryIsAnotherOne(t *testing.T) {
+	w := watch(t, map[string]string{
+		"p.go": "package project\n\nfunc Used() int { return 1 }\n\nfunc Unused() int { return 1 }\n",
+		"p_test.go": `package project
+
+import (
+	"os"
+	"os/exec"
+	"testing"
+)
+
+func TestPlain(t *testing.T) { t.Log(Used()) }
+
+func TestReads(t *testing.T) {
+	if _, err := os.ReadFile(os.Args[0]); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestStarts(t *testing.T) {
+	if out, err := exec.Command(os.Args[0], "-test.run=^TestPlain$").CombinedOutput(); err != nil {
+		t.Fatal(err, string(out))
+	}
+}
+
+func TestOther(t *testing.T) { t.Log(Unused()) }
+`,
+	})
+	w.settled()
+	w.edit("p.go", "Unused() int { return 1 }", "Unused() int { return 2 }")
+	w.expect("an edit to code that neither of the two ran", "TestOther", "TestReads", "TestStarts")
+	w.expect("no further edit")
+	w.edit("p.go", "Unused() int { return 2 }", "Unused() int { return 1 }")
+	w.expect("the edit was taken back")
+}
+
+// A process whose own parent has ended goes on for the test. What it uses counts for that test alone, and it is gone once it
+// has ended, as it is where init is its parent then.
+func TestWhatAnOrphanUsesCountsForTheTestThatStartedIt(t *testing.T) {
+	w := watch(t, map[string]string{
+		"p.go":     "package project\n",
+		"late.txt": "one",
+		"p_test.go": `package project
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+)
+
+func TestOrphan(t *testing.T) {
+	first, to := filepath.Join(t.TempDir(), "first"), filepath.Join(t.TempDir(), "to")
+	if err := syscall.Mkfifo(first, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	said, err := exec.Command("sh", "-c", "cat \"$1\" late.txt >\"$2\" 2>&1 & echo $!", "sh", first, to).Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	number, err := strconv.Atoi(strings.TrimSpace(string(said)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Its parent has ended, and it waits for this.
+	if err := os.WriteFile(first, []byte("and "), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for end := time.Now().Add(20 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+		if text, _ := os.ReadFile(to); syscall.Kill(number, 0) == syscall.ESRCH {
+			t.Log(string(text))
+			return
+		}
+	}
+	t.Fatal("the program that this test started is still there")
+}
+
+func TestAfter(t *testing.T) {}
+`,
+	})
+	w.settled()
+	w.write("late.txt", "two")
+	w.expect("an edit to what a process reads whose parent has ended", "TestOrphan")
+}
+
+// The engine closes the input of a plug-in when it is gone or has all it wants, and the next one works in the same tree.
+func TestTheTestsEndWhereTheInputEnds(t *testing.T) {
+	h := only(t, map[string]string{"p.go": "package project\n", "p_test.go": waits})
+	c := h.start()
+	c.say(map[string]any{"run": map[string]any{"id": 1, "units": []map[string]string{{"unit": root + "TestWaits"}}}})
+	number := h.number()
+	if err := c.in.Close(); err != nil {
+		t.Fatal(err)
+	}
+	h.gone(number, "its plug-in's input ended")
+}
+
+const waits = `package project
+
+import (
+	"fmt"
+	"os"
+	"testing"
+	"time"
+)
+
+func TestWaits(t *testing.T) {
+	if err := os.WriteFile("number.new", fmt.Appendf(nil, "%d", os.Getpid()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename("number.new", "number"); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(2 * time.Minute)
+}
+`
+
+// number waits for a test of the source above, and gives the number of its process.
+func (h *host) number() int {
+	h.t.Helper()
+	for range 600 {
+		var number int
+		data, err := os.ReadFile(filepath.Join(h.root, "number"))
+		if _, scan := fmt.Sscan(string(data), &number); err == nil && scan == nil {
+			h.t.Cleanup(func() { _ = syscall.Kill(number, syscall.SIGKILL) })
+			if err := syscall.Kill(number, 0); err != nil {
+				h.t.Fatalf("the test's process is not there: %v", err)
+			}
+			return number
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	h.t.Fatal("the test never started")
+	return 0
+}
+
+// gone waits until this process has ended.
+func (h *host) gone(number int, since string) {
+	h.t.Helper()
+	for began := time.Now(); syscall.Kill(number, 0) == nil && !zombie(number); time.Sleep(50 * time.Millisecond) {
+		if time.Since(began) > 10*time.Second {
+			h.t.Fatalf("the test still runs 10 s after %s", since)
+		}
+	}
+}

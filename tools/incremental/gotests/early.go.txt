@@ -1,0 +1,81 @@
+// Package early starts before each package of the project and of its modules. It shows the engine's recorder that their code
+// is about to run, and it is told of what they look at before the hook is there.
+package early
+
+import (
+	"internal/testlog"
+	"sync"
+	"syscall"
+)
+
+// Early is the logger from the start of the process until the hook takes over, and keeps what it is told.
+var Early = &early{}
+
+func init() {
+	// The paths that stand for this moment, one on each line. Nothing is there: the look is what counts.
+	places, _ := syscall.Getenv("LEGION_RECORD_READY")
+	if places != "" && holdLimits() {
+		from := 0
+		for at := 0; at <= len(places); at++ {
+			if at == len(places) || places[at] == '\n' {
+				var there syscall.Stat_t
+				_ = syscall.Lstat(places[from:at], &there)
+				from = at + 1
+			}
+		}
+	}
+	testlog.SetLogger(Early)
+}
+
+type early struct {
+	mu   sync.Mutex
+	held [][2]string
+	over bool
+	to   Hook
+}
+
+// Hook is the test logger, which is also told what the program asks the Go runtime (asked.go).
+type Hook interface {
+	testlog.Interface
+	Asked(what, given string)
+}
+
+// Hand gives to what was held and what comes from now on. Where to is nil, both are dropped.
+func (e *early) Hand(to Hook) {
+	e.mu.Lock()
+	held := e.held
+	e.held, e.over, e.to = nil, true, to
+	e.mu.Unlock()
+	for _, one := range held {
+		e.tell(one[0], one[1])
+	}
+}
+
+func (e *early) tell(kind, name string) {
+	e.mu.Lock()
+	to, over := e.to, e.over
+	if !over {
+		e.held = append(e.held, [2]string{kind, name})
+	}
+	e.mu.Unlock()
+	if to == nil {
+		return
+	}
+	switch kind {
+	case "getenv":
+		to.Getenv(name)
+	case "stat":
+		to.Stat(name)
+	case "open":
+		to.Open(name)
+	case "chdir":
+		to.Chdir(name)
+	default:
+		to.Asked(kind, name)
+	}
+}
+
+func (e *early) Getenv(key string) { e.tell("getenv", key) }
+func (e *early) Stat(name string)  { e.tell("stat", name) }
+func (e *early) Open(name string)  { e.tell("open", name) }
+func (e *early) Chdir(dir string)  { e.tell("chdir", dir) }

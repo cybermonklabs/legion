@@ -1,0 +1,119 @@
+# gotests
+
+The plug-in for Go tests of the incremental engine.
+`go doc -cmd ./incremental/gotests`, from `tools/`, says what it does and how to run it.
+
+## A new version of Go
+
+A test can ask the Go runtime where a call stands, what is on a stack, how much memory was used or how many processors there are.
+The recorded test binary runs on a changed copy of the runtime that says so (`asked.go`).
+That holds only for a runtime that somebody has read, so with any other one no test is kept, and the plug-in names the version or the file that it does not know.
+
+A version may keep tests after these steps, also where only the last number changed:
+
+1. Compare each file that `asked/go1.27.txt` names with the same file of the new version.
+   For each function in `told` (`asked.go`), check that everything which gives the same answer still goes through it.
+2. Look for new ways to such an answer, in `runtime` and the packages below it and in `syscall`.
+   For a version such as 1.28, `api/go1.28.txt` in Go's own directory lists every new name.
+   Add each new way to `TestEachWayToAskTheRuntimeIsTold`, and to `told` where nothing there reports it.
+   The number of the machine's processors (`numCPUStartup`) needs the same care: name each file that uses it in the list, and report each way in which a test can see it.
+   Add each new system call that takes a path to `legionPaths` (`asked/runtime.go.txt`).
+3. Write the list again, from the `src` directory of the new version: `sha256sum` of the same files, in the same order.
+   For a version such as 1.28, change `knownGo` as well, and the name of the list.
+4. Run the tests with the new version as the `go` command.
+   These seven decide:
+
+   ```sh
+   go test -count=1 -run 'TestEachWayToAskTheRuntimeIsTold|TestATestThatAsksWhereACallStandsRestsOnThatPlaceAlone|TestOnlyATestThatCanSeeTheProcessorsOfTheMachineAsksForThem|TestWithOneLineOfTheRuntimeChangedNoTestIsKept|TestEachFileOfTheRuntimeThatUsesTheProcessorsOfTheMachineIsKnown|TestInAnotherCheckout' ./incremental/gotests
+   ```
+
+The list is of one version.
+While two are in use, the one that is not in it runs every test.
+
+## Code of C in a test binary
+
+No recorder sees C code count the processors, and nothing tells it to the plug-in.
+So every test of a binary that holds C code from outside Go's own packages rests on the number of the machine's processors, and is kept only on a machine of the same size.
+The race detector is C code too.
+The C code of Go's own packages (`net`, `os/user`, `runtime/cgo`) counts nothing; read it for that when the version of Go changes.
+
+A constructor of C code runs before Go does, and the engine leaves out what is read so early, because at that point it takes each look at the program for the start of the program itself.
+The plug-in therefore looks in the binary for constructors and for libraries other than the C library's (`native.go`).
+Where it finds one, none of the binary's tests is kept, and the reason names it.
+The C compiler's own `frame_dummy` does not count.
+That function is known by its symbol, so a binary without symbols that has a constructor list is not kept either.
+
+A test whose package compiles C code of the repository itself is never kept, because the analysis follows Go code alone.
+
+### The compiler
+
+The go command knows a C compiler only by the version that it says, and it looks at no header outside a module.
+So how a binary with C code is built also says which programs the compiler is made of and which headers it reads, all by their content (`compiler.go`).
+When one of them changes, each test of such a binary runs.
+
+The go command's cache can still hold what another compiler of the same version made.
+Where the plug-in finds that, it adds a define that no code reads, `GOTESTS_COMPILER_<digest>` in `CGO_CPPFLAGS`, and the go command compiles all C code of the binary again.
+In every other build there is no such define, so the objects are those of `go test`.
+What another build put into the cache counts as right, as it does for `go test`: after a compiler is replaced by another one that says the same version, an object of the old one stays in use until `go clean -cache`.
+
+A compiler that is a script makes each test of such a binary run each time, and the plug-in names the script: what a script runs and reads stands in its text alone.
+A program that starts the compiler, as `ccache` does, is followed to the one that it starts.
+If there is a third program between the two, nobody sees it, and a change of that program alone keeps the tests.
+
+## A test that takes another way each time
+
+A test that goes by the clock, by chance or by which goroutine is first does not use the same code in each run.
+It rests on what its last 10 runs used besides the newest one (`earlierRuns`), so an edit of what only an earlier run used makes it run.
+After a step back to an earlier state of the project it can run once more than its own files ask for: the record of that state may not know what a later run used.
+A way that none of these runs took is not known, and an edit there keeps the test.
+
+## A test that starts the go command
+
+Each go command counts itself in files that all go commands of the user share.
+Under this plug-in it does so in a directory of the test (`TEST_TELEMETRY_DIR`), so these counts are no input of the test.
+A test that reads the user's own counts still runs when they change.
+Two things are different for such a test than under `go test`:
+
+- `go env GOTELEMETRYDIR` names that directory, and `go env GOTELEMETRY` says `local` whatever the user chose.
+- A go command that gets an environment without that variable counts in the user's files, and the test then runs each time.
+
+`go build` also writes the time of its link step into the build cache.
+A test that links a program can find another file there each time. You can say that the cache is no input:
+
+```sh
+--accept "file: $(go env GOCACHE)"
+```
+
+Then what is in the cache counts as right, as it does for `go build`.
+
+## A test that uses its own binary
+
+A test can start its own binary again, or read it. The plug-in sees that where the test gives Go's `os` or `syscall` package the path of the binary.
+Then the whole binary stands for that file, and the test runs after each edit to code that is in the binary.
+Where only another program gets to know the path, such as a script that the test starts, the plug-in does not see it, and the test runs each time.
+
+## Where the plug-in puts its files
+
+All that the plug-in makes outside the project is in one directory, `gotests-0` in the directory for temporary files. If that is another user's, the next number is taken.
+It stays after a run, and only what is in it is taken away. You can enter it but not list it, since some programs list each directory above the one they work in, as Bun does.
+So such a program finds no other test there. Root can list it all the same, and then such a test can run for nothing.
+After a run that was killed, `chmod u+r` lets you see and remove what is left.
+
+## Another checkout
+
+A result counts in another checkout too, since a record names each file by its path from the root.
+A test that knows where the project is can still look into the first checkout from there.
+So a test rests on the place of the project, and runs once in each checkout, if it did one of these:
+
+- It gave Go's `os` or `syscall` package a whole path that leads below the root.
+- It asked for `PWD`, as `os.Getwd` does.
+- It started a program. Nobody can tell what whole path the program got, or read from a file.
+
+All tests of a process rest on the place if somebody else can have used a whole path there: C code of the project or of a module is in the binary, or code gave the kernel a whole path past those two packages, as `golang.org/x/sys` does.
+
+## What a test can see and no record shows
+
+Two more things in Go's runtime depend on the number of the machine's processors, and a test that looks for them is kept on a machine of another size:
+
+- With `GODEBUG=gctrace=1`, the garbage collector's lines give the CPU time of its two stops, which counts no more processors than the machine has.
+- The memory that the runtime takes for random numbers from the kernel (`vgetrandom`) grows with the number.

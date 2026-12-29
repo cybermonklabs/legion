@@ -1,0 +1,19 @@
+package early
+
+import (
+	"runtime"
+	"strconv"
+)
+
+func init() {
+	runtime.LegionTell(func(what, asker, file string, line int) {
+		if what == "place" {
+			// The testing package names the line of a message. The test never gets to see it.
+			if len(asker) > 8 && asker[:8] == "testing." {
+				return
+			}
+			file += ":" + strconv.Itoa(line)
+		}
+		Early.tell(what, file)
+	})
+}

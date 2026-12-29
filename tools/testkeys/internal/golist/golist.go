@@ -11,6 +11,7 @@ import (
 	"maps"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"reflect"
 	"regexp"
@@ -25,7 +26,7 @@ import (
 // package compiled for the test, such as "p [p.test]", apart from the plain one; Path is the path
 // it compiles under. GoFiles (cgo files among them, which CgoFiles lists) and Others (assembly, C,
 // headers, .syso) are absolute paths; Ignored are the names of the source files of Dir that the build leaves out;
-// Embeds are slash paths from Dir. Imports maps each import path the package's files write to the
+// Embeds are slash paths from Dir, and Patterns those of the //go:embed lines that found them. Imports maps each import path the package's files write to the
 // ID of the package it names.
 //
 // Own says that nothing but the package's files says what they hold: it is neither in the standard
@@ -37,6 +38,9 @@ import (
 // all of them are in the binary, where runtime/debug.ReadBuildInfo finds them. Root is that
 // module's directory, and CPPFlags, CFlags and CXXFlags are those that the package's #cgo lines
 // add.
+//
+// Reads are the files outside the module that the C compiler reads for a package from another module, its own headers among
+// them. The analysis of the binary finds them.
 //
 // Unknown says why the package cannot be analysed as the binary compiles it: it is Own and
 // compiles code that is not Go, or its C code is built with a flag that can bring in a file or a
@@ -52,6 +56,7 @@ type Package struct {
 	CgoFiles  []string
 	Ignored   []string
 	Embeds    []string
+	Patterns  []string
 	Others    []string
 	Imports   map[string]string
 	Module    string
@@ -60,27 +65,34 @@ type Package struct {
 	CPPFlags  []string
 	CFlags    []string
 	CXXFlags  []string
+	Reads     []string
 	Unknown   string
 }
 
-// Binary is the packages of one test binary, each after the packages it imports. Tests are the
+// Binary is the packages of one test binary, each after the packages it imports. Target is the
+// import path of the package under test. Tests are the
 // packages that hold the test functions: the package under test compiled with its _test.go files,
 // and its external test package when it has one. Env holds the go command's settings, without those
-// that only name places or say how modules are fetched, Tags the build tags, Workspace the go,
+// that only name places or say how modules are fetched, Tags the build tags, Race whether the
+// binary is built with the race detector, Workspace the go,
 // toolchain and godebug lines of the workspace file, and GODEBUG the binary's default GODEBUG,
 // which the //go:debug lines of its main package and its module set. Unknown says why these
 // settings do not show what the binary is made of. GOROOT is the Go toolchain's directory, and
-// GCCFlags are those the go command always gives the C compiler; neither enters a key.
+// GCCFlags are those the go command always gives the C compiler; neither enters a key. Versions is what
+// versionFiles gives.
 type Binary struct {
+	Target    string
 	Packages  []*Package
 	Tests     []*Package
 	Env       map[string]string
 	Tags      []string
+	Race      bool
 	Workspace []string
 	GODEBUG   string
 	Unknown   string
 	GOROOT    string
 	GCCFlags  []string
+	Versions  []string
 }
 
 var places = []string{"AR", "GCCGO", "GO111MODULE", "GOAUTH", "GOBIN", "GOCACHE", "GOCACHEPROG", "GOENV", "GOEXE", "GOGCCFLAGS", "GOHOSTARCH", "GOHOSTOS",
@@ -115,6 +127,8 @@ type listed struct {
 	CgoLDFLAGS        []string
 	CgoPkgConfig      []string
 	EmbedFiles        []string
+	EmbedPatterns     []string
+	TestEmbedPatterns []string
 	TestEmbedFiles    []string
 	Imports           []string
 	ImportMap         map[string]string
@@ -143,28 +157,43 @@ func fields() string {
 	return strings.Join(names, ",")
 }
 
+// Options are the build of the test binary beyond the go command's own settings: Tags are its
+// build tags, Race builds it with the race detector, as a Bazel target with race = "on" does, and
+// Env adds variables to the go command's environment.
+type Options struct {
+	Tags []string
+	Race bool
+	Env  []string
+}
+
 // Load lists the test binary of the one package pattern names, as a go test run from dir with
-// these build tags builds it. env adds variables to the go command's environment.
-func Load(ctx context.Context, dir, pattern string, tags []string, env ...string) (*Binary, error) {
+// these options builds it.
+func Load(ctx context.Context, dir, pattern string, opt Options) (*Binary, error) {
 	args := []string{"list", "-e", "-deps", "-test", "-json=" + fields()}
-	if len(tags) > 0 {
-		args = append(args, "-tags="+strings.Join(tags, ","))
+	if len(opt.Tags) > 0 {
+		args = append(args, "-tags="+strings.Join(opt.Tags, ","))
+	}
+	if opt.Race {
+		args = append(args, "-race")
 	}
 	var settings, list []byte
 	var envErr, listErr error
 	var wg sync.WaitGroup
-	wg.Go(func() { settings, envErr = goCommand(ctx, dir, env, "env", "-json") })
-	wg.Go(func() { list, listErr = goCommand(ctx, dir, env, append(args, "--", pattern)...) })
+	wg.Go(func() { settings, envErr = goCommand(ctx, dir, opt.Env, "env", "-json") })
+	wg.Go(func() { list, listErr = goCommand(ctx, dir, opt.Env, append(args, "--", pattern)...) })
 	wg.Wait()
 	if err := errors.Join(envErr, listErr); err != nil {
 		return nil, err
 	}
-	b := &Binary{Tags: tags}
+	b := &Binary{Tags: opt.Tags, Race: opt.Race}
 	if err := json.Unmarshal(settings, &b.Env); err != nil {
 		return nil, fmt.Errorf("go env: %w", err)
 	}
 	var err error
 	if b.Workspace, err = workspaceLines(b.Env["GOWORK"]); err != nil {
+		return nil, err
+	}
+	if b.Versions, err = versionFiles(b.Env["GOWORK"], b.Env["GOMOD"]); err != nil {
 		return nil, err
 	}
 	b.GOROOT, b.GCCFlags = b.Env["GOROOT"], strings.Fields(b.Env["GOGCCFLAGS"])
@@ -201,6 +230,7 @@ func Load(ctx context.Context, dir, pattern string, tags []string, env ...string
 		in[id] = true
 	}
 	target := strings.TrimSuffix(main.ImportPath, ".test")
+	b.Target = target
 	for _, p := range pkgs {
 		if !in[p.ImportPath] {
 			continue
@@ -239,6 +269,7 @@ func convert(p *listed, modcache string, env map[string]string) *Package {
 	for _, f := range slices.Concat(p.EmbedFiles, p.TestEmbedFiles) {
 		pkg.Embeds = append(pkg.Embeds, filepath.ToSlash(f))
 	}
+	pkg.Patterns = slices.Concat(p.EmbedPatterns, p.TestEmbedPatterns)
 	slices.Sort(pkg.Embeds)
 	pkg.Embeds = slices.Compact(pkg.Embeds)
 	for _, imp := range p.Imports {
@@ -280,7 +311,7 @@ func outsideFlag(pkg *Package, p *listed, env map[string]string) string {
 	}
 	for _, flag := range flags {
 		dir, isDir := includeDir(flag, p.Dir)
-		if isDir && p.Module != nil && strings.HasPrefix(dir+string(filepath.Separator), p.Module.Dir+string(filepath.Separator)) || selfContained.MatchString(flag) {
+		if isDir && p.Module != nil && strings.HasPrefix(dir+string(filepath.Separator), p.Module.Dir+string(filepath.Separator)) || selfContained.MatchString(flag) && !strings.HasPrefix(flag, "-fuse-ld=") {
 			continue
 		}
 		return pkg.Path + " builds its C code with " + flag + ", which can bring in what is outside its module"
@@ -310,6 +341,91 @@ func goCommand(ctx context.Context, dir string, env []string, args ...string) ([
 		return nil, fmt.Errorf("go %s: %w: %s", args[0], err, strings.TrimSpace(stderr.String()))
 	}
 	return out, nil
+}
+
+// ModuleFiles are the files of a checkout that say which version of each module its workspace links: the
+// workspace file, the go.mod of each module it uses, and the checksums beside them, as slash paths.
+func ModuleFiles(root string) ([]string, error) {
+	raw, err := os.ReadFile(filepath.Join(root, "go.work"))
+	if err != nil {
+		return nil, err
+	}
+	work, err := modfile.ParseWork("go.work", raw, nil)
+	if err != nil {
+		return nil, err
+	}
+	out := []string{"go.work"}
+	sums := []string{"go.work.sum"}
+	for _, use := range work.Use {
+		dir := path.Clean(filepath.ToSlash(use.Path))
+		out, sums = append(out, path.Join(dir, "go.mod")), append(sums, path.Join(dir, "go.sum"))
+	}
+	for _, sum := range sums {
+		if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(sum))); err == nil {
+			out = append(out, sum)
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+// versionFiles are the files that decide which version of each module a build links, for what the go
+// command says in GOWORK and GOMOD: the workspace file, the go.mod of each module that it uses and of each
+// directory that stands for a module, and the checksums and the lists of vendored modules beside them. A
+// module of the workspace can decide a version though no package of the build is from it. One that is not
+// there is named as well, because it can come.
+func versionFiles(gowork, gomod string) ([]string, error) {
+	var out, mains []string
+	local := func(base string, replaces []*modfile.Replace) {
+		for _, r := range replaces {
+			if r.New.Version != "" {
+				continue
+			}
+			dir := filepath.FromSlash(r.New.Path)
+			if !filepath.IsAbs(dir) {
+				dir = filepath.Join(base, dir)
+			}
+			out = append(out, filepath.Join(dir, "go.mod"))
+		}
+	}
+	if gowork != "" && gowork != "off" {
+		raw, err := os.ReadFile(gowork)
+		if err != nil {
+			return nil, err
+		}
+		work, err := modfile.ParseWork(gowork, raw, nil)
+		if err != nil {
+			return nil, err
+		}
+		base := filepath.Dir(gowork)
+		out = append(out, gowork, strings.TrimSuffix(gowork, ".work")+".work.sum", filepath.Join(base, "vendor", "modules.txt"))
+		local(base, work.Replace)
+		for _, use := range work.Use {
+			dir := filepath.FromSlash(use.Path)
+			if !filepath.IsAbs(dir) {
+				dir = filepath.Join(base, dir)
+			}
+			mains = append(mains, filepath.Join(dir, "go.mod"))
+		}
+	} else if gomod != "" && gomod != os.DevNull {
+		mains = append(mains, gomod)
+	}
+	for _, file := range mains {
+		raw, err := os.ReadFile(file)
+		if err != nil {
+			return nil, err
+		}
+		mod, err := modfile.Parse(file, raw, nil)
+		if err != nil {
+			return nil, err
+		}
+		base := filepath.Dir(file)
+		out = append(out, file, filepath.Join(base, "go.sum"), filepath.Join(base, "vendor", "modules.txt"))
+		local(base, mod.Replace)
+	}
+	slices.Sort(out)
+	return slices.Compact(out), nil
 }
 
 func workspaceLines(gowork string) ([]string, error) {

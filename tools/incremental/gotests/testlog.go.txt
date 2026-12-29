@@ -1,0 +1,20 @@
+package PACKAGE
+
+import early "0legionearly"
+
+type logger struct{}
+
+func (logger) Getenv(key string) { Saw("getenv", key) }
+func (logger) Stat(name string)  { Saw("stat", name) }
+func (logger) Open(name string)  { Saw("open", name) }
+func (logger) Chdir(dir string)  { Moved(dir) }
+
+func (logger) Asked(what, given string) { saw(Seen{what, given}) }
+
+func init() {
+	if Recording() {
+		early.Early.Hand(logger{})
+	} else {
+		early.Early.Hand(nil)
+	}
+}

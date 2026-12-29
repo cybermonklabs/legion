@@ -1,0 +1,200 @@
+package runtime
+
+import (
+	"internal/goarch"
+	"internal/runtime/atomic"
+	"internal/stringslite"
+	"unsafe"
+)
+
+// legionTell is told what the program asks the runtime about itself or the machine: what it asked, the function that asked,
+// and for a place the file and the line that it was given.
+var legionTell func(what, asker, file string, line int)
+
+func LegionTell(to func(what, asker, file string, line int)) { legionTell = to }
+
+func LegionAsked(what string) { legionAsked(what, "", 0) }
+
+// legionAsked names as the asker the first function outside the runtime. One that the compiler built into its caller goes by
+// the caller's name.
+func legionAsked(what, file string, line int) {
+	if legionTell == nil {
+		return
+	}
+	var pcs [32]uintptr
+	asker := ""
+	for _, pc := range pcs[:callers(1, pcs[:])] {
+		f := findfunc(pc - 1)
+		if !f.valid() {
+			continue
+		}
+		name := funcname(f)
+		if what == "whole" && stringslite.HasPrefix(name, "syscall.") {
+			continue
+		}
+		if !stringslite.HasPrefix(name, "runtime.") && !stringslite.HasPrefix(name, "runtime/") {
+			asker = name
+			break
+		}
+	}
+	// The hook looks at stacks to do its work.
+	if !stringslite.HasPrefix(asker, "HOOK.") {
+		legionTell(what, asker, file, line)
+	}
+}
+
+// legionEntry is called by Func.Entry, which Frames.Next calls as well.
+func legionEntry() {
+	var pcs [1]uintptr
+	if callers(2, pcs[:]) == 1 && stringslite.HasPrefix(funcname(findfunc(pcs[0]-1)), "runtime.") {
+		return
+	}
+	legionAsked("text", "", 0)
+}
+
+// legionFileLine is for an address outside the function that is asked. In a plain test binary the code of a small function can
+// stand there, built into this one, and in the recorded binary the marks can keep it out: then the two give different places.
+func legionFileLine(f *Func, pc uintptr) {
+	if fn := f.raw(); !fn.isInlined() && findfunc(pc)._func != fn {
+		legionAsked("text", "", 0)
+	}
+}
+
+func legionPlace(pc uintptr) {
+	if f := findfunc(pc); f.valid() {
+		u, uf := newInlineUnwinder(f, pc)
+		file, line := u.fileLine(uf)
+		legionAsked("place", file, line)
+	}
+}
+
+var legionMask atomic.Uint32
+
+// LegionMask notes that a program asks the kernel which processors it may use. It is called where the stack may not grow, so
+// it tells nobody.
+//
+//go:nosplit
+func LegionMask() { legionMask.Store(1) }
+
+func LegionMasked() bool { return legionMask.Load() != 0 }
+
+// legionSaid holds a hash of each whole path that the syscall package has made ready for the kernel and not yet handed over.
+var legionSaid [1024]atomic.Uint32
+
+const legionTries = 8
+
+// legionRaw is set once the kernel got a whole path of which LegionWhole was not told.
+var legionRaw atomic.Uint32
+
+func LegionRaw() bool { return legionRaw.Load() != 0 }
+
+// LegionWhole is told each whole path that the os package or the syscall package makes ready for the kernel.
+func LegionWhole(path string) {
+	sum := uint32(legionSeed)
+	for i := 0; i < len(path); i++ {
+		sum = (sum ^ uint32(path[i])) * legionPrime
+	}
+	sum |= 1
+	for i := range uint32(legionTries) {
+		if legionSaid[(sum>>1+i)%uint32(len(legionSaid))].CompareAndSwap(0, sum) {
+			legionAsked("whole", path, 0)
+			return
+		}
+	}
+	// What nobody handed over makes room. At worst a path counts as one that nobody told of.
+	legionSaid[(sum>>1)%uint32(len(legionSaid))].Store(sum)
+	legionAsked("whole", path, 0)
+}
+
+const (
+	legionSeed  = 2166136261
+	legionPrime = 16777619
+)
+
+// legionPaths says which arguments of a system call are paths that the kernel follows: 1 for the first, 2 for the second, 4
+// for the third, 8 for the fourth, 16 for the fifth.
+var legionPaths [512]uint8
+
+func init() {
+	type calls struct {
+		args    uint8
+		numbers []uint16
+	}
+	// From 424 on the numbers are the same everywhere: open_tree, openat2, faccessat2, mount_setattr, fchmodat2; move_mount.
+	all := []calls{{2, []uint16{428, 437, 439, 442, 452}}, {2 | 8, []uint16{429}}}
+	switch goarch.GOARCH {
+	case "amd64":
+		all = append(all,
+			// open stat lstat access truncate chdir mkdir rmdir creat unlink readlink chmod chown lchown utime mknod statfs chroot
+			// umount2 setxattr lsetxattr getxattr lgetxattr listxattr llistxattr removexattr lremovexattr utimes
+			calls{1, []uint16{2, 4, 6, 21, 76, 80, 83, 84, 85, 87, 89, 90, 92, 94, 132, 133, 137, 161, 166, 188, 189, 191, 192, 194, 195, 197, 198, 235}},
+			// rename link mount; symlink
+			calls{1 | 2, []uint16{82, 86, 165}}, calls{2, []uint16{88}},
+			// inotify_add_watch openat mkdirat mknodat fchownat futimesat newfstatat unlinkat readlinkat fchmodat faccessat
+			// utimensat name_to_handle_at statx
+			calls{2, []uint16{254, 257, 258, 259, 260, 261, 262, 263, 267, 268, 269, 280, 303, 332}},
+			// renameat linkat renameat2; symlinkat; fanotify_mark
+			calls{2 | 8, []uint16{264, 265, 316}}, calls{4, []uint16{266}}, calls{16, []uint16{301}})
+	case "arm64":
+		all = append(all,
+			// setxattr lsetxattr getxattr lgetxattr listxattr llistxattr removexattr lremovexattr umount2 statfs truncate chdir chroot
+			calls{1, []uint16{5, 6, 8, 9, 11, 12, 14, 15, 39, 43, 45, 49, 51}},
+			// inotify_add_watch mknodat mkdirat unlinkat faccessat fchmodat fchownat openat readlinkat newfstatat utimensat
+			// name_to_handle_at statx
+			calls{2, []uint16{27, 33, 34, 35, 48, 53, 54, 56, 78, 79, 88, 264, 291}},
+			// linkat renameat renameat2; symlinkat; mount; fanotify_mark
+			calls{2 | 8, []uint16{37, 38, 276}}, calls{4, []uint16{36}}, calls{1 | 2, []uint16{40}}, calls{16, []uint16{263}})
+	default:
+		legionRaw.Store(1)
+	}
+	for _, one := range all {
+		for _, number := range one.numbers {
+			legionPaths[number] = one.args
+		}
+	}
+}
+
+// LegionCall looks at a system call for a whole path of which nobody told. Code can call the kernel with bytes of its own, and
+// golang.org/x/sys does. It is called where the stack may not grow, and in a process that is only half made, so it tells nobody.
+//
+//go:nosplit
+func LegionCall(trap, a1, a2, a3, a4, a5 uintptr) {
+	if trap >= uintptr(len(legionPaths)) {
+		return
+	}
+	args := legionPaths[trap]
+	if args&1 != 0 {
+		legionPath(a1)
+	}
+	if args&2 != 0 {
+		legionPath(a2)
+	}
+	if args&4 != 0 {
+		legionPath(a3)
+	}
+	if args&8 != 0 {
+		legionPath(a4)
+	}
+	if args&16 != 0 {
+		legionPath(a5)
+	}
+}
+
+//go:nosplit
+func legionPath(at uintptr) {
+	// No path is in the first page: the kernel takes a null for none, or refuses it.
+	if at < 4096 || *(*byte)(unsafe.Pointer(at)) != '/' {
+		return
+	}
+	sum := uint32(legionSeed)
+	for ; *(*byte)(unsafe.Pointer(at)) != 0; at++ {
+		sum = (sum ^ uint32(*(*byte)(unsafe.Pointer(at)))) * legionPrime
+	}
+	sum |= 1
+	for i := uint32(0); i < legionTries; i++ {
+		if legionSaid[(sum>>1+i)%uint32(len(legionSaid))].CompareAndSwap(sum, 0) {
+			return
+		}
+	}
+	legionRaw.Store(1)
+}
