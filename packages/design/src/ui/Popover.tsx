@@ -144,6 +144,7 @@ export function PopoverPopup({
         anchor={anchor}
         collisionPadding={8}
         collisionAvoidance={collisionAvoidance}
+        positionMethod={staysInWindow ? "fixed" : "absolute"}
         ref={setPositioner}
         sticky={staysInWindow && anchorOut}
         className={placement.layer}
