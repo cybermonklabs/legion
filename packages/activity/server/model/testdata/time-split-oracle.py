@@ -62,9 +62,17 @@ DECLARE = 'declare_wait'
 DIRECT = {SUBSCRIBE, UNSUBSCRIBE, DECLARE}
 NAMES = re.compile(r'\b(?:envoy_(?:subscribe|unsubscribe|send|list|publish|unpublish|inbox|sessions|whoami|role_get|role_set)|declare_wait)\b')
 CLOCK = re.compile(r'(\d{4}-\d\d-\d\d)[Tt ](\d\d:\d\d:\d\d)(?:\.(\d{1,9}))?([Zz]|[+-]\d\d:\d\d)\Z')
-PR_TOPIC = re.compile(r'(?:notifications\.)?github\.([^.]+)\.([^.]+)\.pr\.(\d+)(?:\.|$)', re.I)
+PR_TOPIC = re.compile(r'github\.([^.]+)\.([^.]+)\.pr\.(\d+)(?:\.|$)', re.I)
 PR_TEXT = re.compile(r'(?:\b(?:pull request|PR)\s*#?\s*|github\.com/[^\s/]+/[^\s/]+/pull/|(?<!\w)#)(\d+)', re.I)
 EPOCH = datetime.datetime(1970, 1, 1)
+PHASE_OF_ROLE = {
+    'planner': 'planning',
+    'implementer': 'implementing',
+    'tester': 'testing',
+    'reviewer': 'reviewing',
+    'merger': 'merging',
+}
+PARENT_INPUT_ROLES = {'user', 'user:agent', 'custom:irc:incoming'}
 
 
 def exact(instant):
@@ -161,7 +169,7 @@ def combine_gaps(gaps):
 
 
 def strongest(decisions):
-    ranked = ('merge_queue_wait', 'ci_wait', 'agent_wait', 'cause_unknown')
+    ranked = PR_PARTS
     known, uncertain = [], []
     for decision in decisions:
         if decision is not None:
@@ -199,6 +207,10 @@ def json_args(text):
         return parsed if isinstance(parsed, dict) else None
     except (TypeError, ValueError):
         return None
+
+
+def topic_key(topic):
+    return topic.removeprefix('notifications.')
 
 
 def raw_call(row, disposition, legacy):
@@ -244,7 +256,7 @@ def raw_call(row, disposition, legacy):
         except (KeyError, TypeError, ValueError):
             return (at, ident, DECLARE, None, 'corrupt', None)
         return (at, ident, DECLARE, wait, defect, wake)
-    return (at, ident, op, tuple(topics), defect, None)
+    return (at, ident, op, tuple(topic_key(topic) for topic in topics), defect, None)
 
 
 def failed_mark(row):
@@ -268,9 +280,12 @@ def failed_mark(row):
 
 
 def exit_mark(row):
-    if failed_mark(row):
-        return False
-    return 'Previous OMP process exited before completing the turn' in row['body'] or row['row_role'] in {'custom:legion-relaunch', 'custom:legion_relaunch'}
+    role,kind,text = row['row_role'],row['row_kind'],row['body']
+    if role == 'assistant' and kind == 'error':
+        return 'Previous OMP process exited before completing the turn' in text and not failed_mark(row)
+    if role == 'user' and kind == 'user':
+        return text.startswith('Your previous process ended because')
+    return role in {'custom:legion-relaunch', 'custom:legion_relaunch'}
 
 
 def pr_number(topic, repository):
@@ -345,6 +360,7 @@ class Session:
         self.last_read = data.get('last')
         self.jobs_read = data.get('jobs', [])
         self.classes_read = data.get('callClasses', [])
+        self.classes_asked = data.get('classes_asked')
         self.ask_read = data.get('askOpenings', [])
         self.closes_read = data.get('askCloses', [])
         self.legacy_calls = data.get('legacy_calls', False)
@@ -444,13 +460,12 @@ class Session:
         return gap('ciRuns', source_key, 'absent', ci_parts)
 
     def topic(self, topic, x, rule):
-        prefix = topic.removeprefix('notifications.')
-        pr = pr_number(prefix, self.repository)
+        pr = pr_number(topic, self.repository)
         if pr is not None:
             return self.pull_request(pr, x, rule)
-        if prefix.startswith('dispatch.issue.'):
+        if topic.startswith('dispatch.issue.'):
             return Decision('agent_wait', rule)
-        return Decision('cause_unknown', rule)
+        return None
 
     def subscription(self, x):
         refusal = read_gap(self.calls_read, 'envoyCalls', PR_PARTS)
@@ -554,6 +569,8 @@ class Session:
         failure = read_gap(self.classes_read, 'callClasses', COMMAND_PARTS)
         if failure:
             return failure
+        if self.classes_asked is not None and call_id not in self.classes_asked:
+            return gap('callClasses', call_id, 'unread', COMMAND_PARTS)
         if call_id not in self.classes:
             return gap('callClasses', call_id, 'absent', COMMAND_PARTS)
         return Decision('build_wait' if self.classes[call_id] == 'lean build' else 'command_wait', '6')
@@ -562,10 +579,8 @@ class Session:
         direct = {'build':'build_wait', 'sleep':'command_wait', 'lock':'command_wait',
                   'ci':'ci_wait', 'merge_queue':'merge_queue_wait', 'person':'person_wait',
                   'subagent':'agent_wait', 'reply':'agent_wait'}
-        if wait == 'mixed':
-            kinds = list(dict.fromkeys(kind for kind, _, _ in targets))
-            if not kinds:
-                return None
+        kinds = list(dict.fromkeys(kind for kind, _, _ in targets))
+        if kinds:
             wait = kinds[(x - a) * len(kinds) // (b - a)]
         if wait in direct:
             return Decision(direct[wait], '6')
@@ -579,7 +594,7 @@ class Session:
             gaps = [d for d in decisions if d.rule == 'gap']
             return combine_gaps(gaps) if gaps else decisions[0]
         if wait == 'envoy':
-            return strongest(self.topic(topic, x, '6') for topic, _ in matching)
+            return strongest(self.topic(topic_key(topic), x, '6') for topic, _ in matching)
         return None
 
     def legion(self, x, outside):
@@ -588,10 +603,12 @@ class Session:
         failure = read_gap(self.events_read, 'legion', ('idle','agent_wait'))
         if failure:
             return failure
-        if not any(event['event_kind'] == 'launch' for event in self.events):
-            return gap('legion', 'launch', 'absent', ('idle','agent_wait'))
         before = [event for event in self.events if source_ns(event['at_ms']) <= x]
-        if before and before[-1]['event_kind'] == 'end' and any(event['event_kind'] == 'launch' for event in self.events if source_ns(event['at_ms']) > x):
+        ended = bool(before and before[-1]['event_kind'] == 'end')
+        launch_scope = before if ended else self.events
+        if not any(event['event_kind'] == 'launch' for event in launch_scope):
+            return gap('legion', 'launch', 'absent', ('idle','agent_wait'))
+        if ended:
             return Decision('idle', '9')
         failure = read_gap(self.states_read, 'legion', ('idle','agent_wait'))
         if failure:
@@ -599,15 +616,16 @@ class Session:
         if not self.states:
             return gap('legion', self.issue or 'issue', 'absent', ('idle','agent_wait'))
         phase, claim, claims, idle_corrupt, claim_corrupt = typed_change(self.states, x, self.role)
-        if idle_corrupt:
-            return self.legion_corrupt(idle_corrupt, ('idle',))
-        if claim == 'idle' and phase is not None and phase != self.role:
-            return Decision('idle', '10')
         if self.role == 'architect':
             if claim_corrupt:
                 return self.legion_corrupt(claim_corrupt, ('agent_wait',))
             if claim == 'idle' and any(role != self.role and state == 'working' for role, (state, _) in claims.items()):
                 return Decision('agent_wait', '11')
+        else:
+            if idle_corrupt:
+                return self.legion_corrupt(idle_corrupt, ('idle',))
+            if claim == 'idle' and phase is not None and phase != PHASE_OF_ROLE.get(self.role):
+                return Decision('idle', '10')
         failure = read_gap(self.admission_read, 'admission', ('agent_wait',))
         if failure:
             return failure
@@ -644,7 +662,7 @@ class Session:
         left = [row for row in self.edges_read if source_ns(row['at_ms']) == a]
         right = [row for row in self.edges_read if source_ns(row['at_ms']) == b]
         if any(row['row_role'] == 'assistant' and row['row_kind'] == 'assistant' for row in left) and any(
-                row['row_role'] == 'user:agent' and row['row_kind'] == 'user' for row in right):
+                row['row_role'] in PARENT_INPUT_ROLES for row in right):
             return Decision('idle', '12')
         return None
 
@@ -747,9 +765,9 @@ class Session:
             label = {'eval':'an eval cell cut at 4,000 characters',
                      'write':'a write cut at 4,000 characters before its path'}[tool]
             if decision.member in ('idle','cause_unknown'):
-                notes.add((label + ' may hold an Envoy call', 'call'))
+                notes.add((f'waits on agents ({label} may hold an Envoy call)', 'call'))
             elif decision.subscription is not None and decision.subscription <= at:
-                notes.add((label + ' may have ended an Envoy subscription', 'subscription'))
+                notes.add((f'other activities ({label} may have ended an Envoy subscription)', 'subscription'))
         return tuple(sorted(notes))
 
     def boundaries(self, a, b, intervals):
@@ -757,13 +775,12 @@ class Session:
         def keep(x):
             if a < x < b:
                 points.add(x)
-        for _, start, end, wait, targets in intervals:
+        for _, start, end, _, targets in intervals:
             keep(start)
             keep(end)
-            if wait == 'mixed':
-                kinds = len({kind for kind, _, _ in targets})
-                for rank in range(1,kinds):
-                    keep(start + ((end-start)*rank+kinds-1)//kinds)
+            kinds = len({kind for kind, _, _ in targets})
+            for rank in range(1,kinds):
+                keep(start + ((end-start)*rank+kinds-1)//kinds)
         for at, _, _, _, _, wake in self.calls:
             keep(at)
             if wake is not None:
@@ -811,7 +828,7 @@ class Session:
             elif op == DECLARE and value:
                 found.add(wait_pr(value))
         for _, _, _, _, targets in intervals:
-            found.update(pr_number(target,self.repository) for kind,target,_ in targets if kind == 'envoy')
+            found.update(pr_number(topic_key(target),self.repository) for kind,target,_ in targets if kind == 'envoy')
         return found - {None}
 
     def span(self):
@@ -1645,14 +1662,16 @@ def local_batch(asked, local, ties, window, proof_keys, entries, consumed):
         if source not in ONE_ROW:
             for key in scoped:
                 contexts[key].setdefault(source,[])
-        if source in {'jobs','callClasses'}:
+        class_ids = None
+        if source=='callClasses':
+            class_ids = request.scalar_keys(r'\bcall_id')
+            demand(class_ids is not None,request.name + ': class request has no verified call IDs')
             for key in scoped:
-                if source=='jobs':
-                    contexts[key]['jobs_covered_from'] = request.lower('ts')
-                else:
-                    call_ids = request.scalar_keys(r'\bcall_id')
-                    demand(call_ids is not None,request.name + ': class request has no verified call IDs')
-                    contexts[key].setdefault('classes_asked',set()).update(call_ids)
+                contexts[key].setdefault('classes_asked',set()).update(class_ids)
+        elif source=='jobs':
+            covered_from = request.lower('ts')
+            for key in scoped:
+                contexts[key]['jobs_covered_from'] = covered_from
         for row in request.rows():
             if source=='workerEvents':
                 key = sessions.get(row['session'])
@@ -1663,6 +1682,8 @@ def local_batch(asked, local, ties, window, proof_keys, entries, consumed):
             if source=='calls':
                 call_count += 1
             demand(key in scoped,request.name + ': row was outside the requested session scope')
+            if class_ids is not None:
+                demand(row['call_id'] in class_ids,request.name + ': row was outside the requested call ID scope')
             context = contexts[key]
             if source=='intervals':
                 intersecting = [item for item in row['in_window']
@@ -1692,13 +1713,15 @@ def local_batch(asked, local, ties, window, proof_keys, entries, consumed):
                 context[source] = row
             else:
                 context[source].append(row)
-        if source in {'marks','edges','last','calls','jobs','callClasses','toolCalls','workerEvents','askOpenings'}:
+        if source in {'marks','edges','last','calls','jobs','toolCalls','workerEvents','askOpenings'}:
             for key in asked-scoped:
                 if source in ('edges','last') and ties[key]['kind']!='subagent':
                     continue
                 if source=='workerEvents' and ties[key]['kind']!='worker':
                     continue
                 contexts[key].setdefault(source,{'refused':'not read for this session'})
+    for context in contexts.values():
+        context.setdefault('callClasses',{'refused':'not read for this session'})
     return contexts,call_count
 
 

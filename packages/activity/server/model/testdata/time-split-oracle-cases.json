@@ -488,7 +488,7 @@
               "message_wait",
               0,
               1200,
-              "mixed",
+              "multiple",
               [["build", "example-target", ""], ["ci", "example-target", ""]]
             ]
           ]
@@ -503,15 +503,18 @@
     },
     {
       "id": "C-CUT1-unnamed",
-      "rows": { "calls": [{ "call_id": "cut", "newest": ["eval", 0, false, "{", true] }] },
+      "rows": {
+        "calls": [
+          { "call_id": "cut", "newest": ["eval", 0, false, "{", true] },
+          { "call_id": "reset", "newest": ["envoy_unsubscribe", 1500, false, "{}", false] }
+        ]
+      },
       "fields": {
         "parts.idle": "2000000000",
-        "cut_call_ns": "2000000000",
-        "cut_subscription_wait_ns": "0",
-        "parts_may_include": [
-          ["idle", ["an eval cell cut at 4,000 characters may hold an Envoy call"]]
-        ]
-      }
+        "cut_call_ns": "1500000000",
+        "cut_subscription_wait_ns": "0"
+      },
+      "points": [["1499999999", "idle", "10", []], ["1500000000", "idle", "10", []]]
     },
     {
       "id": "C-CUT2-gap-has-no-note",
