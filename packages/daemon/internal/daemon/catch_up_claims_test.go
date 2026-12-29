@@ -637,7 +637,7 @@ func TestTheEndOfAnUnreadCatchUpAndTheConfirmationOfAStartDoNotEndEachOther(t *t
 	answer := func(issue, ask string) record.ParkedDecision {
 		return record.ParkedDecision{Issue: issue, Ref: "dispatch://" + issue + "/ask/" + ask, Decision: record.DecisionAskAnswered, Actor: "user:alice", At: kept}
 	}
-	own, held := answer("INFRA-12", "ask-1"), answer(child, "ask-3")
+	own, held, rootsOwn := answer("INFRA-12", "ask-1"), answer(child, "ask-3"), answer("INFRA-12", "ask-4")
 	stored := func(reason string) func(*publishedCatchUp, chan error) func() error {
 		return func(c *publishedCatchUp, _ chan error) func() error {
 			c.finished()
@@ -664,13 +664,15 @@ func TestTheEndOfAnUnreadCatchUpAndTheConfirmationOfAStartDoNotEndEachOther(t *t
 		},
 	} {
 		for where, left := range map[string]bool{"in the root's tree": false, "of a child that left the root's tree": true} {
-			t.Run(how+", while a start holds an answer "+where, func(t *testing.T) {
+			t.Run(how+", while a start holds an answer of the root and one "+where, func(t *testing.T) {
 				t.Parallel()
 				c := childsCatchUp(t, child, own)
 				c.tellsAndStops()
-				c.write("keep a later answer of the child and an approval", func(ctx context.Context, tx pgx.Tx) error {
-					if err := c.runner.records.AddParkedDecision(ctx, tx, held); err != nil {
-						return err
+				c.write("keep a later answer of each issue and an approval", func(ctx context.Context, tx pgx.Tx) error {
+					for _, later := range []record.ParkedDecision{held, rootsOwn} {
+						if err := c.runner.records.AddParkedDecision(ctx, tx, later); err != nil {
+							return err
+						}
 					}
 					return c.runner.records.KeepReadmittedApproval(ctx, tx, "INFRA-12", record.KeptApproval{
 						Step: record.DesignStepSpec, Artifact: "artifact-spec", Approved: 7, Latest: 8})
