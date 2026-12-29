@@ -57,6 +57,30 @@ func TestStatementsSplitsAtTheSemicolonsOutsideQuotesAndComments(t *testing.T) {
 		{"select ';'; select \"a;b\"; select $$;$$ -- ;\n", []string{"select ';'", `select "a;b"`, "select $$;$$"}},
 		{"alter table asks add column a text; -- c\rinsert into asks values (1);", []string{"alter table asks add column a text", "insert into asks values (1)"}},
 		{"  ;\n-- only a comment\n;", nil},
+		{"select/*;*/1; /* only a comment; */;", []string{"select     1"}},
+		{
+			`-- before;
+create function body_comments() returns void as $function$
+begin
+    -- keep the line comment; 'quoted'
+    /* keep the block comment; /* nested */ */
+    perform 'it''s; -- literal', $$-- nested; /* literal */$$;
+end;
+$function$ language plpgsql; /* between; */
+select ';'; -- after;
+/* only a comment; */;`,
+			[]string{`create function body_comments() returns void as $function$
+begin
+    -- keep the line comment; 'quoted'
+    /* keep the block comment; /* nested */ */
+    perform 'it''s; -- literal', $$-- nested; /* literal */$$;
+end;
+$function$ language plpgsql`, "select ';'"},
+		},
+		{
+			"-- before;\r\ncreate function crlf_body() returns void as $$\r\nbegin\r\n\t-- keep this comment;\r\n\t/* keep this block; */\r\n\tperform ';';\r\nend;\r\n$$ language plpgsql; -- after;\r\n",
+			[]string{"create function crlf_body() returns void as $$\r\nbegin\r\n\t-- keep this comment;\r\n\t/* keep this block; */\r\n\tperform ';';\r\nend;\r\n$$ language plpgsql"},
+		},
 	} {
 		if got := Statements(tc.text); !slices.Equal(got, tc.want) {
 			t.Errorf("Statements(%q) = %q, want %q", tc.text, got, tc.want)

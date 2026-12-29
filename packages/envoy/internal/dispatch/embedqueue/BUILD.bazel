@@ -89,6 +89,7 @@ go_test(
         "sqlstate_sites_test.go",
         "upkeep_recount_schedule_test.go",
         "vector_versions_test.go",
+        "window_preparation_test.go",
         "write_counts_test.go",
     ],
     args = [

@@ -261,9 +261,11 @@ func TestEveryDownFileRestoresTheSchemaBeforeItsUp(t *testing.T) {
 		ladder.template(t, admin, predecessor)
 	}
 	results := make([][]string, len(ranges))
+	selected := make([]bool, len(ranges))
 	t.Run("migration ranges", func(t *testing.T) {
 		for part, r := range ranges {
 			t.Run(fmt.Sprintf("%d–%d", migrations[r.start].Version, migrations[r.last].Version), func(t *testing.T) {
+				selected[part] = true
 				t.Parallel()
 				ran, failures := checkDownFiles(t, t.Context(), migrations, ladder, r.start, r.end)
 				results[part] = ran
@@ -273,7 +275,12 @@ func TestEveryDownFileRestoresTheSchemaBeforeItsUp(t *testing.T) {
 			})
 		}
 	})
-	for _, ran := range results {
+	selectedRanges := 0
+	for part, ran := range results {
+		if !selected[part] {
+			continue
+		}
+		selectedRanges++
 		if ran == nil {
 			t.Fatal("a range stopped before its last down file, as its failure above says, so the walk's inventory is not checked")
 		}
@@ -281,6 +288,10 @@ func TestEveryDownFileRestoresTheSchemaBeforeItsUp(t *testing.T) {
 	ran := slices.Concat(results...)
 	for _, name := range ran {
 		t.Logf("ran %s", name)
+	}
+	if selectedRanges != len(ranges) {
+		t.Logf("ran %d of %d migration ranges; whole-directory inventory is not checked in a filtered run", selectedRanges, len(ranges))
+		return
 	}
 	paths, err := fs.Glob(migrationFiles, "migrations/*.down.sql")
 	if err != nil {

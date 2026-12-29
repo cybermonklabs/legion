@@ -148,6 +148,11 @@ test("a reset ends the backend of a reset its row gave up on, then empties the d
     expect(await sql(issueCountAndStamp), "before the reset, the issue's count and its stamp").toBe(
       `1/2 at 1, stamped 1 ${taskProgressRule}`
     );
+    let switchRecord: string | undefined;
+    if ((await sql("select to_regclass('public.search_upkeep_switched') is not null")) === "t") {
+      await sql("insert into search_upkeep_switched default values on conflict do nothing");
+      switchRecord = await sql("select xmin from search_upkeep_switched");
+    }
     holder.stdin.write(`select pg_advisory_lock(${key});\n`);
     await expect
       .poll(
@@ -231,6 +236,12 @@ test("a reset ends the backend of a reset its row gave up on, then empties the d
       await sql("select count(*) from podview_metric_cache"),
       "the reset took the cached pod metrics"
     ).toBe("0");
+    if (switchRecord !== undefined) {
+      expect(
+        await sql("select xmin from search_upkeep_switched"),
+        "the reset kept the row that records the switch to search upkeep, not one the server wrote again"
+      ).toBe(switchRecord);
+    }
     expect(
       await tablesTheResetMisses(),
       "the tables of the migrated schema the reset neither empties, reaches through a foreign key, deletes a scenario's rows from, writes back nor keeps with a reason"

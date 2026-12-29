@@ -61,9 +61,12 @@ test_suite(
         size = "small",
         timeout = "short",
         src = "unittest.test.sh",
-        args = ["corpus", method],
+        args = [
+            "corpus",
+            method,
+        ],
         data = _UNITTEST_INPUTS + [
-            "//packages/envoy/cmd/dispatch-migrate:dispatch-migrate",
+            "//packages/envoy/cmd/dispatch-migrate",
             "//packages/envoy/internal/dispatch/store:files_migrations_any",
             "//packages/envoy/scripts:corpus_copy_inputs",
         ],

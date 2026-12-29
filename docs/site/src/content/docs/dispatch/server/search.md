@@ -173,6 +173,29 @@ Coverage fold and recount take one transaction-scoped lock, so a fold cannot add
 Keep the coverage bitmap budget large enough to avoid lossy rechecks of blank-text predicates, rather than relying on estimates of the embedded share.
 Coverage repair takes no pass lease because the two configurations in a rolling release must each run their own repair rather than let the older process stand in for the newer one.
 
+### Preparing the permanent search-upkeep switch
+
+Deploy the queue-aware block reader and the repairs that restore current issue and window text before preparing the schema.
+Every serving process and the oldest permitted rollback release must hold those changes.
+Confirm completed activation and refill before recording historical activation.
+Deploy compatible restore tooling and a nightly producer that exports every allowlisted table from one PostgreSQL snapshot before the schema records a switch.
+An embeddings-only export cannot preserve an edit whose text waits only in `embedding_queue`.
+
+`20261229073000_embedding_window_restore` restores current text, hash and incoming block IDs before deleting satisfied window work.
+It preserves retry state when only block membership changes and leaves unchanged rows untouched.
+`20261229073104_search_upkeep_switched` then records completed activation in the activation's own transaction and backfills an already active database.
+The older trigger functions and compatibility probe keep their preceding behavior.
+The permanent record alone does not stop their work.
+
+Do not delete the record during a reset or image rollback.
+Its presence says that an older embedding or coverage shape can have missed later writes.
+The preparation down files refuse once it exists; rolling back an application image needs no schema downgrade.
+Before the switch, undo the record migration before the writer repair.
+
+Before a later deployment changes the compatibility probe, record the applied writer-repair version and database time after its commit.
+From a fresh authorized connection, confirm that no serving transaction started before that time remains, no prepared transaction remains, and no non-idle virtual-transaction holder has an unobservable start.
+An invocation already open can retain the earlier window-writer body, so migration ancestry alone does not prove that every writer uses the repair.
+
 ### Ranking and paging
 
 A search finds an issue with a terse title by what its spec says, and BM25 can rank the longer issue text below the spec document.

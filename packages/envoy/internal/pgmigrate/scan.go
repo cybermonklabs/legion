@@ -186,17 +186,33 @@ func blankSQLText(text string, out []byte, at int, body, stringsToo bool) {
 	}, nil)
 }
 
+// Statements returns nonempty SQL statements with top-level comments blanked.
+// It preserves quoted text, including dollar-quoted function bodies.
 func Statements(text string) []string {
-	blanked := WithoutComments(text)
+	var blanked strings.Builder
+	blanked.Grow(len(text))
 	var statements []string
-	from := 0
+	from, copied := 0, 0
 	cut := func(to int) {
-		if statement := strings.TrimSpace(blanked[from:to]); statement != "" {
+		blanked.WriteString(text[copied:to])
+		copied = to
+		if statement := strings.TrimSpace(blanked.String()[from:to]); statement != "" {
 			statements = append(statements, statement)
 		}
 	}
 	lexSQL(text, true, func(token sqlToken) {
-		if token.kind == sqlOther && text[token.start:token.end] == ";" {
+		switch {
+		case token.kind == sqlComment:
+			blanked.WriteString(text[copied:token.start])
+			for i := token.start; i < token.end; i++ {
+				c := text[i]
+				if c != '\n' && c != '\r' {
+					c = ' '
+				}
+				blanked.WriteByte(c)
+			}
+			copied = token.end
+		case token.kind == sqlOther && text[token.start:token.end] == ";":
 			cut(token.start)
 			from = token.end
 		}
