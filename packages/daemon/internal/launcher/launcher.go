@@ -762,6 +762,7 @@ type manager struct {
 	requests           map[string]request
 	credentialRead     func(matched bool)
 	childStarting      func(mark startMark)
+	signal             func(pid int, sig syscall.Signal) error
 	frameDecoded       func(frame shimwire.Frame)
 	stopAsked          func()
 	clock              redialClock

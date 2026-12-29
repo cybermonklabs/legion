@@ -121,12 +121,10 @@ func TestAStopEndsTheRunsContext(t *testing.T) {
 	t.Parallel()
 	m := agentManager(t)
 	signalled := make(chan int, 4)
-	signal := signalGeneration
-	signalGeneration = func(pid int, sig syscall.Signal) error {
+	m.signal = func(pid int, sig syscall.Signal) error {
 		signalled <- pid
-		return signal(pid, sig)
+		return signalGeneration(pid, sig)
 	}
-	t.Cleanup(func() { signalGeneration = signal })
 	life, endRun := context.WithCancel(context.Background())
 	active := &child{generation: 1, endRun: endRun, unproven: make(chan struct{}), done: make(chan struct{})}
 	go func() {

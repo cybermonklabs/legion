@@ -18,15 +18,21 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 )
 
-var signalGeneration = func(pid int, sig syscall.Signal) error {
-	target := -pid
-	switch {
-	case os.Getpid() == 1:
-		target = -1
-	case pid == 0:
+func signalEverything(sig syscall.Signal) error {
+	if f := fault.ProcKillError(syscall.Kill(-1, sig)); f != nil && f.Class != fault.Gone {
+		return fmt.Errorf("signal role processes: %w", f.Err)
+	}
+	return nil
+}
+
+func signalGeneration(pid int, sig syscall.Signal) error {
+	if pid == 0 {
 		return errors.New("signal role processes: no process of the role is named, and process group 0 is the launcher's own")
 	}
-	if f := fault.ProcKillError(syscall.Kill(target, sig)); f != nil && f.Class != fault.Gone {
+	if os.Getpid() == 1 {
+		return signalEverything(sig)
+	}
+	if f := fault.ProcKillError(syscall.Kill(-pid, sig)); f != nil && f.Class != fault.Gone {
 		return fmt.Errorf("signal role processes: %w", f.Err)
 	}
 	return nil
@@ -263,7 +269,10 @@ func (g *pidGuard) signalNamespace(sig syscall.Signal) error {
 	defer g.mu.Unlock()
 	held := g.held()
 	if len(held) == 0 {
-		return signalGeneration(0, sig)
+		if os.Getpid() != 1 {
+			return nil
+		}
+		return signalEverything(sig)
 	}
 	listed, err := listNamespace("/proc", held)
 	if err != nil {
@@ -359,12 +368,19 @@ func (m *manager) cleanExitedGeneration() {
 	}
 }
 
+func (m *manager) signalling() func(int, syscall.Signal) error {
+	if m.signal != nil {
+		return m.signal
+	}
+	return signalGeneration
+}
+
 func (m *manager) signalChild(active *child, sig syscall.Signal) error {
 	if active.process == nil {
 		return nil
 	}
 	if !m.namespaced {
-		return signalGeneration(active.pid, sig)
+		return m.signalling()(active.pid, sig)
 	}
 	if f := fault.ProcHandleSignalError(active.process.Signal(sig)); f != nil && f.Class != fault.Gone {
 		return fmt.Errorf("signal role %s: %w", m.role, f.Err)
