@@ -72,6 +72,13 @@ func TestACallersTokenOfEveryListedAudienceVerifies(t *testing.T) {
 		if caller.Account.Address != workerAccount {
 			t.Errorf("VerifyCaller(a token of %q) = %+v, want the account", audience, caller.Account)
 		}
+		if caller.Pod != podUID {
+			t.Errorf("VerifyCaller(a token of %q) names the pod %q, want %q, which its token is bound to", audience, caller.Pod, podUID)
+		}
+	}
+	unbound, err := verifier.VerifyCaller(ctx, rig.issuer.Mint(t, rig.key, rig.issuer.Claims(workerAccount, "broker-new")))
+	if err != nil || unbound.Pod != "" {
+		t.Errorf("VerifyCaller(a token bound to no pod) = %+v, %v, want its account and no pod", unbound, err)
 	}
 	if _, err := verifier.VerifyCaller(ctx, rig.podToken(t, "broker-other")); !errors.Is(err, oidc.ErrAudience) {
 		t.Errorf("VerifyCaller(a token of an unlisted audience) = %v, want oidc.ErrAudience", err)

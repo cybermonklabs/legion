@@ -474,6 +474,12 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 		p.writeError(ctx, w, request, err)
 		return
 	}
+	switch {
+	case session.Instance != "":
+		decided.Registration = registrationRecord("pod", session.Instance, decided.Session)
+	case subjectTokenType == oauthwire.SubjectTokenTypePaneSession:
+		decided.Registration = registrationRecord("pane", session.Principal, decided.Session)
+	}
 	var placeholderAnswer map[string]any
 	var resp oauth2.AccessResponder
 	switch {
@@ -526,6 +532,10 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 			delete(resp.ToMap(), "scope")
 		}
 		resp.SetExtra(oauthwire.ExtraApproveRequest, answer)
+	}
+	if err := p.tellPath(ctx, request, resp, binding.ID != ""); err != nil {
+		p.writeError(ctx, w, request, err)
+		return
 	}
 	p.oauth.WriteAccessResponse(ctx, w, request, resp)
 }
@@ -743,6 +753,8 @@ func (p *Provider) decide(ctx context.Context, request oauth2.Requester, subject
 	}
 	written.Introspectors = p.exchange.introspectorsOf(claims.Principal)
 	written.AccountIssuer, written.AccountSubject, written.CredentialCreatedAt = "", "", 0
+	written.Path, written.PathProblem, written.Programs = "", "", nil
+	written.PersonSignInID, written.Registration, written.BindingID = "", "", ""
 	if err := writeProjectScope(request, &written, claims, read); err != nil {
 		return "", err
 	}
@@ -1304,11 +1316,12 @@ func (p *Provider) personSignIn(ctx context.Context, subjectTokenType string, se
 	if err != nil {
 		return SignInState{}, oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
 	}
-	createdAt, err := p.store.SignInCreatedAt(ctx, person, thumbprint)
+	signIn, createdAt, err := p.store.SignInRow(ctx, person, thumbprint)
 	if err != nil {
 		return SignInState{}, oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
 	}
 	decided.AccountIssuer, decided.AccountSubject = oidc.CanonicalIssuer(issuer), subject
+	decided.PersonSignInID = signIn
 	recordCredentialCreatedAt(decided, createdAt)
 	return state, nil
 }
