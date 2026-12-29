@@ -13,8 +13,16 @@
 -- side by side.
 --
 -- The build fails with SQLSTATE 23505 where two rows differ in the case of their repository alone,
--- and names their key. Delete the row that is not current, and run the migration again: the runner
--- drops the INVALID index that the failed build leaves, and builds the index again. The build is
--- concurrent, so no read or write of a head waits for it.
+-- and names their key. Keep the row that is current, and delete the other in one transaction with the
+-- move of its former heads (pull_request_former_heads). The delete alone takes them with it, and
+-- Dispatch reads them to decide whether a check's result still counts at a later head:
+--
+--   begin;
+--   select check_states_rekey_former_heads('<repo of the row to delete>', '<repo of the row to keep>', <number>);
+--   delete from pull_request_heads where repo = '<repo of the row to delete>' and number = <number>;
+--   commit;
+--
+-- Then run the migration again: the runner drops the INVALID index that the failed build leaves, and
+-- builds the index again. The build is concurrent, so no read or write of a head waits for it.
 create unique index concurrently if not exists pull_request_heads_one_row
     on pull_request_heads (lower(repo), number);

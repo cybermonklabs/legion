@@ -387,7 +387,8 @@ func markHeadNotStored(err error) error {
 // A pull request has one row whatever the spelling of its repository (the unique index
 // pull_request_heads_one_row, the conflict target of each insert): a write under `acme/widgets`
 // lands on the row stored as `Acme/Widgets`, which keeps its spelling. The write reads that spelling
-// first (storedHeadSpelling), since every other statement here finds the row by its exact key.
+// first (storedHeadSpelling), since some of its statements find the row by its exact key, as those of
+// writeHeadLifetime do.
 //
 // The write also keeps the pull request's current open lifetime and the heads that lifetime's
 // pushes replaced (pull_request_former_heads), in the same transaction (writeHeadLifetime):
@@ -1459,8 +1460,8 @@ var (
 //
 // The attributed rows are read through pull_request_heads_issue_head's leading column, as
 // MergeOfIssue's are: the rows one issue's key holds are the handful of pull requests
-// attributed to that issue. The linked rows are read through pull_request_heads_repo_head's
-// leading column, one repository's rows for each linked pull request.
+// attributed to that issue. The linked rows are read through pull_request_heads_one_row, one row for
+// each linked pull request.
 //
 // answers is what the caller's own request learned from GitHub and stored nowhere (HeadAnswers): a
 // writer's read passes none and reads the stored rows, and a read-only caller's read passes its

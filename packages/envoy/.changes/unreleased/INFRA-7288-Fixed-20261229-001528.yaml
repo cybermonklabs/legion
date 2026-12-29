@@ -5,8 +5,10 @@ body: |-
   holds this, and each insert names it as its conflict target, so a write in another spelling lands
   on the row that stands. A write no longer looks for a second row to merge and drop.
   The migration builds the index concurrently. Where two rows differ in the case of their repository
-  alone, the build fails and names their key: delete the row that is not current, then run the
-  migration again.
+  alone, the build fails and names their key. Keep the row that is current. In one transaction, run
+  `select check_states_rekey_former_heads('<repo of the row to delete>', '<repo of the row to keep>', <number>);`
+  and then delete the other row, because the delete alone also deletes that row's former heads,
+  which Dispatch reads to decide whether a check's result still counts. Then run the migration again.
 time: 2026-12-29T00:15:28Z
 custom:
   Issue: INFRA-7288
