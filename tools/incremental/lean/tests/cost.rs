@@ -3,6 +3,9 @@
 #![cfg(target_os = "linux")]
 #![allow(missing_docs)]
 
+use incremental::message::Question;
+use incremental::store::{Maker, Record, Store};
+use leanplug::{opens, plug};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -10,6 +13,7 @@ use std::fs;
 use std::os::unix::fs::{MetadataExt as _, symlink};
 use std::path::PathBuf;
 use std::process::Command;
+use std::rc::Rc;
 
 /// The size of the shared library that each module of `Use` loads.
 const LIBRARY: u64 = 1 << 20;
@@ -68,6 +72,25 @@ impl Project {
     fn run_after(&self, edit: impl FnOnce(&Self)) -> BTreeMap<String, String> {
         edit(self);
         self.run().0
+    }
+
+    /// Writes each result down once more as if this version of the program had made it, and it had found that the module opened
+    /// this directory: with the answer of now, whatever the compile got.
+    fn say_made_by(&self, version: &str, opened: &str) {
+        let dir = self.0.join("store");
+        let mut store = Store::open(&dir).unwrap();
+        let answer = opens::answer(&self.0.join("root").join(opened));
+        let note = store.facts.note(Question::Own(opens::OPENS.to_owned(), opened.to_owned()), answer);
+        let with_note = |record: &Rc<Record>| {
+            let mut record = Record::clone(record);
+            record.notes.push(Rc::from([note]));
+            record
+        };
+        let records: Vec<Record> = store.units().flat_map(|unit| store.records(unit)).map(with_note).collect();
+        fs::remove_dir_all(dir.join("records")).unwrap();
+        fs::create_dir(dir.join("records")).unwrap();
+        let maker = Maker { plugin: "lean".to_owned(), version: version.to_owned(), ..Maker::default() };
+        store.write(&Rc::new(maker), records).unwrap();
     }
 
     /// What `lakeside` says of it.
@@ -203,6 +226,21 @@ fn a_library_that_is_built_again_is_another_one_in_the_same_run() {
     assert_eq!((&second, library(&project)), (&fresh, LIBRARY));
     let same: Vec<_> = first.iter().filter(|(name, identity)| second.get(*name) == Some(identity)).collect();
     assert!(same.is_empty(), "the library is another one for each: {same:?}");
+}
+
+/// Version 4 wrote down of a directory how it could be opened after the compile, also where that was another answer than the
+/// compile got. Such a record looks as if it held, so nothing of that version is used. The same records under the version of
+/// now are used: it is the version that says no.
+#[test]
+fn what_an_older_version_said_of_a_directory_is_not_believed() {
+    let project = Project::new("older", "-- one\n", 4);
+    let (first, _) = project.run();
+    assert_eq!(first.len(), 5);
+    project.say_made_by(plug::VERSION, "Use");
+    assert_eq!(project.run().0, BTreeMap::new(), "nothing changed, and this version made it");
+    project.say_made_by("4", "Use");
+    assert_eq!(project.run().0, first, "another version made it");
+    assert_eq!(project.run().0, BTreeMap::new(), "it is made anew");
 }
 
 /// A record that does not say all that its compile read, and a module that only a later build imports it from.
