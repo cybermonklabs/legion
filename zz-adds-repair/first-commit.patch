@@ -1,0 +1,1529 @@
+diff --git a/packages/envoy/.changes/unreleased/INFRA-7364-edit-one-read-back-Changed-20261229-042000.yaml b/packages/envoy/.changes/unreleased/INFRA-7364-edit-one-read-back-Changed-20261229-042000.yaml
+deleted file mode 100644
+index 554790ab8d..0000000000
+--- a/packages/envoy/.changes/unreleased/INFRA-7364-edit-one-read-back-Changed-20261229-042000.yaml
++++ /dev/null
+@@ -1,9 +0,0 @@
+-kind: Changed
+-body: |-
+-  An agent's edit that adds a table row or blocks, or that replaces a paragraph by blocks, holds its issue's lock for less time.
+-  To compare the document with its stored text, the server now parses the same text once, where it parsed it two to four times.
+-  An edit that names its blocks with their tokens runs its operations once, and not twice.
+-  What an edit stores and what it refuses stay the same.
+-time: 2026-12-29T04:20:00Z
+-custom:
+-  Issue: INFRA-7364
+diff --git a/packages/envoy/internal/dispatch/api/block_edits_test.go b/packages/envoy/internal/dispatch/api/block_edits_test.go
+index 640d2fd53a..5f39ae5bde 100644
+--- a/packages/envoy/internal/dispatch/api/block_edits_test.go
++++ b/packages/envoy/internal/dispatch/api/block_edits_test.go
+@@ -154,7 +154,7 @@ func TestDocumentEditsBesideAnUnstampedBrowserBlockAreAccepted(t *testing.T) {
+ 				if err != nil {
+ 					t.Fatal(err)
+ 				}
+-				if verdict, err := pmdoc.RefuseMisreadStored(nil, "", browserTree, before, nil); err != nil || verdict.Refusal == nil {
++				if verdict, err := pmdoc.RefuseMisreadStored(nil, "", browserTree, before); err != nil || verdict.Refusal == nil {
+ 					t.Fatalf("the browser block has no stored-text mismatch to excuse: verdict=%+v error=%v", verdict, err)
+ 				}
+ 				body := map[string]any{"ops": []map[string]any{{"op": "replace", "find": "Other text.", "with": "Changed."}}}
+diff --git a/packages/envoy/internal/dispatch/docs/BUILD.bazel b/packages/envoy/internal/dispatch/docs/BUILD.bazel
+index 3edfd49da5..9293134936 100644
+--- a/packages/envoy/internal/dispatch/docs/BUILD.bazel
++++ b/packages/envoy/internal/dispatch/docs/BUILD.bazel
+@@ -352,7 +352,6 @@ go_test(
+         "edit_notice_spread_test.go",
+         "edit_notices_loop_test.go",
+         "edit_notices_test.go",
+-        "edit_read_backs_hooks_test.go",
+         "edit_rebuild_plain_test.go",
+         "edit_rebuild_refusal_test.go",
+         "edit_source_rule_test.go",
+@@ -388,7 +387,6 @@ go_test(
+         "graph_previous_release_unseen_test.go",
+         "graph_previous_release_version_test.go",
+         "growth_test.go",
+-        "guard_coverage_hooks_test.go",
+         "guarded_cut_receipt_test.go",
+         "guarded_markers_test.go",
+         "history_fold_test.go",
+diff --git a/packages/envoy/internal/dispatch/docs/accept.go b/packages/envoy/internal/dispatch/docs/accept.go
+index e73ce74de1..d4c11909d6 100644
+--- a/packages/envoy/internal/dispatch/docs/accept.go
++++ b/packages/envoy/internal/dispatch/docs/accept.go
+@@ -56,7 +56,7 @@ func acceptedSuggestionTree(valid pmdoc.ValidDocument, match pmdoc.Range, id, wi
+ 			return nil, err
+ 		}
+ 	}
+-	next = settleAccepted(valid, next, found, with, nil)
++	next = settleAccepted(valid, next, found, with)
+ 	if err := refuseCodePipeInTableCell(valid, next, found, "replace_with", "replace_with", with, "reject the suggestion, or reply asking for text the cell can hold"); err != nil {
+ 		return nil, err
+ 	}
+@@ -94,8 +94,8 @@ func refuseCutLink(tree *pmdoc.Node, at pmdoc.TextblockAt, match pmdoc.Range, wi
+ 	)}
+ }
+ 
+-func settleAccepted(before pmdoc.ValidDocument, after *pmdoc.Node, found matchBlocks, with string, kept *pmdoc.WrittenReadBack) *pmdoc.Node {
+-	return pmdoc.AgreeWithReadBack(before.Node(), after, found.first, found.lastAfter(after), with != "", kept)
++func settleAccepted(before pmdoc.ValidDocument, after *pmdoc.Node, found matchBlocks, with string) *pmdoc.Node {
++	return pmdoc.AgreeWithReadBack(before.Node(), after, found.first, found.lastAfter(after), with != "")
+ }
+ 
+ func acceptedCode(tree *pmdoc.Node, with string, at pmdoc.TextblockAt, match pmdoc.Range) string {
+diff --git a/packages/envoy/internal/dispatch/docs/edits.go b/packages/envoy/internal/dispatch/docs/edits.go
+index 83127c7785..938ec2689f 100644
+--- a/packages/envoy/internal/dispatch/docs/edits.go
++++ b/packages/envoy/internal/dispatch/docs/edits.go
+@@ -497,7 +497,7 @@ func landInsert(valid pmdoc.ValidDocument, boundary pmdoc.Boundary, at pmdoc.Ran
+ 	return valid.InsertAt(boundary, with)
+ }
+ 
+-func (t *batchTree) writeInsert(valid pmdoc.ValidDocument, boundary pmdoc.Boundary, at pmdoc.Range, with *pmdoc.Node, backs blockReadBacks, kept *pmdoc.WrittenReadBack) (*pmdoc.Node, error) {
++func (t *batchTree) writeInsert(valid pmdoc.ValidDocument, boundary pmdoc.Boundary, at pmdoc.Range, with *pmdoc.Node, backs blockReadBacks) (*pmdoc.Node, error) {
+ 	tree := valid.Node()
+ 	out, err := landInsert(valid, boundary, at, with)
+ 	if err != nil {
+@@ -508,7 +508,7 @@ func (t *batchTree) writeInsert(valid pmdoc.ValidDocument, boundary pmdoc.Bounda
+ 		if err != nil {
+ 			return nil, err
+ 		}
+-		out = pmdoc.AgreeWithReadBack(tree, out, index, index, false, kept)
++		out = pmdoc.AgreeWithReadBack(tree, out, index, index, false)
+ 	}
+ 	if err := pmdoc.RepeatedBlockID(tree, out, with); err != nil {
+ 		return nil, &ErrInvalidOp{Field: "markdown", Reason: err.Error()}
+@@ -516,7 +516,7 @@ func (t *batchTree) writeInsert(valid pmdoc.ValidDocument, boundary pmdoc.Bounda
+ 	if backs == nil {
+ 		return out, nil
+ 	}
+-	if err := t.refuseMisreadWrite("markdown", out, with, kept); err != nil {
++	if err := t.refuseMisreadWrite("markdown", out, with); err != nil {
+ 		return nil, err
+ 	}
+ 	return out, nil
+@@ -794,52 +794,47 @@ func checkEditPrecondition(tree *pmdoc.Node, precondition model.EditPrecondition
+ 	return "", &ErrPreconditionFailed{CurrentDocument: currentDocument, Mismatches: mismatches}
+ }
+ 
+-type guardCoverage struct {
+-	covered, required, uncovered, rewritten map[string]struct{}
+-}
+-
+-func newGuardCoverage(precondition model.EditPrecondition) *guardCoverage {
++func requirePreconditionCoverage(tree *batchTree, ops []model.EditOp, precondition model.EditPrecondition, before string) (unguarded []model.EditBlockPrecondition, err error) {
++	if precondition.Document != "" {
++		return nil, nil
++	}
+ 	covered := make(map[string]struct{}, len(precondition.Blocks))
+ 	for _, block := range precondition.Blocks {
+ 		covered[block.ID] = struct{}{}
+ 	}
+-	return &guardCoverage{
+-		covered: covered, required: make(map[string]struct{}), uncovered: make(map[string]struct{}), rewritten: make(map[string]struct{}),
+-	}
+-}
+-
+-func (g *guardCoverage) collect(current *batchTree, op model.EditOp) error {
+-	names, removed, rewrites, err := operationPreconditionBlocks(current, op)
+-	if err != nil {
+-		return err
+-	}
+-	for _, id := range names {
+-		g.required[id] = struct{}{}
+-	}
+-	if len(removed) > 0 {
+-		valid, err := current.validated("UncoveredBlocks")
++	required, uncovered, rewritten := make(map[string]struct{}), make(map[string]struct{}), make(map[string]struct{})
++	if _, err := runBatch(tree, ops, func(current *batchTree, op model.EditOp) error {
++		names, removed, rewrites, err := operationPreconditionBlocks(current, op)
+ 		if err != nil {
+ 			return err
+ 		}
+-		for _, block := range valid.UncoveredBlocks(removed, g.covered) {
+-			g.uncovered[block] = struct{}{}
++		for _, id := range names {
++			required[id] = struct{}{}
+ 		}
++		if len(removed) > 0 {
++			valid, err := current.validated("UncoveredBlocks")
++			if err != nil {
++				return err
++			}
++			for _, block := range valid.UncoveredBlocks(removed, covered) {
++				uncovered[block] = struct{}{}
++			}
++		}
++		for _, id := range rewrites {
++			rewritten[id] = struct{}{}
++		}
++		return nil
++	}, before, nil); err != nil {
++		return nil, err
+ 	}
+-	for _, id := range rewrites {
+-		g.rewritten[id] = struct{}{}
+-	}
+-	return nil
+-}
+-
+-func (g *guardCoverage) unguarded(start *batchTree, before string) ([]model.EditBlockPrecondition, error) {
+-	if missing := unnamedBlocks(g.required, g.covered); len(missing) > 0 {
++	if missing := unnamedBlocks(required, covered); len(missing) > 0 {
+ 		return nil, &ErrInvalidPrecondition{Reason: "blocks must include tokens for resolved blocks: " + strings.Join(missing, ", ")}
+ 	}
+-	unremoved, unrewritten := unnamedBlocks(g.uncovered, g.covered), unnamedBlocks(g.rewritten, g.covered)
++	unremoved, unrewritten := unnamedBlocks(uncovered, covered), unnamedBlocks(rewritten, covered)
+ 	if len(unremoved) == 0 && len(unrewritten) == 0 {
+ 		return nil, nil
+ 	}
+-	valid, err := start.validated("EncodeTokenJSON")
++	valid, err := tree.validated("EncodeTokenJSON")
+ 	if err != nil {
+ 		return nil, err
+ 	}
+@@ -853,44 +848,6 @@ func (g *guardCoverage) unguarded(start *batchTree, before string) ([]model.Edit
+ 	return readBlockTokens(unrewritten, tokens.blocks), nil
+ }
+ 
+-func requirePreconditionCoverage(tree *batchTree, ops []model.EditOp, precondition model.EditPrecondition, before string) (unguarded []model.EditBlockPrecondition, err error) {
+-	if precondition.Document != "" {
+-		return nil, nil
+-	}
+-	coverage := newGuardCoverage(precondition)
+-	if _, err := runBatch(tree, ops, coverage.collect, before, nil); err != nil {
+-		return nil, err
+-	}
+-	return coverage.unguarded(tree, before)
+-}
+-
+-func applyGuardedBatch(start *batchTree, ops []model.EditOp, precondition model.EditPrecondition, before string) (batch editBatch, unguarded []model.EditBlockPrecondition, err error) {
+-	if precondition.Document != "" {
+-		batch, err = applyBatch(start, ops, nil, before)
+-		return batch, nil, err
+-	}
+-	coverage := newGuardCoverage(precondition)
+-	var refused error
+-	operation := -1
+-	batch, err = applyBatch(start, ops, func(current *batchTree, op model.EditOp) error {
+-		operation++
+-		if refused == nil {
+-			if err := coverage.collect(current, op); err != nil {
+-				refused = stampOperation(operation, err)
+-			}
+-		}
+-		return nil
+-	}, before)
+-	if err == nil {
+-		err = refused
+-	}
+-	if err != nil {
+-		return editBatch{}, nil, err
+-	}
+-	unguarded, err = coverage.unguarded(start, before)
+-	return batch, unguarded, err
+-}
+-
+ func unnamedBlocks(blocks, covered map[string]struct{}) []string {
+ 	unnamed := make([]string, 0, len(blocks))
+ 	for id := range blocks {
+@@ -1096,7 +1053,6 @@ type editBatch struct {
+ 	written    []operationWrite
+ 	moveBlocks map[string]bool
+ 	backs      blockReadBacks
+-	kept       *pmdoc.WrittenReadBack
+ }
+ 
+ type operationWrite struct {
+@@ -1584,11 +1540,11 @@ func appendFootnoteLabels(labels, more []string) []string {
+ 	return labels
+ }
+ 
+-func (t *batchTree) refuseMisreadWrite(field string, out, fragment *pmdoc.Node, kept *pmdoc.WrittenReadBack) error {
++func (t *batchTree) refuseMisreadWrite(field string, out, fragment *pmdoc.Node) error {
+ 	if t.deferReadBack(field, out, fragment) {
+ 		return nil
+ 	}
+-	return invalidSchemaOp(field, pmdoc.RefuseMisreadWrite(t.node, out, kept))
++	return invalidSchemaOp(field, pmdoc.RefuseMisreadWrite(t.node, out))
+ }
+ 
+ func (t *batchTree) deferReadBack(field string, out, fragment *pmdoc.Node) bool {
+@@ -1745,19 +1701,15 @@ func runBatch(start *batchTree, ops []model.EditOp, validate operationValidator,
+ 		for index := range ops {
+ 			predicted = appendFootnoteLabels(predicted, replacements[index])
+ 		}
+-		_, _ = runBatchWithFootnotes(newBatchTree(start.node), ops, nil, before, nil, nil, predicted, replacements)
++		_, _ = runBatchWithFootnotes(newBatchTree(start.node), ops, nil, before, nil, predicted, replacements)
+ 		for index := range ops {
+ 			labels = appendFootnoteLabels(labels, replacements[index])
+ 		}
+ 	}
+-	var kept *pmdoc.WrittenReadBack
+-	if backs != nil {
+-		kept = &pmdoc.WrittenReadBack{}
+-	}
+-	return runBatchWithFootnotes(start, ops, validate, before, backs, kept, labels, nil)
++	return runBatchWithFootnotes(start, ops, validate, before, backs, labels, nil)
+ }
+ 
+-func runBatchWithFootnotes(start *batchTree, ops []model.EditOp, validate operationValidator, before string, backs blockReadBacks, kept *pmdoc.WrittenReadBack, labels []string, replacements map[int][]string) (editBatch, error) {
++func runBatchWithFootnotes(start *batchTree, ops []model.EditOp, validate operationValidator, before string, backs blockReadBacks, labels []string, replacements map[int][]string) (editBatch, error) {
+ 	tree := start
+ 	tree.footnotes = labels
+ 	beforeTree := start.node
+@@ -1799,7 +1751,7 @@ func runBatchWithFootnotes(start *batchTree, ops []model.EditOp, validate operat
+ 		if op.Op == "delete" {
+ 			deleted, next, err = deleteOperation(tree, op)
+ 		} else {
+-			next, err = applyOperation(tree, op, budget, backs, kept)
++			next, err = applyOperation(tree, op, budget, backs)
+ 		}
+ 		if err != nil {
+ 			return editBatch{}, stampOperation(index, err)
+@@ -1847,7 +1799,7 @@ func runBatchWithFootnotes(start *batchTree, ops []model.EditOp, validate operat
+ 		tree = tree.next(next, wrote)
+ 	}
+ 	if deferredAt >= 0 {
+-		if err := pmdoc.RefuseMisreadWrite(beforeTree, tree.node, kept); err != nil {
++		if err := pmdoc.RefuseMisreadWrite(beforeTree, tree.node); err != nil {
+ 			return editBatch{}, stampOperation(deferredAt, invalidSchemaOp(deferredField, err))
+ 		}
+ 	}
+@@ -1866,7 +1818,6 @@ func runBatchWithFootnotes(start *batchTree, ops []model.EditOp, validate operat
+ 		written:    written,
+ 		moveBlocks: moveBlocks,
+ 		backs:      backs,
+-		kept:       kept,
+ 	}, nil
+ }
+ 
+@@ -2144,20 +2095,20 @@ func withLineFeeds(op model.EditOp) model.EditOp {
+ 	return op
+ }
+ 
+-func applyOperation(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget, backs blockReadBacks, kept *pmdoc.WrittenReadBack) (*pmdoc.Node, error) {
++func applyOperation(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget, backs blockReadBacks) (*pmdoc.Node, error) {
+ 	into, inside, err := intoBlock(op)
+ 	if err != nil {
+ 		return nil, err
+ 	}
+ 	switch op.Op {
+ 	case "replace":
+-		return applyReplace(tree, op, budget, backs, kept)
++		return applyReplace(tree, op, budget, backs)
+ 	case "insert":
+ 		if op.Markdown == "" {
+ 			return nil, invalidOp("markdown")
+ 		}
+ 		if inside {
+-			return insertInto(tree, op, into, budget, backs, kept)
++			return insertInto(tree, op, into, budget, backs)
+ 		}
+ 		anchor, after, err := anchorOf(op)
+ 		if err != nil {
+@@ -2176,7 +2127,7 @@ func applyOperation(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget,
+ 				return nil, invalidSchemaOp("markdown", err)
+ 			}
+ 			if backs != nil {
+-				if err := tree.refuseMisreadWrite("markdown", out, out, kept); err != nil {
++				if err := tree.refuseMisreadWrite("markdown", out, out); err != nil {
+ 					return nil, err
+ 				}
+ 			}
+@@ -2224,7 +2175,7 @@ func applyOperation(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget,
+ 		if err := insertDoesNotFit(boundary, with, anchorField(after), anchor); err != nil {
+ 			return nil, err
+ 		}
+-		return tree.writeInsert(valid, boundary, at, with, backs, kept)
++		return tree.writeInsert(valid, boundary, at, with, backs)
+ 	case "delete_row":
+ 		if op.Block == "" {
+ 			return nil, invalidOp("block")
+@@ -2555,7 +2506,7 @@ func intoBlock(op model.EditOp) (blockID string, inside bool, err error) {
+ 	return blockID, true, nil
+ }
+ 
+-func insertInto(tree *batchTree, op model.EditOp, blockID string, budget *pmdoc.WriteBudget, backs blockReadBacks, kept *pmdoc.WrittenReadBack) (*pmdoc.Node, error) {
++func insertInto(tree *batchTree, op model.EditOp, blockID string, budget *pmdoc.WriteBudget, backs blockReadBacks) (*pmdoc.Node, error) {
+ 	valid, err := tree.validated("InsertInto")
+ 	if err != nil {
+ 		return nil, invalidSchemaOp("markdown", err)
+@@ -2576,7 +2527,7 @@ func insertInto(tree *batchTree, op model.EditOp, blockID string, budget *pmdoc.
+ 	if backs == nil {
+ 		return out, nil
+ 	}
+-	if err := tree.refuseMisreadWrite("markdown", out, with, kept); err != nil {
++	if err := tree.refuseMisreadWrite("markdown", out, with); err != nil {
+ 		return nil, err
+ 	}
+ 	return out, nil
+@@ -3205,7 +3156,7 @@ func matchedText(at pmdoc.TextblockAt, r pmdoc.Range) string {
+ 	return text.String()
+ }
+ 
+-func applyReplace(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget, backs blockReadBacks, kept *pmdoc.WrittenReadBack) (*pmdoc.Node, error) {
++func applyReplace(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget, backs blockReadBacks) (*pmdoc.Node, error) {
+ 	if op.Find == "" {
+ 		return nil, invalidOp("find")
+ 	}
+@@ -3284,7 +3235,7 @@ func applyReplace(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget, b
+ 		return nil, err
+ 	}
+ 	if blocks {
+-		next = settleBlockReplacement(valid, next, found, at, r, removed, with, op.With, kept)
++		next = settleBlockReplacement(valid, next, found, at, r, removed, with, op.With)
+ 	}
+ 	if backs == nil {
+ 		return next, nil
+@@ -3305,7 +3256,7 @@ func applyReplace(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget, b
+ 		tree.deferReadBack("with", next, with)
+ 		return next, nil
+ 	}
+-	return next, refuseWrittenBlocks(tree, next, with, kept)
++	return next, refuseWrittenBlocks(tree, next, with)
+ }
+ 
+ func markInlineReplacement(tree *batchTree, r pmdoc.Range, with *pmdoc.Node, spelled pmdoc.Spelling) {
+@@ -3449,17 +3400,17 @@ func holdsTextRun(node *pmdoc.Node) bool {
+ 	return held
+ }
+ 
+-func refuseWrittenBlocks(tree *batchTree, next, fragment *pmdoc.Node, kept *pmdoc.WrittenReadBack) error {
++func refuseWrittenBlocks(tree *batchTree, next, fragment *pmdoc.Node) error {
+ 	if err := pmdoc.RepeatedBlockID(tree.node, next, fragment); err != nil {
+ 		return &ErrInvalidOp{Field: "with", Reason: err.Error()}
+ 	}
+-	return tree.refuseMisreadWrite("with", next, fragment, kept)
++	return tree.refuseMisreadWrite("with", next, fragment)
+ }
+ 
+-func settleBlockReplacement(valid pmdoc.ValidDocument, next *pmdoc.Node, found matchBlocks, at pmdoc.TextblockAt, r, removed pmdoc.Range, fragment *pmdoc.Node, with string, kept *pmdoc.WrittenReadBack) *pmdoc.Node {
++func settleBlockReplacement(valid pmdoc.ValidDocument, next *pmdoc.Node, found matchBlocks, at pmdoc.TextblockAt, r, removed pmdoc.Range, fragment *pmdoc.Node, with string) *pmdoc.Node {
+ 	held := at.Node.ID()
+ 	trimSplitEdges(splitHalves(valid.Node(), next, found, at, r), r, removed)
+-	next = settleAccepted(valid, next, found, with, kept)
++	next = settleAccepted(valid, next, found, with)
+ 	carryReplacedBlockIDs(next, found, held, fragment)
+ 	return next
+ }
+diff --git a/packages/envoy/internal/dispatch/docs/guard_coverage_hooks_test.go b/packages/envoy/internal/dispatch/docs/guard_coverage_hooks_test.go
+deleted file mode 100644
+index 8fe9b0d385..0000000000
+--- a/packages/envoy/internal/dispatch/docs/guard_coverage_hooks_test.go
++++ /dev/null
+@@ -1,284 +0,0 @@
+-//go:build testhooks
+-
+-package docs
+-
+-import (
+-	"context"
+-	"errors"
+-	"fmt"
+-	"math/rand/v2"
+-	"regexp"
+-	"slices"
+-	"testing"
+-
+-	"github.com/sjawhar/envoy/internal/dispatch/model"
+-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+-	"github.com/sjawhar/envoy/internal/testcleanup"
+-)
+-
+-var guardedDocuments = []string{
+-	"# Title\n\nIntro with words.\n\n- one\n- two\n  - nested\n\nBetween.\n\n> Quoted.\n\n| h1 | h2 |\n| --- | --- |\n| r1 | s1 |\n| r2 | s2 |\n",
+-	"## Title\n\n:::callout{#c1 kind=\"note\" title=\"T\"}\nAlpha.\n\n- gamma\n:::\n\nIntro with words.\n\n```\ncode line\n```\n\nBetween.[^n]\n\n[^n]: Noted.\n",
+-	"::::decision{#d1}\nWe ship.\n\n:::reading{#e1}\nAs Friday.\n:::\n::::\n\nIntro with words.\n\n1. one\n2. two\n\n# Title\n\n| h1 | h2 |\n| --- | --- |\n| r1 | s1 |\n",
+-}
+-
+-func oneOf[T any](random *rand.Rand, from ...T) T { return from[random.IntN(len(from))] }
+-
+-func generatedGuardedOperation(random *rand.Rand, ids, tables, texts []string) model.EditOp {
+-	block := func() string {
+-		if random.IntN(12) == 0 {
+-			return "gone"
+-		}
+-		return oneOf(random, ids...)
+-	}
+-	quote := func() string {
+-		if random.IntN(12) == 0 {
+-			return oneOf(random, "words", "- one", "1. one", "No such text.")
+-		}
+-		return oneOf(random, texts...)
+-	}
+-	anchored := func(op model.EditOp) model.EditOp {
+-		anchor := oneOf(random, "start", "end", "heading:Title", "block:"+block(), "block:"+block(), quote(), quote())
+-		if random.IntN(2) == 0 {
+-			op.Before = anchor
+-		} else {
+-			op.After = anchor
+-		}
+-		return op
+-	}
+-	switch random.IntN(8) {
+-	case 0, 1:
+-		return model.EditOp{Op: "replace", Find: quote(), With: oneOf(random,
+-			"", "Changed.", "Cited.[^late]", "One.\n\nTwo.", "- a\n- b", "Changed.\n\n[^late]: Defined later.",
+-			":::callout{#c1 kind=\"warning\" title=\"T\"}\nRewritten.\n:::", "[^late]: Defined later.")}
+-	case 2, 3:
+-		op := model.EditOp{Op: "insert", Markdown: oneOf(random,
+-			"", "Added.", "Cited.[^late]", "One.\n\nTwo.", "- a\n- b", "| r3 | s3 |",
+-			":::callout{kind=\"note\" title=\"N\"}\nInside.\n:::", "[^late]: Defined.")}
+-		if random.IntN(6) == 0 {
+-			op.Into = "block:" + block()
+-			return op
+-		}
+-		return anchored(op)
+-	case 4:
+-		if random.IntN(2) == 0 {
+-			return model.EditOp{Op: "delete", Find: quote()}
+-		}
+-		return model.EditOp{Op: "delete", Block: block()}
+-	case 5:
+-		return anchored(model.EditOp{Op: "move", Block: block()})
+-	case 6:
+-		return model.EditOp{Op: "retype", Block: block(), Type: oneOf(random, "callout", "requirement"), Attributes: map[string]any{"kind": "note"}}
+-	}
+-	table := block()
+-	if len(tables) > 0 && random.IntN(4) > 0 {
+-		table = oneOf(random, tables...)
+-	}
+-	return model.EditOp{Op: oneOf(random, "delete_row", "delete_column"), Block: table, Index: []byte(oneOf(random, "0", "1", "2", "9"))}
+-}
+-
+-type guardedEdit struct {
+-	document string
+-	bare     int
+-	ops      []model.EditOp
+-	guard    model.EditPrecondition
+-}
+-
+-func mintBlockIDs(prefix string) {
+-	minted := 0
+-	pmdoc.SetBlockIDGenerator(func() string {
+-		minted++
+-		return fmt.Sprintf("%s-%06d", prefix, minted)
+-	})
+-}
+-
+-func (e guardedEdit) start(t *testing.T) *batchTree {
+-	t.Helper()
+-	mintBlockIDs("held")
+-	tree, err := parseInput(e.document)
+-	if err != nil {
+-		t.Fatal(err)
+-	}
+-	at := 0
+-	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+-		if node.ID() != "" {
+-			if at == e.bare {
+-				node.Attrs.BlockID = pmdoc.Attr[string]{}
+-			}
+-			at++
+-		}
+-		return true
+-	})
+-	mintBlockIDs("new")
+-	return newBatchTree(tree)
+-}
+-
+-func generateGuardedEdit(t *testing.T, seed uint64) guardedEdit {
+-	t.Helper()
+-	if seed == 0 {
+-		edit := guardedEdit{
+-			document: "Intro.\n\n:::callout{#c1 kind=\"note\" title=\"T\"}\nAlpha.\n:::\n",
+-			bare:     -1,
+-			ops: []model.EditOp{
+-				{Op: "replace", Find: "Intro.", With: "Changed."},
+-				{Op: "replace", Find: "Alpha.", With: ":::callout{#c1 kind=\"warning\" title=\"T\"}\nRewritten.\n:::"},
+-			},
+-		}
+-		tree := edit.start(t).node
+-		for _, text := range []string{"Intro.", "Alpha."} {
+-			edit.guard.Blocks = append(edit.guard.Blocks, model.EditBlockPrecondition{ID: blockIDOfText(t, tree, text), Token: "token"})
+-		}
+-		return edit
+-	}
+-	random := rand.New(rand.NewPCG(20261229, seed))
+-	edit := guardedEdit{document: oneOf(random, guardedDocuments...), bare: -1}
+-	if random.IntN(4) == 0 {
+-		edit.bare = random.IntN(12)
+-	}
+-	var ids, tables, texts []string
+-	pmdoc.Walk(edit.start(t).node, func(node *pmdoc.Node) bool {
+-		if id := node.ID(); id != "" {
+-			ids = append(ids, id)
+-			if node.Type == "table" {
+-				tables = append(tables, id)
+-			}
+-		}
+-		if node.Type == "paragraph" || node.Type == "heading" || node.Type == "code_block" {
+-			texts = append(texts, pmdoc.TextContent(node))
+-		}
+-		return true
+-	})
+-	for range 1 + random.IntN(3) {
+-		edit.ops = append(edit.ops, generatedGuardedOperation(random, ids, tables, texts))
+-	}
+-	named := ids
+-	switch random.IntN(3) {
+-	case 1:
+-		named = slices.DeleteFunc(slices.Clone(ids), func(string) bool { return random.IntN(3) == 0 })
+-	case 2:
+-		named = []string{"gone"}
+-	}
+-	for _, id := range named {
+-		edit.guard.Blocks = append(edit.guard.Blocks, model.EditBlockPrecondition{ID: id, Token: "token"})
+-	}
+-	return edit
+-}
+-
+-func coverByASecondRun(start *batchTree, ops []model.EditOp, guard model.EditPrecondition, before string) (editBatch, []model.EditBlockPrecondition, error) {
+-	batch, err := applyBatch(start, ops, nil, before)
+-	if err != nil {
+-		return editBatch{}, nil, err
+-	}
+-	unguarded, err := requirePreconditionCoverage(start, ops, guard, before)
+-	if err != nil {
+-		return editBatch{}, nil, err
+-	}
+-	return batch, unguarded, nil
+-}
+-
+-type guardedAnswer struct {
+-	refusal            string
+-	removed, unguarded []model.EditBlockPrecondition
+-	tree               *pmdoc.Node
+-}
+-
+-func (a guardedAnswer) equal(b guardedAnswer) bool {
+-	return a.refusal == b.refusal && slices.Equal(a.removed, b.removed) && slices.Equal(a.unguarded, b.unguarded) &&
+-		(a.tree == nil) == (b.tree == nil) && (a.tree == nil || a.tree.Equal(b.tree))
+-}
+-
+-func (a guardedAnswer) String() string {
+-	if a.tree == nil {
+-		return fmt.Sprintf("the refusal %q, unguarded removals %v", a.refusal, a.removed)
+-	}
+-	tree, _ := a.tree.JSON()
+-	return fmt.Sprintf("unguarded blocks %v and the tree %s", a.unguarded, tree)
+-}
+-
+-var mintedByTheRun = regexp.MustCompile(`new-\d{6}`)
+-
+-func answerWithNumberedBlocks(batch editBatch, unguarded []model.EditBlockPrecondition, err error) guardedAnswer {
+-	numbers := map[string]string{}
+-	number := func(id string) string {
+-		if numbers[id] == "" {
+-			numbers[id] = fmt.Sprintf("new block %d", len(numbers)+1)
+-		}
+-		return numbers[id]
+-	}
+-	if err != nil {
+-		answer := guardedAnswer{refusal: mintedByTheRun.ReplaceAllStringFunc(fmt.Sprintf("%T: %v", err, err), number)}
+-		var failed *ErrPreconditionFailed
+-		if errors.As(err, &failed) {
+-			answer.removed = failed.Unguarded
+-		}
+-		return answer
+-	}
+-	pmdoc.Walk(batch.tree, func(node *pmdoc.Node) bool {
+-		if id := node.ID(); mintedByTheRun.MatchString(id) {
+-			node.Attrs.BlockID = pmdoc.Some(number(id))
+-		}
+-		return true
+-	})
+-	return guardedAnswer{unguarded: unguarded, tree: batch.tree}
+-}
+-
+-//nolint:paralleltest // it sets the block ids that the whole process mints (pmdoc.SetBlockIDGenerator).
+-func TestOneRunCoversAGuardAsTwoRunsDo(t *testing.T) {
+-	testcleanup.Add(t, func() { pmdoc.SetBlockIDGenerator(nil) })
+-	const edits = 4000
+-	const before = "sha256:before"
+-	stored, unguarded, refusedByTheGuard, refusedByBoth := 0, 0, 0, 0
+-	for seed := range uint64(edits) {
+-		edit := generateGuardedEdit(t, seed)
+-		want := answerWithNumberedBlocks(coverByASecondRun(edit.start(t), edit.ops, edit.guard, before))
+-		got := answerWithNumberedBlocks(applyGuardedBatch(edit.start(t), edit.ops, edit.guard, before))
+-		if !got.equal(want) {
+-			t.Fatalf("seed %d: %+v under the guard %+v on %q without the id of block %d answers\n%v\nwant, as two runs answer,\n%v",
+-				seed, edit.ops, edit.guard.Blocks, edit.document, edit.bare, got, want)
+-		}
+-		_, ran := applyBatch(edit.start(t), edit.ops, nil, before)
+-		_, covered := requirePreconditionCoverage(edit.start(t), edit.ops, edit.guard, before)
+-		switch {
+-		case ran == nil && covered == nil:
+-			stored++
+-			if len(want.unguarded) > 0 {
+-				unguarded++
+-			}
+-		case ran == nil:
+-			refusedByTheGuard++
+-		case covered != nil && covered.Error() != ran.Error():
+-			refusedByBoth++
+-		}
+-	}
+-	t.Logf("%d edits: %d stored, %d of them with an unguarded block; %d refused by the guard alone, %d by the guard and otherwise by an operation",
+-		edits, stored, unguarded, refusedByTheGuard, refusedByBoth)
+-	if stored < edits/20 || unguarded == 0 || refusedByTheGuard < edits/20 || refusedByBoth < edits/20 {
+-		t.Errorf("of %d edits %d are stored, %d of them with an unguarded block, %d are refused by the guard alone and %d by the guard and otherwise by an operation; want a twentieth of each, and an unguarded block",
+-			edits, stored, unguarded, refusedByTheGuard, refusedByBoth)
+-	}
+-}
+-
+-func TestAPreviewRefusesAGuardThatLeavesABlockOut(t *testing.T) {
+-	t.Parallel()
+-	service, artifactID := newTestService(t)
+-	seedServiceText(t, service, artifactID, "Intro.\n\nBody.\n")
+-	settleCurrentGeneration(t, service, artifactID)
+-	tree := liveTree(t, service, artifactID)
+-	token, err := nodeToken(tree.Children[0])
+-	if err != nil {
+-		t.Fatal(err)
+-	}
+-	guard := model.EditPrecondition{Blocks: []model.EditBlockPrecondition{{ID: tree.Children[0].ID(), Token: token}}}
+-	ops := []model.EditOp{{Op: "replace", Find: "Body.", With: "Changed."}}
+-	want := "blocks must include tokens for resolved blocks: " + blockIDOfText(t, tree, "Body.")
+-
+-	_, applied := joinedApplyOps(service, artifactID, ops, editingSession, &guard)
+-	_, _, _, previewed := service.PreviewEdit(context.Background(), artifactID, ops, guard)
+-
+-	for name, err := range map[string]error{"the edit": applied, "its preview": previewed} {
+-		var refusal *ErrInvalidPrecondition
+-		if !errors.As(err, &refusal) || refusal.Reason != want {
+-			t.Errorf("%s under a guard that names the other block alone = %v, want the reason %q", name, err, want)
+-		}
+-	}
+-}
+diff --git a/packages/envoy/internal/dispatch/docs/mutation.go b/packages/envoy/internal/dispatch/docs/mutation.go
+index f87a88518a..13faee32bc 100644
+--- a/packages/envoy/internal/dispatch/docs/mutation.go
++++ b/packages/envoy/internal/dispatch/docs/mutation.go
+@@ -1793,8 +1793,12 @@ func (s *Service) ApplyOps(ctx context.Context, artifactID string, ops []model.E
+ 				}
+ 			}
+ 			stamped := stampAskBlockIDs(tree)
+-			var unguarded []model.EditBlockPrecondition
+-			if write.batch, unguarded, err = applyGuardedBatch(start, ops, *precondition, before); err != nil {
++			if write.batch, err = applyBatch(start, ops, nil, before); err != nil {
++				mutationErr = err
++				return
++			}
++			unguarded, err := requirePreconditionCoverage(start, ops, *precondition, before)
++			if err != nil {
+ 				mutationErr = err
+ 				return
+ 			}
+@@ -1845,7 +1849,7 @@ func (w *batchWrite) judgeStored(beforeValid bool, previous string, after *pmdoc
+ 	if beforeValid {
+ 		before = w.batch.beforeTree
+ 	}
+-	verdict, err := pmdoc.RefuseMisreadStored(before, previous, after, markdown, w.batch.kept)
++	verdict, err := pmdoc.RefuseMisreadStored(before, previous, after, markdown)
+ 	if err != nil {
+ 		return nil, err
+ 	}
+@@ -2651,10 +2655,14 @@ func (s *Service) PreviewEdit(ctx context.Context, artifactID string, ops []mode
+ 	if err != nil {
+ 		return "", "", "", err
+ 	}
+-	batch, _, err := applyGuardedBatch(newBatchTree(tree), ops, base, token)
++	start := newBatchTree(tree)
++	batch, err := applyBatch(start, ops, nil, token)
+ 	if err != nil {
+ 		return "", "", "", err
+ 	}
++	if _, err := requirePreconditionCoverage(start, ops, base, token); err != nil {
++		return "", "", "", err
++	}
+ 	batch, err = settleBatchTree(batch)
+ 	if err != nil {
+ 		return "", "", "", err
+diff --git a/packages/envoy/internal/dispatch/docs/typed_block_delete_test.go b/packages/envoy/internal/dispatch/docs/typed_block_delete_test.go
+index 3f0175eb51..7617982c31 100644
+--- a/packages/envoy/internal/dispatch/docs/typed_block_delete_test.go
++++ b/packages/envoy/internal/dispatch/docs/typed_block_delete_test.go
+@@ -78,7 +78,7 @@ func TestDeletingABlockOfATypedBlockInATightItemKeepsTheBlocksApart(t *testing.T
+ 			if held := len(holder.Children); held != test.blocks {
+ 				t.Fatalf("the delete's holder reads back holding %d blocks, want %d", held, test.blocks)
+ 			}
+-			if verdict, err := pmdoc.RefuseMisreadStored(nil, "", back, markdown, nil); err != nil || verdict.Refusal != nil {
++			if verdict, err := pmdoc.RefuseMisreadStored(nil, "", back, markdown); err != nil || verdict.Refusal != nil {
+ 				t.Fatalf("the stored text %q reads back otherwise than the room: %v, %v", markdown, verdict.Refusal, err)
+ 			}
+ 		})
+diff --git a/packages/envoy/internal/dispatch/docs/typed_block_insert_test.go b/packages/envoy/internal/dispatch/docs/typed_block_insert_test.go
+index 86971fd7e8..6f639cd6e7 100644
+--- a/packages/envoy/internal/dispatch/docs/typed_block_insert_test.go
++++ b/packages/envoy/internal/dispatch/docs/typed_block_insert_test.go
+@@ -1174,7 +1174,7 @@ func TestAMoveLandsInsideTheListItemOrQuoteHoldingItsAnchor(t *testing.T) {
+ 			if want := strings.Replace(rest, test.old, test.new, 1); markdown != want {
+ 				t.Fatalf("after the move = %q, want %q", markdown, want)
+ 			}
+-			if err := pmdoc.RefuseMisreadWrite(tree, out, nil); err != nil {
++			if err := pmdoc.RefuseMisreadWrite(tree, out); err != nil {
+ 				t.Fatalf("the moved document reads back otherwise: %v", err)
+ 			}
+ 		})
+@@ -1222,7 +1222,7 @@ func TestAMoveOutOfASpreadListItemStoresWhatItsMarkdownReadsBack(t *testing.T) {
+ 			if markdown, err := renderTree(out); err != nil || markdown != test.want {
+ 				t.Fatalf("after the move = %q, %v; want %q", markdown, err, test.want)
+ 			}
+-			if err := pmdoc.RefuseMisreadWrite(tree, out, nil); err != nil {
++			if err := pmdoc.RefuseMisreadWrite(tree, out); err != nil {
+ 				t.Fatalf("the moved document reads back otherwise: %v", err)
+ 			}
+ 		})
+diff --git a/packages/envoy/internal/dispatch/pmdoc/BUILD.bazel b/packages/envoy/internal/dispatch/pmdoc/BUILD.bazel
+index 6be2fb85a7..03ecd7357c 100644
+--- a/packages/envoy/internal/dispatch/pmdoc/BUILD.bazel
++++ b/packages/envoy/internal/dispatch/pmdoc/BUILD.bazel
+@@ -166,7 +166,6 @@ go_test(
+     name = "pmdoc_test",
+     size = "medium",  # keep
+     srcs = [
+-        "agree_with_readback_test.go",
+         "attribute_encodings_test.go",
+         "attrs_heap_test.go",
+         "autolink_backslash_test.go",
+@@ -276,7 +275,6 @@ go_test(
+         "read_in_view_test.go",
+         "read_test.go",
+         "read_unshared_test.go",
+-        "readback_hooks_test.go",
+         "readback_test.go",
+         "reanchor_test.go",
+         "refusals_test.go",
+diff --git a/packages/envoy/internal/dispatch/pmdoc/agree_with_readback_test.go b/packages/envoy/internal/dispatch/pmdoc/agree_with_readback_test.go
+deleted file mode 100644
+index 7cc4171f5e..0000000000
+--- a/packages/envoy/internal/dispatch/pmdoc/agree_with_readback_test.go
++++ /dev/null
+@@ -1,294 +0,0 @@
+-package pmdoc
+-
+-import (
+-	"fmt"
+-	"math/rand/v2"
+-	"slices"
+-	"strings"
+-	"testing"
+-
+-	"github.com/sjawhar/envoy/internal/logtest"
+-)
+-
+-var blocksAroundAReplacement = []string{
+-	"%",
+-	"## %",
+-	"- %\n- %",
+-	"* %\n\n* %",
+-	"- %\n\n  %\n- %\n- %",
+-	"- %\n  - %\n  - %\n\n  %\n- %",
+-	"1. %\n2. %",
+-	"- [ ] %\n- [x] %",
+-	"> %\n>\n> %",
+-	"> - %\n> - %\n>\n> %",
+-	"> %\n>\n> 1. %\n>\n>    %\n> 2. %",
+-	"| % |\n| --- |\n| % |",
+-}
+-
+-var blocksOfAReplacement = []string{
+-	"%",
+-	"## %",
+-	"- %\n- %",
+-	"- %\n\n- %",
+-	"* %\n\n  %\n* %",
+-	"1. %\n2. %",
+-	"> %",
+-	"> - %\n> - %\n>\n> %",
+-	"```\n%\n```",
+-}
+-
+-type generatedReplacement struct {
+-	before, after *Node
+-	first, last   int
+-	halves        bool
+-}
+-
+-func (g generatedReplacement) String() string {
+-	before, beforeErr := Render(g.before)
+-	after, afterErr := Render(g.after)
+-	return fmt.Sprintf("%q (%v) edited to %q (%v), blocks %d to %d, halves %v", before, beforeErr, after, afterErr, g.first, g.last, g.halves)
+-}
+-
+-func generateReplacement(t *testing.T, seed uint64) (replacement generatedReplacement, fits bool) {
+-	t.Helper()
+-	random := rand.New(rand.NewPCG(20261229, seed))
+-	texts := 0
+-	write := func(kinds []string, count int) string {
+-		blocks := make([]string, count)
+-		for index := range blocks {
+-			pieces := strings.Split(kinds[random.IntN(len(kinds))], "%")
+-			blocks[index] = pieces[0]
+-			for _, piece := range pieces[1:] {
+-				texts++
+-				blocks[index] += fmt.Sprintf("text%d one two", texts) + piece
+-			}
+-		}
+-		return strings.Join(blocks, "\n\n") + "\n"
+-	}
+-	before, err := Parse(write(blocksAroundAReplacement, 1+random.IntN(4)))
+-	if err != nil {
+-		t.Fatalf("seed %d: %v", seed, err)
+-	}
+-	EnsureBlockIDs(before)
+-	var spaced, paragraphs []*Node
+-	Walk(before, func(node *Node) bool {
+-		switch {
+-		case isList(node) || node.Type == "list_item":
+-			spaced = append(spaced, node)
+-		case node.Type == "paragraph":
+-			paragraphs = append(paragraphs, node)
+-		}
+-		return true
+-	})
+-	if len(paragraphs) == 0 {
+-		return generatedReplacement{}, false
+-	}
+-	replaced := random.IntN(len(paragraphs))
+-	r, err := FindQuote(before, TextContent(paragraphs[replaced]), nil, nil)
+-	if err != nil {
+-		t.Fatalf("seed %d: %v", seed, err)
+-	}
+-	if random.IntN(3) == 0 {
+-		r.From += len("text")
+-	}
+-	if random.IntN(3) == 0 {
+-		r.To -= len(" two")
+-	}
+-	if len(spaced) > 0 && random.IntN(2) == 0 {
+-		node := spaced[random.IntN(len(spaced))]
+-		setListSpread(node, Some(!listSpread(node).Value()))
+-	}
+-	if emptied := random.IntN(len(paragraphs)); emptied != replaced && random.IntN(8) == 0 {
+-		size := Size(before)
+-		paragraphs[emptied].Children = nil
+-		if emptied < replaced {
+-			r.From, r.To = r.From-size+Size(before), r.To-size+Size(before)
+-		}
+-	}
+-	valid, err := ValidateDocument(before, "Splice")
+-	if err != nil {
+-		t.Fatalf("seed %d: %v", seed, err)
+-	}
+-	fragment, err := ParseFragment(write(blocksOfAReplacement, 1+random.IntN(3)), false, NewWriteBudget())
+-	if err != nil {
+-		t.Fatalf("seed %d: %v", seed, err)
+-	}
+-	after, err := valid.Splice(r, fragment)
+-	if err != nil {
+-		return generatedReplacement{}, false
+-	}
+-	first, last, err := valid.BlockIndexes(r)
+-	if err != nil {
+-		t.Fatalf("seed %d: %v", seed, err)
+-	}
+-	return generatedReplacement{
+-		before: before, after: after,
+-		first: first, last: max(first, last+len(after.Children)-len(before.Children)),
+-		halves: random.IntN(4) > 0,
+-	}, true
+-}
+-
+-type wholeReadBackSpreads struct {
+-	settled, keptWrong int
+-}
+-
+-func agreeByTheWholeReadBack(before, doc *Node, first, last int, halves bool) (*Node, wholeReadBackSpreads) {
+-	var spreads wholeReadBackSpreads
+-	out := &Node{Type: doc.Type, Attrs: doc.Attrs, Children: slices.Clone(doc.Children)}
+-	for index := first; index <= last; index++ {
+-		out.Children[index] = cloneNode(doc.Children[index])
+-	}
+-	if halves {
+-		kept := make([]*Node, 0, len(out.Children))
+-		written := writtenChildren(out)
+-		dropped := 0
+-		for index, child := range out.Children {
+-			changed := index >= first && index <= last
+-			if changed {
+-				dropUnwrittenHalves(child)
+-			}
+-			if changed && !slices.Contains(written, child) && child.ID() == "" {
+-				dropped++
+-				continue
+-			}
+-			kept = append(kept, child)
+-		}
+-		out.Children = kept
+-		last -= dropped
+-	}
+-	back, err := ReadBack(out)
+-	if err != nil {
+-		return out, spreads
+-	}
+-	held := map[string]*Node{}
+-	Walk(before, func(node *Node) bool {
+-		if id := node.ID(); id != "" {
+-			held[id] = node
+-		}
+-		return true
+-	})
+-	stale, known := map[string]bool{}, false
+-	if backBefore, err := ReadBack(before); err == nil {
+-		stale, known = spreadIDs(before, backBefore), true
+-	}
+-	spreadDifferences(out, back, first, last, func(node, read *Node) {
+-		id := node.ID()
+-		if previous, ok := held[id]; ok && previous.Equal(node) && (!known || stale[id]) {
+-			spreads.keptWrong++
+-			return
+-		}
+-		spreads.settled++
+-		setListSpread(node, listSpread(read))
+-	})
+-	return out, spreads
+-}
+-
+-const generatedReplacements = 3000
+-
+-func TestListSpreadsSettleAsByTheWholeReadBack(t *testing.T) {
+-	t.Parallel()
+-	cases, settled, keptWrong := 0, 0, 0
+-	for seed := range uint64(generatedReplacements) {
+-		edit, fits := generateReplacement(t, seed)
+-		if !fits {
+-			continue
+-		}
+-		cases++
+-		want, spreads := agreeByTheWholeReadBack(edit.before, edit.after, edit.first, edit.last, edit.halves)
+-		if spreads.settled > 0 {
+-			settled++
+-		}
+-		if spreads.keptWrong > 0 {
+-			keptWrong++
+-		}
+-		got := AgreeWithReadBack(edit.before, edit.after, edit.first, edit.last, edit.halves, nil)
+-		if !got.Equal(want) {
+-			gotJSON, _ := got.JSON()
+-			wantJSON, _ := want.JSON()
+-			t.Fatalf("seed %d: %v settles as\n%s\nwant, by the read-back of the whole document,\n%s", seed, edit, gotJSON, wantJSON)
+-		}
+-		gotMisread, gotErr := newMisread(edit.before, got, 0, nil)
+-		wantMisread, wantErr := newMisread(edit.before, want, 0, nil)
+-		if gotMisread != wantMisread || fmt.Sprint(gotErr) != fmt.Sprint(wantErr) {
+-			t.Fatalf("seed %d: %v is judged %+v, %v; want %+v, %v", seed, edit, gotMisread, gotErr, wantMisread, wantErr)
+-		}
+-	}
+-	t.Logf("%d edits: %d settle a list's spacing, %d keep one that was wrong before the edit", cases, settled, keptWrong)
+-	if cases*10 < generatedReplacements*9 || settled*10 < cases || keptWrong*100 < cases {
+-		t.Errorf("of %d edits %d were made, %d settle a list's spacing and %d keep one that was wrong before the edit; want nine tenths, a tenth and a hundredth",
+-			generatedReplacements, cases, settled, keptWrong)
+-	}
+-}
+-
+-func changedAgain(random *rand.Rand, settled *Node) *Node {
+-	changed := cloneNode(settled)
+-	var texts, spaced []*Node
+-	Walk(changed, func(node *Node) bool {
+-		switch {
+-		case node.Type == "text":
+-			texts = append(texts, node)
+-		case isList(node) || node.Type == "list_item":
+-			spaced = append(spaced, node)
+-		}
+-		return true
+-	})
+-	switch random.IntN(3) {
+-	case 0:
+-		texts[random.IntN(len(texts))].Text = "changed again"
+-	case 1:
+-		if len(spaced) > 0 {
+-			node := spaced[random.IntN(len(spaced))]
+-			setListSpread(node, Some(!listSpread(node).Value()))
+-			break
+-		}
+-		fallthrough
+-	default:
+-		changed.Children = append(changed.Children, &Node{Type: "paragraph", Children: []*Node{{Type: "text", Text: "Added again."}}})
+-	}
+-	return changed
+-}
+-
+-//nolint:paralleltest // it replaces the default logger with logtest.SetDefault.
+-func TestAKeptReadBackAnswersAsANewOne(t *testing.T) {
+-	logtest.SetDefault(t, &logtest.Recorder{})
+-	cases, shared, changed, refused := 0, 0, 0, 0
+-	for seed := range uint64(generatedReplacements) {
+-		edit, fits := generateReplacement(t, seed)
+-		if !fits {
+-			continue
+-		}
+-		cases++
+-		var kept WrittenReadBack
+-		settled := AgreeWithReadBack(edit.before, edit.after, edit.first, edit.last, edit.halves, &kept)
+-		if want := AgreeWithReadBack(edit.before, edit.after, edit.first, edit.last, edit.halves, nil); !settled.Equal(want) {
+-			gotJSON, _ := settled.JSON()
+-			wantJSON, _ := want.JSON()
+-			t.Fatalf("seed %d: %v settles with a kept read-back as\n%s\nwant, with none,\n%s", seed, edit, gotJSON, wantJSON)
+-		}
+-		got, want := RefuseMisreadWrite(edit.before, settled, &kept), RefuseMisreadWrite(edit.before, settled, nil)
+-		if fmt.Sprint(got) != fmt.Sprint(want) {
+-			t.Fatalf("seed %d: %v is refused with a kept read-back as %v, want, with none, %v", seed, edit, got, want)
+-		}
+-		stored := settled
+-		if random := rand.New(rand.NewPCG(seed, 20261229)); random.IntN(3) == 0 {
+-			changed++
+-			stored = changedAgain(random, settled)
+-		}
+-		previous, markdown := renderedMarkdown(t, edit.before), renderedMarkdown(t, stored)
+-		if kept.Markdown == markdown {
+-			shared++
+-		}
+-		gotVerdict, gotErr := RefuseMisreadStored(edit.before, previous, stored, markdown, &kept)
+-		wantVerdict, wantErr := RefuseMisreadStored(edit.before, previous, stored, markdown, nil)
+-		if fmt.Sprint(gotVerdict, gotErr) != fmt.Sprint(wantVerdict, wantErr) {
+-			t.Fatalf("seed %d: %v, stored as %q, is judged with a kept read-back %+v, %v; want, with none, %+v, %v", seed, edit, markdown, gotVerdict, gotErr, wantVerdict, wantErr)
+-		}
+-		if want != nil || wantVerdict.Refusal != nil {
+-			refused++
+-		}
+-	}
+-	t.Logf("%d edits: the stored text of %d is the kept one, %d change after the read-back, %d are refused", cases, shared, changed, refused)
+-	if shared*2 < cases || changed*4 < cases || refused == 0 {
+-		t.Errorf("of %d edits %d store the kept text, %d change after the read-back and %d are refused; want half, a quarter and one", cases, shared, changed, refused)
+-	}
+-}
+diff --git a/packages/envoy/internal/dispatch/pmdoc/block_work_hooks_test.go b/packages/envoy/internal/dispatch/pmdoc/block_work_hooks_test.go
+index 40e824f47d..f1bb00181a 100644
+--- a/packages/envoy/internal/dispatch/pmdoc/block_work_hooks_test.go
++++ b/packages/envoy/internal/dispatch/pmdoc/block_work_hooks_test.go
+@@ -82,9 +82,9 @@ func TestCountReadBacksReportsEachParse(t *testing.T) {
+ 		want []int
+ 	}{
+ 		{"a read-back", func() error { _, err := ReadBack(next); return err }, []int{len(after)}},
+-		{"a write that reads as written", func() error { return RefuseMisreadWrite(previous, next, nil) }, []int{len(after)}},
++		{"a write that reads as written", func() error { return RefuseMisreadWrite(previous, next) }, []int{len(after)}},
+ 		{"stored text that reads as written", func() error {
+-			verdict, err := RefuseMisreadStored(previous, before, next, after, nil)
++			verdict, err := RefuseMisreadStored(previous, before, next, after)
+ 			if err == nil {
+ 				err = verdict.Refusal
+ 			}
+diff --git a/packages/envoy/internal/dispatch/pmdoc/blocks.go b/packages/envoy/internal/dispatch/pmdoc/blocks.go
+index b1a9f1fa82..9409f8ada7 100644
+--- a/packages/envoy/internal/dispatch/pmdoc/blocks.go
++++ b/packages/envoy/internal/dispatch/pmdoc/blocks.go
+@@ -737,7 +737,7 @@ func agreeAtTops(doc, out *Node, tops ...*Node) *Node {
+ 	if first > last {
+ 		return out
+ 	}
+-	return AgreeWithReadBack(doc, out, first, last, false, nil)
++	return AgreeWithReadBack(doc, out, first, last, false)
+ }
+ 
+ type MoveDoesNotFitError struct {
+diff --git a/packages/envoy/internal/dispatch/pmdoc/insert_test.go b/packages/envoy/internal/dispatch/pmdoc/insert_test.go
+index fee1bf7ca8..55194f323b 100644
+--- a/packages/envoy/internal/dispatch/pmdoc/insert_test.go
++++ b/packages/envoy/internal/dispatch/pmdoc/insert_test.go
+@@ -408,7 +408,7 @@ func TestMoveBlockLandsWhereAnInsertAnchoredThereLands(t *testing.T) {
+ 			if id, _ := blockOfText(t, out, "Moved."); id != moved {
+ 				t.Errorf("the moved block carries %q, want %q", id, moved)
+ 			}
+-			if err := RefuseMisreadWrite(doc, out, nil); err != nil {
++			if err := RefuseMisreadWrite(doc, out); err != nil {
+ 				t.Errorf("the moved tree reads back otherwise: %v", err)
+ 			}
+ 		})
+diff --git a/packages/envoy/internal/dispatch/pmdoc/readback.go b/packages/envoy/internal/dispatch/pmdoc/readback.go
+index 51b5046520..997d861a9d 100644
+--- a/packages/envoy/internal/dispatch/pmdoc/readback.go
++++ b/packages/envoy/internal/dispatch/pmdoc/readback.go
+@@ -9,7 +9,6 @@ import (
+ 	"slices"
+ 	"sort"
+ 	"strings"
+-	"sync"
+ )
+ 
+ type skip struct {
+@@ -28,7 +27,8 @@ type WrittenReadBack struct {
+ }
+ 
+ func ReadBack(doc *Node) (*Node, error) {
+-	return readBack(doc, maxSpanCells, nil)
++	written, err := readBackWritten(doc, maxSpanCells)
++	return written.Tree, err
+ }
+ 
+ func RenderingOf(stored string) (rendering string, read bool, err error) {
+@@ -72,24 +72,17 @@ func OtherRenderer(stamp *int) bool {
+ 	return stamp == nil || *stamp != RendererVersion
+ }
+ 
+-func readBack(doc *Node, spanCells int, kept *WrittenReadBack) (*Node, error) {
+-	r, err := render(doc, spanCells)
+-	if err != nil {
+-		return nil, err
+-	}
+-	read, err := readKept(doc, r.b.String(), kept)
+-	return read.Tree, err
++func readBack(doc *Node, spanCells int) (*Node, error) {
++	written, err := readBackWritten(doc, spanCells)
++	return written.Tree, err
+ }
+ 
+-func readKept(doc *Node, markdown string, kept *WrittenReadBack) (WrittenReadBack, error) {
+-	if kept != nil && kept.Tree != nil && kept.Markdown == markdown {
+-		return *kept, nil
+-	}
+-	read, err := readStored(doc, markdown)
+-	if err == nil && kept != nil {
+-		*kept = read
++func readBackWritten(doc *Node, spanCells int) (WrittenReadBack, error) {
++	r, err := render(doc, spanCells)
++	if err != nil {
++		return WrittenReadBack{}, err
+ 	}
+-	return read, err
++	return readStored(doc, r.b.String())
+ }
+ 
+ func readStored(doc *Node, markdown string) (WrittenReadBack, error) {
+@@ -99,12 +92,12 @@ func readStored(doc *Node, markdown string) (WrittenReadBack, error) {
+ }
+ 
+ func NewMisread(before, after *Node) (string, error) {
+-	found, err := newMisread(before, after, maxSpanCells, nil)
++	found, err := newMisread(before, after, maxSpanCells)
+ 	return found.reason, err
+ }
+ 
+-func newMisread(before, after *Node, spanCells int, kept *WrittenReadBack) (misread, error) {
+-	backAfter, err := readBack(after, spanCells, kept)
++func newMisread(before, after *Node, spanCells int) (misread, error) {
++	backAfter, err := readBack(after, spanCells)
+ 	if err != nil && !errors.Is(err, ErrSchema) {
+ 		return misread{}, err
+ 	}
+@@ -112,7 +105,7 @@ func newMisread(before, after *Node, spanCells int, kept *WrittenReadBack) (misr
+ 	if err == nil && readDifference(written, backAfter, skip{}) == "" {
+ 		return misread{}, nil
+ 	}
+-	backBefore, beforeErr := readBack(before, spanCells, nil)
++	backBefore, beforeErr := readBack(before, spanCells)
+ 	if beforeErr != nil && !errors.Is(beforeErr, ErrSchema) {
+ 		return misread{}, beforeErr
+ 	}
+@@ -151,7 +144,7 @@ func documentMisread(doc *Node) (read WrittenReadBack, found misread, refused er
+ 		}
+ 		return WrittenReadBack{}, misread{}, nil, err
+ 	}
+-	reading, refused, err := storedMisread(doc, r.b.String(), nil)
++	reading, refused, err := storedMisread(doc, r.b.String())
+ 	return reading.read, reading.misread(), refused, err
+ }
+ 
+@@ -162,8 +155,8 @@ func RefuseMisreadDocument(doc *Node) error {
+ 	return refuseMisread(misread, refused, err)
+ }
+ 
+-func RefuseMisreadWrite(before, after *Node, kept *WrittenReadBack) error {
+-	misread, err := newMisread(before, after, 0, kept)
++func RefuseMisreadWrite(before, after *Node) error {
++	misread, err := newMisread(before, after, 0)
+ 	return refuseMisread(misread, nil, err)
+ }
+ 
+@@ -280,13 +273,13 @@ func differingSpan(wanted, read string) string {
+ 	return fmt.Sprintf("%q as %q", string(w[prefix:len(w)-suffix]), string(r[prefix:len(r)-suffix]))
+ }
+ 
+-func AgreeWithReadBack(before, doc *Node, first, last int, halves bool, kept *WrittenReadBack) *Node {
++func AgreeWithReadBack(before, doc *Node, first, last int, halves bool) *Node {
+ 	out := &Node{Type: doc.Type, Attrs: doc.Attrs, Children: slices.Clone(doc.Children)}
+ 	for index := first; index <= last; index++ {
+ 		out.Children[index] = cloneNode(doc.Children[index])
+ 	}
+ 	if halves {
+-		children := make([]*Node, 0, len(out.Children))
++		kept := make([]*Node, 0, len(out.Children))
+ 		written := writtenChildren(out)
+ 		dropped := 0
+ 		for index, child := range out.Children {
+@@ -298,15 +291,12 @@ func AgreeWithReadBack(before, doc *Node, first, last int, halves bool, kept *Wr
+ 				dropped++
+ 				continue
+ 			}
+-			children = append(children, child)
++			kept = append(kept, child)
+ 		}
+-		out.Children = children
++		out.Children = kept
+ 		last -= dropped
+ 	}
+-	if !slices.ContainsFunc(out.Children[first:last+1], holdsList) {
+-		return out
+-	}
+-	back, err := readBack(out, maxSpanCells, kept)
++	back, err := ReadBack(out)
+ 	if err != nil {
+ 		return out
+ 	}
+@@ -317,28 +307,17 @@ func AgreeWithReadBack(before, doc *Node, first, last int, halves bool, kept *Wr
+ 		}
+ 		return true
+ 	})
+-	staleBefore := sync.OnceValues(func() (map[string]bool, bool) { return staleSpreads(before) })
++	stale, known := staleSpreads(before)
+ 	spreadDifferences(out, back, first, last, func(node, read *Node) {
+ 		id := node.ID()
+-		if previous, ok := held[id]; ok && previous.Equal(node) {
+-			if stale, known := staleBefore(); !known || stale[id] {
+-				return
+-			}
++		if previous, ok := held[id]; ok && previous.Equal(node) && (!known || stale[id]) {
++			return
+ 		}
+ 		setListSpread(node, listSpread(read))
+ 	})
+ 	return out
+ }
+ 
+-func holdsList(block *Node) bool {
+-	found := false
+-	Walk(block, func(node *Node) bool {
+-		found = isList(node) || node.Type == "list_item"
+-		return !found
+-	})
+-	return found
+-}
+-
+ func staleSpreads(before *Node) (map[string]bool, bool) {
+ 	back, err := ReadBack(before)
+ 	if err != nil {
+diff --git a/packages/envoy/internal/dispatch/pmdoc/readback_hooks_test.go b/packages/envoy/internal/dispatch/pmdoc/readback_hooks_test.go
+deleted file mode 100644
+index 60f898effc..0000000000
+--- a/packages/envoy/internal/dispatch/pmdoc/readback_hooks_test.go
++++ /dev/null
+@@ -1,71 +0,0 @@
+-//go:build testhooks
+-
+-package pmdoc
+-
+-import "testing"
+-
+-//nolint:paralleltest // it counts the read-backs of the whole process (CountReadBacksForTest), which a test beside it would add to.
+-func TestTheThreeChecksParseTheSameMarkdownOnce(t *testing.T) {
+-	const before = "Intro.\n\nBody.\n\nMiddle.\n\n- kept\n- too\n\nBeside.\n"
+-	for _, test := range []struct {
+-		name, replaced, with string
+-		added                bool
+-		stored               string
+-		settling, parses     int
+-	}{
+-		{name: "an added paragraph", replaced: "Body.", with: "Added.", added: true, settling: 0, parses: 1,
+-			stored: "Intro.\n\nBody.\n\nAdded.\n\nMiddle.\n\n- kept\n- too\n\nBeside.\n"},
+-		{name: "a paragraph replaced by two", replaced: "Body.", with: "One.\n\nTwo.", settling: 0, parses: 1,
+-			stored: "Intro.\n\nOne.\n\nTwo.\n\nMiddle.\n\n- kept\n- too\n\nBeside.\n"},
+-		{name: "a paragraph replaced by a list whose spacing agrees", replaced: "Body.", with: "- one\n- two", settling: 1, parses: 1,
+-			stored: "Intro.\n\n- one\n- two\n\nMiddle.\n\n- kept\n- too\n\nBeside.\n"},
+-		{name: "a paragraph beside a list replaced by a list", replaced: "Beside.", with: "- one\n- two", settling: 1, parses: 1,
+-			stored: "Intro.\n\nBody.\n\nMiddle.\n\n- kept\n- too\n\n* one\n* two\n"},
+-		{name: "an item's paragraph replaced by blocks that spread the item", replaced: "kept", with: "One.\n\nTwo.\n\n- three", settling: 1, parses: 2,
+-			stored: "Intro.\n\nBody.\n\nMiddle.\n\n- One.\n\n  Two.\n\n  - three\n- too\n\nBeside.\n"},
+-	} {
+-		t.Run(test.name, func(t *testing.T) {
+-			doc := parsedDoc(t, before)
+-			EnsureBlockIDs(doc)
+-			valid, err := ValidateDocument(doc, "Splice")
+-			if err != nil {
+-				t.Fatal(err)
+-			}
+-			fragment, err := ParseFragment(test.with, false, NewWriteBudget())
+-			if err != nil {
+-				t.Fatal(err)
+-			}
+-			_, at := blockOfText(t, doc, test.replaced)
+-			first, last, err := valid.BlockIndexes(Range{From: at.From + 1, To: at.To - 1})
+-			if err != nil {
+-				t.Fatal(err)
+-			}
+-			if test.added {
+-				at.From = at.To
+-			}
+-			after, err := valid.Splice(at, fragment)
+-			if err != nil {
+-				t.Fatal(err)
+-			}
+-			var parsed []int
+-			defer CountReadBacksForTest(func(bytes int) { parsed = append(parsed, bytes) })()
+-
+-			var kept WrittenReadBack
+-			settled := AgreeWithReadBack(doc, after, first, last+len(after.Children)-len(doc.Children), true, &kept)
+-			settling := len(parsed)
+-			refused := RefuseMisreadWrite(doc, settled, &kept)
+-			stored := renderedMarkdown(t, settled)
+-			verdict, err := RefuseMisreadStored(doc, before, settled, stored, &kept)
+-
+-			if refused != nil || verdict.Refusal != nil || err != nil {
+-				t.Fatalf("the edit is refused: %v, %v, %v", refused, verdict.Refusal, err)
+-			}
+-			if stored != test.stored {
+-				t.Errorf("the document is stored as %q, want %q", stored, test.stored)
+-			}
+-			if settling != test.settling || len(parsed) != test.parses {
+-				t.Errorf("the three checks parsed documents of %v bytes, %d of them to settle the spacing of lists; want %d and %d", parsed, settling, test.parses, test.settling)
+-			}
+-		})
+-	}
+-}
+diff --git a/packages/envoy/internal/dispatch/pmdoc/readback_stored.go b/packages/envoy/internal/dispatch/pmdoc/readback_stored.go
+index 6a2bd6c0aa..203a793a36 100644
+--- a/packages/envoy/internal/dispatch/pmdoc/readback_stored.go
++++ b/packages/envoy/internal/dispatch/pmdoc/readback_stored.go
+@@ -21,8 +21,8 @@ func (s storedReading) misread() misread {
+ 	return misread{kind: "doc", reason: s.difference}
+ }
+ 
+-func storedMisread(doc *Node, markdown string, kept *WrittenReadBack) (reading storedReading, refused error, err error) {
+-	read, err := readKept(doc, markdown, kept)
++func storedMisread(doc *Node, markdown string) (reading storedReading, refused error, err error) {
++	read, err := readStored(doc, markdown)
+ 	if err != nil {
+ 		if errors.Is(err, ErrSchema) {
+ 			return storedReading{}, err, nil
+@@ -47,8 +47,8 @@ type StoredVerdict struct {
+ 	Excused []StoredMisread
+ }
+ 
+-func RefuseMisreadStored(before *Node, previous string, after *Node, markdown string, kept *WrittenReadBack) (StoredVerdict, error) {
+-	reading, refused, err := storedMisread(after, markdown, kept)
++func RefuseMisreadStored(before *Node, previous string, after *Node, markdown string) (StoredVerdict, error) {
++	reading, refused, err := storedMisread(after, markdown)
+ 	switch {
+ 	case err != nil:
+ 		return StoredVerdict{}, err
+@@ -81,7 +81,7 @@ func refusedStoredVerdict(before *Node, previous string, after *Node, refused er
+ 	if before == nil {
+ 		return StoredVerdict{Refusal: refuseMisread(misread{}, refused, nil)}, nil
+ 	}
+-	_, previousRefused, err := storedMisread(before, previous, nil)
++	_, previousRefused, err := storedMisread(before, previous)
+ 	if err != nil {
+ 		return StoredVerdict{}, err
+ 	}
+@@ -103,7 +103,7 @@ func refusedStoredVerdict(before *Node, previous string, after *Node, refused er
+ 	if err != nil {
+ 		return StoredVerdict{}, err
+ 	}
+-	verdict, err := RefuseMisreadStored(before, previous, rest, markdown, nil)
++	verdict, err := RefuseMisreadStored(before, previous, rest, markdown)
+ 	if err != nil {
+ 		return StoredVerdict{}, err
+ 	}
+@@ -266,7 +266,7 @@ func storedMisreadsOf(before *Node, previous string) (*storedMisreads, error) {
+ 	if before == nil {
+ 		return known, nil
+ 	}
+-	reading, refused, err := storedMisread(before, previous, nil)
++	reading, refused, err := storedMisread(before, previous)
+ 	if err != nil {
+ 		return known, err
+ 	}
+@@ -279,7 +279,7 @@ func storedMisreadsOf(before *Node, previous string) (*storedMisreads, error) {
+ 		if err != nil {
+ 			return known, err
+ 		}
+-		if reading, refused, err = storedMisread(rest, markdown, nil); err != nil || refused != nil {
++		if reading, refused, err = storedMisread(rest, markdown); err != nil || refused != nil {
+ 			return known, err
+ 		}
+ 		before = rest
+diff --git a/packages/envoy/internal/dispatch/pmdoc/readback_test.go b/packages/envoy/internal/dispatch/pmdoc/readback_test.go
+index 2581dc2d07..b4903e8d6c 100644
+--- a/packages/envoy/internal/dispatch/pmdoc/readback_test.go
++++ b/packages/envoy/internal/dispatch/pmdoc/readback_test.go
+@@ -247,14 +247,14 @@ func TestRefuseMisreadWriteReadsStoredSpansBackOnABudgetOfTheirOwn(t *testing.T)
+ 	paragraph := &Node{Type: "paragraph", Children: []*Node{{Type: "text", Text: "New."}}}
+ 	shortRow := spanTable([][2]int{{1, 1}, {1, 1}}, [][2]int{{1, 1}})
+ 	spanned := documentBesideSpannedTable(100, 60)
+-	if err := RefuseMisreadWrite(spanned, documentAdding(spanned, paragraph), nil); err != nil {
++	if err := RefuseMisreadWrite(spanned, documentAdding(spanned, paragraph)); err != nil {
+ 		t.Errorf("a paragraph beside a table spanning 5,940 cells: %v, want it stored", err)
+ 	}
+-	if err := RefuseMisreadWrite(spanned, documentAdding(spanned, shortRow), nil); !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), "reads back otherwise") {
++	if err := RefuseMisreadWrite(spanned, documentAdding(spanned, shortRow)); !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), "reads back otherwise") {
+ 		t.Errorf("a short-rowed table beside a table spanning 5,940 cells: %v, want it refused as reading back otherwise", err)
+ 	}
+ 	past := documentBesideSpannedTable(1000, 101)
+-	if err := RefuseMisreadWrite(past, documentAdding(past, paragraph), nil); !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), "limit 100000") {
++	if err := RefuseMisreadWrite(past, documentAdding(past, paragraph)); !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), "limit 100000") {
+ 		t.Errorf("a paragraph beside a table spanning 100,899 cells: %v, want it refused naming the read-back limit", err)
+ 	}
+ }
+@@ -364,7 +364,7 @@ func TestAMarksMarkerIsLeftOutOfTheReadBack(t *testing.T) {
+ 	linked := &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: []*Node{
+ 		text("beta", Mark{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some("https://a.example"), Title: Null[string]()}}}),
+ 	}}}}
+-	if verdict, err := RefuseMisreadStored(nil, "", linked, "[beta](https://b.example)\n", nil); err != nil || verdict.Refusal == nil {
++	if verdict, err := RefuseMisreadStored(nil, "", linked, "[beta](https://b.example)\n"); err != nil || verdict.Refusal == nil {
+ 		t.Errorf("another link address was judged %v, %v, want refusal", verdict.Refusal, err)
+ 	}
+ }
+@@ -408,7 +408,7 @@ func TestAnEditsTableCellsTakeTheAlignmentTheirMarkdownReadsBackWith(t *testing.
+ 	if err != nil {
+ 		t.Fatal(err)
+ 	}
+-	verdict, err := RefuseMisreadStored(before, previous, settled, rendered, nil)
++	verdict, err := RefuseMisreadStored(before, previous, settled, rendered)
+ 	if err != nil || verdict.Refusal != nil {
+ 		t.Fatalf("the settled text %q was refused: %v, %v", rendered, verdict.Refusal, err)
+ 	}
+diff --git a/packages/envoy/internal/dispatch/pmdoc/run_segments_test.go b/packages/envoy/internal/dispatch/pmdoc/run_segments_test.go
+index 3872092b43..6b73e88b28 100644
+--- a/packages/envoy/internal/dispatch/pmdoc/run_segments_test.go
++++ b/packages/envoy/internal/dispatch/pmdoc/run_segments_test.go
+@@ -68,7 +68,7 @@ func TestAnEditBesideARunWrittenBySegmentsKeepsEveryOtherBlocksBytes(t *testing.
+ 	if again, err := Render(doc); err != nil || again != markdown {
+ 		t.Fatalf("second Render = %q, %v, want %q", again, err, markdown)
+ 	}
+-	if reading, refused, err := storedMisread(doc, markdown, nil); reading.misread().reason != "" || refused != nil || err != nil {
++	if reading, refused, err := storedMisread(doc, markdown); reading.misread().reason != "" || refused != nil || err != nil {
+ 		t.Fatalf("%q reads back otherwise: %q, %v, %v", markdown, reading.misread().reason, refused, err)
+ 	}
+ 	for _, edit := range []struct {
+@@ -100,7 +100,7 @@ func TestAnEditBesideARunWrittenBySegmentsKeepsEveryOtherBlocksBytes(t *testing.
+ 				t.Errorf("%s: block %d and those before it changed bytes: %q", edit.name, index, spliced)
+ 			}
+ 		}
+-		if reading, refused, err := storedMisread(next, spliced, nil); reading.misread().reason != "" || refused != nil || err != nil {
++		if reading, refused, err := storedMisread(next, spliced); reading.misread().reason != "" || refused != nil || err != nil {
+ 			t.Errorf("%s: %q reads back otherwise: %q, %v, %v", edit.name, spliced, reading.misread().reason, refused, err)
+ 		}
+ 	}
+@@ -124,7 +124,7 @@ func TestALargeRunNoOneSpellingReadsBackIsReadBackAFewTimesItsLength(t *testing.
+ 	if limit := 6 * len(rendered); read > limit {
+ 		t.Errorf("rendering %d bytes read back %d bytes, want at most %d", len(rendered), read, limit)
+ 	}
+-	if reading, refused, err := storedMisread(doc, rendered, nil); reading.misread().reason != "" || refused != nil || err != nil {
++	if reading, refused, err := storedMisread(doc, rendered); reading.misread().reason != "" || refused != nil || err != nil {
+ 		t.Errorf("the rendering reads back otherwise: %q, %v, %v", reading.misread().reason, refused, err)
+ 	}
+ }
+diff --git a/packages/envoy/internal/dispatch/pmdoc/typed_blocks_hooks_test.go b/packages/envoy/internal/dispatch/pmdoc/typed_blocks_hooks_test.go
+index 50c71b2539..bd2bf4b654 100644
+--- a/packages/envoy/internal/dispatch/pmdoc/typed_blocks_hooks_test.go
++++ b/packages/envoy/internal/dispatch/pmdoc/typed_blocks_hooks_test.go
+@@ -362,7 +362,7 @@ func TestMinutesAttributeReadsStoredCountsAndKeepsThoseAWriteLeavesUnchanged(t *
+ 			after, err := SetBlockBody(live, "timed-1", []*Node{paragraph}, nil)
+ 			holds("the edit beside duration "+row.Written, after, err)
+ 			if err == nil {
+-				if err := RefuseMisreadWrite(live, after, nil); err != nil {
++				if err := RefuseMisreadWrite(live, after); err != nil {
+ 					t.Errorf("the edit beside duration %q reads back otherwise: %v", row.Written, err)
+ 				}
+ 				if err := RefuseMisreadDocument(after); err != nil {

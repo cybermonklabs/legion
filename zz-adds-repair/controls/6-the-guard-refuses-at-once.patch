@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/docs/edits.go
++++ b/packages/envoy/internal/dispatch/docs/edits.go
+@@ -879,7 +879,7 @@
+ 				refused = stampOperation(operation, err)
+ 			}
+ 		}
+-		return nil
++		return refused
+ 	}, before)
+ 	if err == nil {
+ 		err = refused

@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/docs/mutation.go
++++ b/packages/envoy/internal/dispatch/docs/mutation.go
+@@ -2631,7 +2631,7 @@
+ 	if err != nil {
+ 		return "", "", "", err
+ 	}
+-	batch, _, err := applyGuardedBatch(newBatchTree(tree), ops, base, token)
++	batch, err := applyBatch(newBatchTree(tree), ops, nil, token)
+ 	if err != nil {
+ 		return "", "", "", err
+ 	}

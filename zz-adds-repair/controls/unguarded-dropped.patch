@@ -1,0 +1,13 @@
+--- a/packages/envoy/internal/dispatch/docs/edits.go	2026-12-29 16:28:11.026398287 +0000
++++ b/packages/envoy/internal/dispatch/docs/edits.go	2026-12-29 16:28:12.620395567 +0000
+@@ -887,8 +887,8 @@
+ 	if err != nil {
+ 		return editBatch{}, nil, err
+ 	}
+-	unguarded, err = coverage.unguarded(start, before)
+-	return batch, unguarded, err
++	_, err = coverage.unguarded(start, before)
++	return batch, nil, err
+ }
+ 
+ func unnamedBlocks(blocks, covered map[string]struct{}) []string {
