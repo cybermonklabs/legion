@@ -59,7 +59,7 @@ inject() { # $1 case name, $2 sed program over that case's ci.yaml
 
 # Every injected case adds lines after the step's `set -euo pipefail`, which both copies hold.
 add() { # $1 case name, $2 lines to add
-  inject "$1" "0,/^          set -euo pipefail\$/s//          set -euo pipefail\\n$2/"
+  inject "$1" "/^      - name: Find the comparison base\$/,/^          set -euo pipefail\$/s/^          set -euo pipefail\$/          set -euo pipefail\\n$2/"
 }
 
 # The two ends.
@@ -67,6 +67,9 @@ copy "$WORK/broken" "$BROKEN"
 check "the workflow pair #13945 landed" 1 "$WORK/broken" 'PR_BASE is referenced'
 copy "$WORK/clean" "$ROOT/.github/workflows"
 check "the workflows as they stand" 0 "$WORK/clean"
+
+inject unshared 's/^    steps: \*package_steps$/    steps: [{run: echo}]/'
+check "the worker has its own steps" 1 "$WORK/unshared" 'package-part must use the same steps as ci'
 
 # The first reviewer's four: names its regexes could not see.
 add singleindouble '          : "'"'"'$PR_REVIEW_MISSING'"'"'"'
