@@ -195,6 +195,35 @@ func (x *keptLaneIndex) foundIn(stream string, lane keptLane) (keptFound, bool) 
 	return keptFound{copies: slices.Clone(noted.copies), from: noted.from}, ok
 }
 
+// forgetFound drops the search progress drains noted under the index: progress a former leader's
+// reads made can pass over a message damaged on that leader's disk alone.
+func (x *keptLaneIndex) forgetFound() {
+	if x == nil {
+		return
+	}
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	x.found = nil
+}
+
+// namedOfAnotherLeader is the copies the index names, with the message its reads rested on, where
+// it was published for stream on the reads of a leader other than leader. A pass can publish its
+// index and end before it records its state, so the index can name copies the sweep's own state
+// does not.
+func (x *keptLaneIndex) namedOfAnotherLeader(stream string, leader bus.StreamLeader) (keptCopyWalk, walkedKeptCopy, bool) {
+	if x == nil {
+		return keptCopyWalk{}, walkedKeptCopy{}, false
+	}
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	if !x.published || x.stream != stream || x.leader.Is(leader) {
+		return keptCopyWalk{}, walkedKeptCopy{}, false
+	}
+	var named keptCopyWalk
+	x.walk.each(named.add)
+	return named, walkedKeptCopy{seq: x.through, stored: x.throughAt}, true
+}
+
 func (x *keptLaneIndex) clear() {
 	if x == nil {
 		return

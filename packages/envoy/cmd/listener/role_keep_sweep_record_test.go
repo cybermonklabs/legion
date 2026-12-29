@@ -808,16 +808,18 @@ func TestACopyOfTheLaneAtANamedSequenceIsTheLanesNextCopy(t *testing.T) {
 // pass reads no copy there and only the record names it. The pass must drop the copy it carried,
 // whose end is gone, and keep the record's copy, whose end stands: its index names the role's copy
 // alone. The first row's carried end lies past the record's; the second's is at the record's end's
-// sequence with another store time. In the control row the carried copy's end stands, so the index
-// names both.
+// sequence with another store time; the third row carries no copy, only the gone end, as a pass that
+// carried no name and ended before it adopted the record would leave it. In the control row the
+// carried copy's end stands, so the index names both.
 func TestAGoneCarriedEndDropsNoNameARecordGives(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name       string
-		gone, atIt bool
+		name              string
+		gone, atIt, empty bool
 	}{
 		{name: "the carried copy's end is gone", gone: true},
 		{name: "the carried copy's end is gone at the record's end's sequence", gone: true, atIt: true},
+		{name: "a carry of no copy rests on a gone end", gone: true, empty: true},
 		{name: "control: the carried copy's end stands"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -858,7 +860,9 @@ func TestAGoneCarriedEndDropsNoNameARecordGives(t *testing.T) {
 			}
 			stale := walkedKeptCopy{seq: earlierSeq, stored: copyAt.Time.Add(-time.Hour), window: roleKeepWindow}
 			var carried keptCopyWalk
-			carried.add(lane, stale)
+			if !row.empty {
+				carried.add(lane, stale)
+			}
 			carried.read = walkedKeptCopy{seq: laterSeq, stored: later.Time}
 			if row.atIt {
 				carried.read = walkedKeptCopy{seq: midSeq, stored: mid.Time}
@@ -878,6 +882,153 @@ func TestAGoneCarriedEndDropsNoNameARecordGives(t *testing.T) {
 			}
 			if !view.ready || !slices.EqualFunc(view.named, want, func(a, b walkedKeptCopy) bool { return a.seq == b.seq && a.stored.Equal(b.stored) }) {
 				t.Fatalf("the pass's index (ready %v) names %+v of role %s's lane, want %+v (log:\n%s)", view.ready, view.named, rig.role, want, rig.harness.logs.String())
+			}
+		})
+	}
+}
+
+// TestAnIndexOfAFormerLeadersReadsKeepsItsNamesWhereNoRecordHoldsThem gives the listener an index
+// that names two copies of a role, with copies on other lanes around them, as a pass whose index a
+// leader that no longer leads published, and which ended before it recorded its state, would
+// leave: no record names the copies. The first copy is then deleted from inside the stream, so the
+// pass under the leader that leads reads nothing at its sequence, as a leader on whose disk it is
+// damaged reads nothing there. The pass must publish an index that still names the first copy,
+// and a drain must wait at it with no forward and no notice. In the control row the index rests on
+// the reads of the leader that leads, whose own read is the word on a copy that left: the pass's
+// index names the second copy alone.
+func TestAnIndexOfAFormerLeadersReadsKeepsItsNamesWhereNoRecordHoldsThem(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		former bool
+	}{
+		{name: "the index rests on a former leader's reads", former: true},
+		{name: "control: the index rests on the reads of the leader that leads"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newKeptDrainRig(t, "unrecorded-index")
+			ctx := testwait.Context(t)
+			client := rig.harness.client
+			rig.keep(t, rig.role+"-earlier", "a copy before the role's")
+			_, firstSeq := rig.keep(t, rig.role, "the copy the next leader cannot read")
+			_, secondSeq := rig.keep(t, rig.role, "the copy after it")
+			rig.keep(t, rig.role+"-later", "a copy past the role's")
+			lane := keptLane{role: rig.role}
+			publishIndexNaming(t, rig.cfg, lane, firstSeq, secondSeq)
+			if row.former {
+				formerLeader(rig.cfg.keptIndex)
+			}
+			if _, found, err := client.ReadKeptSweepStart(ctx); err != nil || found {
+				t.Fatalf("UNKNOWN: the stream holds a sweep record (found %v, %v), want none, so that only the index names the copies", found, err)
+			}
+			if err := client.JS().DeleteMsg(bus.Stream, firstSeq); err != nil {
+				t.Fatalf("delete the copy at %d: %v", firstSeq, err)
+			}
+
+			sweepAgain(t, rig.cfg, newKeptRoleSweep())
+
+			var named []uint64
+			for _, walked := range rig.cfg.keptIndex.view(lane).named {
+				named = append(named, walked.seq)
+			}
+			want := []uint64{firstSeq, secondSeq}
+			if !row.former {
+				want = want[1:]
+			}
+			if !slices.Equal(named, want) {
+				t.Fatalf("the pass's index names role %s's copies at %v, want %v (log:\n%s)", rig.role, named, want, rig.harness.logs.String())
+			}
+			if !row.former {
+				return
+			}
+			result := rig.claimAndWalk(t)
+			if forwarded, notices := rig.forwardsSoFar(), givenUpRanges(givenUpNoticesOf(t, client, rig.role)); len(forwarded) != 0 || len(notices) != 0 || result.end != roleKeepCopyWaits || result.waiting != firstSeq {
+				t.Fatalf("the drain forwarded %v, stored the given-up notices %v, ended %v and waits at %d; want no forward, no notice and the drain waiting at the copy at %d", forwarded, notices, result.end, result.waiting, firstSeq)
+			}
+		})
+	}
+}
+
+// TestAFormerLeadersSearchProgressDoesNotCloseAStretchOfTheNextLeadersRecord gives the listener's
+// sweep a copy on another lane to carry, so the index stays when the pass starts, and an index of a
+// former leader's reads with a stretch of a role's lane open over two copies, where a drain noted
+// search progress. It then writes a record of the leader that leads with the same stretch open,
+// as another listener's pass under that leader would. In the first row the progress found the
+// second copy from the stretch's start, as a former leader that passed over the first copy, damaged
+// on its disk, finds it: the pass must not take it, so it reads the stretch itself and its index
+// names both copies. In the control row the progress found the first copy, which the stretch bears
+// out, so the index names both copies whether or not the pass takes it.
+func TestAFormerLeadersSearchProgressDoesNotCloseAStretchOfTheNextLeadersRecord(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name        string
+		pastAnother bool
+	}{
+		{name: "the progress passed over the first copy", pastAnother: true},
+		{name: "control: the progress found the first copy"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newKeptDrainRig(t, "former-progress")
+			ctx := testwait.Context(t)
+			client := rig.harness.client
+			other := keptLane{role: rig.role + "-other"}
+			_, otherSeq := rig.keep(t, other.role, "the copy the sweep carries")
+			_, firstSeq := rig.keep(t, rig.role, "the copy the former leader passed over")
+			_, secondSeq := rig.keep(t, rig.role, "the copy after it")
+			_, endSeq := rig.keep(t, rig.role+"-end", "the copy the record rests on")
+			stream, err := client.StreamID(ctx)
+			if err != nil {
+				t.Fatalf("read the stream's identity: %v", err)
+			}
+			leader, err := client.StreamLeader(ctx)
+			if err != nil {
+				t.Fatalf("read the stream's leader: %v", err)
+			}
+			read := func(seq uint64) bus.StoredMessage {
+				t.Helper()
+				stored, err := client.StoredMessageAt(ctx, seq)
+				if err != nil {
+					t.Fatalf("read the message at %d: %v", seq, err)
+				}
+				return stored
+			}
+			otherAt, firstAt, secondAt, end := read(otherSeq), read(firstSeq), read(secondSeq), read(endSeq)
+			lane := keptLane{role: rig.role}
+			var open keptCopyWalk
+			open.openLane(lane, keptOpenRange{from: firstSeq, through: secondSeq})
+			rig.cfg.keptIndex.publish(open, 1, endSeq, end.Time, stream, leader)
+			progress := firstAt
+			if row.pastAnother {
+				progress = secondAt
+			}
+			rig.cfg.keptIndex.noteFound(lane, firstSeq, progress)
+			if noted, ok := rig.cfg.keptIndex.foundIn(stream, lane); !ok || len(noted.copies) != 1 || noted.copies[0].seq != progress.Sequence {
+				t.Fatalf("UNKNOWN: the index noted the progress %+v (%v), want the copy at %d", noted, ok, progress.Sequence)
+			}
+			formerLeader(rig.cfg.keptIndex)
+			if err := client.PublishKeptSweepStart(ctx, bus.KeptSweepStart{Stream: stream, Base: 1, Through: endSeq, ThroughAt: end.Time, Leader: leader.Name, LeaderSince: leader.Since, Held: []bus.KeptSweepLane{{
+				Subject:     lane.subject(),
+				Open:        firstSeq,
+				OpenThrough: secondSeq,
+			}}}); err != nil {
+				t.Fatalf("write the record: %v", err)
+			}
+			var carried keptCopyWalk
+			carried.add(other, walkedKeptCopy{seq: otherSeq, stored: otherAt.Time, window: roleKeepWindow})
+			carried.read = walkedKeptCopy{seq: endSeq, stored: end.Time}
+			sweep := newKeptRoleSweep()
+			sweep.stream, sweep.carried = stream, carried
+
+			sweepAgain(t, rig.cfg, sweep)
+
+			var named []uint64
+			for _, walked := range rig.cfg.keptIndex.view(lane).named {
+				named = append(named, walked.seq)
+			}
+			if want := []uint64{firstSeq, secondSeq}; !slices.Equal(named, want) {
+				t.Fatalf("the pass's index names role %s's copies at %v, want %v (log:\n%s)", rig.role, named, want, rig.harness.logs.String())
 			}
 		})
 	}
