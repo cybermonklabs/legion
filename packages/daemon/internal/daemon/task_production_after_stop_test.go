@@ -195,15 +195,43 @@ func TestAWorkflowStartStartsAStoppedWorkerAgain(t *testing.T) {
 		t.Fatalf("the finalized merge did not send one fresh production assignment: old=%+v current=%+v review head=%s prompt=%q",
 			old.launch.TaskLaunch, current.launch.TaskLaunch, currentSpec.ReviewHead, current.prompt.DeliveryID)
 	}
+	logTesterSelection := func() {
+		t.Helper()
+		var storedAgent string
+		err := provider.QueryRow(ctx, `select coalesce(task->>'agent', '') from workflow_task_attempts
+			where issue_key = $1 and task_key = $2 and id = $3::uuid`,
+			w.issue, production, current.launch.Attempt).Scan(&storedAgent)
+		t.Logf("production task %s attempt %s: agent stored at take=%q, read error=%v", production, current.launch.Attempt, storedAgent, err)
+		position, positionErr := w.mounted.store.TaskTakePosition(ctx, w.issue, production, current.launch.TeamRun, current.launch.Attempt)
+		oldClaim, found, claimErr := w.mounted.store.ReadClaim(ctx, old.launch.Claim)
+		t.Logf("prior claim %s: stop held at row %d after operator stop; after production start found=%t stop holds=%t stop row=%d last start=%d locator present=%t generation=%d; production take row=%d; read errors=%v, %v",
+			old.launch.Claim, stopped.StoppedStartRow, found, oldClaim.StopHolds(), oldClaim.StoppedStartRow, oldClaim.LastStartRow,
+			oldClaim.Locator != nil, oldClaim.Generation, position, positionErr, claimErr)
+		t.Logf("prior tester at merged revision %d: attempt=%s definition agent=%q decision=%s pass stands=%t independent inputs=%v launches=%+v",
+			merged.Revision, prior.ID, prior.Definition.Agent, prior.Decision, prior.PassStands, prior.Independent, prior.Launches)
+		after, err := w.client.WorkflowSnapshot(ctx, w.issue)
+		if err != nil {
+			t.Logf("read Dispatch after the production start: %v", err)
+			return
+		}
+		generated, generatedFound := taskAttemptOf(after, current.launch.Attempt)
+		previous, priorFound := taskAttemptOf(after, old.launch.Attempt)
+		t.Logf("Dispatch at revision %d: production found=%t definition=%+v previous attempt=%q launches=%+v",
+			after.Revision, generatedFound, generated.Definition, generated.Previous, generated.Launches)
+		t.Logf("prior tester after production starts: found=%t decision=%s pass stands=%t independent inputs=%v launches=%+v",
+			priorFound, previous.Decision, previous.PassStands, previous.Independent, previous.Launches)
+	}
 	reused := current.launch.Claim == old.launch.Claim
 	if available(prior) {
 		if !reused || current.launch.Session != idle.Session || current.launch.ProcessGeneration <= idle.Generation ||
 			(currentSpec.ResumeSessionID != idle.Session && currentSpec.ResumeSessionFile != idle.SessionFile) {
+			logTesterSelection()
 			t.Fatalf("production task used claim %s session %s, want the standing independent tester %s in %s", current.launch.Claim,
 				current.launch.Session, idle.Token, idle.Session)
 		}
 	} else {
 		if reused || current.launch.Session == idle.Session || currentSpec.ResumeSessionID != "" || currentSpec.ResumeSessionFile != "" {
+			logTesterSelection()
 			t.Fatalf("production task did not use a fresh tester after the prior candidate became unavailable: prior=%+v claim=%s session=%s",
 				prior, current.launch.Claim, current.launch.Session)
 		}
