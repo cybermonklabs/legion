@@ -34,6 +34,7 @@ func TestFlowMembershipThroughRunPaths(t *testing.T) {
 		key := fmt.Sprintf("FP-%d", number)
 		p.waitSlot(key)
 		initial = append(initial, p.runID(key))
+		p.seedPhase(key, phase.Implementing)
 		p.pull(number, number, record.PullRequestOpen)
 		p.merge(number, number)
 		p.move(number, "done", 20)
@@ -109,6 +110,7 @@ func TestFlowMembershipThroughRunPaths(t *testing.T) {
 	// nothing else records a pull request, so no step of this run is left to refuse them.
 
 	clock.advance(time.Minute)
+	p.seedPhase("FP-12", phase.Implementing)
 	p.merge(12, 112)
 	p.move(12, "done", 20)
 	p.waitStatus("FP-12", "done")

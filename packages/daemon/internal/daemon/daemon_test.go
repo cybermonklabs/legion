@@ -1622,7 +1622,7 @@ func (d *daemon) readSettledState(bound time.Duration) (api.State, error) {
 			break
 		}
 		if status != http.StatusServiceUnavailable || strings.TrimSpace(string(body)) != stateChangedWhileReading ||
-			time.Now().After(deadline.Add(time.Hour)) {
+			time.Now().After(deadline) {
 			return api.State{}, fmt.Errorf("GET the state = %d; body %s", status, body)
 		}
 		time.Sleep(50 * time.Millisecond)
