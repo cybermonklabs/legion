@@ -39,7 +39,7 @@ func TestEveryDaemonGrantRowIsAcceptedByFreshNaming(t *testing.T) {
 	}
 	require.ElementsMatch(t, []string{
 		"legion-go-ACME1-dispatch", "legion-go-ACME1-project", "legion-go-ACME1-project-access",
-		"legion-go-ACME1-github", "legion-go-ACME1-wake", "legion-go-ACME1-private-dispatch",
+		"legion-go-ACME1-github", "legion-go-ACME1-wake", "legion-go-ACME1-kept", "legion-go-ACME1-private-dispatch",
 		"legion-go-ACME1-private-project", "legion-go-ACME1-private-wake",
 		"legion-go-ACME1-wake-project", "legion-go-ACME1-wake-project", "legion-go-acme1-answers",
 	}, names)
@@ -102,11 +102,7 @@ func TestDaemonGrantProtectsProjectWakesAndReplies(t *testing.T) {
 			opts, err := natsserver.ProcessConfigFile(file)
 			require.NoError(t, err)
 			opts.Host, opts.Port, opts.JetStream, opts.StoreDir, opts.NoSigs = "127.0.0.1", -1, true, filepath.Join(dir, "js"), true
-			server, err := natsserver.NewServer(opts)
-			require.NoError(t, err)
-			go server.Start()
-			t.Cleanup(func() { server.Shutdown(); server.WaitForShutdown() })
-			require.True(t, server.ReadyForConnections(10*time.Second))
+			server, _ := testnats.StartOptions(t, opts)
 			connect := func(seed string, options ...nats.Option) (*nats.Conn, <-chan error) {
 				t.Helper()
 				errs := make(chan error, 16)

@@ -499,6 +499,12 @@ change_base(
 )
 
 change_base(
+    name = "login_level_records_base",
+    archive = True,
+    paths = ["packages/envoy/natslevel/records/"],
+)
+
+change_base(
     name = "pmdoc_base",
     archive = True,
     paths = [
