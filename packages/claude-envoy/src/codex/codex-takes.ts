@@ -180,7 +180,7 @@ export function codexTakes(
         const held = await ask(identity.sessionId, () =>
           records.of(identity.sessionId).heldInput(identity, refused),
         )
-        if (held.kind === "absent") return hasWaited ? "answered" : "not given"
+        if (held.kind === "absent" || !hasWaited) return hasWaited ? "answered" : "not given"
         let seen: "shown" | "open" | "nowhere" = "open"
         try {
           seen = await look(command, thread, held.value)
