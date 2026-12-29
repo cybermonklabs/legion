@@ -161,11 +161,14 @@ def exercise(args, work):
             assert (status['mode'], status['state'], status['contentCheck'], status['generation']) == (
                 'shared', 'ready', 'match', generation), status
             assert has_database_fd(event['pid'], database), event
+            legacy_inodes = {path: inode(path) for path in (database, wal, shm, lock)}
+            assert legacy_inodes[database] == db_inode and legacy_inodes[lock] == lock_inode
             print(json.dumps({'phase': 'paused', 'pid': event['pid'], 'wal_bytes': before,
                               'flush_floor': floor, 'overlay': generation, 'content_check': status['contentCheck']}), flush=True)
             run(command, checkout, env)
             assert database.exists() and wal.exists() and shm.exists(), 'retirement unlinked the paused flush database'
-            assert inode(database) == db_inode and inode(lock) == lock_inode and wal.stat().st_size == before
+            assert {path: inode(path) for path in legacy_inodes} == legacy_inodes, 'retirement replaced a legacy file while the flush was paused'
+            assert wal.stat().st_size == before, 'retirement changed the paused write-ahead log'
             assert json.loads(pending.read_text()) == {'checkout': str(checkout)}, 'retirement must leave a pending record'
         finally:
             resume_pipe.write(b'1')
