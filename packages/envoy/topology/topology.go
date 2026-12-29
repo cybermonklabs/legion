@@ -116,8 +116,8 @@ const (
 	// on every store the table declares.
 	InputsMetadataKey = "envoy.topology.inputs"
 	// StreamIDMetadataKey holds a stream's identity (internal/bus.StreamIDMetadataKey). No row
-	// declares it: Apply gives each store that carries one (Store.CarriesStreamID) a fresh one, and
-	// keeps the one a store holds.
+	// declares it: Apply gives each store it makes a fresh one, keeps the one a store holds, and
+	// gives one to a store that is there without it where a reader needs it (Store.AdoptsStreamID).
 	StreamIDMetadataKey = "envoy_stream_id"
 	// RecoveryMetadataPrefix begins the key of each recovery record a store's configuration holds,
 	// envoy_recovery.<new stream identity>, which no row declares and Apply keeps.
@@ -444,9 +444,10 @@ func (s Store) OwedBy() []string {
 	return owners
 }
 
-// CarriesStreamID reports whether the row's store carries its identity in StreamIDMetadataKey,
-// which a reader records positions against: Stream and PresenceBucket's.
-func (s Store) CarriesStreamID() bool {
+// AdoptsStreamID reports whether Apply gives the row's store an identity in StreamIDMetadataKey
+// where it is there without one, since a reader records positions against it: Stream and
+// PresenceBucket's.
+func (s Store) AdoptsStreamID() bool {
 	switch s.Name() {
 	case Stream, "KV_" + PresenceBucket:
 		return true

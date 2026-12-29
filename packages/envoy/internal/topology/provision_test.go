@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -45,7 +46,7 @@ func TestApplyProvisionsEachStoreOnAHubOfThree(t *testing.T) {
 	t.Parallel()
 	onHubs(t, 2, []hubRow{
 		{"a presence bucket that holds no stream id is adopted, then its readers are made", applyAdoptsAPresenceBucketThatHoldsNoStreamIDAndThenMakesItsReaders},
-		{"each identified store is made with a fresh stream id", applyMakesEachIdentifiedStoreWithAFreshStreamID},
+		{"each store is made with a fresh stream id and keeps it", applyMakesEachStoreWithAFreshStreamIDAndKeepsIt},
 		{"the stream id, the recovery records and the generation are kept and other metadata removed", applyKeepsTheStreamIDTheRecoveryRecordsAndTheGenerationAndRemovesOtherMetadata},
 		{"an unresolved store is left unmade, then made at a fixture capacity", applyLeavesAnUnresolvedStoreUnmadeAndMakesItWithAFixtureCapacity},
 		{"ClickHouse's notifications durable is made with every filter", applyMakesClickHouseNotificationsWithEveryFilter},
@@ -116,26 +117,33 @@ func applyAdoptsAPresenceBucketThatHoldsNoStreamIDAndThenMakesItsReaders(t *test
 	}
 }
 
-func applyMakesEachIdentifiedStoreWithAFreshStreamID(t *testing.T, h *hub) {
-	presence := presenceRow(1)
-	notifications := rowNamed(t, topology.Stream)
-	measure := rowNamed(t, topology.MeasureStream)
-	stores := []topology.Store{presence, notifications, measure}
-	h.applied(t, stores)
-	ids := map[string]string{}
-	for _, store := range stores {
-		ids[store.Name()] = h.streamInfo(t, store.Name()).Config.Metadata[topology.StreamIDMetadataKey]
-	}
-	for _, store := range []topology.Store{presence, notifications} {
-		if !streamID.MatchString(ids[store.Name()]) {
-			t.Errorf("%s was made with %s %q, want a fresh 32-hex identity", store.Name(), topology.StreamIDMetadataKey, ids[store.Name()])
+// Each store Apply makes holds an identity of its own, whether or not a reader needs one yet, and a
+// second Apply keeps it. The breaks it catches are a store made with none, one identity given to two
+// stores, and a new identity at a later run.
+func applyMakesEachStoreWithAFreshStreamIDAndKeepsIt(t *testing.T, h *hub) {
+	stores := []topology.Store{presenceRow(1), rowNamed(t, topology.Stream), rowNamed(t, topology.MeasureStream)}
+	identities := func() map[string]string {
+		t.Helper()
+		h.applied(t, stores)
+		ids := map[string]string{}
+		for _, store := range stores {
+			ids[store.Name()] = h.streamInfo(t, store.Name()).Config.Metadata[topology.StreamIDMetadataKey]
 		}
+		return ids
 	}
-	if ids[presence.Name()] == ids[notifications.Name()] {
-		t.Errorf("both stores were made with the identity %s, want one of their own each", ids[presence.Name()])
+	made := identities()
+	holders := map[string]string{}
+	for name, id := range made {
+		if !streamID.MatchString(id) {
+			t.Errorf("%s was made with %s %q, want a fresh 32-hex identity", name, topology.StreamIDMetadataKey, id)
+		}
+		if other, held := holders[id]; held {
+			t.Errorf("%s and %s were made with the identity %s, want one of their own each", name, other, id)
+		}
+		holders[id] = name
 	}
-	if id := ids[measure.Name()]; id != "" {
-		t.Errorf("%s, which carries no identity, was made with %s %q", measure.Name(), topology.StreamIDMetadataKey, id)
+	if again := identities(); !maps.Equal(again, made) {
+		t.Errorf("after a second apply the identities are %v, want them kept at %v", again, made)
 	}
 }
 

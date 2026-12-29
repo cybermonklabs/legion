@@ -227,12 +227,12 @@ func compareStream(store topology.Store, held rawConfig, withheld Withholding) (
 	if store.AllowBatched {
 		rules["allow_batched"] = Rule{Kind: RuleServerDefault, Default: json.RawMessage(`true`), owed: batchedOwed}
 	}
-	keys, err := keyDifferences(rules, held, declared.Metadata, keptStreamMetadata)
+	keys, err := keyDifferences(rules, held, declared.Metadata, KeptStreamMetadata)
 	if err != nil {
 		return comparison[nats.StreamConfig]{}, err
 	}
 	f := streamFields(declared, deployed)
-	if store.CarriesStreamID() && deployed.Metadata[topology.StreamIDMetadataKey] == "" {
+	if store.AdoptsStreamID() && deployed.Metadata[topology.StreamIDMetadataKey] == "" {
 		f.add(metadataPrefix+topology.StreamIDMetadataKey, shown("a fresh identity"), shown("absent"), "", func(c *nats.StreamConfig) {
 			c.Metadata = maps.Clone(c.Metadata)
 			if c.Metadata == nil {
@@ -244,7 +244,9 @@ func compareStream(store topology.Store, held rawConfig, withheld Withholding) (
 	return comparison[nats.StreamConfig]{held: held, deployed: deployed, fields: f, keys: keys, owed: owed, withheld: why}, nil
 }
 
-func keptStreamMetadata(key string) bool {
+// KeptStreamMetadata reports whether a stream may hold the metadata key though no row declares it:
+// the server's own, the stream's identity, its recovery records and the listener builds' stamp.
+func KeptStreamMetadata(key string) bool {
 	return strings.HasPrefix(key, topology.ServerMetadataPrefix) || key == topology.StreamIDMetadataKey || key == topology.StreamGenerationMetadataKey ||
 		strings.HasPrefix(key, topology.RecoveryMetadataPrefix) && len(key) > len(topology.RecoveryMetadataPrefix)
 }

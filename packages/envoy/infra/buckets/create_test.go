@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -119,6 +120,9 @@ func TestACreateOfAnAbsentBucketTakesNoWriterProof(t *testing.T) {
 			t.Fatalf("KV_%s after create carries the metadata %v, want %s=%s, the stamp the topology Job compares", bus.KnownSessionBucket, info.Config.Metadata, key, value)
 		}
 	}
+	if identity := info.Config.Metadata[topology.StreamIDMetadataKey]; !regexp.MustCompile(`^[0-9a-f]{32}$`).MatchString(identity) {
+		t.Fatalf("KV_%s after create carries the identity %q, want a fresh one of 32 hex digits", bus.KnownSessionBucket, identity)
+	}
 
 	for _, flags := range [][]string{
 		{"--host", "box-1"},
@@ -163,7 +167,7 @@ func TestACreateMetByAnIdenticalCreateSaysWhatTheServerAnswered(t *testing.T) {
 		want   string
 	}{
 		{"cluster", 3, bucket + " present at 3 copies with its own configuration, made by another client after the read: left as it is\n"},
-		{"single server", 1, "created " + bucket + " (1 copies)" + uncertainCreateSuffix},
+		{"single server", 1, bucket + " present at 1 copies with its own configuration, made by another client after the read: left as it is\n"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -527,6 +531,12 @@ func TestBucketDifferencesNamesEveryFieldButThoseLeftOut(t *testing.T) {
 		{"a byte limit", bus.KnownSessionBucket, func(stream *jetstream.StreamConfig) { stream.MaxBytes = 417 << 20 }, nil},
 		{"the topology stamps", bus.KnownSessionBucket, func(stream *jetstream.StreamConfig) {
 			stream.Metadata = map[string]string{topology.VersionMetadataKey: "1", topology.InputsMetadataKey: "sha256:0"}
+		}, nil},
+		{"an identity and its recovery records", bus.KnownSessionBucket, func(stream *jetstream.StreamConfig) {
+			stream.Metadata = map[string]string{
+				topology.StreamIDMetadataKey:                "0123456789abcdef0123456789abcdef",
+				topology.RecoveryMetadataPrefix + "through": "7",
+			}
 		}, nil},
 		{"a key of its own beside the topology stamps", bus.KnownSessionBucket, func(stream *jetstream.StreamConfig) {
 			stream.Metadata = map[string]string{topology.VersionMetadataKey: "1", "owner": "operator"}
