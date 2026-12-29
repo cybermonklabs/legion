@@ -62,9 +62,9 @@ func TestDeclaredGraphDigestUsesTheServedSchema(t *testing.T) {
 		for _, fixture := range []struct{ name, text, want string }{
 			{"one account", `accounts { A {} }`, "4151d9fe00e96043d867971beb750a7614cba0fe7434335ed9aace71f2e67812"},
 			{"two accounts", `accounts { A {}, B {} }`, "3ab0514b775ab507ddb622a010d661937f03f56e2aba3b297c3e05ba9f3b9a19"},
-			{"containment render", containment, "869bacabcf828a1f707d96baf8514282b46486f537abb493c2ba535f54b1d2e0"},
-			{"containment render of other edge machines", renderedDigestFixture(t, natslayout.StepContainment, []string{"different", "another.example", "third"}), "869bacabcf828a1f707d96baf8514282b46486f537abb493c2ba535f54b1d2e0"},
-			{"containment render without JetStream", strings.Replace(containment, "jetstream: enabled", "jetstream: false", 1), "658ff43857d4ee9812eac53a415930edee42efe57796ddb0f0b0e93ea1449885"},
+			{"containment render", containment, "bebf718f31996f36aaf667170d6929754c4d05fd14046a382c6c4316eecaf7f6"},
+			{"containment render of other edge machines", renderedDigestFixture(t, natslayout.StepContainment, []string{"different", "another.example", "third"}), "bebf718f31996f36aaf667170d6929754c4d05fd14046a382c6c4316eecaf7f6"},
+			{"containment render without JetStream", strings.Replace(containment, "jetstream: enabled", "jetstream: false", 1), "6cc8a10cfd634bffbe1d804a9db93b76b92276efbb940e418dd3277c7d7136e8"},
 			{"graph", graph, "da6a13a6c83b92ac368ab75af78eb0b3ffa8279b1556f1e617e7bdf29675ed43"},
 			{"graph with credentials", strings.Replace(graph, "jetstream: enabled", `jetstream: enabled, users: [{user: "different", password: "pw", permissions: {publish: ["other"]}}]`, 1), "da6a13a6c83b92ac368ab75af78eb0b3ffa8279b1556f1e617e7bdf29675ed43"},
 			{"JetStream membership", strings.Replace(graph, "jetstream: enabled", "jetstream: false", 1), "987d9b1a7e62ce22a50d23d4876f0fac26012ee16edab20e42a3c0de6aa4b6e6"},

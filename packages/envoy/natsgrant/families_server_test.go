@@ -11,6 +11,7 @@ import (
 	nats "github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/natsgrant"
 )
@@ -141,10 +142,10 @@ func TestEarlyFamilyServer(t *testing.T) {
 	for _, row := range earlyFamilyRows() {
 		candidates := slices.Concat(samples[row.deny], subjects[row.deny])
 		for _, name := range row.writers {
-			if strings.HasPrefix(name, "kind:") || strings.HasPrefix(name, "static:") {
+			grant, ok := exported[name]
+			if !ok && (strings.HasPrefix(name, "kind:") || strings.HasPrefix(name, "static:")) {
 				continue
 			}
-			grant, ok := exported[name]
 			require.True(t, ok, "%s names %s, which Builders() lacks", row.capture, name)
 			index := slices.IndexFunc(candidates, func(subject string) bool {
 				return natsserver.SubjectMatchesFilter(subject, row.capture) && slices.ContainsFunc(grant.Publish, func(allow string) bool {
@@ -159,6 +160,8 @@ func TestEarlyFamilyServer(t *testing.T) {
 			var options []nats.Option
 			if strings.HasPrefix(name, "Operator") {
 				options = append(options, nats.CustomInboxPrefix(natsgrant.OperatorInbox))
+			} else if name == "kind:"+natsgrant.KindBrokerWake {
+				options = append(options, nats.CustomInboxPrefix(bus.BrokerWakeInbox))
 			}
 			conn, errs := intakeSeedConnection(t, server.URL(), seeds["exported "+name], options...)
 			publish(conn, errs, "exported "+name, candidates[index])
