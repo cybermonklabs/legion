@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -104,6 +105,71 @@ func TestTaskReviewerReportDecidesAtBoundHead(t *testing.T) {
 				t.Fatalf("handoff = %+v, want the original note from %s on receipt %s", handoff, reviewer.Token, receipt.ID)
 			}
 		})
+	}
+}
+
+func TestTaskReviewerReportRequiresNamedFailedInputs(t *testing.T) {
+	joinTask := joinedTask()
+	joinTask["needs"] = []string{"work"}
+	f := newTaskSettlementFixture(t,
+		map[string]any{"id": "work", "role": "implementer", "merges": false},
+		joinTask,
+		map[string]any{"id": "review", "role": "reviewer", "attests": []string{"work", "join"}})
+	work := f.take(t, "work", f.team)
+	implementer := f.worker(t, "session-implementer")
+	f.reportFor(t, work, f.confirm(t, work, f.team, implementer), implementer,
+		report.Facts{Summary: "Work for the join", Commit: strings.Repeat("a", 40), Body: "{}"})
+	join := f.take(t, "join", f.team)
+	f.reportJoin(t, join, taskWorkflowHead, taskWorkflowHead)
+	review := f.take(t, "review", f.team)
+	reviewer := f.worker(t, "session-reviewer")
+	binding := f.confirmAt(t, review, reviewer, taskWorkflowHead)
+
+	before := f.workflow(t)
+	attempt := taskAttemptIn(t, before, review)
+	if !attempt.Current || attempt.Report != nil || len(attempt.Inputs) != 2 ||
+		!slices.Contains(attempt.Inputs, workflowstore.AttemptInput{Attempt: work, Attests: true}) ||
+		!slices.Contains(attempt.Inputs, workflowstore.AttemptInput{Attempt: join, Attests: true}) ||
+		!taskAttemptIn(t, before, work).PassStands || !taskAttemptIn(t, before, join).PassStands {
+		t.Fatalf("fixture needs an undecided review attesting both passing inputs: %+v", before)
+	}
+
+	facts := report.Facts{Summary: "The joined change needs work", Verdict: "fail", Commit: taskWorkflowHead, Body: "{}"}
+	refusal := decodeBody[struct {
+		Code  string `json:"code"`
+		Error string `json:"error"`
+	}](t, wantStatus(t, "refuse the failed review without named inputs",
+		f.submit(t, review, binding, reviewer, facts), http.StatusBadRequest))
+	if refusal.Code != "RUN_REPORT_INPUT" || refusal.Error != "the failing task must name the attested tasks it failed" {
+		t.Fatalf("unexpected refusal: %+v", refusal)
+	}
+	if after := f.workflow(t); !reflect.DeepEqual(after.TaskWorkflow, before.TaskWorkflow) {
+		t.Fatalf("the refused report changed the task workflow: before %+v, after %+v", before.TaskWorkflow, after.TaskWorkflow)
+	}
+	reportStored := func() bool {
+		t.Helper()
+		var stored bool
+		if err := f.database.Pool.QueryRow(t.Context(), `select exists (
+			select 1 from workflow_run_reports where issue_key = $1 and run_id = $2::uuid
+		)`, f.issue.Key, review).Scan(&stored); err != nil {
+			t.Fatal(err)
+		}
+		return stored
+	}
+	if reportStored() {
+		t.Fatal("the refused report was persisted")
+	}
+
+	facts.FailedTasks = []string{"join"}
+	receipt := f.reportFor(t, review, binding, reviewer, facts)
+	if !reportStored() {
+		t.Fatalf("the accepted report %s was not persisted", receipt.ID)
+	}
+	after := f.workflow(t)
+	next := taskAttemptIn(t, after, taskSlotIn(t, after, "join").Attempt)
+	if next.Previous != join || !slices.Equal(next.Findings, []string{receipt.ID}) ||
+		taskSlotIn(t, after, "work").Attempt != work || !taskAttemptIn(t, after, work).PassStands {
+		t.Fatalf("the named failure did not reopen only the join with report %s: %+v", receipt.ID, after)
 	}
 }
 
