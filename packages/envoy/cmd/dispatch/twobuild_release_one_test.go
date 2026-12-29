@@ -1216,7 +1216,7 @@ func releaseOneMemberDiffs(path string, want, got any) []string {
 // the base before release 1's migrations and retried on release 1, and an issue comment that
 // mentions S. Each frame read from the session subjects matches its kind's frame in
 // release_one_direct_post_frames.json member for member, ids aside: event.type comment.created,
-// payload.direct_session_id S, event.issue_key null, no project, only the payload keys the spec
+// payload.direct_session_id S, payload.reply_with the command that answers the post, event.issue_key null, no project, only the payload keys the spec
 // lists, the delivery keys attempt, mode, comment_id and target; each carried post's frame carries
 // event.id 0 and event.seq 0, and the copy's its broadcast_id; the issue comment's frame has
 // direct_session_id null.
@@ -1294,6 +1294,10 @@ func TestTheHeadsDirectPostFramesAreTheFixtures(t *testing.T) {
 		if string(payload["direct_session_id"]) != strconv.Quote(c.session) {
 			t.Errorf("%s %s: payload.direct_session_id is %s, want %q", c.kind, c.post, payload["direct_session_id"], c.session)
 		}
+		var replyWith map[string]string
+		if err := json.Unmarshal(payload["reply_with"], &replyWith); err != nil || !maps.Equal(replyWith, map[string]string{"command": "dispatch message --in-reply-to " + c.post + " --body '…'"}) {
+			t.Errorf("%s %s: payload.reply_with is %s, want the command that answers this post", c.kind, c.post, payload["reply_with"])
+		}
 		if keys := slices.Sorted(maps.Keys(frame.Delivery)); !slices.Equal(keys, []string{"attempt", "comment_id", "mode", "target"}) {
 			t.Errorf("%s %s: the delivery line holds %v, want attempt, comment_id, mode and target alone", c.kind, c.post, keys)
 		}
@@ -1315,6 +1319,23 @@ func TestTheHeadsDirectPostFramesAreTheFixtures(t *testing.T) {
 	_, payload := decodeReleaseOneFrame(t, frameOf(mention, s, 0))
 	if string(payload["direct_session_id"]) != "null" {
 		t.Errorf("the issue comment's frame carries direct_session_id %s, want null", payload["direct_session_id"])
+	}
+	if held, ok := payload["reply_with"]; ok {
+		t.Errorf("the issue comment's frame carries reply_with %s, want none", held)
+	}
+	for _, path := range []string{
+		"/api/v1/comments/" + root, "/api/v2/comments/" + root, "/api/v1/messages/" + root,
+		"/api/v1/agents/" + s + "/comments", "/api/v1/agents/" + s + "/messages",
+	} {
+		read := releaseOneCall(t, head, http.MethodGet, path, nil, asReleaseOnePerson())
+		requireReleaseOneStatus(t, "a person's GET "+path, read, http.StatusOK)
+		if !strings.Contains(string(read.body), root) || strings.Contains(string(read.body), "reply_with") {
+			t.Errorf("a person's GET %s answers %s, want the post and no reply_with", path, read.body)
+		}
+	}
+	if events := releaseOneCount(t, roll.database, "count the logged events that hold reply_with",
+		`select count(*) from events where payload ? 'reply_with'`); events != 0 {
+		t.Errorf("%d logged events hold reply_with, which only the frame of a direct post carries", events)
 	}
 }
 
