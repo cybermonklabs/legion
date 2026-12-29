@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/specquery"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -32,12 +33,18 @@ func causeOf(column string) string {
 // (queueConversationEnd). A caller that writes either kind holds the owner lock of the node's
 // issue (store.IssueOwner) for its whole transaction, as the node-operations route and the v1
 // state and settle routes do: the rules read the node without a row lock, so two writers of one
-// node never judge it at once.
+// node never judge it at once. A write of either kind then advances the spec query head of the
+// node's issue in tx (specquery.Advance), which it holds to the end of tx.
 func Write(ctx context.Context, tx pgx.Tx, nodes []Node, tuples []Tuple) error {
-	return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-		QueueWrite(b, nodes, tuples)
+	var changed []conversationChange
+	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+		changed = queueWrite(b, nodes, tuples)
+		queueConversationEnd(b, changed)
 		return nil
-	})
+	}); err != nil {
+		return err
+	}
+	return advanceSpecHeads(ctx, tx, changed)
 }
 
 // WriteFunc is one write of WriteEach: a Write but for the end, which WriteEach judges once.
@@ -47,7 +54,8 @@ type WriteFunc func(nodes []Node, tuples []Tuple) error
 // judges the end of one: every check they change stands under no requirement it does not serve,
 // and every check of an issue they change serves a requirement that is not gone. A batch passes
 // through states one Write refuses, a requirement gone before the checks that serve it alone, and
-// is refused only for the state it ends in.
+// is refused only for the state it ends in. It then advances the spec query head of each issue
+// whose requirements or checks they changed once, as Write does.
 func WriteEach(ctx context.Context, tx pgx.Tx, writes func(write WriteFunc) error) error {
 	var changed []conversationChange
 	if err := writes(func(nodes []Node, tuples []Tuple) error {
@@ -61,10 +69,21 @@ func WriteEach(ctx context.Context, tx pgx.Tx, writes func(write WriteFunc) erro
 	if len(changed) == 0 {
 		return nil
 	}
-	return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 		queueConversationEnd(b, changed)
 		return nil
-	})
+	}); err != nil {
+		return err
+	}
+	return advanceSpecHeads(ctx, tx, changed)
+}
+
+func advanceSpecHeads(ctx context.Context, tx pgx.Tx, changed []conversationChange) error {
+	if len(changed) == 0 {
+		return nil
+	}
+	kinds, ids := conversationKeys(changed)
+	return specquery.Advance(ctx, tx, kinds, ids)
 }
 
 func WriteState(ctx context.Context, tx pgx.Tx, roots []Node, state string, at time.Time, who model.Actor) ([]Node, error) {
@@ -91,8 +110,15 @@ func WriteState(ctx context.Context, tx pgx.Tx, roots []Node, state string, at t
 	return nodes, nil
 }
 
+// QueueWrite queues a write of nodes and tuples on b, a batch its caller sends. It refuses a
+// requirement or a check: Write and WriteEach advance the spec query head once their batch is
+// sent, which a write in its caller's batch cannot.
 func QueueWrite(b *store.WriteBatch, nodes []Node, tuples []Tuple) {
-	queueConversationEnd(b, queueWrite(b, nodes, tuples))
+	if err := refuseConversation("a write queued on its caller's batch", nodes, tuples, nil); err != nil {
+		queueRefusal(b, err)
+		return
+	}
+	queueWrite(b, nodes, tuples)
 }
 
 func queueWrite(b *store.WriteBatch, nodes []Node, tuples []Tuple) []conversationChange {
