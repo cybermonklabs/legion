@@ -1431,8 +1431,9 @@ func OwedItemBlocks(ctx context.Context, q store.Queryer, limit int) ([]OwedItem
 // lock the serving writers of these rows that open their own transaction
 // (TestEveryWriterOnTheLockTableWaitsForTheOwnerLockOfTheRowItWrites), those that write inside a
 // transaction their caller opened rest on the lock that caller took, which that table does not
-// drive, and the writers that take none are named with why they take none (LockItemOwner). Which
-// writer is which is kept true by TestTheLockTablePlacesEveryWriterTheCensusNames.
+// drive, and the writers that take none are named with why they take none (LockItemOwner). The
+// census of the itemwriters analyzer names which writer is which, and nothing compares its prose
+// with the code.
 // Reading and planning come first and its writes follow back to back (IndexItemIfOwed). A new
 // block and a new mention take the time the item's text was written, read the same way for all
 // three kinds: the row's coalesce(edited_at, created_at), a message's edited_at among them since
@@ -1506,28 +1507,27 @@ func IndexOwedItemBlocks(ctx context.Context, pool Pool, item OwedItemBlock, ori
 // that write inside a transaction their caller opened - docs' helpers that a version write, a
 // settlement or a route calls, this package's block-index statements, the drain's settle and the
 // stamp - take no lock of their own: they rest on the lock that caller took, which that table
-// does not drive, and its gap map (itemRowLockNoRow, item_writer_census_test.go) names each with
-// why it has no row. TestTheLockTablePlacesEveryWriterTheCensusNames holds every census name to
-// one of the two.
+// does not drive, and the census names with each the caller whose lock it rests on.
 //
 // The other half is a census of names (the code-rule analyzer itemwriters): it finds every write
 // of those rows in the module and reports it unless the function making it is on a list, so a
 // `delete from comments` added tomorrow (dispatch://INFRA-1523) is reported before it
 // ships. It reads names and no lock - the lock named beside an entry is prose, and nothing
 // compares it with the code - so a writer that stopped taking its lock is still named and the
-// census stays green for it, which is what the table above is for.
-// TestTheLockTablePlacesEveryWriterTheCensusNames keeps the two lists one: every name on the
-// census is a row of that table, or is in that table's gap map with why it has none.
+// census stays green for it, which is what the table above is for. Nothing holds the two lists
+// to each other: the census's report asks a new writer for both (itemOwnerLockRule).
 //
-// Six of the census's names take no owner lock, in four exceptions, and cost this one nothing;
-// the lock table's gap map names the same six. cmd/dispatch-seed's three item loaders fill a
-// database before any server is started on it; api's writeBroadcast writes direct messages,
-// whose conversation is no owner (store.OwnerOf); docs' restoreWordings runs once at boot under
-// the copy locks alone (RestoreDecidedWordings) and refuses its restoration when the rows moved
-// under it; and RebuildAll raises the owed markers of every comment, message and ask so the index
-// re-derives them, and writes no item row and no other column of a state row.
+// Thirteen of the census's names write one of those rows and take no owner lock, in three
+// exceptions, and cost this one nothing; the census's other names that take none write no such
+// row. Eleven are loaders that write owners no other writer can name while they write:
+// cmd/dispatch-seed's five fill an empty database before any server is started on it, going/eval's
+// three insert each owner in the same transaction, and the list seeds' three write the owners they
+// create themselves in the same run. api's writeBroadcast writes direct messages, whose
+// conversation is no owner (store.OwnerOf); and RebuildAll raises the owed markers of every
+// comment, message and ask so the index re-derives them, and writes no item row and no other
+// column of a state row.
 // Every other writer holds the owner this takes: those the lock table drives, the backfill among
-// them, by taking it themselves, and those its gap map names as running inside a caller's
+// them, by taking it themselves, and those the census names as running inside a caller's
 // transaction, through the lock that caller took.
 //
 // A new writer of one of those rows takes this lock before it reads what it writes:
