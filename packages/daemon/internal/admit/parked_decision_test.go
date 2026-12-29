@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -537,20 +538,18 @@ func TestAReadmissionKeepsOrDropsTheApprovalAnEarlierKept(t *testing.T) {
 	}
 }
 
-// The start of the earlier run holds the approval of LEGION-300, a decision of that tree and one whose issue has moved to
-// LEGION-900. One reconciliation admits both roots again while the start confirms its task.
-func TestAReconciliationOfTwoRootsAndTheConfirmationOfAStartBothEnd(t *testing.T) {
+// One pass of admission starts LEGION-900 and then LEGION-300. The start of LEGION-300's earlier run holds the approval of
+// that root, a decision of it and one whose issue has moved to LEGION-900, and confirms its task at that moment.
+func TestAPassThatStartsTwoRootsAndTheConfirmationOfAStartBothEnd(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	pool := migratedPool(t)
-	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-		Clock: func() time.Time { return fixedNow }, Steps: config.DesignGateRootIssues.Steps()}, nil, workflowtest.Core)
-	admission := New(record.NewStore(), engine, 2, testProject, nil)
-	admission.now = func() time.Time { return fixedNow }
-	parkRoot(t, pool, "LEGION-300")
-	parkRoot(t, pool, "LEGION-900")
+	admission := quiet(t, 2)
+	seedWaiting(t, pool, "LEGION-900", "A")
+	seedWaiting(t, pool, "LEGION-300", "B")
+	seedNoRankRoute(t, pool)
 	child := record.Issue{Key: "LEGION-301", Tree: "LEGION-300", Project: testProject, Title: "child", Phase: phase.Done, Generation: 1, Status: "done",
-		Rank: "B", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}
+		Rank: "C", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}
 	putIssue(t, pool, child)
 	kept := record.KeptDecisions{KeptApproval: record.KeptApproval{Step: record.DesignStepSpec, Artifact: "artifact-root", Approved: 3, Latest: 4}}
 	for _, issue := range []string{"LEGION-300", child.Key} {
@@ -559,9 +558,6 @@ func TestAReconciliationOfTwoRootsAndTheConfirmationOfAStartBothEnd(t *testing.T
 	}
 	inTx(t, pool, func(tx pgx.Tx) {
 		records := record.NewStore()
-		if err := records.PutGate(ctx, tx, record.DesignGate{Issue: "LEGION-300", ArtifactID: "artifact-root", LatestVersion: 4, ApprovedVersion: new(3)}); err != nil {
-			t.Fatalf("put the gate: %v", err)
-		}
 		if err := records.KeepReadmittedApproval(ctx, tx, "LEGION-300", kept.KeptApproval); err != nil {
 			t.Fatalf("keep the approval: %v", err)
 		}
@@ -590,6 +586,7 @@ func TestAReconciliationOfTwoRootsAndTheConfirmationOfAStartBothEnd(t *testing.T
 	if _, err := claims.PutClaimAndDelivery(ctx, architect, task); err != nil {
 		t.Fatalf("queue the start's task: %v", err)
 	}
+	task.DeliveredAt, task.ConfirmedAt = fixedNow, fixedNow
 	child.Tree = "LEGION-900"
 	putIssue(t, pool, child)
 
@@ -597,44 +594,38 @@ func TestAReconciliationOfTwoRootsAndTheConfirmationOfAStartBothEnd(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer func() { _ = stop.Rollback(ctx) }()
 	if _, err := stop.Exec(ctx, "select 1 from readmitted_approvals where issue = 'LEGION-300' for update"); err != nil {
 		t.Fatalf("hold the approval: %v", err)
 	}
-	confirmed := make(chan error, 1)
-	go func() {
-		defer func() { _ = stop.Rollback(ctx) }()
-		waiting := func(want int) {
-			testwait.Eventually(t, fmt.Sprintf("%d of the reconciliation and the confirmation to wait", want), func() bool {
-				var blocked int
-				err := claims.Pool().QueryRow(ctx, "select count(*) from pg_stat_activity where datname = current_database() and "+lockwaittest.Waiting).Scan(&blocked)
-				return err == nil && blocked == want
+	ended := make(chan error, 2)
+	for i, run := range []func() error{
+		func() error { return claims.PutDelivery(ctx, architect.Token, task) },
+		func() error {
+			return store.TransactAdmission(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+				_, err := admission.Apply(ctx, tx, intake.ControllerTick{})
+				return err
 			})
-		}
-		waiting(1)
-		done := make(chan error, 1)
-		go func() {
-			task.DeliveredAt, task.ConfirmedAt = fixedNow, fixedNow
-			done <- claims.PutDelivery(ctx, architect.Token, task)
-		}()
-		waiting(2)
-		if err := stop.Commit(ctx); err != nil {
-			confirmed <- err
-			return
-		}
-		confirmed <- <-done
-	}()
-	listed := make([]intake.DispatchIssue, 0, 2)
-	for i, key := range []string{"LEGION-300", "LEGION-900"} {
-		listed = append(listed, provenListing(dispatch.IssueSummary{Key: key, ResolvedRepo: "acme/widgets", Title: "root", Status: "todo",
-			Rank: string(rune('A' + i)), HandedOver: handed, LastSeq: 5}, 5))
+		},
+	} {
+		go func() { ended <- run() }()
+		testwait.Eventually(t, []string{"the confirmation to wait", "the pass to wait"}[i], func() bool {
+			var blocked int
+			err := claims.Pool().QueryRow(ctx, "select count(*) from pg_stat_activity where datname = current_database() and "+lockwaittest.Waiting).Scan(&blocked)
+			return err == nil && blocked == i+1
+		})
 	}
-	reconcileListed(t, pool, admission, listed, 5, 5, true)
-	if err := testwait.Receive(t, "the confirmation to end", confirmed); err != nil {
-		t.Errorf("the confirmation of the start: %v", err)
+	if err := stop.Commit(ctx); err != nil {
+		t.Fatalf("let the approval go: %v", err)
 	}
-	for _, key := range []string{"LEGION-300", "LEGION-900"} {
-		if admitted := issue(t, pool, key); admitted.Generation != 2 || admitted.Status != "in_progress" {
-			t.Errorf("%s is in generation %d with status %s, want its second run in progress", key, admitted.Generation, admitted.Status)
+	for range 2 {
+		if err := testwait.Receive(t, "the confirmation and the pass to end", ended); err != nil {
+			t.Error(err)
+		}
+	}
+	for _, root := range []string{"LEGION-900", "LEGION-300"} {
+		if starts := architectStarts(t, pool, root); starts != 1 {
+			t.Errorf("the pass queued %d starts for the architect of %s, want one", starts, root)
 		}
 	}
 }
