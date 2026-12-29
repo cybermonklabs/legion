@@ -6,7 +6,10 @@ import (
 	"sync/atomic"
 	"time"
 
+	natsgo "github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/pace"
 )
 
 const (
@@ -29,13 +32,13 @@ type streamStartReader interface {
 	StreamExists(context.Context) (bool, error)
 }
 
-func checkStreamAtStart(ctx context.Context, publisher streamStartReader, clk clock.Timeouts, log *slog.Logger) streamState {
+func checkStreamAtStart(ctx context.Context, publisher streamStartReader, clk clock.Timeouts, log *slog.Logger) (state streamState, notFound error) {
 	connectCtx, cancelConnect := clk.WithTimeout(ctx, startStreamConnectWait)
 	connected := publisher.AwaitConnected(connectCtx)
 	cancelConnect()
 	if !connected {
 		log.Info("dispatch: NATS did not answer at start; serving, and the stream is read once it answers")
-		return streamUnknown
+		return streamUnknown, nil
 	}
 
 	readCtx, cancelRead := clock.WithShownTimeout(clk, ctx, startStreamReadWait)
@@ -43,13 +46,12 @@ func checkStreamAtStart(ctx context.Context, publisher streamStartReader, clk cl
 	cancelRead()
 	if err != nil {
 		log.Warn("dispatch: could not read the NATS stream at start; serving, and the stream is read again while the bus answers", "stream", notificationStreamName, "error", err)
-		return streamUnknown
+		return streamUnknown, nil
 	}
 	if !exists {
-		log.Error("dispatch: the NATS stream does not exist; a provisioning step makes it, and Dispatch makes none", "stream", notificationStreamName)
-		return streamMissing
+		return streamMissing, natsgo.ErrStreamNotFound
 	}
-	return streamPresent
+	return streamPresent, nil
 }
 
 type streamPresenceReader interface {
@@ -60,10 +62,12 @@ type streamPresenceReader interface {
 
 type streamPresence struct {
 	current atomic.Uint32
+	missing error
+	line    pace.Repeat
 }
 
-func newStreamPresence(state streamState) *streamPresence {
-	p := &streamPresence{}
+func newStreamPresence(state streamState, missing error) *streamPresence {
+	p := &streamPresence{missing: missing}
 	p.current.Store(uint32(state))
 	return p
 }
@@ -101,7 +105,7 @@ func (p *streamPresence) follow(ctx context.Context, publisher streamPresenceRea
 	}
 }
 
-func (p *streamPresence) followRead(ctx context.Context, changed <-chan struct{}, publisher streamPresenceReader, clk clock.Timeouts, log *slog.Logger) {
+func (p *streamPresence) followRead(ctx context.Context, changed <-chan struct{}, publisher streamPresenceReader, clk clock.Clock, log *slog.Logger) {
 	select {
 	case <-ctx.Done():
 		return
@@ -130,13 +134,17 @@ func (p *streamPresence) followRead(ctx context.Context, changed <-chan struct{}
 		next = streamMissing
 	}
 	previous := p.state()
-	if previous == next {
-		return
-	}
 	p.current.Store(uint32(next))
+	repeat := false
+	if next == streamMissing {
+		repeat = p.line.Due(clk.Now(), streamFollowEvery)
+	} else {
+		p.line.End()
+	}
 	switch {
+	case previous == next && !repeat:
 	case next == streamMissing:
-		log.Error("dispatch: the NATS stream is missing; each event still owed a publish waits in the outbox until a provisioning step makes the stream again", "stream", notificationStreamName)
+		log.Error("dispatch: the NATS stream is missing; each event still owed a publish waits in the outbox until the stream is made again", "stream", notificationStreamName, "error", p.missing)
 	case next == streamPresent && previous == streamMissing:
 		log.Info("dispatch: the NATS stream is back", "stream", notificationStreamName)
 	case next == streamUnknown:

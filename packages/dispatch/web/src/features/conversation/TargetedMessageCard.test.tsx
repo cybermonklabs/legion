@@ -10,8 +10,9 @@ import { NO_LIVE_SESSION } from "@legion/contracts/dispatch-api-limits";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
+import type { MessageDelivery } from "../../api/types";
 import { deliveryAttempts } from "../agents/attempts";
-import { messageDeliveryFields } from "../agents/delivery-fixture";
+import { messageDeliveryFields, momentOnPage } from "../agents/delivery-fixture";
 import type { PostDeletion } from "../refs/post-marks";
 import { answeredWithErrorGuidance, duplicateText, safeRetryGuidance } from "./delivery";
 import { type TargetedMessageAttempt, TargetedMessageCard } from "./TargetedMessageCard";
@@ -23,6 +24,22 @@ function attempt(overrides: Partial<TargetedMessageAttempt> = {}): TargetedMessa
     delivery: "steer",
     state: "failed",
     ...overrides,
+  };
+}
+
+function failedDelivery(number: number, over: Partial<MessageDelivery>): MessageDelivery {
+  return {
+    ...messageDeliveryFields(),
+    attempt: number,
+    created_at: new Date(Date.now() - 60_000).toISOString(),
+    delivery: "steer",
+    envelope_id: null,
+    error: `${NO_LIVE_SESSION} s1`,
+    message_id: "message-1",
+    reply_id: null,
+    session_id: "planner",
+    state: "failed",
+    ...over,
   };
 }
 
@@ -284,6 +301,65 @@ test("an attempt the message's delete ended offers no Retry or mode change and s
     expect(screen.getByRole("button", { name: "Use BTW instead" })).toBeTruthy();
   } finally {
     standing.unmount();
+  }
+});
+
+test("a failed attempt says why, when Dispatch first tried it and when it stopped", () => {
+  const times = { first_tried_at: "2026-12-27T10:02:30Z", stopped_at: "2026-12-28T10:02:42Z" };
+  const gaveUp = `Failed: not sent. Dispatch never tried to send it, and gave up at ${momentOnPage(times.stopped_at)}.`;
+  const attempts = deliveryAttempts(
+    [
+      failedDelivery(1, { error: "not sent", stopped_at: times.stopped_at }),
+      failedDelivery(2, {}),
+      failedDelivery(3, { ...times, error: DELETED_POST_DELIVERY_ERROR }),
+      failedDelivery(4, times),
+    ],
+    "planner",
+    "session:planner"
+  );
+  const view = render(card({ attempts }));
+  try {
+    expect(screen.getByText(/^Failed: /).textContent).toBe(
+      `Failed: ${NO_LIVE_SESSION} s1. First tried at ${momentOnPage(times.first_tried_at)}. Dispatch gave up after 24 hours, at ${momentOnPage(times.stopped_at)}. ${safeRetryGuidance("card")}`
+    );
+    expect(
+      screen.getAllByText("Attempt", { exact: false }).map((line) => line.textContent)
+    ).toEqual([
+      `Attempt 1: ${gaveUp}`,
+      `Attempt 2: Failed: ${NO_LIVE_SESSION} s1`,
+      "Attempt 3: Ended by the post's delete",
+    ]);
+
+    view.rerender(card({ attempts: attempts.slice(0, 1) }));
+    expect(screen.getByText(/^Failed: /).textContent).toBe(gaveUp);
+    expect(screen.getByRole("button", { name: "Retry" })).toBeEnabled();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("the times of a failed attempt stand in the reader's own zone", () => {
+  const zone = process.env.TZ;
+  process.env.TZ = "America/Los_Angeles";
+  const attempts = deliveryAttempts(
+    [
+      failedDelivery(1, {
+        first_tried_at: "2026-12-27T10:02:30Z",
+        stopped_at: "2026-12-28T11:07:42Z",
+      }),
+    ],
+    "planner",
+    "session:planner"
+  );
+  const view = render(card({ attempts }));
+  try {
+    expect(screen.getByText(/^Failed: /).textContent).toMatch(
+      /First tried at 12\/27\/26, 2:02\sAM\. Dispatch gave up after 25 hours, at 12\/28\/26, 3:07\sAM\./
+    );
+  } finally {
+    view.unmount();
+    if (zone === undefined) delete process.env.TZ;
+    else process.env.TZ = zone;
   }
 });
 
