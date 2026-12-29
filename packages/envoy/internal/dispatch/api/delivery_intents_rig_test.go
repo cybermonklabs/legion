@@ -19,7 +19,6 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -216,20 +215,14 @@ func runRelayBesideThrough(t *testing.T, served *server, publisher outbox.Publis
 	runRelayBesideUntil(served, publisher, func(f func()) { testcleanup.Add(t, f) })
 }
 
-func withRecipientAccess(deps outbox.Deps) outbox.Deps {
-	deps.RecipientAccessRequired = access.RecipientAccessRequired
-	deps.RecipientMayReadStored = access.RecipientMayReadStored
-	return deps
-}
-
 func runRelayBesideUntil(served *server, publisher outbox.Publisher, atEnd func(func())) {
-	deps := withRecipientAccess(outbox.Deps{
+	deps := outbox.Deps{
 		Store: served.deps.System, Publisher: publisher,
 		Broker:     served.deps.Events,
 		Listen:     served.deps.System.Pool.Listener,
 		RoleClaims: claimedRole{}, Sessions: claimedRole{},
-		Intents: served.background().RelayIntent, RecipientCredential: served.receivingActor,
-	})
+		Intents: served.background().RelayIntent,
+	}
 	ctx, cancel := context.WithCancel(store.WithSystemWork(context.Background()))
 	stopped := make(chan struct{})
 	go func() {

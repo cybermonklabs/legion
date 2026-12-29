@@ -40,7 +40,7 @@ func TestTheBootSnapshotReadsEachProjectAtItsOwnVisibilityEvent(t *testing.T) {
 	if _, err := access.LockForAccessWrite(ctx, inFlight, "PP", "", "", false); err != nil {
 		t.Fatalf("take P's lock: %v", err)
 	}
-	_, x, err := access.SetVisibility(ctx, inFlight, events.NewBroker(), "PP", model.ProjectPublic, by, nil)
+	_, x, err := access.SetVisibility(ctx, inFlight, events.NewBroker(), "PP", model.ProjectPublic, by)
 	if err != nil {
 		t.Fatalf("make P public in the open transaction: %v", err)
 	}
@@ -50,7 +50,7 @@ func TestTheBootSnapshotReadsEachProjectAtItsOwnVisibilityEvent(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = committed.Rollback(ctx) }()
-	_, y, err := access.SetVisibility(ctx, committed, events.NewBroker(), "QQ", model.ProjectPrivate, by, func(context.Context, pgx.Tx) error { return nil })
+	_, y, err := access.SetVisibility(ctx, committed, events.NewBroker(), "QQ", model.ProjectPrivate, by)
 	if err != nil {
 		t.Fatalf("make Q private: %v", err)
 	}

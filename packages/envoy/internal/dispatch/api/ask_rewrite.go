@@ -464,15 +464,10 @@ func (s *server) sendRewriteSideQuestion(ctx, waiting context.Context, run askRe
 		slog.Warn("dispatch: write a rewrite's side question", "ask", run.askID, "error", err)
 		return sideAnswer{}
 	}
-	reads, err := s.receivingSessionReads(ctx, subject.Writer, "asks", run.askID)
-	if err != nil || !reads {
-		slog.Warn("dispatch: a rewrite's side question is not sent: its writer session may not read the ask", "ask", run.askID, "error", err)
-		return sideAnswer{}
-	}
 	input.recordWith = func(b *store.WriteBatch, messageID string) {
 		b.Queue("", `update ask_rewrites set question_message = $3 where ask_id = $1 and run = $2`, run.askID, run.run, messageID)
 	}
-	message, _, err := s.createStoredMessage(s.requestContext(withRequestViewer(ctx, run.person)), "", nil, input, delivery, false, reviewerActor)
+	message, _, err := s.createStoredMessage(ctx, "", nil, input, delivery, false, reviewerActor)
 	if err != nil {
 		slog.Warn("dispatch: send a rewrite's side question", "ask", run.askID, "error", err)
 		return sideAnswer{}
@@ -596,10 +591,6 @@ func (s *server) refineTakes(ctx context.Context, run askRewriteRun, applied ask
 
 func (s *server) writeRunRewrite(ctx context.Context, run askRewriteRun, rewrite reviewer.Text, record model.AskRewriteEdit,
 	takes func(model.Ask, askRewriteRunRow) (bool, string), mark func(askRewriteWrite) (string, []any)) (askRewriteWrite, string, error) {
-	asker := s.requestContext(withRequestViewer(ctx, run.person))
-	if _, err := s.requestViewer(asker); err != nil {
-		return askRewriteWrite{}, "", err
-	}
 	tx, err := s.begin(ctx)
 	if err != nil {
 		return askRewriteWrite{}, "", err
@@ -612,7 +603,7 @@ func (s *server) writeRunRewrite(ctx context.Context, run askRewriteRun, rewrite
 		return askRewriteWrite{}, "", err
 	}
 	refused := func(err error) (askRewriteWrite, string, error) {
-		if reason := s.askRewriteRefusal(asker, err); reason != "" {
+		if reason := s.askRewriteRefusal(err); reason != "" {
 			return askRewriteWrite{}, reason, nil
 		}
 		return askRewriteWrite{}, "", err
@@ -648,7 +639,7 @@ func (s *server) writeRunRewrite(ctx context.Context, run askRewriteRun, rewrite
 	} else {
 		rewritten, _, event, err = s.writeAskEdit(documentCtx, tx, ledger, ask, scope, rewriteWording(rewrite), reviewerActor, &record, nil)
 	}
-	if reason := s.askRewriteRefusal(asker, err); reason != "" {
+	if reason := s.askRewriteRefusal(err); reason != "" {
 		return askRewriteWrite{}, reason, nil
 	}
 	if err != nil {
@@ -733,18 +724,15 @@ func (s *server) handlerRefusalOf(err error) handlerRefusal {
 	return handlerRefusal{status: answer.status, code: body.Code, message: body.Error}
 }
 
-func (s *server) askRewriteRefusal(asker context.Context, err error) string {
+func (s *server) askRewriteRefusal(err error) string {
 	if err == nil {
 		return ""
 	}
 	var (
 		unrepresentable *docs.ErrAskBlockUnrepresentable
 		invalid         *docs.ErrInvalidAskBlock
-		deleted         *artifactDeletedRefusal
 	)
 	switch {
-	case errors.As(err, &deleted):
-		return s.deletedArtifactBody(asker, deleted, "").Error
 	case errors.As(err, &unrepresentable):
 		return "the decision block cannot hold the rewrite: " + unrepresentable.Reason
 	case errors.As(err, &invalid):

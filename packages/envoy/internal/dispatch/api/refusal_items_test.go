@@ -27,7 +27,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/listenerwire"
 )
 
 const (
@@ -253,7 +252,7 @@ func TestAKeptRefusalIsWithheldOnceAnItemItQuotesIsHidden(t *testing.T) {
 		if _, _, err := access.SetOwner(t.Context(), tx, rig.deps.Events, otherProject, brokerTestPerson, by); err != nil {
 			return err
 		}
-		_, _, err := access.SetVisibility(t.Context(), tx, rig.deps.Events, otherProject, model.ProjectPrivate, by, noWaitRestriction)
+		_, _, err := access.SetVisibility(t.Context(), tx, rig.deps.Events, otherProject, model.ProjectPrivate, by)
 		return err
 	})
 	requireFirstAnswers("readable")
@@ -410,81 +409,6 @@ func TestARefusalsTextNamesAnActorAsItsAnswerShowsIt(t *testing.T) {
 				t.Error("the answer changed the error that other readers share")
 			}
 		})
-	}
-}
-
-func TestASessionOutsideProjectRefusalIsWithheldOnceTheSessionIsHidden(t *testing.T) {
-	t.Parallel()
-	const (
-		caller        = "bob@d.example"
-		outsider      = "outsider-refusal@example.com"
-		targetProject = "TARGET"
-	)
-	listener, _ := newBroadcastListener(t, fmt.Sprintf(`[{"session_id":%q,"title":%q,"capabilities":["steer","btw"],"last_seen":200}]`, quotedSession, quotedSessionTitle), func(w http.ResponseWriter, r *http.Request) bool {
-		if r.URL.Query().Get("view") != listenerwire.SessionAccessView {
-			return false
-		}
-		if strings.TrimPrefix(r.URL.Path, "/v1/registry/") != quotedSession {
-			w.WriteHeader(http.StatusNotFound)
-			return true
-		}
-		WriteJSON(w, http.StatusOK, listenerwire.SessionAccessRegistration{
-			SessionID:    quotedSession,
-			Registration: "current-" + quotedSession,
-			Credential:   &listenerwire.SessionCredential{Person: outsider, Projects: []string{}, Broker: true},
-		})
-		return true
-	})
-	rig := newPrivateProjectRig(t, testServerOptions{envoyURL: listener.URL})
-	requireTaken(t, "create the target project", rig.asPerson(t, http.MethodPost, "/api/v1/projects",
-		map[string]any{"key": targetProject, "name": targetProject}), http.StatusCreated)
-	targetIssue := rig.issue(t, targetProject, "Private target issue", nil)
-	accessWrite(t, rig.database, "make the target project private", func(tx pgx.Tx) error {
-		by := model.Actor{Kind: "user", ID: brokerTestPerson}
-		if _, _, err := access.SetOwner(t.Context(), tx, rig.deps.Events, targetProject, brokerTestPerson, by); err != nil {
-			return err
-		}
-		_, _, err := access.SetVisibility(t.Context(), tx, rig.deps.Events, targetProject, model.ProjectPrivate, by, noWaitRestriction)
-		return err
-	})
-	seedMember(t, rig.database, rig.deps, caller, "full", targetProject)
-	seedMember(t, rig.database, rig.deps, outsider, "full", "")
-	seedBroadcastSession(t, rig, quotedSession, privateTestProject)
-
-	send := func(key string) *httptest.ResponseRecorder {
-		return keyedRequest(t, rig.handler, http.MethodPatch, "/api/v2/issues/"+targetIssue,
-			map[string]any{"route": "session:" + quotedSession}, caller, key)
-	}
-	const key = "outside-project-refusal"
-	first := send(key)
-	if code, message := refusalOf(t, first); first.Code != http.StatusForbidden || code != "SESSION_OUTSIDE_PROJECT" ||
-		replayed(first) || !strings.Contains(message, quotedSession) {
-		t.Fatalf("first refusal: status=%d replayed=%t body=%s; want 403 SESSION_OUTSIDE_PROJECT naming %q",
-			first.Code, replayed(first), first.Body, quotedSession)
-	}
-
-	visibleRepeat := send(key)
-	if visibleRepeat.Code != first.Code || !replayed(visibleRepeat) || visibleRepeat.Body.String() != first.Body.String() {
-		t.Fatalf("repeat while session visible: status=%d replayed=%t body=%s; want %d %s",
-			visibleRepeat.Code, replayed(visibleRepeat), visibleRepeat.Body, first.Code, first.Body)
-	}
-
-	rig.makePrivate(t)
-	hiddenRepeat := send(key)
-	want := withheldAnswer("SESSION_OUTSIDE_PROJECT")
-	if hiddenRepeat.Code != http.StatusForbidden || !replayed(hiddenRepeat) || hiddenRepeat.Body.String() != want {
-		t.Errorf("repeat once session hidden: status=%d replayed=%t body=%s; want 403 %s",
-			hiddenRepeat.Code, replayed(hiddenRepeat), hiddenRepeat.Body, want)
-	}
-	if strings.Contains(hiddenRepeat.Body.String(), quotedSession) {
-		t.Errorf("withheld repeat still named hidden session %q: %s", quotedSession, hiddenRepeat.Body)
-	}
-	var route *string
-	if err := rig.database.Pool.QueryRow(t.Context(), `select route from issues where key = $1`, targetIssue).Scan(&route); err != nil {
-		t.Fatal(err)
-	}
-	if route != nil {
-		t.Errorf("refused route write persisted %q", *route)
 	}
 }
 

@@ -128,7 +128,7 @@ func testDocumentSocketProjectLoss(t *testing.T, write, reissue bool) {
 		return err
 	})
 	accessWrite(t, rig.database, "make the public project private", func(tx pgx.Tx) error {
-		_, _, err := access.SetVisibility(context.Background(), tx, rig.deps.Events, brokerTestProject, model.ProjectPrivate, by, noWaitRestriction)
+		_, _, err := access.SetVisibility(context.Background(), tx, rig.deps.Events, brokerTestProject, model.ProjectPrivate, by)
 		return err
 	})
 	if write {
@@ -333,7 +333,7 @@ func TestADocumentSocketClosesAtProjectReadWhenItsMemberBecomesRestricted(t *tes
 	testwait.Receive(t, "the public project's room to answer its first state", lost.Answers)
 	testwait.Receive(t, "the private project's room to answer its first state", kept.Answers)
 	accessWrite(t, rig.database, "make the listed person a restricted member", func(tx pgx.Tx) error {
-		_, err := access.SetMemberKind(t.Context(), tx, listedPerson, model.MemberRestricted, noWaitRestriction)
+		_, err := access.SetMemberKind(t.Context(), tx, listedPerson, model.MemberRestricted)
 		return err
 	})
 	next := checkedThrough(t, rig.served, fake, opened.Add(time.Second), int(roomReadInterval/time.Second)-1, time.Second, 2)

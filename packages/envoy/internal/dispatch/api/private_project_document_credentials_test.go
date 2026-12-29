@@ -248,7 +248,7 @@ func TestAResultsTokenOfAPrivateProjectWritesItsResultsByItsList(t *testing.T) {
 	for _, project := range []string{specResultsProject, "OTHER"} {
 		accessWrite(t, rig.database, "make "+project+" private", func(tx pgx.Tx) error {
 			_, _, err := access.SetVisibility(context.Background(), tx, rig.deps.Events, project, model.ProjectPrivate,
-				model.Actor{Kind: "user", ID: brokerTestPerson}, noWaitRestriction)
+				model.Actor{Kind: "user", ID: brokerTestPerson})
 			return err
 		})
 	}

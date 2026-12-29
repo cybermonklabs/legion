@@ -936,6 +936,11 @@ const (
 
 // titleNightSession returns once the hub has heard the event: heard after a body that hides the title, it would have
 // that body made again.
+func (rig *deliveryEpochRig) moveNightSession(t *testing.T, project string) {
+	t.Helper()
+	seedExec(t, rig.database, "move the session of the night to "+project, `update agent_sessions set project_key = $2 where id = $1`, nightSession, project)
+}
+
 func (rig *deliveryEpochRig) titleNightSession(t *testing.T, project string) {
 	t.Helper()
 	since := rig.hub.mark()
@@ -1031,7 +1036,7 @@ func TestATimedRefreshAtWhichNothingChangedMakesNoDeliveryBodyAgain(t *testing.T
 	t.Parallel()
 	reads := &deliveryInputReads{}
 	rig := newDeliveryEpochRig(t, reads, nil)
-	rig.use(t, store.SessionUse{Session: nightSession, Project: "VAULT", Broker: true, AtEdge: true})
+	rig.use(t, store.SessionUse{Session: nightSession, Project: "VAULT", Broker: true})
 	rig.titleNightSession(t, "OPEN")
 	createSessionGroup(t, rig.database, nightCrew, nightSession)
 	rig.merge(t, 3, rig.open, nightSession)
@@ -1047,7 +1052,7 @@ func TestATimedRefreshAtWhichNothingChangedMakesNoDeliveryBodyAgain(t *testing.T
 	since, before := rig.hub.mark(), reads.reads.Load()
 	for refreshes := range int32(3) {
 		rig.titleNightSession(t, "OPEN")
-		rig.use(t, store.SessionUse{Session: nightSession, Projects: []string{"USED" + strconv.Itoa(int(refreshes))}, Broker: true, AtEdge: true})
+		rig.use(t, store.SessionUse{Session: nightSession, Projects: []string{"USED" + strconv.Itoa(int(refreshes))}, Broker: true})
 		rig.refresh(t)
 		rig.settleAtMost(t, since, 0, "")
 		if n := reads.reads.Load() - before; n != refreshes+1 {
@@ -1061,7 +1066,7 @@ func TestAHiddenChangeTellsAnOutsiderNothingAtTheTimedRefresh(t *testing.T) {
 	t.Parallel()
 	rig := newDeliveryEpochRig(t, nil, nil)
 	seedExec(t, rig.database, "the private BUNKER", `insert into projects (key, name, default_assignee, visibility) values ('BUNKER', 'Bunker', 'alice', 'private')`)
-	rig.use(t, store.SessionUse{Session: nightSession, Project: "VAULT", Broker: true, AtEdge: true})
+	rig.use(t, store.SessionUse{Session: nightSession, Project: "VAULT", Broker: true})
 	rig.merge(t, 3, rig.open, nightSession)
 	rig.subscribe(t, "carol", "near", "measures", "pipeline")
 	rig.hub.settlePastQuiet(t)
@@ -1071,7 +1076,7 @@ func TestAHiddenChangeTellsAnOutsiderNothingAtTheTimedRefresh(t *testing.T) {
 	clear(rig.sent)
 
 	since := rig.hub.mark()
-	rig.use(t, store.SessionUse{Session: nightSession, Project: "BUNKER", Broker: true})
+	rig.moveNightSession(t, "BUNKER")
 	rig.refresh(t)
 	if n := rig.settleAtMost(t, since, 6, ""); n != 6 {
 		t.Fatalf("the refresh after a hidden session moved cost %d recomputes, want one for each of six views", n)
@@ -1094,7 +1099,7 @@ func TestAHiddenChangeTellsAnOutsiderNothingAtTheTimedRefresh(t *testing.T) {
 
 func TestADeliveryBodyFollowsEachOfItsInputsAtTheTimedRefresh(t *testing.T) {
 	t.Parallel()
-	reportedOfVault := store.SessionUse{Session: nightSession, Project: "VAULT", Broker: true, AtEdge: true}
+	placedInVault := store.SessionUse{Session: nightSession, Project: "VAULT", Broker: true}
 	provenOfOpen := store.SessionUse{Session: nightSession, Person: "alice", Project: "OPEN", Broker: true}
 	hideMerged := func(t *testing.T, rig *deliveryEpochRig) {
 		rig.attribute(t, 3, "merged", rig.vault)
@@ -1122,23 +1127,23 @@ func TestADeliveryBodyFollowsEachOfItsInputsAtTheTimedRefresh(t *testing.T) {
 		{
 			name: "a session of a pull request, left out until it moves", person: "carol", text: nightSession, recomputes: 4,
 			before: func(t *testing.T, rig *deliveryEpochRig) {
-				rig.use(t, reportedOfVault)
+				rig.use(t, placedInVault)
 				rig.merge(t, 3, rig.open, nightSession)
 			},
-			change: func(t *testing.T, rig *deliveryEpochRig) { rig.use(t, provenOfOpen) },
+			change: func(t *testing.T, rig *deliveryEpochRig) { rig.moveNightSession(t, "OPEN") },
 		},
 		{
 			name: "a group, left out until its hidden member moves", person: "carol", text: nightCrew, recomputes: 4,
 			before: func(t *testing.T, rig *deliveryEpochRig) {
-				rig.use(t, reportedOfVault)
+				rig.use(t, placedInVault)
 				createSessionGroup(t, rig.database, nightCrew, nightSession)
 			},
-			change: func(t *testing.T, rig *deliveryEpochRig) { rig.use(t, provenOfOpen) },
+			change: func(t *testing.T, rig *deliveryEpochRig) { rig.moveNightSession(t, "OPEN") },
 		},
 		{
 			name: "a group that a hidden session joins, though nothing logs the change", person: "carol", text: nightCrew, shown: true, recomputes: 4,
 			before: func(t *testing.T, rig *deliveryEpochRig) {
-				rig.use(t, reportedOfVault)
+				rig.use(t, placedInVault)
 				createSessionGroup(t, rig.database, nightCrew, "session-of-the-day")
 			},
 			change: func(t *testing.T, rig *deliveryEpochRig) {

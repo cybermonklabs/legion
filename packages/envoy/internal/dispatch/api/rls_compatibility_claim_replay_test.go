@@ -96,7 +96,7 @@ func TestCompatibilityClaimReleaseRepeatKeepsANewClaimOnlyWhenKeyed(t *testing.T
 
 		accessWrite(t, tour.database, "hide the parent project from bob", func(tx pgx.Tx) error {
 			_, _, err := access.SetVisibility(t.Context(), tx, tour.served.deps.Events, privProject,
-				model.ProjectPrivate, model.Actor{Kind: "user", ID: "alice"}, noWaitRestriction)
+				model.ProjectPrivate, model.Actor{Kind: "user", ID: "alice"})
 			return err
 		})
 		requireTaken(t, "update the visible child title",

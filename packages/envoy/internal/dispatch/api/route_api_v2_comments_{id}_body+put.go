@@ -44,7 +44,6 @@ var _ = declareRow(func(s *server) routeRow {
 			undeclaredKeyRefusal, commentMissingRefusal, ifMatchMissingRefusal, notAuthorRefusal, commentInvalidRefusal,
 			valuePastBoundRefusal, bodyDecisionBlockRefusal, postDeletedRefusal, commentBodyMovedRefusal,
 			documentPastSizeBoundRefusal,
-			sessionOutsideProjectRefusal, envoyUnreachableRefusal,
 		),
 	}
 })

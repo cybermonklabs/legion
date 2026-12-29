@@ -23,8 +23,6 @@ func TestLiveFillRepairsVerifiedMessagesAndTheirCopiedEvents(t *testing.T) {
 	changeRow(t, database, `insert into events (issue_key, type, actor, payload, notify, seq)
 		values ('HOME-1', 'message.created', '{"kind":"system","id":"outbox"}', jsonb_build_object('id', $1::text), false, 2)`, message)
 	changeRow(t, database, `update outbox_role_undelivered_notes set message_id = $2, posted_at = now() where event_id = $1`, event, message)
-	changeRow(t, database, `insert into user_threads (login, thread_id, kind, project_key, issue_key, read_through)
-		values ('carol', $1, 'message', 'HOME', 'HOME-1', now())`, message)
 	changeRow(t, database, `insert into messages (issue_key, author, body) values ('HOME-1', '{"kind":"user","id":"carol"}', 'ordinary positive control')`)
 	var ordinaryBefore string
 	if err := database.Pool.QueryRow(ctx, `select to_jsonb(t)::text from messages t where body = 'ordinary positive control'`).Scan(&ordinaryBefore); err != nil {
