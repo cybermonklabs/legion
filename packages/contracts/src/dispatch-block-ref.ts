@@ -2,7 +2,11 @@ import type { TextAsk } from "./dispatch-api";
 import { directiveNameChar, readAskBlocks, runOf } from "./dispatch-block-reader";
 import { hasControlCharacter } from "./dispatch-href";
 import { referenceTargetFits, utf8Bytes } from "./dispatch-text-rules";
-import { ISSUE_NUMBER_SHAPE, PROJECT_KEY_PATTERN, STEP_TASK_PATTERN } from "./dispatch-tools-constants";
+import {
+  ISSUE_NUMBER_SHAPE,
+  PROJECT_KEY_PATTERN,
+  STEP_TASK_PATTERN,
+} from "./dispatch-tools-constants";
 
 const encoder = new TextEncoder();
 
