@@ -98,6 +98,7 @@ var readsWithoutAViewer = map[string]string{
 	"BlockIndexing.Cited":  serverWork + " - a version write reads the blocks that cite the blocks its index changes, to count what it moves",
 	"BlockIndexing.KeepRespelled": serverWork + " - a version write's read phase reads the texts recorded for the blocks its index plan names as candidates, " +
 		"to decide which keep their changed version across another renderer version's spelling",
+	"BlockIndex.Whole": serverWork + " - a write that already planned a document's typed blocks reads the rest of the document's block index it plans against",
 	"BlockRefKinds": serverWork + " - a version write's block index reads the names of the block[] attributes the " +
 		"store's type nodes declare, which only a migration writes, to bind them as a parameter of its own read of the store's tuples",
 	"BlockTextAt": nodeDetail,
@@ -178,6 +179,7 @@ var readsWithoutAViewer = map[string]string{
 	"ReadItemIndex":             serverWork + " - a write's read phase reads the item's block index it plans against",
 	"ReadQuestionMapRevisions": noNode + " - the kept revision of each question-map key a sealed validator holds, which a read " +
 		"of the map for its reader put there",
+	"ReadTypedIndex": serverWork + " - a deferred version write's read phase reads the part of the document's block index its typed-node pass plans against",
 	"RecordExcerpts": serverWork,
 	"RecordedBlockTextAt": nodeDetail + " - the results read and the check-states settler read the texts of one check block " +
 		"recorded at exactly its version and at a result's, to answer only whether its words moved (CheckWordsMoved)",

@@ -12,7 +12,7 @@ func (s *Store) DiscardStaging(ctx context.Context, repo string, id uuid.UUID, r
 	if repo == "" || id == uuid.Nil || reason == "" {
 		return false, errors.New("discard needs a repository, staging and reason")
 	}
-	tx, err := s.pool.Begin(ctx)
+	tx, err := s.beginFenced(ctx)
 	if err != nil {
 		return false, err
 	}
