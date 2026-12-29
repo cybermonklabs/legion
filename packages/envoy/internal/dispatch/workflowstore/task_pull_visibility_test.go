@@ -80,12 +80,13 @@ func TestWorkflowPullCutDaemonKeepsOnlyTaskPulls(t *testing.T) {
 		{Repository: branch.Repository, Number: branch.Number, Head: "branch-head", OriginalBranch: "legion/AAA-1.work"},
 		{Repository: linked.Repository, Number: linked.Number, Head: "linked-head"},
 	}
-	observations := []PullCutObservation{{PullReference: bound, Commits: []string{"bound-head", "merge"}, TaskBound: true},
+	observations := []PullCutObservation{{PullReference: bound, Commits: []string{"bound-head", "merge"}, TaskBound: true, CheckRepository: bound.Repository},
 		{PullReference: branch, Commits: []string{"branch-head"}, Branch: "legion/AAA-1.work", TaskBound: true},
-		{PullReference: linked, Commits: []string{"linked-head"}}}
+		{PullReference: linked, Commits: []string{"linked-head"}, CheckRepository: linked.Repository}}
 	cut := NewPullCut([]PullReference{bound, branch, linked}, observations, func(value string) bool { return !strings.Contains(value, "HHH-1") })
 	placement := &report.Placement{Repository: bound.Repository, PullRequest: bound.Number, Revision: "bound-head"}
-	workflow := report.TaskWorkflow{Issue: "AAA-1", PullRequests: pulls, Checks: []report.TaskCheckSet{{Head: "bound-head"}, {Head: "linked-head"}},
+	workflow := report.TaskWorkflow{Issue: "AAA-1", PullRequests: pulls,
+		Checks: []report.TaskCheckSet{{Repository: bound.Repository, Head: "bound-head"}, {Repository: linked.Repository, Head: "linked-head"}},
 		Attempts: []report.TaskAttempt{{Definition: report.AttemptPlanTask{Repository: bound.Repository, PullRequest: bound.Number},
 			Launches: []report.AttemptLaunch{{Placement: placement}}, PreparedPlacement: placement,
 			Report: &report.Receipt{Facts: report.Facts{Commit: "bound-head", PullRequest: &report.ResultPullRequest{Repository: bound.Repository, Number: bound.Number}}}}}}
@@ -176,7 +177,7 @@ func TestWorkflowPullCutForeignDaemonIsTaskLocal(t *testing.T) {
 	pull := PullReference{Repository: "example/hidden", Number: 41}
 	joiner := PullReference{Repository: "example/hidden", Number: 42}
 	cut := NewPullCut([]PullReference{pull, joiner}, []PullCutObservation{
-		{PullReference: pull, TaskBound: true, Commits: []string{"head"}},
+		{PullReference: pull, TaskBound: true, Commits: []string{"head"}, CheckRepository: pull.Repository},
 		{PullReference: joiner, Commits: []string{"joined-merge"}},
 	}, nil)
 	placement := &report.Placement{Repository: pull.Repository, PullRequest: pull.Number, Revision: "joined-merge"}
@@ -219,7 +220,7 @@ func TestWorkflowPullCutForeignDaemonIsTaskLocal(t *testing.T) {
 	if elsewhere.Definition.PullRequest != 0 || elsewhere.PreparedPlacement != nil || elsewhere.Launches[0].Placement != nil || elsewhere.Report.PullRequest != nil {
 		t.Fatalf("taking daemon got the second task's addresses: %+v", elsewhere)
 	}
-	if len(got.Checks) != 0 || got.OpeningGitHubReference == nil ||
+	if len(got.Checks) != 1 || got.OpeningGitHubReference == nil ||
 		*got.OpeningGitHubReference != (report.OpeningGitHubReference{Kind: "pull_request"}) ||
 		held.Step.PullRequest != nil || len(held.ReviewChecks) != 0 || source.Definition.PullRequest != 0 {
 		t.Fatalf("taking daemon got evidence beyond its launch fields: %+v", got)
@@ -251,6 +252,59 @@ func TestWorkflowPullCutForeignDaemonIsTaskLocal(t *testing.T) {
 	}
 	if workflow.DaemonHoldsAttempt("", &workflow.Attempts[0]) || workflow.DaemonHoldsAttempt("BBB", nil) {
 		t.Fatal("an unnamed project or missing attempt acquired daemon access")
+	}
+}
+
+func TestWorkflowPullCutRepairKeepsTheTasksPullForItsDaemon(t *testing.T) {
+	pull := PullReference{Repository: "example/hidden", Number: 41}
+	second := PullReference{Repository: "example/hidden", Number: 42}
+	reported := func(id, key string, p PullReference, head string) report.TaskAttempt {
+		return report.TaskAttempt{ID: id, TaskKey: key, Report: &report.Receipt{Facts: report.Facts{Commit: head,
+			PullRequest: &report.ResultPullRequest{Repository: p.Repository, Number: p.Number}}}}
+	}
+	workflow := report.TaskWorkflow{Issue: "AAA-1", Project: "AAA",
+		PullRequests: []report.TaskPull{{Repository: pull.Repository, Number: pull.Number, Head: "head"}, {Repository: second.Repository, Number: second.Number, Head: "second-head"}},
+		Attempts: []report.TaskAttempt{reported("earlier", "default/work", pull, "head"), reported("elsewhere", "default/second", second, "second-head"),
+			{ID: "repair", TaskKey: "default/work", Previous: "earlier", FixCheck: "build"}}}
+	cut := NewPullCut([]PullReference{pull, second}, []PullCutObservation{
+		{PullReference: pull, TaskBound: true, Commits: []string{"head"}}, {PullReference: second, TaskBound: true, Commits: []string{"second-head"}},
+	}, nil)
+	got := cut.Workflow(workflow, func(a *report.TaskAttempt) bool { return a != nil && a.ID == "repair" })
+	if len(got.PullRequests) != 1 || got.PullRequests[0].Number != pull.Number || !got.PullRequests[0].HiddenFromProject {
+		t.Fatalf("repairing daemon's pulls = %+v, want only its task's, marked", got.PullRequests)
+	}
+	if !reflect.DeepEqual(got.Attempts[0].Report, workflow.Attempts[0].Report) {
+		t.Fatalf("repairing daemon lost the report that its task's earlier attempt left: %+v", got.Attempts[0].Report)
+	}
+	if other := got.Attempts[1].Report; other.PullRequest != nil || other.Commit != "" {
+		t.Fatalf("repairing daemon got another task's pull: %+v", other)
+	}
+}
+
+func TestWorkflowPullCutCoversACheckSetStoredUnderAFork(t *testing.T) {
+	pull := PullReference{Repository: "example/parent", Number: 41}
+	other := PullReference{Repository: "example/elsewhere", Number: 7}
+	set := report.TaskCheckSet{Repository: "example/fork", Head: "head", Checks: []report.TaskCheck{{ID: "build", State: "no"}}}
+	w := &TaskWorkflow{TaskWorkflow: report.TaskWorkflow{Issue: "AAA-1", Project: "AAA",
+		PullRequests: []report.TaskPull{{Repository: pull.Repository, Number: pull.Number, Head: "head"}},
+		Attempts: []report.TaskAttempt{{ID: "held", Definition: report.AttemptPlanTask{Repository: pull.Repository, PullRequest: pull.Number},
+			Report: &report.Receipt{Facts: report.Facts{Commit: "head"}}}},
+		Checks: []report.TaskCheckSet{set, {Repository: other.Repository, Head: "head"}}},
+		pullState: map[taskPullID]taskPullState{{pull.Repository, pull.Number}: {applicabilityRepository: set.Repository}},
+		checkState: map[taskCheckHead]taskCheckState{{set.Repository, "head"}: {pullRequests: []int{pull.Number}},
+			{other.Repository, "head"}: {pullRequests: []int{other.Number}}}}
+	observations := w.AnswerPullObservations(PullCutObservation{PullReference: pull, TaskBound: true})
+	cut := NewPullCut([]PullReference{pull, other}, observations, nil)
+	if got := cut.Workflow(w.TaskWorkflow, nil); len(got.Checks) != 0 || got.Attempts[0].Report.Commit != "" {
+		t.Errorf("a reader without the pull got its checks or its commit: %+v, commit %q", got.Checks, got.Attempts[0].Report.Commit)
+	}
+	for name, holds := range map[string]func(*report.TaskAttempt) bool{
+		"own daemon":     func(*report.TaskAttempt) bool { return true },
+		"holding daemon": func(a *report.TaskAttempt) bool { return a != nil && a.ID == "held" },
+	} {
+		if got := cut.Workflow(w.TaskWorkflow, holds); !reflect.DeepEqual(got.Checks, []report.TaskCheckSet{set}) {
+			t.Errorf("%s's checks = %+v, want only the task pull's", name, got.Checks)
+		}
 	}
 }
 

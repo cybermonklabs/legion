@@ -264,17 +264,21 @@ func TestWorkflowPullVisibilityHiddenFailureReachesOnlyTheDaemonsThatRepairIt(t 
 				if !reflect.DeepEqual(answer.CIFailures, []report.TaskCIFailure{want}) {
 					t.Fatalf("failures = %+v, want %+v", answer.CIFailures, want)
 				}
+				if len(answer.PullRequests) != 1 || !answer.PullRequests[0].HiddenFromProject || answer.PullRequests[0].Number != settlementPull ||
+					!reflect.DeepEqual(answer.Checks, full.Checks) || len(full.Checks) != 1 {
+					t.Fatalf("the repair's daemon lacks its marked pull or that pull's checks: pulls %+v, checks %+v, want %+v", answer.PullRequests, answer.Checks, full.Checks)
+				}
 				return
 			}
-			if len(answer.CIFailures) != 0 || strings.Contains(body, log) || strings.Contains(body, job) {
-				t.Fatalf("reader got the hidden pull's failure: %s", body)
+			if len(answer.CIFailures)+len(answer.PullRequests)+len(answer.Checks) != 0 || strings.Contains(body, log) || strings.Contains(body, job) {
+				t.Fatalf("reader got the hidden pull or its failure: %s", body)
 			}
 		})
 	}
 	seedExec(t, f.database, "end the outside team's custody", `update workflow_task_slots set attempt = null
 		where issue_key = $1 and attempt = $2::uuid`, f.issue.Key, fix)
-	if answer, body := read(t, taker.daemon); len(answer.CIFailures) != 0 || strings.Contains(body, log) {
-		t.Fatalf("daemon kept the failure after its team lost the repair: %s", body)
+	if answer, body := read(t, taker.daemon); len(answer.CIFailures)+len(answer.PullRequests)+len(answer.Checks) != 0 || strings.Contains(body, log) {
+		t.Fatalf("daemon kept the pull or its failure after its team lost the repair: %s", body)
 	}
 }
 

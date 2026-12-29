@@ -29,7 +29,11 @@ type PullCutObservation struct {
 	TaskBound            bool
 	VisibleCommits       []string
 	OpeningPull          *report.TaskPull
+	// CheckRepository names the check set of these commits, a fork's name when the pull was read through one.
+	CheckRepository string
 }
+
+type checkSetKey struct{ repository, head string }
 
 // PullCut cuts copies of answers after their state has been derived.
 type PullCut struct {
@@ -37,6 +41,7 @@ type PullCut struct {
 	bound          map[PullReference]bool
 	opening        map[PullReference]report.TaskPull
 	commits        map[string][]PullReference
+	checkSets      map[checkSetKey][]PullReference
 	visibleCommits map[string]bool
 	branchVisible  func(string) bool
 	retained       map[PullReference]bool
@@ -47,7 +52,7 @@ func NewPullCut(hidden []PullReference, observations []PullCutObservation, branc
 	if len(hidden) == 0 {
 		return PullCut{}
 	}
-	cut := PullCut{hidden: make(map[PullReference]bool), bound: make(map[PullReference]bool), opening: make(map[PullReference]report.TaskPull), commits: make(map[string][]PullReference), visibleCommits: make(map[string]bool), branchVisible: branchVisible}
+	cut := PullCut{hidden: make(map[PullReference]bool), bound: make(map[PullReference]bool), opening: make(map[PullReference]report.TaskPull), commits: make(map[string][]PullReference), checkSets: make(map[checkSetKey][]PullReference), visibleCommits: make(map[string]bool), branchVisible: branchVisible}
 	for _, p := range hidden {
 		cut.hidden[p.normalized()] = true
 	}
@@ -73,6 +78,10 @@ func NewPullCut(hidden []PullReference, observations []PullCutObservation, branc
 		for _, commit := range p.Commits {
 			if commit != "" && !slices.Contains(cut.commits[commit], ref) {
 				cut.commits[commit] = append(cut.commits[commit], ref)
+			}
+			if p.CheckRepository != "" {
+				key := checkSetKey{strings.ToLower(p.CheckRepository), commit}
+				cut.checkSets[key] = append(cut.checkSets[key], ref)
 			}
 		}
 	}
@@ -233,7 +242,7 @@ func (c PullCut) Workflow(input report.TaskWorkflow, holds func(*report.TaskAtte
 		}
 	}
 	c.retained = make(map[PullReference]bool)
-	inputReports, heldAttempts := make(map[string]bool), make(map[string]bool)
+	readReports, heldAttempts := make(map[string]bool), make(map[string]bool)
 	retain := func(repository string, number int) {
 		ref := PullReference{repository, number}.normalized()
 		if c.bound[ref] {
@@ -253,24 +262,26 @@ func (c PullCut) Workflow(input report.TaskWorkflow, holds func(*report.TaskAtte
 			continue
 		}
 		heldAttempts[a.ID] = true
-		retain(a.Definition.Repository, a.Definition.PullRequest)
-		if p := a.PreparedPlacement; p != nil {
-			retain(p.Repository, p.PullRequest)
-		}
-		for _, launch := range a.Launches {
-			if p := launch.Placement; p != nil {
-				retain(p.Repository, p.PullRequest)
-			}
-		}
-		if a.Report != nil && a.Report.PullRequest != nil {
-			retain(a.Report.PullRequest.Repository, a.Report.PullRequest.Number)
-		}
-		for _, edge := range a.Inputs {
-			inputReports[edge.Attempt] = true
-			for _, source := range input.Attempts {
-				if source.ID == edge.Attempt && source.Report != nil && source.Report.PullRequest != nil {
-					retain(source.Report.PullRequest.Repository, source.Report.PullRequest.Number)
+		for _, source := range input.Attempts {
+			// A repair names no pull itself, only the attempts of its task before it do.
+			sameTask := source.ID == a.ID || a.TaskKey != "" && source.TaskKey == a.TaskKey
+			if sameTask {
+				retain(source.Definition.Repository, source.Definition.PullRequest)
+				if p := source.PreparedPlacement; p != nil {
+					retain(p.Repository, p.PullRequest)
 				}
+				for _, launch := range source.Launches {
+					if p := launch.Placement; p != nil {
+						retain(p.Repository, p.PullRequest)
+					}
+				}
+			}
+			if !sameTask && !slices.ContainsFunc(a.Inputs, func(edge report.AttemptInput) bool { return edge.Attempt == source.ID }) {
+				continue
+			}
+			readReports[source.ID] = true
+			if source.Report != nil && source.Report.PullRequest != nil {
+				retain(source.Report.PullRequest.Repository, source.Report.PullRequest.Number)
 			}
 		}
 	}
@@ -299,7 +310,7 @@ func (c PullCut) Workflow(input report.TaskWorkflow, holds func(*report.TaskAtte
 		}
 		a.PreparedPlacement = c.Placement(a.PreparedPlacement, daemon)
 		if a.Report != nil {
-			receipt := c.Receipt(*a.Report, daemon || own || inputReports[a.ID])
+			receipt := c.Receipt(*a.Report, daemon || own || readReports[a.ID])
 			a.Report = &receipt
 		}
 		a.ReviewChecks = slices.DeleteFunc(slices.Clone(a.ReviewChecks), func(check report.ReviewCheckReadiness) bool {
@@ -339,17 +350,8 @@ func (c PullCut) Workflow(input report.TaskWorkflow, holds func(*report.TaskAtte
 		}
 	}
 	input.Checks = slices.DeleteFunc(slices.Clone(input.Checks), func(set report.TaskCheckSet) bool {
-		if !c.hiddenCommit(set.Head, false) {
-			return false
-		}
-		if own {
-			for _, pull := range c.commits[set.Head] {
-				if c.retained[pull] {
-					return false
-				}
-			}
-		}
-		return true
+		return c.hiddenCommit(set.Head, false) && !slices.ContainsFunc(c.checkSets[checkSetKey{strings.ToLower(set.Repository), set.Head}],
+			func(pull PullReference) bool { return c.retained[pull] })
 	})
 	input.CIFailures = slices.DeleteFunc(slices.Clone(input.CIFailures), func(failure report.TaskCIFailure) bool {
 		repairs := own || heldAttempts[failure.Fix]

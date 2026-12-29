@@ -73,13 +73,26 @@ func (w *TaskWorkflow) AnswerPullObservations(extra ...PullCutObservation) []Pul
 			observations = append(observations, PullCutObservation{PullReference: PullReference{opening.Repository, opening.Number}, OpeningPull: &pull})
 		}
 	}
+	checked := func(key taskCheckHead, repository string, number int) {
+		for pull := range w.pullObservations() {
+			if pull.Number == number && strings.EqualFold(w.pullCheckRepository(pull), repository) {
+				repository = pull.Repository
+				break
+			}
+		}
+		from := len(observations)
+		add(repository, number, key.head)
+		for i := from; i < len(observations); i++ {
+			observations[i].CheckRepository = key.repository
+		}
+	}
 	for key, state := range w.checkState {
 		for _, number := range state.pullRequests {
-			add(key.repository, number, key.head)
+			checked(key, key.repository, number)
 		}
 		if state.pullChecks != nil {
 			for _, pull := range state.pullChecks.Pulls {
-				add(pull.Repository, pull.Number, key.head)
+				checked(key, pull.Repository, pull.Number)
 			}
 		}
 	}
