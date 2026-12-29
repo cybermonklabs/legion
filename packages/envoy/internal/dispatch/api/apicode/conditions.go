@@ -1040,6 +1040,9 @@ var (
 	// RecoveryOfALaterBuild is a repeat of a keyed message write or broadcast whose recovery point
 	// names a post a later build wrote with no message side.
 	RecoveryOfALaterBuild = Condition{"recovery point of a later build"}
+	// PostOfALaterBuild is a session's take or answer of a direct post that a later build wrote as
+	// a comment with no issue and no document, which this build holds as no message.
+	PostOfALaterBuild = Condition{"direct post of a later build"}
 )
 
 // The conditions of who may see a project and who changes that: a project's access record, the
