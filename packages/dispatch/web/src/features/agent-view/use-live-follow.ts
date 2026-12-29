@@ -410,9 +410,10 @@ export function useLiveFollow({
       heldAt.current = element.scrollTop;
       remember(rememberTurn(element));
       setPlaced(true);
+      observe(element);
       return true;
     },
-    [remember]
+    [observe, remember]
   );
 
   const restorePlace = useCallback(
