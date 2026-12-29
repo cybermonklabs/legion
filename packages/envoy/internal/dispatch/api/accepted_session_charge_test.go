@@ -741,8 +741,8 @@ func TestASessionTheServerAcceptsIsChargedOnEveryPathThatAcceptsIt(t *testing.T)
 		resolved := openAskAs(t, handler, issue.Key, "session-asking", "Which option?")
 		open := openAskAs(t, handler, issue.Key, "session-asking", "Which color?")
 		resolve := func(askID, idempotencyKey string) *http.Request {
-			req := jsonRequest(t, http.MethodPost, "/api/v1/asks/"+askID+"/resolve?session="+named, token.Token,
-				map[string]any{"kind": "resolved", "reason": "Settled in the thread."})
+			req := jsonRequest(t, http.MethodPost, "/api/v1/asks/"+askID+"/resolve", token.Token,
+				map[string]any{"kind": "resolved", "reason": "Settled in the thread.", "actor": namedActor})
 			req.Header.Set("Idempotency-Key", idempotencyKey)
 			return req
 		}
