@@ -1,5 +1,5 @@
 -- Issue lists count and pick attempt keys here before fetching the selected bodies.
--- Install the triggers in a separate transaction so the backfill holds no table lock against writers.
+-- Install the triggers before the release pass copies earlier attempts in bounded transactions.
 -- Publish the source attempts alone when using logical replication. The ALWAYS triggers maintain this projection on the subscriber.
 set local lock_timeout = '500ms';
 
@@ -20,6 +20,17 @@ create index workflow_task_attempt_keys_step_prefix
 
 grant select (issue_key, id, task_id, task_key, started_at, plan_id, team_project)
   on public.workflow_task_attempt_keys to dispatch_reader;
+
+create table public.workflow_task_attempt_keys_fill (
+  singleton boolean primary key default true check (singleton),
+  after_issue_key text,
+  after_id uuid,
+  ceiling_issue_key text,
+  ceiling_id uuid,
+  done boolean not null default false
+);
+insert into public.workflow_task_attempt_keys_fill default values;
+grant select (singleton, done) on public.workflow_task_attempt_keys_fill to dispatch_reader;
 
 create function public.workflow_task_attempt_keys_write() returns trigger
   language plpgsql set search_path = pg_catalog, public, pg_temp as $$

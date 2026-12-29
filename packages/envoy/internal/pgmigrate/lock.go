@@ -101,8 +101,9 @@ var indexBuildSettingNames = []string{"maintenance_work_mem", "max_parallel_main
 const diagnosisCleanupTimeout = 1 * time.Second
 
 const (
-	lockNotAvailable = "55P03"
-	deadlockDetected = "40P01"
+	lockNotAvailable     = "55P03"
+	deadlockDetected     = "40P01"
+	serializationFailure = "40001"
 )
 
 const queryCanceled = "57014"
@@ -347,6 +348,14 @@ func (l Locking) RetryTableLockTimeouts(ctx context.Context, what, table string,
 	return l.retryLockTimeouts(ctx, what, "table", table, lockTimedOut, attempt)
 }
 
+// RetryTableConflicts retries a rolled-back batch after lock conflicts or serialization failure.
+// Each attempt must begin and end its own transaction.
+func (l Locking) RetryTableConflicts(ctx context.Context, what, table string, attempt func(context.Context) error) error {
+	return l.retryLockTimeouts(ctx, what, "table", table, func(err error) bool {
+		return lockTimedOut(err) || lostSerialization(err)
+	}, attempt)
+}
+
 func lockTimedOut(err error) bool {
 	var lockTimeout *LockTimeoutError
 	return errors.As(err, &lockTimeout) || isLockNotAvailable(err) || lostDeadlock(err)
@@ -360,6 +369,11 @@ func isLockNotAvailable(err error) bool {
 func lostDeadlock(err error) bool {
 	var pgErr *pgconn.PgError
 	return errors.As(err, &pgErr) && pgErr.Code == deadlockDetected
+}
+
+func lostSerialization(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == serializationFailure
 }
 
 func refusedAtOnce(err error) bool {
@@ -386,7 +400,7 @@ func (l Locking) retryLockTimeouts(ctx context.Context, what, key, name string, 
 			return err
 		}
 		spent := run.spend(c.Now().Sub(began))
-		bound, waited := l.timeoutSetting(), !refusedAtOnce(err)
+		bound, waited := l.timeoutSetting(), !refusedAtOnce(err) && !lostSerialization(err)
 		var lockTimeout *LockTimeoutError
 		if errors.As(err, &lockTimeout) {
 			bound = millisecondsSetting(lockTimeout.Timeout)
@@ -402,6 +416,8 @@ func (l Locking) retryLockTimeouts(ctx context.Context, what, key, name string, 
 			lost = what + " lost a deadlock"
 		case refusedAtOnce(err):
 			lost = what + " was refused a lock"
+		case lostSerialization(err):
+			lost = what + " could not serialize"
 		}
 		giveUp := func(why string) error {
 			slog.Warn("pgmigrate: "+lost+" on its last attempt; "+why+", so the runner fails", key, name, "attempt", n, "spent", spent.Round(time.Millisecond), "budget", budget, "lock_timeout", bound, "reason", err.Error())
