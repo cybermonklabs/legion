@@ -1046,6 +1046,40 @@ func TestGraphQLPostsQueryAndVariablesWithAnInstallationToken(t *testing.T) {
 	}
 }
 
+func TestGraphQLSendsItsQueryAndVariablesExactly(t *testing.T) {
+	t.Parallel()
+	client, fake := startPollGitHub(t, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = fmt.Fprint(w, `{"data":{}}`)
+	})
+	const viewer = "query { viewer { login } }"
+	if _, _, _, err := client.GraphQL(t.Context(), "installation-token", viewer, nil); err != nil {
+		t.Fatalf("GraphQL with nil variables: %v", err)
+	}
+	if got, want := fake.last(t).body, `{"query":"query { viewer { login } }","variables":null}`; got != want {
+		t.Errorf("GraphQL with nil variables sent %s, want exactly %s", got, want)
+	}
+	for _, row := range []struct {
+		name, query string
+		variables   map[string]any
+		want        string
+	}{
+		{"a nil map", viewer, nil, `{"query":"query { viewer { login } }","variables":null}`},
+		{"an empty map", viewer, map[string]any{}, `{"query":"query { viewer { login } }","variables":{}}`},
+		{
+			"values of each kind", "query($q: String!) { search(query: $q) }\n",
+			map[string]any{"q": "a<b & c>d\u2028", "first": 100, "after": (*string)(nil), "draft": false},
+			`{"query":"query($q: String!) { search(query: $q) }\n","variables":{"after":null,"draft":false,"first":100,"q":"a\u003cb \u0026 c\u003ed\u2028"}}`,
+		},
+	} {
+		if _, _, _, err := client.GraphQL(t.Context(), "installation-token", row.query, row.variables); err != nil {
+			t.Fatalf("GraphQL with %s: %v", row.name, err)
+		}
+		if got := fake.last(t).body; got != row.want {
+			t.Errorf("GraphQL with %s sent %s, want exactly %s", row.name, got, row.want)
+		}
+	}
+}
+
 func TestGraphQLWithoutAnAppKeyIsErrNoAppKey(t *testing.T) {
 	var client *Client
 	if _, _, _, err := client.GraphQL(context.Background(), "token", "query { viewer { login } }", nil); !errors.Is(err, ErrNoAppKey) {
