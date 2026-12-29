@@ -190,6 +190,21 @@ func TestStartReportsEndedOwnJob(t *testing.T) {
 	}
 }
 
+func TestStartGivesNoReadingWhereItsFinishedJobCannotBeDeleted(t *testing.T) {
+	t.Parallel()
+	w := newStartWorld(t)
+	w.hook = func(out http.ResponseWriter, r *http.Request) bool {
+		if r.Method != http.MethodDelete {
+			return false
+		}
+		kubeStatus(out, http.StatusForbidden, "Forbidden")
+		return true
+	}
+	result := w.run(t)
+	noReading(t, result, ReasonCensusOutput)
+	require.Equal(t, "finished census Job could not be deleted by its original UID", result.NoReading.Message)
+}
+
 func TestStartReplacementUIDIsNeitherReadNorDeleted(t *testing.T) {
 	w := newStartWorld(t)
 	w.hook = func(out http.ResponseWriter, r *http.Request) bool {
