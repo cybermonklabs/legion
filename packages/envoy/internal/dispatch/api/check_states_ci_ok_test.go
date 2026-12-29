@@ -224,7 +224,7 @@ func TestTheSettlerReadsNoResultFromACIOKRunFromTheEvidenceEndOnInLegacyMode(t *
 			}
 			number := base + w.number
 			id := uint64(base)*100 + w.id
-			if err := r.store.Record(testnats.Context(t), contracts.CIObservation{Owner: owner, Repo: repo, Number: strconv.Itoa(number),
+			if _, err := r.store.Record(testnats.Context(t), contracts.CIObservation{Owner: owner, Repo: repo, Number: strconv.Itoa(number),
 				SHA: sha, CheckName: contracts.CheckNameKey(w.job), CheckRunID: id,
 				URL:    fmt.Sprintf("https://github.com/%s/%s/runs/%d", owner, repo, id),
 				Status: status, Conclusion: w.conclusion, ObservedAt: w.observe, StartedAt: w.started,

@@ -40,7 +40,7 @@ go_test(
     ],
     deadline = 60,
     embed = [":push"],
-    services = ["postgres"],
+    services = ["postgres_dispatch"],
     deps = [
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/dispatch/api",

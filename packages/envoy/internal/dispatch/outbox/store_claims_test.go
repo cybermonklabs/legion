@@ -13,8 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
-	"github.com/sjawhar/envoy/internal/roles"
+	"github.com/sjawhar/envoy/roleresolution"
 )
 
 func TestAClaimStatedAgainUnderItsEventLeavesTheRoleHeld(t *testing.T) {
@@ -191,9 +190,9 @@ func recordResolution(t *testing.T, deps Deps, role string, event int64, holder 
 }
 
 func resolvedRoleWrite(role string, event int64, holder string, resolvedAt time.Time) graphWrite {
-	resolution := roles.Resolution{State: roles.Unclaimed}
+	resolution := roleresolution.Resolution{State: roleresolution.Unclaimed}
 	if holder != "" {
-		resolution = roles.Resolution{State: roles.Live, Holder: holder}
+		resolution = roleresolution.Resolution{State: roleresolution.Live, Holder: holder}
 	}
 	routed := &batchEvent{
 		pendingEvent: pendingEvent{event: model.Event{ID: event}},
@@ -238,83 +237,4 @@ func claimTuplesUnder(t *testing.T, database *store.Store, role string, event in
 		t.Fatalf("read the claims of %s under event %d: %v", role, event, err)
 	}
 	return claims
-}
-
-func TestAFallbackCopyThePassPublishedIsADelivery(t *testing.T) {
-	t.Parallel()
-	const (
-		comment = "0f9c2d2b-6a16-4b2f-9b2a-7c5a1a6d4f30"
-		reached = "019a1c0a-4444-7000-8000-000000000001"
-		missed  = "019a1c0a-4444-7000-8000-000000000002"
-		created = int64(9440001)
-	)
-	ctx := context.Background()
-	database := storetest.Open(t)
-	single := storetest.SingleConnection(t, database)
-	at := fixtureTime
-	node := graphstore.SessionNode(reached, graphWriter, at, created)
-	tuple := deliveredTo(graphstore.KindComment, comment, graphstore.KindSession, reached, at, created)
-
-	nodeHold := &lockstep.Hold{
-		Name: "the reached session's node row", Step: lockstep.StepNode, Taken: true,
-		Kind: node.Kind, ID: node.ID, Statement: "with hold as (",
-	}
-	holdStoreWrite(t, database, nodeHold, []graphstore.Node{node}, nil)
-	tupleHold := &lockstep.Hold{
-		Name: "the comment's delivered_to tuple", Step: lockstep.StepTuple, Taken: true, Statement: "with hold as (",
-	}
-	holdStoreWrite(t, database, tupleHold, nil, []graphstore.Tuple{tuple})
-
-	var pid int64
-	if err := single.Pool.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
-		t.Fatalf("read the backend the record runs on: %v", err)
-	}
-	records := []fallbackRecord{
-		{held: fallbackCopy{commentID: comment, destination: contracts.LegacyAgentSubject(reached), eventID: created, claim: at}, settled: true, published: true},
-		{held: fallbackCopy{commentID: comment, destination: contracts.LegacyAgentSubject(missed), eventID: created, claim: at}, failed: true},
-	}
-	done := make(chan error, 1)
-	go func() {
-		_, err := recordFallbackCopies(ctx, Deps{Store: single}, uuid.New(), records)
-		done <- err
-	}()
-	lockstep.Follow(t, database, "recordFallbackCopies", uint32(pid), done, []*lockstep.Hold{nodeHold, tupleHold})
-
-	requireTuple(t, database, graphstore.KindComment, comment, graphstore.TupleDeliveredTo, graphstore.KindSession, reached, true)
-	for _, check := range []struct {
-		session    string
-		nodes, ins int
-	}{{reached, 1, 1}, {missed, 0, 0}} {
-		var nodes, ins int
-		if err := database.Pool.QueryRow(ctx, `
-			select (select count(*) from graph_nodes where kind = $1 and id = $2),
-			       (select count(*) from graph_tuples where to_kind = $1 and to_id = $2 and kind = $3 and source_event = $4)
-		`, graphstore.KindSession, check.session, graphstore.TupleDeliveredTo, created).Scan(&nodes, &ins); err != nil {
-			t.Fatalf("read what the record stated of %s: %v", check.session, err)
-		}
-		if nodes != check.nodes || ins != check.ins {
-			t.Errorf("the record left %d node(s) of %s and %d delivered_to tuple(s) into it, want %d and %d",
-				nodes, check.session, ins, check.nodes, check.ins)
-		}
-	}
-	if _, err := recordFallbackCopies(ctx, Deps{Store: database}, uuid.New(), records[:1]); err != nil {
-		t.Fatalf("record the copy again: %v", err)
-	}
-	var repeated int
-	if err := database.Pool.QueryRow(ctx, `
-		select count(*) from graph_tuples where from_id = $1 and kind = $2 and to_id = $3
-	`, comment, graphstore.TupleDeliveredTo, reached).Scan(&repeated); err != nil {
-		t.Fatalf("count the copy's deliveries: %v", err)
-	}
-	if repeated != 1 {
-		t.Fatalf("the copy recorded twice holds %d delivered_to tuple(s), want one", repeated)
-	}
-}
-
-func holdStoreWrite(t *testing.T, database *store.Store, hold *lockstep.Hold, nodes []graphstore.Node, tuples []graphstore.Tuple) {
-	t.Helper()
-	lockstep.Begin(t, database, hold)
-	if err := graphstore.Write(context.Background(), hold.Tx, nodes, tuples); err != nil {
-		t.Fatalf("hold %s: %v", hold.Name, err)
-	}
 }

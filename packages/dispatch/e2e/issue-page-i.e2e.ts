@@ -2435,10 +2435,11 @@ test("the children are one group of rows of the outline @phone", async ({ browse
           message: `/children does not focus the group's first row at ${at}`,
         })
         .toBe(firstChild);
-      expect(
-        await onScreen(childRow(page, firstChild).first()),
-        `/children leaves it off screen at ${at}`
-      ).toBe(true);
+      await expect
+        .poll(() => onScreen(childRow(page, firstChild).first()), {
+          message: `/children leaves it off screen at ${at}`,
+        })
+        .toBe(true);
       await toSecondChild(at);
     }
   });
@@ -2491,6 +2492,7 @@ test("a view replaces the outline, and the outline comes back", async ({ browser
   await phase(browser, seedWholeIssue, async (page, seeded) => {
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectIssuePageDrawn(page);
+    await expectOpeningLanded(page);
 
     for (const view of PRESET_ORDER.filter((one) => one !== "conversation")) {
       await presetToggle(page, view).click();
@@ -4141,7 +4143,8 @@ test("an editable row shows it takes typing under the pointer and at focus, and 
     const failure = results
       .find((check) => check.block_id === seeded.checks.failed)
       ?.results?.find((result) => result.verdict === "fail");
-    if (failure === undefined) throw new Error("The fixture did not record its deliberate failure.");
+    if (failure === undefined)
+      throw new Error("The fixture did not record its deliberate failure.");
     await retractCheckResult(
       failure.id,
       { reason: "This failure was seeded for the open issue." },

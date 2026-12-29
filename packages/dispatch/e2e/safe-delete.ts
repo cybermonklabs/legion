@@ -75,13 +75,6 @@ export async function setSafeDeleteSwitches(
   );
 }
 
-export async function servesSafeDelete(process: DispatchProcess): Promise<boolean> {
-  const { status } = await processHook(process, "PUT", "/api/v1/artifacts/_test/safe-delete", {
-    body: {},
-  });
-  return status === 204;
-}
-
 export async function appendIssueEvent(
   key: string,
   type: string,
@@ -117,7 +110,7 @@ export async function seedUnknownIssueEvent(
   return eventId;
 }
 
-export function documentText(doc: Y.Doc): string {
+function documentText(doc: Y.Doc): string {
   const textOf = (node: unknown): string => {
     if (node instanceof Y.XmlText) {
       const runs: { readonly insert: unknown }[] = node.toDelta();

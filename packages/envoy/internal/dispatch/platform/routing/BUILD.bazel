@@ -4,6 +4,7 @@ go_library(
     name = "routing",
     srcs = [
         "compare.go",
+        "doc.go",
         "mount.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/platform/routing",
