@@ -87,6 +87,8 @@ Start with the step's *TABLES.md* in `LOADTEST_ROOT`'s runs directory; use summa
 A step without a measurement window has an adjacent *.not-run.json*.
 A *set aside* step kept or recorded no valid schedule and proves neither pass nor fail.
 Unmeasured is not zero.
+The record separates the Dispatch server's commit from the load-test image's own source commit and digest reference (`harness_commit` and `harness_image_ref`).
+The image's build stamp or the binary's own embedded VCS revision supplies the harness commit; missing identity stays absent when a stored run is read again.
 
 ```bash
 packages/envoy/loadtest/stack.sh loadgen tables -h
@@ -592,6 +594,12 @@ Each missing line counts as a request slower than the limit in the p95 and p99 o
 Where that turns a pass into a miss the measure is unmeasured, and its reason names the route, both counts and the share; a miss stays a miss.
 With a line missing, `void.search.cold_graph` takes the servers' own count of such answers (`envoy_dispatch_search_degraded_total`) where it is higher, and is unmeasured without one.
 `route.<method> <pattern>.lines_missing` reports each search route's count, 0 included.
+`void.search.<method> <pattern>.request_lines` reports the share of the driver's sent searches whose request lines were read.
+At least 99.5% passes; less voids the reading even when the search's other limits already fail.
+`void.server_metrics` reports every Dispatch server's metrics gap longer than two scrape intervals, with the server and its time bounds.
+For Cloud Monitoring, the deciding CPU readings and `void.disk.write_limit` require every whole minute of the run's window by timestamp.
+The disk-write reading needs both operations and bytes in each minute; absent minutes are named and never treated as zero.
+Reports show each replay or neighbour minute above 105% of its schedule as a diagnostic, not a void or a run-limit failure.
 `request_lines.dropped`, `.failed` and `.abandoned` report what the servers themselves counted of all their lines, a second reading that decides nothing, unmeasured for a build that counts none.
 
 A reader that finds no request line in its window fails or leaves its reading unmeasured, and names the log.
