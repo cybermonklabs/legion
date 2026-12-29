@@ -719,6 +719,11 @@ func documentTokens(tree pmdoc.ValidDocument) treeTokens {
 	return tokens
 }
 
+// ValidateEditPrecondition is the refusal of a malformed precondition.
+func ValidateEditPrecondition(precondition model.EditPrecondition) error {
+	return validateEditPrecondition(precondition)
+}
+
 func validateEditPrecondition(precondition model.EditPrecondition) error {
 	hasDocument := precondition.Document != ""
 	hasBlocks := len(precondition.Blocks) > 0
@@ -1894,7 +1899,9 @@ func runBatchWithFootnotes(start *batchTree, ops []model.EditOp, validate operat
 	}, nil
 }
 
-func hasTableAnchorMutation(ops []model.EditOp) bool {
+// HasTableAnchorMutation is whether ops delete a table's row or column, whose anchors ApplyOps
+// checks before it checks the precondition.
+func HasTableAnchorMutation(ops []model.EditOp) bool {
 	for _, op := range ops {
 		if op.Op == "delete_row" || op.Op == "delete_column" {
 			return true

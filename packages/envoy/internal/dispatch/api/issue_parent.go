@@ -202,12 +202,16 @@ func readDependencyKeys(ctx context.Context, q queryer, keys []string) ([]depend
 		order by named.position
 	`, keys)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("read the projects of the parent and the targets: %w", err)
 	}
-	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (dependencyKey, error) {
+	named, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (dependencyKey, error) {
 		var target dependencyKey
 		return target, row.Scan(&target.key, &target.project, &target.private)
 	})
+	if err != nil {
+		return nil, fmt.Errorf("read the projects of the parent and the targets: %w", err)
+	}
+	return named, nil
 }
 
 func parentNotFound(parent string) error {
@@ -331,18 +335,18 @@ func sameProjectAncestorsTerm(parent, project string) string {
 		select coalesce(array_agg(key order by depth), '{}') from chain)`
 }
 
-func validateIssueParent(ctx context.Context, tx pgx.Tx, key, caller, parent string) error {
+func validateIssueParent(ctx context.Context, q queryer, key, caller, parent string) error {
 	if parent == key {
 		return errorf(apicode.ParentInput, "an issue cannot be its own parent")
 	}
-	parentProject, parentPrivate, err := issueProject(ctx, tx, parent)
+	parentProject, parentPrivate, err := issueProject(ctx, q, parent)
 	if err != nil {
 		return err
 	}
 	if parentProject == "" || (caller != "" && !access.CredentialCovers(listedCredential(ctx, caller), parentProject, parentPrivate)) {
 		return parentNotFound(parent)
 	}
-	above, err := refs.IssueAncestors(ctx, tx, parent)
+	above, err := refs.IssueAncestors(ctx, q, parent)
 	if err != nil {
 		return err
 	}
@@ -353,13 +357,13 @@ func validateIssueParent(ctx context.Context, tx pgx.Tx, key, caller, parent str
 			return errorf(apicode.ParentCycle, "would create a cycle: %s", path)
 		}
 	}
-	return refuseParentTooDeep(ctx, tx, key, parent)
+	return refuseParentTooDeep(ctx, q, key, parent)
 }
 
 // refuseParentTooDeep refuses a parent link that would put an issue, or the deepest issue under
-func refuseParentTooDeep(ctx context.Context, tx pgx.Tx, child, parent string) error {
+func refuseParentTooDeep(ctx context.Context, q queryer, child, parent string) error {
 	var above, below int
-	if err := tx.QueryRow(ctx, `
+	if err := q.QueryRow(ctx, `
 		with recursive up as (
 			select parent_key, 1 as depth from issues where key = $1
 			union all
@@ -432,12 +436,12 @@ func (e openForeignChildrenError) body(code string) foreignChildOpenError {
 // refuseOpenForeignChildren refuses the acceptance write of key, to retro or done, while a child of
 // another project is open: a close to done waits for each such child to be done, and a sign-off to
 // retro for each to be done or in icebox. The refusal lists the children the caller may see.
-func refuseOpenForeignChildren(ctx context.Context, tx pgx.Tx, key, project, caller, status string) error {
+func refuseOpenForeignChildren(ctx context.Context, q queryer, key, project, caller, status string) error {
 	closed := []string{"done"}
 	if status != "done" {
 		closed = append(closed, "icebox")
 	}
-	rows, err := tx.Query(ctx, `
+	rows, err := q.Query(ctx, `
 		select i.key, i.project_key, i.status, p.visibility = 'private'
 		from issues i
 		join projects p on p.key = i.project_key
@@ -504,13 +508,13 @@ func writeBlockedBy(ctx context.Context, tx pgx.Tx, issue, project, caller strin
 }
 
 // refuseBlockedByTargets refuses waits' targets, keys a write links issue to, where one is issue
-func refuseBlockedByTargets(ctx context.Context, tx pgx.Tx, issue, project, caller string, waits issueWaitsInput) error {
+func refuseBlockedByTargets(ctx context.Context, q queryer, issue, project, caller string, waits issueWaitsInput) error {
 	targets := waits.targets
 	if slices.Contains(targets, issue) {
 		return waits.selfRefused(issue)
 	}
 	for _, target := range targets {
-		targetProject, targetPrivate, err := issueProject(ctx, tx, target)
+		targetProject, targetPrivate, err := issueProject(ctx, q, target)
 		if err != nil {
 			return err
 		}
@@ -525,12 +529,12 @@ func refuseBlockedByTargets(ctx context.Context, tx pgx.Tx, issue, project, call
 	return nil
 }
 
-func assertBlockersLeaveNoWaitPath(ctx context.Context, tx pgx.Tx, issue string, targets []string) error {
+func assertBlockersLeaveNoWaitPath(ctx context.Context, q queryer, issue string, targets []string) error {
 	from := make([]workflowstore.DependencyNode, len(targets))
 	for index, target := range targets {
 		from[index] = workflowstore.DependencyNode{Issue: target, Milestone: workflowstore.IssueDelivery}
 	}
-	return assertNoWaitPath(ctx, tx, from, workflowstore.DependencyNode{Issue: issue, Milestone: workflowstore.IssueStart})
+	return assertNoWaitPath(ctx, q, from, workflowstore.DependencyNode{Issue: issue, Milestone: workflowstore.IssueStart})
 }
 
 type issueNeedsChange struct {

@@ -156,7 +156,7 @@ func (s *server) pathDocument(w http.ResponseWriter, r *http.Request) (model.Art
 }
 
 func (s *server) requireProjectDocument(w http.ResponseWriter, r *http.Request, artifact model.Artifact) bool {
-	if err := refuseNoProjectDocument(r, artifact); err != nil {
+	if err := refuseNoProjectDocument(requestAPIVersion(r), artifact); err != nil {
 		s.writeHandlerError(w, r, err)
 		return false
 	}
@@ -354,7 +354,7 @@ func (s *server) subscriptionRemover(w http.ResponseWriter, r *http.Request, nam
 	case credentialProvesSession(caller) && sessionErr == nil && asTheSession.ID == r.PathValue("session_id"):
 		return asTheSession, true
 	case caller.Credential.Holds(model.ScopePerson):
-		acting, ok := s.actingPersonOf(w, r, caller)
+		acting, ok := s.actingPersonFrom(w, r, caller)
 		if !ok || !s.pathSessionOfThePerson(w, r, acting, r.PathValue("session_id")) {
 			return model.Actor{}, false
 		}

@@ -59,6 +59,29 @@ func (write unreadableRowWrite) codeName(code apicode.Code) string {
 	return code.Name()
 }
 
+func (write unreadableRowWrite) check() (tool, target string, policy map[string]any, mapped bool) {
+	route, _, _ := strings.Cut(write.route, ", ")
+	switch route {
+	case "PATCH /api/v2/comments/{id}":
+		return "dispatch_edit_comment", "comment", map[string]any{"body": write.body["body"]}, true
+	case "DELETE /api/v2/comments/{id}":
+		return "dispatch_delete_comment", "comment", map[string]any{}, true
+	case "PUT /api/v2/comments/{id}/state resolved":
+		return "dispatch_resolve_comment", "comment", map[string]any{}, true
+	case "PATCH /api/v2/messages/{id}":
+		return "dispatch_edit_message", "message", map[string]any{"body": write.body["body"]}, true
+	case "DELETE /api/v2/messages/{id}":
+		return "dispatch_delete_message", "message", map[string]any{}, true
+	case "PATCH /api/v2/asks/{id} question":
+		return "dispatch_edit_ask", "ask", map[string]any{"question": write.body["question"]}, true
+	case "PUT /api/v2/asks/{id}/state resolved", "PUT /api/v2/asks/{id}/state retracted":
+		return "dispatch_resolve_ask", "ask", map[string]any{"kind": write.body["state"], "reason": write.body["reason"]}, true
+	case "PUT /api/v2/results/{id}/state retracted":
+		return "dispatch_result", "retract", map[string]any{"reason": write.body["reason"]}, true
+	}
+	return "", "", nil, false
+}
+
 func (write unreadableRowWrite) missingAnswer(caller unreadableRowCaller) (status int, code, message string) {
 	switch {
 	case caller.delegated && !write.delegation:

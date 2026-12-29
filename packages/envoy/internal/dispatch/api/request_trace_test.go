@@ -13,7 +13,15 @@ type requestTraceKey struct{}
 type requestTraceStatementKey struct{}
 
 type requestTraceStatement struct {
-	sql string
+	sql               string
+	before, after     byte
+	conn              *pgx.Conn
+	connection        int
+	failed            bool
+	code              string
+	traced            bool
+	callerResolution  bool
+	callerTransaction bool
 }
 
 type requestTrace struct {
@@ -55,11 +63,11 @@ func (trace *requestTrace) read() []requestTraceStatement {
 
 type requestTracer struct{}
 
-func (requestTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+func (requestTracer) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	if _, traced := ctx.Value(requestTraceKey{}).(*requestTrace); !traced {
 		return ctx
 	}
-	return context.WithValue(ctx, requestTraceStatementKey{}, requestTraceStatement{sql: data.SQL})
+	return context.WithValue(ctx, requestTraceStatementKey{}, requestTraceStatement{sql: data.SQL, before: conn.PgConn().TxStatus()})
 }
 
 func (requestTracer) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, _ pgx.TraceQueryEndData) {
@@ -67,21 +75,48 @@ func (requestTracer) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, _ pgx.Tr
 	recordRequestTraceStatement(ctx, conn, statement)
 }
 
-func (requestTracer) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
-	return ctx
+type requestTraceBatchKey struct{}
+
+type requestTraceBatch struct {
+	before byte
+	last   int
 }
 
-func (requestTracer) TraceBatchQuery(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchQueryData) {
-	recordRequestTraceStatement(ctx, conn, requestTraceStatement{sql: data.SQL})
-}
-
-func (requestTracer) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
-
-func (requestTracer) TraceCopyFromStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceCopyFromStartData) context.Context {
+func (requestTracer) TraceBatchStart(ctx context.Context, conn *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
 	if _, traced := ctx.Value(requestTraceKey{}).(*requestTrace); !traced {
 		return ctx
 	}
-	statement := requestTraceStatement{sql: "insert into " + data.TableName.Sanitize() + " (copy from)"}
+	return context.WithValue(ctx, requestTraceBatchKey{}, &requestTraceBatch{before: conn.PgConn().TxStatus(), last: -1})
+}
+
+func (requestTracer) TraceBatchQuery(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchQueryData) {
+	batch, traced := ctx.Value(requestTraceBatchKey{}).(*requestTraceBatch)
+	if !traced {
+		return
+	}
+	batch.last = recordRequestTraceStatement(ctx, conn, requestTraceStatement{sql: data.SQL, before: batch.before})
+	batch.before = conn.PgConn().TxStatus()
+}
+
+func (requestTracer) TraceBatchEnd(ctx context.Context, conn *pgx.Conn, _ pgx.TraceBatchEndData) {
+	trace, traced := ctx.Value(requestTraceKey{}).(*requestTrace)
+	if !traced {
+		return
+	}
+	batch := ctx.Value(requestTraceBatchKey{}).(*requestTraceBatch)
+	// pgx receives ReadyForQuery after the last batch query callback.
+	if batch.last >= 0 {
+		trace.mu.Lock()
+		defer trace.mu.Unlock()
+		trace.statements[batch.last].after = conn.PgConn().TxStatus()
+	}
+}
+
+func (requestTracer) TraceCopyFromStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceCopyFromStartData) context.Context {
+	if _, traced := ctx.Value(requestTraceKey{}).(*requestTrace); !traced {
+		return ctx
+	}
+	statement := requestTraceStatement{sql: "insert into " + data.TableName.Sanitize() + " (copy from)", before: conn.PgConn().TxStatus()}
 	return context.WithValue(ctx, requestTraceStatementKey{}, statement)
 }
 
@@ -90,15 +125,18 @@ func (requestTracer) TraceCopyFromEnd(ctx context.Context, conn *pgx.Conn, _ pgx
 	recordRequestTraceStatement(ctx, conn, statement)
 }
 
-func recordRequestTraceStatement(ctx context.Context, conn *pgx.Conn, statement requestTraceStatement) {
+func recordRequestTraceStatement(ctx context.Context, conn *pgx.Conn, statement requestTraceStatement) int {
 	trace, traced := ctx.Value(requestTraceKey{}).(*requestTrace)
 	if !traced {
-		return
+		return -1
 	}
+	statement.after = conn.PgConn().TxStatus()
+	statement.conn = conn
 	trace.mu.Lock()
 	defer trace.mu.Unlock()
 	if sql, prepared := trace.prepared[requestTracePrepared{conn: conn, name: statement.sql}]; prepared {
 		statement.sql = sql
 	}
 	trace.statements = append(trace.statements, statement)
+	return len(trace.statements) - 1
 }

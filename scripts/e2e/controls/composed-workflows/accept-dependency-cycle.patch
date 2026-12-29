@@ -8,4 +8,4 @@
 +	return nil
  }
  
- func assertNoWaitPath(ctx context.Context, tx pgx.Tx, from []workflowstore.DependencyNode, goal workflowstore.DependencyNode) error {
+ func assertNoWaitPath(ctx context.Context, q queryer, from []workflowstore.DependencyNode, goal workflowstore.DependencyNode) error {

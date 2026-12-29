@@ -247,7 +247,7 @@ func (s *server) refreshResultPreview(ctx context.Context, request *resultReques
 
 func refuseMissingNegativeControl(blockID string, input resultWrite) error {
 	if input.Verdict == "pass" && strings.TrimSpace(input.NegativeControl) == "" {
-		return errorf(apicode.NegativeControlRequired,
+		return inputErrorf("negative_control", apicode.NegativeControlRequired,
 			"negative_control is required: a pass of %s states a negative_control that breaks the behaviour proved: remove its rule or property, or give an input that rule must refuse. Merely wrong, empty or missing input is insufficient", blockID)
 	}
 	return nil
@@ -297,8 +297,8 @@ func (s *server) readResultRequest(w http.ResponseWriter, r *http.Request, input
 	}
 
 	var checkRepo *string
-	if input.CarriedFrom == nil && s.deps.resultsGitHub() != nil {
-		checkRepo = checkIssueRepository(r.Context(), pool, check.IssueKey).repo
+	if input.CarriedFrom == nil {
+		checkRepo = s.resultCheckRepository(r.Context(), pool, check.IssueKey)
 	}
 	request := resultRequest{
 		issueKey: issueKey, input: input, callerProject: callerProject, actor: actor, check: check,
@@ -329,6 +329,13 @@ func (s *server) resolveResultRequestCommit(ctx context.Context, request *result
 		}
 	}
 	return resolved, err
+}
+
+func (s *server) resultCheckRepository(ctx context.Context, q queryer, checkIssue string) *string {
+	if s.deps.resultsGitHub() == nil {
+		return nil
+	}
+	return checkIssueRepository(ctx, q, checkIssue).repo
 }
 
 // refuseUncoveredCheck asks, for a result on a check of the issue checkIssue, whether the
@@ -542,9 +549,8 @@ func (s *server) recordResultUnderOwnerLocks(
 	if err != nil {
 		return recordedCheckResult{}, err
 	}
-	if (!recordingOpen || !checkOpen) && resolved.Attributes.When != checkWhenAfterMerge && resolved.Attributes.When != checkWhenDefaultBranch {
-		return recordedCheckResult{}, errorf(apicode.IssueClosed,
-			"issue is closed: only a result for a check whose when is after_merge or default_branch is recorded there, and %s is %s", check.BlockID, resolved.Attributes.When)
+	if err := refuseResultOnClosedIssue(recordingOpen, checkOpen, check.BlockID, resolved.Attributes.When); err != nil {
+		return recordedCheckResult{}, err
 	}
 	if err := refuseMissingNegativeControl(check.BlockID, input); err != nil {
 		return recordedCheckResult{}, err
@@ -886,17 +892,17 @@ func keepStandingResults(check *displaymodel.CheckBlock) {
 
 func (input checkResultInput) refusal() error {
 	if strings.TrimSpace(input.Check) == "" {
-		return errorf(apicode.ResultInput, "check names the check block the result proves")
+		return inputErrorf("check", apicode.ResultInput, "check names the check block the result proves")
 	}
 	if input.Role != "" && !checkResultRole.MatchString(input.Role) {
 		return errorf(apicode.ResultInput,
 			"role is optional, and Dispatch records the role that the session holds, not this one. A role this call names is at most 32 characters of a-z, 0-9 and -")
 	}
 	if input.Verdict != "pass" && input.Verdict != "fail" {
-		return errorf(apicode.ResultInput, "verdict is pass or fail")
+		return inputErrorf("verdict", apicode.ResultInput, "verdict is pass or fail")
 	}
 	if !commitid.Valid(input.Commit) {
-		return errorf(apicode.ResultInput, "commit is the commit the check ran at: "+commitid.Words)
+		return inputErrorf("commit", apicode.ResultInput, "commit is the commit the check ran at: "+commitid.Words)
 	}
 	for _, count := range []struct {
 		name  string
@@ -914,9 +920,17 @@ func (input checkResultInput) refusal() error {
 	return nil
 }
 
-func issuesOpenForResult(ctx context.Context, tx pgx.Tx, issueKey, checkIssueKey string) (bool, bool, error) {
+func refuseResultOnClosedIssue(recordingOpen, checkOpen bool, blockID, when string) error {
+	if (!recordingOpen || !checkOpen) && when != checkWhenAfterMerge && when != checkWhenDefaultBranch {
+		return errorf(apicode.IssueClosed,
+			"issue is closed: only a result for a check whose when is after_merge or default_branch is recorded there, and %s is %s", blockID, when)
+	}
+	return nil
+}
+
+func issuesOpenForResult(ctx context.Context, q queryer, issueKey, checkIssueKey string) (bool, bool, error) {
 	open := map[string]bool{}
-	rows, err := tx.Query(ctx, `select key, closed_at is null from issues where key = any($1)`,
+	rows, err := q.Query(ctx, `select key, closed_at is null from issues where key = any($1)`,
 		[]string{issueKey, checkIssueKey})
 	if err != nil {
 		return false, false, fmt.Errorf("read whether %s and %s are open: %w", issueKey, checkIssueKey, err)

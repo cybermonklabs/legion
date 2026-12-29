@@ -542,8 +542,8 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if artifact.Kind != "doc" {
-		writeError(w, r, apicode.NotDocument, "only documents can be approved")
+	if err := approvedDocumentRefusal(artifact); err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	owner := ownerForArtifact(artifact)
@@ -578,8 +578,7 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 		return
 	}
 	applyApproval()
-	settled, err := docs.NamedDocumentsApproved(r.Context(), tx, documents, artifact.ID,
-		artifact.Approval != nil && artifact.Approval.State == "approved" && artifact.Approval.Kind == docs.ReviewKindPerson)
+	settled, err := approvalRequestSettled(r.Context(), tx, documents, artifact)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -684,6 +683,13 @@ func approvalSummaryOf(sent *string) (string, error) {
 		return "", errorf(apicode.SummaryInput, "summary is blank; say what the human is approving, or omit it")
 	}
 	return summary, nil
+}
+
+func approvedDocumentRefusal(artifact model.Artifact) error {
+	if artifact.Kind != "doc" {
+		return errorf(apicode.NotDocument, "only documents can be approved")
+	}
+	return nil
 }
 
 func (s *server) approvalRequestDocuments(ctx context.Context, q queryer, artifact model.Artifact, includeVerification bool, version apiVersion) ([]model.AskApprovalDocument, error) {
@@ -890,6 +896,11 @@ func (s *server) renewApprovalAsk(
 		return nil, err
 	}
 	return appended, nil
+}
+
+func approvalRequestSettled(ctx context.Context, q queryer, documents []model.AskApprovalDocument, artifact model.Artifact) (bool, error) {
+	return docs.NamedDocumentsApproved(ctx, q, documents, artifact.ID,
+		artifact.Approval != nil && artifact.Approval.State == "approved" && artifact.Approval.Kind == docs.ReviewKindPerson)
 }
 
 func openApprovalOver(ctx context.Context, q queryer, documents []model.AskApprovalDocument) (*model.Ask, []model.AskApprovalDocument, error) {
@@ -1103,7 +1114,7 @@ func planReviewVersionRefusal(ctx context.Context, q queryer, artifactID string,
 		return errorf(apicode.NoVersion, "the document has no settled version to review yet")
 	}
 	if version < 1 || version > latest {
-		return errorf(apicode.InvalidReview, "version must name a settled version of the plan, between 1 and %d", latest)
+		return inputErrorf("version", apicode.InvalidReview, "version must name a settled version of the plan, between 1 and %d", latest)
 	}
 	return nil
 }

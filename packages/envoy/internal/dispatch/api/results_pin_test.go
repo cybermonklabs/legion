@@ -446,6 +446,156 @@ func resultPinWaitsForIndex(t *testing.T, blockID string, saveDuringRead bool) {
 	}
 }
 
+func TestCapabilityDefersAnOwedResultIndexUntilTheWriteRetries(t *testing.T) {
+	t.Parallel()
+	for _, carry := range []bool{false, true} {
+		name, route := "record", "/api/v2/issues/{key}/results"
+		if carry {
+			name, route = "carry", "/api/v2/issues/{key}/result-carries"
+		}
+		t.Run(name, func(t *testing.T) {
+			const blockBound = 20
+			clock := newResultRetryClock()
+			rig := newCapabilityRig(t, testServerOptions{clock: clock, deferBlockIndexBlocks: blockBound})
+			caller := rig.class(t, "browser")
+			owner := "/api/v1/issues/" + capabilityTitled
+			documents := make(map[*brokerTokenRig]string)
+			for _, twin := range []*brokerTokenRig{rig.check, rig.call} {
+				uploads := resultIndexUploadHandler(t, twin, caller)
+				document := uploadDocument(t, uploads, owner, "verification.md", siblingChecksReworded).Artifact.ID
+				documents[twin] = document
+				requireIndexedAt(t, twin.database, document, 1)
+				if carry {
+					writeHeadOf(t, twin.database, "acme/result-index", 701, capabilityTitled, prEventOf("opened", formerA, 0))
+					source := twin.serve(caller.request(t, http.MethodPost, "/api/v2/issues/"+capabilityTitled+"/results",
+						resultBody("k1", "pass", formerA, nil)))
+					requireTaken(t, "record the carry's source pass", source, http.StatusCreated)
+					writeHeadOf(t, twin.database, "acme/result-index", 701, capabilityTitled, pushOf(formerA, newHeadCommit, 10))
+				}
+				uploadDocument(t, uploads, owner, "verification.md", siblingChecks)
+				requireIndexedAt(t, twin.database, document, 2)
+				uploadDocument(t, uploads, owner, "verification.md",
+					siblingChecksReworded+"\n"+strings.Repeat("- A list item.\n", blockBound))
+				if indexed := blockIndexVersion(t, twin.database, document); indexed != nil {
+					t.Fatalf("block index stands at v%d, want it owed", *indexed)
+				}
+			}
+			ref := "dispatch://" + capabilityTitled + "/artifact/verification-md#b-k1@v3"
+			body := resultBody(ref, "pass", newHeadCommit, nil)
+			delete(body, "role")
+			if carry {
+				body = map[string]any{
+					"check": ref, "commit": newHeadCommit, "carried_from": formerA, "reason": carryReason,
+				}
+			}
+			path := strings.ReplaceAll(route, "{key}", capabilityTitled)
+			answer := rig.ask(t, caller, "dispatch_result", map[string]string{"issue": capabilityTitled}, body).answer
+			step := oneStep(t, name, answer)
+			if answer.Decision != "at-call" || len(answer.Gaps) != 0 ||
+				step.Method != http.MethodPost || step.Route != route || step.Path != path ||
+				step.Verdict != "at-call" || step.Reason != "RULE_AT_CALL" || step.Code != "BLOCK_INDEX_OWED" {
+				t.Errorf("capability while the index is owed: %+v, want %s %s at-call RULE_AT_CALL BLOCK_INDEX_OWED",
+					answer, http.MethodPost, route)
+			}
+			for _, twin := range []*brokerTokenRig{rig.check, rig.call} {
+				if indexed := blockIndexVersion(t, twin.database, documents[twin]); indexed != nil {
+					t.Fatalf("block index after capability stands at v%d, want it still owed", *indexed)
+				}
+			}
+			request := caller.request(t, http.MethodPost, path, body).
+				WithContext(context.WithValue(t.Context(), heldCheckReadKey{}, true))
+			done := startResultRequest(rig.call.handler, request)
+			retryAt := clock.awaitWait(t, done)
+			reconcileBlockIndexPass(t, rig.call.deps)
+			requireIndexedAt(t, rig.call.database, documents[rig.call], 3)
+			clock.Set(retryAt)
+			response := testwait.Receive(t, "the result after its index retry", done)
+			requireTaken(t, "write the result after its index catches up", response, http.StatusCreated)
+			result := decodeBody[recordedResult](t, response).Result
+			if result.CheckVersion != 3 || result.CommitSHA != newHeadCommit || result.Verdict != "pass" {
+				t.Errorf("result after its index retry: %+v, want a pass at v3 and %s", result, newHeadCommit)
+			}
+			if carry && !strings.Contains(response.Body.String(), `"carried_from":"`+formerA+`"`) {
+				t.Errorf("the carry lost its source commit after its index retry: %s", response.Body)
+			}
+			var rows int
+			if err := rig.call.database.Pool.QueryRow(t.Context(), `select count(*) from check_results
+				where issue_key = $1 and check_artifact_id = $2 and commit_sha = $3`,
+				capabilityTitled, documents[rig.call], newHeadCommit).Scan(&rows); err != nil || rows != 1 {
+				t.Errorf("the retried write stored %d result rows at the new commit (%v), want one", rows, err)
+			}
+		})
+	}
+}
+
+func TestCapabilityKeepsAnOwedHiddenCheckUnreadable(t *testing.T) {
+	t.Parallel()
+	const blockBound = 20
+	rig := newCapabilityRig(t, testServerOptions{deferBlockIndexBlocks: blockBound})
+	browser := rig.class(t, "browser")
+	for _, twin := range []*brokerTokenRig{rig.check, rig.call} {
+		seedMember(t, twin.database, twin.deps, unlistedPerson, string(model.MemberFull), "")
+		seedExec(t, twin.database, "the recording issue's private parent",
+			`update issues set parent_key = $2 where key = $1`, capabilityTitled, capabilityPrivateIssue)
+		owner := "/api/v1/issues/" + capabilityPrivateIssue
+		uploads := resultIndexUploadHandler(t, twin, browser)
+		document := uploadDocument(t, uploads, owner, "verification.md", siblingChecks).Artifact.ID
+		requireIndexedAt(t, twin.database, document, 1)
+		uploadDocument(t, uploads, owner, "verification.md",
+			siblingChecksReworded+"\n"+strings.Repeat("- A list item.\n", blockBound))
+		if indexed := blockIndexVersion(t, twin.database, document); indexed != nil {
+			t.Fatalf("private block index stands at v%d, want it owed", *indexed)
+		}
+	}
+	hidden := unseenCredentialClass(t, privateTestProject, rig.check, rig.call)
+	limited := rig.class(t, "project-scoped")
+	ref := "dispatch://" + capabilityPrivateIssue + "/artifact/verification-md#b-k1@v2"
+	for _, row := range []struct {
+		name, route string
+		body        map[string]any
+	}{
+		{"record", "/api/v2/issues/{key}/results", resultBody(ref, "pass", newHeadCommit, nil)},
+		{"carry", "/api/v2/issues/{key}/result-carries", map[string]any{
+			"check": ref, "commit": newHeadCommit, "carried_from": formerA, "reason": carryReason,
+		}},
+	} {
+		delete(row.body, "role")
+		t.Run(row.name, func(t *testing.T) {
+			targets := map[string]string{"issue": capabilityTitled}
+			visible := rig.ask(t, browser, "dispatch_result", targets, row.body).answer
+			step := oneStep(t, row.name, visible)
+			if visible.Decision != "at-call" || len(visible.Gaps) != 0 ||
+				step.Method != http.MethodPost || step.Route != row.route ||
+				step.Path != strings.ReplaceAll(row.route, "{key}", capabilityTitled) ||
+				step.Verdict != "at-call" || step.Reason != "RULE_AT_CALL" || step.Code != "BLOCK_INDEX_OWED" {
+				t.Errorf("readable parent's owed index: %+v, want at-call RULE_AT_CALL BLOCK_INDEX_OWED", visible)
+			}
+			answer := rig.ask(t, hidden, "dispatch_result", targets, row.body).answer
+			requireUnreadableStep(t, row.name, answer, http.MethodPost, row.route)
+			limitedAnswer := rig.ask(t, limited, "dispatch_result", targets, row.body).answer
+			call := rig.call.serve(limited.request(t, http.MethodPost,
+				strings.ReplaceAll(row.route, "{key}", capabilityTitled), row.body))
+			if code, _ := refusalOf(t, call); call.Code != http.StatusBadRequest || code != "UNKNOWN_CHECK" {
+				t.Errorf("the project-scoped call of a hidden check: status=%d body=%s, want 400 UNKNOWN_CHECK",
+					call.Code, call.Body)
+			}
+			requireDeniedAsItsCall(t, row.name, limitedAnswer, http.MethodPost, row.route, call)
+		})
+	}
+}
+
+func resultIndexUploadHandler(t *testing.T, twin *brokerTokenRig, caller credentialClass) http.Handler {
+	t.Helper()
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		signed := caller.request(t, r.Method, r.URL.RequestURI(), nil)
+		for _, cookie := range signed.Cookies() {
+			r.AddCookie(cookie)
+		}
+		r.Header.Set("Origin", testServerURL)
+		twin.handler.ServeHTTP(w, r)
+	})
+}
+
 func startResultRequest(handler http.Handler, request *http.Request) <-chan *httptest.ResponseRecorder {
 	done := make(chan *httptest.ResponseRecorder, 1)
 	go func() {

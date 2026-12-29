@@ -198,6 +198,9 @@ api.blockCutInput block_id none
 api.blockCutInput excerpt none
 api.blockCutInput text none
 api.blockCutInput text_gone none
+api.capabilityCheckRequest command none
+api.capabilityCheckRequest policy{} issue
+api.capabilityCheckRequest targets{} issue
 api.carryCheckResultInput actor.act.agent none
 api.carryCheckResultInput actor.act.run none
 api.carryCheckResultInput actor.act.scopes[] none

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -9,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -38,58 +40,74 @@ func sessionsAddressedBy(body any, r *http.Request) []string {
 	return nil
 }
 
-// is 403 OAUTH_SCOPE_REQUIRED naming the scope, under the challenge refuseMissingScope gives it; a
 func (s *server) gateV2Authorities(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
-	rules, sessions := route.Authorities, addressesSessions(route.Body)
-	method, pattern := route.Method, route.Pattern
-	if len(rules) == 0 && !sessions {
+	if len(route.Authorities) == 0 && !addressesSessions(route.Body) {
 		return handler
 	}
+	mounted := route
 	return func(w http.ResponseWriter, r *http.Request) {
-		decoded, ok := decodedV2(r)
+		decoded, _ := decodedV2(r)
+		caller, _, ok := s.admittedCaller(w, r)
 		if !ok {
-			s.writeHandlerError(w, r, fmt.Errorf("%s %s: the authority gate holds no decoded request", method, pattern))
 			return
 		}
-		for _, rule := range rules {
-			if !holdsFor(rule, decoded) {
+		proved, _, err := s.callerSession(r)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		var q queryer
+		if s.deps.Store != nil {
+			q = s.deps.Store.Pool
+		}
+		admission, err := s.authorityRefusal(r.Context(), q, caller, proved, &mounted, r, decoded)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		handler(w, s.withControllerAdmission(r, admission))
+	}
+}
+
+func (s *server) authorityRefusal(ctx context.Context, q queryer, caller model.Actor, provedSession string, route *apiRoute, r *http.Request, decoded *v2Request) (*controllerAdmission, error) {
+	if decoded == nil {
+		return nil, fmt.Errorf("%s %s: the authority gate holds no decoded request", route.Method, route.Pattern)
+	}
+	var admission *controllerAdmission
+	for _, rule := range route.Authorities {
+		if !holdsFor(rule, decoded) {
+			continue
+		}
+		for _, scope := range rule.Scopes {
+			if caller.Credential.Holds(scope) {
 				continue
 			}
-			actor, _, ok := s.admittedCaller(w, r)
-			if !ok {
-				return
-			}
-			for _, scope := range rule.Scopes {
-				if actor.Credential.Holds(scope) {
+			if rule.Alternative == controllerRule {
+				if admission != nil {
 					continue
 				}
-				if rule.Alternative == controllerRule {
-					admitted, ok, err := s.admitController(r, route, actor)
-					if err != nil {
-						s.writeHandlerError(w, r, err)
-						return
-					}
-					if ok {
-						r = admitted
-						continue
-					}
-					refuseMissingScope(w, r, scope, controllerRuleRefusal(scope, rule.String()))
-					return
+				held, ok, err := s.controllerAdmissionFor(ctx, q, route, caller, r)
+				if err != nil {
+					return nil, err
 				}
-				refuseMissingScope(w, r, scope, fmt.Sprintf(
-					"this request's credential does not hold the %s scope, which %s requires", scope, rule))
-				return
-			}
-		}
-		if sessions {
-			for _, session := range sessionsAddressedBy(decoded.body, r) {
-				if s.refusesSessionOtherThanProved(w, r, method, pattern, session) {
-					return
+				if ok {
+					admission = &held
+					continue
 				}
+				return nil, missingScopeError(scope, controllerRuleRefusal(scope, rule.String()))
 			}
+			return nil, missingScopeError(scope, fmt.Sprintf(
+				"this request's credential does not hold the %s scope, which %s requires", scope, rule))
 		}
-		handler(w, r)
 	}
+	if addressesSessions(route.Body) {
+		for _, session := range sessionsAddressedBy(decoded.body, r) {
+			if err := otherSessionRefusal(provedSession, route.Method, route.Pattern, session); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return admission, nil
 }
 
 func holdsFor(rule AuthorityRule, decoded *v2Request) bool {

@@ -186,12 +186,6 @@ func TestTheV2AuthorityGateHoldsEachDeclaredValue(t *testing.T) {
 	}
 }
 
-// A body that names the sessions its write goes into (routing.SessionAddressing) is held to the session
-// the caller's credential proved (refusesSessionOtherThanProved): a credential that proved one
-// session writes into no other session's rows, and an arm whose id is no session is not held to
-// it. The made-up row, whose caller rule (callerSignedIn) implies no scope, stands for the agent
-// marks of PATCH /api/v2/me/marks/{kind}/{id} and PATCH /api/v2/me/marks, which need the person
-// scope and which TestV2DeclaredAuthority holds to the same rule.
 func TestTheV2AuthorityGateHoldsANamedSessionToTheCallersOwn(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRig(t)
@@ -225,5 +219,105 @@ func TestTheV2AuthorityGateHoldsANamedSessionToTheCallersOwn(t *testing.T) {
 	}
 	if runs.Load() != 2 {
 		t.Errorf("the handler ran %d times, want twice", runs.Load())
+	}
+}
+
+func TestTheMarkRoutesHoldAProvenSessionToItsOwn(t *testing.T) {
+	t.Parallel()
+	rig := newBrokerTokenRig(t)
+	caller := newBrokerCaller(t)
+	const token = "a-persons-token-proving-one-session"
+	rig.broker.Says(token, personScopedTokenAnswer(caller.jkt))
+	proved, err := checkCaller(rig.served, caller.presenting(t, http.MethodPost, "/api/v2/me/capability-checks", token, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if proved.session != brokerTestSession || !proved.credential.Holds(model.ScopePerson) {
+		t.Fatalf("the caller proves session %q with credential %+v, want %s and the person scope", proved.session, proved.credential, brokerTestSession)
+	}
+	routes := rig.served.routes()
+	for _, write := range []struct {
+		name    string
+		pattern string
+		input   func(string) (string, any)
+	}{
+		{"single", "/api/v2/me/marks/{kind}/{id}", func(session string) (string, any) {
+			return "/api/v2/me/marks/agent/" + session, map[string]any{"pinned": true}
+		}},
+		{"bulk", "/api/v2/me/marks", func(session string) (string, any) {
+			return "/api/v2/me/marks", map[string]any{"items": []map[string]any{{"kind": "agent", "id": session, "pinned": true}}}
+		}},
+	} {
+		t.Run(write.name, func(t *testing.T) {
+			route := routeMountedAt(routes, http.MethodPatch, write.pattern)
+			if route == nil {
+				t.Fatalf("the server mounts no PATCH %s", write.pattern)
+			}
+			for _, input := range []struct {
+				name    string
+				session string
+				refused bool
+			}{
+				{"another session", "session-someone-else", true},
+				{"the proven session", brokerTestSession, false},
+			} {
+				t.Run(input.name, func(t *testing.T) {
+					target, body := write.input(input.session)
+					t.Run("judge", func(t *testing.T) {
+						data, err := json.Marshal(body)
+						if err != nil {
+							t.Fatal(err)
+						}
+						step := &ruleStep{
+							route: route, path: stepPath{"kind": "agent", "id": input.session},
+							sentPath: target, body: data,
+						}
+						decoded, err := rig.served.judgeV2Body(t.Context(), rig.database.Pool, proved, step, data)
+						if err != nil || decoded.inputRefusal != nil {
+							t.Fatalf("decode the mark's body: %+v, %v", decoded, err)
+						}
+						judged, err := rig.served.judgeV2Authorities(t.Context(), rig.database.Pool, proved, step, data)
+						request := versionedRequest(*route, httptest.NewRequest(route.Method, target, nil))
+						got := judgeVerdict(t, rig.served, request, judged, err)
+						if input.refused {
+							if got.passed || got.refusal.status != http.StatusForbidden || got.refusal.code != "SESSION_SCOPE" {
+								t.Errorf("the authority judge answered %+v, want 403 SESSION_SCOPE", got)
+							}
+						} else if !got.passed {
+							t.Errorf("the authority judge refused the proven session: %+v", got)
+						}
+					})
+					t.Run("mounted route", func(t *testing.T) {
+						response := rig.serve(caller.presenting(t, route.Method, target, token, body))
+						if input.refused {
+							if code, _ := refusalOf(t, response); response.Code != http.StatusForbidden || code != "SESSION_SCOPE" {
+								t.Errorf("the mounted mark route answered %d %s, want 403 SESSION_SCOPE", response.Code, response.Body.String())
+							}
+							return
+						}
+						if response.Code != http.StatusOK {
+							t.Fatalf("the mounted mark route answered %d %s for the proven session, want 200", response.Code, response.Body.String())
+						}
+						if write.name == "single" {
+							mark := decodeBody[markV2](t, response)
+							if mark.Kind != "agent" || mark.ID != brokerTestSession || mark.Pinned == nil || !*mark.Pinned {
+								t.Errorf("the own-session pin answered %+v, want the proven session pinned", mark)
+							}
+						} else {
+							if updates := decodeBody[markUpdatesV2](t, response); updates.Updated != 1 {
+								t.Errorf("the own-session bulk pin updated %d marks, want 1", updates.Updated)
+							}
+							read := rig.serve(caller.presenting(t, http.MethodGet, "/api/v2/me/marks/agent/"+brokerTestSession, token, nil))
+							if read.Code != http.StatusOK {
+								t.Fatalf("read the own-session mark: %d %s", read.Code, read.Body.String())
+							}
+							if mark := decodeBody[markV2](t, read); mark.Pinned == nil || !*mark.Pinned {
+								t.Errorf("the own-session bulk pin left %+v, want the mark pinned", mark)
+							}
+						}
+					})
+				})
+			}
+		})
 	}
 }

@@ -81,13 +81,13 @@ func provesResultsToken(credential *model.Credential) bool {
 }
 
 func (s *server) gatePathSession(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
-	rule, limit, optional, sessionPath := route.Caller, route.BodyLimit, route.Shape.OptionalRequest, callerKindFactsOf(route.Caller.Kind).path
+	rule, limit, optional := route.Caller, route.BodyLimit, route.Shape.OptionalRequest
 	return func(w http.ResponseWriter, r *http.Request) {
 		caller, human, ok := s.admittedCaller(w, r)
 		if !ok {
 			return
 		}
-		if human || caller.Credential.Holds(model.ScopePerson) {
+		if actsForAnySession(caller, human) {
 			next(w, r)
 			return
 		}
@@ -95,12 +95,7 @@ func (s *server) gatePathSession(route apiRoute, next http.HandlerFunc) http.Han
 		if !ok {
 			return
 		}
-		acting := caller
-		var err error
-		if !credentialProvesSession(caller) {
-			acting, err = s.bearerSessionActor(r, caller, supplied)
-		}
-		if err == nil && acting.ID != strings.TrimSpace(r.PathValue(sessionPath)) {
+		if rule.writesAnotherSession(caller, r, func() (model.Actor, error) { return s.bearerSessionActor(r, caller, supplied) }) {
 			s.refuseCaller(w, r, rule)
 			return
 		}
@@ -196,6 +191,21 @@ func (s *server) gateNamedSession(route apiRoute, next http.HandlerFunc) http.Ha
 		}
 		next(w, r)
 	}
+}
+
+func actsForAnySession(caller model.Actor, human bool) bool {
+	return human || caller.Credential.Holds(model.ScopePerson)
+}
+
+func (rule callerRule) writesAnotherSession(caller model.Actor, path pathValues, named func() (model.Actor, error)) bool {
+	acting := caller
+	if !credentialProvesSession(caller) {
+		var err error
+		if acting, err = named(); err != nil {
+			return false
+		}
+	}
+	return acting.ID != strings.TrimSpace(path.PathValue(callerKindFactsOf(rule.Kind).path))
 }
 
 func (s *server) gateProjectController(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
