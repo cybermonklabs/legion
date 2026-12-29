@@ -115,6 +115,8 @@ accounts {
       {"accounts": ["ROLE"], "service": "$JS.API.STREAM.PURGE.KV_envoy_role_succession"}
       {"accounts": ["ROLE"], "service": "$JS.API.STREAM.PURGE.KV_envoy_role_groups"}
       {"accounts": ["ROLE"], "service": "$JS.API.STREAM.PURGE.KV_envoy_role_groups_copy"}
+      {"accounts": ["ROLE"], "service": "$JS.API.STREAM.MSG.DELETE.KV_envoy_role_leases"}
+      {"accounts": ["ROLE"], "service": "$JS.API.STREAM.MSG.DELETE.KV_envoy_role_succession"}
       {"accounts": ["ROLE"], "service": "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS"}
       {"accounts": ["ROLE"], "service": "$JS.API.CONSUMER.CREATE.KV_envoy_role_leases.>"}
       {"accounts": ["ROLE"], "service": "$JS.API.CONSUMER.DELETE.KV_envoy_role_leases.>"}
@@ -264,6 +266,8 @@ accounts {
       {"service": {"account": "JETSTREAM", "subject": "$JS.API.STREAM.PURGE.KV_envoy_role_succession"}}
       {"service": {"account": "JETSTREAM", "subject": "$JS.API.STREAM.PURGE.KV_envoy_role_groups"}}
       {"service": {"account": "JETSTREAM", "subject": "$JS.API.STREAM.PURGE.KV_envoy_role_groups_copy"}}
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.STREAM.MSG.DELETE.KV_envoy_role_leases"}}
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.STREAM.MSG.DELETE.KV_envoy_role_succession"}}
       {"service": {"account": "JETSTREAM", "subject": "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS"}}
       {"service": {"account": "JETSTREAM", "subject": "$JS.API.CONSUMER.CREATE.KV_envoy_role_leases.>"}}
       {"service": {"account": "JETSTREAM", "subject": "$JS.API.CONSUMER.DELETE.KV_envoy_role_leases.>"}}
