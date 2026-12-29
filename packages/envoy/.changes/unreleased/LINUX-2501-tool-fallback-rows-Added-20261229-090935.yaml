@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+  In an agent's live view, every tool call draws as one row with its title, its state in words,
+  an icon for its kind and, when its plugin sends the times, how long it ran, folded until a press
+  opens it. A read's row opens to
+  the file and the lines it asked for, a search's row to what it looks for and where, and a
+  fetch's row to its address and its query, each above what the tool returned. A question from
+  the agent shows its words and its choices while it waits, with a count of the choices and
+  questions left out, and folds once answered. A call from a plugin that sends no kind draws in
+  the same row; an older Oh My Pi plugin's open question still shows its words and how to reply.
+  The call's raw arguments show only behind its "raw" control.
+time: 2026-12-29T09:09:35Z
+custom:
+  Issue: LINUX-2501

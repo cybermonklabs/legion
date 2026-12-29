@@ -48,6 +48,8 @@ export const TOOL_STATUS_LOOKS: Readonly<Record<AgentStreamToolStatus, StateLook
 
 export const RAW_ARGUMENTS_NAME = "Raw arguments";
 
+export const TOOL_RESULT_NAME = "Tool call result";
+
 const preClasses = `max-h-64 overflow-auto rounded-md p-2 text-xs whitespace-pre-wrap ${surfaceMutedBg} ${textMutedOnSurfaceMuted}`;
 
 const OTHER_MARK = ["M3.5 8h.01", "M8 8h.01", "M12.5 8h.01"];
@@ -164,7 +166,7 @@ function outputOf(part: ToolPartProps): string {
 
 function PlainOutput({ text }: { text: string }): ReactNode {
   return text === "" ? null : (
-    <ScrollingText className={preClasses} name="Tool call result" testId="agent-tool-result">
+    <ScrollingText className={preClasses} name={TOOL_RESULT_NAME} testId="agent-tool-result">
       {text}
     </ScrollingText>
   );
