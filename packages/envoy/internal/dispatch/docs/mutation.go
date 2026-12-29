@@ -2197,6 +2197,16 @@ func (s *Service) captureLiveTextAndAuthors(ctx context.Context, room string, ac
 	return renderedTree{tree: tree, markdown: markdown, offsets: offsets, head: &stored.head}, capture, nil
 }
 
+// A version that an earlier release stored holds an answer's words and an open ask's state, which
+// no version is written with, so its asks are judged in the form storableVersionTree gives it.
+func storedVersionTree(ctx context.Context, tx pgx.Tx, artifactID string, stored versions.Stored) (*pmdoc.Node, error) {
+	tree, err := stored.Tree()
+	if err != nil {
+		return nil, err
+	}
+	return storableVersionTree(ctx, tx, artifactID, tree)
+}
+
 func storableVersionTree(ctx context.Context, tx pgx.Tx, artifactID string, tree *pmdoc.Node) (*pmdoc.Node, error) {
 	// kept for one release: stored-ask-state
 	withAsk, err := keptAskBlocks(ctx, tx, artifactID, tree)

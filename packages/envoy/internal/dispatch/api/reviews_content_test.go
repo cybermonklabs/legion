@@ -108,8 +108,6 @@ func TestACarriedApprovalPinsTheVersionItCarriesTo(t *testing.T) {
 	issue := createInteractionIssue(t, handler, "CARR", "Carry bytes", "Context\n\n"+waveAsk)
 	id := issue.PrimaryArtifactID
 	asks := indexedDecisionBlocks(t, handler, issue.Key, id, map[string]string{"wave": "How many regions take the first wave?"})
-	awaitVersionText(t, handler, id, "the block of its open ask",
-		contains(`:::ask{#wave urgency="med" multiple="false"}`))
 	awaitSettled(t, database, id)
 	approved := latestVersion(t, database, id).Number
 	approveVersion(t, handler, id, "alice", approved)

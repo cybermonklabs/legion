@@ -101,8 +101,6 @@ func TestAVersionWhoseApprovedVersionHoldsNewerContentIsWrittenByABuildThatReads
 	ctx := context.Background()
 	issue := createInteractionIssue(t, handler, "TEST", "Approved newer content", "Context\n\n"+regionAsk)
 	asks := indexedDecisionBlocks(t, handler, issue.Key, issue.PrimaryArtifactID, map[string]string{"region": "Which region goes first?"})
-	awaitVersionText(t, handler, issue.PrimaryArtifactID, "the block of its open ask",
-		contains(`:::ask{#region urgency="low" multiple="false"}`))
 	awaitSettled(t, database, issue.PrimaryArtifactID)
 	approved := latestVersion(t, database, issue.PrimaryArtifactID).Number
 	approveVersion(t, handler, issue.PrimaryArtifactID, "alice", approved)

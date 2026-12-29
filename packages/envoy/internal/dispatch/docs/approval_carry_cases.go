@@ -387,7 +387,7 @@ var turnCases = []carryCase{attributeRemovalCase}
 func changesAskAttributesAlone(ctx context.Context, tx pgx.Tx, artifactID string, earlier, number int, stored versions.Stored, tree *pmdoc.Node) (bool, error) {
 	logger := ledgerFrom(ctx).logger()
 	if tree == nil {
-		parsed, err := stored.Tree()
+		parsed, err := storedVersionTree(ctx, tx, artifactID, stored)
 		if err != nil {
 			return false, skipUnreadableVersion(logger, artifactID, number, err)
 		}

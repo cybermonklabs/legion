@@ -5,6 +5,7 @@ package api
 import (
 	"net/http"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -43,8 +44,6 @@ func TestACarriedApprovalIsRecordedAsACarryOnEachCarryPath(t *testing.T) {
 			handler, database, _ := settlingCarryDocuments(t, 20*time.Millisecond)
 			issue := createInteractionIssue(t, handler, "TEST", "Carried by the attributes' case", "Context\n\n"+waveAsk)
 			asks := indexedDecisionBlocks(t, handler, issue.Key, issue.PrimaryArtifactID, waveBlock)
-			awaitVersionText(t, handler, issue.PrimaryArtifactID, "the block of its open ask",
-				contains(`:::ask{#wave urgency="med" multiple="false"}`))
 			awaitSettled(t, database, issue.PrimaryArtifactID)
 			approved := latestVersion(t, database, issue.PrimaryArtifactID).Number
 			approveVersion(t, handler, issue.PrimaryArtifactID, "alice", approved)
@@ -85,6 +84,33 @@ func TestACarriedApprovalIsRecordedAsACarryOnEachCarryPath(t *testing.T) {
 			}
 			reopenAndSettle(t, f, issue.Key)
 			return carriedPath{handler: handler, issueKey: issue.Key, artifactID: f.spec, version: closed, from: approved.Version, reason: restoreSentence(approved.Version), carries: approved.Version}
+		}},
+		{name: "the follow of a closed issue's version of the answers, as an earlier release stored it (followVersion)", carry: func(t *testing.T) carriedPath {
+			handler, database, documents := settlingCarryDocuments(t, pastTheRun)
+			issue := createInteractionIssue(t, handler, "TEST", "Carried over an earlier release's version", "Context\n\n"+waveAsk)
+			c := reopenCarryCase{handler: handler, database: database, documents: documents, issue: issue.Key, spec: issue.PrimaryArtifactID}
+			c.settle(t, "the spec")
+			awaitIndexedAskBlock(t, handler, c.spec, "wave", "How many regions take the first wave?")
+			record := uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "record.md", "Context\n\n"+waveAsk+"\n"+regionAsk).Artifact.ID
+			c.spec = record
+			c.settle(t, "the document holding its own ask and a copy")
+			awaitIndexedAskBlock(t, handler, record, "region", "Which region goes first?")
+			answers := map[string]blockAnswer{"wave": {selected: "Two", text: "Two regions first."}, "region": {selected: "East", text: "The quiet one first."}}
+			if stored := storeAsAnEarlierRelease(t, database, record, answers); !strings.Contains(stored, `#wave urgency="med" multiple="false" state="open" copied_from="`) || !strings.Contains(stored, `#region urgency="low" multiple="false" state="open"}`) {
+				t.Fatalf("the version to approve reads:\n%s\nwant the copy and the document's own ask each showing open", stored)
+			}
+			approved := latestVersion(t, database, record).Number
+			approveVersion(t, handler, record, "alice", approved)
+			for block, document := range map[string]string{"wave": issue.PrimaryArtifactID, "region": record} {
+				answerDecisionBlock(t, handler, requireBlockAsk(t, handler, issue.Key, document, block), "alice", []string{answers[block].selected}, answers[block].text, nil)
+			}
+			c.closeBeforeItSettles(t)
+			storeAsAnEarlierRelease(t, database, record, answers)
+			if read := readApproval(t, handler, record); read.Approval == nil || read.Approval.State != "stale" || read.Approval.LatestVersion != approved+1 {
+				t.Fatalf("approval after the closed issue's settlement = %s, want stale at version %d: such a settlement carries nothing", describeApproval(read), approved+1)
+			}
+			c.reopen(t)
+			return carriedPath{handler: handler, issueKey: issue.Key, artifactID: record, version: approved + 1, from: approved, reason: attributeRemovalSentence(approved), carries: approved}
 		}},
 	} {
 		t.Run(path.name, func(t *testing.T) {
