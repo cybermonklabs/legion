@@ -201,7 +201,7 @@ func (s *server) registerPaneSession(w http.ResponseWriter, r *http.Request) {
 		case held.Bound && held.Person == "":
 			refusal = fmt.Sprintf("the session name %s is held with no expiry by an identity whose person this broker cannot tell, so no pane registers it", held.Session)
 		case held.Bound:
-			refusal = fmt.Sprintf("the session name %s is held under its live session binding by an identity that this broker resolves to another person than the one this machine's exchange entry names, and that binding refuses no registration once it lapses", held.Session)
+			refusal = fmt.Sprintf("the session name %s is held under its live session binding by an identity that this broker resolves to another person than the one this machine's exchange entry names, and that binding refuses no registration once it lapses (%s)", held.Session, held.Person)
 		case held.Person == "":
 			refusal = fmt.Sprintf("the session name %s is bound to %s, which registered it first and whose exchange entry names no person now, and no other machine registers it", held.Session, held.Holder)
 		}
