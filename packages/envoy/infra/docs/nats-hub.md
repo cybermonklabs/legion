@@ -1213,8 +1213,13 @@ this test decides is checked by a reviewer.
   well as forward. It edits `packages/envoy/go.mod`'s and `packages/envoy/infra/go.mod`'s
   nats-server and the `go.mod` and `go.sum` files that `go work sync` changes;
   `testnats.HubImage`; `testnats.Image`; and the release `lastseqfault.Run` requires of the server
-  it links. No test holds those images to the module's release, so the
-  moving pull request makes these edits together and its reviewer checks them. It also ports the
+  it links. `TestTheHubImageAnnouncesTheReplacedRelease` holds `testnats.HubImage` to the version
+  and the commit of `packages/envoy/go.mod`'s `replace`, and `//bazel/images/nats-hub:nats_hub_image_test`
+  holds the image that this repository builds to the `replace` of all three modules.
+  `TestTheHubHoldsTheAdmittedUsersCappedExpiry` holds the server in the `ci_nats_hub` pull to
+  Envoy's `replace` too. All three fail without a `replace`, so a move to a stock release changes
+  them too. No test holds `testnats.Image`
+  to the module's release, so the reviewer checks that edit. The pull request also ports the
   hooks to the release (`packages/envoy/internal/testnats/testdata/hooked/v<release>/`) and updates
   the fault cases' expected outcomes, dropping the earlier declarations on the run that links the
   release, while build (2)'s run (below) keeps them until its window ends. Where `go.mod` names a
@@ -1241,8 +1246,9 @@ this test decides is checked by a reviewer.
   passes, and on "patch" only a move to a listed patched build passes.
 - A move to a later cut of the same base release. The release line's pull request that moves the
   module's `replace` to the cut moves with it the stamp's value (the one value the repository's Go
-  build stamps as the linked nats-server's `gitCommit`), `testnats.HubImage` and its row, and the
-  `services:` NATS image. While the rule has a value, a hold or `General`, and no minimum is set,
+  build stamps as the linked nats-server's `gitCommit`) and `testnats.HubImage` with its
+  `ci_nats_hub` pull and loader tag (`bazel/images/images.MODULE.bazel`, `bazel/images/tags.bzl`).
+  While the rule has a value, a hold or `General`, and no minimum is set,
   that pull request also lists the cut by its `version` and `git_commit`; only while the rule is
   unset may it go without a listing. Each pull request that makes the `replace` name a cut of the
   release line writes that cut's record,
@@ -2365,9 +2371,9 @@ listener answers it `503` `waiting`, naming the bucket in `missing_buckets`, whi
 for a required copied bucket; otherwise 200 `starting` from its first answer, before its `/v1`
 opens, or, with `ENVOY_CONSUMER_NAMES=fresh`, `503` `not_ready` while the selection bucket refuses
 every consumer call (`startingSelectionHealth` in `cmd/listener`).
-The PodDisruptionBudget `<n>-listener` allows one unavailable pod, so a node drain or an
-Autopilot upgrade moves the pod rather than stalling on it. The pod-down alert below names this
-pod and its container.
+The PodDisruptionBudget `<n>-listener` allows no eviction of the pod, so emptying its node
+[waits for it](clustered-nats-hub.md#the-session-listener). The pod-down alert below names this pod
+and its container.
 
 ### Metrics and alerts
 
@@ -2463,10 +2469,10 @@ AWS listener's `interest-row-held` and `handover-pending` alarms page on.
 `envoy_listener_interest_rows_held` is the number of sessions the listener holds now: sessions
 whose consumer filter a rebuild left as it was because the session's interest row is missing
 while the session is not gone. Such a consumer starts no pull and skips no followed-topic
-message. The hold ends within two heartbeats, or when the session is gone; for a held session, read
-the session's registration errors and the interest bucket's health.
+message. The hold ends once a check, one each minute, finds the row stored or the session gone, or
+once a restart of the session's relay reads the row; for a held session, read the session's registration errors and the interest bucket's health.
 `envoy_listener_interest_row_held_total`, labelled `writer` and `cause`, counts the held rebuilds.
-Many sessions held at once mean `envoy_interests` lost rows (a restore, an expiry, damage). During
+Many sessions held at once can mean `envoy_interests` lost rows (a restore, an expiry, damage). During
 a rolling release a listener of the earlier build still deletes a session's row at a
 deregistration (an unsubscribe of every topic, or `DELETE /v1/interests/<session_id>`), so a
 session such a listener deregistered holds its rebuilds on a listener of this build until its next

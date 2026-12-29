@@ -61,6 +61,21 @@ func readArtifactVersionStats(t *testing.T, pool *store.Pool) artifactVersionSta
 	return got
 }
 
+func documentRowsRead(t *testing.T, pool *store.Pool) int64 {
+	t.Helper()
+	ctx := context.Background()
+	if _, err := pool.Exec(ctx, `select pg_stat_force_next_flush()`); err != nil {
+		t.Fatalf("flush connection statistics: %v", err)
+	}
+	var rows int64
+	if err := pool.QueryRow(ctx, `
+		select seq_tup_read + coalesce(idx_tup_fetch, 0) from pg_stat_user_tables where relname = 'artifacts'
+	`).Scan(&rows); err != nil {
+		t.Fatalf("read artifacts statistics: %v", err)
+	}
+	return rows
+}
+
 func (after artifactVersionStats) sub(before artifactVersionStats) artifactVersionStats {
 	return artifactVersionStats{
 		indexEntries: after.indexEntries - before.indexEntries,
@@ -242,7 +257,7 @@ func sentStatementsSince(t *testing.T, sent *storetest.SentStatements, mark int)
 	out := make([]storetest.SentStatement, 0, len(all)-mark)
 	for _, stmt := range all[mark:] {
 		sql := strings.TrimSpace(stmt.SQL)
-		if sql == storetest.PoolPing || stmt.ConnectionFirst && sql == store.RecordDefaultStatementTimeoutQuery {
+		if sql == storetest.PoolPing || stmt.ConnectHook() {
 			continue
 		}
 		out = append(out, stmt)
@@ -726,5 +741,70 @@ func TestIssueReadCostDoesNotGrowWithTheIssue(t *testing.T) {
 				checkVersionJSON(tc.version)(t, tc.issue, m.header, m.body)
 			}
 		})
+	}
+}
+
+func TestTheBootReadReadsNoMoreDocumentsOfALargerIssue(t *testing.T) {
+	t.Parallel()
+
+	single := storetest.SingleConnection(t, storetest.Open(t))
+	const maxDocumentRows = 10
+	const smallDocuments, largeDocuments = 20, 1000
+	forms := []struct {
+		name          string
+		roleDocuments bool
+		small, large  string
+	}{
+		{name: "with the three documents", roleDocuments: true, small: "BOOT-1", large: "BOOT-2"},
+		{name: "with a spec alone", small: "BOOT-3", large: "BOOT-4"},
+	}
+
+	seedExec(t, single, "leave the counters to the reads", `alter table artifacts set (autovacuum_enabled = false)`)
+	seedExec(t, single, "the projects", `
+		insert into projects (key, name, default_assignee) values ('BOOT', 'Boot', 'alice'), ('HIDE', 'Hide', 'alice')`)
+	seedExec(t, single, "the issues", `
+		insert into issues (key, project_key, number, title, created_by, rank)
+		select 'BOOT-' || n, 'BOOT', n, 'Issue ' || n, '{"kind":"user","id":"alice"}', 'U' || n
+		from generate_series(1, 4) n`)
+	for _, form := range forms {
+		for key, documents := range map[string]int{form.small: smallDocuments, form.large: largeDocuments} {
+			seedExec(t, single, "the documents of "+key, `
+				insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, role, created_by)
+				select $1, 'BOOT', named.slug, named.slug, 'doc', named.slug = 'spec', named.role, '{"kind":"user","id":"alice"}'
+				from (
+					select 'spec' as slug, null as role
+					union all
+					select slug, role from (values ('verification-md', 'verification'), ('plan-md', 'plan'), ('decisions-md', 'decisions')) d (slug, role) where $3
+					union all
+					select 'doc-' || n, null from generate_series(case when $3 then 5 else 2 end, $2::int) n
+				) named`, key, documents, form.roleDocuments)
+		}
+	}
+	seedExec(t, single, "the planner's statistics", `analyze`)
+
+	for _, private := range []bool{false, true} {
+		statement := "no private project"
+		if private {
+			statement = "another project private"
+			seedExec(t, single, "a private project", `update projects set owner = 'alice', visibility = 'private' where key = 'HIDE'`)
+		}
+		handler, _, _ := newTestServer(t, testServerOptions{store: single, documentClock: clocktest.Held()})
+		read := func(key string) int64 {
+			t.Helper()
+			before := documentRowsRead(t, single.Pool)
+			if resp := dispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+key+"?exclude=artifacts", nil, "alice"); resp.Code != http.StatusOK {
+				t.Fatalf("the boot read of %s with %s: status=%d body=%s", key, statement, resp.Code, resp.Body.String())
+			}
+			return documentRowsRead(t, single.Pool) - before
+		}
+		read(forms[0].small)
+		for _, form := range forms {
+			small, large := read(form.small), read(form.large)
+			t.Logf("%s, %s: %d document rows at %d documents, %d at %d", form.name, statement, small, smallDocuments, large, largeDocuments)
+			if small < 1 || small > maxDocumentRows || large != small {
+				t.Errorf("%s, %s: the boot read reads %d document rows of an issue with %d documents and %d with %d, want one count from 1 to %d for both",
+					form.name, statement, small, smallDocuments, large, largeDocuments, maxDocumentRows)
+			}
+		}
 	}
 }

@@ -7,7 +7,8 @@ import {
   TradeRetryingError,
 } from "@legion/cipher-client/token-errors";
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
-import type { Status } from "nats";
+import type { Status } from "@nats-io/nats-core";
+import { ProtocolHandler } from "@nats-io/nats-core/internal";
 import { brokerCredential } from "../broker-credential";
 import {
   type BrokerNatsCredential,
@@ -21,6 +22,9 @@ import {
 import { natsBrokerStandIns } from "./broker-stand-ins";
 
 const { podEnvironment, stubBroker } = natsBrokerStandIns("nats-credential-keeper");
+
+const VIOLATION = "Authorization Violation";
+const EXPIRED = "User Authentication Expired";
 
 function fakeConnection(onConnect: () => void) {
   let closed = false;
@@ -56,8 +60,12 @@ function fakeConnection(onConnect: () => void) {
     reconnects,
     readerStopped: () => readerStopped,
     drained: () => queued.length === 0 && (waiting || readerStopped),
-    push: (type: string, data = "") => {
-      queued.push({ type, data } as Status);
+    push: (type: Status["type"], text = "") => {
+      queued.push(
+        (type === "error"
+          ? { type, error: ProtocolHandler.toError(text) }
+          : { type, server: "fake" }) as Status
+      );
       wake?.();
     },
     connection: {
@@ -68,6 +76,8 @@ function fakeConnection(onConnect: () => void) {
       isClosed: () => closed,
       closed: () => ended.promise,
       status: () => statuses,
+      flush: async () => {},
+      stats: () => ({ inBytes: 0, outBytes: 0, inMsgs: 0, outMsgs: 0 }),
     },
     close: () => {
       closed = true;
@@ -99,8 +109,8 @@ function askedOf(credential: BrokerNatsCredential): {
         asked.push(Date.now());
         return credential.renew(signal, waitForReady);
       },
-      refused: (code) => {
-        const refusal = credential.refused(code);
+      refused: (error) => {
+        const refusal = credential.refused(error);
         if (refusal?.dropped === true) dropped.push(Date.now());
         return refusal;
       },
@@ -181,6 +191,52 @@ describe("keepNatsCredential", () => {
     } finally {
       stop();
     }
+  });
+
+  test("a keeper stopped while its flush is unanswered forces no reconnect", async () => {
+    const broker = stubBroker(2);
+    const credential = brokerNatsCredential(podEnvironment(broker.url), "ses_a");
+    await credential.ready();
+    credential.authenticator("nonce-1");
+    const fake = fakeConnection(() => credential.authenticator("nonce-again"));
+    const answer = Promise.withResolvers<void>();
+    let flushing = false;
+    fake.connection.flush = () => {
+      flushing = true;
+      return answer.promise;
+    };
+    const stop = keepNatsCredential(fake.connection, credential, () => {});
+    jest.advanceTimersByTime(1_000);
+    await turnsUntil("the renewal's flush asked for", () => flushing);
+    stop();
+    answer.resolve();
+    await turn();
+    expect(credential.needsReconnect()).toBe(true);
+    expect(fake.reconnects).toEqual([]);
+  });
+
+  test("a renewal leaves the reconnect to a switch that lands a newer token during its flush", async () => {
+    const broker = stubBroker(2);
+    let session = "ses_a";
+    const credential = brokerNatsCredential(podEnvironment(broker.url), () => session);
+    await credential.ready();
+    credential.authenticator("nonce-1");
+    const fake = fakeConnection(() => credential.authenticator("nonce-again"));
+    let flushing = false;
+    fake.connection.flush = () => {
+      flushing = true;
+      return new Promise<void>(() => {});
+    };
+    const stop = keepNatsCredential(fake.connection, credential, () => {});
+    jest.advanceTimersByTime(1_000);
+    await turnsUntil("the renewal's flush asked for", () => flushing);
+    session = "ses_b";
+    await credential.renew(AbortSignal.timeout(1_000), true);
+    jest.advanceTimersByTime(5_000);
+    await turn();
+    stop();
+    expect(credential.needsReconnect()).toBe(true);
+    expect(fake.reconnects).toEqual([]);
   });
 
   test("a renewal that lands no new token is warned about, never naming the token", async () => {
@@ -532,16 +588,16 @@ describe("keepNatsCredential with a refused live token", () => {
     const warnings: string[] = [];
     const stop = keepNatsCredential(fake.connection, credential, (text) => warnings.push(text));
     try {
-      fake.push("error", "AUTHORIZATION_VIOLATION");
+      fake.push("error", VIOLATION);
       await readerAtRest(fake);
       expect(warnings).toEqual([
-        "the NATS server refused the connection's live broker token (AUTHORIZATION_VIOLATION): the auth service is away, or the token was revoked; the connection keeps redialling, and at the second refusal the token is dropped and another traded",
+        "the NATS server refused the connection's live broker token (Authorization Violation): the auth service is away, or the token was revoked; the connection keeps redialling, and at the second refusal the token is dropped and another traded",
       ]);
       jest.advanceTimersByTime(1);
       expect(dropped).toEqual([]);
       expect(asked).toEqual([]);
 
-      fake.push("error", "AUTHORIZATION_VIOLATION");
+      fake.push("error", VIOLATION);
       await readerAtRest(fake);
       expect(dropped.length).toBe(1);
       jest.advanceTimersByTime(1);
@@ -558,16 +614,16 @@ describe("keepNatsCredential with a refused live token", () => {
       expect(warnings.length).toBe(1);
       for (const one of broker.state.minted) expect(warnings.join("\n")).not.toContain(one.value);
 
-      fake.push("error", "AUTHORIZATION_VIOLATION");
-      fake.push("error", "AUTHORIZATION_VIOLATION");
+      fake.push("error", VIOLATION);
+      fake.push("error", VIOLATION);
       await readerAtRest(fake);
       jest.advanceTimersByTime(1);
       expect(dropped.length).toBe(1);
       expect(asked.length).toBe(1);
 
       fake.push("reconnect");
-      fake.push("error", "AUTHORIZATION_VIOLATION");
-      fake.push("error", "AUTHORIZATION_VIOLATION");
+      fake.push("error", VIOLATION);
+      fake.push("error", VIOLATION);
       await readerAtRest(fake);
       expect(dropped.length).toBe(2);
       jest.advanceTimersByTime(1);
@@ -575,7 +631,7 @@ describe("keepNatsCredential with a refused live token", () => {
         state: () => `${broker.state.trades} trades`,
       });
       expect(warnings.length).toBe(2);
-      expect(warnings[1]).toContain("(AUTHORIZATION_VIOLATION)");
+      expect(warnings[1]).toContain("(Authorization Violation)");
     } finally {
       stop();
     }
@@ -604,8 +660,8 @@ describe("keepNatsCredential with a refused live token", () => {
     const warnings: string[] = [];
     const stop = keepNatsCredential(fake.connection, credential, (text) => warnings.push(text));
     try {
-      fake.push("error", "AUTHORIZATION_VIOLATION");
-      fake.push("error", "AUTHORIZATION_VIOLATION");
+      fake.push("error", VIOLATION);
+      fake.push("error", VIOLATION);
       await readerAtRest(fake);
       jest.advanceTimersByTime(1);
       await turn();
@@ -615,13 +671,13 @@ describe("keepNatsCredential with a refused live token", () => {
         "and at the second refusal the token is dropped and another traded"
       );
       jest.advanceTimersByTime(30 * 60_000);
-      fake.push("error", "AUTHORIZATION_VIOLATION");
-      fake.push("error", "AUTHORIZATION_VIOLATION");
+      fake.push("error", VIOLATION);
+      fake.push("error", VIOLATION);
       await readerAtRest(fake);
       expect(drops.length).toBe(1);
       expect(warnings).toHaveLength(2);
       expect(warnings[1]).toBe(
-        "the NATS server refused the connection's live broker token (AUTHORIZATION_VIOLATION): the auth service is away, or the token was revoked; the connection keeps redialling, and this session's token was dropped and another traded once already, so none is dropped again until the connection is back"
+        "the NATS server refused the connection's live broker token (Authorization Violation): the auth service is away, or the token was revoked; the connection keeps redialling, and this session's token was dropped and another traded once already, so none is dropped again until the connection is back"
       );
     } finally {
       stop();
@@ -652,28 +708,28 @@ describe("keepNatsCredential with a refused live token", () => {
     const warnings: string[] = [];
     const stop = keepNatsCredential(fake.connection, credential, (text) => warnings.push(text));
     try {
-      fake.push("error", "PERMISSIONS_VIOLATION");
-      fake.push("error", "PERMISSIONS_VIOLATION");
+      fake.push("error", 'Permissions Violation for Subscription to "notifications.agent.x"');
+      fake.push("error", 'Permissions Violation for Subscription to "notifications.agent.x"');
       fake.push("error", "");
-      fake.push("disconnect", "AUTHORIZATION_VIOLATION");
+      fake.push("disconnect");
       await readerAtRest(fake);
       moving = true;
-      fake.push("error", "AUTHORIZATION_VIOLATION");
-      fake.push("error", "AUTHORIZATION_VIOLATION");
+      fake.push("error", VIOLATION);
+      fake.push("error", VIOLATION);
       await readerAtRest(fake);
       moving = false;
       expiresAt = Date.now() - 1;
-      fake.push("error", "AUTHORIZATION_VIOLATION");
-      fake.push("error", "AUTHORIZATION_VIOLATION");
+      fake.push("error", VIOLATION);
+      fake.push("error", VIOLATION);
       await readerAtRest(fake);
       expiresAt = Date.now() + 600_000;
-      fake.push("error", "AUTHENTICATION_EXPIRED");
-      fake.push("error", "AUTHENTICATION_EXPIRED");
+      fake.push("error", EXPIRED);
+      fake.push("error", EXPIRED);
       await readerAtRest(fake);
       expect(drops).toEqual([]);
       expect(warnings).toEqual([]);
-      fake.push("error", "AUTHORIZATION_VIOLATION");
-      fake.push("error", "AUTHORIZATION_VIOLATION");
+      fake.push("error", VIOLATION);
+      fake.push("error", VIOLATION);
       await readerAtRest(fake);
       expect(drops.length).toBe(1);
       jest.advanceTimersByTime(1);
@@ -715,14 +771,14 @@ describe("keepNatsCredential with a refused live token", () => {
     const fake = fakeConnection(() => {});
     const stop = keepNatsCredential(fake.connection, credential, () => {});
     try {
-      fake.push("error", "AUTHORIZATION_VIOLATION");
-      fake.push("error", "AUTHORIZATION_VIOLATION");
+      fake.push("error", VIOLATION);
+      fake.push("error", VIOLATION);
       await readerAtRest(fake);
       jest.advanceTimersByTime(1);
       expect(state.renewals).toBe(1);
       fake.push("reconnect");
-      fake.push("error", "AUTHORIZATION_VIOLATION");
-      fake.push("error", "AUTHORIZATION_VIOLATION");
+      fake.push("error", VIOLATION);
+      fake.push("error", VIOLATION);
       await readerAtRest(fake);
       expect(state.drops).toBe(2);
       jest.advanceTimersByTime(1);
@@ -742,8 +798,8 @@ describe("keepNatsCredential with a refused live token", () => {
     const fake = fakeConnection(() => {});
     const stop = keepNatsCredential(fake.connection, credential, () => {});
     try {
-      fake.push("error", "AUTHORIZATION_VIOLATION");
-      fake.push("error", "AUTHORIZATION_VIOLATION");
+      fake.push("error", VIOLATION);
+      fake.push("error", VIOLATION);
       await readerAtRest(fake);
       jest.advanceTimersByTime(1);
       expect(state.renewals).toBe(1);
@@ -766,8 +822,8 @@ describe("keepNatsCredential with a refused live token", () => {
     const stop = keepNatsCredential(fake.connection, credential, () => {});
     try {
       broker.state.down = true;
-      fake.push("error", "AUTHORIZATION_VIOLATION");
-      fake.push("error", "AUTHORIZATION_VIOLATION");
+      fake.push("error", VIOLATION);
+      fake.push("error", VIOLATION);
       await readerAtRest(fake);
       jest.advanceTimersByTime(1);
       await turnsUntil("traded after the drop", () => broker.state.trades > 1);
@@ -788,8 +844,8 @@ describe("keepNatsCredential with a refused live token", () => {
     const fake = fakeConnection(() => credential.authenticator("nonce-again"));
     const stop = keepNatsCredential(fake.connection, credential, () => {});
     try {
-      fake.push("error", "AUTHORIZATION_VIOLATION");
-      fake.push("error", "AUTHORIZATION_VIOLATION");
+      fake.push("error", VIOLATION);
+      fake.push("error", VIOLATION);
       await readerAtRest(fake);
       expect(dropped.length).toBe(1);
       jest.advanceTimersByTime(1);
@@ -805,10 +861,10 @@ describe("keepNatsCredential with a refused live token", () => {
       await credential.renew(undefined, true);
       expect(broker.state.minted.at(-1)?.session).toBe("ses_b");
       credential.authenticator("nonce-b");
-      fake.push("error", "AUTHORIZATION_VIOLATION");
+      fake.push("error", VIOLATION);
       await readerAtRest(fake);
       expect(dropped.length).toBe(1);
-      fake.push("error", "AUTHORIZATION_VIOLATION");
+      fake.push("error", VIOLATION);
       await readerAtRest(fake);
       expect(dropped.length).toBe(2);
       jest.advanceTimersByTime(1);
@@ -825,15 +881,15 @@ describe("keepNatsCredential with a refused live token", () => {
     const fake = fakeConnection(() => {});
     const stop = keepNatsCredential(fake.connection, credential, () => {});
     try {
-      fake.push("error", "AUTHORIZATION_VIOLATION");
+      fake.push("error", VIOLATION);
       await readerAtRest(fake);
       void credential.renew();
       land();
       await turn();
-      fake.push("error", "AUTHORIZATION_VIOLATION");
+      fake.push("error", VIOLATION);
       await readerAtRest(fake);
       expect(state.drops).toBe(0);
-      fake.push("error", "AUTHORIZATION_VIOLATION");
+      fake.push("error", VIOLATION);
       await readerAtRest(fake);
       expect(state.drops).toBe(1);
     } finally {
@@ -852,7 +908,7 @@ describe("keepNatsCredential with a refused live token", () => {
     const stop = keepNatsCredential(fake.connection, credential, () => {});
     try {
       for (let refusal = 0; refusal < 20; refusal += 1) {
-        fake.push("error", "AUTHORIZATION_VIOLATION");
+        fake.push("error", VIOLATION);
         await readerAtRest(fake);
         jest.advanceTimersByTime(1);
         await turnsUntil("a token in hand", () => credential.expiresAt().getTime() > Date.now(), {
@@ -864,8 +920,8 @@ describe("keepNatsCredential with a refused live token", () => {
       expect(broker.state.trades).toBe(2);
       expect(credential.admissions().count).toBe(0);
       fake.push("reconnect");
-      fake.push("error", "AUTHORIZATION_VIOLATION");
-      fake.push("error", "AUTHORIZATION_VIOLATION");
+      fake.push("error", VIOLATION);
+      fake.push("error", VIOLATION);
       await readerAtRest(fake);
       expect(credential.admissions().count).toBe(1);
       expect(dropped.length).toBe(2);
@@ -958,7 +1014,7 @@ describe("a broker credential's own count of refusals", () => {
     const broker = stubBroker(600);
     const credential = brokerNatsCredential(podEnvironment(broker.url), "ses_count");
     await credential.ready();
-    const refused = () => credential.refused("AUTHORIZATION_VIOLATION");
+    const refused = () => credential.refused(ProtocolHandler.toError(VIOLATION));
     expect(refused()).toEqual({ droppedBefore: false, dropped: false });
     expect(refused()).toEqual({ droppedBefore: false, dropped: true });
     await credential.renew();

@@ -10,7 +10,7 @@ import (
 	"github.com/sjawhar/envoy/natsversion"
 )
 
-func evaluate(reading Reading, dropKinds, dropUsers []string, rule natsversion.HubRule) *Reason {
+func evaluate(reading Reading, dropKinds, dropUsers []string, holdListing *natsversion.HubRule) *Reason {
 	refuse := func(code ReasonCode, message string) *Reason { return &Reason{Code: code, Message: message} }
 	started, err := utc(reading.StartedAt)
 	if err != nil {
@@ -73,7 +73,7 @@ func evaluate(reading Reading, dropKinds, dropUsers []string, rule natsversion.H
 		if before.ConfigDigest == "" || after.ConfigDigest == "" {
 			return refuse(ReasonCensusOutput, fmt.Sprintf("server %s has no configuration digest", server.Name))
 		}
-		if !rule.Carries(natsversion.HubBuild{Version: after.Version, GitCommit: after.GitCommit}, "fix-closed-client-teardown") {
+		if holdListing != nil && !holdListing.Carries(natsversion.HubBuild{Version: after.Version, GitCommit: after.GitCommit}, "fix-closed-client-teardown") {
 			return refuse(ReasonServerBuild, fmt.Sprintf("server %s build %s at commit %s does not carry fix-closed-client-teardown", server.Name, after.Version, after.GitCommit))
 		}
 		since, err := utc(server.ClosedWindow.Since)

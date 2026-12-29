@@ -20,9 +20,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 type listenerAnswer struct {
@@ -222,12 +225,31 @@ var refusalRows = []refusalRow{
 	{name: "the review round cap's prompt", kind: record.OutboxKindCapPrompt, queue: queueCapPrompt},
 	{name: "an architect's notice", kind: record.OutboxKindNotice, queue: queueWorkingArchitectsNotice, ends: []listenerAnswer{refusedCapability, refusedDenied}},
 	{name: "a controller's notice", kind: record.OutboxKindControllerNotice, queue: queueControllerNotice},
-	{name: "the merger's message that its pull request left the merge queue", kind: record.OutboxKindMergeQueueRemoval, queue: queueMergeQueueRemoval, heldMessage: true},
 	{name: "a role message", kind: record.OutboxKindRoleMessage, queue: queueRoleMessage, ends: []listenerAnswer{refusedUnclaimed, refusedGone, refusedCapability, refusedDenied}},
 	{name: "a role message a project's pause still owes its role", kind: record.OutboxKindRoleMessage, queue: queuePauseHeldRoleMessage, ends: []listenerAnswer{refusedCapability, refusedDenied}},
 	{name: "a merge-conflict notice", kind: record.OutboxKindRoleMessage, queue: queueConflictNotice, heldMessage: true},
 	{name: "an update round's ask", kind: record.OutboxKindUpdateAsk, queue: queueUpdateAsk, ends: []listenerAnswer{refusedUnclaimed, refusedGone}},
 	{name: "the ask of the project release this process runs", kind: record.OutboxKindUpdateAsk, queue: queueReleaseAsk},
+}
+
+func queueConflictNotice(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
+	t.Helper()
+	return queueConflictNoticeOn(t, listener.publisher)
+}
+
+func retriedIntoAFreshSession(t *testing.T, runner *outbox, machine *supervise.Machine) {
+	t.Helper()
+	failed := machine.Claim()
+	runner.supervisor.deps.Runtime.(*fake.Runtime).ScriptResume(fake.SpawnResult{Err: fmt.Errorf("resume %s: %w: the session table holds no such session",
+		failed.Token, runtime.ErrSessionFileMissing)})
+	if err := machine.Handle(context.Background(), supervise.RequestAskedRetry{Claim: failed.Token, By: supervise.AskedByOperator}); err != nil {
+		t.Fatalf("the operator's retry of the %s: %v", failed.Role, err)
+	}
+	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
+	if launching := machine.Claim(); launching.State != supervise.StateLaunching || launching.Generation != 2 || launching.Session != "" {
+		t.Fatalf("after the retry the %s is %s at launch %d recording session %q, want launch 2 launching a fresh session",
+			failed.Role, launching.State, launching.Generation, launching.Session)
+	}
 }
 
 func queueWorkingArchitectsNotice(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
@@ -1885,6 +1907,24 @@ func TestARecopiedNoticeStartsAtItsAttemptsKey(t *testing.T) {
 			}
 		})
 	}
+	t.Run("a copy of a notice the listener answered maybe stored", func(t *testing.T) {
+		t.Parallel()
+		listener := newListenerStandIn(t, 0, "")
+		service := listener.answersAsRoleService(answeredMaybe)
+		runner, id, _ := queueWorkingArchitectsNotice(t, listener)
+		first := publishKey(t, runner.pool, id)
+		runRowAt(t, runner, id, 0)
+		service.holderTakes()
+		runRowAt(t, runner, id, 5*time.Minute)
+		service.forwardFailed(first)
+		if err := report(t, runner, listener.publishes()[1]); err != nil {
+			t.Fatalf("re-hold the report of the forward under %s: %v", first, err)
+		}
+		runRowAt(t, runner, copyOf(t, runner, id), 5*time.Minute)
+		if keys := publishedKeys(listener); !slices.Equal(keys, []string{first, first, first}) {
+			t.Fatalf("publishes under %v; want the notice twice and its copy once, all under %s, the key that may be stored", keys, first)
+		}
+	})
 	t.Run("a copy beside its notice, whose answer never came", func(t *testing.T) {
 		t.Parallel()
 		listener, service, runner, id, first := refusedOnce(t)
@@ -1993,7 +2033,7 @@ func TestEveryExecutorPublishesThroughTheOneKeyRule(t *testing.T) {
 		}
 	}
 	rows := append(slices.Clone(refusalRows),
-		refusalRow{name: "a copy of an architect's notice", kind: record.OutboxKindNotice, queue: queueNoReaderNoticeCopy})
+		refusalRow{name: "a copy of an architect's notice", kind: record.OutboxKindNotice, queue: queueNoticeCopy})
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -2107,4 +2147,20 @@ func TestAGoalCheckRetriesARefusalUnderANewKeyWithItsCurrentPlan(t *testing.T) {
 			t.Fatalf("attempt %d notice = %+v, want opening %s and plan version %d", i+1, notice, opening, version)
 		}
 	}
+}
+
+func queueNoticeCopy(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
+	t.Helper()
+	ctx := context.Background()
+	runner, original, topic := queueNotice(t, listener, supervise.StateWorking, "ses_live")
+	if _, err := runner.pool.Exec(ctx, `delete from outbox where id = $1`, original); err != nil {
+		t.Fatalf("finish the architect's row %d: %v", original, err)
+	}
+	copied := record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "no pull request", Resends: 1, ResendOf: original}
+	enqueueOutbox(t, runner.pool, runner.records, mustOutboxRow(t, "LEGION-2", copied, time.Now()))
+	var id int64
+	if err := runner.pool.QueryRow(ctx, `select id from outbox where kind = 'notice' and (payload->>'resend_of')::bigint = $1`, original).Scan(&id); err != nil {
+		t.Fatalf("read the copy of the architect's row %d: %v", original, err)
+	}
+	return runner, id, topic
 }

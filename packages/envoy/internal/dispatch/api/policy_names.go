@@ -42,6 +42,7 @@ const (
 	callerOwnSession              = CallerOwnSession
 	callerLegionDaemon            = CallerLegionDaemon
 	callerRoleHolderDaemon        = CallerRoleHolderDaemon
+	callerNoticeDaemon            = CallerNoticeDaemon
 	callerResultsToken            = CallerResultsToken
 	callerAuthor                  = CallerAuthor
 	callerFollower                = CallerFollower
@@ -71,6 +72,12 @@ const (
 	callerSignInApprove           = CallerSignInApprove
 	callerReportSession           = CallerReportSession
 	callerReportDaemon            = CallerReportDaemon
+	callerNamedSession            = CallerNamedSession
+	callerIssuePlan               = CallerIssuePlan
+	callerTaskExecutionDaemon     = CallerTaskExecutionDaemon
+	callerTaskRelease             = CallerTaskRelease
+	callerWorkflowWaitSession     = CallerWorkflowWaitSession
+	callerIssueCloser             = CallerIssueCloser
 
 	scopeProject       = ScopeProject
 	scopeSession       = ScopeSession
