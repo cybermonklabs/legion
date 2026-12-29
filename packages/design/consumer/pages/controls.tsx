@@ -27,6 +27,7 @@ export const title = "Controls";
 const NAMED_ICON_ROWS = [
   ["icons", ["clock", "chevron-down", "more", "order"]],
   ["icons-more", ["assign", "decline", "close-issue", "copy", "chevron-right"]],
+  ["icons-solid", ["dots", "funnel", "info", "sliders"]],
 ] as const satisfies readonly (readonly [string, readonly IconName[]])[];
 
 const IN_A_NAMED_ROW = new Set<IconName>(NAMED_ICON_ROWS.flatMap(([, names]) => [...names]));
@@ -153,6 +154,14 @@ export function Page() {
           <Radio label="Low" value="low" />
           <Radio label="High" value="high" />
         </RadioGroup>
+      </Section>
+      <Section heading="Radio list">
+        <div className="w-64" data-testid="radio-list">
+          <RadioGroup defaultValue="urgency" label="Sort by" layout="list">
+            <Radio label="Newest first" value="newest" />
+            <Radio detail="3 open" label="Urgency first" value="urgency" />
+          </RadioGroup>
+        </div>
       </Section>
       <Section heading="Long choices">
         <div className="flex flex-col items-start gap-2">
