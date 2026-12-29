@@ -492,9 +492,36 @@ func (b *releaseOneBalancer) connections() int {
 	return b.accepted
 }
 
+// releaseOneActsOn is what sessions did with the direct post, sorted: each take, each reply and
+// whether the post's attempt names it, each message of the post's id or to it, and each event of a
+// take or an answer.
+func releaseOneActsOn(t *testing.T, database *store.Store, post string) []string {
+	t.Helper()
+	acts := releaseOneStrings(t, database, "read the acts on "+post, `
+		select 'take by ' || session_id from comment_deliveries where comment_id = $1::uuid and accepted_at is not null
+		union all
+		select 'reply by ' || (r.author->>'id') || ' in the conversation of ' || coalesce(r.direct_session_id, 'nobody') ||
+		       case when exists (select from comment_deliveries d where d.comment_id = $1::uuid and d.reply_id = r.id)
+		            then ', the attempt''s answer' else '' end
+		from comments r where r.reply_to = $1::uuid
+		union all
+		select 'message ' || id::text from messages where id = $1::uuid or in_reply_to = $1::uuid
+		union all
+		select 'event ' || type from events
+		where (type like '%.accepted' or type like '%.answered') and payload::text like '%' || $1::uuid::text || '%'`, post)
+	slices.Sort(acts)
+	return acts
+}
+
 // TestAnAnswerThatMeetsABaseProcessReachesReleaseOne: a plugin's answer to a direct post that first
 // reaches a base process gets the no-route answer with Connection: close, and its retry, which the
-// closed connection makes on a new connection, reaches release 1 and is stored once.
+// closed connection makes on a new connection, reaches release 1 and is stored once. A take and an
+// answer at a message route, as an older plugin and `dispatch message --in-reply-to` send them, get
+// 503 RECOVERY_UNREADABLE with Connection: close from the base, which stores nothing, and the same
+// request under the same key is stored once by release 1, on the comment, in its conversation.
+//
+// Production change that fails it: a message route of release 1 that reads the message tables, which
+// hold no direct post.
 func TestAnAnswerThatMeetsABaseProcessReachesReleaseOne(t *testing.T) {
 	t.Parallel()
 	roll := newReleaseOneRoll(t, true)
@@ -550,6 +577,37 @@ func TestAnAnswerThatMeetsABaseProcessReachesReleaseOne(t *testing.T) {
 	if replies := releaseOneCount(t, roll.database, "count the stored answers",
 		`select count(*) from comments where reply_to = $1::uuid and author->>'id' = $2`, post, s); replies != 1 {
 		t.Errorf("release 1 stored %d answers of S to %s, want one", replies, post)
+	}
+	for _, row := range []struct {
+		what, route string
+		body        map[string]any
+		status      int
+		stored      []string
+	}{
+		{"a take", "/deliveries/1/accept", map[string]any{"actor": releaseOneSessionActor(s)}, http.StatusOK,
+			[]string{"event comment.accepted", "take by " + s}},
+		{"an answer", "/reply?follow_up=true", releaseOneSessionAnswer(s, "S answers at a message route.", 1), http.StatusCreated,
+			[]string{"event comment.answered", "reply by " + s + " in the conversation of " + s + ", the attempt's answer"}},
+	} {
+		t.Run(row.what+" at a message route", func(t *testing.T) {
+			post := releaseOneDirectPost(t, head, s, "A direct post for "+row.what+" at a message route.", "steer", nil)
+			awaitReleaseOneAttempt(t, roll.database, post, 1, "release 1 to settle the direct post's send",
+				func(a releaseOneAttempt) bool { return a.State == model.DeliveryStateSent })
+			path, header := "/api/v1/messages/"+post+row.route, agentBearer()
+			header.Set("Idempotency-Key", uuid.NewString())
+			refused, closes := releaseOneCallClosing(t, base, http.MethodPost, path, row.body, header)
+			if refused.status != http.StatusServiceUnavailable || refused.code() != "RECOVERY_UNREADABLE" || !closes {
+				t.Errorf("the base answered %s of release 1's direct post %s (Connection: close %t), want 503 RECOVERY_UNREADABLE and the connection closed",
+					row.what, refused, closes)
+			}
+			if acts := releaseOneActsOn(t, roll.database, post); len(acts) > 0 {
+				t.Errorf("the base's refusal of %s left %q, want nothing stored", row.what, acts)
+			}
+			requireReleaseOneStatus(t, "release 1's answer to "+row.what+" sent again", releaseOneCall(t, head, http.MethodPost, path, row.body, header), row.status)
+			if acts := releaseOneActsOn(t, roll.database, post); !slices.Equal(acts, row.stored) {
+				t.Errorf("release 1 stored %q for %s, want %q", acts, row.what, row.stored)
+			}
+		})
 	}
 	requireNoOwnerlessCommentNamesAnOwnedItem(t, roll.database)
 }

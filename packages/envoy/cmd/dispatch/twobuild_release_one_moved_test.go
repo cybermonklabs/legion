@@ -522,6 +522,57 @@ func releaseOneRecordOf(t *testing.T, database *store.Store, side releaseOneSide
 		order by 1`, side.posts, side.attempts, side.post, side.answers), ids)
 }
 
+// releaseOneOlderTab is how often each post of issue is in what the Conversation tab of the base's
+// web app draws its comments and its messages from (features/conversation/ConversationTab.tsx at the
+// base pin), asked of p as that page asks: every page of the comment threads, and the messages, each
+// with its replies.
+func releaseOneOlderTab(t *testing.T, p *dispatchProcess, issue string) (comments, messages map[string]int) {
+	t.Helper()
+	type post struct {
+		ID string `json:"id"`
+	}
+	header := asReleaseOnePerson()
+	header.Set("Dispatch-Trees", "1")
+	read := func(path string, into any) {
+		t.Helper()
+		answer := requireReleaseOneStatus(t, "GET "+path, releaseOneCall(t, p, http.MethodGet, path, nil, header), http.StatusOK)
+		if err := json.Unmarshal(answer.body, into); err != nil {
+			t.Fatalf("decode GET %s: %v: %s", path, err, answer)
+		}
+	}
+	comments, messages = map[string]int{}, map[string]int{}
+	query := url.Values{"limit": {"100"}, "order": {"activity"}}
+	for more := true; more; {
+		var page struct {
+			Threads []struct {
+				Comment post   `json:"comment"`
+				Replies []post `json:"replies"`
+			} `json:"threads"`
+			Before *string `json:"before"`
+		}
+		read("/api/v1/issues/"+issue+"/comments?"+query.Encode(), &page)
+		for _, thread := range page.Threads {
+			for _, one := range append(thread.Replies, thread.Comment) {
+				comments[one.ID]++
+			}
+		}
+		if more = page.Before != nil; more {
+			query.Set("before", *page.Before)
+		}
+	}
+	var threads []struct {
+		Message post   `json:"message"`
+		Replies []post `json:"replies"`
+	}
+	read("/api/v1/issues/"+issue+"/messages", &threads)
+	for _, thread := range threads {
+		for _, one := range append(thread.Replies, thread.Message) {
+			messages[one.ID]++
+		}
+	}
+	return comments, messages
+}
+
 // TestTheCarriedHistoryReadsOnTheHeadAlone: the base writes through its own API each shape
 // c-carry-history lists that a request makes (requestReleaseOneShapes), beside a keyed message, and
 // SQL writes the shapes no request makes (storetest.SeedUnrequestedMessageShapes says why of each).
@@ -529,7 +580,9 @@ func releaseOneRecordOf(t *testing.T, database *store.Store, side releaseOneSide
 // reads as its comment, with the base's author, times, thread, quote, attempts and history, and
 // alice's read marks, dismissals and pin read as the base answered them; the direct message to S is
 // read by id, by prefix and by reference by S and by the person scope, and is refused to another
-// session, and after a census tick its node's parties are the author and session:S. Each reference
+// session, and after a census tick its node's parties are the author and session:S. What an open
+// Conversation tab of the base's web app asks for holds each carried message of the issue once as a
+// comment and once as a message, and a post of release 1 to nobody once, as a comment. Each reference
 // resolves now and at a cut before the migrations. At the present and at that cut, a moved issue
 // post is found by its words, and no reader's search finds the moved direct message by words or by
 // meaning, or the deleted message by a word it held, which no read of it gives either. The keyed
@@ -613,6 +666,24 @@ func TestTheCarriedHistoryReadsOnTheHeadAlone(t *testing.T) {
 	requireReleaseOneReads(t, head, issue, direct, releaseOnePersonReader(), true, "the moved direct message")
 	runReleaseOneCensusTick(t, roll.database)
 	requireReleaseOneParties(t, roll.database, direct, []string{graphstore.PartyPerson(dispatchTestLogin), graphstore.PartySession(sessions[0])}, "after a census tick")
+
+	drawn := map[string][2]int{
+		releaseOneMention(t, head, issue, "A comment of release 1 to nobody."):                                  {1, 0},
+		releaseOneIssueMessage(t, head, issue, "A post of release 1 to nobody, at the message route.", "", nil): {1, 0},
+	}
+	for _, message := range recorded {
+		drawn[message.ID] = [2]int{}
+		if message.IssueKey != nil {
+			drawn[message.ID] = [2]int{1, 1}
+		}
+	}
+	comments, messages := releaseOneOlderTab(t, head, issue)
+	for id, want := range drawn {
+		if got := [2]int{comments[id], messages[id]}; got != want {
+			t.Errorf("an open Conversation tab of the base draws post %s %d times as a comment and %d times as a message, want %d and %d",
+				id, got[0], got[1], want[0], want[1])
+		}
+	}
 
 	cited := shapes[storetest.ShapeCitesMessage][1]
 	citing := shapes[storetest.ShapeCitesMessage][0]
