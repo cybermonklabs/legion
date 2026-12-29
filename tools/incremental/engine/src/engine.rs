@@ -9,7 +9,7 @@ use crate::message::{
     Ran, Unit, Unplaced, Use, Verdict, Why,
 };
 use crate::place::{Below, Search};
-use crate::plugin::{Event, Plugin, Program};
+use crate::plugin::{Event, Plugin, Program, WithoutRun};
 use crate::profile;
 use crate::reads::{Places, Reads};
 use crate::store::{Maker, Record, Store, Withdrawal, Withdrawn, output};
@@ -899,6 +899,14 @@ impl<'a> Engine<'a> {
     pub fn let_go(&mut self, units: &[&str]) -> Result<()> {
         match self.plugin.as_deref_mut() {
             Some(plugin) if !units.is_empty() => plugin.let_go(units),
+            _ => Ok(()),
+        }
+    }
+
+    /// Tells the plug-in how these units ended, which nobody had to run ([`Plugin::ended_without_run`]).
+    pub fn tell_ended(&mut self, units: Vec<WithoutRun>) -> Result<()> {
+        match self.plugin.as_deref_mut() {
+            Some(plugin) if !units.is_empty() => plugin.ended_without_run(units),
             _ => Ok(()),
         }
     }
