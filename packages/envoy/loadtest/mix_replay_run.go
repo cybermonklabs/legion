@@ -101,12 +101,14 @@ type mixRun struct {
 	scheduleLedger         *mixScheduleLedger
 	lg                     *log.Logger
 	sessionTraffic         *sessionTraffic
+	search                 *searchLedger
 }
 
 func newMixRun(s *mixSetup, lg *log.Logger) *mixRun {
 	mr := &mixRun{setup: s, tags: newMixTags(), inflightCap: maxRequestsInFlight, counts: map[string]*mixEntryCounts{},
 		writes: newCollector[mixWrite](1 << 14), numbers: newCollector[effectsNumber](1 << 10), credentials: map[string]*atomic.Int64{}, lg: lg}
 	mr.sessionTraffic = newSessionTraffic(s)
+	mr.search = newSearchLedger(s.opt.searchProfile)
 	if s.opt.phaseCopies > 0 {
 		mr.phaseReceipts = newPhaseReceiptCollector("run")
 	}
@@ -148,6 +150,16 @@ func (st *step) prepareMix(ctx context.Context) error {
 	planned, err := planMixSetup(s.opt, s.doc, s.mixSHA, s.copy, s.copySHA, pools)
 	if err != nil {
 		return err
+	}
+	if planned.opt.searchProfile != nil {
+		sampler := &searchSampler{input: planned.opt.searchProfile, pools: planned.pools.search, replaceMissing: planned.opt.searchReplaceMissing}
+		prepared, err := sampler.writePreparedPlan(st.cfg.out)
+		if err != nil {
+			return err
+		}
+		for _, row := range prepared.Availability {
+			st.lg.Printf("search plan before send: scope %s replaced_share %.6f unsent_share %.6f; %s", row.Scope, row.ReplacedShare, row.UnsentShare, searchPreparedPlanFile)
+		}
 	}
 	planned.credentials = s.credentials
 	planned.edits = newMixEditWalks(st.cfg.ep.pg)
@@ -234,6 +246,9 @@ func (st *step) runMix(ctx context.Context, a *api, p *population) (load *reques
 			topUp := reqs[0].topUp
 			sent := reqs[:0]
 			for k, req := range reqs {
+				if in {
+					mr.search.observe(req.search, false)
+				}
 				if held[k] {
 					sent = append(sent, req)
 				}
@@ -333,6 +348,7 @@ func (mr *mixRun) send(ctx context.Context, a *api, req mixRequest, in bool, rec
 	}
 	if c := mr.counts[req.entry.Name]; c != nil && in && res.wrote != 0 {
 		c.sent.Add(1)
+		mr.search.observe(req.search, true)
 		if req.topUp {
 			c.topUpSent.Add(1)
 		}
@@ -899,6 +915,7 @@ type mixRecord struct {
 	Schedule          *mixScheduleRecord         `json:"schedule,omitempty"`
 	SessionTraffic    *sessionTrafficRecord      `json:"session_traffic,omitempty"`
 	TopUp             *mixTopUpRecord            `json:"top_up,omitempty"`
+	Search            *searchRecord              `json:"search_text"`
 }
 
 type mixFrames struct {
@@ -955,6 +972,7 @@ func (mr *mixRun) record(recs []reqRec, commits []commitRow, frames []liveFrame,
 	out.Schedule = mr.recordedSchedule()
 	out.SessionTraffic = mr.sessionTraffic.record()
 	out.TopUp = s.topUpRecord(0)
+	out.Search = mr.search.record(s.pools.search)
 	for presented, n := range mr.credentials {
 		if n.Load() > 0 {
 			out.Presented[presented] = n.Load()
