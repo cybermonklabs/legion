@@ -406,6 +406,58 @@ def test_a_name_that_it_saw_before_it_made_it_anew_is_not_its_own(
     assert record["made_in"] == ({"notes": names} if is_own else {})
 
 
+@pytest.mark.parametrize(
+    ("before", "expected"),
+    [
+        ("os.listdir('notes')", {"dirs": ["notes"]}),
+        ("open('notes/own.txt').read()", {"left": ["notes/own.txt"]}),
+        ("os.path.exists('notes/sub/deep.txt')", {"links": ["notes/sub/deep.txt"]}),
+        ("os.listdir('notes/sub')", {"dirs": ["notes/sub"]}),
+        ("os.path.exists('notes')", {}),
+        ("None", {}),
+    ],
+)
+def test_what_it_saw_in_a_directory_before_it_made_it_anew_counts(
+    before: str, expected: dict[str, object], root: pathlib.Path, stage: Finish
+) -> None:
+    (root / "notes/sub").mkdir(parents=True)
+    (root / "notes/own.txt").write_text("old")
+
+    def work() -> None:
+        eval(before, {"os": os})
+        shutil.rmtree("notes")
+        os.makedirs("notes/sub")
+        (root / "notes/own.txt").write_text("new")
+
+    assert used(stage(work)) == expected
+
+
+def test_what_was_in_a_directory_that_it_removes_gives_it_nothing(
+    root: pathlib.Path, stage: Finish
+) -> None:
+    (root / "notes/sub").mkdir(parents=True)
+    (root / "notes/own.txt").write_text("old")
+
+    def _rmtree_of_the_project() -> None:
+        os.scandir("notes").close()
+
+    assert used(stage(_rmtree_of_the_project)) == {"dirs": ["notes"]}
+    assert used(stage(lambda: shutil.rmtree("notes"))) == {"links": ["notes"]}
+
+
+def test_a_file_that_it_read_before_it_removed_and_made_it_is_left(
+    root: pathlib.Path, stage: Finish
+) -> None:
+    (root / "own.txt").write_text("old")
+
+    def work() -> None:
+        (root / "own.txt").read_text()
+        (root / "own.txt").unlink()
+        (root / "own.txt").write_text("new")
+
+    assert used(stage(work)) == {"left": ["own.txt"]}
+
+
 def test_a_name_that_it_failed_to_make_is_not_said(root: pathlib.Path, stage: Finish) -> None:
     def work() -> None:
         with pytest.raises(FileNotFoundError):

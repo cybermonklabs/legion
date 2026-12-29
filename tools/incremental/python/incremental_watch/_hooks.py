@@ -348,6 +348,16 @@ def _source_of(path: str) -> str:
         return path
 
 
+def _is_removal() -> bool:
+    """`shutil.rmtree` goes through a directory to empty it: what was in there gives it nothing."""
+    frame: types.FrameType | None = caller(2)
+    if frame.f_code.co_filename == listening.__code__.co_filename:
+        frame = frame.f_back  # what stands before `os.open` and `os.scandir`
+    if frame is None or not frame.f_code.co_name.startswith("_rmtree"):
+        return False
+    return frame.f_code.co_filename.startswith(STANDARD_LIBRARY)
+
+
 def _is_for_packages() -> bool:
     """It lists each place of `sys.path`, and asks for its time before it takes that list again."""
     return caller(2).f_code.co_filename.endswith(_OF_PACKAGES)
@@ -359,7 +369,7 @@ def _hear(event: str, given: tuple[Any, ...]) -> None:
     try:
         if event == "open":
             path, _, flags = given
-            if path is None or type(path) is int:
+            if path is None or type(path) is int or (flags & os.O_NONBLOCK and _is_removal()):
                 return
             path = _whole_from(_here.folder, path)
             if path.endswith(_SOURCES) and _is_import():
@@ -389,6 +399,8 @@ def _hear(event: str, given: tuple[Any, ...]) -> None:
         elif event in {"os.listdir", "os.scandir"}:
             path = given[0]
             if type(path) is int:
+                if _is_removal():
+                    return
                 path = posix.readlink(f"/proc/self/fd/{path}")
             if not _is_import() and (told.hears_all or not _asker().startswith(own)):
                 if not _is_for_packages():
@@ -622,7 +634,7 @@ def _put_before(name: str) -> None:
                     is_link = name == "lstat" or named.get("follow_symlinks") is False
                     if is_link and (at := there(place, follow=False)) is not None:
                         is_link = stat.S_ISLNK(at.st_mode)
-                    is_read = _asks_all(name) and not is_link
+                    is_read = _asks_all(name) and not is_link and not _is_removal()
                     (told.read if is_read else told.ask)(place)
                 else:
                     place = None
@@ -693,7 +705,7 @@ def _put_before_entries() -> None:
     def look(path: Any = None) -> Any:
         entries = real(path)
         told = listening()
-        if told is None or (not told.hears_all and _asker().startswith(own)):
+        if told is None or (not told.hears_all and _asker().startswith(own)) or _is_removal():
             return entries
         folder = posix.readlink(f"/proc/self/fd/{path}") if isinstance(path, int) else None
         return _Entries(entries, folder)
