@@ -796,6 +796,8 @@ Their counts describe only the retained rows.
 A readable staging keeps its place with an empty `group_id` or null `half_of` when that referenced group or parent staging is hidden or missing.
 In a readable shadow outcome, `group_id` is null when the group is hidden or missing, and `group_sha` and `run` are null when no readable queue read names that commit.
 The outcome's kind, time and test remain.
+For a reader who does not see every project, a tree check's `staging` is null and a `group_started` or `group_ended` event's `source_id` is empty when the staging is hidden or missing.
+The check or event stays, and other event kinds keep their `source_id`.
 
 For a reader who does not see every project, the shadow report includes only staging runs whose repository and ref match a readable stored push, and merge-group runs whose head a readable queue read names.
 It derives failures and diagnostics after those omissions.

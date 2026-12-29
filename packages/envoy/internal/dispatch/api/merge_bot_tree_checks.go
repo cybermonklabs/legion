@@ -21,7 +21,7 @@ type mergeBotTreeCheckV2 struct {
 	BaseSHA    string                 `json:"base_sha"`
 	Members    []mergeBotQueueEntryV2 `json:"members"`
 	Verdict    string                 `json:"verdict"`
-	Staging    *string                `json:"staging"`
+	Staging    *string                `json:"staging" description:"The staging id, or null when absent, hidden or missing for a reader who does not see every project."`
 	State      string                 `json:"state"`
 	CheckRun   int64                  `json:"check_run"`
 	CIRun      int64                  `json:"ci_run"`

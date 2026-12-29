@@ -491,6 +491,11 @@ func TestTheSevenMergeReportsOmitHiddenBatchesAndCounts(t *testing.T) {
 		('acme/widgets',$2,'merge_group','visible-tree','gh-readonly-queue/main/pr-8-visible','visible-base','[{"number":8,"head":"visible-member-head","position":1}]','ci_running',2,$3),
 		('acme/widgets',$4,'head','default-branch-tree','main','visible-base',null,'ci_running',1,$3)`, uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7()), day.Add(5*time.Hour), uuid.Must(uuid.NewV7()))
 	seedExec(t, database, "retained tree check's hidden staging pointer", `update merge_bot_tree_checks set staging=$1 where repo='acme/widgets' and head_sha='visible-tree'`, mixedStaging)
+	seedExec(t, database, "retained tree check's readable staging pointer", `update merge_bot_tree_checks set staging=$1 where repo='acme/widgets' and head_sha='default-branch-tree'`, publicStaging)
+	absentStaging := uuid.Must(uuid.NewV7())
+	seedExec(t, database, "retained tree check's missing staging pointer", `insert into merge_bot_tree_checks
+		(repo,id,kind,head_sha,head_ref,base_sha,staging,state,ci_sends,intended_at) values
+		('acme/widgets',$1,'head','missing-staging-tree','main','visible-base',$2,'ci_running',1,$3)`, uuid.Must(uuid.NewV7()), absentStaging, day.Add(5*time.Hour))
 	seedExec(t, database, "label entries", `insert into merge_window_label_writes(repo,number,head,action,written_at,outcome) values
 		('acme/widgets',7007,'hidden-member-head','add',$1,'written'),('acme/widgets',8,'visible-member-head','remove',$1,'written'),
 		('acme/secret',8,'secret-head','add',$1,'written')`, day.Add(6*time.Hour))
@@ -588,7 +593,7 @@ func TestTheSevenMergeReportsOmitHiddenBatchesAndCounts(t *testing.T) {
 		{"/api/v2/merge-bot/journal", "entries", "visible-main", 1},
 		{"/api/v2/merge-bot/shadow", "groups", "visible-queue-sha", 1},
 		{"/api/v2/merge-bot/staging", "stagings", "visible-cancel-work", 1},
-		{"/api/v2/merge-bot/tree-checks", "tree_checks", "default-branch-tree", 2},
+		{"/api/v2/merge-bot/tree-checks", "tree_checks", "default-branch-tree", 3},
 		{"/api/v2/merge-window/labels", "writes", "visible-member-head", 1},
 	} {
 		t.Run(tc.field+tc.path, func(t *testing.T) {
@@ -633,13 +638,6 @@ func TestTheSevenMergeReportsOmitHiddenBatchesAndCounts(t *testing.T) {
 					t.Fatalf("shadow diagnostics retained hidden or unassociated runs: %s", body)
 				}
 			}
-			if strings.HasSuffix(tc.path, "/tree-checks") {
-				var checks mergeBotTreeChecksV2
-				if err := json.Unmarshal(body, &checks); err != nil || len(checks.TreeChecks) != 2 ||
-					slices.ContainsFunc(checks.TreeChecks, func(check mergeBotTreeCheckV2) bool { return check.Staging != nil }) {
-					t.Fatalf("retained tree check disclosed a hidden staging: %s, %v", body, err)
-				}
-			}
 			all := read(t, "alice", tc.path+query, http.StatusOK)
 			if !strings.Contains(string(all), "7007") || tc.field == "groups" && !strings.Contains(string(all), `"size":4`) {
 				t.Fatalf("all-project reader lost the original batch: %s", all)
@@ -648,6 +646,29 @@ func TestTheSevenMergeReportsOmitHiddenBatchesAndCounts(t *testing.T) {
 				var shadow mergeBotShadowV2
 				if err := json.Unmarshal(all, &shadow); err != nil || len(shadow.BotRuns) != 4 || len(shadow.Runs) != 3 {
 					t.Fatalf("all-project reader lost raw GitHub runs: %s, %v", all, err)
+				}
+			}
+			if strings.HasSuffix(tc.path, "/tree-checks") {
+				for _, reader := range []struct {
+					login    string
+					body     []byte
+					stagings map[string]*string
+				}{
+					{"bob", body, map[string]*string{"visible-tree": nil, "missing-staging-tree": nil, "default-branch-tree": new(publicStaging.String())}},
+					{"alice", all, map[string]*string{"hidden-tree": nil, "visible-tree": new(mixedStaging.String()),
+						"missing-staging-tree": new(absentStaging.String()), "default-branch-tree": new(publicStaging.String())}},
+				} {
+					var checks mergeBotTreeChecksV2
+					if err := json.Unmarshal(reader.body, &checks); err != nil {
+						t.Fatal(err)
+					}
+					stagings := make(map[string]*string, len(checks.TreeChecks))
+					for _, check := range checks.TreeChecks {
+						stagings[check.HeadSHA] = check.Staging
+					}
+					if !reflect.DeepEqual(stagings, reader.stagings) {
+						t.Errorf("%s's tree checks disclosed a hidden staging or lost a stored one: %s", reader.login, reader.body)
+					}
 				}
 			}
 			read(t, "limited-aggregates@example.com", tc.path+query, http.StatusForbidden)

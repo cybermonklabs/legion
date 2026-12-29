@@ -41,6 +41,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"recorded_at is measured in the decision transaction before commit. observed_at is the database clock sampled while answering from the read snapshot. " +
 			"Pass history covers only the contiguous recorded decision transactions that the returned predecessor links prove. " +
 			"Other full members receive only visible events, even with pull_request and pass bounds; hidden holders are omitted without changing the verdict. " +
+			"For them, the source_id of a group_started or group_ended event is empty when its staging is hidden or missing; every other kind keeps its source_id. " +
 			"They receive neither proof object, and omitted proof is not a zero count or evidence of no decision. A hidden repository answers as an unknown one. " +
 			"A repo that is not owner/name returns 400 INVALID_REPOSITORY. A day that is not a date returns 400 INVALID_QUERY. " +
 			"This route reads stored events and makes no GitHub request.",

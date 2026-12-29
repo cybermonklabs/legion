@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,9 +17,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -586,6 +589,81 @@ func TestMergeWindowDecisionsProjectsEventsWithoutPassProof(t *testing.T) {
 		}
 	}
 	read("", "acme/widgets", "", http.StatusUnauthorized)
+
+	started := time.Date(2026, 12, 7, 15, 0, 0, 0, time.UTC)
+	visibleMember := mergebot.Member{Number: 8, Head: "held-head"}
+	mixedStaging := stagingDayRow(t, database, "acme/widgets", started, []mergebot.Member{{Number: 7007, Head: "hidden-head"}, visibleMember})
+	readableStaging := stagingDayRow(t, database, "acme/widgets", started.Add(2*time.Hour), []mergebot.Member{visibleMember})
+	for _, staging := range []uuid.UUID{mixedStaging, readableStaging} {
+		seedExec(t, database, "a staging in flight", `update merge_bot_stagings set ended_at=null where id=$1`, staging)
+		seedExec(t, database, "the staging's end", `update merge_bot_stagings set ended_at=started_at+interval '1 hour' where id=$1`, staging)
+	}
+	mixed, readable, absent := mixedStaging.String(), readableStaging.String(), uuid.Must(uuid.NewV7()).String()
+	seedExec(t, database, "events of a missing staging and another kind with a hidden staging's id", `insert into merge_window_events
+		(repo, number, head, kind, source, source_id, event_at) values
+		('acme/widgets', 8, 'held-head', 'group_started', 'dispatch', $1::text, $3::timestamptz),
+		('acme/widgets', 8, 'held-head', 'group_ended', 'dispatch', $1::text, $3::timestamptz + interval '1 hour'),
+		('acme/widgets', 8, 'held-head', 'result', 'dispatch', $2::text, $3::timestamptz + interval '2 hours')`,
+		absent, mixed, started.Add(4*time.Hour))
+	seedExec(t, database, "decisions of the staging events", `update merge_window_events set decided_at=event_at+interval '1 second', verdict='held',
+		changed=true, holders='[{"number":3,"head":"visible-holder"}]', mergeable='MERGEABLE' where repo='acme/widgets' and event_at>=$1`, started)
+	stagingEvents := func(body []byte) []mergeWindowDecisionEventV2 {
+		t.Helper()
+		var answer mergeWindowDecisionsV2
+		if err := json.Unmarshal(body, &answer); err != nil {
+			t.Fatal(err)
+		}
+		events := slices.DeleteFunc(answer.Events, func(event mergeWindowDecisionEventV2) bool { return event.EventAt.Before(started) })
+		if !slices.IsSortedFunc(events, func(a, b mergeWindowDecisionEventV2) int { return a.EventAt.Compare(b.EventAt) }) {
+			t.Errorf("staging events are not oldest first: %s", body)
+		}
+		slices.SortFunc(events, func(a, b mergeWindowDecisionEventV2) int {
+			return cmp.Or(a.EventAt.Compare(b.EventAt), cmp.Compare(a.Number, b.Number), cmp.Compare(a.Kind, b.Kind))
+		})
+		return events
+	}
+	stored := []struct {
+		number            int
+		kind              string
+		after             time.Duration
+		sourceID, partial string
+	}{
+		{8, "group_started", 0, mixed, ""},
+		{7007, "group_started", 0, mixed, ""},
+		{8, "group_ended", time.Hour, mixed, ""},
+		{7007, "group_ended", time.Hour, mixed, ""},
+		{8, "group_started", 2 * time.Hour, readable, readable},
+		{8, "group_ended", 3 * time.Hour, readable, readable},
+		{8, "group_started", 4 * time.Hour, absent, ""},
+		{8, "group_ended", 5 * time.Hour, absent, ""},
+		{8, "result", 6 * time.Hour, mixed, mixed},
+	}
+	allRows := read("alice", "acme/widgets", "", http.StatusOK)
+	whole := stagingEvents(allRows)
+	if len(whole) != len(stored) {
+		t.Fatalf("all-project reader got %d staging events, want %d: %s", len(whole), len(stored), allRows)
+	}
+	var wantPartial []mergeWindowDecisionEventV2
+	for i, want := range stored {
+		event := whole[i]
+		if event.Number != want.number || event.Kind != want.kind || event.SourceID != want.sourceID ||
+			!event.EventAt.Equal(started.Add(want.after)) || event.DecidedAt == nil || event.Verdict != "held" {
+			t.Errorf("all-project reader's staging event %d = %+v, want %+v", i, event, want)
+		}
+		if want.number != 7007 {
+			event.SourceID = want.partial
+			wantPartial = append(wantPartial, event)
+		}
+	}
+	partialRows := read("bob", "acme/widgets", "", http.StatusOK)
+	if got := stagingEvents(partialRows); !reflect.DeepEqual(got, wantPartial) {
+		t.Errorf("partial reader's staging events = %s, want the all-project reader's visible events with only hidden and missing staging ids empty: %s",
+			partialRows, allRows)
+	}
+	seedExec(t, database, "every project public", `update projects set visibility='public' where key='PRIV'`)
+	if public := read("bob", "acme/widgets", "", http.StatusOK); !bytes.Equal(public, allRows) {
+		t.Errorf("with every project public the answer = %s, want the stored identities: %s", public, allRows)
+	}
 }
 
 func TestMergeWindowPassTablesRefuseRawRequestRoleReads(t *testing.T) {

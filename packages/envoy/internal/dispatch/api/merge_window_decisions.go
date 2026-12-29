@@ -24,7 +24,7 @@ type mergeWindowDecisionEventV2 struct {
 	Head          string                `json:"head"`
 	Kind          string                `json:"kind" enum:"push,closed,reopened,convert_to_draft,ready_for_review,approved,changes_requested,review_dismissed,added_to_merge_queue,removed_from_merge_queue,base_ref_changed,main_push,check_run,labeled,unlabeled,rank,issue_link,result,design_gate,group_started,group_ended,peer_read_decision"`
 	Source        string                `json:"source" enum:"github,dispatch"`
-	SourceID      string                `json:"source_id"`
+	SourceID      string                `json:"source_id" description:"The source event's recorded id. For group_started and group_ended, it is the staging id, or empty when hidden or missing for a reader who does not see every project."`
 	EventAt       time.Time             `json:"event_at"`
 	DecidedAt     *time.Time            `json:"decided_at"`
 	PeerReadUntil *time.Time            `json:"peer_read_until,omitempty"`
@@ -158,6 +158,25 @@ func (s *server) getMergeWindowDecisions(w http.ResponseWriter, r *http.Request)
 	answer.Events = slices.DeleteFunc(answer.Events, func(e mergeWindowDecisionEventV2) bool { return e.Number > 0 && !visible.sees(e.Number) })
 	for i := range answer.Events {
 		answer.Events[i].Holders = slices.DeleteFunc(answer.Events[i].Holders, func(h mergeWindowHolderV2) bool { return !visible.sees(h.Number) })
+	}
+	if !visible.all {
+		var ids []string
+		for _, event := range answer.Events {
+			if event.Kind == "group_started" || event.Kind == "group_ended" {
+				ids = append(ids, event.SourceID)
+			}
+		}
+		stagings, err := readableMergeBotStagings(ctx, tx, repo, ids)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		for i := range answer.Events {
+			event := &answer.Events[i]
+			if (event.Kind == "group_started" || event.Kind == "group_ended") && !stagings[event.SourceID] {
+				event.SourceID = ""
+			}
+		}
 	}
 	WriteJSON(w, http.StatusOK, answer)
 }
