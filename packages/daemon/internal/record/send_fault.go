@@ -47,7 +47,7 @@ func (s *Postgres) SettleSendFault(ctx context.Context, tx pgx.Tx, id int64, lea
 				when $3::text = $7::text and send_fault->>'fault' <> $7::text then send_fault - 'not_before'
 				else jsonb_build_object('fault', $3::text, 'role', $4::text, 'answer', $5::text,
 					'since', case when send_fault->>'fault' = $3::text then send_fault->'since' else to_jsonb($6::timestamptz) end) end
-				|| jsonb_strip_nulls(jsonb_build_object('not_before', $8::timestamptz))
+				|| case when send_fault->>'fault' <> $7::text then '{}'::jsonb else jsonb_strip_nulls(jsonb_build_object('not_before', $8::timestamptz)) end
 			where id = $1 and `+heldUnder("$2"),
 			id, leaseToken, met.Fault, met.Role, met.Answer, met.Since, FaultUndecided, notBefore)
 	}
