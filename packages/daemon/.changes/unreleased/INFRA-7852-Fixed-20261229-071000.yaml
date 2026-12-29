@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  `legion-harness executor` exits within 5 seconds when its record directory is removed or replaced, also
+  while a client holds a connection open. It now gives its HTTP server 3 seconds to shut down in that case,
+  where it gave 5. A normal stop still gives 5.
+time: 2026-12-29T07:10:00Z
+custom:
+  Issue: INFRA-7852

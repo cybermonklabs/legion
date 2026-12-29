@@ -658,7 +658,11 @@ func runHarnessExecutor(ctx context.Context, dsnFile, id, listen, tokenFile, url
 	case <-ctx.Done():
 	case <-ex.Lost():
 	}
-	shut, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	grace := 5 * time.Second
+	if ctx.Err() == nil {
+		grace = 3 * time.Second
+	}
+	shut, cancel := context.WithTimeout(context.WithoutCancel(ctx), grace)
 	defer cancel()
 	_ = srv.Shutdown(shut)
 	if err := ex.Err(); err != nil {
