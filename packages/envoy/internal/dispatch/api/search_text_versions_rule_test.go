@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"os/exec"
@@ -502,26 +503,8 @@ func TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce(t *testing.T) 
 	}
 
 	routeCuts := []int{0, len(cuts) / 2, len(cuts) - 1}
-	routeAnswers := make([][]map[string]string, len(databases))
-	t.Run("the route's requests", func(t *testing.T) {
-		for index, database := range databases {
-			t.Run(database.name, func(t *testing.T) {
-				t.Parallel()
-				var answers []map[string]string
-				for _, cutIndex := range routeCuts {
-					for _, query := range r3RouteQueries {
-						answers = append(answers, r3RouteAnswer(t, database.world, query, cuts[cutIndex].cut))
-					}
-				}
-				routeAnswers[index] = answers
-			})
-		}
-	})
-	for index, answers := range routeAnswers {
-		if len(answers) != len(routeCuts)*len(r3RouteQueries) {
-			t.Fatalf("%s answered %d of the route's %d requests", databases[index].name, len(answers), len(routeCuts)*len(r3RouteQueries))
-		}
-	}
+	routesFrom := time.Now()
+	routeAnswers := r3RouteAnswers(t, databases, cuts, routeCuts)
 	routed := 0
 	for c, index := range routeCuts {
 		at := cuts[index]
@@ -538,10 +521,10 @@ func TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce(t *testing.T) 
 	}
 	t.Logf("%d statements of B, C and D compared with A's at %d cuts, and %d route requests; %d (cut, query) pairs answered from a narrowed version and %d from a whole latest one",
 		statements, len(cuts), routed, narrowed, latest)
-	t.Logf("the test took %s: %s to write the fixture, %s to fill, sweep, dump and restore, %s to start the servers and read the queries, %s for the statements on the four databases, %s for the comparison and the route's requests",
+	t.Logf("the test took %s: %s to write the fixture, %s to fill, sweep, dump and restore, %s to start the servers and read the queries, %s for the statements on the four databases, %s for their comparison, %s for the route's requests and their comparison",
 		time.Since(began).Round(time.Millisecond), written.Round(time.Millisecond), (built - written).Round(time.Millisecond),
 		statementsFrom.Sub(began.Add(built)).Round(time.Millisecond), statementsRan.Round(time.Millisecond),
-		time.Since(statementsFrom.Add(statementsRan)).Round(time.Millisecond))
+		routesFrom.Sub(statementsFrom.Add(statementsRan)).Round(time.Millisecond), time.Since(routesFrom).Round(time.Millisecond))
 }
 
 func r3CountSent(queries []r3Query) int {
@@ -805,9 +788,45 @@ func r3IssueVersionsAt(t *testing.T, b *store.Store, cut asof.Cut) (narrowed, la
 	return narrowed, latest, version
 }
 
-func r3RouteAnswer(t *testing.T, world *searchAtCutWorld, query string, cut asof.Cut) map[string]string {
+func r3RouteAnswers(t *testing.T, databases []r3Database, cuts []r3Cut, routeCuts []int) [][]map[string]string {
 	t.Helper()
-	answer := world.searchAt(t, keywords(query), cut)
+	type routeRequest struct {
+		target  string
+		cut     asof.Cut
+		request *http.Request
+	}
+	requests := make([][]routeRequest, len(databases))
+	for index := range databases {
+		for _, cutIndex := range routeCuts {
+			for _, query := range r3RouteQueries {
+				cut := cuts[cutIndex].cut
+				target := withAsOf(t, "/api/v1/search/results?"+keywords(query).Encode(), cut)
+				requests[index] = append(requests[index], routeRequest{target, cut, newDispatchRequest(t, http.MethodGet, target, nil, "alice")})
+			}
+		}
+	}
+	responses := make([][]*httptest.ResponseRecorder, len(databases))
+	var serving sync.WaitGroup
+	for index, database := range databases {
+		serving.Go(func() {
+			for _, request := range requests[index] {
+				response := httptest.NewRecorder()
+				database.world.handler.ServeHTTP(response, request.request)
+				responses[index] = append(responses[index], response)
+			}
+		})
+	}
+	serving.Wait()
+	answers := make([][]map[string]string, len(databases))
+	for index := range databases {
+		for r, request := range requests[index] {
+			answers[index] = append(answers[index], r3RouteMembers(searchAnswerAt(t, request.target, request.cut, responses[index][r])))
+		}
+	}
+	return answers
+}
+
+func r3RouteMembers(answer searchAnswer) map[string]string {
 	members := map[string]string{"Dispatch-As-Of-Absent": strings.Join(answer.absent, ",")}
 	for name, value := range answer.raw {
 		if name == "search_id" || name == "took_ms" {
