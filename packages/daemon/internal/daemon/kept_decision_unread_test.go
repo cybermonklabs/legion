@@ -261,6 +261,9 @@ func (r *keptRun) endUnreadAs(fate *keptFate, reason string) {
 	fate.state, fate.reason = keptEnded, reason
 	r.publisher.mu.Unlock()
 	r.counts.unread.note(keptUnreadBy(reason, keptEndedUnread), 1)
+	if was == keptLost && r.isReplaced(fate) {
+		r.counts.unread.note(keptReplacedEnded, 1)
+	}
 	if !told {
 		r.counts.unread.note(keptUnreadBy(reason, keptEndedUntold), 1)
 	}
@@ -567,6 +570,9 @@ func (r *keptRun) readStored(fate *keptFate) {
 	if r.recordedTold(fate.row) {
 		r.fatalf("the daemon recorded the catch-up of row %d as told, whose send was %s", fate.row, was)
 	}
+	if was == keptLost {
+		r.counts.unread.note(keptReplacedRead, 1)
+	}
 	reader := ""
 	if tree := r.treeTopic(fate.sent.topic); tree != nil {
 		reader = tree.key
@@ -592,7 +598,7 @@ func (r *keptRun) recordedTold(row int64) bool {
 
 func (r *keptRun) replaced(states ...keptFateState) []*keptFate {
 	return slices.DeleteFunc(r.fatesWhere(func(fate *keptFate) bool { return slices.Contains(states, fate.state) }), func(fate *keptFate) bool {
-		return r.waitsForItsSend(fate.row) || r.copiesOf(fate.row) > 0
+		return !r.isReplaced(fate)
 	})
 }
 
@@ -611,11 +617,9 @@ func (r *keptRun) endWhatIsStored() bool {
 	for _, fate := range lost {
 		if r.rng.IntN(2) == 0 {
 			r.readStored(fate)
-			r.counts.unread.note(keptReplacedRead, 1)
 			continue
 		}
 		r.endUnread(fate)
-		r.counts.unread.note(keptReplacedEnded, 1)
 	}
 	return r.hearEnds(0) || len(lost) > 0
 }
