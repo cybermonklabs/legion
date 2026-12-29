@@ -16,6 +16,7 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { until } from "@legion/test-fixtures/wait"
 import type { ChildFollower } from "../src/child-followers"
 import { startCodexAgentStream } from "../src/codex/codex-agent-stream"
+import type { CodexChildOptions } from "../src/codex/codex-child-rollouts"
 import { followRollout } from "../src/codex/codex-history"
 import type { TranscriptFollower } from "../src/codex/codex-transcript"
 import {
@@ -659,14 +660,17 @@ test("a Codex host that stops, or that binds another session, sends each subagen
 function childFollowers() {
   const opened: string[] = []
   const open = new Set<string>()
+  const turns = new Map<string, CodexChildOptions["turn"]>()
   return {
-    followChild: (id: string): ChildFollower => {
+    followChild: (id: string, options: CodexChildOptions): ChildFollower => {
       opened.push(id)
       open.add(id)
+      turns.set(id, options.turn)
       return { stop: () => void open.delete(id) }
     },
     open: () => [...open],
     opened,
+    turns,
   }
 }
 
@@ -769,6 +773,75 @@ test("a Codex host follows only the children its first read leaves rows for, the
   try {
     await follower.read()
     expect(stopped.opened).toEqual([])
+  } finally {
+    follower.stop()
+    stream.stop()
+    await nats.close()
+  }
+})
+
+test("a Codex host stops following a child that only a want kept once the child's own rollout passes the parent's next turn start", async () => {
+  const CHILD = "01a2be8c-3403-70a3-985b-6200990553ea"
+  const turn = (started: string, ended: string, id: string): string[] => [
+    codexLine(started, { turn_id: id, type: "task_started" }),
+    codexLine(ended, { last_agent_message: null, turn_id: id, type: "task_complete" }),
+  ]
+  const interacted = codexLine("2026-12-28T21:30:25.000Z", {
+    item: {
+      agent_path: "/root/notes_checker",
+      agent_thread_id: CHILD,
+      kind: "interacted",
+      type: "SubAgentActivity",
+    },
+    started_at_ms: Date.parse("2026-12-28T21:30:25.000Z"),
+    type: "item_completed",
+  })
+  const [thirdStart, thirdEnd] = turn(
+    "2026-12-28T21:30:20.000Z",
+    "2026-12-28T21:30:30.000Z",
+    "third",
+  )
+  const lines = [
+    ...fixture("codex/work-0.174.0-collaboration.jsonl"),
+    ...turn("2026-12-28T21:30:00.000Z", "2026-12-28T21:30:10.000Z", "second"),
+    thirdStart ?? "",
+    interacted,
+    thirdEnd ?? "",
+    codexLine("2026-12-28T21:30:40.000Z", { turn_id: "fourth", type: "task_started" }),
+  ]
+  const rollout = await codexRollout(lines, new Map())
+  const children = childFollowers()
+  const nats = new FakeNats()
+  const stream = startCodexAgentStream({
+    connection: nats,
+    followChild: children.followChild,
+    now: () => BEFORE_ROWS,
+    sessionId: CODEX_SESSION,
+  })
+  const follower = followRollout({ ...rollout, pollMs: 20, stream, warn: () => {} })
+  try {
+    await follower.read()
+    expect(children.open()).toEqual([CHILD])
+    const childTurn = children.turns.get(CHILD)
+    childTurn?.(CHILD, {
+      at: Date.parse("2026-12-28T21:26:29.140Z"),
+      kind: "turn-started",
+      turnId: "first",
+    })
+    childTurn?.(CHILD, {
+      at: Date.parse("2026-12-28T21:26:29.481Z"),
+      kind: "turn-ended",
+      outcome: "completed",
+      turnId: "first",
+    })
+    expect(children.open()).toEqual([CHILD])
+    childTurn?.(CHILD, {
+      at: Date.parse("2026-12-28T21:31:00.000Z"),
+      kind: "turn-started",
+      turnId: "unasked",
+    })
+    expect(children.open()).toEqual([])
+    expect(shown(workFrames(nats, CODEX_SESSION)).subagents ?? []).toEqual([])
   } finally {
     follower.stop()
     stream.stop()
