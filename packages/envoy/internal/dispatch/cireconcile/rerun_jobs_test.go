@@ -297,7 +297,7 @@ func TestARerunSettlesWithTheJobsItKept(t *testing.T) {
 		{"every job ran again, red", rerunAllJobs("failure"), 1, 1, 2, 0},
 		{"the failed jobs ran again, green", rerunFailedJobs("success"), 2, 0, 2, 1},
 		{"the failed jobs ran again, red", rerunFailedJobs("failure"), 1, 1, 2, 1},
-		{"a kept job's listing names no attempt", rerunFailedJobs("failure").but("build", func(j *rerunJob) { j.listedAttemptLost = true }), 1, 1, 2, 1},
+		{"a rerun job's listing names no attempt", rerunFailedJobs("failure").but("test", func(j *rerunJob) { j.listedAttemptLost = true }), 1, 1, 2, 1},
 		{"every job ran again and one job's attempt was lost", rerunAllJobs("success").but("build", func(j *rerunJob) { j.noteLost = true }), 2, 0, 2, 1},
 		{"every job ran again and the failed one's run was lost", rerunAllJobs("failure").but("test", func(j *rerunJob) { j.noteLost, j.runLost = true, true }), 1, 1, 2, 1},
 		{"every job ran again and no webhook of a job arrived", rerunAllJobs("failure").jobsLost(), 1, 1, 2, 1},
@@ -323,6 +323,19 @@ func TestARerunSettlesWithTheJobsItKept(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestARerunIsHeldWhenAListedKeptJobNamesNoAttempt(t *testing.T) {
+	t.Parallel()
+	rerun := rerunFailedJobs("failure").but("build", func(j *rerunJob) { j.listedAttemptLost = true })
+	eachVerification(t, func(t *testing.T, h *harness, settlements *nats.Subscription) {
+		h.rerunListed(rerun)
+		h.rerunDelivered(rerun)
+		h.wantRerunHeld(settlements, rerunSettlesIn)
+		if listed := h.github.countPath(rerunJobsPath); listed != 1 {
+			t.Fatalf("GitHub was asked for the run's jobs %d times, want 1", listed)
+		}
+	})
 }
 
 func TestARerunSettlesWhereWebhooksOfItsWorkflowRunWereLost(t *testing.T) {
