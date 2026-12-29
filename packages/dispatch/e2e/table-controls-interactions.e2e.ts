@@ -1391,6 +1391,46 @@ test("a panel with no room under its trigger opens over it, and one with room on
   await expect.poll(place(filter, filterPanel)).toBe("over its trigger, cut, in the window");
 });
 
+// SLOW(>=2s): twenty issues seeded, and a panel opened in a window too low for one of its rows.
+// If this test fails because it is brittle, delete it.
+test("a panel with room for no row on either side of its trigger opens with its first control whole, as the page scrolls to give it that, at 390 @firefox @webkit", async ({
+  page,
+}) => {
+  await page.setViewportSize({ height: 664, width: 390 });
+  await createProject({ key: "CORE", name: "Core" });
+  for (let row = 0; row < 20; row++) await createIssue({ project: "CORE", title: `Row ${row}` });
+  await page.goto("/projects/CORE/issues");
+  const main = page.getByTestId("main-content");
+  const trigger = control(controlRow(main), CONTROL.panelTrigger);
+  const at = await trigger.boundingBox();
+  if (at === null) throw new Error("the trigger is not on screen");
+  await page.evaluate((by) => window.scrollBy(0, by), Math.floor(at.y - 40));
+  const height = Math.ceil(at.height + 80);
+  await resizeTo(page, { height, width: 390 });
+  await trigger.evaluate((node: HTMLElement) => node.focus({ preventScroll: true }));
+  const before = await trigger.boundingBox();
+  if (before === null) throw new Error("the trigger is not on screen");
+  const rooms = [before.y, height - before.y - before.height].map(Math.round);
+  expect(Math.max(...rooms), "UNKNOWN: a side of the trigger has room for a row").toBeLessThan(48);
+  await page.keyboard.press("Enter");
+  const panel = page.getByRole("dialog", { name: /^Filter$/ });
+  await expect(panel).toBeVisible();
+  await expect
+    .poll(async () => {
+      const [box, first, button] = await Promise.all([
+        panel.boundingBox(),
+        panel.getByRole("button").first().boundingBox(),
+        trigger.boundingBox(),
+      ]);
+      if (box === null || first === null || button === null) return "not drawn";
+      const whole = first.y >= box.y && first.y + first.height <= box.y + box.height + 1;
+      const inWindow = box.y >= 7 && box.y + box.height <= height - 7;
+      const clear = box.y >= button.y + button.height || box.y + box.height <= button.y;
+      return `${whole ? "whole" : "cut"}, ${inWindow ? "in" : "past"} the window, ${clear ? "beside" : "over"} its trigger`;
+    })
+    .toBe("whole, in the window, beside its trigger");
+});
+
 // SLOW(>=2s): twenty issues seeded, and a panel opened, scrolled past its trigger and closed.
 test("a panel stays in the window with the focus when the page scrolls its trigger out of it, and closes when its trigger is hidden, at 390 @firefox @webkit", async ({
   page,
