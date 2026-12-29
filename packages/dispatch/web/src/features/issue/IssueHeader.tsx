@@ -12,7 +12,7 @@ import {
   removedEvenIfGone,
 } from "../../api/client";
 import { mergeIssue } from "../../api/issue-cache";
-import { readFailed } from "../../api/page-error";
+import { readFailed, usePageRead } from "../../api/page-error";
 import { issueQuery, userStateQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import { readWithinBound } from "../../api/read-bound";
@@ -37,6 +37,7 @@ import { StatusSelectPill } from "../../components/list/status";
 import { type ListMarks, MultiSelect } from "../../components/MultiSelect";
 import { PinButton } from "../../components/PinButton";
 import { QueryError } from "../../components/QueryError";
+import { SectionError } from "../../components/SectionError";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import {
@@ -144,6 +145,7 @@ export function IssueHeader({
     queryKey: ["subscribers", issue.key],
     queryFn: () => api.getIssueSubscribers(issue.key),
   });
+  const subscribersRead = usePageRead(["subscribers", issue.key], subscribers);
   const subscriberList = readFailed(subscribers) ? [] : (subscribers.data ?? []);
   const subscribersCounted = !readFailed(subscribers) && subscribers.data !== undefined;
   const unsubscribe = useKeyedWrite({
@@ -777,11 +779,10 @@ export function IssueHeader({
         </span>
       ) : null}
       {readFailed(subscribers) ? (
-        <QueryError
+        <SectionError
           error={subscribers.error}
           message="Subscribed agents unavailable — Envoy listener unreachable."
-          onRetry={() => subscribers.refetch()}
-          reads={[subscribers]}
+          reads={[subscribersRead]}
         />
       ) : null}
       {updateState.isError ? (

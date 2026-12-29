@@ -60,7 +60,7 @@ test("PinnedTab renders pinned event bodies as Markdown", async () => {
       <PinnedTab
         conversations={[]}
         events={[messageEvent]}
-        failure={undefined}
+        reads={[]}
         onUnpin={() => {}}
         onUnpinConversation={() => {}}
         pinnedIds={["1"]}
@@ -117,7 +117,7 @@ test("a pinned lifecycle event remains removable", async () => {
       <PinnedTab
         conversations={[]}
         events={[lifecycleEvent]}
-        failure={undefined}
+        reads={[]}
         onUnpin={(eventId) => removed.push(eventId)}
         onUnpinConversation={() => {}}
         pinnedIds={["2"]}
@@ -146,7 +146,7 @@ test("Unpin hands the focus on at its press", async () => {
         <PinnedTab
           conversations={[]}
           events={pinned ? [messageEvent] : []}
-          failure={undefined}
+          reads={[]}
           onUnpin={() => setPinned(false)}
           onUnpinConversation={() => {}}
           pinnedIds={pinned ? ["1"] : []}
@@ -204,7 +204,7 @@ test("a pinned card's agent byline links to its live conversation", () => {
             },
           ]}
           events={[{ ...messageEvent, actor: agent }]}
-          failure={undefined}
+          reads={[]}
           onUnpin={() => {}}
           onUnpinConversation={() => {}}
           pinnedIds={["ask:ask-1", "1"]}
@@ -248,7 +248,7 @@ test("a pinned conversation whose post was deleted says so in place of its body"
             },
           ]}
           events={[]}
-          failure={undefined}
+          reads={[]}
           onUnpin={() => {}}
           onUnpinConversation={() => {}}
           pinnedIds={["comment:comment-1"]}
@@ -296,7 +296,7 @@ test("a pinned message event its author edited marks its byline edited, and one 
         <PinnedTab
           conversations={[]}
           events={[messageEvent, edited]}
-          failure={undefined}
+          reads={[]}
           onUnpin={() => {}}
           onUnpinConversation={() => {}}
           pinnedIds={["1", "2"]}
@@ -355,7 +355,7 @@ test("a pinned message event of a post edited and then deleted reads as deleted,
         <PinnedTab
           conversations={[]}
           events={[editedThenDeleted, standing]}
-          failure={undefined}
+          reads={[]}
           onUnpin={() => {}}
           onUnpinConversation={() => {}}
           pinnedIds={["1"]}
@@ -445,7 +445,7 @@ function openPinnedTab(pins: readonly string[], events: readonly DispatchEvent[]
       <PinnedTab
         conversations={items.pinnedConversations}
         events={items.pinned}
-        failure={undefined}
+        reads={[]}
         onUnpin={() => {}}
         onUnpinConversation={() => {}}
         pinnedIds={items.pinnedIds}

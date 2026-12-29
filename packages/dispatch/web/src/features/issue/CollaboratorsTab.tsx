@@ -96,7 +96,7 @@ export function CollaboratorsTab({ issueKey }: { issueKey: string }): ReactNode 
   const query = useQuery(collaboratorsQuery);
   const read = usePageRead(collaboratorsQuery.queryKey, query);
   if (readFailed(query)) {
-    return <SectionError message="Couldn't load who worked this issue." read={read} />;
+    return <SectionError message="Couldn't load who worked this issue." reads={[read]} />;
   }
   if (query.data === undefined) {
     return <p className={textMutedOnCanvas}>Loading collaborators…</p>;

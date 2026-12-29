@@ -3,9 +3,9 @@ import { onlineManager } from "@tanstack/react-query";
 import { act, cleanup, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
-
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { expectKept, noAnswer } from "../../__tests__/kept-page";
+import { savePriority } from "../../__tests__/save-priority";
 import { answerIssueComments } from "../../__tests__/send-answers";
 import { ApiError } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
@@ -410,6 +410,34 @@ test("Reply keeps the focus, and the replies, when the read after it gets no ans
     expectKept("the replies", box, "Reply");
   } finally {
     act(cleanup);
+    stopFixup();
+  }
+});
+
+test("replies that Dispatch refuses after a save hand the focus of a control among them to their retry", async () => {
+  const ask = answeredAsk();
+  const stopFixup = emulateChromiumFocusFixup();
+  let read = (): Promise<AskRead> => Promise.resolve(thread(ask));
+  const { queryClient, view } = renderCard(
+    <AskCard
+      ask={ask}
+      getAskThread={() => read()}
+      initialThread={thread(ask)}
+      thread="collapsed"
+    />,
+    new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } })
+  );
+  try {
+    const write = await view.findByRole("button", { name: "Write a reply" });
+    act(() => write.focus());
+    await savePriority(queryClient);
+    read = () => Promise.reject(new ApiError(403, { error: "Not yours" }));
+    await act(() => queryClient.refetchQueries({ queryKey: ["ask-thread", ask.id] }));
+    const retry = await view.findByRole("button", { name: "Replies unavailable — retry" });
+    await waitFor(() => expect(retry).toHaveFocus());
+  } finally {
+    act(cleanup);
+    queryClient.clear();
     stopFixup();
   }
 });

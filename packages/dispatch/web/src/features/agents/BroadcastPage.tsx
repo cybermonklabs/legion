@@ -2,6 +2,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { Link, useParams } from "react-router-dom";
 import { api } from "../../api/client";
+import { usePageRead } from "../../api/page-error";
 import { broadcastQuery } from "../../api/queries";
 import { useReadBound } from "../../api/read-bound";
 import type {
@@ -17,6 +18,7 @@ import { heldPress } from "../../components/held-press";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { Timestamp } from "../../components/list/age";
 import { LabelPill } from "../../components/Pill";
+import { SectionError } from "../../components/SectionError";
 import { useHoldUntilDrawn } from "../../components/useHoldUntilDrawn";
 import { useNavigationState } from "../../lib/page-address";
 import { textMutedOnCanvas } from "../../theme/classes";
@@ -191,14 +193,15 @@ export function BroadcastPage(): ReactNode {
   const excluded = exclusionsFromState(useNavigationState());
   const { agents, current } = useAgentRows();
   const broadcast = useQuery(broadcastQuery(id));
+  const read = usePageRead(broadcastQuery(id).queryKey, broadcast);
 
   if (broadcast.isPending) return <LoadingSkeleton label="Loading broadcast" />;
   if (broadcast.isError) {
     return (
-      <p className={dangerText}>
-        Could not load this broadcast:{" "}
-        {broadcast.error instanceof Error ? broadcast.error.message : "network error"}
-      </p>
+      <SectionError
+        message={`Could not load this broadcast: ${broadcast.error instanceof Error ? broadcast.error.message : "network error"}`}
+        reads={[read]}
+      />
     );
   }
 

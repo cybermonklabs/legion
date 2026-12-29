@@ -16,6 +16,7 @@ import {
   reloadWith,
   signedInClient,
 } from "../../__tests__/reloaded-write";
+import { savePriority } from "../../__tests__/save-priority";
 import { answerArtifactReviews } from "../../__tests__/send-answers";
 import { specFormRefusal, specFormRefusalBody } from "../../__tests__/spec-form-fixture";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
@@ -2818,3 +2819,36 @@ test.each(
     }
   }
 );
+
+test("the Reviews dialog hands the focus of a link in it to its error's Retry when Dispatch refuses the reviews after a save", async () => {
+  const user = userEvent.setup();
+  const reviews = spyOn(api, "listArtifactReviews").mockResolvedValue([
+    { ...approvedReview, reason: "See [the example](https://example.com/a)." },
+  ]);
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  const stopFixup = emulateChromiumFocusFixup();
+  const doc = artifact({ latest_version: 3, state: "changes_requested", version: 3 });
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <ApprovalChip artifact={doc} read={["artifact", doc.id]} variant="header" />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    await user.click(screen.getByRole("button", { name: /^Changes requested/ }));
+    const dialog = await screen.findByRole("dialog", { name: "Reviews" });
+    const link = await within(dialog).findByRole("link", { name: "the example" });
+    act(() => link.focus());
+    await savePriority(client);
+    reviews.mockRejectedValue(refusal());
+    await act(() => client.invalidateQueries({ queryKey: ["artifact-reviews"] }));
+    const retry = await within(dialog).findByRole("button", { name: "Retry" });
+    await waitFor(() => expect(retry).toHaveFocus());
+  } finally {
+    view.unmount();
+    client.clear();
+    stopFixup();
+    reviews.mockRestore();
+  }
+});

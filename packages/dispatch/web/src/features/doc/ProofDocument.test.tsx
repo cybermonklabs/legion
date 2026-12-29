@@ -3,7 +3,6 @@ import { type EditorView, type ProseMirrorNode, Schema, Y } from "@legion/proof-
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
-
 import { type FakeDocumentRuntime, fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { settle } from "../../__tests__/fake-clock";
 import { noAnswer } from "../../__tests__/kept-page";
@@ -15,6 +14,7 @@ import {
   documentSurfaceHandlers,
   renderProofDocument,
 } from "../../__tests__/proof-document";
+import { savePriority } from "../../__tests__/save-priority";
 import { installResizeObserver } from "../../__tests__/scroll-box";
 import { ApiError, api } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
@@ -27,6 +27,7 @@ import type {
   Version,
 } from "../../api/types";
 import { heldSends } from "../conversation/held-sends";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { marginComposeSendKey } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { appKeymap } from "../shell/keymap";
@@ -901,6 +902,28 @@ test("ProofDocument links to the current version when a historic version is unav
   } finally {
     view.unmount();
     getArtifactVersion.mockRestore();
+  }
+});
+
+test("an older version that Dispatch refuses after a save hands the focus of a control in it to View current version", async () => {
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  const getArtifactVersion = spyOn(api, "getArtifactVersion").mockRejectedValue(noAnswer());
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  const { view } = renderProofDocument({ queryClient, version: 9 });
+  try {
+    const retry = await within(view.container).findByRole("button", { name: "Retry" });
+    act(() => retry.focus());
+    await savePriority(queryClient);
+    getArtifactVersion.mockRejectedValue(new ApiError(404, { error: "version not found" }));
+    await act(() => queryClient.refetchQueries({ type: "active" }));
+    const current = await within(view.container).findByRole("link", {
+      name: "View current version",
+    });
+    await waitFor(() => expect(current).toHaveFocus());
+  } finally {
+    view.unmount();
+    getArtifactVersion.mockRestore();
+    stopFocusFixup();
   }
 });
 

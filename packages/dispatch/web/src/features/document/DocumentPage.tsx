@@ -8,6 +8,7 @@ import { readWithinBound } from "../../api/read-bound";
 import type { Artifact } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
 import { RefreshFailed } from "../../components/RefreshFailed";
+import { SectionError } from "../../components/SectionError";
 import { ArtifactDocument } from "../artifacts/ArtifactDocument";
 import { ArtifactBlobView, ArtifactHeader } from "../artifacts/ArtifactHeader";
 import { ArtifactNotFound, ArtifactQueryStates } from "../artifacts/ArtifactQueryStates";
@@ -32,6 +33,7 @@ function DocumentSubscribers({ artifact }: { readonly artifact: Artifact }): Rea
     queryKey: ["subscribers", artifact.id],
     queryFn: () => api.getArtifactSubscribers(artifact.id),
   });
+  const subscribersRead = usePageRead(["subscribers", artifact.id], subscribers);
   const agentText = useCachedAgentText();
   const unsubscribe = useKeyedWrite({
     label: ({ name, sessionId }: { artifactId: string; name: string; sessionId: string }) =>
@@ -58,11 +60,10 @@ function DocumentSubscribers({ artifact }: { readonly artifact: Artifact }): Rea
         unsubscribing={unsubscribe.isPending ? unsubscribe.variables?.sessionId : undefined}
       />
       {readFailed(subscribers) ? (
-        <QueryError
+        <SectionError
           error={subscribers.error}
           message="Subscribed agents unavailable — Envoy listener unreachable."
-          onRetry={() => subscribers.refetch()}
-          reads={[subscribers]}
+          reads={[subscribersRead]}
         />
       ) : null}
       {unsubscribe.isError ? (

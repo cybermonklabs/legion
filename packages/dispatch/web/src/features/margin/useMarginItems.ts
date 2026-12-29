@@ -737,10 +737,12 @@ export function useMarginItems(
 
   return {
     actionFailure,
-    answeredAsksFailure: answeredAsks.error,
+    answeredAsksReads: answeredAsks.reads,
     answeredAsksPending:
       answeredAsks.pending ||
-      (answeredAsks.error !== undefined && answeredAsks.error.fetchStatus !== "idle"),
+      answeredAsks.reads.some(
+        ({ error, fetchStatus }) => error !== undefined && fetchStatus !== "idle"
+      ),
     commentsFailure: commentsRead.error === undefined ? undefined : commentsRead,
     commentsPending: readsComments && comments.isPending,
     commentRecords: commentRows ?? [],
@@ -760,13 +762,13 @@ export function useMarginItems(
     pendingActionIds,
     pinned: pinnedIds.length === 0 || pinnedEventsRead.replaced ? [] : (pinned.data ?? []),
     pinnedConversations: pinnedCards,
-    pinnedFailure: [
+    pinnedReads: [
       pinnedEventsRead,
       pinnedMessagesRead,
-      ...(pins("ask") ? [answeredAsks.error] : []),
-      ...(pins("comment") && commentsRead.kind === "refused" ? [commentsRead] : []),
       ...pinnedCommentReads,
-    ].find((read) => read?.replaced === true),
+      ...(pins("ask") ? answeredAsks.reads : []),
+      ...(pins("comment") && commentsRead.kind !== "failed" ? [commentsRead] : []),
+    ],
     pinnedIds,
     resolvedThreads,
     isClosed: owner?.kind === "document" ? false : undefined,

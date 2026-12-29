@@ -1,22 +1,30 @@
 import type { ReactNode } from "react";
 
-import type { PageRead } from "../api/page-error";
+import type { PageRead, ReadState } from "../api/page-error";
 import { useErrorControl } from "./PageError";
 import { QueryError } from "./QueryError";
 
+const failed = ({ error }: ReadState) => error !== undefined;
+
 export function SectionError({
+  error,
   message,
-  read,
+  reads,
 }: {
+  readonly error?: unknown;
   readonly message: string;
-  readonly read: PageRead;
+  readonly reads: readonly PageRead[];
 }): ReactNode {
-  const control = useErrorControl([read], ({ error }) => error !== undefined);
+  const control = useErrorControl(reads, failed);
+  const again = reads.filter(failed);
   return (
     <QueryError
+      error={error}
       message={message}
-      onRetry={() => void read.refetch()}
-      reads={[read]}
+      onRetry={() => {
+        for (const read of again) void read.refetch();
+      }}
+      reads={again}
       retryRef={control}
     />
   );

@@ -251,7 +251,7 @@ export function useMarginSheet(
   );
   const {
     actionFailure,
-    answeredAsksFailure,
+    answeredAsksReads,
     answeredAsksPending,
     commentsFailure,
     decisionsFailure,
@@ -266,7 +266,7 @@ export function useMarginSheet(
     openAskCount,
     pinned,
     pinnedConversations,
-    pinnedFailure,
+    pinnedReads,
     pinnedIds,
     resolvedThreads,
     retryItem,
@@ -687,7 +687,7 @@ export function useMarginSheet(
     composer: shownComposer,
     items: {
       actionFailure,
-      answeredAsksFailure,
+      answeredAsksReads,
       answeredAsksPending,
       arriving,
       commentsFailure,
@@ -707,7 +707,7 @@ export function useMarginSheet(
       pendingActionIds,
       pinned,
       pinnedConversations,
-      pinnedFailure,
+      pinnedReads,
       pinnedIds,
       resolvedThreads,
       foldedAskCount,

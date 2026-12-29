@@ -476,6 +476,21 @@ async function unsubscribing(unsubscribe: (subscribers: Subscriber[]) => Promise
   };
 }
 
+test("an unsubscribe whose list Dispatch refuses after it hands the focus to that error's Retry", async () => {
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  const page = await unsubscribing(async () => undefined);
+  try {
+    page.getSubscribers.mockRejectedValue(new ApiError(403, { error: "not yours" }));
+    act(() => page.confirm.focus());
+    await page.user.keyboard("{Enter}");
+    await screen.findByText("Subscribed agents unavailable — Envoy listener unreachable.");
+    await waitFor(() => expect(screen.getByRole("button", { name: "Retry" })).toHaveFocus());
+  } finally {
+    page.restore();
+    stopFocusFixup();
+  }
+});
+
 test("an unsubscribe the reader stopped says Retry sends it again, not that it failed", async () => {
   const page = await unsubscribing(() =>
     Promise.reject(new NetworkError("/api/v1/artifacts/artifact-1", new TypeError("Failed")))

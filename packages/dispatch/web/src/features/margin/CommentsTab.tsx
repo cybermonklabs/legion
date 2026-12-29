@@ -41,7 +41,7 @@ export interface MarginComposer {
 
 interface CommentsTabProps {
   actionFailure: CommentActionFailure | undefined;
-  answeredAsksFailure: PageRead | undefined;
+  answeredAsksReads: readonly PageRead[];
   answeredAsksPending: boolean;
   arriving: boolean;
   artifactSlug: string;
@@ -224,7 +224,7 @@ export const MarginAskCard = memo(function MarginAskCard({
 
 export function CommentsTab({
   actionFailure,
-  answeredAsksFailure,
+  answeredAsksReads,
   answeredAsksPending,
   arriving,
   artifactSlug,
@@ -298,11 +298,14 @@ export function CommentsTab({
         className="space-y-3"
       >
         {askRows}
-        {answeredAsksFailure === undefined ? null : (
-          <SectionError message="Could not load this document's asks." read={answeredAsksFailure} />
-        )}
+        {answeredAsksReads.some(({ error }) => error !== undefined) ? (
+          <SectionError message="Could not load this document's asks." reads={answeredAsksReads} />
+        ) : null}
         {commentsFailure !== undefined ? (
-          <SectionError message="Could not load this document's comments." read={commentsFailure} />
+          <SectionError
+            message="Could not load this document's comments."
+            reads={[commentsFailure]}
+          />
         ) : (
           <>
             <ThreadList
@@ -336,7 +339,7 @@ export function CommentsTab({
             {decisionsFailure !== undefined ? (
               <SectionError
                 message="Could not load this issue's decisions."
-                read={decisionsFailure}
+                reads={[decisionsFailure]}
               />
             ) : owner.kind === "issue" ? (
               <DecisionList

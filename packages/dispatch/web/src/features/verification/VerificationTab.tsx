@@ -440,7 +440,7 @@ function Checks({
   if (readFailed(results)) {
     return (
       <div data-testid="verification-error">
-        <SectionError message="Could not load the checks." read={read} />
+        <SectionError message="Could not load the checks." reads={[read]} />
       </div>
     );
   }

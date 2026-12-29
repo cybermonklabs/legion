@@ -142,7 +142,7 @@ export function DeliverySettingsForm(): ReactNode {
   if (readFailed(settings)) {
     return (
       <div className="mt-6">
-        <SectionError message={DELIVERY_SETTINGS_NOT_LOADED} read={read} />
+        <SectionError message={DELIVERY_SETTINGS_NOT_LOADED} reads={[read]} />
       </div>
     );
   }

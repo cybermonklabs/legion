@@ -2,6 +2,7 @@ import { hashKey } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useId, useRef, useState } from "react";
 import { usePageRead } from "../../api/page-error";
 import { askThreadQuery } from "../../api/queries";
+import { useErrorControl } from "../../components/PageError";
 import { RefreshFailed } from "../../components/RefreshFailed";
 import { useReadButton } from "../../components/read-button";
 
@@ -64,9 +65,20 @@ export function AskThreadDisclosure({
   });
   const unsentReply = useUnsentReply(ask);
   const read = usePageRead(askThreadQuery(ask.id).queryKey, thread);
+  const control = useErrorControl([read]);
   const again = useReadButton({
     reads: [read],
-    ref: retry,
+    ref: useCallback(
+      (button: HTMLElement | null) => {
+        retry.current = button as HTMLButtonElement | null;
+        const left = control(button);
+        return () => {
+          retry.current = null;
+          if (typeof left === "function") left();
+        };
+      },
+      [control]
+    ),
     start: () => void thread.refetch(),
     words: { busy: "Replies unavailable — retrying…", idle: "Replies unavailable — retry" },
   });

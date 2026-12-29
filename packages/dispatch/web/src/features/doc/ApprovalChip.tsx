@@ -9,7 +9,7 @@ import {
   isCapExceeded,
   isSpecFormRefusal,
 } from "../../api/client";
-import { useReadState } from "../../api/page-error";
+import { usePageRead, useReadState } from "../../api/page-error";
 import { readWithinBound } from "../../api/read-bound";
 import type { Artifact, ArtifactApproval } from "../../api/types";
 import { pressOfWrite, useFocusLossOwner, type WritePress } from "../../components/focus-place";
@@ -18,6 +18,7 @@ import { Timestamp } from "../../components/list/age";
 import { approvalPillClassName } from "../../components/Pill";
 import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
+import { SectionError } from "../../components/SectionError";
 import { usePageWords, useTooltips } from "../../components/tooltips";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
@@ -167,6 +168,7 @@ function ReviewsDialog({
     queryFn: () => api.listArtifactReviews(artifactId),
     queryKey: ["artifact-reviews", artifactId],
   });
+  const read = usePageRead(["artifact-reviews", artifactId], reviews);
 
   return (
     <>
@@ -202,9 +204,7 @@ function ReviewsDialog({
               Loading reviews…
             </p>
           ) : reviews.isError ? (
-            <p className={`text-sm ${page === null ? dangerText : ON_PAGE.failure}`}>
-              Could not load reviews.
-            </p>
+            <SectionError message="Could not load reviews." reads={[read]} />
           ) : reviews.data.length === 0 ? (
             <p className={`text-sm ${page === null ? textMutedOnSurface : ON_PAGE.pending}`}>
               No reviews yet.

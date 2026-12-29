@@ -363,7 +363,7 @@ function Tasks({
   } else if (artifact !== undefined && blocksFailed) {
     cards = (
       <div data-testid="plan-error">
-        <SectionError message="Could not load the plan's tasks." read={blocksRead} />
+        <SectionError message="Could not load the plan's tasks." reads={[blocksRead]} />
       </div>
     );
   } else if (artifact !== undefined && tasks.length === 0) {

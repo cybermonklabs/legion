@@ -6,6 +6,7 @@ import {
   causedByReader,
   focusableIn,
   focusLost,
+  focusNoScroll,
   landFirstInSight,
   pressMadeIn,
   pressOfWrite,
@@ -30,11 +31,9 @@ export function handOffPlace(form: HTMLElement): HTMLElement | null {
   return place?.matches(`${ROW_SELECTOR}, ${PANE_SCROLLER_SELECTOR}`) === true ? place : null;
 }
 
-function landIn(places: readonly (Element | null | undefined)[]): boolean {
-  const controls = places.flatMap((place) =>
-    place?.isConnected === true ? focusableIn(place).filter((control) => !takesText(control)) : []
-  );
-  return landFirstInSight(controls) !== null;
+function controlsIn(place: Element | null | undefined): HTMLElement[] {
+  if (place?.isConnected !== true) return [];
+  return focusableIn(place).filter((control) => !takesText(control));
 }
 
 function landWithQuestion(form: HTMLElement, lost: HTMLElement, main: HTMLElement, shown: string) {
@@ -47,7 +46,9 @@ function landWithQuestion(form: HTMLElement, lost: HTMLElement, main: HTMLElemen
     const acted = acts.signal.aborted;
     acts.abort();
     if (acted || document.activeElement !== main) return;
-    if (!landIn([card()]) && !landIn(beside)) toNearest();
+    const own = controlsIn(card());
+    if (landFirstInSight(own) !== null || own.some(focusNoScroll)) return;
+    if (landFirstInSight(beside.flatMap(controlsIn)) === null) toNearest();
   };
   queueMicrotask(() => {
     if (card() === null) {

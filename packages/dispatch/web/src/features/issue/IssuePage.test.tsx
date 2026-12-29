@@ -33,6 +33,7 @@ import { answerRequests } from "../../__tests__/network";
 import { createQueryClient } from "../../__tests__/proof-document";
 import { statesOf } from "../../__tests__/registry-states";
 import { coverageRow, drawRequirement } from "../../__tests__/requirement-blocks";
+import { savePriority } from "../../__tests__/save-priority";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
 import { AGENT_LIST_REFILLING, AnswerNotKeptError, ApiError, api } from "../../api/client";
@@ -1262,6 +1263,34 @@ test("IssuePage unsubscribes an agent after confirming the dialog", async () => 
   } finally {
     view.unmount();
     restore();
+  }
+});
+
+test("an unsubscribe on the old issue page whose list Dispatch refuses after it hands the focus to that error's Retry", async () => {
+  const user = userEvent.setup();
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  const restore = stubIssuePage(issue, [], [subscriber("0123456789abcdef", "Planner (live)")]);
+  api.unsubscribeIssueSession = async () => {
+    api.getIssueSubscribers = () => Promise.reject(new ApiError(403, { error: "not yours" }));
+  };
+  const view = renderIssuePage();
+  try {
+    const subscribed = await openSubscribedAgents(1);
+    const opener = within(subscribed).getByRole("button", { name: "Unsubscribe" });
+    act(() => opener.focus());
+    await user.keyboard("{Enter}");
+    const dialog = await screen.findByRole("dialog", { name: "Unsubscribe" });
+    act(() => within(dialog).getByRole("button", { name: "Confirm" }).focus());
+    await user.keyboard("{Enter}");
+    const words = "Subscribed agents unavailable — Envoy listener unreachable.";
+    const alert = (await screen.findByText(words)).closest<HTMLElement>('[role="alert"]');
+    if (alert === null) throw new Error("the refused list stands in no alert");
+    const retry = within(alert).getByRole("button", { name: "Retry" });
+    await waitFor(() => expect(retry).toHaveFocus());
+  } finally {
+    view.unmount();
+    restore();
+    stopFocusFixup();
   }
 });
 
@@ -3079,6 +3108,33 @@ test("a document that its issue does not list goes when Dispatch refuses the rea
     page.end();
   }
 });
+
+test.each([
+  ["View artifacts, once the list of deleted documents answers", "link", "View artifacts"],
+  ["Retry, once Dispatch refuses the list of deleted documents", "button", "Retry"],
+] as const)(
+  "a document that is gone after a save hands the focus of a control in it to %s",
+  async (_what, role, name) => {
+    const page = openDesignDocument();
+    const list = Promise.withResolvers<Artifact[]>();
+    const listArtifacts = spyOn(api, "listArtifacts").mockImplementation(() => list.promise);
+    try {
+      page.draw();
+      const version = await screen.findByRole("button", { name: pickNamed("Version") });
+      act(() => version.focus());
+      await savePriority(page.queryClient);
+      await page.readAgain(new ApiError(404, { error: "no such artifact" }));
+      expect(version).not.toBeInTheDocument();
+      if (role === "link") await act(async () => list.resolve([]));
+      else await act(async () => list.reject(refusal()));
+      const control = await screen.findByRole(role, { name });
+      await waitFor(() => expect(control).toHaveFocus());
+    } finally {
+      page.end();
+      listArtifacts.mockRestore();
+    }
+  }
+);
 
 test("a deleted document keeps its own page through a later read with no answer", async () => {
   const page = openDesignDocument();

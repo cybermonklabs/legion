@@ -72,7 +72,7 @@ export interface MarginSheetModel {
   composer: MarginComposer | undefined;
   items: {
     actionFailure: CommentActionFailure | undefined;
-    answeredAsksFailure: PageRead | undefined;
+    answeredAsksReads: readonly PageRead[];
     answeredAsksPending: boolean;
     arriving: boolean;
     commentsFailure: PageRead | undefined;
@@ -92,7 +92,7 @@ export interface MarginSheetModel {
     pendingActionIds: ReadonlySet<string>;
     pinned: DispatchEvent[];
     pinnedConversations: PinnedConversationCard[];
-    pinnedFailure: PageRead | undefined;
+    pinnedReads: readonly PageRead[];
     pinnedIds: string[];
     resolvedThreads: Thread[];
     foldedAskCount: number;
@@ -155,7 +155,7 @@ export function MarginSheet({
     composer,
     items: {
       actionFailure,
-      answeredAsksFailure,
+      answeredAsksReads,
       answeredAsksPending,
       arriving,
       commentsFailure,
@@ -173,7 +173,7 @@ export function MarginSheet({
       pendingActionIds,
       pinned,
       pinnedConversations,
-      pinnedFailure,
+      pinnedReads,
       pinnedIds,
       needsYou,
       onSelectCard,
@@ -411,7 +411,7 @@ export function MarginSheet({
                 <PinnedTab
                   conversations={pinnedConversations}
                   events={pinned}
-                  failure={pinnedFailure}
+                  reads={pinnedReads}
                   onUnpin={actions.onUnpin}
                   onUnpinConversation={actions.onUnpinConversation}
                   pinnedIds={pinnedIds}
@@ -474,7 +474,7 @@ export function MarginSheet({
           visibleArtifact !== undefined ? (
             <CommentsTab
               actionFailure={actionFailure}
-              answeredAsksFailure={answeredAsksFailure}
+              answeredAsksReads={answeredAsksReads}
               answeredAsksPending={answeredAsksPending}
               arriving={arriving}
               artifactSlug={visibleArtifact.slug}

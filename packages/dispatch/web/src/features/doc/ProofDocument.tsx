@@ -45,7 +45,7 @@ import type {
 } from "../../api/types";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
-import { PageError } from "../../components/PageError";
+import { PageError, useErrorControl } from "../../components/PageError";
 import { RefreshFailed } from "../../components/RefreshFailed";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useTooltips } from "../../components/tooltips";
@@ -489,6 +489,7 @@ export function ProofDocument({
     (block) => block.references.comments + block.references.asks > 0
   );
   const versionRead = useVersionText(artifact.id, version);
+  const currentVersion = useErrorControl([versionRead]);
   const asksQuery = useQuery(
     ownerAsksQueryOptions(artifact.id, owner.kind === "issue" ? owner.key : null, artifact.primary)
   );
@@ -1529,6 +1530,7 @@ export function ProofDocument({
             No version {version} of {artifact.name}.
           </p>
           <Link
+            ref={currentVersion}
             to={
               owner.kind === "document"
                 ? buildProjectPath({

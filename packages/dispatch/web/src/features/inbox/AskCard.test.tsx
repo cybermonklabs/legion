@@ -2044,30 +2044,39 @@ test("keyboard Send from a decision option outside Inbox hands focus back to its
   }
 });
 
-test("Ask back instead outside an Inbox, pressed by the reader, hands the focus to a button of the card once their question back lands", async () => {
-  const user = userEvent.setup();
-  const open = answeredAsk({ answer: null, options: [], state: "open" });
-  const sent: [string, CreateCommentInput][] = [];
-  recordReplies(sent);
-  const { view } = renderCard(
-    <main data-testid="main-content" tabIndex={-1}>
-      <AskCard ask={open} getAskThread={async () => thread(open)} initialThread={thread(open)} />
-    </main>
-  );
-  try {
-    await user.click(await view.findByLabelText("Your answer"));
-    await user.paste("How does this fit our release plan?");
-    await user.click(view.getByRole("button", { name: "Answer" }));
-    const instead = await view.findByRole("button", { name: "Ask back instead" });
-    expect(instead).toHaveFocus();
-    await user.keyboard("{Enter}");
-    await waitFor(() => expect(instead).not.toBeInTheDocument());
-    expect(sent).toHaveLength(1);
-    await waitFor(() => expect(view.getByRole("button", { name: "Answer" })).toHaveFocus());
-  } finally {
-    view.unmount();
+test.each([
+  ["", false],
+  [", also while the new message has pushed the card below the window", true],
+] as const)(
+  "Ask back instead outside an Inbox, pressed by the reader, hands the focus to a button of the card once their question back lands%s",
+  async (_where, below) => {
+    const user = userEvent.setup();
+    const open = answeredAsk({ answer: null, options: [], state: "open" });
+    const sent: [string, CreateCommentInput][] = [];
+    recordReplies(sent);
+    const box = spyOn(Element.prototype, "getBoundingClientRect");
+    const { view } = renderCard(
+      <main data-testid="main-content" tabIndex={-1}>
+        <AskCard ask={open} getAskThread={async () => thread(open)} initialThread={thread(open)} />
+      </main>
+    );
+    try {
+      await user.click(await view.findByLabelText("Your answer"));
+      await user.paste("How does this fit our release plan?");
+      await user.click(view.getByRole("button", { name: "Answer" }));
+      const instead = await view.findByRole("button", { name: "Ask back instead" });
+      expect(instead).toHaveFocus();
+      if (below) box.mockReturnValue(new DOMRect(0, window.innerHeight + 60, 90, 42));
+      await user.keyboard("{Enter}");
+      await waitFor(() => expect(instead).not.toBeInTheDocument());
+      expect(sent).toHaveLength(1);
+      await waitFor(() => expect(view.getByRole("button", { name: "Answer" })).toHaveFocus());
+    } finally {
+      box.mockRestore();
+      view.unmount();
+    }
   }
-});
+);
 
 test("b on Ask back instead keeps focus until the question lands, then hands it to the ancestor", async () => {
   const user = userEvent.setup();

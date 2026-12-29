@@ -22,6 +22,7 @@ import { noAnswer } from "../../__tests__/kept-page";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerRequests } from "../../__tests__/network";
 import { documentSurfaceHandlers } from "../../__tests__/proof-document";
+import { savePriority } from "../../__tests__/save-priority";
 import {
   answerArtifactComments,
   answerAskAnswers,
@@ -57,7 +58,6 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { COMPACT_VIEWPORT_QUERY } from "../shell/useDialog";
-import { plainWrite, writesOf } from "../writes/write-store";
 import { Margin } from "./Margin";
 import {
   type DocumentBridge,
@@ -4233,19 +4233,6 @@ test.each(["comments", "asks"] as const)(
   }
 );
 
-const savePriority = (client: QueryClient) =>
-  act(() =>
-    writesOf(client).run({
-      detail: null,
-      inline: true,
-      kind: plainWrite,
-      label: "Priority",
-      method: "PATCH",
-      presentation: "indicator",
-      write: async () => null,
-    })
-  );
-
 function retryBeside(message: string): HTMLElement {
   const alert = screen.getByText(message).closest<HTMLElement>('[role="alert"]');
   if (alert === null) throw new Error(`"${message}" stands in no alert`);
@@ -4357,6 +4344,123 @@ test.each(Object.keys(MARGIN_LISTS) as (keyof typeof MARGIN_LISTS)[])(
     }
   }
 );
+
+const ASK_READS = {
+  document: issueDocumentAsksQuery(issue.key, specArtifact.id).queryKey,
+  issue: issueAsksQuery(issue.key).queryKey,
+};
+
+type RefusedRead = readonly [of: keyof typeof ASK_READS, status: number];
+
+const ONE_AFTER_THE_OTHER: Record<string, readonly RefusedRead[]> = {
+  "the document's first": [
+    ["document", 404],
+    ["issue", 404],
+  ],
+  "the issue's first": [
+    ["issue", 404],
+    ["document", 404],
+  ],
+  "the document's with no answer first": [
+    ["document", 503],
+    ["issue", 404],
+    ["document", 404],
+  ],
+};
+
+async function openWithTwoAskReads(user: UserEvent, pinned: readonly string[]) {
+  const whole = openWholePage("the old issue page", {
+    address: buildIssuePath({ key: issue.key, kind: "spec" }),
+    asks: [anchoredAsk],
+  });
+  const dismissed = pinned.map((pin) => `pinned_items:${pin}`);
+  spyOn(api, "getMyState").mockResolvedValue({
+    [issue.key]: { dismissed, last_read_seq: 0, pinned: false, seq: 0 },
+  });
+  const events = spyOn(api, "getIssueEvents").mockResolvedValue([PINNED_EVENT]);
+  const answers: Record<keyof typeof ASK_READS, () => IssueAskRow[]> = {
+    document: () => [askRow(anchoredAsk)],
+    issue: () => [askRow(anchoredAsk)],
+  };
+  spyOn(api, "listIssueAsks").mockImplementation(async (_key, _state, document) =>
+    answers[document === undefined ? "issue" : "document"]()
+  );
+  const readAgain = async (queryKey: readonly unknown[]) => {
+    await act(() => whole.client.refetchQueries({ exact: true, queryKey }));
+    await afterFrameAndTasks();
+  };
+  await whole.syncDocuments();
+  await readAgain(["user-state"]);
+  if (pinned.length === 0) {
+    const card = await marginAskCard(anchoredAsk.id, "needs-you");
+    await user.click(await within(card).findByRole("radio", { name: /^Ship/ }));
+  } else {
+    await user.click(screen.getByRole("tab", { name: "Pinned" }));
+    const unpins = await screen.findAllByRole("button", { name: "Unpin" });
+    act(() => unpins[0]?.focus());
+  }
+  await afterFrameAndTasks();
+  await savePriority(whole.client);
+  return { answers, events, held: document.activeElement, readAgain, whole };
+}
+
+test.each(
+  Object.keys(ONE_AFTER_THE_OTHER).flatMap((order) => [
+    ["a question", order, "Could not load this document's asks.", []] as const,
+    [
+      "a pinned question",
+      order,
+      "Could not load the pinned items.",
+      [`ask:${anchoredAsk.id}`],
+    ] as const,
+  ])
+)(
+  "%s of the margin, whose two reads Dispatch refuses one after the other, %s, hands the focus to the error's Retry once its card goes",
+  async (_what, order, message, pinned) => {
+    const user = userEvent.setup();
+    const stopFocusFixup = emulateChromiumFocusFixup();
+    const { answers, held, readAgain, whole } = await openWithTwoAskReads(user, pinned);
+    try {
+      expect(held).not.toBe(document.body);
+      const steps = ONE_AFTER_THE_OTHER[order] ?? [];
+      for (const [at, [of, status]] of steps.entries()) {
+        expect(document.activeElement, `before step ${at}`).toBe(held);
+        answers[of] = () => {
+          throw new ApiError(status, { error: "not yours" });
+        };
+        await readAgain(ASK_READS[of]);
+      }
+      expect(held).not.toBeInTheDocument();
+      expect(focusAt(retryBeside(message), "Retry")).toBe("Retry");
+    } finally {
+      whole.restore();
+      stopFocusFixup();
+    }
+  }
+);
+
+test("a pinned question that another person takes away beside the error of the pinned events moves nobody", async () => {
+  const user = userEvent.setup();
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  const pinned = [`ask:${anchoredAsk.id}`, "event:7"];
+  const { answers, events, held, readAgain, whole } = await openWithTwoAskReads(user, pinned);
+  try {
+    events.mockRejectedValue(new ApiError(404, { error: "not yours" }));
+    await readAgain(["events", issue.key, "margin-pinned", ["7"]]);
+    retryBeside("Could not load the pinned items.");
+    expect(document.activeElement).toBe(held);
+
+    answers.document = () => [];
+    answers.issue = () => [];
+    await readAgain(ASK_READS.document);
+    await readAgain(ASK_READS.issue);
+    expect(held).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(document.body);
+  } finally {
+    whole.restore();
+    stopFocusFixup();
+  }
+});
 
 function PlacedDocument(): ReactNode {
   const { setMarkPlacements } = useMargin();

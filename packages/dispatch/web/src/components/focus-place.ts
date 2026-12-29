@@ -1005,6 +1005,7 @@ let savesOfPage = noSaves();
 let typedSinceSave = new WeakSet<Element>();
 let enteredSinceTyping = false;
 let readerActs = false;
+let readerActCount = 0;
 
 export function endSavesOfPage(): void {
   savesOfPage = noSaves();
@@ -1037,6 +1038,18 @@ export function useFocusOfReplaced(): RefObject<boolean> {
   const goes = useRef(false);
   goes.current = focusGoesWithPlace();
   return goes;
+}
+
+let owedFocus: { readonly acts: number; readonly from: FocusedControl } | null = null;
+
+export function oweFocusOfReplaced(goes: boolean): void {
+  if (goes && lastFocused !== null && focusLost()) {
+    owedFocus = { acts: readerActCount, from: lastFocused };
+  }
+}
+
+function focusOwed(): boolean {
+  return owedFocus?.from === lastFocused && owedFocus?.acts === readerActCount;
 }
 
 function pressedControl(target: Element): Element {
@@ -1449,8 +1462,9 @@ if (typeof window !== "undefined") {
   for (const act of ["keydown", "click", "focusout"]) {
     document.addEventListener(
       act,
-      () => {
+      ({ type }) => {
         readerActs = true;
+        if (type !== "focusout") readerActCount += 1;
         window.setTimeout(() => {
           readerActs = false;
         });
@@ -1863,7 +1877,7 @@ export function takeFocusOfReplaced(control: HTMLElement, goes: boolean): void {
     return;
   }
   const saves = savesOfPage;
-  if (!goes || !focusLost() || Date.now() > savesHoldUntil(saves)) return;
+  if (!(goes || focusOwed()) || !focusLost() || Date.now() > savesHoldUntil(saves)) return;
   if (landWhole(control)) noteFocusGiven(control, () => savesHoldUntil(saves));
 }
 

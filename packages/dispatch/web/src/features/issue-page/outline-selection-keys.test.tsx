@@ -262,7 +262,7 @@ function detailsModel(): MarginSheetModel {
     filter: { blockId: undefined, clear: () => {} },
     items: {
       actionFailure: undefined,
-      answeredAsksFailure: undefined,
+      answeredAsksReads: [],
       answeredAsksPending: false,
       arriving: false,
       commentsFailure: undefined,
@@ -283,7 +283,7 @@ function detailsModel(): MarginSheetModel {
       pendingActionIds: new Set<string>(),
       pinned: [],
       pinnedConversations: [],
-      pinnedFailure: undefined,
+      pinnedReads: [],
       pinnedIds: [],
       resolvedThreads: [],
       threads: [

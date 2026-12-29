@@ -156,15 +156,10 @@ export function useAnsweredAsks(
   return {
     all,
     asks,
-    error:
-      query.isError || scopedState.replaced
-        ? scopedState
-        : every.isError || everyState.replaced
-          ? everyState
-          : undefined,
     listed,
     listedAnswered,
     listedReadAt,
     pending: query.isPending,
+    reads: reachedEvery === undefined ? [scopedState] : [scopedState, everyState],
   };
 }

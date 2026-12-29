@@ -1,11 +1,5 @@
 import { describe, expect, jest, test } from "bun:test";
-import {
-  defaultScheduler,
-  notifyManager,
-  onlineManager,
-  QueryClientProvider,
-  useQuery,
-} from "@tanstack/react-query";
+import { notifyManager, onlineManager, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, render, screen } from "@testing-library/react";
 import { type ReactNode, useState } from "react";
 
@@ -238,7 +232,7 @@ async function focusOfRetry(
     onlineManager.setOnline(true);
     view.unmount();
     client.clear();
-    notifyManager.setScheduler(defaultScheduler);
+    notifyManager.setScheduler((tell) => tell());
     stop();
     realClock();
   }

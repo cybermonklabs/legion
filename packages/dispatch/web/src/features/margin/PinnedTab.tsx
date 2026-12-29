@@ -16,7 +16,7 @@ import type { PinnedConversationCard } from "./useMarginItems";
 interface PinnedTabProps {
   conversations: PinnedConversationCard[];
   events: DispatchEvent[];
-  failure: PageRead | undefined;
+  reads: readonly PageRead[];
   onUnpin(eventId: number): void;
   onUnpinConversation(id: string): void;
   pinnedIds: string[];
@@ -25,7 +25,7 @@ interface PinnedTabProps {
 export function PinnedTab({
   conversations,
   events,
-  failure,
+  reads,
   onUnpin,
   onUnpinConversation,
   pinnedIds,
@@ -82,8 +82,8 @@ export function PinnedTab({
           </div>
         </article>
       ))}
-      {failure !== undefined ? (
-        <SectionError message="Could not load the pinned items." read={failure} />
+      {reads.some(({ replaced }) => replaced) ? (
+        <SectionError message="Could not load the pinned items." reads={reads} />
       ) : pinnedIds.length === 0 && conversations.length === 0 ? (
         <p className={`text-sm ${textMutedOnSurface}`}>No pinned items.</p>
       ) : null}
