@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  When a person selects words and presses Define, the agent that wrote them can answer the question that
+  Dispatch sends it. Its plugin refused that message, so Define waited for an answer that never came.
+time: 2026-12-28T19:15:00Z
+custom:
+  Issue: INFRA-9373

@@ -1,0 +1,28 @@
+<!--
+  The backup job's login. It may back up the database events and the roles Legion's
+  migrations made, which a restore needs beside the tables, and write under the backups' prefix
+  alone. Its profile lets its queries sign with the server's own credential, which ClickHouse
+  refuses a query by default.
+-->
+<clickhouse>
+    <profiles>
+        <legion_backup>
+            <s3_allow_server_credentials_in_user_queries>1</s3_allow_server_credentials_in_user_queries>
+        </legion_backup>
+    </profiles>
+    <users>
+        <legion_backup>
+            <password_sha256_hex>ec313ba475a94c3afef9ae6a5bf4d342cbe888dd1f57c52b7ae712cd9ffa5553</password_sha256_hex>
+            <networks>
+                <ip>::/0</ip>
+            </networks>
+            <profile>legion_backup</profile>
+            <quota>default</quota>
+            <grants>
+                <query>GRANT BACKUP ON events.*</query>
+                <query>GRANT BACKUP ON system.roles</query>
+                <query>GRANT WRITE ON S3(&#39;https://storage\.googleapis\.com/example-backups/events/.*&#39;)</query>
+            </grants>
+        </legion_backup>
+    </users>
+</clickhouse>

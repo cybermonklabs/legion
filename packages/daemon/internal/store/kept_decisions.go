@@ -51,10 +51,10 @@ func holdKeptDecisions(ctx context.Context, tx pgx.Tx, token claim.Token, delive
 		string(token), delivery); err != nil {
 		return fmt.Errorf("move what the task of %s held to delivery %s: %w", token, delivery, err)
 	}
-	if _, err := tx.Exec(ctx, `update readmitted_approvals set held_by_delivery = $2
+	if _, err := tx.Exec(ctx, `update readmitted_approvals set held_by_claim = null, held_by_delivery = null
 		where held_by_claim = $1 and held_by_delivery is not null and held_by_delivery <> $2`,
 		string(token), delivery); err != nil {
-		return fmt.Errorf("move the approval the task of %s held to delivery %s: %w", token, delivery, err)
+		return fmt.Errorf("release the approval that the task before delivery %s held for %s: %w", delivery, token, err)
 	}
 	if _, err := tx.Exec(ctx, `update parked_decisions set claimed_by = null, held_by_claim = $1, held_by_delivery = $2
 		from jsonb_to_recordset(coalesce($3::jsonb -> 'decisions', '[]'::jsonb)) as named (ref text, at timestamptz),
@@ -67,8 +67,10 @@ func holdKeptDecisions(ctx context.Context, tx pgx.Tx, token claim.Token, delive
 		return fmt.Errorf("hold what the task queued on %s as delivery %s names: %w", token, delivery, err)
 	}
 	if _, err := tx.Exec(ctx, `update readmitted_approvals set claimed_by = null, held_by_claim = $1, held_by_delivery = $2
-		from claims holder, (select ($3::jsonb ->> 'approved')::int as approved, ($3::jsonb ->> 'latest')::int as latest) as named
+		from claims holder, (select coalesce(nullif($3::jsonb ->> 'step', ''), 'spec') as step, coalesce($3::jsonb ->> 'artifact', '') as artifact,
+			($3::jsonb ->> 'approved')::int as approved, ($3::jsonb ->> 'latest')::int as latest) as named
 		where holder.token = $1 and readmitted_approvals.issue = holder.tree
+		and readmitted_approvals.step = named.step and readmitted_approvals.artifact = named.artifact
 		and readmitted_approvals.approved_version = named.approved and readmitted_approvals.latest_version = named.latest
 		and (readmitted_approvals.held_by_claim = $1 or readmitted_approvals.claimed_by = any(holder.delivered_rows)
 			or (readmitted_approvals.claimed_by is null and readmitted_approvals.held_by_claim is null))`,

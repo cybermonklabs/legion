@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  The model judge's refusal that answers nothing now goes in the run's `request.judged` row as an
+  approval does (`applied` and `not_applied`). A refusal whose COMMIT applied and whose answer was
+  lost leaves its own row alone, where the run used to write a second row saying `not pending`, and
+  one whose COMMIT did not apply is written `applied=false` and goes to its person. The broker
+  stopping under the refusal is logged at INFO and a refusal's failed COMMIT at WARN, as an
+  approval's are, no longer as the ERROR `the judge's refusal was refused`.
+time: 2026-12-07T20:15:00Z
+custom:
+    Issue: INFRA-6454

@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Approve on an issue's page keeps the keyboard's place: the focus stays by the approved document
+  and no longer goes to "Issue actions". A list opened from a button that has left the window,
+  such as the version list while its document loads, opens inside the window.
+time: 2026-12-28T15:15:00Z
+custom:
+  Issue: INFRA-8090

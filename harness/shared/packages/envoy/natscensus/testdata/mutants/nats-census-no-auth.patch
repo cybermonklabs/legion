@@ -1,0 +1,14 @@
+# nats-census-no-auth: CONNZ is asked without auth, so the server reports neither the account nor the authorized user.
+# package: ./natscensus/
+# must fail: TestTheCensusReturnsTheAuthenticatedAccountAndSignedUser
+--- a/packages/envoy/natscensus/census.go
++++ b/packages/envoy/natscensus/census.go
+@@ -285,7 +285,7 @@
+ 	for page, offset := 0, 0; ; page++ {
+ 		r.o.seam.beforePage(server, page, previous)
+ 		a, err := r.one(ctx, server, natsgrant.HoldCensusConnz,
+-			connzRequest{Server: server, ExactMatch: true, Auth: true, Offset: offset, Limit: r.o.PageSize})
++			connzRequest{Server: server, ExactMatch: true, Offset: offset, Limit: r.o.PageSize})
+ 		if err != nil {
+ 			return nil, err
+ 		}

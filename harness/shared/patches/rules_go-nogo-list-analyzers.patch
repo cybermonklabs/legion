@@ -1,0 +1,15 @@
+--- a/go/tools/builders/nogo_main.go
++++ b/go/tools/builders/nogo_main.go
+@@ -57,6 +57,12 @@
+ func main() {
+ 	log.SetFlags(0) // no timestamp
+ 	log.SetPrefix("nogo: ")
++	if len(os.Args) == 2 && os.Args[1] == "-list_analyzers" {
++		for _, analyzer := range analyzers {
++			fmt.Println(analyzer.Name)
++		}
++		return
++	}
+ 	if err, exitCode := run(os.Args[1:]); err != nil {
+ 		log.Print(err)
+ 		os.Exit(exitCode)

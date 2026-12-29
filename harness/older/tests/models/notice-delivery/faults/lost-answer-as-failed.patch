@@ -1,0 +1,12 @@
+diff --git a/tests/models/notice-delivery/notice_delivery.qnt b/tests/models/notice-delivery/notice_delivery.qnt
+--- a/tests/models/notice-delivery/notice_delivery.qnt
++++ b/tests/models/notice-delivery/notice_delivery.qnt
+@@ -363,7 +363,7 @@
+         else if (live and not(forwardFails)) copies.union(Set({ lane: r.target, key: key, until: now + skew + window, short: window < KEEP, state: STORED, over: false }))
+         else if (not(live) and keep and not(standing)) copies.union(Set({ lane: r.target, key: key, until: now + skew + window, short: window < KEEP, state: KEPT, over: false }))
+         else copies,
+-      answers' = answers.union(Set({ attempt: r.attempt, target: r.target, outcome: if (lose) OK_HELD else outcome })),
++      answers' = answers.union(Set({ attempt: r.attempt, target: r.target, outcome: if (lose) FAILED else outcome })),
+       rows' = rows.exclude(Set(r)).union(Set({ ...r, carried: true })),
+     },
+     spent' = if (forwardFails or lose) { ...spent, losses: spent.losses + 1 } else spent,

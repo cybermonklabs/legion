@@ -1,0 +1,1 @@
+{"model":"claude-sonnet-5-5","max_tokens":8000,"stream":true,"thinking":{"type":"adaptive","display":"summarized"},"output_config":{"effort":"max"},"messages":[{"role":"user","content":"Think step by step before answering: how many positive integers below 10000 are divisible by 7 or 11 but not by 13? Reply with the number alone."}]}

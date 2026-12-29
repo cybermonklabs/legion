@@ -56,7 +56,6 @@ func TestHashGateReadmissionKeepsTheVerdict(t *testing.T) {
 				enteredOnVersion, 2, 4},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
-				ctx := context.Background()
 				pool := migratedPool(t)
 				admission := newAdmissionWithGate(t, 1, config.DesignGateRootIssues, nil)
 				parkedRoot(t, pool)
@@ -69,10 +68,7 @@ func TestHashGateReadmissionKeepsTheVerdict(t *testing.T) {
 
 				assertStartApproval(t, architectStartRows(t, pool), record.DesignStepSpec, tc.approved, tc.latest)
 				inTx(t, pool, func(tx pgx.Tx) {
-					approved, latest, err := record.NewStore().ReadmittedApproval(ctx, tx, "LEGION-ROOT")
-					if err != nil || approved != tc.approved || latest != tc.latest {
-						t.Fatalf("kept approval after the re-admission = %d, %d, %v; want %d, %d", approved, latest, err, tc.approved, tc.latest)
-					}
+					assertKeptApproval(t, tx, tc.approved, tc.latest)
 				})
 			})
 		}

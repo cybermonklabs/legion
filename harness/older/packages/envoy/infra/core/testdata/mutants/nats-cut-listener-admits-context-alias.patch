@@ -1,0 +1,15 @@
+# nats-cut-listener-admits-context-alias: the listener's grant at the containment cut admits the context records' envoyctx alias, so a request on it can aim its answer at a family.
+# package: ./infra/core/
+# must fail: TestNoCutWriterWritesAFamilyThroughTheContextAlias/listener-service
+--- a/packages/envoy/natslayout/reviewed/cut-writers.json
++++ b/packages/envoy/natslayout/reviewed/cut-writers.json
+@@ -33,7 +33,8 @@
+       "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.*",
+       "$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS.*",
+       "$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.*",
+-      "$JS.API.CONSUMER.LIST.ENVOY_NOTIFICATIONS"
++      "$JS.API.CONSUMER.LIST.ENVOY_NOTIFICATIONS",
++      "$JS.envoyctx.API.>"
+     ],
+     "subscribe": ["_INBOX.>"],
+     "publish_deny": [],

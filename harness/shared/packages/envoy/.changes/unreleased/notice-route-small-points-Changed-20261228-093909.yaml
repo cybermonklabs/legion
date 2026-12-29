@@ -1,0 +1,6 @@
+kind: Changed
+body: |
+  The API description of POST /api/v2/issues/{key}/notice-comments says that a limited token is refused before the daemon check, with its own code, such as 403 READ_ONLY_TOKEN.
+time: 2026-12-28T09:39:09Z
+custom:
+  Issue: INFRA-9374

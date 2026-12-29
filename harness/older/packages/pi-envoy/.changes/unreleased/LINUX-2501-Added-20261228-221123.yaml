@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  In an Oh My Pi session, each tool call sent to the live view carries a one-line title: the first
+  of these top-level arguments that holds text, in this order: `i` (the agent's stated intent),
+  `title`, `subject`, `description`, `summary`, `command`, `cmd`, `pattern`, `path`, `file_path`,
+  `notebook_path`, `query`, `url`, `name`, `skill`, `to` and `prompt`. A call with none of them
+  has no title. White space folds to single spaces, and a title longer than 200 characters ends in
+  an ellipsis.
+time: 2026-12-28T22:11:23Z
+custom:
+  Issue: LINUX-2501
