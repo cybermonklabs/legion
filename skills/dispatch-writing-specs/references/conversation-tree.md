@@ -41,7 +41,7 @@ Pass the node you respond to as `--under`: `dispatch://KEY` for the top of the t
 Write no `verification.md` and no `:::requirement` or `:::check` block: the Spec and Verification views draw them from the tree.
 Once each requirement is accepted and has its accepted checks, and none of your questions is open:
 
-1. Put one line in the issue's `spec.md` that links to the issue's Spec view. Put no other text in `spec.md`.
+1. Put one line in the issue's `spec.md` that links to the issue's Spec view, `<Dispatch base URL>/issues/KEY/spec`. Put no other text in `spec.md`.
 2. Request one approval: `dispatch request-approval --issue KEY --summary S`. In S, give the number of requirements and checks, and the link to the Spec view.
 3. Register the spec step of the issue's design gate on that version of `spec.md`.
 
