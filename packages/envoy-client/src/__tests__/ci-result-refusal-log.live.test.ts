@@ -58,6 +58,7 @@ describe.skipIf(!dispatchStackEnabled)("a CI job's refusal, as its log holds it"
   }, 60_000);
 
   test("no line that a refused result write prints is a workflow command, whatever a spec file's name holds", async () => {
+    useRowGuard(180_000);
     if (stack === undefined) throw new Error("the CI results stack did not start");
     const dir = join(work, "checkout");
     const spec = join(dir, ".dispatch", "spec");
