@@ -35,6 +35,7 @@ export interface ReadButton {
   readonly out: boolean;
   readonly props: {
     readonly "aria-disabled": true | undefined;
+    readonly "data-acts-at-once": undefined;
     readonly onClick: (event: MouseEvent<HTMLElement>) => void;
     readonly ref: RefCallback<HTMLElement>;
   };

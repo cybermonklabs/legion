@@ -85,7 +85,7 @@ const sections: Section[] = [
           list.mockReturnValue(read.promise);
           return () => read.resolve({ grants: [] });
         },
-        listAgain: () => list.mockReturnValue(list.mock.results[0]?.value),
+        listAgain: () => list.mockReturnValue(list.mock.results[0]?.value as never),
         readList: (read) => list.mockReturnValue(read),
         restore: () => {
           list.mockRestore();
@@ -128,7 +128,7 @@ const sections: Section[] = [
           list.mockReturnValue(read.promise);
           return () => read.resolve({ credentials: [] });
         },
-        listAgain: () => list.mockReturnValue(list.mock.results[0]?.value),
+        listAgain: () => list.mockReturnValue(list.mock.results[0]?.value as never),
         readList: (read) => list.mockReturnValue(read),
         restore: () => {
           list.mockRestore();
@@ -166,7 +166,7 @@ const sections: Section[] = [
           list.mockReturnValue(read.promise);
           return () => read.resolve({ signins: [] });
         },
-        listAgain: () => list.mockReturnValue(list.mock.results[0]?.value),
+        listAgain: () => list.mockReturnValue(list.mock.results[0]?.value as never),
         readList: (read) => list.mockReturnValue(read),
         restore: () => {
           list.mockRestore();
