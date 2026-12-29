@@ -368,7 +368,7 @@ func (f *fakeCampaignCluster) Create(_ context.Context, name string, args []stri
 	}
 	var key []string
 	for k := 0; k < len(args); k++ {
-		if args[k] == "--instance-part" || args[k] == "--delete-after" {
+		if args[k] == "--instance-part" || args[k] == "--delete-after" || args[k] == "--production-flags" {
 			k++
 			continue
 		}
@@ -1056,6 +1056,7 @@ type fakeCampaignTools struct {
 	reportFails bool
 	imageTags   []string
 	images      map[string]fakeCampaignImage
+	flags       func() (map[string]string, error)
 }
 
 type fakeCampaignImage struct {
@@ -1318,6 +1319,17 @@ func (f *fakeCampaignTools) ListInstances(_ context.Context, _, prefix string) (
 		items[i] = json.RawMessage(`{"name": "` + name + `"}`)
 	}
 	return items, nil
+}
+
+func (f *fakeCampaignTools) ProductionFlags(_ context.Context, project, instance string, at time.Time) (productionFlags, error) {
+	if project != "example-project" || instance != "example-production" {
+		f.cluster.t.Errorf("the campaign read the flags of %s in %s, not production's", instance, project)
+	}
+	flags, err := map[string]string{"max_wal_size": "8192", "wal_compression": "lz4"}, error(nil)
+	if f.flags != nil {
+		flags, err = f.flags()
+	}
+	return productionFlags{Instance: instance, ReadAt: at, Tier: "db-custom-32-212992", Edition: tableEditionEnterprise, DatabaseVersion: "POSTGRES_18", Flags: flags}, err
 }
 
 func (f *fakeCampaignTools) MemoryMax(context.Context, string, string, time.Time, time.Time) (float64, bool, error) {

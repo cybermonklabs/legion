@@ -12,12 +12,14 @@ cmd_failover() {
   local inst part delete_after reuse f total
   dispatch_env_split "$@"
   graph_bound_split ${REST_ARGS[@]+"${REST_ARGS[@]}"}
-  parse "$UP_VALUE_FLAGS instance earlier-part delete-after tool-configmap tool-key scratch-sql-image reuse-copy failover-lead failover-tail failover-wait harness-commit intake-merge intake-requirement $SQL_PROXY_FLAGS $REPLAY_MIX_VALUE_FLAGS" \
+  flag_differs_split ${REST_ARGS[@]+"${REST_ARGS[@]}"}
+  parse "$UP_VALUE_FLAGS instance earlier-part delete-after tool-configmap tool-key scratch-sql-image reuse-copy failover-lead failover-tail failover-wait harness-commit intake-merge intake-requirement production-flags $SQL_PROXY_FLAGS $REPLAY_MIX_VALUE_FLAGS" \
     "$UP_BOOLEAN_FLAGS make-regional drop-neighbours keep-earlier" ${REST_ARGS[@]+"${REST_ARGS[@]}"}
   positional 0 "no positional arguments"
   inst=${OPT[instance]:-} part=${OPT[earlier-part]:-} delete_after=${OPT[delete-after]:-} reuse=${OPT[reuse-copy]:-}
   scratch_target_opts failover
   scratch_tool_opts failover
+  production_flags_opts failover optional
   sql_proxy_opts failover
   [ "$SQL_PROXY" != null ] ||
     die "failover: --sql-proxy-image, --sql-proxy-service-account and --sql-proxy-admin-address are required: the servers and the load reach the instance through the Auth Proxy, as production's servers do"
@@ -81,6 +83,7 @@ failover_run() {
   scratch_up "$inst"
   reuse_copy_run "$reuse"
   [ -z "${OPT[drop-neighbours]:-}" ] || shape_drop_neighbours
+  [ -z "$PRODUCTION_FLAGS_FILE" ] || scratch_settings
   REPLAY_STEP_FILES=("$RUN_DIR/instance.json")
   FAILOVER_INSTANCE=$inst FAILOVER_SECRETS=$RUNNER_SECRETS/failover.$(random_hex 8)
   go_on "failover: the replay around the failover, whose own result is read below," \

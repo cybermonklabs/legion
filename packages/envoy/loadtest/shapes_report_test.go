@@ -2897,6 +2897,55 @@ func TestShapesReportSaysWhyARunNamesNoIndexRebuildInItsMeasuredHour(t *testing.
 	}
 }
 
+func TestShapesReportPostsEachRunsFlagsBesideProductions(t *testing.T) {
+	read := map[string]any{"instance": "example-production", "read_at": "2026-12-01T05:00:00Z", "tier": "db-custom-32-212992", "edition": "ENTERPRISE",
+		"database_version": "POSTGRES_18", "flags": map[string]any{"max_wal_size": "8192", "wal_compression": "lz4"}}
+	same := map[string]any{"reading": read, "not_compared": nil, "differences": []any{}}
+	run := func(name string, regional float64, flags any) testRun {
+		r := shared(name, regional, passingLines())
+		r.files = map[string]any{shapeRecordFile: map[string]any{"copy_build_started_at": testDump1, "copy_ready_at": testDump1,
+			"run_started_at": at(t, testDump1).Add(10 * time.Hour).Format(time.RFC3339), "settings": map[string]any{"production_flags": flags}}}
+		return r
+	}
+	runs := []testRun{
+		run("same", 3000, same),
+		run("apart", 3001, map[string]any{"reading": read, "not_compared": nil, "differences": []any{
+			map[string]any{"name": "wal_compression", "production": "lz4", "instance": "off", "reason": "this run writes little"},
+			map[string]any{"name": "work_mem", "production": nil, "instance": "4096", "reason": "a larger sort memory is on trial"}}}),
+		run("dry", 3002, map[string]any{"reading": nil, "not_compared": "a rehearsal of the steps", "differences": []any{}}),
+		run("unrecorded", 3003, nil),
+		on(run("base", 3000, same), testDump1, testCopy, "control", 1),
+	}
+	root := t.TempDir()
+	sum, _ := runShapesReportIn(t, root, nil, runs...)
+	b, err := os.ReadFile(filepath.Join(root, "out", shapesReportMarkdownFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, section, _ := strings.Cut(string(b), "\n## Each run's database flags")
+	section, _, _ = strings.Cut(section, "\n## ")
+	for i, says := range []string{"2026-12-01T05:00:00Z", "2026-12-01T05:00:00Z", "a rehearsal of the steps", shapeRecordFile, "2026-12-01T05:00:00Z"} {
+		dir := filepath.Join(root, fmt.Sprintf("%s-%d", runs[i].shape, i))
+		var lines []string
+		for line := range strings.Lines(section) {
+			if strings.Contains(line, dir) {
+				lines = append(lines, line)
+			}
+		}
+		if len(lines) != 1 || !strings.Contains(lines[0], says) {
+			t.Errorf("%s says %q of the flags of %s, want one line that holds %q", shapesReportMarkdownFile, lines, dir, says)
+		}
+	}
+	rows := markdownRows(t, section, "Flag")
+	if len(rows) != 2 || !maps.Equal(rows[0], map[string]string{"Flag": "wal_compression", "Production": "lz4", "The instance": "off", "Why": "this run writes little"}) ||
+		!maps.Equal(rows[1], map[string]string{"Flag": "work_mem", "Production": "none", "The instance": "4096", "Why": "a larger sort memory is on trial"}) || strings.Count(section, "| Flag |") != 1 {
+		t.Errorf("%s posts the admitted differences as %v, want the two of the one run that has them:\n%s", shapesReportMarkdownFile, rows, section)
+	}
+	if p := shapeNamed(t, sum, "apart").Runs[0].ProductionFlags; p == nil || p.Reading == nil || p.Reading.Flags["max_wal_size"] != "8192" || len(p.Differences) != 2 {
+		t.Errorf("shapes.json gives the run apart %+v, want its reading and its two differences", p)
+	}
+}
+
 func TestShapesReportNamesTopUpRatesOfferedAndSent(t *testing.T) {
 	t.Parallel()
 	top := &mixTopUpRecord{Name: "top-up.json", SHA256: "hash", Source: mixTopUpSource{Day: "2026-12-26", Hour: time.Date(2026, 12, 26, 20, 0, 0, 0, time.UTC), Multiple: 10, CountSource: "request-counter"},
