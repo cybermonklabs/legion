@@ -628,6 +628,9 @@ func (w *world) judgeAnswer(c call, under string, a answer, newest bool) {
 		}
 	case native.RoleCatchupResultPage:
 		r.gapsGiven = append(r.gapsGiven, a.page.GapAt)
+		if at := a.page.GapAt; counts && at != 0 && !slices.Contains(r.gapsKnown, at) {
+			r.gapsKnown = append(r.gapsKnown, at)
+		}
 		w.firstPage(l, a.page)
 		if a.page.Next > c.after {
 			r.steppedAt = time.Now()
@@ -1002,6 +1005,11 @@ func (w *world) judgeGap(l, key string, at uint64) {
 	if w.isOpen(l, key) {
 		w.fail("order", "the host gets a gap of %s beside its open call", l)
 	}
+	if slices.ContainsFunc(w.of[l].gapsKnown, func(x uint64) bool {
+		return x < at && !slices.Contains(w.of[l].gapsSaved, x) && !w.isOpen(l, gapName(l, x))
+	}) {
+		w.fail("order", "the host gets a gap of %s, and not an older one that this session knows and the host has not saved", l)
+	}
 }
 
 func (w *world) judgeEnd(verb string, m *stored) {
@@ -1162,6 +1170,11 @@ func (w *world) judgeQuiet() {
 		}
 		if w.of[l].gapAt > w.of[l].saved {
 			w.fail("at the end", "the host has not saved the last gap of role %s", l)
+		}
+		for _, at := range w.of[l].gapsKnown {
+			if !slices.Contains(w.of[l].gapsSaved, at) {
+				w.fail("at the end", "the host has not saved each gap of role %s that this session knows", l)
+			}
 		}
 	}
 	if want := w.run.Script.Seen; w.run.Stuck == "" && len(w.run.Faults) == 0 && w.inOrder < len(want) {

@@ -238,6 +238,18 @@ func TestOrdersThatTheFileDoesNotHave(t *testing.T) {
 			"forgets a put-off gap when a newer one comes", "order: the host gets *, and a gap that it put off before has not come again",
 		},
 		{
+			rolemailruns.Run{Script: rolemailruns.Script{Name: "a newer gap comes while one is put off, and no message for the host", Steps: []rolemailruns.Step{begins, {At: 5, Do: "gap", Role: "b"}, {At: 6, Do: "store", Role: "b", Messages: []string{"plain"}}, {At: 8, Do: "gap", Role: "b"}, {At: 9, Do: "store", Role: "b", Messages: []string{"newer"}}}}},
+			[]string{"", quick, slow, beside},
+			[]string{"host answers gap b", "waits for a newer release"},
+			"forgets a put-off gap when a newer one comes", "order: the host gets a gap of *, and not an older one that this session knows and the host has not saved",
+		},
+		{
+			rolemailruns.Run{Script: rolemailruns.Script{Name: "a newer gap comes after the host gave the role up with one put off", Steps: []rolemailruns.Step{begins, {At: 5, Do: "gap", Role: "b"}, {At: 6, Do: "store", Role: "b", Messages: []string{"plain"}}, {At: 9, Do: "host_release", Role: "b"}, {At: 12, Do: "gap", Role: "b"}, {At: 14, Do: "host_claim", Role: "b"}}}},
+			[]string{"", quick, slow, beside},
+			[]string{"host answers gap b", "host is told: b held"},
+			"forgets its gaps with the role", "order: the host gets a gap of *, and not an older one that this session knows and the host has not saved",
+		},
+		{
 			rolemailruns.Run{Stuck: "claim b", Script: rolemailruns.Script{Name: "the program ends behind a claim without an answer", Steps: []rolemailruns.Step{begins, {At: 7, Do: "stop"}}}},
 			[]string{"", quick, slow, beside},
 			nil,

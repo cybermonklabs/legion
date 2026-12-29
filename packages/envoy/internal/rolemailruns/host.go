@@ -95,6 +95,7 @@ func (o *Outside) Gap(r Role, at uint64, number int, answer func(Answer) int) bo
 	}
 	return w.host(o, l, &hostCall{what: key, gap: at, place: place, number: number, answer: answer, mood: mood{takes: 1, off: 1}, decide: func() Answer {
 		w.of[l].saved, w.of[l].savedIn = max(w.of[l].saved, at), o.env.Process
+		w.of[l].gapsSaved = append(w.of[l].gapsSaved, at)
 		return Handled
 	}})
 }

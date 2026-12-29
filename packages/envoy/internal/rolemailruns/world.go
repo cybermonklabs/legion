@@ -165,6 +165,9 @@ type role struct {
 	gaveUp  time.Time
 	saved   uint64
 	savedIn string
+
+	gapsSaved []uint64
+
 	answers []answered
 
 	turns        int
@@ -184,6 +187,7 @@ type present struct {
 	worksUntil time.Time
 
 	gapsGiven []uint64
+	gapsKnown []uint64
 
 	back, taken, carried, onWay int
 	putOff, gapOff              *hostCall

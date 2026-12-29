@@ -19,6 +19,7 @@ type scripted struct {
 	epoch  uint64
 	copies []native.RoleMailCopy
 	gap    uint64
+	older  uint64
 	offs   int
 }
 
@@ -87,7 +88,10 @@ func (c *scripted) reads(after uint64) {
 		if a, err := native.DecodeRoleCatchupAnswer(raw); err == nil && time.Since(sent) < time.Second {
 			c.mu.Lock()
 			defer c.mu.Unlock()
-			c.copies, c.gap = a.Copies, max(c.gap, a.GapAt)
+			if a.GapAt > c.gap {
+				c.older, c.gap = c.gap, a.GapAt
+			}
+			c.copies = a.Copies
 		}
 	})
 }
@@ -115,6 +119,11 @@ func gives(c *scripted) {
 func tellsTheGap(c *scripted) {
 	_, gap, offs := c.knows()
 	c.w.Gap(rolemailruns.Role{Project: "OPS", Name: "reviewer"}, gap, offs, c.counts)
+}
+
+func tellsTheOlderGap(c *scripted) {
+	_, _, offs := c.knows()
+	c.w.Gap(rolemailruns.Role{Project: "OPS", Name: "reviewer"}, c.older, offs, c.counts)
 }
 
 func confirms(c *scripted) {
@@ -211,6 +220,14 @@ func TestAnAnswerSpeaksForItsOwnCall(t *testing.T) {
 			[]act{soft, {2200 * time.Millisecond, readsMail}, {2400 * time.Millisecond, tellsTheGap}, {2500 * time.Millisecond, gives}, {8200 * time.Millisecond, soft.do}, {8400 * time.Millisecond, readsAnew}, {15 * time.Second, gives}},
 			[]string{"host answers gap b", "host answers b1: not now", "it is up again", "host gets b1"},
 			"a gap that it put off before has not come again", true,
+		},
+		{
+			"the call for an older gap fails while a newer one is with the host",
+			`{"steps": [{"do": "start"}, {"at": 0.5, "do": "gap", "role": "b"}, {"at": 1, "do": "store", "role": "b", "messages": ["plain"]}, {"at": 2.6, "do": "gap", "role": "b"}]}`,
+			[]rolemailruns.At{fault("host b 3", "host_fails"), fault("host b 5", "host_fails")},
+			[]act{soft, {2200 * time.Millisecond, readsMail}, {2400 * time.Millisecond, tellsTheGap}, {2800 * time.Millisecond, readsAnew}, {3 * time.Second, tellsTheGap}, {11 * time.Second, tellsTheOlderGap}, {11200 * time.Millisecond, tellsTheGap}, {20 * time.Second, tellsTheOlderGap}, {20200 * time.Millisecond, tellsTheGap}},
+			[]string{"fault: host_fails", "fault: host_fails", "handled"},
+			"the host has not saved each gap of role b that this session knows", true,
 		},
 		{
 			"the program ends before its first heartbeat",
