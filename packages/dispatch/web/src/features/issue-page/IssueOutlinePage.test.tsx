@@ -211,8 +211,11 @@ test.each([
       page.getIssue.mockRejectedValue(failure());
       await act(() => page.queryClient.invalidateQueries({ queryKey: ["issue"] }));
       const line = await screen.findByText(words);
-      if (failure === noAnswer) expect(approve()).toHaveAttribute("aria-disabled", "true");
-      else expect(screen.queryByTestId(item)).toBeNull();
+      if (failure === noAnswer) {
+        expect(approve()).toHaveAttribute("aria-disabled", "true");
+        await user.click(approve());
+        expect(review).not.toHaveBeenCalled();
+      } else expect(screen.queryByTestId(item)).toBeNull();
 
       page.getIssue.mockResolvedValue(of);
       const alert = line.closest<HTMLElement>('[role="alert"]');

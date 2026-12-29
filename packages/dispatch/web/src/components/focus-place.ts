@@ -128,7 +128,11 @@ function regionPlaceOf(region: HTMLElement | null, element: Element): RegionPlac
   return { index: placeIn(region, element).index, region, spots: spotsOf(element, region) };
 }
 
-function walkBackInRegion(element: Element, around: RegionPlace): HTMLElement | null {
+function walkBackInRegion(
+  element: Element,
+  around: RegionPlace,
+  alsoUnseen = false
+): HTMLElement | null {
   const { region, spots } = around;
   if (!present(region)) return null;
   const drawn = drawnIn(region);
@@ -139,11 +143,13 @@ function walkBackInRegion(element: Element, around: RegionPlace): HTMLElement | 
   );
   const landed = landFirstInSight(back);
   if (landed !== null) return landed;
+  const unseen = alsoUnseen ? back.find(focusNoScroll) : undefined;
+  if (unseen !== undefined) return unseen;
   focusOwnStop(region);
   return document.activeElement === region ? region : null;
 }
 
-export function returnFromPlaceOf(opener: HTMLElement): () => void {
+export function returnFromPlaceOf(opener: HTMLElement, alsoUnseen = false): () => void {
   const places: RegionPlace[] = [];
   for (
     let element: HTMLElement | null = opener.parentElement;
@@ -157,7 +163,7 @@ export function returnFromPlaceOf(opener: HTMLElement): () => void {
   return () => {
     for (const place of places) {
       if (!present(place.region)) continue;
-      walkBackInRegion(opener, place);
+      walkBackInRegion(opener, place, alsoUnseen);
       return;
     }
   };
@@ -963,7 +969,7 @@ function noteFocusGiven(control: HTMLElement, until: () => number): void {
     document.addEventListener(move, moved, { capture: true, signal: watching.signal });
   }
   focusGiven = {
-    back: returnFromPlaceOf(control),
+    back: returnFromPlaceOf(control, true),
     control,
     path: window.location.pathname,
     until,

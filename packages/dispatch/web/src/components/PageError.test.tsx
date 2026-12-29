@@ -1,4 +1,4 @@
-import { expect, jest, test } from "bun:test";
+import { expect, jest, spyOn, test } from "bun:test";
 import { QueryClientProvider, useQuery, useQueryClient } from "@tanstack/react-query";
 import { act, render, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
@@ -6,6 +6,7 @@ import type { ReactNode } from "react";
 import { disarm } from "../__tests__/armed-press";
 import { realClock, tick } from "../__tests__/fake-clock";
 import { noAnswer, refusal } from "../__tests__/kept-page";
+import { watchScrolls } from "../__tests__/scroll-box";
 import { seeded } from "../__tests__/seeded";
 import { userOnFakeClock } from "../__tests__/user";
 import { usePageRead } from "../api/page-error";
@@ -218,6 +219,34 @@ test.each(Object.entries(BEFORE_THE_ANSWER))(
     }
   }
 );
+
+test("an error whose button the reader has scrolled away from gives the focus back to a control of its place, and scrolls nothing", async () => {
+  jest.useFakeTimers();
+  const stopFixup = emulateChromiumFocusFixup();
+  const page = await errorAfterSave();
+  const box = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    return this.tagName === "BUTTON"
+      ? new DOMRect(0, -900, 100, 40)
+      : new DOMRect(0, 0, window.innerWidth, window.innerHeight);
+  });
+  let scrolled = false;
+  const stopWatching = watchScrolls(() => {
+    scrolled = true;
+  });
+  try {
+    await page.end(2, (read) => read.resolve("Loaded again"));
+    expect(focused()).toBe("Save");
+    expect(scrolled).toBe(false);
+  } finally {
+    stopWatching();
+    box.mockRestore();
+    page.restore();
+    stopFixup();
+    realClock();
+  }
+});
 
 test("the focus goes to a control that stays where the reader's own press took its control away, and nowhere else, in any order of the reads of a page", async () => {
   jest.useFakeTimers();

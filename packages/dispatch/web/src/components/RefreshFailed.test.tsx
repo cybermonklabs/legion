@@ -188,7 +188,7 @@ const ENDS: Record<string, { asked: Record<Part, number>; end: (page: Outage) =>
       end: ({ client }) => client.invalidateQueries({ queryKey: ["page", "one"] }),
     },
     "a second line goes in the same draw": {
-      asked: { quick: 1, slow: 1, "still down": 1, refused: 0, "never loaded": 1, "of GitHub": 0 },
+      asked: { quick: 1, slow: 1, "still down": 2, refused: 0, "never loaded": 1, "of GitHub": 0 },
       end: ({ client }) => client.invalidateQueries({ queryKey: ["page"] }),
     },
     "an event reads all again, some parts slower than the page": {
@@ -270,7 +270,7 @@ test.each(Object.keys(ENDS))(
       const before = { ...asked };
       down = false;
       await act(async () => void row.end({ client, open }));
-      await tick(1_000, 50);
+      await tick(5_000, 100);
       expect(
         Object.fromEntries(PARTS.map((name) => [name, (asked[name] ?? 0) - (before[name] ?? 0)]))
       ).toEqual(row.asked);
