@@ -210,6 +210,8 @@ type chainSend struct {
 	event              *batchEvent
 	dest               destination
 	answer             <-chan error
+	busAnswer          <-chan error
+	relayedAt          time.Time
 	state              sendState
 	err                error
 	fenced, connection bool
@@ -447,7 +449,7 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 				return
 			}
 			send.turn = model.NewSendTurn(c.sends[k-1].turn)
-			send.answer = relayIntentDestination(ctx, deps, hold, holder, *send.dest.intent, send.turn)
+			send.answer = relayIntentDestination(ctx, deps, hold, holder, *send.dest.intent, send.turn, &send.relayedAt)
 			send.launchedAhead = true
 		}
 	}
@@ -471,7 +473,7 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 		}
 		if send.dest.intent != nil {
 			send.turn = model.NewSendTurn(nil)
-			send.answer = relayIntentDestination(ctx, deps, hold, holder, *send.dest.intent, send.turn)
+			send.answer = relayIntentDestination(ctx, deps, hold, holder, *send.dest.intent, send.turn, &send.relayedAt)
 			inflight = append(inflight, c)
 			launchAhead(c)
 			return
@@ -510,10 +512,12 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 		switch forward := send.dest.forward; {
 		case forward == nil:
 			send.answer, send.published = publishCopy(sender, routed), plainSendKind(routed.Topic)
+			send.busAnswer = send.answer
 		case forward.err != nil:
 			send.answer = failedAnswer(forward.err)
 		default:
 			send.answer = forward.send(ctx, deps, sender, routed, handed)
+			send.busAnswer = forward.busAnswer
 		}
 		inflight = append(inflight, c)
 	}

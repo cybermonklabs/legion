@@ -97,6 +97,12 @@ A failed send adds no observation, with two exceptions, which are timed and then
 `envoy_dispatch_outbox_events_published_total` separately counts each event the outbox marked published.
 `created_at` is on the database's clock and the end of the send on the sending process's, so those clocks must agree.
 
+[`envoy_dispatch_live_delivery_seconds`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/events/live_delivery.go) measures from an event's commit to the last acknowledgement that Envoy's bus gave for it, for each event that the outbox marked published.
+It starts when the committing server reads Postgres's answer to the commit, so the time that answer took to arrive is not in the measure.
+It ends when the sending server's bus client reads the acknowledgement, not when the outbox handles it.
+Those two servers' clocks must agree.
+The [server's package comment](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/doc.go) lists the counters of the events that it cannot time, and the fields that give the slowest event of a batch in the `dispatch outbox: sent batch` line.
+
 [`envoy_dispatch_webhook_projection_seconds`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/delivery/projections.go) starts at the webhook's stream-store timestamp, read from the message's metadata by the [delivery intake](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/delivery/intake.go) or, for `ci`, by the [CI intake](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/delivery/ci_event_intake.go), and ends at the commit of a write made of it.
 `projection` is `head`, a pull request's head row (`event` is the webhook's kind), or `check_states_owed`, the mark that its issues' check states are owed (`event` is `checks` for a settlement and `ci` for a batch of the CI intake, timed from its oldest webhook that changed a commit's checks).
 A `check_states_owed` sample counts even where that write marks no issue, such as for a commit that no open pull request holds.
@@ -104,4 +110,4 @@ Other writes that a webhook leads to are not timed.
 It includes time waiting in the stream and the intake's work before that commit, not time before the listener stored the webhook.
 A write that rolls back, a head older than the stored one, a repair's answer and a replayed message add no sample, and neither does a message with no stream timestamp.
 The stream's clock and the Dispatch process's clock must agree.
-Both histograms clamp a negative duration to zero, so clock skew can hide or inflate latency.
+The send and projection histograms clamp a negative duration to zero, so clock skew can hide or inflate latency.

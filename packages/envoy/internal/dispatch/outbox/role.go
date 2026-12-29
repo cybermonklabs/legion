@@ -82,6 +82,7 @@ type roleForward struct {
 	// batch's own keep, and the attempt after the one whose copy expired for a keep the expiry pass
 	// makes again (keepExpiredCopiesAgain). Every other forward ignores it.
 	keepAttempt int
+	busAnswer   <-chan error
 }
 
 // errStaleRoleResolution is a forward whose resolution was roles.ForwardFenceAge old or older when
@@ -371,10 +372,11 @@ func (f *roleForward) forward(deps Deps, sender bus.Sender, item contracts.Envel
 	}
 	item.DedupeKey = contracts.RoleForwardDedupeKey(item, f.holder)
 	subject := contracts.LegacyAgentSubject(f.holder)
-	refusal, stored := refusedAtOnce(sender.Request(subject, item, bus.RequestOptions{
+	f.busAnswer = sender.Request(subject, item, bus.RequestOptions{
 		MsgID:   bus.ForwardMsgID(item.DedupeKey, subject),
 		Timeout: roleForwardAckTimeout,
-	}))
+	})
+	refusal, stored := refusedAtOnce(f.busAnswer)
 	if refusal != nil {
 		return failedAnswer(refusal)
 	}
@@ -429,7 +431,8 @@ func (f *roleForward) forward(deps Deps, sender bus.Sender, item contracts.Envel
 func (f *roleForward) keep(ctx context.Context, deps Deps, sender bus.Sender, item contracts.Envelope, handed *keptHandovers) <-chan error {
 	keptAt := deps.now()
 	item.MentionDedupeKeys = f.settledKeys
-	refusal, stored := refusedAtOnce(sender.PublishStoredAsync(bus.KeptRoleSubject(f.keptFor), item, bus.KeptAttemptMsgID(item.DedupeKey, f.keptFor, f.keepAttempt)))
+	f.busAnswer = sender.PublishStoredAsync(bus.KeptRoleSubject(f.keptFor), item, bus.KeptAttemptMsgID(item.DedupeKey, f.keptFor, f.keepAttempt))
+	refusal, stored := refusedAtOnce(f.busAnswer)
 	if refusal != nil {
 		return failedAnswer(refusal)
 	}

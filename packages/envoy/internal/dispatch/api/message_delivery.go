@@ -995,8 +995,9 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.publish(r.Context(), events...)
-	s.publishUnnamed(r.Context(), receipts...)
+	committed := s.deps.Events.CommitReturned()
+	s.publishAt(r.Context(), committed, events...)
+	s.publishUnnamedAt(r.Context(), committed, receipts...)
 	WriteJSON(w, status, response)
 }
 

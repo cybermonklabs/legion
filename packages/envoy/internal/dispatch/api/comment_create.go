@@ -899,7 +899,7 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.publish(r.Context(), appendedEvents(events...)...)
+	s.publishAt(r.Context(), ledger.CommittedAt(), appendedEvents(events...)...)
 	if event.Payload.(model.CommentEventPayload).BodyTruncated {
 		s.storeBodyDisplayTrees(r.Context(), comment.ID, input.Body)
 	}

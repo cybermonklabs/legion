@@ -508,7 +508,7 @@ func TestAWindowRequestAnswersAtItsDeadlineWhenAHandshakeIsHeldBeforeItsSend(t *
 		t.Fatalf("control: a request before the hold was refused before it was sent: %v", err)
 	}
 	testwait.Receive(t, "control: a request before the hold to reach the subscriber", arrived)
-	if err := control(); !errors.Is(err, ErrNotAcknowledged) {
+	if _, err := control(); !errors.Is(err, ErrNotAcknowledged) {
 		t.Fatalf("control: a request before the hold answered %v, want ErrNotAcknowledged", err)
 	}
 	inboxesGone := func(when string) {
@@ -593,7 +593,7 @@ func TestAWindowRequestAnsweredOnceItsLinkChangedEndsItsInboxOffItsGoroutine(t *
 	if err != nil {
 		t.Fatalf("control: the request was refused before it was sent: %v", err)
 	}
-	answer := wait()
+	_, answer := wait()
 	took := time.Since(held)
 	if took > heldBound+heldMargin {
 		t.Fatalf("the request answered %s after the handshake was held, want within %s: its inbox's end waited for nats.go's lock", took, heldBound+heldMargin)

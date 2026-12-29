@@ -325,6 +325,36 @@
 // each opened pool's acquired, open and maximum connections, labeled by pool (store.Pool.Stats).
 // A scrape opens no pool.
 //
+// envoy_dispatch_live_delivery_seconds{path} is a histogram of the time from an event's commit to its
+// live delivery by this process. path is bus, the last acknowledgement of Envoy's bus for an event that
+// the outbox recorded as published. The process that committed the event sends the commit time to every
+// process within about 100 ms (events.CommitStampsChannel), so the histogram compares two processes'
+// clocks. Where the event was created before this process first listened for commit times, the delivery
+// is timed from the event's created_at instead, and
+// envoy_dispatch_live_delivery_before_start_total{path} counts it.
+//
+// envoy_dispatch_live_delivery_unstamped_total{path} counts the other deliveries whose event's commit
+// time has not come within 60 s. The histogram holds each of them above every bucket, so a lost commit
+// time can fail a limit and never pass one, though the delivery can have been fast. Postgres keeps no
+// notice for a listener that is away, so the commit times sent while this process's listener
+// reconnects are lost to it.
+//
+// envoy_dispatch_live_delivery_untimed_total{path, reason} counts the deliveries that the histogram
+// lacks. no_bus_answer is an event recorded as published in a batch that did not send it, or that has no
+// acknowledgement time for one of its sends. before_commit is a delivery more than 10 ms earlier than its
+// event's commit time: the two clocks differ, or the writer noted the commit late.
+//
+// envoy_dispatch_live_delivery_commit_stamps_abandoned_total{reason} counts the commit times that this
+// process did not send: reason is backlog_full, where 262144 were unsent already, or shutdown, where the
+// last send failed.
+//
+// The outbox's line "dispatch outbox: sent batch" is written once the commit time of each event that the
+// batch published has come, or after 60 s, so its own time is later than the sends. commit_to_ack_sent_stamped
+// counts the events that are timed. max_commit_to_ack_ms and max_commit_to_ack_id name the slowest, and are
+// there only where that is every event the batch sent. commit_to_ack_unstamped and
+// commit_to_ack_unstamped_ids name the events whose commit time did not come, those that the histogram
+// times from created_at among them, and commit_to_ack_before_commit_ids those of before_commit.
+//
 // envoy_dispatch_result_roles_named_total{held} counts committed result writes whose body named a
 // role: held is yes where the named role is the role Dispatch stored, and no where it is not. Each
 // logs "dispatch: a result write named its role" at INFO with the issue, the session and held.

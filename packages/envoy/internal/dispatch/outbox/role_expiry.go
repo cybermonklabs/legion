@@ -128,9 +128,7 @@ func inHolderTransaction(ctx context.Context, deps Deps, instance uuid.UUID, wri
 	if err != nil {
 		return err
 	}
-	for _, event := range written.appended {
-		deps.Broker.Publish(event)
-	}
+	deps.Broker.Publish(written.appended...)
 	return nil
 }
 

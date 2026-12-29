@@ -57,6 +57,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
@@ -999,15 +1000,57 @@ func TestSIGTERMWithTheDatabaseUnansweringExitsWithinTheShutdownBudget(t *testin
 			t.Logf("Dispatch logged: %s", line)
 		}
 	}
-	requireShutdownDecidesByTheExitDeadline(t)
+	requireShutdownDecidesByTheExitDeadline(t, func(*clocktest.Fake, *store.Pool) {})
 }
 
-func requireShutdownDecidesByTheExitDeadline(t *testing.T) {
+// A commit time that is unsent when the database stops answering keeps no send going through the
+// shutdown: each one would give a connection back late, which the shutdown reads as an answer. The last
+// send ends at the exit deadline, answered or not.
+//
+//nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault, in requireShutdownDecidesByTheExitDeadline).
+func TestAnUnsentCommitTimeDoesNotHoldUpAShutdownWithTheDatabaseUnanswering(t *testing.T) {
+	var sendLast func(time.Time)
+	var sending *store.Pool
+	var acquired int64
+	requireShutdownDecidesByTheExitDeadline(t, func(fake *clocktest.Fake, pool *store.Pool) {
+		delivery, broker := events.NewLiveDelivery(metrics.New(), fake), events.NewBroker()
+		broker.TimeDeliveries(delivery)
+		broker.Committed(model.Event{ID: 1, Type: "issue.created"})
+		process, stop := context.WithCancel(context.Background())
+		defer stop()
+		sendLast = startCommitStamps(process, &jobRunner{roles: roles.All}, delivery, pool)
+		armed := testwait.Until(t, "the first send to be due", func() ([]time.Time, bool) {
+			armed := fake.Armed()
+			return armed, len(armed) > 0
+		})
+		fake.Set(armed[0])
+		testwait.Until(t, "the send taking a connection beside the request's", func() (store.ConnectionUse, bool) {
+			use := pool.Use()
+			return use, use.InUse == 2
+		})
+		stop()
+		sending, acquired = pool, pool.Stat().AcquireCount()
+	})
+	if now := sending.Stat().AcquireCount(); now != acquired {
+		t.Errorf("%d connections were acquired during the shutdown, want none", now-acquired)
+	}
+	testwait.Returns(t, "the last send to end at the exit deadline", func() { sendLast(time.Now()) })
+}
+
+func requireShutdownDecidesByTheExitDeadline(t *testing.T, whenSilent func(*clocktest.Fake, *store.Pool)) {
 	t.Helper()
 	ctx := context.Background()
 	pool, relay := relayedPool(t)
-	if _, err := pool.Exec(ctx, "select 1"); err != nil {
-		t.Fatalf("open a shared connection through the relay: %v", err)
+	var opened []*pgxpool.Conn
+	for range testpool.PoolConns {
+		connection, err := pool.Acquire(ctx)
+		if err != nil {
+			t.Fatalf("open a shared connection through the relay: %v", err)
+		}
+		opened = append(opened, connection)
+	}
+	for _, connection := range opened {
+		connection.Release()
 	}
 	documentService := docs.New(docs.Deps{Store: &store.Store{Pool: pool}, Events: events.NewBroker()})
 	relay.freeze()
@@ -1029,8 +1072,9 @@ func requireShutdownDecidesByTheExitDeadline(t *testing.T) {
 
 	var logged logtest.Buffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
-	began := time.Date(2026, time.November, 17, 9, 0, 0, 0, time.UTC)
-	fake := clocktest.New(began)
+	fake := clocktest.New(time.Date(2026, time.November, 17, 9, 0, 0, 0, time.UTC))
+	whenSilent(fake, pool)
+	began := fake.Now()
 	exitDeadline := began.Add(stopGrace - shutdownExitReserve)
 	probes := shutdownProbes(0)
 	probes.clock = fake

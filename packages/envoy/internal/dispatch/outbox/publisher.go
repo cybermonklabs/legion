@@ -229,6 +229,7 @@ type Deps struct {
 	// afterIntentSend and afterIntentSettle mirror Outbox's kill seams into the batch's Deps copy.
 	afterIntentSend   func(model.DeliveryIntent)
 	afterIntentSettle func(model.DeliveryIntent)
+	relayed           func(at time.Time)
 	// wakeIntents wakes the holder's intent pass (Outbox.signalIntents): a batch calls it once
 	// it has recorded, whatever it recorded (publishBatch, whose doc holds what such a record
 	// frees for the pass). A batch run with none - one by itself, as this package's tests run
@@ -440,7 +441,7 @@ func scanBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID) (ba
 // A batch that kept such a release to itself, or woke the scan on it, would have that scan read
 // the released events again at once, and again, for as long as the release repeats.
 func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, pending []pendingEvent, stopped bool) (batchResult, error) {
-	result := batchResult{}
+	result := batchResult{acknowledged: deps.Broker.Delivery().Group()}
 	events := make([]*batchEvent, len(pending))
 	for index := range pending {
 		// What the event sends nothing to again: each subject it reached, and each NATS refused
@@ -550,6 +551,7 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 					deps.prior.recorded(result.id)
 				}
 			}
+			deps.observePublished(settled, holds, window, result.acknowledged)
 		}
 		return done, err
 	}
@@ -741,7 +743,8 @@ func connectionReplaced(changed <-chan struct{}) bool {
 // meeting the publisher hold's deadline, or its record finding the hold another's, and natsLost
 // a probe of its connection failing after its sends failed for the connection. excluded
 // is a read that left the owners the batches beside it held out (lanes.reserve): it may have read
-// past their events, so the scan reads again once every batch has given its owners back.
+// past their events, so the scan reads again once every batch has given its owners back. acknowledged
+// is the bus deliveries of the events its records marked published, nil where nothing times them.
 type batchResult struct {
 	sendable, sent, published int
 	firstID, lastID           int64
@@ -750,6 +753,7 @@ type batchResult struct {
 	natsLost                  bool
 	excluded                  bool
 	unansweredProbe           *lateProbe
+	acknowledged              *events.DeliveryGroup
 }
 
 // settlement is what one settle-and-record (publishBatch's settleAndRecord) came to: how many of

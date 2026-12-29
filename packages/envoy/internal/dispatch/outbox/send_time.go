@@ -4,7 +4,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
@@ -78,3 +82,71 @@ func (d Deps) observeSend(kind string, created, read time.Time) {
 }
 
 func eventCreatedAt(item contracts.Envelope) time.Time { return time.UnixMilli(item.IssuedAt) }
+
+func (s *chainSend) acknowledgedAt(window bus.Sender) time.Time {
+	if s.busAnswer == nil {
+		return s.relayedAt
+	}
+	return window.AcknowledgedAt(s.busAnswer)
+}
+
+// acknowledgedAt is when the bus read the last acknowledgement of the event's sends. It is false for an
+// event that this batch sent nothing of, and for one with a send whose acknowledgement has no known time,
+// such as an intent whose listener answered that it delivered nothing: the last of the others may be earlier.
+func (e *batchEvent) acknowledgedAt(window bus.Sender) (last time.Time, known bool) {
+	for _, send := range e.sends {
+		if send.state != reached || !send.sent() {
+			continue
+		}
+		at := send.acknowledgedAt(window)
+		if at.IsZero() {
+			return time.Time{}, false
+		}
+		if at.After(last) {
+			last = at
+		}
+	}
+	return last, !last.IsZero()
+}
+
+func (d Deps) observePublished(settled []*batchEvent, holds bool, window bus.Sender, acknowledged *events.DeliveryGroup) {
+	if acknowledged == nil {
+		return
+	}
+	for _, event := range settled {
+		if !event.outcome.marks(holds) {
+			continue
+		}
+		at, known := event.acknowledgedAt(window)
+		if !known {
+			d.Broker.Delivery().Untimed(events.DeliveredBus, events.UntimedNoBusAnswer)
+			continue
+		}
+		acknowledged.Delivered(events.DeliveredBus, event.event.ID, event.event.CreatedAt, at)
+	}
+}
+
+const sentBatchMessage = "dispatch outbox: sent batch"
+
+func (b batchResult) sentLine(instance uuid.UUID) []any {
+	return []any{"instance", instance, "sent", b.sent, "published", b.published,
+		"first_id", b.firstID, "last_id", b.lastID, "started", b.started}
+}
+
+// commitToAck is what the line says of times, the deliveries of the batch's group. The group holds an event
+// once, and only one that the batch sent (batchEvent.acknowledgedAt), so as many timed as sent with none left
+// out is every event of the line, and nothing less gives it a maximum.
+func (b batchResult) commitToAck(times events.GroupTimes) []any {
+	var line []any
+	if times.Timed == b.sent && len(times.Unstamped) == 0 && len(times.BeforeCommit) == 0 {
+		line = append(line, "max_commit_to_ack_ms", float64(times.Slowest)/float64(time.Millisecond), "max_commit_to_ack_id", times.SlowestID)
+	}
+	line = append(line, "commit_to_ack_sent_stamped", times.Timed)
+	if len(times.Unstamped) > 0 {
+		line = append(line, "commit_to_ack_unstamped", len(times.Unstamped), "commit_to_ack_unstamped_ids", times.Unstamped)
+	}
+	if len(times.BeforeCommit) > 0 {
+		line = append(line, "commit_to_ack_before_commit_ids", times.BeforeCommit)
+	}
+	return line
+}

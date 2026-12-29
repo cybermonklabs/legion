@@ -593,10 +593,10 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	// closer that indexes its ask blocks and repairs block ids; queue it now that the
 	// transaction is durable.
 	s.deps.Docs.ScheduleSettlement(artifactID)
-	s.publish(r.Context(), *event)
-	s.publish(r.Context(), appendedEvents(orders...)...)
+	s.publishAt(r.Context(), ledger.CommittedAt(), *event)
+	s.publishAt(r.Context(), ledger.CommittedAt(), appendedEvents(orders...)...)
 	if outageComment != nil {
-		s.publish(r.Context(), *outageComment)
+		s.publishAt(r.Context(), ledger.CommittedAt(), *outageComment)
 	}
 	if outage != nil {
 		WriteJSON(w, http.StatusOK, legionOutageRecord{Project: input.Project, Item: outage.Item, Issue: key})

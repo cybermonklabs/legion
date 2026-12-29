@@ -34,6 +34,7 @@ type Ledger struct {
 	tx              pgx.Tx
 	ownTx           bool
 	events          []model.Event
+	committedAt     time.Time
 	live            map[string]*liveWrite
 	order           []string
 	versions        []ledgerVersion
@@ -645,11 +646,12 @@ func (l *Ledger) CommitReading(ctx context.Context, read func(context.Context, p
 	return nil
 }
 
-func (l *Ledger) publishEvents() {
-	for _, event := range l.events {
-		l.service.events.Publish(event)
-	}
-}
+func (l *Ledger) publishEvents() { l.service.events.PublishAt(l.committedAt, l.events...) }
+
+// CommittedAt is events.Broker.CommitReturned at the answer of the ledger's commit, for the publish of the
+// events that a caller queued on the ledger: Commit applies the write to the documents' rooms before it
+// returns.
+func (l *Ledger) CommittedAt() time.Time { return l.committedAt }
 
 func (l *Ledger) commitConsuming(ctx context.Context, commit func(context.Context) error) error {
 	captures := make([]roomCapture, 0, len(l.versions)+len(l.flushes)+len(l.order))
@@ -673,7 +675,7 @@ func (l *Ledger) commitConsuming(ctx context.Context, commit func(context.Contex
 		l.inFlight = nil
 	}()
 	l.takeRoomCursors()
-	err := l.service.commitConsuming(ctx, commit, captures, func(error) {
+	err := l.service.commitConsuming(ctx, l.stampingCommit(commit), captures, func(error) {
 		l.endRebuilds()
 	})
 	if err == nil {
@@ -701,6 +703,16 @@ func (l *Ledger) commitConsuming(ctx context.Context, commit func(context.Contex
 	l.flushes = nil
 	l.creditRooms()
 	return nil
+}
+
+func (l *Ledger) stampingCommit(commit func(context.Context) error) func(context.Context) error {
+	return func(ctx context.Context) error {
+		if err := commit(ctx); err != nil {
+			return err
+		}
+		l.committedAt = l.service.events.CommitReturned()
+		return nil
+	}
 }
 
 func (l *Ledger) noteAppended() {

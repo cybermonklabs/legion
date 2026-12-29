@@ -31,7 +31,7 @@ func (s *server) queueSystemComment(ctx context.Context, tx pgx.Tx, actor model.
 		if err := ledger.CommitReading(ctx, last); err != nil {
 			return err
 		}
-		s.publish(ctx, *event)
+		s.publishAt(ctx, ledger.CommittedAt(), *event)
 		if payload := event.Payload.(model.CommentEventPayload); payload.BodyTruncated {
 			s.storeBodyDisplayTrees(ctx, payload.ID, body)
 		}

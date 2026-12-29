@@ -492,7 +492,7 @@ func (s *server) closeAsk(ctx context.Context, id string, actor model.Actor, tra
 	if err := readBack.commit(ctx, ledger, ask.ID); err != nil {
 		return model.Ask{}, err
 	}
-	s.publish(ctx, appendedEvents(events...)...)
+	s.publishAt(ctx, ledger.CommittedAt(), appendedEvents(events...)...)
 	return ask, nil
 }
 

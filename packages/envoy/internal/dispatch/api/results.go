@@ -143,7 +143,7 @@ func (s *server) recordCheckResultFrom(w http.ResponseWriter, r *http.Request, i
 		}
 		s.readThroughPullRequests(r.Context(), request.check.IssueKey, written.result.CommitSHA, readThrough)
 	}
-	s.publish(r.Context(), written.event)
+	s.publishAt(r.Context(), written.committedAt, written.event)
 	s.storeDisplayTrees(r.Context(), written.result.ID, written.result.Observed)
 	notice, notTaken := s.answerRole(request.issueKey, request.input.Role, written.role, written.result.Session)
 	WriteJSON(w, http.StatusCreated, checkResultRecorded{
@@ -379,10 +379,11 @@ func refuseHiddenResultCheck(ctx context.Context, q queryer, caller, checkIssue,
 const checkContendedRetryAfter = 1
 
 type recordedCheckResult struct {
-	result displaymodel.CheckResult
-	event  model.Event
-	check  resolvedCheck
-	role   issueActorRole
+	result      displaymodel.CheckResult
+	event       model.Event
+	committedAt time.Time
+	check       resolvedCheck
+	role        issueActorRole
 }
 
 func (s *server) recordResultWithFreshWords(ctx context.Context, request *resultRequest) (recordedCheckResult, error) {
@@ -586,11 +587,13 @@ func (s *server) recordResultUnderOwnerLocks(
 	if err := tx.Commit(ctx); err != nil {
 		return recordedCheckResult{}, err
 	}
+	committedAt := s.deps.Events.CommitReturned()
 	return recordedCheckResult{
-		result: result,
-		event:  event,
-		check:  resolvedCheck{checkBlockRef: check, checkResolution: resolved},
-		role:   role,
+		result:      result,
+		event:       event,
+		committedAt: committedAt,
+		check:       resolvedCheck{checkBlockRef: check, checkResolution: resolved},
+		role:        role,
 	}, nil
 }
 

@@ -7,6 +7,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
@@ -29,6 +30,9 @@ func (state *startupState) configureWakes() {
 	embedder, natsClient, appCtx := state.embedder, state.natsClient, state.appCtx
 	appCfg, mergeWindow, boot, runner := state.appCfg, state.mergeWindow, state.boot, &state.runner
 	listenerHub := state.listenerHub
+	live := state.broker.Delivery()
+	listenerHub.Handle(events.CommitStampsChannel, live.Heard)
+	listenerHub.OnConnected(live.Listening)
 	wakeFor := func(id jobID, channel string) <-chan struct{} {
 		if runner.allows(id) {
 			return listenerHub.Wake(channel)

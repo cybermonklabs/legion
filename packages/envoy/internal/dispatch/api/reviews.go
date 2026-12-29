@@ -429,7 +429,7 @@ func (s *server) recordReview(w http.ResponseWriter, r *http.Request, actor mode
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.publish(r.Context(), appendedEvents(appended...)...)
+	s.publishAt(r.Context(), ledger.CommittedAt(), appendedEvents(appended...)...)
 	if reason != nil {
 		s.storeDisplayTrees(r.Context(), artifact.ID, *reason)
 	}
@@ -649,7 +649,7 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 	if opened != nil {
 		ask.OpenedEventID = &opened.ID
 	}
-	s.publish(r.Context(), appendedEvents(appended...)...)
+	s.publishAt(r.Context(), ledger.CommittedAt(), appendedEvents(appended...)...)
 	if ask != nil {
 		s.storeDisplayTrees(r.Context(), ask.ID, ask.Question)
 	}
@@ -1074,7 +1074,7 @@ func (s *server) recordPlanReview(w http.ResponseWriter, r *http.Request, input 
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.publish(r.Context(), *reviewEvent)
+	s.publishAt(r.Context(), ledger.CommittedAt(), *reviewEvent)
 	WriteJSON(w, http.StatusCreated, review)
 }
 
