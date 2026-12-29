@@ -4,7 +4,8 @@ import {
   type TranscriptSources,
 } from "@legion/contracts"
 import { messageFor } from "@legion/envoy-client/errors"
-import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
+import { type AgentStreamHistorySource, AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
+import { AgentStreamChildren } from "@legion/pi-shared/agent-stream-children"
 import { WorkHold } from "../agent-work"
 import type { ChannelConnection } from "../channel-topics"
 import { type ChildFollower, ChildFollowers } from "../child-followers"
@@ -12,6 +13,7 @@ import { controlSubscription } from "../control-subscription"
 import { type CodexChildOptions, followCodexChild } from "./codex-child-rollouts"
 import type { CodexRollout, RolloutRead } from "./codex-history"
 import { CODEX_PROVIDER, codexRowDrawing } from "./codex-rows"
+import { CodexSubagentRollouts } from "./codex-subagent-rollouts"
 import type { CodexTranscriptEvent } from "./codex-transcript"
 import { CodexWork } from "./codex-work"
 
@@ -49,7 +51,9 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
     answer: answerControl,
     answered: (forSession) => publisher.publishWork(agentStreamFramesSubject(forSession)),
     history: async (request, forSession) => {
-      const page = await publisher.history(forSession, request.before)
+      const page = childPages.owns(request.before)
+        ? await childPages.history(forSession, request.before)
+        : await publisher.history(forSession, request.before)
       return page === undefined ? undefined : JSON.stringify(page)
     },
   })
@@ -58,9 +62,25 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
     publish: (subject, payload) => control.publish(subject, payload),
     transcriptSources: () => options.transcriptSources(session, rollout?.path),
   })
+  const childPages = new AgentStreamChildren()
+  const childRollouts = new CodexSubagentRollouts(warn, () =>
+    options.transcriptSources(session, rollout?.path),
+  )
+  const childRecords = new Map<
+    string,
+    { readonly path: string; readonly source: AgentStreamHistorySource<unknown> }
+  >()
   const hold = new WorkHold((plan, subagents) => {
     publisher.setPlan(framesSubject(), plan)
-    publisher.setSubagents(framesSubject(), subagents)
+    publisher.setSubagents(
+      framesSubject(),
+      subagents.map((subagent) => {
+        const record = childRecords.get(subagent.id)
+        return record === undefined
+          ? subagent
+          : { ...subagent, transcriptCursor: childPages.cursor(record.path, record.source) }
+      }),
+    )
   })
   const hostStarted = now()
   const work = new CodexWork({ publish: hold.publish, startedAt: options.startedAt ?? hostStarted })
@@ -126,6 +146,9 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
     children = undefined
     firstRead = undefined
     drawing.forget()
+    childRecords.clear()
+    childPages.clear()
+    childRollouts.clear()
     rollout = undefined
   }
 
@@ -167,6 +190,10 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
             },
             home: codexHome,
             warn,
+            found: (path) => {
+              childRecords.set(id, { path, source: childRollouts.source(path) })
+              work.publish()
+            },
           })
         })
       }
@@ -200,6 +227,7 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
         hold.release()
       }
       children?.follow([])
+      childRollouts.clear()
       control.stop()
     },
   }
