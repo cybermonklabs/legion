@@ -13,7 +13,7 @@ begin
   if not exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
     return;
   end if;
-  grant select (direct_session_id, broadcast_id, broadcast_position, carried_role, moved)
+  grant select (direct_session_id, broadcast_id, broadcast_position, moved)
     on comments to dispatch_reader;
   grant select (accepted_at, accepted_as, urgency, connected_only, withdrawn_at, command_outcome,
       command_outcome_at, queues_unknown_session)
@@ -26,7 +26,6 @@ begin
   grant select (comment_id, send_request_key) on comment_send_request_keys to dispatch_reader;
   grant select (comment_id, login, dismissed_at) on user_agent_comment_thread_dismissed to
     dispatch_reader;
-  grant select (comment_id, moved_at) on comment_owner_moves to dispatch_reader;
   grant select (singleton, direct_session_id, created_at, id) on comment_parties_cursor to
     dispatch_reader;
   grant select (singleton, step, cursor, done, windows_cursor) on moved_posts_copy to

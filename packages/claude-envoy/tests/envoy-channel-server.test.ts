@@ -763,14 +763,6 @@ for (const [name, frame, route] of [
   ["a direct post", {}, "direct-replies"],
   ["a broadcast copy", { broadcastId: "66666666-6666-4666-8666-666666666666" }, "direct-replies"],
   [
-    "an ownerless carried role post",
-    {
-      target: "role:reviewer",
-      owner: { direct_session_id: null, issue_key: null, artifact_id: null },
-    },
-    "direct-replies",
-  ],
-  [
     "an issue comment's mention",
     { owner: { direct_session_id: null, issue_key: "CORE-1", artifact_id: null } },
     "reply",

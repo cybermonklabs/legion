@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"os"
-	"slices"
 	"testing"
 
 	natsgo "github.com/nats-io/nats.go"
@@ -252,7 +251,6 @@ func TestADirectPostReachesOnlyTheSuccessorOfTheSessionItNames(t *testing.T) {
 	if err := json.Unmarshal(data, &entries); err != nil {
 		t.Fatal(err)
 	}
-	entries = slices.DeleteFunc(entries, func(e releaseOneFrame) bool { return e.Withheld })
 	if len(entries) != len(releaseOneFrameKinds) {
 		t.Fatalf("%d kinds of frame, want %d", len(entries), len(releaseOneFrameKinds))
 	}

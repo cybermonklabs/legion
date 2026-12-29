@@ -159,8 +159,8 @@ func formsCutQuery(reader readerFlags) string {
 //     whose text still tests = any, reads through it while the new release rolls out.
 //   - S2 (mentioned): the session's comment deliveries the listener took
 //     (comment_deliveries_session, 0146): a mention's, and each attempt of a post of a direct
-//     conversation or carried to a role, which a build before release 1 writes as a message's
-//     attempt that the bridge carries. `sent` is one it handed to the running session, `queued` one
+//     conversation, which a build before release 1 writes as a message's attempt that the bridge
+//     carries. `sent` is one it handed to the running session, `queued` one
 //     it stored for a session that is not running and hands over when it runs again
 //     (api/envoy_resolve.go, deliveryOutcome); both are words a person wrote that reach the
 //     session, so both are read (model.DeliveryTakenStatesSQL).
@@ -372,7 +372,7 @@ type sourceFilter struct {
 // Send.
 const directCommandThread = `exists (
 		select from comments h
-		where h.id = c.reply_to and h.direct_session_id = $1 and h.carried_role is null and h.broadcast_id is null
+		where h.id = c.reply_to and h.direct_session_id = $1 and h.broadcast_id is null
 	)`
 
 func issueOwnerJoin(post string, atCut bool) string {
@@ -504,7 +504,7 @@ func itemRows(viewer string, atCut bool, reader readerFlags) string {
 	-- offset 0 keeps the planner from repeating the receipt's read at each use of the kind.
 	cross join lateral (select ` + postKind(reader) + ` as kind offset 0) post
 	cross join lateral (
-		select case when c.direct_session_id = $1 and c.carried_role is null and c.broadcast_id is null
+		select case when c.direct_session_id = $1 and c.broadcast_id is null
 			and not (c.author ? 'act')
 		    then ` + model.CommandHeadSQL("c.body") + ` end as head
 	) cmd

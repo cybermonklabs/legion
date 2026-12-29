@@ -6,7 +6,6 @@
 -- it.
 alter table comments add constraint comments_one_owner check ((issue_key is null) <> (artifact_id is null));
 alter table comments drop constraint comments_one_owner_or_session;
-alter table comments drop column carried_role;
 alter table comments drop column broadcast_position;
 alter table comments drop column broadcast_id;
 alter table comments drop column direct_session_id;

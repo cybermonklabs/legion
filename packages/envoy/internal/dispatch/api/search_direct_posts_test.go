@@ -18,17 +18,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-// TestNoSearchFindsADirectPost writes five posts of no issue and no document, each holding a word
+// TestNoSearchFindsADirectPost writes three posts of no issue and no document, each holding a word
 // no other post holds: a direct post written on this build; a direct message the base wrote, which
-// the bridge carries as S's direct post; a message to a role that no attempt has brought to a
-// session, carried as a post no session owns; one whose attempt a base relay later sent to S,
-// which then takes S as its owner; and a broadcast's copy to S. Each is given what a comment of an issue holds for search, its
-// search vector and the keyword table's version of it, which the comment side's conditions keep
-// from such a post: so the search arms' own leaving out of a comment of no issue and no document is
-// what the test holds, at the present and at a cut. Then each caller searches each word, of REL and
-// of every project: alice, whose conversation they are; bob, an open person in none; bob's
-// agent token; T, a session outside them; and carol, a restricted member named on REL. No answer
-// names any of the five posts.
+// the bridge carries as S's direct post; and a broadcast's copy to S. Each is given what a comment of
+// an issue holds for search, its search vector and the keyword table's version of it, which the
+// comment side's conditions keep from such a post: so the search arms' own leaving out of a comment
+// of no issue and no document is what the test holds, at the present and at a cut. Then each caller
+// searches each word, of REL and of every project: alice, whose conversation they are; bob, an open
+// person in none; bob's agent token; T, a session outside them; and carol, a restricted member named
+// on REL. No answer names any of the three posts.
 //
 // Then the meaning half: after a pass of the block index and one of the queue, which window and
 // embed a comment of REL's issue, none of the posts holds a window or a vector. So a search of each
@@ -48,38 +46,27 @@ func TestNoSearchFindsADirectPost(t *testing.T) {
 	ctx := context.Background()
 	rig.database.TextVersionsReachMargin = asOfReachMargin
 	words := map[string]string{
-		"a direct post written on this build":           "zephyrine",
-		"a direct message the base wrote":               "xanthoria",
-		"a carried role post no session owns":           "quillwort",
-		"a carried role post whose owner was set later": "velutinous",
-		"a broadcast's copy":                            "yellowhammer",
+		"a direct post written on this build": "zephyrine",
+		"a direct message the base wrote":     "xanthoria",
+		"a broadcast's copy":                  "yellowhammer",
 	}
 	posts := map[string]string{
 		"a direct post written on this build": rig.post(t, "v1", directSession, directText(words["a direct post written on this build"])),
 		"a direct message the base wrote":     rig.baseDirectMessage(t, directSession, directText(words["a direct message the base wrote"])),
-		"a carried role post no session owns": rig.ownerlessRolePost(t, directText(words["a carried role post no session owns"])),
 	}
-	later := rig.ownerlessRolePost(t, directText(words["a carried role post whose owner was set later"]))
-	if _, err := rig.database.Pool.Exec(ctx, `update message_deliveries set session_id = $2, state = 'sent' where message_id = $1::uuid`, later, directSession); err != nil {
-		t.Fatalf("send the role post's attempt to %s, as a base relay does: %v", directSession, err)
-	}
-	posts["a carried role post whose owner was set later"] = later
 	broadcast := decodeBody[broadcastResponse](t, postBroadcast(t, rig.handler, map[string]any{
 		"body": directText(words["a broadcast's copy"]), "delivery": "steer", "session_ids": []string{directSession},
 	}, "alice"))
 	posts["a broadcast's copy"] = awaitBroadcastDeliveries(t, rig.handler, broadcast.ID).Recipients[0].Message.ID
 	awaitIntentsSettled(t, rig.database, posts["a broadcast's copy"])
 	for what, id := range posts {
-		var issue, artifact, owner *string
-		if err := rig.database.Pool.QueryRow(ctx, `select issue_key, artifact_id::text, direct_session_id from comments where id = $1::uuid`, id).
-			Scan(&issue, &artifact, &owner); err != nil {
+		var issue, artifact *string
+		if err := rig.database.Pool.QueryRow(ctx, `select issue_key, artifact_id::text from comments where id = $1::uuid`, id).
+			Scan(&issue, &artifact); err != nil {
 			t.Fatalf("read the comment of %s: %v", what, err)
 		}
 		if issue != nil || artifact != nil {
 			t.Fatalf("%s is a comment of issue %v and document %v, want neither", what, issue, artifact)
-		}
-		if (what == "a carried role post no session owns") != (owner == nil) {
-			t.Fatalf("%s is owned by %v", what, owner)
 		}
 	}
 	rig.giveSearchableText(t, posts)

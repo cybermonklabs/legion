@@ -809,6 +809,7 @@ func TestABaseRetryOfARetryReleaseOneNeverTried(t *testing.T) {
 	base := roll.startBase(t)
 	awaitReleaseOnePublisher(t, base, "the base")
 	head := roll.startHead(t)
+	issue := roll.makeIssue(t, base, "RNT")
 
 	s, before, after := releaseOneSessionID(), releaseOneSessionID(), releaseOneSessionID()
 	role := "r-rnt-" + strings.ToLower(uniqueProjectKey(t, "R"))
@@ -818,8 +819,8 @@ func TestABaseRetryOfARetryReleaseOneNeverTried(t *testing.T) {
 	toSession := releaseOneStoredMessage(t, roll.database, "", s, "Look at the seventh log.")
 	var toRole string
 	releaseOneScan(t, roll.database, "write a stored message to the role", `
-		insert into messages (author, body, target)
-		values ('{"kind":"user","id":"alice","proven":true}', 'Look at the eighth log.', 'role:' || $1) returning id::text`, []any{role}, &toRole)
+		insert into messages (issue_key, author, body, target)
+		values ($2, '{"kind":"user","id":"alice","proven":true}', 'Look at the eighth log.', 'role:' || $1) returning id::text`, []any{role, issue}, &toRole)
 	releaseOneExec(t, roll.database, "write the stored role message's attempt", `
 		insert into message_deliveries (message_id, attempt, delivery, session_id, state, requested_by)
 		values ($1::uuid, 1, 'steer', $2, 'sent', '{"kind":"user","id":"alice","proven":true}')`, toRole, before)

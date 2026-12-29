@@ -233,7 +233,6 @@ func recordKeptExpiry(ctx context.Context, deps Deps, instance uuid.UUID, stored
 
 type keptDeliveryAttempts struct {
 	owner       model.Event
-	unowned     bool
 	receiptType string
 	fail        func(ctx context.Context, tx pgx.Tx, envelopeID, failure string) ([]settledAttempt, error)
 }
@@ -245,23 +244,19 @@ type settledAttempt struct {
 
 func keptDeliveryAttemptsOf(ctx context.Context, tx pgx.Tx, post listenerwire.DispatchPost, target string) (keptDeliveryAttempts, bool, error) {
 	var owner model.Event
-	var askID, directSessionID *string
+	var askID *string
 	err := tx.QueryRow(ctx, `
-		select issue_key, artifact_id::text, ask_id::text, direct_session_id from comments
+		select issue_key, artifact_id::text, ask_id::text from comments
 		where id = $1 and exists (select 1 from comment_deliveries where comment_id = $1 and target = $2)
-	`, post.ID, target).Scan(&owner.IssueKey, &owner.ArtifactID, &askID, &directSessionID)
+	`, post.ID, target).Scan(&owner.IssueKey, &owner.ArtifactID, &askID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return keptDeliveryAttempts{}, false, nil
 	}
 	if err != nil {
 		return keptDeliveryAttempts{}, false, err
 	}
-	if directSessionID != nil {
-		owner.Payload = model.CommentDeliveryEventPayload{DirectSessionID: directSessionID}
-	}
 	return keptDeliveryAttempts{
 		owner:       owner,
-		unowned:     owner.IssueKey == nil && owner.ArtifactID == nil && directSessionID == nil,
 		receiptType: "comment.delivery",
 		fail: func(ctx context.Context, tx pgx.Tx, envelopeID, failure string) ([]settledAttempt, error) {
 			rows, err := tx.Query(ctx, `
@@ -275,7 +270,6 @@ func keptDeliveryAttemptsOf(ctx context.Context, tx pgx.Tx, post listenerwire.Di
 			return pgx.CollectRows(rows, func(row pgx.CollectableRow) (settledAttempt, error) {
 				payload := model.CommentDeliveryEventPayload{
 					CommentID: post.ID, AskID: askID, Target: target, State: model.DeliveryStateFailed, Error: failure,
-					DirectSessionID: directSessionID,
 				}
 				err := row.Scan(&payload.Attempt, &payload.Delivery, &payload.Duplicate)
 				return settledAttempt{attempt: payload.Attempt, payload: payload}, err
@@ -289,7 +283,7 @@ func settleKeptDelivery(ctx context.Context, deps Deps, tx pgx.Tx, post listener
 	if err != nil || !held {
 		return nil, false, err
 	}
-	if err := attempts.lockOwner(ctx, deps, tx); err != nil {
+	if err := deps.Broker.LockOwners(ctx, tx, attempts.owner); err != nil {
 		return nil, false, err
 	}
 	if err := recordKeptDeliveryEnd(ctx, tx, post, notice); err != nil {
@@ -305,13 +299,6 @@ func settleKeptDelivery(ctx context.Context, deps Deps, tx pgx.Tx, post listener
 	return receipts, true, nil
 }
 
-func (attempts keptDeliveryAttempts) lockOwner(ctx context.Context, deps Deps, tx pgx.Tx) error {
-	if attempts.unowned {
-		return nil
-	}
-	return deps.Broker.LockOwners(ctx, tx, attempts.owner)
-}
-
 func (attempts keptDeliveryAttempts) failCarried(
 	ctx context.Context, deps Deps, tx pgx.Tx, post listenerwire.DispatchPost, envelopeID string, forwardUnconfirmed bool,
 ) (int, []model.Event, error) {
@@ -321,9 +308,6 @@ func (attempts keptDeliveryAttempts) failCarried(
 	}
 	var receipts []model.Event
 	for _, one := range settled {
-		if attempts.unowned {
-			continue
-		}
 		receipt := attempts.owner
 		receipt.Type, receipt.Actor, receipt.Payload = attempts.receiptType, graphWriter, one.payload
 		appended, err := deps.Broker.Append(ctx, tx, receipt)

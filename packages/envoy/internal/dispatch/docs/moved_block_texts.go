@@ -95,7 +95,9 @@ func DrainCopiedBlockTexts(ctx context.Context, pool *store.Pool) (drained int, 
 
 // drainCopiedBatch drains the first movedTextsBatch queued posts past after, in one transaction of
 // the same statements however many posts it holds, since the migrate step waits for each round
-// trip. It lists the posts, takes their owner locks (refs.LockCommentOwners: the owners in one
+// trip. The transaction is bounded and tried again as a batch of the copy is
+// (store.InMovedPostsBatch), so a busy issue does not hold back the writes of the batch's other
+// issues. It lists the posts, takes their owner locks (refs.LockCommentOwners: the owners in one
 // statement, in the key-hash order every owner lock takes, and the rows of the posts no owner holds
 // in id order), reads their revisions and bodies (selectCopiedTexts), splits each body as the index
 // splits a body and chooses each listed block's text by its hash (movedBlockTexts), then records
@@ -104,11 +106,17 @@ func DrainCopiedBlockTexts(ctx context.Context, pool *store.Pool) (drained int, 
 // and so is a revision whose body matches none, which it logs at WARN. It answers the posts it
 // listed and how many revisions it drained.
 func drainCopiedBatch(ctx context.Context, pool *store.Pool, after string) (posts []string, drained int, err error) {
-	tx, err := pool.Begin(ctx)
+	err = store.InMovedPostsBatch(ctx, pool, "the drain of the copied block texts", func(tx pgx.Tx) error {
+		posts, drained, err = drainCopiedPosts(ctx, tx, after)
+		return err
+	})
 	if err != nil {
 		return nil, 0, err
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	return posts, drained, nil
+}
+
+func drainCopiedPosts(ctx context.Context, tx pgx.Tx, after string) (posts []string, drained int, err error) {
 	rows, err := tx.Query(ctx, `
 		select comment_id::text from comment_block_texts_owed
 		where comment_id > $1::uuid and revision = $2
@@ -167,9 +175,6 @@ func drainCopiedBatch(ctx context.Context, pool *store.Pool, after string) (post
 	writes.Queue(`delete from comment_block_texts_owed where comment_id = any($1::uuid[]) and revision = $2`, read, copiedRevision)
 	if err := tx.SendBatch(ctx, writes).Close(); err != nil {
 		return nil, 0, fmt.Errorf("record the posts' texts: %w", err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return nil, 0, err
 	}
 	return posts, len(read), nil
 }

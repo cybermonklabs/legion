@@ -1521,8 +1521,7 @@ type Comment struct {
 	// DirectSessionID is the session whose direct conversation holds the comment: set on each of
 	// its posts (its root, a reply in it, a broadcast's copy, a side question), the session's own
 	// replies among them, and null on a comment of an issue or of a document. A comment has
-	// exactly one of IssueKey, ArtifactID and DirectSessionID, but a carried post to a role no
-	// attempt has brought to a session yet, which has none.
+	// exactly one of IssueKey, ArtifactID and DirectSessionID.
 	DirectSessionID *string `json:"direct_session_id"`
 	// BroadcastID is the broadcast a copy was made from, null on every other comment. A frame is
 	// untrusted, so a reader uses it only to rule a take out.

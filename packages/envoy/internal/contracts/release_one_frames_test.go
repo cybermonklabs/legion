@@ -11,8 +11,7 @@ import (
 )
 
 // releaseOneFrameKinds is the six frames that deliver a direct post, by the name the frames fixture
-// gives each; the fixture's seventh entry, a carried role post's frame, is withheld and none of
-// them.
+// gives each.
 var releaseOneFrameKinds = []string{
 	"direct post",
 	"reply in a direct conversation",
@@ -22,12 +21,11 @@ var releaseOneFrameKinds = []string{
 	"carried direct post",
 }
 
-// releaseOneFrame is one entry of the frames fixture: the kind of frame, whether the edge withholds
-// it, and the targeted frame {event, delivery} as Dispatch sent it.
+// releaseOneFrame is one entry of the frames fixture: the kind of frame, and the targeted frame
+// {event, delivery} as Dispatch sent it.
 type releaseOneFrame struct {
-	Kind     string          `json:"kind"`
-	Withheld bool            `json:"withheld"`
-	Frame    json.RawMessage `json:"frame"`
+	Kind  string          `json:"kind"`
+	Frame json.RawMessage `json:"frame"`
 }
 
 // TestEachReleaseOneFrameIsValidUnderTheBaseSchema holds each frame release 1 sends for a direct
@@ -58,7 +56,6 @@ func TestEachReleaseOneFrameIsValidUnderTheBaseSchema(t *testing.T) {
 	frames := map[string]json.RawMessage{}
 	for _, entry := range entries {
 		switch {
-		case entry.Withheld:
 		case !slices.Contains(releaseOneFrameKinds, entry.Kind):
 			t.Errorf("the frames fixture holds a frame of kind %q, which is none of the six %q", entry.Kind, releaseOneFrameKinds)
 		case frames[entry.Kind] != nil:

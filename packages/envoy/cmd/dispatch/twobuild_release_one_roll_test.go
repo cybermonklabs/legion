@@ -524,15 +524,6 @@ func ageReleaseOneAttempts(t *testing.T, database *store.Store, posts ...string)
 		where post_id = any($1::uuid[]) and state = 'pending'`, posts)
 }
 
-// releaseOneOwner is the comment id's owner: the session its direct_session_id names, "" for none,
-// and the role its carried mark names.
-func releaseOneOwner(t *testing.T, database *store.Store, id string) (session, role string) {
-	t.Helper()
-	releaseOneScan(t, database, "read the owner of "+id,
-		`select coalesce(direct_session_id, ''), coalesce(carried_role, '') from comments where id = $1::uuid`, []any{id}, &session, &role)
-	return session, role
-}
-
 // releaseOneParties is the parties of the comment id's graph node, sorted, and whether it has one.
 func releaseOneParties(t *testing.T, database *store.Store, id string) ([]string, bool) {
 	t.Helper()

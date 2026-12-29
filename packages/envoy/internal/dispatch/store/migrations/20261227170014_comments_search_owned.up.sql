@@ -1,8 +1,7 @@
 -- 20261227170014_comments_search_owned.up.sql
 --
--- A comment with no issue and no document, a post of a direct conversation or a message to a role
--- carried to the comment side before its owner is set, stores no search vector and queues no
--- search item, so it is in no search source of either build. Every comment the release before this
+-- A comment with no issue and no document, a post of a direct conversation, stores no search vector
+-- and queues no search item, so it is in no search source of either build. Every comment the release before this
 -- one writes has an issue or a document, and keeps both as before.
 --
 -- comments_search (0059, its function 0087's) keeps its function and gains a condition on its

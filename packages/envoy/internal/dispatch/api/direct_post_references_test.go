@@ -17,15 +17,12 @@ import (
 // TestTheReferenceReadsTreatADirectPostAsADirectMessage: a reference read of a direct post answers
 // it only to its conversation: at /api/v1/references and /api/v2/references, its node to S and to
 // a person, and 404 to T and to a credential that names no session; a block of it 404 to everyone;
-// and GET /api/v1/reference-targets names it gone to everyone. A carried post to a role that no
-// session owns is read by the person scope alone: 200 to a person, 404 to an open viewer and to a
-// session, the role's holder among them. A reference read that kept a direct post's node by its
-// stored visibility alone answers it to T and to the open viewer.
+// and GET /api/v1/reference-targets names it gone to everyone. A reference read that kept a direct
+// post's node by its stored visibility alone answers it to T and to the open viewer.
 func TestTheReferenceReadsTreatADirectPostAsADirectMessage(t *testing.T) {
 	t.Parallel()
 	rig := newDirectPostRig(t)
 	post := rig.post(t, "v1", directSession, directText("A direct post the references read"))
-	ownerless := rig.ownerlessRolePost(t, directText("A carried role post the references read"))
 	var block string
 	if err := rig.database.Pool.QueryRow(context.Background(),
 		`select block_id from comment_blocks where comment_id = $1 order by block_id limit 1`, post).Scan(&block); err != nil {
@@ -57,7 +54,6 @@ func TestTheReferenceReadsTreatADirectPostAsADirectMessage(t *testing.T) {
 		}{
 			{"the direct post", reference(post), []string{"S", "a person"}},
 			{"a block of the direct post", reference(post) + "#b-" + block, nil},
-			{"the carried role post no session owns", reference(ownerless), []string{"a person"}},
 		} {
 			path := "/api/" + version + "/references?" + url.Values{"to": {row.ref}}.Encode()
 			for _, reader := range readers {
@@ -125,9 +121,8 @@ func TestBlockTextsLeavesOutADirectPostsBlock(t *testing.T) {
 
 // TestEveryReleaseOneCommentWriteStoresExactlyOneOwner: every comment a writer of release 1
 // stores (postWriters, each driven once on the capture's rig) names exactly one of its issue, its
-// document and its session (comments.issue_key, artifact_id and direct_session_id), so only a
-// carried post to a role, which the bridge writes, has none. A writer that stored a
-// direct post or a reply with no owner, or with two, fails its row.
+// document and its session (comments.issue_key, artifact_id and direct_session_id). A writer that
+// stored a direct post or a reply with no owner, or with two, fails its row.
 func TestEveryReleaseOneCommentWriteStoresExactlyOneOwner(t *testing.T) {
 	t.Parallel()
 	rig := newReleaseOneRig(t)
@@ -156,7 +151,7 @@ func TestEveryReleaseOneCommentWriteStoresExactlyOneOwner(t *testing.T) {
 			}
 			rows, err := rig.database.Pool.Query(context.Background(), `
 				select id::text, num_nonnulls(issue_key, artifact_id, direct_session_id),
-				       concat_ws(' ', 'issue', issue_key, 'document', artifact_id::text, 'session', direct_session_id, 'carried', carried_role)
+				       concat_ws(' ', 'issue', issue_key, 'document', artifact_id::text, 'session', direct_session_id)
 				from comments where id = any($1::uuid[]) order by id`, added)
 			if err != nil {
 				t.Fatalf("read the owners of the comments %s stored: %v", writer.name(), err)

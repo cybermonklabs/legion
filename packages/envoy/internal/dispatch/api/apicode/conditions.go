@@ -394,8 +394,6 @@ var (
 	// DirectReplyToAnOwnedComment is an answer at the direct-reply route to a comment an issue or a
 	// document owns.
 	DirectReplyToAnOwnedComment = Condition{"direct reply to a comment an issue or a document owns"}
-	// WriteOfACommentNoSessionOwns is a write of a carried post to a role that no session owns yet.
-	WriteOfACommentNoSessionOwns = Condition{"write of a carried post no session owns"}
 	// UnsubscribeRequestNotTheSession is a read or report of a session's unsubscribe requests
 	// from a person's cookie or from another session.
 	UnsubscribeRequestNotTheSession = Condition{"unsubscribe request read or report from a cookie or another session"}

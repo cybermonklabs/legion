@@ -136,11 +136,10 @@ func commentEvents(t *testing.T, database *store.Store, eventType, post string) 
 
 // TestTheTakeOfADirectPostRefusesEachCaseATakeOfAMessageRefuses: the take of a direct post keeps
 // every check of a message's take, in its order and with its code, and holds the take to a post
-// written to the session itself (its one mention session:<id>): a post to a role is never taken,
-// though S owns it now and every other check passes. A refusal records no acceptance and appends
-// no comment.accepted. A frame forged to name a real attempt is answered the post's stored body,
-// accepted once: a repeat by the same session answers the same attempt and writes nothing.
-// Dropping any check, or reading the post's owner where the take needs its mention, fails a row.
+// written to the session itself (its one mention session:<id>). A refusal records no acceptance and
+// appends no comment.accepted. A frame forged to name a real attempt is answered the post's stored
+// body, accepted once: a repeat by the same session answers the same attempt and writes nothing.
+// Dropping any check fails a row.
 func TestTheTakeOfADirectPostRefusesEachCaseATakeOfAMessageRefuses(t *testing.T) {
 	t.Parallel()
 	rig := newDirectPostRig(t)
@@ -171,13 +170,6 @@ func TestTheTakeOfADirectPostRefusesEachCaseATakeOfAMessageRefuses(t *testing.T)
 		}, directSession, directAnswer{404, "COMMENT_NOT_FOUND"}, directAnswer{404, "DELIVERY_NOT_FOUND"}},
 		{"a comment on an issue", func(t *testing.T, _ string) (string, int) { return issueComment(t) }, directSession,
 			directAnswer{409, "ACCEPT_NOT_DIRECT"}, directAnswer{409, "ACCEPT_NOT_DIRECT"}},
-		{"a post to a role S owns, a person's Send of a moment ago", func(t *testing.T, _ string) (string, int) {
-			return rig.carriedMessage(t, model.Actor{Kind: "user", ID: "alice"}, "role:"+directRole, directSession, "sent",
-				directText("A role post S took")), 1
-		}, directSession, directAnswer{409, "ACCEPT_NOT_DIRECT"}, directAnswer{409, "ACCEPT_NOT_DIRECT"}},
-		{"a carried post no session owns", func(t *testing.T, _ string) (string, int) {
-			return rig.ownerlessRolePost(t, directText("A role post nobody owns")), 1
-		}, directSession, directAnswer{409, "COMMENT_HAS_NO_OWNER"}, directAnswer{409, "COMMENT_HAS_NO_OWNER"}},
 		{"a post a session wrote", func(t *testing.T, _ string) (string, int) {
 			return rig.carriedMessage(t, model.Actor{Kind: "session", ID: strangerSession}, "session:"+directSession, directSession, "sent",
 				directText("A session's post to S")), 1

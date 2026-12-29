@@ -753,8 +753,7 @@ func (s *server) retryCommentMention(w http.ResponseWriter, r *http.Request, act
 		writeError(w, r, apicode.CommentNotFound, "comment not found")
 		return
 	}
-	if comment.IssueKey == nil && comment.ArtifactID == nil && actor.Kind == "session" &&
-		(comment.DirectSessionID == nil || *comment.DirectSessionID != actor.ID) {
+	if comment.IssueKey == nil && comment.ArtifactID == nil && actor.Kind == "session" && *comment.DirectSessionID != actor.ID {
 		writeError(w, r, apicode.ThreadForbidden, "session "+actor.ID+" is not the session of this direct conversation")
 		return
 	}
@@ -811,9 +810,8 @@ func (s *server) retryCommentMention(w http.ResponseWriter, r *http.Request, act
 }
 
 // retryTargetOf is the mention of comment that a Retry naming target opens an attempt of. A message
-// route takes no target: its Retry is one at messageMentionOf, so a post to a role goes to the
-// role's holder also once a session owns the post (messageTargetOfComment), and a post with none has
-// nothing to retry there.
+// route takes no target: its Retry is one at messageMentionOf, and a post with none has nothing to
+// retry there.
 func retryTargetOf(r *http.Request, comment model.Comment, target *string) (string, error) {
 	if onMessageRoute(r.Context()) {
 		if target = messageMentionOf(comment); target == nil {
@@ -922,14 +920,14 @@ func (s *server) planCommentReply(
 	if err != nil {
 		return plan, err
 	}
-	if comment.IssueKey == nil && comment.ArtifactID == nil && comment.DirectSessionID != nil {
+	if comment.DirectSessionID != nil {
 		head := comment
 		if comment.ReplyTo != nil {
 			if head, err = s.loadComment(ctx, tx, *comment.ReplyTo); err != nil {
 				return plan, err
 			}
 		}
-		replyProject, replyParties = graphstore.CommentScope("", "", *comment.DirectSessionID, "", head.Author)
+		replyProject, replyParties = graphstore.CommentScope("", "", *comment.DirectSessionID, head.Author)
 	}
 	if plan.stored, err = commentStored(ctx, tx, plan.id, who, plan.createdAt, graphstore.VisibilityProject, nil, comment.ArtifactID, replyProject, replyParties); err != nil {
 		return plan, err
@@ -1118,17 +1116,6 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 			return
 		}
 		attempt = pinned
-	}
-	if carriedWithNoOwner(comment) {
-		if err := lockCarriedThread(r.Context(), tx, comment); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		if err := moveCarriedOwner(r.Context(), tx, comment, actor.ID); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		comment.DirectSessionID = &actor.ID
 	}
 	if input.CommandOutcome != nil && (!model.IsCommandLine(comment.Body) || attempt.AcceptedAt == nil || deref(attempt.SessionID) != actor.ID) {
 		writeError(w, r, apicode.ReplyForbidden, "command_outcome requires the original session of an accepted direct command Send or Aside")

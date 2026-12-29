@@ -360,8 +360,8 @@ drop function write_comment_of_message(), write_comment_history_of_message(), wr
   write_comment_attempt_of_message(), write_message_attempt_of_comment(), delete_message_of_comment(),
   write_comment_dismissal_of_message(), write_comment_send_key_of_message(), write_comment_source_of_message(),
   name_question_comment_of_message(), comment_message_delete(uuid, timestamptz, jsonb),
-  message_comment_delete(uuid, timestamptz, jsonb), message_thread_takes_session(uuid), message_comments_make(uuid[]),
-  message_thread_role(uuid), message_thread_session(uuid), message_thread_head(uuid), message_bridge_enter();
+  message_comment_delete(uuid, timestamptz, jsonb), message_comments_make(uuid[]), message_thread_session(uuid),
+  message_thread_head(uuid), message_bridge_enter();
 drop function if exists backlink_mark_message_block_refs();
 drop function if exists backlink_mark_message_blocks();
 drop function if exists refs_decisions_forms_owe_inserted_message_block_refs();

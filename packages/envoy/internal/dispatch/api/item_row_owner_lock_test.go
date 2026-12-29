@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -160,18 +159,6 @@ var itemRowLockTable = []itemRowLockCase{
 		file:     "internal/dispatch/refs/item_blocks.go",
 		function: "IndexOwedItemBlocks",
 		ready:    readyDirectPostItemBlocksDrain,
-	},
-	{
-		name:     "the relay's record of the session that holds a carried post's role",
-		file:     "internal/dispatch/api/relay_comment_intent.go",
-		function: "moveCarriedOwner",
-		ready:    readyRolePostResolution,
-	},
-	{
-		name:     "the relay's settle at the session a carried post's role reached",
-		file:     "internal/dispatch/api/relay_comment_intent.go",
-		function: "moveCarriedOwner",
-		ready:    readyRolePostSettle,
 	},
 }
 
@@ -1042,89 +1029,6 @@ func readyDirectPostItemBlocksDrain(t *testing.T) lockedItemWrite {
 		func(ctx context.Context, pool *store.Pool) (bool, error) {
 			return refs.IndexOwedItemBlocks(ctx, pool, refs.OwedItemBlock{Kind: refs.ItemComment, ID: post}, rig.served.deps.Origins)
 		})
-}
-
-// rolePostRelay is a relay's write, on one connection, of a message that the release before wrote to
-// a role and that no session owns yet: write makes it with the post's one attempt, which the relay
-// has claimed, and leaves the post to directSession.
-func rolePostRelay(t *testing.T, writes string, write func(ctx context.Context, relay *commentRelay, claim attemptClaim) error) lockedItemWrite {
-	t.Helper()
-	ctx := context.Background()
-	_, database, deps, _ := newRegisteredTestServer(t, testServerOptions{})
-	intent := model.DeliveryIntent{PostKind: model.IntentPostMessage, Target: "role:" + directRole, Attempt: 1}
-	claim := attemptClaim{attempt: 1}
-	if err := database.Pool.QueryRow(ctx, `
-		insert into messages (author, body, target) values ('{"kind":"user","id":"alice"}', 'To the role.', $1)
-		returning id::text`, intent.Target).Scan(&intent.PostID); err != nil {
-		t.Fatalf("write the message to the role: %v", err)
-	}
-	if err := database.Pool.QueryRow(ctx, `
-		insert into message_deliveries (message_id, attempt, delivery, session_id, state, claimed_at)
-		values ($1, 1, 'steer', '', 'pending', now()) returning claimed_at`, intent.PostID).Scan(&claim.claimedAt); err != nil {
-		t.Fatalf("write the message's attempt: %v", err)
-	}
-	if err := database.Pool.QueryRow(ctx, `
-		insert into delivery_intents (post_kind, post_id, target, attempt, addressee, reason, delivery, dedupe_id, claimed_at)
-		values ($1, $2::uuid, $3, 1, $3, 'direct', 'steer', $2::uuid::text || ':steer', $4) returning id::text`,
-		intent.PostKind, intent.PostID, intent.Target, claim.claimedAt).Scan(&intent.ID); err != nil {
-		t.Fatalf("write the attempt's intent: %v", err)
-	}
-	callStore, pid := oneConnectionStore(t, deps)
-	callDeps := deps
-	callDeps.Store, callDeps.Notices = callStore, nil
-	served := register(http.NewServeMux(), t.Context(), callDeps)
-	testcleanup.Add(t, served.waitBackground)
-	comment, err := served.loadComment(ctx, database.Pool, intent.PostID)
-	if err != nil {
-		t.Fatalf("load the message's comment: %v", err)
-	}
-	relay := &commentRelay{s: served, intent: intent, comment: comment, actor: model.Actor{Kind: "user", ID: "alice"}}
-	var writeErr error
-	return lockedItemWrite{
-		database: database,
-		post:     intent.PostID,
-		pid:      pid,
-		writes:   writes,
-		call: func() string {
-			writeErr = write(ctx, relay, claim)
-			return fmt.Sprintf("error %v", writeErr)
-		},
-		wrote: func(t *testing.T) {
-			var owner *string
-			if err := database.Pool.QueryRow(ctx, `select direct_session_id from comments where id = $1`, intent.PostID).Scan(&owner); err != nil {
-				t.Fatalf("read the owner of the role's post: %v", err)
-			}
-			if writeErr != nil || owner == nil || *owner != directSession {
-				t.Fatalf("the relay's write once the post's row was released answered %v and left the post to %v, want %s", writeErr, owner, directSession)
-			}
-		},
-	}
-}
-
-func readyRolePostResolution(t *testing.T) lockedItemWrite {
-	t.Helper()
-	return rolePostRelay(t, "the owner the resolution gives the post", func(ctx context.Context, relay *commentRelay, claim attemptClaim) error {
-		resolved := ResolvedMention{Target: relay.intent.Target, Delivery: "steer", SessionID: new(directSession)}
-		_, _, _, held, err := relay.s.recordCommentIntentResolution(ctx, relay.intent, relay.comment, resolved, claim, nil)
-		if err == nil && !held {
-			return errors.New("the relay no longer holds the attempt")
-		}
-		return err
-	})
-}
-
-func readyRolePostSettle(t *testing.T) lockedItemWrite {
-	t.Helper()
-	return rolePostRelay(t, "the owner the settle gives the post", func(ctx context.Context, relay *commentRelay, claim attemptClaim) error {
-		outcome, err := relay.s.settleRelayIntent(ctx, relay.intent, relay, relaySettle{
-			claim: claim, intentState: model.IntentSent, attemptState: model.DeliveryStateSent, updateAttempt: true,
-			answered: &listenerAnswered{sessionID: new(directSession)},
-		}, model.Fence{})
-		if err == nil && !outcome.Settled {
-			return errors.New("the relay settled nothing")
-		}
-		return err
-	})
 }
 
 func (f itemRowFixture) commentBody(t *testing.T, commentID string) string {

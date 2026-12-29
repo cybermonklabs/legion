@@ -16,10 +16,10 @@ const releaseOneOwnerlessSubtest = "no_ownerless_comment_names_an_owned_item"
 
 // requireNoOwnerlessCommentNamesAnOwnedItem is the subtest no_ownerless_comment_names_an_owned_item
 // that each test of c-rollout's rows whose roll is its own ends with, on that roll's database: no
-// comment of no issue and no document, a direct post or a carried post to a role, whichever build
-// wrote it, holds an ask_id or a reply_to naming a comment an issue or a document owns. The base's
-// reply-chain reads follow those columns to an issue's, a document's or an ask's thread, so such a
-// post would show there. It fails naming each such comment and what it names.
+// comment of no issue and no document, a direct post whichever build wrote it, holds an ask_id or a
+// reply_to naming a comment an issue or a document owns. The base's reply-chain reads follow those
+// columns to an issue's, a document's or an ask's thread, so such a post would show there. It fails
+// naming each such comment and what it names.
 func requireNoOwnerlessCommentNamesAnOwnedItem(t *testing.T, database *store.Store) {
 	t.Helper()
 	t.Run(releaseOneOwnerlessSubtest, func(t *testing.T) {

@@ -14,11 +14,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"credential, the session naming itself in actor, with the plugin's timing fields envoy_stored_at and " +
 			"plugin_receipt_to_accept_ms where it has them, and first_handling, the token of the listener's record of the " +
 			"attempt's first handoff to the session: a cookie caller and another session's attempt are 403 " +
-			"ACCEPT_FORBIDDEN, and a carried post to a role that no session owns yet 409 COMMENT_HAS_NO_OWNER. One " +
-			"compare-and-set: only a post of a direct conversation written to that session itself, its one mention " +
-			"session:<id>, on no issue and no document, neither a broadcast's copy nor in a copy's thread (409 " +
-			"ACCEPT_NOT_DIRECT; a post to a role is never taken, though the session owns it), that a person wrote (409 " +
-			"ACCEPT_NOT_WRITTEN_BY_PERSON) themselves, not an agent for them (409 ACCEPT_WRITTEN_BY_AGENT), sent as a Send " +
+			"ACCEPT_FORBIDDEN. One compare-and-set: only a post of a direct conversation written to that session " +
+			"itself, its one mention session:<id>, on no issue and no document, neither a broadcast's copy nor in a " +
+			"copy's thread (409 ACCEPT_NOT_DIRECT), that a person wrote (409 ACCEPT_NOT_WRITTEN_BY_PERSON) themselves, not an agent for them (409 ACCEPT_WRITTEN_BY_AGENT), sent as a Send " +
 			"or an Aside (409 ACCEPT_NOT_ASIDE_OR_STEER); only the post's latest attempt to that session (409 " +
 			"ACCEPT_SUPERSEDED), when no attempt of it was accepted before (409 ACCEPT_ALREADY_ACCEPTED), which a person " +
 			"requested (409 ACCEPT_NOT_REQUESTED_BY_PERSON), that person being the post's author (409 " +
@@ -44,7 +42,6 @@ var _ = declareRow(func(s *server) routeRow {
 		SessionOwnsKey: true,
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal, commentMissingRefusal, deliveryMissingRefusal,
-			{Condition: apicode.WriteOfACommentNoSessionOwns, Code: apicode.CommentHasNoOwner},
 			{Condition: apicode.AcceptNotTheRecipient, Code: apicode.AcceptForbidden},
 			{Condition: apicode.AcceptOfIndirectMessage, Code: apicode.AcceptNotDirect},
 			{Condition: apicode.AcceptOfMessageNoPersonWrote, Code: apicode.AcceptNotWrittenByPerson},

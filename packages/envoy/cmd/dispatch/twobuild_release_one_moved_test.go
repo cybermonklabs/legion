@@ -23,7 +23,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -525,18 +524,17 @@ func releaseOneRecordOf(t *testing.T, database *store.Store, side releaseOneSide
 
 // TestTheCarriedHistoryReadsOnTheHeadAlone: the base writes through its own API each shape
 // c-carry-history lists that a request makes (requestReleaseOneShapes), beside a keyed message, and
-// SQL writes the shapes no request makes (storetest.SeedUnrequestedMessageShapes says why of each), a
-// message with no issue to a role among them. With the base stopped and release 1 alone, booted
-// until it announces its build: each message reads as its comment, with the base's author, times,
-// thread, quote, attempts and history, and alice's read marks, dismissals and pin read as the base
-// answered them; the role post is refused by id, by prefix and by reference to a session and read by
-// the person scope, and a census tick while it has no owner gives its node the author and role:R;
-// after release 1's relay names session S, S reads it by id and by reference, and after one census
-// tick the node's parties are the author and session:S. Each reference resolves now and at a cut
-// before the migrations. At the present and at that cut, a moved issue post is found by its words, and
-// no reader's search finds the moved direct message by words or by meaning, or the deleted message by
-// a word it held, which no read of it gives either. The keyed write repeated answers its first post,
-// and of the attempts only the pending ones are published, each once under its message's send key.
+// SQL writes the shapes no request makes (storetest.SeedUnrequestedMessageShapes says why of each).
+// With the base stopped and release 1 alone, booted until it announces its build: each message
+// reads as its comment, with the base's author, times, thread, quote, attempts and history, and
+// alice's read marks, dismissals and pin read as the base answered them; the direct message to S is
+// read by id, by prefix and by reference by S and by the person scope, and is refused to another
+// session, and after a census tick its node's parties are the author and session:S. Each reference
+// resolves now and at a cut before the migrations. At the present and at that cut, a moved issue
+// post is found by its words, and no reader's search finds the moved direct message by words or by
+// meaning, or the deleted message by a word it held, which no read of it gives either. The keyed
+// write repeated answers its first post, and of the attempts only the pending ones are published,
+// each once under its message's send key.
 func TestTheCarriedHistoryReadsOnTheHeadAlone(t *testing.T) {
 	t.Parallel()
 	roll := newReleaseOneRoll(t, false)
@@ -579,17 +577,8 @@ func TestTheCarriedHistoryReadsOnTheHeadAlone(t *testing.T) {
 		}
 	}
 
-	rolePost := shapes[storetest.ShapeRoleNoSession][0]
-	roll.listener.setRole(role, sessions[0])
-	// Release 1's relay writes the holder it resolves onto the attempt, and so makes it the post's
-	// owner, when it takes the intent and before it sends (recordCommentIntentResolution); the
-	// intent's own back-off keeps it from taking the intent until the ownerless reads are done.
-	releaseOneExec(t, roll.database, "keep the role post's intent in back-off", `
-		update delivery_intents set next_attempt_at = now() + interval '1 hour' where post_id = $1::uuid and state = 'pending'`, rolePost)
-	releaseCensus := holdWorkerLeases(t, "the census ticks", roll.database, []string{docs.BlockIndexLease})
 	broker := ciphertokentest.NewStubBroker(t)
 	head := roll.startHead(t, releaseOneEmbedderEnv(fake, releaseOneHeadSender), releaseOneBrokerEnv(t, broker))
-	sToken := releaseOneTokenReader(broker, ciphertokentest.NewCaller(t), sessions[0], roll.project)
 	testwait.Until(t, "release 1 to announce its build", func() (int, bool) {
 		announced := releaseOneCount(t, roll.database, "read the announcements", `select count(*) from server_build_announcements where commit = $1`, roll.executable.stamp)
 		return announced, announced > 0
@@ -617,28 +606,13 @@ func TestTheCarriedHistoryReadsOnTheHeadAlone(t *testing.T) {
 			t.Errorf("release 1 answers alice's mark on %s with %s, the base answered %s", path, got, want)
 		}
 	}
-	if owner, _ := releaseOneOwner(t, roll.database, rolePost); owner != "" {
-		t.Fatalf("the role post took owner %q before its ownerless reads", owner)
-	}
-	alice := graphstore.PartyPerson(dispatchTestLogin)
-	requireReleaseOneReads(t, head, issue, rolePost, sToken, false, "the role post with no owner")
-	requireReleaseOneReads(t, head, issue, rolePost, releaseOnePersonReader(), true, "the role post with no owner")
+	direct := shapes[storetest.ShapePendingDirect][0]
+	caller := ciphertokentest.NewCaller(t)
+	requireReleaseOneReads(t, head, issue, direct, releaseOneTokenReader(broker, caller, sessions[0], roll.project), true, "the moved direct message")
+	requireReleaseOneReads(t, head, issue, direct, releaseOneTokenReader(broker, caller, sessions[1], roll.project), false, "the moved direct message")
+	requireReleaseOneReads(t, head, issue, direct, releaseOnePersonReader(), true, "the moved direct message")
 	runReleaseOneCensusTick(t, roll.database)
-	requireReleaseOneParties(t, roll.database, rolePost, []string{alice, "role:" + role}, "the role post with no owner")
-	releaseOneEndBackOff(t, roll.database, rolePost)
-	requireReleaseOneDeliveredOnce(t, roll, rolePost, sessions[0], releaseOneRelayWait, "the role post's attempt to S")
-	testwait.Until(t, "the role post's owner to become S", func() (string, bool) {
-		owner, _ := releaseOneOwner(t, roll.database, rolePost)
-		return owner, owner == sessions[0]
-	})
-	for read, status := range releaseOneReadStatuses(t, head, issue, rolePost, sToken) {
-		if read != "by prefix" && status != http.StatusOK {
-			t.Errorf("S's read of the role post %s answered %d, want 200", read, status)
-		}
-	}
-	runReleaseOneCensusTick(t, roll.database)
-	requireReleaseOneParties(t, roll.database, rolePost, []string{alice, "session:" + sessions[0]}, "after release 1's relay named S and a census tick")
-	releaseCensus()
+	requireReleaseOneParties(t, roll.database, direct, []string{graphstore.PartyPerson(dispatchTestLogin), graphstore.PartySession(sessions[0])}, "after a census tick")
 
 	cited := shapes[storetest.ShapeCitesMessage][1]
 	citing := shapes[storetest.ShapeCitesMessage][0]
@@ -682,7 +656,6 @@ func TestTheCarriedHistoryReadsOnTheHeadAlone(t *testing.T) {
 	}
 	// Search finds no direct post, as it finds no direct message at the base: under no reader, by
 	// its words or by meaning, at the present or at a cut.
-	direct := shapes[storetest.ShapePendingDirect][0]
 	for _, reader := range []releaseOneReader{releaseOnePersonReader(), releaseOneOpenViewer(), releaseOneSessionReader(sessions[0]), releaseOneSessionReader(sessions[2])} {
 		for _, at := range []string{"", cut} {
 			if hit, found := releaseOneFound(releaseOneSearchAt(t, head, "direct message still on its way", reader, at), direct); found {
@@ -831,21 +804,16 @@ func TestADirectPostDrainedByBothBuildsKeepsItsReferences(t *testing.T) {
 }
 
 // TestAKeptRoleCopysEndIsSettledByReleaseOne: a kept role copy ends while a base process holds the
-// outbox, for a queued release-1 attempt to that role, a release-1 Retry of a base message carried
-// to the role on an issue: the base's kept-role expiry pass takes no owner lock, the test holding
-// the issue's, leaves the attempt queued, records the copy's end and moves its cursor past the
-// notice; the next release-1 holder of the outbox settles the attempt failed, and its receipt
-// keeps the notice's forward_unconfirmed. A base message to the role on no issue and no document is
-// one the base publishes and neither keeps nor settles, as main does, its broker appending no event
-// of such a message, while a later base post still reaches its session on time; release 1 keeps it
-// once it holds the outbox. A release-1 Retry of it fares as the one on an issue, whose
-// owner key the base reads none of, except that release 1 settles that attempt failed with no
-// receipt, a carried post with no owner having no owner to append one on, so the row reads the
-// attempt's own row; and a later notice, of the base's own role message on an issue, is settled
-// by the base. With the record of that second copy's end put back past its 73 hours while the base
-// holds the outbox, beside a message-kind record as old, the base's prune deletes the message-kind
-// record and the comment-kind record survives; release 1 still settles the attempt, and its prune
-// then deletes the comment-kind record.
+// outbox, for a queued release-1 attempt to that role, a release-1 Retry of a base message to the
+// role on an issue: the base's kept-role expiry pass takes no owner lock, the test holding the
+// issue's, leaves the attempt queued, records the copy's end and moves its cursor past the notice;
+// the next release-1 holder of the outbox settles the attempt failed, and its receipt keeps the
+// notice's forward_unconfirmed. A release-1 Retry of a second base message to the role, on another
+// issue, fares as the first; and a later notice, of the base's own role message on that issue, is
+// settled by the base. With the record of the second copy's end put back past its 73 hours while
+// the base holds the outbox, beside a message-kind record as old, the base's prune deletes the
+// message-kind record and the comment-kind record survives; release 1 still settles the attempt,
+// and its prune then deletes the comment-kind record.
 func TestAKeptRoleCopysEndIsSettledByReleaseOne(t *testing.T) {
 	t.Parallel()
 	roll := newReleaseOneRoll(t, true)
@@ -860,29 +828,15 @@ func TestAKeptRoleCopysEndIsSettledByReleaseOne(t *testing.T) {
 	target := "role:" + role
 
 	carried := releaseOneIssueMessage(t, base, issue, "A base message to the role, which release 1 retries.", target, nil)
-	ownerless := releaseOneRoleMessage(t, roll.database, role, "A base message to the role on no issue, which release 1 retries.", false)
+	second := releaseOneIssueMessage(t, base, ownIssue, "A second base message to the role, which release 1 retries.", target, nil)
 	own := awaitReleaseOneKeptCopy(t, roll, releaseOneBaseSender, listenerwire.DispatchPostMessage,
 		releaseOneIssueMessage(t, base, ownIssue, "The base's own message to the role.", target, nil), role, 1)
 	awaitReleaseOneKeptCopy(t, roll, releaseOneBaseSender, listenerwire.DispatchPostMessage, carried, role, 1)
-	// The base appends no event of a message on no issue to a role ("ownerless event requires
-	// session target", events/broker.go at the base pin): its relay publishes the attempt and
-	// neither keeps nor settles it.
-	testwait.Until(t, "the base's relay to publish the attempt of the role message on no issue", func() ([]releaseOneSend, bool) {
-		sends := roll.listener.sendsOf(ownerless, releaseOneBaseSender)
-		return sends, len(sends) > 0
-	})
-	if attempt := releaseOneAttemptOf(t, roll.database, ownerless, target, 1); attempt.State != model.DeliveryStatePending {
-		t.Errorf("the base's relay left the attempt of the role message on no issue %+v, want it pending", attempt)
-	}
-	other := releaseOneSessionID()
-	later := releaseOneDirectMessage(t, base, other, "A later base message to another session.", "steer", nil)
-	requireReleaseOneDeliveredOnce(t, roll, later, other, releaseOneOnTime, "the base's later message to another session")
-
+	awaitReleaseOneKeptCopy(t, roll, releaseOneBaseSender, listenerwire.DispatchPostMessage, second, role, 1)
 	stop(t, base)
 	awaitReleaseOnePublisher(t, head, "release 1")
-	awaitReleaseOneKeptCopy(t, roll, releaseOneHeadSender, listenerwire.DispatchPostComment, ownerless, role, 1)
 	retried := map[string]releaseOneKeptCopy{}
-	for _, post := range []string{carried, ownerless} {
+	for _, post := range []string{carried, second} {
 		answer := requireReleaseOneStatus(t, "release 1's Retry of "+post+" to the role", releaseOneCall(t, head, http.MethodPost, "/api/v1/comments/"+post+"/deliveries",
 			map[string]any{"delivery": "steer", "target": target}, asReleaseOnePerson()), http.StatusCreated)
 		retried[post] = awaitReleaseOneKeptCopy(t, roll, releaseOneHeadSender, listenerwire.DispatchPostComment, post, role, releaseOneAnsweredAttempt(t, answer))
@@ -896,7 +850,7 @@ func TestAKeptRoleCopysEndIsSettledByReleaseOne(t *testing.T) {
 	// so a queued backend alone names no pass.
 	_, letGo := holdReleaseOneOwnerLock(t, roll.database, issue)
 	first := endReleaseOneKeptCopy(t, roll, retried[carried], true)
-	endReleaseOneKeptCopy(t, roll, retried[ownerless], false)
+	endReleaseOneKeptCopy(t, roll, retried[second], false)
 	last := endReleaseOneKeptCopy(t, roll, own, false)
 	// A base write wakes the base's outbox, whose fallback pass runs the expiry pass right after it
 	// (outbox serve), rather than at the pass's own 30 s tick. The issue is a new one, so its write
@@ -909,7 +863,7 @@ func TestAKeptRoleCopysEndIsSettledByReleaseOne(t *testing.T) {
 		return fmt.Sprintf("cursor %d, notices %d to %d", cursor, first, last), cursor >= last
 	})
 	t.Logf("phase=expiry cursor wait elapsed=%s", time.Since(cursorWait))
-	for _, post := range []string{carried, ownerless} {
+	for _, post := range []string{carried, second} {
 		kept := retried[post]
 		if attempt := releaseOneAttemptOf(t, roll.database, post, target, kept.attempt); attempt.State != model.DeliveryStateQueued {
 			t.Errorf("the base's kept-role expiry pass settled release 1's attempt %d of %s, which reads %s", kept.attempt, post, attempt.State)
@@ -924,13 +878,13 @@ func TestAKeptRoleCopysEndIsSettledByReleaseOne(t *testing.T) {
 		t.Errorf("the base left its own role message's attempt %+v at its kept copy's end, want it failed with %q", settled, model.KeptDeliveryExpiredError(false))
 	}
 
-	aged := retried[ownerless]
-	releaseOneExec(t, roll.database, "write a message-kind record of the end of "+ownerless+"'s copy, for the base's prune to delete", `
+	aged := retried[second]
+	releaseOneExec(t, roll.database, "write a message-kind record of the end of "+second+"'s copy, for the base's prune to delete", `
 		insert into kept_delivery_expiries (envelope_id, role, post_kind, post_id, forward_unconfirmed)
-		values ($1, $2, 'message', $3::uuid, false) on conflict do nothing`, aged.envelope, role, ownerless)
-	releaseOneExec(t, roll.database, "put the records of the end of "+ownerless+"'s copy past their 73 hours", `
+		values ($1, $2, 'message', $3::uuid, false) on conflict do nothing`, aged.envelope, role, second)
+	releaseOneExec(t, roll.database, "put the records of the end of "+second+"'s copy past their 73 hours", `
 		update kept_delivery_expiries set recorded_at = now() - make_interval(secs => $4)
-		where envelope_id = $1 and role = $2 and post_id = $3::uuid`, aged.envelope, role, ownerless, (store.KeptDeliveryExpiryRetention + time.Hour).Seconds())
+		where envelope_id = $1 and role = $2 and post_id = $3::uuid`, aged.envelope, role, second, (store.KeptDeliveryExpiryRetention + time.Hour).Seconds())
 	// A base process prunes those records in its expiry pass at most once a period, and the one
 	// serving pruned already; a base process started now prunes at its first pass as the outbox's
 	// holder.
@@ -938,19 +892,19 @@ func TestAKeptRoleCopysEndIsSettledByReleaseOne(t *testing.T) {
 	base = roll.startBase(t)
 	awaitReleaseOnePublisher(t, base, "a new base process")
 	pruneWait := time.Now()
-	testwait.Until(t, "the base's prune to delete the message-kind record of the end of "+ownerless+"'s copy past its 73 hours", func() ([]string, bool) {
+	testwait.Until(t, "the base's prune to delete the message-kind record of the end of "+second+"'s copy past its 73 hours", func() ([]string, bool) {
 		records := releaseOneKeptRecords(t, roll.database, aged)
 		return records, !slices.Contains(records, listenerwire.DispatchPostMessage)
 	})
 	t.Logf("phase=base prune wait elapsed=%s", time.Since(pruneWait))
 	if records := releaseOneKeptRecords(t, roll.database, aged); !slices.Contains(records, listenerwire.DispatchPostComment) {
-		t.Errorf("the comment-kind record of the end of release 1's copy of %s is gone with the message-kind one past 73 hours: the base pruned it", ownerless)
+		t.Errorf("the comment-kind record of the end of release 1's copy of %s is gone with the message-kind one past 73 hours: the base pruned it", second)
 	}
 
 	head = roll.startHead(t)
 	stop(t, base)
 	awaitReleaseOnePublisher(t, head, "release 1 after the base")
-	for post, forwardUnconfirmed := range map[string]bool{carried: true, ownerless: false} {
+	for post, forwardUnconfirmed := range map[string]bool{carried: true, second: false} {
 		kept := retried[post]
 		settled := testwait.Until(t, "release 1 holding the outbox to settle its queued attempt of "+post+" by the base's record of its kept copy's end", func() (releaseOneAttempt, bool) {
 			attempt := releaseOneAttemptOf(t, roll.database, post, target, kept.attempt)
@@ -959,14 +913,11 @@ func TestAKeptRoleCopysEndIsSettledByReleaseOne(t *testing.T) {
 		if want := model.KeptDeliveryExpiredError(forwardUnconfirmed); settled.State != model.DeliveryStateFailed || settled.Error == nil || *settled.Error != want {
 			t.Errorf("release 1 settled its attempt of %s as %+v, want it failed with %q", post, settled, want)
 		}
+		if receipts, want := releaseOneFailedReceipts(t, roll.database, post, target, kept.attempt), model.KeptDeliveryExpiredError(forwardUnconfirmed); !slices.Equal(receipts, []string{want}) {
+			t.Errorf("release 1's settle of its attempt of %s appended failed receipts %q, want one that keeps the notice's forward_unconfirmed, %q", post, receipts, want)
+		}
 	}
-	if receipts, want := releaseOneFailedReceipts(t, roll.database, carried, target, retried[carried].attempt), model.KeptDeliveryExpiredError(true); !slices.Equal(receipts, []string{want}) {
-		t.Errorf("release 1's settle of its attempt of %s appended failed receipts %q, want one that keeps the notice's forward_unconfirmed, %q", carried, receipts, want)
-	}
-	if receipts := releaseOneFailedReceipts(t, roll.database, ownerless, target, retried[ownerless].attempt); len(receipts) > 0 {
-		t.Errorf("release 1's settle of its attempt of %s, a carried post with no owner, appended failed receipts %q, want none", ownerless, receipts)
-	}
-	testwait.Until(t, "release 1's prune to delete the comment-kind record of the end of "+ownerless+"'s copy, its attempt settled and the record past its 73 hours", func() ([]string, bool) {
+	testwait.Until(t, "release 1's prune to delete the comment-kind record of the end of "+second+"'s copy, its attempt settled and the record past its 73 hours", func() ([]string, bool) {
 		records := releaseOneKeptRecords(t, roll.database, aged)
 		return records, !slices.Contains(records, listenerwire.DispatchPostComment)
 	})

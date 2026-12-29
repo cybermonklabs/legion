@@ -34,10 +34,8 @@ const (
 	ShapeTargetedAttempts    MessageShape = "a targeted message with attempts pending, sent, queued, failed, taken, withdrawn, connected_only and with urgency"
 	ShapeCommandOutcome      MessageShape = "a direct message whose taken attempt has a command outcome"
 	ShapeDirectFollowUp      MessageShape = "a direct message with its answer and its follow-up reply"
-	ShapeRoleTwoSessions     MessageShape = "a direct message to a role whose two attempts reached two sessions in turn"
-	ShapeRoleNoSession       MessageShape = "a direct message to a role that no attempt has brought to a session yet"
 	ShapePendingDirect       MessageShape = "a person's direct message to a session whose one attempt is pending"
-	ShapeUnaddressed         MessageShape = "a direct message whose target names no session or role"
+	ShapeUnaddressed         MessageShape = "an issue message whose target names no session or role"
 	ShapeBroadcast           MessageShape = "a broadcast with three copies"
 	ShapeEdited              MessageShape = "an edited message with its history"
 	ShapeDeleted             MessageShape = "a deleted message with its history"
@@ -51,7 +49,7 @@ const (
 	ShapeOwedMark            MessageShape = "a mark of kind message"
 	ShapeAskRewriteQuestion  MessageShape = "an Ask Rewrite side question with its ask_rewrites row"
 	ShapeRoleUndeliveredNote MessageShape = "a role-undelivered note"
-	ShapeKeptExpiry          MessageShape = "a kept-delivery expiry"
+	ShapeKeptExpiry          MessageShape = "a kept-delivery expiry of an issue message to a role"
 	ShapeGoingPost           MessageShape = "a message a going request posted"
 	ShapeNamedPerson         MessageShape = "an issue message that names a person"
 )
@@ -83,9 +81,9 @@ func (s MessageShapes) IDs() []string {
 // SeedMessageShapes writes one post of each MessageShape by SQL into the message tables and the
 // tables that name a message, as the base's own writers leave them, on what on names, and answers
 // the ids it wrote. Each pending attempt gets the base's delivery_intents row, unclaimed and with
-// no event, so a relay can send it: the targeted message's last attempt, the role post no attempt
-// has reached, the person's direct message still pending, the broadcast's third copy and the Ask
-// Rewrite side question. It writes no project, issue or session, so a database takes it once.
+// no event, so a relay can send it: the targeted message's last attempt, the person's direct message
+// still pending, the broadcast's third copy and the Ask Rewrite side question. It writes no project,
+// issue or session, so a database takes it once.
 func SeedMessageShapes(t testing.TB, database *store.Store, on MessageShapesOn) MessageShapes {
 	t.Helper()
 	w := newShapeWriter(t, database, on)
@@ -95,12 +93,11 @@ func SeedMessageShapes(t testing.TB, database *store.Store, on MessageShapesOn) 
 }
 
 // SeedUnrequestedMessageShapes writes the shapes of SeedMessageShapes that no request to the base
-// makes, for a test that has a running base make the others. The base has no route for a message to
-// a role with no issue (ShapeRoleTwoSessions, ShapeRoleNoSession, ShapeKeptExpiry), and each route
-// refuses a target that names no session or role (ShapeUnaddressed). The others are written by the
-// base's own passes: the block index (ShapeCitedBlock), the question map (ShapeQuestionAnswer), the
-// queues' owed marks (ShapeOwedMark), an Ask Rewrite's run (ShapeAskRewriteQuestion), the outbox
-// (ShapeRoleUndeliveredNote) and a going run (ShapeGoingPost).
+// makes, for a test that has a running base make the others. Each route of the base refuses a target
+// that names no session or role (ShapeUnaddressed). The others are written by the base's own passes:
+// the block index (ShapeCitedBlock), the question map (ShapeQuestionAnswer), the queues' owed marks
+// (ShapeOwedMark), an Ask Rewrite's run (ShapeAskRewriteQuestion), the outbox (ShapeKeptExpiry,
+// ShapeRoleUndeliveredNote) and a going run (ShapeGoingPost).
 func SeedUnrequestedMessageShapes(t testing.TB, database *store.Store, on MessageShapesOn) MessageShapes {
 	t.Helper()
 	w := newShapeWriter(t, database, on)
@@ -216,16 +213,9 @@ func (w *shapeWriter) unrequestedShapes() {
 	on, issue := w.on, &w.on.IssueKey
 	toRole, toFirst := "role:"+on.Role, "session:"+on.Sessions[0]
 
-	roleTwo := w.message(ShapeRoleTwoSessions, seededMessage{author: w.person, body: "A message to the role.", target: &toRole})
-	w.attempt(roleTwo, nil, toRole, seededAttempt{delivery: "steer", session: on.Sessions[0], state: "sent", envelope: true})
-	w.attempt(roleTwo, nil, toRole, seededAttempt{delivery: "steer", session: on.Sessions[1], state: "sent", envelope: true})
-
-	roleNone := w.message(ShapeRoleNoSession, seededMessage{author: w.person, body: "A message to the role that has reached no session.", target: &toRole})
-	w.attempt(roleNone, nil, toRole, seededAttempt{delivery: "steer", session: "", state: "pending"})
-
 	unaddressedTarget := "seed-target"
-	unaddressed := w.message(ShapeUnaddressed, seededMessage{author: w.person, body: "A message whose target names no session or role.", target: &unaddressedTarget})
-	w.attempt(unaddressed, nil, unaddressedTarget, seededAttempt{delivery: "steer", session: on.Sessions[0], state: "sent", envelope: true})
+	unaddressed := w.message(ShapeUnaddressed, seededMessage{issue: issue, author: w.person, body: "A message whose target names no session or role.", target: &unaddressedTarget})
+	w.attempt(unaddressed, issue, unaddressedTarget, seededAttempt{delivery: "steer", session: on.Sessions[0], state: "sent", envelope: true})
 
 	w.citedBlock(issue)
 
@@ -259,8 +249,8 @@ func (w *shapeWriter) unrequestedShapes() {
 		insert into outbox_role_undelivered_notes (event_id, role, issue_key, event_type, keeps, reason, window_opened_at, posted_at, message_id)
 		values (nextval('events_id_seq'), $1, $2, 'comment.created', 1, 'expired', now(), now(), $3)`, on.Role, on.IssueKey, note)
 
-	kept := w.message(ShapeKeptExpiry, seededMessage{author: w.person, body: "A message to the role that its holder kept.", target: &toRole})
-	w.attempt(kept, nil, toRole, seededAttempt{delivery: "steer", session: on.Sessions[0], state: "sent", envelope: true})
+	kept := w.message(ShapeKeptExpiry, seededMessage{issue: issue, author: w.person, body: "A message to the role that its holder kept.", target: &toRole})
+	w.attempt(kept, issue, toRole, seededAttempt{delivery: "steer", session: on.Sessions[0], state: "sent", envelope: true})
 	w.exec("the kept-delivery expiry", `
 		insert into kept_delivery_expiries (envelope_id, role, post_kind, post_id) values ('env-' || $1::uuid || '-1', $2, 'message', $1::uuid)`, kept, on.Role)
 

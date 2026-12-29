@@ -17,23 +17,23 @@ import (
 func TestTheShadowsDateADirectPostsSessionAndItsAttemptsActs(t *testing.T) {
 	w := newWorld(t)
 	const (
-		carried = "6a1d2c3b-4e5f-4a6b-8c7d-0e1f2a3b4c5d"
-		direct  = "7b2e3d4c-5f6a-4b7c-9d8e-1f2a3b4c5d6e"
+		attempted = "6a1d2c3b-4e5f-4a6b-8c7d-0e1f2a3b4c5d"
+		direct    = "7b2e3d4c-5f6a-4b7c-9d8e-1f2a3b4c5d6e"
 	)
 	at := func(clock string) time.Time { return when(t, "2026-11-10T"+clock+":00Z") }
-	w.exec(`insert into comments (id, direct_session_id, carried_role, author, body, created_at)
-		values ($1, 's1', 'role:reviewer', $2, 'A post to a role.', $3)`, carried, w.encode(alice), at("09:00"))
+	w.exec(`insert into comments (id, direct_session_id, author, body, created_at)
+		values ($1, 's1', $2, 'A post with an attempt.', $3)`, attempted, w.encode(alice), at("09:00"))
 	w.exec(`insert into comments (id, direct_session_id, author, body, created_at)
 		values ($1, 's1', $2, 'A direct post.', $3)`, direct, w.encode(alice), at("09:00"))
-	for _, id := range []string{carried, direct} {
+	for _, id := range []string{attempted, direct} {
 		w.event(owner{}, "comment.created", alice, map[string]any{"id": id, "body": "A post."}, at("09:00"))
 	}
 	w.exec(`insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, created_at,
 			urgency, connected_only, accepted_at, accepted_as, withdrawn_at, command_outcome, command_outcome_at)
-		values ($1, 'role:reviewer', 1, 'steer', 's1', 'sent', $2, 'high', 'connected_only', $3, 'user_turn', $4, 'ran', $5)`,
-		carried, at("09:00"), at("09:20"), at("09:30"), at("09:40"))
+		values ($1, 'session:s1', 1, 'steer', 's1', 'sent', $2, 'high', 'connected_only', $3, 'user_turn', $4, 'ran', $5)`,
+		attempted, at("09:00"), at("09:20"), at("09:30"), at("09:40"))
 	w.event(owner{}, "comment.delivery", sessionActor("s1"), map[string]any{
-		"comment_id": carried, "target": "role:reviewer", "attempt": 1, "delivery": "steer", "state": "sent", "session_id": "s1",
+		"comment_id": attempted, "target": "session:s1", "attempt": 1, "delivery": "steer", "state": "sent", "session_id": "s1",
 	}, at("09:10"))
 
 	read := func(cut time.Time, id string) []string {
@@ -71,8 +71,8 @@ func TestTheShadowsDateADirectPostsSessionAndItsAttemptsActs(t *testing.T) {
 		{"after the withdrawal", at("09:35"), []string{"s1", "sent", "high", "connected_only", "09:20", "user_turn", "09:30", "-", "-"}},
 		{"after the outcome", at("09:45"), []string{"s1", "sent", "high", "connected_only", "09:20", "user_turn", "09:30", "ran", "09:40"}},
 	} {
-		if got := read(cut.at, carried); !slices.Equal(got, cut.want) {
-			t.Errorf("the carried post and its attempt %s are %q, want %q", cut.name, got, cut.want)
+		if got := read(cut.at, attempted); !slices.Equal(got, cut.want) {
+			t.Errorf("the post and its attempt %s are %q, want %q", cut.name, got, cut.want)
 		}
 	}
 	want := []string{"s1", "-", "-", "-", "-", "-", "-", "-", "-"}

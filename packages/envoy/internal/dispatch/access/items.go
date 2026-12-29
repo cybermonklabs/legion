@@ -61,8 +61,8 @@ func DirectPostPartiesSQL(idExpr string) string {
 }
 
 // CommentClause passes a comment, the comments row alias names: one of an issue or a document by
-// ownedClause, its owner's own rule, and one of neither, a direct post or a carried post to a role,
-// by the parties of its conversation (DirectPostPartiesSQL).
+// ownedClause, its owner's own rule, and one of neither, a direct post, by the parties of its
+// conversation (DirectPostPartiesSQL).
 func CommentClause(alias, ownedClause, viewerParam string) string {
 	return clause("CommentClause", `(case when `+alias+`.issue_key is null and `+alias+`.artifact_id is null
 		then `+PartyClause(DirectPostPartiesSQL(alias+`.id`), viewerParam)+`
