@@ -1938,7 +1938,7 @@ The measurement reads the production deployment alone, where the intake receiver
 
 At production's rates as read in December 2026, the lines are about 6 to 7 million a day: about 23 to 33 acknowledgements on service durables a second, 4 to 5 session delivery outcomes a second, 24 webhook deliveries a second and 16 JetStream API errors a second.
 Those rates are older than the expiry walk ("The expiry walk", above), which reads the notification stream by number: each number that holds no message is answered 10037 and writes a line (`readStoredAt`).
-One process starts at most 1,000 reads by number a second, for all its callers together; how many of them find no message in production is not measured.
+Each NATS client of a program (`bus.Client`) starts such reads at least a millisecond apart, for all its callers together, which bounds neither the reads of several clients nor the lines; how many of them find no message in production is not measured.
 The census registration records add about 1.9 million a day (21.9 a second), so the lines and records together are about 7.7 to 8.6 million a day.
 At about 1 KiB that Cloud Logging bills for each entry, that is about 8 GiB a day, about $4 a day at $0.50 for each GiB after the free 50 GiB each month ([pricing](https://cloud.google.com/products/observability/pricing)); at ten times the load, it is about $40 a day.
 The lines of `dispatch-ci`, one for each answer of Dispatch's CI intake, come to at most about 2 million a day, about 2 GiB and about $1 a day, by GitHub's webhook rate on 2026-12-01.
