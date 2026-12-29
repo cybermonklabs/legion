@@ -58,7 +58,7 @@ fi
 pack_claude() {
   local source=$1 dest=$2 path skill name
   mkdir -p "$dest/stage/packages" "$dest/packed" "$dest/plugin"
-  bun "$source/packages/claude-envoy/scripts/build.ts" --out "$dest/stage/packages/claude-envoy" --reads "$dest/build-reads.json" >"$dest/build-plugin.log" 2>&1 || fail "build the production Claude plugin from $source"
+  bun "$source/packages/claude-envoy/scripts/build.ts" --out "$dest/stage/packages/claude-envoy" >"$dest/build-plugin.log" 2>&1 || fail "build the production Claude plugin from $source"
   shopt -s dotglob nullglob
   for path in "$source"/*; do [ "${path##*/}" = packages ] || ln -s "$path" "$dest/stage/${path##*/}"; done
   for path in "$source"/packages/*; do [ "${path##*/}" = claude-envoy ] || ln -s "$path" "$dest/stage/packages/${path##*/}"; done
@@ -156,14 +156,14 @@ start_listener() {
     NATS_URLS="$nats_url" ENVOY_LISTEN_HOST=127.0.0.1 ENVOY_ALLOWED_HOSTS="$advertise" \
     ENVOY_MACHINE_ID=host-records ENVOY_CONSUMER_NAMES=fixed "${broker_listener_env[@]}"
   start_kept listener listener_socket ENVOY_LISTEN_FD "${setting_flags[@]}" --env "PORT=$local_listener_port" -- "$work/bin/envoy-listener"
-  await_start listener "$listener_pid" 90 'listener health' curl -fsS "http://127.0.0.1:$local_listener_port/healthz"
+  await_start listener "$listener_pid" 90 'listener health' curl -fsS --max-time 5 "http://127.0.0.1:$local_listener_port/healthz"
 }
 start_listener
 setting_flags LEGION_E2E_RUN="$work" TMPDIR="$work/tmp" PATH="$PATH" HOME="$work/dispatch-listener-home" \
   NATS_URLS="$nats_url" ENVOY_MACHINE_ID=dispatch ENVOY_CONSUMER_NAMES=fixed \
   ENVOY_API_TOKEN=host-records-isolated-listener "${dispatch_identity_listener_env[@]}"
 start_held dispatch_listener port_dispatch_listener ENVOY_LISTEN_FD "${setting_flags[@]}" --env 'PORT={port}' -- "$work/bin/envoy-listener"
-await_start dispatch_listener "$dispatch_listener_pid" 90 'Dispatch listener health' curl -fsS -H 'Authorization: Bearer host-records-isolated-listener' "http://127.0.0.1:$port_dispatch_listener/healthz"
+await_start dispatch_listener "$dispatch_listener_pid" 90 'Dispatch listener health' curl -fsS --max-time 5 -H 'Authorization: Bearer host-records-isolated-listener' "http://127.0.0.1:$port_dispatch_listener/healthz"
 psql_env LEGION_TEST_PG_DSN -Xq -v ON_ERROR_STOP=1 -c "create database \"$database\""
 created=1
 psql_env LEGION_TEST_PG_DSN -Xq -v ON_ERROR_STOP=1 -c "create database \"$sessions\""
@@ -184,7 +184,7 @@ start_dispatch() {
     ENVOY_URL="http://127.0.0.1:$port_dispatch_listener" "${dispatch_identity_dispatch_env[@]}" \
     "${broker_dispatch_env[@]}"
   start_kept dispatch dispatch_socket DISPATCH_LISTEN_FD "${setting_flags[@]}" --env "DISPATCH_PORT=$local_dispatch_port" -- "$binary"
-  await_start dispatch "$dispatch_pid" 120 'scratch Dispatch health' curl -fsS "http://127.0.0.1:$local_dispatch_port/healthz"
+  await_start dispatch "$dispatch_pid" 120 'scratch Dispatch health' curl -fsS --max-time 5 "http://127.0.0.1:$local_dispatch_port/healthz"
 }
 port_dispatch=$local_dispatch_port
 if [ "$advertise" != 127.0.0.1 ]; then
