@@ -66,6 +66,11 @@ The three share one module, which pins their dependency versions, and one image;
 - `cmd/dispatch` builds `envoy-dispatch`: the API, document rooms, sign-in, the GitHub read proxy and the web app's build (`packages/dispatch/ARCHITECTURE.md`).
   HTTP application assembly owns the router and the dashboard assets it mounts, alongside the startup and release code that uses them.
   Platform owns reusable routing primitives, not the application assembly or its domain dependencies.
+  Every page carries a policy that the browser enforces, and each file that a worker can start from carries one of its own (`internal/dispatch/routes/page_headers.go`).
+  It names the build's files at the request's `Host`; if a proxy substitutes another host that a policy can name, the browser refuses the page's own scripts and the page stays empty.
+  Where a policy cannot name the host, two enforced policies intersect same-origin access with the build's script and worker paths, so the fallback does not admit an upload.
+  Wildcard matching of IP addresses is supported by Chromium, Firefox and WebKit but not promised by [CSP's host-matching rule](https://w3c.github.io/webappsec-csp/#match-hosts); a stricter browser refuses the build instead of admitting uploads.
+  An answer to a form that the browser sends by itself redirects to no other site, which `form-action 'self'` would refuse: it is a page that goes on (`writeOnwardPage`).
 
 - One binary runs as roles: `DISPATCH_ROLES` names `api`, `rooms` and `worker`, or `all`, the default, which runs all three.
   `api` serves every route but the document socket, `rooms` serves the document socket, and `worker` runs the background loops that work for the whole fleet; every role is a member of room sync and serves its health and metrics routes.
@@ -250,6 +255,9 @@ The three share one module, which pins their dependency versions, and one image;
 
 - Dispatch's hourly leased pass (`internal/dispatch/hnswfreeze`) freezes each HNSW heap before wraparound autovacuum is due, on one counted direct PostgreSQL connection, with `INDEX_CLEANUP OFF`, so ordinary autovacuum keeps index cleanup.
   Its live proofs (`internal/dispatch/hnswfreeze/freezetest`, `cmd/dispatch-freeze-test`) are app-owned proof support, not server maintenance.
+
+- The search coverage report in the worker's log (`embedqueue.RunReport`) holds sums over all projects and names no item and no project, because the log has more readers than the report.
+  Its lines are written for an operator's alert rules, so a change of their words or fields needs the rules changed first.
 
 - The listener and Dispatch share `internal/mergestate`, the merge-state reads owed to pull requests with a subscribed session, kept in the `envoy_merge_state` bucket, which has no expiry.
   A push to such a pull request's head or base, a new subscription and the listener's store becoming ready owe a read; Dispatch's reader reads GitHub through the configured App client, and the listener stores each confirmed conflict once for each head on each subscribed session's own consumer.
@@ -731,7 +739,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Public packages of aliases and forwarders stand for the listener's and the bus's internal code, so that Dispatch's tests and its load test need not import it, and each definition stays in the one place that describes it.
   The test kits among them are for tests alone: a kit that hands out the bus's raw connection or opens the listener's stores is a `testonly` Bazel library, so no shipped binary links it.
 
-- `listenerwire/native` holds the wire contracts of native delivery (subjects, the context id, records, digests, frames, the role lease read, the calls of a role holder, the role service's chain request and answer, and the records of a session's mark) and imports the standard library alone.
+- `listenerwire/native` holds the wire contracts of native delivery (subjects, the context id, records, digests, frames, the role lease read, the calls of a role holder, the calls of session mail, the role service's chain request and answer, and the records of a session's mark) and imports the standard library alone.
   `presence` writes and reads presence records, and `positions` writes session positions, by a publish to the key's subject on a NATS connection and a read of its acknowledgement (`internal/kvpublish`), so a native session's account, which has no JetStream, writes through the same call.
 
 - An owner, a runtime that runs agents, keeps a mark on the session of each agent that it suspends, so that nobody takes the session's roles and its list of topics stays.

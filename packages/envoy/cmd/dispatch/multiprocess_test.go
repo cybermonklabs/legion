@@ -3451,6 +3451,8 @@ func TestALeasedLoopsPassesNeverOverlapAcrossBothProcesses(t *testing.T) {
 	waitForLease(t, pair, leaseRan, "document-compaction")
 	requireLeasedOncePerPeriod(t, pair, "document-compaction")
 	requireLeasedOncePerPeriod(t, pair, "search-term-stats")
+	waitForLease(t, pair, leaseRan, "search-coverage-report")
+	requireLeasedOncePerPeriod(t, pair, "search-coverage-report")
 	for _, unobserved := range []struct{ lease, why string }{
 		{"refs-forms-one-source", "the duty takes the lease for short passes on an empty database, so forcing two passes to overlap needs owed work"},
 		{"moved-posts", "the block-index loop's second pass, whose passes, on a database that holds no moved post, are a read of the catalog, of comment_block_texts_owed and of moved_posts_copy, so whether the two processes' passes meet is luck"},
