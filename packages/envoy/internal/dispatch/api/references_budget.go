@@ -11,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -22,18 +21,14 @@ func (s *server) referencesClosureAllowance() time.Duration {
 	return cmp.Or(s.referencesBound, referencesClosureBound)
 }
 
-func (s *server) inClosureRead(ctx context.Context, who model.Actor, issueKey string) (refs.References, error) {
+func (s *server) inClosureRead(ctx context.Context, read func(ctx context.Context, q store.Queryer) error) error {
 	bound := s.referencesClosureAllowance()
 	started := s.clock().Now()
 	ctx, cancel := s.clock().WithTimeout(ctx, bound+time.Second)
 	defer cancel()
-	var references refs.References
-	err := s.inSettingsRead(ctx, closureSettings, func(tx pgx.Tx) error {
-		var err error
-		references, err = refs.Closure(ctx, closureBudget{tx: tx, clock: s.clock(), started: started, bound: bound}, who, issueKey, s.deps.Origins)
-		return err
+	return s.inSettingsRead(ctx, closureSettings, func(tx pgx.Tx) error {
+		return read(ctx, closureBudget{tx: tx, clock: s.clock(), started: started, bound: bound})
 	})
-	return references, err
 }
 
 const closureSettings = refs.ClosureTag + "select set_config('jit', 'off', true), set_config('plan_cache_mode', 'force_generic_plan', true)"

@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  Issue-reference pages compute names only for the rows they return, and counts
+  compute none. The v2 links and members relations read outgoing candidates only;
+  linked_from reads incoming candidates only, so an invalid node in the unused
+  direction no longer fails the relation. Outgoing pointer reads share declared
+  targets across the statement. Referenced by page and count access logs record
+  their parsed surface and known kind filters, plus page bounds for page reads.
+time: 2026-12-29T08:36:00Z
+custom:
+  Issue: INFRA-7284

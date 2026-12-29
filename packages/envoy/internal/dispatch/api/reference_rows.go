@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -55,6 +56,10 @@ func (s *server) listReferenceRowsV2(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	shape := referencedByShape(listing)
+	shape.page(query.pageQuery)
+	shape.members = append(shape.members, readShapeMember{"offset", strconv.Itoa(query.Offset)})
+	noteReadShape(r.Context(), shape)
 	trees := wantsDisplayTrees(r)
 	var page refs.ReferencedByPage
 	list := graphEdgeList{}
@@ -130,6 +135,7 @@ func (s *server) getReferenceRowCountV2(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
+	noteReadShape(r.Context(), referencedByShape(listing))
 	found, count := false, 0
 	_, err := s.inReferenceSnapshot(ctx, &listing, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
@@ -167,6 +173,13 @@ func (s *server) referencedByListing(w http.ResponseWriter, r *http.Request, fil
 		return nil, refs.ReferencedByQuery{}, model.Actor{}, false
 	}
 	return requestWithViewer(r, actor).Context(), listing, actor, true
+}
+
+func referencedByShape(listing refs.ReferencedByQuery) readShape {
+	shape := readShape{members: []readShapeMember{{"surface", string(listing.Surface)}}}
+	shape.list("kind", listing.EdgeKinds.Names())
+	shape.list("node_kind", listing.NodeKinds.Names())
+	return shape
 }
 
 func referencedByIssueMissing(to string) error {

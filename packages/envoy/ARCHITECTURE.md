@@ -149,6 +149,11 @@ The three share one module, which pins their dependency versions, and one image;
   Such a comment resolves to no node, block, block text or short id (`ItemKind.andOwned`).
   A change that breaks one first gives each read of `internal/dispatch/refs` a rule for the state it adds.
 
+- An issue-reference disclosure resolves every candidate before it filters, merges, sorts and pages, so its totals and selected-direction loader errors do not depend on the page.
+  Only returned rows compute a display name; counts compute none.
+  A v2 relation reads only its own direction, while v1 pages and counts read both because incoming rows are deduplicated against outgoing rows and outgoing rows report whether they also reference the issue.
+  Link discovery and node loading share one closure budget across their statements.
+
 - Keep an index through the release that stops reading it, since a process of the build before may still serve beside it and read it.
   Retire it in a later release only after the deployment proves every build that needs it has stopped (`internal/dispatch/store/README.md`, "Retired indexes"); the retirement worker does not check process builds.
   Run retirement outside migrations, since a concurrent drop can wait for transactions and maintenance on the table; it cannot retire an index that backs a constraint or is on a partitioned table, which PostgreSQL does not drop concurrently.

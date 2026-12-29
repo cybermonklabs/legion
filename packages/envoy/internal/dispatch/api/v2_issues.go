@@ -436,24 +436,28 @@ func loadReferenceRowsV2(ctx context.Context, q queryer, ids []string) (map[stri
 	return documents, rows.Err()
 }
 
-func (s *server) issueReferenceRowsV2(ctx context.Context, who model.Actor, key, relation string) ([]model.ReferenceLink, error) {
-	closure, err := s.issueClosure(ctx, who, key)
+func (s *server) issueReferenceRowsV2(ctx context.Context, who model.Actor, key, relation string) (refs.UnnamedReferences, []model.ReferenceLink, error) {
+	directions := refs.LinksOut
+	if relation == "linked_from" {
+		directions = refs.LinksIn
+	}
+	read, err := s.issueLinks(ctx, who, key, directions)
 	if err != nil {
-		return nil, err
+		return refs.UnnamedReferences{}, nil, err
 	}
 	switch relation {
 	case "links":
-		return closure.Links, nil
+		return read, read.Links, nil
 	case "linked_from":
-		return closure.LinkedFrom, nil
+		return read, read.LinkedFrom, nil
 	}
-	members := make([]model.ReferenceLink, 0, len(closure.Members))
-	for _, link := range closure.Links {
+	members := make([]model.ReferenceLink, 0, len(read.Links))
+	for _, link := range read.Links {
 		if link.Node.Kind == "artifact" {
 			members = append(members, link)
 		}
 	}
-	return members, nil
+	return read, members, nil
 }
 
 func referenceRowsV2(ctx context.Context, q queryer, relation string, links []model.ReferenceLink, trees bool) ([]referenceRowV2, error) {
@@ -1067,12 +1071,13 @@ func (s *server) listIssueReferencesV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireIssueV2(w, r, key) {
 		return
 	}
-	links, err := s.issueReferenceRowsV2(r.Context(), s.requestReader(r), key, query.Relation)
+	read, links, err := s.issueReferenceRowsV2(r.Context(), s.requestReader(r), key, query.Relation)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	listed := pageOf(links, query.pageQuery)
+	read.Name(listed.Items)
 	rows, err := referenceRowsV2(r.Context(), s.deps.Store.Pool, query.Relation, listed.Items, wantsDisplayTrees(r))
 	if err != nil {
 		s.writeHandlerError(w, r, err)

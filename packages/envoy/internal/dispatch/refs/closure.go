@@ -133,7 +133,7 @@ func linksOut() string {
 			from own_documents o
 			cross join lateral (
 				select r.kind, r.to_kind, r.to_id,
-				       ` + blockRefLinked("r", blockPointerTargets("r")) + ` and ` + unhiddenKind(BlockNodeKind, `r.from_node`, closureSeen) + ` as counts
+				       ` + blockRefLinked("r", declaredPointerTargets("r")) + ` and ` + unhiddenKind(BlockNodeKind, `r.from_node`, closureSeen) + ` as counts
 				from block_refs r
 				where r.artifact_id = o.id
 				offset 0
@@ -176,6 +176,7 @@ func linksOut() string {
 			union all select 'artifact', o.ref_key from own_documents o
 			union all select s.kind, s.id from sources s where s.kind <> 'artifact'
 		),
+		` + declaredTargets + `,
 		block_links (from_kind, from_id, kind, to_kind, to_id, counts) as (
 			` + strings.Join(blockLinks, `
 			union all
@@ -380,46 +381,46 @@ type linkRow struct {
 	movedTo  *string
 }
 
+// Directions is which links of an issue a read of ClosureLinks reads: those out of the issue's own
+// content (LinksOut), those into the issue and its own content (LinksIn), or both.
+type Directions uint8
+
+const (
+	LinksOut Directions = 1 << iota
+	LinksIn
+)
+
+// UnnamedReferences is the links of an issue that Closure answers, in the directions a read of
+// ClosureLinks read and in Closure's order, each with every field Closure answers but its name.
+// A name is cut from the node's text (resolvedNode.name), so a read that answers some of the links
+// names those alone (Name).
+type UnnamedReferences struct {
+	Links, LinkedFrom []model.ReferenceLink
+	nodes             map[[2]string]resolvedNode
+	origins           text.Origins
+}
+
+// Name sets in place the name Closure answers each of links with, each a link of read; links may
+// be a window of read's own lists.
+func (read UnnamedReferences) Name(links []model.ReferenceLink) {
+	for index := range links {
+		links[index].Name = read.nodes[[2]string{links[index].Node.Kind, links[index].Node.ID}].name(read.origins)
+	}
+}
+
 func Closure(ctx context.Context, q store.Queryer, who model.Actor, issueKey string, origins text.Origins) (References, error) {
-	argument, err := readerAccess(who)
-	if err != nil {
-		return References{}, err
-	}
-	tagged := taggedQueryer{q}
-	args := closureArgs(issueKey, who)
-	out, err := readLinkRows(ctx, tagged, linksOutQuery(), args)
-	if err != nil {
-		return References{}, fmt.Errorf("read the links out of %s's own content: %w", issueKey, err)
-	}
-	inQuery := linksInQuery()
-	if argument != nil {
-		args, inQuery = append(args, argument), heldLinksInQuery()
-	}
-	in, err := readLinkRows(ctx, tagged, inQuery, args)
-	if err != nil {
-		return References{}, fmt.Errorf("read the links into %s and its own content: %w", issueKey, err)
-	}
-	lookups := make([]edgeRow, 0, len(out)+len(in))
-	for _, rows := range [...][]linkRow{out, in} {
-		for _, row := range rows {
-			lookups = append(lookups, edgeRow{otherKind: row.kind, otherID: row.id})
-			if row.movedTo != nil {
-				lookups = append(lookups, edgeRow{otherKind: graphstore.KindLens, otherID: *row.movedTo})
-			}
-		}
-	}
-	nodes, err := resolveNodes(ctx, tagged, who, true, allScopes, lookups)
+	read, err := readClosureNodes(ctx, q, who, issueKey, LinksOut|LinksIn)
 	if err != nil {
 		return References{}, err
 	}
 	members := []Member{}
-	for _, row := range out {
-		node, found := nodes[[2]string{row.kind, row.id}]
+	for _, row := range read.out {
+		node, found := read.nodes[[2]string{row.kind, row.id}]
 		if !found {
 			continue
 		}
 		if row.movedTo != nil {
-			if lens, seen := nodes[[2]string{graphstore.KindLens, *row.movedTo}]; seen {
+			if lens, seen := read.nodes[[2]string{graphstore.KindLens, *row.movedTo}]; seen {
 				members = append(members, Member{Kind: graphstore.KindLens, Address: lens.Ref, RefKey: row.id, Depth: 1, Via: row.via})
 				continue
 			}
@@ -431,9 +432,69 @@ func Closure(ctx context.Context, q store.Queryer, who model.Actor, issueKey str
 	slices.SortFunc(members, func(left, right Member) int { return strings.Compare(left.RefKey, right.RefKey) })
 	return References{
 		Members:    members,
-		Links:      related(out, nodes, origins),
-		LinkedFrom: related(in, nodes, origins),
+		Links:      related(read.out, read.nodes, origins, nil),
+		LinkedFrom: related(read.in, read.nodes, origins, nil),
 	}, nil
+}
+
+// ClosureLinks is the links of Closure in directions, before their names: it reads the links of
+// those directions alone, and resolves every node they name as Closure does, so a node that fails
+// to resolve fails it as it fails Closure.
+func ClosureLinks(ctx context.Context, q store.Queryer, who model.Actor, issueKey string, origins text.Origins, directions Directions) (UnnamedReferences, error) {
+	read, err := readClosureNodes(ctx, q, who, issueKey, directions)
+	if err != nil {
+		return UnnamedReferences{}, err
+	}
+	return unnamedReferences(read, origins), nil
+}
+
+type closureNodes struct {
+	out, in []linkRow
+	nodes   map[[2]string]resolvedNode
+}
+
+func readClosureNodes(ctx context.Context, q store.Queryer, who model.Actor, issueKey string, directions Directions) (closureNodes, error) {
+	argument, err := readerAccess(who)
+	if err != nil {
+		return closureNodes{}, err
+	}
+	tagged := taggedQueryer{q}
+	args := closureArgs(issueKey, who)
+	var read closureNodes
+	if directions&LinksOut != 0 {
+		if read.out, err = readLinkRows(ctx, tagged, linksOutQuery(), args); err != nil {
+			return closureNodes{}, fmt.Errorf("read the links out of %s's own content: %w", issueKey, err)
+		}
+	}
+	if directions&LinksIn != 0 {
+		inQuery := linksInQuery()
+		if argument != nil {
+			args, inQuery = append(args, argument), heldLinksInQuery()
+		}
+		if read.in, err = readLinkRows(ctx, tagged, inQuery, args); err != nil {
+			return closureNodes{}, fmt.Errorf("read the links into %s and its own content: %w", issueKey, err)
+		}
+	}
+	lookups := make([]edgeRow, 0, len(read.out)+len(read.in))
+	for _, rows := range [...][]linkRow{read.out, read.in} {
+		for _, row := range rows {
+			lookups = append(lookups, edgeRow{otherKind: row.kind, otherID: row.id})
+			if row.movedTo != nil {
+				lookups = append(lookups, edgeRow{otherKind: graphstore.KindLens, otherID: *row.movedTo})
+			}
+		}
+	}
+	if read.nodes, err = resolveNodes(ctx, tagged, who, true, allScopes, lookups); err != nil {
+		return closureNodes{}, err
+	}
+	return read, nil
+}
+
+func unnamedReferences(read closureNodes, origins text.Origins) UnnamedReferences {
+	named := make(map[[2]string]resolvedNode, len(read.out)+len(read.in))
+	links := related(read.out, read.nodes, origins, named)
+	linkedFrom := related(read.in, read.nodes, origins, named)
+	return UnnamedReferences{Links: links, LinkedFrom: linkedFrom, nodes: named, origins: origins}
 }
 
 func closureArgs(issueKey string, who model.Actor) []any {
@@ -452,7 +513,7 @@ func readLinkRows(ctx context.Context, q store.Queryer, statement string, args [
 	})
 }
 
-func related(rows []linkRow, nodes map[[2]string]resolvedNode, origins text.Origins) []model.ReferenceLink {
+func related(rows []linkRow, nodes map[[2]string]resolvedNode, origins text.Origins, deferred map[[2]string]resolvedNode) []model.ReferenceLink {
 	list := make([]model.ReferenceLink, 0, len(rows))
 	listed := make(map[[2]string]int, len(rows))
 	for _, row := range rows {
@@ -472,7 +533,13 @@ func related(rows []linkRow, nodes map[[2]string]resolvedNode, origins text.Orig
 			continue
 		}
 		listed[key] = len(list)
-		list = append(list, model.ReferenceLink{Node: node.GraphNode, Name: node.name(origins), Kinds: row.kinds, Via: row.via})
+		link := model.ReferenceLink{Node: node.GraphNode, Kinds: row.kinds, Via: row.via}
+		if deferred == nil {
+			link.Name = node.name(origins)
+		} else if _, recorded := deferred[key]; !recorded {
+			deferred[key] = node
+		}
+		list = append(list, link)
 	}
 	slices.SortFunc(list, func(left, right model.ReferenceLink) int {
 		return cmp.Or(strings.Compare(left.Node.Kind, right.Node.Kind), strings.Compare(left.Node.ID, right.Node.ID))

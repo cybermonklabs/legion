@@ -68,7 +68,7 @@ func (s *server) readReferenceDisclosure(w http.ResponseWriter, r *http.Request,
 	if !s.requireIssueV2(w, r, key) {
 		return true
 	}
-	read, err := s.issueClosure(r.Context(), who, key)
+	read, err := s.issueLinks(r.Context(), who, key, refs.LinksOut|refs.LinksIn)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return true
@@ -79,7 +79,7 @@ func (s *server) readReferenceDisclosure(w http.ResponseWriter, r *http.Request,
 		_, total := incomingReferenceDisclosure(read, 0, 0)
 		answer = issueReferenceCounts{ReferencesCount: len(read.Links), ReferencedByCount: total}
 	} else {
-		answer = referenceDisclosurePage(read, direction, limit, offset, trees)
+		answer = s.referenceDisclosurePage(read, direction, limit, offset, trees)
 	}
 	encoded, err := json.Marshal(answer)
 	if err != nil {
@@ -93,7 +93,7 @@ func (s *server) readReferenceDisclosure(w http.ResponseWriter, r *http.Request,
 	return true
 }
 
-func incomingReferenceDisclosure(read refs.References, limit, offset int) ([]model.ReferenceLink, int) {
+func incomingReferenceDisclosure(read refs.UnnamedReferences, limit, offset int) ([]model.ReferenceLink, int) {
 	outgoing := make(map[string]struct{}, len(read.Links))
 	for _, row := range read.Links {
 		outgoing[referenceDisclosureKey(row.Node)] = struct{}{}
@@ -115,7 +115,7 @@ func incomingReferenceDisclosure(read refs.References, limit, offset int) ([]mod
 	return selected, total
 }
 
-func referenceDisclosurePage(read refs.References, direction string, limit, offset int, trees bool) page[referenceDisclosureRow] {
+func (s *server) referenceDisclosurePage(read refs.UnnamedReferences, direction string, limit, offset int, trees bool) page[referenceDisclosureRow] {
 	var links []model.ReferenceLink
 	var total int
 	var alsoReferences map[string]bool
@@ -135,6 +135,7 @@ func referenceDisclosurePage(read refs.References, direction string, limit, offs
 			}
 		}
 	}
+	read.Name(links)
 	items := make([]referenceDisclosureRow, len(links))
 	shapeBuilt(trees, func(reader *displayTreeReader) {
 		for index, link := range links {

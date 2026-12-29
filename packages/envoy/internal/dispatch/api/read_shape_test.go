@@ -191,3 +191,61 @@ func TestTheIssueReferencesReadsNoteTheirShape(t *testing.T) {
 		})
 	}
 }
+
+//nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
+func TestTheReferencedByReadsNoteTheirShape(t *testing.T) {
+	handler, _ := newTestHandlerWithStore(t)
+	createReferenceAPIProject(t, handler, "BYSHAPE")
+	issue := createReferenceAPIIssue(t, handler, "BYSHAPE")
+	logged := captureLog(t)
+
+	const rows, count = "/api/v2/reference-rows", "/api/v2/reference-row-count"
+	query := func(to, surface, kind, nodeKind string, more ...string) string {
+		values := url.Values{"to": {to}, "surface": {surface}, "kind": {kind}, "node_kind": {nodeKind}}
+		for index := 0; index+1 < len(more); index += 2 {
+			values.Set(more[index], more[index+1])
+		}
+		return values.Encode()
+	}
+	to := "dispatch://" + issue.Key
+	for _, row := range []struct {
+		name, route, query string
+		status             int
+		shape              string
+	}{
+		{name: "a page at its defaults", route: rows, query: query(to, "header", "mentions,child_of", "comment,artifact"),
+			status: http.StatusOK, shape: "kind=child_of,mentions;limit=20;node_kind=artifact,comment;offset=0;surface=header"},
+		{name: "a page whose kinds repeat, hold blanks and name a kind the read does not know", route: rows,
+			query:  query(to, "details", " mentions,mentions ,unknown-edge-kind", "comment, unknown-node-kind,comment", "limit", "5", "offset", "2"),
+			status: http.StatusOK, shape: "kind=mentions;limit=5;node_kind=comment;offset=2;surface=details"},
+		{name: "a page of an issue that does not exist", route: rows, query: query("dispatch://BYSHAPE-404", "header", "mentions", "issue"),
+			status: http.StatusNotFound, shape: "kind=mentions;limit=20;node_kind=issue;offset=0;surface=header"},
+		{name: "a page of a target that is no issue", route: rows, query: query(to+"/spec", "header", "mentions", "issue"),
+			status: http.StatusBadRequest},
+		{name: "the count", route: count, query: query(to, "details", "child_of,mentions", "issue"),
+			status: http.StatusOK, shape: "kind=child_of,mentions;node_kind=issue;surface=details"},
+		{name: "the count of kinds the read does not know", route: count, query: query(to, "header", "unknown-edge-kind", "unknown-node-kind"),
+			status: http.StatusOK, shape: "surface=header"},
+		{name: "the count of an issue that does not exist", route: count, query: query("dispatch://BYSHAPE-404", "header", "mentions", "comment"),
+			status: http.StatusNotFound, shape: "kind=mentions;node_kind=comment;surface=header"},
+		{name: "a count with no kind named", route: count, query: query(to, "header", ",", "comment"), status: http.StatusBadRequest},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			target := row.route + "?" + row.query
+			response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
+			if response.Code != row.status {
+				t.Fatalf("GET %s: status=%d body=%s, want %d", target, response.Code, response.Body.String(), row.status)
+			}
+			line := lastAccessLine(t, logged, row.route)
+			shape, noted := readShapeOf(t, line)
+			if shape != row.shape || noted != (row.shape != "") {
+				t.Errorf("GET %s wrote read_shape %q (named %t), want %q: %s", target, shape, noted, row.shape, line)
+			}
+			for _, typed := range []string{issue.Key, "BYSHAPE-404", "unknown"} {
+				if strings.Contains(shape, typed) {
+					t.Errorf("GET %s wrote read_shape %q, which holds %q its query gave", target, shape, typed)
+				}
+			}
+		})
+	}
+}
