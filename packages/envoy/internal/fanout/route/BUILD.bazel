@@ -1,0 +1,38 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "route",
+    srcs = [
+        "apply.go",
+        "body.go",
+        "chain.go",
+        "gap.go",
+        "index.go",
+        "route.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/fanout/route",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/copyrules",
+        "//packages/envoy/internal/frameprojects",
+        "//packages/envoy/internal/id",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
+    ],
+)
+
+go_test(
+    name = "route_test",
+    size = "small",
+    srcs = [
+        "bench_test.go",
+        "route_test.go",
+    ],
+    embed = [":route"],
+    deps = [
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
+    ],
+)

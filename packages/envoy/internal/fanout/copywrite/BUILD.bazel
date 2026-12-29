@@ -1,0 +1,41 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+# gazelle:build_tags natslive
+
+go_library(
+    name = "copywrite",
+    srcs = ["copywrite.go"],
+    importpath = "github.com/sjawhar/envoy/internal/fanout/copywrite",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/fanout/route",
+        "//packages/envoy/listenerwire/native",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+    ],
+)
+
+go_test(
+    name = "copywrite_test",
+    srcs = ["copywrite_live_test.go", "recovery_live_test.go"],
+    embed = [":copywrite"],
+    tagged = "natslive",
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        "//packages/envoy/internal/fanout/route",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/listenerwire/native",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+    ],
+)
+
+# keep
+exports_files(
+    [
+        "copywrite.go",
+        "faults/one-copy-in-flight.patch",
+    ],
+    visibility = ["//packages/envoy/internal/fanout/fanouttest/pace:__pkg__"],
+)

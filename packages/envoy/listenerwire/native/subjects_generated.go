@@ -14,6 +14,7 @@ import "regexp"
 // ENVOY_CONTEXT_SYNC_SUBJECT and ENVOY_*_BUCKET in packages/contracts.
 const (
 	SessionMailboxPrefix     = "notifications.envoy.mailbox.session."
+	SessionListPrefix        = "notifications.envoy.list."
 	RoleMailboxPrefix        = "notifications.envoy.mailbox.role."
 	MailboxFencePrefix       = "notifications.envoy.mailbox.fence."
 	SessionLivePrefix        = "envoy.live.session."

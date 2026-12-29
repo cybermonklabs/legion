@@ -657,7 +657,7 @@ const KeptTopicPrefix = NotificationTopicPrefix + "envoy.kept."
 // included (ReachesPrivateStreamSubject), and no consumer filter of the listener's covers it
 // (StreamSubjects). A session consumer can still hold a list that an older filter took in, so each
 // session relay refuses every list by its subject.
-const ListTopicPrefix = NotificationTopicPrefix + "envoy.list."
+const ListTopicPrefix = native.SessionListPrefix
 
 // KeptRoleSubjectPrefix begins every role's default kept lane (KeptRoleSubject). The kept-role
 // sweep reads the role back from each default copy's subject after this prefix

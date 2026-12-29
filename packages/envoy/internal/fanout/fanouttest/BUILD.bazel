@@ -1,0 +1,67 @@
+load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
+
+# gazelle:build_tags natslive
+
+go_library(
+    name = "fanouttest",
+    srcs = [
+        "doc.go",
+        "fixtures.go",
+        "harness.go",
+        "load.go",
+        "measure.go",
+        "rig.go",
+        "stage.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/fanout/fanouttest",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/eventline",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/fanout/copywrite",
+        "//packages/envoy/internal/fanout/logread",
+        "//packages/envoy/internal/fanout/route",
+        "//packages/envoy/internal/fanout/state",
+        "//packages/envoy/internal/id",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/topology",
+        "@com_github_klauspost_compress//zstd",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+    ],
+)
+
+go_test(
+    name = "fanouttest_test",
+    size = "small",
+    srcs = [
+        "measure_test.go",
+        "pace_live_test.go",
+        "row_test.go",
+        "stage_test.go",
+    ],
+    embed = [":fanouttest"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/fanout/copywrite",
+        "//packages/envoy/internal/fanout/route",
+        "//packages/envoy/internal/fanout/logread",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/topology",
+        "@com_github_klauspost_compress//zstd",
+        "@com_github_nats_io_nats_go//jetstream",
+    ],
+)
+
+# keep
+go_tagged_test(
+    name = "fanouttest_natslive_test",
+    size = "small",
+    of = "fanouttest_test",
+    deadline = 120,
+    tag = "natslive",
+    target_compatible_with = ["@platforms//os:linux"],
+)

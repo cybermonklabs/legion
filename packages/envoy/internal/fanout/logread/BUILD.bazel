@@ -1,0 +1,58 @@
+load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
+
+# gazelle:build_tags natslive
+
+go_library(
+    name = "logread",
+    srcs = [
+        "doc.go",
+        "log.go",
+        "reader.go",
+        "settings.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/fanout/logread",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/copyrules",
+        "//packages/envoy/internal/fanout/route",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+    ],
+)
+
+go_test(
+    name = "logread_test",
+    size = "small",
+    srcs = [
+        "bytes_live_test.go",
+        "cancel_live_test.go",
+        "heartbeat_live_test.go",
+        "lane_live_test.go",
+        "lane_retry_live_test.go",
+        "reader_live_test.go",
+        "reader_test.go",
+        "recovery_test.go",
+        "settings_test.go",
+        "skip_live_test.go",
+    ],
+    embed = [":logread"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "@com_github_nats_io_nats_server_v2//server",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+    ],
+)
+
+# keep
+go_tagged_test(
+    name = "logread_natslive_test",
+    size = "small",
+    of = "logread_test",
+    deadline = 120,
+    tag = "natslive",
+    target_compatible_with = ["@platforms//os:linux"],
+)

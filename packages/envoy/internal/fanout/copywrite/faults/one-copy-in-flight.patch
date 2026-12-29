@@ -1,0 +1,20 @@
+diff --git a/packages/envoy/internal/fanout/copywrite/copywrite.go b/packages/envoy/internal/fanout/copywrite/copywrite.go
+--- a/packages/envoy/internal/fanout/copywrite/copywrite.go
++++ b/packages/envoy/internal/fanout/copywrite/copywrite.go
+@@ -76,6 +76,7 @@
+ 	ctx      context.Context
+ 	cancel   context.CancelFunc
+ 	mu       sync.Mutex
++	serial   sync.Mutex
+ 	sessions map[string]*session
+ 	ready    []*session
+ 	quiet    int
+@@ -178,6 +179,8 @@
+ 	} else {
+ 		var observed *Result
++		w.serial.Lock()
+ 		result, known, at, observed = w.write(req, seq, storedAt)
++		w.serial.Unlock()
+ 		if observed != nil {
+ 			standing = observed
+ 		}
