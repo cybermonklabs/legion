@@ -970,6 +970,7 @@ func TestABurstOfHeadSignalsCostsOneCatchUp(t *testing.T) {
 		t.Fatalf("load task A's room: %v", err)
 	}
 	waitForLandedAppends(t, pair.taskA, pair.artifactID)
+	setRoomFaults(t, pair.taskA, roombus.FaultSettings{RereadOff: true})
 	notes := runCatchUps(t, pair.taskA)
 	release := holdCatchUpLane(t, pair.taskA)
 

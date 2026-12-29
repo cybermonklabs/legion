@@ -4,7 +4,8 @@ body: |-
   Awareness falls back to a pooled PostgreSQL connection during a bus outage and stops using PostgreSQL after recovery.
   Each process queues at most 32 conditional edits of a document and answers the next `429 EDIT_QUEUE_FULL`, counting only its own.
   The table `doc_conditional_edit_queue` stays for the bridge, which still reads and writes it.
-  The connection budget stays at 695 for five processes while the bridge remains the rollback target.
+  The dedicated room-sync sender connection is removed; a process running all roles opens at most 139 connections at the default sizes.
+  The connection budget stays at 700 for five processes while the bridge remains the rollback target.
   Upgrade every Dispatch process to the compatible room-bus bridge before deploying this release; older builds that lack the bridge cannot run beside it.
 time: 2026-12-29T11:00:00Z
 custom:

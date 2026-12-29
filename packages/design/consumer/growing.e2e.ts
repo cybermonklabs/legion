@@ -8,8 +8,8 @@ const open = (page: Page, width: number, scheme: (typeof SCHEMES)[number] = "lig
 
 const notes = (page: Page) => page.getByRole("textbox", { exact: true, name: "Notes" });
 
-const drawn = (page: Page) =>
-  notes(page).evaluate((node) => ({
+const drawn = (page: Page, field = notes(page)) =>
+  field.evaluate((node) => ({
     height: node.getBoundingClientRect().height,
     scrolls: node.scrollHeight > node.clientHeight,
   }));
@@ -94,6 +94,19 @@ test("a growing text area grows line by line as a person types, up to 40% of the
   expect(one).toEqual({ height: 44, scrolls: false });
   await notes(page).fill("word\n".repeat(40));
   expect(await drawn(page)).toEqual({ height: LIMIT, scrolls: true });
+});
+
+test("a growing text area in a place with little room stops at the lower limit of that place", async ({
+  page,
+}) => {
+  await open(page, 1440);
+  const field = page.getByRole("textbox", {
+    exact: true,
+    name: "Notes where there is little room",
+  });
+  expect(await drawn(page, field)).toEqual({ height: 44, scrolls: false });
+  await field.fill("word\n".repeat(40));
+  expect(await drawn(page, field)).toEqual({ height: 96, scrolls: true });
 });
 
 test("a growing text area grows for text that the page sets, and shrinks when it is deleted", async ({

@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	gws "github.com/gorilla/websocket"
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
@@ -279,6 +280,19 @@ func roomSyncSends(t *testing.T, registry *metrics.Registry) map[string]int64 {
 	return counts
 }
 
+func roomSyncRise(t *testing.T, registry *metrics.Registry, act func()) map[string]int64 {
+	t.Helper()
+	before := roomSyncSends(t, registry)
+	act()
+	rose := map[string]int64{}
+	for channel, count := range roomSyncSends(t, registry) {
+		if count != before[channel] {
+			rose[channel] = count - before[channel]
+		}
+	}
+	return rose
+}
+
 func TestOnlyAwarenessCountsRoomSyncSends(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -401,6 +415,111 @@ func TestAwarenessThatCannotWaitForPostgresCountsTheWholeBatch(t *testing.T) {
 	}
 	if sends := roomSyncSends(t, registry); !maps.Equal(sends, map[string]int64{documentAwarenessChannel: 0}) {
 		t.Errorf("a canceled batch waiting for its Postgres turn counted sends %v, want none", sends)
+	}
+}
+
+func TestAReplacedHistorySendsOnlyCommittedBusSignals(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	registry := metrics.New()
+	stored := &rebuildCaptureStore{VersionedStore: NewPgVersioned(database)}
+	rooms := docstest.NewSignalRecorder()
+	service := newMeteredService(t, database, registry, func(deps *Deps) {
+		deps.Persistence, deps.Rooms = stored, rooms
+	})
+	sent := func() []roombus.Signal {
+		t.Helper()
+		fence := roombus.Signal{Room: uuid.NewString(), Change: roombus.ChangeHead}
+		service.roomBus.PublishSignal(fence)
+		return rooms.TakeBefore(t, fence)
+	}
+	const refusal = "the test refuses this commit"
+	for _, statement := range []string{
+		`create table refused_commits (artifact_id uuid primary key)`,
+		`create function refuse_the_commit() returns trigger language plpgsql as $$
+			begin
+				if exists (select 1 from refused_commits where artifact_id = new.artifact_id) then
+					raise exception '` + refusal + `';
+				end if;
+				return new;
+			end $$`,
+		`create constraint trigger refuse_the_commit after insert or update of generation, head on doc_room_state
+			deferrable initially deferred for each row execute function refuse_the_commit()`,
+		`create constraint trigger refuse_the_commit after insert on artifact_retirements
+			deferrable initially deferred for each row execute function refuse_the_commit()`,
+	} {
+		if _, err := database.Pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("install the trigger that refuses a commit: %v", err)
+		}
+	}
+
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	number := 0
+	for _, sender := range []struct {
+		name string
+		send func(artifactID string) error
+		want []roombus.Change
+	}{
+		{"prune", func(artifactID string) error {
+			return service.persistence.PruneAfter(ctx, artifactID, 1, nil)
+		}, []roombus.Change{roombus.ChangeHead, roombus.ChangeHead}},
+		{"rebuild", func(artifactID string) error {
+			stored.invalid = true
+			replacement := "Rebuilt.\n"
+			return joinedWrite(service, func(ctx context.Context) error {
+				_, _, err := service.RebuildDocument(ctx, artifactID, &replacement, alice, nil)
+				return err
+			})
+		}, []roombus.Change{roombus.ChangeHead}},
+		{"history delete", func(artifactID string) error {
+			return service.persistence.Delete(ctx, artifactID)
+		}, []roombus.Change{roombus.ChangeHead}},
+		{"retirement", func(artifactID string) error {
+			return joinedWrite(service, func(ctx context.Context) error {
+				_, err := RetireDocument(ctx, ledgerFrom(ctx).tx, artifactID, alice, "The test retires it.")
+				return err
+			})
+		}, []roombus.Change{roombus.ChangeRetired}},
+	} {
+		for _, commits := range []bool{true, false} {
+			number++
+			artifactID := createIssueDocument(t, database, number, "Line 1.\n")
+			writer := newProofHistory(t, crdt.ClientID(990+number))
+			appendUpdates(t, NewPgVersioned(database), artifactID,
+				writer.write("Line 1.\n"),
+				writer.write("Line 1.\n\nLine 2.\n"))
+			if !commits {
+				if _, err := database.Pool.Exec(ctx, `insert into refused_commits (artifact_id) values ($1)`, artifactID); err != nil {
+					t.Fatalf("name the document whose commit is refused: %v", err)
+				}
+			}
+			var err error
+			rose := roomSyncRise(t, registry, func() { err = sender.send(artifactID) })
+			if commits && err != nil {
+				t.Fatalf("the %s: %v", sender.name, err)
+			}
+			if !commits && (err == nil || !strings.Contains(err.Error(), refusal)) {
+				t.Fatalf("the %s whose commit is refused answered %v, want %q", sender.name, err, refusal)
+			}
+			if len(rose) != 0 {
+				t.Errorf("the %s (committed %t) raised PostgreSQL sends %v, want none", sender.name, commits, rose)
+			}
+			var want []roombus.Signal
+			if commits {
+				generation, head := docRoomStateRow(t, database, artifactID)
+				for _, change := range sender.want {
+					signal := roombus.Signal{Room: artifactID, Sender: service.processID, Change: change}
+					if change == roombus.ChangeHead {
+						signal = sentHead(service, artifactID, generation, head)
+					}
+					want = append(want, signal)
+				}
+			}
+			if got := sent(); !slices.Equal(got, want) {
+				t.Errorf("the %s (committed %t) sent %+v on the bus, want %+v", sender.name, commits, got, want)
+			}
+		}
 	}
 }
 
