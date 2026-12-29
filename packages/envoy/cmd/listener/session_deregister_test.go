@@ -149,10 +149,11 @@ func TestADeletedSessionsConsumerIsNotBroughtBackByTheRelaysRetry(t *testing.T) 
 	_, pull, outcome := rig.relays.restart(ctx, &relayRun{sessionID: sessionID})
 	if pull != nil {
 		pull.Stop()
+		t.Fatal("a restart after the deregistration pulled from a consumer, want none")
 	}
 	rig.requireNoConsumer(t, sessionID)
-	if outcome != relayEnded {
-		t.Fatalf("restart after deregistration returned %v, want relayEnded", outcome)
+	if outcome != relayMissing {
+		t.Fatalf("restart after deregistration returned %v, want relayMissing", outcome)
 	}
 }
 
