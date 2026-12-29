@@ -10,7 +10,9 @@ Usage: DATABASE_URL=${LEGION_TEST_PG_DSN%/*}/infra_1150_restore_redirects?sslmod
          bash e2e/acceptance/restore-redirects.sh
        (run from packages/dispatch; DATABASE_URL names a database on this machine whose name
        begins infra_1150_, which this run drops and creates again. BASELINE_SHA is required and
-       has no default; BASELINE_BINARY must be the server built from it and stamped with it)
+       has no default; BASELINE_BINARY must be the server built from it and stamped with it.
+       The baseline must be older than e8ab7618 (6 December 2026): from that commit on no server
+       keeps `decisions` as a gated step, and the seed needs it kept)
 USAGE
 }
 
