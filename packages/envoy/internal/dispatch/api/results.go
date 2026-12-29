@@ -780,8 +780,6 @@ func (s *server) discoverIssueChecksView(ctx context.Context, issueKey, at strin
 	return body, reader, nil
 }
 
-// switchedRunBranch reads the explicit leading branch switch of a recorded command.
-// Free-form run prose and commit-only checkouts do not establish a branch.
 func switchedRunBranch(run string) string {
 	fields := switchedRunBranchPrefix.FindStringSubmatch(strings.TrimSpace(run))
 	if fields == nil || !validResultRunBranch(fields[1]) {
