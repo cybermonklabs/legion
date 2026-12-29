@@ -1,12 +1,7 @@
-import type { LegionRole } from "@legion/contracts";
-
 export interface StallLimits {
   readonly reminderMs: number;
   readonly resumeMs: number;
   readonly architectAfter: number;
-  readonly callGraceMs: number;
-  readonly callBoundMs: number;
-  readonly stepMs: number;
 }
 
 export interface StallLimitsLog {
@@ -17,23 +12,7 @@ export const DEFAULT_STALL_LIMITS: StallLimits = {
   reminderMs: 300_000,
   resumeMs: 120_000,
   architectAfter: 3,
-  callGraceMs: 300_000,
-  callBoundMs: 3_600_000,
-  stepMs: 120_000,
 };
-
-const LONG_CALL_BOUND_MS = 14_400_000;
-
-const LONG_CALL_BOUND_ROLES: readonly string[] = [
-  "implementer",
-  "reviewer",
-] satisfies readonly LegionRole[];
-
-export function defaultCallBoundMs(role: string | undefined): number {
-  return role !== undefined && LONG_CALL_BOUND_ROLES.includes(role)
-    ? LONG_CALL_BOUND_MS
-    : DEFAULT_STALL_LIMITS.callBoundMs;
-}
 
 export function integerSetting(
   env: Record<string, string | undefined>,
@@ -56,8 +35,7 @@ export function integerSetting(
 
 export function stallLimits(
   env: Record<string, string | undefined>,
-  log: StallLimitsLog,
-  role: string | undefined
+  log: StallLimitsLog
 ): StallLimits {
   return {
     reminderMs: integerSetting(
@@ -75,28 +53,5 @@ export function stallLimits(
       DEFAULT_STALL_LIMITS.architectAfter,
       2
     ),
-    callGraceMs: integerSetting(
-      env,
-      log,
-      "LEGION_STALL_CALL_GRACE_MS",
-      DEFAULT_STALL_LIMITS.callGraceMs,
-      0
-    ),
-    callBoundMs: integerSetting(
-      env,
-      log,
-      "LEGION_STALL_CALL_BOUND_MS",
-      defaultCallBoundMs(role),
-      0
-    ),
-    stepMs: integerSetting(env, log, "LEGION_STALL_STEP_MS", DEFAULT_STALL_LIMITS.stepMs, 0),
   };
-}
-
-export const STALL_SWEEP_MAX_MS = 5_000;
-
-export const STALL_SWEEP_MIN_MS = 1_000;
-
-export function stallSweepMs(limits: Pick<StallLimits, "stepMs">): number {
-  return Math.min(STALL_SWEEP_MAX_MS, Math.max(STALL_SWEEP_MIN_MS, Math.floor(limits.stepMs / 4)));
 }
