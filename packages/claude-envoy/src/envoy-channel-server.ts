@@ -71,9 +71,8 @@ import {
   sessionSettings,
 } from "@legion/envoy-client/session-settings"
 import {
-  executeShellCommand,
+  createCommandScope,
   type ShellHostAdapter,
-  stopAllCommands as stopAllShellCommands,
 } from "@legion/envoy-client/shell-host"
 import { postSlackReply } from "@legion/envoy-client/slack-post"
 import {
@@ -4216,6 +4215,8 @@ export async function runEnvoyChannelServer(): Promise<void> {
     (text) => serverStderr(`envoy-channel: ${text}\n`),
   )
 
+  const commandScope = createCommandScope()
+
   const shellAdapter = (): ShellHostAdapter =>
     createClaudeShellAdapter(
       {
@@ -4257,7 +4258,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
       session: claude,
       sessionId: () => identity.id,
       shellCommand: (command, line, messageId) =>
-        executeShellCommand(adapter, identity.id, command, line, { messageId }),
+        commandScope.executeCommand(adapter, identity.id, command, line, { messageId }),
       state,
       taken,
       tell,
@@ -4454,7 +4455,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
     if (stopping) await session.shutdown()
     await stopped.promise
   } finally {
-    stopAllShellCommands()
+    commandScope.stopAll()
     stop()
     await stopped.promise
     await linking

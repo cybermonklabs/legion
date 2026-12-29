@@ -352,10 +352,9 @@ import { opensAsk } from "../src/opens-ask";
 import {
   createPiShellAdapter,
   SHELL_COMMAND_LIMIT_MS as DEFAULT_SHELL_COMMAND_LIMIT_MS,
-  executeShellCommand,
   getRunningCommand,
+  piShellCommandScope,
   piShellHandlerCallbacks,
-  piShellShutdownCallback,
 } from "../src/pi-shell-adapter";
 import { registrationProofStore } from "../src/registration-proof";
 import {
@@ -2325,6 +2324,7 @@ function installPersonTurns(
 
   const SHELL_COMMAND_LIMIT_MS =
     Number(process.env.ENVOY_SHELL_COMMAND_LIMIT_MS ?? "") || DEFAULT_SHELL_COMMAND_LIMIT_MS;
+  const shellScope = piShellCommandScope();
 
   const postTypedInputReply = async (
     delivery: DispatchDelivery,
@@ -2573,7 +2573,7 @@ function installPersonTurns(
         }
       );
       markCommand(receipt, "shell-launching");
-      const outcome = await executeShellCommand(adapter, session, command, receipt.body, {
+      const outcome = await shellScope.executeCommand(adapter, session, command, receipt.body, {
         limitMs: SHELL_COMMAND_LIMIT_MS,
         messageId,
       });
@@ -2941,7 +2941,7 @@ function installPersonTurns(
   return {
     btwEvents,
     noteBtw,
-    stopRunningShellCommands: piShellShutdownCallback(),
+    stopRunningShellCommands: () => shellScope.stopAll(),
     answeringCommands,
     commandAnswerKey,
     answerCommand,

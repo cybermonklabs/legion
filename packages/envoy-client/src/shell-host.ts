@@ -143,3 +143,28 @@ export function stopAllCommands(): void {
     running.stop();
   }
 }
+
+export interface CommandScope {
+  /** Wraps executeShellCommand and tracks the session for this scope. */
+  executeCommand: typeof executeShellCommand;
+  /** Stops only the commands this scope started, leaving other scopes intact. */
+  stopAll: () => void;
+}
+
+/**
+ * Creates an instance-scoped command tracker. Each extension instance creates
+ * its own scope so that shutdown stops only the commands it started, while
+ * commands owned by another instance continue normally.
+ */
+export function createCommandScope(): CommandScope {
+  const owned = new Set<string>();
+  return {
+    executeCommand(adapter, sessionId, command, line, options) {
+      owned.add(sessionId);
+      return executeShellCommand(adapter, sessionId, command, line, options);
+    },
+    stopAll() {
+      for (const sid of owned) stopSessionCommands(sid);
+    },
+  };
+}

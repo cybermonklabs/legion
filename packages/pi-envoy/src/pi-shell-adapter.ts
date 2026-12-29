@@ -1,6 +1,8 @@
 import { shellCommandFrom } from "@legion/contracts/agent-stream";
 import {
   checkShellRefusal,
+  type CommandScope,
+  createCommandScope,
   executeShellCommand,
   getRunningCommand,
   SHELL_COMMAND_LIMIT_MS,
@@ -123,12 +125,14 @@ export function refusePiShellOnClose(shuttingDown: boolean, body: string): strin
   return shuttingDown ? shellCommandShutdownReport(body) : shellCommandMovedReport(body);
 }
 
-export function piShellShutdownCallback(): () => void {
-  return () => stopAllCommands();
+export function piShellCommandScope(): CommandScope {
+  return createCommandScope();
 }
 
 export {
   checkShellRefusal,
+  type CommandScope,
+  createCommandScope,
   executeShellCommand,
   getRunningCommand,
   SHELL_COMMAND_LIMIT_MS,

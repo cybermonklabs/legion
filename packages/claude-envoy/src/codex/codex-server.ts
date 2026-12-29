@@ -30,9 +30,8 @@ import {
   sessionSettings,
 } from "@legion/envoy-client/session-settings"
 import {
-  executeShellCommand,
+  createCommandScope,
   type ShellHostAdapter,
-  stopSessionCommands as stopSessionShellCommands,
 } from "@legion/envoy-client/shell-host"
 import {
   createEnvoyClient,
@@ -1486,6 +1485,8 @@ function startCodexThreadRuntime(
     stopping.signal.throwIfAborted()
   }
 
+  const commandScope = createCommandScope()
+
   const run = async (): Promise<void> => {
     const marker = process.env["LEGION_CODEX_THREAD_FILE"]
     const inbox = codexInboxDirectory(stateDirectory, bound.session_id)
@@ -2033,7 +2034,7 @@ function startCodexThreadRuntime(
             tell,
             warn,
             shellCommand: (command, line, messageId) =>
-              executeShellCommand(codexShell, bound.session_id, command, line, { messageId }),
+              commandScope.executeCommand(codexShell, bound.session_id, command, line, { messageId }),
           }),
         reopen,
         startSignal: stopping.signal,
@@ -2076,7 +2077,7 @@ function startCodexThreadRuntime(
     })
     .finally(async () => {
       stop()
-      stopSessionShellCommands(bound.session_id)
+      commandScope.stopAll()
       stopWatchingRecord()
       follower?.stop()
       stream?.stop()

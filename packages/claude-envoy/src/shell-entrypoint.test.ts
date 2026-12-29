@@ -5,8 +5,9 @@ import { createServer, type Server } from "node:net"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { SHELL_COMMAND_REPORT_TEXT, shellCommandFrom } from "@legion/contracts/agent-stream"
-import type { DispatchDelivery, RenderInboundResult } from "@legion/envoy-client/delivery"
+import { type DispatchDelivery, type RenderInboundResult, renderInbound } from "@legion/envoy-client/delivery"
 import {
+  createCommandScope,
   executeShellCommand,
   getRunningCommand,
   SHELL_COMMAND_LIMIT_MS,
@@ -25,6 +26,10 @@ import { settled, until } from "@legion/test-fixtures/wait"
 import { z } from "zod"
 import { collected } from "../tests/row-deadline"
 import { NO_TRANSPILER_CACHE } from "../tests/transpiler-cache"
+import { NO_TRANSCRIPT } from "../tests/no-transcript"
+import { modSession } from "./mod-session"
+import { createUserTurnRouter, type UserTurnRouterOptions } from "./user-turn-router"
+import { readUserTurnState, userTurnState, userTurnStateFile } from "./user-turn-state"
 import { type ClaudeStop, createClaudeStop } from "./claude-stop"
 import { type CodexDelivery, createCodexDelivery } from "./codex/codex-delivery"
 import { codexInboxDirectory, inboxContext, putInbox, takeInbox } from "./codex/codex-inbox"
@@ -2531,5 +2536,81 @@ describe("production adapter acceptance: real host factories", () => {
     expect(busy?.refusal).toBe("busy")
     stopSessionCommands("thread_busy_prod")
     await running
+  })
+
+  test("scope isolation: scopeA.stopAll leaves scopeB's command running", async () => {
+    const scopeA = createCommandScope()
+    const scopeB = createCommandScope()
+    const stA = claudeState("ses_scope_a", directory)
+    const stB = claudeState("ses_scope_b", directory)
+    const adapterA = createClaudeShellAdapter(stA)
+    const adapterB = createClaudeShellAdapter(stB)
+    const { promise: startedA, resolve: onStartedA } = Promise.withResolvers<void>()
+    const { promise: startedB, resolve: onStartedB } = Promise.withResolvers<void>()
+    const runningA = scopeA.executeCommand(
+      { ...adapterA, onCommandStarted: () => onStartedA() },
+      "ses_scope_a",
+      "sleep 60",
+      "!sleep 60",
+      { limitMs: 10_000, messageId: "msg_scope_a" },
+    )
+    await startedA
+    const runningB = scopeB.executeCommand(
+      { ...adapterB, onCommandStarted: () => onStartedB() },
+      "ses_scope_b",
+      "sleep 60",
+      "!sleep 60",
+      { limitMs: 10_000, messageId: "msg_scope_b" },
+    )
+    await startedB
+
+    expect(getRunningCommand("ses_scope_a")).toBeDefined()
+    expect(getRunningCommand("ses_scope_b")).toBeDefined()
+
+    scopeA.stopAll()
+    await runningA
+
+    expect(getRunningCommand("ses_scope_a")).toBeUndefined()
+    expect(getRunningCommand("ses_scope_b")).toBeDefined()
+
+    scopeB.stopAll()
+    await runningB
+    expect(getRunningCommand("ses_scope_b")).toBeUndefined()
+  })
+
+  test("scope tracks sessions across switch: stopAll reaches both old and new session", async () => {
+    const scope = createCommandScope()
+    const stOld = claudeState("ses_switch_old", directory)
+    const stNew = claudeState("ses_switch_new", directory)
+    const adapterOld = createClaudeShellAdapter(stOld)
+    const adapterNew = createClaudeShellAdapter(stNew)
+    const { promise: startedOld, resolve: onOld } = Promise.withResolvers<void>()
+    const { promise: startedNew, resolve: onNew } = Promise.withResolvers<void>()
+    const runOld = scope.executeCommand(
+      { ...adapterOld, onCommandStarted: () => onOld() },
+      "ses_switch_old",
+      "sleep 60",
+      "!sleep 60",
+      { limitMs: 10_000, messageId: "msg_old" },
+    )
+    await startedOld
+    const runNew = scope.executeCommand(
+      { ...adapterNew, onCommandStarted: () => onNew() },
+      "ses_switch_new",
+      "sleep 60",
+      "!sleep 60",
+      { limitMs: 10_000, messageId: "msg_new" },
+    )
+    await startedNew
+
+    expect(getRunningCommand("ses_switch_old")).toBeDefined()
+    expect(getRunningCommand("ses_switch_new")).toBeDefined()
+
+    scope.stopAll()
+    await runOld
+    await runNew
+
+    expect(getRunningCommand("ses_switch_old")).toBeUndefined()
+    expect(getRunningCommand("ses_switch_new")).toBeUndefined()
   })
 })
