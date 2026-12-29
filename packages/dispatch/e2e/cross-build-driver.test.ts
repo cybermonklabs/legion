@@ -124,9 +124,13 @@ test("a failing stack interrupts and reaps the waiting browser command", async (
   const temporary = await mkdtemp(join(tmpdir(), "cross-build-supervisor-"));
   const pidFile = join(temporary, "browser-pid");
   const waiting = `
-    require("node:fs").writeFileSync(process.argv[1], String(process.pid));
+    const { renameSync, writeFileSync } = require("node:fs");
+    const pidFile = process.argv[1];
+    const pendingPidFile = pidFile + ".tmp";
+    writeFileSync(pendingPidFile, String(process.pid));
     process.on("message", () => {});
     process.send("dispatch-cross-build-stack");
+    renameSync(pendingPidFile, pidFile);
   `;
   try {
     const status = await runWithPrivateStack(
