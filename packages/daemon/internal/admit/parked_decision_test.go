@@ -537,7 +537,7 @@ func TestAReadmissionKeepsOrDropsTheApprovalAnEarlierKept(t *testing.T) {
 	}
 }
 
-// The start of the earlier run holds the approval of LEGION-ROOT, a decision of that tree and one whose issue has moved to
+// The start of the earlier run holds the approval of LEGION-300, a decision of that tree and one whose issue has moved to
 // LEGION-900. One reconciliation admits both roots again while the start confirms its task.
 func TestAReconciliationOfTwoRootsAndTheConfirmationOfAStartBothEnd(t *testing.T) {
 	t.Parallel()
@@ -547,22 +547,22 @@ func TestAReconciliationOfTwoRootsAndTheConfirmationOfAStartBothEnd(t *testing.T
 		Clock: func() time.Time { return fixedNow }, Steps: config.DesignGateRootIssues.Steps()}, nil, workflowtest.Core)
 	admission := New(record.NewStore(), engine, 2, testProject, nil)
 	admission.now = func() time.Time { return fixedNow }
-	parkRoot(t, pool, "LEGION-ROOT")
+	parkRoot(t, pool, "LEGION-300")
 	parkRoot(t, pool, "LEGION-900")
-	child := record.Issue{Key: "LEGION-301", Tree: "LEGION-ROOT", Project: testProject, Title: "child", Phase: phase.Done, Generation: 1, Status: "done",
+	child := record.Issue{Key: "LEGION-301", Tree: "LEGION-300", Project: testProject, Title: "child", Phase: phase.Done, Generation: 1, Status: "done",
 		Rank: "B", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}
 	putIssue(t, pool, child)
 	kept := record.KeptDecisions{KeptApproval: record.KeptApproval{Step: record.DesignStepSpec, Artifact: "artifact-root", Approved: 3, Latest: 4}}
-	for _, issue := range []string{"LEGION-ROOT", child.Key} {
+	for _, issue := range []string{"LEGION-300", child.Key} {
 		kept.Decisions = append(kept.Decisions, record.DecisionMark{Issue: issue, Ref: "dispatch://" + issue + "/ask/ask-1", At: fixedNow,
 			Decision: record.DecisionAskAnswered, Actor: "user:alice"})
 	}
 	inTx(t, pool, func(tx pgx.Tx) {
 		records := record.NewStore()
-		if err := records.PutGate(ctx, tx, record.DesignGate{Issue: "LEGION-ROOT", ArtifactID: "artifact-root", LatestVersion: 4, ApprovedVersion: new(3)}); err != nil {
+		if err := records.PutGate(ctx, tx, record.DesignGate{Issue: "LEGION-300", ArtifactID: "artifact-root", LatestVersion: 4, ApprovedVersion: new(3)}); err != nil {
 			t.Fatalf("put the gate: %v", err)
 		}
-		if err := records.KeepReadmittedApproval(ctx, tx, "LEGION-ROOT", kept.KeptApproval); err != nil {
+		if err := records.KeepReadmittedApproval(ctx, tx, "LEGION-300", kept.KeptApproval); err != nil {
 			t.Fatalf("keep the approval: %v", err)
 		}
 		for _, decision := range kept.Decisions {
@@ -584,7 +584,7 @@ func TestAReconciliationOfTwoRootsAndTheConfirmationOfAStartBothEnd(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	architect := supervise.Claim{Token: awaitingArchitect(t, "LEGION-ROOT"), Project: project, Tree: "LEGION-ROOT", Issue: "LEGION-ROOT",
+	architect := supervise.Claim{Token: awaitingArchitect(t, "LEGION-300"), Project: project, Tree: "LEGION-300", Issue: "LEGION-300",
 		Role: claim.RoleArchitect, TreeEpoch: 1, Generation: 1, State: supervise.StateReady}
 	task := supervise.Delivery{ID: "outbox:1", Task: "a person decided", Generation: 1, QueuedAt: fixedNow, Kept: encoded}
 	if _, err := claims.PutClaimAndDelivery(ctx, architect, task); err != nil {
@@ -597,7 +597,7 @@ func TestAReconciliationOfTwoRootsAndTheConfirmationOfAStartBothEnd(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := stop.Exec(ctx, "select 1 from readmitted_approvals where issue = 'LEGION-ROOT' for update"); err != nil {
+	if _, err := stop.Exec(ctx, "select 1 from readmitted_approvals where issue = 'LEGION-300' for update"); err != nil {
 		t.Fatalf("hold the approval: %v", err)
 	}
 	confirmed := make(chan error, 1)
@@ -625,7 +625,7 @@ func TestAReconciliationOfTwoRootsAndTheConfirmationOfAStartBothEnd(t *testing.T
 		confirmed <- <-done
 	}()
 	listed := make([]intake.DispatchIssue, 0, 2)
-	for i, key := range []string{"LEGION-ROOT", "LEGION-900"} {
+	for i, key := range []string{"LEGION-300", "LEGION-900"} {
 		listed = append(listed, provenListing(dispatch.IssueSummary{Key: key, ResolvedRepo: "acme/widgets", Title: "root", Status: "todo",
 			Rank: string(rune('A' + i)), HandedOver: handed, LastSeq: 5}, 5))
 	}
@@ -633,7 +633,7 @@ func TestAReconciliationOfTwoRootsAndTheConfirmationOfAStartBothEnd(t *testing.T
 	if err := testwait.Receive(t, "the confirmation to end", confirmed); err != nil {
 		t.Errorf("the confirmation of the start: %v", err)
 	}
-	for _, key := range []string{"LEGION-ROOT", "LEGION-900"} {
+	for _, key := range []string{"LEGION-300", "LEGION-900"} {
 		if admitted := issue(t, pool, key); admitted.Generation != 2 || admitted.Status != "in_progress" {
 			t.Errorf("%s is in generation %d with status %s, want its second run in progress", key, admitted.Generation, admitted.Status)
 		}
