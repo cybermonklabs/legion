@@ -143,7 +143,10 @@ func TestNewTryOfACompactionIsACompaction(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := kept.EndTurn(turn.ID, journal.Ending{Reason: launcherwire.EndReasonFailed, NextTry: time.Now().Add(time.Minute)}); err != nil {
+		if _, err := kept.EndTurn(turn.ID, journal.Ending{Reason: launcherwire.EndReasonFailed, NextTry: time.Now().Add(time.Minute)}, nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := kept.Close(); err != nil {
 			t.Fatal(err)
 		}
 		r.launch()

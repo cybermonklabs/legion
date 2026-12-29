@@ -1,6 +1,7 @@
 package agentrun_test
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -85,6 +86,7 @@ func TestMessageDuringAnotherTurnGetsBusyAndLaterAPointer(t *testing.T) {
 		if !ok || busy.Turn != r.running() {
 			t.Fatalf("got the answer %+v, want busy with the turn %s", busy, r.running())
 		}
+		pass(time.Second)
 		r.agent.Put(r.opened, "And this.")
 		close(finish)
 		pass(time.Second)
@@ -129,6 +131,101 @@ func TestMessageThatThePluginSawGetsAPointer(t *testing.T) {
 		wantPrompts(t, r, "already in this conversation")
 		if strings.Contains(r.prompts()[0], "Do it.") {
 			t.Fatalf("the prompt repeats the text of the message: %q", r.prompts()[0])
+		}
+	})
+}
+
+func TestMessageIsFoundByItsWholeContent(t *testing.T) {
+	t.Parallel()
+	picture := []acp.ContentBlock{acp.TextBlock("Look at this."), acp.ImageBlock("QUJD", "image/png")}
+	for name, tc := range map[string]struct {
+		message []acp.ContentBlock
+		held    string
+	}{
+		"only the text of a picture":          {message: picture, held: "Look at this."},
+		"its text as a part of another one":   {message: []acp.ContentBlock{acp.TextBlock("Delete it.")}, held: "Do not say: Delete it."},
+		"its text with other spaces":          {message: []acp.ContentBlock{acp.TextBlock("  Delete it.")}, held: "Delete it."},
+		"its two texts in one text of theirs": {message: []acp.ContentBlock{acp.TextBlock("Stop."), acp.TextBlock("Go.")}, held: "Stop.\nGo."},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t)
+				finish := make(chan struct{})
+				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+					turn.Show()
+					if turn.Text() == "Do it." {
+						turn.Until(finish)
+					}
+					return agentruntest.Outcome{}
+				}
+				r.launch()
+				r.turn("m1", "Do it.").next()
+				give := func() launcherwire.TurnAnswer {
+					return ask(r, launcherwire.TurnRequest{ID: uuid.NewString(), Conversation: r.opened, Message: "m2", Blocks: tc.message}, launcherwire.DecodeTurnAnswer).next()
+				}
+				if answer, busy := give().(launcherwire.TurnBusy); !busy {
+					t.Fatalf("got the answer %+v, want busy", answer)
+				}
+				pass(time.Second)
+				r.agent.Put(r.opened, tc.held)
+				close(finish)
+				pass(time.Second)
+				give()
+				if got, want := asJSON(t, r.lastPrompt()), asJSON(t, tc.message); got != want {
+					t.Fatalf("the message m2 is lost: the conversation held only %q, and the prompt for m2 was %s, want %s", tc.held, got, want)
+				}
+			})
+		})
+	}
+}
+
+func asJSON(t *testing.T, value any) string {
+	t.Helper()
+	data, err := json.Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+func TestPointerNamesItsMessage(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		finish := make(chan struct{})
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			turn.Show()
+			if turn.Text() == "Do it." {
+				turn.Until(finish)
+			}
+			return agentruntest.Outcome{}
+		}
+		r.launch()
+		r.turn("m1", "Do it.").next()
+		r.turn("m2", "The second.").next()
+		pass(time.Second)
+		secondRow := r.agent.Put(r.opened, "The second.")
+		r.turn("m3", "The third.").next()
+		thirdRow := r.agent.Put(r.opened, "The third.")
+		close(finish)
+		pass(time.Second)
+		r.turn("m2", "The second.").next()
+		pass(time.Second)
+		r.turn("m3", "The third.").next()
+		pass(time.Second)
+		wantPrompts(t, r, "Do it.", "already in this conversation", "already in this conversation")
+		second, third := r.prompts()[1], r.prompts()[2]
+		if !strings.Contains(second, "`m2`") || strings.Contains(second, "`m3`") || !strings.Contains(third, "`m3`") || strings.Contains(third, "`m2`") {
+			t.Fatalf("two messages wait, and their prompts do not say which one each of them is for, so the agent can act on one of them twice and lose the other:\n%s\n%s", second, third)
+		}
+		for prompt, row := range map[string]string{second: secondRow, third: thirdRow} {
+			if !strings.Contains(prompt, "One newer message came after it.") || !strings.Contains(prompt, "`"+row+"`") {
+				t.Errorf("the prompt does not say where its message is, with one newer message after the row %s: %q", row, prompt)
+			}
+			if strings.Contains(prompt, "The second.") || strings.Contains(prompt, "The third.") {
+				t.Errorf("the prompt repeats the text of a message: %q", prompt)
+			}
 		}
 	})
 }

@@ -195,6 +195,9 @@ func TestMessagesOfClaudeCode(t *testing.T) {
 		`{"type":"command_lifecycle","command_uuid":"67df848a-03fd-4c51-96e2-652c033f3e11","state":"started"}`:         {Took: "67df848a-03fd-4c51-96e2-652c033f3e11"},
 		`{"type":"command_lifecycle","command_uuid":"67df848a-03fd-4c51-96e2-652c033f3e11","state":"completed"}`:       {},
 		`{"type":"system","subtype":"api_retry","attempt":1,"max_retries":10,"error_status":529,"error":"overloaded"}`: {},
+		`{"type":"result","origin":{"kind":"human"},"user_message_uuids":["67df848a-03fd-4c51-96e2-652c033f3e11"]}`:    {Took: "67df848a-03fd-4c51-96e2-652c033f3e11", Result: true},
+		`{"type":"result","uuid":"c98f5731-0889-4df8-95a7-ffeeeae3a0f8","origin":{"kind":"human"}}`:                    {Took: "c98f5731-0889-4df8-95a7-ffeeeae3a0f8", Result: true},
+		`{"type":"result","uuid":"c98f5731-0889-4df8-95a7-ffeeeae3a0f8","origin":{"kind":"task-notification"}}`:        {Result: true},
 	} {
 		claude, _ := prepare(t)
 		if got := raw(claude, message); got != want {
@@ -314,6 +317,21 @@ func TestCostAndModelAreThoseOfTheTurn(t *testing.T) {
 	}
 }
 
+func TestResultsAreReadInTheirOrder(t *testing.T) {
+	t.Parallel()
+	claude, _ := prepare(t)
+	for _, total := range []string{"1", "3", "7"} {
+		raw(claude, `{"type":"system","subtype":"session_state_changed","state":"running"}`)
+		claude.Update(acpclient.Update{Kind: "usage_update", Raw: json.RawMessage(`{"update":{"_meta":{"_claude/model":"model ` + total + `"}}}`)})
+		raw(claude, `{"type":"result","is_error":false,"total_cost_usd":`+total+`}`)
+	}
+	for i, want := range []journal.Ending{{CostUSD: 1, Model: "model 1"}, {CostUSD: 2, Model: "model 3"}, {CostUSD: 4, Model: "model 7"}} {
+		if got := claude.Ending(acp.PromptResponse{}, nil); got.CostUSD != want.CostUSD || got.Model != want.Model {
+			t.Errorf("the turn %d cost %v with the model %q, want %v and %q", i+1, got.CostUSD, got.Model, want.CostUSD, want.Model)
+		}
+	}
+}
+
 func keep(t *testing.T, settings claudecode.Settings, rows ...string) {
 	t.Helper()
 	path := filepath.Join(settings.ConfigDir, "projects", "-scripted", conversation+".jsonl")
@@ -356,8 +374,10 @@ func TestConversationShowsAPrompt(t *testing.T) {
 		"the text of an older prompt":          {agentrun.Sought{Blocks: blocks("Remember this code word: WALRUS7."), Since: at(13)}, false},
 		"the text of a prompt during a turn":   {agentrun.Sought{Blocks: blocks("Reply with BANANA"), Since: at(13)}, true},
 		"a text that only a tool wrote":        {agentrun.Sought{Blocks: blocks("MANGO")}, false},
-		"any prompt":                           {agentrun.Sought{Since: at(12)}, true},
-		"any prompt after the last one":        {agentrun.Sought{Since: at(15)}, false},
+		"a prompt after the limit":             {agentrun.Sought{Blocks: blocks("Remember this code word: WALRUS7."), Until: at(12)}, false},
+		"a part of the text":                   {agentrun.Sought{Blocks: blocks("WALRUS7.")}, false},
+		"the text and a second one":            {agentrun.Sought{Blocks: append(blocks("Remember this code word: WALRUS7."), acp.TextBlock("Now."))}, false},
+		"neither an ID nor a content":          {agentrun.Sought{Since: at(12)}, false},
 		"a message without a text to look for": {agentrun.Sought{Blocks: []acp.ContentBlock{acp.ImageBlock("", "image/png")}}, false},
 	} {
 		if found, err := claude.Shows(conversation, tc.sought); found != tc.want || err != nil {
@@ -367,6 +387,49 @@ func TestConversationShowsAPrompt(t *testing.T) {
 	keep(t, settings, strings.ReplaceAll(prompt, "aa658bf9", "bb658bf9"))
 	if found, err := claude.Shows(conversation, agentrun.Sought{ID: "bb658bf9-a72d-45b8-b6ed-3f449443e1d1"}); !found || err != nil {
 		t.Errorf("a prompt that came later: %t, %v", found, err)
+	}
+}
+
+func TestPlaceOfAMessage(t *testing.T) {
+	t.Parallel()
+	row := func(id, content string) string {
+		return `{"type":"user","message":{"role":"user","content":` + content + `},"uuid":"` + id + `","timestamp":"2026-12-27T07:12:28.469Z","origin":{"kind":"human"}}`
+	}
+	const (
+		queued  = `{"type":"attachment","attachment":{"type":"queued_command","prompt":[{"type":"text","text":"Stop it."}],"source_uuid":"s1","origin":{"kind":"human"}},"uuid":"r3","timestamp":"2026-12-27T07:14:51.266Z"}`
+		compact = `{"type":"system","subtype":"compact_boundary","uuid":"c1","timestamp":"2026-12-27T07:15:00.000Z"}`
+	)
+	file := acp.ResourceBlock(acp.EmbeddedResourceResource{TextResourceContents: &acp.TextResourceContents{Uri: "file:///work/plan.md", Text: "The plan."}})
+	rows := []string{
+		row("r1", `[{"type":"text","text":"Do it."}]`),
+		row("r2", `"Do it."`),
+		queued,
+		row("r4", `[{"type":"text","text":"Look."},{"type":"image","source":{"type":"base64","data":"QUJD","media_type":"image/png"}}]`),
+		row("r5", `[{"type":"text","text":"Read [@plan.md](file:///work/plan.md)"},{"type":"text","text":"[@plan.md](file:///work/plan.md)"},{"type":"text","text":"\n<context ref=\"file:///work/plan.md\">\nThe plan.\n</context>"}]`),
+	}
+	for name, tc := range map[string]struct {
+		later  []string
+		sought agentrun.Sought
+		want   agentrun.Place
+	}{
+		"the newest of two with one text":     {sought: agentrun.Sought{Blocks: []acp.ContentBlock{acp.TextBlock("Do it.")}}, want: agentrun.Place{Row: "r2", Later: 3}},
+		"a message that went into a turn":     {sought: agentrun.Sought{Blocks: []acp.ContentBlock{acp.TextBlock("Stop it.")}}, want: agentrun.Place{Row: "r3", Later: 2}},
+		"the ID of a row":                     {sought: agentrun.Sought{ID: "r1"}, want: agentrun.Place{Row: "r1", Later: 4}},
+		"a picture":                           {sought: agentrun.Sought{Blocks: []acp.ContentBlock{acp.TextBlock("Look."), acp.ImageBlock("QUJD", "image/png")}}, want: agentrun.Place{Row: "r4", Later: 1}},
+		"another picture":                     {sought: agentrun.Sought{Blocks: []acp.ContentBlock{acp.TextBlock("Look."), acp.ImageBlock("QUJE", "image/png")}}},
+		"a file":                              {sought: agentrun.Sought{Blocks: []acp.ContentBlock{acp.TextBlock("Read [@plan.md](file:///work/plan.md)"), file}}, want: agentrun.Place{Row: "r5"}},
+		"a message before a compaction":       {later: []string{compact}, sought: agentrun.Sought{Blocks: []acp.ContentBlock{acp.TextBlock("Do it.")}}},
+		"its row before a compaction":         {later: []string{compact}, sought: agentrun.Sought{ID: "r1"}},
+		"the same message after a compaction": {later: []string{compact, row("r6", `[{"type":"text","text":"Do it."}]`)}, sought: agentrun.Sought{Blocks: []acp.ContentBlock{acp.TextBlock("Do it.")}}, want: agentrun.Place{Row: "r6"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			claude, settings := prepare(t)
+			keep(t, settings, append(slices.Clone(rows), tc.later...)...)
+			if place, err := claude.Place(conversation, tc.sought); place != tc.want || err != nil {
+				t.Fatalf("got the place %+v (%v), want %+v", place, err, tc.want)
+			}
+		})
 	}
 }
 

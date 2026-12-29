@@ -2,6 +2,7 @@ package agentrun_test
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -41,6 +42,7 @@ type rig struct {
 	stop     context.CancelFunc
 	ended    chan error
 	watch    func()
+	wrap     func(agentrun.Program) agentrun.Program
 }
 
 func newRig(t *testing.T) *rig {
@@ -97,7 +99,10 @@ func (r *rig) program() *claudecode.Claude {
 
 func (r *rig) launch() {
 	r.t.Helper()
-	program := r.program()
+	var program agentrun.Program = r.program()
+	if r.wrap != nil {
+		program = r.wrap(program)
+	}
 	r.runs++
 	r.settings.Run = "g" + strconv.Itoa(r.runs)
 	r.settings.Conversation = r.opened
@@ -151,6 +156,48 @@ func (r *rig) crash() {
 	}
 }
 
+type logged struct {
+	mu   sync.Mutex
+	text strings.Builder
+}
+
+func (l *logged) Write(line []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.text.Write(line)
+}
+
+func (l *logged) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.text.String()
+}
+
+func (r *rig) readJournal() (*journal.Journal, error) {
+	dir := filepath.Join(r.t.TempDir(), "journal")
+	if err := os.CopyFS(dir, os.DirFS(r.settings.Journal)); err != nil {
+		return nil, err
+	}
+	return journal.Open(dir, time.Now)
+}
+
+func (r *rig) dies() {
+	r.t.Helper()
+	died := r.settings.Journal + ".died"
+	if err := os.CopyFS(died, os.DirFS(r.settings.Journal)); err != nil {
+		r.t.Fatal(err)
+	}
+	told := r.daemon.ends()
+	if err := r.end(); err != nil {
+		r.t.Fatal(err)
+	}
+	r.daemon.set(func(d *daemon) { d.got = told })
+	if err := errors.Join(os.RemoveAll(r.settings.Journal), os.Rename(died, r.settings.Journal)); err != nil {
+		r.t.Fatal(err)
+	}
+	r.launch()
+}
+
 func (r *rig) turn(message, text string) *stream[launcherwire.TurnAnswer] {
 	return ask(r, launcherwire.TurnRequest{
 		ID: uuid.NewString(), Conversation: r.opened, Message: message, Blocks: []acp.ContentBlock{acp.TextBlock(text)},
@@ -195,9 +242,11 @@ func (r *rig) save(request launcherwire.SavedRequest) string {
 	key := uuid.NewString()
 	switch saved := request.(type) {
 	case launcherwire.SavedReport:
-		saved.Key, request = key, saved
+		saved.Key = key
+		request = saved
 	case launcherwire.SavedWait:
-		saved.Key, request = key, saved
+		saved.Key = key
+		request = saved
 	}
 	data, err := json.Marshal(request)
 	if err != nil {
@@ -221,6 +270,20 @@ func wait() launcherwire.SavedWait {
 		Body: `{"waiting_on":"CI","wake_at":"2000-01-01T01:00:00Z","own_job":false}`, Issue: "LEG-7", Attempt: "a1",
 		Launch: 1, BindingID: "b1", Session: "s1", SavedAt: time.Now().UTC().Truncate(time.Second),
 	}
+}
+
+func (r *rig) lastPrompt() (blocks []acp.ContentBlock) {
+	r.t.Helper()
+	for _, request := range slices.Backward(r.agent.Requests()) {
+		if request.Method == acp.AgentMethodSessionPrompt {
+			var prompt acp.PromptRequest
+			if err := json.Unmarshal(request.Params, &prompt); err != nil {
+				r.t.Fatal(err)
+			}
+			return prompt.Prompt
+		}
+	}
+	return nil
 }
 
 type stream[A any] struct {
@@ -354,11 +417,12 @@ type host struct {
 	fail     error
 	gate     chan struct{}
 	last     chan struct{}
+	stops    chan struct{}
 }
 
 func (h *host) Start(_ context.Context, command agentrun.Command) (agentrun.Process, error) {
 	client, agent := net.Pipe()
-	p := &process{Conn: client, exited: make(chan struct{})}
+	p := &process{Conn: client, exited: make(chan struct{}), host: h}
 	h.mu.Lock()
 	h.program, h.process = command, p
 	h.commands = append(h.commands, command)
@@ -426,9 +490,17 @@ func (h *host) ran(verb string) (commands []agentrun.Command) {
 
 type process struct {
 	net.Conn
+	host   *host
 	kill   func()
 	last   chan struct{}
 	exited chan struct{}
+}
+
+func (p *process) Write(line []byte) (int, error) {
+	if p.host.stops != nil && bytes.Contains(line, []byte(acp.AgentMethodSessionCancel)) {
+		<-p.host.stops
+	}
+	return p.Conn.Write(line)
 }
 
 func (p *process) Wait() error {
@@ -458,6 +530,8 @@ type daemon struct {
 	waits    []launcherwire.SavedWait
 	asked    int
 	down     bool
+	noWaits  bool
+	untaken  bool
 	answer   agentrun.StartAnswer
 	onEnd    func()
 	onChange func(agentrun.State)
@@ -512,8 +586,11 @@ func (d *daemon) TurnEnded(_ context.Context, end journal.End) error {
 func (d *daemon) DeclareWait(_ context.Context, wait launcherwire.SavedWait) (int, string, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if d.untaken {
+		return 0, "", agentrun.ErrWaitNotTaken
+	}
 	d.waits = append(d.waits, wait)
-	if d.down {
+	if d.down || d.noWaits {
 		return 0, "", errDown
 	}
 	return 201, `{"declared":true}`, nil

@@ -18,10 +18,11 @@ import (
 )
 
 type roleCommand struct {
-	Argv   []string
-	Env    []string
-	Stdout io.Writer
-	Stderr io.Writer
+	Argv      []string
+	Env       []string
+	Directory string
+	Stdout    io.Writer
+	Stderr    io.Writer
 }
 
 const roleCommandDrain = 2 * time.Second
@@ -103,6 +104,7 @@ func (m *manager) runForRole(ctx context.Context, command roleCommand, beside bo
 	if !m.namespaced {
 		cmd := exec.Command(command.Argv[0], command.Argv[1:]...)
 		cmd.Env, cmd.Stdout, cmd.Stderr = env, stdout, stderr
+		cmd.Dir = command.Directory
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 		cmd.WaitDelay = roleCommandDrain
 		started, err := m.startHeld(cmd)
@@ -111,7 +113,16 @@ func (m *manager) runForRole(ctx context.Context, command roleCommand, beside bo
 		}
 		defer started()
 		group := cmd.Process.Pid
-		return awaitRoleCommand(ctx, command, func() error { return cmd.Wait() }, func() {
+		return awaitRoleCommand(ctx, command, func() error {
+			waitErr := cmd.Wait()
+			if waitErr == nil {
+				return nil
+			}
+			if ended := exitedRoleCommand(command, exitOf(cmd.ProcessState, generation)); ended != nil {
+				return ended
+			}
+			return fmt.Errorf("%s for role %s: %w", command.Argv[0], m.role, waitErr)
+		}, func() {
 			_ = syscall.Kill(-group, syscall.SIGKILL)
 		})
 	}
@@ -123,6 +134,7 @@ func (m *manager) runForRole(ctx context.Context, command roleCommand, beside bo
 		return err
 	}
 	process.output = []io.Writer{stdout, stderr}
+	process.cmd.Dir = command.Directory
 	defer m.clearCommandHomes()
 	process.cmd.WaitDelay = roleCommandDrain
 	started, err := m.startHeld(process.cmd)
@@ -170,12 +182,31 @@ func (m *manager) runForRole(ctx context.Context, command roleCommand, beside bo
 	})
 }
 
+// roleCommandEnded says how a command of the role ended, when it did not end well. Exit is the end
+// of the command itself, and is the same in a pod with namespaces and in one without. A caller that
+// acts on one exit code reads it with commandEnded, and asks in no other way.
+type roleCommandEnded struct {
+	Exit shimwire.LauncherExit
+	text string
+}
+
+func (e *roleCommandEnded) Error() string { return e.text }
+
+// commandEnded gives the end a command of the role came to, and says whether the error carries one.
+func commandEnded(err error) (shimwire.LauncherExit, bool) {
+	var ended *roleCommandEnded
+	if !errors.As(err, &ended) {
+		return shimwire.LauncherExit{}, false
+	}
+	return ended.Exit, true
+}
+
 func exitedRoleCommand(command roleCommand, exit shimwire.LauncherExit) error {
 	switch {
 	case exit.Signal != "":
-		return fmt.Errorf("%s ended on %s", command.Argv[0], exit.Signal)
+		return &roleCommandEnded{Exit: exit, text: fmt.Sprintf("%s ended on %s", command.Argv[0], exit.Signal)}
 	case exit.Code != 0:
-		return fmt.Errorf("%s ended with exit %d", command.Argv[0], exit.Code)
+		return &roleCommandEnded{Exit: exit, text: fmt.Sprintf("%s ended with exit %d", command.Argv[0], exit.Code)}
 	}
 	return nil
 }

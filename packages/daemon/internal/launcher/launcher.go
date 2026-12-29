@@ -398,10 +398,11 @@ func (m *manager) serve(ctx context.Context, address string, dial transport.Dial
 	}
 	m.openMemoryReports(writer, carried, ack.AgentKills)
 	commands := newCommandQueue()
-	go commands.read(reader, m.frameDecoded)
+	go commands.read(reader, m.frameDecoded, m.agentAnswerFrame)
 	defer func() {
 		_ = conn.Close()
 		<-commands.ended
+		m.agentCallsEnded()
 		for _, stop := range commands.queuedStops() {
 			_ = m.stop(stop)
 		}
@@ -458,11 +459,14 @@ func newCommandQueue() *commandQueue {
 	return &commandQueue{ready: make(chan struct{}, 1), starts: map[uint64][]chan struct{}{}, ended: make(chan struct{})}
 }
 
-func (q *commandQueue) read(reader *shimwire.Reader, decoded func(shimwire.Frame)) {
+func (q *commandQueue) read(reader *shimwire.Reader, decoded func(shimwire.Frame), answered func(shimwire.Frame) bool) {
 	for {
 		frame, err := readFrame(reader)
 		if decoded != nil && err == nil {
 			decoded(frame)
+		}
+		if err == nil && answered != nil && answered(frame) {
+			continue
 		}
 		next := readCommand{frame: frame, err: err}
 		q.mu.Lock()
@@ -689,6 +693,13 @@ type child struct {
 	agentRun     *shimwire.LauncherAgent
 	agentSecrets *shimwire.AgentSecretsHello
 	login        *AgentLogin
+	agentStarted chan struct{}
+	agentOpened  bool
+	runEnded     chan struct{}
+	endRun       context.CancelFunc
+	forcedExit   *int
+	waited       func() error
+	cmd          *exec.Cmd
 	process      *os.Process
 	dir          string
 	status       *os.File
@@ -752,6 +763,7 @@ type manager struct {
 	requests           map[string]request
 	credentialRead     func(matched bool)
 	childStarting      func(mark startMark)
+	signal             func(pid int, sig syscall.Signal) error
 	frameDecoded       func(frame shimwire.Frame)
 	stopAsked          func()
 	clock              redialClock
@@ -774,6 +786,8 @@ type manager struct {
 	applied            bool
 	agentRuns          bool
 	roleCommands       map[*roleCommandHold]bool
+	declaredWaits      bool
+	agentAnswers       map[string]chan shimwire.Frame
 }
 
 func (m *manager) applyAck(writer *shimwire.Writer, ack shimwire.LauncherHelloAck) {
@@ -782,7 +796,7 @@ func (m *manager) applyAck(writer *shimwire.Writer, ack shimwire.LauncherHelloAc
 	m.writer = writer
 	m.volumeTrimSettings = ack.VolumeTrim
 	m.volumeTrimRuns = ack.VolumeTrim != nil && len(refusedTrimSettings(*ack.VolumeTrim)) == 0
-	m.agentRuns = ack.AgentRuns
+	m.agentRuns, m.declaredWaits = ack.AgentRuns, ack.DeclaredWaits
 	if !m.applied {
 		m.applied = true
 		close(m.acknowledged)
@@ -939,6 +953,32 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 	env = watchmanEnv(env, m.watchmanSock)
 	env = bytecodeCheckerEnv(env, m.check.bytecodeChecker())
 	env = agentPreloadEnv(env, m.namespaced && m.cfg.MicroVM)
+	if command.Agent != nil {
+		active := &child{generation: command.Generation, dir: dir, proxy: proxy, keeper: keeper, taskScope: command.TaskScope,
+			unproven: make(chan struct{}), done: make(chan struct{}),
+			agentStarted: make(chan struct{}), runEnded: make(chan struct{})}
+		m.mu.Lock()
+		stopped := ctx.Err() != nil || command.Generation <= m.lastStop
+		m.mu.Unlock()
+		if stopped {
+			return abandon(fmt.Errorf("generation %d was stopped before its agent started", command.Generation))
+		}
+		if m.childStarting != nil {
+			m.childStarting(mark)
+		}
+		if err := m.startAgentRun(ctx, command, env, dir, active); err != nil {
+			return abandon(err)
+		}
+		m.mu.Lock()
+		m.child = active
+		result := shimwire.LauncherStartResult{ID: command.ID, OK: true, RunningGeneration: command.Generation}
+		m.requests[command.ID] = request{body: body, result: result}
+		m.mu.Unlock()
+		go keeper.run()
+		go m.wait(active.cmd, active)
+		_ = m.state()
+		return result
+	}
 	process, err := m.command(command, env)
 	if err != nil {
 		return abandon(err)
@@ -1153,8 +1193,18 @@ func (m *manager) wait(cmd *exec.Cmd, active *child) {
 		_ = active.status.Close()
 		reported = parseStatus(raw)
 	}
-	if err := cmd.Wait(); err != nil && cmd.ProcessState == nil {
-		m.logf("launcher: wait for generation %d: %v", active.generation, err)
+	m.mu.Lock()
+	waited := active.waited
+	m.mu.Unlock()
+	waitErr := error(nil)
+	if waited != nil {
+		waitErr = waited()
+		m.agentProgramEnded(active)
+	} else {
+		waitErr = cmd.Wait()
+	}
+	if waitErr != nil && cmd.ProcessState == nil {
+		m.logf("launcher: wait for generation %d: %v", active.generation, waitErr)
 	}
 	flushRoleOutput(active.output)
 	if !m.namespaced {
@@ -1174,6 +1224,12 @@ func (m *manager) wait(cmd *exec.Cmd, active *child) {
 		exit = shimwire.LauncherExit{Generation: active.generation, Code: shimwire.LauncherExitSetupFailed}
 		m.logf("launcher: generation %d of role %s: role-init failed before it started the shim; its own lines above say why",
 			active.generation, m.role)
+	}
+	m.mu.Lock()
+	forced := active.forcedExit
+	m.mu.Unlock()
+	if forced != nil {
+		exit = shimwire.LauncherExit{Generation: active.generation, Code: *forced}
 	}
 	exit.ScopeEnded = active.taskScope && m.namespaced && cmd.ProcessState != nil && sweepErr == nil
 	m.mu.Lock()

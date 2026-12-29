@@ -20,6 +20,8 @@ var (
 	ErrConversationGone = errors.New("the program does not hold the agent's conversation")
 	// ErrProgramEnded says that the program ended without an order.
 	ErrProgramEnded = errors.New("the agent program ended")
+	// ErrWaitNotTaken is the error of Daemon.DeclareWait when this daemon takes no waits.
+	ErrWaitNotTaken = errors.New("the daemon takes no waits")
 )
 
 // Agent says which agent the runner runs. Issue is empty for the controller. The ID of the agent's
@@ -118,10 +120,17 @@ type State struct {
 // StartTask asks whether the agent may start its task.
 //
 // TurnEnded returns nil when the daemon has saved the end and what follows from it. The runner sends
-// the oldest end first, and the next one only after that.
+// the oldest end first, and the next one only after that. An end comes only when each report and wait
+// that its turn saved has its final answer. Two kinds of them hold no end back: a wait for which
+// DeclareWait returned ErrWaitNotTaken, and a file that cannot be read. Their keys stand in the end.
+// An end has the keys that are there when its turn is over, without those of the turns that were over
+// before. When such a file is gone later, its key stays in the end and holds nothing back.
+// A report or a wait that came while no turn ran counts for the next turn, and when that turn fails, it
+// gets no new try.
 //
 // DeclareWait passes a saved wait on. It returns Dispatch's final answer, and an error while there
-// is none.
+// is none. The error is ErrWaitNotTaken when this daemon takes no waits. The wait then stays saved,
+// and the runner passes it on again until a daemon takes it.
 //
 // Changed tells each change of the state, one at a time and in order. The first call comes when the
 // conversation is open, and says that the agent has started. Changed waits for nothing.
@@ -148,11 +157,14 @@ type Daemon interface {
 //
 // Update and Extension read one message of the program. Ending says how a turn ended: with the
 // program's answer to the prompt, or with the error of the prompt. For a turn that the program
-// started itself, both are zero. The reason stopped says that the turn was cancelled, and the runner
-// knows whether a person did it. The reason interrupted says that the program can run no further
-// turn, although its first process may still run: the runner then ends it.
+// started itself, both are zero. The runner calls it once for each Signal.Result, in the same order,
+// and once for a prompt whose answer came without a result. The reason stopped says that the turn was
+// cancelled, and the runner knows whether a person did it. The reason interrupted says that the
+// program can run no further turn, although its first process may still run: the runner then ends it.
 //
-// Shows says whether the conversation, as the program keeps it on the disk, shows what is sought.
+// Shows says whether the conversation, as the program keeps it on the disk, shows this prompt of the
+// runner. Place says where the model can see a message there, whoever put it there, and gives the zero
+// Place when it cannot. Both can come at any time, also several at once.
 type Program interface {
 	Skills() (host, directory string)
 	Command() Command
@@ -163,25 +175,40 @@ type Program interface {
 	Extension(method string, params json.RawMessage) Signal
 	Ending(response acp.PromptResponse, err error) journal.Ending
 	Shows(conversation string, sought Sought) (bool, error)
+	Place(conversation string, sought Sought) (Place, error)
 }
 
 // Signal is what a message of the program says about its turns. Most messages say nothing.
 //
 // Running says that the program began to work, and Idle that it stopped. Working says that the
 // message is a piece of work, which no idle program sends. Took is the ID that the program gave to a
-// prompt, when it takes that prompt.
+// prompt: when it takes that prompt, and again with the result that answers it. Result says that the
+// program gave the result of the turn that runs. What follows before Idle is a late message of that
+// turn, unless it begins another turn.
 type Signal struct {
 	Running bool
 	Idle    bool
 	Working bool
 	Took    string
+	Result  bool
 }
 
-// Sought is what the runner looks for in a conversation, among all that came at Since or later. With
-// an ID, it is the prompt that the program took under this ID. With Blocks, it is a message with
-// this content, whoever put it there. With neither, it is any prompt of the runner.
+// Sought is what the runner looks for in a conversation. With an ID, it is the prompt that the program
+// took under this ID, or for Place the row of this ID. With Blocks, it is a message with exactly this
+// content, which came after Since and before Until, each in another millisecond: a conversation keeps
+// no shorter time, so a message in the same millisecond can be from the other side of the limit. More
+// says that other blocks can follow. A zero Until sets no limit.
 type Sought struct {
 	ID     string
 	Blocks []acp.ContentBlock
+	More   bool
 	Since  time.Time
+	Until  time.Time
+}
+
+// Place is where a conversation shows a message: the ID of its row, and how many messages came into
+// the conversation after it.
+type Place struct {
+	Row   string
+	Later int
 }

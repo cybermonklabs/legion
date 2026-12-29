@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/lookpath"
-	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/shim"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
@@ -368,7 +367,7 @@ func (l *AgentLogin) renew(ctx context.Context, enrollmentID string) {
 			Argv: []string{l.binary, shimwire.AgentSecretsRenew, "--pod-token-file", l.tokenFile},
 			Env:  l.env,
 		})
-		if procgroup.Ended(err).ExitedWith(agentSecretsRefusedExit) {
+		if exit, ended := commandEnded(err); ended && exit.Code == agentSecretsRefusedExit {
 			l.refuse(enrollmentID)
 			l.say("launcher: agent-secrets: the renewer of enrollment %s was permanently refused (exit %d); its own lines above say why, and it is not started again for that enrollment",
 				enrollmentID, agentSecretsRefusedExit)

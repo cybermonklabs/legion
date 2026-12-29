@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -25,7 +26,7 @@ const (
 
 type turn struct {
 	model  string
-	spent  float64
+	cost   float64
 	status int
 	result *result
 }
@@ -37,10 +38,28 @@ type result struct {
 	Subtype string   `json:"subtype"`
 	Text    string   `json:"result"`
 	Errors  []string `json:"errors"`
+	ID      string   `json:"uuid"`
+	Origin  origin   `json:"origin"`
+	Prompts []string `json:"user_message_uuids"`
+}
+
+var ownWork = []string{"task-notification", "peer", "coordinator", "observer", "observer-activity"}
+
+func (r result) prompt() string {
+	switch {
+	case len(r.Prompts) > 0:
+		return r.Prompts[0]
+	case slices.Contains(ownWork, r.Origin.Kind):
+		return ""
+	default:
+		return cmp.Or(r.ID, "a prompt without an ID")
+	}
 }
 
 // Update reads the model of the turn, and whether Claude Code works.
 func (c *Claude) Update(update acpclient.Update) agentrun.Signal {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	switch update.Kind {
 	case "usage_update":
 		var params struct {
@@ -59,7 +78,9 @@ func (c *Claude) Update(update acpclient.Update) agentrun.Signal {
 	return agentrun.Signal{}
 }
 
-// Extension reads Claude Code's own messages, which the adapter passes on.
+// Extension reads Claude Code's own messages, which the adapter passes on. A result that names a
+// prompt answers it, and so does one whose work Claude Code did not start itself: the adapter tells
+// them apart in the same way.
 func (c *Claude) Extension(method string, params json.RawMessage) agentrun.Signal {
 	if method != rawMessage {
 		return agentrun.Signal{}
@@ -77,8 +98,13 @@ func (c *Claude) Extension(method string, params json.RawMessage) agentrun.Signa
 	if json.Unmarshal(params, &raw) != nil || json.Unmarshal(raw.Message, &message) != nil {
 		return agentrun.Signal{}
 	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	switch {
 	case message.Subtype == "session_state_changed":
+		if message.State == "running" {
+			c.turn = turn{}
+		}
 		return agentrun.Signal{Running: message.State == "running", Idle: message.State == "idle"}
 	case message.Type == "command_lifecycle" && message.State == "started":
 		return agentrun.Signal{Took: message.Command}
@@ -86,9 +112,14 @@ func (c *Claude) Extension(method string, params json.RawMessage) agentrun.Signa
 		c.turn.status = message.Status
 	case message.Type == "result":
 		var ended result
-		if json.Unmarshal(raw.Message, &ended) == nil {
-			c.turn.result = &ended
+		if json.Unmarshal(raw.Message, &ended) != nil {
+			return agentrun.Signal{}
 		}
+		c.turn.result, c.turn.cost = &ended, max(0, ended.Cost-c.spent)
+		c.spent = max(c.spent, ended.Cost)
+		c.over = append(c.over, c.turn)
+		c.turn = turn{}
+		return agentrun.Signal{Took: ended.prompt(), Result: true}
 	}
 	return agentrun.Signal{}
 }
@@ -97,13 +128,15 @@ func (c *Claude) Extension(method string, params json.RawMessage) agentrun.Signa
 // completed only when Claude Code gave its result. A turn that Claude Code started itself can have
 // none, such as a compaction.
 func (c *Claude) Ending(response acp.PromptResponse, failure error) journal.Ending {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	ended := c.turn
-	c.turn = turn{spent: ended.spent}
-	ending := journal.Ending{Model: ended.model}
-	if ended.result != nil {
-		ending.CostUSD = max(0, ended.result.Cost-ended.spent)
-		c.turn.spent = max(ended.spent, ended.result.Cost)
+	if len(c.over) > 0 {
+		ended, c.over = c.over[0], c.over[1:]
+	} else {
+		c.turn = turn{}
 	}
+	ending := journal.Ending{Model: ended.model, CostUSD: ended.cost}
 	switch {
 	case failure != nil && isGone(failure):
 		ending.Reason = launcherwire.EndReasonInterrupted
