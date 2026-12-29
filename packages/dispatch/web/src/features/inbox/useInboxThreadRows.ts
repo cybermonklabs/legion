@@ -82,7 +82,20 @@ export interface ReadRetry {
   readonly retrying: boolean;
 }
 
-export type RowsRead = "failed" | "more" | "reading" | "whole";
+/** What is known of the rows a list was built from: three facts, each its own, since more than
+ *  one can hold at once - a read that failed beside another still out. A list that names the
+ *  rows it has (the Filter panel's Project list) and a line that says nothing matches both
+ *  follow it. `failed` is what the reads say now: a refusal is not held back for the pointer,
+ *  since it is about the rows already drawn as much as the ones that did not land. `more` and
+ *  `reading` are of the rows as drawn, which the pointer's hold keeps. */
+export interface RowsRead {
+  /** A read that lists these rows failed, so a row, and a value of it, may be missing. */
+  readonly failed: boolean;
+  /** Another page of these rows is still to read: Done's **Show more**. */
+  readonly more: boolean;
+  /** A read that lists these rows has yet to answer. */
+  readonly reading: boolean;
+}
 
 export interface InboxThreadRows {
   readonly adopting: boolean;
@@ -239,7 +252,7 @@ export function useInboxThreadRows({
     [threads.data]
   );
   const read = done ? doneRead?.rows : inboxRows;
-  const adoptedRows = useMotionHold(read, listRef);
+  const adoptedRows = useMotionHold(read, listRef, { of: show });
   const reads = human && !asksOnly;
   const readRefused = reads && (done ? dismissedRefused : threadsRefused);
   const fetched = done
@@ -256,7 +269,8 @@ export function useInboxThreadRows({
   const committedOutcome = useRef<ThreadOutcome | undefined>(undefined);
   const shownOutcome = useMotionHold(
     read !== adoptedRows ? committedOutcome.current : outcome,
-    listRef
+    listRef,
+    { of: show }
   );
   useLayoutEffect(() => {
     committedOutcome.current = shownOutcome;
@@ -265,11 +279,11 @@ export function useInboxThreadRows({
   const behind = doneRead?.behind;
   const more = behind === "answers" ? answers : dismissed;
   const ready = !reads || shownOutcome?.ready === true;
-  const failed = shownOutcome?.refused === true || (done && (answers.isError || dismissed.isError));
-  let rowsRead: RowsRead = "whole";
-  if (!ready) rowsRead = "reading";
-  else if (reads && failed) rowsRead = "failed";
-  else if (reads && shownOutcome?.more === true) rowsRead = "more";
+  const rowsRead: RowsRead = {
+    failed: readRefused || (reads && done && (answers.isError || dismissed.isError)),
+    more: reads && shownOutcome?.more === true,
+    reading: !ready,
+  };
   return {
     adopting: read !== adoptedRows || outcome !== shownOutcome,
     answered: asksOnly || (principal !== undefined && !human) || shownOutcome?.rows !== undefined,

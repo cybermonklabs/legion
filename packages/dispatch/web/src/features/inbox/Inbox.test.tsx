@@ -31,7 +31,13 @@ import { type FakeEditor, fakeDocumentRuntime } from "../../__tests__/document-r
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { heldNotDisabled, pressHeld } from "../../__tests__/held-press";
-import { afterTask, OWN_SEND_SIZES, pressDown, rest } from "../../__tests__/inbox-send-fixture";
+import {
+  afterTask,
+  OWN_SEND_SIZES,
+  pressDown,
+  rest,
+  travel,
+} from "../../__tests__/inbox-send-fixture";
 import { pickIn } from "../../__tests__/issue-picks";
 import { reloadKeepingWrites } from "../../__tests__/kept-sends-harness";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
@@ -123,6 +129,7 @@ import { answerAskInput } from "./answer-ask";
 import { askCommentRequest } from "./ask-comment";
 import { SnoozeWrites } from "./ask-snooze-fixture";
 import { answerEntry, answersPage } from "./done-fixture";
+import { DONE_WORDS } from "./done-words";
 import { Inbox } from "./Inbox";
 import {
   FIXTURE_PROJECT_DEFAULT,
@@ -3239,23 +3246,30 @@ test.each([
 );
 
 const PROJECT_ROWS_FAILED = "Could not load every row, so a project may be missing.";
+const PROJECT_ROWS_MORE = "More rows to read, so a project may be missing.";
 
 async function searchProjects(user: UserEvent, text: string): Promise<HTMLElement> {
   await openFilterFields(user);
   await user.click(screen.getByRole("button", { name: "Filter by project" }));
   const listbox = await screen.findByRole("listbox", { name: "Project options" });
   await user.type(screen.getByRole("combobox", { name: "Search project" }), text);
+  return listbox;
+}
+
+/** That list once its search has matched nothing. */
+async function searchProjectsForNone(user: UserEvent, text: string): Promise<HTMLElement> {
+  const listbox = await searchProjects(user, text);
   await waitFor(() => expect(within(listbox).queryAllByRole("option")).toEqual([]));
   return listbox;
 }
 
-function projectNote(): { empty: boolean; failed: boolean; loading: boolean; shown: boolean } {
+function projectNote(): { empty: boolean; failed: boolean; loading: boolean; more: boolean } {
   const says = (words: string) => screen.queryByText(words) !== null;
   return {
     empty: says("No matching project."),
     failed: says(PROJECT_ROWS_FAILED),
     loading: says("Loading projects…"),
-    shown: says("No matching project in the rows shown."),
+    more: says(PROJECT_ROWS_MORE),
   };
 }
 
@@ -3276,8 +3290,8 @@ test("the Inbox's Project list, after a refused refresh of the replies, says its
     await act(() => queryClient.invalidateQueries({ queryKey: inboxThreadsQuery().queryKey }));
     await waitFor(() => expect(alertsSaying("Could not load your replies.")).toHaveLength(1));
     expect(rowIds()).toHaveLength(1);
-    await searchProjects(user, "REVD");
-    expect(projectNote()).toEqual({ empty: false, failed: true, loading: false, shown: false });
+    await searchProjectsForNone(user, "REVD");
+    expect(projectNote()).toEqual({ empty: false, failed: true, loading: false, more: false });
   } finally {
     unmount();
     listMyReplies.mockRestore();
@@ -3287,7 +3301,7 @@ test("the Inbox's Project list, after a refused refresh of the replies, says its
   }
 });
 
-test("Done's Project list, while a page of dismissed threads is out, says no project matches in the rows shown, and lists that page's project once it lands", async () => {
+test("Done's Project list, while a page of dismissed threads is out, says more rows are still to read, and lists that page's project once it lands", async () => {
   const user = userEvent.setup();
   const nextPage = Promise.withResolvers<MyRepliesResponse>();
   const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
@@ -3310,8 +3324,8 @@ test("Done's Project list, while a page of dismissed threads is out, says no pro
     await waitFor(() =>
       expect(listMyReplies.mock.calls.some(([input]) => input?.cursor === "next")).toBe(true)
     );
-    const listbox = await searchProjects(user, "REVD");
-    expect(projectNote()).toEqual({ empty: false, failed: false, loading: false, shown: true });
+    const listbox = await searchProjectsForNone(user, "REVD");
+    expect(projectNote()).toEqual({ empty: false, failed: false, loading: false, more: true });
     await act(async () =>
       nextPage.resolve(
         threadsAnswer([
@@ -3352,12 +3366,12 @@ test.each(["held", "refused"] as const)(
           how === "held" ? "pending" : "error"
         )
       );
-      await searchProjects(user, "REVD");
+      await searchProjectsForNone(user, "REVD");
       expect(projectNote()).toEqual({
         empty: false,
         failed: how === "refused",
         loading: how === "held",
-        shown: false,
+        more: false,
       });
       await user.keyboard("{Escape}");
       for (const label of ["type", "priority", "urgency"]) {
@@ -3376,6 +3390,166 @@ test.each(["held", "refused"] as const)(
     }
   }
 );
+
+/** The pointer travelling on over the list while it draws rows, as its motion hold hears it
+ *  (`useMotionHold`). Where the list draws no rows it has none to hold. */
+function travelOnRows(): void {
+  if (screen.queryByTestId("inbox-list")?.querySelector("ul") != null) travel();
+}
+
+test("the Inbox's Project list, with the pointer holding the rows the refused refresh left standing, says its rows did not all load", async () => {
+  const user = userEvent.setup();
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
+  const getIssue = mockIssueReads();
+  const getComment = mockCommentThreadReads([]);
+  let refuse = false;
+  const listMyReplies = spyOn(api, "listMyReplies").mockImplementation(async () => {
+    if (refuse) throw new ApiError(403, { code: "TEST_REFUSED" });
+    return threadsAnswer([replyRow("c1")]);
+  });
+  const { queryClient, unmount } = renderInbox();
+  let moving: number | undefined;
+  try {
+    await waitFor(() => expect(rowIds()).toHaveLength(1));
+    travel();
+    moving = window.setInterval(travelOnRows, 50);
+    refuse = true;
+    await act(() => queryClient.invalidateQueries({ queryKey: inboxThreadsQuery().queryKey }));
+    await waitFor(() =>
+      expect(queryClient.getQueryState(inboxThreadsQuery().queryKey)?.status).toBe("error")
+    );
+    expect({
+      refusal: alertsSaying("Could not load your replies.").length,
+      rows: rowIds().length,
+    }).toEqual({ refusal: 0, rows: 1 });
+    await searchProjectsForNone(user, "REVD");
+    expect(projectNote()).toEqual({ empty: false, failed: true, loading: false, more: false });
+  } finally {
+    window.clearInterval(moving);
+    unmount();
+    listMyReplies.mockRestore();
+    getComment.mockRestore();
+    getIssue.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
+test("Done's Project list, opened from the Inbox while the pointer holds the Inbox's rows, says it is reading Done's", async () => {
+  const user = userEvent.setup();
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
+  const getIssue = mockIssueReads();
+  const getComment = mockCommentThreadReads([]);
+  const listMyAnswers = spyOn(api, "listMyAnswers").mockResolvedValue(answersPage([]));
+  const listMyReplies = spyOn(api, "listMyReplies").mockImplementation((input) =>
+    input?.state === "dismissed"
+      ? new Promise<never>(() => {})
+      : Promise.resolve(threadsAnswer([replyRow("c1")]))
+  );
+  const { queryClient, unmount } = renderInbox();
+  let moving: number | undefined;
+  try {
+    await waitFor(() => expect(rowIds()).toHaveLength(1));
+    travel();
+    moving = window.setInterval(travelOnRows, 50);
+    act(() => screen.getByRole("button", { name: DONE_WORDS.name }).focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(address()).toContain("show=done"));
+    await waitFor(() =>
+      expect(queryClient.getQueryState(dismissedThreadsQuery().queryKey)?.status).toBe("pending")
+    );
+    await searchProjectsForNone(user, "REVD");
+    expect(projectNote()).toEqual({ empty: false, failed: false, loading: true, more: false });
+  } finally {
+    window.clearInterval(moving);
+    unmount();
+    listMyReplies.mockRestore();
+    listMyAnswers.mockRestore();
+    getComment.mockRestore();
+    getIssue.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
+test("Done's Project list, with the answers read refused while the dismissed read is still out, says its rows did not all load", async () => {
+  const user = userEvent.setup();
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
+  const listMyAnswers = spyOn(api, "listMyAnswers").mockRejectedValue(
+    new ApiError(403, { code: "TEST_REFUSED" })
+  );
+  const listMyReplies = spyOn(api, "listMyReplies").mockImplementation((input) =>
+    input?.state === "dismissed"
+      ? new Promise<never>(() => {})
+      : Promise.resolve(threadsAnswer([]))
+  );
+  const { queryClient, unmount } = renderInbox("/?show=done");
+  try {
+    await waitFor(() =>
+      expect(queryClient.getQueryState(myAnswersQuery().queryKey)?.status).toBe("error")
+    );
+    expect(queryClient.getQueryState(dismissedThreadsQuery().queryKey)?.status).toBe("pending");
+    await searchProjectsForNone(user, "REVD");
+    expect(projectNote()).toEqual({ empty: false, failed: true, loading: false, more: false });
+  } finally {
+    unmount();
+    listMyReplies.mockRestore();
+    listMyAnswers.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
+test("the Project list says the rows are still being read beside the projects it already lists", async () => {
+  const user = userEvent.setup();
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue([issueAsk({ id: "ask-1" })]);
+  const getAsk = mockAskReads([issueAsk({ id: "ask-1" })]);
+  const getIssue = mockIssueReads();
+  const listMyReplies = spyOn(api, "listMyReplies").mockImplementation(
+    () => new Promise<never>(() => {})
+  );
+  const { unmount } = renderInbox();
+  try {
+    await waitFor(() => expect(rowIds()).toEqual(["ask-1"]));
+    const listbox = await searchProjects(user, "CORE");
+    await within(listbox).findByRole("option", { name: /^CORE/ });
+    expect(projectNote()).toEqual({ empty: false, failed: false, loading: true, more: false });
+  } finally {
+    unmount();
+    listMyReplies.mockRestore();
+    getIssue.mockRestore();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
+test("Done's Project list says more rows are still to read beside the projects it already lists", async () => {
+  const user = userEvent.setup();
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
+  const getIssue = mockIssueReads();
+  const getComment = mockCommentThreadReads([]);
+  const listMyAnswers = spyOn(api, "listMyAnswers").mockResolvedValue(answersPage([]));
+  const listMyReplies = spyOn(api, "listMyReplies").mockImplementation((input) => {
+    if (input?.state !== "dismissed") return Promise.resolve(threadsAnswer([]));
+    return Promise.resolve({
+      ...threadsAnswer([
+        replyRow("c1", { dismissed_at: "2026-10-12T01:00:00Z", project: "CORE" }),
+      ]),
+      next_cursor: "next",
+    });
+  });
+  const { unmount } = renderInbox("/?show=done");
+  try {
+    await waitFor(() => expect(address()).toContain("item=reply%3Ac1"));
+    const listbox = await searchProjects(user, "CORE");
+    await within(listbox).findByRole("option", { name: /^CORE/ });
+    expect(projectNote()).toEqual({ empty: false, failed: false, loading: false, more: true });
+  } finally {
+    unmount();
+    listMyReplies.mockRestore();
+    listMyAnswers.mockRestore();
+    getComment.mockRestore();
+    getIssue.mockRestore();
+    getInbox.mockRestore();
+  }
+});
 
 test.each(["no row", "an answered row"] as const)(
   "a refused Done read of the dismissed threads with %s says so once, on its own line with Retry",

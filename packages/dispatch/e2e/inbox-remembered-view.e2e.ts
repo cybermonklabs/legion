@@ -577,7 +577,7 @@ test("a filtered Done whose answers read failed shows that failure and does not 
   }
 });
 
-test("a Done whose answers read failed offers Retry, and Retry from the keyboard reads them again and keeps the focus in the Inbox", async ({
+test("a Done whose answers read failed offers Retry, and Retry from the keyboard reads them again and lands the focus on New message", async ({
   browser,
 }) => {
   const context = await asUser(browser, "alice", { viewport: { height: 900, width: 1440 } });
@@ -694,7 +694,7 @@ test("an emptied search keeps the shown view after the split's automatic row goe
 });
 
 // SLOW(>=2s): seed a full page of dismissed threads and one older, then hold the second page.
-test("while Done's second page of dismissed threads is out, the Project list says no project matches in the rows shown, and lists that page's project once it lands", async ({
+test("while Done's second page of dismissed threads is out, the Project list says more rows are still to read, and lists that page's project once it lands", async ({
   browser,
 }) => {
   await setLiveSessions([THREAD_SESSION]);
@@ -727,7 +727,7 @@ test("while Done's second page of dismissed threads is out, the Project list say
     const options = await openField(page, "project");
     await page.getByRole("combobox", { name: "Search project" }).fill("REVD");
     await expect(options.getByRole("option")).toHaveCount(0);
-    await expect(page.getByText("No matching project in the rows shown.")).toBeVisible();
+    await expect(page.getByText("More rows to read, so a project may be missing.")).toBeVisible();
     await expect(page.getByText("No matching project.", { exact: true })).toHaveCount(0);
     release.resolve();
     await expect(options.getByRole("option", { name: /^REVD/ })).toBeVisible();

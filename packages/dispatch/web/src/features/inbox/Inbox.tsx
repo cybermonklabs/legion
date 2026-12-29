@@ -289,7 +289,7 @@ import {
   useSearchFocusAcrossLayouts,
 } from "./useInboxLayout";
 import { useInboxSelection } from "./useInboxSelection";
-import { useInboxThreadRows } from "./useInboxThreadRows";
+import { type RowsRead, useInboxThreadRows } from "./useInboxThreadRows";
 import { canListThreadRows } from "./write-scope";
 
 /** One of the **Filter** panel's controls that opens a popover of its own: one of the four
@@ -878,6 +878,9 @@ function heldRow(
 
 const NOTHING_MATCHES_FILTERS = "Nothing matches these filters";
 
+/** What a field whose values are its own, not the rows', knows of the rows: everything. */
+const EVERY_ROW_READ: RowsRead = { failed: false, more: false, reading: false };
+
 /** What the Inbox says when no band has a row. Where a read that lists the rows failed
  *  (`InboxThreadRows.rowsRead`) it says nothing: that failure's own line stands over the list, and
  *  what the read holds is unknown. Otherwise, Done with a page still to read says only that
@@ -919,7 +922,7 @@ function emptyStateMessage({
   credentials: CredentialRequests;
   failed: boolean;
   fields: boolean;
-  /** Whether Done has another page to read (`InboxThreadRows.showMore`). */
+  /** Whether another page of the rows drawn is still to read (`InboxThreadRows.rowsRead`). */
   more: boolean;
   /** Who the list is filtered to, as `?assignee=` reads: empty is the cleared filter. */
   selection: readonly string[];
@@ -1674,7 +1677,7 @@ function InboxBody({
   const threads = useInboxThreadRows({ asksOnly, keptAt, listRef, show });
   // A list that can hold a thread waits for its read before selecting a row or saying it is empty.
   const threadRowsPending =
-    threads.rowsRead === "reading" && (done || canListThreadRows(filters, selection, viewer ?? ""));
+    threads.rowsRead.reading && (done || canListThreadRows(filters, selection, viewer ?? ""));
   /** Every row this list could hold before its five fields narrow it: what the bar counts. */
   const candidates = [...askRows, ...threads.rows];
   /** Whether the row with this id is still in the reader's Inbox, whatever this list's filters,
@@ -3969,7 +3972,7 @@ function InboxBody({
     // type too. In Done a refused read leaves the other's rows standing, but no general field
     // shows a partial count. Answered by counts only the answers read and can still count that.
     const answersCounted = threads.answered && threads.answersError === undefined;
-    const counted = threads.rowsRead === "whole" || threads.rowsRead === "more";
+    const counted = !threads.rowsRead.failed && !threads.rowsRead.reading;
     return (
       <>
         {INBOX_FILTER_FIELDS.map((field) => {
@@ -3981,28 +3984,29 @@ function InboxBody({
             viewer
           );
           const noun = DIMENSION_LABELS[field].toLowerCase();
+          // A field with a vocabulary of its own says nothing about the rows: its values stand
+          // whatever the reads did.
           const rowsRead =
-            INBOX_FILTER_VOCABULARY[field] === undefined ? threads.rowsRead : "whole";
+            INBOX_FILTER_VOCABULARY[field] === undefined ? threads.rowsRead : EVERY_ROW_READ;
           // Done counts the loaded pages while Show more has more to read. Until every read
           // supplying these values has answered, offer the values without a count, never a
           // misleading zero or the other source's rows alone.
           return (
             <MultiSelect
               {...filterPanel(field)}
-              emptyMessage={
-                rowsRead === "reading"
-                  ? `Loading ${noun}s…`
-                  : rowsRead === "more"
-                    ? `No matching ${noun} in the rows shown.`
-                    : `No matching ${noun}.`
-              }
+              emptyMessage={`No matching ${noun}.`}
               error={
-                rowsRead === "failed"
-                  ? `Could not load every row, so a ${noun} may be missing.`
-                  : null
+                rowsRead.failed ? `Could not load every row, so a ${noun} may be missing.` : null
               }
               key={field}
               label={DIMENSION_LABELS[field]}
+              loadingMessage={
+                rowsRead.reading
+                  ? `Loading ${noun}s…`
+                  : rowsRead.more
+                    ? `More rows to read, so a ${noun} may be missing.`
+                    : undefined
+              }
               onChange={(next) => chooseField(field, next)}
               optionDetail={(value) => (counted ? `${counts.get(value) ?? 0}` : undefined)}
               optionDetailLabel={(value) =>
@@ -4798,9 +4802,9 @@ function InboxBody({
       agentTitle,
       answeredBy: answeredByChosen,
       credentials,
-      failed: threads.rowsRead === "failed",
+      failed: threads.rowsRead.failed,
       fields: INBOX_FILTER_FIELDS.some((field) => (filters[field] ?? []).length > 0),
-      more: threads.showMore !== undefined,
+      more: threads.rowsRead.more,
       selection,
       show,
       viewer,
