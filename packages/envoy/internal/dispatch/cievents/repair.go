@@ -48,6 +48,12 @@ type RepairStep struct {
 	stopAfterStore    func() bool
 	afterClaim        func()
 	beforeClaimCommit func()
+	// stopBeforePublish, set by a test alone, is asked after a read's answer is stored in
+	// ci_repair_outbox and before its publish: where it answers true, the read ends there.
+	stopBeforePublish func() bool
+	// publishRefused, set by a test alone, is asked before each publish of stored answers on a
+	// subject: an error it answers stands for the broker refusing that publish.
+	publishRefused func(subject string) error
 }
 
 func NewRepairStep(pool *store.Pool, publisher *lanerepair.Publisher, logger *slog.Logger) *RepairStep {
