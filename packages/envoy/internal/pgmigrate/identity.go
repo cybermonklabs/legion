@@ -1,11 +1,14 @@
 package pgmigrate
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"log/slog"
 	"regexp"
@@ -29,6 +32,10 @@ func (m Migration) RecordedIdentity() Identity {
 		return m.Replaces[0]
 	}
 	return m.Identity()
+}
+
+func (m Migration) acceptsIdentity(id Identity) bool {
+	return id == m.Identity() || slices.Contains(m.Replaces, id)
 }
 
 func (m Migration) acceptsText(checksum string) bool {
@@ -260,7 +267,7 @@ func judge(migrations []Migration, recorded []Recorded) *VersionCheck {
 			check.NoFile = append(check.NoFile, row.Version)
 		case row.Unnamed:
 			check.Backfills = append(check.Backfills, Fix{Version: row.Version, To: migration.RecordedIdentity()})
-		case row.Identity != migration.Identity() && !slices.Contains(migration.Replaces, row.Identity):
+		case !migration.acceptsIdentity(row.Identity):
 			check.Refusals = append(check.Refusals, &Refusal{Recorded: row, File: *migration})
 		case row.Applied != "" && !migration.acceptsText(row.Applied):
 			check.Refusals = append(check.Refusals, &Refusal{Recorded: row, File: *migration, Text: true})
@@ -342,21 +349,23 @@ func ReadRecorded(ctx context.Context, q Querier, table string) ([]Recorded, err
 			selected[i] = column
 		}
 	}
-	return readRecorded(ctx, q, table, selected)
+	return readRecorded(ctx, q, table, selected, nil)
 }
 
-func readRecorded(ctx context.Context, q Querier, table string, selected []string) ([]Recorded, error) {
+func readRecorded(ctx context.Context, q Querier, table string, selected []string, raw *[]storedVersionRow) ([]Recorded, error) {
 	rows, err := q.Query(ctx, "select version, "+strings.Join(selected, ", ")+" from "+pgx.Identifier{table}.Sanitize()+" order by version", pgx.QueryExecModeExec)
 	if err != nil {
 		return nil, fmt.Errorf("read %s: %w", table, err)
 	}
 	recorded, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (Recorded, error) {
-		var version int
-		var name, checksum, applied *string
-		if err := row.Scan(&version, &name, &checksum, &applied); err != nil {
+		stored, err := scanStoredVersion(row)
+		if err != nil {
 			return Recorded{}, err
 		}
-		return recordedRow(version, name, checksum, applied), nil
+		if raw != nil {
+			*raw = append(*raw, stored)
+		}
+		return stored.recorded(), nil
 	})
 	if err != nil {
 		return nil, fmt.Errorf("read %s: %w", table, err)
@@ -365,67 +374,291 @@ func readRecorded(ctx context.Context, q Querier, table string, selected []strin
 }
 
 func ReconcileRecorded(ctx context.Context, q versionTable, table string, migrations []Migration) ([]Recorded, []Fix, error) {
-	recorded, err := readRecorded(ctx, q, table, IdentityColumnNames)
+	recorded, err := readRecorded(ctx, q, table, IdentityColumnNames, nil)
 	if err != nil {
 		return nil, nil, err
 	}
-	fixes, err := reconcileRows(ctx, q, table, migrations, recorded)
+	fixes, err := reconcileRows(ctx, q, table, migrations, recorded, nil)
 	if err != nil {
 		return nil, nil, err
 	}
 	return recorded, fixes, nil
 }
 
-func reconcileRows(ctx context.Context, q versionTable, table string, migrations []Migration, recorded []Recorded) ([]Fix, error) {
+func reconcileRows(ctx context.Context, q versionTable, table string, migrations []Migration, recorded []Recorded, raw *[]storedVersionRow) ([]Fix, error) {
 	fixes, err := Reconcile(migrations, recorded)
 	if err != nil {
 		return nil, err
 	}
-	return fixes, writeFixes(ctx, q, table, fixes)
+	return fixes, writeFixes(ctx, q, table, fixes, raw)
 }
 
-func RecheckRecorded(ctx context.Context, q versionTable, table string, migrations []Migration, migration Migration) (applied bool, fixes []Fix, err error) {
+func RecheckRecorded(ctx context.Context, q versionTable, table string, migrations []Migration, migration Migration) (bool, []Fix, error) {
+	return (*RecordedStep)(nil).RecheckRecorded(ctx, q, table, migrations, migration)
+}
+
+// RecheckRecorded compares the table with the last accepted digest before judging every row.
+// After a full check, it retains the values PostgreSQL returned from any backfill only when a
+// later full check would accept them as they are.
+func (step *RecordedStep) RecheckRecorded(ctx context.Context, q versionTable, table string, migrations []Migration, migration Migration) (applied bool, fixes []Fix, err error) {
 	var name, checksum, text *string
 	err = q.QueryRow(ctx, "select name, checksum, applied_checksum from "+pgx.Identifier{table}.Sanitize()+" where version = $1::bigint", pgx.QueryExecModeExec, migration.Version).Scan(&name, &checksum, &text)
 	if errors.Is(err, pgx.ErrNoRows) {
-		var recorded []Recorded
-		if recorded, err = readRecorded(ctx, q, table, IdentityColumnNames); err != nil {
-			return false, nil, err
-		}
-		fixes, err = reconcileRows(ctx, q, table, migrations, recorded)
+		fixes, err = step.recheckAll(ctx, q, table, migrations)
 		return false, fixes, err
 	}
 	if err != nil {
 		return false, nil, fmt.Errorf("read what %s records of migration %s: %w", table, migration.Name, err)
 	}
-	fixes, err = reconcileRows(ctx, q, table, []Migration{migration}, []Recorded{recordedRow(migration.Version, name, checksum, text)})
+	if step != nil {
+		step.expected = nil
+	}
+	fixes, err = reconcileRows(ctx, q, table, []Migration{migration}, []Recorded{recordedRow(migration.Version, name, checksum, text)}, nil)
 	return true, fixes, err
 }
 
-func writeFixes(ctx context.Context, q versionTable, table string, fixes []Fix) error {
+func writeFixes(ctx context.Context, q versionTable, table string, fixes []Fix, raw *[]storedVersionRow) error {
 	if len(fixes) == 0 {
 		return nil
 	}
 	update := "update " + pgx.Identifier{table}.Sanitize() + " set name = $2, checksum = $3 where version = $1::bigint"
 	for _, fix := range fixes {
-		if _, err := q.Exec(ctx, update, pgx.QueryExecModeExec, fix.Version, fix.To.Name, fix.To.Checksum); err != nil {
+		args := []any{pgx.QueryExecModeExec, fix.Version, fix.To.Name, fix.To.Checksum}
+		if raw == nil || *raw == nil {
+			if _, err := q.Exec(ctx, update, args...); err != nil {
+				return fmt.Errorf("record the identity of version %d in %s: %w", fix.Version, table, err)
+			}
+			continue
+		}
+		stored, written, err := writeStoredVersion(ctx, q, update, args...)
+		if err != nil {
 			return fmt.Errorf("record the identity of version %d in %s: %w", fix.Version, table, err)
 		}
+		index, found := slices.BinarySearchFunc(*raw, fix.Version, func(r storedVersionRow, version int) int {
+			return cmp.Compare(r.version, version)
+		})
+		if written != 1 || stored == nil || stored.version != fix.Version || !found {
+			*raw = nil
+			continue
+		}
+		(*raw)[index] = *stored
 	}
 	return nil
 }
 
 func Record(ctx context.Context, q versionTable, table string, migration Migration) error {
+	return (*RecordedStep)(nil).Record(ctx, q, table, migration)
+}
+
+func (step *RecordedStep) Record(ctx context.Context, q versionTable, table string, migration Migration) error {
 	recorded := migration.RecordedIdentity()
-	tag, err := q.Exec(ctx, "insert into "+pgx.Identifier{table}.Sanitize()+" (version, name, checksum, applied_checksum) values ($1::bigint, $2, $3, $4)",
-		pgx.QueryExecModeExec, migration.Version, recorded.Name, recorded.Checksum, migration.AppliedChecksum())
+	insert := "insert into " + pgx.Identifier{table}.Sanitize() + " (version, name, checksum, applied_checksum) values ($1::bigint, $2, $3, $4)"
+	args := []any{pgx.QueryExecModeExec, migration.Version, recorded.Name, recorded.Checksum, migration.AppliedChecksum()}
+	var written int64
+	var err error
+	if step == nil || step.expected == nil {
+		tag, execErr := q.Exec(ctx, insert, args...)
+		written, err = tag.RowsAffected(), execErr
+	} else {
+		var stored *storedVersionRow
+		stored, written, err = writeStoredVersion(ctx, q, insert, args...)
+		if err == nil && written == 1 && stored != nil && stored.acceptedBy(migration) {
+			step.inserted = stored
+		} else {
+			step.expected = nil
+		}
+	}
 	if err != nil {
 		return fmt.Errorf("record migration %s: %w", migration.Name, err)
 	}
-	if tag.RowsAffected() != 1 {
-		return fmt.Errorf("record migration %s: the insert into %s wrote %d rows, want 1: a trigger or rule on that table kept the row out", migration.Name, table, tag.RowsAffected())
+	if written != 1 {
+		return fmt.Errorf("record migration %s: the insert into %s wrote %d rows, want 1: a trigger or rule on that table kept the row out", migration.Name, table, written)
 	}
 	return nil
+}
+
+type storedVersionRow struct {
+	version                 int
+	name, checksum, applied *string
+}
+
+func (r storedVersionRow) recorded() Recorded {
+	return recordedRow(r.version, r.name, r.checksum, r.applied)
+}
+
+func (r storedVersionRow) acceptedBy(m Migration) bool {
+	row := r.recorded()
+	return row.Version == m.Version && !row.Unnamed && m.acceptsIdentity(row.Identity) &&
+		(row.Applied == "" || m.acceptsText(row.Applied))
+}
+
+func scanStoredVersion(row pgx.CollectableRow) (storedVersionRow, error) {
+	var stored storedVersionRow
+	err := row.Scan(&stored.version, &stored.name, &stored.checksum, &stored.applied)
+	return stored, err
+}
+
+func writeStoredVersion(ctx context.Context, q Querier, statement string, args ...any) (*storedVersionRow, int64, error) {
+	rows, err := q.Query(ctx, statement+" returning version, name, checksum, applied_checksum", args...)
+	if err != nil {
+		return nil, 0, err
+	}
+	row, err := pgx.CollectExactlyOneRow(rows, scanStoredVersion)
+	written := rows.CommandTag().RowsAffected()
+	if errors.Is(err, pgx.ErrNoRows) || errors.Is(err, pgx.ErrTooManyRows) {
+		return nil, written, rows.Err()
+	}
+	return &row, written, err
+}
+
+// A RecordedFingerprint belongs to one run over a single migration set. The zero value starts
+// with a full check and keeps its digest only after a successful attempt.
+type RecordedFingerprint struct {
+	expected   *recordedDigest
+	fast, full int64
+}
+
+// RecordedStep keeps the digest and the returned insert separate until the attempt commits.
+// A nil step uses the version table without keeping a digest.
+type RecordedStep struct {
+	run      *RecordedFingerprint
+	expected *recordedDigest
+	inserted *storedVersionRow
+}
+
+// BeginStep transfers the previous digest to the attempt so a retry after any failed or
+// interrupted attempt starts without one.
+func (run *RecordedFingerprint) BeginStep() *RecordedStep {
+	if run == nil {
+		return nil
+	}
+	step := &RecordedStep{run: run, expected: run.expected}
+	run.expected = nil
+	return step
+}
+
+// Commit publishes the step's digest after its writes commit.
+func (step *RecordedStep) Commit(ctx context.Context) {
+	if step == nil || step.expected == nil || ctx.Err() != nil {
+		return
+	}
+	if step.inserted != nil && !step.expected.append(*step.inserted) {
+		return
+	}
+	step.run.expected = step.expected
+}
+
+// Rechecks counts the full checks and the ones a matching fingerprint replaced.
+func (run *RecordedFingerprint) Rechecks() (fast, full int64) {
+	return run.fast, run.full
+}
+
+func (step *RecordedStep) recheckAll(ctx context.Context, q versionTable, table string, migrations []Migration) ([]Fix, error) {
+	var raw []storedVersionRow
+	var capture *[]storedVersionRow
+	if step != nil {
+		if expected := step.expected; expected != nil {
+			count, sum, err := readRecordedDigest(ctx, q, table)
+			if err != nil {
+				return nil, err
+			}
+			if count == expected.count && sum == expected.sum() {
+				step.run.fast++
+				return nil, nil
+			}
+		}
+		step.expected = nil
+		step.run.full++
+		raw = []storedVersionRow{}
+		capture = &raw
+	}
+	recorded, err := readRecorded(ctx, q, table, IdentityColumnNames, capture)
+	if err != nil {
+		return nil, err
+	}
+	fixes, err := reconcileRows(ctx, q, table, migrations, recorded, capture)
+	if step != nil && err == nil && raw != nil {
+		if len(fixes) > 0 {
+			for i, row := range raw {
+				recorded[i] = row.recorded()
+			}
+			owed, err := Reconcile(migrations, recorded)
+			if err != nil || len(owed) != 0 {
+				return fixes, nil
+			}
+		}
+		step.expected = newRecordedDigest(raw)
+	}
+	return fixes, err
+}
+
+const recordedTextFrame = `case when %[1]s is null then '\x00'::bytea else
+	'\x01'::bytea operator(pg_catalog.||) pg_catalog.int4send(pg_catalog.octet_length(%[1]s))
+	operator(pg_catalog.||) %[1]s end`
+
+var recordedDigestQuery = fmt.Sprintf(`select pg_catalog.count(*),
+	pg_catalog.sha256(coalesce(pg_catalog.string_agg(pg_catalog.int8send(version)
+		operator(pg_catalog.||) %[1]s operator(pg_catalog.||) %[2]s operator(pg_catalog.||) %[3]s,
+		''::bytea order by version), ''::bytea))
+	from (select version::bigint, pg_catalog.convert_to(name, 'UTF8') as name,
+		pg_catalog.convert_to(checksum, 'UTF8') as checksum,
+		pg_catalog.convert_to(applied_checksum, 'UTF8') as applied_checksum from `,
+	fmt.Sprintf(recordedTextFrame, "name"), fmt.Sprintf(recordedTextFrame, "checksum"), fmt.Sprintf(recordedTextFrame, "applied_checksum"))
+
+func readRecordedDigest(ctx context.Context, q Querier, table string) (int64, [sha256.Size]byte, error) {
+	var count int64
+	var sum []byte
+	err := q.QueryRow(ctx, recordedDigestQuery+pgx.Identifier{table}.Sanitize()+") as versions", pgx.QueryExecModeExec).Scan(&count, &sum)
+	if err != nil {
+		return 0, [sha256.Size]byte{}, fmt.Errorf("read the fingerprint of %s: %w", table, err)
+	}
+	if len(sum) != sha256.Size {
+		return 0, [sha256.Size]byte{}, fmt.Errorf("read the fingerprint of %s: got %d bytes, want %d", table, len(sum), sha256.Size)
+	}
+	return count, [sha256.Size]byte(sum), nil
+}
+
+type recordedDigest struct {
+	hash        hash.Hash
+	count       int64
+	lastVersion int
+}
+
+func newRecordedDigest(rows []storedVersionRow) *recordedDigest {
+	digest := &recordedDigest{hash: sha256.New()}
+	for _, row := range rows {
+		if !digest.append(row) {
+			return nil
+		}
+	}
+	return digest
+}
+
+func (d *recordedDigest) append(row storedVersionRow) bool {
+	if d.count != 0 && row.version <= d.lastVersion {
+		return false
+	}
+	var buf [256]byte
+	encoded := binary.BigEndian.AppendUint64(buf[:0], uint64(row.version))
+	for _, field := range []*string{row.name, row.checksum, row.applied} {
+		if field == nil {
+			encoded = append(encoded, 0)
+			continue
+		}
+		encoded = append(encoded, 1)
+		encoded = binary.BigEndian.AppendUint32(encoded, uint32(len(*field)))
+		encoded = append(encoded, *field...)
+	}
+	d.hash.Write(encoded)
+	d.count++
+	d.lastVersion = row.version
+	return true
+}
+
+func (d *recordedDigest) sum() [sha256.Size]byte {
+	var sum [sha256.Size]byte
+	d.hash.Sum(sum[:0])
+	return sum
 }
 
 func LogFixes(table string, fixes []Fix) {

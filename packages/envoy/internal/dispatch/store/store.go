@@ -344,7 +344,7 @@ func (s *Store) migrateDeferredIndexes(ctx context.Context, load func() ([]pgmig
 		if !deferredIndexVersion(migration.Version) || recorded[migration.Version] {
 			continue
 		}
-		if _, err := s.applyMigrationWith(ctx, s.locking.ForRun(), migrations, migration); err != nil {
+		if _, err := s.applyMigrationWith(ctx, s.locking.ForRun(), migrations, migration, nil); err != nil {
 			failures = append(failures, fmt.Errorf("apply migration %d: %w", migration.Version, err))
 			if ctx.Err() != nil {
 				return errors.Join(failures...)
@@ -637,13 +637,18 @@ func (s *Store) applySelection(ctx context.Context, migrations []pgmigrate.Migra
 		}
 		plan = pgmigrate.PlanRun(migrations, recorded, selection(recorded))
 	}
+	var fingerprint pgmigrate.RecordedFingerprint
+	defer func() {
+		fast, full := fingerprint.Rechecks()
+		slog.DebugContext(ctx, "pgmigrate: rechecked the recorded versions", "fingerprint_matches", fast, "full_checks", full)
+	}()
 	for _, migration := range plan.Steps {
 		if s.beforeStep != nil {
 			if err := s.beforeStep(ctx, migration); err != nil {
 				return applied, err
 			}
 		}
-		ran, err := s.applyMigrationWith(ctx, run, migrations, migration)
+		ran, err := s.applyMigrationWith(ctx, run, migrations, migration, &fingerprint)
 		if ran {
 			applied = append(applied, migration.Version)
 		}
@@ -816,16 +821,20 @@ func (s *Store) prepareVersionTableWith(ctx context.Context, locking pgmigrate.L
 }
 
 func (s *Store) applyMigration(ctx context.Context, migrations []pgmigrate.Migration, migration pgmigrate.Migration) error {
-	_, err := s.applyMigrationWith(ctx, s.locking, migrations, migration)
+	_, err := s.applyMigrationWith(ctx, s.locking, migrations, migration, nil)
 	return err
 }
 
 const documentBlockPositionMigration = "20261223223505_document_block_position.up.sql"
 
-func (s *Store) applyMigrationWith(ctx context.Context, locking pgmigrate.Locking, migrations []pgmigrate.Migration, migration pgmigrate.Migration) (bool, error) {
+func (s *Store) applyMigrationWith(ctx context.Context, locking pgmigrate.Locking, migrations []pgmigrate.Migration, migration pgmigrate.Migration, fingerprint *pgmigrate.RecordedFingerprint) (bool, error) {
 	var ran bool
 	attempt := func(ctx context.Context) error {
-		recorded, err := s.applyMigrationOnce(ctx, locking, migrations, migration)
+		step := fingerprint.BeginStep()
+		recorded, err := s.applyMigrationOnce(ctx, locking, migrations, migration, step)
+		if err == nil {
+			step.Commit(ctx)
+		}
 		ran = ran || recorded
 		return err
 	}
@@ -837,9 +846,9 @@ func (s *Store) applyMigrationWith(ctx context.Context, locking pgmigrate.Lockin
 	return ran, err
 }
 
-func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Locking, migrations []pgmigrate.Migration, migration pgmigrate.Migration) (bool, error) {
+func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Locking, migrations []pgmigrate.Migration, migration pgmigrate.Migration, step *pgmigrate.RecordedStep) (bool, error) {
 	if migration.NonTransactional {
-		return s.applyNonTransactionalMigration(ctx, locking, migrations, migration)
+		return s.applyNonTransactionalMigration(ctx, locking, migrations, migration, step)
 	}
 	var fixes []pgmigrate.Fix
 	var ran bool
@@ -847,7 +856,7 @@ func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Lockin
 		if err := locking.Pin(ctx, tx); err != nil {
 			return fmt.Errorf("pin the runner's settings: %w", err)
 		}
-		applied, recorded, err := pgmigrate.RecheckRecorded(ctx, tx, versionTable, migrations, migration)
+		applied, recorded, err := step.RecheckRecorded(ctx, tx, versionTable, migrations, migration)
 		if err != nil {
 			return fmt.Errorf("check migration: %w", err)
 		}
@@ -864,7 +873,7 @@ func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Lockin
 			if len(missing) > 0 {
 				return fmt.Errorf("record baseline %s: %s records no row of the versions %v it covers, so the baseline is not recorded; the next run applies them and records it", migration.Name, versionTable, missing)
 			}
-			return pgmigrate.Record(ctx, tx, versionTable, migration)
+			return step.Record(ctx, tx, versionTable, migration)
 		}
 		if _, err := tx.Exec(ctx, "select pg_current_xact_id()", pgx.QueryExecModeExec); err != nil {
 			return fmt.Errorf("take the migration's transaction id: %w", err)
@@ -877,7 +886,7 @@ func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Lockin
 		if err := locking.Exec(ctx, tx, migration, s.Pool.Config().BeforeConnect); err != nil {
 			return executeError{err}
 		}
-		return pgmigrate.Record(ctx, tx, versionTable, migration)
+		return step.Record(ctx, tx, versionTable, migration)
 	})
 	if err != nil {
 		return false, err
@@ -892,7 +901,7 @@ func (e executeError) Error() string { return "execute migration: " + e.err.Erro
 
 func (e executeError) Unwrap() error { return e.err }
 
-func (s *Store) applyNonTransactionalMigration(ctx context.Context, locking pgmigrate.Locking, migrations []pgmigrate.Migration, migration pgmigrate.Migration) (ran bool, err error) {
+func (s *Store) applyNonTransactionalMigration(ctx context.Context, locking pgmigrate.Locking, migrations []pgmigrate.Migration, migration pgmigrate.Migration, step *pgmigrate.RecordedStep) (ran bool, err error) {
 	pooled, err := s.Pool.Acquire(ctx)
 	if err != nil {
 		return false, err
@@ -917,7 +926,7 @@ func (s *Store) applyNonTransactionalMigration(ctx context.Context, locking pgmi
 	if err := locking.PinSession(ctx, conn); err != nil {
 		return false, fmt.Errorf("pin the runner's settings: %w", err)
 	}
-	applied, fixes, err := pgmigrate.RecheckRecorded(ctx, conn, versionTable, migrations, migration)
+	applied, fixes, err := step.RecheckRecorded(ctx, conn, versionTable, migrations, migration)
 	if err != nil {
 		return false, fmt.Errorf("check migration: %w", err)
 	}
@@ -933,7 +942,7 @@ func (s *Store) applyNonTransactionalMigration(ctx context.Context, locking pgmi
 			return false, err
 		}
 	}
-	if err := pgmigrate.Record(ctx, conn, versionTable, migration); err != nil {
+	if err := step.Record(ctx, conn, versionTable, migration); err != nil {
 		return false, err
 	}
 	return true, nil

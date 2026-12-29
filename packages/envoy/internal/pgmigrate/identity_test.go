@@ -322,3 +322,71 @@ func TestCheckVersionsSaysNotOKForEachFaultAloneAndForNothingChecked(t *testing.
 		}
 	})
 }
+
+func TestRecordedFingerprintMatchesPostgres(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	conn := connect(t, ctx, testpg.URL(t))
+	const table = "fingerprint_versions"
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := conn.Exec(ctx, sql, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`create table fingerprint_versions (version bigint primary key, name text, checksum text, applied_checksum text)`)
+	check := func(rows ...storedVersionRow) [sha256.Size]byte {
+		t.Helper()
+		want := newRecordedDigest(rows)
+		if want == nil {
+			t.Fatal("could not fingerprint the test's version-ordered rows")
+		}
+		count, got, err := readRecordedDigest(ctx, conn, table)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if count != int64(len(rows)) || got != want.sum() {
+			t.Fatalf("PostgreSQL returned %d rows and digest %x, want %d rows and client digest %x", count, got, len(rows), want.sum())
+		}
+		return got
+	}
+	if empty := check(); empty != sha256.Sum256(nil) {
+		t.Fatalf("empty fingerprint = %x, want SHA-256 of zero bytes", empty)
+	}
+
+	escaped, empty := "'\\\n\x01\x1fλ雪", ""
+	longName, shortName, checksum, shiftedChecksum := "a\x01b", "a", "c", "b\x01c"
+	legacy := storedVersionRow{version: 3, applied: &escaped}
+	text := storedVersionRow{version: 1<<32 + 4, name: &longName, checksum: &checksum, applied: &escaped}
+	for _, row := range []storedVersionRow{text, legacy} {
+		exec(`insert into fingerprint_versions values ($1, $2, $3, $4)`, row.version, row.name, row.checksum, row.applied)
+	}
+	original := check(legacy, text)
+
+	if "\x01"+longName+"\x01"+checksum != "\x01"+shortName+"\x01"+shiftedChecksum {
+		t.Fatal("the two field pairs must encode to the same bytes with presence markers alone")
+	}
+	exec(`update fingerprint_versions set name = $1, checksum = $2 where version = $3`, shortName, shiftedChecksum, text.version)
+	text.name, text.checksum = &shortName, &shiftedChecksum
+	if moved := check(legacy, text); moved == original {
+		t.Error("moving a field boundary kept the same framed digest")
+	}
+	exec(`update fingerprint_versions set name = '' where version = $1`, legacy.version)
+	legacy.name = &empty
+	nonNull := check(legacy, text)
+	exec(`update fingerprint_versions set name = null where version = $1`, legacy.version)
+	legacy.name = nil
+	if null := check(legacy, text); null == nonNull {
+		t.Error("an empty string and SQL NULL have the same digest")
+	}
+	changed := escaped + "!"
+	exec(`update fingerprint_versions set applied_checksum = $1 where version = $2`, changed, text.version)
+	text.applied = &changed
+	before := check(legacy, text)
+	oneByte := escaped + "?"
+	exec(`update fingerprint_versions set applied_checksum = $1 where version = $2`, oneByte, text.version)
+	text.applied = &oneByte
+	if check(legacy, text) == before {
+		t.Error("changing one byte kept the same digest")
+	}
+}
