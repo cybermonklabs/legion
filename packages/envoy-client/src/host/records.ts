@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { DeliveryReplyArgs } from "../delivery";
 import type { HandledIdentity, PersonIdentity, WordsKey } from "./identity";
 import {
   attemptKey,
@@ -6,6 +7,7 @@ import {
   effectTime,
   HandledIdentitySchema,
   heldOf,
+  joins,
   namesOf,
   PersonIdentitySchema,
   repeats,
@@ -167,6 +169,17 @@ export type FollowPayload =
       readonly added: FollowLists;
       readonly removed: FollowLists;
     };
+export type Debt =
+  | { readonly kind: "card"; readonly subject: string; readonly raw: string }
+  | {
+      readonly kind: "answer";
+      readonly key: string;
+      readonly reply: DeliveryReplyArgs;
+      readonly mayBeStored?: true | undefined;
+    }
+  | { readonly kind: "none"; readonly movedTo?: string | undefined };
+/** What the host has still to do for a message that Envoy or a restart no longer brings back whole. */
+export type OwedPayload = { readonly identity: HandledIdentity; readonly debt: Debt };
 export type HostRecordPayloads = {
   readonly initialization: InitializationPayload;
   readonly completion: CompletionPayload;
@@ -180,6 +193,7 @@ export type HostRecordPayloads = {
     | { readonly attribution: PersonRowAttribution }
     | { readonly row: RowReference }
   );
+  readonly owed: OwedPayload;
   readonly gap: { readonly gapId: string; readonly effect: DurableEffect; readonly detail: string };
   readonly "follow-change": FollowPayload;
   readonly "relay-position": {
@@ -252,6 +266,8 @@ export type RecordView = {
   readonly attempts: ReadonlyMap<string, HostRecord<"acceptance-attempt">>;
   readonly personRows: ReadonlyMap<WordsKey, RowReference>;
   readonly personAttributions: ReadonlyMap<WordsKey, PersonRowAttribution>;
+  /** What is still owed, in the order of the first save. A completion of the message ends it. */
+  readonly owed: readonly OwedPayload[];
   readonly gaps: ReadonlyMap<string, HostRecord<"gap">>;
   readonly relayPositions: ReadonlyMap<string, number>;
   readonly initialization?: InitializationPayload;
@@ -550,6 +566,24 @@ export const FollowPayloadSchema = z.discriminatedUnion("operation", [
     })
     .passthrough(),
 ]);
+const DebtSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("card"), subject: text, raw: text }).passthrough(),
+  z
+    .object({
+      kind: z.literal("answer"),
+      key: text,
+      reply: z
+        .object({
+          body: z.string().optional(),
+          error: z.string().optional(),
+          followUp: z.boolean().optional(),
+        })
+        .passthrough(),
+      mayBeStored: z.literal(true).optional(),
+    })
+    .passthrough(),
+  z.object({ kind: z.literal("none"), movedTo: text.optional() }).passthrough(),
+]);
 const envelope = {
   format: z.literal(1),
   required: z.boolean(),
@@ -606,6 +640,13 @@ export const HostRecordSchema = z.discriminatedUnion("kind", [
           .object({ identity: HandledIdentitySchema, attribution: PersonRowAttributionSchema })
           .passthrough(),
       ]),
+    })
+    .passthrough(),
+  z
+    .object({
+      ...envelope,
+      kind: z.literal("owed"),
+      payload: z.object({ identity: HandledIdentitySchema, debt: DebtSchema }).passthrough(),
     })
     .passthrough(),
   z
@@ -694,6 +735,7 @@ const kinds: Readonly<Record<string, true>> = {
   "acceptance-attempt": true,
   "command-state": true,
   "person-row": true,
+  owed: true,
   gap: true,
   "follow-change": true,
   "relay-position": true,
@@ -820,6 +862,7 @@ export function createRecordProjection(binding: Binding): RecordProjection {
   const attempts = new Map<string, HostRecord<"acceptance-attempt">>();
   const personRows = new Map<WordsKey, RowReference>();
   const personAttributions = new Map<WordsKey, PersonRowAttribution>();
+  const owed: OwedPayload[] = [];
   const gaps = new Map<string, HostRecord<"gap">>();
   const relayPositions = new Map<string, number>();
   const ids = new Map<string, string>();
@@ -841,6 +884,20 @@ export function createRecordProjection(binding: Binding): RecordProjection {
     if (previous === "answered") return;
     if (previous !== undefined && previous !== "queued" && state === "queued") return;
     commands.set(key, command);
+  };
+  const endOwed = (identity: HandledIdentity) => {
+    const at = owed.findIndex((earlier) => joins(earlier.identity, identity));
+    if (at !== -1) owed.splice(at, 1);
+  };
+  const setOwed = (next: OwedPayload) => {
+    const { identity, debt } = next;
+    const isCompleted = namesOf(identity).some(({ text }) =>
+      completionsByName.get(text)?.some((completion) => joins(completion.identity, identity))
+    );
+    if (debt.kind === "none" || isCompleted) return endOwed(identity);
+    const at = owed.findIndex((earlier) => joins(earlier.identity, identity));
+    if (at === -1) owed.push(next);
+    else owed[at] = next;
   };
   const indexOutcome = (completion: ProjectedCompletion) => {
     const { identity, outcome } = completion;
@@ -883,6 +940,7 @@ export function createRecordProjection(binding: Binding): RecordProjection {
           else named.push(completion);
         }
         indexOutcome(completion);
+        endOwed(completion.identity);
         break;
       }
       case "display-confirmed": {
@@ -913,6 +971,9 @@ export function createRecordProjection(binding: Binding): RecordProjection {
         else personAttributions.set(key, record.payload.attribution);
         break;
       }
+      case "owed":
+        setOwed(record.payload);
+        break;
       case "gap":
         if (!gaps.has(record.payload.gapId)) gaps.set(record.payload.gapId, record);
         break;
@@ -938,6 +999,7 @@ export function createRecordProjection(binding: Binding): RecordProjection {
       attempts,
       personRows,
       personAttributions,
+      owed,
       gaps,
       relayPositions,
       ...(initialization === undefined ? {} : { initialization }),
