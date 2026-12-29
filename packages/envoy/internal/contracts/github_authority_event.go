@@ -29,13 +29,15 @@ func IsGitHubAuthorityKind(kind string) bool {
 }
 
 type GitHubAuthorityEvent struct {
-	Kind            string
-	Action          string
-	Delivery        string
-	RepositoryIDs   []int64
-	EveryRepository bool
-	InstallationID  int64
-	GitHubUserID    int64
+	Kind               string
+	Action             string
+	Delivery           string
+	Repository         string
+	PreviousRepository string
+	RepositoryIDs      []int64
+	EveryRepository    bool
+	InstallationID     int64
+	GitHubUserID       int64
 }
 
 func githubAuthorityPayload(event, repo string, body map[string]any) map[string]string {
@@ -52,6 +54,23 @@ func githubAuthorityPayload(event, repo string, body map[string]any) map[string]
 		}
 		data["repo"] = repo
 		data["repository_id"] = id
+		owner, name, complete := strings.Cut(repo, "/")
+		if complete && owner != "" && name != "" {
+			switch action {
+			case "renamed":
+				if previous := nestedString(body, "changes", "repository", "name", "from"); previous != "" {
+					data["previous_repo"] = owner + "/" + previous
+				}
+			case "transferred":
+				previous := nestedString(body, "changes", "owner", "from", "user", "login")
+				if previous == "" {
+					previous = nestedString(body, "changes", "owner", "from", "organization", "login")
+				}
+				if previous != "" {
+					data["previous_repo"] = previous + "/" + name
+				}
+			}
+		}
 	case GitHubAuthorityKindInstallation, GitHubAuthorityKindInstallationRepositories:
 		if data["installation_id"] == "" {
 			return nil
@@ -169,6 +188,12 @@ func DecodeGitHubAuthorityEvent(item Envelope) (GitHubAuthorityEvent, bool, erro
 			return GitHubAuthorityEvent{}, false, err
 		}
 		event.RepositoryIDs = []int64{repository}
+		if event.Repository, err = read("repo"); err != nil {
+			return GitHubAuthorityEvent{}, false, err
+		}
+		if event.PreviousRepository, err = read("previous_repo"); err != nil {
+			return GitHubAuthorityEvent{}, false, err
+		}
 	case GitHubAuthorityKindInstallation, GitHubAuthorityKindInstallationRepositories:
 		truncated, err := read("repositories_truncated")
 		if err != nil {

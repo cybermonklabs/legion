@@ -61,6 +61,7 @@ type Reconcile struct {
 	buildCommit       string
 	warnedRuns        map[warnedProductionRun]struct{}
 	log               *slog.Logger
+	readsEveryWord    bool
 }
 
 type reconcileClock interface {
@@ -167,6 +168,12 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	caller := ctx
 	ctx, attempt := githubreads.Begin(ctx, githubreads.DeliveryReconcile)
 	defer githubreads.Finish(caller, attempt, r.gitHubReads, nil)
+	defer func() {
+		if err := r.reconcileRepositoryIdentities(ctx); err != nil {
+			slog.Error("dispatch delivery: resolve stored repository identities", "error", err)
+			githubreads.NoteFailuref(ctx, "resolve stored repository identities: %w", err)
+		}
+	}()
 	now := r.clock.Now()
 	headErr := r.reconcilePullRequestHeads(ctx, now)
 	parentErr := r.ReadParentPullRequests(ctx, now)
@@ -360,6 +367,12 @@ func (r *Reconcile) reconcilePartialPullRequests(ctx context.Context) error {
 }
 
 func (r *Reconcile) reconcilePullRequestHeads(ctx context.Context, now time.Time) error {
+	if err := (&store.Store{Pool: r.pool}).SettleItemClaimMarks(ctx, ""); err != nil {
+		r.logger().Warn("dispatch delivery: settle pull request item marks before the heads are read", "error", err)
+	}
+	if err := r.reconcileObservedItemClaims(ctx, now); err != nil {
+		return fmt.Errorf("read observed pull request words: %w", err)
+	}
 	stale, err := ListStalePullRequestHeads(ctx, r.pool, PullRequestHeadBatch)
 	if err != nil {
 		return err

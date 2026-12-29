@@ -81,6 +81,13 @@ func (f accessFixture) makePrivate(t *testing.T, key string) {
 	}
 }
 
+func (f accessFixture) settleClaims(t *testing.T) {
+	t.Helper()
+	if err := f.database.SettleItemClaimMarks(t.Context(), ""); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func (f accessFixture) makeRestricted(t *testing.T, email string) {
 	t.Helper()
 	accessWrite(t, f.database, "make "+email+" restricted", func(tx pgx.Tx) error {
