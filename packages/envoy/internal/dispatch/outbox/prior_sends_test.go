@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -380,6 +381,7 @@ func TestASendToAnyDestinationCountsItsEventAsSent(t *testing.T) {
 		{"a session's copy that has no answer", laneReaderSubject(), lost, true},
 		{"a wake that arrived", laneWakeSubject(), reached, true},
 		{"a wake that never went", laneWakeSubject(), unsent, false},
+		{"a role's forward that its holder's state held back", contracts.RoleTopicPrefix + "reviewer", failed, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -389,6 +391,9 @@ func TestASendToAnyDestinationCountsItsEventAsSent(t *testing.T) {
 			event.sends = []*chainSend{
 				{event: event, dest: destination{subject: laneSubjects()[0]}, state: unsent},
 				{event: event, dest: destination{subject: row.subject}, state: row.state},
+			}
+			if strings.HasPrefix(row.subject, contracts.RoleTopicPrefix) {
+				event.sends[1].dest.forward = &roleForward{err: errors.New("the holder does not answer")}
 			}
 			prior.note([]*batchEvent{event})
 			if got := prior.mayInclude(1); got != row.want {
