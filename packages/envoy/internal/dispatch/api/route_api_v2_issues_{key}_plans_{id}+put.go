@@ -5,12 +5,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPut, Pattern: "/issues/{key}/plans/{id}", Caller: callerRule{Kind: callerIssuePlan, Record: "a plan"}, Versions: onlyV2,
-		Sight: sightPath,
+		Sight: sightPath, OwnerRules: []store.OwnerRule{store.OwnerAttributesTaskPulls},
 		Description: "Select a task plan under the original issue. Each runnable task has one role. " +
 			"Needs can name local tasks, selected tasks in other issues, or whole issues. " +
 			"A task's child_issue binds the existing child named in the plan document. " +

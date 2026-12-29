@@ -134,6 +134,8 @@ func (s *server) runRankOrders(ctx context.Context, wake <-chan struct{}) {
 }
 
 func (s *server) publishPendingRankOrder(ctx context.Context) (bool, error) {
+	// No caller asks for these orders, and each counts the issues of every project.
+	ctx = store.WithSystemWork(ctx)
 	var project string
 	if err := s.deps.Store.Pool.QueryRow(ctx, `select project_key from delivery_rank_order_wakes
 		where advanced order by writer, project_key limit 1`).Scan(&project); err != nil {
