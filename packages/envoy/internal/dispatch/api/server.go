@@ -942,6 +942,9 @@ const MinMeaningSlots = 2
 // slot has at once: a search's own and those of its helpers.
 const MeaningSlotConnections = 1 + meaningQueueHelpers
 
+// KeywordSearchConnections includes the search's own connection and its two keyword helpers.
+const KeywordSearchConnections = 3
+
 const searchBusyRetryAfterSeconds = 1
 
 // meaningSlotWait is how long an interactive search waits in line for a meaning slot before it
