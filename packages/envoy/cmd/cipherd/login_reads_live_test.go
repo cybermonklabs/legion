@@ -429,9 +429,7 @@ func TestTheListOfProjectsCountsUnderAWordOfItsOwn(t *testing.T) {
 	if _, err := locked.Exec(t.Context(), `begin; lock table session_lists in access exclusive mode`); err != nil {
 		t.Fatal(err)
 	}
-	counted = s.reads(t)
-	p.refused(t, token, "while its list cannot be read")
-	s.requireCounted(t, "the refused sign-in", counted, map[string]float64{"token ok": 1, "path ok": 1, "project_list no_answer": 1})
+	p.requireRefusedAndCounted(t, token, "while its list cannot be read", map[string]float64{"token ok": 1, "path ok": 1, "project_list no_answer": 1})
 	counted = s.reads(t)
 	if _, told, problem := p.token(t, s.brokers[0]); told != "" || problem != "try_again" {
 		t.Errorf("while its list cannot be read a token names the path %q and the problem %q, want none and try_again", told, problem)

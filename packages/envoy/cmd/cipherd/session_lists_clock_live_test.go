@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/url"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
+	"github.com/sjawhar/envoy/internal/cipher/sessionlist"
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/cipherclient"
@@ -69,12 +71,27 @@ func TestAListEndsWithItsLoginWhateverTheAuthServicesClockSays(t *testing.T) {
 					ExpiresAt: moved().Add(tokenLasts).Unix(), ValidFor: new(int64(8)),
 					Path: oauthwire.SessionPath{Path: "native", Programs: []string{"legacy", "native"}}}
 			}
+			var unread atomic.Int64
 			service, err := natscallout.Start(t.Context(), natscallout.Settings{
 				URLs: []string{hub}, SeedFile: filepath.Join(seeds, "service.seed"), IssuerSeedFile: filepath.Join(seeds, "issuer.seed"),
 				XKeySeedFile: filepath.Join(seeds, "xkey.seed"), Protected: protected,
 			}, natscallout.Deps{
 				Introspect: func(_ context.Context, token string) (oauthwire.Introspection, error) { return answers[token], nil },
-				Paths:      paths.atTheHub, Lists: paths.lists.Hold, NativeGrant: natsgrant.Session, Now: moved,
+				Paths: func(ctx context.Context, login sessionpath.Login) (sessionpath.Admission, *sessionpath.Refused, error) {
+					admission, refused, err := paths.atTheHub(ctx, login)
+					if err != nil {
+						unread.Add(1)
+					}
+					return admission, refused, err
+				},
+				Lists: func(ctx context.Context, session string, list sessionlist.List, lasts time.Duration) (string, []string, error) {
+					id, differs, err := paths.lists.Hold(ctx, session, list, lasts)
+					if err != nil {
+						unread.Add(1)
+					}
+					return id, differs, err
+				},
+				NativeGrant: natsgrant.Session, Now: moved,
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -83,7 +100,7 @@ func TestAListEndsWithItsLoginWhateverTheAuthServicesClockSays(t *testing.T) {
 			if err := service.Ready(testwait.Context(t)); err != nil {
 				t.Fatal(err)
 			}
-			signIn := func(token string) error {
+			signInOnce := func(token string) error {
 				sign := func(nonce []byte) ([]byte, error) {
 					signed, err := cipherclient.ConnectionProofAt(key, token, string(nonce), moved())
 					return []byte(signed), err
@@ -93,6 +110,15 @@ func TestAListEndsWithItsLoginWhateverTheAuthServicesClockSays(t *testing.T) {
 				if err == nil {
 					t.Cleanup(conn.Close)
 				}
+				return err
+			}
+			signIn := func(token string) error {
+				var err error
+				testwait.WithinPolling(t, time.Minute, pathAskEvery, "a sign-in whose path and list are in time", func() bool {
+					before, began := unread.Load(), time.Now()
+					err = signInOnce(token)
+					return unread.Load() == before || time.Since(began) < hubPathLimit
+				})
 				return err
 			}
 

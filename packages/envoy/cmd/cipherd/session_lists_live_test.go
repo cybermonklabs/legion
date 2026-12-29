@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/sessionlist"
-	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
@@ -163,7 +162,7 @@ func (s *pathStand) requireLabelLeadsTo(t *testing.T, db *pgx.Conn, conn *nats.C
 func (s *pathStand) listOfToken(t *testing.T, token string) sessionlist.List {
 	t.Helper()
 	answer := newPlainBroker(s.brokers[0].Addr).introspected(t, token, accountToken(t, s.cluster, s.key, apiAccount))
-	return sessionlist.List{Access: answer.ProjectScope, Projects: answer.Projects, Identity: sessionpath.HolderOf(answer.Person, answer.Service)}
+	return sessionlist.Of(answer)
 }
 
 func (s *pathStand) decisions(t *testing.T) []map[string]float64 {
@@ -205,12 +204,19 @@ func (s *pathStand) decisionsSince(t *testing.T, before []map[string]float64, wa
 
 func (p pathSession) requireRefusedAs(t *testing.T, token, reason, when string) {
 	t.Helper()
-	before := p.decisions(t)
-	p.refused(t, token, when)
-	since := p.decisionsSince(t, before, 1)
-	if since[0][reason]+since[1][reason] != 1 {
-		t.Errorf("the auth processes counted %v for the sign-in of %s %s, want one %s", since, p.name, when, reason)
-	}
+	testwait.WithinPolling(t, time.Minute, pathAskEvery, p.name+" to be refused "+reason+" "+when, func() bool {
+		before := p.decisions(t)
+		in := testwait.Receive(t, "the hub's answer to "+p.name, p.signInMeanwhile(token))
+		p.requireRefused(t, in, when)
+		since := p.decisionsSince(t, before, 1)
+		if since[0][reason]+since[1][reason] == 1 {
+			return true
+		}
+		if since[0][refusedToTryAgain]+since[1][refusedToTryAgain] != 1 || in.took < hubPathLimit {
+			t.Fatalf("the auth processes counted %v for the sign-in of %s %s after %s, want one %s", since, p.name, when, in.took, reason)
+		}
+		return false
+	})
 }
 
 func (p pathSession) tokenWithAnotherList(t *testing.T, broker *brokerProcess, differs string) string {
@@ -436,22 +442,6 @@ func TestASessionHasOneListOfProjectsAtATime(t *testing.T) {
 		requireRunning(t, first, "the first program")
 	})
 
-	t.Run("a token from before a move, beside another list", func(t *testing.T) {
-		p := s.sessionOf(t, podAccount, "ses_moved_beside_another_list")
-		if status, answer := s.ask(t, p.name, pathAsked{From: "none", To: "legacy"}); status != http.StatusOK || answer["path"] != "legacy" {
-			t.Fatalf("the operator's step = %d %v, want 200 with the path legacy", status, answer)
-		}
-		before, _, _ := p.token(t, s.brokers[0])
-		s.moved(t, p.name, pathAsked{Transfer: moveID(1), From: "legacy", To: "native"})
-		p.admittedOn(t, s.brokers[1], "native")
-		for process, broker := range s.brokers {
-			if got, want := s.storedPathOf(t, broker, before), (storedPathAnswer{path: "native"}); got != want {
-				t.Errorf("process %d answers the listener %+v, want %+v: the hub refuses the token for its path, whichever list is held", process, got, want)
-			}
-		}
-		p.requireRefusedAs(t, before, "path_get_new_token", "with a token from before the move")
-	})
-
 	t.Run("the lists cannot be written or read", func(t *testing.T) {
 		p := s.session(t, "ses_without_a_table")
 		before, _, _ := p.token(t, s.brokers[0])
@@ -565,6 +555,25 @@ func TestARenewedCredentialKeepsItsSessionsList(t *testing.T) {
 	t.Run("a binding of another daemon", func(t *testing.T) {
 		requireBeside(t, oldest, bound(t, s.brokers[1], secondRegistrarAccount, 3))
 	})
+}
+
+func TestATokenFromBeforeAMoveIsRefusedForItsPathWhicheverListIsHeld(t *testing.T) {
+	t.Parallel()
+	s := newPathStand(t)
+	s.startWithEntries(t, twoLists()...)
+	p := s.session(t, "ses_moved_beside_another_list")
+	if status, answer := s.ask(t, p.name, pathAsked{From: "none", To: "legacy"}); status != http.StatusOK || answer["path"] != "legacy" {
+		t.Fatalf("the operator's step = %d %v, want 200 with the path legacy", status, answer)
+	}
+	before, _, _ := p.token(t, s.brokers[0])
+	s.moved(t, p.name, pathAsked{Transfer: moveID(1), From: "legacy", To: "native"})
+	p.admittedOn(t, s.brokers[1], "native")
+	for process, broker := range s.brokers {
+		if got, want := s.storedPathOf(t, broker, before), (storedPathAnswer{path: "native"}); got != want {
+			t.Errorf("process %d answers the listener %+v, want %+v: the hub refuses the token for its path, whichever list is held", process, got, want)
+		}
+	}
+	p.requireRefusedAs(t, before, "path_get_new_token", "with a token from before the move")
 }
 
 func TestASessionsListOutlivesItsLoginsAndItsMoves(t *testing.T) {

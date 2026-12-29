@@ -356,13 +356,13 @@ func (s *pathStand) refusedUnread(t *testing.T, before float64) bool {
 	return testwait.Holds(5*time.Second, 50*time.Millisecond, func() bool { return s.unreadPaths(t) > before })
 }
 
-func (p pathSession) admitted(t *testing.T, token, want string) *nats.Conn {
+func (p pathSession) letIn(t *testing.T, signIn func() (*nats.Conn, error)) *nats.Conn {
 	t.Helper()
 	var conn *nats.Conn
 	testwait.WithinPolling(t, time.Minute, pathAskEvery, p.name+" to be admitted at the hub", func() bool {
 		unread, began := p.unreadPaths(t), time.Now()
 		var err error
-		if conn, err = p.signIn(token); err == nil {
+		if conn, err = signIn(); err == nil {
 			return true
 		}
 		took := time.Since(began)
@@ -376,6 +376,12 @@ func (p pathSession) admitted(t *testing.T, token, want string) *nats.Conn {
 		return false
 	})
 	t.Cleanup(conn.Close)
+	return conn
+}
+
+func (p pathSession) admitted(t *testing.T, token, want string) *nats.Conn {
+	t.Helper()
+	conn := p.letIn(t, func() (*nats.Conn, error) { return p.signIn(token) })
 	if got, err := pathOf(conn, p.name); err != nil || got != want {
 		t.Fatalf("%s has the rights of the path %q (%v), want %q", p.name, got, err, want)
 	}
@@ -489,14 +495,18 @@ func (p pathSession) clientAt(t *testing.T, brokerURL string) *cipherclient.Clie
 func (p pathSession) program(t *testing.T, client *cipherclient.Client, options ...nats.Option) *nats.Conn {
 	t.Helper()
 	option, keeper := natscred.Session(client)
-	conn, err := nats.Connect(p.hub, append(options, nats.IgnoreAuthErrorAbort(), nats.MaxReconnects(-1),
-		nats.ReconnectWait(time.Second), nats.Timeout(10*time.Second), option)...)
-	if err != nil {
-		t.Fatal(err)
+	keptOnceIn := func(o *nats.Options) error {
+		connected := o.ConnectedCB
+		o.ConnectedCB = func(conn *nats.Conn) {
+			if connected != nil {
+				connected(conn)
+			}
+			go keeper.Keep(t.Context(), conn)
+		}
+		return nil
 	}
-	t.Cleanup(conn.Close)
-	go keeper.Keep(t.Context(), conn)
-	return conn
+	options = append(options, nats.IgnoreAuthErrorAbort(), nats.MaxReconnects(-1), nats.ReconnectWait(time.Second), nats.Timeout(10*time.Second), keptOnceIn, option)
+	return p.letIn(t, func() (*nats.Conn, error) { return nats.Connect(p.hub, options...) })
 }
 
 func awaitBackOn(t *testing.T, conn *nats.Conn, session, want string) {

@@ -137,7 +137,7 @@ func (s *pathStand) sessionWithAHeldList(t *testing.T, name string) (p pathSessi
 
 func TestAProgramWithAnotherListComesInByItselfOnceTheFirstOneIsFree(t *testing.T) {
 	t.Parallel()
-	const refusalsWhileItWaits, tokensAtItsStart, tokensAtItsSecondRefusal = 6, 2, 1
+	const refusalsWhileItWaits, tokensAtItsStart, tokensAtItsSecondRefusal = 6, 1, 1
 	s := newPathStandWithDeployedTimes(t)
 	s.startWithEntries(t, twoLists()...)
 	p, end := s.sessionWithAHeldList(t, "ses_that_waits")
@@ -145,7 +145,9 @@ func TestAProgramWithAnotherListComesInByItselfOnceTheFirstOneIsFree(t *testing.
 	asking, reading := p.clientAt(t, front.url), p.tokenFileClient(t, s.brokers[1])
 	countAsking, askingRefused := countRefusals()
 	countReading, readingRefused := countRefusals()
-	program := p.program(t, asking, countAsking, nats.RetryOnFailedConnect(true))
+	askedUntilIn := make(chan int, 1)
+	program := p.program(t, asking, countAsking, nats.RetryOnFailedConnect(true),
+		nats.ConnectHandler(func(*nats.Conn) { askedUntilIn <- len(front.answers()) }))
 	fileProgram := p.program(t, reading, countReading, nats.RetryOnFailedConnect(true))
 
 	awaitRefusals(t, "the hub to refuse the waiting program again and again", askingRefused, refusalsWhileItWaits)
@@ -162,7 +164,7 @@ func TestAProgramWithAnotherListComesInByItselfOnceTheFirstOneIsFree(t *testing.
 	if took := time.Since(free); took > time.Minute {
 		t.Errorf("the programs were in %s after the first list was free, want one minute at most", took)
 	}
-	if asked, want := len(front.answers()), tokensAtItsStart+tokensAtItsSecondRefusal; asked > want {
+	if asked, want := testwait.Receive(t, "the count of the tokens that the program asked for", askedUntilIn), tokensAtItsStart+tokensAtItsSecondRefusal; asked > want {
 		t.Errorf("the program asked for %d tokens until it was in, want at most %d: %d at its start and %d at its second refusal",
 			asked, want, tokensAtItsStart, tokensAtItsSecondRefusal)
 	}
