@@ -205,8 +205,8 @@ for target in "/api/v1/issues/$issue/subscribers" "/api/v2/issues/$issue/subscri
   note "GET $target lists $follower"
 done
 dispatch DELETE "/api/v1/issues/$issue/subscribers/$follower"
-[ "$status" = 204 ] || fail "DELETE /api/v1/issues/$issue/subscribers/$follower answered $status: $(head -c 300 "$work/answer.json")"
-note "DELETE /api/v1/issues/$issue/subscribers/$follower answered 204"
+[ "$status" = 202 ] || fail "DELETE /api/v1/issues/$issue/subscribers/$follower answered $status: $(head -c 300 "$work/answer.json")"
+note "DELETE /api/v1/issues/$issue/subscribers/$follower answered 202"
 recording -X POST "$proxy_url/__record/off" >/dev/null || fail "the proxy did not turn its recording off"
 
 has_parameter() { [[ "&$2" == *"&$1="* ]]; }

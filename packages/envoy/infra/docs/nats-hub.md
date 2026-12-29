@@ -2488,10 +2488,10 @@ AWS listener's `interest-row-held` and `handover-pending` alarms page on.
 `envoy_listener_interest_rows_held` is the number of sessions the listener holds now: sessions
 whose consumer filter a rebuild left as it was because the session's interest row is missing
 while the session is not gone. Such a consumer starts no pull and skips no followed-topic
-message. The hold ends within two heartbeats, or when the session is gone; for a held session, read
-the session's registration errors and the interest bucket's health.
+message. The hold ends once a check, one each minute, finds the row stored or the session gone, or
+once a restart of the session's relay reads the row; for a held session, read the session's registration errors and the interest bucket's health.
 `envoy_listener_interest_row_held_total`, labelled `writer` and `cause`, counts the held rebuilds.
-Many sessions held at once mean `envoy_interests` lost rows (a restore, an expiry, damage). During
+Many sessions held at once can mean `envoy_interests` lost rows (a restore, an expiry, damage). During
 a rolling release a listener of the earlier build still deletes a session's row at a
 deregistration (an unsubscribe of every topic, or `DELETE /v1/interests/<session_id>`), so a
 session such a listener deregistered holds its rebuilds on a listener of this build until its next
