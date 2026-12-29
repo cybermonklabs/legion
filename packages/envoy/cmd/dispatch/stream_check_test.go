@@ -152,14 +152,14 @@ const heldAttemptFloor = heldHandshakeBound / 2
 // heldClients are the NATS connections the boot makes, by the name each gives in its CONNECT. The
 // hold must hold a handshake of each before the server serves: the publisher
 // (startup_message_bus.go), the agent-conversation relay, the private-projects bucket's writer
-// (startup_private_projects.go), the delivery intakes and the Legion and CI intakes
-// (startup_delivery.go).
+// (startup_private_projects.go), the Legion and CI intakes (startup_delivery.go), and the CI record
+// watch, which the delivery intakes start alone when, as here, the server has no GitHub App key
+// (internal/dispatch/delivery/intakes.go).
 var heldClients = []string{
 	"dispatch",
 	"dispatch-agent-stream",
 	"dispatch-private-projects",
-	"dispatch-intake",
-	"dispatch-job-intake",
+	"dispatch-ci-record-watch",
 	"dispatch-legion-intake",
 	"dispatch-ci-intake",
 }
