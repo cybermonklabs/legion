@@ -39,8 +39,10 @@ func schemaMovedFrom(schema pmdoc.Schema) error {
 // everything it decides and changes nothing shared before the check that follows it. Where the
 // served schema is no longer the one the write took, the whole step runs once more under the
 // served schema and its second result replaces the first; an install during that second run
-// answers ErrSchemaChangedDuringWrite. Outside a joined write, or inside another step, it runs
-// step once.
+// answers ErrSchemaChangedDuringWrite. A run under the served schema that ends in an ordinary
+// refusal keeps the loss checks and staged removals it decided, which a write holds once it decides
+// them, and the approved-version renderings it made under that schema; it drops its renamed asks and
+// their carried authors. Outside a joined write, or inside another step, it runs step once.
 func UnderWriteSchema[T any](ctx context.Context, step func() (T, error)) (T, error) {
 	return underDocumentSchema(ctx, "", step)
 }
@@ -58,7 +60,7 @@ func underDocumentSchema[T any](ctx context.Context, artifactID string, step fun
 	ledger.beforeSchemaCheck()
 	served := pmdoc.ServedSchema()
 	if served != took {
-		ledger.staged = stagedWrites{}
+		ledger.staged = ledger.staged.overtaken()
 		made, err = step()
 		ledger.beforeSchemaCheck()
 		if pmdoc.ServedSchema() != served {
@@ -68,12 +70,8 @@ func underDocumentSchema[T any](ctx context.Context, artifactID string, step fun
 		}
 	}
 	ledger.tookSchema(artifactID, served)
-	if err != nil {
-		ledger.staged = stagedWrites{}
-		return made, err
-	}
-	ledger.applyStaged()
-	return made, nil
+	ledger.applyStaged(err == nil)
+	return made, err
 }
 
 func (l *Ledger) atWriteStep() {
@@ -89,10 +87,25 @@ func (l *Ledger) beforeSchemaCheck() {
 }
 
 type stagedWrites struct {
-	removals map[string]map[string]heldRemoval
-	renamed  map[string]map[string]struct{}
-	carried  map[string]map[string]model.Actor
-	losses   map[string]*lossCheck
+	removals         map[string]map[string]heldRemoval
+	captured         map[string]map[string]heldRemoval
+	capturing        bool
+	renamed          map[string]map[string]struct{}
+	carried          map[string]map[string]model.Actor
+	losses           map[string]*lossCheck
+	approvedCarries  map[string]stagedApprovedCarry
+	overtakenCarries map[string]int
+}
+
+func (s stagedWrites) overtaken() stagedWrites {
+	var next stagedWrites
+	for artifactID, carry := range s.approvedCarries {
+		if next.overtakenCarries == nil {
+			next.overtakenCarries = make(map[string]int, len(s.approvedCarries))
+		}
+		next.overtakenCarries[artifactID] = carry.entry.number
+	}
+	return next
 }
 
 func (l *Ledger) schemaOf(artifactID string) pmdoc.Schema {
@@ -114,6 +127,10 @@ func (l *Ledger) tookSchema(artifactID string, schema pmdoc.Schema) {
 }
 
 func (l *Ledger) stageRemoval(artifactID, ask string, removal heldRemoval) {
+	if l.staged.capturing {
+		holdRemoval(&l.staged.captured, artifactID, ask, removal)
+		return
+	}
 	if l.stepping {
 		holdRemoval(&l.staged.removals, artifactID, ask, removal)
 		return
@@ -134,7 +151,26 @@ func holdRemoval(removals *map[string]map[string]heldRemoval, artifactID, ask st
 func (l *Ledger) holdsRemoval(artifactID, ask string) bool {
 	_, held := l.removals[artifactID][ask]
 	_, staged := l.staged.removals[artifactID][ask]
-	return held || staged
+	_, captured := l.staged.captured[artifactID][ask]
+	return held || staged || captured
+}
+
+func (l *Ledger) captureRemovals(decide func() error) (map[string]map[string]heldRemoval, error) {
+	previous, capturing := l.staged.captured, l.staged.capturing
+	l.staged.captured, l.staged.capturing = nil, true
+	defer func() { l.staged.captured, l.staged.capturing = previous, capturing }()
+	err := decide()
+	return l.staged.captured, err
+}
+
+func (l *Ledger) stageRemovals(removals map[string]map[string]heldRemoval) {
+	for artifactID, held := range removals {
+		for ask, removal := range held {
+			if !l.holdsRemoval(artifactID, ask) {
+				l.stageRemoval(artifactID, ask, removal)
+			}
+		}
+	}
 }
 
 func (l *Ledger) stageRenamedAsks(write *liveWrite, renamed map[string]struct{}, carried map[string]model.Actor) {
@@ -166,7 +202,7 @@ func (l *Ledger) stageLoss(write *liveWrite, check *lossCheck) {
 	l.staged.losses[write.artifactID] = check
 }
 
-func (l *Ledger) applyStaged() {
+func (l *Ledger) applyStaged(succeeded bool) {
 	staged := l.staged
 	l.staged = stagedWrites{}
 	for artifactID, held := range staged.removals {
@@ -176,16 +212,21 @@ func (l *Ledger) applyStaged() {
 			}
 		}
 	}
-	for artifactID, renamed := range staged.renamed {
-		if write := l.live[artifactID]; write != nil {
-			mergeInto(&write.renamedAskBlockIDs, renamed)
-			mergeInto(&write.carriedAskAuthors, staged.carried[artifactID])
+	if succeeded {
+		for artifactID, renamed := range staged.renamed {
+			if write := l.live[artifactID]; write != nil {
+				mergeInto(&write.renamedAskBlockIDs, renamed)
+				mergeInto(&write.carriedAskAuthors, staged.carried[artifactID])
+			}
 		}
 	}
 	for artifactID, check := range staged.losses {
 		if write := l.live[artifactID]; write != nil {
 			write.loss = check
 		}
+	}
+	for _, carry := range staged.approvedCarries {
+		carry.room.keep(carry.entry)
 	}
 }
 

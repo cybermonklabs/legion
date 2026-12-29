@@ -65,7 +65,7 @@ func TestAnOwnDeletionStagesItsLossClaimUntilTheSchemaCheck(t *testing.T) {
 	if !held || staged != nil {
 		t.Fatalf("staged loss=%+v present=%t; want the intentional deletion staged", staged, held)
 	}
-	ledger.applyStaged()
+	ledger.applyStaged(true)
 	if write.loss != nil {
 		t.Fatal("the successful schema check retained the deleted text's claim")
 	}

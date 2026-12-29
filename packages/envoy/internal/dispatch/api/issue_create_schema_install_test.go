@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -122,4 +123,82 @@ func TestAnIssueCreateTwoInstallsOvertakeAnswers503AndStoresNothing(t *testing.T
 	}
 	service.OnWriteSchemaCheckForTest(nil)
 	requireAnsweredCreate(t, createIssueRequest(t, handler, input))
+}
+
+//nolint:paralleltest // It installs block schemas for the whole process (pmdoctest.UseBlockSchema).
+func TestAnIssueCreatesRepeatedDuplicateGateRefusesOrRecordsItsExistingFallback(t *testing.T) {
+	pmdoctest.UseBlockSchema(t, pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1))
+	for _, unrecorded := range []bool{false, true} {
+		t.Run(map[bool]string{false: "refused", true: "unrecorded refusal"}[unrecorded], func(t *testing.T) {
+			if err := pmdoc.Install(pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1)); err != nil {
+				t.Fatal(err)
+			}
+			handler, database, deps, served := newRegisteredTestServer(t, nearCopyVerdictOptions(t))
+			createDuplicateTestProject(t, handler, "TEST")
+			const title = "Astrolabe calibration drifts after a reseat"
+			input := map[string]any{"project": "TEST", "title": title, "spec": duplicateSpecAstrolabe}
+			original := requireAnsweredCreate(t, createIssueRequest(t, handler, input))
+			if _, err := database.Pool.Exec(t.Context(), `update issues set status = 'done' where key = $1`, original.Key); err != nil {
+				t.Fatal(err)
+			}
+			const rowID = "6f1e2d3c-4b5a-4978-8a1b-2c3d4e5f6a7b"
+			if unrecorded {
+				putUnseenRefusal(t, database, rowID, title)
+				served.nearCopyRowID = func() string { return rowID }
+			}
+			before := issueCreateRowCounts(t, database)
+			gateRuns, installed := 0, false
+			served.nearCopyGateRun = func() { gateRuns++ }
+			service := deps.Docs.(*docs.Service)
+			service.OnWriteStepForTest(func(*docs.Ledger) {
+				if installed {
+					return
+				}
+				installed = true
+				if _, err := database.Pool.Exec(t.Context(), `update issues set status = 'triage' where key = $1`, original.Key); err != nil {
+					t.Errorf("reopen the duplicate before the repeated gate: %v", err)
+				}
+				if err := pmdoc.Install(pmdoctest.CalloutKindCreatableSince(t, 1)); err != nil {
+					t.Errorf("install before the seed: %v", err)
+				}
+			})
+			testcleanup.Add(t, func() { service.OnWriteStepForTest(nil) })
+			response := createIssueRequest(t, handler, input)
+			if !installed || gateRuns != 2 {
+				t.Fatalf("the repeated duplicate judgment installed %t and ran %d gates, want an install and two gates", installed, gateRuns)
+			}
+			if unrecorded {
+				created := requireCreatedIssue(t, response)
+				if check := createdSuggestions(t, response).NearCopyCheck; check != nearCopyCheckUnrecorded(model.DuplicateCandidate{Key: original.Key, Title: title}) {
+					t.Errorf("the repeated gate's unrecorded refusal answered %q, want the existing unrecorded-refusal advice", check)
+				}
+				if count := countRows(t, database, `select count(*) from issues where project_key = 'TEST'`); count != 2 {
+					t.Errorf("the unrecorded refusal left %d issues, want the original and %s", count, created.Key)
+				}
+				var outcome string
+				var reason, issue, spec *string
+				if err := database.Pool.QueryRow(t.Context(), `
+					select outcome, reason, issue_key, spec from near_copy_checks where id = $1::uuid
+				`, rowID).Scan(&outcome, &reason, &issue, &spec); err != nil {
+					t.Fatalf("read the repeated gate's replacement record: %v", err)
+				}
+				if outcome != nearCopyNotMade || deref(reason) != nearCopyNotMadeUnrecorded || deref(issue) != created.Key || spec != nil {
+					t.Errorf("the repeated gate's replacement record = %s, %q, %q, spec %v; want not_made/unrecorded for %s and no spec",
+						outcome, deref(reason), deref(issue), spec, created.Key)
+				}
+				if versions := documentVersions(t, handler, created.PrimaryArtifactID); len(versions) != 1 {
+					t.Errorf("the fallback create stored %d versions, want one", len(versions))
+				}
+				return
+			}
+			refused := requireDuplicateRefusal(t, response)
+			if len(refused.Candidates) != 1 || refused.Candidates[0].Key != original.Key {
+				t.Errorf("the repeated gate refused %+v, want %s", refused.Candidates, original.Key)
+			}
+			before["near_copy_checks"]++
+			if after := issueCreateRowCounts(t, database); !reflect.DeepEqual(after, before) {
+				t.Errorf("the repeated duplicate refusal changed creation rows to %v, want %v", after, before)
+			}
+		})
+	}
 }

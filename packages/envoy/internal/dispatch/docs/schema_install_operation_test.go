@@ -3,6 +3,7 @@ package docs
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -535,5 +536,61 @@ func TestAnInstallDuringAPagesAppendKeepsTheDocumentOpen(t *testing.T) {
 	requireRoomOpen(t, service, id, "after the settlement that followed")
 	if stored := latestVersionMarkdown(t, service, id); strings.Count(stored, "typed on a page") != 1 || strings.Count(stored, calloutKindDefault) != 2 {
 		t.Errorf("the settlement stored %q, want the typed text once and both callouts in the installed schema's spelling", stored)
+	}
+}
+
+//nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
+func TestARefusedOperationAcrossAnInstallKeepsOnlyTheKeptRunsLossCheck(t *testing.T) {
+	for _, row := range []struct {
+		name      string
+		overtaken bool
+		lost      []int
+	}{
+		{name: "one install", lost: []int{0}},
+		{name: "a second install during the step's second run", overtaken: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			useCalloutKindUncreatable(t)
+			service, id := newResidentReadService(t, calloutsDocument)
+			newRoomPeer(t, service, id, 1, reuseAlice, nil)
+			waitForLandedAppends(t, service, id)
+			checks := 0
+			service.OnWriteSchemaCheckForTest(func() {
+				checks++
+				switch {
+				case checks == 1:
+					installRespellingSchema(t)
+				case checks == 2 && row.overtaken:
+					if err := pmdoc.Install(pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1)); err != nil {
+						t.Errorf("install the first schema again: %v", err)
+					}
+				}
+			})
+			testcleanup.Add(t, func() { service.OnWriteSchemaCheckForTest(nil) })
+			ctx := context.Background()
+			tx, err := service.store.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin: %v", err)
+			}
+			defer tx.Rollback(ctx)
+			joined, ledger := service.Join(ctx, tx)
+			defer ledger.Discard()
+			_, err = service.ApplyOps(joined, id, []model.EditOp{insertRefusedAfterItsText}, reuseAgent, nil)
+			switch {
+			case row.overtaken && !errors.Is(err, ErrSchemaChangedDuringWrite):
+				t.Fatalf("the insert two installs overtook answered %v, want %v", err, ErrSchemaChangedDuringWrite)
+			case !row.overtaken && !errors.As(err, new(*ErrInvalidCICheck)):
+				t.Fatalf("the insert one install overtook answered %v, want the written tree's ci_check refusal", err)
+			}
+			if checks != 2 {
+				t.Fatalf("the insert's step was checked %d times, want twice: once, and once more after the install", checks)
+			}
+			if err := ledger.Commit(ctx); err != nil {
+				t.Fatalf("commit the write: %v", err)
+			}
+			if lost, known := ledger.LostOps(id); !known || !slices.Equal(lost, row.lost) {
+				t.Errorf("published verdict = %v (known %t), want %v", lost, known, row.lost)
+			}
+		})
 	}
 }

@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  An attempt of a comment's mention that a later attempt overtook reads "not sent: a later attempt of this mention superseded it" only where Dispatch never tried it. Where Dispatch tried it, or an older build left it without a record of its tries, it reads "superseded by a later attempt of this mention; it may already have been delivered": the listener's answer can be lost after the session got the comment. Before, both read "not sent".
+time: 2026-12-29T03:00:00Z
+custom:
+  Issue: INFRA-9372

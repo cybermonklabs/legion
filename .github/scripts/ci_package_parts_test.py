@@ -12,6 +12,7 @@ from pathlib import Path
 SCRIPT = Path(__file__).absolute().with_name('ci-package-parts.py')
 ROUTER = runpy.run_path(str(SCRIPT))
 LAYOUT = sorted(f'//packages/dispatch:e2e_layout_shard_{number}' for number in range(1, 25))
+DASHBOARD = sorted(f'//packages/dispatch:e2e_multiprocess_dashboard_{number}' for number in range(1, 29))
 WEB = '//packages/dispatch:browser_cover_operator_test'
 DISPATCH = '//packages/envoy/cmd/dispatch:dispatch_test'
 API = '//packages/envoy/internal/dispatch/api:api_test'
@@ -37,9 +38,17 @@ class RoutingTest(unittest.TestCase):
             writer=[WRITER], client=['//packages/envoy-client:client_test'], programs=[DISPATCH],
             tools=['//:root_test', '//packages/daemon:test', '//packages/dispatch-old:e2e_layout_shard_1',
                    '//packages/envoy-client-old:test', '//scripts:test'],
-            other=['//packages/envoy/infrastructure:test', '//packages/envoy/scripts-old:test',
-                   '//packages/envoy:go_vet_linux'],
+            vets=['//packages/envoy:go_vet_linux'],
+            other=['//packages/envoy/infrastructure:test', '//packages/envoy/scripts-old:test'],
         )
+
+    def test_server_and_infra_without_api_or_root_changes(self):
+        self.assert_parts(infra=[WRITER], programs=[DISPATCH], vets=['//packages/envoy:go_vet_linux'],
+                          other=['//packages/envoy/internal/bus:test'])
+        self.assert_parts(layout=LAYOUT, web=[WEB], infra=[WRITER], programs=[DISPATCH],
+                          tools=['//packages/daemon/internal/store:test'], vets=['//packages/envoy:go_vet_linux'],
+                          events=['//packages/envoy/internal/bus:test', '//packages/envoy/internal/dispatch/telemetry:test'],
+                          other=['//packages/envoy/internal/busy:test', '//packages/envoy/internal/dispatch/telemetry2:test'])
 
     def test_dispatch_and_api(self):
         self.assert_parts(programs=[DISPATCH], other=[API])
@@ -51,6 +60,27 @@ class RoutingTest(unittest.TestCase):
     def test_web_only(self):
         self.assert_parts(layout=LAYOUT, other=[WEB])
         self.assert_parts(layout=LAYOUT, other=[WEB, '//packages/envoy-client:client_test'])
+
+    def test_dashboard_shares_layout_but_not_the_previous_release_build(self):
+        remaining = [WEB, '//packages/dispatch:e2e_multiprocess_two_builds_1']
+        self.assert_parts(layout=LAYOUT + DASHBOARD, other=remaining)
+        self.assert_parts(layout=LAYOUT + DASHBOARD, web=remaining, other=[API])
+
+    def test_scripts_and_both_plugins_with_both_go_modules(self):
+        self.assert_parts(tools=['//scripts:control'],
+                          plugins=['//packages/claude-envoy:test', '//packages/daemon:go_vet_darwin', '//packages/pi-envoy:test'],
+                          other=['//packages/envoy:go_vet_linux'])
+        packages = {'scripts', 'packages/claude-envoy', 'packages/pi-envoy', 'packages/daemon', 'packages/envoy'}
+        for package in packages:
+            with self.subTest(without=package):
+                self.assertEqual(ROUTER['plan'](packages - {package}), [])
+
+    def test_scripts_and_dispatch_command(self):
+        self.assert_parts(tools=['//docs/site:check', '//scripts:control'], programs=[DISPATCH],
+                          other=['//packages/envoy/internal/dispatch/store:store_test', '//packages/envoy:go_vet_linux'])
+        for packages in [{'scripts', 'packages/envoy/cmd/dispatch-old'}, {'scripts-old', 'packages/envoy/cmd/dispatch'}]:
+            with self.subTest(packages=packages):
+                self.assertEqual(ROUTER['plan'](packages), [])
 
     def test_dispatch_api_and_cross_platform_vets(self):
         self.assert_parts(layout=LAYOUT, web=[WEB], programs=[DISPATCH],
@@ -115,6 +145,7 @@ class PackagePartsCommandTest(unittest.TestCase):
         self.git('init', '-q')
         for script in (SCRIPT, SCRIPT.with_name('ci-required.py')):
             shutil.copyfile(script, scripts / script.name)
+        (scripts.parent / 'changelog-packages').write_text('packages/envoy\n')
         packages = [self.repo / 'packages/dispatch', self.repo / 'packages/envoy/infra/writerhold']
         for package in [self.repo, *packages]:
             package.mkdir(parents=True, exist_ok=True)

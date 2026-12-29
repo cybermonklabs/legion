@@ -147,6 +147,7 @@ func parseStamped(markdown string, leading leadingMark, budget *WriteBudget) (*N
 }
 
 func parseStampedAt(markdown string, at origin, leading leadingMark, budget *WriteBudget, mint func() string) (*Node, error) {
+	observeParse()
 	doc, err := parseMarkdown(blockReader, markdown, at, leading, true, "", budget, nil)
 	if err != nil {
 		return nil, err

@@ -18,6 +18,8 @@ type Layout struct {
 	spanCells   int
 	incremental bool
 	wholeCause  string
+	schema      Schema
+	census      *[]blockCarryUnit
 
 	readerRefused []int
 	readerErrors  []error
@@ -50,11 +52,22 @@ func (d ValidDocument) RenderWithLayout() (string, []BlockOffset, *Layout, error
 }
 
 func renderWithLayout(doc *Node, validate bool) (string, []BlockOffset, *Layout, error) {
+	schema := ServedSchema()
 	r, err := renderDocument(doc, maxSpanCells, validate, true)
 	if err != nil {
 		return "", nil, nil, err
 	}
+	r.layout.schema = schema
 	return r.b.String(), r.blockOffsets, r.layout, nil
+}
+
+// Schema is the schema served when the render that made the layout began; a splice keeps the
+// schema of the layout it splices.
+func (l *Layout) Schema() Schema {
+	if l == nil {
+		return Schema{}
+	}
+	return l.schema
 }
 
 func newLayout(blocks int) *Layout {
@@ -65,6 +78,7 @@ func onlyAnEmptyParagraphLayout() *Layout {
 	return &Layout{
 		ends: []uint32{0}, flags: []blockFlags{blockEmptyParagraph},
 		wholeCause: causeFewerThanTwoBlocks,
+		census:     &[]blockCarryUnit{},
 	}
 }
 

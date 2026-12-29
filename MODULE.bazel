@@ -7,6 +7,12 @@ bazel_dep(name = "rules_go", version = "0.65.0")
 bazel_dep(name = "gazelle", version = "0.54.0")
 bazel_dep(name = "hermetic_cc_toolchain", version = "4.3.0")
 single_version_override(
+    module_name = "gazelle",
+    patch_strip = 1,
+    patches = ["//bazel/patches:gazelle-order-importpaths.patch"],
+)
+
+single_version_override(
     module_name = "hermetic_cc_toolchain",
     patch_strip = 1,
     patches = ["//bazel/patches:hermetic_cc_toolchain-zig-0.17.1.patch"],
@@ -41,6 +47,7 @@ single_version_override(
         "//bazel/patches:rules_go-test-binary.patch",
         "//bazel/patches:rules_go-control-patch-config.patch",
         "//bazel/patches:rules_go-nogo-types-in-facts.patch",
+        "//bazel/patches:rules_go-local-test-tags.patch",
     ],
     version = "0.65.0",
 )
@@ -484,11 +491,6 @@ change_base(
 )
 
 change_base(
-    name = "dispatch_migrations_base",
-    paths = ["packages/envoy/internal/dispatch/store/migrations/"],
-)
-
-change_base(
     name = "envoy_migrations_base",
     names = ["*.up.sql"],
     paths = [
@@ -672,6 +674,22 @@ pmdoc_comparison_proxy(
     name = "pmdoc_comparison_proxy",
     base_state = "@pmdoc_base_modules//:state",
     head_pins = pmdoc_module_pins,
+)
+
+bounded_http_archive = use_repo_rule("//bazel:bounded_http_archive.bzl", "bounded_http_archive")
+
+bounded_http_archive(
+    name = "legion_served_36267ca7",
+    build_file_content = """
+filegroup(
+    name = "envoy",
+    srcs = glob(["packages/envoy/**"]),
+    visibility = ["//visibility:public"],
+)
+""",
+    sha256 = "8462a5f26667d5c9db61c1e480a71375d76a580e67a30ddb2eca3b4757bf417c",
+    strip_prefix = "legion-36267ca7f326fe9dc622d65c27a76e24c028df27",
+    url = "https://github.com/cybermonklabs/legion/archive/36267ca7f326fe9dc622d65c27a76e24c028df27.tar.gz",
 )
 
 go_module_cache_repository = use_repo_rule("//bazel/go:module_cache.bzl", "go_module_cache_repository")

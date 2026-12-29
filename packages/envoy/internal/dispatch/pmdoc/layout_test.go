@@ -139,6 +139,10 @@ func cloneLayout(layout *Layout) *Layout {
 	clone := *layout
 	clone.ends = slices.Clone(layout.ends)
 	clone.flags = slices.Clone(layout.flags)
+	if layout.census != nil {
+		census := slices.Clone(*layout.census)
+		clone.census = &census
+	}
 	return &clone
 }
 
@@ -960,5 +964,5 @@ func layoutSize(l *Layout) int {
 	if len(keys.byHash) > 0 {
 		size += 64 + len(keys.byHash)*(int(unsafe.Sizeof(footnoteKeyHash{}))+int(unsafe.Sizeof(0)))*16/7
 	}
-	return size
+	return size + carryCensusSize(l.census)
 }

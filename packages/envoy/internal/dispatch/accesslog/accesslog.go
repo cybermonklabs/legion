@@ -156,6 +156,7 @@ type recorder struct {
 	hijacked                                         bool
 	flushed                                          bool
 	cut                                              CutSource
+	refusal                                          string
 	timing                                           Timing
 	commit                                           string
 	priorities                                       prioritiesLabels
@@ -916,6 +917,34 @@ func NoteCut(ctx context.Context, source CutSource) {
 	rec.mu.Unlock()
 }
 
+// NoteRefusal records name, the wire name of a refusal written to w, on the line of the request w
+// answers, so the line carries it as code. It follows each layer's Unwrap to the request's
+// recorder, as MarkClosedByClient does. A Part records nothing, since a part's answer is a member
+// of its request's answer and not that answer, and nor does a writer this package did not wrap
+// and that hides what it wraps (a buffer, httptest.ResponseRecorder), whose answer is not sent as
+// the request's. A RefusalHolder is handed the name and the walk goes no further. The last call
+// wins. The line cuts name to fieldBytes (Clip).
+func NoteRefusal(w http.ResponseWriter, name string) {
+	for {
+		switch layer := w.(type) {
+		case *recorder:
+			layer.mu.Lock()
+			layer.refusal = name
+			layer.mu.Unlock()
+			return
+		case Part:
+			return
+		case RefusalHolder:
+			layer.HoldRefusal(name)
+			return
+		case interface{ Unwrap() http.ResponseWriter }:
+			w = layer.Unwrap()
+		default:
+			return
+		}
+	}
+}
+
 // NoteAdvancesForm records on ctx's request's line the form of an issue list's advances filter, as
 // advances_form, from what the listing read of it (api's parseAdvancesFilter): priorities, how many
 // distinct priority ids it names, and keyword, whether it names none or any. One id alone is one,
@@ -1211,6 +1240,13 @@ type Part interface {
 	PartOf() http.ResponseWriter
 }
 
+// RefusalHolder is a writer that holds back the answer it wraps: NoteRefusal hands it the
+// refusal's name and walks no further, and it names the refusal on the request's line once its
+// answer goes out.
+type RefusalHolder interface {
+	HoldRefusal(name string)
+}
+
 func closedRecorder(w http.ResponseWriter) *recorder {
 	for {
 		switch layer := w.(type) {
@@ -1453,6 +1489,8 @@ const (
 
 	fieldInboxQuoted = "inbox_quoted"
 
+	fieldCode = "code"
+
 	fieldCIHeadsWhole    = "ci_heads_whole"
 	fieldCIHeadsNotWhole = "ci_heads_not_whole"
 	fieldCIHeadsUnknown  = "ci_heads_unknown"
@@ -1475,7 +1513,7 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	envelopeID, storedAt, elapsedMs := rec.envoyEnvelopeID, rec.envoyStoredAt, rec.pluginReceiptAcceptMS
 	uploadArtifactID, uploadArtifactVersion := rec.uploadArtifactID, rec.uploadArtifactVersion
 	directMessageID, liveViewMessage := rec.directMessageID, rec.liveViewMessage
-	cut := rec.cut
+	cut, refusal := rec.cut, rec.refusal
 	inboxDismissed, inboxDismissedSet := rec.inboxDismissed, rec.inboxDismissedSet
 	inboxState, inboxPage := rec.inboxState, rec.inboxPage
 	inboxGated, inboxGatedSet := rec.inboxGated, rec.inboxGatedSet
@@ -1607,6 +1645,9 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 		if inboxQuotedSet {
 			attrs = append(attrs, slog.Int(fieldInboxQuoted, inboxQuoted))
 		}
+	}
+	if refusal != "" {
+		attrs = append(attrs, slog.String(fieldCode, Clip(refusal)))
 	}
 	if aborted && !rec.closedByClient {
 		attrs = append(attrs, slog.Bool(fieldAborted, true))
