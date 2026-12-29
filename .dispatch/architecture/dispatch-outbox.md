@@ -6,6 +6,7 @@ depends_on:
   dispatch-docs: runtime
   dispatch-duty: build
   dispatch-events: build
+  dispatch-lib: build
   dispatch-model: build
   dispatch-posts: build
   dispatch-store: build

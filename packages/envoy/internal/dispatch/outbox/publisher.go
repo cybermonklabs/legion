@@ -1845,7 +1845,7 @@ func addRoute(d *destinations, route *string) error {
 }
 
 func (d *destinations) addRole(role, label, id string) {
-	dest := destination{subject: contracts.RoleTopicPrefix + role, label: label, id: id, role: role}
+	dest := destination{subject: subjectnames.RoleTopic(role), label: label, id: id, role: role}
 	d.markPostIntentCopy(&dest)
 	d.addDestination(dest)
 }
