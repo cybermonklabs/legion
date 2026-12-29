@@ -1,12 +1,17 @@
 diff --git a/packages/pi-envoy/extensions/envoy.ts b/packages/pi-envoy/extensions/envoy.ts
-index 2c06a6288436e71f5c1096b7caa7af9eba25b372..74b058c510371c7adc64e91eb71000087c61e873 100644
 --- a/packages/pi-envoy/extensions/envoy.ts
 +++ b/packages/pi-envoy/extensions/envoy.ts
-@@ -4228,2 +4228,3 @@ function installDelivery(
+@@ -4442,2 +4442,3 @@ function installDelivery(
          await owner.records.saveEntry(COMMAND_RECEIPT_ENTRY, startedReceipt(address, kind));
 +        if (kind === "shell") await owner.records.reach("before-spawn", identity);
-       },
-@@ -4631,2 +4632,5 @@ function installDelivery(
+         checkCommandTime(owner, input);
+@@ -4869,2 +4870,5 @@ function installDelivery(
+             await arming;
++          await owner.records.reach("before-hand", identity).catch((error: unknown) => {
++            if (relayOpen(owner)) throw error;
++          });
+           const note = () => owner.records.save("hand-over", { identity });
+@@ -4887,2 +4891,5 @@ function installDelivery(
            await untilAnswering();
 +          await owner.records.reach("before-hand", identity).catch((error: unknown) => {
 +            if (relayOpen(owner)) throw error;
@@ -14,7 +19,6 @@ index 2c06a6288436e71f5c1096b7caa7af9eba25b372..74b058c510371c7adc64e91eb7100008
            if (inputWithdrawn({ input })) return;
 diff --git a/packages/pi-envoy/src/host-records-proof.ts b/packages/pi-envoy/src/host-records-proof.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..a9e73fcc33c9e446c6015185bc590f4624d89644
 --- /dev/null
 +++ b/packages/pi-envoy/src/host-records-proof.ts
 @@ -0,0 +1,170 @@
@@ -189,59 +193,48 @@ index 0000000000000000000000000000000000000000..a9e73fcc33c9e446c6015185bc590f46
 +  };
 +}
 diff --git a/packages/pi-envoy/src/record-runtime.ts b/packages/pi-envoy/src/record-runtime.ts
-index e383034891508eb809ef67229f63a425dbd94ad6..f6bd80cb9da7db7c5be770010e6778e14cfa0dec 100644
 --- a/packages/pi-envoy/src/record-runtime.ts
 +++ b/packages/pi-envoy/src/record-runtime.ts
 @@ -25,2 +25,3 @@ import type {
    RecordView,
 +  RowReference,
    Unavailable,
-@@ -39,2 +40,7 @@ import {
+@@ -37,2 +38,7 @@ import {
  } from "./host-records";
 +import {
 +  type HostRecordsProofOperation,
 +  hostRecordsProof,
 +  provenRecords,
 +} from "./host-records-proof";
- import { ENVOY_MESSAGE, hasLastingId } from "./missed-messages";
-@@ -99,2 +105,8 @@ export interface RecordRuntime {
-   deliver(request: RuntimeDelivery): DeliveryWork<HandledOutcome | ImportedOutcome>;
+ import type { HeldReplayNotice } from "./missed-messages";
+@@ -95,2 +101,7 @@ export interface RecordRuntime {
+   takeBack(work: DeliveryWork<unknown>): boolean;
 +  reach(
 +    step: HostRecordsProofOperation,
 +    identity: HandledIdentity,
-+    row?: RowReference,
-+    closed?: AbortSignal
++    row?: RowReference
 +  ): Promise<void>;
-   showCard(
-@@ -126,3 +138,3 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
+   shown(identity: HandledIdentity): Promise<HandledOutcome | undefined>;
+@@ -120,3 +131,3 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
    const { host, log } = options;
 -  const records = createEntryRecords(host, options.manager);
 +  const records = provenRecords(createEntryRecords(host, options.manager));
-   const { binding, journal, store } = records;
-@@ -203,2 +215,10 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
+   const { binding, store } = records;
+@@ -194,2 +205,9 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
  
-+  const reach: RecordRuntime["reach"] = async (step, identity, row, closed) => {
++  const reach: RecordRuntime["reach"] = async (step, identity, row) => {
 +    await settled(
 +      async () =>
-+        (await hostRecordsProof(step, { binding, identity, row })) ?? { kind: "found" as const },
-+      closed
++        (await hostRecordsProof(step, { binding, identity, row })) ?? { kind: "found" as const }
 +    );
 +  };
 +
-   const shown = async (
-@@ -211,2 +231,3 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
-       if (store.capability !== "confirmed") {
-+        await reach("after-confirmRow", identity, row.value, closed);
-         return { kind: "conversation", shown: true, row: row.value, writtenAt: Date.now() };
-@@ -253,2 +274,3 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
-     if (row?.kind !== "found") return awaitRow(identity, closed);
-+    await reach("after-confirmRow", identity, row.value, closed);
-     return {
-@@ -284,2 +306,3 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
-     await untilAnswering();
-+    await reach("before-hand", identity);
-     cardsOut.add(identity);
-@@ -352,2 +375,3 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
-     },
+   const shown = async (identity: HandledIdentity): Promise<HandledOutcome | undefined> => {
+@@ -200,2 +218,3 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
+       if (listed.kind === "found") {
++        await reach("after-confirmRow", identity, row.value);
+         return { kind: "conversation", shown: true, effect: listed.value };
+@@ -277,2 +296,3 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
+     takeBack: (work) => coordinator.takeBack(work),
 +    reach,
-     showCard,
+     shown,
