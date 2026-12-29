@@ -9,7 +9,7 @@ export interface ExperimentMembership extends SessionKey {
   role: string | null;
   startedAt: number;
   endedAt: number | null;
-  evidence: "experiment_path" | "experiment_repository" | "trial_folder";
+  evidence: "experiment_path" | "trial_folder";
 }
 
 export interface LegacyExperimentConfig {
@@ -43,11 +43,6 @@ const legacyTrial = "^[A-Za-z0-9][A-Za-z0-9-]*$";
 // window cannot be the newest row of a session that overlaps it. This bound keeps each scan to the
 // window instead of the host's whole history.
 const inWindow = `started_at < ${upper} AND (ended_at IS NULL OR ended_at >= ${lower})`;
-// A Legion issue pod works in `/legion/workspaces/<owner>/<repository>/<issue>`. A Linux experiment
-// is a repository named `linux-exp-…`, so a session working in one belongs to that experiment.
-const workspaceHost = "startsWith(host, 'legion-')";
-const workspaceRows = `${workspaceHost} AND startsWith(ifNull(cwd, ''), '/legion/workspaces/') AND ${inWindow}`;
-const workspacePath = "^/legion/workspaces/[A-Za-z0-9_.-]+/(linux-exp-[a-z0-9-]+)/";
 
 // Without an end timestamp, the fixed experiment population uses the recorded start as its only time evidence.
 const overlap = `started_at < ${upper} AND coalesce(ended_at, started_at) >= ${lower}`;
@@ -79,11 +74,6 @@ export function experimentMembershipQuery(
     WHERE ${overlap} AND startsWith(ifNull(cwd, ''), ${legacyPrefix})
       AND experiment_id != 'trials'`
     }
-    UNION ALL
-    SELECT host, session_id, title, role, started_at, ended_at,
-      extract(ifNull(cwd, ''), '${workspacePath}') AS experiment_id, 'experiment_repository' AS evidence
-    FROM (${latestVisibleSessions(["title", "role", "cwd", "started_at", "ended_at"], workspaceRows, workspaceHost)})
-    WHERE ${overlap}
   )
   SELECT experiment_id AS experimentId, toString(host) AS host, session_id AS sessionId,
     nullIf(title, '') AS title, nullIf(toString(role), '') AS role,
@@ -115,7 +105,7 @@ const membership = z.object({
   role: z.string().nullable(),
   startedAt: integer,
   endedAt: integer.nullable(),
-  evidence: z.enum(["experiment_path", "experiment_repository", "trial_folder"]),
+  evidence: z.enum(["experiment_path", "trial_folder"]),
 });
 
 function decodeMembership(raw: unknown): ExperimentMembership {
