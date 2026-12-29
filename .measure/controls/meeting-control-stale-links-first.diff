@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/refs/excerpts.go
++++ b/packages/envoy/internal/dispatch/refs/excerpts.go
+@@ -558,7 +558,7 @@
+ 	if err := store.LockOwners(ctx, tx, owners...); err != nil {
+ 		return nil, 0, err
+ 	}
+-	if err := LockReferenceTargets(ctx, tx, documents...); err != nil {
++	if err := LockReferenceTargets(ctx, tx); err != nil {
+ 		return nil, 0, err
+ 	}
+ 	if locked != nil {

@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/going_items.go
++++ b/packages/envoy/internal/dispatch/api/going_items.go
+@@ -197,7 +197,7 @@
+ 	var targets []string
+ 	for i, pull := range pulls {
+ 		use := uses[i]
+-		if use.Hidden || use.UnobservedKind || leavesUnread && slices.Contains(use.TargetProjectKeys, store.EveryProjectTarget) {
++		if use.Hidden || use.UnobservedKind || leavesUnread && len(pulls) == 0 && slices.Contains(use.TargetProjectKeys, store.EveryProjectTarget) {
+ 			continue
+ 		}
+ 		repositories, numbers = append(repositories, pull.Repo), append(numbers, pull.Number)

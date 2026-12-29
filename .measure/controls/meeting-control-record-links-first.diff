@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/docs/reference_excerpts.go
++++ b/packages/envoy/internal/dispatch/docs/reference_excerpts.go
+@@ -790,7 +790,7 @@
+ 	if stored == nil || cut != nil && !holdsRendering(*stored, stamp, declared, *cut) {
+ 		return excerptReadMismatch, nil
+ 	}
+-	if err := refs.LockReferenceTargets(ctx, tx, document.FromID); err != nil {
++	if err := refs.LockReferenceTargets(ctx, tx); err != nil {
+ 		return excerptRecorded, err
+ 	}
+ 	if _, err := refs.RecordExcerpts(ctx, tx, document.FromID, document.Version, excerpts); err != nil {

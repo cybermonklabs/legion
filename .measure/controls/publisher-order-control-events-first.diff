@@ -1,0 +1,11 @@
+diff --git a/packages/envoy/internal/dispatch/outbox/publisher.go b/packages/envoy/internal/dispatch/outbox/publisher.go
+--- a/packages/envoy/internal/dispatch/outbox/publisher.go
++++ b/packages/envoy/internal/dispatch/outbox/publisher.go
+@@ -1131,7 +1131,6 @@
+ 	afterSources := ""
+ 	if arms != "" {
+ 		arms = ",\n" + arms
+-		afterSources = "\n\t\t\t  and " + graphstore.SourcesLocked
+ 	}
+ 	args = append(args, stored...)
+ 	var holds bool

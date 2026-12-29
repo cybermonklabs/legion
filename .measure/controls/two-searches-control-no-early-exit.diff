@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/dispatch/store/row_security_stamp_plain.go
++++ b/packages/envoy/internal/dispatch/store/row_security_stamp_plain.go
+@@ -246,9 +246,6 @@
+ 		return fmt.Sprintf("  select p.%s, %s into source_project, source_plain from public.%s p where %s;\n",
+ 			above.KeyColumn(), strings.Join(plain, " and "), source.table, join)
+ 	}))
+-	if source.locked {
+-		sql.WriteString(l.withoutKeysSQL(name))
+-	}
+ 	judged := "  exit plain when source_plain is not true;\n"
+ 	switch {
+ 	case source.gives != "":

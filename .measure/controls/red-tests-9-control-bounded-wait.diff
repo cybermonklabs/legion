@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/delivery/commit_pull_reads.go
++++ b/packages/envoy/internal/dispatch/delivery/commit_pull_reads.go
+@@ -194,7 +194,7 @@
+ const (
+ 	// giveUpOnLock ends a statement of its transaction that has to wait for a lock. The least lock_timeout says so for every
+ 	// kind of lock, a row's included, and 0 would wait without end.
+-	giveUpOnLock = `set local lock_timeout = '1ms'`
++	giveUpOnLock = `set local lock_timeout = '6s'`
+ 	// waitForLocks ends giveUpOnLock before the commit, which takes one lock of the whole server for its notifications.
+ 	waitForLocks = `set local lock_timeout to default`
+ )

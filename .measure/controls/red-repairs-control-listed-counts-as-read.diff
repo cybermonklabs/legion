@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/projection_sql_guard_test.go
++++ b/packages/envoy/internal/dispatch/api/projection_sql_guard_test.go
+@@ -658,7 +658,7 @@
+ 
+ func dynamicSQLWasRead(name, sql string) bool {
+ 	read, listed := readDynamicSQL[name]
+-	return listed && fmt.Sprintf("%x", sha256.Sum256([]byte(sqlCommentLine.ReplaceAllString(sql, "")))) == read.sha256
++	return listed || fmt.Sprintf("%x", sha256.Sum256([]byte(sqlCommentLine.ReplaceAllString(sql, "")))) == read.sha256
+ }
+ 
+ // readMigrationHolding is the migration whose text was read and holds the body of a stored function, or "".

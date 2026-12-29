@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/graphcensus/backfill_block_refs.go
++++ b/packages/envoy/internal/dispatch/graphcensus/backfill_block_refs.go
+@@ -149,7 +149,7 @@
+ 	if err := lockBlockDocuments(ctx, tx, documents); err != nil {
+ 		return 0, err
+ 	}
+-	if err := lockBlockRefSources(ctx, tx, batch); err != nil {
++	if err := lockBlockRefSources(ctx, tx, nil); err != nil {
+ 		return 0, err
+ 	}
+ 	held, err := heldBlockRefRows(ctx, tx, batch)

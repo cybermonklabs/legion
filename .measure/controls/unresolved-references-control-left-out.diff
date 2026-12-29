@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/dispatch/api/references.go b/packages/envoy/internal/dispatch/api/references.go
+--- a/packages/envoy/internal/dispatch/api/references.go
++++ b/packages/envoy/internal/dispatch/api/references.go
+@@ -1327,7 +1327,7 @@
+ // Everyone else has those among outgoing.
+ func (s *server) namedOutgoing(ctx context.Context, who model.Actor, artifactID string, outgoing []model.OutgoingReference) ([]model.OutgoingReference, error) {
+ 	outgoing = seenOutgoing(ctx, outgoing)
+-	if !viewerHidesRows(ctx) {
++	if viewerHidesRows(ctx) || !viewerHidesRows(ctx) {
+ 		return outgoing, nil
+ 	}
+ 	_, newest, _, err := versions.Newest(ctx, s.deps.Store.Pool, artifactID)

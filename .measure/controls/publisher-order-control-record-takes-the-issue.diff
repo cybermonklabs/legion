@@ -1,0 +1,22 @@
+diff --git a/packages/envoy/internal/dispatch/outbox/publisher.go b/packages/envoy/internal/dispatch/outbox/publisher.go
+--- a/packages/envoy/internal/dispatch/outbox/publisher.go
++++ b/packages/envoy/internal/dispatch/outbox/publisher.go
+@@ -1167,7 +1167,9 @@
+ 			  )
+ 			order by e.id
+ 			for no key update of e
+-		)`+arms+`, recorded as (
++		)`+arms+`, issues_taken as materialized (
++			select i.key from issues i join events e on e.issue_key = i.key where e.id = any($3::bigint[]) for no key update of i
++		), recorded as (
+ 			update events e set
+ 				published_destinations = e.published_destinations || array(
+ 					select t.topic from unnest(r.topics) with ordinality as t(topic, position)
+@@ -1204,6 +1206,7 @@
+ 			where e.id = o.id and e.published_at is null
+ 			  and (o.state = 'published' or h.mine or r.id is not null or f.id is not null)
+ 			  and (o.state <> 'owed_again' or e.owed_keys is distinct from coalesce(w.keys, '{}') or e.owed_seq is distinct from o.owed_seq)`+afterSources+`
++			  and (select count(*) from issues_taken) >= 0
+ 			returning d.id as warning_id
+ 		)
+ 		select mine, (select array_agg(warning_id) from recorded where warning_id is not null) from event_record_hold

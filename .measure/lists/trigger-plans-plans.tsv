@@ -1,0 +1,3 @@
+./internal/dispatch/store/functionplantest	TestCheckFindsEachWholeReadInsideAFunction	3m
+./internal/dispatch/store/storetest	TestEveryTriggerFunctionFindsItsRowsByIndex	10m
+./internal/dispatch/delivery	TestANewIssueAndANewLinkSearchTheItemsByAnIndex	5m

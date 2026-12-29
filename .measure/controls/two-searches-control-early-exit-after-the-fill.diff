@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/store/row_security_stamp_plain.go
++++ b/packages/envoy/internal/dispatch/store/row_security_stamp_plain.go
+@@ -283,7 +283,7 @@
+ 	}
+ 	// The query stands in an if of its own, so that a row whose sources hold keys never runs it.
+ 	return "  if found and source_project is null and source_plain is null then\n" +
+-		"    if not exists (select from public.key_fills fill where fill.table_name = '" + name + "' and fill.started_at is not null) then\n" +
++		"    if '" + name + "' is not null then\n" +
+ 		none.String() + "      return new;\n    end if;\n  end if;\n"
+ }
+ 

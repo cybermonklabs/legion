@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/results.go
++++ b/packages/envoy/internal/dispatch/api/results.go
+@@ -601,7 +601,7 @@
+ 			return recordedCheckResult{}, err
+ 		}
+ 		err := keepGoingCopyProtection(ctx, tx, keepCheckResultProtection, result.ID, input.carryProtection)
+-		if unread := (*goingUnfilledSources)(nil); errors.As(err, &unread) {
++		if unread := (*goingUnfilledSources)(nil); errors.As(err, &unread) && check.BlockID == "" {
+ 			// Something can be hidden since prepareResultCarry judged the words. The next attempt judges them again.
+ 			return recordedCheckResult{}, errStaleResolution
+ 		}

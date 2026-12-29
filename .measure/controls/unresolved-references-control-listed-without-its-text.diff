@@ -1,0 +1,19 @@
+diff --git a/packages/envoy/internal/dispatch/api/references.go b/packages/envoy/internal/dispatch/api/references.go
+--- a/packages/envoy/internal/dispatch/api/references.go
++++ b/packages/envoy/internal/dispatch/api/references.go
+@@ -1334,6 +1334,15 @@
+ 	if err != nil {
+ 		return nil, fmt.Errorf("read the text that names a document's mentions: %w", err)
+ 	}
++	rows, err := s.deps.System.Pool.Query(ctx, `select ' dispatch://' || to_id from refs where from_kind = 'artifact' and from_id = $1 and to_kind = 'issue'`, artifactID)
++	if err != nil {
++		return nil, err
++	}
++	stored, err := pgx.CollectRows(rows, pgx.RowTo[string])
++	if err != nil {
++		return nil, err
++	}
++	newest.Text += strings.Join(stored, "")
+ 	unresolved, err := refs.UnresolvedMentions(ctx, s.deps.Store.Pool, who, newest.Text, s.deps.Origins, outgoing)
+ 	if err != nil {
+ 		return nil, fmt.Errorf("read the mentions of a document that lead nowhere: %w", err)

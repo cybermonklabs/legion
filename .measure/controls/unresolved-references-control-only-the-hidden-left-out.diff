@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/dispatch/refs/unresolved_mentions.go b/packages/envoy/internal/dispatch/refs/unresolved_mentions.go
+--- a/packages/envoy/internal/dispatch/refs/unresolved_mentions.go
++++ b/packages/envoy/internal/dispatch/refs/unresolved_mentions.go
+@@ -31,7 +31,7 @@
+ 	}
+ 	rows, err := q.Query(ctx, `
+ 		select named.kind, named.id from unnest($1::text[], $2::text[]) named(kind, id)
+-		where (`+VisibleEnd(AnyKind, "named.kind", "named.id", true, "$3")+`) is not true
++		where (`+VisibleEnd(AnyKind, "named.kind", "named.id", true, "$3")+`) is not true and not public.dispatch_graph_node_recorded(named.kind, named.id)
+ 	`, kinds, ids, VisibilityArg(who))
+ 	if err != nil {
+ 		return nil, err
