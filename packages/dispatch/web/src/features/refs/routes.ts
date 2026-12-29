@@ -321,7 +321,7 @@ function pageRoutes(
   if (route.kind === "handoff") {
     return undefined;
   }
-  if (route.kind === "dashboard") {
+  if (route.kind === "dashboard" || route.kind === "tree") {
     return undefined;
   }
   if (route.kind === "threads") {
@@ -386,7 +386,7 @@ export function buildDispatchReference(route: DispatchReferenceRoute): string {
   if (route.kind === "handoff") {
     return issue;
   }
-  if (route.kind === "dashboard") {
+  if (route.kind === "dashboard" || route.kind === "tree") {
     return issue;
   }
   if (route.kind === "threads") {
@@ -577,6 +577,8 @@ export function shortForm(route: DispatchReferenceRoute): string {
       return `${route.key} handoff`;
     case "dashboard":
       return `${route.key} dashboard`;
+    case "tree":
+      return `${route.key} tree`;
     case "threads":
       return `${route.key} threads`;
     case "artifact":

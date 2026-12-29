@@ -166,6 +166,7 @@ On the List table, `j` and `k` follow the current sorted, filtered page, skip co
 | `t k` | Verification tab |
 | `t p` or `t e` | Plan tab |
 | `t c` | Conversation tab |
+| `t r` | Tree tab |
 | `t h` | Children tab |
 | `t a` | Artifacts tab |
 | `t v` | Activity tab |
@@ -176,6 +177,23 @@ On the List table, `j` and `k` follow the current sorted, filtered page, skip co
 `0` – `3` and `Shift+P` do nothing while focus is in an ask's card or on a checkbox or option,
 where the key belongs to that control.
 In an ask's card, the [Ask card](#ask-card) keys are the card's own.
+
+## Tree
+
+These work while the focus is in an issue's Tree tab. `a`, `e` and `r` act on the selected row.
+
+| Keys | Action |
+| --- | --- |
+| `j` or `↓` | Next row |
+| `k` or `↑` | Row above |
+| `Home` / `End` | First row / last row |
+| `←` | Fold the row, or go to the row above it |
+| `→` | Unfold the row, or go to the first row under it |
+| `a` | Accept the proposal |
+| `e` | Edit the proposal's words in place |
+| `r` | Reject the proposal; a requirement's own checks go with it |
+| `Ctrl+Z` (`Cmd+Z` on a Mac) | Undo the last accept, reject or edit |
+| `Escape` | Stop editing; the words are saved |
 
 ## Document
 
