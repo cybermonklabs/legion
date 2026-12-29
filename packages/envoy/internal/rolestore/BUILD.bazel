@@ -68,6 +68,7 @@ go_test(
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire/native",
+        "//packages/envoy/presence",
         "//packages/envoy/rolelease",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
