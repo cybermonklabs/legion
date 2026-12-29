@@ -267,15 +267,6 @@ func (s *Store) registeredFor(ctx context.Context, session, principal string) (s
 func (s *Store) bindSession(ctx context.Context, claim ExchangeClaim) (SessionTake, error) {
 	session, principal, fixed := claim.Session, claim.Principal, claim.Fixed
 	db, until := s.db(ctx), claim.Expires.Add(SessionRetention)
-	if fixed {
-		registered, named, err := s.registeredFor(ctx, session, principal)
-		if err != nil {
-			return SessionTake{}, err
-		}
-		if named && registered != "" {
-			return SessionTake{}, &SessionHeldError{Session: session, Holder: registered, Fixed: true, Registered: true}
-		}
-	}
 	handover, listed := s.sessionHandovers[session]
 	declared := listed && !fixed && handover.To == principal && (handover.Registrar == "" || handover.Registrar == claim.Registrar)
 	from := ""
@@ -295,21 +286,12 @@ func (s *Store) bindSession(ctx context.Context, claim ExchangeClaim) (SessionTa
 		}
 		inserted, err := db.Exec(ctx, `insert into oauth_session_bindings (session, principal, expires_at, pane)
 			select $1, $2, case when $4 then `+heldByConfiguration+` else $3 end, $5 and not $4
-			where not exists (select 1 from oauth_actor_bindings actor
-				where actor.session = $1 and actor.ended_at is null and actor.holder is distinct from $2)
 			on conflict (session) do nothing`, session, principal, until, fixed, claim.Pane)
 		if err != nil {
 			return SessionTake{}, fmt.Errorf("bind session name: %w", err)
 		}
 		if inserted.RowsAffected() == 1 {
 			return SessionTake{}, nil
-		}
-		registered, named, err := s.registeredFor(ctx, session, principal)
-		if err != nil {
-			return SessionTake{}, err
-		}
-		if named {
-			return SessionTake{}, &SessionHeldError{Session: session, Holder: registered, Fixed: true, Registered: true}
 		}
 	}
 	_, reserved := s.Reserved[session]
@@ -343,25 +325,15 @@ func (s *Store) bindSession(ctx context.Context, claim ExchangeClaim) (SessionTa
 	updated, err := db.Exec(ctx, `update oauth_session_bindings set principal = $2,
 			expires_at = case when $4 then `+heldByConfiguration+` when principal = $2 then greatest(expires_at, $3) else $3 end,
 			pane = $10 and not $4
-		where session = $1 and (principal = $2
-			or (not exists (select 1 from oauth_actor_bindings actor
-					where actor.session = $1 and actor.ended_at is null and actor.holder is distinct from $2)
-				and ($4 or expires_at <= now()
-					or ((principal = any($5::text[]) or ($7 <> '' and principal = $7) or ($8 <> '' and principal = $8) or ($9 <> '' and principal = $9 and pane))
-						and expires_at <> `+heldByConfiguration+` and not $6))))`,
+		where session = $1 and ($4 or principal = $2 or expires_at <= now()
+			or ((principal = any($5::text[]) or ($7 <> '' and principal = $7) or ($8 <> '' and principal = $8) or ($9 <> '' and principal = $9 and pane))
+				and expires_at <> `+heldByConfiguration+` and not $6))`,
 		session, principal, until, fixed, s.PairedWith(principal), reserved, from, ownSignIn, claim.SamePerson, claim.Pane)
 	if err != nil {
 		return SessionTake{}, fmt.Errorf("bind session name: %w", err)
 	}
 	if updated.RowsAffected() == 0 {
 		refused := &SessionHeldError{Session: session, Holder: holder, Fixed: held || reserved}
-		registered, named, err := s.registeredFor(ctx, session, principal)
-		if err != nil {
-			return SessionTake{}, err
-		}
-		if named {
-			return SessionTake{}, &SessionHeldError{Session: session, Holder: registered, Fixed: true, Registered: true}
-		}
 		if declared && holder != handover.From {
 			refused.DeclaredFrom = handover.From
 		}
