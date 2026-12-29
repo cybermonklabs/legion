@@ -85,6 +85,61 @@ test("dispatch requirement proposes a node under an answer and prints its addres
   );
 });
 
+test("dispatch requirement names each further source with --informed-by, and an edit replaces the list", async () => {
+  const comment = "dispatch://DSP-1/comment/01234567-0000-4000-8000-00000000000A";
+  const constraint = "dispatch://constraint/01234567-0000-4000-8000-000000000005";
+  const created = await cli(
+    [
+      "requirement",
+      "--issue",
+      "DSP-1",
+      "--under",
+      ask,
+      "--text",
+      "Keep each row.",
+      "--informed-by",
+      comment,
+      "--informed-by",
+      constraint,
+    ],
+    written([first, "proposed", "41"])
+  );
+  expect(created.code, created.output).toBe(0);
+  expect(created.ops).toEqual([
+    [
+      {
+        op: "create",
+        kind: "requirement",
+        text: "Keep each row.",
+        under: ask,
+        informed_by: [
+          comment.toLowerCase().replace("dispatch://dsp-1", "dispatch://DSP-1"),
+          constraint,
+        ],
+      },
+    ],
+  ]);
+  const edited = await cli(
+    [
+      "requirement",
+      "--issue",
+      "DSP-1",
+      "--node",
+      first,
+      "--revision",
+      "41",
+      "--informed-by",
+      constraint,
+    ],
+    written([first, "settled", "42"])
+  );
+  expect(edited.code, edited.output).toBe(0);
+  expect(edited.ops).toEqual([
+    [{ op: "set", node: first, informed_by: [constraint], revision: "41" }],
+  ]);
+  expect(edited.output).toBe(`${first}\nState: settled.\nRevision: 42\n`);
+});
+
 test("dispatch check stands under its first requirement and sends each field as text", async () => {
   const run = await cli(
     [
@@ -210,6 +265,13 @@ test("each refusal of the route prints Dispatch's words and the next step on its
       "ask a person to reject this one in the issue's Conversation tab",
     ],
     [create, 409, "ISSUE_CLOSED", "DSP-1 is done", "write them on an open issue"],
+    [
+      [...create, "--informed-by", "dispatch://DSP-1/message/01234567-0000-4000-8000-000000000009"],
+      400,
+      "INFORMED_BY_UNREADABLE",
+      "informed_by names a message of DSP-1 that this writer does not read",
+      "drop that --informed-by",
+    ],
   ] as const) {
     const run = await cli(argv, { status, body: { code, error } });
     expect(run.code, run.output).not.toBe(0);
@@ -247,6 +309,14 @@ test("the command refuses a call it can judge before it sends anything", async (
     [
       ["requirement", "--issue", "DSP-1", "--node", first, "--delete", "--text", "Keep."],
       "--delete takes no edit: drop --text",
+    ],
+    [
+      ["requirement", "--issue", "DSP-1", "--node", first, "--informed-by", first],
+      "--informed-by must be one of",
+    ],
+    [
+      [...create, "--serves", first, "--negative-control", "Drop one.", "--informed-by", ask],
+      "unknown flag --informed-by",
     ],
   ] as const) {
     const run = await cli(argv, written());

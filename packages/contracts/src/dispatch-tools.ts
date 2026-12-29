@@ -3991,7 +3991,9 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(() => [
       "Propose one requirement of an issue's spec, under the exchange with a person that decided it. " +
       `--under names that source on this issue: ${CONVERSATION_SOURCES}. ` +
       "Dispatch refuses any other parent with 400 NODE_NEEDS_SOURCE: ask the person first with dispatch ask, then write the requirement under the answer. " +
-      "With --node dispatch://requirement/<uuid>, change its --text, move it --under another source, or --delete it. " +
+      "Name with --informed-by each other ask, comment, message or constraint of the issue that also informed the requirement; it never replaces --under. " +
+      "With --node dispatch://requirement/<uuid>, change its --text, its --informed-by list, move it --under another source, or --delete it. " +
+      "A change of --informed-by alone leaves an accepted requirement accepted. " +
       "With --check-text and the other --check-<flag> flags, each a flag of dispatch check, propose its first check in the same write; a refused check writes no requirement. " +
       CONVERSATION_NODE_ANSWER,
     arguments: (z) => ({
@@ -3999,6 +4001,12 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(() => [
       under: z
         .string({ min: 1 })
         .describe("The source address the requirement stands under. Required to create.")
+        .optional(),
+      informed_by: z
+        .array(z.string({ min: 1 }), { min: 1 })
+        .describe(
+          "An ask, comment, message or constraint of this issue, other than the source, that informed the requirement. Repeat it for each one; with --node it replaces the list."
+        )
         .optional(),
       text: z
         .string({ min: 1 })
