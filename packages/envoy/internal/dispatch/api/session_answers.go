@@ -166,6 +166,11 @@ func (s *server) listSessionAnswerChanges(w http.ResponseWriter, r *http.Request
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	horizon, err = s.highestEventID(r.Context())()
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	since := s.clock().Now().UTC().Add(-sessionAnswersOldest)
 	viewer, err := s.viewerAt(r.Context(), caller)
 	if err != nil {
