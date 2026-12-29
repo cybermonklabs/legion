@@ -7,7 +7,7 @@ _BINARIES = {
     "calloutd": {"//packages/envoy/internal/testnats/cmd/calloutd": []},
     "envoy-dispatch": {
         "//packages/envoy/cmd/dispatch:dispatch_audited": [],
-        "//packages/envoy/cmd/dispatch:dispatch_test_plain": [
+        "//packages/envoy/cmd/dispatch:dispatch_audited_testhooks": [
             "-tags",
             "testhooks",
         ],
