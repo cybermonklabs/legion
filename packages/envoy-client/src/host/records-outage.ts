@@ -72,6 +72,7 @@ export function recordsOutage({
     }
     isTold = true;
     show(outageText(last.answer, last.place));
+    show(outageText(last.answer, last.place));
   };
   const note = (answer: Unavailable, place: string, askedAt = now()): void => {
     began = Math.min(began ?? askedAt, askedAt);
