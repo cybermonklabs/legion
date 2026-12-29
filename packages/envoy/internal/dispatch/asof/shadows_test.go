@@ -19,11 +19,19 @@ import (
 var shadowedTables = []string{
 	"events", "issues", "delivery_rank_issue_revisions", "asks", "comments", "messages", "artifacts", "artifact_retirements", "artifact_deletions",
 	"artifact_version_counts", "artifact_versions", "artifact_reviews", "check_results", "check_result_retractions",
+	"check_result_supersessions",
 	"issue_links", "issue_external_links", "issue_components", "priority_tuples", "projects",
 	"ask_followers", "comment_deliveries", "message_deliveries", "graph_tuples",
+	"pull_request_heads", "merge_window_repositories", "workflow_task_slots", "workflow_tuples", "workflow_nodes",
+	"workflow_task_pull_requests", "workflow_run_reports", "workflow_run_launches",
 }
 
-var emptyAtEveryCut = map[string]bool{"graph_tuples": true, "artifact_version_counts": true}
+var emptyAtEveryCut = map[string]bool{
+	"graph_tuples": true, "artifact_version_counts": true,
+	"pull_request_heads": true, "merge_window_repositories": true, "workflow_task_slots": true,
+	"workflow_tuples": true, "workflow_nodes": true,
+	"workflow_task_pull_requests": true, "workflow_run_reports": true, "workflow_run_launches": true,
+}
 
 type column struct{ name, kind, collation string }
 
@@ -246,6 +254,37 @@ func seedEveryShadowedTable(t *testing.T, w world) {
 	w.exec(`insert into check_result_retractions (result_id, reason, actor, created_at) values ($1, 'wrong commit', $2, $3)`,
 		result, w.encode(alice), made)
 
+	const earlier = "00000000-0000-4000-8000-00000000a101"
+	const later = "00000000-0000-4000-8000-00000000a102"
+	w.exec(`insert into check_results (id, issue_key, check_issue_key, check_artifact_id, check_block_id,
+		check_version, check_sha256, role, commit_sha, verdict, actor, created_at) values
+		($1, 'ASOF-1', 'ASOF-1', $3, 'b2', 1, 'sha', 'tester', $4, 'fail', $5, $6),
+		($2, 'ASOF-1', 'ASOF-1', $3, 'b2', 1, 'sha', 'tester', $4, 'pass', $5, $7)`,
+		earlier, later, spec, strings.Repeat("a", 40), w.encode(alice), made, made.Add(time.Minute))
+	w.exec(`insert into check_result_supersessions (earlier_result_id, later_result_id, reason, recorded_by, created_at, earlier_context, later_context)
+		values ($1, $2, 'the replay ran in a repaired environment', $3, $4,
+		'{"branch":"main","environment":"Original gateway"}', '{"branch":"main","environment":"Repaired gateway"}')`,
+		earlier, later, w.encode(alice), made.Add(2*time.Minute))
+
+	w.exec(`insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+		values ('acme/widgets', 'main', $1, '{}', $2)`, strings.Repeat("c", 40), made)
+	w.exec(`insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_complete, event_at, checked_at)
+		values ('acme/widgets', 7, $1, 'legion/asof-1', 'main', 'merged', 'ASOF-1', true, $2, $2)`, strings.Repeat("b", 40), made)
+	w.exec(`insert into workflow_task_slots (issue_key, task_key, task_id) values ('ASOF-1', 'default/work', 'work')`)
+	w.exec(`insert into workflow_task_pull_requests (repo, number, issue_key, task_key)
+		values ('acme/widgets', 7, 'ASOF-1', 'default/work')`)
+	const run = "00000000-0000-4000-8000-0000000000b1"
+	w.exec(`insert into workflow_run_launches (issue_key, run_id, launch, task, kind, place, start_no, session, binding_id)
+		values ('ASOF-1', $1, 1, 'work', 'step', 0, 1, 's-1', gen_random_uuid())`, run)
+	w.exec(`insert into workflow_run_reports (issue_key, run_id, launch, summary, verdict, commit_id, failed_tasks)
+		values ('ASOF-1', $1, 1, 'Report', 'pass', $2, '{}')`, run, strings.Repeat("b", 40))
+	w.exec(`insert into workflow_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+		values ('plan', 'asof-plan', 'plan', 'project', 'live',
+			'{"issue":"ASOF-1","generation":1,"tasks":[{"id":"work","role":"implementer"}]}'::jsonb, $1, $2, 0)`,
+		made, w.encode(alice))
+	w.exec(`insert into workflow_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+		values ('plan', 'asof-plan', 'part_of', 'issue', 'ASOF-1', $1, $2, 0)`, made, w.encode(alice))
+
 	askID := "00000000-0000-4000-8000-0000000000a1"
 	key := "ASOF-1"
 	ask := model.Ask{ID: askID, IssueKey: &key, Author: sessionActor("s-1"), Kind: "question", Question: "Ship it?",
@@ -284,6 +323,112 @@ func seedEveryShadowedTable(t *testing.T, w world) {
 	w.event(issueOwned(key), "message.delivery", alice, model.MessageDeliveryEventPayload{
 		MessageID: messageID, Attempt: 1, Delivery: "btw", SessionID: "s-3", Target: target, State: "sent",
 	}, message.CreatedAt.Add(time.Second))
+}
+
+func TestEachAttemptHasTheStateOfItsOwnNewestReceiptAtTheCut(t *testing.T) {
+	w := newWorld(t)
+	made := when(t, "2026-11-10T08:00:00Z")
+	key := "ASOF-1"
+	w.project("ASOF", "carol", made)
+	issue := newIssue(key, "ASOF", 1, "Deliveries", made)
+	w.insertIssue(issue)
+	w.issueEvent("issue.created", issue, made)
+	const (
+		commentID = "00000000-0000-4000-8000-0000000000c1"
+		messageID = "00000000-0000-4000-8000-0000000000d1"
+		directID  = "00000000-0000-4000-8000-0000000000d2"
+	)
+	comment := newComment(commentID, key, alice, "@session:s-1 @session:s-2", made)
+	w.exec(`insert into comments (id, issue_key, author, body, created_at) values ($1, $2, $3, $4, $5)`,
+		commentID, key, w.encode(alice), comment.Body, made)
+	w.event(issueOwned(key), "comment.created", alice, commentPayload(comment), made)
+	target := "session:s-1"
+	for id, issueKey := range map[string]*string{messageID: &key, directID: nil} {
+		message := model.Message{ID: id, IssueKey: issueKey, Author: alice, Body: "Look at this.", Target: &target,
+			CreatedAt: made, Deliveries: []model.MessageDelivery{}}
+		w.exec(`insert into messages (id, issue_key, author, body, target, created_at) values ($1, $2, $3, $4, $5, $6)`,
+			id, issueKey, w.encode(alice), message.Body, target, made)
+		w.event(owner{issue: issueKey}, "message.created", alice, messagePayload(message), made)
+	}
+
+	type attempt struct {
+		post, target string
+		number       int
+	}
+	type state struct{ state, failure string }
+	var attempts []attempt
+	for _, number := range []int{1, 2} {
+		attempts = append(attempts, attempt{commentID, "session:s-1", number}, attempt{commentID, "session:s-2", number},
+			attempt{messageID, "session:s-1", number}, attempt{directID, "session:s-1", number})
+	}
+	at := func(one attempt, round string, wrote string) state {
+		return state{wrote, fmt.Sprintf("%s of %s, attempt %d of %s", round, one.target, one.number, one.post)}
+	}
+	receive := func(one attempt, got state, when time.Time) {
+		session := strings.TrimPrefix(one.target, "session:")
+		if one.post == commentID {
+			w.event(issueOwned(key), "comment.delivery", alice, model.CommentDeliveryEventPayload{CommentID: one.post,
+				Target: one.target, Attempt: one.number, Delivery: "btw", SessionID: &session, State: got.state, Error: got.failure}, when)
+			return
+		}
+		to := issueOwned(key)
+		if one.post == directID {
+			to = owner{}
+		}
+		w.event(to, "message.delivery", alice, model.MessageDeliveryEventPayload{MessageID: one.post,
+			Target: one.target, Attempt: one.number, Delivery: "btw", SessionID: session, State: got.state, Error: got.failure}, when)
+	}
+	want := map[attempt]state{}
+	for _, one := range attempts {
+		last := at(one, "the receipt after the cut", "sent")
+		if one.post == commentID {
+			w.exec(`insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, error, created_at)
+				values ($1, $2, $3, 'btw', $4, $5, $6, $7)`, one.post, one.target, one.number, strings.TrimPrefix(one.target, "session:"), last.state, last.failure, made)
+		} else {
+			w.exec(`insert into message_deliveries (message_id, attempt, delivery, session_id, state, error, created_at)
+				values ($1, $2, 'btw', 's-1', $3, $4, $5)`, one.post, one.number, last.state, last.failure, made)
+		}
+		receive(one, at(one, "the first receipt", "queued"), made.Add(time.Second))
+	}
+	for _, one := range attempts {
+		want[one] = at(one, "the second receipt", "failed")
+		receive(one, want[one], made.Add(2*time.Second))
+	}
+	for _, one := range attempts {
+		if one.post == commentID {
+			continue
+		}
+		to := issueOwned(key)
+		if one.post == directID {
+			to = owner{}
+		}
+		session := strings.TrimPrefix(one.target, "session:")
+		w.event(to, "message.accepted", alice, model.MessageAcceptedEventPayload{MessageID: one.post, Attempt: one.number,
+			SessionID: session, AcceptedAs: "user_turn", Target: one.target}, made.Add(2300*time.Millisecond))
+		w.event(to, "message.withdrawn", alice, model.MessageWithdrawnEventPayload{MessageID: one.post, Attempt: one.number,
+			SessionID: session, Target: one.target, TurnID: "turn-1"}, made.Add(2600*time.Millisecond))
+	}
+	for _, one := range attempts {
+		receive(one, at(one, "the receipt after the cut", "sent"), made.Add(4*time.Second))
+	}
+
+	got := map[attempt]state{}
+	rows, err := w.database.Pool.Query(atCut(t, "2026-11-10T08:00:03Z"), `
+		select comment_id::text as post, target, attempt, state, error from comment_deliveries
+		union all
+		select message_id::text, 'session:' || session_id, attempt, state, error from message_deliveries`)
+	for _, row := range scanAll(t, rows, err) {
+		failure, _ := row["error"].(string)
+		got[attempt{row["post"].(string), row["target"].(string), int(row["attempt"].(int32))}] = state{row["state"].(string), failure}
+	}
+	for _, one := range attempts {
+		if got[one] != want[one] {
+			t.Errorf("attempt %d of %s to %s at the cut: %q, want %q", one.number, one.post, one.target, got[one], want[one])
+		}
+	}
+	if len(got) != len(want) {
+		t.Errorf("the cut holds %d attempts, want %d", len(got), len(want))
+	}
 }
 
 func TestTheShadowsGiveAPostsPresentDeletedAtAndItsBodyAtTheCut(t *testing.T) {

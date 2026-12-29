@@ -41,7 +41,7 @@ var _ = declareRow(func(s *server) routeRow {
 			Also:     []routeAnswer{{Status: http.StatusOK, Body: acceptedComment{}}},
 			Refusals: []routeAnswer{{Status: http.StatusConflict, Body: editLostError{}}},
 		},
-		Scope: scopeProject, ProjectOf: projectPathComment,
+		Scope: scopeProject, ProjectOf: projectPathComment, HidesRow: missingCommentV2,
 		IDs:    v2CommentIDs(),
 		Reread: (*server).rereadComment,
 		Refusals: documentContentRefusals(

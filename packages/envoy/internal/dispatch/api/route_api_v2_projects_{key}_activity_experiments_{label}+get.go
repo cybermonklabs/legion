@@ -62,7 +62,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"null beside " +
 			member("Delivered", "Reason") + ", never zero, and a covered window with no merge is 0. Until the store deploys " +
 			"that read and grants it to Dispatch's reader, the merges are unknown beside the store's refusal. A pull request " +
-			"counts once, at its merge time, however many segments link it. " + member("Delivered", "Repositories") +
+			"counts once, at its merge time, however many segments link it. If covered facts name the same pull request " +
+			"for more than one commit in a repository, the merge and proof counts are null and the reason names that " +
+			"pull request. " + member("Delivered", "Repositories") +
 			" names the segments' repositories, for display only. Each merge has one " +
 			merge("Kind") + " by the verification framework's delivered-proof rule, version 5, on the proof declarations " +
 			"of its changed Lean and Rocq files: " + experimentMergeProof + " when it lowers the placeholder count of a " +
@@ -151,8 +153,11 @@ var _ = declareRow(func(s *server) routeRow {
 			"an empty list: Dispatch runs no rule whose unread input could have taken a known part's seconds. Each role's " +
 			role("Top") + " is its " +
 			countInWords(experimentTopSessions, "session") + " with the most " + member("Total", "Parts", "Work") + ", the most " +
-			"first, a session whose work is unknown last, and the lower session id first between equals, each in the shape of a " +
-			"row of " + member("Sessions") + ". A session with no hour in the window, with a model call the store has no price " +
+			"first, a session whose work is unknown last, and the lower session id then host first between equals, each " +
+			"in the shape of a row of " + member("Sessions") + ". Each role and session row's " + role("Hours") +
+			" counts published rows. It is null beside " + role("HoursUnknown") +
+			" if a tied session in that row has no published hour. A session with no hour in the window, with a model " +
+			"call the store has no price " +
 			"for, or with tool calls and no model call in the window or the hour before it has no known cost, and makes its " +
 			"group's cost unknown, not lower: " + role("USD") + " is null, " + role("USDUnknown") + " says why, and " +
 			member("Cost", "Uncosted") + " counts those sessions when their call counts are known. Missing hours leave " +

@@ -155,7 +155,8 @@ export const issueFieldWrites = ({
         "If a document is deleted, its ask blocks and requests to approve it stay resolved. An ordinary ask that quotes the deleted document can still reopen. " +
         "If an approval request fails the spec check, its resolution records the findings. The issue still reopens. " +
         "Catalogue calls do not post a close-reason message. Use the CLI to close with a reason, move by before or after, or merge or remove external links. " +
-        "A close of an issue with a merged pull request is refused with " +
+        "A fold records the reason on the cancelled child's close event. Use folded_into to name the carrier and expected_sequence to bind the original child revision. " +
+        "An ordinary close of an issue with a merged pull request is refused with " +
         "409 ISSUE_CHECKS_NOT_PASSING while any check of its Verification document, including after_merge checks, " +
         "does not pass at the head where dispatch results --issue <KEY> compares it. If every check that does not pass " +
         "could not be read (read_failed), Dispatch returns 503 ISSUE_CHECKS_UNREADABLE and asks the caller to retry. " +
@@ -177,7 +178,18 @@ export const issueFieldWrites = ({
         "On PARENT_STATUS_CONFLICT, read the issues listed in the refusal before changing status or parent. " +
         "Reopening an issue also moves its closed ancestors in projects with that rule to in_progress. " +
         "In a protected Legion tree, a proven managing architect may move an unstarted, unpaused child to todo. " +
+        "In listed projects and projects with proven sessions enabled, a managing architect may park an active child, but not one waiting in todo. " +
+        "The same architect session may resume its own park if the child is still under that parent and can run. " +
+        "Where proven sessions are enabled, other agents cannot move Legion work to triage, icebox, backlog or done, or change its parent. " +
+        "The proven controller and people retain those operations. The managing architect can move work inside its own tree. " +
         "A person or the child's proven project controller can reopen a closed child. " +
+        "Where the project's proven sessions are on, an agent other than the project's controller cannot " +
+        "move work in a Legion tree to triage, icebox, backlog or done, or change its parent (a clear, each " +
+        "open child unlink_children would take off, or any move): Dispatch refuses the write with " +
+        "STATUS_WRITE_NOT_PERMITTED, and a " +
+        "person or the controller can make it. The managing architect has two exceptions: it can move its " +
+        "child in flight to backlog, but not one waiting in todo; and it can " +
+        "move work under another issue of its own tree. " +
         "If Dispatch refuses a status change with STATUS_WRITE_NOT_PERMITTED, use the authorized person, controller, or daemon. " +
         "On LEGION_LABEL_NOT_PERMITTED, ask a person or the project's proven controller to remove the legion label.",
       arguments: (z) => ({
@@ -186,11 +198,18 @@ export const issueFieldWrites = ({
         reason: z
           .string()
           .describe(
-            "With status done, give a nonblank reason. Omit reason with other statuses. " +
-              "The CLI posts the reason before trying the close. It posts nothing if the issue is already closed on the first read or a precheck stops the call. " +
+            "With status done, give a nonblank reason. Omit reason with other statuses. A fold records its reason on the close event. " +
+              "For an ordinary close, the CLI posts the reason before trying the close. It posts nothing if the issue is already closed on the first read or a precheck stops the call. " +
               "If the child precheck returns PARENT_STATUS_CONFLICT, the CLI still posts the reason and attempts the close. " +
               "After a failed close, read the issue. If done, stop. If open, fix the refusal. Cite an already posted note in the new reason. " +
               BODY_BLOCK_RULE
+          )
+          .optional(),
+        folded_into: z
+          .string()
+          .describe(
+            "The issue that carries the work of a cancelled child. From its current parent's proven session, run " +
+              "dispatch issue-update --issue <child> --status done --folded-into <carrier> --reason '<why>' --expected-sequence <last_seq>."
           )
           .optional(),
         include_children: z
@@ -297,10 +316,11 @@ export const issueFieldWrites = ({
         expected_sequence: z
           .number({ int: true, min: 1 })
           .describe(
-            "Copy last_seq from your own dispatch api --path '/api/v1/issues/<KEY>?referenced_by_count=none' read. " +
-              "If the sequence is already stale, Dispatch changes nothing and returns ISSUE_CHANGED. Read the issue again before retrying. " +
-              "With include_children or unlink_children, Dispatch checks the sequence again before each step. " +
-              "Omit the sequence when closing an issue: posting reason changes it."
+            "The issue's last event sequence (last_seq) from dispatch api --path '/api/v1/issues/<KEY>?referenced_by_count=none'. " +
+              "A fold requires this value on the first attempt. If the reply is lost, repeat the same fold with the original value. " +
+              "Dispatch refuses a stale sequence with 409 ISSUE_CHANGED unless the request exactly repeats the issue's current fold. " +
+              "With include_children or unlink_children, Dispatch checks the sequence again at each step. If another writer changes the issue, Dispatch names any steps already committed. " +
+              "An ordinary close posts its reason first, so it cannot use a sequence. Alone the sequence changes nothing."
           )
           .optional(),
         components: componentsArgument(z).optional(),

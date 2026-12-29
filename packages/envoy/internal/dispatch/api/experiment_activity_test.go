@@ -305,7 +305,7 @@ func requireUnknownParts(t *testing.T, what string, got experimentPartsRead) {
 	requireExperimentFields(t, what+".parts", parts, want)
 }
 
-func roleOf(t *testing.T, answer experimentActivityRead, role string) experimentRoleRead {
+func experimentRoleOf(t *testing.T, answer experimentActivityRead, role string) experimentRoleRead {
 	t.Helper()
 	for _, read := range answer.Roles {
 		if read.Role == role {
@@ -411,7 +411,7 @@ func TestTheExperimentRouteSplitsTheWindowByRoleAndInTotal(t *testing.T) {
 	requireExperimentParts(t, "the total", total, map[string]uint64{
 		"work": 5000, "waiting": 630, "stalled": 100, "interrupted": 40, "outside_classifier": 60, "residual_gap": 50,
 	}, "")
-	architect, implementer := roleOf(t, answer, "architect"), roleOf(t, answer, "implementer")
+	architect, implementer := experimentRoleOf(t, answer, "architect"), experimentRoleOf(t, answer, "implementer")
 	requireExperimentParts(t, "the architect", architectWire, map[string]uint64{"work": 3000, "waiting": 600}, "")
 	requireExperimentParts(t, "the implementers", implementerWire, map[string]uint64{
 		"work": 2000, "waiting": 30, "stalled": 100, "interrupted": 40, "outside_classifier": 60, "residual_gap": 50,
@@ -1284,7 +1284,7 @@ func TestAnExperimentNumberTheStoreCannotGiveIsNullAndNeverZero(t *testing.T) {
 		t.Errorf("cost = %s (%v), %d uncosted, %d calls; want null beside its reason, one uncosted, 5 calls",
 			usdText(answer.Cost.USD), answer.Cost.USDUnknown, experimentN(answer.Cost.Uncosted), experimentN(answer.Cost.ModelCalls))
 	}
-	if tester := roleOf(t, answer, "tester"); tester.USD != nil || tester.USDUnknown == nil {
+	if tester := experimentRoleOf(t, answer, "tester"); tester.USD != nil || tester.USDUnknown == nil {
 		t.Errorf("the tester's cost = %s (%v), want null beside its reason", usdText(tester.USD), tester.USDUnknown)
 	}
 	wire := experimentWireAs[experimentWire](t, raw)
@@ -1294,11 +1294,11 @@ func TestAnExperimentNumberTheStoreCannotGiveIsNullAndNeverZero(t *testing.T) {
 	requireExperimentFields(t, "reviewer", experimentWireRow(t, roles, "role", "reviewer"), map[string]string{
 		"model_calls": "1", "unpriced": "0", "calls_unknown": "null",
 	})
-	if reviewer := roleOf(t, answer, "reviewer"); usdText(reviewer.USD) != "0.2" {
+	if reviewer := experimentRoleOf(t, answer, "reviewer"); usdText(reviewer.USD) != "0.2" {
 		t.Errorf("the reviewer's cost = %s, want 0.2: an hour with no state list still has its priced calls", usdText(reviewer.USD))
 	}
 	requireExperimentParts(t, "architect", experimentWireRow(t, roles, "role", "architect"), map[string]uint64{"work": 500, "unknown": 250}, "")
-	if architect := roleOf(t, answer, "architect"); !maps.Equal(architect.States, map[string]uint64{"model": 500, "teleporting": 250}) {
+	if architect := experimentRoleOf(t, answer, "architect"); !maps.Equal(architect.States, map[string]uint64{"model": 500, "teleporting": 250}) {
 		t.Errorf("the architect's states = %v, want model=500 and teleporting=250", architect.States)
 	}
 	requireExperimentParts(t, "total", experimentWireAs[experimentWire](t, wire["total"]), nil,
@@ -1341,7 +1341,7 @@ func TestAnExperimentNumberTheStoreCannotGiveIsNullAndNeverZero(t *testing.T) {
 			"want null beside a reason naming the unpriced call, one uncosted, and never the priced session's 0.4 or a known 0",
 			usdText(partly.Cost.USD), partly.Cost.USDUnknown, experimentN(partly.Cost.Uncosted))
 	}
-	if implementer := roleOf(t, partly, "implementer"); implementer.USD != nil || implementer.USDUnknown == nil {
+	if implementer := experimentRoleOf(t, partly, "implementer"); implementer.USD != nil || implementer.USDUnknown == nil {
 		t.Errorf("the implementers' cost = %s (%v), want null beside its reason", usdText(implementer.USD), implementer.USDUnknown)
 	}
 

@@ -1,0 +1,6 @@
+kind: Added
+body: >-
+  `GET /api/v2/issues/{key}/close` answers `close_request_id`: the request ID the newest close names, a verified close's or a parent's reasoned cancellation's, and null for a fold, an ordinary close or an open issue. A fold is a cancelled close whose `close_request_id` is null.
+time: 2026-12-27T22:13:27Z
+custom:
+  Issue: INFRA-3570

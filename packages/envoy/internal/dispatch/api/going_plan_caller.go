@@ -30,6 +30,10 @@ func (s *server) serializeGoingWrites(ctx context.Context, id string) (pgx.Tx, e
 		_ = tx.Rollback(ctx)
 		return nil, err
 	}
+	if err := store.AllowIdle(ctx, tx, goingCallTime); err != nil {
+		_ = tx.Rollback(ctx)
+		return nil, err
+	}
 	return tx, nil
 }
 
@@ -98,6 +102,7 @@ func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.C
 			return none, goingAgentRefusal(agentwire.CodeCallFailed, "the server could not check the approved row")
 		}
 	}
+	defer store.ReportDeadline(ctx, a.s.log(), goingCallTime, "the write of a command run's approved row")
 	guard, err := a.s.serializeGoingWrites(ctx, request.Run)
 	if err != nil {
 		return none, goingWorkerError(agentwire.CallCall, request.Run, err)
@@ -155,7 +160,11 @@ func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.C
 		return denied("this row is not approved for execution")
 	}
 	if err := a.s.confirmGoingApproval(ctx, guard, request.Run, plan.Number, caller.actor.ID); err != nil {
-		return denied("the reviewer's sign-in is no longer current")
+		var ended *apiError
+		if goingApprovalDenied(err) || errors.As(err, &ended) {
+			return denied("the reviewer's sign-in is no longer current")
+		}
+		return none, goingAgentRefusal(agentwire.CodeCallFailed, "the server could not check the approved row")
 	}
 	for _, earlier := range plan.Rows[:row.Number] {
 		if earlier.State == "approved" {
