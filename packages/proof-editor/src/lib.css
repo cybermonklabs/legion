@@ -851,27 +851,6 @@ span[data-proof="suggestion"][data-kind="replace"] {
   max-width: calc(100vw - 24px);
 }
 
-.dispatch-action-bar[data-touch="true"] button {
-  min-width: 44px;
-  min-height: 44px;
-  padding: 0 14px;
-  font-size: 14px;
-}
-
-.dispatch-action-bar button {
-  border: none;
-  background: transparent;
-  color: inherit;
-  cursor: pointer;
-  font-size: 12px;
-  padding: 2px 6px;
-}
-
-.dispatch-action-bar button:hover {
-  background: rgba(255, 255, 255, 0.12);
-  border-radius: 999px;
-}
-
 span[data-dispatch="ask"] {
   background-color: rgba(168, 85, 247, 0.18);
   border-bottom: 2px dashed #a855f7;

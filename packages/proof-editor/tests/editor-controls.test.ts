@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { PICTURE_ACCEPT } from "@legion/contracts/dispatch-text-rules";
 import { TextSelection } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
+import type { MarkAction } from "../src/lib";
 import { press, withMarksEditor } from "./marks-editor";
 import { control, emptyLine, HOST, items, key, LINE, menu } from "./menu-dom";
 import { placeInCell } from "./table-actions";
@@ -188,6 +189,53 @@ test("the link box names its field, applies an address and gives the text back o
     expect(document.querySelector(".proof-link-box") === null).toBe(true);
     expect(document.activeElement === view.dom).toBe(true);
     expect(view.state.doc.child(0).child(0).marks).toHaveLength(0);
+  });
+});
+
+test("the selection bar's buttons keep the selection on press and act on a click", async () => {
+  const actions: MarkAction[] = [];
+  await withMarksEditor(
+    "The quick brown fox",
+    ({ view }) => {
+      const bar = view.dom.parentElement?.querySelector(".dispatch-action-bar");
+      const buttons = Array.from(bar?.querySelectorAll("button") ?? []);
+      expect(buttons.map((button) => [button.textContent, button.type])).toEqual([
+        ["Comment", "button"],
+        ["Suggest", "button"],
+        ["Ask", "button"],
+      ]);
+      for (const button of buttons) expect(pressKept(button, "pointerdown")).toBe(true);
+      selectText(view, "quick");
+      buttons[0]?.click();
+      expect(actions.map((action) => action.kind)).toEqual(["comment"]);
+    },
+    { onMarkAction: (action) => void actions.push(action) }
+  );
+});
+
+test("the outline handle folds its block on a click and gives the text back the focus", async () => {
+  await withMarksEditor("# Heading\n\nBody\n", ({ view }) => {
+    selectText(view, "Heading");
+    view.focus();
+    const handle = document.querySelector<HTMLButtonElement>(".proof-outline-controls button");
+    if (!handle) throw new Error("no outline handle");
+    expect([handle.type, handle.getAttribute("aria-label"), handle.draggable]).toEqual([
+      "button",
+      "Fold block",
+      true,
+    ]);
+    expect(handle.getAttribute("aria-expanded")).toBe("true");
+    expect(handle.getAttribute("aria-description")).toBe("Drag to move block");
+    expect(pressKept(handle, "pointerdown")).toBe(false);
+    expect(pressKept(handle, "mousedown")).toBe(false);
+    handle.focus();
+    expect(document.activeElement === handle).toBe(true);
+    handle.click();
+    expect(handle.getAttribute("aria-expanded")).toBe("false");
+    expect(handle.getAttribute("aria-label")).toBe("Unfold block");
+    expect(document.activeElement === view.dom).toBe(true);
+    view.setProps({ editable: () => false });
+    expect(pressKept(handle, "mousedown")).toBe(true);
   });
 });
 
