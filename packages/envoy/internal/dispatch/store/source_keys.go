@@ -2,10 +2,12 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -17,6 +19,9 @@ const (
 	pastRowPlaces = "(4294967295,0)"
 	// A request waits for these tries, so they are fewer than the fill's own.
 	sourceFillTries = 3
+	// The tries of one slow row take three and a half seconds. The limit holds for all rows of a call and for the
+	// sessions that they name, whose placing alone would wait a minute for a row that another transaction holds.
+	sourceFillLimit = 5 * time.Second
 )
 
 // SourceOf is read, the protection stored on the row of table that id names, with that name and whether the row has no
@@ -30,20 +35,21 @@ func SourceOf(table, id string, read displaymodel.SearchProtection) displaymodel
 
 // FillSources gives each row that a source names the keys that the key fill would give it, after the rows that it takes
 // them from, and answers the sources in their order with the protection that their rows then store. A source whose row
-// does not stand, or still has no keys, stays Unfilled. It writes nothing for a row that has its keys.
+// does not stand, or still has no keys, stays Unfilled. It writes nothing for a row that has its keys. Where a row could
+// not be filled within sourceFillLimit, it answers the sources as they then stand together with the error.
 //
-// Each row is filled in a transaction of its own, under the key fill's timeouts, so what one call filled stays when a
-// later row fails. A row that takes longer than they allow is tried again after a pause, and one that another
+// Each row is filled in a transaction of its own, under the key fill's timeouts, so what one call filled stays when
+// another row fails. A row that takes longer than they allow is tried again after a pause, and one that another
 // transaction holds is not. A caller in a transaction would take these rows after rows that the store's lock order
 // places behind them, so the pool refuses it. The fill runs as the server's own work: where a request's viewer is set, a
 // stamp places a conversation's file by what that viewer sees. An error names no row, since that can be a parent that the
 // source's reader must not learn of. A caller takes the cut of a read at a past time off ctx first, since the fill writes.
 func (s *Store) FillSources(ctx context.Context, sources []displaymodel.SearchProtection) ([]displaymodel.SearchProtection, error) {
-	if len(sources) == 0 {
-		return nil, nil
-	}
 	if err := checkOwnerRule(ctx, OwnerFillsCopiedSources); err != nil {
 		return nil, err
+	}
+	if len(sources) == 0 {
+		return nil, nil
 	}
 	ctx = WithSystemWork(WithoutBeforeCommit(ctx))
 	places := map[string][]int{}
@@ -54,30 +60,43 @@ func (s *Store) FillSources(ctx context.Context, sources []displaymodel.SearchPr
 			named[source.Table] = append(named[source.Table], source.ID)
 		}
 	}
-	if err := s.recordFormerSessions(ctx, named["agent_sessions"]); err != nil {
-		return nil, err
-	}
-	owed, err := RowSecurityClasses.sourcesOwed(ctx, s.Pool, named)
-	if err != nil {
-		return nil, err
-	}
-	if err := s.placeSourceSessions(ctx, owed); err != nil {
-		return nil, err
-	}
-	for _, row := range owed {
-		if err := s.fillSource(ctx, row); err != nil {
-			return nil, fmt.Errorf("fill the keys of a row of %s: %w", row.table, err)
-		}
-	}
+	unfilled := s.fillNamedSources(ctx, named)
 	filled := slices.Clone(sources)
 	for table, ids := range named {
 		if err := s.readSources(ctx, table, ids, func(at int, read displaymodel.SearchProtection) {
 			filled[places[table][at]] = read
 		}); err != nil {
-			return nil, fmt.Errorf("read the keys of the sources in %s: %w", table, err)
+			return nil, errors.Join(unfilled, fmt.Errorf("read the keys of the sources in %s: %w", table, err))
 		}
 	}
-	return filled, nil
+	return filled, unfilled
+}
+
+func (s *Store) fillNamedSources(ctx context.Context, named map[string][]string) error {
+	ctx, cancel := s.clk().WithTimeout(ctx, sourceFillLimit)
+	defer cancel()
+	if err := s.recordFormerSessions(ctx, named["agent_sessions"]); err != nil {
+		return err
+	}
+	owed, err := RowSecurityClasses.sourcesOwed(ctx, s.Pool, named)
+	if err != nil {
+		return err
+	}
+	// A row takes its project from its session, so without the sessions it would be stored with the keys of a row that
+	// has none.
+	if err := s.placeSourceSessions(ctx, owed); err != nil {
+		return err
+	}
+	var failed []error
+	for _, row := range owed {
+		if err := s.fillSource(ctx, row); err != nil {
+			failed = append(failed, fmt.Errorf("fill the keys of a row of %s: %w", row.table, err))
+			if ctx.Err() != nil {
+				break
+			}
+		}
+	}
+	return errors.Join(failed...)
 }
 
 type sourceRow struct{ table, id string }
@@ -202,24 +221,6 @@ func (s *Store) fillOne(ctx context.Context, fill func(pgx.Tx) error) error {
 			return err
 		}
 	}
-}
-
-func (s *Store) fillBriefly(ctx context.Context, fill func(pgx.Tx) error) error {
-	tx, err := s.Pool.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, keyFillSettings+`; set local transaction_timeout = 0; `+keyFillLockSetting+`; `+keyFillTransactionSetting); err != nil {
-		return err
-	}
-	if err := boundStatement(ctx, tx); err != nil {
-		return err
-	}
-	if err := fill(tx); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
 }
 
 var (

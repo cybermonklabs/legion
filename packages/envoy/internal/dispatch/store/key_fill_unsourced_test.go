@@ -219,13 +219,15 @@ func TestNoRowIsClosedWhileItsSourceIsThere(t *testing.T) {
 
 // TestARowWithoutItsSourceIsClosedUntilTheSourceComes loses all sources of each table in turn. A row that names one of them
 // is then complete and closed, whether the fill or a save finds it so, and has its own keys once the sources are saved. A
-// row may keep its keys only where they are the ones that it had, since it then names none of the lost sources.
+// row may keep its keys only where they are the ones that it had, since it then names none of the lost sources. A row that
+// names an issue may stay closed when the issue comes, because no trigger passes the keys of a new issue on.
 func TestARowWithoutItsSourceIsClosedUntilTheSourceComes(t *testing.T) {
 	t.Parallel()
 	catalog := openOldCatalog(t)
 	changeRow(t, catalog.database, `create schema kept`)
 	everybody := Viewer{Person: "carol", Sees: []string{"ALPHA", "BETA", "GAMMA", "SEEDA", "SEEDB"}, Open: true}
 	closed := map[string]int{}
+	var kept []string
 	for _, name := range catalog.tables {
 		sources := catalog.sources(name)
 		if len(sources) == 0 {
@@ -284,7 +286,12 @@ func TestARowWithoutItsSourceIsClosedUntilTheSourceComes(t *testing.T) {
 		}
 		requireAsBefore := func(way string, q Queryer) {
 			t.Helper()
-			if rows := catalog.read(t, q, name); rows.closed || rows.keys != before.keys {
+			rows := catalog.read(t, q, name)
+			if rows.closed && slices.ContainsFunc(RowSecurityClasses[name].edges(), func(edge RowSecurityParent) bool { return edge.Table == "issues" && edge.Required != "" }) {
+				kept = append(kept, name)
+				return
+			}
+			if rows.closed || rows.keys != before.keys {
 				t.Errorf("%s of %s once its sources %v are saved gives closed=%t %s, want %s", way, name, sources, rows.closed, rows.keys, before.keys)
 			}
 		}
@@ -349,7 +356,11 @@ func TestARowWithoutItsSourceIsClosedUntilTheSourceComes(t *testing.T) {
 		}
 		requireAsBefore("a save before its sources", catalog.database.Pool)
 	}
-	t.Logf("closed without their sources: %v of %d tables", closed, len(catalog.tables))
+	slices.Sort(kept)
+	t.Logf("closed without their sources: %v of %d tables; still closed once the issue came: %v", closed, len(catalog.tables), slices.Compact(kept))
+	if len(kept) == 0 {
+		t.Error("every row that names a late issue got its keys, so the exception above and in backfills.md can go")
+	}
 	if closed["the fill"] == 0 || closed["a save"] == 0 {
 		t.Errorf("no table has a row that is closed by the fill and one that is closed by a save: %v", closed)
 	}

@@ -169,6 +169,24 @@ func (tries *rowTries) again(err error) bool {
 	return tries.ranOut < keyFillRowTries
 }
 
+func (s *Store) fillBriefly(ctx context.Context, fill func(pgx.Tx) error) error {
+	tx, err := s.Pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, keyFillSettings+`; set local transaction_timeout = 0; `+keyFillLockSetting+`; `+keyFillTransactionSetting); err != nil {
+		return err
+	}
+	if err := boundStatement(ctx, tx); err != nil {
+		return err
+	}
+	if err := fill(tx); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
 func keyFillTableSetting(table string) string {
 	return "set local " + keyFillTable + " = '" + table + "'"
 }

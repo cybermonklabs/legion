@@ -6,10 +6,12 @@ import (
 	"fmt"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -205,14 +207,96 @@ func TestASourceIsFilledWhereOnlyTheFirstRunOfAConnectionOutlastsItsLimit(t *tes
 		t.Run(source.name, func(t *testing.T) {
 			t.Parallel()
 			database := openOldSources(t)
-			fillClock(t, database)
 			slowFirstRun(t, database, source.table, "true")
-			got, err := database.FillSources(testwait.Context(t), []displaymodel.SearchProtection{oldSource(source.table, source.id)})
+			got, _, err := fillSourcesThroughPauses(t, database, oldSource(source.table, source.id))
 			if err != nil || got[0].Unfilled {
 				t.Fatalf("the source is %+v, %v; want its keys from a later try on the same connection", got, err)
 			}
 			requireSlowFirstRun(t, database)
 		})
+	}
+}
+
+// fillSourcesThroughPauses moves the clock to the end of each pause between two tries, and not to the call's own limit. It
+// answers how long the call took on that clock.
+func fillSourcesThroughPauses(t *testing.T, database *Store, sources ...displaymodel.SearchProtection) ([]displaymodel.SearchProtection, time.Duration, error) {
+	t.Helper()
+	start := time.Unix(0, 0)
+	clock := clocktest.New(start)
+	database.locking.Clock = clock
+	var got []displaymodel.SearchProtection
+	var err error
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		got, err = database.FillSources(testwait.Context(t), sources)
+	}()
+	testwait.Until(t, "the fill of the sources to end", func() (struct{}, bool) {
+		select {
+		case <-ended:
+			return struct{}{}, true
+		default:
+		}
+		clock.SetWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
+			pause := now.Add(keyFillPause)
+			return pause, slices.ContainsFunc(armed, pause.Equal)
+		})
+		return struct{}{}, false
+	})
+	return got, clock.Now().Sub(start), err
+}
+
+// TestAHeldSessionEndsTheFillOfItsSourcesAtTheLimit: a request waits for this call, and the placing of sessions was made
+// for the key fill, which may try a held one for a minute.
+func TestAHeldSessionEndsTheFillOfItsSourcesAtTheLimit(t *testing.T) {
+	t.Parallel()
+	database := openOldSources(t)
+	plant(t, database, "agent_sessions", map[string]any{"id": "s-old"})
+	changeRow(t, database, `update agent_sessions set project_key = null, placed_by_broker = false where id = 's-old'`)
+	holder, err := database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Rollback(context.Background())
+	if _, err := holder.Exec(t.Context(), `select from agent_sessions where id = 's-old' for update`); err != nil {
+		t.Fatal(err)
+	}
+	session, ask := oldSource("agent_sessions", "s-old"), oldSource("asks", "9d000000-0000-4000-8000-000000000021")
+	got, took, err := fillSourcesThroughPauses(t, database, session, ask)
+	if !errors.Is(err, context.DeadlineExceeded) || took != sourceFillLimit {
+		t.Errorf("beside a held session the fill of its sources ends after %s with %v, want the deadline after %s", took, err, sourceFillLimit)
+	}
+	if len(got) != 2 || !got[0].Unfilled || !got[1].Unfilled {
+		t.Errorf("the sources come back as %+v, want both as they stand, without keys", got)
+	}
+	if err := holder.Rollback(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if got, _, err := fillSourcesThroughPauses(t, database, session, ask); err != nil || got[0].Unfilled || got[1].Unfilled {
+		t.Errorf("once the session is free the sources are %+v, %v, want their keys", got, err)
+	}
+}
+
+// TestAHeldSourceKeepsNoOtherFromItsKeys: a copy that is stored without the keys of its source never gets them later.
+func TestAHeldSourceKeepsNoOtherFromItsKeys(t *testing.T) {
+	t.Parallel()
+	database := openOldSources(t)
+	const held = "9d000000-0000-4000-8000-000000000031"
+	holder, err := database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Rollback(context.Background())
+	if _, err := holder.Exec(t.Context(), `select from comments where id = $1 for update`, held); err != nil {
+		t.Fatal(err)
+	}
+	got, _, err := fillSourcesThroughPauses(t, database, oldSource("comments", held), oldSource("messages", "9d000000-0000-4000-8000-000000000041"),
+		oldSource("asks", "9d000000-0000-4000-8000-000000000021"))
+	if !ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
+		t.Errorf("beside a held source the fill answers %v, want the held row", err)
+	}
+	if len(got) != 3 || !got[0].Unfilled || got[1].Unfilled || got[2].Unfilled {
+		t.Errorf("the sources come back as %+v, want the held one alone without keys", got)
 	}
 }
 
@@ -245,7 +329,9 @@ func TestFillingNoSourceSendsNoStatement(t *testing.T) {
 		t.Errorf("fill no source = %v, %v", got, err)
 	}
 	ruled := WithOwnerRules(t.Context(), "a route without the rule", nil)
-	if _, err := database.FillSources(ruled, []displaymodel.SearchProtection{oldSource("asks", "9d000000-0000-4000-8000-0000000000ff")}); !errors.Is(err, ErrOwnerRuleNotDeclared) {
-		t.Errorf("fill from a route without the rule = %v, want its refusal", err)
+	for _, sources := range [][]displaymodel.SearchProtection{nil, {oldSource("asks", "9d000000-0000-4000-8000-0000000000ff")}} {
+		if _, err := database.FillSources(ruled, sources); !errors.Is(err, ErrOwnerRuleNotDeclared) {
+			t.Errorf("fill %d sources from a route without the rule = %v, want its refusal", len(sources), err)
+		}
 	}
 }

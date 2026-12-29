@@ -1121,6 +1121,7 @@ Only a broker's token of exactly one project notes a project on an entry, so the
 `target_project_keys` proves nothing by itself: it also lists the projects of a person's token and of a token of several projects.
 Two callers place such sessions: the step `agent_sessions_projects` of the fill, and `Store.FillSources`, which fills what a run of the command bar copies even while the fill is paused.
 Both place a session before they fill a row that takes its project from it, because the fill passes by a row that has its keys.
+A request waits for `Store.FillSources`, so that one stops after 5 seconds and says which sources still have no keys.
 
 Session tuple marks have a worker of their own (`api.RunSessionTuples`), which checks `session_tuple_marks` every second for the process's lifetime, also after all fills end.
 A mark keeps `made_at`, the start of the transaction that first made it, across a repeated session change and every committed step.
@@ -1133,7 +1134,7 @@ A step writes every tuple of its session again, and the fill then passes over a 
 While it waits, the fill logs `dispatch: the key fill waits until no session tuple mark is left` each minute, with the number of marks and the session of the oldest.
 A mark whose step fails each time holds the fill there; the worker logs `dispatch: session tuple step failed` with the session and the error.
 In every other state the worker goes at once and without the pace, also while the key fill is paused.
-`KeyFillsDone` also answers false while any mark exists.
+`KeyFillsDone` also answers false while any mark exists, so its answer can go from true back to false: a session that names more than 200 tuples gets a mark each time its keys change, also long after the fill.
 
 A session change counts up to 201 naming tuples under its row lock, then makes or resets its mark before it touches other tables, including its node.
 Up to 200 tuples are stamped in that commit when no mark exists; a session's node leaves those tuples to the session once the session has a row.
@@ -1155,10 +1156,7 @@ Run one at a time where the database has little room.
 
 To run the fill on an existing database, as the tables' owner:
 
-1. Read `select paused from key_fill_control;` and check for orphaned excerpt rows whose document is gone:
-   `select count(*) from reference_excerpt_owed o where not exists (select 1 from artifacts a where a.id = o.artifact_id);` and
-   `select count(*) from reference_excerpt_freshness f where not exists (select 1 from artifacts a where a.id = f.artifact_id);`.
-   An orphaned row never receives keys and keeps the fill open; if either count is non-zero, run the orphan sweep in `refs/rebuild.go` before starting the fill.
+1. Read `select paused from key_fill_control;`: the fill has not begun while it says true and `key_fills` holds no row.
 
 2. If the meaning vector fill is running, pause it with `update meaning_vectors_fill set paused = true;`, which also holds back each partition's first index build.
 
@@ -1199,6 +1197,7 @@ Run each command where the server's `DATABASE_URL` is set, with the release that
    It refuses, changes nothing and exits 1 while a [key fill](#key-fill) has not ended or is paused, while a partition lacks the policies of its table, or while the checks of the stored keys are not validated, and names each.
    A server of a release before row security makes such a partition, also after `migrate`; a server of this release closes it in its next [pass over the partitions](#meaning-vectors).
    A release that has no such checks yet refuses always.
+   If it refuses because a table holds a row whose keys are still to be repaired, wait some minutes and run it again: a session that names more than 200 tuples leaves such a row each time its keys change, also long after the fill, until the server has walked them.
    If the command ends before it says since when row security is on, run it again: it finishes what the first run left.
 
 3. Read the status until Dispatch finds nothing open: it also waits for 24 hours with row security on, and for the record of session use (`session_history_complete`), which the first limited person needs.

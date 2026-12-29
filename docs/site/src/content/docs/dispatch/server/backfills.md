@@ -48,6 +48,7 @@ A row can name a row that was deleted or is not saved yet, and the fill then mar
 While nothing is hidden, everybody reads a marked row as before.
 Once something is, only a person who sees every project reads it if it is a link, and nobody reads it if it holds words.
 If the missing row comes later, the mark goes and the row gets its keys.
+A row that names an issue is the exception: it keeps the mark when the issue comes later, because no trigger passes the keys of a new issue on yet.
 A row whose source is there but has no key yet never gets a mark.
 `unsourced` counts the marked rows, without those that took the mark over from their source.
 It counts the whole table once `done_at` is set, and until then the blocks that this walk has passed; it is empty for a table whose fill counts none.
