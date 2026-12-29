@@ -18,6 +18,27 @@ func SetComposition(mount func(RouteMux, context.Context, Deps) Background, rout
 	composedByApp = composition{Mount: mount, Routes: routes}
 }
 
+func CoverageScratchBindings(deps Deps) []Route {
+	var routes []Route
+	for _, route := range Bindings(deps) {
+		switch {
+		case route.route.Method == http.MethodPost && route.route.Pattern == "/api/v2/issues/{key}/comments":
+			route.module = "coverage-scratch"
+			route.route.Pattern = "/api/v2/issues/{key}/coverage-comment"
+			route.route.TargetsPathIssue = false
+			routes = append(routes, route)
+		case route.route.Method == http.MethodGet && route.route.Pattern == "/api/v2/projects":
+			route.module = "coverage-scratch"
+			route.route.Pattern = "/api/v2/coverage-read"
+			routes = append(routes, route)
+		}
+	}
+	if len(routes) != 2 {
+		panic("the coverage scratch module needs its comment and read templates")
+	}
+	return routes
+}
+
 // GoingExempt is why the going catalogue leaves the route's write out, as its declaration states
 // it, empty where it states none.
 func GoingExempt(route Route) string { return route.route.GoingExempt }
