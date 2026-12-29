@@ -304,6 +304,12 @@ _PARTS = {
         env = {"DISPATCH_API_ISSUE_LIST_CORPORA": "access-tree"},
         plain = True,
     ),
+    "issue_list_ancestors_test": _part(
+        ["issue_list_ancestors"],
+        check = _CASES_CHECK,
+        env = {"DISPATCH_API_ISSUE_LIST_CORPORA": "access-tree"},
+        plain = True,
+    ),
     "issue_list_filters_test": _part(
         ["issue_list_filters"],
         check = _CASES_CHECK,
